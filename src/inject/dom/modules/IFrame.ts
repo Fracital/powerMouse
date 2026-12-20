@@ -28,6 +28,14 @@ import { nativeElement } from './DOMHooks';
 import { hiddenMutation, markerPrefix } from './MutationObserver';
 import NavigationHintModule from './NavigationHint';
 
+const FRAME_ATTR_ARGS: [string][] = [['src'], ['srcdoc'], ['data']];
+const EMPTY: unknown[] = [];
+const ABOUT_BLANK_RE = /^\s*about:blank\s*$/i;
+const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
+const HTTP_PROTO_RE = /^https?:$/;
+const HTTP_DATA_PROTO_RE = /^(https?|data):$/;
+const REFUSED_INVALID_RE = /^https:\/\/[^/]*\.refused\.invalid[:/]/;
+
 export default class IFrameModule extends Module<DocumentClient> {
 	apply() {
 		const moduleClient = this.client;
@@ -152,37 +160,39 @@ export default class IFrameModule extends Module<DocumentClient> {
 		if (typeof runtime?.localDocument === 'function')
 			moduleClient.localDocument =
 				runtime.localDocument as DocumentClient['localDocument'];
-		const href = realm.location.href;
-		// (a blob: or data: document is the worker's inline one: a data:
-		// one's shell names its URL, a blob: one reads its creator's, and the
-		// realm that minted it knows its blob: URL by the route's token)
-		const inline =
-			href !== 'about:blank' && href !== 'about:srcdoc'
-				? /\/inline:([\w-]{22})\//.exec(realm.location.pathname)
-				: null;
-		const shown = inline ? moduleClient.locationHref : '';
-		const own =
-			href === 'about:blank' || href === 'about:srcdoc'
-				? href
-				: shown.startsWith('data:')
-					? shown
-					: inline
-						? (moduleClient.creatorClient()?.inlineBlobs?.get(inline[1]) ??
-							null)
-						: null;
-		if (own !== null && moduleClient.nested) {
-			const tell = () =>
-				moduleClient
-					.creatorClient()
-					?.localDocument?.(realm, own, hiddenMutation);
-			if (href === 'about:blank') queueMicrotask(tell);
-			else {
-				let told = false;
-				addDocumentOpenListener(realm, () => {
-					if (told) return;
-					told = true;
-					tell();
-				});
+		if (moduleClient.nested) {
+			const href = realm.location.href;
+			// (a blob: or data: document is the worker's inline one: a data:
+			// one's shell names its URL, a blob: one reads its creator's, and the
+			// realm that minted it knows its blob: URL by the route's token)
+			const inline =
+				href !== 'about:blank' && href !== 'about:srcdoc'
+					? INLINE_TOKEN_RE.exec(realm.location.pathname)
+					: null;
+			const shown = inline ? moduleClient.locationHref : '';
+			const own =
+				href === 'about:blank' || href === 'about:srcdoc'
+					? href
+					: shown.startsWith('data:')
+						? shown
+						: inline
+							? (moduleClient.creatorClient()?.inlineBlobs?.get(inline[1]) ??
+								null)
+							: null;
+			if (own !== null) {
+				const tell = () =>
+					moduleClient
+						.creatorClient()
+						?.localDocument?.(realm, own, hiddenMutation);
+				if (href === 'about:blank') queueMicrotask(tell);
+				else {
+					let told = false;
+					addDocumentOpenListener(realm, () => {
+						if (told) return;
+						told = true;
+						tell();
+					});
+				}
 			}
 		}
 
@@ -199,7 +209,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 			// opener policy facts (src/coop.ts), told before it starts
 			try {
 				const url = new URL(String(page), moduleClient.baseHref);
-				if (page !== undefined && /^https?:$/.test(url.protocol))
+				if (page !== undefined && HTTP_PROTO_RE.test(url.protocol))
 					moduleClient
 						.getModule(NavigationHintModule)
 						?.hint(url.href, undefined, undefined, true);
@@ -319,14 +329,17 @@ export default class IFrameModule extends Module<DocumentClient> {
 		// whether a frame element names a document of its own to load (the
 		// real attribute: a hook writes routes and markers into it)
 		const loadsDocument = (element: Element): boolean => {
-			for (const attribute of ['src', 'srcdoc', 'data']) {
-				const value = Reflect.apply(nativeElement.getAttribute, element, [
-					attribute,
-				]) as string | null;
+			for (let index = 0; index < FRAME_ATTR_ARGS.length; index++) {
+				const args = FRAME_ATTR_ARGS[index];
+				const value = Reflect.apply(
+					nativeElement.getAttribute,
+					element,
+					args,
+				) as string | null;
 				if (
 					value !== null &&
 					value !== '' &&
-					!(attribute !== 'srcdoc' && /^\s*about:blank\s*$/i.test(value))
+					!(args[0] !== 'srcdoc' && ABOUT_BLANK_RE.test(value))
 				)
 					return true;
 			}
@@ -367,8 +380,8 @@ export default class IFrameModule extends Module<DocumentClient> {
 			// a document that runs no script of the page (a sandbox without
 			// allow-scripts) has no code that could reach a child's realm, and
 			// a client in the child would guard that child's own document
-			if (!moduleClient.allows('allow-scripts')) return;
 			const count = global.length;
+			if (!count || !moduleClient.allows('allow-scripts')) return;
 			for (let index = 0; index < count; index++) {
 				let child: typeof globalThis | undefined;
 				try {
@@ -433,59 +446,56 @@ export default class IFrameModule extends Module<DocumentClient> {
 				] as const,
 		);
 		const stopImmediate = global.Event.prototype.stopImmediatePropagation;
+		const onLoad = (event: Event) => {
+			const target = event.target;
+			if (!target) return;
+			for (let index = 0; index < nativeContentWindows.length; index++) {
+				const entry = nativeContentWindows[index];
+				const get = entry[1];
+				if (!get || !(target instanceof entry[0])) continue;
+				// the empty context a frame given a fresh one starts on
+				// (freshContext.ts): its load is the inject's own
+				if (swappingFrames.has(target as Element)) {
+					swappingFrames.delete(target as Element);
+					Reflect.apply(stopImmediate, event, EMPTY);
+					return;
+				}
+				try {
+					const child = get.call(target) as Record<string, any> | null;
+					if (child?.[moduleClient.names.client]?.shellPending === true)
+						Reflect.apply(stopImmediate, event, EMPTY);
+				} catch (error) {
+					// another origin's document: not a shell of ours
+				}
+				return;
+			}
+		};
 		const shellLoads = () =>
-			global.document.addEventListener(
-				'load',
-				(event) => {
-					const target = event.target;
-					for (const [ctor, get] of nativeContentWindows) {
-						if (!get || !(target instanceof ctor)) continue;
-						// the empty context a frame given a fresh one starts on
-						// (freshContext.ts): its load is the inject's own
-						if (swappingFrames.has(target as Element)) {
-							swappingFrames.delete(target as Element);
-							Reflect.apply(stopImmediate, event, []);
-							return;
-						}
-						try {
-							const child = get.call(target) as Record<string, any> | null;
-							if (child?.[moduleClient.names.client]?.shellPending === true)
-								Reflect.apply(stopImmediate, event, []);
-						} catch (error) {
-							// another origin's document: not a shell of ours
-						}
-						return;
-					}
-				},
-				true,
-			);
+			global.document.addEventListener('load', onLoad, true);
 		shellLoads();
 		addDocumentOpenListener(global, shellLoads);
 
 		// a frame's navigation its site redirected to another origin: the
 		// worker's document in the frame asks for a fresh context here
 		// (src/freshFrame.ts), for a route of the proxy's scope alone
+		const onFreshFrame = (event: Event) => {
+			const target = event.target as Element;
+			if (
+				!(target instanceof global.HTMLIFrameElement) &&
+				!(target instanceof global.HTMLFrameElement)
+			)
+				return;
+			Reflect.apply(stopImmediate, event, EMPTY);
+			const to = (event as CustomEvent).detail;
+			if (
+				typeof to === 'string' &&
+				to.startsWith(scopePrefix(moduleClient)) &&
+				moduleClient.freshFrame?.(target, to)
+			)
+				event.preventDefault();
+		};
 		const freshFrameAsked = () =>
-			global.document.addEventListener(
-				FRESH_FRAME_EVENT,
-				(event) => {
-					const target = event.target as Element;
-					if (
-						!(target instanceof global.HTMLIFrameElement) &&
-						!(target instanceof global.HTMLFrameElement)
-					)
-						return;
-					Reflect.apply(stopImmediate, event, []);
-					const to = (event as CustomEvent).detail;
-					if (
-						typeof to === 'string' &&
-						to.startsWith(scopePrefix(moduleClient)) &&
-						moduleClient.freshFrame?.(target, to)
-					)
-						event.preventDefault();
-				},
-				true,
-			);
+			global.document.addEventListener(FRESH_FRAME_EVENT, onFreshFrame, true);
 		freshFrameAsked();
 		addDocumentOpenListener(global, freshFrameAsked);
 
@@ -513,7 +523,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 		// it by name) gets its fresh context here, as the src setter does
 		// (DOMAttributes)
 		moduleClient.freshTo = (destination, formData, empty) => {
-			if (!/^(https?|data):$/.test(destination.protocol)) return false;
+			if (!HTTP_DATA_PROTO_RE.test(destination.protocol)) return false;
 			if (!initialBlank(global)) return false;
 			const origin =
 				destination.protocol === 'data:' ? null : destination.origin;
@@ -546,6 +556,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 		const blankElement = (name: string | null) =>
 			!name || name.startsWith('_') ? null : moduleClient.frameNamed(name);
 		const onClick = (event: MouseEvent) => {
+			if (!global.length) return;
 			if (event.button !== 0 || event.ctrlKey || event.metaKey) return;
 			if (event.shiftKey || event.altKey) return;
 			const link = clickedLink(global, event);
@@ -569,6 +580,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 			submitter: HTMLButtonElement | HTMLInputElement | null,
 			event: Event | null,
 		) => {
+			if (!global.length) return;
 			const element = blankElement(
 				(submitter?.hasAttribute('formtarget')
 					? submitter.getAttribute('formtarget')
@@ -794,12 +806,12 @@ export default class IFrameModule extends Module<DocumentClient> {
 				// refuses (DocumentClient refusalURL, no route): the browser
 				// refuses it in this context, by this document's policies and
 				// its parent's, and reports it where it does natively
-				if (/^https:\/\/[^/]*\.refused\.invalid[:/]/.test(routed)) return;
+				if (REFUSED_INVALID_RE.test(routed)) return;
 				let origin: string;
 				let page: URL;
 				try {
 					page = new URL(unrouteURL(client, routed) ?? routed);
-					if (!/^(https?|data):$/.test(page.protocol)) return;
+					if (!HTTP_DATA_PROTO_RE.test(page.protocol)) return;
 					origin = page.origin;
 					// a link route (src/visited.ts) takes its kind of route from
 					// the navigation's referrer, which the fresh context's is not

@@ -30,6 +30,11 @@ let handsBytes = true;
 /** the blob: URLs a document in another partition than its carrier minted (#register: LoadGrantMessage `^`) */
 const crossMinted = new Set<string>();
 
+const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
+const HTML_XML_RE =
+	/^(text\/html|[\w!#$&^.-]+\/([\w!#$&^.+-]+\+)?xml)\s*(;|$)/i;
+const EMPTY: unknown[] = [];
+
 /**
  * `URL.createObjectURL` mints a blob: URL under the origin of the realm that
  * called it, which is the proxy's: the page gets it under its real origin
@@ -60,10 +65,13 @@ export default class ObjectURLModule extends Module<Client> {
 		const client =
 			routed && routed.url.url.origin === own.url.url.origin ? routed : own;
 		if ((!handsBytes && !asked) || (client.isDOM && !client.controlled)) return;
+		const dir = client.url.directory;
 		client
 			.nativeFetch(
 				// (the directory is absolute: a blob: worker's base resolves no path)
-				new URL(`${client.url.directory}blob~bytes/${uuid}`, `${proxy}/`).href,
+				dir.startsWith('/')
+					? `${proxy}${dir}blob~bytes/${uuid}`
+					: new URL(`${dir}blob~bytes/${uuid}`, `${proxy}/`).href,
 				{
 					method: 'POST',
 					body: blob ?? '',
@@ -102,15 +110,16 @@ export default class ObjectURLModule extends Module<Client> {
 		cross: boolean,
 	) {
 		const client = this.client;
+		const ownUrl = client.url.toString();
 		const routed = client.inlineDocument(
 			'',
-			client.url.toString(),
-			client.url.toString(),
+			ownUrl,
+			ownUrl,
 			blob,
 			isolated,
 			cross,
 		);
-		const token = routed && /\/inline:([\w-]{22})\//.exec(routed)?.[1];
+		const token = routed && INLINE_TOKEN_RE.exec(routed)?.[1];
 		if (token && typeof blob !== 'string') this.#handBytes(proxy, token, blob);
 		// (the document asks for the blob: URL it is at, which the routed URL
 		// does not carry: an extension's content scripts and webNavigation
@@ -177,7 +186,8 @@ export default class ObjectURLModule extends Module<Client> {
 		// after that come out in the proxy's form (YouTube Music's and
 		// SoundCloud's MediaSource URLs, read back through currentSrc)
 		const proxy = realmOrigin(client);
-		setBlobOrigins(client.url.url.origin, proxy, client.url.codec.key);
+		const current = client.url;
+		setBlobOrigins(current.url.origin, proxy, current.codec.key);
 		const URLCtor = client.global.URL;
 		if (typeof URLCtor?.createObjectURL !== 'function') return;
 		const create = URLCtor.createObjectURL;
@@ -191,7 +201,7 @@ export default class ObjectURLModule extends Module<Client> {
 		// Blob this realm holds is read from a private URL of it, so the
 		// page's revoke right after the load starts reaches no load, as
 		// natively; it goes a while after that revoke.
-		const privates = new Map<string, string>();
+		const privates = new LazyMap<string, string>();
 		// The routed URL of each blob: module this realm loaded: a module map
 		// holds a module by its URL, so an import of a revoked blob: URL the
 		// map already has answers with that module natively. Routed again
@@ -211,29 +221,31 @@ export default class ObjectURLModule extends Module<Client> {
 			// site's is one the page's real origin could not resolve
 			if (
 				given === href &&
-				given !== pageBlobURL(given) &&
-				!mintedURLs.has(href)
+				!mintedURLs.has(href) &&
+				given !== pageBlobURL(given)
 			)
 				return `blob:null/${uuid}`;
-			const script = /^js:(generic|genericModule|worker|workletModule)$/.exec(
-				kind,
-			)?.[1];
+			const script =
+				kind === 'js:generic' ||
+				kind === 'js:genericModule' ||
+				kind === 'js:worker' ||
+				kind === 'js:workletModule'
+					? kind.slice(3)
+					: undefined;
 			const html = isDocumentKind(kind);
 			if (!script && kind !== 'css' && !html) return null;
 			const blob = blobOf(href);
 			if (html)
 				// (natively an HTML or XML document runs; nothing else does)
-				return blob &&
-					!/^(text\/html|[\w!#$&^.-]+\/([\w!#$&^.+-]+\+)?xml)\s*(;|$)/i.test(
-						blob.type,
-					)
+				return blob && !HTML_XML_RE.test(blob.type)
 					? null
 					: this.#inline(
 							proxy,
 							href,
 							blob ?? href,
 							// (a blob: document inherits its creator's embedder policy)
-							!!isolated && Reflect.apply(isolated, client.global, []) === true,
+							!!isolated &&
+								Reflect.apply(isolated, client.global, EMPTY) === true,
 							crossMinted.has(href),
 						);
 			if (script === 'genericModule' && !blob) {
