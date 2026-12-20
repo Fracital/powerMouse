@@ -26,6 +26,13 @@ const MAX_ATTEMPTS = 5;
 const PREFLIGHT_PARTITION = 'reporting';
 /** how often the documents of waiting reports are looked for while they wait */
 const GONE_POLL_MS = 1000;
+const LOOPBACK_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
+const ENDPOINT_RE =
+	/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g;
+const UNESCAPE_RE = /\\(.)/g;
+const ignore = () => {};
+const toUndefined = () => undefined;
+const toFalse = () => false;
 
 /** a report as the inject hands it over: its type, url and body */
 export interface HandedReport {
@@ -78,8 +85,7 @@ function groupOf(endpoint: URL, origin: string, source: string): Group {
 /** an endpoint Chrome takes: a potentially trustworthy URL */
 const trustworthy = (url: URL) =>
 	url.protocol === 'https:' ||
-	(url.protocol === 'http:' &&
-		/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname));
+	(url.protocol === 'http:' && LOOPBACK_RE.test(url.hostname));
 
 /** a value with the members of its objects in alphabetical order, as Chrome writes a report */
 function sorted(value: unknown): unknown {
@@ -115,13 +121,14 @@ export function queueReport(
 	text: string,
 	source = '',
 ): Promise<void> {
+	if (!trustworthy(endpoint)) return Promise.resolve();
 	let report: unknown;
 	try {
 		report = JSON.parse(text);
 	} catch (error) {
 		return Promise.resolve();
 	}
-	if (!isReport(report) || !trustworthy(endpoint)) return Promise.resolve();
+	if (!isReport(report)) return Promise.resolve();
 	let origin: string;
 	try {
 		origin = new URL(report.url).origin;
@@ -137,7 +144,7 @@ export function queueReport(
 			done,
 		});
 		schedule(uploader);
-		watchSources(uploader);
+		if (waiting.size) watchSources(uploader);
 	});
 }
 
@@ -149,6 +156,10 @@ function watchSources(uploader: Uploader) {
 	if (polling || typeof clients === 'undefined') return;
 	polling = true;
 	const look = async () => {
+		if (!waiting.size) {
+			polling = false;
+			return;
+		}
 		const sources = new Set<string>();
 		for (const group of waiting.values())
 			if (group.source) sources.add(group.source);
@@ -156,10 +167,20 @@ function watchSources(uploader: Uploader) {
 			polling = false;
 			return;
 		}
-		const gone = new Set<string>();
+		let gone: Set<string> | null = null;
 		for (const source of sources)
-			if (!(await clients.get(source).catch(() => undefined))) gone.add(source);
-		if (gone.size) deliver(uploader, (group) => gone.has(group.source));
+			if (!(await clients.get(source).catch(toUndefined))) {
+				if (!gone) gone = new Set();
+				gone.add(source);
+			}
+		if (gone) {
+			const expired = gone;
+			deliver(uploader, (group) => expired.has(group.source));
+		}
+		if (!waiting.size) {
+			polling = false;
+			return;
+		}
 		setTimeout(look, GONE_POLL_MS);
 	};
 	setTimeout(look, GONE_POLL_MS);
@@ -191,7 +212,7 @@ function deliver(uploader: Uploader, only?: (group: Group) => boolean) {
 		}
 	for (const group of groups)
 		upload(uploader, group.endpoint, group.origin, group.reports)
-			.catch(() => false)
+			.catch(toFalse)
 			.then((sent) => {
 				for (const pending of group.reports) {
 					pending.attempts++;
@@ -240,7 +261,7 @@ async function upload(
 			redirect: 'manual',
 			headers: asked,
 		});
-		await answer.body?.cancel().catch(() => {});
+		await answer.body?.cancel().catch(ignore);
 		if (
 			!preflightAllows(
 				answer,
@@ -268,7 +289,7 @@ async function upload(
 		headers,
 		body,
 	});
-	await answer.body?.cancel().catch(() => {});
+	await answer.body?.cancel().catch(ignore);
 	return answer.status >= 200 && answer.status <= 299;
 }
 
@@ -287,13 +308,15 @@ export function reportingEndpoints(
 	const endpoints: Record<string, string> = {};
 	let any = false;
 	// a structured dictionary of strings: name="url", name2="url"
-	for (const match of value.matchAll(
-		/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g,
-	)) {
+	ENDPOINT_RE.lastIndex = 0;
+	for (const match of value.matchAll(ENDPOINT_RE)) {
 		const [, name, raw] = match;
 		let endpoint: URL;
 		try {
-			endpoint = new URL(raw.replace(/\\(.)/g, '$1'), url);
+			endpoint = new URL(
+				raw.includes('\\') ? raw.replace(UNESCAPE_RE, '$1') : raw,
+				url,
+			);
 		} catch (error) {
 			continue;
 		}

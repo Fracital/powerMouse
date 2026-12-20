@@ -30,6 +30,7 @@ const pending = new Map<string, Promise<void>>();
 const blobCreators = new Map<string, string>();
 /** the shared workers seen: their requests are no document's (no tab's) */
 const sharedWorkers = new Map<string, true>();
+const ignore = () => {};
 
 function remember<V>(map: Map<string, V>, key: string, value: V) {
 	map.delete(key);
@@ -59,8 +60,10 @@ export function noteBlobWorker(url: string, creator: string) {
 }
 
 /** the document at the end of a worker's creators (a worker may make workers) */
-function ownerOf(client: string): string | undefined {
-	let owner = owners.get(client);
+function ownerOf(
+	client: string,
+	owner: string | null | undefined = owners.get(client),
+): string | undefined {
 	for (let depth = 0; owner && depth < 8; depth++) {
 		const next = owners.get(owner);
 		if (!next) break;
@@ -92,6 +95,7 @@ async function identify(id: string) {
  * are forgotten here too
  */
 export async function goneClients(asked: string[]): Promise<string[]> {
+	if (!asked.length) return [];
 	const live = new Set<string>();
 	// every kind, and those this worker does not control (a host's own
 	// worker for a page's emulated service worker)
@@ -100,11 +104,15 @@ export async function goneClients(asked: string[]): Promise<string[]> {
 		type: 'all',
 	}))
 		live.add(client.id);
-	const gone = asked.filter((id) => typeof id === 'string' && !live.has(id));
-	for (const id of gone) {
-		owners.delete(id);
-		blobCreators.delete(id);
-		sharedWorkers.delete(id);
+	const gone: string[] = [];
+	for (let i = 0; i < asked.length; i++) {
+		const id = asked[i];
+		if (typeof id === 'string' && !live.has(id)) {
+			gone.push(id);
+			owners.delete(id);
+			blobCreators.delete(id);
+			sharedWorkers.delete(id);
+		}
 	}
 	return gone;
 }
@@ -128,9 +136,10 @@ export const blobCreatorOf = (client: string): string | undefined =>
 export function dedicatedOwnerOf(client: string): string | undefined {
 	const owner = requestOwner(client);
 	if (typeof owner !== 'string') {
-		if (owner) owner.catch(() => {});
+		if (owner) owner.catch(ignore);
 		return undefined;
 	}
+	if (!sharedWorkers.size) return owner;
 	for (
 		let at: string | null | undefined = client, depth = 0;
 		at && depth < 8;
@@ -149,8 +158,9 @@ export function dedicatedOwnerOf(client: string): string | undefined {
 export function requestOwner(
 	client: string,
 ): string | undefined | Promise<string | undefined> {
-	if (owners.has(client) || typeof clients === 'undefined')
-		return ownerOf(client);
+	const own = owners.get(client);
+	if (own !== undefined) return own ? ownerOf(client, own) : undefined;
+	if (typeof clients === 'undefined') return undefined;
 	let lookup = pending.get(client);
 	if (!lookup) {
 		lookup = identify(client).finally(() => pending.delete(client));
