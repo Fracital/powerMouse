@@ -212,6 +212,7 @@ export function preloadVdomCoreWasm(): Promise<boolean> {
 			return wasmExports !== null;
 		}
 		for (const url of resolveVdomCoreWasmUrls()) {
+			if (url.trim().toLowerCase().startsWith('file:')) continue;
 			try {
 				const resp = await globalThis.fetch(url);
 				if (wasmExports !== null) return true;

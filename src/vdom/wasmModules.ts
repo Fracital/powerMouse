@@ -128,6 +128,7 @@ async function fetchAndCompile(
 		return undefined;
 	}
 	for (const url of resolveCandidateUrls(filename, scope)) {
+		if (url.trim().toLowerCase().startsWith('file:')) continue;
 		try {
 			const resp = await globalThis.fetch(url);
 			if (!resp.ok) continue;

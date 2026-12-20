@@ -368,6 +368,13 @@ export function createRestrictedWindowProxy(
 			if (typeof prop === 'string' && CROSS_ORIGIN_WINDOW_READ_KEYS.has(prop)) {
 				return true;
 			}
+			if (
+				typeof prop === 'string' &&
+				options.getNamedOrIndexedChild &&
+				options.getNamedOrIndexedChild(prop) !== undefined
+			) {
+				return true;
+			}
 			return throwSec(prop);
 		},
 		getOwnPropertyDescriptor(_t, prop) {
@@ -410,6 +417,17 @@ export function createRestrictedWindowProxy(
 					enumerable: false,
 					configurable: true,
 				};
+			}
+			if (typeof prop === 'string' && options.getNamedOrIndexedChild) {
+				const child = options.getNamedOrIndexedChild(prop);
+				if (child !== undefined) {
+					return {
+						value: child,
+						writable: false,
+						enumerable: false,
+						configurable: true,
+					};
+				}
 			}
 			throwSec(prop);
 		},

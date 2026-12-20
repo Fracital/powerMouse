@@ -1528,6 +1528,7 @@ export class ShadowFrame {
 			anyHover: this.hostEnv.anyHover,
 			pointer: this.hostEnv.pointer,
 			anyPointer: this.hostEnv.anyPointer,
+			transparentCanvas: this.isolationValue === 'ad',
 			onEvent: (ev) => this.forwardEventToWorker(ev),
 			onLayoutSync: (entries) => {
 				if (this.disposed || entries.length === 0) return;
@@ -4822,6 +4823,9 @@ export class ShadowFrame {
 		}
 		if (allowNativeFetch && typeof globalThis.fetch === 'function') {
 			return async (url, init): Promise<WorkerBinaryFetchResult> => {
+				if (url.trim().toLowerCase().startsWith('file:')) {
+					throw new TypeError(`Refused to fetch blocked URL: ${url}`);
+				}
 				const method = (init?.method ?? 'GET').toUpperCase();
 				let body: BodyInit | undefined;
 				if (init?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
@@ -7015,6 +7019,7 @@ export class ShadowFrame {
 			anyHover: this.hostEnv.anyHover,
 			pointer: this.hostEnv.pointer,
 			anyPointer: this.hostEnv.anyPointer,
+			transparentCanvas: true,
 			onEvent: (ev) => {
 				if (this.disposed) return;
 				sendToChild(WIRE_OP.EVENT, ev);

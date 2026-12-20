@@ -4321,8 +4321,10 @@ export function installWorkerDomGlobals(
 			getLength: () => Math.max(1, options.getSiblingFrames?.().length ?? 1),
 			getNamedOrIndexedChild: (prop) => {
 				const siblings = options.getSiblingFrames?.() ?? [];
-				if (siblings.length === 0) return undefined;
 				const idx = parseStyleSheetListIndex(prop);
+				if (siblings.length === 0) {
+					return idx === 0 ? windowProxy : undefined;
+				}
 				if (idx >= 0) {
 					if (idx < siblings.length) {
 						const s = siblings[idx];
@@ -5659,7 +5661,7 @@ export function installWorkerDomGlobals(
 		): void {
 			if (el.localName === 'iframe') {
 				const attrLower = name.toLowerCase();
-				if (attrLower === 'name') {
+				if (attrLower === 'name' || attrLower === 'id') {
 					syncFrameWindowSlots();
 				} else if (attrLower === 'src' || attrLower === 'srcdoc') {
 					resetIFrameBridgeOnNavigate(el);

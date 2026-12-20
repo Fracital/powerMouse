@@ -201,6 +201,7 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 		const urls = resolveScopedCssWasmUrls(url);
 		for (const candidate of urls) {
 			if (cachedExports !== null) return true;
+			if (candidate.trim().toLowerCase().startsWith('file:')) continue;
 			try {
 				const resp = await fetchFn(candidate);
 				if (cachedExports !== null) return true;

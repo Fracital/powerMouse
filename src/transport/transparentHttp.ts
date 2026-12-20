@@ -1114,17 +1114,13 @@ export default class TransparentHttpTransport implements ProxyTransport {
 
 			if (!stream.headSeen) {
 				stream.ended = true;
-				if (!stream.errorSeen && reason === CLOSE_BLOCKED) {
+				if (!stream.errorSeen) {
 					stream.rejectHead(
 						new FallbackToBase(
-							`relay closed 0x04 stream with 0x48 for ${stream.host}`,
-							true,
-						),
-					);
-				} else if (!stream.errorSeen) {
-					stream.rejectHead(
-						new Error(
-							`transparent HTTP stream closed before response head (0x${reason.toString(16)})`,
+							reason === CLOSE_BLOCKED
+								? `relay closed 0x04 stream with 0x48 for ${stream.host}`
+								: `transparent HTTP stream closed before response head (0x${reason.toString(16)})`,
+							reason === CLOSE_BLOCKED,
 						),
 					);
 				}
@@ -1161,7 +1157,37 @@ export default class TransparentHttpTransport implements ProxyTransport {
 				return;
 			}
 			stream.headSeen = true;
-			const endOnHead = (head.flags & RESP_FLAG_END_STREAM) !== 0;
+			const isNullBodyStatus =
+				head.status === 101 ||
+				head.status === 204 ||
+				head.status === 205 ||
+				head.status === 304;
+			const endOnHead =
+				isNullBodyStatus || (head.flags & RESP_FLAG_END_STREAM) !== 0;
+
+			if (isNullBodyStatus) {
+				stream.ended = true;
+				stream.abortCleanup?.();
+				this.#streams.delete(stream.id);
+				const response: TransferrableResponse & {
+					httpVersion?: string;
+					encodedBytes?: () => number | undefined;
+				} = {
+					body: null as unknown as ReadableStream<Uint8Array>,
+					headers: head.headers,
+					status: head.status,
+					statusText: '',
+					httpVersion: httpVersionFromProto(head.proto),
+					encodedBytes: () => stream.encodedBytes,
+				};
+				if (transportLog.on) {
+					logTransport(
+						`transparent HTTP/S (${head.proto || 'http/1.1'}) ${stream.method} ${stream.host} -> ${head.status}`,
+					);
+				}
+				stream.resolveHead(response);
+				return;
+			}
 
 			const rawStream = new ReadableStream<Uint8Array>({
 				start: (controller) => {

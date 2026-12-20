@@ -233,6 +233,7 @@ function loadWasmBytesSyncXhr(): Uint8Array | null {
 
 	const urls = resolveJs2WasmUrls();
 	for (const url of urls) {
+		if (url.trim().toLowerCase().startsWith('file:')) continue;
 		try {
 			const xhr = new Xhr();
 			xhr.open('GET', url, false);

@@ -378,6 +378,8 @@ export interface ViewportHostOptions {
 	anyPointer?: 'fine' | 'coarse' | 'none';
 	/** Initial `overflow` CSS value for `rootEl` (default `'auto'`; child iframes with `scrolling="no"` pass `'hidden'`). */
 	rootOverflow?: string;
+	/** Keep the root canvas background transparent instead of painting opaque Canvas/#ffffff (for ad/embed hosts). */
+	transparentCanvas?: boolean;
 	scheduleFrame?: (cb: () => void) => number;
 	cancelFrame?: (id: number) => void;
 }
@@ -2038,6 +2040,7 @@ export class ViewportHost {
 	private readonly forwardedPointerEvents = new WeakSet<object>();
 	private readonly recentOverOutInTurn = new Set<string>();
 	private clearOverOutScheduled = false;
+	private readonly transparentCanvas: boolean;
 	private sheetsDirty = false;
 	private renderBlocked = false;
 	private pendingFocusNodeId: number | null = null;
@@ -2120,6 +2123,7 @@ export class ViewportHost {
 		this.bodyClass = options.bodyClass ?? 'vdom-body';
 		this.namespaceCustomProps = options.namespaceCustomProps !== false;
 		this.scopeViewportUnits = options.scopeViewportUnits !== false;
+		this.transparentCanvas = options.transparentCanvas === true;
 		this.hasExplicitColorScheme = options.colorScheme !== undefined;
 		this.hostColorScheme = options.colorScheme ?? 'light';
 		this.hostReducedMotion = options.reducedMotion ?? 'no-preference';
@@ -2586,9 +2590,11 @@ export class ViewportHost {
 			`:host { all: initial; color-scheme: ${hostScheme};`,
 			`:host { all: initial; color-scheme: revert-layer;`,
 		);
-		const rootCanvasRule = pageAllowsDark
-			? `\n.${this.rootClass} { background-color: Canvas; }`
-			: `\n.${this.rootClass} { color-scheme: light; background-color: #ffffff; color: CanvasText; }`;
+		const rootCanvasRule = this.transparentCanvas
+			? `\n.${this.rootClass} { background-color: transparent; }`
+			: pageAllowsDark
+				? `\n.${this.rootClass} { background-color: Canvas; }`
+				: `\n.${this.rootClass} { color-scheme: light; background-color: #ffffff; color: CanvasText; }`;
 		css = css.replace(
 			'@layer stomp-reset {',
 			`@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }${rootCanvasRule}`,
@@ -4197,6 +4203,7 @@ export class ViewportHost {
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			rootOverflow: childOverflow,
+			transparentCanvas: options?.transparentCanvas ?? true,
 			...options,
 			instanceId: childInstanceId,
 		});

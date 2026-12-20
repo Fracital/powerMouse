@@ -379,6 +379,14 @@ function makeFakeBase() {
 				);
 				return;
 			}
+			if (head.path === '/hb-204') {
+				ws.send(wispPacket(WISP_DATA, streamId, respHead(204, 'h2', [], 0)));
+				return;
+			}
+			if (head.path === '/close-prehead') {
+				ws.send(wispPacket(WISP_CLOSE, streamId, Buffer.from([0x42])));
+				return;
+			}
 			if (head.path === '/policy-deny') {
 				ws.send(
 					wispPacket(WISP_DATA, streamId, errorFrame(403, 'denied by policy')),
@@ -488,6 +496,33 @@ function makeFakeBase() {
 	ok(
 		(await new Response(gzRes.body).text()) === 'compressed-ok',
 		'gzip response body is decompressed transparently',
+	);
+
+	// HTTP 204 No Content resolves immediately with null body (even without RESP_END)
+	const hbRes = await transport.request(
+		new URL('https://cdn.rev.iq/hb-204'),
+		'POST',
+		'{"bids":[]}',
+		[['content-type', 'application/json']],
+		undefined,
+	);
+	ok(
+		hbRes.status === 204 && hbRes.body === null,
+		'HTTP 204 No Content resolves with null body without hanging on RESP_END',
+	);
+
+	// Pre-head non-0x48 WISP_CLOSE falls back cleanly to base transport
+	const preCloseRes = await transport.request(
+		new URL('https://cdn.rev.iq/close-prehead'),
+		'POST',
+		'retry-me',
+		[],
+		undefined,
+	);
+	ok(
+		(await new Response(preCloseRes.body).text()) ===
+			'base:cdn.rev.iq:retry-me',
+		'pre-head non-0x48 WISP_CLOSE falls back cleanly to base transport',
 	);
 
 	// 0x14 ERROR rejects without falling back to base
