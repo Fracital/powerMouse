@@ -62,8 +62,7 @@ export const governsWorkerRequests = (policy: Policy): boolean =>
 		(directive) => governing(policy, directive) !== null,
 	);
 
-/** the directives a <meta> policy cannot carry: the browser ignores them there */
-const NOT_IN_META = ['frame-ancestors', 'report-uri', 'sandbox'];
+const WS_RE = /[\t\n\f\r ]+/;
 
 /**
  * The policies of a header value (comma-separated, each one a policy), or
@@ -76,21 +75,31 @@ export function parsePolicies(
 ): Policy[] {
 	if (!value) return [];
 	const policies: Policy[] = [];
-	const parts = value.includes(',') ? value.split(',') : [value];
-	for (const text of parts) {
+	let start = 0;
+	while (start <= value.length) {
+		const comma = value.indexOf(',', start);
+		const text = comma === -1 ? value.slice(start) : value.slice(start, comma);
 		const directives = new Map<string, string[]>();
 		for (const directive of text.split(';')) {
 			const trimmed = directive.trim();
 			if (!trimmed) continue;
-			const tokens = trimmed.split(/[\t\n\f\r ]+/);
+			const tokens = trimmed.split(WS_RE);
 			const name = tokens[0]?.toLowerCase();
 			// the first directive of a name counts; later ones are ignored
 			if (!name || directives.has(name)) continue;
-			if (source === 'meta' && NOT_IN_META.includes(name)) continue;
+			if (
+				source === 'meta' &&
+				(name === 'frame-ancestors' ||
+					name === 'report-uri' ||
+					name === 'sandbox')
+			)
+				continue;
 			directives.set(name, tokens.slice(1));
 		}
 		if (directives.size)
 			policies.push({ text: text.trim(), disposition, source, directives });
+		if (comma === -1) break;
+		start = comma + 1;
 	}
 	return policies;
 }
@@ -163,17 +172,25 @@ export function governing(
 	policy: Policy,
 	effective: string,
 ): { name: string; sources: string[] } | null {
-	for (const name of FALLBACK[effective] ?? [effective]) {
+	const chain = FALLBACK[effective];
+	if (!chain) {
+		const sources = policy.directives.get(effective);
+		return sources ? { name: effective, sources } : null;
+	}
+	for (let i = 0; i < chain.length; i++) {
+		const name = chain[i];
 		const sources = policy.directives.get(name);
 		if (!sources) continue;
 		// a worker is no parser's script: a list with 'strict-dynamic' lets
 		// every one through, whichever directive it is (measured, Chrome 157:
 		// Bing Maps' blob: tile workers under its script-src)
-		if (
-			effective === 'worker-src' &&
-			sources.some((source) => source.toLowerCase() === "'strict-dynamic'")
-		)
-			return null;
+		if (effective === 'worker-src') {
+			for (let j = 0; j < sources.length; j++) {
+				const source = sources[j];
+				if (source.length === 16 && source.toLowerCase() === "'strict-dynamic'")
+					return null;
+			}
+		}
 		return { name, sources };
 	}
 	return null;
@@ -211,18 +228,22 @@ export function browserSources(
 	// which no worker sees): the browser lets them through wherever the page
 	// lets any load through, and the inject refuses the page's own blob:
 	// loads that its policy refuses
-	if (
-		directive !== undefined &&
-		BLOB_COPIES.includes(directive) &&
-		sources.some(
-			(source) => source.toLowerCase() !== "'none'" && !LOCAL.test(source),
-		)
-	)
-		kept.push('blob:');
-	for (const source of sources) {
-		const lower = source.toLowerCase();
+	const mayAddBlob = directive !== undefined && BLOB_COPIES.includes(directive);
+	let addBlob = false;
+	for (let i = 0; i < sources.length; i++) {
+		const lower = sources[i].toLowerCase();
+		if (mayAddBlob && !addBlob && lower !== "'none'" && !LOCAL.test(lower))
+			addBlob = true;
 		if (SCHEME.test(lower) && !NETWORK.test(lower) && !kept.includes(lower))
 			kept.push(lower);
+	}
+	if (addBlob) {
+		const at = kept.indexOf('blob:');
+		if (at === -1) kept.splice(1, 0, 'blob:');
+		else if (at > 1) {
+			kept.splice(at, 1);
+			kept.splice(1, 0, 'blob:');
+		}
 	}
 	return kept;
 }
@@ -396,25 +417,31 @@ export const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 /** what ends such a host */
 export const NAMED_REFUSAL = '.u.refused.invalid';
 
+let utf8Decoder: TextDecoder | null = null;
+
 /** the URL a host of namedRefusal's (./refusalName.ts) names, or null for another host */
 export function refusalNamed(host: string): string | null {
 	if (!host.endsWith(NAMED_REFUSAL)) return null;
-	const name = host.slice(0, -NAMED_REFUSAL.length).replace(/\./g, '');
-	const bytes: number[] = [];
+	const end = host.length - NAMED_REFUSAL.length;
+	const bytes = new Uint8Array((end * 5) >>> 3);
+	let out = 0;
 	let bits = 0;
 	let value = 0;
-	for (const char of name) {
-		const index = BASE32.indexOf(char);
+	for (let i = 0; i < end; i++) {
+		if (host.charCodeAt(i) === 46) continue;
+		const index = BASE32.indexOf(host[i]);
 		if (index === -1) return null;
 		value = (value << 5) | index;
 		bits += 5;
 		if (bits >= 8) {
-			bytes.push((value >>> (bits - 8)) & 255);
+			bytes[out++] = (value >>> (bits - 8)) & 255;
 			bits -= 8;
 		}
 	}
 	try {
-		return new URL(new TextDecoder().decode(new Uint8Array(bytes))).href;
+		return new URL(
+			(utf8Decoder ??= new TextDecoder()).decode(bytes.subarray(0, out)),
+		).href;
 	} catch (error) {
 		return null;
 	}
@@ -500,43 +527,50 @@ export function browserHeaders(
 	texts: PolicyText[];
 } {
 	const texts: PolicyText[] = [];
-	const values = { enforce: [] as string[], report: [] as string[] };
-	for (const [name, disposition] of [
-		['content-security-policy', 'enforce'],
-		['content-security-policy-report-only', 'report'],
-	] as const)
-		for (const policy of parsePolicies(
-			headers.get(name),
-			disposition,
-			'header',
-		)) {
-			const text = browserPolicy(policy, matches, self, slots);
-			// a policy the browser gets nothing of is the inject's all the same
-			if (text === null) {
-				texts.push(['', policy.text, disposition]);
-				continue;
-			}
+	const enforce: string[] = [];
+	const report: string[] = [];
+	const sandboxes: string[] = [];
+	for (const policy of parsePolicies(
+		headers.get('content-security-policy'),
+		'enforce',
+		'header',
+	)) {
+		const text = browserPolicy(policy, matches, self, slots);
+		// a policy the browser gets nothing of is the inject's all the same
+		if (text === null) {
+			texts.push(['', policy.text, 'enforce']);
+		} else {
 			const marked = markedPolicy(text, `${mark}${texts.length}`);
-			texts.push([marked, policy.text, disposition]);
-			values[disposition].push(marked);
+			texts.push([marked, policy.text, 'enforce']);
+			enforce.push(marked);
 		}
+		const tokens = policy.directives.get('sandbox');
+		if (tokens) sandboxes.push(`sandbox ${realSandbox(tokens.join(' '))}`);
+	}
+	for (const policy of parsePolicies(
+		headers.get('content-security-policy-report-only'),
+		'report',
+		'header',
+	)) {
+		const text = browserPolicy(policy, matches, self, slots);
+		if (text === null) {
+			texts.push(['', policy.text, 'report']);
+			continue;
+		}
+		const marked = markedPolicy(text, `${mark}${texts.length}`);
+		texts.push([marked, policy.text, 'report']);
+		report.push(marked);
+	}
 	// A policy's sandbox reaches the browser as a frame's attribute does
 	// (realSandbox): what it can enforce while the worker still serves the
 	// document and the inject runs in it (modal dialogs, forms, popups,
 	// downloads, pointer lock...), each as a policy of its own, which the
 	// browser never reports against. The inject emulates the rest
 	// (DocumentClient.sandboxFlags).
-	for (const policy of parsePolicies(
-		headers.get('content-security-policy'),
-		'enforce',
-		'header',
-	)) {
-		const tokens = policy.directives.get('sandbox');
-		if (tokens) values.enforce.push(`sandbox ${realSandbox(tokens.join(' '))}`);
-	}
+	for (const sandbox of sandboxes) enforce.push(sandbox);
 	return {
-		enforce: values.enforce.length ? values.enforce.join(', ') : null,
-		report: values.report.length ? values.report.join(', ') : null,
+		enforce: enforce.length ? enforce.join(', ') : null,
+		report: report.length ? report.join(', ') : null,
 		texts,
 	};
 }
@@ -554,11 +588,18 @@ export function policySandbox(policies: Policy[]): Set<string> | null {
 			continue;
 		const tokens = policy.directives.get('sandbox');
 		if (!tokens) continue;
-		const own = sandboxTokens(tokens.join(' '));
-		const known: Set<string> | null = flags;
-		flags = known
-			? new Set([...known].filter((token: string) => own.has(token)))
-			: own;
+		const own = new Set<string>();
+		for (let i = 0; i < tokens.length; i++) {
+			const token = tokens[i];
+			if (token) own.add(token.toLowerCase());
+		}
+		if (flags === null) {
+			flags = own;
+		} else {
+			for (const token of flags) {
+				if (!own.has(token)) flags.delete(token);
+			}
+		}
 	}
 	return flags;
 }
@@ -567,7 +608,7 @@ export function policySandbox(policies: Policy[]): Set<string> | null {
 export function sandboxTokens(value: string): Set<string> {
 	const tokens = new Set<string>();
 	if (!value) return tokens;
-	for (const token of value.split(/[\t\n\f\r ]+/)) {
+	for (const token of value.split(WS_RE)) {
 		if (token) tokens.add(token.toLowerCase());
 	}
 	return tokens;
@@ -589,26 +630,41 @@ const NEEDED = ['allow-same-origin', 'allow-scripts'];
  * (src/inject/dom/sandbox.ts)
  */
 export function realSandbox(value: string): string {
-	const tokens = [...sandboxTokens(value)].filter(
-		(token) => !EMULATED.includes(token) && !NEEDED.includes(token),
-	);
-	return [...tokens, ...NEEDED].join(' ');
+	const tokens: string[] = [];
+	for (const token of sandboxTokens(value)) {
+		if (!EMULATED.includes(token) && !NEEDED.includes(token))
+			tokens.push(token);
+	}
+	for (let i = 0; i < NEEDED.length; i++) tokens.push(NEEDED[i]);
+	return tokens.join(' ');
 }
+
+const B64URL =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** a prefix for the marks of one document's policies (markedPolicy): a scheme name no page uses */
 export function policyMark(): string {
 	const bytes = new Uint8Array(4);
 	crypto.getRandomValues(bytes);
-	return `p${[...bytes].map((byte) => byte.toString(36)).join('')}-`;
+	let mark = 'p';
+	for (let i = 0; i < 4; i++) mark += bytes[i].toString(36);
+	return `${mark}-`;
 }
 
 /** a nonce for the proxy's own scripts in one document (ScriptFacts.nonce) */
 export function policyNonce(): string {
 	const bytes = new Uint8Array(18);
 	crypto.getRandomValues(bytes);
-	return btoa(String.fromCharCode(...bytes))
-		.replace(/\+/g, '-')
-		.replace(/\//g, '_');
+	let nonce = '';
+	for (let i = 0; i < 18; i += 3) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		nonce +=
+			B64URL[n >>> 18] +
+			B64URL[(n >>> 12) & 63] +
+			B64URL[(n >>> 6) & 63] +
+			B64URL[n & 63];
+	}
+	return nonce;
 }
 
 /**

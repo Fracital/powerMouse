@@ -216,26 +216,44 @@ const originOf = (url: string): string | null => {
 	}
 };
 
+const HOST_PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
+const PORT_SUFFIX_RE = /:\d+$/;
+
+function matchesAny(patterns: string[], parsed: URL): boolean {
+	for (let i = 0; i < patterns.length; i++)
+		if (hostPermissionMatches(patterns[i], parsed)) return true;
+	return false;
+}
+
 /** URLPattern::MatchesURL for a host permission's scheme and host (its path is ignored, as Chrome ignores it for hosts) */
 export function hostPermissionMatches(pattern: string, url: URL): boolean {
-	const web = /^(https?|wss?):$/.test(url.protocol);
+	const proto = url.protocol;
 	if (pattern === '<all_urls>')
-		return web || url.protocol === 'ftp:' || url.protocol === 'file:';
-	const parsed = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(pattern);
+		return (
+			proto === 'http:' ||
+			proto === 'https:' ||
+			proto === 'ws:' ||
+			proto === 'wss:' ||
+			proto === 'ftp:' ||
+			proto === 'file:'
+		);
+	const parsed = HOST_PATTERN_RE.exec(pattern);
 	if (!parsed) return false;
 	const [, scheme, host] = parsed;
-	const protocol = url.protocol.slice(0, -1);
+	const protocol = proto.slice(0, -1);
 	// a web scheme's pattern covers its socket scheme (ws for http, wss for https)
 	const effective =
 		protocol === 'ws' ? 'http' : protocol === 'wss' ? 'https' : protocol;
 	if (
 		scheme === '*'
-			? !/^https?$/.test(effective)
+			? effective !== 'http' && effective !== 'https'
 			: scheme.toLowerCase() !== effective
 	)
 		return false;
-	const hostname = url.hostname.toLowerCase();
-	const wanted = host.replace(/:\d+$/, '').toLowerCase();
+	const hostname = url.hostname;
+	const wanted = (
+		host.indexOf(':') === -1 ? host : host.replace(PORT_SUFFIX_RE, '')
+	).toLowerCase();
 	if (wanted === '*') return true;
 	if (wanted.startsWith('*.')) {
 		const base = wanted.slice(2);
@@ -363,35 +381,41 @@ export class DnrHost {
 	private access(extensionId: string, request: DnrRequest): PageAccess {
 		const extension = this.extensions.get(extensionId);
 		if (!extension?.hostPermissions) return ALLOWED;
-		const can = (
-			url: string | null | undefined,
-			patterns: string[] | undefined,
-		) => {
-			if (!url || !patterns) return false;
+		let url: URL;
+		try {
+			url = new URL(request.url);
+		} catch {
+			return 'denied';
+		}
+		// the initiator too, for a request a document makes (kRequireHostPermissionsForURLAndInitiator)
+		const needInitiator =
+			!!request.initiator &&
+			request.initiator !== 'null' &&
+			request.type !== 'main_frame' &&
+			// (the extension's own pages need no permission for themselves)
+			request.initiator !== `chrome-extension://${extensionId}`;
+		let initiator: URL | undefined;
+		if (matchesAny(extension.hostPermissions, url)) {
+			if (!needInitiator) return ALLOWED;
 			try {
-				const parsed = new URL(url);
-				return patterns.some((pattern) =>
-					hostPermissionMatches(pattern, parsed),
-				);
+				initiator = new URL(request.initiator!);
 			} catch {
-				return false;
+				return 'denied';
 			}
-		};
-		const check = (patterns: string[] | undefined) =>
-			can(request.url, patterns) &&
-			// the initiator too, for a request a document makes (kRequireHostPermissionsForURLAndInitiator)
-			(!request.initiator ||
-				request.initiator === 'null' ||
-				request.type === 'main_frame' ||
-				// (the extension's own pages need no permission for themselves)
-				request.initiator === `chrome-extension://${extensionId}` ||
-				can(request.initiator, patterns));
-		if (check(extension.hostPermissions)) return ALLOWED;
-		if (
-			extension.withheldHostPermissions &&
-			check(extension.withheldHostPermissions)
-		)
-			return 'withheld';
+			if (matchesAny(extension.hostPermissions, initiator)) return ALLOWED;
+		}
+		const withheld = extension.withheldHostPermissions;
+		if (withheld && matchesAny(withheld, url)) {
+			if (!needInitiator) return 'withheld';
+			if (initiator === undefined) {
+				try {
+					initiator = new URL(request.initiator!);
+				} catch {
+					return 'denied';
+				}
+			}
+			if (matchesAny(withheld, initiator)) return 'withheld';
+		}
 		return 'denied';
 	}
 
@@ -656,12 +680,20 @@ export class DnrHost {
 		let parent: string | null = null;
 		let topUrl: string | null = null;
 		let tabId = -1;
-		// (a dedicated worker's requests are its document's, as Chrome
-		// matches them in the frame that owns the worker)
-		const requester =
-			info.navigation || !info.clientId || this.frames.has(info.clientId)
-				? info.clientId
-				: (this.ownerOf(info.clientId) ?? info.clientId);
+		let requester = info.clientId;
+		let requesterFrame: Frame | undefined;
+		if (!info.navigation && requester) {
+			requesterFrame = this.frames.get(requester);
+			if (!requesterFrame) {
+				// (a dedicated worker's requests are its document's, as Chrome
+				// matches them in the frame that owns the worker)
+				const owner = this.ownerOf(requester);
+				if (owner !== undefined) {
+					requester = owner;
+					requesterFrame = owner ? this.frames.get(owner) : undefined;
+				}
+			}
+		}
 		if (info.navigation) {
 			// a navigation is matched in its parent's frame (a main frame's in none)
 			if (!info.topLevel) {
@@ -696,14 +728,19 @@ export class DnrHost {
 						);
 				}
 			}
-		} else if (requester && this.frames.has(requester)) {
+		} else if (requester && requesterFrame) {
 			frame = requester;
-			topUrl = this.frames.get(frame)!.top;
+			topUrl = requesterFrame.top;
 		}
 		if (!info.navigation) tabId = this.tabFor(info.clientId);
 		// frame ids: a tab's top document is 0 (a nested one's id is the
 		// extensions layer's, which the worker does not keep)
-		const { frameId, parentFrameId } = this.frameIdsOf(info, parent, requester);
+		const { frameId, parentFrameId } = this.frameIdsOf(
+			info,
+			parent,
+			requester,
+			requesterFrame,
+		);
 		const request: DnrRequest = {
 			url: info.url,
 			// an extension's page asks from chrome-extension://, as in Chrome
@@ -711,13 +748,6 @@ export class DnrHost {
 			type: resourceTypeOf(info),
 			method: info.method,
 			tabId,
-			// a main frame of no known tab: its matches are held for its document
-			...(info.navigation &&
-			info.topLevel &&
-			tabId < 0 &&
-			info.resultingClientId
-				? { held: info.resultingClientId }
-				: {}),
 			topUrl:
 				info.navigation && info.topLevel
 					? info.url
@@ -726,6 +756,9 @@ export class DnrHost {
 			frameId,
 			parentFrameId,
 		};
+		// a main frame of no known tab: its matches are held for its document
+		if (info.navigation && info.topLevel && tabId < 0 && info.resultingClientId)
+			request.held = info.resultingClientId;
 		const { state, outcome } = this.engine.beforeRequest(request);
 		this.samples[this.sampled++ % REQUEST_SAMPLES] =
 			(performance.now() - start) * 1000;
@@ -753,6 +786,7 @@ export class DnrHost {
 		info: DnrRequestInfo,
 		parent: string | null,
 		requester: string | undefined,
+		requesterFrame: Frame | undefined,
 	): { frameId: number; parentFrameId: number } {
 		if (info.navigation && info.topLevel)
 			return { frameId: 0, parentFrameId: -1 };
@@ -767,17 +801,26 @@ export class DnrHost {
 				parentFrameId: this.idOf(parent),
 			};
 		}
-		const frame = requester ? this.frames.get(requester) : undefined;
 		return {
-			frameId: this.idOf(requester),
-			parentFrameId: frame && !frame.main ? this.idOf(frame.parent) : -1,
+			frameId: this.idOfFrame(requester, requesterFrame),
+			parentFrameId:
+				requesterFrame && !requesterFrame.main
+					? this.idOf(requesterFrame.parent)
+					: -1,
 		};
 	}
 
 	/** a document's frame id: 0 for a tab's top document, -1 for one the worker never saw */
 	private idOf(client: string | null | undefined): number {
 		if (!client) return -1;
-		const frame = this.frames.get(client);
+		return this.idOfFrame(client, this.frames.get(client));
+	}
+
+	private idOfFrame(
+		client: string | null | undefined,
+		frame: Frame | undefined,
+	): number {
+		if (!client) return -1;
 		if (frame?.main || (!frame && this.tabOf(client) >= 0)) return 0;
 		return frame ? this.frameIdOf(client) : -1;
 	}
@@ -894,8 +937,11 @@ export function headerLinesOf(
 	const lines: HeaderLines = [];
 	for (const [name, value] of headers)
 		if (name !== 'set-cookie') lines.push([name, value]);
-	for (const [name, value] of raw ?? [])
-		if (name.toLowerCase() === 'set-cookie') lines.push(['set-cookie', value]);
+	if (raw) {
+		for (const [name, value] of raw)
+			if (name.length === 10 && name.toLowerCase() === 'set-cookie')
+				lines.push(['set-cookie', value]);
+	}
 	return lines;
 }
 
@@ -907,7 +953,8 @@ export function splitHeaderLines(lines: HeaderLines): {
 	const headers = new Headers();
 	const cookies: [string, string][] = [];
 	for (const [name, value] of lines) {
-		if (name.toLowerCase() === 'set-cookie') cookies.push([name, value]);
+		if (name.length === 10 && name.toLowerCase() === 'set-cookie')
+			cookies.push([name, value]);
 		else headers.append(name, value);
 	}
 	return { headers, cookies };
