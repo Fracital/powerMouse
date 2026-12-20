@@ -218,22 +218,46 @@ const recordKey = (record: RegistrationRecord) =>
 const ownerOf = (of: { origin: string; partition?: string }) =>
 	`${of.origin}${of.partition ?? ''}`;
 
+const ignore = () => {};
+const ABOUT_DOC_RE = /^about:(blank|srcdoc)/;
+const MATCH_ALL_OPTIONS: ClientQueryOptions = {
+	includeUncontrolled: true,
+	type: 'all',
+};
+const WINDOW_CLIENTS_OPTIONS: ClientQueryOptions = {
+	type: 'window',
+	includeUncontrolled: true,
+};
+const B64_PLUS_RE = /\+/g;
+const B64_SLASH_RE = /\//g;
+const B64_PAD_RE = /=+$/;
+
 const uid = () => {
 	const bytes = new Uint8Array(12);
 	crypto.getRandomValues(bytes);
 	let text = '';
 	for (const byte of bytes) text += String.fromCharCode(byte);
-	return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	return btoa(text)
+		.replace(B64_PLUS_RE, '-')
+		.replace(B64_SLASH_RE, '_')
+		.replace(B64_PAD_RE, '');
 };
 
-function withTimeout<T>(promise: Promise<T>, ms: number, what: string) {
-	let timer: ReturnType<typeof setTimeout>;
-	return Promise.race([
-		promise.finally(() => clearTimeout(timer)),
-		new Promise<never>((_, reject) => {
-			timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
-		}),
-	]);
+async function withTimeout<T>(
+	promise: Promise<T>,
+	ms: number,
+	what: string,
+): Promise<T> {
+	promise.catch(ignore);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+	});
+	try {
+		return await Promise.race([promise, timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 interface Instance {
@@ -289,6 +313,7 @@ export class ServiceWorkers {
 	#env?: Environment;
 	#db?: Promise<IDBPDatabase>;
 	#loaded?: Promise<void>;
+	#pruning?: Promise<void>;
 	readonly #registrations = new Map<string, RegistrationRecord>();
 	/** which registration (scope) controls each client */
 	readonly #controlled = new Map<string, string>();
@@ -307,44 +332,60 @@ export class ServiceWorkers {
 	}
 
 	#open(): Promise<IDBPDatabase> {
-		this.#db ??= openStoreDB('stompServiceWorkers', 1, {
-			upgrade: (db) => {
-				db.createObjectStore('registrations');
-				db.createObjectStore('scripts');
-				db.createObjectStore('controlled');
-			},
-		});
+		if (!this.#db) {
+			const pending = openStoreDB('stompServiceWorkers', 1, {
+				upgrade: (db) => {
+					db.createObjectStore('registrations');
+					db.createObjectStore('scripts');
+					db.createObjectStore('controlled');
+				},
+			});
+			pending.catch(() => {
+				if (this.#db === pending) this.#db = undefined;
+			});
+			this.#db = pending;
+		}
 		return this.#db;
 	}
 
 	/** every registration and controlled client, once per worker start */
 	#load(): Promise<void> {
-		this.#loaded ??= (async () => {
-			const db = await this.#open();
-			const records = (await db.getAll(
-				'registrations',
-			)) as RegistrationRecord[];
-			const keys = (await db.getAllKeys('controlled')) as string[];
-			const scopes = (await db.getAll('controlled')) as {
-				scope: string;
-			}[];
-			for (const [index, key] of keys.entries())
-				this.#controlled.set(key, scopes[index].scope);
-			for (const record of records) {
-				// an install or activation the last worker did not finish: an
-				// installing version is gone (the spec's discard on restart), an
-				// activating one went on to be active
-				if (record.installing) {
-					await db.delete('scripts', record.installing.id);
-					record.installing = null;
+		if (!this.#loaded) {
+			const pending = (async () => {
+				const db = await this.#open();
+				const records = (await db.getAll(
+					'registrations',
+				)) as RegistrationRecord[];
+				const keys = (await db.getAllKeys('controlled')) as string[];
+				const scopes = (await db.getAll('controlled')) as {
+					scope: string;
+				}[];
+				for (const [index, key] of keys.entries())
+					this.#controlled.set(key, scopes[index].scope);
+				for (const record of records) {
+					// an install or activation the last worker did not finish: an
+					// installing version is gone (the spec's discard on restart), an
+					// activating one went on to be active
+					let changed = false;
+					if (record.installing) {
+						await db.delete('scripts', record.installing.id);
+						record.installing = null;
+						changed = true;
+					}
+					if (record.active?.state === 'activating') {
+						record.active.state = 'activated';
+						changed = true;
+					}
+					const key = recordKey(record);
+					this.#registrations.set(key, record);
+					if (changed) await db.put('registrations', record, key);
 				}
-				if (record.active?.state === 'activating')
-					record.active.state = 'activated';
-				this.#registrations.set(recordKey(record), record);
-				await db.put('registrations', record, recordKey(record));
-			}
-		})();
-		this.#loaded.catch(() => (this.#loaded = undefined));
+			})();
+			pending.catch(() => {
+				if (this.#loaded === pending) this.#loaded = undefined;
+			});
+			this.#loaded = pending;
+		}
 		return this.#loaded;
 	}
 
@@ -418,7 +459,7 @@ export class ServiceWorkers {
 			if (instance.scope === recordKey(record) && !instance.dead)
 				instance.rpc
 					.call('steps', { registration: snapshot, steps })
-					.catch(() => {});
+					.catch(ignore);
 	}
 
 	/** @internal ms every page-bound event waits before it goes (config.serviceWorkerEventDelay, tests) */
@@ -443,20 +484,17 @@ export class ServiceWorkers {
 		this.#outbox = this.#outbox
 			.then(() => new Promise((resolve) => setTimeout(resolve, delay)))
 			.then(go, go)
-			.catch(() => {});
+			.catch(ignore);
 	}
 
 	/** every window client of storage key `owner` (and those whose URL names no site, which drop it themselves) */
 	async #broadcast(owner: string, event: PageEvent) {
-		for (const client of await self.clients.matchAll({
-			type: 'window',
-			includeUncontrolled: true,
-		})) {
+		for (const client of await self.clients.matchAll(WINDOW_CLIENTS_OPTIONS)) {
 			const described = this.#env?.describeClient
 				? await this.#env.describeClient(client)
 				: (this.#env?.describe(client.url) ?? null);
 			if (described && ownerOf(described) !== owner) continue;
-			if (!described && !/^about:(blank|srcdoc)/.test(client.url)) continue;
+			if (!described && !ABOUT_DOC_RE.test(client.url)) continue;
 			this.#send(client, event);
 		}
 	}
@@ -506,30 +544,37 @@ export class ServiceWorkers {
 			{ scope: recordKey(record), at: Date.now() },
 			clientId,
 		);
-		if (this.#controlled.size > CONTROLLED_KEPT) this.#prune();
+		if (this.#controlled.size > CONTROLLED_KEPT)
+			void this.#prune().catch(ignore);
 	}
 
 	/** forget the clients that are gone */
-	async #prune() {
-		const live = new Set(
-			(
-				await self.clients.matchAll({ includeUncontrolled: true, type: 'all' })
-			).map((client) => client.id),
-		);
-		const db = await this.#open();
-		for (const id of [...this.#controlled.keys()])
-			if (!live.has(id)) {
-				this.#controlled.delete(id);
-				await db.delete('controlled', id);
-			}
+	#prune(): Promise<void> {
+		if (this.#pruning) return this.#pruning;
+		const pending = (async () => {
+			const live = new Set(
+				(await self.clients.matchAll(MATCH_ALL_OPTIONS)).map(
+					(client) => client.id,
+				),
+			);
+			const db = await this.#open();
+			for (const id of [...this.#controlled.keys()])
+				if (!live.has(id)) {
+					this.#controlled.delete(id);
+					await db.delete('controlled', id);
+				}
+		})();
+		const clear = () => {
+			if (this.#pruning === pending) this.#pruning = undefined;
+		};
+		pending.then(clear, clear);
+		this.#pruning = pending;
+		return pending;
 	}
 
 	/** the live clients (windows and workers) a registration controls */
 	async #liveControlled(record: RegistrationRecord): Promise<Client[]> {
-		const all = await self.clients.matchAll({
-			includeUncontrolled: true,
-			type: 'all',
-		});
+		const all = await self.clients.matchAll(MATCH_ALL_OPTIONS);
 		return all.filter(
 			(client) =>
 				this.#controlled.get(client.id) === recordKey(record) &&
@@ -582,10 +627,7 @@ export class ServiceWorkers {
 
 	/** whether a window that is no proxied page (the host's) has focus */
 	async #hostFocused(): Promise<boolean> {
-		for (const client of await self.clients.matchAll({
-			type: 'window',
-			includeUncontrolled: true,
-		})) {
+		for (const client of await self.clients.matchAll(WINDOW_CLIENTS_OPTIONS)) {
 			const described = this.#env?.describeClient
 				? await this.#env.describeClient(client)
 				: (this.#env?.describe(client.url) ?? null);
@@ -608,7 +650,7 @@ export class ServiceWorkers {
 		const run = previous.then(job);
 		const tail = run
 			.then((result) => result.rest)
-			.catch(() => {})
+			.catch(ignore)
 			.finally(() => {
 				if (this.#jobs.get(scope) === tail) this.#jobs.delete(scope);
 			});
@@ -651,7 +693,7 @@ export class ServiceWorkers {
 						'Failed to update a ServiceWorker: The document is in an invalid state.',
 					);
 				const done = this.update(record, host, sender.clientId, true);
-				waitUntil(done.catch(() => {}));
+				waitUntil(done.catch(ignore));
 				await done;
 				// the page's registration object catches up to this before the
 				// update() promise resolves (its installing, natively set by then)
@@ -687,7 +729,7 @@ export class ServiceWorkers {
 					},
 					ports,
 				});
-				waitUntil(deliver.catch(() => {}));
+				waitUntil(deliver.catch(ignore));
 				return null;
 			}
 			case 'preload': {

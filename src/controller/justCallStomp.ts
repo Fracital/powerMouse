@@ -444,20 +444,34 @@ function isForeignCallDocument(frame: HTMLIFrameElement): boolean {
 	}
 }
 
-function pageLoad(element: HTMLIFrameElement): Promise<void> {
+function pageLoad(
+	element: HTMLIFrameElement,
+	signal?: AbortSignal,
+): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const timer = setTimeout(
-			() => reject(new Error('The call page did not load')),
-			PAGE_WAIT_MS,
-		);
-		element.addEventListener(
-			'load',
-			() => {
-				clearTimeout(timer);
-				resolve();
-			},
-			{ once: true },
-		);
+		if (signal?.aborted) {
+			reject(STOPPED);
+			return;
+		}
+		const cleanup = () => {
+			clearTimeout(timer);
+			element.removeEventListener('load', onLoad);
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const onLoad = () => {
+			cleanup();
+			resolve();
+		};
+		const onAbort = () => {
+			cleanup();
+			reject(STOPPED);
+		};
+		const timer = setTimeout(() => {
+			cleanup();
+			reject(new Error('The call page did not load'));
+		}, PAGE_WAIT_MS);
+		element.addEventListener('load', onLoad, { once: true });
+		signal?.addEventListener('abort', onAbort, { once: true });
 	});
 }
 
@@ -471,20 +485,40 @@ function pageLoad(element: HTMLIFrameElement): Promise<void> {
  * or stops answering the host's pings once its call is out) ends the call
  * then: null before it said it was ready, a failure after. Anything else the port hears is dropped.
  */
-function dial(port: MessagePort, call: object): Promise<CallAnswer | null> {
+function dial(
+	port: MessagePort,
+	call: object,
+	signal?: AbortSignal,
+): Promise<CallAnswer | null> {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(STOPPED);
+			return;
+		}
 		let ready = false;
 		let settled = false;
-		const fail = (why: string) => {
-			settled = true;
+		const cleanup = () => {
 			clearInterval(beat);
 			clearTimeout(timer);
 			port.onmessage = null;
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const fail = (why: string) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
 			reject(new Error(why));
 		};
-		let timer = setTimeout(() => {
+		const onAbort = () => {
+			if (settled) return;
 			settled = true;
-			port.onmessage = null;
+			cleanup();
+			reject(STOPPED);
+		};
+		let timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			cleanup();
 			resolve(null);
 		}, PAGE_WAIT_MS);
 		// the call page gone: it says so (its document went), or, once its
@@ -499,21 +533,22 @@ function dial(port: MessagePort, call: object): Promise<CallAnswer | null> {
 			if (settled) return clearInterval(beat);
 			if (!ready) return;
 			if (asked) {
-				if (Date.now() - asked > CALL_GONE_MS) gone();
+				if (performance.now() - asked > CALL_GONE_MS) gone();
 				return;
 			}
-			asked = Date.now();
+			asked = performance.now();
 			port.postMessage({ ping: ++pings });
 		}, CALL_PING_MS);
 		const gone = () => {
 			if (settled) return;
 			if (ready) return fail('The call page went before it answered');
 			settled = true;
-			clearTimeout(timer);
-			port.onmessage = null;
+			cleanup();
 			resolve(null);
 		};
+		signal?.addEventListener('abort', onAbort, { once: true });
 		port.onmessage = ({ data }) => {
+			if (settled) return;
 			if (data?.gone === true) return gone();
 			if (Number.isInteger(data?.pong)) {
 				asked = 0;
@@ -533,9 +568,7 @@ function dial(port: MessagePort, call: object): Promise<CallAnswer | null> {
 			const answer = callAnswerOf(data);
 			if (!answer) return;
 			settled = true;
-			clearInterval(beat);
-			clearTimeout(timer);
-			port.onmessage = null;
+			cleanup();
 			resolve(answer);
 		};
 	});
@@ -758,7 +791,11 @@ export class CalledFrame {
 		this.#port?.postMessage({ stop: true });
 		if (!pending?.routed) return;
 		// (its request may reach the worker after this)
-		this.#stopped.set(pending.routed.split('#')[0], Date.now() + EARLY_STOP_MS);
+		const now = performance.now();
+		for (const [route, untilAt] of this.#stopped) {
+			if (now >= untilAt) this.#stopped.delete(route);
+		}
+		this.#stopped.set(pending.routed.split('#')[0], now + EARLY_STOP_MS);
 		await this.controller.stopNavigation(pending.routed, true).catch(() => {});
 	}
 	/** an entry as a document is told it */
@@ -941,9 +978,13 @@ export class CalledFrame {
 		const old = frame.element;
 		// the tab loads from now (the host's go(), a page's own navigation)
 		frame.dispatchEvent(new CustomEvent('dial', { detail: { url } }));
+		let activeAttempt: AbortController | null = null;
 		let cancel!: () => void;
 		const cancelled = new Promise<never>((_, reject) => {
-			cancel = () => reject(STOPPED);
+			cancel = () => {
+				activeAttempt?.abort();
+				reject(STOPPED);
+			};
 		});
 		cancelled.catch(() => {});
 		const pending = { cancel, routed: null as string | null };
@@ -1008,7 +1049,7 @@ export class CalledFrame {
 			const stopped = this.#stopped.get(key);
 			if (stopped !== undefined) {
 				this.#stopped.delete(key);
-				if (Date.now() < stopped)
+				if (performance.now() < stopped)
 					await until(controller.navigationSent(routed).catch(() => {}));
 			}
 			let refusals = 0;
@@ -1058,14 +1099,17 @@ export class CalledFrame {
 				old.after(fresh);
 				const channel = new MessageChannel();
 				port = channel.port1;
+				const attempt = new AbortController();
+				activeAttempt = attempt;
+				let transferred = false;
 				let heard: CallAnswer | null = null;
 				let again = false;
 				try {
 					const loaded = await until(
-						pageLoad(fresh).then(
+						pageLoad(fresh, attempt.signal).then(
 							() => true,
 							(error) => {
-								if (at === ownOrigin()) throw error;
+								if (error === STOPPED || at === ownOrigin()) throw error;
 								return false;
 							},
 						),
@@ -1075,21 +1119,28 @@ export class CalledFrame {
 						pending.routed = routed;
 						// (a file: page's frames, offline.html's, are of an origin
 						// that reads "null", which no target names)
-						fresh.contentWindow!.postMessage(
+						const target = fresh.contentWindow;
+						if (!target) throw new Error('The call page went before the call');
+						target.postMessage(
 							{ [CALL_MESSAGE]: token },
 							location.protocol === 'file:' ? '*' : at,
 							[channel.port2],
 						);
+						transferred = true;
 						heard = await until(
-							dial(port, {
-								routed,
-								type: how.type,
-								method: how.method ?? 'GET',
-								body: how.body ?? null,
-								referrer: sent ? on(at, sent) : '',
-								...(how.contentType && { contentType: how.contentType }),
-								...(how.policy && { policy: how.policy }),
-							}),
+							dial(
+								port,
+								{
+									routed,
+									type: how.type,
+									method: how.method ?? 'GET',
+									body: how.body ?? null,
+									referrer: sent ? on(at, sent) : '',
+									...(how.contentType && { contentType: how.contentType }),
+									...(how.policy && { policy: how.policy }),
+								},
+								attempt.signal,
+							),
 						);
 					}
 					if (!heard && at === ownOrigin()) {
@@ -1116,6 +1167,10 @@ export class CalledFrame {
 					fresh.remove();
 					port.close();
 					throw error;
+				} finally {
+					attempt.abort();
+					if (activeAttempt === attempt) activeAttempt = null;
+					if (!transferred) channel.port2.close();
 				}
 				if (again) {
 					fresh.remove();
@@ -1195,15 +1250,23 @@ export class CalledFrame {
 				port.postMessage({
 					save: downloadName(got.disposition, got.url || url),
 				});
+				let saveTimer: ReturnType<typeof setTimeout> | undefined;
 				void Promise.race([
 					done,
-					new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS)),
-				]).then(() =>
-					setTimeout(() => {
-						fresh.remove();
-						port.close();
-					}, SAVE_KEPT_MS),
-				);
+					new Promise<void>((resolve) => {
+						saveTimer = setTimeout(() => {
+							port.onmessage = null;
+							resolve();
+						}, SAVE_WAIT_MS);
+					}),
+				])
+					.finally(() => clearTimeout(saveTimer))
+					.then(() =>
+						setTimeout(() => {
+							fresh.remove();
+							port.close();
+						}, SAVE_KEPT_MS),
+					);
 			} else {
 				fresh.remove();
 				port.close();
