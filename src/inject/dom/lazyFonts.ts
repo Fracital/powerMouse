@@ -40,6 +40,9 @@ export interface LazyFontsTaken {
 const EMPTY_FONT =
 	'd09GMgABAAAAAAC8AAoAAAAAAfgAAAB2AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAALAoUMgE2AiQDBAsEAAQgBQYHIBthAfifBXZbWmcYes/SVo/G0fN4sHv7KwkKgjCywGMKxBJcc4jw1GsExNda9TUMG3CcQ6Qa0nIGgMAFlUb9XGzxEb69wcLgaYSn7YVlwTmcI0BgIQw2YIOmbgoI8Z3cm/GAv379EsYCIRBIAICEkBFYAADgagA=';
 const SENTINEL = /data:font\/woff2;s=\d+;base64,[\w+/=]+/g;
+const QUOTES_RE = /["']/g;
+const WS_RE = /\s+/g;
+const EMPTY: string[] = [];
 const FONT_FAMILY_RE = /[{;]\s*font-family:\s*([^;]*);/;
 const FONT_STYLE_RE = /[{;]\s*font-style:\s*([^;]*);/;
 const FONT_WEIGHT_RE = /[{;]\s*font-weight:\s*([^;]*);/;
@@ -47,11 +50,15 @@ const FONT_STRETCH_RE = /[{;]\s*font-stretch:\s*([^;]*);/;
 const UNICODE_RANGE_RE = /[{;]\s*unicode-range:\s*([^;]*);/;
 
 /** a face's descriptors as the set's FontFace and the rule's declarations both serialise them */
-const key = (values: string[]) =>
-	values
-		.map((value) => value.replace(/["']/g, '').replace(/\s+/g, ' ').trim())
-		.join('|')
-		.toLowerCase();
+const norm = (value: string) =>
+	value.replace(QUOTES_RE, '').replace(WS_RE, ' ').trim().toLowerCase();
+const faceKey = (
+	fam: string,
+	style: string,
+	weight: string,
+	stretch: string,
+	range: string,
+) => `${fam}|${norm(style)}|${norm(weight)}|${norm(stretch)}|${norm(range)}`;
 
 interface Pending {
 	/** the route the sentinel stands for */
@@ -99,9 +106,8 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 				return;
 			}
 	};
-	const wrap = client
-		.getModule(ProxyModule)!
-		.wrapFunction.bind(client.getModule(ProxyModule)!);
+	const proxy = client.getModule(ProxyModule)!;
+	const wrap = proxy.wrapFunction.bind(proxy);
 	const pending = new Map<string, Pending>();
 	// the swap of each face's first sentinel while it is under way
 	const swapping = new Map<string, Promise<void>>();
@@ -122,22 +128,31 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 						// the descriptors as the browser serialises the rule (the
 						// readback modules wrap its declarations)
 						const text = taken.textOf(rule);
-						const family = FONT_FAMILY_RE.exec(text)?.[1] ?? '';
+						const family = norm(FONT_FAMILY_RE.exec(text)?.[1] ?? '');
+						let sentinels = EMPTY;
+						if (text.includes('data:font/woff2;s=')) {
+							SENTINEL.lastIndex = 0;
+							let m: RegExpExecArray | null;
+							while ((m = SENTINEL.exec(text))) {
+								if (pending.has(m[0])) {
+									if (sentinels === EMPTY) sentinels = [m[0]];
+									else sentinels.push(m[0]);
+								}
+							}
+						}
 						all.push({
 							rule,
 							container,
 							sheet,
-							family: key([family]),
-							key: key([
+							family,
+							key: faceKey(
 								family,
 								FONT_STYLE_RE.exec(text)?.[1] ?? 'normal',
 								FONT_WEIGHT_RE.exec(text)?.[1] ?? 'normal',
 								FONT_STRETCH_RE.exec(text)?.[1] ?? 'normal',
 								UNICODE_RANGE_RE.exec(text)?.[1] ?? 'U+0-10FFFF',
-							]),
-							sentinels: (text.match(SENTINEL) ?? []).filter((url) =>
-								pending.has(url),
 							),
+							sentinels,
 						});
 					} else if (rule instanceof CSSImportRule) {
 						if (rule.styleSheet) walk(rule.styleSheet, rule.styleSheet);
@@ -148,10 +163,18 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 			}
 		};
 		const doc = realm.document;
-		for (const sheets of [doc.styleSheets, doc.adoptedStyleSheets ?? []])
-			for (let i = 0; i < sheets.length; i++)
+		const sheets = doc.styleSheets;
+		for (let i = 0; i < sheets.length; i++)
+			try {
+				walk(sheets[i], sheets[i]);
+			} catch (error) {
+				// another origin's
+			}
+		const adopted = doc.adoptedStyleSheets;
+		if (adopted)
+			for (let i = 0; i < adopted.length; i++)
 				try {
-					walk(sheets[i], sheets[i]);
+					walk(adopted[i], adopted[i]);
 				} catch (error) {
 					// another origin's
 				}
@@ -186,27 +209,36 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 	};
 
 	/** the swaps the browser's loads of `loaded` call for */
-	const need = (loaded: FontFace[]): Promise<void>[] => {
+	const need = (loaded: readonly FontFace[]): Promise<void>[] => {
 		if (!pending.size || !loaded.length) return [];
 		const all = faces();
 		const started = new Set<Promise<void>>();
-		for (const face of loaded) {
-			const family = key([face.family]);
-			const exact = key([
-				face.family,
+		for (let i = 0; i < loaded.length; i++) {
+			const face = loaded[i];
+			const family = norm(face.family);
+			const exact = faceKey(
+				family,
 				face.style,
 				face.weight,
 				face.stretch,
 				face.unicodeRange,
-			]);
+			);
 			// a face no rule's descriptors read as: every one of its family
-			const known = all.some((rule) => rule.key === exact);
-			for (const rule of all)
+			let known = false;
+			for (let j = 0; j < all.length; j++) {
+				if (all[j].key === exact) {
+					known = true;
+					break;
+				}
+			}
+			for (let j = 0; j < all.length; j++) {
+				const rule = all[j];
 				if (
 					rule.sentinels.length &&
 					(known ? rule.key === exact : rule.family === family)
 				)
 					started.add(swap(rule));
+			}
 		}
 		return [...started];
 	};
@@ -223,7 +255,9 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 	};
 	Reflect.apply(nativeElement.addEventListener, fonts, [
 		'loadingdone',
-		(event: FontFaceSetLoadEvent) => need([...event.fontfaces]),
+		(event: FontFaceSetLoadEvent) => {
+			if (pending.size) need(event.fontfaces);
+		},
 	]);
 
 	// the set answers once the copies its loads started are in
@@ -240,7 +274,8 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 		...load,
 		value: wrap(load.value!, async (target, that, args) => {
 			const loaded = await Reflect.apply(target, that, args);
-			const started = need([...loaded]);
+			if (!pending.size) return loaded;
+			const started = need(loaded);
 			if (!started.length) return loaded;
 			await Promise.allSettled(started);
 			return Reflect.apply(target, that, args);

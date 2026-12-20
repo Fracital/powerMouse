@@ -42,7 +42,10 @@ interface Relayed {
 	cookies?: [string, string][];
 }
 
-const encoder = new TextEncoder();
+let encoder: TextEncoder | undefined;
+const EMPTY: [] = [];
+const ignore = () => {};
+const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 const publicSuffix = (host: string) => getPublicSuffix(host);
 
 /** the HttpOnly cookies this realm knows: its shell's, with what responses set since */
@@ -86,18 +89,21 @@ export function syncRelay(
 	const cookies = client.getModule(CookiesModule);
 
 	const headers: [string, string][] = [];
-	for (const [name, value] of Object.entries(init.headers ?? {}))
-		// (the proxy's own markers stay here)
-		if (!name.toLowerCase().startsWith('x-stomp-'))
-			for (const one of [value].flat()) headers.push([name, one]);
+	if (init.headers)
+		for (const [name, value] of Object.entries(init.headers))
+			// (the proxy's own markers stay here)
+			if (!name.toLowerCase().startsWith('x-stomp-')) {
+				if (typeof value === 'string') headers.push([name, value]);
+				else
+					for (let i = 0; i < value.length; i++) headers.push([name, value[i]]);
+			}
 	const add = (name: string, value: string) => {
 		if (!headers.some(([other]) => other.toLowerCase() === name))
 			headers.push([name, value]);
 	};
-	const same = getDomain(target.hostname) === getDomain(page.hostname);
 	const site: CookieRequestContext['site'] = !cross
 		? 'same-origin'
-		: same
+		: getDomain(target.hostname) === getDomain(page.hostname)
 			? 'same-site'
 			: 'cross-site';
 	add('accept', '*/*');
@@ -107,19 +113,27 @@ export function syncRelay(
 	if (cross || (method !== 'GET' && method !== 'HEAD'))
 		add('origin', page.origin);
 	// strict-origin-when-cross-origin, the default policy
-	if (page.protocol !== 'https:' || target.protocol === 'https:')
-		add('referer', cross ? `${page.origin}/` : page.href.replace(/#.*$/s, ''));
+	if (page.protocol !== 'https:' || target.protocol === 'https:') {
+		let referer: string;
+		if (cross) referer = `${page.origin}/`;
+		else {
+			const href = page.href;
+			const hash = href.indexOf('#');
+			referer = hash === -1 ? href : href.slice(0, hash);
+		}
+		add('referer', referer);
+	}
 	add('sec-fetch-dest', 'empty');
 	add('sec-fetch-mode', 'cors');
 	add('sec-fetch-site', site);
-	if (!cross || credentials) {
+	if ((!cross || credentials) && (held.length || cookies?.known?.length)) {
 		const context = {
 			partitionKey,
 			site: partitionKey === undefined ? site : ('cross-site' as const),
 		};
 		const now = Date.now();
 		const line = new BrowserCookieArray(
-			...[...held, ...(cookies?.known ?? [])]
+			...[...held, ...(cookies?.known ?? EMPTY)]
 				.filter(
 					(cookie) =>
 						!(cookie.expires !== undefined && cookie.expires <= now) &&
@@ -131,7 +145,7 @@ export function syncRelay(
 	}
 	let body = data.bodyBase64;
 	if (data.body !== undefined) {
-		body = encodeBase64(encoder.encode(data.body));
+		body = encodeBase64((encoder ??= new TextEncoder()).encode(data.body));
 		add('content-type', 'text/plain;charset=UTF-8');
 	}
 
@@ -158,7 +172,7 @@ export function syncRelay(
 			methods,
 			'responseText',
 		)!.get!;
-		answer = JSON.parse(Reflect.apply(text, request, []) as string);
+		answer = JSON.parse(Reflect.apply(text, request, EMPTY) as string);
 	} catch (error) {
 		// no relay on this host, or it could not be reached
 		return failed('The synchronous request could not be relayed');
@@ -166,35 +180,43 @@ export function syncRelay(
 	if (answer.error !== undefined) return failed(answer.error);
 
 	// what the response set: this document knows it now, and the jar soon
-	const set = answer.cookies ?? [];
-	const byURL = new Map<string, string[]>();
-	for (const [url, header] of set) {
-		const cookie = parseCookie(header, new URL(url), publicSuffix, {
-			partitionKey,
-			crossSite: site === 'cross-site',
-		});
-		if (cookie) took([held, cookies?.known], cookie);
-		byURL.set(url, [...(byURL.get(url) ?? []), header]);
+	if (answer.cookies?.length) {
+		const lists = [held, cookies?.known];
+		const byURL = new Map<string, string[]>();
+		for (const [url, header] of answer.cookies) {
+			const cookie = parseCookie(header, new URL(url), publicSuffix, {
+				partitionKey,
+				crossSite: site === 'cross-site',
+			});
+			if (cookie) took(lists, cookie);
+			let list = byURL.get(url);
+			if (!list) byURL.set(url, (list = []));
+			list.push(header);
+		}
+		for (const [url, values] of byURL)
+			client
+				.routedFetch(`${routedPrefix(client)}cookies/set`, {
+					method: 'POST',
+					headers: JSON_HEADERS,
+					body: JSON.stringify([values, url, 'http', partitionKey]),
+				})
+				.catch(ignore)
+				.finally(() => cookies?.invalidate());
 	}
-	for (const [url, values] of byURL)
-		client
-			.routedFetch(`${routedPrefix(client)}cookies/set`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify([values, url, 'http', partitionKey]),
-			})
-			.catch(() => {})
-			.finally(() => cookies?.invalidate());
 
-	const header = (name: string) =>
-		answer.headers.find(([other]) => other === name)?.[1];
-	const allowed = header('access-control-allow-origin');
-	if (
-		cross &&
-		(!(allowed === page.origin || (allowed === '*' && !credentials)) ||
-			(credentials && header('access-control-allow-credentials') !== 'true'))
-	)
-		return failed('The response was refused by CORS');
+	if (cross) {
+		const header = (name: string) => {
+			for (let i = 0; i < answer.headers.length; i++)
+				if (answer.headers[i][0] === name) return answer.headers[i][1];
+			return undefined;
+		};
+		const allowed = header('access-control-allow-origin');
+		if (
+			!(allowed === page.origin || (allowed === '*' && !credentials)) ||
+			(credentials && header('access-control-allow-credentials') !== 'true')
+		)
+			return failed('The response was refused by CORS');
+	}
 	return {
 		base64: answer.body,
 		init: {
