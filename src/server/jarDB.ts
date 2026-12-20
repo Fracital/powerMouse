@@ -101,12 +101,25 @@ export interface JarPort {
 	alive(): Promise<boolean>;
 }
 
+interface BoundPort {
+	jar: JarPort;
+	ac: AbortController;
+}
+
 /** how long a request of the jar may go unanswered before the pages behind the ports are looked at */
 export const JAR_CHECK_MS = 500;
 /** the most handshakes' ports kept: one for each host page open at once, and some */
 const JAR_PORTS_KEPT = 16;
 const returnTrue = () => true;
 const returnFalse = () => false;
+
+function send(port: MessagePort, message: unknown) {
+	try {
+		port.postMessage(message);
+	} catch {
+		// port closed or detached; pending calls retry on a live port
+	}
+}
 
 /**
  * The host's jar as a slot's worker asks it. A slot's worker serves every
@@ -123,56 +136,68 @@ const returnFalse = () => false;
  */
 export class RemoteJar implements JarDB {
 	/** the handshakes' ports, oldest first */
-	#ports: JarPort[] = [];
+	#ports: BoundPort[] = [];
 	/** the port asked */
-	#current: JarPort | null = null;
+	#current: BoundPort | null = null;
 	#next = 0;
 	#pending = new Map<number, Pending>();
 	#checking: ReturnType<typeof setTimeout> | undefined;
+	#inCheck = false;
 	/** the jar changed in another slot's worker */
 	onChanged?: (domain: string) => void;
 	bind(given: JarPort) {
 		const { port } = given;
-		this.#ports.push(given);
-		if (this.#ports.length > JAR_PORTS_KEPT) this.#ports.shift()!.port.close();
-		this.#current = given;
-		port.addEventListener('message', (event) => {
-			const data = event.data as JarReply | JarChanged | null;
-			if (typeof data !== 'object' || data === null) return;
-			if ('jarChanged' in data) {
-				this.onChanged?.(String(data.jarChanged));
-				return;
-			}
-			const pending = this.#pending.get(data.jar);
-			if (!pending) return;
-			this.#pending.delete(data.jar);
-			if (!this.#pending.size && this.#checking !== undefined) {
-				clearTimeout(this.#checking);
-				this.#checking = undefined;
-			}
-			if (data.error === undefined) pending.resolve(data.result);
-			else pending.reject(new Error(data.error));
-		});
+		const ac = new AbortController();
+		const bound: BoundPort = { jar: given, ac };
+		this.#ports.push(bound);
+		if (this.#ports.length > JAR_PORTS_KEPT) {
+			const evicted = this.#ports.shift()!;
+			evicted.ac.abort();
+			evicted.jar.port.close();
+		}
+		this.#current = bound;
+		port.addEventListener(
+			'message',
+			(event) => {
+				const data = event.data as JarReply | JarChanged | null;
+				if (typeof data !== 'object' || data === null) return;
+				if ('jarChanged' in data) {
+					this.onChanged?.(String(data.jarChanged));
+					return;
+				}
+				const pending = this.#pending.get(data.jar);
+				if (!pending) return;
+				this.#pending.delete(data.jar);
+				if (!this.#pending.size && this.#checking !== undefined) {
+					clearTimeout(this.#checking);
+					this.#checking = undefined;
+				}
+				if (data.error === undefined) pending.resolve(data.result);
+				else pending.reject(new Error(data.error));
+			},
+			{ signal: ac.signal },
+		);
 		port.start();
-		for (const { call } of this.#pending.values()) port.postMessage(call);
+		for (const { call } of this.#pending.values()) send(port, call);
 	}
 	/** tell the other slots' workers the jar changed for `domain` */
 	changed(domain: string) {
-		this.#current?.port.postMessage({
-			jarChanged: domain,
-		} satisfies JarChanged);
+		if (this.#current)
+			send(this.#current.jar.port, {
+				jarChanged: domain,
+			} satisfies JarChanged);
 	}
 	#ask(op: JarOp, args: unknown[]): Promise<unknown> {
 		return new Promise((resolve, reject) => {
 			const call: JarCall = { jar: this.#next++, op, args };
 			this.#pending.set(call.jar, { call, resolve, reject });
-			this.#current?.port.postMessage(call);
+			if (this.#current) send(this.#current.jar.port, call);
 			this.#watch();
 		});
 	}
 	/** look at the pages behind the ports once a request has waited JAR_CHECK_MS */
 	#watch() {
-		if (this.#checking !== undefined) return;
+		if (this.#checking !== undefined || this.#inCheck) return;
 		const asked = this.#next;
 		this.#checking = setTimeout(() => {
 			this.#checking = undefined;
@@ -187,29 +212,42 @@ export class RemoteJar implements JarDB {
 	 * come back, and a new handshake asks again anyway)
 	 */
 	async #check(asked: number) {
-		const oldest = this.#pending.keys().next().value;
-		const late = oldest !== undefined && oldest < asked;
-		if (late && this.#current) {
-			const asking = this.#current;
-			if (!(await asking.alive().catch(returnTrue))) {
-				let open: JarPort | null = null;
-				const snapshot = this.#ports.slice();
-				for (let i = snapshot.length - 1; i >= 0; i--) {
-					const other = snapshot[i];
-					if (other === asking) continue;
-					if (await other.alive().catch(returnFalse)) {
-						open = other;
-						break;
+		this.#inCheck = true;
+		try {
+			const oldest = this.#pending.keys().next().value;
+			const late = oldest !== undefined && oldest < asked;
+			if (late && this.#current) {
+				const asking = this.#current;
+				if (!(await asking.jar.alive().catch(returnTrue))) {
+					const dead: BoundPort[] = [asking];
+					let open: BoundPort | null = null;
+					const snapshot = this.#ports.slice();
+					for (let i = snapshot.length - 1; i >= 0; i--) {
+						const other = snapshot[i];
+						if (other === asking) continue;
+						if (await other.jar.alive().catch(returnFalse)) {
+							open = other;
+							break;
+						}
+						dead.push(other);
+					}
+					if (open && this.#current === asking) {
+						for (const stale of dead) {
+							const idx = this.#ports.indexOf(stale);
+							if (idx !== -1) this.#ports.splice(idx, 1);
+							stale.ac.abort();
+							stale.jar.port.close();
+						}
+						this.#current = open;
+						for (const { call } of this.#pending.values())
+							send(open.jar.port, call);
 					}
 				}
-				if (open && this.#current === asking) {
-					this.#current = open;
-					for (const { call } of this.#pending.values())
-						open.port.postMessage(call);
-				}
 			}
+		} finally {
+			this.#inCheck = false;
+			if (this.#pending.size) this.#watch();
 		}
-		if (this.#pending.size) this.#watch();
 	}
 	getAllFromIndex(store: string, index: string, key: string) {
 		return this.#ask('getAllFromIndex', [store, index, key]) as Promise<

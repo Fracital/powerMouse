@@ -10,6 +10,7 @@ import { storeName } from '../profile';
 /** what an id may look like: a path segment that needs no encoding */
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const ID_LENGTH = 8;
+const ID_BYTES = new Uint8Array(ID_LENGTH);
 const ID_ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -23,7 +24,7 @@ export function controllerId(id: string): string {
 }
 
 function mintId(): string {
-	const bytes = crypto.getRandomValues(new Uint8Array(ID_LENGTH));
+	const bytes = crypto.getRandomValues(ID_BYTES);
 	let id = '';
 	for (let i = 0; i < bytes.length; i++)
 		id += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
@@ -141,6 +142,7 @@ const keptIds = (): string[] => {
  * noise, but keep it in step all the same.
  */
 const SEED_KEY = 'anti-fp-seed';
+const SEED_BYTES = new Uint32Array(1);
 
 /**
  * The per-session farbling seed the anti-fingerprint surfaces mix with each
@@ -165,7 +167,7 @@ export function fingerprintSeed(): number {
 	} catch (error) {
 		// no storage: a fresh one below, for this page
 	}
-	const seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+	const seed = crypto.getRandomValues(SEED_BYTES)[0] >>> 0;
 	try {
 		localStorage.setItem(storeName(SEED_KEY), String(seed));
 	} catch (error) {
@@ -187,6 +189,7 @@ const ACCESS_LENGTH = 4;
 const TAG_LENGTH = 12;
 const KEPT_NAME_RE = /^\$[\w$]+$/;
 const DEFAULT_NAME_VALUES = Object.values(DEFAULT_NAMES);
+const EMPTY_TAKEN: readonly string[] = [];
 type KeptNames = Pick<HelperNames, 'access' | 'globalProxy' | 'globalName'>;
 
 function mintName(length: number): string {
@@ -213,7 +216,9 @@ function mintName(length: number): string {
  * ones serve this page alone, as an id does then; they go with the site
  * data (forgetControllerIds).
  */
-export function keptHelperNames(taken: Iterable<string> = []): KeptNames {
+export function keptHelperNames(
+	taken: Iterable<string> = EMPTY_TAKEN,
+): KeptNames {
 	const unusable = new Set(taken);
 	for (let i = 0; i < DEFAULT_NAME_VALUES.length; i++)
 		unusable.add(DEFAULT_NAME_VALUES[i]);
@@ -308,13 +313,22 @@ function raceWithTimeout<T>(
 	onTimeout: () => T,
 ): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(() => resolve(onTimeout()), ms);
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve(onTimeout());
+		}, ms);
 		promise.then(
 			(value) => {
+				if (settled) return;
+				settled = true;
 				clearTimeout(timer);
 				resolve(value);
 			},
 			(error) => {
+				if (settled) return;
+				settled = true;
 				clearTimeout(timer);
 				reject(error);
 			},
@@ -415,36 +429,38 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 				if (!(event as PageTransitionEvent).persisted) done();
 			};
 			RELEASERS.set(id, done);
-			globalThis.addEventListener?.('pagehide', onPageHide);
+			globalThis.addEventListener?.('pagehide', onPageHide, { passive: true });
 		});
 	return new Promise<boolean>((resolve) => {
 		const timeout = wait ? makeLockTimeout(wait) : null;
 		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
 		const finish = (ok: boolean) => {
 			if (settled) return;
 			settled = true;
+			if (timer !== null) clearTimeout(timer);
 			timeout?.cleanup();
 			resolve(ok);
 		};
-		const timer = wait ? setTimeout(() => finish(false), wait + 50) : null;
-		locks
-			.request(
-				`${storeName(KEY)}:${id}`,
-				timeout ? timeout.options : IF_AVAILABLE,
-				(lock) => {
-					if (timer !== null) clearTimeout(timer);
-					if (lock === null) return finish(false);
-					// timeout already fired before the lock grant arrived: release immediately
-					if (settled) return;
-					HELD.add(id);
-					finish(true);
-					return gone();
-				},
-			)
-			.catch(() => {
-				if (timer !== null) clearTimeout(timer);
-				finish(false);
-			});
+		timer = wait ? setTimeout(() => finish(false), wait + 50) : null;
+		try {
+			locks
+				.request(
+					`${storeName(KEY)}:${id}`,
+					timeout ? timeout.options : IF_AVAILABLE,
+					(lock) => {
+						if (lock === null) return finish(false);
+						// timeout already fired before the lock grant arrived: release immediately
+						if (settled) return;
+						HELD.add(id);
+						finish(true);
+						return gone();
+					},
+				)
+				.catch(() => finish(false));
+		} catch {
+			finish(false);
+		}
 	});
 }
 
