@@ -27,6 +27,18 @@ import {
 	PASSKEYS_FACTORY,
 } from '../version';
 
+const DEFERRED_PATTERNS: readonly [string, string, string][] = [
+	ACTIVATION_FACTORY,
+	PASSKEYS_FACTORY,
+	DEFERRED_FACTORY,
+].map((name): [string, string, string] => [
+	name,
+	`\nglobalThis.${name}=`,
+	`\n${name}=`,
+]);
+const LIGHT_GLOBAL = `globalThis.${LIGHT_FACTORY}=`;
+const LIGHT_LOCAL = `${LIGHT_FACTORY}=`;
+
 /**
  * The light library's statement and the deferred ones of the library's
  * file, each by its name (build.js writes each deferred one after a line
@@ -39,9 +51,9 @@ function statements(
 ): [light: string, deferred: Record<string, string> | null] {
 	const deferred: Record<string, string> = Object.create(null);
 	let end = file.length;
-	for (const name of [ACTIVATION_FACTORY, PASSKEYS_FACTORY, DEFERRED_FACTORY]) {
-		let at = file.lastIndexOf(`\nglobalThis.${name}=`, end);
-		if (at === -1) at = file.lastIndexOf(`\n${name}=`, end);
+	for (const [name, globalNeedle, bareNeedle] of DEFERRED_PATTERNS) {
+		let at = file.lastIndexOf(globalNeedle, end);
+		if (at === -1) at = file.lastIndexOf(bareNeedle, end);
 		if (at === -1) continue;
 		deferred[name] = file.slice(at + 1, end);
 		end = at;
@@ -62,13 +74,23 @@ export function shareSlotLibrary(
 	file: string | null,
 	config: object | null | undefined,
 ): boolean {
-	if (typeof file !== 'string') return false;
+	if (
+		typeof file !== 'string' ||
+		!file ||
+		typeof window === 'undefined' ||
+		typeof document === 'undefined'
+	) {
+		return false;
+	}
 	try {
+		const key = slotLibraryName(helperNames(config).client);
+		const existing = Object.getOwnPropertyDescriptor(window, key);
+		if (existing && !existing.configurable) {
+			return (existing.value as SlotShare | undefined)?.build === BUILD;
+		}
 		const [light, deferred] = statements(file);
-		const local = light.replace(
-			`globalThis.${LIGHT_FACTORY}=`,
-			`${LIGHT_FACTORY}=`,
-		);
+		if (!light) return false;
+		const local = light.replace(LIGHT_GLOBAL, LIGHT_LOCAL);
 		const factory = new Function(
 			LIGHT_FACTORY,
 			`${local}\n;return ${LIGHT_FACTORY};`,
@@ -85,16 +107,12 @@ export function shareSlotLibrary(
 			light,
 			deferred,
 		});
-		return Reflect.defineProperty(
-			window,
-			slotLibraryName(helperNames(config).client),
-			{
-				value: share,
-				enumerable: false,
-				writable: false,
-				configurable: false,
-			},
-		);
+		return Reflect.defineProperty(window, key, {
+			value: share,
+			enumerable: false,
+			writable: false,
+			configurable: false,
+		});
 	} catch (error) {
 		console.warn('Stomp: the slot could not share a rewriter library', error);
 		return false;
