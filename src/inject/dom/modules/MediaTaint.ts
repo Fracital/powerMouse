@@ -7,6 +7,11 @@ import CanvasTaintModule from './CanvasTaint';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
+const EMPTY: unknown[] = [];
+const FALSE_ARG: unknown[] = [false];
+const LOAD_START = ['loadstart', 'emptied'];
+const LOAD_READY = ['loadedmetadata', 'loadeddata', 'canplay', 'playing'];
+
 /**
  * What leaves a canvas or a media element as a stream or as sound. Every
  * route is same-origin to the browser, so it captures a tainted canvas, a
@@ -45,20 +50,24 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			withStack(new global.DOMException(message, 'SecurityError'));
 		const getter = (proto: object, name: string) =>
 			Reflect.getOwnPropertyDescriptor(proto, name)!.get as Method;
-		const call = (method: Method, that: unknown, ...args: unknown[]) =>
-			Reflect.apply(method, that, args);
 
 		const getTracks = streamProto.getTracks as Method;
 		const stop = trackProto.stop as Method;
 		const enabled = Reflect.getOwnPropertyDescriptor(trackProto, 'enabled')!;
 		shared.stopTrack ??= (track) => {
 			try {
-				call(stop, track);
+				Reflect.apply(stop, track, EMPTY);
 			} catch (error) {
 				// not a track any more
 			}
 		};
 		/** `tracks` carry what `source` (a canvas, a media element) shows */
+		const deriveOne = (source: object, track: object) => {
+			let all = shared.sourceTracks.get(source);
+			if (!all) shared.sourceTracks.set(source, (all = new Set()));
+			all.add(track);
+			shared.trackSources.set(track, source);
+		};
 		const derive = (source: object, tracks: object[]) => {
 			let all = shared.sourceTracks.get(source);
 			if (!all) shared.sourceTracks.set(source, (all = new Set()));
@@ -77,7 +86,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			(target, that, args) => {
 				const clone = Reflect.apply(target, that, args);
 				const source = shared.trackSources.get(that as object);
-				if (source) derive(source, [clone]);
+				if (source) deriveOne(source, clone);
 				return clone;
 			},
 		);
@@ -86,11 +95,11 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			(target, that, args) => {
 				const clone = Reflect.apply(target, that, args);
 				// a stream's clone holds a clone of each track, in its order
-				const from = call(getTracks, that) as object[];
-				const to = call(getTracks, clone) as object[];
+				const from = Reflect.apply(getTracks, that, EMPTY) as object[];
+				const to = Reflect.apply(getTracks, clone, EMPTY) as object[];
 				for (let i = 0; i < from.length && i < to.length; i++) {
 					const source = shared.trackSources.get(from[i]);
-					if (source) derive(source, [to[i]]);
+					if (source) deriveOne(source, to[i]);
 				}
 				return clone;
 			},
@@ -109,11 +118,11 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			set: proxyModule.wrapFunction(enabled.set!, (target, that, args) => {
 				if (!held.has(that as object)) return Reflect.apply(target, that, args);
 				// validated and converted as natively, and kept off
-				const before = Reflect.apply(enabled.get!, that as object, []);
+				const before = Reflect.apply(enabled.get!, that as object, EMPTY);
 				Reflect.apply(target, that, args);
 				held.set(
 					that as object,
-					Reflect.apply(enabled.get!, that as object, []) as boolean,
+					Reflect.apply(enabled.get!, that as object, EMPTY) as boolean,
 				);
 				Reflect.apply(target, that, [before]);
 				return undefined;
@@ -134,7 +143,10 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 							"Failed to execute 'captureStream' on 'HTMLCanvasElement': Canvas is not origin-clean.",
 						);
 					const stream = Reflect.apply(target, that, args);
-					derive(that as object, call(getTracks, stream) as object[]);
+					derive(
+						that as object,
+						Reflect.apply(getTracks, stream, EMPTY) as object[],
+					);
 					return stream;
 				},
 			);
@@ -152,47 +164,48 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 		const close = (element: object) => {
 			const state = followed.get(element)!;
 			for (const gate of state.gates) gating.set!(gate, false);
-			for (const track of shared.sourceTracks.get(element) ?? [])
-				if (!held.has(track)) {
-					held.set(track, Reflect.apply(enabled.get!, track, []) as boolean);
-					Reflect.apply(enabled.set!, track, [false]);
-				}
+			const tracks = shared.sourceTracks.get(element);
+			if (tracks)
+				for (const track of tracks)
+					if (!held.has(track)) {
+						held.set(
+							track,
+							Reflect.apply(enabled.get!, track, EMPTY) as boolean,
+						);
+						Reflect.apply(enabled.set!, track, FALSE_ARG);
+					}
 		};
 		/** the element has a load's data: its own flows on, another origin's does not */
 		const settle = (element: object) => {
 			const state = followed.get(element)!;
 			// the browser gave the streams the new load's tracks
 			for (const stream of state.streams)
-				derive(element, call(getTracks, stream) as object[]);
-			if ((call(readyState, element) as number) < 1) return;
+				derive(element, Reflect.apply(getTracks, stream, EMPTY) as object[]);
+			if ((Reflect.apply(readyState, element, EMPTY) as number) < 1) return;
 			const tainted = taints(element);
 			for (const gate of state.gates) gating.set!(gate, !tainted);
 			if (tainted) return end(element);
-			for (const track of shared.sourceTracks.get(element) ?? []) {
-				const own = held.get(track);
-				if (own === undefined) continue;
-				held.delete(track);
-				Reflect.apply(enabled.set!, track, [own]);
-			}
+			const tracks = shared.sourceTracks.get(element);
+			if (tracks)
+				for (const track of tracks) {
+					const own = held.get(track);
+					if (own === undefined) continue;
+					held.delete(track);
+					Reflect.apply(enabled.set!, track, [own]);
+				}
 		};
 		const follow = (element: object) => {
 			let state = followed.get(element);
 			if (state) return state;
 			followed.set(element, (state = { streams: new Set(), gates: new Set() }));
-			canvasTaint.watch(element, ['loadstart', 'emptied'], () =>
-				close(element),
-			);
-			canvasTaint.watch(
-				element,
-				['loadedmetadata', 'loadeddata', 'canplay', 'playing'],
-				() => settle(element),
-			);
+			canvasTaint.watch(element, LOAD_START, () => close(element));
+			canvasTaint.watch(element, LOAD_READY, () => settle(element));
 			return state;
 		};
 		const isMedia = (value: unknown): value is object => {
 			if (value === null || typeof value !== 'object') return false;
 			try {
-				call(readyState, value);
+				Reflect.apply(readyState, value, EMPTY);
 				return true;
 			} catch (error) {
 				return false;
@@ -235,12 +248,16 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			const source = sources.get(gate)!;
 			if (source.open === open) return;
 			source.open = open;
-			call(open ? connect : disconnect, source.node, gate);
+			Reflect.apply(open ? connect : disconnect, source.node, [gate]);
 		};
 		/** a source node of a media element: gated from its first connection on */
 		const adopt = (node: object) => {
-			const element = call(mediaElement, node) as object;
-			const gate = call(createGain, call(context, node)) as object;
+			const element = Reflect.apply(mediaElement, node, EMPTY) as object;
+			const gate = Reflect.apply(
+				createGain,
+				Reflect.apply(context, node, EMPTY),
+				EMPTY,
+			) as object;
 			sources.set(gate, { node, open: false });
 			shared.gates.set(node, gate);
 			follow(element).gates.add(gate);
