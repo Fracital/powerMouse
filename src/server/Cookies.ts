@@ -947,7 +947,7 @@ export default class Cookies {
 		url: URL | string,
 		partitionKey?: string,
 	): Promise<void> {
-		url = new URL(url);
+		if (typeof url === 'string') url = new URL(url);
 		const now = Date.now();
 		const cookie = storeCookie(
 			write,
@@ -977,7 +977,7 @@ export default class Cookies {
 		receipt?: string,
 	): Promise<void> {
 		partitionKey = partitionKeyOf(partitionKey);
-		url = new URL(url);
+		if (typeof url === 'string') url = new URL(url);
 		const now = Date.now();
 
 		if (!Array.isArray(cookies)) {

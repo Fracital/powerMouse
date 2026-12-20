@@ -3220,6 +3220,7 @@ function bundleMap(): Map<string, string> {
 }
 function documentBundle(
 	event: FetchEvent,
+	origin: string,
 	pathname: string,
 	search: string,
 ): boolean {
@@ -3229,9 +3230,9 @@ function documentBundle(
 	if (own === undefined) return false;
 	// its document's head is rewritten once this is answered (streamMarkup)
 	if (event.clientId) bundleRequested(event.clientId);
-	const crossOrigin = new URL(request.url).origin !== self.location.origin;
+	const crossOrigin = origin !== self.location.origin;
 	const targetUrl = crossOrigin
-		? new URL(pathname + search, self.location.origin).href
+		? `${self.location.origin}${pathname}${search}`
 		: request.url;
 	event.respondWith(
 		(async () => {
@@ -3430,7 +3431,7 @@ function sourceFetch(event: FetchEvent, pathname: string): boolean {
 }
 
 function dispatch(event: FetchEvent) {
-	const { pathname, search } = new URL(event.request.url);
+	const { origin, pathname, search } = new URL(event.request.url);
 	if (callPage(event, pathname)) {
 		seenCallPages.add(pathname);
 		return;
@@ -3464,7 +3465,7 @@ function dispatch(event: FetchEvent) {
 	// the host's own (SYNC_RELAY_ROUTE), which no controller's address is
 	if (pathname.startsWith(`${scope}${SYNC_RELAY_ROUTE}/`)) return;
 	if (syncProbe(event, pathname)) return;
-	if (documentBundle(event, pathname, search)) return;
+	if (documentBundle(event, origin, pathname, search)) return;
 	if (sourceFetch(event, pathname)) return;
 	if (srcdocClaim(event, pathname)) return;
 	noteRequest(event.request, event.clientId);
