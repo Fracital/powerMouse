@@ -103,6 +103,8 @@ const hashes = new Map<string, number>();
 
 /** DeprecatedCaseFoldingHash of a field name (ASCII), as WTF keeps it */
 export function blinkHeaderHash(name: string): number {
+	const direct = hashes.get(name);
+	if (direct !== undefined) return direct;
 	const lower = name.toLowerCase();
 	let hash = hashes.get(lower);
 	if (hash !== undefined) return hash;
@@ -132,8 +134,15 @@ function rapidhashSmall(unit: number): number {
 	return Number(mix(a ^ SECRET[0] ^ 2n, b ^ SECRET[1]) & 0xffffffn);
 }
 
+const MAX_ORDER_CACHE = 256;
+const orderCache = new Map<string, string[]>();
+
 /** the names as a Blink HTTPHeaderMap that had them set in this order iterates them */
 export function blinkHeaderMapOrder(names: string[]): string[] {
+	if (names.length <= 1) return names;
+	const key = names.join('\0');
+	const cached = orderCache.get(key);
+	if (cached !== undefined) return cached;
 	let table: (string | undefined)[] = [];
 	let count = 0;
 	const insert = (into: (string | undefined)[], name: string) => {
@@ -156,5 +165,8 @@ export function blinkHeaderMapOrder(names: string[]): string[] {
 			for (const kept of old) if (kept !== undefined) insert(table, kept);
 		}
 	}
-	return table.filter((name): name is string => name !== undefined);
+	const result = table.filter((name): name is string => name !== undefined);
+	if (orderCache.size >= MAX_ORDER_CACHE) orderCache.clear();
+	orderCache.set(key, result);
+	return result;
 }

@@ -44,6 +44,8 @@ function isHttpError(err: unknown): err is HttpError {
 	);
 }
 
+const LITERAL_PREFIX = /^\^\\\/([A-Za-z0-9:_-]+)(?:\\\/|\$)/;
+
 export default class Router {
 	private directory: string;
 	routes: Map<
@@ -54,6 +56,9 @@ export default class Router {
 			context?: RouteContext,
 		) => Promise<Response> | Response
 	>;
+	#buckets = new Map<string, RegExp[]>();
+	#fallback: RegExp[] = [];
+	#indexedSize = -1;
 	/** the host's page for a failed document (createServer sets it from the config) */
 	errorPage?: (
 		request: Request,
@@ -67,12 +72,67 @@ export default class Router {
 		this.directory = directory;
 		this.routes = new Map();
 	}
+	#rebuildIndex(): void {
+		const buckets = new Map<string, RegExp[]>();
+		const fallback: RegExp[] = [];
+		const prefixes = new Map<RegExp, string | null>();
+		const kinds = new Set<string>();
+
+		for (const regex of this.routes.keys()) {
+			const match =
+				regex.flags === '' ? LITERAL_PREFIX.exec(regex.source) : null;
+			if (match) {
+				const kind = match[1];
+				prefixes.set(regex, kind);
+				kinds.add(kind);
+			} else {
+				prefixes.set(regex, null);
+				fallback.push(regex);
+			}
+		}
+
+		for (const kind of kinds) {
+			const list: RegExp[] = [];
+			for (const [regex, prefix] of prefixes) {
+				if (prefix === kind || prefix === null) list.push(regex);
+			}
+			buckets.set(kind, list);
+		}
+
+		this.#buckets = buckets;
+		this.#fallback = fallback;
+		this.#indexedSize = this.routes.size;
+	}
 	private resolveURL(fullURL: string): string {
-		const path = new URL(fullURL).pathname.slice(this.directory.length);
+		let pathname: string;
+		const scheme = fullURL.indexOf('://');
+		if (scheme !== -1) {
+			const slash = fullURL.indexOf('/', scheme + 3);
+			if (slash === -1) {
+				pathname = '/';
+			} else {
+				const query = fullURL.indexOf('?', slash);
+				const hash = fullURL.indexOf('#', slash);
+				const end =
+					query === -1
+						? hash
+						: hash === -1
+							? query
+							: query < hash
+								? query
+								: hash;
+				pathname =
+					end === -1 ? fullURL.slice(slash) : fullURL.slice(slash, end);
+			}
+		} else {
+			pathname = new URL(fullURL).pathname;
+		}
+		const path = pathname.slice(this.directory.length);
 		// a route's kind is matched without the integrity and the cache mark
 		// it carries (src/sri.ts, src/memoryMark.ts)
-		const slash = path.indexOf('/');
-		const kind = slash === -1 ? path : path.slice(0, slash);
+		const kindSlash = path.indexOf('/');
+		const kind = kindSlash === -1 ? path : path.slice(0, kindSlash);
+		if (kind.indexOf(';') === -1) return '/' + path;
 		return (
 			'/' +
 			splitCacheMark(splitIntegrityMark(kind)[0])[0] +
@@ -87,9 +147,17 @@ export default class Router {
 			context?: RouteContext,
 		) => Promise<Response> | Response;
 	} | null {
+		if (this.routes.size !== this.#indexedSize) this.#rebuildIndex();
 		const url = this.resolveURL(fullURL);
-		for (const [regex, handler] of this.routes) {
-			if (regex.test(url)) return { url, handler };
+		const slash = url.indexOf('/', 1);
+		const kind = slash === -1 ? url.slice(1) : url.slice(1, slash);
+		const candidates = this.#buckets.get(kind) ?? this.#fallback;
+		for (let i = 0; i < candidates.length; i++) {
+			const regex = candidates[i];
+			if (regex.test(url)) {
+				const handler = this.routes.get(regex);
+				if (handler) return { url, handler };
+			}
 		}
 		return null;
 	}
