@@ -3,16 +3,19 @@
 // (./deferred.ts), read only when a frame's navigation goes on in a fresh
 // context. Its top level reads no global (./deferredParts.ts).
 
-const REFERRER_POLICIES = [
-	'no-referrer',
-	'no-referrer-when-downgrade',
-	'origin',
-	'origin-when-cross-origin',
-	'same-origin',
-	'strict-origin',
-	'strict-origin-when-cross-origin',
-	'unsafe-url',
-];
+const WS_RE = /\s+/;
+
+const REFERRER_POLICIES: Record<string, ReferrerPolicy> = {
+	__proto__: null,
+	'no-referrer': 'no-referrer',
+	'no-referrer-when-downgrade': 'no-referrer-when-downgrade',
+	origin: 'origin',
+	'origin-when-cross-origin': 'origin-when-cross-origin',
+	'same-origin': 'same-origin',
+	'strict-origin': 'strict-origin',
+	'strict-origin-when-cross-origin': 'strict-origin-when-cross-origin',
+	'unsafe-url': 'unsafe-url',
+} as unknown as Record<string, ReferrerPolicy>;
 
 /**
  * The referrer policy the element that started a navigation asks for
@@ -25,22 +28,29 @@ export function sourcePolicy(
 ): ReferrerPolicy {
 	if (!source) return '';
 	try {
-		const link = source.nodeName === 'A' || source.nodeName === 'AREA';
+		const name = source.nodeName;
+		const link = name === 'A' || name === 'AREA';
 		// a form's submitter: the form's own rel counts
 		const owner = link
 			? source
 			: ((source as HTMLButtonElement).form ?? source);
-		if (
-			(owner.getAttribute('rel') ?? '')
-				.toLowerCase()
-				.split(/\s+/)
-				.includes('noreferrer')
-		)
-			return 'no-referrer';
-		const policy = link
-			? (source.getAttribute('referrerpolicy') ?? '').toLowerCase()
-			: '';
-		if (REFERRER_POLICIES.includes(policy)) return policy as ReferrerPolicy;
+		const rel = owner.getAttribute('rel');
+		if (rel) {
+			const lower = rel.toLowerCase();
+			if (
+				lower === 'noreferrer' ||
+				(lower.includes('noreferrer') &&
+					lower.split(WS_RE).includes('noreferrer'))
+			)
+				return 'no-referrer';
+		}
+		if (link) {
+			const attr = source.getAttribute('referrerpolicy');
+			if (attr) {
+				const matched = REFERRER_POLICIES[attr.toLowerCase()];
+				if (matched) return matched;
+			}
+		}
 	} catch (error) {
 		// an element of another kind: the document's
 	}

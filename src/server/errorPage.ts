@@ -22,12 +22,25 @@ export interface ErrorInfo {
 
 /** every character that could end the script element or break the literal */
 const UNSAFE = /[<>&\u2028\u2029]/g;
+const ESCAPES: Record<string, string> = Object.assign(Object.create(null), {
+	'<': '\\u003c',
+	'>': '\\u003e',
+	'&': '\\u0026',
+	'\u2028': '\\u2028',
+	'\u2029': '\\u2029',
+});
+const escapeChar = (c: string) => ESCAPES[c]!;
+
+const HEAD_TAG_RE = /<head[^>]*>/i;
+const NAVIGATE_KEY = JSON.stringify(NAVIGATE);
+const NO_STORE: RequestInit = { cache: 'no-store' };
+const ERROR_HEADERS = {
+	'content-type': 'text/html; charset=utf-8',
+	'cache-control': 'no-store',
+};
 
 const scriptLiteral = (value: unknown) =>
-	JSON.stringify(value).replace(
-		UNSAFE,
-		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-	);
+	JSON.stringify(value).replace(UNSAFE, escapeChar);
 
 /**
  * The script a page the worker answers a failed document with runs in its
@@ -45,18 +58,25 @@ const scriptLiteral = (value: unknown) =>
  * function: the page's own classic scripts share the global scope.
  */
 export function errorReportScript(url: string, client?: string): string {
-	const info: NavigateInfo = {
-		url,
-		title: '',
-		canGoBack: null,
-		canGoForward: null,
-		icon: null,
-		...(client ? { client } : {}),
-	};
-	const message = {
-		[NAVIGATE]: info,
-		...(client ? { [CLIENT_ID]: client } : {}),
-	};
+	const info: NavigateInfo = client
+		? {
+				url,
+				title: '',
+				canGoBack: null,
+				canGoForward: null,
+				icon: null,
+				client,
+			}
+		: {
+				url,
+				title: '',
+				canGoBack: null,
+				canGoForward: null,
+				icon: null,
+			};
+	const message = client
+		? { [NAVIGATE]: info, [CLIENT_ID]: client }
+		: { [NAVIGATE]: info };
 	return `<script>(() => {
 	const host = top;
 	if (host === self) return;
@@ -67,7 +87,7 @@ export function errorReportScript(url: string, client?: string): string {
 		const title = document.title;
 		if (title === last) return;
 		last = title;
-		message[${JSON.stringify(NAVIGATE)}].title = title;
+		message[${NAVIGATE_KEY}].title = title;
 		try {
 			Reflect.apply(send, host, [message, '*']);
 		} catch (error) {}
@@ -104,7 +124,7 @@ export async function hostErrorPage(
 	try {
 		const target = new URL(config.errorPage, location.origin);
 		if (target.origin !== location.origin) return null;
-		const response = await fetch(target.href, { cache: 'no-store' });
+		const response = await fetch(target.href, NO_STORE);
 		if (!response.ok) return null;
 		const html = await response.text();
 		// under the deployment's name for it (names.error, default stompError)
@@ -113,15 +133,17 @@ export async function hostErrorPage(
 		)}] = ${scriptLiteral(info)};</script>${
 			report ? errorReportScript(info.url, report.client) : ''
 		}`;
-		const body = /<head[^>]*>/i.test(html)
-			? html.replace(/<head[^>]*>/i, (head) => `${head}${script}`)
-			: `${script}${html}`;
+		const headMatch = HEAD_TAG_RE.exec(html);
+		let body: string;
+		if (headMatch) {
+			const end = headMatch.index + headMatch[0].length;
+			body = html.slice(0, end) + script + html.slice(end);
+		} else {
+			body = script + html;
+		}
 		return new Response(body, {
 			status: info.status,
-			headers: {
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'no-store',
-			},
+			headers: ERROR_HEADERS,
 		});
 	} catch (error) {
 		return null;
