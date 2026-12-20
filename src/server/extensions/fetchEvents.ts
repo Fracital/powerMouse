@@ -25,6 +25,9 @@ const MISSED_TAKE_MS = 500;
 const ANSWER_MS = 300_000;
 
 const STATE_KEY = 'fetchEvents';
+const BACKGROUND_PATH = `/${BACKGROUND_PAGE}`;
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+const ignore = () => {};
 
 interface Registration {
 	context: string;
@@ -65,19 +68,14 @@ interface Pending {
 	settle(response: Response | null): void;
 }
 
-const NULL_BODY = [101, 103, 204, 205, 304];
-
 function responseOf(answer: Answer | undefined): Response {
 	if (!answer || !answer.status) return Response.error();
 	try {
-		return new Response(
-			NULL_BODY.includes(answer.status) ? null : answer.body,
-			{
-				status: answer.status,
-				statusText: answer.statusText,
-				headers: answer.headers,
-			},
-		);
+		return new Response(NULL_BODY.has(answer.status) ? null : answer.body, {
+			status: answer.status,
+			statusText: answer.statusText,
+			headers: answer.headers,
+		});
 	} catch (error) {
 		return Response.error();
 	}
@@ -96,20 +94,23 @@ export function workerOf(
 ): string | null {
 	const id = extensionOfHost(url.hostname);
 	if (!id || url.protocol !== 'https:') return null;
+	if (!navigation && client?.origin !== url.origin) return null;
 	const loaded = registry.get(id);
 	const script = loaded?.record.enabled
 		? loaded.record.manifest.background?.service_worker
 		: undefined;
 	if (!script) return null;
-	const own = new Set([`/${serviceWorkerPage(script)}`, `/${BACKGROUND_PAGE}`]);
-	if (navigation) return own.has(url.pathname) ? null : id;
-	return client?.origin === url.origin && !own.has(client.pathname) ? id : null;
+	const path = navigation ? url.pathname : client!.pathname;
+	return path === BACKGROUND_PATH || path === `/${serviceWorkerPage(script)}`
+		? null
+		: id;
 }
 
 export class FetchEvents {
 	#registrations = new Map<string, Registration>();
 	#missed = new Set<string>();
 	#loaded: Promise<void> | null = null;
+	#loadedDone = false;
 	#buses = new Map<string, BroadcastChannel>();
 	#pending = new Map<string, Pending>();
 	#counter = 0;
@@ -126,6 +127,8 @@ export class FetchEvents {
 					);
 			} catch (error) {
 				// no store: what registers from now on
+			} finally {
+				this.#loadedDone = true;
 			}
 		})();
 		return this.#loaded;
@@ -134,7 +137,7 @@ export class FetchEvents {
 	#save() {
 		extensionState
 			.put('_', STATE_KEY, [...this.#registrations.values()])
-			.catch(() => {});
+			.catch(ignore);
 	}
 
 	/** a worker's page has a fetch handler (or no longer has one) */
@@ -144,7 +147,7 @@ export class FetchEvents {
 		extensionId: string,
 		handles: boolean,
 	) {
-		await this.load();
+		if (!this.#loadedDone) await this.load();
 		const key = `${channel}|${extensionId}`;
 		this.#missed.delete(key);
 		if (handles)
@@ -152,18 +155,45 @@ export class FetchEvents {
 		// (a version that no longer listens, whichever page says so)
 		else this.#registrations.delete(key);
 		this.#save();
-		// what waited for a page that was still starting
-		for (const pending of this.#pending.values())
-			if (pending.key === key && !pending.taken)
-				this.#bus(channel, extensionId)?.postMessage(pending.message);
+		if (this.#pending.size > 0) {
+			if (handles) {
+				// what waited for a page that was still starting
+				let bus: BroadcastChannel | null | undefined;
+				for (const pending of this.#pending.values())
+					if (pending.key === key && !pending.taken) {
+						bus ??= this.#bus(channel, extensionId);
+						if (!bus) break;
+						bus.postMessage(pending.message);
+					}
+			} else {
+				for (const pending of this.#pending.values())
+					if (pending.key === key && !pending.taken) pending.settle(null);
+			}
+		}
 	}
 
 	/** an extension went away or was turned off */
 	forget(extensionId: string) {
-		for (const [key, registration] of this.#registrations)
-			if (registration.extensionId === extensionId)
+		const suffix = `|${extensionId}`;
+		let changed = false;
+		for (const key of this.#registrations.keys()) {
+			if (key.endsWith(suffix)) {
 				this.#registrations.delete(key);
-		this.#save();
+				changed = true;
+			}
+		}
+		if (changed) this.#save();
+		for (const key of this.#missed)
+			if (key.endsWith(suffix)) this.#missed.delete(key);
+		for (const [name, bus] of this.#buses) {
+			if (name.endsWith(suffix)) {
+				bus.onmessage = null;
+				bus.close();
+				this.#buses.delete(name);
+			}
+		}
+		for (const pending of this.#pending.values())
+			if (pending.key.endsWith(suffix)) pending.settle(null);
 	}
 
 	#bus(channel: string, extensionId: string): BroadcastChannel | null {
@@ -220,7 +250,7 @@ export class FetchEvents {
 		clientId: string,
 		resultingClientId: string,
 	): Promise<Response | null> {
-		await this.load();
+		if (!this.#loadedDone) await this.load();
 		const key = `${channel}|${extensionId}`;
 		if (!this.#registrations.has(key)) return null;
 		const id = `f${++this.#counter}:${Date.now().toString(36)}`;

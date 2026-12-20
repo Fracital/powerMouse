@@ -73,6 +73,12 @@ export function webRequestType(
 }
 
 const STATE_KEY = 'webRequest';
+const COMPLETE_EVENTS = new Set([
+	'onCompleted',
+	'onErrorOccurred',
+	'onResponseStarted',
+]);
+const ignore = () => {};
 
 export class WebRequests {
 	#registrations = new Map<string, Registration>();
@@ -102,16 +108,28 @@ export class WebRequests {
 	}
 
 	#changed(save = true) {
-		const all = [...this.#registrations.values()];
-		this.any = all.some((registration) => registration.listeners.length > 0);
-		this.completes = all.some((registration) =>
-			registration.listeners.some((listener) =>
-				['onCompleted', 'onErrorOccurred', 'onResponseStarted'].includes(
-					listener.event,
-				),
-			),
-		);
-		if (save) extensionState.put('_', STATE_KEY, all).catch(() => {});
+		let any = false;
+		let completes = false;
+		for (const registration of this.#registrations.values()) {
+			const { listeners } = registration;
+			if (!listeners.length) continue;
+			any = true;
+			if (!completes) {
+				for (let i = 0; i < listeners.length; i++) {
+					if (COMPLETE_EVENTS.has(listeners[i].event)) {
+						completes = true;
+						break;
+					}
+				}
+			}
+			if (any && completes) break;
+		}
+		this.any = any;
+		this.completes = completes;
+		if (save)
+			extensionState
+				.put('_', STATE_KEY, [...this.#registrations.values()])
+				.catch(ignore);
 	}
 
 	/** a background context's listeners, all of them (none: it went away) */
@@ -141,11 +159,23 @@ export class WebRequests {
 	/** an extension went away or was turned off */
 	forget(extensionId: string) {
 		let changed = false;
-		for (const [context, registration] of this.#registrations)
-			if (registration.extensionId === extensionId) {
-				this.#registrations.delete(context);
-				changed = true;
+		for (const [context, registration] of this.#registrations) {
+			if (registration.extensionId !== extensionId) continue;
+			this.#registrations.delete(context);
+			changed = true;
+			if (this.#waiting.size > 0) {
+				const prefix = `${context}:`;
+				for (const [id, resolve] of this.#waiting)
+					if (id.startsWith(prefix)) resolve(null);
 			}
+		}
+		const busSuffix = `|${extensionId}`;
+		for (const [name, bus] of this.#buses) {
+			if (!name.endsWith(busSuffix)) continue;
+			bus.onmessage = null;
+			bus.close();
+			this.#buses.delete(name);
+		}
 		if (changed) this.#changed();
 	}
 
@@ -194,23 +224,37 @@ export class WebRequests {
 		} catch (error) {
 			return null;
 		}
-		const waits: Promise<WebRequestVerdict | null>[] = [];
-		for (const registration of [...this.#registrations.values()]) {
+		let waits: Promise<WebRequestVerdict | null>[] | null = null;
+		for (const registration of this.#registrations.values()) {
 			if (registration.channel !== channel) continue;
 			if (!enabled(registration.extensionId, details.url, details.tabId))
 				continue;
-			const wanted = registration.listeners.filter(
-				(listener) =>
-					listener.event === event &&
-					matchesAny(listener.urls, details.url) &&
-					(!listener.types?.length || listener.types.includes(details.type)),
-			);
-			if (!wanted.length) continue;
-			const blocking = wanted.some((listener) => listener.blocking);
-			const extra = new Set(wanted.flatMap((listener) => listener.extra));
+			const { listeners } = registration;
+			let matched = false;
+			let blocking = false;
+			let wantsReqHeaders = false;
+			let wantsResHeaders = false;
+			for (let i = 0; i < listeners.length; i++) {
+				const listener = listeners[i];
+				if (listener.event !== event) continue;
+				if (listener.types?.length && !listener.types.includes(details.type))
+					continue;
+				if (!matchesAny(listener.urls, details.url)) continue;
+				matched = true;
+				if (listener.blocking) blocking = true;
+				const { extra } = listener;
+				if (extra && (!wantsReqHeaders || !wantsResHeaders)) {
+					for (let j = 0; j < extra.length; j++) {
+						const flag = extra[j];
+						if (flag === 'requestHeaders') wantsReqHeaders = true;
+						else if (flag === 'responseHeaders') wantsResHeaders = true;
+					}
+				}
+			}
+			if (!matched) continue;
 			const told: WebRequestDetails = { ...details };
-			if (!extra.has('requestHeaders')) delete told.requestHeaders;
-			if (!extra.has('responseHeaders')) delete told.responseHeaders;
+			if (!wantsReqHeaders) delete told.requestHeaders;
+			if (!wantsResHeaders) delete told.responseHeaders;
 			delete told.client;
 			const id = `${registration.context}:${++this.#counter}`;
 			const message = {
@@ -230,7 +274,7 @@ export class WebRequests {
 				bus.postMessage(message);
 				continue;
 			}
-			waits.push(
+			(waits ??= []).push(
 				new Promise<WebRequestVerdict | null>((resolve) => {
 					const timer = setTimeout(() => {
 						this.#waiting.delete(id);
@@ -249,24 +293,30 @@ export class WebRequests {
 				}),
 			);
 		}
-		if (!waits.length) return null;
-		const verdicts = (await Promise.all(waits)).filter(
-			(verdict): verdict is WebRequestVerdict => !!verdict,
-		);
-		if (!verdicts.length) return null;
+		if (!waits) return null;
+		const verdicts = await Promise.all(waits);
 		// as Chrome merges: a cancel wins; then the first redirect; the
 		// headers of the last listener that changed them
 		const merged: WebRequestVerdict = {};
-		for (const verdict of verdicts) {
+		let hasMerged = false;
+		for (let i = 0; i < verdicts.length; i++) {
+			const verdict = verdicts[i];
+			if (!verdict) continue;
 			if (verdict.cancel) return { cancel: true };
-			if (verdict.redirectUrl && !merged.redirectUrl)
+			if (verdict.redirectUrl && !merged.redirectUrl) {
 				merged.redirectUrl = verdict.redirectUrl;
-			if (verdict.requestHeaders)
+				hasMerged = true;
+			}
+			if (verdict.requestHeaders) {
 				merged.requestHeaders = verdict.requestHeaders;
-			if (verdict.responseHeaders)
+				hasMerged = true;
+			}
+			if (verdict.responseHeaders) {
 				merged.responseHeaders = verdict.responseHeaders;
+				hasMerged = true;
+			}
 		}
-		return Object.keys(merged).length ? merged : null;
+		return hasMerged ? merged : null;
 	}
 }
 
