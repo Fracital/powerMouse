@@ -7,6 +7,8 @@ import { mayOpenPopup, popupOpened } from './activation';
 import type DocumentClient from './Client';
 import type { HeldClicks } from './heldClicks';
 
+const WS_RE = /\s+/;
+
 /**
  * `link`, clicked (`event`) to open in the browsing context `target` (a
  * new one: a modifier, or a name no frame has), opened as the page's
@@ -20,7 +22,6 @@ export function linkOpens(
 	target: string,
 	sandboxed: boolean,
 ) {
-	const global = client.global;
 	let url: URL;
 	try {
 		url = client.encodingParse(link.getAttribute('href')!, client.baseHref);
@@ -28,7 +29,7 @@ export function linkOpens(
 		// no URL: the click opens nothing, here or in the browser
 		return;
 	}
-	if (!['http:', 'https:'].includes(url.protocol)) return;
+	if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 	if (sandboxed) {
 		// refused by the browser, as natively
 		if (!client.allows('allow-popups')) return;
@@ -41,23 +42,38 @@ export function linkOpens(
 			// origin's when open() returns, which refuses to leave its
 			// opener, and a sandboxed document may navigate only a popup
 			// it is still the opener of
-			const rel = (link.getAttribute('rel') || '').toLowerCase().split(/\s+/);
-			const noopener =
-				rel.includes('noopener') ||
-				rel.includes('noreferrer') ||
-				(target === '_blank' && !rel.includes('opener'));
-			const features =
-				noopener && client.allows('allow-scripts')
-					? [rel.includes('noreferrer') ? 'noreferrer' : 'noopener']
-					: [];
+			let feature: string | undefined;
+			if (client.allows('allow-scripts')) {
+				const relAttr = link.getAttribute('rel');
+				if (relAttr) {
+					const rel = relAttr.toLowerCase().split(WS_RE);
+					let hasNoreferrer = false;
+					let hasNoopener = false;
+					let hasOpener = false;
+					for (let i = 0; i < rel.length; i++) {
+						const token = rel[i];
+						if (token === 'noreferrer') hasNoreferrer = true;
+						else if (token === 'noopener') hasNoopener = true;
+						else if (token === 'opener') hasOpener = true;
+					}
+					if (hasNoreferrer) feature = 'noreferrer';
+					else if (hasNoopener || (target === '_blank' && !hasOpener))
+						feature = 'noopener';
+				} else if (target === '_blank') {
+					feature = 'noopener';
+				}
+			}
+			const openTarget = target || '_blank';
 			clicks.hold(event, () =>
-				global.open(url.href, target || '_blank', ...features),
+				feature
+					? client.global.open(url.href, openTarget, feature)
+					: client.global.open(url.href, openTarget),
 			);
 			return;
 		}
 		if (!client.config.openTab) return;
 	}
-	const href = url.toString();
+	const href = url.href;
 	// as the browser's popup blocker decides once the click went
 	// through the page: none without a transient activation (a
 	// script's click at load opens nothing), one for each
