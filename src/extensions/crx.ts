@@ -1,7 +1,7 @@
 // Reading a .crx (versions 2 and 3) down to its zip, and Chrome's extension
 // id: the first 16 bytes of the SHA-256 of the public key, as hex mapped
 // 0-f to a-p. Ported from STicks (src/crx.ts).
-const MAGIC = 0x34327243; // "Cr24"
+const encoder = new TextEncoder();
 
 export interface CrxParts {
 	zip: Uint8Array;
@@ -17,8 +17,11 @@ export const EXTENSION_ID = /^[a-p]{32}$/;
 /** Chrome's id alphabet over the first 16 bytes of a hash */
 export function idFromBytes(bytes: Uint8Array): string {
 	let id = '';
-	for (const byte of bytes.subarray(0, 16))
+	const end = Math.min(16, bytes.length);
+	for (let i = 0; i < end; i++) {
+		const byte = bytes[i];
 		id += String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15));
+	}
 	return id;
 }
 
@@ -37,7 +40,7 @@ export async function idFromKey(key: Uint8Array): Promise<string> {
  * Chrome's unpacked ids are stable for one path
  */
 export async function idFromText(text: string): Promise<string> {
-	return idFromKey(new TextEncoder().encode(text));
+	return idFromKey(encoder.encode(text));
 }
 
 function readVarint(bytes: Uint8Array, at: number): [number, number] {
@@ -49,6 +52,7 @@ function readVarint(bytes: Uint8Array, at: number): [number, number] {
 		value += (byte & 0x7f) * 2 ** shift;
 		if (!(byte & 0x80)) return [value, at];
 		shift += 7;
+		if (shift > 49) throw new Error('corrupt crx header');
 	}
 }
 
@@ -62,12 +66,18 @@ function protobufField(bytes: Uint8Array, field: number): Uint8Array | null {
 		const number = Math.floor(key / 8);
 		if (type === 2) {
 			const [length, start] = readVarint(bytes, at);
+			if (start + length > bytes.length)
+				throw new Error('truncated crx header');
 			if (number === field) return bytes.subarray(start, start + length);
 			at = start + length;
 		} else if (type === 0) at = readVarint(bytes, at)[1];
-		else if (type === 5) at += 4;
-		else if (type === 1) at += 8;
-		else return null;
+		else if (type === 5) {
+			if (at + 4 > bytes.length) throw new Error('truncated crx header');
+			at += 4;
+		} else if (type === 1) {
+			if (at + 8 > bytes.length) throw new Error('truncated crx header');
+			at += 8;
+		} else return null;
 	}
 	return null;
 }
@@ -76,7 +86,10 @@ function protobufField(bytes: Uint8Array, field: number): Uint8Array | null {
 export function isCrx(bytes: Uint8Array): boolean {
 	return (
 		bytes.length >= 16 &&
-		new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) === MAGIC
+		bytes[0] === 0x43 &&
+		bytes[1] === 0x72 &&
+		bytes[2] === 0x32 &&
+		bytes[3] === 0x34
 	);
 }
 
@@ -88,6 +101,8 @@ export function parseCrx(bytes: Uint8Array): CrxParts {
 	if (version === 2) {
 		const keyLength = view.getUint32(8, true);
 		const signatureLength = view.getUint32(12, true);
+		if (16 + keyLength + signatureLength > bytes.length)
+			throw new Error('truncated crx2 header');
 		return {
 			zip: bytes.subarray(16 + keyLength + signatureLength),
 			crxId: null,
@@ -96,6 +111,8 @@ export function parseCrx(bytes: Uint8Array): CrxParts {
 	}
 	if (version === 3) {
 		const headerLength = view.getUint32(8, true);
+		if (12 + headerLength > bytes.length)
+			throw new Error('truncated crx3 header');
 		const header = bytes.subarray(12, 12 + headerLength);
 		let crxId: string | null = null;
 		try {

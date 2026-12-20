@@ -2,6 +2,35 @@
 // chrome.i18n's message substitution. Ported from STicks (src/manifest.ts).
 import type { Manifest } from './types';
 
+const DOLLAR_DIGIT_RE = /\$(\d)/g;
+const PLACEHOLDER_RE = /\$([a-zA-Z0-9_@]+)\$/g;
+const DOUBLE_DOLLAR_RE = /\$\$/g;
+const MSG_RE = /__MSG_([A-Za-z0-9_@]+)__/g;
+
+function isTrailingComma(text: string, start: number): boolean {
+	for (let i = start; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code === 32 || code === 9 || code === 10 || code === 13) continue;
+		if (code === 47) {
+			const next = text.charCodeAt(i + 1);
+			if (next === 47) {
+				const nl = text.indexOf('\n', i + 2);
+				if (nl < 0) return false;
+				i = nl;
+				continue;
+			}
+			if (next === 42) {
+				const end = text.indexOf('*/', i + 2);
+				if (end < 0) return false;
+				i = end + 1;
+				continue;
+			}
+		}
+		return code === 125 || code === 93;
+	}
+	return false;
+}
+
 /** JSON as extension authors write it: comments, trailing commas and a BOM are allowed */
 export function parseLooseJson(text: string): unknown {
 	let out = '';
@@ -24,8 +53,7 @@ export function parseLooseJson(text: string): unknown {
 			at = text.indexOf('*/', at + 2);
 			if (at < 0) break;
 			at++;
-		} else if (char === ',' && /^\s*[}\]]/.test(text.slice(at + 1, at + 200)))
-			continue;
+		} else if (char === ',' && isTrailingComma(text, at + 1)) continue;
 		else out += char;
 	}
 	return JSON.parse(out);
@@ -63,7 +91,7 @@ export type Messages = Record<string, Message>;
 
 /** a messages.json, keys lowercased (getMessage is case-insensitive) */
 export function normalizeMessages(raw: unknown): Messages {
-	const out: Messages = {};
+	const out: Messages = Object.create(null);
 	if (!raw || typeof raw !== 'object') return out;
 	for (const [key, value] of Object.entries(raw as Record<string, Message>))
 		if (value && typeof value.message === 'string')
@@ -104,14 +132,19 @@ export function getMessage(
 	substitutions: unknown,
 	special: Record<string, string>,
 ): string {
-	const key = String(name);
-	if (key.startsWith('@@')) return special[key.toLowerCase()] ?? '';
+	const lower = String(name).toLowerCase();
+	if (lower.startsWith('@@'))
+		return Object.hasOwn(special, lower) ? special[lower] : '';
 	let entry: Message | undefined;
 	for (const catalog of catalogs) {
-		entry = catalog[key.toLowerCase()];
-		if (entry) break;
+		if (Object.hasOwn(catalog, lower)) {
+			entry = catalog[lower];
+			if (entry) break;
+		}
 	}
 	if (!entry) return '';
+	const msg = entry.message;
+	if (!msg.includes('$')) return msg;
 	const subs = (
 		Array.isArray(substitutions)
 			? substitutions
@@ -121,20 +154,21 @@ export function getMessage(
 	).map(String);
 	const fill = (text: string) =>
 		text.replace(
-			/\$(\d)/g,
+			DOLLAR_DIGIT_RE,
 			(_, digit: string) => subs[Number(digit) - 1] ?? '',
 		);
-	const placeholders: Record<string, string> = {};
-	for (const [placeholder, value] of Object.entries(entry.placeholders ?? {}))
-		placeholders[placeholder.toLowerCase()] = fill(value?.content ?? '');
-	return entry.message
-		.replace(
-			/\$([a-zA-Z0-9_@]+)\$/g,
+	let result = msg;
+	if (entry.placeholders) {
+		const placeholders: Record<string, string> = Object.create(null);
+		for (const [placeholder, value] of Object.entries(entry.placeholders))
+			placeholders[placeholder.toLowerCase()] = fill(value?.content ?? '');
+		result = result.replace(
+			PLACEHOLDER_RE,
 			(whole, placeholder: string) =>
 				placeholders[placeholder.toLowerCase()] ?? whole,
-		)
-		.replace(/\$(\d)/g, (_, digit: string) => subs[Number(digit) - 1] ?? '')
-		.replace(/\$\$/g, '$');
+		);
+	}
+	return fill(result).replace(DOUBLE_DOLLAR_RE, '$');
 }
 
 /** `__MSG_name__` filled in (manifest strings, content-script CSS) */
@@ -143,8 +177,9 @@ export function localize(
 	catalogs: Messages[],
 	special: Record<string, string>,
 ): string {
+	if (!text.includes('__MSG_')) return text;
 	return text.replace(
-		/__MSG_([A-Za-z0-9_@]+)__/g,
+		MSG_RE,
 		(whole, name: string) =>
 			getMessage(catalogs, name, undefined, special) || whole,
 	);
@@ -157,10 +192,23 @@ export function pickIcon(
 ): string | null {
 	if (!icons) return null;
 	if (typeof icons === 'string') return icons;
-	const sizes = Object.keys(icons)
-		.map(Number)
-		.filter(Number.isFinite)
-		.sort((a, b) => a - b);
-	const best = sizes.find((candidate) => candidate >= size) ?? sizes.at(-1);
-	return best === undefined ? null : icons[String(best)];
+	let bestAbove = Infinity;
+	let bestAboveIcon: string | null = null;
+	let largest = -Infinity;
+	let largestIcon: string | null = null;
+	for (const key in icons) {
+		if (!Object.hasOwn(icons, key)) continue;
+		const candidate = Number(key);
+		if (!Number.isFinite(candidate)) continue;
+		const icon = icons[key];
+		if (candidate >= size && candidate < bestAbove) {
+			bestAbove = candidate;
+			bestAboveIcon = icon;
+		}
+		if (candidate > largest) {
+			largest = candidate;
+			largestIcon = icon;
+		}
+	}
+	return bestAboveIcon ?? largestIcon;
 }
