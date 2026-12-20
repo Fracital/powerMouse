@@ -9,14 +9,39 @@ import type Client from '../Client';
 import Module from '../Module';
 import ProxyModule from './Proxy';
 
-const copyBrands = (brands: UserAgentBrand[]) =>
-	brands.map(({ brand, version }) => ({ brand, version }));
+const BRAND_KEYS = ['brands', 'fullVersionList'] as const;
 
-const normalizeBrands = (brands: UserAgentBrand[]) =>
-	brands.map(({ brand, version }) => ({
-		brand: normalizeHeadlessBrand(brand),
-		version,
-	}));
+const copyBrands = (brands: UserAgentBrand[]) => {
+	const len = brands.length;
+	const out = new Array<UserAgentBrand>(len);
+	for (let i = 0; i < len; i++) {
+		const item = brands[i];
+		out[i] = { brand: item.brand, version: item.version };
+	}
+	return out;
+};
+
+const normalizeBrands = (brands: UserAgentBrand[]) => {
+	const len = brands.length;
+	const out = new Array<UserAgentBrand>(len);
+	for (let i = 0; i < len; i++) {
+		const item = brands[i];
+		out[i] = {
+			brand: normalizeHeadlessBrand(item.brand),
+			version: item.version,
+		};
+	}
+	return out;
+};
+
+const setIfOwn = (
+	record: Record<string, unknown>,
+	key: string,
+	value: unknown,
+) => {
+	if (Reflect.getOwnPropertyDescriptor(record, key))
+		Reflect.set(record, key, value);
+};
 
 /** Replace the values of a native dictionary without changing its key order. */
 function identifyValues(
@@ -26,28 +51,32 @@ function identifyValues(
 ) {
 	if (typeof values !== 'object' || values === null) return;
 	const record = values as Record<string, unknown>;
-	const replace = (key: string, value: unknown) => {
-		if (Reflect.getOwnPropertyDescriptor(record, key))
-			Reflect.set(record, key, value);
-	};
-	replace('brands', copyBrands(brands));
-	replace('mobile', identity.mobile);
-	replace('platform', identity.uaPlatform);
-	replace('architecture', identity.architecture);
-	replace('bitness', identity.bitness);
-	replace('formFactors', [...identity.formFactors]);
-	replace('fullVersionList', copyBrands(identity.fullVersionList));
-	replace('model', identity.model);
-	replace('platformVersion', identity.platformVersion);
-	replace('uaFullVersion', identity.fullVersion);
-	replace('wow64', identity.wow64);
+	if (Reflect.getOwnPropertyDescriptor(record, 'brands'))
+		Reflect.set(record, 'brands', copyBrands(brands));
+	setIfOwn(record, 'mobile', identity.mobile);
+	setIfOwn(record, 'platform', identity.uaPlatform);
+	setIfOwn(record, 'architecture', identity.architecture);
+	setIfOwn(record, 'bitness', identity.bitness);
+	if (Reflect.getOwnPropertyDescriptor(record, 'formFactors'))
+		Reflect.set(record, 'formFactors', [...identity.formFactors]);
+	if (Reflect.getOwnPropertyDescriptor(record, 'fullVersionList'))
+		Reflect.set(
+			record,
+			'fullVersionList',
+			copyBrands(identity.fullVersionList),
+		);
+	setIfOwn(record, 'model', identity.model);
+	setIfOwn(record, 'platformVersion', identity.platformVersion);
+	setIfOwn(record, 'uaFullVersion', identity.fullVersion);
+	setIfOwn(record, 'wow64', identity.wow64);
 }
 
 /** Replace only HeadlessChrome brand entries, keeping host OS fields intact. */
 function normalizeHeadlessValues(values: unknown) {
 	if (typeof values !== 'object' || values === null) return;
 	const record = values as Record<string, unknown>;
-	for (const key of ['brands', 'fullVersionList']) {
+	for (let i = 0; i < BRAND_KEYS.length; i++) {
+		const key = BRAND_KEYS[i];
 		const desc = Reflect.getOwnPropertyDescriptor(record, key);
 		if (Array.isArray(desc?.value))
 			Reflect.set(record, key, normalizeBrands(desc.value as UserAgentBrand[]));
@@ -93,16 +122,13 @@ export default class NavigatorIdentityModule extends Module<Client> {
 		const dataPrototype = (global as any).NavigatorUAData?.prototype as
 			Record<string, any> | undefined;
 		if (!dataPrototype) return;
-		if (identity)
-			for (const [name, value] of [
-				['mobile', identity.mobile],
-				['platform', identity.uaPlatform],
-			] as const) {
+		if (identity) {
+			const dataGetter = (name: 'mobile' | 'platform', value: unknown) => {
 				const descriptor = Reflect.getOwnPropertyDescriptor(
 					dataPrototype,
 					name,
 				);
-				if (!descriptor?.get) continue;
+				if (!descriptor?.get) return;
 				Reflect.defineProperty(dataPrototype, name, {
 					...descriptor,
 					get: proxy.wrapFunction(descriptor.get, (target, that, args) => {
@@ -110,7 +136,10 @@ export default class NavigatorIdentityModule extends Module<Client> {
 						return value;
 					}),
 				});
-			}
+			};
+			dataGetter('mobile', identity.mobile);
+			dataGetter('platform', identity.uaPlatform);
+		}
 		const brands = Reflect.getOwnPropertyDescriptor(dataPrototype, 'brands');
 		if (brands?.get)
 			Reflect.defineProperty(dataPrototype, 'brands', {

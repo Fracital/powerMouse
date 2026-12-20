@@ -8,6 +8,7 @@ import { DOWNLOADED_TEXT } from './server/extensions/textDocument';
 /** application/* types Blink shows (as a document, as text, in its viewer) */
 const SHOWN_APPLICATION =
 	/^application\/(?:xhtml\+xml|xml|json|pdf|ecmascript|javascript|x-ecmascript|x-javascript|[\w.+-]+\+(?:xml|json))$/;
+const ATTACHMENT_RE = /^\s*attachment\s*(?:;|$)/i;
 
 /**
  * How Chrome takes a navigation answered with `status` and these headers:
@@ -23,12 +24,21 @@ export function navigationAnswer(
 ): 'nothing' | 'download' | null {
 	if (status === 204 || status === 205) return 'nothing';
 	if (status >= 300 && status < 400) return null;
-	if (/^\s*attachment\s*(?:;|$)/i.test(disposition ?? '')) return 'download';
-	const mime = (contentType ?? '').split(';')[0].trim().toLowerCase();
+	if (disposition && ATTACHMENT_RE.test(disposition)) return 'download';
+	if (!contentType) return null;
+	const semi = contentType.indexOf(';');
+	const mime = (semi === -1 ? contentType : contentType.slice(0, semi))
+		.trim()
+		.toLowerCase();
 	if (!mime || mime === 'multipart/x-mixed-replace') return null;
 	if (mime.startsWith('text/'))
 		return DOWNLOADED_TEXT.has(mime) ? 'download' : null;
-	if (/^(?:image|audio|video)\//.test(mime)) return null;
+	if (
+		mime.startsWith('image/') ||
+		mime.startsWith('audio/') ||
+		mime.startsWith('video/')
+	)
+		return null;
 	if (SHOWN_APPLICATION.test(mime)) return null;
 	return 'download';
 }
