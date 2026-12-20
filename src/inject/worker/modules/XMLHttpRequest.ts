@@ -27,6 +27,9 @@ import {
 import { armTimeout, timedOut } from '../../xhrTimer';
 import WorkerClient from '../Client';
 
+const utf8Encoder = new TextEncoder();
+const encodeUtf8 = TextEncoder.prototype.encode;
+
 export default class XMLHttpRequestModule extends Module<WorkerClient> {
 	apply() {
 		const moduleClient = this.client;
@@ -650,7 +653,7 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 					options.body = body;
 					this.#bodySize =
 						typeof body === 'string'
-							? new TextEncoder().encode(body).byteLength
+							? Reflect.apply(encodeUtf8, utf8Encoder, [body]).byteLength
 							: ((body as { size?: number; byteLength?: number }).size ??
 								(body as { byteLength?: number }).byteLength ??
 								0);

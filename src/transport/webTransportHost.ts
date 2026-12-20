@@ -85,13 +85,15 @@ const CHUNK = 64 * 1024;
  * past this, the rest waits in QUIC's own window.
  */
 const WINDOW = 256 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 /** a close's reason as it goes out: at most 1024 bytes of UTF-8, cut at a character */
 function reasonOf(reason: string) {
-	const bytes = new TextEncoder().encode(reason);
+	const bytes = encoder.encode(reason);
 	if (bytes.byteLength <= 1024) return reason;
 	let end = 1024;
 	while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
-	return new TextDecoder().decode(bytes.subarray(0, end));
+	return decoder.decode(bytes.subarray(0, end));
 }
 
 /** where each transport's stomp-h3 is and the roots its HTTP/3 option adds (construct.ts) */

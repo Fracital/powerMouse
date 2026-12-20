@@ -15,13 +15,15 @@ export interface HttpsRecord {
 const TYPE_HTTPS = 65;
 const KEY_ALPN = 1;
 const KEY_PORT = 3;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 /** the wire-format query for `name` IN HTTPS, id 0 as RFC 8484 asks */
 export function httpsQuery(name: string): Uint8Array {
 	const labels = name.replace(/\.$/, '').split('.');
 	const out: number[] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
 	for (const label of labels) {
-		const bytes = new TextEncoder().encode(label);
+		const bytes = encoder.encode(label);
 		if (!bytes.length || bytes.length > 63) throw new Error('bad DNS name');
 		out.push(bytes.length, ...bytes);
 	}
@@ -83,9 +85,7 @@ export function parseHttpsAnswer(message: ArrayBuffer): HttpsRecord | null {
 			if (key === KEY_ALPN) {
 				for (let p = value; p < value + len;) {
 					const n = view.getUint8(p);
-					const id = new TextDecoder().decode(
-						new Uint8Array(message, p + 1, n),
-					);
+					const id = decoder.decode(new Uint8Array(message, p + 1, n));
 					if (id === 'h3') record.h3 = true;
 					p += n + 1;
 				}

@@ -206,22 +206,26 @@ const DATA = 0x02;
  * refuses `localhost`.
  */
 const LOCALHOST_NAME = /^.+\.localhost\.?$/i;
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true });
+const LOOPBACK_ADDR = new TextEncoder().encode('127.0.0.1');
 
 /** `packet`, or a CONNECT to a localhost name retargeted at 127.0.0.1 */
 function loopbackConnect(packet: Uint8Array): Uint8Array {
-	// type, stream id, stream type, port, then the host: nothing shorter is one
-	if (packet[0] !== CONNECT || packet.length < 9) return packet;
+	// type, stream id, stream type, port, then the host: shortest match `a.localhost` is 11 bytes + 8-byte header
+	if (packet[0] !== CONNECT || packet.length < 19) return packet;
+	const last = packet[packet.length - 1];
+	// 't', 'T', '.'
+	if (last !== 0x74 && last !== 0x54 && last !== 0x2e) return packet;
 	let host: string;
 	try {
-		host = new TextDecoder('utf-8', { fatal: true }).decode(packet.subarray(8));
+		host = utf8Fatal.decode(packet.subarray(8));
 	} catch {
 		return packet;
 	}
 	if (!LOCALHOST_NAME.test(host)) return packet;
-	const address = new TextEncoder().encode('127.0.0.1');
-	const out = new Uint8Array(8 + address.length);
+	const out = new Uint8Array(8 + LOOPBACK_ADDR.length);
 	out.set(packet.subarray(0, 8));
-	out.set(address, 8);
+	out.set(LOOPBACK_ADDR, 8);
 	return out;
 }
 const CONTINUE = 0x03;

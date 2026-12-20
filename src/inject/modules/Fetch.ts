@@ -74,6 +74,8 @@ const nativeRequestMethod = Reflect.getOwnPropertyDescriptor(
 )!.get!;
 const nativeRequestArrayBuffer = Request.prototype.arrayBuffer;
 const nativeResponseArrayBuffer = Response.prototype.arrayBuffer;
+const utf8Encoder = new TextEncoder();
+const encodeUtf8 = TextEncoder.prototype.encode;
 const NativeReadableStream =
 	typeof globalThis.ReadableStream === 'function'
 		? globalThis.ReadableStream
@@ -159,7 +161,7 @@ export async function materializeReadableStream(
 			chunks.push(u8);
 			total += u8.byteLength;
 		} else if (typeof value === 'string') {
-			const u8 = new TextEncoder().encode(value);
+			const u8 = Reflect.apply(encodeUtf8, utf8Encoder, [value]);
 			chunks.push(u8);
 			total += u8.byteLength;
 		}

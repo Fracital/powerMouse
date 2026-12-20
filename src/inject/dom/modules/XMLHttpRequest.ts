@@ -37,6 +37,9 @@ import type { ResponseParser } from '../xhrParse';
 import BlobDocumentsModule from './BlobDocuments';
 import SyncModule from './Sync';
 
+const utf8Encoder = new TextEncoder();
+const encodeUtf8 = TextEncoder.prototype.encode;
+
 export default class XMLHttpRequestModule extends Module<DocumentClient> {
 	/** the realm's listener count (src/inject/uploadListeners.ts), which the Visited module keeps for `navigation` too */
 	listeners?: ReturnType<typeof trackUploadListeners>;
@@ -842,7 +845,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					options.body = body;
 					this.#bodySize =
 						typeof body === 'string'
-							? new TextEncoder().encode(body).byteLength
+							? Reflect.apply(encodeUtf8, utf8Encoder, [body]).byteLength
 							: ((body as { size?: number; byteLength?: number }).size ??
 								(body as { byteLength?: number }).byteLength ??
 								0);
