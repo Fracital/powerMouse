@@ -92,7 +92,6 @@ async function askedAnswer(id: string, wait: number): Promise<Response> {
 const answerCost = (text: string) => encodeCookie(JSON.stringify(text)).length;
 
 const maxRedirects = 20;
-const statusRedirect = [301, 302, 303, 307, 308];
 
 async function process(
 	router: Router,
@@ -126,12 +125,19 @@ async function process(
 			// request throws, as it does natively
 			if (response.type === 'error') throw new Error('network error');
 
+			const { status } = response;
 			if (
-				statusRedirect.includes(response.status) &&
-				response.headers.has('location')
+				status === 301 ||
+				status === 302 ||
+				status === 303 ||
+				status === 307 ||
+				status === 308
 			) {
-				url = new URL(response.headers.get('location')!, url).toString();
-				continue;
+				const loc = response.headers.get('location');
+				if (loc !== null) {
+					url = new URL(loc, url).toString();
+					continue;
+				}
 			}
 
 			return {
@@ -194,22 +200,33 @@ export function registerXhr(
 	});
 
 	router.routes.set(/\/xhr/, async (request, _url, context) => {
-		const query = new URL(request.url).searchParams;
+		const rawUrl = request.url;
+		const q = rawUrl.indexOf('?');
+		const hash = q === -1 ? -1 : rawUrl.indexOf('#', q);
+		const query =
+			q === -1
+				? null
+				: new URLSearchParams(
+						hash === -1 ? rawUrl.slice(q + 1) : rawUrl.slice(q + 1, hash),
+					);
 		// a page asks for the answer to a request it sent (answers)
-		const asked = query.get('a');
+		const asked = query?.get('a') ?? null;
 		if (asked !== null) {
 			learn(true);
-			return askedAnswer(asked, Math.min(Number(query.get('w')) || 0, KEEP_MS));
+			return askedAnswer(
+				asked,
+				Math.min(Number(query!.get('w')) || 0, KEEP_MS),
+			);
 		}
 		// a page's ask went past this worker, to the network
-		if (query.has('n')) {
+		if (query?.has('n')) {
 			learn(false);
 			return new Response(null, { status: 204 });
 		}
 		// the request rides in the beacon's URL, which takes none of the
 		// page's beacon quota, unless it is too long for one; sealed with the
 		// codec, as a route is (a seal it cannot open is no request)
-		const inURL = query.get('r');
+		const inURL = query?.get('r') ?? null;
 		const { id, data } =
 			inURL === null ? await request.json() : JSON.parse(codec.decode(inURL));
 
@@ -243,21 +260,35 @@ export function registerXhr(
 			setTimeout(() => answers.delete(id), KEEP_MS);
 		}
 		// a page that waits in an ask takes it there, and needs no cookies
-		const waiting = [...(askers.get(id) ?? [])];
-		askers.delete(id);
-		for (const wake of waiting) wake();
-		if (waiting.length) return new Response();
-		await Promise.all(
-			answer.map(([name, value]) =>
-				cookieStore.set({
-					name,
-					value,
-					expires,
-					path: '/',
-					sameSite: 'none',
-				}),
-			),
-		);
+		const waiting = askers.get(id);
+		if (waiting) {
+			askers.delete(id);
+			if (waiting.size) {
+				for (const wake of [...waiting]) wake();
+				return new Response();
+			}
+		}
+		if (answer.length === 1) {
+			await cookieStore.set({
+				name: answer[0][0],
+				value: answer[0][1],
+				expires,
+				path: '/',
+				sameSite: 'none',
+			});
+		} else {
+			await Promise.all(
+				answer.map(([name, value]) =>
+					cookieStore.set({
+						name,
+						value,
+						expires,
+						path: '/',
+						sameSite: 'none',
+					}),
+				),
+			);
+		}
 
 		return new Response();
 	});

@@ -55,25 +55,28 @@ import { mainFrameElsewhere } from '../siteWindows';
  * or every frame of another site the page ever had stayed in memory with
  * its whole realm, about a megabyte each, for as long as the page.
  */
+const EMPTY: unknown[] = [];
+
 export default class AnimationFramesModule extends Module<DocumentClient> {
 	apply() {
 		const moduleClient = this.client;
 		const global = moduleClient.global;
 		if (typeof global.requestAnimationFrame !== 'function') return;
+		const nativeRequest = global.requestAnimationFrame;
+		const timeOrigin = global.performance?.timeOrigin ?? 0;
+		const pool = this.client.pool;
+		pool[Pool.AnimationRequest] = nativeRequest;
+		pool[Pool.TimeOrigin] = timeOrigin;
+		if (!moduleClient.nested) return;
 		if (typeof global.IntersectionObserver !== 'function') return;
 		const proxyModule = moduleClient.getModule(ProxyModule)!;
 		const NativeObserver = global.IntersectionObserver;
 		const nativeObserve = NativeObserver.prototype.observe;
 		const nativeDisconnect = NativeObserver.prototype.disconnect;
 		const nativeAdd = global.EventTarget.prototype.addEventListener;
-		const nativeRequest = global.requestAnimationFrame;
 		const nativeCancel = global.cancelAnimationFrame;
 		const reportError = global.reportError;
-		const timeOrigin = global.performance?.timeOrigin ?? 0;
 		const nativeRects = global.Element.prototype.getClientRects;
-		const pool = this.client.pool;
-		pool[Pool.AnimationRequest] = nativeRequest;
-		pool[Pool.TimeOrigin] = timeOrigin;
 
 		// a frame of the page's that is cross-origin to the proxied top,
 		// decided once per document (an origin never changes within one)
@@ -174,8 +177,8 @@ export default class AnimationFramesModule extends Module<DocumentClient> {
 				if (boxes)
 					try {
 						if (
-							(Reflect.apply(nativeRects, frame, []) as DOMRectList).length ===
-							0
+							(Reflect.apply(nativeRects, frame, EMPTY) as DOMRectList)
+								.length === 0
 						)
 							unrendered.add(frame);
 					} catch (error) {
@@ -299,7 +302,7 @@ export default class AnimationFramesModule extends Module<DocumentClient> {
 		// callback (it decides again)
 		const unwatch = () => {
 			for (const observer of observers)
-				Reflect.apply(nativeDisconnect, observer, []);
+				Reflect.apply(nativeDisconnect, observer, EMPTY);
 			observers.length = 0;
 			unrendered.clear();
 			watching = false;
