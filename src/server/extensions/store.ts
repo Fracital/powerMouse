@@ -50,57 +50,63 @@ export interface StoredExtension {
 	shortcuts?: Record<string, { shortcut: string; scope: 'chrome' | 'global' }>;
 }
 
-const TYPES: Record<string, string> = {
-	html: 'text/html; charset=utf-8',
-	htm: 'text/html; charset=utf-8',
-	js: 'text/javascript; charset=utf-8',
-	mjs: 'text/javascript; charset=utf-8',
-	css: 'text/css; charset=utf-8',
-	json: 'application/json; charset=utf-8',
-	txt: 'text/plain; charset=utf-8',
-	xml: 'application/xml',
-	svg: 'image/svg+xml',
-	png: 'image/png',
-	jpg: 'image/jpeg',
-	jpeg: 'image/jpeg',
-	gif: 'image/gif',
-	webp: 'image/webp',
-	avif: 'image/avif',
-	ico: 'image/x-icon',
-	bmp: 'image/bmp',
-	woff: 'font/woff',
-	woff2: 'font/woff2',
-	ttf: 'font/ttf',
-	otf: 'font/otf',
-	wasm: 'application/wasm',
-	mp3: 'audio/mpeg',
-	ogg: 'audio/ogg',
-	wav: 'audio/wav',
-	mp4: 'video/mp4',
-	webm: 'video/webm',
-};
+const TYPES: Record<string, string> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
+		html: 'text/html; charset=utf-8',
+		htm: 'text/html; charset=utf-8',
+		js: 'text/javascript; charset=utf-8',
+		mjs: 'text/javascript; charset=utf-8',
+		css: 'text/css; charset=utf-8',
+		json: 'application/json; charset=utf-8',
+		txt: 'text/plain; charset=utf-8',
+		xml: 'application/xml',
+		svg: 'image/svg+xml',
+		png: 'image/png',
+		jpg: 'image/jpeg',
+		jpeg: 'image/jpeg',
+		gif: 'image/gif',
+		webp: 'image/webp',
+		avif: 'image/avif',
+		ico: 'image/x-icon',
+		bmp: 'image/bmp',
+		woff: 'font/woff',
+		woff2: 'font/woff2',
+		ttf: 'font/ttf',
+		otf: 'font/otf',
+		wasm: 'application/wasm',
+		mp3: 'audio/mpeg',
+		ogg: 'audio/ogg',
+		wav: 'audio/wav',
+		mp4: 'video/mp4',
+		webm: 'video/webm',
+	},
+);
 
 /** a file's type by its extension, as Chrome serves an extension's files */
 export function mimeOf(path: string): string {
-	return (
-		TYPES[path.split('.').pop()?.toLowerCase() ?? ''] ??
-		'application/octet-stream'
-	);
+	const dot = path.lastIndexOf('.');
+	const slash = path.lastIndexOf('/');
+	if (dot <= slash || dot === path.length - 1)
+		return 'application/octet-stream';
+	return TYPES[path.slice(dot + 1).toLowerCase()] ?? 'application/octet-stream';
 }
 
 let database: Promise<IDBPDatabase> | null = null;
 
 function db(): Promise<IDBPDatabase> {
-	database ??= openStoreDB(EXTENSIONS_DATABASE, 1, {
+	if (database) return database;
+	const pending = openStoreDB(EXTENSIONS_DATABASE, 1, {
 		upgrade(made) {
 			for (const name of ['extensions', 'storage', 'state'])
 				if (!made.objectStoreNames.contains(name)) made.createObjectStore(name);
 		},
 	}).catch((error) => {
-		database = null;
+		if (database === pending) database = null;
 		throw error;
 	});
-	return database;
+	database = pending;
+	return pending;
 }
 
 export const records = {
@@ -129,14 +135,14 @@ export const storageAreas = {
 	async get(id: string, area: string): Promise<Record<string, unknown>> {
 		const store = (await db()).transaction('storage').store;
 		const prefix = `${id}:${area}:`;
+		const range = under(prefix);
 		const [keys, values] = await Promise.all([
-			store.getAllKeys(under(prefix)),
-			store.getAll(under(prefix)),
+			store.getAllKeys(range),
+			store.getAll(range),
 		]);
 		const data: Record<string, unknown> = {};
-		keys.forEach((key, index) => {
-			data[String(key).slice(prefix.length)] = values[index];
-		});
+		for (let i = 0; i < keys.length; i++)
+			data[String(keys[i]).slice(prefix.length)] = values[i];
 		return data;
 	},
 	/** write `set` and delete `removed` (every key with `clear`), in one transaction */
@@ -199,6 +205,8 @@ async function inflated(data: Blob, length: number): Promise<Uint8Array> {
 	return bytes.length === length ? bytes : bytes.subarray(0, length);
 }
 
+const decoder = new TextDecoder();
+
 /**
  * An extension's files: its package as one blob in Cache Storage (the ZIP
  * as it came, or an unpacked extension's files end to end) and an index of
@@ -218,6 +226,7 @@ class PackageFiles {
 			packageURL(id),
 			new Response(pack, { headers: { 'content-type': 'application/zip' } }),
 		);
+		this.#blobs.delete(id);
 		this.#indexes.set(id, index);
 	}
 	/** the index of an extension the worker loads (its record's) */
@@ -225,16 +234,20 @@ class PackageFiles {
 		this.#indexes.set(id, index);
 	}
 	#blob(id: string): Promise<Blob | null> {
-		let blob = this.#blobs.get(id);
-		if (!blob) {
-			blob = caches
-				.open(fileCache(id))
-				.then((cache) => cache.match(packageURL(id)))
-				.then((response) => response?.blob() ?? null)
-				.catch(() => null);
-			this.#blobs.set(id, blob);
-		}
-		return blob;
+		const cached = this.#blobs.get(id);
+		if (cached) return cached;
+		const pending: Promise<Blob | null> = caches
+			.open(fileCache(id))
+			.then((cache) => cache.match(packageURL(id)))
+			.then((response) => response?.blob() ?? null)
+			.catch(() => null)
+			.then((result) => {
+				if (result === null && this.#blobs.get(id) === pending)
+					this.#blobs.delete(id);
+				return result;
+			});
+		this.#blobs.set(id, pending);
+		return pending;
 	}
 	/** one file's bytes, or null when the package has no such file */
 	async bytes(id: string, path: string): Promise<Uint8Array | null> {
@@ -260,16 +273,18 @@ class PackageFiles {
 	}
 	async text(id: string, path: string): Promise<string | null> {
 		const bytes = await this.bytes(id, path);
-		return bytes ? new TextDecoder().decode(bytes) : null;
+		return bytes ? decoder.decode(bytes) : null;
 	}
 	/** an extension's package and the content scripts rewritten from it */
 	async remove(id: string) {
 		this.#blobs.delete(id);
 		this.#indexes.delete(id);
-		await caches.delete(fileCache(id));
-		await caches.delete(scriptCache(id));
-		// (and what an earlier build kept)
-		await caches.delete(storeName(`${SCRIPT_CACHE}:${id}`));
+		await Promise.all([
+			caches.delete(fileCache(id)),
+			caches.delete(scriptCache(id)),
+			// (and what an earlier build kept)
+			caches.delete(storeName(`${SCRIPT_CACHE}:${id}`)),
+		]);
 	}
 }
 

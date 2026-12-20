@@ -25,14 +25,36 @@ import {
 import type { ExtensionRegistry, Loaded } from './registry';
 import { files, mimeOf } from './store';
 
-const header = (headers: RawHeaders, name: string) =>
-	headers.find(([key]) => key.toLowerCase() === name)?.[1] ?? null;
+const EMPTY_HEADERS: RawHeaders = [];
+const EXPOSED_HEADERS: RawHeaders = [
+	['access-control-allow-origin', '*'],
+	['cross-origin-resource-policy', 'cross-origin'],
+];
+const ESC_ATTR_RE = /[&"<]/g;
+const escAttrChar = (ch: string) =>
+	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
+const LEADING_SLASHES_RE = /^\/+/;
+const THEME_ALLOWED_MIME_RE = /^(?:image\/(?!svg)|application\/json)/;
+const noop = () => {};
+
+function header(headers: RawHeaders, name: string): string | null {
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i];
+		const key = entry[0];
+		if (
+			key.length === name.length &&
+			(key === name || key.toLowerCase() === name)
+		)
+			return entry[1];
+	}
+	return null;
+}
 
 function answer(
 	status: number,
 	body: BodyInit | null,
 	type = 'text/plain; charset=utf-8',
-	more: RawHeaders = [],
+	more: RawHeaders = EMPTY_HEADERS,
 ): TransferrableResponse {
 	return {
 		status,
@@ -43,7 +65,7 @@ function answer(
 }
 
 const escapeAttribute = (text: string) =>
-	text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+	text.replace(ESC_ATTR_RE, escAttrChar);
 
 /** the page Chrome generates for `background.scripts` */
 export function backgroundPage(scripts: string[]): string {
@@ -67,6 +89,7 @@ const STATIC_IMPORT =
  * argument is left to the runtime's importScripts, which fetches it then.
  */
 export function staticImports(source: string): string[] {
+	if (!source.includes('importScripts')) return [];
 	const found: string[] = [];
 	const opening = /\bimportScripts\s*\(/g;
 	while (opening.exec(source)) {
@@ -97,7 +120,7 @@ export function staticImports(source: string): string[] {
 			.map((arg) => {
 				const literal = STATIC_IMPORT.exec(arg);
 				return literal
-					? (literal[2] ?? `/${literal[4].replace(/^\/+/, '')}`)
+					? (literal[2] ?? `/${literal[4].replace(LEADING_SLASHES_RE, '')}`)
 					: null;
 			});
 		if (paths.some((path) => path === null)) continue;
@@ -127,9 +150,7 @@ export async function serviceWorkerDocument(loaded: Loaded): Promise<string> {
 				.filter(Boolean);
 	// the imports it loaded, which the runtime's importScripts skips
 	const imported = escapeAttribute(JSON.stringify(imports));
-	return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="${IMPORTED_META}" content="${imported}"></head><body>${[
-		...imports,
-	]
+	return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="${IMPORTED_META}" content="${imported}"></head><body>${imports
 		.map((path) => `<script src="/${escapeAttribute(path)}"></script>`)
 		.join(
 			'',
@@ -169,14 +190,17 @@ export async function serveExtension(
 		);
 	if (method !== 'GET' && method !== 'HEAD')
 		return answer(405, 'An extension serves its files to GET only.');
-	const path = cleanPath(decodeURIComponent(url.pathname));
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(url.pathname);
+	} catch {
+		return answer(404, 'Malformed extension path.');
+	}
+	const path = cleanPath(decoded);
 	// a theme runs nothing (themes.ts): its pictures (no SVG, which can
 	// script) and its manifest only. Chrome shows a navigation to any of
 	// its files and a page's fetch none, as below
-	if (
-		loaded.theme &&
-		!/^(?:image\/(?!svg)|application\/json)/.test(mimeOf(path))
-	)
+	if (loaded.theme && !THEME_ALLOWED_MIME_RE.test(mimeOf(path)))
 		return answer(404, 'A theme has no pages or scripts.');
 	const site = header(headers, 'sec-fetch-site');
 	const initiator = initiatorOf(headers);
@@ -193,12 +217,7 @@ export async function serveExtension(
 			404,
 			`${path} is not listed in the extension's web_accessible_resources.`,
 		);
-	const exposed: RawHeaders = own
-		? []
-		: [
-				['access-control-allow-origin', '*'],
-				['cross-origin-resource-policy', 'cross-origin'],
-			];
+	const exposed = own ? EMPTY_HEADERS : EXPOSED_HEADERS;
 	if (path === BACKGROUND_PAGE) {
 		const scripts = loaded.record.manifest.background?.scripts ?? [];
 		return answer(
@@ -216,12 +235,12 @@ export async function serveExtension(
 			'text/html; charset=utf-8',
 			exposed,
 		);
-	const file = path ? await files.read(id, path) : null;
-	if (!file) return answer(404, `The extension has no file ${path || '/'}.`);
+	const bytes = path ? await files.bytes(id, path) : null;
+	if (!bytes) return answer(404, `The extension has no file ${path || '/'}.`);
 	return answer(
 		200,
-		method === 'HEAD' ? null : await file.arrayBuffer(),
-		file.headers.get('content-type') ?? mimeOf(path),
+		method === 'HEAD' ? null : (bytes as Uint8Array<ArrayBuffer>),
+		mimeOf(path),
 		exposed,
 	);
 }
@@ -264,7 +283,7 @@ export function extensionTransport(
 					onerror('An extension origin has no WebSocket server.');
 					onclose(1006, '');
 				});
-				return [() => {}, () => {}];
+				return [noop, noop];
 			}
 			return inner.connect(
 				url,
