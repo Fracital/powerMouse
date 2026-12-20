@@ -9,6 +9,7 @@ import { LazyWeakMap } from '../ownCollections';
 
 export const cleanupPrototype = Symbol();
 export const preparePrototype = Symbol();
+const EMPTY: unknown[] = [];
 /*
  * Sets the prototype of an object while this script is working with it. This is to ensure we are only accessing the native functions and not any traps/shims.
  */
@@ -31,8 +32,9 @@ export function usePrototype<Prototype extends object, CallbackResult>(
 	// @@unscopables) once a page had called a hooked method on it
 	let hidden: [key: string | symbol, descriptor: PropertyDescriptor][] | null =
 		null;
-	if (!isInterfacePrototype(target))
-		for (const key of Reflect.ownKeys(target)) {
+	const keys = Reflect.ownKeys(target);
+	if (keys.length > 0 && !isInterfacePrototype(target))
+		for (const key of keys) {
 			if (!(key in usePrototype)) continue;
 			const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
 			if (!descriptor?.configurable || !Reflect.deleteProperty(target, key))
@@ -44,20 +46,18 @@ export function usePrototype<Prototype extends object, CallbackResult>(
 		{ [preparePrototype]?: () => void; [cleanupPrototype]?: () => void }
 	>target;
 
-	if (uses[preparePrototype]) {
-		uses[preparePrototype]();
-	}
+	const prepare = uses[preparePrototype];
+	if (prepare) Reflect.apply(prepare, target, EMPTY);
 
-	let result: any[];
+	let value!: CallbackResult;
+	let threw = false;
+	let thrown: unknown;
 
-	{
-		const set = <Prototype>target;
-
-		try {
-			result = [callback(set)];
-		} catch (error) {
-			result = [undefined, error];
-		}
+	try {
+		value = callback(<Prototype>target);
+	} catch (error) {
+		threw = true;
+		thrown = error;
 	}
 
 	// restore the real prototype before cleanup: cleanup applies pending
@@ -71,15 +71,11 @@ export function usePrototype<Prototype extends object, CallbackResult>(
 		for (const [key, descriptor] of hidden)
 			Reflect.defineProperty(target, key, descriptor);
 
-	if (cleanup) {
-		Reflect.apply(cleanup, target, []);
-	}
+	if (cleanup) Reflect.apply(cleanup, target, EMPTY);
 
-	if (result.length === 2) {
-		throw result[1];
-	}
+	if (threw) throw thrown;
 
-	return result[0];
+	return value;
 }
 
 /** whether `object` is the prototype its own `constructor` names (read as data, no getter run) */

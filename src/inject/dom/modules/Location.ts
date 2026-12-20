@@ -119,6 +119,8 @@ export default class LocationModule extends Module<DocumentClient> {
 		// each part's URL descriptor, and one getter and one setter call for
 		// all of them, which read which part they are from the native they wrap
 		const urlParts: Record<string, PropertyDescriptor> = Object.create(null);
+		const partGetters = new LazyWeakMap<Function, Function>();
+		const hrefGet = () => moduleClient.locationHref;
 		// the location's URL, parsed once per address: the part getters only
 		// read it, and a parse on every `location.pathname` was a third of
 		// its cost
@@ -131,7 +133,7 @@ export default class LocationModule extends Module<DocumentClient> {
 				parsedHref = href;
 			}
 
-			return Reflect.apply(urlParts[memberName(target)].get!, parsed, args);
+			return Reflect.apply(partGetters.get(target)!, parsed, args);
 		};
 		const partSet = (args: any[], target: Function) => {
 			const common = memberName(target);
@@ -197,10 +199,15 @@ export default class LocationModule extends Module<DocumentClient> {
 			}
 
 			urlParts[common] = urlDescriptor;
+			if (locationDescriptor.get && common !== 'href')
+				partGetters.set(locationDescriptor.get, urlDescriptor.get!);
 			members.set(common, {
 				...locationDescriptor,
 				get: locationDescriptor.get
-					? member(locationDescriptor.get, partGet)
+					? member(
+							locationDescriptor.get,
+							common === 'href' ? hrefGet : partGet,
+						)
 					: undefined,
 				set: locationDescriptor.set
 					? member(locationDescriptor.set, partSet)
@@ -307,7 +314,7 @@ export default class LocationModule extends Module<DocumentClient> {
 			},
 			// the location's own URL: the client's url is the base URLs resolve
 			// against, which a document's <base href> moves
-			toString: () => moduleClient.locationHref,
+			toString: hrefGet,
 		};
 		for (const [name, own] of Object.entries(methods)) {
 			const descriptor = Reflect.getOwnPropertyDescriptor(real, name);
