@@ -8,6 +8,9 @@
 // chunks are what reading the body as one buffer lets go of at once:
 // kept for the rewrite, they take the room the copy took.
 
+const EMPTY_BYTES = new Uint8Array(0);
+const EMPTY_CHUNKS: Uint8Array<ArrayBuffer>[] = [];
+
 export class BodyBytes {
 	#bytes: Uint8Array<ArrayBuffer>;
 	/** what the bytes were put together from; null when they are the one chunk itself, or none */
@@ -16,10 +19,13 @@ export class BodyBytes {
 	readonly size: number;
 	constructor(chunks: Uint8Array<ArrayBuffer>[]) {
 		let size = 0;
-		for (const chunk of chunks) size += chunk.length;
+		for (let i = 0; i < chunks.length; i++) size += chunks[i].length;
 		this.size = size;
-		if (chunks.length < 2) {
-			this.#bytes = chunks[0] ?? new Uint8Array(0);
+		if (size === 0) {
+			this.#bytes = EMPTY_BYTES;
+			this.#chunks = null;
+		} else if (chunks.length === 1) {
+			this.#bytes = chunks[0];
 			this.#chunks = null;
 		} else {
 			this.#chunks = chunks;
@@ -28,10 +34,11 @@ export class BodyBytes {
 	}
 	/** the body read to its end, as arrayBuffer() reads it (a chunk that is no bytes is a TypeError) */
 	static async read(response: Response): Promise<BodyBytes> {
-		const chunks: Uint8Array<ArrayBuffer>[] = [];
 		const body = response.body;
-		if (body) {
-			const reader = body.getReader();
+		if (!body) return new BodyBytes(EMPTY_CHUNKS);
+		const chunks: Uint8Array<ArrayBuffer>[] = [];
+		const reader = body.getReader();
+		try {
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done) break;
@@ -39,6 +46,8 @@ export class BodyBytes {
 					throw new TypeError('a body chunk is not a Uint8Array');
 				if (value.length) chunks.push(value as Uint8Array<ArrayBuffer>);
 			}
+		} finally {
+			reader.releaseLock();
 		}
 		return new BodyBytes(chunks);
 	}
@@ -54,6 +63,7 @@ export class BodyBytes {
 	 * chunk, which may be part of a larger buffer)
 	 */
 	handOver(): ArrayBuffer {
+		if (this.size === 0) return new ArrayBuffer(0);
 		return this.#chunks ? this.bytes.buffer : this.bytes.slice().buffer;
 	}
 }
@@ -64,7 +74,8 @@ function join(
 ): Uint8Array<ArrayBuffer> {
 	const bytes = new Uint8Array(size);
 	let at = 0;
-	for (const chunk of chunks) {
+	for (let i = 0; i < chunks.length; i++) {
+		const chunk = chunks[i];
 		bytes.set(chunk, at);
 		at += chunk.length;
 	}

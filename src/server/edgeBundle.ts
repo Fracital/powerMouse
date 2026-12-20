@@ -253,19 +253,28 @@ export function buildBareResponseFromEntry(
 ): BareResponse {
 	const safeStatus =
 		entry.status >= 200 && entry.status <= 599 ? entry.status : 200;
-	const rawHeaders: Array<[string, string]> = entry.headers.map(([k, v]) => [
-		k,
-		v,
-	]);
-	const hasContentType = rawHeaders.some(
-		([k]) => k.toLowerCase() === 'content-type',
-	);
+	const headers = entry.headers;
+	const rawHeaders: Array<[string, string]> = new Array(headers.length);
+	let hasContentType = false;
+	for (let i = 0; i < headers.length; i++) {
+		const pair = headers[i];
+		const k = pair[0];
+		if (
+			!hasContentType &&
+			k.length === 12 &&
+			k.toLowerCase() === 'content-type'
+		) {
+			hasContentType = true;
+		}
+		rawHeaders[i] = [k, pair[1]];
+	}
 	if (entry.contentType && !hasContentType) {
 		rawHeaders.push(['content-type', entry.contentType]);
 	}
 
 	const isEmpty =
-		method.toUpperCase() === 'HEAD' || STATUS_EMPTY.has(safeStatus);
+		(method.length === 4 && method.toUpperCase() === 'HEAD') ||
+		STATUS_EMPTY.has(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
 		body =
@@ -288,11 +297,16 @@ function getEntryHeader(
 	headers: ReadonlyArray<readonly [string, string]>,
 	lowerName: string,
 ): string | null {
-	const vals: string[] = [];
-	for (const [k, v] of headers) {
-		if (k.toLowerCase() === lowerName) vals.push(v);
+	let found: string | null = null;
+	for (let i = 0; i < headers.length; i++) {
+		const pair = headers[i];
+		const k = pair[0];
+		if (k.length === lowerName.length && k.toLowerCase() === lowerName) {
+			const v = pair[1];
+			found = found === null ? v : `${found}, ${v}`;
+		}
 	}
-	return vals.length > 0 ? vals.join(', ') : null;
+	return found;
 }
 
 function isEntryCompatibleWithPolicy(
@@ -360,22 +374,53 @@ function isEntryCompatibleWithPolicy(
 
 const swTextEncoder = new TextEncoder();
 
+const SCRIPT_JSON_ESCAPES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		'<': '\\u003c',
+		'>': '\\u003e',
+		'&': '\\u0026',
+		'\u2028': '\\u2028',
+		'\u2029': '\\u2029',
+	},
+);
+const SCRIPT_JSON_UNSAFE_RE = /[<>&\u2028\u2029]/g;
+
+const HTML_ATTR_ENTITIES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		'&amp;': '&',
+		'&quot;': '"',
+		'&#39;': "'",
+		'&apos;': "'",
+		'&lt;': '<',
+		'&gt;': '>',
+	},
+);
+const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|#39|apos|lt|gt);/gi;
+
+const HTML_SCRIPT_SCAN_RE =
+	/<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
+const CRLF_RE = /\r\n/g;
+const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
+const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
+const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
+const HTML_OPEN_TAG_RE = /<html\b[^>]*>/i;
+
 function escapeInlineScriptJson(value: unknown): string {
-	return JSON.stringify(value)
-		.replace(/</g, '\\u003c')
-		.replace(/>/g, '\\u003e')
-		.replace(/&/g, '\\u0026')
-		.replace(/\u2028/g, '\\u2028')
-		.replace(/\u2029/g, '\\u2029');
+	return JSON.stringify(value).replace(
+		SCRIPT_JSON_UNSAFE_RE,
+		(ch) => SCRIPT_JSON_ESCAPES[ch],
+	);
 }
 
 function decodeBasicHtmlAttr(raw: string): string {
-	return raw
-		.replace(/&amp;/gi, '&')
-		.replace(/&quot;/gi, '"')
-		.replace(/&#39;|&apos;/gi, "'")
-		.replace(/&lt;/gi, '<')
-		.replace(/&gt;/gi, '>');
+	if (!raw.includes('&')) return raw;
+	return raw.replace(
+		HTML_ATTR_ENTITY_RE,
+		(m) => HTML_ATTR_ENTITIES[m.toLowerCase()]!,
+	);
 }
 
 const SCRIPT_ATTR_RE = new Map<string, RegExp>();
@@ -450,7 +495,7 @@ function neutralizeExecutedScripts(
 	if (!executedScripts || executedScripts.length === 0) return html;
 	const executedSet = new Set(executedScripts);
 	return html.replace(
-		/<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+		HTML_SCRIPT_SCAN_RE,
 		(full, attrs: string | undefined, body: string | undefined) => {
 			if (attrs === undefined || body === undefined) return full;
 			const typeAttr =
@@ -477,10 +522,10 @@ function neutralizeExecutedScripts(
 					}
 				}
 			} else {
-				if (/\bGLOBAL_ENV\s*=/.test(body)) {
+				if (GLOBAL_ENV_ASSIGN_RE.test(body)) {
 					return full;
 				}
-				const normalized = body.replace(/\r\n/g, '\n').trim();
+				const normalized = body.replace(CRLF_RE, '\n').trim();
 				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
 				if (executedSet.has(inlineKey)) {
 					matched = true;
@@ -488,12 +533,9 @@ function neutralizeExecutedScripts(
 			}
 			if (!matched) return full;
 
-			const hasType = /(?:^|\s)type\s*=/i.test(attrs);
+			const hasType = SCRIPT_HAS_TYPE_ATTR_RE.test(attrs);
 			const nextAttrs = hasType
-				? attrs.replace(
-						/(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i,
-						'$1type="x-stomp-executed"',
-					)
+				? attrs.replace(SCRIPT_TYPE_ATTR_RE, '$1type="x-stomp-executed"')
 				: ` type="x-stomp-executed"${attrs}`;
 			return `<script${nextAttrs}>${body}</script>`;
 		},
@@ -545,14 +587,14 @@ export function injectSwSsrHydrationBootstrap(
 		`if(d.c){for(var i=0;i<d.c.length;i++){try{document.cookie=d.c[i];}catch(e){}}}` +
 		`})(${payload});</script>`;
 
-	const headMatch = /<head\b[^>]*>/i.exec(neutralizedHtml);
+	const headMatch = HEAD_OPEN_TAG_RE.exec(neutralizedHtml);
 	if (headMatch) {
 		const idx = headMatch.index + headMatch[0].length;
 		return (
 			neutralizedHtml.slice(0, idx) + bootstrap + neutralizedHtml.slice(idx)
 		);
 	}
-	const htmlMatch = /<html\b[^>]*>/i.exec(neutralizedHtml);
+	const htmlMatch = HTML_OPEN_TAG_RE.exec(neutralizedHtml);
 	if (htmlMatch) {
 		const idx = htmlMatch.index + htmlMatch[0].length;
 		return (
@@ -678,12 +720,14 @@ export class SwEdgeBundleManager {
 	}
 
 	/** Peek an unexpired server-handshaken WebSocket handoff for `url` without consuming it. */
-	peekWsHandoff(url: string, now = Date.now()): WsHandoffPayload | null {
+	peekWsHandoff(url: string, now?: number): WsHandoffPayload | null {
+		if (this.wsHandoffs.size === 0) return null;
 		const norm = normalizeWsHandoffUrl(url);
 		if (!norm) return null;
 		const rec = this.wsHandoffs.get(norm);
 		if (!rec) return null;
-		if (now >= rec.expiresAt) {
+		const ts = now ?? Date.now();
+		if (ts >= rec.expiresAt) {
 			this.wsHandoffs.delete(norm);
 			return null;
 		}
@@ -691,13 +735,15 @@ export class SwEdgeBundleManager {
 	}
 
 	/** Atomically consume an unexpired server-handshaken WebSocket handoff for `url`. */
-	consumeWsHandoff(url: string, now = Date.now()): WsHandoffPayload | null {
+	consumeWsHandoff(url: string, now?: number): WsHandoffPayload | null {
+		if (this.wsHandoffs.size === 0) return null;
 		const norm = normalizeWsHandoffUrl(url);
 		if (!norm) return null;
 		const rec = this.wsHandoffs.get(norm);
 		if (!rec) return null;
 		this.wsHandoffs.delete(norm);
-		if (now >= rec.expiresAt) {
+		const ts = now ?? Date.now();
+		if (ts >= rec.expiresAt) {
 			return null;
 		}
 		return rec.payload;
@@ -708,6 +754,7 @@ export class SwEdgeBundleManager {
 	 * followed a redirect and returned a synthetic 302 to `finalUrl`.
 	 */
 	takeRedirectHtml(url: string, method = 'GET'): BareResponse | null {
+		if (this.redirectHtml.size === 0) return null;
 		const norm = normalizeCacheUrl(url);
 		if (!norm) return null;
 		const entry = this.redirectHtml.get(norm.key);
@@ -729,6 +776,12 @@ export class SwEdgeBundleManager {
 		method = 'GET',
 		opts?: SwMatchSubresourceOptions,
 	): Promise<BareResponse | null> {
+		if (
+			this.subresources.size === 0 &&
+			(this.activeNavigations.size === 0 || this.waitTimeoutMs <= 0)
+		) {
+			return null;
+		}
 		const norm = normalizeCacheUrl(url);
 		if (!norm) return null;
 		const key = subresourceCacheKey(
