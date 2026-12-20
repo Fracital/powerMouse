@@ -7,6 +7,11 @@
 import { withStack } from './nativeErrors';
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const NON_LATIN1 = /[^\0-\xff]/;
+const TRIM_HTTP_WS = /^[\t\n\r ]+|[\t\n\r ]+$/g;
+const BAD_VALUE = /[\0\n\r]/;
+const FAILED_HEADER =
+	"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': ";
 // the methods whose case the browser normalizes; any other is sent as written
 const NORMALIZED = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
 const FORBIDDEN = ['CONNECT', 'TRACE', 'TRACK'];
@@ -16,6 +21,7 @@ type Realm = typeof globalThis;
 /** open()'s method as it is sent: a SyntaxError for no token, a SecurityError for a forbidden one */
 export function checkedMethod(global: Realm, method: unknown): string {
 	const text = String(method);
+	if (text === 'GET' || text === 'POST') return text;
 	if (!TOKEN.test(text))
 		throw withStack(
 			new global.DOMException(
@@ -46,30 +52,33 @@ export function checkedHeader(
 	args: ArrayLike<unknown>,
 	opened: boolean,
 ): [string, string] {
-	const failed = "Failed to execute 'setRequestHeader' on 'XMLHttpRequest': ";
 	if (args.length < 2)
 		throw new global.TypeError(
-			`${failed}2 arguments required, but only ${args.length} present.`,
+			`${FAILED_HEADER}2 arguments required, but only ${args.length} present.`,
 		);
 	const header = String(args[0]);
 	const text = String(args[1]);
-	if (/[^\0-\xff]/.test(header + text))
+	if (NON_LATIN1.test(header) || NON_LATIN1.test(text))
 		throw new global.TypeError(
-			`${failed}String contains non ISO-8859-1 code point.`,
+			`${FAILED_HEADER}String contains non ISO-8859-1 code point.`,
 		);
 	if (!opened) throw notOpened(global, 'setRequestHeader');
-	const trimmed = text.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+	const trimmed =
+		text.length > 0 &&
+		(text.charCodeAt(0) <= 32 || text.charCodeAt(text.length - 1) <= 32)
+			? text.replace(TRIM_HTTP_WS, '')
+			: text;
 	if (!TOKEN.test(header))
 		throw withStack(
 			new global.DOMException(
-				`${failed}'${header}' is not a valid HTTP header field name.`,
+				`${FAILED_HEADER}'${header}' is not a valid HTTP header field name.`,
 				'SyntaxError',
 			),
 		);
-	if (/[\0\n\r]/.test(trimmed))
+	if (BAD_VALUE.test(trimmed))
 		throw withStack(
 			new global.DOMException(
-				`${failed}'${trimmed}' is not a valid HTTP header field value.`,
+				`${FAILED_HEADER}'${trimmed}' is not a valid HTTP header field value.`,
 				'SyntaxError',
 			),
 		);

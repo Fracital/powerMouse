@@ -13,7 +13,7 @@ export default class WebSocketModule extends Module<Client> {
 		const realm = client.global;
 		const proxyModule = client.getModule(ProxyModule)!;
 		const instances = new LazyWeakSet();
-		const { origin } = client.url.url;
+		let origin: string | undefined;
 		const NativeWebSocket = realm.WebSocket;
 		const { CONNECTING, OPEN, CLOSING, CLOSED } = NativeWebSocket;
 
@@ -22,7 +22,9 @@ export default class WebSocketModule extends Module<Client> {
 		// (../socketParts.ts), made as a page constructs its first socket,
 		// before anything of the browser's is called: without it the
 		// construction throws
-		const parts = () => socketParts.standIns!();
+		let standIns:
+			ReturnType<NonNullable<typeof socketParts.standIns>> | undefined;
+		const parts = () => (standIns ??= socketParts.standIns!());
 
 		class MockWebSocket extends EventTarget {
 			#s: SocketState;
@@ -33,7 +35,7 @@ export default class WebSocketModule extends Module<Client> {
 					NativeWebSocket,
 					mixedContent,
 					instances,
-					origin,
+					(origin ??= client.url.url.origin),
 					this,
 					args,
 				);
@@ -79,15 +81,16 @@ export default class WebSocketModule extends Module<Client> {
 			MockWebSocket,
 			NativeWebSocket,
 		);
-		onEventTarget(globalWebSocketProxy.prototype, 'close');
-		onEventTarget(globalWebSocketProxy.prototype, 'open');
-		onEventTarget(globalWebSocketProxy.prototype, 'message');
-		onEventTarget(globalWebSocketProxy.prototype, 'error');
+		const proto = globalWebSocketProxy.prototype;
+		onEventTarget(proto, 'close');
+		onEventTarget(proto, 'open');
+		onEventTarget(proto, 'message');
+		onEventTarget(proto, 'error');
 		classConstant(globalWebSocketProxy, 'CONNECTING', CONNECTING);
 		classConstant(globalWebSocketProxy, 'OPEN', OPEN);
 		classConstant(globalWebSocketProxy, 'CLOSING', CLOSING);
 		classConstant(globalWebSocketProxy, 'CLOSED', CLOSED);
-		proxyModule.mirrorClass(realm.WebSocket, globalWebSocketProxy, instances);
+		proxyModule.mirrorClass(NativeWebSocket, globalWebSocketProxy, instances);
 
 		// WebSocketStream (Chrome): the same connection through the proxied
 		// WebSocket, with the streams API the page expects. Only where the
@@ -121,8 +124,12 @@ export default class WebSocketModule extends Module<Client> {
 				get closed() {
 					return this.#s.closed;
 				}
-				close(options: { closeCode?: number; reason?: string } = {}) {
-					const { closeCode, reason } = options;
+				close(
+					options:
+						{ closeCode?: number; reason?: string } | undefined = undefined,
+				) {
+					const closeCode = options?.closeCode;
+					const reason = options?.reason;
 					const { socket } = this.#s;
 					// (a reason without a code closes with 1000)
 					if (closeCode !== undefined) socket.close(closeCode, reason);
