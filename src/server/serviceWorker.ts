@@ -2177,10 +2177,13 @@ const NAVIGATION_DESTINATIONS = new Set([
 
 /**
  * In a host whose page is cross-origin isolated (config.isolated) a frame's
- * document without an embedder policy does not load at all. The documents
- * the rewriter serves carry theirs (src/isolation.ts); this covers every
- * other one this worker makes (an error page, an inline document, an
- * emulated service worker's script), which are never isolated themselves.
+ * document without an embedder policy does not load at all, and a subresource
+ * or worker without a resource policy is blocked by COEP when loaded across
+ * site-pool origins. The responses the rewriter serves carry theirs
+ * (src/isolation.ts, src/server/rewrites.ts); this covers every other one this
+ * worker makes (an error page, an inline document, an emulated service
+ * worker's script, or a synthetic subresource), leaving responses that already
+ * have their policy untouched so Cache API entries keep V8 compiled bytecode.
  */
 async function isolatedHost(
 	request: Request,
@@ -2197,14 +2200,18 @@ async function isolatedHost(
 	// (measured: without it the frame does not load)
 	const redirect = response.status >= 300 && response.status < 400;
 	if (
-		(!navigation && !worker) ||
 		// the network's own answer (a file of the host's server), a network
 		// error, or one that has its policy already
 		response.url !== '' ||
 		response.type !== 'default' ||
 		(redirect
 			? !navigation || response.headers.has('cross-origin-resource-policy')
-			: response.headers.has('cross-origin-embedder-policy'))
+			: navigation
+				? response.headers.has('cross-origin-embedder-policy')
+				: worker
+					? response.headers.has('cross-origin-embedder-policy') &&
+						response.headers.has('cross-origin-resource-policy')
+					: response.headers.has('cross-origin-resource-policy'))
 	)
 		return response;
 	const headers = new Headers(response.headers);
@@ -2214,7 +2221,12 @@ async function isolatedHost(
 			isolated: false,
 			topLevel: request.destination === 'document',
 		});
-	else headers.set('cross-origin-embedder-policy', SERVED_EMBEDDER_POLICY);
+	else if (worker) {
+		if (!headers.has('cross-origin-embedder-policy'))
+			headers.set('cross-origin-embedder-policy', SERVED_EMBEDDER_POLICY);
+		if (!headers.has('cross-origin-resource-policy'))
+			headers.set('cross-origin-resource-policy', 'cross-origin');
+	} else headers.set('cross-origin-resource-policy', 'cross-origin');
 	return new Response(redirect ? null : response.body, {
 		status: response.status,
 		statusText: response.statusText,

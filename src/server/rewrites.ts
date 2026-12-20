@@ -483,6 +483,28 @@ function redirectBodySig(body: Uint8Array): string {
 	return `${body.length}:${h >>> 0}`;
 }
 
+function coerceSyntheticMime(
+	type: string,
+	destination: RequestDestination,
+	url: string,
+): string {
+	const baseType = type.split(';')[0].trim().toLowerCase();
+	if (baseType === 'text/plain' || !baseType) {
+		if (
+			destination === 'script' ||
+			destination === 'worker' ||
+			destination === 'sharedworker' ||
+			/\/js:(?:generic|genericModule|worker|workerModule|workletModule)(?:;[^/]*)?\//.test(
+				url,
+			)
+		)
+			return 'text/javascript; charset=utf-8';
+		if (destination === 'style' || /\/css(?:;[^/]*)?\//.test(url))
+			return 'text/css; charset=utf-8';
+	}
+	return type;
+}
+
 /**
  * `bare.fetch(url, { method, body, headers, redirect: 'manual' })`, the
  * forward's one request to the origin, with the Response made from the
@@ -3415,13 +3437,21 @@ function genericForward(
 			}
 			if (rule.action.body !== undefined) {
 				const status = rule.action.status ?? 200;
-				const contentType =
-					rule.action.contentType ?? 'text/plain; charset=utf-8';
+				const contentType = coerceSyntheticMime(
+					rule.action.contentType ?? 'text/plain; charset=utf-8',
+					serverRequest.destination,
+					serverRequest.url,
+				);
 				const syntheticHeaders = new Headers({
 					'content-type': contentType,
 					'cache-control': 'no-store',
 				});
 				applyHeaderRule(syntheticHeaders, rule.action.responseHeaders);
+				if (
+					(rewriter.isolated || calledClient(context?.clientId)) &&
+					!syntheticHeaders.has('cross-origin-resource-policy')
+				)
+					syntheticHeaders.set('cross-origin-resource-policy', 'cross-origin');
 				const rawBytes = new TextEncoder().encode(rule.action.body);
 				const stand = new Response(rawBytes, {
 					status,
@@ -3585,29 +3615,17 @@ function genericForward(
 			// script, a 1x1 image), answered here and rewritten like the
 			// origin's own answer would be
 			const resBody = decision.resource.body;
-			let resType = decision.resource.type;
-			const baseType = resType.split(';')[0].trim().toLowerCase();
-			if (baseType === 'text/plain' || !baseType) {
-				if (
-					serverRequest.destination === 'script' ||
-					serverRequest.destination === 'worker' ||
-					serverRequest.destination === 'sharedworker' ||
-					/\/js:(?:generic|genericModule|worker|workerModule|workletModule)(?:;[^/]*)?\//.test(
-						serverRequest.url,
-					)
-				) {
-					resType = 'text/javascript; charset=utf-8';
-				} else if (
-					serverRequest.destination === 'style' ||
-					/\/css(?:;[^/]*)?\//.test(serverRequest.url)
-				) {
-					resType = 'text/css; charset=utf-8';
-				}
-			}
+			const resType = coerceSyntheticMime(
+				decision.resource.type,
+				serverRequest.destination,
+				serverRequest.url,
+			);
 			const standHeaders = new Headers({
 				'content-type': resType,
 				'cache-control': 'no-store',
 			});
+			if (rewriter.isolated || calledClient(context?.clientId))
+				standHeaders.set('cross-origin-resource-policy', 'cross-origin');
 			const isTextRewrite =
 				resBody.length > 0 &&
 				(resType.includes('javascript') ||
@@ -5543,22 +5561,25 @@ function genericForward(
 				isolating ? `${isolating}, ${featuresOff}` : featuresOff,
 			);
 		}
-		// the browser asks the same of this redirect when the host's page is
-		// of another origin than the proxy's
-		else if (rewriter.isolated && navigation && navigationRedirect)
-			responseHeaders.set('cross-origin-resource-policy', 'cross-origin');
-		// a worker's script needs an embedder policy to start under a
-		// document that has one (every proxied document, in an isolated host,
-		// and a dialed one, which keeps its call page's)
-		else if (
-			(rewriter.isolated || calledClient(context?.clientId)) &&
-			(serverRequest.destination === 'worker' ||
-				serverRequest.destination === 'sharedworker')
-		)
-			responseHeaders.set(
-				'cross-origin-embedder-policy',
-				SERVED_EMBEDDER_POLICY,
-			);
+		if (rewriter.isolated || calledClient(context?.clientId)) {
+			// non-navigation subresources, workers, and navigation redirects
+			// need CORP: cross-origin when the host is isolated so cross-slot
+			// loads are not defaulted to same-origin (set before putServed so
+			// Cache API hits keep compiled bytecode)
+			if (!navigation || navigationRedirect)
+				responseHeaders.set('cross-origin-resource-policy', 'cross-origin');
+			// a worker's script needs an embedder policy to start under a
+			// document that has one (every proxied document, in an isolated host,
+			// and a dialed one, which keeps its call page's)
+			if (
+				serverRequest.destination === 'worker' ||
+				serverRequest.destination === 'sharedworker'
+			)
+				responseHeaders.set(
+					'cross-origin-embedder-policy',
+					SERVED_EMBEDDER_POLICY,
+				);
+		}
 		// the type an emulated service worker's answer has is the worker's to
 		// say (serviceWorkers.dispatch); a site never says it
 		if (fromNetwork) responseHeaders.delete(RESPONSE_TYPE_HEADER);
