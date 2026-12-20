@@ -4,10 +4,15 @@ import {
 	REWRITE_WARM_BLOCKER,
 } from '../transport/messages';
 
+const FIREFOX_UA_RE = /firefox/i;
+const REWRITE_PORT_MSG = { [REWRITE_PORT]: true };
+const EMPTY_HELD: string[] = [];
+
 /** rewrite workers when the host does not say: 1 on Firefox (4 GiB SpiderMonkey WASM guard regions) and on low-spec devices (<= 2 cores or <= 2 GB RAM), else half the cores clamped to 2..6 */
 export function defaultRewriteWorkers(): number {
-	const ua = typeof navigator === 'object' ? navigator.userAgent || '' : '';
-	if (/firefox/i.test(ua)) return 1;
+	if (typeof navigator !== 'object' || !navigator) return 1;
+	const ua = navigator.userAgent || '';
+	if (FIREFOX_UA_RE.test(ua)) return 1;
 	const cores = navigator.hardwareConcurrency || 2;
 	const memory = (navigator as Navigator & { deviceMemory?: number })
 		.deviceMemory;
@@ -42,12 +47,14 @@ export default class RewriteWorkers {
 			}
 			worker.addEventListener('error', () => {
 				worker.terminate();
-				this.#workers = this.#workers.filter((other) => other !== worker);
+				const idx = this.#workers.indexOf(worker);
+				if (idx !== -1) this.#workers.splice(idx, 1);
 				this.#held.delete(worker);
 			});
 			worker.addEventListener('message', (event) => {
 				const held = event.data?.[REWRITE_MODULES];
-				if (Array.isArray(held)) this.#held.set(worker, held);
+				if (Array.isArray(held) && this.#workers.indexOf(worker) !== -1)
+					this.#held.set(worker, held);
 			});
 			this.#workers.push(worker);
 		}
@@ -58,8 +65,15 @@ export default class RewriteWorkers {
 	 * module itself crosses and no worker compiles anything.
 	 */
 	adopt(modules: Record<string, WebAssembly.Module>) {
-		for (const worker of this.#workers)
-			worker.postMessage({ [REWRITE_MODULES]: modules });
+		const workers = this.#workers;
+		const msg = { [REWRITE_MODULES]: modules };
+		for (let i = 0; i < workers.length; i++) {
+			try {
+				workers[i].postMessage(msg);
+			} catch {
+				// worker may have terminated or errored
+			}
+		}
 	}
 	/**
 	 * The blocker's compiled module, to one worker to run on a small engine
@@ -67,11 +81,21 @@ export default class RewriteWorkers {
 	 * blocker runs in the service worker alone
 	 */
 	warmBlocker(module: WebAssembly.Module) {
-		this.#workers[0]?.postMessage({ [REWRITE_WARM_BLOCKER]: module });
+		const worker = this.#workers[0];
+		if (!worker) return;
+		try {
+			worker.postMessage({ [REWRITE_WARM_BLOCKER]: module });
+		} catch {
+			// worker may have terminated or errored
+		}
 	}
 	/** the modules each running worker holds, as it last said */
 	held(): string[][] {
-		return this.#workers.map((worker) => this.#held.get(worker) ?? []);
+		const workers = this.#workers;
+		const out = new Array<string[]>(workers.length);
+		for (let i = 0; i < workers.length; i++)
+			out[i] = this.#held.get(workers[i]) ?? EMPTY_HELD;
+		return out;
 	}
 	/** how many workers are running */
 	get size(): number {
@@ -82,23 +106,39 @@ export default class RewriteWorkers {
 	 * slot's agent made the channels, its worker holds the other ends)
 	 */
 	servePorts(ports: MessagePort[]) {
-		this.#workers.forEach((worker, i) => {
+		const workers = this.#workers;
+		const count = Math.min(workers.length, ports.length);
+		for (let i = 0; i < count; i++) {
 			const port = ports[i];
-			if (port) worker.postMessage({ [REWRITE_PORT]: true }, [port]);
-		});
-		for (const port of ports.slice(this.#workers.length)) port.close();
+			try {
+				workers[i].postMessage(REWRITE_PORT_MSG, [port]);
+			} catch {
+				port.close();
+			}
+		}
+		for (let i = count; i < ports.length; i++) ports[i].close();
 	}
 	/** a port to each running worker, for the service worker's end of a handshake */
 	ports(): MessagePort[] {
-		return this.#workers.map((worker) => {
+		const workers = this.#workers;
+		const out: MessagePort[] = [];
+		for (let i = 0; i < workers.length; i++) {
 			const channel = new MessageChannel();
-			worker.postMessage({ [REWRITE_PORT]: true }, [channel.port1]);
-			return channel.port2;
-		});
+			try {
+				workers[i].postMessage(REWRITE_PORT_MSG, [channel.port1]);
+				out.push(channel.port2);
+			} catch {
+				channel.port1.close();
+				channel.port2.close();
+			}
+		}
+		return out;
 	}
 	/** terminate every rewrite worker in the pool */
 	terminate() {
-		for (const worker of this.#workers) worker.terminate();
-		this.#workers.length = 0;
+		const workers = this.#workers;
+		for (let i = 0; i < workers.length; i++) workers[i].terminate();
+		workers.length = 0;
+		this.#held.clear();
 	}
 }

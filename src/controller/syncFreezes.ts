@@ -28,6 +28,7 @@ const DELAY_MS = 20;
 const AFTER_MS = 40;
 
 const WORKER = `onmessage=async(e)=>{await new Promise(r=>setTimeout(r,e.data));const s=Date.now();try{await indexedDB.databases()}catch(e){}postMessage([s,Date.now()])}`;
+const FAST_ENGINE_UA_RE = /\b(?:Chrom(?:e|ium)|Firefox)\//i;
 
 /** one round of `spin` ms: true where the call landed only once the spin ended, false where it landed during it, null when it cannot tell */
 async function round(
@@ -35,12 +36,27 @@ async function round(
 	spin: number,
 	delay: number,
 ): Promise<boolean | null> {
+	let finish!: (value: [number, number] | null) => void;
 	const answer = new Promise<[number, number] | null>((resolve) => {
-		worker.onmessage = (event) => resolve(event.data);
-		worker.onerror = () => resolve(null);
-		setTimeout(() => resolve(null), spin + 1000);
+		let settled = false;
+		const timer = setTimeout(() => finish(null), spin + 1000);
+		finish = (value) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			worker.onmessage = null;
+			worker.onerror = null;
+			resolve(value);
+		};
+		worker.onmessage = (event) => finish(event.data);
+		worker.onerror = () => finish(null);
 	});
-	worker.postMessage(delay);
+	try {
+		worker.postMessage(delay);
+	} catch {
+		finish(null);
+		return null;
+	}
 	const start = Date.now();
 	while (Date.now() - start < spin);
 	const end = Date.now();
@@ -62,17 +78,18 @@ export async function syncFreezes(): Promise<boolean | null> {
 	// the host main thread for 30 ms on every controller boot.
 	if (
 		typeof navigator === 'object' &&
-		/\b(?:Chrom(?:e|ium)|Firefox)\//i.test(navigator.userAgent)
+		FAST_ENGINE_UA_RE.test(navigator.userAgent)
 	)
 		return false;
 	if (typeof Worker !== 'function' || typeof indexedDB === 'undefined')
 		return null;
 	let worker: Worker;
-	let url: string;
+	let url: string | undefined;
 	try {
 		url = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' }));
 		worker = new Worker(url);
-	} catch (error) {
+	} catch {
+		if (url !== undefined) URL.revokeObjectURL(url);
 		return null;
 	}
 	try {
