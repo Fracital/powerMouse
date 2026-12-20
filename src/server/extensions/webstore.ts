@@ -31,12 +31,21 @@ declare const self: ServiceWorkerGlobalScope;
 
 /** The only origin that can use the store bindings. */
 export const STORE_HOST = 'chromewebstore.google.com';
+const STORE_ORIGIN = `https://${STORE_HOST}`;
+const CHROME_VER_RE = /Chrome\/([\d.]+)/;
+const ignore = () => {};
 
 /** whether a real URL is a page of the store (https://chromewebstore.google.com/*) */
 export function isStoreURL(url: string): boolean {
+	if (url.length < STORE_ORIGIN.length) return false;
+	const c0 = url.charCodeAt(0);
+	if (c0 > 32) {
+		if ((c0 | 32) !== 104 || (url.charCodeAt(4) | 32) !== 115) return false;
+		const c8 = url.charCodeAt(8);
+		if ((c8 | 32) !== 99 && c8 !== 47 && !url.includes('@')) return false;
+	}
 	try {
-		const parsed = new URL(url);
-		return parsed.origin === `https://${STORE_HOST}`;
+		return new URL(url).origin === STORE_ORIGIN;
 	} catch (error) {
 		return false;
 	}
@@ -99,13 +108,16 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 	const { record, manifest } = loaded;
 	const enabled = record.enabled;
 	const store = record.source === 'webstore';
-	const apis = [...loaded.granted]
-		.filter((name) => name !== '<all_urls>' && !name.includes('://'))
-		.sort();
-	const hosts = [...loaded.granted]
-		.filter((name) => name === '<all_urls>' || name.includes('://'))
-		.sort();
+	const apis: string[] = [];
+	const hosts: string[] = [];
+	for (const name of loaded.granted) {
+		if (name === '<all_urls>' || name.includes('://')) hosts.push(name);
+		else apis.push(name);
+	}
+	apis.sort();
+	hosts.sort();
 	const options = manifest.options_ui?.page ?? manifest.options_page;
+	const iconKeys = manifest.icons ? Object.keys(manifest.icons) : [];
 	const raw = record.manifest as Manifest & {
 		theme?: unknown;
 		homepage_url?: string;
@@ -131,7 +143,7 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 			typeof raw.homepage_url === 'string'
 				? raw.homepage_url
 				: store
-					? `https://${STORE_HOST}/detail/${record.id}`
+					? `${STORE_ORIGIN}/detail/${record.id}`
 					: '',
 		// the manifest's (ManifestURL::GetUpdateURL: a store package's may be http:)
 		...(typeof raw.update_url === 'string'
@@ -143,9 +155,9 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 		optionsUrl: options
 			? `chrome-extension://${record.id}/${cleanPath(options)}`
 			: '',
-		...(Object.keys(manifest.icons ?? {}).length
+		...(iconKeys.length
 			? {
-					icons: Object.keys(manifest.icons ?? {})
+					icons: iconKeys
 						.map(Number)
 						.sort((a, b) => a - b)
 						.map((size) => ({
@@ -197,8 +209,11 @@ export function warningsOf(manifest: Record<string, unknown>) {
 }
 
 /** a name as Chrome's dialogs show it: 75 characters at most (ui_util.cc) */
-const shown = (name: string) =>
-	[...name].length > 75 ? `${[...name].slice(0, 74).join('')}…` : name;
+function shown(name: string): string {
+	if (name.length <= 75) return name;
+	const chars = [...name];
+	return chars.length > 75 ? `${chars.slice(0, 74).join('')}…` : name;
+}
 
 // ---- installs --------------------------------------------------------------
 
@@ -233,8 +248,9 @@ const approvals = new Map<string, Approval>();
 const active = new Set<string>();
 
 function expireApprovals() {
+	const now = Date.now();
 	for (const [id, approval] of approvals)
-		if (approval.expires <= Date.now()) approvals.delete(id);
+		if (approval.expires <= now) approvals.delete(id);
 }
 
 /** a manifest the store sent: JSON (RFC), an object Chrome can make an extension of */
@@ -276,12 +292,15 @@ async function iconOf(directory: string, url: string): Promise<string> {
 	} catch (error) {
 		throw new StoreError(IMAGE_DECODE, 'icon_error');
 	}
-	const bytes = new Uint8Array(await response.arrayBuffer());
-	if (response.status !== 200 || !bytes.length)
+	if (response.status !== 200) {
+		void response.body?.cancel().catch(ignore);
 		throw new StoreError(IMAGE_DECODE, 'icon_error');
-	const type = (response.headers.get('content-type') ?? 'image/png')
-		.split(';')[0]
-		.trim();
+	}
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	if (!bytes.length) throw new StoreError(IMAGE_DECODE, 'icon_error');
+	const rawType = response.headers.get('content-type') ?? 'image/png';
+	const semi = rawType.indexOf(';');
+	const type = (semi === -1 ? rawType : rawType.slice(0, semi)).trim();
 	try {
 		const bitmap = await createImageBitmap(
 			new Blob([bytes as Uint8Array<ArrayBuffer>], { type }),
@@ -290,9 +309,17 @@ async function iconOf(directory: string, url: string): Promise<string> {
 	} catch (error) {
 		throw new StoreError(IMAGE_DECODE, 'icon_error');
 	}
+	const chunk = 0x4000;
 	let binary = '';
-	for (let at = 0; at < bytes.length; at += 0x8000)
-		binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+	if (bytes.length <= chunk) {
+		binary = String.fromCharCode.apply(null, bytes as unknown as number[]);
+	} else {
+		for (let at = 0; at < bytes.length; at += chunk)
+			binary += String.fromCharCode.apply(
+				null,
+				bytes.subarray(at, at + chunk) as unknown as number[],
+			);
+	}
 	return `data:${type.startsWith('image/') ? type : 'image/png'};base64,${btoa(binary)}`;
 }
 
@@ -433,12 +460,14 @@ async function completeInstall(
 				} catch (error) {
 					throw new StoreError('Download interrupted');
 				}
-				if (response.status === 401 || response.status === 403)
-					throw new StoreError('Access denied.');
-				if (response.status !== 200)
+				if (response.status !== 200) {
+					void response.body?.cancel().catch(ignore);
+					if (response.status === 401 || response.status === 403)
+						throw new StoreError('Access denied.');
 					throw new StoreError(
 						'Download was not a valid extension or user script',
 					);
+				}
 				return new Uint8Array(await response.arrayBuffer());
 			},
 			(read) => {
@@ -495,7 +524,7 @@ async function fullVersion(): Promise<string> {
 	} catch (error) {
 		// the reduced version below
 	}
-	return /Chrome\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? '';
+	return CHROME_VER_RE.exec(navigator.userAgent)?.[1] ?? '';
 }
 
 async function webstorePrivate(

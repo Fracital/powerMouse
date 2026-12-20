@@ -74,8 +74,45 @@ const PUNCTUATORS = [
 	'>>',
 ];
 
-const isNameStart = (char: string) => /[\p{ID_Start}$_\\]/u.test(char);
-const isNamePart = (char: string) => /[\p{ID_Continue}$\\‌‍]/u.test(char);
+const PUNCTUATOR_START = new Uint8Array(128);
+for (let i = 0; i < PUNCTUATORS.length; i++)
+	PUNCTUATOR_START[PUNCTUATORS[i].charCodeAt(0)] = 1;
+
+const ID_START_RE = /[\p{ID_Start}$_\\]/u;
+const ID_PART_RE = /[\p{ID_Continue}$\\\u200c\u200d]/u;
+const WS_RE = /\s/;
+const NON_LINE_BREAK_RE = /[^\n\r\u2028\u2029]/g;
+
+const isLineBreak = (code: number) =>
+	code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+const isDigit = (code: number) => code >= 48 && code <= 57;
+
+const isNameStart = (source: string, at: number): boolean => {
+	const code = source.charCodeAt(at);
+	if (code < 128)
+		return (
+			(code >= 65 && code <= 90) ||
+			(code >= 97 && code <= 122) ||
+			code === 95 ||
+			code === 36 ||
+			code === 92
+		);
+	return ID_START_RE.test(source[at]);
+};
+
+const isNamePart = (source: string, at: number): boolean => {
+	const code = source.charCodeAt(at);
+	if (code < 128)
+		return (
+			(code >= 65 && code <= 90) ||
+			(code >= 97 && code <= 122) ||
+			(code >= 48 && code <= 57) ||
+			code === 95 ||
+			code === 36 ||
+			code === 92
+		);
+	return ID_PART_RE.test(source[at]);
+};
 
 /** the tokens of `source` (comments and white space are none) */
 export function tokenize(source: string): Token[] {
@@ -102,12 +139,12 @@ export function tokenize(source: string): Token[] {
 	/** a template's characters from `at` to its end or a substitution */
 	const template = (start: number) => {
 		for (; at < length; at++) {
-			const char = source[at];
-			if (char === '\\') at++;
-			else if (char === '`') {
+			const c = source.charCodeAt(at);
+			if (c === 92) at++;
+			else if (c === 96) {
 				at++;
 				break;
-			} else if (char === '$' && source[at + 1] === '{') {
+			} else if (c === 36 && source.charCodeAt(at + 1) === 123) {
 				at += 2;
 				templates.push(braces);
 				braces++;
@@ -117,37 +154,44 @@ export function tokenize(source: string): Token[] {
 		push('t', start);
 	};
 	while (at < length) {
-		const char = source[at];
+		const code = source.charCodeAt(at);
 		const start = at;
-		if (
-			char === '\n' ||
-			char === '\r' ||
-			char === '\u2028' ||
-			char === '\u2029'
-		) {
+		if (isLineBreak(code)) {
 			line = true;
 			at++;
 			continue;
 		}
-		if (/\s/.test(char)) {
+		if (
+			code < 128
+				? code === 32 || code === 9 || code === 11 || code === 12
+				: WS_RE.test(source[at])
+		) {
 			at++;
 			continue;
 		}
-		if (char === '/' && source[at + 1] === '/') {
-			while (at < length && !/[\n\r\u2028\u2029]/.test(source[at])) at++;
+		if (code === 47 && source.charCodeAt(at + 1) === 47) {
+			at += 2;
+			while (at < length && !isLineBreak(source.charCodeAt(at))) at++;
 			continue;
 		}
-		if (char === '/' && source[at + 1] === '*') {
-			const close = source.indexOf('*/', at + 2);
-			const end = close < 0 ? length : close + 2;
-			if (/[\n\r\u2028\u2029]/.test(source.slice(at, end))) line = true;
-			at = end;
+		if (code === 47 && source.charCodeAt(at + 1) === 42) {
+			at += 2;
+			while (at < length) {
+				const c = source.charCodeAt(at);
+				if (c === 42 && source.charCodeAt(at + 1) === 47) {
+					at += 2;
+					break;
+				}
+				if (!line && isLineBreak(c)) line = true;
+				at++;
+			}
 			continue;
 		}
-		if (char === '"' || char === "'") {
+		if (code === 34 || code === 39) {
 			for (at++; at < length; at++) {
-				if (source[at] === '\\') at++;
-				else if (source[at] === char) {
+				const c = source.charCodeAt(at);
+				if (c === 92) at++;
+				else if (c === code) {
 					at++;
 					break;
 				}
@@ -155,13 +199,13 @@ export function tokenize(source: string): Token[] {
 			push('s', start);
 			continue;
 		}
-		if (char === '`') {
+		if (code === 96) {
 			at++;
 			template(start);
 			continue;
 		}
 		if (
-			char === '}' &&
+			code === 125 &&
 			templates.length &&
 			templates[templates.length - 1] === braces - 1
 		) {
@@ -171,55 +215,74 @@ export function tokenize(source: string): Token[] {
 			template(start);
 			continue;
 		}
-		if (char === '/' && regexAllowed()) {
+		if (code === 47 && regexAllowed()) {
 			let klass = false;
 			for (at++; at < length; at++) {
-				const next = source[at];
-				if (next === '\\') at++;
-				else if (next === '[') klass = true;
-				else if (next === ']') klass = false;
-				else if (next === '/' && !klass) {
+				const next = source.charCodeAt(at);
+				if (next === 92) at++;
+				else if (next === 91) klass = true;
+				else if (next === 93) klass = false;
+				else if (next === 47 && !klass) {
 					at++;
 					break;
-				} else if (next === '\n') break;
+				} else if (isLineBreak(next)) break;
 			}
-			while (at < length && isNamePart(source[at])) at++;
+			while (at < length && isNamePart(source, at)) at++;
 			push('o', start);
 			continue;
 		}
-		if (isNameStart(char) || char === '#') {
+		if (isNameStart(source, at) || code === 35) {
 			at++;
-			while (at < length && isNamePart(source[at])) at++;
+			while (at < length && isNamePart(source, at)) at++;
 			push('n', start);
 			continue;
 		}
-		if (
-			/[0-9]/.test(char) ||
-			(char === '.' && /[0-9]/.test(source[at + 1] ?? ''))
-		) {
+		if (isDigit(code) || (code === 46 && isDigit(source.charCodeAt(at + 1)))) {
 			at++;
-			while (at < length && /[\w.]/.test(source[at])) {
-				if (/[eE]/.test(source[at]) && /[+-]/.test(source[at + 1] ?? '')) at++;
+			while (at < length) {
+				const c = source.charCodeAt(at);
+				if (!(
+					isDigit(c) ||
+					(c >= 65 && c <= 90) ||
+					(c >= 97 && c <= 122) ||
+					c === 95 ||
+					c === 46
+				))
+					break;
+				if (c === 101 || c === 69) {
+					const sign = source.charCodeAt(at + 1);
+					if (sign === 43 || sign === 45) at++;
+				}
 				at++;
 			}
 			push('o', start);
 			continue;
 		}
 		if (
-			char === '?' &&
-			source[at + 1] === '.' &&
-			/[0-9]/.test(source[at + 2] ?? '')
+			code === 63 &&
+			source.charCodeAt(at + 1) === 46 &&
+			isDigit(source.charCodeAt(at + 2))
 		) {
 			at++;
 			push('p', start);
 			continue;
 		}
-		const punctuator = PUNCTUATORS.find((candidate) =>
-			source.startsWith(candidate, at),
-		);
-		at += punctuator ? punctuator.length : 1;
-		if (char === '{') braces++;
-		else if (char === '}') braces--;
+		let step = 1;
+		if (code < 128 && PUNCTUATOR_START[code]) {
+			for (let i = 0; i < PUNCTUATORS.length; i++) {
+				const candidate = PUNCTUATORS[i];
+				if (
+					candidate.charCodeAt(0) === code &&
+					source.startsWith(candidate, at)
+				) {
+					step = candidate.length;
+					break;
+				}
+			}
+		}
+		at += step;
+		if (code === 123) braces++;
+		else if (code === 125) braces--;
 		push('p', start);
 	}
 	return tokens;
@@ -229,6 +292,7 @@ export function tokenize(source: string): Token[] {
 type Edit = [start: number, end: number, text: string];
 
 function applyEdits(source: string, edits: Edit[]): string {
+	if (!edits.length) return source;
 	edits.sort((a, b) => a[0] - b[0]);
 	let out = '';
 	let at = 0;
@@ -241,7 +305,7 @@ function applyEdits(source: string, edits: Edit[]): string {
 
 /** a range blanked: its line breaks kept, so the code's lines stay where they were */
 const blank = (source: string, start: number, end: number) =>
-	source.slice(start, end).replace(/[^\n\r\u2028\u2029]/g, '');
+	source.slice(start, end).replace(NON_LINE_BREAK_RE, '');
 
 /** whether the name at `index` is the `import` of an `import(...)` call or of `import.meta` */
 function importAt(tokens: Token[], index: number): 'call' | 'meta' | null {
