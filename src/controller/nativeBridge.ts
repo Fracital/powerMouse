@@ -67,15 +67,21 @@ function getBridge(): StompNativeBridge | null {
 	return bridge;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function encodeBase64(input: Uint8Array | string): string {
-	const bytes =
-		typeof input === 'string' ? new TextEncoder().encode(input) : input;
-	if (bytes.byteLength === 0) return '';
+	if (input === '') return '';
+	const bytes = typeof input === 'string' ? UTF8_ENCODER.encode(input) : input;
+	const len = bytes.byteLength;
+	if (len === 0) return '';
+	const chunk = 0x4000;
+	if (len <= chunk) {
+		return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
+	}
 	let binary = '';
-	const chunk = 0x8000;
-	for (let i = 0; i < bytes.byteLength; i += chunk) {
-		const slice = bytes.subarray(i, Math.min(i + chunk, bytes.byteLength));
-		binary += String.fromCharCode(...slice);
+	for (let i = 0; i < len; i += chunk) {
+		const slice = bytes.subarray(i, Math.min(i + chunk, len));
+		binary += String.fromCharCode.apply(null, slice as unknown as number[]);
 	}
 	return btoa(binary);
 }
@@ -103,17 +109,26 @@ function toWireRequest(
 	return req;
 }
 
+function finiteNumber(v: unknown): number {
+	if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+	if (typeof v === 'string' && v !== '') {
+		const n = Number(v);
+		return Number.isFinite(n) ? n : 0;
+	}
+	return 0;
+}
+
 function normalizeStats(raw: unknown): NativePoolStats | null {
-	if (!raw || typeof raw !== 'object') return null;
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 	const r = raw as Record<string, unknown>;
 	return {
-		threads: Number(r.threads ?? 0),
-		active: Number(r.active ?? 0),
-		queued: Number(r.queued ?? 0),
-		completed: Number(r.completed ?? 0),
-		failed: Number(r.failed ?? 0),
-		rssKb: Number(r.rssKb ?? r.rss_kb ?? 0),
-		uptimeMs: Number(r.uptimeMs ?? r.uptime_ms ?? 0),
+		threads: finiteNumber(r.threads),
+		active: finiteNumber(r.active),
+		queued: finiteNumber(r.queued),
+		completed: finiteNumber(r.completed),
+		failed: finiteNumber(r.failed),
+		rssKb: finiteNumber(r.rssKb ?? r.rss_kb),
+		uptimeMs: finiteNumber(r.uptimeMs ?? r.uptime_ms),
 	};
 }
 
@@ -153,6 +168,11 @@ export async function nativeBatchFetch(
 ): Promise<NativeFetchResult[] | null> {
 	const bridge = getBridge();
 	if (!bridge) return null;
-	const wire = requests.map((req) => toWireRequest(req.url, req));
+	const len = requests.length;
+	const wire = new Array<NativeFetchWireRequest>(len);
+	for (let i = 0; i < len; i++) {
+		const req = requests[i];
+		wire[i] = toWireRequest(req.url, req);
+	}
 	return bridge.batchFetch(wire);
 }
