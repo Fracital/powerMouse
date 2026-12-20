@@ -2,12 +2,37 @@ import { splitCacheMark } from '../memoryMark';
 import { splitIntegrityMark } from '../sri';
 import { RouteContext } from '../transport/messages';
 
+const JSON_HEADERS = { 'content-type': 'application/json' };
+const HTML_HEADERS = { 'content-type': 'text/html' };
+
+const SAFE_JSON_RE = /[<>&\u2028\u2029]/g;
+
+function escapeJsonChar(ch: string): string {
+	switch (ch) {
+		case '<':
+			return '\\u003c';
+		case '>':
+			return '\\u003e';
+		case '&':
+			return '\\u0026';
+		case '\u2028':
+			return '\\u2028';
+		default:
+			return '\\u2029';
+	}
+}
+
+function safeJson(value: unknown): string {
+	const s = JSON.stringify(value);
+	return s === undefined
+		? 'undefined'
+		: s.replace(SAFE_JSON_RE, escapeJsonChar);
+}
+
 export function json(status: number, data: unknown): Response {
 	return new Response(JSON.stringify(data), {
 		status,
-		headers: {
-			'content-type': 'application/json',
-		},
+		headers: JSON_HEADERS,
 	});
 }
 
@@ -44,20 +69,21 @@ function isHttpError(err: unknown): err is HttpError {
 	);
 }
 
+type RouteHandler = (
+	request: Request,
+	url: string,
+	context?: RouteContext,
+) => Promise<Response> | Response;
+
+type RouteEntry = [RegExp, RouteHandler];
+
 const LITERAL_PREFIX = /^\^\\\/([A-Za-z0-9:_-]+)(?:\\\/|\$)/;
 
 export default class Router {
 	private directory: string;
-	routes: Map<
-		RegExp,
-		(
-			request: Request,
-			url: string,
-			context?: RouteContext,
-		) => Promise<Response> | Response
-	>;
-	#buckets = new Map<string, RegExp[]>();
-	#fallback: RegExp[] = [];
+	routes: Map<RegExp, RouteHandler>;
+	#buckets = new Map<string, RouteEntry[]>();
+	#fallback: RouteEntry[] = [];
 	#indexedSize = -1;
 	/** the host's page for a failed document (createServer sets it from the config) */
 	errorPage?: (
@@ -73,28 +99,29 @@ export default class Router {
 		this.routes = new Map();
 	}
 	#rebuildIndex(): void {
-		const buckets = new Map<string, RegExp[]>();
-		const fallback: RegExp[] = [];
-		const prefixes = new Map<RegExp, string | null>();
+		const buckets = new Map<string, RouteEntry[]>();
+		const fallback: RouteEntry[] = [];
+		const entries: [RouteEntry, string | null][] = [];
 		const kinds = new Set<string>();
 
-		for (const regex of this.routes.keys()) {
+		for (const [regex, handler] of this.routes) {
+			const entry: RouteEntry = [regex, handler];
 			const match =
 				regex.flags === '' ? LITERAL_PREFIX.exec(regex.source) : null;
 			if (match) {
 				const kind = match[1];
-				prefixes.set(regex, kind);
+				entries.push([entry, kind]);
 				kinds.add(kind);
 			} else {
-				prefixes.set(regex, null);
-				fallback.push(regex);
+				entries.push([entry, null]);
+				fallback.push(entry);
 			}
 		}
 
 		for (const kind of kinds) {
-			const list: RegExp[] = [];
-			for (const [regex, prefix] of prefixes) {
-				if (prefix === kind || prefix === null) list.push(regex);
+			const list: RouteEntry[] = [];
+			for (const [entry, prefix] of entries) {
+				if (prefix === kind || prefix === null) list.push(entry);
 			}
 			buckets.set(kind, list);
 		}
@@ -103,7 +130,7 @@ export default class Router {
 		this.#fallback = fallback;
 		this.#indexedSize = this.routes.size;
 	}
-	private resolveURL(fullURL: string): string {
+	private resolveURL(fullURL: string): [string, string] {
 		let pathname: string;
 		const scheme = fullURL.indexOf('://');
 		if (scheme !== -1) {
@@ -132,32 +159,20 @@ export default class Router {
 		// it carries (src/sri.ts, src/memoryMark.ts)
 		const kindSlash = path.indexOf('/');
 		const kind = kindSlash === -1 ? path : path.slice(0, kindSlash);
-		if (kind.indexOf(';') === -1) return '/' + path;
-		return (
-			'/' +
-			splitCacheMark(splitIntegrityMark(kind)[0])[0] +
-			path.slice(kind.length)
-		);
+		if (kind.indexOf(';') === -1) return ['/' + path, kind];
+		const baseKind = splitCacheMark(splitIntegrityMark(kind)[0])[0];
+		return ['/' + baseKind + path.slice(kind.length), baseKind];
 	}
 	match(fullURL: string): {
 		url: string;
-		handler: (
-			request: Request,
-			path: string,
-			context?: RouteContext,
-		) => Promise<Response> | Response;
+		handler: RouteHandler;
 	} | null {
 		if (this.routes.size !== this.#indexedSize) this.#rebuildIndex();
-		const url = this.resolveURL(fullURL);
-		const slash = url.indexOf('/', 1);
-		const kind = slash === -1 ? url.slice(1) : url.slice(1, slash);
+		const [url, kind] = this.resolveURL(fullURL);
 		const candidates = this.#buckets.get(kind) ?? this.#fallback;
 		for (let i = 0; i < candidates.length; i++) {
-			const regex = candidates[i];
-			if (regex.test(url)) {
-				const handler = this.routes.get(regex);
-				if (handler) return { url, handler };
-			}
+			const entry = candidates[i];
+			if (entry[0].test(url)) return { url, handler: entry[1] };
 		}
 		return null;
 	}
@@ -175,11 +190,7 @@ export default class Router {
 		context?: RouteContext,
 		matched?: {
 			url: string;
-			handler: (
-				request: Request,
-				path: string,
-				context?: RouteContext,
-			) => Promise<Response> | Response;
+			handler: RouteHandler;
 		},
 	): Promise<Response> {
 		try {
@@ -248,10 +259,10 @@ ${this.errorReport?.(request, context) ?? ''}
 <p>Stack trace:</p>
 <pre id='errstack'></pre>
 <script>
-const name = ${JSON.stringify(httpError.name)};
-const stack = ${JSON.stringify(httpError.stack)};
-const message = ${JSON.stringify(httpError.message)};
-const id = ${JSON.stringify(id)};
+const name = ${safeJson(httpError.name)};
+const stack = ${safeJson(httpError.stack)};
+const message = ${safeJson(httpError.message)};
+const id = ${safeJson(id)};
 
 errname.textContent = name;
 errmessage.textContent = message;
@@ -267,9 +278,7 @@ console.error(error);
 </html>`,
 					{
 						status: httpError.status,
-						headers: {
-							'content-type': 'text/html',
-						},
+						headers: HTML_HEADERS,
 					},
 				);
 			} else {

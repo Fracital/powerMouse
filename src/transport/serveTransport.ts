@@ -94,36 +94,56 @@ export function fitHeaders(
 	// per partition; never the server's
 	const partitioned = support?.partition === NETWORK_PARTITION;
 	const out: RawHeaders = [];
-	for (const entry of headers) {
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i]!;
 		const name = entry[0];
+		const len = name.length;
 		const c = name.charCodeAt(0);
-		if (
-			c === 36 ||
-			c === 65 ||
-			c === 97 ||
-			c === 80 ||
-			c === 112 ||
-			c === 67 ||
-			c === 99
-		) {
-			const lower = name.toLowerCase();
-			if (lower === NETWORK_PARTITION) {
+		if (c === 36) {
+			if (
+				name === NETWORK_PARTITION ||
+				name.toLowerCase() === NETWORK_PARTITION
+			) {
 				if (partitioned) out.push(entry);
 				continue;
 			}
-			if (lower === REQUEST_QUEUE) {
+			if (name === REQUEST_QUEUE || name.toLowerCase() === REQUEST_QUEUE) {
 				// the worker's word for the socket pool here, never the server's
 				continue;
 			}
-			if (lower === 'accept-encoding') {
-				if (support?.acceptEncoding) out.push([name, support.acceptEncoding]);
+		} else if (
+			len === 15 &&
+			(c === 65 || c === 97) &&
+			(name.charCodeAt(7) | 32) === 101
+		) {
+			if (
+				name === 'Accept-Encoding' ||
+				name === 'accept-encoding' ||
+				name.toLowerCase() === 'accept-encoding'
+			) {
+				if (support?.acceptEncoding)
+					out.push(
+						entry[1] === support.acceptEncoding
+							? entry
+							: [name, support.acceptEncoding],
+					);
 				continue;
 			}
-			if (lower === 'priority') {
+		} else if (len === 8 && (c === 80 || c === 112)) {
+			if (
+				name === 'Priority' ||
+				name === 'priority' ||
+				name.toLowerCase() === 'priority'
+			) {
 				if (support?.priority) out.push(entry);
 				continue;
 			}
-			if (lower === 'cookie') {
+		} else if (len === 6 && (c === 67 || c === 99)) {
+			if (
+				name === 'Cookie' ||
+				name === 'cookie' ||
+				name.toLowerCase() === 'cookie'
+			) {
 				const text = cookieText(entry[1]);
 				out.push(text === entry[1] ? entry : [name, text]);
 				continue;
@@ -153,9 +173,18 @@ const DECORATE_TIMEOUT_MS = 2000;
  * host, its port, or 443 for 80); else `url` as the page gave it
  */
 function upgradedSocketURL(url: string, decorated: RawHeaders): string {
-	const named = decorated.find(
-		([name]) => name.toLowerCase() === SOCKET_UPGRADE,
-	)?.[1];
+	let named: string | undefined;
+	for (let i = 0; i < decorated.length; i++) {
+		const entry = decorated[i]!;
+		const name = entry[0];
+		if (
+			name.charCodeAt(0) === 36 &&
+			(name === SOCKET_UPGRADE || name.toLowerCase() === SOCKET_UPGRADE)
+		) {
+			named = entry[1];
+			break;
+		}
+	}
 	if (typeof named !== 'string') return url;
 	try {
 		const from = new URL(url);
@@ -353,12 +382,36 @@ function decodeIfUndecodedGzip(
 	if (status !== 200 || typeof DecompressionStream !== 'function') return body;
 	let isGzip = false;
 	let hasContentRange = false;
-	for (const [k, v] of headers) {
-		const lower = k.toLowerCase();
-		if (lower === 'content-encoding' && v.trim().toLowerCase() === 'gzip') {
-			isGzip = true;
-		} else if (lower === 'content-range') {
-			hasContentRange = true;
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i]!;
+		const k = entry[0];
+		const len = k.length;
+		const c = k.charCodeAt(0);
+		if (len === 16 && (c === 99 || c === 67)) {
+			if (
+				k === 'content-encoding' ||
+				k === 'Content-Encoding' ||
+				k.toLowerCase() === 'content-encoding'
+			) {
+				const v = entry[1];
+				if (v === 'gzip' || v.trim().toLowerCase() === 'gzip') {
+					isGzip = true;
+					if (hasContentRange) break;
+				}
+			}
+		} else if (
+			len === 13 &&
+			(c === 99 || c === 67) &&
+			(k.charCodeAt(1) | 32) === 111
+		) {
+			if (
+				k === 'content-range' ||
+				k === 'Content-Range' ||
+				k.toLowerCase() === 'content-range'
+			) {
+				hasContentRange = true;
+				if (isGzip) break;
+			}
 		}
 	}
 	if (!isGzip || !hasContentRange) return body;
