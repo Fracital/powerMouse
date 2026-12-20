@@ -75,7 +75,8 @@ const ALGORITHMS: Record<
  */
 let ed25519: Promise<boolean> | null = null;
 function makes(algorithm: number): Promise<boolean> {
-	if (algorithm !== EDDSA) return Promise.resolve(algorithm in ALGORITHMS);
+	if (algorithm !== EDDSA)
+		return Promise.resolve(Object.hasOwn(ALGORITHMS, algorithm));
 	ed25519 ??= crypto.subtle
 		.generateKey(ALGORITHMS[EDDSA], false, ['sign'])
 		.then(
@@ -134,17 +135,27 @@ interface Held {
 const bytes = (value: ArrayBuffer | Uint8Array): Uint8Array =>
 	value instanceof Uint8Array ? value : new Uint8Array(value);
 
+const encoder = new TextEncoder();
+const PRF_PREFIX = encoder.encode('WebAuthn PRF\0');
+
+const B64_URL_RE = /[+/]|=+$/g;
+const toB64UrlChar = (match: string): string =>
+	match === '+' ? '-' : match === '/' ? '_' : '';
+
+const B64_STD_RE = /[-_]/g;
+const toB64StdChar = (match: string): string => (match === '-' ? '+' : '/');
+
 export function toBase64URL(value: ArrayBuffer | Uint8Array): string {
 	let text = '';
 	for (const byte of bytes(value)) text += String.fromCharCode(byte);
-	return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	return btoa(text).replace(B64_URL_RE, toB64UrlChar);
 }
 
 function fromBase64URL(text: string): Uint8Array {
-	return Uint8Array.from(
-		atob(text.replace(/-/g, '+').replace(/_/g, '/')),
-		(character) => character.charCodeAt(0),
-	);
+	const binary = atob(text.replace(B64_STD_RE, toB64StdChar));
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+	return out;
 }
 
 /** the buffer of exactly these bytes */
@@ -159,7 +170,7 @@ const sha256 = async (value: Uint8Array | string): Promise<Uint8Array> =>
 		await crypto.subtle.digest(
 			'SHA-256',
 			(typeof value === 'string'
-				? new TextEncoder().encode(value)
+				? encoder.encode(value)
 				: value) as BufferSource,
 		),
 	);
@@ -183,23 +194,32 @@ export function usePasskeysRemote(db: JarDB) {
 
 let database: Promise<IDBDatabase> | null = null;
 function open(): Promise<IDBDatabase> {
-	database ??= new Promise<IDBDatabase>((resolve, reject) => {
-		const request = indexedDB.open(storeName(DATABASE), 1);
-		request.onupgradeneeded = () => {
-			const store = request.result.createObjectStore(STORE, { keyPath: 'id' });
-			store.createIndex('rpId', 'rpId');
-		};
-		request.onsuccess = () => {
-			closeOnDelete(request.result, () => (database = null));
-			resolve(request.result);
-		};
-		request.onerror = () => reject(request.error);
-		request.onblocked = () => reject(new Error('passkey store blocked'));
-	});
-	// a failure is not kept: the next ceremony tries again
-	database.catch(() => {
-		database = null;
-	});
+	if (!database) {
+		// a failure is not kept: the next ceremony tries again
+		const pending: Promise<IDBDatabase> = new Promise<IDBDatabase>(
+			(resolve, reject) => {
+				const request = indexedDB.open(storeName(DATABASE), 1);
+				request.onupgradeneeded = () => {
+					const store = request.result.createObjectStore(STORE, {
+						keyPath: 'id',
+					});
+					store.createIndex('rpId', 'rpId');
+				};
+				request.onsuccess = () => {
+					closeOnDelete(request.result, () => {
+						if (database === pending) database = null;
+					});
+					resolve(request.result);
+				};
+				request.onerror = () => reject(request.error);
+				request.onblocked = () => reject(new Error('passkey store blocked'));
+			},
+		).catch((error) => {
+			if (database === pending) database = null;
+			throw error;
+		});
+		database = pending;
+	}
 	return database;
 }
 
@@ -272,7 +292,7 @@ export async function passkeyCommand(
 		else await store('readwrite', (credentials) => credentials.clear());
 		return null;
 	}
-	for (const held of await heldFor(command.rpId)) await drop(held.id);
+	await Promise.all((await heldFor(command.rpId)).map((held) => drop(held.id)));
 	return null;
 }
 
@@ -282,9 +302,11 @@ export async function passkeyCommand(
  * suffix of it)
  */
 export async function forgetPasskeysOf(host: string): Promise<void> {
-	for (const held of await allHeld())
-		if (held.rpId === host || host.endsWith(`.${held.rpId}`))
-			await drop(held.id);
+	await Promise.all(
+		(await allHeld())
+			.filter((held) => held.rpId === host || host.endsWith(`.${held.rpId}`))
+			.map((held) => drop(held.id)),
+	);
 }
 
 // --- what an authenticator writes ---
@@ -309,7 +331,7 @@ function clientData(
 	if (dice[0] < 51)
 		json +=
 			',"other_keys_can_be_added_here":"do not compare clientDataJSON against a template. See https://goo.gl/yabPex"';
-	return new TextEncoder().encode(`${json}}`);
+	return encoder.encode(`${json}}`);
 }
 
 const UP = 0x01;
@@ -422,9 +444,7 @@ async function prfOutput(
 	key: CryptoKey,
 	input: ArrayBuffer,
 ): Promise<ArrayBuffer> {
-	const salt = await sha256(
-		concat([new TextEncoder().encode('WebAuthn PRF'), [0], bytes(input)]),
-	);
+	const salt = await sha256(concat([PRF_PREFIX, bytes(input)]));
 	return crypto.subtle.sign('HMAC', key, salt as BufferSource);
 }
 
@@ -483,6 +503,10 @@ export function runCeremony(
 	const started = new Promise<void>((resolve) => {
 		asked = resolve;
 	});
+	const detach = () => {
+		port.removeEventListener('message', onMessage);
+		port.removeEventListener('close', cancel);
+	};
 	const reply = (answer: PasskeyReply) => {
 		asked();
 		if (settled) return;
@@ -492,17 +516,21 @@ export function runCeremony(
 		} catch (error) {
 			// the page is gone
 		}
+		detach();
 		port.close();
 	};
 	const cancel = () => {
+		asked();
 		if (settled) return;
 		settled = true;
 		abort.abort();
+		detach();
 		port.close();
 	};
-	port.addEventListener('message', (event) => {
+	const onMessage = (event: MessageEvent) => {
 		if (event.data === PASSKEY_CANCEL) cancel();
-	});
+	};
+	port.addEventListener('message', onMessage);
 	// the page's document went away with the ceremony open
 	port.addEventListener('close', cancel);
 	port.start();
@@ -592,9 +620,10 @@ export function runCeremony(
 		)
 			return no();
 		const held = await heldFor(ceremony.rpId);
-		const excluded = options.exclude.some((id) =>
-			held.some((credential) => credential.id === toBase64URL(id)),
-		);
+		const excluded = options.exclude.some((id) => {
+			const encoded = toBase64URL(id);
+			return held.some((credential) => credential.id === encoded);
+		});
 		// nothing to offer in the background: a passkey of the account is here
 		if (excluded && conditional) return waits();
 		const answer = await ask({
@@ -654,13 +683,12 @@ export function runCeremony(
 		};
 		// one credential per user handle and relying party: a new one takes
 		// the place of the old (6.3.2 step 7.4 for a discoverable one)
-		for (const old of held)
-			if (
-				old.discoverable &&
-				discoverable &&
-				toBase64URL(old.userHandle) === toBase64URL(options.user.id)
-			)
-				await drop(old.id);
+		if (discoverable) {
+			const userHandle = toBase64URL(options.user.id);
+			for (const old of held)
+				if (old.discoverable && toBase64URL(old.userHandle) === userHandle)
+					await drop(old.id);
+		}
 		await keep(credential);
 
 		const cose = encodeCBOR(await coseKey(pair.publicKey, algorithm));

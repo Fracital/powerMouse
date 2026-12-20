@@ -60,6 +60,8 @@ else if (self.name === CARRIER_HOST_NAME)
 	serveCarriers(self as unknown as SharedWorkerGlobalScope);
 else transportWorker();
 
+const ignore = () => {};
+
 /** Best-effort teardown of a replaced transport's WASM/worker resources. */
 function disposeTransport(previous: ProxyTransport | undefined): void {
 	if (!previous) return;
@@ -70,11 +72,18 @@ function disposeTransport(previous: ProxyTransport | undefined): void {
 		free?: () => void;
 	};
 	try {
-		if (typeof closable.dispose === 'function') void closable.dispose();
-		else if (typeof closable.close === 'function') void closable.close();
-		else if (typeof closable.terminate === 'function')
-			void closable.terminate();
-		else if (typeof closable.free === 'function') closable.free();
+		const res =
+			typeof closable.dispose === 'function'
+				? closable.dispose()
+				: typeof closable.close === 'function'
+					? closable.close()
+					: typeof closable.terminate === 'function'
+						? closable.terminate()
+						: typeof closable.free === 'function'
+							? closable.free()
+							: undefined;
+		if (res && typeof (res as Promise<void>).catch === 'function')
+			(res as Promise<void>).catch(ignore);
 	} catch {
 		// Ignore teardown errors when replacing a transport.
 	}
@@ -198,7 +207,10 @@ function transportWorker() {
 			connectionLost: async () => connectionLost(transport),
 			carrierHost: async (port) => useCarrierHost(port),
 			goodbye: async () => {
-				for (const cleanup of [...decorateCleanups]) cleanup();
+				clearInterval(keepalive);
+				unwatchCarrier();
+				unwatchNotes();
+				for (const cleanup of decorateCleanups) cleanup();
 				goodbyeAll();
 				if (transport) {
 					disposeTransport(transport);
@@ -213,15 +225,17 @@ function transportWorker() {
 	self.addEventListener('message', (event) => rpc.receive(event.data));
 
 	// the controller shows what the wisp connection rides
-	watchCarrier((info) => rpc.call('carrier', info).catch(() => {}));
+	const unwatchCarrier = watchCarrier((info) =>
+		rpc.call('carrier', info).catch(ignore),
+	);
 	// and prints what the transport tells its console (this worker's is not the host's)
-	watchTransportNotes((note) =>
-		rpc.call('transportNote', note).catch(() => {}),
+	const unwatchNotes = watchTransportNotes((note) =>
+		rpc.call('transportNote', note).catch(ignore),
 	);
 
 	// the controller's clock for keeping the service worker running: a timer
 	// here is not held back when the tab is hidden, the page's own is
-	setInterval(() => {
-		rpc.call('tick', undefined).catch(() => {});
+	const keepalive = setInterval(() => {
+		rpc.call('tick', undefined).catch(ignore);
 	}, KEEPALIVE_MS);
 }
