@@ -88,24 +88,38 @@ const TAILS = {
 	text: '</pre></body></html>',
 };
 
-/** text as a text node's markup: a NUL reads as U+FFFD, as Chrome's text parser makes it */
-const escapeText = (text: string) =>
-	text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/\0/g, '�');
+const encoder = new TextEncoder();
+const HEAD_BYTES = {
+	json: encoder.encode(HEADS.json),
+	text: encoder.encode(HEADS.text),
+};
+const TAIL_BYTES = {
+	json: encoder.encode(TAILS.json),
+	text: encoder.encode(TAILS.text),
+};
 
-/** the label a Content-Type's charset names, or UTF-8 */
-function charsetOf(contentType: string | null): string {
-	const found = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType ?? '');
-	if (found)
-		try {
-			return new TextDecoder(found[1]).encoding;
-		} catch (error) {
-			// a label no decoder knows: Chrome falls back as for none
-		}
-	return 'utf-8';
+const CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i;
+const STREAM_OPT = { stream: true } as const;
+const ESC_TEXT_RE = /[&<>\0]/g;
+
+const escapeChar = (ch: string) =>
+	ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '\uFFFD';
+
+/** text as a text node's markup: a NUL reads as U+FFFD, as Chrome's text parser makes it */
+const escapeText = (text: string) => text.replace(ESC_TEXT_RE, escapeChar);
+
+/** the TextDecoder a Content-Type's charset names, or UTF-8 */
+function decoderOf(contentType: string | null): TextDecoder {
+	if (contentType) {
+		const found = CHARSET_RE.exec(contentType);
+		if (found)
+			try {
+				return new TextDecoder(found[1]);
+			} catch (error) {
+				// a label no decoder knows: Chrome falls back as for none
+			}
+	}
+	return new TextDecoder();
 }
 
 /**
@@ -118,26 +132,38 @@ export function textDocumentBody(
 	contentType: string | null,
 	kind: 'json' | 'text',
 ): ReadableStream<Uint8Array> {
-	const encoder = new TextEncoder();
-	const decoder = new TextDecoder(charsetOf(contentType));
-	const reader = body?.getReader() ?? null;
+	const decoder = decoderOf(contentType);
+	let reader = body?.getReader() ?? null;
 	let opened = false;
 	return new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			if (!opened) {
 				opened = true;
-				controller.enqueue(encoder.encode(HEADS[kind]));
+				controller.enqueue(HEAD_BYTES[kind].slice());
 				return;
 			}
-			const read = reader ? await reader.read() : { done: true as const };
-			if (read.done) {
-				const rest = decoder.decode();
-				controller.enqueue(encoder.encode(escapeText(rest) + TAILS[kind]));
-				controller.close();
-				return;
+			for (;;) {
+				const read = reader ? await reader.read() : { done: true as const };
+				if (read.done) {
+					if (reader) {
+						reader.releaseLock();
+						reader = null;
+					}
+					const rest = decoder.decode();
+					controller.enqueue(
+						rest
+							? encoder.encode(escapeText(rest) + TAILS[kind])
+							: TAIL_BYTES[kind].slice(),
+					);
+					controller.close();
+					return;
+				}
+				const text = decoder.decode(read.value, STREAM_OPT);
+				if (text) {
+					controller.enqueue(encoder.encode(escapeText(text)));
+					return;
+				}
 			}
-			const text = decoder.decode(read.value, { stream: true });
-			if (text) controller.enqueue(encoder.encode(escapeText(text)));
 		},
 		cancel(reason) {
 			return reader?.cancel(reason);
