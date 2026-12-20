@@ -49,52 +49,68 @@ export interface AdSlotDiscovered {
 	source: 'cosmetic' | 'shim';
 }
 
-const SKIP_TAGS = new Set([
-	'HTML',
-	'HEAD',
-	'BODY',
-	'MAIN',
-	'ARTICLE',
-	'NAV',
-	'HEADER',
-	'FOOTER',
-	'FORM',
-	'DIALOG',
-	'VIDEO',
-	'AUDIO',
-	'SCRIPT',
-	'STYLE',
-	'LINK',
-	'META',
-	'NOSCRIPT',
-	'TEMPLATE',
-	'TABLE',
-	'THEAD',
-	'TBODY',
-	'TR',
-	'TD',
-	'TH',
-	'UL',
-	'OL',
-	'LI',
-	'P',
-	'H1',
-	'H2',
-	'H3',
-	'H4',
-	'H5',
-	'H6',
-	'SPAN',
-	'A',
-	'IMG',
-	'SVG',
-	'CANVAS',
-	'IFRAME',
-	'BUTTON',
-	'INPUT',
-	'SELECT',
-	'TEXTAREA',
-]);
+const SKIP_TAGS: Record<string, 1> = {
+	__proto__: null,
+	HTML: 1,
+	HEAD: 1,
+	BODY: 1,
+	MAIN: 1,
+	ARTICLE: 1,
+	NAV: 1,
+	HEADER: 1,
+	FOOTER: 1,
+	FORM: 1,
+	DIALOG: 1,
+	VIDEO: 1,
+	AUDIO: 1,
+	SCRIPT: 1,
+	STYLE: 1,
+	LINK: 1,
+	META: 1,
+	NOSCRIPT: 1,
+	TEMPLATE: 1,
+	TABLE: 1,
+	THEAD: 1,
+	TBODY: 1,
+	TR: 1,
+	TD: 1,
+	TH: 1,
+	UL: 1,
+	OL: 1,
+	LI: 1,
+	P: 1,
+	H1: 1,
+	H2: 1,
+	H3: 1,
+	H4: 1,
+	H5: 1,
+	H6: 1,
+	SPAN: 1,
+	A: 1,
+	IMG: 1,
+	SVG: 1,
+	CANVAS: 1,
+	IFRAME: 1,
+	BUTTON: 1,
+	INPUT: 1,
+	SELECT: 1,
+	TEXTAREA: 1,
+} as unknown as Record<string, 1>;
+
+const EMPTY: [] = [];
+const POSITION_ARG: [string] = ['position'];
+const WIDTH_ARG: [string] = ['width'];
+const MIN_WIDTH_ARG: [string] = ['min-width'];
+const HEIGHT_ARG: [string] = ['height'];
+const MIN_HEIGHT_ARG: [string] = ['min-height'];
+const DISPLAY_ARG: [string] = ['display'];
+const VISIBILITY_ARG: [string] = ['visibility'];
+const ID_ARG: [string] = ['id'];
+const CLASS_ARG: [string] = ['class'];
+const ROLE_ARG: [string] = ['role'];
+const ARIA_LABEL_ARG: [string] = ['aria-label'];
+const SIZE_ARG: [string] = ['data-stomp-ad-size'];
+const SEMANTIC_ARG: [string] = ['article,main,video,form'];
 
 const JUNK_PATTERN =
 	/\b(?:modal|popup|popunder|overlay|interstitial|paywall|admiral|anti[-_]?adblock|adblock|cookie|consent|gdpr|cmp|video[-_]?ad|ytp[-_]?ad|player[-_]?ad|preroll|midroll|lightbox|backdrop|toast|snackbar|drawer|dialog|alert)\b/i;
@@ -215,26 +231,25 @@ export function createAdReplace(
 		}
 	}
 
-	const attr = (el: Element, name: string): string | null => {
-		const raw = Reflect.apply(natives.getAttribute, el, [name]) as
-			string | null;
-		return raw && deobfuscateAttr ? deobfuscateAttr(name, raw) : raw;
+	const attr = (el: Element, arg: [string]): string | null => {
+		const raw = Reflect.apply(natives.getAttribute, el, arg) as string | null;
+		return raw && deobfuscateAttr ? deobfuscateAttr(arg[0], raw) : raw;
 	};
 
 	const tagOf = (el: Element): string =>
-		String(Reflect.apply(natives.tagName, el, []) || '').toUpperCase();
+		String(Reflect.apply(natives.tagName, el, EMPTY) || '').toUpperCase();
 
 	const parentOf = (el: Element): Element | null =>
-		Reflect.apply(natives.parentElement, el, []) as Element | null;
+		Reflect.apply(natives.parentElement, el, EMPTY) as Element | null;
 
 	const connected = (el: Element): boolean =>
-		Boolean(Reflect.apply(natives.isConnected, el, []));
+		Boolean(Reflect.apply(natives.isConnected, el, EMPTY));
 
 	const contains = (outer: Element, inner: Element): boolean =>
 		Boolean(Reflect.apply(natives.contains, outer, [inner]));
 
-	const hasAny = (el: Element, selector: string): boolean =>
-		Reflect.apply(natives.elementQueryOne, el, [selector]) !== null;
+	const hasAny = (el: Element, arg: [string]): boolean =>
+		Reflect.apply(natives.elementQueryOne, el, arg) !== null;
 
 	const setStyleProp = (el: Element, prop: string, val: string, imp = '') => {
 		const style = natives.styleOf(el);
@@ -249,39 +264,36 @@ export function createAdReplace(
 		csOf: (node: Element) => CSSStyleDeclaration | null,
 	): boolean => {
 		const tag = tagOf(el);
-		if (SKIP_TAGS.has(tag)) return true;
-		const id = attr(el, 'id') || '';
-		const cls = attr(el, 'class') || '';
-		const role = attr(el, 'role') || '';
-		const label = attr(el, 'aria-label') || '';
-		if (
-			JUNK_PATTERN.test(id) ||
-			JUNK_PATTERN.test(cls) ||
-			JUNK_PATTERN.test(role) ||
-			JUNK_PATTERN.test(label)
-		)
-			return true;
+		if (SKIP_TAGS[tag] === 1) return true;
+		const id = attr(el, ID_ARG);
+		if (id && JUNK_PATTERN.test(id)) return true;
+		const cls = attr(el, CLASS_ARG);
+		if (cls && JUNK_PATTERN.test(cls)) return true;
+		const role = attr(el, ROLE_ARG);
+		if (role && JUNK_PATTERN.test(role)) return true;
+		const label = attr(el, ARIA_LABEL_ARG);
+		if (label && JUNK_PATTERN.test(label)) return true;
 		// Never replace containers holding semantic content or video players
-		if (hasAny(el, 'article,main,video,form')) return true;
+		if (hasAny(el, SEMANTIC_ARG)) return true;
+		const text = String(
+			Reflect.apply(natives.textContent, el, EMPTY) || '',
+		).trim();
+		if (text.length > MAX_CONTENT_TEXT) return true;
 		// Check computed style for fixed fullscreen overlays (including display:none)
 		const cs = csOf(el);
 		if (cs) {
-			const pos = Reflect.apply(natives.getPropertyValue, cs, ['position']);
+			const pos = Reflect.apply(natives.getPropertyValue, cs, POSITION_ARG);
 			if (pos === 'fixed') {
 				const cw = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
+					String(Reflect.apply(natives.getPropertyValue, cs, WIDTH_ARG) || ''),
 				);
 				const ch = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, ['height']) || ''),
+					String(Reflect.apply(natives.getPropertyValue, cs, HEIGHT_ARG) || ''),
 				);
 				const r = cw > 0 && ch > 0 ? { width: cw, height: ch } : rectOf(el);
 				if (r.width >= vpWidth * 0.4 && r.height >= vpHeight * 0.4) return true;
 			}
 		}
-		const text = String(
-			Reflect.apply(natives.textContent, el, []) || '',
-		).trim();
-		if (text.length > MAX_CONTENT_TEXT) return true;
 		return false;
 	};
 
@@ -298,7 +310,7 @@ export function createAdReplace(
 		rectOf: (node: Element) => DOMRect,
 		csOf: (node: Element) => CSSStyleDeclaration | null,
 	): IabSlot | null => {
-		const explicit = attr(el, 'data-stomp-ad-size');
+		const explicit = attr(el, SIZE_ARG);
 		if (explicit) {
 			const m = SIZE_ATTR.exec(explicit.trim());
 			if (m) {
@@ -314,15 +326,15 @@ export function createAdReplace(
 		if (style) {
 			const sw = parseFloat(
 				String(
-					Reflect.apply(natives.getPropertyValue, style, ['width']) ||
-						Reflect.apply(natives.getPropertyValue, style, ['min-width']) ||
+					Reflect.apply(natives.getPropertyValue, style, WIDTH_ARG) ||
+						Reflect.apply(natives.getPropertyValue, style, MIN_WIDTH_ARG) ||
 						'',
 				),
 			);
 			const sh = parseFloat(
 				String(
-					Reflect.apply(natives.getPropertyValue, style, ['height']) ||
-						Reflect.apply(natives.getPropertyValue, style, ['min-height']) ||
+					Reflect.apply(natives.getPropertyValue, style, HEIGHT_ARG) ||
+						Reflect.apply(natives.getPropertyValue, style, MIN_HEIGHT_ARG) ||
 						'',
 				),
 			);
@@ -335,40 +347,38 @@ export function createAdReplace(
 				if (!w) {
 					const cw = parseFloat(
 						String(
-							Reflect.apply(natives.getPropertyValue, cs, ['width']) || '',
+							Reflect.apply(natives.getPropertyValue, cs, WIDTH_ARG) || '',
 						),
 					);
-					const cmw = parseFloat(
-						String(
-							Reflect.apply(natives.getPropertyValue, cs, ['min-width']) || '',
-						),
-					);
-					const pickW =
-						Number.isFinite(cw) && cw >= 120
-							? cw
-							: Number.isFinite(cmw) && cmw >= 120
-								? cmw
-								: 0;
-					if (pickW) w = pickW;
+					if (Number.isFinite(cw) && cw >= 120) {
+						w = cw;
+					} else {
+						const cmw = parseFloat(
+							String(
+								Reflect.apply(natives.getPropertyValue, cs, MIN_WIDTH_ARG) ||
+									'',
+							),
+						);
+						if (Number.isFinite(cmw) && cmw >= 120) w = cmw;
+					}
 				}
 				if (!h) {
 					const ch = parseFloat(
 						String(
-							Reflect.apply(natives.getPropertyValue, cs, ['height']) || '',
+							Reflect.apply(natives.getPropertyValue, cs, HEIGHT_ARG) || '',
 						),
 					);
-					const cmh = parseFloat(
-						String(
-							Reflect.apply(natives.getPropertyValue, cs, ['min-height']) || '',
-						),
-					);
-					const pickH =
-						Number.isFinite(ch) && ch > 0
-							? ch
-							: Number.isFinite(cmh) && cmh > 0
-								? cmh
-								: 0;
-					if (pickH) h = pickH;
+					if (Number.isFinite(ch) && ch > 0) {
+						h = ch;
+					} else {
+						const cmh = parseFloat(
+							String(
+								Reflect.apply(natives.getPropertyValue, cs, MIN_HEIGHT_ARG) ||
+									'',
+							),
+						);
+						if (Number.isFinite(cmh) && cmh > 0) h = cmh;
+					}
 				}
 			}
 		}
@@ -402,12 +412,13 @@ export function createAdReplace(
 			const cs = csOf(p);
 			if (!cs) continue;
 			const disp = String(
-				Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
+				Reflect.apply(natives.getPropertyValue, cs, DISPLAY_ARG) || '',
 			);
+			if (disp === 'none') return true;
 			const vis = String(
-				Reflect.apply(natives.getPropertyValue, cs, ['visibility']) || '',
+				Reflect.apply(natives.getPropertyValue, cs, VISIBILITY_ARG) || '',
 			);
-			if (disp === 'none' || vis === 'hidden') return true;
+			if (vis === 'hidden') return true;
 		}
 		return false;
 	};
@@ -416,7 +427,7 @@ export function createAdReplace(
 		record.revealed = false;
 		if (record.host) {
 			try {
-				Reflect.apply(natives.remove, record.host, []);
+				Reflect.apply(natives.remove, record.host, EMPTY);
 			} catch {
 				// already detached
 			}
@@ -575,7 +586,11 @@ export function createAdReplace(
 			const rectOf = (node: Element): DOMRect => {
 				let r = rectCache.get(node);
 				if (!r) {
-					r = Reflect.apply(natives.getBoundingClientRect, node, []) as DOMRect;
+					r = Reflect.apply(
+						natives.getBoundingClientRect,
+						node,
+						EMPTY,
+					) as DOMRect;
 					rectCache.set(node, r);
 				}
 				return r;
@@ -608,7 +623,7 @@ export function createAdReplace(
 		}
 		for (let i = 0; i < pendingRemovals.length; i++) {
 			try {
-				Reflect.apply(natives.remove, pendingRemovals[i]!, []);
+				Reflect.apply(natives.remove, pendingRemovals[i]!, EMPTY);
 			} catch {
 				// already detached
 			}
@@ -648,7 +663,7 @@ export function createAdReplace(
 					p,
 				]) as CSSStyleDeclaration;
 				const disp = String(
-					Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
+					Reflect.apply(natives.getPropertyValue, cs, DISPLAY_ARG) || '',
 				);
 				if (disp === 'none' && parentOf(p)) anchor = p;
 			} catch {
@@ -939,7 +954,7 @@ export function createAdReplace(
 						let next: Window | null;
 						try {
 							next = getParent
-								? (Reflect.apply(getParent, cur, []) as Window | null)
+								? (Reflect.apply(getParent, cur, EMPTY) as Window | null)
 								: cur.parent;
 						} catch {
 							break;

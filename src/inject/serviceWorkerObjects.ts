@@ -60,6 +60,10 @@ export interface ObjectsOptions {
 	registrationOrder?: readonly string[];
 }
 
+const EMPTY: [] = [];
+const EMPTY_TRANSFER: Transferable[] = [];
+const WORKER_SLOTS = ['installing', 'waiting', 'active'] as const;
+
 /** a manager a registration has, by the member that holds it */
 const MANAGERS = {
 	sync: 'SyncManager',
@@ -68,6 +72,22 @@ const MANAGERS = {
 	paymentManager: 'PaymentManager',
 	cookies: 'CookieStoreManager',
 } as const;
+
+const MANAGER_ENTRIES: readonly (readonly [ManagerKind, string])[] = [
+	['sync', 'SyncManager'],
+	['periodicSync', 'PeriodicSyncManager'],
+	['backgroundFetch', 'BackgroundFetchManager'],
+	['paymentManager', 'PaymentManager'],
+	['cookies', 'CookieStoreManager'],
+];
+
+const MANAGER_KINDS: readonly ManagerKind[] = [
+	'sync',
+	'periodicSync',
+	'backgroundFetch',
+	'paymentManager',
+	'cookies',
+];
 
 interface RegistrationState {
 	snapshot: RegistrationSnapshot;
@@ -217,6 +237,10 @@ export default class ServiceWorkerObjects {
 		return fn;
 	}
 
+	#illegal(): never {
+		throw new this.global.TypeError('Illegal invocation');
+	}
+
 	/**
 	 * Replace `proto[name]` (an accessor or a method) with a wrapper that runs
 	 * `get`/`set`/`call` for `brand`ed objects and the native member for any
@@ -236,9 +260,6 @@ export default class ServiceWorkerObjects {
 		},
 	) {
 		const descriptor = Reflect.getOwnPropertyDescriptor(proto, name);
-		const illegal = () => {
-			throw new this.global.TypeError('Illegal invocation');
-		};
 		if (impl.call) {
 			const native =
 				(descriptor?.value as Function | undefined) ??
@@ -252,7 +273,7 @@ export default class ServiceWorkerObjects {
 					if (impl.foreign) return impl.foreign(that, args);
 					return descriptor?.value
 						? Reflect.apply(target, that, args)
-						: illegal();
+						: this.#illegal();
 				}),
 			});
 			return;
@@ -261,24 +282,25 @@ export default class ServiceWorkerObjects {
 		const set =
 			descriptor?.set ??
 			(impl.set ? this.native(function () {}, `set ${name}`, 1) : undefined);
-		Reflect.defineProperty(proto, name, {
+		const desc: PropertyDescriptor = {
 			configurable: true,
 			enumerable: descriptor?.enumerable ?? true,
 			get: this.#proxy.wrapFunction(get, (target, that, args) => {
 				if (brand(that)) return impl.get!(that);
-				return descriptor?.get ? Reflect.apply(target, that, args) : illegal();
+				return descriptor?.get
+					? Reflect.apply(target, that, args)
+					: this.#illegal();
 			}),
-			...(set
-				? {
-						set: this.#proxy.wrapFunction(set, (target, that, args) => {
-							if (brand(that)) return impl.set!(that, args[0]);
-							return descriptor?.set
-								? Reflect.apply(target, that, args)
-								: illegal();
-						}),
-					}
-				: {}),
-		});
+		};
+		if (set) {
+			desc.set = this.#proxy.wrapFunction(set, (target, that, args) => {
+				if (brand(that)) return impl.set!(that, args[0]);
+				return descriptor?.set
+					? Reflect.apply(target, that, args)
+					: this.#illegal();
+			});
+		}
+		Reflect.defineProperty(proto, name, desc);
 	}
 
 	/** an `on<type>` attribute for branded objects */
@@ -323,7 +345,7 @@ export default class ServiceWorkerObjects {
 
 	/** a real EventTarget whose prototype is `ctor`'s */
 	eventTarget(ctor: Function): object {
-		return Reflect.construct(this.global.EventTarget, [], ctor);
+		return Reflect.construct(this.global.EventTarget, EMPTY, ctor);
 	}
 
 	isRegistration = (that: unknown): boolean =>
@@ -367,10 +389,7 @@ export default class ServiceWorkerObjects {
 		this.#registrationStates.set(object, state);
 		this.#preloads.set(preload, state);
 		this.#pushes.add(push);
-		for (const [kind, name] of Object.entries(MANAGERS) as [
-			ManagerKind,
-			string,
-		][]) {
+		for (const [kind, name] of MANAGER_ENTRIES) {
 			const manager = Object.create(this.classFor(name).prototype);
 			state.managers.set(kind, manager);
 			this.#managers.set(manager, { kind, state });
@@ -426,7 +445,7 @@ export default class ServiceWorkerObjects {
 				const workerState = this.#workerStates.get(worker)!;
 				if (workerState.snapshot.state === step.worker.state) continue;
 				workerState.snapshot.state = step.worker.state;
-				for (const slot of ['installing', 'waiting', 'active'] as const)
+				for (const slot of WORKER_SLOTS)
 					if (state.snapshot[slot]?.id === step.worker.id)
 						state.snapshot[slot] = { ...step.worker };
 				this.dispatch(worker, new this.global.Event('statechange'));
@@ -477,9 +496,12 @@ export default class ServiceWorkerObjects {
 			);
 		const reference = this.#registrationOrder ?? names();
 		const state = (that: object) => this.#registrationStates.get(that)!;
-		for (const slot of ['installing', 'waiting', 'active'] as const)
+		for (const slot of WORKER_SLOTS)
 			this.hook(proto, slot, brand, {
-				get: (that) => (state(that).removed ? null : state(that)[slot]),
+				get: (that) => {
+					const s = state(that);
+					return s.removed ? null : s[slot];
+				},
 			});
 		this.hook(proto, 'navigationPreload', brand, {
 			get: (that) => state(that).preload,
@@ -518,7 +540,7 @@ export default class ServiceWorkerObjects {
 		this.hook(proto, 'getNotifications', brand, {
 			call: async () => [],
 		});
-		for (const kind of Object.keys(MANAGERS) as ManagerKind[])
+		for (const kind of MANAGER_KINDS)
 			this.hook(proto, kind, brand, {
 				get: (that) => state(that).managers.get(kind),
 			});
@@ -529,7 +551,16 @@ export default class ServiceWorkerObjects {
 			...reference.filter((key) => order.includes(key)),
 			...order.filter((key) => !reference.includes(key)),
 		];
-		if (wanted.join() !== order.join())
+		let reorder = wanted.length !== order.length;
+		if (!reorder) {
+			for (let i = 0; i < wanted.length; i++) {
+				if (wanted[i] !== order[i]) {
+					reorder = true;
+					break;
+				}
+			}
+		}
+		if (reorder)
 			for (const key of wanted) {
 				const descriptor = Reflect.getOwnPropertyDescriptor(proto, key)!;
 				Reflect.deleteProperty(proto, key);
@@ -566,7 +597,7 @@ export default class ServiceWorkerObjects {
 						  options !== null &&
 						  Array.isArray((options as StructuredSerializeOptions).transfer)
 						? (options as StructuredSerializeOptions).transfer!
-						: [];
+						: EMPTY_TRANSFER;
 				const registration = this.#registrations.get(own.registration);
 				if (!registration) return;
 				this.#backend.postMessage(
