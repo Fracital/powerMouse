@@ -23,6 +23,10 @@ import {
 	type SiteShields,
 } from '../blocker/types';
 
+const UPPER_ASCII_RE = /[A-Z]/;
+const lowerHost = (host: string) =>
+	UPPER_ASCII_RE.test(host) ? host.toLowerCase() : host;
+
 function isOnion(host: string): boolean {
 	const len = host.length;
 	if (len < 6) return false;
@@ -89,7 +93,7 @@ export class ShieldsStore {
 			const entry = list[i];
 			if (!entry || !entry.host) continue;
 			if (entry.host === '*') this.#default = entry;
-			else this.#map.set(entry.host.toLowerCase(), entry);
+			else this.#map.set(lowerHost(entry.host), entry);
 		}
 	}
 
@@ -99,7 +103,7 @@ export class ShieldsStore {
 	 */
 	get(host: string): SiteShields | undefined {
 		if (!host || !this.#map.size) return this.#default;
-		return this.#map.get(host.toLowerCase()) ?? this.#default;
+		return this.#map.get(lowerHost(host)) ?? this.#default;
 	}
 
 	/** the master toggle is down for the host: every layer off */
@@ -136,17 +140,19 @@ export class ShieldsStore {
 	 * strict interstitial (allowHttp)
 	 */
 	httpsUpgrade(host: string): boolean {
-		const entry = this.get(host);
+		const key = host ? lowerHost(host) : '';
+		const entry =
+			(key && this.#map.size ? this.#map.get(key) : undefined) ?? this.#default;
 		if (
 			!entry ||
 			shieldsDown(entry) ||
 			(entry.httpsUpgrade !== 'upgrade' && entry.httpsUpgrade !== 'strict')
 		)
 			return false;
-		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(host)) return false;
+		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(key)) return false;
 		// .onion services are already end-to-end encrypted by Tor v3 and
 		// typically serve plain HTTP on port 80 with no port 443 TLS
-		return !isOnion(host);
+		return !isOnion(key);
 	}
 
 	/**
@@ -158,11 +164,13 @@ export class ShieldsStore {
 	 * loads.
 	 */
 	httpsOnly(host: string): boolean {
-		const entry = this.get(host);
+		const key = host ? lowerHost(host) : '';
+		const entry =
+			(key && this.#map.size ? this.#map.get(key) : undefined) ?? this.#default;
 		if (!entry || shieldsDown(entry) || entry.httpsUpgrade !== 'strict')
 			return false;
-		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(host)) return false;
-		return !isOnion(host);
+		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(key)) return false;
+		return !isOnion(key);
 	}
 
 	/**
@@ -172,7 +180,7 @@ export class ShieldsStore {
 	 */
 	#httpAllowed = new Set<string>();
 	allowHttp(host: string): void {
-		if (host) this.#httpAllowed.add(host);
+		if (host) this.#httpAllowed.add(lowerHost(host));
 	}
 
 	/**
@@ -214,9 +222,13 @@ export class ShieldsStore {
 		if (shieldsDown(entry) || entry.blockFingerprinting === false) return [];
 		const fp = entry.fingerprint;
 		if (!fp) return [...FP_DEFAULT_ON_SURFACES];
-		return FP_SURFACES.filter((surface) =>
-			fp[surface] === undefined ? FP_DEFAULT_ON[surface] : fp[surface],
-		);
+		const on: FpSurface[] = [];
+		for (let i = 0; i < FP_SURFACES.length; i++) {
+			const surface = FP_SURFACES[i];
+			const v = fp[surface];
+			if (v === undefined ? FP_DEFAULT_ON[surface] : v) on.push(surface);
+		}
+		return on;
 	}
 
 	/**

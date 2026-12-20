@@ -257,7 +257,12 @@ export function hostPermissionMatches(pattern: string, url: URL): boolean {
 	if (wanted === '*') return true;
 	if (wanted.startsWith('*.')) {
 		const base = wanted.slice(2);
-		return hostname === base || hostname.endsWith(`.${base}`);
+		return (
+			hostname === base ||
+			(hostname.length > base.length &&
+				hostname.charCodeAt(hostname.length - base.length - 1) === 0x2e &&
+				hostname.endsWith(base))
+		);
 	}
 	return hostname === wanted;
 }
@@ -516,6 +521,8 @@ export class DnrHost {
 	/** what matching costs here, over a corpus of requests (the measurements of docs/extensions-dnr.md) */
 	bench(requests: DnrRequest[], repeat: number): DnrBench {
 		const engine = this.engine;
+		const runs =
+			Number.isFinite(repeat) && repeat >= 1 ? Math.floor(repeat) : 1;
 		const outcomes: Record<string, number> = {};
 		let start = performance.now();
 		for (const request of requests) {
@@ -526,11 +533,12 @@ export class DnrHost {
 		const mean =
 			((performance.now() - start) * 1000) / Math.max(1, requests.length);
 		const each = new Float64Array(requests.length);
-		requests.forEach((request, at) => {
+		for (let at = 0; at < requests.length; at++) {
+			const request = requests[at];
 			start = performance.now();
-			for (let i = 0; i < repeat; i++) engine.beforeRequest(request);
-			each[at] = ((performance.now() - start) * 1000) / repeat;
-		});
+			for (let i = 0; i < runs; i++) engine.beforeRequest(request);
+			each[at] = ((performance.now() - start) * 1000) / runs;
+		}
 		each.sort();
 		const q = (fraction: number) =>
 			each.length
@@ -625,6 +633,8 @@ export class DnrHost {
 		while (this.frames.size > MAX_FRAMES) {
 			const [oldest, gone] = this.frames.entries().next().value!;
 			this.frames.delete(oldest);
+			this.navigationTabs.delete(oldest);
+			if (this.unplaced.delete(oldest)) this.engine.onHeldDropped(oldest);
 			if (gone.origin && this.latestByOrigin.get(gone.origin) === oldest)
 				this.latestByOrigin.delete(gone.origin);
 			this.engine.onFrameRemoved(oldest);
@@ -661,6 +671,8 @@ export class DnrHost {
 
 	/** a client the controller says is gone */
 	forgetClient(clientId: string) {
+		this.navigationTabs.delete(clientId);
+		if (this.unplaced.delete(clientId)) this.engine.onHeldDropped(clientId);
 		const frame = this.frames.get(clientId);
 		if (!frame) return;
 		this.frames.delete(clientId);
@@ -920,13 +932,24 @@ export class DnrHost {
 			parentOrigin: info.topLevel
 				? null
 				: (parentFrame?.origin ?? originOf(info.source)),
-			topOrigin: originOf(top),
-			isPost: info.method.toUpperCase() === 'POST',
+			topOrigin: info.topLevel ? origin : originOf(top),
+			isPost:
+				info.method === 'POST' ||
+				(info.method.length === 4 && info.method.toUpperCase() === 'POST'),
 			errorPage,
 			tabId: this.tabFor(key),
 			responseHeaders: lines,
 		});
 	}
+}
+
+function isSetCookie(name: string): boolean {
+	return (
+		name === 'set-cookie' ||
+		(name.length === 10 &&
+			(name.charCodeAt(0) | 32) === 115 &&
+			name.toLowerCase() === 'set-cookie')
+	);
 }
 
 /** a response's header lines: its fields, and the Set-Cookie lines a Response cannot hold */
@@ -939,8 +962,7 @@ export function headerLinesOf(
 		if (name !== 'set-cookie') lines.push([name, value]);
 	if (raw) {
 		for (const [name, value] of raw)
-			if (name.length === 10 && name.toLowerCase() === 'set-cookie')
-				lines.push(['set-cookie', value]);
+			if (isSetCookie(name)) lines.push(['set-cookie', value]);
 	}
 	return lines;
 }
@@ -953,8 +975,7 @@ export function splitHeaderLines(lines: HeaderLines): {
 	const headers = new Headers();
 	const cookies: [string, string][] = [];
 	for (const [name, value] of lines) {
-		if (name.length === 10 && name.toLowerCase() === 'set-cookie')
-			cookies.push([name, value]);
+		if (isSetCookie(name)) cookies.push([name, value]);
 		else headers.append(name, value);
 	}
 	return { headers, cookies };
