@@ -29,20 +29,41 @@ export const LAZY_CONTEXTS = ['stylesheet', 'declarationList'];
 /** CSSOM's serialization of a string: quoted, `"` and `\` escaped, controls as code points */
 function serializeCSSString(value: string): string {
 	let result = '"';
-	for (const char of value) {
-		const code = char.codePointAt(0)!;
+	let start = 0;
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code > 0x1f && code !== 0x22 && code !== 0x5c && code !== 0x7f) {
+			continue;
+		}
+		if (i > start) result += value.slice(start, i);
 		if (code === 0) result += '\uFFFD';
-		else if ((code >= 0x1 && code <= 0x1f) || code === 0x7f)
-			result += `\\${code.toString(16)} `;
-		else if (char === '"' || char === '\\') result += `\\${char}`;
-		else result += char;
+		else if (code === 0x22) result += '\\"';
+		else if (code === 0x5c) result += '\\\\';
+		else result += `\\${code.toString(16)} `;
+		start = i + 1;
 	}
+	if (start === 0) return `"${value}"`;
+	if (start < value.length) result += value.slice(start);
 	return `${result}"`;
 }
 
 /** a URL as the CSSOM serializes a computed url() value: `url("...")` */
 export function cssURLValue(url: string): string {
 	return `url(${serializeCSSString(url)})`;
+}
+
+const URL_TOKEN_RE =
+	/^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^]*?))\s*\)$/i;
+const CSS_ESCAPE_RE = /\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|([^]))/g;
+
+function unescapeCSS(_: string, hex?: string, char?: string): string {
+	if (hex === undefined) return char ?? '';
+	const code = Number.parseInt(hex, 16);
+	return String.fromCodePoint(
+		code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+			? 0xfffd
+			: code,
+	);
 }
 
 /**
@@ -52,24 +73,13 @@ export function cssURLValue(url: string): string {
  * given back as it is.
  */
 export function serializeCSSURL(token: string): string {
-	const match =
-		/^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^]*?))\s*\)$/i.exec(
-			token,
-		);
+	if (token.length < 5 || (token.charCodeAt(0) | 32) !== 117) return token;
+	const match = URL_TOKEN_RE.exec(token);
 	if (!match) return token;
 	const written = match[1] ?? match[2] ?? match[3];
 	// a CSS escape stands for its character (a hex one for its code point)
-	const value = written.replace(
-		/\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|([^]))/g,
-		(_, hex?: string, char?: string) => {
-			if (hex === undefined) return char ?? '';
-			const code = Number.parseInt(hex, 16);
-			return String.fromCodePoint(
-				code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
-					? 0xfffd
-					: code,
-			);
-		},
-	);
+	const value = written.includes('\\')
+		? written.replace(CSS_ESCAPE_RE, unescapeCSS)
+		: written;
 	return `url(${serializeCSSString(value)})`;
 }
