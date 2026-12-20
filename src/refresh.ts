@@ -7,6 +7,9 @@ import type { Config } from './config';
 import { routeHTML } from './rewriteHTML';
 import StompURL from './StompURL';
 
+const isSpace = (c: number) =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+
 /**
  * The HTML spec's parse of a refresh value (`<meta http-equiv=refresh>`, the
  * `Refresh` header): whitespace, the time (digits, then anything up to the
@@ -18,42 +21,54 @@ export function parseRefresh(value: string): {
 	time: string;
 	url: string | null;
 } {
+	const len = value.length;
 	let i = 0;
-	const space = () => {
-		while (i < value.length && /[\t\n\f\r ]/.test(value[i])) i++;
-	};
-	space();
+	while (i < len && isSpace(value.charCodeAt(i))) i++;
 	const timeStart = i;
-	while (i < value.length && /[0-9]/.test(value[i])) i++;
-	// anything else before the separator belongs to the time (the browser
-	// ignores it; "5.5" or "5abc" are both 5 seconds)
-	while (i < value.length && !/[;,\t\n\f\r ]/.test(value[i])) i++;
+	// anything before the separator belongs to the time (the browser ignores
+	// trailing non-digits; "5.5" or "5abc" are both 5 seconds)
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (c === 59 || c === 44 || isSpace(c)) break;
+		i++;
+	}
 	const time = value.slice(timeStart, i);
-	space();
-	if (i >= value.length) return { time, url: null };
-	if (value[i] === ';' || value[i] === ',') i++;
-	space();
-	if (i >= value.length) return { time, url: null };
-	if (/^url/i.test(value.slice(i, i + 3))) {
+	while (i < len && isSpace(value.charCodeAt(i))) i++;
+	if (i >= len) return { time, url: null };
+	const sep = value.charCodeAt(i);
+	if (sep === 59 || sep === 44) i++;
+	while (i < len && isSpace(value.charCodeAt(i))) i++;
+	if (i >= len) return { time, url: null };
+	if (
+		i + 3 <= len &&
+		(value.charCodeAt(i) | 32) === 117 &&
+		(value.charCodeAt(i + 1) | 32) === 114 &&
+		(value.charCodeAt(i + 2) | 32) === 108
+	) {
 		let j = i + 3;
-		while (j < value.length && /[\t\n\f\r ]/.test(value[j])) j++;
-		if (value[j] === '=') {
+		while (j < len && isSpace(value.charCodeAt(j))) j++;
+		if (j < len && value.charCodeAt(j) === 61) {
 			i = j + 1;
-			space();
+			while (i < len && isSpace(value.charCodeAt(i))) i++;
 		}
 		// `url` without `=`: the browser takes what follows as the URL
 	}
-	let url = value.slice(i);
-	const quote = url[0];
-	if (quote === '"' || quote === "'") {
-		const close = url.indexOf(quote, 1);
-		url = close === -1 ? url.slice(1) : url.slice(1, close);
+	let start = i;
+	let end = len;
+	if (start < end) {
+		const quote = value.charCodeAt(start);
+		if (quote === 34 || quote === 39) {
+			start++;
+			const close = value.indexOf(quote === 34 ? '"' : "'", start);
+			if (close !== -1) end = close;
+		}
 	}
 	// what the URL parser strips: C0 controls and space, not the Unicode
 	// spaces String.prototype.trim drops too (a no-break space before
 	// `javascript:` makes it a relative path, natively)
-	url = url.replace(/^[\0-\x20]+|[\0-\x20]+$/g, '');
-	return { time, url: url === '' ? null : url };
+	while (start < end && value.charCodeAt(start) <= 0x20) start++;
+	while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+	return { time, url: start === end ? null : value.slice(start, end) };
 }
 
 // excellent resource
@@ -75,9 +90,11 @@ export function modifyRefresh(
 	// a data: document is the page's markup like a frame's data: src, and
 	// Chrome follows a refresh to one in a frame: routeHTML rewrites it, or
 	// its scripts run raw. A javascript: refresh Chrome never follows.
-	if (!/^(https?|data):$/.test(resolved.protocol)) return script;
+	const proto = resolved.protocol;
+	if (proto !== 'http:' && proto !== 'https:' && proto !== 'data:')
+		return script;
 	return `${time}; url=${routeHTML(
-		new StompURL(resolved, url),
+		StompURL.from(resolved, url),
 		url,
 		config,
 		false,

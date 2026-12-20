@@ -23,11 +23,7 @@ export type OpenerFacts = [
 	real: string,
 ];
 
-const POLICIES = [
-	'same-origin',
-	'same-origin-allow-popups',
-	'noopener-allow-popups',
-];
+const LOOPBACK_RE = /^127\.\d+\.\d+\.\d+$/;
 
 /**
  * A response's opener policy as Chrome takes it: the header's token (its
@@ -36,13 +32,21 @@ const POLICIES = [
  * header is ignored
  */
 export function openerPolicy(value: string | null, origin: string): string {
-	if (value === null || !trustworthy(origin)) return '';
-	const token = value.split(';')[0].trim();
-	return POLICIES.includes(token) ? token : '';
+	if (value === null) return '';
+	const semi = value.indexOf(';');
+	const token = (semi === -1 ? value : value.slice(0, semi)).trim();
+	if (
+		token !== 'same-origin' &&
+		token !== 'same-origin-allow-popups' &&
+		token !== 'noopener-allow-popups'
+	)
+		return '';
+	return trustworthy(origin) ? token : '';
 }
 
 /** whether an origin is potentially trustworthy (https, or a loopback host) */
 export function trustworthy(origin: string): boolean {
+	if ((origin.charCodeAt(0) | 32) !== 104) return false;
 	try {
 		const url = new URL(origin);
 		if (url.protocol === 'https:') return true;
@@ -51,7 +55,7 @@ export function trustworthy(origin: string): boolean {
 		return (
 			host === 'localhost' ||
 			host.endsWith('.localhost') ||
-			/^127\.\d+\.\d+\.\d+$/.test(host) ||
+			LOOPBACK_RE.test(host) ||
 			host === '[::1]'
 		);
 	} catch (error) {
