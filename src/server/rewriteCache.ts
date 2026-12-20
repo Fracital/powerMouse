@@ -53,6 +53,8 @@ const KEY_PREFIX = 'https://rewrite-cache.invalid/';
 const MARKER_URL = KEY_PREFIX + GENERATION;
 const HEX = '0123456789abcdef';
 const ignore = () => {};
+const returnUndefined = () => undefined;
+const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
 /** the header a served entry (matchServed) keeps the key of its output in */
 const DIGEST = 'x-stomp-digest';
 /** the header a served entry keeps a digest of the partition it was made for in */
@@ -66,11 +68,14 @@ export class RewriteCache {
 		registerQuotaReclaimer(() => this.#evictHalf());
 	}
 	#open(): Promise<Cache | null> {
-		if (typeof caches === 'undefined') return Promise.resolve(null);
-		return (this.#store ??= caches.open(storeName(STORE)).catch(() => {
-			this.#store = undefined;
+		if (typeof caches === 'undefined') return RESOLVED_NULL;
+		if (this.#store) return this.#store;
+		const pending = caches.open(storeName(STORE)).catch(() => {
+			if (this.#store === pending) this.#store = undefined;
 			return null;
-		}));
+		});
+		this.#store = pending;
+		return pending;
 	}
 	#request(key: string) {
 		return new Request(KEY_PREFIX + key);
@@ -203,9 +208,18 @@ export class RewriteCache {
 			// the page as it is, and need not say a site in so many words
 			let madePromise = this.#partitionKeys.get(partition);
 			if (!madePromise) {
-				madePromise = this.key([partition], EMPTY_BYTES);
-				if (this.#partitionKeys.size > 256) this.#partitionKeys.clear();
-				this.#partitionKeys.set(partition, madePromise);
+				const next = this.key([partition], EMPTY_BYTES).catch((err) => {
+					if (this.#partitionKeys.get(partition) === next) {
+						this.#partitionKeys.delete(partition);
+					}
+					throw err;
+				});
+				if (this.#partitionKeys.size >= 256) {
+					const oldest = this.#partitionKeys.keys().next().value;
+					if (oldest !== undefined) this.#partitionKeys.delete(oldest);
+				}
+				this.#partitionKeys.set(partition, next);
+				madePromise = next;
 			}
 			const made = await madePromise;
 			// (set on the caller's Headers, which it made for this entry
@@ -344,7 +358,9 @@ export class RewriteCache {
 				async () => {
 					while (cursor < keys.length) {
 						const idx = cursor++;
-						const response = await store.match(keys[idx]);
+						const response = await store
+							.match(keys[idx])
+							.catch(returnUndefined);
 						sizes[idx] = Number(response?.headers.get(SIZE)) || 0;
 					}
 				},
@@ -402,17 +418,19 @@ export class RewriteCache {
 	}
 	async #put(request: Request, response: Response, size: number) {
 		if (size > ENTRY_LIMIT) return;
+		const epoch = this.#epoch;
 		try {
 			const store = await this.#open();
-			if (!store) return;
+			if (!store || this.#epoch !== epoch) return;
 			try {
 				await store.put(request, response);
 			} catch (putError) {
-				if (isQuotaExceededError(putError)) {
+				if (this.#epoch === epoch && isQuotaExceededError(putError)) {
 					await this.#evictHalf(store);
 				}
 				return;
 			}
+			if (this.#epoch !== epoch) return;
 			if (this.#index) {
 				// put again, it is the newest
 				this.#total -= this.#index.get(request.url) ?? 0;
@@ -445,13 +463,16 @@ export class RewriteCache {
 		existingStore?: Cache,
 		existingSizes?: Map<string, number>,
 	): Promise<void> {
+		const epoch = this.#epoch;
 		try {
 			const store = existingStore ?? (await this.#open());
-			if (!store) return;
+			if (!store || this.#epoch !== epoch) return;
 			const sizes = existingSizes ?? (await this.#loadSizes(store));
+			if (this.#epoch !== epoch) return;
 			const toDrop = Math.max(1, Math.ceil(sizes.size / 2));
 			let dropped = 0;
 			for (const [url, kept] of sizes) {
+				if (this.#epoch !== epoch) return;
 				if (dropped >= toDrop) break;
 				if (url === MARKER_URL) continue;
 				sizes.delete(url);
@@ -465,12 +486,14 @@ export class RewriteCache {
 		}
 	}
 	async #delete(url: string) {
+		const epoch = this.#epoch;
 		try {
 			const store = await this.#open();
-			if (!store) return;
+			if (!store || this.#epoch !== epoch) return;
 			if (this.#index) {
-				if (!this.#index.has(url)) return;
-				this.#total -= this.#index.get(url) ?? 0;
+				const kept = this.#index.get(url);
+				if (kept === undefined) return;
+				this.#total -= kept;
 				this.#index.delete(url);
 				this.#keys?.delete(url);
 				await store.delete(url);

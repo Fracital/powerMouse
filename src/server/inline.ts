@@ -14,6 +14,11 @@
 const TTL_MS = 10_000;
 /** how long a navigation waits for its registration (the two race) */
 const WAIT_MS = 3_000;
+/** maximum queued inline documents retained in memory */
+const MAX_ENTRIES = 64;
+/** maximum concurrent navigations waiting for a registration */
+const MAX_WAITING = 64;
+const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
 /** the largest markup accepted, in UTF-16 code units */
 export const INLINE_MAX = 4 * 1024 * 1024;
 /** a token: 16 random bytes in base64url */
@@ -46,18 +51,25 @@ const entries = new Map<string, InlineDocument & { expires: number }>();
 const waiting = new Map<string, (entry: InlineDocument | null) => void>();
 
 function sweep(now: number) {
-	for (const [token, entry] of entries)
+	for (const [token, entry] of entries) {
 		if (entry.expires <= now) entries.delete(token);
+		else break;
+	}
 }
 
 export function putInline(token: string, entry: InlineDocument) {
-	const now = Date.now();
+	const now = performance.now();
 	sweep(now);
 	const waiter = waiting.get(token);
 	if (waiter) {
 		waiting.delete(token);
 		waiter(entry);
 		return;
+	}
+	entries.delete(token);
+	if (entries.size >= MAX_ENTRIES) {
+		const oldest = entries.keys().next().value;
+		if (oldest !== undefined) entries.delete(oldest);
 	}
 	entries.set(token, { ...entry, expires: now + TTL_MS });
 }
@@ -67,16 +79,16 @@ export function takeInline(
 	token: string,
 	directory: string,
 ): Promise<InlineDocument | null> {
-	const now = Date.now();
+	const now = performance.now();
 	sweep(now);
-	const check = (entry: InlineDocument | null) =>
-		entry && entry.directory === directory ? entry : null;
 	const entry = entries.get(token);
 	if (entry) {
 		entries.delete(token);
-		return Promise.resolve(check(entry));
+		return entry.directory === directory
+			? Promise.resolve(entry)
+			: RESOLVED_NULL;
 	}
-	if (waiting.has(token)) return Promise.resolve(null);
+	if (waiting.has(token) || waiting.size >= MAX_WAITING) return RESOLVED_NULL;
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => {
 			waiting.delete(token);
@@ -84,7 +96,7 @@ export function takeInline(
 		}, WAIT_MS);
 		waiting.set(token, (entry) => {
 			clearTimeout(timer);
-			resolve(check(entry));
+			resolve(entry && entry.directory === directory ? entry : null);
 		});
 	});
 }
