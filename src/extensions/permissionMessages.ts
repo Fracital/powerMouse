@@ -15,7 +15,7 @@ export interface PermissionMessage {
 }
 
 /** a manifest permission's id, where Chrome words one */
-const IDS: Record<string, string> = {
+const IDS: Record<string, string> = Object.assign(Object.create(null), {
 	debugger: 'debugger',
 	tabs: 'tab',
 	sessions: 'sessions',
@@ -77,7 +77,7 @@ const IDS: Record<string, string> = {
 	'omnibox.directInput': 'omniboxDirectInput',
 	transientBackground: 'transientBackground',
 	webAuthenticationProxy: 'webAuthenticationProxy',
-};
+}) as Record<string, string>;
 
 /** the permissions that reach every site (kFlagImpliesFullURLAccess) */
 const FULL_URL_ACCESS = new Set([
@@ -267,20 +267,31 @@ const RULES: Rule[] = [
 	],
 ];
 
+const PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
+const PORT_RE = /:(\*|\d+)$/;
+const ALL_PATTERN = { all: true } as const;
+
 /** what a manifest's match pattern names: its scheme and host (`*.x` for x and its subdomains), or every host */
 function patternHost(
 	pattern: string,
-): { all: true } | { scheme: string; host: string } | null {
-	if (pattern === '<all_urls>') return { all: true };
-	const parts = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(pattern);
+): { readonly all: true } | { scheme: string; host: string } | null {
+	if (pattern === '<all_urls>') return ALL_PATTERN;
+	const parts = PATTERN_RE.exec(pattern);
 	if (!parts) return null;
 	const scheme = parts[1].toLowerCase();
 	// (a host with a port: the port says nothing here)
-	const host = parts[2].replace(/:(\*|\d+)$/, '').toLowerCase();
+	const host = parts[2].replace(PORT_RE, '').toLowerCase();
 	if (scheme === 'file') return { scheme, host: '' };
-	if (host === '*' || (host === '' && scheme !== 'chrome'))
-		return { all: true };
+	if (host === '*' || (host === '' && scheme !== 'chrome')) return ALL_PATTERN;
 	return { scheme, host };
+}
+
+function pushStrings(out: string[], value: unknown): void {
+	if (!Array.isArray(value)) return;
+	for (let i = 0; i < value.length; i++) {
+		const item = value[i];
+		if (typeof item === 'string') out.push(item);
+	}
 }
 
 /** RcdBetterThan: com, then net, then org */
@@ -304,26 +315,29 @@ export function permissionMessages(
 	const ids = new Set<string>();
 	const patterns: string[] = [];
 	const mv3 = Number(manifest.manifest_version) >= 3;
-	const strings = (value: unknown) =>
-		Array.isArray(value)
-			? value.filter((item): item is string => typeof item === 'string')
-			: [];
-	for (const permission of strings(manifest.permissions)) {
-		if (permission.includes('://') || permission === '<all_urls>') {
-			// (an MV3 manifest's hosts go in host_permissions; Chrome drops
-			// the ones in permissions)
-			if (!mv3) patterns.push(permission);
-			continue;
+	if (Array.isArray(manifest.permissions)) {
+		for (let i = 0; i < manifest.permissions.length; i++) {
+			const permission = manifest.permissions[i];
+			if (typeof permission !== 'string') continue;
+			if (permission.includes('://') || permission === '<all_urls>') {
+				// (an MV3 manifest's hosts go in host_permissions; Chrome drops
+				// the ones in permissions)
+				if (!mv3) patterns.push(permission);
+				continue;
+			}
+			if (FULL_URL_ACCESS.has(permission)) ids.add('hostsAll');
+			const id = IDS[permission];
+			if (id) ids.add(id);
 		}
-		if (FULL_URL_ACCESS.has(permission)) ids.add('hostsAll');
-		const id = IDS[permission];
-		if (id) ids.add(id);
 	}
-	patterns.push(...strings(manifest.host_permissions));
-	const scripts = Array.isArray(manifest.content_scripts)
-		? (manifest.content_scripts as { matches?: unknown }[])
-		: [];
-	for (const script of scripts) patterns.push(...strings(script?.matches));
+	pushStrings(patterns, manifest.host_permissions);
+	if (Array.isArray(manifest.content_scripts)) {
+		for (let i = 0; i < manifest.content_scripts.length; i++) {
+			const script = manifest.content_scripts[i] as
+				{ matches?: unknown } | null | undefined;
+			if (script) pushStrings(patterns, script.matches);
+		}
+	}
 	if (typeof manifest.devtools_page === 'string') ids.add('hostsAll');
 	const overrides = manifest.chrome_url_overrides as
 		Record<string, unknown> | undefined;
@@ -349,15 +363,21 @@ export function permissionMessages(
 		ids.add('searchProvider');
 		parameters.set('searchProvider', settingHost(search.search_url));
 	}
-	const startup = strings(settings?.startup_pages);
-	if (startup.length) {
-		ids.add('startupPages');
-		parameters.set('startupPages', settingHost(startup[0]));
+	const startupPages = settings?.startup_pages;
+	if (Array.isArray(startupPages)) {
+		for (let i = 0; i < startupPages.length; i++) {
+			const page = startupPages[i];
+			if (typeof page === 'string') {
+				ids.add('startupPages');
+				parameters.set('startupPages', settingHost(page));
+				break;
+			}
+		}
 	}
 
 	// the sites (GetDistinctHosts with the registry kept): a host and its
 	// best registry, `*.` for a pattern of its subdomains
-	const hosts: [string, string][] = [];
+	const hosts = new Map<string, string>();
 	for (const pattern of patterns) {
 		const parsed = patternHost(pattern);
 		if (!parsed) continue;
@@ -384,18 +404,27 @@ export function permissionMessages(
 			rcd = suffix;
 			host = host.slice(0, host.length - suffix.length);
 		}
-		const seen = hosts.find(([name]) => name === host);
-		if (seen) {
-			if (betterRegistry(rcd, seen[1])) seen[1] = rcd;
-		} else hosts.push([host, rcd]);
+		const prev = hosts.get(host);
+		if (prev === undefined || betterRegistry(rcd, prev)) hosts.set(host, rcd);
 	}
-	const sites = [...new Set(hosts.map(([name, rcd]) => name + rcd))].sort();
+	const siteSet = new Set<string>();
+	for (const [name, rcd] of hosts) siteSet.add(name + rcd);
+	const sites = [...siteSet].sort();
 	if (sites.length) ids.add('host');
 
 	const messages: PermissionMessage[] = [];
 	for (const [message, required, absorbed] of RULES) {
-		if (!required.every((id) => ids.has(id))) continue;
-		for (const id of [...required, ...absorbed]) ids.delete(id);
+		if (!ids.size) break;
+		let matched = true;
+		for (let i = 0; i < required.length; i++) {
+			if (!ids.has(required[i])) {
+				matched = false;
+				break;
+			}
+		}
+		if (!matched) continue;
+		for (let i = 0; i < required.length; i++) ids.delete(required[i]);
+		for (let i = 0; i < absorbed.length; i++) ids.delete(absorbed[i]);
 		if (message === 'hosts') messages.push(hostsMessage(sites));
 		else if (message === 'homepage')
 			messages.push({
