@@ -61,6 +61,7 @@ export const PASSKEY_FEATURES = [
 let store: Promise<IDBPDatabase | null> | null = null;
 const states = new Map<string, PermissionState>();
 let loaded: Promise<void> | null = null;
+let loadedDone = false;
 /**
  * the site pool: a slot's worker keeps the states and the device grants in
  * the host origin's databases, which every slot's worker asks
@@ -87,9 +88,9 @@ const keyOf = (site: string, name: string) => `${site} ${name}`;
 
 function load(): Promise<void> {
 	loaded ??= (async () => {
-		const db = await openStore();
-		if (!db) return;
 		try {
+			const db = await openStore();
+			if (!db) return;
 			const tx = db.transaction('states', 'readonly');
 			const keys = (await tx.store.getAllKeys()) as string[];
 			const values = (await tx.store.getAll()) as PermissionState[];
@@ -101,6 +102,8 @@ function load(): Promise<void> {
 			});
 		} catch (error) {
 			// no store: this worker's answers only
+		} finally {
+			loadedDone = true;
 		}
 	})();
 	return loaded;
@@ -116,7 +119,7 @@ async function stateOf(site: string, name: string): Promise<PermissionState> {
 			return states.get(keyOf(site, name)) ?? 'prompt';
 		}
 	}
-	await load();
+	if (!loadedDone) await load();
 	return states.get(keyOf(site, name)) ?? 'prompt';
 }
 
@@ -133,7 +136,7 @@ async function setState(site: string, name: string, state: PermissionState) {
 		}
 		return;
 	}
-	await load();
+	if (!loadedDone) await load();
 	const key = keyOf(site, name);
 	if (state === 'prompt') states.delete(key);
 	else states.set(key, state);
@@ -184,23 +187,33 @@ export async function documentStates(
 	doc: HintsDocument | null,
 ): Promise<PermissionStates> {
 	const out: Record<string, PermissionState> = {};
-	for (const name of SIMULATED_PERMISSIONS)
-		out[name] = await stateOf(site, name);
+	if (remote) {
+		const resolved = await Promise.all(
+			SIMULATED_PERMISSIONS.map((name) => stateOf(site, name)),
+		);
+		for (let i = 0; i < SIMULATED_PERMISSIONS.length; i++)
+			out[SIMULATED_PERMISSIONS[i]] = resolved[i];
+	} else {
+		if (!loadedDone) await load();
+		if (!states.size) {
+			for (const name of SIMULATED_PERMISSIONS) out[name] = 'prompt';
+		} else {
+			for (const name of SIMULATED_PERMISSIONS)
+				out[name] = states.get(keyOf(site, name)) ?? 'prompt';
+		}
+	}
+	let features: Record<string, boolean> | null = null;
+	if (doc) {
+		features = {};
+		for (const [k, v] of doc.features) features[k] = v;
+		// what WebAuthn asks of the policy (the Credentials inject module)
+		for (const f of PASSKEY_FEATURES)
+			features[f] = doc.allFeatures.get(f) !== false;
+	}
 	return {
 		site,
 		states: out,
-		features: doc
-			? {
-					...Object.fromEntries(doc.features),
-					// what WebAuthn asks of the policy (the Credentials inject module)
-					...Object.fromEntries(
-						PASSKEY_FEATURES.map((feature) => [
-							feature,
-							doc.allFeatures.get(feature) !== false,
-						]),
-					),
-				}
-			: null,
+		features,
 	};
 }
 
@@ -209,11 +222,17 @@ export async function documentStates(
 const pending = new Map<string, { site: string; name: string; at: number }>();
 // a prompt left open longer is taken as dismissed
 const PENDING_MS = 2 * 60 * 1000;
+const TOKEN_BYTES = new Uint8Array(16);
+const HEX = '0123456789abcdef';
 
 function token(): string {
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
-	return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+	crypto.getRandomValues(TOKEN_BYTES);
+	let out = '';
+	for (let i = 0; i < TOKEN_BYTES.length; i++) {
+		const byte = TOKEN_BYTES[i];
+		out += HEX[byte >> 4] + HEX[byte & 0xf];
+	}
+	return out;
 }
 
 /** a site's request for `name`, the proxy origin's real state being `real` */

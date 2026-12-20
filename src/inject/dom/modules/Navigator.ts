@@ -8,9 +8,10 @@ import { LazyWeakMap } from '../../ownCollections';
 import DocumentClient from '../Client';
 import { deferred } from '../deferred';
 
+const EMPTY: unknown[] = [];
 const nativeToString = Object.prototype.toString;
 const tagOf = (value: unknown) =>
-	(Reflect.apply(nativeToString, value, []) as string).slice(8, -1);
+	(Reflect.apply(nativeToString, value, EMPTY) as string).slice(8, -1);
 
 /**
  * The beacon bytes this bundle has in flight through each controlled
@@ -120,16 +121,15 @@ export default class NavigatorModule extends Module<DocumentClient> {
 					// mixed content: Chrome refuses an insecure beacon from an https
 					// page at once (sendBeacon answers false) and upgrades it under
 					// upgrade-insecure-requests
-					const mixed = client
-						.getModule(MixedContentModule)
-						?.verdict(url, 'empty', 'Beacon endpoint');
+					const mixedContent = client.getModule(MixedContentModule);
+					const mixed = mixedContent?.verdict(url, 'empty', 'Beacon endpoint');
 					if (mixed?.action === 'block') {
-						client.getModule(MixedContentModule)!.report(mixed.notices);
+						mixedContent!.report(mixed.notices);
 						return false;
 					}
 					if (mixed?.action === 'upgrade') url = mixed.url;
 					reportOnly(client, url, 2);
-					args[0] = routeXHR(new StompURL(url, client.url));
+					args[0] = routeXHR(StompURL.from(url, client.url));
 
 					// A document no service worker controls (an about:blank
 					// frame the page built, a document it wrote): Chrome hands
@@ -188,9 +188,10 @@ export default class NavigatorModule extends Module<DocumentClient> {
 			FetchLaterResult?: { prototype: object };
 		};
 		const resultPrototype = later.FetchLaterResult?.prototype;
-		const activatedGetter =
+		const activatedDescriptor =
 			resultPrototype &&
-			Reflect.getOwnPropertyDescriptor(resultPrototype, 'activated')?.get;
+			Reflect.getOwnPropertyDescriptor(resultPrototype, 'activated');
+		const activatedGetter = activatedDescriptor?.get;
 		if (
 			typeof later.fetchLater === 'function' &&
 			resultPrototype &&
@@ -207,7 +208,7 @@ export default class NavigatorModule extends Module<DocumentClient> {
 			)!.get!;
 			const states = new LazyWeakMap<object, { activated: boolean }>();
 			Reflect.defineProperty(resultPrototype, 'activated', {
-				...Reflect.getOwnPropertyDescriptor(resultPrototype, 'activated'),
+				...activatedDescriptor,
 				get: proxyModule.wrapFunction(activatedGetter, (target, that, args) => {
 					const state = states.get(that as object);
 					return state ? state.activated : Reflect.apply(target, that, args);
