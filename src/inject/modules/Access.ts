@@ -68,6 +68,7 @@ const ITERATOR = Symbol.iterator;
 const create = Object.create;
 const ownKeys = Reflect.ownKeys;
 const ownDescriptor = Reflect.getOwnPropertyDescriptor;
+const EMPTY: unknown[] = [];
 // (a worklet's global has none: nothing is remembered there, see `brandless`)
 const enqueue: ((callback: () => void) => void) | undefined =
 	typeof queueMicrotask === 'function' ? queueMicrotask : undefined;
@@ -316,14 +317,15 @@ export default class AccessModule extends Module<Client> {
 				// no URL: the browser's import fails on it as it does natively
 				return specifier;
 			}
-			const module = new StompURL(resource, moduleClient.url);
+			const current = moduleClient.url;
+			const module = StompURL.from(resource, current);
 			// one a worker's script-src refuses fails to load, as the browser
 			// fails it (requestVerdict reports it), and its TypeError names it
 			if (requestRefused(moduleClient, 'script-src-elem', resource))
 				return routeRefused(module);
 			return routeImport(
 				module,
-				moduleClient.url,
+				current,
 				moduleClient.config,
 				'genericModule',
 				moduleType,
@@ -386,11 +388,11 @@ export default class AccessModule extends Module<Client> {
 			return wraps(
 				{
 					[ITERATOR]: () => {
-						const iterator = Reflect.apply(method, source, []);
+						const iterator = Reflect.apply(method, source, EMPTY);
 						if (!isObject(iterator)) return iterator;
 						const next = (iterator as any).next;
 						const step = () => {
-							const result = Reflect.apply(next, iterator, []);
+							const result = Reflect.apply(next, iterator, EMPTY);
 							if (!isObject(result))
 								throw new TypeError(
 									`Iterator result ${String(result)} is not an object`,
@@ -403,7 +405,7 @@ export default class AccessModule extends Module<Client> {
 							next: () => {
 								if (drained) return { done: true, value: undefined };
 								const spec = specs[index++];
-								if (!spec) return Reflect.apply(next, iterator, []);
+								if (!spec) return Reflect.apply(next, iterator, EMPTY);
 								if (isArray(spec)) {
 									const rest: unknown[] = [];
 									for (let result = step(); !result.done; result = step())
@@ -425,7 +427,7 @@ export default class AccessModule extends Module<Client> {
 								if (drained) return {};
 								const close = (iterator as any).return;
 								if (close === undefined || close === null) return {};
-								return Reflect.apply(close, iterator, []);
+								return Reflect.apply(close, iterator, EMPTY);
 							},
 						};
 					},
@@ -499,12 +501,12 @@ export default class AccessModule extends Module<Client> {
 			if (!windowGetter || !isObject(value)) return false;
 			if (lenient)
 				try {
-					if (Reflect.apply(lenient, value, []) === undefined) return false;
+					if (Reflect.apply(lenient, value, EMPTY) === undefined) return false;
 				} catch (error) {
 					// a window of another origin: asked below
 				}
 			try {
-				return Reflect.apply(windowGetter, value, []) === value;
+				return Reflect.apply(windowGetter, value, EMPTY) === value;
 			} catch (error) {
 				return false;
 			}
@@ -524,7 +526,7 @@ export default class AccessModule extends Module<Client> {
 			if (isWindowObject(container)) return container;
 			if (!defaultView || !isObject(container)) return undefined;
 			try {
-				return Reflect.apply(defaultView, container, []);
+				return Reflect.apply(defaultView, container, EMPTY);
 			} catch (error) {
 				return undefined;
 			}
@@ -577,7 +579,7 @@ export default class AccessModule extends Module<Client> {
 		const brandless = (object: object): boolean => {
 			if (!lenient || !enqueue) return false;
 			try {
-				return Reflect.apply(lenient, object, []) === undefined;
+				return Reflect.apply(lenient, object, EMPTY) === undefined;
 			} catch (error) {
 				// a window of another origin
 				return false;
@@ -596,7 +598,7 @@ export default class AccessModule extends Module<Client> {
 		const copiesGuarded = (value: object): boolean => {
 			if (documentLenient)
 				try {
-					if (Reflect.apply(documentLenient, value, []) !== undefined)
+					if (Reflect.apply(documentLenient, value, EMPTY) !== undefined)
 						return true;
 				} catch (error) {
 					// (nothing that is no document makes it throw)
@@ -1171,19 +1173,22 @@ export default class AccessModule extends Module<Client> {
 						}
 					}
 					const destination = new URL(<urlLike>value, moduleClient.baseHref);
-					set(
+					if (target === realm.location)
 						// this document's own location: a navigation the browser's
 						// history records (another window's is that window's)
-						target === realm.location
-							? moduleClient.navigationRoute(destination)
-							: routeHTML(
-									new StompURL(destination, moduleClient.url),
-									moduleClient.url,
-									moduleClient.config,
-									false,
-									moduleClient.nestedRoute,
-								),
-					);
+						set(moduleClient.navigationRoute(destination));
+					else {
+						const current = moduleClient.url;
+						set(
+							routeHTML(
+								StompURL.from(destination, current),
+								current,
+								moduleClient.config,
+								false,
+								moduleClient.nestedRoute,
+							),
+						);
+					}
 				} else {
 					set(name === 'eval' ? evalWritten(value) : value);
 				}
@@ -1513,10 +1518,17 @@ export default class AccessModule extends Module<Client> {
 				}
 				return (key: any) => {
 					key = keyOf(key);
-					const holder = live(target, key);
+					const known =
+						typeof key === 'number' || (typeof key === 'string' && !named(key));
+					const holder =
+						known && isObject(target) && noWindow(target)
+							? target
+							: live(target, key);
 					// (`w?.['post' + 'Message'](f())` posts like `w.postMessage`)
 					const post = key === 'postMessage';
-					const method = post ? holder[key] : api.get(holder[key], key);
+					const value = holder[key];
+					const method =
+						post || (known && plain(value)) ? value : api.get(value, key);
 					if (optionalCall && nullish(method)) return undefined;
 					if (post)
 						return (...args: any[]) =>
@@ -1567,7 +1579,10 @@ export default class AccessModule extends Module<Client> {
 					return (...args: any[]) =>
 						posted(method, holder, args, false, partial);
 				}
-				const method = api.get(holder[key], key);
+				const known =
+					typeof key === 'number' || (typeof key === 'string' && !named(key));
+				const value = holder[key];
+				const method = known && plain(value) ? value : api.get(value, key);
 				return (...args: any[]) =>
 					typeof method === 'function'
 						? Reflect.apply(method, holder, args)

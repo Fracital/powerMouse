@@ -5,6 +5,8 @@ import { modifyJS } from '../rewriter';
 import { trustedFunction, trustedScript } from '../trusted';
 import ProxyModule from './Proxy';
 
+const EMPTY: never[] = [];
+
 export default class FunctionModule extends Module<Client> {
 	apply() {
 		const client = this.client;
@@ -28,9 +30,9 @@ export default class FunctionModule extends Module<Client> {
 			newTarget: Function,
 		): object | null => {
 			try {
-				const bound = Reflect.apply(bind, newTarget, []) as Function;
+				const bound = Reflect.apply(bind, newTarget, EMPTY) as Function;
 				Reflect.setPrototypeOf(bound, null);
-				return Reflect.getPrototypeOf(Reflect.construct(target, [], bound));
+				return Reflect.getPrototypeOf(Reflect.construct(target, EMPTY, bound));
 			} catch (error) {
 				return null;
 			}
@@ -46,41 +48,40 @@ export default class FunctionModule extends Module<Client> {
 						return newTarget
 							? Reflect.construct(target, args, newTarget)
 							: Reflect.apply(target, that, args);
-					const given = [...args];
-					const [code] = args.splice(-1, 1);
+					const last = args.length - 1;
+					let params = '';
+					for (let i = 0; i < last; i++)
+						params += (i ? ',' : '') + String(args[i]);
 					// the browser's shape of the source the page gave: rewritten as
 					// a whole function expression, so `yield` and `await` parse in
 					// their own function, and made by the realm's eval at global
 					// scope, as the constructor would
-					const written = `${prefix} anonymous(${args.map(String).join(',')}\n) {\n${String(code)}\n}`;
+					const written = `${prefix} anonymous(${params}\n) {\n${String(args[last])}\n}`;
+					const wrapped = `(${written})`;
 					// the page's Trusted Types judge that source first (as Chrome
 					// does); then its script-src refuses code made from a string,
 					// Chrome's violation sample being the whole function expression
 					// it compiles, parentheses and all (src/csp.ts codeEval)
 					if (
-						client.trustedValue(
-							`(${written})`,
-							'TrustedScript',
-							'Function',
-							() =>
-								newTarget
-									? Reflect.construct(target, given, newTarget)
-									: Reflect.apply(target, that, given),
+						client.trustedValue(wrapped, 'TrustedScript', 'Function', () =>
+							newTarget
+								? Reflect.construct(target, args, newTarget)
+								: Reflect.apply(target, that, args),
 						) === null
 					)
 						return undefined;
-					const refusal = client.codeEval('Function', `(${written})`);
+					const refusal = client.codeEval('Function', wrapped);
 					if (refusal) {
 						if (refusal.error) throw refusal.error;
 						return undefined;
 					}
 					const rewritten = modifyJS(
-						`(${written})`,
+						wrapped,
 						client.codeBaseURL(written),
 						client.config,
 						'generic',
 					);
-					client.noteCodeSample(rewritten, `(${written})`);
+					client.noteCodeSample(rewritten, wrapped);
 					const made = nativeEval(trustedScript(rewritten));
 					// toString shows the source the page gave, not the rewritten body
 					if (typeof made === 'function') {
@@ -117,30 +118,30 @@ export default class FunctionModule extends Module<Client> {
 		// are its realm's, and none for another realm's, whose page cannot
 		// compile either; the browser would report every attempt)
 		const ownRealm = global.Function === Function;
-		const constructorOf = (source: string): FunctionConstructor | null => {
-			if (!client.scriptFacts.evaluates)
-				return ownRealm
-					? (
-							Reflect.getPrototypeOf(
-								{
-									'return async () => {}': async () => {},
-									'return function* () {}': function* () {},
-									'return async function* () {}': async function* () {},
-								}[source] ?? (() => {}),
-							) as { constructor: FunctionConstructor }
-						).constructor
-					: null;
+		const constructorOf = (
+			source: string,
+			own: Function,
+		): FunctionConstructor | null => {
+			if (ownRealm)
+				return (
+					Reflect.getPrototypeOf(own) as { constructor: FunctionConstructor }
+				).constructor;
+			if (!client.scriptFacts.evaluates) return null;
 			try {
 				return (
 					(
-						trustedFunction(global, [], source) ?? new global.Function(source)
+						trustedFunction(global, EMPTY, source) ??
+						new global.Function(source)
 					)() as () => unknown
 				).constructor as FunctionConstructor;
 			} catch (error) {
 				return null;
 			}
 		};
-		const AsyncFunction = constructorOf('return async () => {}');
+		const AsyncFunction = constructorOf(
+			'return async () => {}',
+			async () => {},
+		);
 
 		// each constructor is its prototype's `constructor` and inherits from
 		// the page's Function, as natively (ProxyModule.standIn)
@@ -158,9 +159,13 @@ export default class FunctionModule extends Module<Client> {
 		// (helper-seal suite).
 		const proxyFunction = functionFactory(global.Function);
 		// the generator constructors are reachable the same way
-		const GeneratorFunction = constructorOf('return function* () {}');
+		const GeneratorFunction = constructorOf(
+			'return function* () {}',
+			function* () {},
+		);
 		const AsyncGeneratorFunction = constructorOf(
 			'return async function* () {}',
+			async function* () {},
 		);
 		for (const [ctor, prefix] of [
 			[GeneratorFunction, 'function*'],
