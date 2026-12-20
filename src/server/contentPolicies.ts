@@ -96,7 +96,7 @@ export function rememberWorkerPolicies(
 }
 
 /** the members of a report of a worker's (src/inject/worker/Client.ts deliverReport) */
-const WORKER_REPORT_MEMBERS = [
+const WORKER_REPORT_MEMBERS = new Set([
 	'document-uri',
 	'referrer',
 	'violated-directive',
@@ -109,7 +109,7 @@ const WORKER_REPORT_MEMBERS = [
 	'source-file',
 	'status-code',
 	'script-sample',
-];
+]);
 
 /**
  * Whether `text` is a report the worker `clientId` could send to `endpoint`
@@ -146,7 +146,7 @@ export function workerReportAllowed(
 		return false;
 	for (const [key, value] of Object.entries(members))
 		if (
-			!WORKER_REPORT_MEMBERS.includes(key) ||
+			!WORKER_REPORT_MEMBERS.has(key) ||
 			(typeof value !== 'string' && typeof value !== 'number')
 		)
 			return false;
@@ -176,6 +176,7 @@ function policiesOf(
 	referrer: string | null | undefined,
 	creatorOf?: (client: string) => string | undefined,
 ): Served | null {
+	if (!served.size) return null;
 	if (clientId) {
 		const known = served.get(`client ${clientId}`);
 		if (known) return known;
@@ -234,14 +235,17 @@ export function integrityRefuses(
 }
 
 /** a response's policies, enforced and report-only */
-export const responsePolicies = (headers: Headers): Policy[] => [
-	...parsePolicies(headers.get('content-security-policy'), 'enforce', 'header'),
-	...parsePolicies(
-		headers.get('content-security-policy-report-only'),
-		'report',
-		'header',
-	),
-];
+export function responsePolicies(headers: Headers): Policy[] {
+	const enforce = headers.get('content-security-policy');
+	const report = headers.get('content-security-policy-report-only');
+	if (!enforce && !report) return [];
+	if (!report) return parsePolicies(enforce, 'enforce', 'header');
+	if (!enforce) return parsePolicies(report, 'report', 'header');
+	return [
+		...parsePolicies(enforce, 'enforce', 'header'),
+		...parsePolicies(report, 'report', 'header'),
+	];
+}
 
 /**
  * The policies a worker whose script answered at `url` with `headers`

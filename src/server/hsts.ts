@@ -57,16 +57,10 @@ export interface HstsDirectives {
 
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-/**
- * A Strict-Transport-Security field as Chrome parses it (ParseHSTSHeader):
- * `;`-separated directives, empty ones allowed, names without case, a
- * value a token or a quoted string; max-age exactly once, digits only;
- * includeSubDomains at most once and without a value; any other directive
- * ignored. Null when the field is not valid (it is then ignored whole), as
- * is a field sent twice (the two joined with a comma make no valid max-age).
- */
-export function parseHsts(value: string | null): HstsDirectives | null {
-	if (value === null) return null;
+const MAX_HSTS_PARSE_CACHE = 128;
+const hstsParseCache = new Map<string, HstsDirectives | null>();
+
+function parseHstsUncached(value: string): HstsDirectives | null {
 	let maxAge: number | null = null;
 	let includeSubDomains = false;
 	for (const part of value.split(';')) {
@@ -96,12 +90,40 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 	return maxAge === null ? null : { maxAge, includeSubDomains };
 }
 
+/**
+ * A Strict-Transport-Security field as Chrome parses it (ParseHSTSHeader):
+ * `;`-separated directives, empty ones allowed, names without case, a
+ * value a token or a quoted string; max-age exactly once, digits only;
+ * includeSubDomains at most once and without a value; any other directive
+ * ignored. Null when the field is not valid (it is then ignored whole), as
+ * is a field sent twice (the two joined with a comma make no valid max-age).
+ */
+export function parseHsts(value: string | null): HstsDirectives | null {
+	if (value === null) return null;
+	const cacheable = value.length <= 128;
+	if (cacheable) {
+		const cached = hstsParseCache.get(value);
+		if (cached !== undefined) return cached;
+	}
+	const result = parseHstsUncached(value);
+	if (cacheable) {
+		if (hstsParseCache.size >= MAX_HSTS_PARSE_CACHE) hstsParseCache.clear();
+		hstsParseCache.set(value, result);
+	}
+	return result;
+}
+
 /** the host as entries are kept: lowercase (as URL.hostname is), no trailing dot */
-const canonical = (host: string) => host.toLowerCase().replace(/\.$/, '');
+const canonical = (host: string) => {
+	const lower = host.toLowerCase();
+	return lower.endsWith('.') ? lower.slice(0, -1) : lower;
+};
 
 /** an IP literal (URL.hostname writes every IPv4 form dotted), which Chrome keeps no HSTS for */
-export const ipLiteral = (host: string) =>
-	host.startsWith('[') || /^\d+\.\d+\.\d+\.\d+$/.test(host);
+export const ipLiteral = (host: string) => {
+	const c = host.charCodeAt(0);
+	return c === 91 || (c >= 48 && c <= 57 && /^\d+\.\d+\.\d+\.\d+$/.test(host));
+};
 
 /**
  * The https URL Chrome's HSTS makes of an http (or ws) one: the scheme
@@ -225,6 +247,27 @@ export async function hstsUpgrades(
 ): Promise<boolean> {
 	host = canonical(host);
 	if (!host || ipLiteral(host)) return false;
+	if (!remote) {
+		await load();
+		if (!hosts.size) return false;
+		const now = Date.now();
+		for (let offset = 0; ;) {
+			const domain = offset === 0 ? host : host.slice(offset);
+			const key = keyOf(partition, domain);
+			const entry = hosts.get(key);
+			if (entry) {
+				if (entry.expires <= now) {
+					await write(key, null);
+				} else if (offset === 0 || entry.subdomains) {
+					return true;
+				}
+			}
+			const dot = host.indexOf('.', offset);
+			if (dot === -1) break;
+			offset = dot + 1;
+		}
+		return false;
+	}
 	const now = Date.now();
 	const labels = host.split('.');
 	const entries = await Promise.all(

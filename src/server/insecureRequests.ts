@@ -36,6 +36,7 @@ export function upgradesInsecure(
 	clientId: string | undefined,
 	...routed: (string | null | undefined)[]
 ): boolean {
+	if (!upgrading.size) return false;
 	if (clientId && upgrading.has(`client ${clientId}`)) return true;
 	for (const url of routed)
 		if (url && upgrading.has(`url ${withoutHash(url)}`)) {

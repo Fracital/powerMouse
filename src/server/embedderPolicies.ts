@@ -55,6 +55,7 @@ export function embedderPolicyOf(
 	clientId: string | undefined,
 	...routed: (string | null | undefined)[]
 ): KeptEmbedderPolicy | null {
+	if (!kept.size) return null;
 	if (clientId) {
 		const own = kept.get(`client ${clientId}`);
 		if (own !== undefined) return own;
