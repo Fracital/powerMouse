@@ -3645,13 +3645,42 @@ export class VirtualMessagePort extends VirtualEventTarget {
 		this.dispatchEvent(event);
 	}
 
-	postMessage(data: unknown): void {
+	postMessage(data: unknown, transferOrOptions?: unknown): void {
 		if (this.#closed || !this.#peer) return;
 		const cloned = cloneValue(data);
+		const rawTransfer = Array.isArray(transferOrOptions)
+			? transferOrOptions
+			: transferOrOptions !== null &&
+				  typeof transferOrOptions === 'object' &&
+				  Array.isArray(
+						(transferOrOptions as { transfer?: unknown }).transfer,
+					)
+				? (transferOrOptions as { transfer: readonly unknown[] }).transfer
+				: [];
+		const ports: VirtualMessagePort[] = [];
+		for (let i = 0; i < rawTransfer.length; i++) {
+			const item = rawTransfer[i];
+			if (
+				item !== null &&
+				typeof item === 'object' &&
+				typeof (item as { postMessage?: unknown }).postMessage === 'function' &&
+				(item instanceof VirtualMessagePort ||
+					typeof (item as { start?: unknown }).start === 'function' ||
+					typeof (item as { close?: unknown }).close === 'function' ||
+					'onmessage' in item)
+			) {
+				ports.push(item as VirtualMessagePort);
+			}
+		}
 		const target = this.#peer;
 		queueMicrotask(() => {
 			if (this.#closed) return;
-			target._receive(new VirtualMessageEvent('message', { data: cloned }));
+			target._receive(
+				new VirtualMessageEvent(
+					'message',
+					ports.length > 0 ? { data: cloned, ports } : { data: cloned },
+				),
+			);
 		});
 	}
 

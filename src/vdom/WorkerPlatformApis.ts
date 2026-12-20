@@ -1480,7 +1480,22 @@ export function installWorkerPlatformApis(
 						bridgedPorts,
 						nativeToVirtualPorts,
 					);
-					vPort.postMessage(data);
+					const forwardedPorts = ev.ports
+						? Array.from(ev.ports, (port) =>
+								isNativeMessagePort(port)
+									? bridgeNativePortToVirtual(
+											port,
+											bridgedPorts,
+											nativeToVirtualPorts,
+										)
+									: port,
+							)
+						: [];
+					if (forwardedPorts.length > 0) {
+						vPort.postMessage(data, forwardedPorts);
+					} else {
+						vPort.postMessage(data);
+					}
 				};
 				ch.port1.start();
 				vPort.addEventListener('message', (ev) => {
@@ -1491,6 +1506,19 @@ export function installWorkerPlatformApis(
 						nativeToVirtualPorts,
 						transfers,
 					);
+					const evPorts = (ev as { ports?: readonly unknown[] }).ports;
+					if (evPorts && evPorts.length > 0) {
+						for (const port of evPorts) {
+							if (isVirtualPortLike(port)) {
+								bridgeVirtualPortToNative(
+									port,
+									bridgedPorts,
+									nativeToVirtualPorts,
+									transfers,
+								);
+							}
+						}
+					}
 					if (transfers.length > 0) {
 						ch.port1.postMessage(data, transfers);
 						markTransferredPorts(transfers);
@@ -1518,7 +1546,22 @@ export function installWorkerPlatformApis(
 						bridgedPorts,
 						nativeToVirtualPorts,
 					);
-					port1.postMessage(data);
+					const forwardedPorts = ev.ports
+						? Array.from(ev.ports, (port) =>
+								isNativeMessagePort(port)
+									? bridgeNativePortToVirtual(
+											port,
+											bridgedPorts,
+											nativeToVirtualPorts,
+										)
+									: port,
+							)
+						: [];
+					if (forwardedPorts.length > 0) {
+						port1.postMessage(data, forwardedPorts);
+					} else {
+						port1.postMessage(data);
+					}
 				};
 				nPort.start();
 				port1.addEventListener('message', (ev) => {
@@ -1529,6 +1572,19 @@ export function installWorkerPlatformApis(
 						nativeToVirtualPorts,
 						transfers,
 					);
+					const evPorts = (ev as { ports?: readonly unknown[] }).ports;
+					if (evPorts && evPorts.length > 0) {
+						for (const port of evPorts) {
+							if (isVirtualPortLike(port)) {
+								bridgeVirtualPortToNative(
+									port,
+									bridgedPorts,
+									nativeToVirtualPorts,
+									transfers,
+								);
+							}
+						}
+					}
 					if (transfers.length > 0) {
 						nPort.postMessage(data, transfers);
 						markTransferredPorts(transfers);
