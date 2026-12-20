@@ -30,6 +30,7 @@ export const STATUS_NO_ENGINE = 1;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const EMPTY_BYTES = new Uint8Array(0);
 
 /** the registrable domain (eTLD+1) of a hostname, as the lists' `$domain=` and third-party rules need it */
 export function registrableDomain(host: string): string | null {
@@ -40,13 +41,15 @@ const DOMAIN_CACHE_LIMIT = 512;
 
 export class BlockerInstance {
 	readonly #exports: BufferExports;
+	#memBuf: ArrayBuffer | null = null;
+	#memU8: Uint8Array<ArrayBuffer> | null = null;
 	#domainCache = new Map<string, Uint8Array | null>();
 	constructor(module: WebAssembly.Module) {
 		const instance = new WebAssembly.Instance(module, {
 			e: {
 				r: (kind: number, ptr: number, len: number): number => {
 					if (kind !== 1) return -1;
-					const host = decoder.decode(this.#view(ptr, len));
+					const host = decoder.decode(this.#mem().subarray(ptr, ptr + len));
 					let bytes = this.#domainCache.get(host);
 					if (bytes === undefined) {
 						const domain = registrableDomain(host);
@@ -61,30 +64,47 @@ export class BlockerInstance {
 						this.#domainCache.set(host, bytes);
 					}
 					if (bytes === null || bytes.length > len) return -1;
-					this.#view(this.#exports.b(), bytes.length).set(bytes);
+					const dst = this.#exports.b();
+					this.#mem().set(bytes, dst);
 					return bytes.length;
 				},
 			},
 		});
 		this.#exports = instance.exports as unknown as BufferExports;
 	}
-	#view(ptr: number, len: number): Uint8Array {
-		return new Uint8Array(this.#exports.memory.buffer, ptr, len);
+	#mem(): Uint8Array<ArrayBuffer> {
+		const buf = this.#exports.memory.buffer;
+		if (buf !== this.#memBuf || this.#memU8 === null) {
+			this.#memBuf = buf;
+			this.#memU8 = new Uint8Array(buf);
+		}
+		return this.#memU8;
 	}
 	/** the operation `flags` names on `input`; its status and, when 0, its output */
 	call(input: Uint8Array | string, flags: number): number {
-		const bytes = typeof input === 'string' ? encoder.encode(input) : input;
+		const bytes =
+			typeof input === 'string'
+				? input
+					? encoder.encode(input)
+					: EMPTY_BYTES
+				: input;
 		const ptr = this.#exports.a(bytes.length);
-		if (bytes.length) this.#view(ptr, bytes.length).set(bytes);
+		if (bytes.length) this.#mem().set(bytes, ptr);
 		return this.#exports.r(ptr, bytes.length, flags);
 	}
 	/** the last call's output, as text */
 	text(): string {
-		return decoder.decode(this.#view(this.#exports.p(), this.#exports.n()));
+		const len = this.#exports.n();
+		if (!len) return '';
+		const ptr = this.#exports.p();
+		return decoder.decode(this.#mem().subarray(ptr, ptr + len));
 	}
 	/** the last call's output, copied out */
 	bytes(): Uint8Array<ArrayBuffer> {
-		return this.#view(this.#exports.p(), this.#exports.n()).slice();
+		const len = this.#exports.n();
+		if (!len) return new Uint8Array(0);
+		const ptr = this.#exports.p();
+		return this.#mem().slice(ptr, ptr + len);
 	}
 	/** how much linear memory the instance holds now */
 	get memoryBytes(): number {

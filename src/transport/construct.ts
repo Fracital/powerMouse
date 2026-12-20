@@ -72,6 +72,10 @@ const BUILD_DIRECTORIES = new Set([
 	'cjs',
 	'out',
 ]);
+const EXT_RE = /\.[cm]?js$/;
+const TRANSPORT_SUFFIX_RE = /-transport$/;
+const EMPTY_META = {};
+const ignore = () => {};
 
 /**
  * A transport module as the host's console names it: its file, or for an
@@ -86,10 +90,10 @@ export function transportName(module: string): string {
 	} catch {
 		parts = module.split('/').filter(Boolean);
 	}
-	let name = (parts.pop() ?? '').replace(/\.[cm]?js$/, '');
+	let name = (parts.pop() ?? '').replace(EXT_RE, '');
 	while ((name === 'index' || BUILD_DIRECTORIES.has(name)) && parts.length)
 		name = parts.pop()!;
-	return name.replace(/-transport$/, '') || 'transport';
+	return name.replace(TRANSPORT_SUFFIX_RE, '') || 'transport';
 }
 
 /**
@@ -160,32 +164,35 @@ export async function constructTransport(
 		? (() => {
 				let loading: Promise<ProxyTransport> | null = null;
 				const load = () => {
-					loading ??= constructTransport(
-						{
-							module: fallbackModule,
-							options: fallbackOptions ?? baseOptions,
-							http3: false,
-							webTransport,
-							shards: 1,
-							proxy,
-						},
-						h3Worker,
-					)
-						.then(async (t) => {
-							if (!t.ready) await t.init();
-							return t;
-						})
-						.catch((err) => {
-							loading = null;
-							throw err;
-						});
+					if (!loading) {
+						const pending: Promise<ProxyTransport> = constructTransport(
+							{
+								module: fallbackModule,
+								options: fallbackOptions ?? baseOptions,
+								http3: false,
+								webTransport,
+								shards: 1,
+								proxy,
+							},
+							h3Worker,
+						)
+							.then(async (t) => {
+								if (!t.ready) await t.init();
+								return t;
+							})
+							.catch((err) => {
+								if (loading === pending) loading = null;
+								throw err;
+							});
+						loading = pending;
+					}
 					return loading;
 				};
 				return {
 					ready: true,
 					async init() {},
 					meta() {
-						return {};
+						return EMPTY_META;
 					},
 					async request(remote, method, body, headers, signal) {
 						const t = await load();
@@ -206,6 +213,7 @@ export async function constructTransport(
 							null;
 						const queued: (Blob | ArrayBuffer | string)[] = [];
 						let closedEarly: [number, string] | null = null;
+						let closed = false;
 						load()
 							.then((t) => {
 								if (closedEarly) {
@@ -218,37 +226,48 @@ export async function constructTransport(
 									protocols,
 									requestHeaders,
 									(protocol, extensions) => {
-										for (const item of queued) send(item);
+										if (closed) return;
+										for (let i = 0; i < queued.length; i++) send(queued[i]);
 										queued.length = 0;
+										realSend = send;
 										onopen(protocol, extensions);
 									},
 									onmessage,
-									onclose,
+									(code, reason) => {
+										closed = true;
+										realSend = null;
+										queued.length = 0;
+										onclose(code, reason);
+									},
 									onerror,
 								);
-								realSend = send;
 								realClose = close;
 								if (closedEarly) {
+									closed = true;
+									realSend = null;
 									queued.length = 0;
 									close(closedEarly[0], closedEarly[1]);
 								}
 							})
 							.catch((err) => {
+								closed = true;
+								realSend = null;
 								queued.length = 0;
 								onerror(String(err));
 								onclose(1006, 'fallback transport failed');
 							});
 						return [
 							(data) => {
+								if (closed) return;
 								if (realSend) realSend(data);
 								else if (!closedEarly) queued.push(data);
 							},
 							(code, reason) => {
+								closed = true;
+								realSend = null;
+								queued.length = 0;
 								if (realClose) realClose(code, reason);
-								else {
-									closedEarly = [code, reason];
-									queued.length = 0;
-								}
+								else closedEarly = [code, reason];
 							},
 						];
 					},
@@ -312,6 +331,7 @@ export async function constructTransport(
 					: Transport,
 			)
 		: importing;
+	if (carried) carriedClass.catch(ignore);
 	// with `webTransport`, the first transport's carrier is chosen while the
 	// module loads: the session's handshake does not wait for its fetch
 	let early =
@@ -324,6 +344,7 @@ export async function constructTransport(
 					wispProxy,
 				)
 			: null;
+	early?.loaded.catch(ignore);
 	const Transport = await importing;
 	const Carried = await carriedClass;
 	await early?.loaded;
@@ -347,9 +368,12 @@ export async function constructTransport(
 				port: number,
 			) => {
 				if (!outer.ready) {
-					outerInit ??= outer.init().finally(() => {
-						outerInit = null;
-					});
+					if (!outerInit) {
+						const pending: Promise<void> = outer.init().finally(() => {
+							if (outerInit === pending) outerInit = null;
+						});
+						outerInit = pending;
+					}
 					await outerInit;
 				}
 				const client = (
@@ -365,7 +389,8 @@ export async function constructTransport(
 					throw new Error(
 						`transport has no connect_${kind} for ${parsedProxy.type} proxy`,
 					);
-				const bracket = host.includes(':') ? `[${host}]` : host;
+				const bracket =
+					host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 				return Reflect.apply(fn, client, [`${kind}://${bracket}:${port}`]);
 			};
 			const pipeFactory =
@@ -410,16 +435,13 @@ export async function constructTransport(
 		...named,
 		...(sharedDns ? { dns: resolver } : {}),
 	};
-	useWebTransportModule(
-		transport,
-		h3.module ?? new URL('h3/stomp_h3.js', module).href,
-		h3.pem,
-	);
+	const h3Module = new URL('h3/stomp_h3.js', module).href;
+	useWebTransportModule(transport, h3.module ?? h3Module, h3.pem);
 	let built: ProxyTransport = effectiveHttp3
 		? new Http3Transport(
 				transport,
 				h3,
-				new URL('h3/stomp_h3.js', module).href,
+				h3Module,
 				h3Worker,
 				// epoxy's resolver is asked for the records when it can answer them
 				sharedDns,
