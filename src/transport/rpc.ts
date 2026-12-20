@@ -32,11 +32,35 @@ export class RpcHelper<
 	>();
 	/** set by abort(): the channel is dead and every later call fails with this at once */
 	private aborted?: string;
+	private idle: Array<() => void> | null = null;
 	constructor(
 		private methods: MethodsDefinition<Local>,
 		private id: string,
 		private sendRaw: SendRaw,
 	) {}
+	private notifyIdle() {
+		if (this.pending.size || !this.idle) return;
+		const waiters = this.idle;
+		this.idle = null;
+		for (let i = 0; i < waiters.length; i++) waiters[i]();
+	}
+	private replyError(token: unknown, err: unknown) {
+		if (this.aborted !== undefined) return;
+		try {
+			this.sendRaw(
+				{
+					[this.id]: {
+						$type: 'response',
+						$token: token,
+						$error: err instanceof Error ? err.message : String(err),
+					},
+				},
+				EMPTY_TRANSFER,
+			);
+		} catch {
+			// Channel may already be closed while replying.
+		}
+	}
 	receive(data: unknown) {
 		if (typeof data !== 'object' || data === null) return;
 		const dt = (data as Record<string, any>)[this.id];
@@ -49,11 +73,15 @@ export class RpcHelper<
 			this.pending.delete(dt.$token);
 			if (dt.$error !== undefined) cb.reject(new Error(dt.$error));
 			else cb.resolve(dt.$data);
+			this.notifyIdle();
 		} else if (dt.$type === 'request') {
-			const method = dt.$method as keyof Local;
-			const handler = this.methods[method] as unknown as
-				| ((args: unknown) => Promise<[unknown, Transferable[]] | void>)
-				| undefined;
+			const method = dt.$method;
+			const handler =
+				typeof method === 'string' && Object.hasOwn(this.methods, method)
+					? (this.methods[method as keyof Local] as unknown as
+							| ((args: unknown) => Promise<[unknown, Transferable[]] | void>)
+							| undefined)
+					: undefined;
 
 			let result:
 				| Promise<[unknown, Transferable[]] | void>
@@ -63,20 +91,12 @@ export class RpcHelper<
 				if (!handler) throw new Error(`Unknown RPC method ${String(method)}`);
 				result = handler(dt.$args);
 			} catch (err) {
-				this.sendRaw(
-					{
-						[this.id]: {
-							$type: 'response',
-							$token: dt.$token,
-							$error: err instanceof Error ? err.message : String(err),
-						},
-					},
-					EMPTY_TRANSFER,
-				);
+				this.replyError(dt.$token, err);
 				return;
 			}
 			Promise.resolve(result)
 				.then((r) => {
+					if (this.aborted !== undefined) return;
 					this.sendRaw(
 						{
 							[this.id]: {
@@ -89,16 +109,7 @@ export class RpcHelper<
 					);
 				})
 				.catch((err) => {
-					this.sendRaw(
-						{
-							[this.id]: {
-								$type: 'response',
-								$token: dt.$token,
-								$error: err instanceof Error ? err.message : String(err),
-							},
-						},
-						EMPTY_TRANSFER,
-					);
+					this.replyError(dt.$token, err);
 				});
 		}
 	}
@@ -125,6 +136,7 @@ export class RpcHelper<
 							`RPC call "${String(method)}" timed out after ${timeoutMs}ms`,
 						),
 					);
+					this.notifyIdle();
 				}, timeoutMs);
 			}
 			this.pending.set(token, { resolve, reject, timer });
@@ -144,6 +156,7 @@ export class RpcHelper<
 				if (timer !== undefined) clearTimeout(timer);
 				this.pending.delete(token);
 				reject(err);
+				this.notifyIdle();
 			}
 		});
 	}
@@ -154,17 +167,26 @@ export class RpcHelper<
 	 */
 	abort(reason: string) {
 		this.aborted = reason;
-		for (const { reject, timer } of this.pending.values()) {
-			if (timer !== undefined) clearTimeout(timer);
-			reject(new Error(reason));
+		if (this.pending.size) {
+			const waiting = [...this.pending.values()];
+			this.pending.clear();
+			const error = new Error(reason);
+			for (let i = 0; i < waiting.length; i++) {
+				const { reject, timer } = waiting[i];
+				if (timer !== undefined) clearTimeout(timer);
+				reject(error);
+			}
 		}
-		this.pending.clear();
+		this.notifyIdle();
 	}
 	/**
-	 * Resolves once no call is outstanding, looked at every `ms`: a channel
-	 * being let go answers what it was asked before it closes
+	 * Resolves once no call is outstanding: a channel being let go answers what
+	 * it was asked before it closes.
 	 */
-	async settled(ms = 50): Promise<void> {
-		while (this.pending.size) await new Promise((wake) => setTimeout(wake, ms));
+	async settled(_ms = 50): Promise<void> {
+		while (this.pending.size)
+			await new Promise<void>((wake) => {
+				(this.idle ??= []).push(wake);
+			});
 	}
 }

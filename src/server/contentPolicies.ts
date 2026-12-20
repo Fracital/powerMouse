@@ -36,6 +36,8 @@ interface Served {
 
 const served = new Map<string, Served>();
 const KEPT = 512;
+const BLOCKED_DEST_RE = /(?:^|,)\s*blocked-destinations=\(([^)]*)\)/;
+const WS_RE = /\s+/;
 
 const withoutHash = (url: string) => {
 	const hash = url.indexOf('#');
@@ -54,9 +56,11 @@ export function rememberPolicies(
 	clientId: string | undefined,
 	url: URL,
 	policies: Policy[],
-	integrity: string[] = [],
+	integrity?: string[],
 ) {
-	const value = { url, policies, ...(integrity.length ? { integrity } : {}) };
+	const value: Served = integrity?.length
+		? { url, policies, integrity }
+		: { url, policies };
 	remember(`url ${withoutHash(routed)}`, value);
 	if (clientId) remember(`client ${clientId}`, value);
 }
@@ -71,9 +75,16 @@ export function policiesGovern(
 	directives: readonly string[],
 	creatorOf?: (client: string) => string | undefined,
 ): boolean {
-	return !!policiesOf(clientId, referrer, creatorOf)?.policies.some((policy) =>
-		directives.some((directive) => governing(policy, directive) !== null),
-	);
+	const known = policiesOf(clientId, referrer, creatorOf);
+	if (!known) return false;
+	const { policies } = known;
+	for (let i = 0; i < policies.length; i++) {
+		const policy = policies[i];
+		for (let j = 0; j < directives.length; j++) {
+			if (governing(policy, directives[j]) !== null) return true;
+		}
+	}
+	return false;
 }
 
 /** whether the policies of the client `clientId` are known (a document's, a worker's) */
@@ -127,7 +138,7 @@ export function workerReportAllowed(
 	creatorOf?: (client: string) => string | undefined,
 ): boolean {
 	const known = policiesOf(clientId, null, creatorOf);
-	if (!known?.worker) return false;
+	if (!known?.worker || !known.policies.length) return false;
 	let report: unknown;
 	try {
 		report = JSON.parse(text);
@@ -144,25 +155,35 @@ export function workerReportAllowed(
 		Array.isArray(members)
 	)
 		return false;
-	for (const [key, value] of Object.entries(members))
+	const memberRecord = members as Record<string, unknown>;
+	const memberKeys = Object.keys(memberRecord);
+	for (let i = 0; i < memberKeys.length; i++) {
+		const key = memberKeys[i];
+		const value = memberRecord[key];
 		if (
 			!WORKER_REPORT_MEMBERS.has(key) ||
 			(typeof value !== 'string' && typeof value !== 'number')
 		)
 			return false;
+	}
 	const target = withoutHash(endpoint.href);
-	const policyText = (members as Record<string, unknown>)['original-policy'];
-	return known.policies.some(
-		(policy) =>
-			policy.text === policyText &&
-			(policy.directives.get('report-uri') ?? []).some((uri) => {
-				try {
-					return withoutHash(new URL(uri, known.url).href) === target;
-				} catch (error) {
-					return false;
-				}
-			}),
-	);
+	const policyText = memberRecord['original-policy'];
+	const { policies } = known;
+	for (let i = 0; i < policies.length; i++) {
+		const policy = policies[i];
+		if (policy.text !== policyText) continue;
+		const uris = policy.directives.get('report-uri');
+		if (!uris) continue;
+		for (let j = 0; j < uris.length; j++) {
+			try {
+				if (withoutHash(new URL(uris[j], known.url).href) === target)
+					return true;
+			} catch (error) {
+				// invalid URI in report-uri
+			}
+		}
+	}
+	return false;
 }
 
 /**
@@ -207,12 +228,17 @@ function policiesOf(
  * (integrityRefuses).
  */
 export function integrityPolicyDestinations(header: string | null): string[] {
-	const match = /(?:^|,)\s*blocked-destinations=\(([^)]*)\)/.exec(header ?? '');
+	if (!header || !header.includes('blocked-destinations=')) return [];
+	const match = BLOCKED_DEST_RE.exec(header);
 	if (!match) return [];
-	return match[1]
-		.trim()
-		.split(/\s+/)
-		.filter((token) => token === 'script');
+	const trimmed = match[1].trim();
+	if (!trimmed) return [];
+	const tokens = trimmed.split(WS_RE);
+	const destinations: string[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		if (tokens[i] === 'script') destinations.push('script');
+	}
+	return destinations;
 }
 
 /**
