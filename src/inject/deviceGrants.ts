@@ -26,7 +26,7 @@ import type {
 	DeviceKind,
 	PermissionOp,
 } from '../transport/messages';
-import { OwnWeakMap, OwnWeakSet } from './ownCollections';
+import { LazyWeakMap, LazyWeakSet } from './ownCollections';
 
 export interface DeviceHooks {
 	global: typeof globalThis;
@@ -112,6 +112,8 @@ const NOT_ALLOWED_ANY =
  * bluetooth_error.cc words; not measured) */
 const NO_SERVICES = 'No Services found in device.';
 
+const EMPTY: [] = [];
+
 /** a 128-bit hash of `text` (cyrb128), as 16 bytes */
 function hash128(text: string): number[] {
 	let h1 = 1779033703;
@@ -133,11 +135,24 @@ function hash128(text: string): number[] {
 	h2 ^= h1;
 	h3 ^= h1;
 	h4 ^= h1;
-	const bytes: number[] = [];
-	for (const word of [h1, h2, h3, h4])
-		for (let shift = 24; shift >= 0; shift -= 8)
-			bytes[bytes.length] = (word >>> shift) & 255;
-	return bytes;
+	return [
+		(h1 >>> 24) & 255,
+		(h1 >>> 16) & 255,
+		(h1 >>> 8) & 255,
+		h1 & 255,
+		(h2 >>> 24) & 255,
+		(h2 >>> 16) & 255,
+		(h2 >>> 8) & 255,
+		h2 & 255,
+		(h3 >>> 24) & 255,
+		(h3 >>> 16) & 255,
+		(h3 >>> 8) & 255,
+		h3 & 255,
+		(h4 >>> 24) & 255,
+		(h4 >>> 16) & 255,
+		(h4 >>> 8) & 255,
+		h4 & 255,
+	];
 }
 
 const BASE64 =
@@ -177,7 +192,7 @@ export function hookDevices(
 		try {
 			return (
 				typeof fn === 'function' &&
-				Reflect.apply(hooks.nativeToString, fn, []) ===
+				Reflect.apply(hooks.nativeToString, fn, EMPTY) ===
 					`function ${name}() { [native code] }`
 			);
 		} catch (failed) {
@@ -192,19 +207,22 @@ export function hookDevices(
 			getters[getters.length] = getter;
 		else trusted = false;
 	}
-	const getInfo = own(devicePrototype, 'getInfo')?.value;
+	const getInfo =
+		kind === 'serial' ? own(devicePrototype, 'getInfo')?.value : undefined;
 	if (kind === 'serial' && !isNative(getInfo, 'getInfo')) trusted = false;
-	const eventDevice = spec.event
-		? own(realm[spec.event]?.prototype ?? {}, 'device')?.get
+	const eventPrototype = spec.event ? realm[spec.event]?.prototype : undefined;
+	const eventDevice = eventPrototype
+		? own(eventPrototype, 'device')?.get
 		: undefined;
 	if (spec.event && !isNative(eventDevice, 'get device')) trusted = false;
 
 	// a device's key: what the browser shows of it, the same in every
 	// document; null when it cannot be read with the browser's getters
-	const keys = new OwnWeakMap<object, string>();
+	const keys = new LazyWeakMap<object, string>();
 	const keyOf = (device: unknown): string | null => {
 		if (
 			!trusted ||
+			!device ||
 			(typeof device !== 'object' && typeof device !== 'function')
 		)
 			return null;
@@ -213,14 +231,14 @@ export function hookDevices(
 		let key = '';
 		try {
 			if (kind === 'serial') {
-				const info = Reflect.apply(getInfo, device, []) as Record<
+				const info = Reflect.apply(getInfo, device, EMPTY) as Record<
 					string,
 					unknown
 				>;
 				key = `${info.usbVendorId}|${info.usbProductId}|${info.bluetoothServiceClassId}`;
 			} else
 				for (let i = 0; i < getters.length; i++)
-					key += `${Reflect.apply(getters[i], device, [])}|`;
+					key += `${Reflect.apply(getters[i], device, EMPTY)}|`;
 		} catch (failed) {
 			return null;
 		}
@@ -233,7 +251,7 @@ export function hookDevices(
 	// (by key, each with its services, in objects of no prototype)
 	type Services = Record<string, true>;
 	let granted = { __proto__: null } as unknown as Record<string, Services>;
-	const forgotten = new OwnWeakSet<object>();
+	const forgotten = new LazyWeakSet<object>();
 	const listed = (value: unknown): value is ArrayLike<unknown> =>
 		typeof value === 'object' &&
 		value !== null &&
@@ -264,12 +282,12 @@ export function hookDevices(
 	// a Bluetooth device's id is its origin's: the browser's, hashed with
 	// the origin's salt, made before the page is handed the device
 	let salt: Promise<string | null> | null = null;
-	const ids = new OwnWeakMap<object, string>();
+	const ids = new LazyWeakMap<object, string>();
 	const nativeId = kind === 'bluetooth' ? getters[0] : undefined;
 	const learnId = async (device: object) => {
 		if (!nativeId || ids.has(device)) return;
 		salt ??= hooks.salt();
-		const real = Reflect.apply(nativeId, device, []) as string;
+		const real = Reflect.apply(nativeId, device, EMPTY) as string;
 		ids.set(device, base64(hash128(`${(await salt) ?? ''}\n${real}`)));
 	};
 	if (nativeId)
@@ -301,11 +319,14 @@ export function hookDevices(
 
 	// a Bluetooth request's services: what its filters and optionalServices
 	// name, as the browser's own UUIDs
-	const getService = (
-		global as unknown as {
-			BluetoothUUID?: { getService(name: unknown): string };
-		}
-	).BluetoothUUID?.getService;
+	const getService =
+		kind === 'bluetooth'
+			? (
+					global as unknown as {
+						BluetoothUUID?: { getService(name: unknown): string };
+					}
+				).BluetoothUUID?.getService
+			: undefined;
 	const uuid = (name: unknown): string | null => {
 		try {
 			return getService
@@ -346,7 +367,7 @@ export function hookDevices(
 				const device = (await Reflect.apply(target, that, args)) as object;
 				const key = that === object ? keyOf(device) : null;
 				if (key === null) return device;
-				const services = kind === 'bluetooth' ? servicesOf(args[0]) : [];
+				const services = kind === 'bluetooth' ? servicesOf(args[0]) : EMPTY;
 				await ask({ op: 'grant', kind, key, services });
 				const had = (granted[key] ??= {
 					__proto__: null,
@@ -398,12 +419,12 @@ export function hookDevices(
 					let device: unknown;
 					try {
 						device = spec.event
-							? Reflect.apply(eventDevice!, event, [])
-							: Reflect.apply(target!, event, []);
+							? Reflect.apply(eventDevice!, event, EMPTY)
+							: Reflect.apply(target!, event, EMPTY);
 					} catch (failed) {
 						device = null;
 					}
-					if (!isGranted(device)) Reflect.apply(stop, event, []);
+					if (!isGranted(device)) Reflect.apply(stop, event, EMPTY);
 				},
 				true,
 			]);
@@ -412,83 +433,86 @@ export function hookDevices(
 	}
 
 	// a Bluetooth device's services are the ones its site named
-	const server = (
-		realm.BluetoothRemoteGATTServer as { prototype: object } | undefined
-	)?.prototype;
-	const serverDevice = server ? own(server, 'device')?.get : undefined;
-	const serviceUUID = own(
-		realm.BluetoothRemoteGATTService?.prototype ?? {},
-		'uuid',
-	)?.get;
-	if (
-		kind === 'bluetooth' &&
-		server &&
-		isNative(serverDevice, 'get device') &&
-		isNative(serviceUUID, 'get uuid')
-	) {
-		// the services the site named for the server's device
-		const namedFor = (that: unknown): Services | null => {
-			try {
-				const key = keyOf(Reflect.apply(serverDevice!, that, []));
-				return key !== null && key in granted ? granted[key] : null;
-			} catch (failed) {
+	if (kind === 'bluetooth') {
+		const server = (
+			realm.BluetoothRemoteGATTServer as { prototype: object } | undefined
+		)?.prototype;
+		const serverDevice = server ? own(server, 'device')?.get : undefined;
+		const service = realm.BluetoothRemoteGATTService?.prototype;
+		const serviceUUID = service ? own(service, 'uuid')?.get : undefined;
+		if (
+			server &&
+			isNative(serverDevice, 'get device') &&
+			isNative(serviceUUID, 'get uuid')
+		) {
+			// the services the site named for the server's device
+			const namedFor = (that: unknown): Services | null => {
+				try {
+					const key = keyOf(Reflect.apply(serverDevice!, that, EMPTY));
+					return key !== null && key in granted ? granted[key] : null;
+				} catch (failed) {
+					return null;
+				}
+			};
+			const hasAny = (names: Services | null) => {
+				if (names)
+					for (const name in names) if (names[name] === true) return true;
+				return false;
+			};
+			// what the browser answers before it looks: a device whose site named
+			// no service, and a service the site did not name (a name that is no
+			// service is the browser's own TypeError)
+			const refuse = (that: unknown, args: unknown[]) => {
+				const names = namedFor(that);
+				if (!hasAny(names)) return error(NOT_ALLOWED_ANY, 'SecurityError');
+				if (args.length && args[0] !== undefined) {
+					const service = uuid(args[0]);
+					if (service !== null && names![service] !== true)
+						return error(NOT_ALLOWED_SERVICE, 'SecurityError');
+				}
 				return null;
-			}
-		};
-		const count = (names: Services | null) => {
-			let n = 0;
-			if (names) for (const name in names) if (names[name] === true) n++;
-			return n;
-		};
-		// what the browser answers before it looks: a device whose site named
-		// no service, and a service the site did not name (a name that is no
-		// service is the browser's own TypeError)
-		const refuse = (that: unknown, args: unknown[]) => {
-			const names = namedFor(that);
-			if (!count(names)) return error(NOT_ALLOWED_ANY, 'SecurityError');
-			if (args.length && args[0] !== undefined) {
-				const service = uuid(args[0]);
-				if (service !== null && names![service] !== true)
-					return error(NOT_ALLOWED_SERVICE, 'SecurityError');
-			}
-			return null;
-		};
-		const one = (server as Record<string, Function>).getPrimaryService;
-		if (typeof one === 'function')
-			Reflect.defineProperty(server, 'getPrimaryService', {
-				...own(server, 'getPrimaryService'),
-				value: wrap(one, async (target, that, args) => {
-					const refused = refuse(that, args);
-					if (refused) throw refused;
-					return Reflect.apply(target, that, args);
-				}),
-			});
-		const all = (server as Record<string, Function>).getPrimaryServices;
-		if (typeof all === 'function')
-			Reflect.defineProperty(server, 'getPrimaryServices', {
-				...own(server, 'getPrimaryServices'),
-				value: wrap(all, async (target, that, args) => {
-					const refused = refuse(that, args);
-					if (refused) throw refused;
-					const services = (await Reflect.apply(
-						target,
-						that,
-						args,
-					)) as object[];
-					const names = namedFor(that);
-					const out: object[] = [];
-					for (let i = 0; i < services.length; i++) {
-						let service: string;
-						try {
-							service = Reflect.apply(serviceUUID!, services[i], []) as string;
-						} catch (failed) {
-							continue;
+			};
+			const one = (server as Record<string, Function>).getPrimaryService;
+			if (typeof one === 'function')
+				Reflect.defineProperty(server, 'getPrimaryService', {
+					...own(server, 'getPrimaryService'),
+					value: wrap(one, async (target, that, args) => {
+						const refused = refuse(that, args);
+						if (refused) throw refused;
+						return Reflect.apply(target, that, args);
+					}),
+				});
+			const all = (server as Record<string, Function>).getPrimaryServices;
+			if (typeof all === 'function')
+				Reflect.defineProperty(server, 'getPrimaryServices', {
+					...own(server, 'getPrimaryServices'),
+					value: wrap(all, async (target, that, args) => {
+						const refused = refuse(that, args);
+						if (refused) throw refused;
+						const services = (await Reflect.apply(
+							target,
+							that,
+							args,
+						)) as object[];
+						const names = namedFor(that);
+						const out: object[] = [];
+						for (let i = 0; i < services.length; i++) {
+							let service: string;
+							try {
+								service = Reflect.apply(
+									serviceUUID!,
+									services[i],
+									EMPTY,
+								) as string;
+							} catch (failed) {
+								continue;
+							}
+							if (names?.[service] === true) out[out.length] = services[i];
 						}
-						if (names?.[service] === true) out[out.length] = services[i];
-					}
-					if (!out.length) throw error(NO_SERVICES, 'NotFoundError');
-					return out;
-				}),
-			});
+						if (!out.length) throw error(NO_SERVICES, 'NotFoundError');
+						return out;
+					}),
+				});
+		}
 	}
 }

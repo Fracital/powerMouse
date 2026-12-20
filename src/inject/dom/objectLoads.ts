@@ -39,6 +39,22 @@ export interface ObjectLoadsContext {
 /** a document's object and embed loads (objectLoads) */
 export type ObjectLoads = ReturnType<typeof objectLoads>;
 
+interface LoadState {
+	written: string;
+	generation: number;
+	url?: string;
+	attached?: boolean;
+}
+
+const EMPTY: [] = [];
+const HELD = 'about:blank#';
+const IMAGE_TYPE = /^image\/(?!svg\+xml\s*(;|$))/i;
+const IMAGE_PATH =
+	/\.(png|jpe?g|jfif|pjp(eg)?|gif|webp|avif|apng|bmp|ico|cur)$/i;
+const TYPE_ARG: [string] = ['type'];
+const REPLACE_BLANK: [null, string, string] = [null, '', 'about:blank'];
+const HTML_BLOB_TYPE = { type: 'text/html' } as const;
+
 /**
  * The loads of a document's objects and embeds: `load` copies the URL the
  * page wrote (already its marker's) for the element, `typeHook` is the
@@ -67,10 +83,7 @@ export function objectLoads({
 	// insertion hooks re-run every attribute hook) keeps the load and its
 	// blob instead of starting over, which would reset a document the
 	// element is already showing
-	const loads = new LazyWeakMap<
-		Element,
-		{ written: string; generation: number; url?: string; attached?: boolean }
-	>();
+	const loads = new LazyWeakMap<Element, LoadState>();
 	let generations = 0;
 	// The element stands on about:blank# while its copy is on its way: a
 	// fragment of its context's initial about:blank, which Chrome goes to
@@ -79,22 +92,22 @@ export function objectLoads({
 	// load, and so does about:blank: Chrome 157 fired load twice, natively
 	// once). Before the page reads the context, its URL is put back to
 	// the about:blank it is natively
-	const HELD = 'about:blank#';
 	const heldBlank = (
 		element: Element,
 		context: typeof globalThis | null = element instanceof
 		realm.HTMLObjectElement
-			? (Reflect.apply(objectWindow, element, []) as typeof globalThis | null)
+			? (Reflect.apply(objectWindow, element, EMPTY) as
+					typeof globalThis | null)
 			: null,
 	) => {
 		const state = loads.get(element);
 		try {
 			if (state && !state.url && context?.location.href === HELD)
-				Reflect.apply(context.History.prototype.replaceState, context.history, [
-					null,
-					'',
-					'about:blank',
-				]);
+				Reflect.apply(
+					context.History.prototype.replaceState,
+					context.history,
+					REPLACE_BLANK,
+				);
 		} catch (error) {
 			// another context already
 		}
@@ -108,7 +121,7 @@ export function objectLoads({
 	let revoked: string | undefined;
 	const fail = (element: CustomElement, attribute: string) => {
 		if (attribute === 'data' && !revoked) {
-			const minted = realm.URL.createObjectURL(new NativeBlob([]));
+			const minted = realm.URL.createObjectURL(new NativeBlob(EMPTY));
 			realm.URL.revokeObjectURL(minted);
 			revoked = proxyBlobURL(minted);
 		}
@@ -126,9 +139,6 @@ export function objectLoads({
 	// written: one with whitespace around it names none it knows. It is held with no URL,
 	// which it loads nothing for, again when its type changes while the
 	// copy is on its way (a type set after the data)
-	const IMAGE_TYPE = /^image\/(?!svg\+xml\s*(;|$))/i;
-	const IMAGE_PATH =
-		/\.(png|jpe?g|jfif|pjp(eg)?|gif|webp|avif|apng|bmp|ico|cur)$/i;
 	/** whether Chrome shows the element as an image: by its type, by its URL ('untyped'), or not (false) */
 	const imageShown = (
 		element: CustomElement,
@@ -137,7 +147,7 @@ export function objectLoads({
 		// the page's type (the one it wrote, none for one it has none of),
 		// or with `real` the one Chrome goes by
 		const written = real
-			? (Reflect.apply(nativeElement.getAttribute, element, ['type']) as
+			? (Reflect.apply(nativeElement.getAttribute, element, TYPE_ARG) as
 					string | null)
 			: (element.getAttributeOG('type') ?? element.getAttribute('type'));
 		const type = !real && isHiddenValue(written) ? null : written;
@@ -182,16 +192,12 @@ export function objectLoads({
 	 * it does when the element is put in the document with its URL (one
 	 * given its URL there decides later)
 	 */
-	const decided = (element: Element) => {
-		const state = loads.get(element);
-		return (
-			!!state &&
-			!state.url &&
-			!state.attached &&
-			element.localName === 'object' &&
-			(Reflect.apply(connected, element, []) as boolean)
-		);
-	};
+	const decided = (element: Element, state: LoadState | undefined) =>
+		!!state &&
+		!state.url &&
+		!state.attached &&
+		element.localName === 'object' &&
+		(Reflect.apply(connected, element, EMPTY) as boolean);
 	/** with `kept`, by the type Chrome went by (decided), which stays */
 	const hold = (element: CustomElement, attribute: string, kept = false) => {
 		const shown = imageShown(element, kept);
@@ -218,10 +224,12 @@ export function objectLoads({
 	// stands.
 	const typeHook = (element: CustomElement) => {
 		const state = loads.get(element);
-		const type = Reflect.apply(nativeElement.getAttribute, element, [
-			'type',
-		]) as string | null;
-		if (decided(element)) {
+		if (decided(element, state)) {
+			const type = Reflect.apply(
+				nativeElement.getAttribute,
+				element,
+				TYPE_ARG,
+			) as string | null;
 			const page = element.getAttribute('type');
 			if (page !== null) element.setAttributeOG('type', page);
 			const kept =
@@ -257,14 +265,6 @@ export function objectLoads({
 			return;
 		}
 		const resource = pageURL(written);
-		const routedOf = () =>
-			routeHTML(
-				resource,
-				moduleClient.baseURL,
-				moduleClient.config,
-				false,
-				moduleClient.childRoute,
-			);
 		// the page's object-src (src/csp.ts): the browser refuses and
 		// reports what it refuses, where the browser's copy of the policy
 		// refuses it too (the copy itself is a blob: URL, which the copy
@@ -275,58 +275,58 @@ export function objectLoads({
 			element.setAttribute(attribute, refused);
 			return;
 		}
-		let routed = routedOf();
+		const base = moduleClient.baseURL;
+		const child = moduleClient.childRoute;
 		// a blob: of the page's is copied like a fetched resource: as it is
 		// it would show a document of the proxy's origin, unrewritten
 		const fromBlob = resource.url.protocol === 'blob:';
 		if (!fromBlob && !ROUTE_PROTOCOLS.includes(resource.url.protocol)) {
 			// data: and the like: as routeHTML leaves them
-			element.setAttribute(attribute, routed);
+			element.setAttribute(
+				attribute,
+				routeHTML(resource, base, moduleClient.config, false, child),
+			);
 			return;
 		}
 		// mixed content (src/mixedContent.ts): the resource is copied here,
 		// never reaching the worker as the element's, so the page's URL
 		// decides here. A blocked one fails to load, as natively (an object
 		// fires error); an upgraded one loads over https
-		const mixed = fromBlob
+		const mixedModule = fromBlob
 			? undefined
-			: moduleClient
-					.getModule(MixedContentModule)
-					?.verdict(resource.url, attribute === 'data' ? 'object' : 'embed');
-		if (mixed?.action === 'upgrade') {
-			resource.url = mixed.url;
-			routed = routedOf();
-		}
+			: moduleClient.getModule(MixedContentModule);
+		const mixed = mixedModule?.verdict(
+			resource.url,
+			attribute === 'data' ? 'object' : 'embed',
+		);
+		if (mixed?.action === 'upgrade') resource.url = mixed.url;
 		if (mixed?.action === 'block') {
 			// told once: the insertion hooks run this again for the same value
-			if (loads.get(element)?.written !== resource.url.href) {
-				loads.set(element, {
+			let blocked = loads.get(element);
+			if (blocked?.written !== resource.url.href) {
+				blocked = {
 					written: resource.url.href,
 					generation: ++generations,
-				});
-				moduleClient.getModule(MixedContentModule)!.report(mixed.notices);
+				};
+				loads.set(element, blocked);
+				mixedModule!.report(mixed.notices);
 			}
 			// a load that fails as the blocked one does (no copy on its way)
 			fail(element, attribute);
-			loads.get(element)!.url = element.getAttribute(attribute)!;
+			blocked.url = element.getAttribute(attribute)!;
 			return;
 		}
 		const current = loads.get(element);
 		if (current?.written === resource.url.href) {
 			if (current.url) element.setAttribute(attribute, current.url);
-			else hold(element, attribute, decided(element));
+			else hold(element, attribute, decided(element, current));
 			return;
 		}
 		const generation = ++generations;
-		const state: {
-			written: string;
-			generation: number;
-			url?: string;
-			attached?: boolean;
-		} = {
+		const state: LoadState = {
 			written: resource.url.href,
 			generation,
-			attached: Reflect.apply(connected, element, []),
+			attached: Reflect.apply(connected, element, EMPTY),
 		};
 		loads.set(element, state);
 		// nothing to load until the proxied copy is in (an empty URL makes
@@ -365,7 +365,10 @@ export function objectLoads({
 				if (!response.ok && response.status !== 0)
 					throw new Error(String(response.status));
 				const type = response.headers.get('content-type') ?? '';
-				const mime = type.split(';')[0].trim().toLowerCase();
+				const semi = type.indexOf(';');
+				const mime = (semi === -1 ? type : type.slice(0, semi))
+					.trim()
+					.toLowerCase();
 				const html = mime === 'text/html' || mime === 'application/xhtml+xml';
 				const xml = !html && isXMLDocumentMime(mime);
 				partless = true;
@@ -386,7 +389,7 @@ export function objectLoads({
 									moduleClient.scriptNonce,
 								),
 							],
-							{ type: 'text/html' },
+							HTML_BLOB_TYPE,
 						)
 					: xml
 						? new NativeBlob(
@@ -443,7 +446,13 @@ export function objectLoads({
 					realm.URL.revokeObjectURL(current.url);
 				settle(url ?? proxyBlobURL(realm.URL.createObjectURL(blob)));
 			})
-			.catch(() => settle(partless ? null : routed));
+			.catch(() =>
+				settle(
+					partless
+						? null
+						: routeHTML(resource, base, moduleClient.config, false, child),
+				),
+			);
 	};
 	/** whether no copy settled `element`'s load (none made: true) */
 	const unsettled = (element: Element) => loads.get(element)?.url === undefined;
