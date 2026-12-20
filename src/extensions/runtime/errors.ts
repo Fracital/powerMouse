@@ -12,6 +12,16 @@ import { methodLike } from './present';
 
 type Frame = ReportedError['stackTrace'][number];
 
+const ignore = () => {};
+
+function safeString(value: unknown): string {
+	try {
+		return String(value);
+	} catch {
+		return '';
+	}
+}
+
 /** V8's stack lines: `at fn (url:line:col)` or `at url:line:col` */
 const STACK_LINE = /^\s*at (?:(.*?) \()?(.+?):(\d+):(\d+)\)?$/;
 
@@ -57,19 +67,26 @@ function described(error: unknown): string {
 
 /** console arguments as one line, as Chrome's console message reads them */
 function line(args: unknown[]): string {
-	return args
-		.map((arg) => {
-			if (typeof arg === 'string') return arg;
-			if (arg instanceof Error) return described(arg);
-			if (arg !== null && typeof arg === 'object')
-				try {
-					return natives.JSON.stringify(arg);
-				} catch (error) {
-					return String(arg);
-				}
-			return String(arg);
-		})
-		.join(' ');
+	let out = '';
+	for (let i = 0; i < args.length; i++) {
+		if (i > 0) out += ' ';
+		const arg = args[i];
+		if (typeof arg === 'string') {
+			out += arg;
+		} else if (arg instanceof Error) {
+			out += described(arg);
+		} else if (arg !== null && typeof arg === 'object') {
+			try {
+				const json = natives.JSON.stringify(arg);
+				out += json !== undefined ? json : safeString(arg);
+			} catch {
+				out += safeString(arg);
+			}
+		} else {
+			out += safeString(arg);
+		}
+	}
+	return out;
 }
 
 export interface ErrorConsole {
@@ -115,12 +132,13 @@ export function errorConsole(
 			severity,
 			stackTrace,
 			contextUrl: options.contextUrl(),
-			...(options.serviceWorker ? { isServiceWorker: true } : {}),
 		};
-		ctx.worker('errors', 'report', reported).catch(() => {});
+		if (options.serviceWorker) reported.isServiceWorker = true;
+		ctx.worker('errors', 'report', reported).catch(ignore);
 	};
 	const here = () => framesOf(new Error().stack);
-	const uncaught = (error: unknown, prefix = 'Uncaught') =>
+	const uncaught = (error: unknown, prefix = 'Uncaught') => {
+		if (!collecting) return;
 		send(
 			`${prefix} ${described(error)}`,
 			'error',
@@ -128,11 +146,13 @@ export function errorConsole(
 				? framesOf((error as { stack?: unknown }).stack)
 				: here(),
 		);
+	};
 	const win = options.win;
 	if (win) {
 		win.addEventListener('error', (event: ErrorEvent) => {
 			if (!(event instanceof win.ErrorEvent)) return;
 			if (options.hidden?.()) event.preventDefault();
+			if (!collecting) return;
 			const frames =
 				event.error !== null && typeof event.error === 'object'
 					? framesOf((event.error as { stack?: unknown }).stack)
@@ -166,8 +186,8 @@ export function errorConsole(
 			if (typeof original !== 'function') return;
 			// (shown as the native: present.ts methodLike)
 			const wrapped = methodLike({ name, length: 0 }, function (args) {
-				send(line(args), name, here());
-				return Reflect.apply(original, this, args);
+				if (collecting) send(line(args), name, here());
+				return natives.Reflect.apply(original, this, args);
 			});
 			try {
 				target[name] = wrapped;
@@ -180,14 +200,16 @@ export function errorConsole(
 		if (!options.serviceWorker) wrap('warn');
 	}
 	return {
-		listener: (error) =>
+		listener: (error) => {
+			if (!collecting) return;
 			send(
 				`Error in event handler: ${described(error)}`,
 				'error',
 				error !== null && typeof error === 'object'
 					? framesOf((error as { stack?: unknown }).stack)
 					: here(),
-			),
+			);
+		},
 		uncaught: (error) => uncaught(error),
 	};
 }

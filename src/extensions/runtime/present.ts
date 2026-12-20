@@ -9,8 +9,27 @@
 // document opens, after the inject's hooks went in; the inject itself
 // keeps reading the emulated origin. What the runtime defines here reads as
 // native, by name, length and source (natives.ts masking).
-import { displayExtensionOrigin, displayExtensionURL } from '../origin';
+import {
+	displayExtensionOrigin,
+	displayExtensionURL,
+	extensionOfHost,
+} from '../origin';
 import { masking, natives } from './natives';
+
+const EMPTY: unknown[] = [];
+const CHROME_EXT_PARTS =
+	/^(chrome-extension:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/;
+const LOCATION_PARTS = new Set([
+	'href',
+	'origin',
+	'protocol',
+	'host',
+	'hostname',
+	'port',
+	'pathname',
+	'search',
+	'hash',
+]);
 
 // (read at each call: the runtime's natives are filled after its modules load)
 const defineProperty = (
@@ -25,7 +44,7 @@ const apply = (fn: Function, that: unknown, args: ArrayLike<unknown>) =>
 
 /** a URL of an emulated origin as Chrome's (a blob: URL's too); anything else as it is */
 export const shown = (value: string) =>
-	value.includes('.invalid')
+	value.length >= 48 && value.includes('.invalid')
 		? value.startsWith('blob:')
 			? `blob:${displayExtensionURL(value.slice(5))}`
 			: displayExtensionURL(value)
@@ -36,7 +55,7 @@ export function getterLike(name: string, get: (this: unknown) => unknown) {
 	const getter = getOwnPropertyDescriptor(
 		{
 			get [name]() {
-				return apply(get, this, []);
+				return apply(get, this, EMPTY);
 			},
 		},
 		name,
@@ -89,7 +108,7 @@ function showGetter(
 	defineProperty(prototype, name, {
 		...descriptor,
 		get: getterLike(name, function () {
-			const value = apply(get, this, []);
+			const value = apply(get, this, EMPTY);
 			return typeof value === 'string' ? show(value) : value;
 		}),
 	});
@@ -123,8 +142,8 @@ const READBACKS: [string, string[]][] = [
 
 /** the parts of a chrome-extension:// URL as a Location reads them, or null for another URL */
 function partsOf(href: string): Record<string, string> | null {
-	const parts =
-		/^(chrome-extension:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(href);
+	if (!href.startsWith('chrome-extension://')) return null;
+	const parts = CHROME_EXT_PARTS.exec(href);
 	if (!parts) return null;
 	return {
 		href,
@@ -163,7 +182,9 @@ function presentLocation(real: Location, script: string | undefined) {
 	const innerHref = getOwnPropertyDescriptor(inner, 'href')?.get;
 	const parts = () =>
 		partsOf(
-			shown(script ?? (innerHref ? String(apply(innerHref, inner, [])) : '')),
+			shown(
+				script ?? (innerHref ? String(apply(innerHref, inner, EMPTY)) : ''),
+			),
 		);
 	const valueOf = Object.prototype.valueOf;
 	for (const key of natives.ownKeys(inner)) {
@@ -171,12 +192,14 @@ function presentLocation(real: Location, script: string | undefined) {
 		const name = String(key);
 		const get = descriptor.get;
 		if (get)
-			descriptor.get = getterLike(name, function () {
-				const shownParts = this === standIn ? parts() : null;
-				return shownParts && name in shownParts
-					? shownParts[name]
-					: apply(get, own(this), []);
-			});
+			descriptor.get = LOCATION_PARTS.has(name)
+				? getterLike(name, function () {
+						const shownParts = this === standIn ? parts() : null;
+						return shownParts ? shownParts[name] : apply(get, own(this), EMPTY);
+					})
+				: getterLike(name, function () {
+						return apply(get, own(this), EMPTY);
+					});
 		const set = descriptor.set;
 		if (set)
 			descriptor.set = setterLike(name, function (value) {
@@ -216,13 +239,12 @@ function showLinkParts(prototype: object | undefined) {
 		defineProperty(prototype, name, {
 			...descriptor,
 			get: getterLike(name, function () {
-				const parts = partsOf(String(apply(href, this, [])));
-				const value = apply(get, this, []);
-				return parts
-					? parts[name]
-					: name === 'origin' && typeof value === 'string'
-						? displayExtensionOrigin(value)
-						: value;
+				const parts = partsOf(String(apply(href, this, EMPTY)));
+				if (parts) return parts[name];
+				const value = apply(get, this, EMPTY);
+				return name === 'origin' && typeof value === 'string'
+					? displayExtensionOrigin(value)
+					: value;
 			}),
 		});
 	}
@@ -246,8 +268,10 @@ export function presentExtensionPage(script?: string) {
 			for (const member of members) showGetter(global[name]?.prototype, member);
 		showLinkParts(global.HTMLAnchorElement?.prototype);
 		showLinkParts(global.HTMLAreaElement?.prototype);
-		showGetter(global.Document?.prototype, 'domain', (domain) =>
-			domain.replace(/^([a-p]{32})\.invalid$/, '$1'),
+		showGetter(
+			global.Document?.prototype,
+			'domain',
+			(domain) => extensionOfHost(domain) ?? domain,
 		);
 		const URLCtor = globalThis.URL;
 		const create = getOwnPropertyDescriptor(URLCtor, 'createObjectURL');
