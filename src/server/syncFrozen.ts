@@ -27,6 +27,7 @@ const publicSuffix = (host: string) => getPublicSuffix(host, true);
 
 let frozen: boolean | undefined;
 let asking: Promise<void> | undefined;
+let cancelAsking: (() => void) | undefined;
 let ask: (() => Promise<boolean | null>) | undefined;
 let remember: ((value: boolean) => void) | undefined;
 /**
@@ -39,8 +40,10 @@ const ASK_MS = 5000;
 /** the asks left: each spins the controller's thread for a moment */
 let asks = 3;
 
-const sleep = (ms: number) =>
-	new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
+const RESOLVED = Promise.resolve();
+const EMPTY_OPTS = {};
+const returnEmpty = (): never[] => [];
+const returnUndefined = () => undefined;
 
 /** what is known: true where a waiting page stops this worker */
 export const syncFrozen = (): boolean | undefined => frozen;
@@ -55,6 +58,12 @@ export function knowSyncFrozen(
 	keep: (value: boolean) => void,
 ) {
 	frozen ??= known;
+	if (frozen === undefined && ask !== asker) {
+		cancelAsking?.();
+		asking = undefined;
+		cancelAsking = undefined;
+		asks = 3;
+	}
 	ask = asker;
 	remember = keep;
 	learnSyncFrozen();
@@ -72,25 +81,50 @@ const NON_WEBKIT =
  * background there instead of blocking the first HTML shell 80-380 ms.
  */
 export function learnSyncFrozen(): Promise<void> {
-	if (frozen !== undefined || !ask || (!asking && !asks))
-		return Promise.resolve();
-	const asked = ask;
-	if (!asking) asks--;
-	asking ??= Promise.race([Promise.resolve().then(asked), sleep(ASK_MS)])
-		.catch(() => null)
-		.then((answer) => {
-			asking = undefined;
+	if (frozen !== undefined || !ask || (!asking && !asks)) return RESOLVED;
+	if (!asking) {
+		asks--;
+		const asked = ask;
+		const pending = new Promise<boolean | null>((resolve) => {
+			let settled = false;
+			const finish = (value: boolean | null) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(value);
+			};
+			const timer = setTimeout(() => finish(null), ASK_MS);
+			cancelAsking = () => finish(null);
+			RESOLVED.then(asked).then(
+				(value) => finish(value),
+				() => finish(null),
+			);
+		}).then((answer) => {
+			if (asking === pending) {
+				asking = undefined;
+				cancelAsking = undefined;
+			}
 			if (typeof answer !== 'boolean' || frozen !== undefined) return;
 			frozen = answer;
 			remember?.(answer);
 		});
-	if (!patience || NON_WEBKIT) return Promise.resolve();
-	return Promise.race([
-		asking,
-		sleep(patience).then(() => {
-			patience = 0;
-		}),
-	]);
+		asking = pending;
+	}
+	if (!patience || NON_WEBKIT) return RESOLVED;
+	const pending = asking;
+	return new Promise<void>((resolve) => {
+		let settled = false;
+		const finish = (timedOut: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (timedOut) patience = 0;
+			resolve();
+		};
+		const timer = setTimeout(() => finish(true), patience);
+		const done = () => finish(false);
+		pending.then(done, done);
+	});
 }
 
 /**
@@ -112,10 +146,14 @@ export async function syncSeed(
 	const site = partition.startsWith('^') ? partition.slice(1) : undefined;
 	const [jar, local, session] = await Promise.all([
 		cookies
-			.get(url.href, site ? { partitionKey: site, site: 'cross-site' } : {})
-			.then((jar) => [...jar]),
-		storage?.localStorage.getAll(key),
-		storage?.sessionStorage.getAll(key),
+			.get(
+				url.href,
+				site ? { partitionKey: site, site: 'cross-site' } : EMPTY_OPTS,
+			)
+			.then((jar) => [...jar])
+			.catch(returnEmpty),
+		storage?.localStorage.getAll(key)?.catch(returnUndefined),
+		storage?.sessionStorage.getAll(key)?.catch(returnUndefined),
 	]);
 	return { key, cookies: jar, local, session };
 }

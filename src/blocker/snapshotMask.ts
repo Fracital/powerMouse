@@ -5,6 +5,36 @@
 export const SNAPSHOT_MASK_PREFIX = 'masked0\0';
 export const SNAPSHOT_MASK_XOR = 0xa5;
 
+const PREFIX_BYTES = new Uint8Array(SNAPSHOT_MASK_PREFIX.length);
+for (let i = 0; i < SNAPSHOT_MASK_PREFIX.length; i++) {
+	PREFIX_BYTES[i] = SNAPSHOT_MASK_PREFIX.charCodeAt(i);
+}
+const MASK_XOR_32 = (SNAPSHOT_MASK_XOR * 0x01010101) >>> 0;
+
+function xorMaskInPlace(buf: Uint8Array, start: number, len: number): void {
+	if (len <= 0) return;
+	const end = start + len;
+	let i = start;
+	const misalign = (buf.byteOffset + i) & 3;
+	if (misalign !== 0) {
+		const headEnd = Math.min(end, i + (4 - misalign));
+		for (; i < headEnd; i++) {
+			buf[i] ^= SNAPSHOT_MASK_XOR;
+		}
+	}
+	const words = (end - i) >>> 2;
+	if (words > 0) {
+		const u32 = new Uint32Array(buf.buffer, buf.byteOffset + i, words);
+		for (let w = 0; w < words; w++) {
+			u32[w] ^= MASK_XOR_32;
+		}
+		i += words * 4;
+	}
+	for (; i < end; i++) {
+		buf[i] ^= SNAPSHOT_MASK_XOR;
+	}
+}
+
 /**
  * Apply the `masked0\0` header and XOR `0xa5` mask synchronously to raw
  * serialized adblock engine bytes (prior to gzip compression).
@@ -12,16 +42,13 @@ export const SNAPSHOT_MASK_XOR = 0xa5;
 export function maskAdblockSnapshotSync(
 	plainEngineBytes: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
-	const prefixLen = SNAPSHOT_MASK_PREFIX.length;
+	const prefixLen = PREFIX_BYTES.length;
 	const out = new Uint8Array(
 		new ArrayBuffer(prefixLen + plainEngineBytes.length),
 	);
-	for (let i = 0; i < prefixLen; i++) {
-		out[i] = SNAPSHOT_MASK_PREFIX.charCodeAt(i);
-	}
-	for (let i = 0; i < plainEngineBytes.length; i++) {
-		out[prefixLen + i] = plainEngineBytes[i]! ^ SNAPSHOT_MASK_XOR;
-	}
+	out.set(PREFIX_BYTES, 0);
+	out.set(plainEngineBytes, prefixLen);
+	xorMaskInPlace(out, prefixLen, plainEngineBytes.length);
 	return out;
 }
 
@@ -56,7 +83,7 @@ export async function unmaskAdblockSnapshot(
 	bytes: Uint8Array<ArrayBuffer>,
 ): Promise<Uint8Array<ArrayBuffer>> {
 	let plain: Uint8Array<ArrayBuffer>;
-	if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+	if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
 		const stream = new Blob([bytes])
 			.stream()
 			.pipeThrough(new DecompressionStream('gzip'));
@@ -64,18 +91,18 @@ export async function unmaskAdblockSnapshot(
 	} else {
 		plain = bytes;
 	}
-	const prefixLen = SNAPSHOT_MASK_PREFIX.length;
+	const prefixLen = PREFIX_BYTES.length;
 	if (plain.length >= prefixLen) {
 		let matches = true;
 		for (let i = 0; i < prefixLen; i++) {
-			if (plain[i] !== SNAPSHOT_MASK_PREFIX.charCodeAt(i)) {
+			if (plain[i] !== PREFIX_BYTES[i]) {
 				matches = false;
 				break;
 			}
 		}
 		if (matches) {
 			const out = plain.slice(prefixLen);
-			for (let i = 0; i < out.length; i++) out[i] ^= SNAPSHOT_MASK_XOR;
+			xorMaskInPlace(out, 0, out.length);
 			return out;
 		}
 	}
