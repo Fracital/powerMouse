@@ -147,6 +147,7 @@ export interface Natives {
 	snapshotItem: Function;
 	Observer: typeof MutationObserver;
 	observe: Function;
+	disconnect: Function;
 	recordType: Getter;
 	recordTarget: Getter;
 	recordAdded: Getter;
@@ -234,6 +235,7 @@ function takeNatives(global: typeof globalThis): Natives {
 		snapshotItem: global.XPathResult.prototype.snapshotItem,
 		Observer: global.MutationObserver,
 		observe: global.MutationObserver.prototype.observe,
+		disconnect: global.MutationObserver.prototype.disconnect,
 		recordType: getter(record, 'type'),
 		recordTarget: getter(record, 'target'),
 		recordAdded: getter(record, 'addedNodes'),
@@ -364,6 +366,7 @@ function start(
 	let replacerMax = 0;
 	let replacerLazy = false;
 	let port: MessagePort | null = null;
+	let syncObserve: (() => void) | null = null;
 	const startReplacer = (maxSlots: number, lazyMount = !!page.lazyMount) => {
 		if (!port) return;
 		if (replacer) {
@@ -417,6 +420,7 @@ function start(
 				applySheet();
 				if (enabled && msg.mode === 'replace')
 					startReplacer(msg.maxSlots ?? 4, !!msg.lazyMount);
+				syncObserve?.();
 				return;
 			}
 			replacer?.command(msg);
@@ -661,17 +665,24 @@ function start(
 		}
 		if (dirty) arm();
 	});
-	const observe = () =>
+	syncObserve = () => {
+		if (!enabled || (!generic && !filters.length && !replacer)) {
+			Reflect.apply(natives.disconnect, observer, []);
+			return;
+		}
 		Reflect.apply(natives.observe, observer, [
 			document,
-			{
-				childList: true,
-				subtree: true,
-				attributes: true,
-				attributeFilter: ['class', 'id'],
-			},
+			generic
+				? {
+						childList: true,
+						subtree: true,
+						attributes: true,
+						attributeFilter: ['class', 'id'],
+					}
+				: { childList: true, subtree: true },
 		]);
-	observe();
+	};
+	syncObserve();
 
 	// Release the MutationObserver, ad replacer, and entangled ADBLOCK_PORT
 	// when the document leaves for good so Gecko's cycle collector can
@@ -681,7 +692,7 @@ function start(
 		replacer?.destroy();
 		replacer = null;
 		try {
-			observer.disconnect();
+			Reflect.apply(natives.disconnect, observer, []);
 			if (port) {
 				port.postMessage({ type: 'close' });
 				port.onmessage = null;
@@ -704,7 +715,7 @@ function start(
 	addDocumentOpenListener(global, () => {
 		try {
 			adopt();
-			observe();
+			syncObserve?.();
 			listenHide();
 		} catch (error) {
 			// a document being torn down
