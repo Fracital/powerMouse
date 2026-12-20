@@ -116,21 +116,24 @@ export class FetchEvents {
 	#counter = 0;
 
 	load(): Promise<void> {
-		this.#loaded ??= (async () => {
-			try {
-				const kept = (await extensionState.get('_', STATE_KEY)) as
-					Registration[] | undefined;
-				for (const registration of kept ?? [])
-					this.#registrations.set(
-						`${registration.channel}|${registration.extensionId}`,
-						registration,
-					);
-			} catch (error) {
-				// no store: what registers from now on
-			} finally {
-				this.#loadedDone = true;
-			}
-		})();
+		if (!this.#loaded) {
+			const pending = Promise.resolve().then(async () => {
+				try {
+					const kept = (await extensionState.get('_', STATE_KEY)) as
+						Registration[] | undefined;
+					for (const registration of kept ?? []) {
+						const key = `${registration.channel}|${registration.extensionId}`;
+						if (!this.#registrations.has(key))
+							this.#registrations.set(key, registration);
+					}
+					this.#loadedDone = true;
+				} catch {
+					// no store: what registers from now on
+					if (this.#loaded === pending) this.#loaded = null;
+				}
+			});
+			this.#loaded = pending;
+		}
 		return this.#loaded;
 	}
 
@@ -163,7 +166,11 @@ export class FetchEvents {
 					if (pending.key === key && !pending.taken) {
 						bus ??= this.#bus(channel, extensionId);
 						if (!bus) break;
-						bus.postMessage(pending.message);
+						try {
+							bus.postMessage(pending.message);
+						} catch {
+							// closed or uncloneable: the pending timer still settles it
+						}
 					}
 			} else {
 				for (const pending of this.#pending.values())
@@ -264,12 +271,14 @@ export class FetchEvents {
 		const bus = this.#bus(channel, extensionId);
 		if (!bus) return null;
 		return new Promise<Response | null>((resolve) => {
+			let settled = false;
 			const pending: Pending = {
 				key,
 				message,
 				taken: null,
 				timer: setTimeout(
 					() => {
+						if (settled) return;
 						// a worker that is not there: the next request asks it briefly
 						this.#missed.add(key);
 						pending.settle(null);
@@ -277,13 +286,19 @@ export class FetchEvents {
 					this.#missed.has(key) ? MISSED_TAKE_MS : TAKE_MS,
 				),
 				settle: (response) => {
+					if (settled) return;
+					settled = true;
 					clearTimeout(pending.timer);
 					this.#pending.delete(id);
 					resolve(response);
 				},
 			};
 			this.#pending.set(id, pending);
-			bus.postMessage(message);
+			try {
+				bus.postMessage(message);
+			} catch {
+				pending.settle(null);
+			}
 		});
 	}
 }

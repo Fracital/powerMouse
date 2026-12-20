@@ -92,18 +92,23 @@ export class WebRequests {
 	completes = false;
 
 	load(): Promise<void> {
-		this.#loaded ??= (async () => {
-			try {
-				const kept = (await extensionState.get('_', STATE_KEY)) as
-					Registration[] | undefined;
-				for (const registration of kept ?? [])
-					if (!this.#registrations.has(registration.context))
-						this.#registrations.set(registration.context, registration);
-			} catch (error) {
-				// no store: what registers from now on
-			}
-			this.#changed(false);
-		})();
+		if (!this.#loaded) {
+			const run = async () => {
+				try {
+					const kept = (await extensionState.get('_', STATE_KEY)) as
+						Registration[] | undefined;
+					for (const registration of kept ?? [])
+						if (!this.#registrations.has(registration.context))
+							this.#registrations.set(registration.context, registration);
+				} catch {
+					// no store: what registers from now on
+					if (this.#loaded === pending) this.#loaded = null;
+				}
+				this.#changed(false);
+			};
+			const pending = run();
+			this.#loaded = pending;
+		}
 		return this.#loaded;
 	}
 
@@ -271,25 +276,37 @@ export class WebRequests {
 			);
 			if (!bus) continue;
 			if (!blocking) {
-				bus.postMessage(message);
+				try {
+					bus.postMessage(message);
+				} catch {
+					// channel closed or message uncloneable
+				}
 				continue;
 			}
 			(waits ??= []).push(
 				new Promise<WebRequestVerdict | null>((resolve) => {
+					let settled = false;
 					const timer = setTimeout(() => {
-						this.#waiting.delete(id);
+						if (settled) return;
 						// a listener that misses its budget once is gone (its page
 						// is, most likely): no later request waits for it
 						this.#registrations.delete(registration.context);
 						this.#changed();
-						resolve(null);
+						finish(null);
 					}, WEB_REQUEST_BUDGET_MS);
-					this.#waiting.set(id, (verdict) => {
+					const finish = (verdict: WebRequestVerdict | null) => {
+						if (settled) return;
+						settled = true;
 						clearTimeout(timer);
 						this.#waiting.delete(id);
 						resolve(verdict);
-					});
-					bus.postMessage(message);
+					};
+					this.#waiting.set(id, finish);
+					try {
+						bus.postMessage(message);
+					} catch {
+						finish(null);
+					}
 				}),
 			);
 		}
