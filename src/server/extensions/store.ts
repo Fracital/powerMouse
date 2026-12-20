@@ -83,13 +83,24 @@ const TYPES: Record<string, string> = Object.assign(
 	},
 );
 
+const UPPER_ASCII_RE = /[A-Z]/;
+const ignore = () => {};
+const EXT_STORES = ['extensions', 'storage', 'state'] as const;
+const ZIP_INIT: ResponseInit = {
+	headers: { 'content-type': 'application/zip' },
+};
+
 /** a file's type by its extension, as Chrome serves an extension's files */
 export function mimeOf(path: string): string {
 	const dot = path.lastIndexOf('.');
 	const slash = path.lastIndexOf('/');
 	if (dot <= slash || dot === path.length - 1)
 		return 'application/octet-stream';
-	return TYPES[path.slice(dot + 1).toLowerCase()] ?? 'application/octet-stream';
+	const ext = path.slice(dot + 1);
+	return (
+		TYPES[UPPER_ASCII_RE.test(ext) ? ext.toLowerCase() : ext] ??
+		'application/octet-stream'
+	);
 }
 
 let database: Promise<IDBPDatabase> | null = null;
@@ -98,8 +109,17 @@ function db(): Promise<IDBPDatabase> {
 	if (database) return database;
 	const pending = openStoreDB(EXTENSIONS_DATABASE, 1, {
 		upgrade(made) {
-			for (const name of ['extensions', 'storage', 'state'])
+			for (const name of EXT_STORES)
 				if (!made.objectStoreNames.contains(name)) made.createObjectStore(name);
+		},
+		blocking() {
+			if (database === pending) {
+				database = null;
+				pending.then((d) => d.close(), ignore);
+			}
+		},
+		terminated() {
+			if (database === pending) database = null;
 		},
 	}).catch((error) => {
 		if (database === pending) database = null;
@@ -141,8 +161,17 @@ export const storageAreas = {
 			store.getAll(range),
 		]);
 		const data: Record<string, unknown> = {};
-		for (let i = 0; i < keys.length; i++)
-			data[String(keys[i]).slice(prefix.length)] = values[i];
+		for (let i = 0; i < keys.length; i++) {
+			const key = String(keys[i]).slice(prefix.length);
+			if (key === '__proto__')
+				Object.defineProperty(data, key, {
+					value: values[i],
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				});
+			else data[key] = values[i];
+		}
 		return data;
 	},
 	/** write `set` and delete `removed` (every key with `clear`), in one transaction */
@@ -155,12 +184,12 @@ export const storageAreas = {
 	) {
 		const transaction = (await db()).transaction('storage', 'readwrite');
 		const prefix = `${id}:${area}:`;
-		if (clear) void transaction.store.delete(under(prefix));
+		if (clear) void transaction.store.delete(under(prefix)).catch(ignore);
 		else
 			for (const key of removed)
-				void transaction.store.delete(`${prefix}${key}`);
+				void transaction.store.delete(`${prefix}${key}`).catch(ignore);
 		for (const [key, value] of Object.entries(set))
-			void transaction.store.put(value, `${prefix}${key}`);
+			void transaction.store.put(value, `${prefix}${key}`).catch(ignore);
 		await transaction.done;
 	},
 	forget: async (id: string) => {
@@ -222,10 +251,7 @@ class PackageFiles {
 	async write(id: string, pack: Blob, index: PackIndex) {
 		this.#blobs.delete(id);
 		const cache = await caches.open(fileCache(id));
-		await cache.put(
-			packageURL(id),
-			new Response(pack, { headers: { 'content-type': 'application/zip' } }),
-		);
+		await cache.put(packageURL(id), new Response(pack, ZIP_INIT));
 		this.#blobs.delete(id);
 		this.#indexes.set(id, index);
 	}

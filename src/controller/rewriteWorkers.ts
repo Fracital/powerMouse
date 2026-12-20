@@ -45,19 +45,24 @@ export default class RewriteWorkers {
 				console.warn('Stomp: a rewrite worker could not start', error);
 				break;
 			}
-			worker.addEventListener('error', () => {
-				worker.terminate();
-				const idx = this.#workers.indexOf(worker);
-				if (idx !== -1) this.#workers.splice(idx, 1);
-				this.#held.delete(worker);
-			});
-			worker.addEventListener('message', (event) => {
+			worker.onerror = () => this.#dropWorker(worker);
+			worker.onmessageerror = () => this.#dropWorker(worker);
+			worker.onmessage = (event) => {
 				const held = event.data?.[REWRITE_MODULES];
 				if (Array.isArray(held) && this.#workers.indexOf(worker) !== -1)
 					this.#held.set(worker, held);
-			});
+			};
 			this.#workers.push(worker);
 		}
+	}
+	#dropWorker(worker: Worker) {
+		worker.onerror = null;
+		worker.onmessage = null;
+		worker.onmessageerror = null;
+		worker.terminate();
+		const idx = this.#workers.indexOf(worker);
+		if (idx !== -1) this.#workers.splice(idx, 1);
+		this.#held.delete(worker);
 	}
 	/**
 	 * The compiled wasm modules, to every worker now (`rewriter: 'wasm'`). A
@@ -66,6 +71,7 @@ export default class RewriteWorkers {
 	 */
 	adopt(modules: Record<string, WebAssembly.Module>) {
 		const workers = this.#workers;
+		if (!workers.length) return;
 		const msg = { [REWRITE_MODULES]: modules };
 		for (let i = 0; i < workers.length; i++) {
 			try {
@@ -137,7 +143,13 @@ export default class RewriteWorkers {
 	/** terminate every rewrite worker in the pool */
 	terminate() {
 		const workers = this.#workers;
-		for (let i = 0; i < workers.length; i++) workers[i].terminate();
+		for (let i = 0; i < workers.length; i++) {
+			const worker = workers[i];
+			worker.onerror = null;
+			worker.onmessage = null;
+			worker.onmessageerror = null;
+			worker.terminate();
+		}
 		workers.length = 0;
 		this.#held.clear();
 	}
