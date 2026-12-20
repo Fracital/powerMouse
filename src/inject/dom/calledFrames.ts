@@ -153,52 +153,56 @@ function sameOrigin(a: string, b: string): boolean {
 	}
 }
 
+const TOLD_OPS: Record<string, readonly string[]> = {
+	__proto__: null,
+	navigate: [],
+	push: ['url'],
+	replace: ['url'],
+	step: ['delta'],
+	scroll: [],
+	token: ['routed', 'id'],
+} as unknown as Record<string, readonly string[]>;
+
 /** `data` as what a frame's document may tell, else null (the host's check, src/controller/justCallStomp.ts toldOf) */
 function toldOf(data: unknown, File: typeof globalThis.File): Told | null {
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
 	const told = data as Record<string, unknown>;
-	const optional = (key: string, check: (value: unknown) => boolean) =>
-		told[key] === undefined || check(told[key]);
-	const text = (limit?: number) => (value: unknown) => isText(value, limit);
-	const ops: Record<string, string[]> = {
-		navigate: [],
-		push: ['url'],
-		replace: ['url'],
-		step: ['delta'],
-		scroll: [],
-		token: ['routed', 'id'],
-	};
-	const needs = ops[told.op as string];
+	if (typeof told.op !== 'string') return null;
+	const needs = TOLD_OPS[told.op];
+	if (!needs) return null;
+	for (let i = 0; i < needs.length; i++) {
+		if (told[needs[i]] === undefined) return null;
+	}
 	if (
-		!needs ||
-		needs.some((key) => told[key] === undefined) ||
 		(told.op === 'navigate' && !told.reload && told.url === undefined) ||
-		!optional('url', text()) ||
-		!optional('routed', text()) ||
-		!optional('id', Number.isSafeInteger) ||
-		!optional('delta', Number.isSafeInteger) ||
-		!optional('replace', (value) => typeof value === 'boolean') ||
-		!optional('reload', (value) => typeof value === 'boolean') ||
-		!optional('enctype', (value) => value === null || isText(value, 256)) ||
-		!optional('policy', text(256)) ||
-		!optional('key', text(64)) ||
-		!optional('entryId', text(64)) ||
-		!optional(
-			'entries',
-			(value) =>
-				value === null ||
-				(Array.isArray(value) &&
-					value.length <= 65_536 &&
-					value.every(
-						(pair) =>
-							Array.isArray(pair) &&
-							pair.length === 2 &&
-							typeof pair[0] === 'string' &&
-							(typeof pair[1] === 'string' || pair[1] instanceof File),
-					)),
-		)
+		(told.url !== undefined && !isText(told.url)) ||
+		(told.routed !== undefined && !isText(told.routed)) ||
+		(told.id !== undefined && !Number.isSafeInteger(told.id)) ||
+		(told.delta !== undefined && !Number.isSafeInteger(told.delta)) ||
+		(told.replace !== undefined && typeof told.replace !== 'boolean') ||
+		(told.reload !== undefined && typeof told.reload !== 'boolean') ||
+		(told.enctype !== undefined &&
+			told.enctype !== null &&
+			!isText(told.enctype, 256)) ||
+		(told.policy !== undefined && !isText(told.policy, 256)) ||
+		(told.key !== undefined && !isText(told.key, 64)) ||
+		(told.entryId !== undefined && !isText(told.entryId, 64))
 	)
 		return null;
+	const entries = told.entries;
+	if (entries !== undefined && entries !== null) {
+		if (!Array.isArray(entries) || entries.length > 65_536) return null;
+		for (let i = 0; i < entries.length; i++) {
+			const pair = entries[i];
+			if (
+				!Array.isArray(pair) ||
+				pair.length !== 2 ||
+				typeof pair[0] !== 'string' ||
+				(typeof pair[1] !== 'string' && !(pair[1] instanceof File))
+			)
+				return null;
+		}
+	}
 	return told as Told;
 }
 

@@ -12,6 +12,18 @@ import { deferred } from '../deferred';
 import { CookiesModule } from './Cookies';
 
 const METHODS: CookieStoreMethod[] = ['get', 'getAll', 'set', 'delete'];
+const INSECURE_GLOBALS = [
+	'cookieStore',
+	'CookieStore',
+	'CookieChangeEvent',
+] as const;
+const EMPTY: [] = [];
+
+const withoutHash = (url: URL) => {
+	const href = url.href;
+	const hash = href.indexOf('#');
+	return hash < 0 ? href : href.slice(0, hash);
+};
 
 type Method = CookieStoreMethod;
 
@@ -45,14 +57,13 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 		)
 			return;
 		if (!isSecureURL(client.url.url)) {
-			for (const name of ['cookieStore', 'CookieStore', 'CookieChangeEvent'])
-				Reflect.deleteProperty(global, name);
+			for (const name of INSECURE_GLOBALS) Reflect.deleteProperty(global, name);
 			return;
 		}
 
 		const proxyModule = client.getModule(ProxyModule)!;
 		const cookies = client.getModule(CookiesModule)!;
-		const store = Reflect.apply(getter.get, global, []) as EventTarget;
+		const store = Reflect.apply(getter.get, global, EMPTY) as EventTarget;
 		const prototype = CookieStore.prototype as Record<Method, Function>;
 		const nativeAdd = global.EventTarget.prototype.addEventListener;
 		const nativeDispatch = global.EventTarget.prototype.dispatchEvent;
@@ -73,13 +84,11 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 			Reflect.apply(nativeAdd, store, [
 				'change',
 				(event: Event) => {
-					if (event.isTrusted) Reflect.apply(stopImmediate, event, []);
+					if (event.isTrusted) Reflect.apply(stopImmediate, event, EMPTY);
 				},
 				true,
 			]);
 		};
-
-		const withoutHash = (url: URL) => url.href.replace(/#[^]*$/, '');
 
 		// the four methods and their dictionaries, as the browser answers
 		// them, over this document's view of the jar: a deferred part of the
@@ -108,11 +117,39 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 			refreshing: false,
 			again: false,
 		};
+		let listening = false;
 		const watch = () => {
+			if (!listening) {
+				listening = true;
+				// a change of the jar, once the page has looked: what it changed of
+				// what the page has seen is a deferred part (../../cookieStoreMethods.ts
+				// cookieChanges), made at the first change after that look; without
+				// it no event is dispatched
+				cookies.changeListeners.add(() => {
+					if (!view.watching) return;
+					try {
+						void deferred('cookieChanges')({
+							view,
+							shared,
+							cookies,
+							store,
+							ChangeEvent: CookieChangeEvent,
+							dispatchEvent: nativeDispatch,
+						});
+					} catch (error) {
+						// no parts: no change events
+					}
+				});
+			}
 			cookies.recordWrites();
 			return (view.watching ??= cookies.jarCookies().then(
 				(list) => {
-					view.seen = new Map(list.map((cookie) => [cookie.id, cookie]));
+					const seen: NonNullable<CookieView['seen']> = new Map();
+					for (let i = 0; i < list.length; i++) {
+						const cookie = list[i];
+						seen.set(cookie.id, cookie);
+					}
+					view.seen = seen;
 				},
 				() => {
 					// the jar did not answer: the next look asks again, and
@@ -121,25 +158,6 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 				},
 			));
 		};
-		// a change of the jar, once the page has looked: what it changed of
-		// what the page has seen is a deferred part (../../cookieStoreMethods.ts
-		// cookieChanges), made at the first change after that look; without
-		// it no event is dispatched
-		cookies.changeListeners.add(() => {
-			if (!view.watching) return;
-			try {
-				void deferred('cookieChanges')({
-					view,
-					shared,
-					cookies,
-					store,
-					ChangeEvent: CookieChangeEvent,
-					dispatchEvent: nativeDispatch,
-				});
-			} catch (error) {
-				// no parts: no change events
-			}
-		});
 
 		/** a refusal of an opaque origin, as natively */
 		const opaque = (method: Method) =>
@@ -174,7 +192,7 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 				if (result === store && global.closed) return null;
 				if (result === store) {
 					if (!dropping) dropBrowserEvents();
-					watch();
+					if (!view.watching) watch();
 				}
 				return result;
 			}),
