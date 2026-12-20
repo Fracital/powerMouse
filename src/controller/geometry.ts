@@ -18,6 +18,37 @@
 // host's viewport or of a frame's size.
 import { HOST_GEOMETRY, type HostGeometry } from '../config';
 
+const RESOLVED: Promise<void> = Promise.resolve();
+const ignore = () => {};
+const ZERO_CHROME = [0, 0] as const;
+
+function safeNumber(value: unknown): number {
+	return typeof value === 'number' && isFinite(value) ? value : 0;
+}
+
+function sameGeometry(a: HostGeometry, b: HostGeometry): boolean {
+	if (a.chrome[0] !== b.chrome[0] || a.chrome[1] !== b.chrome[1]) return false;
+	const aFrames = a.frames;
+	const bFrames = b.frames;
+	const len = aFrames.length;
+	if (len !== bFrames.length) return false;
+	for (let i = 0; i < len; i++) {
+		const af = aFrames[i];
+		const bf = bFrames[i];
+		if (af === bf) continue;
+		if (
+			!af ||
+			!bf ||
+			af[0] !== bf[0] ||
+			af[1] !== bf[1] ||
+			af[2] !== bf[2] ||
+			af[3] !== bf[3]
+		)
+			return false;
+	}
+	return true;
+}
+
 /** the geometry of `elements`, frames of this page (the real top) */
 export function measureGeometry(
 	elements: Iterable<HTMLIFrameElement>,
@@ -27,17 +58,28 @@ export function measureGeometry(
 	const frames: (readonly [number, number, number, number] | null)[] = [];
 	// a page in a frame of another page: its frames' documents read their
 	// real top's frames, which this page cannot measure
-	if (window.top === window)
+	const frameCount = window.length;
+	if (window.top === window && frameCount > 0) {
+		let byWindow: Map<Window, number> | undefined;
 		for (const element of elements) {
 			const win = element.contentWindow;
 			if (!win || !element.isConnected) continue;
-			let index = -1;
-			for (let i = 0; i < window.length; i++)
-				if (window[i] === win) {
-					index = i;
-					break;
+			let index: number;
+			if (frameCount === 1) {
+				if (window[0] !== win) continue;
+				index = 0;
+			} else {
+				if (!byWindow) {
+					byWindow = new Map();
+					for (let i = 0; i < frameCount; i++) {
+						const child = window[i];
+						if (!byWindow.has(child)) byWindow.set(child, i);
+					}
 				}
-			if (index === -1) continue;
+				const found = byWindow.get(win);
+				if (found === undefined) continue;
+				index = found;
+			}
 			// the frame's viewport is its content box
 			const rect = element.getBoundingClientRect();
 			const style = getComputedStyle(element);
@@ -53,6 +95,7 @@ export function measureGeometry(
 				Math.max(0, Math.round(height - (element.clientHeight - top - bottom))),
 			];
 		}
+	}
 	return {
 		chrome: [
 			Math.max(0, Math.round(window.outerWidth - width)),
@@ -64,20 +107,36 @@ export function measureGeometry(
 
 /** keep `geometry` on `target` (HOST_GEOMETRY), frozen, for the documents of its origin */
 export function shareGeometry(target: Window, geometry: HostGeometry) {
-	const frames = Array.isArray(geometry?.frames) ? geometry.frames : [];
-	const chrome = Array.isArray(geometry?.chrome) ? geometry.chrome : [0, 0];
-	const number = (value: unknown) =>
-		typeof value === 'number' && isFinite(value) ? value : 0;
+	const rawFrames = Array.isArray(geometry?.frames)
+		? geometry.frames
+		: undefined;
+	const chrome = Array.isArray(geometry?.chrome)
+		? geometry.chrome
+		: ZERO_CHROME;
+	const count = rawFrames ? rawFrames.length : 0;
+	const frames = new Array<readonly [number, number, number, number] | null>(
+		count,
+	);
+	if (rawFrames)
+		for (let i = 0; i < count; i++) {
+			const frame = rawFrames[i];
+			frames[i] =
+				Array.isArray(frame) && frame.length === 4
+					? Object.freeze([
+							safeNumber(frame[0]),
+							safeNumber(frame[1]),
+							safeNumber(frame[2]),
+							safeNumber(frame[3]),
+						] as const)
+					: null;
+		}
 	Reflect.defineProperty(target, HOST_GEOMETRY, {
 		value: Object.freeze({
-			chrome: Object.freeze([number(chrome[0]), number(chrome[1])]),
-			frames: Object.freeze(
-				Array.from(frames, (frame) =>
-					Array.isArray(frame) && frame.length === 4
-						? Object.freeze(frame.map(number))
-						: null,
-				),
-			),
+			chrome: Object.freeze([
+				safeNumber(chrome[0]),
+				safeNumber(chrome[1]),
+			] as const),
+			frames: Object.freeze(frames),
 		}),
 		configurable: true,
 	});
@@ -95,10 +154,15 @@ export function sharedGeometry(target: Window): HostGeometry | undefined {
  * hands each new geometry to `deliver`
  */
 export class GeometryWatch {
-	#last = '';
-	#delivered: Promise<void> = Promise.resolve();
+	#last: HostGeometry | null = null;
+	#delivered: Promise<void> = RESOLVED;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#observer: ResizeObserver | null = null;
+	#onSchedule = () => this.#schedule();
+	#onTick = () => {
+		this.#timer = undefined;
+		void this.update();
+	};
 	constructor(
 		private elements: () => Iterable<HTMLIFrameElement>,
 		private deliver: (geometry: HostGeometry) => unknown,
@@ -107,20 +171,16 @@ export class GeometryWatch {
 	observe(element: HTMLIFrameElement) {
 		if (!this.#observer) {
 			if (typeof ResizeObserver !== 'function') return;
-			this.#observer = new ResizeObserver(() => this.#schedule());
-			const schedule = () => this.#schedule();
-			window.addEventListener('resize', schedule);
-			document.addEventListener('fullscreenchange', schedule);
+			this.#observer = new ResizeObserver(this.#onSchedule);
+			window.addEventListener('resize', this.#onSchedule);
+			document.addEventListener('fullscreenchange', this.#onSchedule);
 		}
 		this.#observer.observe(element);
 		this.#schedule();
 	}
 	#schedule() {
 		if (this.#timer !== undefined) return;
-		this.#timer = setTimeout(() => {
-			this.#timer = undefined;
-			void this.update();
-		}, 0);
+		this.#timer = setTimeout(this.#onTick, 0);
 	}
 	/** measure now; settles once a changed geometry was delivered */
 	update(): Promise<void> {
@@ -130,19 +190,21 @@ export class GeometryWatch {
 		} catch (error) {
 			return this.#delivered;
 		}
-		const text = JSON.stringify(geometry);
-		if (text === this.#last) return this.#delivered;
-		this.#last = text;
+		if (this.#last !== null && sameGeometry(this.#last, geometry))
+			return this.#delivered;
+		this.#last = geometry;
 		let delivered: unknown;
 		try {
 			delivered = this.deliver(geometry);
 		} catch (error) {
 			// nowhere to keep it: the documents read the browser's own
 		}
-		this.#delivered = Promise.resolve(delivered).then(
-			() => {},
-			() => {},
-		);
+		this.#delivered =
+			delivered !== null &&
+			(typeof delivered === 'object' || typeof delivered === 'function') &&
+			typeof (delivered as PromiseLike<unknown>).then === 'function'
+				? Promise.resolve(delivered).then(ignore, ignore)
+				: RESOLVED;
 		return this.#delivered;
 	}
 }

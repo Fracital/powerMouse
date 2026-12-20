@@ -4,6 +4,48 @@ import {
 	type IdentityChooserRequest,
 } from '../transport/messages';
 
+const CHOOSER_CSS =
+	':host{all:initial}' +
+	'.c{position:fixed;z-index:2147483647;width:360px;max-width:calc(100vw - 16px);box-sizing:border-box;background:#fff;color:#1f1f1f;border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.15),0 8px 24px rgba(0,0,0,.2);font:14px system-ui,sans-serif;overflow:hidden}' +
+	'.h{display:flex;align-items:center;gap:8px;padding:16px 12px 12px 20px;font-weight:500}' +
+	'.t{flex:1}' +
+	'.x{border:0;background:none;color:#444;cursor:pointer;font:20px/1 system-ui,sans-serif;width:32px;height:32px;border-radius:50%}' +
+	'.x:hover,.a:hover{background:#f1f3f4}' +
+	'.a{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 20px;width:100%;border:0;background:none;text-align:left;cursor:pointer;font:inherit;color:inherit}' +
+	'.n{font-weight:500}' +
+	'.e{color:#5f6368;font-size:13px}' +
+	'.d{padding:12px 20px 16px;color:#5f6368;font-size:12px;border-top:1px solid #e0e0e0}' +
+	'.d a{color:#0b57d0}';
+
+function isSafeHttpUrl(url: string | undefined): url is string {
+	if (!url) return false;
+	try {
+		const parsed = new URL(url);
+		return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+	} catch {
+		return false;
+	}
+}
+
+function make<K extends keyof HTMLElementTagNameMap>(
+	tag: K,
+	className: string,
+	text?: string,
+) {
+	const element = document.createElement(tag);
+	element.className = className;
+	if (text !== undefined) element.textContent = text;
+	return element;
+}
+
+function makeLink(label: string, href: string) {
+	const link = make('a', '', label);
+	link.href = href;
+	link.target = '_blank';
+	link.rel = 'noopener noreferrer';
+	return link;
+}
+
 /**
  * A proxied page's FedCM account chooser, drawn in the host's page over
  * the frame that shows the page (src/inject/dom/credentialFlows.ts asks
@@ -33,12 +75,24 @@ export function drawAccountChooser(
 	return new Promise((resolve) => {
 		const host = document.createElement('div');
 		const root = host.attachShadow({ mode: 'closed' });
+		const card = make('div', 'c');
+		// at the top right of the frame, as Chrome's bubble sits at the top
+		// right of the page under the toolbar
+		const place = () => {
+			const rect = frame?.isConnected ? frame.getBoundingClientRect() : null;
+			const right = rect ? Math.max(0, innerWidth - rect.right) : 0;
+			const top = rect ? Math.max(0, rect.top) : 0;
+			card.style.top = `${top + 8}px`;
+			card.style.right = `${right + 8}px`;
+		};
 		let open = true;
 		const settle = (answer: number) => {
 			if (!open) return;
 			open = false;
 			host.remove();
 			removeEventListener('resize', place);
+			port.removeEventListener('close', onGone);
+			port.removeEventListener('message', onGone);
 			try {
 				port.close();
 			} catch (error) {
@@ -46,37 +100,16 @@ export function drawAccountChooser(
 			}
 			resolve(answer);
 		};
-		port.addEventListener('close', () => settle(IDENTITY_GONE));
+		const onGone = () => settle(IDENTITY_GONE);
+		port.addEventListener('close', onGone);
 		// (a message: the request ended, its signal aborted, and the chooser
 		// closes as Chrome's does)
-		port.addEventListener('message', () => settle(IDENTITY_GONE));
+		port.addEventListener('message', onGone);
 		port.start();
 
-		const make = <K extends keyof HTMLElementTagNameMap>(
-			tag: K,
-			className: string,
-			text?: string,
-		) => {
-			const element = document.createElement(tag);
-			element.className = className;
-			if (text !== undefined) element.textContent = text;
-			return element;
-		};
 		const style = document.createElement('style');
-		style.textContent =
-			':host{all:initial}' +
-			'.c{position:fixed;z-index:2147483647;width:360px;max-width:calc(100vw - 16px);box-sizing:border-box;background:#fff;color:#1f1f1f;border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.15),0 8px 24px rgba(0,0,0,.2);font:14px system-ui,sans-serif;overflow:hidden}' +
-			'.h{display:flex;align-items:center;gap:8px;padding:16px 12px 12px 20px;font-weight:500}' +
-			'.t{flex:1}' +
-			'.x{border:0;background:none;color:#444;cursor:pointer;font:20px/1 system-ui,sans-serif;width:32px;height:32px;border-radius:50%}' +
-			'.x:hover,.a:hover{background:#f1f3f4}' +
-			'.a{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 20px;width:100%;border:0;background:none;text-align:left;cursor:pointer;font:inherit;color:inherit}' +
-			'.n{font-weight:500}' +
-			'.e{color:#5f6368;font-size:13px}' +
-			'.d{padding:12px 20px 16px;color:#5f6368;font-size:12px;border-top:1px solid #e0e0e0}' +
-			'.d a{color:#0b57d0}';
+		style.textContent = CHOOSER_CSS;
 		root.append(style);
-		const card = make('div', 'c');
 		card.setAttribute('role', 'dialog');
 		const title = `Sign in to ${request.site} with ${request.idp}`;
 		card.setAttribute('aria-label', title);
@@ -88,7 +121,10 @@ export function drawAccountChooser(
 		close.addEventListener('click', () => settle(IDENTITY_CLOSED));
 		head.append(close);
 		card.append(head);
-		request.accounts.forEach((account, index) => {
+		let fresh: IdentityChooserRequest['accounts'][number] | undefined;
+		for (let index = 0; index < request.accounts.length; index++) {
+			const account = request.accounts[index];
+			if (!fresh && account.signUp) fresh = account;
 			const shown = account.name || account.email;
 			const button = make('button', 'a');
 			button.type = 'button';
@@ -104,31 +140,27 @@ export function drawAccountChooser(
 				button.append(make('span', 'e', account.email));
 			button.addEventListener('click', () => settle(index));
 			card.append(button);
-		});
+		}
 		// what a new account shares, as Chrome says it (with the site's links
 		// the provider's client metadata named)
-		const fresh = request.accounts.find((account) => account.signUp);
 		if (fresh) {
 			const note = make(
 				'div',
 				'd',
 				`To continue, ${request.idp} will share your name, email address, and profile picture with this site.`,
 			);
-			const links: [string, string | undefined][] = [
-				["this site's privacy policy", fresh.privacyPolicy],
-				['terms of service', fresh.termsOfService],
-			];
-			const shown = links.filter(([, url]) => url);
-			if (shown.length) {
+			const privacy = isSafeHttpUrl(fresh.privacyPolicy)
+				? fresh.privacyPolicy
+				: undefined;
+			const terms = isSafeHttpUrl(fresh.termsOfService)
+				? fresh.termsOfService
+				: undefined;
+			if (privacy || terms) {
 				note.append(' See ');
-				shown.forEach(([label, url], i) => {
-					if (i) note.append(' and ');
-					const link = make('a', '', label);
-					link.href = url!;
-					link.target = '_blank';
-					link.rel = 'noopener noreferrer';
-					note.append(link);
-				});
+				if (privacy)
+					note.append(makeLink("this site's privacy policy", privacy));
+				if (privacy && terms) note.append(' and ');
+				if (terms) note.append(makeLink('terms of service', terms));
 				note.append('.');
 			}
 			card.append(note);
@@ -137,15 +169,6 @@ export function drawAccountChooser(
 		root.addEventListener('keydown', (event) => {
 			if ((event as KeyboardEvent).key === 'Escape') settle(IDENTITY_CLOSED);
 		});
-		// at the top right of the frame, as Chrome's bubble sits at the top
-		// right of the page under the toolbar
-		const place = () => {
-			const rect = frame?.isConnected ? frame.getBoundingClientRect() : null;
-			const right = rect ? Math.max(0, innerWidth - rect.right) : 0;
-			const top = rect ? Math.max(0, rect.top) : 0;
-			card.style.top = `${top + 8}px`;
-			card.style.right = `${right + 8}px`;
-		};
 		place();
 		addEventListener('resize', place);
 		document.body.append(host);
