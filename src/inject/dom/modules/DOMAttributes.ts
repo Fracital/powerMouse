@@ -1,3 +1,4 @@
+import { MAY_ROUTE } from '../../../cssURL';
 import {
 	restoreCSSValueURLs,
 	rewriteCSSValueURLs,
@@ -1101,14 +1102,15 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					// let through by its host or its integrity where the page's
 					// policy says so and the browser's copy would not (src/csp.ts)
 					moduleClient.giveCodeNonce(element, url, null, parser);
+					const base = moduleClient.baseURL;
 					placeLoad(
 						element,
 						'src',
 						withIntegrity(
 							element,
 							routeJS(
-								new StompURL(url, moduleClient.baseURL),
-								moduleClient.baseURL,
+								StompURL.from(url, base),
+								base,
 								moduleClient.config,
 								scriptType(element),
 							),
@@ -1918,11 +1920,12 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					const hit = valueCache.get(value);
 					if (hit !== undefined) return hit;
 				}
+				const baseURL = moduleClient.baseURL;
 				let out: string | undefined;
 				try {
 					const routed = modifyCSS(
 						AS_DECLARATION + value,
-						moduleClient.baseURL,
+						baseURL,
 						'declarationList',
 					);
 					if (routed.startsWith(AS_DECLARATION))
@@ -1933,7 +1936,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				if (out === undefined) {
 					// a url( in any case or spelled with an escape
 					out = /url\(|\\/i.test(value)
-						? rewriteCSSValueURLs(value, moduleClient.baseURL)
+						? rewriteCSSValueURLs(value, baseURL)
 						: value;
 				}
 				if (value.length <= 1024) {
@@ -1947,11 +1950,9 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const cssTextSet = this.#nativeCssText.set!;
 			const rewriteCssText = (value: unknown) => {
 				try {
-					return modifyCSS(
-						String(value),
-						moduleClient.baseURL,
-						'declarationList',
-					);
+					const text = String(value);
+					if (!MAY_ROUTE.test(text)) return text;
+					return modifyCSS(text, moduleClient.baseURL, 'declarationList');
 				} catch (error) {
 					return value;
 				}
@@ -1975,6 +1976,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const computedDeclarations = new LazyWeakSet<CSSStyleDeclaration>();
 			// a custom property's value is the page's tokens as written, computed
 			// or not: its url() is neither resolved nor quoted
+			const computed = (routed: string) => computedURL(moduleClient, routed);
 			const restore = (
 				target: CSSStyleDeclaration,
 				value: string,
@@ -1983,9 +1985,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				custom
 					? restoreCSSValueURLs(value, undefined, true)
 					: computedDeclarations.has(target)
-						? restoreCSSValueURLs(value, (routed) =>
-								computedURL(moduleClient, routed),
-							)
+						? restoreCSSValueURLs(value, computed)
 						: restoreCSSValueURLs(value);
 
 			const declarationHandler: ProxyHandler<CSSStyleDeclaration> = {

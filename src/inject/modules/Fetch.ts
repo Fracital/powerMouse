@@ -37,7 +37,13 @@ import { unrouteURL } from './Unroute';
  * never carries one
  */
 export const isStompHeader = (name: string) =>
-	name.length > 8 && name.slice(0, 8).toLowerCase() === 'x-stomp-';
+	name.length > 8 &&
+	(name.charCodeAt(0) === 120 || name.charCodeAt(0) === 88) &&
+	name.charCodeAt(1) === 45 &&
+	name.slice(0, 8).toLowerCase() === 'x-stomp-';
+
+const EMPTY: unknown[] = [];
+const SERVER_TIMING_ARG: unknown[] = ['server-timing'];
 
 // The browser's own Headers and Request members, taken when the bundle runs
 // (before any page code): a page can replace the prototypes' iterators,
@@ -135,7 +141,7 @@ export async function materializeReadableStream(
 		const buf = (await Reflect.apply(
 			nativeResponseArrayBuffer,
 			new Response(stream),
-			[],
+			EMPTY,
 		)) as ArrayBuffer;
 		return new Uint8Array(buf);
 	}
@@ -204,7 +210,7 @@ const INIT_MEMBERS = [
 /** `request` (pageRequest's copy) as an init whose body is its bytes */
 async function bytesInit(request: Request): Promise<RequestInit> {
 	const init: Record<string, unknown> = {
-		body: await Reflect.apply(nativeRequestArrayBuffer, request, []),
+		body: await Reflect.apply(nativeRequestArrayBuffer, request, EMPTY),
 	};
 	for (const key of INIT_MEMBERS)
 		init[key] = (request as unknown as Record<string, unknown>)[key];
@@ -235,7 +241,7 @@ export async function materializeRequestInit(
 export function isRequest(value: unknown): value is Request {
 	if (typeof value !== 'object' || value === null) return false;
 	try {
-		Reflect.apply(nativeRequestReferrer, value, []);
+		Reflect.apply(nativeRequestReferrer, value, EMPTY);
 		return true;
 	} catch (error) {
 		return false;
@@ -307,7 +313,7 @@ export function withoutProxyMetrics(value: string): string | null {
 
 /** a response's body stream as the browser has it, whatever its type reads as */
 export const nativeBodyOf = (response: Response) =>
-	Reflect.apply(nativeResponseBody, response, []) as ReadableStream | null;
+	Reflect.apply(nativeResponseBody, response, EMPTY) as ReadableStream | null;
 
 /** the type a response reads as to the page */
 export const recordedType = (response: Response) => responseTypes.get(response);
@@ -333,7 +339,7 @@ export function recordResponse(
 export function adoptTypeMark(response: Response): boolean {
 	let headers: Headers;
 	try {
-		headers = Reflect.apply(nativeResponseHeaders, response, []) as Headers;
+		headers = Reflect.apply(nativeResponseHeaders, response, EMPTY) as Headers;
 	} catch (error) {
 		// not a Response (a worker's synchronous XMLHttpRequest makes its own)
 		return false;
@@ -341,7 +347,7 @@ export function adoptTypeMark(response: Response): boolean {
 	// the worker's Server-Timing metrics (resource timing's marks) are the
 	// proxy's: the page reads the response's headers without them, and a
 	// site's own metric named like one as the site named it
-	const timing = Reflect.apply(nativeHeadersGet, headers, ['server-timing']) as
+	const timing = Reflect.apply(nativeHeadersGet, headers, SERVER_TIMING_ARG) as
 		string | null;
 	if (timing?.includes('stomp-')) marked.add(response);
 	const mark = Reflect.apply(nativeHeadersGet, headers, [
@@ -366,10 +372,12 @@ export function adoptTypeMark(response: Response): boolean {
  */
 export function jarChanges(response: Response): string[] {
 	try {
-		const headers = Reflect.apply(nativeResponseHeaders, response, []);
-		const timing = Reflect.apply(nativeHeadersGet, headers, [
-			'server-timing',
-		]) as string | null;
+		const headers = Reflect.apply(nativeResponseHeaders, response, EMPTY);
+		const timing = Reflect.apply(
+			nativeHeadersGet,
+			headers,
+			SERVER_TIMING_ARG,
+		) as string | null;
 		const lead = `${JAR_MARKER};desc="`;
 		const at = timing === null ? -1 : timing.lastIndexOf(lead);
 		if (at === -1) return [];
@@ -388,7 +396,7 @@ export function jarChanges(response: Response): string[] {
  */
 export function opaqueCopy(response: Response): boolean {
 	try {
-		const headers = Reflect.apply(nativeResponseHeaders, response, []);
+		const headers = Reflect.apply(nativeResponseHeaders, response, EMPTY);
 		return (
 			Reflect.apply(nativeHeadersGet, headers, [OPAQUE_COPY_HEADER]) ===
 			'opaque'
@@ -409,10 +417,12 @@ export function opaqueMarked(response: Response): boolean {
 /** whether the worker's answer carries its Server-Timing mark `mark` */
 function hasMark(response: Response, mark: string): boolean {
 	try {
-		const headers = Reflect.apply(nativeResponseHeaders, response, []);
-		const timing = Reflect.apply(nativeHeadersGet, headers, [
-			'server-timing',
-		]) as string | null;
+		const headers = Reflect.apply(nativeResponseHeaders, response, EMPTY);
+		const timing = Reflect.apply(
+			nativeHeadersGet,
+			headers,
+			SERVER_TIMING_ARG,
+		) as string | null;
 		return timing !== null && metricNames(timing).includes(mark);
 	} catch (error) {
 		return false;
@@ -440,7 +450,7 @@ export function cacheableResponse(response: unknown): unknown {
 	if (type === undefined) return response;
 	const headers = new Headers();
 	for (const [name, value] of entriesOf(
-		Reflect.apply(nativeResponseHeaders, response, []) as Headers,
+		Reflect.apply(nativeResponseHeaders, response, EMPTY) as Headers,
 	))
 		if (name !== RESPONSE_TYPE_HEADER) headers.append(name, value);
 	headers.set(
@@ -448,8 +458,12 @@ export function cacheableResponse(response: unknown): unknown {
 		`${type} ${responseURLs.get(response) ?? ''}`,
 	);
 	return new Response(nativeBodyOf(response), {
-		status: Reflect.apply(nativeResponseStatus, response, []) as number,
-		statusText: Reflect.apply(nativeResponseStatusText, response, []) as string,
+		status: Reflect.apply(nativeResponseStatus, response, EMPTY) as number,
+		statusText: Reflect.apply(
+			nativeResponseStatusText,
+			response,
+			EMPTY,
+		) as string,
 		headers,
 	});
 }
@@ -490,7 +504,7 @@ export function pageRequest(
 	add: Record<string, string> = {},
 ): Request {
 	const copy = new Request(request);
-	const inside = Reflect.apply(nativeRequestHeaders, copy, []) as Headers;
+	const inside = Reflect.apply(nativeRequestHeaders, copy, EMPTY) as Headers;
 	for (const [name] of entriesOf(inside))
 		if (isStompHeader(name)) Reflect.apply(nativeHeadersDelete, inside, [name]);
 	for (const name of Object.keys(add))
@@ -501,7 +515,7 @@ export function pageRequest(
 	});
 	// and the referrer the browser has (a route), which the prototype's
 	// getter shows the page as its own URL
-	const ref = Reflect.apply(nativeRequestReferrer, copy, []) as string;
+	const ref = Reflect.apply(nativeRequestReferrer, copy, EMPTY) as string;
 	Reflect.defineProperty(copy, 'referrer', {
 		value: ref,
 		configurable: true,
@@ -630,7 +644,7 @@ export default class FetchModule extends Module<Client> {
 						const origin = Reflect.apply(target, that, args);
 						if (!that.isTrusted) return origin;
 						const url = eventSourceURLs.get(
-							Reflect.apply(nativeEventTarget, that, []) as EventSource,
+							Reflect.apply(nativeEventTarget, that, EMPTY) as EventSource,
 						);
 						return url === undefined ? origin : new URL(url).origin;
 					},
@@ -809,7 +823,7 @@ export default class FetchModule extends Module<Client> {
 				// the browser says whether it takes the receiver, asked with
 				// no argument, which fetches nothing and rejects either way
 				if (that !== undefined && that !== null && that !== realm) {
-					const refusal = (await Reflect.apply(target, that, []).then(
+					const refusal = (await Reflect.apply(target, that, EMPTY).then(
 						() => null,
 						(error: unknown) => error,
 					)) as Error | null;
@@ -840,7 +854,9 @@ export default class FetchModule extends Module<Client> {
 					request = new PageRequest(request, overrideInit);
 				}
 				if (request) {
-					url = new URL(Reflect.apply(nativeRequestURL, request, []) as string);
+					url = new URL(
+						Reflect.apply(nativeRequestURL, request, EMPTY) as string,
+					);
 					init = request;
 				} else {
 					// a URL that does not parse: the browser's own rejection, which
@@ -859,7 +875,7 @@ export default class FetchModule extends Module<Client> {
 				}
 				// the request's mode, which decides the response's type
 				const mode = request
-					? (Reflect.apply(nativeRequestMode, request, []) as RequestMode)
+					? (Reflect.apply(nativeRequestMode, request, EMPTY) as RequestMode)
 					: ((args[1] as RequestInit | undefined)?.mode ?? 'cors');
 
 				// one a worker's policy refuses (requestVerdict, which reports it
@@ -921,10 +937,10 @@ export default class FetchModule extends Module<Client> {
 					(nativeRequestBody
 						? (streamUploadUnsupported ||
 								mode === 'no-cors' ||
-								Reflect.apply(nativeRequestKeepalive, init, [])) &&
-							Reflect.apply(nativeRequestBody, init, []) !== null
+								Reflect.apply(nativeRequestKeepalive, init, EMPTY)) &&
+							Reflect.apply(nativeRequestBody, init, EMPTY) !== null
 						: !/^(?:GET|HEAD)$/.test(
-								Reflect.apply(nativeRequestMethod, init, []) as string,
+								Reflect.apply(nativeRequestMethod, init, EMPTY) as string,
 							))
 				)
 					init = await bytesInit(init);
@@ -967,7 +983,7 @@ export default class FetchModule extends Module<Client> {
 				// offline.html, host.mjs constructs `new Response(...)` and defines
 				// the routed URL as an own data property; read and remove it so
 				// Response.prototype.url returns the unrouted page URL.
-				let routedURL = Reflect.apply(nativeResponseURL, res, []) as string;
+				let routedURL = Reflect.apply(nativeResponseURL, res, EMPTY) as string;
 				if (!routedURL) {
 					const ownURL = Reflect.getOwnPropertyDescriptor(res, 'url');
 					if (ownURL && typeof ownURL.value === 'string') {
@@ -990,7 +1006,7 @@ export default class FetchModule extends Module<Client> {
 				} catch (error) {
 					// no URL: as another origin's
 				}
-				const type = Reflect.apply(nativeResponseType, res, []);
+				const type = Reflect.apply(nativeResponseType, res, EMPTY);
 				const effectiveBasic =
 					type === 'basic' || (type === 'default' && routedURL !== '');
 				if (effectiveBasic && (finalOrigin !== own || url.origin !== own))
@@ -1078,7 +1094,7 @@ export default class FetchModule extends Module<Client> {
 					const real = Reflect.apply(target, that, args) as Headers;
 					// a value's bytes, which reached the browser encoded again
 					const bytes = sentBytes(
-						Reflect.apply(nativeHeadersGet, real, ['server-timing']),
+						Reflect.apply(nativeHeadersGet, real, SERVER_TIMING_ARG),
 					);
 					for (const [key, value] of entriesOf(real)) {
 						if (key === RESPONSE_TYPE_HEADER) continue;
@@ -1140,7 +1156,7 @@ export default class FetchModule extends Module<Client> {
 		const textStream = (proto as unknown as Record<string, unknown>).textStream;
 		if (typeof textStream === 'function')
 			emptyBody.textStream = () =>
-				Reflect.apply(textStream, new EmptyResponse(), []);
+				Reflect.apply(textStream, new EmptyResponse(), EMPTY);
 		const bodyMethod = (target: Function, that: unknown, args: unknown[]) =>
 			types.get(that as Response) === 'opaque'
 				? emptyBody[target.name]()
