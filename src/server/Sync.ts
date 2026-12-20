@@ -6,6 +6,13 @@ import { SYNC_ANSWER_HEADER } from '../syncAsk';
 import { RouteContext } from '../transport/messages';
 import Router from './Router';
 
+const ANSWER_INIT: ResponseInit = { headers: { [SYNC_ANSWER_HEADER]: '1' } };
+const NOT_FOUND_INIT: ResponseInit = { status: 404 };
+const NO_CONTENT_INIT: ResponseInit = { status: 204 };
+const SYNC_PART_ROUTE = /^\/syncPart$/;
+const GXHR_ROUTE = /\/gxhr/;
+const XHR_ROUTE = /\/xhr/;
+
 // a body that is valid UTF-8 travels as its text (no bigger than the bytes in
 // the cookies for most pages), anything else in base64: a font, an image, a
 // Latin-1 text the page decodes with its own charset. ignoreBOM keeps a byte
@@ -82,10 +89,20 @@ async function askedAnswer(id: string, wait: number): Promise<Response> {
 			set.add(wake);
 		});
 	const answer = answers.get(id);
-	return new Response(
-		answer?.map(([name, value]) => `${name}=${value}`).join('; ') ?? '',
-		{ headers: { [SYNC_ANSWER_HEADER]: '1' } },
-	);
+	let text: string;
+	if (!answer || !answer.length) {
+		text = '';
+	} else if (answer.length === 1) {
+		text = `${answer[0][0]}=${answer[0][1]}`;
+	} else {
+		const parts = new Array<string>(answer.length);
+		for (let i = 0; i < answer.length; i++) {
+			const entry = answer[i];
+			parts[i] = `${entry[0]}=${entry[1]}`;
+		}
+		text = parts.join('; ');
+	}
+	return new Response(text, ANSWER_INIT);
 }
 
 /** what `text` costs as an answer's body, in its cookies */
@@ -177,29 +194,39 @@ export function registerXhr(
 	// a part of a body kept for a page (see ANSWER_COOKIES), from `at`: as
 	// much as one answer carries, never a surrogate pair split (a part
 	// travels as UTF-8)
-	router.routes.set(/^\/syncPart$/, async (request) => {
+	router.routes.set(SYNC_PART_ROUTE, async (request) => {
 		const [key, at] = (await request.json()) as [string, number];
 		const body = kept.get(key);
-		if (body === undefined || at >= body.length)
-			return new Response(null, { status: 404 });
+		if (
+			body === undefined ||
+			!Number.isInteger(at) ||
+			at < 0 ||
+			at >= body.length
+		)
+			return new Response(null, NOT_FOUND_INIT);
 		let end = Math.min(body.length, at + PART_COST);
-		for (let cost; (cost = answerCost(body.slice(at, end))) > PART_COST;)
+		let slice = body.slice(at, end);
+		for (let cost; (cost = answerCost(slice)) > PART_COST;) {
 			end =
 				at + Math.max(1, Math.floor(((end - at) * PART_COST) / cost / 1.02));
+			slice = body.slice(at, end);
+		}
 		const last = body.charCodeAt(end - 1);
-		if (end < body.length && end - at > 1 && last >= 0xd800 && last <= 0xdbff)
+		if (end < body.length && end - at > 1 && last >= 0xd800 && last <= 0xdbff) {
 			end--;
+			slice = body.slice(at, end);
+		}
 		if (end === body.length) kept.delete(key);
-		return new Response(body.slice(at, end));
+		return new Response(slice);
 	});
 
-	router.routes.set(/\/gxhr/, async (request, _url, context) => {
+	router.routes.set(GXHR_ROUTE, async (request, _url, context) => {
 		return new Response(
 			JSON.stringify(await process(router, await request.json(), context)),
 		);
 	});
 
-	router.routes.set(/\/xhr/, async (request, _url, context) => {
+	router.routes.set(XHR_ROUTE, async (request, _url, context) => {
 		const rawUrl = request.url;
 		const q = rawUrl.indexOf('?');
 		const hash = q === -1 ? -1 : rawUrl.indexOf('#', q);
@@ -221,7 +248,7 @@ export function registerXhr(
 		// a page's ask went past this worker, to the network
 		if (query?.has('n')) {
 			learn(false);
-			return new Response(null, { status: 204 });
+			return new Response(null, NO_CONTENT_INIT);
 		}
 		// the request rides in the beacon's URL, which takes none of the
 		// page's beacon quota, unless it is too long for one; sealed with the
@@ -264,7 +291,7 @@ export function registerXhr(
 		if (waiting) {
 			askers.delete(id);
 			if (waiting.size) {
-				for (const wake of [...waiting]) wake();
+				for (const wake of waiting) wake();
 				return new Response();
 			}
 		}
@@ -277,17 +304,18 @@ export function registerXhr(
 				sameSite: 'none',
 			});
 		} else {
-			await Promise.all(
-				answer.map(([name, value]) =>
-					cookieStore.set({
-						name,
-						value,
-						expires,
-						path: '/',
-						sameSite: 'none',
-					}),
-				),
-			);
+			const writes = new Array<Promise<void>>(answer.length);
+			for (let i = 0; i < answer.length; i++) {
+				const entry = answer[i];
+				writes[i] = cookieStore.set({
+					name: entry[0],
+					value: entry[1],
+					expires,
+					path: '/',
+					sameSite: 'none',
+				});
+			}
+			await Promise.all(writes);
 		}
 
 		return new Response();

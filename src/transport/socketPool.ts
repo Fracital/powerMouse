@@ -155,8 +155,11 @@ export function fieldsOf(url: URL, headers: RawHeaders): PoolFields {
 		image: false,
 	};
 	if (Array.isArray(headers))
-		for (const [name, value] of headers) {
+		for (let i = 0; i < headers.length; i++) {
+			const header = headers[i];
+			const name = header[0];
 			if (name.charCodeAt(0) !== 36) continue;
+			const value = header[1];
 			if (name === REQUEST_QUEUE || name.toLowerCase() === REQUEST_QUEUE) {
 				const [u, c, named, at, kind] = value.split(' ');
 				fields.urgency = Number(u) || 0;
@@ -195,7 +198,9 @@ export const reportsVersion = (transport: ProxyTransport) =>
 	!!(transport as { fieldSupport?: { httpVersion?: boolean } }).fieldSupport
 		?.httpVersion;
 
-const MULTIPLEXED = new Set(['2', '3']);
+const isMultiplexed = (v: string) => v === '2' || v === '3';
+
+const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
 
 /** `body`, calling `done` once when it ends, fails or is cancelled */
 export function untilDone(
@@ -224,7 +229,7 @@ export function untilDone(
 				return reader.cancel(reason);
 			},
 		},
-		{ highWaterMark: 0 },
+		ZERO_HWM,
 	);
 }
 
@@ -347,9 +352,14 @@ export class SocketPool {
 
 	/** the groups nothing is in flight or waiting for, forgotten */
 	#forget() {
-		const busy = new Set(this.#waiting.map((waiting) => waiting.group.limit));
+		let busy: Set<{ active: number }> | undefined;
+		if (this.#waiting.length) {
+			busy = new Set();
+			for (let i = 0; i < this.#waiting.length; i++)
+				busy.add(this.#waiting[i].group.limit);
+		}
 		for (const [key, group] of this.#groups)
-			if (!group.limit.active && !busy.has(group.limit)) {
+			if (!group.limit.active && !busy?.has(group.limit)) {
 				this.#groups.delete(key);
 				this.#limits.delete(key.slice(key.indexOf('\n') + 1));
 			}
@@ -358,10 +368,15 @@ export class SocketPool {
 	/** in line behind every request as urgent or more */
 	#wait(waiting: Waiting) {
 		let at = this.#waiting.length;
-		const behind = (other: Waiting) =>
-			other.urgency > waiting.urgency ||
-			(other.urgency === waiting.urgency && other.asked > waiting.asked);
-		while (at > 0 && behind(this.#waiting[at - 1])) at--;
+		while (at > 0) {
+			const other = this.#waiting[at - 1];
+			if (
+				other.urgency > waiting.urgency ||
+				(other.urgency === waiting.urgency && other.asked > waiting.asked)
+			)
+				at--;
+			else break;
+		}
 		this.#waiting.splice(at, 0, waiting);
 	}
 
@@ -377,10 +392,18 @@ export class SocketPool {
 	cancel(id: string) {
 		const flying = this.#flying.get(id);
 		if (flying) return flying();
-		const at = this.#waiting.findIndex((waiting) => waiting.id === id);
+		let at = -1;
+		for (let i = 0; i < this.#waiting.length; i++) {
+			if (this.#waiting[i].id === id) {
+				at = i;
+				break;
+			}
+		}
 		if (at < 0) {
 			// it may not have reached the line yet
-			if (this.#early.size >= EARLY_KEPT) this.#early.clear();
+			if (this.#early.has(id)) this.#early.delete(id);
+			else if (this.#early.size >= EARLY_KEPT)
+				this.#early.delete(this.#early.values().next().value!);
 			this.#early.add(id);
 			return;
 		}
@@ -394,10 +417,18 @@ export class SocketPool {
 	 * raises an image in the viewport to a fetch's urgency once laid out.
 	 */
 	raise(id: string, urgency: number) {
-		const at = this.#waiting.findIndex((waiting) => waiting.id === id);
+		let at = -1;
+		for (let i = 0; i < this.#waiting.length; i++) {
+			if (this.#waiting[i].id === id) {
+				at = i;
+				break;
+			}
+		}
 		if (at < 0) {
 			// it may not have reached the line yet
-			if (this.#raised.size >= EARLY_KEPT) this.#raised.clear();
+			if (this.#raised.has(id)) this.#raised.delete(id);
+			else if (this.#raised.size >= EARLY_KEPT)
+				this.#raised.delete(this.#raised.keys().next().value!);
 			this.#raised.set(id, urgency);
 			return;
 		}
@@ -438,7 +469,7 @@ export class SocketPool {
 	) {
 		// an HTTP/3 connection is Http3Transport's to tell, at its handshake
 		if (version === '3') return;
-		const multiplexed = !!version && MULTIPLEXED.has(version);
+		const multiplexed = !!version && isMultiplexed(version);
 		// (its requests are not counted, and its connection is kept idle)
 		if (multiplexed) group.idleSince = now();
 		if (multiplexed ? group.logged === version : !nth) return;
@@ -470,8 +501,10 @@ export class SocketPool {
 			learn: (version, line) => {
 				if (line) this.#line(group, version, nth, line);
 				if (version) {
-					const multiplexed = MULTIPLEXED.has(version);
-					if (this.#knownMultiplexed.size >= GROUPS_KEPT)
+					const multiplexed = isMultiplexed(version);
+					if (this.#knownMultiplexed.has(group.origin))
+						this.#knownMultiplexed.delete(group.origin);
+					else if (this.#knownMultiplexed.size >= GROUPS_KEPT)
 						this.#knownMultiplexed.delete(
 							this.#knownMultiplexed.keys().next().value!,
 						);
@@ -625,7 +658,7 @@ class HostedPool {
 			return {
 				answered: (response) => {
 					const version = versionOf(response);
-					if (version && !MULTIPLEXED.has(version))
+					if (version && !isMultiplexed(version))
 						this.#multiplexed.delete(fields.origin);
 					return response;
 				},
@@ -647,9 +680,12 @@ class HostedPool {
 			counted: held.counted,
 			learn: (version, line) => {
 				if (version) {
-					if (MULTIPLEXED.has(version)) {
-						if (this.#multiplexed.size >= GROUPS_KEPT)
-							this.#multiplexed.clear();
+					if (isMultiplexed(version)) {
+						if (this.#multiplexed.has(origin)) this.#multiplexed.delete(origin);
+						else if (this.#multiplexed.size >= GROUPS_KEPT)
+							this.#multiplexed.delete(
+								this.#multiplexed.values().next().value!,
+							);
 						this.#multiplexed.add(origin);
 					} else {
 						this.#multiplexed.delete(origin);
@@ -665,7 +701,9 @@ class HostedPool {
 	/** (a request is in one of the two, the other keeps the word for a while and drops it) */
 	cancel(id: string) {
 		if (this.#multiplexed.size) {
-			if (this.#early.size >= EARLY_KEPT) this.#early.clear();
+			if (this.#early.has(id)) this.#early.delete(id);
+			else if (this.#early.size >= EARLY_KEPT)
+				this.#early.delete(this.#early.values().next().value!);
 			this.#early.add(id);
 		}
 		poolHost()?.requeue(id, null);
