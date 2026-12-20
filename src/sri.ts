@@ -39,6 +39,16 @@ const ALGORITHMS: Record<string, Algorithm> = {
 	'sha-512': 'sha512',
 };
 
+const DASH_RE = /-/g;
+const UNDER_RE = /_/g;
+const PADS = ['', '=', '==', '==='];
+const WS_RE = /[\t\n\f\r ]+/;
+const ITEM_RE = /^(sha-?(?:256|384|512))-([A-Za-z0-9+/_-]+={0,2})(?:\?.*)?$/;
+const PLUS_RE = /\+/g;
+const SLASH_RE = /\//g;
+const PAD_RE = /=+$/;
+const RANK: Record<Algorithm, number> = { sha256: 0, sha384: 1, sha512: 2 };
+
 interface IntegrityItem {
 	algorithm: Algorithm;
 	/** base64, padded */
@@ -47,8 +57,14 @@ interface IntegrityItem {
 
 /** a base64 or base64url value as base64, padded */
 export function base64Standard(value: string): string {
-	const plain = value.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
-	return plain + '='.repeat((4 - (plain.length % 4)) % 4);
+	let plain = value;
+	if (plain.includes('-')) plain = plain.replace(DASH_RE, '+');
+	if (plain.includes('_')) plain = plain.replace(UNDER_RE, '/');
+	let end = plain.length;
+	while (end > 0 && plain.charCodeAt(end - 1) === 61) end--;
+	const pad = (4 - (end % 4)) % 4;
+	if (plain.length === end + pad) return plain;
+	return (end === plain.length ? plain : plain.slice(0, end)) + PADS[pad];
 }
 
 /**
@@ -58,9 +74,8 @@ export function base64Standard(value: string): string {
  */
 function parseIntegrity(metadata: string): IntegrityItem[] {
 	const items: IntegrityItem[] = [];
-	for (const token of metadata.split(/[\t\n\f\r ]+/)) {
-		const match =
-			/^(sha-?(?:256|384|512))-([A-Za-z0-9+/_-]+={0,2})(?:\?.*)?$/.exec(token);
+	for (const token of metadata.split(WS_RE)) {
+		const match = ITEM_RE.exec(token);
 		if (!match) continue;
 		items.push({
 			algorithm: ALGORITHMS[match[1]],
@@ -85,9 +100,9 @@ export function integrityMark(metadata: string | null | undefined): string {
 			.map(
 				({ algorithm, digest }) =>
 					`${algorithm.slice(3)}-${digest
-						.replace(/\+/g, '-')
-						.replace(/\//g, '_')
-						.replace(/=+$/, '')}`,
+						.replace(PLUS_RE, '-')
+						.replace(SLASH_RE, '_')
+						.replace(PAD_RE, '')}`,
 			)
 			.join('.')
 	);
@@ -113,17 +128,19 @@ export function withIntegrityMark(
 	directory: string,
 ): string {
 	if (!mark) return routed;
-	let start: number;
-	try {
-		start = new URL(routed).origin.length;
-	} catch (error) {
-		return routed;
-	}
+	const scheme = routed.indexOf('://');
+	if (scheme === -1) return routed;
+	const start = routed.indexOf('/', scheme + 3);
+	if (start <= scheme + 3) return routed;
+	const q = routed.indexOf('?', scheme + 3);
+	if (q !== -1 && q < start) return routed;
+	const h = routed.indexOf('#', scheme + 3);
+	if (h !== -1 && h < start) return routed;
 	if (!routed.startsWith(directory, start)) return routed;
 	const end = routed.indexOf('/', start + directory.length);
 	if (end === -1) return routed;
-	const kind = routed.slice(start + directory.length, end);
-	if (kind.includes(INTEGRITY_MARK)) return routed;
+	const markAt = routed.indexOf(INTEGRITY_MARK, start + directory.length);
+	if (markAt !== -1 && markAt < end) return routed;
 	return routed.slice(0, end) + mark + routed.slice(end);
 }
 
@@ -138,8 +155,17 @@ export function splitIntegrityMark(kind: string): [string, string] {
 /** the items of the strongest algorithm the metadata names (the only ones the SRI spec checks) */
 export function strongestItems(metadata: string): IntegrityItem[] {
 	const items = parseIntegrity(metadata);
-	const rank = (algorithm: Algorithm) =>
-		['sha256', 'sha384', 'sha512'].indexOf(algorithm);
-	const best = Math.max(-1, ...items.map(({ algorithm }) => rank(algorithm)));
-	return items.filter(({ algorithm }) => rank(algorithm) === best);
+	let best = -1;
+	let strongest: IntegrityItem[] = [];
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i];
+		const rank = RANK[item.algorithm];
+		if (rank > best) {
+			best = rank;
+			strongest = [item];
+		} else if (rank === best) {
+			strongest.push(item);
+		}
+	}
+	return strongest;
 }

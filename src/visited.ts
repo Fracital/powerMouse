@@ -21,7 +21,7 @@
 import type GenericCodec from './Codecs';
 import { siteOf, type PublicSuffix } from './partition';
 import { openFragment, sealFragmentText } from './StompURL';
-import { fragmentOf, queryOf } from './urlShape';
+import { queryOf } from './urlShape';
 
 /** the segment under the scope that link routes live in: no controller id can be it */
 export const LINK_SEGMENT = '~';
@@ -34,6 +34,7 @@ export interface VisitedContext {
 }
 
 const OPAQUE_CONTEXT = /^null:[a-z0-9]+$/;
+const TOP_ORIGIN_RE = /^https?:\/\/[^/?#\s^]+$/;
 
 /**
  * The context of a document of an opaque origin (a sandboxed frame), as
@@ -64,11 +65,14 @@ function parseContext(
 	const frame = split === -1 ? text : text.slice(0, split);
 	try {
 		const origin = new URL(frame);
-		if (!/^https?:$/.test(origin.protocol) || origin.origin !== frame)
+		if (
+			(origin.protocol !== 'http:' && origin.protocol !== 'https:') ||
+			origin.origin !== frame
+		)
 			return null;
 		if (split === -1) return { frame, top: siteOf(origin, publicSuffix) };
 		const top = text.slice(split + 1);
-		return /^https?:\/\/[^/?#\s^]+$/.test(top) ? { frame, top } : null;
+		return TOP_ORIGIN_RE.test(top) ? { frame, top } : null;
 	} catch {
 		return null;
 	}
@@ -86,15 +90,29 @@ export function linkRoute(
 ): string {
 	// the fragment sealed as a document route's is (docs/codec.md), the
 	// same text each time as the rest
-	const fragment = fragmentOf(url);
-	return `${scope}${LINK_SEGMENT}/${codec.encodeStable(
-		`${context} ${url.origin}${url.pathname}${queryOf(url)}`,
-	)}${fragment && `#${sealFragmentText(codec, fragment.slice(1), true)}`}`;
+	const href = url.href;
+	const hash = href.indexOf('#');
+	const head =
+		!url.username && !url.password
+			? hash === -1
+				? href
+				: href.slice(0, hash)
+			: `${url.origin}${url.pathname}${queryOf(url)}`;
+	const suffix =
+		hash === -1
+			? ''
+			: `#${sealFragmentText(codec, href.slice(hash + 1), true)}`;
+	return `${scope}${LINK_SEGMENT}/${codec.encodeStable(`${context} ${head}`)}${suffix}`;
 }
 
 /** whether `routed` (a path, or a whole URL) is a link route under `scope` */
 export function isLinkRoute(routed: string, scope: string): boolean {
-	return routed.startsWith(`${scope}${LINK_SEGMENT}/`);
+	return (
+		routed.length >= scope.length + 2 &&
+		routed.charCodeAt(scope.length) === 126 &&
+		routed.charCodeAt(scope.length + 1) === 47 &&
+		routed.startsWith(scope)
+	);
 }
 
 /**
@@ -109,13 +127,13 @@ export function decodeLinkRoute(
 	const hashIndex = rest.indexOf('#');
 	const encoded = hashIndex === -1 ? rest : rest.slice(0, hashIndex);
 	// every codec escapes `?` and `/`: a literal one is not the codec's
-	if (/[?/]/.test(encoded)) return null;
+	if (encoded.includes('?') || encoded.includes('/')) return null;
 	try {
 		const decoded = codec.decode(encoded);
 		const split = decoded.indexOf(' ');
 		if (split === -1) return null;
 		const url = new URL(decoded.slice(split + 1));
-		if (!/^https?:$/.test(url.protocol)) return null;
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
 		url.hash =
 			hashIndex === -1
 				? ''
