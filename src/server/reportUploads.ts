@@ -26,6 +26,9 @@ const MAX_ATTEMPTS = 5;
 const PREFLIGHT_PARTITION = 'reporting';
 /** how often the documents of waiting reports are looked for while they wait */
 const GONE_POLL_MS = 1000;
+const MAX_GROUPS = 64;
+const MAX_GROUP_REPORTS = 100;
+const RESOLVED = Promise.resolve();
 const LOOPBACK_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
 const ENDPOINT_RE =
 	/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g;
@@ -77,9 +80,23 @@ const groupKey = (endpoint: URL, origin: string, source: string) =>
 function groupOf(endpoint: URL, origin: string, source: string): Group {
 	const key = groupKey(endpoint, origin, source);
 	let group = waiting.get(key);
-	if (!group)
+	if (!group) {
+		if (waiting.size >= MAX_GROUPS) {
+			const oldest = waiting.entries().next();
+			if (!oldest.done) {
+				const [oldestKey, evicted] = oldest.value;
+				waiting.delete(oldestKey);
+				for (const pending of evicted.reports) pending.done();
+			}
+		}
 		waiting.set(key, (group = { endpoint, origin, source, reports: [] }));
+	}
 	return group;
+}
+
+function enqueuePending(group: Group, pending: Pending) {
+	if (group.reports.length >= MAX_GROUP_REPORTS) group.reports.shift()!.done();
+	group.reports.push(pending);
 }
 
 /** an endpoint Chrome takes: a potentially trustworthy URL */
@@ -91,7 +108,7 @@ const trustworthy = (url: URL) =>
 function sorted(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(sorted);
 	if (typeof value !== 'object' || value === null) return value;
-	const out: Record<string, unknown> = {};
+	const out: Record<string, unknown> = Object.create(null);
 	for (const key of Object.keys(value).sort())
 		out[key] = sorted((value as Record<string, unknown>)[key]);
 	return out;
@@ -121,25 +138,25 @@ export function queueReport(
 	text: string,
 	source = '',
 ): Promise<void> {
-	if (!trustworthy(endpoint)) return Promise.resolve();
+	if (!trustworthy(endpoint)) return RESOLVED;
 	let report: unknown;
 	try {
 		report = JSON.parse(text);
 	} catch (error) {
-		return Promise.resolve();
+		return RESOLVED;
 	}
-	if (!isReport(report)) return Promise.resolve();
+	if (!isReport(report)) return RESOLVED;
 	let origin: string;
 	try {
 		origin = new URL(report.url).origin;
 	} catch (error) {
-		return Promise.resolve();
+		return RESOLVED;
 	}
 	return new Promise((done) => {
-		groupOf(endpoint, origin, source).reports.push({
+		enqueuePending(groupOf(endpoint, origin, source), {
 			report,
 			userAgent: navigator.userAgent,
-			queued: Date.now(),
+			queued: performance.now(),
 			attempts: 0,
 			done,
 		});
@@ -156,32 +173,32 @@ function watchSources(uploader: Uploader) {
 	if (polling || typeof clients === 'undefined') return;
 	polling = true;
 	const look = async () => {
-		if (!waiting.size) {
-			polling = false;
-			return;
-		}
-		const sources = new Set<string>();
-		for (const group of waiting.values())
-			if (group.source) sources.add(group.source);
-		if (!sources.size) {
-			polling = false;
-			return;
-		}
-		let gone: Set<string> | null = null;
-		for (const source of sources)
-			if (!(await clients.get(source).catch(toUndefined))) {
-				if (!gone) gone = new Set();
-				gone.add(source);
+		let reschedule = false;
+		try {
+			if (!waiting.size) return;
+			const sources = new Set<string>();
+			for (const group of waiting.values())
+				if (group.source) sources.add(group.source);
+			if (!sources.size) return;
+			const sourceList = [...sources];
+			const found = await Promise.all(
+				sourceList.map((source) => clients.get(source).catch(toUndefined)),
+			);
+			let gone: Set<string> | null = null;
+			for (let i = 0; i < sourceList.length; i++)
+				if (!found[i]) {
+					if (!gone) gone = new Set();
+					gone.add(sourceList[i]);
+				}
+			if (gone) {
+				const expired = gone;
+				deliver(uploader, (group) => expired.has(group.source));
 			}
-		if (gone) {
-			const expired = gone;
-			deliver(uploader, (group) => expired.has(group.source));
+			reschedule = waiting.size > 0;
+		} finally {
+			if (reschedule && waiting.size > 0) setTimeout(look, GONE_POLL_MS);
+			else polling = false;
 		}
-		if (!waiting.size) {
-			polling = false;
-			return;
-		}
-		setTimeout(look, GONE_POLL_MS);
 	};
 	setTimeout(look, GONE_POLL_MS);
 }
@@ -189,7 +206,7 @@ function watchSources(uploader: Uploader) {
 /** deliver now when the last upload was long enough ago, else when it will be */
 function schedule(uploader: Uploader) {
 	if (timer !== null) return;
-	const wait = lastUpload + DELIVERY_INTERVAL_MS - Date.now();
+	const wait = lastUpload + DELIVERY_INTERVAL_MS - performance.now();
 	if (wait <= 0) deliver(uploader);
 	else
 		timer = setTimeout(() => {
@@ -203,7 +220,7 @@ function schedule(uploader: Uploader) {
  * documents gone, which leave the delivery's interval as it is)
  */
 function deliver(uploader: Uploader, only?: (group: Group) => boolean) {
-	if (!only) lastUpload = Date.now();
+	if (!only) lastUpload = performance.now();
 	const groups: Group[] = [];
 	for (const [key, group] of waiting)
 		if (!only || only(group)) {
@@ -221,7 +238,7 @@ function deliver(uploader: Uploader, only?: (group: Group) => boolean) {
 						continue;
 					}
 					// (again with the next upload, its document's or not)
-					groupOf(group.endpoint, group.origin, '').reports.push(pending);
+					enqueuePending(groupOf(group.endpoint, group.origin, ''), pending);
 				}
 				if (waiting.size) schedule(uploader);
 			});
@@ -234,11 +251,11 @@ async function upload(
 	origin: string,
 	reports: Pending[],
 ): Promise<boolean> {
-	const now = Date.now();
+	const now = performance.now();
 	const body = JSON.stringify(
 		reports.map(({ report, userAgent, queued }) =>
 			sorted({
-				age: now - queued,
+				age: Math.max(0, Math.round(now - queued)),
 				body: report.body,
 				type: report.type,
 				url: report.url,
@@ -305,7 +322,7 @@ export function reportingEndpoints(
 	url: URL,
 ): Record<string, string> | undefined {
 	if (!value || url.protocol !== 'https:') return undefined;
-	const endpoints: Record<string, string> = {};
+	const endpoints: Record<string, string> = Object.create(null);
 	let any = false;
 	// a structured dictionary of strings: name="url", name2="url"
 	ENDPOINT_RE.lastIndex = 0;

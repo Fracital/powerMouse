@@ -24,6 +24,10 @@ declare const self: ServiceWorkerGlobalScope;
 
 /** how often the clients are looked at while requests are held */
 const SWEEP_MS = 1000;
+const MATCH_ALL_OPTIONS: ClientQueryOptions = {
+	includeUncontrolled: true,
+	type: 'all',
+};
 
 /** by client, how to give up each of its requests in flight */
 const held = new Map<string, Set<() => void>>();
@@ -49,25 +53,30 @@ async function sweep() {
 	sweeping = true;
 	let live: Set<string>;
 	try {
-		const list = await self.clients.matchAll({
-			includeUncontrolled: true,
-			type: 'all',
-		});
+		const list = await self.clients.matchAll(MATCH_ALL_OPTIONS);
 		live = new Set();
 		for (const client of list) live.add(client.id);
-	} catch (error) {
-		live = new Set(held.keys());
+	} catch {
+		sweeping = false;
+		soon = false;
+		if (held.size) sweepIn(SWEEP_MS);
+		return;
 	}
 	sweeping = false;
 	for (const [client, aborts] of held)
 		if (live.has(client)) {
-			if (seen.has(client)) continue;
-			if (seen.size >= SEEN_KEPT) seen.delete(seen.values().next().value!);
+			if (seen.has(client)) seen.delete(client);
+			else if (seen.size >= SEEN_KEPT) seen.delete(seen.values().next().value!);
 			seen.add(client);
 		} else if (seen.has(client)) {
 			held.delete(client);
 			seen.delete(client);
-			for (const abort of aborts) abort();
+			for (const abort of aborts)
+				try {
+					abort();
+				} catch {
+					// keep cancelling remaining requests
+				}
 		}
 	if (held.size) sweepIn(soon ? 0 : SWEEP_MS);
 	soon = false;
