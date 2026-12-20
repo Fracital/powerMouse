@@ -39,10 +39,14 @@ const calledUrls = new Map<string, string>();
 const keyOf = (clientId: string) => `srcdoc:${clientId}`;
 
 function sweep(now: number) {
-	for (const [token, entry] of vouches)
-		if (entry.expires <= now) vouches.delete(token);
-	for (const [token, entry] of claimants)
-		if (entry.expires <= now) claimants.delete(token);
+	if (vouches.size) {
+		for (const [token, entry] of vouches)
+			if (entry.expires <= now) vouches.delete(token);
+	}
+	if (claimants.size) {
+		for (const [token, entry] of claimants)
+			if (entry.expires <= now) claimants.delete(token);
+	}
 }
 
 function settle(clientId: string, vouched: Vouched | null) {
@@ -54,8 +58,11 @@ function settle(clientId: string, vouched: Vouched | null) {
 			unbound.delete(unbound.values().next().value!);
 		unbound.add(clientId);
 	}
-	for (const wake of waiters.get(clientId) ?? []) wake(vouched);
-	waiters.delete(clientId);
+	const waiting = waiters.get(clientId);
+	if (waiting) {
+		waiters.delete(clientId);
+		for (const wake of waiting) wake(vouched);
+	}
 }
 
 /** a routed document of `vouched.origin` vouched for `token` */
@@ -89,12 +96,12 @@ export function bindCalled(clientId: string, origin: string, url?: string) {
  * for it. An empty token says none vouches for it.
  */
 export function claim(token: string, clientId: string) {
-	const now = Date.now();
-	sweep(now);
 	if (token === '') {
 		settle(clientId, null);
 		return;
 	}
+	const now = Date.now();
+	sweep(now);
 	const entry = vouches.get(token);
 	if (entry) {
 		vouches.delete(token);
@@ -112,18 +119,15 @@ export async function boundClient(
 	wait: boolean,
 ): Promise<{ client: URL; top: string | null; url?: string } | null> {
 	const key = keyOf(clientId);
-	const known = async () => {
-		const client = await knownOriginOf(key);
-		return client
-			? {
-					client,
-					top: await knownTopSiteOf(key),
-					url: calledUrls.get(clientId),
-				}
-			: null;
-	};
-	const bound = await known();
-	if (bound || !wait || unbound.has(clientId)) return bound;
+	const client = await knownOriginOf(key);
+	if (client) {
+		return {
+			client,
+			top: await knownTopSiteOf(key),
+			url: calledUrls.get(clientId),
+		};
+	}
+	if (!wait || unbound.has(clientId)) return null;
 	const vouched = await new Promise<Vouched | null>((resolve) => {
 		let set = waiters.get(clientId);
 		if (!set) waiters.set(clientId, (set = new Set()));

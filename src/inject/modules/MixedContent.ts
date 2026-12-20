@@ -19,15 +19,16 @@ import Module from '../Module';
  * upgrade.
  */
 export default class MixedContentModule extends Module<Client> {
-	#console?: {
-		error: (...args: unknown[]) => void;
-		warn: (...args: unknown[]) => void;
-	};
+	#error?: (...args: unknown[]) => void;
+	#warn?: (...args: unknown[]) => void;
 	apply() {
 		// the console as it is before the page runs: a page that replaces
 		// console.error does not see the browser's own messages either
 		const console = this.client.global.console;
-		if (console) this.#console = { error: console.error, warn: console.warn };
+		if (console) {
+			this.#error = console.error;
+			this.#warn = console.warn;
+		}
 		this.client.onServiceWorkerMessage((data) => {
 			if (typeof data !== 'object' || data === null) return;
 			const notices = (data as Record<string, unknown>)[MIXED_CONTENT_NOTICE];
@@ -73,21 +74,36 @@ export default class MixedContentModule extends Module<Client> {
 	}
 	/** print notices as Chrome would, naming the page it would */
 	report(notices: MixedContentNotice[]) {
-		const console = this.#console;
-		if (!console) return;
+		const error = this.#error;
+		const warn = this.#warn;
+		if (!notices.length || !error || !warn) return;
+		const globalConsole = this.client.global.console;
+		let noticeText:
+			ReturnType<NonNullable<typeof mixedContentParts.noticeText>> | undefined;
+		let topPage: string | null | undefined;
+		let own: string | undefined;
 		for (const notice of notices) {
 			if (typeof notice !== 'object' || notice === null) continue;
 			// (a document's text is a deferred part: without it, no line)
-			let noticeText;
-			try {
-				noticeText = mixedContentParts.noticeText!();
-			} catch (error) {
-				return;
+			if (!noticeText) {
+				try {
+					noticeText = mixedContentParts.noticeText!();
+				} catch {
+					return;
+				}
 			}
-			const top = noticeNamesTop(notice) ? this.#topURL() : null;
-			const page = top && restrictsMixedContent(top) ? top : this.#ownURL();
+			let page: string;
+			if (noticeNamesTop(notice)) {
+				if (topPage === undefined) {
+					const top = this.#topURL();
+					topPage = top && restrictsMixedContent(top) ? top : null;
+				}
+				page = topPage ?? (own ??= this.#ownURL());
+			} else {
+				page = own ??= this.#ownURL();
+			}
 			const { level, text } = noticeText(notice, page);
-			Reflect.apply(console[level], this.client.global.console, [text]);
+			Reflect.apply(level === 'error' ? error : warn, globalConsole, [text]);
 		}
 	}
 }
