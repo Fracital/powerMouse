@@ -60,6 +60,7 @@ const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"$/;
 const UNESCAPE_RE = /\\(.)/g;
 const DIGITS_RE = /^\d+$/;
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
+const UPPER_ASCII_RE = /[A-Z]/;
 
 const MAX_HSTS_PARSE_CACHE = 128;
 const hstsParseCache = new Map<string, HstsDirectives | null>();
@@ -116,7 +117,8 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 	const result = parseHstsUncached(value);
 	if (cacheable) {
 		if (hstsParseCache.size >= MAX_HSTS_PARSE_CACHE) {
-			hstsParseCache.delete(hstsParseCache.keys().next().value!);
+			const oldest = hstsParseCache.keys().next().value;
+			if (oldest !== undefined) hstsParseCache.delete(oldest);
 		}
 		hstsParseCache.set(value, result);
 	}
@@ -125,7 +127,7 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 
 /** the host as entries are kept: lowercase (as URL.hostname is), no trailing dot */
 const canonical = (host: string) => {
-	const lower = host.toLowerCase();
+	const lower = UPPER_ASCII_RE.test(host) ? host.toLowerCase() : host;
 	return lower.endsWith('.') ? lower.slice(0, -1) : lower;
 };
 
@@ -148,6 +150,7 @@ export function hstsURL(url: URL): URL {
 	return secure;
 }
 
+const MAX_HOSTS = 2048;
 let store: Promise<IDBPDatabase | null> | null = null;
 /** this worker's view: every host when local, what it wrote itself when remote */
 const hosts = new Map<string, HstsHost>();
@@ -156,17 +159,39 @@ let loadedDone = false;
 /** the site pool: a slot's worker asks the host origin's database (jarDB.ts) */
 let remote: JarDB | null = null;
 
+function setHost(key: string, value: HstsHost): void {
+	hosts.delete(key);
+	if (hosts.size >= MAX_HOSTS) {
+		const oldest = hosts.keys().next().value;
+		if (oldest !== undefined) hosts.delete(oldest);
+	}
+	hosts.set(key, value);
+}
+
 /** the site pool: keep the hosts in the host's database, over the jar's port */
 export function useHstsRemote(db: JarDB) {
 	remote = db;
 }
 
 function openStore(): Promise<IDBPDatabase | null> {
-	store ??= openStoreDB(HSTS_DATABASE, 1, {
-		upgrade: (db) => {
-			db.createObjectStore(HSTS_STORE);
-		},
-	}).catch(() => null);
+	if (!store) {
+		let pending: Promise<IDBPDatabase | null> | null = null;
+		pending = openStoreDB(HSTS_DATABASE, 1, {
+			upgrade: (db) => {
+				db.createObjectStore(HSTS_STORE);
+			},
+			blocking(_currentVersion, blockedVersion) {
+				if (blockedVersion === null && store === pending) store = null;
+			},
+			terminated() {
+				if (store === pending) store = null;
+			},
+		}).catch(() => {
+			if (store === pending) store = null;
+			return null;
+		});
+		store = pending;
+	}
 	return store;
 }
 
@@ -181,32 +206,39 @@ const isHost = (value: unknown): value is HstsHost =>
 	typeof (value as HstsHost).subdomains === 'boolean';
 
 function load(): Promise<void> {
-	loaded ??= (async () => {
-		try {
-			const db = await openStore();
-			if (!db) return;
-			const tx = db.transaction(HSTS_STORE, 'readonly');
-			const values = (await tx.store.getAll()) as unknown[];
-			await tx.done;
-			for (let i = 0; i < values.length; i++) {
-				const value = values[i];
-				if (isHost(value)) {
-					const key = keyOf(value.partition, value.host);
-					if (!hosts.has(key)) hosts.set(key, value);
+	if (!loaded) {
+		let pending: Promise<void> | null = null;
+		pending = (async () => {
+			try {
+				const db = await openStore();
+				if (!db) {
+					if (loaded === pending) loaded = null;
+					return;
 				}
+				const tx = db.transaction(HSTS_STORE, 'readonly');
+				const values = (await tx.store.getAll()) as unknown[];
+				await tx.done;
+				for (let i = 0; i < values.length; i++) {
+					const value = values[i];
+					if (isHost(value)) {
+						const key = keyOf(value.partition, value.host);
+						if (!hosts.has(key)) setHost(key, value);
+					}
+				}
+				loadedDone = true;
+			} catch (error) {
+				if (loaded === pending) loaded = null;
+				// no store: this worker's answers only
 			}
-		} catch (error) {
-			// no store: this worker's answers only
-		} finally {
-			loadedDone = true;
-		}
-	})();
+		})();
+		loaded = pending;
+	}
 	return loaded;
 }
 
 /** write (or, with null, drop) one host, where it is kept */
 async function write(key: string, value: HstsHost | null): Promise<void> {
-	if (value) hosts.set(key, value);
+	if (value) setHost(key, value);
 	else hosts.delete(key);
 	try {
 		if (remote) {

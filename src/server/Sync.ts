@@ -12,6 +12,7 @@ const NO_CONTENT_INIT: ResponseInit = { status: 204 };
 const SYNC_PART_ROUTE = /^\/syncPart$/;
 const GXHR_ROUTE = /\/gxhr/;
 const XHR_ROUTE = /\/xhr/;
+const ignore = () => {};
 
 // a body that is valid UTF-8 travels as its text (no bigger than the bytes in
 // the cookies for most pages), anything else in base64: a font, an image, a
@@ -42,7 +43,10 @@ const ANSWER_COOKIES = 72;
 const PART_COST = (ANSWER_COOKIES - 2) * SYNC_CHUNK;
 /** how long a body waits for the page to read its parts */
 const KEEP_MS = 30e3;
+const MAX_KEPT = 64;
+const MAX_ANSWERS = 256;
 const kept = new Map<string, string>();
+const keptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
  * The answers of the last half minute, by request id, as the cookies they
@@ -57,6 +61,42 @@ const kept = new Map<string, string>();
  * synchronous request past its worker, to the network).
  */
 const answers = new Map<string, [string, string][]>();
+const answerTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function deleteExpiring<T>(
+	map: Map<string, T>,
+	timers: Map<string, ReturnType<typeof setTimeout>>,
+	key: string,
+): void {
+	const timer = timers.get(key);
+	if (timer !== undefined) {
+		clearTimeout(timer);
+		timers.delete(key);
+	}
+	map.delete(key);
+}
+
+function putExpiring<T>(
+	map: Map<string, T>,
+	timers: Map<string, ReturnType<typeof setTimeout>>,
+	key: string,
+	value: T,
+	limit: number,
+): void {
+	deleteExpiring(map, timers, key);
+	if (map.size >= limit) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) deleteExpiring(map, timers, oldest);
+	}
+	map.set(key, value);
+	timers.set(
+		key,
+		setTimeout(() => {
+			map.delete(key);
+			timers.delete(key);
+		}, KEEP_MS),
+	);
+}
 /** a page's ask for an answer that is not made yet, by request id */
 const askers = new Map<string, Set<() => void>>();
 /**
@@ -75,11 +115,14 @@ export const syncAnswers = (): boolean | undefined => reached;
  * document.cookie, once it is made (empty when it is not made in `ms`)
  */
 async function askedAnswer(id: string, wait: number): Promise<Response> {
-	if (!answers.has(id))
+	if (!answers.has(id) && wait > 0)
 		await new Promise<void>((resolve) => {
 			let set = askers.get(id);
 			if (!set) askers.set(id, (set = new Set()));
+			let settled = false;
 			const wake = () => {
+				if (settled) return;
+				settled = true;
 				clearTimeout(timer);
 				set.delete(wake);
 				if (!set.size && askers.get(id) === set) askers.delete(id);
@@ -152,6 +195,7 @@ async function process(
 			) {
 				const loc = response.headers.get('location');
 				if (loc !== null) {
+					void response.body?.cancel().catch(ignore);
 					url = new URL(loc, url).toString();
 					continue;
 				}
@@ -216,7 +260,7 @@ export function registerXhr(
 			end--;
 			slice = body.slice(at, end);
 		}
-		if (end === body.length) kept.delete(key);
+		if (end === body.length) deleteExpiring(kept, keptTimers, key);
 		return new Response(slice);
 	});
 
@@ -270,8 +314,7 @@ export function registerXhr(
 		if (answer.length > ANSWER_COOKIES && 'init' in response) {
 			const { text, base64, ...head } = response;
 			const body = (text ?? base64)!;
-			kept.set(id, body);
-			setTimeout(() => kept.delete(id), KEEP_MS);
+			putExpiring(kept, keptTimers, id, body, MAX_KEPT);
 			answer = splitAnswer(
 				id,
 				encodeCookie(
@@ -283,8 +326,7 @@ export function registerXhr(
 			);
 		}
 		if (reached !== false) {
-			answers.set(id, answer);
-			setTimeout(() => answers.delete(id), KEEP_MS);
+			putExpiring(answers, answerTimers, id, answer, MAX_ANSWERS);
 		}
 		// a page that waits in an ask takes it there, and needs no cookies
 		const waiting = askers.get(id);
