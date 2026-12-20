@@ -22,7 +22,7 @@ import StompURL from './StompURL';
  * specifier, as it rarely is in a package subpath.
  */
 export function routeModulePrefix(prefix: URL, url: StompURL): string {
-	return `${url.directory}${MODULE_PREFIX_ROUTE}/${new StompURL(prefix, url).encode()}/`;
+	return `${url.directory}${MODULE_PREFIX_ROUTE}/${StompURL.from(prefix, url).encode()}/`;
 }
 
 /**
@@ -54,15 +54,20 @@ export function rewriteImportMap(
 		return json;
 	}
 	if (typeof map !== 'object' || map === null) return json;
+	const jsMarker = `${url.directory}js:`;
+	const prefixMarker = `${url.directory}${MODULE_PREFIX_ROUTE}/`;
+	const baseHref = url.toString();
 	const route = (entries: Record<string, string> | undefined) => {
 		if (typeof entries !== 'object' || entries === null) return;
-		for (const [specifier, target] of Object.entries(entries)) {
+		for (const specifier in entries) {
+			if (!Object.hasOwn(entries, specifier)) continue;
+			const target = entries[specifier];
 			if (
 				typeof target !== 'string' ||
 				// already routed (a second pass): the JS route is `js:<type>/`,
 				// a prefix route `modmap/`
-				target.includes(`${url.directory}js:`) ||
-				target.includes(`${url.directory}${MODULE_PREFIX_ROUTE}/`)
+				target.includes(jsMarker) ||
+				target.includes(prefixMarker)
 			)
 				continue;
 			// a prefix maps to a prefix: both ends must be `/`, or the browser
@@ -70,10 +75,10 @@ export function rewriteImportMap(
 			const prefix = specifier.endsWith('/');
 			if (prefix !== target.endsWith('/')) continue;
 			try {
-				const resolved = new URL(target, url.toString());
+				const resolved = new URL(target, baseHref);
 				entries[specifier] = prefix
 					? routeModulePrefix(resolved, url)
-					: routeJS(new StompURL(resolved, url), url, config, 'genericModule');
+					: routeJS(StompURL.from(resolved, url), url, config, 'genericModule');
 			} catch (error) {
 				// not a URL: the browser reports it
 			}
@@ -81,6 +86,9 @@ export function rewriteImportMap(
 	};
 	route(map.imports);
 	if (typeof map.scopes === 'object' && map.scopes !== null)
-		for (const scope of Object.values(map.scopes)) route(scope);
+		for (const key in map.scopes) {
+			if (!Object.hasOwn(map.scopes, key)) continue;
+			route(map.scopes[key]);
+		}
 	return JSON.stringify(map);
 }

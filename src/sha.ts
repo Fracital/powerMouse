@@ -35,6 +35,10 @@ function constants(): Uint32Array {
 // made on first use: this module is in every bundle that reads an integrity
 // mark (routeURL), and a realm can load it before it has a TextEncoder
 let encoder: TextEncoder | undefined;
+let W256: Uint32Array | null = null;
+let W512: Uint32Array | null = null;
+
+const rotr32 = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
 function padded(bytes: Uint8Array, block: number): DataView {
 	const lengthBytes = block === 64 ? 8 : 16;
@@ -71,30 +75,36 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 	);
 	const view = padded(bytes, 64);
 	const k512 = constants();
-	const w = new Uint32Array(64);
-	const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+	const w = (W256 ??= new Uint32Array(64));
 	for (let offset = 0; offset < view.byteLength; offset += 64) {
 		for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
 		for (let i = 16; i < 64; i++) {
 			const a = w[i - 15];
 			const b = w[i - 2];
 			w[i] =
-				(rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10)) +
+				(rotr32(b, 17) ^ rotr32(b, 19) ^ (b >>> 10)) +
 				w[i - 7] +
-				(rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3)) +
+				(rotr32(a, 7) ^ rotr32(a, 18) ^ (a >>> 3)) +
 				w[i - 16];
 		}
-		let [a, b, c, d, e, f, g, k] = h;
+		let a = h[0];
+		let b = h[1];
+		let c = h[2];
+		let d = h[3];
+		let e = h[4];
+		let f = h[5];
+		let g = h[6];
+		let k = h[7];
 		for (let i = 0; i < 64; i++) {
 			const t1 =
 				(k +
-					(rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) +
+					(rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) +
 					((e & f) ^ (~e & g)) +
 					k512[i * 2] +
 					w[i]) >>>
 				0;
 			const t2 =
-				((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) +
+				((rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) +
 					((a & b) ^ (a & c) ^ (b & c))) >>>
 				0;
 			k = g;
@@ -106,7 +116,14 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 			b = a;
 			a = (t1 + t2) >>> 0;
 		}
-		[a, b, c, d, e, f, g, k].forEach((value, i) => (h[i] = h[i] + value));
+		h[0] += a;
+		h[1] += b;
+		h[2] += c;
+		h[3] += d;
+		h[4] += e;
+		h[5] += f;
+		h[6] += g;
+		h[7] += k;
 	}
 	return h;
 }
@@ -120,9 +137,10 @@ function sha256(bytes: Uint8Array): string {
  * by (CallSite.getScriptHash, src/inject/positionMaps.ts)
  */
 export function sha256Hex(text: string): string {
+	const words = sha256Words((encoder ??= new TextEncoder()).encode(text));
 	let hex = '';
-	for (const word of sha256Words((encoder ??= new TextEncoder()).encode(text)))
-		hex += (word >>> 0).toString(16).padStart(8, '0');
+	for (let i = 0; i < 8; i++)
+		hex += (words[i] >>> 0).toString(16).padStart(8, '0');
 	return hex;
 }
 
@@ -145,7 +163,7 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 	);
 	const view = padded(bytes, 128);
 	const k512 = constants();
-	const w = new Uint32Array(160);
+	const w = (W512 ??= new Uint32Array(160));
 	// 64-bit arithmetic on [high, low] pairs
 	const add = (...pairs: [number, number][]): [number, number] => {
 		let high = 0;
@@ -174,6 +192,11 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 		array[i * 2],
 		array[i * 2 + 1],
 	];
+	const addInto = (i: number, pair: [number, number]): void => {
+		const [high, low] = add(at(h, i), pair);
+		h[i * 2] = high;
+		h[i * 2 + 1] = low;
+	};
 	for (let offset = 0; offset < view.byteLength; offset += 128) {
 		for (let i = 0; i < 32; i++) w[i] = view.getUint32(offset + i * 4);
 		for (let i = 16; i < 80; i++) {
@@ -188,9 +211,15 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 			w[i * 2] = high;
 			w[i * 2 + 1] = low;
 		}
-		const v = Array.from({ length: 8 }, (_, i) => at(h, i));
+		let a = at(h, 0);
+		let b = at(h, 1);
+		let c = at(h, 2);
+		let d = at(h, 3);
+		let e = at(h, 4);
+		let f = at(h, 5);
+		let g = at(h, 6);
+		let k = at(h, 7);
 		for (let i = 0; i < 80; i++) {
-			const [a, b, c, d, e, f, g, k] = v;
 			const t1 = add(
 				k,
 				xor(rotr(e, 14), rotr(e, 18), rotr(e, 41)),
@@ -206,13 +235,23 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 					[b[0] & c[0], b[1] & c[1]],
 				),
 			);
-			v.splice(0, 8, add(t1, t2), a, b, c, add(d, t1), e, f, g);
+			k = g;
+			g = f;
+			f = e;
+			e = add(d, t1);
+			d = c;
+			c = b;
+			b = a;
+			a = add(t1, t2);
 		}
-		v.forEach((pair, i) => {
-			const [high, low] = add(at(h, i), pair);
-			h[i * 2] = high;
-			h[i * 2 + 1] = low;
-		});
+		addInto(0, a);
+		addInto(1, b);
+		addInto(2, c);
+		addInto(3, d);
+		addInto(4, e);
+		addInto(5, f);
+		addInto(6, g);
+		addInto(7, k);
 	}
 	return base64(h, short ? 12 : 16);
 }
