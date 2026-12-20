@@ -8,14 +8,18 @@ import { forgetAuthorizations } from './httpAuth';
 import { serviceWorkers } from './serviceWorkers';
 import { clearStorageKey, type StorageHosts } from './Storage';
 
+const QUOTED_TYPE_RE = /^\s*"([^"]*)"\s*$/;
+const ignore = () => {};
+
 /**
  * The types a Clear-Site-Data header names: its quoted strings, as Chrome
  * reads them (measured: an unquoted `cookies` clears nothing)
  */
 export function siteDataTypes(header: string | null): Set<string> {
 	const types = new Set<string>();
-	for (const part of (header ?? '').split(',')) {
-		const match = /^\s*"([^"]*)"\s*$/.exec(part);
+	if (!header) return types;
+	for (const part of header.split(',')) {
+		const match = QUOTED_TYPE_RE.exec(part);
 		if (match) types.add(match[1]);
 	}
 	return types;
@@ -43,23 +47,30 @@ export async function clearSiteData(
 	publicSuffix: PublicSuffix,
 ): Promise<void> {
 	const all = types.has('*');
+	const tasks: Promise<unknown>[] = [];
 	if (all || types.has('cookies')) {
-		await cookies.clearSite(url, partitionKey).catch(() => {});
+		tasks.push(cookies.clearSite(url, partitionKey).catch(ignore));
 		const site = registrableDomain(url.hostname, publicSuffix);
-		forgetAuthorizations((host) => host === site || host.endsWith(`.${site}`));
+		const dotSite = `.${site}`;
+		forgetAuthorizations((host) => host === site || host.endsWith(dotSite));
 	}
 	if (all || types.has('storage')) {
 		const key = `${url.origin}${partition}`;
-		if (storage) await clearStorageKey(key, storage);
-		await clearLegacyFileSystem(key);
-		await serviceWorkers.unregisterAll(key).catch(() => {});
+		if (storage) tasks.push(clearStorageKey(key, storage).catch(ignore));
+		tasks.push(clearLegacyFileSystem(key).catch(ignore));
+		tasks.push(serviceWorkers.unregisterAll(key).catch(ignore));
 	}
+	if (tasks.length) await Promise.all(tasks);
 }
 
 declare const clients: Clients | undefined;
 
 /** how long the answer waits for a window to drop the legacy file system */
 const LEGACY_FS_WAIT_MS = 1500;
+const MATCH_WINDOWS_OPTIONS: ClientQueryOptions = {
+	type: 'window',
+	includeUncontrolled: true,
+};
 /** the drops a window has not answered yet, by id */
 const legacyDrops = new Map<string, () => void>();
 
@@ -75,16 +86,14 @@ async function clearLegacyFileSystem(key: string): Promise<void> {
 	if (typeof clients === 'undefined') return;
 	let windows: readonly Client[];
 	try {
-		windows = await clients.matchAll({
-			type: 'window',
-			includeUncontrolled: true,
-		});
+		windows = await clients.matchAll(MATCH_WINDOWS_OPTIONS);
 	} catch (error) {
 		return;
 	}
 	if (!windows.length) return;
 	const id = crypto.randomUUID();
 	const message: LegacyFileSystemClear = { key, id };
+	const payload = { [LEGACY_FS_CLEAR]: message };
 	await new Promise<void>((resolve) => {
 		const timer = setTimeout(() => {
 			legacyDrops.delete(id);
@@ -95,12 +104,19 @@ async function clearLegacyFileSystem(key: string): Promise<void> {
 			legacyDrops.delete(id);
 			resolve();
 		});
+		let sent = 0;
 		for (const window of windows)
 			try {
-				window.postMessage({ [LEGACY_FS_CLEAR]: message });
+				window.postMessage(payload);
+				sent++;
 			} catch (error) {
 				// a window that went away
 			}
+		if (!sent) {
+			clearTimeout(timer);
+			legacyDrops.delete(id);
+			resolve();
+		}
 	});
 }
 

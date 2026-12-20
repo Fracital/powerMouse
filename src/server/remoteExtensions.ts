@@ -63,6 +63,8 @@ export interface ExtensionsServe {
 const SHELL_MS = 2000;
 /** a script or a call (a large entry is rewritten there on its first load) */
 const LOAD_MS = 30000;
+const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
+const ignore = () => {};
 
 /**
  * the hub worker's end: answer a slot's worker on `port`, from the server
@@ -77,7 +79,7 @@ export function serveExtensions(
 	let closed = false;
 	const ready = serve().then(
 		async (served) => {
-			await served?.ready().catch(() => {});
+			await served?.ready().catch(ignore);
 			return served;
 		},
 		() => undefined,
@@ -99,21 +101,36 @@ export function serveExtensions(
 			console.warn('Stomp: a slot asked the extensions in vain', error);
 			result = null;
 		}
-		port.postMessage({
-			call: call.call,
-			result,
-			any: !!served?.any(),
-		} satisfies ExtensionsReply);
+		if (closed) return;
+		try {
+			port.postMessage({
+				call: call.call,
+				result,
+				any: !!served?.any(),
+			} satisfies ExtensionsReply);
+		} catch {
+			// port closed or reply not cloneable
+		}
 	});
 	port.addEventListener('close', () => {
 		closed = true;
 		unwatch?.();
+		unwatch = undefined;
 	});
 	port.start();
 	void ready.then((served) => {
-		const tell = () =>
-			port.postMessage({ any: !!served?.any() } satisfies ExtensionsReply);
-		if (served && !closed) unwatch = served.onChange(tell);
+		if (closed) return;
+		const tell = () => {
+			if (closed) return;
+			try {
+				port.postMessage({ any: !!served?.any() } satisfies ExtensionsReply);
+			} catch {
+				closed = true;
+				unwatch?.();
+				unwatch = undefined;
+			}
+		};
+		if (served) unwatch = served.onChange(tell);
 		tell();
 	});
 }
@@ -144,28 +161,40 @@ interface Pending {
 	timer: ReturnType<typeof setTimeout>;
 }
 
-const unavailable = (what: string): Response =>
-	new Response(
-		what === 'api'
-			? JSON.stringify({ error: 'The extensions did not answer.' })
-			: '/* the extensions did not answer */',
-		{
-			status: 503,
-			headers: {
-				'content-type': what === 'api' ? 'application/json' : 'text/javascript',
-				'cache-control': 'no-store',
-			},
-		},
-	);
+const UNAVAILABLE_API_BODY = JSON.stringify({
+	error: 'The extensions did not answer.',
+});
+const UNAVAILABLE_API_INIT: ResponseInit = {
+	status: 503,
+	headers: {
+		'content-type': 'application/json',
+		'cache-control': 'no-store',
+	},
+};
+const UNAVAILABLE_SCRIPT_BODY = '/* the extensions did not answer */';
+const UNAVAILABLE_SCRIPT_INIT: ResponseInit = {
+	status: 503,
+	headers: {
+		'content-type': 'text/javascript',
+		'cache-control': 'no-store',
+	},
+};
+const POST_ONLY_BODY = JSON.stringify({ error: 'POST only' });
+const POST_ONLY_INIT: ResponseInit = {
+	status: 405,
+	headers: { 'content-type': 'application/json' },
+};
 
-const responseOf = (served: ServedResponse): Response =>
-	new Response(served.body, {
-		status: served.status,
-		headers: {
-			'content-type': served.type,
-			...(served.cache ? { 'cache-control': served.cache } : {}),
-		},
-	});
+const unavailable = (what: 'api' | 'script'): Response =>
+	what === 'api'
+		? new Response(UNAVAILABLE_API_BODY, UNAVAILABLE_API_INIT)
+		: new Response(UNAVAILABLE_SCRIPT_BODY, UNAVAILABLE_SCRIPT_INIT);
+
+const responseOf = (served: ServedResponse): Response => {
+	const headers: Record<string, string> = { 'content-type': served.type };
+	if (served.cache) headers['cache-control'] = served.cache;
+	return new Response(served.body, { status: served.status, headers });
+};
 
 /**
  * A slot's worker's extensions: the hub's worker's, asked on the newest
@@ -189,6 +218,7 @@ export class RemoteExtensions {
 		this.#port?.close();
 		this.#port = port;
 		port.addEventListener('message', (event) => {
+			if (this.#port !== port) return;
 			const reply = event.data as ExtensionsReply | null;
 			if (typeof reply !== 'object' || reply === null) return;
 			this.#any = reply.any === true;
@@ -203,19 +233,35 @@ export class RemoteExtensions {
 			if (this.#port === port) this.#lost();
 		});
 		port.start();
-		for (const { call } of this.#pending.values()) port.postMessage(call);
+		for (const [id, pending] of this.#pending) {
+			try {
+				port.postMessage(pending.call);
+			} catch {
+				this.#pending.delete(id);
+				clearTimeout(pending.timer);
+				pending.resolve(null);
+			}
+		}
 	}
 	#lost() {
 		if (this.#renewing || !this.renew) return;
 		this.#renewing = true;
-		this.renew()
+		let next: Promise<MessagePort | null>;
+		try {
+			next = this.renew();
+		} catch {
+			this.#renewing = false;
+			return;
+		}
+		next
 			.then((port) => {
 				if (port) this.bind(port);
 			})
-			.catch(() => {})
+			.catch(ignore)
 			.finally(() => (this.#renewing = false));
 	}
 	#ask(op: ExtensionsOp, args: unknown[], ms: number): Promise<unknown> {
+		if (!this.#port && !this.renew) return RESOLVED_NULL;
 		return new Promise((resolve) => {
 			const call: ExtensionsCall = { call: this.#next++, op, args };
 			const timer = setTimeout(() => {
@@ -224,7 +270,18 @@ export class RemoteExtensions {
 				this.#lost();
 			}, ms);
 			this.#pending.set(call.call, { call, resolve, timer });
-			this.#port?.postMessage(call);
+			if (!this.#port) {
+				this.#lost();
+				return;
+			}
+			try {
+				this.#port.postMessage(call);
+			} catch {
+				this.#pending.delete(call.call);
+				clearTimeout(timer);
+				resolve(null);
+				this.#lost();
+			}
 		});
 	}
 	/** the shell part of a document this slot serves: null when no extension reaches it */
@@ -263,10 +320,7 @@ export class RemoteExtensions {
 	/** a context's `extapi` call, from the slot's client `client` */
 	async api(request: Request, client: string | undefined): Promise<Response> {
 		if (request.method !== 'POST')
-			return new Response(JSON.stringify({ error: 'POST only' }), {
-				status: 405,
-				headers: { 'content-type': 'application/json' },
-			});
+			return new Response(POST_ONLY_BODY, POST_ONLY_INIT);
 		const served = (await this.#ask(
 			'api',
 			[await request.text(), client ?? ''],
