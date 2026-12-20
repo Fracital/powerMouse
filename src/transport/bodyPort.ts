@@ -113,18 +113,33 @@ export function sendBody(
 			credit += data.bytes;
 			bodiesTaken.bytes += data.bytes;
 			bodiesTaken.at = performance.now();
-			for (const waiter of [...bodiesTaken.waiters]) waiter();
+			if (bodiesTaken.waiters.size) {
+				for (const waiter of [...bodiesTaken.waiters]) waiter();
+			}
 			resume();
 		} else if (data.type === 'cancel') stop(data.reason);
 	});
 	onPort(port, 'close', () => stop());
 
-	let batch: Uint8Array[] = [];
+	const batch: Uint8Array[] = [];
 	let batched = 0;
 	let scheduled = false;
 	const flush = () => {
 		scheduled = false;
 		if (stopped || batched === 0) return;
+		if (batch.length === 1) {
+			const chunk = batch[0];
+			batch.length = 0;
+			batched = 0;
+			const whole = ownsBuffer(chunk);
+			const sent = whole ? chunk : new Uint8Array(chunk);
+			postToPort(
+				port,
+				{ type: 'data', data: sent } satisfies BodyMessage,
+				owned || !whole ? [sent.buffer as ArrayBuffer] : [],
+			);
+			return;
+		}
 		// a chunk that is part of a larger buffer (or shares one with
 		// another chunk) is copied: transferring it would move all of that
 		// buffer, and the structured clone would copy all of it. A chunk
@@ -145,13 +160,13 @@ export function sendBody(
 			}
 			data.push(sent);
 		}
-		batch = [];
+		batch.length = 0;
 		batched = 0;
 		postToPort(
 			port,
 			{
 				type: 'data',
-				data: data.length === 1 ? data[0] : data,
+				data,
 			} satisfies BodyMessage,
 			transfer,
 		);
@@ -233,11 +248,14 @@ export function receiveBody(
 					const data = message as BodyMessage;
 					if (!open) return;
 					if (data.type === 'data') {
-						for (const chunk of Array.isArray(data.data)
-							? data.data
-							: [data.data]) {
-							received += chunk.byteLength;
-							controller.enqueue(chunk);
+						if (Array.isArray(data.data)) {
+							for (const chunk of data.data) {
+								received += chunk.byteLength;
+								controller.enqueue(chunk);
+							}
+						} else {
+							received += data.data.byteLength;
+							controller.enqueue(data.data);
 						}
 					} else if (data.type === 'end') {
 						if (typeof data.encoded === 'number') encoded?.(data.encoded);

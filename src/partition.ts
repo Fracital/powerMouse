@@ -26,12 +26,22 @@ export function registrableDomain(
 	host: string,
 	publicSuffix: PublicSuffix,
 ): string {
-	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[')) return host;
+	const c = host.charCodeAt(0);
+	if (c === 91 || (c >= 48 && c <= 57 && /^\d{1,3}(\.\d{1,3}){3}$/.test(host)))
+		return host;
 	const suffix = publicSuffix(host);
-	if (!suffix || host === suffix || !host.endsWith(`.${suffix}`)) return host;
-	const rest = host.slice(0, -suffix.length - 1);
-	return `${rest.slice(rest.lastIndexOf('.') + 1)}.${suffix}`;
+	if (
+		!suffix ||
+		host.length <= suffix.length + 1 ||
+		host.charCodeAt(host.length - suffix.length - 1) !== 46 ||
+		!host.endsWith(suffix)
+	)
+		return host;
+	const dot = host.lastIndexOf('.', host.length - suffix.length - 2);
+	return dot === -1 ? host : host.slice(dot + 1);
 }
+
+const SIMPLE_ORIGIN = /^(https?:)\/\/([a-z0-9.-]+)(?::\d+)?$/;
 
 /**
  * The site of `origin` as Chrome keys partitions by it: the scheme and the
@@ -41,6 +51,10 @@ export function siteOf(
 	origin: string | URL,
 	publicSuffix: PublicSuffix,
 ): string {
+	if (typeof origin === 'string') {
+		const m = SIMPLE_ORIGIN.exec(origin);
+		if (m) return `${m[1]}//${registrableDomain(m[2], publicSuffix)}`;
+	}
 	const url = typeof origin === 'string' ? new URL(origin) : origin;
 	return `${url.protocol}//${registrableDomain(url.hostname, publicSuffix)}`;
 }
