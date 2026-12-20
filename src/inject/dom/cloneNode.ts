@@ -8,12 +8,22 @@ import { HTML_NAMESPACE, SVG_NAMESPACE } from './namespaces';
 const nativeParseFromString =
 	typeof DOMParser === 'function' ? DOMParser.prototype.parseFromString : null;
 
+const EMPTY: unknown[] = [];
+const EMPTY_ATTRS: [string | null, string, string][] = [];
+const parsers = new LazyWeakMap<object, DOMParser>();
+
 /** the DOMParser of the document's own realm (a child frame runs its creator's bundle) */
 function parserFor(document: Document): DOMParser {
-	const Parser =
-		(document.defaultView as { DOMParser?: typeof DOMParser } | null)
-			?.DOMParser ?? DOMParser;
-	return new Parser();
+	const key: object = document.defaultView ?? document;
+	let parser = parsers.get(key);
+	if (!parser) {
+		const Parser =
+			(document.defaultView as { DOMParser?: typeof DOMParser } | null)
+				?.DOMParser ?? DOMParser;
+		parser = new Parser();
+		parsers.set(key, parser);
+	}
+	return parser;
 }
 
 function parse(
@@ -81,7 +91,12 @@ const nativeGetAttributeNS = Element.prototype.getAttributeNS;
  * read from the map, as before.
  */
 function attributesOf(element: Element): [string | null, string, string][] {
-	const names = Reflect.apply(nativeGetAttributeNames, element, []) as string[];
+	const names = Reflect.apply(
+		nativeGetAttributeNames,
+		element,
+		EMPTY,
+	) as string[];
+	if (names.length === 0) return EMPTY_ATTRS;
 	const out: [string | null, string, string][] = [];
 	for (let i = 0; i < names.length; i++) {
 		const name = names[i];
@@ -93,7 +108,7 @@ function attributesOf(element: Element): [string | null, string, string][] {
 			: null;
 		if (value === null)
 			return Array.from(
-				Reflect.apply(nativeAttributes, element, []) as NamedNodeMap,
+				Reflect.apply(nativeAttributes, element, EMPTY) as NamedNodeMap,
 				(attribute) => [
 					attribute.namespaceURI,
 					attribute.name,
@@ -142,14 +157,18 @@ function copyAttribute(
 		if (namespace) target.setAttributeNS(namespace, name, value);
 		else target.setAttribute(name, value);
 	} catch (error) {
-		const document = Reflect.apply(nativeOwnerDocument, target, []) as Document;
+		const document = Reflect.apply(
+			nativeOwnerDocument,
+			target,
+			EMPTY,
+		) as Document;
 		const attribute =
 			!namespace &&
 			refusedName(document, name) &&
 			(Reflect.apply(nativeGetAttributeNodeNS, source, [null, name]) as Attr);
 		if (!attribute) throw error;
 		Reflect.apply(nativeSetAttributeNode, target, [
-			Reflect.apply(nativeCloneNode, attribute, []),
+			Reflect.apply(nativeCloneNode, attribute, EMPTY),
 		]);
 	}
 }
@@ -200,9 +219,9 @@ const nativeNamespace = Reflect.getOwnPropertyDescriptor(
 export function isHTMLTemplate(node: unknown): node is HTMLTemplateElement {
 	try {
 		return (
-			Reflect.apply(nativeNodeType, node, []) === 1 &&
-			Reflect.apply(nativeLocalName, node, []) === 'template' &&
-			Reflect.apply(nativeNamespace, node, []) === HTML_NAMESPACE
+			Reflect.apply(nativeNodeType, node, EMPTY) === 1 &&
+			Reflect.apply(nativeLocalName, node, EMPTY) === 'template' &&
+			Reflect.apply(nativeNamespace, node, EMPTY) === HTML_NAMESPACE
 		);
 	} catch (error) {
 		// not a node
@@ -214,9 +233,9 @@ export function isHTMLTemplate(node: unknown): node is HTMLTemplateElement {
 export function isHTMLFrame(node: unknown): node is HTMLIFrameElement {
 	try {
 		return (
-			Reflect.apply(nativeNodeType, node, []) === 1 &&
-			Reflect.apply(nativeLocalName, node, []) === 'iframe' &&
-			Reflect.apply(nativeNamespace, node, []) === HTML_NAMESPACE
+			Reflect.apply(nativeNodeType, node, EMPTY) === 1 &&
+			Reflect.apply(nativeLocalName, node, EMPTY) === 'iframe' &&
+			Reflect.apply(nativeNamespace, node, EMPTY) === HTML_NAMESPACE
 		);
 	} catch (error) {
 		// not a node
@@ -240,11 +259,11 @@ export const startedScripts = new WeakSet<object>();
 export function isScriptElement(node: unknown): node is Element {
 	try {
 		if (
-			Reflect.apply(nativeNodeType, node, []) !== 1 ||
-			Reflect.apply(nativeLocalName, node, []) !== 'script'
+			Reflect.apply(nativeNodeType, node, EMPTY) !== 1 ||
+			Reflect.apply(nativeLocalName, node, EMPTY) !== 'script'
 		)
 			return false;
-		const namespace = Reflect.apply(nativeNamespace, node, []);
+		const namespace = Reflect.apply(nativeNamespace, node, EMPTY);
 		return namespace === HTML_NAMESPACE || namespace === SVG_NAMESPACE;
 	} catch (error) {
 		// not a node
@@ -262,15 +281,15 @@ export function isScriptElement(node: unknown): node is Element {
  * data).
  */
 export function templateContentDocument(template: Element): Document {
-	const content = Reflect.apply(nativeTemplateContent, template, []);
+	const content = Reflect.apply(nativeTemplateContent, template, EMPTY);
 	// Chrome gives a template no content in a document whose window is gone
 	// (a removed frame's: krunker.io appends its game canvas through such a
 	// frame's appendChild, and reading null's owner threw "Illegal
 	// invocation"). That document has no window and so no custom element
 	// registry: it is inert itself.
 	if (content === null)
-		return Reflect.apply(nativeOwnerDocument, template, []) as Document;
-	return Reflect.apply(nativeOwnerDocument, content, []) as Document;
+		return Reflect.apply(nativeOwnerDocument, template, EMPTY) as Document;
+	return Reflect.apply(nativeOwnerDocument, content, EMPTY) as Document;
 }
 
 /**
@@ -324,8 +343,8 @@ const nativeSetAttribute = Element.prototype.setAttribute;
  * MathML one). By the browser's own members.
  */
 export function holderLike(inert: Document, context: Element): Element {
-	const namespace = Reflect.apply(nativeNamespace, context, []);
-	const name = Reflect.apply(nativeLocalName, context, []);
+	const namespace = Reflect.apply(nativeNamespace, context, EMPTY);
+	const name = Reflect.apply(nativeLocalName, context, EMPTY);
 	const holder = Reflect.apply(nativeCreateElementNS, inert, [
 		namespace,
 		name,
@@ -358,9 +377,9 @@ export function parseHTMLFragmentIn(
 	Reflect.apply(nativeInnerHTMLSet, holder, [trustedHTML(script)]);
 	// a template's markup lands in its content
 	const parent = isHTMLTemplate(holder)
-		? Reflect.apply(nativeTemplateContent, holder, [])
+		? Reflect.apply(nativeTemplateContent, holder, EMPTY)
 		: holder;
-	return [...(Reflect.apply(nativeChildNodes, parent, []) as NodeList)];
+	return [...(Reflect.apply(nativeChildNodes, parent, EMPTY) as NodeList)];
 }
 
 const nativeParentNode = Reflect.getOwnPropertyDescriptor(
@@ -397,7 +416,7 @@ const nativeRemoveAttribute = Element.prototype.removeAttribute;
 export function releaseMarkup(root: Node | null | undefined): void {
 	if (!root) return;
 	try {
-		const type = Reflect.apply(nativeNodeType, root, []) as number;
+		const type = Reflect.apply(nativeNodeType, root, EMPTY) as number;
 		const query = nativeQuerySelectorAll[type];
 		if (!query) return;
 		const nodes: Element[] = [
@@ -405,16 +424,22 @@ export function releaseMarkup(root: Node | null | undefined): void {
 		];
 		if (type === 1) nodes.push(root as Element);
 		for (const node of nodes) {
-			const name = Reflect.apply(nativeLocalName, node, []);
+			const name = Reflect.apply(nativeLocalName, node, EMPTY);
 			// an HTML template's content only: one of another namespace has none
 			if (isHTMLTemplate(node)) {
-				releaseMarkup(Reflect.apply(nativeTemplateContent, node, []) as Node);
+				releaseMarkup(
+					Reflect.apply(nativeTemplateContent, node, EMPTY) as Node,
+				);
 				continue;
 			}
 			if (name !== 'source' && name !== 'img') continue;
 			if (name === 'source')
 				Reflect.apply(nativeRemoveAttribute, node, ['media']);
-			const parent = Reflect.apply(nativeParentNode, node, []) as Node | null;
+			const parent = Reflect.apply(
+				nativeParentNode,
+				node,
+				EMPTY,
+			) as Node | null;
 			if (parent) Reflect.apply(nativeRemoveChild, parent, [node]);
 		}
 	} catch (error) {
@@ -477,7 +502,7 @@ function endsNoscript(text: string): boolean {
 export function closeNoscripts(root: Node): boolean {
 	let closed = false;
 	try {
-		const type = Reflect.apply(nativeNodeType, root, []) as number;
+		const type = Reflect.apply(nativeNodeType, root, EMPTY) as number;
 		const query =
 			type === 1
 				? nativeElementQuery
@@ -490,27 +515,30 @@ export function closeNoscripts(root: Node): boolean {
 		// not a node
 		return false;
 	}
-	let node = Reflect.apply(nativeFirstChild, root, []) as Node | null;
+	let node = Reflect.apply(nativeFirstChild, root, EMPTY) as Node | null;
 	while (node) {
 		let descend = true;
-		if (Reflect.apply(nativeNodeType, node, []) === 1) {
-			const name = Reflect.apply(nativeLocalName, node, []);
-			const html = Reflect.apply(nativeNamespace, node, []) === HTML_NAMESPACE;
+		if (Reflect.apply(nativeNodeType, node, EMPTY) === 1) {
+			const name = Reflect.apply(nativeLocalName, node, EMPTY);
+			const html =
+				Reflect.apply(nativeNamespace, node, EMPTY) === HTML_NAMESPACE;
 			if (html && name === 'template') {
 				if (
-					closeNoscripts(Reflect.apply(nativeTemplateContent, node, []) as Node)
+					closeNoscripts(
+						Reflect.apply(nativeTemplateContent, node, EMPTY) as Node,
+					)
 				)
 					closed = true;
 			} else if (html && name === 'noscript') {
 				descend = false;
-				if (endsNoscript(Reflect.apply(nativeInnerHTMLGet, node, []))) {
+				if (endsNoscript(Reflect.apply(nativeInnerHTMLGet, node, EMPTY))) {
 					Reflect.apply(nativeTextContentSet, node, ['']);
 					closed = true;
 				}
 			}
 		}
 		const first = descend
-			? (Reflect.apply(nativeFirstChild, node, []) as Node | null)
+			? (Reflect.apply(nativeFirstChild, node, EMPTY) as Node | null)
 			: null;
 		if (first) {
 			node = first;
@@ -518,13 +546,13 @@ export function closeNoscripts(root: Node): boolean {
 		}
 		// the next node after this one's subtree, up to `root`
 		while (node && node !== root) {
-			const next = Reflect.apply(nativeNextSibling, node, []) as Node | null;
+			const next = Reflect.apply(nativeNextSibling, node, EMPTY) as Node | null;
 			if (next) break;
-			node = Reflect.apply(nativeParentNode, node, []) as Node | null;
+			node = Reflect.apply(nativeParentNode, node, EMPTY) as Node | null;
 		}
 		node =
 			node && node !== root
-				? (Reflect.apply(nativeNextSibling, node, []) as Node | null)
+				? (Reflect.apply(nativeNextSibling, node, EMPTY) as Node | null)
 				: null;
 	}
 	return closed;
@@ -548,7 +576,7 @@ let quirksDocument: Document | undefined;
 export function inertHTMLDocument(like: Document): Document | null {
 	if (!NativeDOMParser || !nativeParseFromString || !nativeCompatMode)
 		return null;
-	const quirks = Reflect.apply(nativeCompatMode, like, []) === 'BackCompat';
+	const quirks = Reflect.apply(nativeCompatMode, like, EMPTY) === 'BackCompat';
 	const make = () =>
 		Reflect.apply(nativeParseFromString, new NativeDOMParser(), [
 			trustedHTML(quirks ? '' : '<!doctype html>'),

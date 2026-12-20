@@ -33,16 +33,34 @@ const enum State {
 }
 
 // elements whose content the tokenizer takes as text up to the matching end
-// tag (RAWTEXT, RCDATA, script data; noscript counts, scripting being on),
-// each between spaces. (A string: this is a deferred part, evaluated after
-// the page's scripts, whose top level makes nothing of a global the page
-// may have replaced.)
-const RAW_TEXT =
-	' script style xmp iframe noembed noframes noscript textarea title plaintext ';
+// tag (RAWTEXT, RCDATA, script data; noscript counts, scripting being on).
+// A pure switch: this is a deferred part, evaluated after the page's
+// scripts, whose top level makes nothing of a global the page may have
+// replaced.
+function isRawTextTag(tag: string): boolean {
+	switch (tag) {
+		case 'script':
+		case 'style':
+		case 'xmp':
+		case 'iframe':
+		case 'noembed':
+		case 'noframes':
+		case 'noscript':
+		case 'textarea':
+		case 'title':
+		case 'plaintext':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const isSpace = (c: string) =>
 	c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
-const isAlpha = (c: string) => /^[A-Za-z]$/.test(c);
+const isAlpha = (c: string) => {
+	const code = c.charCodeAt(0);
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+};
 // what may follow an end tag name for the tag to count (`</scriptx` is text)
 const endsName = (c: string | undefined) =>
 	c === undefined || isSpace(c) || c === '/' || c === '>';
@@ -62,6 +80,7 @@ export function completeLength(text: string): number {
 	// where the construct now being tokenized began
 	let anchor = 0;
 	let state = State.Data;
+	let tagStart = 0;
 	let tagName = '';
 	let endTag = false;
 	let quote = '';
@@ -74,7 +93,7 @@ export function completeLength(text: string): number {
 	// the state after the tag just closed by `>`: a raw text element's start
 	// tag switches the tokenizer (plaintext never switches back: held whole)
 	const afterTag = (): State | null => {
-		if (endTag || !RAW_TEXT.includes(` ${tagName} `)) return State.Data;
+		if (endTag || !isRawTextTag(tagName)) return State.Data;
 		if (tagName === 'plaintext') return null;
 		rawTag = tagName;
 		escaped = false;
@@ -102,6 +121,7 @@ export function completeLength(text: string): number {
 					i++;
 				} else if (isAlpha(c)) {
 					state = State.TagName;
+					tagStart = i;
 					tagName = '';
 					endTag = false;
 				} else if (c === '?') {
@@ -112,6 +132,7 @@ export function completeLength(text: string): number {
 			case State.EndTagOpen:
 				if (isAlpha(c)) {
 					state = State.TagName;
+					tagStart = i;
 					tagName = '';
 					endTag = true;
 				} else if (c === '>') {
@@ -121,18 +142,20 @@ export function completeLength(text: string): number {
 				break;
 			case State.TagName:
 				if (isSpace(c)) {
+					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
 					state = State.BeforeAttributeName;
 					i++;
 				} else if (c === '/') {
+					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
 					state = State.SelfClosingStartTag;
 					i++;
 				} else if (c === '>') {
+					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
 					state = next;
 				} else {
-					tagName += c.toLowerCase();
 					i++;
 				}
 				break;
