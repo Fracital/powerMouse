@@ -23,6 +23,14 @@ interface NavigateEventLike extends Event {
 	};
 }
 
+const EMPTY: unknown[] = [];
+const HREF_ARG: unknown[] = ['href'];
+
+const baseOf = (s: string) => {
+	const at = s.indexOf('#');
+	return at === -1 ? s : s.slice(0, at);
+};
+
 /**
  * A document's fragment is sealed in its route (docs/codec.md), so the
  * frame's address and its history entries name no part of the page. The
@@ -61,9 +69,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 		)!.get!;
 		const nativeReplace = location.replace;
 		const hrefGetter = Reflect.getOwnPropertyDescriptor(location, 'href')!.get!;
-		const href = () => Reflect.apply(hrefGetter, location, []) as string;
+		const href = () => Reflect.apply(hrefGetter, location, EMPTY) as string;
 		const historyObject = global.history;
-		const state = () => Reflect.apply(stateGetter, historyObject, []);
+		const state = () => Reflect.apply(stateGetter, historyObject, EMPTY);
 		const currentGetter =
 			navigation &&
 			Reflect.getOwnPropertyDescriptor(
@@ -72,7 +80,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 			)?.get;
 		const current = (): Entry | null =>
 			currentGetter
-				? (Reflect.apply(currentGetter, navigation, []) as Entry | null)
+				? (Reflect.apply(currentGetter, navigation, EMPTY) as Entry | null)
 				: null;
 		const updateCurrent =
 			navigation &&
@@ -97,24 +105,18 @@ export default class FragmentModule extends Module<DocumentClient> {
 			channel.port2.postMessage(null);
 		};
 
-		/** `routed` split at its fragment: everything before the `#`, and the fragment (null for none) */
-		const split = (routed: string): [string, string | null] => {
+		const liveOf = (routed: string) => {
 			const at = routed.indexOf('#');
 			return at === -1
-				? [routed, null]
-				: [routed.slice(0, at), routed.slice(at + 1)];
-		};
-		const liveOf = (routed: string) => {
-			const [base, fragment] = split(routed);
-			return fragment === null
 				? routed
-				: `${base}#${openFragment(codec, fragment)}`;
+				: `${routed.slice(0, at)}#${openFragment(codec, routed.slice(at + 1))}`;
 		};
 		const sealedOf = (routed: string) => {
-			const [base, fragment] = split(routed);
-			if (fragment === null || sealedFragmentText(codec, fragment) !== null)
-				return routed;
-			return `${base}#${sealFragmentText(codec, fragment)}`;
+			const at = routed.indexOf('#');
+			if (at === -1) return routed;
+			const fragment = routed.slice(at + 1);
+			if (sealedFragmentText(codec, fragment) !== null) return routed;
+			return `${routed.slice(0, at)}#${sealFragmentText(codec, fragment)}`;
 		};
 
 		// The proxy's own history calls. Every event they fire synchronously
@@ -154,7 +156,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 			let navigationState: unknown;
 			try {
 				navigationState =
-					before && getState ? Reflect.apply(getState, before, []) : undefined;
+					before && getState
+						? Reflect.apply(getState, before, EMPTY)
+						: undefined;
 			} catch (error) {
 				navigationState = undefined;
 			}
@@ -215,9 +219,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 		 */
 		const applyFragment = (scroll: boolean) => {
 			const now = href();
-			const [base, fragment] = split(now);
-			if (fragment === null) return;
-			const text = sealedFragmentText(codec, fragment);
+			const at = now.indexOf('#');
+			if (at === -1) return;
+			const text = sealedFragmentText(codec, now.slice(at + 1));
 			if (text === null) return;
 			// the fragment directive is not the fragment (Client.location)
 			const directive = text.indexOf(':~:');
@@ -232,7 +236,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 			const targetId = client.obfuscateId
 				? client.obfuscateId(decoded)
 				: decoded;
-			const live = `${base}#${client.obfuscateId ? targetId : written}`;
+			const live = `${now.slice(0, at)}#${client.obfuscateId ? targetId : written}`;
 			// what the fragment can scroll: the window and every box around
 			// the element it names
 			const positions: [Element | null, number, number][] = [];
@@ -262,9 +266,10 @@ export default class FragmentModule extends Module<DocumentClient> {
 		};
 
 		this.live = (routed: string) => {
+			if (!routed.includes('#')) return routed;
 			// another document's (or a link route, src/visited.ts): it loads at
 			// the sealed fragment and applies it then
-			if (split(routed)[0] !== split(href())[0]) return routed;
+			if (baseOf(routed) !== baseOf(href())) return routed;
 			const live = liveOf(routed);
 			// this document's: the browser compares it with the current entry
 			// (sealed again once the navigation is done: the navigate listener)
@@ -293,9 +298,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 					// applied a fragment by then), or a task later
 					due = () => {
 						const now = href();
-						const fragment = split(now)[1];
-						if (fragment === null) return;
-						if (sealedFragmentText(codec, fragment) === null) seal();
+						const at = now.indexOf('#');
+						if (at === -1) return;
+						if (sealedFragmentText(codec, now.slice(at + 1)) === null) seal();
 						else if (hashChange || traverse) applyFragment(!traverse);
 					};
 					post(runDue);
@@ -329,9 +334,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 				link.getAttribute('target') || baseTarget(global.document)
 			).toLowerCase();
 			if (!SAME_FRAME.includes(target) && !client.hasFrameNamed(target)) return;
-			const routed = Reflect.apply(getAttribute, link, ['href']) as
+			const routed = Reflect.apply(getAttribute, link, HREF_ARG) as
 				string | null;
-			if (!routed || split(routed)[1] === null) return;
+			if (!routed || !routed.includes('#')) return;
 			// the rest is a deferred part (../fragmentLinks.ts), made at a
 			// document's first click on a link with a fragment: without it
 			// the link goes to its route, the fragment sealed
@@ -375,8 +380,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 			}
 		})();
 		const scroll = kind === 'navigate';
-		const atLoad = split(href())[1];
-		if (atLoad !== null && atLoad !== '') {
+		const atLoad = href();
+		const hashAt = atLoad.indexOf('#');
+		if (hashAt !== -1 && hashAt < atLoad.length - 1) {
 			let applied: [number, number] | null = null;
 			const parsed = () => {
 				seal();
