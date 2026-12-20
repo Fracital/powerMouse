@@ -85,10 +85,14 @@ const CHUNK = 64 * 1024;
  * past this, the rest waits in QUIC's own window.
  */
 const WINDOW = 256 * 1024;
+const EMPTY_TRANSFER: [] = [];
+const ignore = () => {};
+const CODE_RE = /^(?:reset|stop) (\d+)/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** a close's reason as it goes out: at most 1024 bytes of UTF-8, cut at a character */
 function reasonOf(reason: string) {
+	if (reason.length <= 341) return reason;
 	const bytes = encoder.encode(reason);
 	if (bytes.byteLength <= 1024) return reason;
 	let end = 1024;
@@ -118,7 +122,9 @@ function importModule(url: string): Promise<WtModule> {
 	if (!module) {
 		module = import(/* @vite-ignore */ url) as Promise<WtModule>;
 		// a module that did not load is tried again by the next session
-		module.catch(() => imported.delete(url));
+		module.catch(() => {
+			if (imported.get(url) === module) imported.delete(url);
+		});
 		imported.set(url, module);
 	}
 	return module;
@@ -128,19 +134,12 @@ function instantiate(module: WtModule): Promise<unknown> {
 	let wasm = instantiated.get(module);
 	if (!wasm) {
 		wasm = module.default();
-		wasm.catch(() => instantiated.delete(module));
+		wasm.catch(() => {
+			if (instantiated.get(module) === wasm) instantiated.delete(module);
+		});
 		instantiated.set(module, wasm);
 	}
 	return wasm;
-}
-
-/** follows the wrappers down (RevivingTransport, Http3Transport expose `base`) */
-function* layers(transport: ProxyTransport) {
-	let current: unknown = transport;
-	for (let depth = 0; depth < 4 && current; depth++) {
-		yield current as Record<string, unknown>;
-		current = (current as { base?: unknown }).base;
-	}
 }
 
 /**
@@ -151,27 +150,30 @@ function* layers(transport: ProxyTransport) {
  */
 function extraRoots(transport: ProxyTransport): string {
 	const pems: string[] = [];
-	for (const layer of layers(transport)) {
+	let current: unknown = transport;
+	for (let depth = 0; depth < 4 && current; depth++) {
+		const layer = current as Record<string, unknown>;
 		const options = layer.opts as { pem_files?: unknown } | undefined;
-		if (Array.isArray(options?.pem_files))
-			for (const pem of options.pem_files)
-				if (typeof pem === 'string') pems.push(pem);
+		if (Array.isArray(options?.pem_files)) {
+			const files = options.pem_files;
+			for (let i = 0; i < files.length; i++)
+				if (typeof files[i] === 'string') pems.push(files[i]);
+		}
 		const pem = modules.get(layer)?.pem;
 		if (pem) pems.push(pem);
+		current = layer.base;
 	}
 	return pems.join('\n');
 }
 
 const failure = (error: string): [TransportToHost['webtransport'][1], []] => [
 	{ result: 'failure', error },
-	[],
+	EMPTY_TRANSFER,
 ];
 
 /** a WebTransport code a stomp-h3 rejection names ("reset 7", "stop 9"), if any */
 const codeOf = (error: unknown): number | undefined => {
-	const match = /^(?:reset|stop) (\d+)/.exec(
-		String((error as Error)?.message ?? error),
-	);
+	const match = CODE_RE.exec(String((error as Error)?.message ?? error));
 	return match ? Number(match[1]) : undefined;
 };
 
@@ -225,13 +227,18 @@ async function openWebTransport(
 		return failure('invalid URL');
 	}
 	trace?.step('carrier', `the Wisp connection ${rideOf(transport, true)}`);
-	const moduleURL = [...layers(transport)]
-		.map((layer) => modules.get(layer)?.url)
-		.find(Boolean);
 	type UdpClient = { connect_udp?: (url: string) => Promise<UdpStream> };
-	const client = [...layers(transport)].find(
-		(layer) => layer.client && typeof layer.client === 'object',
-	)?.client as UdpClient | undefined;
+	let moduleURL: string | undefined;
+	let client: UdpClient | undefined;
+	let current: unknown = transport;
+	for (let depth = 0; depth < 4 && current; depth++) {
+		const layer = current as Record<string, unknown>;
+		if (!moduleURL) moduleURL = modules.get(layer)?.url;
+		if (!client && layer.client && typeof layer.client === 'object')
+			client = layer.client as UdpClient;
+		if (moduleURL && client) break;
+		current = layer.base;
+	}
 	// a transport or a stomp-h3 without a WebTransport client (one released
 	// before it had one) fails every session as the stand-in alone does:
 	// before the blocker is asked or a stream is opened, so nothing is sent
@@ -298,7 +305,7 @@ async function openWebTransport(
 		port.close();
 		const message = String((error as Error)?.message ?? error);
 		if (trace) traceFailure(trace, stage, message, channel, udpTarget);
-		channel?.write.abort().catch(() => {});
+		channel?.write.abort().catch(ignore);
 		return failure(message);
 	}
 	if (trace) {
@@ -323,7 +330,7 @@ async function openWebTransport(
 			protocol: session.protocol,
 			maxDatagramSize: session.max_datagram_size,
 		},
-		[],
+		EMPTY_TRANSFER,
 	];
 }
 
@@ -373,7 +380,7 @@ function traceFailure(
 
 function serveSession(session: WtSession, port: MessagePort) {
 	const post = (message: WebTransportMessage, buffer?: ArrayBuffer) =>
-		postToPort(port, message, buffer ? [buffer] : []);
+		postToPort(port, message, buffer ? [buffer] : EMPTY_TRANSFER);
 	/** a copy out of wasm is ours to transfer */
 	const bufferOf = (bytes: Uint8Array) =>
 		bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
@@ -390,6 +397,7 @@ function serveSession(session: WtSession, port: MessagePort) {
 	const finish = () => {
 		if (over) return;
 		over = true;
+		port.onmessage = null;
 		port.close();
 	};
 
@@ -406,21 +414,15 @@ function serveSession(session: WtSession, port: MessagePort) {
 		const handle = handles.get(id);
 		sides.delete(id);
 		handles.delete(id);
-		void handle?.then(
-			(handle) => over || session.release(handle),
-			() => {},
-		);
+		void handle?.then((handle) => over || session.release(handle), ignore);
 		return true;
 	};
 	/** a send side: the peer's STOP_SENDING ends it at once, as natively, a write waiting or not */
 	const watchStop = (id: number, handle: number) =>
-		session.stopped?.(handle).then(
-			(code) => {
-				if (code === undefined || over || !done(id, true)) return;
-				post({ t: 'e', id, w: true, code });
-			},
-			() => {},
-		);
+		session.stopped?.(handle).then((code) => {
+			if (code === undefined || over || !done(id, true)) return;
+			post({ t: 'e', id, w: true, code });
+		}, ignore);
 	/** a task later: what the session's streams heard in the same turn reaches the page first */
 	const after = () => new Promise((resolve) => setTimeout(resolve, 0));
 	/** receive sides' errors posted a task late, which the session's end waits for */
@@ -450,6 +452,7 @@ function serveSession(session: WtSession, port: MessagePort) {
 	};
 	/** each receive side's credit: the page's reader took all it was sent */
 	const credits = new Map<number, () => void>();
+	const ends = new Map<number, () => boolean>();
 	/** a receive side: read as it comes, up to WINDOW ahead of the page's reader */
 	const receive = (id: number, handle: number) => {
 		let ahead = 0;
@@ -459,6 +462,7 @@ function serveSession(session: WtSession, port: MessagePort) {
 			if (ended) return false;
 			ended = true;
 			credits.delete(id);
+			ends.delete(id);
 			wait?.();
 			return true;
 		};
@@ -488,16 +492,17 @@ function serveSession(session: WtSession, port: MessagePort) {
 			}
 		})().catch(stopped);
 		// a reset while the page's reader is behind ends it now, as natively
-		session.reset_received?.(handle).then(
-			(code) => code === undefined || stopped(new Error(`reset ${code}`)),
-			() => {},
-		);
+		session
+			.reset_received?.(handle)
+			.then(
+				(code) => code === undefined || stopped(new Error(`reset ${code}`)),
+				ignore,
+			);
 		return end;
 	};
-	const ends = new Map<number, () => boolean>();
 	const withHandle = (id: number, run: (handle: number) => unknown) => {
 		const handle = handles.get(id);
-		if (handle) void handle.then(run, () => {});
+		if (handle) void handle.then(run, ignore);
 	};
 
 	port.onmessage = ({ data }: MessageEvent<WebTransportMessage>) => {
@@ -580,8 +585,8 @@ function serveSession(session: WtSession, port: MessagePort) {
 			ends.set(id, receive(id, handle));
 		}
 	};
-	accept(false).catch(() => {});
-	accept(true).catch(() => {});
+	accept(false).catch(ignore);
+	accept(true).catch(ignore);
 	(async () => {
 		for (;;) {
 			const datagram = await session.read_datagram();
@@ -589,7 +594,7 @@ function serveSession(session: WtSession, port: MessagePort) {
 			const buffer = bufferOf(datagram);
 			post({ t: 'D', b: buffer }, buffer);
 		}
-	})().catch(() => {});
+	})().catch(ignore);
 	// (a task later, and after the streams' late errors: what the
 	// session's streams heard before it ended reaches the page first)
 	const settled = async () => {

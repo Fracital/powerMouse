@@ -49,6 +49,10 @@ interface Made {
 
 const KINDS: RawKind[] = ['udp', 'tcp', 'tls'];
 
+const EMPTY_TRANSFER: Transferable[] = [];
+const SENT_MSG: ShardSocketMessage = { type: 'sent' };
+const ignore = () => {};
+
 const clientOf = (transport: ProxyTransport) =>
 	(transport as { client?: RawClient | null }).client ?? null;
 
@@ -65,8 +69,9 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 
 	// the transport worker spreads origins by it (ShardedTransport.ts)
 	const saturation = new Saturation((saturated) => {
-		rpc.call('load', saturated).catch(() => {});
+		rpc.call('load', saturated).catch(ignore);
 	});
+	const onBusy = () => saturation.busy();
 	const rpc = new RpcHelper<ShardBound, ShardToHost>(
 		{
 			make: async ({ instance, module, options }) => {
@@ -83,11 +88,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 				const wisp = async (v2: boolean) => {
 					entry.opened = true;
 					const lane = await rpc.call('lane', { instance, v2 });
-					const pipe = lanePipe(
-						lane.port,
-						() => saturation.busy(),
-						lane.credit,
-					);
+					const pipe = lanePipe(lane.port, onBusy, lane.credit);
 					// one a carrier: the set holds the few a transport's life has
 					entry.lanes.add(pipe.end);
 					return { read: pipe.read, write: promptSink(pipe.write) };
@@ -108,7 +109,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 							(kind) => typeof client?.[`connect_${kind}`] === 'function',
 						),
 					},
-					[],
+					EMPTY_TRANSFER,
 				];
 			},
 			drop: async (instance) => {
@@ -117,7 +118,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 			cut: async (instance) => {
 				const entry = made.get(instance);
 				if (!entry) return;
-				for (const end of [...entry.lanes]) end();
+				for (const end of entry.lanes) end();
 				entry.lanes.clear();
 			},
 			warm: async (instance) => {
@@ -131,7 +132,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 				entry.opened = true;
 				await client.replace_stream_provider();
 				if (entry.resolver)
-					void warmResolver(entry.transport, entry.resolver).catch(() => {});
+					void warmResolver(entry.transport, entry.resolver).catch(ignore);
 			},
 			httpsAnswer: async ({ instance, host, headers }) => {
 				const { transport } = get(instance);
@@ -144,7 +145,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 							) => Promise<ArrayBuffer | null>;
 						}
 					).httpsAnswer?.(host, headers)) ?? null;
-				return [answer, answer ? [answer] : []];
+				return [answer, answer ? [answer] : EMPTY_TRANSFER];
 			},
 			request: async ({ instance, remote, method, body, headers }) => {
 				const { transport } = get(instance);
@@ -174,40 +175,64 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 				return [plain, transferablesOf(plain.body)];
 			},
 			connect: async ({ instance, url, protocols, requestHeaders, port }) => {
-				const { transport } = get(instance);
+				let closed = false;
+				const endPort = () => {
+					if (closed) return;
+					closed = true;
+					port.onmessage = null;
+					port.close();
+				};
 				let settle!: (result: ShardBound['connect'][1]) => void;
 				const result = new Promise<ShardBound['connect'][1]>(
 					(resolve) => (settle = resolve),
 				);
 				let open = false;
-				const tell = (message: ShardSocketMessage) =>
+				const tell = (message: ShardSocketMessage) => {
+					if (closed) return;
 					postToPort(
 						port,
 						message,
-						message.type === 'data' ? transferablesOf(message.data) : [],
+						message.type === 'data'
+							? transferablesOf(message.data)
+							: EMPTY_TRANSFER,
 					);
-				const [send, close] = transport.connect(
-					new URL(url),
-					protocols,
-					requestHeaders,
-					(protocol, extensions) => {
-						open = true;
-						settle({ result: 'success', protocol, extensions });
-					},
-					(data) => tell({ type: 'data', data }),
-					(code, reason) => tell({ type: 'close', code, reason }),
-					(error) => {
-						if (open) tell({ type: 'error', error: errorText(error) });
-						else settle({ result: 'failure', error: errorText(error) });
-					},
-				);
-				const sendFrame = acknowledgedSends(send, () => tell({ type: 'sent' }));
+				};
+				let socket: ReturnType<ProxyTransport['connect']>;
+				try {
+					const { transport } = get(instance);
+					socket = transport.connect(
+						new URL(url),
+						protocols,
+						requestHeaders,
+						(protocol, extensions) => {
+							open = true;
+							settle({ result: 'success', protocol, extensions });
+						},
+						(data) => tell({ type: 'data', data }),
+						(code, reason) => {
+							tell({ type: 'close', code, reason });
+							endPort();
+						},
+						(error) => {
+							if (open) tell({ type: 'error', error: errorText(error) });
+							else {
+								endPort();
+								settle({ result: 'failure', error: errorText(error) });
+							}
+						},
+					);
+				} catch (error) {
+					endPort();
+					throw error;
+				}
+				const [send, close] = socket;
+				const sendFrame = acknowledgedSends(send, () => tell(SENT_MSG));
 				port.onmessage = ({ data }: MessageEvent<ShardSocketMessage>) => {
 					if (data.type === 'data') sendFrame(data.data);
 					else if (data.type === 'close') close(data.code, data.reason);
 				};
 				port.start();
-				return [await result, []];
+				return [await result, EMPTY_TRANSFER];
 			},
 			raw: async ({ instance, kind, url, port }) => {
 				const client = clientOf(get(instance).transport);
@@ -229,7 +254,7 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 						send: typeof raw.send === 'function',
 						closeReason: typeof raw.closeReason === 'function',
 					},
-					[],
+					EMPTY_TRANSFER,
 				];
 			},
 		},
