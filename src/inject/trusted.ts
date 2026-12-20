@@ -138,6 +138,10 @@ export const TRUSTED_KINDS = [
 ] as const;
 export type TrustedKind = (typeof TRUSTED_KINDS)[number];
 
+const EMPTY: unknown[] = [];
+const ON_ATTR_RE = /^on/i;
+const XLINK_RE = /^xlink:/i;
+
 /**
  * The Trusted Type the browser requires of attribute (or property)
  * `attribute` of `element` (`on*`, a script's src, an iframe's srcdoc), by
@@ -154,8 +158,8 @@ export function trustedSink(
 	if ((name === null && !pageSinks) || !attributeType || !propertyType)
 		return null;
 	try {
-		const local = Reflect.apply(nativeLocalName, element, []) as string;
-		const space = Reflect.apply(nativeNamespace, element, []) as string;
+		const local = Reflect.apply(nativeLocalName, element, EMPTY) as string;
+		const space = Reflect.apply(nativeNamespace, element, EMPTY) as string;
 		const kind = (TRUSTED_KINDS as readonly string[]).indexOf(
 			Reflect.apply(
 				property ? propertyType : attributeType,
@@ -167,10 +171,10 @@ export function trustedSink(
 		) as -1 | 0 | 1 | 2;
 		if (kind === -1) return null;
 		const owner =
-			kind === 1 && /^on/i.test(attribute)
+			kind === 1 && ON_ATTR_RE.test(attribute)
 				? 'Element'
 				: `${space.endsWith('svg') ? 'SVG' : 'HTML'}${local === 'iframe' ? 'IFrame' : 'Script'}Element`;
-		return [kind, `${owner} ${attribute.replace(/^xlink:/i, '')}`];
+		return [kind, `${owner} ${attribute.replace(XLINK_RE, '')}`];
 	} catch (error) {
 		// not an element
 		return null;
@@ -185,6 +189,7 @@ export function trustedAttribute(
 	namespace: string | null = null,
 	property = false,
 ): string {
+	if (name === null) return value;
 	const sink = trustedSink(element, attribute, property, namespace);
 	return sink ? trusted(sink[0], value) : value;
 }
@@ -240,6 +245,7 @@ export function markOwnInjector(markup: string): void {
 
 /** whether `markup` is an own style injector's write (ownScripts, across the written page's re-parse) */
 export function isOwnInjector(markup: string): boolean {
+	if (!ownInjectorMarkup.size) return false;
 	return ownInjectorMarkup.has(markupHash(markup));
 }
 

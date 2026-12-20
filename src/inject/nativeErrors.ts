@@ -16,8 +16,7 @@ const captureStackTrace = (
  */
 export function withStack<T extends object>(error: T, skip = 0): T {
 	if (skip) skippedFrames.set(error, skip);
-	if (typeof captureStackTrace === 'function')
-		Reflect.apply(captureStackTrace, undefined, [error]);
+	if (typeof captureStackTrace === 'function') captureStackTrace(error);
 	return error;
 }
 
@@ -47,8 +46,9 @@ const parses = (input: string, base: string) => {
  * parses the URL before it fetches anything.
  */
 export function failsToParse(client: Client, input: string): boolean {
+	if (parses(input, client.baseHref)) return false;
 	const base = client.isDOM
 		? (client as DocumentClient).baseURI.href
 		: client.global.location.href;
-	return !parses(input, client.baseHref) && !parses(input, base);
+	return !parses(input, base);
 }
