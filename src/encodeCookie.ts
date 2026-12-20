@@ -2,13 +2,15 @@
 
 const validChars =
 	"abdefghijklmnqrstuvxyzABDEFGHIJKLMNQRSTUVXYZ0123456789!#$%&'()*+-./:<>?@[]^_`{|}~";
-const reserveChar = '%';
+const VALID_ASCII = new Uint8Array(128);
+for (let i = 0; i < validChars.length; i++)
+	VALID_ASCII[validChars.charCodeAt(i)] = 1;
+const HEX = '0123456789abcdef';
 
 export function validCookie(cookie: string): boolean {
 	for (let i = 0; i < cookie.length; i++) {
-		const char = cookie[i];
-
-		if (!validChars.includes(char)) {
+		const code = cookie.charCodeAt(i);
+		if (code >= 128 || !VALID_ASCII[code]) {
 			return false;
 		}
 	}
@@ -18,47 +20,50 @@ export function validCookie(cookie: string): boolean {
 
 export function encodeCookie(cookie: string): string {
 	let result = '';
+	let start = 0;
 
 	for (let i = 0; i < cookie.length; i++) {
-		const char = cookie[i];
+		const code = cookie.charCodeAt(i);
+		if (code < 128 && VALID_ASCII[code] && code !== 0x25) continue;
 
-		if (validChars.includes(char) && char !== reserveChar) {
-			result += char;
-		} else {
-			const code = char.charCodeAt(0);
-			// a code unit past U+00FF (UTF-8 text, U+FFFD) needs four digits; `u`
-			// is no hex digit, so the two forms cannot be confused
-			result +=
-				code > 0xff
-					? reserveChar + 'u' + code.toString(16).padStart(4, '0')
-					: reserveChar + code.toString(16).padStart(2, '0');
-		}
+		if (i > start) result += cookie.slice(start, i);
+		// a code unit past U+00FF (UTF-8 text, U+FFFD) needs four digits; `u`
+		// is no hex digit, so the two forms cannot be confused
+		result +=
+			code > 0xff
+				? '%u' +
+					HEX[(code >>> 12) & 0xf] +
+					HEX[(code >>> 8) & 0xf] +
+					HEX[(code >>> 4) & 0xf] +
+					HEX[code & 0xf]
+				: '%' + HEX[(code >>> 4) & 0xf] + HEX[code & 0xf];
+		start = i + 1;
 	}
 
-	return result;
+	if (start === 0) return cookie;
+	return start < cookie.length ? result + cookie.slice(start) : result;
 }
 
 export function decodeCookie(cookie: string): string {
+	let at = cookie.indexOf('%');
+	if (at === -1) return cookie;
+
 	let result = '';
+	let start = 0;
 
-	for (let i = 0; i < cookie.length; i++) {
-		const char = cookie[i];
-
-		if (char === reserveChar && cookie[i + 1] === 'u') {
-			result += String.fromCharCode(parseInt(cookie.slice(i + 2, i + 6), 16));
-			i += 5;
-		} else if (char === reserveChar) {
-			const code = parseInt(cookie.slice(i + 1, i + 3), 16);
-			const decoded = String.fromCharCode(code);
-
-			result += decoded;
-			i += 2;
+	while (at !== -1) {
+		if (at > start) result += cookie.slice(start, at);
+		if (cookie.charCodeAt(at + 1) === 117) {
+			result += String.fromCharCode(parseInt(cookie.slice(at + 2, at + 6), 16));
+			start = at + 6;
 		} else {
-			result += char;
+			result += String.fromCharCode(parseInt(cookie.slice(at + 1, at + 3), 16));
+			start = at + 3;
 		}
+		at = cookie.indexOf('%', start);
 	}
 
-	return result;
+	return start < cookie.length ? result + cookie.slice(start) : result;
 }
 
 /** the most of an encoded answer one sync bridge cookie carries */
@@ -75,6 +80,7 @@ export const SYNC_CHUNK = 4000;
  * cut answer ("Bad control character in string literal in JSON").
  */
 export function splitAnswer(id: string, encoded: string): [string, string][] {
+	if (encoded.length <= SYNC_CHUNK - 6) return [[id, `0,${encoded}`]];
 	const head = encoded.slice(0, SYNC_CHUNK - 6);
 	const rest = encoded.slice(head.length);
 	const count = Math.ceil(rest.length / SYNC_CHUNK);
@@ -100,6 +106,25 @@ export function splitAnswer(id: string, encoded: string): [string, string][] {
  */
 export const JAR_TURN_COOKIE = 'sync-jar-turn';
 
+function findCookie(cookies: string, name: string): string | null {
+	const needle = `${name}=`;
+	let pos = cookies.indexOf(needle);
+	while (pos !== -1) {
+		if (
+			pos === 0 ||
+			(pos >= 2 &&
+				cookies.charCodeAt(pos - 1) === 32 &&
+				cookies.charCodeAt(pos - 2) === 59)
+		) {
+			const start = pos + needle.length;
+			const end = cookies.indexOf(';', start);
+			return end === -1 ? cookies.slice(start) : cookies.slice(start, end);
+		}
+		pos = cookies.indexOf(needle, pos + 1);
+	}
+	return null;
+}
+
 /**
  * The answer `splitAnswer` left in `cookies` (a `document.cookie` string) and
  * the names of the cookies that carried it, or null while it is not all there.
@@ -108,15 +133,24 @@ export function joinAnswer(
 	cookies: string,
 	id: string,
 ): { value: string; names: string[] } | null {
-	const main = new RegExp(`(?:^|; )${id}=(\\d+),([^;]*)`).exec(cookies);
-	if (!main) return null;
+	const raw = findCookie(cookies, id);
+	if (raw === null) return null;
+	const comma = raw.indexOf(',');
+	if (comma <= 0) return null;
+	let count = 0;
+	for (let i = 0; i < comma; i++) {
+		const c = raw.charCodeAt(i);
+		if (c < 48 || c > 57) return null;
+		count = count * 10 + (c - 48);
+	}
 	const names = [id];
-	let value = main[2];
-	for (let i = 0; i < Number(main[1]); i++) {
-		const chunk = new RegExp(`(?:^|; )${id}${i}=([^;]*)`).exec(cookies);
-		if (!chunk) return null;
-		names.push(`${id}${i}`);
-		value += chunk[1];
+	let value = raw.slice(comma + 1);
+	for (let i = 0; i < count; i++) {
+		const chunkName = `${id}${i}`;
+		const chunk = findCookie(cookies, chunkName);
+		if (chunk === null) return null;
+		names.push(chunkName);
+		value += chunk;
 	}
 	return { value, names };
 }

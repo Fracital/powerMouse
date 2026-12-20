@@ -30,6 +30,15 @@
 /** the scheme an insecure URL is upgraded to */
 const UPGRADED: Record<string, string> = { 'http:': 'https:', 'ws:': 'wss:' };
 
+const LOOPBACK_V4_RE = /^127(\.\d{1,3}){3}$/;
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+const UIR_DIRECTIVE_RE = /(?:^|[,;])\s*upgrade-insecure-requests(?:\s|[,;]|$)/i;
+const UIR_QUICK_RE = /upgrade-insecure-requests/i;
+const BODY_TAG_RE = /<body[\s>]/i;
+const META_TAG_RE = /<meta\b[^>]*>/gi;
+const CSP_EQUIV_RE = /http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
+const CONTENT_ATTR_RE = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
 /**
  * Chrome's potentially trustworthy URLs: https and wss, and the loopback
  * hosts it treats as secure (localhost and its subdomains, 127/8, ::1).
@@ -41,20 +50,22 @@ export function potentiallyTrustworthy(url: URL): boolean {
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
 		host === '[::1]' ||
-		/^127(\.\d{1,3}){3}$/.test(host)
+		LOOPBACK_V4_RE.test(host)
 	);
 }
 
 /** an http: or ws: URL the browser would call insecure */
 export function insecure(url: URL): boolean {
-	return url.protocol in UPGRADED && !potentiallyTrustworthy(url);
+	const proto = url.protocol;
+	return (proto === 'http:' || proto === 'ws:') && !potentiallyTrustworthy(url);
 }
 
 /** whether a page's URL makes the content it loads mixed (https, or its wss twin) */
 export function restrictsMixedContent(url: string | URL | null | undefined) {
 	if (!url) return false;
-	const text = typeof url === 'string' ? url : url.href;
-	return text.startsWith('https:');
+	return typeof url === 'string'
+		? url.startsWith('https:')
+		: url.protocol === 'https:';
 }
 
 /** `url` with Chrome's upgrade applied: https/wss, port 80 becomes 443 */
@@ -69,7 +80,7 @@ export function upgradedURL(url: URL): URL {
 /** a host Chrome does not upgrade: an IP address or a local name */
 function notUpgraded(url: URL): 'ip' | 'local' | null {
 	const host = url.hostname;
-	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[')) return 'ip';
+	if (IPV4_RE.test(host) || host.startsWith('[')) return 'ip';
 	if (host === 'localhost' || host.endsWith('.localhost')) return 'local';
 	return null;
 }
@@ -147,6 +158,8 @@ export type MixedContentVerdict =
 	  }
 	| { action: 'block'; notices: MixedContentNotice[] };
 
+const EMPTY_NOTICES: MixedContentNotice[] = [];
+const ALLOW: MixedContentVerdict = { action: 'allow', notices: EMPTY_NOTICES };
 const PASSIVE = ['image', 'audio', 'video'];
 
 /** what Chrome does with a subresource request or a nested navigation */
@@ -154,16 +167,17 @@ export function mixedContentVerdict(
 	request: MixedContentRequest,
 ): MixedContentVerdict {
 	const { url } = request;
-	const pageURL = url.href;
-	if (!(url.protocol in UPGRADED)) return { action: 'allow', notices: [] };
+	const proto = url.protocol;
+	if (proto !== 'http:' && proto !== 'ws:') return ALLOW;
 	// upgrade-insecure-requests comes first, for every request of the page,
 	// and the upgraded request is mixed content no more
 	if (request.upgradeInsecure && !potentiallyTrustworthy(url))
-		return { action: 'upgrade', url: upgradedURL(url), notices: [] };
+		return { action: 'upgrade', url: upgradedURL(url), notices: EMPTY_NOTICES };
 	const secure =
 		restrictsMixedContent(request.context) ||
 		restrictsMixedContent(request.top);
-	if (!secure) return { action: 'allow', notices: [] };
+	if (!secure) return ALLOW;
+	const pageURL = url.href;
 	const passive = PASSIVE.includes(request.destination) && !request.imageSet;
 	if (passive) {
 		// the autoupgrade looks at http images before asking whether they are
@@ -192,7 +206,7 @@ export function mixedContentVerdict(
 			});
 		return { action: 'allow', notices };
 	}
-	if (!insecure(url)) return { action: 'allow', notices: [] };
+	if (!insecure(url)) return ALLOW;
 	return {
 		action: 'block',
 		notices: [
@@ -212,12 +226,7 @@ export function mixedContentVerdict(
  * upgrade-insecure-requests (any of its comma-separated policies)
  */
 export function upgradesInsecureRequests(policy: string | null): boolean {
-	if (!policy) return false;
-	return policy
-		.split(/[,;]/)
-		.some((directive) =>
-			/^\s*upgrade-insecure-requests(\s|$)/i.test(directive),
-		);
+	return !!policy && UIR_DIRECTIVE_RE.test(policy);
 }
 
 /**
@@ -225,12 +234,13 @@ export function upgradesInsecureRequests(policy: string | null): boolean {
  * with upgrade-insecure-requests (a meta policy counts in the head only)
  */
 export function metaUpgradesInsecureRequests(markup: string): boolean {
-	const body = markup.search(/<body[\s>]/i);
+	if (!UIR_QUICK_RE.test(markup)) return false;
+	const body = markup.search(BODY_TAG_RE);
 	const head = body === -1 ? markup : markup.slice(0, body);
-	for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
-		if (!/http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i.test(tag))
-			continue;
-		const content = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+	META_TAG_RE.lastIndex = 0;
+	for (const [tag] of head.matchAll(META_TAG_RE)) {
+		if (!CSP_EQUIV_RE.test(tag)) continue;
+		const content = CONTENT_ATTR_RE.exec(tag);
 		if (
 			upgradesInsecureRequests(
 				content?.[2] ?? content?.[3] ?? content?.[4] ?? null,
