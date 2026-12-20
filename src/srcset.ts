@@ -23,20 +23,22 @@ export function parseSrcset(srcset: string): SrcSetDefinition[] {
 	let i = 0;
 
 	while (i < len) {
-		while (
-			i < len &&
-			(isAsciiSpace(srcset.charCodeAt(i)) || srcset.charCodeAt(i) === 44)
-		)
+		while (i < len) {
+			const c = srcset.charCodeAt(i);
+			if (!isAsciiSpace(c) && c !== 44) break;
 			i++;
+		}
 		if (i >= len) break;
 
 		const urlStart = i;
 		while (i < len && !isAsciiSpace(srcset.charCodeAt(i))) i++;
-		let url = srcset.slice(urlStart, i);
+		let urlEnd = i;
 
-		if (url.endsWith(',')) {
-			url = url.replace(/,+$/, '');
-			if (url) results.push({ url });
+		if (srcset.charCodeAt(urlEnd - 1) === 44) {
+			while (urlEnd > urlStart && srcset.charCodeAt(urlEnd - 1) === 44)
+				urlEnd--;
+			if (urlEnd > urlStart)
+				results.push({ url: srcset.slice(urlStart, urlEnd) });
 			continue;
 		}
 
@@ -50,18 +52,24 @@ export function parseSrcset(srcset: string): SrcSetDefinition[] {
 			} else if (c === 44 && depth === 0) break;
 			i++;
 		}
-		const desc = srcset.slice(descStart, i);
+		const descEnd = i;
 		if (i < len) i++;
 
-		const result: SrcSetDefinition = { url };
-		for (const token of desc.split(/\s+/)) {
-			if (!token) continue;
-			const postfix = token[token.length - 1];
-			const value = Number.parseFloat(token.slice(0, -1));
+		const result: SrcSetDefinition = { url: srcset.slice(urlStart, urlEnd) };
+		let p = descStart;
+		while (p < descEnd) {
+			while (p < descEnd && isAsciiSpace(srcset.charCodeAt(p))) p++;
+			if (p >= descEnd) break;
+			const tokStart = p;
+			while (p < descEnd && !isAsciiSpace(srcset.charCodeAt(p))) p++;
+			if (p <= tokStart + 1) continue;
+			const postfix = srcset.charCodeAt(p - 1);
+			if (postfix !== 119 && postfix !== 104 && postfix !== 120) continue;
+			const value = Number.parseFloat(srcset.slice(tokStart, p - 1));
 			if (Number.isNaN(value)) continue;
-			if (postfix === 'w') result.width = value;
-			else if (postfix === 'h') result.height = value;
-			else if (postfix === 'x') result.density = value;
+			if (postfix === 119) result.width = value;
+			else if (postfix === 104) result.height = value;
+			else result.density = value;
 		}
 		results.push(result);
 	}
@@ -69,25 +77,18 @@ export function parseSrcset(srcset: string): SrcSetDefinition[] {
 	return results;
 }
 
-const POSTFIXES: Record<string, string> = {
-	width: 'w',
-	height: 'h',
-	density: 'x',
-};
-
 export function stringifySrcset(
 	definitions: readonly SrcSetDefinition[],
 ): string {
-	return definitions
-		.map((definition) => {
-			if (!definition.url) return '';
-			const result = [definition.url];
-			for (const key of Object.keys(definition))
-				if (Object.hasOwn(POSTFIXES, key))
-					result.push(
-						`${definition[key as keyof SrcSetDefinition]}${POSTFIXES[key]}`,
-					);
-			return result.join(' ');
-		})
-		.join(', ');
+	let out = '';
+	for (let i = 0; i < definitions.length; i++) {
+		if (i > 0) out += ', ';
+		const definition = definitions[i];
+		if (!definition.url) continue;
+		out += definition.url;
+		if (definition.width !== undefined) out += ` ${definition.width}w`;
+		if (definition.height !== undefined) out += ` ${definition.height}h`;
+		if (definition.density !== undefined) out += ` ${definition.density}x`;
+	}
+	return out;
 }

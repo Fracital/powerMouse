@@ -22,14 +22,20 @@ export function fragmentOf(url: URL | string): string {
 
 /** the query as written: `?` alone for an empty one, '' for none */
 export function queryOf(url: URL | string): string {
-	const head = beforeFragment(url);
-	const query = head.indexOf('?');
-	return query === -1 ? '' : head.slice(query);
+	const href = typeof url === 'string' ? url : url.href;
+	const query = href.indexOf('?');
+	if (query === -1) return '';
+	const hash = fragmentStart(href);
+	if (hash !== -1 && query > hash) return '';
+	return hash === -1 ? href.slice(query) : href.slice(query, hash);
 }
 
 /** what follows a `data:` URL's scheme, up to its fragment (a `?` in it is data too) */
 export function dataBody(url: URL): string {
-	return beforeFragment(url).slice(url.protocol.length);
+	const href = url.href;
+	const hash = fragmentStart(href);
+	const start = url.protocol.length;
+	return hash === -1 ? href.slice(start) : href.slice(start, hash);
 }
 
 /**
@@ -39,12 +45,22 @@ export function dataBody(url: URL): string {
  * again from its text instead.
  */
 export function withQuery(url: URL, query: string): URL {
-	const head = beforeFragment(url);
-	const start = head.indexOf('?');
+	const href = url.href;
+	const hash = fragmentStart(href);
+	const q = href.indexOf('?');
+	const baseEnd =
+		q !== -1 && (hash === -1 || q < hash)
+			? q
+			: hash === -1
+				? href.length
+				: hash;
 	return new URL(
-		(start === -1 ? head : head.slice(0, start)) + query + fragmentOf(url),
+		href.slice(0, baseEnd) + query + (hash === -1 ? '' : href.slice(hash)),
 	);
 }
+
+const WS_RE = /[\t\n\f\r ]/;
+const FALLBACK_BASES = ['http://a/', 'https://a/'];
 
 /**
  * Whether `value` is one URL no base resolves: no whitespace in it (a list
@@ -54,10 +70,16 @@ export function withQuery(url: URL, query: string): URL {
  * relative URL always resolves.
  */
 export function unresolvable(value: string, base: string): boolean {
-	if (/[\t\n\f\r ]/.test(value.trim())) return false;
-	for (const against of [base, 'http://a/', 'https://a/'])
+	if (WS_RE.test(value.trim())) return false;
+	try {
+		new URL(value, base);
+		return false;
+	} catch (error) {
+		// try the fallback bases
+	}
+	for (let i = 0; i < FALLBACK_BASES.length; i++)
 		try {
-			new URL(value, against);
+			new URL(value, FALLBACK_BASES[i]);
 			return false;
 		} catch (error) {
 			// the next base
