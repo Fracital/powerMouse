@@ -102,6 +102,7 @@ const counted = (value: unknown): number =>
  */
 export class SiteSlots {
 	readonly origins: string[];
+	#originIndex = new Map<string, number>();
 	#storage: Storage | null;
 	/** the kept assignments, null where the page has no IndexedDB */
 	#db: Promise<IDBPDatabase | null>;
@@ -112,12 +113,16 @@ export class SiteSlots {
 	/** the sites being read or given now: a page and its frame ask once */
 	#asked = new Map<string, Promise<number>>();
 	#clock = 0;
+	#lastIndex = -1;
 	constructor(
 		origins: string[],
 		storage: Storage | null = keptStorage(),
 		db: Promise<IDBPDatabase | null> = keptDatabase(storage),
 	) {
 		this.origins = origins;
+		for (let i = 0; i < origins.length; i++)
+			if (!this.#originIndex.has(origins[i]))
+				this.#originIndex.set(origins[i], i);
 		this.#storage = storage;
 		this.#db = db;
 		this.#used = new Array<number>(origins.length).fill(0);
@@ -125,8 +130,8 @@ export class SiteSlots {
 	/** the first of a site's kept slots that is one of this pool's, -1 when none is */
 	#own(kept: string[]): number {
 		for (const origin of kept) {
-			const index = this.origins.indexOf(origin);
-			if (index !== -1) return index;
+			const index = this.#originIndex.get(origin);
+			if (index !== undefined) return index;
 		}
 		return -1;
 	}
@@ -219,14 +224,16 @@ export class SiteSlots {
 		if (index === undefined) {
 			let asked = this.#asked.get(site);
 			if (!asked) {
-				asked = this.#give(site, from, dead).finally(() =>
-					this.#asked.delete(site),
-				);
-				this.#asked.set(site, asked);
+				const pending = this.#give(site, from, dead).finally(() => {
+					if (this.#asked.get(site) === pending) this.#asked.delete(site);
+				});
+				asked = pending;
+				this.#asked.set(site, pending);
 			}
 			index = await asked;
 		}
 		this.#used[index] = ++this.#clock;
+		this.#lastIndex = index;
 		const origin = this.origins[index];
 		try {
 			if (this.#storage) {
@@ -251,14 +258,14 @@ export class SiteSlots {
 		} catch (error) {
 			// storage is blocked for this page
 		}
-		return origin && this.origins.includes(origin) && !dead?.has(origin)
+		return origin && this.#originIndex.has(origin) && !dead?.has(origin)
 			? origin
 			: null;
 	}
 	/** whether a navigation of this page was shown from `origin` */
 	usedHere(origin: string): boolean {
-		const index = this.origins.indexOf(origin);
-		return index !== -1 && this.#used[index] > 0;
+		const index = this.#originIndex.get(origin);
+		return index !== undefined && this.#used[index] > 0;
 	}
 	/**
 	 * The slot the next site seen for the first time would get, assigning
@@ -267,9 +274,8 @@ export class SiteSlots {
 	 * every slot is dead.
 	 */
 	async next(dead?: Set<string>): Promise<string | null> {
-		const last = this.#clock
-			? this.origins[this.#used.indexOf(this.#clock)]
-			: undefined;
+		const last =
+			this.#lastIndex >= 0 ? this.origins[this.#lastIndex] : undefined;
 		let count: number[] | null = null;
 		const db = await this.#db;
 		if (db)
@@ -286,7 +292,10 @@ export class SiteSlots {
 	}
 	/** the slot a new site gets (see originOf) given each slot's sites, -1 when every slot is dead */
 	#pick(count: number[], from?: string, dead?: Set<string>): number {
-		const avoid = this.origins.length > 1 ? this.origins.indexOf(from!) : -1;
+		const avoid =
+			this.origins.length > 1 && from
+				? (this.#originIndex.get(from) ?? -1)
+				: -1;
 		let best = -1;
 		let alive = this.origins.length;
 		if (dead?.size)
@@ -329,7 +338,7 @@ function keptStorage(): Storage | null {
 export async function keptDatabase(
 	storage: Storage | null,
 ): Promise<IDBPDatabase | null> {
-	let db: IDBPDatabase;
+	let db: IDBPDatabase | undefined;
 	try {
 		db = await openStoreDB(DATABASE, 1, {
 			upgrade(db) {
@@ -339,7 +348,7 @@ export async function keptDatabase(
 			// a later build's version: this page lets go, and keeps its own
 			// view from then on
 			blocking() {
-				db.close();
+				db?.close();
 			},
 		});
 	} catch (error) {
@@ -443,26 +452,29 @@ export function slotAllow(
 	const entries: string[] = [];
 	if (given) {
 		named = new Set<string>();
+		const lowerOwn = own.toLowerCase();
 		for (const entry of given.split(';')) {
 			const [feature, ...allowlist] = entry.trim().split(WS_RE);
 			if (!feature) continue;
 			named.add(feature.toLowerCase());
 			const list = allowlist.length ? allowlist : ["'src'"];
-			const ownToo = list.some(
-				(source) =>
-					source === "'src'" ||
-					source === "'self'" ||
-					(source.endsWith('/') ? source.slice(0, -1) : source) === own,
-			);
-			entries.push(
-				[
-					feature,
-					...list,
-					...(ownToo && !list.includes('*')
-						? slots.filter((slot) => !list.includes(slot))
-						: []),
-				].join(' '),
-			);
+			const ownToo = list.some((source) => {
+				const normalized = (
+					source.endsWith('/') ? source.slice(0, -1) : source
+				).toLowerCase();
+				return (
+					normalized === "'src'" ||
+					normalized === "'self'" ||
+					normalized === lowerOwn
+				);
+			});
+			const base = `${feature} ${list.join(' ')}`;
+			if (!ownToo || list.includes('*')) {
+				entries.push(base);
+			} else {
+				const extra = slots.filter((slot) => !list.includes(slot));
+				entries.push(extra.length ? `${base} ${extra.join(' ')}` : base);
+			}
 		}
 	}
 	// 'self' as well: a document of the frame may be of this page's origin
@@ -470,6 +482,7 @@ export function slotAllow(
 	// which the attribute's absence let have them
 	const defaultSuffix = slots.length ? ` 'self' ${slots.join(' ')}` : " 'self'";
 	for (const feature of features)
-		if (!named?.has(feature)) entries.push(feature + defaultSuffix);
+		if (!named?.has(feature.toLowerCase()))
+			entries.push(feature + defaultSuffix);
 	return entries.join('; ');
 }

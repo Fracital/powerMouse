@@ -82,10 +82,16 @@ export interface ShellDeps {
 
 // ---- the documents' tokens -------------------------------------------------
 
+const UTF8_ENCODER = new TextEncoder();
+const HEX = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+
 let secret: Promise<CryptoKey> | null = null;
 
 function key(): Promise<CryptoKey> {
-	secret ??= (async () => {
+	if (secret) return secret;
+	const pending: Promise<CryptoKey> = (async () => {
 		let raw = (await extensionState.get('_', 'secret')) as
 			Uint8Array | undefined;
 		if (!(raw instanceof Uint8Array) || raw.length !== 32) {
@@ -100,10 +106,11 @@ function key(): Promise<CryptoKey> {
 			['sign'],
 		);
 	})().catch((error) => {
-		secret = null;
+		if (secret === pending) secret = null;
 		throw error;
 	});
-	return secret;
+	secret = pending;
+	return pending;
 }
 
 /**
@@ -116,11 +123,12 @@ export async function documentToken(id: string, client: string) {
 	const signed = await crypto.subtle.sign(
 		'HMAC',
 		await key(),
-		new TextEncoder().encode(`${id}|${client}`),
+		UTF8_ENCODER.encode(`${id}|${client}`),
 	);
-	return Array.from(new Uint8Array(signed).subarray(0, 18), (byte) =>
-		byte.toString(16).padStart(2, '0'),
-	).join('');
+	const bytes = new Uint8Array(signed);
+	let out = '';
+	for (let i = 0; i < 18; i++) out += HEX[bytes[i]];
+	return out;
 }
 
 // ---- matching --------------------------------------------------------------
@@ -160,11 +168,19 @@ function pageKind(loaded: Loaded, path: string): ContextKind {
 	return 'tab';
 }
 
+const LEADING_SLASH_RE = /^\/+/;
+const SCRIPT_ESCAPE_RE = /[<\u2028\u2029]/g;
+const SCRIPT_ESCAPES: Record<string, string> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
+		'<': '\\u003c',
+		'\u2028': '\\u2028',
+		'\u2029': '\\u2029',
+	},
+);
+
 const escapeScript = (json: string) =>
-	json
-		.replace(/</g, '\\u003c')
-		.replace(/\u2028/g, '\\u2028')
-		.replace(/\u2029/g, '\\u2029');
+	json.replace(SCRIPT_ESCAPE_RE, (ch) => SCRIPT_ESCAPES[ch]);
 
 /**
  * The shell's part for a document: null when no extension reaches it, so
@@ -204,7 +220,7 @@ export async function documentShell(
 	if (own) {
 		const loaded = registry.get(own);
 		if (!loaded?.record.enabled) return null;
-		const path = new URL(doc.url).pathname.replace(/^\/+/, '');
+		const path = new URL(doc.url).pathname.replace(LEADING_SLASH_RE, '');
 		payload.page = {
 			...registry.shipped(loaded),
 			kind: pageKind(loaded, path),
@@ -219,7 +235,13 @@ export async function documentShell(
 				module: background.type === 'module',
 			};
 	} else {
-		if (!/^https?:$/.test(new URL(doc.url).protocol)) return null;
+		let proto: string;
+		try {
+			proto = new URL(doc.url).protocol;
+		} catch {
+			return null;
+		}
+		if (proto !== 'http:' && proto !== 'https:') return null;
 		const content: ShippedExtension[] = [];
 		// no extension scripts the store's pages, as in Chrome ("The
 		// extensions gallery cannot be scripted"): none could press its
@@ -287,22 +309,29 @@ async function stylesheets(
 	const cacheKey = `${doc.directory}|${loaded.record.id}|${loaded.record.generation}|${entry.key}`;
 	let css = cssKept.get(cacheKey);
 	if (css === undefined) {
-		const parts: string[] = [];
-		for (const path of entry.css)
-			parts.push(
-				deps.rewriteCSS(
-					registry.localizeCSS(loaded, await registry.source(loaded, path)),
-					extensionURL(loaded.record.id, path),
-				),
-			);
+		const sources = await Promise.all(
+			entry.css.map((path) => registry.source(loaded, path)),
+		);
+		const parts = entry.css.map((path, index) =>
+			deps.rewriteCSS(
+				registry.localizeCSS(loaded, sources[index]),
+				extensionURL(loaded.record.id, path),
+			),
+		);
 		css = parts.join('\n');
-		if (cssKept.size > 256) cssKept.clear();
+		if (!cssKept.has(cacheKey) && cssKept.size >= 256) {
+			const oldest = cssKept.keys().next().value;
+			if (oldest !== undefined) cssKept.delete(oldest);
+		}
 		cssKept.set(cacheKey, css);
 	}
 	return css;
 }
 
 // ---- the entries' functions ------------------------------------------------
+
+const ISOLATED_CHROME_RE =
+	/(^|[^\w$.])(?:window|self|globalThis)\s*\??\.\s*chrome(?![\w$])/g;
 
 /**
  * An isolated world's source with its window's `chrome` read as the
@@ -313,10 +342,7 @@ async function stylesheets(
  * script runs gets it from the runtime (entry.ts inWorld).
  */
 export const isolatedSource = (source: string) =>
-	source.replace(
-		/(^|[^\w$.])(?:window|self|globalThis)\s*\??\.\s*chrome(?![\w$])/g,
-		'$1chrome',
-	);
+	source.replace(ISOLATED_CHROME_RE, '$1chrome');
 
 /**
  * A route's script: a call of the runtime's `define` with the code as a
@@ -374,6 +400,27 @@ export const fileBody = (rewritten: string) =>
 /** an injection's code as prepareExecution kept it, for its shared form */
 export const injectionSource = (route: string) => `${route}?source`;
 
+const INJECTION_ROUTE_RE = /\/([a-p]{32})\/x\/(x[0-9a-f]+)\.js$/;
+const OWNER_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\//;
+const INJECTION_PREFIX_RE = /^\/[^/]+\/[a-p]{32}\/x\//;
+const ENTRY_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\/(\d+)\/([mru][0-9a-f]*)\.js$/;
+
+const NOT_FOUND_INIT: ResponseInit = { status: 404 };
+const NO_SCRIPT_INIT: ResponseInit = {
+	status: 404,
+	headers: { 'content-type': 'text/javascript' },
+};
+const JS_UTF8_INIT: ResponseInit = {
+	headers: { 'content-type': 'text/javascript; charset=utf-8' },
+};
+const IMMUTABLE_JS_INIT: ResponseInit = {
+	headers: {
+		'content-type': 'text/javascript; charset=utf-8',
+		// the route names the generation: what it answers never changes
+		'cache-control': 'max-age=31536000, immutable',
+	},
+};
+
 /** answer an ISOLATED injection's route `?shared`: its kept code, rewritten and wrapped as a function */
 async function sharedInjection(
 	cache: Cache,
@@ -382,8 +429,8 @@ async function sharedInjection(
 ): Promise<Response> {
 	const route = request.url.split('?')[0];
 	const source = await cache.match(injectionSource(route));
-	const parts = /\/([a-p]{32})\/x\/(x[0-9a-f]+)\.js$/.exec(route);
-	if (!source || !parts) return new Response(null, { status: 404 });
+	const parts = INJECTION_ROUTE_RE.exec(route);
+	if (!source || !parts) return new Response(null, NOT_FOUND_INIT);
 	const { code, url } = (await source.json()) as { code: string; url: string };
 	const response = new Response(
 		definition(
@@ -393,7 +440,7 @@ async function sharedInjection(
 			rewriteJS(isolatedSource(code), url),
 			true,
 		),
-		{ headers: { 'content-type': 'text/javascript; charset=utf-8' } },
+		JS_UTF8_INIT,
 	);
 	try {
 		await cache.put(request.url, response.clone());
@@ -427,7 +474,7 @@ async function worldModuleResponse(
 	origin: string | null,
 ): Promise<Response> {
 	const [, id, generation, file] = parts;
-	if (!origin) return new Response(null, { status: 404 });
+	if (!origin) return new Response(null, NOT_FOUND_INIT);
 	// kept per origin: what one origin was answered is no other's
 	const at = new URL(request.url);
 	const key = `${at.origin}${at.pathname}?o=${encodeURIComponent(origin)}`;
@@ -438,7 +485,7 @@ async function worldModuleResponse(
 	const loaded = registry.get(id);
 	let path = '';
 	try {
-		path = decodeURIComponent(file).replace(/^\/+/, '');
+		path = decodeURIComponent(file).replace(LEADING_SLASH_RE, '');
 	} catch (error) {
 		// a malformed path is no file of the extension's
 	}
@@ -448,7 +495,7 @@ async function worldModuleResponse(
 		!loaded.record.files.includes(path) ||
 		!registry.accessible(loaded, path, origin)
 	)
-		return new Response(null, { status: 404 });
+		return new Response(null, NOT_FOUND_INIT);
 	const url = extensionURL(id, path);
 	let body: string;
 	try {
@@ -456,12 +503,7 @@ async function worldModuleResponse(
 	} catch (error) {
 		body = `({ i: [], b: [], r: [], f: function () { return async function* () { throw new SyntaxError(${JSON.stringify(`STomp could not read the module ${url}`)}); }; } })`;
 	}
-	const response = new Response(body, {
-		headers: {
-			'content-type': 'text/javascript; charset=utf-8',
-			'cache-control': 'max-age=31536000, immutable',
-		},
-	});
+	const response = new Response(body, IMMUTABLE_JS_INIT);
 	if (String(loaded.record.generation) === generation) {
 		try {
 			await cache.put(key, response.clone());
@@ -493,19 +535,19 @@ export async function contentScriptResponse(
 		return worldModuleResponse(registry, request, module, await clientOrigin());
 	// an injection's script (`x/<key>.js`, prepareExecution) is only ever
 	// the kept one; an entry's is built on its first load
-	const owner = /^\/[^/]+\/([a-p]{32})\//.exec(path);
-	if (!owner) return new Response(null, { status: 404 });
+	const owner = OWNER_ROUTE_RE.exec(path);
+	if (!owner) return new Response(null, NOT_FOUND_INIT);
 	const cache = await caches.open(scriptCache(owner[1]));
 	const kept = await cache.match(request.url);
 	if (kept) return kept;
 	// (an injection's code where no world can be made: sharedInjection)
-	const shared = new URL(request.url).searchParams.has(SHARED);
-	if (shared && /^\/[^/]+\/[a-p]{32}\/x\//.test(path))
+	const q = request.url.indexOf('?');
+	const shared =
+		q !== -1 && new URLSearchParams(request.url.slice(q + 1)).has(SHARED);
+	if (shared && INJECTION_PREFIX_RE.test(path))
 		return sharedInjection(cache, request, rewriteJS);
-	const parts = /^\/[^/]+\/([a-p]{32})\/(\d+)\/([mru][0-9a-f]*)\.js$/.exec(
-		path,
-	);
-	if (!parts) return new Response(null, { status: 404 });
+	const parts = ENTRY_ROUTE_RE.exec(path);
+	if (!parts) return new Response(null, NOT_FOUND_INIT);
 	const [, id, generation, entryKey] = parts;
 	await registry.ready();
 	const loaded = registry.get(id);
@@ -513,13 +555,10 @@ export async function contentScriptResponse(
 		? registry.entriesOf(loaded).find((candidate) => candidate.key === entryKey)
 		: undefined;
 	if (!loaded || !entry)
-		return new Response('/* no such content script */', {
-			status: 404,
-			headers: { 'content-type': 'text/javascript' },
-		});
-	const sources: string[] = [];
-	for (const file of entry.js)
-		sources.push(await registry.source(loaded, file));
+		return new Response('/* no such content script */', NO_SCRIPT_INIT);
+	const sources = await Promise.all(
+		entry.js.map((file) => registry.source(loaded, file)),
+	);
 	const joined = sources.join('\n;\n');
 	const url = extensionURL(
 		id,
@@ -535,6 +574,7 @@ export async function contentScriptResponse(
 				request,
 				loaded,
 				generation,
+				cache,
 			);
 		body = rewriteJS(
 			entry.world === 'MAIN' ? joined : isolatedSource(joined),
@@ -552,6 +592,7 @@ export async function contentScriptResponse(
 		request,
 		loaded,
 		generation,
+		cache,
 	);
 }
 
@@ -561,19 +602,12 @@ async function routeResponse(
 	request: Request,
 	loaded: Loaded,
 	generation: string,
+	cache: Cache,
 ): Promise<Response> {
-	const response = new Response(script, {
-		headers: {
-			'content-type': 'text/javascript; charset=utf-8',
-			// the route names the generation: what it answers never changes
-			'cache-control': 'max-age=31536000, immutable',
-		},
-	});
+	const response = new Response(script, IMMUTABLE_JS_INIT);
 	if (String(loaded.record.generation) === generation) {
 		try {
-			await (
-				await caches.open(scriptCache(loaded.record.id))
-			).put(request.url, response.clone());
+			await cache.put(request.url, response.clone());
 		} catch {
 			// Cache full or unavailable: still serve the response.
 		}
