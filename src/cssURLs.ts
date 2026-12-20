@@ -26,6 +26,7 @@ export function routeCSS(resource: StompURL, url: StompURL) {
 }
 
 export function preserveValue(url: string, value: string) {
+	if (/^data:/i.test(url)) return url;
 	const hashi = url.indexOf('#');
 	if (hashi !== -1) {
 		if (!url.slice(hashi).startsWith('#url(')) return url;
@@ -129,9 +130,11 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 				);
 				const original = routed?.url ?? target;
 				if (isLocalURL(original)) return match;
+				if (/^\s*data:/i.test(original)) return routed ? routed.token : match;
 				if (!routed && url.directory && original.startsWith(url.directory))
 					return match;
 				const parsed = new URL(original, (base ??= url.toString()));
+				if (parsed.protocol === 'data:') return routed ? routed.token : match;
 				if (!routed && url.directory && parsed.href.startsWith(url.directory))
 					return match;
 				const resolved = new StompURL(parsed, url);

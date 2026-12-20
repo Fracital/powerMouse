@@ -62,10 +62,22 @@ function styleRoute(url: StompURL): RouteImport {
 			// a value's url(#id) names an element of the document (isLocalURL)
 			if (kind !== ROUTE_STYLE && kind !== ROUTE_IMPORT && isLocalURL(text))
 				return null;
+			if (
+				kind !== ROUTE_STYLE &&
+				kind !== ROUTE_IMPORT &&
+				/^\s*data:/i.test(text)
+			)
+				return null;
 			// already routed (e.g. a URL whose real `#fragment` was kept instead of `#url(...)`)
 			if (url.directory && text.startsWith(url.directory)) return null;
 			base ??= url.toString();
 			const parsed = new URL(text, base);
+			if (
+				kind !== ROUTE_STYLE &&
+				kind !== ROUTE_IMPORT &&
+				parsed.protocol === 'data:'
+			)
+				return null;
 			if (url.directory && parsed.href.startsWith(url.directory)) return null;
 			const resolved = new StompURL(parsed, url);
 			return kind === ROUTE_STYLE || kind === ROUTE_IMPORT
