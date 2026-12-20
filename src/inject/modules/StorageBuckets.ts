@@ -1,8 +1,9 @@
 import Client from '../Client';
 import Module from '../Module';
+import { LazyWeakSet } from '../ownCollections';
 import type { BucketContext, BucketMethod } from '../storageBucketMethods';
 import { storageBucketParts } from '../storageBucketParts';
-import ProxyModule from './Proxy';
+import ProxyModule, { memberName } from './Proxy';
 
 // What the bucket names are made with, taken when the bundle is evaluated
 // (before any page script): a page that could change how its own prefix
@@ -13,7 +14,8 @@ const Words = Int32Array;
 const NativePromise = Promise;
 const promiseThen = Promise.prototype.then;
 const NativeMap = Map;
-const NativeWeakSet = WeakSet;
+
+const BUCKET_METHODS = ['open', 'keys', 'delete'] as const;
 
 type Manager = Record<'open' | 'keys' | 'delete', (...args: any[]) => any>;
 
@@ -65,7 +67,7 @@ export default class StorageBucketsModule extends Module<Client> {
 		// frame that opens none pays nothing for it): the name of the
 		// prototype of the first bucket of each realm is hooked before the
 		// page has the bucket
-		let named: WeakSet<object> | null = null;
+		const named = new LazyWeakSet<object>();
 		const context: BucketContext = {
 			storageKey: () => client.nativeKey,
 			opaque: () =>
@@ -77,7 +79,7 @@ export default class StorageBucketsModule extends Module<Client> {
 			nativeOpen: manager.open,
 			named: (bucket) => {
 				const proto = Reflect.getPrototypeOf(bucket);
-				if (!proto || (named ??= new NativeWeakSet()).has(proto)) return;
+				if (!proto || named.has(proto)) return;
 				named.add(proto);
 				context.idbGet ??= Reflect.getOwnPropertyDescriptor(
 					proto,
@@ -87,7 +89,7 @@ export default class StorageBucketsModule extends Module<Client> {
 				if (name?.get)
 					Reflect.defineProperty(proto, 'name', {
 						...name,
-						get: proxyModule.wrapFunction(name.get, hook('name')),
+						get: proxyModule.wrapFunction(name.get, call),
 					});
 			},
 			databasesOf: factory?.databases,
@@ -103,15 +105,11 @@ export default class StorageBucketsModule extends Module<Client> {
 		};
 		let made: Record<'open' | 'keys' | 'delete' | 'name', BucketMethod> | null =
 			null;
-		const hook =
-			(key: 'open' | 'keys' | 'delete' | 'name') =>
-			(target: any, that: unknown, args: unknown[]) =>
-				(made ??= storageBucketParts.methods!()(context))[key](
-					target,
-					that,
-					args,
-				);
-		for (const key of ['open', 'keys', 'delete'] as const)
-			manager[key] = proxyModule.wrapFunction(manager[key], hook(key));
+		const call = (target: any, that: unknown, args: unknown[]) =>
+			(made ??= storageBucketParts.methods!()(context))[
+				memberName(target) as 'open' | 'keys' | 'delete' | 'name'
+			](target, that, args);
+		for (const key of BUCKET_METHODS)
+			manager[key] = proxyModule.wrapFunction(manager[key], call);
 	}
 }

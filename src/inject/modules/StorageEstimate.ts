@@ -1,12 +1,21 @@
 import Client from '../Client';
 import { idbSizeParts } from '../idbSizeParts';
 import Module from '../Module';
-import { redirected, storageRedirects } from '../storageRedirect';
+import { storageRedirects } from '../storageRedirect';
 import type { UsageNatives } from '../storageUsage';
 import ProxyModule from './Proxy';
 
 // taken before the page runs (the sizing reads each value's tag with it)
 const tagOf = Object.prototype.toString;
+const EMPTY: unknown[] = [];
+const QUOTA_METHODS = [
+	['queryUsageAndQuota', 0],
+	['requestQuota', 1],
+] as const;
+const DEPRECATED_STORAGES = [
+	'webkitTemporaryStorage',
+	'webkitPersistentStorage',
+];
 
 /**
  * navigator.storage.estimate() for the proxied origin's partition alone.
@@ -59,8 +68,13 @@ export default class StorageEstimateModule extends Module<Client> {
 			async (target, receiver, args) => {
 				// (a Storage Access handle's is the first-party key's, and
 				// natively details nothing)
-				const handle = storageRedirects.has(receiver);
-				const [that, key] = redirected(receiver, client.nativeKey);
+				const entry =
+					typeof receiver === 'object' && receiver !== null
+						? storageRedirects.get(receiver)
+						: undefined;
+				const handle = entry !== undefined;
+				const that = entry ? entry[0] : receiver;
+				const key = entry ? entry[1] : client.nativeKey;
 				// (a deferred part, ../storageUsage.ts, made before the browser is
 				// asked: without it the promise rejects)
 				const usageOf = idbSizeParts.storageUsage!();
@@ -110,8 +124,8 @@ export default class StorageEstimateModule extends Module<Client> {
 			(granted: number) =>
 				Reflect.apply(
 					ownEstimate,
-					Reflect.apply(storageOf!, that, []),
-					[],
+					Reflect.apply(storageOf!, that, EMPTY),
+					EMPTY,
 				).then((estimate: StorageEstimate) =>
 					Reflect.apply(
 						success as Function,
@@ -126,10 +140,7 @@ export default class StorageEstimateModule extends Module<Client> {
 				string,
 				Function
 			>;
-			for (const [name, at] of [
-				['queryUsageAndQuota', 0],
-				['requestQuota', 1],
-			] as const)
+			for (const [name, at] of QUOTA_METHODS)
 				quotas[name] = proxyModule.wrapFunction(
 					quotas[name],
 					(target, that, args) => {
@@ -143,24 +154,24 @@ export default class StorageEstimateModule extends Module<Client> {
 					},
 				);
 		};
-		if (storageOf)
-			for (const name of [
-				'webkitTemporaryStorage',
-				'webkitPersistentStorage',
-			]) {
+		if (storageOf) {
+			const deprecatedGet = (
+				target: Function,
+				that: unknown,
+				args: unknown[],
+			) => {
+				const deprecated = Reflect.apply(target, that, args);
+				if (!hooked && deprecated) hook(deprecated, that);
+				return deprecated;
+			};
+			for (const name of DEPRECATED_STORAGES) {
 				const descriptor = Reflect.getOwnPropertyDescriptor(navigator, name);
 				if (!descriptor?.get) continue;
 				Reflect.defineProperty(navigator, name, {
 					...descriptor,
-					get: proxyModule.wrapFunction(
-						descriptor.get,
-						(target, that, args) => {
-							const deprecated = Reflect.apply(target, that, args);
-							if (!hooked && deprecated) hook(deprecated, that);
-							return deprecated;
-						},
-					),
+					get: proxyModule.wrapFunction(descriptor.get, deprecatedGet),
 				});
 			}
+		}
 	}
 }
