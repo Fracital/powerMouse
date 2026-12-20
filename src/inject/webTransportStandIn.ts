@@ -37,47 +37,47 @@ const HTTP_SPACE = /^[\t\n\r ]+|[\t\n\r ]+$/g;
  * word (measured on 157): Fetch's forbidden request headers, and
  * user-agent
  */
-const DROPPED = [
-	'accept-charset',
-	'accept-encoding',
-	'access-control-request-headers',
-	'access-control-request-method',
-	'connection',
-	'content-length',
-	'cookie',
-	'cookie2',
-	'date',
-	'dnt',
-	'expect',
-	'host',
-	'keep-alive',
-	'origin',
-	'referer',
-	'set-cookie',
-	'te',
-	'trailer',
-	'transfer-encoding',
-	'upgrade',
-	'via',
-	'user-agent',
-];
-const OVERRIDES = [
-	'x-http-method',
-	'x-http-method-override',
-	'x-method-override',
-];
-const dropped = (name: string, value: string) =>
-	DROPPED.includes(name) ||
-	name.startsWith('sec-') ||
-	name.startsWith('proxy-') ||
-	(OVERRIDES.includes(name) &&
-		value
-			.split(',')
-			.some((method) =>
-				['connect', 'trace', 'track'].includes(
-					method.replace(HTTP_SPACE, '').toLowerCase(),
-				),
-			));
+const DROPPED: Record<string, true> = {
+	__proto__: null,
+	'accept-charset': true,
+	'accept-encoding': true,
+	'access-control-request-headers': true,
+	'access-control-request-method': true,
+	connection: true,
+	'content-length': true,
+	cookie: true,
+	cookie2: true,
+	date: true,
+	dnt: true,
+	expect: true,
+	host: true,
+	'keep-alive': true,
+	origin: true,
+	referer: true,
+	'set-cookie': true,
+	te: true,
+	trailer: true,
+	'transfer-encoding': true,
+	upgrade: true,
+	via: true,
+	'user-agent': true,
+} as unknown as Record<string, true>;
+const dropped = (name: string, value: string) => {
+	if (DROPPED[name] || name.startsWith('sec-') || name.startsWith('proxy-'))
+		return true;
+	if (
+		name !== 'x-http-method' &&
+		name !== 'x-http-method-override' &&
+		name !== 'x-method-override'
+	)
+		return false;
+	const parts = value.split(',');
+	for (let i = 0; i < parts.length; i++) {
+		const m = parts[i].replace(HTTP_SPACE, '').toLowerCase();
+		if (m === 'connect' || m === 'trace' || m === 'track') return true;
+	}
+	return false;
+};
 /** the errors a session ends with: their `source` reads 'session' */
 let sessionErrors: WeakSet<object>;
 
@@ -157,6 +157,21 @@ const OUTGOING_AGE = 2;
 const INCOMING_BUFFER = 3;
 const OUTGOING_BUFFER = 4;
 
+const isObject = (value: unknown) =>
+	(typeof value === 'object' && value !== null) || typeof value === 'function';
+const EMPTY: [] = [];
+const NUMBER_ARG: [string] = ['number'];
+const PRIMITIVE_METHODS = ['valueOf', 'toString'] as const;
+const HOOK_PARTS = ['get', 'set', 'value'] as const;
+const CONGESTION_CONTROLS = ['default', 'throughput', 'low-latency'];
+const READABLE_TYPES = ['bytes'];
+const HWM_ONE = { highWaterMark: 1 } as const;
+const CHROME_RE = /Chrome\/(\d+)/;
+const NON_LATIN1_RE = /[\u0100-\uffff]/;
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_BAD_RE = /[\0\r\n]/;
+const PROTOCOL_BAD_RE = /[^\x20-\x7e]/;
+
 export function standIn(
 	client: Client,
 	Native: Function,
@@ -185,8 +200,7 @@ export function standIn(
 	// it, one asked for without a connection is refused at once) and takes
 	// other ages for the datagrams (measured on 152 to 156)
 	const modern =
-		Number(/Chrome\/(\d+)/.exec(String(realm.navigator?.userAgent))?.[1]) >=
-		155;
+		Number(CHROME_RE.exec(String(realm.navigator?.userAgent))?.[1]) >= 155;
 
 	// (the browser's stack names the refusal alone, its message what refused)
 	const failed = (
@@ -229,10 +243,7 @@ export function standIn(
 		context: string,
 		each: (item: unknown) => T,
 	): T[] => {
-		if (
-			value === null ||
-			(typeof value !== 'object' && typeof value !== 'function')
-		)
+		if (!isObject(value))
 			throw failed(
 				context,
 				'The provided value cannot be converted to a sequence.',
@@ -247,7 +258,7 @@ export function standIn(
 		// Chrome does: it calls none of the iteration natives, which the page
 		// may have replaced (access-tamper)
 		const iterator = (
-			isArray(value) ? ownIterable(value) : Reflect.apply(method, value, [])
+			isArray(value) ? ownIterable(value) : Reflect.apply(method, value, EMPTY)
 		) as Iterator<unknown>;
 		const out: T[] = [];
 		for (;;) {
@@ -256,13 +267,11 @@ export function standIn(
 			out.push(each(step.value));
 		}
 	};
-	const isObject = (value: unknown) =>
-		typeof value === 'object' || typeof value === 'function';
 	/** an ArrayBuffer or a view of any realm */
 	const isBuffer = (value: unknown) => {
 		if (isView(value)) return true;
 		try {
-			Reflect.apply(bufferLength, value, []);
+			Reflect.apply(bufferLength, value, EMPTY);
 			return true;
 		} catch (error) {
 			return false;
@@ -328,13 +337,13 @@ export function standIn(
 				}
 				throw failed(context, text);
 			}
-			const made: unknown = Reflect.apply(exotic, value, ['number']);
+			const made: unknown = Reflect.apply(exotic, value, NUMBER_ARG);
 			if (!isObject(made)) return made;
 		} else
-			for (const name of ['valueOf', 'toString']) {
+			for (const name of PRIMITIVE_METHODS) {
 				const method = given[name];
 				if (typeof method !== 'function') continue;
-				const made: unknown = Reflect.apply(method, value, []);
+				const made: unknown = Reflect.apply(method, value, EMPTY);
 				if (!isObject(made)) return made;
 			}
 		throw failed(context, 'Cannot convert object to primitive value');
@@ -373,14 +382,14 @@ export function standIn(
 	/** a WebIDL ByteString of the page's value */
 	const byteString = (value: unknown, context: string) => {
 		const text = primitive(value, context) as string;
-		if (/[\u0100-\uffff]/.test(text))
+		if (NON_LATIN1_RE.test(text))
 			throw failed(context, 'String contains non ISO-8859-1 code point.');
 		return text;
 	};
 	/** `headers`: (record<ByteString, ByteString> or sequence<sequence<ByteString>>), read as Chrome reads it */
 	const headerList = (value: unknown, context: string): string[][] => {
 		if (value === undefined) return [];
-		if (value === null || !isObject(value))
+		if (!isObject(value))
 			throw failed(
 				context,
 				notOfType(
@@ -441,15 +450,15 @@ export function standIn(
 				);
 			return text;
 		};
-		enumOption('congestionControl', 'WebTransportCongestionControl', [
-			'default',
-			'throughput',
-			'low-latency',
-		]);
+		enumOption(
+			'congestionControl',
+			'WebTransportCongestionControl',
+			CONGESTION_CONTROLS,
+		);
 		const readableType = enumOption(
 			'datagramsReadableType',
 			'ReadableStreamType',
-			['bytes'],
+			READABLE_TYPES,
 		);
 		const headers = readsOption('headers')
 			? headerList(given.headers, from('headers'))
@@ -503,10 +512,9 @@ export function standIn(
 		let reserved = false;
 		for (const pair of given) {
 			if (pair.length !== 2) throw failed(context, 'Invalid value');
-			if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(pair[0]))
-				throw failed(context, 'Invalid name');
+			if (!HEADER_NAME_RE.test(pair[0])) throw failed(context, 'Invalid name');
 			const value = pair[1].replace(HTTP_SPACE, '');
-			if (/[\0\r\n]/.test(value)) throw failed(context, 'Invalid value');
+			if (HEADER_BAD_RE.test(value)) throw failed(context, 'Invalid value');
 			const name = pair[0].toLowerCase();
 			if (name === 'wt-available-protocols') reserved = true;
 			if (dropped(name, value)) continue;
@@ -574,7 +582,7 @@ export function standIn(
 								});
 							},
 						},
-						{ highWaterMark: 1 },
+						HWM_ONE,
 					)
 				: part === 0
 					? new realm.ReadableStream({
@@ -584,7 +592,7 @@ export function standIn(
 								session.live?.pull() ??
 								new Promise<void>((resolve) => (session.pending = resolve)),
 						})
-					: new realm.ReadableStream({ start }, { highWaterMark: 1 }));
+					: new realm.ReadableStream({ start }, HWM_ONE));
 	};
 
 	const construct = (args: unknown[], newTarget: Function) => {
@@ -629,7 +637,7 @@ export function standIn(
 		const seen: string[] = [];
 		for (const name of protocols) {
 			if (name === '') throw syntax('Protocol name cannot be empty.');
-			if (/[^\x20-\x7e]/.test(name))
+			if (PROTOCOL_BAD_RE.test(name))
 				throw syntax('Protocol name contains invalid characters.');
 			if (name.length >= 512)
 				throw syntax('Protocol name is longer than 512 bytes.');
@@ -656,7 +664,7 @@ export function standIn(
 			anticipated,
 			datagramBytes,
 		};
-		const made = Reflect.construct(Object, [], newTarget) as object;
+		const made = Reflect.construct(Object, EMPTY, newTarget) as object;
 		sessions.set(made, session);
 		if (refused) {
 			// as the browser ends one: `ready`, then `closed`, and nothing else
@@ -778,7 +786,7 @@ export function standIn(
 			// a member this browser does not have
 			if (!descriptor) continue;
 			const parts = impl[key];
-			for (const part of ['get', 'set', 'value'] as const) {
+			for (const part of HOOK_PARTS) {
 				const own = parts[part];
 				const native = descriptor[part] as Function | undefined;
 				if (!own || typeof native !== 'function') continue;
@@ -832,8 +840,8 @@ export function standIn(
 				session.live && errorResponse && headersOf
 					? (session.responseHeaders ??= Reflect.apply(
 							headersOf,
-							Reflect.apply(errorResponse, ResponseOf, []),
-							[],
+							Reflect.apply(errorResponse, ResponseOf, EMPTY),
+							EMPTY,
 						) as object)
 					: null,
 		},
@@ -847,7 +855,7 @@ export function standIn(
 				if (!session.datagrams) {
 					session.datagrams = Reflect.construct(
 						Object,
-						[],
+						EMPTY,
 						realm.WebTransportDatagramDuplexStream,
 					) as object;
 					duplexes.set(session.datagrams, session);
@@ -859,26 +867,33 @@ export function standIn(
 		incomingUnidirectionalStreams: part(3),
 		close: {
 			value: (session: Session, info?: unknown) => {
-				const read: unknown[] = [0, ''];
+				let closeCode: unknown = 0;
+				let reason = '';
 				if (info !== undefined && info !== null) {
 					const context = "execute 'close' on 'WebTransport'";
 					if (!isObject(info))
 						throw failed(context, notOfType('WebTransportCloseInfo'));
 					// read as the browser reads them, for what a getter does
-					['closeCode', 'reason'].forEach((name, index) => {
-						const value = (info as Record<string, unknown>)[name];
-						if (value !== undefined)
-							read[index] = primitive(
-								value,
-								reading(context, name, 'WebTransportCloseInfo'),
-								index ? 'string' : 'number',
-							);
-					});
+					const given = info as Record<string, unknown>;
+					const code = given.closeCode;
+					if (code !== undefined)
+						closeCode = primitive(
+							code,
+							reading(context, 'closeCode', 'WebTransportCloseInfo'),
+							'number',
+						);
+					const text = given.reason;
+					if (text !== undefined)
+						reason = primitive(
+							text,
+							reading(context, 'reason', 'WebTransportCloseInfo'),
+							'string',
+						) as string;
 				}
 				if (session.live && !session.over)
 					return session.live.close(
-						Number(read[0]) >>> 0,
-						(read[1] as string).toWellFormed(),
+						Number(closeCode) >>> 0,
+						reason.toWellFormed(),
 					);
 				end(session, 'close() is called while connecting.');
 			},

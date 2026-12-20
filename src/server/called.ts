@@ -95,6 +95,13 @@ const DONE_KEPT = 1024;
 const REDIRECTS = [301, 302, 303, 307, 308];
 /** the longest URL a call names */
 const MAX_URL = 32_768;
+const NUMERIC_SEARCH_RE = /^\?\d+$/;
+const MEDIA_MIME_RE = /^(?:image|audio|video)\//i;
+const ONCE: AddEventListenerOptions = { once: true };
+const returnFalse = () => false;
+const returnNull = () => null;
+const STATUS_502: ResponseInit = { status: 502 };
+const STATUS_403: ResponseInit = { status: 403 };
 
 /** a controller of this worker, as far as dialing goes */
 export interface Dialer {
@@ -118,6 +125,7 @@ const calling = new Map<string, Chain>();
 const done = new Set<string>();
 
 function sweep<T extends { expires: number }>(map: Map<string, T>) {
+	if (!map.size) return;
 	const now = Date.now();
 	for (const [id, permit] of map) if (permit.expires <= now) map.delete(id);
 }
@@ -504,9 +512,28 @@ export function isCallPage(url: string): boolean {
 	return (
 		parsed.origin === self.location.origin &&
 		isCallPagePath(parsed.pathname) &&
-		(parsed.search === '' || /^\?\d+$/.test(parsed.search))
+		(parsed.search === '' || NUMERIC_SEARCH_RE.test(parsed.search))
 	);
 }
+
+const CALL_PAGE_INIT: ResponseInit = {
+	headers: {
+		'content-type': 'text/html; charset=utf-8',
+		'cache-control': 'no-store',
+		// a host page that is cross-origin isolated embeds it
+		'cross-origin-embedder-policy': 'require-corp',
+		'cross-origin-resource-policy': 'cross-origin',
+		// served from a site's own origin (a slot of the site pool), its
+		// own process: Chrome keys a process by site unless the first
+		// document of the origin asks for its origin (on the host's own
+		// origin it changes nothing)
+		'origin-agent-cluster': '?1',
+		// (no referrer policy of its own: the call's fetch carries the
+		// route of the document the navigation leaves as its referrer,
+		// which the worker reads, and the written document keeps the
+		// policy container of the page, which its own policy changes)
+	},
+};
 
 /** the answer to a navigation to the call page at `pathname`, null when there is none */
 export function callPageResponse(pathname: string): Response | null {
@@ -523,24 +550,7 @@ export function callPageResponse(pathname: string): Response | null {
 			file ? [...origins, 'null'] : [...origins],
 			emulated ? `${self.location.origin}${pathname}` : null,
 		),
-		{
-			headers: {
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'no-store',
-				// a host page that is cross-origin isolated embeds it
-				'cross-origin-embedder-policy': 'require-corp',
-				'cross-origin-resource-policy': 'cross-origin',
-				// served from a site's own origin (a slot of the site pool), its
-				// own process: Chrome keys a process by site unless the first
-				// document of the origin asks for its origin (on the host's own
-				// origin it changes nothing)
-				'origin-agent-cluster': '?1',
-				// (no referrer policy of its own: the call's fetch carries the
-				// route of the document the navigation leaves as its referrer,
-				// which the worker reads, and the written document keeps the
-				// policy container of the page, which its own policy changes)
-			},
-		},
+		CALL_PAGE_INIT,
 	);
 }
 
@@ -548,6 +558,10 @@ export function callPageResponse(pathname: string): Response | null {
 const HOLD_MS = CALL_WAIT_MS + 15_000;
 /** a hold's query: `?hold=` and the document's name for it */
 const HOLD_SHAPE = /^\?hold=[0-9a-f-]{1,64}$/;
+const HOLD_RESPONSE_INIT: ResponseInit = {
+	status: 204,
+	headers: { 'cache-control': 'no-store' },
+};
 
 /**
  * An image a called document loads while a frame of it is called before
@@ -558,26 +572,23 @@ const HOLD_SHAPE = /^\?hold=[0-9a-f-]{1,64}$/;
  */
 function callHold(event: FetchEvent, pathname: string): boolean {
 	const { request } = event;
+	if (request.method !== 'GET' || request.destination !== 'image') return false;
+	const queryAt = request.url.indexOf('?');
 	if (
-		request.method !== 'GET' ||
-		request.destination !== 'image' ||
-		!HOLD_SHAPE.test(new URL(request.url).search) ||
-		!isCallPagePath(pathname)
+		queryAt === -1 ||
+		!request.url.startsWith('?hold=', queryAt) ||
+		!isCallPagePath(pathname) ||
+		!HOLD_SHAPE.test(request.url.slice(queryAt))
 	)
 		return false;
 	event.respondWith(
 		new Promise<Response>((resolve) => {
 			const done = () => {
 				clearTimeout(timer);
-				resolve(
-					new Response(null, {
-						status: 204,
-						headers: { 'cache-control': 'no-store' },
-					}),
-				);
+				resolve(new Response(null, HOLD_RESPONSE_INIT));
 			};
 			const timer = setTimeout(done, HOLD_MS);
-			request.signal?.addEventListener('abort', done, { once: true });
+			request.signal?.addEventListener('abort', done, ONCE);
 		}),
 	);
 	return true;
@@ -623,7 +634,7 @@ export function callable(
 function view<T extends object>(target: T, own: Record<string, unknown>): T {
 	return new Proxy(target, {
 		get(object, key) {
-			if (typeof key === 'string' && key in own) return own[key];
+			if (typeof key === 'string' && Object.hasOwn(own, key)) return own[key];
 			const value = Reflect.get(object, key, object);
 			return typeof value === 'function' ? value.bind(object) : value;
 		},
@@ -736,8 +747,8 @@ export async function calledEvent(
 export async function answerOf(
 	event: FetchEvent,
 	realURL: (url: string) => string | null,
-	isPoolOrigin: (origin: string) => boolean = () => false,
-	resourceRoute: (routed: string, real: string) => string | null = () => null,
+	isPoolOrigin: (origin: string) => boolean = returnFalse,
+	resourceRoute: (routed: string, real: string) => string | null = returnNull,
 ): Promise<Response> {
 	const answer = (event as FetchEvent & { answered?: Promise<Response> | null })
 		.answered;
@@ -753,7 +764,7 @@ export async function answerOf(
 		response = await answer;
 	} catch (error) {
 		finish();
-		return new Response(null, { status: 502 });
+		return new Response(null, STATUS_502);
 	}
 	if (
 		!chain ||
@@ -762,7 +773,7 @@ export async function answerOf(
 	) {
 		finish();
 		void response.body?.cancel();
-		return new Response(null, { status: 403 });
+		return new Response(null, STATUS_403);
 	}
 	const redirect =
 		REDIRECTS.includes(response.status) && response.headers.get('location');
@@ -791,7 +802,7 @@ export async function answerOf(
 		}
 		finish();
 		void response.body?.cancel();
-		return new Response(null, { status: 403 });
+		return new Response(null, STATUS_403);
 	}
 	finish();
 	const url = realURL(event.request.url);
@@ -803,7 +814,7 @@ export async function answerOf(
 	headers.delete(CALLED_RESOURCE_HEADER);
 	if (
 		event.request.method === 'GET' &&
-		/^(?:image|audio|video)\//i.test(headers.get('content-type') ?? '')
+		MEDIA_MIME_RE.test(headers.get('content-type') ?? '')
 	) {
 		const routed = resourceRoute(event.request.url, url);
 		if (routed) headers.set(CALLED_RESOURCE_HEADER, routed);
