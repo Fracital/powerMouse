@@ -64,6 +64,9 @@ const noted = new WeakMap<object, ResponseFacts>();
  */
 export function chromeProtocol(version: unknown): string | null {
 	if (typeof version !== 'string') return null;
+	if (version === '2' || version === 'h2') return 'h2';
+	if (version === '1.1') return 'http/1.1';
+	if (version === '3' || version === 'h3') return 'h3';
 	switch (
 		version
 			.trim()
@@ -182,8 +185,20 @@ export function noteFacts(response: TransferrableResponse) {
  * with private fields refuses a `this` that is not itself.
  */
 export function notingFacts(transport: ProxyTransport): ProxyTransport {
-	const request: ProxyTransport['request'] = async (...args) => {
-		const response = await transport.request(...args);
+	const request: ProxyTransport['request'] = async (
+		remote,
+		method,
+		body,
+		headers,
+		signal,
+	) => {
+		const response = await transport.request(
+			remote,
+			method,
+			body,
+			headers,
+			signal,
+		);
 		noteFacts(response);
 		return response;
 	};
@@ -209,26 +224,27 @@ const figure = (time: number | undefined) =>
 export function connectionMark(times: ConnectionTimes): string {
 	return times.reused
 		? `r_${figure(times.requestStart)}`
-		: CONNECTION_STEPS.map((step) => figure(times[step])).join('_');
+		: `${figure(times.dnsStart)}_${figure(times.dnsEnd)}_${figure(times.connectStart)}_${figure(times.secureStart)}_${figure(times.connectEnd)}_${figure(times.requestStart)}`;
 }
+
+const parseMarkTime = (part: string | undefined) =>
+	part !== undefined && /^\d+(\.\d+)?$/.test(part) ? Number(part) : undefined;
 
 /** CONNECTION_MARKER's description read back; null when it is not one */
 export function readConnectionMark(text: string): ConnectionTimes | null {
-	const parts = text.split('_');
-	const time = (part: string | undefined) =>
-		part !== undefined && /^\d+(\.\d+)?$/.test(part) ? Number(part) : undefined;
-	if (parts[0] === 'r') {
-		if (parts.length !== 2) return null;
-		const requestStart = time(parts[1]);
+	if (text.startsWith('r_')) {
+		if (text.indexOf('_', 2) !== -1) return null;
+		const requestStart = parseMarkTime(text.slice(2));
 		return requestStart === undefined
 			? { reused: true }
 			: { reused: true, requestStart };
 	}
+	const parts = text.split('_');
 	if (parts.length !== CONNECTION_STEPS.length) return null;
 	const times: ConnectionTimes = { reused: false };
-	CONNECTION_STEPS.forEach((step, index) => {
-		const value = time(parts[index]);
-		if (value !== undefined) times[step] = value;
-	});
+	for (let index = 0; index < CONNECTION_STEPS.length; index++) {
+		const value = parseMarkTime(parts[index]);
+		if (value !== undefined) times[CONNECTION_STEPS[index]] = value;
+	}
 	return times;
 }

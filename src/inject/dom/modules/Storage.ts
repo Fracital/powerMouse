@@ -89,6 +89,10 @@ const dropCaches = () => {
 	for (const cache of readCaches.values())
 		(cache as { version: string }).version = LEFT;
 };
+/** proxy storageArea values attached to StorageEvent instances */
+const storageAreas = new WeakMap<object, object>();
+/** every proxied Storage instance across frames in this bundle */
+const allStorageProxies = new WeakSet<object>();
 
 export default class StorageModule extends Module<DocumentClient> {
 	apply() {
@@ -932,6 +936,7 @@ export default class StorageModule extends Module<DocumentClient> {
 
 			instances.add(storage);
 			instances.add(proxy);
+			allStorageProxies.add(proxy);
 			natives.set(proxy, storage);
 
 			return proxy;
@@ -1112,9 +1117,88 @@ export default class StorageModule extends Module<DocumentClient> {
 		dropBrowserEvents();
 		addDocumentOpenListener(global, dropBrowserEvents);
 
+		// Hook StorageEvent so proxied Storage objects are accepted in
+		// new StorageEvent(type, { storageArea }) and initStorageEvent(...)
+		// and returned from StorageEvent.prototype.storageArea.
+		const NativeStorageEvent = pageGlobal.StorageEvent;
+		if (NativeStorageEvent) {
+			const storageEventProto = NativeStorageEvent.prototype;
+			const storageAreaDesc = Reflect.getOwnPropertyDescriptor(
+				storageEventProto,
+				'storageArea',
+			);
+			if (storageAreaDesc?.get)
+				Reflect.defineProperty(storageEventProto, 'storageArea', {
+					...storageAreaDesc,
+					get: proxyModule.wrapFunction(
+						storageAreaDesc.get,
+						(target, that, args) => {
+							const nativeVal = Reflect.apply(target, that, args);
+							return storageAreas.get(that) ?? nativeVal;
+						},
+					),
+				});
+			if (typeof storageEventProto.initStorageEvent === 'function')
+				storageEventProto.initStorageEvent = proxyModule.wrapFunction(
+					storageEventProto.initStorageEvent,
+					(target, that, args) => {
+						const area = args[7];
+						if (
+							args.length >= 8 &&
+							typeof area === 'object' &&
+							area !== null &&
+							allStorageProxies.has(area)
+						) {
+							const result = Reflect.apply(target, that, [
+								...args.slice(0, 7),
+								null,
+								...args.slice(8),
+							]);
+							storageAreas.set(that, area);
+							return result;
+						}
+						const result = Reflect.apply(target, that, args);
+						storageAreas.delete(that);
+						return result;
+					},
+				);
+			pageGlobal.StorageEvent = proxyModule.wrapFunction(
+				NativeStorageEvent,
+				(target, _that, args, newTarget) => {
+					const init = args[1];
+					if (typeof init === 'object' && init !== null) {
+						const area = (init as { storageArea?: unknown }).storageArea;
+						if (
+							typeof area === 'object' &&
+							area !== null &&
+							allStorageProxies.has(area)
+						) {
+							const event = Reflect.construct(
+								target,
+								[
+									args[0],
+									Object.create(init, {
+										storageArea: {
+											value: null,
+											enumerable: true,
+											configurable: true,
+										},
+									}),
+								],
+								newTarget,
+							);
+							storageAreas.set(event, area);
+							return event;
+						}
+					}
+					return Reflect.construct(target, args, newTarget);
+				},
+				true,
+			);
+		}
+
 		// changes made by the other documents of this origin arrive from the
-		// service worker; the area must be our own object, which the event's
-		// dictionary would reject, so it is set on the event afterwards
+		// service worker; storageArea is attached through storageAreas above
 		client.onServiceWorkerMessage((data) => {
 			// Clear-Site-Data "storage": the legacy file system's directory of
 			// the key, which the worker cannot reach (any window drops it)
@@ -1148,16 +1232,13 @@ export default class StorageModule extends Module<DocumentClient> {
 			// stamp this document could not see
 			changed(`${client.directory}${change.store}/`, false);
 			if (change.quiet || change.store !== 'localStorage') return;
-			const event = new pageGlobal.StorageEvent('storage', {
+			const event = new NativeStorageEvent('storage', {
 				key: change.key,
 				oldValue: change.oldValue,
 				newValue: change.newValue,
 				url: change.url ?? here(),
 			});
-			Reflect.defineProperty(event, 'storageArea', {
-				value: localStorage,
-				configurable: true,
-			});
+			storageAreas.set(event, localStorage);
 			pageGlobal.dispatchEvent(event);
 		});
 
