@@ -31,8 +31,7 @@ import type {
 	WispWebTransportOptions,
 } from './wispWebTransport';
 
-const sleep = (ms: number) =>
-	new Promise<false>((resolve) => setTimeout(() => resolve(false), ms));
+const ignore = () => {};
 
 /** the SharedWorker's name: the transport worker's script runs the host under it */
 export const CARRIER_HOST_NAME = 'stomp-carrier';
@@ -146,9 +145,6 @@ export type ClientBound = {
 	/** the request the worker named so has to wait for a connection */
 	waiting: [string];
 };
-
-/** what the host's pool reads as HTTP/2 or HTTP/3 (socketPool.ts) */
-const MULTIPLEXED = new Set(['2', '3']);
 
 /**
  * The carrier host's socket pool and WebSocket gate, as a realm asks them
@@ -273,7 +269,7 @@ function hostedPool(
 			const release = () => {
 				if (released) return;
 				released = true;
-				rpc.call('release', ticket).catch(() => {});
+				rpc.call('release', ticket).catch(ignore);
 			};
 			return {
 				counted,
@@ -281,11 +277,15 @@ function hostedPool(
 					// as the host's group will read it: a counted request is to a
 					// group not known to multiplex
 					const holds =
-						counted && !released && !(version && MULTIPLEXED.has(version));
-					rpc
-						.call('learn', { ticket, version, line: !!line, holds })
-						.then((told) => told && line?.(told))
-						.catch(() => {});
+						counted && !released && version !== '2' && version !== '3';
+					const call = rpc.call('learn', {
+						ticket,
+						version,
+						line: !!line,
+						holds,
+					});
+					if (line) call.then((told) => told && line(told)).catch(ignore);
+					else call.catch(ignore);
 					if (!holds) released = true;
 					return holds;
 				},
@@ -293,7 +293,7 @@ function hostedPool(
 			};
 		},
 		requeue(id, urgency) {
-			rpc.call('requeue', { id, urgency }).catch(() => {});
+			rpc.call('requeue', { id, urgency }).catch(ignore);
 		},
 		async admit(key) {
 			let pass: number | null;
@@ -304,8 +304,8 @@ function hostedPool(
 			}
 			if (pass === null) return null;
 			return {
-				connected: () => void rpc.call('connected', pass).catch(() => {}),
-				closed: () => void rpc.call('closed', pass).catch(() => {}),
+				connected: () => void rpc.call('connected', pass).catch(ignore),
+				closed: () => void rpc.call('closed', pass).catch(ignore),
 			};
 		},
 	};
@@ -334,7 +334,7 @@ export function startCarrierHost(script: URL): MessagePort | null {
 			// Chrome refuses the one that differs
 			extendedLifetime: true,
 		} as WorkerOptions);
-		worker.addEventListener('error', () => {});
+		worker.addEventListener('error', ignore);
 		watchPage(worker.port);
 		return worker.port;
 	} catch {
@@ -382,10 +382,20 @@ export async function askCarrierHost(
 	if (!link) return null;
 	if (!link.heard) {
 		if (link.slow) return null;
-		const answered = await Promise.race([link.ready, sleep(READY_MS)]);
-		if (!answered) {
-			link.slow = true;
-			return null;
+		let readyTimer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const answered = await Promise.race([
+				link.ready,
+				new Promise<false>((resolve) => {
+					readyTimer = setTimeout(() => resolve(false), READY_MS);
+				}),
+			]);
+			if (!answered) {
+				link.slow = true;
+				return null;
+			}
+		} finally {
+			clearTimeout(readyTimer);
 		}
 	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -404,10 +414,7 @@ export async function askCarrierHost(
 		]);
 		if (!given) {
 			// a rider that comes after all is let go
-			void asked.then(
-				(late) => late.port && endRider(late.port),
-				() => {},
-			);
+			void asked.then((late) => late.port && endRider(late.port), ignore);
 			return null;
 		}
 		return {
@@ -439,16 +446,18 @@ function riderCarrier(
 	let reading!: ReadableStreamDefaultController<ArrayBuffer>;
 	let ended = false;
 	const batches = given.batches === true;
-	const batch = new PacketBatch((packets) => {
-		if (!ended) port.postMessage(packets, packets);
-	});
+	const batch = batches
+		? new PacketBatch((packets) => {
+				if (!ended) port.postMessage(packets, packets);
+			})
+		: null;
 	let settle!: () => void;
 	let fail!: (error: Error) => void;
 	const done = new Promise<void>((resolve, reject) => {
 		settle = resolve;
 		fail = reject;
 	});
-	done.catch(() => {});
+	done.catch(ignore);
 	const finish = (lost: boolean) => {
 		if (ended) return;
 		ended = true;
@@ -467,7 +476,7 @@ function riderCarrier(
 	const close = () => {
 		if (ended) return;
 		try {
-			batch.flush();
+			batch?.flush();
 			port.postMessage(END);
 		} catch {
 			// gone already
@@ -496,11 +505,19 @@ function riderCarrier(
 	const pace = given.credit === true ? paceRider(port, feed.push) : null;
 	port.addEventListener('message', (event) => {
 		const data = event.data as unknown;
-		if (data instanceof ArrayBuffer || Array.isArray(data)) {
+		if (Array.isArray(data)) {
 			if (ended) return;
-			const packets = Array.isArray(data) ? (data as ArrayBuffer[]) : [data];
+			const packets = data as ArrayBuffer[];
 			if (pace) pace.take(packets);
-			else for (const packet of packets) feed.push(packet);
+			else {
+				for (let i = 0; i < packets.length; i++) feed.push(packets[i]);
+			}
+			return;
+		}
+		if (data instanceof ArrayBuffer) {
+			if (ended) return;
+			if (pace) pace.take([data]);
+			else feed.push(data);
 			return;
 		}
 		if (typeof data === 'object' && data !== null && 'end' in data) {
@@ -515,7 +532,7 @@ function riderCarrier(
 			if (ended) return;
 			pace?.sent(packet);
 			const own = ownBuffer(packet);
-			if (batches) batch.push(own);
+			if (batch) batch.push(own);
 			else port.postMessage(own, [own]);
 		},
 		close,

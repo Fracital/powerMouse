@@ -160,8 +160,11 @@ function setU32(bytes: Uint8Array, at: number, value: number) {
 	bytes[at + 2] = (value >>> 16) & 0xff;
 	bytes[at + 3] = (value >>> 24) & 0xff;
 }
-const same = (a: Uint8Array, b: Uint8Array) =>
-	a.length === b.length && a.every((byte, at) => byte === b[at]);
+function same(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
 /** a copy of `bytes` in a buffer of its own, to transfer */
 const own = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
@@ -235,6 +238,7 @@ class Rider {
 	/** bytes posted that it has not said it took */
 	#out = 0;
 	#held: ArrayBuffer[] = [];
+	#heldHead = 0;
 	#heldBytes = 0;
 	#drained: (() => void) | null = null;
 	/** its client takes a task's packets in one message */
@@ -269,10 +273,11 @@ class Rider {
 		port.addEventListener('message', (event) => {
 			const data = event.data as unknown;
 			if (data instanceof ArrayBuffer) relay.fromRider(this, data);
-			else if (Array.isArray(data))
-				for (const packet of data as ArrayBuffer[])
-					relay.fromRider(this, packet);
-			else if (data === END) relay.drop(this);
+			else if (Array.isArray(data)) {
+				const packets = data as ArrayBuffer[];
+				for (let i = 0; i < packets.length; i++)
+					relay.fromRider(this, packets[i]);
+			} else if (data === END) relay.drop(this);
 			else if (typeof (data as { took?: unknown } | null)?.took === 'number')
 				this.#took((data as { took: number }).took);
 		});
@@ -296,12 +301,17 @@ class Rider {
 		this.tookAt = performance.now();
 		this.#out = Math.max(0, this.#out - bytes);
 		while (
-			this.#held.length &&
-			this.#out + this.#held[0].byteLength <= RIDER_WINDOW
+			this.#heldHead < this.#held.length &&
+			this.#out + this.#held[this.#heldHead].byteLength <= RIDER_WINDOW
 		) {
-			const buffer = this.#held.shift()!;
+			const buffer = this.#held[this.#heldHead];
+			this.#held[this.#heldHead++] = undefined!;
 			this.#heldBytes -= buffer.byteLength;
 			this.#post(buffer);
+		}
+		if (this.#heldHead === this.#held.length) {
+			this.#held.length = 0;
+			this.#heldHead = 0;
 		}
 		if (!this.behind) this.#wake();
 	}
@@ -318,7 +328,8 @@ class Rider {
 		if (this.ended) return;
 		if (
 			this.#credit &&
-			(this.#held.length || this.#out + buffer.byteLength > RIDER_WINDOW)
+			(this.#heldHead < this.#held.length ||
+				this.#out + buffer.byteLength > RIDER_WINDOW)
 		) {
 			this.#held.push(buffer);
 			this.#heldBytes += buffer.byteLength;
@@ -329,25 +340,33 @@ class Rider {
 	/** the stream (its id) whose packets are most of what waits for it */
 	largestQueued(): number | null {
 		const bytes = new Map<number, number>();
-		for (const buffer of this.#held) {
+		for (let i = this.#heldHead; i < this.#held.length; i++) {
+			const buffer = this.#held[i];
 			const id = u32(new Uint8Array(buffer, 0, 5), 1);
 			if (id) bytes.set(id, (bytes.get(id) ?? 0) + buffer.byteLength);
 		}
 		let largest: number | null = null;
+		let largestBytes = -1;
 		for (const [id, n] of bytes)
-			if (largest === null || n > bytes.get(largest)!) largest = id;
+			if (n > largestBytes) {
+				largest = id;
+				largestBytes = n;
+			}
 		return largest;
 	}
 	/** what waits for it of stream `id`, dropped, and the stream's CLOSE posted with `reason` */
 	reset(id: number, reason: number) {
 		const kept: ArrayBuffer[] = [];
 		this.#heldBytes = 0;
-		for (const buffer of this.#held)
+		for (let i = this.#heldHead; i < this.#held.length; i++) {
+			const buffer = this.#held[i];
 			if (u32(new Uint8Array(buffer, 0, 5), 1) !== id) {
 				kept.push(buffer);
 				this.#heldBytes += buffer.byteLength;
 			}
+		}
 		this.#held = kept;
+		this.#heldHead = 0;
 		const close = new Uint8Array(6);
 		close[0] = CLOSE;
 		setU32(close, 1, id);
@@ -371,7 +390,13 @@ class Rider {
 	end(lost: boolean) {
 		if (this.ended) return;
 		// what waits for it goes first: the end comes after its packets
-		for (const buffer of this.#held.splice(0)) this.#post(buffer);
+		for (let i = this.#heldHead; i < this.#held.length; i++) {
+			const buffer = this.#held[i];
+			this.#held[i] = undefined!;
+			this.#post(buffer);
+		}
+		this.#held.length = 0;
+		this.#heldHead = 0;
 		this.#heldBytes = 0;
 		this.#batch?.flush();
 		this.ended = true;
@@ -546,7 +571,7 @@ class Relay {
 				if (done) break;
 				this.#fromRelay(value);
 				// a rider far behind holds the relay back (riderCarrier's pace), for a while
-				await this.#pace();
+				if (this.#anyBehind()) await this.#pace();
 			}
 		} catch {
 			// the carrier failed
@@ -554,6 +579,12 @@ class Relay {
 		let lost = false;
 		await open.ended.catch(() => (lost = true));
 		this.#gone(lost);
+	}
+
+	#anyBehind(): boolean {
+		for (const rider of this.#riders)
+			if (rider.behind && !rider.ended) return true;
+		return false;
 	}
 
 	/** a rider far behind holds the relay back, PAUSE_MAX_MS at most, while no other stream would wait for it */
@@ -655,7 +686,7 @@ class Relay {
 		}
 		const route = this.#routes.get(id);
 		if (!route) return;
-		const opening = this.#opening.get(id);
+		const opening = this.#opening.size ? this.#opening.get(id) : undefined;
 		const refused = type === CLOSE && bytes[5] === THROTTLED && !!opening;
 		if (opening) {
 			if (refused && opening.whole) {
