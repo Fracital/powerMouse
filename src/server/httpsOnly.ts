@@ -36,24 +36,30 @@ function remember<T extends { expires: number }>(
 	map: Map<string, T>,
 	key: string,
 	value: T,
+	now: number,
 ) {
-	const now = Date.now();
-	for (const [old, entry] of map) if (entry.expires <= now) map.delete(old);
-	map.delete(key);
-	if (map.size >= MOST) map.delete(map.keys().next().value!);
+	if (map.size) {
+		for (const [old, entry] of map) if (entry.expires <= now) map.delete(old);
+		map.delete(key);
+		if (map.size >= MOST) map.delete(map.keys().next().value!);
+	}
 	map.set(key, value);
 }
 
 /** the strict upgrade of the page at `from` went to the route `routed` */
 export function rememberHttpsOnlyUpgrade(routed: string, from: string) {
-	remember(upgrades, withoutHash(routed), {
-		from,
-		expires: Date.now() + KEPT_MS,
-	});
+	const now = Date.now();
+	remember(
+		upgrades,
+		withoutHash(routed),
+		{ from, expires: now + KEPT_MS },
+		now,
+	);
 }
 
 /** the http URL whose strict upgrade the route `routed` is, else null */
 export function httpsOnlyUpgradeOf(routed: string): string | null {
+	if (!upgrades.size) return null;
 	const entry = upgrades.get(withoutHash(routed));
 	return entry && entry.expires > Date.now() ? entry.from : null;
 }
@@ -63,9 +69,11 @@ export function httpsOnlyUpgradeOf(routed: string): string | null {
  * token is spent), else null
  */
 export function takeHttpsOnlyOffer(token: string): string | null {
+	if (!offers.size) return null;
 	const entry = offers.get(token);
+	if (!entry) return null;
 	offers.delete(token);
-	return entry && entry.expires > Date.now() ? entry.host : null;
+	return entry.expires > Date.now() ? entry.host : null;
 }
 
 const withoutHash = (url: string) => {
@@ -73,28 +81,36 @@ const withoutHash = (url: string) => {
 	return at < 0 ? url : url.slice(0, at);
 };
 
+const HTML_ENTITIES: Record<string, string> = {
+	'&': '&amp;',
+	'<': '&lt;',
+	'>': '&gt;',
+	'"': '&quot;',
+	"'": '&#39;',
+};
+const HTML_RE = /[&<>"']/g;
+const LITERAL_RE = /[<>&\u2028\u2029]/g;
+const TOKEN_BYTES = new Uint8Array(16);
+const HEX = '0123456789abcdef';
+
 const escapeHTML = (text: string) =>
-	text.replace(
-		/[&<>"']/g,
-		(c) =>
-			({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-				c
-			]!,
-	);
+	text.replace(HTML_RE, (c) => HTML_ENTITIES[c]!);
 
 /** a value in the page's script: nothing in it ends the script element */
 const literal = (value: unknown) =>
 	JSON.stringify(value).replace(
-		/[<>&\u2028\u2029]/g,
+		LITERAL_RE,
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
 	);
 
 function token(): string {
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
-	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
-		'',
-	);
+	crypto.getRandomValues(TOKEN_BYTES);
+	let out = '';
+	for (let i = 0; i < TOKEN_BYTES.length; i++) {
+		const b = TOKEN_BYTES[i];
+		out += HEX[b >> 4] + HEX[b & 15];
+	}
+	return out;
 }
 
 /**
@@ -111,7 +127,8 @@ export function httpsOnlyPage(
 ): Response {
 	const host = new URL(from).hostname;
 	const offer = token();
-	remember(offers, offer, { host, expires: Date.now() + KEPT_MS });
+	const now = Date.now();
+	remember(offers, offer, { host, expires: now + KEPT_MS }, now);
 	const script = `<script>(() => {
 	const called = window[${literal(CALLED_KEY)}];
 	const port = called && called.port;
