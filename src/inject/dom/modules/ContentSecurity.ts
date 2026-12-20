@@ -16,6 +16,7 @@ const nativeGetAttribute = Element.prototype.getAttribute;
 
 /** the fields of a violation that name URLs */
 const URL_FIELDS = ['documentURI', 'blockedURI', 'referrer', 'sourceFile'];
+const EMPTY: unknown[] = [];
 
 /**
  * The browser's own violations of the page's policy (src/csp.ts: the
@@ -43,7 +44,7 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		// since the realm's `Event` may be the inject's stand-in
 		let nativeTrusted: (() => boolean) | undefined;
 		for (
-			let proto: object | null = prototype;
+			let proto: object | null = Reflect.getPrototypeOf(prototype);
 			proto;
 			proto = Reflect.getPrototypeOf(proto)
 		) {
@@ -53,12 +54,14 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 				break;
 			}
 		}
-		const stop = global.Event.prototype.stopImmediatePropagation;
+		const eventPrototype = global.Event.prototype;
+		const stop = eventPrototype.stopImmediatePropagation;
 		const listen = global.EventTarget.prototype.addEventListener;
-		const nativeTarget = Reflect.getOwnPropertyDescriptor(
-			global.Event.prototype,
+		const targetDescriptor = Reflect.getOwnPropertyDescriptor(
+			eventPrototype,
 			'target',
-		)?.get;
+		);
+		const nativeTarget = targetDescriptor?.get;
 		const natives: ViolationNatives = {
 			policy: nativePolicy!,
 			blocked: nativeBlocked!,
@@ -76,7 +79,7 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		// event is stopped, so no proxy URL reaches the page.
 		const shows = (event: Event): boolean => {
 			try {
-				if (nativeTrusted && !Reflect.apply(nativeTrusted, event, []))
+				if (nativeTrusted && !Reflect.apply(nativeTrusted, event, EMPTY))
 					return true;
 				// none of the page's policies: a policy of the browser's alone
 				// (no part is made for it)
@@ -112,7 +115,7 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		});
 		if (nativePolicy && nativeBlocked && nativeDirective) {
 			const listener = (event: Event) => {
-				if (!shows(event)) Reflect.apply(stop, event, []);
+				if (!shows(event)) Reflect.apply(stop, event, EMPTY);
 			};
 			const register = () =>
 				Reflect.apply(listen, global, [
@@ -192,15 +195,10 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		// lists it saw one more key), and a hook on every event's target is
 		// paid only by a document that has such a violation.
 		if (nativeTarget) {
-			const eventPrototype = global.Event.prototype;
-			const descriptor = Reflect.getOwnPropertyDescriptor(
-				eventPrototype,
-				'target',
-			)!;
 			client.namesViolationTargets = () => {
 				client.namesViolationTargets = undefined;
 				Reflect.defineProperty(eventPrototype, 'target', {
-					...descriptor,
+					...targetDescriptor,
 					get: proxyModule.wrapFunction(
 						nativeTarget,
 						(target, that, args) =>
@@ -213,18 +211,23 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		// the document's nonce on an element of the page's (one its policy
 		// lets through by a hash or a host, which the browser's copy cannot
 		// judge: DocumentClient.codeNonce) is not the page's
-		for (const owner of [global.HTMLElement, global.SVGElement]) {
-			const descriptor = owner
-				? Reflect.getOwnPropertyDescriptor(owner.prototype, 'nonce')
-				: undefined;
-			if (!descriptor?.get) continue;
+		const nonceGetter = (target: Function, that: unknown, args: unknown[]) => {
+			const value = Reflect.apply(target, that, args);
+			return value !== '' && value === client.scriptNonce ? '' : value;
+		};
+		const hookNonce = (owner: { prototype: object } | undefined) => {
+			if (!owner) return;
+			const descriptor = Reflect.getOwnPropertyDescriptor(
+				owner.prototype,
+				'nonce',
+			);
+			if (!descriptor?.get) return;
 			Reflect.defineProperty(owner.prototype, 'nonce', {
 				...descriptor,
-				get: proxyModule.wrapFunction(descriptor.get, (target, that, args) => {
-					const value = Reflect.apply(target, that, args);
-					return value !== '' && value === client.scriptNonce ? '' : value;
-				}),
+				get: proxyModule.wrapFunction(descriptor.get, nonceGetter),
 			});
-		}
+		};
+		hookNonce(global.HTMLElement);
+		hookNonce(global.SVGElement);
 	}
 }

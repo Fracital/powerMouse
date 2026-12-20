@@ -40,17 +40,22 @@ export function trustTaggedViolations(
 		removeEventListener: Function;
 	};
 	const hook = (key: 'addEventListener' | 'removeEventListener') => {
+		const isAdd = key === 'addEventListener';
 		proto[key] = proxyModule.wrapFunction(proto[key], (target, that, args) => {
+			if (args[0] !== 'securitypolicyviolation')
+				return Reflect.apply(target, that, args);
 			const listener = args[1];
+			const wrapped =
+				typeof listener === 'function' ||
+				(typeof listener === 'object' && listener !== null)
+					? isAdd
+						? wrap(listener)
+						: wraps.get(listener)
+					: undefined;
 			return Reflect.apply(
 				target,
 				that,
-				args[0] === 'securitypolicyviolation' &&
-					(typeof listener === 'function' ||
-						(typeof listener === 'object' && listener !== null)) &&
-					(key === 'addEventListener' || wraps.has(listener))
-					? [args[0], wrap(listener), args[2]]
-					: args,
+				wrapped ? [args[0], wrapped, args[2]] : args,
 			);
 		});
 	};
