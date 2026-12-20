@@ -1,6 +1,7 @@
 import Module from '../../Module';
 import ProxyModule, { memberName } from '../../modules/Proxy';
 import { withStack } from '../../nativeErrors';
+import { LazyWeakMap, LazyWeakSet } from '../../ownCollections';
 import type DocumentClient from '../Client';
 import type { CredentialCallContext } from '../credentialCalls';
 import { deferred, passkeysPart } from '../deferred';
@@ -27,6 +28,10 @@ interface CredentialData {
 	id: string;
 	type: string;
 }
+
+const EMPTY: unknown[] = [];
+const IC_KEYS = ['token', 'isAutoSelected', 'configURL'] as const;
+const CRED_KEYS = ['id', 'type'] as const;
 
 /**
  * FedCM, emulated the way WebRTC is (the interfaces present and native-reading,
@@ -114,8 +119,8 @@ export default class CredentialsModule extends Module<DocumentClient> {
 			if (!abortedGet || !reasonGet || signal === null || signal === undefined)
 				return undefined;
 			try {
-				return Reflect.apply(abortedGet, signal, [])
-					? Reflect.apply(reasonGet, signal, [])
+				return Reflect.apply(abortedGet, signal, EMPTY)
+					? Reflect.apply(reasonGet, signal, EMPTY)
 					: undefined;
 			} catch (error) {
 				return undefined;
@@ -124,8 +129,8 @@ export default class CredentialsModule extends Module<DocumentClient> {
 
 		// --- the stand-in interfaces, reading as the browser's ---
 
-		const credentialData = new WeakMap<object, CredentialData>();
-		const loginData = new WeakSet<object>();
+		const credentialData = new LazyWeakMap<object, CredentialData>();
+		const loginData = new LazyWeakSet<object>();
 
 		// a getter of a native prototype, wrapped so it reads as the browser's
 		// (name, length, [native code]) and returns this document's own data for
@@ -134,7 +139,7 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		// native getter it wraps)
 		const credentialGetter = (target: Function, that: object) => {
 			const data = credentialData.get(that);
-			if (!data) return Reflect.apply(target, that, []);
+			if (!data) return Reflect.apply(target, that, EMPTY);
 			return data[memberName(target) as keyof CredentialData];
 		};
 		const wrappedGetter = (
@@ -192,13 +197,13 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		// credential of this document (and as ever for any other), so the
 		// stand-in's prototype has the browser's keys and no more.
 		const icPrototype = PageObject.create(NativeCredential.prototype);
-		for (const key of ['token', 'isAutoSelected', 'configURL'] as const)
+		for (const key of IC_KEYS)
 			Reflect.defineProperty(
 				icPrototype,
 				key,
 				wrappedGetter(NativeIdentityCredential.prototype, key),
 			);
-		for (const key of ['id', 'type'] as const)
+		for (const key of CRED_KEYS)
 			Reflect.defineProperty(
 				NativeCredential.prototype,
 				key,
@@ -376,7 +381,9 @@ export default class CredentialsModule extends Module<DocumentClient> {
 				Reflect.defineProperty(navigatorPrototype, 'login', {
 					...descriptor,
 					get: proxyModule.wrapFunction(descriptor.get, (target, that) =>
-						that === global.navigator ? login : Reflect.apply(target, that, []),
+						that === global.navigator
+							? login
+							: Reflect.apply(target, that, EMPTY),
 					),
 				});
 		}

@@ -22,6 +22,8 @@ import type { PermissionRequests } from './permissionCalls';
 
 // taken when the bundle loads: a device's getters are checked by their source
 const nativeToString = Function.prototype.toString;
+const hasOwn = Object.hasOwn;
+const EMPTY: unknown[] = [];
 
 // the permissions each site keeps that are policy-controlled features too
 // (default allowlist `self`, by their own names)
@@ -170,8 +172,11 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		const setItem = global.Storage?.prototype.setItem;
 		let known: Record<string, PermissionState> = {};
 		try {
-			if (mirror && getItem)
-				known = JSON.parse(Reflect.apply(getItem, mirror, [mirrorKey]) ?? '{}');
+			if (mirror && getItem) {
+				const raw = Reflect.apply(getItem, mirror, [mirrorKey]) as
+					string | null;
+				if (raw) known = JSON.parse(raw);
+			}
 		} catch (error) {
 			known = {};
 		}
@@ -190,8 +195,8 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		let features: Record<string, boolean> | null = null;
 		const states = ask<PermissionStates>({ op: 'states' }).then((answer) => {
 			if (answer) {
-				for (const [name, state] of Object.entries(answer.states))
-					remember(name, state);
+				for (const name in answer.states)
+					if (hasOwn(answer.states, name)) remember(name, answer.states[name]);
 				features = answer.features;
 			}
 			return answer;
@@ -220,13 +225,13 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			global.Document.prototype,
 			'featurePolicy',
 		)?.get;
-		const browserPolicy = new Map<string, boolean>();
+		const browserPolicy = new LazyMap<string, boolean>();
 		const browserAllows = (feature: string): boolean => {
 			let allows = browserPolicy.get(feature);
 			if (allows === undefined) {
 				allows = true;
 				try {
-					const policy = Reflect.apply(policyOf!, global.document, []) as {
+					const policy = Reflect.apply(policyOf!, global.document, EMPTY) as {
 						features(): string[];
 						allowsFeature(feature: string): boolean;
 					};
@@ -277,7 +282,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			Reflect.apply(addListener, status, [
 				'change',
 				(event: Event) => {
-					if (!ours.has(event)) Reflect.apply(stopImmediate, event, []);
+					if (!ours.has(event)) Reflect.apply(stopImmediate, event, EMPTY);
 				},
 			]);
 		};
@@ -303,7 +308,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 					else if (
 						asked === 'storage-access' &&
 						!client.nested &&
-						Reflect.apply(nativeState, status, []) === 'prompt'
+						Reflect.apply(nativeState, status, EMPTY) === 'prompt'
 					)
 						track(status, asked, 'granted');
 					else if (SIMULATED.includes(simulatedName(asked))) {
@@ -320,8 +325,8 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		const refresh = async () => {
 			const answer = await ask<PermissionStates>({ op: 'states' });
 			if (!answer) return;
-			for (const [name, state] of Object.entries(answer.states))
-				remember(name, state);
+			for (const name in answer.states)
+				if (hasOwn(answer.states, name)) remember(name, answer.states[name]);
 			features = answer.features;
 		};
 		// the requests themselves are a deferred part (./permissionCalls.ts),
@@ -363,7 +368,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			if (speakerPolicy === null)
 				try {
 					speakerPolicy = (
-						Reflect.apply(policyOf!, global.document, []) as {
+						Reflect.apply(policyOf!, global.document, EMPTY) as {
 							features(): string[];
 						}
 					)
@@ -412,7 +417,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			};
 			const settle = lazyInterface(client, 'Geolocation', () => {
 				const prototype = hook(
-					Reflect.apply(nativeGeolocation, global.navigator, []),
+					Reflect.apply(nativeGeolocation, global.navigator, EMPTY),
 				);
 				return prototype
 					? Reflect.getOwnPropertyDescriptor(prototype, 'constructor')?.value
@@ -473,7 +478,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 						return Reflect.apply(
 							browserNotifications!,
 							BrowserNotification,
-							[],
+							EMPTY,
 						) as string;
 					} catch (error) {
 						return 'default';
@@ -611,8 +616,8 @@ export default class PermissionsModule extends Module<DocumentClient> {
 				try {
 					name = Reflect.apply(
 						localName,
-						Reflect.apply(targetOf, event, []),
-						[],
+						Reflect.apply(targetOf, event, EMPTY),
+						EMPTY,
 					) as string;
 				} catch (error) {
 					return;
@@ -681,7 +686,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		});
 		// a watch's id is handed out at once: the browser's comes later
 		let nextId = 1;
-		const watches = new Map<number, number | null>();
+		const watches = new LazyMap<number, number | null>();
 		Reflect.defineProperty(prototype, 'watchPosition', {
 			...Reflect.getOwnPropertyDescriptor(prototype, 'watchPosition'),
 			value: proxyModule.wrapFunction(nativeWatch, (target, that, args) => {
@@ -808,7 +813,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		hook(global.InputDeviceInfo?.prototype, ['getCapabilities'], thrown);
 		hook(info, ['deviceId', 'groupId', 'label'], thrown, 'get');
 		const sinkId = (native: Function, that: unknown) => {
-			const id: unknown = Reflect.apply(native, that, []);
+			const id: unknown = Reflect.apply(native, that, EMPTY);
 			return typeof id === 'string' &&
 				id !== 'default' &&
 				id !== 'communications'
@@ -857,12 +862,12 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			navigator,
 			['mediaDevices'],
 			(native, that) => {
-				const media = Reflect.apply(native, that, []) as object | undefined;
+				const media = Reflect.apply(native, that, EMPTY) as object | undefined;
 				if (media && !watched) {
 					watched = true;
 					Reflect.apply(addListener, media, [
 						'devicechange',
-						(event: Event) => Reflect.apply(stopImmediate, event, []),
+						(event: Event) => Reflect.apply(stopImmediate, event, EMPTY),
 					]);
 				}
 				return media;
@@ -909,7 +914,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		// native getter: the hooked one watches it for the page (#mediaOf)
 		const mediaOf = this.#mediaOf;
 		const mediaDevices: unknown = mediaOf
-			? Reflect.apply(mediaOf, global.navigator, [])
+			? Reflect.apply(mediaOf, global.navigator, EMPTY)
 			: global.navigator.mediaDevices;
 		const enumerate = prototype.enumerateDevices;
 		const kindOf = Reflect.getOwnPropertyDescriptor(
