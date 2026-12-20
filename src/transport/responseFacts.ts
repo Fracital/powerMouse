@@ -57,6 +57,8 @@ export interface ResponseFacts {
 }
 
 const noted = new WeakMap<object, ResponseFacts>();
+const HTTP_PREFIX_RE = /^http\//;
+const MARK_TIME_RE = /^\d+(\.\d+)?$/;
 
 /**
  * The protocol a response came over as Chrome names it (nextHopProtocol),
@@ -67,12 +69,7 @@ export function chromeProtocol(version: unknown): string | null {
 	if (version === '2' || version === 'h2') return 'h2';
 	if (version === '1.1') return 'http/1.1';
 	if (version === '3' || version === 'h3') return 'h3';
-	switch (
-		version
-			.trim()
-			.toLowerCase()
-			.replace(/^http\//, '')
-	) {
+	switch (version.trim().toLowerCase().replace(HTTP_PREFIX_RE, '')) {
 		case '3':
 		case 'h3':
 			return 'h3';
@@ -97,7 +94,8 @@ export function connectionTimes(value: unknown): ConnectionTimes | null {
 	const given = value as Record<string, unknown>;
 	if (typeof given.reused !== 'boolean') return null;
 	const times: ConnectionTimes = { reused: given.reused };
-	for (const step of CONNECTION_STEPS) {
+	for (let i = 0; i < CONNECTION_STEPS.length; i++) {
+		const step = CONNECTION_STEPS[i];
 		const time = given[step];
 		if (typeof time === 'number' && Number.isFinite(time) && time >= 0)
 			times[step] = time;
@@ -111,8 +109,11 @@ export function laterConnection(
 	by: number,
 ): ConnectionTimes {
 	const later: ConnectionTimes = { reused: times.reused };
-	for (const step of CONNECTION_STEPS)
-		if (times[step] !== undefined) later[step] = times[step] + by;
+	for (let i = 0; i < CONNECTION_STEPS.length; i++) {
+		const step = CONNECTION_STEPS[i];
+		const val = times[step];
+		if (val !== undefined) later[step] = val + by;
+	}
 	return later;
 }
 
@@ -147,7 +148,7 @@ export function changedResponse<T extends object>(
 ): T {
 	const changed = { ...response, ...changes };
 	const counted = encodedBytesOf(response);
-	if (counted && !Object.prototype.hasOwnProperty.call(changes, 'encodedBytes'))
+	if (counted && !Object.hasOwn(changes, 'encodedBytes'))
 		Object.defineProperty(changed, 'encodedBytes', {
 			value: counted,
 			enumerable: false,
@@ -202,11 +203,18 @@ export function notingFacts(transport: ProxyTransport): ProxyTransport {
 		noteFacts(response);
 		return response;
 	};
+	const bound = new WeakMap<object, unknown>();
 	return new Proxy(transport, {
 		get(target, key) {
 			if (key === 'request') return request;
 			const value = Reflect.get(target, key, target);
-			return typeof value === 'function' ? value.bind(target) : value;
+			if (typeof value !== 'function') return value;
+			let cached = bound.get(value);
+			if (cached === undefined) {
+				cached = value.bind(target);
+				bound.set(value, cached);
+			}
+			return cached;
 		},
 		set(target, key, value) {
 			return Reflect.set(target, key, value, target);
@@ -228,7 +236,7 @@ export function connectionMark(times: ConnectionTimes): string {
 }
 
 const parseMarkTime = (part: string | undefined) =>
-	part !== undefined && /^\d+(\.\d+)?$/.test(part) ? Number(part) : undefined;
+	part && part !== 'x' && MARK_TIME_RE.test(part) ? Number(part) : undefined;
 
 /** CONNECTION_MARKER's description read back; null when it is not one */
 export function readConnectionMark(text: string): ConnectionTimes | null {

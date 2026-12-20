@@ -42,9 +42,26 @@ const MiB = 1024 * 1024;
 /** what may wait for the reader (carrierHost.ts RIDER_QUEUE_MAX) */
 export const HOLD_MAX = 64 * MiB;
 
-const header = (response: TransferrableResponse, name: string) => {
-	for (const [key, value] of response.headers)
-		if (key.toLowerCase() === name) return value;
+const DIGITS_RE = /^\s*\d+\s*$/;
+const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
+const ignore = () => {};
+
+const contentLengthOf = (
+	headers: TransferrableResponse['headers'],
+): string | null => {
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i];
+		const key = entry[0];
+		if (key.length !== 14) continue;
+		const c = key.charCodeAt(0);
+		if (
+			(c === 99 || c === 67) &&
+			(key === 'content-length' ||
+				key === 'Content-Length' ||
+				key.toLowerCase() === 'content-length')
+		)
+			return entry[1];
+	}
 	return null;
 };
 
@@ -63,15 +80,12 @@ export function boundedBody(
 	);
 	// one with windows of its own, or a transport that does not say
 	if (protocol === null || protocol === 'h2' || protocol === 'h3') return body;
-	const length = header(response, 'content-length');
-	if (
-		length !== null &&
-		/^\s*\d+\s*$/.test(length) &&
-		Number(length) <= HOLD_MAX
-	)
+	const length = contentLengthOf(response.headers);
+	if (length !== null && DIGITS_RE.test(length) && Number(length) <= HOLD_MAX)
 		return body;
 	const reader = body.getReader();
 	const queue: Uint8Array[] = [];
+	let queueHead = 0;
 	let queued = 0;
 	let ended = false;
 	let cancelled = false;
@@ -85,6 +99,7 @@ export function boundedBody(
 	const reset = () => {
 		const held = queued;
 		queue.length = 0;
+		queueHead = 0;
 		queued = 0;
 		failure = {
 			error: new TypeError(
@@ -95,7 +110,7 @@ export function boundedBody(
 			'warn',
 			`a response body's reader fell ${Math.round(held / MiB)} MB behind on a relay without stream credit: the body is reset`,
 		);
-		reader.cancel('the reader fell behind').catch(() => {});
+		reader.cancel('the reader fell behind').catch(ignore);
 	};
 	void (async () => {
 		try {
@@ -124,11 +139,16 @@ export function boundedBody(
 		{
 			async pull(controller) {
 				// (a cancel wakes a pull that waits, and it ends there)
-				while (!queue.length && !ended && !failure && !cancelled)
+				while (queueHead === queue.length && !ended && !failure && !cancelled)
 					await new Promise<void>((resolve) => (wake = resolve));
 				if (cancelled) return;
-				const chunk = queue.shift();
-				if (chunk) {
+				if (queueHead < queue.length) {
+					const chunk = queue[queueHead];
+					queue[queueHead++] = undefined!;
+					if (queueHead === queue.length) {
+						queue.length = 0;
+						queueHead = 0;
+					}
 					queued -= chunk.byteLength;
 					controller.enqueue(chunk);
 				} else if (failure) controller.error(failure.error);
@@ -137,11 +157,12 @@ export function boundedBody(
 			cancel(reason) {
 				cancelled = true;
 				queue.length = 0;
+				queueHead = 0;
 				queued = 0;
 				woken();
 				return reader.cancel(reason);
 			},
 		},
-		{ highWaterMark: 0 },
+		ZERO_HWM,
 	);
 }
