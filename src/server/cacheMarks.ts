@@ -14,18 +14,24 @@ export const CACHE_SECRET_KEY = 'cacheMarkSecret';
 /** how many characters of the digest a mark keeps (96 bits) */
 const MARK_LENGTH = 16;
 
+const MAX_MARKS = 4096;
+const HEX = '0123456789abcdef';
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const PLUS_RE = /\+/g;
-const SLASH_RE = /\//g;
+const B64_URL_RE = /[+/]/g;
+const toB64UrlChar = (c: string) => (c === '+' ? '-' : '_');
 
 let secret = '';
+let secretPrefix = '';
 const marks = new Map<string, string>();
 
 /** a new secret, as the consts row keeps it */
 export function newCacheSecret(): string {
 	const bytes = crypto.getRandomValues(new Uint8Array(32));
 	let text = '';
-	for (const byte of bytes) text += byte.toString(16).padStart(2, '0');
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i];
+		text += HEX[b >> 4] + HEX[b & 15];
+	}
 	return text;
 }
 
@@ -34,6 +40,7 @@ export function useCacheSecret(kept: unknown) {
 	if (typeof kept !== 'string' || !HEX64_RE.test(kept)) return;
 	if (kept === secret) return;
 	secret = kept;
+	secretPrefix = `${kept}\n${BUILD}\n`;
 	marks.clear();
 }
 
@@ -48,11 +55,10 @@ export function cacheMarkOf(site: string | null, controller = ''): string {
 	const key = controller ? `${site}\n${controller}` : site;
 	let mark = marks.get(key);
 	if (mark === undefined) {
-		mark = digest('sha256', `${secret}\n${BUILD}\n${site}\n${controller}`)
-			.replace(PLUS_RE, '-')
-			.replace(SLASH_RE, '_')
-			.slice(0, MARK_LENGTH);
-		if (marks.size >= 4096) marks.delete(marks.keys().next().value!);
+		mark = digest('sha256', `${secretPrefix}${site}\n${controller}`)
+			.slice(0, MARK_LENGTH)
+			.replace(B64_URL_RE, toB64UrlChar);
+		if (marks.size >= MAX_MARKS) marks.delete(marks.keys().next().value!);
 		marks.set(key, mark);
 	}
 	return mark;
@@ -75,5 +81,9 @@ export function keepCacheSecretWith(
 export async function renewCacheSecret(): Promise<void> {
 	const fresh = newCacheSecret();
 	useCacheSecret(fresh);
-	await keeper?.(fresh).catch(() => {});
+	try {
+		await keeper?.(fresh);
+	} catch {
+		// keep failures are non-fatal
+	}
 }

@@ -8,29 +8,44 @@
 // is `normal` or names both; a change fires the media query's change event.
 
 const QUERY = '(prefers-color-scheme: dark)';
+const QUERY_ARGS = [QUERY];
+const WS_RE = /\s+/;
 
 /** the preference a document of the frame `element` reads */
 export function frameColorScheme(element: Element): 'light' | 'dark' {
-	const view = element.ownerDocument.defaultView ?? window;
+	const view =
+		element?.ownerDocument?.defaultView ??
+		(typeof window !== 'undefined' ? window : null);
+	if (!view) return 'light';
 	// the frame's own document when this page can read it: an emulated
 	// preference (DevTools) moves it as it moves the page's
 	try {
 		const inner = (element as HTMLIFrameElement).contentWindow;
 		if (inner)
-			return Reflect.apply(view.matchMedia, inner, [QUERY]).matches
+			return Reflect.apply(view.matchMedia, inner, QUERY_ARGS).matches
 				? 'dark'
 				: 'light';
 	} catch (error) {
 		// another origin's document (the site pool, isolation mode)
 	}
-	let names: string[] = [];
+	let raw = '';
 	try {
-		names = view.getComputedStyle(element).colorScheme.split(/\s+/);
+		raw = view.getComputedStyle(element)?.colorScheme ?? '';
 	} catch (error) {
 		// not in a document
 	}
-	const dark = names.includes('dark');
-	if (dark !== names.includes('light')) return dark ? 'dark' : 'light';
+	if (raw === 'dark' || raw === 'light') return raw;
+	if (raw && raw !== 'normal') {
+		const names = raw.trim().split(WS_RE);
+		let dark = false;
+		let light = false;
+		for (let i = 0; i < names.length; i++) {
+			const token = names[i].toLowerCase();
+			if (token === 'dark') dark = true;
+			else if (token === 'light') light = true;
+		}
+		if (dark !== light) return dark ? 'dark' : 'light';
+	}
 	try {
 		return view.matchMedia(QUERY).matches ? 'dark' : 'light';
 	} catch (error) {
