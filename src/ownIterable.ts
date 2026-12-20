@@ -21,6 +21,9 @@
 // nothing of either: the realm's own Reflect.apply, taken here.
 const apply = globalThis.Reflect.apply;
 const protoOf = Object.getPrototypeOf;
+const NativeArray = Array;
+const EMPTY: [] = [];
+const DONE = Object.freeze({ value: undefined, done: true });
 // (also how a WebIDL sequence of the inject's tells an array: Chrome reads
 // one by index, src/inject/webTransportStandIn.ts)
 export const isArray = Array.isArray;
@@ -37,7 +40,7 @@ const iterationKind = (
 	brand?: string | 0,
 	make = proto[iteratorKey],
 ) => {
-	const iterator = protoOf(apply(make, sample, []));
+	const iterator = protoOf(apply(make, sample, EMPTY));
 	iterationKinds.push(
 		[proto, make, iterator.next],
 		[iterator, 0, iterator.next],
@@ -74,7 +77,7 @@ class OwnIterator {
 		return this;
 	}
 	next() {
-		const result = apply(this.n, this.i, []);
+		const result = apply(this.n, this.i, EMPTY);
 		if (this.e! > 1 && !result.done) result.value = ownIterable(result.value);
 		return result;
 	}
@@ -104,7 +107,7 @@ class OwnArrayIterator {
 		const index = this.i;
 		if (array === undefined || index >= array.length) {
 			this.a = undefined;
-			return { value: undefined, done: true };
+			return DONE;
 		}
 		this.i = index + 1;
 		const value = array[index];
@@ -120,20 +123,24 @@ class OwnArrayIterator {
  * of the DOM's array-likes: a CSSRuleList) by the iterator it has.
  */
 export function ownIterable(value: any, how?: 1 | 2): any {
+	if (isArray(value)) {
+		if (how === 1) {
+			const len = value.length;
+			const copy = new NativeArray(len);
+			for (let i = 0; i < len; i++) copy[i] = value[i];
+			return copy;
+		}
+		return new OwnArrayIterator(value, how);
+	}
 	let own = value;
-	if (isArray(value)) own = new OwnArrayIterator(value, how);
-	else if (value !== null && value !== undefined)
+	if (value !== null && value !== undefined)
 		for (let pass = 0; pass < 2 && own === value; pass++) {
-			const key = pass
-				? value[iteratorKey]
-				: isArray(value)
-					? Array.prototype
-					: protoOf(value);
+			const key = pass ? value[iteratorKey] : protoOf(value);
 			for (let index = 0; index < iterationKinds.length; index++) {
 				const kind = iterationKinds[index];
 				if (kind[pass] === key) {
 					own = new OwnIterator(
-						kind[1] ? apply(kind[1], value, []) : value,
+						kind[1] ? apply(kind[1], value, EMPTY) : value,
 						kind[2],
 						how,
 					);
@@ -145,18 +152,19 @@ export function ownIterable(value: any, how?: 1 | 2): any {
 	// are that realm's page's: its kind's getter takes it, and its prototypes
 	// end in another Object.prototype (a subclass of the page's keeps what it
 	// overrides; an array of another realm is an array already)
-	for (let index = 0; own === value && index < brands.length; index++) {
-		const brand = brands[index];
-		try {
-			apply(brand[0], value, []);
-			let proto = value;
-			while ((proto = protoOf(proto)) && proto !== objectProto);
-			if (!proto)
-				own = new OwnIterator(apply(brand[1], value, []), brand[2], how);
-		} catch (error) {
-			// not of this kind
+	if (own === value && typeof value === 'object' && value !== null)
+		for (let index = 0; own === value && index < brands.length; index++) {
+			const brand = brands[index];
+			try {
+				apply(brand[0], value, EMPTY);
+				let proto = value;
+				while ((proto = protoOf(proto)) && proto !== objectProto);
+				if (!proto)
+					own = new OwnIterator(apply(brand[1], value, EMPTY), brand[2], how);
+			} catch (error) {
+				// not of this kind
+			}
 		}
-	}
 	return how === 1 ? [...own] : own;
 }
 

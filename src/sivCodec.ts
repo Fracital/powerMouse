@@ -36,23 +36,31 @@ void AES;
 
 /** `bytes` as crypto-js's big-endian words */
 function wordsOf(bytes: Uint8Array): CryptoJS.lib.WordArray {
-	const words: number[] = [];
-	for (let at = 0; at < bytes.length; at += 4)
-		words.push(
+	const len = bytes.length;
+	const words = new Array<number>((len + 3) >>> 2);
+	const full = len & ~3;
+	let wi = 0;
+	for (let at = 0; at < full; at += 4)
+		words[wi++] =
 			(bytes[at] << 24) |
-				((bytes[at + 1] ?? 0) << 16) |
-				((bytes[at + 2] ?? 0) << 8) |
-				(bytes[at + 3] ?? 0),
-		);
-	return CryptoJS.lib.WordArray.create(words, bytes.length);
+			(bytes[at + 1] << 16) |
+			(bytes[at + 2] << 8) |
+			bytes[at + 3];
+	if (full < len) {
+		const rem = len - full;
+		let tail = bytes[full] << 24;
+		if (rem > 1) tail |= bytes[full + 1] << 16;
+		if (rem > 2) tail |= bytes[full + 2] << 8;
+		words[wi] = tail;
+	}
+	return CryptoJS.lib.WordArray.create(words, len);
 }
-
-/** byte `at` of crypto-js's big-endian `words` */
-const byteOfWords = (words: number[], at: number) =>
-	(words[at >>> 2] >>> (24 - 8 * (at & 3))) & 0xff;
 
 /** the bytes of the synthetic IV, which leads a seal, and of a block */
 const SIV_BYTES = 16;
+
+const HEX = '0123456789abcdef';
+const VALID_KEY_RE = /^[0-9a-f]{128}$/;
 
 /** crypto-js's AES as its modes use it: one block of four words encrypted where it stands */
 interface BlockEncryptor {
@@ -65,12 +73,15 @@ export class SIVCodec extends GenericCodec {
 		const bytes = new Uint8Array(64);
 		crypto.getRandomValues(bytes);
 		let key = '';
-		for (const byte of bytes) key += byte.toString(16).padStart(2, '0');
+		for (let i = 0; i < 64; i++) {
+			const b = bytes[i];
+			key += HEX[b >> 4] + HEX[b & 15];
+		}
 		return key;
 	}
 	/** whether `key` is one generateKey makes: 128 lower-case hex digits */
 	static validKey(key: unknown): key is string {
-		return typeof key === 'string' && /^[0-9a-f]{128}$/.test(key);
+		return typeof key === 'string' && VALID_KEY_RE.test(key);
 	}
 	/** the key's halves, made at the first seal */
 	#made() {
@@ -85,25 +96,71 @@ export class SIVCodec extends GenericCodec {
 	#iv(bytes: Uint8Array): Uint8Array {
 		const mac = HmacSHA256(wordsOf(bytes), this.#made().mac).words;
 		const iv = new Uint8Array(SIV_BYTES);
-		for (let at = 0; at < SIV_BYTES; at++) iv[at] = byteOfWords(mac, at);
+		const w0 = mac[0];
+		const w1 = mac[1];
+		const w2 = mac[2];
+		const w3 = mac[3];
+		iv[0] = w0 >>> 24;
+		iv[1] = (w0 >>> 16) & 0xff;
+		iv[2] = (w0 >>> 8) & 0xff;
+		iv[3] = w0 & 0xff;
+		iv[4] = w1 >>> 24;
+		iv[5] = (w1 >>> 16) & 0xff;
+		iv[6] = (w1 >>> 8) & 0xff;
+		iv[7] = w1 & 0xff;
+		iv[8] = w2 >>> 24;
+		iv[9] = (w2 >>> 16) & 0xff;
+		iv[10] = (w2 >>> 8) & 0xff;
+		iv[11] = w2 & 0xff;
+		iv[12] = w3 >>> 24;
+		iv[13] = (w3 >>> 16) & 0xff;
+		iv[14] = (w3 >>> 8) & 0xff;
+		iv[15] = w3 & 0xff;
 		return iv;
 	}
-	/** `bytes` encrypted in CTR mode from `iv` (or decrypted: it is its own inverse) */
-	#crypt(bytes: Uint8Array, iv: Uint8Array): Uint8Array {
+	/** `bytes` encrypted in CTR mode from `iv` into `out` at `outOffset` (or decrypted: it is its own inverse) */
+	#cryptInto(
+		bytes: Uint8Array,
+		iv: Uint8Array,
+		out: Uint8Array,
+		outOffset: number,
+	): void {
 		const { block } = this.#made();
 		const start = wordsOf(iv).words;
-		const out = new Uint8Array(bytes.length);
+		const s0 = start[0];
+		const s1 = start[1];
+		const s2 = start[2];
+		const s3 = start[3];
 		const counter = [0, 0, 0, 0];
-		for (let at = 0; at < bytes.length; at += SIV_BYTES) {
-			counter[0] = start[0];
-			counter[1] = start[1];
-			counter[2] = start[2];
-			counter[3] = (start[3] + at / SIV_BYTES) | 0;
+		const len = bytes.length;
+		for (let at = 0; at < len; at += SIV_BYTES) {
+			counter[0] = s0;
+			counter[1] = s1;
+			counter[2] = s2;
+			counter[3] = (s3 + (at >>> 4)) | 0;
 			block.encryptBlock(counter, 0);
-			for (let byte = 0; byte < SIV_BYTES; byte++)
-				out[at + byte] = bytes[at + byte] ^ byteOfWords(counter, byte);
+			const dst = outOffset + at;
+			const w0 = counter[0];
+			const w1 = counter[1];
+			const w2 = counter[2];
+			const w3 = counter[3];
+			out[dst] = bytes[at] ^ (w0 >>> 24);
+			out[dst + 1] = bytes[at + 1] ^ ((w0 >>> 16) & 0xff);
+			out[dst + 2] = bytes[at + 2] ^ ((w0 >>> 8) & 0xff);
+			out[dst + 3] = bytes[at + 3] ^ (w0 & 0xff);
+			out[dst + 4] = bytes[at + 4] ^ (w1 >>> 24);
+			out[dst + 5] = bytes[at + 5] ^ ((w1 >>> 16) & 0xff);
+			out[dst + 6] = bytes[at + 6] ^ ((w1 >>> 8) & 0xff);
+			out[dst + 7] = bytes[at + 7] ^ (w1 & 0xff);
+			out[dst + 8] = bytes[at + 8] ^ (w2 >>> 24);
+			out[dst + 9] = bytes[at + 9] ^ ((w2 >>> 16) & 0xff);
+			out[dst + 10] = bytes[at + 10] ^ ((w2 >>> 8) & 0xff);
+			out[dst + 11] = bytes[at + 11] ^ (w2 & 0xff);
+			out[dst + 12] = bytes[at + 12] ^ (w3 >>> 24);
+			out[dst + 13] = bytes[at + 13] ^ ((w3 >>> 16) & 0xff);
+			out[dst + 14] = bytes[at + 14] ^ ((w3 >>> 8) & 0xff);
+			out[dst + 15] = bytes[at + 15] ^ (w3 & 0xff);
 		}
-		return out;
 	}
 	encode(input: string): string {
 		const bytes = bytesOf(input);
@@ -113,7 +170,7 @@ export class SIVCodec extends GenericCodec {
 		const iv = this.#iv(padded);
 		const sealed = new Uint8Array(SIV_BYTES + padded.length);
 		sealed.set(iv);
-		sealed.set(this.#crypt(padded, iv), SIV_BYTES);
+		this.#cryptInto(padded, iv, sealed, SIV_BYTES);
 		return base64(sealed);
 	}
 	/** the text `input` seals; empty for what is no seal, so nothing reads a URL out of it */
@@ -122,7 +179,8 @@ export class SIVCodec extends GenericCodec {
 		if (!bytes || bytes.length < 2 * SIV_BYTES || bytes.length % SIV_BYTES)
 			return '';
 		const iv = bytes.subarray(0, SIV_BYTES);
-		const padded = this.#crypt(bytes.subarray(SIV_BYTES), iv);
+		const padded = new Uint8Array(bytes.length - SIV_BYTES);
+		this.#cryptInto(bytes.subarray(SIV_BYTES), iv, padded, 0);
 		const check = this.#iv(padded);
 		let differs = 0;
 		for (let at = 0; at < SIV_BYTES; at++) differs |= check[at] ^ iv[at];
