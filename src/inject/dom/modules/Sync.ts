@@ -12,8 +12,6 @@ import { withStack } from '../../nativeErrors';
 import DocumentClient from '../Client';
 import { deferred, partAtHand } from '../deferred';
 
-const statusEmpty: number[] = [101, 204, 205, 304];
-
 // wall-clock limits: the service worker is single threaded, so even a
 // loopback route (cookies, storage) waits while it rewrites a multi-megabyte
 // script, which takes seconds for YouTube's main bundle
@@ -116,11 +114,16 @@ const nativeCookie = Reflect.getOwnPropertyDescriptor(
 	Document.prototype,
 	'cookie',
 )!;
+const EMPTY: unknown[] = [];
+const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const getCookie = uncurry(nativeCookie.get!) as (doc: Document) => string;
+const setCookie = uncurry(nativeCookie.set!) as (
+	doc: Document,
+	value: string,
+) => void;
 // `document` is unforgeable: the live one is the bundle's own
-const readCookies = (): string =>
-	Reflect.apply(nativeCookie.get!, globalThis.document, []);
-const writeCookie = (value: string) =>
-	Reflect.apply(nativeCookie.set!, globalThis.document, [value]);
+const readCookies = (): string => getCookie(globalThis.document);
+const writeCookie = (value: string) => setCookie(globalThis.document, value);
 
 // taken when the bundle loads, like the rest: what tells the controller
 const NativeEvent = globalThis.Event;
@@ -168,7 +171,7 @@ function kick(from: Window, directory: string) {
 	const tellIn = (target: Window) => {
 		let frames = 0;
 		try {
-			frames = Reflect.apply(framesIn, target, []);
+			frames = Reflect.apply(framesIn, target, EMPTY);
 		} catch (error) {
 			// no frames to look in
 		}
@@ -184,7 +187,7 @@ function kick(from: Window, directory: string) {
 	for (let depth = 0; depth < KICK_DEPTH; depth++) {
 		let parent: Window | null;
 		try {
-			parent = Reflect.apply(parentOf, window, []);
+			parent = Reflect.apply(parentOf, window, EMPTY);
 		} catch (error) {
 			return;
 		}
@@ -192,7 +195,7 @@ function kick(from: Window, directory: string) {
 		tell(parent);
 		let frames = 0;
 		try {
-			frames = Reflect.apply(framesIn, parent, []);
+			frames = Reflect.apply(framesIn, parent, EMPTY);
 		} catch (error) {
 			// no frames to look in
 		}
@@ -208,6 +211,12 @@ function kick(from: Window, directory: string) {
 	}
 }
 
+function initText(init: SyncResponseInit): string {
+	return init.base64 !== undefined
+		? decoder.decode(decodeBase64(init.base64))
+		: (init.text ?? '');
+}
+
 function createResponse(init: SyncResponseInit): SyncResponse {
 	if (init.error) {
 		throw new TypeError(init.error.message);
@@ -219,22 +228,31 @@ function createResponse(init: SyncResponseInit): SyncResponse {
 			? decodeBase64(init.base64)
 			: encoder.encode(init.text ?? '');
 
-	let response: Response & Partial<SyncResponse>;
-
-	if (!init) {
-		throw new Error('No init');
-	}
-
-	if (statusEmpty.includes(init.init.status!)) {
-		response = new Response(undefined, init.init);
-	} else {
-		response = new Response(rawArrayBuffer, init.init);
-	}
+	const status = init.init.status;
+	const response: Response & Partial<SyncResponse> =
+		status === 101 || status === 204 || status === 205 || status === 304
+			? new Response(undefined, init.init)
+			: new Response(rawArrayBuffer, init.init);
 
 	response.rawUrl = init.url;
 	response.rawArrayBuffer = rawArrayBuffer;
 
 	return <SyncResponse>response;
+}
+
+function parseInit(init: SyncResponseInit) {
+	if (init.error) {
+		throw new TypeError(init.error.message);
+	}
+
+	const parsed = JSON.parse(initText(init));
+	const status = init.init.status ?? 200;
+
+	if (status >= 200 && status < 300) {
+		return parsed;
+	} else {
+		throw parsed;
+	}
 }
 
 function parseAPI(response: SyncResponse) {
@@ -247,11 +265,10 @@ function parseAPI(response: SyncResponse) {
 	}
 }
 
+const API_HEADERS = { 'content-type': 'application/json' };
 const apiInit = (args: unknown[]) => ({
 	method: 'POST',
-	headers: {
-		'content-type': 'application/json',
-	},
+	headers: API_HEADERS,
 	body: JSON.stringify(args),
 });
 
@@ -263,13 +280,10 @@ export default class SyncModule extends Module<DocumentClient> {
 		const timing = this.client.getModule(ResourceTimingModule);
 		if (timing)
 			timing.askKeptLoads = (urls) =>
-				parseAPI(
-					this.fetch(
-						`${this.client.directory}timing/kept`,
-						apiInit([urls]),
-						true,
-						KEPT_LOADS_LIMIT,
-					),
+				this.#json(
+					`${this.client.directory}timing/kept`,
+					[urls],
+					KEPT_LOADS_LIMIT,
 				);
 		if (!this.client.syncFrozen)
 			setSourceLoader((key, start, end) => {
@@ -286,8 +300,35 @@ export default class SyncModule extends Module<DocumentClient> {
 				}
 			});
 	}
+	#routedSync(): SyncModule | null {
+		const client = this.client;
+		// STomp's own API (storage, cookies, timing) from a document no
+		// worker controls that runs a bundle of its own (an <object>'s or
+		// <embed>'s document, a blob: copy): its location resolves no route
+		// and nothing it sends reaches the worker, so the nearest document a
+		// worker controls asks for it, as one injected into an about:blank
+		// document does by running its creator's bundle. A page's own
+		// synchronous request is answered as before
+		if (client.controlled) return null;
+		// the bridge as a getter of that client: a bundle of its own has
+		// module classes of its own (DocumentClient.syncBridge)
+		const routed = client.routedClient() as {
+			syncBridge?: SyncModule;
+		} | null;
+		const sync =
+			routed && routed !== (client as unknown)
+				? (routed.syncBridge ?? null)
+				: null;
+		return sync && sync !== this ? sync : null;
+	}
+	#json(url: urlLike, args: unknown[], limit?: number) {
+		const init = apiInit(args);
+		const sync = this.#routedSync();
+		if (sync) return parseAPI(sync.fetch(url, init, true, limit));
+		return parseInit(this.#send(url, init, true, limit)!);
+	}
 	jsonAPI(url: urlLike, ...args: any[]) {
-		return parseAPI(this.fetch(url, apiInit(args), true));
+		return this.#json(url, args);
 	}
 	/**
 	 * `jsonAPI` for a caller that has another way: null, and nothing sent,
@@ -299,8 +340,14 @@ export default class SyncModule extends Module<DocumentClient> {
 		url: urlLike,
 		...args: any[]
 	): { value: any } | null {
-		const response = this.fetch(url, apiInit(args), true, undefined, budget);
-		return response && { value: parseAPI(response) };
+		const init = apiInit(args);
+		const sync = this.#routedSync();
+		if (sync) {
+			const response = sync.fetch(url, init, true, undefined, budget);
+			return response && { value: parseAPI(response) };
+		}
+		const responseInit = this.#send(url, init, true, undefined, budget);
+		return responseInit && { value: parseInit(responseInit) };
 	}
 	/**
 	 * Synchronous ServiceWorker fetch API
@@ -331,29 +378,24 @@ export default class SyncModule extends Module<DocumentClient> {
 		// with one, a request over it is not sent and the answer is null
 		budget?: number,
 	): SyncResponse | null {
-		const client = this.client;
-		// STomp's own API (storage, cookies, timing) from a document no
-		// worker controls that runs a bundle of its own (an <object>'s or
-		// <embed>'s document, a blob: copy): its location resolves no route
-		// and nothing it sends reaches the worker, so the nearest document a
-		// worker controls asks for it, as one injected into an about:blank
-		// document does by running its creator's bundle. A page's own
-		// synchronous request is answered as before
-		if (loopback && !client.controlled) {
-			// the bridge as a getter of that client: a bundle of its own has
-			// module classes of its own (DocumentClient.syncBridge)
-			const routed = client.routedClient() as {
-				syncBridge?: SyncModule;
-			} | null;
-			const sync =
-				routed && routed !== (client as unknown)
-					? (routed.syncBridge ?? null)
-					: null;
-			if (sync && sync !== this)
+		if (loopback) {
+			const sync = this.#routedSync();
+			if (sync)
 				return budget === undefined
 					? sync.fetch(url, init, loopback, limit)
 					: sync.fetch(url, init, loopback, limit, budget);
 		}
+		const responseInit = this.#send(url, init, loopback, limit, budget);
+		return responseInit && createResponse(responseInit);
+	}
+	#send(
+		url: urlLike,
+		init: Omit<RequestInit, 'signal'>,
+		loopback: boolean,
+		limit?: number,
+		budget?: number,
+	): SyncResponseInit | null {
+		const client = this.client;
 		// where a waiting page stops the worker (WebKit), no answer can come:
 		// a caller with another way takes it at once, the page's own request
 		// goes to the host (../syncRelay.ts)
@@ -412,15 +454,12 @@ export default class SyncModule extends Module<DocumentClient> {
 		} else if (
 			body !== null &&
 			typeof body === 'object' &&
-			Reflect.apply(objectTag, body, []) === '[object ArrayBuffer]'
+			Reflect.apply(objectTag, body, EMPTY) === '[object ArrayBuffer]'
 		) {
 			data.bodyBase64 = encodeBase64(new Uint8Array(body as ArrayBuffer));
 		}
 
-		if (frozen)
-			return createResponse(
-				deferred('syncRelay')(client, data) as SyncResponseInit,
-			);
+		if (frozen) return deferred('syncRelay')(client, data) as SyncResponseInit;
 
 		const id = 'sync-request-' + Math.random().toString(16).slice(2);
 
@@ -517,17 +556,20 @@ export default class SyncModule extends Module<DocumentClient> {
 			if (more) {
 				let body = '';
 				while (body.length < more.length) {
-					const part = this.fetch(
+					const part = this.#send(
 						`${client.directory}syncPart`,
 						apiInit([more.key, body.length]),
 						true,
-					);
-					if (!part.ok) throw new TypeError('A part of the answer was lost');
-					body += decoder.decode(part.rawArrayBuffer);
+					)!;
+					if (part.error) throw new TypeError(part.error.message);
+					const status = part.init.status ?? 200;
+					if (status < 200 || status >= 300)
+						throw new TypeError('A part of the answer was lost');
+					body += initText(part);
 				}
 				init[more.base64 ? 'base64' : 'text'] = body;
 			}
-			return createResponse(init);
+			return init;
 		}
 
 		throw new RangeError(

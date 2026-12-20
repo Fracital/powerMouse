@@ -14,6 +14,10 @@ export const CACHE_SECRET_KEY = 'cacheMarkSecret';
 /** how many characters of the digest a mark keeps (96 bits) */
 const MARK_LENGTH = 16;
 
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const PLUS_RE = /\+/g;
+const SLASH_RE = /\//g;
+
 let secret = '';
 const marks = new Map<string, string>();
 
@@ -27,7 +31,7 @@ export function newCacheSecret(): string {
 
 /** take on the secret the database keeps (createServer) */
 export function useCacheSecret(kept: unknown) {
-	if (typeof kept !== 'string' || !/^[0-9a-f]{64}$/.test(kept)) return;
+	if (typeof kept !== 'string' || !HEX64_RE.test(kept)) return;
 	if (kept === secret) return;
 	secret = kept;
 	marks.clear();
@@ -41,14 +45,14 @@ export function useCacheSecret(kept: unknown) {
  */
 export function cacheMarkOf(site: string | null, controller = ''): string {
 	if (!secret || site === null) return '';
-	const key = `${site}\n${controller}`;
+	const key = controller ? `${site}\n${controller}` : site;
 	let mark = marks.get(key);
 	if (mark === undefined) {
-		mark = digest('sha256', `${secret}\n${BUILD}\n${key}`)
-			.replace(/\+/g, '-')
-			.replace(/\//g, '_')
+		mark = digest('sha256', `${secret}\n${BUILD}\n${site}\n${controller}`)
+			.replace(PLUS_RE, '-')
+			.replace(SLASH_RE, '_')
 			.slice(0, MARK_LENGTH);
-		if (marks.size >= 4096) marks.clear();
+		if (marks.size >= 4096) marks.delete(marks.keys().next().value!);
 		marks.set(key, mark);
 	}
 	return mark;
