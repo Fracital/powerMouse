@@ -41,6 +41,7 @@ const elided = (value: string) =>
 
 /** how long a navigation another document told of (navigatedBy) waits for its navigate event */
 const TOLD_MS = 2000;
+const EMPTY: unknown[] = [];
 
 /**
  * The page sees a history that is its own, as a top-level page would:
@@ -101,7 +102,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 					// origins), one that names other credentials than the document's
 					// and one that does not parse, with a SecurityError quoting the
 					// URL resolved (the text itself when it does not parse)
-					const page = this.client.url.url;
+					const current = this.client.url;
+					const page = current.url;
 					// converted once, as the browser does, and with no call of the
 					// inject's own between the page's toString and its caller
 					// (`String(value)` is a frame of its own in the page's stack)
@@ -127,8 +129,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 							),
 						);
 					args[2] = routeHTML(
-						new StompURL(url, this.client.url),
-						this.client.url,
+						StompURL.from(url, current),
+						current,
 						this.client.config,
 						false,
 						this.client.nestedRoute,
@@ -203,15 +205,15 @@ export default class HistoryModule extends Module<DocumentClient> {
 		const nativeTraverseTo = method('traverseTo');
 		const nativeCurrent = accessor(navigationProto, 'currentEntry');
 		const allEntries = () =>
-			Reflect.apply(nativeEntries, navigation, []) as Entry[];
+			Reflect.apply(nativeEntries, navigation, EMPTY) as Entry[];
 		const currentEntry = () =>
-			Reflect.apply(nativeCurrent, navigation, []) as Entry | null;
+			Reflect.apply(nativeCurrent, navigation, EMPTY) as Entry | null;
 		const entryProto = global.NavigationHistoryEntry?.prototype;
 		const nativeIndex = entryProto && accessor(entryProto, 'index');
 		const nativeEntryURL = entryProto && accessor(entryProto, 'url');
 		const nativeKey = entryProto && accessor(entryProto, 'key');
 		const indexOf = (entry: Entry) =>
-			Reflect.apply(nativeIndex!, entry, []) as number;
+			Reflect.apply(nativeIndex!, entry, EMPTY) as number;
 		const traverse = (key: string) =>
 			Reflect.apply(nativeTraverseTo, navigation, [key]) as ReturnType<
 				NavigationLike['traverseTo']
@@ -257,14 +259,14 @@ export default class HistoryModule extends Module<DocumentClient> {
 			// the native getter first: it throws for anything but a History, and
 			// for the History of a document that is not fully active (a removed
 			// frame's), as the browser's own back, forward and go do
-			Reflect.apply(lengthDescriptor.get!, that, []);
+			Reflect.apply(lengthDescriptor.get!, that, EMPTY);
 			// another window's History, the method borrowed across realms
 			// (`frame.contentWindow.history.back.call(history)`): the step is
 			// that window's, as natively, made by that window's own method
 			if (that !== global.history) {
 				const own = (Reflect.getPrototypeOf(that) as History | null)?.[name];
 				if (typeof own === 'function' && own !== prototype[name])
-					Reflect.apply(own, that, name === 'go' ? [delta] : []);
+					Reflect.apply(own, that, name === 'go' ? [delta] : EMPTY);
 				return;
 			}
 			const current = currentEntry();
@@ -274,7 +276,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const index = (queued > 0 ? landing : indexOf(current)) + delta;
 			if (index < 0 || index >= entries.length) {
 				if (sites && native)
-					Reflect.apply(native, that, name === 'go' ? [delta] : []);
+					Reflect.apply(native, that, name === 'go' ? [delta] : EMPTY);
 				return;
 			}
 			const result = traverse(entries[index].key);
@@ -315,12 +317,10 @@ export default class HistoryModule extends Module<DocumentClient> {
 								`${moduleClient.directory}inline:`,
 							)
 						) {
+							const current = moduleClient.url;
 							const routed = routeHTML(
-								new StompURL(
-									new URL(moduleClient.location.toString()),
-									moduleClient.url,
-								),
-								moduleClient.url,
+								new StompURL(moduleClient.locationHref, current),
+								current,
 								moduleClient.config,
 								false,
 								moduleClient.nestedRoute,
@@ -342,7 +342,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			lengthDescriptor.get!,
 			(target, that) => {
 				// the native getter first: it throws for anything but a History
-				const nativeLength = Reflect.apply(target, that, []);
+				const nativeLength = Reflect.apply(target, that, EMPTY);
 				// another window's History, borrowed across realms: delegate to its
 				// own getter rather than reporting this window's entries
 				if (that !== global.history) {
@@ -351,7 +351,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 						'length',
 					)?.get;
 					if (typeof own === 'function' && own !== prototypeLengthGet)
-						return Reflect.apply(own, that, []);
+						return Reflect.apply(own, that, EMPTY);
 					return nativeLength;
 				}
 				// (the site pool: and the frame's entries in other slots, which
@@ -429,7 +429,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 		const own = () =>
 			moduleClient.opaqueRequests ? 'null' : moduleClient.url.url.origin;
 		const originOf = (entry: Entry): string => {
-			const raw = Reflect.apply(nativeEntryURL, entry, []) as string | null;
+			const raw = Reflect.apply(nativeEntryURL, entry, EMPTY) as string | null;
 			if (raw === null) return 'null';
 			try {
 				return new URL(unrouteURL(moduleClient, raw) ?? raw).origin;
@@ -487,8 +487,12 @@ export default class HistoryModule extends Module<DocumentClient> {
 				return visible().map(pageOf);
 			},
 		);
-		const visibleKeys = () =>
-			visible().map((entry) => Reflect.apply(nativeKey!, entry, []) as string);
+		const visibleIndex = (key: string): number => {
+			const entries = visible();
+			for (let i = 0; i < entries.length; i++)
+				if (Reflect.apply(nativeKey!, entries[i], EMPTY) === key) return i;
+			return -1;
+		};
 		// a key of an entry outside that run is as unknown as natively: the
 		// browser's list has every site's entries of the frame, and
 		// traverseTo() went into another site's document
@@ -498,7 +502,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 				if (that !== navigation || !args.length)
 					return Reflect.apply(target, that, args);
 				const key = `${args[0]}`;
-				return visibleKeys().includes(key)
+				return visibleIndex(key) >= 0
 					? Reflect.apply(target, that, [key, ...args.slice(1)])
 					: failed('Invalid key');
 			},
@@ -524,8 +528,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const keyOf = (event: object) =>
 				Reflect.apply(
 					destinationKey,
-					Reflect.apply(destinationOf, event, []),
-					[],
+					Reflect.apply(destinationOf, event, EMPTY),
+					EMPTY,
 				) as string;
 			// A navigation another document's link or form makes of this
 			// window from its realm (DocumentClient navigatedBy): its navigate
@@ -581,8 +585,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 								const raw = String(
 									Reflect.apply(
 										destinationHref,
-										Reflect.apply(destinationOf, event, []),
-										[],
+										Reflect.apply(destinationOf, event, EMPTY),
+										EMPTY,
 									),
 								);
 								if (
@@ -597,9 +601,9 @@ export default class HistoryModule extends Module<DocumentClient> {
 							// no destination to compare
 						}
 					try {
-						const to = Reflect.apply(destinationOf, event, []);
-						if (!Reflect.apply(destinationSame, to, [])) {
-							const raw = String(Reflect.apply(destinationHref, to, []));
+						const to = Reflect.apply(destinationOf, event, EMPTY);
+						if (!Reflect.apply(destinationSame, to, EMPTY)) {
+							const raw = String(Reflect.apply(destinationHref, to, EMPTY));
 							setOut = new URL(unrouteURL(moduleClient, raw) ?? raw).origin;
 						}
 					} catch (error) {
@@ -607,12 +611,12 @@ export default class HistoryModule extends Module<DocumentClient> {
 					}
 					try {
 						if (
-							Reflect.apply(typeOf, event, []) !== 'traverse' ||
-							visibleKeys().includes(keyOf(event))
+							Reflect.apply(typeOf, event, EMPTY) !== 'traverse' ||
+							visibleIndex(keyOf(event)) >= 0
 						)
 							return;
 						const routed = destinationURL(
-							Reflect.apply(destinationOf, event, []),
+							Reflect.apply(destinationOf, event, EMPTY),
 						);
 						if (routed !== null)
 							moduleClient
@@ -633,8 +637,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 					get: proxyModule.wrapFunction(index.get, (target, that, args) => {
 						const at = Reflect.apply(target, that, args) as number;
 						if (at < 0) return at;
-						return visibleKeys().indexOf(
-							Reflect.apply(destinationKey, that, []) as string,
+						return visibleIndex(
+							Reflect.apply(destinationKey, that, EMPTY) as string,
 						);
 					}),
 				});
@@ -658,7 +662,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 					const activation = Reflect.apply(target, that, args) as object | null;
 					const entry =
 						activation &&
-						(Reflect.apply(activationEntry, activation, []) as Entry | null);
+						(Reflect.apply(activationEntry, activation, EMPTY) as Entry | null);
 					const origin = own();
 					return entry &&
 						(originOf(entry) !== origin ||
@@ -713,7 +717,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 					const next = entries[index + step];
 					if (index >= 0 && next)
 						return Reflect.apply(nativeTraverseTo, that, [
-							Reflect.apply(nativeKey!, next, []),
+							Reflect.apply(nativeKey!, next, EMPTY),
 							...args,
 						]);
 					return failed(message);

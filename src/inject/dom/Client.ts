@@ -153,6 +153,7 @@ import { siteWindows } from './siteWindows';
 type OpenCallback = () => void;
 
 // taken when the bundle loads, before any hook
+const EMPTY: unknown[] = [];
 const nativeSetAttribute = Element.prototype.setAttribute;
 export const nativeSetTimeout = setTimeout;
 const nativeFragmentQuery = DocumentFragment.prototype.querySelectorAll;
@@ -172,7 +173,7 @@ const nativeNonceGetters = [HTMLElement, SVGElement].flatMap((owner) => {
 export function nonceOf(element: Element): string {
 	for (const get of nativeNonceGetters)
 		try {
-			return String(Reflect.apply(get, element, []));
+			return String(Reflect.apply(get, element, EMPTY));
 		} catch (error) {
 			// an element of the other kind
 		}
@@ -698,7 +699,7 @@ export default class DocumentClient extends Client {
 			this.global.Element.prototype,
 			'innerHTML',
 		)!.get!;
-		this.innerHTML = (element) => Reflect.apply(innerHTMLGet, element, []);
+		this.innerHTML = (element) => Reflect.apply(innerHTMLGet, element, EMPTY);
 		const textSet = Reflect.getOwnPropertyDescriptor(
 			this.global.HTMLScriptElement.prototype,
 			'text',
@@ -709,7 +710,7 @@ export default class DocumentClient extends Client {
 			this.global.Node.prototype,
 			'isConnected',
 		)!.get!;
-		this.isConnected = (node) => Reflect.apply(isConnectedGet, node, []);
+		this.isConnected = (node) => Reflect.apply(isConnectedGet, node, EMPTY);
 		this.baseURIDescriptor = Reflect.getOwnPropertyDescriptor(
 			this.global.Node.prototype,
 			'baseURI',
@@ -992,11 +993,11 @@ export default class DocumentClient extends Client {
 			seen.add(holder);
 			let next: unknown;
 			try {
-				const parent: unknown = Reflect.apply(nativeParentGet, holder, []);
+				const parent: unknown = Reflect.apply(nativeParentGet, holder, EMPTY);
 				next =
 					parent && parent !== holder
 						? parent
-						: Reflect.apply(nativeOpenerGet, holder, []);
+						: Reflect.apply(nativeOpenerGet, holder, EMPTY);
 				// a window of another real origin refuses the read
 				if (next) Reflect.getOwnPropertyDescriptor(next as object, name);
 			} catch (error) {
@@ -1054,11 +1055,11 @@ export default class DocumentClient extends Client {
 		for (let hops = 0; hops < 64; hops++) {
 			const found = own(holder);
 			if (found) return found;
-			const parent: unknown = Reflect.apply(nativeParentGet, holder, []);
+			const parent: unknown = Reflect.apply(nativeParentGet, holder, EMPTY);
 			const next =
 				parent && parent !== holder
 					? parent
-					: Reflect.apply(nativeOpenerGet, holder, []);
+					: Reflect.apply(nativeOpenerGet, holder, EMPTY);
 			if (next === null || typeof next !== 'object' || next === holder)
 				return undefined;
 			try {
@@ -1124,7 +1125,7 @@ export default class DocumentClient extends Client {
 				this.global,
 				'opener',
 			)?.get;
-			const opener = openerGet && Reflect.apply(openerGet, this.global, []);
+			const opener = openerGet && Reflect.apply(openerGet, this.global, EMPTY);
 			if (!opener || opener === this.global) return null;
 			const client = (opener as Record<string, unknown>)[this.names.client] as
 				DocumentClient | undefined;
@@ -1157,7 +1158,7 @@ export default class DocumentClient extends Client {
 				(Reflect.apply(
 					this.#frameElementGet,
 					this.global,
-					[],
+					EMPTY,
 				) as Element | null);
 			this.#frameTopNavigation = false;
 			if (frame) {
@@ -1192,7 +1193,7 @@ export default class DocumentClient extends Client {
 	nativeFrameElement(): Element | null {
 		if (!this.#frameElementGet) return null;
 		try {
-			return Reflect.apply(this.#frameElementGet, this.global, []);
+			return Reflect.apply(this.#frameElementGet, this.global, EMPTY);
 		} catch (error) {
 			return null;
 		}
@@ -1577,7 +1578,7 @@ export default class DocumentClient extends Client {
 					'meta[http-equiv]',
 				]) as Iterable<Element>) {
 					if (
-						Reflect.apply(nativeParent, meta, []) !== head ||
+						Reflect.apply(nativeParent, meta, EMPTY) !== head ||
 						(
 							Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) ?? ''
 						).toLowerCase() !== 'content-security-policy'
@@ -1995,7 +1996,11 @@ export default class DocumentClient extends Client {
 					string | null) ??
 				(Reflect.apply(nativeGetAttribute, script, ['src']) as string | null);
 			if (src === null) {
-				const text = Reflect.apply(nativeScriptText.get!, script, []) as string;
+				const text = Reflect.apply(
+					nativeScriptText.get!,
+					script,
+					EMPTY,
+				) as string;
 				const source = sources.get(text) ?? text;
 				this.parsedSource = source;
 				try {
@@ -2060,7 +2065,7 @@ export default class DocumentClient extends Client {
 				).toLowerCase() !== 'content-security-policy'
 			)
 				continue;
-			const parent = Reflect.apply(nativeParent, meta, []) as Element;
+			const parent = Reflect.apply(nativeParent, meta, EMPTY) as Element;
 			if (
 				!(parent === root
 					? inHead
@@ -2106,7 +2111,7 @@ export default class DocumentClient extends Client {
 			const content = Reflect.apply(nativeGetAttribute, meta, [
 				`${markerPrefix()}content`,
 			]) as string | null;
-			const parent = Reflect.apply(nativeParent, meta, []) as Element;
+			const parent = Reflect.apply(nativeParent, meta, EMPTY) as Element;
 			if (
 				content === null ||
 				(
@@ -2185,7 +2190,7 @@ export default class DocumentClient extends Client {
 					// what the parser inserted after its last checkpoint (no script
 					// after it): handlers' elements, before the page's listeners
 					judge();
-					Reflect.apply(nativeDisconnect, observer, []);
+					Reflect.apply(nativeDisconnect, observer, EMPTY);
 					this.markupSoFar = '';
 				},
 				{ once: true },
@@ -2217,7 +2222,8 @@ export default class DocumentClient extends Client {
 		// is given its src again as it connects)
 		if (!this.codeEnforced || this.#codeVerdict.has(element)) return false;
 		if (
-			Reflect.apply(nativeOwnerDocument, element, []) !== this.global.document
+			Reflect.apply(nativeOwnerDocument, element, EMPTY) !==
+			this.global.document
 		)
 			return false;
 		// (the part cannot be had: not held, and refused as it is judged,
@@ -2626,10 +2632,10 @@ export default class DocumentClient extends Client {
 	 */
 	realOrigin(): string {
 		if (!this.#originGet) return this.baseURI.origin;
-		return Reflect.apply(this.#originGet, this.global, []);
+		return Reflect.apply(this.#originGet, this.global, EMPTY);
 	}
 	get parent(): typeof globalThis {
-		return Reflect.apply(this.parentDescriptor.get!, this.global, []);
+		return Reflect.apply(this.parentDescriptor.get!, this.global, EMPTY);
 	}
 	/** @internal what this client's bundle fetches its copies through (loadGrants.ts) */
 	loadSource(): LoadSource | null {
@@ -2677,7 +2683,7 @@ export default class DocumentClient extends Client {
 		try {
 			const view =
 				documentViewGetter &&
-				(Reflect.apply(documentViewGetter, document, []) as object | null);
+				(Reflect.apply(documentViewGetter, document, EMPTY) as object | null);
 			const other =
 				view &&
 				(Reflect.getOwnPropertyDescriptor(view, this.names.client)?.value as
@@ -3166,7 +3172,7 @@ export default class DocumentClient extends Client {
 		return this.#referrers.get(document);
 	}
 	get top(): typeof globalThis {
-		return Reflect.apply(this.topDescriptor.get!, this.global, []);
+		return Reflect.apply(this.topDescriptor.get!, this.global, EMPTY);
 	}
 	/**
 	 * Whether a `target` names a browsing context this page already has (an
@@ -3351,7 +3357,7 @@ export default class DocumentClient extends Client {
 		for (let depth = 0; depth < 64; depth++) {
 			let parent: unknown;
 			try {
-				parent = Reflect.apply(nativeParentGet, context, []);
+				parent = Reflect.apply(nativeParentGet, context, EMPTY);
 				if (parent === context) break;
 				if (Reflect.getOwnPropertyDescriptor(parent as object, name))
 					host = null;
@@ -3579,7 +3585,7 @@ export default class DocumentClient extends Client {
 			const parent = Reflect.apply(
 				nativeParentGet,
 				context,
-				[],
+				EMPTY,
 			) as unknown as Record<string, DocumentClient | undefined> | null;
 			if (!parent || parent === context) return null;
 			const client = parent[this.names.client];
@@ -3731,12 +3737,12 @@ export default class DocumentClient extends Client {
 		try {
 			let top: unknown = this.global;
 			for (let depth = 0; depth < 16; depth++) {
-				const parent: unknown = Reflect.apply(nativeParentGet, top, []);
+				const parent: unknown = Reflect.apply(nativeParentGet, top, EMPTY);
 				if (parent === top) break;
 				if (!clientOf(parent)?.isDOM) return null;
 				top = parent;
 			}
-			const opener: unknown = Reflect.apply(nativeOpenerGet, top, []);
+			const opener: unknown = Reflect.apply(nativeOpenerGet, top, EMPTY);
 			if (!opener || opener === top) return null;
 			const client = clientOf(opener);
 			return client?.isDOM && client !== clientOf(top) ? client : null;
@@ -3759,7 +3765,7 @@ export default class DocumentClient extends Client {
 		if (navigator && navigator !== this) return (this.#creator = navigator);
 		for (const get of [nativeParentGet, nativeOpenerGet])
 			try {
-				const window = Reflect.apply(get, this.global, []) as Record<
+				const window = Reflect.apply(get, this.global, EMPTY) as Record<
 					string,
 					unknown
 				> | null;
@@ -3832,7 +3838,7 @@ export default class DocumentClient extends Client {
 		const encoding = Reflect.apply(
 			this.#encodingNatives[0],
 			document,
-			[],
+			EMPTY,
 		) as string;
 		return /^(utf-8|utf-16(le|be)|replacement)$/i.test(encoding)
 			? null
@@ -3854,7 +3860,7 @@ export default class DocumentClient extends Client {
 				Reflect.apply(hrefSet, link, [
 					`http://h/?${text}${fragment ? '#' : ''}`,
 				]);
-				const href = Reflect.apply(hrefGet, link, []) as string;
+				const href = Reflect.apply(hrefGet, link, EMPTY) as string;
 				return href.slice(
 					href.indexOf('?') + 1,
 					fragment ? href.lastIndexOf('#') : href.length,
@@ -3882,7 +3888,7 @@ export default class DocumentClient extends Client {
 				(Reflect.apply(
 					this.#encodingNatives[4],
 					owner,
-					[],
+					EMPTY,
 				) as Document | null)) ||
 				this.global.document,
 		);
@@ -3927,7 +3933,7 @@ export default class DocumentClient extends Client {
 		const base = Reflect.apply(
 			this.baseURIDescriptor.get!,
 			this.global.document,
-			[],
+			EMPTY,
 		) as string;
 		const memo = this.#urlMemo;
 		if (memo && memo.base === base && memo.named === named) return memo;
@@ -4006,7 +4012,7 @@ export default class DocumentClient extends Client {
 			return Reflect.apply(
 				documentURLGetter!,
 				this.global.document,
-				[],
+				EMPTY,
 			) as string;
 		} catch (error) {
 			return '';
@@ -4014,7 +4020,7 @@ export default class DocumentClient extends Client {
 	}
 	get baseURI(): URL {
 		return new URL(
-			Reflect.apply(this.baseURIDescriptor.get!, this.global.document, []),
+			Reflect.apply(this.baseURIDescriptor.get!, this.global.document, EMPTY),
 		);
 	}
 	/**
@@ -4481,11 +4487,11 @@ export default class DocumentClient extends Client {
 		if (typeof node !== 'object' || node === null) return null;
 		try {
 			if (
-				Reflect.apply(nodeTypeGet, node, []) !== 1 ||
-				Reflect.apply(localNameGet, node, []) !== 'style'
+				Reflect.apply(nodeTypeGet, node, EMPTY) !== 1 ||
+				Reflect.apply(localNameGet, node, EMPTY) !== 'style'
 			)
 				return null;
-			const namespace = Reflect.apply(namespaceGet, node, []);
+			const namespace = Reflect.apply(namespaceGet, node, EMPTY);
 			return namespace === HTML_NAMESPACE
 				? 'html'
 				: namespace === SVG_NAMESPACE
@@ -4503,8 +4509,8 @@ export default class DocumentClient extends Client {
 	 */
 	styleOfText(node: unknown): StyleElement | null {
 		try {
-			if (Reflect.apply(nodeTypeGet, node, []) !== 3) return null;
-			return this.styleElement(Reflect.apply(parentNodeGet, node, []));
+			if (Reflect.apply(nodeTypeGet, node, EMPTY) !== 3) return null;
+			return this.styleElement(Reflect.apply(parentNodeGet, node, EMPTY));
 		} catch (error) {
 			return null;
 		}
@@ -4683,10 +4689,11 @@ export default class DocumentClient extends Client {
 			const href = element.getAttribute('href');
 			if (href !== null)
 				try {
-					const url = new URL(href, this.url.toString());
+					const docURL = this.url;
+					const url = new URL(href, docURL.toString());
 					if (ROUTE_PROTOCOLS.includes(url.protocol)) {
 						const refused = this.baseRefused(url, element);
-						if (!refused) base = new StompURL(url, this.url);
+						if (!refused) base = StompURL.from(url, docURL);
 						// where in the markup its violation names (a deferred part,
 						// ./violations.ts), for a base the page's policy refuses
 						if (refused || this.pageRefusals('base-uri', url).length)
@@ -4896,7 +4903,7 @@ export default class DocumentClient extends Client {
 		// jump out of the DOM "write stream" so we can start loading our own HTML
 		const load = () => {
 			this.shellPending = false;
-			Reflect.apply(this.open, this.global.document, []);
+			Reflect.apply(this.open, this.global.document, EMPTY);
 			opened?.();
 			// a script the parser has not run yet reads back as the page wrote
 			// it (Readback), until the page's markup is parsed; set before open
@@ -4940,7 +4947,7 @@ export default class DocumentClient extends Client {
 		const start = () => {
 			if (started) return;
 			started = true;
-			if (observer) Reflect.apply(nativeDisconnect, observer, []);
+			if (observer) Reflect.apply(nativeDisconnect, observer, EMPTY);
 			load();
 		};
 		try {
@@ -5015,7 +5022,7 @@ export default class DocumentClient extends Client {
 						// the rewriter library) leaves the shell, complete, and the
 						// document is never opened for the page
 						started = true;
-						if (observer) Reflect.apply(nativeDisconnect, observer, []);
+						if (observer) Reflect.apply(nativeDisconnect, observer, EMPTY);
 						this.shellPending = false;
 						throw error;
 					}
