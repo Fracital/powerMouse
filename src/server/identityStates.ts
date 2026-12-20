@@ -41,10 +41,12 @@ const mediationKey = (rp: string) => `${rp} fedcm-mediation`;
 /** the chooser the user closed: until when, and how many in a row */
 const cooldownKey = (top: string) => `${top} fedcm-closed`;
 
+const EMPTY_RECORD: Record<string, unknown> = Object.create(null);
+
 const record = (value: unknown): Record<string, unknown> =>
 	typeof value === 'object' && value !== null
 		? (value as Record<string, unknown>)
-		: {};
+		: EMPTY_RECORD;
 
 async function accountsOf(
 	top: string,
@@ -52,9 +54,15 @@ async function accountsOf(
 	idp: string,
 ): Promise<Record<string, number>> {
 	const kept = record(await keptValue(accountsKey(top, rp, idp)));
-	const out: Record<string, number> = {};
-	for (const [id, at] of Object.entries(kept))
-		if (typeof at === 'number') out[id] = at;
+	const out: Record<string, number> = Object.create(null);
+	if (kept !== EMPTY_RECORD) {
+		const keys = Object.keys(kept);
+		for (let i = 0; i < keys.length; i++) {
+			const id = keys[i];
+			const at = kept[id];
+			if (typeof at === 'number') out[id] = at;
+		}
+	}
 	return out;
 }
 
@@ -66,14 +74,19 @@ export async function identityState(
 	testing: boolean,
 ): Promise<IdentityState> {
 	const now = Date.now();
-	const accounts = await accountsOf(top, rp, idp);
-	const auto = await keptValue(quietKey(top));
-	const closed = record(await keptValue(cooldownKey(top)));
+	const [accounts, auto, closedRaw, mediation] = await Promise.all([
+		accountsOf(top, rp, idp),
+		keptValue(quietKey(top)),
+		keptValue(cooldownKey(top)),
+		keptValue(mediationKey(rp)),
+	]);
+	const closed = record(closedRaw);
+	const ids = Object.keys(accounts);
+	if (ids.length > 1) ids.sort((a, b) => accounts[b] - accounts[a]);
 	return {
-		accounts: Object.keys(accounts).sort((a, b) => accounts[b] - accounts[a]),
+		accounts: ids,
 		quiet:
-			(typeof auto === 'number' && now - auto < QUIET_MS) ||
-			(await keptValue(mediationKey(rp))) === true,
+			(typeof auto === 'number' && now - auto < QUIET_MS) || mediation === true,
 		cooldown: typeof closed.until === 'number' && closed.until > now,
 		testing,
 	};
@@ -97,12 +110,16 @@ export async function identityDone(
 			if (account === null) break;
 			const accounts = await accountsOf(top, rp, idp);
 			accounts[account] = now;
-			await keepValue(accountsKey(top, rp, idp), accounts);
-			if (message.how === 'auto') await keepValue(quietKey(top), now);
-			else {
+			const writeAccounts = keepValue(accountsKey(top, rp, idp), accounts);
+			if (message.how === 'auto') {
+				await Promise.all([writeAccounts, keepValue(quietKey(top), now)]);
+			} else {
 				// the user picked: the site may sign in automatically again
-				await keepValue(quietKey(top), undefined);
-				await keepValue(mediationKey(rp), undefined);
+				await Promise.all([
+					writeAccounts,
+					keepValue(quietKey(top), undefined),
+					keepValue(mediationKey(rp), undefined),
+				]);
 			}
 			break;
 		}

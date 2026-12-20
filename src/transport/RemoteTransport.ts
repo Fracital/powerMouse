@@ -17,6 +17,8 @@ import {
 import { closePort, listenOn, onPort, privateChannel } from './ports';
 import { RpcHelper } from './rpc';
 
+const ignore = () => {};
+
 /**
  * Chrome closes a document's WebSockets (1001) as it goes: it navigated
  * away, its frame was removed. A worker never hears a document go (Chrome
@@ -120,10 +122,17 @@ export default class RemoteTransport implements ProxyTransport {
 				openTransports.delete(hide);
 				this.onPageHide = null;
 				this.rpc.abort('Stomp: navigated');
-				this.port.then((p) => {
-					postToPort(p, { [TRANSPORT_GONE]: true });
-					closePort(p);
-				});
+				if (this.resolvedPort) {
+					postToPort(this.resolvedPort, { [TRANSPORT_GONE]: true });
+					closePort(this.resolvedPort);
+				} else {
+					this.port
+						.then((p) => {
+							postToPort(p, { [TRANSPORT_GONE]: true });
+							closePort(p);
+						})
+						.catch(ignore);
+				}
 			};
 			this.onPageHide = hide;
 			openTransports.add(hide);
@@ -152,7 +161,8 @@ export default class RemoteTransport implements ProxyTransport {
 	close(reason: string) {
 		this.unhide();
 		this.rpc.abort(reason);
-		this.port.then((port) => closePort(port));
+		if (this.resolvedPort) closePort(this.resolvedPort);
+		else this.port.then(closePort).catch(ignore);
 	}
 	async init() {
 		await this.readyPromise;
@@ -160,11 +170,11 @@ export default class RemoteTransport implements ProxyTransport {
 	}
 	/** have the transport served on `port` as well, as on this one (TransportToHost serve) */
 	serve(port: MessagePort) {
-		this.rpc.call('serve', port, [port]).catch(() => {});
+		this.rpc.call('serve', port, [port]).catch(ignore);
 	}
 	/** cancel or raise the request named `id` while it waits for a connection (socketPool.ts) */
 	requeue(id: string, op: 'cancel' | 'raise') {
-		this.rpc.call('requeue', { id, op }).catch(() => {});
+		this.rpc.call('requeue', { id, op }).catch(ignore);
 	}
 	async request(
 		remote: URL,
@@ -185,7 +195,7 @@ export default class RemoteTransport implements ProxyTransport {
 		};
 		const sent = raw.body;
 		const encoded = raw[INLINE_ENCODED];
-		if (INLINE_ENCODED in raw) delete raw[INLINE_ENCODED];
+		if (encoded !== undefined) delete raw[INLINE_ENCODED];
 		// (with the transport's count of the bytes it came as: responseFacts.ts)
 		if (isPortBody(sent)) {
 			const received = receiveCounted(sent);
@@ -227,18 +237,24 @@ export default class RemoteTransport implements ProxyTransport {
 		// response on the rpc port; hold them until onopen has run
 		let opened = false;
 		let over = false;
+		const pending: WebSocketMessage[] = [];
+		const leaving: (() => void)[] = [];
+		let leavingHead = 0;
 		/** the socket is done with: true the first time only */
 		const finish = () => {
 			if (over) return false;
 			over = true;
 			openSockets.delete(goes);
 			this.sockets.delete(dropped);
+			closePort(port);
+			pending.length = 0;
+			leaving.length = 0;
+			leavingHead = 0;
 			return true;
 		};
 		/** the socket's last word to the page: the serving side's close, or that it went */
 		const ended = (code: number, reason: string) => {
 			if (!finish()) return;
-			closePort(port);
 			onclose(code, reason);
 		};
 		const failed = (error: string) => {
@@ -247,17 +263,24 @@ export default class RemoteTransport implements ProxyTransport {
 		const dropped = () =>
 			opened ? ended(1006, '') : failed('Stomp: the transport port closed');
 		this.sockets.add(dropped);
-		const pending: WebSocketMessage[] = [];
 		// each frame's send settles once the serving side says it has left
 		// (socketSends.ts): the page's bufferedAmount. A serving side that
 		// says nothing of it (acks unset) settles each at once
 		let acks = false;
-		const leaving: (() => void)[] = [];
 		const deliver = (data: WebSocketMessage) => {
 			if (over) return;
 			if (data.type === 'data') onmessage(data.data);
-			else if (data.type === 'sent') leaving.shift()?.();
-			else if (data.type === 'close') ended(data.code, data.reason);
+			else if (data.type === 'sent') {
+				if (leavingHead < leaving.length) {
+					const resolve = leaving[leavingHead];
+					leaving[leavingHead++] = undefined!;
+					if (leavingHead === leaving.length) {
+						leaving.length = 0;
+						leavingHead = 0;
+					}
+					resolve();
+				}
+			} else if (data.type === 'close') ended(data.code, data.reason);
 		};
 
 		this.rpc
@@ -272,7 +295,13 @@ export default class RemoteTransport implements ProxyTransport {
 					acks = response.acks === true;
 					onopen(response.protocol, response.extensions);
 					opened = true;
-					for (const data of pending.splice(0)) deliver(data);
+					if (pending.length) {
+						for (let i = 0; i < pending.length; i++) {
+							if (over) break;
+							deliver(pending[i]);
+						}
+						pending.length = 0;
+					}
 				} else failed(response.error);
 			})
 			.catch((error) => failed(String(error)));
