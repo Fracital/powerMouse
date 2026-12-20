@@ -30,11 +30,21 @@ interface Read {
 	key: string;
 }
 
-const DIGITS =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const HEAD = 'function(){/*';
 const TAIL = '*/}';
+const REGEX_ESCAPE_RE = /[$()*+.?[\\\]^{|}]/g;
+const ZERO_PLACE: [number, number] = [0, 0];
 const read = new LazyWeakMap<Function, Read>();
+
+/** the base64 digit value (0..63) of an ASCII character code */
+function b64Value(code: number): number {
+	if (code >= 65 && code <= 90) return code - 65;
+	if (code >= 97 && code <= 122) return code - 71;
+	if (code >= 48 && code <= 57) return code + 4;
+	if (code === 43) return 62;
+	if (code === 47) return 63;
+	return 0;
+}
 
 /** the map in `map`'s source, read */
 function readMap(key: string, map: Function): Read {
@@ -65,7 +75,7 @@ function readText(
 		let scale = 1;
 		let digit;
 		do {
-			digit = DIGITS.indexOf(source[i++]!);
+			digit = b64Value(source.charCodeAt(i++));
 			value += (digit & 31) * scale;
 			scale *= 32;
 		} while (digit & 32);
@@ -190,17 +200,19 @@ export function placeCode(site: object, at: unknown): Place | null {
 	const hash = typeof at === 'number' ? frame.getScriptHash?.() : undefined;
 	if (typeof hash !== 'string') return null;
 	// (the codes held since the last frame of no file are hashed now)
-	if (!codes.has(hash))
-		for (const [key, code] of [...heldCodes.entries()]) {
-			heldCodes.delete(key);
-			const { head = '', tail = '' } = code[1];
-			const hex = code[4] ?? sha256Hex(head + code[2] + tail);
-			code[2] = undefined;
+	let code = codes.get(hash);
+	if (!code && heldCodes.size) {
+		for (const held of heldCodes.values()) {
+			const { head = '', tail = '' } = held[1];
+			const hex = held[4] ?? sha256Hex(head + held[2] + tail);
+			held[2] = undefined;
 			if (codes.has(hex)) continue;
-			codes.set(hex, code);
+			codes.set(hex, held);
 			if (codes.size > 4096) codes.delete(codes.keys().next().value!);
 		}
-	const code = codes.get(hash);
+		heldCodes.clear();
+		code = codes.get(hash);
+	}
 	return code ? placeKept(code, at as number) : null;
 }
 
@@ -227,11 +239,11 @@ export function placeOrigin<F extends Frame>(
 	const line = below.getLineNumber();
 	const column = below.getColumnNumber();
 	const position = below.getPosition?.();
+	if (typeof position !== 'number' || typeof column !== 'number') return text;
 	const origin = new RegExp(
-		`\\((${name?.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&') ?? ''})?:${line}:(\\d+)\\)`,
+		`\\((${name?.replace(REGEX_ESCAPE_RE, '\\$&') ?? ''})?:${line}:(\\d+)\\)`,
 	).exec(text);
-	if (!origin || typeof position !== 'number' || typeof column !== 'number')
-		return text;
+	if (!origin) return text;
 	const caller = placed(below, position + +origin[2]! - column);
 	return caller
 		? `${text.slice(0, origin.index)}(${name}:${caller[3] ?? caller[1]}:${caller[4] ?? caller[2]})${text.slice(origin.index + origin[0].length)}`
@@ -245,7 +257,7 @@ export function placeOrigin<F extends Frame>(
 export function placeKept(code: CodeMap, at: number): Place | null {
 	const map = code[0];
 	const known = (code[3] ??= readText(map, 0, map.length, 0, '')) as Read;
-	const [before, start] = code[1].place ?? [0, 0];
+	const [before, start] = code[1].place ?? ZERO_PLACE;
 	const head = code[1].head?.length ?? 0;
 	if (at - head >= known.length) return null;
 	const [offset, line, column] = placeRead(known, Math.max(at - head, 0));

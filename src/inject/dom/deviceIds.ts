@@ -5,13 +5,23 @@
 // does not carry them. Where the part cannot be had, the bundle refuses what
 // it hooks (modules/Permissions.ts devicesRefused), keep the two in step.
 import ProxyModule from '../modules/Proxy';
-import { LazyMap, LazyWeakSet } from '../ownCollections';
+import { LazyMap, LazyWeakMap, LazyWeakSet } from '../ownCollections';
 import type DocumentClient from './Client';
 import { deferred } from './deferred';
 import type { DeviceConstraints } from './modules/permissionCalls';
 import type { DeviceIds } from './modules/Permissions';
 
 type IdKey = 'deviceId' | 'groupId';
+
+const EMPTY: [] = [];
+const HEX_RE = /^[0-9a-f]{64}$/;
+const HEX_DIGITS = '0123456789abcdef';
+const isLiteral = (v: string) =>
+	v === '' || v === 'default' || v === 'communications';
+const INFO_KEYS = ['deviceId', 'groupId', 'label'] as const;
+const CAP_KEYS: IdKey[] = ['deviceId', 'groupId'];
+const TRACK_METHODS = ['getSettings', 'getCapabilities', 'getConstraints'];
+const AUDIO_CTORS = ['AudioContext', 'webkitAudioContext'];
 
 export function installDeviceIds(
 	client: DocumentClient,
@@ -60,8 +70,10 @@ export function installDeviceIds(
 	)?.get;
 	const hex = (bytes: Uint8Array) => {
 		let out = '';
-		for (let i = 0; i < bytes.length; i++)
-			out += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+		for (let i = 0; i < bytes.length; i++) {
+			const b = bytes[i];
+			out += HEX_DIGITS[b >> 4] + HEX_DIGITS[b & 15];
+		}
 		return out;
 	};
 	const random = () =>
@@ -81,8 +93,6 @@ export function installDeviceIds(
 						));
 	// the browser's ids and the site's, both ways; these name the same
 	// device everywhere and are never made into another
-	const LITERAL = new Set(['', 'default', 'communications']);
-	const HEX = /^[0-9a-f]{64}$/;
 	const shownOf = { deviceId: new Map(), groupId: new Map() } as Record<
 		IdKey,
 		Map<string, string>
@@ -91,15 +101,18 @@ export function installDeviceIds(
 		IdKey,
 		Map<string, string>
 	>;
+	let encoder: TextEncoder | undefined;
 	const show = async (key: IdKey, real: string): Promise<string> => {
-		if (LITERAL.has(real)) return real;
+		if (isLiteral(real)) return real;
 		let shown = shownOf[key].get(real);
 		if (shown === undefined) {
 			shown = hex(
 				new global.Uint8Array(
 					await Reflect.apply(digest, subtle, [
 						'SHA-256',
-						new global.TextEncoder().encode(`${await saltOf(key)} ${real}`),
+						(encoder ??= new global.TextEncoder()).encode(
+							`${await saltOf(key)} ${real}`,
+						),
 					]),
 				),
 			);
@@ -119,12 +132,12 @@ export function installDeviceIds(
 			const ofGroup = new Map<string, Record<string, string[]>>();
 			for (const device of (await Reflect.apply(
 				enumerate,
-				Reflect.apply(mediaOf!, navigator, []),
-				[],
+				Reflect.apply(mediaOf!, navigator, EMPTY),
+				EMPTY,
 			)) as MediaDeviceInfo[]) {
-				const kind = Reflect.apply(kindOf, device, []) as string;
-				const id = Reflect.apply(deviceIdOf, device, []) as string;
-				const group = Reflect.apply(groupIdOf, device, []) as string;
+				const kind = Reflect.apply(kindOf, device, EMPTY) as string;
+				const id = Reflect.apply(deviceIdOf, device, EMPTY) as string;
+				const group = Reflect.apply(groupIdOf, device, EMPTY) as string;
 				await show('deviceId', id);
 				await show('groupId', group);
 				if (id === '') continue;
@@ -145,11 +158,11 @@ export function installDeviceIds(
 	const written = new LazyMap<string, string>();
 	// an id the browser gave that was never shown is not shown as it is
 	const toShown = (key: IdKey, real: unknown): unknown =>
-		typeof real !== 'string' || LITERAL.has(real)
+		typeof real !== 'string' || isLiteral(real)
 			? real
 			: (shownOf[key].get(real) ??
 				written.get(real) ??
-				(HEX.test(real) ? '' : real));
+				(HEX_RE.test(real) ? '' : real));
 	// what turns the ids of a constraint, an output's or a track's: a
 	// deferred part (./permissionCalls.ts), made at its first use (a
 	// track, a sink, getUserMedia), which a default page never makes
@@ -158,7 +171,7 @@ export function installDeviceIds(
 		(turned ??= deferred('deviceConstraints')({
 			global,
 			isArray,
-			LITERAL,
+			LITERAL: new Set(['', 'default', 'communications']),
 			shownOf,
 			realOf,
 			written,
@@ -188,7 +201,7 @@ export function installDeviceIds(
 	};
 
 	// what a page reads of each device the list gave it
-	const listed = new WeakMap<
+	const listed = new LazyWeakMap<
 		object,
 		{ deviceId: string; groupId: string; label: string; named: boolean }
 	>();
@@ -199,15 +212,18 @@ export function installDeviceIds(
 		const out: object[] = [];
 		const nameless = new Set<string>();
 		for (const device of list) {
-			const kind = Reflect.apply(kindOf, device, []) as string;
+			const kind = Reflect.apply(kindOf, device, EMPTY) as string;
 			if (kind === 'videoinput' ? video : audio)
 				listed.set(device, {
 					deviceId: await show(
 						'deviceId',
-						Reflect.apply(deviceIdOf, device, []),
+						Reflect.apply(deviceIdOf, device, EMPTY),
 					),
-					groupId: await show('groupId', Reflect.apply(groupIdOf, device, [])),
-					label: Reflect.apply(labelOf, device, []),
+					groupId: await show(
+						'groupId',
+						Reflect.apply(groupIdOf, device, EMPTY),
+					),
+					label: Reflect.apply(labelOf, device, EMPTY),
 					named: true,
 				});
 			else {
@@ -249,11 +265,11 @@ export function installDeviceIds(
 			try {
 				let out = '';
 				for (const device of await shownList(
-					(await Reflect.apply(enumerate, media, [])) as object[],
+					(await Reflect.apply(enumerate, media, EMPTY)) as object[],
 				)) {
 					const shown = listed.get(device)!;
 					if (shown.named)
-						out += `${Reflect.apply(kindOf, device, [])} ${shown.deviceId}\n`;
+						out += `${Reflect.apply(kindOf, device, EMPTY)} ${shown.deviceId}\n`;
 				}
 				return out;
 			} catch (error) {
@@ -268,7 +284,7 @@ export function installDeviceIds(
 				const before = last;
 				last = reads();
 				if (mayRead('microphone') && mayRead('camera')) return;
-				Reflect.apply(stopImmediate, event, []);
+				Reflect.apply(stopImmediate, event, EMPTY);
 				void Promise.all([before, last]).then(([one, other]) => {
 					if (one === other) return;
 					const change = new EventType('devicechange');
@@ -285,7 +301,7 @@ export function installDeviceIds(
 		global.Navigator.prototype,
 		'mediaDevices',
 		(native, that) => {
-			const media = Reflect.apply(native, that, []) as object | undefined;
+			const media = Reflect.apply(native, that, EMPTY) as object | undefined;
 			if (media && !watched) {
 				watched = true;
 				watch(media);
@@ -294,22 +310,20 @@ export function installDeviceIds(
 		},
 		'get',
 	);
-	for (const name of ['deviceId', 'groupId', 'label'] as const)
+	for (const name of INFO_KEYS)
 		hook(
 			info,
 			name,
 			(native, that) => {
 				const shown = listed.get(that);
-				return shown ? shown[name] : Reflect.apply(native, that, []);
+				return shown ? shown[name] : Reflect.apply(native, that, EMPTY);
 			},
 			'get',
 		);
 	hook(info, 'toJSON', (native, that, args) => {
 		const json = Reflect.apply(native, that, args) as Record<string, string>;
 		const shown = listed.get(that);
-		if (shown)
-			for (const name of ['deviceId', 'groupId', 'label'] as const)
-				json[name] = shown[name];
+		if (shown) for (const name of INFO_KEYS) json[name] = shown[name];
 		return json;
 	});
 	hook(
@@ -323,14 +337,14 @@ export function installDeviceIds(
 			const shown = listed.get(that);
 			if (!shown) return capabilities;
 			if (!shown.named) return {};
-			for (const key of ['deviceId', 'groupId'] as IdKey[])
+			for (const key of CAP_KEYS)
 				if (key in capabilities) capabilities[key] = shown[key];
 			return capabilities;
 		},
 	);
 
 	const trackPrototype = global.MediaStreamTrack?.prototype;
-	for (const name of ['getSettings', 'getCapabilities', 'getConstraints'])
+	for (const name of TRACK_METHODS)
 		hook(trackPrototype, name, (native, that, args) =>
 			constraints().shownIn(Reflect.apply(native, that, args)),
 		);
@@ -344,7 +358,7 @@ export function installDeviceIds(
 	});
 
 	const sinkId = (native: Function, that: unknown) =>
-		toShown('deviceId', Reflect.apply(native, that, []));
+		toShown('deviceId', Reflect.apply(native, that, EMPTY));
 	const element = global.HTMLMediaElement?.prototype;
 	// the native getters, before they are hooked below
 	const elementSinkId =
@@ -379,15 +393,17 @@ export function installDeviceIds(
 					options !== null &&
 					typeof options === 'object' &&
 					typeof options.sinkId === 'string'
-				)
-					args[0] = constraints().over(options, {
-						sinkId: constraints().toReal('deviceId', options.sinkId),
+				) {
+					const turn = constraints();
+					args[0] = turn.over(options, {
+						sinkId: turn.toReal('deviceId', options.sinkId),
 					});
+				}
 				return Reflect.construct(target, args, newTarget);
 			},
 			true,
 		);
-		for (const name of ['AudioContext', 'webkitAudioContext']) {
+		for (const name of AUDIO_CTORS) {
 			const descriptor = Reflect.getOwnPropertyDescriptor(global, name);
 			if (descriptor?.value === NativeContext)
 				Reflect.defineProperty(global, name, {
