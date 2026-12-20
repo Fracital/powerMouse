@@ -26,14 +26,26 @@ import type { SiteFacts } from './siteFacts';
 import type StompURL from './StompURL';
 import { WORKER_BASE } from './transport/messages';
 
-const UNICODE = ['utf-8', 'utf-16le', 'utf-16be'];
+const isUnicode = (encoding: string) =>
+	encoding === 'utf-8' || encoding === 'utf-16le' || encoding === 'utf-16be';
+
+const ROOT_TAG_RE =
+	/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([A-Za-z_][\w.:-]*)(\s[^>]*?)?(\/?)>/g;
+const QUOTED_ATTR_RE = /"[^"]*"|'[^']*'/g;
+const NON_ASCII_RE = /[^\0-\x7f]/;
+const NON_ASCII_GLOBAL_RE = /[^\0-\x7f]/gu;
+const NONCE_STRIP_RE = /[^\w+/=-]/g;
+const XHTML_NS = ' xmlns="http://www.w3.org/1999/xhtml"';
+
+const cdata = (text: string) =>
+	`<![CDATA[${text.includes(']]>') ? text.split(']]>').join(']]]]><![CDATA[>') : text}]]>`;
 
 /** the document's root start tag (name, attributes), after the prolog, comments and doctype */
 function rootTag(script: string): RegExpExecArray | null {
-	const tags =
-		/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([A-Za-z_][\w.:-]*)(\s[^>]*?)?(\/?)>/g;
+	ROOT_TAG_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
-	while ((match = tags.exec(script)) !== null) if (match[1]) return match;
+	while ((match = ROOT_TAG_RE.exec(script)) !== null)
+		if (match[1]) return match;
 	return null;
 }
 
@@ -44,9 +56,10 @@ function rootTag(script: string): RegExpExecArray | null {
  * ASCII outside its attribute values (a name) is served as UTF-8.
  */
 export function xmlShellEncoding(script: string, encoding: string): string {
-	if (UNICODE.includes(encoding)) return encoding;
+	if (isUnicode(encoding)) return encoding;
 	const tag = rootTag(script)?.[0] ?? '';
-	return /[^\0-\x7f]/.test(tag.replace(/"[^"]*"|'[^']*'/g, ''))
+	return NON_ASCII_RE.test(tag) &&
+		NON_ASCII_RE.test(tag.replace(QUOTED_ATTR_RE, ''))
 		? 'utf-8'
 		: encoding;
 }
@@ -79,9 +92,11 @@ export function modifyXML(
 	/** what the worker encodes the shell in (encodeShell), which its declaration names */
 	encoding = 'utf-8',
 ): string {
-	const provided = providedShell();
-	facts ??= provided.facts;
-	syncXHRBlocked ??= provided.syncXHRBlocked;
+	if (facts === undefined || syncXHRBlocked === undefined) {
+		const provided = providedShell();
+		facts ??= provided.facts;
+		syncXHRBlocked ??= provided.syncXHRBlocked;
+	}
 	const match = rootTag(script);
 	const name = match?.[1] ?? 'svg';
 	let root = match
@@ -91,20 +106,19 @@ export function modifyXML(
 		root = `<html xmlns="http://www.w3.org/1999/xhtml">`;
 	// a legacy encoding's shell is ASCII (encodeShell): what is not ASCII in
 	// the root's attribute values is a character reference, the same value
-	if (!UNICODE.includes(encoding))
-		root = root.replace(/"[^"]*"|'[^']*'/g, (value) =>
+	if (!isUnicode(encoding) && NON_ASCII_RE.test(root))
+		root = root.replace(QUOTED_ATTR_RE, (value) =>
 			value.replace(
-				/[^\0-\x7f]/gu,
+				NON_ASCII_GLOBAL_RE,
 				(char) => `&#x${char.codePointAt(0)!.toString(16)};`,
 			),
 		);
-	const cdata = (text: string) =>
-		`<![CDATA[${text.split(']]>').join(']]]]><![CDATA[>')}]]>`;
 	const names = helperNames(config);
-	const inject = `if (!(${JSON.stringify(names.client)} in globalThis) && typeof globalThis.createClient !== 'function') {
+	const clientKey = JSON.stringify(names.client);
+	const inject = `if (!(${clientKey} in globalThis) && typeof globalThis.createClient !== 'function') {
 	document.documentElement.textContent = "Stomp bundle did not load. See devtools output for more information.";
 ${leftKept(names.client, url)}} else {
-	${scriptFacts(facts)}if (!(${JSON.stringify(names.client)} in globalThis))
+	${scriptFacts(facts)}if (!(${clientKey} in globalThis))
 		createClient(${JSON.stringify(config)}, ${JSON.stringify(url.codec.key)});
 	else {
 		delete globalThis.createClient;
@@ -114,9 +128,10 @@ ${sited(names.client, sites)}${referred(names.client, referrer)}${policyTexts(na
 	if (!${names.client}.applied) ${names.client}.apply();
 	${names.client}.loadXML(${JSON.stringify(script)}, ${JSON.stringify(mime)});
 }`;
-	const xhtml = 'http://www.w3.org/1999/xhtml';
-	const own = ` xmlns="${xhtml}"${facts?.nonce ? ` nonce="${facts.nonce.replace(/[^\w+/=-]/g, '')}"` : ''}`;
-	const loading = facts?.loadsByNonce ? own : ` xmlns="${xhtml}"`;
+	const own = facts?.nonce
+		? `${XHTML_NS} nonce="${facts.nonce.replace(NONCE_STRIP_RE, '')}"`
+		: XHTML_NS;
+	const loading = facts?.loadsByNonce ? own : XHTML_NS;
 	const named = base
 		? `<script${own}>${cdata(`globalThis[${JSON.stringify(WORKER_BASE)}] = ${JSON.stringify(url.toString())};`)}</script>`
 		: '';

@@ -18,7 +18,38 @@
 // by the worker bundle: the top level reads no global.
 import type { PermissionOp, PermissionState } from '../transport/messages';
 import { hookDevices } from './deviceGrants';
-import { OwnWeakMap, OwnWeakSet } from './ownCollections';
+import { LazyWeakMap, LazyWeakSet, OwnWeakSet } from './ownCollections';
+
+const EMPTY: [] = [];
+const ONCE = { once: true } as const;
+const MEDIA_KEY_KEYS = [
+	'audioCapabilities',
+	'distinctiveIdentifier',
+	'initDataTypes',
+	'label',
+	'persistentState',
+	'sessionTypes',
+	'videoCapabilities',
+];
+const NOTIFICATION_URLS = ['badge', 'icon', 'image'];
+const NOTIFICATION_KEYS = [
+	'actions',
+	'badge',
+	'body',
+	'data',
+	'dir',
+	'icon',
+	'image',
+	'lang',
+	'renotify',
+	'requireInteraction',
+	'silent',
+	'tag',
+	'timestamp',
+	'vibrate',
+];
+const NOTIFICATION_EVENTS = ['click', 'show', 'error', 'close'];
+const ELEMENT_EVENTS = ['click', 'location', 'track', 'stream'];
 
 export type Decision =
 	| { call: true; settle: (granted: boolean | null) => Promise<void> }
@@ -165,9 +196,10 @@ export function legacyUserMedia(
 		);
 	if (args.length < 3)
 		throw fail(`3 arguments required, but only ${args.length} present.`);
-	for (const index of [1, 2])
-		if (typeof args[index] !== 'function')
-			throw fail(`parameter ${index + 1} is not of type 'Function'.`);
+	if (typeof args[1] !== 'function')
+		throw fail("parameter 2 is not of type 'Function'.");
+	if (typeof args[2] !== 'function')
+		throw fail("parameter 3 is not of type 'Function'.");
 	const [constraints, success, failure] = args as [
 		unknown,
 		(stream: unknown) => void,
@@ -223,7 +255,7 @@ export function speechStart(
 				Reflect.apply(global.EventTarget.prototype.addEventListener, that, [
 					'end',
 					() => void answer.settle(false),
-					{ once: true },
+					ONCE,
 				]);
 			return;
 		}
@@ -270,15 +302,7 @@ export function mediaKeyConfigs(
 		// read once, in the order the browser reads a dictionary
 		const read = config as Record<string, unknown>;
 		const copy: Record<string, unknown> = {};
-		for (const key of [
-			'audioCapabilities',
-			'distinctiveIdentifier',
-			'initDataTypes',
-			'label',
-			'persistentState',
-			'sessionTypes',
-			'videoCapabilities',
-		]) {
+		for (const key of MEDIA_KEY_KEYS) {
 			const value = read[key];
 			if (value !== undefined) copy[key] = value;
 		}
@@ -320,9 +344,8 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 	const prototype = Native.prototype as object;
 	const own = (name: string) =>
 		Reflect.getOwnPropertyDescriptor(prototype, name);
-	const shown = new OwnWeakMap<object, Members>();
-	const standIns = new OwnWeakMap<object, Members>();
-	const URLS = ['badge', 'icon', 'image'];
+	const shown = new LazyWeakMap<object, Members>();
+	const standIns = new LazyWeakMap<object, Members>();
 	// every member's getter answers a stand-in; tag and the URLs read as
 	// the page gave them
 	for (const name of Reflect.ownKeys(prototype)) {
@@ -377,31 +400,16 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 			throw fail("The provided value is not of type 'NotificationOptions'.");
 		const read = (given ?? {}) as Record<string, unknown>;
 		const options: Record<string, unknown> = {};
-		for (const key of [
-			'actions',
-			'badge',
-			'body',
-			'data',
-			'dir',
-			'icon',
-			'image',
-			'lang',
-			'renotify',
-			'requireInteraction',
-			'silent',
-			'tag',
-			'timestamp',
-			'vibrate',
-		]) {
+		for (const key of NOTIFICATION_KEYS) {
 			const value = read[key];
 			if (value !== undefined) options[key] = value;
 		}
 		// (read with the dictionary, before anything is checked)
 		const dir = 'dir' in options ? `${options.dir}` : 'auto';
 		const badDir = dir !== 'auto' && dir !== 'ltr' && dir !== 'rtl';
-		const page: Members = {};
+		const page: Members = { __proto__: null } as unknown as Members;
 		const base = ctx.base();
-		for (const key of URLS)
+		for (const key of NOTIFICATION_URLS)
 			if (key in options) {
 				const value = `${options[key]}`;
 				let url: URL | null = null;
@@ -412,7 +420,9 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 				}
 				page[key] = url ? url.href : '';
 				options[key] =
-					url && /^https?:$/.test(url.protocol) ? ctx.route(url) : value;
+					url && (url.protocol === 'http:' || url.protocol === 'https:')
+						? ctx.route(url)
+						: value;
 			}
 		const tag = 'tag' in options ? `${options.tag}` : '';
 		page.tag = tag;
@@ -461,7 +471,7 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 			'data' in options ? global.structuredClone(options.data) : null;
 		const standIn = Reflect.construct(
 			global.EventTarget,
-			[],
+			EMPTY,
 			newTarget,
 		) as EventTarget;
 		standIns.set(standIn, {
@@ -489,7 +499,7 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 			onclose: null,
 		});
 		// each handler as the browser calls its event's
-		for (const type of ['click', 'show', 'error', 'close'])
+		for (const type of NOTIFICATION_EVENTS)
 			Reflect.apply(global.EventTarget.prototype.addEventListener, standIn, [
 				type,
 				function (this: unknown, event: Event) {
@@ -572,7 +582,7 @@ export function permissionElements(
 				return false;
 		return true;
 	};
-	const natives = new OwnWeakMap<object, Record<string, Function>>();
+	const natives = new LazyWeakMap<object, Record<string, Function>>();
 	for (const [prototype, names, results] of kinds) {
 		const getters: Record<string, Function> = {};
 		natives.set(prototype, getters);
@@ -612,7 +622,7 @@ export function permissionElements(
 	) => {
 		const getters = natives.get(kind[0])!;
 		try {
-			const result = Reflect.apply(getters[kind[2][0]], element, []) as {
+			const result = Reflect.apply(getters[kind[2][0]], element, EMPTY) as {
 				stop?: () => void;
 				getTracks?: () => { stop(): void }[];
 			} | null;
@@ -626,8 +636,8 @@ export function permissionElements(
 		}
 	};
 	// a click's request, while its answer is not in
-	const asked = new OwnWeakMap<object, { answer?: Decision }>();
-	const held = new OwnWeakSet<object>();
+	const asked = new LazyWeakMap<object, { answer?: Decision }>();
+	const held = new LazyWeakSet<object>();
 	const stop = global.Event.prototype.stopImmediatePropagation;
 	const targetOf = Reflect.getOwnPropertyDescriptor(
 		global.Event.prototype,
@@ -648,11 +658,11 @@ export function permissionElements(
 		Reflect.apply(addListener, global, [
 			type,
 			(handlers[type] = (event: Event) => {
-				const element = Reflect.apply(targetOf, event, []) as object;
+				const element = Reflect.apply(targetOf, event, EMPTY) as object;
 				const kind = kindOf(element);
 				if (!kind || mayUse(kind[1])) return;
 				if (type === 'click') {
-					if (trusted && !Reflect.apply(trusted, event, [])) return;
+					if (trusted && !Reflect.apply(trusted, event, EMPTY)) return;
 					const entry: { answer?: Decision } = {};
 					asked.set(element, entry);
 					void ctx.request(kind[1]).then((answer) => {
@@ -677,19 +687,19 @@ export function permissionElements(
 					asked.delete(element);
 					return;
 				}
-				Reflect.apply(stop, event, []);
+				Reflect.apply(stop, event, EMPTY);
 				if (entry && !entry.answer) held.add(element);
 				else stopAll(kind, element);
 			}),
 			true,
 		]);
 	const listenAll = () => {
-		for (const type of ['click', 'location', 'track', 'stream']) listen(type);
+		for (const type of ELEMENT_EVENTS) listen(type);
 	};
 	listenAll();
 	ctx.onOpen(listenAll);
 	// the event that met the first element is still on its way: as theirs
-	if (first) handlers[Reflect.apply(typeOf, first, []) as string]?.(first);
+	if (first) handlers[Reflect.apply(typeOf, first, EMPTY) as string]?.(first);
 }
 
 /** the methods the permission gates hook, by kind (gateCall) */
@@ -772,11 +782,14 @@ export function gateCall(
 	else {
 		const name = ownName(target);
 		for (let i = 0; i < GATE_NAMES.length; i++)
-			if (GATE_NAMES[i] === name && i !== 7 && i !== 8) kind = i;
+			if (GATE_NAMES[i] === name && i !== 7 && i !== 8) {
+				kind = i;
+				break;
+			}
 	}
 	const own = (get: Function | undefined) => {
 		try {
-			return !!get && that === Reflect.apply(get, hooks.navigator, []);
+			return !!get && that === Reflect.apply(get, hooks.navigator, EMPTY);
 		} catch (error) {
 			return false;
 		}
@@ -791,7 +804,7 @@ export function gateCall(
 	else if (kind === 9 || kind === 10) mine = own(hooks.storage);
 	else if (kind === 11)
 		try {
-			Reflect.apply(hooks.brand!, that, []);
+			Reflect.apply(hooks.brand!, that, EMPTY);
 			mine = true;
 		} catch (error) {
 			// not a recognition
@@ -806,9 +819,11 @@ export function gateCall(
 			ctx,
 			api,
 			(constraints) =>
-				Reflect.apply(media!.getUserMedia, Reflect.apply(devices!, that, []), [
-					constraints,
-				]),
+				Reflect.apply(
+					media!.getUserMedia,
+					Reflect.apply(devices!, that, EMPTY),
+					[constraints],
+				),
 			target,
 			that,
 			args,
@@ -842,11 +857,17 @@ export function gateGetter(
 	if (!object) return object;
 	const named = ownName(target);
 	let name = '';
-	for (let i = 0; i < MEMBERS.length; i++)
-		if (named === `get ${MEMBERS[i]}`) name = MEMBERS[i];
-	const done = (hooks.done ??= []);
-	for (let i = 0; i < done.length; i++) if (done[i] === name) name = '';
+	if (typeof named === 'string' && named.startsWith('get ')) {
+		const rest = named.slice(4);
+		for (let i = 0; i < MEMBERS.length; i++)
+			if (rest === MEMBERS[i]) {
+				name = rest;
+				break;
+			}
+	}
 	if (!name) return object;
+	const done = (hooks.done ??= []);
+	for (let i = 0; i < done.length; i++) if (done[i] === name) return object;
 	done[done.length] = name;
 	try {
 		if (name === 'clipboard') {
