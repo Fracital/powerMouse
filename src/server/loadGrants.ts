@@ -92,7 +92,10 @@ function forget(token: string, known?: Grant) {
 
 function spend(token: string) {
 	spent.add(token);
-	if (spent.size > SPENT_KEPT) spent.delete(spent.values().next().value!);
+	if (spent.size > SPENT_KEPT) {
+		const oldest = spent.values().next().value;
+		if (oldest !== undefined) spent.delete(oldest);
+	}
 }
 
 function announce(client: string, data: unknown) {
@@ -115,7 +118,7 @@ function announce(client: string, data: unknown) {
 	if (grants.has(token) || spent.has(token)) return;
 	const url = comparable(message.url);
 	if (url === null) return;
-	const now = Date.now();
+	const now = performance.now();
 	const grant: Grant = {
 		client,
 		url,
@@ -154,7 +157,10 @@ function announce(client: string, data: unknown) {
 export function servedLoadClient(client: string | undefined) {
 	if (!client) return;
 	served.add(client);
-	if (served.size > SERVED_KEPT) served.delete(served.values().next().value!);
+	if (served.size > SERVED_KEPT) {
+		const oldest = served.values().next().value;
+		if (oldest !== undefined) served.delete(oldest);
+	}
 }
 
 /**
@@ -187,17 +193,24 @@ export function openLoadChannel(
 		challenges.delete(client);
 	}
 	channels.set(client, port);
-	port.addEventListener('message', (event) => {
+	port.onmessage = (event) => {
 		if (event.data === null) {
+			port.onmessage = null;
 			port.close();
 			if (channels.get(client) === port) channels.delete(client);
 			return;
 		}
 		announce(client, event.data);
-	});
-	port.start();
+	};
 	// the inject uses a channel it opened again only once it hears this
-	port.postMessage(true);
+	try {
+		port.postMessage(true);
+	} catch {
+		port.onmessage = null;
+		port.close();
+		if (channels.get(client) === port) channels.delete(client);
+		return false;
+	}
 	if (channels.size > CHANNELS_KEPT && !sweeping) sweepChannels().catch(ignore);
 	return true;
 }
@@ -206,8 +219,12 @@ export function openLoadChannel(
 export function tellLoadClient(client: string, message: unknown): boolean {
 	const port = channels.get(client);
 	if (!port) return false;
-	port.postMessage(message);
-	return true;
+	try {
+		port.postMessage(message);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** close the channels of clients that are gone */
@@ -222,6 +239,7 @@ async function sweepChannels() {
 		for (let i = 0; i < list.length; i++) alive.add(list[i].id);
 		for (const [client, port] of channels)
 			if (!alive.has(client)) {
+				port.onmessage = null;
 				port.close();
 				channels.delete(client);
 			}
@@ -251,15 +269,17 @@ function nonce(): string {
  * time a request waits.
  */
 function ask(client: string): boolean {
-	const now = Date.now();
+	const now = performance.now();
 	const before = challenges.get(client);
 	if (before !== undefined && now - before.at < CHALLENGE_MS)
 		return now - before.at < GRANT_WAIT_MS;
 	const challenge = { nonce: nonce(), at: now };
 	challenges.delete(client);
 	challenges.set(client, challenge);
-	if (challenges.size > CHANNELS_KEPT)
-		challenges.delete(challenges.keys().next().value!);
+	if (challenges.size > CHANNELS_KEPT) {
+		const oldest = challenges.keys().next().value;
+		if (oldest !== undefined) challenges.delete(oldest);
+	}
 	(self as unknown as ServiceWorkerGlobalScope).clients
 		.get(client)
 		.then((found) =>
@@ -288,11 +308,16 @@ export async function takeLoadGrant(
 	if (grant) forget(header, grant);
 	else if ((channels.has(client) || ask(client)) && !waiting.has(header))
 		grant = await new Promise<Grant | null>((resolve) => {
+			let settled = false;
 			const timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
 				waiting.delete(header);
 				resolve(null);
 			}, GRANT_WAIT_MS);
 			waiting.set(header, (announced) => {
+				if (settled) return;
+				settled = true;
 				clearTimeout(timer);
 				resolve(announced);
 			});
@@ -304,7 +329,7 @@ export async function takeLoadGrant(
 	const target = hash === -1 ? url : url.slice(0, hash);
 	return grant.client === client &&
 		(grant.url === target || grant.url === comparable(url)) &&
-		grant.expires > Date.now()
+		grant.expires > performance.now()
 		? grant.load
 		: null;
 }

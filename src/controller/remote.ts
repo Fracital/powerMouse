@@ -256,6 +256,15 @@ export interface RemoteRequestEvent extends RequestInfo {
 
 /** how long the host has to start the navigation a page's open request asked for (RemoteController.openerSlot) */
 const OPENED_TTL_MS = 10000;
+const ignore = () => {};
+const EMPTY_TRANSFER: Transferable[] = [];
+const NAV_DESTINATIONS = new Set([
+	'document',
+	'iframe',
+	'frame',
+	'embed',
+	'object',
+]);
 
 /** the error `wait()` rejects with when the controller frame refused this page (FRAME_REFUSED) */
 function refusalError(refusal: FrameRefusal, proxyOrigin: string): Error {
@@ -382,8 +391,13 @@ export class RemoteController extends EventTarget {
 			this.#ready.then(() => this.#rpc.call('geometry', geometry)),
 	);
 	isReady = false;
+	#closed = false;
+	#onMessage?: (event: MessageEvent) => void;
+	#pollTimer?: ReturnType<typeof setInterval>;
+	#stopWatch?: () => void;
 	/** the site pool's slots the controller frame shows sites from (none without one) */
 	#slots: string[] = [];
+	#slotSet = new Set<string>();
 	/** the site pool: the slot of the page that asked for each URL to be opened (OPEN_TAB), by the URL, for OPENED_TTL_MS */
 	#opened = new Map<string, { origin: string; at: number }>();
 	/** the service worker clients the pages reported, by frame, and those nobody spoke for */
@@ -458,7 +472,7 @@ export class RemoteController extends EventTarget {
 							args: [{ op: 'sameFrame', client: next, previous }],
 						}),
 					)
-					.catch(() => {});
+					.catch(ignore);
 			},
 			open: init.onOpen,
 			request: (url) => {
@@ -472,7 +486,7 @@ export class RemoteController extends EventTarget {
 					.then(() =>
 						this.#rpc.call('extensions', { call: 'tabEvent', args: [event] }),
 					)
-					.catch(() => {});
+					.catch(ignore);
 			},
 		});
 		const hub = (call: string, ...args: unknown[]) =>
@@ -541,17 +555,20 @@ export class RemoteController extends EventTarget {
 		const frameReadyPromise = new Promise<void>((resolve, reject) => {
 			// either one ends the watch on the frame's load
 			frameReady = () => {
-				stopWatch();
+				this.#stopWatch?.();
+				this.#stopWatch = undefined;
 				resolve();
 			};
 			frameFailed = (error) => {
-				stopWatch();
+				this.#stopWatch?.();
+				this.#stopWatch = undefined;
 				reject(error);
 			};
 		});
 		// wait() is bounded: a frame the browser blocked, or one that never
 		// answers, rejects it with what the browser said (./frameWatch.ts)
 		const stopWatch = watchFrame(this.element, (error) => frameFailed(error));
+		this.#stopWatch = stopWatch;
 		// a page of an opaque origin is one no controller frame serves (and a
 		// sandboxed one makes its frames opaque too, which then cannot say so)
 		if (self.origin === 'null')
@@ -583,13 +600,9 @@ export class RemoteController extends EventTarget {
 					// for a client that never says (see StompController)
 					if (!frame && info.client && !this.#clients.silent(info.client)) {
 						const deadline =
-							Date.now() +
-							(['document', 'iframe', 'frame', 'embed', 'object'].includes(
-								info.destination,
-							)
-								? 3000
-								: 1500);
-						while (!frame && Date.now() < deadline) {
+							performance.now() +
+							(NAV_DESTINATIONS.has(info.destination) ? 3000 : 1500);
+						while (!frame && !this.#closed && performance.now() < deadline) {
 							await new Promise((resolve) => setTimeout(resolve, 50));
 							frame = known();
 						}
@@ -603,16 +616,19 @@ export class RemoteController extends EventTarget {
 				},
 				permission: async (info) => {
 					const ask = init.onPermissionRequest;
-					if (!ask) return [null, []];
+					if (!ask) return [null, EMPTY_TRANSFER];
 					try {
 						const answer = await ask({
 							origin: info.origin,
 							permission: info.permission,
 							frame: this.#clients.frame(info.client),
 						});
-						return [typeof answer === 'boolean' ? answer : null, []];
+						return [
+							typeof answer === 'boolean' ? answer : null,
+							EMPTY_TRANSFER,
+						];
 					} catch (error) {
-						return [null, []];
+						return [null, EMPTY_TRANSFER];
 					}
 				},
 				passkeyPrompt: async ({ request, port }) => {
@@ -620,13 +636,13 @@ export class RemoteController extends EventTarget {
 					// nobody here to ask: the request ends as one the user declined
 					if (!passkeys) {
 						port.close();
-						return [null, []];
+						return [null, EMPTY_TRANSFER];
 					}
 					return [
 						await askHost(passkeys, request, port, {
 							frame: this.#clients.frame(request.client),
 						}),
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				// the Web Store's dialog, over the frame of the store's page
@@ -635,7 +651,7 @@ export class RemoteController extends EventTarget {
 						request,
 						this.#clients.frame(request.client),
 					),
-					[],
+					EMPTY_TRANSFER,
 				],
 				// a site's FedCM account chooser, drawn here over its frame
 				identityChooser: async ({ request, port }) => [
@@ -644,7 +660,7 @@ export class RemoteController extends EventTarget {
 						request,
 						port,
 					),
-					[],
+					EMPTY_TRANSFER,
 				],
 				passkeyFocused: async (client) => {
 					const frame = this.#clients.frame(client);
@@ -652,7 +668,7 @@ export class RemoteController extends EventTarget {
 						!!frame &&
 							document.hasFocus() &&
 							document.activeElement === frame.element,
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				carrier: async (info) => {
@@ -689,7 +705,7 @@ export class RemoteController extends EventTarget {
 					const run = !feed && Object.hasOwn(tabs, op) ? tabs[op] : undefined;
 					if (typeof run !== 'function')
 						throw new Error(`${op} is not a tabs call`);
-					return [await run(...args), []];
+					return [await run(...args), EMPTY_TRANSFER];
 				},
 				stale: async (info) => {
 					const was = this.stale;
@@ -720,11 +736,8 @@ export class RemoteController extends EventTarget {
 				new CustomEvent('hookerror', { detail: { info, frame } }),
 			);
 		};
-		window.addEventListener('message', (event) => {
-			if (
-				event.origin !== this.proxyOrigin &&
-				!this.#slots.includes(event.origin)
-			)
+		const onMessage = (event: MessageEvent) => {
+			if (event.origin !== this.proxyOrigin && !this.#slotSet.has(event.origin))
 				return;
 			if (event.source === this.element.contentWindow) {
 				const data = event.data as Record<string, unknown> | null;
@@ -804,7 +817,7 @@ export class RemoteController extends EventTarget {
 								args: [navigate.client, this.tabIdOf(frame)],
 							}),
 						)
-						.catch(() => {});
+						.catch(ignore);
 				}
 				this.#extensionTabs?.navigated(frame, navigate, load);
 				if (navigate.client && this.#isolationWanted.has(navigate.client))
@@ -831,8 +844,8 @@ export class RemoteController extends EventTarget {
 			}
 			const url = openRequest(event.data);
 			if (url !== null) {
-				if (this.#slots.includes(event.origin)) {
-					const now = Date.now();
+				if (this.#slotSet.has(event.origin)) {
+					const now = performance.now();
 					for (const [key, opened] of this.#opened)
 						if (now - opened.at > OPENED_TTL_MS) this.#opened.delete(key);
 					this.#opened.set(url, { origin: event.origin, at: now });
@@ -847,7 +860,9 @@ export class RemoteController extends EventTarget {
 			// host page (the controller frame only relays URL fetch failures)
 			const hookError = hookErrorReport(event.data);
 			if (hookError) reportHookError(hookError, frame);
-		});
+		};
+		this.#onMessage = onMessage;
+		window.addEventListener('message', onMessage);
 
 		(document.body || document.documentElement).append(this.element);
 
@@ -911,6 +926,7 @@ export class RemoteController extends EventTarget {
 			.then(
 				({ config, stale, carrier, sites }) => {
 					this.#slots = Array.isArray(sites) ? sites : [];
+					this.#slotSet = new Set(this.#slots);
 					this.config = config;
 					this.stale = stale ?? null;
 					if (carrier && !this.carrier) this.carrier = carrier;
@@ -932,7 +948,7 @@ export class RemoteController extends EventTarget {
 		this.#shields = createShields((list) => {
 			void this.#ready
 				.then(() => this.#rpc.call('shields', list))
-				.catch(() => {});
+				.catch(ignore);
 		}, init.onShieldsChange);
 		if (init.shields?.length) this.#shields.replace(init.shields);
 
@@ -948,7 +964,7 @@ export class RemoteController extends EventTarget {
 
 		const every = init.pollInterval ?? 500;
 		if (every > 0)
-			setInterval(() => {
+			this.#pollTimer = setInterval(() => {
 				for (const frame of this.frames) frame.refresh();
 			}, every);
 	}
@@ -979,7 +995,7 @@ export class RemoteController extends EventTarget {
 			.then(() =>
 				this.#rpc.call('extensions', { call: 'expect', args: [url, tabId] }),
 			)
-			.catch(() => {});
+			.catch(ignore);
 	}
 	async route(url: string): Promise<string> {
 		await this.#ready;
@@ -1007,7 +1023,7 @@ export class RemoteController extends EventTarget {
 		const opened = this.#opened.get(url);
 		if (!opened) return null;
 		this.#opened.delete(url);
-		return Date.now() - opened.at > OPENED_TTL_MS ? null : opened.origin;
+		return performance.now() - opened.at > OPENED_TTL_MS ? null : opened.origin;
 	}
 	/** @internal see StompController.reportViewport */
 	reportViewport(
@@ -1020,7 +1036,7 @@ export class RemoteController extends EventTarget {
 			.then(() =>
 				this.#rpc.call('viewport', [width, height, null, colorScheme]),
 			)
-			.catch(() => {});
+			.catch(ignore);
 	}
 	/** @internal the site pool: see StompController.siteViewport */
 	async siteViewport(
@@ -1087,7 +1103,19 @@ export class RemoteController extends EventTarget {
 	}
 	/** tear down the remote controller iframe and its RPC channel */
 	close() {
+		if (this.#closed) return;
+		this.#closed = true;
 		this.isReady = false;
+		if (this.#onMessage) {
+			window.removeEventListener('message', this.#onMessage);
+			this.#onMessage = undefined;
+		}
+		if (this.#pollTimer !== undefined) {
+			clearInterval(this.#pollTimer);
+			this.#pollTimer = undefined;
+		}
+		this.#stopWatch?.();
+		this.#stopWatch = undefined;
 		this.#rpc?.abort('Controller closed');
 		this.element.remove();
 		releaseProfile();
@@ -1237,7 +1265,7 @@ export class RemoteController extends EventTarget {
 		const origin = this.frames.find(
 			(frame) => frame.element === element,
 		)?.siteOrigin;
-		return origin && this.#slots.includes(origin) ? origin : undefined;
+		return origin && this.#slotSet.has(origin) ? origin : undefined;
 	}
 }
 
