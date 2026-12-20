@@ -8,33 +8,60 @@ const VALUES = new Uint8Array(128);
 for (let i = 0; i < ALPHABET.length; i++) VALUES[ALPHABET.charCodeAt(i)] = i;
 
 export function encodeBase64(bytes: Uint8Array): string {
+	const len = bytes.length;
+	if (len === 0) return '';
+	const rem = len % 3;
+	const full = len - rem;
 	let result = '';
-	for (let i = 0; i < bytes.length; i += 3) {
+	for (let i = 0; i < full; i += 3) {
 		const a = bytes[i];
-		const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
-		const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+		const b = bytes[i + 1];
+		const c = bytes[i + 2];
 		result +=
 			ALPHABET[a >> 2] +
 			ALPHABET[((a & 3) << 4) | (b >> 4)] +
-			(i + 1 < bytes.length ? ALPHABET[((b & 15) << 2) | (c >> 6)] : '=') +
-			(i + 2 < bytes.length ? ALPHABET[c & 63] : '=');
+			ALPHABET[((b & 15) << 2) | (c >> 6)] +
+			ALPHABET[c & 63];
+	}
+	if (rem === 1) {
+		const a = bytes[full];
+		result += ALPHABET[a >> 2] + ALPHABET[(a & 3) << 4] + '==';
+	} else if (rem === 2) {
+		const a = bytes[full];
+		const b = bytes[full + 1];
+		result +=
+			ALPHABET[a >> 2] +
+			ALPHABET[((a & 3) << 4) | (b >> 4)] +
+			ALPHABET[(b & 15) << 2] +
+			'=';
 	}
 	return result;
 }
 
 export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
 	let end = text.length;
-	while (end > 0 && text[end - 1] === '=') end--;
+	while (end > 0 && text.charCodeAt(end - 1) === 61) end--;
 	const bytes = new Uint8Array(Math.floor((end * 3) / 4));
+	const full = end & ~3;
 	let at = 0;
-	for (let i = 0; i < end; i += 4) {
+	for (let i = 0; i < full; i += 4) {
 		const a = VALUES[text.charCodeAt(i)];
 		const b = VALUES[text.charCodeAt(i + 1)];
 		const c = VALUES[text.charCodeAt(i + 2)];
 		const d = VALUES[text.charCodeAt(i + 3)];
 		bytes[at++] = (a << 2) | (b >> 4);
-		if (i + 2 < end) bytes[at++] = ((b & 15) << 4) | (c >> 2);
-		if (i + 3 < end) bytes[at++] = ((c & 3) << 6) | d;
+		bytes[at++] = ((b & 15) << 4) | (c >> 2);
+		bytes[at++] = ((c & 3) << 6) | d;
+	}
+	const rem = end - full;
+	if (rem >= 2) {
+		const a = VALUES[text.charCodeAt(full)];
+		const b = VALUES[text.charCodeAt(full + 1)];
+		bytes[at] = (a << 2) | (b >> 4);
+		if (rem === 3) {
+			const c = VALUES[text.charCodeAt(full + 2)];
+			bytes[at + 1] = ((b & 15) << 4) | (c >> 2);
+		}
 	}
 	return bytes;
 }
