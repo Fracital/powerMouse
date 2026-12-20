@@ -243,10 +243,16 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		setTimeout(end, 30_000);
 	};
 	const copies = new LazyWeakMap<object, Map<string, Copy>>();
+	let cachedFull = '';
+	let cachedPattern: RegExp | null = null;
 	// a route inside a url(): the worker's rewritten CSS writes them whole,
 	// then the marker that keeps the page's token
 	const routePattern = () => {
 		const full = scopePrefix(moduleClient);
+		if (full === cachedFull && cachedPattern) {
+			cachedPattern.lastIndex = 0;
+			return cachedPattern;
+		}
 		const escapedFull = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		let pathOnly = '';
 		try {
@@ -257,10 +263,13 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		} catch {
 			// ignore
 		}
-		return new RegExp(
+		const re = new RegExp(
 			`(url\\(\\s*["']?|@import\\s+["'])((?:${escapedFull}${pathOnly})[^"'\\s)#]*)`,
 			'gi',
 		);
+		cachedFull = full;
+		cachedPattern = re;
+		return re;
 	};
 	/**
 	 * What the url() that starts at `index` of `text` names, as the

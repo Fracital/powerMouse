@@ -7158,6 +7158,16 @@ const MARKUP_WAIT_MS = 60_000;
 /** a raw text element's start tag at the start of a piece (pageStream's RAW_TEXT) */
 const RAW_START =
 	/^<(script|style|title|textarea|xmp|iframe|noembed|noframes)(?=[\s/>])[^>]*>/i;
+const STREAM_RAW_END = new Map<string, RegExp>();
+const rawEndRegex = (tag: string): RegExp => {
+	const key = tag.toLowerCase();
+	let re = STREAM_RAW_END.get(key);
+	if (!re) {
+		re = new RegExp(`</${key}`, 'gi');
+		STREAM_RAW_END.set(key, re);
+	}
+	return re;
+};
 /** a piece of markup is cut once this much is in hand, or after SEGMENT_MS */
 const SEGMENT_CHARS = 32 * 1024;
 const SEGMENT_MS = 30;
@@ -7330,7 +7340,7 @@ function streamMarkup(
 					const raw = RAW_START.exec(pending);
 					if (raw) {
 						if (rawEnd === null) searched = raw[0].length;
-						rawEnd = new RegExp(`</${raw[1]}`, 'gi');
+						rawEnd = rawEndRegex(raw[1]);
 						tryAt = Infinity;
 					} else {
 						rawEnd = null;
