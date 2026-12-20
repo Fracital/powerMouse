@@ -279,12 +279,14 @@ import {
 import {
 	decodeDocument,
 	decodeScript,
+	decodeText,
 	documentContentType,
 	documentEncoding,
 	encodeShell,
 	scriptEncoding,
 	stylesheetEncoding,
 	utf8ContentType,
+	utf8Encoder,
 	xmlEncoding,
 } from './charset';
 import { clearSiteData, siteDataTypes } from './clearSiteData';
@@ -3452,7 +3454,7 @@ function genericForward(
 					!syntheticHeaders.has('cross-origin-resource-policy')
 				)
 					syntheticHeaders.set('cross-origin-resource-policy', 'cross-origin');
-				const rawBytes = new TextEncoder().encode(rule.action.body);
+				const rawBytes = utf8Encoder.encode(rule.action.body);
 				const stand = new Response(rawBytes, {
 					status,
 					headers: syntheticHeaders,
@@ -6003,8 +6005,7 @@ function genericForward(
 				const bytes = statusEmpty.includes(+response.status)
 					? new ArrayBuffer(0)
 					: await response.arrayBuffer();
-				if (bytes.byteLength <= IDENTITY_READ_MAX)
-					text = new TextDecoder().decode(bytes);
+				if (bytes.byteLength <= IDENTITY_READ_MAX) text = decodeText(bytes);
 			} catch (error) {
 				// a body that broke off: none
 			}
@@ -7216,7 +7217,6 @@ function streamMarkup(
 	for (const byte of random) token += TOKEN_ALPHABET[byte & 63];
 	const reader = read.rest!;
 	const decoder = read.decoder;
-	const encoder = new TextEncoder();
 	let total = read.bytes;
 	// a cut of the body waits (ROOM_WAIT_MS at most) while the page has
 	// records to take (`room`, which the stream's pull calls once it took
@@ -7278,7 +7278,7 @@ function streamMarkup(
 						...(said ? [said] : []),
 					]);
 					try {
-						const bytes = encoder.encode(`${record.length}\n${record}`);
+						const bytes = utf8Encoder.encode(`${record.length}\n${record}`);
 						// (in slices: what the page has not taken is what is queued)
 						for (let from = 0; from < bytes.length; from += SLICE_BYTES)
 							controller.enqueue(bytes.subarray(from, from + SLICE_BYTES));
@@ -8034,7 +8034,7 @@ export function registerRewrites(
 			return wasm;
 		}
 		return modifyJS(
-			new TextDecoder().decode(bytes),
+			decodeText(bytes),
 			url,
 			rewriter.config,
 			type,
@@ -8096,7 +8096,6 @@ export function registerRewrites(
 		const handlers = handlerSources(markup);
 		if (!scripts.length && !styles.length && !handlers.length) return null;
 		const rewrites = partition !== null ? rewriter.rewrites : undefined;
-		const encoder = new TextEncoder();
 		const dispatches: Promise<void>[] = [];
 		const access = helperNames(config).access;
 		// where each script's text starts in the document, as V8 counts a
@@ -8172,7 +8171,7 @@ export function registerRewrites(
 									url.codec.key,
 									partition!,
 								],
-								encoder.encode(source),
+								utf8Encoder.encode(source),
 							)
 						: null;
 					const kept = key !== null ? await rewrites!.match(key) : null;
@@ -8234,7 +8233,7 @@ export function registerRewrites(
 									url.codec.key,
 									partition!,
 								],
-								encoder.encode(source),
+								utf8Encoder.encode(source),
 							)
 						: null;
 					// (the map the rewrite handed over apart is kept beside it)
@@ -8435,7 +8434,7 @@ export function registerRewrites(
 						encoding === 'utf-8'
 							? await rewriteScriptBytes(body, url, type, note, preamble)
 							: await rewriteScript(
-									new TextDecoder(encoding).decode(bytes),
+									decodeText(bytes, encoding),
 									url,
 									type,
 									note,
@@ -8484,7 +8483,7 @@ export function registerRewrites(
 					encoding === 'utf-8'
 						? await rewriteScriptBytes(body, url, type, note, preamble)
 						: await rewriteScript(
-								new TextDecoder(encoding).decode(bytes),
+								decodeText(bytes, encoding),
 								url,
 								type,
 								note,
@@ -8725,7 +8724,7 @@ export function registerRewrites(
 				} else {
 					note.rewriteCache = 'skip';
 				}
-				const text = new TextDecoder(encoding).decode(read);
+				const text = decodeText(read, encoding);
 				let output: string | null = null;
 				try {
 					// Offload large stylesheets (>= 32 KB) to the rewrite worker pool so
@@ -8920,7 +8919,7 @@ export function registerRewrites(
 		const headers: Record<string, string> = { 'cache-control': 'no-store' };
 		if (kind === 'css') {
 			if (type) headers['content-type'] = type;
-			const text = new TextDecoder().decode(bytes);
+			const text = decodeText(bytes);
 			let output: string;
 			try {
 				await scannerSettled();

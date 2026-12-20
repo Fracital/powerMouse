@@ -10,6 +10,27 @@
 
 const PRESCAN_BYTES = 1024;
 
+export const utf8Encoder = new TextEncoder();
+
+const labelCache = new Map<string, string | null>();
+const decoders = new Map<string, TextDecoder>();
+
+/**
+ * Decode bytes with a pooled stateless TextDecoder (stream: false).
+ */
+export function decodeText(
+	bytes: AllowSharedBufferSource,
+	encoding = 'utf-8',
+): string {
+	let decoder = decoders.get(encoding);
+	if (!decoder) {
+		decoder = new TextDecoder(encoding);
+		if (decoders.size >= 64) decoders.clear();
+		decoders.set(encoding, decoder);
+	}
+	return decoder.decode(bytes);
+}
+
 /** the label the HTML parser would start with, or null for "no idea" */
 export function sniffCharset(
 	bytes: Uint8Array,
@@ -66,11 +87,7 @@ export function documentEncoding(
 	if (/^utf-?16/i.test(label) && !(bytes[0] === 0xfe || bytes[0] === 0xff))
 		label = 'utf-8';
 	if (/^x-user-defined$/i.test(label)) label = 'windows-1252';
-	try {
-		return new TextDecoder(label).encoding;
-	} catch (error) {
-		return 'utf-8';
-	}
+	return labelEncoding(label) ?? 'utf-8';
 }
 
 /**
@@ -108,7 +125,7 @@ export function decodeDocument(
 	contentType: string | null,
 	encoding = documentEncoding(bytes, contentType),
 ): string {
-	return new TextDecoder(encoding).decode(bytes);
+	return decodeText(bytes, encoding);
 }
 
 /** the Content-Type header for the rewritten, UTF-8 document */
@@ -124,8 +141,6 @@ export function documentContentType(
 	const mime = (contentType || 'text/html').split(';')[0].trim() || 'text/html';
 	return `${mime}; charset=${encoding}`;
 }
-
-const UTF8 = new TextEncoder();
 
 /**
  * An HTML shell (src/rewriteHTML.ts) as the bytes the browser decodes back
@@ -159,7 +174,7 @@ export function encodeShell(
 			/[^\0-\x7f]/g,
 			(unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
 		);
-	return UTF8.encode(text);
+	return utf8Encoder.encode(text);
 }
 
 /**
@@ -221,14 +236,12 @@ export function scriptEncoding(
 		if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
 	}
 	const label = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType || '')?.[1];
-	if (label)
-		try {
-			const encoding = new TextDecoder(label).encoding;
-			if (!module || (MODULE_TAKES_1252 && encoding === 'windows-1252'))
-				return encoding;
-		} catch {
-			// not an encoding: as if none were named
-		}
+	const encoding = labelEncoding(label);
+	if (
+		encoding &&
+		(!module || (MODULE_TAKES_1252 && encoding === 'windows-1252'))
+	)
+		return encoding;
 	return module ? 'utf-8' : environment;
 }
 
@@ -239,9 +252,10 @@ export function decodeScript(
 	module: boolean,
 	environment?: string,
 ): string {
-	return new TextDecoder(
+	return decodeText(
+		bytes,
 		scriptEncoding(bytes, contentType, module, environment),
-	).decode(bytes);
+	);
 }
 
 /** the encoding a byte order mark names, or null without one */
@@ -263,11 +277,20 @@ function bomEncoding(bytes: Uint8Array): string | null {
 /** the encoding a label names (TextDecoder's), or null for none */
 function labelEncoding(label: string | undefined): string | null {
 	if (!label) return null;
+	const trimmed = label.trim().toLowerCase();
+	if (!trimmed) return null;
+	if (trimmed === 'utf-8' || trimmed === 'utf8') return 'utf-8';
+	const cached = labelCache.get(trimmed);
+	if (cached !== undefined) return cached;
+	let encoding: string | null;
 	try {
-		return new TextDecoder(label).encoding;
+		encoding = new TextDecoder(trimmed).encoding;
 	} catch {
-		return null;
+		encoding = null;
 	}
+	if (labelCache.size >= 128) labelCache.clear();
+	labelCache.set(trimmed, encoding);
+	return encoding;
 }
 
 /** `@charset "` as bytes: the rule counts only written exactly so, first */
