@@ -40,41 +40,113 @@ export const RESUME_AT = 4 * MiB;
 /** what must still be to come for a full queue to let the body go (less is simply received) */
 export const RESUME_MIN = 8 * MiB;
 
-const header = (headers: RawHeaders, name: string): string | null => {
-	for (const [key, value] of headers)
-		if (key.toLowerCase() === name) return value;
-	return null;
-};
+const WEAK_ETAG_RE = /^\s*W\//;
+const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
+const BYTES_WORD_RE = /\bbytes\b/i;
+const DIGITS_RE = /^\s*\d+\s*$/;
+const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
+const ignore = () => {};
 
 /** the run of bytes a response holds of its resource, null when it cannot be resumed */
 function resumable(
 	method: string,
 	response: TransferrableResponse,
 ): { from: number; to: number; size: number; validator: string } | null {
-	if (method !== 'GET') return null;
+	const status = response.status;
+	if (method !== 'GET' || (status !== 200 && status !== 206)) return null;
 	const headers = response.headers;
-	const encoding = header(headers, 'content-encoding');
-	if (encoding !== null && encoding.trim().toLowerCase() !== 'identity')
-		return null;
-	const etag = header(headers, 'etag');
+	const is206 = status === 206;
+	let seenEncoding = false;
+	let etag: string | null = null;
+	let lastModified: string | null = null;
+	let contentRange: string | null = null;
+	let acceptRanges: string | null = null;
+	let contentLength: string | null = null;
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i];
+		const key = entry[0];
+		const len = key.length;
+		if (len === 4) {
+			if (etag === null) {
+				const c = key.charCodeAt(0);
+				if (
+					(c === 101 || c === 69) &&
+					(key === 'etag' || key === 'ETag' || key.toLowerCase() === 'etag')
+				)
+					etag = entry[1];
+			}
+		} else if (len === 13) {
+			const c = key.charCodeAt(0);
+			if (c === 108 || c === 76) {
+				if (
+					lastModified === null &&
+					(key === 'last-modified' ||
+						key === 'Last-Modified' ||
+						key.toLowerCase() === 'last-modified')
+				)
+					lastModified = entry[1];
+			} else if (is206) {
+				if (
+					contentRange === null &&
+					(c === 99 || c === 67) &&
+					(key.charCodeAt(1) | 32) === 111 &&
+					(key === 'content-range' ||
+						key === 'Content-Range' ||
+						key.toLowerCase() === 'content-range')
+				)
+					contentRange = entry[1];
+			} else if (
+				acceptRanges === null &&
+				(c === 97 || c === 65) &&
+				(key === 'accept-ranges' ||
+					key === 'Accept-Ranges' ||
+					key.toLowerCase() === 'accept-ranges')
+			) {
+				acceptRanges = entry[1];
+			}
+		} else if (len === 14) {
+			if (!is206 && contentLength === null) {
+				const c = key.charCodeAt(0);
+				if (
+					(c === 99 || c === 67) &&
+					(key === 'content-length' ||
+						key === 'Content-Length' ||
+						key.toLowerCase() === 'content-length')
+				)
+					contentLength = entry[1];
+			}
+		} else if (len === 16) {
+			if (!seenEncoding) {
+				const c = key.charCodeAt(0);
+				if (
+					(c === 99 || c === 67) &&
+					(key === 'content-encoding' ||
+						key === 'Content-Encoding' ||
+						key.toLowerCase() === 'content-encoding')
+				) {
+					seenEncoding = true;
+					const value = entry[1];
+					if (value !== 'identity' && value.trim().toLowerCase() !== 'identity')
+						return null;
+				}
+			}
+		}
+	}
 	const validator =
-		etag !== null && !/^\s*W\//.test(etag)
-			? etag
-			: header(headers, 'last-modified');
+		etag !== null && !WEAK_ETAG_RE.test(etag) ? etag : lastModified;
 	if (validator === null) return null;
-	if (response.status === 206) {
-		const range = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i.exec(
-			header(headers, 'content-range') ?? '',
-		);
+	if (is206) {
+		if (contentRange === null) return null;
+		const range = CONTENT_RANGE_RE.exec(contentRange);
 		if (!range) return null;
-		const [from, to, size] = range.slice(1).map(Number);
+		const from = Number(range[1]);
+		const to = Number(range[2]);
+		const size = Number(range[3]);
 		return from <= to && to < size ? { from, to, size, validator } : null;
 	}
-	if (response.status !== 200) return null;
-	if (!/\bbytes\b/i.test(header(headers, 'accept-ranges') ?? '')) return null;
-	const length = header(headers, 'content-length');
-	if (length === null || !/^\s*\d+\s*$/.test(length)) return null;
-	const size = Number(length);
+	if (acceptRanges === null || !BYTES_WORD_RE.test(acceptRanges)) return null;
+	if (contentLength === null || !DIGITS_RE.test(contentLength)) return null;
+	const size = Number(contentLength);
 	return size > 0 ? { from: 0, to: size - 1, size, validator } : null;
 }
 
@@ -104,6 +176,7 @@ export function resumableBody(
 	let received = run.from;
 	/** what the transport sent that the reader has not taken */
 	const queue: Uint8Array[] = [];
+	let queueHead = 0;
 	let queued = 0;
 	let ended = false;
 	let cancelled = false;
@@ -116,9 +189,32 @@ export function resumableBody(
 		resolve?.();
 	};
 	const resume = async (): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
-		const sent: RawHeaders = headers.filter(
-			([name]) => !['range', 'if-range'].includes(name.toLowerCase()),
-		);
+		const sent: RawHeaders = [];
+		for (let i = 0; i < headers.length; i++) {
+			const entry = headers[i];
+			const name = entry[0];
+			const len = name.length;
+			if (len === 5) {
+				const c = name.charCodeAt(0);
+				if (
+					(c === 114 || c === 82) &&
+					(name === 'range' ||
+						name === 'Range' ||
+						name.toLowerCase() === 'range')
+				)
+					continue;
+			} else if (len === 8) {
+				const c = name.charCodeAt(0);
+				if (
+					(c === 105 || c === 73) &&
+					(name === 'if-range' ||
+						name === 'If-Range' ||
+						name.toLowerCase() === 'if-range')
+				)
+					continue;
+			}
+			sent.push(entry);
+		}
 		sent.push(['Range', `bytes=${received}-${run.to}`]);
 		sent.push(['If-Range', run.validator]);
 		const answer = await transport.request(
@@ -128,31 +224,29 @@ export function resumableBody(
 			sent,
 			undefined,
 		);
-		const got = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i.exec(
-			header(answer.headers, 'content-range') ?? '',
-		);
-		const again = resumable(method, answer);
+		const again =
+			answer.status === 206 && answer.body instanceof ReadableStream
+				? resumable(method, answer)
+				: null;
 		if (
-			answer.status !== 206 ||
-			!(answer.body instanceof ReadableStream) ||
-			!got ||
-			Number(got[1]) !== received ||
-			Number(got[2]) !== run.to ||
-			Number(got[3]) !== run.size ||
-			again?.validator !== run.validator
+			!again ||
+			again.from !== received ||
+			again.to !== run.to ||
+			again.size !== run.size ||
+			again.validator !== run.validator
 		) {
 			if (answer.body instanceof ReadableStream)
-				await answer.body.cancel().catch(() => {});
+				await answer.body.cancel().catch(ignore);
 			throw new TypeError('the resource changed while it was read');
 		}
-		return answer.body.getReader();
+		return (answer.body as ReadableStream<Uint8Array>).getReader();
 	};
 	/** reads the transport's body into the queue until it ends or the queue is full */
 	const pump = async () => {
 		try {
 			const next = reader ?? (await resume());
 			if (cancelled) {
-				await next.cancel().catch(() => {});
+				await next.cancel().catch(ignore);
 				return;
 			}
 			reader = next;
@@ -170,7 +264,7 @@ export function resumableBody(
 				woken();
 				if (queued >= BUFFER_MAX && run.to - received + 1 > RESUME_MIN) {
 					reader = null;
-					await next.cancel('the reader fell behind').catch(() => {});
+					await next.cancel('the reader fell behind').catch(ignore);
 					return;
 				}
 			}
@@ -186,15 +280,27 @@ export function resumableBody(
 	return new ReadableStream<Uint8Array>(
 		{
 			async pull(controller) {
-				while (!queue.length && !ended && !failure) {
+				while (queueHead === queue.length && !ended && !failure && !cancelled) {
 					pumping ??= pump();
 					await new Promise<void>((resolve) => (wake = resolve));
 				}
-				const chunk = queue.shift();
-				if (chunk) {
+				if (cancelled) return;
+				if (queueHead < queue.length) {
+					const chunk = queue[queueHead];
+					queue[queueHead++] = undefined!;
+					if (queueHead === queue.length) {
+						queue.length = 0;
+						queueHead = 0;
+					}
 					queued -= chunk.byteLength;
 					controller.enqueue(chunk);
-					if (!pumping && !ended && !failure && queued <= RESUME_AT)
+					if (
+						!cancelled &&
+						!pumping &&
+						!ended &&
+						!failure &&
+						queued <= RESUME_AT
+					)
 						pumping = pump();
 				} else if (failure) controller.error(failure.error);
 				else controller.close();
@@ -202,12 +308,14 @@ export function resumableBody(
 			cancel(reason) {
 				cancelled = true;
 				queue.length = 0;
+				queueHead = 0;
 				queued = 0;
+				woken();
 				const current = reader;
 				reader = null;
 				return current?.cancel(reason);
 			},
 		},
-		{ highWaterMark: 0 },
+		ZERO_HWM,
 	);
 }

@@ -69,7 +69,21 @@ const LOST =
 const REFUSED_FOR_DESTINATION =
 	/WispCloseReason\((?:ServerStream(?:BlockedAddress|Unreachable|ConnectionRefused|ConnectionTimedOut|InvalidInfo)|Unexpected)\b/;
 /** sent again when the wisp connection is lost under them (no body) */
-const REPLAYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
+function isReplayableMethod(method: string): boolean {
+	if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
+		return true;
+	const len = method.length;
+	const c = method.charCodeAt(0) | 32;
+	if (
+		(len === 3 && c === 103) ||
+		(len === 4 && c === 104) ||
+		(len === 7 && c === 111)
+	) {
+		const upper = method.toUpperCase();
+		return upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
+	}
+	return false;
+}
 /**
  * A lost connection, a dead multiplexor found on the way, then the new one,
  * with room for a couple of retries against a server throttling a burst
@@ -79,6 +93,9 @@ const ATTEMPTS = 5;
 
 /** how long to wait before trying a throttled request again, growing per attempt (ms) */
 const BACKOFF_MS = [50, 120, 250, 500];
+
+const ONCE = { once: true };
+const ignore = () => {};
 
 /** wait out a throttled retry, resolving early if the request is aborted */
 function backoff(
@@ -94,7 +111,7 @@ function backoff(
 			resolve();
 		};
 		const timer = setTimeout(done, ms);
-		signal?.addEventListener('abort', done, { once: true });
+		signal?.addEventListener('abort', done, ONCE);
 	});
 }
 
@@ -113,14 +130,6 @@ const SUPERSEDED = Symbol('superseded');
 
 /** how long the wisp connection has to open a stream before it counts as lost */
 const PROBE_MS = 2000;
-
-/**
- * The wisp close reasons that say the destination cannot be reached at
- * all, whoever asks and however often: 0x42 (holyWisp: a name that does
- * not resolve, an address with no route) and 0x03 (wisp-js's answer to a
- * name that does not resolve). docs/http3.md has the table.
- */
-const UNREACHABLE = new Set([0x42, 0x03]);
 
 /** how long the server's answer about a destination is waited for: past every backoff it helps no request */
 const ASK_MS = BACKOFF_MS.reduce((sum, ms) => sum + ms);
@@ -263,9 +272,7 @@ export default class RevivingTransport implements ProxyTransport {
 		const noBody = body === null || body === undefined;
 		// a stream body may be read already; nothing else is consumed by trying
 		const resendable = noBody || !(body instanceof ReadableStream);
-		const replayable =
-			noBody &&
-			(REPLAYABLE.has(method) || REPLAYABLE.has(method.toUpperCase()));
+		const replayable = noBody && isReplayableMethod(method);
 		/** asked once, at the first refused stream: the destination is unreachable */
 		let unreachable: Promise<boolean> | null = null;
 		for (let attempt = 1; ; attempt++) {
@@ -292,10 +299,7 @@ export default class RevivingTransport implements ProxyTransport {
 					: await pending;
 				if (result !== SUPERSEDED) return result;
 				// an answer that comes after all is not wanted
-				pending.then(
-					(late) => cancelBody(late),
-					() => {},
-				);
+				pending.then(cancelBody, ignore);
 				if (attempt >= ATTEMPTS || signal?.aborted)
 					throw new Error(
 						'Stomp: the wisp connection was lost under the request',
@@ -303,19 +307,19 @@ export default class RevivingTransport implements ProxyTransport {
 			} catch (error) {
 				if (attempt >= ATTEMPTS || signal?.aborted) throw error;
 				const message = String((error as Error)?.message ?? error);
-				let gone = wispGone(error);
+				let gone = DEAD.test(message);
 				if (!gone && !LOST.test(message)) throw error;
 				if (!gone && REFUSED_FOR_DESTINATION.test(message)) throw error;
+				const unsent = UNSENT.test(message);
 				// A GET whose connection closed before its response head over a
 				// wisp connection that looks up: the server's close, which epoxy
 				// already sent again where Chrome would, or the wisp connection
 				// going with it, which a native connection never sees, so the
 				// request goes again over a new one
-				if (!gone && replayable && !UNSENT.test(message))
+				if (!gone && replayable && !unsent)
 					gone = !(await this.#wispAlive(remote));
 				if (gone && !(await this.revive(generation))) throw error;
-				if (!(UNSENT.test(message) && resendable) && !(gone && replayable))
-					throw error;
+				if (!(unsent && resendable) && !(gone && replayable)) throw error;
 				// The connection is still up and the request never went out (a wisp
 				// server throttling a burst refuses the extra streams: the stream, and
 				// so epoxy's TLS over it, ends before the request is sent). Trying again
@@ -367,7 +371,7 @@ export default class RevivingTransport implements ProxyTransport {
 		try {
 			const stream = await Promise.race([opening, late]);
 			if (stream === 'late') {
-				opening.then(close, () => {});
+				opening.then(close, ignore);
 				return false;
 			}
 			close(stream);
@@ -425,13 +429,18 @@ export default class RevivingTransport implements ProxyTransport {
 				timer = setTimeout(() => resolve(false), ASK_MS);
 			});
 			if (!(await Promise.race([ended, late]))) return false;
-			return UNREACHABLE.has(stream.closeReason() ?? 0);
+			// The wisp close reasons that say the destination cannot be reached at
+			// all, whoever asks and however often: 0x42 (holyWisp: a name that does
+			// not resolve, an address with no route) and 0x03 (wisp-js's answer to a
+			// name that does not resolve). docs/http3.md has the table.
+			const reason = stream.closeReason();
+			return reason === 0x42 || reason === 0x03;
 		} catch {
 			return false;
 		} finally {
 			clearTimeout(timer);
-			reader?.cancel().catch(() => {});
-			stream?.write.abort().catch(() => {});
+			reader?.cancel().catch(ignore);
+			stream?.write.abort().catch(ignore);
 			if (stream && !reader) close(stream);
 		}
 	}
@@ -481,11 +490,11 @@ export function connectionLost(transport: ProxyTransport | undefined) {
 
 /** close a probe's stream at once, both ways */
 function close(stream: UdpStream) {
-	stream.read.cancel().catch(() => {});
-	stream.write.abort().catch(() => {});
+	stream.read.cancel().catch(ignore);
+	stream.write.abort().catch(ignore);
 }
 
 function cancelBody(response: TransferrableResponse) {
 	const body = response.body as unknown;
-	if (body instanceof ReadableStream) body.cancel().catch(() => {});
+	if (body instanceof ReadableStream) body.cancel().catch(ignore);
 }
