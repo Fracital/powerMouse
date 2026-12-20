@@ -11,6 +11,9 @@ interface URLPatternLike {
 	test(input: string): boolean;
 }
 
+const LOWER_ASCII_RE = /[a-z]/;
+const UPPER_ASCII_RE = /[A-Z]/;
+
 /**
  * Compile the host's rules once. URLPattern is Chrome-only today: when the
  * constructor is missing or a pattern is invalid, that rule is skipped with
@@ -20,7 +23,8 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 	const compiled: CompiledRule[] = [];
 	const Pattern = (globalThis as Record<string, unknown>).URLPattern as
 		(new (input: string) => URLPatternLike) | undefined;
-	for (const [index, rule] of rules.entries()) {
+	for (let index = 0; index < rules.length; index++) {
+		const rule = rules[index];
 		let pattern: URLPatternLike | null = null;
 		if (rule.match.url !== undefined) {
 			try {
@@ -34,16 +38,33 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 				continue;
 			}
 		}
-		const methods = rule.match.method?.map((method) => method.toUpperCase());
-		const destinations = rule.match.destination;
-		const sites = rule.match.site as string[] | undefined;
+		let methods: Set<string> | undefined;
+		if (rule.match.method !== undefined) {
+			methods = new Set();
+			for (let i = 0; i < rule.match.method.length; i++)
+				methods.add(rule.match.method[i].toUpperCase());
+		}
+		const destinations =
+			rule.match.destination !== undefined
+				? new Set<string>(rule.match.destination)
+				: undefined;
+		let sites: Set<string> | undefined;
+		if (rule.match.site !== undefined) {
+			sites = new Set();
+			for (let i = 0; i < rule.match.site.length; i++)
+				sites.add(rule.match.site[i].toLowerCase());
+		}
 		compiled.push({
 			index,
 			action: rule.action,
 			matches: (url, method, destination, site) =>
-				(methods === undefined || methods.includes(method.toUpperCase())) &&
-				(destinations === undefined || destinations.includes(destination)) &&
-				(sites === undefined || sites.includes(site)) &&
+				(methods === undefined ||
+					methods.has(
+						LOWER_ASCII_RE.test(method) ? method.toUpperCase() : method,
+					)) &&
+				(destinations === undefined || destinations.has(destination)) &&
+				(sites === undefined ||
+					sites.has(UPPER_ASCII_RE.test(site) ? site.toLowerCase() : site)) &&
 				(pattern === null || pattern.test(url.href)),
 		});
 	}
@@ -56,7 +77,10 @@ export function applyHeaderRule(
 	changes: Record<string, string | null> | undefined,
 ) {
 	if (!changes) return;
-	for (const [name, value] of Object.entries(changes))
+	for (const name in changes) {
+		if (!Object.hasOwn(changes, name)) continue;
+		const value = changes[name];
 		if (value === null) headers.delete(name);
 		else headers.set(name, value);
+	}
 }

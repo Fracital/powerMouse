@@ -26,6 +26,11 @@ const KEPT = 1024;
 const PRUNE_EVERY_MS = 60000;
 /** how long an inline document's entry is kept (it has no minter to outlive) */
 const INLINE_KEPT_MS = 24 * 60 * 60 * 1000;
+const MATCH_ALL_OPTIONS: ClientQueryOptions = {
+	includeUncontrolled: true,
+	type: 'all',
+};
+const ignore = () => {};
 interface Entry {
 	origin: string;
 	/** the client that minted a blob: URL; '' for an inline document */
@@ -40,67 +45,83 @@ interface Entry {
 }
 const origins = new Map<string, Entry>();
 let pruned = 0;
+let pruning = false;
 
 const stripHash = (url: string) => {
 	const hash = url.indexOf('#');
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
+function insertMemory(key: string, entry: Entry) {
+	if (origins.size) origins.delete(key);
+	origins.set(key, entry);
+	if (origins.size > KEPT) origins.delete(origins.keys().next().value!);
+}
+
 let database: Promise<IDBPDatabase> | null = null;
 function store(): Promise<IDBPDatabase> {
-	database ??= openStoreDB('stompClientOrigins', 1, {
-		upgrade(db) {
-			db.createObjectStore('origins');
-		},
-	});
+	if (!database) {
+		const pending = openStoreDB('stompClientOrigins', 1, {
+			upgrade(db) {
+				db.createObjectStore('origins');
+			},
+		}).catch((err) => {
+			if (database === pending) database = null;
+			throw err;
+		});
+		database = pending;
+	}
 	return database;
 }
 
 async function prune() {
-	const now = (pruned = Date.now());
-	const live = new Set<string>();
+	if (pruning) return;
+	pruning = true;
 	try {
-		const list = await self.clients.matchAll({
-			includeUncontrolled: true,
-			type: 'all',
-		});
-		for (const client of list) live.add(client.id);
-	} catch (error) {
-		return;
-	}
-	const gone = ({ minter, at }: Entry) =>
-		minter ? !live.has(minter) : now - at > INLINE_KEPT_MS;
-	for (const [url, entry] of origins) if (gone(entry)) origins.delete(url);
-	try {
-		const db = await store();
-		const tx = db.transaction('origins', 'readwrite');
-		let cursor = await tx.store.openCursor();
-		let count = 0;
-		while (cursor) {
-			if (gone(cursor.value as Entry)) await cursor.delete();
-			else count++;
-			cursor = await cursor.continue();
+		const now = (pruned = Date.now());
+		const live = new Set<string>();
+		try {
+			const list = await self.clients.matchAll(MATCH_ALL_OPTIONS);
+			for (const client of list) live.add(client.id);
+		} catch (error) {
+			return;
 		}
-		await tx.done;
-		if (count > KEPT) {
-			const keys = await db.getAllKeys('origins', null, count - KEPT);
-			const delTx = db.transaction('origins', 'readwrite');
-			for (const key of keys) delTx.store.delete(key);
-			await delTx.done;
+		const gone = ({ minter, at }: Entry) =>
+			minter ? !live.has(minter) : now - at > INLINE_KEPT_MS;
+		for (const [url, entry] of origins) if (gone(entry)) origins.delete(url);
+		try {
+			const db = await store();
+			const tx = db.transaction('origins', 'readwrite');
+			tx.done.catch(ignore);
+			let cursor = await tx.store.openCursor();
+			let count = 0;
+			while (cursor) {
+				if (gone(cursor.value as Entry)) await cursor.delete();
+				else count++;
+				cursor = await cursor.continue();
+			}
+			await tx.done;
+			if (count > KEPT) {
+				const keys = await db.getAllKeys('origins', null, count - KEPT);
+				const delTx = db.transaction('origins', 'readwrite');
+				delTx.done.catch(ignore);
+				for (const key of keys) delTx.store.delete(key);
+				await delTx.done;
+			}
+		} catch (error) {
+			// no store: memory only
 		}
-	} catch (error) {
-		// no store: memory only
+	} finally {
+		pruning = false;
 	}
 }
 
 function record(url: string, entry: Entry) {
-	if (origins.size) origins.delete(url);
-	origins.set(url, entry);
-	if (origins.size > KEPT) origins.delete(origins.keys().next().value!);
+	insertMemory(url, entry);
 	store()
 		.then((db) => db.put('origins', entry, url))
-		.catch(() => {});
-	if (entry.at - pruned > PRUNE_EVERY_MS) void prune();
+		.catch(ignore);
+	if (!pruning && entry.at - pruned > PRUNE_EVERY_MS) void prune();
 }
 
 /** record a blob: URL minted by the client `minter`, of real origin `origin` (in the partition of top-level site `top`) */
@@ -110,7 +131,9 @@ export function recordBlobOrigin(
 	minter: string,
 	top: string | null = null,
 ) {
-	record(url, { origin, minter, at: Date.now(), ...(top ? { top } : {}) });
+	const entry: Entry = { origin, minter, at: Date.now() };
+	if (top) entry.top = top;
+	record(url, entry);
 }
 
 /** record the URL an inline document is served at, of real origin `origin` (in the partition of top-level site `top`) */
@@ -119,12 +142,9 @@ export function recordInlineOrigin(
 	origin: string,
 	top: string | null = null,
 ) {
-	record(stripHash(url), {
-		origin,
-		minter: '',
-		at: Date.now(),
-		...(top ? { top } : {}),
-	});
+	const entry: Entry = { origin, minter: '', at: Date.now() };
+	if (top) entry.top = top;
+	record(stripHash(url), entry);
 }
 
 /** what is known of a client URL, from memory, else from the store */
@@ -135,7 +155,7 @@ async function entryOf(url: string): Promise<Entry | undefined> {
 	if (!entry)
 		try {
 			entry = (await (await store()).get('origins', key)) as Entry | undefined;
-			if (entry) origins.set(key, entry);
+			if (entry) insertMemory(key, entry);
 		} catch (error) {
 			// no store: unknown
 		}
@@ -160,5 +180,10 @@ export async function knownOriginOf(url: string): Promise<URL | null> {
 	const entry = await entryOf(url);
 	if (!entry) return null;
 	// an opaque origin (a data: document's): a URL whose origin is "null"
-	return entry.origin === 'null' ? new URL('data:,') : new URL(entry.origin);
+	if (entry.origin === 'null') return new URL('data:,');
+	try {
+		return new URL(entry.origin);
+	} catch (error) {
+		return null;
+	}
 }
