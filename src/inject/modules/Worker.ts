@@ -11,6 +11,8 @@ import type { WorkerStart } from '../workerStart';
 import { workerStartParts } from '../workerStartParts';
 import ProxyModule, { catchRequiredArguments } from './Proxy';
 
+const EMPTY: unknown[] = [];
+
 const WORKER_CTOR_ERROR = (name: string) =>
 	`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`;
 
@@ -30,10 +32,12 @@ export default class WorkerModule extends Module<Client> {
 		 * one (every route is same-origin to it, so it never does): a
 		 * SecurityError naming the script and the page's origin.
 		 */
-		const checkOrigin = (name: string, source: string) => {
-			const url = new URL(source, moduleClient.baseHref);
+		const checkOrigin = (name: string, url: URL) => {
 			const { origin } = moduleClient.url.url;
-			if (['http:', 'https:'].includes(url.protocol) && url.origin !== origin)
+			if (
+				(url.protocol === 'http:' || url.protocol === 'https:') &&
+				url.origin !== origin
+			)
 				throw withStack(
 					new global.DOMException(
 						`Failed to construct '${name}': Script at '${url.href}' cannot be accessed from origin '${origin}'.`,
@@ -52,7 +56,7 @@ export default class WorkerModule extends Module<Client> {
 			)?.get;
 			return (event: Event): string => {
 				try {
-					return getter ? String(Reflect.apply(getter, event, [])) : '';
+					return getter ? String(Reflect.apply(getter, event, EMPTY)) : '';
 				} catch (error) {
 					return '';
 				}
@@ -125,16 +129,16 @@ export default class WorkerModule extends Module<Client> {
 					// the browser's own SyntaxError
 					if (failsToParse(moduleClient, source))
 						return Reflect.construct(target, args, newTarget);
-					checkOrigin('Worker', source);
-					// a worker a worker's worker-src refuses fails to start, as the
-					// browser fails it (requestVerdict reports it)
 					const resolved = moduleClient.encodingParse(
 						source,
 						moduleClient.baseHref,
 					);
+					checkOrigin('Worker', resolved);
+					// a worker a worker's worker-src refuses fails to start, as the
+					// browser fails it (requestVerdict reports it)
 					if (requestRefused(moduleClient, 'worker-src', resolved)) {
 						args[0] = trustedScriptURL(
-							routeRefused(new StompURL(resolved, moduleClient.url)),
+							routeRefused(StompURL.from(resolved, moduleClient.url)),
 						);
 						return Reflect.construct(target, args, newTarget);
 					}
@@ -171,14 +175,14 @@ export default class WorkerModule extends Module<Client> {
 					if (source === null) return undefined;
 					if (failsToParse(moduleClient, source))
 						return Reflect.construct(target, args, newTarget);
-					checkOrigin('SharedWorker', source);
 					const resolved = moduleClient.encodingParse(
 						source,
 						moduleClient.baseHref,
 					);
+					checkOrigin('SharedWorker', resolved);
 					if (requestRefused(moduleClient, 'worker-src', resolved)) {
 						args[0] = trustedScriptURL(
-							routeRefused(new StompURL(resolved, moduleClient.url)),
+							routeRefused(StompURL.from(resolved, moduleClient.url)),
 						);
 						return Reflect.construct(target, args, newTarget);
 					}
@@ -203,23 +207,25 @@ export default class WorkerModule extends Module<Client> {
 				worklet.prototype.addModule,
 				(target, that, args) => {
 					if (args.length) {
+						const raw = String(args[0]);
 						let resolved: URL;
 						try {
-							resolved = new URL(String(args[0]), moduleClient.baseHref);
+							resolved = new URL(raw, moduleClient.baseHref);
 						} catch {
 							return global.Promise.reject(
 								withStack(
 									new global.DOMException(
-										`Failed to execute 'addModule' on 'Worklet': The URL '${String(args[0])}' is invalid.`,
+										`Failed to execute 'addModule' on 'Worklet': The URL '${raw}' is invalid.`,
 										'SyntaxError',
 									),
 								),
 							);
 						}
 						if (resolved.protocol !== 'blob:') {
+							const current = moduleClient.url;
 							args[0] = routeJS(
-								new StompURL(resolved, moduleClient.url),
-								moduleClient.url,
+								StompURL.from(resolved, current),
+								current,
 								moduleClient.config,
 								'workletModule',
 							);

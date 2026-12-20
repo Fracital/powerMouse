@@ -41,11 +41,14 @@ const TTL_MS = 10000;
 
 const hops = new Map<string, VisitedHop & { at: number }>();
 
-const keyOf = (url: string) => url.split('#')[0];
+const keyOf = (url: string) => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
 
 export function rememberVisitedHop(url: string, hop: VisitedHop) {
 	const key = keyOf(url);
-	hops.delete(key);
+	if (hops.size) hops.delete(key);
 	hops.set(key, { ...hop, at: Date.now() });
 	if (hops.size > KEPT) hops.delete(hops.keys().next().value!);
 }
@@ -77,6 +80,7 @@ export function visitedArrived(url: string, visited: unknown) {
 
 /** what the hop before a request for `url` left for it, taken */
 export function takeVisitedHop(url: string): VisitedHop | null {
+	if (!hops.size) return null;
 	const key = keyOf(url);
 	const hop = hops.get(key);
 	if (!hop) return null;
