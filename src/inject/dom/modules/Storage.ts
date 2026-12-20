@@ -920,7 +920,7 @@ export default class StorageModule extends Module<DocumentClient> {
 					const ownKeys = Reflect.ownKeys(target);
 
 					// almost EXACTLY how ownKeys works on Storage instances
-					return [...ownKeys, ...storageKeys(directory)];
+					return [...new Set([...ownKeys, ...storageKeys(directory)])];
 				},
 			});
 

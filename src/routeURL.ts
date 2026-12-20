@@ -385,13 +385,18 @@ export function routeRefused(resource: StompURL, eventSource = false) {
  */
 export function assetBase(url: StompURL, config?: Config): string {
 	const { directory } = url;
+	const base =
+		!config?.scope || !config.directory || !directory.endsWith(config.directory)
+			? directory
+			: `${directory.slice(0, -config.directory.length)}${config.scope}`;
 	if (
-		!config?.scope ||
-		!config.directory ||
-		!directory.endsWith(config.directory)
+		base.startsWith('/') &&
+		ownBundle?.origin &&
+		typeof location === 'object' &&
+		location.origin === 'null'
 	)
-		return directory;
-	return `${directory.slice(0, -config.directory.length)}${config.scope}`;
+		return `${ownBundle.origin}${base}`;
+	return base;
 }
 
 /**
@@ -409,8 +414,8 @@ function cryptoInject(config?: Config): boolean {
 	);
 }
 
-/** the document bundle this realm was loaded from: its file's name and its query (ownDocumentBundle) */
-let ownBundle: { name: string; query: string } | null = null;
+/** the document bundle this realm was loaded from: its origin, file name and query (ownDocumentBundle) */
+let ownBundle: { origin: string; name: string; query: string } | null = null;
 
 /**
  * Note the URL a document bundle was loaded from (src/inject/dom/entry.ts):
@@ -420,10 +425,11 @@ let ownBundle: { name: string; query: string } | null = null;
  */
 export function ownDocumentBundle(src: string) {
 	try {
-		const { pathname, search } = new URL(src);
+		const parsed = new URL(src);
 		ownBundle = {
-			name: pathname.slice(pathname.lastIndexOf('/') + 1),
-			query: search,
+			origin: parsed.origin !== 'null' ? parsed.origin : '',
+			name: parsed.pathname.slice(parsed.pathname.lastIndexOf('/') + 1),
+			query: parsed.search,
 		};
 	} catch (error) {
 		// no URL: the build's own name, below

@@ -2183,14 +2183,16 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 							ownKeys: (map) => {
 								const keys = Reflect.ownKeys(map);
 								return [
-									...visible().map((_, i) => String(i)),
-									...keys.flatMap((key): (string | symbol)[] => {
-										if (typeof key !== 'string') return [key];
-										if (/^\d+$/.test(key) || isHidden(owner, key)) return [];
-										if (!isMarker(key)) return [key];
-										const base = key.slice(markerPrefix().length);
-										return keys.includes(base) ? [] : [base];
-									}),
+									...new Set([
+										...visible().map((_, i) => String(i)),
+										...keys.flatMap((key): (string | symbol)[] => {
+											if (typeof key !== 'string') return [key];
+											if (/^\d+$/.test(key) || isHidden(owner, key)) return [];
+											if (!isMarker(key)) return [key];
+											const base = key.slice(markerPrefix().length);
+											return keys.includes(base) ? [] : [base];
+										}),
+									]),
 								];
 							},
 						});

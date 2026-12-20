@@ -1096,6 +1096,7 @@ const stompFiles = {
 		if (path.endsWith('.dat.gz'))
 			res.set('Content-Type', 'application/octet-stream');
 		res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+		res.set('Access-Control-Allow-Origin', '*');
 		res.set(
 			'Cache-Control',
 			keptFiles.includes(basename(path)) && askedByHash(res, path)
@@ -1300,6 +1301,7 @@ app.use('/fallback/', transportFiles('libcurl-transport'));
 app.get(['/holywisp/index.mjs', '/holywisp/transport.js'], (_req, res) => {
 	res.set('Cache-Control', 'no-cache');
 	res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+	res.set('Access-Control-Allow-Origin', '*');
 	res.type('application/javascript');
 	res.sendFile(
 		join(stompPath, demoSite ? 'relayTransport.mjs' : 'holywisp.mjs'),
@@ -1308,12 +1310,14 @@ app.get(['/holywisp/index.mjs', '/holywisp/transport.js'], (_req, res) => {
 app.get('/holywisp/holywisp_tls.wasm', (_req, res) => {
 	res.set('Cache-Control', 'no-cache');
 	res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+	res.set('Access-Control-Allow-Origin', '*');
 	res.type('application/wasm');
 	res.sendFile(join(stompPath, demoSite ? 'tls.wasm' : 'holywisp_tls.wasm'));
 });
 app.get('/holywisp/holywisp_tls.simd.wasm', (_req, res) => {
 	res.set('Cache-Control', 'no-cache');
 	res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+	res.set('Access-Control-Allow-Origin', '*');
 	res.type('application/wasm');
 	res.sendFile(
 		join(stompPath, demoSite ? 'tls_simd.wasm' : 'holywisp_tls.simd.wasm'),
