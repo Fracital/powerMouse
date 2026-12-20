@@ -15,19 +15,23 @@ import { json } from './Router';
 const MAP_CLIENTS = 256;
 /** per document, its import maps' integrity by module URL */
 const maps = new Map<string, Map<string, string>>();
+const IMPORTMAP_ROUTE = /^\/sri\/importmap$/;
 
 /** the integrity a document's import maps give the module at `url` (no fragment), if any */
 export function importMapIntegrity(
 	clientId: string | undefined,
 	url: string,
 ): string | null {
-	if (!clientId) return null;
-	return maps.get(clientId)?.get(url.replace(/#.*$/s, '')) ?? null;
+	if (!clientId || !maps.size) return null;
+	const map = maps.get(clientId);
+	if (!map) return null;
+	const hash = url.indexOf('#');
+	return map.get(hash === -1 ? url : url.slice(0, hash)) ?? null;
 }
 
 export function registerIntegrityLoads(router: Router) {
 	router.routes.set(
-		/^\/sri\/importmap$/,
+		IMPORTMAP_ROUTE,
 		async (request: Request, _url: string, context?: RouteContext) => {
 			const clientId = context?.clientId;
 			let entries: unknown;
@@ -37,12 +41,15 @@ export function registerIntegrityLoads(router: Router) {
 				return json(400, null);
 			}
 			if (!clientId || !Array.isArray(entries)) return json(200, false);
-			const map = maps.get(clientId) ?? new Map<string, string>();
-			maps.delete(clientId);
+			if (!entries.length) return json(200, true);
+			const existing = maps.get(clientId);
+			const map = existing ?? new Map<string, string>();
+			if (existing) maps.delete(clientId);
 			maps.set(clientId, map);
 			// a later map's entry for a URL an earlier one named is ignored, as
 			// the browser merges them
-			for (const entry of entries)
+			for (let i = 0; i < entries.length; i++) {
+				const entry = entries[i];
 				if (
 					Array.isArray(entry) &&
 					typeof entry[0] === 'string' &&
@@ -50,7 +57,9 @@ export function registerIntegrityLoads(router: Router) {
 					!map.has(entry[0])
 				)
 					map.set(entry[0], entry[1]);
-			while (maps.size > MAP_CLIENTS) maps.delete(maps.keys().next().value!);
+			}
+			if (!existing)
+				while (maps.size > MAP_CLIENTS) maps.delete(maps.keys().next().value!);
 			return json(200, true);
 		},
 	);

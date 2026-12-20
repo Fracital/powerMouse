@@ -29,6 +29,8 @@ const UNSAFE_URL = 'filesystem:http://unsafe.invalid/temporary/';
 const SANDBOXED = /:(Temporary|Persistent)$/;
 /** a toURL() of an entry under a site's directory */
 const ROUTED = /^filesystem:[^/]*\/\/[^/]*\/([^/]+)\/site-[0-9a-z]+(\/.*)?$/i;
+const EMPTY: [] = [];
+const HEX = '0123456789abcdef';
 
 type Native = (...args: any[]) => any;
 type Hook = (target: Native, that: unknown, args: unknown[]) => unknown;
@@ -65,7 +67,7 @@ function siteName(key: string): string {
 	let name = '';
 	for (let i = 0; i < key.length; i++) {
 		const code = key.charCodeAt(i);
-		name += code < 256 ? code.toString(16).padStart(2, '0') : `u${code}`;
+		name += code < 256 ? HEX[code >> 4] + HEX[code & 15] : `u${code}`;
 	}
 	if (name.length <= 200) return `site-${name}`;
 	// (a name has 255 bytes at most): the rest by two hashes of the key
@@ -106,7 +108,7 @@ function native(object: object, name: string): Native {
 	}
 	throw new TypeError('Illegal invocation');
 }
-const call = (object: object, name: string, args: unknown[] = []) =>
+const call = (object: object, name: string, args: unknown[] = EMPTY) =>
 	Reflect.apply(native(object, name), object, args);
 const isSync = (object: object) => {
 	let proto = Reflect.getPrototypeOf(object);
@@ -135,15 +137,20 @@ function siteOf(entry: unknown): Site | null {
 }
 const realPath = (entry: object) => String(call(entry, 'fullPath'));
 const pagePath = (site: Site, real: string) =>
-	real.startsWith(`${site.prefix}/`) ? real.slice(site.prefix.length) : '/';
+	real.length > site.prefix.length &&
+	real.charCodeAt(site.prefix.length) === 47 &&
+	real.startsWith(site.prefix)
+		? real.slice(site.prefix.length)
+		: '/';
 const callable = (value: unknown) =>
 	value === undefined || typeof value === 'function';
 /** the entry an operation on the site's root runs on: the real root, which refuses it in the browser's words */
 const rooted = (that: unknown) => {
-	const site = siteOf(that);
-	return site && realPath(that as object) === site.prefix
-		? call(systemOf(that)!, 'root')
-		: that;
+	const system = systemOf(that);
+	if (!system) return that;
+	const site = state!.sites.get(system);
+	if (!site) throw new TypeError('Illegal invocation');
+	return realPath(that as object) === site.prefix ? call(system, 'root') : that;
 };
 /** a page's path argument as the browser would take it, resolved under the site */
 const confine: Hook = (target, that, args) => {
@@ -160,9 +167,11 @@ const confine: Hook = (target, that, args) => {
 };
 
 const HOOKS: Record<string, Record<string, Hook>> = {
+	__proto__: null as never,
 	system: {
+		__proto__: null as never,
 		name: (target, that) => {
-			const name = String(Reflect.apply(target, that, []));
+			const name = String(Reflect.apply(target, that, EMPTY));
 			const kind = SANDBOXED.exec(name);
 			if (!kind) return name;
 			const site = state!.sites.get(that as object);
@@ -170,7 +179,7 @@ const HOOKS: Record<string, Record<string, Hook>> = {
 			return `${site.id}:${kind[1]}`;
 		},
 		root: (target, that) => {
-			const root = Reflect.apply(target, that, []);
+			const root = Reflect.apply(target, that, EMPTY);
 			if (!SANDBOXED.test(String(call(that as object, 'name')))) return root;
 			const site = state!.sites.get(that as object);
 			if (!site) throw new TypeError('Illegal invocation');
@@ -178,20 +187,22 @@ const HOOKS: Record<string, Record<string, Hook>> = {
 		},
 	},
 	directory: {
+		__proto__: null as never,
 		getFile: confine,
 		getDirectory: confine,
 		removeRecursively: (target, that, args) =>
 			Reflect.apply(target, rooted(that), args),
 	},
 	entry: {
+		__proto__: null as never,
 		name: (target, that) => {
 			const site = siteOf(that);
 			return site && realPath(that as object) === site.prefix
 				? ''
-				: Reflect.apply(target, that, []);
+				: Reflect.apply(target, that, EMPTY);
 		},
 		fullPath: (target, that) => {
-			const real = Reflect.apply(target, that, []);
+			const real = Reflect.apply(target, that, EMPTY);
 			const site = siteOf(that);
 			return site ? pagePath(site, String(real)) : real;
 		},
@@ -235,30 +246,33 @@ function patch(
 ) {
 	const { natives, patched } = state!;
 	if (!proto || patched.has(proto)) return;
-	const own: Record<string, Native> = {};
-	for (const name of [...Object.keys(HOOKS[kind]), 'filesystem']) {
-		const descriptor = Reflect.getOwnPropertyDescriptor(proto, name);
-		const found = descriptor?.get ?? descriptor?.value;
-		if (typeof found === 'function') own[name] = found;
-	}
+	const own: Record<string, Native> = { __proto__: null as never };
 	natives.set(proto, own);
 	patched.add(proto);
 	if (sync) state!.sync.add(proto);
-	for (const [name, hook] of Object.entries(HOOKS[kind])) {
+	const fsDescriptor = Reflect.getOwnPropertyDescriptor(proto, 'filesystem');
+	const fsFound = fsDescriptor?.get ?? fsDescriptor?.value;
+	if (typeof fsFound === 'function') own.filesystem = fsFound;
+	const hooks = HOOKS[kind];
+	for (const name in hooks) {
 		const descriptor = Reflect.getOwnPropertyDescriptor(proto, name);
 		if (!descriptor) continue;
-		if (descriptor.get)
+		const hook = hooks[name];
+		if (descriptor.get) {
+			own[name] = descriptor.get;
 			Reflect.defineProperty(proto, name, {
 				...descriptor,
 				get: proxyModule.wrapFunction(descriptor.get, (target, that) =>
-					hook(target, that, []),
+					hook(target, that, EMPTY),
 				),
 			});
-		else if (typeof descriptor.value === 'function')
+		} else if (typeof descriptor.value === 'function') {
+			own[name] = descriptor.value;
 			Reflect.defineProperty(proto, name, {
 				...descriptor,
 				value: proxyModule.wrapFunction(descriptor.value, hook),
 			});
+		}
 	}
 }
 
