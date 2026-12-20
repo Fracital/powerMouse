@@ -15,6 +15,9 @@ const HOOKED_LISTS: [string, string, string][] = [
 	['HTMLIFrameElement', 'sandbox', 'sandbox'],
 ];
 
+const EMPTY: unknown[] = [];
+const ALWAYS = () => true;
+
 // taken while the bundle's realm is untouched: a list is computed on a
 // detached copy of the element, which no hook may see
 const nativeCreateElement = Document.prototype.createElement;
@@ -87,20 +90,23 @@ export default class TokenListsModule extends Module<DocumentClient> {
 			Reflect.defineProperty(prototype, property, {
 				...descriptor,
 				get: proxyModule.wrapFunction(descriptor.get, (target, that, args) => {
-					if (!copies.has(that))
-						copies.set(that, [
+					let entry = copies.get(that);
+					if (!entry) {
+						entry = [
 							Reflect.apply(
 								nativeCreateElement,
-								Reflect.apply(nativeOwnerDocument, that, []),
-								[Reflect.apply(nativeLocalName, that, [])],
+								Reflect.apply(nativeOwnerDocument, that, EMPTY),
+								[Reflect.apply(nativeLocalName, that, EMPTY)],
 							) as Element,
 							attribute,
-						]);
+						];
+						copies.set(that, entry);
+					}
 					sync(
 						that,
 						Reflect.apply(pageGetAttribute, that, [attribute]) as string | null,
 					);
-					const list = Reflect.apply(target, copies.get(that)![0], args);
+					const list = Reflect.apply(target, entry[0], args);
 					if (typeof list === 'object' && list !== null)
 						owners.set(list, [that, property, attribute]);
 					return list;
@@ -109,39 +115,44 @@ export default class TokenListsModule extends Module<DocumentClient> {
 		}
 
 		/**
-		 * Run `call` on a detached copy of the owner's list holding the page's
+		 * Run `target` on a detached copy of the owner's list holding the page's
 		 * value; when `wrote` says the call updated the attribute, the copy's
 		 * value is written to the owner as the page's own setAttribute.
 		 */
-		const onCopy = <T>(
-			list: object,
-			call: (copy: DOMTokenList) => T,
+		const onCopy = (
+			owner: [Element, string, string],
+			target: (...args: any[]) => any,
+			that: unknown,
+			args: ArrayLike<unknown>,
 			wrote: (
-				result: T,
+				result: unknown,
 				before: string | null,
 				after: string | null,
 			) => boolean,
-		): { result: T } | null => {
-			const owner = owners.get(list);
-			const getter = owner && nativeListGetters.get(owner[1]);
-			if (!owner || !getter) return null;
-			const [element, , attribute] = owner;
+		): unknown => {
+			const [element, property, attribute] = owner;
+			const getter = nativeListGetters.get(property);
+			if (!getter) return Reflect.apply(target, that, args);
 			const copy = Reflect.apply(
 				nativeCreateElement,
-				Reflect.apply(nativeOwnerDocument, element, []),
-				[Reflect.apply(nativeLocalName, element, [])],
+				Reflect.apply(nativeOwnerDocument, element, EMPTY),
+				[Reflect.apply(nativeLocalName, element, EMPTY)],
 			) as Element;
 			const before = Reflect.apply(pageGetAttribute, element, [attribute]) as
 				string | null;
 			if (before !== null)
 				Reflect.apply(nativeElement.setAttribute, copy, [attribute, before]);
-			const result = call(Reflect.apply(getter, copy, []));
+			const result = Reflect.apply(
+				target,
+				Reflect.apply(getter, copy, EMPTY),
+				args,
+			);
 			const after = Reflect.apply(nativeElement.getAttribute, copy, [
 				attribute,
 			]) as string | null;
 			if (after !== null && wrote(result, before, after))
 				Reflect.apply(pageSetAttribute, element, [attribute, after]);
-			return { result };
+			return result;
 		};
 
 		const prototype = global.DOMTokenList.prototype;
@@ -150,8 +161,8 @@ export default class TokenListsModule extends Module<DocumentClient> {
 			(result: unknown, before: string | null, after: string | null) => boolean,
 		][] = [
 			// the update steps run unless there was no attribute and is no token
-			['add', () => true],
-			['remove', () => true],
+			['add', ALWAYS],
+			['remove', ALWAYS],
 			// a toggle that leaves the token where it was updates nothing; one
 			// that adds or removes it always changes the value
 			['toggle', (_result, before, after) => before !== after],
@@ -165,12 +176,9 @@ export default class TokenListsModule extends Module<DocumentClient> {
 				prototype,
 				name,
 				proxyModule.wrapFunction(native, (target, that, args) => {
-					const done = onCopy(
-						that,
-						(copy) => Reflect.apply(target, copy, args),
-						wrote,
-					);
-					return done ? done.result : Reflect.apply(target, that, args);
+					const owner = owners.get(that);
+					if (!owner) return Reflect.apply(target, that, args);
+					return onCopy(owner, target, that, args, wrote);
 				}),
 			);
 		}
@@ -180,12 +188,9 @@ export default class TokenListsModule extends Module<DocumentClient> {
 			Reflect.defineProperty(prototype, 'value', {
 				...value,
 				set: proxyModule.wrapFunction(value.set, (target, that, args) => {
-					const done = onCopy(
-						that,
-						(copy) => Reflect.apply(target, copy, args),
-						() => true,
-					);
-					if (!done) Reflect.apply(target, that, args);
+					const owner = owners.get(that);
+					if (!owner) return Reflect.apply(target, that, args);
+					onCopy(owner, target, that, args, ALWAYS);
 				}),
 			});
 	}
