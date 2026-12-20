@@ -99,27 +99,42 @@ function rapidhash(bytes: number[]): bigint {
 	return mix(a ^ SECRET[0] ^ len, b ^ SECRET[1]);
 }
 
+const MAX_HASH_CACHE = 1024;
 const hashes = new Map<string, number>();
 
 /** DeprecatedCaseFoldingHash of a field name (ASCII), as WTF keeps it */
 export function blinkHeaderHash(name: string): number {
 	const direct = hashes.get(name);
-	if (direct !== undefined) return direct;
-	const lower = name.toLowerCase();
-	let hash = hashes.get(lower);
-	if (hash !== undefined) return hash;
-	// the case-folding reader always hashes UTF-16 code units
-	const bytes: number[] = [];
-	for (let i = 0; i < lower.length; i++) {
-		const unit = lower.charCodeAt(i);
-		bytes.push(unit & 0xff, unit >> 8);
+	if (direct !== undefined) {
+		hashes.delete(name);
+		hashes.set(name, direct);
+		return direct;
 	}
+	const lower = name.toLowerCase();
+	if (lower !== name) {
+		const cached = hashes.get(lower);
+		if (cached !== undefined) {
+			hashes.delete(lower);
+			hashes.set(lower, cached);
+			return cached;
+		}
+	}
+	let result: number;
 	// a single code unit is read differently (ReadSmall folds one unit)
-	const result =
-		lower.length === 1
-			? rapidhashSmall(lower.charCodeAt(0))
-			: Number(rapidhash(bytes) & 0xffffffn);
-	hash = result || 0x800000;
+	if (lower.length === 1) {
+		result = rapidhashSmall(lower.charCodeAt(0));
+	} else {
+		// the case-folding reader always hashes UTF-16 code units
+		const bytes = new Array<number>(lower.length * 2);
+		for (let i = 0; i < lower.length; i++) {
+			const unit = lower.charCodeAt(i);
+			bytes[i * 2] = unit & 0xff;
+			bytes[i * 2 + 1] = unit >> 8;
+		}
+		result = Number(rapidhash(bytes) & 0xffffffn);
+	}
+	const hash = result || 0x800000;
+	if (hashes.size >= MAX_HASH_CACHE) hashes.delete(hashes.keys().next().value!);
 	hashes.set(lower, hash);
 	return hash;
 }
@@ -137,36 +152,48 @@ function rapidhashSmall(unit: number): number {
 const MAX_ORDER_CACHE = 256;
 const orderCache = new Map<string, string[]>();
 
+function insert(into: (string | undefined)[], name: string): void {
+	const mask = into.length - 1;
+	let i = blinkHeaderHash(name) & mask;
+	let probe = 0;
+	while (into[i] !== undefined) {
+		probe++;
+		i = (i + probe) & mask;
+	}
+	into[i] = name;
+}
+
 /** the names as a Blink HTTPHeaderMap that had them set in this order iterates them */
 export function blinkHeaderMapOrder(names: string[]): string[] {
 	if (names.length <= 1) return names;
 	const key = names.join('\0');
 	const cached = orderCache.get(key);
-	if (cached !== undefined) return cached;
-	let table: (string | undefined)[] = [];
+	if (cached !== undefined) {
+		orderCache.delete(key);
+		orderCache.set(key, cached);
+		return cached;
+	}
+	let table: (string | undefined)[] = new Array(8);
 	let count = 0;
-	const insert = (into: (string | undefined)[], name: string) => {
-		const mask = into.length - 1;
-		let i = blinkHeaderHash(name) & mask;
-		let probe = 0;
-		while (into[i] !== undefined) {
-			probe++;
-			i = (i + probe) & mask;
-		}
-		into[i] = name;
-	};
-	for (const name of names) {
-		if (!table.length) table = new Array(8);
-		insert(table, name);
+	for (let i = 0; i < names.length; i++) {
+		insert(table, names[i]);
 		count++;
 		if (count * 2 >= table.length) {
 			const old = table;
 			table = new Array(old.length * 2);
-			for (const kept of old) if (kept !== undefined) insert(table, kept);
+			for (let j = 0; j < old.length; j++) {
+				const kept = old[j];
+				if (kept !== undefined) insert(table, kept);
+			}
 		}
 	}
-	const result = table.filter((name): name is string => name !== undefined);
-	if (orderCache.size >= MAX_ORDER_CACHE) orderCache.clear();
+	const result: string[] = [];
+	for (let i = 0; i < table.length; i++) {
+		const name = table[i];
+		if (name !== undefined) result.push(name);
+	}
+	if (orderCache.size >= MAX_ORDER_CACHE)
+		orderCache.delete(orderCache.keys().next().value!);
 	orderCache.set(key, result);
 	return result;
 }

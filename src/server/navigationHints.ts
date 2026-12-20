@@ -35,22 +35,35 @@ const keyOf = (url: string) => {
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
+function wakeWaiters(key: string): void {
+	const waiting = waiters.get(key);
+	if (!waiting) return;
+	waiters.delete(key);
+	for (const wake of waiting) wake();
+}
+
 export function recordNavigationHint(url: string, hint: NavigationHint) {
 	const key = keyOf(url);
 	hints.delete(key);
 	hints.set(key, { ...hint, at: Date.now() });
 	if (hints.size > KEPT) hints.delete(hints.keys().next().value!);
-	const waiting = waiters.get(key);
-	if (waiting) for (const wake of waiting) wake();
+	wakeWaiters(key);
 }
 
 function peekByKey(key: string): NavigationHint | null {
+	if (!hints.size) return null;
 	const hint = hints.get(key);
-	return hint && Date.now() - hint.at <= TTL_MS ? hint : null;
+	if (!hint) return null;
+	if (Date.now() - hint.at > TTL_MS) {
+		hints.delete(key);
+		return null;
+	}
+	return hint;
 }
 
 /** the hint for a navigation to `url`, left for the navigation that takes it */
 export function peekNavigationHint(url: string): NavigationHint | null {
+	if (!hints.size) return null;
 	return peekByKey(keyOf(url));
 }
 
@@ -65,7 +78,7 @@ function waitFor(key: string, ms: number): Promise<void> {
 		const wake = () => {
 			clearTimeout(timer);
 			set.delete(wake);
-			if (!set.size) waiters.delete(key);
+			if (!set.size && waiters.get(key) === set) waiters.delete(key);
 			resolve();
 		};
 		const timer = setTimeout(wake, ms);
@@ -101,12 +114,12 @@ export function noteHostNavigation(url: string) {
 	hostStarted.set(key, Date.now());
 	if (hostStarted.size > KEPT)
 		hostStarted.delete(hostStarted.keys().next().value!);
-	const waiting = waiters.get(key);
-	if (waiting) for (const wake of waiting) wake();
+	wakeWaiters(key);
 }
 
 /** whether the host told of a navigation to `key` (taken) */
 function hostTook(key: string): boolean {
+	if (!hostStarted.size) return false;
 	const at = hostStarted.get(key);
 	if (at === undefined) return false;
 	hostStarted.delete(key);
@@ -114,6 +127,7 @@ function hostTook(key: string): boolean {
 }
 
 function takeByKey(key: string): NavigationHint | null {
+	if (!hints.size) return null;
 	const hint = hints.get(key);
 	if (!hint) return null;
 	hints.delete(key);
@@ -122,6 +136,7 @@ function takeByKey(key: string): NavigationHint | null {
 
 /** the hint for a navigation to `url`, taken (it serves one navigation), when one arrived */
 export function takeNavigationHint(url: string): NavigationHint | null {
+	if (!hints.size) return null;
 	return takeByKey(keyOf(url));
 }
 
@@ -187,13 +202,24 @@ export function recordNavigationChain(
 	if (!policies.length) {
 		merged = known?.policies ?? [];
 	} else if (!known?.policies.length) {
-		merged = policies.map((policy) => ({ policy, client, parent }));
+		merged = new Array(policies.length);
+		for (let i = 0; i < policies.length; i++) {
+			merged[i] = { policy: policies[i], client, parent };
+		}
 	} else {
-		const directives = new Set(policies.map(([directive]) => directive));
-		merged = [
-			...known.policies.filter(({ policy }) => !directives.has(policy[0])),
-			...policies.map((policy) => ({ policy, client, parent })),
-		];
+		const directives = new Set<string>();
+		for (let i = 0; i < policies.length; i++) {
+			directives.add(policies[i][0]);
+		}
+		merged = [];
+		const existing = known.policies;
+		for (let i = 0; i < existing.length; i++) {
+			const entry = existing[i];
+			if (!directives.has(entry.policy[0])) merged.push(entry);
+		}
+		for (let i = 0; i < policies.length; i++) {
+			merged.push({ policy: policies[i], client, parent });
+		}
 	}
 	chains.delete(key);
 	chains.set(key, {
@@ -209,8 +235,15 @@ export function recordNavigationChain(
 
 /** what the documents of a navigation that began at `url` told of it, if they did lately */
 export function navigationChain(url: string): NavigationChain | null {
-	const chain = chains.get(keyOf(url));
-	return chain && Date.now() - chain.at <= CHAIN_TTL_MS ? chain : null;
+	if (!chains.size) return null;
+	const key = keyOf(url);
+	const chain = chains.get(key);
+	if (!chain) return null;
+	if (Date.now() - chain.at > CHAIN_TTL_MS) {
+		chains.delete(key);
+		return null;
+	}
+	return chain;
 }
 
 /**
@@ -250,6 +283,7 @@ export function recordNavigationInitiator(
 export function takeNavigationInitiator(
 	url: string,
 ): NavigationInitiator | null {
+	if (!initiators.size) return null;
 	const key = keyOf(url);
 	const initiator = initiators.get(key);
 	if (!initiator) return null;
