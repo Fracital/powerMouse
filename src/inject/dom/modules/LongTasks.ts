@@ -1,4 +1,5 @@
 import ProxyModule from '../../modules/Proxy';
+import { LazyWeakMap } from '../../ownCollections';
 import type DocumentClient from '../Client';
 import {
 	nativeContentWindow,
@@ -18,6 +19,11 @@ const CONTAINER = [
 	'containerId',
 	'containerName',
 ];
+const EMPTY: [] = [];
+const FRAME_SELECTOR: [string] = ['iframe,frame,embed,object'];
+const SRC_ARG: [string] = ['src'];
+const ID_ARG: [string] = ['id'];
+const NAME_ARG: [string] = ['name'];
 
 /** what the page reads of one long task */
 interface TaskView {
@@ -60,9 +66,12 @@ export function longTasks(
 	const global = client.global as typeof globalThis & Record<string, any>;
 	const PageArray = global.Array as ArrayConstructor;
 	const proxyModule = client.getModule(ProxyModule)!;
-	const views = new WeakMap<object, TaskView>();
-	const culprits = new WeakMap<object, TaskView>();
-	const natives: Record<string, ((this: object) => any) | undefined> = {};
+	const views = new LazyWeakMap<object, TaskView>();
+	const culprits = new LazyWeakMap<object, TaskView>();
+	const natives = { __proto__: null } as unknown as Record<
+		string,
+		((this: object) => any) | undefined
+	>;
 	let nativeAttribution: ((this: object) => object[]) | undefined;
 	let installed = false;
 	let culpritJSON: ((this: object) => unknown) | undefined;
@@ -79,8 +88,8 @@ export function longTasks(
 		other.siteKey !== null && other.siteKey === client.siteKey;
 	const sameOrigin = (other: DocumentClient) =>
 		other.originKey !== null && other.originKey === client.originKey;
-	const attribute = (element: Element, name: string) =>
-		Reflect.apply(nativeGetAttribute!, element, [name]) as string | null;
+	const attribute = (element: Element, arg: [string]) =>
+		Reflect.apply(nativeGetAttribute!, element, arg) as string | null;
 	/**
 	 * The frame element the browser named as a culprit's container: the one
 	 * the culprit's own document is in, in this document or in a frame's
@@ -90,29 +99,35 @@ export function longTasks(
 		if (!culprit || !nativeQuery || !nativeGetAttribute) return null;
 		try {
 			const read = (name: string) =>
-				String(Reflect.apply(natives[name]!, culprit, []));
+				String(Reflect.apply(natives[name]!, culprit, EMPTY));
 			if (read('containerType') === 'window') return null;
-			const [src, id, name] = [
-				read('containerSrc'),
-				read('containerId'),
-				read('containerName'),
-			];
+			const src = read('containerSrc');
+			const id = read('containerId');
+			const name = read('containerName');
 			let budget = 2000;
 			const within = (document: Document): Element | null => {
-				for (const element of Reflect.apply(nativeQuery!, document, [
-					'iframe,frame,embed,object',
-				]) as Iterable<Element>) {
+				const frames = Reflect.apply(
+					nativeQuery!,
+					document,
+					FRAME_SELECTOR,
+				) as ArrayLike<Element>;
+				for (let i = 0; i < frames.length; i++) {
+					const element = frames[i];
 					if (budget-- <= 0) return null;
 					if (
-						(attribute(element, 'src') ?? '') === src &&
-						(attribute(element, 'id') ?? '') === id &&
-						(attribute(element, 'name') ?? '') === name
+						(attribute(element, SRC_ARG) ?? '') === src &&
+						(attribute(element, ID_ARG) ?? '') === id &&
+						(attribute(element, NAME_ARG) ?? '') === name
 					)
 						return element;
 					let inner: Document | null | undefined;
 					try {
 						inner = (
-							Reflect.apply(nativeContentWindow!, element, []) as Window | null
+							Reflect.apply(
+								nativeContentWindow!,
+								element,
+								EMPTY,
+							) as Window | null
 						)?.document;
 					} catch (error) {
 						// not a frame, or not one to read
@@ -130,19 +145,18 @@ export function longTasks(
 	};
 	/** the `src` of a frame element as its page wrote it */
 	const writtenSource = (element: Element): string =>
-		attribute(element, `${markerPrefix()}src`) ??
-		(timing.pageURL(attribute(element, 'src') ?? '') as string);
+		attribute(element, [`${markerPrefix()}src`]) ??
+		(timing.pageURL(attribute(element, SRC_ARG) ?? '') as string);
 
 	const view = (task: object): TaskView => {
 		let known = views.get(task);
 		if (known) return known;
 		known = { shown: true, window: false, container: null };
 		try {
-			const name = String(Reflect.apply(nativeEntryName!.get!, task, []));
-			const list = nativeAttribution
-				? Reflect.apply(nativeAttribution, task, [])
-				: [];
-			const [culprit] = list;
+			const name = String(Reflect.apply(nativeEntryName!.get!, task, EMPTY));
+			const culprit = nativeAttribution
+				? (Reflect.apply(nativeAttribution, task, EMPTY) as object[])[0]
+				: undefined;
 			if (culprit && !installed) {
 				installed = true;
 				installCulprit(Reflect.getPrototypeOf(culprit)!);
@@ -156,14 +170,16 @@ export function longTasks(
 					known.container = Reflect.apply(
 						nativeFrameElement,
 						global,
-						[],
+						EMPTY,
 					) as Element | null;
 			} else if (name.endsWith('-descendant')) {
 				// (the container is the frame the culprit's own document is in)
 				known.container = containerOf(culprit);
 				const ran =
 					known.container && nativeContentWindow
-						? clientOf(Reflect.apply(nativeContentWindow, known.container, []))
+						? clientOf(
+								Reflect.apply(nativeContentWindow, known.container, EMPTY),
+							)
 						: undefined;
 				if (ran && !sameSite(ran)) known.shown = false;
 				else if (ran && !sameOrigin(ran)) {
@@ -231,7 +247,7 @@ export function longTasks(
 	/** the culprits of a task, each known by its task from here on */
 	const tagged = (task: object, list: object[]): object[] => {
 		const known = view(task);
-		for (const culprit of list) culprits.set(culprit, known);
+		for (let i = 0; i < list.length; i++) culprits.set(list[i], known);
 		return list;
 	};
 	return timing.first(
@@ -250,13 +266,16 @@ export function longTasks(
 				if (known.name !== undefined && 'name' in json) json.name = known.name;
 				if (!Array.isArray(json.attribution)) return;
 				const list = new PageArray();
-				for (const culprit of tagged(
+				const items = tagged(
 					that,
-					Reflect.apply(nativeAttribution!, that, []),
-				))
-					list[list.length] = culpritJSON
-						? Reflect.apply(culpritJSON, culprit, [])
+					Reflect.apply(nativeAttribution!, that, EMPTY),
+				);
+				for (let i = 0; i < items.length; i++) {
+					const culprit = items[i];
+					list[i] = culpritJSON
+						? Reflect.apply(culpritJSON, culprit, EMPTY)
 						: culprit;
+				}
 				json.attribution = list;
 			});
 		},

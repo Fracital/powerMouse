@@ -1,6 +1,12 @@
 import { scopePrefix } from '../../modules/Unroute';
+import { LazyWeakMap } from '../../ownCollections';
 import { codes, placeKept } from '../../positionMaps';
-import { heldCodes, placeOf, type Place } from '../../positionParts';
+import {
+	heldCodes,
+	placeOf,
+	type CodeMap,
+	type Place,
+} from '../../positionParts';
 import { nativeScriptText, type default as DocumentClient } from '../Client';
 import { nativeGetAttribute, nativeQuery } from '../longEntryNatives';
 import type EntryTimingModule from './EntryTiming';
@@ -19,6 +25,17 @@ interface ScriptView {
 
 /** an invoker that names an element by its `src` attribute: `IMG[src="..."].onload` */
 const BY_SOURCE = /^([^[\]]*\[src=")(.*)("\]\.[^[\]."]*)$/s;
+const EMPTY: [] = [];
+const SRC_SELECTOR: [string] = ['[src]'];
+const SRC_ARG: [string] = ['src'];
+const INLINE_SCRIPTS_SELECTOR: [string] = ['script:not([src])'];
+const SCRIPT_PROPS = [
+	'invokerType',
+	'sourceURL',
+	'invoker',
+	'window',
+	'sourceFunctionName',
+];
 
 /**
  * A long animation frame names the scripts that ran in it, each with the
@@ -54,11 +71,18 @@ export function longFrames(
 	const global = client.global as typeof globalThis & Record<string, any>;
 	const PageArray = global.Array as ArrayConstructor;
 	const freeze = global.Object.freeze as typeof Object.freeze;
-	const views = new WeakMap<object, ScriptView>();
-	const lists = new WeakMap<object, object[]>();
-	const natives: Record<string, ((this: object) => any) | undefined> = {};
+	const views = new LazyWeakMap<object, ScriptView>();
+	const lists = new LazyWeakMap<object, object[]>();
+	const natives = { __proto__: null } as unknown as Record<
+		string,
+		((this: object) => any) | undefined
+	>;
 	const read = (script: object, name: string) =>
-		Reflect.apply(natives[name]!, script, []);
+		Reflect.apply(natives[name]!, script, EMPTY);
+	const scope = scopePrefix(client);
+	const slash = scope.indexOf('/', scope.indexOf('//') + 2);
+	const proxyOriginSlash =
+		slash === -1 ? `${scope}/` : scope.slice(0, slash + 1);
 	let scriptJSON: ((this: object) => unknown) | undefined;
 
 	/** whether a script of `ran` (the window it ran in) is the page's to hear of */
@@ -83,14 +107,7 @@ export function longFrames(
 		const real = timing.pageURL(url) as string;
 		if (real === '') return null;
 		// a file of the proxy's origin outside its scope is the host's
-		if (real === url) {
-			const scope = scopePrefix(client);
-			const origin = scope.slice(
-				0,
-				scope.indexOf('/', scope.indexOf('//') + 2),
-			);
-			if (url.startsWith(`${origin}/`)) return null;
-		}
+		if (real === url && url.startsWith(proxyOriginSlash)) return null;
 		return real;
 	};
 	/**
@@ -100,16 +117,21 @@ export function longFrames(
 	 */
 	const writtenSource = (routed: string): string => {
 		try {
-			for (const element of Reflect.apply(nativeQuery!, global.document, [
-				'[src]',
-			]) as Iterable<Element>)
-				if (Reflect.apply(nativeGetAttribute!, element, ['src']) === routed) {
+			const elements = Reflect.apply(
+				nativeQuery!,
+				global.document,
+				SRC_SELECTOR,
+			) as ArrayLike<Element>;
+			for (let i = 0; i < elements.length; i++) {
+				const element = elements[i]!;
+				if (Reflect.apply(nativeGetAttribute!, element, SRC_ARG) === routed) {
 					const written = Reflect.apply(nativeGetAttribute!, element, [
 						`${markerPrefix()}src`,
 					]) as string | null;
 					if (written !== null) return written;
 					break;
 				}
+			}
 		} catch (error) {
 			// no document to look in
 		}
@@ -169,46 +191,56 @@ export function longFrames(
 		at: number,
 		script: object,
 	): Place | null => {
-		const page = `${global.location.href}`.replace(/#.*$/s, '');
-		if ((!codes.size && !heldCodes.size) || url !== timing.pageURL(page))
-			return null;
+		if (!codes.size && !heldCodes.size) return null;
+		const href = `${global.location.href}`;
+		const hash = href.indexOf('#');
+		const page = hash === -1 ? href : href.slice(0, hash);
+		if (url !== timing.pageURL(page)) return null;
 		const name = `${read(script, 'sourceFunctionName')}`;
 		const texts: string[] = [];
-		if (name)
-			for (const element of Reflect.apply(nativeQuery!, global.document, [
-				'script:not([src])',
-			]) as Iterable<Element>)
+		if (name) {
+			const elements = Reflect.apply(
+				nativeQuery!,
+				global.document,
+				INLINE_SCRIPTS_SELECTOR,
+			) as ArrayLike<Element>;
+			for (let i = 0; i < elements.length; i++)
 				try {
-					texts.push(Reflect.apply(nativeScriptText.get!, element, []));
+					texts.push(Reflect.apply(nativeScriptText.get!, elements[i]!, EMPTY));
 				} catch (error) {
 					// not an HTML script
 				}
-		const tail = `\n//# sourceURL=${page}`;
-		const long: Place[] = [];
-		const named: Place[] = [];
-		for (const code of [...codes.values(), ...heldCodes.values()]) {
-			const place = code[1].tail === tail && placeKept(code, at);
-			if (!place) continue;
-			long.push(place);
-			if (
-				name &&
-				texts.some(
-					(text) => text.slice(place[0] - name.length, place[0]) === name,
-				)
-			)
-				named.push(place);
 		}
-		return named.length === 1 ? named[0]! : long.length === 1 ? long[0]! : null;
+		const tail = `\n//# sourceURL=${page}`;
+		let longCount = 0;
+		let longMatch: Place | null = null;
+		let namedCount = 0;
+		let namedMatch: Place | null = null;
+		const checkCode = (code: CodeMap): boolean => {
+			const place = code[1].tail === tail && placeKept(code, at);
+			if (!place) return false;
+			longCount++;
+			longMatch = place;
+			if (name && place[0] >= name.length) {
+				const start = place[0] - name.length;
+				for (let i = 0; i < texts.length; i++)
+					if (texts[i]!.startsWith(name, start)) {
+						namedCount++;
+						namedMatch = place;
+						break;
+					}
+			}
+			return namedCount > 1 || (!name && longCount > 1);
+		};
+		for (const code of codes.values()) if (checkCode(code)) return null;
+		for (const code of heldCodes.values()) if (checkCode(code)) return null;
+		return namedCount === 1 ? namedMatch : longCount === 1 ? longMatch : null;
 	};
 	const installScript = (prototype: object) => {
-		for (const name of [
-			'invokerType',
-			'sourceURL',
-			'invoker',
-			'window',
-			'sourceFunctionName',
-		])
+		for (let i = 0; i < SCRIPT_PROPS.length; i++) {
+			const name = SCRIPT_PROPS[i]!;
 			natives[name] = Reflect.getOwnPropertyDescriptor(prototype, name)?.get;
+		}
 		timing.hookGetter(prototype, 'sourceURL', (that, native) => {
 			native();
 			return view(that).sourceURL;
@@ -245,11 +277,19 @@ export function longFrames(
 				installed = true;
 				installScript(Reflect.getPrototypeOf(scripts[0]!)!);
 			}
-			if (!scripts.every((script) => view(script).shown)) {
-				list = new PageArray();
-				for (const script of scripts)
-					if (view(script).shown) list[list.length] = script;
-				freeze(list);
+			let filtered: object[] | undefined;
+			for (let i = 0; i < scripts.length; i++) {
+				const script = scripts[i]!;
+				if (view(script).shown) {
+					if (filtered) filtered[filtered.length] = script;
+				} else if (!filtered) {
+					filtered = new PageArray();
+					for (let j = 0; j < i; j++) filtered[j] = scripts[j]!;
+				}
+			}
+			if (filtered) {
+				freeze(filtered);
+				list = filtered;
 			}
 		}
 		lists.set(frame, list);
@@ -266,12 +306,17 @@ export function longFrames(
 		);
 		timing.hookJSON(prototype, (json, that) => {
 			if (!Array.isArray(json.scripts)) return;
-			const shown = shownScripts(that, Reflect.apply(nativeScripts, that, []));
+			const shown = shownScripts(
+				that,
+				Reflect.apply(nativeScripts, that, EMPTY),
+			);
 			const list = new PageArray();
-			for (const script of shown)
-				list[list.length] = scriptJSON
-					? Reflect.apply(scriptJSON, script, [])
+			for (let i = 0; i < shown.length; i++) {
+				const script = shown[i]!;
+				list[i] = scriptJSON
+					? Reflect.apply(scriptJSON, script, EMPTY)
 					: script;
+			}
 			json.scripts = list;
 		});
 	});
