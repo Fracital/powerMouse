@@ -706,7 +706,28 @@ export default class WebRTCStack {
 			const size = said === undefined ? 65536 : Number(said);
 			return size === 0 ? MAX_MESSAGE_SIZE : Math.min(size, MAX_MESSAGE_SIZE);
 		};
-		const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+		const utf8Length = (text: string): number => {
+			let bytes = 0;
+			for (let i = 0; i < text.length; i++) {
+				const code = text.charCodeAt(i);
+				if (code < 0x80) {
+					bytes += 1;
+				} else if (code < 0x800) {
+					bytes += 2;
+				} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+					const next = text.charCodeAt(i + 1);
+					if (next >= 0xdc00 && next <= 0xdfff) {
+						bytes += 4;
+						i++;
+					} else {
+						bytes += 3;
+					}
+				} else {
+					bytes += 3;
+				}
+			}
+			return bytes;
+		};
 
 		dress(
 			MockDataChannel,
