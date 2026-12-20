@@ -38,6 +38,8 @@ export type RpIdVerdict =
 	{ rpId: string } | { error: [name: 'SecurityError', message: string] };
 
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
+const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/;
+const BAD_HOST_CHARS = /[/@?#:\\]/;
 
 /** whether the browser has WebAuthn at `origin` at all (a secure context): https, or http on this machine */
 export function mayUsePasskeys(origin: URL): boolean {
@@ -48,7 +50,7 @@ export function mayUsePasskeys(origin: URL): boolean {
 			(host === 'localhost' ||
 				host.endsWith('.localhost') ||
 				host === '[::1]' ||
-				/^127(\.\d+){3}$/.test(host)))
+				LOOPBACK_IPV4.test(host)))
 	);
 }
 
@@ -78,7 +80,11 @@ async function relatedOrigin(
 	if (answer === 'type') return WRONG_TYPE;
 	let listed: unknown;
 	try {
-		listed = (JSON.parse(answer.body) as { origins?: unknown }).origins;
+		const parsed: unknown = JSON.parse(answer.body);
+		listed =
+			parsed && typeof parsed === 'object'
+				? (parsed as { origins?: unknown }).origins
+				: undefined;
 	} catch (error) {
 		return NOT_JSON;
 	}
@@ -93,6 +99,7 @@ async function relatedOrigin(
 		} catch (error) {
 			continue;
 		}
+		if (url.protocol !== 'https:') continue;
 		const label = labelOf(url.hostname, lookups);
 		if (label === null) continue;
 		if (!labels.has(label)) {
@@ -109,13 +116,17 @@ async function relatedOrigin(
 
 /** whether `text` is a host name and nothing more (no port, no path, no address of a page) */
 function isHostName(text: string): boolean {
+	if (!text || BAD_HOST_CHARS.test(text)) return false;
 	try {
 		const url = new URL(`https://${text}`);
 		return (
-			text !== '' &&
 			url.hostname === text.toLowerCase() &&
+			url.port === '' &&
+			url.username === '' &&
+			url.password === '' &&
 			url.pathname === '/' &&
-			!text.includes('/')
+			url.search === '' &&
+			url.hash === ''
 		);
 	} catch (error) {
 		return false;
@@ -137,7 +148,11 @@ export async function relyingPartyOf(
 		return { error: ['SecurityError', INVALID_DOMAIN] };
 	if (claimed === undefined || claimed === host) return { rpId: host };
 	// a registrable suffix: a parent domain that is not itself a public suffix
-	if (host.endsWith(`.${claimed}`) && lookups.domainOf(claimed) !== null)
+	if (
+		claimed !== '' &&
+		host.endsWith(`.${claimed}`) &&
+		lookups.domainOf(claimed) !== null
+	)
 		return { rpId: claimed };
 	// anything that is not a host name at all, an address among them, is
 	// refused at once; a host name that is not this origin's to claim may

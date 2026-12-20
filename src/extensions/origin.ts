@@ -5,8 +5,9 @@
 // that host from the package store; these map between the two forms.
 import { EXTENSION_HOST_SUFFIX } from './types';
 
-const HOST = /^([a-p]{32})\.invalid$/;
 const CHROME_URL = /^chrome-extension:\/\/([a-p]{32})(?:\/(.*))?$/i;
+const EXTENSION_SUFFIX_RE = /\.invalid(?:[/?#:]|$)/i;
+const LEADING_SLASHES_RE = /^\/+/;
 
 /** `https://<id>.invalid` */
 export function extensionOrigin(id: string): string {
@@ -15,7 +16,7 @@ export function extensionOrigin(id: string): string {
 
 /** the URL of a file of the extension */
 export function extensionURL(id: string, path = ''): string {
-	const clean = String(path).replace(/^\/+/, '');
+	const clean = String(path).replace(LEADING_SLASHES_RE, '');
 	return `${extensionOrigin(id)}/${clean}`;
 }
 
@@ -29,13 +30,24 @@ export const EXTENSION_INITIATOR = 'x-stomp-extension-initiator';
 
 /** the extension a host is the origin of, or null */
 export function extensionOfHost(host: string): string | null {
-	return HOST.exec(host)?.[1] ?? null;
+	if (host.length !== 40 || !host.endsWith(EXTENSION_HOST_SUFFIX)) return null;
+	for (let i = 0; i < 32; i++) {
+		const c = host.charCodeAt(i);
+		if (c < 97 || c > 112) return null;
+	}
+	return host.slice(0, 32);
 }
 
 /** the extension a URL (emulated or chrome-extension:) belongs to, or null */
 export function extensionOfURL(url: string): string | null {
-	const chrome = CHROME_URL.exec(url);
-	if (chrome) return chrome[1].toLowerCase();
+	if (url.length < 48) return null;
+	const c0 = url.charCodeAt(0);
+	if (c0 === 99 || c0 === 67) {
+		if (url.length < 51) return null;
+		const chrome = CHROME_URL.exec(url);
+		return chrome ? chrome[1].toLowerCase() : null;
+	}
+	if ((c0 !== 104 && c0 !== 72) || !EXTENSION_SUFFIX_RE.test(url)) return null;
 	try {
 		const parsed = new URL(url);
 		return parsed.protocol === 'https:' && parsed.port === ''
@@ -48,16 +60,24 @@ export function extensionOfURL(url: string): string | null {
 
 /** `chrome-extension://<id>/<path>` as the emulated URL; anything else as it is */
 export function resolveExtensionURL(url: string): string {
+	if (url.length < 51) return url;
+	const c0 = url.charCodeAt(0);
+	if (c0 !== 99 && c0 !== 67) return url;
 	const chrome = CHROME_URL.exec(url);
 	return chrome ? extensionURL(chrome[1].toLowerCase(), chrome[2] ?? '') : url;
 }
 
 /** the emulated URL as `chrome-extension://<id>/<path>`, for an address bar; anything else as it is */
 export function displayExtensionURL(url: string): string {
+	if (url.length < 48) return url;
+	const c0 = url.charCodeAt(0);
+	if ((c0 !== 104 && c0 !== 72) || !EXTENSION_SUFFIX_RE.test(url)) return url;
 	try {
 		const parsed = new URL(url);
 		const id =
-			parsed.protocol === 'https:' ? extensionOfHost(parsed.hostname) : null;
+			parsed.protocol === 'https:' && parsed.port === ''
+				? extensionOfHost(parsed.hostname)
+				: null;
 		if (!id) return url;
 		return `chrome-extension://${id}${parsed.pathname}${parsed.search}${parsed.hash}`;
 	} catch (error) {
@@ -67,10 +87,9 @@ export function displayExtensionURL(url: string): string {
 
 /** an emulated origin as Chrome's, `chrome-extension://<id>`; any other origin as it is */
 export function displayExtensionOrigin(origin: string): string {
-	return origin.replace(
-		/^https:\/\/([a-p]{32})\.invalid$/,
-		'chrome-extension://$1',
-	);
+	if (origin.length !== 48 || !origin.startsWith('https://')) return origin;
+	const id = extensionOfHost(origin.slice(8));
+	return id ? `chrome-extension://${id}` : origin;
 }
 
 /**
@@ -80,7 +99,9 @@ export function displayExtensionOrigin(origin: string): string {
  * stay (`https://x` is a path there, `//x` two slashes of one)
  */
 export function chromeExtensionURL(id: string, path: unknown): string {
-	const url = `chrome-extension://${id}/${String(path ?? '').replace(/^\//, '')}`;
+	const raw = String(path ?? '');
+	const trimmed = raw.charCodeAt(0) === 47 ? raw.slice(1) : raw;
+	const url = `chrome-extension://${id}/${trimmed}`;
 	try {
 		return new URL(url).href;
 	} catch (error) {
@@ -90,8 +111,13 @@ export function chromeExtensionURL(id: string, path: unknown): string {
 
 /** a path of the extension's, clean: no leading slash, no `..` past the root */
 export function cleanPath(path: string): string {
+	const raw = String(path);
+	const q = raw.indexOf('?');
+	const h = raw.indexOf('#');
+	const end = q === -1 ? h : h === -1 || q < h ? q : h;
+	const base = end === -1 ? raw : raw.slice(0, end);
 	const parts: string[] = [];
-	for (const part of String(path).split(/[?#]/)[0].split('/')) {
+	for (const part of base.split('/')) {
 		if (!part || part === '.') continue;
 		if (part === '..') parts.pop();
 		else parts.push(part);
