@@ -12,11 +12,13 @@
 /** how far into the body the sniff looks */
 export const SNIFF_BYTES = 512;
 
-const UNKNOWN_MIMES = ['', 'unknown/unknown', 'application/unknown', '*/*'];
-
 /** whether the browser sniffs an answer of MIME essence `mime` */
 export const unknownMime = (mime: string) =>
-	UNKNOWN_MIMES.includes(mime) || !mime.includes('/');
+	mime === '' ||
+	mime === 'unknown/unknown' ||
+	mime === 'application/unknown' ||
+	mime === '*/*' ||
+	!mime.includes('/');
 
 // the order is Chrome's; <?xml sniffs to an XML document
 const SNIFF_TABLE = [
@@ -53,9 +55,10 @@ export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 		(bytes[at] === 0x20 || (bytes[at] >= 9 && bytes[at] <= 13))
 	)
 		at++;
+	if (at >= end || bytes[at] !== 0x3c) return null;
 	for (const tag of SNIFF_TABLE) {
 		if (end - at < tag.length) continue;
-		let i = 0;
+		let i = 1;
 		while (i < tag.length && lower(bytes[at + i]) === tag.charCodeAt(i)) i++;
 		if (i === tag.length) return tag === '<?xml' ? 'xml' : 'html';
 	}
@@ -63,11 +66,16 @@ export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 }
 
 /** whether `headers` say nosniff (Fetch "determine nosniff") */
-export const saysNosniff = (headers: Headers) =>
-	(headers.get('x-content-type-options') ?? '')
-		.split(',')[0]
-		.trim()
-		.toLowerCase() === 'nosniff';
+export const saysNosniff = (headers: Headers) => {
+	const value = headers.get('x-content-type-options');
+	if (!value) return false;
+	if (value === 'nosniff') return true;
+	const comma = value.indexOf(',');
+	return (
+		(comma === -1 ? value : value.slice(0, comma)).trim().toLowerCase() ===
+		'nosniff'
+	);
+};
 
 /**
  * The type an answer of `contentType` (essence `mime`) that says nosniff
@@ -86,6 +94,8 @@ export function nosniffType(
 	return `text/plain${params === -1 ? '' : contentType!.slice(params)}`;
 }
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 /**
  * The first `count` bytes of `response`'s body, read from a clone (the
  * response itself is left to be read or passed on).
@@ -94,7 +104,7 @@ export async function firstBytes(
 	response: Response,
 	count = SNIFF_BYTES,
 ): Promise<Uint8Array> {
-	if (!response.body) return new Uint8Array(0);
+	if (!response.body) return EMPTY_BYTES;
 	const reader = response.clone().body!.getReader();
 	const out = new Uint8Array(count);
 	let length = 0;

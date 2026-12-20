@@ -91,7 +91,7 @@ export default class AdblockModule extends Module<DocumentClient> {
 					const taken = Reflect.apply(
 						natives.adopted.get!,
 						that,
-						[],
+						EMPTY,
 					) as ArrayLike<CSSStyleSheet>;
 					state.own.length = 0;
 					for (let i = 0; i < taken.length; i++)
@@ -137,7 +137,6 @@ export interface Natives {
 	textContent: Getter;
 	nodeType: Getter;
 	listLength: Getter;
-	listItem: Function;
 	getComputedStyle: Function;
 	getPropertyValue: Function;
 	setProperty: Function;
@@ -201,8 +200,8 @@ function takeNatives(global: typeof globalThis): Natives {
 		rulesLength: (target) =>
 			Reflect.apply(
 				rulesLength,
-				Reflect.apply(rules, target, []),
-				[],
+				Reflect.apply(rules, target, EMPTY),
+				EMPTY,
 			) as number,
 		adopted: Reflect.getOwnPropertyDescriptor(document, 'adoptedStyleSheets')!,
 		documentQuery: document.querySelectorAll,
@@ -217,14 +216,13 @@ function takeNatives(global: typeof globalThis): Natives {
 		textContent: getter(node, 'textContent'),
 		nodeType: getter(node, 'nodeType'),
 		listLength: getter(list, 'length'),
-		listItem: list.item,
 		getComputedStyle: global.getComputedStyle,
 		getPropertyValue: declaration.getPropertyValue,
 		setProperty: declaration.setProperty,
 		styleOf: (target) => {
 			for (const get of styles)
 				try {
-					return Reflect.apply(get, target, []);
+					return Reflect.apply(get, target, EMPTY);
 				} catch (error) {
 					// not this interface's element
 				}
@@ -262,6 +260,9 @@ function takeNatives(global: typeof globalThis): Natives {
 	};
 }
 
+const EMPTY: unknown[] = [];
+const ID_ARG: unknown[] = ['id'];
+const CLASS_ARG: unknown[] = ['class'];
 /** taken before the page runs */
 const NativeWeakRef = WeakRef;
 /** elements a slice of the queue reads before it yields */
@@ -291,13 +292,10 @@ function start(
 	const foreign = global !== globalThis;
 	const elements = (found: unknown): Element[] => {
 		const out: Element[] = [];
-		const length = Reflect.apply(natives.listLength, found, []) as number;
-		for (let i = 0; i < length; i++)
-			out.push(Reflect.apply(natives.listItem, found, [i]) as Element);
+		const length = Reflect.apply(natives.listLength, found, EMPTY) as number;
+		for (let i = 0; i < length; i++) out.push((found as ArrayLike<Element>)[i]);
 		return out;
 	};
-	const attribute = (element: Element, name: string): string | null =>
-		Reflect.apply(natives.getAttribute, element, [name]) as string | null;
 	const queryAll = (root: Document | Element, selector: string) =>
 		elements(
 			Reflect.apply(
@@ -470,7 +468,7 @@ function start(
 		const held = Reflect.apply(
 			natives.adopted.get!,
 			document,
-			[],
+			EMPTY,
 		) as ArrayLike<CSSStyleSheet>;
 		own.length = 0;
 		for (let i = 0; i < held.length; i++)
@@ -488,27 +486,49 @@ function start(
 	let classes: string[] = [];
 	let ids: string[] = [];
 	const note = (element: Element) => {
-		const rawId = attribute(element, 'id');
+		const rawId = Reflect.apply(natives.getAttribute, element, ID_ARG) as
+			string | null;
 		const id =
 			rawId && client.deobfuscateAttr
 				? client.deobfuscateAttr('id', rawId)
 				: rawId;
-		if (id && !seen.has(`#${id}`)) {
-			seen.add(`#${id}`);
-			ids.push(id);
+		if (id) {
+			const idKey = `#${id}`;
+			if (!seen.has(idKey)) {
+				seen.add(idKey);
+				ids.push(id);
+			}
 		}
-		const rawNames = attribute(element, 'class');
+		const rawNames = Reflect.apply(natives.getAttribute, element, CLASS_ARG) as
+			string | null;
 		if (!rawNames || seenClassStrings.has(rawNames)) return;
 		if (seenClassStrings.size < 4096) seenClassStrings.add(rawNames);
 		const names = client.deobfuscateAttr
 			? client.deobfuscateAttr('class', rawNames)
 			: rawNames;
 		if (!names) return;
-		for (const name of names.split(/\s+/))
-			if (name && !seen.has(`.${name}`)) {
-				seen.add(`.${name}`);
+		const len = names.length;
+		let pos = 0;
+		while (pos < len) {
+			let c = names.charCodeAt(pos);
+			if (c === 32 || (c >= 9 && c <= 13)) {
+				pos++;
+				continue;
+			}
+			let end = pos + 1;
+			while (end < len) {
+				c = names.charCodeAt(end);
+				if (c === 32 || (c >= 9 && c <= 13)) break;
+				end++;
+			}
+			const name = pos === 0 && end === len ? names : names.slice(pos, end);
+			const key = `.${name}`;
+			if (!seen.has(key)) {
+				seen.add(key);
 				classes.push(name);
 			}
+			pos = end + 1;
+		}
 	};
 	const origin = global.location.origin;
 	let asking = false;
@@ -642,23 +662,29 @@ function start(
 		if (!generic && !filters.length && !replacer) return;
 		let dirty = false;
 		for (const record of records) {
-			if (Reflect.apply(natives.recordType, record, []) === 'attributes') {
+			if (!generic && sawAdded) break;
+			if (Reflect.apply(natives.recordType, record, EMPTY) === 'attributes') {
 				if (generic) {
 					enqueue(
-						Reflect.apply(natives.recordTarget, record, []) as Element,
+						Reflect.apply(natives.recordTarget, record, EMPTY) as Element,
 						false,
 					);
 					dirty = true;
 				}
 			} else {
-				const addedNodes = Reflect.apply(natives.recordAdded, record, []);
-				const len = Reflect.apply(natives.listLength, addedNodes, []) as number;
+				const addedNodes = Reflect.apply(natives.recordAdded, record, EMPTY);
+				const len = Reflect.apply(
+					natives.listLength,
+					addedNodes,
+					EMPTY,
+				) as number;
 				for (let i = 0; i < len; i++) {
-					const added = Reflect.apply(natives.listItem, addedNodes, [i]);
-					if (Reflect.apply(natives.nodeType, added, []) === 1) {
+					const added = (addedNodes as ArrayLike<Node>)[i];
+					if (Reflect.apply(natives.nodeType, added, EMPTY) === 1) {
 						sawAdded = true;
 						dirty = true;
 						if (generic) enqueue(added as Element, true);
+						else break;
 					}
 				}
 			}
@@ -667,7 +693,7 @@ function start(
 	});
 	syncObserve = () => {
 		if (!enabled || (!generic && !filters.length && !replacer)) {
-			Reflect.apply(natives.disconnect, observer, []);
+			Reflect.apply(natives.disconnect, observer, EMPTY);
 			return;
 		}
 		Reflect.apply(natives.observe, observer, [
@@ -692,7 +718,7 @@ function start(
 		replacer?.destroy();
 		replacer = null;
 		try {
-			Reflect.apply(natives.disconnect, observer, []);
+			Reflect.apply(natives.disconnect, observer, EMPTY);
 			if (port) {
 				port.postMessage({ type: 'close' });
 				port.onmessage = null;
@@ -726,7 +752,7 @@ function start(
 			Reflect.apply(
 				client.compile([], page.script) ?? new natives.Function(page.script),
 				global,
-				[],
+				EMPTY,
 			);
 		} catch (error) {
 			// a scriptlet threw: the page runs without it, as natively
