@@ -7104,6 +7104,14 @@ const DEFAULT_BOOKMARKS = [
 		color: '#1B7F3B',
 	},
 	{
+		title: 'Roblox',
+		url: 'https://roblox.fracit.al/',
+		description:
+			'Play the Fracital Roblox portal in your browser with native Luau and a 51,495-game archive.',
+		icon: '/pm/icons/globe.png',
+		color: '#232527',
+	},
+	{
 		title: 'Reddit',
 		url: 'https://www.reddit.com/',
 		icon: '/pm/icons/reddit.png',
