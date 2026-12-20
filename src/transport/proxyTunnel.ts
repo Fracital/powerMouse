@@ -37,6 +37,13 @@ const MAX_WISP_DATA_CHUNK = 61440;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+const ignore = () => {};
+const EMPTY_BYTES = new Uint8Array(0);
+const IPV4_PART_RE = /^\d{1,3}$/;
+const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
+const HTTP_STATUS_RE = /^HTTP\/1\.[01]\s+(\d{3})\b/;
+const BAD_HOST_RE = /[\r\n\s]/;
+
 export interface TcpProxyConfig {
 	type: 'socks5' | 'socks4' | 'socks4a' | 'http' | 'https';
 	host: string;
@@ -251,15 +258,40 @@ export function parseProxyConfig(
 // Wire-level packet helpers
 // ---------------------------------------------------------------------------
 
+function readU32LE(buf: Uint8Array, offset: number): number {
+	return (
+		(buf[offset] |
+			(buf[offset + 1] << 8) |
+			(buf[offset + 2] << 16) |
+			(buf[offset + 3] << 24)) >>>
+		0
+	);
+}
+
+function writeU32LE(buf: Uint8Array, offset: number, val: number): void {
+	buf[offset] = val & 0xff;
+	buf[offset + 1] = (val >>> 8) & 0xff;
+	buf[offset + 2] = (val >>> 16) & 0xff;
+	buf[offset + 3] = (val >>> 24) & 0xff;
+}
+
+function readU16LE(buf: Uint8Array, offset: number): number {
+	return buf[offset] | (buf[offset + 1] << 8);
+}
+
+function writeU16LE(buf: Uint8Array, offset: number, val: number): void {
+	buf[offset] = val & 0xff;
+	buf[offset + 1] = (val >>> 8) & 0xff;
+}
+
 function makeWispPacket(
 	type: number,
 	streamId: number,
 	payload: Uint8Array,
 ): Uint8Array {
 	const out = new Uint8Array(5 + payload.byteLength);
-	const view = new DataView(out.buffer);
 	out[0] = type;
-	view.setUint32(1, streamId, true);
+	writeU32LE(out, 1, streamId);
 	out.set(payload, 5);
 	return out;
 }
@@ -272,9 +304,8 @@ function makeConnectPacket(
 ): Uint8Array {
 	const hb = textEncoder.encode(host);
 	const payload = new Uint8Array(3 + hb.byteLength);
-	const view = new DataView(payload.buffer);
 	payload[0] = streamType;
-	view.setUint16(1, port, true);
+	writeU16LE(payload, 1, port);
 	payload.set(hb, 3);
 	return makeWispPacket(WISP_CONNECT, streamId, payload);
 }
@@ -285,7 +316,7 @@ function makeClosePacket(streamId: number, reason: number): Uint8Array {
 
 function makeContinuePacket(streamId: number, remaining: number): Uint8Array {
 	const payload = new Uint8Array(4);
-	new DataView(payload.buffer).setUint32(0, remaining, true);
+	writeU32LE(payload, 0, remaining);
 	return makeWispPacket(WISP_CONTINUE, streamId, payload);
 }
 
@@ -314,7 +345,7 @@ function parseIPv4(host: string): Uint8Array | null {
 	if (parts.length !== 4) return null;
 	const out = new Uint8Array(4);
 	for (let i = 0; i < 4; i++) {
-		if (!/^\d{1,3}$/.test(parts[i])) return null;
+		if (!IPV4_PART_RE.test(parts[i])) return null;
 		const n = Number(parts[i]);
 		if (n > 255) return null;
 		out[i] = n;
@@ -342,7 +373,7 @@ function parseIPv6(host: string): Uint8Array | null {
 	const out = new Uint8Array(16);
 	const view = new DataView(out.buffer);
 	for (let i = 0; i < 8; i++) {
-		if (!/^[0-9a-fA-F]{1,4}$/.test(groups[i])) return null;
+		if (!IPV6_GROUP_RE.test(groups[i])) return null;
 		view.setUint16(i * 2, parseInt(groups[i], 16), false);
 	}
 	return out;
@@ -398,7 +429,7 @@ function createSocks5Handshake(
 ): ProxyHandshake {
 	const hasAuth = proxy.username !== undefined || proxy.password !== undefined;
 	let stage: 'greeting' | 'auth' | 'connect' = 'greeting';
-	let buf: Uint8Array = new Uint8Array(0);
+	let buf: Uint8Array = EMPTY_BYTES;
 
 	function buildConnectCmd(): Uint8Array {
 		const ipv4 = parseIPv4(targetHost);
@@ -491,7 +522,7 @@ function createSocks5Handshake(
 			if (buf.byteLength < needed) return {};
 			if (rep !== 0x00) return { failReason: mapSocks5Reply(rep) };
 			const trailing = buf.subarray(needed);
-			buf = new Uint8Array(0);
+			buf = EMPTY_BYTES;
 			return { ready: true, trailing };
 		},
 	};
@@ -502,7 +533,7 @@ function createSocks4Handshake(
 	targetHost: string,
 	targetPort: number,
 ): ProxyHandshake {
-	let buf: Uint8Array = new Uint8Array(0);
+	let buf: Uint8Array = EMPTY_BYTES;
 	return {
 		initial() {
 			const ipv4 = parseIPv4(targetHost);
@@ -541,7 +572,7 @@ function createSocks4Handshake(
 			const status = buf[1];
 			if (status !== 0x5a) return { failReason: CLOSE_REFUSED };
 			const trailing = buf.subarray(8);
-			buf = new Uint8Array(0);
+			buf = EMPTY_BYTES;
 			return { ready: true, trailing };
 		},
 	};
@@ -552,6 +583,9 @@ export function buildHttpConnectRequest(
 	targetHost: string,
 	targetPort: number,
 ): Uint8Array {
+	if (!targetHost || BAD_HOST_RE.test(targetHost)) {
+		throw new TypeError('Invalid CONNECT target host');
+	}
 	const authority = targetHost.includes(':')
 		? `[${targetHost}]:${targetPort}`
 		: `${targetHost}:${targetPort}`;
@@ -585,7 +619,7 @@ function createHttpConnectHandshake(
 	targetHost: string,
 	targetPort: number,
 ): ProxyHandshake {
-	let buf: Uint8Array = new Uint8Array(0);
+	let buf: Uint8Array = EMPTY_BYTES;
 	return {
 		initial() {
 			return buildHttpConnectRequest(proxy, targetHost, targetPort);
@@ -598,7 +632,7 @@ function createHttpConnectHandshake(
 			if (end < 0) return {};
 			const headerText = textDecoder.decode(buf.subarray(0, end));
 			const statusLine = headerText.split('\r\n', 1)[0] ?? '';
-			const match = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(statusLine);
+			const match = HTTP_STATUS_RE.exec(statusLine);
 			if (!match) return { failReason: CLOSE_NET_ERR };
 			const code = Number(match[1]);
 			if (code !== 200) {
@@ -608,7 +642,7 @@ function createHttpConnectHandshake(
 				return { failReason: CLOSE_REFUSED };
 			}
 			const trailing = buf.subarray(end);
-			buf = new Uint8Array(0);
+			buf = EMPTY_BYTES;
 			return { ready: true, trailing };
 		},
 	};
@@ -647,6 +681,7 @@ export function wrapWispPipeWithProxy(
 	const innerWriter = inner.write.getWriter();
 	const handshaking = new Map<number, TunnelStreamState>();
 	let toClientController!: ReadableStreamDefaultController<ArrayBuffer>;
+	let reader: ReadableStreamDefaultReader<ArrayBuffer> | null = null;
 
 	const pushToClient = (pkt: Uint8Array) => {
 		try {
@@ -659,11 +694,12 @@ export function wrapWispPipeWithProxy(
 	const read = new ReadableStream<ArrayBuffer>({
 		start(controller) {
 			toClientController = controller;
-			const reader = inner.read.getReader();
+			const r = inner.read.getReader();
+			reader = r;
 			(async () => {
 				try {
 					for (;;) {
-						const { value, done } = await reader.read();
+						const { value, done } = await r.read();
 						if (done) {
 							try {
 								controller.close();
@@ -684,11 +720,7 @@ export function wrapWispPipeWithProxy(
 							continue;
 						}
 						const type = pkt[0];
-						const streamId = new DataView(
-							pkt.buffer,
-							pkt.byteOffset,
-							pkt.byteLength,
-						).getUint32(1, true);
+						const streamId = readU32LE(pkt, 1);
 						const state = handshaking.get(streamId);
 						if (!state) {
 							controller.enqueue(value);
@@ -706,7 +738,17 @@ export function wrapWispPipeWithProxy(
 						}
 						if (type === WISP_DATA) {
 							const payload = pkt.subarray(5);
-							const res = state.handshake.feed(payload);
+							let res: HandshakeResult;
+							try {
+								res = state.handshake.feed(payload);
+							} catch {
+								handshaking.delete(streamId);
+								await innerWriter
+									.write(makeClosePacket(streamId, CLOSE_NORMAL))
+									.catch(ignore);
+								pushToClient(makeClosePacket(streamId, CLOSE_NET_ERR));
+								continue;
+							}
 							if (res.send) {
 								for (const msg of res.send) {
 									await innerWriter.write(
@@ -718,21 +760,31 @@ export function wrapWispPipeWithProxy(
 								handshaking.delete(streamId);
 								await innerWriter
 									.write(makeClosePacket(streamId, CLOSE_NORMAL))
-									.catch(() => {});
+									.catch(ignore);
 								pushToClient(makeClosePacket(streamId, res.failReason));
 								continue;
 							}
 							if (res.ready) {
-								handshaking.delete(streamId);
 								if (res.trailing && res.trailing.byteLength > 0) {
 									pushToClient(
 										makeWispPacket(WISP_DATA, streamId, res.trailing),
 									);
 								}
-								for (const queued of state.pendingClientData) {
-									await innerWriter.write(
-										makeWispPacket(WISP_DATA, streamId, queued),
-									);
+								while (
+									state.pendingClientData.length > 0 &&
+									handshaking.get(streamId) === state
+								) {
+									const batch = state.pendingClientData;
+									state.pendingClientData = [];
+									for (let i = 0; i < batch.length; i++) {
+										if (handshaking.get(streamId) !== state) break;
+										await innerWriter.write(
+											makeWispPacket(WISP_DATA, streamId, batch[i]),
+										);
+									}
+								}
+								if (handshaking.get(streamId) === state) {
+									handshaking.delete(streamId);
 								}
 							}
 						}
@@ -745,13 +797,14 @@ export function wrapWispPipeWithProxy(
 					}
 				} finally {
 					handshaking.clear();
-					reader.releaseLock();
+					r.releaseLock();
+					reader = null;
 				}
 			})();
 		},
 		cancel(reason) {
 			handshaking.clear();
-			return inner.read.cancel(reason);
+			return reader ? reader.cancel(reason) : inner.read.cancel(reason);
 		},
 	});
 
@@ -768,16 +821,11 @@ export function wrapWispPipeWithProxy(
 				await innerWriter.write(chunk);
 				return;
 			}
-			const view = new DataView(
-				chunk.buffer,
-				chunk.byteOffset,
-				chunk.byteLength,
-			);
-			const streamId = view.getUint32(1, true);
+			const streamId = readU32LE(chunk, 1);
 
 			if (type === WISP_CONNECT && chunk.byteLength >= 8) {
 				const streamType = chunk[5];
-				const targetPort = view.getUint16(6, true);
+				const targetPort = readU16LE(chunk, 6);
 				const targetHost = textDecoder.decode(chunk.subarray(8));
 				if (streamType === STREAM_UDP) {
 					// Never leak UDP around a TCP-only proxy.
@@ -786,6 +834,13 @@ export function wrapWispPipeWithProxy(
 				}
 				if (streamType === STREAM_TCP) {
 					const handshake = makeHandshake(proxy, targetHost, targetPort);
+					let initial: Uint8Array;
+					try {
+						initial = handshake.initial();
+					} catch {
+						pushToClient(makeClosePacket(streamId, CLOSE_NET_ERR));
+						return;
+					}
 					handshaking.set(streamId, {
 						handshake,
 						pendingClientData: [],
@@ -794,9 +849,7 @@ export function wrapWispPipeWithProxy(
 						innerWriter.write(
 							makeConnectPacket(streamId, STREAM_TCP, proxy.host, proxy.port),
 						),
-						innerWriter.write(
-							makeWispPacket(WISP_DATA, streamId, handshake.initial()),
-						),
+						innerWriter.write(makeWispPacket(WISP_DATA, streamId, initial)),
 					]);
 					return;
 				}
@@ -834,6 +887,7 @@ export function wrapWispPipeWithProxy(
 // ---------------------------------------------------------------------------
 
 interface HttpsStream {
+	reader: ReadableStreamDefaultReader<Uint8Array> | null;
 	writer: WritableStreamDefaultWriter<Uint8Array> | null;
 	pending: Uint8Array[];
 	receivedSinceContinue: number;
@@ -862,6 +916,18 @@ export function createHttpsProxyWispPipe(
 		}
 	};
 
+	const closeStream = (st: HttpsStream) => {
+		st.closed = true;
+		st.pending.length = 0;
+		st.reader?.cancel().catch(ignore);
+		st.writer?.close().catch(ignore);
+	};
+
+	const closeAll = () => {
+		for (const st of streams.values()) closeStream(st);
+		streams.clear();
+	};
+
 	const read = new ReadableStream<ArrayBuffer>({
 		start(controller) {
 			toClient = controller;
@@ -869,36 +935,28 @@ export function createHttpsProxyWispPipe(
 			push(makeContinuePacket(0, INITIAL_BUFFER_SIZE));
 		},
 		cancel() {
-			for (const st of streams.values()) {
-				st.closed = true;
-				st.writer?.close().catch(() => {});
-			}
-			streams.clear();
+			closeAll();
 		},
 	});
 
 	const write = new WritableStream<Uint8Array>({
 		async write(chunk) {
 			if (chunk.byteLength < 5) return;
-			const view = new DataView(
-				chunk.buffer,
-				chunk.byteOffset,
-				chunk.byteLength,
-			);
 			const type = chunk[0];
-			const streamId = view.getUint32(1, true);
+			const streamId = readU32LE(chunk, 1);
 
 			if (type === WISP_INFO) return;
 
 			if (type === WISP_CONNECT && chunk.byteLength >= 8) {
 				const streamType = chunk[5];
-				const targetPort = view.getUint16(6, true);
+				const targetPort = readU16LE(chunk, 6);
 				const targetHost = textDecoder.decode(chunk.subarray(8));
 				if (streamType !== STREAM_TCP) {
 					push(makeClosePacket(streamId, CLOSE_BLOCKED));
 					return;
 				}
 				const state: HttpsStream = {
+					reader: null,
 					writer: null,
 					pending: [],
 					receivedSinceContinue: 0,
@@ -918,12 +976,14 @@ export function createHttpsProxyWispPipe(
 						return;
 					}
 					if (state.closed) {
-						tls.write.close().catch(() => {});
-						tls.read.cancel().catch(() => {});
+						tls.write.close().catch(ignore);
+						tls.read.cancel().catch(ignore);
 						return;
 					}
 					const writer = tls.write.getWriter();
 					const reader = tls.read.getReader();
+					state.reader = reader;
+					let readerDone = false;
 					const handshake = createHttpConnectHandshake(
 						proxy,
 						targetHost,
@@ -934,6 +994,7 @@ export function createHttpsProxyWispPipe(
 						let established = false;
 						for (;;) {
 							const { value, done } = await reader.read();
+							if (done) readerDone = true;
 							if (done || state.closed) {
 								if (!established && !state.closed) {
 									state.closed = true;
@@ -956,14 +1017,17 @@ export function createHttpsProxyWispPipe(
 								}
 								if (res.ready) {
 									established = true;
-									state.writer = writer;
 									if (res.trailing && res.trailing.byteLength > 0) {
 										push(makeWispPacket(WISP_DATA, streamId, res.trailing));
 									}
-									for (const queued of state.pending) {
-										await writer.write(queued);
+									while (state.pending.length > 0 && !state.closed) {
+										const batch = state.pending;
+										state.pending = [];
+										for (let i = 0; i < batch.length && !state.closed; i++) {
+											await writer.write(batch[i]);
+										}
 									}
-									state.pending.length = 0;
+									if (!state.closed) state.writer = writer;
 								}
 							} else if (value.byteLength <= MAX_WISP_DATA_CHUNK) {
 								push(makeWispPacket(WISP_DATA, streamId, value));
@@ -993,8 +1057,11 @@ export function createHttpsProxyWispPipe(
 							push(makeClosePacket(streamId, CLOSE_NET_ERR));
 						}
 					} finally {
-						reader.releaseLock();
-						writer.close().catch(() => {});
+						state.reader = null;
+						state.writer = null;
+						if (!readerDone) reader.cancel().catch(ignore);
+						else reader.releaseLock();
+						writer.close().catch(ignore);
 					}
 				})();
 				return;
@@ -1005,7 +1072,7 @@ export function createHttpsProxyWispPipe(
 				if (!state || state.closed) return;
 				const data = chunk.subarray(5).slice();
 				if (state.writer) {
-					await state.writer.write(data).catch(() => {});
+					await state.writer.write(data).catch(ignore);
 				} else {
 					state.pending.push(data);
 				}
@@ -1019,17 +1086,15 @@ export function createHttpsProxyWispPipe(
 			if (type === WISP_CLOSE) {
 				const state = streams.get(streamId);
 				if (!state) return;
-				state.closed = true;
 				streams.delete(streamId);
-				state.writer?.close().catch(() => {});
+				closeStream(state);
 			}
 		},
 		close() {
-			for (const st of streams.values()) {
-				st.closed = true;
-				st.writer?.close().catch(() => {});
-			}
-			streams.clear();
+			closeAll();
+		},
+		abort() {
+			closeAll();
 		},
 	});
 

@@ -22,6 +22,7 @@
 const KEYWORD =
 	/^'(none|self|unsafe-inline|unsafe-eval|wasm-unsafe-eval|unsafe-hashes|strict-dynamic|report-sample|inline-speculation-rules|nonce-[^']+|sha(256|384|512)-[^']+)'$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
+const WS = /\s+/;
 /** directives whose values are not source lists */
 const PLAIN = new Set([
 	'upgrade-insecure-requests',
@@ -38,8 +39,13 @@ const REFUSED = new Set([
 ]);
 /** the inject's own requests (the sync bridge, its questions to the worker) go to the proxy origin */
 const CONNECTS = new Set(['default-src', 'connect-src']);
-const reachesSelf = (sources: string[]) =>
-	sources.some((source) => ['*', "'self'"].includes(source.toLowerCase()));
+function reachesSelf(parts: string[]): boolean {
+	for (let i = 1; i < parts.length; i++) {
+		const s = parts[i];
+		if (s === '*' || s.toLowerCase() === "'self'") return true;
+	}
+	return false;
+}
 /** directives that decide whether the shell and the inject bundle run */
 const SCRIPTS = new Set([
 	'default-src',
@@ -51,14 +57,23 @@ const SCRIPTS = new Set([
 const STRICT = /^'(nonce-|sha(256|384|512)-|strict-dynamic')/i;
 
 /** whether a script directive's sources still let the proxy's shell and bundle run */
-function shellRuns(sources: string[]): boolean {
-	const lower = sources.map((source) => source.toLowerCase());
-	return (
-		lower.includes("'unsafe-inline'") &&
-		lower.includes("'unsafe-eval'") &&
-		!lower.some((source) => STRICT.test(source)) &&
-		reachesSelf(lower)
-	);
+function shellRuns(parts: string[]): boolean {
+	let hasInline = false;
+	let hasEval = false;
+	let hasSelf = false;
+	for (let i = 1; i < parts.length; i++) {
+		const s = parts[i];
+		if (STRICT.test(s)) return false;
+		if (s === '*') {
+			hasSelf = true;
+		} else {
+			const lower = s.toLowerCase();
+			if (lower === "'unsafe-inline'") hasInline = true;
+			else if (lower === "'unsafe-eval'") hasEval = true;
+			else if (lower === "'self'") hasSelf = true;
+		}
+	}
+	return hasInline && hasEval && hasSelf;
 }
 
 /** `directives` (the crate's comma-joined policies) reduced to what the proxy can apply, or null */
@@ -67,22 +82,27 @@ export function carriedCsp(directives: string): string | null {
 	for (const policy of directives.split(',')) {
 		const safe: string[] = [];
 		for (const directive of policy.split(';')) {
-			const parts = directive.trim().split(/\s+/);
-			const name = parts[0]?.toLowerCase();
-			if (!name) continue;
+			const trimmed = directive.trim();
+			if (!trimmed) continue;
+			const parts = trimmed.split(WS);
+			const name = parts[0].toLowerCase();
 			if (REFUSED.has(name)) continue;
 			if (PLAIN.has(name)) {
 				safe.push(parts.join(' '));
 				continue;
 			}
-			const sources = parts.slice(1);
+			let valid = true;
+			for (let i = 1; i < parts.length; i++) {
+				const s = parts[i];
+				if (s !== '*' && !KEYWORD.test(s) && !SCHEME.test(s)) {
+					valid = false;
+					break;
+				}
+			}
 			if (
-				sources.every(
-					(source) =>
-						source === '*' || KEYWORD.test(source) || SCHEME.test(source),
-				) &&
-				(!SCRIPTS.has(name) || shellRuns(sources)) &&
-				(!CONNECTS.has(name) || reachesSelf(sources))
+				valid &&
+				(!SCRIPTS.has(name) || shellRuns(parts)) &&
+				(!CONNECTS.has(name) || reachesSelf(parts))
 			)
 				safe.push(parts.join(' '));
 		}
@@ -110,27 +130,36 @@ const WORKER_FALLBACK = [
  * is a full URL with its path, which matches that one script only.
  */
 export function withWorkerSource(policies: string, source: string): string {
-	return policies
-		.split(',')
-		.map((policy) => {
-			const directives = policy
-				.split(';')
-				.map((directive) => directive.trim().split(/\s+/))
-				.filter((parts) => parts[0]);
-			const named = WORKER_FALLBACK.map((name) =>
-				directives.find((parts) => parts[0].toLowerCase() === name),
-			).find((parts) => parts !== undefined);
-			if (!named) return policy.trim();
-			const sources = [
-				...named.slice(1).filter((value) => value.toLowerCase() !== "'none'"),
-				source,
-			];
-			const rest = directives.filter(
-				(parts) => parts[0].toLowerCase() !== 'worker-src',
-			);
-			return [...rest, ['worker-src', ...sources]]
-				.map((parts) => parts.join(' '))
-				.join('; ');
-		})
-		.join(', ');
+	const out: string[] = [];
+	for (const policy of policies.split(',')) {
+		const rest: string[] = [];
+		let named: string[] | undefined;
+		let bestRank = WORKER_FALLBACK.length;
+		for (const directive of policy.split(';')) {
+			const trimmed = directive.trim();
+			if (!trimmed) continue;
+			const parts = trimmed.split(WS);
+			const name = parts[0].toLowerCase();
+			const rank = WORKER_FALLBACK.indexOf(name);
+			if (rank >= 0 && rank < bestRank) {
+				bestRank = rank;
+				named = parts;
+			}
+			if (name !== 'worker-src') rest.push(parts.join(' '));
+		}
+		if (!named) {
+			out.push(policy.trim());
+			continue;
+		}
+		let worker = 'worker-src';
+		for (let i = 1; i < named.length; i++) {
+			const value = named[i];
+			if (value.toLowerCase() === "'none'" || value === source) continue;
+			worker += ' ' + value;
+		}
+		worker += ' ' + source;
+		rest.push(worker);
+		out.push(rest.join('; '));
+	}
+	return out.join(', ');
 }
