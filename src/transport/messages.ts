@@ -2164,19 +2164,23 @@ const portPostMessage = MessagePort.prototype.postMessage as (
 	transfer: Transferable[],
 ) => void;
 
+const EMPTY_TRANSFER: Transferable[] = [];
+
 /** postMessage on a port using the pristine prototype method (pages may hook postMessage) */
 export function postToPort(
 	port: MessagePort,
 	message: unknown,
-	transfer: Transferable[] = [],
+	transfer: Transferable[] = EMPTY_TRANSFER,
 ) {
 	portPostMessage.call(port, message, transfer);
 }
 
 export function transferablesOf(value: unknown): Transferable[] {
+	if (value === null || value === undefined || typeof value !== 'object')
+		return EMPTY_TRANSFER;
 	if (value instanceof ArrayBuffer || value instanceof ReadableStream)
 		return [value];
-	return [];
+	return EMPTY_TRANSFER;
 }
 
 /**

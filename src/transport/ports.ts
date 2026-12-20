@@ -77,6 +77,9 @@ export function replayOf(original: Event, replay: Event): void {
 	if (delivered(original)) replays.add(replay);
 }
 
+const EMPTY: unknown[] = [];
+const EMPTY_PORTS: readonly MessagePort[] = [];
+
 /** a new channel's two ends: [the end kept, the end handed over] */
 export function privateChannel(): [MessagePort, MessagePort] {
 	if (!taken) {
@@ -85,8 +88,8 @@ export function privateChannel(): [MessagePort, MessagePort] {
 	}
 	const channel = new taken.Channel();
 	return [
-		Reflect.apply(taken.port1, channel, []) as MessagePort,
-		Reflect.apply(taken.port2, channel, []) as MessagePort,
+		Reflect.apply(taken.port1, channel, EMPTY) as MessagePort,
+		Reflect.apply(taken.port2, channel, EMPTY) as MessagePort,
 	];
 }
 
@@ -102,8 +105,8 @@ export function messageOf(
 		if (!delivered(event)) return null;
 		return taken
 			? {
-					data: Reflect.apply(taken.data, event, []),
-					ports: Reflect.apply(taken.ports, event, []) as MessagePort[],
+					data: Reflect.apply(taken.data, event, EMPTY),
+					ports: Reflect.apply(taken.ports, event, EMPTY) as MessagePort[],
 				}
 			: {
 					data: (event as MessageEvent).data,
@@ -133,25 +136,40 @@ export function onPort(
 	type: 'message' | 'messageerror' | 'close',
 	listener: (data: unknown, ports: readonly MessagePort[]) => void,
 ): void {
+	const wantsPorts = listener.length >= 2;
 	listenOn(port, type, (event) => {
 		if (type === 'close') {
-			if (delivered(event)) listener(undefined, []);
+			if (delivered(event)) listener(undefined, EMPTY_PORTS);
 			return;
 		}
-		const message = messageOf(event);
-		if (message) listener(message.data, message.ports);
+		let data: unknown;
+		let ports: readonly MessagePort[] = EMPTY_PORTS;
+		try {
+			if (!delivered(event)) return;
+			if (taken) {
+				data = Reflect.apply(taken.data, event, EMPTY);
+				if (wantsPorts)
+					ports = Reflect.apply(taken.ports, event, EMPTY) as MessagePort[];
+			} else {
+				data = (event as MessageEvent).data;
+				if (wantsPorts) ports = (event as MessageEvent).ports;
+			}
+		} catch (error) {
+			return;
+		}
+		listener(data, ports);
 	});
 	startPort(port);
 }
 
 export function startPort(port: MessagePort): void {
-	if (taken) Reflect.apply(taken.start, port, []);
+	if (taken) Reflect.apply(taken.start, port, EMPTY);
 	else port.start();
 }
 
 export function closePort(port: MessagePort): void {
 	try {
-		if (taken) Reflect.apply(taken.close, port, []);
+		if (taken) Reflect.apply(taken.close, port, EMPTY);
 		else port.close();
 	} catch (error) {
 		// not a port any more
