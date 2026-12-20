@@ -20,6 +20,12 @@ import { siteWindows } from './siteWindows';
 
 type Open = typeof globalThis.open;
 
+const NOOPENER_RE = /\b(?:noopener|noreferrer)\b/i;
+const POPUP_FEATURE_RE =
+	/\b(?:width|height|left|top|popup|innerwidth|innerheight|screenx|screeny)\b/i;
+const isAncestorKeyword = (k: string) =>
+	k === '_top' || k === '_parent' || k === '_unfencedtop';
+
 /**
  * The body of `client`'s window.open wrapper, called as the wrapper is
  * (`NativeWeakRef`: WeakRef, taken before any page script ran)
@@ -51,33 +57,33 @@ export function windowOpen(
 		// about:blank (or no URL) is a document the page writes itself:
 		// opened as is, injected by the IFrame module's hook
 		let destination: URL | null = null;
-		if (args[0] !== undefined && String(args[0]) !== '') {
+		if (args[0] !== undefined) {
 			const input = String(args[0]);
-			try {
-				destination = client.encodingParse(input, client.baseHref);
-			} catch (error) {
-				// a URL that does not parse opens nothing: the browser's
-				// SyntaxError, not URL's TypeError (url/failure.html)
-				throw withStack(
-					new realm.DOMException(
-						`Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${input}'.`,
-						'SyntaxError',
-					),
-				);
+			if (input !== '') {
+				try {
+					destination = client.encodingParse(input, client.baseHref);
+				} catch (error) {
+					// a URL that does not parse opens nothing: the browser's
+					// SyntaxError, not URL's TypeError (url/failure.html)
+					throw withStack(
+						new realm.DOMException(
+							`Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${input}'.`,
+							'SyntaxError',
+						),
+					);
+				}
 			}
 		}
 		const routable =
-			destination !== null && /^https?:$/.test(destination.protocol);
+			destination !== null &&
+			(destination.protocol === 'http:' || destination.protocol === 'https:');
 		// the proxied parent or top, named from a frame under the top:
 		// the URL is routed as that window's document
 		let aimed = client.targetWindow(name);
 		// from a sandboxed document, the one it may navigate (else the
 		// browser opens nothing and the page gets null)
 		const keyword = name.toLowerCase();
-		if (
-			client.sandboxFlags !== null &&
-			['_top', '_parent', '_unfencedtop'].includes(keyword)
-		) {
+		if (client.sandboxFlags !== null && isAncestorKeyword(keyword)) {
 			const window = keyword === '_parent' ? client.parent : client.proxiedTop;
 			if (window !== realm) {
 				if (!client.mayNavigate(window)) return null;
@@ -133,7 +139,7 @@ export function windowOpen(
 			args[0] =
 				judged ??
 				routeHTML(
-					new StompURL(destination, client.url),
+					StompURL.from(destination, client.url),
 					client.url,
 					client.config,
 					false,
@@ -145,38 +151,41 @@ export function windowOpen(
 		// document's popup that keeps its sandbox: the browser refuses it
 		// without allow-popups, and opens it sandboxed like the page
 		// (the IFrame module starts it with the opener's flags)
-		const escapes =
-			client.sandboxFlags === null ||
-			(client.allows('allow-popups') &&
-				client.allows('allow-popups-to-escape-sandbox'));
-		const features = args[2] === undefined ? '' : String(args[2]);
-		// popups that expect a Window handle and window.opener (OAuth login
-		// flows, named windows, sized dialogs) must stay real browser popups
-		// instead of being diverted to a host tab that returns null
-		const wantsPopup =
-			!(client.called && client.global.location.protocol === 'file:') &&
-			!/\b(noopener|noreferrer)\b/i.test(features) &&
-			(/\b(width|height|left|top|popup|innerwidth|innerheight|screenx|screeny)\b/i.test(
-				features,
-			) ||
-				(name !== '' && keyword !== '_blank'));
 		if (
 			client.config.openTab &&
 			routable &&
-			escapes &&
-			!wantsPopup &&
-			!['_self', '_top', '_parent', '_unfencedtop'].includes(keyword) &&
-			// a frame of this page by that name: the browser navigates it,
-			// and a popup the tab opened (DocumentClient namedWindow)
-			!client.hasFrameNamed(name) &&
-			!client.namedWindow?.(name, true)
+			keyword !== '_self' &&
+			!isAncestorKeyword(keyword)
 		) {
-			// Chrome's popup blocker: none without a transient activation,
-			// one for each (../activation.ts)
-			if (!mayOpenPopup(client)) return null;
-			if (client.openInHost(destination!.toString())) {
-				popupOpened(client);
-				return null;
+			const escapes =
+				client.sandboxFlags === null ||
+				(client.allows('allow-popups') &&
+					client.allows('allow-popups-to-escape-sandbox'));
+			if (escapes) {
+				const features = args[2] === undefined ? '' : String(args[2]);
+				// popups that expect a Window handle and window.opener (OAuth login
+				// flows, named windows, sized dialogs) must stay real browser popups
+				// instead of being diverted to a host tab that returns null
+				const wantsPopup =
+					!(client.called && client.global.location.protocol === 'file:') &&
+					(!features || !NOOPENER_RE.test(features)) &&
+					((name !== '' && keyword !== '_blank') ||
+						(features !== '' && POPUP_FEATURE_RE.test(features)));
+				if (
+					!wantsPopup &&
+					// a frame of this page by that name: the browser navigates it,
+					// and a popup the tab opened (DocumentClient namedWindow)
+					!client.hasFrameNamed(name) &&
+					!client.namedWindow?.(name, true)
+				) {
+					// Chrome's popup blocker: none without a transient activation,
+					// one for each (../activation.ts)
+					if (!mayOpenPopup(client)) return null;
+					if (client.openInHost(destination!.href)) {
+						popupOpened(client);
+						return null;
+					}
+				}
 			}
 		}
 
@@ -184,12 +193,12 @@ export function windowOpen(
 			args[0] =
 				// this window itself: a navigation like location.assign's; the
 				// proxied parent or top: one of that window's own
-				name.toLowerCase() === '_self'
+				keyword === '_self'
 					? client.navigationRoute(destination!)
 					: aimed
 						? aimed.client.navigationRoute(destination!)
 						: routeHTML(
-								new StompURL(destination!, client.url),
+								StompURL.from(destination!, client.url),
 								client.url,
 								client.config,
 								false,
@@ -231,11 +240,7 @@ export function windowOpen(
 
 		// a top-level page is its own top and parent: navigate the frame
 		// (a sandboxed frame's too)
-		if (
-			args[1] !== undefined &&
-			['_top', '_parent', '_unfencedtop'].includes(name.toLowerCase())
-		)
-			args[1] = '_self';
+		if (args[1] !== undefined && isAncestorKeyword(keyword)) args[1] = '_self';
 
 		const opened = Reflect.apply(target, that, args);
 		rememberOpened(opened);

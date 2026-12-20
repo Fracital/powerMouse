@@ -6,13 +6,21 @@
 
 /** the beacon bytes Chrome lets a document have in flight at once */
 const BEACON_QUOTA = 65536;
+const CRLF_RE = /\r\n|\r|\n/g;
+const ignore = () => {};
 // the body types that keep a beacon a no-cors request (the CORS-safelisted
 // Content-Types); any other makes it a cors request with a preflight
-const SAFELISTED_TYPES = [
-	'application/x-www-form-urlencoded',
-	'multipart/form-data',
-	'text/plain',
-];
+function isSafelisted(type: string): boolean {
+	const semi = type.indexOf(';');
+	const essence = (semi === -1 ? type : type.slice(0, semi))
+		.trim()
+		.toLowerCase();
+	return (
+		essence === 'application/x-www-form-urlencoded' ||
+		essence === 'multipart/form-data' ||
+		essence === 'text/plain'
+	);
+}
 function utf8Length(text: string): number {
 	if (text.length > BEACON_QUOTA) return text.length;
 	let bytes = 0;
@@ -43,10 +51,18 @@ function formDataLength(data: FormData): number {
 	// the closing "--" + boundary + "--" + CRLF
 	let length = 44;
 	data.forEach((value, name) => {
-		length +=
-			perPart + utf8Length(name) + 2 * (name.match(/[\r\n"]/g)?.length ?? 0);
+		let escaped = 0;
+		for (let i = 0; i < name.length; i++) {
+			const code = name.charCodeAt(i);
+			if (code === 13 || code === 10 || code === 34) escaped++;
+		}
+		length += perPart + utf8Length(name) + 2 * escaped;
 		if (typeof value === 'string')
-			length += utf8Length(value.replace(/\r\n|\r|\n/g, '\r\n'));
+			length += utf8Length(
+				value.includes('\r') || value.includes('\n')
+					? value.replace(CRLF_RE, '\r\n')
+					: value,
+			);
 		else
 			length +=
 				// `; filename=""`, CRLF, `Content-Type: `
@@ -72,9 +88,15 @@ function beaconPayload(
 	if (data === undefined || data === null)
 		return { body: null, size: 0, type: null };
 	if (typeof data === 'object') {
+		if (ArrayBuffer.isView(data))
+			return {
+				body: data as BodyInit,
+				size: data.byteLength,
+				type: null,
+			};
 		const tag = tagOf(data);
 		if (tag === 'ReadableStream' || tag === 'SharedArrayBuffer') return null;
-		if (ArrayBuffer.isView(data) || tag === 'ArrayBuffer')
+		if (tag === 'ArrayBuffer')
 			return {
 				body: data as BodyInit,
 				size: (data as ArrayBuffer).byteLength,
@@ -150,17 +172,13 @@ export function relayBeacon(relay: BeaconRelay): boolean | null {
 	fetch(url, {
 		method: 'POST',
 		body,
-		mode:
-			type === null ||
-			SAFELISTED_TYPES.includes(type.split(';')[0].trim().toLowerCase())
-				? 'no-cors'
-				: 'cors',
+		mode: type === null || isSafelisted(type) ? 'no-cors' : 'cors',
 		credentials: 'include',
 		keepalive,
 	}).then((response) => {
 		settled();
 		// (a beacon's answer is no one's)
-		response.body?.cancel().catch(() => {});
+		response.body?.cancel().catch(ignore);
 	}, settled);
 	return true;
 }
