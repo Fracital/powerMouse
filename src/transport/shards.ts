@@ -196,6 +196,12 @@ const own = (chunk: Uint8Array): ArrayBuffer =>
 		? chunk.buffer
 		: (chunk.slice().buffer as ArrayBuffer);
 
+/** what the caller writes stays the caller's: it is copied */
+const copy = (chunk: Uint8Array) => chunk.slice().buffer as ArrayBuffer;
+
+const EMPTY_TRANSFER: Transferable[] = [];
+const ignore = () => {};
+
 /** chunks posted to `port` as one message per task */
 function batcher(
 	post: (chunks: ArrayBuffer[]) => void,
@@ -226,23 +232,27 @@ export function serveRaw(port: MessagePort, raw: RawStream) {
 	const writer = raw.write.getWriter();
 	const reader = raw.read.getReader();
 	let closed = false;
-	const post = (message: RawFromShard, transfer: Transferable[] = []) => {
+	const post = (
+		message: RawFromShard,
+		transfer: Transferable[] = EMPTY_TRANSFER,
+	) => {
 		if (!closed) port.postMessage(message, transfer);
 	};
 	const [add, flush] = batcher((chunks) =>
 		post({ type: 'data', chunks }, chunks),
 	);
 	port.onmessage = ({ data }: MessageEvent<RawToShard>) => {
-		if (data.type === 'data')
-			for (const chunk of data.chunks)
-				writer.write(new Uint8Array(chunk)).catch(() => {});
-		else if (data.type === 'send')
+		if (data.type === 'data') {
+			const { chunks } = data;
+			for (let i = 0; i < chunks.length; i++)
+				writer.write(new Uint8Array(chunks[i])).catch(ignore);
+		} else if (data.type === 'send')
 			raw.send!(new Uint8Array(data.datagram)).then(
 				() => post({ type: 'sent', id: data.id }),
 				(error) => post({ type: 'sent', id: data.id, error: errorText(error) }),
 			);
-		else if (data.type === 'close') writer.close().catch(() => {});
-		else if (data.type === 'cancel') reader.cancel(data.reason).catch(() => {});
+		else if (data.type === 'close') writer.close().catch(ignore);
+		else if (data.type === 'cancel') reader.cancel(data.reason).catch(ignore);
 	};
 	port.start();
 	void (async () => {
@@ -277,7 +287,10 @@ export function rawOverPort(
 		number,
 		{ resolve: () => void; reject: (error: Error) => void }
 	>();
-	const post = (message: RawToShard, transfer: Transferable[] = []) => {
+	const post = (
+		message: RawToShard,
+		transfer: Transferable[] = EMPTY_TRANSFER,
+	) => {
 		if (!ended) port.postMessage(message, transfer);
 	};
 	const [add, flush] = batcher((chunks) =>
@@ -285,12 +298,16 @@ export function rawOverPort(
 	);
 	let reading!: ReadableStreamDefaultController<Uint8Array>;
 	const finish = () => {
-		if (!ended) settled?.();
+		if (ended) return;
 		ended = true;
 		port.close();
-		for (const { reject } of sending.values())
-			reject(new Error('the stream ended'));
-		sending.clear();
+		if (sending.size > 0) {
+			const error = new Error('the stream ended');
+			const pending = [...sending.values()];
+			sending.clear();
+			for (let i = 0; i < pending.length; i++) pending[i].reject(error);
+		}
+		settled?.();
 	};
 	const read = new ReadableStream<Uint8Array>({
 		start(controller) {
@@ -301,13 +318,17 @@ export function rawOverPort(
 		},
 	});
 	port.onmessage = ({ data }: MessageEvent<RawFromShard>) => {
-		if (data.type === 'data')
-			for (const chunk of data.chunks) reading.enqueue(new Uint8Array(chunk));
-		else if (data.type === 'sent') {
+		if (data.type === 'data') {
+			const { chunks } = data;
+			for (let i = 0; i < chunks.length; i++)
+				reading.enqueue(new Uint8Array(chunks[i]));
+		} else if (data.type === 'sent') {
 			const waiting = sending.get(data.id);
-			sending.delete(data.id);
-			if (data.error === undefined) waiting?.resolve();
-			else waiting?.reject(new Error(data.error));
+			if (waiting) {
+				sending.delete(data.id);
+				if (data.error === undefined) waiting.resolve();
+				else waiting.reject(new Error(data.error));
+			}
 		} else if (data.type === 'end') {
 			reason = data.closeReason;
 			finish();
@@ -326,8 +347,6 @@ export function rawOverPort(
 		}
 	};
 	port.start();
-	// what the caller writes stays the caller's: it is copied
-	const copy = (chunk: Uint8Array) => chunk.slice().buffer as ArrayBuffer;
 	const write = new WritableStream<Uint8Array>({
 		write(chunk) {
 			add(copy(chunk));

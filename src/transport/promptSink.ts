@@ -66,6 +66,9 @@ class Settled {
 	}
 }
 
+const SETTLED_OK = new Settled(true, undefined);
+const RESOLVED = Promise.resolve();
+
 /** `stream`, written as epoxy's function transport expects (see the top of the file) */
 export function promptSink(
 	stream: WritableStream<Uint8Array>,
@@ -74,10 +77,12 @@ export function promptSink(
 	let failed: { error: unknown } | null = null;
 	// the writer waits on its promises (see the top of the file)
 	let waits = false;
-	const state = () =>
-		failed ? new Settled(false, failed.error) : new Settled(true, undefined);
+	const onError = (error: unknown) => {
+		failed ??= { error };
+	};
+	const state = () => (failed ? new Settled(false, failed.error) : SETTLED_OK);
 	const settled = () =>
-		waits ? state() : failed ? Promise.reject(failed.error) : Promise.resolve();
+		waits ? state() : failed ? Promise.reject(failed.error) : RESOLVED;
 	const prompt = {
 		get ready() {
 			waits = true;
@@ -96,9 +101,7 @@ export function promptSink(
 				packet.byteLength !== packet.buffer.byteLength
 					? packet.slice()
 					: packet;
-			writer.write(own).catch((error: unknown) => {
-				failed ??= { error };
-			});
+			writer.write(own).catch(onError);
 			return settled();
 		},
 		close() {
