@@ -45,14 +45,33 @@ export function ancestorAllowed(
 	}
 }
 
+/** the default port for a scheme (no colon), or null for a scheme without one */
+function defaultPort(scheme: string): number | null {
+	switch (scheme) {
+		case 'http':
+		case 'ws':
+			return 80;
+		case 'https':
+		case 'wss':
+			return 443;
+		case 'ftp':
+			return 21;
+		default:
+			return null;
+	}
+}
+
 /** the URL's port, or its scheme's default port (null for a scheme without one) */
 function portOf(url: URL): number | null {
-	if (url.port) return Number(url.port);
-	return (
-		{ 'http:': 80, 'https:': 443, 'ws:': 80, 'wss:': 443, 'ftp:': 21 }[
-			url.protocol
-		] ?? null
-	);
+	return url.port ? Number(url.port) : defaultPort(url.protocol.slice(0, -1));
+}
+
+function decodePath(text: string): string {
+	try {
+		return decodeURIComponent(text);
+	} catch (error) {
+		return text;
+	}
 }
 
 /**
@@ -96,7 +115,7 @@ export function sourceMatches(
 		if (
 			/^wss?:$/.test(url.protocol) &&
 			url.hostname === self.hostname &&
-			portOf(url) === portOf(new URL(self.href.replace(/^ws/, 'http'))) &&
+			portOf(url) === portOf(self) &&
 			(url.protocol === 'wss:' || self.protocol === 'http:')
 		)
 			return true;
@@ -150,21 +169,14 @@ function hostSourceMatches(
 		const urlPort = portOf(url);
 		if (
 			port === null
-				? urlPort !== portOf(new URL(`${scheme}://x`))
+				? urlPort !== defaultPort(scheme)
 				: urlPort !== Number(port) && !(port === '80' && urlPort === 443)
 		)
 			return false;
 	}
 	if (path && !redirected) {
-		const decode = (text: string) => {
-			try {
-				return decodeURIComponent(text);
-			} catch (error) {
-				return text;
-			}
-		};
-		const wanted = decode(path);
-		const actual = decode(url.pathname);
+		const wanted = decodePath(path);
+		const actual = decodePath(url.pathname);
 		if (wanted.endsWith('/') ? !actual.startsWith(wanted) : actual !== wanted)
 			return false;
 	}

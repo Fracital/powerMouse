@@ -94,18 +94,42 @@ export function fitHeaders(
 	// per partition; never the server's
 	const partitioned = support?.partition === NETWORK_PARTITION;
 	const out: RawHeaders = [];
-	for (const [name, value] of headers) {
-		const lower = name.toLowerCase();
-		if (lower === NETWORK_PARTITION) {
-			if (partitioned) out.push([name, value]);
-		} else if (lower === REQUEST_QUEUE) {
-			// the worker's word for the socket pool here, never the server's
-		} else if (lower === 'accept-encoding') {
-			if (support?.acceptEncoding) out.push([name, support.acceptEncoding]);
-		} else if (lower === 'priority') {
-			if (support?.priority) out.push([name, value]);
-		} else if (lower === 'cookie') out.push([name, cookieText(value)]);
-		else out.push([name, value]);
+	for (const entry of headers) {
+		const name = entry[0];
+		const c = name.charCodeAt(0);
+		if (
+			c === 36 ||
+			c === 65 ||
+			c === 97 ||
+			c === 80 ||
+			c === 112 ||
+			c === 67 ||
+			c === 99
+		) {
+			const lower = name.toLowerCase();
+			if (lower === NETWORK_PARTITION) {
+				if (partitioned) out.push(entry);
+				continue;
+			}
+			if (lower === REQUEST_QUEUE) {
+				// the worker's word for the socket pool here, never the server's
+				continue;
+			}
+			if (lower === 'accept-encoding') {
+				if (support?.acceptEncoding) out.push([name, support.acceptEncoding]);
+				continue;
+			}
+			if (lower === 'priority') {
+				if (support?.priority) out.push(entry);
+				continue;
+			}
+			if (lower === 'cookie') {
+				const text = cookieText(entry[1]);
+				out.push(text === entry[1] ? entry : [name, text]);
+				continue;
+			}
+		}
+		out.push(entry);
 	}
 	return out;
 }
