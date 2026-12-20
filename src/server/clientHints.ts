@@ -111,11 +111,15 @@ export function parsePermissionsPolicy(
 		const match = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/.exec(member);
 		if (!match) continue;
 		const [, feature, raw] = match;
-		const items = raw.startsWith('(')
-			? (raw
-					.replace(/^\(|\)(;.*)?$/g, '')
-					.match(/"(?:[^"\\]|\\.)*"|[^\s"]+/g) ?? [])
-			: [raw.split(';')[0]];
+		let items: string[];
+		if (raw.startsWith('(')) {
+			items =
+				raw.replace(/^\(|\)(;.*)?$/g, '').match(/"(?:[^"\\]|\\.)*"|[^\s"]+/g) ??
+				[];
+		} else {
+			const semi = raw.indexOf(';');
+			items = [semi === -1 ? raw : raw.slice(0, semi)];
+		}
 		const list: Allowlist = { all: false, self: false, origins: [] };
 		for (const item of items) {
 			if (item === '*') list.all = true;
@@ -139,9 +143,11 @@ export function parseAllowAttribute(
 	src: string,
 ): Map<string, Allowlist> {
 	const policy = new Map<string, Allowlist>();
+	if (!value) return policy;
 	for (const directive of value.split(';')) {
-		const [feature, ...items] = directive.trim().split(/\s+/);
-		if (!feature) continue;
+		const trimmed = directive.trim();
+		if (!trimmed) continue;
+		const [feature, ...items] = trimmed.split(/\s+/);
 		const list: Allowlist = { all: false, self: false, origins: [] };
 		if (!items.length) list.origins.push(src);
 		for (const item of items) {
@@ -499,7 +505,10 @@ function featuresOf(
 
 const documents = new Map<string, HintsDocument>();
 const DOCUMENTS_KEPT = 512;
-const withoutHash = (url: string) => url.split('#')[0];
+const withoutHash = (url: string) => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
 
 function keep(key: string, doc: HintsDocument) {
 	documents.delete(key);

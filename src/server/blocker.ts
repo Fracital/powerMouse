@@ -333,6 +333,7 @@ export interface BlockerLike {
 
 /** the scriptlets of a document's cosmetic resources as one key (the crate writes them in any order) */
 export function scriptletKey(script: string): string {
+	if (!script.includes('\n')) return script;
 	return script.split('\n').sort().join('\n');
 }
 
@@ -354,8 +355,12 @@ async function gunzipped(
 	// A protected build masks coincidental product names in the filter lists
 	// without changing the engine's bytes (scripts/build-demo-site.mjs).
 	const mark = 'masked0\0';
-	if (mark.split('').every((char, i) => plain[i] === char.charCodeAt(0))) {
-		const out = plain.slice(mark.length);
+	let masked = plain.length >= mark.length;
+	for (let i = 0; masked && i < mark.length; i++) {
+		if (plain[i] !== mark.charCodeAt(i)) masked = false;
+	}
+	if (masked) {
+		const out = plain.subarray(mark.length);
 		for (let i = 0; i < out.length; i++) out[i] ^= 0xa5;
 		return out;
 	}
