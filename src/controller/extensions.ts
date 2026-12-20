@@ -223,21 +223,24 @@ export interface FramesAsTabs<F extends TabFrame> extends HubTabs {
  */
 export function watchedList<T>(list: T[], changed: () => void): T[] {
 	let queued = false;
+	const schedule = () => {
+		if (!queued) {
+			queued = true;
+			queueMicrotask(() => {
+				queued = false;
+				changed();
+			});
+		}
+	};
 	return new Proxy(list, {
 		set(target, key, value, receiver) {
 			const done = Reflect.set(target, key, value, receiver);
-			if (!queued) {
-				queued = true;
-				queueMicrotask(() => {
-					queued = false;
-					changed();
-				});
-			}
+			schedule();
 			return done;
 		},
 		deleteProperty(target, key) {
 			const done = Reflect.deleteProperty(target, key);
-			changed();
+			schedule();
 			return done;
 		},
 	});
@@ -275,7 +278,10 @@ export function framesAsTabs<F extends TabFrame>(
 			const asked = Number(await host.frameIdOf?.(client).catch(() => -1));
 			known = frameIds.get(client) ?? (asked > 0 ? asked : frameIds.size + 1);
 			frameIds.set(client, known);
-			if (frameIds.size > 4096) frameIds.delete(frameIds.keys().next().value!);
+			if (frameIds.size > 4096) {
+				const oldest = frameIds.keys().next().value;
+				if (oldest !== undefined) frameIds.delete(oldest);
+			}
 		}
 		return known;
 	};
@@ -324,6 +330,7 @@ export function framesAsTabs<F extends TabFrame>(
 		loaded: number;
 		/** when the host last reloaded the frame */
 		reloaded: number;
+		onLoad: () => void;
 	};
 	const seen = new Map<F, Seen>();
 	let active: F | null = null;
@@ -350,7 +357,7 @@ export function framesAsTabs<F extends TabFrame>(
 		if (!state) return;
 		if (state.says) return;
 		if (state.client && !state.complete) complete(state);
-		else if (state.client) state.loaded = Date.now();
+		else if (state.client) state.loaded = performance.now();
 	};
 	// what the top document says of its load (TAB_LOAD), the frame's
 	// element aside: Chrome's tab is complete at the document's load event
@@ -367,14 +374,16 @@ export function framesAsTabs<F extends TabFrame>(
 	const changed = () => {
 		if (!host.events) return;
 		const now = shown();
+		const nowSet = new Set(now);
 		for (const frame of now)
 			if (!seen.has(frame)) {
 				const tabId = host.tabIdOf(frame);
 				// a page asked for a tab lately: this is it
-				const now = Date.now();
+				const now = performance.now();
 				while (opening.length && now - opening[0].at > 10000) opening.shift();
 				const asked = opening.shift();
 				if (asked && asked.tabId !== tabId) openers.set(frame, asked.tabId);
+				const onLoad = () => loaded(frame);
 				seen.set(frame, {
 					tabId,
 					client: null,
@@ -384,10 +393,11 @@ export function framesAsTabs<F extends TabFrame>(
 					complete: false,
 					dom: false,
 					says: false,
-					loaded: 0,
-					reloaded: 0,
+					loaded: -Infinity,
+					reloaded: -Infinity,
+					onLoad,
 				});
-				frame.element.addEventListener('load', () => loaded(frame));
+				frame.element.addEventListener('load', onLoad);
 				send({
 					e: 'created',
 					tabId,
@@ -397,14 +407,15 @@ export function framesAsTabs<F extends TabFrame>(
 				});
 			}
 		for (const [frame, state] of seen)
-			if (!now.includes(frame)) {
+			if (!nowSet.has(frame)) {
 				seen.delete(frame);
+				frame.element.removeEventListener('load', state.onLoad);
 				send({ e: 'removed', tabId: state.tabId });
 			}
 		// a tab the host shows before its frame is in the page: once it is
 		const wanted = host.active();
 		const shownNow = wanted
-			? now.includes(wanted)
+			? nowSet.has(wanted)
 				? wanted
 				: active
 			: (now[0] ?? null);
@@ -416,7 +427,7 @@ export function framesAsTabs<F extends TabFrame>(
 	return {
 		changed,
 		opening: (frame, url) => {
-			opening.push({ tabId: host.tabIdOf(frame), url, at: Date.now() });
+			opening.push({ tabId: host.tabIdOf(frame), url, at: performance.now() });
 			if (opening.length > 16) opening.shift();
 		},
 		sameWindow: (source, client) => {
@@ -432,8 +443,10 @@ export function framesAsTabs<F extends TabFrame>(
 			} catch (error) {
 				return;
 			}
-			if (clientWindows.size > 4096)
-				clientWindows.delete(clientWindows.keys().next().value!);
+			if (clientWindows.size > 4096) {
+				const oldest = clientWindows.keys().next().value;
+				if (oldest !== undefined) clientWindows.delete(oldest);
+			}
 			if (!previous || previous === client) return;
 			const id = frameIds.get(previous);
 			if (id !== undefined) frameIds.set(client, id);
@@ -441,7 +454,7 @@ export function framesAsTabs<F extends TabFrame>(
 		},
 		reloading: (frame) => {
 			const state = seen.get(frame);
-			if (state) state.reloaded = Date.now();
+			if (state) state.reloaded = performance.now();
 		},
 		loaded: (frame, load) => {
 			if (!host.events) return;
@@ -459,8 +472,8 @@ export function framesAsTabs<F extends TabFrame>(
 				// Chrome's: a reload of the host's is `reload`, the page's own
 				// (location.reload()) a link of a client redirect; a traversal
 				// is the entry's own transition, stepped
-				const byHost = Date.now() - state.reloaded < 30000;
-				state.reloaded = 0;
+				const byHost = performance.now() - state.reloaded < 30000;
+				state.reloaded = -Infinity;
 				const [transition, qualifiers] = first
 					? ['typed', []]
 					: how === 'traverse'
@@ -499,8 +512,9 @@ export function framesAsTabs<F extends TabFrame>(
 				} catch (error) {
 					// another origin's
 				}
-				const early = !!state.loaded && Date.now() - state.loaded < 1000;
-				state.loaded = 0;
+				const early =
+					state.loaded !== -Infinity && performance.now() - state.loaded < 1000;
+				state.loaded = -Infinity;
 				if (load) loadOf(state, load);
 				else if (done ?? early) complete(state);
 				return;

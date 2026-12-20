@@ -195,6 +195,16 @@ interface SharedStores {
 	storage: StorageHosts;
 }
 
+const ignore = () => {};
+const WHOAMI_ROUTE = /^\/whoami$/;
+const ECHO_ROUTE_RE = new RegExp(`^/${ECHO_ROUTE}/`);
+const SEALER_ROUTE_RE = new RegExp(`^/${SEALER_ROUTE}$`);
+const METHOD_NOT_ALLOWED_INIT: ResponseInit = { status: 405 };
+const SEALER_INIT: ResponseInit = {
+	headers: { 'content-type': 'text/javascript' },
+};
+const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+
 const shared = new Map<string, Promise<SharedStores>>();
 
 /**
@@ -289,15 +299,18 @@ function sharedStores(scope: string, jar?: JarPort): Promise<SharedStores> {
 	}
 	let stores = shared.get(scope);
 	if (!stores) {
-		stores = (async () => ({
+		const pending = (async () => ({
 			cookies: await openCookies(publicSuffix, jar ? remoteJar : undefined),
 			cache: new HttpCache(),
 			rewrites: new RewriteCache(),
 			storage: await openStorage(),
 		}))();
 		// a failure to open is not kept: the next server tries again
-		stores.catch(() => shared.delete(scope));
-		shared.set(scope, stores);
+		pending.catch(() => {
+			if (shared.get(scope) === pending) shared.delete(scope);
+		});
+		shared.set(scope, pending);
+		stores = pending;
 	}
 	return stores;
 }
@@ -318,7 +331,7 @@ export function openConfigDB(): Promise<IDBPDatabase> {
 		blocking: () => {
 			if (configDB !== opened) return;
 			configDB = undefined;
-			opened.then((db) => db.close());
+			opened.then((db) => db.close(), ignore);
 		},
 		terminated: () => {
 			if (configDB === opened) configDB = undefined;
@@ -342,7 +355,7 @@ export function openDatabasesEarly() {
 	openConfigDB().catch(() => {
 		// the handshake opens it again and reports why
 	});
-	openStorageDB().catch(() => {});
+	openStorageDB().catch(ignore);
 }
 
 // a secret of the cache marks drawn again is kept with the others
@@ -351,6 +364,7 @@ keepCacheSecretWith(async (secret) =>
 );
 
 const CODECS: ConfigCodec[] = ['generic', 'xor', 'aes', 'base64', 'siv'];
+const CODEC_SET = new Set<string>(CODECS);
 
 /** what the worker remembers about an address: `controller:<address>` rows */
 interface AddressRecord {
@@ -379,7 +393,7 @@ export async function addressCodec(
 		'consts',
 		`controller:${directory}`,
 	);
-	return record && CODECS.includes(record.codec) ? record.codec : undefined;
+	return record && CODEC_SET.has(record.codec) ? record.codec : undefined;
 }
 
 /** a slot's config: the origin of its hub's controller (SitesConfig.home) */
@@ -420,8 +434,7 @@ export async function addressHub(
 }
 
 /** a regexp source matching exactly `text` */
-const exact = (text: string) =>
-	`^\\/${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+const exact = (text: string) => `^\\/${text.replace(REGEX_ESCAPE_RE, '\\$&')}$`;
 
 /**
  * The bundles a page or worker loads, answered under the address as well:
@@ -480,7 +493,7 @@ export default async function createServer(
 			`This service worker keeps the stores of profile ${JSON.stringify(realmProfile())}, not of ${JSON.stringify(config.profile ?? '')}: register it as serviceWorker.js?profile=${config.profile ?? ''}`,
 		);
 	// the jar opens beside the codec's transaction (sharedStores takes it)
-	if (!jar) openJarDB().catch(() => {});
+	if (!jar) openJarDB().catch(ignore);
 	const db = await openConfigDB();
 
 	const tx = db.transaction('consts', 'readwrite');
@@ -557,6 +570,7 @@ export default async function createServer(
 
 	const router = new Router(init.directory);
 	const scopePrefix = `${location.origin}${init.scope}`;
+	const directoryPrefix = `${location.origin}${init.directory}`;
 	const linkOf = (routed: string) =>
 		parseLinkRoute(routed, init.codec, scopePrefix, publicSuffix);
 	const realURL = (routed: string): string => {
@@ -592,10 +606,13 @@ export default async function createServer(
 		// a link's route stands for its document's URL (src/visited.ts)
 		const link = linkOf(url);
 		if (link) return link.url.href;
-		const prefix = `${location.origin}${init.directory}`;
-		if (!url.startsWith(prefix)) return undefined;
+		if (!url.startsWith(directoryPrefix)) return undefined;
 		try {
-			const { resource, url: real } = parseRoutedURL(url, init.codec, prefix);
+			const { resource, url: real } = parseRoutedURL(
+				url,
+				init.codec,
+				directoryPrefix,
+			);
 			// a document's route names the URL its client is of; any other
 			// (a document the page made, served from its shell) is read as
 			// no route
@@ -625,7 +642,7 @@ export default async function createServer(
 	const rewrites = config.cache === false ? undefined : stores.rewrites;
 	// a page asks who it is (its service worker client id) and reports it to
 	// the host, so the host can attribute requests to frames
-	router.routes.set(/^\/whoami$/, (request, url, context) =>
+	router.routes.set(WHOAMI_ROUTE, (request, url, context) =>
 		json(200, context?.clientId ?? null),
 	);
 	registerAssets(router, init.scope, init.assets);
@@ -634,7 +651,10 @@ export default async function createServer(
 	registerPermissionRoute(router, (url) => {
 		try {
 			const { pathname, protocol } = new URL(url);
-			if (!/^https?:$/.test(protocol) || !pathname.startsWith(init.directory))
+			if (
+				(protocol !== 'http:' && protocol !== 'https:') ||
+				!pathname.startsWith(init.directory)
+			)
 				return null;
 			const partition = workerKindPartition(
 				pathname.slice(init.directory.length).split('/')[0],
@@ -646,8 +666,9 @@ export default async function createServer(
 		}
 	});
 	// a body as the type the path names (messages.ts ECHO_ROUTE)
-	router.routes.set(new RegExp(`^/${ECHO_ROUTE}/`), async (request, url) => {
-		if (request.method !== 'POST') return new Response(null, { status: 405 });
+	router.routes.set(ECHO_ROUTE_RE, async (request, url) => {
+		if (request.method !== 'POST')
+			return new Response(null, METHOD_NOT_ALLOWED_INIT);
 		let type = 'text/plain';
 		try {
 			type = decodeURIComponent(url.slice(ECHO_ROUTE.length + 2));
@@ -661,11 +682,8 @@ export default async function createServer(
 	// the sealed copies' worker, for a document whose policy refuses one
 	// from a blob: URL (messages.ts)
 	router.routes.set(
-		new RegExp(`^/${SEALER_ROUTE}$`),
-		() =>
-			new Response(SEALER_SOURCE, {
-				headers: { 'content-type': 'text/javascript' },
-			}),
+		SEALER_ROUTE_RE,
+		() => new Response(SEALER_SOURCE, SEALER_INIT),
 	);
 	let blocker: BlockerLike | undefined = !adblock
 		? undefined
@@ -724,7 +742,7 @@ export default async function createServer(
 	registerXhr(router, init.codec, syncKnown, (value) =>
 		openConfigDB()
 			.then((store) => store.put('consts', value, 'syncAnswers'))
-			.catch(() => {}),
+			.catch(ignore),
 	);
 	// and whether a waiting page stops this worker, as an earlier one heard
 	if (askSyncFreezes) {
@@ -743,7 +761,7 @@ export default async function createServer(
 		knowSyncFrozen(frozenKnown, askSyncFreezes, (value) =>
 			openConfigDB()
 				.then((store) => store.put('consts', value, 'syncFrozen'))
-				.catch(() => {}),
+				.catch(ignore),
 		);
 	}
 
@@ -811,17 +829,15 @@ export default async function createServer(
 				const { resource, url } = parseRoutedURL(
 					routed,
 					init.codec,
-					`${location.origin}${init.directory}`,
+					directoryPrefix,
 				);
 				return { resource, url: url.toString(), codec: init.codec };
 			} catch (error) {
 				return null;
 			}
 		},
-		routeAs: (kind, url) => {
-			const prefix = `${location.origin}${init.directory}`;
-			return `${prefix}${kind}/${new StompURL(url, init.codec, prefix).encode()}`;
-		},
+		routeAs: (kind, url) =>
+			`${directoryPrefix}${kind}/${new StompURL(url, init.codec, directoryPrefix).encode()}`,
 		linkOf,
 		topSiteOf: (client) => clientTopSiteOf(client, init.directory, init.codec),
 		shieldsHostOf: (client) =>
@@ -882,5 +898,5 @@ function warmStores(cache: HttpCache | undefined, workers: boolean) {
 	const reads: Promise<unknown>[] = [warmClientHints()];
 	if (workers) reads.push(serviceWorkers.any());
 	if (cache) reads.push(cache.warm());
-	for (const read of reads) read.catch(() => {});
+	for (const read of reads) read.catch(ignore);
 }
