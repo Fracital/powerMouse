@@ -13,6 +13,7 @@ import type { Site } from './violations';
 
 /** a URL as a violation names it: without its query and fragment */
 const sourceName = (url: string) => url.replace(/[?#].*$/s, '');
+const CR_RE = /\r\n?/g;
 
 /**
  * The markup's comments and raw text elements, each element's name, start
@@ -42,15 +43,23 @@ function lineOf(
 ): [number, number] {
 	let kept = scans.get(client);
 	if (!kept) scans.set(client, (kept = new LazyMap()));
-	const scanned = kept.get(which) ?? [0, 0, 1, 0];
-	let [, , line, start] = scanned;
-	const ends = /\n/g;
-	ends.lastIndex = scanned[1];
-	for (let end; (end = ends.exec(client.markupSoFar)) && end.index < at;) {
+	const scanned = kept.get(which);
+	let pos = scanned ? scanned[1] : 0;
+	let line = scanned ? scanned[2] : 1;
+	let start = scanned ? scanned[3] : 0;
+	const markup = client.markupSoFar;
+	for (let end; (end = markup.indexOf('\n', pos)) !== -1 && end < at;) {
 		line++;
-		start = ends.lastIndex;
+		pos = start = end + 1;
 	}
-	kept.set(which, [next, at, line, start]);
+	if (scanned) {
+		scanned[0] = next;
+		scanned[1] = at;
+		scanned[2] = line;
+		scanned[3] = start;
+	} else {
+		kept.set(which, [next, at, line, start]);
+	}
 	return [line, start];
 }
 
@@ -67,7 +76,11 @@ function scriptIn(
 	MARKUP_TEXTS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
 	for (let match; (match = MARKUP_TEXTS.exec(client.markupSoFar));) {
 		if (match[1]?.toLowerCase() !== 'script') continue;
-		if (match[3].replace(/\r\n?/g, '\n') !== text) continue;
+		if (
+			(match[3].includes('\r') ? match[3].replace(CR_RE, '\n') : match[3]) !==
+			text
+		)
+			continue;
 		const at = match.index + match[1].length + match[2].length + 1;
 		return [at, ...lineOf(client, which, at, MARKUP_TEXTS.lastIndex)];
 	}
@@ -148,7 +161,8 @@ export function handlerPlace(
 	text: string,
 ): [number, number] | undefined {
 	const markup = client.markupSoFar;
-	const which = `h${name.toLowerCase()}`;
+	const targetName = name.toLowerCase();
+	const which = 'h' + targetName;
 	TAGS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
 	for (let tag; (tag = TAGS.exec(markup));) {
 		if (!tag[1]) continue;
@@ -159,20 +173,23 @@ export function handlerPlace(
 			close.lastIndex = end;
 			TAGS.lastIndex = close.test(markup) ? close.lastIndex : markup.length;
 		}
-		for (const [, attribute, double, single, bare] of tag[2]!.matchAll(
+		if (!tag[2]) continue;
+		for (const [, attribute, double, single, bare] of tag[2].matchAll(
 			ATTRIBUTE,
 		)) {
-			if (attribute!.toLowerCase() !== which.slice(1)) continue;
+			if (attribute!.toLowerCase() !== targetName) continue;
 			// (the first of a name is the element's)
-			const value = (double ?? single ?? bare!)
-				.replace(/\r\n?/g, '\n')
-				.replace(REFERENCE, (whole, decimal, hex, named) =>
+			let value = double ?? single ?? bare!;
+			if (value.includes('\r')) value = value.replace(CR_RE, '\n');
+			if (value.includes('&')) {
+				value = value.replace(REFERENCE, (whole, decimal, hex, named) =>
 					named
 						? NAMED_REFERENCES[named.toLowerCase()]!
 						: String.fromCodePoint(
 								Math.min(parseInt(decimal ?? hex, decimal ? 10 : 16), 0x10ffff),
 							),
 				);
+			}
 			if (value !== text) break;
 			const [line, start] = lineOf(client, which, end, TAGS.lastIndex);
 			return [line - 1, end - start];

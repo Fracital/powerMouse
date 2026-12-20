@@ -62,6 +62,7 @@ function matchTagAt(
 	prefix: string,
 	requireWordBoundary: boolean,
 ): { raw: string; end: number } | null {
+	if (text.charCodeAt(pos) !== 60) return null;
 	const head = text.slice(pos, pos + prefix.length).toLowerCase();
 	if (head !== prefix) return null;
 	const next = text.charCodeAt(pos + prefix.length);
@@ -312,14 +313,13 @@ export default class WriteStream {
 	 */
 	#ancestors(script: Element | null): string[] {
 		const stack: string[] = [];
-		for (
-			let node = script?.parentElement;
-			node && !/^(html|head|body)$/.test(node.localName);
-			node = node.parentElement
-		) {
-			if (!ELEMENT_NAME.test(node.localName)) return [];
-			stack.unshift(node.localName);
+		for (let node = script?.parentElement; node; node = node.parentElement) {
+			const name = node.localName;
+			if (name === 'html' || name === 'head' || name === 'body') break;
+			if (!ELEMENT_NAME.test(name)) return [];
+			stack.push(name);
 		}
+		stack.reverse();
 		return stack;
 	}
 	#rewrite(markup: string, state: WriteState): string {
@@ -341,7 +341,7 @@ export default class WriteStream {
 		}
 		// the context did not come out in front (the markup moved out of it,
 		// as the parser's foster parenting does): the fragment on its own
-		const bare = this.#parse(markup, []);
+		const bare = state.stack.length ? this.#parse(markup, []) : null;
 		state.stack = bare ? bare.stack : [];
 		return bare ? bare.html : this.#parseFlat(markup);
 	}
@@ -356,7 +356,8 @@ export default class WriteStream {
 		stack: string[],
 	): { html: string; stack: string[] } | null {
 		const document = this.#client.global.document;
-		const context = stack.map((name) => `<${name}>`).join('');
+		let context = '';
+		for (let i = 0; i < stack.length; i++) context += `<${stack[i]}>`;
 		const container = parseHTMLContainer(
 			context + markup + SENTINEL_COMMENT,
 			document,
