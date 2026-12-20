@@ -57,10 +57,11 @@ export function themeManifest(manifest: Manifest): {
 
 const SCALES = /^\d+_percent$/;
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 const section = (value: unknown): Record<string, unknown> =>
-	value && typeof value === 'object' && !Array.isArray(value)
-		? { ...(value as Record<string, unknown>) }
-		: {};
+	isObject(value) ? { ...value } : {};
 
 /**
  * manifest.theme's four sections, Chrome's keys and values unchanged, its
@@ -73,37 +74,61 @@ export async function themeSections(
 	manifest: Manifest,
 	read: (path: string) => Promise<Uint8Array | null>,
 ): Promise<ChromeTheme<ThemeImageFile>> {
-	const theme = section(manifest.theme);
+	const theme = isObject(manifest.theme) ? manifest.theme : null;
 	const file = async (value: unknown): Promise<ThemeImageFile | null> => {
 		if (typeof value !== 'string' || !value) return null;
 		const path = cleanPath(value);
-		const bytes = await read(path);
+		if (!path) return null;
+		let bytes: Uint8Array | null;
+		try {
+			bytes = await read(path);
+		} catch {
+			return null;
+		}
 		if (!bytes) return null;
+		const mime = mimeOf(path);
+		const semi = mime.indexOf(';');
 		return {
 			path,
-			type: mimeOf(path).split(';')[0],
-			bytes: bytes.slice().buffer as ArrayBuffer,
+			type: semi >= 0 ? mime.slice(0, semi) : mime,
+			bytes:
+				bytes.byteOffset === 0 &&
+				bytes.byteLength === bytes.buffer.byteLength &&
+				bytes.buffer instanceof ArrayBuffer
+					? bytes.buffer
+					: (bytes.slice().buffer as ArrayBuffer),
 		};
 	};
-	const images: ChromeTheme<ThemeImageFile>['images'] = {};
-	for (const [key, value] of Object.entries(section(theme.images))) {
-		if (typeof value === 'string') {
-			const found = await file(value);
-			if (found) images[key] = found;
-		} else if (value && typeof value === 'object' && !Array.isArray(value)) {
-			const scaled: Record<string, ThemeImageFile> = {};
-			for (const [scale, path] of Object.entries(value))
-				if (SCALES.test(scale)) {
-					const found = await file(path);
-					if (found) scaled[scale] = found;
-				}
-			if (Object.keys(scaled).length) images[key] = scaled;
+	const images: ChromeTheme<ThemeImageFile>['images'] = Object.create(null);
+	if (theme && isObject(theme.images)) {
+		const tasks: Promise<void>[] = [];
+		for (const [key, value] of Object.entries(theme.images)) {
+			if (typeof value === 'string') {
+				tasks.push(
+					file(value).then((found) => {
+						if (found) images[key] = found;
+					}),
+				);
+			} else if (isObject(value)) {
+				const scaled: Record<string, ThemeImageFile> = Object.create(null);
+				let scaledCount = 0;
+				for (const [scale, path] of Object.entries(value))
+					if (SCALES.test(scale))
+						tasks.push(
+							file(path).then((found) => {
+								if (!found) return;
+								scaled[scale] = found;
+								if (!scaledCount++) images[key] = scaled;
+							}),
+						);
+			}
 		}
+		if (tasks.length) await Promise.all(tasks);
 	}
 	return {
-		colors: section(theme.colors),
-		tints: section(theme.tints),
-		properties: section(theme.properties),
+		colors: section(theme?.colors),
+		tints: section(theme?.tints),
+		properties: section(theme?.properties),
 		images,
 	};
 }

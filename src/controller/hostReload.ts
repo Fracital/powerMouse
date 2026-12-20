@@ -19,22 +19,33 @@ import type { HostReload } from '../transport/messages';
 const PROBE_WAIT_MS = 4000;
 
 function detect(): Promise<HostReload | undefined> {
-	if (typeof document === 'undefined' || typeof performance === 'undefined')
+	if (
+		typeof document === 'undefined' ||
+		typeof performance === 'undefined' ||
+		typeof performance.getEntriesByType !== 'function'
+	)
 		return Promise.resolve(undefined);
 	const entry = performance.getEntriesByType('navigation')[0] as
 		PerformanceNavigationTiming | undefined;
 	if (entry?.type !== 'reload') return Promise.resolve(undefined);
 	if (document.readyState === 'complete') return Promise.resolve('no-cache');
+	const host = document.body || document.documentElement;
+	if (!host) return Promise.resolve('no-cache');
 	return new Promise((resolve) => {
 		const probe = document.createElement('iframe');
 		probe.style.display = 'none';
 		probe.setAttribute('aria-hidden', 'true');
+		let settled = false;
 		const done = (mode: HostReload) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
+			probe.removeEventListener('load', onLoad);
+			probe.removeEventListener('error', onError);
 			probe.remove();
 			resolve(mode);
 		};
-		probe.addEventListener('load', () => {
+		const onLoad = () => {
 			let type: string | undefined;
 			try {
 				type = (
@@ -45,10 +56,17 @@ function detect(): Promise<HostReload | undefined> {
 				// not ours to read: no answer
 			}
 			done(type === 'reload' ? 'reload' : 'no-cache');
-		});
+		};
+		const onError = () => done('no-cache');
 		const timer = setTimeout(() => done('no-cache'), PROBE_WAIT_MS);
+		probe.addEventListener('load', onLoad);
+		probe.addEventListener('error', onError);
 		probe.srcdoc = '';
-		(document.body || document.documentElement).append(probe);
+		try {
+			host.append(probe);
+		} catch {
+			done('no-cache');
+		}
 	});
 }
 
