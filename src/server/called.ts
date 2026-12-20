@@ -98,6 +98,7 @@ const MAX_URL = 32_768;
 const NUMERIC_SEARCH_RE = /^\?\d+$/;
 const MEDIA_MIME_RE = /^(?:image|audio|video)\//i;
 const ONCE: AddEventListenerOptions = { once: true };
+const ignore = () => {};
 const returnFalse = () => false;
 const returnNull = () => null;
 const STATUS_502: ResponseInit = { status: 502 };
@@ -124,16 +125,25 @@ const calling = new Map<string, Chain>();
 /** clients whose call was answered: their documents are written, and call no more */
 const done = new Set<string>();
 
-function sweep<T extends { expires: number }>(map: Map<string, T>) {
+function sweep<T extends { expires: number }>(
+	map: Map<string, T>,
+	ordered: boolean,
+) {
 	if (!map.size) return;
-	const now = Date.now();
-	for (const [id, permit] of map) if (permit.expires <= now) map.delete(id);
+	const now = performance.now();
+	for (const [id, permit] of map)
+		if (permit.expires <= now) map.delete(id);
+		else if (ordered) break;
 }
 
-const withoutHash = (url: string) => {
-	const parsed = new URL(url);
-	parsed.hash = '';
-	return parsed.href;
+const withoutHash = (url: string): string | null => {
+	try {
+		const parsed = new URL(url);
+		parsed.hash = '';
+		return parsed.href;
+	} catch (error) {
+		return null;
+	}
 };
 
 /**
@@ -147,12 +157,14 @@ export function allowCallToken(
 	directory: string,
 ): boolean {
 	if (typeof token !== 'string' || !TOKEN_SHAPE.test(token)) return false;
-	sweep(tokens);
+	const href = withoutHash(route);
+	if (!href) return false;
+	sweep(tokens, true);
 	if (tokens.has(token) || tokens.size >= MAX_PENDING) return false;
 	tokens.set(token, {
-		href: withoutHash(route),
+		href,
 		directory,
-		expires: Date.now() + CALL_WAIT_MS,
+		expires: performance.now() + CALL_WAIT_MS,
 	});
 	return true;
 }
@@ -494,7 +506,13 @@ function callPages(): Map<string, Set<string>> {
 
 /** whether `pathname` is a call page's of a controller that opted in */
 export function isCallPagePath(pathname: string): boolean {
-	return callPages().has(pathname);
+	for (const { config } of dialing())
+		if (
+			`${config.scope ?? config.directory}${assetName(config.assets, 'callPage')}` ===
+			pathname
+		)
+			return true;
+	return false;
 }
 
 /**
@@ -581,14 +599,22 @@ function callHold(event: FetchEvent, pathname: string): boolean {
 		!HOLD_SHAPE.test(request.url.slice(queryAt))
 	)
 		return false;
+	if (request.signal?.aborted) {
+		event.respondWith(new Response(null, HOLD_RESPONSE_INIT));
+		return true;
+	}
 	event.respondWith(
 		new Promise<Response>((resolve) => {
-			const done = () => {
+			let settled = false;
+			const finish = () => {
+				if (settled) return;
+				settled = true;
 				clearTimeout(timer);
+				request.signal?.removeEventListener('abort', finish);
 				resolve(new Response(null, HOLD_RESPONSE_INIT));
 			};
-			const timer = setTimeout(done, HOLD_MS);
-			request.signal?.addEventListener('abort', done, ONCE);
+			const timer = setTimeout(finish, HOLD_MS);
+			request.signal?.addEventListener('abort', finish, ONCE);
 		}),
 	);
 	return true;
@@ -628,7 +654,11 @@ export function callable(
 	url: string,
 	controllerFor: (pathname: string) => Dialer | undefined,
 ): boolean {
-	return controllerFor(new URL(url).pathname)?.config.dialing === true;
+	try {
+		return controllerFor(new URL(url).pathname)?.config.dialing === true;
+	} catch (error) {
+		return false;
+	}
 }
 
 function view<T extends object>(target: T, own: Record<string, unknown>): T {
@@ -683,7 +713,8 @@ export async function calledEvent(
 	const origin = realOrigin(request.url);
 	if (!origin || origin === 'null') return null;
 	const href = withoutHash(request.url);
-	sweep(calling);
+	if (!href) return null;
+	sweep(calling, false);
 	const chain = calling.get(clientId);
 	if (chain) {
 		// the next call of a redirect: the same token, to where it went
@@ -700,7 +731,7 @@ export async function calledEvent(
 		if (
 			!permit ||
 			permit.href !== href ||
-			permit.expires <= Date.now() ||
+			permit.expires <= performance.now() ||
 			permit.directory !== directoryOf(href) ||
 			calling.size >= MAX_PENDING
 		)
@@ -769,10 +800,10 @@ export async function answerOf(
 	if (
 		!chain ||
 		chain !== calling.get(event.clientId) ||
-		chain.expires <= Date.now()
+		chain.expires <= performance.now()
 	) {
 		finish();
-		void response.body?.cancel();
+		void response.body?.cancel().catch(ignore);
 		return new Response(null, STATUS_403);
 	}
 	const redirect =
@@ -788,7 +819,7 @@ export async function answerOf(
 			}
 			if (next.origin !== self.location.origin && isPoolOrigin(next.origin)) {
 				finish();
-				void response.body?.cancel();
+				void response.body?.cancel().catch(ignore);
 				return new Response(null, {
 					status: 204,
 					headers: {
@@ -801,7 +832,7 @@ export async function answerOf(
 			// no URL: the call ends here
 		}
 		finish();
-		void response.body?.cancel();
+		void response.body?.cancel().catch(ignore);
 		return new Response(null, STATUS_403);
 	}
 	finish();

@@ -27,6 +27,8 @@ const PAIR_MS = 10_000;
 const CLAIM_WAIT_MS = 1_500;
 /** the clients known to have no binding, oldest first out */
 const UNBOUND_KEPT = 256;
+/** cap on unpaired vouches and claimants, oldest first out */
+const MAX_PENDING = 512;
 
 const vouches = new Map<string, Vouched & { expires: number }>();
 const claimants = new Map<string, { client: string; expires: number }>();
@@ -40,12 +42,16 @@ const keyOf = (clientId: string) => `srcdoc:${clientId}`;
 
 function sweep(now: number) {
 	if (vouches.size) {
-		for (const [token, entry] of vouches)
+		for (const [token, entry] of vouches) {
 			if (entry.expires <= now) vouches.delete(token);
+			else break;
+		}
 	}
 	if (claimants.size) {
-		for (const [token, entry] of claimants)
+		for (const [token, entry] of claimants) {
 			if (entry.expires <= now) claimants.delete(token);
+			else break;
+		}
 	}
 }
 
@@ -67,13 +73,19 @@ function settle(clientId: string, vouched: Vouched | null) {
 
 /** a routed document of `vouched.origin` vouched for `token` */
 export function vouch(token: string, vouched: Vouched) {
-	const now = Date.now();
+	const now = performance.now();
 	sweep(now);
 	const claimant = claimants.get(token);
 	if (claimant) {
 		claimants.delete(token);
 		settle(claimant.client, vouched);
-	} else vouches.set(token, { ...vouched, expires: now + PAIR_MS });
+	} else {
+		vouches.delete(token);
+		if (vouches.size >= MAX_PENDING) {
+			vouches.delete(vouches.keys().next().value!);
+		}
+		vouches.set(token, { ...vouched, expires: now + PAIR_MS });
+	}
 }
 
 /**
@@ -83,7 +95,8 @@ export function vouch(token: string, vouched: Vouched) {
  */
 export function bindCalled(clientId: string, origin: string, url?: string) {
 	if (url) {
-		if (calledUrls.size >= 512 && !calledUrls.has(clientId)) {
+		calledUrls.delete(clientId);
+		if (calledUrls.size >= 512) {
 			calledUrls.delete(calledUrls.keys().next().value!);
 		}
 		calledUrls.set(clientId, url);
@@ -100,13 +113,19 @@ export function claim(token: string, clientId: string) {
 		settle(clientId, null);
 		return;
 	}
-	const now = Date.now();
+	const now = performance.now();
 	sweep(now);
 	const entry = vouches.get(token);
 	if (entry) {
 		vouches.delete(token);
 		settle(clientId, { origin: entry.origin, top: entry.top });
-	} else claimants.set(token, { client: clientId, expires: now + PAIR_MS });
+	} else {
+		claimants.delete(token);
+		if (claimants.size >= MAX_PENDING) {
+			claimants.delete(claimants.keys().next().value!);
+		}
+		claimants.set(token, { client: clientId, expires: now + PAIR_MS });
+	}
 }
 
 /**
@@ -142,11 +161,14 @@ export async function boundClient(
 		}, CLAIM_WAIT_MS);
 		set.add(wake);
 	});
-	return vouched
-		? {
-				client: new URL(vouched.origin),
-				top: vouched.top,
-				url: calledUrls.get(clientId),
-			}
-		: null;
+	if (!vouched) return null;
+	try {
+		return {
+			client: new URL(vouched.origin),
+			top: vouched.top,
+			url: calledUrls.get(clientId),
+		};
+	} catch {
+		return null;
+	}
 }
