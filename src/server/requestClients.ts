@@ -29,13 +29,28 @@ const pending = new Map<string, Promise<void>>();
 /** a blob: worker -> the client that made it (its policies are its creator's, src/server/contentPolicies.ts) */
 const blobCreators = new Map<string, string>();
 /** the shared workers seen: their requests are no document's (no tab's) */
-const sharedWorkers = new Map<string, true>();
+const sharedWorkers = new Set<string>();
+const MATCH_ALL_OPTIONS: ClientQueryOptions = {
+	includeUncontrolled: true,
+	type: 'all',
+};
 const ignore = () => {};
 
 function remember<V>(map: Map<string, V>, key: string, value: V) {
 	map.delete(key);
 	map.set(key, value);
 	if (map.size > LIMIT) map.delete(map.keys().next().value as string);
+}
+
+function rememberSet(set: Set<string>, key: string) {
+	set.delete(key);
+	set.add(key);
+	if (set.size > LIMIT) set.delete(set.values().next().value as string);
+}
+
+function stripHash(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
 }
 
 /**
@@ -51,12 +66,13 @@ export function noteRequestClients(
 	const worker = destination === 'worker' || destination === 'sharedworker';
 	remember(owners, resultingClientId, worker && clientId ? clientId : null);
 	if (destination === 'sharedworker')
-		remember(sharedWorkers, resultingClientId, true);
+		rememberSet(sharedWorkers, resultingClientId);
+	else sharedWorkers.delete(resultingClientId);
 }
 
 /** `creator` asked for the transport of a worker it starts from the blob: URL `url` */
 export function noteBlobWorker(url: string, creator: string) {
-	remember(blobWorkers, url, creator);
+	remember(blobWorkers, stripHash(url), creator);
 }
 
 /** the document at the end of a worker's creators (a worker may make workers) */
@@ -77,16 +93,19 @@ async function identify(id: string) {
 	try {
 		const client = await clients.get(id);
 		if (client && client.type !== 'window') {
-			owner = blobWorkers.get(client.url) ?? null;
-			blobWorkers.delete(client.url);
-			if (owner && client.url.startsWith('blob:'))
-				remember(blobCreators, id, owner);
+			if (client.type === 'sharedworker') rememberSet(sharedWorkers, id);
+			const key = stripHash(client.url);
+			owner = blobWorkers.get(key) ?? null;
+			if (owner !== null) {
+				blobWorkers.delete(key);
+				if (owner && key.startsWith('blob:')) remember(blobCreators, id, owner);
+			}
 		} else if (client && client.url === 'about:srcdoc')
 			client.postMessage({ [CLIENT_ID]: id });
 	} catch (error) {
 		// the client went away: nobody to name
 	}
-	remember(owners, id, owner);
+	if (owner !== null || !owners.has(id)) remember(owners, id, owner);
 }
 
 /**
@@ -96,14 +115,16 @@ async function identify(id: string) {
  */
 export async function goneClients(asked: string[]): Promise<string[]> {
 	if (!asked.length) return [];
+	let matched: readonly Client[];
+	try {
+		// every kind, and those this worker does not control (a host's own
+		// worker for a page's emulated service worker)
+		matched = await clients.matchAll(MATCH_ALL_OPTIONS);
+	} catch (error) {
+		return [];
+	}
 	const live = new Set<string>();
-	// every kind, and those this worker does not control (a host's own
-	// worker for a page's emulated service worker)
-	for (const client of await clients.matchAll({
-		includeUncontrolled: true,
-		type: 'all',
-	}))
-		live.add(client.id);
+	for (const client of matched) live.add(client.id);
 	const gone: string[] = [];
 	for (let i = 0; i < asked.length; i++) {
 		const id = asked[i];
@@ -163,8 +184,11 @@ export function requestOwner(
 	if (typeof clients === 'undefined') return undefined;
 	let lookup = pending.get(client);
 	if (!lookup) {
-		lookup = identify(client).finally(() => pending.delete(client));
-		pending.set(client, lookup);
+		const next = identify(client).finally(() => {
+			if (pending.get(client) === next) pending.delete(client);
+		});
+		pending.set(client, next);
+		lookup = next;
 	}
 	return lookup.then(() => ownerOf(client));
 }

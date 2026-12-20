@@ -42,6 +42,12 @@ const CHARSET_RE = /charset=["']?([\w-]+)/i;
 const XSSI_RE = /^\)\]\}'[^\n]*\n?/;
 const ONCE = { once: true } as const;
 const NO_OPTIONS: SuggestOptions = {};
+const ignore = () => {};
+
+function cancelBody(body: unknown): void {
+	if (body && typeof (body as ReadableStream).cancel === 'function')
+		void (body as ReadableStream).cancel().catch(ignore);
+}
 
 let utf8Decoder: TextDecoder | undefined;
 const utf8 = () => (utf8Decoder ??= new TextDecoder());
@@ -77,7 +83,7 @@ export function parseSuggestions(
 	query: string,
 	limit = 8,
 ): string[] {
-	if (!Array.isArray(json)) return [];
+	if (!Array.isArray(json) || limit <= 0) return [];
 	let items: unknown[] | null;
 	if (Array.isArray(json[1])) {
 		items = json[1] as unknown[];
@@ -136,9 +142,86 @@ export function suggestUrl(text: string, options: SuggestOptions): URL {
 async function bodyText(
 	body: unknown,
 	headers: RawHeaders,
+	signal?: AbortSignal,
 ): Promise<string | null> {
-	const bytes = await new Response(body as BodyInit | null).arrayBuffer();
-	if (bytes.byteLength > MAX_BYTES) return null;
+	if (signal?.aborted) {
+		cancelBody(body);
+		return null;
+	}
+	if (body === null || body === undefined) return '';
+	if (typeof body === 'string') return body.length > MAX_BYTES ? null : body;
+	let bytes: ArrayBuffer | ArrayBufferView;
+	if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+		if (body.byteLength > MAX_BYTES) return null;
+		bytes = body;
+	} else if (body instanceof Blob) {
+		if (body.size > MAX_BYTES) return null;
+		const buf = await body.arrayBuffer();
+		if (signal?.aborted || buf.byteLength > MAX_BYTES) return null;
+		bytes = buf;
+	} else if (
+		typeof (body as ReadableStream<Uint8Array | ArrayBufferView | ArrayBuffer>)
+			.getReader === 'function'
+	) {
+		const reader = (
+			body as ReadableStream<Uint8Array | ArrayBufferView | ArrayBuffer>
+		).getReader();
+		const onAbort = () => {
+			void reader.cancel().catch(ignore);
+		};
+		signal?.addEventListener('abort', onAbort, ONCE);
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		try {
+			while (true) {
+				if (signal?.aborted) {
+					void reader.cancel().catch(ignore);
+					return null;
+				}
+				const { done, value } = await reader.read();
+				if (signal?.aborted) {
+					void reader.cancel().catch(ignore);
+					return null;
+				}
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				const chunk =
+					value instanceof Uint8Array
+						? value
+						: ArrayBuffer.isView(value)
+							? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+							: new Uint8Array(value);
+				total += chunk.byteLength;
+				if (total > MAX_BYTES) {
+					void reader.cancel().catch(ignore);
+					return null;
+				}
+				chunks.push(chunk);
+			}
+		} catch (err) {
+			void reader.cancel().catch(ignore);
+			throw err;
+		} finally {
+			signal?.removeEventListener('abort', onAbort);
+			reader.releaseLock();
+		}
+		if (chunks.length === 0) return '';
+		if (chunks.length === 1) {
+			bytes = chunks[0];
+		} else {
+			const joined = new Uint8Array(total);
+			let offset = 0;
+			for (let i = 0; i < chunks.length; i++) {
+				joined.set(chunks[i], offset);
+				offset += chunks[i].byteLength;
+			}
+			bytes = joined;
+		}
+	} else {
+		const buf = await new Response(body as BodyInit).arrayBuffer();
+		if (signal?.aborted || buf.byteLength > MAX_BYTES) return null;
+		bytes = buf;
+	}
 	const type = headerOf(headers, 'content-type') ?? '';
 	const charset = CHARSET_RE.exec(type)?.[1]?.toLowerCase() ?? 'utf-8';
 	let decoder: TextDecoder;
@@ -160,7 +243,10 @@ export function untilAborted<T>(
 	signal: AbortSignal | undefined,
 ): Promise<T> {
 	if (!signal) return promise;
-	if (signal.aborted) return Promise.reject(signal.reason);
+	if (signal.aborted) {
+		promise.catch(ignore);
+		return Promise.reject(signal.reason);
+	}
 	return new Promise<T>((resolve, reject) => {
 		const abort = () => reject(signal.reason);
 		signal.addEventListener('abort', abort, ONCE);
@@ -185,6 +271,7 @@ export function suggestThrough(
 	const query = String(text).replace(WS_RE, ' ').trim().slice(0, MAX_QUERY);
 	if (!query) return Promise.resolve([]);
 	let url = suggestUrl(query, options);
+	if (options.signal?.aborted) return Promise.reject(options.signal.reason);
 	const languages = acceptLanguage(navigator.languages);
 	const fields: RawHeaders = [
 		['Sec-Fetch-Site', 'none'],
@@ -211,19 +298,37 @@ export function suggestThrough(
 				sent,
 				options.signal,
 			);
+			if (options.signal?.aborted) {
+				cancelBody(response.body);
+				return [];
+			}
 			if (isRedirect(response.status)) {
 				const location = headerOf(response.headers, 'location');
 				const next = location && hop < REDIRECTS && URL.parse(location, url);
 				if (next && web(next)) {
+					cancelBody(response.body);
 					url = next;
 					continue;
 				}
 			}
-			if (response.status < 200 || response.status > 299)
+			if (response.status < 200 || response.status > 299) {
+				cancelBody(response.body);
 				throw new Error(
 					`Stomp: the suggest endpoint answered ${response.status}`,
 				);
-			const body = await bodyText(response.body, response.headers);
+			}
+			const contentLength = Number(
+				headerOf(response.headers, 'content-length'),
+			);
+			if (Number.isFinite(contentLength) && contentLength > MAX_BYTES) {
+				cancelBody(response.body);
+				return [];
+			}
+			const body = await bodyText(
+				response.body,
+				response.headers,
+				options.signal,
+			);
 			if (body === null) return [];
 			let json: unknown;
 			try {
