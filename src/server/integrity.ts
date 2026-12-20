@@ -11,25 +11,7 @@ const SUBTLE_NAMES: Record<Algorithm, string> = {
 	sha512: 'SHA-512',
 };
 
-interface IntegrityItem {
-	algorithm: Algorithm;
-	/** base64, padded */
-	digest: string;
-}
-
-/** the items of a route's mark (what follows INTEGRITY_MARK) */
-function markItems(mark: string): IntegrityItem[] {
-	const items: IntegrityItem[] = [];
-	for (const part of mark.split('.')) {
-		const match = /^(256|384|512)-([A-Za-z0-9_-]+)$/.exec(part);
-		if (match)
-			items.push({
-				algorithm: `sha${match[1]}` as Algorithm,
-				digest: base64Standard(match[2]),
-			});
-	}
-	return items;
-}
+const PART_RE = /^(256|384|512)-([A-Za-z0-9_-]+)$/;
 
 /**
  * Whether `bytes` match a route's mark, as the browser decides (the SRI
@@ -40,18 +22,33 @@ export async function integrityHolds(
 	bytes: Uint8Array<ArrayBuffer>,
 	mark: string,
 ): Promise<boolean> {
-	const items = markItems(mark);
-	if (!items.length) return true;
-	let strongest = items[0].algorithm;
-	for (const { algorithm } of items)
-		if (STRENGTH[algorithm] > STRENGTH[strongest]) strongest = algorithm;
+	let strongest: Algorithm | undefined;
+	let strongestRank = 0;
+	let digests: string[] = [];
+	for (let start = 0; ;) {
+		const dot = mark.indexOf('.', start);
+		const part = dot === -1 ? mark.slice(start) : mark.slice(start, dot);
+		const match = PART_RE.exec(part);
+		if (match) {
+			const algorithm = `sha${match[1]}` as Algorithm;
+			const rank = STRENGTH[algorithm];
+			if (rank > strongestRank) {
+				strongest = algorithm;
+				strongestRank = rank;
+				digests = [base64Standard(match[2])];
+			} else if (rank === strongestRank) {
+				digests.push(base64Standard(match[2]));
+			}
+		}
+		if (dot === -1) break;
+		start = dot + 1;
+	}
+	if (!strongest) return true;
 	const subtle = globalThis.crypto?.subtle;
 	const actual = subtle
 		? encodeBase64(
 				new Uint8Array(await subtle.digest(SUBTLE_NAMES[strongest], bytes)),
 			)
 		: digestBytes(strongest, bytes);
-	return items.some(
-		({ algorithm, digest }) => algorithm === strongest && digest === actual,
-	);
+	return digests.includes(actual);
 }

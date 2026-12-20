@@ -1,6 +1,13 @@
+import { LazyWeakMap } from '../ownCollections';
+
 // What a click activates and where a document's links and forms go by
 // default, as the hooks read them: by the page's own attributes (the
 // hooked getAttribute answers with what the page wrote).
+
+const captureLinks = new LazyWeakMap<
+	Event,
+	HTMLAnchorElement | HTMLAreaElement | null
+>();
 
 /**
  * the link (an `a` or `area` with an href, and with the attribute `also`
@@ -10,16 +17,33 @@ export const clickedLink = (
 	global: typeof globalThis,
 	event: Event,
 	also?: string,
-): HTMLAnchorElement | HTMLAreaElement | undefined =>
-	event
-		.composedPath()
-		.find(
-			(node): node is HTMLAnchorElement | HTMLAreaElement =>
-				node instanceof global.Element &&
-				(node.nodeName === 'A' || node.nodeName === 'AREA') &&
-				node.hasAttribute('href') &&
-				(!also || node.hasAttribute(also)),
-		);
+): HTMLAnchorElement | HTMLAreaElement | undefined => {
+	const capture = event.eventPhase === 1;
+	if (capture) {
+		const hit = captureLinks.get(event);
+		if (hit === null) return undefined;
+		if (hit !== undefined && (!also || hit.hasAttribute(also))) return hit;
+	}
+	const path = event.composedPath();
+	let first: HTMLAnchorElement | HTMLAreaElement | null = null;
+	for (let i = 0; i < path.length; i++) {
+		const node = path[i];
+		if (
+			node instanceof global.Element &&
+			(node.nodeName === 'A' || node.nodeName === 'AREA') &&
+			node.hasAttribute('href')
+		) {
+			const link = node as HTMLAnchorElement | HTMLAreaElement;
+			first ??= link;
+			if (!also || link.hasAttribute(also)) {
+				if (capture) captureLinks.set(event, first);
+				return link;
+			}
+		}
+	}
+	if (capture) captureLinks.set(event, first);
+	return undefined;
+};
 
 /** the target `document`'s base element gives its links and forms, '' for none */
 export const baseTarget = (document: Document): string =>
