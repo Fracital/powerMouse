@@ -132,15 +132,15 @@ let lastTraffic = 0;
  * workers) otherwise landed in the middle of the page's own load, and cost
  * a fresh profile 0.7 s of Chrome's CPU in it.
  */
+function onTrafficDone() {
+	inFlight--;
+	lastTraffic = Date.now();
+}
+
 export function trafficUpstream(answer: Promise<unknown>) {
 	inFlight++;
 	lastTraffic = Date.now();
-	answer
-		.catch(() => {})
-		.then(() => {
-			inFlight--;
-			lastTraffic = Date.now();
-		});
+	answer.then(onTrafficDone, onTrafficDone);
 }
 
 /** how long the pages' requests must have been quiet for a refresh to begin */
@@ -159,10 +159,17 @@ type ListTurn = 'now' | 'navigation' | 'quiet';
 
 async function listTurn(turn: ListTurn): Promise<void> {
 	if (turn === 'now') return;
-	await Promise.race([
-		firstNavigation,
-		new Promise<void>((resolve) => setTimeout(resolve, LIST_WAIT_MS)),
-	]);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			firstNavigation,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, LIST_WAIT_MS);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 	if (turn !== 'quiet') return;
 	const cap = Date.now() + LIST_QUIET_CAP_MS;
 	while (Date.now() < cap) {
@@ -231,6 +238,11 @@ export interface Decision {
 	url?: string;
 }
 
+const DATA_URL_RE = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s;
+const BASE64_SUFFIX_RE = /;base64$/i;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 /** the bytes and type of a `data:` URL as the crate writes a redirect resource (`data:<mime>;base64,<body>`) */
 const dataResourceCache = new Map<
 	string,
@@ -242,23 +254,31 @@ function dataResource(
 	url: string,
 ): { body: Uint8Array<ArrayBuffer>; type: string } | null {
 	const cached = dataResourceCache.get(url);
-	if (cached !== undefined) return cached;
-	const match = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(url);
+	if (cached !== undefined) {
+		dataResourceCache.delete(url);
+		dataResourceCache.set(url, cached);
+		return cached;
+	}
+	const match = DATA_URL_RE.exec(url);
 	if (!match) return null;
 	let result: { body: Uint8Array<ArrayBuffer>; type: string } | null;
 	try {
-		const text = /;base64$/i.test(match[2])
+		const text = BASE64_SUFFIX_RE.test(match[2])
 			? atob(match[3])
 			: decodeURIComponent(match[3]);
+		const body = new Uint8Array(text.length);
+		for (let i = 0; i < text.length; i++) body[i] = text.charCodeAt(i);
 		result = {
-			body: Uint8Array.from(text, (char) => char.charCodeAt(0)),
+			body,
 			type: match[1] || 'text/plain',
 		};
 	} catch (error) {
 		result = null;
 	}
-	if (dataResourceCache.size >= DATA_RESOURCE_CACHE_LIMIT)
-		dataResourceCache.clear();
+	if (dataResourceCache.size >= DATA_RESOURCE_CACHE_LIMIT) {
+		const oldest = dataResourceCache.keys().next().value;
+		if (oldest !== undefined) dataResourceCache.delete(oldest);
+	}
 	dataResourceCache.set(url, result);
 	return result;
 }
@@ -290,7 +310,7 @@ async function keyOf(init: AdblockInit): Promise<string> {
 	]);
 	const digest = await crypto.subtle.digest(
 		'SHA-256',
-		new TextEncoder().encode(text),
+		UTF8_ENCODER.encode(text),
 	);
 	return Array.from(new Uint8Array(digest), (byte) =>
 		byte.toString(16).padStart(2, '0'),
@@ -463,14 +483,19 @@ export class Blocker implements BlockerLike {
 	 */
 	settled(build = true, ms = FIRST_BUILD_WAIT_MS): Promise<boolean> {
 		if (this.#ready) return Promise.resolve(true);
-		const bound = (ms: number) =>
-			new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms));
-		if (!build)
-			return Promise.race([
-				this.#serving.then(() => this.#ready),
-				bound(Math.min(ms, SNAPSHOT_WAIT_MS)),
-			]);
-		return Promise.race([this.#settled, bound(ms)]);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(
+				() => resolve(false),
+				build ? ms : Math.min(ms, SNAPSHOT_WAIT_MS),
+			);
+		});
+		const pending = build
+			? this.#settled
+			: this.#serving.then(() => this.#ready);
+		return Promise.race([pending, timeout]).finally(() => {
+			clearTimeout(timer);
+		});
 	}
 
 	/**
@@ -487,26 +512,33 @@ export class Blocker implements BlockerLike {
 		this.#init = init;
 		// any build in flight is for the old lists now (its generation check
 		// drops it); a fresh #refresh below reads the new #init
-		this.#generation++;
+		const generation = ++this.#generation;
 		this.#building = null;
 		this.#failed = false;
 		if (!this.#module) {
+			let module: WebAssembly.Module | null;
 			try {
-				this.#module = await this.#given();
+				module = await this.#given();
 			} catch (error) {
-				this.#module = null;
+				module = null;
 			}
+			if (generation !== this.#generation) return;
+			this.#module = module;
 			if (!this.#module) {
 				this.lastError = 'the blocker module did not reach the service worker';
 				return;
 			}
 		}
+		let key: string;
 		try {
-			this.#key = await keyOf(init);
+			key = await keyOf(init);
 		} catch (error) {
-			this.#key = '';
+			key = '';
 		}
+		if (generation !== this.#generation) return;
+		this.#key = key;
 		const stored = !force && this.#key ? await this.#stored() : null;
+		if (generation !== this.#generation) return;
 		if (stored && this.#load(stored.engine, stored.resources)) {
 			this.#scripts.clear();
 			this.#cosmeticCache.clear();
@@ -710,10 +742,12 @@ export class Blocker implements BlockerLike {
 	 * wait for the worker's first navigation to go first (listTurn)
 	 */
 	#refresh(turn: ListTurn = 'now'): Promise<void> {
-		if (!this.#building)
-			this.#building = this.#build(turn).finally(() => {
-				this.#building = null;
+		if (!this.#building) {
+			const pending = this.#build(turn).finally(() => {
+				if (this.#building === pending) this.#building = null;
 			});
+			this.#building = pending;
+		}
 		return this.#building;
 	}
 	async #build(turn: ListTurn): Promise<void> {
@@ -941,7 +975,11 @@ export class Blocker implements BlockerLike {
 		const input = `${url}\t${source}\t${type}\t${method.toLowerCase()}`;
 		const cacheKey = `${own ? '1' : '0'}\t${input}`;
 		const cached = this.#checkCache.get(cacheKey);
-		if (cached !== undefined) return cached;
+		if (cached !== undefined) {
+			this.#checkCache.delete(cacheKey);
+			this.#checkCache.set(cacheKey, cached);
+			return cached;
+		}
 		const answer = own ? this.#askOwn(input) : this.#call(input, OP.check);
 		if (answer === null) return null;
 		try {
@@ -1108,7 +1146,11 @@ export class Blocker implements BlockerLike {
 		}
 		if (host) {
 			const hit = this.#cosmeticCache.get(host);
-			if (hit !== undefined) return hit;
+			if (hit !== undefined) {
+				this.#cosmeticCache.delete(host);
+				this.#cosmeticCache.set(host, hit);
+				return hit;
+			}
 		}
 		const answer = this.#call(url, OP.cosmetic);
 		if (answer === null) return null;
@@ -1119,7 +1161,10 @@ export class Blocker implements BlockerLike {
 			parsed = null;
 		}
 		if (host) {
-			if (this.#cosmeticCache.size >= 64) this.#cosmeticCache.clear();
+			if (this.#cosmeticCache.size >= 64) {
+				const oldest = this.#cosmeticCache.keys().next().value;
+				if (oldest !== undefined) this.#cosmeticCache.delete(oldest);
+			}
 			this.#cosmeticCache.set(host, parsed);
 		}
 		return parsed;
@@ -1217,7 +1262,7 @@ export class Blocker implements BlockerLike {
 		const resources = this.#resources;
 		return typeof resources === 'string'
 			? resources
-			: new TextDecoder().decode(resources);
+			: UTF8_DECODER.decode(resources);
 	}
 }
 

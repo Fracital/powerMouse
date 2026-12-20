@@ -415,6 +415,10 @@ interface Agent {
 	rpc: RpcHelper<HubBound, AgentBound>;
 	/** settles once the agent's controller answered its first handshake */
 	ready: Promise<void>;
+	start?: () => void;
+	port?: MessagePort;
+	port1?: MessagePort;
+	cleanup?: () => void;
 }
 
 /**
@@ -469,6 +473,7 @@ const SLOT_PROBE_MIN_MS = 1000;
  * page's long task holds it up too.
  */
 const AGENT_CALL_MS = 4000;
+const ignore = () => {};
 
 /**
  * The host's side of the site pool: which slot shows which site, and each
@@ -478,6 +483,7 @@ const AGENT_CALL_MS = 4000;
 export class SiteHub {
 	#host: HubHost;
 	#slots: SiteSlots;
+	#originSet: Set<string>;
 	/** agents by origin */
 	#agents = new Map<string, Agent>();
 	/** the agents whose `ready` settled well */
@@ -515,11 +521,12 @@ export class SiteHub {
 		if (index === this.#focused) return;
 		this.#focused = index;
 		for (const agent of this.#agents.values())
-			agent.rpc.call('focus', index).catch(() => {});
+			agent.rpc.call('focus', index).catch(ignore);
 	};
 	constructor(host: HubHost, origins: string[]) {
 		this.#host = host;
 		this.#slots = new SiteSlots(origins);
+		this.#originSet = new Set(this.#slots.origins);
 		// every slot is asked at once, in parallel, so a slot that does not
 		// answer is known before the first navigation needs it
 		const reference = this.#took(location.origin);
@@ -551,7 +558,7 @@ export class SiteHub {
 	}
 	/** whether `origin` is one of the pool's slots */
 	has(origin: string): boolean {
-		return this.#slots.origins.includes(origin);
+		return this.#originSet.has(origin);
 	}
 	/** the pool's slots */
 	get origins(): string[] {
@@ -696,7 +703,13 @@ export class SiteHub {
 		const agent = this.#agents.get(origin);
 		if (!agent) return;
 		this.#agents.delete(origin);
+		this.#running.delete(agent);
+		agent.cleanup?.();
+		agent.port?.close();
+		agent.port = undefined;
 		agent.rpc.abort(`the slot ${origin} is left out`);
+		agent.port1?.close();
+		agent.port1 = undefined;
 		agent.element.remove();
 	}
 	/** how long this page's origin takes to answer the probe's request, in ms (SLOT_PROBE_MS when it does not) */
@@ -714,12 +727,14 @@ export class SiteHub {
 		const abort = new AbortController();
 		const started = performance.now();
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let settled = false;
 		const late = Promise.resolve(ms).then(
 			(ms) =>
 				new Promise<boolean>((resolve) => {
+					if (settled) return resolve(false);
 					timer = setTimeout(
 						() => resolve(false),
-						ms - (performance.now() - started),
+						Math.max(0, ms - (performance.now() - started)),
 					);
 				}),
 		);
@@ -737,6 +752,7 @@ export class SiteHub {
 				late,
 			]);
 		} finally {
+			settled = true;
 			clearTimeout(timer);
 			abort.abort();
 		}
@@ -798,23 +814,30 @@ export class SiteHub {
 	#told = new Map<Window, SiteHistoryOp>();
 	/** tell every agent `op` of the frame at `index` of this page, unanswered (AgentBound.history) */
 	tell(index: number, op: SiteHistoryOp) {
+		for (const known of this.#told.keys())
+			if (known.closed) this.#told.delete(known);
 		const win = this.#host.framesUp === 2 ? window.parent : window;
 		const frame = win[index] as Window | undefined;
-		if (frame) this.#told.set(frame, op);
+		if (frame && !frame.closed) this.#told.set(frame, op);
 		for (const agent of this.#agents.values()) this.#tell(agent, index, op);
 	}
 	/** (once the agent is ready: the hub's first call is its `ready`) */
 	#tell(agent: Agent, index: number, op: SiteHistoryOp) {
 		agent.ready
 			.then(() => agent.rpc.call('history', { index, run: 0, op }))
-			.catch(() => {});
+			.catch(ignore);
 	}
 	/** tell an agent started since what the others were told of the frames' runs */
 	#tellAll(agent: Agent) {
 		const page = this.#host.framesUp === 2 ? window.parent : window;
 		for (const [frame, op] of this.#told) {
 			let index = -1;
-			for (let i = 0; i < page.length; i++) if (page[i] === frame) index = i;
+			for (let i = 0; i < page.length; i++) {
+				if (page[i] === frame) {
+					index = i;
+					break;
+				}
+			}
 			if (index === -1) this.#told.delete(frame);
 			else this.#tell(agent, index, op);
 		}
@@ -861,8 +884,8 @@ export class SiteHub {
 		const heard: Promise<unknown>[] = [];
 		for (const agent of this.#agents.values()) {
 			if (this.#running.has(agent))
-				heard.push(this.#ask(agent, 'geometry', geometry).catch(() => {}));
-			else agent.rpc.call('geometry', geometry).catch(() => {});
+				heard.push(this.#ask(agent, 'geometry', geometry).catch(ignore));
+			else agent.rpc.call('geometry', geometry).catch(ignore);
 		}
 		await Promise.all(heard);
 	}
@@ -872,7 +895,7 @@ export class SiteHub {
 			[...this.#agents.values()].map((agent) =>
 				agent.ready
 					.then(() => this.#ask(agent, 'apply', { method, args }))
-					.catch(() => {}),
+					.catch(ignore),
 			),
 		);
 	}
@@ -943,7 +966,7 @@ export class SiteHub {
 	/** the hub's clock: every agent keeps its worker running */
 	tick() {
 		for (const agent of this.#agents.values())
-			agent.rpc.call('tick', undefined).catch(() => {});
+			agent.rpc.call('tick', undefined).catch(ignore);
 	}
 	#agent(origin: string): Agent {
 		const known = this.#agents.get(origin);
@@ -999,35 +1022,49 @@ export class SiteHub {
 		);
 		channel.port1.start();
 		// (heard once the agent has its port)
-		if (this.#focused !== -1) rpc.call('focus', this.#focused).catch(() => {});
+		if (this.#focused !== -1) rpc.call('focus', this.#focused).catch(ignore);
 		const geometry = sharedGeometry(window);
-		if (geometry) rpc.call('geometry', geometry).catch(() => {});
+		if (geometry) rpc.call('geometry', geometry).catch(ignore);
 		let started!: () => void;
 		const helloed = new Promise<void>((resolve) => (started = resolve));
 		let unreachable!: (error: Error) => void;
 		const refused = new Promise<never>((_, reject) => (unreachable = reject));
-		const agent: Agent & { start?: () => void; port?: MessagePort } = {
+		let waitTimer: ReturnType<typeof setTimeout> | undefined;
+		let loadTimer: ReturnType<typeof setTimeout> | undefined;
+		const retryTimers: ReturnType<typeof setTimeout>[] = [];
+		let cleaned = false;
+		const cleanup = () => {
+			if (cleaned) return;
+			cleaned = true;
+			clearTimeout(waitTimer);
+			clearTimeout(loadTimer);
+			for (const timer of retryTimers) clearTimeout(timer);
+			retryTimers.length = 0;
+		};
+		const agent: Agent = {
 			origin,
 			element,
 			rpc,
+			port1: channel.port1,
+			cleanup,
 			ready: Promise.race([
 				helloed.then(async () => {
 					if (!(await rpc.call('ready', undefined)))
 						throw new Error(`the agent of ${origin} did not start`);
 				}),
 				refused,
-				new Promise<never>((_, reject) =>
-					setTimeout(
+				new Promise<never>((_, reject) => {
+					waitTimer = setTimeout(
 						() => reject(new Error(`the agent of ${origin} did not answer`)),
 						AGENT_WAIT_MS,
-					),
-				),
+					);
+				}),
 			]),
 		};
-		agent.ready.then(
-			() => this.#running.add(agent),
-			() => {},
-		);
+		agent.ready.finally(cleanup).catch(ignore);
+		agent.ready.then(() => {
+			if (this.#agents.get(origin) === agent) this.#running.add(agent);
+		}, ignore);
 		this.#tellAll(agent);
 		// the agent's frame said hello (its document runs)
 		let greeted = false;
@@ -1038,6 +1075,11 @@ export class SiteHub {
 			agent.port = undefined;
 			Promise.all([host.codecKey(), host.agentOptions()]).then(
 				([codecKey, controller]) => {
+					const target = element.contentWindow;
+					if (!target || this.#agents.get(origin) !== agent) {
+						port.close();
+						return;
+					}
 					const passkeys = host.passkeys();
 					const init: SiteAgentInit = {
 						codecKey,
@@ -1051,36 +1093,55 @@ export class SiteHub {
 						controller,
 						...(passkeys ? { passkeys } : {}),
 					};
-					element.contentWindow?.postMessage({ [SITE_INIT]: init }, origin, [
-						port,
-					]);
+					try {
+						target.postMessage({ [SITE_INIT]: init }, origin, [port]);
+					} catch (error) {
+						port.close();
+						unreachable(
+							error instanceof Error ? error : new Error(String(error)),
+						);
+						return;
+					}
 					started();
 				},
-				(error) => console.error('Stomp: no agent could be started', error),
+				(error) => {
+					port.close();
+					console.error('Stomp: no agent could be started', error);
+					unreachable(
+						error instanceof Error ? error : new Error(String(error)),
+					);
+				},
 			);
 		};
 		agent.port = channel.port2;
-		element.addEventListener('load', () =>
-			setTimeout(
+		let said = false;
+		element.addEventListener('load', () => {
+			clearTimeout(loadTimer);
+			if (cleaned || said) return;
+			loadTimer = setTimeout(
 				() => unreachable(new Error(`the slot ${origin} is not an agent`)),
 				HELLO_AFTER_LOAD_MS,
-			),
-		);
-		let said = false;
+			);
+		});
 		helloed.then(() => {
 			said = true;
-			unreachable = () => {};
+			unreachable = ignore;
+			clearTimeout(loadTimer);
+			for (const timer of retryTimers) clearTimeout(timer);
+			retryTimers.length = 0;
 		});
 		// a frame that stays silent is navigated again (AGENT_RETRY_MS)
 		for (const ms of AGENT_RETRY_MS)
-			setTimeout(() => {
-				if (
-					!greeted &&
-					element.isConnected &&
-					this.#agents.get(origin) === agent
-				)
-					element.src = src.href;
-			}, ms);
+			retryTimers.push(
+				setTimeout(() => {
+					if (
+						!greeted &&
+						element.isConnected &&
+						this.#agents.get(origin) === agent
+					)
+						element.src = src.href;
+				}, ms),
+			);
 		// no site is shown from it while this page lives: its sites are this
 		// page's origin's, as without a pool
 		agent.ready.catch((error) => this.#kill(origin, error));
@@ -1118,10 +1179,10 @@ export class SiteHub {
 		}
 		// this page's worker keeps what it knew of a navigation of its own
 		if (from !== location.origin)
-			await this.#host.arrive(arrival).catch(() => {});
+			await this.#host.arrive(arrival).catch(ignore);
 		return location.origin;
 	}
-	#start(agent: Agent & { start?: () => void }) {
+	#start(agent: Agent) {
 		agent.start?.();
 	}
 }
