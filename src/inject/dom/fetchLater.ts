@@ -2,11 +2,14 @@
 // deferred part of the document bundle (./deferred.ts), made at a
 // document's first call, before the browser's fetchLater is called. Its top
 // level reads no global (./deferredParts.ts).
-import { ROUTE_PROTOCOLS } from '../../routeURL';
 import { isRequest } from '../modules/Fetch';
 import { catchRequiredArguments } from '../modules/Proxy';
 import { withStack } from '../nativeErrors';
 import type DocumentClient from './Client';
+
+const EMPTY: [] = [];
+const ignore = () => {};
+const KEEPALIVE_ONLY: RequestInit = { keepalive: true };
 
 /** what the hook took before any page script ran */
 export interface FetchLaterRealm {
@@ -54,20 +57,25 @@ export function fetchLater(
 	let url: URL;
 	try {
 		url = request
-			? new URL(Reflect.apply(requestURL, request, []) as string)
+			? new URL(Reflect.apply(requestURL, request, EMPTY) as string)
 			: new URL(String(args[0]), client.baseHref);
 	} catch (error) {
 		// the browser's own TypeError for a URL that does not parse
 		return Reflect.apply(target, that, args);
 	}
 	// (no http(s) URL: the browser's own refusal, which sends nothing)
-	if (!ROUTE_PROTOCOLS.includes(url.protocol))
+	if (url.protocol !== 'http:' && url.protocol !== 'https:')
 		return Reflect.apply(target, that, args);
-	const { activateAfter, signal, ...init } = (args[1] ?? {}) as RequestInit & {
-		activateAfter?: number;
-	};
+	const rawInit = args[1] as
+		(RequestInit & { activateAfter?: number }) | null | undefined;
+	let activateAfter: number | undefined;
+	let signal: AbortSignal | null | undefined;
+	let init: RequestInit | null = null;
+	if (rawInit !== undefined && rawInit !== null)
+		({ activateAfter, signal, ...init } = rawInit);
+	const after = activateAfter === undefined ? undefined : Number(activateAfter);
 	// what the browser refuses before it defers anything
-	if (activateAfter !== undefined && !(Number(activateAfter) >= 0))
+	if (after !== undefined && !(after >= 0))
 		throw new global.RangeError(
 			failed("fetchLater's activateAfter cannot be negative."),
 		);
@@ -78,37 +86,37 @@ export function fetchLater(
 				'AbortError',
 			),
 		);
-	if (init.body instanceof global.ReadableStream)
-		throw new global.TypeError(
-			failed("fetchLater doesn't support body with unknown length."),
-		);
-	const method = String(
-		init.method ?? (request ? Reflect.get(request, 'method') : 'GET'),
-	).toUpperCase();
-	if (
-		(method === 'GET' || method === 'HEAD') &&
-		init.body !== undefined &&
-		init.body !== null
-	)
-		throw new global.TypeError(
-			failed('Request with GET/HEAD method cannot have body.'),
-		);
+	const body = init?.body;
+	if (body !== undefined && body !== null) {
+		if (body instanceof global.ReadableStream)
+			throw new global.TypeError(
+				failed("fetchLater doesn't support body with unknown length."),
+			);
+		const method = String(
+			init?.method ?? (request ? Reflect.get(request, 'method') : 'GET'),
+		).toUpperCase();
+		if (method === 'GET' || method === 'HEAD')
+			throw new global.TypeError(
+				failed('Request with GET/HEAD method cannot have body.'),
+			);
+	}
 	const state = { activated: false };
 	const result = Object.create(resultPrototype) as object;
 	states.set(result, state);
 	const send = () => {
 		if (state.activated || signal?.aborted) return;
 		state.activated = true;
-		Reflect.apply(remove, global, ['pagehide', send]);
+		Reflect.apply(remove, global, pagehideArgs);
+		if (init !== null) init.keepalive = true;
 		const sent = Reflect.apply(fetch, global, [
 			request ?? url.href,
-			{ ...init, keepalive: true },
+			init ?? KEEPALIVE_ONLY,
 		]) as Promise<unknown>;
 		// (what the site answers is no one's: fetchLater has no response)
-		sent.catch(() => {});
+		sent.catch(ignore);
 	};
-	Reflect.apply(add, global, ['pagehide', send]);
-	if (activateAfter !== undefined)
-		Reflect.apply(setTimeout, global, [send, Number(activateAfter)]);
+	const pagehideArgs = ['pagehide', send];
+	Reflect.apply(add, global, pagehideArgs);
+	if (after !== undefined) Reflect.apply(setTimeout, global, [send, after]);
 	return result;
 }

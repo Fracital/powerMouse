@@ -13,6 +13,10 @@ import type { LazyWeakSet } from '../ownCollections';
 import DocumentClient, { addDocumentOpenListener } from './Client';
 import type { CustomElement } from './modules/DOMHooks';
 
+const HTML_MIME_RE = /^\s*(?:text\/html|application\/xhtml\+xml)\s*$/i;
+const HTML_BLOB_TYPE = { type: 'text/html' } as const;
+const ONCE = { once: true } as const;
+
 /**
  * A frame whose src is a data: document gets an opaque origin, which the
  * inject cannot reach: its requests would have nowhere to go and its
@@ -32,10 +36,7 @@ export function opaqueDocument(
 	NativeBlob: typeof Blob,
 ): string | null {
 	const { mime, data } = parseDataURI(dataBody(resource.url));
-	if (
-		!/^\s*(text\/html|application\/xhtml\+xml)\s*$/i.test(mime || 'text/plain')
-	)
-		return null;
+	if (!mime || !HTML_MIME_RE.test(mime)) return null;
 	// served by the worker as an inline document (controlled, its
 	// subresources reaching the worker); its requests refer as a data:
 	// document does, with nothing. Without a worker to register with, the
@@ -53,7 +54,7 @@ export function opaqueDocument(
 				client.scriptNonce,
 			),
 		],
-		{ type: 'text/html' },
+		HTML_BLOB_TYPE,
 	);
 	return proxyBlobURL(client.global.URL.createObjectURL(blob));
 }
@@ -80,10 +81,11 @@ export function reportBase(
 	url: URL,
 	reported: LazyWeakSet<Element>,
 ) {
+	if (reported.has(element)) return;
 	const global = client.global;
 	const owner = element.ownerDocument;
 	const first = owner.querySelector('base[href]');
-	if (reported.has(element) || (first !== element && first !== null)) return;
+	if (first !== element && first !== null) return;
 	reported.add(element);
 	const report = () => client.reportRefusal('base-uri', url);
 	if (owner === global.document) {
@@ -93,17 +95,13 @@ export function reportBase(
 	// (the markup is copied as it is written, after the document.open that
 	// drops the document's listeners)
 	if (client.pieces) {
-		global.document.addEventListener('DOMContentLoaded', report, {
-			once: true,
-		});
+		global.document.addEventListener('DOMContentLoaded', report, ONCE);
 		return;
 	}
 	let pending = true;
 	addDocumentOpenListener(global, () => {
 		if (!pending) return;
 		pending = false;
-		global.document.addEventListener('DOMContentLoaded', report, {
-			once: true,
-		});
+		global.document.addEventListener('DOMContentLoaded', report, ONCE);
 	});
 }
