@@ -115,13 +115,13 @@ export default class ReflectionModule extends Module<Client> {
 				if (notNodes.has(target)) return false;
 				let type: unknown;
 				try {
-					type = Reflect.apply(nativeNodeType, target, []);
+					type = Reflect.apply(nativeNodeType, target, EMPTY);
 				} catch (error) {
 					notNodes.add(target);
 					return false;
 				}
 				return (
-					type === 9 && Reflect.apply(nativeDefaultView, target, []) !== null
+					type === 9 && Reflect.apply(nativeDefaultView, target, EMPTY) !== null
 				);
 			} catch (error) {
 				return false;
@@ -149,7 +149,7 @@ export default class ReflectionModule extends Module<Client> {
 				// object that is no window, and reflection is asked of many)
 				if (
 					(target as { window?: unknown }).window !== target ||
-					Reflect.apply(nativeWindow, target, []) !== target
+					Reflect.apply(nativeWindow, target, EMPTY) !== target
 				)
 					return undefined;
 				return (
@@ -292,7 +292,7 @@ export default class ReflectionModule extends Module<Client> {
 		global.Reflect.set = proxyModule.wrapFunction(
 			global.Reflect.set,
 			(target, that, args) => {
-				if (windowLike(args[0]) && args[1] === 'location') {
+				if (args[1] === 'location' && windowLike(args[0])) {
 					assign(args[0] as object, 'location', args[2]);
 					return true;
 				}
@@ -302,16 +302,21 @@ export default class ReflectionModule extends Module<Client> {
 		global.Object.assign = proxyModule.wrapFunction(
 			global.Object.assign,
 			(target, that, args) => {
-				const [to, ...sources] = args;
-				if (!windowLike(to) && !sources.some(windowLike))
-					return Reflect.apply(target, that, args);
-				for (const source of sources) {
+				let any = false;
+				for (let i = 0; i < args.length; i++)
+					if (windowLike(args[i])) {
+						any = true;
+						break;
+					}
+				if (!any) return Reflect.apply(target, that, args);
+				const to = args[0];
+				for (let i = 1; i < args.length; i++) {
+					const source = args[i];
 					if (source === null || source === undefined) continue;
 					const from = windowLike(source);
-					for (const key of Reflect.ownKeys(Object(source))) {
-						if (
-							!Reflect.getOwnPropertyDescriptor(Object(source), key)?.enumerable
-						)
+					const obj = Object(source);
+					for (const key of Reflect.ownKeys(obj)) {
+						if (!Reflect.getOwnPropertyDescriptor(obj, key)?.enumerable)
 							continue;
 						const value = from
 							? api().get(
@@ -460,7 +465,7 @@ export default class ReflectionModule extends Module<Client> {
 					(target, that, args) => {
 						if (typeof args[0] === 'string') lazyOf(that)?.get(args[0])?.();
 						const accessor = Reflect.apply(target, that, args);
-						if (!accessor || !windowLike(that) || !unforgeable(args[0]))
+						if (!accessor || !unforgeable(args[0]) || !windowLike(that))
 							return accessor;
 						const descriptor = spoofed(
 							(name === '__lookupGetter__'

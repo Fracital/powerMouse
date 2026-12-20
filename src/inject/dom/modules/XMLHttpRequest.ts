@@ -39,6 +39,24 @@ import SyncModule from './Sync';
 
 const utf8Encoder = new TextEncoder();
 const encodeUtf8 = TextEncoder.prototype.encode;
+const utf8Decoder = new TextDecoder('utf-8');
+const decodeUtf8 = TextDecoder.prototype.decode;
+
+function isResponseType(value: string): boolean {
+	switch (value) {
+		case '':
+		case 'arraybuffer':
+		case 'blob':
+		case 'document':
+		case 'json':
+		case 'text':
+		case 'moz-chunked-arraybuffer':
+		case 'ms-stream':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export default class XMLHttpRequestModule extends Module<DocumentClient> {
 	/** the realm's listener count (src/inject/uploadListeners.ts), which the Visited module keeps for `navigation` too */
@@ -79,8 +97,6 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 		);
 
 		this.listeners = uploads;
-
-		const decoder = new TextDecoder('utf-8');
 
 		// the browser's messages for a page's misuse of the API, a deferred
 		// part (../xhrMessages.ts): the exception is made here, in the
@@ -147,17 +163,6 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 		const parseJSON = realmJSON.parse;
 		// the document's own timer: its tasks go with the document
 		const realmSetTimeout = that.client.global.setTimeout;
-
-		const XMLHttpRequestResponseType = [
-			'',
-			'arraybuffer',
-			'blob',
-			'document',
-			'json',
-			'text',
-			'moz-chunked-arraybuffer',
-			'ms-stream',
-		];
 
 		const UNSENT = 0;
 		const OPENED = 1;
@@ -306,7 +311,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					);
 				}
 
-				if (!XMLHttpRequestResponseType.includes(value)) {
+				if (!isResponseType(value)) {
 					console.warn(message('responseTypeValue', `${value}`));
 					return;
 				}
@@ -329,7 +334,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					if (this.#body === null || this.#body.byteLength === 0) return null;
 					try {
 						return Reflect.apply(parseJSON, realmJSON, [
-							decoder.decode(this.#body),
+							Reflect.apply(decodeUtf8, utf8Decoder, [this.#body]),
 						]);
 					} catch (parseError) {
 						return null;
