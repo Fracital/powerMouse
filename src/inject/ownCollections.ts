@@ -8,40 +8,48 @@
 // true had every window handed out as one it already held. These answer
 // from the natives whatever the page did (the subclass's prototype is
 // reached by no page).
-const weakMapGet = WeakMap.prototype.get;
-const weakMapHas = WeakMap.prototype.has;
-const weakMapSet = WeakMap.prototype.set;
-const weakMapDelete = WeakMap.prototype.delete;
-const weakSetHas = WeakSet.prototype.has;
-const weakSetAdd = WeakSet.prototype.add;
-const weakSetDelete = WeakSet.prototype.delete;
+const uncurry = Function.prototype.bind.bind(Function.prototype.call) as <
+	This,
+	Args extends unknown[],
+	Return,
+>(
+	fn: (this: This, ...args: Args) => Return,
+) => (target: This, ...args: Args) => Return;
+
+const weakMapGet = uncurry(WeakMap.prototype.get);
+const weakMapHas = uncurry(WeakMap.prototype.has);
+const weakMapSet = uncurry(WeakMap.prototype.set);
+const weakMapDelete = uncurry(WeakMap.prototype.delete);
+const weakSetHas = uncurry(WeakSet.prototype.has);
+const weakSetAdd = uncurry(WeakSet.prototype.add);
+const weakSetDelete = uncurry(WeakSet.prototype.delete);
 
 export class OwnWeakMap<K extends object, V> extends WeakMap<K, V> {
 	get(key: K): V | undefined {
-		return Reflect.apply(weakMapGet, this, [key]);
+		return weakMapGet(this, key);
 	}
 	has(key: K): boolean {
-		return Reflect.apply(weakMapHas, this, [key]);
+		return weakMapHas(this, key);
 	}
 	set(key: K, value: V): this {
-		Reflect.apply(weakMapSet, this, [key, value]);
+		weakMapSet(this, key, value);
 		return this;
 	}
 	delete(key: K): boolean {
-		return Reflect.apply(weakMapDelete, this, [key]);
+		return weakMapDelete(this, key);
 	}
 }
 
 export class OwnWeakSet<T extends object> extends WeakSet<T> {
 	has(value: T): boolean {
-		return Reflect.apply(weakSetHas, this, [value]);
+		return weakSetHas(this, value);
 	}
 	add(value: T): this {
-		Reflect.apply(weakSetAdd, this, [value]);
+		weakSetAdd(this, value);
 		return this;
 	}
 	delete(value: T): boolean {
-		return Reflect.apply(weakSetDelete, this, [value]);
+		return weakSetDelete(this, value);
 	}
 }
 
@@ -49,21 +57,25 @@ const NativeWeakMap = WeakMap;
 const NativeWeakSet = WeakSet;
 const NativeMap = Map;
 const NativeSet = Set;
-const mapGet = Map.prototype.get;
-const mapHas = Map.prototype.has;
-const mapSet = Map.prototype.set;
-const mapDelete = Map.prototype.delete;
-const mapClear = Map.prototype.clear;
-const mapKeys = Map.prototype.keys;
-const mapValues = Map.prototype.values;
-const mapEntries = Map.prototype.entries;
-const mapSize = Reflect.getOwnPropertyDescriptor(Map.prototype, 'size')!.get!;
-const setHas = Set.prototype.has;
-const setAdd = Set.prototype.add;
-const setDelete = Set.prototype.delete;
-const setClear = Set.prototype.clear;
-const setValues = Set.prototype.values;
-const setSize = Reflect.getOwnPropertyDescriptor(Set.prototype, 'size')!.get!;
+const mapGet = uncurry(Map.prototype.get);
+const mapHas = uncurry(Map.prototype.has);
+const mapSet = uncurry(Map.prototype.set);
+const mapDelete = uncurry(Map.prototype.delete);
+const mapClear = uncurry(Map.prototype.clear);
+const mapKeys = uncurry(Map.prototype.keys);
+const mapValues = uncurry(Map.prototype.values);
+const mapEntries = uncurry(Map.prototype.entries);
+const mapSize = uncurry<Map<unknown, unknown>, [], number>(
+	Reflect.getOwnPropertyDescriptor(Map.prototype, 'size')!.get!,
+);
+const setHas = uncurry(Set.prototype.has);
+const setAdd = uncurry(Set.prototype.add);
+const setDelete = uncurry(Set.prototype.delete);
+const setClear = uncurry(Set.prototype.clear);
+const setValues = uncurry(Set.prototype.values);
+const setSize = uncurry<Set<unknown>, [], number>(
+	Reflect.getOwnPropertyDescriptor(Set.prototype, 'size')!.get!,
+);
 // (what an empty one's iteration steps through; nothing writes to them)
 const NO_ENTRIES = new NativeMap<never, never>();
 const NO_VALUES = new NativeSet<never>();
@@ -81,24 +93,19 @@ export class LazyWeakMap<K extends object, V> {
 	#map: WeakMap<K, V> | undefined;
 	get(key: K): V | undefined {
 		const map = this.#map;
-		return map === undefined
-			? undefined
-			: Reflect.apply(weakMapGet, map, [key]);
+		return map === undefined ? undefined : weakMapGet(map, key);
 	}
 	has(key: K): boolean {
 		const map = this.#map;
-		return map !== undefined && Reflect.apply(weakMapHas, map, [key]);
+		return map !== undefined && weakMapHas(map, key);
 	}
 	set(key: K, value: V): this {
-		Reflect.apply(weakMapSet, (this.#map ??= new NativeWeakMap()), [
-			key,
-			value,
-		]);
+		weakMapSet((this.#map ??= new NativeWeakMap()), key, value);
 		return this;
 	}
 	delete(key: K): boolean {
 		const map = this.#map;
-		return map !== undefined && Reflect.apply(weakMapDelete, map, [key]);
+		return map !== undefined && weakMapDelete(map, key);
 	}
 }
 
@@ -106,15 +113,15 @@ export class LazyWeakSet<T extends object> {
 	#set: WeakSet<T> | undefined;
 	has(value: T): boolean {
 		const set = this.#set;
-		return set !== undefined && Reflect.apply(weakSetHas, set, [value]);
+		return set !== undefined && weakSetHas(set, value);
 	}
 	add(value: T): this {
-		Reflect.apply(weakSetAdd, (this.#set ??= new NativeWeakSet()), [value]);
+		weakSetAdd((this.#set ??= new NativeWeakSet()), value);
 		return this;
 	}
 	delete(value: T): boolean {
 		const set = this.#set;
-		return set !== undefined && Reflect.apply(weakSetDelete, set, [value]);
+		return set !== undefined && weakSetDelete(set, value);
 	}
 }
 
@@ -127,36 +134,36 @@ export class LazyMap<K, V> {
 	#map: Map<K, V> | undefined;
 	get size(): number {
 		const map = this.#map;
-		return map === undefined ? 0 : Reflect.apply(mapSize, map, []);
+		return map === undefined ? 0 : mapSize(map);
 	}
 	get(key: K): V | undefined {
 		const map = this.#map;
-		return map === undefined ? undefined : Reflect.apply(mapGet, map, [key]);
+		return map === undefined ? undefined : mapGet(map, key);
 	}
 	has(key: K): boolean {
 		const map = this.#map;
-		return map !== undefined && Reflect.apply(mapHas, map, [key]);
+		return map !== undefined && mapHas(map, key);
 	}
 	set(key: K, value: V): this {
-		Reflect.apply(mapSet, (this.#map ??= new NativeMap()), [key, value]);
+		mapSet((this.#map ??= new NativeMap()), key, value);
 		return this;
 	}
 	delete(key: K): boolean {
 		const map = this.#map;
-		return map !== undefined && Reflect.apply(mapDelete, map, [key]);
+		return map !== undefined && mapDelete(map, key);
 	}
 	clear(): void {
 		const map = this.#map;
-		if (map !== undefined) Reflect.apply(mapClear, map, []);
+		if (map !== undefined) mapClear(map);
 	}
 	keys(): MapIterator<K> {
-		return Reflect.apply(mapKeys, this.#map ?? NO_ENTRIES, []);
+		return mapKeys(this.#map ?? NO_ENTRIES);
 	}
 	values(): MapIterator<V> {
-		return Reflect.apply(mapValues, this.#map ?? NO_ENTRIES, []);
+		return mapValues(this.#map ?? NO_ENTRIES);
 	}
 	entries(): MapIterator<[K, V]> {
-		return Reflect.apply(mapEntries, this.#map ?? NO_ENTRIES, []);
+		return mapEntries(this.#map ?? NO_ENTRIES);
 	}
 }
 
@@ -165,25 +172,25 @@ export class LazySet<T> {
 	#set: Set<T> | undefined;
 	get size(): number {
 		const set = this.#set;
-		return set === undefined ? 0 : Reflect.apply(setSize, set, []);
+		return set === undefined ? 0 : setSize(set);
 	}
 	has(value: T): boolean {
 		const set = this.#set;
-		return set !== undefined && Reflect.apply(setHas, set, [value]);
+		return set !== undefined && setHas(set, value);
 	}
 	add(value: T): this {
-		Reflect.apply(setAdd, (this.#set ??= new NativeSet()), [value]);
+		setAdd((this.#set ??= new NativeSet()), value);
 		return this;
 	}
 	delete(value: T): boolean {
 		const set = this.#set;
-		return set !== undefined && Reflect.apply(setDelete, set, [value]);
+		return set !== undefined && setDelete(set, value);
 	}
 	clear(): void {
 		const set = this.#set;
-		if (set !== undefined) Reflect.apply(setClear, set, []);
+		if (set !== undefined) setClear(set);
 	}
 	values(): SetIterator<T> {
-		return Reflect.apply(setValues, this.#set ?? NO_VALUES, []);
+		return setValues(this.#set ?? NO_VALUES);
 	}
 }

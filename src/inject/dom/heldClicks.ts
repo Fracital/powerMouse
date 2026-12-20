@@ -23,6 +23,7 @@ export interface HeldClicks {
 }
 
 const made = new LazyWeakMap<DocumentClient, HeldClicks>();
+const EMPTY: unknown[] = [];
 
 /** the held clicks of `client`'s realm (its hooks are made at the first call) */
 export function heldClicks(client: DocumentClient): HeldClicks {
@@ -38,8 +39,13 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 	global.Event.prototype.preventDefault = proxyModule.wrapFunction(
 		nativePreventDefault,
 		(target, that, args) => {
-			if (that instanceof global.Event && ours.has(that) && that.cancelable)
-				cancelledByPage.add(that);
+			if (
+				typeof that === 'object' &&
+				that !== null &&
+				ours.has(that as Event) &&
+				(that as Event).cancelable
+			)
+				cancelledByPage.add(that as Event);
 			return Reflect.apply(target, that, args);
 		},
 	);
@@ -55,8 +61,8 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 		Reflect.defineProperty(global.Event.prototype, property, {
 			...descriptor,
 			get: proxyModule.wrapFunction(descriptor.get, (target, that, args) =>
-				that instanceof global.Event && ours.has(that)
-					? read(that)
+				typeof that === 'object' && that !== null && ours.has(that as Event)
+					? read(that as Event)
 					: Reflect.apply(target, that, args),
 			),
 			...(descriptor.set && property === 'returnValue'
@@ -64,8 +70,13 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 						set: proxyModule.wrapFunction(
 							descriptor.set,
 							(target, that, args) => {
-								if (that instanceof global.Event && ours.has(that) && !args[0])
-									cancelledByPage.add(that);
+								if (
+									typeof that === 'object' &&
+									that !== null &&
+									ours.has(that as Event) &&
+									!args[0]
+								)
+									cancelledByPage.add(that as Event);
 								return Reflect.apply(target, that, args);
 							},
 						),
@@ -76,7 +87,7 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 	const holder: HeldClicks = {
 		hold(event, then) {
 			ours.add(event);
-			Reflect.apply(nativePreventDefault, event, []);
+			Reflect.apply(nativePreventDefault, event, EMPTY);
 			// after the click has gone through every listener of the page
 			Reflect.apply(setTimeout, global, [
 				() => {
