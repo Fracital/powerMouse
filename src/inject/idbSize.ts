@@ -18,6 +18,10 @@ const COMPRESS_OVER = 64 * 1024;
 const DEPTH = 8;
 /** the most bytes of one value read to estimate its compression; the rest is scaled */
 const SCAN_BYTES = 4 * 1024 * 1024;
+/** shared empty argument list for Reflect.apply */
+const EMPTY: [] = [];
+/** lazily allocated 16 KiB hash table reused across snappySize calls */
+let snappyTable: Uint16Array | null = null;
 
 /** the bytes of a part of a value: a view of binary data, or a string's code units */
 type Bytes = { length: number; at(index: number): number };
@@ -66,6 +70,7 @@ export function snappySize(bytes: Bytes): number {
 		(bytes.at(at + 2) << 16) |
 		(bytes.at(at + 3) << 24);
 	const hash = (value: number) => Math.imul(value, 0x1e35a7bd) >>> 18;
+	const table = (snappyTable ??= new Uint16Array(16384));
 	let total = varint(bytes.length);
 	for (let start = 0; start < bytes.length; start += 0x10000) {
 		const end = Math.min(bytes.length, start + 0x10000);
@@ -74,7 +79,7 @@ export function snappySize(bytes: Bytes): number {
 			total += literal(length);
 			continue;
 		}
-		const table = new Map<number, number>();
+		table.fill(0);
 		const limit = end - 15;
 		let emitted = start;
 		let ip = start + 1;
@@ -89,8 +94,8 @@ export function snappySize(bytes: Bytes): number {
 				nextIp = ip + (skip++ >> 5);
 				if (nextIp > limit) break outer;
 				next = hash(load(nextIp));
-				candidate = table.get(current) ?? start;
-				table.set(current, ip);
+				candidate = start + table[current];
+				table[current] = ip - start;
 			} while (load(ip) !== load(candidate));
 			total += literal(ip - emitted);
 			for (;;) {
@@ -105,11 +110,12 @@ export function snappySize(bytes: Bytes): number {
 				total += copy(base - candidate, matched);
 				emitted = ip;
 				if (ip >= limit) break outer;
-				table.set(hash(load(ip - 1)), ip - 1);
-				const current = hash(load(ip));
-				candidate = table.get(current) ?? start;
-				table.set(current, ip);
-				if (load(ip) !== load(candidate)) {
+				table[hash(load(ip - 1))] = ip - 1 - start;
+				const word = load(ip);
+				const current = hash(word);
+				candidate = start + table[current];
+				table[current] = ip - start;
+				if (word !== load(candidate)) {
 					ip++;
 					next = hash(load(ip));
 					break;
@@ -136,8 +142,8 @@ function compressed(bytes: Bytes): number {
  */
 function measure(
 	value: unknown,
-	parts: Bytes[],
-	seen: Set<object>,
+	parts: Bytes[] | null,
+	seen: Set<object> | null,
 	depth: number,
 	tagOf: typeof Object.prototype.toString,
 ): number {
@@ -147,7 +153,7 @@ function measure(
 			for (let i = 0; i < value.length && !wide; i++)
 				wide = value.charCodeAt(i) > 0xff;
 			const length = wide ? value.length * 2 : value.length;
-			if (length > 256)
+			if (parts && length > 256)
 				parts.push({
 					length,
 					at: wide
@@ -172,23 +178,25 @@ function measure(
 			return 0;
 	}
 	if (value === null) return 1;
+	seen ??= new Set();
 	if (seen.has(value) || depth > DEPTH) return 2;
 	seen.add(value);
-	const tag = Reflect.apply(tagOf, value, []) as string;
 	if (ArrayBuffer.isView(value)) {
+		if (!parts || value.byteLength <= 256) return value.byteLength + 8;
 		const view = new Uint8Array(
 			value.buffer as ArrayBuffer,
 			value.byteOffset,
 			value.byteLength,
 		);
-		if (view.length > 256)
-			parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
+		parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
 		return view.length + 8;
 	}
+	const tag = Reflect.apply(tagOf, value, EMPTY) as string;
 	if (tag === '[object ArrayBuffer]') {
+		const length = (value as ArrayBuffer).byteLength;
+		if (!parts || length <= 256) return length + 4;
 		const view = new Uint8Array(value as ArrayBuffer);
-		if (view.length > 256)
-			parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
+		parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
 		return view.length + 4;
 	}
 	if (tag === '[object Blob]' || tag === '[object File]')
@@ -226,10 +234,13 @@ export function recordSize(
 	value: unknown,
 	tagOf: typeof Object.prototype.toString,
 ): number {
-	const parts: Bytes[] = [];
-	const serialized = measure(value, parts, new Set(), 0, tagOf);
+	const parts: Bytes[] | null =
+		typeof value === 'string' || (typeof value === 'object' && value !== null)
+			? []
+			: null;
+	const serialized = measure(value, parts, null, 0, tagOf);
 	let size = serialized;
-	if (serialized > COMPRESS_OVER) {
+	if (parts && serialized > COMPRESS_OVER) {
 		let raw = 0;
 		let packed = 0;
 		for (const part of parts) {
@@ -238,5 +249,5 @@ export function recordSize(
 		}
 		size = serialized - raw + packed;
 	}
-	return RECORD_BYTES + measure(key, [], new Set(), 0, tagOf) + size;
+	return RECORD_BYTES + measure(key, null, null, 0, tagOf) + size;
 }

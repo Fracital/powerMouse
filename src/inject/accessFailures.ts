@@ -19,6 +19,8 @@ const KEY = 'zz$k';
 /** `this` in a probe that fails on `this` itself (ITERATE's `bare`) */
 const THIS = 'this';
 
+const EMPTY: [] = [];
+
 type Probe = (this: { zz$v?: unknown; zz$f?: () => unknown }) => unknown;
 
 /**
@@ -27,7 +29,11 @@ type Probe = (this: { zz$v?: unknown; zz$f?: () => unknown }) => unknown;
  */
 function failure(probe: Probe, value?: unknown, bare = false): unknown {
 	try {
-		Reflect.apply(probe, bare ? value : { zz$v: value, zz$f: () => value }, []);
+		Reflect.apply(
+			probe,
+			bare ? value : { zz$v: value, zz$f: () => value },
+			EMPTY,
+		);
 	} catch (error) {
 		return error;
 	}
@@ -45,6 +51,8 @@ function failure(probe: Probe, value?: unknown, bare = false): unknown {
  * measures, scripts/ownIteration.mjs)
  */
 const ITERATE: Record<string, { value: Probe; call: Probe; bare?: Probe }> = {
+	// @ts-expect-error null-prototype literal
+	__proto__: null,
 	of: {
 		value() {
 			for (const x of this.zz$v as any) void x;
@@ -96,7 +104,6 @@ const ITERATE: Record<string, { value: Probe; call: Probe; bare?: Probe }> = {
 		},
 	},
 };
-const BARE = ['Identifier', 'ThisExpression', 'Literal'];
 
 const CALL: Probe = function () {
 	return (this.zz$v as any)();
@@ -127,7 +134,8 @@ function print(
 	if (typeof partial !== 'string') return null;
 	const cache = messages.printed;
 	const key = `${part}\u0000${partial}`;
-	if (cache.has(key)) return cache.get(key)!;
+	const hit = cache.get(key);
+	if (hit !== undefined) return hit;
 	let printed: string | null = null;
 	try {
 		printed = printExpression(partial, part);
@@ -174,6 +182,15 @@ function measured(
 		: message.slice(0, at) + printed + message.slice(at + marker.length);
 }
 
+function isDigits(value: string, start: number): boolean {
+	if (start >= value.length) return false;
+	for (let i = start; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code < 48 || code > 57) return false;
+	}
+	return true;
+}
+
 export const accessFailures = {
 	/**
 	 * The error of `partial` (a call, or a `new`: `construct`) whose callee
@@ -216,7 +233,10 @@ export const accessFailures = {
 			return messages.error(measured(probes.call, value, FUNCTION, callee));
 		}
 		const printed = print(messages, partial, 'value')!;
-		if (probes.bare && BARE.includes(type))
+		if (
+			probes.bare &&
+			(type === 'Identifier' || type === 'ThisExpression' || type === 'Literal')
+		)
 			return messages.error(measured(probes.bare, value, THIS, printed, true));
 		return messages.error(measured(probes.value, value, VALUE, printed));
 	},
@@ -236,13 +256,16 @@ export const accessFailures = {
 		const printed = print(messages, partial, 'init');
 		if (key === null || printed === null) return null;
 		const parameter = `${messages.client.names.access}a`;
+		if (printed.startsWith(parameter) && isDigits(printed, parameter.length))
+			return messages.error(measured(DESTRUCTURE_PARAMETER, value, KEY, key));
+		if (!key)
+			return messages.error(measured(DESTRUCTURE_EMPTY, value, VALUE, printed));
+		const message = measured(DESTRUCTURE, value, VALUE, printed);
+		const at = message.indexOf(KEY);
 		return messages.error(
-			printed.startsWith(parameter) &&
-				/^\d+$/.test(printed.slice(parameter.length))
-				? measured(DESTRUCTURE_PARAMETER, value, KEY, key)
-				: key
-					? measured(DESTRUCTURE, value, VALUE, printed).replace(KEY, key)
-					: measured(DESTRUCTURE_EMPTY, value, VALUE, printed),
+			at === -1
+				? message
+				: message.slice(0, at) + key + message.slice(at + KEY.length),
 		);
 	},
 };
