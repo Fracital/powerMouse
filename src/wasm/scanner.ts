@@ -79,7 +79,7 @@ function styleRoute(url: StompURL): RouteImport {
 			)
 				return null;
 			if (url.directory && parsed.href.startsWith(url.directory)) return null;
-			const resolved = new StompURL(parsed, url);
+			const resolved = StompURL.from(parsed, url);
 			return kind === ROUTE_STYLE || kind === ROUTE_IMPORT
 				? routeCSS(resolved, url)
 				: routeBinary(resolved);

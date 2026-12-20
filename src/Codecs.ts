@@ -9,12 +9,18 @@ import { openText, sealText } from './wasm/codec';
 import { generateKey, keyHalves, validKey } from './xorWire';
 
 const encodeChar = '$';
-const validChars =
-	'-_~:0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const isValidCode = (c: number) =>
+	(c >= 48 && c <= 57) ||
+	(c >= 65 && c <= 90) ||
+	(c >= 97 && c <= 122) ||
+	c === 45 ||
+	c === 95 ||
+	c === 126 ||
+	c === 58;
 
 export function validCodecURI(uri: string) {
 	for (let i = 0; i < uri.length; i++) {
-		if (!validChars.includes(uri[i])) {
+		if (!isValidCode(uri.charCodeAt(i))) {
 			return false;
 		}
 	}
@@ -24,11 +30,10 @@ export function validCodecURI(uri: string) {
 export function encodeCodecURI(input: string) {
 	let result = '';
 	for (let i = 0; i < input.length; i++) {
-		const char = input[i];
-		if (validChars.includes(char) && char !== encodeChar) {
-			result += char;
+		const code = input.charCodeAt(i);
+		if (isValidCode(code)) {
+			result += input[i];
 		} else {
-			const code = input.charCodeAt(i);
 			result += encodeChar + code.toString(16).padStart(2, '0');
 		}
 	}

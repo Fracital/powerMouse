@@ -137,7 +137,7 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 				if (parsed.protocol === 'data:') return routed ? routed.token : match;
 				if (!routed && url.directory && parsed.href.startsWith(url.directory))
 					return match;
-				const resolved = new StompURL(parsed, url);
+				const resolved = StompURL.from(parsed, url);
 				// routed already: the page's token as it was kept, so text routed
 				// twice still reads back as the page wrote it
 				match = routed ? routed.token : keptToken(match);

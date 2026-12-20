@@ -115,6 +115,18 @@ export default class StompURL {
 		return made;
 	}
 	/**
+	 * A StompURL of `url` itself, taking codec, directory and cache mark from
+	 * `reference`: for a URL just parsed that nothing else holds.
+	 */
+	static from(url: URL, reference: StompURL): StompURL {
+		const made = Object.create(StompURL.prototype) as StompURL;
+		made.codec = reference.codec;
+		made.directory = reference.directory;
+		made.url = served(url);
+		made.mark = reference.mark;
+		return made;
+	}
+	/**
 	 * The route's last segment: the URL without its fragment, sealed, and
 	 * the fragment after it, an empty query or fragment kept
 	 * (src/urlShape.ts). A document's fragment is sealed too
