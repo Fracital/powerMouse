@@ -10,6 +10,18 @@
 
 const PRESCAN_BYTES = 1024;
 
+const HEADER_CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i;
+const META_CHARSET_RE =
+	/<meta[^>]*?\scharset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+const META_CONTENT_RE =
+	/<meta[^>]*?http-equiv\s*=\s*["']?content-type["']?[^>]*?content\s*=\s*["']?[^"'>]*?charset\s*=\s*["']?\s*([a-z0-9_:.-]+)/i;
+const META_CONTENT_REV_RE =
+	/<meta[^>]*?content\s*=\s*["']?[^"'>]*?charset\s*=\s*["']?\s*([a-z0-9_:.-]+)[^>]*?http-equiv\s*=\s*["']?content-type["']?/i;
+const XML_ENCODING_RE = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i;
+const UTF16_LABEL_RE = /^utf-?16/i;
+const USER_DEFINED_RE = /^x-user-defined$/i;
+const NON_ASCII_RE = /[^\0-\x7f]/g;
+
 export const utf8Encoder = new TextEncoder();
 
 const labelCache = new Map<string, string | null>();
@@ -31,43 +43,38 @@ export function decodeText(
 	return decoder.decode(bytes);
 }
 
+/** Latin-1 view of the first PRESCAN_BYTES for ASCII charset prescans */
+function prescanHead(bytes: Uint8Array): string {
+	const end = Math.min(bytes.length, PRESCAN_BYTES);
+	if (!end) return '';
+	return String.fromCharCode.apply(
+		null,
+		bytes.subarray(0, end) as unknown as number[],
+	);
+}
+
 /** the label the HTML parser would start with, or null for "no idea" */
 export function sniffCharset(
 	bytes: Uint8Array,
 	contentType: string | null,
 ): string | null {
-	if (
-		bytes.length >= 3 &&
-		bytes[0] === 0xef &&
-		bytes[1] === 0xbb &&
-		bytes[2] === 0xbf
-	)
-		return 'utf-8';
-	if (bytes.length >= 2) {
-		if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
-		if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
-	}
+	const bom = bomEncoding(bytes);
+	if (bom) return bom;
 
-	const fromHeader = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType || '');
+	const fromHeader = HEADER_CHARSET_RE.exec(contentType || '');
 	if (fromHeader) return fromHeader[1];
 
 	// the prescan only has to find ASCII, so a Latin-1 view of the bytes is fine
-	let head = '';
-	const end = Math.min(bytes.length, PRESCAN_BYTES);
-	for (let i = 0; i < end; i++) head += String.fromCharCode(bytes[i]);
+	const head = prescanHead(bytes);
+	if (!head) return null;
 	// a charset attribute's whole value is the label (`iso-8859-8 visual`
 	// names no encoding, where its first word would)
-	const metaCharset =
-		/<meta[^>]*?\scharset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(
-			head,
-		);
+	const metaCharset = META_CHARSET_RE.exec(head);
 	if (metaCharset) return metaCharset[1] ?? metaCharset[2] ?? metaCharset[3];
 	const metaContent =
-		/<meta[^>]*?http-equiv\s*=\s*["']?content-type["']?[^>]*?content\s*=\s*["']?[^"'>]*?charset\s*=\s*["']?\s*([a-z0-9_:.-]+)/i.exec(
-			head,
-		);
+		META_CONTENT_RE.exec(head) ?? META_CONTENT_REV_RE.exec(head);
 	if (metaContent) return metaContent[1];
-	const xml = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i.exec(head);
+	const xml = XML_ENCODING_RE.exec(head);
 	if (xml) return xml[1];
 	return null;
 }
@@ -84,9 +91,8 @@ export function documentEncoding(
 	// the standard maps the UTF-16 labels to UTF-8 when they come from a
 	// declaration rather than a byte order mark; x-user-defined is Latin-1
 	// for everything a page can render
-	if (/^utf-?16/i.test(label) && !(bytes[0] === 0xfe || bytes[0] === 0xff))
-		label = 'utf-8';
-	if (/^x-user-defined$/i.test(label)) label = 'windows-1252';
+	if (UTF16_LABEL_RE.test(label) && !bomEncoding(bytes)) label = 'utf-8';
+	if (USER_DEFINED_RE.test(label)) label = 'windows-1252';
 	return labelEncoding(label) ?? 'utf-8';
 }
 
@@ -103,16 +109,9 @@ export function xmlEncoding(
 ): string {
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
-	let head = '';
-	const end = Math.min(bytes.length, PRESCAN_BYTES);
-	for (let i = 0; i < end; i++) head += String.fromCharCode(bytes[i]);
 	const encoding =
-		labelEncoding(
-			/;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType || '')?.[1],
-		) ??
-		labelEncoding(
-			/^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i.exec(head)?.[1],
-		) ??
+		labelEncoding(HEADER_CHARSET_RE.exec(contentType || '')?.[1]) ??
+		labelEncoding(XML_ENCODING_RE.exec(prescanHead(bytes))?.[1]) ??
 		'utf-8';
 	if (encoding === 'utf-16le' || encoding === 'utf-16be') return 'utf-8';
 	if (encoding === 'x-user-defined') return 'windows-1252';
@@ -138,7 +137,9 @@ export function documentContentType(
 	contentType: string | null,
 	encoding: string,
 ): string {
-	const mime = (contentType || 'text/html').split(';')[0].trim() || 'text/html';
+	const raw = contentType || 'text/html';
+	const semi = raw.indexOf(';');
+	const mime = (semi === -1 ? raw : raw.slice(0, semi)).trim() || 'text/html';
 	return `${mime}; charset=${encoding}`;
 }
 
@@ -171,7 +172,7 @@ export function encodeShell(
 	}
 	if (encoding !== 'utf-8')
 		text = text.replace(
-			/[^\0-\x7f]/g,
+			NON_ASCII_RE,
 			(unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
 		);
 	return utf8Encoder.encode(text);
@@ -222,20 +223,11 @@ export function scriptEncoding(
 	module: boolean,
 	environment = 'utf-8',
 ): string {
-	if (
-		bytes.length >= 3 &&
-		bytes[0] === 0xef &&
-		bytes[1] === 0xbb &&
-		bytes[2] === 0xbf
-	)
-		return 'utf-8';
+	const bom = bomEncoding(bytes);
 	// a module is not decoded by a UTF-16 byte order mark (it fails to
 	// parse, natively too)
-	if (!module && bytes.length >= 2) {
-		if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
-		if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
-	}
-	const label = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType || '')?.[1];
+	if (bom && (!module || bom === 'utf-8')) return bom;
+	const label = HEADER_CHARSET_RE.exec(contentType || '')?.[1];
 	const encoding = labelEncoding(label);
 	if (
 		encoding &&
@@ -284,7 +276,12 @@ function labelEncoding(label: string | undefined): string | null {
 	if (cached !== undefined) return cached;
 	let encoding: string | null;
 	try {
-		encoding = new TextDecoder(trimmed).encoding;
+		const decoder = new TextDecoder(trimmed);
+		encoding = decoder.encoding;
+		if (!decoders.has(encoding)) {
+			if (decoders.size >= 64) decoders.clear();
+			decoders.set(encoding, decoder);
+		}
 	} catch {
 		encoding = null;
 	}
@@ -311,21 +308,30 @@ export function stylesheetEncoding(
 ): string {
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
-	const header = labelEncoding(
-		/;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType || '')?.[1],
-	);
+	const header = labelEncoding(HEADER_CHARSET_RE.exec(contentType || '')?.[1]);
 	if (header) return header;
-	if (CHARSET_RULE.every((byte, i) => bytes[i] === byte)) {
-		let label = '';
-		for (let i = CHARSET_RULE.length; i < Math.min(bytes.length, 1024); i++) {
-			if (bytes[i] === 0x22) {
-				if (bytes[i + 1] !== 0x3b) break;
-				const encoding = labelEncoding(label);
-				if (encoding === 'utf-16le' || encoding === 'utf-16be') return 'utf-8';
-				if (encoding) return encoding;
+	if (bytes.length > CHARSET_RULE.length) {
+		let matched = true;
+		for (let i = 0; i < CHARSET_RULE.length; i++) {
+			if (bytes[i] !== CHARSET_RULE[i]) {
+				matched = false;
 				break;
 			}
-			label += String.fromCharCode(bytes[i]);
+		}
+		if (matched) {
+			let label = '';
+			const end = Math.min(bytes.length, PRESCAN_BYTES);
+			for (let i = CHARSET_RULE.length; i < end; i++) {
+				if (bytes[i] === 0x22) {
+					if (bytes[i + 1] !== 0x3b) break;
+					const encoding = labelEncoding(label);
+					if (encoding === 'utf-16le' || encoding === 'utf-16be')
+						return 'utf-8';
+					if (encoding) return encoding;
+					break;
+				}
+				label += String.fromCharCode(bytes[i]);
+			}
 		}
 	}
 	return environment;

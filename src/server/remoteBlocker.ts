@@ -39,6 +39,9 @@ export interface BlockerReply {
 const ASK_MS = 2000;
 /** scriptlet rewrites kept, by their lines (as Blocker keeps them) */
 const SCRIPT_MEMO = 64;
+const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
+const ignore = () => {};
+const EMPTY_ARGS: unknown[] = [];
 
 /** the hub worker's end: answer a slot's worker on `port` from the engine `blocker()` gives */
 export function serveBlocker(
@@ -61,7 +64,11 @@ export function serveBlocker(
 			result,
 			ready: !!engine?.ready,
 		};
-		port.postMessage(reply);
+		try {
+			port.postMessage(reply);
+		} catch {
+			// port closed or reply not cloneable
+		}
 	});
 	port.start();
 }
@@ -144,6 +151,7 @@ export class RemoteBlocker implements BlockerLike {
 		this.#port = port;
 		this.#decideCache.clear();
 		port.addEventListener('message', (event) => {
+			if (this.#port !== port) return;
 			const reply = event.data as BlockerReply | null;
 			if (typeof reply !== 'object' || reply === null) return;
 			this.#ready = reply.ready === true;
@@ -157,8 +165,16 @@ export class RemoteBlocker implements BlockerLike {
 			if (this.#port === port) this.#lost();
 		});
 		port.start();
-		for (const { call } of this.#pending.values()) port.postMessage(call);
-		void this.#ask('state', []).then((st) => {
+		for (const [id, pending] of this.#pending) {
+			try {
+				port.postMessage(pending.call);
+			} catch {
+				this.#pending.delete(id);
+				clearTimeout(pending.timer);
+				pending.resolve(null);
+			}
+		}
+		void this.#ask('state', EMPTY_ARGS).then((st) => {
 			if (st && typeof st === 'object' && 'sdkShims' in st) {
 				this.#sdkShims = Boolean((st as { sdkShims?: unknown }).sdkShims);
 			}
@@ -168,14 +184,22 @@ export class RemoteBlocker implements BlockerLike {
 		this.#ready = false;
 		if (this.#renewing || !this.renew) return;
 		this.#renewing = true;
-		this.renew()
+		let next: Promise<MessagePort | null>;
+		try {
+			next = this.renew();
+		} catch {
+			this.#renewing = false;
+			return;
+		}
+		next
 			.then((port) => {
 				if (port) this.bind(port);
 			})
-			.catch(() => {})
+			.catch(ignore)
 			.finally(() => (this.#renewing = false));
 	}
 	#ask(op: BlockerOp, args: unknown[], ms = ASK_MS): Promise<unknown> {
+		if (!this.#port && !this.renew) return RESOLVED_NULL;
 		return new Promise((resolve) => {
 			const call: BlockerCall = { blocker: this.#next++, op, args };
 			const timer = setTimeout(() => {
@@ -185,7 +209,18 @@ export class RemoteBlocker implements BlockerLike {
 				this.#lost();
 			}, ms);
 			this.#pending.set(call.blocker, { call, resolve, timer });
-			this.#port?.postMessage(call);
+			if (!this.#port) {
+				this.#lost();
+				return;
+			}
+			try {
+				this.#port.postMessage(call);
+			} catch {
+				this.#pending.delete(call.blocker);
+				clearTimeout(timer);
+				resolve(null);
+				this.#lost();
+			}
 		});
 	}
 	async settled(build = true, ms = 5000): Promise<boolean> {
@@ -194,8 +229,10 @@ export class RemoteBlocker implements BlockerLike {
 	}
 	async decide(request: BlockerRequest): Promise<Decision | null> {
 		const key = `${request.url}\t${request.source}\t${request.destination}\t${request.method}\t${request.navigation ? '1' : '0'}${request.topLevel ? '1' : '0'}${request.ping ? '1' : '0'}${request.firstParty ? '1' : '0'}`;
-		if (this.#ready && this.#decideCache.has(key))
-			return this.#decideCache.get(key)!;
+		if (this.#ready) {
+			const cached = this.#decideCache.get(key);
+			if (cached !== undefined) return cached;
+		}
 		const res =
 			((await this.#ask('decide', [request])) as Decision | null) ?? null;
 		if (this.#ready) {
