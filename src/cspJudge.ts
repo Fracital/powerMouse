@@ -10,15 +10,36 @@ import { digest } from './sha';
 import { base64Standard } from './sri';
 
 const NONCE_OR_HASH = /^'(nonce-|sha(256|384|512)-)/i;
+const HASH_SOURCE_RE = /^'(sha256|sha384|sha512)-([^']*)'$/i;
+const INTEGRITY_PART_RE = /^(sha256|sha384|sha512)-([A-Za-z0-9+/_=-]+)/i;
+const WS_RE = /\s+/;
+
+function hasKeyword(sources: string[], keyword: string): boolean {
+	const len = keyword.length;
+	for (let i = 0; i < sources.length; i++) {
+		const s = sources[i];
+		if (s.length === len && s.toLowerCase() === keyword) return true;
+	}
+	return false;
+}
 
 /** whether a script or style directive's `sources` lets the page's inline code run without a nonce or hash */
 export function inlineAllowed(sources: string[], directive: string): boolean {
-	const lower = sources.map((source) => source.toLowerCase());
-	return (
-		lower.includes("'unsafe-inline'") &&
-		!sources.some((source) => NONCE_OR_HASH.test(source)) &&
-		!(directive.startsWith('script') && lower.includes("'strict-dynamic'"))
-	);
+	const isScript = directive.startsWith('script');
+	let unsafeInline = false;
+	for (let i = 0; i < sources.length; i++) {
+		const s = sources[i];
+		if (NONCE_OR_HASH.test(s)) return false;
+		if (s.length === 15 && s.toLowerCase() === "'unsafe-inline'")
+			unsafeInline = true;
+		else if (
+			isScript &&
+			s.length === 16 &&
+			s.toLowerCase() === "'strict-dynamic'"
+		)
+			return false;
+	}
+	return unsafeInline;
 }
 
 /**
@@ -30,10 +51,15 @@ export function inlineAllowed(sources: string[], directive: string): boolean {
  * codeNonce)
  */
 export function hostsApply(sources: string[]): boolean {
-	return (
-		!sources.some((source) => NONCE_OR_HASH.test(source)) &&
-		!sources.some((source) => source.toLowerCase() === "'strict-dynamic'")
-	);
+	for (let i = 0; i < sources.length; i++) {
+		const s = sources[i];
+		if (
+			NONCE_OR_HASH.test(s) ||
+			(s.length === 16 && s.toLowerCase() === "'strict-dynamic'")
+		)
+			return false;
+	}
+	return true;
 }
 
 /** what `codeAllows` is asked of a piece of the page's own code */
@@ -67,24 +93,26 @@ export interface CodeItem {
 export function codeAllows(
 	sources: string[],
 	directive: string,
-	item: CodeItem = {},
+	item?: CodeItem,
 ): boolean {
-	const lower = sources.map((source) => source.toLowerCase());
 	// code made from a string: only 'unsafe-eval' (and 'wasm-unsafe-eval' for
 	// WebAssembly compilation) lets it run
 	if (directive === 'script-src' || directive === 'style-src') {
-		if (lower.includes("'unsafe-eval'")) return true;
-		return !!item.wasm && lower.includes("'wasm-unsafe-eval'");
+		if (hasKeyword(sources, "'unsafe-eval'")) return true;
+		return !!item?.wasm && hasKeyword(sources, "'wasm-unsafe-eval'");
 	}
 	const attr = directive.endsWith('-attr');
 	const script = directive.startsWith('script');
-	const { url = null, text = null, nonce = null, self } = item;
+	const url = item?.url ?? null;
+	const text = item?.text ?? null;
+	const nonce = item?.nonce ?? null;
+	const self = item?.self;
 	// 'strict-dynamic' (script-src-elem only): a script the page inserts
 	// through the DOM is let through whether inline or external (trust
 	// propagates from the running script), host sources and 'unsafe-inline'
 	// are ignored, and the parser's and document.write's need a nonce or hash
-	if (script && !attr && lower.includes("'strict-dynamic'")) {
-		if (!item.parser) return true;
+	if (script && !attr && hasKeyword(sources, "'strict-dynamic'")) {
+		if (!item?.parser) return true;
 		if (nonce && sources.includes(`'nonce-${nonce}'`)) return true;
 		if (url === null) return text !== null && hashMatches(sources, text);
 		return !!item.integrity && integrityMatches(sources, item.integrity);
@@ -97,32 +125,34 @@ export function codeAllows(
 		// a handler or style attribute is let through by its hash only with
 		// 'unsafe-hashes'; a script or style element's by its hash alone
 		if (attr)
-			return lower.includes("'unsafe-hashes'") && hashMatches(sources, text);
+			return (
+				hasKeyword(sources, "'unsafe-hashes'") && hashMatches(sources, text)
+			);
 		return hashMatches(sources, text);
 	}
 	// an external script or style, named by its URL
 	if (nonce && sources.includes(`'nonce-${nonce}'`)) return true;
-	if (script && item.integrity && integrityMatches(sources, item.integrity))
+	if (script && item?.integrity && integrityMatches(sources, item.integrity))
 		return true;
 	return sourcesMatch(sources, url, self ?? url);
 }
 
 /** whether one of `sources` is a hash of `text` (its UTF-8 bytes; base64 or base64url) */
 export function hashMatches(sources: string[], text: string): boolean {
-	const hashes = sources.filter((source) =>
-		/^'sha(256|384|512)-/i.test(source),
-	);
-	if (!hashes.length) return false;
-	const made = new Map<string, string>();
-	return hashes.some((source) => {
-		const [, algorithm, value] = /^'(sha256|sha384|sha512)-([^']*)'$/i.exec(
-			source,
-		) ?? ['', '', ''];
-		if (!algorithm) return false;
-		const name = algorithm.toLowerCase() as 'sha256' | 'sha384' | 'sha512';
-		if (!made.has(name)) made.set(name, digest(name, text));
-		return made.get(name) === base64Standard(value);
-	});
+	let made: Map<string, string> | null = null;
+	for (let i = 0; i < sources.length; i++) {
+		const match = HASH_SOURCE_RE.exec(sources[i]);
+		if (!match) continue;
+		const name = match[1].toLowerCase() as 'sha256' | 'sha384' | 'sha512';
+		let expected = made?.get(name);
+		if (expected === undefined) {
+			expected = digest(name, text);
+			if (!made) made = new Map();
+			made.set(name, expected);
+		}
+		if (expected === base64Standard(match[2])) return true;
+	}
+	return false;
 }
 
 /** whether one of `sources` is a hash an `integrity` attribute's metadata names */
@@ -130,20 +160,23 @@ export function integrityMatches(
 	sources: string[],
 	integrity: string,
 ): boolean {
-	const wanted = new Set(
-		sources
-			.map((source) => /^'(sha256|sha384|sha512)-([^']*)'$/i.exec(source))
-			.filter((match) => match !== null)
-			.map(
-				(match) => `${match![1].toLowerCase()}-${base64Standard(match![2])}`,
-			),
-	);
-	return integrity
-		.split(/\s+/)
-		.map((part) => /^(sha256|sha384|sha512)-([A-Za-z0-9+/_=-]+)/i.exec(part))
-		.some(
-			(match) =>
-				match !== null &&
-				wanted.has(`${match[1].toLowerCase()}-${base64Standard(match[2])}`),
-		);
+	if (!integrity || !sources.length) return false;
+	let wanted: Set<string> | null = null;
+	for (let i = 0; i < sources.length; i++) {
+		const match = HASH_SOURCE_RE.exec(sources[i]);
+		if (!match) continue;
+		if (!wanted) wanted = new Set();
+		wanted.add(`${match[1].toLowerCase()}-${base64Standard(match[2])}`);
+	}
+	if (!wanted) return false;
+	const parts = integrity.split(WS_RE);
+	for (let i = 0; i < parts.length; i++) {
+		const match = INTEGRITY_PART_RE.exec(parts[i]);
+		if (
+			match &&
+			wanted.has(`${match[1].toLowerCase()}-${base64Standard(match[2])}`)
+		)
+			return true;
+	}
+	return false;
 }

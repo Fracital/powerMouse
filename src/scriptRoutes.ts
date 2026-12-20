@@ -92,8 +92,11 @@ export function routeImport(
 ): string {
 	if (moduleType === 'json') return routeBinary(resource);
 	if (moduleType === 'css') return routeURL('css', resource);
-	if (importKind !== null && /^https?:$/.test(resource.url.protocol))
-		return routeURL(importKind, resource);
+	if (importKind !== null) {
+		const proto = resource.url.protocol;
+		if (proto === 'http:' || proto === 'https:')
+			return routeURL(importKind, resource);
+	}
 	return routeJS(resource, base, config, type);
 }
 
@@ -140,6 +143,8 @@ export const BARE_SPECIFIER = /^(?!\/|\.\.?\/|[a-z][a-z0-9+.-]*:)/i;
 /** a relative URL-like specifier: starting with `/`, `./`, `../` */
 export const RELATIVE_SPECIFIER = /^(?:\/|\.\.?\/)/;
 
+const TAB_NL_RE = /[\t\n\r]/g;
+
 /**
  * A module specifier as the URL parser reads it before deciding its shape:
  * the parser removes every tab, newline and carriage return and trims
@@ -150,9 +155,22 @@ export const RELATIVE_SPECIFIER = /^(?:\/|\.\.?\/)/;
  * origin.
  */
 export function stripSpecifier(specifier: string): string {
-	return specifier
-		.replace(/[\t\n\r]/g, '')
-		.replace(/^[\0-\x20]+|[\0-\x20]+$/g, '');
+	let hasTabNl = false;
+	for (let i = 0; i < specifier.length; i++) {
+		const code = specifier.charCodeAt(i);
+		if (code === 9 || code === 10 || code === 13) {
+			hasTabNl = true;
+			break;
+		}
+	}
+	const stripped = hasTabNl ? specifier.replace(TAB_NL_RE, '') : specifier;
+	let start = 0;
+	let end = stripped.length;
+	while (start < end && stripped.charCodeAt(start) <= 0x20) start++;
+	while (end > start && stripped.charCodeAt(end - 1) <= 0x20) end--;
+	return start === 0 && end === stripped.length
+		? stripped
+		: stripped.slice(start, end);
 }
 
 /** `react`, `#private`, `@scope/pkg`: not a URL, resolved by an import map */
@@ -201,5 +219,8 @@ export function parsedSpeculationRules(text: string): string | null {
 }
 
 /** whether a script's `type` makes it speculation rules */
-export const isSpeculationRules = (type: string | null) =>
-	(type || '').trim().toLowerCase() === 'speculationrules';
+export const isSpeculationRules = (type: string | null): boolean => {
+	if (!type || type.length < 16) return false;
+	if (type === 'speculationrules') return true;
+	return type.trim().toLowerCase() === 'speculationrules';
+};
