@@ -75,19 +75,21 @@ function flipUUID(rest: string, key: string): string {
 
 /** a page-origin blob: URL as the proxy's; anything else as it is */
 export function proxyBlobURL(url: string): string {
+	if (!blobOrigins || !url.startsWith('blob:')) return url;
 	// (an extension's page reads its own as Chrome's, chrome-extension://:
 	// src/extensions/runtime/present.ts)
 	const extension = /^blob:chrome-extension:\/\/([a-p]{32})\//.exec(url);
-	if (extension && blobOrigins?.page === `https://${extension[1]}.invalid`)
+	if (extension && blobOrigins.page === `https://${extension[1]}.invalid`)
 		url = `blob:${blobOrigins.page}${url.slice(56)}`;
-	if (!blobOrigins || !url.startsWith(`blob:${blobOrigins.page}/`)) return url;
+	if (!url.startsWith(`blob:${blobOrigins.page}/`)) return url;
 	const rest = url.slice(blobOrigins.page.length + 5);
 	return `blob:${blobOrigins.proxy}${blobOrigins.flip ? flipUUID(rest, blobOrigins.flip) : rest}`;
 }
 
 /** a proxy-origin blob: URL as the page's; anything else as it is */
 export function pageBlobURL(url: string): string {
-	if (!blobOrigins || !url.startsWith(`blob:${blobOrigins.proxy}/`)) return url;
+	if (!blobOrigins || !url.startsWith('blob:')) return url;
+	if (!url.startsWith(`blob:${blobOrigins.proxy}/`)) return url;
 	const rest = url.slice(blobOrigins.proxy.length + 5);
 	return `blob:${blobOrigins.page}${blobOrigins.flip ? flipUUID(rest, blobOrigins.flip) : rest}`;
 }
@@ -279,7 +281,7 @@ export function routeURL(resourceType: string, url: StompURL) {
 	const real = routeScopes.size
 		? unwrapRoute(url.url, url.codec, url.directory)
 		: null;
-	if (real) url = new StompURL(real, url);
+	if (real) url = StompURL.from(real, url);
 
 	// what a renderer's memory cache keeps carries its document's site's
 	// mark (src/memoryMark.ts)
@@ -372,7 +374,7 @@ export function routeRefused(resource: StompURL, eventSource = false) {
 		eventSource ? REFUSED_SOURCE_ROUTE : REFUSED_ROUTE,
 		ROUTE_PROTOCOLS.includes(resource.url.protocol)
 			? resource
-			: new StompURL(new URL('http://refused.invalid/'), resource),
+			: StompURL.from(new URL('http://refused.invalid/'), resource),
 	);
 }
 
@@ -590,8 +592,15 @@ export function parseRoutedURL(
 		throw new Error('Invalid route');
 	}
 
-	const [marked, integrity] = splitIntegrityMark(path.slice(0, split));
-	const [resource, cacheMark] = splitCacheMark(marked);
+	const rawKind = path.slice(0, split);
+	let resource = rawKind;
+	let integrity = '';
+	let cacheMark = '';
+	if (rawKind.indexOf(';') !== -1) {
+		const [marked, sri] = splitIntegrityMark(rawKind);
+		integrity = sri;
+		[resource, cacheMark] = splitCacheMark(marked);
+	}
 	// every codec escapes `?`, so a literal one starts a query the browser put
 	// after the route: a GET form submitted to a document's own address (a
 	// form without an action) replaces that URL's query with its fields
@@ -610,8 +619,8 @@ export function parseRoutedURL(
 	} else url.hash = '';
 
 	return {
-		resource: resource,
-		url: new StompURL(url, codec, directory),
+		resource,
+		url: StompURL.of(url, codec, directory),
 		integrity,
 		cacheMark,
 	};

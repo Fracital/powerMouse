@@ -63,7 +63,10 @@ type Kind = 'html' | 'xml' | 'json' | 'plain' | 'other';
 
 /** the MIME type's essence, lower case ('' when the header has none) */
 function essence(headers: Headers): string {
-	return (headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+	const raw = headers.get('content-type');
+	if (!raw) return '';
+	const semi = raw.indexOf(';');
+	return (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
 }
 function kindOf(type: string): Kind {
 	if (type === 'text/html') return 'html';
@@ -102,39 +105,43 @@ export function orbByHeaders(
 	const kind = kindOf(type);
 	const listed = kind === 'html' || kind === 'xml' || kind === 'json';
 	if (status === 206 && listed) return 'block';
-	const nosniff =
-		headers
-			.get('x-content-type-options')
-			?.split(',')[0]
-			.trim()
-			.toLowerCase() === 'nosniff';
+	const xcto = headers.get('x-content-type-options');
+	let nosniff = false;
+	if (xcto) {
+		const comma = xcto.indexOf(',');
+		nosniff =
+			(comma < 0 ? xcto : xcto.slice(0, comma)).trim().toLowerCase() ===
+			'nosniff';
+	}
 	if (nosniff && (listed || kind === 'plain')) return 'block';
 	return 'sniff';
 }
 
-const starts = (bytes: Uint8Array, ...signature: number[]) =>
-	signature.every((byte, index) => byte < 0 || bytes[index] === byte);
 /** an image, a sound or a video, by its first bytes */
 export function orbMedia(bytes: Uint8Array): boolean {
+	const b0 = bytes[0];
+	const b1 = bytes[1];
+	const b2 = bytes[2];
+	const b3 = bytes[3];
 	return (
-		starts(bytes, 0x89, 0x50, 0x4e, 0x47) || // PNG
-		starts(bytes, 0xff, 0xd8, 0xff) || // JPEG
-		starts(bytes, 0x47, 0x49, 0x46, 0x38) || // GIF
-		starts(bytes, 0x42, 0x4d) || // BMP
-		starts(bytes, 0x00, 0x00, 0x01, 0x00) || // ICO
-		starts(bytes, 0x00, 0x00, 0x02, 0x00) || // CUR
-		starts(bytes, 0x52, 0x49, 0x46, 0x46) || // RIFF: WebP, WAV, AVI
-		starts(bytes, 0x4f, 0x67, 0x67, 0x53) || // Ogg
-		starts(bytes, 0x1a, 0x45, 0xdf, 0xa3) || // WebM, Matroska
-		starts(bytes, 0x49, 0x44, 0x33) || // MP3 with ID3
-		starts(bytes, 0x66, 0x4c, 0x61, 0x43) || // FLAC
-		starts(bytes, -1, -1, -1, -1, 0x66, 0x74, 0x79, 0x70) || // MP4, AVIF
+		(b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) || // PNG
+		(b0 === 0xff && b1 === 0xd8 && b2 === 0xff) || // JPEG
+		(b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) || // GIF
+		(b0 === 0x42 && b1 === 0x4d) || // BMP
+		(b0 === 0x00 && b1 === 0x00 && b2 === 0x01 && b3 === 0x00) || // ICO
+		(b0 === 0x00 && b1 === 0x00 && b2 === 0x02 && b3 === 0x00) || // CUR
+		(b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) || // RIFF: WebP, WAV, AVI
+		(b0 === 0x4f && b1 === 0x67 && b2 === 0x67 && b3 === 0x53) || // Ogg
+		(b0 === 0x1a && b1 === 0x45 && b2 === 0xdf && b3 === 0xa3) || // WebM, Matroska
+		(b0 === 0x49 && b1 === 0x44 && b2 === 0x33) || // MP3 with ID3
+		(b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) || // FLAC
+		(bytes[4] === 0x66 &&
+			bytes[5] === 0x74 &&
+			bytes[6] === 0x79 &&
+			bytes[7] === 0x70) || // MP4, AVIF
 		// an MPEG audio frame (MP3 without ID3, AAC in ADTS): eleven sync
 		// bits and a layer; 0xFF 0xFE is UTF-16's byte order mark, not sound
-		(bytes[0] === 0xff &&
-			(bytes[1] & 0xe0) === 0xe0 &&
-			bytes[1] !== 0xfe &&
-			bytes[1] !== 0xff)
+		(b0 === 0xff && (b1 & 0xe0) === 0xe0 && b1 !== 0xfe && b1 !== 0xff)
 	);
 }
 
@@ -188,8 +195,13 @@ export function orbSniff(
 	const type = essence(headers);
 	if (type === '') return false;
 	if (/^(?:audio|image|video)\//.test(type)) return true;
-	let text = '';
-	for (let i = 0; i < head.length; i++) text += String.fromCharCode(head[i]);
+	let text: string;
+	if (head.length <= 4096) {
+		text = String.fromCharCode.apply(null, head as unknown as number[]);
+	} else {
+		text = '';
+		for (let i = 0; i < head.length; i++) text += String.fromCharCode(head[i]);
+	}
 	// a byte order mark is not content
 	text = text.replace(/^(?:\xef\xbb\xbf|\xfe\xff|\xff\xfe)/, '');
 	switch (kindOf(type)) {
