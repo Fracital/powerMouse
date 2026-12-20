@@ -97,7 +97,7 @@ const taken = (() => {
 const RETOLD_MS = 5_000;
 
 let port: MessagePort | null = null;
-let recent: (LoadGrantMessage & { at: number })[] = [];
+const recent: (LoadGrantMessage & { at: number })[] = [];
 /** this bundle's own, or the one it goes through; undefined until asked */
 let source: LoadSource | null | undefined;
 let first: Client | null = null;
@@ -108,13 +108,23 @@ const heard: Record<string, IdentityHeard> = Object.create(null);
 
 const ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const TOKEN_BYTES = new Uint8Array(22);
+const EMPTY: unknown[] = [];
+const ABOUT_BLANK_RE = /^about:blank([?#]|$)/;
+
+function trimRecent(since: number) {
+	let write = 0;
+	for (let i = 0; i < recent.length; i++)
+		if (recent[i].at >= since) recent[write++] = recent[i];
+	recent.length = write;
+}
 
 /** a token: 22 random characters of base64url (132 bits) */
 function mint(): string {
-	const bytes = new Uint8Array(22);
-	taken!.random(bytes);
+	taken!.random(TOKEN_BYTES);
 	let text = '';
-	for (let i = 0; i < bytes.length; i++) text += ALPHABET[bytes[i] & 63];
+	for (let i = 0; i < TOKEN_BYTES.length; i++)
+		text += ALPHABET[TOKEN_BYTES[i] & 63];
 	return text;
 }
 
@@ -131,18 +141,18 @@ function open(directory: string, answer?: string): boolean {
 		const controller = Reflect.apply(
 			taken.controllerOf,
 			taken.container,
-			[],
+			EMPTY,
 		) as ServiceWorker | null;
 		if (!controller) return false;
 		const channel = new taken.Channel();
-		const mine = Reflect.apply(taken.port1Of, channel, []) as MessagePort;
-		const theirs = Reflect.apply(taken.port2Of, channel, []) as MessagePort;
+		const mine = Reflect.apply(taken.port1Of, channel, EMPTY) as MessagePort;
+		const theirs = Reflect.apply(taken.port2Of, channel, EMPTY) as MessagePort;
 		if (port === null) port = mine;
 		Reflect.apply(taken.listen, mine, [
 			'message',
 			(event: MessageEvent) => {
 				if (port === mine) {
-					const data = Reflect.apply(taken.dataOf, event, []) as unknown;
+					const data = Reflect.apply(taken.dataOf, event, EMPTY) as unknown;
 					// a FedCM endpoint's body, for the flow that waits for it
 					// (own values only: the message's prototypes are the page's)
 					const read =
@@ -187,13 +197,12 @@ function open(directory: string, answer?: string): boolean {
 					return;
 				}
 				port = mine;
-				const since = taken.now() - RETOLD_MS;
-				recent = recent.filter((grant) => grant.at >= since);
+				trimRecent(taken.now() - RETOLD_MS);
 				for (const { token, url, load } of recent)
-					Reflect.apply(taken.portPost, mine, [{ token, url, load }, []]);
+					Reflect.apply(taken.portPost, mine, [{ token, url, load }, EMPTY]);
 			},
 		]);
-		Reflect.apply(taken.portStart, mine, []);
+		Reflect.apply(taken.portStart, mine, EMPTY);
 		Reflect.apply(taken.workerPost, controller, [
 			{
 				[LOAD_CHANNEL]:
@@ -211,11 +220,10 @@ function announce(url: string, load: string): string | null {
 	if (!taken || !port) return null;
 	try {
 		const token = mint();
-		Reflect.apply(taken.portPost, port, [{ token, url, load }, []]);
+		Reflect.apply(taken.portPost, port, [{ token, url, load }, EMPTY]);
 		const at = taken.now();
 		recent.push({ token, url, load, at });
-		if (recent.length > 64)
-			recent = recent.filter((grant) => grant.at >= at - RETOLD_MS);
+		if (recent.length > 64) trimRecent(at - RETOLD_MS);
 		return token;
 	} catch (error) {
 		return null;
@@ -251,7 +259,7 @@ export function initLoads(client: Client) {
 		// the worker's, not one the page dispatched (isTrusted is the
 		// event's own, and cannot be redefined)
 		if (!event.isTrusted) return;
-		const data = Reflect.apply(taken.dataOf, event, []) as unknown;
+		const data = Reflect.apply(taken.dataOf, event, EMPTY) as unknown;
 		if (typeof data !== 'object' || data === null) return;
 		// own values only: the message is the worker's, its prototypes
 		// are the page's
@@ -277,8 +285,8 @@ export function initLoads(client: Client) {
 		if (!event.isTrusted || (event as PageTransitionEvent).persisted || !port)
 			return;
 		try {
-			Reflect.apply(taken.portPost, port, [null, []]);
-			Reflect.apply(taken.portClose, port, []);
+			Reflect.apply(taken.portPost, port, [null, EMPTY]);
+			Reflect.apply(taken.portClose, port, EMPTY);
 		} catch (error) {
 			// ignore
 		}
@@ -322,7 +330,7 @@ export function loadFetch(
 	client: Client,
 	url: string,
 	load: string,
-	init: RequestInit = {},
+	init?: RequestInit,
 ): Promise<Response> {
 	const from = loadSource();
 	const token = from
@@ -335,13 +343,12 @@ export function loadFetch(
 	// the grant's token rides alongside the caller's headers (a request that
 	// names a load still sends its own Accept, Content-Type and the rest); every
 	// caller passes a plain header record or none
-	init = { ...init, headers: { ...init.headers, [LOAD_HEADER]: token } };
+	init = { ...init, headers: { ...init?.headers, [LOAD_HEADER]: token } };
 	// from another document's realm the referrer would be that document's
 	// URL: an about:blank document's own strips to none (Client.routedFetch)
 	if (from.client !== client)
 		try {
-			if (/^about:blank([?#]|$)/.test(client.global.location.href))
-				init.referrer = '';
+			if (ABOUT_BLANK_RE.test(client.global.location.href)) init.referrer = '';
 		} catch (error) {
 			// a window being torn down: as the realm's
 		}
