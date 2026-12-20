@@ -105,6 +105,8 @@ export interface JarPort {
 export const JAR_CHECK_MS = 500;
 /** the most handshakes' ports kept: one for each host page open at once, and some */
 const JAR_PORTS_KEPT = 16;
+const returnTrue = () => true;
+const returnFalse = () => false;
 
 /**
  * The host's jar as a slot's worker asks it. A slot's worker serves every
@@ -144,6 +146,10 @@ export class RemoteJar implements JarDB {
 			const pending = this.#pending.get(data.jar);
 			if (!pending) return;
 			this.#pending.delete(data.jar);
+			if (!this.#pending.size && this.#checking !== undefined) {
+				clearTimeout(this.#checking);
+				this.#checking = undefined;
+			}
 			if (data.error === undefined) pending.resolve(data.result);
 			else pending.reject(new Error(data.error));
 		});
@@ -181,14 +187,17 @@ export class RemoteJar implements JarDB {
 	 * come back, and a new handshake asks again anyway)
 	 */
 	async #check(asked: number) {
-		const late = [...this.#pending.keys()].some((jar) => jar < asked);
+		const oldest = this.#pending.keys().next().value;
+		const late = oldest !== undefined && oldest < asked;
 		if (late && this.#current) {
 			const asking = this.#current;
-			if (!(await asking.alive().catch(() => true))) {
+			if (!(await asking.alive().catch(returnTrue))) {
 				let open: JarPort | null = null;
-				for (const other of [...this.#ports].reverse()) {
+				const snapshot = this.#ports.slice();
+				for (let i = snapshot.length - 1; i >= 0; i--) {
+					const other = snapshot[i];
 					if (other === asking) continue;
-					if (await other.alive().catch(() => false)) {
+					if (await other.alive().catch(returnFalse)) {
 						open = other;
 						break;
 					}

@@ -66,6 +66,9 @@ const SERVED_KEPT = 4096;
 const challenges = new Map<string, { nonce: string; at: number }>();
 /** how long a challenge stands before another may be sent */
 const CHALLENGE_MS = 5_000;
+const MATCH_WINDOWS = { type: 'window' } as const;
+const ignore = () => {};
+let sweeping = false;
 
 /** a URL as two requests for it compare: absolute, without its fragment */
 function comparable(url: string): string | null {
@@ -78,8 +81,8 @@ function comparable(url: string): string | null {
 	}
 }
 
-function forget(token: string) {
-	const grant = grants.get(token);
+function forget(token: string, known?: Grant) {
+	const grant = known ?? grants.get(token);
 	if (!grant) return;
 	grants.delete(token);
 	const count = (perClient.get(grant.client) ?? 1) - 1;
@@ -98,6 +101,7 @@ function announce(client: string, data: unknown) {
 		!message ||
 		typeof message !== 'object' ||
 		typeof message.token !== 'string' ||
+		message.token.length !== 22 ||
 		!TOKEN.test(message.token) ||
 		typeof message.url !== 'string' ||
 		message.url.length > URL_MAX ||
@@ -127,15 +131,18 @@ function announce(client: string, data: unknown) {
 	}
 	for (const [kept, entry] of grants) {
 		if (entry.expires > now) break;
-		forget(kept);
+		forget(kept, entry);
 	}
 	if ((perClient.get(client) ?? 0) >= GRANTS_PER_CLIENT)
 		for (const [kept, entry] of grants)
 			if (entry.client === client) {
-				forget(kept);
+				forget(kept, entry);
 				break;
 			}
-	if (grants.size >= GRANTS_KEPT) forget(grants.keys().next().value!);
+	if (grants.size >= GRANTS_KEPT) {
+		const first = grants.entries().next().value;
+		if (first) forget(first[0], first[1]);
+	}
 	grants.set(token, grant);
 	perClient.set(client, (perClient.get(client) ?? 0) + 1);
 }
@@ -191,7 +198,7 @@ export function openLoadChannel(
 	port.start();
 	// the inject uses a channel it opened again only once it hears this
 	port.postMessage(true);
-	if (channels.size > CHANNELS_KEPT) sweepChannels().catch(() => {});
+	if (channels.size > CHANNELS_KEPT && !sweeping) sweepChannels().catch(ignore);
 	return true;
 }
 
@@ -205,18 +212,22 @@ export function tellLoadClient(client: string, message: unknown): boolean {
 
 /** close the channels of clients that are gone */
 async function sweepChannels() {
-	const list = await (
-		self as unknown as ServiceWorkerGlobalScope
-	).clients.matchAll({
-		type: 'window',
-	});
-	const alive = new Set<string>();
-	for (const client of list) alive.add(client.id);
-	for (const [client, port] of channels)
-		if (!alive.has(client)) {
-			port.close();
-			channels.delete(client);
-		}
+	if (sweeping) return;
+	sweeping = true;
+	try {
+		const list = await (
+			self as unknown as ServiceWorkerGlobalScope
+		).clients.matchAll(MATCH_WINDOWS);
+		const alive = new Set<string>();
+		for (let i = 0; i < list.length; i++) alive.add(list[i].id);
+		for (const [client, port] of channels)
+			if (!alive.has(client)) {
+				port.close();
+				channels.delete(client);
+			}
+	} finally {
+		sweeping = false;
+	}
 }
 
 const NONCE_ALPHABET =
@@ -254,7 +265,7 @@ function ask(client: string): boolean {
 		.then((found) =>
 			found?.postMessage({ [SW_REVIVE]: { load: challenge.nonce } }),
 		)
-		.catch(() => {});
+		.catch(ignore);
 	return true;
 }
 
@@ -270,10 +281,11 @@ export async function takeLoadGrant(
 	client: string | undefined,
 	url: string,
 ): Promise<string | null> {
-	if (header === null || !client || !TOKEN.test(header)) return null;
+	if (header === null || !client || header.length !== 22 || !TOKEN.test(header))
+		return null;
 	if (spent.has(header)) return null;
 	let grant = grants.get(header) ?? null;
-	if (grant) forget(header);
+	if (grant) forget(header, grant);
 	else if ((channels.has(client) || ask(client)) && !waiting.has(header))
 		grant = await new Promise<Grant | null>((resolve) => {
 			const timer = setTimeout(() => {
