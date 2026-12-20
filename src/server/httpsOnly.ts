@@ -39,7 +39,10 @@ function remember<T extends { expires: number }>(
 	now: number,
 ) {
 	if (map.size) {
-		for (const [old, entry] of map) if (entry.expires <= now) map.delete(old);
+		for (const [old, entry] of map) {
+			if (entry.expires <= now) map.delete(old);
+			else break;
+		}
 		map.delete(key);
 		if (map.size >= MOST) map.delete(map.keys().next().value!);
 	}
@@ -48,7 +51,7 @@ function remember<T extends { expires: number }>(
 
 /** the strict upgrade of the page at `from` went to the route `routed` */
 export function rememberHttpsOnlyUpgrade(routed: string, from: string) {
-	const now = Date.now();
+	const now = performance.now();
 	remember(
 		upgrades,
 		withoutHash(routed),
@@ -60,8 +63,14 @@ export function rememberHttpsOnlyUpgrade(routed: string, from: string) {
 /** the http URL whose strict upgrade the route `routed` is, else null */
 export function httpsOnlyUpgradeOf(routed: string): string | null {
 	if (!upgrades.size) return null;
-	const entry = upgrades.get(withoutHash(routed));
-	return entry && entry.expires > Date.now() ? entry.from : null;
+	const key = withoutHash(routed);
+	const entry = upgrades.get(key);
+	if (!entry) return null;
+	if (entry.expires <= performance.now()) {
+		upgrades.delete(key);
+		return null;
+	}
+	return entry.from;
 }
 
 /**
@@ -73,7 +82,7 @@ export function takeHttpsOnlyOffer(token: string): string | null {
 	const entry = offers.get(token);
 	if (!entry) return null;
 	offers.delete(token);
-	return entry.expires > Date.now() ? entry.host : null;
+	return entry.expires > performance.now() ? entry.host : null;
 }
 
 const withoutHash = (url: string) => {
@@ -81,27 +90,49 @@ const withoutHash = (url: string) => {
 	return at < 0 ? url : url.slice(0, at);
 };
 
-const HTML_ENTITIES: Record<string, string> = {
-	'&': '&amp;',
-	'<': '&lt;',
-	'>': '&gt;',
-	'"': '&quot;',
-	"'": '&#39;',
-};
+function hostOf(from: string): string {
+	try {
+		return new URL(from).hostname;
+	} catch {
+		return '';
+	}
+}
+
+const HTML_ENTITIES: Record<string, string> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
+		'&': '&amp;',
+		'<': '&lt;',
+		'>': '&gt;',
+		'"': '&quot;',
+		"'": '&#39;',
+	},
+);
 const HTML_RE = /[&<>"']/g;
 const LITERAL_RE = /[<>&\u2028\u2029]/g;
 const TOKEN_BYTES = new Uint8Array(16);
 const HEX = '0123456789abcdef';
+const PAGE_RESPONSE_INIT: ResponseInit = {
+	status: 200,
+	headers: {
+		'content-type': 'text/html; charset=utf-8',
+		'cache-control': 'no-store',
+	},
+};
 
-const escapeHTML = (text: string) =>
-	text.replace(HTML_RE, (c) => HTML_ENTITIES[c]!);
+const escapeChar = (c: string) => HTML_ENTITIES[c]!;
+const escapeHTML = (text: string) => text.replace(HTML_RE, escapeChar);
+
+const escapeLiteralChar = (c: string) =>
+	`\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
 
 /** a value in the page's script: nothing in it ends the script element */
-const literal = (value: unknown) =>
-	JSON.stringify(value).replace(
-		LITERAL_RE,
-		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-	);
+const literal = (value: unknown) => {
+	const raw = JSON.stringify(value);
+	return raw === undefined
+		? 'undefined'
+		: raw.replace(LITERAL_RE, escapeLiteralChar);
+};
 
 function token(): string {
 	crypto.getRandomValues(TOKEN_BYTES);
@@ -125,14 +156,20 @@ export function httpsOnlyPage(
 	proceed: string,
 	client?: string,
 ): Response {
-	const host = new URL(from).hostname;
-	const offer = token();
-	const now = Date.now();
-	remember(offers, offer, { host, expires: now + KEPT_MS }, now);
+	const host = hostOf(from);
+	let offer = '';
+	if (host) {
+		offer = token();
+		const now = performance.now();
+		remember(offers, offer, { host, expires: now + KEPT_MS }, now);
+	}
 	const script = `<script>(() => {
 	const called = window[${literal(CALLED_KEY)}];
 	const port = called && called.port;
+	let going = false;
 	const go = async () => {
+		if (going) return;
+		going = true;
 		try {
 			await fetch(${literal(proceed)}, { method: 'POST', body: ${literal(offer)} });
 		} catch (error) {}
@@ -150,12 +187,6 @@ export function httpsOnlyPage(
 })();</script>`;
 	return new Response(
 		`<!doctype html><html dir="ltr" lang="en"><head><meta charset="utf-8"><meta name="viewport" content="initial-scale=1, minimum-scale=1, width=device-width">${errorReportScript(from, client)}${script}<title>Connection is not secure</title><style>body{font-family:system-ui,sans-serif;color:#202124;margin:0;padding:14vh 24px 0}main{max-width:600px;margin:0 auto}h1{font-size:1.6em;font-weight:normal;line-height:1.25}p{line-height:1.6;font-size:15px}.nav{display:flex;gap:12px;justify-content:flex-end;margin-top:48px}button{font:inherit;font-size:14px;border-radius:4px;padding:8px 16px;cursor:pointer}#primary-button{background:#1a73e8;color:#fff;border:0}#proceed-button{background:#fff;color:#1a73e8;border:1px solid #dadce0}</style></head><body><main><h1>Connection is not secure</h1><p>The site&rsquo;s shields require HTTPS, and <strong>${escapeHTML(host)}</strong> does not support a secure connection. Attackers could see or change what you send to and get from this site.</p><div class="nav"><button id="proceed-button" type="button">Continue to site</button><button id="primary-button" type="button">Go back</button></div></main></body></html>`,
-		{
-			status: 200,
-			headers: {
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'no-store',
-			},
-		},
+		PAGE_RESPONSE_INIT,
 	);
 }
