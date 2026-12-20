@@ -30,17 +30,20 @@ const ESCAPES: Record<string, string> = Object.assign(Object.create(null), {
 	'\u2029': '\\u2029',
 });
 const escapeChar = (c: string) => ESCAPES[c]!;
+const ignore = () => {};
+
+const scriptLiteral = (value: unknown) => {
+	const raw = JSON.stringify(value);
+	return raw === undefined ? 'undefined' : raw.replace(UNSAFE, escapeChar);
+};
 
 const HEAD_TAG_RE = /<head[^>]*>/i;
-const NAVIGATE_KEY = JSON.stringify(NAVIGATE);
+const NAVIGATE_KEY = scriptLiteral(NAVIGATE);
 const NO_STORE: RequestInit = { cache: 'no-store' };
 const ERROR_HEADERS = {
 	'content-type': 'text/html; charset=utf-8',
 	'cache-control': 'no-store',
 };
-
-const scriptLiteral = (value: unknown) =>
-	JSON.stringify(value).replace(UNSAFE, escapeChar);
 
 /**
  * The script a page the worker answers a failed document with runs in its
@@ -58,22 +61,14 @@ const scriptLiteral = (value: unknown) =>
  * function: the page's own classic scripts share the global scope.
  */
 export function errorReportScript(url: string, client?: string): string {
-	const info: NavigateInfo = client
-		? {
-				url,
-				title: '',
-				canGoBack: null,
-				canGoForward: null,
-				icon: null,
-				client,
-			}
-		: {
-				url,
-				title: '',
-				canGoBack: null,
-				canGoForward: null,
-				icon: null,
-			};
+	const info: NavigateInfo = {
+		url,
+		title: '',
+		canGoBack: null,
+		canGoForward: null,
+		icon: null,
+	};
+	if (client) info.client = client;
 	const message = client
 		? { [NAVIGATE]: info, [CLIENT_ID]: client }
 		: { [NAVIGATE]: info };
@@ -125,10 +120,13 @@ export async function hostErrorPage(
 		const target = new URL(config.errorPage, location.origin);
 		if (target.origin !== location.origin) return null;
 		const response = await fetch(target.href, NO_STORE);
-		if (!response.ok) return null;
+		if (!response.ok) {
+			void response.body?.cancel().catch(ignore);
+			return null;
+		}
 		const html = await response.text();
 		// under the deployment's name for it (names.error, default stompError)
-		const script = `<script>globalThis[${JSON.stringify(
+		const script = `<script>globalThis[${scriptLiteral(
 			helperNames(config).error,
 		)}] = ${scriptLiteral(info)};</script>${
 			report ? errorReportScript(info.url, report.client) : ''

@@ -52,6 +52,7 @@ interface Challenge {
 
 interface Entry {
 	origin: string;
+	hostname: string;
 	realm: string;
 	scheme: Challenge['scheme'];
 	identity: Identity;
@@ -126,9 +127,18 @@ const utf8 = (text: string) => encoder.encode(text);
 
 /** the Basic Authorization value for `identity`, as UTF-8 */
 function basic({ user, password }: Identity): string {
-	let binary = '';
-	for (const byte of utf8(`${user}:${password}`))
-		binary += String.fromCharCode(byte);
+	const bytes = utf8(`${user}:${password}`);
+	let binary: string;
+	if (bytes.length <= 0x4000) {
+		binary = String.fromCharCode.apply(null, bytes as unknown as number[]);
+	} else {
+		binary = '';
+		for (let i = 0; i < bytes.length; i += 0x4000)
+			binary += String.fromCharCode.apply(
+				null,
+				bytes.subarray(i, i + 0x4000) as unknown as number[],
+			);
+	}
 	return `Basic ${btoa(binary)}`;
 }
 
@@ -152,6 +162,7 @@ const hex = (bytes: Uint8Array) => {
 
 const QUOTE_RE = /["\\]/g;
 const quote = (text: string) => `"${text.replace(QUOTE_RE, '\\$&')}"`;
+const CNONCE_BYTES = new Uint8Array(8);
 
 /** a Digest Authorization value for `identity`, as Chrome writes one */
 function digest(
@@ -168,7 +179,7 @@ function digest(
 	const opaque = params.get('opaque') ?? '';
 	const qop = qopAuth(params.get('qop'));
 	const uri = `${url.pathname}${url.search}`;
-	const cnonce = hex(crypto.getRandomValues(new Uint8Array(8)));
+	const cnonce = hex(crypto.getRandomValues(CNONCE_BYTES));
 	const nc = nonceCount.toString(16).padStart(8, '0');
 	let ha1 = hash(`${user}:${realm}:${password}`);
 	if (algorithm.endsWith('-sess')) ha1 = hash(`${ha1}:${nonce}:${cnonce}`);
@@ -186,10 +197,18 @@ function digest(
 
 /** whether a qop directive names auth (undefined: none was given) */
 function qopAuth(qop: string | undefined): boolean {
-	return (
-		qop !== undefined &&
-		qop.split(',').some((part) => part.trim().toLowerCase() === 'auth')
-	);
+	if (qop === undefined) return false;
+	if (qop === 'auth') return true;
+	let start = 0;
+	for (;;) {
+		const comma = qop.indexOf(',', start);
+		const part = (
+			comma < 0 ? qop.slice(start) : qop.slice(start, comma)
+		).trim();
+		if (part.length === 4 && part.toLowerCase() === 'auth') return true;
+		if (comma < 0) return false;
+		start = comma + 1;
+	}
 }
 
 const SEP_RE = /[\s,]*/y;
@@ -258,6 +277,7 @@ function parseChallenges(
 
 /** the challenge Chrome answers among a 401's WWW-Authenticate values: Digest's before Basic's */
 function chooseChallenge(values: string[]): Challenge | null {
+	if (!values.length) return null;
 	let chosen: Challenge | null = null;
 	for (const { scheme, params } of parseChallenges(values)) {
 		if (scheme === 'digest') {
@@ -276,13 +296,22 @@ function chooseChallenge(values: string[]): Challenge | null {
 	return chosen;
 }
 
-const find = (origin: string, realm: string, scheme: Challenge['scheme']) =>
-	entries.findIndex(
-		(entry) =>
+function find(
+	origin: string,
+	realm: string,
+	scheme: Challenge['scheme'],
+): number {
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		if (
 			entry.origin === origin &&
 			entry.realm === realm &&
-			entry.scheme === scheme,
-	);
+			entry.scheme === scheme
+		)
+			return i;
+	}
+	return -1;
+}
 
 function answer(
 	identity: Identity,
@@ -339,6 +368,7 @@ function remember(url: URL, sent: Sent, challenge: Challenge) {
 			? entries.splice(at, 1)[0]
 			: {
 					origin: url.origin,
+					hostname: url.hostname,
 					realm: sent.realm,
 					scheme: sent.scheme,
 					identity: sent.identity,
@@ -372,13 +402,23 @@ interface Answered {
 	body?: ReadableStream | null;
 }
 
+const EMPTY_STRINGS: string[] = [];
+
 function challengeValues(response: Answered): string[] {
 	const raw = response.rawHeaders;
-	if (!raw) return [response.headers.get('www-authenticate') ?? ''];
+	if (!raw) {
+		const header = response.headers.get('www-authenticate');
+		return header ? [header] : EMPTY_STRINGS;
+	}
 	const values: string[] = [];
 	for (let i = 0; i < raw.length; i++) {
 		const name = raw[i][0];
-		if (name.length === 16 && name.toLowerCase() === 'www-authenticate')
+		if (
+			name === 'www-authenticate' ||
+			(name.length === 16 &&
+				(name.charCodeAt(0) | 32) === 119 &&
+				name.toLowerCase() === 'www-authenticate')
+		)
 			values.push(raw[i][1]);
 	}
 	return values;
@@ -455,7 +495,7 @@ export async function authenticate<R extends Answered>(
  * may carry credentials: what the challenge's realm kept goes, as natively
  */
 export function refused(response: Answered, url: URL) {
-	if (response.status !== 401) return;
+	if (response.status !== 401 || !entries.length) return;
 	const challenge = chooseChallenge(challengeValues(response));
 	if (challenge) forget(url, challenge);
 }
@@ -473,5 +513,5 @@ export function forgetAuthorizations(matches?: (host: string) => boolean) {
 		return;
 	}
 	for (let i = entries.length - 1; i >= 0; i--)
-		if (matches(new URL(entries[i].origin).hostname)) entries.splice(i, 1);
+		if (matches(entries[i].hostname)) entries.splice(i, 1);
 }
