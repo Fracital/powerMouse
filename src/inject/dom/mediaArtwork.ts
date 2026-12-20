@@ -16,21 +16,31 @@ export function routedArtwork(
 ): unknown {
 	if (artwork === null || typeof artwork !== 'object') return artwork;
 	if (!(Symbol.iterator in artwork)) return artwork;
-	return [...(artwork as Iterable<ArtworkImage>)].map((image) => {
-		if (image === null || typeof image !== 'object') return image;
+	const out: ArtworkImage[] = [];
+	let base: string | undefined;
+	for (const image of artwork as Iterable<ArtworkImage>) {
+		if (image === null || typeof image !== 'object') {
+			out.push(image);
+			continue;
+		}
 		let url: URL;
 		try {
-			url = new URL(String(image.src), client.baseHref);
+			url = new URL(String(image.src), (base ??= client.baseHref));
 		} catch (error) {
 			// the native constructor throws its own TypeError
-			return image;
+			out.push(image);
+			continue;
 		}
-		if (url.protocol !== 'http:' && url.protocol !== 'https:') return image;
-		return {
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+			out.push(image);
+			continue;
+		}
+		out.push({
 			...image,
-			src: routeBinary(new StompURL(url, client.url)),
-		};
-	});
+			src: routeBinary(StompURL.from(url, client.url)),
+		});
+	}
+	return out;
 }
 
 /** the page's view of the browser's frozen artwork `list`: its URLs the page's */
@@ -38,8 +48,10 @@ export function artworkView(
 	client: DocumentClient,
 	list: readonly ArtworkImage[],
 ): readonly ArtworkImage[] {
-	return Object.freeze(
-		list.map((image) =>
+	const out: ArtworkImage[] = [];
+	for (let i = 0; i < list.length; i++) {
+		const image = list[i];
+		out.push(
 			Object.freeze({
 				...image,
 				src:
@@ -47,6 +59,7 @@ export function artworkView(
 						? (unrouteURL(client, image.src) ?? image.src)
 						: image.src,
 			}),
-		),
-	);
+		);
+	}
+	return Object.freeze(out);
 }

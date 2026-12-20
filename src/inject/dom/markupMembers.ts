@@ -94,37 +94,61 @@ const XLINK = 'http://www.w3.org/1999/xlink';
 // (DOMHooks insertionPrototypes, MARKUP_INSERTS)
 const IFACES = ['Element', 'ShadowRoot', 'CharacterData'];
 const INSERTS: Kind[] = ['append', 'prepend', 'before', 'after', 'replaceWith'];
+const MEMBER_INFO = {
+	__proto__: null,
+	appendHTML: ['append', false],
+	appendHTMLUnsafe: ['append', true],
+	prependHTML: ['prepend', false],
+	prependHTMLUnsafe: ['prepend', true],
+	beforeHTML: ['before', false],
+	beforeHTMLUnsafe: ['before', true],
+	afterHTML: ['after', false],
+	afterHTMLUnsafe: ['after', true],
+	replaceWithHTML: ['replaceWith', false],
+	replaceWithHTMLUnsafe: ['replaceWith', true],
+} as unknown as Record<string, [Kind, boolean]>;
+const EMPTY: unknown[] = [];
+const TYPE_ARG = ['type'];
+const LANGUAGE_ARG = ['language'];
+const SRC_ARG = ['src'];
+const HREF_ARG = ['href'];
+const XLINK_HREF_ARG = [XLINK, 'href'];
+const OPEN_SHADOW = [{ mode: 'open' }];
+const SHADOW_ROOT_MODE_RE = /shadowrootmode/i;
+const noop = () => undefined;
 // elements whose markup the parser takes as text (noscript: scripting is on
 // in the page, not in the inert document the hooks parse in)
-const TEXT_CONTEXTS = [
-	'style',
-	'script',
-	'xmp',
-	'iframe',
-	'noembed',
-	'noframes',
-	'plaintext',
-	'noscript',
-];
+const TEXT_CONTEXTS = {
+	__proto__: null,
+	style: true,
+	script: true,
+	xmp: true,
+	iframe: true,
+	noembed: true,
+	noframes: true,
+	plaintext: true,
+	noscript: true,
+} as unknown as Record<string, true>;
 // a classic script's types (the HTML standard's JavaScript MIME types)
-const JS_TYPES = [
-	'application/ecmascript',
-	'application/javascript',
-	'application/x-ecmascript',
-	'application/x-javascript',
-	'text/ecmascript',
-	'text/javascript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-	'text/jscript',
-	'text/livescript',
-	'text/x-ecmascript',
-	'text/x-javascript',
-];
+const JS_TYPES = {
+	__proto__: null,
+	'application/ecmascript': true,
+	'application/javascript': true,
+	'application/x-ecmascript': true,
+	'application/x-javascript': true,
+	'text/ecmascript': true,
+	'text/javascript': true,
+	'text/javascript1.0': true,
+	'text/javascript1.1': true,
+	'text/javascript1.2': true,
+	'text/javascript1.3': true,
+	'text/javascript1.4': true,
+	'text/javascript1.5': true,
+	'text/jscript': true,
+	'text/livescript': true,
+	'text/x-ecmascript': true,
+	'text/x-javascript': true,
+} as unknown as Record<string, true>;
 // a type with one of these in it is one the browser may do something with
 // that is not a classic or module script's (an import map, speculation
 // rules): no script of the kind runs from such markup
@@ -138,8 +162,35 @@ const SPECIAL_TYPES = [
 	'speculationrules',
 	'webbundle',
 ];
-const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+const LOWER_MAP = {
+	__proto__: null,
+	A: 'a',
+	B: 'b',
+	C: 'c',
+	D: 'd',
+	E: 'e',
+	F: 'f',
+	G: 'g',
+	H: 'h',
+	I: 'i',
+	J: 'j',
+	K: 'k',
+	L: 'l',
+	M: 'm',
+	N: 'n',
+	O: 'o',
+	P: 'p',
+	Q: 'q',
+	R: 'r',
+	S: 's',
+	T: 't',
+	U: 'u',
+	V: 'v',
+	W: 'w',
+	X: 'x',
+	Y: 'y',
+	Z: 'z',
+} as unknown as Record<string, string>;
 const HEX = '0123456789abcdef';
 const CONTROLS =
 	'\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f' +
@@ -147,10 +198,7 @@ const CONTROLS =
 
 // String helpers of the language alone (an index, `===`, `+`): none asks a
 // String.prototype method or a RegExp the page may have replaced
-const lowerOf = (c: string): string => {
-	for (let i = 0; i < 26; i++) if (UPPER[i] === c) return LOWER[i];
-	return c;
-};
+const lowerOf = (c: string): string => LOWER_MAP[c] ?? c;
 const isSpace = (c: string) =>
 	c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
 /** ASCII lower case, ASCII whitespace off both ends */
@@ -182,10 +230,6 @@ const contains = (value: string, part: string): boolean => {
 		if (isAt(value, i, part)) return true;
 	return false;
 };
-const listed = (value: string, list: string[]): boolean => {
-	for (let i = 0; i < list.length; i++) if (list[i] === value) return true;
-	return false;
-};
 /** a string literal of `value`, as JSON.stringify writes one */
 const quote = (value: string): string => {
 	let out = '"';
@@ -211,8 +255,23 @@ const quote = (value: string): string => {
  * the same: `<\/script`, `\x3Cscript`.
  */
 const markupSafe = (text: string): string => {
-	let out = '';
+	let dirty = false;
 	let comment = false;
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '<') {
+			if (isAt(text, i + 1, '!--')) comment = true;
+			else if (
+				isAt(text, i + 1, '/script') ||
+				(comment && isAt(text, i + 1, 'script'))
+			) {
+				dirty = true;
+				break;
+			}
+		}
+	}
+	if (!dirty) return text;
+	let out = '';
+	comment = false;
 	for (let i = 0; i < text.length; i++) {
 		const c = text[i];
 		if (c === '<') {
@@ -279,7 +338,7 @@ export function markupMembers(shared: MarkupContext) {
 		removeAttribute,
 		removeAttributeNS,
 	} = nativeElement;
-	const call = (fn: unknown, that: unknown, args: unknown[] = []): any =>
+	const call = (fn: unknown, that: unknown, args: unknown[] = EMPTY): any =>
 		Reflect.apply(fn as Fn, that, args);
 	const typeOf = (node: unknown): number | null => {
 		if (typeof node !== 'object' || node === null) return null;
@@ -315,14 +374,16 @@ export function markupMembers(shared: MarkupContext) {
 	// loads' copies now (DOMAttributes writtenLoads), a declarative shadow
 	// root's too (by the browser's getter: a closed one is out of reach)
 	const landedLoads = (root: Node, markup: string) => {
-		client.writtenLoads?.(root);
-		if (!/shadowrootmode/i.test(markup)) return;
+		const writtenLoads = client.writtenLoads;
+		if (!writtenLoads) return;
+		writtenLoads(root);
+		if (!SHADOW_ROOT_MODE_RE.test(markup)) return;
 		const queue = childrenOf(root);
 		for (const node of queue) {
 			if (typeOf(node) !== 1) continue;
 			const shadow = call(shadowRootGet, node) as Node | null;
 			if (shadow) {
-				client.writtenLoads?.(shadow);
+				writtenLoads(shadow);
 				for (const child of childrenOf(shadow)) put(queue, child);
 			}
 			for (const child of childrenOf(node)) put(queue, child);
@@ -332,7 +393,7 @@ export function markupMembers(shared: MarkupContext) {
 	const contextKind = (context: Element): 'text' | 'nodes' | null => {
 		const name = call(localNameGet, context);
 		if (call(namespaceGet, context) === HTML)
-			return listed(name, TEXT_CONTEXTS) ? 'text' : null;
+			return TEXT_CONTEXTS[name] ? 'text' : null;
 		return name === 'style' || name === 'script' ? 'nodes' : null;
 	};
 	/** `nodes` put in where `kind` puts them, through the page's hooked methods */
@@ -355,9 +416,7 @@ export function markupMembers(shared: MarkupContext) {
 	const detached = (iface: string, inert: Document): Node => {
 		if (iface === 'CharacterData') return inert.createTextNode('');
 		const div = inert.createElement('div');
-		return iface === 'ShadowRoot'
-			? call(attachShadow, div, [{ mode: 'open' }])
-			: div;
+		return iface === 'ShadowRoot' ? call(attachShadow, div, OPEN_SHADOW) : div;
 	};
 	/**
 	 * The browser's member on an inert copy of `context` (a placeholder in
@@ -374,7 +433,7 @@ export function markupMembers(shared: MarkupContext) {
 		if (kind === 'append' || kind === 'prepend') {
 			const receiver =
 				iface === 'ShadowRoot'
-					? (call(attachShadow, shell, [{ mode: 'open' }]) as Node)
+					? (call(attachShadow, shell, OPEN_SHADOW) as Node)
 					: shell;
 			const out =
 				iface !== 'ShadowRoot' && isHTMLTemplate(shell)
@@ -444,14 +503,14 @@ export function markupMembers(shared: MarkupContext) {
 	 * nothing runs (left as it is)
 	 */
 	const scriptKindOf = (script: Element): ScriptKind | null => {
-		let type = call(getAttribute, script, ['type']) as string | null;
+		let type = call(getAttribute, script, TYPE_ARG) as string | null;
 		if (type === null) {
-			const language = call(getAttribute, script, ['language']) as
+			const language = call(getAttribute, script, LANGUAGE_ARG) as
 				string | null;
 			type = language ? `text/${language}` : '';
 		}
 		const kind = lowerTrim(type);
-		if (kind === '' || listed(kind, JS_TYPES)) return 'classic';
+		if (kind === '' || JS_TYPES[kind]) return 'classic';
 		if (kind === 'module') return 'module';
 		for (let i = 0; i < SPECIAL_TYPES.length; i++)
 			if (contains(kind, SPECIAL_TYPES[i])) return 'other';
@@ -459,9 +518,9 @@ export function markupMembers(shared: MarkupContext) {
 	};
 	/** a script that may not run: no address, no text */
 	const neutralize = (script: Element) => {
-		call(removeAttribute, script, ['src']);
-		call(removeAttribute, script, ['href']);
-		call(removeAttributeNS, script, [XLINK, 'href']);
+		call(removeAttribute, script, SRC_ARG);
+		call(removeAttribute, script, HREF_ARG);
+		call(removeAttributeNS, script, XLINK_HREF_ARG);
 		setText(script, '');
 	};
 	/**
@@ -483,8 +542,8 @@ export function markupMembers(shared: MarkupContext) {
 		if (kind === null) return false;
 		const html = call(namespaceGet, script) === HTML;
 		const external =
-			call(hasAttribute, script, [html ? 'src' : 'href']) ||
-			(!html && call(hasAttributeNS, script, [XLINK, 'href']));
+			call(hasAttribute, script, html ? SRC_ARG : HREF_ARG) ||
+			(!html && call(hasAttributeNS, script, XLINK_HREF_ARG));
 		if (kind === 'other') {
 			if (!external && textOf(script) === '') return false;
 			neutralize(script);
@@ -493,10 +552,10 @@ export function markupMembers(shared: MarkupContext) {
 		if (external) {
 			const prefix = `${client.originOf(client.global.location)}${client.directory}`;
 			const addresses = html
-				? [call(getAttribute, script, ['src'])]
+				? [call(getAttribute, script, SRC_ARG)]
 				: [
-						call(getAttribute, script, ['href']),
-						call(getAttributeNS, script, [XLINK, 'href']),
+						call(getAttribute, script, HREF_ARG),
+						call(getAttributeNS, script, XLINK_HREF_ARG),
 					];
 			for (let i = 0; i < addresses.length; i++) {
 				const address = addresses[i] as string | null;
@@ -712,7 +771,7 @@ export function markupMembers(shared: MarkupContext) {
 				args[0],
 				'TrustedHTML',
 				`${kind === 'append' || kind === 'prepend' ? iface : 'Node'} ${name}`,
-				() => undefined,
+				noop,
 			);
 			if (passed === null) return;
 			markup = passed;
@@ -798,19 +857,18 @@ export function markupMembers(shared: MarkupContext) {
 	const member = (target: Fn, that: Node, args: unknown[]): unknown => {
 		const { natives, ends } = shared;
 		let at = -1;
-		for (let i = 0; i < natives.length; i++) if (natives[i] === target) at = i;
+		for (let i = 0; i < natives.length; i++)
+			if (natives[i] === target) {
+				at = i;
+				break;
+			}
 		if (at < 0) return call(target, that, args);
 		// (a native's own name, which no page reaches)
 		const name = target.name as string;
 		const iface = IFACES[at < ends[0] ? 0 : at < ends[1] ? 1 : 2];
-		let kind: Kind | null = null;
-		let unsafe = false;
-		for (let i = 0; i < INSERTS.length; i++)
-			if (name === `${INSERTS[i]}HTML`) kind = INSERTS[i];
-			else if (name === `${INSERTS[i]}HTMLUnsafe`) {
-				kind = INSERTS[i];
-				unsafe = true;
-			}
+		const info = MEMBER_INFO[name];
+		const kind = info ? info[0] : null;
+		const unsafe = info ? info[1] : false;
 		const type = typeOf(that);
 		const host = iface === 'ShadowRoot' ? hostOf(that) : null;
 		// a receiver of another interface, a missing or unconvertible markup:
