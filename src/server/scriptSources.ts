@@ -18,6 +18,7 @@ const IS_FIREFOX =
 	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
 const MAX_MEMORY_BYTES = (IS_FIREFOX ? 16 : 64) * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 200;
+const PRUNE_EVERY = 32;
 const KEY_PATTERN = /^[0-9a-z]{9}$/;
 
 interface Entry {
@@ -28,11 +29,24 @@ interface Entry {
 
 const memory = new Map<string, Entry>();
 let memoryBytes = 0;
+let sourceCache: Promise<Cache> | undefined;
+let writesSincePrune = 0;
+let pruning = false;
+
+function openSourceCache(): Promise<Cache> {
+	if (!sourceCache) {
+		sourceCache = caches.open(storeName(CACHE_NAME)).catch((err) => {
+			sourceCache = undefined;
+			throw err;
+		});
+	}
+	return sourceCache;
+}
 
 registerQuotaReclaimer(async () => {
 	if (typeof caches === 'undefined') return;
 	try {
-		const cache = await caches.open(storeName(CACHE_NAME));
+		const cache = await openSourceCache();
 		const keys = await cache.keys();
 		const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 2)));
 		await Promise.all(drop.map((req) => cache.delete(req).catch(() => false)));
@@ -76,8 +90,7 @@ export function storeScriptSource(key: string, source: Blob): void {
 		if (gone) memoryBytes -= gone.size;
 	}
 	if (typeof caches === 'undefined') return;
-	void caches
-		.open(storeName(CACHE_NAME))
+	void openSourceCache()
 		.then(async (cache) => {
 			try {
 				await cache.put(cacheURL(key), sourceResponse(source));
@@ -91,10 +104,18 @@ export function storeScriptSource(key: string, source: Blob): void {
 				);
 				await cache.put(cacheURL(key), sourceResponse(source));
 			}
-			const keys = await cache.keys();
-			if (keys.length > MAX_CACHE_ENTRIES) {
-				const drop = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);
-				await Promise.all(drop.map((req) => cache.delete(req)));
+			if (++writesSincePrune >= PRUNE_EVERY && !pruning) {
+				writesSincePrune = 0;
+				pruning = true;
+				try {
+					const keys = await cache.keys();
+					if (keys.length > MAX_CACHE_ENTRIES) {
+						const drop = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);
+						await Promise.all(drop.map((req) => cache.delete(req)));
+					}
+				} finally {
+					pruning = false;
+				}
 			}
 		})
 		.catch(() => {});
@@ -129,7 +150,7 @@ export async function matchScriptSourceSlice(
 		text = entry.text;
 	} else if (typeof caches !== 'undefined') {
 		try {
-			const cache = await caches.open(storeName(CACHE_NAME));
+			const cache = await openSourceCache();
 			const hit = await cache.match(cacheURL(key));
 			if (hit) text = await hit.text();
 		} catch {
@@ -156,7 +177,7 @@ export async function matchScriptSource(key: string): Promise<Response> {
 	}
 	if (typeof caches !== 'undefined') {
 		try {
-			const cache = await caches.open(storeName(CACHE_NAME));
+			const cache = await openSourceCache();
 			const hit = await cache.match(cacheURL(key));
 			if (hit) return hit;
 		} catch {

@@ -1,13 +1,11 @@
-// A srcset attribute's image candidates, read and written as the `srcset`
-// package (5.0) does with its default options: the same regular expression,
-// the same replacements (only the first line break and the first comma before
-// whitespace) and descriptors read with parseFloat. The package's strict mode
-// is never asked for, but its validators (most of its bytes) were in the
-// document bundle, which every proxied frame evaluates: both functions name
-// them, so the bundler could not leave them out.
+// Parses and serializes HTML srcset / imagesrcset image candidates per
+// WHATWG HTML §4.8.4.3.7 (supporting URLs with embedded commas such as CDN
+// transform paths and data: URIs, multi-line attributes, and parenthesized
+// descriptors). Kept compact because this module is bundled into every
+// proxied document frame.
 //
-// Adapted from srcset 5.0.3, MIT License, Copyright (c) Sindre Sorhus
-// <sindresorhus@gmail.com> (https://sindresorhus.com).
+// stringifySrcset adapted from srcset 5.0.3, MIT License, Copyright (c)
+// Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com).
 
 export interface SrcSetDefinition {
 	url: string;
@@ -16,27 +14,59 @@ export interface SrcSetDefinition {
 	density?: number;
 }
 
-/** an "image candidate string", loosely: what the package splits on */
-const imageCandidate = /\s*([^,]\S*[^,](?:\s+[^,]+)?)\s*(?:,|$)/;
+const isAsciiSpace = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 
 export function parseSrcset(srcset: string): SrcSetDefinition[] {
-	return srcset
-		.replace(/\r?\n/, '')
-		.replace(/,\s+/, ', ')
-		.split(imageCandidate)
-		.filter((part, index) => index % 2 === 1)
-		.map((part) => {
-			const [url, ...descriptors] = part.trim().split(/\s+/);
-			const result: SrcSetDefinition = { url };
-			for (const descriptor of descriptors) {
-				const postfix = descriptor[descriptor.length - 1];
-				const value = Number.parseFloat(descriptor.slice(0, -1));
-				if (postfix === 'w') result.width = value;
-				else if (postfix === 'h') result.height = value;
-				else if (postfix === 'x') result.density = value;
-			}
-			return result;
-		});
+	const results: SrcSetDefinition[] = [];
+	const len = srcset.length;
+	let i = 0;
+
+	while (i < len) {
+		while (
+			i < len &&
+			(isAsciiSpace(srcset.charCodeAt(i)) || srcset.charCodeAt(i) === 44)
+		)
+			i++;
+		if (i >= len) break;
+
+		const urlStart = i;
+		while (i < len && !isAsciiSpace(srcset.charCodeAt(i))) i++;
+		let url = srcset.slice(urlStart, i);
+
+		if (url.endsWith(',')) {
+			url = url.replace(/,+$/, '');
+			if (url) results.push({ url });
+			continue;
+		}
+
+		const descStart = i;
+		let depth = 0;
+		while (i < len) {
+			const c = srcset.charCodeAt(i);
+			if (c === 40) depth++;
+			else if (c === 41) {
+				if (depth > 0) depth--;
+			} else if (c === 44 && depth === 0) break;
+			i++;
+		}
+		const desc = srcset.slice(descStart, i);
+		if (i < len) i++;
+
+		const result: SrcSetDefinition = { url };
+		for (const token of desc.split(/\s+/)) {
+			if (!token) continue;
+			const postfix = token[token.length - 1];
+			const value = Number.parseFloat(token.slice(0, -1));
+			if (Number.isNaN(value)) continue;
+			if (postfix === 'w') result.width = value;
+			else if (postfix === 'h') result.height = value;
+			else if (postfix === 'x') result.density = value;
+		}
+		results.push(result);
+	}
+
+	return results;
 }
 
 const POSTFIXES: Record<string, string> = {
