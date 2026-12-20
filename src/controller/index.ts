@@ -782,8 +782,8 @@ export interface ControllerInit {
 	 * Obfuscate DOM identifiers (`id`, `name`, `class`, `data-*`) and CSS
 	 * selectors in the real DOM with a per-session deterministic token mapping
 	 * while keeping them transparent to scripts inside proxied documents and
-	 * nested frames (including `about:blank` and `srcdoc` SafeFrames). On by
-	 * default; pass `false` to disable.
+	 * nested frames (including `about:blank` and `srcdoc` SafeFrames). Off by
+	 * default; pass `true` to enable.
 	 */
 	obfuscateDom?: boolean;
 	/**
@@ -2287,7 +2287,7 @@ export class StompController extends EventTarget {
 				: {}),
 			...(init.assets ? { assets: init.assets } : {}),
 			...(init.adblock !== false ? { adblock: true } : {}),
-			...(init.obfuscateDom !== false
+			...(init.obfuscateDom === true
 				? { obfuscateDom: mintObfuscateKey() }
 				: {}),
 			...(init.frameBridge === true

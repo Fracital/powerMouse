@@ -286,7 +286,7 @@ export function addClientModules(client: DocumentClient) {
 	// last: the Navigate module's own observer keeps the native constructor
 	client.addModule(MutationObserverModule);
 	// DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom,
-	// on by default; pass obfuscateDom: false to disable). Must run before
+	// off by default; pass obfuscateDom: true to enable). Must run before
 	// CalledModule so CalledModule's attachShadow/shadowRoot hooks wrap on top
 	// of obfuscateDomHooks' re-anchored pristine handles instead of being
 	// overwritten by them (shadow-root iframes in Dialing mode).
