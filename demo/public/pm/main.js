@@ -6475,7 +6475,11 @@ async function fetchOfflineCommitsOverWisp() {
 				sha: String(c.sha || '').slice(0, 7),
 				url: c.html_url || `${GH_WEB_BASE}${repo}/commit/${c.sha}`,
 				message: String(c.commit?.message || '').split('\n')[0],
-				author: c.author?.login || c.commit?.author?.name || 'unknown',
+				author:
+					c.commit?.author?.name ||
+					c.commit?.committer?.name ||
+					c.author?.login ||
+					'unknown',
 				avatarUrl: av,
 				date: c.commit?.author?.date || c.commit?.committer?.date || '',
 				deployed: true,
