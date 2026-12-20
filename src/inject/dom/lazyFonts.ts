@@ -40,6 +40,11 @@ export interface LazyFontsTaken {
 const EMPTY_FONT =
 	'd09GMgABAAAAAAC8AAoAAAAAAfgAAAB2AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAALAoUMgE2AiQDBAsEAAQgBQYHIBthAfifBXZbWmcYes/SVo/G0fN4sHv7KwkKgjCywGMKxBJcc4jw1GsExNda9TUMG3CcQ6Qa0nIGgMAFlUb9XGzxEb69wcLgaYSn7YVlwTmcI0BgIQw2YIOmbgoI8Z3cm/GAv379EsYCIRBIAICEkBFYAADgagA=';
 const SENTINEL = /data:font\/woff2;s=\d+;base64,[\w+/=]+/g;
+const FONT_FAMILY_RE = /[{;]\s*font-family:\s*([^;]*);/;
+const FONT_STYLE_RE = /[{;]\s*font-style:\s*([^;]*);/;
+const FONT_WEIGHT_RE = /[{;]\s*font-weight:\s*([^;]*);/;
+const FONT_STRETCH_RE = /[{;]\s*font-stretch:\s*([^;]*);/;
+const UNICODE_RANGE_RE = /[{;]\s*unicode-range:\s*([^;]*);/;
 
 /** a face's descriptors as the set's FontFace and the rule's declarations both serialise them */
 const key = (values: string[]) =>
@@ -117,10 +122,7 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 						// the descriptors as the browser serialises the rule (the
 						// readback modules wrap its declarations)
 						const text = taken.textOf(rule);
-						const read = (name: string, fallback: string) =>
-							new RegExp(`[{;]\\s*${name}:\\s*([^;]*);`).exec(text)?.[1] ??
-							fallback;
-						const family = read('font-family', '');
+						const family = FONT_FAMILY_RE.exec(text)?.[1] ?? '';
 						all.push({
 							rule,
 							container,
@@ -128,10 +130,10 @@ export function lazyFonts(client: DocumentClient, taken: LazyFontsTaken) {
 							family: key([family]),
 							key: key([
 								family,
-								read('font-style', 'normal'),
-								read('font-weight', 'normal'),
-								read('font-stretch', 'normal'),
-								read('unicode-range', 'U+0-10FFFF'),
+								FONT_STYLE_RE.exec(text)?.[1] ?? 'normal',
+								FONT_WEIGHT_RE.exec(text)?.[1] ?? 'normal',
+								FONT_STRETCH_RE.exec(text)?.[1] ?? 'normal',
+								UNICODE_RANGE_RE.exec(text)?.[1] ?? 'U+0-10FFFF',
 							]),
 							sentinels: (text.match(SENTINEL) ?? []).filter((url) =>
 								pending.has(url),

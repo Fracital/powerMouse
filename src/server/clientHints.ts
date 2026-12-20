@@ -179,6 +179,12 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 	return delegated;
 }
 
+const HINT_META_RE = /accept-ch|delegate-ch/i;
+const META_TAG_RE = /<meta\b[^>]*>/gi;
+const HTTP_EQUIV_ATTR =
+	/\shttp-equiv\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+const CONTENT_ATTR = /\scontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+
 /** the hints-relevant `<meta http-equiv>` of a document's markup */
 export function metaHints(markup: string): {
 	accept: string[];
@@ -186,24 +192,25 @@ export function metaHints(markup: string): {
 } {
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
-	const metas = markup.match(/<meta\b[^>]*>/gi) ?? [];
+	if (!HINT_META_RE.test(markup)) return { accept, delegate };
+	const metas = markup.match(META_TAG_RE) ?? [];
 	for (const tag of metas) {
-		const attribute = (name: string) => {
-			const match = new RegExp(
-				`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
-				'i',
-			).exec(tag);
-			return match ? (match[1] ?? match[2] ?? match[3]) : null;
-		};
-		const equiv = attribute('http-equiv')?.trim().toLowerCase();
-		const content = attribute('content');
+		const equivMatch = HTTP_EQUIV_ATTR.exec(tag);
+		const equiv = (equivMatch?.[1] ?? equivMatch?.[2] ?? equivMatch?.[3])
+			?.trim()
+			.toLowerCase();
+		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
+		const contentMatch = CONTENT_ATTR.exec(tag);
+		const content =
+			contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? null;
 		if (content === null) continue;
-		if (equiv === 'accept-ch')
+		if (equiv === 'accept-ch') {
 			for (const hint of parseAcceptCH(content) ?? [])
 				if (!accept.includes(hint)) accept.push(hint);
-		if (equiv === 'delegate-ch')
+		} else {
 			for (const [hint, origins] of parseDelegateCH(content))
 				delegate.set(hint, [...(delegate.get(hint) ?? []), ...origins]);
+		}
 	}
 	return { accept, delegate };
 }
