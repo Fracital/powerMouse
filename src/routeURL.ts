@@ -389,6 +389,8 @@ export function assetBase(url: StompURL, config?: Config): string {
 		!config?.scope || !config.directory || !directory.endsWith(config.directory)
 			? directory
 			: `${directory.slice(0, -config.directory.length)}${config.scope}`;
+	if (base.startsWith('null/') && ownBundle?.origin)
+		return `${ownBundle.origin}${base.slice(4)}`;
 	if (
 		base.startsWith('/') &&
 		ownBundle?.origin &&
@@ -434,6 +436,14 @@ export function ownDocumentBundle(src: string) {
 	} catch (error) {
 		// no URL: the build's own name, below
 	}
+}
+
+/**
+ * The origin of the document bundle this realm was loaded from, or `''` if
+ * unknown (opaque / non-document realm).
+ */
+export function ownDocumentOrigin(): string {
+	return ownBundle?.origin ?? '';
 }
 
 /**

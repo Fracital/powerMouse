@@ -47,7 +47,12 @@ import {
 	routeHTML,
 } from '../../rewriteHTML';
 import type { RewriterLib } from '../../rewriterLight';
-import { parseRoutedURL, ROUTE_PROTOCOLS, unwrapRoute } from '../../routeURL';
+import {
+	ownDocumentOrigin,
+	parseRoutedURL,
+	ROUTE_PROTOCOLS,
+	unwrapRoute,
+} from '../../routeURL';
 import {
 	isSpeculationRules,
 	markedSpeculationRules,
@@ -3676,9 +3681,13 @@ export default class DocumentClient extends Client {
 		};
 		return url;
 	}
+	#routePrefix(origin: string): string {
+		const resolved = origin && origin !== 'null' ? origin : ownDocumentOrigin();
+		return `${resolved}${this.directory}`;
+	}
 	#readDocumentURL(named: unknown, location: string): StompURL {
 		const own = this.global.location;
-		const prefix = `${this.originOf(own)}${this.directory}`;
+		const prefix = this.#routePrefix(this.originOf(own));
 		if (typeof named === 'string')
 			return new StompURL(named, this.codec, prefix);
 		if (ROUTE_PROTOCOLS.includes(own.protocol)) {
@@ -3934,7 +3943,7 @@ export default class DocumentClient extends Client {
 		// own URL
 		if (typeof named === 'string') {
 			const base = this.baseURI;
-			const prefix = `${base.origin}${this.directory}`;
+			const prefix = this.#routePrefix(base.origin);
 			if (
 				ROUTE_PROTOCOLS.includes(base.protocol) &&
 				base.href.startsWith(prefix) &&
@@ -3948,7 +3957,7 @@ export default class DocumentClient extends Client {
 			return new StompURL(named, this.codec, prefix);
 		}
 		const base = this.baseURI;
-		const prefix = `${base.origin}${this.directory}`;
+		const prefix = this.#routePrefix(base.origin);
 		if (ROUTE_PROTOCOLS.includes(base.protocol)) {
 			// an about:blank document's base is its creator's address as the
 			// browser has it, which for a dialed document is its call page

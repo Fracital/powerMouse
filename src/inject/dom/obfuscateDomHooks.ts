@@ -1557,13 +1557,19 @@ export function obfuscateDomHooks(
 			const el = dsToEl.get(t);
 			const out: string[] = new global.Array();
 			if (!el) return out;
+			const seen = new Set<string>();
 			const names = Reflect.apply(nativeGetAttrNames, el, []) as string[];
 			for (let i = 0; i < names.length; i++) {
 				const n = names[i]!;
 				if (prefix && n.startsWith(prefix)) continue;
 				const orig = deobfAttrName(n);
-				if (orig.startsWith('data-') && orig.length > 5)
-					out.push(kebabToCamel(orig.slice(5)));
+				if (orig.startsWith('data-') && orig.length > 5) {
+					const camel = kebabToCamel(orig.slice(5));
+					if (!seen.has(camel)) {
+						seen.add(camel);
+						out.push(camel);
+					}
+				}
 			}
 			return out;
 		},
