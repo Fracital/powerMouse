@@ -2,8 +2,10 @@
 // (U+0000 to U+00FF), the way a browser exposes a header value and the
 // transport hands one over.
 
+const PAST_ASCII_RE = /[\u0080-\uffff]/;
+
 /** whether `text` has a character past ASCII */
-export const pastASCII = (text: string) => /[\u0080-\uffff]/.test(text);
+export const pastASCII = (text: string) => PAST_ASCII_RE.test(text);
 
 /**
  * A byte string read as UTF-8, or null when its bytes are not UTF-8. escape
@@ -12,6 +14,7 @@ export const pastASCII = (text: string) => /[\u0080-\uffff]/.test(text);
  * %uXXXX).
  */
 export function utf8Text(bytes: string): string | null {
+	if (!PAST_ASCII_RE.test(bytes)) return bytes;
 	try {
 		return decodeURIComponent(escape(bytes));
 	} catch (error) {
@@ -23,8 +26,11 @@ let encoder: TextEncoder | undefined;
 
 /** `text` as its UTF-8 bytes, a character each (a lone surrogate as U+FFFD's) */
 export function utf8Bytes(text: string): string {
+	if (!PAST_ASCII_RE.test(text)) return text;
 	encoder ??= new TextEncoder();
+	const encoded = encoder.encode(text);
 	let bytes = '';
-	for (const byte of encoder.encode(text)) bytes += String.fromCharCode(byte);
+	for (let i = 0; i < encoded.length; i++)
+		bytes += String.fromCharCode(encoded[i]);
 	return bytes;
 }

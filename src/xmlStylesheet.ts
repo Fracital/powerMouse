@@ -15,23 +15,39 @@ const XSL_TYPES = [
 	'application/atom+xml',
 ];
 
-const ENTITIES: Record<string, string> = {
+const ENTITIES = {
+	__proto__: null,
 	amp: '&',
 	lt: '<',
 	gt: '>',
 	quot: '"',
 	apos: "'",
+} as unknown as Record<string, string>;
+
+const ENTITY_RE = /&(#x[\da-f]+|#\d+|\w+);/gi;
+const ATTR_RE = /([^\s=<>"'/]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+const SPACE_RE = /\s/;
+const ESCAPE_RE = /[&<"']/g;
+const ESCAPES: Record<string, string> = {
+	'&': '&amp;',
+	'<': '&lt;',
+	'"': '&quot;',
+	"'": '&apos;',
 };
+const escapeChar = (c: string) => ESCAPES[c];
+
+function decodeEntity(whole: string, name: string): string {
+	if (name[0] !== '#') return ENTITIES[name] ?? whole;
+	const code =
+		name[1] === 'x' || name[1] === 'X'
+			? parseInt(name.slice(2), 16)
+			: parseInt(name.slice(1), 10);
+	return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+}
 
 function decode(value: string): string {
-	return value.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (whole, name: string) => {
-		if (name[0] !== '#') return ENTITIES[name] ?? whole;
-		const code =
-			name[1] === 'x' || name[1] === 'X'
-				? parseInt(name.slice(2), 16)
-				: parseInt(name.slice(1), 10);
-		return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-	});
+	if (!value.includes('&')) return value;
+	return value.replace(ENTITY_RE, decodeEntity);
 }
 
 export interface PseudoAttribute {
@@ -46,23 +62,25 @@ export function pseudoAttributes(
 	data: string,
 ): Map<string, PseudoAttribute> | null {
 	const attributes = new Map<string, PseudoAttribute>();
-	const attribute = /\s*([^\s=<>"'/]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 	let at = 0;
 	while (at < data.length) {
-		if (/^\s*$/.test(data.slice(at))) break;
-		attribute.lastIndex = at;
-		const match = attribute.exec(data);
+		const start = at;
+		while (at < data.length && SPACE_RE.test(data[at])) at++;
+		if (at >= data.length) break;
 		// attributes are separated by whitespace
-		if (!match || (at > 0 && !/\s/.test(data[at]))) return null;
+		if (start > 0 && at === start) return null;
+		ATTR_RE.lastIndex = at;
+		const match = ATTR_RE.exec(data);
+		if (!match) return null;
 		const raw = match[2] ?? match[3];
-		const end = attribute.lastIndex - 1;
+		const end = ATTR_RE.lastIndex - 1;
 		if (attributes.has(match[1])) return null;
 		attributes.set(match[1], {
 			value: decode(raw),
 			start: end - raw.length,
 			end,
 		});
-		at = attribute.lastIndex;
+		at = ATTR_RE.lastIndex;
 	}
 	return attributes;
 }
@@ -97,10 +115,6 @@ export function mapStylesheetHref(
 	if (!href) return null;
 	const mapped = map(href.value);
 	if (mapped === null) return null;
-	const escaped = mapped
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
+	const escaped = mapped.replace(ESCAPE_RE, escapeChar);
 	return data.slice(0, href.start) + escaped + data.slice(href.end);
 }
