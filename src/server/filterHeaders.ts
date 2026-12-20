@@ -70,6 +70,8 @@ const removeHeaders: string[] = [
 	...bindingHeaders,
 ];
 
+const removeHeaderSet = new Set(removeHeaders.map((h) => h.toLowerCase()));
+
 export declare type RouteTransform = (
 	resource: StompURL,
 	url: StompURL,
@@ -95,6 +97,7 @@ export declare type AdditionalFilter = (
 // no charset keeps the one an earlier value of the same type named; a comma
 // inside a quoted parameter is not a separator.
 function singleContentType(value: string): string {
+	if (value.indexOf(',') === -1) return value.trim();
 	const values: string[] = [];
 	let quoted = false;
 	let from = 0;
@@ -178,7 +181,11 @@ export function filterResponseHeaders(
 	transformRoute: RouteTransform,
 	additionalFilter: AdditionalFilter | void,
 ): Headers {
-	const filteredHeaders = new Headers(fieldList(headers));
+	const entries: [string, string][] = [];
+	for (const entry of fieldList(headers)) {
+		if (!removeHeaderSet.has(entry[0].toLowerCase())) entries.push(entry);
+	}
+	const filteredHeaders = new Headers(entries);
 
 	// Chrome follows a Location only for a redirect, and does nothing with
 	// a Content-Location: a 201's Location, a 200's and every
@@ -192,15 +199,11 @@ export function filterResponseHeaders(
 		try {
 			filteredHeaders.set(
 				'location',
-				transformRoute(new StompURL(target, url), url),
+				transformRoute(StompURL.from(target, url), url),
 			);
 		} catch (error) {
 			// no route for it: left as it is
 		}
-
-	for (const header of removeHeaders) {
-		filteredHeaders.delete(header);
-	}
 
 	const contentType = filteredHeaders.get('content-type');
 	if (contentType !== null) {

@@ -72,6 +72,8 @@ const NETWORK = [
 	'priority',
 ];
 
+const NETWORK_SET = new Set(NETWORK);
+
 // a CORS preflight, which the network stack builds whole (measured, Chrome
 // 152 to 157): no client hints, no cache fields, Sec-Fetch-Mode before
 // Sec-Fetch-Site
@@ -137,9 +139,17 @@ export function chromePriority(shape: RequestShape): string | null {
  */
 export function queueUrgency(shape: RequestShape): number {
 	if (!shape.navigation && shape.destination === 'script') return 2;
-	const priority = chromePriority(shape);
-	const urgency = priority && /\bu=(\d)/.exec(priority);
-	return urgency ? Number(urgency[1]) : 3;
+	switch (chromePriority(shape)) {
+		case 'u=0, i':
+		case 'u=0':
+			return 0;
+		case 'u=1, i':
+			return 1;
+		case 'u=4, i':
+			return 4;
+		default:
+			return 3;
+	}
 }
 
 /** Chrome's spelling: client hints and Priority lowercase, the rest title case */
@@ -167,7 +177,7 @@ export function chromeOrderedHeaders(
 	// but a fetch's or an XHR's default is */*, which the worker cannot tell
 	// from one the page wrote), its Accept-Language, and its Cache-Control
 	// and Pragma unless the cache mode has the network stack write those
-	const own = new Set<string>();
+	let own: Set<string> | null = null;
 	if (!shape.navigation) {
 		const writesCacheControl =
 			shape.cache === 'no-cache' ||
@@ -175,17 +185,18 @@ export function chromeOrderedHeaders(
 			shape.cache === 'no-store';
 		const writesPragma = shape.cache === 'reload' || shape.cache === 'no-store';
 		if (fields.has('cache-control') && !writesCacheControl)
-			own.add('cache-control');
-		if (fields.has('pragma') && !writesPragma) own.add('pragma');
+			(own ??= new Set()).add('cache-control');
+		if (fields.has('pragma') && !writesPragma)
+			(own ??= new Set()).add('pragma');
 		if (shape.pageLanguage && fields.has('accept-language'))
-			own.add('accept-language');
+			(own ??= new Set()).add('accept-language');
 		const accept = fields.get('accept');
 		if (
 			accept !== undefined &&
 			accept !== '*/*' &&
 			(shape.destination === 'empty' || shape.destination === '')
 		)
-			own.add('accept');
+			(own ??= new Set()).add('accept');
 	}
 	fields.set('accept-encoding', CHROME_ACCEPT_ENCODING);
 	// a revalidating load (fetch's no-cache, a reload, a form's POST
@@ -214,15 +225,14 @@ export function chromeOrderedHeaders(
 	};
 	if (shape.preflight) {
 		PREFLIGHT.forEach(take);
-		for (const name of [...fields.keys()]) take(name);
+		for (const name of fields.keys()) take(name);
 		return out;
 	}
-	const network = new Set(NETWORK);
-	for (const name of LEAD) if (!own.has(name)) take(name);
+	for (const name of LEAD) if (!own?.has(name)) take(name);
 	if (shape.navigation) {
 		NAVIGATION_FIRST.forEach(take);
 		// anything else, before the network stack's fields
-		for (const name of [...fields.keys()]) if (!network.has(name)) take(name);
+		for (const name of fields.keys()) if (!NETWORK_SET.has(name)) take(name);
 	} else {
 		// Blink sets Origin in its map for a CORS load an element starts (a
 		// module script, a crossorigin image); for a fetch or an XHR
@@ -237,8 +247,8 @@ export function chromeOrderedHeaders(
 		if (blinkOrigin && fields.has('origin')) mapped.push('origin');
 		for (const name of fields.keys())
 			if (
-				own.has(name) ||
-				(!network.has(name) &&
+				own?.has(name) ||
+				(!NETWORK_SET.has(name) &&
 					name !== 'origin' &&
 					name !== 'accept' &&
 					name !== 'user-agent' &&
@@ -254,6 +264,6 @@ export function chromeOrderedHeaders(
 	}
 	NETWORK.forEach(take);
 	// nothing is dropped
-	for (const name of [...fields.keys()]) take(name);
+	for (const name of fields.keys()) take(name);
 	return out;
 }

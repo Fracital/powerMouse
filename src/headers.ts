@@ -135,17 +135,14 @@ export const lowercaseStandardHeaderNames = standardHeaderNames.map((header) =>
 	header.toLowerCase(),
 );
 
+const standardHeaderMap = new Map(
+	standardHeaderNames.map((header) => [header.toLowerCase(), header]),
+);
+
 export type { RawHeaders } from '@mercuryworkshop/proxy-transports';
 
 export function capitalizeHeader(header: string) {
-	const index = lowercaseStandardHeaderNames.indexOf(header);
-
-	// non-standard
-	if (index === -1) {
-		return header;
-	}
-
-	return standardHeaderNames[index];
+	return standardHeaderMap.get(header) ?? header;
 }
 
 export function capitalizeHeaders(headers: Headers): RawHeaders {
