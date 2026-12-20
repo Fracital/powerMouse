@@ -3616,6 +3616,8 @@ export default class DocumentClient extends Client {
 		directory: string;
 		origin: string;
 	} | null = null;
+	#readingURL = false;
+	#readingBaseURL = false;
 	/** #documentMemo while it is the current document's, else null */
 	#currentMemo() {
 		const memo = this.#documentMemo;
@@ -3701,11 +3703,16 @@ export default class DocumentClient extends Client {
 		// whose document was of one origin never becomes another's this way:
 		// an opener that has gone to another site since is not the maker of
 		// the about:blank its popup loads next
-		if (own.protocol === 'about:') {
-			const creator = this.#creatorClient();
-			const was = this.#originKey?.key ?? null;
-			if (creator && (was === null || was === creator.originKey))
-				return creator.url;
+		if (own.protocol === 'about:' && !this.#readingURL) {
+			this.#readingURL = true;
+			try {
+				const creator = this.#creatorClient();
+				const was = this.#originKey?.key ?? null;
+				if (creator && (was === null || was === creator.originKey))
+					return creator.url;
+			} finally {
+				this.#readingURL = false;
+			}
 		}
 		// anything else (a blob: copy no shell named, an <object>'s SVG): its
 		// own address, the proxy's, which is no page's origin
@@ -3967,9 +3974,17 @@ export default class DocumentClient extends Client {
 			// dialed document opens that frame (document.open() / .write()),
 			// the frame's own address becomes that call page too.
 			if (!base.href.startsWith(prefix)) {
-				if (this.global.location.protocol === 'about:') {
-					const creator = this.#creatorClient();
-					if (creator) return creator.baseURL;
+				if (
+					this.global.location.protocol === 'about:' &&
+					!this.#readingBaseURL
+				) {
+					this.#readingBaseURL = true;
+					try {
+						const creator = this.#creatorClient();
+						if (creator) return creator.baseURL;
+					} finally {
+						this.#readingBaseURL = false;
+					}
 				}
 				const owner = this.#calledOwner(base.href);
 				if (owner) return owner.url;

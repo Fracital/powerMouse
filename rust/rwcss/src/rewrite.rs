@@ -378,12 +378,19 @@ fn unescape_target(target: &[u8]) -> Vec<u8> {
 	output
 }
 
-/// `preserveValue`: `url` to its `#`, then `#` and the page's token
+/// `preserveValue`: `url` to its `#`, then `#` and the page's token, unless
+/// `url` already carries a real fragment (e.g. an SVG sprite `#icon`)
 fn preserve_value(url: &[u8], value: &[u8], output: &mut Vec<u8>) {
-	let end = url
-		.iter()
-		.position(|&byte| byte == b'#')
-		.unwrap_or(url.len());
+	let end = match url.iter().position(|&byte| byte == b'#') {
+		Some(hashi) => {
+			if !url[hashi..].starts_with(b"#url(") {
+				output.extend_from_slice(url);
+				return;
+			}
+			hashi
+		}
+		None => url.len(),
+	};
 	output.extend_from_slice(&url[..end]);
 	output.push(b'#');
 	output.extend_from_slice(value);
@@ -735,11 +742,12 @@ mod tests {
 	/// a host that routes `text` to `/<kind>/<text>`, and nothing that
 	/// starts with `!`
 	fn route(kind: u32, text: &[u8], answer: &mut Vec<u8>) -> Result<bool, Fail> {
-		if text.starts_with(b"!") {
+		let prefix = format!("/{kind}/");
+		if text.starts_with(b"!") || text.starts_with(prefix.as_bytes()) {
 			return Ok(false);
 		}
 		answer.clear();
-		answer.extend_from_slice(format!("/{kind}/").as_bytes());
+		answer.extend_from_slice(prefix.as_bytes());
 		answer.extend_from_slice(text);
 		Ok(true)
 	}
@@ -878,6 +886,20 @@ mod tests {
 			sheet("a{b:url(/2/old#url\\(c\\))}"),
 			"a{b:url(/2/c#url\\(c\\))}"
 		);
+	}
+
+	#[test]
+	fn real_fragment_is_preserved_and_idempotent() {
+		let once_val = value("url(\"sprite.svg#icon-arrow\")");
+		assert_eq!(once_val, "url(\"/1/sprite.svg#icon-arrow\")");
+		assert_eq!(value(&once_val), once_val);
+
+		let once_sheet = sheet("a{mask-image:url(\"0_merged-Bhijg2nu.svg#icon-arrow\")}");
+		assert_eq!(
+			once_sheet,
+			"a{mask-image:url(/2/0_merged-Bhijg2nu.svg#icon-arrow)}"
+		);
+		assert_eq!(sheet(&once_sheet), once_sheet);
 	}
 
 	#[test]

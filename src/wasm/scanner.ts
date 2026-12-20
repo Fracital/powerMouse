@@ -62,8 +62,12 @@ function styleRoute(url: StompURL): RouteImport {
 			// a value's url(#id) names an element of the document (isLocalURL)
 			if (kind !== ROUTE_STYLE && kind !== ROUTE_IMPORT && isLocalURL(text))
 				return null;
+			// already routed (e.g. a URL whose real `#fragment` was kept instead of `#url(...)`)
+			if (url.directory && text.startsWith(url.directory)) return null;
 			base ??= url.toString();
-			const resolved = new StompURL(new URL(text, base), url);
+			const parsed = new URL(text, base);
+			if (url.directory && parsed.href.startsWith(url.directory)) return null;
+			const resolved = new StompURL(parsed, url);
 			return kind === ROUTE_STYLE || kind === ROUTE_IMPORT
 				? routeCSS(resolved, url)
 				: routeBinary(resolved);

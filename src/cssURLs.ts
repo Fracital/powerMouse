@@ -26,11 +26,10 @@ export function routeCSS(resource: StompURL, url: StompURL) {
 }
 
 export function preserveValue(url: string, value: string) {
-	{
-		const hashi = url.indexOf('#');
-		if (hashi !== -1) {
-			url = url.slice(0, hashi);
-		}
+	const hashi = url.indexOf('#');
+	if (hashi !== -1) {
+		if (!url.slice(hashi).startsWith('#url(')) return url;
+		url = url.slice(0, hashi);
 	}
 
 	return `${url}#${value}`;
@@ -130,10 +129,12 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 				);
 				const original = routed?.url ?? target;
 				if (isLocalURL(original)) return match;
-				const resolved = new StompURL(
-					new URL(original, (base ??= url.toString())),
-					url,
-				);
+				if (!routed && url.directory && original.startsWith(url.directory))
+					return match;
+				const parsed = new URL(original, (base ??= url.toString()));
+				if (!routed && url.directory && parsed.href.startsWith(url.directory))
+					return match;
+				const resolved = new StompURL(parsed, url);
 				// routed already: the page's token as it was kept, so text routed
 				// twice still reads back as the page wrote it
 				match = routed ? routed.token : keptToken(match);
