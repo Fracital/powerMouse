@@ -80,22 +80,26 @@ function pageWrite<T>(element: Element, name: string, callback: () => T): T {
 		return observedPageWrite(element, name, callback);
 	const actual = attributeName(element, name);
 	appliedTab.get(element)?.delete(actual);
-	pageWrites.push([element, actual]);
+	pageWrites.push(element, actual);
 	try {
 		return observedPageWrite(element, name, callback);
 	} finally {
-		pageWrites.pop();
+		pageWrites.length -= 2;
 	}
 }
 // the element and attribute of each page write under way, innermost last
-const pageWrites: [Element, string][] = [];
+const pageWrites: (Element | string)[] = [];
 /**
  * Whether the hooks run for the page's own write of `name` on `element`
  * (its value is the one the element has now), not for another attribute's
  * or an insertion (where the marker is the page's)
  */
-export const pageWriting = (element: Element, name: string): boolean =>
-	pageWrites.some((write) => write[0] === element && write[1] === name);
+export const pageWriting = (element: Element, name: string): boolean => {
+	for (let i = 0; i < pageWrites.length; i += 2) {
+		if (pageWrites[i] === element && pageWrites[i + 1] === name) return true;
+	}
+	return false;
+};
 
 /**
  * Put the hooks' pending write of `name` on `element` before their others:

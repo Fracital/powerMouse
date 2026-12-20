@@ -1,3 +1,4 @@
+import { MAY_ROUTE } from '../../../cssURL';
 import { rewriteCSSValueURLs } from '../../../cssURLs';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
@@ -10,6 +11,8 @@ import { blobLoads, opaqueCopies } from '../blobLoads';
 import DocumentClient from '../Client';
 import { RULE_METHOD_INTERFACES } from '../cssRules';
 import DOMAttributesModule from './DOMAttributes';
+
+const EMPTY: unknown[] = [];
 
 // the FontFace of the realm the bundle was evaluated in, before any hook: the
 // realm whose fetch a document with no controlled ancestor of its own (a
@@ -53,11 +56,15 @@ export default class CSSOMModule extends Module<DocumentClient> {
 		const rewrite = (text: unknown) => {
 			const source = String(text);
 			let output: string;
-			try {
-				output = modifyCSS(source, client.baseURL);
-			} catch (error) {
-				// unparsable: route what the regex can find
-				output = rewriteCSSValueURLs(source, client.baseURL);
+			if (!MAY_ROUTE.test(source)) output = source;
+			else {
+				const base = client.baseURL;
+				try {
+					output = modifyCSS(source, base);
+				} catch (error) {
+					// unparsable: route what the regex can find
+					output = rewriteCSSValueURLs(source, base);
+				}
 			}
 			return client.obfuscateCSS ? client.obfuscateCSS(output) : output;
 		};
@@ -69,27 +76,26 @@ export default class CSSOMModule extends Module<DocumentClient> {
 		// lower-case url()) were used alone
 		const AS_SRC = 'src:';
 		const rewriteSource = (value: string) => {
-			if (/url\(|image-set|src\(|\\/i.test(value))
-				try {
-					const routed = modifyCSS(
-						AS_SRC + value,
-						client.baseURL,
-						'declarationList',
-					);
-					if (routed.startsWith(AS_SRC)) return routed.slice(AS_SRC.length);
-				} catch (error) {
-					// not a value the parser takes: the url() tokens the regex has
-				}
-			return rewriteCSSValueURLs(value, client.baseURL);
+			if (!MAY_ROUTE.test(value)) return value;
+			const base = client.baseURL;
+			try {
+				const routed = modifyCSS(AS_SRC + value, base, 'declarationList');
+				if (routed.startsWith(AS_SRC)) return routed.slice(AS_SRC.length);
+			} catch (error) {
+				// not a value the parser takes: the url() tokens the regex has
+			}
+			return rewriteCSSValueURLs(value, base);
 		};
 
 		// what addRule takes for a rule's body: a declaration list
 		const rewriteDeclarations = (text: unknown) => {
 			const source = String(text);
+			if (!MAY_ROUTE.test(source)) return source;
+			const base = client.baseURL;
 			try {
-				return modifyCSS(source, client.baseURL, 'declarationList');
+				return modifyCSS(source, base, 'declarationList');
 			} catch (error) {
-				return rewriteCSSValueURLs(source, client.baseURL);
+				return rewriteCSSValueURLs(source, base);
 			}
 		};
 
@@ -128,7 +134,7 @@ export default class CSSOMModule extends Module<DocumentClient> {
 			if (known !== undefined) return known;
 			let href: unknown;
 			try {
-				href = sheetHref && Reflect.apply(sheetHref, styleSheet, []);
+				href = sheetHref && Reflect.apply(sheetHref, styleSheet, EMPTY);
 			} catch (error) {
 				// not a stylesheet: the native member says so
 				return false;
@@ -155,9 +161,10 @@ export default class CSSOMModule extends Module<DocumentClient> {
 			if (!cross) return !!opaqueLoad?.(href);
 			let verdict = true;
 			try {
-				const owner = sheetOwner && Reflect.apply(sheetOwner, styleSheet, []);
+				const owner =
+					sheetOwner && Reflect.apply(sheetOwner, styleSheet, EMPTY);
 				if (owner && linkCrossOrigin)
-					verdict = Reflect.apply(linkCrossOrigin, owner, []) === null;
+					verdict = Reflect.apply(linkCrossOrigin, owner, EMPTY) === null;
 			} catch (error) {
 				// an owner that is no <link> (an XML stylesheet's): no CORS load
 			}
