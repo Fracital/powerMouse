@@ -47,6 +47,7 @@ import {
 	LIGHT_FACTORY,
 	PASSKEYS_FACTORY,
 } from '../version';
+import { LazyMap } from './ownCollections';
 import { keepCode, MAPPED } from './positionParts';
 import { knownSite } from './sites';
 import { trustedFunction } from './trusted';
@@ -102,8 +103,11 @@ const Bytes = Uint8Array;
 const inWorker = typeof globalThis.document === 'undefined';
 const clock = globalThis.performance;
 const clockNow = clock?.now;
+const EMPTY: unknown[] = [];
+const ARRAYBUFFER_ARG: unknown[] = ['arraybuffer'];
+const MIME_ARG: unknown[] = ['text/plain; charset=x-user-defined'];
 const now = (): number =>
-	clockNow ? (Reflect.apply(clockNow, clock, []) as number) : 0;
+	clockNow ? (Reflect.apply(clockNow, clock, EMPTY) as number) : 0;
 const toSource = Function.prototype.toString;
 
 /**
@@ -237,7 +241,7 @@ function partGroup(text: string, part: string): string | null {
 }
 
 /** the deferred statements' functions, once this realm has them (deferredFactory), by name */
-const deferredMade = new Map<string, Function>();
+const deferredMade = new LazyMap<string, Function>();
 if (givenDeferred) deferredMade.set(DEFERRED_FACTORY, givenDeferred);
 if (givenPasskeys) deferredMade.set(PASSKEYS_FACTORY, givenPasskeys);
 if (givenActivation) deferredMade.set(ACTIVATION_FACTORY, givenActivation);
@@ -310,7 +314,7 @@ function statementText(name: string, ask = true): string | null {
  */
 export function deferredText(name: string = DEFERRED_FACTORY): string | null {
 	const made = deferredMade.get(name);
-	if (made) return `${name}=${Reflect.apply(toSource, made, []) as string};`;
+	if (made) return `${name}=${Reflect.apply(toSource, made, EMPTY) as string};`;
 	return name === DEFERRED_FACTORY ? statementText(name) : null;
 }
 
@@ -320,7 +324,7 @@ export function deferredText(name: string = DEFERRED_FACTORY): string | null {
  */
 export function lightText(): string | null {
 	return light && !rewriterLib
-		? `${LIGHT_FACTORY}=${Reflect.apply(toSource, light, []) as string};`
+		? `${LIGHT_FACTORY}=${Reflect.apply(toSource, light, EMPTY) as string};`
 		: null;
 }
 
@@ -469,22 +473,19 @@ function fetchCoreBytes(): Uint8Array {
 	const request = new XMLHttpRequest();
 	Reflect.apply(requestOpen, request, ['GET', url, false]);
 	const buffered = inWorker && !!requestTypeSet && !!requestResponse;
-	if (buffered) Reflect.apply(requestTypeSet, request, ['arraybuffer']);
-	else
-		Reflect.apply(requestOverrideMime, request, [
-			'text/plain; charset=x-user-defined',
-		]);
-	Reflect.apply(requestSend, request, []);
-	const status: unknown = Reflect.apply(requestStatus, request, []);
+	if (buffered) Reflect.apply(requestTypeSet, request, ARRAYBUFFER_ARG);
+	else Reflect.apply(requestOverrideMime, request, MIME_ARG);
+	Reflect.apply(requestSend, request, EMPTY);
+	const status: unknown = Reflect.apply(requestStatus, request, EMPTY);
 	if (status !== 200)
 		throw new Error(
 			`Stomp: the rewriter module did not load (HTTP ${String(status)})`,
 		);
 	if (buffered)
 		return new Bytes(
-			Reflect.apply(requestResponse, request, []) as ArrayBuffer,
+			Reflect.apply(requestResponse, request, EMPTY) as ArrayBuffer,
 		);
-	const binary = text(Reflect.apply(requestText, request, []));
+	const binary = text(Reflect.apply(requestText, request, EMPTY));
 	const bytes = new Bytes(binary.length);
 	for (let i = 0; i < binary.length; i++)
 		bytes[i] = binary.charCodeAt(i) & 0xff;
@@ -504,13 +505,13 @@ function fetchLibrary(): { source: string; waited: number } {
 	const started = now();
 	const request = new XMLHttpRequest();
 	Reflect.apply(requestOpen, request, ['GET', url, false]);
-	Reflect.apply(requestSend, request, []);
-	const status: unknown = Reflect.apply(requestStatus, request, []);
+	Reflect.apply(requestSend, request, EMPTY);
+	const status: unknown = Reflect.apply(requestStatus, request, EMPTY);
 	if (status !== 200)
 		throw new Error(
 			`Stomp: the rewriter library did not load (HTTP ${String(status)})`,
 		);
-	const source = text(Reflect.apply(requestText, request, []));
+	const source = text(Reflect.apply(requestText, request, EMPTY));
 	failedLoads = 0;
 	return { source, waited: now() - started };
 }
@@ -711,17 +712,18 @@ export function modifyCSS(
 	if (!logged && key.length + output.length <= CSS_MEMO_ENTRY) {
 		cssMemo.set(key, output);
 		cssMemoChars += key.length + output.length;
-		for (const [old, value] of cssMemo) {
-			if (cssMemoChars <= CSS_MEMO_CHARS) break;
-			cssMemo.delete(old);
-			cssMemoChars -= old.length + value.length;
-		}
+		if (cssMemoChars > CSS_MEMO_CHARS)
+			for (const [old, value] of cssMemo.entries()) {
+				if (cssMemoChars <= CSS_MEMO_CHARS) break;
+				cssMemo.delete(old);
+				cssMemoChars -= old.length + value.length;
+			}
 	}
 	return output;
 }
 
 /** recent CSS rewrites by kind, context and text (modifyCSS), oldest first */
-const cssMemo = new Map<string, string>();
+const cssMemo = new LazyMap<string, string>();
 let cssMemoChars = 0;
 const CSS_MEMO_CHARS = 64 * 1024;
 const CSS_MEMO_ENTRY = 8 * 1024;

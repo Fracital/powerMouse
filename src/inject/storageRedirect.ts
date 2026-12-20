@@ -8,8 +8,10 @@
 // under the first-party key. A receiver not in the map is its own, under the
 // context's key.
 
+import { LazyWeakMap } from './ownCollections';
+
 /** an object a handle gave out: the window's object it stands for, and the key */
-export const storageRedirects = new WeakMap<object, [object, string]>();
+export const storageRedirects = new LazyWeakMap<object, [object, string]>();
 
 /** the object a hook works on and the key it scopes names by */
 export function redirected(
@@ -28,7 +30,17 @@ export function redirected(
  * name made through a handle reads back as natively
  */
 export function unsuffixed(name: string, key: string, origin: string): string {
-	for (const own of [key, origin])
-		if (name.endsWith(`@${own}`)) return name.slice(0, -own.length - 1);
+	const keyEnd = name.length - key.length - 1;
+	if (keyEnd >= 0 && name.charCodeAt(keyEnd) === 64 && name.endsWith(key))
+		return name.slice(0, keyEnd);
+	if (origin !== key) {
+		const originEnd = name.length - origin.length - 1;
+		if (
+			originEnd >= 0 &&
+			name.charCodeAt(originEnd) === 64 &&
+			name.endsWith(origin)
+		)
+			return name.slice(0, originEnd);
+	}
 	return name;
 }
