@@ -10,6 +10,7 @@
 
 const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_CHUNKS: Uint8Array<ArrayBuffer>[] = [];
+const ignore = () => {};
 
 export class BodyBytes {
 	#bytes: Uint8Array<ArrayBuffer>;
@@ -19,13 +20,21 @@ export class BodyBytes {
 	readonly size: number;
 	constructor(chunks: Uint8Array<ArrayBuffer>[]) {
 		let size = 0;
-		for (let i = 0; i < chunks.length; i++) size += chunks[i].length;
+		let nonEmpty = 0;
+		let single: Uint8Array<ArrayBuffer> | undefined;
+		for (let i = 0; i < chunks.length; i++) {
+			const chunk = chunks[i];
+			if (chunk.length === 0) continue;
+			size += chunk.length;
+			nonEmpty++;
+			single = chunk;
+		}
 		this.size = size;
 		if (size === 0) {
 			this.#bytes = EMPTY_BYTES;
 			this.#chunks = null;
-		} else if (chunks.length === 1) {
-			this.#bytes = chunks[0];
+		} else if (nonEmpty === 1) {
+			this.#bytes = single!;
 			this.#chunks = null;
 		} else {
 			this.#chunks = chunks;
@@ -35,26 +44,28 @@ export class BodyBytes {
 	/** the body read to its end, as arrayBuffer() reads it (a chunk that is no bytes is a TypeError) */
 	static async read(response: Response): Promise<BodyBytes> {
 		const body = response.body;
-		if (!body) return new BodyBytes(EMPTY_CHUNKS);
+		if (!body) return EMPTY_BODY;
 		const chunks: Uint8Array<ArrayBuffer>[] = [];
 		const reader = body.getReader();
 		try {
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done) break;
-				if (!(value instanceof Uint8Array))
+				if (!(value instanceof Uint8Array)) {
+					await reader.cancel().catch(ignore);
 					throw new TypeError('a body chunk is not a Uint8Array');
+				}
 				if (value.length) chunks.push(value as Uint8Array<ArrayBuffer>);
 			}
 		} finally {
 			reader.releaseLock();
 		}
-		return new BodyBytes(chunks);
+		return chunks.length ? new BodyBytes(chunks) : EMPTY_BODY;
 	}
 	/** the bytes, put together again when they were handed over */
 	get bytes(): Uint8Array<ArrayBuffer> {
-		if (this.#bytes.byteLength !== this.size)
-			this.#bytes = join(this.#chunks!, this.size);
+		if (this.#bytes.byteLength !== this.size && this.#chunks)
+			this.#bytes = join(this.#chunks, this.size);
 		return this.#bytes;
 	}
 	/**
@@ -67,6 +78,8 @@ export class BodyBytes {
 		return this.#chunks ? this.bytes.buffer : this.bytes.slice().buffer;
 	}
 }
+
+const EMPTY_BODY = new BodyBytes(EMPTY_CHUNKS);
 
 function join(
 	chunks: Uint8Array<ArrayBuffer>[],

@@ -91,6 +91,8 @@ export function drawAccountChooser(
 			open = false;
 			host.remove();
 			removeEventListener('resize', place);
+			removeEventListener('keydown', onKeyDown);
+			removeEventListener('pagehide', onGone);
 			port.removeEventListener('close', onGone);
 			port.removeEventListener('message', onGone);
 			try {
@@ -101,6 +103,9 @@ export function drawAccountChooser(
 			resolve(answer);
 		};
 		const onGone = () => settle(IDENTITY_GONE);
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') settle(IDENTITY_CLOSED);
+		};
 		port.addEventListener('close', onGone);
 		// (a message: the request ended, its signal aborted, and the chooser
 		// closes as Chrome's does)
@@ -166,11 +171,20 @@ export function drawAccountChooser(
 			card.append(note);
 		}
 		root.append(card);
-		root.addEventListener('keydown', (event) => {
-			if ((event as KeyboardEvent).key === 'Escape') settle(IDENTITY_CLOSED);
-		});
+		const mount = document.body ?? document.documentElement;
+		try {
+			if (!mount) {
+				settle(IDENTITY_GONE);
+				return;
+			}
+			mount.append(host);
+		} catch {
+			settle(IDENTITY_GONE);
+			return;
+		}
 		place();
-		addEventListener('resize', place);
-		document.body.append(host);
+		addEventListener('resize', place, { passive: true });
+		addEventListener('keydown', onKeyDown);
+		addEventListener('pagehide', onGone, { once: true });
 	});
 }
