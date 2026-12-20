@@ -140,6 +140,23 @@ const FRAME_LINE_COLUMN = /:\d+:\d+$/;
 // a frame line of V8's stack (`    at f (url:1:2)`, `    at url:1:2`)
 const FRAME_LINE = /^\s*at\s/;
 
+const escapeRegExp = (value: string) =>
+	value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+interface UnroutePatterns {
+	routed: string;
+	link: string;
+	dir: string;
+	quotedPath: string;
+	origin: string;
+	quotedRe: RegExp;
+	routedRe: RegExp;
+	linkRe: RegExp;
+	bothRe: RegExp;
+}
+
+const unroutePatterns = new LazyWeakMap<Client, UnroutePatterns>();
+
 /**
  * Every routed URL inside free text (an error stack, a message) replaced by
  * the page's URL. Internal URLs (the inject bundles) are left alone; callers
@@ -167,32 +184,49 @@ export function unrouteText(
 	// ("The requested module '/<directory>/js:genericModule/...' does not
 	// provide an export named 'x'")
 	const routed = routedPrefix(client);
-	const quotedPath = `'${client.directory}`;
-	if (text.includes(quotedPath)) {
-		const origin = routed.slice(0, routed.length - client.directory.length);
-		text = text.replace(
-			new RegExp(
-				`'(${client.directory.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\s'"<>]*)'`,
-				'g',
-			),
-			(match, path: string) => {
-				const real = unrouteURL(client, origin + path);
-				return real !== null && real !== origin + path ? `'${real}'` : match;
-			},
-		);
+	const link = `${scopePrefix(client)}${LINK_SEGMENT}/`;
+	const dir = client.directory;
+	let entry = unroutePatterns.get(client);
+	if (
+		!entry ||
+		entry.routed !== routed ||
+		entry.link !== link ||
+		entry.dir !== dir
+	) {
+		const escDir = escapeRegExp(dir);
+		const escRouted = escapeRegExp(routed);
+		const escLink = escapeRegExp(link);
+		entry = {
+			routed,
+			link,
+			dir,
+			quotedPath: `'${dir}`,
+			origin: routed.slice(0, routed.length - dir.length),
+			quotedRe: new RegExp(`'(${escDir}[^\\s'"<>]*)'`, 'g'),
+			routedRe: new RegExp(`(?:${escRouted})[^\\s()'"<>,]*`, 'g'),
+			linkRe: new RegExp(`(?:${escLink})[^\\s()'"<>,]*`, 'g'),
+			bothRe: new RegExp(`(?:${escRouted}|${escLink})[^\\s()'"<>,]*`, 'g'),
+		};
+		unroutePatterns.set(client, entry);
+	}
+	if (text.includes(entry.quotedPath)) {
+		const { origin } = entry;
+		text = text.replace(entry.quotedRe, (match, path: string) => {
+			const real = unrouteURL(client, origin + path);
+			return real !== null && real !== origin + path ? `'${real}'` : match;
+		});
 	}
 	// this controller's routes, and a link's (src/visited.ts), which names
 	// no controller
-	const prefixes = [routed, `${scopePrefix(client)}${LINK_SEGMENT}/`].filter(
-		(prefix) => text.includes(prefix),
-	);
-	if (!prefixes.length) return text;
-	const pattern = new RegExp(
-		`(?:${prefixes
-			.map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-			.join('|')})[^\\s()'"<>,]*`,
-		'g',
-	);
+	const hasRouted = text.includes(entry.routed);
+	const hasLink = text.includes(entry.link);
+	if (!hasRouted && !hasLink) return text;
+	const pattern =
+		hasRouted && hasLink
+			? entry.bothRe
+			: hasRouted
+				? entry.routedRe
+				: entry.linkRe;
 	return text.replace(pattern, (match, offset: number, whole: string) => {
 		const line = whole.slice(whole.lastIndexOf('\n', offset - 1) + 1, offset);
 		const inFrame = frame || FRAME_LINE.test(line) || whole[offset - 1] === '@';

@@ -64,13 +64,12 @@ function scriptIn(
 	text: string,
 	which: string,
 ): [number, number, number] | undefined {
-	const scan = new RegExp(MARKUP_TEXTS);
-	scan.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
-	for (let match; (match = scan.exec(client.markupSoFar));) {
+	MARKUP_TEXTS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
+	for (let match; (match = MARKUP_TEXTS.exec(client.markupSoFar));) {
 		if (match[1]?.toLowerCase() !== 'script') continue;
 		if (match[3].replace(/\r\n?/g, '\n') !== text) continue;
 		const at = match.index + match[1].length + match[2].length + 1;
-		return [at, ...lineOf(client, which, at, scan.lastIndex)];
+		return [at, ...lineOf(client, which, at, MARKUP_TEXTS.lastIndex)];
 	}
 	return undefined;
 }
@@ -110,9 +109,19 @@ export function codePlace(
 /** a comment, or a start tag: its name and attributes */
 const TAGS =
 	/<!--[\s\S]*?(?:-->|$)|<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
-/** the elements whose text holds no tags */
-const RAW =
-	/^(?:script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)$/i;
+/** the closing tag of each element whose text holds no tags */
+const RAW_CLOSE: Record<string, RegExp> = {
+	script: /<\/script(?=[\s/>])/gi,
+	style: /<\/style(?=[\s/>])/gi,
+	textarea: /<\/textarea(?=[\s/>])/gi,
+	title: /<\/title(?=[\s/>])/gi,
+	xmp: /<\/xmp(?=[\s/>])/gi,
+	iframe: /<\/iframe(?=[\s/>])/gi,
+	noembed: /<\/noembed(?=[\s/>])/gi,
+	noframes: /<\/noframes(?=[\s/>])/gi,
+	noscript: /<\/noscript(?=[\s/>])/gi,
+	plaintext: /<\/plaintext(?=[\s/>])/gi,
+};
 /** an attribute and its value, quoted or not */
 const ATTRIBUTE = /[\s/]([^\s"'>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
 /** the character references a handler is likely written with */
@@ -140,15 +149,15 @@ export function handlerPlace(
 ): [number, number] | undefined {
 	const markup = client.markupSoFar;
 	const which = `h${name.toLowerCase()}`;
-	const tags = new RegExp(TAGS);
-	tags.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
-	for (let tag; (tag = tags.exec(markup));) {
+	TAGS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
+	for (let tag; (tag = TAGS.exec(markup));) {
 		if (!tag[1]) continue;
-		const end = tags.lastIndex;
-		if (RAW.test(tag[1])) {
-			const close = new RegExp(`</${tag[1]}(?=[\\s/>])`, 'gi');
+		const end = TAGS.lastIndex;
+		const rawKey = tag[1].toLowerCase();
+		if (Object.hasOwn(RAW_CLOSE, rawKey)) {
+			const close = RAW_CLOSE[rawKey]!;
 			close.lastIndex = end;
-			tags.lastIndex = close.test(markup) ? close.lastIndex : markup.length;
+			TAGS.lastIndex = close.test(markup) ? close.lastIndex : markup.length;
 		}
 		for (const [, attribute, double, single, bare] of tag[2]!.matchAll(
 			ATTRIBUTE,
@@ -165,7 +174,7 @@ export function handlerPlace(
 							),
 				);
 			if (value !== text) break;
-			const [line, start] = lineOf(client, which, end, tags.lastIndex);
+			const [line, start] = lineOf(client, which, end, TAGS.lastIndex);
 			return [line - 1, end - start];
 		}
 	}
