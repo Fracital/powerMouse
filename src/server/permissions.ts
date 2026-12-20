@@ -96,10 +96,11 @@ function load(): Promise<void> {
 			const values = (await tx.store.getAll()) as PermissionState[];
 			await tx.done;
 			// (a value that is no state is FedCM's: keptValue)
-			keys.forEach((key, i) => {
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
 				if (!states.has(key) && typeof values[i] === 'string')
 					states.set(key, values[i]);
-			});
+			}
 		} catch (error) {
 			// no store: this worker's answers only
 		} finally {
@@ -110,17 +111,18 @@ function load(): Promise<void> {
 }
 
 async function stateOf(site: string, name: string): Promise<PermissionState> {
+	const key = keyOf(site, name);
 	if (remote) {
 		try {
-			const kept = await remote.get(PERMISSIONS_STORE, keyOf(site, name));
+			const kept = await remote.get(PERMISSIONS_STORE, key);
 			return kept === 'granted' || kept === 'denied' ? kept : 'prompt';
 		} catch (error) {
 			// the host's page is gone: what this worker last heard
-			return states.get(keyOf(site, name)) ?? 'prompt';
+			return states.get(key) ?? 'prompt';
 		}
 	}
 	if (!loadedDone) await load();
-	return states.get(keyOf(site, name)) ?? 'prompt';
+	return states.get(key) ?? 'prompt';
 }
 
 async function setState(site: string, name: string, state: PermissionState) {
@@ -196,10 +198,13 @@ export async function documentStates(
 	} else {
 		if (!loadedDone) await load();
 		if (!states.size) {
-			for (const name of SIMULATED_PERMISSIONS) out[name] = 'prompt';
+			for (let i = 0; i < SIMULATED_PERMISSIONS.length; i++)
+				out[SIMULATED_PERMISSIONS[i]] = 'prompt';
 		} else {
-			for (const name of SIMULATED_PERMISSIONS)
+			for (let i = 0; i < SIMULATED_PERMISSIONS.length; i++) {
+				const name = SIMULATED_PERMISSIONS[i];
 				out[name] = states.get(keyOf(site, name)) ?? 'prompt';
+			}
 		}
 	}
 	let features: Record<string, boolean> | null = null;
@@ -207,8 +212,10 @@ export async function documentStates(
 		features = {};
 		for (const [k, v] of doc.features) features[k] = v;
 		// what WebAuthn asks of the policy (the Credentials inject module)
-		for (const f of PASSKEY_FEATURES)
+		for (let i = 0; i < PASSKEY_FEATURES.length; i++) {
+			const f = PASSKEY_FEATURES[i];
 			features[f] = doc.allFeatures.get(f) !== false;
+		}
 	}
 	return {
 		site,
@@ -235,6 +242,11 @@ function token(): string {
 	return out;
 }
 
+const GRANTED_DECISION: PermissionDecision = { decision: 'granted' };
+const DENIED_DECISION: PermissionDecision = { decision: 'denied' };
+const BLOCKED_DECISION: PermissionDecision = { decision: 'blocked' };
+const DISMISSED_DECISION: PermissionDecision = { decision: 'dismissed' };
+
 /** a site's request for `name`, the proxy origin's real state being `real` */
 export async function decide(
 	site: string,
@@ -243,19 +255,20 @@ export async function decide(
 	ask: () => Promise<boolean | null>,
 ): Promise<PermissionDecision> {
 	const state = await stateOf(site, name);
-	if (state === 'granted') return { decision: 'granted' };
-	if (state === 'denied') return { decision: 'denied' };
+	if (state === 'granted') return GRANTED_DECISION;
+	if (state === 'denied') return DENIED_DECISION;
 	// the browser itself refuses the proxy origin: no prompt can change it
-	if (real === 'denied') return { decision: 'blocked' };
+	if (real === 'denied') return BLOCKED_DECISION;
 	if (real === 'prompt') {
 		const now = Date.now();
-		for (const [key, entry] of pending)
-			if (now - entry.at > PENDING_MS) pending.delete(key);
 		// the browser shows one prompt for the proxy origin: two sites asking
 		// at once would both get the one answer the user gave the first
-		for (const entry of pending.values())
-			if (entry.name === name && entry.site !== site)
-				return { decision: 'dismissed' };
+		let conflict = false;
+		for (const [key, entry] of pending) {
+			if (now - entry.at > PENDING_MS) pending.delete(key);
+			else if (entry.name === name && entry.site !== site) conflict = true;
+		}
+		if (conflict) return DISMISSED_DECISION;
 		const id = token();
 		pending.set(id, { site, name, at: now });
 		return { decision: 'browser', token: id };
@@ -263,9 +276,9 @@ export async function decide(
 	// the proxy origin holds the permission, another site's answer: only
 	// the user may say this site gets it too
 	const answer = await ask().catch(() => null);
-	if (answer === null) return { decision: 'dismissed' };
+	if (answer === null) return DISMISSED_DECISION;
 	await setState(site, name, answer ? 'granted' : 'denied');
-	return { decision: answer ? 'granted' : 'denied' };
+	return answer ? GRANTED_DECISION : DENIED_DECISION;
 }
 
 /** how the browser's prompt for a `browser` decision ended */
@@ -328,15 +341,23 @@ export function deviceSalt(origin: string): Promise<string> {
 
 /** forget the ids of every origin of `host` (of every origin without one): their next documents read new ones */
 export async function forgetDeviceIds(host?: string) {
+	if (host === undefined) {
+		salts.clear();
+		try {
+			await (await openSalts())?.clear('salts');
+		} catch (error) {
+			// nothing was kept
+		}
+		return;
+	}
 	const hosted = (origin: string) => {
 		try {
-			return host === undefined || new URL(origin).hostname === host;
+			return new URL(origin).hostname === host;
 		} catch (error) {
 			return false;
 		}
 	};
-	for (const origin of [...salts.keys()])
-		if (hosted(origin)) salts.delete(origin);
+	for (const origin of salts.keys()) if (hosted(origin)) salts.delete(origin);
 	const db = await openSalts();
 	try {
 		for (const origin of ((await db?.getAllKeys('salts')) ?? []) as string[])
@@ -390,10 +411,11 @@ function loadGrants(): Promise<void> {
 			const keys = (await tx.store.getAllKeys()) as string[];
 			const values = (await tx.store.getAll()) as string[][];
 			await tx.done;
-			keys.forEach((key, i) => {
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
 				if (!grants.has(key))
 					grants.set(key, Array.isArray(values[i]) ? values[i] : []);
-			});
+			}
 		} catch (error) {
 			// no store: this worker's grants only
 		}
@@ -433,13 +455,23 @@ export async function deviceGrants(
 	const out: DeviceGrant[] = [];
 	const keys = remote ? await remoteGrantKeys(remote) : null;
 	if (remote && keys) {
-		for (const key of keys)
-			if (key.startsWith(prefix))
-				out.push({
-					key: key.slice(prefix.length),
-					services:
-						(await remoteServices(remote, key)) ?? grants.get(key) ?? [],
-				});
+		const matched: string[] = [];
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			if (key.startsWith(prefix)) matched.push(key);
+		}
+		if (!matched.length) return out;
+		const db = remote;
+		const resolved = await Promise.all(
+			matched.map((key) => remoteServices(db, key)),
+		);
+		for (let i = 0; i < matched.length; i++) {
+			const key = matched[i];
+			out.push({
+				key: key.slice(prefix.length),
+				services: resolved[i] ?? grants.get(key) ?? [],
+			});
+		}
 		return out;
 	}
 	if (!remote) await loadGrants();
@@ -465,8 +497,11 @@ export async function grantDevice(
 		had = grants.get(id);
 	}
 	const kept = new Set(had ?? []);
-	for (const service of services.slice(0, 256))
+	const limit = Math.min(services.length, 256);
+	for (let i = 0; i < limit; i++) {
+		const service = services[i];
 		if (typeof service === 'string' && service.length <= 64) kept.add(service);
+	}
 	const value = [...kept];
 	grants.set(id, value);
 	try {
@@ -534,43 +569,45 @@ export function deviceOp(
  * site is refused (a blob: or data: worker's URL names none: its claim,
  * which its bootstrap was given, stands).
  */
+const PERMISSION_ROUTE_RE = new RegExp(`^/${PERMISSION_ROUTE}$`);
+const refused = () => json(403, null);
+
 export function registerPermissionRoute(
 	router: Router,
 	siteOf: (url: string) => string | null,
 ) {
-	router.routes.set(
-		new RegExp(`^/${PERMISSION_ROUTE}$`),
-		async (request, _url, context) => {
-			const refused = () => json(403, null);
+	router.routes.set(PERMISSION_ROUTE_RE, async (request, _url, context) => {
+		if (
+			request.method !== 'POST' ||
+			!context?.clientId ||
+			typeof clients === 'undefined'
+		)
+			return refused();
+		const found = await clients.get(context.clientId);
+		if (!found || (found.type !== 'worker' && found.type !== 'sharedworker'))
+			return refused();
+		let body: PermissionOp & { site?: unknown };
+		let site: string;
+		try {
+			const text = await request.text();
+			if (text.length > 4096) return refused();
+			body = JSON.parse(text);
+			site = String(body.site);
+			const url = new URL(site);
 			if (
-				request.method !== 'POST' ||
-				!context?.clientId ||
-				typeof clients === 'undefined'
+				(url.protocol !== 'http:' && url.protocol !== 'https:') ||
+				url.origin !== site
 			)
 				return refused();
-			const found = await clients.get(context.clientId);
-			if (!found || (found.type !== 'worker' && found.type !== 'sharedworker'))
-				return refused();
-			let body: PermissionOp & { site?: unknown };
-			let site: string;
-			try {
-				const text = await request.text();
-				if (text.length > 4096) return refused();
-				body = JSON.parse(text);
-				site = String(body.site);
-				const url = new URL(site);
-				if (!/^https?:$/.test(url.protocol) || url.origin !== site)
-					return refused();
-				const routed = siteOf(found.url);
-				if (routed !== null && routed !== site) return refused();
-			} catch (error) {
-				return refused();
-			}
-			if (body.op === 'states')
-				return json(200, await documentStates(site, null));
-			if (body.op === 'devices' || body.op === 'forget')
-				return json(200, await deviceOp(site, body));
+			const routed = siteOf(found.url);
+			if (routed !== null && routed !== site) return refused();
+		} catch (error) {
 			return refused();
-		},
-	);
+		}
+		if (body.op === 'states')
+			return json(200, await documentStates(site, null));
+		if (body.op === 'devices' || body.op === 'forget')
+			return json(200, await deviceOp(site, body));
+		return refused();
+	});
 }

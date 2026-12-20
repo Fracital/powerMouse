@@ -74,17 +74,24 @@ export function settledSends<T extends Transport>(Base: T): T {
 			const socket = opening as Promise<EpoxySocket>;
 			// (a socket that never opened: the page's error event says so, and
 			// its sends never settle, as nothing left)
-			socket.catch(ignore);
+			let openSocket: EpoxySocket | null = null;
+			socket.then((ws) => {
+				openSocket = ws;
+			}, ignore);
 			let line: Promise<unknown> = socket;
 			const next = <R>(step: (ws: EpoxySocket) => Promise<R>): Promise<R> => {
-				const settled = line.then(() => socket).then(step);
+				const settled = line.then(() =>
+					openSocket ? step(openSocket) : socket.then(step),
+				);
 				line = settled.catch(ignore);
 				return settled;
 			};
 			return [
 				(data) =>
-					next(async (ws) =>
-						ws.send(data instanceof Blob ? await data.arrayBuffer() : data),
+					next((ws) =>
+						data instanceof Blob
+							? data.arrayBuffer().then((buf) => ws.send(buf))
+							: ws.send(data),
 					),
 				(code, reason) => {
 					next((ws) => ws.close(code, reason || '')).catch(ignore);
@@ -103,14 +110,34 @@ export function settledSends<T extends Transport>(Base: T): T {
  */
 export function acknowledgedSends(send: Send, sent: () => void): Send {
 	let told: Promise<unknown> = Promise.resolve();
+	let inFlight = 0;
+	const finish = () => {
+		inFlight--;
+		sent();
+	};
 	return (data) => {
-		let settled: Promise<unknown>;
+		let res: unknown;
 		try {
-			settled = Promise.resolve(send(data)).catch(ignore);
+			res = send(data);
 		} catch {
-			settled = told;
+			res = undefined;
 		}
-		told = Promise.all([told, settled]).then(sent);
+		const isThenable =
+			res !== null &&
+			(typeof res === 'object' || typeof res === 'function') &&
+			typeof (res as PromiseLike<unknown>).then === 'function';
+		if (!isThenable) {
+			if (inFlight === 0) {
+				sent();
+			} else {
+				inFlight++;
+				told = told.then(finish);
+			}
+			return undefined;
+		}
+		inFlight++;
+		const settled = Promise.resolve(res).catch(ignore);
+		told = told.then(() => settled).then(finish);
 		return undefined;
 	};
 }
