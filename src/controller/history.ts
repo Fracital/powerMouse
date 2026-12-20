@@ -42,6 +42,27 @@ const ACTIVATION_GRACE = 400;
 const MAX_DEPTH = 8;
 /** how long a step taken with location.replace waits for the worker to hear of it */
 const TELL_WAIT_MS = 250;
+/** how many activation tokens a frame's history keeps */
+const MAX_ACTIVATIONS = 256;
+
+const ignore = () => {};
+
+async function waitAtMost(
+	promise: Promise<unknown>,
+	ms: number,
+): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			promise.catch(ignore),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, Math.max(0, ms));
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * Told the URL of a step about to be taken with location.replace, before it
@@ -77,8 +98,8 @@ export function tellHardReloads(teller: (url: string) => Promise<unknown>) {
  * nothing where the realm has no controller
  */
 export async function tellHardReload(url: string): Promise<void> {
-	const told = hardTeller?.(url).catch(() => {});
-	if (told) await Promise.race([told, sleep(TELL_WAIT_MS)]);
+	const told = hardTeller?.(url).catch(ignore);
+	if (told) await waitAtMost(told, TELL_WAIT_MS);
 }
 
 /**
@@ -294,6 +315,7 @@ class FrameHistory {
 		left: number;
 		/** not decided before this time (see sync) */
 		after?: number;
+		timer?: ReturnType<typeof setTimeout>;
 	} | null = null;
 	/** the state before the first step: skippable, its document */
 	startSkip = false;
@@ -321,6 +343,11 @@ class FrameHistory {
 	 * have moved another frame): the next document stands for this state
 	 */
 	arrival: { state: number; from: DocumentState | null } | null = null;
+
+	clearUndecided() {
+		if (this.undecided?.timer !== undefined) clearTimeout(this.undecided.timer);
+		this.undecided = null;
+	}
 
 	logical(key: string) {
 		return this.alias.get(key) ?? key;
@@ -467,7 +494,10 @@ class FrameHistory {
 				this.known.get(node.win) ??
 				(node.nav ? undefined : this.gone.get(node.win));
 			if (this.pending?.win === node.win) {
-				if (node.id === this.pending.id && Date.now() < this.pending.until) {
+				if (
+					node.id === this.pending.id &&
+					performance.now() < this.pending.until
+				) {
 					// still on the entry it is leaving: keep what the step expects
 					seen.set(node.win, before ?? entry);
 					continue;
@@ -522,6 +552,7 @@ class FrameHistory {
 		if (newDocument) {
 			// a decision still waiting is taken now, before the next one
 			if (this.undecided) this.decide(top, true);
+			this.clearUndecided();
 			this.undecided =
 				previous && !ours
 					? // the page navigated itself: to a new entry, or in place (it
@@ -554,20 +585,26 @@ class FrameHistory {
 		// not having come; the one a click that navigated it posted can be
 		// overtaken by the loading of the next document: give it a moment
 		if (!activated && undecided.previous.start && !now) {
-			const time = Date.now();
+			const time = performance.now();
 			undecided.after ??= time + ACTIVATION_GRACE;
 			if (time < undecided.after) {
-				setTimeout(() => {
-					try {
-						this.sync(top);
-					} catch (error) {
-						// the frame is between documents or left our origin
-					}
-				}, ACTIVATION_GRACE);
+				if (undecided.timer === undefined) {
+					undecided.timer = setTimeout(
+						() => {
+							undecided.timer = undefined;
+							try {
+								this.sync(top);
+							} catch (error) {
+								// the frame is between documents or left our origin
+							}
+						},
+						Math.max(0, undecided.after - time),
+					);
+				}
 				return;
 			}
 		}
-		this.undecided = null;
+		this.clearUndecided();
 		if (undecided.left !== -1 && !activated)
 			this.mark(undecided.previous, undecided.left);
 		undecided.current.carried =
@@ -712,7 +749,9 @@ class FrameHistory {
 		const back = delta < 0;
 		const holder = back ? steps[steps.length - 1].to : steps[0].from;
 		const target = back ? steps[0].from : steps[steps.length - 1].to;
-		const at = Math.min(...steps.map((step) => step.at));
+		let at = steps[0].at;
+		for (let i = 1; i < steps.length; i++)
+			if (steps[i].at < at) at = steps[i].at;
 		const node = walk(top).find(
 			(candidate) => this.logical(candidate.key) === holder.key,
 		);
@@ -733,7 +772,7 @@ class FrameHistory {
 		const pending = {
 			win: node.win,
 			id: node.id,
-			until: Date.now() + COMMIT_TIMEOUT,
+			until: performance.now() + COMMIT_TIMEOUT,
 		};
 		this.pending = pending;
 		this.known.set(node.win, target);
@@ -744,11 +783,16 @@ class FrameHistory {
 		const replace = () => {
 			if (node.key === target.key) this.alias.delete(node.key);
 			else this.alias.set(node.key, target.key);
-			const told = stepTeller?.(target.url).catch(() => {});
+			const told = stepTeller?.(target.url).catch(ignore);
 			if (!told) return node.win.location.replace(target.url);
-			void Promise.race([told, sleep(TELL_WAIT_MS)]).then(() =>
-				node.win.location.replace(target.url),
-			);
+			void waitAtMost(told, TELL_WAIT_MS).then(() => {
+				if (this.pending !== pending) return;
+				try {
+					node.win.location.replace(target.url);
+				} catch (error) {
+					// the frame was detached or left our origin
+				}
+			});
 		};
 		// the browser's own traversal, to the native entry that shows the
 		// target, unless another frame moved the joint history since the step
@@ -763,34 +807,9 @@ class FrameHistory {
 			committed: Promise<unknown>;
 			finished: Promise<unknown>;
 		};
-		traversal.finished.catch(() => {});
-		// a traversal that would change a frame outside this one (another
-		// tab's entries came after this one's) is refused at once; one that
-		// starts settles when it commits, if its document lives that long
-		traversal.committed.catch((error: { name?: string }) => {
-			if (this.pending !== pending) return;
-			if (
-				error?.name === 'SecurityError' ||
-				error?.name === 'InvalidStateError'
-			)
-				return replace();
-			// cancelled by another navigation before it committed: the step was
-			// not taken
-			try {
-				const current = call(
-					NATIVE.currentEntry,
-					call(NATIVE.navigation, node.win),
-				) as object | null;
-				if (!current || call(NATIVE.id, current) !== node.id) return;
-			} catch (error) {
-				return;
-			}
-			this.pending = null;
-			this.known.set(node.win, holder);
-			this.index -= delta;
-		});
+		traversal.finished.catch(ignore);
 		// a traversal Chrome drops without a word never commits
-		setTimeout(() => {
+		const droppedTimer = setTimeout(() => {
 			if (this.pending !== pending) return;
 			try {
 				const current = call(
@@ -802,6 +821,35 @@ class FrameHistory {
 				// the frame left our origin
 			}
 		}, DROPPED_TIMEOUT);
+		// a traversal that would change a frame outside this one (another
+		// tab's entries came after this one's) is refused at once; one that
+		// starts settles when it commits, if its document lives that long
+		traversal.committed.then(
+			() => clearTimeout(droppedTimer),
+			(error: { name?: string }) => {
+				clearTimeout(droppedTimer);
+				if (this.pending !== pending) return;
+				if (
+					error?.name === 'SecurityError' ||
+					error?.name === 'InvalidStateError'
+				)
+					return replace();
+				// cancelled by another navigation before it committed: the step was
+				// not taken
+				try {
+					const current = call(
+						NATIVE.currentEntry,
+						call(NATIVE.navigation, node.win),
+					) as object | null;
+					if (!current || call(NATIVE.id, current) !== node.id) return;
+				} catch (error) {
+					return;
+				}
+				this.pending = null;
+				this.known.set(node.win, holder);
+				this.index -= delta;
+			},
+		);
 	}
 
 	/** whether another live frame changed the joint history after `at` */
@@ -818,7 +866,10 @@ class FrameHistory {
 
 	/** resolves once the navigable left the entry it was on (or timed out) */
 	async committed(top: Window, node: Live) {
-		while (this.pending?.win === node.win && Date.now() < this.pending.until) {
+		while (
+			this.pending?.win === node.win &&
+			performance.now() < this.pending.until
+		) {
 			await sleep(50);
 			try {
 				const current = call(
@@ -871,7 +922,7 @@ class FrameHistory {
 	async leave(top: Window, decide: boolean, replaced = false) {
 		this.sync(top);
 		this.steps.length = this.index;
-		this.undecided = null;
+		this.clearUndecided();
 		this.browserNavigation = false;
 		if (replaced) {
 			let last = this.index - 1;
@@ -1201,7 +1252,13 @@ export function noteActivation(
 ) {
 	if (!win || !supported) return;
 	const history = historyOf(win, run);
-	history.activations.add(token);
+	if (!history.activations.has(token)) {
+		if (history.activations.size >= MAX_ACTIVATIONS) {
+			const oldest = history.activations.values().next().value;
+			if (oldest !== undefined) history.activations.delete(oldest);
+		}
+		history.activations.add(token);
+	}
 	syncHistory(win, run);
 	if (nested && history.document) history.document.own = true;
 }

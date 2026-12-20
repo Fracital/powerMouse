@@ -15,6 +15,13 @@ import { windowURL } from './windowURLs';
 
 declare const clients: Clients | undefined;
 
+const ignore = () => {};
+const ZERO_USAGE = Promise.resolve(0);
+const WINDOW_CLIENTS_OPTIONS: ClientQueryOptions = {
+	type: 'window',
+	includeUncontrolled: true,
+};
+
 /**
  * tell the windows about a change; each document decides if it cares. A
  * window whose document is of another origin than the store's key names is
@@ -22,10 +29,7 @@ declare const clients: Clients | undefined;
  */
 async function broadcast(change: StorageChange) {
 	if (typeof clients === 'undefined') return;
-	const windows = await clients.matchAll({
-		type: 'window',
-		includeUncontrolled: true,
-	});
+	const windows = await clients.matchAll(WINDOW_CLIENTS_OPTIONS);
 	for (const client of windows) {
 		const origin = windowURL(client.url)?.origin;
 		if (origin && origin !== 'null' && !change.origin.startsWith(origin))
@@ -129,8 +133,23 @@ interface Heard {
 	finished: Promise<void>;
 }
 
-const sleep = (ms: number) =>
-	new Promise<void>((resolve) => setTimeout(resolve, ms));
+async function waitAtMost(
+	promise: Promise<unknown>,
+	ms: number,
+): Promise<void> {
+	const settled = promise.catch(ignore);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			settled,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, Math.max(0, ms));
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
 
 export default class Storage {
 	private db: IDBPDatabase;
@@ -149,29 +168,28 @@ export default class Storage {
 		return `${origin}/${item}`;
 	}
 	private total(origin: string): Promise<number> {
-		let total = this.usage.get(origin);
-		if (!total) {
-			total = this.db
-				.getAllFromIndex(this.store, 'origin', IDBKeyRange.only(origin))
-				.then((entries: ItemEntry[]) =>
-					entries.reduce(
-						(sum, { item, value }) => sum + sizeOf(item, value),
-						0,
-					),
-				);
-			this.usage.set(origin, total);
-			// a failed count is counted again next time
-			total.catch(() => this.usage.delete(origin));
-		}
-		return total;
+		const existing = this.usage.get(origin);
+		if (existing) return existing;
+		const pending = this.db
+			.getAllFromIndex(this.store, 'origin', IDBKeyRange.only(origin))
+			.then((entries: ItemEntry[]) =>
+				entries.reduce((sum, { item, value }) => sum + sizeOf(item, value), 0),
+			);
+		// a failed count is counted again next time
+		pending.catch(() => {
+			if (this.usage.get(origin) === pending) this.usage.delete(origin);
+		});
+		this.usage.set(origin, pending);
+		return pending;
 	}
 	private count(origin: string, delta: number) {
 		const total = this.usage.get(origin);
-		if (total)
-			this.usage.set(
-				origin,
-				total.then((sum) => sum + delta),
-			);
+		if (!total) return;
+		const next = total.then((sum) => sum + delta);
+		next.catch(() => {
+			if (this.usage.get(origin) === next) this.usage.delete(origin);
+		});
+		this.usage.set(origin, next);
 	}
 	/**
 	 * The origin's size and that of each of `items` (0 for a missing one): a
@@ -286,7 +304,7 @@ export default class Storage {
 				? request.json()
 				: Promise.resolve().then(() => JSON.parse(inURL))
 		) as Promise<unknown[]>;
-		body.catch(() => {});
+		body.catch(ignore);
 		const op = {
 			origin,
 			name: name as OrderedName,
@@ -317,18 +335,22 @@ export default class Storage {
 	 */
 	async settled(origin: string): Promise<void> {
 		if (!this.heard.size) return;
-		const deadline = Date.now() + SETTLE_WAIT_MS;
+		const deadline = performance.now() + SETTLE_WAIT_MS;
 		const out = () => {
 			const res: Heard[] = [];
 			for (const op of this.heard)
 				if (op.origin === origin && !op.lost) res.push(op);
 			return res;
 		};
-		for (let ops = out(); ops.length && Date.now() < deadline; ops = out())
-			await Promise.race([
+		for (
+			let ops = out();
+			ops.length && performance.now() < deadline;
+			ops = out()
+		)
+			await waitAtMost(
 				Promise.allSettled(ops.map((op) => op.finished)),
-				sleep(deadline - Date.now()),
-			]);
+				deadline - performance.now(),
+			);
 		// decided once: one that arrives from now on is waited for by the
 		// calls after this one
 		const late = out();
@@ -341,10 +363,10 @@ export default class Storage {
 		// one being applied now is in the store in a moment
 		const applying = late.filter((op) => op.started);
 		if (applying.length)
-			await Promise.race([
+			await waitAtMost(
 				Promise.allSettled(applying.map((op) => op.finished)),
-				sleep(APPLY_WAIT_MS),
-			]);
+				APPLY_WAIT_MS,
+			);
 	}
 	/**
 	 * An operation that will not be applied in time, or ever: its key (every
@@ -369,7 +391,7 @@ export default class Storage {
 		op: Heard,
 		body: Promise<unknown[]>,
 	): Promise<void> {
-		const now = Date.now();
+		const now = performance.now();
 		for (const [other, turns] of this.turns)
 			if (turns.idle !== null && now - turns.idle > TURNS_KEPT_MS)
 				this.turns.delete(other);
@@ -413,7 +435,7 @@ export default class Storage {
 			// seen the last write land, from a base behind what was applied,
 			// and a document started afresh waited 10 s for a write it had,
 			// while every read waited 3 s for that one
-			if (!--own.active) own.idle = Date.now();
+			if (!--own.active) own.idle = performance.now();
 		}
 	}
 	async getItem(origin: string, item: string): Promise<string | undefined> {
@@ -458,7 +480,7 @@ export default class Storage {
 				newValue: value,
 				sender,
 				url,
-			});
+			}).catch(ignore);
 	}
 	async removeItem(
 		origin: string,
@@ -478,7 +500,7 @@ export default class Storage {
 				newValue: null,
 				sender,
 				url,
-			});
+			}).catch(ignore);
 	}
 	/**
 	 * Every key of `origin`'s store, in getKeys' order, and the small values
@@ -553,7 +575,7 @@ export default class Storage {
 	async drop(origin: string): Promise<void> {
 		const keys = await this.getKeys(origin);
 		await this.deleteKeys(origin, keys);
-		this.usage.set(origin, Promise.resolve(0));
+		this.usage.set(origin, ZERO_USAGE);
 		if (keys.length)
 			await broadcast({
 				store: this.store,
@@ -567,7 +589,7 @@ export default class Storage {
 	async clear(origin: string, sender?: string, url?: string): Promise<void> {
 		const keys = await this.getKeys(origin);
 		await this.deleteKeys(origin, keys);
-		this.usage.set(origin, Promise.resolve(0));
+		this.usage.set(origin, ZERO_USAGE);
 		if (keys.length)
 			broadcast({
 				store: this.store,
@@ -577,7 +599,7 @@ export default class Storage {
 				newValue: null,
 				sender,
 				url,
-			});
+			}).catch(ignore);
 	}
 }
 
@@ -591,25 +613,31 @@ let storageDB: Promise<IDBPDatabase> | undefined;
 
 /** the storage partitions' database, opened once for every scope (and from the worker's start: openDatabasesEarly) */
 export function openStorageDB(): Promise<IDBPDatabase> {
-	storageDB ??= openStoreDB('stompStorage', 1, {
-		upgrade: (db: IDBPDatabase) => {
-			for (const name of ['localStorage', 'sessionStorage']) {
-				const storage = db.createObjectStore(name, {
-					keyPath: 'key',
-				});
+	if (!storageDB) {
+		const pending = openStoreDB('stompStorage', 1, {
+			upgrade: (db: IDBPDatabase) => {
+				for (const name of ['localStorage', 'sessionStorage']) {
+					const storage = db.createObjectStore(name, {
+						keyPath: 'key',
+					});
 
-				storage.createIndex('origin', 'origin');
-				storage.createIndex('key', 'key');
-			}
-		},
-		blocking(_currentVersion, blockedVersion) {
-			if (blockedVersion === null) storageDB = undefined;
-		},
-		terminated() {
-			storageDB = undefined;
-		},
-	});
-	storageDB.catch(() => (storageDB = undefined));
+					storage.createIndex('origin', 'origin');
+					storage.createIndex('key', 'key');
+				}
+			},
+			blocking(_currentVersion, blockedVersion) {
+				if (blockedVersion === null && storageDB === pending)
+					storageDB = undefined;
+			},
+			terminated() {
+				if (storageDB === pending) storageDB = undefined;
+			},
+		});
+		pending.catch(() => {
+			if (storageDB === pending) storageDB = undefined;
+		});
+		storageDB = pending;
+	}
 	return storageDB;
 }
 
@@ -621,7 +649,7 @@ export function openStorageDB(): Promise<IDBPDatabase> {
 export async function openStorage(): Promise<StorageHosts> {
 	const db = await openStorageDB();
 
-	await db.clear('sessionStorage').catch(() => {});
+	await db.clear('sessionStorage').catch(ignore);
 
 	return {
 		localStorage: new Storage(db, 'localStorage'),
@@ -644,8 +672,8 @@ export async function forgetSiteStorage(
 	origin: string,
 	hosts: StorageHosts,
 ): Promise<void> {
-	await hosts.localStorage.clear(origin).catch(() => {});
-	await hosts.sessionStorage.clear(origin).catch(() => {});
+	await hosts.localStorage.clear(origin).catch(ignore);
+	await hosts.sessionStorage.clear(origin).catch(ignore);
 	// a native name is this site's when its `@<storageKey>` suffix is the
 	// origin (first-party) or begins `origin^` (this site under another),
 	// in this worker's profile (src/profile.ts: the key's end)
@@ -691,8 +719,8 @@ export async function clearStorageKey(
 	key: string,
 	hosts: StorageHosts,
 ): Promise<void> {
-	await hosts.localStorage.drop(key).catch(() => {});
-	await hosts.sessionStorage.drop(key).catch(() => {});
+	await hosts.localStorage.drop(key).catch(ignore);
+	await hosts.sessionStorage.drop(key).catch(ignore);
 	// the native names of the key's stores end with `@<key>` (IndexedDB,
 	// Partition modules), the key in this worker's profile; a key of the
 	// same origin in a partition has more after it
