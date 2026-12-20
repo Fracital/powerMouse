@@ -161,6 +161,11 @@ const HANDLERS = [
 	'cookiechange',
 ];
 
+const utf8Decoder = new TextDecoder();
+const decodeUtf8 = TextDecoder.prototype.decode;
+const utf8Encoder = new TextEncoder();
+const encodeUtf8 = TextEncoder.prototype.encode;
+
 /**
  * The global of a page's emulated service worker (docs/service-workers.md):
  * a dedicated Worker that the `sw:` route's preamble turns into what reads
@@ -538,10 +543,11 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 			call: (that) => bytesOf(that).slice(),
 		});
 		objects.hook(PushMessageData.prototype, 'json', isPushData, {
-			call: (that) => JSON.parse(new TextDecoder().decode(bytesOf(that))),
+			call: (that) =>
+				JSON.parse(Reflect.apply(decodeUtf8, utf8Decoder, [bytesOf(that)])),
 		});
 		objects.hook(PushMessageData.prototype, 'text', isPushData, {
-			call: (that) => new TextDecoder().decode(bytesOf(that)),
+			call: (that) => Reflect.apply(decodeUtf8, utf8Decoder, [bytesOf(that)]),
 		});
 		class PushEvent extends ExtendableEvent {
 			constructor(type: string, init?: unknown) {
@@ -554,7 +560,7 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 					pushBytes.set(
 						data!,
 						typeof value === 'string'
-							? new TextEncoder().encode(value)
+							? Reflect.apply(encodeUtf8, utf8Encoder, [value])
 							: ArrayBuffer.isView(value)
 								? new Uint8Array(
 										value.buffer.slice(

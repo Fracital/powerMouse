@@ -269,11 +269,35 @@ function sendable(
 	return wellFormed(domString(global, data, SEND));
 }
 
+/** the UTF-8 byte length of `str` (lone surrogates count as 3-byte U+FFFD) */
+function utf8ByteLength(str: string): number {
+	let bytes = 0;
+	for (let i = 0; i < str.length; i++) {
+		const code = str.charCodeAt(i);
+		if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+			const next = str.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				bytes += 4;
+				i++;
+			} else {
+				bytes += 3;
+			}
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 /** the bytes send() puts on the wire for `data` (sendable's; a string goes as UTF-8) */
 function sentBytes(
 	data: string | ArrayBufferLike | Blob | ArrayBufferView,
 ): number {
-	if (typeof data === 'string') return new TextEncoder().encode(data).length;
+	if (typeof data === 'string') return utf8ByteLength(data);
 	if ('size' in data) return data.size;
 	return data.byteLength;
 }
@@ -645,7 +669,7 @@ function close(state: SocketState, args: unknown[]) {
 			`The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`,
 			'InvalidAccessError',
 		);
-	if (new TextEncoder().encode(reason).length > 123)
+	if (utf8ByteLength(reason) > 123)
 		throw domError(
 			global,
 			CLOSE,
