@@ -3066,17 +3066,51 @@ async function fileHash(bytes: ArrayBuffer): Promise<string> {
 	return hex;
 }
 
+let bundlesCache: Promise<Cache> | undefined;
+function openBundlesCache(): Promise<Cache> {
+	if (!bundlesCache) {
+		bundlesCache = caches.open(storeName(BUNDLES)).catch((error) => {
+			bundlesCache = undefined;
+			throw error;
+		});
+	}
+	return bundlesCache;
+}
+
+/**
+ * Ensure a bundle response carries `Cross-Origin-Resource-Policy` so a
+ * document under `Cross-Origin-Embedder-Policy` can load it even when the
+ * host omits the header. When the header is already present (or the response
+ * is opaque or an error), return `response` untouched so Chrome keeps its
+ * compiled code cache.
+ */
+function ensureBundleCorp(response: Response): Response {
+	if (
+		response.headers.has('cross-origin-resource-policy') ||
+		response.type === 'opaque' ||
+		response.type === 'error'
+	)
+		return response;
+	const headers = new Headers(response.headers);
+	headers.set('cross-origin-resource-policy', 'cross-origin');
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+}
+
 /**
  * The URLs the store holds, as this worker last read or wrote it: a
  * request is answered from the store only when its file is known to be
- * there, so one that is not goes to the browser's own fetch at once
+ * there, avoiding a cache lookup on a cold miss
  */
 const keptBundles = new Set<string>();
 let keptBundlesRead: Promise<void> | undefined;
 function readKeptBundles() {
 	keptBundlesRead ??= (async () => {
 		if (typeof caches === 'undefined') return;
-		for (const request of await (await caches.open(storeName(BUNDLES))).keys())
+		for (const request of await (await openBundlesCache()).keys())
 			keptBundles.add(request.url);
 	})().catch(() => {
 		// no store: every request goes to the browser's fetch
@@ -3090,24 +3124,40 @@ openDatabasesEarly();
 const keeping = new Map<string, Promise<void>>();
 
 /**
- * Fetch this build's file at `url` and keep it when its bytes are the ones
- * `hash` names (a host that serves another build's bytes under it, as a
- * deploy in progress may, is not kept from)
+ * Fetch (or reuse a pre-fetched) file of this build at `url` and keep it when
+ * its bytes are the ones `hash` names (a host that serves another build's
+ * bytes under it, as a deploy in progress may, is not kept from)
  */
-function keepBundle(url: string, hash: string): Promise<void> {
+function keepBundle(
+	url: string,
+	hash: string,
+	prefetched?: Response,
+): Promise<void> {
 	let keep = keeping.get(url);
 	if (!keep) {
 		keep = (async () => {
 			await readKeptBundles();
-			if (keptBundles.has(url)) return;
-			const response = await fetch(url);
-			if (!response.ok || response.type !== 'basic') return;
+			if (keptBundles.has(url)) {
+				prefetched?.body?.cancel().catch(() => {});
+				return;
+			}
+			const response = prefetched ?? (await fetch(url));
+			if (!response.ok || response.type !== 'basic') {
+				prefetched?.body?.cancel().catch(() => {});
+				return;
+			}
 			const copy = response.clone();
-			if ((await fileHash(await response.arrayBuffer())) !== hash) return;
+			if ((await fileHash(await response.arrayBuffer())) !== hash) {
+				copy.body?.cancel().catch(() => {});
+				return;
+			}
 			// a Response the browser fetched, which has its URL: Chrome keeps
 			// a code cache only for such an entry
-			if (typeof caches === 'undefined') return;
-			await (await caches.open(storeName(BUNDLES))).put(url, copy);
+			if (typeof caches === 'undefined') {
+				copy.body?.cancel().catch(() => {});
+				return;
+			}
+			await (await openBundlesCache()).put(url, copy);
 			keptBundles.add(url);
 		})()
 			.catch(() => {
@@ -3115,6 +3165,8 @@ function keepBundle(url: string, hash: string): Promise<void> {
 			})
 			.finally(() => keeping.delete(url));
 		keeping.set(url, keep);
+	} else {
+		prefetched?.body?.cancel().catch(() => {});
 	}
 	return keep;
 }
@@ -3170,25 +3222,29 @@ function documentBundle(
 	if (own === undefined) return false;
 	// its document's head is rewritten once this is answered (streamMarkup)
 	if (event.clientId) bundleRequested(event.clientId);
-	if (keptBundles.has(request.url)) {
-		event.respondWith(
-			(async () => {
+	event.respondWith(
+		(async () => {
+			if (keptBundles.has(request.url)) {
 				try {
-					const kept = await (
-						await caches.open(storeName(BUNDLES))
-					).match(request);
-					if (kept) return kept;
-				} catch (error) {
+					const kept = await (await openBundlesCache()).match(request);
+					if (kept) return ensureBundleCorp(kept);
+				} catch {
 					// the store went (storage cleared): the network's answer
 				}
 				keptBundles.delete(request.url);
-				return fetch(request);
-			})(),
-		);
-		return true;
-	}
-	if (own && search === `?${encodeURIComponent(own)}`)
-		event.waitUntil(keepBundle(request.url, own));
+			}
+			const response = await fetch(request);
+			if (
+				own &&
+				search === `?${encodeURIComponent(own)}` &&
+				response.ok &&
+				response.type === 'basic' &&
+				!keeping.has(request.url)
+			)
+				event.waitUntil(keepBundle(request.url, own, response.clone()));
+			return ensureBundleCorp(response);
+		})(),
+	);
 	return true;
 }
 
@@ -3200,7 +3256,7 @@ function documentBundle(
 async function sweepBundles() {
 	if (typeof caches === 'undefined') return;
 	try {
-		const store = await caches.open(storeName(BUNDLES));
+		const store = await openBundlesCache();
 		const own = new Set(
 			OWN_BUNDLES.map(([, hash]) =>
 				hash ? `?${encodeURIComponent(hash)}` : '',
