@@ -73,6 +73,8 @@ const FORWARDED_NAV_HEADERS = new Set([
 ]);
 
 const STATUS_EMPTY = new Set([101, 204, 205, 304]);
+const ignore = () => {};
+const RESOLVED_VOID = Promise.resolve();
 
 export type CookieJarLike = Pick<Cookies, 'get' | 'set'>;
 
@@ -241,7 +243,7 @@ export async function applyBundledEntrySetCookies(
 	for (const header of setCookies) {
 		await cookies
 			.set(header, entryUrl, 'http', partitionKey, isCrossSite)
-			.catch(() => {});
+			.catch(ignore);
 	}
 
 	return rest;
@@ -408,11 +410,15 @@ const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
 const HTML_OPEN_TAG_RE = /<html\b[^>]*>/i;
 
+function escapeScriptJsonChar(ch: string): string {
+	return SCRIPT_JSON_ESCAPES[ch];
+}
+
 function escapeInlineScriptJson(value: unknown): string {
-	return JSON.stringify(value).replace(
-		SCRIPT_JSON_UNSAFE_RE,
-		(ch) => SCRIPT_JSON_ESCAPES[ch],
-	);
+	const s = JSON.stringify(value);
+	return s === undefined
+		? 'undefined'
+		: s.replace(SCRIPT_JSON_UNSAFE_RE, escapeScriptJsonChar);
 }
 
 function decodeBasicHtmlAttr(raw: string): string {
@@ -805,7 +811,7 @@ export class SwEdgeBundleManager {
 			return null;
 		}
 
-		const startedAt = Date.now();
+		const startedAt = performance.now();
 		const hasInManifest = (): boolean => {
 			for (const nav of this.activeNavigations) {
 				if (nav.manifestUrls.has(key)) return true;
@@ -826,18 +832,22 @@ export class SwEdgeBundleManager {
 			const manifestBudget = Math.min(MANIFEST_WAIT_CAP_MS, waitCap);
 			await new Promise<void>((resolve) => {
 				let settled = false;
+				let timer: ReturnType<typeof setTimeout> | undefined;
 				const listeners: Array<{ nav: NavStreamState; fn: () => void }> = [];
 				const finish = () => {
 					if (settled) return;
 					settled = true;
-					clearTimeout(timer);
+					if (timer !== undefined) {
+						clearTimeout(timer);
+						timer = undefined;
+					}
 					for (const { nav, fn } of listeners) {
 						const idx = nav.manifestWaiters.indexOf(fn);
 						if (idx !== -1) nav.manifestWaiters.splice(idx, 1);
 					}
 					resolve();
 				};
-				const timer = setTimeout(finish, manifestBudget);
+				timer = setTimeout(finish, manifestBudget);
 				for (const nav of this.activeNavigations) {
 					if (nav.manifestReceived) continue;
 					const fn = () => {
@@ -861,7 +871,7 @@ export class SwEdgeBundleManager {
 			}
 		}
 
-		const remainingMs = Math.max(0, waitCap - (Date.now() - startedAt));
+		const remainingMs = Math.max(0, waitCap - (performance.now() - startedAt));
 		if (remainingMs <= 0) {
 			const hit = this.getFreshSubresource(key);
 			return hit && isEntryCompatibleWithPolicy(hit, opts)
@@ -871,13 +881,17 @@ export class SwEdgeBundleManager {
 
 		const awaited = await new Promise<SwPreloadedEntry | null>((resolve) => {
 			let settled = false;
+			let timer: ReturnType<typeof setTimeout> | undefined;
 			const finish = (entry: SwPreloadedEntry | null) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
+				if (timer !== undefined) {
+					clearTimeout(timer);
+					timer = undefined;
+				}
 				resolve(entry);
 			};
-			const timer = setTimeout(() => {
+			timer = setTimeout(() => {
 				const list = this.waiters.get(key);
 				if (list) {
 					const idx = list.indexOf(finish);
@@ -923,7 +937,7 @@ export class SwEdgeBundleManager {
 				response: cachedRedirect,
 				finalUrl: opts.url.href,
 				redirected: false,
-				background: Promise.resolve(),
+				background: RESOLVED_VOID,
 			};
 		}
 
@@ -1013,7 +1027,7 @@ export class SwEdgeBundleManager {
 					this.recordTransientBackoff();
 				}
 			}
-			await response.body?.cancel().catch(() => {});
+			await response.body?.cancel().catch(ignore);
 			return null;
 		}
 
@@ -1128,7 +1142,7 @@ export class SwEdgeBundleManager {
 				for (const rawCookie of extraCookies) {
 					await opts.cookies
 						.set(rawCookie, parsedFinal, 'script', opts.partitionKey, false)
-						.catch(() => {});
+						.catch(ignore);
 				}
 			}
 
@@ -1328,6 +1342,7 @@ export class SwEdgeBundleManager {
 					const handoff = decodeWsHandoffPayload(entry.payload);
 					const norm = normalizeWsHandoffUrl(handoff.url);
 					if (norm) {
+						this.wsHandoffs.delete(norm);
 						if (this.wsHandoffs.size >= 64) {
 							const oldest = this.wsHandoffs.keys().next().value;
 							if (oldest !== undefined) this.wsHandoffs.delete(oldest);
@@ -1493,10 +1508,14 @@ export class SwEdgeBundleManager {
 			try {
 				if (response.body) {
 					const reader = response.body.getReader();
+					let streamDone = false;
 					try {
 						for (;;) {
 							const { done, value } = await reader.read();
-							if (done) break;
+							if (done) {
+								streamDone = true;
+								break;
+							}
 							if (value && value.byteLength > 0) {
 								const frames = decoder.push(value);
 								for (const frame of frames) {
@@ -1505,6 +1524,9 @@ export class SwEdgeBundleManager {
 							}
 						}
 					} finally {
+						if (!streamDone) {
+							await reader.cancel().catch(ignore);
+						}
 						reader.releaseLock();
 					}
 				} else {
@@ -1520,7 +1542,7 @@ export class SwEdgeBundleManager {
 				// Stream aborted or malformed: fall back cleanly if HTML not yet emitted.
 			} finally {
 				if (pendingSsrSnapshot && !htmlResolved) {
-					await flushPendingSsrSnapshot().catch(() => {});
+					await flushPendingSsrSnapshot().catch(ignore);
 				}
 				preHtmlManifestNorms.length = 0;
 				preHtmlSubresources.length = 0;

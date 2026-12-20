@@ -143,10 +143,17 @@ export class ApartAgent {
 			let settled = false;
 			let port1: MessagePort | null = null;
 			let currentRpc: RpcHelper<ControllerBound, AgentBound> | null = null;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let onLoad: (() => void) | undefined;
 			const fail = () => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				timer = undefined;
+				if (onLoad) {
+					element.removeEventListener('load', onLoad);
+					onLoad = undefined;
+				}
 				if (port1) {
 					port1.onmessage = null;
 					try {
@@ -161,53 +168,60 @@ export class ApartAgent {
 				element.remove();
 				resolve(null);
 			};
-			const timer = setTimeout(fail, APART_WAIT_MS);
-			element.addEventListener(
-				'load',
-				() => {
-					if (settled) return;
-					const win = element.contentWindow;
-					if (!win) {
-						fail();
+			timer = setTimeout(fail, APART_WAIT_MS);
+			onLoad = () => {
+				if (settled) return;
+				const win = element.contentWindow;
+				if (!win) {
+					fail();
+					return;
+				}
+				const channel = new MessageChannel();
+				port1 = channel.port1;
+				const rpc = new RpcHelper<ControllerBound, AgentBound>(
+					{},
+					APART_RPC,
+					(data, transfer) => channel.port1.postMessage(data, transfer),
+				);
+				currentRpc = rpc;
+				channel.port1.onmessage = (event) => {
+					if (
+						!settled &&
+						typeof event.data === 'object' &&
+						event.data !== null &&
+						APART_INIT in event.data
+					) {
+						settled = true;
+						clearTimeout(timer);
+						channel.port1.onmessage = (e) => rpc.receive(e.data);
+						resolve(new ApartAgent(rpc, element));
 						return;
 					}
-					const channel = new MessageChannel();
-					port1 = channel.port1;
-					const rpc = new RpcHelper<ControllerBound, AgentBound>(
-						{},
-						APART_RPC,
-						(data, transfer) => channel.port1.postMessage(data, transfer),
-					);
-					currentRpc = rpc;
-					channel.port1.onmessage = (event) => {
-						if (
-							!settled &&
-							typeof event.data === 'object' &&
-							event.data !== null &&
-							APART_INIT in event.data
-						) {
-							settled = true;
-							clearTimeout(timer);
-							channel.port1.onmessage = (e) => rpc.receive(e.data);
-							resolve(new ApartAgent(rpc, element));
-							return;
-						}
-						rpc.receive(event.data);
-					};
-					// (the agent's document is of this realm's origin)
+					rpc.receive(event.data);
+				};
+				// (the agent's document is of this realm's origin)
+				try {
+					win.postMessage({ [APART_INIT]: init }, location.origin, [
+						channel.port2,
+					]);
+				} catch {
 					try {
-						win.postMessage({ [APART_INIT]: init }, location.origin, [
-							channel.port2,
-						]);
+						channel.port2.close();
 					} catch {
-						fail();
+						// already closed
 					}
-				},
-				{ once: true },
-			);
+					fail();
+				}
+			};
+			element.addEventListener('load', onLoad, { once: true });
 			element.src = src.href;
 			try {
-				(document.body ?? document.documentElement).append(element);
+				const mount = document.body ?? document.documentElement;
+				if (!mount) {
+					fail();
+					return;
+				}
+				mount.append(element);
 			} catch {
 				fail();
 			}
