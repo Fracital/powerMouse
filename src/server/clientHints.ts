@@ -965,6 +965,8 @@ export interface HintsContext {
 	allow?: string;
 }
 
+let ownTrustworthy: boolean | undefined;
+
 /**
  * The client hints of a request, set on `headers` (the browser's are
  * removed first); the names sent
@@ -985,8 +987,9 @@ export async function applyClientHints(
 	const uaOff =
 		!identity &&
 		browserUA === null &&
-		potentiallyTrustworthy(new URL(location.href));
-	for (const name of [...headers.keys()]) {
+		(ownTrustworthy ??= potentiallyTrustworthy(new URL(location.href)));
+	let toDelete: string[] | null = null;
+	for (const name of headers.keys()) {
 		if (!isHintName(name)) continue;
 		// a page may name a legacy hint (DPR, ECT) on a fetch of its own,
 		// which a hint the request carries replaces, as Blink's does; the
@@ -994,7 +997,10 @@ export async function applyClientHints(
 		// Accept-CH from the shell, the inject a meta's content), and no page
 		// can set a Sec- field
 		if (context.pageRequest && !name.startsWith('sec-ch-')) continue;
-		headers.delete(name);
+		(toDelete ??= []).push(name);
+	}
+	if (toDelete) {
+		for (const name of toDelete) headers.delete(name);
 	}
 	const sent = new Set<string>();
 	if (!context.secure) return sent;

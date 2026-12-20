@@ -2632,15 +2632,18 @@ export class ViewportHost {
 				clientWidth?: number;
 				clientHeight?: number;
 			};
-			let w = 0;
-			let h = 0;
-			if (typeof el.getBoundingClientRect === 'function') {
+			// Prefer clientWidth/clientHeight over getBoundingClientRect so
+			// vertical scrollbar width is excluded from --vdom-vw/--vdom-vh.
+			let w = Math.round(el.clientWidth || 0);
+			let h = Math.round(el.clientHeight || 0);
+			if (
+				(w <= 0 || h <= 0) &&
+				typeof el.getBoundingClientRect === 'function'
+			) {
 				const rect = el.getBoundingClientRect();
-				w = Math.round(rect.width || 0);
-				h = Math.round(rect.height || 0);
+				if (w <= 0) w = Math.round(rect.width || 0);
+				if (h <= 0) h = Math.round(rect.height || 0);
 			}
-			if (w <= 0) w = Math.round(el.clientWidth || 0);
-			if (h <= 0) h = Math.round(el.clientHeight || 0);
 			return { width: w, height: h };
 		};
 		const fromRoot = measureEl(this.rootEl);
@@ -7307,6 +7310,12 @@ export class ViewportHost {
 			if (x !== 'visible' || y !== 'visible') {
 				nextOverflowEl = htmlEl;
 				nextOverflowId = htmlId;
+				if (x === 'visible' && y !== 'visible') {
+					const [bx] = readOverflow(bodyEl);
+					if (bx === 'hidden' || bx === 'clip') {
+						x = bx;
+					}
+				}
 			} else {
 				[x, y] = readOverflow(bodyEl);
 				if (x !== 'visible' || y !== 'visible') {

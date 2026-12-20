@@ -3151,9 +3151,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		onError: (err) => {
 			const msg = err?.message || String(err || '');
 			if (msg) console.warn('[shadow]', msg);
-			const crashed = /terminated|crashed|worker.*(exit|abort|die|lost)/i.test(
-				msg,
-			);
+			const crashed =
+				/terminated|crashed|unresponsive|worker.*(exit|abort|die|lost|timeout|fail)/i.test(
+					msg,
+				);
 			if (!crashed || disposed || element.querySelector('.shadowCrashOverlay'))
 				return;
 			const overlay = document.createElement('div');

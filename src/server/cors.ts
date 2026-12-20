@@ -45,7 +45,10 @@ function safelisted(name: string, value: string): boolean {
 			return /^[0-9A-Za-z *,\-.;=]*$/.test(value);
 		case 'content-type': {
 			if (UNSAFE_BYTES.test(value)) return false;
-			const essence = value.split(';')[0].trim().toLowerCase();
+			const semi = value.indexOf(';');
+			const essence = (semi === -1 ? value : value.slice(0, semi))
+				.trim()
+				.toLowerCase();
 			return SAFELISTED_CONTENT_TYPES.includes(essence);
 		}
 		case 'range':
@@ -106,11 +109,24 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 /** a comma list header as its trimmed, non-empty items */
 function list(value: string | null): string[] {
-	if (value === null) return [];
-	return value
-		.split(',')
-		.map((item) => item.trim())
-		.filter((item) => item !== '');
+	if (!value) return [];
+	let comma = value.indexOf(',');
+	if (comma === -1) {
+		const t = value.trim();
+		return t ? [t] : [];
+	}
+	const out: string[] = [];
+	let start = 0;
+	for (;;) {
+		const item = (
+			comma === -1 ? value.slice(start) : value.slice(start, comma)
+		).trim();
+		if (item !== '') out.push(item);
+		if (comma === -1) break;
+		start = comma + 1;
+		comma = value.indexOf(',', start);
+	}
+	return out;
 }
 
 /**

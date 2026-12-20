@@ -506,7 +506,7 @@ function raceWithAbort<T>(
 	});
 }
 const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
-const WORKER_HEARTBEAT_TIMEOUT_MS = 15_000;
+const WORKER_HEARTBEAT_TIMEOUT_MS = 30_000;
 const IMAGE_ASSET_DEST_RE =
 	/\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|cur|tiff?)(?:[?#]|$)|^https?:\/\/(?:yt3\.ggpht\.com|yt3\.googleusercontent\.com|i\d*\.ytimg\.com|lh\d+\.googleusercontent\.com|encrypted-tbn\d*\.gstatic\.com|pbs\.twimg\.com|abs\.twimg\.com|avatars\.githubusercontent\.com|secure\.gravatar\.com|www\.gravatar\.com)\//i;
 
@@ -1410,6 +1410,9 @@ export class ShadowFrame {
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private lastWorkerActivityAt = 0;
 	private lastHeartbeatPingAt = 0;
+	private crashRecoveryCount = 0;
+	private lastCrashRecoveryAt = 0;
+	private crashRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 	private webStoreActionCount = 0;
 	private readonly cwsFallbackTimers = new Set<ReturnType<typeof setTimeout>>();
 	private lastViewportWidth = 0;
@@ -2029,6 +2032,10 @@ export class ShadowFrame {
 				typeof document !== 'undefined' &&
 				document.visibilityState === 'hidden'
 			) {
+				// Reset activity tracking while backgrounded so returning to the tab
+				// never triggers a false-positive unresponsive worker kill.
+				this.lastWorkerActivityAt = Date.now();
+				this.lastHeartbeatPingAt = 0;
 				return;
 			}
 			const now = Date.now();
@@ -2039,7 +2046,7 @@ export class ShadowFrame {
 				now - this.lastWorkerActivityAt >= WORKER_HEARTBEAT_TIMEOUT_MS
 			) {
 				this.handleWorkerCrash(
-					new Error('ShadowFrame worker unresponsive for 15s'),
+					new Error('ShadowFrame worker unresponsive for 30s'),
 				);
 				return;
 			}
@@ -2174,6 +2181,36 @@ export class ShadowFrame {
 		this.pendingEvals.clear();
 		this.viewport.setRenderBlocked(false);
 		this.setLoading(false);
+		const now = Date.now();
+		if (now - this.lastCrashRecoveryAt > 60_000) {
+			this.crashRecoveryCount = 0;
+		}
+		if (
+			!this.disposed &&
+			this.crashRecoveryCount < 2 &&
+			/^https?:/i.test(this.urlValue) &&
+			(this.fetchHtml || this.edgeBundleClient)
+		) {
+			this.crashRecoveryCount += 1;
+			this.lastCrashRecoveryAt = now;
+			if (this.crashRecoveryTimer !== null) {
+				clearTimeout(this.crashRecoveryTimer);
+			}
+			const targetUrl = this.urlValue;
+			console.warn(
+				`[ShadowFrame] Worker crashed (${error.message}); auto-recovering (${this.crashRecoveryCount}/2)`,
+			);
+			this.crashRecoveryTimer = setTimeout(() => {
+				this.crashRecoveryTimer = null;
+				if (this.disposed) return;
+				void this.navigateInternal(targetUrl, undefined, 'replace').catch(
+					(err) => {
+						this.onError?.(err instanceof Error ? err : new Error(String(err)));
+					},
+				);
+			}, 250);
+			return;
+		}
 		this.onError?.(error);
 	}
 
@@ -3754,6 +3791,10 @@ export class ShadowFrame {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		if (this.crashRecoveryTimer !== null) {
+			clearTimeout(this.crashRecoveryTimer);
+			this.crashRecoveryTimer = null;
+		}
 		this.stopWorkerHeartbeat();
 		this.unregisterSlotDeath?.();
 		this.unregisterSlotDeath = null;
