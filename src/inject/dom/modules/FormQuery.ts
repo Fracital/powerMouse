@@ -4,6 +4,11 @@ import ProxyModule from '../../modules/Proxy';
 import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 
+const FORMMETHOD_ARG: unknown[] = ['formmethod'];
+const METHOD_ARG: unknown[] = ['method'];
+const CHARSET_ARG: unknown[] = ['accept-charset'];
+const EMPTY: unknown[] = [];
+
 /**
  * A GET form's fields go after its action's route as the browser writes
  * them, in clear, in the request and in the frame's address. So the entry
@@ -26,7 +31,6 @@ export default class FormQueryModule extends Module<DocumentClient> {
 		const appendEntry = formDataProto.append;
 		const nativeSubmit = global.HTMLFormElement.prototype.submit;
 		const getAttribute = global.Element.prototype.getAttribute;
-		const hasAttribute = global.Element.prototype.hasAttribute;
 		const File = global.File;
 
 		// the page's own FormData objects being made (they fire formdata)
@@ -57,12 +61,10 @@ export default class FormQueryModule extends Module<DocumentClient> {
 			submitter: Element | null,
 		): string => {
 			const own =
-				submitter &&
-				Reflect.apply(hasAttribute, submitter, ['formmethod']) &&
-				Reflect.apply(getAttribute, submitter, ['formmethod']);
+				submitter && Reflect.apply(getAttribute, submitter, FORMMETHOD_ARG);
 			const method = (
 				own ||
-				Reflect.apply(getAttribute, form, ['method']) ||
+				Reflect.apply(getAttribute, form, METHOD_ARG) ||
 				'get'
 			).toLowerCase();
 			return method === 'post' || method === 'dialog' ? method : 'get';
@@ -71,63 +73,66 @@ export default class FormQueryModule extends Module<DocumentClient> {
 		// The submission's formdata comes after every page listener of the
 		// submit event (one that cancels it has none): the module listens for
 		// it from then on, on the window, after the page's own listeners
-		let armed: { form: HTMLFormElement; submitter: Element | null } | null =
-			null;
+		let armedForm: HTMLFormElement | null = null;
+		let armedSubmitter: Element | null = null;
 		const onFormData = (event: Event) => {
 			const form = event.target;
-			if (making || !armed || form !== armed.form) return;
-			const { submitter } = armed;
-			armed = null;
+			if (making || !armedForm || form !== armedForm) return;
+			const submitter = armedSubmitter;
+			armedForm = null;
+			armedSubmitter = null;
 			global.removeEventListener('formdata', onFormData);
 			if (methodOf(form as HTMLFormElement, submitter) !== 'get') return;
-			const data = (event as FormDataEvent).formData;
-			const list = [
-				...(Reflect.apply(entries, data, []) as IterableIterator<
-					[string, FormDataEntryValue]
-				>),
-			];
-			// the application/x-www-form-urlencoded serializer: a file is its name
-			const pairs = list.map(([name, value]): [string, string] => [
-				name,
-				value instanceof File ? value.name : value,
-			]);
-			const acceptCharset = Reflect.apply(hasAttribute, form, [
-				'accept-charset',
-			])
-				? (Reflect.apply(getAttribute, form, ['accept-charset']) as string)
-				: null;
+			const acceptCharset = Reflect.apply(getAttribute, form, CHARSET_ARG) as
+				string | null;
 			// a legacy encoding the form names that is not its document's has no
 			// encoder but the browser's own submission, which writes the fields
 			// after the route as they are (the worker takes them so)
 			const encoding = client.formEncoding(acceptCharset);
 			if (encoding === 'other') return;
+			const data = (event as FormDataEvent).formData;
+			const iter = Reflect.apply(entries, data, EMPTY) as IterableIterator<
+				[string, FormDataEntryValue]
+			>;
+			// the application/x-www-form-urlencoded serializer: a file is its name
+			const names: string[] = [];
 			let serialized: string;
-			if (encoding === 'document')
+			if (encoding === 'document') {
+				const pairs: [string, string][] = [];
+				for (const [name, value] of iter) {
+					names.push(name);
+					pairs.push([name, value instanceof File ? value.name : value]);
+				}
 				serialized = deferred('legacyFormQuery')(
 					pairs,
 					client.legacyEncoder()!,
 				);
-			else {
+			} else {
 				const query = new global.URLSearchParams();
-				for (const [name, value] of pairs) query.append(name, value);
+				for (const [name, value] of iter) {
+					names.push(name);
+					query.append(name, value instanceof File ? value.name : value);
+				}
 				serialized = query.toString();
 			}
-			for (const [name] of list) Reflect.apply(deleteEntry, data, [name]);
+			for (const name of names) Reflect.apply(deleteEntry, data, [name]);
 			Reflect.apply(appendEntry, data, [
 				FORM_QUERY_NAME,
 				codec.encode(serialized),
 			]);
 		};
 		const arm = (form: HTMLFormElement, submitter: Element | null) => {
-			armed = { form, submitter };
+			armedForm = form;
+			armedSubmitter = submitter;
 			global.removeEventListener('formdata', onFormData);
 			global.addEventListener('formdata', onFormData);
 			// a cancelled submission has no formdata
 			const channel = new global.MessageChannel();
 			channel.port1.onmessage = () => {
 				channel.port1.close();
-				if (armed?.form === form) {
-					armed = null;
+				if (armedForm === form) {
+					armedForm = null;
+					armedSubmitter = null;
 					global.removeEventListener('formdata', onFormData);
 				}
 			};
@@ -145,7 +150,11 @@ export default class FormQueryModule extends Module<DocumentClient> {
 		global.HTMLFormElement.prototype.submit = proxyModule.wrapFunction(
 			nativeSubmit,
 			(target, that, args) => {
-				if (that instanceof global.HTMLFormElement) arm(that, null);
+				if (
+					that instanceof global.HTMLFormElement &&
+					methodOf(that, null) === 'get'
+				)
+					arm(that, null);
 				return Reflect.apply(target, that, args);
 			},
 		);

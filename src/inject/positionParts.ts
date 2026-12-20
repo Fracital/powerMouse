@@ -96,20 +96,24 @@ export function keepCode(
 	const code: CodeMap = [map, source, output, undefined, undefined];
 	heldCodes.set(++kept, code);
 	heldUnits += output.length;
-	const dropped = heldCodes.get(kept - 4096);
-	if (dropped) {
-		heldUnits -= dropped[2]?.length ?? 0;
-		heldCodes.delete(kept - 4096);
+	if (kept > 4096) {
+		const dropped = heldCodes.get(kept - 4096);
+		if (dropped) {
+			heldUnits -= dropped[2]?.length ?? 0;
+			heldCodes.delete(kept - 4096);
+		}
 	}
 	if (heldUnits > HELD_UNITS) {
 		// (an output hashed since it was held keeps no text: count afresh)
 		let units = 0;
-		for (const held of [...heldCodes.values()]) units += held[2]?.length ?? 0;
+		for (const held of heldCodes.values()) units += held[2]?.length ?? 0;
 		// the oldest go first, the newest staying even past the limit
-		for (const [key, held] of [...heldCodes.entries()]) {
-			if (units <= HELD_UNITS || key === kept) break;
-			units -= held[2]?.length ?? 0;
-			heldCodes.delete(key);
+		if (units > HELD_UNITS) {
+			for (const [key, held] of heldCodes.entries()) {
+				if (units <= HELD_UNITS || key === kept) break;
+				units -= held[2]?.length ?? 0;
+				heldCodes.delete(key);
+			}
 		}
 		heldUnits = units;
 	}
@@ -119,7 +123,10 @@ export function keepCode(
 // the bundle's own, taken when it loads: a ref made by another realm's
 // WeakRef would keep that realm alive
 const NativeWeakRef = WeakRef;
-const weakDeref = WeakRef.prototype.deref;
+const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const weakDeref = uncurry(WeakRef.prototype.deref) as (
+	ref: WeakRef<Function>,
+) => Function | undefined;
 /** each script URL's map: the key of its text's holder, and the function the map is in */
 const maps = new LazyMap<string, [string, WeakRef<Function>]>();
 
@@ -169,7 +176,7 @@ export function placeOf(
 				? (positionParts.maps?.().code(site, at) ?? null)
 				: null;
 		// (a map of a realm that is gone, whose frames are gone with it)
-		const map = Reflect.apply(weakDeref, held[1], []) as Function | undefined;
+		const map = weakDeref(held[1]);
 		return map && typeof at === 'number'
 			? (positionParts.maps?.().file(held[0], map, at) ?? null)
 			: null;
