@@ -6,6 +6,12 @@ import type { DeferredParts } from '../deferredParts';
 
 type Transition = { skipTransition(): void };
 
+const EMPTY: unknown[] = [];
+
+const getter = (owner: object, name: string) =>
+	Reflect.getOwnPropertyDescriptor(owner, name)?.get as
+		(() => unknown) | undefined;
+
 /**
  * View transitions in a frame. Chrome (152 to at least 159) kills the
  * renderer, "Aw, Snap!" error code 4, on a CHECK in
@@ -44,9 +50,6 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 			return;
 
 		// natives taken before the other modules hook them and the page runs
-		const getter = (owner: object, name: string) =>
-			Reflect.getOwnPropertyDescriptor(owner, name)?.get as
-				(() => unknown) | undefined;
 		const defaultViewGet = getter(documentProto, 'defaultView')!;
 		const documentElementGet = getter(documentProto, 'documentElement')!;
 		const bodyGet = getter(documentProto, 'body')!;
@@ -58,11 +61,11 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 		const promiseThen = global.Promise.prototype.then;
 		const NativePromise = global.Promise;
 		const skip = (transition: unknown) =>
-			Reflect.apply(nativeSkip, transition, []);
+			Reflect.apply(nativeSkip, transition, EMPTY);
 
 		const inFrame = (view: typeof globalThis) => {
 			try {
-				return (Reflect.apply(topGet, view, []) as unknown) !== view;
+				return (Reflect.apply(topGet, view, EMPTY) as unknown) !== view;
 			} catch (error) {
 				// no top to compare: assume the worst
 				return true;
@@ -101,7 +104,7 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 		const onSwap = (event: Event) => {
 			let transition: unknown;
 			try {
-				transition = Reflect.apply(viewTransitionGet, event, []);
+				transition = Reflect.apply(viewTransitionGet, event, EMPTY);
 			} catch (error) {
 				// an event the page made (`dispatchEvent(new Event('pageswap'))`)
 				// is no PageSwapEvent: the getter's throw reached the page's
@@ -110,8 +113,7 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 			}
 			if (transition) skip(transition);
 		};
-		const install = () =>
-			global.addEventListener('pageswap', onSwap, { capture: true });
+		const install = () => global.addEventListener('pageswap', onSwap, true);
 		install();
 		addDocumentOpenListener(global, install);
 	}

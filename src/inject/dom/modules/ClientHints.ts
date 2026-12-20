@@ -20,10 +20,9 @@ export default class ClientHintsModule extends Module<DocumentClient> {
 		const client = this.client;
 		const global = client.global;
 		if (client.routedClient() !== client) return;
-		const matchMedia = global.matchMedia?.bind(global);
 		const query = (text: string) => {
 			try {
-				return matchMedia?.(text) ?? null;
+				return global.matchMedia?.(text) ?? null;
 			} catch (error) {
 				return null;
 			}
@@ -39,8 +38,8 @@ export default class ClientHintsModule extends Module<DocumentClient> {
 				reducedMotion: motion?.matches ? 'reduce' : 'no-preference',
 				reducedTransparency: transparency?.matches ? 'reduce' : 'no-preference',
 				viewport: [global.innerWidth, global.innerHeight],
-				...(accept ? { accept } : {}),
 			};
+			if (accept) report.accept = accept;
 			client.postToWorker({ [CLIENT_HINTS]: report });
 		};
 		client.reportAcceptCH = (hints) => {
@@ -52,18 +51,21 @@ export default class ClientHintsModule extends Module<DocumentClient> {
 		};
 		send();
 		let pending: ReturnType<typeof setTimeout> | null = null;
+		const flush = () => {
+			pending = null;
+			send();
+		};
 		const changed = () => {
 			if (pending !== null) return;
-			pending = global.setTimeout(() => {
-				pending = null;
-				send();
-			}, 100);
+			pending = global.setTimeout(flush, 100);
 		};
 		const listen = () => global.addEventListener('resize', changed);
 		listen();
 		// document.open() drops a window's listeners
 		addDocumentOpenListener(global, listen);
-		for (const list of [dark, motion, transparency])
-			list?.addEventListener('change', () => send());
+		const onChange = () => send();
+		dark?.addEventListener('change', onChange);
+		motion?.addEventListener('change', onChange);
+		transparency?.addEventListener('change', onChange);
 	}
 }
