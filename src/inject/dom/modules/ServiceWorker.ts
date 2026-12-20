@@ -6,6 +6,15 @@ import DocumentClient from '../Client';
 import { deferred } from '../deferred';
 import type { Emulated } from './serviceWorkerEmulation';
 
+const LOOPBACK_RE = /^127(\.\d{1,3}){3}$/;
+const SW_GLOBALS = [
+	'ServiceWorkerContainer',
+	'ServiceWorkerRegistration',
+	'ServiceWorker',
+	'NavigationPreloadManager',
+];
+const EMPTY_PORTS: MessagePort[] = [];
+
 /**
  * `navigator.serviceWorker` for a proxied page, backed by the emulated
  * service workers STomp's own worker runs (docs/service-workers.md). Only
@@ -25,28 +34,25 @@ export default class ServiceWorkerModule extends Module<DocumentClient> {
 			return;
 		// a page of a plain http site is no secure context: natively it has
 		// no service workers at all
-		if (!trustworthy(client.url.url)) {
-			for (const name of [
-				'ServiceWorkerContainer',
-				'ServiceWorkerRegistration',
-				'ServiceWorker',
-				'NavigationPreloadManager',
-			])
-				Reflect.deleteProperty(global, name);
+		const pageUrl = client.url.url;
+		if (!trustworthy(pageUrl)) {
+			for (const name of SW_GLOBALS) Reflect.deleteProperty(global, name);
 			Reflect.deleteProperty(global.Navigator.prototype, 'serviceWorker');
 			return;
 		}
 		const proxyModule = client.getModule(ProxyModule)!;
-		const origin = () => client.url.url.origin;
+		const pageOrigin = pageUrl.origin;
+		const origin = () => pageOrigin;
 		// an event of this document's registrations: its origin's, in its
 		// partition (a site framed by another has registrations of its own)
 		const ownEvent = (event: PageEvent) =>
-			event.origin === origin() && (event.partition ?? '') === client.partition;
+			event.origin === pageOrigin &&
+			(event.partition ?? '') === client.partition;
 		// the registration that controls this document, from its shell: only
 		// its own origin's and partition's
 		const own =
 			control &&
-			control.registration.scope.startsWith(origin()) &&
+			control.registration.scope.startsWith(pageOrigin) &&
 			(control.partition ?? '') === client.partition
 				? control
 				: undefined;
@@ -72,7 +78,10 @@ export default class ServiceWorkerModule extends Module<DocumentClient> {
 				return;
 			const event = data[SW_EVENT] as PageEvent;
 			if (!ownEvent(event)) return;
-			emulate().handle(event, [...message.ports]);
+			emulate().handle(
+				event,
+				message.ports.length ? [...message.ports] : EMPTY_PORTS,
+			);
 		});
 
 		// the native container's own calls never register anything: only
@@ -110,6 +119,6 @@ export function trustworthy(url: URL): boolean {
 		(host === 'localhost' ||
 			host.endsWith('.localhost') ||
 			host === '[::1]' ||
-			/^127(\.\d{1,3}){3}$/.test(host))
+			LOOPBACK_RE.test(host))
 	);
 }

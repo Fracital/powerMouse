@@ -30,14 +30,16 @@ export default class DownloadModule extends Module<DocumentClient> {
 			if (clicks.held(event)) return;
 			const link = clickedLink(global, event, 'download');
 			if (!link) return;
+			// the hooked getter answers with what the page wrote
+			const href = link.getAttribute('href');
+			if (href === null) return;
 			let url: URL;
 			try {
-				// the hooked getter answers with what the page wrote
-				url = new URL(link.getAttribute('href')!, client.baseHref);
+				url = new URL(href, client.baseHref);
 			} catch (error) {
 				return;
 			}
-			if (!['http:', 'https:'].includes(url.protocol)) return;
+			if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 			if (url.origin !== client.url.url.origin) return;
 			const named = link.getAttribute('download')!.trim();
 			clicks.hold(event, () => {
@@ -46,8 +48,7 @@ export default class DownloadModule extends Module<DocumentClient> {
 				});
 			});
 		};
-		const install = () =>
-			global.addEventListener('click', listener, { capture: true });
+		const install = () => global.addEventListener('click', listener, true);
 		install();
 		addDocumentOpenListener(global, install);
 	}
