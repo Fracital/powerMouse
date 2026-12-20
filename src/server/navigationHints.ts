@@ -35,6 +35,15 @@ const keyOf = (url: string) => {
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
+function setCapped<V>(map: Map<string, V>, key: string, value: V): void {
+	map.delete(key);
+	if (map.size >= KEPT) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) map.delete(oldest);
+	}
+	map.set(key, value);
+}
+
 function wakeWaiters(key: string): void {
 	const waiting = waiters.get(key);
 	if (!waiting) return;
@@ -44,9 +53,7 @@ function wakeWaiters(key: string): void {
 
 export function recordNavigationHint(url: string, hint: NavigationHint) {
 	const key = keyOf(url);
-	hints.delete(key);
-	hints.set(key, { ...hint, at: Date.now() });
-	if (hints.size > KEPT) hints.delete(hints.keys().next().value!);
+	setCapped(hints, key, { ...hint, at: performance.now() });
 	wakeWaiters(key);
 }
 
@@ -54,7 +61,7 @@ function peekByKey(key: string): NavigationHint | null {
 	if (!hints.size) return null;
 	const hint = hints.get(key);
 	if (!hint) return null;
-	if (Date.now() - hint.at > TTL_MS) {
+	if (performance.now() - hint.at > TTL_MS) {
 		hints.delete(key);
 		return null;
 	}
@@ -75,7 +82,10 @@ function waitFor(key: string, ms: number): Promise<void> {
 			waiters.set(key, existing);
 		}
 		const set = existing;
+		let settled = false;
 		const wake = () => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
 			set.delete(wake);
 			if (!set.size && waiters.get(key) === set) waiters.delete(key);
@@ -94,6 +104,7 @@ export async function awaitNavigationHintPeek(
 	const key = keyOf(url);
 	const hint = peekByKey(key);
 	if (hint) return hint;
+	if (!(ms > 0)) return null;
 	await waitFor(key, ms);
 	return peekByKey(key);
 }
@@ -110,10 +121,7 @@ const hostStarted = new Map<string, number>();
 /** the host is about to navigate a frame of its own to `url` */
 export function noteHostNavigation(url: string) {
 	const key = keyOf(url);
-	hostStarted.delete(key);
-	hostStarted.set(key, Date.now());
-	if (hostStarted.size > KEPT)
-		hostStarted.delete(hostStarted.keys().next().value!);
+	setCapped(hostStarted, key, performance.now());
 	wakeWaiters(key);
 }
 
@@ -123,7 +131,7 @@ function hostTook(key: string): boolean {
 	const at = hostStarted.get(key);
 	if (at === undefined) return false;
 	hostStarted.delete(key);
-	return Date.now() - at <= TTL_MS;
+	return performance.now() - at <= TTL_MS;
 }
 
 function takeByKey(key: string): NavigationHint | null {
@@ -131,7 +139,7 @@ function takeByKey(key: string): NavigationHint | null {
 	const hint = hints.get(key);
 	if (!hint) return null;
 	hints.delete(key);
-	return Date.now() - hint.at > TTL_MS ? null : hint;
+	return performance.now() - hint.at > TTL_MS ? null : hint;
 }
 
 /** the hint for a navigation to `url`, taken (it serves one navigation), when one arrived */
@@ -149,6 +157,7 @@ export async function awaitNavigationHint(
 	const hint = takeByKey(key);
 	if (hint) return hint;
 	if (hostTook(key)) return null;
+	if (!(ms > 0)) return null;
 	await waitFor(key, ms);
 	const told = takeByKey(key);
 	hostTook(key);
@@ -196,7 +205,7 @@ export function recordNavigationChain(
 ) {
 	const key = keyOf(url);
 	const raw = chains.get(key);
-	const now = Date.now();
+	const now = performance.now();
 	const known = raw && now - raw.at <= CHAIN_TTL_MS ? raw : null;
 	let merged: NavigationChain['policies'];
 	if (!policies.length) {
@@ -221,8 +230,7 @@ export function recordNavigationChain(
 			merged.push({ policy: policies[i], client, parent });
 		}
 	}
-	chains.delete(key);
-	chains.set(key, {
+	setCapped(chains, key, {
 		policies: merged,
 		ancestors: ancestors ?? known?.ancestors,
 		// (told with the ancestors: a frame's hint says it, or that it has none)
@@ -230,7 +238,6 @@ export function recordNavigationChain(
 		coop: coop ?? known?.coop,
 		at: now,
 	});
-	if (chains.size > KEPT) chains.delete(chains.keys().next().value!);
 }
 
 /** what the documents of a navigation that began at `url` told of it, if they did lately */
@@ -239,7 +246,7 @@ export function navigationChain(url: string): NavigationChain | null {
 	const key = keyOf(url);
 	const chain = chains.get(key);
 	if (!chain) return null;
-	if (Date.now() - chain.at > CHAIN_TTL_MS) {
+	if (performance.now() - chain.at > CHAIN_TTL_MS) {
 		chains.delete(key);
 		return null;
 	}
@@ -273,10 +280,7 @@ export function recordNavigationInitiator(
 	initiator: NavigationInitiator,
 ) {
 	const key = keyOf(url);
-	initiators.delete(key);
-	initiators.set(key, { ...initiator, at: Date.now() });
-	if (initiators.size > KEPT)
-		initiators.delete(initiators.keys().next().value!);
+	setCapped(initiators, key, { ...initiator, at: performance.now() });
 }
 
 /** the initiator a document announced for a navigation to `url`, taken */
@@ -288,5 +292,5 @@ export function takeNavigationInitiator(
 	const initiator = initiators.get(key);
 	if (!initiator) return null;
 	initiators.delete(key);
-	return Date.now() - initiator.at > TTL_MS ? null : initiator;
+	return performance.now() - initiator.at > TTL_MS ? null : initiator;
 }

@@ -76,37 +76,57 @@ export function usePermissionsRemote(db: JarDB) {
 }
 
 function openStore(): Promise<IDBPDatabase | null> {
-	store ??= openStoreDB(PERMISSIONS_DATABASE, 1, {
-		upgrade: (db) => {
-			db.createObjectStore(PERMISSIONS_STORE);
-		},
-	}).catch(() => null);
+	if (!store) {
+		let pending: Promise<IDBPDatabase | null> | null = null;
+		pending = openStoreDB(PERMISSIONS_DATABASE, 1, {
+			upgrade: (db) => {
+				db.createObjectStore(PERMISSIONS_STORE);
+			},
+			blocking(_currentVersion, blockedVersion) {
+				if (blockedVersion === null && store === pending) store = null;
+			},
+			terminated() {
+				if (store === pending) store = null;
+			},
+		}).catch(() => {
+			if (store === pending) store = null;
+			return null;
+		});
+		store = pending;
+	}
 	return store;
 }
 
 const keyOf = (site: string, name: string) => `${site} ${name}`;
 
 function load(): Promise<void> {
-	loaded ??= (async () => {
-		try {
-			const db = await openStore();
-			if (!db) return;
-			const tx = db.transaction('states', 'readonly');
-			const keys = (await tx.store.getAllKeys()) as string[];
-			const values = (await tx.store.getAll()) as PermissionState[];
-			await tx.done;
-			// (a value that is no state is FedCM's: keptValue)
-			for (let i = 0; i < keys.length; i++) {
-				const key = keys[i];
-				if (!states.has(key) && typeof values[i] === 'string')
-					states.set(key, values[i]);
+	if (!loaded) {
+		let pending: Promise<void> | null = null;
+		pending = (async () => {
+			try {
+				const db = await openStore();
+				if (!db) {
+					if (loaded === pending) loaded = null;
+					return;
+				}
+				const tx = db.transaction('states', 'readonly');
+				const keys = (await tx.store.getAllKeys()) as string[];
+				const values = (await tx.store.getAll()) as PermissionState[];
+				await tx.done;
+				// (a value that is no state is FedCM's: keptValue)
+				for (let i = 0; i < keys.length; i++) {
+					const key = keys[i];
+					if (!states.has(key) && typeof values[i] === 'string')
+						states.set(key, values[i]);
+				}
+				loadedDone = true;
+			} catch (error) {
+				// no store: this worker's answers only
+				if (loaded === pending) loaded = null;
 			}
-		} catch (error) {
-			// no store: this worker's answers only
-		} finally {
-			loadedDone = true;
-		}
-	})();
+		})();
+		loaded = pending;
+	}
 	return loaded;
 }
 
@@ -229,8 +249,10 @@ export async function documentStates(
 const pending = new Map<string, { site: string; name: string; at: number }>();
 // a prompt left open longer is taken as dismissed
 const PENDING_MS = 2 * 60 * 1000;
+const MAX_PENDING = 256;
 const TOKEN_BYTES = new Uint8Array(16);
 const HEX = '0123456789abcdef';
+const returnNull = () => null;
 
 function token(): string {
 	crypto.getRandomValues(TOKEN_BYTES);
@@ -260,7 +282,7 @@ export async function decide(
 	// the browser itself refuses the proxy origin: no prompt can change it
 	if (real === 'denied') return BLOCKED_DECISION;
 	if (real === 'prompt') {
-		const now = Date.now();
+		const now = performance.now();
 		// the browser shows one prompt for the proxy origin: two sites asking
 		// at once would both get the one answer the user gave the first
 		let conflict = false;
@@ -270,12 +292,16 @@ export async function decide(
 		}
 		if (conflict) return DISMISSED_DECISION;
 		const id = token();
+		if (pending.size >= MAX_PENDING) {
+			const oldest = pending.keys().next().value;
+			if (oldest !== undefined) pending.delete(oldest);
+		}
 		pending.set(id, { site, name, at: now });
 		return { decision: 'browser', token: id };
 	}
 	// the proxy origin holds the permission, another site's answer: only
 	// the user may say this site gets it too
-	const answer = await ask().catch(() => null);
+	const answer = await ask().catch(returnNull);
 	if (answer === null) return DISMISSED_DECISION;
 	await setState(site, name, answer ? 'granted' : 'denied');
 	return answer ? GRANTED_DECISION : DENIED_DECISION;
@@ -304,38 +330,59 @@ export async function settle(
  */
 let saltStore: Promise<IDBPDatabase | null> | null = null;
 const salts = new Map<string, Promise<string>>();
+const MAX_SALTS = 512;
 
 function openSalts(): Promise<IDBPDatabase | null> {
-	saltStore ??= openStoreDB('stompDeviceIds', 1, {
-		upgrade: (db) => {
-			db.createObjectStore('salts');
-		},
-	}).catch(() => null);
+	if (!saltStore) {
+		let pending: Promise<IDBPDatabase | null> | null = null;
+		pending = openStoreDB('stompDeviceIds', 1, {
+			upgrade: (db) => {
+				db.createObjectStore('salts');
+			},
+			blocking(_currentVersion, blockedVersion) {
+				if (blockedVersion === null && saltStore === pending) saltStore = null;
+			},
+			terminated() {
+				if (saltStore === pending) saltStore = null;
+			},
+		}).catch(() => {
+			if (saltStore === pending) saltStore = null;
+			return null;
+		});
+		saltStore = pending;
+	}
 	return saltStore;
 }
 
 export function deviceSalt(origin: string): Promise<string> {
 	if (origin === 'null') return Promise.resolve(token() + token());
 	let salt = salts.get(origin);
-	if (!salt) {
-		salt = (async () => {
-			const db = await openSalts();
-			try {
-				const kept: unknown = await db?.get('salts', origin);
-				if (typeof kept === 'string') return kept;
-			} catch (error) {
-				// no store: this worker's salt only
-			}
-			const made = token() + token();
-			try {
-				await db?.put('salts', made, origin);
-			} catch (error) {
-				// kept for this worker's life only
-			}
-			return made;
-		})();
+	if (salt) {
+		salts.delete(origin);
 		salts.set(origin, salt);
+		return salt;
 	}
+	salt = (async () => {
+		const db = await openSalts();
+		try {
+			const kept: unknown = await db?.get('salts', origin);
+			if (typeof kept === 'string') return kept;
+		} catch (error) {
+			// no store: this worker's salt only
+		}
+		const made = token() + token();
+		try {
+			await db?.put('salts', made, origin);
+		} catch (error) {
+			// kept for this worker's life only
+		}
+		return made;
+	})();
+	if (salts.size >= MAX_SALTS) {
+		const oldest = salts.keys().next().value;
+		if (oldest !== undefined) salts.delete(oldest);
+	}
+	salts.set(origin, salt);
 	return salt;
 }
 
