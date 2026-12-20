@@ -32,6 +32,29 @@ import type { SealerNatives } from './sealerNatives';
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const EMPTY: [] = [];
+const ONCE = { once: true } as const;
+const ONCE_CAPTURE = { once: true, capture: true } as const;
+const noop = () => {};
+const IMG_TAG: [string] = ['img'];
+const LOAD_ERROR = ['load', 'error'] as const;
+const EMPTY_FRAGMENT = [''];
+const STYLE_ATTR = ['style'];
+const WS_CHAR_RE = /\s/;
+const HEX_ESC_RE = /^[0-9a-f]{1,6}/i;
+const BLOB_URL_RE = /blob:[^"'\s)#]+/g;
+const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+const WS_SPLIT_RE = /\s+/;
+const CSS_MIME_RE = /^\s*text\/css/i;
+const PRELOAD_AS: Record<string, true> = {
+	__proto__: null,
+	image: true,
+	script: true,
+	style: true,
+	audio: true,
+	video: true,
+	track: true,
+} as unknown as Record<string, true>;
 
 /** DOMAttributes' placeLoad, which a copy that failed once calls again */
 type PlaceLoad = (
@@ -138,15 +161,17 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	const keep = (url: string, state: Copy): Promise<boolean> =>
 		new Promise((resolve) => {
 			try {
-				const keeper = Reflect.apply(createElement, realm.document, [
-					'img',
-				]) as HTMLImageElement;
-				for (const type of ['load', 'error'])
+				const keeper = Reflect.apply(
+					createElement,
+					realm.document,
+					IMG_TAG,
+				) as HTMLImageElement;
+				for (const type of LOAD_ERROR)
 					nativeElement.addEventListener.call(
 						keeper,
 						type,
 						() => resolve(type === 'load'),
-						{ once: true },
+						ONCE,
 					);
 				nativeElement.setAttribute.call(keeper, 'src', url);
 				(state.kept ??= []).push(keeper);
@@ -176,7 +201,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			async (url) => {
 				primed = (
 					await Promise.all(
-						(fragments.length ? fragments : ['']).map((fragment) =>
+						(fragments.length ? fragments : EMPTY_FRAGMENT).map((fragment) =>
 							keep(url + fragment, state),
 						),
 					)
@@ -220,7 +245,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		if (
 			placed !== undefined &&
 			live.includes(placed) &&
-			Reflect.apply(isConnected, owner, [])
+			Reflect.apply(isConnected, owner, EMPTY)
 		) {
 			revoke([placed]);
 			live = live.filter((url) => url !== placed);
@@ -233,10 +258,8 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			revoke(live);
 		};
 		try {
-			for (const type of ['load', 'error'])
-				nativeElement.addEventListener.call(owner as Element, type, end, {
-					once: true,
-				});
+			for (const type of LOAD_ERROR)
+				nativeElement.addEventListener.call(owner as Element, type, end, ONCE);
 		} catch (error) {
 			// no element (a constructed sheet): the timer alone
 		}
@@ -253,12 +276,12 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			cachedPattern.lastIndex = 0;
 			return cachedPattern;
 		}
-		const escapedFull = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const escapedFull = full.replace(REGEX_ESCAPE_RE, '\\$&');
 		let pathOnly = '';
 		try {
 			const pathname = new URL(full).pathname;
 			if (pathname && pathname.startsWith('/')) {
-				pathOnly = `|${pathname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
+				pathOnly = `|${pathname.replace(REGEX_ESCAPE_RE, '\\$&')}`;
 			}
 		} catch {
 			// ignore
@@ -279,29 +302,27 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 */
 	const cssURLAt = (text: string, index: number): string | null => {
 		let at = index + 4;
-		while (/\s/.test(text[at] ?? '')) at++;
+		while (WS_CHAR_RE.test(text[at] ?? '')) at++;
 		const quote = text[at] === '"' || text[at] === "'" ? text[at++] : '';
 		let named = '';
 		for (; at < text.length; at++) {
 			const char = text[at];
-			if (quote ? char === quote : char === ')' || /\s/.test(char))
+			if (quote ? char === quote : char === ')' || WS_CHAR_RE.test(char))
 				return named;
 			if (char !== '\\') {
 				named += char;
 				continue;
 			}
-			const hex = /^[0-9a-f]{1,6}/i.exec(text.slice(at + 1, at + 7))?.[0];
+			const hex = HEX_ESC_RE.exec(text.slice(at + 1, at + 7))?.[0];
 			if (hex) {
 				named += String.fromCodePoint(parseInt(hex, 16) || 0xfffd);
 				at += hex.length;
-				if (/\s/.test(text[at + 1] ?? '')) at++;
+				if (WS_CHAR_RE.test(text[at + 1] ?? '')) at++;
 			} else if (at + 1 < text.length) named += text[++at];
 		}
 		return null;
 	};
-	const routesIn = (text: string) => [
-		...new Set([...text.matchAll(routePattern())].map((match) => match[2])),
-	];
+	const hasRoute = (text: string) => routePattern().test(text);
 	const withCopies = (text: string, copied: Map<string, string>) =>
 		text.replace(
 			routePattern(),
@@ -309,12 +330,15 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				`${open}${copied.get(target) ?? target}`,
 		);
 	/** the copies the inject made that `text` shows */
-	const blobsIn = (text: string) =>
-		new Set(
-			[...text.matchAll(/blob:[^"'\s)#]+/g)]
-				.map((match) => match[0])
-				.filter((url) => blobLoads.has(url)),
-		);
+	const blobsIn = (text: string) => {
+		if (!text.includes('blob:')) return null;
+		let found: Set<string> | null = null;
+		BLOB_URL_RE.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = BLOB_URL_RE.exec(text)) !== null)
+			if (blobLoads.has(match[0])) (found ??= new Set()).add(match[0]);
+		return found;
+	};
 	/** copies of every route in `text`, by route (a failed one is left out) */
 	const copiesOf = async (text: string, state: Copy, depth: number) => {
 		const copied = new Map<string, string>();
@@ -323,17 +347,23 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		// token): the copy's URL is named with the same
 		const kinds = new Map<string, string>();
 		const fragments = new Map<string, Set<string>>();
+		const targets: string[] = [];
 		for (const match of text.matchAll(routePattern())) {
 			const target = match[2];
-			if (!kinds.has(target))
+			if (!kinds.has(target)) {
 				kinds.set(target, cssLoadKind(text, match.index ?? 0, target));
+				targets.push(target);
+			}
 			const named = cssURLAt(text, match.index ?? 0);
-			if (!fragments.has(target)) fragments.set(target, new Set());
-			if (named?.startsWith(target))
-				fragments.get(target)!.add(named.slice(target.length));
+			let set = fragments.get(target);
+			if (!set) {
+				set = new Set();
+				fragments.set(target, set);
+			}
+			if (named?.startsWith(target)) set.add(named.slice(target.length));
 		}
 		await Promise.allSettled(
-			routesIn(text).map(async (target) => {
+			targets.map(async (target) => {
 				const load = kinds.get(target) ?? null;
 				const page = unrouteURL(moduleClient, target) ?? target;
 				const copy = () =>
@@ -400,18 +430,27 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		write: (copied: Map<string, string>) => void,
 	) => {
 		if (!uncontrolled()) return;
-		if (!copies.has(owner)) copies.set(owner, new Map());
-		const perOwner = copies.get(owner)!;
-		if (!passes.has(owner)) passes.set(owner, new Map());
+		let perOwner = copies.get(owner);
+		if (!perOwner) {
+			perOwner = new Map();
+			copies.set(owner, perOwner);
+		}
+		let ownerPasses = passes.get(owner);
+		if (!ownerPasses) {
+			ownerPasses = new Map();
+			passes.set(owner, ownerPasses);
+		}
 		const pass = ++passCount;
-		passes.get(owner)!.set(key, pass);
+		ownerPasses.set(key, pass);
 		const state: Copy = { routed: key, made: [] };
-		const settle = () => {
-			const shown = blobsIn(read());
+		const settle = (currentText?: string) => {
 			const previous = perOwner.get(key);
 			if (previous) {
+				const shown = previous.made.length
+					? blobsIn(currentText ?? read())
+					: null;
 				for (const url of previous.made.splice(0))
-					if (shown.has(url)) state.made.push(url);
+					if (shown?.has(url)) state.made.push(url);
 					else {
 						blobLoads.delete(url);
 						opaqueCopies.delete(url);
@@ -426,12 +465,12 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			endLive(owner, state);
 		};
 		const text = read();
-		if (!routesIn(text).length) {
-			settle();
+		if (!hasRoute(text)) {
+			settle(text);
 			return;
 		}
 		copiesOf(text, state, 4).then((copied) => {
-			if (passes.get(owner)!.get(key) !== pass) {
+			if (ownerPasses.get(key) !== pass) {
 				release(state);
 				return;
 			}
@@ -446,11 +485,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	) => {
 		const call = (method: Function, args: unknown[]) =>
 			Reflect.apply(method, declaration, args);
-		const length = call(nativeDeclaration.length, []) as number;
+		const length = call(nativeDeclaration.length, EMPTY) as number;
 		for (let i = 0; i < length; i++) {
 			const name = call(nativeDeclaration.item, [i]) as string;
 			const value = call(nativeDeclaration.getPropertyValue, [name]) as string;
-			if (!routesIn(value).length) continue;
+			if (!hasRoute(value)) continue;
 			call(nativeDeclaration.setProperty, [
 				name,
 				withCopies(value, copied),
@@ -499,16 +538,13 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			case 'link': {
 				const rel = (element.getAttribute('rel') ?? '')
 					.toLowerCase()
-					.split(/\s+/);
+					.split(WS_SPLIT_RE);
 				if (rel.includes('stylesheet')) return `style ${mode(element)}`;
 				if (rel.includes('modulepreload')) return 'script cors';
 				if (rel.includes('preload')) {
 					const as = (element.getAttribute('as') ?? '').toLowerCase();
 					if (as === 'font') return 'font cors';
-					if (
-						['image', 'script', 'style', 'audio', 'video', 'track'].includes(as)
-					)
-						return `${as} ${mode(element)}`;
+					if (PRELOAD_AS[as]) return `${as} ${mode(element)}`;
 				}
 				return null;
 			}
@@ -591,7 +627,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		if (!response.ok && response.status !== 0)
 			throw new Error(String(response.status));
 		const type = response.headers.get('content-type') ?? '';
-		const body = /^\s*text\/css/i.test(type)
+		const body = CSS_MIME_RE.test(type)
 			? new NativeBlob([await copyCSS(await response.text(), state, depth)], {
 					type,
 				})
@@ -606,7 +642,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			url = await sealed(
 				body,
 				state,
-				fragments ?? (fragment ? [fragment] : []),
+				fragments ?? (fragment ? [fragment] : EMPTY),
 			);
 		else {
 			url = proxyBlobURL(
@@ -643,7 +679,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			const token = () => Math.random().toString(36).slice(2);
 			const held = `${scope}${SYNC_RELAY_ROUTE}/held/${token()}${token()}`;
 			const hand = (init: RequestInit) =>
-				fetch(held, { method: 'POST', ...init }).catch(() => {});
+				fetch(held, { method: 'POST', ...init }).catch(noop);
 			loadFetch(moduleClient, new URL(routed, scope).href, load ?? 'copy', {
 				credentials,
 			})
@@ -762,15 +798,15 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		retried: boolean,
 		targets: { routed: string; page: string }[],
 	) => {
-		const perAttribute = copies.get(element);
-		const current = perAttribute?.get(attribute);
+		const existing = copies.get(element);
+		const current = existing?.get(attribute);
 		if (current?.routed === routed) {
 			if (current.url) element.setAttribute(attribute, current.url);
 			else element.removeAttribute(attribute);
 			return;
 		}
-		if (!perAttribute) copies.set(element, new Map());
-		const states = copies.get(element)!;
+		const states = existing ?? new Map<string, Copy>();
+		if (!existing) copies.set(element, states);
 		const state: Copy = { routed, made: [] };
 		if (retried) state.retried = true;
 		states.set(attribute, state);
@@ -844,14 +880,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					'error',
 					(event) => {
 						if (states.get(attribute) !== state) return;
-						Reflect.apply(stopImmediate, event, []);
+						Reflect.apply(stopImmediate, event, EMPTY);
 						states.delete(attribute);
 						release(state);
 						usePrototype(element, CustomElement.prototype, (element) =>
 							placeLoad(element, attribute, routed, urls, compose, true),
 						);
 					},
-					{ once: true, capture: true },
+					ONCE_CAPTURE,
 				);
 		};
 		let settle = apply;
@@ -860,14 +896,18 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			element.localName === 'script' &&
 			element.namespaceURI === HTML_NAMESPACE &&
 			scriptAsync &&
-			!Reflect.apply(scriptAsync, element, [])
+			!Reflect.apply(scriptAsync, element, EMPTY)
 		) {
 			const document = element.ownerDocument;
-			if (!inOrder.has(document)) inOrder.set(document, []);
+			let queue = inOrder.get(document);
+			if (!queue) {
+				queue = [];
+				inOrder.set(document, queue);
+			}
 			const entry: { value?: string; apply: (value: string) => void } = {
 				apply,
 			};
-			inOrder.get(document)!.push(entry);
+			queue.push(entry);
 			settle = (value) => {
 				entry.value = value;
 				flush(document);
@@ -875,6 +915,8 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		}
 		// every copy is waited for: when one fails (the routed value is set,
 		// which fails as it would have), the others are released with it
+		const load = module ? null : loadKind(element, attribute);
+		const credentials = module ? 'include' : loadCredentials(load, element);
 		Promise.allSettled(
 			targets.map(({ routed, page }) =>
 				isRoute(routed)
@@ -882,15 +924,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 						? deferred('moduleGraph')(moduleClient).load(
 								new URL(routed, scopePrefix(moduleClient)).href,
 							)
-						: copyOf(
-								routed,
-								page,
-								state,
-								4,
-								loadKind(element, attribute),
-								null,
-								loadCredentials(loadKind(element, attribute), element),
-							)
+						: copyOf(routed, page, state, 4, load, null, credentials)
 					: routed,
 			),
 		).then((results) => {
@@ -923,14 +957,19 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			(copied) =>
 				hookWrite(
 					element,
-					() => ['style'],
+					() => STYLE_ATTR,
 					() => putCopies(declaration, copied),
 				),
 		);
-	const textOf = (rule: CSSRule) => Reflect.apply(ruleText, rule, []) as string;
+	const textOf = (rule: CSSRule) =>
+		Reflect.apply(ruleText, rule, EMPTY) as string;
 	const sheetText = (sheet: CSSStyleSheet | null | undefined) => {
 		try {
-			return [...(sheet?.cssRules ?? [])].map(textOf).join('\n');
+			const rules = sheet?.cssRules;
+			if (!rules?.length) return '';
+			let text = textOf(rules[0]);
+			for (let i = 1; i < rules.length; i++) text += `\n${textOf(rules[i])}`;
+			return text;
 		} catch (error) {
 			return '';
 		}
@@ -948,12 +987,13 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		const rules = container.cssRules;
 		for (let i = 0; i < rules.length; i++) {
 			const rule = rules[i];
-			if (!routesIn(textOf(rule)).length) continue;
+			const ruleTextStr = textOf(rule);
+			if (!hasRoute(ruleTextStr)) continue;
 			// a style rule keeps its identity: its own declarations take the
 			// copies (as an inline style does), its nested rules are entered
 			if ('selectorText' in rule) {
 				putCopies(
-					Reflect.apply(ruleStyle, rule, []) as CSSStyleDeclaration,
+					Reflect.apply(ruleStyle, rule, EMPTY) as CSSStyleDeclaration,
 					copied,
 				);
 				if ('cssRules' in rule)
@@ -963,12 +1003,17 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			// an @keyframes rule's keyframes take the copies as a style rule
 			// does (they cannot be put back at a place)
 			if ('appendRule' in rule) {
-				for (const keyframe of (rule as CSSKeyframesRule).cssRules)
-					if (keyframeStyle && routesIn(textOf(keyframe)).length)
-						putCopies(
-							Reflect.apply(keyframeStyle, keyframe, []) as CSSStyleDeclaration,
-							copied,
-						);
+				if (keyframeStyle)
+					for (const keyframe of (rule as CSSKeyframesRule).cssRules)
+						if (hasRoute(textOf(keyframe)))
+							putCopies(
+								Reflect.apply(
+									keyframeStyle,
+									keyframe,
+									EMPTY,
+								) as CSSStyleDeclaration,
+								copied,
+							);
 				continue;
 			}
 			// a grouping rule (@media, @supports, @layer) is entered
@@ -978,7 +1023,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			}
 			// @import and @font-face have no declarations to edit: put back
 			// whole
-			const text = withCopies(textOf(rule), copied);
+			const text = withCopies(ruleTextStr, copied);
 			try {
 				Reflect.apply(methods.delete, container, [i]);
 				Reflect.apply(methods.insert, container, [text, i]);
@@ -1013,7 +1058,9 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			changedSheets.delete(sheet);
 			let style: StyleElement | null;
 			try {
-				style = moduleClient.styleElement(Reflect.apply(ownerNode, sheet, []));
+				style = moduleClient.styleElement(
+					Reflect.apply(ownerNode, sheet, EMPTY),
+				);
 			} catch (error) {
 				return;
 			}
@@ -1021,14 +1068,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				// the sheet the element has now: one the page kept from before
 				// its text changed shows nothing
 				if (style.sheet === sheet)
-					copySheet(style, sheetMarks.get(style) ?? (() => {}));
+					copySheet(style, sheetMarks.get(style) ?? noop);
 				return;
 			}
 			copyOwned(
 				sheet,
 				'rules',
 				() => sheetText(sheet),
-				(copied) => putBack(sheet, copied, () => {}),
+				(copied) => putBack(sheet, copied, noop),
 			);
 		});
 	};

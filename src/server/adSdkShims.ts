@@ -194,31 +194,27 @@ for(var j=0;j<oldCmd.length;j++)p.que.push(oldCmd[j]);
  * or `null` if `url` is not one of the known display-ad SDK scripts.
  */
 export function matchAdSdkShim(url: URL): Uint8Array<ArrayBuffer> | null {
-	const host = url.hostname.toLowerCase();
-	const path = url.pathname;
-	if (
-		(host === 'securepubads.g.doubleclick.net' &&
-			(path === '/tag/js/gpt.js' ||
-				path.startsWith('/pagead/managed/js/gpt/'))) ||
-		(host === 'www.googletagservices.com' && path === '/tag/js/gpt.js') ||
-		(host === 'googletagservices.com' && path === '/tag/js/gpt.js')
-	) {
-		return GPT_SHIM;
+	switch (url.hostname) {
+		case 'securepubads.g.doubleclick.net': {
+			const path = url.pathname;
+			return path === '/tag/js/gpt.js' ||
+				path.startsWith('/pagead/managed/js/gpt/')
+				? GPT_SHIM
+				: null;
+		}
+		case 'www.googletagservices.com':
+		case 'googletagservices.com':
+			return url.pathname === '/tag/js/gpt.js' ? GPT_SHIM : null;
+		case 'pagead2.googlesyndication.com':
+			return url.pathname === '/pagead/js/adsbygoogle.js'
+				? ADSBYGOOGLE_SHIM
+				: null;
+		case 'c.amazon-adsystem.com':
+		case 'amazon-adsystem.com':
+			return url.pathname === '/aax2/apstag.js' ? APSTAG_SHIM : null;
+		case 'cdn.prebid.org':
+			return PREBID_SHIM;
+		default:
+			return null;
 	}
-	if (
-		host === 'pagead2.googlesyndication.com' &&
-		path === '/pagead/js/adsbygoogle.js'
-	) {
-		return ADSBYGOOGLE_SHIM;
-	}
-	if (
-		(host === 'c.amazon-adsystem.com' || host === 'amazon-adsystem.com') &&
-		path === '/aax2/apstag.js'
-	) {
-		return APSTAG_SHIM;
-	}
-	if (host === 'cdn.prebid.org') {
-		return PREBID_SHIM;
-	}
-	return null;
 }
