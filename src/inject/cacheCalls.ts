@@ -26,6 +26,8 @@ export interface CacheCallsContext {
 	scoped: (name: unknown, key: string) => string;
 }
 
+const EMPTY: [] = [];
+
 /** the part's calls, for one realm */
 export function cacheCalls({
 	global,
@@ -40,17 +42,23 @@ export function cacheCalls({
 	return {
 		/** addAll(), and add() as one request's */
 		async addAll(that: Cache, list: unknown): Promise<void> {
-			const requests = [...(list as Iterable<unknown>)].map(asRequest);
-			const responses = await Promise.all(
-				requests.map((request) => global.fetch(request)),
-			);
-			for (const [index, response] of responses.entries()) {
+			const requests: Request[] = [];
+			for (const item of list as Iterable<unknown>) {
+				requests.push(asRequest(item));
+			}
+			const fetches: Promise<Response>[] = [];
+			for (let i = 0; i < requests.length; i++) {
+				fetches.push(global.fetch(requests[i]));
+			}
+			const responses = await Promise.all(fetches);
+			for (let i = 0; i < responses.length; i++) {
+				const response = responses[i];
 				if (!response.ok)
 					throw new TypeError(
 						`Failed to execute 'addAll' on 'Cache': Request failed`,
 					);
 				await Reflect.apply(put, that, [
-					requests[index],
+					requests[i],
 					cacheableResponse(response),
 				]);
 			}
@@ -63,15 +71,18 @@ export function cacheCalls({
 			const [that, key] = redirected(receiver, client.nativeKey);
 			if (args.length && args[0] !== undefined) args[0] = asRequest(args[0]);
 			const options = args[1] as MultiCacheQueryOptions | undefined;
-			const names =
-				options?.cacheName !== undefined
-					? (await Reflect.apply(has, that, [scoped(options.cacheName, key)]))
-						? [scoped(options.cacheName, key)]
-						: []
-					: ((await Reflect.apply(keys, that, [])) as string[]).filter((name) =>
-							name.endsWith(`@${key}`),
-						);
-			for (const name of names) {
+			const cacheName = options?.cacheName;
+			if (cacheName !== undefined) {
+				const targetName = scoped(cacheName, key);
+				if (!(await Reflect.apply(has, that, [targetName]))) return undefined;
+				const cache = (await Reflect.apply(open, that, [targetName])) as Cache;
+				return cache.match(args[0] as RequestInfo, options);
+			}
+			const allKeys = (await Reflect.apply(keys, that, EMPTY)) as string[];
+			const suffix = `@${key}`;
+			for (let i = 0; i < allKeys.length; i++) {
+				const name = allKeys[i];
+				if (!name.endsWith(suffix)) continue;
 				const cache = (await Reflect.apply(open, that, [name])) as Cache;
 				const hit = await cache.match(args[0] as RequestInfo, options);
 				if (hit) return hit;

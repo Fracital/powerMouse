@@ -17,7 +17,9 @@ import {
 
 export type CookieStoreMethod = 'get' | 'getAll' | 'set' | 'delete';
 
-const SAME_SITES: SameSite[] = ['strict', 'lax', 'none'];
+const EMPTY: [] = [];
+const TRIM_OWS_RE = /^[ \t]+|[ \t]+$/g;
+const HOST_PREFIX_RE = /^__host-/i;
 /** RFC 6265bis 5.6 step 3: name plus value */
 const MAX_COOKIE_BYTES = 4096;
 /** RFC 6265bis 5.6: a longer attribute is refused */
@@ -89,13 +91,13 @@ export function cookieStoreMethods(
 		new global.TypeError(
 			`Failed to execute '${method}' on 'CookieStore': ${message}`,
 		);
+	const wellFormed = (
+		String.prototype as { toWellFormed?: (this: string) => string }
+	).toWellFormed;
 	// WebIDL's USVString: a lone surrogate is U+FFFD
 	const toUSV = (value: unknown): string => {
 		const text = String(value);
-		const wellFormed = (
-			String.prototype as { toWellFormed?: (this: string) => string }
-		).toWellFormed;
-		return wellFormed ? Reflect.apply(wellFormed, text, []) : text;
+		return wellFormed ? Reflect.apply(wellFormed, text, EMPTY) : text;
 	};
 	const isObject = (value: unknown): value is Record<string, unknown> =>
 		(typeof value === 'object' && value !== null) ||
@@ -121,24 +123,39 @@ export function cookieStoreMethods(
 			secure: cookie.secure,
 			value: text(cookie, cookie.value),
 		});
-	const deletedItem = (cookie: JarCookie) =>
-		own({
-			domain: cookie.hostOnly || isIP(cookie.domain) ? null : cookie.domain,
-			name: text(cookie, cookie.name),
-			partitioned: !!cookie.partitioned,
-			path: cookie.path,
-			...(cookie.sameSiteDefault ? {} : { sameSite: cookie.sameSite }),
-			secure: cookie.secure,
-		});
+	const deletedItem = (cookie: JarCookie) => {
+		const domain =
+			cookie.hostOnly || isIP(cookie.domain) ? null : cookie.domain;
+		const name = text(cookie, cookie.name);
+		const partitioned = !!cookie.partitioned;
+		return own(
+			cookie.sameSiteDefault
+				? {
+						domain,
+						name,
+						partitioned,
+						path: cookie.path,
+						secure: cookie.secure,
+					}
+				: {
+						domain,
+						name,
+						partitioned,
+						path: cookie.path,
+						sameSite: cookie.sameSite,
+						secure: cookie.secure,
+					},
+		);
+	};
 
 	/** get's and getAll's argument: a name, or CookieStoreGetOptions */
 	const getOptions = (args: unknown[]) => {
-		const [arg] = args;
-		if (args.length && arg !== undefined && arg !== null && !isObject(arg))
-			return { name: toUSV(arg), url: undefined };
-		const options = (arg ?? {}) as Record<string, unknown>;
-		const name = options.name;
-		const url = options.url;
+		const arg = args[0];
+		if (!args.length || arg === undefined || arg === null)
+			return { name: undefined, url: undefined };
+		if (!isObject(arg)) return { name: toUSV(arg), url: undefined };
+		const name = arg.name;
+		const url = arg.url;
 		return {
 			name: name === undefined ? undefined : toUSV(name),
 			url: url === undefined ? undefined : toUSV(url),
@@ -224,7 +241,7 @@ export function cookieStoreMethods(
 			const path = init.path === undefined ? '/' : toUSV(init.path);
 			const sameSite =
 				init.sameSite === undefined ? 'strict' : String(init.sameSite);
-			if (!SAME_SITES.includes(sameSite as SameSite))
+			if (sameSite !== 'strict' && sameSite !== 'lax' && sameSite !== 'none')
 				throw fail(
 					'set',
 					`${member('sameSite')}: The provided value '${sameSite}' is not a valid enum value of type CookieSameSite.`,
@@ -243,8 +260,8 @@ export function cookieStoreMethods(
 			};
 		}
 		// what Chrome refuses before it makes the cookie, in its order
-		const name = write.name.replace(/^[ \t]+|[ \t]+$/g, '');
-		const value = write.value.replace(/^[ \t]+|[ \t]+$/g, '');
+		const name = write.name.replace(TRIM_OWS_RE, '');
+		const value = write.value.replace(TRIM_OWS_RE, '');
 		if (name === '' && value === '')
 			throw fail('set', 'Cookie name and value both cannot be empty');
 		if (name === '' && value.includes('='))
@@ -252,7 +269,7 @@ export function cookieStoreMethods(
 		if (name.includes('=')) throw fail('set', "Cookie name cannot contain '='");
 		const domain = checkDomain('set', write.domain);
 		const path = checkPath('set', write.path);
-		if (/^__host-/i.test(name)) {
+		if (HOST_PREFIX_RE.test(name)) {
 			if (domain !== null)
 				throw fail('set', 'Cookies with "__Host-" prefix cannot have a domain');
 			if (path !== '/')
@@ -267,7 +284,11 @@ export function cookieStoreMethods(
 			utf8Length(path) > MAX_ATTRIBUTE_BYTES
 		)
 			throw fail('set', MALFORMED);
-		return { ...write, name, value, domain, path };
+		write.name = name;
+		write.value = value;
+		write.domain = domain;
+		write.path = path;
+		return write;
 	};
 
 	/** delete's argument as a write that expires the cookie */
@@ -358,9 +379,9 @@ export interface CookieChangeContext {
 	dispatchEvent: Function;
 }
 
-const differs = (a: JarCookie, b: JarCookie) =>
+const differs = (a: JarCookie, b: JarCookie, ignoreExpires = false) =>
 	a.value !== b.value ||
-	a.expires !== b.expires ||
+	(!ignoreExpires && a.expires !== b.expires) ||
 	a.secure !== b.secure ||
 	a.sameSite !== b.sameSite ||
 	a.hostOnly !== b.hostOnly;
@@ -397,36 +418,43 @@ export async function cookieChanges({
 			// asked, which has them all); then what else changed
 			const writes = cookies.takeWrites();
 			const list = await cookies.jarCookies();
-			const before = new Map(view.seen);
+			const before = writes.length ? new Map(view.seen) : view.seen;
 			// a write made here and the jar's copy of it: the same
 			// cookie, its Max-Age counted a moment apart
-			const logged = new Set<string>();
-			for (const [id, cookie] of writes) {
-				logged.add(id);
-				const old = before.get(id);
-				if (cookie) {
-					if (!old || differs(old, cookie))
-						dispatch([shared().item(cookie)], []);
-					before.set(id, cookie);
-				} else if (old) {
-					dispatch([], [shared().deletedItem(old)]);
-					before.delete(id);
+			let logged: Set<string> | null = null;
+			if (writes.length) {
+				logged = new Set<string>();
+				for (const [id, cookie] of writes) {
+					logged.add(id);
+					const old = before.get(id);
+					if (cookie) {
+						if (!old || differs(old, cookie))
+							dispatch([shared().item(cookie)], EMPTY);
+						before.set(id, cookie);
+					} else if (old) {
+						dispatch(EMPTY, [shared().deletedItem(old)]);
+						before.delete(id);
+					}
 				}
 			}
-			const now = new Map(list.map((cookie) => [cookie.id, cookie]));
+			const now = new Map<string, JarCookie>();
+			for (let i = 0; i < list.length; i++) {
+				const cookie = list[i];
+				now.set(cookie.id, cookie);
+			}
 			view.seen = now;
 			for (const [id, cookie] of before)
-				if (!now.has(id)) dispatch([], [shared().deletedItem(cookie)]);
+				if (!now.has(id)) dispatch(EMPTY, [shared().deletedItem(cookie)]);
 			for (const cookie of list) {
 				const old = before.get(cookie.id);
 				if (
 					!old ||
-					(logged.has(cookie.id)
-						? differs({ ...old, expires: cookie.expires }, cookie) ||
+					(logged?.has(cookie.id)
+						? differs(old, cookie, true) ||
 							Math.abs((old.expires ?? 0) - (cookie.expires ?? 0)) > 2000
 						: differs(old, cookie))
 				)
-					dispatch([shared().item(cookie)], []);
+					dispatch([shared().item(cookie)], EMPTY);
 			}
 		} while (view.again);
 	} catch (error) {
