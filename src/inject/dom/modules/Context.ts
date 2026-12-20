@@ -364,6 +364,8 @@ export default class ContextModule extends Module<DocumentClient> {
 	held: WeakSet<Context>;
 	/** the document the holds were made in, and its origin */
 	#heldIn: { document: Document; key: string | null } | null = null;
+	#proxyPrefix = '';
+	#proxyOrigin = '';
 	constructor(client: DocumentClient) {
 		super(client);
 		// (asked through natives the page cannot replace: what they answer
@@ -617,7 +619,14 @@ export default class ContextModule extends Module<DocumentClient> {
 		} catch (error) {
 			// a window of another real origin
 		}
-		if (origin === undefined) return new URL(routedPrefix(this.client)).origin;
+		if (origin === undefined) {
+			const prefix = routedPrefix(this.client);
+			if (prefix !== this.#proxyPrefix) {
+				this.#proxyPrefix = prefix;
+				this.#proxyOrigin = new URL(prefix).origin;
+			}
+			return this.#proxyOrigin;
+		}
 		return origin === 'null' ? '*' : origin;
 	}
 	postMessage(

@@ -82,6 +82,7 @@ import {
 } from '../profile';
 import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
 import type { DnrCommand } from '../server/dnr';
+import { JAR_DATABASE, JAR_STORE } from '../server/jarDB';
 import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
@@ -1606,6 +1607,9 @@ export class StompController extends EventTarget {
 	holyWispControl: HolyWispControlClient | null = null;
 	#abort = new AbortController();
 	#directCookies = new Map<string, CookieRecord>();
+	#directCookieCreated = new Map<string, number>();
+	#directCookiesDb: IDBDatabase | null = null;
+	#directCookiesReady: Promise<void> | null = null;
 	#shadowLocalStorage = new Map<string, Map<string, string>>();
 	#shadowLocalStorageLoaded = false;
 	#shadowPool: WorkerPool | null = null;
@@ -4964,6 +4968,16 @@ export class StompController extends EventTarget {
 		this.#compiled = null;
 		this.frames.length = 0;
 		this.#directCookies.clear();
+		this.#directCookieCreated.clear();
+		if (this.#directCookiesDb) {
+			try {
+				this.#directCookiesDb.close();
+			} catch {
+				// Ignore close errors during teardown.
+			}
+			this.#directCookiesDb = null;
+		}
+		this.#directCookiesReady = null;
 		if (this.id) releaseControllerId(this.id);
 		releaseProfile();
 	}
@@ -5299,7 +5313,8 @@ export class StompController extends EventTarget {
 	 */
 	async cookieCommand(command: CookieCommand): Promise<CookieResult> {
 		if (this.directOnly) {
-			return this.#directCookieCommand(command);
+			await this.#ensureDirectCookiesLoaded();
+			return await this.#directCookieCommand(command);
 		}
 		await this.#ready;
 		const result = await this.#call('cookies', command);
@@ -5312,7 +5327,165 @@ export class StompController extends EventTarget {
 			await this.#sites?.apply('forgetDeviceIds', command.origin);
 		return result;
 	}
-	#directCookieCommand(command: CookieCommand): CookieResult {
+	#directCookieId(domain: string, path: string, name: string): string {
+		// Match cookieID() in src/server/Cookies.ts so SW and worker mode share records.
+		return [domain, path, name]
+			.map((value) => JSON.stringify(value))
+			.join('@@');
+	}
+	#openDirectCookieDB(): Promise<IDBDatabase | null> {
+		if (this.#directCookiesDb) return Promise.resolve(this.#directCookiesDb);
+		if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+		return new Promise((resolve) => {
+			let request: IDBOpenDBRequest;
+			try {
+				request = indexedDB.open(storeName(JAR_DATABASE), 2);
+			} catch {
+				resolve(null);
+				return;
+			}
+			request.onupgradeneeded = () => {
+				const db = request.result;
+				if (!db.objectStoreNames.contains(JAR_STORE)) {
+					const store = db.createObjectStore(JAR_STORE, { keyPath: 'id' });
+					store.createIndex('domain', 'domain');
+					store.createIndex('name', 'name');
+				}
+			};
+			request.onerror = () => resolve(null);
+			request.onblocked = () => resolve(null);
+			request.onsuccess = () => {
+				const db = request.result;
+				db.onversionchange = () => {
+					try {
+						db.close();
+					} catch {
+						// Ignore close errors during version change.
+					}
+					if (this.#directCookiesDb === db) {
+						this.#directCookiesDb = null;
+					}
+				};
+				db.onclose = () => {
+					if (this.#directCookiesDb === db) {
+						this.#directCookiesDb = null;
+					}
+				};
+				this.#directCookiesDb = db;
+				resolve(db);
+			};
+		});
+	}
+	#persistDirectCookieOps(
+		ops: Array<
+			| { op: 'put'; value: Record<string, unknown> }
+			| { op: 'delete'; id: string }
+			| { op: 'clear' }
+		>,
+	): Promise<void> {
+		if (!ops.length) return Promise.resolve();
+		const db = this.#directCookiesDb;
+		if (!db) return Promise.resolve();
+		return new Promise((resolve) => {
+			try {
+				const tx = db.transaction(JAR_STORE, 'readwrite');
+				const store = tx.objectStore(JAR_STORE);
+				for (const item of ops) {
+					if (item.op === 'put') store.put(item.value);
+					else if (item.op === 'delete') store.delete(item.id);
+					else store.clear();
+				}
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => resolve();
+				tx.onabort = () => resolve();
+			} catch {
+				resolve();
+			}
+		});
+	}
+	#ensureDirectCookiesLoaded(): Promise<void> {
+		this.#directCookiesReady ??= (async () => {
+			const db = await this.#openDirectCookieDB();
+			if (!db || !db.objectStoreNames.contains(JAR_STORE)) return;
+			const records = await new Promise<unknown[]>((resolve) => {
+				try {
+					const tx = db.transaction(JAR_STORE, 'readonly');
+					const req = tx.objectStore(JAR_STORE).getAll();
+					req.onsuccess = () =>
+						resolve(Array.isArray(req.result) ? req.result : []);
+					req.onerror = () => resolve([]);
+				} catch {
+					resolve([]);
+				}
+			});
+			const now = Date.now();
+			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
+			for (const raw of records) {
+				if (!raw || typeof raw !== 'object') continue;
+				const rec = raw as {
+					id?: unknown;
+					name?: unknown;
+					value?: unknown;
+					domain?: unknown;
+					hostOnly?: unknown;
+					path?: unknown;
+					secure?: unknown;
+					httpOnly?: unknown;
+					sameSite?: unknown;
+					partitioned?: unknown;
+					partitionKey?: unknown;
+					expires?: unknown;
+					created?: unknown;
+				};
+				if (rec.partitioned && rec.partitionKey) continue;
+				if (
+					typeof rec.name !== 'string' ||
+					typeof rec.domain !== 'string' ||
+					typeof rec.path !== 'string'
+				) {
+					continue;
+				}
+				if (typeof rec.expires === 'number' && rec.expires <= now) {
+					if (typeof rec.id === 'string') {
+						expiredOps.push({ op: 'delete', id: rec.id });
+					}
+					continue;
+				}
+				const domain = rec.domain.toLowerCase();
+				const key = `${domain}\0${rec.path}\0${rec.name}`;
+				if (this.#directCookies.has(key)) continue;
+				const sameSite =
+					rec.sameSite === 'strict' ||
+					rec.sameSite === 'none' ||
+					rec.sameSite === 'lax'
+						? rec.sameSite
+						: 'lax';
+				this.#directCookies.set(key, {
+					name: rec.name,
+					value: typeof rec.value === 'string' ? rec.value : '',
+					domain,
+					path: rec.path,
+					expires:
+						typeof rec.expires === 'number'
+							? new Date(rec.expires).toISOString()
+							: null,
+					secure: Boolean(rec.secure),
+					httpOnly: Boolean(rec.httpOnly),
+					sameSite,
+					hostOnly: Boolean(rec.hostOnly),
+				});
+				this.#directCookieCreated.set(
+					key,
+					typeof rec.created === 'number' ? rec.created : now,
+				);
+			}
+			if (expiredOps.length > 0) {
+				void this.#persistDirectCookieOps(expiredOps);
+			}
+		})();
+		return this.#directCookiesReady;
+	}
+	async #directCookieCommand(command: CookieCommand): Promise<CookieResult> {
 		const now = Date.now();
 		const hostMatches = (host: string, rec: CookieRecord): boolean => {
 			if (rec.hostOnly) return host === rec.domain;
@@ -5326,6 +5499,8 @@ export class StompController extends EventTarget {
 		if (command.op === 'clear') {
 			if (!command.origin) {
 				this.#directCookies.clear();
+				this.#directCookieCreated.clear();
+				await this.#persistDirectCookieOps([{ op: 'clear' }]);
 				return undefined;
 			}
 			let host: string;
@@ -5334,9 +5509,18 @@ export class StompController extends EventTarget {
 			} catch {
 				return undefined;
 			}
+			const deleteOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
-				if (hostMatches(host, rec)) this.#directCookies.delete(key);
+				if (hostMatches(host, rec)) {
+					this.#directCookies.delete(key);
+					this.#directCookieCreated.delete(key);
+					deleteOps.push({
+						op: 'delete',
+						id: this.#directCookieId(rec.domain, rec.path, rec.name),
+					});
+				}
 			}
+			await this.#persistDirectCookieOps(deleteOps);
 			return undefined;
 		}
 		if (command.op === 'set') {
@@ -5355,6 +5539,10 @@ export class StompController extends EventTarget {
 			const list = Array.isArray(command.setCookie)
 				? command.setCookie
 				: [command.setCookie];
+			const ops: Array<
+				| { op: 'put'; value: Record<string, unknown> }
+				| { op: 'delete'; id: string }
+			> = [];
 			for (const raw of list) {
 				if (typeof raw !== 'string' || !raw.trim()) continue;
 				const parts = raw.split(';');
@@ -5367,6 +5555,7 @@ export class StompController extends EventTarget {
 				let hostOnly = true;
 				let path = defaultPath;
 				let expires: string | null = null;
+				let expiresMs: number | undefined;
 				let secure = false;
 				let httpOnly = false;
 				let sameSite: 'lax' | 'strict' | 'none' = 'lax';
@@ -5391,13 +5580,19 @@ export class StompController extends EventTarget {
 						const secs = Number(aVal);
 						if (Number.isFinite(secs)) {
 							if (secs <= 0) expired = true;
-							else expires = new Date(now + secs * 1000).toISOString();
+							else {
+								expiresMs = now + secs * 1000;
+								expires = new Date(expiresMs).toISOString();
+							}
 						}
 					} else if (aKey === 'expires' && aVal && !expired && !expires) {
 						const ms = Date.parse(aVal);
 						if (Number.isFinite(ms)) {
 							if (ms <= now) expired = true;
-							else expires = new Date(ms).toISOString();
+							else {
+								expiresMs = ms;
+								expires = new Date(ms).toISOString();
+							}
 						}
 					} else if (aKey === 'secure') {
 						secure = true;
@@ -5409,13 +5604,17 @@ export class StompController extends EventTarget {
 					}
 				}
 				const key = `${domain}\0${path}\0${name}`;
+				const id = this.#directCookieId(domain, path, name);
 				const existing = this.#directCookies.get(key);
 				const source = (command as { source?: 'http' | 'script' }).source;
 				if (existing?.httpOnly && source === 'script') continue;
 				if (name.length + value.length > 4096) continue;
 				if (expired) {
 					this.#directCookies.delete(key);
+					this.#directCookieCreated.delete(key);
+					ops.push({ op: 'delete', id });
 				} else {
+					const created = this.#directCookieCreated.get(key) ?? now;
 					if (existing) this.#directCookies.delete(key);
 					this.#directCookies.set(key, {
 						name,
@@ -5428,6 +5627,23 @@ export class StompController extends EventTarget {
 						sameSite,
 						hostOnly,
 					});
+					this.#directCookieCreated.set(key, created);
+					ops.push({
+						op: 'put',
+						value: {
+							id,
+							name,
+							value,
+							domain,
+							hostOnly,
+							path,
+							secure,
+							httpOnly,
+							sameSite,
+							created,
+							...(expiresMs !== undefined ? { expires: expiresMs } : {}),
+						},
+					});
 					// Enforce Chrome's 180-cookie per-domain cap (evicting expired,
 					// then non-Secure and oldest inserted).
 					const domainKeys: Array<[string, CookieRecord]> = [];
@@ -5437,6 +5653,11 @@ export class StompController extends EventTarget {
 								const expMs = Date.parse(rec.expires);
 								if (Number.isFinite(expMs) && expMs <= now) {
 									this.#directCookies.delete(k);
+									this.#directCookieCreated.delete(k);
+									ops.push({
+										op: 'delete',
+										id: this.#directCookieId(rec.domain, rec.path, rec.name),
+									});
 									continue;
 								}
 							}
@@ -5450,11 +5671,18 @@ export class StompController extends EventTarget {
 						);
 						const excess = domainKeys.length - 180;
 						for (let idx = 0; idx < excess && idx < evictable.length; idx++) {
-							this.#directCookies.delete(evictable[idx][0]);
+							const [evKey, evRec] = evictable[idx];
+							this.#directCookies.delete(evKey);
+							this.#directCookieCreated.delete(evKey);
+							ops.push({
+								op: 'delete',
+								id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+							});
 						}
 					}
 				}
 			}
+			await this.#persistDirectCookieOps(ops);
 			return undefined;
 		}
 		if (command.op === 'get') {
@@ -5468,11 +5696,17 @@ export class StompController extends EventTarget {
 			const reqPath = parsed.pathname || '/';
 			const isSecure = parsed.protocol === 'https:';
 			const matched: CookieRecord[] = [];
+			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (rec.expires !== null) {
 					const expMs = Date.parse(rec.expires);
 					if (Number.isFinite(expMs) && expMs <= now) {
 						this.#directCookies.delete(key);
+						this.#directCookieCreated.delete(key);
+						expiredOps.push({
+							op: 'delete',
+							id: this.#directCookieId(rec.domain, rec.path, rec.name),
+						});
 						continue;
 					}
 				}
@@ -5486,6 +5720,9 @@ export class StompController extends EventTarget {
 				if (!hostMatches(host, rec)) continue;
 				if (!pathMatches(reqPath, rec.path)) continue;
 				matched.push(rec);
+			}
+			if (expiredOps.length > 0) {
+				void this.#persistDirectCookieOps(expiredOps);
 			}
 			// Keep most-specific path and domain cookies first within 32 KiB.
 			matched.sort(
@@ -5513,16 +5750,25 @@ export class StompController extends EventTarget {
 				}
 			}
 			const out: CookieRecord[] = [];
+			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (rec.expires !== null) {
 					const expMs = Date.parse(rec.expires);
 					if (Number.isFinite(expMs) && expMs <= now) {
 						this.#directCookies.delete(key);
+						this.#directCookieCreated.delete(key);
+						expiredOps.push({
+							op: 'delete',
+							id: this.#directCookieId(rec.domain, rec.path, rec.name),
+						});
 						continue;
 					}
 				}
 				if (filterHost && !hostMatches(filterHost, rec)) continue;
 				out.push(rec);
+			}
+			if (expiredOps.length > 0) {
+				void this.#persistDirectCookieOps(expiredOps);
 			}
 			return out;
 		}

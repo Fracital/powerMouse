@@ -67,15 +67,63 @@ export function partitionedKey(
 	return `https://partition.stomp.invalid/${encodeURIComponent(topSite)}/${encodeURIComponent(frameSite)}/${encodeURIComponent(url)}`;
 }
 
+const EMPTY_CACHE_CONTROL = new Map<string, string>();
+const CACHE_CONTROL_CACHE = new Map<string, Map<string, string>>();
+const CACHE_CONTROL_CACHE_MAX = 128;
+const CACHE_CONTROL_CACHE_KEY_MAX = 256;
+
+function splitCacheControl(value: string): string[] {
+	if (!value.includes('"')) return value.split(',');
+	const parts: string[] = [];
+	let start = 0;
+	let inQuotes = false;
+	let escaped = false;
+	for (let i = 0; i < value.length; i++) {
+		const ch = value[i];
+		if (escaped) {
+			escaped = false;
+			continue;
+		}
+		if (ch === '\\' && inQuotes) {
+			escaped = true;
+			continue;
+		}
+		if (ch === '"') {
+			inQuotes = !inQuotes;
+			continue;
+		}
+		if (ch === ',' && !inQuotes) {
+			parts.push(value.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(value.slice(start));
+	return parts;
+}
+
 export function parseCacheControl(value: string | null): Map<string, string> {
+	if (!value) return EMPTY_CACHE_CONTROL;
+	const cacheable = value.length <= CACHE_CONTROL_CACHE_KEY_MAX;
+	if (cacheable) {
+		const cached = CACHE_CONTROL_CACHE.get(value);
+		if (cached !== undefined) return cached;
+	}
 	const directives = new Map<string, string>();
-	for (const part of (value || '').split(',')) {
-		const [name, ...rest] = part.split('=');
-		if (name.trim())
-			directives.set(
-				name.trim().toLowerCase(),
-				rest.join('=').trim().replace(/^"|"$/g, ''),
-			);
+	for (const part of splitCacheControl(value)) {
+		const eq = part.indexOf('=');
+		const name = (eq === -1 ? part : part.slice(0, eq)).trim();
+		if (!name) continue;
+		let val = eq === -1 ? '' : part.slice(eq + 1).trim();
+		if (val.length > 0 && (val[0] === '"' || val[val.length - 1] === '"')) {
+			val = val.replace(/^"|"$/g, '');
+		}
+		directives.set(name.toLowerCase(), val);
+	}
+	if (cacheable) {
+		if (CACHE_CONTROL_CACHE.size >= CACHE_CONTROL_CACHE_MAX) {
+			CACHE_CONTROL_CACHE.clear();
+		}
+		CACHE_CONTROL_CACHE.set(value, directives);
 	}
 	return directives;
 }
@@ -567,7 +615,14 @@ export class HttpCache {
 	}
 	/** the request headers an entry was stored for, the ones its Vary names (`*`: what no request has) */
 	static varyKey(vary: string | null, headers: Headers): string {
-		const names = (vary || '')
+		if (!vary) return '[]';
+		if (!vary.includes(',')) {
+			const single = vary.trim().toLowerCase();
+			if (!single) return '[]';
+			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
+			return JSON.stringify([[single, headers.get(single)]]);
+		}
+		const names = vary
 			.split(',')
 			.map((name) => name.trim().toLowerCase())
 			.filter(Boolean)
