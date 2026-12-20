@@ -18,11 +18,23 @@ import {
 	FP_DEFAULT_ON,
 	FP_DEFAULT_ON_SURFACES,
 	FP_SURFACES,
-	sameSurfaceSet,
 	shieldsDown,
 	type FpSurface,
 	type SiteShields,
 } from '../blocker/types';
+
+function isOnion(host: string): boolean {
+	const len = host.length;
+	if (len < 6) return false;
+	return (
+		host.charCodeAt(len - 6) === 46 &&
+		(host.charCodeAt(len - 5) | 32) === 111 &&
+		(host.charCodeAt(len - 4) | 32) === 110 &&
+		(host.charCodeAt(len - 3) | 32) === 105 &&
+		(host.charCodeAt(len - 2) | 32) === 111 &&
+		(host.charCodeAt(len - 1) | 32) === 110
+	);
+}
 
 export class ShieldsStore {
 	#map = new Map<string, SiteShields>();
@@ -71,13 +83,14 @@ export class ShieldsStore {
 			seed <= 0xffffffff
 		)
 			this.#seed = seed;
-		this.#map = new Map(
-			list
-				.filter((entry): entry is SiteShields => !!entry && !!entry.host)
-				.map((entry) => [entry.host.toLowerCase(), entry]),
-		);
-		this.#default = this.#map.get('*');
-		this.#map.delete('*');
+		this.#map.clear();
+		this.#default = undefined;
+		for (let i = 0; i < list.length; i++) {
+			const entry = list[i];
+			if (!entry || !entry.host) continue;
+			if (entry.host === '*') this.#default = entry;
+			else this.#map.set(entry.host.toLowerCase(), entry);
+		}
 	}
 
 	/**
@@ -85,9 +98,8 @@ export class ShieldsStore {
 	 * has none (undefined when there is neither, which is the neutral host)
 	 */
 	get(host: string): SiteShields | undefined {
-		return (
-			(host ? this.#map.get(host.toLowerCase()) : undefined) ?? this.#default
-		);
+		if (!host || !this.#map.size) return this.#default;
+		return this.#map.get(host.toLowerCase()) ?? this.#default;
 	}
 
 	/** the master toggle is down for the host: every layer off */
@@ -124,13 +136,17 @@ export class ShieldsStore {
 	 * strict interstitial (allowHttp)
 	 */
 	httpsUpgrade(host: string): boolean {
+		const entry = this.get(host);
+		if (
+			!entry ||
+			shieldsDown(entry) ||
+			(entry.httpsUpgrade !== 'upgrade' && entry.httpsUpgrade !== 'strict')
+		)
+			return false;
+		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(host)) return false;
 		// .onion services are already end-to-end encrypted by Tor v3 and
 		// typically serve plain HTTP on port 80 with no port 443 TLS
-		if (host.toLowerCase().endsWith('.onion')) return false;
-		const entry = this.get(host);
-		if (!entry || shieldsDown(entry) || this.#httpAllowed.has(host))
-			return false;
-		return entry.httpsUpgrade === 'upgrade' || entry.httpsUpgrade === 'strict';
+		return !isOnion(host);
 	}
 
 	/**
@@ -142,14 +158,11 @@ export class ShieldsStore {
 	 * loads.
 	 */
 	httpsOnly(host: string): boolean {
-		if (host.toLowerCase().endsWith('.onion')) return false;
 		const entry = this.get(host);
-		return (
-			!!entry &&
-			!shieldsDown(entry) &&
-			entry.httpsUpgrade === 'strict' &&
-			!this.#httpAllowed.has(host)
-		);
+		if (!entry || shieldsDown(entry) || entry.httpsUpgrade !== 'strict')
+			return false;
+		if (this.#httpAllowed.size > 0 && this.#httpAllowed.has(host)) return false;
+		return !isOnion(host);
 	}
 
 	/**
@@ -200,8 +213,9 @@ export class ShieldsStore {
 		if (!entry) return [...FP_DEFAULT_ON_SURFACES];
 		if (shieldsDown(entry) || entry.blockFingerprinting === false) return [];
 		const fp = entry.fingerprint;
+		if (!fp) return [...FP_DEFAULT_ON_SURFACES];
 		return FP_SURFACES.filter((surface) =>
-			fp?.[surface] === undefined ? FP_DEFAULT_ON[surface] : fp[surface],
+			fp[surface] === undefined ? FP_DEFAULT_ON[surface] : fp[surface],
 		);
 	}
 
@@ -212,13 +226,39 @@ export class ShieldsStore {
 	 * this feature and no field rides on every request.
 	 */
 	fingerprintConfig(host: string): FpSurface[] | undefined {
-		const on = this.fingerprintOn(host);
-		return sameSurfaceSet(on, FP_DEFAULT_ON_SURFACES) ? undefined : on;
+		const entry = this.get(host);
+		if (!entry) return undefined;
+		if (shieldsDown(entry) || entry.blockFingerprinting === false) return [];
+		const fp = entry.fingerprint;
+		if (!fp) return undefined;
+		let differs = false;
+		for (let i = 0; i < FP_SURFACES.length; i++) {
+			const surface = FP_SURFACES[i];
+			const v = fp[surface];
+			if (v !== undefined && !!v !== FP_DEFAULT_ON[surface]) {
+				differs = true;
+				break;
+			}
+		}
+		if (!differs) return undefined;
+		const on: FpSurface[] = [];
+		for (let i = 0; i < FP_SURFACES.length; i++) {
+			const surface = FP_SURFACES[i];
+			const v = fp[surface];
+			if (v === undefined ? FP_DEFAULT_ON[surface] : v) on.push(surface);
+		}
+		return on;
 	}
 
 	/** whether STomp protects a given fingerprint surface for the host */
 	fingerprintSurface(host: string, surface: FpSurface): boolean {
-		return this.fingerprintOn(host).includes(surface);
+		const entry = this.get(host);
+		if (!entry) return FP_DEFAULT_ON[surface];
+		if (shieldsDown(entry) || entry.blockFingerprinting === false) return false;
+		const fp = entry.fingerprint;
+		if (!fp) return FP_DEFAULT_ON[surface];
+		const v = fp[surface];
+		return v === undefined ? FP_DEFAULT_ON[surface] : !!v;
 	}
 
 	/**
@@ -227,6 +267,16 @@ export class ShieldsStore {
 	 * shields down). On everywhere by default, since `performanceMemory` is.
 	 */
 	fingerprint(host: string): boolean {
-		return this.fingerprintOn(host).length > 0;
+		const entry = this.get(host);
+		if (!entry) return FP_DEFAULT_ON_SURFACES.length > 0;
+		if (shieldsDown(entry) || entry.blockFingerprinting === false) return false;
+		const fp = entry.fingerprint;
+		if (!fp) return FP_DEFAULT_ON_SURFACES.length > 0;
+		for (let i = 0; i < FP_SURFACES.length; i++) {
+			const surface = FP_SURFACES[i];
+			const v = fp[surface];
+			if (v === undefined ? FP_DEFAULT_ON[surface] : v) return true;
+		}
+		return false;
 	}
 }
