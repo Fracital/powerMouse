@@ -10,16 +10,45 @@ import { APART_ROUTE } from '../isolation';
 const tokens = new Map<string, string>();
 /** how many tokens wait at most (a controller asks for one at a time) */
 const KEPT = 8;
+const TOKEN_RE = /^[\w-]{16,64}$/;
+const ATTR_ESCAPE_RE = /[&"<>]/g;
+const ATTR_ESCAPES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		'&': '&#38;',
+		'"': '&#34;',
+		'<': '&#60;',
+		'>': '&#62;',
+	},
+);
+function escapeAttr(c: string): string {
+	return ATTR_ESCAPES[c];
+}
+const AGENT_RESPONSE_INIT: ResponseInit = {
+	headers: {
+		'content-type': 'text/html; charset=utf-8',
+		'cache-control': 'no-store',
+		// in the cluster of the documents this policy isolates (either
+		// value: two such documents of one origin reach each other)
+		'document-isolation-policy': 'isolate-and-credentialless',
+	},
+};
 
 /** the controller starts an agent at the route with `token`, which runs `script` */
 export function allowApartAgent(token: string, script: string) {
-	if (typeof token !== 'string' || !/^[\w-]{16,64}$/.test(token)) return;
+	if (
+		typeof token !== 'string' ||
+		typeof script !== 'string' ||
+		!TOKEN_RE.test(token)
+	)
+		return;
 	try {
 		const url = new URL(script);
 		if (url.origin !== location.origin) return;
 	} catch (error) {
 		return;
 	}
+	tokens.delete(token);
 	if (tokens.size >= KEPT) tokens.delete(tokens.keys().next().value!);
 	tokens.set(token, script);
 }
@@ -30,16 +59,8 @@ export function apartAgentResponse(token: string): Response | null {
 	if (script === undefined) return null;
 	tokens.delete(token);
 	return new Response(
-		`<!doctype html><meta charset="utf-8"><title>STomp</title><script src="${script.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)}"></script>`,
-		{
-			headers: {
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'no-store',
-				// in the cluster of the documents this policy isolates (either
-				// value: two such documents of one origin reach each other)
-				'document-isolation-policy': 'isolate-and-credentialless',
-			},
-		},
+		`<!doctype html><meta charset="utf-8"><title>STomp</title><script src="${script.replace(ATTR_ESCAPE_RE, escapeAttr)}"></script>`,
+		AGENT_RESPONSE_INIT,
 	);
 }
 
@@ -69,5 +90,5 @@ export function anyApartClient(): boolean {
 
 /** whether the client `id`'s document was served with the proxy's Document-Isolation-Policy */
 export function apartClient(id: string | undefined): boolean {
-	return !!id && apartClients.has(id);
+	return apartClients.size > 0 && !!id && apartClients.has(id);
 }

@@ -43,11 +43,13 @@ export function noteKeptLoad(
 	else loads.set(key, [load]);
 	if (++count > KEPT) {
 		// the URL noted longest ago gives up its oldest
-		const oldest = loads.keys().next().value!;
-		const its = loads.get(oldest)!;
-		its.shift();
-		count--;
-		if (!its.length) loads.delete(oldest);
+		const first = loads.entries().next().value;
+		if (first) {
+			const [oldest, its] = first;
+			its.shift();
+			count--;
+			if (!its.length) loads.delete(oldest);
+		}
 	}
 	if (!clientId || typeof clients === 'undefined') return;
 	clients
@@ -63,16 +65,24 @@ export function noteKeptLoad(
 
 /** the loads noted for each routed URL of `urls`, oldest first */
 export function keptLoads(urls: string[]): KeptLoad[][] {
+	if (!urls.length) return [];
+	if (!loads.size) return new Array<KeptLoad[]>(urls.length).fill(EMPTY);
 	const out: KeptLoad[][] = new Array(urls.length);
-	for (let i = 0; i < urls.length; i++)
-		out[i] = loads.get(keyOf(String(urls[i]))) ?? EMPTY;
+	for (let i = 0; i < urls.length; i++) {
+		const raw = urls[i];
+		out[i] =
+			loads.get(keyOf(typeof raw === 'string' ? raw : String(raw))) ?? EMPTY;
+	}
 	return out;
 }
 
+const KEPT_LOADS_ROUTE = /^\/timing\/kept$/;
+const EMPTY_URLS: string[] = [];
+const handleKeptLoads = jsonAPI((urls: string[]) =>
+	keptLoads(Array.isArray(urls) ? urls : EMPTY_URLS),
+);
+
 /** the page-facing route: the inject asks by the URLs its timing entries have */
 export function registerKeptLoads(router: Router) {
-	router.routes.set(
-		/^\/timing\/kept$/,
-		jsonAPI((urls: string[]) => keptLoads(Array.isArray(urls) ? urls : [])),
-	);
+	router.routes.set(KEPT_LOADS_ROUTE, handleKeptLoads);
 }
