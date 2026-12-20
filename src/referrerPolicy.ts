@@ -1,6 +1,19 @@
 /** the policy a request gets when neither its document nor its initiator set one */
 export const DEFAULT_REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
+function fullReferer(source: URL): string {
+	if (!source.username && !source.password) {
+		const href = source.href;
+		const hash = href.indexOf('#');
+		return hash === -1 ? href : href.slice(0, hash);
+	}
+	const stripped = new URL(source);
+	stripped.hash = '';
+	stripped.username = '';
+	stripped.password = '';
+	return stripped.toString();
+}
+
 /**
  * The Referer a browser sends from `source` to `target` under `policy`
  * (Referrer Policy, "determine request's referrer"), for the real origins.
@@ -21,32 +34,28 @@ export function refererFor(
 	const sameOrigin = source.origin === target.origin;
 	const downgrade =
 		source.protocol === 'https:' && target.protocol !== 'https:';
-	const full = () => {
-		const stripped = new URL(source);
-		stripped.hash = '';
-		stripped.username = '';
-		stripped.password = '';
-		return stripped.toString();
-	};
-	const origin = () => `${source.origin}/`;
 	switch (policy) {
 		case 'no-referrer':
 			return null;
 		case 'unsafe-url':
-			return full();
+			return fullReferer(source);
 		case 'origin':
-			return origin();
+			return `${source.origin}/`;
 		case 'same-origin':
-			return sameOrigin ? full() : null;
+			return sameOrigin ? fullReferer(source) : null;
 		case 'strict-origin':
-			return downgrade ? null : origin();
+			return downgrade ? null : `${source.origin}/`;
 		case 'no-referrer-when-downgrade':
-			return downgrade ? null : full();
+			return downgrade ? null : fullReferer(source);
 		case 'origin-when-cross-origin':
-			return sameOrigin ? full() : origin();
+			return sameOrigin ? fullReferer(source) : `${source.origin}/`;
 		default:
 			// strict-origin-when-cross-origin
-			return sameOrigin ? full() : downgrade ? null : origin();
+			return sameOrigin
+				? fullReferer(source)
+				: downgrade
+					? null
+					: `${source.origin}/`;
 	}
 }
 

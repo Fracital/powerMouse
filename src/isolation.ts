@@ -62,13 +62,16 @@ export const CHROMIUM: IsolationEngine = {
 	blank: true,
 };
 
-/** every engine IsolationEngine can describe */
-const ENGINES: IsolationEngine[] = Array.from({ length: 16 }, (_, bits) => ({
-	credentialless: !!(bits & 1),
-	permission: !!(bits & 2),
-	dip: !!(bits & 4),
-	blank: !!(bits & 8),
-}));
+/** every engine IsolationEngine can describe other than CHROMIUM */
+const OTHER_ENGINES: IsolationEngine[] = Array.from(
+	{ length: 15 },
+	(_, bits) => ({
+		credentialless: !!(bits & 1),
+		permission: !!(bits & 2),
+		dip: !!(bits & 4),
+		blank: !!(bits & 8),
+	}),
+);
 
 /**
  * What `decide` makes of a response by the rules of the browser this runs
@@ -80,8 +83,12 @@ export async function byEngine<T>(
 	decide: (engine: IsolationEngine) => T,
 ): Promise<T> {
 	const chromium = decide(CHROMIUM);
+	if (typeof chromium !== 'object' || chromium === null)
+		return OTHER_ENGINES.every((other) => decide(other) === chromium)
+			? chromium
+			: decide(await engine());
 	const same = JSON.stringify(chromium);
-	return ENGINES.every((other) => JSON.stringify(decide(other)) === same)
+	return OTHER_ENGINES.every((other) => JSON.stringify(decide(other)) === same)
 		? chromium
 		: decide(await engine());
 }
@@ -127,6 +134,16 @@ export type EmbedderPolicy = 'unsafe-none' | 'require-corp' | 'credentialless';
  */
 function tokenItem(header: string | null): string | null {
 	if (header === null) return null;
+	switch (header) {
+		case 'require-corp':
+		case 'credentialless':
+		case 'same-origin':
+		case 'unsafe-none':
+		case 'same-origin-allow-popups':
+		case 'isolate-and-require-corp':
+		case 'isolate-and-credentialless':
+			return header;
+	}
 	return (
 		/^[ \t]*([A-Za-z*][A-Za-z0-9!#$%&'*+\-.^_`|~:/]*)(?:[ \t]*;[ \t]*[a-z*][a-z0-9_\-.*]*(?:=(?:"(?:[^"\\]|\\.)*"|[^;, \t]*))?)*[ \t]*$/.exec(
 			header,
