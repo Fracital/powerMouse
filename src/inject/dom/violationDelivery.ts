@@ -25,6 +25,18 @@ import { loadFetch } from './loadGrants';
 /** each document's reports sent, as their bodies read */
 const sentReports = new LazyWeakMap<object, LazySet<string>>();
 
+const ignore = () => {};
+const JSON_HEADERS = { 'content-type': 'application/json' } as const;
+const CSP_REPORT_HEADERS = {
+	'content-type': 'application/csp-report',
+} as const;
+
+function sentFor(client: object): LazySet<string> {
+	let sent = sentReports.get(client);
+	if (!sent) sentReports.set(client, (sent = new LazySet()));
+	return sent;
+}
+
 /**
  * Send the report of a violation of `policy` (`body`, as a
  * ReportingObserver reads it) to the policy's report-uri endpoints
@@ -34,8 +46,6 @@ export function deliverReport(
 	policy: Policy,
 	body: ViolationReportBody,
 ) {
-	let sent = sentReports.get(client);
-	if (!sent) sentReports.set(client, (sent = new LazySet()));
 	const to = policy.directives.get('report-to');
 	if (to) {
 		// (its first token names the endpoint)
@@ -44,21 +54,28 @@ export function deliverReport(
 		const name = to[0];
 		if (!endpoints || name === undefined || !Object.hasOwn(endpoints, name))
 			return;
+		const sent = sentFor(client);
 		const key = JSON.stringify(body);
 		if (sent.has(key)) return;
 		sent.add(key);
 		// the body's members as the Reporting API writes them: the place only
 		// where there is one
-		const members: Record<string, unknown> = { ...body };
-		if (!body.sourceFile) {
-			delete members.sourceFile;
-			delete members.lineNumber;
-			delete members.columnNumber;
-		}
+		const members = body.sourceFile
+			? body
+			: {
+					documentURL: body.documentURL,
+					referrer: body.referrer,
+					blockedURL: body.blockedURL,
+					effectiveDirective: body.effectiveDirective,
+					originalPolicy: body.originalPolicy,
+					sample: body.sample,
+					disposition: body.disposition,
+					statusCode: body.statusCode,
+				};
 		try {
 			loadFetch(
 				client,
-				routeXHR(new StompURL(new URL(endpoints[name]!), client.url)),
+				routeXHR(StompURL.from(new URL(endpoints[name]!), client.url)),
 				'reports cors',
 				{
 					method: 'POST',
@@ -69,9 +86,9 @@ export function deliverReport(
 					}),
 					credentials: 'omit',
 					keepalive: true,
-					headers: { 'content-type': 'application/json' },
+					headers: JSON_HEADERS,
 				},
-			).catch(() => {});
+			).catch(ignore);
 		} catch (error) {
 			// a document being torn down
 		}
@@ -97,6 +114,7 @@ export function deliverReport(
 	report['status-code'] = body.statusCode;
 	report['script-sample'] = body.sample;
 	const text = JSON.stringify({ 'csp-report': report });
+	const sent = sentFor(client);
 	if (sent.has(text)) return;
 	sent.add(text);
 	for (const endpoint of endpoints) {
@@ -106,20 +124,20 @@ export function deliverReport(
 		} catch (error) {
 			continue;
 		}
-		if (!/^https?:$/.test(url.protocol)) continue;
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
 		try {
 			loadFetch(
 				client,
-				routeXHR(new StompURL(url, client.url)),
+				routeXHR(StompURL.from(url, client.url)),
 				'report no-cors',
 				{
 					method: 'POST',
 					body: text,
 					credentials: 'same-origin',
 					keepalive: true,
-					headers: { 'content-type': 'application/csp-report' },
+					headers: CSP_REPORT_HEADERS,
 				},
-			).catch(() => {});
+			).catch(ignore);
 		} catch (error) {
 			// a document being torn down
 		}

@@ -46,12 +46,16 @@ export const utf8Length = (text: string) => {
 
 // --- WebIDL ---
 
+const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
+const LONE_SURROGATE_RE =
+	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const EMPTY: [] = [];
+
 /** a USVString: a surrogate without its pair reads U+FFFD */
 const wellFormed = (text: string) =>
-	text.replace(
-		/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-		'\uFFFD',
-	);
+	HAS_SURROGATE_RE.test(text)
+		? text.replace(LONE_SURROGATE_RE, '\uFFFD')
+		: text;
 
 /** an integer type with [EnforceRange] */
 const enforced = (value: unknown, max: number, type: string): number => {
@@ -84,12 +88,16 @@ const sequence = <T>(value: unknown, each: (item: unknown) => T): T[] => {
 	// does: it calls none of the iteration natives, which the page may
 	// have replaced (access-tamper)
 	const iterator = (
-		isArray(value) ? ownIterable(value) : Reflect.apply(method, value, [])
+		isArray(value) ? ownIterable(value) : Reflect.apply(method, value, EMPTY)
 	) as Iterator<unknown>;
 	const next = iterator.next;
 	const out: T[] = [];
 	for (;;) {
-		const step = Reflect.apply(next, iterator, []) as IteratorResult<unknown>;
+		const step = Reflect.apply(
+			next,
+			iterator,
+			EMPTY,
+		) as IteratorResult<unknown>;
 		if (step.done) return out;
 		out.push(each(step.value));
 	}
@@ -133,7 +141,9 @@ interface RawServer {
 	username?: string;
 }
 
+const BUNDLE_POLICIES = ['balanced', 'max-compat', 'max-bundle'];
 const POLICIES = ['all', 'relay'];
+const RTCP_MUX_POLICIES = ['require', 'negotiate'];
 
 /**
  * A page's configuration as the browser converts and checks it, before
@@ -157,11 +167,7 @@ export function configuration(
 		Boolean,
 	);
 	const bundlePolicy = read('bundlePolicy', (value) =>
-		enumerated(
-			value,
-			['balanced', 'max-compat', 'max-bundle'],
-			'RTCBundlePolicy',
-		),
+		enumerated(value, BUNDLE_POLICIES, 'RTCBundlePolicy'),
 	);
 	const certificates = read('certificates', (value) =>
 		sequence(value, (certificate) => {
@@ -206,7 +212,7 @@ export function configuration(
 			)
 		: undefined;
 	const rtcpMuxPolicy = read('rtcpMuxPolicy', (value) =>
-		enumerated(value, ['require', 'negotiate'], 'RTCRtcpMuxPolicy'),
+		enumerated(value, RTCP_MUX_POLICIES, 'RTCRtcpMuxPolicy'),
 	);
 
 	const iceServers: IceServer[] = [];
@@ -267,6 +273,9 @@ export function configuration(
 
 // a host of an ICE server URL: RFC 3986's reg-name
 const HOST = /^[A-Za-z0-9!$%&'()*+,\-.;=_~]+$/;
+const UDP_TCP_RE = /^(?:udp|tcp)$/i;
+const DIGITS_RE = /^\d+$/;
+const INT_RE = /^-?\d+$/;
 
 /** what WebRTC says to the servers of a converted configuration, or null */
 export function serversRefusal(servers: IceServer[]): Refusal | null {
@@ -282,7 +291,7 @@ export function serversRefusal(servers: IceServer[]): Refusal | null {
 				const pair = tokens[1].split('=');
 				if (pair[0] !== 'transport')
 					return syntax('Invalid transport parameter key.');
-				if (!/^(?:udp|tcp)$/i.test(pair[1] ?? ''))
+				if (!UDP_TCP_RE.test(pair[1] ?? ''))
 					return syntax('Transport parameter should always be udp or tcp.');
 			}
 			const colon = tokens[0].indexOf(':');
@@ -308,7 +317,7 @@ export function serversRefusal(servers: IceServer[]): Refusal | null {
 			}
 			if (port !== null) {
 				if (port === '') return format;
-				if (!/^\d+$/.test(port)) return syntax('Invalid port');
+				if (!DIGITS_RE.test(port)) return syntax('Invalid port');
 				if (port.length > 10 || +port > 0x7fffffff) return format;
 			}
 			if (rest[0] !== '[' && !HOST.test(host)) return format;
@@ -410,9 +419,9 @@ export interface ParseFailure {
 
 /** a decimal integer as WebRTC reads one (an int), or null */
 const integer = (text: string): number | null =>
-	/^-?\d+$/.test(text) && Math.abs(+text) <= 0x7fffffff ? +text : null;
+	INT_RE.test(text) && Math.abs(+text) <= 0x7fffffff ? +text : null;
 const unsigned = (text: string, max: number): number | null =>
-	/^\d+$/.test(text) && +text <= max ? +text : null;
+	DIGITS_RE.test(text) && +text <= max ? +text : null;
 /** the value of `a=name:value`, or null without a colon */
 const valueOf = (line: string): string | null => {
 	const colon = line.indexOf(':');
@@ -505,6 +514,11 @@ export function candidateLine(text: string): string | ParseFailure {
 
 const DIGESTS = ['sha-1', 'sha-224', 'sha-256', 'sha-384', 'sha-512'];
 const ROLES = ['active', 'passive', 'actpass', 'holdconn'];
+const SPACES_RE = / +/;
+const FINGERPRINT_RE = /^[0-9a-f]{2}(?::[0-9a-f]{2}){0,63}$/i;
+const ALPHA_RE = /[A-Za-z]/;
+const DTLS_SCTP_RE = /^(?:(?:UDP|TCP)\/)?DTLS\/SCTP$/;
+const ICE_CHARS_RE = /^[A-Za-z0-9+/\-=#_]*$/;
 
 /** a description's text through WebRTC's parser: what the checks need of it, or where it stopped */
 export function parseDescription(sdp: string): Description | ParseFailure {
@@ -538,7 +552,7 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 	};
 	const has = (line: string, name: string) => line.startsWith(name, 2);
 	const connection = (line: string): string | null => {
-		const fields = line.slice(2).split(/ +/);
+		const fields = line.slice(2).split(SPACES_RE);
 		if (fields[0] !== 'IN')
 			return 'Failed to parse the connection data. The network type is not currently supported.';
 		if (fields.length < 3) return 'Failed to parse the address type.';
@@ -574,15 +588,15 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			const digest = fields[1];
 			if (
 				!DIGESTS.includes((valueOf(fields[0]) ?? '').toLowerCase()) ||
-				!/^[0-9a-f]{2}(?::[0-9a-f]{2}){0,63}$/i.test(digest)
+				!FINGERPRINT_RE.test(digest)
 			)
 				return 'Failed to create fingerprint from the digest.';
 			into.fingerprint = true;
 		} else if (has(line, 'setup')) {
 			if (value === null) return missing('setup');
-			if (!ROLES.includes(value.toLowerCase()))
-				return 'Invalid attribute value.';
-			into.setup = value.toLowerCase();
+			const role = value.toLowerCase();
+			if (!ROLES.includes(role)) return 'Invalid attribute value.';
+			into.setup = role;
 		} else return undefined;
 		return null;
 	};
@@ -643,15 +657,14 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 		const rtp =
 			protocol === '' ||
 			at === 0 ||
-			(at > 0 && !/[A-Za-z]/.test(protocol[at - 1]));
+			(at > 0 && !ALPHA_RE.test(protocol[at - 1]));
 		if (rtp)
-			for (const format of fields.slice(3))
-				if (integer(format) === null) return fail(`Invalid value: ${format}.`);
+			for (let i = 3; i < fields.length; i++)
+				if (integer(fields[i]) === null)
+					return fail(`Invalid value: ${fields[i]}.`);
 		const media = fields[0] === 'audio' || fields[0] === 'video';
 		if (media && !rtp) return fail('Unsupported protocol for media type');
-		const data =
-			fields[0] === 'application' &&
-			/^(?:(?:UDP|TCP)\/)?DTLS\/SCTP$/.test(protocol);
+		const data = fields[0] === 'application' && DTLS_SCTP_RE.test(protocol);
 		// the old form names the port in the m= line and an a=sctpmap
 		const sctpmap =
 			integer(fields[3]) !== null || fields[3] !== 'webrtc-datachannel';
@@ -717,19 +730,16 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 }
 
 const iceRefusal = (section: Section): string | null => {
-	const chars = /^[A-Za-z0-9+/\-=#_]*$/;
 	const sized = (text: string, least: number) =>
 		text.length >= least && text.length <= 256;
 	if (!sized(section.ufrag, 4))
 		return 'ICE ufrag must be between 4 and 256 characters long.';
 	if (!sized(section.pwd, 22))
 		return 'ICE pwd must be between 22 and 256 characters long.';
-	for (const [name, text] of [
-		['ufrag', section.ufrag],
-		['pwd', section.pwd],
-	])
-		if (!chars.test(text))
-			return `ICE ${name} must contain only alphanumeric characters, '+', and '/'.`;
+	if (!ICE_CHARS_RE.test(section.ufrag))
+		return "ICE ufrag must contain only alphanumeric characters, '+', and '/'.";
+	if (!ICE_CHARS_RE.test(section.pwd))
+		return "ICE pwd must contain only alphanumeric characters, '+', and '/'.";
 	return null;
 };
 
@@ -797,7 +807,7 @@ export function remoteRefusal(
 	}
 	for (const names of bundles)
 		for (const mid of names)
-			if (!sections.some((section) => section.mid === mid))
+			if (!mids.has(mid))
 				return `A BUNDLE group contains a MID='${mid}' matching no m= section.`;
 	for (const section of sections) {
 		if (!carries(section)) continue;
@@ -911,7 +921,7 @@ export function codecPreferences(
 			kind: typed,
 			name: codec.mimeType.slice(slash + 1).toLowerCase(),
 			codec,
-			parameters: parameters ?? new Map<string, string>(),
+			parameters,
 		};
 	});
 	if (!parsed.length) return [];
@@ -920,13 +930,26 @@ export function codecPreferences(
 			'Invalid codec preferences: codec list must have a non RTX, RED, FEC or Comfort Noise entry.',
 			'InvalidModificationError',
 		);
-	const same = (a: Map<string, string>, b: Map<string, string>) =>
-		a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+	const same = (
+		a: Map<string, string> | null,
+		b: Map<string, string> | null,
+	) => {
+		const aSize = a ? a.size : 0;
+		const bSize = b ? b.size : 0;
+		if (aSize !== bSize) return false;
+		if (aSize === 0) return true;
+		for (const [k, v] of a!) if (b!.get(k) !== v) return false;
+		return true;
+	};
 	return parsed.map((entry) => {
+		if (entry.kind !== kind)
+			refuse(
+				'Invalid codec preferences: Missing codec from codec capabilities.',
+				'InvalidModificationError',
+			);
 		const found = capabilities.find((capability) => {
 			const slash = capability.mimeType.indexOf('/');
 			return (
-				entry.kind === kind &&
 				capability.mimeType.slice(slash + 1).toLowerCase() === entry.name &&
 				capability.clockRate === entry.codec.clockRate &&
 				capability.channels === entry.codec.channels &&
@@ -934,9 +957,9 @@ export function codecPreferences(
 				(entry.name === 'rtx' ||
 					entry.name === 'red' ||
 					same(
-						(capability.sdpFmtpLine !== undefined &&
-							fmtpParameters(capability.sdpFmtpLine)) ||
-							new Map(),
+						capability.sdpFmtpLine !== undefined
+							? fmtpParameters(capability.sdpFmtpLine)
+							: null,
 						entry.parameters,
 					))
 			);
