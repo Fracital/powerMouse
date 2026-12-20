@@ -15,31 +15,40 @@ import type DocumentClient from './Client';
  * resolves them; the routed modules never match them in the browser.
  */
 function noteIntegrity(client: DocumentClient, text: string) {
+	const bridge = client.syncBridge;
+	if (!bridge || (!text.includes('integrity') && !text.includes('\\u'))) return;
 	let integrity: unknown;
 	try {
 		integrity = (JSON.parse(text) as { integrity?: unknown })?.integrity;
 	} catch (error) {
 		return;
 	}
-	if (typeof integrity !== 'object' || integrity === null) return;
+	if (
+		typeof integrity !== 'object' ||
+		integrity === null ||
+		Array.isArray(integrity)
+	)
+		return;
+	const map = integrity as Record<string, unknown>;
+	const keys = Object.keys(map);
+	if (!keys.length) return;
+	const base = client.baseHref;
 	const entries: [string, string][] = [];
-	for (const [key, value] of Object.entries(integrity)) {
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		const value = map[key];
 		if (typeof value !== 'string') continue;
 		try {
-			entries.push([
-				new URL(key, client.baseHref).href.replace(/#.*$/s, ''),
-				value,
-			]);
+			const href = new URL(key, base).href;
+			const hash = href.indexOf('#');
+			entries.push([hash < 0 ? href : href.slice(0, hash), value]);
 		} catch (error) {
 			// not a URL: the browser ignores the entry
 		}
 	}
 	if (!entries.length) return;
 	try {
-		client.syncBridge?.jsonAPI(
-			`${client.directory}${IMPORT_MAP_ROUTE}`,
-			entries,
-		);
+		bridge.jsonAPI(`${client.directory}${IMPORT_MAP_ROUTE}`, entries);
 	} catch (error) {
 		// a document with no bridge: the modules go unchecked
 	}

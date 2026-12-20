@@ -6,6 +6,10 @@
 import type DocumentClient from './Client';
 import type { identityFlow } from './credentialFlows';
 
+const EMPTY: [] = [];
+const UNDEFINED_ARG: [undefined] = [undefined];
+const returnUndefined = () => undefined;
+
 /** what the module hands the calls, made before any page script ran */
 export interface CredentialCallContext {
 	client: DocumentClient;
@@ -53,32 +57,32 @@ export function credentialGet(
 	} catch (error) {
 		return reject(error);
 	}
-	const own = identity === undefined && (!!password || federated !== undefined);
-	if (own && publicKey === undefined) return ownStore();
-	const pinned = [
-		{
-			__proto__: options,
-			identity,
-			publicKey,
-			...(own
-				? { password: false, federated: undefined }
-				: { password, federated }),
-		},
-		...args.slice(1),
-	];
-	const asked = (): unknown => browserGet(target, that, pinned);
-	if (own) return ownStore().then(asked);
-	// no identity: the browser's own get (a passkey, NotSupportedError)
-	if (identity === undefined) return asked();
-	let signal: unknown;
-	let mediation: unknown;
-	try {
-		signal = options.signal;
-		mediation = options.mediation;
-	} catch (error) {
-		return reject(error);
+	if (identity !== undefined) {
+		let signal: unknown;
+		let mediation: unknown;
+		try {
+			signal = options.signal;
+			mediation = options.mediation;
+		} catch (error) {
+			return reject(error);
+		}
+		return runIdentity(identity, signal, mediation);
 	}
-	return runIdentity(identity, signal, mediation);
+	// no identity: the browser's own get (a passkey, NotSupportedError)
+	const own = !!password || federated !== undefined;
+	if (own && publicKey === undefined) return ownStore();
+	const pinnedOptions = {
+		__proto__: options,
+		identity,
+		publicKey,
+		password: own ? false : password,
+		federated: own ? undefined : federated,
+	};
+	const pinned: unknown[] = [pinnedOptions];
+	for (let i = 1; i < args.length; i++) pinned[i] = args[i];
+	return own
+		? ownStore().then(() => browserGet(target, that, pinned))
+		: browserGet(target, that, pinned);
 }
 
 /** `store(...args)` of `that`, `target` the browser's */
@@ -88,10 +92,10 @@ export function credentialStore(
 	that: unknown,
 	args: unknown[],
 ): unknown {
-	const tag = Object.prototype.toString.call(args[0]);
+	const tag = Reflect.apply(Object.prototype.toString, args[0], EMPTY);
 	return tag === '[object PasswordCredential]' ||
 		tag === '[object FederatedCredential]'
-		? ownStore().then(() => undefined)
+		? ownStore().then(returnUndefined)
 		: Reflect.apply(target, that, args);
 }
 
@@ -128,5 +132,5 @@ export function preventSilentAccess(
 	} catch (error) {
 		return reject(error);
 	}
-	return Reflect.apply(PagePromise.resolve, PagePromise, [undefined]);
+	return Reflect.apply(PagePromise.resolve, PagePromise, UNDEFINED_ARG);
 }
