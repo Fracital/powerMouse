@@ -38,8 +38,12 @@ export interface Shields {
 	replace(list: SiteShields[]): void;
 }
 
-const normalizeHost = (host: string): string =>
-	String(host ?? '').toLowerCase();
+const UPPER_ASCII_RE = /[A-Z]/;
+
+const normalizeHost = (host: string): string => {
+	const raw = typeof host === 'string' ? host : String(host ?? '');
+	return UPPER_ASCII_RE.test(raw) ? raw.toLowerCase() : raw;
+};
 
 /** a stored entry filled out with the defaults, and its host fixed */
 function complete(host: string, entry?: Partial<SiteShields>): SiteShields {
@@ -60,7 +64,7 @@ export function createShields(
 	const list = (): SiteShields[] => [...map.values()];
 
 	return {
-		has: (host) => map.has(normalizeHost(host)),
+		has: (host) => map.size > 0 && map.has(normalizeHost(host)),
 		get(host) {
 			const key = normalizeHost(host);
 			return map.get(key) ?? complete(key);
@@ -68,16 +72,31 @@ export function createShields(
 		all: list,
 		replace(entries) {
 			map.clear();
-			for (const entry of entries) {
-				if (!entry || !entry.host) continue;
-				const key = normalizeHost(entry.host);
-				map.set(key, complete(key, entry));
+			if (Array.isArray(entries)) {
+				for (let i = 0; i < entries.length; i++) {
+					const entry = entries[i];
+					if (
+						!entry ||
+						typeof entry !== 'object' ||
+						typeof entry.host !== 'string' ||
+						!entry.host
+					) {
+						continue;
+					}
+					const key = normalizeHost(entry.host);
+					map.set(key, complete(key, entry));
+				}
 			}
 			push(list());
 		},
 		set(host, patch) {
 			const key = normalizeHost(host);
-			const next = complete(key, { ...map.get(key), ...patch });
+			const next: SiteShields = {
+				...DEFAULT_SHIELDS,
+				...map.get(key),
+				...patch,
+				host: key,
+			};
 			map.set(key, next);
 			push(list());
 			onChange?.(key, next);

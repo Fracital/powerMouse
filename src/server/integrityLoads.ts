@@ -13,9 +13,16 @@ import { json } from './Router';
 
 /** the documents whose import maps are kept, the least recently given first out */
 const MAP_CLIENTS = 256;
+/** the most module URLs kept per document */
+const MAX_ENTRIES = 2048;
 /** per document, its import maps' integrity by module URL */
 const maps = new Map<string, Map<string, string>>();
 const IMPORTMAP_ROUTE = /^\/sri\/importmap$/;
+
+function stripHash(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+}
 
 /** the integrity a document's import maps give the module at `url` (no fragment), if any */
 export function importMapIntegrity(
@@ -25,8 +32,7 @@ export function importMapIntegrity(
 	if (!clientId || !maps.size) return null;
 	const map = maps.get(clientId);
 	if (!map) return null;
-	const hash = url.indexOf('#');
-	return map.get(hash === -1 ? url : url.slice(0, hash)) ?? null;
+	return map.get(stripHash(url)) ?? null;
 }
 
 export function registerIntegrityLoads(router: Router) {
@@ -43,23 +49,29 @@ export function registerIntegrityLoads(router: Router) {
 			if (!clientId || !Array.isArray(entries)) return json(200, false);
 			if (!entries.length) return json(200, true);
 			const existing = maps.get(clientId);
-			const map = existing ?? new Map<string, string>();
-			if (existing) maps.delete(clientId);
-			maps.set(clientId, map);
+			let map = existing;
 			// a later map's entry for a URL an earlier one named is ignored, as
 			// the browser merges them
 			for (let i = 0; i < entries.length; i++) {
+				if (map && map.size >= MAX_ENTRIES) break;
 				const entry = entries[i];
 				if (
-					Array.isArray(entry) &&
-					typeof entry[0] === 'string' &&
-					typeof entry[1] === 'string' &&
-					!map.has(entry[0])
+					!Array.isArray(entry) ||
+					typeof entry[0] !== 'string' ||
+					typeof entry[1] !== 'string'
 				)
-					map.set(entry[0], entry[1]);
+					continue;
+				const key = stripHash(entry[0]);
+				if (!key) continue;
+				if (!map) map = new Map<string, string>();
+				if (!map.has(key)) map.set(key, entry[1]);
 			}
-			if (!existing)
-				while (maps.size > MAP_CLIENTS) maps.delete(maps.keys().next().value!);
+			if (map) {
+				if (existing) maps.delete(clientId);
+				else if (maps.size >= MAP_CLIENTS)
+					maps.delete(maps.keys().next().value!);
+				maps.set(clientId, map);
+			}
 			return json(200, true);
 		},
 	);
