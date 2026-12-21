@@ -47,6 +47,7 @@ const SITES = 'sites';
 const COUNTS = 'slots';
 const STORES = [SITES, COUNTS];
 const ignore = () => {};
+const returnNull = () => null;
 const WS_RE = /\s+/;
 /**
  * where an earlier build kept the assignments (the host origin's
@@ -124,7 +125,7 @@ export class SiteSlots {
 			if (!this.#originIndex.has(origins[i]))
 				this.#originIndex.set(origins[i], i);
 		this.#storage = storage;
-		this.#db = db;
+		this.#db = db.catch(returnNull);
 		this.#used = new Array<number>(origins.length).fill(0);
 	}
 	/** the first of a site's kept slots that is one of this pool's, -1 when none is */
@@ -167,8 +168,8 @@ export class SiteSlots {
 				const origin = this.origins[index];
 				// the slots it had stay listed after it: the list of another
 				// tab, or of a later visit, may still have one
-				sites.put([origin, ...kept], site);
-				counts.put(count[index] + 1, origin);
+				sites.put([origin, ...kept], site).catch(ignore);
+				counts.put(count[index] + 1, origin).catch(ignore);
 			}
 		}
 		await tx.done;
@@ -280,7 +281,9 @@ export class SiteSlots {
 		const db = await this.#db;
 		if (db)
 			try {
-				const counts = db.transaction(COUNTS).objectStore(COUNTS);
+				const tx = db.transaction(COUNTS);
+				tx.done.catch(ignore);
+				const counts = tx.objectStore(COUNTS);
 				count = await Promise.all(
 					this.origins.map(async (origin) => counted(await counts.get(origin))),
 				);
@@ -413,7 +416,7 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 				const had = empty ? [] : slotList(await sites.get(site));
 				const more = origins.filter((origin) => !had.includes(origin));
 				if (!more.length) return;
-				sites.put([...had, ...more], site);
+				sites.put([...had, ...more], site).catch(ignore);
 				for (const origin of more)
 					added.set(origin, (added.get(origin) ?? 0) + 1);
 			}),
@@ -458,21 +461,25 @@ export function slotAllow(
 			if (!feature) continue;
 			named.add(feature.toLowerCase());
 			const list = allowlist.length ? allowlist : ["'src'"];
-			const ownToo = list.some((source) => {
-				const normalized = (
-					source.endsWith('/') ? source.slice(0, -1) : source
-				).toLowerCase();
-				return (
-					normalized === "'src'" ||
-					normalized === "'self'" ||
-					normalized === lowerOwn
+			const normalized = new Set<string>();
+			for (const source of list)
+				normalized.add(
+					(source.endsWith('/') ? source.slice(0, -1) : source).toLowerCase(),
 				);
-			});
+			const ownToo =
+				normalized.has("'src'") ||
+				normalized.has("'self'") ||
+				normalized.has(lowerOwn);
 			const base = `${feature} ${list.join(' ')}`;
-			if (!ownToo || list.includes('*')) {
+			if (!ownToo || normalized.has('*')) {
 				entries.push(base);
 			} else {
-				const extra = slots.filter((slot) => !list.includes(slot));
+				const extra = slots.filter(
+					(slot) =>
+						!normalized.has(
+							(slot.endsWith('/') ? slot.slice(0, -1) : slot).toLowerCase(),
+						),
+				);
 				entries.push(extra.length ? `${base} ${extra.join(' ')}` : base);
 			}
 		}

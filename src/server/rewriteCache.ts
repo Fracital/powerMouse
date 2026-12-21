@@ -54,6 +54,7 @@ const MARKER_URL = KEY_PREFIX + GENERATION;
 const HEX = '0123456789abcdef';
 const ignore = () => {};
 const returnUndefined = () => undefined;
+const RESOLVED = Promise.resolve();
 const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
 /** the header a served entry (matchServed) keeps the key of its output in */
 const DIGEST = 'x-stomp-digest';
@@ -207,7 +208,10 @@ export class RewriteCache {
 			// the entry names its partition by a digest: the response goes to
 			// the page as it is, and need not say a site in so many words
 			let madePromise = this.#partitionKeys.get(partition);
-			if (!madePromise) {
+			if (madePromise) {
+				this.#partitionKeys.delete(partition);
+				this.#partitionKeys.set(partition, madePromise);
+			} else {
 				const next = this.key([partition], EMPTY_BYTES).catch((err) => {
 					if (this.#partitionKeys.get(partition) === next) {
 						this.#partitionKeys.delete(partition);
@@ -268,9 +272,9 @@ export class RewriteCache {
 	}
 	#track(id: string, put: () => Promise<void>): Promise<void> {
 		// a put that fails keeps nothing, and is nobody's error
-		const done: Promise<void> = put()
+		const done: Promise<void> = RESOLVED.then(put)
 			.catch(ignore)
-			.finally(() => {
+			.then(() => {
 				if (this.#pending.get(id) === done) this.#pending.delete(id);
 			});
 		this.#pending.set(id, done);
@@ -361,7 +365,8 @@ export class RewriteCache {
 						const response = await store
 							.match(keys[idx])
 							.catch(returnUndefined);
-						sizes[idx] = Number(response?.headers.get(SIZE)) || 0;
+						const raw = Number(response?.headers.get(SIZE));
+						sizes[idx] = Number.isFinite(raw) && raw > 0 ? raw : 0;
 					}
 				},
 			);
@@ -373,7 +378,7 @@ export class RewriteCache {
 				total += sizes[i];
 			}
 			for (const [url, size] of this.#recent) {
-				total -= entries.get(url) ?? 0;
+				total = Math.max(0, total - (entries.get(url) ?? 0));
 				entries.delete(url);
 				entries.set(url, size);
 				total += size;
@@ -406,7 +411,7 @@ export class RewriteCache {
 					if (url === keepUrl || url === MARKER_URL) continue;
 					sizes.delete(url);
 					this.#keys?.delete(url);
-					this.#total -= kept;
+					this.#total = Math.max(0, this.#total - kept);
 					await store.delete(url).catch(ignore);
 				}
 			} catch {
@@ -433,7 +438,10 @@ export class RewriteCache {
 			if (this.#epoch !== epoch) return;
 			if (this.#index) {
 				// put again, it is the newest
-				this.#total -= this.#index.get(request.url) ?? 0;
+				this.#total = Math.max(
+					0,
+					this.#total - (this.#index.get(request.url) ?? 0),
+				);
 				this.#index.delete(request.url);
 				this.#index.set(request.url, size);
 				this.#total += size;
@@ -441,7 +449,7 @@ export class RewriteCache {
 				this.#keys?.add(request.url);
 				const prev = this.#recent.get(request.url);
 				if (prev !== undefined) {
-					this.#recentBytes -= prev;
+					this.#recentBytes = Math.max(0, this.#recentBytes - prev);
 					this.#recent.delete(request.url);
 				}
 				this.#recent.set(request.url, size);
@@ -477,7 +485,7 @@ export class RewriteCache {
 				if (url === MARKER_URL) continue;
 				sizes.delete(url);
 				this.#keys?.delete(url);
-				this.#total -= kept;
+				this.#total = Math.max(0, this.#total - kept);
 				await store.delete(url).catch(ignore);
 				dropped++;
 			}
@@ -493,7 +501,7 @@ export class RewriteCache {
 			if (this.#index) {
 				const kept = this.#index.get(url);
 				if (kept === undefined) return;
-				this.#total -= kept;
+				this.#total = Math.max(0, this.#total - kept);
 				this.#index.delete(url);
 				this.#keys?.delete(url);
 				await store.delete(url);
@@ -501,7 +509,7 @@ export class RewriteCache {
 			}
 			const recentSize = this.#recent.get(url);
 			if (recentSize !== undefined) {
-				this.#recentBytes -= recentSize;
+				this.#recentBytes = Math.max(0, this.#recentBytes - recentSize);
 				this.#recent.delete(url);
 			} else if (this.#keys && !this.#keys.has(url)) {
 				return;
