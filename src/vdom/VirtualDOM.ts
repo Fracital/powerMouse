@@ -2739,6 +2739,28 @@ export class VirtualTokenList implements Iterable<string> {
 		return this.value;
 	}
 
+	entries(): IterableIterator<[number, string]> {
+		return this.getTokens().entries();
+	}
+
+	keys(): IterableIterator<number> {
+		return this.getTokens().keys();
+	}
+
+	values(): IterableIterator<string> {
+		return this.getTokens().values();
+	}
+
+	forEach(
+		callback: (value: string, index: number, list: VirtualTokenList) => void,
+		thisArg?: unknown,
+	): void {
+		const tokens = this.getTokens();
+		for (let i = 0; i < tokens.length; i++) {
+			callback.call(thisArg, tokens[i], i, this);
+		}
+	}
+
 	[Symbol.iterator](): Iterator<string> {
 		return this.getTokens()[Symbol.iterator]();
 	}

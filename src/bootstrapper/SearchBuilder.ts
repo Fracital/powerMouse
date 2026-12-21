@@ -38,6 +38,7 @@ const PRIVATE_TLDS = new Set([
 	'corp',
 	'intranet',
 	'arpa',
+	'onion',
 ]);
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;

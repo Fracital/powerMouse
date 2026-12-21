@@ -1,9 +1,16 @@
 http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/
+http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/index.html
 http://bitsavers.org/
 http://dauntdatakit2xi4usevwp3pajypu5trwks23ldjdi6i2zykcdx243ad.onion/
 http://dreadohblesmagfagqup24vw7catlvmqhhce5itz7wxr4vffgemjzaad.onion/
 http://dreadytofatroptsdj6io7l3xptbet6onoyno2yv7jicoxknyazubrad.onion/
+http://hctxrvjzfpvmzh2jllqhgvvkoepxb4kfzdjm6h7egcwlumggtktiftid.onion/
+http://o54hon2e2vj6c7m3aqqu6uyece65by3vgoxxhlqlsvkmacw6a7m7kiad.onion/en
+http://pzhdfe7jraknpj2qgu5cz2u3i4deuyfwmonvzu5i3nyw4t4bmg7o5pad.onion/index.html
+http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/
 http://textfiles.com/
+http://vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion/index.en.html
+http://www.dds6qkxpwdeubwucdiaord2xgbbeyds25rbsgr73tbfpqpt4a6vjwsyd.onion/
 https://abcnews.go.com/
 https://about.gitea.com/
 https://about.gitlab.com/
@@ -27,6 +34,7 @@ https://appalachiantrail.org/
 https://archive.org/
 https://archive.org/details/audio
 https://archiveofourown.org/
+https://archivep75mbjunhxc6x4j5mwjmomyxb573v42baldlqu56ruil2oiad.onion/
 https://archlinux.org/
 https://ardour.org/
 https://ares-emu.net/
@@ -529,6 +537,7 @@ https://prometheus.io/
 https://protobuf.dev/
 https://protomaps.com/
 https://proton.me/
+https://protonmailrmez3lotccipshtkleegetolb73fuirgj7r4o4vfu7ozyd.onion/
 https://psyche.co/
 https://ptable.com/
 https://pub.dev/
@@ -898,6 +907,7 @@ https://www.duolingo.com/
 https://www.dw.com/en/
 https://www.dw.com/en/top-stories/s-9097
 https://www.dwell.com/
+https://www.dwnewsgngmhlplxy6o2twtfgjnrnjxbegbwqx6wnotdhkzt562tszfid.onion/en/top-stories/s-9097
 https://www.ebay.com/
 https://www.ebi.ac.uk/
 https://www.ecb.europa.eu/
@@ -975,6 +985,7 @@ https://www.gnuradio.org/
 https://www.goodreads.com/
 https://www.google.com/
 https://www.google.com/search?udm=2&q=cats
+https://www.guardian2zotagl6tmjucg3lrhxdk4dw3lhbqnkvvkywawy3oqfoprid.onion/us
 https://www.guggenheim.org/
 https://www.gutenberg.org/
 https://www.hackster.io/
