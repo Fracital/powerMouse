@@ -81,8 +81,10 @@ import {
 	useProfile,
 } from '../profile';
 import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
+import type { Decision } from '../server/blocker';
 import type { DnrCommand } from '../server/dnr';
 import { JAR_DATABASE, JAR_STORE } from '../server/jarDB';
+import { RemoteBlocker } from '../server/remoteBlocker';
 import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
@@ -1744,6 +1746,9 @@ export class StompController extends EventTarget {
 	#serviceWorkers = new Map<string, Worker>();
 	/** active top-level documents' private adblock/ad-replace channels, by frame */
 	#adblockPorts = new Map<Frame, MessagePort>();
+	/** lazy SW-backed blocker RPC for Worker/Shadow frames */
+	#shadowBlocker: RemoteBlocker | null = null;
+	#shadowBlockerPort: MessagePort | null = null;
 	#stopServing?: () => void;
 	/** settles when the service worker answered the handshake under way; a new one for every handshake after the first */
 	#ready: Promise<void>;
@@ -3888,6 +3893,7 @@ export class StompController extends EventTarget {
 		// again when it needs them
 		for (const port of this.#adblockPorts.values()) port.close();
 		this.#adblockPorts.clear();
+		this.#closeShadowBlocker();
 		for (const worker of this.#serviceWorkers.values()) worker.terminate();
 		this.#serviceWorkers.clear();
 	}
@@ -4931,6 +4937,7 @@ export class StompController extends EventTarget {
 		}
 		for (const port of this.#adblockPorts.values()) port.close();
 		this.#adblockPorts.clear();
+		this.#closeShadowBlocker();
 		for (const worker of this.#serviceWorkers.values()) worker.terminate();
 		this.#serviceWorkers.clear();
 		if (this.#rewriteWorkers instanceof RewriteWorkers) {
@@ -5201,6 +5208,105 @@ export class StompController extends EventTarget {
 	getAdblockLists(): AdblockList[] {
 		return this.#adblock ? this.#adblock.lists.map((l) => ({ ...l })) : [];
 	}
+	#openShadowBlockerPort(): Promise<MessagePort | null> {
+		if (!this.#adblock || !this.config.directory) return Promise.resolve(null);
+		return this.#ready.then(
+			() => {
+				if (!this.#adblock || !this.config.directory) return null;
+				const ch = new MessageChannel();
+				try {
+					this.serviceworker.postMessage(
+						{
+							[BLOCKER_SERVE]: {
+								directory: this.config.directory,
+							} satisfies BlockerServeMessage,
+						},
+						[ch.port2],
+					);
+					return ch.port1;
+				} catch {
+					ch.port1.close();
+					ch.port2.close();
+					return null;
+				}
+			},
+			() => null,
+		);
+	}
+	#getShadowBlocker(): RemoteBlocker | null {
+		if (!this.#adblock || !this.config.directory) return null;
+		if (!this.#shadowBlocker) {
+			const rb = new RemoteBlocker();
+			rb.renew = () => this.#openShadowBlockerPort();
+			this.#shadowBlocker = rb;
+			void this.#openShadowBlockerPort().then((port) => {
+				if (this.#shadowBlocker !== rb || !port) {
+					port?.close();
+					return;
+				}
+				this.#shadowBlockerPort?.close();
+				this.#shadowBlockerPort = port;
+				rb.bind(port);
+			});
+		}
+		return this.#shadowBlocker;
+	}
+	#closeShadowBlocker(): void {
+		this.#shadowBlocker = null;
+		this.#shadowBlockerPort?.close();
+		this.#shadowBlockerPort = null;
+	}
+	#shadowShieldsAllow(sourceUrl: string): boolean {
+		if (!this.#adblock) return false;
+		if (!sourceUrl || sourceUrl === 'about:blank') return true;
+		try {
+			const host = new URL(sourceUrl).hostname.toLowerCase();
+			if (!host) return true;
+			const shields = this.#shields;
+			if (!shields) return true;
+			const state = shields.get(host) as
+				{ down?: boolean; blocker?: boolean } | undefined;
+			if (state?.down === true || state?.blocker === false) return false;
+		} catch {
+			// Invalid URL; keep default blocker behavior.
+		}
+		return true;
+	}
+	async #shadowBlockerDecide(
+		resUrl: string,
+		sourceUrl: string,
+		destination: RequestDestination,
+		method = 'GET',
+	): Promise<Decision | null> {
+		if (!this.#adblock || !this.#shadowShieldsAllow(sourceUrl)) return null;
+		const blocker = this.#getShadowBlocker();
+		if (!blocker) return null;
+		try {
+			let firstParty = false;
+			try {
+				if (sourceUrl && sourceUrl !== 'about:blank') {
+					firstParty =
+						new URL(resUrl).hostname.toLowerCase() ===
+						new URL(sourceUrl).hostname.toLowerCase();
+				}
+			} catch {
+				firstParty = false;
+			}
+			return await blocker.decide({
+				url: resUrl,
+				source: sourceUrl && sourceUrl !== 'about:blank' ? sourceUrl : resUrl,
+				destination,
+				method: method.toUpperCase(),
+				navigation: false,
+				topLevel: false,
+				ping: destination === 'report',
+				firstParty,
+			});
+		} catch {
+			// Fail open on RPC error so normal fetches keep working.
+			return null;
+		}
+	}
 	/**
 	 * Toggle or reconfigure the built-in blocker at runtime. Passing `false`
 	 * turns the blocker off immediately; passing `true` or an `AdblockOptions`
@@ -5221,6 +5327,7 @@ export class StompController extends EventTarget {
 			this.#sites?.apply('adblock', { init: null });
 			for (const port of this.#adblockPorts.values())
 				port.postMessage({ type: 'mode', enabled: false, mode: 'block' });
+			this.#closeShadowBlocker();
 			await this.#ready;
 			await this.#call('adblock', { init: null });
 			return { applied: 'off' };
@@ -7060,6 +7167,7 @@ export class StompController extends EventTarget {
 		let currentPageUrl = options.url ?? 'about:blank';
 		let lastCommittedPageUrl = options.url ?? 'about:blank';
 		let shadowRef: ShadowFrame | null = null;
+		let cosmeticSeq = 0;
 		const adSession = options.transparent
 			? new AdSessionTracker(options.url)
 			: null;
@@ -7213,7 +7321,35 @@ export class StompController extends EventTarget {
 						: init?.kind === 'script'
 							? 'script'
 							: 'empty';
-				const res = await this.#shadowFetch(resUrl, {
+				const sourceUrl =
+					shadowRef?.url && shadowRef.url !== 'about:blank'
+						? shadowRef.url
+						: currentPageUrl !== 'about:blank'
+							? currentPageUrl
+							: '';
+				let fetchUrl = resUrl;
+				if (!isAdIsolation) {
+					const decision = await this.#shadowBlockerDecide(
+						resUrl,
+						sourceUrl,
+						fetchDest === 'style'
+							? 'style'
+							: fetchDest === 'script'
+								? 'script'
+								: '',
+						init?.method,
+					);
+					if (decision?.block) {
+						throw new Error('Blocked by content blocker');
+					}
+					if (decision?.resource) {
+						return new TextDecoder().decode(decision.resource.body);
+					}
+					if (decision?.url) {
+						fetchUrl = decision.url;
+					}
+				}
+				const res = await this.#shadowFetch(fetchUrl, {
 					method: init?.method,
 					body: init?.body,
 					headers: init?.headers,
@@ -7247,7 +7383,37 @@ export class StompController extends EventTarget {
 				const extInit = init as
 					(typeof init & { dest?: string; mode?: string }) | undefined;
 				const isImage = extInit?.dest === 'image';
-				return this.#shadowFetchRaw(resUrl, {
+				const sourceUrl =
+					shadowRef?.url && shadowRef.url !== 'about:blank'
+						? shadowRef.url
+						: currentPageUrl !== 'about:blank'
+							? currentPageUrl
+							: '';
+				let fetchUrl = resUrl;
+				if (!isAdIsolation) {
+					const decision = await this.#shadowBlockerDecide(
+						resUrl,
+						sourceUrl,
+						isImage ? 'image' : '',
+						init?.method,
+					);
+					if (decision?.block) {
+						throw new Error('Blocked by content blocker');
+					}
+					if (decision?.resource) {
+						return {
+							status: 200,
+							statusText: 'OK',
+							url: resUrl,
+							headers: { 'content-type': decision.resource.type },
+							body: decision.resource.body,
+						};
+					}
+					if (decision?.url) {
+						fetchUrl = decision.url;
+					}
+				}
+				return this.#shadowFetchRaw(fetchUrl, {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
@@ -7324,6 +7490,52 @@ export class StompController extends EventTarget {
 						}
 						await pendingCookieWrite;
 						if (closedEarly) return;
+
+						const sourceUrl =
+							shadowRef?.url && shadowRef.url !== 'about:blank'
+								? shadowRef.url
+								: currentPageUrl !== 'about:blank'
+									? currentPageUrl
+									: '';
+						if (
+							!isAdIsolation &&
+							this.#adblock &&
+							this.#shadowShieldsAllow(sourceUrl)
+						) {
+							const blocker = this.#getShadowBlocker();
+							if (blocker) {
+								let blocked = false;
+								try {
+									let firstParty = false;
+									try {
+										if (sourceUrl && sourceUrl !== 'about:blank') {
+											firstParty =
+												new URL(wsUrl).hostname.toLowerCase() ===
+												new URL(sourceUrl).hostname.toLowerCase();
+										}
+									} catch {
+										firstParty = false;
+									}
+									blocked = await blocker.socket(
+										wsUrl,
+										sourceUrl || wsUrl,
+										undefined,
+										firstParty,
+									);
+								} catch {
+									// Fail open on RPC error so normal sockets keep working.
+									blocked = false;
+								}
+								if (closedEarly) return;
+								if (blocked) {
+									closedEarly = true;
+									pendingSends.length = 0;
+									onerror('Blocked by content blocker');
+									onclose(1006, 'Blocked by content blocker');
+									return;
+								}
+							}
+						}
 
 						const parsedWs = new URL(wsUrl);
 						const httpUrl = new URL(parsedWs.href);
@@ -7670,6 +7882,43 @@ export class StompController extends EventTarget {
 				currentPageUrl = nextUrl;
 				if (adSession?.active) {
 					adSession.recordPageNavigation(nextUrl);
+				}
+				if (!isAdIsolation) {
+					const seq = ++cosmeticSeq;
+					const applyCosmeticCss = (css: string): void => {
+						(
+							shadowRef as { setCosmeticCss?: (css: string) => void } | null
+						)?.setCosmeticCss?.(css);
+					};
+					if (
+						nextUrl &&
+						nextUrl !== 'about:blank' &&
+						this.#adblock &&
+						this.#shadowShieldsAllow(nextUrl)
+					) {
+						const blocker = this.#getShadowBlocker();
+						if (blocker) {
+							void blocker
+								.cosmetic(nextUrl, (s) => s)
+								.then((page) => {
+									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;
+									const css = page?.hide?.length
+										? page.hide
+												.map((sel) => `${sel}{display:none!important}`)
+												.join('\n')
+										: '';
+									applyCosmeticCss(css);
+								})
+								.catch(() => {
+									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;
+									applyCosmeticCss('');
+								});
+						} else {
+							applyCosmeticCss('');
+						}
+					} else {
+						applyCosmeticCss('');
+					}
 				}
 				options.onUrlChange?.(nextUrl, meta);
 			},

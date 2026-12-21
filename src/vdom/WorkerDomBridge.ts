@@ -10697,30 +10697,129 @@ export function installWorkerDomGlobals(
 		doc._onScrollTo?.(0, scrollX, scrollY, behavior);
 	};
 
+	interface TrackedMediaQueryEntry {
+		evalMatches: () => boolean;
+		mql: {
+			media: string;
+			readonly matches: boolean;
+			onchange: ((ev: VirtualEvent) => void) | null;
+		};
+		mqlEvents: VirtualEventTarget;
+		lastMatches: boolean;
+	}
+	const trackedMediaQueries = new Set<TrackedMediaQueryEntry>();
+
 	const matchMedia = (query: string) => {
 		const media = String(query);
 		const mqlEvents = new VirtualEventTarget();
+		const evalMatches = (): boolean =>
+			evaluateMediaQuery(media, {
+				width: viewportWidth,
+				height: viewportHeight,
+				colorScheme,
+				mediaType: 'screen',
+				dpr: devicePixelRatio,
+			});
+		let onchangeHandler: ((ev: VirtualEvent) => void) | null = null;
+		const changeListeners = new Map<unknown, Set<boolean>>();
+		const syncTracked = () => {
+			if (changeListeners.size > 0 || onchangeHandler !== null) {
+				if (!trackedMediaQueries.has(entry)) {
+					entry.lastMatches = evalMatches();
+					trackedMediaQueries.add(entry);
+				}
+			} else {
+				trackedMediaQueries.delete(entry);
+			}
+		};
+		const trackAdd = (
+			type: string,
+			listener: unknown,
+			options?: Parameters<VirtualEventTarget['addEventListener']>[2],
+		) => {
+			if (type !== 'change' || !listener) return;
+			const signal = typeof options === 'object' ? options?.signal : null;
+			if (signal?.aborted) return;
+			const capture =
+				typeof options === 'boolean' ? options : Boolean(options?.capture);
+			let caps = changeListeners.get(listener);
+			if (!caps) {
+				caps = new Set();
+				changeListeners.set(listener, caps);
+			}
+			caps.add(capture);
+			if (signal && typeof signal.addEventListener === 'function') {
+				signal.addEventListener(
+					'abort',
+					() => {
+						trackRemove('change', listener, capture);
+					},
+					{ once: true },
+				);
+			}
+			syncTracked();
+		};
+		const trackRemove = (
+			type: string,
+			listener: unknown,
+			options?: Parameters<VirtualEventTarget['removeEventListener']>[2],
+		) => {
+			if (type !== 'change' || !listener) return;
+			const capture =
+				typeof options === 'boolean' ? options : Boolean(options?.capture);
+			const caps = changeListeners.get(listener);
+			if (!caps) return;
+			caps.delete(capture);
+			if (caps.size === 0) {
+				changeListeners.delete(listener);
+			}
+			syncTracked();
+		};
 		const mql = {
 			media,
 			get matches() {
-				return evaluateMediaQuery(media, {
-					width: viewportWidth,
-					height: viewportHeight,
-					colorScheme,
-					mediaType: 'screen',
-					dpr: devicePixelRatio,
-				});
+				return evalMatches();
 			},
-			onchange: null as ((ev: VirtualEvent) => void) | null,
-			addEventListener: mqlEvents.addEventListener.bind(mqlEvents),
-			removeEventListener: mqlEvents.removeEventListener.bind(mqlEvents),
+			get onchange() {
+				return onchangeHandler;
+			},
+			set onchange(fn: ((ev: VirtualEvent) => void) | null) {
+				onchangeHandler = typeof fn === 'function' ? fn : null;
+				syncTracked();
+			},
+			addEventListener(
+				type: string,
+				listener: Parameters<VirtualEventTarget['addEventListener']>[1],
+				options?: Parameters<VirtualEventTarget['addEventListener']>[2],
+			) {
+				mqlEvents.addEventListener(type, listener, options);
+				trackAdd(type, listener, options);
+			},
+			removeEventListener(
+				type: string,
+				listener: Parameters<VirtualEventTarget['removeEventListener']>[1],
+				options?: Parameters<VirtualEventTarget['removeEventListener']>[2],
+			) {
+				mqlEvents.removeEventListener(type, listener, options);
+				trackRemove(type, listener, options);
+			},
 			dispatchEvent: mqlEvents.dispatchEvent.bind(mqlEvents),
 			addListener(fn: (ev: VirtualEvent) => void) {
+				if (!fn) return;
 				mqlEvents.addEventListener('change', fn);
+				trackAdd('change', fn);
 			},
 			removeListener(fn: (ev: VirtualEvent) => void) {
+				if (!fn) return;
 				mqlEvents.removeEventListener('change', fn);
+				trackRemove('change', fn);
 			},
+		};
+		const entry: TrackedMediaQueryEntry = {
+			evalMatches,
+			mql,
+			mqlEvents,
+			lastMatches: evalMatches(),
 		};
 		markNativeObject(mql, 'MediaQueryList');
 		return mql;
@@ -13645,7 +13744,27 @@ export function installWorkerDomGlobals(
 			viewportWidth = width;
 			viewportHeight = height;
 			if (dpr !== undefined) devicePixelRatio = dpr;
-			styleEngine.setMediaEnv({ width, height });
+			styleEngine.setMediaEnv({ width, height, dpr: devicePixelRatio });
+			for (const entry of Array.from(trackedMediaQueries)) {
+				const nextMatches = entry.evalMatches();
+				if (nextMatches === entry.lastMatches) continue;
+				entry.lastMatches = nextMatches;
+				const ev = new VirtualEvent('change');
+				Object.defineProperties(ev, {
+					media: { value: entry.mql.media, enumerable: true },
+					matches: { value: nextMatches, enumerable: true },
+				});
+				try {
+					entry.mqlEvents.dispatchEvent(ev);
+				} catch {
+					// Isolate MediaQueryList listener errors during viewport updates.
+				}
+				try {
+					entry.mql.onchange?.call(entry.mql, ev);
+				} catch {
+					// Isolate MediaQueryList onchange handler errors during viewport updates.
+				}
+			}
 			scheduleLayoutObserverPoll();
 		},
 		notifyLayoutChanged(): void {
@@ -13940,6 +14059,7 @@ export function installWorkerDomGlobals(
 				obs.disconnect();
 			}
 			activeIntersectionObservers.clear();
+			trackedMediaQueries.clear();
 			for (const ch of openBroadcastChannels) {
 				ch.close();
 			}

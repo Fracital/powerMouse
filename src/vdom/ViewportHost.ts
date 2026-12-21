@@ -497,6 +497,16 @@ const DEFAULT_FORWARDED_EVENTS = [
 ];
 
 const NODE_ID_ATTR = 'data-stomp-nid';
+const COSMETIC_SHEET_ID = -100;
+const MEDIA_LAYOUT_ATTRS = new Set([
+	'class',
+	'style',
+	'hidden',
+	'theater',
+	'fullscreen',
+	'width',
+	'height',
+]);
 
 const SAFE_TAGS = new Set([
 	'div',
@@ -2614,6 +2624,35 @@ export class ViewportHost {
 		this.syncStyleSheets();
 	}
 
+	/** Applies or clears scoped cosmetic CSS inside the viewport's ShadowRoot. */
+	setCosmeticCss(css: string): void {
+		if (this.disposed) return;
+		const trimmed = css.trim();
+		if (!trimmed) {
+			const deletedSheet = this.sheets.delete(COSMETIC_SHEET_ID);
+			const deletedRaw = this.rawSheets.delete(COSMETIC_SHEET_ID);
+			const deletedDirty = this.dirtySheetIds.delete(COSMETIC_SHEET_ID);
+			this.constructedSheets.delete(COSMETIC_SHEET_ID);
+			const fallbackEl = this.fallbackStyleNodes.get(COSMETIC_SHEET_ID);
+			if (fallbackEl) {
+				fallbackEl.parentNode?.removeChild(fallbackEl);
+				this.fallbackStyleNodes.delete(COSMETIC_SHEET_ID);
+			}
+			if (deletedSheet || deletedRaw || deletedDirty) {
+				this.lastAdoptedSheets = null;
+				this.sheetsDirty = true;
+				this.scheduleFlush();
+			}
+			return;
+		}
+		const scoped = scopeCSS(trimmed, this.scopeCssOptions);
+		this.rawSheets.set(COSMETIC_SHEET_ID, trimmed);
+		this.sheets.set(COSMETIC_SHEET_ID, scoped.css);
+		this.dirtySheetIds.add(COSMETIC_SHEET_ID);
+		this.sheetsDirty = true;
+		this.scheduleFlush();
+	}
+
 	/** Marks whether an active SharedArrayBuffer layout bridge handles on-demand layout reads. */
 	setSyncLayoutActive(active: boolean): void {
 		this.syncLayoutActive = active;
@@ -2693,6 +2732,26 @@ export class ViewportHost {
 		};
 	}
 
+	private markMediaAncestorsDirty(): void {
+		if (this.mediaNodeIds.size === 0) return;
+		for (const mediaId of this.mediaNodeIds) {
+			this.dirtyLayoutNodeIds.add(mediaId);
+			let cur = this.getNode(mediaId)?.parentNode ?? null;
+			let depth = 0;
+			while (cur && depth < 12) {
+				const parentId = this.nodeIds.get(cur);
+				if (parentId !== undefined && parentId > 0) {
+					this.dirtyLayoutNodeIds.add(parentId);
+				}
+				cur =
+					cur.parentNode ??
+					(cur as unknown as { host?: HostDOMNodeLike }).host ??
+					null;
+				depth++;
+			}
+		}
+	}
+
 	private rescopeMediaDependentState(): void {
 		for (const [k, v] of this.shadowSheetScopeCache) {
 			if (v.hasMediaRules) this.shadowSheetScopeCache.delete(k);
@@ -2724,6 +2783,9 @@ export class ViewportHost {
 		) {
 			this.syncHostFontStyles();
 			this.syncHostPropertyStyles();
+		}
+		if (rescopedAny || this.sheetsDirty) {
+			this.scheduleFlush();
 		}
 		if (this.sourceMediaAttrs.size > 0 && this.mediaEnv) {
 			for (const [nodeId, rawMedia] of this.sourceMediaAttrs.entries()) {
@@ -2759,6 +2821,27 @@ export class ViewportHost {
 			this.rescopeDebounceTimer = null;
 			if (this.disposed) return;
 			this.rescopeMediaDependentState();
+			if (this.sheetsDirty) {
+				this.sheetsDirty = false;
+				this.rootOverflowDirty = true;
+				this.rootBackgroundDirty = true;
+				this.syncStyleSheets();
+				if (!this.renderBlocked) {
+					this.syncRootStyles();
+				}
+			}
+			for (const rootId of this.rootRoles.keys()) {
+				this.dirtyLayoutNodeIds.add(rootId);
+			}
+			this.markMediaAncestorsDirty();
+			if (!this.renderBlocked) {
+				this.syncDirtyLayouts(true);
+			}
+			this.onViewportResize?.(
+				this.lastReportedViewportW,
+				this.lastReportedViewportH,
+				this.lastReportedViewportDpr,
+			);
 		}, RESIZE_RESCOPE_DEBOUNCE_MS);
 	}
 
@@ -2819,6 +2902,7 @@ export class ViewportHost {
 					depth++;
 				}
 			}
+			this.markMediaAncestorsDirty();
 			this.syncDirtyLayouts(true);
 			this.onViewportResize?.(width, height, effectiveDpr);
 		}
@@ -4052,6 +4136,7 @@ export class ViewportHost {
 			) {
 				this.drainPendingSheetRescopes();
 			}
+			const hadSheetsDirty = this.sheetsDirty;
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
 				this.rootOverflowDirty = true;
@@ -4073,12 +4158,17 @@ export class ViewportHost {
 				(this.geometryCache || this.onLayoutSync) &&
 				(this.priorityLayoutNodeIds.size > 0 ||
 					this.dirtyLayoutNodeIds.size > 0 ||
-					this.removedLayoutNodeIds.size > 0)
+					this.removedLayoutNodeIds.size > 0 ||
+					hadSheetsDirty)
 			) {
+				if (hadSheetsDirty) {
+					this.markMediaAncestorsDirty();
+				}
 				this.syncDirtyLayouts(
 					this.dirtyLayoutNodeIds.size > 0 ||
 						this.removedLayoutNodeIds.size > 0 ||
-						this.priorityLayoutNodeIds.size > 0,
+						this.priorityLayoutNodeIds.size > 0 ||
+						hadSheetsDirty,
 				);
 			}
 		} else if (
@@ -5791,6 +5881,16 @@ export class ViewportHost {
 		}
 	}
 
+	private maybeQueueMediaAncestorsForAttr(
+		node: HostDOMElementLike,
+		attrLower: string,
+	): void {
+		if (this.mediaNodeIds.size === 0) return;
+		if (MEDIA_LAYOUT_ATTRS.has(attrLower) || attrLower.startsWith('data-')) {
+			this.queueMediaAncestorsPriority(node);
+		}
+	}
+
 	private maybeFlushPopupLayout(
 		nodeId: number,
 		node: HostDOMElementLike,
@@ -6059,6 +6159,7 @@ export class ViewportHost {
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
 					this.applyClassAttr(cmd.nodeId, node, cmd.value);
+					this.maybeQueueMediaAncestorsForAttr(node, 'class');
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
@@ -6098,6 +6199,7 @@ export class ViewportHost {
 				}
 				if (attrLower === 'class') {
 					this.applyClassAttr(cmd.nodeId, node, cmd.value);
+					this.maybeQueueMediaAncestorsForAttr(node, 'class');
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
@@ -6112,6 +6214,7 @@ export class ViewportHost {
 						isHtmlRoot,
 					);
 					node.setAttribute(rawName, safeStyle);
+					this.maybeQueueMediaAncestorsForAttr(node, 'style');
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'style');
 					if (this.collapsedNodeIds.has(cmd.nodeId)) {
 						node.style.setProperty('display', 'none', 'important');
@@ -6213,6 +6316,7 @@ export class ViewportHost {
 						return;
 					}
 					node.setAttribute(outName, cmd.value);
+					this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 					this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 					const isChildViewport = this.childViewports.has(cmd.nodeId);
 					if (
@@ -6534,6 +6638,7 @@ export class ViewportHost {
 				} else {
 					node.setAttribute(outName, outValue);
 				}
+				this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 				this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 				if (attrLower === 'src' && nodeTag === 'img') {
 					this.bindHostImageLoadListeners(cmd.nodeId, node, outValue);
@@ -6551,6 +6656,7 @@ export class ViewportHost {
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
+					this.maybeQueueMediaAncestorsForAttr(node, 'class');
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
@@ -6564,6 +6670,7 @@ export class ViewportHost {
 				}
 				if (attrLower === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
+					this.maybeQueueMediaAncestorsForAttr(node, 'class');
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 				} else {
 					if (
@@ -6602,6 +6709,7 @@ export class ViewportHost {
 						}
 					} else {
 						node.removeAttribute(outName);
+						this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 						this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 						if (
 							attrLower === 'style' &&

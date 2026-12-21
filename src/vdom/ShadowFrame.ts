@@ -2550,6 +2550,12 @@ export class ShadowFrame {
 		this.viewport.setViewportSize(width, height, dpr);
 	}
 
+	/** Applies or clears scoped cosmetic CSS inside the viewport's ShadowRoot. */
+	setCosmeticCss(css: string): void {
+		if (this.disposed) return;
+		this.viewport.setCosmeticCss(css);
+	}
+
 	/** Pushes a Chrome Web Store management event (`onInstalled`, `onUninstalled`, etc.) to the worker. */
 	emitWebStoreEvent(event: string, detail: unknown): void {
 		if (this.disposed) return;

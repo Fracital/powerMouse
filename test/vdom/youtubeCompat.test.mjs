@@ -1510,4 +1510,259 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			}
 		}
 	});
+
+	it('rescopes @media sheets on debounced resize and re-measures observed layout targets after async sheets', async () => {
+		const makeStyle = () => {
+			const map = new Map();
+			return {
+				setProperty: (k, v) => map.set(k, String(v)),
+				removeProperty: (k) => map.delete(k),
+				getPropertyValue: (k) => map.get(k) ?? '',
+				cssText: '',
+			};
+		};
+		let playerW = 0;
+		let playerH = 0;
+		const makeEl = (tag) => {
+			const attrs = new Map();
+			const children = [];
+			const el = {
+				nodeType: 1,
+				tagName: String(tag).toUpperCase(),
+				localName: String(tag).toLowerCase(),
+				parentNode: null,
+				childNodes: children,
+				children,
+				style: makeStyle(),
+				className: '',
+				textContent: '',
+				setAttribute: (k, v) => attrs.set(String(k).toLowerCase(), String(v)),
+				getAttribute: (k) => attrs.get(String(k).toLowerCase()) ?? null,
+				removeAttribute: (k) => attrs.delete(String(k).toLowerCase()),
+				hasAttribute: (k) => attrs.has(String(k).toLowerCase()),
+				appendChild(child) {
+					child.parentNode = el;
+					children.push(child);
+					return child;
+				},
+				insertBefore(child, ref) {
+					child.parentNode = el;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx >= 0) children.splice(idx, 0, child);
+					else children.push(child);
+					return child;
+				},
+				removeChild(child) {
+					const idx = children.indexOf(child);
+					if (idx >= 0) children.splice(idx, 1);
+					child.parentNode = null;
+					return child;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				getBoundingClientRect: () => ({
+					x: 0,
+					y: 0,
+					top: 0,
+					left: 0,
+					width: playerW,
+					height: playerH,
+					right: playerW,
+					bottom: playerH,
+				}),
+				getClientRects: () => [],
+				querySelector: () => null,
+				querySelectorAll: () => [],
+				attachShadow: () => shadowRoot,
+			};
+			return el;
+		};
+		const shadowRoot = {
+			nodeType: 11,
+			host: null,
+			childNodes: [],
+			children: [],
+			adoptedStyleSheets: [],
+			appendChild(child) {
+				child.parentNode = shadowRoot;
+				this.children.push(child);
+				return child;
+			},
+			insertBefore(child, ref) {
+				child.parentNode = shadowRoot;
+				const idx = ref ? this.children.indexOf(ref) : -1;
+				if (idx >= 0) this.children.splice(idx, 0, child);
+				else this.children.push(child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = this.children.indexOf(child);
+				if (idx >= 0) this.children.splice(idx, 1);
+				child.parentNode = null;
+				return child;
+			},
+			querySelector: () => null,
+			querySelectorAll: () => [],
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const container = makeEl('div');
+		shadowRoot.host = container;
+		const hostDoc = {
+			nodeType: 9,
+			createElement: (t) => makeEl(t),
+			createElementNS: (_ns, t) => makeEl(t),
+			createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+			createComment: (text) => ({ nodeType: 8, textContent: String(text) }),
+			createDocumentFragment: () => makeEl('fragment'),
+			head: makeEl('head'),
+			body: makeEl('body'),
+			documentElement: makeEl('html'),
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const layoutSyncCalls = [];
+		const resizeCalls = [];
+		const host = new ViewportHost(container, {
+			instanceId: 'yt-resize-thumb-test',
+			hostDocument: hostDoc,
+			baseUrl: 'https://www.youtube.com/watch?v=LSKR1NUtAM4',
+			scheduleFrame: (cb) => setTimeout(cb, 0),
+			cancelFrame: (id) => clearTimeout(id),
+			onLayoutSync: (entries) => layoutSyncCalls.push(entries),
+			onViewportResize: (w, h, dpr) => resizeCalls.push({ w, h, dpr }),
+		});
+
+		host.enqueue([
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'id', value: 'player' },
+			{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'video' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 10,
+				cssText: '@media (max-width: 1000px) { #player { width: 640px; } }',
+			},
+		]);
+		host.flush();
+		host.observeLayout(1);
+		layoutSyncCalls.length = 0;
+		resizeCalls.length = 0;
+
+		// Async stylesheet arrives with no pending DOM mutations: transition
+		// rect 0x0 -> 800x450 to mirror YouTube #related cards after CSS loads.
+		playerW = 800;
+		playerH = 450;
+		host.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 11,
+				cssText: '#player { height: 360px; }',
+			},
+		]);
+		host.flush();
+		assert.ok(
+			layoutSyncCalls.length >= 1,
+			'async stylesheet flush must re-measure observed layout targets',
+		);
+
+		// Debounced resize (ResizeObserver path) must flush rescoped @media
+		// sheets, re-measure media ancestors, and fire onViewportResize again.
+		layoutSyncCalls.length = 0;
+		resizeCalls.length = 0;
+		host.reportViewportResize(900, 700, 1, true);
+		assert.equal(resizeCalls.length, 1);
+		// Simulate @media rule taking effect after the debounced rescope flushes.
+		playerW = 640;
+		playerH = 360;
+		await new Promise((r) => setTimeout(r, 90));
+		assert.ok(
+			resizeCalls.length >= 2,
+			'debounced resize must re-notify onViewportResize after @media rescope',
+		);
+		assert.ok(
+			layoutSyncCalls.some((batch) =>
+				batch.some(
+					(e) => e.nodeId === 1 && e.width === 640 && e.height === 360,
+				),
+			),
+			'debounced resize must re-measure media ancestors after @media rescope',
+		);
+
+		// Layout-affecting attribute change (theater mode) on a <video> ancestor
+		// must immediately queue media + ancestor priority re-measurement.
+		layoutSyncCalls.length = 0;
+		playerW = 1280;
+		playerH = 720;
+		host.enqueue([
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'theater', value: '' },
+		]);
+		host.flush();
+		assert.ok(
+			layoutSyncCalls.some((batch) =>
+				batch.some(
+					(e) => e.nodeId === 1 && e.width === 1280 && e.height === 720,
+				),
+			),
+			'SET_ATTR theater on media ancestor must trigger priority layout sync',
+		);
+
+		// Cosmetic CSS sheet applies and clears cleanly on ViewportHost.
+		host.setCosmeticCss('ytd-ad-slot-renderer { display: none !important; }');
+		host.flush();
+		assert.ok(
+			host.appliedStyleSheetTexts.some((t) =>
+				t.includes('ytd-ad-slot-renderer'),
+			),
+			'setCosmeticCss must apply scoped cosmetic rules',
+		);
+		host.setCosmeticCss('');
+		host.flush();
+		assert.ok(
+			!host.appliedStyleSheetTexts.some((t) =>
+				t.includes('ytd-ad-slot-renderer'),
+			),
+			'empty setCosmeticCss must remove cosmetic rules',
+		);
+
+		host.dispose();
+	});
+
+	it('fires reactive matchMedia change events when setViewport crosses a breakpoint', () => {
+		const { target, handle } = makeBridge({
+			viewportWidth: 1280,
+			viewportHeight: 720,
+		});
+		const mql = target.matchMedia('(max-width: 1000px)');
+		assert.equal(mql.matches, false);
+		const listenerEvents = [];
+		const onChangeEvents = [];
+		mql.addEventListener('change', (ev) => {
+			listenerEvents.push({ media: ev.media, matches: ev.matches });
+		});
+		mql.onchange = (ev) => {
+			onChangeEvents.push({ media: ev.media, matches: ev.matches });
+		};
+		// Crossing below 1000px fires both listeners once.
+		handle.setViewport(900, 700, 2);
+		assert.equal(mql.matches, true);
+		assert.deepEqual(listenerEvents, [
+			{ media: '(max-width: 1000px)', matches: true },
+		]);
+		assert.deepEqual(onChangeEvents, [
+			{ media: '(max-width: 1000px)', matches: true },
+		]);
+		// Same side of breakpoint does not re-fire.
+		handle.setViewport(850, 700, 2);
+		assert.equal(listenerEvents.length, 1);
+		assert.equal(onChangeEvents.length, 1);
+		// Crossing back above 1000px fires again with matches: false.
+		handle.setViewport(1200, 800, 1);
+		assert.equal(mql.matches, false);
+		assert.equal(listenerEvents.length, 2);
+		assert.equal(listenerEvents[1].matches, false);
+		assert.equal(onChangeEvents[1].matches, false);
+		handle.dispose();
+	});
 });
