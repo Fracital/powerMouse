@@ -2081,4 +2081,41 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			process.getBuiltinModule = origGetBuiltin;
 		}
 	});
+
+	it('CompartmentBackend.dispose() restores Function.prototype.toString, JSON.parse, and JSON.stringify across navigations', async () => {
+		const { StompRealm } = await import('../../dist/realm.mjs');
+		const origToString = Function.prototype.toString;
+		const origParse = JSON.parse;
+		const origStringify = JSON.stringify;
+		const r1 = new StompRealm({ mode: 'compartment' });
+		try {
+			r1.evaluate(`(() => {
+				function proxyApplyFn() {}
+				proxyApplyFn.proxies = new WeakMap();
+				const orig = Function.prototype.toString;
+				Function.prototype.toString = new Proxy(orig, {
+					apply(target, thisArg) {
+						return proxyApplyFn.proxies.get(thisArg) || orig.call(thisArg);
+					},
+				});
+				const origP = JSON.parse;
+				JSON.parse = function(s, rev) { return origP(s, rev); };
+				const origS = JSON.stringify;
+				JSON.stringify = function(v, rep, sp) { return origS(v, rep, sp); };
+			})();`);
+		} finally {
+			r1.dispose();
+		}
+		assert.equal(Function.prototype.toString, origToString);
+		assert.equal(JSON.parse, origParse);
+		assert.equal(JSON.stringify, origStringify);
+		const r2 = new StompRealm({ mode: 'compartment' });
+		try {
+			assert.equal(r2.evaluate('(() => {}).toString()'), '() => {}');
+			assert.equal(r2.evaluate('JSON.parse("{\\"ok\\":1}").ok'), 1);
+			assert.equal(r2.evaluate('JSON.stringify({ok:1})'), '{"ok":1}');
+		} finally {
+			r2.dispose();
+		}
+	});
 });

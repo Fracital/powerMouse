@@ -7982,12 +7982,7 @@ export class StompController extends EventTarget {
 							await blocker.settled(false, 1500);
 						}
 						try {
-							const page = await blocker.cosmetic(pageUrl, (s) => s);
-							// Keep early cosmetic CSS only; raw uBlock Origin scriptlets
-							// (proxy-apply.fn / proxy-tostring.fn) break
-							// Function.prototype.toString inside StompRealm with
-							// "Cannot read properties of undefined (reading 'proxies')".
-							return page?.hide?.length ? { hide: page.hide } : null;
+							return await blocker.cosmetic(pageUrl, (s) => s);
 						} catch {
 							return null;
 						}

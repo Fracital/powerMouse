@@ -623,7 +623,7 @@ function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();
 	if (!trimmed) return html;
 	const safe = trimmed.replace(/<\/script/gi, '<\\/script');
-	const tag = `<script data-stomp-adblock="1">${safe}</script>`;
+	const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
 	const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
 	if (headMatch) {
 		const idx = headMatch.index + headMatch[0].length;

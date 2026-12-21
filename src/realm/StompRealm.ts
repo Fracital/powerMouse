@@ -24,6 +24,12 @@ import {
 export type IsolationMode = 'auto' | 'vm' | 'iframe' | 'compartment';
 export type ConsoleLevel = 'log' | 'info' | 'warn' | 'error' | 'debug';
 
+// Snapshot shared intrinsics before guest scripts run so CompartmentBackend.dispose()
+// can restore them across navigations inside the same worker.
+const ORIGINAL_FUNCTION_TO_STRING = Function.prototype.toString;
+const ORIGINAL_JSON_PARSE = JSON.parse;
+const ORIGINAL_JSON_STRINGIFY = JSON.stringify;
+
 export interface StompRewriterContext {
 	readonly type: 'script' | 'module';
 	readonly specifier?: string;
@@ -3575,6 +3581,27 @@ export function createRealmBackend(
 		dispose() {
 			getCompartmentStackSanitizers().delete(compartmentGlobal);
 			compartmentFnCache.clear();
+			try {
+				if (Function.prototype.toString !== ORIGINAL_FUNCTION_TO_STRING) {
+					Function.prototype.toString = ORIGINAL_FUNCTION_TO_STRING;
+				}
+			} catch {
+				// Ignore if Function.prototype.toString was made non-writable.
+			}
+			try {
+				if (JSON.parse !== ORIGINAL_JSON_PARSE) {
+					JSON.parse = ORIGINAL_JSON_PARSE;
+				}
+			} catch {
+				// Ignore if JSON.parse was made non-writable.
+			}
+			try {
+				if (JSON.stringify !== ORIGINAL_JSON_STRINGIFY) {
+					JSON.stringify = ORIGINAL_JSON_STRINGIFY;
+				}
+			} catch {
+				// Ignore if JSON.stringify was made non-writable.
+			}
 			for (const key of Reflect.ownKeys(backing)) {
 				try {
 					delete backing[key as string];
