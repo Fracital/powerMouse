@@ -50,7 +50,12 @@ export function serveBlocker(
 ) {
 	port.addEventListener('message', async (event) => {
 		const call = event.data as BlockerCall | null;
-		if (typeof call !== 'object' || call === null || !Array.isArray(call.args))
+		if (
+			typeof call !== 'object' ||
+			call === null ||
+			typeof call.blocker !== 'number' ||
+			!Array.isArray(call.args)
+		)
 			return;
 		const engine = blocker();
 		let result: unknown = null;
@@ -81,7 +86,7 @@ async function answer(engine: Blocker, { op, args }: BlockerCall) {
 		case 'settled':
 			return engine.settled(
 				args[0] !== false,
-				Math.min(Number(args[1]) || 0, 10000),
+				Math.max(0, Math.min(Number(args[1]) || 0, 10000)),
 			);
 		case 'decide':
 			return engine.decide(args[0] as BlockerRequest);
@@ -130,6 +135,7 @@ interface Pending {
  */
 export class RemoteBlocker implements BlockerLike {
 	#port: MessagePort | null = null;
+	#portAc: AbortController | null = null;
 	#next = 0;
 	#pending = new Map<number, Pending>();
 	#ready = false;
@@ -147,23 +153,42 @@ export class RemoteBlocker implements BlockerLike {
 		return this.#sdkShims;
 	}
 	bind(port: MessagePort) {
-		this.#port?.close();
+		this.#portAc?.abort();
+		try {
+			this.#port?.close();
+		} catch {
+			// already closed
+		}
 		this.#port = port;
+		const ac = new AbortController();
+		this.#portAc = ac;
 		this.#decideCache.clear();
-		port.addEventListener('message', (event) => {
-			if (this.#port !== port) return;
-			const reply = event.data as BlockerReply | null;
-			if (typeof reply !== 'object' || reply === null) return;
-			this.#ready = reply.ready === true;
-			const pending = this.#pending.get(reply.blocker);
-			if (!pending) return;
-			this.#pending.delete(reply.blocker);
-			clearTimeout(pending.timer);
-			pending.resolve(reply.result);
-		});
-		port.addEventListener('close', () => {
-			if (this.#port === port) this.#lost();
-		});
+		port.addEventListener(
+			'message',
+			(event) => {
+				if (this.#port !== port) return;
+				const reply = event.data as BlockerReply | null;
+				if (typeof reply !== 'object' || reply === null) return;
+				this.#ready = reply.ready === true;
+				const pending = this.#pending.get(reply.blocker);
+				if (!pending) return;
+				this.#pending.delete(reply.blocker);
+				clearTimeout(pending.timer);
+				pending.resolve(reply.result);
+			},
+			{ signal: ac.signal },
+		);
+		port.addEventListener(
+			'close',
+			() => {
+				if (this.#port !== port) return;
+				ac.abort();
+				this.#port = null;
+				this.#portAc = null;
+				this.#lost();
+			},
+			{ signal: ac.signal },
+		);
 		port.start();
 		for (const [id, pending] of this.#pending) {
 			try {
@@ -174,11 +199,13 @@ export class RemoteBlocker implements BlockerLike {
 				pending.resolve(null);
 			}
 		}
-		void this.#ask('state', EMPTY_ARGS).then((st) => {
-			if (st && typeof st === 'object' && 'sdkShims' in st) {
-				this.#sdkShims = Boolean((st as { sdkShims?: unknown }).sdkShims);
-			}
-		});
+		void this.#ask('state', EMPTY_ARGS)
+			.then((st) => {
+				if (st && typeof st === 'object' && 'sdkShims' in st) {
+					this.#sdkShims = Boolean((st as { sdkShims?: unknown }).sdkShims);
+				}
+			})
+			.catch(ignore);
 	}
 	#lost() {
 		this.#ready = false;
@@ -231,11 +258,16 @@ export class RemoteBlocker implements BlockerLike {
 		const key = `${request.url}\t${request.source}\t${request.destination}\t${request.method}\t${request.navigation ? '1' : '0'}${request.topLevel ? '1' : '0'}${request.ping ? '1' : '0'}${request.firstParty ? '1' : '0'}`;
 		if (this.#ready) {
 			const cached = this.#decideCache.get(key);
-			if (cached !== undefined) return cached;
+			if (cached !== undefined) {
+				this.#decideCache.delete(key);
+				this.#decideCache.set(key, cached);
+				return cached;
+			}
 		}
 		const res =
 			((await this.#ask('decide', [request])) as Decision | null) ?? null;
 		if (this.#ready) {
+			this.#decideCache.delete(key);
 			if (this.#decideCache.size >= 512) {
 				const oldest = this.#decideCache.keys().next().value;
 				if (oldest !== undefined) this.#decideCache.delete(oldest);
@@ -272,8 +304,11 @@ export class RemoteBlocker implements BlockerLike {
 		if (resources.injected_script) {
 			const key = scriptletKey(resources.injected_script);
 			const memo = this.#scripts.get(key);
-			if (memo !== undefined) script = memo;
-			else {
+			if (memo !== undefined) {
+				this.#scripts.delete(key);
+				this.#scripts.set(key, memo);
+				script = memo;
+			} else {
 				try {
 					script = rewrite(
 						`const scriptletGlobals = {};\n${resources.injected_script}`,
@@ -282,8 +317,11 @@ export class RemoteBlocker implements BlockerLike {
 					console.warn('Stomp: the scriptlets could not be rewritten', error);
 					script = '';
 				}
-				if (this.#scripts.size >= SCRIPT_MEMO)
-					this.#scripts.delete(this.#scripts.keys().next().value!);
+				this.#scripts.delete(key);
+				if (this.#scripts.size >= SCRIPT_MEMO) {
+					const oldest = this.#scripts.keys().next().value;
+					if (oldest !== undefined) this.#scripts.delete(oldest);
+				}
 				this.#scripts.set(key, script);
 			}
 		}
