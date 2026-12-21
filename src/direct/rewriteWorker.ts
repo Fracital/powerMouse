@@ -14,12 +14,15 @@ interface DirectWasmExports {
 	jr(ptr: number, len: number, flags: number): number;
 	jp(): number;
 	jn(): number;
+	jb?(): number;
 }
 
-function buildDirectCfg(apiName: string): string {
+const IMPORT_SCRATCH_MAX = 65536;
+
+function buildDirectCfg(apiName: string, routeImports = false): string {
 	return (
 		`api\t${apiName}\n` +
-		'pass.imports\t1\n' +
+		`pass.imports\t${routeImports ? 1 : 0}\n` +
 		'pass.globals\t1\n' +
 		'pass.eval\t1\n' +
 		'pass.postMessage\t1\n' +
@@ -29,8 +32,34 @@ function buildDirectCfg(apiName: string): string {
 	);
 }
 
+function buildImportScanCfg(apiName: string): string {
+	return (
+		`api\t${apiName}\n` +
+		'pass.imports\t1\n' +
+		'pass.globals\t0\n' +
+		'pass.eval\t0\n' +
+		'pass.postMessage\t0\n' +
+		'pass.memberAccess\t0\n' +
+		'pass.functionMarks\t0\n' +
+		'pass.stripDebugger\t0'
+	);
+}
+
+function parseAskedSpecifier(raw: string): string {
+	const colon = raw.indexOf(':');
+	if (colon === -1) return raw;
+	const kindLen = Number.parseInt(raw.slice(0, colon), 10);
+	if (!Number.isFinite(kindLen) || kindLen < 0) return raw;
+	return raw.slice(colon + 1 + kindLen);
+}
+
 export interface SyncRewriter {
 	rewrite(code: string, isModule?: boolean): string;
+	discoverImports(code: string): string[];
+	rewriteModuleWithImports(
+		code: string,
+		resolveImport: (specifier: string) => string | null,
+	): string;
 	dispose(): void;
 }
 
@@ -47,43 +76,109 @@ export function createDirectSyncRewriter(
 	module: WebAssembly.Module,
 	apiName: string,
 ): SyncRewriter {
-	const cfgBytes = enc.encode(buildDirectCfg(apiName));
+	const cfgBytes = enc.encode(buildDirectCfg(apiName, false));
+	const modCfgBytes = enc.encode(buildDirectCfg(apiName, true));
+	const scanCfgBytes = enc.encode(buildImportScanCfg(apiName));
 	let inst: DirectWasmExports | null = null;
+	let modInst: DirectWasmExports | null = null;
+	let scanInst: DirectWasmExports | null = null;
+	let activeImportRouter: ((specifier: string) => string | null) | null = null;
 
-	const acquire = (): DirectWasmExports => {
-		if (!inst) {
-			const raw = new WebAssembly.Instance(module, {
-				e: { j: () => 0, s: () => 0 },
-			}).exports as unknown as DirectWasmExports;
-			if (raw.jc) {
-				const p = raw.a(cfgBytes.byteLength);
-				new Uint8Array(raw.memory.buffer, p, cfgBytes.byteLength).set(cfgBytes);
-				raw.jc(p, cfgBytes.byteLength);
-			}
-			inst = raw;
+	const instantiate = (cfg: Uint8Array): DirectWasmExports => {
+		let ref: DirectWasmExports | null = null;
+		const raw = new WebAssembly.Instance(module, {
+			e: {
+				j: (_kind: number, ptr: number, len: number): number => {
+					if (!activeImportRouter || !ref?.jb) return -1;
+					const asked = dec.decode(new Uint8Array(ref.memory.buffer, ptr, len));
+					const spec = parseAskedSpecifier(asked);
+					const mapped = activeImportRouter(spec);
+					if (mapped === null) return -1;
+					const out = enc.encode(mapped);
+					if (out.byteLength > IMPORT_SCRATCH_MAX) return -1;
+					new Uint8Array(ref.memory.buffer, ref.jb(), out.byteLength).set(out);
+					return out.byteLength;
+				},
+				s: () => -1,
+			},
+		}).exports as unknown as DirectWasmExports;
+		ref = raw;
+		if (raw.jc) {
+			const p = raw.a(cfg.byteLength);
+			new Uint8Array(raw.memory.buffer, p, cfg.byteLength).set(cfg);
+			raw.jc(p, cfg.byteLength);
 		}
-		return inst;
+		return raw;
+	};
+
+	const run = (
+		wasm: DirectWasmExports,
+		code: string,
+		isModule: boolean,
+	): string => {
+		const input = enc.encode(code);
+		const p = wasm.a(input.byteLength);
+		new Uint8Array(wasm.memory.buffer, p, input.byteLength).set(input);
+		const status = wasm.jr(p, input.byteLength, isModule ? FLAG_MODULE : 0);
+		if (status === 0) {
+			return dec.decode(
+				new Uint8Array(wasm.memory.buffer, wasm.jp(), wasm.jn()),
+			);
+		}
+		return code;
 	};
 
 	return {
 		rewrite(code: string, isModule = false): string {
 			if (!code || !code.trim()) return code;
-			const wasm = acquire();
-			const input = enc.encode(code);
-			const p = wasm.a(input.byteLength);
-			new Uint8Array(wasm.memory.buffer, p, input.byteLength).set(input);
-			const status = wasm.jr(p, input.byteLength, isModule ? FLAG_MODULE : 0);
-			let out = code;
-			if (status === 0) {
-				out = dec.decode(
-					new Uint8Array(wasm.memory.buffer, wasm.jp(), wasm.jn()),
-				);
+			if (!inst) inst = instantiate(cfgBytes);
+			const out = run(inst, code, isModule);
+			if (inst.memory.buffer.byteLength > DEFAULT_MEM_LIMIT) inst = null;
+			return out;
+		},
+		discoverImports(code: string): string[] {
+			if (!code || (!code.includes('import') && !code.includes('export'))) {
+				return [];
 			}
-			if (wasm.memory.buffer.byteLength > DEFAULT_MEM_LIMIT) inst = null;
+			const found: string[] = [];
+			const seen = new Set<string>();
+			if (!scanInst) scanInst = instantiate(scanCfgBytes);
+			activeImportRouter = (spec) => {
+				if (spec && !seen.has(spec)) {
+					seen.add(spec);
+					found.push(spec);
+				}
+				return spec;
+			};
+			try {
+				run(scanInst, code, true);
+			} finally {
+				activeImportRouter = null;
+			}
+			if (scanInst.memory.buffer.byteLength > DEFAULT_MEM_LIMIT)
+				scanInst = null;
+			return found;
+		},
+		rewriteModuleWithImports(
+			code: string,
+			resolveImport: (specifier: string) => string | null,
+		): string {
+			if (!code || !code.trim()) return code;
+			if (!modInst) modInst = instantiate(modCfgBytes);
+			activeImportRouter = resolveImport;
+			let out: string;
+			try {
+				out = run(modInst, code, true);
+			} finally {
+				activeImportRouter = null;
+			}
+			if (modInst.memory.buffer.byteLength > DEFAULT_MEM_LIMIT) modInst = null;
 			return out;
 		},
 		dispose() {
 			inst = null;
+			modInst = null;
+			scanInst = null;
 		},
 	};
 }
@@ -91,7 +186,7 @@ export function createDirectSyncRewriter(
 // Minified self-contained worker source for zero-copy off-main-thread rewrites.
 const WORKER_SOURCE =
 	'let m,c="",i;const e=new TextEncoder,d=new TextDecoder;' +
-	'const mk=()=>{const x=new WebAssembly.Instance(m,{e:{j:()=>0,s:()=>0}}).exports;' +
+	'const mk=()=>{const x=new WebAssembly.Instance(m,{e:{j:()=>-1,s:()=>-1}}).exports;' +
 	'if(c&&x.jc){const b=e.encode(c),p=x.a(b.byteLength);new Uint8Array(x.memory.buffer,p,b.byteLength).set(b);x.jc(p,b.byteLength);}return x;};' +
 	`self.onmessage=v=>{const g=v.data;if(g.i){m=g.m;c=g.c||"";i=mk();self.postMessage({r:1});return;}` +
 	`try{if(!i)i=mk();const u=new Uint8Array(g.b),p=i.a(u.byteLength);new Uint8Array(i.memory.buffer,p,u.byteLength).set(u);` +

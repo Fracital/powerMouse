@@ -460,6 +460,8 @@ class DirectLoaderImpl implements DirectLoader {
 	private cookies = new DirectCookieJar();
 	private inflightScripts = new Map<string, Promise<string>>();
 	private inflightStyles = new Map<string, Promise<string>>();
+	private moduleBlobUrls = new Map<string, string>();
+	private inflightModuleBlobs = new Map<string, Promise<string>>();
 	private apiName: string;
 	private obfuscateKey: string | null;
 	private frameBridge?: string;
@@ -872,11 +874,94 @@ class DirectLoaderImpl implements DirectLoader {
 		return task;
 	}
 
+	private async resolveModuleGraphBlobUrl(
+		url: string,
+		signal?: AbortSignal,
+		stack?: Set<string>,
+	): Promise<string> {
+		const cachedBlob = this.moduleBlobUrls.get(url);
+		if (cachedBlob) return cachedBlob;
+		const inflight = !stack ? this.inflightModuleBlobs.get(url) : undefined;
+		if (inflight) return inflight;
+
+		const run = async (): Promise<string> => {
+			const entry = await this.fetchRaw(url, { method: 'GET', signal });
+			const baseUrl = entry.url || url;
+			const rawCode = textDecoder.decode(entry.bytes);
+			const rewriter = this.syncRewriter;
+			const specs = rewriter ? rewriter.discoverImports(rawCode) : [];
+			if (!rewriter || specs.length === 0) {
+				const code =
+					entry.rewrittenJs !== undefined
+						? entry.rewrittenJs
+						: await this.rewriteScriptAsync(entry.bytes, baseUrl, true);
+				if (entry.rewrittenJs === undefined) {
+					entry.rewrittenJs = code;
+					this.cache.addBytes(url, code.length * 2);
+				}
+				const blobUrl = URL.createObjectURL(
+					new Blob([code], { type: 'text/javascript' }),
+				);
+				this.moduleBlobUrls.set(url, blobUrl);
+				if (entry.url && entry.url !== url) {
+					this.moduleBlobUrls.set(entry.url, blobUrl);
+				}
+				return blobUrl;
+			}
+
+			const nextStack = stack ? new Set(stack) : new Set<string>();
+			nextStack.add(url);
+			nextStack.add(baseUrl);
+
+			const depBlobs = new Map<string, string>();
+			await Promise.all(
+				specs.map(async (spec) => {
+					const resolved = resolveMaybe(spec, baseUrl);
+					if (!resolved || nextStack.has(resolved)) return;
+					try {
+						const depBlob = await this.resolveModuleGraphBlobUrl(
+							resolved,
+							signal,
+							nextStack,
+						);
+						depBlobs.set(resolved, depBlob);
+					} catch {
+						// Leave unresolved specifier alone if fetch fails.
+					}
+				}),
+			);
+
+			const rewritten = rewriter.rewriteModuleWithImports(rawCode, (spec) => {
+				const resolved = resolveMaybe(spec, baseUrl);
+				if (!resolved) return null;
+				return depBlobs.get(resolved) ?? null;
+			});
+			const blobUrl = URL.createObjectURL(
+				new Blob([rewritten], { type: 'text/javascript' }),
+			);
+			this.moduleBlobUrls.set(url, blobUrl);
+			if (entry.url && entry.url !== url) {
+				this.moduleBlobUrls.set(entry.url, blobUrl);
+			}
+			return blobUrl;
+		};
+
+		if (stack) return run();
+		const task = run().finally(() => {
+			this.inflightModuleBlobs.delete(url);
+		});
+		this.inflightModuleBlobs.set(url, task);
+		return task;
+	}
+
 	private async fetchScriptBlobUrl(
 		url: string,
 		isModule = false,
 		signal?: AbortSignal,
 	): Promise<string> {
+		if (isModule && this.syncRewriter) {
+			return this.resolveModuleGraphBlobUrl(url, signal);
+		}
 		const code = await this.fetchScript(url, isModule, signal);
 		const cached = this.cache.get(url);
 		if (cached?.scriptBlobUrl) return cached.scriptBlobUrl;
@@ -1143,7 +1228,17 @@ class DirectLoaderImpl implements DirectLoader {
 							baseUrl,
 						);
 						if (cachedJs !== undefined) {
-							return `<script${cleanAttrs} data-d-cs="${escapeAttrVal(resolved)}">${escapeScriptClose(cachedJs)}</script>`;
+							const hasStaticImports =
+								isModule &&
+								this.syncRewriter !== null &&
+								this.syncRewriter.discoverImports(cachedJs).length > 0;
+							if (!hasStaticImports) {
+								return `<script${cleanAttrs} data-d-cs="${escapeAttrVal(resolved)}">${escapeScriptClose(cachedJs)}</script>`;
+							}
+							// Fall through to ATTR_SCRIPT_SRC + ATTR_SCRIPT_MODULE so the
+							// shim calls fetchScriptBlobUrl -> resolveModuleGraphBlobUrl()
+							// and executes the module graph with blob: import specifiers
+							// instead of throwing in about:blank during document.write().
 						}
 						sawUncachedScript = true;
 						const modAttr = isModule ? ` ${ATTR_SCRIPT_MODULE}="1"` : '';
@@ -1152,6 +1247,13 @@ class DirectLoaderImpl implements DirectLoader {
 					const body = scriptBody ?? '';
 					const obfAttrs = this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl);
 					if (!body.trim()) return `<script${obfAttrs}></script>`;
+					if (
+						isModule &&
+						this.syncRewriter !== null &&
+						this.syncRewriter.discoverImports(body).length > 0
+					) {
+						return `<script${obfAttrs} data-d-mod-skipped="1"></script>`;
+					}
 					const rewritten = escapeScriptClose(
 						this.rewriteScript(body, baseUrl, isModule),
 					);
@@ -2211,9 +2313,22 @@ class DirectLoaderImpl implements DirectLoader {
 		);
 	}
 
+	private revokeModuleBlobs(): void {
+		for (const blobUrl of new Set(this.moduleBlobUrls.values())) {
+			try {
+				URL.revokeObjectURL(blobUrl);
+			} catch {
+				// Ignore invalid or already revoked blob URLs.
+			}
+		}
+		this.moduleBlobUrls.clear();
+		this.inflightModuleBlobs.clear();
+	}
+
 	clearCache(): void {
 		this.cache.clear();
 		this.cookies.clear();
+		this.revokeModuleBlobs();
 	}
 
 	stats(): DirectCacheStats {
@@ -2223,6 +2338,7 @@ class DirectLoaderImpl implements DirectLoader {
 	dispose(): void {
 		this.cache.clear();
 		this.cookies.clear();
+		this.revokeModuleBlobs();
 		if (this.ownedTransport) {
 			this.ownedTransport.close();
 			this.ownedTransport = null;
