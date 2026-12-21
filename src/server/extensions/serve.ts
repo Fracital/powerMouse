@@ -80,6 +80,7 @@ export function backgroundPage(scripts: string[]): string {
 /** one importScripts argument a page can load ahead: a literal, or `chrome.runtime.getURL(<literal>)` (from the root) */
 const STATIC_IMPORT =
 	/^(?:(['"`])([^'"`$\\]+)\1|(?:chrome|browser)\.runtime\.getURL\(\s*(['"`])([^'"`$\\]+)\3\s*\))$/;
+const IMPORT_SCRIPTS_RE = /\bimportScripts\s*\(/g;
 
 /**
  * The `importScripts('a.js', chrome.runtime.getURL('b.js'))` calls of a
@@ -91,11 +92,11 @@ const STATIC_IMPORT =
 export function staticImports(source: string): string[] {
 	if (!source.includes('importScripts')) return [];
 	const found: string[] = [];
-	const opening = /\bimportScripts\s*\(/g;
-	while (opening.exec(source)) {
+	IMPORT_SCRIPTS_RE.lastIndex = 0;
+	while (IMPORT_SCRIPTS_RE.exec(source)) {
 		// the call's arguments, to its closing parenthesis
 		let depth = 1;
-		let at = opening.lastIndex;
+		let at = IMPORT_SCRIPTS_RE.lastIndex;
 		let quote = '';
 		const args: string[] = [];
 		let start = at;
@@ -114,18 +115,25 @@ export function staticImports(source: string): string[] {
 		}
 		if (depth) break;
 		args.push(source.slice(start, at - 1));
-		const paths = args
-			.map((arg) => arg.trim())
-			.filter(Boolean)
-			.map((arg) => {
-				const literal = STATIC_IMPORT.exec(arg);
-				return literal
-					? (literal[2] ?? `/${literal[4].replace(LEADING_SLASHES_RE, '')}`)
-					: null;
-			});
-		if (paths.some((path) => path === null)) continue;
-		for (const path of paths as string[])
+		const paths: string[] = [];
+		let valid = true;
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i].trim();
+			if (!arg) continue;
+			const literal = STATIC_IMPORT.exec(arg);
+			if (!literal) {
+				valid = false;
+				break;
+			}
+			paths.push(
+				literal[2] ?? `/${literal[4].replace(LEADING_SLASHES_RE, '')}`,
+			);
+		}
+		if (!valid) continue;
+		for (let i = 0; i < paths.length; i++) {
+			const path = paths[i];
 			if (!found.includes(path)) found.push(path);
+		}
 	}
 	return found;
 }
@@ -181,7 +189,8 @@ export async function serveExtension(
 	headers: RawHeaders,
 ): Promise<TransferrableResponse> {
 	await registry.ready();
-	const id = extensionOfHost(url.hostname)!;
+	const id = extensionOfHost(url.hostname);
+	if (!id) return answer(404, 'Not an extension origin.');
 	const loaded = registry.get(id);
 	if (!loaded || !loaded.record.enabled)
 		return answer(
@@ -222,7 +231,7 @@ export async function serveExtension(
 		const scripts = loaded.record.manifest.background?.scripts ?? [];
 		return answer(
 			200,
-			backgroundPage(scripts),
+			method === 'HEAD' ? null : backgroundPage(scripts),
 			'text/html; charset=utf-8',
 			exposed,
 		);
@@ -231,7 +240,7 @@ export async function serveExtension(
 	if (worker && path === serviceWorkerPage(worker))
 		return answer(
 			200,
-			await serviceWorkerDocument(loaded),
+			method === 'HEAD' ? null : await serviceWorkerDocument(loaded),
 			'text/html; charset=utf-8',
 			exposed,
 		);
@@ -279,11 +288,20 @@ export function extensionTransport(
 			onerror,
 		) => {
 			if (extensionOfHost(url.hostname)) {
-				setTimeout(() => {
+				let closed = false;
+				const timer = setTimeout(() => {
+					if (closed) return;
+					closed = true;
 					onerror('An extension origin has no WebSocket server.');
 					onclose(1006, '');
 				});
-				return [noop, noop];
+				return [
+					noop,
+					() => {
+						closed = true;
+						clearTimeout(timer);
+					},
+				];
 			}
 			return inner.connect(
 				url,

@@ -132,23 +132,25 @@ export class SiteRuns {
 					kind: 'leave',
 					decide,
 					replaced,
-				}).then((answer) => {
-					const index = this.#runs.indexOf(previous);
-					if (replaced && answer && !answer.done && index !== -1) {
-						this.#runs.splice(index, 1);
-						if (this.#at > index) this.#at--;
-						// the runs either side of it are of one origin now, one
-						// stretch of entries to the browser: the later one's agent
-						// took the earlier one's entries as its first document's
-						const before = this.#runs[index - 1];
-						if (before && before.origin === this.#runs[index]?.origin) {
-							this.#runs.splice(index - 1, 1);
-							if (this.#at >= index) this.#at--;
+				})
+					.then((answer) => {
+						const index = this.#runs.indexOf(previous);
+						if (replaced && answer && !answer.done && index !== -1) {
+							this.#runs.splice(index, 1);
+							if (this.#at > index) this.#at--;
+							// the runs either side of it are of one origin now, one
+							// stretch of entries to the browser: the later one's agent
+							// took the earlier one's entries as its first document's
+							const before = this.#runs[index - 1];
+							if (before && before.origin === this.#runs[index]?.origin) {
+								this.#runs.splice(index - 1, 1);
+								if (this.#at >= index) this.#at--;
+							}
 						}
-					}
-					this.#expect();
-					this.host.changed();
-				});
+						this.#expect();
+						this.host.changed();
+					})
+					.catch(ignore);
 			}
 			if (previous || run.state === FRESH) this.#hostNavigation = false;
 			this.#expect();
@@ -264,7 +266,7 @@ export class SiteRuns {
 					}, SITE_ANSWER_MS);
 				}),
 			]);
-			if (late) asked.then(() => this.host.changed());
+			if (late) asked.then(() => this.host.changed()).catch(ignore);
 			return answer;
 		} finally {
 			clearTimeout(timer);
@@ -443,6 +445,7 @@ export class SiteRuns {
 			}
 		}
 		const reported = this.host.nextReport();
+		reported.catch(ignore);
 		this.#stepping = target.run;
 		// the browser's own traversal, from the frame's document, when every
 		// step between is one of the joint history's and no other frame
@@ -467,8 +470,14 @@ export class SiteRuns {
 		}
 		const arrive = await this.#ask(to, { kind: 'arrive', state: target.state });
 		let url = arrive?.url;
-		if (!url?.startsWith(`${to.origin}/`))
-			url = await this.host.address(to.url, to.origin);
+		if (!url?.startsWith(`${to.origin}/`)) {
+			try {
+				url = await this.host.address(to.url, to.origin);
+			} catch {
+				this.#stepping = null;
+				return false;
+			}
+		}
 		// stopped meanwhile: the step is not taken
 		if (this.#stops !== stops) {
 			this.#stepping = null;
