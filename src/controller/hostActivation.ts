@@ -50,11 +50,16 @@ export function watchHostInput(name: string, also?: (now: number) => void) {
 			(type === 'pointerup' && (event as PointerEvent).pointerType === 'mouse')
 		)
 			return;
+		const tick = performance.now();
+		if (tick - walked < WALK_GAP) return;
+		walked = tick;
 		const now = Date.now();
-		if (now - walked < WALK_GAP) return;
-		walked = now;
 		markHostInput(window, name, now);
-		also?.(now);
+		try {
+			also?.(now);
+		} catch (error) {
+			// ignore host callback failure
+		}
 	};
 	for (const type of INPUT_EVENTS)
 		window.addEventListener(type, tell, LISTENER_OPTIONS);
@@ -88,7 +93,7 @@ export function markHostInput(root: Window, name: string, now: number) {
 			} catch (error) {
 				// gone meanwhile
 			}
-			if (child) visit(child);
+			if (child && child !== win) visit(child);
 		}
 	};
 	let rootLength = 0;
@@ -104,6 +109,6 @@ export function markHostInput(root: Window, name: string, now: number) {
 		} catch (error) {
 			// gone meanwhile
 		}
-		if (child && child !== window) visit(child);
+		if (child && child !== root && child !== window) visit(child);
 	}
 }

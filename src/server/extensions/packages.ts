@@ -139,18 +139,19 @@ export async function readPackage(
 	const all = new Map<string, Found>();
 	try {
 		for (const entry of readZip(parts.zip)) {
-			if (entry.name.startsWith('__MACOSX/')) continue;
+			if (entry.name.endsWith('/') || entry.name.endsWith('\\')) continue;
 			const name = cleanPath(entry.name);
-			if (name)
-				all.set(name, {
-					at: [
-						entry.dataOffset(),
-						entry.compressedSize,
-						entry.size,
-						entry.method,
-					],
-					read: entry.read,
-				});
+			if (!name || name === '__MACOSX' || name.startsWith('__MACOSX/'))
+				continue;
+			all.set(name, {
+				at: [
+					entry.dataOffset(),
+					entry.compressedSize,
+					entry.size,
+					entry.method,
+				],
+				read: entry.read,
+			});
 		}
 	} catch (error) {
 		throw new ExtensionError(
@@ -177,7 +178,7 @@ export async function readUnpacked(
 	let at = 0;
 	for (const [name, data] of Object.entries(given)) {
 		const clean = cleanPath(name);
-		if (!clean) continue;
+		if (!clean || !(data instanceof ArrayBuffer)) continue;
 		all.set(clean, {
 			at: [at, data.byteLength, data.byteLength, 0],
 			read: async () => new Uint8Array(data),
@@ -220,5 +221,5 @@ export function webStoreId(source: string): string | null {
 
 /** the update service URL a Web Store id downloads from */
 export function webStoreDownload(id: string, chromeVersion: string): string {
-	return `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${chromeVersion}&acceptformat=crx2,crx3&x=id%3D${id}%26uc`;
+	return `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${encodeURIComponent(chromeVersion)}&acceptformat=crx2,crx3&x=id%3D${encodeURIComponent(id)}%26uc`;
 }
