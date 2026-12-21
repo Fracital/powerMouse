@@ -30,7 +30,7 @@ function safeJson(value: unknown): string {
 }
 
 export function json(status: number, data: unknown): Response {
-	return new Response(JSON.stringify(data), {
+	return new Response(JSON.stringify(data === undefined ? null : data), {
 		status,
 		headers: JSON_HEADERS,
 	});
@@ -235,19 +235,30 @@ export default class Router {
 				request.destination === 'iframe' ||
 				request.destination === 'frame'
 			) {
-				const host = await this.errorPage?.(
-					request,
-					httpError.status,
-					httpError.message,
-					context,
-				);
+				let host: Response | null | undefined;
+				try {
+					host = await this.errorPage?.(
+						request,
+						httpError.status,
+						httpError.message,
+						context,
+					);
+				} catch {
+					// fall back to built-in error page
+				}
 				if (host) return host;
+				let report = '';
+				try {
+					report = this.errorReport?.(request, context) ?? '';
+				} catch {
+					// omit error report script on failure
+				}
 				return new Response(
 					`<!DOCTYPE HTML>
 <html>
 <head>
 <meta charset='utf-8' />
-${this.errorReport?.(request, context) ?? ''}
+${report}
 <title>Error</title>
 </head>
 <body>
@@ -293,9 +304,17 @@ console.error(error);
 
 export function jsonAPI(callback: (...args: any[]) => any) {
 	return async (request: Request): Promise<Response> => {
+		let args: unknown;
 		try {
-			const result = await callback(...(await request.json()));
-			return json(200, result === undefined ? null : result);
+			args = await request.json();
+		} catch {
+			return json(400, 'Invalid JSON body.');
+		}
+		if (!Array.isArray(args)) {
+			return json(400, 'Expected a JSON array of arguments.');
+		}
+		try {
+			return json(200, await callback(...args));
 		} catch (error) {
 			return json(500, String(error));
 		}

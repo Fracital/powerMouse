@@ -46,10 +46,22 @@ async function round(
 			clearTimeout(timer);
 			worker.onmessage = null;
 			worker.onerror = null;
+			worker.onmessageerror = null;
 			resolve(value);
 		};
-		worker.onmessage = (event) => finish(event.data);
+		worker.onmessage = (event) => {
+			const d = event.data;
+			finish(
+				Array.isArray(d) &&
+					d.length >= 2 &&
+					Number.isFinite(d[0]) &&
+					Number.isFinite(d[1])
+					? [d[0], d[1]]
+					: null,
+			);
+		};
 		worker.onerror = () => finish(null);
+		worker.onmessageerror = () => finish(null);
 	});
 	try {
 		worker.postMessage(delay);
@@ -58,7 +70,8 @@ async function round(
 		return null;
 	}
 	const start = Date.now();
-	while (Date.now() - start < spin);
+	const spinStart = performance.now();
+	while (performance.now() - spinStart < spin);
 	const end = Date.now();
 	const times = await answer;
 	if (!times) return null;
@@ -100,7 +113,11 @@ export async function syncFreezes(): Promise<boolean | null> {
 		if (second !== true) return second;
 		return await round(worker, SPIN_MS, DELAY_MS);
 	} finally {
-		worker.terminate();
+		try {
+			worker.terminate();
+		} catch {
+			// best-effort cleanup so the blob URL is still revoked
+		}
 		URL.revokeObjectURL(url);
 	}
 }
