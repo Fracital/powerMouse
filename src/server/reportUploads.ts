@@ -28,6 +28,7 @@ const PREFLIGHT_PARTITION = 'reporting';
 const GONE_POLL_MS = 1000;
 const MAX_GROUPS = 64;
 const MAX_GROUP_REPORTS = 100;
+const MAX_SORT_DEPTH = 16;
 const RESOLVED = Promise.resolve();
 const LOOPBACK_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
 const ENDPOINT_RE =
@@ -95,7 +96,10 @@ function groupOf(endpoint: URL, origin: string, source: string): Group {
 }
 
 function enqueuePending(group: Group, pending: Pending) {
-	if (group.reports.length >= MAX_GROUP_REPORTS) group.reports.shift()!.done();
+	if (group.reports.length >= MAX_GROUP_REPORTS) {
+		const dropped = group.reports.shift();
+		if (dropped) dropped.done();
+	}
 	group.reports.push(pending);
 }
 
@@ -105,12 +109,17 @@ const trustworthy = (url: URL) =>
 	(url.protocol === 'http:' && LOOPBACK_RE.test(url.hostname));
 
 /** a value with the members of its objects in alphabetical order, as Chrome writes a report */
-function sorted(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(sorted);
+function sorted(value: unknown, depth = 0): unknown {
+	if (depth >= MAX_SORT_DEPTH) return value;
+	if (Array.isArray(value)) {
+		const out = new Array(value.length);
+		for (let i = 0; i < value.length; i++) out[i] = sorted(value[i], depth + 1);
+		return out;
+	}
 	if (typeof value !== 'object' || value === null) return value;
 	const out: Record<string, unknown> = Object.create(null);
 	for (const key of Object.keys(value).sort())
-		out[key] = sorted((value as Record<string, unknown>)[key]);
+		out[key] = sorted((value as Record<string, unknown>)[key], depth + 1);
 	return out;
 }
 
@@ -123,7 +132,8 @@ function isReport(value: unknown): value is HandedReport {
 		typeof report.type === 'string' &&
 		typeof report.url === 'string' &&
 		typeof report.body === 'object' &&
-		report.body !== null
+		report.body !== null &&
+		!Array.isArray(report.body)
 	);
 }
 
@@ -241,7 +251,8 @@ function deliver(uploader: Uploader, only?: (group: Group) => boolean) {
 					enqueuePending(groupOf(group.endpoint, group.origin, ''), pending);
 				}
 				if (waiting.size) schedule(uploader);
-			});
+			})
+			.catch(ignore);
 }
 
 /** one upload of `reports` to `endpoint`; whether the endpoint took it */
@@ -326,7 +337,8 @@ export function reportingEndpoints(
 	let any = false;
 	// a structured dictionary of strings: name="url", name2="url"
 	ENDPOINT_RE.lastIndex = 0;
-	for (const match of value.matchAll(ENDPOINT_RE)) {
+	let match: RegExpExecArray | null;
+	while ((match = ENDPOINT_RE.exec(value))) {
 		const [, name, raw] = match;
 		let endpoint: URL;
 		try {

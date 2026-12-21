@@ -75,17 +75,21 @@ export class ClientFrames<F extends { element: HTMLIFrameElement }> {
 	attribute(client: string, frame: F) {
 		this.#silent.delete(client);
 		// a page says it again with every report of where it is
-		if (this.#clients.get(client) === frame) return;
+		if (this.#clients.get(client) === frame) {
+			this.#clients.delete(client);
+			this.#clients.set(client, frame);
+			return;
+		}
 		this.#clients.delete(client);
 		this.#clients.set(client, frame);
-		this.#prune();
+		this.#prune(true);
 	}
 
 	/** nobody spoke for `client` in time: its reports are not held back again */
 	silence(client: string) {
 		if (this.#silent.has(client)) return;
 		this.#silent.add(client);
-		this.#prune();
+		this.#prune(false);
 	}
 
 	silent(client: string) {
@@ -97,11 +101,16 @@ export class ClientFrames<F extends { element: HTMLIFrameElement }> {
 		return { clients: this.#clients.size, silent: this.#silent.size };
 	}
 
-	#prune() {
-		if (this.#clients.size > 0) {
+	#prune(checkClients = true) {
+		if (checkClients && this.#clients.size > 0) {
 			const frames = this.#frames();
+			const live = frames.length > 4 ? new Set(frames) : null;
 			for (const [client, frame] of this.#clients)
-				if (!this.#shown(frame, frames)) this.#clients.delete(client);
+				if (
+					!frame.element.isConnected ||
+					!(live ? live.has(frame) : frames.includes(frame))
+				)
+					this.#clients.delete(client);
 		}
 		if (this.#clients.size > LIMIT)
 			for (const client of this.#clients.keys()) {
@@ -122,11 +131,12 @@ export class ClientFrames<F extends { element: HTMLIFrameElement }> {
 		try {
 			this.#gone([...this.#clients.keys(), ...this.#silent])
 				.then((gone) => {
-					for (let i = 0; i < gone.length; i++) {
-						const client = gone[i];
-						this.#clients.delete(client);
-						this.#silent.delete(client);
-					}
+					if (Array.isArray(gone))
+						for (let i = 0; i < gone.length; i++) {
+							const client = gone[i];
+							this.#clients.delete(client);
+							this.#silent.delete(client);
+						}
 				})
 				// no service worker to ask right now: the next one is asked
 				.catch(ignore)
