@@ -30,6 +30,8 @@ const QUIET_MS = 10 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 /** how long the site's requests fail after the first, second, ... chooser the user closed */
 const COOLDOWNS = [2 * HOUR, 24 * HOUR, 7 * 24 * HOUR, 28 * 24 * HOUR];
+/** maximum number of returning accounts kept per (top, rp, idp) */
+const MAX_ACCOUNTS = 64;
 
 /** the accounts of `rp` under `top` signed in with at the provider `idp`: id to when */
 const accountsKey = (top: string, rp: string, idp: string) =>
@@ -44,7 +46,7 @@ const cooldownKey = (top: string) => `${top} fedcm-closed`;
 const EMPTY_RECORD: Record<string, unknown> = Object.create(null);
 
 const record = (value: unknown): Record<string, unknown> =>
-	typeof value === 'object' && value !== null
+	typeof value === 'object' && value !== null && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: EMPTY_RECORD;
 
@@ -60,7 +62,7 @@ async function accountsOf(
 		for (let i = 0; i < keys.length; i++) {
 			const id = keys[i];
 			const at = kept[id];
-			if (typeof at === 'number') out[id] = at;
+			if (typeof at === 'number' && Number.isFinite(at)) out[id] = at;
 		}
 	}
 	return out;
@@ -86,8 +88,15 @@ export async function identityState(
 	return {
 		accounts: ids,
 		quiet:
-			(typeof auto === 'number' && now - auto < QUIET_MS) || mediation === true,
-		cooldown: typeof closed.until === 'number' && closed.until > now,
+			(typeof auto === 'number' &&
+				Number.isFinite(auto) &&
+				now >= auto &&
+				now - auto < QUIET_MS) ||
+			mediation === true,
+		cooldown:
+			typeof closed.until === 'number' &&
+			Number.isFinite(closed.until) &&
+			closed.until > now,
 		testing,
 	};
 }
@@ -110,6 +119,13 @@ export async function identityDone(
 			if (account === null) break;
 			const accounts = await accountsOf(top, rp, idp);
 			accounts[account] = now;
+			const keys = Object.keys(accounts);
+			if (keys.length > MAX_ACCOUNTS) {
+				keys.sort((a, b) => accounts[a] - accounts[b]);
+				for (let i = 0; i < keys.length - MAX_ACCOUNTS; i++) {
+					delete accounts[keys[i]];
+				}
+			}
 			const writeAccounts = keepValue(accountsKey(top, rp, idp), accounts);
 			if (message.how === 'auto') {
 				await Promise.all([writeAccounts, keepValue(quietKey(top), now)]);
@@ -138,7 +154,13 @@ export async function identityDone(
 			break;
 		case 'closed': {
 			const closed = record(await keptValue(cooldownKey(top)));
-			const count = (typeof closed.count === 'number' ? closed.count : 0) + 1;
+			const prev =
+				typeof closed.count === 'number' &&
+				Number.isFinite(closed.count) &&
+				closed.count > 0
+					? Math.floor(closed.count)
+					: 0;
+			const count = prev + 1;
 			await keepValue(cooldownKey(top), {
 				count,
 				until: now + COOLDOWNS[Math.min(count, COOLDOWNS.length) - 1],

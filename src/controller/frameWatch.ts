@@ -14,6 +14,9 @@ export const FRAME_ANSWER_MS = 5000;
 /** how long it has to load at all */
 export const FRAME_LOAD_MS = 60000;
 
+const noop = () => {};
+const REPORT_TYPES = { types: ['csp-violation', 'coep'] };
+
 function frameError(message: string): Error {
 	const error = new Error(message);
 	error.name = CONTROLLER_FRAME_ERROR;
@@ -32,8 +35,18 @@ const originOf = (url: string) => {
 function blockedBy(report: Report, src: URL): string | null {
 	if (report.type !== 'csp-violation' && report.type !== 'coep') return null;
 	// (a coep report's body has no attributes in Chrome 157, only its JSON)
-	const body = report.body?.toJSON?.() as Record<string, unknown> | undefined;
-	if (!body || typeof body.blockedURL !== 'string') return null;
+	let body: Record<string, unknown> | undefined;
+	try {
+		body = report.body?.toJSON?.() as Record<string, unknown> | undefined;
+	} catch (error) {
+		return null;
+	}
+	if (
+		typeof body !== 'object' ||
+		body === null ||
+		typeof body.blockedURL !== 'string'
+	)
+		return null;
 	const blocked = originOf(body.blockedURL);
 	if (!blocked || blocked.origin !== src.origin) return null;
 	const at = `The controller frame at ${src.href} did not load:`;
@@ -59,12 +72,19 @@ export function watchFrame(
 	element: HTMLIFrameElement,
 	fail: (error: Error) => void,
 ): () => void {
-	const src = new URL(element.src, location.href);
+	let src: URL;
+	try {
+		src = new URL(element.src, location.href);
+	} catch (error) {
+		fail(frameError(`The controller frame URL (${element.src}) is invalid.`));
+		return noop;
+	}
 	let observer: ReportingObserver | undefined;
 	let answer: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
-	const loaded = () => {
+	function loaded() {
 		if (stopped) return;
+		clearTimeout(load);
 		clearTimeout(answer);
 		answer = setTimeout(
 			() =>
@@ -73,7 +93,7 @@ export function watchFrame(
 				),
 			FRAME_ANSWER_MS,
 		);
-	};
+	}
 	const load = setTimeout(
 		() =>
 			failed(
@@ -81,32 +101,30 @@ export function watchFrame(
 			),
 		FRAME_LOAD_MS,
 	);
-	const stop = () => {
+	function stop() {
 		if (stopped) return;
 		stopped = true;
 		observer?.disconnect();
+		observer = undefined;
 		clearTimeout(answer);
 		clearTimeout(load);
 		element.removeEventListener('load', loaded);
-	};
-	const failed = (message: string) => {
+	}
+	function failed(message: string) {
 		if (stopped) return;
 		stop();
 		fail(frameError(message));
-	};
+	}
 	element.addEventListener('load', loaded);
 	if (typeof ReportingObserver === 'function')
 		try {
-			observer = new ReportingObserver(
-				(reports) => {
-					if (stopped) return;
-					for (let i = 0; i < reports.length; i++) {
-						const cause = blockedBy(reports[i], src);
-						if (cause) return failed(cause);
-					}
-				},
-				{ types: ['csp-violation', 'coep'] },
-			);
+			observer = new ReportingObserver((reports) => {
+				if (stopped) return;
+				for (let i = 0; i < reports.length; i++) {
+					const cause = blockedBy(reports[i], src);
+					if (cause) return failed(cause);
+				}
+			}, REPORT_TYPES);
 			observer.observe();
 		} catch (error) {
 			// no reports: the load event's bound still applies
