@@ -23,18 +23,28 @@ const MEDIA_CROSSED_RE = /^\/media\/crossed$/;
 const ignore = () => {};
 
 const crossed = new Set<string>();
-let pruned = Date.now();
+let prunedAt = performance.now();
 let pruning = false;
 
 let database: Promise<IDBPDatabase> | null = null;
 function store(): Promise<IDBPDatabase> {
 	if (!database) {
-		const pending = openStoreDB('stompMediaLoads', 1, {
+		let pending: Promise<IDBPDatabase> | null = null;
+		pending = openStoreDB('stompMediaLoads', 1, {
 			upgrade(db) {
 				db.createObjectStore('crossed');
 			},
+			blocking() {
+				if (pending && database === pending) {
+					database = null;
+					pending.then((db) => db.close(), ignore);
+				}
+			},
+			terminated() {
+				if (pending && database === pending) database = null;
+			},
 		}).catch((err) => {
-			if (database === pending) database = null;
+			if (pending && database === pending) database = null;
 			throw err;
 		});
 		database = pending;
@@ -49,15 +59,18 @@ const keyOf = (url: string) => {
 
 function rememberCrossed(key: string) {
 	crossed.delete(key);
-	if (crossed.size >= KEPT) crossed.delete(crossed.values().next().value!);
+	if (crossed.size >= KEPT) {
+		const oldest = crossed.values().next().value;
+		if (oldest !== undefined) crossed.delete(oldest);
+	}
 	crossed.add(key);
 }
 
 async function prune() {
 	if (pruning) return;
 	pruning = true;
-	pruned = Date.now();
-	const now = pruned;
+	prunedAt = performance.now();
+	const now = Date.now();
 	try {
 		const db = await store();
 		const tx = db.transaction('crossed', 'readwrite');
@@ -65,7 +78,12 @@ async function prune() {
 		let cursor = await tx.store.openCursor();
 		let count = 0;
 		while (cursor) {
-			if (now - (cursor.value as number) > KEPT_MS) {
+			const at: unknown = cursor.value;
+			if (
+				typeof at !== 'number' ||
+				!Number.isFinite(at) ||
+				now - at > KEPT_MS
+			) {
 				const key = String(cursor.key);
 				await cursor.delete();
 				crossed.delete(key);
@@ -101,7 +119,7 @@ export async function recordCrossedMedia(first: string) {
 	} catch (error) {
 		// no store: memory only
 	}
-	if (!pruning && now - pruned > PRUNE_EVERY_MS) void prune();
+	if (!pruning && performance.now() - prunedAt > PRUNE_EVERY_MS) void prune();
 }
 
 /** whether a media load that began at the routed URL `first` came through another origin */
@@ -112,9 +130,13 @@ export async function mediaCrossed(first: string): Promise<boolean> {
 		return true;
 	}
 	try {
-		const recorded = (await (await store()).get('crossed', key)) as
-			number | undefined;
-		if (recorded === undefined || Date.now() - recorded > KEPT_MS) return false;
+		const at: unknown = await (await store()).get('crossed', key);
+		if (
+			typeof at !== 'number' ||
+			!Number.isFinite(at) ||
+			Date.now() - at > KEPT_MS
+		)
+			return false;
 	} catch (error) {
 		return false;
 	}

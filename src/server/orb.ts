@@ -264,11 +264,12 @@ export async function peekBody(
 				ended = true;
 				break;
 			}
+			if (!value || value.byteLength === 0) continue;
 			chunks.push(value);
 			size += value.byteLength;
 		}
 	} catch (err) {
-		void reader.cancel().catch(ignore);
+		await reader.cancel().catch(ignore);
 		reader.releaseLock();
 		throw err;
 	}
@@ -319,7 +320,7 @@ export async function peekBody(
 			activeReader = null;
 			if (!current) return;
 			try {
-				await current.cancel(reason);
+				await current.cancel(reason).catch(ignore);
 			} finally {
 				current.releaseLock();
 			}
