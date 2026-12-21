@@ -47,18 +47,20 @@ function probeWorker(directory: string): Promise<boolean | null> {
 	return new Promise((resolve) => {
 		let settled = false;
 		let worker: Worker | undefined;
-		const done = (isolated: boolean | null) => {
+		const timer = setTimeout(() => done(null), PROBE_MS);
+		function done(isolated: boolean | null) {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
 			if (worker) {
 				worker.onmessage = null;
 				worker.onerror = null;
+				worker.onmessageerror = null;
 				worker.terminate();
+				worker = undefined;
 			}
 			resolve(isolated);
-		};
-		const timer = setTimeout(() => done(null), PROBE_MS);
+		}
 		try {
 			worker = new Worker(`${directory}${ISOLATION_PROBE}/c`);
 		} catch (error) {
@@ -67,6 +69,7 @@ function probeWorker(directory: string): Promise<boolean | null> {
 		}
 		worker.onmessage = (event) => done(event.data === true);
 		worker.onerror = () => done(null);
+		worker.onmessageerror = () => done(null);
 	});
 }
 
@@ -77,14 +80,7 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 		frame.hidden = true;
 		frame.style.display = 'none';
 		let settled = false;
-		const done = (probed: Probed) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			removeEventListener('message', heard);
-			frame.remove();
-			resolve(probed);
-		};
+		const timer = setTimeout(() => done(null), PROBE_MS);
 		const heard = (event: MessageEvent) => {
 			if (
 				event.source !== frame.contentWindow ||
@@ -105,9 +101,7 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 				apart: true,
 			});
 		};
-		const timer = setTimeout(() => done(null), PROBE_MS);
-		addEventListener('message', heard);
-		frame.addEventListener('load', () => {
+		const onLoad = () => {
 			let own: Document | null = null;
 			try {
 				own = frame.contentDocument;
@@ -122,10 +116,26 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 			// an error page in its place; a document apart says so in its
 			// message, which may come after its load
 			else if (own || kind === 'p') done('refused');
-		});
+		};
+		function done(probed: Probed) {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			removeEventListener('message', heard);
+			frame.removeEventListener('load', onLoad);
+			frame.remove();
+			resolve(probed);
+		}
+		addEventListener('message', heard);
+		frame.addEventListener('load', onLoad);
 		frame.src = `${directory}${ISOLATION_PROBE}/${kind}`;
 		try {
-			(document.body ?? document.documentElement).append(frame);
+			const mount = document.body ?? document.documentElement;
+			if (!mount) {
+				done(null);
+				return;
+			}
+			mount.append(frame);
 		} catch {
 			done(null);
 		}
@@ -144,14 +154,7 @@ function probeBlank(): Promise<boolean | null> {
 		frame.hidden = true;
 		frame.style.display = 'none';
 		let settled = false;
-		const done = (answer: boolean | null) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			removeEventListener('message', heard);
-			frame.remove();
-			resolve(answer);
-		};
+		const timer = setTimeout(() => done(null), PROBE_MS);
 		const heard = (event: MessageEvent) => {
 			const loads =
 				event.source === frame.contentWindow
@@ -174,11 +177,23 @@ function probeBlank(): Promise<boolean | null> {
 				return done(false);
 			}
 		};
-		const timer = setTimeout(() => done(null), PROBE_MS);
+		function done(answer: boolean | null) {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			removeEventListener('message', heard);
+			frame.remove();
+			resolve(answer);
+		}
 		addEventListener('message', heard);
 		frame.src = BLANK_PROBE;
 		try {
-			(document.body ?? document.documentElement).append(frame);
+			const mount = document.body ?? document.documentElement;
+			if (!mount) {
+				done(null);
+				return;
+			}
+			mount.append(frame);
 		} catch {
 			done(null);
 		}

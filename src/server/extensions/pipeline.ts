@@ -69,9 +69,11 @@ function beforeDnr(
 ): RawHeaders {
 	const shown: RawHeaders = [];
 	const done = new Set<string>();
-	for (const [name, value] of visible) {
+	for (let i = 0; i < visible.length; i++) {
+		const header = visible[i];
+		const name = header[0];
 		const key = name.toLowerCase();
-		if (!dnr.has(key)) shown.push([name, value]);
+		if (!dnr.has(key)) shown.push([name, header[1]]);
 		else if (!done.has(key)) {
 			done.add(key);
 			const original = dnr.get(key);
@@ -176,8 +178,13 @@ export class ExtensionPipeline {
 		if (extensionOfURL(init.url)) return null;
 		const requestId = String(++requestIds);
 		const client = init.client ?? '';
-		this.#ids.set(`${client}|${init.url}`, requestId);
-		if (this.#ids.size > 512) this.#ids.delete(this.#ids.keys().next().value!);
+		const key = `${client}|${init.url}`;
+		this.#ids.delete(key);
+		this.#ids.set(key, requestId);
+		if (this.#ids.size > 512) {
+			const oldest = this.#ids.keys().next().value;
+			if (oldest !== undefined) this.#ids.delete(oldest);
+		}
 		return {
 			requestId,
 			url: init.url,
@@ -262,7 +269,7 @@ export class ExtensionPipeline {
 			this.#details(request, { requestHeaders: toList(shown) }),
 		);
 		if (answer?.cancel) return null;
-		if (answer?.requestHeaders)
+		if (Array.isArray(answer?.requestHeaders))
 			visible = dnr?.size
 				? mergedWithDnr(visible, shown, fromList(answer.requestHeaders), dnr)
 				: fromList(answer.requestHeaders);
@@ -270,7 +277,7 @@ export class ExtensionPipeline {
 			'onSendHeaders',
 			this.#details(request, { requestHeaders: toList(visible) }),
 		).catch(ignore);
-		return own.length ? [...visible, ...own] : visible;
+		return own.length ? visible.concat(own) : visible;
 	}
 
 	/** the response's head (after DnrHost's changes): onHeadersReceived (cancel, redirect, new headers) */
@@ -295,7 +302,7 @@ export class ExtensionPipeline {
 		);
 		if (answer?.cancel) return { cancel: true };
 		if (answer?.redirectUrl) return { redirect: answer.redirectUrl };
-		if (answer?.responseHeaders)
+		if (Array.isArray(answer?.responseHeaders))
 			return { headers: fromList(answer.responseHeaders) };
 		return null;
 	}
