@@ -2419,9 +2419,11 @@ export class StompController extends EventTarget {
 		// bytes, for its worker, and compiles them the first time a thread of
 		// its agent cluster asks (#compiledNow), which a spare slot's
 		// (SiteHub.warm) may never do
-		this.#loaded = init.agent
-			? this.#compileModules(WASM_ASSETS, false)
-			: (this.#compiled = this.#compileModules(WASM_ASSETS));
+		this.#loaded = directOnly
+			? Promise.resolve()
+			: init.agent
+				? this.#compileModules(WASM_ASSETS, false)
+				: (this.#compiled = this.#compileModules(WASM_ASSETS));
 
 		// a described transport is started where it is hosted before the first
 		// handshake; a failure there never leaves the controller dead
@@ -2497,6 +2499,7 @@ export class StompController extends EventTarget {
 			rewriterReady,
 			registered,
 		]).then(() => {
+			if (this.#closed) return;
 			if (this.transportHost === 'worker') this.config.workerTransport = true;
 			else delete this.config.workerTransport;
 			if (!this.#worker) this.#startClock();
@@ -3452,6 +3455,7 @@ export class StompController extends EventTarget {
 		);
 	}
 	async #startWorker(descriptor: TransportDescriptor): Promise<void> {
+		if (this.#closed) return;
 		const url = this.#transportScript();
 		let worker: TransportWorker | undefined;
 		try {
@@ -3464,6 +3468,11 @@ export class StompController extends EventTarget {
 				(note) => this.#note(note),
 				bootWorker(url),
 			);
+			if (this.#closed) {
+				worker.terminate();
+				return;
+			}
+			this.#worker = worker;
 			if (this.#debugTransport) worker.debugTransport(true);
 			const host = this.#carrierHost(descriptor);
 			if (host) worker.carrierHost(host);
@@ -3472,12 +3481,18 @@ export class StompController extends EventTarget {
 				location.href,
 			);
 			await worker.init(shared.descriptor, shared.transfer);
-			this.#worker = worker;
+			if (this.#closed) {
+				worker.terminate();
+				if (this.#worker === worker) this.#worker = undefined;
+				return;
+			}
 			// the host's own view of the transport, served by the worker like
 			// the service worker's
 			this.transport = new RemoteTransport(worker.serve());
 		} catch (error) {
+			if (this.#worker === worker) this.#worker = undefined;
 			worker?.terminate();
+			if (this.#closed) return;
 			console.warn(
 				'Stomp: the transport worker could not host the transport, hosting it in the page',
 				error,
@@ -3498,6 +3513,7 @@ export class StompController extends EventTarget {
 	 * of a hidden tab, once a minute after.
 	 */
 	#startClock() {
+		if (this.#closed) return;
 		const own = () => {
 			if (this.#closed) return;
 			this.#clockTimer = setInterval(this.#keepAlive, KEEPALIVE_MS);
@@ -3607,6 +3623,7 @@ export class StompController extends EventTarget {
 		if (this.#closed || this.directOnly) return;
 		await this.#loaded;
 		const compiled = (await this.#compiled) ?? {};
+		if (this.#closed || this.directOnly) return;
 		if (this.#init.agent ? !this.#modules?.core : !compiled.core) {
 			const url = new URL(
 				assetName(this.config.assets, 'core'),
@@ -7948,6 +7965,28 @@ export class StompController extends EventTarget {
 			connectWebSocket,
 			openTcpStream,
 			resolveUrl,
+			getAdblockPage: isAdIsolation
+				? undefined
+				: async (pageUrl: string) => {
+						if (
+							!pageUrl ||
+							pageUrl === 'about:blank' ||
+							!this.#adblock ||
+							!this.#shadowShieldsAllow(pageUrl)
+						) {
+							return null;
+						}
+						const blocker = this.#getShadowBlocker();
+						if (!blocker) return null;
+						if (blocker instanceof Blocker && !blocker.ready) {
+							await blocker.settled(false, 1500);
+						}
+						try {
+							return await blocker.cosmetic(pageUrl, (s) => s);
+						} catch {
+							return null;
+						}
+					},
 			onUrlChange: (nextUrl, meta) => {
 				currentPageUrl = nextUrl;
 				if (adSession?.active) {

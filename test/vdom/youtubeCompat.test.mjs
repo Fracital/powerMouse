@@ -1922,4 +1922,163 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		);
 		host.dispose();
 	});
+
+	it('moves a 600-node #related subtree between #secondary-inner and #below with minimal mutations (no mid-reparent cleanup drop)', () => {
+		const doc = new VirtualDocument();
+		doc.parseHTML('<html><body></body></html>');
+		const mutations = [];
+		doc.setMutationSink((m) => mutations.push(m));
+
+		const body = doc.body;
+		const secondary = doc.createElement('div');
+		secondary.id = 'secondary-inner';
+		const below = doc.createElement('div');
+		below.id = 'below';
+		const related = doc.createElement('div');
+		related.id = 'related';
+		for (let i = 0; i < 600; i++) {
+			const item = doc.createElement('div');
+			item.textContent = `item-${i}`;
+			related.appendChild(item);
+		}
+		secondary.appendChild(related);
+		body.appendChild(secondary);
+		body.appendChild(below);
+		doc._markPendingRemovedDestroyedOnHost();
+		mutations.length = 0;
+
+		// Same-turn reparent: #secondary-inner -> #below must emit only remove + append.
+		below.appendChild(related);
+		assert.deepEqual(
+			mutations.map((m) => [m.kind, m.parentId, m.childId]),
+			[
+				['remove', secondary.nodeId, related.nodeId],
+				['append', below.nodeId, related.nodeId],
+			],
+		);
+		assert.equal(related.parentNode, below);
+		assert.equal(related.childNodes.length, 600);
+
+		// Cross-batch reparent: remove + flush -> append must still recreate the full subtree.
+		mutations.length = 0;
+		below.removeChild(related);
+		doc._markPendingRemovedDestroyedOnHost();
+		mutations.length = 0;
+		secondary.appendChild(related);
+		const creates = mutations.filter((m) => m.kind === 'createElement');
+		assert.ok(
+			creates.length >= 601,
+			`expected full subtree recreate after cross-batch flush, got ${creates.length}`,
+		);
+		assert.equal(related.parentNode, secondary);
+		assert.equal(related.childNodes.length, 600);
+	});
+
+	it('ShadowFrame getAdblockPage injects scriptlets before page scripts and applies early cosmetic CSS', async () => {
+		const origGetBuiltin = process.getBuiltinModule;
+		process.getBuiltinModule = () => undefined;
+
+		const adoptedCss = [];
+		const makeFakeEl = (tag) => {
+			const attrs = new Map();
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				childNodes: [],
+				parentNode: null,
+				setAttribute(k, v) {
+					attrs.set(k, String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(k) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(k);
+				},
+				hasAttribute(k) {
+					return attrs.has(k);
+				},
+				appendChild(c) {
+					c.parentNode = el;
+					el.childNodes.push(c);
+					return c;
+				},
+				removeChild(c) {
+					const i = el.childNodes.indexOf(c);
+					if (i >= 0) el.childNodes.splice(i, 1);
+					c.parentNode = null;
+					return c;
+				},
+				insertBefore(c, r) {
+					c.parentNode = el;
+					const i = r ? el.childNodes.indexOf(r) : -1;
+					if (i >= 0) el.childNodes.splice(i, 0, c);
+					else el.childNodes.push(c);
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				style: { setProperty() {}, removeProperty() {} },
+				classList: { add() {}, remove() {} },
+			};
+			return el;
+		};
+		const shadow = makeFakeEl('#shadow');
+		shadow.adoptedStyleSheets = [];
+		const container = makeFakeEl('div');
+		container.attachShadow = () => shadow;
+		const hostDocument = {
+			createElement: makeFakeEl,
+			createElementNS: (_ns, t) => makeFakeEl(t),
+			createTextNode: (t) => ({
+				nodeType: 3,
+				textContent: t,
+				parentNode: null,
+			}),
+			head: makeFakeEl('head'),
+			addEventListener() {},
+			removeEventListener() {},
+			defaultView: {
+				CSSStyleSheet: class {
+					constructor() {
+						this.cssText = '';
+					}
+					replaceSync(text) {
+						this.cssText = String(text);
+						adoptedCss.push(this.cssText);
+					}
+				},
+			},
+		};
+
+		const frame = new ShadowFrame(container, {
+			inProcess: true,
+			hostDocument,
+			fetchHtml: async (url) => ({
+				url,
+				html: '<!doctype html><html><head><script>window.__order = (window.__order || []).concat(["page"]);</script></head><body><div class="ytd-ad-slot-renderer">ad</div></body></html>',
+			}),
+			getAdblockPage: async () => ({
+				hide: ['.ytd-ad-slot-renderer'],
+				script: 'window.__order = (window.__order || []).concat(["adblock"]);',
+			}),
+		});
+		try {
+			await frame.navigate('https://www.youtube.com/watch?v=LSKR1NUtAM4');
+			await new Promise((r) => setTimeout(r, 60));
+			const order = await frame.eval('(window.__order || []).join(",")');
+			assert.equal(order, 'adblock,page');
+			frame.viewport.flush();
+			assert.ok(
+				frame.viewport.appliedStyleSheetTexts.some((c) =>
+					c.includes('.ytd-ad-slot-renderer'),
+				),
+				'expected early cosmetic CSS to be applied before loadHTMLInternal',
+			);
+		} finally {
+			frame.dispose();
+			process.getBuiltinModule = origGetBuiltin;
+		}
+	});
 });

@@ -1601,6 +1601,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	_childListVer = 0;
 	/** @internal */
 	_needsHostRecreate = false;
+	/** @internal True when this node is attached to its current parent on the host. */
+	_hostChildSynced = false;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -1892,6 +1894,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 							childId: child.nodeId,
 						});
 					}
+					child._hostChildSynced = true;
 				}
 			}
 
@@ -1994,6 +1997,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					childId: node.nodeId,
 				});
 			}
+			node._hostChildSynced = true;
 		}
 
 		if (this instanceof VirtualElement && this._shadowRoot) {
@@ -2072,6 +2076,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (this._childNodes.length === 0) this._ownStyleVer++;
 
 		if (wasConnected) {
+			child._hostChildSynced = false;
 			doc._onSubtreeDisconnected(child);
 			doc._emitMutation({
 				kind: 'remove',
@@ -2079,6 +2084,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				childId: child.nodeId,
 			});
 		} else if (doc._isPendingRemovedFromHost(this)) {
+			child._hostChildSynced = false;
 			doc._emitMutation({
 				kind: 'remove',
 				parentId: this.nodeId,
@@ -7123,6 +7129,7 @@ export class VirtualDocument extends VirtualNode {
 						parentId: newId,
 						childId: child.nodeId,
 					});
+					child._hostChildSynced = true;
 				}
 			}
 			if (n instanceof VirtualElement) {
@@ -7417,6 +7424,7 @@ export class VirtualDocument extends VirtualNode {
 		for (const node of this.pendingRemovedFromHost) {
 			if (!node.isConnected) {
 				node._needsHostRecreate = true;
+				node._hostChildSynced = false;
 			}
 		}
 		this.pendingRemovedFromHost.clear();
@@ -7502,12 +7510,17 @@ export class VirtualDocument extends VirtualNode {
 			node._childNodes.length > 0 ? node._childNodes.slice() : null;
 		if (initialChildren) {
 			for (const child of initialChildren) {
+				const childNeedsAppend =
+					recreate || child._needsHostRecreate || !child._hostChildSynced;
 				this._connectSubtreeNodes(child, connectQueue);
-				this._emitMutation({
-					kind: 'append',
-					parentId: node.nodeId,
-					childId: child.nodeId,
-				});
+				if (childNeedsAppend) {
+					this._emitMutation({
+						kind: 'append',
+						parentId: node.nodeId,
+						childId: child.nodeId,
+					});
+					child._hostChildSynced = true;
+				}
 			}
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
@@ -7527,6 +7540,7 @@ export class VirtualDocument extends VirtualNode {
 					parentId: node.nodeId,
 					childId: node._shadowRoot.nodeId,
 				});
+				node._shadowRoot._hostChildSynced = true;
 			}
 			const initialShadowChildren =
 				node._shadowRoot._childNodes.length > 0
@@ -7534,12 +7548,19 @@ export class VirtualDocument extends VirtualNode {
 					: null;
 			if (initialShadowChildren) {
 				for (const shadowChild of initialShadowChildren) {
+					const shadowChildNeedsAppend =
+						srRecreate ||
+						shadowChild._needsHostRecreate ||
+						!shadowChild._hostChildSynced;
 					this._connectSubtreeNodes(shadowChild, connectQueue);
-					this._emitMutation({
-						kind: 'append',
-						parentId: node._shadowRoot.nodeId,
-						childId: shadowChild.nodeId,
-					});
+					if (shadowChildNeedsAppend) {
+						this._emitMutation({
+							kind: 'append',
+							parentId: node._shadowRoot.nodeId,
+							childId: shadowChild.nodeId,
+						});
+						shadowChild._hostChildSynced = true;
+					}
 				}
 			}
 			if (srRecreate && !this.disposed) {
@@ -7834,6 +7855,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 				parentId: node.nodeId,
 				childId: textNode.nodeId,
 			});
+			textNode._hostChildSynced = true;
 		}
 	}
 

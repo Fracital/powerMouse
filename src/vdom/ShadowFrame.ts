@@ -307,6 +307,10 @@ export interface ShadowFrameOptions {
 	onThemeColorChange?: (themeColor: string | null) => void;
 	/** Called when the active page URL changes (navigation or History API). */
 	onUrlChange?: (url: string, meta?: { replace?: boolean }) => void;
+	/** Optional adblock lookup returning cosmetic CSS selectors and pre-page scriptlets. */
+	getAdblockPage?: (
+		url: string,
+	) => Promise<{ hide?: string[]; script?: string } | null>;
 	/** Called when navigation or document loading begins/finishes. */
 	onLoadStateChange?: (loading: boolean) => void;
 	/** Called when `document.cookie` is mutated inside the virtual realm. */
@@ -608,6 +612,29 @@ function isJavascriptUrl(raw: string): boolean {
 		if (c >= 0x20 && c !== 0x7f) out += raw[i];
 	}
 	return /^javascript:/i.test(out.trimStart());
+}
+
+/**
+ * Inserts adblock scriptlets before page scripts so engines can prune inline
+ * player/ad bootstrap payloads (e.g. YouTube ytInitialPlayerResponse) before
+ * the page executes.
+ */
+function injectAdblockScript(html: string, script: string): string {
+	const trimmed = script.trim();
+	if (!trimmed) return html;
+	const safe = trimmed.replace(/<\/script/gi, '<\\/script');
+	const tag = `<script data-stomp-adblock="1">${safe}</script>`;
+	const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+	if (headMatch) {
+		const idx = headMatch.index + headMatch[0].length;
+		return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+	}
+	const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html);
+	if (htmlMatch) {
+		const idx = htmlMatch.index + htmlMatch[0].length;
+		return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+	}
+	return `${tag}${html}`;
 }
 
 function normalizeUserAgentString(ua: string): string {
@@ -1282,6 +1309,9 @@ export class ShadowFrame {
 		url: string,
 		meta?: { replace?: boolean },
 	) => void;
+	private readonly getAdblockPage?: (
+		url: string,
+	) => Promise<{ hide?: string[]; script?: string } | null>;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
 	private readonly onCookieChange?: (
 		cookie: string,
@@ -1455,6 +1485,7 @@ export class ShadowFrame {
 		this.onIconChange = options.onIconChange;
 		this.onThemeColorChange = options.onThemeColorChange;
 		this.onUrlChange = options.onUrlChange;
+		this.getAdblockPage = options.getAdblockPage;
 		this.onLoadStateChange = options.onLoadStateChange;
 		this.onCookieChange = options.onCookieChange;
 		this.onAdSlot = options.onAdSlot;
@@ -2556,6 +2587,32 @@ export class ShadowFrame {
 		this.viewport.setCosmeticCss(css);
 	}
 
+	private async applyAdblockForHtml(
+		html: string,
+		finalUrl: string,
+		navGen: number,
+		navSignal: AbortSignal,
+	): Promise<string> {
+		if (!this.getAdblockPage || !/^https?:/i.test(finalUrl)) return html;
+		let page: { hide?: string[]; script?: string } | null;
+		try {
+			page = await this.getAdblockPage(finalUrl);
+		} catch {
+			return html;
+		}
+		if (this.disposed || navGen !== this.navGeneration || navSignal.aborted) {
+			return html;
+		}
+		const css = page?.hide?.length
+			? page.hide.map((sel) => `${sel}{display:none!important}`).join('\n')
+			: '';
+		this.setCosmeticCss(css);
+		if (page?.script) {
+			return injectAdblockScript(html, page.script);
+		}
+		return html;
+	}
+
 	/** Pushes a Chrome Web Store management event (`onInstalled`, `onUninstalled`, etc.) to the worker. */
 	emitWebStoreEvent(event: string, detail: unknown): void {
 		if (this.disposed) return;
@@ -2793,9 +2850,9 @@ export class ShadowFrame {
 						}
 					}
 				};
-				const applyFetchedHtml = (
+				const applyFetchedHtml = async (
 					raw: string | { html: string; url?: string; cookies?: string },
-				) => {
+				): Promise<void> => {
 					const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
 					const finalUrl =
 						typeof raw === 'object' &&
@@ -2818,7 +2875,20 @@ export class ShadowFrame {
 					) {
 						this.historyEntries[this.historyIndex] = finalUrl;
 					}
-					this.loadHTMLInternal(html, finalUrl, 'none');
+					const preparedHtml = await this.applyAdblockForHtml(
+						html,
+						finalUrl,
+						myNavGen,
+						navSignal,
+					);
+					if (
+						this.disposed ||
+						myNavGen !== this.navGeneration ||
+						navSignal.aborted
+					) {
+						return;
+					}
+					this.loadHTMLInternal(preparedHtml, finalUrl, 'none');
 				};
 				const startHedgeFetch = () => {
 					if (
@@ -2865,7 +2935,7 @@ export class ShadowFrame {
 								this.flushManifestWaiters();
 								this.flushEdgeBundleWaiters();
 							}
-							applyFetchedHtml(raw);
+							await applyFetchedHtml(raw);
 						} catch (err) {
 							if (
 								!this.disposed &&
@@ -3137,8 +3207,22 @@ export class ShadowFrame {
 						) {
 							return;
 						}
-						this.loadHTMLInternal(
+						const preparedSnapHtml = await this.applyAdblockForHtml(
 							snapPayload.html,
+							finalUrl,
+							myNavGen,
+							navSignal,
+						);
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted ||
+							isHedgeWinner()
+						) {
+							return;
+						}
+						this.loadHTMLInternal(
+							preparedSnapHtml,
 							finalUrl,
 							'none',
 							state ?? undefined,
@@ -3393,10 +3477,30 @@ export class ShadowFrame {
 								) {
 									return;
 								}
-								this.loadHTMLInternal(html, finalUrl, 'none', undefined, {
-									preserveWsHandoffs: true,
-									preHtmlEntries,
-								});
+								const preparedBundleHtml = await this.applyAdblockForHtml(
+									html,
+									finalUrl,
+									myNavGen,
+									navSignal,
+								);
+								if (
+									this.disposed ||
+									myNavGen !== this.navGeneration ||
+									navSignal.aborted ||
+									isHedgeWinner()
+								) {
+									return;
+								}
+								this.loadHTMLInternal(
+									preparedBundleHtml,
+									finalUrl,
+									'none',
+									undefined,
+									{
+										preserveWsHandoffs: true,
+										preHtmlEntries,
+									},
+								);
 								return;
 							}
 							if (
@@ -3526,7 +3630,20 @@ export class ShadowFrame {
 				) {
 					this.historyEntries[this.historyIndex] = finalUrl;
 				}
-				this.loadHTMLInternal(html, finalUrl, 'none');
+				const preparedHtml = await this.applyAdblockForHtml(
+					html,
+					finalUrl,
+					myNavGen,
+					navSignal,
+				);
+				if (
+					this.disposed ||
+					myNavGen !== this.navGeneration ||
+					navSignal.aborted
+				) {
+					return;
+				}
+				this.loadHTMLInternal(preparedHtml, finalUrl, 'none');
 			}
 		} catch (err) {
 			if (this.disposed || myNavGen !== this.navGeneration || navSignal.aborted)
