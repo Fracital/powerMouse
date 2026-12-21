@@ -10,8 +10,9 @@ import { digest } from './sha';
 import { base64Standard } from './sri';
 
 const NONCE_OR_HASH = /^'(nonce-|sha(256|384|512)-)/i;
-const HASH_SOURCE_RE = /^'(sha256|sha384|sha512)-([^']*)'$/i;
-const INTEGRITY_PART_RE = /^(sha256|sha384|sha512)-([A-Za-z0-9+/_=-]+)/i;
+const HASH_SOURCE_RE = /^'(sha256|sha384|sha512)-([^']+)'$/i;
+const INTEGRITY_PART_RE =
+	/^(sha256|sha384|sha512)-([A-Za-z0-9+/_=-]+)(?:\?.*)?$/i;
 const WS_RE = /\s+/;
 
 function hasKeyword(sources: string[], keyword: string): boolean {
@@ -19,6 +20,22 @@ function hasKeyword(sources: string[], keyword: string): boolean {
 	for (let i = 0; i < sources.length; i++) {
 		const s = sources[i];
 		if (s.length === len && s.toLowerCase() === keyword) return true;
+	}
+	return false;
+}
+
+function nonceMatches(sources: string[], nonce: string): boolean {
+	const wantLen = nonce.length + 8;
+	for (let i = 0; i < sources.length; i++) {
+		const s = sources[i];
+		if (
+			s.length === wantLen &&
+			s.charCodeAt(0) === 39 &&
+			s.charCodeAt(wantLen - 1) === 39 &&
+			s.slice(1, 7).toLowerCase() === 'nonce-' &&
+			s.slice(7, wantLen - 1) === nonce
+		)
+			return true;
 	}
 	return false;
 }
@@ -113,13 +130,13 @@ export function codeAllows(
 	// are ignored, and the parser's and document.write's need a nonce or hash
 	if (script && !attr && hasKeyword(sources, "'strict-dynamic'")) {
 		if (!item?.parser) return true;
-		if (nonce && sources.includes(`'nonce-${nonce}'`)) return true;
+		if (nonce && nonceMatches(sources, nonce)) return true;
 		if (url === null) return text !== null && hashMatches(sources, text);
 		return !!item.integrity && integrityMatches(sources, item.integrity);
 	}
 	if (url === null) {
 		// inline: a <script>/<style>'s text, or a handler/style attribute
-		if (!attr && nonce && sources.includes(`'nonce-${nonce}'`)) return true;
+		if (!attr && nonce && nonceMatches(sources, nonce)) return true;
 		if (inlineAllowed(sources, directive)) return true;
 		if (text === null) return false;
 		// a handler or style attribute is let through by its hash only with
@@ -131,7 +148,7 @@ export function codeAllows(
 		return hashMatches(sources, text);
 	}
 	// an external script or style, named by its URL
-	if (nonce && sources.includes(`'nonce-${nonce}'`)) return true;
+	if (nonce && nonceMatches(sources, nonce)) return true;
 	if (script && item?.integrity && integrityMatches(sources, item.integrity))
 		return true;
 	return sourcesMatch(sources, url, self ?? url);
@@ -139,6 +156,7 @@ export function codeAllows(
 
 /** whether one of `sources` is a hash of `text` (its UTF-8 bytes; base64 or base64url) */
 export function hashMatches(sources: string[], text: string): boolean {
+	if (!sources.length) return false;
 	let made: Map<string, string> | null = null;
 	for (let i = 0; i < sources.length; i++) {
 		const match = HASH_SOURCE_RE.exec(sources[i]);

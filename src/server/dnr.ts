@@ -393,17 +393,19 @@ export class DnrHost {
 			return 'denied';
 		}
 		// the initiator too, for a request a document makes (kRequireHostPermissionsForURLAndInitiator)
-		const needInitiator =
-			!!request.initiator &&
+		const initiatorUrl =
+			request.initiator &&
 			request.initiator !== 'null' &&
 			request.type !== 'main_frame' &&
 			// (the extension's own pages need no permission for themselves)
-			request.initiator !== `chrome-extension://${extensionId}`;
+			request.initiator !== `chrome-extension://${extensionId}`
+				? request.initiator
+				: null;
 		let initiator: URL | undefined;
 		if (matchesAny(extension.hostPermissions, url)) {
-			if (!needInitiator) return ALLOWED;
+			if (!initiatorUrl) return ALLOWED;
 			try {
-				initiator = new URL(request.initiator!);
+				initiator = new URL(initiatorUrl);
 			} catch {
 				return 'denied';
 			}
@@ -411,10 +413,10 @@ export class DnrHost {
 		}
 		const withheld = extension.withheldHostPermissions;
 		if (withheld && matchesAny(withheld, url)) {
-			if (!needInitiator) return 'withheld';
+			if (!initiatorUrl) return 'withheld';
 			if (initiator === undefined) {
 				try {
-					initiator = new URL(request.initiator!);
+					initiator = new URL(initiatorUrl);
 				} catch {
 					return 'denied';
 				}
@@ -472,7 +474,7 @@ export class DnrHost {
 		} catch (error) {
 			// a manifest error: the extension does not install
 			this.extensions.delete(extension.id);
-			return [(error as Error).message];
+			return [error instanceof Error ? error.message : String(error)];
 		}
 		warnings.push(
 			...installed,
@@ -631,7 +633,9 @@ export class DnrHost {
 		this.frames.set(key, frame);
 		if (frame.origin) this.latestByOrigin.set(frame.origin, key);
 		while (this.frames.size > MAX_FRAMES) {
-			const [oldest, gone] = this.frames.entries().next().value!;
+			const next = this.frames.entries().next();
+			if (next.done) break;
+			const [oldest, gone] = next.value;
 			this.frames.delete(oldest);
 			this.navigationTabs.delete(oldest);
 			if (this.unplaced.delete(oldest)) this.engine.onHeldDropped(oldest);
@@ -733,11 +737,12 @@ export class DnrHost {
 				if (reserved && tabId < 0)
 					tabId = this.navigationTabs.get(reserved) ?? -1;
 				else if (reserved) {
+					this.navigationTabs.delete(reserved);
 					this.navigationTabs.set(reserved, tabId);
-					if (this.navigationTabs.size > 256)
-						this.navigationTabs.delete(
-							this.navigationTabs.keys().next().value!,
-						);
+					if (this.navigationTabs.size > 256) {
+						const oldest = this.navigationTabs.keys().next().value;
+						if (oldest !== undefined) this.navigationTabs.delete(oldest);
+					}
 				}
 			}
 		} else if (requester && requesterFrame) {
@@ -908,11 +913,14 @@ export class DnrHost {
 			this.navigationTabs.delete(key);
 			// its tab comes with the document's report (placed)
 			if (flow.tabId < 0) {
+				this.unplaced.delete(key);
 				this.unplaced.add(key);
 				if (this.unplaced.size > 64) {
-					const dropped = this.unplaced.keys().next().value!;
-					this.unplaced.delete(dropped);
-					this.engine.onHeldDropped(dropped);
+					const dropped = this.unplaced.keys().next().value;
+					if (dropped !== undefined) {
+						this.unplaced.delete(dropped);
+						this.engine.onHeldDropped(dropped);
+					}
 				}
 			}
 		}
