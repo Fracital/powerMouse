@@ -1937,7 +1937,6 @@ export class ViewportHost {
 			this.layoutSyncThrottleFrameId = null;
 		}
 		this.layoutSyncRanThisFrame = false;
-		this.layoutSyncDeferred = false;
 		this.flush();
 	};
 	private readonly onScheduledMoveFrame = (): void => {
@@ -4046,6 +4045,7 @@ export class ViewportHost {
 				this.pendingRescopeFrameId !== null) &&
 			this.dirtyLayoutNodeIds.size === 0 &&
 			this.removedLayoutNodeIds.size === 0 &&
+			!this.layoutSyncDeferred &&
 			this.childViewports.size === 0
 		) {
 			return 0;
@@ -4111,13 +4111,17 @@ export class ViewportHost {
 					if (
 						hasDirtyLayout ||
 						this.priorityLayoutNodeIds.size > 0 ||
-						hadSheetsDirty
+						hadSheetsDirty ||
+						this.layoutSyncDeferred
 					) {
-						this.syncDirtyLayouts(hasDirtyLayout);
+						const hadDeferred = this.layoutSyncDeferred;
+						this.layoutSyncDeferred = false;
+						this.syncDirtyLayouts(hasDirtyLayout || hadDeferred);
 					}
 				} else {
 					this.dirtyLayoutNodeIds.clear();
 					this.removedLayoutNodeIds.clear();
+					this.layoutSyncDeferred = false;
 				}
 			}
 			applied = coalescedLen;
@@ -4159,29 +4163,37 @@ export class ViewportHost {
 				(this.priorityLayoutNodeIds.size > 0 ||
 					this.dirtyLayoutNodeIds.size > 0 ||
 					this.removedLayoutNodeIds.size > 0 ||
-					hadSheetsDirty)
+					hadSheetsDirty ||
+					this.layoutSyncDeferred)
 			) {
 				if (hadSheetsDirty) {
 					this.markMediaAncestorsDirty();
 				}
+				const hadDeferred = this.layoutSyncDeferred;
+				this.layoutSyncDeferred = false;
 				this.syncDirtyLayouts(
 					this.dirtyLayoutNodeIds.size > 0 ||
 						this.removedLayoutNodeIds.size > 0 ||
 						this.priorityLayoutNodeIds.size > 0 ||
-						hadSheetsDirty,
+						hadSheetsDirty ||
+						hadDeferred,
 				);
 			}
 		} else if (
 			!this.renderBlocked &&
 			(this.priorityLayoutNodeIds.size > 0 ||
 				this.dirtyLayoutNodeIds.size > 0 ||
-				this.removedLayoutNodeIds.size > 0) &&
+				this.removedLayoutNodeIds.size > 0 ||
+				this.layoutSyncDeferred) &&
 			(this.geometryCache || this.onLayoutSync)
 		) {
+			const hadDeferred = this.layoutSyncDeferred;
+			this.layoutSyncDeferred = false;
 			this.syncDirtyLayouts(
 				this.dirtyLayoutNodeIds.size > 0 ||
 					this.removedLayoutNodeIds.size > 0 ||
-					this.priorityLayoutNodeIds.size > 0,
+					this.priorityLayoutNodeIds.size > 0 ||
+					hadDeferred,
 			);
 		}
 
@@ -8002,6 +8014,9 @@ export class ViewportHost {
 
 		if (needEntries && entries.length > 0) {
 			this.onLayoutSync!(entries);
+		}
+		if (this.layoutSyncDeferred && !this.disposed && !this.renderBlocked) {
+			this.scheduleFlush();
 		}
 	}
 

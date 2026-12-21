@@ -2291,6 +2291,7 @@ async function startController(name) {
 			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
 				carrierHost: false,
 			}),
+			...ADBLOCK,
 			...controllerCallbacks,
 		});
 	} else if (ISOLATED) {
@@ -8691,7 +8692,7 @@ async function applyAdblockLists(note = 'Filter lists updated', reload = true) {
 // reload here: the page the controller restores loads with the config already
 // in force
 function applyAdblockConfigOnBoot() {
-	if (controller?.directOnly) return;
+	if (controller?.directOnly && !isShadowEngine()) return;
 	if (adblockConfigCustomized())
 		applyAdblockLists('Filter lists restored', false);
 }

@@ -1765,4 +1765,161 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		assert.equal(onChangeEvents[1].matches, false);
 		handle.dispose();
 	});
+
+	it('drains deferred observedLayoutNodeIds past 64 across consecutive scheduled frames', async () => {
+		const scheduled = [];
+		const makeStyle = () => ({
+			setProperty() {},
+			removeProperty() {},
+			getPropertyValue: () => '',
+			cssText: '',
+		});
+		const makeEl = (tag, nodeIdRef) => {
+			const children = [];
+			const el = {
+				nodeType: 1,
+				tagName: String(tag).toUpperCase(),
+				localName: String(tag).toLowerCase(),
+				parentNode: null,
+				childNodes: children,
+				children,
+				style: makeStyle(),
+				className: '',
+				textContent: '',
+				setAttribute() {},
+				getAttribute: () => null,
+				removeAttribute() {},
+				hasAttribute: () => false,
+				appendChild(child) {
+					child.parentNode = el;
+					children.push(child);
+					return child;
+				},
+				insertBefore(child, ref) {
+					child.parentNode = el;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx >= 0) children.splice(idx, 0, child);
+					else children.push(child);
+					return child;
+				},
+				removeChild(child) {
+					const idx = children.indexOf(child);
+					if (idx >= 0) children.splice(idx, 1);
+					child.parentNode = null;
+					return child;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				getBoundingClientRect: () => ({
+					x: 0,
+					y: nodeIdRef.id * 10,
+					top: nodeIdRef.id * 10,
+					left: 0,
+					width: 200,
+					height: 112,
+					right: 200,
+					bottom: nodeIdRef.id * 10 + 112,
+				}),
+				getClientRects: () => [],
+				querySelector: () => null,
+				querySelectorAll: () => [],
+				attachShadow: () => sr,
+			};
+			return el;
+		};
+		const sr = {
+			nodeType: 11,
+			host: null,
+			childNodes: [],
+			children: [],
+			adoptedStyleSheets: [],
+			appendChild(child) {
+				child.parentNode = sr;
+				this.children.push(child);
+				return child;
+			},
+			insertBefore(child, ref) {
+				child.parentNode = sr;
+				const idx = ref ? this.children.indexOf(ref) : -1;
+				if (idx >= 0) this.children.splice(idx, 0, child);
+				else this.children.push(child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = this.children.indexOf(child);
+				if (idx >= 0) this.children.splice(idx, 1);
+				child.parentNode = null;
+				return child;
+			},
+			querySelector: () => null,
+			querySelectorAll: () => [],
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const ref = { id: 0 };
+		const container = makeEl('div', ref);
+		sr.host = container;
+		const hostDoc = {
+			nodeType: 9,
+			createElement: (t) => makeEl(t, { id: 1 }),
+			createElementNS: (_ns, t) => makeEl(t, { id: 1 }),
+			createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+			createComment: (t) => ({ nodeType: 8, textContent: String(t) }),
+			createDocumentFragment: () => makeEl('fragment', { id: 0 }),
+			head: makeEl('head', { id: 0 }),
+			body: makeEl('body', { id: 0 }),
+			documentElement: makeEl('html', { id: 0 }),
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const seenIds = new Set();
+		let nextTimer = 1;
+		const host = new ViewportHost(container, {
+			instanceId: 'yt-drain-test',
+			hostDocument: hostDoc,
+			baseUrl: 'https://www.youtube.com/watch?v=LSKR1NUtAM4',
+			scheduleFrame: (cb) => {
+				const id = nextTimer++;
+				scheduled.push({ id, cb });
+				return id;
+			},
+			cancelFrame: (id) => {
+				const idx = scheduled.findIndex((s) => s.id === id);
+				if (idx >= 0) scheduled.splice(idx, 1);
+			},
+			onLayoutSync: (entries) => {
+				for (const e of entries) seenIds.add(e.nodeId);
+			},
+		});
+
+		const cmds = [];
+		for (let i = 1; i <= 80; i++) {
+			cmds.push({ op: MUTATION_OP.CREATE_EL, nodeId: i, tagName: 'div' });
+			cmds.push({ op: MUTATION_OP.APPEND, parentId: 0, childId: i });
+		}
+		host.enqueue(cmds);
+		host.flush();
+		for (let i = 1; i <= 80; i++) {
+			host.observeLayout(i);
+		}
+		// Simulate all 80 nodes being observed with pending layout changes.
+		seenIds.clear();
+		host.flush();
+		assert.ok(
+			scheduled.length > 0,
+			'must schedule follow-up frame when observedLayoutNodeIds > 64',
+		);
+		// The first flush measures the priority batch + first 64; draining
+		// scheduled frames measures the remaining 16 observed targets.
+		for (let step = 0; step < 5 && scheduled.length > 0; step++) {
+			const job = scheduled.shift();
+			job.cb(0);
+		}
+		assert.equal(
+			seenIds.size,
+			16,
+			'deferred drain frame must measure all 16 remaining observed targets past 64',
+		);
+		host.dispose();
+	});
 });

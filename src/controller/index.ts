@@ -81,7 +81,7 @@ import {
 	useProfile,
 } from '../profile';
 import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
-import type { Decision } from '../server/blocker';
+import { Blocker, type BlockerLike, type Decision } from '../server/blocker';
 import type { DnrCommand } from '../server/dnr';
 import { JAR_DATABASE, JAR_STORE } from '../server/jarDB';
 import { RemoteBlocker } from '../server/remoteBlocker';
@@ -1749,6 +1749,8 @@ export class StompController extends EventTarget {
 	/** lazy SW-backed blocker RPC for Worker/Shadow frames */
 	#shadowBlocker: RemoteBlocker | null = null;
 	#shadowBlockerPort: MessagePort | null = null;
+	/** lazy in-window blocker engine for directOnly (Worker) mode */
+	#directBlocker: Blocker | null = null;
 	#stopServing?: () => void;
 	/** settles when the service worker answered the handshake under way; a new one for every handshake after the first */
 	#ready: Promise<void>;
@@ -2338,7 +2340,19 @@ export class StompController extends EventTarget {
 				this.id = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
 				this.config.directory = `${this.directory.pathname}${this.id}/`;
 			}
-			delete this.config.adblock;
+			this.#adblock = resolveAdblockOptions(
+				init.adblock,
+				new URL(assetName(init.assets, 'adblockResources'), this.directory)
+					.href,
+				new URL(
+					`${assetName(init.assets, 'adblockSnapshot')}?${ADBLOCK_SNAPSHOT}`,
+					this.directory,
+				).href,
+			);
+			this.#adblockBase = this.#adblock;
+			if (this.#adblock && init.adblockLists)
+				this.#adblock = withAdblockLists(this.#adblock, init.adblockLists);
+			if (!this.#adblock) delete this.config.adblock;
 			this.#loaded = Promise.resolve({});
 			const transportReady: Promise<void> = !isTransportDescriptor(given)
 				? Promise.resolve()
@@ -3590,6 +3604,7 @@ export class StompController extends EventTarget {
 	 * controller hands nothing to the service worker and `wait()` rejects.
 	 */
 	async #rewriterReady(): Promise<void> {
+		if (this.#closed || this.directOnly) return;
 		await this.#loaded;
 		const compiled = (await this.#compiled) ?? {};
 		if (this.#init.agent ? !this.#modules?.core : !compiled.core) {
@@ -3765,6 +3780,7 @@ export class StompController extends EventTarget {
 	 */
 	async #compileModules(names: readonly BundleAsset[], compile = true) {
 		const compiled: Record<string, WebAssembly.Module> = {};
+		if (this.#closed) return compiled;
 		const loaded: Record<string, ArrayBuffer> = {};
 		await Promise.all(
 			names.map(async (name) => {
@@ -3799,6 +3815,7 @@ export class StompController extends EventTarget {
 					}
 					loaded[name] = bytes;
 				} catch (error) {
+					if (this.#closed) return;
 					this.#moduleFailures[name] = error;
 					// a blocker nobody asked for (it is on by default) is not a
 					// fault of the host's: said once, and not as a warning
@@ -5233,8 +5250,33 @@ export class StompController extends EventTarget {
 			() => null,
 		);
 	}
-	#getShadowBlocker(): RemoteBlocker | null {
+	#getShadowBlocker(): BlockerLike | null {
 		if (!this.#adblock || !this.config.directory) return null;
+		if (this.directOnly) {
+			if (!this.#directBlocker) {
+				const init = this.#adblock;
+				this.#directBlocker = new Blocker(
+					init,
+					(url) => fetch(url),
+					() =>
+						this.#blockerHeld
+							? Promise.resolve(this.#blockerHeld)
+							: this.#compileModules(['blocker']).then(async () => {
+									if (this.#blockerHeld) return this.#blockerHeld;
+									const bytes = this.#modules?.blocker;
+									if (!bytes) return null;
+									try {
+										const module = await compileModule(bytes);
+										this.#blockerHeld = module;
+										return module;
+									} catch {
+										return null;
+									}
+								}),
+				);
+			}
+			return this.#directBlocker;
+		}
 		if (!this.#shadowBlocker) {
 			const rb = new RemoteBlocker();
 			rb.renew = () => this.#openShadowBlockerPort();
@@ -5255,6 +5297,7 @@ export class StompController extends EventTarget {
 		this.#shadowBlocker = null;
 		this.#shadowBlockerPort?.close();
 		this.#shadowBlockerPort = null;
+		this.#directBlocker = null;
 	}
 	#shadowShieldsAllow(sourceUrl: string): boolean {
 		if (!this.#adblock) return false;
@@ -5315,10 +5358,37 @@ export class StompController extends EventTarget {
 	 */
 	async setAdblock(adblock: boolean | AdblockOptions): Promise<AdblockApplied> {
 		if (this.directOnly) {
-			this.#adblock = null;
-			this.#adblockBase = null;
-			delete this.config.adblock;
-			return { applied: 'off' };
+			if (adblock === false) {
+				this.#adblock = null;
+				this.#adblockBase = null;
+				delete this.config.adblock;
+				this.#closeShadowBlocker();
+				return { applied: 'off' };
+			}
+			const next = resolveAdblockOptions(
+				adblock,
+				new URL(
+					assetName(this.config.assets, 'adblockResources'),
+					this.directory,
+				).href,
+				new URL(
+					`${assetName(this.config.assets, 'adblockSnapshot')}?${ADBLOCK_SNAPSHOT}`,
+					this.directory,
+				).href,
+			);
+			if (!next) {
+				this.#adblock = null;
+				this.#adblockBase = null;
+				delete this.config.adblock;
+				this.#closeShadowBlocker();
+				return { applied: 'off' };
+			}
+			this.#adblock = next;
+			this.#adblockBase = next;
+			this.config.adblock = true;
+			if (this.#directBlocker) void this.#directBlocker.reconfigure(next);
+			else this.#getShadowBlocker();
+			return { applied: 'live' };
 		}
 		if (adblock === false) {
 			this.#adblock = null;
@@ -7898,8 +7968,7 @@ export class StompController extends EventTarget {
 					) {
 						const blocker = this.#getShadowBlocker();
 						if (blocker) {
-							void blocker
-								.cosmetic(nextUrl, (s) => s)
+							void Promise.resolve(blocker.cosmetic(nextUrl, (s) => s))
 								.then((page) => {
 									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;
 									const css = page?.hide?.length
