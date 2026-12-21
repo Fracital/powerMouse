@@ -8,7 +8,7 @@ import {
 	hostNetworkBytes,
 	serverCounters,
 } from './metrics.mjs';
-import { sleep } from './net.mjs';
+import { sleep, withTimeout } from './net.mjs';
 import { loadURL, openNativeTab, openProxiedTab } from './session.mjs';
 import { median, rotation, stat } from './stats.mjs';
 
@@ -505,11 +505,18 @@ export async function runRealTimed(ctx, sites) {
 				try {
 					m = tab.bootError
 						? { ok: false, error: `boot: ${tab.bootError}` }
-						: await measuredLoad(ctx, tab, row, site.url);
+						: await withTimeout(measuredLoad(ctx, tab, row, site.url), 90000, {
+								ok: false,
+								error: 'timed out (90s)',
+							});
 				} catch (error) {
 					m = { ok: false, error: error.message.split('\n')[0] };
 				}
-				await tab.context.close().catch(() => {});
+				await withTimeout(
+					tab.context.close().catch(() => {}),
+					15000,
+					undefined,
+				);
 				collect(ttl, site.id, row, m.ok ? m.ttl_ms : null);
 				collect(lcp, site.id, row, m.ok ? m.lcp_ms : null);
 				collect(bytes, site.id, row, m.ok ? m.transfer_kb : null);

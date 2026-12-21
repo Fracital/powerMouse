@@ -84,8 +84,16 @@ async function ensureArchive() {
 }
 
 export async function setup(ctx) {
+	let matchesPin = false;
+	if (existsSync(stateFile(ctx))) {
+		try {
+			matchesPin = readJSON(stateFile(ctx)).pinnedSha === SHA;
+		} catch {
+			matchesPin = false;
+		}
+	}
 	if (
-		existsSync(stateFile(ctx)) &&
+		matchesPin &&
 		existsSync(join(distDir(ctx), 'ramjet/ramjet.js')) &&
 		existsSync(join(epoxyDist(ctx), 'index.mjs'))
 	)

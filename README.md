@@ -544,6 +544,15 @@ HTTP/3 module). STomp's own code is about 1,007 KB brotli. The WebRTC stack is a
 on the first `RTCPeerConnection`, 590 KB brotli, not in the figure. The `no adblock` column
 is the closer speed comparison against the proxies that ship no blocker.
 
+A 2026-12-21 rerun against Ramjet `v2.0.67-ramjet.4` (`b0dbf284`) on `host-bench`
+(Ryzen 9 7950X, Chrome 158, 5 rotated repeats, headful Xvfb) puts STomp (`41b89917`, no adblock)
+at site support **95** (69/73 passed, 0 failed) vs Ramjet v4 **86** (59/73, 3 failed), fidelity
+**159/169** vs **107/169** (+7 over Ramjet v2), leaks **0/80** vs **5/80**, real-site geomean
+**1.55x** vs **2.02x** native, and in-browser rewrite **19.83** vs **16.73 MB/s**. Ramjet v4
+stays lighter on download (851 KB vs 5,564 KB brotli), blank-tab memory (259 vs 350 MB), cold
+start (51 vs 195 ms), and rewriter alone (73.02 vs 58.69 MB/s). Full tables for both
+`host-bench` and `devbox` are in [bench/RESULTS.md](bench/RESULTS.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/charts/fidelity-dark.png">
   <img alt="Fidelity checks matching native Chrome, per proxy" src="bench/charts/fidelity.png">

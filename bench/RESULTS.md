@@ -41,6 +41,73 @@ that same build with the content blocker off.
 Proxy site-support scores leave out the 10 sites native Chrome itself did not load cleanly (9 challenges and 1
 failure), so a proxy is scored on 75 sites. Native's 75 passes are out of all 85.
 
+## 2026-12-21 update: Ramjet v4 (`v2.0.67-ramjet.4`) vs STomp (`41b89917`)
+
+Paired, rotated rerun on `host-bench` (all 9 scenarios, including the 85-site compatibility corpus under Xvfb) and
+`devbox` (8 core scenarios, headless), comparing STomp `41b89917` (`@sysce/stomp 4.2.0`,
+`epoxy-transport 3.0.2-fracital.1`) against Ramjet `v2.0.67-ramjet.4` (`b0dbf284`,
+`epoxy-transport 3.0.2`, sha256 `e2492d327f11e75c1e3b2e23803be73b4eb137d3f7c47a0e05ef0faca263741c`).
+Both machines ran Node `v24.22.3`, holyWisp `0.5.6-nightly.202612150524.g0a7c1f2`, and 5 rotated repeats per timing.
+
+- `host-bench`: AMD Ryzen 9 7950X (x32), 62 GB, Fedora 44, Chrome `158.0.8127.36`. Load average `3.89 4.44 4.86`
+  to `6.18 5.28 5.12` (core scenarios) and `5.70 5.83 5.55` to `5.99 7.21 7.04` (85-site sweep).
+- `devbox`: AMD Ryzen 9 7950X (x28), 90 GB, Debian 13, Chromium `153.0.8010.12`. Load average `18.75 21.56 21.34`
+  to `24.23 22.43 21.90`.
+
+| Metric                                    | native Chrome | STomp         | STomp (no adblock) | Ramjet v4         |
+| ----------------------------------------- | ------------- | ------------- | ------------------ | ----------------- |
+| site support score (0-100, host-bench)    | 99            | 92            | **95**             | 86                |
+| sites passed (of 73 scored, host-bench)   | 73/85         | 60 (0 fail)   | **69 (0 fail)**    | 59 (3 fail)       |
+| site median load vs native (host-bench)   | 1.00x         | **1.43x**     | 1.44x              | 1.60x             |
+| fidelity equal to native (of 169, both)   | 169           | **159**       | **159**            | 107               |
+| escape vectors leaked (of 80, both)       | 0             | **0**         | **0**              | 5                 |
+| real-site geomean (host-bench, 6 sites)   | 1.00x         | 1.68x         | **1.55x**          | 2.02x             |
+| article fixture load (ms, host / devbox)  | 26 / 43       | 228 / 285     | **167 / 217**      | 191 / 228         |
+| 200 subresources load (ms, host / devbox) | 73 / 280      | 395 / 648     | **315** / 531      | 318 / **435**     |
+| script corpus load (ms, host / devbox)    | 299 / 376     | 769 / 940     | **752 / 930**      | 892 / 1,050       |
+| first visit, start + load (ms, host/dev)  | 27 / 52       | 435 / 568     | 359 / 497          | **241 / 331**     |
+| proxy start alone (ms, host / devbox)     | 0 / 0         | 207 / 271     | 195 / 287          | **51 / 92**       |
+| second load, same tab (ms, host / devbox) | 10 / 18       | 44 / 76       | 42 / 68            | **24 / 32**       |
+| SPA navigation (ms, host / devbox)        | 9.7 / 9.3     | 4.5 / **5.9** | **4.2** / 6.0      | 4.3 / 6.6         |
+| in-browser rewrite (MB/s, host / devbox)  | 49.91 / 39.70 | 19.40 / 15.86 | **19.83 / 16.05**  | 16.73 / 14.20     |
+| rewriter alone (MB/s, host / devbox)      | n/a           | 58.69 / 42.30 | n/a                | **73.02 / 51.61** |
+| memory, blank tab (MB, host / devbox)     | 257 / 242     | 386 / 408     | 350 / 361          | **259 / 270**     |
+| memory, 20 frames (MB, host / devbox)     | 315 / 296     | 494 / 495     | 455 / 459          | **355 / 348**     |
+| memory per ad-like frame (KB, host/dev)   | 2,947 / 2,845 | 5,584 / 4,478 | 5,328 / 5,017      | **4,899 / 3,950** |
+| proxy download, brotli (KB)               | n/a           | 9,535         | 5,564              | **851**           |
+
+Ramjet v4 improved fidelity from 100 to 107 of 169 (+7 checks over v2), still 52 behind STomp's 159/169.
+Leaks stayed at 5/80 (STomp: 0/80).
+
+| Row                | search | news   | video  | social  | docs   | shopping | maps    | games  | apps   | cloudflare | platform | misc   |
+| ------------------ | ------ | ------ | ------ | ------- | ------ | -------- | ------- | ------ | ------ | ---------- | -------- | ------ |
+| native Chrome      | 100    | 88     | 100    | 100     | 100    | 100      | 100     | 100    | 100    | 100        | 100      | 100    |
+| STomp              | **98** | 48     | 92     | **100** | 94     | 77       | **100** | 95     | **99** | **100**    | 95       | 93     |
+| STomp (no adblock) | **98** | 58     | **94** | **100** | **98** | **97**   | **100** | 91     | **99** | **100**    | **97**   | 98     |
+| Ramjet v4          | **98** | **73** | **94** | 86      | 86     | 45       | 79      | **99** | 97     | 66         | 80       | **99** |
+
+Real-site `go()` to `load` (ms, `host-bench` / `devbox`):
+
+| Site        | native Chrome | STomp             | STomp (no adblock) | Ramjet v4     |
+| ----------- | ------------- | ----------------- | ------------------ | ------------- |
+| bbc         | 892 / 1,596   | **1,343** / 1,572 | 1,473 / **1,463**  | 4,247 / 2,623 |
+| hackernews  | 562 / 340     | 730 / 643         | 695 / **546**      | **689** / 560 |
+| wikipedia   | 345 / 160     | 949 / 635         | 792 / **535**      | **790** / 742 |
+| mdn         | 354 / 172     | 556 / 604         | **527 / 462**      | 574 / 513     |
+| python-docs | 269 / 118     | 532 / 425         | **427 / 295**      | 466 / 301     |
+| github      | 847 / 528     | 1,157 / 1,397     | **1,066 / 1,177**  | 1,523 / 1,887 |
+
+Fidelity breakdown (of 169, identical on both machines):
+
+| Row                | total   | location | url   | cookies | secure | storage | postMessage | workers | fetch/xhr | iframes | history | sockets | misc  |
+| ------------------ | ------- | -------- | ----- | ------- | ------ | ------- | ----------- | ------- | --------- | ------- | ------- | ------- | ----- |
+| native Chrome      | 169/169 | 24/24    | 17/17 | 15/15   | 8/8    | 11/11   | 15/15       | 10/10   | 19/19     | 11/11   | 11/11   | 11/11   | 17/17 |
+| STomp              | 159/169 | 24/24    | 16/17 | 15/15   | 6/8    | 11/11   | 15/15       | 10/10   | 19/19     | 9/11    | 6/11    | 11/11   | 17/17 |
+| STomp (no adblock) | 159/169 | 24/24    | 16/17 | 15/15   | 6/8    | 11/11   | 15/15       | 10/10   | 19/19     | 9/11    | 6/11    | 11/11   | 17/17 |
+| Ramjet v4          | 107/169 | 23/24    | 14/17 | 11/15   | 5/8    | 6/11    | 11/15       | 5/10    | 9/19      | 4/11    | 8/11    | 1/11    | 10/17 |
+
+Raw outputs stay in `bench/results/ramjet-v4-host/` and `bench/results/ramjet-v4-devbox/` (ignored by git).
+
 ## Versions
 
 | row                | version                                                                                                                                         |

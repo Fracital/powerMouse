@@ -2,8 +2,13 @@
 // isolated world (probe.js), the same way for the native row and for every
 // proxy.
 import { readFileSync } from 'node:fs';
-import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';
+import { createRequire } from 'node:module';
+import { stompChromium } from '../../dist/stomp-driver.mjs';
 import { sleep } from './net.mjs';
+
+const chromium = process.env.BENCH_PLAYWRIGHT
+	? createRequire(import.meta.url)(process.env.BENCH_PLAYWRIGHT).chromium
+	: stompChromium;
 
 const PROBE = readFileSync(new URL('./probe.js', import.meta.url), 'utf8');
 

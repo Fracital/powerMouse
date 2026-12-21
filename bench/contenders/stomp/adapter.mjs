@@ -53,19 +53,28 @@ export async function setup(ctx) {
 }
 
 export async function describe(ctx) {
-	const git = (...args) =>
-		execFileSync('git', ['-C', ctx.repoRoot, ...args], {
-			encoding: 'utf8',
-		}).trim();
+	const git = (...args) => {
+		try {
+			return execFileSync('git', ['-C', ctx.repoRoot, ...args], {
+				encoding: 'utf8',
+			}).trim();
+		} catch {
+			return null;
+		}
+	};
 	const pkg = readJSON(join(ctx.repoRoot, 'package.json'));
 	const epoxy = readJSON(
 		join(ctx.repoRoot, 'node_modules', transportPackage, 'package.json'),
 	);
-	const dirty = git('status', '--porcelain', '--', 'src', 'dist').length > 0;
+	const dirty =
+		(git('status', '--porcelain', '--', 'src', 'dist') ?? '').length > 0;
 	return {
 		repo: CONFIG.repo,
-		ref: git('rev-parse', '--abbrev-ref', 'HEAD'),
-		sha: git('rev-parse', 'HEAD'),
+		ref:
+			git('rev-parse', '--abbrev-ref', 'HEAD') ||
+			process.env.STOMP_REF ||
+			'unknown',
+		sha: git('rev-parse', 'HEAD') || process.env.STOMP_SHA || 'unknown',
 		dirty,
 		packages: {
 			'@sysce/stomp': pkg.version,
