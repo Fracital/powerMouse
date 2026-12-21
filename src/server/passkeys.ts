@@ -168,7 +168,8 @@ function getOptions(value: unknown): PasskeyGetOptions | null {
 		}
 		if (asked.byCredential !== undefined) {
 			const map = asked.byCredential;
-			if (map === null || typeof map !== 'object') return null;
+			if (map === null || typeof map !== 'object' || Array.isArray(map))
+				return null;
 			const entries = Object.entries(map as Record<string, unknown>);
 			if (entries.length > MAX_LIST) return null;
 			prf.byCredential = Object.create(null) as Record<string, PrfValues>;
@@ -246,14 +247,18 @@ const WELL_KNOWN_REDIRECTS = 10;
 const JSON_TYPE_RE = /^application\/json\s*(;|$)/i;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const STREAM_OPT = { stream: true } as const;
+const UTF8_DECODER = new TextDecoder();
 const ignore = () => {};
+const domainOf = (host: string) => getDomain(host, true);
+const suffixOf = (host: string) => getPublicSuffix(host, true);
 
 function findHeader(
 	headers: readonly [string, string][],
 	wanted: string,
 ): string | undefined {
 	for (const [name, value] of headers)
-		if (name.toLowerCase() === wanted) return value;
+		if (name.length === wanted.length && name.toLowerCase() === wanted)
+			return value;
 	return undefined;
 }
 
@@ -269,25 +274,27 @@ async function readBoundedText(
 	if (typeof body === 'string') return body.length > limit ? null : body;
 	if (body instanceof Blob) return body.size > limit ? null : body.text();
 	if (body instanceof ArrayBuffer || ArrayBuffer.isView(body))
-		return body.byteLength > limit ? null : new TextDecoder().decode(body);
+		return body.byteLength > limit ? null : UTF8_DECODER.decode(body);
 	if (body instanceof ReadableStream) {
 		const reader = (body as ReadableStream<Uint8Array>).getReader();
 		const decoder = new TextDecoder();
 		let total = 0;
 		let out = '';
+		let streamDone = false;
 		try {
 			for (;;) {
 				const { done, value } = await reader.read();
-				if (done) return out + decoder.decode();
+				if (done) {
+					streamDone = true;
+					return out + decoder.decode();
+				}
 				if (!value) continue;
 				total += value.byteLength;
-				if (total > limit) {
-					reader.cancel().catch(ignore);
-					return null;
-				}
+				if (total > limit) return null;
 				out += decoder.decode(value, STREAM_OPT);
 			}
 		} finally {
+			if (!streamDone) await reader.cancel().catch(ignore);
 			reader.releaseLock();
 		}
 	}
@@ -403,8 +410,8 @@ export async function passkeyCeremony(
 	}
 	if (!mayUsePasskeys(origin)) return NOT_ALLOWED;
 	const lookups = {
-		domainOf: (host: string) => getDomain(host, true),
-		suffixOf: (host: string) => getPublicSuffix(host, true),
+		domainOf,
+		suffixOf,
 		wellKnown: (url: URL) => wellKnown(transport, url, userAgent),
 	};
 	if (op.op === 'signal') {

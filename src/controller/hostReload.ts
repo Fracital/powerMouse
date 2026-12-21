@@ -17,6 +17,8 @@ import type { HostReload } from '../transport/messages';
 
 /** how long the probe frame may take to load */
 const PROBE_WAIT_MS = 4000;
+const RESOLVED_UNDEFINED = Promise.resolve(undefined);
+const RESOLVED_NO_CACHE: Promise<HostReload> = Promise.resolve('no-cache');
 
 function detect(): Promise<HostReload | undefined> {
 	if (
@@ -24,19 +26,25 @@ function detect(): Promise<HostReload | undefined> {
 		typeof performance === 'undefined' ||
 		typeof performance.getEntriesByType !== 'function'
 	)
-		return Promise.resolve(undefined);
-	const entry = performance.getEntriesByType('navigation')[0] as
-		PerformanceNavigationTiming | undefined;
-	if (entry?.type !== 'reload') return Promise.resolve(undefined);
-	if (document.readyState === 'complete') return Promise.resolve('no-cache');
+		return RESOLVED_UNDEFINED;
+	let entry: PerformanceNavigationTiming | undefined;
+	try {
+		entry = performance.getEntriesByType('navigation')[0] as
+			PerformanceNavigationTiming | undefined;
+	} catch {
+		return RESOLVED_UNDEFINED;
+	}
+	if (entry?.type !== 'reload') return RESOLVED_UNDEFINED;
+	if (document.readyState === 'complete') return RESOLVED_NO_CACHE;
 	const host = document.body || document.documentElement;
-	if (!host) return Promise.resolve('no-cache');
+	if (!host) return RESOLVED_NO_CACHE;
 	return new Promise((resolve) => {
 		const probe = document.createElement('iframe');
 		probe.style.display = 'none';
 		probe.setAttribute('aria-hidden', 'true');
 		let settled = false;
-		const done = (mode: HostReload) => {
+		const timer = setTimeout(() => done('no-cache'), PROBE_WAIT_MS);
+		function done(mode: HostReload) {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
@@ -44,21 +52,23 @@ function detect(): Promise<HostReload | undefined> {
 			probe.removeEventListener('error', onError);
 			probe.remove();
 			resolve(mode);
-		};
-		const onLoad = () => {
+		}
+		function onLoad() {
 			let type: string | undefined;
 			try {
 				type = (
-					probe.contentWindow?.performance.getEntriesByType('navigation')[0] as
-						PerformanceNavigationTiming | undefined
+					probe.contentWindow?.performance?.getEntriesByType?.(
+						'navigation',
+					)?.[0] as PerformanceNavigationTiming | undefined
 				)?.type;
 			} catch {
 				// not ours to read: no answer
 			}
 			done(type === 'reload' ? 'reload' : 'no-cache');
-		};
-		const onError = () => done('no-cache');
-		const timer = setTimeout(() => done('no-cache'), PROBE_WAIT_MS);
+		}
+		function onError() {
+			done('no-cache');
+		}
 		probe.addEventListener('load', onLoad);
 		probe.addEventListener('error', onError);
 		probe.srcdoc = '';
