@@ -3235,6 +3235,7 @@ export class VdomWorkerRuntime {
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private dynamicScripts = new WeakSet<VirtualElement>();
+	private dynamicLinks = new WeakSet<VirtualElement>();
 	private orderedDynamicScripts: Array<{
 		generation: number;
 		scriptEl: VirtualElement;
@@ -3393,6 +3394,7 @@ export class VdomWorkerRuntime {
 	} | null {
 		if (!this.doc || !this.realm) return null;
 		const stampedDynamicScripts: VirtualElement[] = [];
+		const stampedDynamicLinks: VirtualElement[] = [];
 		try {
 			stampSsrNodeIds(this.doc);
 			const scriptNodes = this.doc.getElementsByTagName('script');
@@ -3406,6 +3408,17 @@ export class VdomWorkerRuntime {
 					stampedDynamicScripts.push(el);
 				}
 			}
+			const linkNodes = this.doc.getElementsByTagName('link');
+			for (let i = 0; i < linkNodes.length; i++) {
+				const el = linkNodes[i];
+				if (
+					this.dynamicLinks.has(el) &&
+					!el.hasAttribute('data-stomp-dynamic-link')
+				) {
+					el.setAttribute('data-stomp-dynamic-link', '1');
+					stampedDynamicLinks.push(el);
+				}
+			}
 		} catch {
 			// Continue with best-effort HTML/state export if stamping fails.
 		}
@@ -3417,6 +3430,9 @@ export class VdomWorkerRuntime {
 		} finally {
 			for (const el of stampedDynamicScripts) {
 				el.removeAttribute('data-stomp-dynamic-script');
+			}
+			for (const el of stampedDynamicLinks) {
+				el.removeAttribute('data-stomp-dynamic-link');
 			}
 		}
 		const executedScripts = this.getExecutedScriptKeys();
@@ -7220,6 +7236,7 @@ export class VdomWorkerRuntime {
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
+		this.dynamicLinks = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;
@@ -7409,10 +7426,35 @@ export class VdomWorkerRuntime {
 		} finally {
 			this.isParsingHtml = false;
 		}
+		const heapResumable = Boolean(
+			this.pendingSsrState &&
+				hasResumableHeapState(this.pendingSsrState.heap),
+		);
 		if (this.pendingSsrState) {
 			const toHydrate = this.pendingSsrState;
 			this.pendingSsrState = null;
 			this.applyHydrationState(toHydrate);
+		}
+		// Remove stale server-injected dynamic <script>/<link> chunk tags when
+		// booting a clean non-resumable heap (otherwise Rspack/Webpack finds the
+		// existing nodes and waits forever for onload events that never fire).
+		const dynamicScriptEls = [...this.doc.getElementsByTagName('script')];
+		for (let i = 0; i < dynamicScriptEls.length; i++) {
+			const el = dynamicScriptEls[i];
+			if (!el.hasAttribute('data-stomp-dynamic-script')) continue;
+			if (!heapResumable) {
+				el.parentNode?.removeChild(el);
+			}
+		}
+		const dynamicLinkEls = [...this.doc.getElementsByTagName('link')];
+		for (let i = 0; i < dynamicLinkEls.length; i++) {
+			const el = dynamicLinkEls[i];
+			if (!el.hasAttribute('data-stomp-dynamic-link')) continue;
+			if (!heapResumable) {
+				el.parentNode?.removeChild(el);
+			} else {
+				el.removeAttribute('data-stomp-dynamic-link');
+			}
 		}
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
@@ -10459,6 +10501,7 @@ export class VdomWorkerRuntime {
 				if (node.localName === 'script') {
 					this.maybeExecuteDynamicScript(node);
 				} else if (node.localName === 'link') {
+					this.dynamicLinks.add(node);
 					this.maybeLoadStylesheetLink(node, this.loadGeneration);
 				} else if (node.localName === 'meta') {
 					this.emitPageMeta();
@@ -10674,6 +10717,7 @@ export class VdomWorkerRuntime {
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
+		this.dynamicLinks = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;
