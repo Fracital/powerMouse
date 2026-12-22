@@ -3628,7 +3628,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
 		`.${htmlClass}[data-vdom-bg-propagated], .${bodyClass}[data-vdom-bg-propagated] { background: none !important; }`,
 		'@layer stomp-reset {',
-		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }`,
+		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }`,
 		`.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }`,
 		'}',
 	].join('\n');

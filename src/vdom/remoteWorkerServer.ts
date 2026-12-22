@@ -427,19 +427,21 @@ export function attachRemoteWorkerServer(
 		};
 
 		const handleWsCmd = (payload: Record<string, unknown>) => {
-			const action = String(payload.action || payload.cmd || '');
-			const socketId = Number(payload.socketId ?? payload.id);
-			if (!Number.isFinite(socketId)) return;
+			const action = String(payload.op || payload.action || payload.cmd || '');
+			const wsId = Number(payload.wsId ?? payload.socketId ?? payload.id);
+			if (!Number.isFinite(wsId)) return;
 			const sendWsEvent = (ev: Record<string, unknown>) => {
+				if (closed) return;
 				runtime.handleMessage(
 					encodeWireFrame(WIRE_OP.WS_EVENT, {
 						tabId: activeTabId,
-						socketId,
+						wsId,
+						socketId: wsId,
 						...ev,
 					}),
 				);
 			};
-			if (action === 'open' || action === 'connect') {
+			if (action === 'ws_open' || action === 'open' || action === 'connect') {
 				const wsUrl = String(payload.url || '');
 				const protocols = Array.isArray(payload.protocols)
 					? payload.protocols.map(String)
@@ -449,7 +451,7 @@ export function attachRemoteWorkerServer(
 						? new WebSocket(wsUrl, protocols)
 						: new WebSocket(wsUrl);
 					socket.binaryType = 'arraybuffer';
-					upstreamSockets.set(socketId, socket);
+					upstreamSockets.set(wsId, socket);
 					socket.addEventListener('open', () => {
 						sendWsEvent({
 							type: 'open',
@@ -467,7 +469,7 @@ export function attachRemoteWorkerServer(
 						sendWsEvent({ type: 'error' });
 					});
 					socket.addEventListener('close', (ev: CloseEvent) => {
-						upstreamSockets.delete(socketId);
+						upstreamSockets.delete(wsId);
 						sendWsEvent({
 							type: 'close',
 							code: ev.code,
@@ -483,16 +485,16 @@ export function attachRemoteWorkerServer(
 				}
 				return;
 			}
-			const existing = upstreamSockets.get(socketId);
+			const existing = upstreamSockets.get(wsId);
 			if (!existing) return;
-			if (action === 'send') {
+			if (action === 'ws_send' || action === 'send') {
 				try {
 					existing.send(payload.data as string | ArrayBuffer | ArrayBufferView);
 				} catch {
 					// ignore send on closing socket
 				}
-			} else if (action === 'close') {
-				upstreamSockets.delete(socketId);
+			} else if (action === 'ws_close' || action === 'close') {
+				upstreamSockets.delete(wsId);
 				try {
 					existing.close(
 						typeof payload.code === 'number' ? payload.code : 1000,
@@ -730,7 +732,12 @@ export function attachRemoteWorkerServer(
 										: undefined;
 								void runServerFetch(targetUrl, { method, headers, body })
 									.then(async (res) => {
+										if (closed) return;
+										if (!res.ok) {
+											throw new Error(`HTTP ${res.status} for ${targetUrl}`);
+										}
 										const text = await res.text();
+										if (closed) return;
 										runtime.handleMessage(
 											encodeWireFrame(WIRE_OP.CUSTOM, {
 												kind: 'FETCH_RESOURCE_RESULT',
@@ -743,6 +750,7 @@ export function attachRemoteWorkerServer(
 										);
 									})
 									.catch((err) => {
+										if (closed) return;
 										runtime.handleMessage(
 											encodeWireFrame(WIRE_OP.CUSTOM, {
 												kind: 'FETCH_RESOURCE_RESULT',
@@ -770,7 +778,9 @@ export function attachRemoteWorkerServer(
 										: undefined;
 								void runServerFetch(targetUrl, { method, headers, body })
 									.then(async (res) => {
+										if (closed) return;
 										const ab = await res.arrayBuffer();
+										if (closed) return;
 										const hdrObj: Record<string, string> = {};
 										res.headers.forEach((val, key) => {
 											hdrObj[key.toLowerCase()] = val;
@@ -791,6 +801,7 @@ export function attachRemoteWorkerServer(
 										);
 									})
 									.catch((err) => {
+										if (closed) return;
 										runtime.handleMessage(
 											encodeWireFrame(WIRE_OP.CUSTOM, {
 												kind: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -804,6 +815,9 @@ export function attachRemoteWorkerServer(
 									});
 								return;
 							}
+							if (kind === 'FETCH_STREAM_ABORT') {
+								return;
+							}
 						}
 					} catch {
 						// forward unparsed binary frame verbatim
@@ -811,9 +825,18 @@ export function attachRemoteWorkerServer(
 					sendToClient(buf);
 					return;
 				}
+				if (
+					frame &&
+					typeof frame === 'object' &&
+					(frame as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
+				) {
+					handleWsCmd(frame as Record<string, unknown>);
+					return;
+				}
 				sendToClient(frame);
 			},
 			{
+				useWireFetch: true,
 				onGuestRaf: (tabId: string) => {
 					const effectiveTabId = tabId || activeTabId;
 					if (rafDetector.recordRaf(effectiveTabId).triggered) {
@@ -875,7 +898,7 @@ export function attachRemoteWorkerServer(
 						tabId,
 						url: finalUrl,
 						html,
-						cookies: session.getDocumentCookies(finalUrl),
+						initialCookies: session.getDocumentCookies(finalUrl),
 						initialLocalStorage: origin
 							? session.getOriginStorage('local', origin)
 							: {},

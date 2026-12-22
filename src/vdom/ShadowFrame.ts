@@ -2413,7 +2413,7 @@ export class ShadowFrame {
 			url: nextUrl,
 			initialCookies: this.currentCookies,
 			...(initialLocalStorage ? { initialLocalStorage } : {}),
-			...(snapshot.state !== undefined ? { state: snapshot.state } : {}),
+			...(snapshot.state !== undefined ? { ssrState: snapshot.state } : {}),
 		});
 
 		const endMs =
