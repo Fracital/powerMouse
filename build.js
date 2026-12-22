@@ -2105,6 +2105,13 @@ const builds = [
 		platform: 'node',
 		outExtension: { '.js': '.mjs' },
 	},
+	{
+		entryPoints: { 'remote-worker-server': 'src/vdom/remoteWorkerServer.ts' },
+		format: 'esm',
+		platform: 'node',
+		outExtension: { '.js': '.mjs' },
+		external: ['ws', 'node:*'],
+	},
 ];
 
 /**

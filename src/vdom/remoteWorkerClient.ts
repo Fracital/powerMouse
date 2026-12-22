@@ -1,0 +1,262 @@
+import type { PoolWorkerLike, PoolWorkerMessageEvent } from './WorkerPool';
+
+const REMOTE_SESSION_STORAGE_KEY = 'stomp-remote-session-id';
+let fallbackSessionId: string | null = null;
+
+function generateSessionId(): string {
+	try {
+		if (
+			typeof crypto !== 'undefined' &&
+			typeof crypto.randomUUID === 'function'
+		) {
+			return crypto.randomUUID();
+		}
+	} catch {
+		// fall back to Math.random
+	}
+	return `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Returns the persistent Remote Worker session id stored in `localStorage`
+ * (or an in-memory fallback when storage is unavailable).
+ */
+export function getRemoteSessionId(): string {
+	try {
+		if (typeof localStorage !== 'undefined') {
+			const existing = localStorage.getItem(REMOTE_SESSION_STORAGE_KEY);
+			if (existing && /^[a-zA-Z0-9._-]{4,128}$/.test(existing)) {
+				return existing;
+			}
+			const created = generateSessionId();
+			localStorage.setItem(REMOTE_SESSION_STORAGE_KEY, created);
+			return created;
+		}
+	} catch {
+		// storage blocked or unavailable
+	}
+	if (!fallbackSessionId) {
+		fallbackSessionId = generateSessionId();
+	}
+	return fallbackSessionId;
+}
+
+function buildRemoteWsUrl(baseUrl: string, sessionId: string): string {
+	try {
+		const baseHref =
+			typeof location !== 'undefined' ? location.href : 'http://127.0.0.1/';
+		const parsed = new URL(baseUrl, baseHref);
+		if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+		else if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+		if (!parsed.searchParams.has('session')) {
+			parsed.searchParams.set('session', sessionId);
+		}
+		return parsed.href;
+	} catch {
+		const sep = baseUrl.includes('?') ? '&' : '?';
+		return `${baseUrl}${sep}session=${encodeURIComponent(sessionId)}`;
+	}
+}
+
+export interface RemoteWorkerClientOptions {
+	sessionId?: string;
+	WebSocketImpl?: typeof WebSocket;
+}
+
+/**
+ * `PoolWorkerLike` adapter that runs `VdomWorkerRuntime` on a remote server
+ * over a binary WebSocket (for example `/_rw` through holyWisp) while keeping
+ * `ShadowFrame`'s `WireProtocol` contract identical to a local Web Worker.
+ */
+export class RemoteWorkerClient implements PoolWorkerLike {
+	readonly sessionId: string;
+	readonly url: string;
+	private readonly ws: WebSocket;
+	private readonly pending: Array<ArrayBuffer | ArrayBufferView | string> = [];
+	private readonly messageListeners = new Set<
+		(ev: PoolWorkerMessageEvent) => void
+	>();
+	private readonly errorListeners = new Set<(ev: Event) => void>();
+	private closed = false;
+	onmessage: ((ev: PoolWorkerMessageEvent) => void) | null = null;
+	onerror: ((ev: Event) => void) | null = null;
+
+	constructor(
+		remoteWorkerUrl: string,
+		options: RemoteWorkerClientOptions = {},
+	) {
+		this.sessionId = options.sessionId || getRemoteSessionId();
+		this.url = buildRemoteWsUrl(remoteWorkerUrl, this.sessionId);
+		const WS = options.WebSocketImpl ?? WebSocket;
+		this.ws = new WS(this.url);
+		this.ws.binaryType = 'arraybuffer';
+		this.ws.addEventListener('open', () => {
+			if (this.closed) {
+				try {
+					this.ws.close(1000, 'disposed');
+				} catch {
+					// already closed
+				}
+				return;
+			}
+			while (this.pending.length > 0 && this.ws.readyState === WS.OPEN) {
+				const frame = this.pending.shift()!;
+				try {
+					this.ws.send(frame as ArrayBufferLike | ArrayBufferView | string);
+				} catch {
+					break;
+				}
+			}
+		});
+		this.ws.addEventListener('message', (ev: MessageEvent) => {
+			if (this.closed) return;
+			const wrapped: PoolWorkerMessageEvent = {
+				siteKey: '',
+				data: ev.data,
+				message: ev.data,
+				ports: [],
+			};
+			try {
+				this.onmessage?.(wrapped);
+			} catch {
+				// isolate listener error
+			}
+			for (const listener of this.messageListeners) {
+				try {
+					listener(wrapped);
+				} catch {
+					// isolate listener error
+				}
+			}
+		});
+		this.ws.addEventListener('error', (ev: Event) => {
+			if (this.closed) return;
+			try {
+				this.onerror?.(ev);
+			} catch {
+				// isolate listener error
+			}
+			for (const listener of this.errorListeners) {
+				try {
+					listener(ev);
+				} catch {
+					// isolate listener error
+				}
+			}
+		});
+	}
+
+	postMessage(message: unknown, _transfer?: Transferable[]): void {
+		if (this.closed) return;
+		let payload: ArrayBuffer | ArrayBufferView | string | null = null;
+		const candidate =
+			message &&
+			typeof message === 'object' &&
+			'__stompTabId' in message &&
+			'data' in message
+				? (message as { data: unknown }).data
+				: message;
+		if (candidate instanceof ArrayBuffer) {
+			payload = candidate;
+		} else if (ArrayBuffer.isView(candidate)) {
+			payload = new Uint8Array(
+				candidate.buffer,
+				candidate.byteOffset,
+				candidate.byteLength,
+			);
+		} else if (candidate && typeof candidate === 'object') {
+			// Skip OffscreenCanvas transfer messages over WebSocket.
+			if ('offscreen' in candidate) return;
+			try {
+				payload = JSON.stringify(candidate);
+			} catch {
+				return;
+			}
+		} else if (typeof candidate === 'string') {
+			payload = candidate;
+		}
+		if (payload === null) return;
+		if (this.ws.readyState === 1 /* OPEN */) {
+			try {
+				this.ws.send(payload as ArrayBufferLike | ArrayBufferView | string);
+			} catch {
+				// ignore send failure on closing socket
+			}
+		} else if (this.ws.readyState === 0 /* CONNECTING */) {
+			this.pending.push(payload);
+		}
+	}
+
+	addEventListener(
+		type: 'message',
+		listener: (ev: PoolWorkerMessageEvent) => void,
+	): void;
+	addEventListener(type: 'error', listener: (ev: Event) => void): void;
+	addEventListener(
+		type: string,
+		listener:
+			| ((ev: PoolWorkerMessageEvent) => void)
+			| ((ev: Event) => void)
+			| EventListener,
+	): void;
+	addEventListener(
+		type: string,
+		listener:
+			| ((ev: PoolWorkerMessageEvent) => void)
+			| ((ev: Event) => void)
+			| EventListener,
+	): void {
+		if (type === 'message') {
+			this.messageListeners.add(
+				listener as (ev: PoolWorkerMessageEvent) => void,
+			);
+		} else if (type === 'error') {
+			this.errorListeners.add(listener as (ev: Event) => void);
+		}
+	}
+
+	removeEventListener(
+		type: 'message',
+		listener: (ev: PoolWorkerMessageEvent) => void,
+	): void;
+	removeEventListener(type: 'error', listener: (ev: Event) => void): void;
+	removeEventListener(
+		type: string,
+		listener:
+			| ((ev: PoolWorkerMessageEvent) => void)
+			| ((ev: Event) => void)
+			| EventListener,
+	): void;
+	removeEventListener(
+		type: string,
+		listener:
+			| ((ev: PoolWorkerMessageEvent) => void)
+			| ((ev: Event) => void)
+			| EventListener,
+	): void {
+		if (type === 'message') {
+			this.messageListeners.delete(
+				listener as (ev: PoolWorkerMessageEvent) => void,
+			);
+		} else if (type === 'error') {
+			this.errorListeners.delete(listener as (ev: Event) => void);
+		}
+	}
+
+	close(): void {
+		this.terminate();
+	}
+
+	terminate(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.pending.length = 0;
+		this.messageListeners.clear();
+		this.errorListeners.clear();
+		try {
+			this.ws.close(1000, 'terminate');
+		} catch {
+			// already closed
+		}
+	}
+}

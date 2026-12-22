@@ -8710,6 +8710,8 @@ export class StompController extends EventTarget {
 			dedicated: isAdIsolation ? true : options.dedicated,
 			pool: options.pool ?? this.#shadowPool ?? undefined,
 			workerUrl,
+			remoteWorkerUrl: options.remoteWorkerUrl,
+			onExecutionMigrated: options.onExecutionMigrated,
 			fetchHtml,
 			fetchResource,
 			fetchBinaryResource,

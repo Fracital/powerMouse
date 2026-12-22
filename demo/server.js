@@ -571,6 +571,7 @@ const pageConfig = {
 					? { discovery: wispWebTransport }
 					: { url: wispWebTransport },
 	}),
+	remoteWorker: '/_rw',
 };
 // the built-in holyWisp's discovery document, on the wisp URL's origin where
 // the transport looks for it; a document that names no `url` would send the
@@ -1416,10 +1417,27 @@ if (dev) {
 	);
 }
 
+let remoteWorkerWss = null;
+try {
+	const { attachRemoteWorkerServer } =
+		await import('../dist/remote-worker-server.mjs');
+	if (typeof attachRemoteWorkerServer === 'function') {
+		const { WebSocketServer } = await import('ws');
+		remoteWorkerWss = new WebSocketServer({ noServer: true });
+		attachRemoteWorkerServer(remoteWorkerWss);
+	}
+} catch {
+	// Remote worker server bundle is not built yet; /_rw upgrades stay disabled.
+}
+
 const server = createServer(app);
 
 server.on('upgrade', (req, socket, head) => {
 	if (wisp && req.url.startsWith('/wisp/')) wisp.route(req, socket, head);
+	else if (remoteWorkerWss && req.url.startsWith('/_rw'))
+		remoteWorkerWss.handleUpgrade(req, socket, head, (ws) =>
+			remoteWorkerWss.emit('connection', ws, req),
+		);
 	else if (devSockets && req.url === '/__dev')
 		devSockets.handleUpgrade(req, socket, head, (ws) =>
 			devSockets.emit('connection', ws, req),

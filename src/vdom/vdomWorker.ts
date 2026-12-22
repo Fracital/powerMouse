@@ -18,6 +18,8 @@ import {
 	installHeapSuspendRuntime,
 	liftScopesForSuspend,
 	resumeHeap,
+	stampSsrNodeIds,
+	suspendHeap,
 	type ResumeHeapResult,
 	type SerializedHeapSnapshot,
 } from './HeapSuspend';
@@ -48,6 +50,8 @@ import { initVdomCoreWasm } from './vdomCoreWasm';
 import type { ForwardedViewportEvent } from './ViewportHost';
 import {
 	markVirtualEventTrusted,
+	serializeChildren,
+	serializeNode,
 	setDocumentPopoverHook,
 	setDocumentReconnectHooks,
 	VirtualCustomEvent,
@@ -348,6 +352,8 @@ export interface VdomWorkerRuntimeOptions {
 	ssrDeadlineMs?: number;
 	/** Called when server-side SSR execution exceeds its CPU/time budget. */
 	onSsrBudgetExceeded?: () => void;
+	/** Called whenever guest code invokes `requestAnimationFrame`. */
+	onGuestRaf?: (tabId: string) => void;
 }
 
 /**
@@ -3118,6 +3124,8 @@ export class VdomWorkerRuntime {
 	private readonly ssrSuspendMode: boolean;
 	private ssrDeadlineMs: number;
 	private readonly onSsrBudgetExceeded?: () => void;
+	private readonly onGuestRaf?: (tabId: string) => void;
+	private baselineGlobalKeys = new Set<string>();
 	private ssrBudgetExceeded = false;
 	private ssrMutationCount = 0;
 	private readonly executedScriptKeys = new Set<string>();
@@ -3347,6 +3355,7 @@ export class VdomWorkerRuntime {
 		this.ssrSuspendMode = options.ssrSuspendMode === true;
 		this.ssrDeadlineMs = options.ssrDeadlineMs ?? 0;
 		this.onSsrBudgetExceeded = options.onSsrBudgetExceeded;
+		this.onGuestRaf = options.onGuestRaf;
 	}
 
 	get realmInstance(): StompRealm | null {
@@ -3371,6 +3380,117 @@ export class VdomWorkerRuntime {
 
 	setSsrDeadline(deadlineMs: number): void {
 		this.ssrDeadlineMs = deadlineMs;
+	}
+
+	/**
+	 * Capture the current DOM HTML and resumable state payload so execution can
+	 * migrate from the server runtime into the browser runtime.
+	 */
+	exportMigrationSnapshot(): {
+		html: string;
+		state: StateHydratePayload;
+	} | null {
+		if (!this.doc || !this.realm) return null;
+		try {
+			stampSsrNodeIds(this.doc);
+		} catch {
+			// Continue with best-effort HTML/state export if stamping fails.
+		}
+		const html = this.doc.documentElement
+			? `<!doctype html>${serializeNode(this.doc.documentElement)}`
+			: serializeChildren(this.doc);
+		const executedScripts = this.getExecutedScriptKeys();
+		const globalObj = this.realm.globalThis as Record<string, unknown>;
+		const baseline = this.baselineGlobalKeys;
+
+		const readStorage = (
+			name: 'localStorage' | 'sessionStorage',
+		): Record<string, string> => {
+			const out: Record<string, string> = {};
+			const storage = globalObj[name] as
+				| {
+						length?: number;
+						key?: (index: number) => string | null;
+						getItem?: (k: string) => string | null;
+				  }
+				| undefined;
+			if (
+				!storage ||
+				typeof storage.key !== 'function' ||
+				typeof storage.getItem !== 'function'
+			) {
+				return out;
+			}
+			const len = typeof storage.length === 'number' ? storage.length : 0;
+			for (let i = 0; i < len; i++) {
+				const k = storage.key(i);
+				if (k === null) continue;
+				const v = storage.getItem(k);
+				if (v !== null) out[k] = String(v);
+			}
+			return out;
+		};
+
+		const globals: Record<string, unknown> = {};
+		for (const key of Object.keys(globalObj)) {
+			if (baseline.has(key)) continue;
+			let val: unknown;
+			try {
+				val = globalObj[key];
+			} catch {
+				continue;
+			}
+			if (val === undefined || typeof val === 'function') continue;
+			try {
+				globals[key] = JSON.parse(JSON.stringify(val));
+			} catch {
+				// Skip non-JSON-serializable globals in the plain fallback map.
+			}
+		}
+
+		let heapSnapshot: SerializedHeapSnapshot | undefined;
+		try {
+			heapSnapshot = suspendHeap({
+				globalObject: globalObj,
+				document: this.doc,
+				baselineGlobalKeys: baseline,
+				now: Date.now(),
+			});
+		} catch {
+			heapSnapshot = undefined;
+		}
+
+		const cookies: string[] = [];
+		const docObj = globalObj.document as { cookie?: string } | undefined;
+		const cookieStr =
+			typeof docObj?.cookie === 'string' && docObj.cookie
+				? docObj.cookie
+				: this.initialCookies;
+		if (cookieStr) {
+			for (const part of cookieStr.split(';')) {
+				const trimmed = part.trim();
+				if (trimmed) cookies.push(trimmed);
+			}
+		}
+
+		const state: StateHydratePayload = {
+			version: 1,
+			executedScripts,
+			globals,
+			storage: {
+				localStorage: readStorage('localStorage'),
+				sessionStorage: readStorage('sessionStorage'),
+			},
+			cookies,
+			pendingTimers: [],
+			...(heapSnapshot ? { heap: heapSnapshot } : {}),
+			stats: {
+				ssrMs: 0,
+				scriptsExecuted: executedScripts.length,
+				domMutations: this.ssrMutationCount,
+			},
+		};
+		return { html, state };
 	}
 
 	/**
@@ -5796,6 +5916,28 @@ export class VdomWorkerRuntime {
 			this.installLinkRelListSupportsPatch();
 			this.installPostMessageTransferPatch(g);
 			this.installSameOriginDocumentAdoptionPatch(g);
+			if (this.onGuestRaf && typeof g.requestAnimationFrame === 'function') {
+				const origRaf = g.requestAnimationFrame as (
+					cb: (ts: number) => void,
+				) => number;
+				const wrappedRaf = (cb: (ts: number) => void): number => {
+					if (!this.disposed) {
+						try {
+							this.onGuestRaf?.(this.tabId);
+						} catch {
+							// Ignore offload detector callback errors.
+						}
+					}
+					return origRaf.call(g, cb);
+				};
+				Object.defineProperty(g, 'requestAnimationFrame', {
+					value: wrappedRaf,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			}
+			this.baselineGlobalKeys = new Set(Object.keys(g));
 			if (this.origin === CHROME_WEB_STORE_ORIGIN) {
 				this.installWebStoreApi(g);
 			}

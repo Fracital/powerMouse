@@ -28,6 +28,7 @@ import {
 	type StateHydratePayload,
 	type WsHandoffPayload,
 } from './EdgeBundleClient';
+import { RemoteWorkerClient } from './remoteWorkerClient';
 import { buildViewportRequestHeaders } from './ResumableRuntime';
 import {
 	VdomWorkerRuntime,
@@ -263,6 +264,14 @@ export interface ShadowFrameOptions {
 	dedicated?: boolean;
 	/** Optional URL of the compiled `vdomWorker.js` bundle for real Web Workers. */
 	workerUrl?: string;
+	/** Optional remote WebSocket worker endpoint (for example `/_rw` through holyWisp). */
+	remoteWorkerUrl?: string;
+	/** Called when execution migrates from the remote worker to a local browser worker. */
+	onExecutionMigrated?: (info: {
+		reason: string;
+		url: string;
+		elapsedMs: number;
+	}) => void;
 	/** Force in-process VdomWorkerRuntime instead of spawning a Web Worker. */
 	inProcess?: boolean;
 	/** Custom document implementation for headless/Node hosts. */
@@ -1268,19 +1277,28 @@ export class ShadowFrame {
 	private currentCookies: string;
 	private historyEntries: string[] = [];
 	private historyIndex = -1;
-	private readonly pool: WorkerPool;
-	private readonly ownsPool: boolean;
+	private pool: WorkerPool;
+	private ownsPool: boolean;
 	private handle: WorkerTabHandle;
 	private worker: PoolWorkerLike | null;
 	private workerMessageListener: ((ev: PoolWorkerMessageEvent) => void) | null =
 		null;
-	private readonly useRealWorker: boolean;
+	private useRealWorker: boolean;
 	private readonly workerScope?: string;
+	private readonly resolvedWorkerUrl?: string;
+	private readonly remoteWorkerUrl?: string;
+	private remoteSidecar: RemoteWorkerClient | null = null;
+	private migratedToBrowser = false;
+	private readonly onExecutionMigrated?: (info: {
+		reason: string;
+		url: string;
+		elapsedMs: number;
+	}) => void;
 	private workerReady = false;
 	private hasLoadedHtml = false;
 	private blobCacheGen = 0;
-	private readonly dialogBuffer: SharedArrayBuffer | null;
-	private readonly syncLayoutBuffer: SharedArrayBuffer | null;
+	private dialogBuffer: SharedArrayBuffer | null;
+	private syncLayoutBuffer: SharedArrayBuffer | null;
 	private inProcessRuntime: VdomWorkerRuntime | null;
 	private readonly fetchHtml?: (
 		url: string,
@@ -1503,6 +1521,12 @@ export class ShadowFrame {
 		this.onAdSlot = options.onAdSlot;
 		this.onWillNavigate = options.onWillNavigate;
 		this.onDisposeCb = options.onDispose;
+		this.remoteWorkerUrl =
+			typeof options.remoteWorkerUrl === 'string' &&
+			options.remoteWorkerUrl.trim().length > 0
+				? options.remoteWorkerUrl.trim()
+				: undefined;
+		this.onExecutionMigrated = options.onExecutionMigrated;
 		this.resolveUrl = options.resolveUrl;
 		this.hostDocument = options.hostDocument;
 		this.onError = options.onError;
@@ -1628,15 +1652,24 @@ export class ShadowFrame {
 			!options.inProcess && typeof Worker === 'function'
 				? (options.workerUrl ?? defaultWorkerUrl())
 				: undefined;
+		this.resolvedWorkerUrl = resolvedWorkerUrl;
 		this.workerScope = deriveWorkerScope(resolvedWorkerUrl);
+		const hasRemoteWorker = Boolean(this.remoteWorkerUrl);
 		const useRealWorker =
-			!options.inProcess &&
-			typeof resolvedWorkerUrl === 'string' &&
-			resolvedWorkerUrl.length > 0 &&
-			typeof Worker === 'function';
+			hasRemoteWorker ||
+			(!options.inProcess &&
+				typeof resolvedWorkerUrl === 'string' &&
+				resolvedWorkerUrl.length > 0 &&
+				typeof Worker === 'function');
 		this.useRealWorker = useRealWorker;
 
-		if (options.pool) {
+		if (hasRemoteWorker) {
+			const remoteClient = new RemoteWorkerClient(this.remoteWorkerUrl!);
+			this.pool = new WorkerPool({
+				workerFactory: () => remoteClient as unknown as PoolWorkerLike,
+			});
+			this.ownsPool = true;
+		} else if (options.pool) {
 			this.pool = options.pool;
 			this.ownsPool = false;
 		} else {
@@ -1650,12 +1683,17 @@ export class ShadowFrame {
 
 		this.handle = this.pool.acquire(this.tabId, this.siteKeyValue, {
 			isolation: this.isolationValue,
-			dedicated: this.dedicatedValue,
+			dedicated: hasRemoteWorker ? true : this.dedicatedValue,
 			origin: this.originValue,
 		});
 		this.worker = this.pool.getWorker(this.tabId);
 
-		if (useRealWorker && this.worker) {
+		if (hasRemoteWorker && this.worker) {
+			this.inProcessRuntime = null;
+			this.dialogBuffer = null;
+			this.syncLayoutBuffer = null;
+			this.attachRealWorker(this.worker);
+		} else if (useRealWorker && this.worker) {
 			this.inProcessRuntime = null;
 			this.dialogBuffer = allocateDialogBuffer();
 			this.syncLayoutBuffer = allocateLayoutBuffer();
@@ -2179,7 +2217,9 @@ export class ShadowFrame {
 		} else if (typeof worker.onMessage === 'function') {
 			worker.onMessage(listener);
 		}
-		sendWasmModulesToWorker(this.handle, this.tabId, this.workerScope);
+		if (!(worker instanceof RemoteWorkerClient)) {
+			sendWasmModulesToWorker(this.handle, this.tabId, this.workerScope);
+		}
 		this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
 		if (this.dialogBuffer) {
 			this.handle.postMessage({
@@ -2196,6 +2236,196 @@ export class ShadowFrame {
 			});
 		}
 		this.startWorkerHeartbeat();
+	}
+
+	private handleMigrateToBrowser(payload: Record<string, unknown>): void {
+		if (this.migratedToBrowser || this.disposed) return;
+		const startMs =
+			typeof performance !== 'undefined' &&
+			typeof performance.now === 'function'
+				? performance.now()
+				: Date.now();
+		const snapshot =
+			payload.snapshot && typeof payload.snapshot === 'object'
+				? (payload.snapshot as Record<string, unknown>)
+				: {};
+		const nextUrl =
+			typeof snapshot.url === 'string' && snapshot.url
+				? snapshot.url
+				: typeof payload.url === 'string' && payload.url
+					? payload.url
+					: this.urlValue;
+		const nextOrigin = originOf(nextUrl);
+		const nextSiteKey = extractSchemefulSite(nextUrl);
+		const snapshotHtml = typeof snapshot.html === 'string' ? snapshot.html : '';
+		const snapshotCookies =
+			typeof snapshot.cookies === 'string' ? snapshot.cookies : undefined;
+		const snapshotLocalStorage =
+			snapshot.localStorage &&
+			typeof snapshot.localStorage === 'object' &&
+			!Array.isArray(snapshot.localStorage)
+				? (snapshot.localStorage as Record<string, unknown>)
+				: null;
+
+		this.stopWorkerHeartbeat();
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = null;
+
+		const oldWorker = this.worker;
+		if (oldWorker && this.workerMessageListener) {
+			oldWorker.removeEventListener?.('message', this.workerMessageListener);
+			this.workerMessageListener = null;
+		}
+		if (oldWorker && this.workerErrorListener) {
+			(
+				oldWorker as PoolWorkerLike & {
+					removeEventListener?: (
+						type: string,
+						fn: (ev: unknown) => void,
+					) => void;
+				}
+			).removeEventListener?.('error', this.workerErrorListener);
+			this.workerErrorListener = null;
+		}
+
+		// Keep the RemoteWorkerClient alive as a sidecar so server-side
+		// Workers/ServiceWorkers and cookie/storage sync continue running.
+		if (oldWorker instanceof RemoteWorkerClient) {
+			this.remoteSidecar = oldWorker;
+			const sidecarListener = (ev: PoolWorkerMessageEvent) => {
+				if (this.disposed) return;
+				const raw = ev.data;
+				if (!isWireFrame(raw)) return;
+				let decoded: { opcode: WireOpcode; payload: Record<string, unknown> };
+				try {
+					decoded = decodeWireFrame<Record<string, unknown>>(raw);
+				} catch {
+					return;
+				}
+				if (decoded.opcode !== WIRE_OP.CUSTOM || !decoded.payload) return;
+				const kind =
+					typeof decoded.payload.kind === 'string'
+						? decoded.payload.kind
+						: typeof decoded.payload.type === 'string'
+							? decoded.payload.type
+							: '';
+				if (kind === 'COOKIE_CHANGE') {
+					const cookie =
+						typeof decoded.payload.cookie === 'string'
+							? decoded.payload.cookie
+							: '';
+					const rawCookie =
+						typeof decoded.payload.rawCookie === 'string'
+							? decoded.payload.rawCookie
+							: undefined;
+					this.currentCookies = cookie;
+					this.onCookieChange?.(cookie, rawCookie);
+				} else if (kind === 'LOCAL_STORAGE_CHANGE') {
+					const lsOrigin =
+						typeof decoded.payload.origin === 'string' && decoded.payload.origin
+							? decoded.payload.origin
+							: this.originValue;
+					const lsKey =
+						typeof decoded.payload.key === 'string'
+							? decoded.payload.key
+							: null;
+					const lsVal =
+						typeof decoded.payload.value === 'string'
+							? decoded.payload.value
+							: null;
+					if (lsOrigin && lsOrigin !== 'null') {
+						this.recordLocalStorageEntry(lsOrigin, lsKey, lsVal);
+						this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
+					}
+				} else if (kind === 'REMOTE_WORKER_MESSAGE') {
+					if (!this.disposed) {
+						this.sendToWorker(WIRE_OP.CUSTOM, decoded.payload);
+					}
+				} else if (kind === 'REMOTE_WORKER_ERROR') {
+					const msg =
+						typeof decoded.payload.message === 'string'
+							? decoded.payload.message
+							: 'Remote worker error';
+					this.onError?.(new Error(msg));
+				}
+			};
+			this.remoteSidecar.addEventListener('message', sidecarListener);
+		}
+
+		this.migratedToBrowser = true;
+		this.urlValue = nextUrl;
+		this.originValue = nextOrigin;
+		this.siteKeyValue = nextSiteKey;
+		this.viewport.setBaseUrl(nextUrl);
+		if (snapshotCookies !== undefined) {
+			this.currentCookies = snapshotCookies;
+		}
+		if (snapshotLocalStorage && nextOrigin && nextOrigin !== 'null') {
+			for (const [k, v] of Object.entries(snapshotLocalStorage)) {
+				if (typeof v === 'string') {
+					this.recordLocalStorageEntry(nextOrigin, k, v);
+				}
+			}
+		}
+
+		const canSpawnWebWorker =
+			typeof Worker === 'function' &&
+			typeof this.resolvedWorkerUrl === 'string' &&
+			this.resolvedWorkerUrl.length > 0;
+		if (canSpawnWebWorker) {
+			const localWorkerUrl = this.resolvedWorkerUrl!;
+			this.pool = new WorkerPool({
+				workerFactory: () =>
+					new Worker(localWorkerUrl) as unknown as PoolWorkerLike,
+			});
+			this.ownsPool = true;
+			this.handle = this.pool.acquire(this.tabId, this.siteKeyValue, {
+				isolation: this.isolationValue,
+				dedicated: true,
+				origin: this.originValue,
+			});
+			this.worker = this.pool.getWorker(this.tabId);
+			this.inProcessRuntime = null;
+			this.useRealWorker = true;
+			this.dialogBuffer = allocateDialogBuffer();
+			this.syncLayoutBuffer = allocateLayoutBuffer();
+			if (this.syncLayoutBuffer) {
+				this.viewport.setSyncLayoutActive(true);
+			}
+			if (this.worker) {
+				this.attachRealWorker(this.worker);
+			}
+		} else {
+			this.worker = null;
+			this.useRealWorker = false;
+			this.dialogBuffer = null;
+			this.syncLayoutBuffer = null;
+			this.inProcessRuntime = this.createInProcessRuntime();
+			this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
+		}
+
+		const initialLocalStorage = this.readOriginLocalStorageSeed(
+			this.originValue,
+		);
+		this.hasLoadedHtml = true;
+		this.sendToWorker(WIRE_OP.LOAD_HTML, {
+			html: snapshotHtml,
+			url: nextUrl,
+			initialCookies: this.currentCookies,
+			...(initialLocalStorage ? { initialLocalStorage } : {}),
+			...(snapshot.state !== undefined ? { state: snapshot.state } : {}),
+		});
+
+		const endMs =
+			typeof performance !== 'undefined' &&
+			typeof performance.now === 'function'
+				? performance.now()
+				: Date.now();
+		this.onExecutionMigrated?.({
+			reason: String(payload.reason || 'raf-loop'),
+			url: nextUrl,
+			elapsedMs: Math.round(endMs - startMs),
+		});
 	}
 
 	private handleWorkerCrash(error: Error): void {
@@ -2744,6 +2974,46 @@ export class ShadowFrame {
 			);
 			this.viewport.setRenderBlocked(false);
 			this.setLoading(false);
+			return;
+		}
+		if (this.remoteWorkerUrl && !this.migratedToBrowser) {
+			const prevUrl = this.urlValue;
+			this.onWillNavigate?.(url, Boolean(init?.userInitiated));
+			for (const pending of this.pendingEvals.values()) {
+				pending.reject(new Error('ShadowFrame navigated'));
+			}
+			this.pendingEvals.clear();
+			this.clearPreloadedEdgeResources();
+			this.activeBundleManifest.clear();
+			this.activeBundleManifestReceived = false;
+			this.flushManifestWaiters(true);
+			this.pendingWsHandoffs.clear();
+			this.acceptedReadyMeta = null;
+			this.rejectedReadyReason = null;
+			this.clearAssetBlobCache();
+			this.urlValue = trimmed;
+			this.originValue = originOf(trimmed);
+			this.siteKeyValue = extractSchemefulSite(trimmed);
+			this.viewport.setBaseUrl(trimmed);
+			this.recordHistory(trimmed, historyMode);
+			if (trimmed !== prevUrl) {
+				this.onUrlChange?.(
+					trimmed,
+					historyMode === 'replace' ? { replace: true } : undefined,
+				);
+			}
+			this.setLoading(true);
+			this.sendToWorker(WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				type: 'REMOTE_NAVIGATE',
+				tabId: this.tabId,
+				url: trimmed,
+				method: init?.method,
+				body: init?.body,
+				headers: init?.headers,
+				contentType:
+					init?.headers?.['content-type'] ?? init?.headers?.['Content-Type'],
+			});
 			return;
 		}
 		if (!this.fetchHtml && !this.edgeBundleClient) {
@@ -3994,6 +4264,14 @@ export class ShadowFrame {
 			this.workerErrorListener = null;
 		}
 		this.worker = null;
+		if (this.remoteSidecar) {
+			try {
+				this.remoteSidecar.terminate();
+			} catch {
+				// Ignore remote sidecar close errors during dispose.
+			}
+			this.remoteSidecar = null;
+		}
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
 			this.inProcessRuntime = null;
@@ -6056,6 +6334,8 @@ export class ShadowFrame {
 						}
 						this.onUrlChange?.(nextUrl, { replace });
 					}
+				} else if (customKind === 'MIGRATE_TO_BROWSER') {
+					this.handleMigrateToBrowser(frame.payload);
 				} else if (customKind === 'COOKIE_CHANGE') {
 					const cookie =
 						typeof frame.payload.cookie === 'string'

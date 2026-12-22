@@ -468,3 +468,6 @@ export {
 	markNativePrototype,
 	nativeToStringFor,
 } from './nativeSpoof';
+
+export { getRemoteSessionId, RemoteWorkerClient } from './remoteWorkerClient';
+export type { RemoteWorkerClientOptions } from './remoteWorkerClient';

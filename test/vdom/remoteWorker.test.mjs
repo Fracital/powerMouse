@@ -1,0 +1,474 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after, before } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import WebSocket, { WebSocketServer } from 'ws';
+
+let tmpDir;
+let rwServer;
+let rwClient;
+let wire;
+
+before(async () => {
+	tmpDir = mkdtempSync(join(tmpdir(), 'stomp-rw-test-'));
+	const serverOut = join(tmpDir, 'remoteWorkerServer.mjs');
+	const clientOut = join(tmpDir, 'remoteWorkerClient.mjs');
+	const wireOut = join(tmpDir, 'WireProtocol.mjs');
+
+	await Promise.all([
+		esbuild.build({
+			entryPoints: ['src/vdom/remoteWorkerServer.ts'],
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			outfile: serverOut,
+			logLevel: 'silent',
+		}),
+		esbuild.build({
+			entryPoints: ['src/vdom/remoteWorkerClient.ts'],
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			outfile: clientOut,
+			logLevel: 'silent',
+		}),
+		esbuild.build({
+			entryPoints: ['src/vdom/WireProtocol.ts'],
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			outfile: wireOut,
+			logLevel: 'silent',
+		}),
+	]);
+
+	rwServer = await import(pathToFileURL(serverOut).href);
+	rwClient = await import(pathToFileURL(clientOut).href);
+	wire = await import(pathToFileURL(wireOut).href);
+});
+
+after(() => {
+	if (tmpDir) {
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+function toArrayBuffer(data) {
+	if (data instanceof ArrayBuffer) return data;
+	if (ArrayBuffer.isView(data)) {
+		const copy = new Uint8Array(data.byteLength);
+		copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+		return copy.buffer;
+	}
+	return null;
+}
+
+function waitForFrame(client, predicate, timeoutMs = 5000) {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			client.removeEventListener('message', onMsg);
+			reject(
+				new Error(`Timed out waiting for wire frame after ${timeoutMs}ms`),
+			);
+		}, timeoutMs);
+		const onMsg = (ev) => {
+			const buf = toArrayBuffer(ev.data);
+			if (!buf) return;
+			let decoded;
+			try {
+				decoded = wire.decodeWireFrame(buf);
+			} catch {
+				return;
+			}
+			if (predicate(decoded)) {
+				clearTimeout(timer);
+				client.removeEventListener('message', onMsg);
+				resolve(decoded);
+			}
+		};
+		client.addEventListener('message', onMsg);
+	});
+}
+
+async function listenServer(server) {
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const addr = server.address();
+	return `http://127.0.0.1:${addr.port}`;
+}
+
+async function closeServer(server) {
+	await new Promise((resolve) => server.close(() => resolve()));
+}
+
+test('RemoteSessionStore cookie jar handles HttpOnly, domain, path, and expiry', () => {
+	const store = new rwServer.RemoteSessionStore(60_000);
+	try {
+		const session = store.getOrCreate('session-cookie-test');
+		assert.equal(session.id, 'session-cookie-test');
+
+		// Host-only cookie on /app
+		session.applySetCookie(
+			'https://app.example.test/app/home',
+			'theme=dark; Path=/app',
+		);
+		// HttpOnly cookie should be sent on HTTP requests but hidden from document.cookie
+		session.applySetCookie(
+			'https://app.example.test/app/home',
+			'sid=secret123; Path=/; HttpOnly',
+		);
+		// Domain cookie visible to subdomains
+		session.applySetCookie(
+			'https://app.example.test/',
+			'shared=yes; Domain=.example.test; Path=/',
+		);
+		// Secure cookie must not match http://
+		session.applySetCookie(
+			'https://app.example.test/',
+			'tls=only; Secure; Path=/',
+		);
+		// Expired cookie should be dropped
+		session.applySetCookie(
+			'https://app.example.test/',
+			'old=gone; Path=/; Max-Age=0',
+		);
+
+		const reqApp = session.getRequestCookies(
+			'https://app.example.test/app/page',
+		);
+		assert.match(reqApp, /\btheme=dark\b/);
+		assert.match(reqApp, /\bsid=secret123\b/);
+		assert.match(reqApp, /\bshared=yes\b/);
+		assert.match(reqApp, /\btls=only\b/);
+		assert.doesNotMatch(reqApp, /\bold=gone\b/);
+
+		const docApp = session.getDocumentCookies(
+			'https://app.example.test/app/page',
+		);
+		assert.match(docApp, /\btheme=dark\b/);
+		assert.doesNotMatch(docApp, /\bsid=secret123\b/);
+		assert.match(docApp, /\bshared=yes\b/);
+
+		const reqOtherPath = session.getRequestCookies(
+			'https://app.example.test/other',
+		);
+		assert.doesNotMatch(reqOtherPath, /\btheme=dark\b/);
+		assert.match(reqOtherPath, /\bsid=secret123\b/);
+
+		const reqSubdomain = session.getRequestCookies(
+			'https://sub.example.test/index',
+		);
+		assert.match(reqSubdomain, /\bshared=yes\b/);
+		assert.doesNotMatch(reqSubdomain, /\btheme=dark\b/);
+		assert.doesNotMatch(reqSubdomain, /\bsid=secret123\b/);
+
+		const reqInsecure = session.getRequestCookies(
+			'http://app.example.test/app/page',
+		);
+		assert.doesNotMatch(reqInsecure, /\btls=only\b/);
+
+		// Removing an existing cookie via Max-Age=0 deletes it from the jar
+		session.applySetCookie(
+			'https://app.example.test/app/home',
+			'theme=; Path=/app; Max-Age=0',
+		);
+		assert.doesNotMatch(
+			session.getRequestCookies('https://app.example.test/app/page'),
+			/\btheme=/,
+		);
+	} finally {
+		store.dispose();
+	}
+});
+
+test('RemoteSessionStore persists localStorage and sessionStorage per origin', () => {
+	const store = new rwServer.RemoteSessionStore(60_000);
+	try {
+		const session = store.getOrCreate('session-storage-test');
+		const originA = 'https://a.example.test';
+		const originB = 'https://b.example.test';
+
+		session.setStorageItem('local', originA, 'token', 'alpha');
+		session.setStorageItem('local', originA, 'mode', 'compact');
+		session.setStorageItem('local', originB, 'token', 'beta');
+		session.setStorageItem('session', originA, 'draft', 'hello');
+
+		assert.deepEqual(session.getOriginStorage('local', originA), {
+			token: 'alpha',
+			mode: 'compact',
+		});
+		assert.deepEqual(session.getOriginStorage('local', originB), {
+			token: 'beta',
+		});
+		assert.deepEqual(session.getOriginStorage('session', originA), {
+			draft: 'hello',
+		});
+
+		// Deleting a single key removes only that key
+		session.setStorageItem('local', originA, 'mode', null);
+		assert.deepEqual(session.getOriginStorage('local', originA), {
+			token: 'alpha',
+		});
+
+		// Clearing with null key removes the origin map
+		session.setStorageItem('session', originA, null, null);
+		assert.deepEqual(session.getOriginStorage('session', originA), {});
+
+		// Re-fetching by the same session id returns the persisted state
+		const same = store.getOrCreate('session-storage-test');
+		assert.deepEqual(same.getOriginStorage('local', originA), {
+			token: 'alpha',
+		});
+	} finally {
+		store.dispose();
+	}
+});
+
+test('RafLoopDetector triggers once per navigation after threshold in window', async () => {
+	assert.equal(
+		typeof rwServer.RafLoopDetector,
+		'function',
+		'RafLoopDetector should be exported from src/vdom/remoteWorkerServer.ts',
+	);
+	const detector = new rwServer.RafLoopDetector(80, 3);
+	const tabId = 'tab-raf-1';
+
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+	assert.equal(detector.recordRaf(tabId).triggered, true);
+	// Should fire only once per navigation
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+
+	// Reset allows triggering again on a new navigation
+	detector.reset(tabId);
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+	await new Promise((r) => setTimeout(r, 110)); // outside 80ms window
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+	assert.equal(detector.recordRaf(tabId).triggered, false);
+	assert.equal(detector.recordRaf(tabId).triggered, true);
+});
+
+test('ServerWorkerHost spawns workers, relays messages, and terminates cleanly', async () => {
+	assert.equal(
+		typeof rwServer.ServerWorkerHost,
+		'function',
+		'ServerWorkerHost should be exported from src/vdom/remoteWorkerServer.ts',
+	);
+	const replies = [];
+	const host = new rwServer.ServerWorkerHost((ev) => {
+		replies.push(ev);
+	});
+
+	const workerId = 'worker-echo-1';
+	const script = `
+		self.onmessage = (ev) => {
+			self.postMessage({ echoed: ev.data.value * 2, label: ev.data.label });
+		};
+	`;
+	host.spawnWorker(workerId, 'https://example.com/worker.js', script, 'worker');
+	host.postToWorker(workerId, { value: 21, label: 'ok' });
+
+	const deadline = Date.now() + 2000;
+	while (replies.length === 0 && Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	assert.equal(replies.length, 1);
+	assert.equal(replies[0].workerId, workerId);
+	assert.equal(replies[0].kind, 'worker');
+	assert.deepEqual(replies[0].data, { echoed: 42, label: 'ok' });
+
+	host.terminateWorker(workerId);
+	host.postToWorker(workerId, { value: 1, label: 'after-terminate' });
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(replies.length, 1);
+});
+
+test('RemoteWorkerServer + RemoteWorkerClient WebSocket round-trip, persistence, and server worker', async () => {
+	const seenCookies = [];
+	const fixtureServer = createServer((req, res) => {
+		seenCookies.push({ url: req.url, cookie: req.headers.cookie || '' });
+		if (req.url === '/page') {
+			res.writeHead(200, {
+				'content-type': 'text/html; charset=utf-8',
+				'set-cookie': [
+					'rw_sid=server-cookie-ok; Path=/; HttpOnly',
+					'rw_pub=visible; Path=/',
+				],
+			});
+			res.end(`<!doctype html>
+<html>
+<head><title>Remote Fixture</title></head>
+<body>
+  <main id="app">hello from remote</main>
+  <script>
+    localStorage.setItem('rw_key', 'persisted-value');
+    const el = document.getElementById('app');
+    if (el) el.setAttribute('data-cookie', document.cookie);
+  </script>
+</body>
+</html>`);
+			return;
+		}
+		res.writeHead(404);
+		res.end('not found');
+	});
+
+	const rwHttpServer = createServer((req, res) => {
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const wss = new WebSocketServer({ noServer: true });
+	const store = rwServer.attachRemoteWorkerServer(wss);
+	rwHttpServer.on('upgrade', (req, socket, head) => {
+		if ((req.url || '').startsWith('/_rw')) {
+			wss.handleUpgrade(req, socket, head, (ws) => {
+				wss.emit('connection', ws, req);
+			});
+		} else {
+			socket.destroy();
+		}
+	});
+
+	const fixtureBase = await listenServer(fixtureServer);
+	const rwBase = await listenServer(rwHttpServer);
+	const rwWsUrl = rwBase.replace(/^http:/, 'ws:') + '/_rw';
+	const sessionId = 'e2e-remote-session-1';
+	const fixtureOrigin = new URL(fixtureBase).origin;
+	const fixturePageUrl = `${fixtureBase}/page`;
+
+	let client1;
+	let client2;
+	try {
+		client1 = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId,
+			WebSocketImpl: WebSocket,
+		});
+
+		const mutationsPromise = waitForFrame(
+			client1,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+
+		client1.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'tab-1',
+				url: 'about:blank',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		client1.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'tab-1',
+				url: fixturePageUrl,
+			}),
+		);
+
+		const mutFrame = await mutationsPromise;
+		assert.equal(mutFrame.opcode, wire.WIRE_OP.MUTATIONS);
+
+		// Wait briefly for inline script localStorage write to propagate to session store
+		const deadline = Date.now() + 2000;
+		while (Date.now() < deadline) {
+			const s = store.getOrCreate(sessionId);
+			if (
+				s.getOriginStorage('local', fixtureOrigin).rw_key === 'persisted-value'
+			) {
+				break;
+			}
+			await new Promise((r) => setTimeout(r, 25));
+		}
+
+		const persisted = store.getOrCreate(sessionId);
+		assert.match(
+			persisted.getRequestCookies(fixturePageUrl),
+			/\brw_sid=server-cookie-ok\b/,
+		);
+		assert.match(
+			persisted.getDocumentCookies(fixturePageUrl),
+			/\brw_pub=visible\b/,
+		);
+		assert.doesNotMatch(
+			persisted.getDocumentCookies(fixturePageUrl),
+			/\brw_sid=/,
+		);
+		assert.equal(
+			persisted.getOriginStorage('local', fixtureOrigin).rw_key,
+			'persisted-value',
+		);
+
+		client1.terminate();
+		client1 = null;
+
+		// Reconnect with same sessionId and verify cookies + localStorage persist
+		client2 = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId,
+			WebSocketImpl: WebSocket,
+		});
+		const secondMutations = waitForFrame(
+			client2,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+		client2.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'tab-2',
+				url: 'about:blank',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		client2.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'tab-2',
+				url: fixturePageUrl,
+			}),
+		);
+		await secondMutations;
+
+		assert.ok(seenCookies.length >= 2);
+		assert.match(seenCookies[1].cookie, /\brw_sid=server-cookie-ok\b/);
+
+		// Verify REMOTE_WORKER_SPAWN / REMOTE_WORKER_POST execute server-side
+		const workerMsgPromise = waitForFrame(
+			client2,
+			(f) =>
+				f.opcode === wire.WIRE_OP.CUSTOM &&
+				f.payload &&
+				(f.payload.kind === 'REMOTE_WORKER_MESSAGE' ||
+					f.payload.type === 'REMOTE_WORKER_MESSAGE'),
+			4000,
+		);
+		client2.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_WORKER_SPAWN',
+				tabId: 'tab-2',
+				workerId: 'rw-worker-1',
+				url: 'https://example.com/rw-worker-1.js',
+				code:
+					'self.onmessage = (e) => self.postMessage({ pong: e.data.ping });',
+			}),
+		);
+		client2.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_WORKER_POST',
+				tabId: 'tab-2',
+				workerId: 'rw-worker-1',
+				data: { ping: 'hello' },
+			}),
+		);
+		const workerReply = await workerMsgPromise;
+		assert.deepEqual(workerReply.payload.data, { pong: 'hello' });
+	} finally {
+		client1?.terminate();
+		client2?.terminate();
+		store.dispose();
+		wss.close();
+		await closeServer(rwHttpServer);
+		await closeServer(fixtureServer);
+	}
+});

@@ -118,6 +118,7 @@ const adblockToggle = $('adblock');
 const torToggle = $('tor');
 const javascriptToggle = $('javascript');
 const workerModeToggle = $('workerMode');
+const remoteModeToggle = $('remoteMode');
 const quickLoadToggle = $('quickLoad');
 const omni = $('omni');
 const mainForm = $('mainForm');
@@ -359,6 +360,7 @@ function safeStorageSet(storage, key, value) {
 // (`CFG.renderMode === 'shadow'` or `?engine=shadow`).
 const WORKER_MODE_KEY = 'stomp-demo:worker-mode';
 const LEGACY_WORKER_MODE_KEY = 'pm:workerMode';
+const REMOTE_MODE_KEY = 'stomp-demo:remote-mode';
 let WORKER_MODE = (() => {
 	try {
 		if (new URLSearchParams(location.search).get('engine') === 'shadow')
@@ -366,7 +368,14 @@ let WORKER_MODE = (() => {
 	} catch {}
 	return CFG.renderMode === 'shadow';
 })();
-const isShadowEngine = () => WORKER_MODE;
+let REMOTE_MODE = (() => {
+	try {
+		return UI_STORAGE.getItem(REMOTE_MODE_KEY) === '1';
+	} catch {}
+	return false;
+})();
+const isRemoteEngine = () => REMOTE_MODE;
+const isShadowEngine = () => WORKER_MODE || REMOTE_MODE;
 // Experimental server-side state resuming (PB_FLAG.SSR), separate from fast
 // /_pb network asset bundling. Stored via the same settings store as renderMode.
 const QUICK_LOAD_KEY = 'stomp-demo:quick-load';
@@ -2443,19 +2452,20 @@ function clearHotPrerenders() {
 }
 
 function startHotPrerender(rawUrl) {
-	if (
-		!isShadowEngine() ||
-		TOR_REQUESTED ||
-		OFFLINE ||
-		!controller ||
-		switchingPromise ||
-		typeof controller.createShadowFrame !== 'function'
-	) {
+	const useShadow = isShadowEngine();
+	if (TOR_REQUESTED || OFFLINE || !controller || switchingPromise) {
+		return;
+	}
+	if (useShadow && typeof controller.createShadowFrame !== 'function') {
+		return;
+	}
+	if (!useShadow && typeof controller.createFrame !== 'function') {
 		return;
 	}
 	const norm = normalizeUrl(rawUrl);
 	if (!norm || !/^https?:/i.test(norm) || hotPrerenders.has(norm)) return;
 	if (
+		useShadow &&
 		norm.startsWith('https://discord.com/') &&
 		typeof controller.prewarmShadowWebSocket === 'function'
 	) {
@@ -2478,10 +2488,16 @@ function startHotPrerender(rawUrl) {
 			} catch {}
 		}
 	}
-	const element = document.createElement('div');
+	const element = document.createElement(useShadow ? 'div' : 'iframe');
 	element.className = 'frame prerender-hot';
-	element.tabIndex = -1;
-	element.setAttribute('data-render-engine', 'shadow');
+	if (useShadow) {
+		element.tabIndex = -1;
+		element.setAttribute('data-render-engine', 'shadow');
+	} else {
+		element.setAttribute('data-native-realm', '');
+		element.title = 'Proxied page';
+		element.allow = FRAME_ALLOW;
+	}
 	// Keep opacity:0 instead of visibility:hidden/display:none so Discord's
 	// layout, WebSocket, and QR code SVG boot live at full viewport dimensions.
 	element.style.position = 'fixed';
@@ -2495,14 +2511,21 @@ function startHotPrerender(rawUrl) {
 	// Mount on document.body because #browser has display:none on the homepage;
 	// Discord needs full viewport dimensions to boot its WebSocket and QR SVG.
 	document.body.append(element);
-	element.addEventListener('keydown', onBrowserKey, true);
-	element.addEventListener('keydown', onShadowHostKey, true);
+	if (useShadow) {
+		element.addEventListener('keydown', onBrowserKey, true);
+		element.addEventListener('keydown', onShadowHostKey, true);
+	} else {
+		element.contentWindow?.addEventListener('keydown', onBrowserKey, true);
+	}
 	let boundTab = null;
-	const frame = createShadowTabFrame(element, () => boundTab, {
-		transparent: false,
-	});
+	const frame = useShadow
+		? createShadowTabFrame(element, () => boundTab, {
+				transparent: false,
+			})
+		: controller.createFrame(element);
 	const entry = {
 		url: norm,
+		isShadow: useShadow,
 		element,
 		frame,
 		createdAt: Date.now(),
@@ -2522,7 +2545,10 @@ function startHotPrerender(rawUrl) {
 	};
 	hotPrerenders.set(norm, entry);
 	try {
-		void frame.go(norm, { userInitiated: false }).catch(() => {});
+		const nav = useShadow
+			? frame.go(norm, { userInitiated: false })
+			: frame.go(norm);
+		void nav?.catch?.(() => {});
 	} catch {}
 }
 
@@ -2545,21 +2571,22 @@ function takeHotPrerender(rawUrl) {
 }
 
 function prewarmShadowRuntime(ctrl) {
-	if (!isShadowEngine()) return;
-	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
-	prewarmShadowWasm(scope);
-	const standbyCount = navigator.hardwareConcurrency >= 8 ? 4 : 2;
-	if (typeof ctrl?.prewarmShadowPool === 'function') {
-		try {
-			ctrl.prewarmShadowPool(standbyCount);
-		} catch {
-			// Ignore prewarm failures; navigation will spawn lazily.
-		}
-	} else if (typeof ctrl?.shadowPool?.prewarm === 'function') {
-		try {
-			ctrl.shadowPool.prewarm(standbyCount);
-		} catch {
-			// Ignore prewarm failures; navigation will spawn lazily.
+	if (isShadowEngine()) {
+		const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
+		prewarmShadowWasm(scope);
+		const standbyCount = navigator.hardwareConcurrency >= 8 ? 4 : 2;
+		if (typeof ctrl?.prewarmShadowPool === 'function') {
+			try {
+				ctrl.prewarmShadowPool(standbyCount);
+			} catch {
+				// Ignore prewarm failures; navigation will spawn lazily.
+			}
+		} else if (typeof ctrl?.shadowPool?.prewarm === 'function') {
+			try {
+				ctrl.shadowPool.prewarm(standbyCount);
+			} catch {
+				// Ignore prewarm failures; navigation will spawn lazily.
+			}
 		}
 	}
 	if (!TOR_REQUESTED && !OFFLINE && typeof ctrl?.wait === 'function') {
@@ -2567,25 +2594,30 @@ function prewarmShadowRuntime(ctrl) {
 			.wait()
 			.then(() => {
 				if (controller !== ctrl || switchingPromise || tabs.length > 0) return;
-				if (typeof ctrl.prewarmShadowWebSocket === 'function') {
+				if (
+					isShadowEngine() &&
+					typeof ctrl.prewarmShadowWebSocket === 'function'
+				) {
 					ctrl.prewarmShadowWebSocket(
 						'wss://remote-auth-gateway.discord.gg/?v=2',
 						'https://discord.com',
 					);
 				}
 				startHotPrerender('https://discord.com/login');
-				setTimeout(() => {
-					if (controller !== ctrl || switchingPromise) return;
-					ctrl.prefetchShadowUrls?.([
-						'https://www.reddit.com/',
-						'https://www.google.com/',
-					]);
-				}, 200);
-				setTimeout(() => {
-					if (controller !== ctrl || switchingPromise || tabs.length > 0)
-						return;
-					startHotPrerender('https://www.youtube.com/');
-				}, 4500);
+				if (isShadowEngine()) {
+					setTimeout(() => {
+						if (controller !== ctrl || switchingPromise) return;
+						ctrl.prefetchShadowUrls?.([
+							'https://www.reddit.com/',
+							'https://www.google.com/',
+						]);
+					}, 200);
+					setTimeout(() => {
+						if (controller !== ctrl || switchingPromise || tabs.length > 0)
+							return;
+						startHotPrerender('https://www.youtube.com/');
+					}, 4500);
+				}
 			})
 			.catch(() => {});
 	}
@@ -3172,6 +3204,15 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
+		...(isRemoteEngine() && {
+			remoteWorkerUrl: CFG.remoteWorker || '/_rw',
+			onExecutionMigrated: (info) =>
+				badge(
+					'Offload',
+					`migrated to browser (${info.reason}, ${info.elapsedMs}ms)`,
+					'blue',
+				),
+		}),
 		edgeBundle: {
 			enabled: edgeBundleEnabled(),
 			endpoint: '/_pb',
@@ -4568,7 +4609,6 @@ async function navigate(
 	// full screen while the bar is still hidden
 	if (
 		!vibeShown() &&
-		isShadowEngine() &&
 		!navInit &&
 		!openerFrame &&
 		!fromAd &&
@@ -4580,7 +4620,7 @@ async function navigate(
 			if (document.body.classList.contains('recents')) teardownRecents();
 			const tab = {
 				frame: hot.frame,
-				shadow: hot.frame.shadow,
+				...(hot.isShadow && { shadow: hot.frame.shadow }),
 				element: hot.element,
 				sid: ++session.tab,
 				url: hot.frame.url || url,
@@ -4595,11 +4635,31 @@ async function navigate(
 				onionLocation: null,
 				icon: hot.frame.icon || null,
 				themeColor: hot.frame.themeColor || null,
-				iconPort: createShadowIconPort(hot.frame.shadow),
+				iconPort: hot.isShadow ? createShadowIconPort(hot.frame.shadow) : null,
 				tokenPort: null,
 				passkeyOffer: null,
 				loading: false,
 			};
+			if (!hot.isShadow) {
+				hot.element.addEventListener('load', async () => {
+					setLoading(tab, false);
+					if (hot.frame.refresh) await hot.frame.refresh();
+					tab.goingTo = null;
+					tab.stayedOn = null;
+					recordUrl(tab);
+					tab.loadedUnknown = !hot.frame.url;
+					if (tab === activeTab) {
+						setStatus(hot.frame.url ? 'Ready' : 'Loaded');
+						syncOmnibox();
+					}
+					syncCardBar(tab);
+				});
+				hot.frame.addEventListener?.('stayed', () => {
+					stopGoing(tab);
+					setLoading(tab, false);
+					if (tab === activeTab) setStatus('Ready');
+				});
+			}
 			hot.bindTab(tab);
 			tabs.push(tab);
 			activateTab(tab);
@@ -6305,6 +6365,275 @@ if (workerModeToggle) {
 	workerModeToggle.checked = isShadowEngine();
 	workerModeToggle.addEventListener('change', () => {
 		switchWorkerMode(workerModeToggle.checked);
+	});
+}
+let remoteModeSwitching = false;
+async function switchRemoteMode(enable) {
+	const next = !!enable;
+	if (
+		remoteModeSwitching ||
+		workerModeSwitching ||
+		torSwitching ||
+		next === REMOTE_MODE
+	) {
+		if (remoteModeToggle) remoteModeToggle.checked = REMOTE_MODE;
+		return;
+	}
+	remoteModeSwitching = true;
+	let resolveSwitch;
+	const releaseSwitch = () => {
+		if (!resolveSwitch) return;
+		const done = resolveSwitch;
+		resolveSwitch = null;
+		switchingPromise = null;
+		done();
+	};
+	switchingPromise = new Promise((resolve) => {
+		resolveSwitch = resolve;
+	});
+	userNavigatedDuringSwitch = false;
+	if (remoteModeToggle) {
+		remoteModeToggle.disabled = true;
+		remoteModeToggle.checked = next;
+	}
+	const prevMode = REMOTE_MODE;
+	const wasBrowsing = !browser.classList.contains('hidden');
+	const savedTabs = tabs
+		.map((tab) => ({
+			url:
+				(typeof tab.url === 'string' && tab.url) ||
+				(typeof tab.goingTo?.url === 'string' && tab.goingTo.url) ||
+				'',
+			active: tab === activeTab,
+		}))
+		.filter((entry) => entry.url);
+	try {
+		setStatus(
+			next ? 'Switching to Remote mode…' : 'Switching from Remote mode…',
+		);
+		clearHotPrerenders();
+		for (const tab of [...tabs]) {
+			try {
+				window.__pmAds?.clearFrameSlots?.(tab.frame);
+			} catch {}
+			try {
+				tab.calling?.close?.();
+				tab.calling = null;
+			} catch {}
+			try {
+				tab.frame?.dispose?.();
+			} catch {}
+			try {
+				tab.frame?.destroy?.();
+			} catch {}
+			try {
+				tab.shadow?.dispose?.();
+			} catch {}
+			try {
+				if (tab.element?.tagName === 'IFRAME') {
+					tab.element.src = 'about:blank';
+				}
+			} catch {}
+			try {
+				tab.element?.removeEventListener?.('keydown', onBrowserKey, true);
+			} catch {}
+			try {
+				tab.frame?.element?.remove?.();
+			} catch {}
+			try {
+				tab.element?.remove?.();
+			} catch {}
+			try {
+				labelFor.get(tab)?.remove();
+				labelFor.delete(tab);
+			} catch {}
+			try {
+				requestLogs.delete(tab.frame);
+			} catch {}
+		}
+		tabs.length = 0;
+		activeTab = null;
+		closedTabs.length = 0;
+		blockedCounts.clear();
+		if (framesContainer) {
+			while (framesContainer.firstChild) {
+				framesContainer.firstChild.remove();
+			}
+		}
+		if (wasBrowsing && !savedTabs.length && !userNavigatedDuringSwitch)
+			showLanding();
+
+		torStatusShown = null;
+		const prevController = controller;
+		controller = null;
+		if (prevController) {
+			try {
+				if (typeof prevController.dispose === 'function') {
+					prevController.dispose();
+				} else {
+					prevController.close?.();
+				}
+			} catch {}
+			try {
+				prevController.element?.remove?.();
+			} catch {}
+		}
+
+		if (next && !OFFLINE) {
+			try {
+				const unregisterTask = (async () => {
+					if (typeof StompController.unregisterServiceWorker === 'function') {
+						await StompController.unregisterServiceWorker(DIRECTORY);
+					} else if ('serviceWorker' in navigator) {
+						const scopeUrl = new URL(DIRECTORY, location.href).href;
+						const regs = await navigator.serviceWorker.getRegistrations();
+						await Promise.all(
+							regs
+								.filter(
+									(reg) =>
+										reg.scope === scopeUrl || reg.scope.startsWith(scopeUrl),
+								)
+								.map((reg) => reg.unregister().catch(() => false)),
+						);
+					}
+				})();
+				await Promise.race([
+					unregisterTask,
+					new Promise((resolve) => setTimeout(resolve, 2000)),
+				]);
+			} catch {}
+		}
+
+		REMOTE_MODE = next;
+		try {
+			UI_STORAGE.setItem(REMOTE_MODE_KEY, next ? '1' : '0');
+		} catch {}
+		ISOLATED =
+			!JUST_CALL &&
+			REMOTE_ISOLATION &&
+			!(isShadowEngine() && !('proxyOrigin' in CFG));
+
+		if (!OFFLINE && !isShadowEngine() && !('serviceWorker' in navigator)) {
+			throw new Error('This browser does not support service workers.');
+		}
+
+		const name = preferredTransport();
+		rememberTransport(name);
+		try {
+			await startController(name);
+		} catch (error) {
+			if (
+				!ISOLATED ||
+				error.name !== 'StorageBlockedError' ||
+				'proxyOrigin' in CFG
+			)
+				throw error;
+			badge('Isolation', error.message, 'orange');
+			controller?.element?.remove?.();
+			ISOLATED = false;
+			await startController(name);
+		}
+
+		const readyStatus = () =>
+			!controller?.stale
+				? TOR_REQUESTED
+					? torReadyStatus()
+					: isShadowEngine()
+						? 'Ready'
+						: DIAL_FALLBACK
+							? `Ready (classic tabs: ${DIAL_FALLBACK})`
+							: 'Ready'
+				: controller?.stale?.newer === 'worker'
+					? 'Ready (STomp was updated: reload the page)'
+					: 'Ready (service worker updating)';
+		const showReady = () => {
+			const text = readyStatus();
+			setStatus(
+				text,
+				TOR_REQUESTED &&
+					(torStatus?.state === 'failed' || torStatus?.state === 'off'),
+			);
+		};
+		controller.addEventListener('stale', showReady);
+		controller.addEventListener('rebind', showReady);
+		torStatusShown = showReady;
+		showReady();
+		badge(
+			'Controller',
+			REMOTE_MODE
+				? 'ready, remote worker mode'
+				: WORKER_MODE
+					? 'ready, workers mode (no SW)'
+					: `ready, codec ${controller.config.codec}`,
+			'green',
+		);
+		applyAdblockConfigOnBoot();
+		watchExtensions();
+
+		const shouldRestore = savedTabs.length && !userNavigatedDuringSwitch;
+		releaseSwitch();
+		if (shouldRestore) {
+			const activeIndex = Math.max(
+				0,
+				savedTabs.findIndex((entry) => entry.active),
+			);
+			let shown = null;
+			let shownUrl = '';
+			savedTabs.forEach((entry, index) => {
+				const tab = createTab();
+				if (index === activeIndex) {
+					shown = tab;
+					shownUrl = entry.url;
+				} else {
+					tab.url = entry.url;
+					tab.frame.go(entry.url).catch(() => {});
+				}
+			});
+			activateTab(shown);
+			if (wasBrowsing) showBrowser();
+			void navigate(shownUrl, { tab: shown });
+		} else if (!userNavigatedDuringSwitch) {
+			syncToolbar();
+		}
+	} catch (error) {
+		REMOTE_MODE = prevMode;
+		try {
+			UI_STORAGE.setItem(REMOTE_MODE_KEY, prevMode ? '1' : '0');
+		} catch {}
+		ISOLATED =
+			!JUST_CALL &&
+			REMOTE_ISOLATION &&
+			!(isShadowEngine() && !('proxyOrigin' in CFG));
+		if (remoteModeToggle) remoteModeToggle.checked = REMOTE_MODE;
+		if (!controller) {
+			try {
+				await startController(preferredTransport());
+			} catch (recoverError) {
+				console.error('Remote mode switch recovery failed:', recoverError);
+			}
+		}
+		if (wasBrowsing && !tabs.length && !userNavigatedDuringSwitch)
+			showLanding();
+		badge('Error', error.message, 'red');
+		console.error(error);
+		setStatus(`Error: ${error.message}`, true);
+	} finally {
+		releaseSwitch();
+		remoteModeSwitching = false;
+		if (remoteModeToggle) {
+			remoteModeToggle.disabled = false;
+			remoteModeToggle.checked = REMOTE_MODE;
+		}
+		if (workerModeToggle) {
+			workerModeToggle.checked = isShadowEngine();
+		}
+		if (subMenuOpen() && subMenuOwner?.id === 'menuProxy') cancelSubmenuClose();
+	}
+}
+if (remoteModeToggle) {
+	remoteModeToggle.checked = REMOTE_MODE;
+	remoteModeToggle.addEventListener('change', () => {
+		switchRemoteMode(remoteModeToggle.checked);
 	});
 }
 if (quickLoadToggle) {

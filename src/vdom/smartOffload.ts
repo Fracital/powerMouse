@@ -1,0 +1,464 @@
+import type { StateHydratePayload } from './EdgeBundleClient';
+
+interface NodeVmLike {
+	createContext(sandbox: Record<string, unknown>): Record<string, unknown>;
+	runInContext(
+		code: string,
+		context: Record<string, unknown>,
+		options?: { filename?: string; timeout?: number },
+	): unknown;
+}
+
+function getNodeVm(): NodeVmLike {
+	const proc = (
+		globalThis as {
+			process?: { getBuiltinModule?: (name: string) => unknown };
+		}
+	).process;
+	const mod =
+		typeof proc?.getBuiltinModule === 'function'
+			? (proc.getBuiltinModule('node:vm') as NodeVmLike | undefined)
+			: undefined;
+	if (!mod) {
+		throw new Error('ServerWorkerHost requires Node.js node:vm');
+	}
+	return mod;
+}
+
+export interface RafDetectionResult {
+	triggered: boolean;
+	frameCount: number;
+	windowMs: number;
+}
+
+/**
+ * Tracks guest `requestAnimationFrame` calls per tab inside a sliding time
+ * window and triggers execution migration at most once per tab per navigation.
+ */
+export class RafLoopDetector {
+	private readonly windowMs: number;
+	private readonly threshold: number;
+	private readonly timestamps = new Map<string, number[]>();
+	private readonly triggeredTabs = new Set<string>();
+
+	constructor(windowMs = 250, threshold = 3) {
+		this.windowMs = Math.max(1, windowMs);
+		this.threshold = Math.max(1, threshold);
+	}
+
+	recordRaf(tabId: string): RafDetectionResult {
+		const now = Date.now();
+		const cutoff = now - this.windowMs;
+		let list = this.timestamps.get(tabId);
+		if (!list) {
+			list = [];
+			this.timestamps.set(tabId, list);
+		}
+		list.push(now);
+		while (list.length > 0 && list[0] < cutoff) {
+			list.shift();
+		}
+		const frameCount = list.length;
+		if (frameCount >= this.threshold && !this.triggeredTabs.has(tabId)) {
+			this.triggeredTabs.add(tabId);
+			return {
+				triggered: true,
+				frameCount,
+				windowMs: this.windowMs,
+			};
+		}
+		return {
+			triggered: false,
+			frameCount,
+			windowMs: this.windowMs,
+		};
+	}
+
+	reset(tabId: string): void {
+		this.timestamps.delete(tabId);
+		this.triggeredTabs.delete(tabId);
+	}
+
+	clear(): void {
+		this.timestamps.clear();
+		this.triggeredTabs.clear();
+	}
+}
+
+export interface ActiveServerWorkerInfo {
+	workerId: string;
+	url: string;
+	kind: 'worker' | 'service-worker';
+}
+
+export interface ExecutionMigrationSnapshot {
+	url: string;
+	reason: string;
+	html: string;
+	state: StateHydratePayload;
+	cookies: string;
+	localStorage: Record<string, string>;
+	sessionStorage: Record<string, string>;
+	executedScripts: string[];
+	activeWorkers: ActiveServerWorkerInfo[];
+}
+
+export interface ServerWorkerMessageEvent {
+	workerId: string;
+	kind: 'worker' | 'service-worker';
+	data: unknown;
+}
+
+export interface ServerWorkerErrorEvent {
+	workerId: string;
+	kind: 'worker' | 'service-worker';
+	error: string;
+}
+
+interface WorkerEntry {
+	workerId: string;
+	url: string;
+	kind: 'worker' | 'service-worker';
+	terminated: boolean;
+	timeouts: Set<ReturnType<typeof setTimeout>>;
+	intervals: Set<ReturnType<typeof setInterval>>;
+	dispatchIncoming: (data: unknown) => void;
+	cleanup: () => void;
+}
+
+function safeCloneData(data: unknown): unknown {
+	try {
+		return structuredClone(data);
+	} catch {
+		return data;
+	}
+}
+
+function formatError(err: unknown): string {
+	if (err instanceof Error) {
+		return err.message || err.name;
+	}
+	return String(err);
+}
+
+/**
+ * Executes real guest `Worker` and `ServiceWorker` scripts inside isolated
+ * Node `vm` contexts on the server for a remote session.
+ */
+export class ServerWorkerHost {
+	private readonly onMessage: (ev: ServerWorkerMessageEvent) => void;
+	private readonly onError?: (ev: ServerWorkerErrorEvent) => void;
+	private readonly fetchImpl: typeof fetch;
+	private readonly workers = new Map<string, WorkerEntry>();
+
+	constructor(
+		onMessage: (ev: ServerWorkerMessageEvent) => void,
+		onError?: (ev: ServerWorkerErrorEvent) => void,
+		fetchImpl?: typeof fetch,
+	) {
+		this.onMessage = onMessage;
+		this.onError = onError;
+		this.fetchImpl = fetchImpl ?? globalThis.fetch;
+	}
+
+	spawnWorker(
+		workerId: string,
+		url: string,
+		code: string,
+		kind: 'worker' | 'service-worker',
+	): void {
+		if (!workerId) return;
+		this.terminateWorker(workerId);
+
+		const timeouts = new Set<ReturnType<typeof setTimeout>>();
+		const intervals = new Set<ReturnType<typeof setInterval>>();
+		const listeners = new Map<string, Set<(ev: unknown) => void>>();
+		let onMessageHandler: ((ev: { data: unknown }) => void) | null = null;
+		let onErrorHandler: ((ev: unknown) => void) | null = null;
+
+		const entry: WorkerEntry = {
+			workerId,
+			url,
+			kind,
+			terminated: false,
+			timeouts,
+			intervals,
+			dispatchIncoming: () => {},
+			cleanup: () => {},
+		};
+
+		const reportError = (err: unknown): void => {
+			if (entry.terminated) return;
+			const errorText = formatError(err);
+			if (onErrorHandler) {
+				try {
+					onErrorHandler({ message: errorText, error: err });
+				} catch {
+					// Ignore errors thrown from guest onerror handler.
+				}
+			}
+			this.onError?.({ workerId, kind, error: errorText });
+		};
+
+		const dispatchEvent = (type: string, event: unknown): void => {
+			if (entry.terminated) return;
+			const set = listeners.get(type);
+			if (!set || set.size === 0) return;
+			for (const listener of Array.from(set)) {
+				try {
+					listener(event);
+				} catch (err) {
+					reportError(err);
+				}
+			}
+		};
+
+		const addEventListener = (
+			type: string,
+			listener: ((ev: unknown) => void) | null | undefined,
+		): void => {
+			if (typeof listener !== 'function') return;
+			let set = listeners.get(type);
+			if (!set) {
+				set = new Set();
+				listeners.set(type, set);
+			}
+			set.add(listener);
+		};
+
+		const removeEventListener = (
+			type: string,
+			listener: ((ev: unknown) => void) | null | undefined,
+		): void => {
+			if (typeof listener !== 'function') return;
+			listeners.get(type)?.delete(listener);
+		};
+
+		const postMessage = (data: unknown): void => {
+			if (entry.terminated) return;
+			this.onMessage({ workerId, kind, data: safeCloneData(data) });
+		};
+
+		const close = (): void => {
+			this.terminateWorker(workerId);
+		};
+
+		const scopedSetTimeout = (
+			fn: (...args: unknown[]) => void,
+			delay?: number,
+			...args: unknown[]
+		): ReturnType<typeof setTimeout> => {
+			const handle = setTimeout(
+				() => {
+					timeouts.delete(handle);
+					if (entry.terminated) return;
+					try {
+						if (typeof fn === 'function') fn(...args);
+					} catch (err) {
+						reportError(err);
+					}
+				},
+				Number.isFinite(delay) ? Math.max(0, Number(delay)) : 0,
+			);
+			timeouts.add(handle);
+			return handle;
+		};
+
+		const scopedClearTimeout = (
+			handle?: ReturnType<typeof setTimeout>,
+		): void => {
+			if (handle === undefined) return;
+			timeouts.delete(handle);
+			clearTimeout(handle);
+		};
+
+		const scopedSetInterval = (
+			fn: (...args: unknown[]) => void,
+			delay?: number,
+			...args: unknown[]
+		): ReturnType<typeof setInterval> => {
+			const handle = setInterval(
+				() => {
+					if (entry.terminated) {
+						clearInterval(handle);
+						intervals.delete(handle);
+						return;
+					}
+					try {
+						if (typeof fn === 'function') fn(...args);
+					} catch (err) {
+						reportError(err);
+					}
+				},
+				Number.isFinite(delay) ? Math.max(0, Number(delay)) : 0,
+			);
+			intervals.add(handle);
+			return handle;
+		};
+
+		const scopedClearInterval = (
+			handle?: ReturnType<typeof setInterval>,
+		): void => {
+			if (handle === undefined) return;
+			intervals.delete(handle);
+			clearInterval(handle);
+		};
+
+		const scopedFetch: typeof fetch = (input, init) => {
+			let resolvedInput: RequestInfo | URL = input;
+			if (typeof input === 'string' && url) {
+				try {
+					resolvedInput = new URL(input, url).href;
+				} catch {
+					resolvedInput = input;
+				}
+			}
+			return this.fetchImpl(resolvedInput, init);
+		};
+
+		let parsedLocation: Record<string, string> | undefined;
+		try {
+			const u = new URL(url);
+			parsedLocation = {
+				href: u.href,
+				origin: u.origin,
+				protocol: u.protocol,
+				host: u.host,
+				hostname: u.hostname,
+				port: u.port,
+				pathname: u.pathname,
+				search: u.search,
+				hash: u.hash,
+			};
+		} catch {
+			parsedLocation = undefined;
+		}
+
+		const sandbox: Record<string, unknown> = {
+			postMessage,
+			close,
+			console: globalThis.console,
+			setTimeout: scopedSetTimeout,
+			setInterval: scopedSetInterval,
+			clearTimeout: scopedClearTimeout,
+			clearInterval: scopedClearInterval,
+			fetch: scopedFetch,
+			atob: globalThis.atob.bind(globalThis),
+			btoa: globalThis.btoa.bind(globalThis),
+			TextEncoder: globalThis.TextEncoder,
+			TextDecoder: globalThis.TextDecoder,
+			URL: globalThis.URL,
+			URLSearchParams: globalThis.URLSearchParams,
+			addEventListener,
+			removeEventListener,
+			dispatchEvent,
+			...(parsedLocation ? { location: parsedLocation } : {}),
+		};
+
+		Object.defineProperty(sandbox, 'onmessage', {
+			get: () => onMessageHandler,
+			set: (fn: unknown) => {
+				onMessageHandler =
+					typeof fn === 'function'
+						? (fn as (ev: { data: unknown }) => void)
+						: null;
+			},
+			enumerable: true,
+			configurable: true,
+		});
+
+		Object.defineProperty(sandbox, 'onerror', {
+			get: () => onErrorHandler,
+			set: (fn: unknown) => {
+				onErrorHandler =
+					typeof fn === 'function' ? (fn as (ev: unknown) => void) : null;
+			},
+			enumerable: true,
+			configurable: true,
+		});
+
+		sandbox.self = sandbox;
+		sandbox.globalThis = sandbox;
+
+		const vm = getNodeVm();
+		const context = vm.createContext(sandbox);
+
+		entry.dispatchIncoming = (data: unknown) => {
+			if (entry.terminated) return;
+			const ev = {
+				type: 'message',
+				data: safeCloneData(data),
+				origin: parsedLocation?.origin ?? '',
+				source: null,
+			};
+			if (onMessageHandler) {
+				try {
+					onMessageHandler(ev);
+				} catch (err) {
+					reportError(err);
+				}
+			}
+			dispatchEvent('message', ev);
+		};
+
+		entry.cleanup = () => {
+			entry.terminated = true;
+			for (const t of timeouts) {
+				clearTimeout(t);
+			}
+			timeouts.clear();
+			for (const i of intervals) {
+				clearInterval(i);
+			}
+			intervals.clear();
+			listeners.clear();
+			onMessageHandler = null;
+			onErrorHandler = null;
+		};
+
+		this.workers.set(workerId, entry);
+
+		try {
+			vm.runInContext(code, context, {
+				filename: url || `${kind}:${workerId}`,
+			});
+		} catch (err) {
+			reportError(err);
+		}
+	}
+
+	postToWorker(workerId: string, data: unknown): boolean {
+		const entry = this.workers.get(workerId);
+		if (!entry || entry.terminated) return false;
+		entry.dispatchIncoming(data);
+		return true;
+	}
+
+	terminateWorker(workerId: string): boolean {
+		const entry = this.workers.get(workerId);
+		if (!entry) return false;
+		this.workers.delete(workerId);
+		entry.cleanup();
+		return true;
+	}
+
+	listActive(): ActiveServerWorkerInfo[] {
+		const out: ActiveServerWorkerInfo[] = [];
+		for (const entry of this.workers.values()) {
+			if (entry.terminated) continue;
+			out.push({
+				workerId: entry.workerId,
+				url: entry.url,
+				kind: entry.kind,
+			});
+		}
+		return out;
+	}
+
+	dispose(): void {
+		for (const entry of this.workers.values()) {
+			entry.cleanup();
+		}
+		this.workers.clear();
+	}
+}
