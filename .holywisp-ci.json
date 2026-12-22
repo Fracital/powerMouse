@@ -1,11 +1,29 @@
 {
-	"steps": ["format", "lint", "prose", "typecheck", "build", "test"],
-	"targets": ["linux-x64", "windows-x64"],
-	"defaultBranch": "master",
-	"autoShip": false,
-	"sandbox": true,
-	"runner": {
-		"prefer": "devbox",
-		"fallback": "devbox"
-	}
+  "steps": [
+    "format",
+    "lint",
+    "prose",
+    "typecheck",
+    "build",
+    "test"
+  ],
+  "targets": [
+    "linux-x64",
+    "windows-x64"
+  ],
+  "defaultBranch": "master",
+  "autoShip": false,
+  "sandbox": true,
+  "runner": {
+    "prefer": "devbox",
+    "fallback": "devbox"
+  },
+  "commands": {
+    "format": "node scripts/format-check.mjs",
+    "lint": "node build.js && ./node_modules/.bin/tsc -p tsconfig.types.json && node scripts/types-extensions.mjs && node scripts/build-offline.mjs",
+    "prose": "node scripts/check-prose.mjs && node scripts/changelog.mjs check",
+    "typecheck": "./node_modules/.bin/tsc --noEmit",
+    "build": "node build.js && ./node_modules/.bin/tsc -p tsconfig.types.json && node scripts/types-extensions.mjs && node scripts/build-offline.mjs",
+    "test": "node --test test/vdom/remoteWorker.test.mjs"
+  }
 }
