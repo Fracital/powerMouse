@@ -1979,7 +1979,6 @@ const builds = [
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 		external: ['node:fs/promises', 'node:path', 'node:url'],
-		plugins: [controllerVdomWorkerStub],
 	},
 	{
 		// a classic worker script: the transport modules' emscripten glue
