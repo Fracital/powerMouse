@@ -148,6 +148,7 @@ const NO_ACCT_OPTIONS = {
 };
 
 function loadAccountOptions() {
+	if (!acctBaseUrl()) return Promise.resolve(NO_ACCT_OPTIONS);
 	if (VAULT_UI.acctOptions) return Promise.resolve(VAULT_UI.acctOptions);
 	if (!VAULT_UI.acctOptionsPromise) {
 		VAULT_UI.acctOptionsPromise = acctFetch('/api/me/options')
@@ -280,6 +281,12 @@ async function acctTryCrossSiteSignIn() {
 }
 
 async function loadAccountMe(force = false) {
+	if (!acctBaseUrl()) {
+		VAULT_UI.acctMe = null;
+		VAULT_UI.acctLoaded = true;
+		syncVaultMenuBadges();
+		return null;
+	}
 	if (!force && VAULT_UI.acctMePromise) return VAULT_UI.acctMePromise;
 	VAULT_UI.acctMePromise = acctFetch('/api/me')
 		.then(async (data) => {
