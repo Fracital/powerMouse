@@ -84,13 +84,11 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		const NativeNavigatorLogin = global.NavigatorLogin as Function | undefined;
 		const NativeCredential = global.Credential as
 			(Function & { prototype: object }) | undefined;
-		if (
-			typeof NativeIdentityCredential !== 'function' ||
-			typeof NativeIdentityProvider !== 'function' ||
-			typeof NativeNavigatorLogin !== 'function' ||
-			typeof NativeCredential !== 'function'
-		)
-			return;
+		const hasFedCm =
+			typeof NativeIdentityCredential === 'function' &&
+			typeof NativeIdentityProvider === 'function' &&
+			typeof NativeNavigatorLogin === 'function' &&
+			typeof NativeCredential === 'function';
 
 		const proxyModule = client.getModule(ProxyModule)!;
 		const PagePromise: PromiseConstructor = global.Promise;
@@ -127,120 +125,15 @@ export default class CredentialsModule extends Module<DocumentClient> {
 			}
 		};
 
-		// --- the stand-in interfaces, reading as the browser's ---
+		// --- the stand-in interfaces (when FedCM is available), reading as the browser's ---
 
-		const credentialData = new LazyWeakMap<object, CredentialData>();
-		const loginData = new LazyWeakSet<object>();
-
-		// a getter of a native prototype, wrapped so it reads as the browser's
-		// (name, length, [native code]) and returns this document's own data for
-		// an object it made, or throws the browser's Illegal invocation
-		// (one call for all of them, which reads which member it is from the
-		// native getter it wraps)
-		const credentialGetter = (target: Function, that: object) => {
-			const data = credentialData.get(that);
-			if (!data) return Reflect.apply(target, that, EMPTY);
-			return data[memberName(target) as keyof CredentialData];
-		};
-		const wrappedGetter = (
-			nativePrototype: object,
-			key: string,
-		): PropertyDescriptor => {
-			const descriptor = Reflect.getOwnPropertyDescriptor(
-				nativePrototype,
-				key,
-			)!;
-			return {
-				...descriptor,
-				get: proxyModule.wrapFunction(descriptor.get!, credentialGetter),
-			};
-		};
-		const copyStringTag = (proto: object, nativeProto: object) => {
-			const descriptor = Reflect.getOwnPropertyDescriptor(
-				nativeProto,
-				Symbol.toStringTag,
-			);
-			if (descriptor)
-				Reflect.defineProperty(proto, Symbol.toStringTag, descriptor);
-		};
-		const standInClass = (
-			nativeClass: Function,
-			prototype: object,
-		): Function => {
-			const Mock = function () {};
-			Mock.prototype = prototype;
-			return proxyModule.standInClass(Mock as any, nativeClass, true);
-		};
-		// a static of a stand-in overwritten with an implementation that reads as
-		// the browser's method but routes/emulates, never the native path
-		const overwriteStatic = (
-			standIn: Function,
-			nativeOwner: object,
-			key: string,
-			impl: (args: any[]) => unknown,
-		) => {
-			const descriptor = Reflect.getOwnPropertyDescriptor(nativeOwner, key)!;
-			Reflect.defineProperty(standIn, key, {
-				...descriptor,
-				value: proxyModule.wrapFunction(
-					descriptor.value,
-					(target, that, args) => impl(args),
-				),
-			});
-		};
-
-		// IdentityCredential: its prototype reads token, isAutoSelected and
-		// configURL from the credential this document resolved; the browser
-		// constructs it (illegal). Its chain is IdentityCredential.prototype ->
-		// Credential.prototype -> Object, and `id` and `type` are the base's,
-		// as natively: Credential.prototype's own getters answer for a
-		// credential of this document (and as ever for any other), so the
-		// stand-in's prototype has the browser's keys and no more.
-		const icPrototype = PageObject.create(NativeCredential.prototype);
-		for (const key of IC_KEYS)
-			Reflect.defineProperty(
-				icPrototype,
-				key,
-				wrappedGetter(NativeIdentityCredential.prototype, key),
-			);
-		for (const key of CRED_KEYS)
-			Reflect.defineProperty(
-				NativeCredential.prototype,
-				key,
-				wrappedGetter(NativeCredential.prototype, key),
-			);
-		copyStringTag(icPrototype, NativeIdentityCredential.prototype);
-		const IdentityCredential = standInClass(
-			NativeIdentityCredential,
-			icPrototype,
-		);
-
-		const ipPrototype = PageObject.create(PageObject.prototype);
-		copyStringTag(ipPrototype, NativeIdentityProvider.prototype);
-		const IdentityProvider = standInClass(NativeIdentityProvider, ipPrototype);
-
-		const nlPrototype = PageObject.create(PageObject.prototype);
-		copyStringTag(nlPrototype, NativeNavigatorLogin.prototype);
-		const NavigatorLogin = standInClass(NativeNavigatorLogin, nlPrototype);
-
-		// --- FedCM's flows, made at a document's first call (../credentialFlows.ts) ---
-
-		const makeCredential = (
+		let makeCredential: (
 			token: string,
 			isAutoSelected: boolean,
 			configURL: string,
-		): object => {
-			const credential = PageObject.create(icPrototype);
-			credentialData.set(credential, {
-				token,
-				isAutoSelected,
-				configURL,
-				id: '',
-				type: 'identity',
-			});
-			return credential;
+		) => object = () => {
+			throw domException('FedCM is not supported.', 'NotSupportedError');
 		};
-
 		let flows: ReturnType<DeferredParts['identityFlow']> | null = null;
 		// what the flow reads its endpoints' bodies with, taken before any of
 		// the page's script ran: an account list must reach no function of
@@ -262,6 +155,10 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		// both answer with a promise: a part that cannot be had (one of
 		// another build, a failed load) is a rejection, never a throw
 		const disconnect = (options: unknown) => {
+			if (!hasFedCm)
+				return reject(
+					domException('FedCM is not supported.', 'NotSupportedError'),
+				);
 			let flow: ReturnType<typeof identityFlow>;
 			try {
 				flow = identityFlow();
@@ -275,6 +172,10 @@ export default class CredentialsModule extends Module<DocumentClient> {
 			signal: unknown,
 			mediation: unknown,
 		) => {
+			if (!hasFedCm)
+				return reject(
+					domException('FedCM is not supported.', 'NotSupportedError'),
+				);
 			let flow: ReturnType<typeof identityFlow>;
 			try {
 				flow = identityFlow();
@@ -304,96 +205,213 @@ export default class CredentialsModule extends Module<DocumentClient> {
 				credentialCall('preventSilentAccess'),
 			);
 
-		// --- the statics, each reading as the browser's and routing/emulating ---
+		if (hasFedCm) {
+			const credentialData = new LazyWeakMap<object, CredentialData>();
+			const loginData = new LazyWeakSet<object>();
 
-		overwriteStatic(
-			IdentityCredential,
-			NativeIdentityCredential,
-			'disconnect',
-			(args) => disconnect(args[0]),
-		);
-		// only an iframe the IdP itself embeds may call getUserInfo; from any other
-		// context the browser answers the generic network error, and emulating that
-		// nested context is out of scope. Never the native path, so never a leak.
-		overwriteStatic(
-			IdentityProvider,
-			NativeIdentityProvider,
-			'getUserInfo',
-			() => reject(domException('Error retrieving user info.', 'NetworkError')),
-		);
-		overwriteStatic(
-			IdentityProvider,
-			NativeIdentityProvider,
-			'close',
-			() => undefined,
-		);
-		// the IdP's own continuation page resolves a token; a normal page cannot
-		overwriteStatic(IdentityProvider, NativeIdentityProvider, 'resolve', () =>
-			reject(
-				domException('Not allowed to provide a token.', 'NotAllowedError'),
-			),
-		);
-
-		// setStatus on NavigatorLogin.prototype (navigator.login's method)
-		{
-			const descriptor = Reflect.getOwnPropertyDescriptor(
-				NativeNavigatorLogin.prototype,
-				'setStatus',
-			)!;
-			Reflect.defineProperty(nlPrototype, 'setStatus', {
-				...descriptor,
-				value: proxyModule.wrapFunction(
-					descriptor.value,
-					(target, that, args) => {
-						// (the browser's own rejection for anything that is no
-						// NavigatorLogin)
-						if (!loginData.has(that)) return Reflect.apply(target, that, args);
-						// the method answers with a promise, so what it refuses
-						// is a rejection, never a throw (../credentialFlows.ts,
-						// made at a document's first call)
-						try {
-							return deferred('loginStatus')(args, PagePromise, typeError);
-						} catch (error) {
-							return reject(error);
-						}
-					},
-				),
-			});
-		}
-
-		// each prototype lists its members where the browser's does (the
-		// stand-in's `constructor` was its first key)
-		proxyModule.orderLike(icPrototype, NativeIdentityCredential.prototype);
-		proxyModule.orderLike(ipPrototype, NativeIdentityProvider.prototype);
-		proxyModule.orderLike(nlPrototype, NativeNavigatorLogin.prototype);
-
-		// --- navigator.login: a NavigatorLogin of this document ---
-
-		const login = PageObject.create(nlPrototype);
-		loginData.add(login);
-		const navigatorPrototype = global.Navigator?.prototype;
-		if (navigatorPrototype) {
-			const descriptor = Reflect.getOwnPropertyDescriptor(
-				navigatorPrototype,
-				'login',
-			);
-			if (descriptor?.get)
-				Reflect.defineProperty(navigatorPrototype, 'login', {
+			// a getter of a native prototype, wrapped so it reads as the browser's
+			// (name, length, [native code]) and returns this document's own data for
+			// an object it made, or throws the browser's Illegal invocation
+			// (one call for all of them, which reads which member it is from the
+			// native getter it wraps)
+			const credentialGetter = (target: Function, that: object) => {
+				const data = credentialData.get(that);
+				if (!data) return Reflect.apply(target, that, EMPTY);
+				return data[memberName(target) as keyof CredentialData];
+			};
+			const wrappedGetter = (
+				nativePrototype: object,
+				key: string,
+			): PropertyDescriptor => {
+				const descriptor = Reflect.getOwnPropertyDescriptor(
+					nativePrototype,
+					key,
+				)!;
+				return {
 					...descriptor,
-					get: proxyModule.wrapFunction(descriptor.get, (target, that) =>
-						that === global.navigator
-							? login
-							: Reflect.apply(target, that, EMPTY),
+					get: proxyModule.wrapFunction(descriptor.get!, credentialGetter),
+				};
+			};
+			const copyStringTag = (proto: object, nativeProto: object) => {
+				const descriptor = Reflect.getOwnPropertyDescriptor(
+					nativeProto,
+					Symbol.toStringTag,
+				);
+				if (descriptor)
+					Reflect.defineProperty(proto, Symbol.toStringTag, descriptor);
+			};
+			const standInClass = (
+				nativeClass: Function,
+				prototype: object,
+			): Function => {
+				const Mock = function () {};
+				Mock.prototype = prototype;
+				return proxyModule.standInClass(Mock as any, nativeClass, true);
+			};
+			// a static of a stand-in overwritten with an implementation that reads as
+			// the browser's method but routes/emulates, never the native path
+			const overwriteStatic = (
+				standIn: Function,
+				nativeOwner: object,
+				key: string,
+				impl: (args: any[]) => unknown,
+			) => {
+				const descriptor = Reflect.getOwnPropertyDescriptor(nativeOwner, key)!;
+				Reflect.defineProperty(standIn, key, {
+					...descriptor,
+					value: proxyModule.wrapFunction(
+						descriptor.value,
+						(target, that, args) => impl(args),
 					),
 				});
+			};
+
+			// IdentityCredential: its prototype reads token, isAutoSelected and
+			// configURL from the credential this document resolved; the browser
+			// constructs it (illegal). Its chain is IdentityCredential.prototype ->
+			// Credential.prototype -> Object, and `id` and `type` are the base's,
+			// as natively: Credential.prototype's own getters answer for a
+			// credential of this document (and as ever for any other), so the
+			// stand-in's prototype has the browser's keys and no more.
+			const icPrototype = PageObject.create(NativeCredential.prototype);
+			for (const key of IC_KEYS)
+				Reflect.defineProperty(
+					icPrototype,
+					key,
+					wrappedGetter(NativeIdentityCredential.prototype, key),
+				);
+			for (const key of CRED_KEYS)
+				Reflect.defineProperty(
+					NativeCredential.prototype,
+					key,
+					wrappedGetter(NativeCredential.prototype, key),
+				);
+			copyStringTag(icPrototype, NativeIdentityCredential.prototype);
+			const IdentityCredential = standInClass(
+				NativeIdentityCredential,
+				icPrototype,
+			);
+
+			const ipPrototype = PageObject.create(PageObject.prototype);
+			copyStringTag(ipPrototype, NativeIdentityProvider.prototype);
+			const IdentityProvider = standInClass(
+				NativeIdentityProvider,
+				ipPrototype,
+			);
+
+			const nlPrototype = PageObject.create(PageObject.prototype);
+			copyStringTag(nlPrototype, NativeNavigatorLogin.prototype);
+			const NavigatorLogin = standInClass(NativeNavigatorLogin, nlPrototype);
+
+			makeCredential = (
+				token: string,
+				isAutoSelected: boolean,
+				configURL: string,
+			): object => {
+				const credential = PageObject.create(icPrototype);
+				credentialData.set(credential, {
+					token,
+					isAutoSelected,
+					configURL,
+					id: '',
+					type: 'identity',
+				});
+				return credential;
+			};
+
+			// --- the statics, each reading as the browser's and routing/emulating ---
+
+			overwriteStatic(
+				IdentityCredential,
+				NativeIdentityCredential,
+				'disconnect',
+				(args) => disconnect(args[0]),
+			);
+			// only an iframe the IdP itself embeds may call getUserInfo; from any other
+			// context the browser answers the generic network error, and emulating that
+			// nested context is out of scope. Never the native path, so never a leak.
+			overwriteStatic(
+				IdentityProvider,
+				NativeIdentityProvider,
+				'getUserInfo',
+				() =>
+					reject(domException('Error retrieving user info.', 'NetworkError')),
+			);
+			overwriteStatic(
+				IdentityProvider,
+				NativeIdentityProvider,
+				'close',
+				() => undefined,
+			);
+			// the IdP's own continuation page resolves a token; a normal page cannot
+			overwriteStatic(IdentityProvider, NativeIdentityProvider, 'resolve', () =>
+				reject(
+					domException('Not allowed to provide a token.', 'NotAllowedError'),
+				),
+			);
+
+			// setStatus on NavigatorLogin.prototype (navigator.login's method)
+			{
+				const descriptor = Reflect.getOwnPropertyDescriptor(
+					NativeNavigatorLogin.prototype,
+					'setStatus',
+				)!;
+				Reflect.defineProperty(nlPrototype, 'setStatus', {
+					...descriptor,
+					value: proxyModule.wrapFunction(
+						descriptor.value,
+						(target, that, args) => {
+							// (the browser's own rejection for anything that is no
+							// NavigatorLogin)
+							if (!loginData.has(that))
+								return Reflect.apply(target, that, args);
+							// the method answers with a promise, so what it refuses
+							// is a rejection, never a throw (../credentialFlows.ts,
+							// made at a document's first call)
+							try {
+								return deferred('loginStatus')(args, PagePromise, typeError);
+							} catch (error) {
+								return reject(error);
+							}
+						},
+					),
+				});
+			}
+
+			// each prototype lists its members where the browser's does (the
+			// stand-in's `constructor` was its first key)
+			proxyModule.orderLike(icPrototype, NativeIdentityCredential.prototype);
+			proxyModule.orderLike(ipPrototype, NativeIdentityProvider.prototype);
+			proxyModule.orderLike(nlPrototype, NativeNavigatorLogin.prototype);
+
+			// --- navigator.login: a NavigatorLogin of this document ---
+
+			const login = PageObject.create(nlPrototype);
+			loginData.add(login);
+			const navigatorPrototype = global.Navigator?.prototype;
+			if (navigatorPrototype) {
+				const descriptor = Reflect.getOwnPropertyDescriptor(
+					navigatorPrototype,
+					'login',
+				);
+				if (descriptor?.get)
+					Reflect.defineProperty(navigatorPrototype, 'login', {
+						...descriptor,
+						get: proxyModule.wrapFunction(descriptor.get, (target, that) =>
+							that === global.navigator
+								? login
+								: Reflect.apply(target, that, EMPTY),
+						),
+					});
+			}
+
+			// --- the globals take the browser's place ---
+
+			const page = global as unknown as Record<string, unknown>;
+			page.IdentityCredential = IdentityCredential;
+			page.IdentityProvider = IdentityProvider;
+			page.NavigatorLogin = NavigatorLogin;
 		}
-
-		// --- the globals take the browser's place ---
-
-		const page = global as unknown as Record<string, unknown>;
-		page.IdentityCredential = IdentityCredential;
-		page.IdentityProvider = IdentityProvider;
-		page.NavigatorLogin = NavigatorLogin;
 
 		// --- WebAuthn: the browser's own authenticator never acts for a proxied page ---
 
