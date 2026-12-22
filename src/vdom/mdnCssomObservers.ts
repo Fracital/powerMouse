@@ -606,6 +606,7 @@ export class VirtualCSSStyleSheet {
 	readonly title: string | null;
 	readonly ownerRule: VirtualCSSRule | null;
 	readonly baseURL: string | null;
+	_rawCssText: string | null = null;
 
 	constructor(options: VirtualCSSStyleSheetInit = {}) {
 		this.disabled = Boolean(options.disabled);
@@ -632,6 +633,7 @@ export class VirtualCSSStyleSheet {
 		}
 		const parsed = parseSingleRule(rule, this, null);
 		this.cssRules.splice(index, 0, parsed);
+		this._rawCssText = null;
 		return index;
 	}
 
@@ -644,6 +646,7 @@ export class VirtualCSSStyleSheet {
 		const [removed] = this.cssRules.splice(index, 1);
 		removed.parentStyleSheet = null;
 		removed.parentRule = null;
+		this._rawCssText = null;
 	}
 
 	addRule(selector = '', style = '', index = this.cssRules.length): number {
@@ -661,7 +664,9 @@ export class VirtualCSSStyleSheet {
 			existing.parentRule = null;
 		}
 		this.cssRules.length = 0;
-		const ast = parseStylesheet(String(text ?? ''));
+		const raw = String(text ?? '');
+		this._rawCssText = raw;
+		const ast = parseStylesheet(raw);
 		for (const node of ast) {
 			this.cssRules.push(astNodeToVirtualRule(node, this, null));
 		}

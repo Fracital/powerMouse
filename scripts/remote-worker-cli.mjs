@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -6,6 +7,36 @@ import {
 	attachRemoteWorkerServer,
 	initVdomCoreWasm,
 } from '../dist/remote-worker-server.mjs';
+
+const hairpinIps = new Set(
+	String(process.env.STOMP_REMOTE_HAIRPIN_IP || '')
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean),
+);
+if (hairpinIps.size > 0) {
+	const origLookup = dns.lookup.bind(dns);
+	dns.lookup = function patchedLookup(hostname, options, callback) {
+		const cb = typeof options === 'function' ? options : callback;
+		const opts = typeof options === 'function' ? {} : options;
+		return origLookup(hostname, opts, (err, address, family) => {
+			if (!err) {
+				if (typeof address === 'string' && hairpinIps.has(address)) {
+					return cb(null, '127.0.0.1', 4);
+				}
+				if (Array.isArray(address)) {
+					const mapped = address.map((entry) =>
+						entry && typeof entry === 'object' && hairpinIps.has(entry.address)
+							? { ...entry, address: '127.0.0.1', family: 4 }
+							: entry,
+					);
+					return cb(null, mapped);
+				}
+			}
+			return cb(err, address, family);
+		});
+	};
+}
 
 try {
 	const coreWasmBytes = readFileSync(

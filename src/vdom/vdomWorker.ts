@@ -6340,9 +6340,11 @@ export class VdomWorkerRuntime {
 		if (!sheet || typeof sheet !== 'object') return '';
 		const s = sheet as {
 			disabled?: boolean;
+			_rawCssText?: string | null;
 			cssRules?: ArrayLike<{ cssText?: string }>;
 		};
 		if (s.disabled) return '';
+		if (typeof s._rawCssText === 'string') return s._rawCssText;
 		const rules = s.cssRules;
 		if (!rules || typeof rules.length !== 'number') return '';
 		const parts: string[] = [];

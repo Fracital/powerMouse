@@ -867,6 +867,106 @@ function createEnvironmentBridge(
 	};
 }
 
+const ES2024_POLYFILL_SOURCE = `(() => {
+	const def = (obj, key, value) => {
+		if (!obj || typeof obj[key] === 'function') return;
+		Object.defineProperty(obj, key, {
+			value,
+			writable: true,
+			configurable: true,
+			enumerable: false,
+		});
+	};
+	def(Promise, 'withResolvers', function withResolvers() {
+		let resolve, reject;
+		const promise = new this((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	});
+	def(Promise, 'try', function tryFn(callbackFn, ...args) {
+		return new this((res) => {
+			res(callbackFn(...args));
+		});
+	});
+	def(Object, 'groupBy', function groupBy(items, callbackFn) {
+		const out = Object.create(null);
+		let i = 0;
+		for (const item of items) {
+			const key = callbackFn(item, i++);
+			if (Object.prototype.hasOwnProperty.call(out, key)) {
+				out[key].push(item);
+			} else {
+				out[key] = [item];
+			}
+		}
+		return out;
+	});
+	def(Map, 'groupBy', function groupBy(items, callbackFn) {
+		const out = new Map();
+		let i = 0;
+		for (const item of items) {
+			const key = callbackFn(item, i++);
+			const arr = out.get(key);
+			if (arr) arr.push(item);
+			else out.set(key, [item]);
+		}
+		return out;
+	});
+	const setProto = Set.prototype;
+	const toSet = (other) =>
+		other instanceof Set ? other : new Set(Array.from(other));
+	def(setProto, 'union', function union(other) {
+		const out = new Set(this);
+		for (const v of toSet(other)) out.add(v);
+		return out;
+	});
+	def(setProto, 'intersection', function intersection(other) {
+		const b = toSet(other);
+		const out = new Set();
+		for (const v of this) if (b.has(v)) out.add(v);
+		return out;
+	});
+	def(setProto, 'difference', function difference(other) {
+		const b = toSet(other);
+		const out = new Set();
+		for (const v of this) if (!b.has(v)) out.add(v);
+		return out;
+	});
+	def(setProto, 'symmetricDifference', function symmetricDifference(other) {
+		const out = new Set(this);
+		for (const v of toSet(other)) {
+			if (out.has(v)) out.delete(v);
+			else out.add(v);
+		}
+		return out;
+	});
+	def(setProto, 'isSubsetOf', function isSubsetOf(other) {
+		const b = toSet(other);
+		if (this.size > b.size) return false;
+		for (const v of this) if (!b.has(v)) return false;
+		return true;
+	});
+	def(setProto, 'isSupersetOf', function isSupersetOf(other) {
+		const b = toSet(other);
+		if (this.size < b.size) return false;
+		for (const v of b) if (!this.has(v)) return false;
+		return true;
+	});
+	def(setProto, 'isDisjointFrom', function isDisjointFrom(other) {
+		const b = toSet(other);
+		for (const v of this) if (b.has(v)) return false;
+		return true;
+	});
+	def(RegExp, 'escape', function escape(str) {
+		if (typeof str !== 'string') {
+			throw new TypeError('RegExp.escape requires a string');
+		}
+		return str.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
+	});
+})();`;
+
 // Lazily compiled shared vm.Script handles (zero import-time overhead) so
 // creating a new StompRealm reuses pre-compiled V8 bytecode instead of
 // re-parsing the wrapper/env scripts on every realm instantiation.
@@ -876,6 +976,7 @@ let sharedVmBootstrap: {
 	readonly wrapperScript: InstanceType<NodeVMLike['Script']>;
 	readonly envInstallerScript: InstanceType<NodeVMLike['Script']>;
 	readonly freezeScript: InstanceType<NodeVMLike['Script']>;
+	readonly es2024PolyfillScript: InstanceType<NodeVMLike['Script']>;
 } | null = null;
 
 function getSharedVmBootstrap(vm: NodeVMLike) {
@@ -886,6 +987,7 @@ function getSharedVmBootstrap(vm: NodeVMLike) {
 			wrapperScript: new vm.Script(REALM_WRAPPER_FACTORY_SOURCE),
 			envInstallerScript: new vm.Script(REALM_ENV_INSTALLER_SOURCE),
 			freezeScript: new vm.Script(FREEZE_INTRINSICS_SOURCE),
+			es2024PolyfillScript: new vm.Script(ES2024_POLYFILL_SOURCE),
 		};
 	}
 	return sharedVmBootstrap;
@@ -2642,6 +2744,7 @@ export function createRealmBackend(
 						enumerable: false,
 					});
 				}
+				boot.es2024PolyfillScript.runInContext(ctx);
 				return ret;
 			},
 			freezeIntrinsics() {
