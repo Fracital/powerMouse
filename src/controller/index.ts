@@ -1759,6 +1759,8 @@ export class StompController extends EventTarget {
 	#shadowMemCacheBytes = 0;
 	/** in-flight GET deduplication so prefetch and live nav share one request */
 	#shadowInflight = new Map<string, Promise<WorkerBinaryFetchResult>>();
+	/** lazy persistent CacheStorage handle for static Shadow/Worker assets */
+	#shadowDiskCachePromise: Promise<Cache | null> | null = null;
 	/** single-use short-TTL HTML prefetch cache populated by homepage prewarm/hover */
 	#shadowPrefetchHtml = new Map<
 		string,
@@ -5027,6 +5029,7 @@ export class StompController extends EventTarget {
 		this.#shadowMemCacheBytes = 0;
 		this.#shadowInflight.clear();
 		this.#shadowPrefetchHtml.clear();
+		this.#shadowDiskCachePromise = null;
 		if (this.#directCookiesDb) {
 			try {
 				this.#directCookiesDb.close();
@@ -5508,9 +5511,11 @@ export class StompController extends EventTarget {
 		this.#shadowMemCacheBytes = 0;
 		this.#shadowInflight.clear();
 		this.#shadowPrefetchHtml.clear();
+		this.#shadowDiskCachePromise = null;
 		if (typeof caches !== 'undefined') {
 			void caches.delete('stomp-shadow-http-v1').catch(() => {});
 		}
+		this.#shadowDiskCachePromise = null;
 		if (this.directOnly) return;
 		this.#sites?.apply('clearCache', undefined);
 		await this.#ready;
@@ -6447,6 +6452,55 @@ export class StompController extends EventTarget {
 		return await getNativeStats();
 	}
 
+	#openShadowDiskCache(): Promise<Cache | null> {
+		if (this.#shadowDiskCachePromise) return this.#shadowDiskCachePromise;
+		if (typeof caches === 'undefined' || typeof caches.open !== 'function') {
+			this.#shadowDiskCachePromise = Promise.resolve(null);
+			return this.#shadowDiskCachePromise;
+		}
+		this.#shadowDiskCachePromise = caches
+			.open('stomp-shadow-http-v1')
+			.catch(() => null);
+		return this.#shadowDiskCachePromise;
+	}
+	#storeShadowMemCache(
+		key: string,
+		result: WorkerBinaryFetchResult,
+		ttlMs: number,
+	): void {
+		const prev = this.#shadowMemCache.get(key);
+		if (prev) {
+			this.#shadowMemCacheBytes = Math.max(
+				0,
+				this.#shadowMemCacheBytes - prev.bytes,
+			);
+			this.#shadowMemCache.delete(key);
+		}
+		const entryBytes = result.body.byteLength;
+		const maxEntries = 256;
+		const maxBytes = 48 * 1024 * 1024;
+		while (
+			this.#shadowMemCache.size >= maxEntries ||
+			this.#shadowMemCacheBytes + entryBytes > maxBytes
+		) {
+			const oldestKey = this.#shadowMemCache.keys().next().value;
+			if (oldestKey === undefined) break;
+			const oldest = this.#shadowMemCache.get(oldestKey);
+			if (oldest) {
+				this.#shadowMemCacheBytes = Math.max(
+					0,
+					this.#shadowMemCacheBytes - oldest.bytes,
+				);
+			}
+			this.#shadowMemCache.delete(oldestKey);
+		}
+		this.#shadowMemCache.set(key, {
+			res: { ...result, body: result.body.slice() },
+			expiresAt: Date.now() + ttlMs,
+			bytes: entryBytes,
+		});
+		this.#shadowMemCacheBytes += entryBytes;
+	}
 	async #shadowFetchRaw(
 		targetUrl: string,
 		reqInit?: {
@@ -6463,6 +6517,7 @@ export class StompController extends EventTarget {
 			useNativeBridge?: boolean;
 			signal?: AbortSignal;
 			stream?: boolean;
+			internalBypassCache?: boolean;
 			onRedirect?: (nextUrl: string) => void;
 			onRequest?: (info: RequestEvent) => void;
 		},
@@ -6533,13 +6588,14 @@ export class StompController extends EventTarget {
 				destLower === 'style' ||
 				destLower === 'font' ||
 				destLower === 'image');
-		if (isCacheableStatic) {
-			const cached = this.#shadowMemCache.get(currentUrl.href);
+		if (isCacheableStatic && !reqInit?.internalBypassCache) {
+			const cacheKey = currentUrl.href;
+			const cached = this.#shadowMemCache.get(cacheKey);
 			if (cached) {
 				if (Date.now() < cached.expiresAt) {
 					// Refresh LRU position.
-					this.#shadowMemCache.delete(currentUrl.href);
-					this.#shadowMemCache.set(currentUrl.href, cached);
+					this.#shadowMemCache.delete(cacheKey);
+					this.#shadowMemCache.set(cacheKey, cached);
 					emitRequestLog(
 						cached.res.status,
 						cached.res.body.byteLength,
@@ -6555,13 +6611,60 @@ export class StompController extends EventTarget {
 					0,
 					this.#shadowMemCacheBytes - cached.bytes,
 				);
-				this.#shadowMemCache.delete(currentUrl.href);
+				this.#shadowMemCache.delete(cacheKey);
 			}
-			const inflight = this.#shadowInflight.get(currentUrl.href);
+			const inflight = this.#shadowInflight.get(cacheKey);
 			if (inflight) {
 				const shared = await inflight;
 				return { ...shared, body: shared.body.slice() };
 			}
+			const pending = (async (): Promise<WorkerBinaryFetchResult> => {
+				const disk = await this.#openShadowDiskCache();
+				if (disk) {
+					try {
+						const match = await disk.match(cacheKey);
+						if (match) {
+							const expiresAt = Number(match.headers.get('x-stomp-expires'));
+							if (Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+								const body = new Uint8Array(await match.arrayBuffer());
+								const headers: Record<string, string> = {};
+								const ct = match.headers.get('content-type');
+								if (ct) headers['content-type'] = ct;
+								const hit: WorkerBinaryFetchResult = {
+									status: 200,
+									statusText: 'OK',
+									url: cacheKey,
+									headers,
+									body,
+								};
+								this.#storeShadowMemCache(
+									cacheKey,
+									hit,
+									Math.max(10_000, expiresAt - Date.now()),
+								);
+								emitRequestLog(200, body.byteLength, cacheKey, {
+									cached: true,
+								});
+								return hit;
+							}
+							void disk.delete(cacheKey).catch(() => {});
+						}
+					} catch {
+						// Ignore disk cache read errors.
+					}
+				}
+				return this.#shadowFetchRaw(cacheKey, {
+					...reqInit,
+					internalBypassCache: true,
+				});
+			})().finally(() => {
+				if (this.#shadowInflight.get(cacheKey) === pending) {
+					this.#shadowInflight.delete(cacheKey);
+				}
+			});
+			this.#shadowInflight.set(cacheKey, pending);
+			const shared = await pending;
+			return { ...shared, body: shared.body.slice() };
 		}
 		const activeTransport = reqInit?.transport ?? this.transport;
 		let transportReady = false;
@@ -7244,38 +7347,24 @@ export class StompController extends EventTarget {
 							ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
 						}
 					}
-					const prev = this.#shadowMemCache.get(currentUrl.href);
-					if (prev) {
-						this.#shadowMemCacheBytes = Math.max(
-							0,
-							this.#shadowMemCacheBytes - prev.bytes,
-						);
-						this.#shadowMemCache.delete(currentUrl.href);
+					const expiresAt = Date.now() + ttlMs;
+					this.#storeShadowMemCache(currentUrl.href, result, ttlMs);
+					if (typeof caches !== 'undefined') {
+						void this.#openShadowDiskCache()
+							.then((disk) => {
+								if (!disk) return;
+								const headers: Record<string, string> = {
+									'x-stomp-expires': String(expiresAt),
+								};
+								const ct = responseHeaders['content-type'];
+								if (ct) headers['content-type'] = String(ct);
+								return disk.put(
+									currentUrl.href,
+									new Response(rawBytes.slice(), { status: 200, headers }),
+								);
+							})
+							.catch(() => {});
 					}
-					const entryBytes = rawBytes.byteLength;
-					const maxEntries = 256;
-					const maxBytes = 48 * 1024 * 1024;
-					while (
-						this.#shadowMemCache.size >= maxEntries ||
-						this.#shadowMemCacheBytes + entryBytes > maxBytes
-					) {
-						const oldestKey = this.#shadowMemCache.keys().next().value;
-						if (oldestKey === undefined) break;
-						const oldest = this.#shadowMemCache.get(oldestKey);
-						if (oldest) {
-							this.#shadowMemCacheBytes = Math.max(
-								0,
-								this.#shadowMemCacheBytes - oldest.bytes,
-							);
-						}
-						this.#shadowMemCache.delete(oldestKey);
-					}
-					this.#shadowMemCache.set(currentUrl.href, {
-						res: { ...result, body: rawBytes.slice() },
-						expiresAt: Date.now() + ttlMs,
-						bytes: entryBytes,
-					});
-					this.#shadowMemCacheBytes += entryBytes;
 				}
 			}
 			return result;
@@ -7364,7 +7453,7 @@ export class StompController extends EventTarget {
 			[];
 		const seen = new Set<string>();
 		const addAsset = (raw: string, dest: 'script' | 'style' | 'font') => {
-			if (assets.length >= 16 || !raw) return;
+			if (assets.length >= 24 || !raw) return;
 			try {
 				const abs = new URL(raw, baseUrl).href;
 				if (!/^https?:/i.test(abs) || seen.has(abs)) return;
@@ -7376,7 +7465,7 @@ export class StompController extends EventTarget {
 		};
 		const linkRe = /<link\b[^>]*>/gi;
 		let m: RegExpExecArray | null;
-		while ((m = linkRe.exec(htmlRes.text)) && assets.length < 16) {
+		while ((m = linkRe.exec(htmlRes.text)) && assets.length < 24) {
 			const tag = m[0];
 			const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
 			if (!href) continue;
@@ -7395,7 +7484,7 @@ export class StompController extends EventTarget {
 			}
 		}
 		const scriptRe = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
-		while ((m = scriptRe.exec(htmlRes.text)) && assets.length < 16) {
+		while ((m = scriptRe.exec(htmlRes.text)) && assets.length < 24) {
 			addAsset(m[1], 'script');
 		}
 		let cursor = 0;
@@ -7419,7 +7508,7 @@ export class StompController extends EventTarget {
 				}
 			}
 		};
-		const workers = Array.from({ length: Math.min(8, assets.length) }, () =>
+		const workers = Array.from({ length: Math.min(12, assets.length) }, () =>
 			worker(),
 		);
 		await Promise.all(workers);

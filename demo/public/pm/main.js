@@ -2423,7 +2423,10 @@ function prewarmShadowWasm(scope) {
 }
 
 const hotPrerenders = new Map();
-const HOT_PRERENDER_MAX = 2;
+const HOT_PRERENDER_MAX =
+	typeof navigator !== 'undefined' && navigator.hardwareConcurrency >= 8
+		? 4
+		: 2;
 const HOT_PRERENDER_TTL_MS = 120_000;
 
 function clearHotPrerenders() {
@@ -2536,7 +2539,7 @@ function prewarmShadowRuntime(ctrl) {
 	if (!isShadowEngine()) return;
 	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
 	prewarmShadowWasm(scope);
-	const standbyCount = navigator.hardwareConcurrency >= 8 ? 3 : 2;
+	const standbyCount = navigator.hardwareConcurrency >= 8 ? 4 : 2;
 	if (typeof ctrl?.prewarmShadowPool === 'function') {
 		try {
 			ctrl.prewarmShadowPool(standbyCount);
@@ -2559,11 +2562,15 @@ function prewarmShadowRuntime(ctrl) {
 				setTimeout(() => {
 					if (controller !== ctrl || switchingPromise) return;
 					ctrl.prefetchShadowUrls?.([
-						'https://www.youtube.com/',
 						'https://www.reddit.com/',
 						'https://www.google.com/',
 					]);
-				}, 250);
+				}, 200);
+				setTimeout(() => {
+					if (controller !== ctrl || switchingPromise || tabs.length > 0)
+						return;
+					startHotPrerender('https://www.youtube.com/');
+				}, 600);
 			})
 			.catch(() => {});
 	}
@@ -5670,8 +5677,7 @@ for (const [label, url, color] of QUICK_LINKS) {
 	button.textContent = label;
 	button.addEventListener('pointerenter', () => {
 		if (!isShadowEngine() || TOR_REQUESTED) return;
-		if (url === 'https://discord.com/login') startHotPrerender(url);
-		else void controller?.prefetchShadowPage?.(url);
+		startHotPrerender(url);
 	});
 	button.addEventListener('click', () => navigate(url, { newTab: true }));
 	$('dock').append(button);
@@ -6313,8 +6319,7 @@ for (const [label, url, color] of QUICK_LINKS) {
 	button.textContent = label;
 	button.addEventListener('pointerenter', () => {
 		if (!isShadowEngine() || TOR_REQUESTED) return;
-		if (url === 'https://discord.com/login') startHotPrerender(url);
-		else void controller?.prefetchShadowPage?.(url);
+		startHotPrerender(url);
 	});
 	button.addEventListener('click', () => navigate(url, { newTab: true }));
 	$('button-container').append(button);
