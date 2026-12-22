@@ -37,7 +37,10 @@ interface WssLike {
 		event: 'connection',
 		listener: (
 			ws: WsLike,
-			req: { url?: string; headers?: Record<string, string | string[] | undefined> },
+			req: {
+				url?: string;
+				headers?: Record<string, string | string[] | undefined>;
+			},
 		) => void,
 	): void;
 }
@@ -95,17 +98,12 @@ function formatAcceptLanguage(
 	if (typeof language === 'string' && language.trim()) {
 		const primary = language.trim();
 		const base = primary.split('-')[0];
-		return base && base !== primary
-			? `${primary},${base};q=0.9`
-			: primary;
+		return base && base !== primary ? `${primary},${base};q=0.9` : primary;
 	}
 	return '';
 }
 
-function deriveSecChPlatform(
-	ua: string,
-	hintPlatform?: string,
-): string {
+function deriveSecChPlatform(ua: string, hintPlatform?: string): string {
 	if (hintPlatform && hintPlatform.trim()) return hintPlatform.trim();
 	if (/\bAndroid\b/i.test(ua)) return 'Android';
 	if (/\bWindows\b/i.test(ua)) return 'Windows';
@@ -400,7 +398,10 @@ interface NodeProcessLike {
 }
 
 interface NodeBufferStatic {
-	from(data: string, encoding?: string): Uint8Array & {
+	from(
+		data: string,
+		encoding?: string,
+	): Uint8Array & {
 		toString(encoding?: string): string;
 		byteLength: number;
 		length: number;
@@ -420,7 +421,10 @@ interface NodeBufferStatic {
 		writeUInt16BE(value: number, offset: number): void;
 		length: number;
 	};
-	concat(list: readonly Uint8Array[], totalLength?: number): Uint8Array & {
+	concat(
+		list: readonly Uint8Array[],
+		totalLength?: number,
+	): Uint8Array & {
 		length: number;
 		byteLength: number;
 		toString(encoding?: string): string;
@@ -571,16 +575,44 @@ function connectTcp(
 	});
 }
 
+const PROXY_HANDSHAKE_TIMEOUT_MS = 5_000;
+
+function createHandshakeSignal(
+	parentSignal?: AbortSignal | null,
+	timeoutMs = PROXY_HANDSHAKE_TIMEOUT_MS,
+): { signal: AbortSignal; cleanup: () => void } {
+	const ctrl = new AbortController();
+	const onParentAbort = () => ctrl.abort(parentSignal?.reason);
+	if (parentSignal) {
+		if (parentSignal.aborted) {
+			ctrl.abort(parentSignal.reason);
+		} else {
+			parentSignal.addEventListener('abort', onParentAbort, { once: true });
+		}
+	}
+	const timer = setTimeout(() => {
+		ctrl.abort(new Error('Proxy connect timed out'));
+	}, timeoutMs);
+	const cleanup = () => {
+		clearTimeout(timer);
+		parentSignal?.removeEventListener('abort', onParentAbort);
+	};
+	return { signal: ctrl.signal, cleanup };
+}
+
 async function openSocks5Tunnel(
 	proxy: URL,
 	targetHost: string,
 	targetPort: number,
-	signal?: AbortSignal | null,
+	parentSignal?: AbortSignal | null,
 ): Promise<NodeSocketLike> {
 	const Buf = getNodeBuffer();
 	const proxyPort = Number(proxy.port || 1080);
-	const socket = await connectTcp(proxy.hostname, proxyPort, false, signal);
+	const hs = createHandshakeSignal(parentSignal);
+	const signal = hs.signal;
+	let socket: NodeSocketLike | null = null;
 	try {
+		socket = await connectTcp(proxy.hostname, proxyPort, false, signal);
 		const user = proxy.username ? decodeURIComponent(proxy.username) : '';
 		const pass = proxy.password ? decodeURIComponent(proxy.password) : '';
 		const hasAuth = user.length > 0 || pass.length > 0;
@@ -639,8 +671,10 @@ async function openSocks5Tunnel(
 		}
 		return socket;
 	} catch (err) {
-		socket.destroy();
+		socket?.destroy();
 		throw err;
+	} finally {
+		hs.cleanup();
 	}
 }
 
@@ -648,13 +682,22 @@ async function openHttpConnectTunnel(
 	proxy: URL,
 	targetHost: string,
 	targetPort: number,
-	signal?: AbortSignal | null,
+	parentSignal?: AbortSignal | null,
 ): Promise<NodeSocketLike> {
 	const Buf = getNodeBuffer();
 	const proxyUseTls = proxy.protocol === 'https:';
 	const proxyPort = Number(proxy.port || (proxyUseTls ? 443 : 80));
-	const socket = await connectTcp(proxy.hostname, proxyPort, proxyUseTls, signal);
+	const hs = createHandshakeSignal(parentSignal);
+	const signal = hs.signal;
+	let socket: NodeSocketLike | null = null;
 	try {
+		socket = await connectTcp(
+			proxy.hostname,
+			proxyPort,
+			proxyUseTls,
+			signal,
+		);
+		const activeSocket = socket;
 		const authHeader =
 			proxy.username || proxy.password
 				? `Proxy-Authorization: Basic ${Buf.from(
@@ -664,16 +707,16 @@ async function openHttpConnectTunnel(
 		const authority = targetHost.includes(':')
 			? `[${targetHost}]:${targetPort}`
 			: `${targetHost}:${targetPort}`;
-		socket.write(
+		activeSocket.write(
 			`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authHeader}Connection: keep-alive\r\n\r\n`,
 		);
 		const headerText = await new Promise<string>((resolve, reject) => {
 			let acc = '';
 			const cleanup = () => {
-				socket.off('data', onData);
-				socket.off('error', onError);
-				socket.off('close', onClose);
-				signal?.removeEventListener('abort', onAbort);
+				activeSocket.off('data', onData);
+				activeSocket.off('error', onError);
+				activeSocket.off('close', onClose);
+				signal.removeEventListener('abort', onAbort);
 			};
 			const onAbort = () => {
 				cleanup();
@@ -689,12 +732,16 @@ async function openHttpConnectTunnel(
 			};
 			const onData = (...args: unknown[]) => {
 				const chunk = args[0] as Uint8Array;
-				acc += Buf.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1');
+				acc += Buf.from(
+					chunk.buffer,
+					chunk.byteOffset,
+					chunk.byteLength,
+				).toString('latin1');
 				const endIdx = acc.indexOf('\r\n\r\n');
 				if (endIdx !== -1) {
 					const rest = acc.slice(endIdx + 4);
 					if (rest.length > 0) {
-						socket.unshift(Buf.from(rest, 'latin1'));
+						activeSocket.unshift(Buf.from(rest, 'latin1'));
 					}
 					cleanup();
 					resolve(acc.slice(0, endIdx));
@@ -703,10 +750,10 @@ async function openHttpConnectTunnel(
 					reject(new Error('HTTP CONNECT response header too large'));
 				}
 			};
-			signal?.addEventListener('abort', onAbort, { once: true });
-			socket.on('data', onData);
-			socket.on('error', onError);
-			socket.on('close', onClose);
+			signal.addEventListener('abort', onAbort, { once: true });
+			activeSocket.on('data', onData);
+			activeSocket.on('error', onError);
+			activeSocket.on('close', onClose);
 		});
 		const statusLine = headerText.split('\r\n', 1)[0] || '';
 		const statusMatch = /^HTTP\/\d+\.\d+\s+(\d+)/i.exec(statusLine);
@@ -714,16 +761,16 @@ async function openHttpConnectTunnel(
 		if (statusCode < 200 || statusCode >= 300) {
 			throw new Error(`HTTP CONNECT failed: ${statusLine || 'no status'}`);
 		}
-		return socket;
+		return activeSocket;
 	} catch (err) {
-		socket.destroy();
+		socket?.destroy();
 		throw err;
+	} finally {
+		hs.cleanup();
 	}
 }
 
-function normalizeInitHeaders(
-	headers?: HeadersInit,
-): Record<string, string> {
+function normalizeInitHeaders(headers?: HeadersInit): Record<string, string> {
 	const out: Record<string, string> = {};
 	if (!headers) return out;
 	if (headers instanceof Headers) {
@@ -785,8 +832,7 @@ function decodeContentEncoding(
  */
 export function createProxiedFetch(proxyUrl: string): typeof fetch {
 	const proxy = new URL(proxyUrl);
-	const isSocks =
-		proxy.protocol === 'socks5:' || proxy.protocol === 'socks5h:';
+	const isSocks = proxy.protocol === 'socks5:' || proxy.protocol === 'socks5h:';
 	const isHttp = proxy.protocol === 'http:' || proxy.protocol === 'https:';
 	if (!isSocks && !isHttp) {
 		throw new Error(`Unsupported proxy protocol: ${proxy.protocol}`);
@@ -911,8 +957,7 @@ export function createProxiedFetch(proxyUrl: string): typeof fetch {
 							outHeaders.set(k, v);
 						}
 					}
-					const rawBody =
-						chunks.length === 1 ? chunks[0] : Buf.concat(chunks);
+					const rawBody = chunks.length === 1 ? chunks[0] : Buf.concat(chunks);
 					const encodingHeader =
 						outHeaders.get('content-encoding') || undefined;
 					const decoded =
@@ -951,9 +996,7 @@ export function createProxiedFetch(proxyUrl: string): typeof fetch {
 			}
 			req.once('error', (...args: unknown[]) => {
 				tunnelSocket?.destroy();
-				reject(
-					args[0] instanceof Error ? args[0] : new Error(String(args[0])),
-				);
+				reject(args[0] instanceof Error ? args[0] : new Error(String(args[0])));
 			});
 			if (bodyBuf) req.write(bodyBuf);
 			req.end();
@@ -1061,11 +1104,23 @@ export function attachRemoteWorkerServer(
 							code === 'ECONNRESET' ||
 							code === 'EHOSTUNREACH' ||
 							code === 'ETIMEDOUT' ||
-							/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|Proxy socket closed/i.test(
+							/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|Proxy socket closed|HTTP CONNECT aborted|HTTP CONNECT failed|Proxy connect|Proxy request aborted|SOCKS5/i.test(
 								msg,
 							)
 						) {
-							return globalThis.fetch(input, init);
+							const fallbackCtrl = new AbortController();
+							const fallbackTimer = setTimeout(
+								() => fallbackCtrl.abort(),
+								fetchTimeoutMs,
+							);
+							try {
+								return await globalThis.fetch(input, {
+									...init,
+									signal: fallbackCtrl.signal,
+								});
+							} finally {
+								clearTimeout(fallbackTimer);
+							}
 						}
 						throw err;
 					}
@@ -1098,320 +1153,304 @@ export function attachRemoteWorkerServer(
 			);
 			const hostEnv: RemoteHostEnv = {};
 			const session = store.getOrCreate(sessionId);
-		const upstreamSockets = new Map<number, WebSocket>();
-		const rafDetector = new RafLoopDetector();
-		const migratedTabs = new Set<string>();
-		let activeTabId = 'default';
-		let activeUrl = 'about:blank';
-		let navGeneration = 0;
-		let closed = false;
+			const upstreamSockets = new Map<number, WebSocket>();
+			const rafDetector = new RafLoopDetector();
+			const migratedTabs = new Set<string>();
+			let activeTabId = 'default';
+			let activeUrl = 'about:blank';
+			let navGeneration = 0;
+			let closed = false;
 
-		const sendToClient = (frame: unknown) => {
-			if (closed || ws.readyState !== 1 /* OPEN */) return;
-			try {
-				if (frame instanceof ArrayBuffer) {
-					ws.send(new Uint8Array(frame));
-				} else if (ArrayBuffer.isView(frame)) {
-					ws.send(
-						new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength),
+			const sendToClient = (frame: unknown) => {
+				if (closed || ws.readyState !== 1 /* OPEN */) return;
+				try {
+					if (frame instanceof ArrayBuffer) {
+						ws.send(new Uint8Array(frame));
+					} else if (ArrayBuffer.isView(frame)) {
+						ws.send(
+							new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength),
+						);
+					} else {
+						ws.send(frame);
+					}
+				} catch {
+					// ignore send failure on closing client socket
+				}
+			};
+
+			const buildRequestHeaders = (
+				urlStr: string,
+				rawHeaders?: Record<string, string>,
+				kind: 'document' | 'iframe' | 'subresource' = 'subresource',
+			): Record<string, string> => {
+				const headers: Record<string, string> = {};
+				const lowerKeys = new Set<string>();
+				if (rawHeaders) {
+					for (const [k, v] of Object.entries(rawHeaders)) {
+						if (v !== undefined && v !== null) {
+							headers[k] = String(v);
+							lowerKeys.add(k.toLowerCase());
+						}
+					}
+				}
+				const setIfMissing = (name: string, value: string) => {
+					if (!value || lowerKeys.has(name.toLowerCase())) return;
+					headers[name] = value;
+					lowerKeys.add(name.toLowerCase());
+				};
+				if (!lowerKeys.has('cookie')) {
+					const jar = session.getRequestCookies(urlStr);
+					if (jar) setIfMissing('cookie', jar);
+				}
+				const ua = normalizeRemoteUA(
+					hostEnv.userAgent || upgradeUserAgent || DEFAULT_FALLBACK_UA,
+				);
+				setIfMissing('user-agent', ua);
+				const acceptLang =
+					formatAcceptLanguage(hostEnv.languages, hostEnv.language) ||
+					upgradeAcceptLanguage ||
+					DEFAULT_ACCEPT_LANGUAGE;
+				setIfMissing('accept-language', acceptLang);
+				setIfMissing(
+					'accept',
+					kind === 'document' || kind === 'iframe' ? DOCUMENT_ACCEPT : '*/*',
+				);
+				if (kind === 'document' || kind === 'iframe') {
+					setIfMissing('upgrade-insecure-requests', '1');
+					setIfMissing(
+						'sec-fetch-dest',
+						kind === 'iframe' ? 'iframe' : 'document',
+					);
+					setIfMissing('sec-fetch-mode', 'navigate');
+					if (kind === 'document') {
+						setIfMissing('sec-fetch-user', '?1');
+					}
+					setIfMissing(
+						'sec-fetch-site',
+						activeUrl === 'about:blank'
+							? 'none'
+							: safeOriginOf(urlStr) === safeOriginOf(activeUrl)
+								? 'same-origin'
+								: 'cross-site',
 					);
 				} else {
-					ws.send(frame);
-				}
-			} catch {
-				// ignore send failure on closing client socket
-			}
-		};
-
-		const buildRequestHeaders = (
-			urlStr: string,
-			rawHeaders?: Record<string, string>,
-			kind: 'document' | 'iframe' | 'subresource' = 'subresource',
-		): Record<string, string> => {
-			const headers: Record<string, string> = {};
-			const lowerKeys = new Set<string>();
-			if (rawHeaders) {
-				for (const [k, v] of Object.entries(rawHeaders)) {
-					if (v !== undefined && v !== null) {
-						headers[k] = String(v);
-						lowerKeys.add(k.toLowerCase());
-					}
-				}
-			}
-			const setIfMissing = (name: string, value: string) => {
-				if (!value || lowerKeys.has(name.toLowerCase())) return;
-				headers[name] = value;
-				lowerKeys.add(name.toLowerCase());
-			};
-			if (!lowerKeys.has('cookie')) {
-				const jar = session.getRequestCookies(urlStr);
-				if (jar) setIfMissing('cookie', jar);
-			}
-			const ua = normalizeRemoteUA(
-				hostEnv.userAgent || upgradeUserAgent || DEFAULT_FALLBACK_UA,
-			);
-			setIfMissing('user-agent', ua);
-			const acceptLang =
-				formatAcceptLanguage(hostEnv.languages, hostEnv.language) ||
-				upgradeAcceptLanguage ||
-				DEFAULT_ACCEPT_LANGUAGE;
-			setIfMissing('accept-language', acceptLang);
-			setIfMissing(
-				'accept',
-				kind === 'document' || kind === 'iframe' ? DOCUMENT_ACCEPT : '*/*',
-			);
-			if (kind === 'document' || kind === 'iframe') {
-				setIfMissing('upgrade-insecure-requests', '1');
-				setIfMissing('sec-fetch-dest', kind === 'iframe' ? 'iframe' : 'document');
-				setIfMissing('sec-fetch-mode', 'navigate');
-				if (kind === 'document') {
-					setIfMissing('sec-fetch-user', '?1');
-				}
-				setIfMissing(
-					'sec-fetch-site',
-					activeUrl === 'about:blank'
-						? 'none'
-						: safeOriginOf(urlStr) === safeOriginOf(activeUrl)
+					setIfMissing('sec-fetch-dest', 'empty');
+					setIfMissing('sec-fetch-mode', 'cors');
+					setIfMissing(
+						'sec-fetch-site',
+						safeOriginOf(urlStr) &&
+							safeOriginOf(urlStr) === safeOriginOf(activeUrl)
 							? 'same-origin'
 							: 'cross-site',
-				);
-			} else {
-				setIfMissing('sec-fetch-dest', 'empty');
-				setIfMissing('sec-fetch-mode', 'cors');
-				setIfMissing(
-					'sec-fetch-site',
-					safeOriginOf(urlStr) &&
-						safeOriginOf(urlStr) === safeOriginOf(activeUrl)
-						? 'same-origin'
-						: 'cross-site',
-				);
-				if (
-					activeUrl.startsWith('http://') ||
-					activeUrl.startsWith('https://')
-				) {
-					setIfMissing('referer', activeUrl);
-				}
-			}
-			const chromeMatch = /Chrome\/(\d+)/.exec(ua);
-			if (chromeMatch) {
-				const major = chromeMatch[1];
-				const brands =
-					hostEnv.userAgentData?.brands &&
-					hostEnv.userAgentData.brands.length > 0
-						? hostEnv.userAgentData.brands
-								.map((b) => `"${b.brand}";v="${b.version}"`)
-								.join(', ')
-						: `"Not/A)Brand";v="8", "Chromium";v="${major}", "Google Chrome";v="${major}"`;
-				const mobile =
-					typeof hostEnv.userAgentData?.mobile === 'boolean'
-						? hostEnv.userAgentData.mobile
-						: /\bAndroid\b|\bMobile\b/i.test(ua);
-				const platform = deriveSecChPlatform(
-					ua,
-					hostEnv.userAgentData?.platform,
-				);
-				setIfMissing('sec-ch-ua', brands);
-				setIfMissing('sec-ch-ua-mobile', mobile ? '?1' : '?0');
-				setIfMissing('sec-ch-ua-platform', `"${platform}"`);
-			}
-			return headers;
-		};
-
-		const runServerFetch = async (
-			urlStr: string,
-			init: {
-				method?: string;
-				headers?: Record<string, string>;
-				body?: BodyInit | null;
-				kind?: 'document' | 'iframe' | 'subresource';
-			} = {},
-		): Promise<Response> => {
-			const controller = new AbortController();
-			const timer = setTimeout(() => controller.abort(), fetchTimeoutMs);
-			try {
-				const res = await fetchImpl(urlStr, {
-					method: init.method || 'GET',
-					headers: buildRequestHeaders(
-						urlStr,
-						init.headers,
-						init.kind ?? 'subresource',
-					),
-					body: init.body,
-					redirect: 'follow',
-					signal: controller.signal,
-				});
-				session.applyResponseHeaders(res.url || urlStr, res.headers);
-				return res;
-			} finally {
-				clearTimeout(timer);
-			}
-		};
-
-		const handleWsCmd = (payload: Record<string, unknown>) => {
-			const action = String(payload.op || payload.action || payload.cmd || '');
-			const wsId = Number(payload.wsId ?? payload.socketId ?? payload.id);
-			if (!Number.isFinite(wsId)) return;
-			const sendWsEvent = (ev: Record<string, unknown>) => {
-				if (closed) return;
-				runtime.handleMessage(
-					encodeWireFrame(WIRE_OP.WS_EVENT, {
-						tabId: activeTabId,
-						wsId,
-						socketId: wsId,
-						...ev,
-					}),
-				);
-			};
-			if (action === 'ws_open' || action === 'open' || action === 'connect') {
-				const wsUrl = String(payload.url || '');
-				const protocols = Array.isArray(payload.protocols)
-					? payload.protocols.map(String)
-					: undefined;
-				try {
-					const socket = protocols?.length
-						? new WebSocket(wsUrl, protocols)
-						: new WebSocket(wsUrl);
-					socket.binaryType = 'arraybuffer';
-					upstreamSockets.set(wsId, socket);
-					socket.addEventListener('open', () => {
-						sendWsEvent({
-							type: 'open',
-							protocol: socket.protocol || '',
-							extensions: socket.extensions || '',
-						});
-					});
-					socket.addEventListener('message', (ev: MessageEvent) => {
-						sendWsEvent({
-							type: 'message',
-							data: ev.data,
-						});
-					});
-					socket.addEventListener('error', () => {
-						sendWsEvent({ type: 'error' });
-					});
-					socket.addEventListener('close', (ev: CloseEvent) => {
-						upstreamSockets.delete(wsId);
-						sendWsEvent({
-							type: 'close',
-							code: ev.code,
-							reason: ev.reason,
-							wasClean: ev.wasClean,
-						});
-					});
-				} catch (err) {
-					sendWsEvent({
-						type: 'error',
-						error: err instanceof Error ? err.message : String(err),
-					});
-				}
-				return;
-			}
-			const existing = upstreamSockets.get(wsId);
-			if (!existing) return;
-			if (action === 'ws_send' || action === 'send') {
-				try {
-					existing.send(payload.data as string | ArrayBuffer | ArrayBufferView);
-				} catch {
-					// ignore send on closing socket
-				}
-			} else if (action === 'ws_close' || action === 'close') {
-				upstreamSockets.delete(wsId);
-				try {
-					existing.close(
-						typeof payload.code === 'number' ? payload.code : 1000,
-						typeof payload.reason === 'string' ? payload.reason : undefined,
 					);
-				} catch {
-					// already closed
-				}
-			}
-		};
-
-		const workerFetch: typeof fetch = (input, init) => {
-			const targetUrl =
-				typeof input === 'string'
-					? input
-					: input instanceof URL
-						? input.href
-						: input.url;
-			const hdrs: Record<string, string> | undefined =
-				init?.headers && !(init.headers instanceof Headers)
-					? Array.isArray(init.headers)
-						? Object.fromEntries(init.headers)
-						: (init.headers as Record<string, string>)
-					: init?.headers instanceof Headers
-						? Object.fromEntries(init.headers.entries())
-						: undefined;
-			return runServerFetch(targetUrl, {
-				method: init?.method,
-				headers: hdrs,
-				body: init?.body,
-			});
-		};
-
-		const workerHost = new ServerWorkerHost(
-			(ev) => {
-				sendToClient(
-					encodeWireFrame(WIRE_OP.CUSTOM, {
-						kind: 'REMOTE_WORKER_MESSAGE',
-						type: 'REMOTE_WORKER_MESSAGE',
-						tabId: activeTabId,
-						workerId: ev.workerId,
-						workerKind: ev.kind,
-						data: ev.data,
-					}),
-				);
-			},
-			(ev) => {
-				sendToClient(
-					encodeWireFrame(WIRE_OP.CUSTOM, {
-						kind: 'REMOTE_WORKER_ERROR',
-						type: 'REMOTE_WORKER_ERROR',
-						tabId: activeTabId,
-						workerId: ev.workerId,
-						workerKind: ev.kind,
-						error: ev.error,
-					}),
-				);
-			},
-			workerFetch,
-		);
-
-		const spawnRemoteWorker = (
-			payload: Record<string, unknown>,
-			kind: 'worker' | 'service-worker',
-		) => {
-			const workerId = String(payload.workerId || '');
-			const workerUrl = String(payload.url || '');
-			if (!workerId) return;
-			if (typeof payload.code === 'string') {
-				workerHost.spawnWorker(workerId, workerUrl, payload.code, kind);
-				return;
-			}
-			if (!workerUrl) {
-				sendToClient(
-					encodeWireFrame(WIRE_OP.CUSTOM, {
-						kind: 'REMOTE_WORKER_ERROR',
-						type: 'REMOTE_WORKER_ERROR',
-						tabId: activeTabId,
-						workerId,
-						workerKind: kind,
-						error: 'Missing worker code or url',
-					}),
-				);
-				return;
-			}
-			void runServerFetch(workerUrl)
-				.then(async (res) => {
-					if (closed) return;
-					if (!res.ok) {
-						throw new Error(`Worker fetch failed: HTTP ${res.status}`);
+					if (
+						activeUrl.startsWith('http://') ||
+						activeUrl.startsWith('https://')
+					) {
+						setIfMissing('referer', activeUrl);
 					}
-					const code = await res.text();
+				}
+				const chromeMatch = /Chrome\/(\d+)/.exec(ua);
+				if (chromeMatch) {
+					const major = chromeMatch[1];
+					const brands =
+						hostEnv.userAgentData?.brands &&
+						hostEnv.userAgentData.brands.length > 0
+							? hostEnv.userAgentData.brands
+									.map((b) => `"${b.brand}";v="${b.version}"`)
+									.join(', ')
+							: `"Not/A)Brand";v="8", "Chromium";v="${major}", "Google Chrome";v="${major}"`;
+					const mobile =
+						typeof hostEnv.userAgentData?.mobile === 'boolean'
+							? hostEnv.userAgentData.mobile
+							: /\bAndroid\b|\bMobile\b/i.test(ua);
+					const platform = deriveSecChPlatform(
+						ua,
+						hostEnv.userAgentData?.platform,
+					);
+					setIfMissing('sec-ch-ua', brands);
+					setIfMissing('sec-ch-ua-mobile', mobile ? '?1' : '?0');
+					setIfMissing('sec-ch-ua-platform', `"${platform}"`);
+				}
+				return headers;
+			};
+
+			const runServerFetch = async (
+				urlStr: string,
+				init: {
+					method?: string;
+					headers?: Record<string, string>;
+					body?: BodyInit | null;
+					kind?: 'document' | 'iframe' | 'subresource';
+				} = {},
+			): Promise<Response> => {
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), fetchTimeoutMs);
+				try {
+					const res = await fetchImpl(urlStr, {
+						method: init.method || 'GET',
+						headers: buildRequestHeaders(
+							urlStr,
+							init.headers,
+							init.kind ?? 'subresource',
+						),
+						body: init.body,
+						redirect: 'follow',
+						signal: controller.signal,
+					});
+					session.applyResponseHeaders(res.url || urlStr, res.headers);
+					return res;
+				} finally {
+					clearTimeout(timer);
+				}
+			};
+
+			const handleWsCmd = (payload: Record<string, unknown>) => {
+				const action = String(
+					payload.op || payload.action || payload.cmd || '',
+				);
+				const wsId = Number(payload.wsId ?? payload.socketId ?? payload.id);
+				if (!Number.isFinite(wsId)) return;
+				const sendWsEvent = (ev: Record<string, unknown>) => {
 					if (closed) return;
-					workerHost.spawnWorker(workerId, res.url || workerUrl, code, kind);
-				})
-				.catch((err) => {
+					runtime.handleMessage(
+						encodeWireFrame(WIRE_OP.WS_EVENT, {
+							tabId: activeTabId,
+							wsId,
+							socketId: wsId,
+							...ev,
+						}),
+					);
+				};
+				if (action === 'ws_open' || action === 'open' || action === 'connect') {
+					const wsUrl = String(payload.url || '');
+					const protocols = Array.isArray(payload.protocols)
+						? payload.protocols.map(String)
+						: undefined;
+					try {
+						const socket = protocols?.length
+							? new WebSocket(wsUrl, protocols)
+							: new WebSocket(wsUrl);
+						socket.binaryType = 'arraybuffer';
+						upstreamSockets.set(wsId, socket);
+						socket.addEventListener('open', () => {
+							sendWsEvent({
+								type: 'open',
+								protocol: socket.protocol || '',
+								extensions: socket.extensions || '',
+							});
+						});
+						socket.addEventListener('message', (ev: MessageEvent) => {
+							sendWsEvent({
+								type: 'message',
+								data: ev.data,
+							});
+						});
+						socket.addEventListener('error', () => {
+							sendWsEvent({ type: 'error' });
+						});
+						socket.addEventListener('close', (ev: CloseEvent) => {
+							upstreamSockets.delete(wsId);
+							sendWsEvent({
+								type: 'close',
+								code: ev.code,
+								reason: ev.reason,
+								wasClean: ev.wasClean,
+							});
+						});
+					} catch (err) {
+						sendWsEvent({
+							type: 'error',
+							error: err instanceof Error ? err.message : String(err),
+						});
+					}
+					return;
+				}
+				const existing = upstreamSockets.get(wsId);
+				if (!existing) return;
+				if (action === 'ws_send' || action === 'send') {
+					try {
+						existing.send(
+							payload.data as string | ArrayBuffer | ArrayBufferView,
+						);
+					} catch {
+						// ignore send on closing socket
+					}
+				} else if (action === 'ws_close' || action === 'close') {
+					upstreamSockets.delete(wsId);
+					try {
+						existing.close(
+							typeof payload.code === 'number' ? payload.code : 1000,
+							typeof payload.reason === 'string' ? payload.reason : undefined,
+						);
+					} catch {
+						// already closed
+					}
+				}
+			};
+
+			const workerFetch: typeof fetch = (input, init) => {
+				const targetUrl =
+					typeof input === 'string'
+						? input
+						: input instanceof URL
+							? input.href
+							: input.url;
+				const hdrs: Record<string, string> | undefined =
+					init?.headers && !(init.headers instanceof Headers)
+						? Array.isArray(init.headers)
+							? Object.fromEntries(init.headers)
+							: (init.headers as Record<string, string>)
+						: init?.headers instanceof Headers
+							? Object.fromEntries(init.headers.entries())
+							: undefined;
+				return runServerFetch(targetUrl, {
+					method: init?.method,
+					headers: hdrs,
+					body: init?.body,
+				});
+			};
+
+			const workerHost = new ServerWorkerHost(
+				(ev) => {
+					sendToClient(
+						encodeWireFrame(WIRE_OP.CUSTOM, {
+							kind: 'REMOTE_WORKER_MESSAGE',
+							type: 'REMOTE_WORKER_MESSAGE',
+							tabId: activeTabId,
+							workerId: ev.workerId,
+							workerKind: ev.kind,
+							data: ev.data,
+						}),
+					);
+				},
+				(ev) => {
+					sendToClient(
+						encodeWireFrame(WIRE_OP.CUSTOM, {
+							kind: 'REMOTE_WORKER_ERROR',
+							type: 'REMOTE_WORKER_ERROR',
+							tabId: activeTabId,
+							workerId: ev.workerId,
+							workerKind: ev.kind,
+							error: ev.error,
+						}),
+					);
+				},
+				workerFetch,
+			);
+
+			const spawnRemoteWorker = (
+				payload: Record<string, unknown>,
+				kind: 'worker' | 'service-worker',
+			) => {
+				const workerId = String(payload.workerId || '');
+				const workerUrl = String(payload.url || '');
+				if (!workerId) return;
+				if (typeof payload.code === 'string') {
+					workerHost.spawnWorker(workerId, workerUrl, payload.code, kind);
+					return;
+				}
+				if (!workerUrl) {
 					sendToClient(
 						encodeWireFrame(WIRE_OP.CUSTOM, {
 							kind: 'REMOTE_WORKER_ERROR',
@@ -1419,473 +1458,504 @@ export function attachRemoteWorkerServer(
 							tabId: activeTabId,
 							workerId,
 							workerKind: kind,
-							error: err instanceof Error ? err.message : String(err),
+							error: 'Missing worker code or url',
 						}),
 					);
-				});
-		};
-
-		const emitMigrationSnapshot = (tabId: string, reason: string) => {
-			if (closed || migratedTabs.has(tabId)) return;
-			const exported = runtime.exportMigrationSnapshot();
-			if (!exported) return;
-			migratedTabs.add(tabId);
-
-			const origin = safeOriginOf(activeUrl);
-			const cookies = session.getDocumentCookies(activeUrl);
-			const sessionLocalStorage = origin
-				? session.getOriginStorage('local', origin)
-				: {};
-			const sessionSessionStorage = origin
-				? session.getOriginStorage('session', origin)
-				: {};
-			const mergedLocalStorage: Record<string, string> = {
-				...sessionLocalStorage,
-				...(exported.state.storage?.localStorage ?? {}),
-			};
-			const mergedSessionStorage: Record<string, string> = {
-				...sessionSessionStorage,
-				...(exported.state.storage?.sessionStorage ?? {}),
-			};
-			const cookieSet = new Set<string>(
-				Array.isArray(exported.state.cookies) ? exported.state.cookies : [],
-			);
-			if (cookies) {
-				for (const part of cookies.split(';')) {
-					const trimmed = part.trim();
-					if (trimmed) cookieSet.add(trimmed);
+					return;
 				}
-			}
-			exported.state.storage = {
-				localStorage: mergedLocalStorage,
-				sessionStorage: mergedSessionStorage,
+				void runServerFetch(workerUrl)
+					.then(async (res) => {
+						if (closed) return;
+						if (!res.ok) {
+							throw new Error(`Worker fetch failed: HTTP ${res.status}`);
+						}
+						const code = await res.text();
+						if (closed) return;
+						workerHost.spawnWorker(workerId, res.url || workerUrl, code, kind);
+					})
+					.catch((err) => {
+						sendToClient(
+							encodeWireFrame(WIRE_OP.CUSTOM, {
+								kind: 'REMOTE_WORKER_ERROR',
+								type: 'REMOTE_WORKER_ERROR',
+								tabId: activeTabId,
+								workerId,
+								workerKind: kind,
+								error: err instanceof Error ? err.message : String(err),
+							}),
+						);
+					});
 			};
-			exported.state.cookies = Array.from(cookieSet);
 
-			const snapshot: ExecutionMigrationSnapshot = {
-				url: activeUrl,
-				reason,
-				html: exported.html,
-				state: exported.state,
-				cookies,
-				localStorage: mergedLocalStorage,
-				sessionStorage: mergedSessionStorage,
-				executedScripts: exported.state.executedScripts,
-				activeWorkers: workerHost.listActive(),
-			};
+			const emitMigrationSnapshot = (tabId: string, reason: string) => {
+				if (closed || migratedTabs.has(tabId)) return;
+				const exported = runtime.exportMigrationSnapshot();
+				if (!exported) return;
+				migratedTabs.add(tabId);
 
-			sendToClient(
-				encodeWireFrame(WIRE_OP.CUSTOM, {
-					kind: 'MIGRATE_TO_BROWSER',
-					type: 'MIGRATE_TO_BROWSER',
-					tabId,
+				const origin = safeOriginOf(activeUrl);
+				const cookies = session.getDocumentCookies(activeUrl);
+				const sessionLocalStorage = origin
+					? session.getOriginStorage('local', origin)
+					: {};
+				const sessionSessionStorage = origin
+					? session.getOriginStorage('session', origin)
+					: {};
+				const mergedLocalStorage: Record<string, string> = {
+					...sessionLocalStorage,
+					...(exported.state.storage?.localStorage ?? {}),
+				};
+				const mergedSessionStorage: Record<string, string> = {
+					...sessionSessionStorage,
+					...(exported.state.storage?.sessionStorage ?? {}),
+				};
+				const cookieSet = new Set<string>(
+					Array.isArray(exported.state.cookies) ? exported.state.cookies : [],
+				);
+				if (cookies) {
+					for (const part of cookies.split(';')) {
+						const trimmed = part.trim();
+						if (trimmed) cookieSet.add(trimmed);
+					}
+				}
+				exported.state.storage = {
+					localStorage: mergedLocalStorage,
+					sessionStorage: mergedSessionStorage,
+				};
+				exported.state.cookies = Array.from(cookieSet);
+
+				const snapshot: ExecutionMigrationSnapshot = {
 					url: activeUrl,
 					reason,
-					snapshot,
-				}),
-			);
-		};
+					html: exported.html,
+					state: exported.state,
+					cookies,
+					localStorage: mergedLocalStorage,
+					sessionStorage: mergedSessionStorage,
+					executedScripts: exported.state.executedScripts,
+					activeWorkers: workerHost.listActive(),
+				};
 
-		const runtime = new VdomWorkerRuntime(
-			(frame: unknown) => {
-				if (closed) return;
-				const buf = toArrayBuffer(frame);
-				if (buf) {
-					try {
-						const decoded = decodeWireFrame(buf);
-						if (decoded.opcode === WIRE_OP.WS_CMD && decoded.payload) {
-							handleWsCmd(decoded.payload as Record<string, unknown>);
-							return;
-						}
-						if (
-							decoded.opcode === WIRE_OP.CUSTOM &&
-							decoded.payload &&
-							typeof decoded.payload === 'object'
-						) {
-							const p = decoded.payload as Record<string, unknown>;
-							const kind = String(p.kind || p.type || '');
-							if (kind === 'COOKIE_CHANGE') {
-								if (typeof p.rawCookie === 'string' && p.rawCookie) {
-									session.applySetCookie(activeUrl, p.rawCookie);
-								}
-								sendToClient(buf);
-								return;
-							}
-							if (kind === 'LOCAL_STORAGE_CHANGE') {
-								const lsOrigin =
-									typeof p.origin === 'string' && p.origin
-										? p.origin
-										: safeOriginOf(activeUrl);
-								session.setStorageItem(
-									'local',
-									lsOrigin,
-									typeof p.key === 'string' ? p.key : null,
-									typeof p.value === 'string' ? p.value : null,
-								);
-								sendToClient(buf);
-								return;
-							}
-							if (kind === 'SESSION_STORAGE_CHANGE') {
-								const ssOrigin =
-									typeof p.origin === 'string' && p.origin
-										? p.origin
-										: safeOriginOf(activeUrl);
-								session.setStorageItem(
-									'session',
-									ssOrigin,
-									typeof p.key === 'string' ? p.key : null,
-									typeof p.value === 'string' ? p.value : null,
-								);
-								sendToClient(buf);
-								return;
-							}
-							if (kind === 'FETCH_RESOURCE') {
-								const requestId = Number(p.requestId);
-								const targetUrl = String(p.url || '');
-								const method = String(p.method || 'GET').toUpperCase();
-								const headers =
-									p.headers && typeof p.headers === 'object'
-										? (p.headers as Record<string, string>)
-										: undefined;
-								const body =
-									typeof p.body === 'string' || p.body instanceof Uint8Array
-										? (p.body as BodyInit)
-										: undefined;
-								void runServerFetch(targetUrl, { method, headers, body })
-									.then(async (res) => {
-										if (closed) return;
-										if (!res.ok) {
-											throw new Error(`HTTP ${res.status} for ${targetUrl}`);
-										}
-										const text = await res.text();
-										if (closed) return;
-										runtime.handleMessage(
-											encodeWireFrame(WIRE_OP.CUSTOM, {
-												kind: 'FETCH_RESOURCE_RESULT',
-												type: 'FETCH_RESOURCE_RESULT',
-												tabId: activeTabId,
-												requestId,
-												ok: true,
-												text,
-											}),
-										);
-									})
-									.catch((err) => {
-										if (closed) return;
-										runtime.handleMessage(
-											encodeWireFrame(WIRE_OP.CUSTOM, {
-												kind: 'FETCH_RESOURCE_RESULT',
-												type: 'FETCH_RESOURCE_RESULT',
-												tabId: activeTabId,
-												requestId,
-												ok: false,
-												error: err instanceof Error ? err.message : String(err),
-											}),
-										);
-									});
-								return;
-							}
-							if (kind === 'FETCH_BINARY_RESOURCE') {
-								const requestId = Number(p.requestId);
-								const targetUrl = String(p.url || '');
-								const method = String(p.method || 'GET').toUpperCase();
-								const headers =
-									p.headers && typeof p.headers === 'object'
-										? (p.headers as Record<string, string>)
-										: undefined;
-								const body =
-									typeof p.body === 'string' || p.body instanceof Uint8Array
-										? (p.body as BodyInit)
-										: undefined;
-								void runServerFetch(targetUrl, { method, headers, body })
-									.then(async (res) => {
-										if (closed) return;
-										const ab = await res.arrayBuffer();
-										if (closed) return;
-										const hdrObj: Record<string, string> = {};
-										res.headers.forEach((val, key) => {
-											hdrObj[key.toLowerCase()] = val;
-										});
-										runtime.handleMessage(
-											encodeWireFrame(WIRE_OP.CUSTOM, {
-												kind: 'FETCH_BINARY_RESOURCE_RESULT',
-												type: 'FETCH_BINARY_RESOURCE_RESULT',
-												tabId: activeTabId,
-												requestId,
-												ok: true,
-												status: res.status,
-												statusText: res.statusText || 'OK',
-												url: res.url || targetUrl,
-												headers: hdrObj,
-												body: new Uint8Array(ab),
-											}),
-										);
-									})
-									.catch((err) => {
-										if (closed) return;
-										runtime.handleMessage(
-											encodeWireFrame(WIRE_OP.CUSTOM, {
-												kind: 'FETCH_BINARY_RESOURCE_RESULT',
-												type: 'FETCH_BINARY_RESOURCE_RESULT',
-												tabId: activeTabId,
-												requestId,
-												ok: false,
-												error: err instanceof Error ? err.message : String(err),
-											}),
-										);
-									});
-								return;
-							}
-							if (kind === 'FETCH_STREAM_ABORT') {
-								return;
-							}
-						}
-					} catch {
-						// forward unparsed binary frame verbatim
-					}
-					sendToClient(buf);
-					return;
-				}
-				if (
-					frame &&
-					typeof frame === 'object' &&
-					(frame as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
-				) {
-					handleWsCmd(frame as Record<string, unknown>);
-					return;
-				}
-				sendToClient(frame);
-			},
-			{
-				useWireFetch: true,
-				ssrSuspendMode: options.ssrSuspendMode === true,
-				onGuestRaf: (tabId: string) => {
-					const effectiveTabId = tabId || activeTabId;
-					if (rafDetector.recordRaf(effectiveTabId).triggered) {
-						emitMigrationSnapshot(effectiveTabId, 'raf-loop');
-					}
-				},
-			},
-		);
-
-		const handleRemoteNavigate = async (payload: Record<string, unknown>) => {
-			const tabId = String(payload.tabId || activeTabId);
-			const targetUrl = String(payload.url || '');
-			const method = String(payload.method || 'GET').toUpperCase();
-			const rawHeaders =
-				payload.headers && typeof payload.headers === 'object'
-					? { ...(payload.headers as Record<string, string>) }
-					: {};
-			if (
-				typeof payload.contentType === 'string' &&
-				payload.contentType &&
-				!Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'content-type')
-			) {
-				rawHeaders['content-type'] = payload.contentType;
-			}
-			const body =
-				typeof payload.body === 'string' || payload.body instanceof Uint8Array
-					? (payload.body as BodyInit)
-					: undefined;
-			const myGen = ++navGeneration;
-			activeTabId = tabId;
-			rafDetector.reset(tabId);
-			migratedTabs.delete(tabId);
-			for (const sock of upstreamSockets.values()) {
-				try {
-					sock.close(1001, 'navigate');
-				} catch {
-					// ignore socket close errors during navigation
-				}
-			}
-			upstreamSockets.clear();
-			workerHost.dispose();
-			sendToClient(
-				encodeWireFrame(WIRE_OP.CUSTOM, {
-					kind: 'LOAD_STATE',
-					tabId,
-					loading: true,
-				}),
-			);
-			const childFrame = Boolean(payload.childFrame);
-			const referer =
-				typeof payload.referer === 'string' ? payload.referer.trim() : '';
-			if (
-				referer &&
-				!Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'referer')
-			) {
-				rawHeaders.referer = referer;
-			}
-			try {
-				const res = await runServerFetch(targetUrl, {
-					method,
-					headers: rawHeaders,
-					body,
-					kind: childFrame ? 'iframe' : 'document',
-				});
-				if (closed || myGen !== navGeneration) return;
-				const rawFinalUrl = res.url || targetUrl;
-				const hashIdx = targetUrl.indexOf('#');
-				const finalUrl =
-					hashIdx !== -1 && !rawFinalUrl.includes('#')
-						? `${rawFinalUrl}${targetUrl.slice(hashIdx)}`
-						: rawFinalUrl;
-				activeUrl = finalUrl;
-				const origin = safeOriginOf(finalUrl);
-				const html = await res.text();
-				if (closed || myGen !== navGeneration) return;
 				sendToClient(
 					encodeWireFrame(WIRE_OP.CUSTOM, {
-						kind: 'URL_CHANGE',
+						kind: 'MIGRATE_TO_BROWSER',
+						type: 'MIGRATE_TO_BROWSER',
 						tabId,
-						url: finalUrl,
-						replace: finalUrl !== targetUrl,
+						url: activeUrl,
+						reason,
+						snapshot,
 					}),
 				);
-				runtime.handleMessage(
-					encodeWireFrame(WIRE_OP.LOAD_HTML, {
-						tabId,
-						url: finalUrl,
-						html,
-						initialCookies: session.getDocumentCookies(finalUrl),
-						initialLocalStorage: origin
-							? session.getOriginStorage('local', origin)
-							: {},
-					}),
-				);
-			} catch (err) {
-				if (closed || myGen !== navGeneration) return;
-				sendToClient(
-					encodeWireFrame(WIRE_OP.ERROR, {
-						tabId,
-						message: err instanceof Error ? err.message : String(err),
-					}),
-				);
+			};
+
+			const runtime = new VdomWorkerRuntime(
+				(frame: unknown) => {
+					if (closed) return;
+					const buf = toArrayBuffer(frame);
+					if (buf) {
+						try {
+							const decoded = decodeWireFrame(buf);
+							if (decoded.opcode === WIRE_OP.WS_CMD && decoded.payload) {
+								handleWsCmd(decoded.payload as Record<string, unknown>);
+								return;
+							}
+							if (
+								decoded.opcode === WIRE_OP.CUSTOM &&
+								decoded.payload &&
+								typeof decoded.payload === 'object'
+							) {
+								const p = decoded.payload as Record<string, unknown>;
+								const kind = String(p.kind || p.type || '');
+								if (kind === 'COOKIE_CHANGE') {
+									if (typeof p.rawCookie === 'string' && p.rawCookie) {
+										session.applySetCookie(activeUrl, p.rawCookie);
+									}
+									sendToClient(buf);
+									return;
+								}
+								if (kind === 'LOCAL_STORAGE_CHANGE') {
+									const lsOrigin =
+										typeof p.origin === 'string' && p.origin
+											? p.origin
+											: safeOriginOf(activeUrl);
+									session.setStorageItem(
+										'local',
+										lsOrigin,
+										typeof p.key === 'string' ? p.key : null,
+										typeof p.value === 'string' ? p.value : null,
+									);
+									sendToClient(buf);
+									return;
+								}
+								if (kind === 'SESSION_STORAGE_CHANGE') {
+									const ssOrigin =
+										typeof p.origin === 'string' && p.origin
+											? p.origin
+											: safeOriginOf(activeUrl);
+									session.setStorageItem(
+										'session',
+										ssOrigin,
+										typeof p.key === 'string' ? p.key : null,
+										typeof p.value === 'string' ? p.value : null,
+									);
+									sendToClient(buf);
+									return;
+								}
+								if (kind === 'FETCH_RESOURCE') {
+									const requestId = Number(p.requestId);
+									const targetUrl = String(p.url || '');
+									const method = String(p.method || 'GET').toUpperCase();
+									const headers =
+										p.headers && typeof p.headers === 'object'
+											? (p.headers as Record<string, string>)
+											: undefined;
+									const body =
+										typeof p.body === 'string' || p.body instanceof Uint8Array
+											? (p.body as BodyInit)
+											: undefined;
+									void runServerFetch(targetUrl, { method, headers, body })
+										.then(async (res) => {
+											if (closed) return;
+											if (!res.ok) {
+												throw new Error(`HTTP ${res.status} for ${targetUrl}`);
+											}
+											const text = await res.text();
+											if (closed) return;
+											runtime.handleMessage(
+												encodeWireFrame(WIRE_OP.CUSTOM, {
+													kind: 'FETCH_RESOURCE_RESULT',
+													type: 'FETCH_RESOURCE_RESULT',
+													tabId: activeTabId,
+													requestId,
+													ok: true,
+													text,
+												}),
+											);
+										})
+										.catch((err) => {
+											if (closed) return;
+											runtime.handleMessage(
+												encodeWireFrame(WIRE_OP.CUSTOM, {
+													kind: 'FETCH_RESOURCE_RESULT',
+													type: 'FETCH_RESOURCE_RESULT',
+													tabId: activeTabId,
+													requestId,
+													ok: false,
+													error:
+														err instanceof Error ? err.message : String(err),
+												}),
+											);
+										});
+									return;
+								}
+								if (kind === 'FETCH_BINARY_RESOURCE') {
+									const requestId = Number(p.requestId);
+									const targetUrl = String(p.url || '');
+									const method = String(p.method || 'GET').toUpperCase();
+									const headers =
+										p.headers && typeof p.headers === 'object'
+											? (p.headers as Record<string, string>)
+											: undefined;
+									const body =
+										typeof p.body === 'string' || p.body instanceof Uint8Array
+											? (p.body as BodyInit)
+											: undefined;
+									void runServerFetch(targetUrl, { method, headers, body })
+										.then(async (res) => {
+											if (closed) return;
+											const ab = await res.arrayBuffer();
+											if (closed) return;
+											const hdrObj: Record<string, string> = {};
+											res.headers.forEach((val, key) => {
+												hdrObj[key.toLowerCase()] = val;
+											});
+											runtime.handleMessage(
+												encodeWireFrame(WIRE_OP.CUSTOM, {
+													kind: 'FETCH_BINARY_RESOURCE_RESULT',
+													type: 'FETCH_BINARY_RESOURCE_RESULT',
+													tabId: activeTabId,
+													requestId,
+													ok: true,
+													status: res.status,
+													statusText: res.statusText || 'OK',
+													url: res.url || targetUrl,
+													headers: hdrObj,
+													body: new Uint8Array(ab),
+												}),
+											);
+										})
+										.catch((err) => {
+											if (closed) return;
+											runtime.handleMessage(
+												encodeWireFrame(WIRE_OP.CUSTOM, {
+													kind: 'FETCH_BINARY_RESOURCE_RESULT',
+													type: 'FETCH_BINARY_RESOURCE_RESULT',
+													tabId: activeTabId,
+													requestId,
+													ok: false,
+													error:
+														err instanceof Error ? err.message : String(err),
+												}),
+											);
+										});
+									return;
+								}
+								if (kind === 'FETCH_STREAM_ABORT') {
+									return;
+								}
+							}
+						} catch {
+							// forward unparsed binary frame verbatim
+						}
+						sendToClient(buf);
+						return;
+					}
+					if (
+						frame &&
+						typeof frame === 'object' &&
+						(frame as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
+					) {
+						handleWsCmd(frame as Record<string, unknown>);
+						return;
+					}
+					sendToClient(frame);
+				},
+				{
+					useWireFetch: true,
+					ssrSuspendMode: options.ssrSuspendMode === true,
+					onGuestRaf: (tabId: string) => {
+						const effectiveTabId = tabId || activeTabId;
+						if (rafDetector.recordRaf(effectiveTabId).triggered) {
+							emitMigrationSnapshot(effectiveTabId, 'raf-loop');
+						}
+					},
+				},
+			);
+
+			const handleRemoteNavigate = async (payload: Record<string, unknown>) => {
+				const tabId = String(payload.tabId || activeTabId);
+				const targetUrl = String(payload.url || '');
+				const method = String(payload.method || 'GET').toUpperCase();
+				const rawHeaders =
+					payload.headers && typeof payload.headers === 'object'
+						? { ...(payload.headers as Record<string, string>) }
+						: {};
+				if (
+					typeof payload.contentType === 'string' &&
+					payload.contentType &&
+					!Object.keys(rawHeaders).some(
+						(k) => k.toLowerCase() === 'content-type',
+					)
+				) {
+					rawHeaders['content-type'] = payload.contentType;
+				}
+				const body =
+					typeof payload.body === 'string' || payload.body instanceof Uint8Array
+						? (payload.body as BodyInit)
+						: undefined;
+				const myGen = ++navGeneration;
+				activeTabId = tabId;
+				rafDetector.reset(tabId);
+				migratedTabs.delete(tabId);
+				for (const sock of upstreamSockets.values()) {
+					try {
+						sock.close(1001, 'navigate');
+					} catch {
+						// ignore socket close errors during navigation
+					}
+				}
+				upstreamSockets.clear();
+				workerHost.dispose();
 				sendToClient(
 					encodeWireFrame(WIRE_OP.CUSTOM, {
 						kind: 'LOAD_STATE',
 						tabId,
-						loading: false,
+						loading: true,
 					}),
 				);
-			}
-		};
-
-		ws.on('message', (raw: unknown) => {
-			if (closed) return;
-			session.touch();
-			const buf = toArrayBuffer(raw);
-			if (!buf) return;
-			try {
-				const decoded = decodeWireFrame(buf);
+				const childFrame = Boolean(payload.childFrame);
+				const referer =
+					typeof payload.referer === 'string' ? payload.referer.trim() : '';
 				if (
-					decoded.opcode === WIRE_OP.INIT &&
-					decoded.payload &&
-					typeof decoded.payload === 'object'
+					referer &&
+					!Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'referer')
 				) {
-					const p = decoded.payload as Record<string, unknown>;
-					if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
-					if (typeof p.url === 'string' && p.url) activeUrl = p.url;
-					if (p.hostEnv && typeof p.hostEnv === 'object') {
-						const incoming = p.hostEnv as RemoteHostEnv;
-						if (typeof incoming.userAgent === 'string' && incoming.userAgent) {
-							hostEnv.userAgent = normalizeRemoteUA(incoming.userAgent);
-						}
-						if (typeof incoming.language === 'string' && incoming.language) {
-							hostEnv.language = incoming.language;
-						}
-						if (Array.isArray(incoming.languages)) {
-							hostEnv.languages = incoming.languages.map(String);
-						}
-						if (typeof incoming.platform === 'string' && incoming.platform) {
-							hostEnv.platform = incoming.platform;
-						}
-						if (
-							incoming.userAgentData &&
-							typeof incoming.userAgentData === 'object'
-						) {
-							hostEnv.userAgentData = incoming.userAgentData;
-						}
-					}
-					const origin = safeOriginOf(activeUrl);
-					const seeded = {
-						...p,
-						initialCookies:
-							session.getDocumentCookies(activeUrl) ||
-							(typeof p.initialCookies === 'string' ? p.initialCookies : ''),
-						initialLocalStorage: origin
-							? {
-									...(p.initialLocalStorage &&
-									typeof p.initialLocalStorage === 'object'
-										? (p.initialLocalStorage as Record<string, string>)
-										: {}),
-									...session.getOriginStorage('local', origin),
-								}
-							: p.initialLocalStorage,
-					};
-					runtime.handleMessage(encodeWireFrame(WIRE_OP.INIT, seeded));
-					return;
+					rawHeaders.referer = referer;
 				}
-				if (
-					decoded.opcode === WIRE_OP.CUSTOM &&
-					decoded.payload &&
-					typeof decoded.payload === 'object'
-				) {
-					const p = decoded.payload as Record<string, unknown>;
-					const kind = String(p.kind || p.type || '');
-					if (kind === 'REMOTE_NAVIGATE') {
-						void handleRemoteNavigate(p);
-						return;
-					}
-					if (kind === 'REMOTE_WORKER_SPAWN') {
-						spawnRemoteWorker(p, 'worker');
-						return;
-					}
-					if (kind === 'REMOTE_WORKER_POST') {
-						workerHost.postToWorker(String(p.workerId || ''), p.data);
-						return;
-					}
-					if (kind === 'REMOTE_WORKER_TERMINATE') {
-						workerHost.terminateWorker(String(p.workerId || ''));
-						return;
-					}
-					if (kind === 'REMOTE_SW_REGISTER') {
-						spawnRemoteWorker(p, 'service-worker');
-						return;
-					}
-					if (kind === 'REMOTE_SW_POST') {
-						workerHost.postToWorker(String(p.workerId || ''), p.data);
-						return;
-					}
-				}
-			} catch {
-				// pass frame straight through to runtime
-			}
-			runtime.handleMessage(buf);
-		});
-
-		ws.on('close', () => {
-			closed = true;
-			workerHost.dispose();
-			rafDetector.clear();
-			migratedTabs.clear();
-			for (const sock of upstreamSockets.values()) {
 				try {
-					sock.close(1000, 'client closed');
-				} catch {
-					// already closed
+					const res = await runServerFetch(targetUrl, {
+						method,
+						headers: rawHeaders,
+						body,
+						kind: childFrame ? 'iframe' : 'document',
+					});
+					if (closed || myGen !== navGeneration) return;
+					const rawFinalUrl = res.url || targetUrl;
+					const hashIdx = targetUrl.indexOf('#');
+					const finalUrl =
+						hashIdx !== -1 && !rawFinalUrl.includes('#')
+							? `${rawFinalUrl}${targetUrl.slice(hashIdx)}`
+							: rawFinalUrl;
+					activeUrl = finalUrl;
+					const origin = safeOriginOf(finalUrl);
+					const html = await res.text();
+					if (closed || myGen !== navGeneration) return;
+					sendToClient(
+						encodeWireFrame(WIRE_OP.CUSTOM, {
+							kind: 'URL_CHANGE',
+							tabId,
+							url: finalUrl,
+							replace: finalUrl !== targetUrl,
+						}),
+					);
+					runtime.handleMessage(
+						encodeWireFrame(WIRE_OP.LOAD_HTML, {
+							tabId,
+							url: finalUrl,
+							html,
+							initialCookies: session.getDocumentCookies(finalUrl),
+							initialLocalStorage: origin
+								? session.getOriginStorage('local', origin)
+								: {},
+						}),
+					);
+				} catch (err) {
+					if (closed || myGen !== navGeneration) return;
+					sendToClient(
+						encodeWireFrame(WIRE_OP.ERROR, {
+							tabId,
+							message: err instanceof Error ? err.message : String(err),
+						}),
+					);
+					sendToClient(
+						encodeWireFrame(WIRE_OP.CUSTOM, {
+							kind: 'LOAD_STATE',
+							tabId,
+							loading: false,
+						}),
+					);
 				}
-			}
-			upstreamSockets.clear();
-			try {
-				runtime.handleMessage(
-					encodeWireFrame(WIRE_OP.DISPOSE, { tabId: activeTabId }),
-				);
-			} catch {
-				// ignore dispose failure
-			}
-		});
-	});
+			};
+
+			ws.on('message', (raw: unknown) => {
+				if (closed) return;
+				session.touch();
+				const buf = toArrayBuffer(raw);
+				if (!buf) return;
+				try {
+					const decoded = decodeWireFrame(buf);
+					if (
+						decoded.opcode === WIRE_OP.INIT &&
+						decoded.payload &&
+						typeof decoded.payload === 'object'
+					) {
+						const p = decoded.payload as Record<string, unknown>;
+						if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
+						if (typeof p.url === 'string' && p.url) activeUrl = p.url;
+						if (p.hostEnv && typeof p.hostEnv === 'object') {
+							const incoming = p.hostEnv as RemoteHostEnv;
+							if (
+								typeof incoming.userAgent === 'string' &&
+								incoming.userAgent
+							) {
+								hostEnv.userAgent = normalizeRemoteUA(incoming.userAgent);
+							}
+							if (typeof incoming.language === 'string' && incoming.language) {
+								hostEnv.language = incoming.language;
+							}
+							if (Array.isArray(incoming.languages)) {
+								hostEnv.languages = incoming.languages.map(String);
+							}
+							if (typeof incoming.platform === 'string' && incoming.platform) {
+								hostEnv.platform = incoming.platform;
+							}
+							if (
+								incoming.userAgentData &&
+								typeof incoming.userAgentData === 'object'
+							) {
+								hostEnv.userAgentData = incoming.userAgentData;
+							}
+						}
+						const origin = safeOriginOf(activeUrl);
+						const seeded = {
+							...p,
+							initialCookies:
+								session.getDocumentCookies(activeUrl) ||
+								(typeof p.initialCookies === 'string' ? p.initialCookies : ''),
+							initialLocalStorage: origin
+								? {
+										...(p.initialLocalStorage &&
+										typeof p.initialLocalStorage === 'object'
+											? (p.initialLocalStorage as Record<string, string>)
+											: {}),
+										...session.getOriginStorage('local', origin),
+									}
+								: p.initialLocalStorage,
+						};
+						runtime.handleMessage(encodeWireFrame(WIRE_OP.INIT, seeded));
+						return;
+					}
+					if (
+						decoded.opcode === WIRE_OP.CUSTOM &&
+						decoded.payload &&
+						typeof decoded.payload === 'object'
+					) {
+						const p = decoded.payload as Record<string, unknown>;
+						const kind = String(p.kind || p.type || '');
+						if (kind === 'REMOTE_NAVIGATE') {
+							void handleRemoteNavigate(p);
+							return;
+						}
+						if (kind === 'REMOTE_WORKER_SPAWN') {
+							spawnRemoteWorker(p, 'worker');
+							return;
+						}
+						if (kind === 'REMOTE_WORKER_POST') {
+							workerHost.postToWorker(String(p.workerId || ''), p.data);
+							return;
+						}
+						if (kind === 'REMOTE_WORKER_TERMINATE') {
+							workerHost.terminateWorker(String(p.workerId || ''));
+							return;
+						}
+						if (kind === 'REMOTE_SW_REGISTER') {
+							spawnRemoteWorker(p, 'service-worker');
+							return;
+						}
+						if (kind === 'REMOTE_SW_POST') {
+							workerHost.postToWorker(String(p.workerId || ''), p.data);
+							return;
+						}
+					}
+				} catch {
+					// pass frame straight through to runtime
+				}
+				runtime.handleMessage(buf);
+			});
+
+			ws.on('close', () => {
+				closed = true;
+				workerHost.dispose();
+				rafDetector.clear();
+				migratedTabs.clear();
+				for (const sock of upstreamSockets.values()) {
+					try {
+						sock.close(1000, 'client closed');
+					} catch {
+						// already closed
+					}
+				}
+				upstreamSockets.clear();
+				try {
+					runtime.handleMessage(
+						encodeWireFrame(WIRE_OP.DISPOSE, { tabId: activeTabId }),
+					);
+				} catch {
+					// ignore dispose failure
+				}
+			});
+		},
+	);
 
 	return store;
 }
