@@ -81,6 +81,10 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 	onmessage: ((ev: PoolWorkerMessageEvent) => void) | null = null;
 	onerror: ((ev: Event) => void) | null = null;
 
+	get isAlive(): boolean {
+		return !this.closed && (this.ws.readyState === 0 || this.ws.readyState === 1);
+	}
+
 	constructor(
 		remoteWorkerUrl: string,
 		options: RemoteWorkerClientOptions = {},
@@ -144,6 +148,27 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 				}
 			}
 		});
+		this.ws.addEventListener('close', () => {
+			if (this.closed) return;
+			this.closed = true;
+			this.pending.length = 0;
+			const ev =
+				typeof Event === 'function'
+					? new Event('error')
+					: ({ type: 'error' } as Event);
+			try {
+				this.onerror?.(ev);
+			} catch {
+				// isolate listener error
+			}
+			for (const listener of this.errorListeners) {
+				try {
+					listener(ev);
+				} catch {
+					// isolate listener error
+				}
+			}
+		});
 	}
 
 	postMessage(message: unknown, _transfer?: Transferable[]): void {
@@ -184,6 +209,25 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 			}
 		} else if (this.ws.readyState === 0 /* CONNECTING */) {
 			this.pending.push(payload);
+		} else {
+			this.closed = true;
+			this.pending.length = 0;
+			const ev =
+				typeof Event === 'function'
+					? new Event('error')
+					: ({ type: 'error' } as Event);
+			try {
+				this.onerror?.(ev);
+			} catch {
+				// isolate listener error
+			}
+			for (const listener of this.errorListeners) {
+				try {
+					listener(ev);
+				} catch {
+					// isolate listener error
+				}
+			}
 		}
 	}
 

@@ -842,23 +842,30 @@ export class VirtualEventTarget {
 			event._dispatchedOnWindow = false;
 			return !event.defaultPrevented;
 		}
+		const getEventParent = (node: VirtualNode): VirtualNode | null => {
+			if (node instanceof VirtualShadowRoot) {
+				if (
+					!event.composed &&
+					self instanceof VirtualNode &&
+					isShadowRootAncestorOf(node, self)
+				) {
+					return null;
+				}
+				return node.host;
+			}
+			const parent = node._parentNode;
+			if (parent instanceof VirtualElement && parent._shadowRoot !== null) {
+				const slot = findAssignedSlotForSlottable(parent._shadowRoot, node);
+				if (slot) return slot;
+			}
+			return parent;
+		};
 		const dispatchPath: VirtualEventTarget[] = [self];
 		let current: VirtualNode | null =
-			self instanceof VirtualShadowRoot
-				? event.composed
-					? self.host
-					: null
-				: self instanceof VirtualNode
-					? self._parentNode
-					: null;
+			self instanceof VirtualNode ? getEventParent(self) : null;
 		while (current) {
 			dispatchPath.push(current);
-			if (current instanceof VirtualShadowRoot) {
-				if (!event.composed) break;
-				current = current.host;
-			} else {
-				current = current._parentNode;
-			}
+			current = getEventParent(current);
 		}
 
 		const tail = dispatchPath[dispatchPath.length - 1];
@@ -1465,6 +1472,18 @@ export function getTopOpenModalDialog(
 	return stack[stack.length - 1] ?? null;
 }
 
+function isShadowIncludingAncestor(
+	ancestor: VirtualNode,
+	node: VirtualNode,
+): boolean {
+	let cur: VirtualNode | null = node;
+	while (cur) {
+		if (cur === ancestor) return true;
+		cur = cur instanceof VirtualShadowRoot ? cur.host : cur._parentNode;
+	}
+	return false;
+}
+
 /** @internal */
 export function hideAllAutoPopovers(
 	doc: VirtualDocument,
@@ -1480,20 +1499,16 @@ export function hideAllAutoPopovers(
 		if (onlyIn && !onlyIn.has(pop)) {
 			continue;
 		}
-		if (
-			keepContaining &&
-			(pop === keepContaining || pop.contains(keepContaining))
-		) {
+		if (keepContaining && isShadowIncludingAncestor(pop, keepContaining)) {
 			continue;
 		}
-		if (keepAlso && (pop === keepAlso || pop.contains(keepAlso))) {
+		if (keepAlso && isShadowIncludingAncestor(pop, keepAlso)) {
 			continue;
 		}
 		if (
 			keepContaining &&
 			pop._popoverInvoker &&
-			(pop._popoverInvoker === keepContaining ||
-				pop._popoverInvoker.contains(keepContaining))
+			isShadowIncludingAncestor(pop._popoverInvoker, keepContaining)
 		) {
 			continue;
 		}
@@ -6210,11 +6225,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	override _onDefaultEventAction(event: VirtualEvent): void {
 		const doc = this._ownerDocument;
 		if (event.type === 'click') {
+			const nextParentEl = (el: VirtualElement): VirtualElement | null =>
+				el._parentNode instanceof VirtualShadowRoot
+					? el._parentNode.host
+					: el.parentElement;
 			// 1. Native <summary> inside <details> toggle
 			let summaryEl: VirtualElement | null =
-				this.localName === 'summary' ? this : this.parentElement;
+				this.localName === 'summary' ? this : nextParentEl(this);
 			while (summaryEl && summaryEl.localName !== 'summary') {
-				summaryEl = summaryEl.parentElement;
+				summaryEl = nextParentEl(summaryEl);
 			}
 			if (
 				summaryEl &&
@@ -6247,12 +6266,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			let invoker: VirtualElement | null =
 				this.localName === 'button' || this.localName === 'input'
 					? this
-					: this.parentElement;
+					: nextParentEl(this);
 			while (invoker) {
 				if (invoker.localName === 'button' || invoker.localName === 'input') {
 					break;
 				}
-				invoker = invoker.parentElement;
+				invoker = nextParentEl(invoker);
 			}
 			if (invoker && !invoker.hasAttribute('disabled')) {
 				const invokerRec = invoker as unknown as {

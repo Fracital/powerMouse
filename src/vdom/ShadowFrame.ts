@@ -2266,7 +2266,6 @@ export class ShadowFrame {
 					: this.urlValue;
 		const nextOrigin = originOf(nextUrl);
 		if (
-			this.loadingValue &&
 			/^https?:/i.test(this.urlValue) &&
 			/^https?:/i.test(nextUrl) &&
 			nextOrigin !== this.originValue
@@ -3054,7 +3053,10 @@ export class ShadowFrame {
 			return;
 		}
 		if (this.remoteWorkerUrl) {
-			if (this.migratedToBrowser) {
+			if (
+				this.migratedToBrowser ||
+				(this.worker instanceof RemoteWorkerClient && !this.worker.isAlive)
+			) {
 				this.resetMigrationToRemote();
 			}
 			const prevUrl = this.urlValue;
@@ -3087,6 +3089,17 @@ export class ShadowFrame {
 				this.worker = this.pool.getWorker(this.tabId);
 				if (this.worker) {
 					this.attachRealWorker(this.worker);
+					this.workerSiteKey = this.siteKeyValue;
+					if (this.lastViewportWidth > 0 && this.lastViewportHeight > 0) {
+						this.sendToWorker(WIRE_OP.CUSTOM, {
+							kind: 'VIEWPORT_RESIZE',
+							type: 'VIEWPORT_RESIZE',
+							width: this.lastViewportWidth,
+							height: this.lastViewportHeight,
+							dpr: this.lastViewportDpr,
+							initial: true,
+						});
+					}
 				}
 			}
 			this.sendToWorker(WIRE_OP.CUSTOM, {
@@ -7620,28 +7633,25 @@ export class ShadowFrame {
 
 		const childSiteKey = extractSchemefulSite(childUrl);
 		const shareAdParentWorker = this.isolationValue === 'ad';
-		const useRemoteChild = Boolean(this.remoteChildPool && this.remoteWorkerUrl);
-		const childPool = useRemoteChild ? this.remoteChildPool! : this.pool;
-		const childHandle = childPool.spawnChildFrame(
-			this.tabId,
-			childTabId,
-			childOrigin,
-			{
-				...(!useRemoteChild && this.useRealWorker && !shareAdParentWorker
-					? { sameOriginShare: false }
-					: {}),
-				...(!useRemoteChild && shareAdParentWorker
-					? { shareParentWorker: true }
-					: {}),
-				isolation: this.isolationValue,
-				dedicated: useRemoteChild
-					? true
-					: shareAdParentWorker
-						? false
-						: this.dedicatedValue,
-				siteKey: childSiteKey,
-			},
+		const useRemoteChild = Boolean(
+			this.remoteChildPool && this.remoteWorkerUrl,
 		);
+		const childPool = useRemoteChild ? this.remoteChildPool! : this.pool;
+		const childHandle = useRemoteChild
+			? childPool.acquire(childTabId, childSiteKey, {
+					isolation: this.isolationValue,
+					dedicated: true,
+					origin: childOrigin,
+				})
+			: childPool.spawnChildFrame(this.tabId, childTabId, childOrigin, {
+					...(this.useRealWorker && !shareAdParentWorker
+						? { sameOriginShare: false }
+						: {}),
+					...(shareAdParentWorker ? { shareParentWorker: true } : {}),
+					isolation: this.isolationValue,
+					dedicated: shareAdParentWorker ? false : this.dedicatedValue,
+					siteKey: childSiteKey,
+				});
 		childHandleRef = childHandle;
 		const childWorker =
 			useRemoteChild || this.useRealWorker

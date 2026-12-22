@@ -7361,15 +7361,13 @@ export class ViewportHost {
 		// not hide the element's true author styles from getComputedStyle.
 		if (doOverflow && this.overflowPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.overflowPropagatedNodeId) as
-				| HostDOMElementLike
-				| undefined;
+				HostDOMElementLike | undefined;
 			prevEl?.removeAttribute?.('data-vdom-overflow-propagated');
 			this.overflowPropagatedNodeId = null;
 		}
 		if (doBackground && this.bgPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.bgPropagatedNodeId) as
-				| HostDOMElementLike
-				| undefined;
+				HostDOMElementLike | undefined;
 			prevEl?.removeAttribute?.('data-vdom-bg-propagated');
 			this.bgPropagatedNodeId = null;
 		}
@@ -8085,11 +8083,13 @@ export class ViewportHost {
 						? new VirtualCustomEvent(forwarded.type, {
 								bubbles: forwarded.bubbles,
 								cancelable: forwarded.cancelable,
+								composed: true,
 								detail: forwarded,
 							})
 						: new VirtualEvent(forwarded.type, {
 								bubbles: forwarded.bubbles,
 								cancelable: forwarded.cancelable,
+								composed: true,
 							});
 				vNode.dispatchEvent(vEvent);
 			}
@@ -9251,7 +9251,9 @@ export class ViewportHost {
 		) {
 			rawEvent.preventDefault();
 		}
-		const nodeId = this.findNodeId(rawTarget);
+		const elementTarget =
+			rawTarget?.nodeType === 3 ? (rawTarget.parentNode ?? rawTarget) : rawTarget;
+		const nodeId = this.findNodeId(elementTarget);
 		if (type === 'pointerdown' || type === 'mousedown') {
 			this.lastInteractionAtMs = Date.now();
 			this.viewportActive = true;
