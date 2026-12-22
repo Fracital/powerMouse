@@ -655,7 +655,7 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	const staticConfig = {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
-		webTransport: true,
+		webTransport: { discovery: '/webtransport.json' },
 		shieldsDefaults: true,
 		torClient: torClientConfig,
 		version: pkg.version,

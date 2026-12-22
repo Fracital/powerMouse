@@ -166,10 +166,12 @@ export const CARRIER_LOST = 'WebTransportCarrierLost';
  * 3 s is twice the slowest, so a relay of that shape is had on the first
  * start up to about 300 ms away.
  */
-const DEFAULT_TIMEOUT_MS = 2000;
+const DEFAULT_TIMEOUT_MS = 1200;
 /** how long a wisp WebSocket may take to open and hear the relay (ms) */
 const DEFAULT_SOCKET_MS = 10000;
-const FIRST_START_PART = 0.35;
+const FIRST_START_PART = 0.4;
+/** single bounded delay before retrying a failed WebTransport handshake (ms) */
+const HANDSHAKE_RETRY_DELAY_MS = 200;
 /** how long a start that knows nothing of the relay waits for the session */
 export const firstStartMs = (timeoutMs: number) =>
 	Math.round(timeoutMs * FIRST_START_PART);
@@ -832,41 +834,103 @@ async function openSession(
 		url,
 		via: 'direct',
 	});
-	let first: unknown = null;
-	if (plan.direct) {
-		if (!plan.discovery) return direct(plan.direct);
-		if (plan.derived && prefer !== 'document')
-			try {
-				return await direct(plan.direct);
-			} catch (error) {
-				first = error;
-			}
-	}
-	const { found } = await discover(plan.discovery!, ms, false, trace);
-	if (!found) throw first ?? new Error(NO_SESSION);
-	// the document names the session that failed already (or left `url` empty on
-	// the same WebPKI origin as `plan.direct`, e.g. wisp.baby/wisp/ returning
-	// `{"url":"","hashes":[]}`: dialing `/` would just 404 on a pathed listener)
-	if (
-		first &&
-		!found.hashes.length &&
-		(found.url === plan.direct ||
-			(!found.explicitUrl && originOf(found.url) === originOf(plan.direct!)))
-	)
-		throw first;
 	const by = async (found: Discovery): Promise<Opened> => ({
 		session: await handshake(found, ms, trace),
 		url: found.url,
 		via: 'document',
 	});
+	const closeQuietly = (opened: Opened | null) => {
+		if (!opened) return;
+		try {
+			opened.session.close();
+		} catch {
+			// closed already
+		}
+	};
+	const attempt = async (): Promise<Opened> => {
+		if (plan.direct && !plan.discovery) return direct(plan.direct);
+		if (
+			plan.derived &&
+			plan.direct &&
+			plan.discovery &&
+			prefer !== 'document'
+		) {
+			const directPromise = direct(plan.direct);
+			const discoverPromise = discover(plan.discovery, ms, false, trace);
+			directPromise.catch(() => {});
+			discoverPromise.catch(() => {});
+			const raceDiscovery = discoverPromise.then(({ found }) => {
+				if (
+					!found ||
+					found.url === plan.direct ||
+					(!found.hashes.length &&
+						!found.explicitUrl &&
+						originOf(found.url) === originOf(plan.direct!))
+				)
+					return null;
+				return by(found);
+			});
+			raceDiscovery.catch(() => {});
+			try {
+				return await new Promise<Opened>((resolve, reject) => {
+					let settled = false;
+					let failed = 0;
+					let firstError: unknown = null;
+					const onWin = (opened: Opened) => {
+						if (settled) {
+							closeQuietly(opened);
+							return;
+						}
+						settled = true;
+						resolve(opened);
+					};
+					const onFail = (error: unknown) => {
+						if (firstError === null) firstError = error;
+						if (++failed >= 2 && !settled) {
+							settled = true;
+							reject(firstError);
+						}
+					};
+					directPromise.then(onWin, onFail);
+					raceDiscovery.then((maybeDoc) => {
+						if (maybeDoc) onWin(maybeDoc);
+						else onFail(new Error(NO_SESSION));
+					}, onFail);
+				});
+			} catch (error) {
+				const found = (await discoverPromise.catch(() => ({ found: null })))
+					.found;
+				if (!found) throw error;
+				if (
+					!found.hashes.length &&
+					(found.url === plan.direct ||
+						(!found.explicitUrl &&
+							originOf(found.url) === originOf(plan.direct!)))
+				)
+					throw error;
+				return by(found);
+			}
+		}
+		const { found } = await discover(plan.discovery!, ms, false, trace);
+		if (!found) throw new Error(NO_SESSION);
+		try {
+			return await by(found);
+		} catch (error) {
+			// it may have rotated since it was fetched (or kept)
+			const again = (await discover(plan.discovery!, ms, true, trace)).found;
+			if (!again || (again.key === found.key && again.url === found.url))
+				throw error;
+			return by(again);
+		}
+	};
 	try {
-		return await by(found);
+		return await attempt();
 	} catch (error) {
-		// it may have rotated since it was fetched (or kept)
-		const again = (await discover(plan.discovery!, ms, true, trace)).found;
-		if (!again || (again.key === found.key && again.url === found.url))
-			throw error;
-		return by(again);
+		if (short(error) === NO_SESSION) throw error;
+		await new Promise((resolve) =>
+			setTimeout(resolve, HANDSHAKE_RETRY_DELAY_MS),
+		);
+		return attempt();
 	}
 }
 
