@@ -94,9 +94,14 @@
 		if (typeof g.AbortSignal.timeout !== 'function') {
 			g.AbortSignal.timeout = (ms) => {
 				const ac = new g.AbortController();
-				g.setTimeout(() => {
-					ac.abort(new g.DOMException('The operation timed out.', 'TimeoutError'));
-				}, Math.max(0, Number(ms) || 0));
+				g.setTimeout(
+					() => {
+						ac.abort(
+							new g.DOMException('The operation timed out.', 'TimeoutError'),
+						);
+					},
+					Math.max(0, Number(ms) || 0),
+				);
 				return ac.signal;
 			};
 		}
@@ -133,7 +138,9 @@
 					this._ev.set(type, list);
 				}
 				const capture = !!opts.capture;
-				if (list.some((e) => e.listener === listener && e.capture === capture)) {
+				if (
+					list.some((e) => e.listener === listener && e.capture === capture)
+				) {
 					return;
 				}
 				const entry = {
@@ -155,7 +162,9 @@
 				const list = this._ev.get(type);
 				if (!list) return;
 				const capture =
-					typeof options === 'boolean' ? options : !!(options && options.capture);
+					typeof options === 'boolean'
+						? options
+						: !!(options && options.capture);
 				const idx = list.findIndex(
 					(e) => e.listener === listener && e.capture === capture,
 				);
@@ -655,7 +664,11 @@
 	if (typeof g.CompressionStream !== 'function') {
 		g.CompressionStream = class CompressionStream extends g.TransformStream {
 			constructor(format) {
-				if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw') {
+				if (
+					format !== 'gzip' &&
+					format !== 'deflate' &&
+					format !== 'deflate-raw'
+				) {
 					throw new TypeError(`Unsupported compression format: ${format}`);
 				}
 				const chunks = [];
@@ -672,9 +685,15 @@
 		};
 	}
 	if (typeof g.DecompressionStream !== 'function') {
-		g.DecompressionStream = class DecompressionStream extends g.TransformStream {
+		g.DecompressionStream = class DecompressionStream extends (
+			g.TransformStream
+		) {
 			constructor(format) {
-				if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw') {
+				if (
+					format !== 'gzip' &&
+					format !== 'deflate' &&
+					format !== 'deflate-raw'
+				) {
 					throw new TypeError(`Unsupported decompression format: ${format}`);
 				}
 				const chunks = [];
@@ -842,7 +861,8 @@
 		if (typeof g.Response.json !== 'function') {
 			g.Response.json = function (data, init = {}) {
 				const hdrs = new g.Headers(init.headers);
-				if (!hdrs.has('content-type')) hdrs.set('content-type', 'application/json');
+				if (!hdrs.has('content-type'))
+					hdrs.set('content-type', 'application/json');
 				return new g.Response(JSON.stringify(data), { ...init, headers: hdrs });
 			};
 		}
@@ -990,7 +1010,9 @@
 			async importKey(format, keyData, algorithm, extractable, keyUsages) {
 				const algName = normAlgName(algorithm);
 				const algObj =
-					typeof algorithm === 'string' ? { name: algName } : { ...algorithm, name: algName };
+					typeof algorithm === 'string'
+						? { name: algName }
+						: { ...algorithm, name: algName };
 				if (format === 'raw') {
 					return new CryptoKey(
 						'secret',
@@ -1014,20 +1036,31 @@
 			}
 			async exportKey(format, key) {
 				if (!key || !key.extractable) {
-					throw new g.DOMException('Key is not extractable', 'InvalidAccessError');
+					throw new g.DOMException(
+						'Key is not extractable',
+						'InvalidAccessError',
+					);
 				}
 				if (format === 'raw') return key._raw.slice().buffer;
 				if (format === 'jwk') {
 					let bin = '';
-					for (let i = 0; i < key._raw.length; i++) bin += String.fromCharCode(key._raw[i]);
+					for (let i = 0; i < key._raw.length; i++)
+						bin += String.fromCharCode(key._raw[i]);
 					return {
 						kty: 'oct',
-						k: g.btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+						k: g
+							.btoa(bin)
+							.replace(/\+/g, '-')
+							.replace(/\//g, '_')
+							.replace(/=+$/, ''),
 						ext: true,
 						key_ops: key.usages,
 					};
 				}
-				throw new g.DOMException(`Unsupported export format: ${format}`, 'NotSupportedError');
+				throw new g.DOMException(
+					`Unsupported export format: ${format}`,
+					'NotSupportedError',
+				);
 			}
 			async generateKey(algorithm, extractable, keyUsages) {
 				const algName = normAlgName(algorithm);
@@ -1038,13 +1071,18 @@
 				const raw = new Uint8Array(lenBytes);
 				g.crypto.getRandomValues(raw);
 				const algObj =
-					typeof algorithm === 'string' ? { name: algName } : { ...algorithm, name: algName };
+					typeof algorithm === 'string'
+						? { name: algName }
+						: { ...algorithm, name: algName };
 				return new CryptoKey('secret', extractable, algObj, keyUsages, raw);
 			}
 			async sign(algorithm, key, data) {
 				const algName = normAlgName(algorithm);
 				if (algName !== 'HMAC') {
-					throw new g.DOMException(`Unsupported sign algorithm: ${algName}`, 'NotSupportedError');
+					throw new g.DOMException(
+						`Unsupported sign algorithm: ${algName}`,
+						'NotSupportedError',
+					);
 				}
 				const hash = normHashName(key.algorithm.hash);
 				const mac = __rw_crypto_hmac(hash, key._raw, toU8(data));
@@ -1055,7 +1093,8 @@
 				const actual = toU8(signature);
 				if (expected.length !== actual.length) return false;
 				let diff = 0;
-				for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
+				for (let i = 0; i < expected.length; i++)
+					diff |= expected[i] ^ actual[i];
 				return diff === 0;
 			}
 			async deriveBits(algorithm, baseKey, length) {
@@ -1063,8 +1102,12 @@
 				const outLen = Math.ceil((Number(length) || 0) / 8);
 				if (algName === 'HKDF') {
 					const hash = normHashName(algorithm.hash);
-					const salt = algorithm.salt ? toU8(algorithm.salt) : new Uint8Array(32);
-					const info = algorithm.info ? toU8(algorithm.info) : new Uint8Array(0);
+					const salt = algorithm.salt
+						? toU8(algorithm.salt)
+						: new Uint8Array(32);
+					const info = algorithm.info
+						? toU8(algorithm.info)
+						: new Uint8Array(0);
 					const prk = __rw_crypto_hmac(hash, salt, baseKey._raw);
 					const blocks = [];
 					let total = 0;
@@ -1102,12 +1145,27 @@
 					}
 					return concatU8(blocks).slice(0, outLen).buffer;
 				}
-				throw new g.DOMException(`Unsupported deriveBits algorithm: ${algName}`, 'NotSupportedError');
+				throw new g.DOMException(
+					`Unsupported deriveBits algorithm: ${algName}`,
+					'NotSupportedError',
+				);
 			}
-			async deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
+			async deriveKey(
+				algorithm,
+				baseKey,
+				derivedKeyType,
+				extractable,
+				keyUsages,
+			) {
 				const bitsLen = Number(derivedKeyType.length) || 256;
 				const bits = await this.deriveBits(algorithm, baseKey, bitsLen);
-				return this.importKey('raw', bits, derivedKeyType, extractable, keyUsages);
+				return this.importKey(
+					'raw',
+					bits,
+					derivedKeyType,
+					extractable,
+					keyUsages,
+				);
 			}
 		}
 		g.CryptoKey = CryptoKey;
@@ -1126,11 +1184,15 @@
 				if (v instanceof RegExp) return new RegExp(v.source, v.flags);
 				if (v instanceof ArrayBuffer) return v.slice(0);
 				if (v instanceof DataView) {
-					return new DataView(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+					return new DataView(
+						v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength),
+					);
 				}
 				if (ArrayBuffer.isView(v)) {
 					const Ctor = v.constructor;
-					return new Ctor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+					return new Ctor(
+						v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength),
+					);
 				}
 				if (g.File && v instanceof g.File) {
 					return new g.File([v._u8.slice()], v.name, {
@@ -1230,7 +1292,8 @@
 				set.add(this);
 			}
 			postMessage(data) {
-				if (this._closed) throw new g.DOMException('Channel is closed', 'InvalidStateError');
+				if (this._closed)
+					throw new g.DOMException('Channel is closed', 'InvalidStateError');
 				const set = bcBus.get(this.name);
 				if (!set) return;
 				for (const ch of set) {
@@ -1309,28 +1372,40 @@
 				detail = startOrOpts.detail ?? null;
 				if (typeof startOrOpts.start === 'number') start = startOrOpts.start;
 				else if (typeof startOrOpts.start === 'string') {
-					const found = [...entries].reverse().find((e) => e.name === startOrOpts.start);
+					const found = [...entries]
+						.reverse()
+						.find((e) => e.name === startOrOpts.start);
 					if (found) start = found.startTime;
 				}
 				if (typeof startOrOpts.end === 'number') end = startOrOpts.end;
 				else if (typeof startOrOpts.end === 'string') {
-					const found = [...entries].reverse().find((e) => e.name === startOrOpts.end);
+					const found = [...entries]
+						.reverse()
+						.find((e) => e.name === startOrOpts.end);
 					if (found) end = found.startTime;
 				}
 			} else if (typeof startOrOpts === 'string') {
-				const found = [...entries].reverse().find((e) => e.name === startOrOpts);
+				const found = [...entries]
+					.reverse()
+					.find((e) => e.name === startOrOpts);
 				if (found) start = found.startTime;
 				if (typeof endMark === 'string') {
 					const f2 = [...entries].reverse().find((e) => e.name === endMark);
 					if (f2) end = f2.startTime;
 				}
 			}
-			const m = new PerformanceMeasure(String(name), start, Math.max(0, end - start), detail);
+			const m = new PerformanceMeasure(
+				String(name),
+				start,
+				Math.max(0, end - start),
+				detail,
+			);
 			entries.push(m);
 			return m;
 		};
 		g.performance.getEntries = () => entries.slice();
-		g.performance.getEntriesByType = (t) => entries.filter((e) => e.entryType === t);
+		g.performance.getEntriesByType = (t) =>
+			entries.filter((e) => e.entryType === t);
 		g.performance.getEntriesByName = (n, t) =>
 			entries.filter((e) => e.name === n && (!t || e.entryType === t));
 		g.performance.clearMarks = (n) => {
@@ -1342,7 +1417,10 @@
 		};
 		g.performance.clearMeasures = (n) => {
 			for (let i = entries.length - 1; i >= 0; i--) {
-				if (entries[i].entryType === 'measure' && (!n || entries[i].name === n)) {
+				if (
+					entries[i].entryType === 'measure' &&
+					(!n || entries[i].name === n)
+				) {
 					entries.splice(i, 1);
 				}
 			}
@@ -1362,7 +1440,10 @@
 				const mine = new Promise((r) => {
 					release = r;
 				});
-				lockQueues.set(key, prev.then(() => mine));
+				lockQueues.set(
+					key,
+					prev.then(() => mine),
+				);
 				await prev;
 				try {
 					return await cb({ name: key, mode: 'exclusive' });
@@ -1390,7 +1471,8 @@
 		};
 	}
 	if (typeof g.isSecureContext === 'undefined') g.isSecureContext = true;
-	if (typeof g.crossOriginIsolated === 'undefined') g.crossOriginIsolated = false;
+	if (typeof g.crossOriginIsolated === 'undefined')
+		g.crossOriginIsolated = false;
 	if (typeof g.origin === 'undefined') g.origin = 'null';
 	if (typeof g.reportError !== 'function') {
 		g.reportError = (err) => g.console.error(err);
@@ -1416,10 +1498,12 @@
 		g.console.groupCollapsed = (...args) => g.console.log(...args);
 		g.console.groupEnd = () => {};
 		g.console.table = (data) => g.console.log(data);
-		g.console.time = (label = 'default') => timers.set(String(label), g.performance.now());
+		g.console.time = (label = 'default') =>
+			timers.set(String(label), g.performance.now());
 		g.console.timeLog = (label = 'default', ...args) => {
 			const t = timers.get(String(label));
-			if (t !== undefined) g.console.log(`${label}: ${g.performance.now() - t} ms`, ...args);
+			if (t !== undefined)
+				g.console.log(`${label}: ${g.performance.now() - t} ms`, ...args);
 		};
 		g.console.timeEnd = (label = 'default') => {
 			const k = String(label);
@@ -1485,7 +1569,8 @@
 	if (typeof g.DOMMatrixReadOnly !== 'function') {
 		g.DOMMatrixReadOnly = class DOMMatrixReadOnly {
 			constructor(init) {
-				const d = Array.isArray(init) && init.length >= 6 ? init : [1, 0, 0, 1, 0, 0];
+				const d =
+					Array.isArray(init) && init.length >= 6 ? init : [1, 0, 0, 1, 0, 0];
 				this.a = Number(d[0]);
 				this.b = Number(d[1]);
 				this.c = Number(d[2]);
@@ -1544,7 +1629,12 @@
 				const ys = [this.p1.y, this.p2.y, this.p3.y, this.p4.y];
 				const minX = Math.min(...xs);
 				const minY = Math.min(...ys);
-				return new g.DOMRect(minX, minY, Math.max(...xs) - minX, Math.max(...ys) - minY);
+				return new g.DOMRect(
+					minX,
+					minY,
+					Math.max(...xs) - minX,
+					Math.max(...ys) - minY,
+				);
 			}
 		};
 	}
@@ -1554,7 +1644,8 @@
 				if (a instanceof Uint8ClampedArray) {
 					this.data = a;
 					this.width = Number(b);
-					this.height = c !== undefined ? Number(c) : a.length / (4 * this.width);
+					this.height =
+						c !== undefined ? Number(c) : a.length / (4 * this.width);
 				} else {
 					this.width = Number(a);
 					this.height = Number(b);
@@ -1570,13 +1661,16 @@
 			yield: () => new Promise((r) => g.setTimeout(r, 0)),
 			postTask: (cb, opts = {}) =>
 				new Promise((resolve, reject) => {
-					g.setTimeout(() => {
-						try {
-							resolve(cb());
-						} catch (e) {
-							reject(e);
-						}
-					}, Math.max(0, Number(opts.delay) || 0));
+					g.setTimeout(
+						() => {
+							try {
+								resolve(cb());
+							} catch (e) {
+								reject(e);
+							}
+						},
+						Math.max(0, Number(opts.delay) || 0),
+					);
 				}),
 		};
 	}
@@ -1610,7 +1704,8 @@
 	if (typeof Uint8Array.prototype.toHex !== 'function') {
 		Uint8Array.prototype.toHex = function () {
 			let s = '';
-			for (let i = 0; i < this.length; i++) s += this[i].toString(16).padStart(2, '0');
+			for (let i = 0; i < this.length; i++)
+				s += this[i].toString(16).padStart(2, '0');
 			return s;
 		};
 	}

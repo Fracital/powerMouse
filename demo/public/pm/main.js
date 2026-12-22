@@ -2453,7 +2453,13 @@ function clearHotPrerenders() {
 
 function startHotPrerender(rawUrl) {
 	const useShadow = isShadowEngine();
-	if (TOR_REQUESTED || OFFLINE || !controller || switchingPromise) {
+	if (
+		REMOTE_MODE ||
+		TOR_REQUESTED ||
+		OFFLINE ||
+		!controller ||
+		switchingPromise
+	) {
 		return;
 	}
 	if (useShadow && typeof controller.createShadowFrame !== 'function') {
@@ -2559,6 +2565,7 @@ function takeHotPrerender(rawUrl) {
 	hotPrerenders.delete(norm);
 	if (entry.timer) clearTimeout(entry.timer);
 	entry.element.classList.remove('prerender-hot');
+	entry.element.inert = false;
 	entry.element.style.position = '';
 	entry.element.style.inset = '';
 	entry.element.style.width = '';

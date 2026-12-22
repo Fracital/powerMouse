@@ -229,7 +229,8 @@
 			const b = B64.indexOf(s[i + 1]);
 			const c = s[i + 2] === '=' ? -1 : B64.indexOf(s[i + 2]);
 			const d = s[i + 3] === '=' ? -1 : B64.indexOf(s[i + 3]);
-			const n = (a << 18) | (b << 12) | ((c > 0 ? c : 0) << 6) | (d > 0 ? d : 0);
+			const n =
+				(a << 18) | (b << 12) | ((c > 0 ? c : 0) << 6) | (d > 0 ? d : 0);
 			out += String.fromCharCode((n >> 16) & 255);
 			if (c >= 0) out += String.fromCharCode((n >> 8) & 255);
 			if (d >= 0) out += String.fromCharCode(n & 255);
@@ -384,8 +385,7 @@
 			} else if (Array.isArray(init)) {
 				for (const [k, v] of init) this._e.push([String(k), String(v)]);
 			} else if (init && typeof init === 'object') {
-				for (const [k, v] of Object.entries(init))
-					this._e.push([k, String(v)]);
+				for (const [k, v] of Object.entries(init)) this._e.push([k, String(v)]);
 			}
 		}
 		get(k) {
@@ -519,13 +519,17 @@
 			this.search = search;
 			this.hash = hash;
 			this.origin =
-				proto === 'http:' || proto === 'https:' || proto === 'ws:' || proto === 'wss:'
+				proto === 'http:' ||
+				proto === 'https:' ||
+				proto === 'ws:' ||
+				proto === 'wss:'
 					? `${proto}//${host}`
 					: 'null';
 			this.searchParams = new URLSearchParams(search);
 		}
 		get href() {
-			if (this.origin === 'null') return `${this.protocol}${this.pathname}${this.search}${this.hash}`;
+			if (this.origin === 'null')
+				return `${this.protocol}${this.pathname}${this.search}${this.hash}`;
 			return `${this.protocol}//${this.host}${this.pathname}${this.search}${this.hash}`;
 		}
 		toString() {
@@ -629,7 +633,9 @@
 		constructor(input, init = {}) {
 			if (input instanceof Request) {
 				this.url = input.url;
-				this.method = init.method ? String(init.method).toUpperCase() : input.method;
+				this.method = init.method
+					? String(init.method).toUpperCase()
+					: input.method;
 				this.headers = new Headers(init.headers ?? input.headers);
 				this.body = init.body !== undefined ? init.body : input.body;
 			} else {
@@ -742,7 +748,8 @@
 				if (!s) return true;
 				for (const fn of [...s]) {
 					if (typeof fn === 'function') fn.call(this, ev);
-					else if (fn && typeof fn.handleEvent === 'function') fn.handleEvent(ev);
+					else if (fn && typeof fn.handleEvent === 'function')
+						fn.handleEvent(ev);
 				}
 				return !ev?.defaultPrevented;
 			}
@@ -1000,7 +1007,8 @@
 		const opcode = u8[4];
 		const seq = dv.getUint16(6, true);
 		const rawLen = dv.getUint32(8, true);
-		if (flags & WIRE_FLAG_LZ4) return { opcode, seq, flags, payload: undefined };
+		if (flags & WIRE_FLAG_LZ4)
+			return { opcode, seq, flags, payload: undefined };
 		let payload = undefined;
 		if (rawLen > 0 && 12 + rawLen <= u8.length) {
 			const st = { o: 12 };
@@ -1097,12 +1105,8 @@
 			}
 		} catch (err) {
 			deliver({
-				type: binary
-					? 'FETCH_BINARY_RESOURCE_RESULT'
-					: 'FETCH_RESOURCE_RESULT',
-				kind: binary
-					? 'FETCH_BINARY_RESOURCE_RESULT'
-					: 'FETCH_RESOURCE_RESULT',
+				type: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
+				kind: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
 				ok: false,
 				error: String(err?.message || err),
 			});
