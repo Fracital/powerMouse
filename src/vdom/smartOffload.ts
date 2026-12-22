@@ -29,58 +29,89 @@ export interface RafDetectionResult {
 	triggered: boolean;
 	frameCount: number;
 	windowMs: number;
+	durationMs: number;
+}
+
+interface RafTabState {
+	timestamps: number[];
+	streakStartMs: number;
+	lastRafMs: number;
 }
 
 /**
  * Tracks guest `requestAnimationFrame` calls per tab inside a sliding time
- * window and triggers execution migration at most once per tab per navigation.
+ * window and triggers execution migration at most once per tab per navigation
+ * only when frames run consistently for at least `minDurationMs`.
  */
 export class RafLoopDetector {
 	private readonly windowMs: number;
 	private readonly threshold: number;
-	private readonly timestamps = new Map<string, number[]>();
+	private readonly minDurationMs: number;
+	private readonly maxGapMs: number;
+	private readonly states = new Map<string, RafTabState>();
 	private readonly triggeredTabs = new Set<string>();
 
-	constructor(windowMs = 250, threshold = 3) {
+	constructor(
+		windowMs = 1500,
+		threshold = 20,
+		minDurationMs = windowMs >= 1000 ? 1000 : 0,
+		maxGapMs = 250,
+	) {
 		this.windowMs = Math.max(1, windowMs);
 		this.threshold = Math.max(1, threshold);
+		this.minDurationMs = Math.max(0, minDurationMs);
+		this.maxGapMs = Math.max(1, maxGapMs);
 	}
 
-	recordRaf(tabId: string): RafDetectionResult {
-		const now = Date.now();
+	recordRaf(tabId: string, now = Date.now()): RafDetectionResult {
+		let state = this.states.get(tabId);
+		if (!state) {
+			state = { timestamps: [], streakStartMs: 0, lastRafMs: 0 };
+			this.states.set(tabId, state);
+		}
+		if (state.lastRafMs > 0 && now - state.lastRafMs > this.maxGapMs) {
+			state.timestamps.length = 0;
+			state.streakStartMs = now;
+		}
+		if (state.streakStartMs === 0) {
+			state.streakStartMs = now;
+		}
+		state.lastRafMs = now;
+		state.timestamps.push(now);
 		const cutoff = now - this.windowMs;
-		let list = this.timestamps.get(tabId);
-		if (!list) {
-			list = [];
-			this.timestamps.set(tabId, list);
+		while (state.timestamps.length > 0 && state.timestamps[0] < cutoff) {
+			state.timestamps.shift();
 		}
-		list.push(now);
-		while (list.length > 0 && list[0] < cutoff) {
-			list.shift();
-		}
-		const frameCount = list.length;
-		if (frameCount >= this.threshold && !this.triggeredTabs.has(tabId)) {
+		const frameCount = state.timestamps.length;
+		const durationMs = Math.max(0, now - state.streakStartMs);
+		if (
+			frameCount >= this.threshold &&
+			durationMs >= this.minDurationMs &&
+			!this.triggeredTabs.has(tabId)
+		) {
 			this.triggeredTabs.add(tabId);
 			return {
 				triggered: true,
 				frameCount,
 				windowMs: this.windowMs,
+				durationMs,
 			};
 		}
 		return {
 			triggered: false,
 			frameCount,
 			windowMs: this.windowMs,
+			durationMs,
 		};
 	}
 
 	reset(tabId: string): void {
-		this.timestamps.delete(tabId);
+		this.states.delete(tabId);
 		this.triggeredTabs.delete(tabId);
 	}
 
 	clear(): void {
-		this.timestamps.clear();
+		this.states.clear();
 		this.triggeredTabs.clear();
 	}
 }

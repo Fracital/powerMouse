@@ -192,6 +192,9 @@ export interface VdomWorkerLoadHtmlMessage {
 	initialCookies?: string;
 	initialLocalStorage?: Record<string, string>;
 	ssrState?: StateHydratePayload;
+	offloadedFromRemote?: boolean;
+	rafIdleReturnMs?: number;
+	rafMinHoldMs?: number;
 }
 
 export interface VdomWorkerEvalMessage {
@@ -3237,6 +3240,13 @@ export class VdomWorkerRuntime {
 	private dynamicScripts = new WeakSet<VirtualElement>();
 	private dynamicLinks = new WeakSet<VirtualElement>();
 	private rawInitialHtml = '';
+	private offloadedFromRemote = false;
+	private offloadedAtMs = 0;
+	private lastBrowserRafAt = 0;
+	private rafIdleReturnMs = 2500;
+	private rafMinHoldMs = 3000;
+	private rafIdleTimer: ReturnType<typeof setInterval> | null = null;
+	private returnToRemoteEmitted = false;
 	private orderedDynamicScripts: Array<{
 		generation: number;
 		scriptEl: VirtualElement;
@@ -4089,6 +4099,15 @@ export class VdomWorkerRuntime {
 					ssrState:
 						data.ssrState && typeof data.ssrState === 'object'
 							? (data.ssrState as StateHydratePayload)
+							: undefined,
+					offloadedFromRemote: Boolean(data.offloadedFromRemote),
+					rafIdleReturnMs:
+						typeof data.rafIdleReturnMs === 'number'
+							? data.rafIdleReturnMs
+							: undefined,
+					rafMinHoldMs:
+						typeof data.rafMinHoldMs === 'number'
+							? data.rafMinHoldMs
 							: undefined,
 				});
 				break;
@@ -6048,16 +6067,22 @@ export class VdomWorkerRuntime {
 			this.installLinkRelListSupportsPatch();
 			this.installPostMessageTransferPatch(g);
 			this.installSameOriginDocumentAdoptionPatch(g);
-			if (this.onGuestRaf && typeof g.requestAnimationFrame === 'function') {
+			if (
+				(this.onGuestRaf || this.offloadedFromRemote) &&
+				typeof g.requestAnimationFrame === 'function'
+			) {
 				const origRaf = g.requestAnimationFrame as (
 					cb: (ts: number) => void,
 				) => number;
 				const wrappedRaf = (cb: (ts: number) => void): number => {
 					if (!this.disposed) {
-						try {
-							this.onGuestRaf?.(this.tabId);
-						} catch {
-							// Ignore offload detector callback errors.
+						this.lastBrowserRafAt = Date.now();
+						if (this.onGuestRaf) {
+							try {
+								this.onGuestRaf(this.tabId);
+							} catch {
+								// Ignore offload detector callback errors.
+							}
 						}
 					}
 					return origRaf.call(g, cb);
@@ -7342,6 +7367,12 @@ export class VdomWorkerRuntime {
 		});
 		this.styleEngine.clear();
 		this.activeMediaQueryLists.clear();
+		if (this.rafIdleTimer !== null) {
+			clearInterval(this.rafIdleTimer);
+			this.rafIdleTimer = null;
+		}
+		this.offloadedFromRemote = false;
+		this.returnToRemoteEmitted = false;
 		this.cancelPendingResizeDispatch();
 		this.pendingMutationCount = 0;
 		this.deferredMutationCmd = null;
@@ -7438,6 +7469,103 @@ export class VdomWorkerRuntime {
 				},
 				'STOMP_LOAD_STATE',
 			);
+		}
+		if (this.rafIdleTimer !== null) {
+			clearInterval(this.rafIdleTimer);
+			this.rafIdleTimer = null;
+		}
+		this.offloadedFromRemote = Boolean(msg.offloadedFromRemote);
+		this.rafIdleReturnMs =
+			typeof msg.rafIdleReturnMs === 'number' &&
+			Number.isFinite(msg.rafIdleReturnMs) &&
+			msg.rafIdleReturnMs > 0
+				? msg.rafIdleReturnMs
+				: 2500;
+		this.rafMinHoldMs =
+			typeof msg.rafMinHoldMs === 'number' &&
+			Number.isFinite(msg.rafMinHoldMs) &&
+			msg.rafMinHoldMs >= 0
+				? msg.rafMinHoldMs
+				: 3000;
+		this.offloadedAtMs = Date.now();
+		this.lastBrowserRafAt = Date.now();
+		this.returnToRemoteEmitted = false;
+		if (this.offloadedFromRemote) {
+			const pollMs = Math.min(
+				500,
+				Math.max(50, Math.floor(this.rafIdleReturnMs / 2)),
+			);
+			this.rafIdleTimer = setInterval(() => {
+				if (this.disposed || this.returnToRemoteEmitted) {
+					if (this.rafIdleTimer !== null) {
+						clearInterval(this.rafIdleTimer);
+						this.rafIdleTimer = null;
+					}
+					return;
+				}
+				const now = Date.now();
+				if (
+					now - this.offloadedAtMs >= this.rafMinHoldMs &&
+					now - this.lastBrowserRafAt >= this.rafIdleReturnMs
+				) {
+					this.returnToRemoteEmitted = true;
+					if (this.rafIdleTimer !== null) {
+						clearInterval(this.rafIdleTimer);
+						this.rafIdleTimer = null;
+					}
+					const g = (this.realm?.globalThis ?? {}) as Record<string, unknown>;
+					const readStore = (
+						name: 'localStorage' | 'sessionStorage',
+					): Record<string, string> => {
+						const out: Record<string, string> = {};
+						const storage = g[name] as
+							| {
+									length?: number;
+									key?: (i: number) => string | null;
+									getItem?: (k: string) => string | null;
+							  }
+							| undefined;
+						if (
+							!storage ||
+							typeof storage.key !== 'function' ||
+							typeof storage.getItem !== 'function'
+						) {
+							return out;
+						}
+						const len = typeof storage.length === 'number' ? storage.length : 0;
+						for (let i = 0; i < len; i++) {
+							const k = storage.key(i);
+							if (k === null) continue;
+							const v = storage.getItem(k);
+							if (v !== null) out[k] = String(v);
+						}
+						return out;
+					};
+					const docObj = g.document as { cookie?: string } | undefined;
+					const cookies =
+						typeof docObj?.cookie === 'string' && docObj.cookie
+							? docObj.cookie
+							: this.initialCookies;
+					this.send(
+						WIRE_OP.CUSTOM,
+						{
+							kind: 'MIGRATE_TO_REMOTE',
+							type: 'MIGRATE_TO_REMOTE',
+							tabId: this.tabId,
+							url: this.url,
+							reason: 'raf-idle',
+							snapshot: {
+								url: this.url,
+								cookies,
+								localStorage: readStore('localStorage'),
+								sessionStorage: readStore('sessionStorage'),
+							},
+						},
+						'STOMP_MIGRATE_TO_REMOTE',
+					);
+				}
+			}, pollMs);
+			(this.rafIdleTimer as unknown as { unref?: () => void }).unref?.();
 		}
 	}
 
@@ -10699,6 +10827,12 @@ export class VdomWorkerRuntime {
 			this.activeRenderGateTimer = null;
 		}
 		this.activeMediaQueryLists.clear();
+		if (this.rafIdleTimer !== null) {
+			clearInterval(this.rafIdleTimer);
+			this.rafIdleTimer = null;
+		}
+		this.offloadedFromRemote = false;
+		this.returnToRemoteEmitted = false;
 		this.cancelPendingResizeDispatch();
 		if (this.domBridge) {
 			this.domBridge.dispose();

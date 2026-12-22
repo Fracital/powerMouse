@@ -3209,8 +3209,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			onExecutionMigrated: (info) =>
 				badge(
 					'Offload',
-					`migrated to browser (${info.reason}, ${info.elapsedMs}ms)`,
-					'blue',
+					info.direction === 'to-remote'
+						? `returned to remote (${info.reason}, ${info.elapsedMs}ms)`
+						: `migrated to browser (${info.reason}, ${info.elapsedMs}ms)`,
+					info.direction === 'to-remote' ? 'green' : 'blue',
 				),
 		}),
 		edgeBundle: {

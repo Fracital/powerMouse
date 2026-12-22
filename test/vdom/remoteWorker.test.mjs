@@ -449,8 +449,7 @@ test('RemoteWorkerServer + RemoteWorkerClient WebSocket round-trip, persistence,
 				tabId: 'tab-2',
 				workerId: 'rw-worker-1',
 				url: 'https://example.com/rw-worker-1.js',
-				code:
-					'self.onmessage = (e) => self.postMessage({ pong: e.data.ping });',
+				code: 'self.onmessage = (e) => self.postMessage({ pong: e.data.ping });',
 			}),
 		);
 		client2.postMessage(
@@ -485,7 +484,11 @@ test('RemoteWorkerServer forwards desktop and mobile browser UA and headers', as
 		res.end('not found');
 	});
 	const wss = new WebSocketServer({ noServer: true });
-	const store = rwServer.attachRemoteWorkerServer(wss);
+	const store = rwServer.attachRemoteWorkerServer(wss, {
+		rafLoopWindowMs: 250,
+		rafLoopThreshold: 3,
+		rafLoopMinDurationMs: 0,
+	});
 	rwHttpServer.on('upgrade', (req, socket, head) => {
 		if ((req.url || '').startsWith('/_rw')) {
 			wss.handleUpgrade(req, socket, head, (ws) => {
@@ -636,7 +639,11 @@ test('RemoteWorkerServer emits js2wasm/HeapSuspend snapshot on MIGRATE_TO_BROWSE
 		res.end('not found');
 	});
 	const wss = new WebSocketServer({ noServer: true });
-	const store = rwServer.attachRemoteWorkerServer(wss);
+	const store = rwServer.attachRemoteWorkerServer(wss, {
+		rafLoopWindowMs: 250,
+		rafLoopThreshold: 3,
+		rafLoopMinDurationMs: 0,
+	});
 	rwHttpServer.on('upgrade', (req, socket, head) => {
 		if ((req.url || '').startsWith('/_rw')) {
 			wss.handleUpgrade(req, socket, head, (ws) => {
@@ -713,7 +720,9 @@ test('RemoteWorkerServer handles sequential navigation and 302 redirect to 429 c
 		}
 		if (req.url === '/sorry') {
 			res.writeHead(429, { 'content-type': 'text/html; charset=utf-8' });
-			res.end('<!doctype html><html><body><p>Verify you are human</p></body></html>');
+			res.end(
+				'<!doctype html><html><body><p>Verify you are human</p></body></html>',
+			);
 			return;
 		}
 		res.writeHead(404);
@@ -724,7 +733,11 @@ test('RemoteWorkerServer handles sequential navigation and 302 redirect to 429 c
 		res.end('not found');
 	});
 	const wss = new WebSocketServer({ noServer: true });
-	const store = rwServer.attachRemoteWorkerServer(wss);
+	const store = rwServer.attachRemoteWorkerServer(wss, {
+		rafLoopWindowMs: 250,
+		rafLoopThreshold: 3,
+		rafLoopMinDurationMs: 0,
+	});
 	rwHttpServer.on('upgrade', (req, socket, head) => {
 		if ((req.url || '').startsWith('/_rw')) {
 			wss.handleUpgrade(req, socket, head, (ws) => {
@@ -836,5 +849,73 @@ test('createProxiedFetch routes HTTP requests through an upstream HTTP proxy', a
 		assert.equal(seenHeader, 'yes');
 	} finally {
 		await closeServer(proxyServer);
+	}
+});
+
+test('RafLoopDetector requires sustained >1s rAF loop by default and rejects brief bursts or gaps', () => {
+	const detector = new rwServer.RafLoopDetector();
+	const tabId = 'tab-sustained-raf';
+	const t0 = 1_000_000;
+
+	// Brief burst (< 1s): 25 frames in 400ms must NOT trigger
+	for (let i = 0; i < 25; i++) {
+		assert.equal(detector.recordRaf(tabId, t0 + i * 16).triggered, false);
+	}
+
+	// Gap > maxGapMs (250ms) resets the streak
+	assert.equal(detector.recordRaf(tabId, t0 + 1100).triggered, false);
+	assert.equal(detector.recordRaf(tabId, t0 + 1100).durationMs, 0);
+
+	// Sustained loop running every 50ms for >= 1000ms (21 frames = 1000ms) MUST trigger
+	let triggered = false;
+	for (let i = 1; i <= 21; i++) {
+		const res = detector.recordRaf(tabId, t0 + 1100 + i * 50);
+		if (res.triggered) {
+			triggered = true;
+			assert.ok(res.durationMs >= 1000);
+		}
+	}
+	assert.equal(triggered, true);
+});
+
+test('VdomWorkerRuntime emits MIGRATE_TO_REMOTE when offloaded rAF loop goes idle', async () => {
+	const vdom = await import('../../dist/vdom.mjs');
+	const messages = [];
+	const rt = new vdom.VdomWorkerRuntime((frame) => {
+		if (frame && typeof frame === 'object' && frame.byteLength) {
+			messages.push(wire.decodeWireFrame(frame));
+		}
+	});
+	try {
+		rt.handleMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'return-tab-1',
+				origin: 'https://example.test',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		rt.handleMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.LOAD_HTML, {
+				tabId: 'return-tab-1',
+				url: 'https://example.test/game',
+				html: '<!doctype html><html><body><p>Done</p></body></html>',
+				initialCookies: 'sid=abc123',
+				offloadedFromRemote: true,
+				rafMinHoldMs: 100,
+				rafIdleReturnMs: 150,
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 900));
+		const ret = messages.find(
+			(m) =>
+				m.opcode === wire.WIRE_OP.CUSTOM &&
+				m.payload?.kind === 'MIGRATE_TO_REMOTE',
+		);
+		assert.ok(ret, 'expected MIGRATE_TO_REMOTE after offloaded rAF idle');
+		assert.equal(ret.payload.reason, 'raf-idle');
+		assert.equal(ret.payload.snapshot?.url, 'https://example.test/game');
+		assert.equal(ret.payload.snapshot?.cookies, 'sid=abc123');
+	} finally {
+		rt.dispose();
 	}
 });

@@ -334,10 +334,12 @@ export class RemoteSessionState {
 export class RemoteSessionStore {
 	private readonly sessions = new Map<string, RemoteSessionState>();
 	private readonly ttlMs: number;
+	private readonly maxSessions: number;
 	private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-	constructor(ttlMs = DEFAULT_SESSION_TTL_MS) {
+	constructor(ttlMs = DEFAULT_SESSION_TTL_MS, maxSessions = 128) {
 		this.ttlMs = ttlMs;
+		this.maxSessions = Math.max(1, maxSessions);
 		this.cleanupTimer = setInterval(
 			() => this.prune(),
 			Math.min(Math.max(ttlMs / 4, 30_000), 5 * 60_000),
@@ -356,6 +358,18 @@ export class RemoteSessionStore {
 				: `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 		let state = this.sessions.get(id);
 		if (!state) {
+			while (this.sessions.size >= this.maxSessions) {
+				let oldestId: string | null = null;
+				let oldestAccess = Infinity;
+				for (const [sid, s] of this.sessions) {
+					if (s.lastAccess < oldestAccess) {
+						oldestAccess = s.lastAccess;
+						oldestId = sid;
+					}
+				}
+				if (oldestId === null) break;
+				this.sessions.delete(oldestId);
+			}
 			state = new RemoteSessionState(id);
 			this.sessions.set(id, state);
 		} else {
@@ -364,15 +378,19 @@ export class RemoteSessionStore {
 		return state;
 	}
 
-	prune(now = Date.now()): number {
+	evictIdle(maxIdleMs: number, now = Date.now()): number {
 		let removed = 0;
 		for (const [id, state] of this.sessions) {
-			if (now - state.lastAccess > this.ttlMs) {
+			if (now - state.lastAccess > maxIdleMs) {
 				this.sessions.delete(id);
 				removed++;
 			}
 		}
 		return removed;
+	}
+
+	prune(now = Date.now()): number {
+		return this.evictIdle(this.ttlMs, now);
 	}
 
 	dispose(): void {
@@ -390,6 +408,12 @@ export interface RemoteWorkerServerOptions {
 	fetchTimeoutMs?: number;
 	ssrSuspendMode?: boolean;
 	proxyUrl?: string;
+	rafLoopWindowMs?: number;
+	rafLoopThreshold?: number;
+	rafLoopMinDurationMs?: number;
+	rafLoopMaxGapMs?: number;
+	maxConnections?: number;
+	idleConnectionMs?: number;
 }
 
 interface NodeProcessLike {
@@ -1154,12 +1178,33 @@ export function attachRemoteWorkerServer(
 			const hostEnv: RemoteHostEnv = {};
 			const session = store.getOrCreate(sessionId);
 			const upstreamSockets = new Map<number, WebSocket>();
-			const rafDetector = new RafLoopDetector();
+			const rafDetector = new RafLoopDetector(
+				options.rafLoopWindowMs,
+				options.rafLoopThreshold,
+				options.rafLoopMinDurationMs,
+				options.rafLoopMaxGapMs,
+			);
 			const migratedTabs = new Set<string>();
 			let activeTabId = 'default';
 			let activeUrl = 'about:blank';
 			let navGeneration = 0;
 			let closed = false;
+			let lastActivityAt = Date.now();
+			const idleConnectionMs = options.idleConnectionMs ?? 600_000;
+			const idleConnTimer = setInterval(() => {
+				if (closed) {
+					clearInterval(idleConnTimer);
+					return;
+				}
+				if (Date.now() - lastActivityAt > idleConnectionMs) {
+					try {
+						ws.close(1000, 'idle-timeout');
+					} catch {
+						// ignore close error on stale socket
+					}
+				}
+			}, Math.min(Math.max(Math.floor(idleConnectionMs / 4), 10_000), 60_000));
+			(idleConnTimer as unknown as { unref?: () => void }).unref?.();
 
 			const sendToClient = (frame: unknown) => {
 				if (closed || ws.readyState !== 1 /* OPEN */) return;
@@ -1735,6 +1780,29 @@ export function attachRemoteWorkerServer(
 			const handleRemoteNavigate = async (payload: Record<string, unknown>) => {
 				const tabId = String(payload.tabId || activeTabId);
 				const targetUrl = String(payload.url || '');
+				const navOrigin = safeOriginOf(targetUrl);
+				if (typeof payload.initialCookies === 'string' && payload.initialCookies) {
+					for (const part of payload.initialCookies.split(';')) {
+						const trimmed = part.trim();
+						if (trimmed && trimmed.includes('=')) {
+							session.applySetCookie(targetUrl, trimmed);
+						}
+					}
+				}
+				if (
+					navOrigin &&
+					payload.initialLocalStorage &&
+					typeof payload.initialLocalStorage === 'object' &&
+					!Array.isArray(payload.initialLocalStorage)
+				) {
+					for (const [k, v] of Object.entries(
+						payload.initialLocalStorage as Record<string, unknown>,
+					)) {
+						if (typeof v === 'string') {
+							session.setStorageItem('local', navOrigin, k, v);
+						}
+					}
+				}
 				const method = String(payload.method || 'GET').toUpperCase();
 				const rawHeaders =
 					payload.headers && typeof payload.headers === 'object'
@@ -1839,6 +1907,7 @@ export function attachRemoteWorkerServer(
 
 			ws.on('message', (raw: unknown) => {
 				if (closed) return;
+				lastActivityAt = Date.now();
 				session.touch();
 				const buf = toArrayBuffer(raw);
 				if (!buf) return;
@@ -1935,6 +2004,7 @@ export function attachRemoteWorkerServer(
 
 			ws.on('close', () => {
 				closed = true;
+				clearInterval(idleConnTimer);
 				workerHost.dispose();
 				rafDetector.clear();
 				migratedTabs.clear();
