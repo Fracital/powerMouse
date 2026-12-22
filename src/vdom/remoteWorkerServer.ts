@@ -1005,6 +1005,7 @@ export function attachRemoteWorkerServer(
 			},
 			{
 				useWireFetch: true,
+				ssrSuspendMode: true,
 				onGuestRaf: (tabId: string) => {
 					const effectiveTabId = tabId || activeTabId;
 					if (rafDetector.recordRaf(effectiveTabId).triggered) {

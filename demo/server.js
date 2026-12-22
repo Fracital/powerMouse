@@ -1422,6 +1422,12 @@ try {
 	const { attachRemoteWorkerServer } =
 		await import('../dist/remote-worker-server.mjs');
 	if (typeof attachRemoteWorkerServer === 'function') {
+		process.on('uncaughtException', (err) => {
+			console.error('[remote-worker] uncaughtException:', err);
+		});
+		process.on('unhandledRejection', (err) => {
+			console.error('[remote-worker] unhandledRejection:', err);
+		});
 		const { WebSocketServer } = await import('ws');
 		remoteWorkerWss = new WebSocketServer({ noServer: true });
 		attachRemoteWorkerServer(remoteWorkerWss);

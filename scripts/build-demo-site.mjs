@@ -665,6 +665,7 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
 		webTransport: { discovery: '/webtransport.json' },
+		remoteWorker: '/_rw',
 		shieldsDefaults: true,
 		torClient: torClientConfig,
 		...(userAgentsConfig && { userAgent: userAgentsConfig }),

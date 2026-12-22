@@ -608,3 +608,93 @@ test('RemoteWorkerServer forwards desktop and mobile browser UA and headers', as
 		await closeServer(fixtureServer);
 	}
 });
+
+test('RemoteWorkerServer emits js2wasm/HeapSuspend snapshot on MIGRATE_TO_BROWSER', async () => {
+	const fixtureServer = createServer((req, res) => {
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html>
+<head><title>rAF Offload</title></head>
+<body>
+  <div id="c">0</div>
+  <script>
+    let n = 0;
+    function step() {
+      n++;
+      window.__rafCount = n;
+      const el = document.getElementById('c');
+      if (el) el.textContent = String(n);
+      if (n < 6) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  </script>
+</body>
+</html>`);
+	});
+	const rwHttpServer = createServer((req, res) => {
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const wss = new WebSocketServer({ noServer: true });
+	const store = rwServer.attachRemoteWorkerServer(wss);
+	rwHttpServer.on('upgrade', (req, socket, head) => {
+		if ((req.url || '').startsWith('/_rw')) {
+			wss.handleUpgrade(req, socket, head, (ws) => {
+				wss.emit('connection', ws, req);
+			});
+		} else {
+			socket.destroy();
+		}
+	});
+	const fixtureBase = await listenServer(fixtureServer);
+	const rwBase = await listenServer(rwHttpServer);
+	const rwWsUrl = rwBase.replace(/^http:/, 'ws:') + '/_rw';
+	let client;
+	try {
+		client = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId: 'raf-heap-migrate-1',
+			WebSocketImpl: WebSocket,
+		});
+		const migratePromise = waitForFrame(
+			client,
+			(f) =>
+				f.opcode === wire.WIRE_OP.CUSTOM &&
+				f.payload &&
+				(f.payload.kind === 'MIGRATE_TO_BROWSER' ||
+					f.payload.type === 'MIGRATE_TO_BROWSER'),
+			6000,
+		);
+		client.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'raf-tab-1',
+				url: 'about:blank',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		client.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'raf-tab-1',
+				url: `${fixtureBase}/raf`,
+			}),
+		);
+		const frame = await migratePromise;
+		assert.equal(frame.payload.reason, 'raf-loop');
+		assert.ok(
+			typeof frame.payload.snapshot?.html === 'string' &&
+				frame.payload.snapshot.html.length > 0,
+		);
+		assert.ok(Array.isArray(frame.payload.snapshot?.state?.executedScripts));
+		assert.ok(
+			frame.payload.snapshot?.state?.heap &&
+				typeof frame.payload.snapshot.state.heap === 'object',
+			'expected non-null HeapSuspend snapshot on MIGRATE_TO_BROWSER',
+		);
+	} finally {
+		client?.terminate();
+		store.dispose();
+		wss.close();
+		await closeServer(rwHttpServer);
+		await closeServer(fixtureServer);
+	}
+});
