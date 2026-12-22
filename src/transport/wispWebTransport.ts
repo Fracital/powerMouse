@@ -169,7 +169,7 @@ export const CARRIER_LOST = 'WebTransportCarrierLost';
 const DEFAULT_TIMEOUT_MS = 2000;
 /** how long a wisp WebSocket may take to open and hear the relay (ms) */
 const DEFAULT_SOCKET_MS = 10000;
-const FIRST_START_PART = 0.6;
+const FIRST_START_PART = 0.35;
 /** how long a start that knows nothing of the relay waits for the session */
 export const firstStartMs = (timeoutMs: number) =>
 	Math.round(timeoutMs * FIRST_START_PART);

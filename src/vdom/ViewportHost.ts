@@ -2217,9 +2217,11 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('border', '0');
 		this.rootEl.style.setProperty('box-sizing', 'border-box');
 		this.defaultRootOverflow = options.rootOverflow ?? 'auto';
-		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowX =
+			this.defaultRootOverflow === 'auto' ? 'hidden' : this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
-		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		this.rootEl.style.setProperty('overflow-x', this.rootOverflowX);
+		this.rootEl.style.setProperty('overflow-y', this.rootOverflowY);
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
@@ -3442,17 +3444,17 @@ export class ViewportHost {
 		this.lastRootBgSize = '';
 		this.lastRootBgRepeat = '';
 		this.lastRootBgAttachment = '';
-		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowX =
+			this.defaultRootOverflow === 'auto' ? 'hidden' : this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
-		this.rootEl.style.removeProperty('overflow-x');
-		this.rootEl.style.removeProperty('overflow-y');
 		this.rootEl.style.removeProperty('background-color');
 		this.rootEl.style.removeProperty('background-image');
 		this.rootEl.style.removeProperty('background-position');
 		this.rootEl.style.removeProperty('background-size');
 		this.rootEl.style.removeProperty('background-repeat');
 		this.rootEl.style.removeProperty('background-attachment');
-		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		this.rootEl.style.setProperty('overflow-x', this.rootOverflowX);
+		this.rootEl.style.setProperty('overflow-y', this.rootOverflowY);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 
@@ -12476,17 +12478,17 @@ export class ViewportHost {
 		this.lastRootBgSize = '';
 		this.lastRootBgRepeat = '';
 		this.lastRootBgAttachment = '';
-		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowX =
+			this.defaultRootOverflow === 'auto' ? 'hidden' : this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
-		this.rootEl.style.removeProperty('overflow-x');
-		this.rootEl.style.removeProperty('overflow-y');
 		this.rootEl.style.removeProperty('background-color');
 		this.rootEl.style.removeProperty('background-image');
 		this.rootEl.style.removeProperty('background-position');
 		this.rootEl.style.removeProperty('background-size');
 		this.rootEl.style.removeProperty('background-repeat');
 		this.rootEl.style.removeProperty('background-attachment');
-		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		this.rootEl.style.setProperty('overflow-x', this.rootOverflowX);
+		this.rootEl.style.setProperty('overflow-y', this.rootOverflowY);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 

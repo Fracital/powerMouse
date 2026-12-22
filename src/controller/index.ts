@@ -4818,6 +4818,16 @@ export class StompController extends EventTarget {
 			return;
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let wakeTimer1: ReturnType<typeof setTimeout> | undefined;
+		let wakeTimer2: ReturnType<typeof setTimeout> | undefined;
+		if (!this.directOnly) {
+			wakeTimer1 = setTimeout(() => {
+				if (!this.isReady && !this.#closed) this.#wake();
+			}, 1200);
+			wakeTimer2 = setTimeout(() => {
+				if (!this.isReady && !this.#closed) this.#wake();
+			}, 2500);
+		}
 		try {
 			await Promise.race([
 				this.#ready,
@@ -4834,6 +4844,8 @@ export class StompController extends EventTarget {
 			]);
 		} finally {
 			if (timer !== undefined) clearTimeout(timer);
+			if (wakeTimer1 !== undefined) clearTimeout(wakeTimer1);
+			if (wakeTimer2 !== undefined) clearTimeout(wakeTimer2);
 		}
 	}
 	/** a hook that threw in a realm, or a hook URL that failed: callback and `hookerror` event */

@@ -430,7 +430,7 @@ const callPageHTML = (
 			// does not get from its headers: first in the shell, before any of
 			// its scripts (a meta's policy applies from where it is)
 			// and its referrer policy, before the page's own metas (a later one wins)
-			const policies = (body.headers.get('content-security-policy') || '').split(',').map((policy) => policy.trim()).filter(Boolean);
+			const policies = (body.headers.get('content-security-policy') || '').split(',').map((policy) => policy.split(';').map((d) => d.trim()).filter((d) => d && !/^(sandbox|frame-ancestors|report-uri)(\\s|$)/i.test(d)).join('; ')).filter(Boolean);
 			const referrer = (body.headers.get('referrer-policy') || '').split(',').map((policy) => policy.trim()).filter(Boolean).pop();
 			const metas = policies.map((policy) => '<meta http-equiv="Content-Security-Policy" content="' + quote(policy) + '">').join('') + (referrer ? '<meta name="referrer" content="' + quote(referrer) + '">' : '');
 			if (metas) markup = markup.replace(/<head>(<meta charset="utf-8" \\/>)?/i, (head) => head + metas);

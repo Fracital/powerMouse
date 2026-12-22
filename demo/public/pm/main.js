@@ -2381,7 +2381,7 @@ async function startController(name) {
 			? `Starting ${transportLabel(name)}…`
 			: 'Waiting for the service worker…',
 	);
-	await controller.wait();
+	await controller.wait(5000);
 	flushWispAssets();
 	window.__pmAds?.onControllerReady?.(controller);
 }
@@ -13258,22 +13258,26 @@ if (opening) {
 document.documentElement.classList.remove('opening');
 
 async function bootWithRetry() {
-	try {
-		return await boot();
-	} catch (error) {
-		const msg = error?.message || String(error || '');
-		const transient =
-			/service worker|registration|redundant|controller closed|timed out|abort|network/i.test(
-				msg,
-			);
-		if (!transient) throw error;
-		await new Promise((resolve) => setTimeout(resolve, 400));
+	let lastError;
+	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
-			controller?.dispose?.();
-		} catch {}
-		controller = null;
-		return await boot();
+			return await boot();
+		} catch (error) {
+			lastError = error;
+			const msg = error?.message || String(error || '');
+			const transient =
+				/service worker|registration|redundant|controller closed|timed out|abort|network/i.test(
+					msg,
+				);
+			if (!transient || attempt === 2) throw error;
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			try {
+				controller?.close?.();
+			} catch {}
+			controller = null;
+		}
 	}
+	throw lastError;
 }
 
 let ensureControllerPromise = null;
