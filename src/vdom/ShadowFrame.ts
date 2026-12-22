@@ -2996,6 +2996,7 @@ export class ShadowFrame {
 			this.originValue = originOf(trimmed);
 			this.siteKeyValue = extractSchemefulSite(trimmed);
 			this.viewport.setBaseUrl(trimmed);
+			this.viewport.resetForNavigation(trimmed);
 			this.recordHistory(trimmed, historyMode);
 			if (trimmed !== prevUrl) {
 				this.onUrlChange?.(
