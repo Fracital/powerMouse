@@ -3236,6 +3236,7 @@ export class VdomWorkerRuntime {
 	private executedScripts = new WeakSet<VirtualElement>();
 	private dynamicScripts = new WeakSet<VirtualElement>();
 	private dynamicLinks = new WeakSet<VirtualElement>();
+	private rawInitialHtml = '';
 	private orderedDynamicScripts: Array<{
 		generation: number;
 		scriptEl: VirtualElement;
@@ -3393,6 +3394,85 @@ export class VdomWorkerRuntime {
 		state: StateHydratePayload;
 	} | null {
 		if (!this.doc || !this.realm) return null;
+		const globalObj = this.realm.globalThis as Record<string, unknown>;
+		const readStorage = (
+			name: 'localStorage' | 'sessionStorage',
+		): Record<string, string> => {
+			const out: Record<string, string> = {};
+			const storage = globalObj[name] as
+				| {
+						length?: number;
+						key?: (index: number) => string | null;
+						getItem?: (k: string) => string | null;
+				  }
+				| undefined;
+			if (
+				!storage ||
+				typeof storage.key !== 'function' ||
+				typeof storage.getItem !== 'function'
+			) {
+				return out;
+			}
+			const len = typeof storage.length === 'number' ? storage.length : 0;
+			for (let i = 0; i < len; i++) {
+				const k = storage.key(i);
+				if (k === null) continue;
+				const v = storage.getItem(k);
+				if (v !== null) out[k] = String(v);
+			}
+			return out;
+		};
+		const readCookies = (): string[] => {
+			const cookies: string[] = [];
+			const docObj = globalObj.document as { cookie?: string } | undefined;
+			const cookieStr =
+				typeof docObj?.cookie === 'string' && docObj.cookie
+					? docObj.cookie
+					: this.initialCookies;
+			if (cookieStr) {
+				for (const part of cookieStr.split(';')) {
+					const trimmed = part.trim();
+					if (trimmed) cookies.push(trimmed);
+				}
+			}
+			return cookies;
+		};
+
+		// When AST closure lifting is disabled (ssrSuspendMode === false), the
+		// server heap cannot be resumed. Export the clean initial HTML plus
+		// cookies/storage and a truncated heap marker so the browser worker
+		// cleanly re-executes scripts without stale DOM/chunk nodes.
+		if (!this.ssrSuspendMode) {
+			const cleanHtml =
+				this.rawInitialHtml ||
+				(this.doc.documentElement
+					? `<!doctype html>${serializeNode(this.doc.documentElement)}`
+					: serializeChildren(this.doc));
+			return {
+				html: cleanHtml,
+				state: {
+					version: 1,
+					executedScripts: [],
+					globals: {},
+					storage: {
+						localStorage: readStorage('localStorage'),
+						sessionStorage: readStorage('sessionStorage'),
+					},
+					cookies: readCookies(),
+					pendingTimers: [],
+					heap: {
+						version: 1,
+						truncated: true,
+					} as unknown as SerializedHeapSnapshot,
+					stats: {
+						ssrMs: 0,
+						scriptsExecuted: 0,
+						domMutations: this.ssrMutationCount,
+					},
+				},
+			};
+		}
+
 		const stampedDynamicScripts: VirtualElement[] = [];
 		const stampedDynamicLinks: VirtualElement[] = [];
 		try {
@@ -3436,36 +3516,7 @@ export class VdomWorkerRuntime {
 			}
 		}
 		const executedScripts = this.getExecutedScriptKeys();
-		const globalObj = this.realm.globalThis as Record<string, unknown>;
 		const baseline = this.baselineGlobalKeys;
-
-		const readStorage = (
-			name: 'localStorage' | 'sessionStorage',
-		): Record<string, string> => {
-			const out: Record<string, string> = {};
-			const storage = globalObj[name] as
-				| {
-						length?: number;
-						key?: (index: number) => string | null;
-						getItem?: (k: string) => string | null;
-				  }
-				| undefined;
-			if (
-				!storage ||
-				typeof storage.key !== 'function' ||
-				typeof storage.getItem !== 'function'
-			) {
-				return out;
-			}
-			const len = typeof storage.length === 'number' ? storage.length : 0;
-			for (let i = 0; i < len; i++) {
-				const k = storage.key(i);
-				if (k === null) continue;
-				const v = storage.getItem(k);
-				if (v !== null) out[k] = String(v);
-			}
-			return out;
-		};
 
 		const isPureJsonData = (
 			val: unknown,
@@ -3543,18 +3594,7 @@ export class VdomWorkerRuntime {
 			heapSnapshot = undefined;
 		}
 
-		const cookies: string[] = [];
-		const docObj = globalObj.document as { cookie?: string } | undefined;
-		const cookieStr =
-			typeof docObj?.cookie === 'string' && docObj.cookie
-				? docObj.cookie
-				: this.initialCookies;
-		if (cookieStr) {
-			for (const part of cookieStr.split(';')) {
-				const trimmed = part.trim();
-				if (trimmed) cookies.push(trimmed);
-			}
-		}
+		const cookies = readCookies();
 
 		const state: StateHydratePayload = {
 			version: 1,
@@ -3588,24 +3628,9 @@ export class VdomWorkerRuntime {
 		const heapTruncated = Boolean(
 			rawHeap && typeof rawHeap === 'object' && rawHeap.truncated === true,
 		);
-		if (heapTruncated) {
-			buildSsrNodeMap(this.doc);
-			return null;
-		}
-		const heapResumable = hasResumableHeapState(rawHeap);
-		if (heapResumable && rawHeap?.readyEventsFired?.domContentLoaded) {
-			this.ssrDomContentLoadedFired = true;
-		}
-		if (heapResumable && rawHeap?.readyEventsFired?.load) {
-			this.ssrLoadFired = true;
-		}
-
-		// 1. Mark only resumable-heap or explicitly verified pure-data scripts as skipped.
-		for (const key of getSkipScriptKeysFromState(state)) {
-			this.skipScriptKeys.add(key);
-		}
-
-		// 2. Hydrate localStorage and sessionStorage.
+		// Hydrate storage and cookies even when the heap snapshot is truncated
+		// so non-resumable offloads preserve server cookies/storage while cleanly
+		// re-executing page scripts from scratch.
 		const hydrateStorage = (
 			name: 'localStorage' | 'sessionStorage',
 			entries: Record<string, string>,
@@ -3627,8 +3652,6 @@ export class VdomWorkerRuntime {
 		if (state.storage?.sessionStorage) {
 			hydrateStorage('sessionStorage', state.storage.sessionStorage);
 		}
-
-		// 3. Hydrate document.cookie mutations made on the server.
 		if (Array.isArray(state.cookies) && state.cookies.length > 0) {
 			const docObj = globalObj.document as { cookie?: string } | undefined;
 			if (docObj) {
@@ -3640,6 +3663,23 @@ export class VdomWorkerRuntime {
 					}
 				}
 			}
+		}
+
+		if (heapTruncated) {
+			buildSsrNodeMap(this.doc);
+			return null;
+		}
+		const heapResumable = hasResumableHeapState(rawHeap);
+		if (heapResumable && rawHeap?.readyEventsFired?.domContentLoaded) {
+			this.ssrDomContentLoadedFired = true;
+		}
+		if (heapResumable && rawHeap?.readyEventsFired?.load) {
+			this.ssrLoadFired = true;
+		}
+
+		// 1. Mark only resumable-heap or explicitly verified pure-data scripts as skipped.
+		for (const key of getSkipScriptKeysFromState(state)) {
+			this.skipScriptKeys.add(key);
 		}
 
 		// 4. Hydrate plain JSON globals only when scripts are skipped or heap is resumable.
@@ -7237,6 +7277,7 @@ export class VdomWorkerRuntime {
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
+		this.rawInitialHtml = '';
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;
@@ -7420,6 +7461,7 @@ export class VdomWorkerRuntime {
 			'STOMP_LOAD_STATE',
 		);
 
+		this.rawInitialHtml = html;
 		this.isParsingHtml = true;
 		try {
 			this.doc.parseHTML(html);
@@ -10719,6 +10761,7 @@ export class VdomWorkerRuntime {
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
+		this.rawInitialHtml = '';
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;
