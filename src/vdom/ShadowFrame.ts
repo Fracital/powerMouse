@@ -2357,6 +2357,7 @@ export class ShadowFrame {
 		this.originValue = nextOrigin;
 		this.siteKeyValue = nextSiteKey;
 		this.viewport.setBaseUrl(nextUrl);
+		this.viewport.resetForNavigation(nextUrl);
 		if (snapshotCookies !== undefined) {
 			this.currentCookies = snapshotCookies;
 		}

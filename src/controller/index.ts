@@ -8582,6 +8582,14 @@ export class StompController extends EventTarget {
 			(typeof this.config.userAgent === 'string' && this.config.userAgent
 				? this.config.userAgent
 				: undefined);
+		let derivedIdentity: ReturnType<typeof userAgentIdentity> | undefined;
+		if (configuredUserAgent && !options.hostEnv?.userAgentData) {
+			try {
+				derivedIdentity = userAgentIdentity(configuredUserAgent);
+			} catch {
+				derivedIdentity = undefined;
+			}
+		}
 
 		const shadow = createShadowFrame(container, {
 			...options,
@@ -8594,6 +8602,23 @@ export class StompController extends EventTarget {
 								: {}),
 							...(configuredUserAgent
 								? { userAgent: configuredUserAgent }
+								: {}),
+							...(derivedIdentity
+								? {
+										platform:
+											options.hostEnv?.platform ?? derivedIdentity.platform,
+										userAgentData: {
+											brands: derivedIdentity.brands,
+											mobile: derivedIdentity.mobile,
+											platform: derivedIdentity.uaPlatform,
+											fullVersionList: derivedIdentity.fullVersionList,
+											platformVersion: derivedIdentity.platformVersion,
+											architecture: derivedIdentity.architecture,
+											bitness: derivedIdentity.bitness,
+											model: derivedIdentity.model,
+											wow64: derivedIdentity.wow64,
+										},
+									}
 								: {}),
 						},
 					}

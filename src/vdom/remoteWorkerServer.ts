@@ -35,8 +35,83 @@ interface WsLike {
 interface WssLike {
 	on(
 		event: 'connection',
-		listener: (ws: WsLike, req: { url?: string }) => void,
+		listener: (
+			ws: WsLike,
+			req: { url?: string; headers?: Record<string, string | string[] | undefined> },
+		) => void,
 	): void;
+}
+
+interface RemoteHostEnv {
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	userAgentData?: {
+		brands?: readonly { brand: string; version: string }[];
+		mobile?: boolean;
+		platform?: string;
+	};
+}
+
+const DEFAULT_FALLBACK_UA =
+	'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+const DEFAULT_ACCEPT_LANGUAGE = 'en-US,en;q=0.9';
+const DOCUMENT_ACCEPT =
+	'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8';
+
+function firstHeaderValue(
+	headers: Record<string, string | string[] | undefined> | undefined,
+	name: string,
+): string {
+	const raw = headers?.[name];
+	if (Array.isArray(raw)) return raw[0] ?? '';
+	return typeof raw === 'string' ? raw : '';
+}
+
+function normalizeRemoteUA(ua: string): string {
+	return ua.includes('HeadlessChrome/')
+		? ua.replace(/HeadlessChrome\//g, 'Chrome/')
+		: ua;
+}
+
+function formatAcceptLanguage(
+	languages?: readonly string[],
+	language?: string,
+): string {
+	if (Array.isArray(languages) && languages.length > 0) {
+		const parts: string[] = [];
+		for (let i = 0; i < languages.length; i++) {
+			const entry = String(languages[i] || '').trim();
+			if (!entry) continue;
+			if (i === 0) parts.push(entry);
+			else {
+				const q = Math.max(0.1, 1 - i * 0.1).toFixed(1);
+				parts.push(`${entry};q=${q}`);
+			}
+		}
+		if (parts.length > 0) return parts.join(',');
+	}
+	if (typeof language === 'string' && language.trim()) {
+		const primary = language.trim();
+		const base = primary.split('-')[0];
+		return base && base !== primary
+			? `${primary},${base};q=0.9`
+			: primary;
+	}
+	return '';
+}
+
+function deriveSecChPlatform(
+	ua: string,
+	hintPlatform?: string,
+): string {
+	if (hintPlatform && hintPlatform.trim()) return hintPlatform.trim();
+	if (/\bAndroid\b/i.test(ua)) return 'Android';
+	if (/\bWindows\b/i.test(ua)) return 'Windows';
+	if (/\bMacintosh|Mac OS X\b/i.test(ua)) return 'macOS';
+	if (/\bCrOS\b/i.test(ua)) return 'Chrome OS';
+	return 'Linux';
 }
 
 function defaultCookiePath(pathname: string): string {
@@ -348,15 +423,31 @@ export function attachRemoteWorkerServer(
 	const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 	const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
 
-	wss.on('connection', (ws: WsLike, req: { url?: string }) => {
-		let sessionId: string | null;
-		try {
-			const parsed = new URL(req?.url || '/_rw', 'http://127.0.0.1');
-			sessionId = parsed.searchParams.get('session');
-		} catch {
-			sessionId = null;
-		}
-		const session = store.getOrCreate(sessionId);
+	wss.on(
+		'connection',
+		(
+			ws: WsLike,
+			req: {
+				url?: string;
+				headers?: Record<string, string | string[] | undefined>;
+			},
+		) => {
+			let sessionId: string | null;
+			try {
+				const parsed = new URL(req?.url || '/_rw', 'http://127.0.0.1');
+				sessionId = parsed.searchParams.get('session');
+			} catch {
+				sessionId = null;
+			}
+			const upgradeUserAgent = normalizeRemoteUA(
+				firstHeaderValue(req?.headers, 'user-agent'),
+			);
+			const upgradeAcceptLanguage = firstHeaderValue(
+				req?.headers,
+				'accept-language',
+			);
+			const hostEnv: RemoteHostEnv = {};
+			const session = store.getOrCreate(sessionId);
 		const upstreamSockets = new Map<number, WebSocket>();
 		const rafDetector = new RafLoopDetector();
 		const migratedTabs = new Set<string>();
@@ -384,19 +475,91 @@ export function attachRemoteWorkerServer(
 		const buildRequestHeaders = (
 			urlStr: string,
 			rawHeaders?: Record<string, string>,
+			kind: 'document' | 'subresource' = 'subresource',
 		): Record<string, string> => {
 			const headers: Record<string, string> = {};
+			const lowerKeys = new Set<string>();
 			if (rawHeaders) {
 				for (const [k, v] of Object.entries(rawHeaders)) {
-					if (v !== undefined && v !== null) headers[k] = String(v);
+					if (v !== undefined && v !== null) {
+						headers[k] = String(v);
+						lowerKeys.add(k.toLowerCase());
+					}
 				}
 			}
-			const hasCookie = Object.keys(headers).some(
-				(k) => k.toLowerCase() === 'cookie',
-			);
-			if (!hasCookie) {
+			const setIfMissing = (name: string, value: string) => {
+				if (!value || lowerKeys.has(name.toLowerCase())) return;
+				headers[name] = value;
+				lowerKeys.add(name.toLowerCase());
+			};
+			if (!lowerKeys.has('cookie')) {
 				const jar = session.getRequestCookies(urlStr);
-				if (jar) headers.cookie = jar;
+				if (jar) setIfMissing('cookie', jar);
+			}
+			const ua = normalizeRemoteUA(
+				hostEnv.userAgent || upgradeUserAgent || DEFAULT_FALLBACK_UA,
+			);
+			setIfMissing('user-agent', ua);
+			const acceptLang =
+				formatAcceptLanguage(hostEnv.languages, hostEnv.language) ||
+				upgradeAcceptLanguage ||
+				DEFAULT_ACCEPT_LANGUAGE;
+			setIfMissing('accept-language', acceptLang);
+			setIfMissing(
+				'accept',
+				kind === 'document' ? DOCUMENT_ACCEPT : '*/*',
+			);
+			if (kind === 'document') {
+				setIfMissing('upgrade-insecure-requests', '1');
+				setIfMissing('sec-fetch-dest', 'document');
+				setIfMissing('sec-fetch-mode', 'navigate');
+				setIfMissing('sec-fetch-user', '?1');
+				setIfMissing(
+					'sec-fetch-site',
+					activeUrl === 'about:blank'
+						? 'none'
+						: safeOriginOf(urlStr) === safeOriginOf(activeUrl)
+							? 'same-origin'
+							: 'cross-site',
+				);
+			} else {
+				setIfMissing('sec-fetch-dest', 'empty');
+				setIfMissing('sec-fetch-mode', 'cors');
+				setIfMissing(
+					'sec-fetch-site',
+					safeOriginOf(urlStr) &&
+						safeOriginOf(urlStr) === safeOriginOf(activeUrl)
+						? 'same-origin'
+						: 'cross-site',
+				);
+				if (
+					activeUrl.startsWith('http://') ||
+					activeUrl.startsWith('https://')
+				) {
+					setIfMissing('referer', activeUrl);
+				}
+			}
+			const chromeMatch = /Chrome\/(\d+)/.exec(ua);
+			if (chromeMatch) {
+				const major = chromeMatch[1];
+				const brands =
+					hostEnv.userAgentData?.brands &&
+					hostEnv.userAgentData.brands.length > 0
+						? hostEnv.userAgentData.brands
+								.map((b) => `"${b.brand}";v="${b.version}"`)
+								.join(', ')
+						: `"Not/A)Brand";v="8", "Chromium";v="${major}", "Google Chrome";v="${major}"`;
+				const mobile =
+					typeof hostEnv.userAgentData?.mobile === 'boolean'
+						? hostEnv.userAgentData.mobile
+						: /\bAndroid\b|\bMobile\b/i.test(ua);
+				const platform = deriveSecChPlatform(
+					ua,
+					hostEnv.userAgentData?.platform,
+				);
+				setIfMissing('sec-ch-ua', brands);
+				setIfMissing('sec-ch-ua-mobile', mobile ? '?1' : '?0');
+				setIfMissing('sec-ch-ua-platform', `"${platform}"`);
 			}
 			return headers;
 		};
@@ -407,6 +570,7 @@ export function attachRemoteWorkerServer(
 				method?: string;
 				headers?: Record<string, string>;
 				body?: BodyInit | null;
+				kind?: 'document' | 'subresource';
 			} = {},
 		): Promise<Response> => {
 			const controller = new AbortController();
@@ -414,7 +578,11 @@ export function attachRemoteWorkerServer(
 			try {
 				const res = await fetchImpl(urlStr, {
 					method: init.method || 'GET',
-					headers: buildRequestHeaders(urlStr, init.headers),
+					headers: buildRequestHeaders(
+						urlStr,
+						init.headers,
+						init.kind ?? 'subresource',
+					),
 					body: init.body,
 					redirect: 'follow',
 					signal: controller.signal,
@@ -880,6 +1048,7 @@ export function attachRemoteWorkerServer(
 					method,
 					headers: rawHeaders,
 					body,
+					kind: 'document',
 				});
 				const finalUrl = res.url || targetUrl;
 				activeUrl = finalUrl;
@@ -936,6 +1105,27 @@ export function attachRemoteWorkerServer(
 					const p = decoded.payload as Record<string, unknown>;
 					if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
 					if (typeof p.url === 'string' && p.url) activeUrl = p.url;
+					if (p.hostEnv && typeof p.hostEnv === 'object') {
+						const incoming = p.hostEnv as RemoteHostEnv;
+						if (typeof incoming.userAgent === 'string' && incoming.userAgent) {
+							hostEnv.userAgent = normalizeRemoteUA(incoming.userAgent);
+						}
+						if (typeof incoming.language === 'string' && incoming.language) {
+							hostEnv.language = incoming.language;
+						}
+						if (Array.isArray(incoming.languages)) {
+							hostEnv.languages = incoming.languages.map(String);
+						}
+						if (typeof incoming.platform === 'string' && incoming.platform) {
+							hostEnv.platform = incoming.platform;
+						}
+						if (
+							incoming.userAgentData &&
+							typeof incoming.userAgentData === 'object'
+						) {
+							hostEnv.userAgentData = incoming.userAgentData;
+						}
+					}
 					const origin = safeOriginOf(activeUrl);
 					const seeded = {
 						...p,

@@ -26,6 +26,7 @@
 // gate fails the build on a leak.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { createUserAgents } from '../demo/userAgent.js';
 import {
 	cpSync,
 	existsSync,
@@ -652,12 +653,21 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		}
 	}
 	const shellBuildStamp = shellHasher.digest('hex').slice(0, 12);
+	let userAgentsConfig;
+	try {
+		const ua = createUserAgents({ warm: false });
+		await ua.refresh();
+		userAgentsConfig = ua.current();
+	} catch {
+		userAgentsConfig = null;
+	}
 	const staticConfig = {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
 		webTransport: { discovery: '/webtransport.json' },
 		shieldsDefaults: true,
 		torClient: torClientConfig,
+		...(userAgentsConfig && { userAgent: userAgentsConfig }),
 		version: pkg.version,
 		...(protectedBuild && { build: protectedBuild }),
 		shellBuild: shellBuildStamp,

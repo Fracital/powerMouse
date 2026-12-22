@@ -7345,12 +7345,14 @@ export class ViewportHost {
 		let htmlEl: HostDOMElementLike | undefined;
 		let bodyEl: HostDOMElementLike | undefined;
 		for (const [id, role] of this.rootRoles) {
+			const candidate = this.nodes.get(id) as HostDOMElementLike | undefined;
+			if (!candidate || typeof candidate.setAttribute !== 'function') continue;
 			if (role === this.htmlClass) {
 				htmlId = id;
-				htmlEl = this.nodes.get(id) as HostDOMElementLike;
+				htmlEl = candidate;
 			} else if (role === this.bodyClass) {
 				bodyId = id;
-				bodyEl = this.nodes.get(id) as HostDOMElementLike;
+				bodyEl = candidate;
 			}
 		}
 
@@ -7359,14 +7361,16 @@ export class ViewportHost {
 		// not hide the element's true author styles from getComputedStyle.
 		if (doOverflow && this.overflowPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.overflowPropagatedNodeId) as
-				HostDOMElementLike | undefined;
-			prevEl?.removeAttribute('data-vdom-overflow-propagated');
+				| HostDOMElementLike
+				| undefined;
+			prevEl?.removeAttribute?.('data-vdom-overflow-propagated');
 			this.overflowPropagatedNodeId = null;
 		}
 		if (doBackground && this.bgPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.bgPropagatedNodeId) as
-				HostDOMElementLike | undefined;
-			prevEl?.removeAttribute('data-vdom-bg-propagated');
+				| HostDOMElementLike
+				| undefined;
+			prevEl?.removeAttribute?.('data-vdom-bg-propagated');
 			this.bgPropagatedNodeId = null;
 		}
 
@@ -7423,11 +7427,13 @@ export class ViewportHost {
 				if (cs && (cs.overflowX || cs.overflowY)) {
 					return [cs.overflowX || 'visible', cs.overflowY || 'visible'];
 				}
-				const st = el.style as unknown as {
-					getPropertyValue?: (name: string) => string;
-				};
+				const st = el?.style as
+					| {
+							getPropertyValue?: (name: string) => string;
+					  }
+					| undefined;
 				const get = (n: string): string =>
-					(typeof st.getPropertyValue === 'function'
+					(st && typeof st.getPropertyValue === 'function'
 						? st.getPropertyValue(n)
 						: '') || '';
 				const both = get('overflow') || 'visible';
@@ -7500,11 +7506,13 @@ export class ViewportHost {
 						attachment: cs.backgroundAttachment || '',
 					};
 				}
-				const st = el.style as unknown as {
-					getPropertyValue?: (name: string) => string;
-				};
+				const st = el?.style as
+					| {
+							getPropertyValue?: (name: string) => string;
+					  }
+					| undefined;
 				const get = (n: string): string =>
-					(typeof st.getPropertyValue === 'function'
+					(st && typeof st.getPropertyValue === 'function'
 						? st.getPropertyValue(n)
 						: '') || '';
 				let bgColor = get('background-color');
@@ -7566,11 +7574,11 @@ export class ViewportHost {
 		// Apply suppression attributes in one batch after all getComputedStyle
 		// reads so we never interleave DOM writes with style reads.
 		if (doOverflow && nextOverflowEl && nextOverflowId !== null) {
-			nextOverflowEl.setAttribute('data-vdom-overflow-propagated', '');
+			nextOverflowEl.setAttribute?.('data-vdom-overflow-propagated', '');
 			this.overflowPropagatedNodeId = nextOverflowId;
 		}
 		if (doBackground && nextBgEl && nextBgId !== null) {
-			nextBgEl.setAttribute('data-vdom-bg-propagated', '');
+			nextBgEl.setAttribute?.('data-vdom-bg-propagated', '');
 			this.bgPropagatedNodeId = nextBgId;
 		}
 

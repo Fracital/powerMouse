@@ -2,6 +2,13 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { attachRemoteWorkerServer } from '../dist/remote-worker-server.mjs';
 
+process.on('uncaughtException', (err) => {
+	console.error('[remote-worker] uncaughtException:', err);
+});
+process.on('unhandledRejection', (err) => {
+	console.error('[remote-worker] unhandledRejection:', err);
+});
+
 const port = Number(
 	process.env.PORT || process.env.STOMP_REMOTE_WORKER_PORT || 8091,
 );

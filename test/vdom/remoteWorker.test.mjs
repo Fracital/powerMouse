@@ -472,3 +472,139 @@ test('RemoteWorkerServer + RemoteWorkerClient WebSocket round-trip, persistence,
 		await closeServer(fixtureServer);
 	}
 });
+
+test('RemoteWorkerServer forwards desktop and mobile browser UA and headers', async () => {
+	const seenHeaders = [];
+	const fixtureServer = createServer((req, res) => {
+		seenHeaders.push({ url: req.url, headers: req.headers });
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end('<!doctype html><html><body>ok</body></html>');
+	});
+	const rwHttpServer = createServer((req, res) => {
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const wss = new WebSocketServer({ noServer: true });
+	const store = rwServer.attachRemoteWorkerServer(wss);
+	rwHttpServer.on('upgrade', (req, socket, head) => {
+		if ((req.url || '').startsWith('/_rw')) {
+			wss.handleUpgrade(req, socket, head, (ws) => {
+				wss.emit('connection', ws, req);
+			});
+		} else {
+			socket.destroy();
+		}
+	});
+	const fixtureBase = await listenServer(fixtureServer);
+	const rwBase = await listenServer(rwHttpServer);
+	const rwWsUrl = rwBase.replace(/^http:/, 'ws:') + '/_rw';
+	const mobileUa =
+		'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
+	const desktopUa =
+		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+
+	let desktopClient;
+	let mobileClient;
+	try {
+		desktopClient = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId: 'ua-desktop-test-1',
+			WebSocketImpl: WebSocket,
+		});
+		const desktopMut = waitForFrame(
+			desktopClient,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+		desktopClient.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'ua-d',
+				url: 'about:blank',
+				hostEnv: {
+					userAgent: desktopUa,
+					language: 'en-US',
+					languages: ['en-US', 'en'],
+					userAgentData: {
+						brands: [
+							{ brand: 'Not/A)Brand', version: '8' },
+							{ brand: 'Chromium', version: '158' },
+							{ brand: 'Google Chrome', version: '158' },
+						],
+						mobile: false,
+						platform: 'Linux',
+					},
+				},
+			}),
+		);
+		desktopClient.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'ua-d',
+				url: `${fixtureBase}/desktop`,
+			}),
+		);
+		await desktopMut;
+
+		mobileClient = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId: 'ua-mobile-test-1',
+			WebSocketImpl: WebSocket,
+		});
+		const mobileMut = waitForFrame(
+			mobileClient,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+		mobileClient.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'ua-m',
+				url: 'about:blank',
+				hostEnv: {
+					userAgent: mobileUa,
+					language: 'en-GB',
+					languages: ['en-GB', 'en'],
+					userAgentData: {
+						brands: [
+							{ brand: 'Not/A)Brand', version: '8' },
+							{ brand: 'Chromium', version: '158' },
+							{ brand: 'Google Chrome', version: '158' },
+						],
+						mobile: true,
+						platform: 'Android',
+					},
+				},
+			}),
+		);
+		mobileClient.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'ua-m',
+				url: `${fixtureBase}/mobile`,
+			}),
+		);
+		await mobileMut;
+
+		const d = seenHeaders.find((h) => h.url === '/desktop');
+		const m = seenHeaders.find((h) => h.url === '/mobile');
+		assert.ok(d && m, 'both desktop and mobile requests should arrive');
+		assert.equal(d.headers['user-agent'], desktopUa);
+		assert.doesNotMatch(String(d.headers['user-agent']), /node/i);
+		assert.equal(d.headers['sec-ch-ua-mobile'], '?0');
+		assert.equal(d.headers['sec-ch-ua-platform'], '"Linux"');
+		assert.equal(d.headers['sec-fetch-dest'], 'document');
+		assert.match(String(d.headers['sec-fetch-mode']), /^(?:navigate|cors)$/);
+		assert.match(String(d.headers['sec-ch-ua']), /Google Chrome";v="158"/);
+		assert.match(String(d.headers['accept']), /text\/html/);
+		assert.match(String(d.headers['accept-language']), /en-US/);
+
+		assert.equal(m.headers['user-agent'], mobileUa);
+		assert.equal(m.headers['sec-ch-ua-mobile'], '?1');
+		assert.equal(m.headers['sec-ch-ua-platform'], '"Android"');
+		assert.match(String(m.headers['accept-language']), /en-GB/);
+	} finally {
+		desktopClient?.terminate();
+		mobileClient?.terminate();
+		store.dispose();
+		wss.close();
+		await closeServer(rwHttpServer);
+		await closeServer(fixtureServer);
+	}
+});

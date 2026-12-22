@@ -211,7 +211,7 @@ const USER_AGENT = !('userAgentData' in navigator)
 	? undefined
 	: typeof CFG.userAgent === 'string'
 		? CFG.userAgent
-		: TOUCH_ONLY.matches
+		: TOUCH_ONLY.matches || /\b(?:Android|Mobile)\b/i.test(navigator.userAgent)
 			? CFG.userAgent?.mobile
 			: CFG.userAgent?.desktop;
 // the offline-html build (scripts/build-offline.mjs): no service worker, the
