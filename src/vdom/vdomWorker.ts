@@ -3244,7 +3244,7 @@ export class VdomWorkerRuntime {
 	private offloadedFromRemote = false;
 	private offloadedAtMs = 0;
 	private lastBrowserRafAt = 0;
-	private rafIdleReturnMs = 2500;
+	private rafIdleReturnMs = 4000;
 	private rafMinHoldMs = 3000;
 	private rafIdleTimer: ReturnType<typeof setInterval> | null = null;
 	private returnToRemoteEmitted = false;
@@ -6068,10 +6068,7 @@ export class VdomWorkerRuntime {
 			this.installLinkRelListSupportsPatch();
 			this.installPostMessageTransferPatch(g);
 			this.installSameOriginDocumentAdoptionPatch(g);
-			if (
-				(this.onGuestRaf || this.offloadedFromRemote) &&
-				typeof g.requestAnimationFrame === 'function'
-			) {
+			if (typeof g.requestAnimationFrame === 'function') {
 				const origRaf = g.requestAnimationFrame as (
 					cb: (ts: number) => void,
 				) => number;
@@ -6446,7 +6443,7 @@ export class VdomWorkerRuntime {
 				}).sheetId;
 			}
 			bindings.set(srId, { sheetId, css });
-			const emittedCss = srId > 0 ? `/*@stomp-sr:${srId}*/\n${css}` : css;
+			const emittedCss = srId > 0 ? `/*@vdom-sr:${srId}*/\n${css}` : css;
 			this.pushMutation({
 				op: MUTATION_OP.SET_SHEET,
 				sheetId,
@@ -7447,6 +7444,7 @@ export class VdomWorkerRuntime {
 				(code) => this.realm?.evaluate(`${code}\n;undefined;`),
 			);
 		}
+		this.offloadedFromRemote = Boolean(msg.offloadedFromRemote);
 		this.bindRealmDomBridge();
 		try {
 			this.loadHtmlInternal(msg.html);
@@ -7484,13 +7482,13 @@ export class VdomWorkerRuntime {
 			Number.isFinite(msg.rafIdleReturnMs) &&
 			msg.rafIdleReturnMs > 0
 				? msg.rafIdleReturnMs
-				: 2500;
+				: 4000;
 		this.rafMinHoldMs =
 			typeof msg.rafMinHoldMs === 'number' &&
 			Number.isFinite(msg.rafMinHoldMs) &&
 			msg.rafMinHoldMs >= 0
 				? msg.rafMinHoldMs
-				: 3000;
+				: 6000;
 		this.offloadedAtMs = Date.now();
 		this.lastBrowserRafAt = Date.now();
 		this.returnToRemoteEmitted = false;
@@ -7565,7 +7563,7 @@ export class VdomWorkerRuntime {
 								sessionStorage: readStore('sessionStorage'),
 							},
 						},
-						'STOMP_MIGRATE_TO_REMOTE',
+						'VDOM_MIGRATE_TO_REMOTE',
 					);
 				}
 			}, pollMs);
@@ -7763,7 +7761,7 @@ export class VdomWorkerRuntime {
 						this.pushMutation({
 							op: MUTATION_OP.SET_SHEET,
 							sheetId,
-							cssText: `/*@stomp-base:${safeBase}*/\n${resolvedCss}`,
+							cssText: `/*@vdom-base:${safeBase}*/\n${resolvedCss}`,
 						});
 						this.flushMutationsOrSheets();
 					});
@@ -9100,7 +9098,7 @@ export class VdomWorkerRuntime {
 					// ShadowRoot stylesheets must not pollute light-DOM styleEngine.
 					sheetId = this.nextShadowSheetId++;
 					this.ensureShadowRootEmitted(rootNode);
-					srPrefix = `/*@stomp-sr:${rootNode.nodeId}*/\n`;
+					srPrefix = `/*@vdom-sr:${rootNode.nodeId}*/\n`;
 				} else {
 					sheetId = this.styleEngine.addStylesheet(cssText, {
 						baseUrl: resolvedUrl,
@@ -9113,7 +9111,7 @@ export class VdomWorkerRuntime {
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId,
-					cssText: `${srPrefix}/*@stomp-base:${safeBase}*/\n${cssText}`,
+					cssText: `${srPrefix}/*@vdom-base:${safeBase}*/\n${cssText}`,
 				});
 				this.scheduleMutationFlush();
 				this.releaseConsumedPreload(resolvedUrl, 'stylesheet');
@@ -9360,7 +9358,7 @@ export class VdomWorkerRuntime {
 						this.pushMutation({
 							op: MUTATION_OP.SET_SHEET,
 							sheetId: prev.sheetId,
-							cssText: `/*@stomp-sr:${sr.nodeId}*/\n${prev.css}`,
+							cssText: `/*@vdom-sr:${sr.nodeId}*/\n${prev.css}`,
 						});
 					} else {
 						const sheetTargets =
@@ -10128,7 +10126,7 @@ export class VdomWorkerRuntime {
 		});
 		const sheetText =
 			baseUrl && baseUrl !== this.url
-				? `/*@stomp-base:${baseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				? `/*@vdom-base:${baseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
 				: css;
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,
@@ -10833,11 +10831,11 @@ export class VdomWorkerRuntime {
 		this.styleSheetIds.set(styleEl.nodeId, sheetId);
 		let emittedCss =
 			styleBaseUrl && styleBaseUrl !== this.url
-				? `/*@stomp-base:${styleBaseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				? `/*@vdom-base:${styleBaseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
 				: css;
 		if (isShadowSheet) {
 			this.ensureShadowRootEmitted(rootNode);
-			emittedCss = `/*@stomp-sr:${rootNode.nodeId}*/\n${emittedCss}`;
+			emittedCss = `/*@vdom-sr:${rootNode.nodeId}*/\n${emittedCss}`;
 		}
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,

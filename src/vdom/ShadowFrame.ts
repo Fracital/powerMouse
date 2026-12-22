@@ -1291,6 +1291,7 @@ export class ShadowFrame {
 	private remoteSidecar: RemoteWorkerClient | null = null;
 	private remoteChildPool: WorkerPool | null = null;
 	private migratedToBrowser = false;
+	private migrationBounceCount = 0;
 	private readonly onExecutionMigrated?: (info: {
 		reason: string;
 		url: string;
@@ -2453,6 +2454,10 @@ export class ShadowFrame {
 		if (!this.migratedToBrowser || !this.remoteWorkerUrl || this.disposed) {
 			return;
 		}
+		if (this.migrationBounceCount >= 2) {
+			return;
+		}
+		this.migrationBounceCount += 1;
 		const startMs =
 			typeof performance !== 'undefined' &&
 			typeof performance.now === 'function'
@@ -4174,6 +4179,7 @@ export class ShadowFrame {
 
 	/** Fetches HTML via `fetchHtml` and renders it inside the closed ShadowRoot. */
 	async navigate(url: string, init?: ShadowNavigateInit): Promise<void> {
+		this.migrationBounceCount = 0;
 		await this.navigateInternal(url, init, 'push');
 	}
 

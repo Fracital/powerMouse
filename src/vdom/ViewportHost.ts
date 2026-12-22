@@ -624,8 +624,8 @@ const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
 
 const STOMP_BASE_HEADER_RE =
-	/^\s*\/\*@stomp-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
-const STOMP_SR_HEADER_RE = /^\s*\/\*@stomp-sr:(\d+)\*\//;
+	/^\s*\/\*@vdom-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
+const STOMP_SR_HEADER_RE = /^\s*\/\*@vdom-sr:(\d+)\*\//;
 
 const ATTACH_SHADOW_STANDARD_TAGS = new Set([
 	'article',
@@ -5195,7 +5195,7 @@ export class ViewportHost {
 		let styleEl = srStyleMap.get(sheetId);
 		if (!styleEl) {
 			styleEl = this.hostDoc.createElement('style');
-			styleEl.setAttribute('data-stomp-sr-sheet', String(sheetId));
+			styleEl.setAttribute('data-vdom-sr-sheet', String(sheetId));
 			try {
 				nativeSr.appendChild(styleEl);
 			} catch {
