@@ -103,11 +103,19 @@ const watchdogTimer = setInterval(() => {
 	const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
 	const lagMs = Math.round(elDelay.max / 1e6);
 	elDelay.reset();
-	if (rssMb >= softRssMb && typeof store.evictIdle === 'function') {
-		const evicted = store.evictIdle(120_000);
-		if (evicted > 0) {
+	if (rssMb >= softRssMb) {
+		const closedSockets =
+			typeof store.closeIdleSockets === 'function'
+				? store.closeIdleSockets(30_000)
+				: 0;
+		const evicted =
+			typeof store.evictIdle === 'function' ? store.evictIdle(120_000) : 0;
+		if (typeof globalThis.gc === 'function') {
+			globalThis.gc();
+		}
+		if (closedSockets > 0 || evicted > 0) {
 			console.warn(
-				`[remote-worker-watchdog] soft RSS ${rssMb}MB >= ${softRssMb}MB; evicted ${evicted} idle session(s)`,
+				`[remote-worker-watchdog] soft RSS ${rssMb}MB >= ${softRssMb}MB; closed ${closedSockets} idle socket(s), evicted ${evicted} idle session(s)`,
 			);
 		}
 	}

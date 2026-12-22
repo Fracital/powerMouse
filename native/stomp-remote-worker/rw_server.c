@@ -49,7 +49,6 @@ static int g_listen_fd = -1;
 typedef struct rw_session_entry {
 	char id[128];
 	rw_session_store *store;
-	rw_v8_session *v8;
 	int active_conns;
 	struct rw_session_entry *next;
 } rw_session_entry;
@@ -57,11 +56,16 @@ typedef struct rw_session_entry {
 static pthread_mutex_t g_sessions_mu = PTHREAD_MUTEX_INITIALIZER;
 static rw_session_entry *g_sessions = NULL;
 static size_t g_session_count = 0;
+static size_t g_active_conns = 0;
+static time_t g_start_time = 0;
+static size_t g_max_conns = 48;
 
 typedef struct rw_ws_conn {
 	int fd;
 	pthread_mutex_t send_mu;
 	rw_session_entry *session;
+	rw_v8_session *v8;
+	int should_close;
 } rw_ws_conn;
 
 static void handle_signal(int sig) {
@@ -151,13 +155,12 @@ static void v8_log_cb(void *user_data, int level, const char *msg) {
 	fprintf(stderr, "[rw-v8:%d] %s\n", level, msg ? msg : "");
 }
 
-static rw_session_entry *session_acquire(const char *id, rw_ws_conn *conn) {
+static rw_session_entry *session_acquire(const char *id) {
 	pthread_mutex_lock(&g_sessions_mu);
 	rw_session_entry *e = g_sessions;
 	while (e) {
 		if (strcmp(e->id, id) == 0) {
 			e->active_conns++;
-			rw_v8_session_set_callbacks(e->v8, v8_send_cb, v8_log_cb, conn);
 			pthread_mutex_unlock(&g_sessions_mu);
 			return e;
 		}
@@ -171,35 +174,11 @@ static rw_session_entry *session_acquire(const char *id, rw_ws_conn *conn) {
 	}
 	snprintf(e->id, sizeof(e->id), "%s", id);
 	e->store = rw_session_store_create();
-	e->v8 = rw_v8_session_create(e->store, v8_send_cb, v8_log_cb, conn);
 	e->active_conns = 1;
 	e->next = g_sessions;
 	g_sessions = e;
 	g_session_count++;
 	pthread_mutex_unlock(&g_sessions_mu);
-
-	const char *bootstrap = getenv("RW_BOOTSTRAP");
-	if (bootstrap && *bootstrap) {
-		FILE *fp = fopen(bootstrap, "rb");
-		if (fp) {
-			fseek(fp, 0, SEEK_END);
-			long fsz = ftell(fp);
-			fseek(fp, 0, SEEK_SET);
-			if (fsz > 0 && fsz < 16 * 1024 * 1024) {
-				char *code = (char *)malloc((size_t)fsz + 1);
-				if (code) {
-					size_t rd = fread(code, 1, (size_t)fsz, fp);
-					code[rd] = '\0';
-					char err[512];
-					if (rw_v8_eval_script(e->v8, code, bootstrap, err, sizeof(err)) != 0) {
-						fprintf(stderr, "[rw-server] bootstrap error: %s\n", err);
-					}
-					free(code);
-				}
-			}
-			fclose(fp);
-		}
-	}
 	return e;
 }
 
@@ -207,17 +186,31 @@ static void session_release(rw_session_entry *e) {
 	if (!e) return;
 	pthread_mutex_lock(&g_sessions_mu);
 	if (e->active_conns > 0) e->active_conns--;
-	if (e->active_conns == 0) {
-		rw_v8_session_set_callbacks(e->v8, NULL, v8_log_cb, NULL);
-	}
 	pthread_mutex_unlock(&g_sessions_mu);
 }
 
-static size_t session_get_count(void) {
-	pthread_mutex_lock(&g_sessions_mu);
-	size_t n = g_session_count;
-	pthread_mutex_unlock(&g_sessions_mu);
-	return n;
+static void run_bootstrap_if_set(rw_v8_session *v8) {
+	if (!v8) return;
+	const char *bootstrap = getenv("RW_BOOTSTRAP");
+	if (!bootstrap || !*bootstrap) return;
+	FILE *fp = fopen(bootstrap, "rb");
+	if (!fp) return;
+	fseek(fp, 0, SEEK_END);
+	long fsz = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (fsz > 0 && fsz < 16 * 1024 * 1024) {
+		char *code = (char *)malloc((size_t)fsz + 1);
+		if (code) {
+			size_t rd = fread(code, 1, (size_t)fsz, fp);
+			code[rd] = '\0';
+			char err[512];
+			if (rw_v8_eval_script(v8, code, bootstrap, err, sizeof(err)) != 0) {
+				fprintf(stderr, "[rw-server] bootstrap error: %s\n", err);
+			}
+			free(code);
+		}
+	}
+	fclose(fp);
 }
 
 static void sessions_destroy_all(void) {
@@ -229,7 +222,6 @@ static void sessions_destroy_all(void) {
 
 	while (e) {
 		rw_session_entry *next = e->next;
-		rw_v8_session_destroy(e->v8);
 		rw_session_store_free(e->store);
 		free(e);
 		e = next;
@@ -828,13 +820,9 @@ static void handle_navigate(rw_ws_conn *conn,
 }
 
 static void handle_binary_message(rw_ws_conn *conn, const uint8_t *data, size_t len) {
-	int handled = 0;
-	if (conn->session && conn->session->v8) {
-		rw_v8_dispatch_binary(conn->session->v8, data, len, &handled);
-		if (handled) return;
-	}
-
-	/* Check WireProtocol v1 (SW\x01). */
+	/* Fast-path WireProtocol PING and DISPOSE directly on the WS I/O thread
+	 * so heartbeats stay sub-ms while V8 executes heavy page bundles, and
+	 * DISPOSE immediately tears down the WebSocket and its V8 isolate. */
 	if (len >= WIRE_HEADER_BYTES &&
 	    data[0] == WIRE_MAGIC_0 &&
 	    data[1] == WIRE_MAGIC_1 &&
@@ -851,6 +839,31 @@ static void handle_binary_message(rw_ws_conn *conn, const uint8_t *data, size_t 
 			free(b.data);
 			return;
 		}
+		if (opcode == 0x11) { /* WIRE_OP_DISPOSE */
+			if (conn->v8) {
+				int ignored = 0;
+				rw_v8_dispatch_binary(conn->v8, data, len, &ignored);
+			}
+			uint8_t close_body[2] = {0x03, 0xe8};
+			ws_send_frame(conn, 0x08, close_body, 2);
+			conn->should_close = 1;
+			return;
+		}
+	}
+
+	int handled = 0;
+	if (conn->v8) {
+		rw_v8_dispatch_binary(conn->v8, data, len, &handled);
+		if (handled) return;
+	}
+
+	/* Check WireProtocol v1 (SW\x01). */
+	if (len >= WIRE_HEADER_BYTES &&
+	    data[0] == WIRE_MAGIC_0 &&
+	    data[1] == WIRE_MAGIC_1 &&
+	    data[2] == WIRE_VERSION) {
+		uint8_t opcode = data[4];
+		uint16_t seq = (uint16_t)(data[6] | ((uint16_t)data[7] << 8));
 		if (opcode == WIRE_OP_CUSTOM) {
 			wp_reader r = {.buf = data, .len = len, .pos = WIRE_HEADER_BYTES};
 			rw_nav_req req;
@@ -1055,6 +1068,7 @@ static void run_ws_loop(rw_ws_conn *conn) {
 				frag_buf = NULL;
 				frag_len = 0;
 				frag_op = 0;
+				if (conn->should_close) break;
 			}
 		} else {
 			free(payload);
@@ -1105,9 +1119,14 @@ static void *conn_thread(void *arg) {
 	if (strcmp(method, "GET") == 0 &&
 	    (strcmp(path, "/health") == 0 || strcmp(path, "/_rw/health") == 0)) {
 		char json[256];
+		pthread_mutex_lock(&g_sessions_mu);
+		size_t active = g_active_conns;
+		size_t sess_n = g_session_count;
+		pthread_mutex_unlock(&g_sessions_mu);
+		long up = g_start_time ? (long)(time(NULL) - g_start_time) : 0;
 		snprintf(json, sizeof(json),
-		         "{\"ok\":true,\"engine\":\"c-v8\",\"sessions\":%zu}",
-		         session_get_count());
+		         "{\"ok\":true,\"engine\":\"c11-v8-js2wasm\",\"sessions\":%zu,\"activeConnections\":%zu,\"rssMb\":%zu,\"uptimeSec\":%ld}",
+		         sess_n, active, rw_fetch_get_rss_mb(), up);
 		send_http_json(fd, 200, "OK", json);
 		close(fd);
 		return NULL;
@@ -1132,6 +1151,17 @@ static void *conn_thread(void *arg) {
 			return NULL;
 		}
 
+		pthread_mutex_lock(&g_sessions_mu);
+		if (g_active_conns >= g_max_conns) {
+			pthread_mutex_unlock(&g_sessions_mu);
+			send_http_json(fd, 503, "Service Unavailable",
+			               "{\"ok\":false,\"error\":\"max connections reached\"}");
+			close(fd);
+			return NULL;
+		}
+		g_active_conns++;
+		pthread_mutex_unlock(&g_sessions_mu);
+
 		char resp[512];
 		int rlen = snprintf(resp, sizeof(resp),
 		                    "HTTP/1.1 101 Switching Protocols\r\n"
@@ -1140,6 +1170,9 @@ static void *conn_thread(void *arg) {
 		                    "Sec-WebSocket-Accept: %s\r\n\r\n",
 		                    accept);
 		if (rlen <= 0 || write_all(fd, resp, (size_t)rlen) != 0) {
+			pthread_mutex_lock(&g_sessions_mu);
+			if (g_active_conns > 0) g_active_conns--;
+			pthread_mutex_unlock(&g_sessions_mu);
 			close(fd);
 			return NULL;
 		}
@@ -1152,12 +1185,21 @@ static void *conn_thread(void *arg) {
 		memset(&conn, 0, sizeof(conn));
 		conn.fd = fd;
 		pthread_mutex_init(&conn.send_mu, NULL);
-		conn.session = session_acquire(session_id, &conn);
+		conn.session = session_acquire(session_id);
 
 		if (conn.session) {
+			conn.v8 = rw_v8_session_create(conn.session->store, v8_send_cb, v8_log_cb, &conn);
+			run_bootstrap_if_set(conn.v8);
 			run_ws_loop(&conn);
+			if (conn.v8) {
+				rw_v8_session_destroy(conn.v8);
+				conn.v8 = NULL;
+			}
 			session_release(conn.session);
 		}
+		pthread_mutex_lock(&g_sessions_mu);
+		if (g_active_conns > 0) g_active_conns--;
+		pthread_mutex_unlock(&g_sessions_mu);
 		pthread_mutex_destroy(&conn.send_mu);
 		close(fd);
 		return NULL;
@@ -1173,13 +1215,17 @@ int main(void) {
 	signal(SIGINT, handle_signal);
 	signal(SIGTERM, handle_signal);
 
+	g_start_time = time(NULL);
+	const char *mc_env = getenv("STOMP_RW_MAX_CONNECTIONS");
+	if (mc_env && *mc_env && atoi(mc_env) > 0) g_max_conns = (size_t)atoi(mc_env);
+
 	const char *host = getenv("HOST");
 	if (!host || !*host) host = "127.0.0.1";
 
 	const char *port_env = getenv("STOMP_REMOTE_WORKER_PORT");
 	if (!port_env || !*port_env) port_env = getenv("PORT");
-	int port = (port_env && *port_env) ? atoi(port_env) : 8092;
-	if (port <= 0 || port > 65535) port = 8092;
+	int port = (port_env && *port_env) ? atoi(port_env) : 8091;
+	if (port <= 0 || port > 65535) port = 8091;
 
 	if (rw_v8_init() != 0) {
 		fprintf(stderr, "[rw-server] failed to initialize V8 platform\n");

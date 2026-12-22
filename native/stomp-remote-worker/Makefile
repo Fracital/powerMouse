@@ -3,7 +3,7 @@ CXX      := g++
 CFLAGS   := -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -I.
 CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -I. -I/usr/include/node
 LDFLAGS  := -Wl,-rpath,/usr/lib/x86_64-linux-gnu
-LDLIBS   := -lnode -lcurl -lcrypto -lpthread
+LDLIBS   := -lnode -lcurl -lcrypto -lz -lpthread
 
 TARGET   := stomp-remote-worker
 OBJS     := rw_fetch.o rw_v8.o rw_server.o

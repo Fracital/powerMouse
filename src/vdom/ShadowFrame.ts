@@ -2667,18 +2667,19 @@ export class ShadowFrame {
 		}
 		if (
 			!this.disposed &&
-			this.crashRecoveryCount < 2 &&
+			this.crashRecoveryCount < 3 &&
 			/^https?:/i.test(this.urlValue) &&
 			(this.fetchHtml || this.edgeBundleClient || this.remoteWorkerUrl)
 		) {
 			this.crashRecoveryCount += 1;
 			this.lastCrashRecoveryAt = now;
+			const backoffMs = [600, 1500, 3000][this.crashRecoveryCount - 1] ?? 3000;
 			if (this.crashRecoveryTimer !== null) {
 				clearTimeout(this.crashRecoveryTimer);
 			}
 			const targetUrl = this.urlValue;
 			console.warn(
-				`[ShadowFrame] Worker crashed (${error.message}); auto-recovering (${this.crashRecoveryCount}/2)`,
+				`[ShadowFrame] Worker crashed (${error.message}); auto-recovering (${this.crashRecoveryCount}/3 in ${backoffMs}ms)`,
 			);
 			this.crashRecoveryTimer = setTimeout(() => {
 				this.crashRecoveryTimer = null;
@@ -2688,7 +2689,7 @@ export class ShadowFrame {
 						this.onError?.(err instanceof Error ? err : new Error(String(err)));
 					},
 				);
-			}, 250);
+			}, backoffMs);
 			return;
 		}
 		this.onError?.(error);

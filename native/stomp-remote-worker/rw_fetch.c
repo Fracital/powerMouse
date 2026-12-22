@@ -1,13 +1,100 @@
 #include "rw_fetch.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <curl/curl.h>
+#include <netdb.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+
+static _Atomic long long g_proxy_down_until_ms = 0;
+
+static long long rw_now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
+}
+
+static int rw_parse_host_port(const char *url, char *host, size_t host_cap, int *port_out) {
+	if (!url || !host || host_cap == 0 || !port_out) return -1;
+	const char *p = strstr(url, "://");
+	int is_https = 0;
+	if (p) {
+		if (strncasecmp(url, "https://", 8) == 0) is_https = 1;
+		p += 3;
+	} else {
+		p = url;
+	}
+	const char *slash = strpbrk(p, "/?#");
+	size_t auth_len = slash ? (size_t)(slash - p) : strlen(p);
+	const char *at = memrchr(p, '@', auth_len);
+	if (at) {
+		auth_len -= (size_t)((at + 1) - p);
+		p = at + 1;
+	}
+	if (auth_len == 0) return -1;
+	if (p[0] == '[') {
+		const char *rb = memchr(p, ']', auth_len);
+		if (!rb) return -1;
+		size_t hlen = (size_t)(rb - (p + 1));
+		if (hlen >= host_cap) return -1;
+		memcpy(host, p + 1, hlen);
+		host[hlen] = '\0';
+		*port_out = (rb + 1 < p + auth_len && rb[1] == ':') ? atoi(rb + 2) : (is_https ? 443 : 80);
+		return 0;
+	}
+	const char *colon = memchr(p, ':', auth_len);
+	size_t hlen = colon ? (size_t)(colon - p) : auth_len;
+	if (hlen == 0 || hlen >= host_cap) return -1;
+	memcpy(host, p, hlen);
+	host[hlen] = '\0';
+	*port_out = colon ? atoi(colon + 1) : (is_https ? 443 : 80);
+	if (*port_out <= 0 || *port_out > 65535) *port_out = is_https ? 443 : 80;
+	return 0;
+}
+
+static struct curl_slist *rw_build_hairpin_resolve(const char *url) {
+	const char *hp_env = getenv("STOMP_REMOTE_HAIRPIN_IP");
+	if (!hp_env || !*hp_env) return NULL;
+	char host[256];
+	int port = 443;
+	if (rw_parse_host_port(url, host, sizeof(host), &port) != 0) return NULL;
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return NULL;
+	int match = 0;
+	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+		char ipbuf[INET_ADDRSTRLEN];
+		struct sockaddr_in *sin = (struct sockaddr_in *)ai->ai_addr;
+		if (inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf))) {
+			const char *tok = hp_env;
+			while (*tok) {
+				while (*tok == ',' || *tok == ' ') tok++;
+				const char *end = tok;
+				while (*end && *end != ',' && *end != ' ') end++;
+				size_t tlen = (size_t)(end - tok);
+				if (tlen > 0 && strlen(ipbuf) == tlen && strncmp(ipbuf, tok, tlen) == 0) {
+					match = 1;
+					break;
+				}
+				tok = end;
+			}
+			if (match) break;
+		}
+	}
+	freeaddrinfo(res);
+	if (!match) return NULL;
+	char entry[320];
+	snprintf(entry, sizeof(entry), "%s:%d:127.0.0.1", host, port);
+	return curl_slist_append(NULL, entry);
+}
 
 typedef struct rw_cookie {
 	char *name;
@@ -749,10 +836,26 @@ int rw_fetch(rw_session_store *store,
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, rw_write_body_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_acc);
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rw_write_header_cb);
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hdr_acc);
+
+	struct curl_slist *resolve_list = rw_build_hairpin_resolve(url);
+	if (resolve_list) {
+		curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
+	}
+
+	const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
+	int used_proxy = 0;
+	if (!resolve_list && proxy_url && *proxy_url) {
+		long long down_until = atomic_load(&g_proxy_down_until_ms);
+		if (rw_now_ms() >= down_until) {
+			curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
+			used_proxy = 1;
+		}
+	}
 
 	if (req_body && req_body_len > 0) {
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
@@ -762,9 +865,19 @@ int rw_fetch(rw_session_store *store,
 	}
 
 	CURLcode rc = curl_easy_perform(curl);
+	if (rc != CURLE_OK && used_proxy) {
+		/* Trip 30s circuit breaker on dead proxy and retry direct once. */
+		atomic_store(&g_proxy_down_until_ms, rw_now_ms() + 30000LL);
+		curl_easy_setopt(curl, CURLOPT_PROXY, "");
+		rw_clear_response_headers(out);
+		body_acc.len = 0;
+		if (body_acc.data) body_acc.data[0] = '\0';
+		rc = curl_easy_perform(curl);
+	}
 	if (rc != CURLE_OK) {
 		out->error = rw_strdup(curl_easy_strerror(rc));
 		free(body_acc.data);
+		if (resolve_list) curl_slist_free_all(resolve_list);
 		curl_slist_free_all(slist);
 		curl_easy_cleanup(curl);
 		return -1;
@@ -782,9 +895,21 @@ int rw_fetch(rw_session_store *store,
 	out->body_len = body_acc.len;
 	if (!out->status_text) out->status_text = rw_strdup("");
 
+	if (resolve_list) curl_slist_free_all(resolve_list);
 	curl_slist_free_all(slist);
 	curl_easy_cleanup(curl);
 	return 0;
+}
+
+size_t rw_fetch_get_rss_mb(void) {
+	FILE *f = fopen("/proc/self/statm", "r");
+	if (!f) return 0;
+	unsigned long size = 0, resident = 0;
+	int ok = fscanf(f, "%lu %lu", &size, &resident);
+	fclose(f);
+	if (ok != 2) return 0;
+	long page = 4096;
+	return (size_t)(((unsigned long long)resident * (unsigned long long)page) / (1024ULL * 1024ULL));
 }
 
 void rw_fetch_result_free(rw_fetch_result *res) {

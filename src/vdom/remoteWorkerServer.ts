@@ -1194,6 +1194,31 @@ export function attachRemoteWorkerServer(
 		getLastActivity: () => number;
 		isClosed: () => boolean;
 	}>();
+	const closeIdleSockets = (maxIdleMs: number): number => {
+		const now = Date.now();
+		let closedCount = 0;
+		for (const entry of activeSockets) {
+			if (entry.isClosed()) {
+				activeSockets.delete(entry);
+				continue;
+			}
+			if (now - entry.getLastActivity() >= maxIdleMs) {
+				activeSockets.delete(entry);
+				try {
+					entry.ws.close(1000, 'memory-pressure');
+				} catch {
+					// ignore close error on stale socket
+				}
+				closedCount++;
+			}
+		}
+		return closedCount;
+	};
+	(
+		store as RemoteSessionStore & {
+			closeIdleSockets?: (maxIdleMs: number) => number;
+		}
+	).closeIdleSockets = closeIdleSockets;
 	const sharedIdleTimer = setInterval(
 		() => {
 			const now = Date.now();

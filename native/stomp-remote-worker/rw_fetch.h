@@ -67,6 +67,9 @@ int rw_fetch(rw_session_store *store,
 
 void rw_fetch_result_free(rw_fetch_result *res);
 
+/* Return current process RSS in MiB (0 if unavailable). */
+size_t rw_fetch_get_rss_mb(void);
+
 #ifdef __cplusplus
 }
 #endif

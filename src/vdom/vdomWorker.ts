@@ -23,6 +23,7 @@ import {
 	type ResumeHeapResult,
 	type SerializedHeapSnapshot,
 } from './HeapSuspend';
+import { initJs2Wasm } from './js2wasmLoader';
 import {
 	VirtualFocusEvent,
 	VirtualInputEvent,
@@ -183,6 +184,7 @@ export interface VdomWorkerWasmModulesMessage {
 	lowerer?: WebAssembly.Module;
 	scopedCss?: WebAssembly.Module;
 	vdomCore?: WebAssembly.Module;
+	js2wasm?: WebAssembly.Module | Uint8Array;
 }
 
 export interface VdomWorkerLoadHtmlMessage {
@@ -1968,6 +1970,7 @@ function applyPrecompiledWasmModules(msg: {
 	lowerer?: unknown;
 	scopedCss?: unknown;
 	vdomCore?: unknown;
+	js2wasm?: unknown;
 }): void {
 	if (
 		typeof WebAssembly === 'undefined' ||
@@ -1995,6 +1998,16 @@ function applyPrecompiledWasmModules(msg: {
 	if (msg.vdomCore instanceof WebAssembly.Module) {
 		try {
 			initVdomCoreWasm(msg.vdomCore);
+		} catch {
+			// Keep existing loader fallback.
+		}
+	}
+	if (
+		msg.js2wasm instanceof WebAssembly.Module ||
+		msg.js2wasm instanceof Uint8Array
+	) {
+		try {
+			initJs2Wasm(msg.js2wasm);
 		} catch {
 			// Keep existing loader fallback.
 		}
