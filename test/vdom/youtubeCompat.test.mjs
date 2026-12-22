@@ -2138,4 +2138,18 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			r2.dispose();
 		}
 	});
+
+	it('demo/public/pm/main.js wires HOT Discord prerender and homepage prefetch with teardown', () => {
+		const mainJs = fs.readFileSync(
+			new URL('../../demo/public/pm/main.js', import.meta.url),
+			'utf8',
+		);
+		assert.ok(
+			mainJs.includes("startHotPrerender('https://discord.com/login')"),
+		);
+		assert.ok(mainJs.includes('prefetchShadowUrls'));
+		assert.ok(mainJs.includes('takeHotPrerender(url)'));
+		assert.ok(mainJs.includes('clearHotPrerenders()'));
+		assert.ok(mainJs.includes("addEventListener('pointerenter'"));
+	});
 });

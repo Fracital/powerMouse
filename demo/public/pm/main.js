@@ -2422,11 +2422,121 @@ function prewarmShadowWasm(scope) {
 	}
 }
 
+const hotPrerenders = new Map();
+const HOT_PRERENDER_MAX = 2;
+const HOT_PRERENDER_TTL_MS = 120_000;
+
+function clearHotPrerenders() {
+	for (const entry of hotPrerenders.values()) {
+		if (entry.timer) clearTimeout(entry.timer);
+		try {
+			entry.frame?.dispose?.();
+		} catch {}
+		try {
+			entry.element?.remove?.();
+		} catch {}
+	}
+	hotPrerenders.clear();
+}
+
+function startHotPrerender(rawUrl) {
+	if (
+		!isShadowEngine() ||
+		TOR_REQUESTED ||
+		OFFLINE ||
+		!controller ||
+		switchingPromise ||
+		typeof controller.createShadowFrame !== 'function'
+	) {
+		return;
+	}
+	const norm = normalizeUrl(rawUrl);
+	if (!norm || !/^https?:/i.test(norm) || hotPrerenders.has(norm)) return;
+	while (hotPrerenders.size >= HOT_PRERENDER_MAX) {
+		const oldestKey = hotPrerenders.keys().next().value;
+		const oldest = hotPrerenders.get(oldestKey);
+		hotPrerenders.delete(oldestKey);
+		if (oldest) {
+			if (oldest.timer) clearTimeout(oldest.timer);
+			try {
+				oldest.frame?.dispose?.();
+			} catch {}
+			try {
+				oldest.element?.remove?.();
+			} catch {}
+		}
+	}
+	const element = document.createElement('div');
+	element.className = 'frame prerender-hot';
+	element.tabIndex = -1;
+	element.setAttribute('data-render-engine', 'shadow');
+	// Keep opacity:0 instead of visibility:hidden/display:none so Discord's
+	// layout, WebSocket, and QR code SVG boot live at full viewport dimensions.
+	element.style.position = 'fixed';
+	element.style.inset = '0';
+	element.style.width = '100vw';
+	element.style.height = '100vh';
+	element.style.opacity = '0';
+	element.style.pointerEvents = 'none';
+	element.style.zIndex = '-1';
+	element.inert = true;
+	// Mount on document.body because #browser has display:none on the homepage;
+	// Discord needs full viewport dimensions to boot its WebSocket and QR SVG.
+	document.body.append(element);
+	element.addEventListener('keydown', onBrowserKey, true);
+	element.addEventListener('keydown', onShadowHostKey, true);
+	let boundTab = null;
+	const frame = createShadowTabFrame(element, () => boundTab, {
+		transparent: false,
+	});
+	const entry = {
+		url: norm,
+		element,
+		frame,
+		createdAt: Date.now(),
+		timer: setTimeout(() => {
+			if (hotPrerenders.get(norm) !== entry) return;
+			hotPrerenders.delete(norm);
+			try {
+				frame?.dispose?.();
+			} catch {}
+			try {
+				element?.remove?.();
+			} catch {}
+		}, HOT_PRERENDER_TTL_MS),
+		bindTab(tab) {
+			boundTab = tab;
+		},
+	};
+	hotPrerenders.set(norm, entry);
+	try {
+		void frame.go(norm, { userInitiated: false }).catch(() => {});
+	} catch {}
+}
+
+function takeHotPrerender(rawUrl) {
+	const norm = normalizeUrl(rawUrl);
+	const entry = hotPrerenders.get(norm);
+	if (!entry) return null;
+	hotPrerenders.delete(norm);
+	if (entry.timer) clearTimeout(entry.timer);
+	entry.element.classList.remove('prerender-hot');
+	entry.element.style.position = '';
+	entry.element.style.inset = '';
+	entry.element.style.width = '';
+	entry.element.style.height = '';
+	entry.element.style.opacity = '';
+	entry.element.style.pointerEvents = '';
+	entry.element.style.zIndex = '';
+	framesContainer.append(entry.element);
+	return entry;
+}
+
 function prewarmShadowRuntime(ctrl) {
 	if (!isShadowEngine()) return;
 	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
 	prewarmShadowWasm(scope);
-	const standbyCount = navigator.hardwareConcurrency >= 8 ? 2 : 1;
+	const standbyCount = navigator.hardwareConcurrency >= 8 ? 3 : 2;
 	if (typeof ctrl?.prewarmShadowPool === 'function') {
 		try {
 			ctrl.prewarmShadowPool(standbyCount);
@@ -2439,6 +2549,23 @@ function prewarmShadowRuntime(ctrl) {
 		} catch {
 			// Ignore prewarm failures; navigation will spawn lazily.
 		}
+	}
+	if (!TOR_REQUESTED && !OFFLINE && typeof ctrl?.wait === 'function') {
+		void ctrl
+			.wait()
+			.then(() => {
+				if (controller !== ctrl || switchingPromise || tabs.length > 0) return;
+				startHotPrerender('https://discord.com/login');
+				setTimeout(() => {
+					if (controller !== ctrl || switchingPromise) return;
+					ctrl.prefetchShadowUrls?.([
+						'https://www.youtube.com/',
+						'https://www.reddit.com/',
+						'https://www.google.com/',
+					]);
+				}, 250);
+			})
+			.catch(() => {});
 	}
 }
 
@@ -2543,6 +2670,7 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		// Tear down the old frames and controller first so nothing in flight
 		// can cross between normal and Tor profiles, then reopen the saved
 		// tabs on the new controller once it is ready.
+		clearHotPrerenders();
 		for (const tab of [...tabs]) {
 			tab.frame?.dispose?.();
 			tab.frame?.element?.remove?.();
@@ -4416,6 +4544,50 @@ async function navigate(
 	// a site opened from the tab manager (a dock link, a page's popup) shows
 	// on the next frame: the manager goes at once, no card animating up to
 	// full screen while the bar is still hidden
+	if (
+		!vibeShown() &&
+		isShadowEngine() &&
+		!navInit &&
+		!openerFrame &&
+		!fromAd &&
+		!into &&
+		(newTab || !activeTab)
+	) {
+		const hot = takeHotPrerender(url);
+		if (hot) {
+			if (document.body.classList.contains('recents')) teardownRecents();
+			const tab = {
+				frame: hot.frame,
+				shadow: hot.frame.shadow,
+				element: hot.element,
+				sid: ++session.tab,
+				url: hot.frame.url || url,
+				title: hot.frame.title || '',
+				history: [hot.frame.url || url],
+				index: 0,
+				traversal: null,
+				pending: Promise.resolve(false),
+				goingTo: null,
+				stayedOn: null,
+				reported: hot.frame.url || url,
+				onionLocation: null,
+				icon: hot.frame.icon || null,
+				themeColor: hot.frame.themeColor || null,
+				iconPort: createShadowIconPort(hot.frame.shadow),
+				tokenPort: null,
+				passkeyOffer: null,
+				loading: false,
+			};
+			hot.bindTab(tab);
+			tabs.push(tab);
+			activateTab(tab);
+			syncOmnibox(true);
+			syncToolbar();
+			syncCardBar(tab);
+			focusFrame(tab);
+			return;
+		}
+	}
 	if (vibeShown()) {
 		// vibeOS's window of the tab shows it: the view stays as it is
 		if (switchingPromise && (userInitiated || pressedEarly)) {
@@ -5488,6 +5660,7 @@ reloadButton.addEventListener('click', (event) => {
 $('recents').addEventListener('click', toggleRecents);
 $('newTab').addEventListener('click', openNewTab);
 $('closeAll').addEventListener('click', () => {
+	clearHotPrerenders();
 	for (const tab of [...tabs]) closeTab(tab, { stayInRecents: true });
 });
 const dockButtons = [];
@@ -5495,6 +5668,11 @@ for (const [label, url, color] of QUICK_LINKS) {
 	const button = document.createElement('button');
 	button.className = `dockButton bnt-${color}`;
 	button.textContent = label;
+	button.addEventListener('pointerenter', () => {
+		if (!isShadowEngine() || TOR_REQUESTED) return;
+		if (url === 'https://discord.com/login') startHotPrerender(url);
+		else void controller?.prefetchShadowPage?.(url);
+	});
 	button.addEventListener('click', () => navigate(url, { newTab: true }));
 	$('dock').append(button);
 	dockButtons.push(button);
@@ -6133,6 +6311,11 @@ for (const [label, url, color] of QUICK_LINKS) {
 	const button = document.createElement('div');
 	button.className = `ns btn-fancy bnt-${color}`;
 	button.textContent = label;
+	button.addEventListener('pointerenter', () => {
+		if (!isShadowEngine() || TOR_REQUESTED) return;
+		if (url === 'https://discord.com/login') startHotPrerender(url);
+		else void controller?.prefetchShadowPage?.(url);
+	});
 	button.addEventListener('click', () => navigate(url, { newTab: true }));
 	$('button-container').append(button);
 	homeTiles.push(button);

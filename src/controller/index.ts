@@ -1751,6 +1751,19 @@ export class StompController extends EventTarget {
 	#shadowBlockerPort: MessagePort | null = null;
 	/** lazy in-window blocker engine for directOnly (Worker) mode */
 	#directBlocker: Blocker | null = null;
+	/** bounded in-memory static subresource cache for Shadow/Worker mode */
+	#shadowMemCache = new Map<
+		string,
+		{ res: WorkerBinaryFetchResult; expiresAt: number; bytes: number }
+	>();
+	#shadowMemCacheBytes = 0;
+	/** in-flight GET deduplication so prefetch and live nav share one request */
+	#shadowInflight = new Map<string, Promise<WorkerBinaryFetchResult>>();
+	/** single-use short-TTL HTML prefetch cache populated by homepage prewarm/hover */
+	#shadowPrefetchHtml = new Map<
+		string,
+		{ html: string; url: string; status: number; expiresAt: number }
+	>();
 	#stopServing?: () => void;
 	/** settles when the service worker answered the handshake under way; a new one for every handshake after the first */
 	#ready: Promise<void>;
@@ -5010,6 +5023,10 @@ export class StompController extends EventTarget {
 		this.frames.length = 0;
 		this.#directCookies.clear();
 		this.#directCookieCreated.clear();
+		this.#shadowMemCache.clear();
+		this.#shadowMemCacheBytes = 0;
+		this.#shadowInflight.clear();
+		this.#shadowPrefetchHtml.clear();
 		if (this.#directCookiesDb) {
 			try {
 				this.#directCookiesDb.close();
@@ -5487,6 +5504,13 @@ export class StompController extends EventTarget {
 	}
 	/** drop every entry of the service worker's HTTP cache */
 	async clearCache(): Promise<void> {
+		this.#shadowMemCache.clear();
+		this.#shadowMemCacheBytes = 0;
+		this.#shadowInflight.clear();
+		this.#shadowPrefetchHtml.clear();
+		if (typeof caches !== 'undefined') {
+			void caches.delete('stomp-shadow-http-v1').catch(() => {});
+		}
 		if (this.directOnly) return;
 		this.#sites?.apply('clearCache', undefined);
 		await this.#ready;
@@ -6449,7 +6473,7 @@ export class StompController extends EventTarget {
 			status: number,
 			bytes: number | null,
 			finalUrl: string,
-			extra?: { error?: string; kind?: RequestInfo['kind'] },
+			extra?: { error?: string; kind?: RequestInfo['kind']; cached?: boolean },
 		): void => {
 			const now =
 				typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -6461,7 +6485,7 @@ export class StompController extends EventTarget {
 				destination,
 				status,
 				ms: Math.max(0, Math.round(now - startedAt)),
-				cached: false,
+				cached: extra?.cached === true,
 				bytes,
 				frame: null,
 				...(extra?.error ? { error: extra.error } : {}),
@@ -6498,6 +6522,46 @@ export class StompController extends EventTarget {
 			throw new TypeError(
 				`Unsupported URL scheme for transport fetch: ${currentUrl.protocol}`,
 			);
+		}
+		const methodUpper = (reqInit?.method ?? 'GET').toUpperCase();
+		const destLower = (reqInit?.fetchDest ?? '').toLowerCase();
+		const isCacheableStatic =
+			methodUpper === 'GET' &&
+			!reqInit?.body &&
+			!reqInit?.stream &&
+			(destLower === 'script' ||
+				destLower === 'style' ||
+				destLower === 'font' ||
+				destLower === 'image');
+		if (isCacheableStatic) {
+			const cached = this.#shadowMemCache.get(currentUrl.href);
+			if (cached) {
+				if (Date.now() < cached.expiresAt) {
+					// Refresh LRU position.
+					this.#shadowMemCache.delete(currentUrl.href);
+					this.#shadowMemCache.set(currentUrl.href, cached);
+					emitRequestLog(
+						cached.res.status,
+						cached.res.body.byteLength,
+						cached.res.url,
+						{ cached: true },
+					);
+					return {
+						...cached.res,
+						body: cached.res.body.slice(),
+					};
+				}
+				this.#shadowMemCacheBytes = Math.max(
+					0,
+					this.#shadowMemCacheBytes - cached.bytes,
+				);
+				this.#shadowMemCache.delete(currentUrl.href);
+			}
+			const inflight = this.#shadowInflight.get(currentUrl.href);
+			if (inflight) {
+				const shared = await inflight;
+				return { ...shared, body: shared.body.slice() };
+			}
 		}
 		const activeTransport = reqInit?.transport ?? this.transport;
 		let transportReady = false;
@@ -7146,13 +7210,75 @@ export class StompController extends EventTarget {
 			}
 
 			emitRequestLog(res.status, rawBytes.byteLength, currentUrl.href);
-			return {
+			const result: WorkerBinaryFetchResult = {
 				status: res.status,
 				statusText: res.statusText ?? '',
 				url: currentUrl.href,
 				headers: responseHeaders,
 				body: rawBytes,
 			};
+			if (
+				isCacheableStatic &&
+				res.status === 200 &&
+				rawBytes.byteLength > 0 &&
+				rawBytes.byteLength <= 4 * 1024 * 1024
+			) {
+				const cc = String(responseHeaders['cache-control'] ?? '').toLowerCase();
+				const hasSetCookie =
+					Object.keys(responseHeaders).some(
+						(k) => k.toLowerCase() === 'set-cookie',
+					) || false;
+				if (
+					!hasSetCookie &&
+					!cc.includes('no-store') &&
+					!cc.includes('private') &&
+					!cc.includes('no-cache')
+				) {
+					let ttlMs = 5 * 60_000;
+					const maxAgeMatch = /max-age=(\d+)/.exec(cc);
+					if (cc.includes('immutable')) {
+						ttlMs = 60 * 60_000;
+					} else if (maxAgeMatch) {
+						const parsedSec = Number(maxAgeMatch[1]);
+						if (Number.isFinite(parsedSec)) {
+							ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
+						}
+					}
+					const prev = this.#shadowMemCache.get(currentUrl.href);
+					if (prev) {
+						this.#shadowMemCacheBytes = Math.max(
+							0,
+							this.#shadowMemCacheBytes - prev.bytes,
+						);
+						this.#shadowMemCache.delete(currentUrl.href);
+					}
+					const entryBytes = rawBytes.byteLength;
+					const maxEntries = 256;
+					const maxBytes = 48 * 1024 * 1024;
+					while (
+						this.#shadowMemCache.size >= maxEntries ||
+						this.#shadowMemCacheBytes + entryBytes > maxBytes
+					) {
+						const oldestKey = this.#shadowMemCache.keys().next().value;
+						if (oldestKey === undefined) break;
+						const oldest = this.#shadowMemCache.get(oldestKey);
+						if (oldest) {
+							this.#shadowMemCacheBytes = Math.max(
+								0,
+								this.#shadowMemCacheBytes - oldest.bytes,
+							);
+						}
+						this.#shadowMemCache.delete(oldestKey);
+					}
+					this.#shadowMemCache.set(currentUrl.href, {
+						res: { ...result, body: rawBytes.slice() },
+						expiresAt: Date.now() + ttlMs,
+						bytes: entryBytes,
+					});
+					this.#shadowMemCacheBytes += entryBytes;
+				}
+			}
+			return result;
 		}
 		emitRequestLog(500, 0, currentUrl.href, {
 			error: 'Too Many Redirects',
@@ -7178,12 +7304,140 @@ export class StompController extends EventTarget {
 			onRequest?: (info: RequestEvent) => void;
 		},
 	): Promise<{ text: string; finalUrl: string; status: number }> {
+		const isDocGet =
+			(!reqInit?.method || reqInit.method.toUpperCase() === 'GET') &&
+			!reqInit?.body &&
+			reqInit?.fetchDest === 'document';
+		if (isDocGet) {
+			const prefetched = this.#shadowPrefetchHtml.get(targetUrl);
+			if (prefetched) {
+				this.#shadowPrefetchHtml.delete(targetUrl);
+				if (Date.now() < prefetched.expiresAt) {
+					return {
+						text: prefetched.html,
+						finalUrl: prefetched.url,
+						status: prefetched.status,
+					};
+				}
+			}
+		}
 		const res = await this.#shadowFetchRaw(targetUrl, reqInit);
 		return {
 			text: new TextDecoder().decode(res.body),
 			finalUrl: res.url,
 			status: res.status,
 		};
+	}
+	/**
+	 * Prefetches a page's HTML and up to 16 critical static assets
+	 * (stylesheets, preloads, and scripts) into the shadow in-memory cache so
+	 * clicking a homepage button renders immediately.
+	 */
+	async prefetchShadowPage(targetUrl: string): Promise<void> {
+		if (this.#closed || !/^https?:/i.test(targetUrl)) return;
+		const existing = this.#shadowPrefetchHtml.get(targetUrl);
+		if (existing && Date.now() < existing.expiresAt) return;
+		let htmlRes: { text: string; finalUrl: string; status: number };
+		try {
+			htmlRes = await this.#shadowFetch(targetUrl, {
+				acceptDefault:
+					'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+				fetchDest: 'document',
+				fetchMode: 'navigate',
+			});
+		} catch {
+			return;
+		}
+		if (this.#closed || htmlRes.status !== 200 || !htmlRes.text) return;
+		if (this.#shadowPrefetchHtml.size >= 16) {
+			const oldest = this.#shadowPrefetchHtml.keys().next().value;
+			if (oldest !== undefined) this.#shadowPrefetchHtml.delete(oldest);
+		}
+		this.#shadowPrefetchHtml.set(targetUrl, {
+			html: htmlRes.text,
+			url: htmlRes.finalUrl || targetUrl,
+			status: htmlRes.status,
+			expiresAt: Date.now() + 45_000,
+		});
+		const baseUrl = htmlRes.finalUrl || targetUrl;
+		const assets: Array<{ url: string; dest: 'script' | 'style' | 'font' }> =
+			[];
+		const seen = new Set<string>();
+		const addAsset = (raw: string, dest: 'script' | 'style' | 'font') => {
+			if (assets.length >= 16 || !raw) return;
+			try {
+				const abs = new URL(raw, baseUrl).href;
+				if (!/^https?:/i.test(abs) || seen.has(abs)) return;
+				seen.add(abs);
+				assets.push({ url: abs, dest });
+			} catch {
+				// Ignore invalid URLs.
+			}
+		};
+		const linkRe = /<link\b[^>]*>/gi;
+		let m: RegExpExecArray | null;
+		while ((m = linkRe.exec(htmlRes.text)) && assets.length < 16) {
+			const tag = m[0];
+			const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+			if (!href) continue;
+			const rel = (
+				/\brel\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? ''
+			).toLowerCase();
+			if (rel.includes('stylesheet')) {
+				addAsset(href, 'style');
+			} else if (rel.includes('preload')) {
+				const as = (
+					/\bas\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? ''
+				).toLowerCase();
+				if (as === 'script') addAsset(href, 'script');
+				else if (as === 'style') addAsset(href, 'style');
+				else if (as === 'font') addAsset(href, 'font');
+			}
+		}
+		const scriptRe = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
+		while ((m = scriptRe.exec(htmlRes.text)) && assets.length < 16) {
+			addAsset(m[1], 'script');
+		}
+		let cursor = 0;
+		const worker = async () => {
+			while (!this.#closed && cursor < assets.length) {
+				const item = assets[cursor++];
+				try {
+					const decision = await this.#shadowBlockerDecide(
+						item.url,
+						baseUrl,
+						item.dest,
+						'GET',
+					);
+					if (decision?.block) continue;
+					await this.#shadowFetchRaw(item.url, {
+						fetchDest: item.dest,
+						referer: baseUrl,
+					});
+				} catch {
+					// Ignore prefetch errors.
+				}
+			}
+		};
+		const workers = Array.from({ length: Math.min(8, assets.length) }, () =>
+			worker(),
+		);
+		await Promise.all(workers);
+	}
+	/** Prefetches multiple pages in parallel with bounded concurrency (2 at a time). */
+	prefetchShadowUrls(urls: readonly string[]): void {
+		if (this.#closed || !urls.length) return;
+		let idx = 0;
+		const runNext = async () => {
+			while (!this.#closed && idx < urls.length) {
+				const url = urls[idx++];
+				await this.prefetchShadowPage(url).catch(() => {});
+			}
+		};
+		const lanes = Math.min(2, urls.length);
+		for (let i = 0; i < lanes; i++) {
+			void runNext();
+		}
 	}
 	/**
 	 * Pre-warms the controller's shared ShadowRoot `WorkerPool` with standby
@@ -7195,6 +7449,9 @@ export class StompController extends EventTarget {
 	 */
 	prewarmShadowPool(count = 1): number {
 		void prewarmVdomWasmModules(this.config.scope);
+		if (this.directOnly && this.#adblock) {
+			this.#getShadowBlocker();
+		}
 		if (!this.#shadowPool) {
 			const useRealWorker = typeof Worker === 'function';
 			let workerUrl: string | undefined;
