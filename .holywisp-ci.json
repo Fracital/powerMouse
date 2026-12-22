@@ -3,5 +3,9 @@
 	"targets": ["linux-x64", "windows-x64"],
 	"defaultBranch": "master",
 	"autoShip": false,
-	"sandbox": true
+	"sandbox": true,
+	"runner": {
+		"prefer": "devbox",
+		"fallback": "devbox"
+	}
 }
