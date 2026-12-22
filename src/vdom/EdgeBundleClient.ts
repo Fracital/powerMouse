@@ -161,6 +161,16 @@ export interface EdgeBundleClientOptions {
 	 */
 	readyState?: boolean;
 	preloadedCache?: PreloadedResourceCacheLike;
+	/** Optional callback fired for decoded 200 JS/CSS entries so the host can persist them. */
+	onSubresourceCached?: (
+		url: string,
+		status: number,
+		contentType: string,
+		headers: Array<[string, string]>,
+		body: Uint8Array,
+	) => void;
+	/** Optional promise awaited (up to 150 ms) before sending cacheManifest hashes. */
+	readyPromise?: Promise<unknown>;
 	/** Negative backoff duration (ms) after 404/503/network error (default 60000; 0 disables). */
 	backoffMs?: number;
 }
@@ -179,6 +189,8 @@ export class EdgeBundleClient {
 	private readonly gzip: boolean;
 	private readyState: boolean;
 	private readonly preloadedCache?: PreloadedResourceCacheLike;
+	private readonly onSubresourceCached?: EdgeBundleClientOptions['onSubresourceCached'];
+	private readyPromise: Promise<unknown> | null;
 	private readonly backoffMs: number;
 	private backoffUntil = 0;
 	private consecutiveFailures = 0;
@@ -193,6 +205,8 @@ export class EdgeBundleClient {
 		this.gzip = options.gzip !== false;
 		this.readyState = options.readyState === true;
 		this.preloadedCache = options.preloadedCache;
+		this.onSubresourceCached = options.onSubresourceCached;
+		this.readyPromise = options.readyPromise ?? null;
 		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
 	}
 
@@ -251,6 +265,17 @@ export class EdgeBundleClient {
 
 		if (!useWisp && this.isBackedOff()) {
 			throw new Error(`Edge bundle endpoint ${endpoint} in negative backoff`);
+		}
+
+		if (this.readyPromise) {
+			const pending = this.readyPromise;
+			this.readyPromise = null;
+			await Promise.race([
+				pending.catch(() => {
+					/* ignore hydration errors */
+				}),
+				new Promise<void>((resolve) => setTimeout(resolve, 150)),
+			]);
 		}
 
 		let mergedHashes: bigint[];
@@ -450,6 +475,27 @@ export class EdgeBundleClient {
 								body: entry.payload,
 								entryType: entry.entryType,
 							});
+						}
+						if (
+							this.onSubresourceCached &&
+							entry.status === 200 &&
+							(entry.entryType === PB_ENTRY_TYPE.JS ||
+								entry.entryType === PB_ENTRY_TYPE.CSS) &&
+							entry.finalUrl &&
+							entry.payload.byteLength > 0 &&
+							entry.payload.byteLength <= 4 * 1024 * 1024
+						) {
+							try {
+								this.onSubresourceCached(
+									entry.finalUrl,
+									entry.status,
+									entry.contentType,
+									entry.headers,
+									entry.payload,
+								);
+							} catch {
+								// ignore persistence callback failures
+							}
 						}
 					}
 				}

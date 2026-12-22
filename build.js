@@ -1860,6 +1860,27 @@ const NAMED_WORKERS = ['transportWorker', 'rewriteWorker', 'vdomWorker'];
  * carry) and before the controllers that name them
  */
 // (the site pool's first: isolation mode's controller host names it)
+const controllerVdomWorkerStub = {
+	name: 'controller-vdom-worker-stub',
+	setup(build) {
+		build.onResolve({ filter: /(?:^|\/)vdomWorker(?:\.ts)?$/ }, (args) => {
+			if (
+				args.importer.endsWith('ShadowFrame.ts') ||
+				args.importer.includes('/src/vdom/') ||
+				args.importer.includes('/src/controller/')
+			) {
+				return { path: args.path, namespace: 'vdom-worker-stub' };
+			}
+			return null;
+		});
+		build.onLoad({ filter: /.*/, namespace: 'vdom-worker-stub' }, () => ({
+			contents:
+				"export class VdomWorkerRuntime { constructor() { throw new Error('VdomWorkerRuntime runs in vdomWorker.js in browser controller builds'); } }\n",
+			loader: 'js',
+		}));
+	},
+};
+
 const NAMED_FRAMES = ['siteFrame', 'controllerFrame'];
 
 // (a document bundle's codec module is a deferred part, src/wasm/codecBytes.ts)
@@ -1933,11 +1954,13 @@ const builds = [
 		entryPoints: { Controller: 'src/controller/entry.ts' },
 		format: 'iife',
 		external: ['node:fs/promises', 'node:path', 'node:url'],
+		plugins: [controllerVdomWorkerStub],
 	},
 	{
 		entryPoints: { controllerFrame: 'src/controller/frame.ts' },
 		format: 'iife',
 		external: ['node:fs/promises', 'node:path', 'node:url'],
+		plugins: [controllerVdomWorkerStub],
 	},
 	{
 		// a slot's agent of the site pool (src/controller/sites.ts), loaded by
@@ -1945,12 +1968,14 @@ const builds = [
 		entryPoints: { siteFrame: 'src/controller/site.ts' },
 		format: 'iife',
 		external: ['node:fs/promises', 'node:path', 'node:url'],
+		plugins: [controllerVdomWorkerStub],
 	},
 	{
 		entryPoints: { controller: 'src/controller/index.ts' },
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 		external: ['node:fs/promises', 'node:path', 'node:url'],
+		plugins: [controllerVdomWorkerStub],
 	},
 	{
 		// a classic worker script: the transport modules' emscripten glue

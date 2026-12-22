@@ -1756,6 +1756,7 @@ export class StompController extends EventTarget {
 	#directBlocker: Blocker | null = null;
 	#shadowBlockerWarmTimer: ReturnType<typeof setTimeout> | null = null;
 	#shadowCacheManifest = new ClientCacheManifest(2048);
+	#shadowManifestReady: Promise<void> | null = null;
 	#hotWebSockets = new Map<
 		string,
 		{
@@ -6525,7 +6526,7 @@ export class StompController extends EventTarget {
 			.open('stomp-shadow-http-v1')
 			.then((cache) => {
 				if (cache) {
-					void cache
+					this.#shadowManifestReady = cache
 						.keys()
 						.then((reqs) => {
 							for (const req of reqs) {
@@ -7784,6 +7785,7 @@ export class StompController extends EventTarget {
 	 * Returns the number of standby workers newly spawned.
 	 */
 	prewarmShadowPool(count = 1): number {
+		void this.#openShadowDiskCache();
 		void prewarmVdomWasmModules(this.config.scope);
 		if (this.directOnly && this.#adblock) {
 			this.#scheduleShadowBlockerWarmup();
@@ -8578,6 +8580,77 @@ export class StompController extends EventTarget {
 							endpoint: '/_pb',
 							readyState: this.#quickLoad,
 							cacheManifest: this.#shadowCacheManifest,
+							readyPromise: this.#shadowManifestReady ?? undefined,
+							onSubresourceCached: (
+								url,
+								status,
+								contentType,
+								headers,
+								body,
+							) => {
+								const headerMap: Record<string, string> = {};
+								let hasSetCookie = false;
+								for (const [k, v] of headers) {
+									const lower = k.toLowerCase();
+									if (lower === 'set-cookie') hasSetCookie = true;
+									headerMap[lower] = v;
+								}
+								if (contentType && !headerMap['content-type']) {
+									headerMap['content-type'] = contentType;
+								}
+								const cc = String(
+									headerMap['cache-control'] ?? '',
+								).toLowerCase();
+								if (
+									hasSetCookie ||
+									cc.includes('no-store') ||
+									cc.includes('private') ||
+									cc.includes('no-cache')
+								) {
+									return;
+								}
+								let ttlMs = 5 * 60_000;
+								const maxAgeMatch = /max-age=(\d+)/.exec(cc);
+								if (maxAgeMatch) {
+									const parsedAge = Number(maxAgeMatch[1]);
+									if (Number.isFinite(parsedAge) && parsedAge > 0) {
+										ttlMs = Math.min(parsedAge * 1000, 60 * 60_000);
+									}
+								}
+								const copied = new Uint8Array(body.byteLength);
+								copied.set(body);
+								this.#storeShadowMemCache(
+									url,
+									{
+										status,
+										statusText: 'OK',
+										url,
+										headers: headerMap,
+										body: copied,
+									},
+									ttlMs,
+								);
+								void this.#openShadowDiskCache()
+									.then((disk) => {
+										if (!disk) return;
+										const storeHeaders = new Headers(headerMap);
+										storeHeaders.set(
+											'x-stomp-expires',
+											String(Date.now() + ttlMs),
+										);
+										return disk.put(
+											url,
+											new Response(copied, {
+												status,
+												statusText: 'OK',
+												headers: storeHeaders,
+											}),
+										);
+									})
+									.catch(() => {
+										// ignore disk cache write errors
+									});
+							},
 						}
 					: options.edgeBundle instanceof EdgeBundleClient
 						? options.edgeBundle
@@ -8585,6 +8658,10 @@ export class StompController extends EventTarget {
 								...options.edgeBundle,
 								cacheManifest:
 									options.edgeBundle.cacheManifest ?? this.#shadowCacheManifest,
+								readyPromise:
+									options.edgeBundle.readyPromise ??
+									this.#shadowManifestReady ??
+									undefined,
 								readyState: options.edgeBundle.readyState ?? this.#quickLoad,
 							},
 			getRequestCookies: options.getRequestCookies ?? readRequestCookies,

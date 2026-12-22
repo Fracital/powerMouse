@@ -1542,6 +1542,8 @@ export class ShadowFrame {
 				brotli: options.edgeBundle.brotli,
 				gzip: options.edgeBundle.gzip,
 				readyState: options.edgeBundle.readyState,
+				onSubresourceCached: options.edgeBundle.onSubresourceCached,
+				readyPromise: options.edgeBundle.readyPromise,
 				backoffMs: options.edgeBundle.backoffMs,
 			});
 		} else {
