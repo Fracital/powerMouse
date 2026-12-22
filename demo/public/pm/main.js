@@ -2455,6 +2455,15 @@ function startHotPrerender(rawUrl) {
 	}
 	const norm = normalizeUrl(rawUrl);
 	if (!norm || !/^https?:/i.test(norm) || hotPrerenders.has(norm)) return;
+	if (
+		norm.startsWith('https://discord.com/') &&
+		typeof controller.prewarmShadowWebSocket === 'function'
+	) {
+		controller.prewarmShadowWebSocket(
+			'wss://remote-auth-gateway.discord.gg/?v=2',
+			'https://discord.com',
+		);
+	}
 	while (hotPrerenders.size >= HOT_PRERENDER_MAX) {
 		const oldestKey = hotPrerenders.keys().next().value;
 		const oldest = hotPrerenders.get(oldestKey);
@@ -2558,6 +2567,12 @@ function prewarmShadowRuntime(ctrl) {
 			.wait()
 			.then(() => {
 				if (controller !== ctrl || switchingPromise || tabs.length > 0) return;
+				if (typeof ctrl.prewarmShadowWebSocket === 'function') {
+					ctrl.prewarmShadowWebSocket(
+						'wss://remote-auth-gateway.discord.gg/?v=2',
+						'https://discord.com',
+					);
+				}
 				startHotPrerender('https://discord.com/login');
 				setTimeout(() => {
 					if (controller !== ctrl || switchingPromise) return;
@@ -2570,7 +2585,7 @@ function prewarmShadowRuntime(ctrl) {
 					if (controller !== ctrl || switchingPromise || tabs.length > 0)
 						return;
 					startHotPrerender('https://www.youtube.com/');
-				}, 600);
+				}, 4500);
 			})
 			.catch(() => {});
 	}

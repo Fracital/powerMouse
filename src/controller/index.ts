@@ -1752,6 +1752,26 @@ export class StompController extends EventTarget {
 	/** lazy in-window blocker engine for directOnly (Worker) mode */
 	#directBlocker: Blocker | null = null;
 	#shadowBlockerWarmTimer: ReturnType<typeof setTimeout> | null = null;
+	#hotWebSockets = new Map<
+		string,
+		{
+			sendFn: (data: string | ArrayBuffer | Blob) => void;
+			closeFn: (code: number, reason: string) => void;
+			open: boolean;
+			openProtocol: string;
+			openExtensions: string;
+			buffered: Array<string | ArrayBuffer | Blob | Uint8Array>;
+			closed: boolean;
+			closeCode: number;
+			closeReason: string;
+			error: string | null;
+			onopen?: (protocol: string, extensions: string) => void;
+			onmessage?: (data: string | ArrayBuffer | Blob | Uint8Array) => void;
+			onclose?: (code: number, reason: string) => void;
+			onerror?: (message: string) => void;
+			timer: ReturnType<typeof setTimeout> | null;
+		}
+	>();
 	/** bounded in-memory static subresource cache for Shadow/Worker mode */
 	#shadowMemCache = new Map<
 		string,
@@ -5360,6 +5380,16 @@ export class StompController extends EventTarget {
 			clearTimeout(this.#shadowBlockerWarmTimer);
 			this.#shadowBlockerWarmTimer = null;
 		}
+		for (const entry of this.#hotWebSockets.values()) {
+			if (entry.timer !== null) clearTimeout(entry.timer);
+			entry.timer = null;
+			try {
+				entry.closeFn(1000, 'controller closed');
+			} catch {
+				// ignore close errors on teardown
+			}
+		}
+		this.#hotWebSockets.clear();
 		this.#shadowBlocker = null;
 		this.#shadowBlockerPort?.close();
 		this.#shadowBlockerPort = null;
@@ -7542,6 +7572,174 @@ export class StompController extends EventTarget {
 		);
 		await Promise.all(workers);
 	}
+	/**
+	 * Pre-opens a Wisp WebSocket ahead of page script execution so the matching
+	 * `connectWebSocket()` call adopts the live socket and buffered greeting frames
+	 * with zero handshake RTT.
+	 */
+	prewarmShadowWebSocket(wsUrl: string, origin?: string, ttlMs = 45_000): void {
+		if (this.#closed || !wsUrl) return;
+		let parsedWs: URL;
+		try {
+			parsedWs = new URL(wsUrl);
+		} catch {
+			return;
+		}
+		if (parsedWs.protocol !== 'wss:' && parsedWs.protocol !== 'ws:') return;
+		const key = parsedWs.href;
+		const existing = this.#hotWebSockets.get(key);
+		if (existing && !existing.closed && !existing.error) return;
+		if (existing) {
+			if (existing.timer !== null) clearTimeout(existing.timer);
+			this.#hotWebSockets.delete(key);
+		}
+		if (this.#hotWebSockets.size >= 8) {
+			const oldestKey = this.#hotWebSockets.keys().next().value;
+			if (oldestKey !== undefined) {
+				const oldest = this.#hotWebSockets.get(oldestKey);
+				this.#hotWebSockets.delete(oldestKey);
+				if (oldest) {
+					if (oldest.timer !== null) clearTimeout(oldest.timer);
+					try {
+						oldest.closeFn(1000, 'evicted');
+					} catch {
+						// ignore
+					}
+				}
+			}
+		}
+
+		const httpUrl = new URL(parsedWs.href);
+		httpUrl.protocol = parsedWs.protocol === 'wss:' ? 'https:' : 'http:';
+		const resolvedOrigin =
+			origin && origin !== 'null' ? origin : httpUrl.origin;
+
+		const entry: {
+			sendFn: (data: string | ArrayBuffer | Blob) => void;
+			closeFn: (code: number, reason: string) => void;
+			open: boolean;
+			openProtocol: string;
+			openExtensions: string;
+			buffered: Array<string | ArrayBuffer | Blob | Uint8Array>;
+			closed: boolean;
+			closeCode: number;
+			closeReason: string;
+			error: string | null;
+			onopen?: (protocol: string, extensions: string) => void;
+			onmessage?: (data: string | ArrayBuffer | Blob | Uint8Array) => void;
+			onclose?: (code: number, reason: string) => void;
+			onerror?: (message: string) => void;
+			timer: ReturnType<typeof setTimeout> | null;
+		} = {
+			sendFn: () => {
+				// replaced once transport.connect returns
+			},
+			closeFn: () => {
+				// replaced once transport.connect returns
+			},
+			open: false,
+			openProtocol: '',
+			openExtensions: '',
+			buffered: [],
+			closed: false,
+			closeCode: 1006,
+			closeReason: '',
+			error: null,
+			timer: null,
+		};
+		this.#hotWebSockets.set(key, entry);
+		entry.timer = setTimeout(
+			() => {
+				entry.timer = null;
+				if (this.#hotWebSockets.get(key) === entry) {
+					this.#hotWebSockets.delete(key);
+				}
+				if (!entry.closed) {
+					entry.closed = true;
+					try {
+						entry.closeFn(1000, 'hot ws expired');
+					} catch {
+						// ignore
+					}
+				}
+			},
+			Math.max(1000, ttlMs),
+		);
+
+		void (async () => {
+			try {
+				await this.#transportUp;
+				if (this.#closed || this.#hotWebSockets.get(key) !== entry) return;
+				const reqHeaders: RawHeaders = [];
+				if (resolvedOrigin && resolvedOrigin !== 'null') {
+					reqHeaders.push(['origin', resolvedOrigin]);
+				}
+				if (this.config.userAgent) {
+					reqHeaders.push(['user-agent', this.config.userAgent]);
+				}
+				const rawLang =
+					typeof navigator !== 'undefined' && navigator.language
+						? navigator.language
+						: 'en-US';
+				reqHeaders.push(['accept-language', rawLang]);
+				const [sendFn, closeFn] = this.transport.connect(
+					parsedWs,
+					[],
+					reqHeaders,
+					(protocol, extensions = '') => {
+						entry.open = true;
+						entry.openProtocol = protocol;
+						entry.openExtensions = extensions;
+						if (entry.onopen) entry.onopen(protocol, extensions);
+					},
+					(data) => {
+						if (entry.onmessage) {
+							entry.onmessage(data);
+						} else if (entry.buffered.length < 64) {
+							entry.buffered.push(data);
+						}
+					},
+					(code, reason) => {
+						entry.closed = true;
+						entry.closeCode = code;
+						entry.closeReason = reason;
+						if (entry.timer !== null) {
+							clearTimeout(entry.timer);
+							entry.timer = null;
+						}
+						if (this.#hotWebSockets.get(key) === entry) {
+							this.#hotWebSockets.delete(key);
+						}
+						if (entry.onclose) entry.onclose(code, reason);
+					},
+					(message) => {
+						entry.error = message;
+						if (entry.onerror) entry.onerror(message);
+					},
+				);
+				entry.sendFn = sendFn;
+				entry.closeFn = closeFn;
+				if (this.#closed || entry.closed) {
+					try {
+						closeFn(1000, 'closed before connect returned');
+					} catch {
+						// ignore
+					}
+				}
+			} catch (err) {
+				entry.error =
+					err instanceof Error ? err.message : String(err ?? 'hot ws error');
+				entry.closed = true;
+				if (entry.timer !== null) {
+					clearTimeout(entry.timer);
+					entry.timer = null;
+				}
+				if (this.#hotWebSockets.get(key) === entry) {
+					this.#hotWebSockets.delete(key);
+				}
+			}
+		})();
+	}
 	/** Prefetches multiple pages in parallel with bounded concurrency (2 at a time). */
 	prefetchShadowUrls(urls: readonly string[]): void {
 		if (this.#closed || !urls.length) return;
@@ -8091,6 +8289,45 @@ export class StompController extends EventTarget {
 							}
 							onmessage(data);
 						};
+
+						if (
+							wsTransport === this.transport &&
+							protocols.length === 0 &&
+							!isAdIsolation
+						) {
+							const hot = this.#hotWebSockets.get(parsedWs.href);
+							if (hot && !hot.closed && !hot.error) {
+								this.#hotWebSockets.delete(parsedWs.href);
+								if (hot.timer !== null) {
+									clearTimeout(hot.timer);
+									hot.timer = null;
+								}
+								transportSend = hot.sendFn;
+								transportClose = hot.closeFn;
+								if (closedEarly) {
+									pendingSends.length = 0;
+									transportClose(closeCode, closeReason);
+									return;
+								}
+								while (pendingSends.length > 0) {
+									const next = pendingSends.shift()!;
+									transportSend(next);
+								}
+								hot.onopen = onopen;
+								hot.onmessage = forwardWsMessage;
+								hot.onclose = onclose;
+								hot.onerror = onerror;
+								if (hot.open) {
+									queueMicrotask(() => {
+										if (closedEarly) return;
+										onopen(hot.openProtocol, hot.openExtensions);
+										for (const m of hot.buffered) forwardWsMessage(m);
+										hot.buffered.length = 0;
+									});
+								}
+								return;
+							}
+						}
 
 						const [sendFn, closeFn] = wsTransport.connect(
 							parsedWs,

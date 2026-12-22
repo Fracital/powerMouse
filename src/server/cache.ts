@@ -1037,7 +1037,13 @@ export class HttpCache {
 		headers.delete('age');
 		for (const [name, value] of notModified)
 			if (
-				!['content-length', 'content-type', 'transfer-encoding'].includes(name)
+				![
+					'content-length',
+					'content-type',
+					'transfer-encoding',
+					'content-security-policy',
+					'content-security-policy-report-only',
+				].includes(name)
 			)
 				headers.set(name, value);
 		const at = Date.now();
