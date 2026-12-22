@@ -961,10 +961,18 @@
 			encodeStr(val, out, table);
 			return;
 		}
-		if (val instanceof Uint8Array) {
+		if (val instanceof ArrayBuffer) {
+			const u8 = new Uint8Array(val);
 			out.push(8);
-			writeVarUint(val.length, out);
-			for (let i = 0; i < val.length; i++) out.push(val[i]);
+			writeVarUint(u8.length, out);
+			for (let i = 0; i < u8.length; i++) out.push(u8[i]);
+			return;
+		}
+		if (ArrayBuffer.isView(val)) {
+			const u8 = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+			out.push(8);
+			writeVarUint(u8.length, out);
+			for (let i = 0; i < u8.length; i++) out.push(u8[i]);
 			return;
 		}
 		if (Array.isArray(val)) {
@@ -1015,6 +1023,77 @@
 			payload = decodeVal(u8, dv, st, []);
 		}
 		return { opcode, seq, flags, payload };
+	}
+
+	/* ---- WebAssembly async API shim (embedded V8 does not pump async WASM foreground tasks) ---- */
+	if (typeof g.WebAssembly === 'object' && g.WebAssembly) {
+		const WA = g.WebAssembly;
+		const NativeModule = WA.Module;
+		const NativeInstance = WA.Instance;
+		const toWasmBytes = (src) => {
+			if (src instanceof ArrayBuffer) return new Uint8Array(src);
+			if (ArrayBuffer.isView(src)) {
+				return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+			}
+			throw new TypeError(
+				'WebAssembly argument must be a BufferSource (ArrayBuffer or TypedArray)',
+			);
+		};
+		const assertWasmResponse = async (source) => {
+			const res = await source;
+			if (!res || typeof res.arrayBuffer !== 'function') {
+				throw new TypeError(
+					'Failed to execute WebAssembly streaming: invalid Response source',
+				);
+			}
+			if (typeof res.ok === 'boolean' && !res.ok) {
+				throw new TypeError(`HTTP error! status: ${res.status}`);
+			}
+			const ct =
+				res.headers && typeof res.headers.get === 'function'
+					? String(res.headers.get('content-type') || '')
+					: '';
+			const mime = ct.split(';')[0].trim().toLowerCase();
+			if (mime && mime !== 'application/wasm') {
+				throw new TypeError(
+					`Incorrect response MIME type. Expected 'application/wasm', got '${mime}'.`,
+				);
+			}
+			const r =
+				typeof res.clone === 'function' && !res.bodyUsed ? res.clone() : res;
+			return toWasmBytes(await r.arrayBuffer());
+		};
+		WA.compile = (bytes) => {
+			try {
+				return Promise.resolve(new NativeModule(toWasmBytes(bytes)));
+			} catch (err) {
+				return Promise.reject(err);
+			}
+		};
+		WA.instantiate = (bufferOrModule, importObject) => {
+			try {
+				if (bufferOrModule instanceof NativeModule) {
+					return Promise.resolve(
+						new NativeInstance(bufferOrModule, importObject),
+					);
+				}
+				const mod = new NativeModule(toWasmBytes(bufferOrModule));
+				const inst = new NativeInstance(mod, importObject);
+				return Promise.resolve({ module: mod, instance: inst });
+			} catch (err) {
+				return Promise.reject(err);
+			}
+		};
+		WA.compileStreaming = async (source) => {
+			const bytes = await assertWasmResponse(source);
+			return new NativeModule(bytes);
+		};
+		WA.instantiateStreaming = async (source, importObject) => {
+			const bytes = await assertWasmResponse(source);
+			const mod = new NativeModule(bytes);
+			const inst = new NativeInstance(mod, importObject);
+			return { module: mod, instance: inst };
+		};
 	}
 
 	/* ---- Worker messaging bridge ---- */
@@ -1079,6 +1158,12 @@
 			});
 			if (binary) {
 				const body = new Uint8Array(await res.arrayBuffer());
+				if (/\/assets\/web\.|\.wasm($|\?)/i.test(targetUrl) || !res.ok) {
+					__rw_log(
+						res.ok ? 1 : 2,
+						`[fetch-bin] ${res.status} ${body.byteLength}B ${targetUrl}`,
+					);
+				}
 				deliver({
 					type: 'FETCH_BINARY_RESOURCE_RESULT',
 					kind: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -1091,9 +1176,13 @@
 				});
 			} else {
 				if (!res.ok) {
+					__rw_log(2, `[fetch-err] HTTP ${res.status} ${targetUrl}`);
 					throw new Error(`HTTP ${res.status} for ${targetUrl}`);
 				}
 				const text = await res.text();
+				if (/\/assets\/web\.|\/api\//i.test(targetUrl)) {
+					__rw_log(1, `[fetch-ok] ${res.status} ${text.length}ch ${targetUrl}`);
+				}
 				deliver({
 					type: 'FETCH_RESOURCE_RESULT',
 					kind: 'FETCH_RESOURCE_RESULT',
@@ -1104,6 +1193,7 @@
 				});
 			}
 		} catch (err) {
+			__rw_log(3, `[fetch-fail] ${targetUrl}: ${err?.message || err}`);
 			deliver({
 				type: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
 				kind: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
@@ -1187,6 +1277,15 @@
 		}
 		if (msg && typeof msg === 'object' && '__stompTabId' in msg) {
 			g.postMessage(msg.data);
+			return;
+		}
+		// Forward plain object wire messages (e.g. binary WS_CMD ws_send from vdomWorker.ts).
+		if (msg && typeof msg === 'object' && typeof msg.opcode === 'number') {
+			const payload = {};
+			for (const [k, v] of Object.entries(msg)) {
+				if (k !== 'opcode' && k !== 'type') payload[k] = v;
+			}
+			__rw_send_binary(encodeWire(msg.opcode, payload));
 			return;
 		}
 	};
@@ -1311,14 +1410,51 @@
 				__rw_send_binary(encodeWire(WIRE_OP_PONG, frame.payload, frame.seq));
 				return true;
 			}
-			if (
-				frame.opcode === WIRE_OP_INIT &&
-				frame.payload &&
-				frame.payload.hostEnv &&
-				typeof frame.payload.hostEnv.userAgent === 'string' &&
-				frame.payload.hostEnv.userAgent
-			) {
-				activeUserAgent = frame.payload.hostEnv.userAgent;
+			if (frame.opcode === WIRE_OP_INIT && frame.payload) {
+				const p = frame.payload;
+				if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
+				if (typeof p.url === 'string' && p.url) activeOriginUrl = p.url;
+				if (
+					p.hostEnv &&
+					typeof p.hostEnv.userAgent === 'string' &&
+					p.hostEnv.userAgent
+				) {
+					activeUserAgent = p.hostEnv.userAgent;
+				}
+				const seeded = { ...p, useWireFetch: true };
+				if (activeOriginUrl) {
+					try {
+						const ck = __rw_cookie_get(activeOriginUrl);
+						if (ck) seeded.initialCookies = ck;
+					} catch {
+						// Ignore cookie lookup error.
+					}
+					try {
+						const origin = new URL(activeOriginUrl).origin;
+						if (origin && origin !== 'null') {
+							const raw = __rw_storage_get(origin, false);
+							if (raw) {
+								const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+								if (parsed && typeof parsed === 'object') {
+									seeded.initialLocalStorage = {
+										...(p.initialLocalStorage &&
+										typeof p.initialLocalStorage === 'object'
+											? p.initialLocalStorage
+											: {}),
+										...parsed,
+									};
+								}
+							}
+						}
+					} catch {
+						// Ignore storage lookup error.
+					}
+				}
+				if (typeof g.onmessage === 'function') {
+					const initFrame = encodeWire(WIRE_OP_INIT, seeded, frame.seq);
+					g.onmessage({ data: initFrame.buffer, ports: [] });
+					return true;
+				}
 			}
 			if (
 				frame.opcode === WIRE_OP_CUSTOM &&

@@ -101,7 +101,10 @@ export interface WireEncodeOptions {
 	seq?: number;
 	/** Set WIRE_FLAG_HAS_PORTS in header. */
 	hasPorts?: boolean;
-	/** Opt-in LZ4 block compression via `vdomCore.wasm` when smaller than raw. */
+	/**
+	 * LZ4 block compression via `vdomCore.wasm` when smaller than raw.
+	 * Defaults to `true` for `MUTATIONS` frames >= 256 bytes, `false` otherwise.
+	 */
 	compress?: boolean;
 }
 
@@ -595,7 +598,7 @@ export function encodeWireFrame(
 		const rawLen = payload.byteLength;
 		let body: Uint8Array = payload;
 		let outFlags = flags;
-		if (opts.compress === true && rawLen >= 256) {
+		if (opts.compress !== false && rawLen >= 256) {
 			const compressed = lz4CompressWasm(payload);
 			if (compressed && compressed.byteLength < rawLen) {
 				body = compressed;
