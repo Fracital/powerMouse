@@ -297,6 +297,8 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 		this.pending.length = 0;
 		this.messageListeners.clear();
 		this.errorListeners.clear();
+		this.onmessage = null;
+		this.onerror = null;
 		try {
 			this.ws.close(1000, 'terminate');
 		} catch {

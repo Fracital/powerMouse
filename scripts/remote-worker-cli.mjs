@@ -1,7 +1,24 @@
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
-import { attachRemoteWorkerServer } from '../dist/remote-worker-server.mjs';
+import {
+	attachRemoteWorkerServer,
+	initVdomCoreWasm,
+} from '../dist/remote-worker-server.mjs';
+
+try {
+	const coreWasmBytes = readFileSync(
+		new URL('../dist/vdomCore.wasm', import.meta.url),
+	);
+	const coreModule = new WebAssembly.Module(coreWasmBytes);
+	initVdomCoreWasm(coreModule);
+} catch (err) {
+	console.warn(
+		'[remote-worker] vdomCore.wasm LZ4 init skipped:',
+		err instanceof Error ? err.message : String(err),
+	);
+}
 
 process.on('uncaughtException', (err) => {
 	console.error('[remote-worker] uncaughtException:', err);

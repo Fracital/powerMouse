@@ -3,11 +3,34 @@ import {
 	ServerWorkerHost,
 	type ExecutionMigrationSnapshot,
 } from './smartOffload';
+import { initVdomCoreWasm } from './vdomCoreWasm';
 import { VdomWorkerRuntime } from './vdomWorker';
 import { decodeWireFrame, encodeWireFrame, WIRE_OP } from './WireProtocol';
 
-export { RafLoopDetector, ServerWorkerHost };
+export { initVdomCoreWasm, RafLoopDetector, ServerWorkerHost };
 export type { ExecutionMigrationSnapshot };
+
+function peekWireOpcode(buf: ArrayBuffer): number {
+	if (buf.byteLength < 12) return -1;
+	const bytes = new Uint8Array(buf);
+	if (bytes[0] !== 0x53 || bytes[1] !== 0x57) return -1;
+	return bytes[4];
+}
+
+function formatFetchError(err: unknown): string {
+	const base = err instanceof Error ? err.message : String(err);
+	const cause = (err as { cause?: unknown })?.cause;
+	if (!cause) return base;
+	const code = (cause as { code?: unknown })?.code;
+	const causeMsg = cause instanceof Error ? cause.message : String(cause);
+	if (code && causeMsg && !base.includes(String(code))) {
+		return `${base} (${String(code)}: ${causeMsg})`;
+	}
+	if (causeMsg && causeMsg !== base && !base.includes(causeMsg)) {
+		return `${base} (${causeMsg})`;
+	}
+	return base;
+}
 
 const DEFAULT_SESSION_TTL_MS = 30 * 60_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
@@ -1113,14 +1136,26 @@ export function attachRemoteWorkerServer(
 		procEnv.all_proxy ??
 		''
 	).trim();
+	const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+	const idleConnectionMs = options.idleConnectionMs ?? 180_000;
+	let proxyDeadUntil = 0;
 	const rawProxiedFetch = proxyUrl ? createProxiedFetch(proxyUrl) : null;
 	const fetchImpl: typeof fetch =
 		options.fetchImpl ??
 		(rawProxiedFetch
 			? async (input, init) => {
+					const now = Date.now();
+					if (now < proxyDeadUntil) {
+						return globalThis.fetch(input, init);
+					}
 					try {
-						return await rawProxiedFetch(input, init);
+						const res = await rawProxiedFetch(input, init);
+						proxyDeadUntil = 0;
+						return res;
 					} catch (err) {
+						if (init?.signal?.aborted) {
+							throw err;
+						}
 						const msg = err instanceof Error ? err.message : String(err);
 						const code = (err as { code?: unknown })?.code;
 						if (
@@ -1128,15 +1163,21 @@ export function attachRemoteWorkerServer(
 							code === 'ECONNRESET' ||
 							code === 'EHOSTUNREACH' ||
 							code === 'ETIMEDOUT' ||
-							/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|Proxy socket closed|HTTP CONNECT aborted|HTTP CONNECT failed|Proxy connect|Proxy request aborted|SOCKS5/i.test(
+							/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|Proxy socket closed|HTTP CONNECT aborted|HTTP CONNECT failed|Proxy connect|SOCKS5/i.test(
 								msg,
 							)
 						) {
+							// Circuit-breaker: skip dead proxy for 30s so subresources don't stall.
+							proxyDeadUntil = Date.now() + 30_000;
 							const fallbackCtrl = new AbortController();
 							const fallbackTimer = setTimeout(
 								() => fallbackCtrl.abort(),
 								fetchTimeoutMs,
 							);
+							const onCallerAbort = () => fallbackCtrl.abort();
+							init?.signal?.addEventListener('abort', onCallerAbort, {
+								once: true,
+							});
 							try {
 								return await globalThis.fetch(input, {
 									...init,
@@ -1144,13 +1185,45 @@ export function attachRemoteWorkerServer(
 								});
 							} finally {
 								clearTimeout(fallbackTimer);
+								init?.signal?.removeEventListener('abort', onCallerAbort);
 							}
 						}
 						throw err;
 					}
 				}
 			: globalThis.fetch);
-	const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+
+	// Single shared idle-connection reaper instead of one setInterval per socket.
+	const activeSockets = new Set<{
+		ws: WsLike;
+		getLastActivity: () => number;
+		isClosed: () => boolean;
+	}>();
+	const sharedIdleTimer = setInterval(
+		() => {
+			const now = Date.now();
+			for (const entry of activeSockets) {
+				if (entry.isClosed()) {
+					activeSockets.delete(entry);
+					continue;
+				}
+				if (now - entry.getLastActivity() > idleConnectionMs) {
+					activeSockets.delete(entry);
+					try {
+						entry.ws.close(1000, 'idle-timeout');
+					} catch {
+						// ignore close error on stale socket
+					}
+				}
+			}
+		},
+		Math.min(Math.max(Math.floor(idleConnectionMs / 4), 10_000), 60_000),
+	);
+	(sharedIdleTimer as unknown as { unref?: () => void }).unref?.();
+	(wss as unknown as { on: (ev: string, fn: () => void) => void }).on(
+		'close',
+		() => clearInterval(sharedIdleTimer),
+	);
 
 	wss.on(
 		'connection',
@@ -1190,21 +1263,13 @@ export function attachRemoteWorkerServer(
 			let navGeneration = 0;
 			let closed = false;
 			let lastActivityAt = Date.now();
-			const idleConnectionMs = options.idleConnectionMs ?? 600_000;
-			const idleConnTimer = setInterval(() => {
-				if (closed) {
-					clearInterval(idleConnTimer);
-					return;
-				}
-				if (Date.now() - lastActivityAt > idleConnectionMs) {
-					try {
-						ws.close(1000, 'idle-timeout');
-					} catch {
-						// ignore close error on stale socket
-					}
-				}
-			}, Math.min(Math.max(Math.floor(idleConnectionMs / 4), 10_000), 60_000));
-			(idleConnTimer as unknown as { unref?: () => void }).unref?.();
+			let activeNavController: AbortController | null = null;
+			const socketEntry = {
+				ws,
+				getLastActivity: () => lastActivityAt,
+				isClosed: () => closed,
+			};
+			activeSockets.add(socketEntry);
 
 			const sendToClient = (frame: unknown) => {
 				if (closed || ws.readyState !== 1 /* OPEN */) return;
@@ -1339,7 +1404,10 @@ export function attachRemoteWorkerServer(
 							init.headers,
 							init.kind ?? 'subresource',
 						),
-						body: init.body,
+						body:
+							init.method === 'GET' || init.method === 'HEAD'
+								? undefined
+								: init.body,
 						redirect: 'follow',
 						signal: controller.signal,
 					});
@@ -1598,27 +1666,29 @@ export function attachRemoteWorkerServer(
 					if (closed) return;
 					const buf = toArrayBuffer(frame);
 					if (buf) {
-						try {
-							const decoded = decodeWireFrame(buf);
-							if (decoded.opcode === WIRE_OP.WS_CMD && decoded.payload) {
-								handleWsCmd(decoded.payload as Record<string, unknown>);
-								return;
-							}
-							if (
-								decoded.opcode === WIRE_OP.CUSTOM &&
-								decoded.payload &&
-								typeof decoded.payload === 'object'
-							) {
-								const p = decoded.payload as Record<string, unknown>;
-								const kind = String(p.kind || p.type || '');
-								if (kind === 'COOKIE_CHANGE') {
-									if (typeof p.rawCookie === 'string' && p.rawCookie) {
-										session.applySetCookie(activeUrl, p.rawCookie);
-									}
-									sendToClient(buf);
+						const op = peekWireOpcode(buf);
+						if (op === WIRE_OP.WS_CMD || op === WIRE_OP.CUSTOM) {
+							try {
+								const decoded = decodeWireFrame(buf);
+								if (decoded.opcode === WIRE_OP.WS_CMD && decoded.payload) {
+									handleWsCmd(decoded.payload as Record<string, unknown>);
 									return;
 								}
-								if (kind === 'LOCAL_STORAGE_CHANGE') {
+								if (
+									decoded.opcode === WIRE_OP.CUSTOM &&
+									decoded.payload &&
+									typeof decoded.payload === 'object'
+								) {
+									const p = decoded.payload as Record<string, unknown>;
+									const kind = String(p.kind || p.type || '');
+									if (kind === 'COOKIE_CHANGE') {
+										if (typeof p.rawCookie === 'string' && p.rawCookie) {
+											session.applySetCookie(activeUrl, p.rawCookie);
+										}
+										sendToClient(buf);
+										return;
+									}
+									if (kind === 'LOCAL_STORAGE_CHANGE') {
 									const lsOrigin =
 										typeof p.origin === 'string' && p.origin
 											? p.origin
@@ -1686,8 +1756,7 @@ export function attachRemoteWorkerServer(
 													tabId: activeTabId,
 													requestId,
 													ok: false,
-													error:
-														err instanceof Error ? err.message : String(err),
+													error: formatFetchError(err),
 												}),
 											);
 										});
@@ -1738,8 +1807,7 @@ export function attachRemoteWorkerServer(
 													tabId: activeTabId,
 													requestId,
 													ok: false,
-													error:
-														err instanceof Error ? err.message : String(err),
+													error: formatFetchError(err),
 												}),
 											);
 										});
@@ -1749,8 +1817,9 @@ export function attachRemoteWorkerServer(
 									return;
 								}
 							}
-						} catch {
-							// forward unparsed binary frame verbatim
+							} catch {
+								// forward unparsed binary frame verbatim
+							}
 						}
 						sendToClient(buf);
 						return;
@@ -1821,8 +1890,10 @@ export function attachRemoteWorkerServer(
 					typeof payload.body === 'string' || payload.body instanceof Uint8Array
 						? (payload.body as BodyInit)
 						: undefined;
-				const myGen = ++navGeneration;
-				activeTabId = tabId;
+					const myGen = ++navGeneration;
+					activeNavController?.abort();
+					activeNavController = new AbortController();
+					activeTabId = tabId;
 				rafDetector.reset(tabId);
 				migratedTabs.delete(tabId);
 				for (const sock of upstreamSockets.values()) {
@@ -1889,10 +1960,25 @@ export function attachRemoteWorkerServer(
 					);
 				} catch (err) {
 					if (closed || myGen !== navGeneration) return;
+					const errMsg = formatFetchError(err);
 					sendToClient(
 						encodeWireFrame(WIRE_OP.ERROR, {
 							tabId,
-							message: err instanceof Error ? err.message : String(err),
+							message: errMsg,
+						}),
+					);
+					const esc = (s: string) =>
+						s
+							.replace(/&/g, '&amp;')
+							.replace(/</g, '&lt;')
+							.replace(/>/g, '&gt;')
+							.replace(/"/g, '&quot;');
+					runtime.handleMessage(
+						encodeWireFrame(WIRE_OP.LOAD_HTML, {
+							tabId,
+							url: targetUrl,
+							html: `<!doctype html><html><head><title>Navigation Failed</title><style>body{font-family:system-ui,sans-serif;background:#18181b;color:#f4f4f5;margin:0;padding:48px 32px}h1{font-size:20px;margin:0 0 12px}code{display:block;background:#27272a;padding:12px 16px;border-radius:8px;color:#fda4af;word-break:break-word}</style></head><body><h1>Could not load ${esc(targetUrl)}</h1><code>${esc(errMsg)}</code></body></html>`,
+							initialCookies: '',
 						}),
 					);
 					sendToClient(
@@ -1911,8 +1997,19 @@ export function attachRemoteWorkerServer(
 				session.touch();
 				const buf = toArrayBuffer(raw);
 				if (!buf) return;
-				try {
-					const decoded = decodeWireFrame(buf);
+				const inOp = peekWireOpcode(buf);
+				if (inOp === WIRE_OP.DISPOSE) {
+					runtime.handleMessage(buf);
+					try {
+						ws.close(1000, 'disposed');
+					} catch {
+						// ignore close error on disposed socket
+					}
+					return;
+				}
+				if (inOp === WIRE_OP.INIT || inOp === WIRE_OP.CUSTOM) {
+					try {
+						const decoded = decodeWireFrame(buf);
 					if (
 						decoded.opcode === WIRE_OP.INIT &&
 						decoded.payload &&
@@ -1996,15 +2093,18 @@ export function attachRemoteWorkerServer(
 							return;
 						}
 					}
-				} catch {
-					// pass frame straight through to runtime
+					} catch {
+						// pass frame straight through to runtime
+					}
 				}
 				runtime.handleMessage(buf);
 			});
 
 			ws.on('close', () => {
 				closed = true;
-				clearInterval(idleConnTimer);
+				activeSockets.delete(socketEntry);
+				activeNavController?.abort();
+				activeNavController = null;
 				workerHost.dispose();
 				rafDetector.clear();
 				migratedTabs.clear();

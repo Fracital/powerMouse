@@ -2566,6 +2566,19 @@ export class ShadowFrame {
 				// ignore pool dispose failure
 			}
 		}
+		if (this.remoteChildPool) {
+			try {
+				this.remoteChildPool.dispose();
+			} catch {
+				// ignore remote child pool dispose failure
+			}
+			this.remoteChildPool = new WorkerPool({
+				workerFactory: () =>
+					new RemoteWorkerClient(
+						this.remoteWorkerUrl!,
+					) as unknown as PoolWorkerLike,
+			});
+		}
 		if (this.remoteSidecar) {
 			try {
 				this.remoteSidecar.terminate();
@@ -2864,6 +2877,19 @@ export class ShadowFrame {
 		this.deferredBlankChildren.clear();
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
+		if (this.remoteChildPool && this.remoteWorkerUrl) {
+			try {
+				this.remoteChildPool.dispose();
+			} catch {
+				// ignore remote child pool dispose failure
+			}
+			this.remoteChildPool = new WorkerPool({
+				workerFactory: () =>
+					new RemoteWorkerClient(
+						this.remoteWorkerUrl!,
+					) as unknown as PoolWorkerLike,
+			});
+		}
 		this.clearAssetBlobCache();
 		this.viewport.resetForNavigation(this.urlValue);
 	}
@@ -3126,6 +3152,9 @@ export class ShadowFrame {
 			trimmed === 'about:srcdoc' ||
 			/^about:/i.test(trimmed)
 		) {
+			if (this.migratedToBrowser) {
+				this.resetMigrationToRemote();
+			}
 			const localUrl = trimmed || 'about:blank';
 			this.onWillNavigate?.(localUrl, Boolean(init?.userInitiated));
 			this.clearAssetBlobCache();
@@ -7721,8 +7750,16 @@ export class ShadowFrame {
 
 		const childSiteKey = extractSchemefulSite(childUrl);
 		const shareAdParentWorker = this.isolationValue === 'ad';
+		const isBlankOrSrcdocChild =
+			!childUrl ||
+			childUrl === 'about:blank' ||
+			childUrl === 'about:srcdoc' ||
+			Boolean(srcdoc);
 		const useRemoteChild = Boolean(
-			this.remoteChildPool && this.remoteWorkerUrl,
+			this.remoteChildPool &&
+				this.remoteWorkerUrl &&
+				!isBlankOrSrcdocChild &&
+				this.children.size < 6,
 		);
 		const childPool = useRemoteChild ? this.remoteChildPool! : this.pool;
 		const childHandle = useRemoteChild
@@ -7756,6 +7793,10 @@ export class ShadowFrame {
 				: null;
 		let childMigrated = false;
 		let localChildWorkerRef: PoolWorkerLike | null = null;
+		let activeRemoteHandle: WorkerTabHandle | null = isRemoteChildWorker
+			? childHandle
+			: null;
+		let removeReturnListener: (() => void) | null = null;
 
 		const handleChildOutbound = (msg: unknown): void => {
 			if (this.disposed) {
@@ -8332,6 +8373,7 @@ export class ShadowFrame {
 						dedicated: true,
 						origin: originOf(snapUrl) || childOrigin,
 					});
+					activeRemoteHandle = returnHandle;
 					const returnWorker = returnPool.getWorker(returnTabId);
 					if (returnWorker) {
 						const sendRemoteChild = (op: WireOpcode, payload: unknown): void => {
@@ -8342,9 +8384,13 @@ export class ShadowFrame {
 								// ignore closed remote child worker
 							}
 						};
-						returnWorker.addEventListener?.('message', (ev) => {
+						const returnListener = (ev: PoolWorkerMessageEvent) => {
 							handleChildOutbound((ev as { data?: unknown }).data);
-						});
+						};
+						returnWorker.addEventListener?.('message', returnListener);
+						removeReturnListener = () => {
+							returnWorker.removeEventListener?.('message', returnListener);
+						};
 						this.childSenders.set(nodeId, sendRemoteChild);
 						sendRemoteChild(
 							WIRE_OP.INIT,
@@ -8549,6 +8595,24 @@ export class ShadowFrame {
 				} else {
 					sendToChild(WIRE_OP.DISPOSE, { tabId: childTabId });
 				}
+				removeReturnListener?.();
+				removeReturnListener = null;
+				if (localChildWorkerRef) {
+					try {
+						localChildWorkerRef.terminate?.();
+					} catch {
+						// ignore local child worker terminate failure
+					}
+					localChildWorkerRef = null;
+				}
+				if (activeRemoteHandle && activeRemoteHandle !== childHandle) {
+					try {
+						activeRemoteHandle.dispose();
+					} catch {
+						// ignore return handle dispose failure
+					}
+				}
+				activeRemoteHandle = null;
 				removeChildListener?.();
 				removeChildListener = null;
 				childHandle.dispose();

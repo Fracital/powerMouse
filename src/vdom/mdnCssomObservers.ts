@@ -518,6 +518,11 @@ function astNodeToVirtualRule(
 				decl.important ? 'important' : '',
 			);
 		}
+		if (styleNode.nestedRules) {
+			for (const child of styleNode.nestedRules) {
+				rule.cssRules.push(astNodeToVirtualRule(child, sheet, rule));
+			}
+		}
 		rule.parentStyleSheet = sheet;
 		rule.parentRule = parentRule;
 		return rule;

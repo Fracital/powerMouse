@@ -3236,6 +3236,7 @@ export class VdomWorkerRuntime {
 	private readonly pendingAdoptedSheetSyncs = new Set<object>();
 	private adoptedStyleSheetsDirty = false;
 	private readonly loadedLinkUrls = new Map<number, string>();
+	private readonly loadedLinkKeys = new Set<string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private dynamicScripts = new WeakSet<VirtualElement>();
 	private dynamicLinks = new WeakSet<VirtualElement>();
@@ -7299,6 +7300,7 @@ export class VdomWorkerRuntime {
 		this.pendingAdoptedSheetSyncs.clear();
 		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
+		this.loadedLinkKeys.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
@@ -9031,6 +9033,11 @@ export class VdomWorkerRuntime {
 		const resolvedUrl = resolveUrlAgainst(href, this.url);
 		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return null;
 		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
+		const isLightDom = linkEl.getRootNode() === this.doc;
+		const mediaKey = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
+		const dedupKey = `${resolvedUrl}\0${mediaKey}`;
+		if (isLightDom && this.loadedLinkKeys.has(dedupKey)) return null;
+		if (isLightDom) this.loadedLinkKeys.add(dedupKey);
 
 		return this.preloadResource(resolvedUrl, 'stylesheet', 'normal', true).then(
 			async (res) => {
@@ -10233,6 +10240,15 @@ export class VdomWorkerRuntime {
 
 	private pushMutation(cmd: MutationCommand): void {
 		if (!this.mutationRing) return;
+		// Isolate large stylesheets (e.g. GitHub's 839KB primer CSS) into their
+		// own WIRE_OP.MUTATIONS frame so batches never blow past proxy/WS caps.
+		const isLargeSheet =
+			cmd.op === MUTATION_OP.SET_SHEET &&
+			typeof cmd.cssText === 'string' &&
+			cmd.cssText.length >= 131_072;
+		if (isLargeSheet && this.pendingMutationCount > 0) {
+			this.flushMutations();
+		}
 		const prev = this.deferredMutationCmd;
 		if (prev !== null) {
 			if (
@@ -10269,6 +10285,14 @@ export class VdomWorkerRuntime {
 		}
 		if (this.mutationRing.push(cmd)) {
 			this.pendingMutationCount++;
+			if (
+				cmd.op === MUTATION_OP.SET_SHEET &&
+				typeof cmd.cssText === 'string' &&
+				cmd.cssText.length >= 131_072
+			) {
+				this.flushMutations();
+				return;
+			}
 			if (!this.isParsingHtml && !this.flushScheduled) {
 				this.scheduleMutationFlush();
 			}
@@ -10892,6 +10916,7 @@ export class VdomWorkerRuntime {
 		this.pendingAdoptedSheetSyncs.clear();
 		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
+		this.loadedLinkKeys.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
