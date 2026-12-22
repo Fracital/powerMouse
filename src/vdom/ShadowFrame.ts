@@ -2357,7 +2357,7 @@ export class ShadowFrame {
 		this.originValue = nextOrigin;
 		this.siteKeyValue = nextSiteKey;
 		this.viewport.setBaseUrl(nextUrl);
-		this.viewport.resetForNavigation(nextUrl);
+		this.resetPageStateForNavigation();
 		if (snapshotCookies !== undefined) {
 			this.currentCookies = snapshotCookies;
 		}
@@ -2980,23 +2980,17 @@ export class ShadowFrame {
 		if (this.remoteWorkerUrl && !this.migratedToBrowser) {
 			const prevUrl = this.urlValue;
 			this.onWillNavigate?.(url, Boolean(init?.userInitiated));
-			for (const pending of this.pendingEvals.values()) {
-				pending.reject(new Error('ShadowFrame navigated'));
-			}
-			this.pendingEvals.clear();
 			this.clearPreloadedEdgeResources();
 			this.activeBundleManifest.clear();
 			this.activeBundleManifestReceived = false;
 			this.flushManifestWaiters(true);
-			this.pendingWsHandoffs.clear();
 			this.acceptedReadyMeta = null;
 			this.rejectedReadyReason = null;
-			this.clearAssetBlobCache();
 			this.urlValue = trimmed;
 			this.originValue = originOf(trimmed);
 			this.siteKeyValue = extractSchemefulSite(trimmed);
 			this.viewport.setBaseUrl(trimmed);
-			this.viewport.resetForNavigation(trimmed);
+			this.resetPageStateForNavigation();
 			this.recordHistory(trimmed, historyMode);
 			if (trimmed !== prevUrl) {
 				this.onUrlChange?.(

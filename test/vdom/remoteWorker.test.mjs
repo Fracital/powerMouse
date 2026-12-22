@@ -698,3 +698,114 @@ test('RemoteWorkerServer emits js2wasm/HeapSuspend snapshot on MIGRATE_TO_BROWSE
 		await closeServer(fixtureServer);
 	}
 });
+
+test('RemoteWorkerServer handles sequential navigation and 302 redirect to 429 cleanly', async () => {
+	const fixtureServer = createServer((req, res) => {
+		if (req.url === '/page-a') {
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end('<!doctype html><html><body><p>Page A</p></body></html>');
+			return;
+		}
+		if (req.url === '/search') {
+			res.writeHead(302, { location: '/sorry' });
+			res.end();
+			return;
+		}
+		if (req.url === '/sorry') {
+			res.writeHead(429, { 'content-type': 'text/html; charset=utf-8' });
+			res.end('<!doctype html><html><body><p>Verify you are human</p></body></html>');
+			return;
+		}
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const rwHttpServer = createServer((req, res) => {
+		res.writeHead(404);
+		res.end('not found');
+	});
+	const wss = new WebSocketServer({ noServer: true });
+	const store = rwServer.attachRemoteWorkerServer(wss);
+	rwHttpServer.on('upgrade', (req, socket, head) => {
+		if ((req.url || '').startsWith('/_rw')) {
+			wss.handleUpgrade(req, socket, head, (ws) => {
+				wss.emit('connection', ws, req);
+			});
+		} else {
+			socket.destroy();
+		}
+	});
+	const fixtureBase = await listenServer(fixtureServer);
+	const rwBase = await listenServer(rwHttpServer);
+	const rwWsUrl = rwBase.replace(/^http:/, 'ws:') + '/_rw';
+	let client;
+	try {
+		client = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId: 'seq-nav-redirect-1',
+			WebSocketImpl: WebSocket,
+		});
+		const firstMut = waitForFrame(
+			client,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+		client.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'nav-tab-1',
+				url: 'about:blank',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		client.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'nav-tab-1',
+				url: `${fixtureBase}/page-a`,
+			}),
+		);
+		await firstMut;
+
+		const sorryUrl = `${fixtureBase}/sorry`;
+		const urlChangePromise = waitForFrame(
+			client,
+			(f) =>
+				f.opcode === wire.WIRE_OP.CUSTOM &&
+				f.payload?.kind === 'URL_CHANGE' &&
+				f.payload?.url === sorryUrl,
+			6000,
+		);
+		const secondMutPromise = waitForFrame(
+			client,
+			(f) => f.opcode === wire.WIRE_OP.MUTATIONS,
+			6000,
+		);
+		const loadDonePromise = waitForFrame(
+			client,
+			(f) =>
+				f.opcode === wire.WIRE_OP.CUSTOM &&
+				f.payload?.kind === 'LOAD_STATE' &&
+				f.payload?.loading === false,
+			6000,
+		);
+		client.postMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.CUSTOM, {
+				kind: 'REMOTE_NAVIGATE',
+				tabId: 'nav-tab-1',
+				url: `${fixtureBase}/search`,
+			}),
+		);
+		const [urlFrame, , loadFrame] = await Promise.all([
+			urlChangePromise,
+			secondMutPromise,
+			loadDonePromise,
+		]);
+		assert.equal(urlFrame.payload.url, sorryUrl);
+		assert.equal(urlFrame.payload.replace, true);
+		assert.equal(loadFrame.payload.loading, false);
+	} finally {
+		client?.terminate();
+		store.dispose();
+		wss.close();
+		await closeServer(rwHttpServer);
+		await closeServer(fixtureServer);
+	}
+});

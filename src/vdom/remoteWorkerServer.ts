@@ -453,6 +453,7 @@ export function attachRemoteWorkerServer(
 		const migratedTabs = new Set<string>();
 		let activeTabId = 'default';
 		let activeUrl = 'about:blank';
+		let navGeneration = 0;
 		let closed = false;
 
 		const sendToClient = (frame: unknown) => {
@@ -1034,9 +1035,19 @@ export function attachRemoteWorkerServer(
 				typeof payload.body === 'string' || payload.body instanceof Uint8Array
 					? (payload.body as BodyInit)
 					: undefined;
+			const myGen = ++navGeneration;
 			activeTabId = tabId;
 			rafDetector.reset(tabId);
 			migratedTabs.delete(tabId);
+			for (const sock of upstreamSockets.values()) {
+				try {
+					sock.close(1001, 'navigate');
+				} catch {
+					// ignore socket close errors during navigation
+				}
+			}
+			upstreamSockets.clear();
+			workerHost.dispose();
 			sendToClient(
 				encodeWireFrame(WIRE_OP.CUSTOM, {
 					kind: 'LOAD_STATE',
@@ -1051,10 +1062,12 @@ export function attachRemoteWorkerServer(
 					body,
 					kind: 'document',
 				});
+				if (closed || myGen !== navGeneration) return;
 				const finalUrl = res.url || targetUrl;
 				activeUrl = finalUrl;
 				const origin = safeOriginOf(finalUrl);
 				const html = await res.text();
+				if (closed || myGen !== navGeneration) return;
 				sendToClient(
 					encodeWireFrame(WIRE_OP.CUSTOM, {
 						kind: 'URL_CHANGE',
@@ -1074,7 +1087,15 @@ export function attachRemoteWorkerServer(
 							: {},
 					}),
 				);
+				sendToClient(
+					encodeWireFrame(WIRE_OP.CUSTOM, {
+						kind: 'LOAD_STATE',
+						tabId,
+						loading: false,
+					}),
+				);
 			} catch (err) {
+				if (closed || myGen !== navGeneration) return;
 				sendToClient(
 					encodeWireFrame(WIRE_OP.ERROR, {
 						tabId,
