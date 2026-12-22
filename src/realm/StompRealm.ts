@@ -2628,9 +2628,21 @@ export function createRealmBackend(
 				const installer = boot.envInstallerScript.runInContext(ctx) as (
 					bridge: Record<string, unknown>,
 				) => StorageEventDispatcher;
-				return installer(
+				const ret = installer(
 					createEnvironmentBridge(env, consoleHook, onLocalStorageChange),
 				);
+				if (
+					typeof DOMException === 'function' &&
+					!Object.prototype.hasOwnProperty.call(ctx, 'DOMException')
+				) {
+					Object.defineProperty(ctx, 'DOMException', {
+						value: DOMException,
+						writable: true,
+						configurable: true,
+						enumerable: false,
+					});
+				}
+				return ret;
 			},
 			freezeIntrinsics() {
 				boot.freezeScript.runInContext(ctx);

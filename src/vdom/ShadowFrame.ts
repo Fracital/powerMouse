@@ -5868,7 +5868,8 @@ export class ShadowFrame {
 						Boolean(srcdoc) ||
 						!src.trim() ||
 						/^about:/i.test(src.trim()) ||
-						Boolean(this.fetchHtml);
+						Boolean(this.fetchHtml) ||
+						Boolean(this.remoteWorkerUrl);
 					if (willReload) {
 						this.loadedChildNodeIds.delete(nodeId);
 					}
@@ -5893,12 +5894,34 @@ export class ShadowFrame {
 							existing.handle.postMessage(buf, [buf]);
 						}
 					};
+					const sendRemoteNav =
+						this.remoteChildPool && this.remoteWorkerUrl
+							? (targetUrl: string) => {
+									const payload = {
+										kind: 'REMOTE_NAVIGATE',
+										type: 'REMOTE_NAVIGATE',
+										tabId: existing.tabId,
+										url: targetUrl,
+										childFrame: true,
+										referer: this.urlValue,
+									};
+									if (childSender) {
+										childSender(WIRE_OP.CUSTOM, payload);
+										return;
+									}
+									const buf = encodeWireFrame(WIRE_OP.CUSTOM, payload);
+									if (existing.handle) {
+										existing.handle.postMessage(buf, [buf]);
+									}
+								}
+							: undefined;
 					this.loadVirtualizedChildContent(
 						nodeId,
 						src,
 						srcdoc,
 						src || (srcdoc ? this.urlValue || 'about:srcdoc' : 'about:srcdoc'),
 						sendChildLoad,
+						sendRemoteNav,
 					);
 				} else if (Number.isFinite(nodeId)) {
 					const deferred = this.deferredBlankChildren.get(nodeId);
@@ -7783,6 +7806,33 @@ export class ShadowFrame {
 							);
 						});
 					}
+				} else if (navUrl && isRemoteChildWorker) {
+					const effectiveContentType =
+						contentType ??
+						(method.toUpperCase() === 'POST' && body !== undefined
+							? 'application/x-www-form-urlencoded'
+							: undefined);
+					const headers = effectiveContentType
+						? { 'content-type': effectiveContentType }
+						: undefined;
+					const rec = this.children.get(nodeId);
+					if (rec) {
+						rec.src = navUrl;
+						rec.origin = originOf(navUrl) || rec.origin;
+						rec.viewport.setBaseUrl(navUrl);
+					}
+					sendToChild(WIRE_OP.CUSTOM, {
+						kind: 'REMOTE_NAVIGATE',
+						type: 'REMOTE_NAVIGATE',
+						tabId: childTabId,
+						url: navUrl,
+						method,
+						body,
+						headers,
+						contentType: effectiveContentType,
+						childFrame: true,
+						referer: this.children.get(nodeId)?.src || this.urlValue,
+					});
 				} else if (navUrl && this.fetchHtml) {
 					const effectiveContentType =
 						contentType ??
@@ -8016,6 +8066,21 @@ export class ShadowFrame {
 				});
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
+				(decoded.payload?.kind === 'URL_CHANGE' ||
+					decoded.payload?.type === 'URL_CHANGE')
+			) {
+				const finalUrl =
+					typeof decoded.payload.url === 'string' ? decoded.payload.url : '';
+				if (finalUrl) {
+					const rec = this.children.get(nodeId);
+					if (rec) {
+						rec.src = finalUrl;
+						rec.origin = originOf(finalUrl) || rec.origin;
+					}
+					childViewport.setBaseUrl(finalUrl);
+				}
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
 				(decoded.payload?.kind === 'OBSERVE_LAYOUT' ||
 					decoded.payload?.type === 'OBSERVE_LAYOUT')
 			) {
@@ -8239,7 +8304,9 @@ export class ShadowFrame {
 			if (childSyncLayoutBuffer) {
 				childViewport.setSyncLayoutActive(true);
 			}
-			sendWasmModulesToWorker(childHandle, childTabId, this.workerScope);
+			if (!isRemoteChildWorker) {
+				sendWasmModulesToWorker(childHandle, childTabId, this.workerScope);
+			}
 			sendToChild(WIRE_OP.INIT, {
 				...this.buildInitPayload(childOrigin, childTabId, childUrl, false),
 				isChildFrame: true,
@@ -8347,6 +8414,18 @@ export class ShadowFrame {
 					}
 				}
 			},
+			isRemoteChildWorker
+				? (targetUrl) => {
+						sendToChild(WIRE_OP.CUSTOM, {
+							kind: 'REMOTE_NAVIGATE',
+							type: 'REMOTE_NAVIGATE',
+							tabId: childTabId,
+							url: targetUrl,
+							childFrame: true,
+							referer: this.urlValue,
+						});
+					}
+				: undefined,
 		);
 	}
 
@@ -8356,6 +8435,7 @@ export class ShadowFrame {
 		srcdoc: string,
 		childUrl: string,
 		sendLoad: (html: string, targetUrl: string) => void,
+		sendRemoteNavigate?: (targetUrl: string) => void,
 	): void {
 		if (srcdoc) {
 			sendLoad(
@@ -8387,6 +8467,16 @@ export class ShadowFrame {
 				'<!doctype html><html><head></head><body></body></html>',
 				trimmed === 'about:srcdoc' ? 'about:srcdoc' : 'about:blank',
 			);
+			return;
+		}
+		if (/^https?:/i.test(trimmed) && sendRemoteNavigate) {
+			const rec = this.children.get(nodeId);
+			if (rec) {
+				rec.src = trimmed;
+				rec.origin = originOf(trimmed) || rec.origin;
+				rec.viewport.setBaseUrl(trimmed);
+			}
+			sendRemoteNavigate(trimmed);
 			return;
 		}
 		if (/^https?:/i.test(trimmed) && this.fetchHtml) {

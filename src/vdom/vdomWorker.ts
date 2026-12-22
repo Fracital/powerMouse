@@ -3234,6 +3234,7 @@ export class VdomWorkerRuntime {
 	private adoptedStyleSheetsDirty = false;
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
+	private dynamicScripts = new WeakSet<VirtualElement>();
 	private orderedDynamicScripts: Array<{
 		generation: number;
 		scriptEl: VirtualElement;
@@ -3391,14 +3392,33 @@ export class VdomWorkerRuntime {
 		state: StateHydratePayload;
 	} | null {
 		if (!this.doc || !this.realm) return null;
+		const stampedDynamicScripts: VirtualElement[] = [];
 		try {
 			stampSsrNodeIds(this.doc);
+			const scriptNodes = this.doc.getElementsByTagName('script');
+			for (let i = 0; i < scriptNodes.length; i++) {
+				const el = scriptNodes[i];
+				if (
+					this.dynamicScripts.has(el) &&
+					!el.hasAttribute('data-stomp-dynamic-script')
+				) {
+					el.setAttribute('data-stomp-dynamic-script', '1');
+					stampedDynamicScripts.push(el);
+				}
+			}
 		} catch {
 			// Continue with best-effort HTML/state export if stamping fails.
 		}
-		const html = this.doc.documentElement
-			? `<!doctype html>${serializeNode(this.doc.documentElement)}`
-			: serializeChildren(this.doc);
+		let html: string;
+		try {
+			html = this.doc.documentElement
+				? `<!doctype html>${serializeNode(this.doc.documentElement)}`
+				: serializeChildren(this.doc);
+		} finally {
+			for (const el of stampedDynamicScripts) {
+				el.removeAttribute('data-stomp-dynamic-script');
+			}
+		}
 		const executedScripts = this.getExecutedScriptKeys();
 		const globalObj = this.realm.globalThis as Record<string, unknown>;
 		const baseline = this.baselineGlobalKeys;
@@ -3431,6 +3451,52 @@ export class VdomWorkerRuntime {
 			return out;
 		};
 
+		const isPureJsonData = (
+			val: unknown,
+			seen: Set<object> = new Set(),
+		): boolean => {
+			if (
+				val === null ||
+				val === undefined ||
+				typeof val === 'string' ||
+				typeof val === 'boolean'
+			) {
+				return true;
+			}
+			if (typeof val === 'number') {
+				return Number.isFinite(val);
+			}
+			if (typeof val !== 'object') {
+				return false;
+			}
+			if (seen.has(val)) return false;
+			seen.add(val);
+			if (Array.isArray(val)) {
+				for (let i = 0; i < val.length; i++) {
+					if (!isPureJsonData(val[i], seen)) return false;
+				}
+				return true;
+			}
+			const proto = Object.getPrototypeOf(val);
+			if (proto !== Object.prototype && proto !== null) {
+				return false;
+			}
+			const maybeThenable = val as { then?: unknown };
+			if (typeof maybeThenable.then === 'function') {
+				return false;
+			}
+			const keys = Object.keys(val);
+			for (let i = 0; i < keys.length; i++) {
+				let propVal: unknown;
+				try {
+					propVal = (val as Record<string, unknown>)[keys[i]];
+				} catch {
+					return false;
+				}
+				if (!isPureJsonData(propVal, seen)) return false;
+			}
+			return true;
+		};
 		const globals: Record<string, unknown> = {};
 		for (const key of Object.keys(globalObj)) {
 			if (baseline.has(key)) continue;
@@ -3441,6 +3507,7 @@ export class VdomWorkerRuntime {
 				continue;
 			}
 			if (val === undefined || typeof val === 'function') continue;
+			if (!isPureJsonData(val)) continue;
 			try {
 				globals[key] = JSON.parse(JSON.stringify(val));
 			} catch {
@@ -3559,8 +3626,14 @@ export class VdomWorkerRuntime {
 			}
 		}
 
-		// 4. Hydrate plain JSON globals first (overridden by richer cyclic heap values below if present).
-		if (state.globals && typeof state.globals === 'object') {
+		// 4. Hydrate plain JSON globals only when scripts are skipped or heap is resumable.
+		// Non-resumable full re-execution must start with a clean window so class instances
+		// (e.g. YouTube ytPubsub2Pubsub2Instance) and Promises/webpack chunks are not clobbered.
+		if (
+			(heapResumable || this.skipScriptKeys.size > 0) &&
+			state.globals &&
+			typeof state.globals === 'object'
+		) {
 			for (const [k, v] of Object.entries(state.globals)) {
 				try {
 					globalObj[k] = v;
@@ -3573,6 +3646,7 @@ export class VdomWorkerRuntime {
 		// 5. Perform 2-pass cyclic heap + AST-lifted closure + DOM listener + timer resurrection.
 		let resumeResult: ResumeHeapResult | null = null;
 		if (
+			heapResumable &&
 			state.heap &&
 			typeof state.heap === 'object' &&
 			(state.heap as SerializedHeapSnapshot).version === 1
@@ -3586,6 +3660,8 @@ export class VdomWorkerRuntime {
 				heap: state.heap as SerializedHeapSnapshot,
 			});
 			this.lastResumeResult = resumeResult;
+		} else if (state.heap && typeof state.heap === 'object') {
+			buildSsrNodeMap(this.doc);
 		}
 		if (
 			!heapResumable &&
@@ -7143,6 +7219,7 @@ export class VdomWorkerRuntime {
 		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;
@@ -7552,6 +7629,11 @@ export class VdomWorkerRuntime {
 		for (let i = 0; i < scripts.length; i++) {
 			const scriptEl = scripts[i];
 			if (this.executedScripts.has(scriptEl)) continue;
+			if (scriptEl.hasAttribute('data-stomp-dynamic-script')) {
+				scriptEl.removeAttribute('data-stomp-dynamic-script');
+				this.executedScripts.add(scriptEl);
+				continue;
+			}
 			const typeAttr = scriptEl.getAttribute('type');
 			const preSrc = (scriptEl.getAttribute('src') ?? '').trim();
 			const preKey = computeSsrScriptKey(
@@ -8629,6 +8711,7 @@ export class VdomWorkerRuntime {
 			const inlineCode = scriptEl.textContent;
 			if (!srcAttr && !inlineCode.trim()) return;
 			this.executedScripts.add(scriptEl);
+			this.dynamicScripts.add(scriptEl);
 			this.launchAsyncModuleScript(scriptEl, srcAttr, this.loadGeneration);
 			return;
 		}
@@ -8641,6 +8724,7 @@ export class VdomWorkerRuntime {
 		if (!srcAttr && !inlineCode.trim()) return;
 
 		this.executedScripts.add(scriptEl);
+		this.dynamicScripts.add(scriptEl);
 		const generation = this.loadGeneration;
 
 		if (srcAttr) {
@@ -10589,6 +10673,7 @@ export class VdomWorkerRuntime {
 		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
 		this.ssrMutationCount = 0;

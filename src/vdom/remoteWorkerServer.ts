@@ -1046,9 +1046,31 @@ export function attachRemoteWorkerServer(
 		procEnv.all_proxy ??
 		''
 	).trim();
-	const fetchImpl =
+	const rawProxiedFetch = proxyUrl ? createProxiedFetch(proxyUrl) : null;
+	const fetchImpl: typeof fetch =
 		options.fetchImpl ??
-		(proxyUrl ? createProxiedFetch(proxyUrl) : globalThis.fetch);
+		(rawProxiedFetch
+			? async (input, init) => {
+					try {
+						return await rawProxiedFetch(input, init);
+					} catch (err) {
+						const msg = err instanceof Error ? err.message : String(err);
+						const code = (err as { code?: unknown })?.code;
+						if (
+							code === 'ECONNREFUSED' ||
+							code === 'ECONNRESET' ||
+							code === 'EHOSTUNREACH' ||
+							code === 'ETIMEDOUT' ||
+							/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|Proxy socket closed/i.test(
+								msg,
+							)
+						) {
+							return globalThis.fetch(input, init);
+						}
+						throw err;
+					}
+				}
+			: globalThis.fetch);
 	const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
 
 	wss.on(
@@ -1104,7 +1126,7 @@ export function attachRemoteWorkerServer(
 		const buildRequestHeaders = (
 			urlStr: string,
 			rawHeaders?: Record<string, string>,
-			kind: 'document' | 'subresource' = 'subresource',
+			kind: 'document' | 'iframe' | 'subresource' = 'subresource',
 		): Record<string, string> => {
 			const headers: Record<string, string> = {};
 			const lowerKeys = new Set<string>();
@@ -1136,13 +1158,15 @@ export function attachRemoteWorkerServer(
 			setIfMissing('accept-language', acceptLang);
 			setIfMissing(
 				'accept',
-				kind === 'document' ? DOCUMENT_ACCEPT : '*/*',
+				kind === 'document' || kind === 'iframe' ? DOCUMENT_ACCEPT : '*/*',
 			);
-			if (kind === 'document') {
+			if (kind === 'document' || kind === 'iframe') {
 				setIfMissing('upgrade-insecure-requests', '1');
-				setIfMissing('sec-fetch-dest', 'document');
+				setIfMissing('sec-fetch-dest', kind === 'iframe' ? 'iframe' : 'document');
 				setIfMissing('sec-fetch-mode', 'navigate');
-				setIfMissing('sec-fetch-user', '?1');
+				if (kind === 'document') {
+					setIfMissing('sec-fetch-user', '?1');
+				}
 				setIfMissing(
 					'sec-fetch-site',
 					activeUrl === 'about:blank'
@@ -1199,7 +1223,7 @@ export function attachRemoteWorkerServer(
 				method?: string;
 				headers?: Record<string, string>;
 				body?: BodyInit | null;
-				kind?: 'document' | 'subresource';
+				kind?: 'document' | 'iframe' | 'subresource';
 			} = {},
 		): Promise<Response> => {
 			const controller = new AbortController();
@@ -1683,15 +1707,29 @@ export function attachRemoteWorkerServer(
 					loading: true,
 				}),
 			);
+			const childFrame = Boolean(payload.childFrame);
+			const referer =
+				typeof payload.referer === 'string' ? payload.referer.trim() : '';
+			if (
+				referer &&
+				!Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'referer')
+			) {
+				rawHeaders.referer = referer;
+			}
 			try {
 				const res = await runServerFetch(targetUrl, {
 					method,
 					headers: rawHeaders,
 					body,
-					kind: 'document',
+					kind: childFrame ? 'iframe' : 'document',
 				});
 				if (closed || myGen !== navGeneration) return;
-				const finalUrl = res.url || targetUrl;
+				const rawFinalUrl = res.url || targetUrl;
+				const hashIdx = targetUrl.indexOf('#');
+				const finalUrl =
+					hashIdx !== -1 && !rawFinalUrl.includes('#')
+						? `${rawFinalUrl}${targetUrl.slice(hashIdx)}`
+						: rawFinalUrl;
 				activeUrl = finalUrl;
 				const origin = safeOriginOf(finalUrl);
 				const html = await res.text();
@@ -1713,13 +1751,6 @@ export function attachRemoteWorkerServer(
 						initialLocalStorage: origin
 							? session.getOriginStorage('local', origin)
 							: {},
-					}),
-				);
-				sendToClient(
-					encodeWireFrame(WIRE_OP.CUSTOM, {
-						kind: 'LOAD_STATE',
-						tabId,
-						loading: false,
 					}),
 				);
 			} catch (err) {

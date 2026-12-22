@@ -4027,6 +4027,46 @@ const HOST_STRUCTURED_CODEC = new Function(
 	decode: (serialized: string, externalTable?: ExternalHandleTable) => unknown;
 };
 
+function installStandardWorkerBuiltins(realm: StompRealm): void {
+	const host = globalThis as Record<string, unknown>;
+	const names = [
+		'DOMException',
+		'URL',
+		'URLSearchParams',
+		'TextEncoder',
+		'TextDecoder',
+		'AbortController',
+		'AbortSignal',
+		'Headers',
+		'Request',
+		'Response',
+		'Blob',
+		'File',
+		'ReadableStream',
+		'WritableStream',
+		'TransformStream',
+	];
+	realm.installGlobals((g) => {
+		for (const name of names) {
+			if (
+				host[name] !== undefined &&
+				!Object.prototype.hasOwnProperty.call(g, name)
+			) {
+				try {
+					Object.defineProperty(g, name, {
+						value: host[name],
+						writable: true,
+						configurable: true,
+						enumerable: false,
+					});
+				} catch {
+					// Ignore non-configurable properties on the realm global.
+				}
+			}
+		}
+	});
+}
+
 const WORKER_REALM_BOOTSTRAP = `
 (function initWorkerRealm(
 	onPostMessage,
@@ -4667,6 +4707,7 @@ export class VirtualWorker extends VirtualEventTarget {
 					url: this.scriptURL,
 				});
 				this.#realm = realm;
+				installStandardWorkerBuiltins(realm);
 
 				const initFn = realm.evaluate(WORKER_REALM_BOOTSTRAP) as (
 					onPost: (serialized: string) => void,
@@ -5531,6 +5572,7 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 					origin: this.origin,
 					url: this.scriptURL,
 				});
+				installStandardWorkerBuiltins(realm);
 
 				// Because StompRealm enforces primitive-only return values across
 				// wrapped functions, register connect/deliver bridges via two wrapped
