@@ -8792,11 +8792,15 @@ export function installWorkerDomGlobals(
 				if ((!measuredNow || !rootMeasuredNow) && options.onObserveLayout) {
 					// Wait for the next host LAYOUT_SYNC flush (which calls
 					// _checkChanges and clears this timer) before falling back to
-					// an unmeasured 0x0 entry after 500ms.
+					// an unmeasured 0x0 entry. Heavy pages (e.g. YouTube /watch)
+					// can take >500ms for initial stylesheets and observed-layout
+					// draining, so firing a premature isIntersecting:false causes
+					// one-shot lazy-image observers to skip above-the-fold cards.
+					const fallbackDelay = el.isConnected ? 2500 : 500;
 					const fallback = setTimeout(() => {
 						this.pendingInitialTimers.delete(el);
 						this.deliverInitialFallback(el);
-					}, 500);
+					}, fallbackDelay);
 					if (
 						typeof (fallback as unknown as { unref?: () => void }).unref ===
 						'function'
