@@ -3402,9 +3402,9 @@ export class VdomWorkerRuntime {
 				const el = scriptNodes[i];
 				if (
 					this.dynamicScripts.has(el) &&
-					!el.hasAttribute('data-stomp-dynamic-script')
+					!el.hasAttribute('data-vdom-dyn-script')
 				) {
-					el.setAttribute('data-stomp-dynamic-script', '1');
+					el.setAttribute('data-vdom-dyn-script', '1');
 					stampedDynamicScripts.push(el);
 				}
 			}
@@ -3413,9 +3413,9 @@ export class VdomWorkerRuntime {
 				const el = linkNodes[i];
 				if (
 					this.dynamicLinks.has(el) &&
-					!el.hasAttribute('data-stomp-dynamic-link')
+					!el.hasAttribute('data-vdom-dyn-link')
 				) {
-					el.setAttribute('data-stomp-dynamic-link', '1');
+					el.setAttribute('data-vdom-dyn-link', '1');
 					stampedDynamicLinks.push(el);
 				}
 			}
@@ -3429,10 +3429,10 @@ export class VdomWorkerRuntime {
 				: serializeChildren(this.doc);
 		} finally {
 			for (const el of stampedDynamicScripts) {
-				el.removeAttribute('data-stomp-dynamic-script');
+				el.removeAttribute('data-vdom-dyn-script');
 			}
 			for (const el of stampedDynamicLinks) {
-				el.removeAttribute('data-stomp-dynamic-link');
+				el.removeAttribute('data-vdom-dyn-link');
 			}
 		}
 		const executedScripts = this.getExecutedScriptKeys();
@@ -7441,7 +7441,7 @@ export class VdomWorkerRuntime {
 		const dynamicScriptEls = [...this.doc.getElementsByTagName('script')];
 		for (let i = 0; i < dynamicScriptEls.length; i++) {
 			const el = dynamicScriptEls[i];
-			if (!el.hasAttribute('data-stomp-dynamic-script')) continue;
+			if (!el.hasAttribute('data-vdom-dyn-script')) continue;
 			if (!heapResumable) {
 				el.parentNode?.removeChild(el);
 			}
@@ -7449,11 +7449,11 @@ export class VdomWorkerRuntime {
 		const dynamicLinkEls = [...this.doc.getElementsByTagName('link')];
 		for (let i = 0; i < dynamicLinkEls.length; i++) {
 			const el = dynamicLinkEls[i];
-			if (!el.hasAttribute('data-stomp-dynamic-link')) continue;
+			if (!el.hasAttribute('data-vdom-dyn-link')) continue;
 			if (!heapResumable) {
 				el.parentNode?.removeChild(el);
 			} else {
-				el.removeAttribute('data-stomp-dynamic-link');
+				el.removeAttribute('data-vdom-dyn-link');
 			}
 		}
 		if (this.doc.title) {
@@ -7671,8 +7671,8 @@ export class VdomWorkerRuntime {
 		for (let i = 0; i < scripts.length; i++) {
 			const scriptEl = scripts[i];
 			if (this.executedScripts.has(scriptEl)) continue;
-			if (scriptEl.hasAttribute('data-stomp-dynamic-script')) {
-				scriptEl.removeAttribute('data-stomp-dynamic-script');
+			if (scriptEl.hasAttribute('data-vdom-dyn-script')) {
+				scriptEl.removeAttribute('data-vdom-dyn-script');
 				this.executedScripts.add(scriptEl);
 				continue;
 			}
@@ -10242,6 +10242,7 @@ export class VdomWorkerRuntime {
 							node.localName === 'link' &&
 							(attrLower === 'href' || attrLower === 'rel')
 						) {
+							this.dynamicLinks.add(node);
 							this.maybeLoadStylesheetLink(node, this.loadGeneration);
 						} else if (
 							node.localName === 'style' &&
