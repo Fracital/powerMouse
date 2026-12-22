@@ -919,3 +919,25 @@ test('VdomWorkerRuntime emits MIGRATE_TO_REMOTE when offloaded rAF loop goes idl
 		rt.dispose();
 	}
 });
+
+test('WorkerPool.evictDeadSlot clears tab record so re-acquire succeeds', async () => {
+	const vdom = await import('../../dist/vdom.mjs');
+	const makeWorker = () => ({
+		postMessage() {},
+		addEventListener() {},
+		removeEventListener() {},
+		terminate() {},
+	});
+	const pool = new vdom.WorkerPool({ workerFactory: makeWorker });
+	try {
+		pool.acquire('tab-evict-1', 'https://discord.com', { dedicated: true });
+		assert.equal(pool.evictDeadSlot('tab-evict-1', new Error('boom')), true);
+		const reacquired = pool.acquire('tab-evict-1', 'https://google.com', {
+			dedicated: true,
+		});
+		assert.ok(reacquired);
+		assert.equal(reacquired.tabId, 'tab-evict-1');
+	} finally {
+		pool.dispose();
+	}
+});

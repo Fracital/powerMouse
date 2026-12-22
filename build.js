@@ -141,7 +141,9 @@ function checkInputs() {
 		// (a module of a plugin's own namespace, or a group entry's stdin, named
 		// by its sourcefile: text the build made from its inputs, no file)
 		if (/^[\w-]+:/.test(input) || !existsSync(resolve(input))) continue;
-		const file = realpathSync(resolve(input));
+		const resolved = resolve(input);
+		if (relative(root, resolved).split(sep)[0] === 'node_modules') continue;
+		const file = realpathSync(resolved);
 		if (relative(root, file).split(sep)[0] === 'node_modules') continue;
 		if (
 			!covered.some((path) => file === path || file.startsWith(`${path}${sep}`))

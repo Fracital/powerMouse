@@ -2474,6 +2474,13 @@ export class ShadowFrame {
 					? payload.url
 					: this.urlValue;
 		const nextOrigin = originOf(nextUrl);
+		if (
+			/^https?:/i.test(this.urlValue) &&
+			/^https?:/i.test(nextUrl) &&
+			nextOrigin !== this.originValue
+		) {
+			return;
+		}
 		const nextSiteKey = extractSchemefulSite(nextUrl);
 		if (typeof snapshot.cookies === 'string') {
 			this.currentCookies = snapshot.cookies;
@@ -2509,7 +2516,19 @@ export class ShadowFrame {
 		this.worker = this.pool.getWorker(this.tabId);
 		if (this.worker) {
 			this.attachRealWorker(this.worker);
+			this.workerSiteKey = this.siteKeyValue;
+			if (this.lastViewportWidth > 0 && this.lastViewportHeight > 0) {
+				this.sendToWorker(WIRE_OP.CUSTOM, {
+					kind: 'VIEWPORT_RESIZE',
+					type: 'VIEWPORT_RESIZE',
+					width: this.lastViewportWidth,
+					height: this.lastViewportHeight,
+					dpr: this.lastViewportDpr,
+					initial: true,
+				});
+			}
 		}
+		this.setLoading(true);
 		const initialLocalStorage = this.readOriginLocalStorageSeed(
 			this.originValue,
 		);
@@ -2538,6 +2557,10 @@ export class ShadowFrame {
 
 	private resetMigrationToRemote(): void {
 		if (!this.remoteWorkerUrl) return;
+		if (this.crashRecoveryTimer !== null) {
+			clearTimeout(this.crashRecoveryTimer);
+			this.crashRecoveryTimer = null;
+		}
 		this.stopWorkerHeartbeat();
 		this.unregisterSlotDeath?.();
 		this.unregisterSlotDeath = null;
@@ -3134,6 +3157,11 @@ export class ShadowFrame {
 		if (this.disposed) return;
 		if (isJavascriptUrl(String(url ?? ''))) return;
 		const myNavGen = ++this.navGeneration;
+		if (this.crashRecoveryTimer !== null) {
+			clearTimeout(this.crashRecoveryTimer);
+			this.crashRecoveryTimer = null;
+		}
+		this.migrationBounceCount = 0;
 		const navSignal = this.resetNavAbortController();
 		if (init?.signal) {
 			if (init.signal.aborted) {
@@ -3173,9 +3201,14 @@ export class ShadowFrame {
 			return;
 		}
 		if (this.remoteWorkerUrl) {
+			const nextOrigin = originOf(trimmed);
 			if (
 				this.migratedToBrowser ||
-				(this.worker instanceof RemoteWorkerClient && !this.worker.isAlive)
+				(this.worker instanceof RemoteWorkerClient && !this.worker.isAlive) ||
+				(this.worker instanceof RemoteWorkerClient &&
+					this.originValue &&
+					this.originValue !== 'null' &&
+					nextOrigin !== this.originValue)
 			) {
 				this.resetMigrationToRemote();
 			}

@@ -827,8 +827,14 @@ export class WorkerPool {
 		if (this.disposed) {
 			throw new Error('WorkerPool is disposed');
 		}
-		if (this.tabs.has(tabId)) {
-			throw new Error(`WorkerPool tab '${tabId}' already exists`);
+		const existing = this.tabs.get(tabId);
+		if (existing) {
+			if (existing.slotId === null) {
+				this.tabs.delete(tabId);
+				this.slotDeathListeners.delete(tabId);
+			} else {
+				throw new Error(`WorkerPool tab '${tabId}' already exists`);
+			}
 		}
 
 		const isolation: WorkerIsolationMode =
@@ -973,14 +979,16 @@ export class WorkerPool {
 			const member = this.tabs.get(memberTabId);
 			if (member && member.slotId === slot.id) {
 				member.slotId = null;
+				this.tabs.delete(memberTabId);
 			}
 		}
 		slot.tabs.clear();
 		const crashError =
 			error ?? new Error('Shared worker slot crashed or became unresponsive');
 		for (const memberTabId of memberTabIds) {
-			if (memberTabId === tabId) continue;
 			const listener = this.slotDeathListeners.get(memberTabId);
+			this.slotDeathListeners.delete(memberTabId);
+			if (memberTabId === tabId) continue;
 			if (listener) {
 				try {
 					listener(crashError);
