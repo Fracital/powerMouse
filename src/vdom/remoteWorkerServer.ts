@@ -740,10 +740,10 @@ async function openHttpConnectTunnel(
 				const endIdx = acc.indexOf('\r\n\r\n');
 				if (endIdx !== -1) {
 					const rest = acc.slice(endIdx + 4);
+					cleanup();
 					if (rest.length > 0) {
 						activeSocket.unshift(Buf.from(rest, 'latin1'));
 					}
-					cleanup();
 					resolve(acc.slice(0, endIdx));
 				} else if (acc.length > 32_768) {
 					cleanup();
