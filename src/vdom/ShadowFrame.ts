@@ -622,7 +622,19 @@ function isJavascriptUrl(raw: string): boolean {
 function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();
 	if (!trimmed) return html;
-	const safe = trimmed.replace(/<\/script/gi, '<\\/script');
+	// Guard YouTube's replaceNodeText scriptlet when window.ytcfg is not yet
+	// initialized during early <head> execution so it never throws
+	// "Cannot read properties of undefined (reading 'data_')".
+	const nullSafe = trimmed
+		.replace(
+			/const e=window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent;/g,
+			'const e=window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent;',
+		)
+		.replace(
+			/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
+			'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
+		);
+	const safe = nullSafe.replace(/<\/script/gi, '<\\/script');
 	const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
 	const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
 	if (headMatch) {

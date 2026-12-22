@@ -7427,6 +7427,9 @@ export class StompController extends EventTarget {
 						init?.method,
 					);
 					if (decision?.block) {
+						if (init?.kind === 'script' || init?.kind === 'stylesheet') {
+							return '';
+						}
 						throw new Error('Blocked by content blocker');
 					}
 					if (decision?.resource) {

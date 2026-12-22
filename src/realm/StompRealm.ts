@@ -29,6 +29,9 @@ export type ConsoleLevel = 'log' | 'info' | 'warn' | 'error' | 'debug';
 const ORIGINAL_FUNCTION_TO_STRING = Function.prototype.toString;
 const ORIGINAL_JSON_PARSE = JSON.parse;
 const ORIGINAL_JSON_STRINGIFY = JSON.stringify;
+const ORIGINAL_MAP_HAS = Map.prototype.has;
+const ORIGINAL_ARRAY_PUSH = Array.prototype.push;
+const ORIGINAL_PROMISE_THEN = Promise.prototype.then;
 
 export interface StompRewriterContext {
 	readonly type: 'script' | 'module';
@@ -3601,6 +3604,27 @@ export function createRealmBackend(
 				}
 			} catch {
 				// Ignore if JSON.stringify was made non-writable.
+			}
+			try {
+				if (Map.prototype.has !== ORIGINAL_MAP_HAS) {
+					Map.prototype.has = ORIGINAL_MAP_HAS;
+				}
+			} catch {
+				// Ignore if Map.prototype.has was made non-writable.
+			}
+			try {
+				if (Array.prototype.push !== ORIGINAL_ARRAY_PUSH) {
+					Array.prototype.push = ORIGINAL_ARRAY_PUSH;
+				}
+			} catch {
+				// Ignore if Array.prototype.push was made non-writable.
+			}
+			try {
+				if (Promise.prototype.then !== ORIGINAL_PROMISE_THEN) {
+					Promise.prototype.then = ORIGINAL_PROMISE_THEN;
+				}
+			} catch {
+				// Ignore if Promise.prototype.then was made non-writable.
 			}
 			for (const key of Reflect.ownKeys(backing)) {
 				try {

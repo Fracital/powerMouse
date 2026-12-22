@@ -2061,7 +2061,8 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			}),
 			getAdblockPage: async () => ({
 				hide: ['.ytd-ad-slot-renderer'],
-				script: 'window.__order = (window.__order || []).concat(["adblock"]);',
+				script:
+					'window.__order = (window.__order || []).concat(["adblock"]); const e=window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent; window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent="x"; window.__ytcfgOk = (e === undefined);',
 			}),
 		});
 		try {
@@ -2069,6 +2070,7 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			await new Promise((r) => setTimeout(r, 60));
 			const order = await frame.eval('(window.__order || []).join(",")');
 			assert.equal(order, 'adblock,page');
+			assert.equal(await frame.eval('window.__ytcfgOk'), true);
 			frame.viewport.flush();
 			assert.ok(
 				frame.viewport.appliedStyleSheetTexts.some((c) =>
@@ -2087,6 +2089,9 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		const origToString = Function.prototype.toString;
 		const origParse = JSON.parse;
 		const origStringify = JSON.stringify;
+		const origMapHas = Map.prototype.has;
+		const origArrayPush = Array.prototype.push;
+		const origPromiseThen = Promise.prototype.then;
 		const r1 = new StompRealm({ mode: 'compartment' });
 		try {
 			r1.evaluate(`(() => {
@@ -2102,6 +2107,18 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 				JSON.parse = function(s, rev) { return origP(s, rev); };
 				const origS = JSON.stringify;
 				JSON.stringify = function(v, rep, sp) { return origS(v, rep, sp); };
+				const origMH = Map.prototype.has;
+				Map.prototype.has = new Proxy(origMH, {
+					apply(t, th, a) { return Reflect.apply(t, th, a); },
+				});
+				const origAP = Array.prototype.push;
+				Array.prototype.push = new Proxy(origAP, {
+					apply(t, th, a) { return Reflect.apply(t, th, a); },
+				});
+				const origPT = Promise.prototype.then;
+				Promise.prototype.then = new Proxy(origPT, {
+					apply(t, th, a) { return Reflect.apply(t, th, a); },
+				});
 			})();`);
 		} finally {
 			r1.dispose();
@@ -2109,6 +2126,9 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		assert.equal(Function.prototype.toString, origToString);
 		assert.equal(JSON.parse, origParse);
 		assert.equal(JSON.stringify, origStringify);
+		assert.equal(Map.prototype.has, origMapHas);
+		assert.equal(Array.prototype.push, origArrayPush);
+		assert.equal(Promise.prototype.then, origPromiseThen);
 		const r2 = new StompRealm({ mode: 'compartment' });
 		try {
 			assert.equal(r2.evaluate('(() => {}).toString()'), '() => {}');
