@@ -1664,9 +1664,11 @@ export class ShadowFrame {
 		this.useRealWorker = useRealWorker;
 
 		if (hasRemoteWorker) {
-			const remoteClient = new RemoteWorkerClient(this.remoteWorkerUrl!);
 			this.pool = new WorkerPool({
-				workerFactory: () => remoteClient as unknown as PoolWorkerLike,
+				workerFactory: () =>
+					new RemoteWorkerClient(
+						this.remoteWorkerUrl!,
+					) as unknown as PoolWorkerLike,
 			});
 			this.ownsPool = true;
 		} else if (options.pool) {
@@ -2467,7 +2469,7 @@ export class ShadowFrame {
 			!this.disposed &&
 			this.crashRecoveryCount < 2 &&
 			/^https?:/i.test(this.urlValue) &&
-			(this.fetchHtml || this.edgeBundleClient)
+			(this.fetchHtml || this.edgeBundleClient || this.remoteWorkerUrl)
 		) {
 			this.crashRecoveryCount += 1;
 			this.lastCrashRecoveryAt = now;
@@ -2999,6 +3001,17 @@ export class ShadowFrame {
 				);
 			}
 			this.setLoading(true);
+			if (!this.worker) {
+				this.handle = this.pool.acquire(this.tabId, this.siteKeyValue, {
+					isolation: this.isolationValue,
+					dedicated: true,
+					origin: this.originValue,
+				});
+				this.worker = this.pool.getWorker(this.tabId);
+				if (this.worker) {
+					this.attachRealWorker(this.worker);
+				}
+			}
 			this.sendToWorker(WIRE_OP.CUSTOM, {
 				kind: 'REMOTE_NAVIGATE',
 				type: 'REMOTE_NAVIGATE',

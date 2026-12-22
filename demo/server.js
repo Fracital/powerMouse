@@ -1430,7 +1430,10 @@ try {
 		});
 		const { WebSocketServer } = await import('ws');
 		remoteWorkerWss = new WebSocketServer({ noServer: true });
-		attachRemoteWorkerServer(remoteWorkerWss);
+		const remoteStore = attachRemoteWorkerServer(remoteWorkerWss);
+		app.get('/_rw/health', (_req, res) =>
+			res.json({ ok: true, sessions: remoteStore.size }),
+		);
 	}
 } catch {
 	// Remote worker server bundle is not built yet; /_rw upgrades stay disabled.

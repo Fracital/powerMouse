@@ -390,6 +390,7 @@ export interface RemoteWorkerServerOptions {
 	store?: RemoteSessionStore;
 	fetchImpl?: typeof fetch;
 	fetchTimeoutMs?: number;
+	ssrSuspendMode?: boolean;
 }
 
 function toArrayBuffer(data: unknown): ArrayBuffer | null {
@@ -1006,7 +1007,7 @@ export function attachRemoteWorkerServer(
 			},
 			{
 				useWireFetch: true,
-				ssrSuspendMode: true,
+				ssrSuspendMode: options.ssrSuspendMode === true,
 				onGuestRaf: (tabId: string) => {
 					const effectiveTabId = tabId || activeTabId;
 					if (rafDetector.recordRaf(effectiveTabId).triggered) {

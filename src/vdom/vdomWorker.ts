@@ -8423,6 +8423,7 @@ export class VdomWorkerRuntime {
 			}
 		}
 		let execCode = code;
+		let usedLiftedCode = false;
 		if (this.ssrSuspendMode) {
 			try {
 				installHeapSuspendRuntime(
@@ -8432,6 +8433,7 @@ export class VdomWorkerRuntime {
 				const lifted = liftScopesForSuspend(code, scriptKey);
 				if (lifted.lifted) {
 					execCode = lifted.code;
+					usedLiftedCode = true;
 				}
 			} catch {
 				// Fall back to original source when js2wasm.wasm is unavailable.
@@ -8454,7 +8456,34 @@ export class VdomWorkerRuntime {
 		} catch (err) {
 			const message =
 				err instanceof Error ? err.message : String(err ?? 'Script error');
-			if (/Script execution timed out/i.test(message)) {
+			if (
+				usedLiftedCode &&
+				((err instanceof Error && err.name === 'SyntaxError') ||
+					/SyntaxError|Unexpected/i.test(message))
+			) {
+				try {
+					this.realm.evaluate(`${code}\n;undefined;`);
+					this.executedScriptKeys.add(scriptKey);
+				} catch (retryErr) {
+					const retryMessage =
+						retryErr instanceof Error
+							? retryErr.message
+							: String(retryErr ?? 'Script error');
+					if (/Script execution timed out/i.test(retryMessage)) {
+						this.ssrBudgetExceeded = true;
+						this.onSsrBudgetExceeded?.();
+					} else if (
+						/Cannot use import statement outside a module|Unexpected token 'export'/i.test(
+							retryMessage,
+						) &&
+						hasTopLevelEsmSyntax(code)
+					) {
+						shouldRetryAsModule = true;
+					} else {
+						this.reportGuestScriptError(retryErr, filename);
+					}
+				}
+			} else if (/Script execution timed out/i.test(message)) {
 				this.ssrBudgetExceeded = true;
 				this.onSsrBudgetExceeded?.();
 			} else if (

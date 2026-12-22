@@ -2689,7 +2689,7 @@ let torSwitching = false;
 let switchingPromise = null;
 let userNavigatedDuringSwitch = false;
 async function switchTorMode(enable, { preserveTabs = true } = {}) {
-	if (torSwitching || workerModeSwitching) return;
+	if (torSwitching || workerModeSwitching || remoteModeSwitching) return;
 	if (enable && !TOR_CLIENT) {
 		torToggle.checked = TOR_REQUESTED;
 		setStatus(TOR_UNAVAILABLE, true);
@@ -6090,8 +6090,13 @@ javascriptToggle?.addEventListener('change', () => {
 let workerModeSwitching = false;
 async function switchWorkerMode(enable) {
 	const next = !!enable;
-	if (workerModeSwitching || torSwitching || next === WORKER_MODE) {
-		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
+	if (
+		workerModeSwitching ||
+		remoteModeSwitching ||
+		torSwitching ||
+		(next === WORKER_MODE && (next || !REMOTE_MODE))
+	) {
+		if (workerModeToggle) workerModeToggle.checked = isShadowEngine();
 		return;
 	}
 	workerModeSwitching = true;
@@ -6112,13 +6117,14 @@ async function switchWorkerMode(enable) {
 		workerModeToggle.checked = next;
 	}
 	const prevMode = WORKER_MODE;
+	const prevRemoteMode = REMOTE_MODE;
 	const wasBrowsing = !browser.classList.contains('hidden');
 	const savedTabs = tabs
 		.map((tab) => ({
 			url:
 				(typeof tab.url === 'string' && tab.url) ||
 				(typeof tab.goingTo?.url === 'string' && tab.goingTo.url) ||
-				'',
+				(tab === activeTab ? omni?.value?.trim() || '' : ''),
 			active: tab === activeTab,
 		}))
 		.filter((entry) => entry.url);
@@ -6235,6 +6241,10 @@ async function switchWorkerMode(enable) {
 		try {
 			UI_STORAGE.setItem(WORKER_MODE_KEY, next ? '1' : '0');
 			UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
+			if (!next && REMOTE_MODE) {
+				REMOTE_MODE = false;
+				UI_STORAGE.setItem(REMOTE_MODE_KEY, '0');
+			}
 		} catch {}
 		if (new URLSearchParams(location.search).has('engine')) {
 			const clean = new URL(location.href);
@@ -6247,9 +6257,9 @@ async function switchWorkerMode(enable) {
 		ISOLATED =
 			!JUST_CALL &&
 			REMOTE_ISOLATION &&
-			!(WORKER_MODE && !('proxyOrigin' in CFG));
+			!(isShadowEngine() && !('proxyOrigin' in CFG));
 
-		if (!OFFLINE && !WORKER_MODE && !('serviceWorker' in navigator)) {
+		if (!OFFLINE && !isShadowEngine() && !('serviceWorker' in navigator)) {
 			throw new Error('This browser does not support service workers.');
 		}
 
@@ -6331,14 +6341,17 @@ async function switchWorkerMode(enable) {
 		}
 	} catch (error) {
 		WORKER_MODE = prevMode;
+		REMOTE_MODE = prevRemoteMode;
 		try {
 			UI_STORAGE.setItem(WORKER_MODE_KEY, prevMode ? '1' : '0');
+			UI_STORAGE.setItem(REMOTE_MODE_KEY, prevRemoteMode ? '1' : '0');
 		} catch {}
 		ISOLATED =
 			!JUST_CALL &&
 			REMOTE_ISOLATION &&
-			!(WORKER_MODE && !('proxyOrigin' in CFG));
-		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
+			!(isShadowEngine() && !('proxyOrigin' in CFG));
+		if (workerModeToggle) workerModeToggle.checked = isShadowEngine();
+		if (remoteModeToggle) remoteModeToggle.checked = REMOTE_MODE;
 		if (!controller) {
 			try {
 				await startController(preferredTransport());
@@ -6356,7 +6369,10 @@ async function switchWorkerMode(enable) {
 		workerModeSwitching = false;
 		if (workerModeToggle) {
 			workerModeToggle.disabled = false;
-			workerModeToggle.checked = WORKER_MODE;
+			workerModeToggle.checked = isShadowEngine();
+		}
+		if (remoteModeToggle) {
+			remoteModeToggle.checked = REMOTE_MODE;
 		}
 		if (subMenuOpen() && subMenuOwner?.id === 'menuProxy') cancelSubmenuClose();
 	}
@@ -6403,7 +6419,7 @@ async function switchRemoteMode(enable) {
 			url:
 				(typeof tab.url === 'string' && tab.url) ||
 				(typeof tab.goingTo?.url === 'string' && tab.goingTo.url) ||
-				'',
+				(tab === activeTab ? omni?.value?.trim() || '' : ''),
 			active: tab === activeTab,
 		}))
 		.filter((entry) => entry.url);
@@ -10260,7 +10276,7 @@ function listenPopovers() {
 	addEventListener('blur', () =>
 		setTimeout(() => {
 			if (document.hasFocus() || !popoverStack.length) return;
-			if (workerModeSwitching || torSwitching) return;
+			if (workerModeSwitching || remoteModeSwitching || torSwitching) return;
 			const active = document.activeElement;
 			if (
 				subMenuOpen() &&
@@ -12231,6 +12247,7 @@ async function showExtPopup(id, { byUser = true } = {}) {
 function extTabChanged() {
 	if (
 		workerModeSwitching ||
+		remoteModeSwitching ||
 		torSwitching ||
 		(subMenuOpen() && subMenuOwner?.id === 'menuProxy')
 	)
