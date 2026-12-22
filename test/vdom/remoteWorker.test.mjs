@@ -809,3 +809,32 @@ test('RemoteWorkerServer handles sequential navigation and 302 redirect to 429 c
 		await closeServer(fixtureServer);
 	}
 });
+
+test('createProxiedFetch routes HTTP requests through an upstream HTTP proxy', async () => {
+	const rwServer = await import('../../dist/remote-worker-server.mjs');
+	let seenRequestUrl = '';
+	let seenHeader = '';
+	const proxyServer = createServer((req, res) => {
+		seenRequestUrl = req.url || '';
+		seenHeader = String(req.headers['x-test-proxy'] || '');
+		res.writeHead(200, {
+			'content-type': 'text/plain; charset=utf-8',
+			'x-proxied-by': 'mock-proxy',
+		});
+		res.end('proxied-ok');
+	});
+	const proxyBase = await listenServer(proxyServer);
+	try {
+		const proxiedFetch = rwServer.createProxiedFetch(proxyBase);
+		const res = await proxiedFetch('http://example.invalid/hello?x=1', {
+			headers: { 'x-test-proxy': 'yes' },
+		});
+		assert.equal(res.status, 200);
+		assert.equal(res.headers.get('x-proxied-by'), 'mock-proxy');
+		assert.equal(await res.text(), 'proxied-ok');
+		assert.equal(seenRequestUrl, 'http://example.invalid/hello?x=1');
+		assert.equal(seenHeader, 'yes');
+	} finally {
+		await closeServer(proxyServer);
+	}
+});

@@ -1288,6 +1288,7 @@ export class ShadowFrame {
 	private readonly resolvedWorkerUrl?: string;
 	private readonly remoteWorkerUrl?: string;
 	private remoteSidecar: RemoteWorkerClient | null = null;
+	private remoteChildPool: WorkerPool | null = null;
 	private migratedToBrowser = false;
 	private readonly onExecutionMigrated?: (info: {
 		reason: string;
@@ -1665,6 +1666,12 @@ export class ShadowFrame {
 
 		if (hasRemoteWorker) {
 			this.pool = new WorkerPool({
+				workerFactory: () =>
+					new RemoteWorkerClient(
+						this.remoteWorkerUrl!,
+					) as unknown as PoolWorkerLike,
+			});
+			this.remoteChildPool = new WorkerPool({
 				workerFactory: () =>
 					new RemoteWorkerClient(
 						this.remoteWorkerUrl!,
@@ -2258,6 +2265,14 @@ export class ShadowFrame {
 					? payload.url
 					: this.urlValue;
 		const nextOrigin = originOf(nextUrl);
+		if (
+			this.loadingValue &&
+			/^https?:/i.test(this.urlValue) &&
+			/^https?:/i.test(nextUrl) &&
+			nextOrigin !== this.originValue
+		) {
+			return;
+		}
 		const nextSiteKey = extractSchemefulSite(nextUrl);
 		const snapshotHtml = typeof snapshot.html === 'string' ? snapshot.html : '';
 		const snapshotCookies =
@@ -2429,6 +2444,65 @@ export class ShadowFrame {
 			url: nextUrl,
 			elapsedMs: Math.round(endMs - startMs),
 		});
+	}
+
+	private resetMigrationToRemote(): void {
+		if (!this.remoteWorkerUrl) return;
+		this.stopWorkerHeartbeat();
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = null;
+		if (this.worker && this.workerMessageListener) {
+			this.worker.removeEventListener?.('message', this.workerMessageListener);
+			this.workerMessageListener = null;
+		}
+		if (this.worker && this.workerErrorListener) {
+			(
+				this.worker as PoolWorkerLike & {
+					removeEventListener?: (
+						type: string,
+						fn: (ev: unknown) => void,
+					) => void;
+				}
+			).removeEventListener?.('error', this.workerErrorListener);
+			this.workerErrorListener = null;
+		}
+		if (this.inProcessRuntime) {
+			try {
+				this.inProcessRuntime.dispose();
+			} catch {
+				// ignore runtime dispose failure
+			}
+			this.inProcessRuntime = null;
+		}
+		if (this.ownsPool) {
+			try {
+				this.pool.dispose();
+			} catch {
+				// ignore pool dispose failure
+			}
+		}
+		if (this.remoteSidecar) {
+			try {
+				this.remoteSidecar.terminate();
+			} catch {
+				// ignore sidecar terminate failure
+			}
+			this.remoteSidecar = null;
+		}
+		this.dialogBuffer = null;
+		this.syncLayoutBuffer = null;
+		this.viewport.setSyncLayoutActive(false);
+		this.migratedToBrowser = false;
+		this.worker = null;
+		this.workerReady = false;
+		this.pool = new WorkerPool({
+			workerFactory: () =>
+				new RemoteWorkerClient(
+					this.remoteWorkerUrl!,
+				) as unknown as PoolWorkerLike,
+		});
+		this.ownsPool = true;
+		this.useRealWorker = true;
 	}
 
 	private handleWorkerCrash(error: Error): void {
@@ -2979,7 +3053,10 @@ export class ShadowFrame {
 			this.setLoading(false);
 			return;
 		}
-		if (this.remoteWorkerUrl && !this.migratedToBrowser) {
+		if (this.remoteWorkerUrl) {
+			if (this.migratedToBrowser) {
+				this.resetMigrationToRemote();
+			}
 			const prevUrl = this.urlValue;
 			this.onWillNavigate?.(url, Boolean(init?.userInitiated));
 			this.clearPreloadedEdgeResources();
@@ -4280,6 +4357,14 @@ export class ShadowFrame {
 				// Ignore remote sidecar close errors during dispose.
 			}
 			this.remoteSidecar = null;
+		}
+		if (this.remoteChildPool) {
+			try {
+				this.remoteChildPool.dispose();
+			} catch {
+				// Ignore remote child pool dispose errors during dispose.
+			}
+			this.remoteChildPool = null;
 		}
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
@@ -6345,6 +6430,17 @@ export class ShadowFrame {
 					}
 				} else if (customKind === 'MIGRATE_TO_BROWSER') {
 					this.handleMigrateToBrowser(frame.payload);
+				} else if (
+					this.remoteSidecar &&
+					(customKind === 'REMOTE_WORKER_SPAWN' ||
+						customKind === 'REMOTE_WORKER_POST' ||
+						customKind === 'REMOTE_WORKER_TERMINATE' ||
+						customKind === 'REMOTE_SW_REGISTER' ||
+						customKind === 'REMOTE_SW_POST')
+				) {
+					this.remoteSidecar.postMessage(
+						encodeWireFrame(WIRE_OP.CUSTOM, frame.payload),
+					);
 				} else if (customKind === 'COOKIE_CHANGE') {
 					const cookie =
 						typeof frame.payload.cookie === 'string'
@@ -7501,28 +7597,43 @@ export class ShadowFrame {
 
 		const childSiteKey = extractSchemefulSite(childUrl);
 		const shareAdParentWorker = this.isolationValue === 'ad';
-		const childHandle = this.pool.spawnChildFrame(
+		const useRemoteChild = Boolean(this.remoteChildPool && this.remoteWorkerUrl);
+		const childPool = useRemoteChild ? this.remoteChildPool! : this.pool;
+		const childHandle = childPool.spawnChildFrame(
 			this.tabId,
 			childTabId,
 			childOrigin,
 			{
-				...(this.useRealWorker && !shareAdParentWorker
+				...(!useRemoteChild && this.useRealWorker && !shareAdParentWorker
 					? { sameOriginShare: false }
 					: {}),
-				...(shareAdParentWorker ? { shareParentWorker: true } : {}),
+				...(!useRemoteChild && shareAdParentWorker
+					? { shareParentWorker: true }
+					: {}),
 				isolation: this.isolationValue,
-				dedicated: shareAdParentWorker ? false : this.dedicatedValue,
+				dedicated: useRemoteChild
+					? true
+					: shareAdParentWorker
+						? false
+						: this.dedicatedValue,
 				siteKey: childSiteKey,
 			},
 		);
 		childHandleRef = childHandle;
-		const childWorker = this.useRealWorker
-			? this.pool.getWorker(childTabId)
-			: null;
+		const childWorker =
+			useRemoteChild || this.useRealWorker
+				? childPool.getWorker(childTabId)
+				: null;
+		const isRemoteChildWorker = childWorker instanceof RemoteWorkerClient;
 		const childDialogBuffer =
-			this.useRealWorker && childWorker ? allocateDialogBuffer() : null;
+			!isRemoteChildWorker && this.useRealWorker && childWorker
+				? allocateDialogBuffer()
+				: null;
 		const childSyncLayoutBuffer =
-			this.useRealWorker && childWorker ? allocateLayoutBuffer() : null;
+			!isRemoteChildWorker && this.useRealWorker && childWorker
+				? allocateLayoutBuffer()
+				: null;
+		let childMigrated = false;
 
 		const handleChildOutbound = (msg: unknown): void => {
 			if (this.disposed) {
@@ -7960,6 +8071,64 @@ export class ShadowFrame {
 						: undefined;
 				this.currentCookies = cookie;
 				this.onCookieChange?.(cookie, rawCookie);
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'MIGRATE_TO_BROWSER'
+			) {
+				if (
+					isRemoteChildWorker &&
+					!childMigrated &&
+					!this.disposed &&
+					typeof Worker === 'function' &&
+					typeof this.resolvedWorkerUrl === 'string' &&
+					this.resolvedWorkerUrl.length > 0
+				) {
+					childMigrated = true;
+					const snap =
+						decoded.payload.snapshot &&
+						typeof decoded.payload.snapshot === 'object'
+							? (decoded.payload.snapshot as Record<string, unknown>)
+							: {};
+					const snapHtml = typeof snap.html === 'string' ? snap.html : '';
+					const snapUrl =
+						typeof snap.url === 'string' && snap.url ? snap.url : childUrl;
+					const snapCookies =
+						typeof snap.cookies === 'string'
+							? snap.cookies
+							: this.currentCookies;
+					const localChildWorker = new Worker(
+						this.resolvedWorkerUrl,
+					) as unknown as PoolWorkerLike;
+					const oldChildRemote = childWorker as RemoteWorkerClient;
+					try {
+						oldChildRemote.terminate();
+					} catch {
+						// ignore old remote child termination failure
+					}
+					const sendLocalChild = (op: WireOpcode, payload: unknown): void => {
+						try {
+							const frame = encodeWireFrame(op, payload);
+							localChildWorker.postMessage(frame, [frame]);
+						} catch {
+							// ignore closed child worker
+						}
+					};
+					localChildWorker.addEventListener?.('message', (ev) => {
+						handleChildOutbound((ev as { data?: unknown }).data);
+					});
+					this.childSenders.set(nodeId, sendLocalChild);
+					sendLocalChild(
+						WIRE_OP.INIT,
+						this.buildInitPayload(originOf(snapUrl) || childOrigin),
+					);
+					sendLocalChild(WIRE_OP.LOAD_HTML, {
+						tabId: childTabId,
+						html: snapHtml,
+						url: snapUrl,
+						initialCookies: snapCookies,
+						...(snap.state !== undefined ? { ssrState: snap.state } : {}),
+					});
+				}
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
 				decoded.payload?.kind === 'LOCAL_STORAGE_CHANGE'

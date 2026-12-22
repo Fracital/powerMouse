@@ -391,6 +391,619 @@ export interface RemoteWorkerServerOptions {
 	fetchImpl?: typeof fetch;
 	fetchTimeoutMs?: number;
 	ssrSuspendMode?: boolean;
+	proxyUrl?: string;
+}
+
+interface NodeProcessLike {
+	env?: Record<string, string | undefined>;
+	getBuiltinModule?: (name: string) => unknown;
+}
+
+interface NodeBufferStatic {
+	from(data: string, encoding?: string): Uint8Array & {
+		toString(encoding?: string): string;
+		byteLength: number;
+		length: number;
+		[index: number]: number;
+	};
+	from(
+		data: ArrayBufferLike | ArrayLike<number>,
+		byteOffset?: number,
+		length?: number,
+	): Uint8Array & {
+		toString(encoding?: string): string;
+		byteLength: number;
+		length: number;
+		[index: number]: number;
+	};
+	alloc(size: number): Uint8Array & {
+		writeUInt16BE(value: number, offset: number): void;
+		length: number;
+	};
+	concat(list: readonly Uint8Array[], totalLength?: number): Uint8Array & {
+		length: number;
+		byteLength: number;
+		toString(encoding?: string): string;
+	};
+}
+
+interface NodeSocketLike {
+	write(data: Uint8Array | string): void;
+	read(size?: number): Uint8Array | null;
+	unshift(chunk: Uint8Array): void;
+	destroy(err?: Error): void;
+	on(event: string, listener: (...args: unknown[]) => void): void;
+	once(event: string, listener: (...args: unknown[]) => void): void;
+	off(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+interface NodeIncomingMessageLike {
+	statusCode?: number;
+	statusMessage?: string;
+	headers: Record<string, string | string[] | undefined>;
+	on(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+interface NodeClientRequestLike {
+	write(data: Uint8Array): void;
+	end(): void;
+	destroy(err?: Error): void;
+	once(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+interface NodeHttpModLike {
+	request(
+		options: Record<string, unknown>,
+		cb: (res: NodeIncomingMessageLike) => void,
+	): NodeClientRequestLike;
+}
+
+function getNodeProcess(): NodeProcessLike | null {
+	const proc = (globalThis as { process?: NodeProcessLike }).process;
+	return proc && typeof proc === 'object' ? proc : null;
+}
+
+function getNodeBuffer(): NodeBufferStatic {
+	const buf = (globalThis as { Buffer?: NodeBufferStatic }).Buffer;
+	if (!buf) throw new Error('Node Buffer is unavailable');
+	return buf;
+}
+
+function getNodeBuiltin<T>(name: string): T {
+	const proc = getNodeProcess();
+	const mod = proc?.getBuiltinModule?.(name);
+	if (!mod) throw new Error(`Node builtin module unavailable: ${name}`);
+	return mod as T;
+}
+
+function readSocketBytes(
+	socket: NodeSocketLike,
+	count: number,
+	signal?: AbortSignal | null,
+): Promise<Uint8Array> {
+	const Buf = getNodeBuffer();
+	return new Promise((resolve, reject) => {
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		const cleanup = () => {
+			socket.off('readable', onReadable);
+			socket.off('error', onError);
+			socket.off('close', onClose);
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const onAbort = () => {
+			cleanup();
+			socket.destroy();
+			reject(new Error('Proxy request aborted'));
+		};
+		const onError = (...args: unknown[]) => {
+			cleanup();
+			reject(args[0] instanceof Error ? args[0] : new Error(String(args[0])));
+		};
+		const onClose = () => {
+			cleanup();
+			reject(new Error('Proxy socket closed unexpectedly'));
+		};
+		const onReadable = () => {
+			while (total < count) {
+				const need = count - total;
+				const buf = socket.read(need);
+				if (!buf) break;
+				chunks.push(buf);
+				total += buf.byteLength;
+			}
+			if (total >= count) {
+				cleanup();
+				resolve(chunks.length === 1 ? chunks[0] : Buf.concat(chunks, total));
+			}
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+		socket.on('readable', onReadable);
+		socket.on('error', onError);
+		socket.on('close', onClose);
+		onReadable();
+	});
+}
+
+function connectTcp(
+	host: string,
+	port: number,
+	useTls: boolean,
+	signal?: AbortSignal | null,
+): Promise<NodeSocketLike> {
+	const netMod = getNodeBuiltin<{
+		connect(opts: { host: string; port: number }): NodeSocketLike;
+	}>('node:net');
+	const tlsMod = getNodeBuiltin<{
+		connect(opts: {
+			host?: string;
+			port?: number;
+			socket?: NodeSocketLike;
+			servername?: string;
+		}): NodeSocketLike;
+	}>('node:tls');
+	return new Promise((resolve, reject) => {
+		const socket = useTls
+			? tlsMod.connect({ host, port, servername: host })
+			: netMod.connect({ host, port });
+		const cleanup = () => {
+			socket.off(useTls ? 'secureConnect' : 'connect', onConnect);
+			socket.off('error', onError);
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const onAbort = () => {
+			cleanup();
+			socket.destroy();
+			reject(new Error('Proxy connect aborted'));
+		};
+		const onError = (...args: unknown[]) => {
+			cleanup();
+			socket.destroy();
+			reject(args[0] instanceof Error ? args[0] : new Error(String(args[0])));
+		};
+		const onConnect = () => {
+			cleanup();
+			resolve(socket);
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+		socket.once(useTls ? 'secureConnect' : 'connect', onConnect);
+		socket.once('error', onError);
+	});
+}
+
+async function openSocks5Tunnel(
+	proxy: URL,
+	targetHost: string,
+	targetPort: number,
+	signal?: AbortSignal | null,
+): Promise<NodeSocketLike> {
+	const Buf = getNodeBuffer();
+	const proxyPort = Number(proxy.port || 1080);
+	const socket = await connectTcp(proxy.hostname, proxyPort, false, signal);
+	try {
+		const user = proxy.username ? decodeURIComponent(proxy.username) : '';
+		const pass = proxy.password ? decodeURIComponent(proxy.password) : '';
+		const hasAuth = user.length > 0 || pass.length > 0;
+		const greeting = hasAuth
+			? Buf.from([0x05, 0x02, 0x00, 0x02])
+			: Buf.from([0x05, 0x01, 0x00]);
+		socket.write(greeting);
+		const methodResp = await readSocketBytes(socket, 2, signal);
+		if (methodResp[0] !== 0x05) {
+			throw new Error(`Invalid SOCKS5 version: ${methodResp[0]}`);
+		}
+		if (methodResp[1] === 0x02) {
+			const uBuf = Buf.from(user, 'utf8');
+			const pBuf = Buf.from(pass, 'utf8');
+			const authReq = Buf.concat([
+				Buf.from([0x01, uBuf.byteLength]),
+				uBuf,
+				Buf.from([pBuf.byteLength]),
+				pBuf,
+			]);
+			socket.write(authReq);
+			const authResp = await readSocketBytes(socket, 2, signal);
+			if (authResp[1] !== 0x00) {
+				throw new Error('SOCKS5 authentication failed');
+			}
+		} else if (methodResp[1] !== 0x00) {
+			throw new Error(`Unsupported SOCKS5 auth method: ${methodResp[1]}`);
+		}
+		const hostBuf = Buf.from(targetHost, 'utf8');
+		if (hostBuf.byteLength > 255) {
+			throw new Error('Target host too long for SOCKS5');
+		}
+		const portBuf = Buf.alloc(2);
+		portBuf.writeUInt16BE(targetPort, 0);
+		socket.write(
+			Buf.concat([
+				Buf.from([0x05, 0x01, 0x00, 0x03, hostBuf.byteLength]),
+				hostBuf,
+				portBuf,
+			]),
+		);
+		const head = await readSocketBytes(socket, 4, signal);
+		if (head[0] !== 0x05 || head[1] !== 0x00) {
+			throw new Error(`SOCKS5 CONNECT failed with code ${head[1]}`);
+		}
+		const atyp = head[3];
+		if (atyp === 0x01) {
+			await readSocketBytes(socket, 6, signal);
+		} else if (atyp === 0x04) {
+			await readSocketBytes(socket, 18, signal);
+		} else if (atyp === 0x03) {
+			const lenBuf = await readSocketBytes(socket, 1, signal);
+			await readSocketBytes(socket, lenBuf[0] + 2, signal);
+		} else {
+			throw new Error(`Invalid SOCKS5 address type: ${atyp}`);
+		}
+		return socket;
+	} catch (err) {
+		socket.destroy();
+		throw err;
+	}
+}
+
+async function openHttpConnectTunnel(
+	proxy: URL,
+	targetHost: string,
+	targetPort: number,
+	signal?: AbortSignal | null,
+): Promise<NodeSocketLike> {
+	const Buf = getNodeBuffer();
+	const proxyUseTls = proxy.protocol === 'https:';
+	const proxyPort = Number(proxy.port || (proxyUseTls ? 443 : 80));
+	const socket = await connectTcp(proxy.hostname, proxyPort, proxyUseTls, signal);
+	try {
+		const authHeader =
+			proxy.username || proxy.password
+				? `Proxy-Authorization: Basic ${Buf.from(
+						`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+					).toString('base64')}\r\n`
+				: '';
+		const authority = targetHost.includes(':')
+			? `[${targetHost}]:${targetPort}`
+			: `${targetHost}:${targetPort}`;
+		socket.write(
+			`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authHeader}Connection: keep-alive\r\n\r\n`,
+		);
+		const headerText = await new Promise<string>((resolve, reject) => {
+			let acc = '';
+			const cleanup = () => {
+				socket.off('data', onData);
+				socket.off('error', onError);
+				socket.off('close', onClose);
+				signal?.removeEventListener('abort', onAbort);
+			};
+			const onAbort = () => {
+				cleanup();
+				reject(new Error('HTTP CONNECT aborted'));
+			};
+			const onError = (...args: unknown[]) => {
+				cleanup();
+				reject(args[0] instanceof Error ? args[0] : new Error(String(args[0])));
+			};
+			const onClose = () => {
+				cleanup();
+				reject(new Error('HTTP CONNECT proxy closed unexpectedly'));
+			};
+			const onData = (...args: unknown[]) => {
+				const chunk = args[0] as Uint8Array;
+				acc += Buf.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1');
+				const endIdx = acc.indexOf('\r\n\r\n');
+				if (endIdx !== -1) {
+					const rest = acc.slice(endIdx + 4);
+					if (rest.length > 0) {
+						socket.unshift(Buf.from(rest, 'latin1'));
+					}
+					cleanup();
+					resolve(acc.slice(0, endIdx));
+				} else if (acc.length > 32_768) {
+					cleanup();
+					reject(new Error('HTTP CONNECT response header too large'));
+				}
+			};
+			signal?.addEventListener('abort', onAbort, { once: true });
+			socket.on('data', onData);
+			socket.on('error', onError);
+			socket.on('close', onClose);
+		});
+		const statusLine = headerText.split('\r\n', 1)[0] || '';
+		const statusMatch = /^HTTP\/\d+\.\d+\s+(\d+)/i.exec(statusLine);
+		const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+		if (statusCode < 200 || statusCode >= 300) {
+			throw new Error(`HTTP CONNECT failed: ${statusLine || 'no status'}`);
+		}
+		return socket;
+	} catch (err) {
+		socket.destroy();
+		throw err;
+	}
+}
+
+function normalizeInitHeaders(
+	headers?: HeadersInit,
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (!headers) return out;
+	if (headers instanceof Headers) {
+		headers.forEach((value, key) => {
+			out[key] = value;
+		});
+	} else if (Array.isArray(headers)) {
+		for (const [key, value] of headers) {
+			out[key] = value;
+		}
+	} else {
+		for (const [key, value] of Object.entries(headers)) {
+			if (value !== undefined && value !== null) {
+				out[key] = String(value);
+			}
+		}
+	}
+	return out;
+}
+
+function bodyInitToBuffer(body?: BodyInit | null): Uint8Array | undefined {
+	if (body === undefined || body === null) return undefined;
+	const Buf = getNodeBuffer();
+	if (typeof body === 'string') return Buf.from(body, 'utf8');
+	if (body instanceof ArrayBuffer) return Buf.from(body);
+	if (ArrayBuffer.isView(body)) {
+		return Buf.from(body.buffer, body.byteOffset, body.byteLength);
+	}
+	if (body instanceof URLSearchParams) {
+		return Buf.from(body.toString(), 'utf8');
+	}
+	return undefined;
+}
+
+function decodeContentEncoding(
+	raw: Uint8Array,
+	contentEncoding: string | undefined,
+): Uint8Array {
+	const enc = (contentEncoding || '').toLowerCase().trim();
+	if (!enc || enc === 'identity' || raw.byteLength === 0) return raw;
+	const zlibMod = getNodeBuiltin<{
+		gunzipSync(data: Uint8Array): Uint8Array;
+		inflateSync(data: Uint8Array): Uint8Array;
+		brotliDecompressSync(data: Uint8Array): Uint8Array;
+	}>('node:zlib');
+	try {
+		if (enc === 'gzip' || enc === 'x-gzip') return zlibMod.gunzipSync(raw);
+		if (enc === 'deflate') return zlibMod.inflateSync(raw);
+		if (enc === 'br') return zlibMod.brotliDecompressSync(raw);
+	} catch {
+		// Return original bytes if upstream lied about Content-Encoding.
+	}
+	return raw;
+}
+
+/**
+ * Zero-dependency fetch implementation supporting `socks5://`, `socks5h://`,
+ * `http://`, and `https://` upstream proxies over Node built-in sockets.
+ */
+export function createProxiedFetch(proxyUrl: string): typeof fetch {
+	const proxy = new URL(proxyUrl);
+	const isSocks =
+		proxy.protocol === 'socks5:' || proxy.protocol === 'socks5h:';
+	const isHttp = proxy.protocol === 'http:' || proxy.protocol === 'https:';
+	if (!isSocks && !isHttp) {
+		throw new Error(`Unsupported proxy protocol: ${proxy.protocol}`);
+	}
+
+	const doSingleRequest = async (
+		urlStr: string,
+		init?: RequestInit,
+	): Promise<Response> => {
+		const Buf = getNodeBuffer();
+		const target = new URL(urlStr);
+		const isTargetHttps = target.protocol === 'https:';
+		const targetPort = Number(target.port || (isTargetHttps ? 443 : 80));
+		const method = (init?.method || 'GET').toUpperCase();
+		const headers = normalizeInitHeaders(init?.headers);
+		const hasAcceptEncoding = Object.keys(headers).some(
+			(k) => k.toLowerCase() === 'accept-encoding',
+		);
+		if (!hasAcceptEncoding) {
+			headers['accept-encoding'] = 'gzip, deflate, br';
+		}
+		const bodyBuf = bodyInitToBuffer(init?.body);
+		if (
+			bodyBuf &&
+			!Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')
+		) {
+			headers['content-length'] = String(bodyBuf.byteLength);
+		}
+		const signal = init?.signal ?? undefined;
+		const tlsMod = getNodeBuiltin<{
+			connect(opts: {
+				socket: NodeSocketLike;
+				servername: string;
+			}): NodeSocketLike;
+		}>('node:tls');
+
+		let tunnelSocket: NodeSocketLike | null = null;
+		let useDirectHttpProxy = false;
+		if (isSocks) {
+			const rawSock = await openSocks5Tunnel(
+				proxy,
+				target.hostname,
+				targetPort,
+				signal,
+			);
+			tunnelSocket = isTargetHttps
+				? tlsMod.connect({ socket: rawSock, servername: target.hostname })
+				: rawSock;
+		} else if (isTargetHttps) {
+			const rawSock = await openHttpConnectTunnel(
+				proxy,
+				target.hostname,
+				targetPort,
+				signal,
+			);
+			tunnelSocket = tlsMod.connect({
+				socket: rawSock,
+				servername: target.hostname,
+			});
+		} else {
+			useDirectHttpProxy = true;
+			if (proxy.username || proxy.password) {
+				headers['proxy-authorization'] = `Basic ${Buf.from(
+					`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+				).toString('base64')}`;
+			}
+		}
+
+		const reqOpts: Record<string, unknown> = useDirectHttpProxy
+			? {
+					host: proxy.hostname,
+					port: Number(proxy.port || (proxy.protocol === 'https:' ? 443 : 80)),
+					method,
+					path: target.href,
+					headers: { ...headers, host: target.host },
+					agent: false,
+				}
+			: {
+					host: target.hostname,
+					port: targetPort,
+					method,
+					path: `${target.pathname}${target.search}`,
+					headers: { ...headers, host: target.host },
+					agent: false,
+					createConnection: () => tunnelSocket!,
+				};
+
+		const modName =
+			useDirectHttpProxy && proxy.protocol === 'https:'
+				? 'node:https'
+				: useDirectHttpProxy
+					? 'node:http'
+					: isTargetHttps
+						? 'node:https'
+						: 'node:http';
+		const mod = getNodeBuiltin<NodeHttpModLike>(modName);
+
+		return new Promise<Response>((resolve, reject) => {
+			const req = mod.request(reqOpts, (res) => {
+				const chunks: Uint8Array[] = [];
+				res.on('data', (...args: unknown[]) => {
+					chunks.push(args[0] as Uint8Array);
+				});
+				res.on('error', (...args: unknown[]) => {
+					reject(
+						args[0] instanceof Error ? args[0] : new Error(String(args[0])),
+					);
+				});
+				res.on('end', () => {
+					const status = res.statusCode || 502;
+					const statusText = res.statusMessage || '';
+					const outHeaders = new Headers();
+					for (const [k, v] of Object.entries(res.headers)) {
+						if (v === undefined) continue;
+						const lower = k.toLowerCase();
+						if (lower === 'transfer-encoding' || lower === 'connection') {
+							continue;
+						}
+						if (Array.isArray(v)) {
+							for (const item of v) outHeaders.append(k, item);
+						} else {
+							outHeaders.set(k, v);
+						}
+					}
+					const rawBody =
+						chunks.length === 1 ? chunks[0] : Buf.concat(chunks);
+					const encodingHeader =
+						outHeaders.get('content-encoding') || undefined;
+					const decoded =
+						status === 204 || status === 304 || method === 'HEAD'
+							? null
+							: decodeContentEncoding(rawBody, encodingHeader);
+					if (decoded !== null && encodingHeader) {
+						outHeaders.delete('content-encoding');
+						outHeaders.set('content-length', String(decoded.byteLength));
+					}
+					const response = new Response(
+						decoded ? new Uint8Array(decoded) : null,
+						{ status, statusText, headers: outHeaders },
+					);
+					try {
+						Object.defineProperty(response, 'url', {
+							value: target.href,
+							configurable: true,
+						});
+					} catch {
+						// ignore non-configurable url
+					}
+					resolve(response);
+				});
+			});
+			const onAbort = () => {
+				req.destroy(new Error('Proxy request aborted'));
+			};
+			if (signal) {
+				if (signal.aborted) {
+					onAbort();
+					return;
+				}
+				signal.addEventListener('abort', onAbort, { once: true });
+				req.once('close', () => signal.removeEventListener('abort', onAbort));
+			}
+			req.once('error', (...args: unknown[]) => {
+				tunnelSocket?.destroy();
+				reject(
+					args[0] instanceof Error ? args[0] : new Error(String(args[0])),
+				);
+			});
+			if (bodyBuf) req.write(bodyBuf);
+			req.end();
+		});
+	};
+
+	const proxiedFetch: typeof fetch = async (input, init) => {
+		let currentUrl =
+			typeof input === 'string'
+				? input
+				: input instanceof URL
+					? input.href
+					: input.url;
+		const redirectMode = init?.redirect || 'follow';
+		let currentMethod = (init?.method || 'GET').toUpperCase();
+		const currentHeaders = normalizeInitHeaders(init?.headers);
+		let currentBody = init?.body;
+		for (let hop = 0; hop < 10; hop++) {
+			const res = await doSingleRequest(currentUrl, {
+				...init,
+				method: currentMethod,
+				headers: currentHeaders,
+				body: currentBody,
+				redirect: 'manual',
+			});
+			const location = res.headers.get('location');
+			if (
+				redirectMode === 'follow' &&
+				location &&
+				res.status >= 300 &&
+				res.status < 400
+			) {
+				currentUrl = new URL(location, currentUrl).href;
+				if (
+					res.status === 303 ||
+					((res.status === 301 || res.status === 302) &&
+						currentMethod === 'POST')
+				) {
+					currentMethod = 'GET';
+					currentBody = undefined;
+					delete currentHeaders['content-length'];
+					delete currentHeaders['content-type'];
+				}
+				continue;
+			}
+			return res;
+		}
+		throw new Error('Too many redirects');
+	};
+	return proxiedFetch;
 }
 
 function toArrayBuffer(data: unknown): ArrayBuffer | null {
@@ -421,7 +1034,21 @@ export function attachRemoteWorkerServer(
 	options: RemoteWorkerServerOptions = {},
 ): RemoteSessionStore {
 	const store = options.store ?? new RemoteSessionStore();
-	const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+	const procEnv = getNodeProcess()?.env ?? {};
+	const proxyUrl = (
+		options.proxyUrl ??
+		procEnv.STOMP_REMOTE_PROXY ??
+		procEnv.HTTPS_PROXY ??
+		procEnv.https_proxy ??
+		procEnv.HTTP_PROXY ??
+		procEnv.http_proxy ??
+		procEnv.ALL_PROXY ??
+		procEnv.all_proxy ??
+		''
+	).trim();
+	const fetchImpl =
+		options.fetchImpl ??
+		(proxyUrl ? createProxiedFetch(proxyUrl) : globalThis.fetch);
 	const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
 
 	wss.on(
