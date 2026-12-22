@@ -554,10 +554,44 @@ function neutralizeExecutedScripts(
  * `sessionStorage`, and `document.cookie` are hydrated before client scripts run,
  * while neutralizing scripts already executed during SSR.
  */
+function extractCspScriptNonce(
+	headers: ReadonlyArray<readonly [string, string]> | undefined,
+): string | null {
+	if (!headers?.length) return null;
+	const findNonceInDirectives = (
+		policy: string,
+		target: string,
+	): string | null => {
+		for (const rawDir of policy.split(';')) {
+			const dir = rawDir.trim();
+			if (!dir) continue;
+			const lower = dir.toLowerCase();
+			if (lower === target || lower.startsWith(`${target} `)) {
+				const match = /'nonce-([^']+)'/i.exec(dir);
+				if (match?.[1]) return match[1].trim();
+			}
+		}
+		return null;
+	};
+	for (const [k, v] of headers) {
+		if (k.toLowerCase() !== 'content-security-policy' || !v) continue;
+		const policies = v.split(',');
+		for (const policy of policies) {
+			const nonce =
+				findNonceInDirectives(policy, 'script-src-elem') ??
+				findNonceInDirectives(policy, 'script-src') ??
+				findNonceInDirectives(policy, 'default-src');
+			if (nonce) return nonce;
+		}
+	}
+	return null;
+}
+
 export function injectSwSsrHydrationBootstrap(
 	html: string,
 	state: StateHydratePayload | null,
 	baseUrl?: string,
+	cspNonce?: string | null,
 ): string {
 	if (!state) return html;
 	if (!swCanHydrateSsrState(state)) return html;
@@ -585,8 +619,10 @@ export function injectSwSsrHydrationBootstrap(
 		s: hasSession ? state.storage.sessionStorage : undefined,
 		c: hasCookies ? state.cookies : undefined,
 	});
+	const safeNonce = cspNonce ? cspNonce.replace(/[&"<>]/g, '') : '';
+	const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
 	const bootstrap =
-		`<script data-stomp-ssr-bootstrap="1">(function(d){` +
+		`<script data-stomp-ssr-bootstrap="1"${nonceAttr}>(function(d){` +
 		`if(d.g){for(var k in d.g){try{window[k]=d.g[k];}catch(e){}}}` +
 		`var ls=window['local'+'Storage'];if(d.l&&ls){for(var k in d.l){try{ls.setItem(k,d.l[k]);}catch(e){}}}` +
 		`var ss=window['session'+'Storage'];if(d.s&&ss){for(var k in d.s){try{ss.setItem(k,d.s[k]);}catch(e){}}}` +
@@ -1239,10 +1275,12 @@ export class SwEdgeBundleManager {
 			}
 			const finalTargetUrl =
 				snapPayload.finalUrl || snap.entry.finalUrl || opts.url.href;
+			const cspNonce = extractCspScriptNonce(snap.entry.headers);
 			const hydratedHtml = injectSwSsrHydrationBootstrap(
 				snapPayload.html,
 				state,
 				finalTargetUrl,
+				cspNonce,
 			);
 			await emitResolvedHtmlEntry(
 				snap.entry,
