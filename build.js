@@ -360,6 +360,9 @@ const common = {
 		// (src/version.ts DOCUMENT, DOCUMENT_FULL: see `bundles` below)
 		'process.env.STOMP_DOCUMENT': '""',
 		'process.env.STOMP_DOCUMENT_FULL': '""',
+		// (src/version.ts WORKER, WORKER_FULL: see `bundles` below)
+		'process.env.STOMP_WORKER': '""',
+		'process.env.STOMP_WORKER_FULL': '""',
 		// (src/version.ts TRANSPORT_WORKER, REWRITE_WORKER, BLOCKER and the
 		// frames': see `bundles` below)
 		'process.env.STOMP_TRANSPORT_WORKER': '""',
@@ -1847,8 +1850,9 @@ const pooledNames = {
 	},
 };
 
-/** the document bundles, built before the others (`bundles`) */
+/** the document and worker inject bundles, built before the others (`bundles`) */
 const DOCUMENT_BUNDLES = ['injectDocument', 'injectDocumentFull'];
+const WORKER_BUNDLES = ['injectWorker', 'injectWorkerFull'];
 /**
  * the workers the controller starts by the hash of their bytes, built after
  * the document bundles and before the bundles that name them
@@ -2121,6 +2125,7 @@ const bundles = (
 	core = library,
 	documents = {},
 	files = {},
+	workers = {},
 ) =>
 	builds.map((options) => ({
 		...common,
@@ -2134,6 +2139,10 @@ const bundles = (
 			),
 			'process.env.STOMP_DOCUMENT_FULL': JSON.stringify(
 				documents.injectDocumentFull ?? '',
+			),
+			'process.env.STOMP_WORKER': JSON.stringify(workers.injectWorker ?? ''),
+			'process.env.STOMP_WORKER_FULL': JSON.stringify(
+				workers.injectWorkerFull ?? '',
 			),
 			'process.env.STOMP_TRANSPORT_WORKER': JSON.stringify(
 				files.transportWorker ?? '',
@@ -2362,20 +2371,29 @@ if (dev) {
 		if (options.plugins.includes(deferredTable))
 			checkDeferred(result.metafile, Object.keys(options.entryPoints)[0]);
 	};
-	// the document bundles first: the bundles that name them (the service
-	// worker's shells, the controller's warm fetch) ask for each by the hash
-	// of its bytes (src/version.ts DOCUMENT), and a document bundle names the
-	// file it was loaded from (src/routeURL.ts ownDocumentBundle)
-	const isDocument = (options) =>
-		DOCUMENT_BUNDLES.includes(Object.keys(options.entryPoints)[0]);
+	// the worker bundles first (no dependency on document hashes), then the
+	// document bundles (which name injectWorkerJS by its hash): the service
+	// worker and controllers ask for each by the hash of its bytes
+	const isWorker = (options) =>
+		WORKER_BUNDLES.includes(Object.keys(options.entryPoints)[0]);
 	await Promise.all(
-		bundles(library, generation, core).filter(isDocument).map(run),
+		bundles(library, generation, core).filter(isWorker).map(run),
 	);
 	const hashOf = async (path) =>
 		createHash('sha256')
 			.update(await readFile(path))
 			.digest('hex')
 			.slice(0, 16);
+	const workers = {};
+	for (const name of WORKER_BUNDLES)
+		workers[name] = await hashOf(`dist/${name}.js`);
+	const isDocument = (options) =>
+		DOCUMENT_BUNDLES.includes(Object.keys(options.entryPoints)[0]);
+	await Promise.all(
+		bundles(library, generation, core, {}, {}, workers)
+			.filter(isDocument)
+			.map(run),
+	);
 	const documents = {};
 	for (const name of DOCUMENT_BUNDLES)
 		documents[name] = await hashOf(`dist/${name}.js`);
@@ -2387,7 +2405,7 @@ if (dev) {
 	const isNamedWorker = (options) =>
 		NAMED_WORKERS.includes(Object.keys(options.entryPoints)[0]);
 	await Promise.all(
-		bundles(library, generation, core, documents)
+		bundles(library, generation, core, documents, {}, workers)
 			.filter(isNamedWorker)
 			.map(run),
 	);
@@ -2401,7 +2419,7 @@ if (dev) {
 		NAMED_FRAMES.includes(Object.keys(options.entryPoints)[0]);
 	for (const name of NAMED_FRAMES) {
 		await Promise.all(
-			bundles(library, generation, core, documents, files)
+			bundles(library, generation, core, documents, files, workers)
 				.filter((options) => Object.keys(options.entryPoints)[0] === name)
 				.map(run),
 		);
@@ -2409,9 +2427,10 @@ if (dev) {
 	}
 	files.controllerFrameHtml = await hashOf('dist/controllerFrame.html');
 	await Promise.all(
-		bundles(library, generation, core, documents, files)
+		bundles(library, generation, core, documents, files, workers)
 			.filter(
 				(options) =>
+					!isWorker(options) &&
 					!isDocument(options) &&
 					!isNamedWorker(options) &&
 					!isNamedFrame(options),

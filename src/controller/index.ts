@@ -6531,14 +6531,19 @@ export class StompController extends EventTarget {
 	#openShadowDiskCache(): Promise<Cache | null> {
 		if (this.#shadowDiskCachePromise) return this.#shadowDiskCachePromise;
 		if (typeof caches === 'undefined' || typeof caches.open !== 'function') {
+			this.#shadowManifestReady = Promise.resolve();
 			this.#shadowDiskCachePromise = Promise.resolve(null);
 			return this.#shadowDiskCachePromise;
 		}
+		let resolveManifest!: () => void;
+		this.#shadowManifestReady = new Promise<void>((resolve) => {
+			resolveManifest = resolve;
+		});
 		this.#shadowDiskCachePromise = caches
 			.open('stomp-shadow-http-v1')
 			.then((cache) => {
 				if (cache) {
-					this.#shadowManifestReady = cache
+					cache
 						.keys()
 						.then((reqs) => {
 							for (const req of reqs) {
@@ -6547,11 +6552,19 @@ export class StompController extends EventTarget {
 						})
 						.catch(() => {
 							// ignore hydration errors
+						})
+						.finally(() => {
+							resolveManifest();
 						});
+				} else {
+					resolveManifest();
 				}
 				return cache;
 			})
-			.catch(() => null);
+			.catch(() => {
+				resolveManifest();
+				return null;
+			});
 		return this.#shadowDiskCachePromise;
 	}
 	#storeShadowMemCache(
@@ -8587,95 +8600,102 @@ export class StompController extends EventTarget {
 				: {}),
 			edgeBundle:
 				options.edgeBundle === undefined
-					? {
-							enabled: true,
-							endpoint: '/_pb',
-							readyState: this.#quickLoad,
-							cacheManifest: this.#shadowCacheManifest,
-							readyPromise: this.#shadowManifestReady ?? undefined,
-							onSubresourceCached: (
-								url,
-								status,
-								contentType,
-								headers,
-								body,
-							) => {
-								const headerMap: Record<string, string> = {};
-								let hasSetCookie = false;
-								for (const [k, v] of headers) {
-									const lower = k.toLowerCase();
-									if (lower === 'set-cookie') hasSetCookie = true;
-									headerMap[lower] = v;
-								}
-								if (contentType && !headerMap['content-type']) {
-									headerMap['content-type'] = contentType;
-								}
-								const cc = String(
-									headerMap['cache-control'] ?? '',
-								).toLowerCase();
-								if (
-									hasSetCookie ||
-									cc.includes('no-store') ||
-									cc.includes('private') ||
-									cc.includes('no-cache')
-								) {
-									return;
-								}
-								let ttlMs = 5 * 60_000;
-								const maxAgeMatch = /max-age=(\d+)/.exec(cc);
-								if (maxAgeMatch) {
-									const parsedAge = Number(maxAgeMatch[1]);
-									if (Number.isFinite(parsedAge) && parsedAge > 0) {
-										ttlMs = Math.min(parsedAge * 1000, 60 * 60_000);
-									}
-								}
-								const copied = new Uint8Array(body.byteLength);
-								copied.set(body);
-								this.#storeShadowMemCache(
+					? (() => {
+							void this.#openShadowDiskCache();
+							return {
+								enabled: true,
+								endpoint: '/_pb',
+								readyState: this.#quickLoad,
+								cacheManifest: this.#shadowCacheManifest,
+								readyPromise: this.#shadowManifestReady ?? undefined,
+								onSubresourceCached: (
 									url,
-									{
-										status,
-										statusText: 'OK',
+									status,
+									contentType,
+									headers,
+									body,
+								) => {
+									const headerMap: Record<string, string> = {};
+									let hasSetCookie = false;
+									for (const [k, v] of headers) {
+										const lower = k.toLowerCase();
+										if (lower === 'set-cookie') hasSetCookie = true;
+										headerMap[lower] = v;
+									}
+									if (contentType && !headerMap['content-type']) {
+										headerMap['content-type'] = contentType;
+									}
+									const cc = String(
+										headerMap['cache-control'] ?? '',
+									).toLowerCase();
+									if (
+										hasSetCookie ||
+										cc.includes('no-store') ||
+										cc.includes('private') ||
+										cc.includes('no-cache')
+									) {
+										return;
+									}
+									let ttlMs = 5 * 60_000;
+									const maxAgeMatch = /max-age=(\d+)/.exec(cc);
+									if (maxAgeMatch) {
+										const parsedAge = Number(maxAgeMatch[1]);
+										if (Number.isFinite(parsedAge) && parsedAge > 0) {
+											ttlMs = Math.min(parsedAge * 1000, 60 * 60_000);
+										}
+									}
+									const copied = new Uint8Array(body.byteLength);
+									copied.set(body);
+									this.#storeShadowMemCache(
 										url,
-										headers: headerMap,
-										body: copied,
-									},
-									ttlMs,
-								);
-								void this.#openShadowDiskCache()
-									.then((disk) => {
-										if (!disk) return;
-										const storeHeaders = new Headers(headerMap);
-										storeHeaders.set(
-											'x-stomp-expires',
-											String(Date.now() + ttlMs),
-										);
-										return disk.put(
+										{
+											status,
+											statusText: 'OK',
 											url,
-											new Response(copied, {
-												status,
-												statusText: 'OK',
-												headers: storeHeaders,
-											}),
-										);
-									})
-									.catch(() => {
-										// ignore disk cache write errors
-									});
-							},
-						}
+											headers: headerMap,
+											body: copied,
+										},
+										ttlMs,
+									);
+									void this.#openShadowDiskCache()
+										.then((disk) => {
+											if (!disk) return;
+											const storeHeaders = new Headers(headerMap);
+											storeHeaders.set(
+												'x-stomp-expires',
+												String(Date.now() + ttlMs),
+											);
+											return disk.put(
+												url,
+												new Response(copied, {
+													status,
+													statusText: 'OK',
+													headers: storeHeaders,
+												}),
+											);
+										})
+										.catch(() => {
+											// ignore disk cache write errors
+										});
+								},
+							};
+						})()
 					: options.edgeBundle instanceof EdgeBundleClient
 						? options.edgeBundle
-						: {
-								...options.edgeBundle,
-								cacheManifest:
-									options.edgeBundle.cacheManifest ?? this.#shadowCacheManifest,
-								readyPromise:
-									options.edgeBundle.readyPromise ??
-									this.#shadowManifestReady ??
-									undefined,
-								readyState: options.edgeBundle.readyState ?? this.#quickLoad,
-							},
+						: (() => {
+								void this.#openShadowDiskCache();
+								return {
+									...options.edgeBundle,
+									cacheManifest:
+										options.edgeBundle.cacheManifest ??
+										this.#shadowCacheManifest,
+									readyPromise:
+										options.edgeBundle.readyPromise ??
+										this.#shadowManifestReady ??
+										undefined,
+									readyState: options.edgeBundle.readyState ?? this.#quickLoad,
+								};
+							})(),
 			getRequestCookies: options.getRequestCookies ?? readRequestCookies,
 			getDocumentCookies: options.getDocumentCookies ?? readDocumentCookies,
 			onSetCookies: options.onSetCookies ?? applyShadowSetCookies,

@@ -697,6 +697,14 @@ export default function cloneRawNode(
 					// an HTML one: re-created, it ran the moment the markup landed,
 					// which no browser does, and ran as the page wrote it
 					if (!runScripts && isScriptElement(d[0])) {
+						// Read the original nonce before nativeAdoptNode moves the
+						// script into the CSP-enforced document, where Chromium's
+						// HideNoncedAttribute wipes the content attribute to "".
+						const origNonce = Reflect.apply(
+							nativeGetAttribute,
+							d[0] as Element,
+							['nonce'],
+						) as string | null;
 						// (by the browser's own adoptNode: the hooked one routes a
 						// node of another document, which the copy does below)
 						const script = Reflect.apply(nativeAdoptNode, document, [
@@ -713,10 +721,11 @@ export default function cloneRawNode(
 						asParsed(script, () => {
 							for (const attribute of script.getAttributeNames())
 								try {
-									script.setAttribute(
-										attribute,
-										script.getAttribute(attribute)!,
-									);
+									const value =
+										attribute === 'nonce' && origNonce
+											? origNonce
+											: script.getAttribute(attribute)!;
+									script.setAttribute(attribute, value);
 								} catch (error) {
 									// a name only the parser makes (copyAttribute) stays as
 									// the parser set it

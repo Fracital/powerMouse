@@ -4095,9 +4095,10 @@ export default class DocumentClient extends Client {
 				shouldRewriteScript(script);
 			if (judgedThere) {
 				Reflect.apply(nativeSetAttribute, script, [PARSED_MARK(), '']);
-				const origNonce = Reflect.apply(nativeGetAttribute, script, [
-					'nonce',
-				]) as string | null;
+				const origNonce =
+					nonceOf(script) ||
+					(Reflect.apply(nativeGetAttribute, script, ['nonce']) as
+						string | null);
 				if (origNonce)
 					Reflect.apply(nativeSetAttribute, script, [
 						PARSED_NONCE(),

@@ -84,6 +84,12 @@ export const DOCUMENT: string =
 /** as DOCUMENT, for injectDocumentFull (the aes and base64 codecs') */
 export const DOCUMENT_FULL: string =
 	(process.env.STOMP_DOCUMENT_FULL as string | undefined) || '';
+/** as DOCUMENT, for injectWorker (the crypto-free worker bundle) */
+export const WORKER: string =
+	(process.env.STOMP_WORKER as string | undefined) || '';
+/** as DOCUMENT, for injectWorkerFull (the aes and base64 codecs') */
+export const WORKER_FULL: string =
+	(process.env.STOMP_WORKER_FULL as string | undefined) || '';
 
 /**
  * The name the light rewriter library asset assigns its factory to (build.js

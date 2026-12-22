@@ -9,7 +9,15 @@ import {
 import { splitIntegrityMark } from './sri';
 import StompURL, { openFragment, sealedFragmentText } from './StompURL';
 import { withQuery } from './urlShape';
-import { BUILD, CORE, DOCUMENT, DOCUMENT_FULL, LIBRARY } from './version';
+import {
+	BUILD,
+	CORE,
+	DOCUMENT,
+	DOCUMENT_FULL,
+	LIBRARY,
+	WORKER,
+	WORKER_FULL,
+} from './version';
 import { decodeLinkRoute, LINK_SEGMENT } from './visited';
 
 export { openFragment, sealedFragmentText };
@@ -486,9 +494,18 @@ export function extensionsRuntimeJS(url: StompURL, config?: Config) {
 	return `${assetBase(url, config)}${assetName(config?.assets, 'extensionsRuntime')}`;
 }
 
+export function injectWorkerFile(config?: Config) {
+	const full = cryptoInject(config);
+	const name = assetName(
+		config?.assets,
+		full ? 'injectWorkerFull' : 'injectWorker',
+	);
+	const hash = full ? WORKER_FULL : WORKER;
+	return hash ? `${name}?${encodeURIComponent(hash)}` : name;
+}
+
 export function injectWorkerJS(url: StompURL, config?: Config) {
-	const key = cryptoInject(config) ? 'injectWorkerFull' : 'injectWorker';
-	return `${assetBase(url, config)}${assetName(config?.assets, key)}`;
+	return `${assetBase(url, config)}${injectWorkerFile(config)}`;
 }
 
 /**

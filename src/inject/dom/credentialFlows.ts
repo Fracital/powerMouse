@@ -971,6 +971,8 @@ export function identityFlow({
 export interface GuardContext {
 	/** the document's host, a domain (a document on an address needs no guard) */
 	documentHost: string;
+	/** the proxied site's hostname (lowercase), so site-scoped rpIds decline instead of raising SecurityError */
+	siteHost?: string;
 	PagePromise: PromiseConstructor;
 	PageDOMException: typeof DOMException;
 	domException: (message: string, name: string) => DOMException;
@@ -983,10 +985,12 @@ export interface GuardContext {
  */
 export function relyingPartyGuard({
 	documentHost,
+	siteHost,
 	PagePromise,
 	PageDOMException,
 	domException,
 }: GuardContext) {
+	const siteLow = (siteHost ?? '').toLowerCase();
 	// WebAuthn cannot work through an origin-rewriting proxy: the browser
 	// checks a request's relying party id against the proxy's one real
 	// origin and would sign that origin, which every proxied site shares,
@@ -1049,7 +1053,15 @@ export function relyingPartyGuard({
 	const validRpId = (id: string): boolean => {
 		const low = id.toLowerCase();
 		if (low === documentHost) return true;
-		return low.includes('.') && documentHost.endsWith(`.${low}`);
+		if (low.includes('.') && documentHost.endsWith(`.${low}`)) return true;
+		if (
+			siteLow &&
+			!siteLow.startsWith('[') &&
+			!/^\d+\.\d+\.\d+\.\d+$/.test(siteLow) &&
+			(low === siteLow || (low.includes('.') && siteLow.endsWith(`.${low}`)))
+		)
+			return true;
+		return false;
 	};
 	/**
 	 * `value` with the member at `path` read through `pin`: the page's
