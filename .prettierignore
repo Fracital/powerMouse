@@ -1,11 +1,21 @@
 /node_modules
 /dist
+/dist-demo
+/build
+/lib
 # Local, untracked Git worktrees have their own changes and formatting state.
 /.worktrees
+/worktrees
+# Rust build outputs (never source)
+/rust/target
+/rust/**/target
+/rust/patched
+/native/stomp-desktop/target
 # the vibeOS submodule keeps its own formatting (docs/vibeos.md)
 /vendor
 /package-lock.json
 /test/out
+/test/pages
 # deploy/tor-js/build.sh's output (tor-js's own build)
 /deploy/tor-js/out
 /deploy/tor-js/out-upstream
@@ -27,6 +37,7 @@ test/pages/vendor-*.js
 # benchmark output and the contenders bench/setup.mjs builds
 /bench/results
 /bench/.contenders
+/bench/fixtures
 # lockfiles the bench adapters pin for the contenders they install
 bench/contenders/**/package-lock.json
 /assets/adblock-resources.json

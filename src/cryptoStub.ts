@@ -22,7 +22,6 @@ const unavailable = (): never => {
 	);
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const stub: any = new Proxy(function () {}, {
 	get: unavailable,
 	apply: unavailable,

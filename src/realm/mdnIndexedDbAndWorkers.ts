@@ -3652,9 +3652,7 @@ export class VirtualMessagePort extends VirtualEventTarget {
 			? transferOrOptions
 			: transferOrOptions !== null &&
 				  typeof transferOrOptions === 'object' &&
-				  Array.isArray(
-						(transferOrOptions as { transfer?: unknown }).transfer,
-					)
+				  Array.isArray((transferOrOptions as { transfer?: unknown }).transfer)
 				? (transferOrOptions as { transfer: readonly unknown[] }).transfer
 				: [];
 		const ports: VirtualMessagePort[] = [];

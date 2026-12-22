@@ -134,7 +134,6 @@ async function build(options) {
  * a file the build id does not cover could change while the id stays
  */
 function checkInputs() {
-	const root = resolve('.');
 	const covered = BUILD_INPUTS.map((path) => resolve(path));
 	const outside = [];
 	for (const input of readInputs) {
@@ -142,9 +141,9 @@ function checkInputs() {
 		// by its sourcefile: text the build made from its inputs, no file)
 		if (/^[\w-]+:/.test(input) || !existsSync(resolve(input))) continue;
 		const resolved = resolve(input);
-		if (relative(root, resolved).split(sep)[0] === 'node_modules') continue;
+		if (resolved.split(sep).includes('node_modules')) continue;
 		const file = realpathSync(resolved);
-		if (relative(root, file).split(sep)[0] === 'node_modules') continue;
+		if (file.split(sep).includes('node_modules')) continue;
 		if (
 			!covered.some((path) => file === path || file.startsWith(`${path}${sep}`))
 		)

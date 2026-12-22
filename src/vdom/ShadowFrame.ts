@@ -7796,9 +7796,9 @@ export class ShadowFrame {
 			Boolean(srcdoc);
 		const useRemoteChild = Boolean(
 			this.remoteChildPool &&
-				this.remoteWorkerUrl &&
-				!isBlankOrSrcdocChild &&
-				this.children.size < 6,
+			this.remoteWorkerUrl &&
+			!isBlankOrSrcdocChild &&
+			this.children.size < 6,
 		);
 		const childPool = useRemoteChild ? this.remoteChildPool! : this.pool;
 		const childHandle = useRemoteChild
@@ -8415,7 +8415,10 @@ export class ShadowFrame {
 					activeRemoteHandle = returnHandle;
 					const returnWorker = returnPool.getWorker(returnTabId);
 					if (returnWorker) {
-						const sendRemoteChild = (op: WireOpcode, payload: unknown): void => {
+						const sendRemoteChild = (
+							op: WireOpcode,
+							payload: unknown,
+						): void => {
 							try {
 								const frame = encodeWireFrame(op, payload);
 								returnHandle.postMessage(frame, [frame]);

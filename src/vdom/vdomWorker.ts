@@ -7599,8 +7599,7 @@ export class VdomWorkerRuntime {
 			this.isParsingHtml = false;
 		}
 		const heapResumable = Boolean(
-			this.pendingSsrState &&
-				hasResumableHeapState(this.pendingSsrState.heap),
+			this.pendingSsrState && hasResumableHeapState(this.pendingSsrState.heap),
 		);
 		if (this.pendingSsrState) {
 			const toHydrate = this.pendingSsrState;

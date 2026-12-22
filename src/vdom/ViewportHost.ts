@@ -623,8 +623,7 @@ const SAFE_TAGS = new Set([
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
 
-const STOMP_BASE_HEADER_RE =
-	/^\s*\/\*@vdom-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
+const STOMP_BASE_HEADER_RE = /^\s*\/\*@vdom-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
 const STOMP_SR_HEADER_RE = /^\s*\/\*@vdom-sr:(\d+)\*\//;
 
 const ATTACH_SHADOW_STANDARD_TAGS = new Set([
@@ -9252,7 +9251,9 @@ export class ViewportHost {
 			rawEvent.preventDefault();
 		}
 		const elementTarget =
-			rawTarget?.nodeType === 3 ? (rawTarget.parentNode ?? rawTarget) : rawTarget;
+			rawTarget?.nodeType === 3
+				? (rawTarget.parentNode ?? rawTarget)
+				: rawTarget;
 		const nodeId = this.findNodeId(elementTarget);
 		if (type === 'pointerdown' || type === 'mousedown') {
 			this.lastInteractionAtMs = Date.now();

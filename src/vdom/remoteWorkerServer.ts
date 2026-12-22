@@ -738,12 +738,7 @@ async function openHttpConnectTunnel(
 	const signal = hs.signal;
 	let socket: NodeSocketLike | null = null;
 	try {
-		socket = await connectTcp(
-			proxy.hostname,
-			proxyPort,
-			proxyUseTls,
-			signal,
-		);
+		socket = await connectTcp(proxy.hostname, proxyPort, proxyUseTls, signal);
 		const activeSocket = socket;
 		const authHeader =
 			proxy.username || proxy.password
@@ -1689,134 +1684,136 @@ export function attachRemoteWorkerServer(
 										return;
 									}
 									if (kind === 'LOCAL_STORAGE_CHANGE') {
-									const lsOrigin =
-										typeof p.origin === 'string' && p.origin
-											? p.origin
-											: safeOriginOf(activeUrl);
-									session.setStorageItem(
-										'local',
-										lsOrigin,
-										typeof p.key === 'string' ? p.key : null,
-										typeof p.value === 'string' ? p.value : null,
-									);
-									sendToClient(buf);
-									return;
-								}
-								if (kind === 'SESSION_STORAGE_CHANGE') {
-									const ssOrigin =
-										typeof p.origin === 'string' && p.origin
-											? p.origin
-											: safeOriginOf(activeUrl);
-									session.setStorageItem(
-										'session',
-										ssOrigin,
-										typeof p.key === 'string' ? p.key : null,
-										typeof p.value === 'string' ? p.value : null,
-									);
-									sendToClient(buf);
-									return;
-								}
-								if (kind === 'FETCH_RESOURCE') {
-									const requestId = Number(p.requestId);
-									const targetUrl = String(p.url || '');
-									const method = String(p.method || 'GET').toUpperCase();
-									const headers =
-										p.headers && typeof p.headers === 'object'
-											? (p.headers as Record<string, string>)
-											: undefined;
-									const body =
-										typeof p.body === 'string' || p.body instanceof Uint8Array
-											? (p.body as BodyInit)
-											: undefined;
-									void runServerFetch(targetUrl, { method, headers, body })
-										.then(async (res) => {
-											if (closed) return;
-											if (!res.ok) {
-												throw new Error(`HTTP ${res.status} for ${targetUrl}`);
-											}
-											const text = await res.text();
-											if (closed) return;
-											runtime.handleMessage(
-												encodeWireFrame(WIRE_OP.CUSTOM, {
-													kind: 'FETCH_RESOURCE_RESULT',
-													type: 'FETCH_RESOURCE_RESULT',
-													tabId: activeTabId,
-													requestId,
-													ok: true,
-													text,
-												}),
-											);
-										})
-										.catch((err) => {
-											if (closed) return;
-											runtime.handleMessage(
-												encodeWireFrame(WIRE_OP.CUSTOM, {
-													kind: 'FETCH_RESOURCE_RESULT',
-													type: 'FETCH_RESOURCE_RESULT',
-													tabId: activeTabId,
-													requestId,
-													ok: false,
-													error: formatFetchError(err),
-												}),
-											);
-										});
-									return;
-								}
-								if (kind === 'FETCH_BINARY_RESOURCE') {
-									const requestId = Number(p.requestId);
-									const targetUrl = String(p.url || '');
-									const method = String(p.method || 'GET').toUpperCase();
-									const headers =
-										p.headers && typeof p.headers === 'object'
-											? (p.headers as Record<string, string>)
-											: undefined;
-									const body =
-										typeof p.body === 'string' || p.body instanceof Uint8Array
-											? (p.body as BodyInit)
-											: undefined;
-									void runServerFetch(targetUrl, { method, headers, body })
-										.then(async (res) => {
-											if (closed) return;
-											const ab = await res.arrayBuffer();
-											if (closed) return;
-											const hdrObj: Record<string, string> = {};
-											res.headers.forEach((val, key) => {
-												hdrObj[key.toLowerCase()] = val;
+										const lsOrigin =
+											typeof p.origin === 'string' && p.origin
+												? p.origin
+												: safeOriginOf(activeUrl);
+										session.setStorageItem(
+											'local',
+											lsOrigin,
+											typeof p.key === 'string' ? p.key : null,
+											typeof p.value === 'string' ? p.value : null,
+										);
+										sendToClient(buf);
+										return;
+									}
+									if (kind === 'SESSION_STORAGE_CHANGE') {
+										const ssOrigin =
+											typeof p.origin === 'string' && p.origin
+												? p.origin
+												: safeOriginOf(activeUrl);
+										session.setStorageItem(
+											'session',
+											ssOrigin,
+											typeof p.key === 'string' ? p.key : null,
+											typeof p.value === 'string' ? p.value : null,
+										);
+										sendToClient(buf);
+										return;
+									}
+									if (kind === 'FETCH_RESOURCE') {
+										const requestId = Number(p.requestId);
+										const targetUrl = String(p.url || '');
+										const method = String(p.method || 'GET').toUpperCase();
+										const headers =
+											p.headers && typeof p.headers === 'object'
+												? (p.headers as Record<string, string>)
+												: undefined;
+										const body =
+											typeof p.body === 'string' || p.body instanceof Uint8Array
+												? (p.body as BodyInit)
+												: undefined;
+										void runServerFetch(targetUrl, { method, headers, body })
+											.then(async (res) => {
+												if (closed) return;
+												if (!res.ok) {
+													throw new Error(
+														`HTTP ${res.status} for ${targetUrl}`,
+													);
+												}
+												const text = await res.text();
+												if (closed) return;
+												runtime.handleMessage(
+													encodeWireFrame(WIRE_OP.CUSTOM, {
+														kind: 'FETCH_RESOURCE_RESULT',
+														type: 'FETCH_RESOURCE_RESULT',
+														tabId: activeTabId,
+														requestId,
+														ok: true,
+														text,
+													}),
+												);
+											})
+											.catch((err) => {
+												if (closed) return;
+												runtime.handleMessage(
+													encodeWireFrame(WIRE_OP.CUSTOM, {
+														kind: 'FETCH_RESOURCE_RESULT',
+														type: 'FETCH_RESOURCE_RESULT',
+														tabId: activeTabId,
+														requestId,
+														ok: false,
+														error: formatFetchError(err),
+													}),
+												);
 											});
-											runtime.handleMessage(
-												encodeWireFrame(WIRE_OP.CUSTOM, {
-													kind: 'FETCH_BINARY_RESOURCE_RESULT',
-													type: 'FETCH_BINARY_RESOURCE_RESULT',
-													tabId: activeTabId,
-													requestId,
-													ok: true,
-													status: res.status,
-													statusText: res.statusText || 'OK',
-													url: res.url || targetUrl,
-													headers: hdrObj,
-													body: new Uint8Array(ab),
-												}),
-											);
-										})
-										.catch((err) => {
-											if (closed) return;
-											runtime.handleMessage(
-												encodeWireFrame(WIRE_OP.CUSTOM, {
-													kind: 'FETCH_BINARY_RESOURCE_RESULT',
-													type: 'FETCH_BINARY_RESOURCE_RESULT',
-													tabId: activeTabId,
-													requestId,
-													ok: false,
-													error: formatFetchError(err),
-												}),
-											);
-										});
-									return;
+										return;
+									}
+									if (kind === 'FETCH_BINARY_RESOURCE') {
+										const requestId = Number(p.requestId);
+										const targetUrl = String(p.url || '');
+										const method = String(p.method || 'GET').toUpperCase();
+										const headers =
+											p.headers && typeof p.headers === 'object'
+												? (p.headers as Record<string, string>)
+												: undefined;
+										const body =
+											typeof p.body === 'string' || p.body instanceof Uint8Array
+												? (p.body as BodyInit)
+												: undefined;
+										void runServerFetch(targetUrl, { method, headers, body })
+											.then(async (res) => {
+												if (closed) return;
+												const ab = await res.arrayBuffer();
+												if (closed) return;
+												const hdrObj: Record<string, string> = {};
+												res.headers.forEach((val, key) => {
+													hdrObj[key.toLowerCase()] = val;
+												});
+												runtime.handleMessage(
+													encodeWireFrame(WIRE_OP.CUSTOM, {
+														kind: 'FETCH_BINARY_RESOURCE_RESULT',
+														type: 'FETCH_BINARY_RESOURCE_RESULT',
+														tabId: activeTabId,
+														requestId,
+														ok: true,
+														status: res.status,
+														statusText: res.statusText || 'OK',
+														url: res.url || targetUrl,
+														headers: hdrObj,
+														body: new Uint8Array(ab),
+													}),
+												);
+											})
+											.catch((err) => {
+												if (closed) return;
+												runtime.handleMessage(
+													encodeWireFrame(WIRE_OP.CUSTOM, {
+														kind: 'FETCH_BINARY_RESOURCE_RESULT',
+														type: 'FETCH_BINARY_RESOURCE_RESULT',
+														tabId: activeTabId,
+														requestId,
+														ok: false,
+														error: formatFetchError(err),
+													}),
+												);
+											});
+										return;
+									}
+									if (kind === 'FETCH_STREAM_ABORT') {
+										return;
+									}
 								}
-								if (kind === 'FETCH_STREAM_ABORT') {
-									return;
-								}
-							}
 							} catch {
 								// forward unparsed binary frame verbatim
 							}
@@ -1850,7 +1847,10 @@ export function attachRemoteWorkerServer(
 				const tabId = String(payload.tabId || activeTabId);
 				const targetUrl = String(payload.url || '');
 				const navOrigin = safeOriginOf(targetUrl);
-				if (typeof payload.initialCookies === 'string' && payload.initialCookies) {
+				if (
+					typeof payload.initialCookies === 'string' &&
+					payload.initialCookies
+				) {
 					for (const part of payload.initialCookies.split(';')) {
 						const trimmed = part.trim();
 						if (trimmed && trimmed.includes('=')) {
@@ -1890,10 +1890,10 @@ export function attachRemoteWorkerServer(
 					typeof payload.body === 'string' || payload.body instanceof Uint8Array
 						? (payload.body as BodyInit)
 						: undefined;
-					const myGen = ++navGeneration;
-					activeNavController?.abort();
-					activeNavController = new AbortController();
-					activeTabId = tabId;
+				const myGen = ++navGeneration;
+				activeNavController?.abort();
+				activeNavController = new AbortController();
+				activeTabId = tabId;
 				rafDetector.reset(tabId);
 				migratedTabs.delete(tabId);
 				for (const sock of upstreamSockets.values()) {
@@ -2010,89 +2010,97 @@ export function attachRemoteWorkerServer(
 				if (inOp === WIRE_OP.INIT || inOp === WIRE_OP.CUSTOM) {
 					try {
 						const decoded = decodeWireFrame(buf);
-					if (
-						decoded.opcode === WIRE_OP.INIT &&
-						decoded.payload &&
-						typeof decoded.payload === 'object'
-					) {
-						const p = decoded.payload as Record<string, unknown>;
-						if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
-						if (typeof p.url === 'string' && p.url) activeUrl = p.url;
-						if (p.hostEnv && typeof p.hostEnv === 'object') {
-							const incoming = p.hostEnv as RemoteHostEnv;
-							if (
-								typeof incoming.userAgent === 'string' &&
-								incoming.userAgent
-							) {
-								hostEnv.userAgent = normalizeRemoteUA(incoming.userAgent);
+						if (
+							decoded.opcode === WIRE_OP.INIT &&
+							decoded.payload &&
+							typeof decoded.payload === 'object'
+						) {
+							const p = decoded.payload as Record<string, unknown>;
+							if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
+							if (typeof p.url === 'string' && p.url) activeUrl = p.url;
+							if (p.hostEnv && typeof p.hostEnv === 'object') {
+								const incoming = p.hostEnv as RemoteHostEnv;
+								if (
+									typeof incoming.userAgent === 'string' &&
+									incoming.userAgent
+								) {
+									hostEnv.userAgent = normalizeRemoteUA(incoming.userAgent);
+								}
+								if (
+									typeof incoming.language === 'string' &&
+									incoming.language
+								) {
+									hostEnv.language = incoming.language;
+								}
+								if (Array.isArray(incoming.languages)) {
+									hostEnv.languages = incoming.languages.map(String);
+								}
+								if (
+									typeof incoming.platform === 'string' &&
+									incoming.platform
+								) {
+									hostEnv.platform = incoming.platform;
+								}
+								if (
+									incoming.userAgentData &&
+									typeof incoming.userAgentData === 'object'
+								) {
+									hostEnv.userAgentData = incoming.userAgentData;
+								}
 							}
-							if (typeof incoming.language === 'string' && incoming.language) {
-								hostEnv.language = incoming.language;
+							const origin = safeOriginOf(activeUrl);
+							const seeded = {
+								...p,
+								initialCookies:
+									session.getDocumentCookies(activeUrl) ||
+									(typeof p.initialCookies === 'string'
+										? p.initialCookies
+										: ''),
+								initialLocalStorage: origin
+									? {
+											...(p.initialLocalStorage &&
+											typeof p.initialLocalStorage === 'object'
+												? (p.initialLocalStorage as Record<string, string>)
+												: {}),
+											...session.getOriginStorage('local', origin),
+										}
+									: p.initialLocalStorage,
+							};
+							runtime.handleMessage(encodeWireFrame(WIRE_OP.INIT, seeded));
+							return;
+						}
+						if (
+							decoded.opcode === WIRE_OP.CUSTOM &&
+							decoded.payload &&
+							typeof decoded.payload === 'object'
+						) {
+							const p = decoded.payload as Record<string, unknown>;
+							const kind = String(p.kind || p.type || '');
+							if (kind === 'REMOTE_NAVIGATE') {
+								void handleRemoteNavigate(p);
+								return;
 							}
-							if (Array.isArray(incoming.languages)) {
-								hostEnv.languages = incoming.languages.map(String);
+							if (kind === 'REMOTE_WORKER_SPAWN') {
+								spawnRemoteWorker(p, 'worker');
+								return;
 							}
-							if (typeof incoming.platform === 'string' && incoming.platform) {
-								hostEnv.platform = incoming.platform;
+							if (kind === 'REMOTE_WORKER_POST') {
+								workerHost.postToWorker(String(p.workerId || ''), p.data);
+								return;
 							}
-							if (
-								incoming.userAgentData &&
-								typeof incoming.userAgentData === 'object'
-							) {
-								hostEnv.userAgentData = incoming.userAgentData;
+							if (kind === 'REMOTE_WORKER_TERMINATE') {
+								workerHost.terminateWorker(String(p.workerId || ''));
+								return;
+							}
+							if (kind === 'REMOTE_SW_REGISTER') {
+								spawnRemoteWorker(p, 'service-worker');
+								return;
+							}
+							if (kind === 'REMOTE_SW_POST') {
+								workerHost.postToWorker(String(p.workerId || ''), p.data);
+								return;
 							}
 						}
-						const origin = safeOriginOf(activeUrl);
-						const seeded = {
-							...p,
-							initialCookies:
-								session.getDocumentCookies(activeUrl) ||
-								(typeof p.initialCookies === 'string' ? p.initialCookies : ''),
-							initialLocalStorage: origin
-								? {
-										...(p.initialLocalStorage &&
-										typeof p.initialLocalStorage === 'object'
-											? (p.initialLocalStorage as Record<string, string>)
-											: {}),
-										...session.getOriginStorage('local', origin),
-									}
-								: p.initialLocalStorage,
-						};
-						runtime.handleMessage(encodeWireFrame(WIRE_OP.INIT, seeded));
-						return;
-					}
-					if (
-						decoded.opcode === WIRE_OP.CUSTOM &&
-						decoded.payload &&
-						typeof decoded.payload === 'object'
-					) {
-						const p = decoded.payload as Record<string, unknown>;
-						const kind = String(p.kind || p.type || '');
-						if (kind === 'REMOTE_NAVIGATE') {
-							void handleRemoteNavigate(p);
-							return;
-						}
-						if (kind === 'REMOTE_WORKER_SPAWN') {
-							spawnRemoteWorker(p, 'worker');
-							return;
-						}
-						if (kind === 'REMOTE_WORKER_POST') {
-							workerHost.postToWorker(String(p.workerId || ''), p.data);
-							return;
-						}
-						if (kind === 'REMOTE_WORKER_TERMINATE') {
-							workerHost.terminateWorker(String(p.workerId || ''));
-							return;
-						}
-						if (kind === 'REMOTE_SW_REGISTER') {
-							spawnRemoteWorker(p, 'service-worker');
-							return;
-						}
-						if (kind === 'REMOTE_SW_POST') {
-							workerHost.postToWorker(String(p.workerId || ''), p.data);
-							return;
-						}
-					}
 					} catch {
 						// pass frame straight through to runtime
 					}

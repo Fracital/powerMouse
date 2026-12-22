@@ -101,6 +101,7 @@
 	},
 	"scripts": {
 		"build": "npm run check && node build.js && tsc -p tsconfig.types.json && node scripts/types-extensions.mjs && node scripts/build-offline.mjs",
+		"build:ci": "node build.js && tsc -p tsconfig.types.json && node scripts/types-extensions.mjs && node scripts/build-offline.mjs",
 		"build:demo-site": "node scripts/build-demo-site.mjs",
 		"build:offline": "node scripts/build-offline.mjs",
 		"build:webview": "make -C native/stomp-webview",
@@ -110,8 +111,9 @@
 		"dev": "node scripts/dev.mjs",
 		"check": "tsc --noEmit",
 		"check:types": "node scripts/check-types.mjs",
-		"lint": "eslint src build.js demo/server.js demo/public/pm/dev.js demo/offline scripts test bench .github/scripts",
+		"lint": "eslint --concurrency=auto src build.js demo/server.js demo/public/pm/dev.js demo/offline scripts test bench .github/scripts",
 		"format": "prettier --write .",
+		"format:check": "node scripts/format-check.mjs",
 		"check:prose": "node scripts/check-prose.mjs && node scripts/changelog.mjs check",
 		"changelog": "node scripts/changelog.mjs fold",
 		"demo": "node demo/server.js",

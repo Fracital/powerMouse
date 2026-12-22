@@ -82,7 +82,9 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 	onerror: ((ev: Event) => void) | null = null;
 
 	get isAlive(): boolean {
-		return !this.closed && (this.ws.readyState === 0 || this.ws.readyState === 1);
+		return (
+			!this.closed && (this.ws.readyState === 0 || this.ws.readyState === 1)
+		);
 	}
 
 	constructor(

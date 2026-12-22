@@ -26,7 +26,6 @@
 // gate fails the build on a leak.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createUserAgents } from '../demo/userAgent.js';
 import {
 	cpSync,
 	existsSync,
@@ -41,6 +40,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { parse as parseScript } from 'acorn';
+import { createUserAgents } from '../demo/userAgent.js';
 import { keepNativeRealms } from './estrogen-realms.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
