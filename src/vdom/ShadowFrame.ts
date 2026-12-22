@@ -6,7 +6,7 @@
 // (zero JSON serialization) and mounting virtualized child `<iframe>` elements
 // recursively as nested closed ShadowRoot child viewports.
 
-import { decodeManifestPayload } from '../edgeBundleWire';
+import { decodeManifestPayload, PB_FLAG } from '../edgeBundleWire';
 import { suggestUrlTypo } from '../omnibox/typoSuggest';
 import {
 	decodeReadyStatePayload,
@@ -1537,7 +1537,8 @@ export class ShadowFrame {
 				wispTransport: options.edgeBundle.wispTransport,
 				cacheManifest:
 					options.edgeBundle.cacheManifest ?? new ClientCacheManifest(2048),
-				defaultFlags: options.edgeBundle.defaultFlags,
+				defaultFlags:
+					options.edgeBundle.defaultFlags ?? PB_FLAG.JS | PB_FLAG.CSS,
 				brotli: options.edgeBundle.brotli,
 				gzip: options.edgeBundle.gzip,
 				readyState: options.edgeBundle.readyState,

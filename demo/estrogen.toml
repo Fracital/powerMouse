@@ -45,6 +45,8 @@ store_names = [
 	"stomp-document-bundles",
 	"stomp-demo-themes",
 	"stomp-ech",
+	"stomp-shadow-http-v1",
+	"stomp-lowerer-cache-v1",
 ]
 
 [proxy.store_tokens]

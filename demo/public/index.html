@@ -63,6 +63,128 @@
 		</script>
 		<script src="/config.js"></script>
 		<script>
+			// Kick off the Shadow-mode edge Page Bundle fetch at t = 0 ms in parallel
+			// with Controller.js so the round-trip overlaps controller boot.
+			(() => {
+				try {
+					if (
+						(window.PMProfile && PMProfile.tor) ||
+						typeof fetch !== 'function' ||
+						typeof crypto === 'undefined' ||
+						!crypto.getRandomValues ||
+						(!/[?&]engine=shadow(?:&|$)/.test(location.search) &&
+							!(
+								window.STOMP_CONFIG &&
+								window.STOMP_CONFIG.renderMode === 'shadow'
+							))
+					)
+						return;
+					const opened = window.__pmOpened;
+					let raw = '';
+					if (typeof opened === 'string' && opened.startsWith('#')) {
+						raw = opened.slice(1);
+					} else if (typeof opened === 'string' && /^\d+$/.test(opened)) {
+						const key =
+							window.PMProfile && PMProfile.sessionKey
+								? PMProfile.sessionKey('stomp-demo:session')
+								: 'stomp-demo:session';
+						const session = JSON.parse(sessionStorage.getItem(key) || 'null');
+						raw = session?.tokens?.[opened] || '';
+					}
+					if (!raw) return;
+					const parsed = new URL(raw);
+					if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+						return;
+					const targetUrl = parsed.href;
+
+					const enc = new TextEncoder();
+					const urlBytes = enc.encode(targetUrl);
+					const k1 = enc.encode('User-Agent');
+					const v1 = enc.encode(navigator.userAgent || '');
+					const k2 = enc.encode('Accept-Language');
+					const v2 = enc.encode(navigator.language || 'en-US');
+
+					const payloadLen =
+						1 +
+						1 +
+						2 +
+						urlBytes.length +
+						2 +
+						3 +
+						2 +
+						2 +
+						k1.length +
+						2 +
+						v1.length +
+						2 +
+						k2.length +
+						2 +
+						v2.length +
+						2 +
+						4;
+					const key = crypto.getRandomValues(new Uint8Array(16));
+					const bytes = new Uint8Array(16 + payloadLen);
+					bytes.set(key, 0);
+					const payload = bytes.subarray(16);
+					const view = new DataView(
+						payload.buffer,
+						payload.byteOffset,
+						payload.byteLength,
+					);
+					let pos = 0;
+					view.setUint8(pos++, 1);
+					view.setUint8(pos++, 0x83);
+					view.setUint16(pos, urlBytes.length, true);
+					pos += 2;
+					payload.set(urlBytes, pos);
+					pos += urlBytes.length;
+					view.setUint16(pos, 3, true);
+					pos += 2;
+					payload[pos++] = 71;
+					payload[pos++] = 69;
+					payload[pos++] = 84;
+					view.setUint16(pos, 2, true);
+					pos += 2;
+					view.setUint16(pos, k1.length, true);
+					pos += 2;
+					payload.set(k1, pos);
+					pos += k1.length;
+					view.setUint16(pos, v1.length, true);
+					pos += 2;
+					payload.set(v1, pos);
+					pos += v1.length;
+					view.setUint16(pos, k2.length, true);
+					pos += 2;
+					payload.set(k2, pos);
+					pos += k2.length;
+					view.setUint16(pos, v2.length, true);
+					pos += 2;
+					payload.set(v2, pos);
+					pos += v2.length;
+					view.setUint16(pos, 0, true);
+					pos += 2;
+					view.setUint32(pos, 0, true);
+
+					for (let i = 0; i < payload.length; i++) payload[i] ^= key[i & 15];
+					const responseKey = new Uint8Array(16);
+					for (let i = 0; i < 16; i++) responseKey[i] = key[i] ^ 0x5a;
+
+					const promise = fetch('/_pb', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/octet-stream' },
+						body: bytes,
+					});
+					window.__earlyPb = {
+						url: targetUrl,
+						endpoint: '/_pb',
+						responseKey: responseKey,
+						promise: promise,
+						startedAt: Date.now(),
+					};
+				} catch {}
+			})();
+		</script>
+		<script>
 			// Guard against build-skew crashes when a cached HTML/main.js meets a
 			// newer Controller.js (whose per-build obfuscated prefix rotated).
 			// Reloads at most once per tab session via sessionStorage.

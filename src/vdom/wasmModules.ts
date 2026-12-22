@@ -7,6 +7,7 @@
  * ensuring every worker runs Rust/WASM from script #1 and stylesheet #1.
  */
 
+import { initBrotliDecWasmAsync } from '../edgeBundleWire';
 import { initScopedCssWasm } from './scopedCssWasm';
 import { initVdomCoreWasm } from './vdomCoreWasm';
 
@@ -221,6 +222,11 @@ export function prewarmVdomWasmModules(
 	) {
 		return Promise.resolve(cache.compiledModules);
 	}
+	void initBrotliDecWasmAsync(
+		scope
+			? `${scope.endsWith('/') ? scope : `${scope}/`}brotliDec.wasm`
+			: undefined,
+	);
 	return loadPrecompiledVdomWasmModules(scope);
 }
 

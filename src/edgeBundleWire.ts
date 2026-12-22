@@ -244,12 +244,49 @@ export function deriveResponseKey(reqKey: Uint8Array): Uint8Array {
 	return out;
 }
 
+const xorRotBytes = new Uint8Array(PB_KEY_LEN);
+const xorRotWords = new Uint32Array(xorRotBytes.buffer);
+
 export function xorMaskInPlace(
 	data: Uint8Array,
 	key: Uint8Array,
 	startOffset = 0,
 ): void {
-	for (let i = 0; i < data.length; i++) {
+	const len = data.length;
+	if (len < 32) {
+		for (let i = 0; i < len; i++) {
+			data[i] ^= key[(i + startOffset) & 15];
+		}
+		return;
+	}
+
+	let i = 0;
+	const head = (4 - (data.byteOffset & 3)) & 3;
+	while (i < head) {
+		data[i] ^= key[(i + startOffset) & 15];
+		i++;
+	}
+
+	const rot = (i + startOffset) & 15;
+	for (let r = 0; r < 16; r++) {
+		xorRotBytes[r] = key[(rot + r) & 15];
+	}
+	const k0 = xorRotWords[0];
+	const k1 = xorRotWords[1];
+	const k2 = xorRotWords[2];
+	const k3 = xorRotWords[3];
+
+	const wordCount = ((len - i) >>> 4) << 2;
+	const words = new Uint32Array(data.buffer, data.byteOffset + i, wordCount);
+	for (let j = 0; j < wordCount; j += 4) {
+		words[j] ^= k0;
+		words[j + 1] ^= k1;
+		words[j + 2] ^= k2;
+		words[j + 3] ^= k3;
+	}
+	i += wordCount * 4;
+
+	for (; i < len; i++) {
 		data[i] ^= key[(i + startOffset) & 15];
 	}
 }

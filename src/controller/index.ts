@@ -1751,6 +1751,7 @@ export class StompController extends EventTarget {
 	#shadowBlockerPort: MessagePort | null = null;
 	/** lazy in-window blocker engine for directOnly (Worker) mode */
 	#directBlocker: Blocker | null = null;
+	#shadowBlockerWarmTimer: ReturnType<typeof setTimeout> | null = null;
 	/** bounded in-memory static subresource cache for Shadow/Worker mode */
 	#shadowMemCache = new Map<
 		string,
@@ -5330,7 +5331,35 @@ export class StompController extends EventTarget {
 		}
 		return this.#shadowBlocker;
 	}
+	#scheduleShadowBlockerWarmup(): void {
+		if (
+			this.#closed ||
+			!this.#adblock ||
+			!this.config.directory ||
+			this.#shadowBlockerWarmTimer !== null
+		) {
+			return;
+		}
+		if (this.directOnly ? this.#directBlocker : this.#shadowBlocker) return;
+		this.#shadowBlockerWarmTimer = setTimeout(() => {
+			this.#shadowBlockerWarmTimer = null;
+			if (!this.#closed) this.#getShadowBlocker();
+		}, 3000);
+	}
+	#peekReadyShadowBlocker(): BlockerLike | null {
+		if (!this.#adblock || !this.config.directory) return null;
+		const blocker = this.directOnly ? this.#directBlocker : this.#shadowBlocker;
+		if (!blocker) {
+			this.#scheduleShadowBlockerWarmup();
+			return null;
+		}
+		return blocker.ready ? blocker : null;
+	}
 	#closeShadowBlocker(): void {
+		if (this.#shadowBlockerWarmTimer !== null) {
+			clearTimeout(this.#shadowBlockerWarmTimer);
+			this.#shadowBlockerWarmTimer = null;
+		}
 		this.#shadowBlocker = null;
 		this.#shadowBlockerPort?.close();
 		this.#shadowBlockerPort = null;
@@ -5359,7 +5388,7 @@ export class StompController extends EventTarget {
 		method = 'GET',
 	): Promise<Decision | null> {
 		if (!this.#adblock || !this.#shadowShieldsAllow(sourceUrl)) return null;
-		const blocker = this.#getShadowBlocker();
+		const blocker = this.#peekReadyShadowBlocker();
 		if (!blocker) return null;
 		try {
 			let firstParty = false;
@@ -7539,7 +7568,7 @@ export class StompController extends EventTarget {
 	prewarmShadowPool(count = 1): number {
 		void prewarmVdomWasmModules(this.config.scope);
 		if (this.directOnly && this.#adblock) {
-			this.#getShadowBlocker();
+			this.#scheduleShadowBlockerWarmup();
 		}
 		if (!this.#shadowPool) {
 			const useRealWorker = typeof Worker === 'function';
@@ -7938,7 +7967,7 @@ export class StompController extends EventTarget {
 							this.#adblock &&
 							this.#shadowShieldsAllow(sourceUrl)
 						) {
-							const blocker = this.#getShadowBlocker();
+							const blocker = this.#peekReadyShadowBlocker();
 							if (blocker) {
 								let blocked = false;
 								try {
@@ -8325,11 +8354,8 @@ export class StompController extends EventTarget {
 						) {
 							return null;
 						}
-						const blocker = this.#getShadowBlocker();
+						const blocker = this.#peekReadyShadowBlocker();
 						if (!blocker) return null;
-						if (blocker instanceof Blocker && !blocker.ready) {
-							await blocker.settled(false, 1500);
-						}
 						try {
 							return await blocker.cosmetic(pageUrl, (s) => s);
 						} catch {
@@ -8354,7 +8380,7 @@ export class StompController extends EventTarget {
 						this.#adblock &&
 						this.#shadowShieldsAllow(nextUrl)
 					) {
-						const blocker = this.#getShadowBlocker();
+						const blocker = this.#peekReadyShadowBlocker();
 						if (blocker) {
 							void Promise.resolve(blocker.cosmetic(nextUrl, (s) => s))
 								.then((page) => {

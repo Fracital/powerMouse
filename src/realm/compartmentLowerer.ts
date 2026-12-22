@@ -17,18 +17,23 @@ export interface CompartmentLowerResult {
 const CLASSIC_TRAILER = '\n;undefined;';
 
 const LOWER_CACHE_MAX_ENTRIES = 256;
-const LOWER_CACHE_MAX_BYTES = 2 * 1024 * 1024;
-const LOWER_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
-const MAX_RETAINED_LOWERER_WASM_BYTES = 16 * 1024 * 1024;
+const LOWER_CACHE_MAX_BYTES = 6 * 1024 * 1024;
+const LOWER_CACHE_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+const LOWER_CACHE_STORE = 'stomp-lowerer-cache-v1';
+const LOWER_CACHE_ORIGIN = 'https://lowerer-cache.invalid/v1/';
+const LOWER_CACHE_PERSIST_MAX_ENTRIES = 128;
+const LOWER_CACHE_PERSIST_MIN_CHARS = 4096;
+const MAX_RETAINED_LOWERER_WASM_BYTES = 64 * 1024 * 1024;
 
 interface LowerCacheEntry {
-	readonly source: string;
+	readonly source: string | null;
 	readonly result: CompartmentLowerResult;
 	readonly bytes: number;
 }
 
 const lowerCache = new Map<string, LowerCacheEntry>();
 let lowerCacheBytes = 0;
+let persistentCacheHydration: Promise<void> | null = null;
 
 function hashLowerSource(input: string): string {
 	let h1 = 0x811c9dc5;
@@ -41,7 +46,93 @@ function hashLowerSource(input: string): string {
 		h2 ^= (ch >>> 8) ^ (i & 0xff);
 		h2 = Math.imul(h2, 0x01000193);
 	}
-	return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+	const head =
+		len > 0
+			? `${input.charCodeAt(0).toString(16)}.${input.charCodeAt(Math.min(7, len - 1)).toString(16)}`
+			: '0';
+	const mid = len > 0 ? input.charCodeAt(len >>> 1).toString(16) : '0';
+	const tail =
+		len > 0
+			? `${input.charCodeAt(Math.max(0, len - 8)).toString(16)}.${input.charCodeAt(len - 1).toString(16)}`
+			: '0';
+	return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${len.toString(16)}_${head}_${mid}_${tail}`;
+}
+
+export function hydratePersistentLowerCache(): Promise<void> {
+	if (persistentCacheHydration !== null) return persistentCacheHydration;
+	if (typeof caches === 'undefined') {
+		persistentCacheHydration = Promise.resolve();
+		return persistentCacheHydration;
+	}
+	persistentCacheHydration = (async () => {
+		try {
+			const cache = await caches.open(LOWER_CACHE_STORE);
+			const keys = await cache.keys();
+			const limit = Math.min(keys.length, LOWER_CACHE_PERSIST_MAX_ENTRIES);
+			for (let i = 0; i < limit; i++) {
+				if (
+					lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
+					lowerCacheBytes >= LOWER_CACHE_MAX_TOTAL_BYTES
+				) {
+					break;
+				}
+				const req = keys[i];
+				if (!req.url.startsWith(LOWER_CACHE_ORIGIN)) continue;
+				const cacheKey = decodeURIComponent(
+					req.url.slice(LOWER_CACHE_ORIGIN.length),
+				);
+				if (!cacheKey || lowerCache.has(cacheKey)) continue;
+				const res = await cache.match(req);
+				if (!res) continue;
+				const loweredCode = await res.text();
+				const entryBytes = loweredCode.length;
+				if (
+					entryBytes === 0 ||
+					entryBytes > LOWER_CACHE_MAX_BYTES ||
+					lowerCacheBytes + entryBytes > LOWER_CACHE_MAX_TOTAL_BYTES
+				) {
+					continue;
+				}
+				if (lowerCache.has(cacheKey)) continue;
+				lowerCache.set(cacheKey, {
+					source: null,
+					result: { code: loweredCode, prelowered: true },
+					bytes: entryBytes,
+				});
+				lowerCacheBytes += entryBytes;
+			}
+		} catch {
+			// Ignore Cache API errors (restricted context, quota, or opaque origin).
+		}
+	})();
+	return persistentCacheHydration;
+}
+
+function persistLoweredEntry(cacheKey: string, loweredCode: string): void {
+	if (
+		typeof caches === 'undefined' ||
+		loweredCode.length < LOWER_CACHE_PERSIST_MIN_CHARS ||
+		loweredCode.length > LOWER_CACHE_MAX_BYTES
+	) {
+		return;
+	}
+	try {
+		void caches
+			.open(LOWER_CACHE_STORE)
+			.then((c) =>
+				c.put(
+					LOWER_CACHE_ORIGIN + encodeURIComponent(cacheKey),
+					new Response(loweredCode, {
+						headers: { 'content-type': 'text/plain; charset=utf-8' },
+					}),
+				),
+			)
+			.catch(() => {
+				/* ignore */
+			});
+	} catch {
+		/* ignore */
+	}
 }
 
 export function clearCompartmentLowerCache(): void {
@@ -147,6 +238,7 @@ export function initCompartmentLowererWasm(
 	const inst = new WebAssembly.Instance(mod, {});
 	wasmExports = inst.exports as unknown as LowererWasmExports;
 	wasmInitAttempted = true;
+	void hydratePersistentLowerCache();
 }
 
 export function isCompartmentLowererWasmReady(): boolean {
@@ -1433,7 +1525,10 @@ export function lowerCompartmentScript(
 	if (cacheable) {
 		cacheKey = `${allowSloppy ? '1' : '0'}:${code.length}:${hashLowerSource(code)}`;
 		const cached = lowerCache.get(cacheKey);
-		if (cached !== undefined && cached.source === code) {
+		if (
+			cached !== undefined &&
+			(cached.source === null || cached.source === code)
+		) {
 			lowerCache.delete(cacheKey);
 			lowerCache.set(cacheKey, cached);
 			return cached.result;
@@ -1464,6 +1559,9 @@ export function lowerCompartmentScript(
 			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {
 				lowerCache.set(cacheKey, { source: code, result, bytes: entryBytes });
 				lowerCacheBytes += entryBytes;
+			}
+			if (result.prelowered) {
+				persistLoweredEntry(cacheKey, result.code);
 			}
 		}
 		return result;

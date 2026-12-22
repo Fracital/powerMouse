@@ -8227,7 +8227,7 @@ export class VdomWorkerRuntime {
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
-				this.flushMutations();
+				this.scheduleMutationFlush();
 				this.releaseConsumedPreload(resolvedUrl, 'script');
 				continue;
 			}
@@ -8240,7 +8240,7 @@ export class VdomWorkerRuntime {
 					inlineCode,
 					`${this.url}#inline-script`,
 				);
-				this.flushMutations();
+				this.scheduleMutationFlush();
 			}
 		}
 

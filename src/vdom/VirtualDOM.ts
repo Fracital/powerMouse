@@ -1875,6 +1875,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				this._reindexChildren(refIndex);
 			}
 			this._childListVer++;
+			doc._bumpSelectorCache();
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
@@ -1979,6 +1980,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			this._reindexChildren(refIndex);
 		}
 		this._childListVer++;
+		doc._bumpSelectorCache();
 		if (wasEmpty) this._ownStyleVer++;
 
 		if (this.isConnected) {
@@ -2073,6 +2075,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		child._parentNode = null;
 		this._reindexChildren(idx);
 		this._childListVer++;
+		doc._bumpSelectorCache();
 		if (this._childNodes.length === 0) this._ownStyleVer++;
 
 		if (wasConnected) {
@@ -4696,6 +4699,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, next);
 		}
+		if (key === 'class') {
+			this.ownerDocument?._bumpSelectorCache();
+		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this.ownerDocument?._markBaseElementDirty();
 		}
@@ -4781,6 +4787,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, null);
+		}
+		if (key === 'class') {
+			this.ownerDocument?._bumpSelectorCache();
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this.ownerDocument?._markBaseElementDirty();
@@ -6401,6 +6410,10 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_layoutMutationVersion = 0;
 	/** @internal */
+	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
+	/** @internal */
+	_classQueryCache: Map<string, VirtualElement[]> = new Map();
+	/** @internal */
 	_onElementCreated: ((el: VirtualElement) => void) | null = null;
 	/** @internal Callback invoked after a top-level HTML parse completes with elements created outside inert `<template>` contents. */
 	_onParsedElementsReady: ((elements: VirtualElement[]) => void) | null = null;
@@ -6726,6 +6739,12 @@ export class VirtualDocument extends VirtualNode {
 				nodeId: el.nodeId,
 			});
 		}
+	}
+
+	/** @internal */
+	_bumpSelectorCache(): void {
+		if (this._tagQueryCache.size > 0) this._tagQueryCache.clear();
+		if (this._classQueryCache.size > 0) this._classQueryCache.clear();
 	}
 
 	/** @internal */
@@ -7692,6 +7711,7 @@ export class VirtualDocument extends VirtualNode {
 		}
 		this._childNodes.length = 0;
 		this.idIndex.clear();
+		this._bumpSelectorCache();
 		this.nodesById.clear();
 		this.detachedNodesById.clear();
 		this.detachedStrongFallback.clear();
@@ -7840,6 +7860,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		}
 	}
 	node._childNodes.length = 0;
+	if (removed.length > 0) doc._bumpSelectorCache();
 
 	const textStr = String(value);
 	const added: VirtualNode[] = [];
@@ -8026,6 +8047,13 @@ function querySelectorAllIn(
 				}
 				return out;
 			}
+		} else if (root instanceof VirtualDocument) {
+			if (simple.kind === 2) {
+				return getElementsByClassNameIn(root, simple.value);
+			}
+			if (simple.kind === 3) {
+				return getElementsByTagNameIn(root, simple.value);
+			}
 		}
 		const out: VirtualElement[] = [];
 		const stack: VirtualElement[] = [];
@@ -8088,30 +8116,61 @@ function getElementsByClassNameIn(
 	root: VirtualNode,
 	classNames: string,
 ): VirtualElement[] {
-	const required = classNames
-		.trim()
-		.split(/\s+/)
-		.filter((s) => s.length > 0);
-	if (required.length === 0) return [];
-	const out: VirtualElement[] = [];
-	const stack: VirtualNode[] = [];
-	for (let i = root.childNodes.length - 1; i >= 0; i--) {
-		stack.push(root.childNodes[i]);
+	const trimmed = classNames.trim();
+	if (trimmed.length === 0) return [];
+	const required = /\s/.test(trimmed) ? trimmed.split(/\s+/) : null;
+	const isDoc = root instanceof VirtualDocument;
+	const cacheKey = isDoc ? (required ? required.join(' ') : trimmed) : '';
+	if (isDoc) {
+		const cached = root._classQueryCache.get(cacheKey);
+		if (cached !== undefined) return cached.slice();
 	}
-	while (stack.length > 0) {
-		const node = stack.pop()!;
-		if (node instanceof VirtualElement) {
+	const out: VirtualElement[] = [];
+	const stack: VirtualElement[] = [];
+	const kids = root._childNodes;
+	for (let i = kids.length - 1; i >= 0; i--) {
+		const c = kids[i];
+		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			stack.push(c as VirtualElement);
+		}
+	}
+	if (required === null) {
+		while (stack.length > 0) {
+			const el = stack.pop()!;
+			if (el.hasClass(trimmed)) out.push(el);
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
+			}
+		}
+	} else {
+		const reqLen = required.length;
+		while (stack.length > 0) {
+			const el = stack.pop()!;
 			let ok = true;
-			for (let i = 0; i < required.length; i++) {
-				if (!node.hasClass(required[i])) {
+			for (let i = 0; i < reqLen; i++) {
+				if (!el.hasClass(required[i])) {
 					ok = false;
 					break;
 				}
 			}
-			if (ok) out.push(node);
-			for (let i = node.childNodes.length - 1; i >= 0; i--) {
-				stack.push(node.childNodes[i]);
+			if (ok) out.push(el);
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
 			}
+		}
+	}
+	if (isDoc) {
+		if (root._classQueryCache.size < 256) {
+			root._classQueryCache.set(cacheKey, out);
+			return out.slice();
 		}
 	}
 	return out;
@@ -8122,19 +8181,36 @@ function getElementsByTagNameIn(
 	tagName: string,
 ): VirtualElement[] {
 	const wanted = tagName.toLowerCase();
+	const isDoc = root instanceof VirtualDocument;
+	if (isDoc) {
+		const cached = root._tagQueryCache.get(wanted);
+		if (cached !== undefined) return cached.slice();
+	}
 	const wildcard = wanted === '*';
 	const out: VirtualElement[] = [];
-	const stack: VirtualNode[] = [];
-	for (let i = root.childNodes.length - 1; i >= 0; i--) {
-		stack.push(root.childNodes[i]);
+	const stack: VirtualElement[] = [];
+	const kids = root._childNodes;
+	for (let i = kids.length - 1; i >= 0; i--) {
+		const c = kids[i];
+		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			stack.push(c as VirtualElement);
+		}
 	}
 	while (stack.length > 0) {
-		const node = stack.pop()!;
-		if (node instanceof VirtualElement) {
-			if (wildcard || node.localName === wanted) out.push(node);
-			for (let i = node.childNodes.length - 1; i >= 0; i--) {
-				stack.push(node.childNodes[i]);
+		const el = stack.pop()!;
+		if (wildcard || el.localName === wanted) out.push(el);
+		const children = el._childNodes;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const c = children[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				stack.push(c as VirtualElement);
 			}
+		}
+	}
+	if (isDoc) {
+		if (root._tagQueryCache.size < 256) {
+			root._tagQueryCache.set(wanted, out);
+			return out.slice();
 		}
 	}
 	return out;

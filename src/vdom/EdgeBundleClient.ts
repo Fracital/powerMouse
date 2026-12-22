@@ -92,6 +92,15 @@ export {
 const U64_MASK = 0xffffffffffffffffn;
 const DEFAULT_BACKOFF_MS = 60_000;
 const TRANSIENT_BACKOFF_STEPS_MS = [2_000, 5_000, 15_000, 60_000];
+const EARLY_PB_MAX_AGE_MS = 15_000;
+
+interface EarlyPbHandoff {
+	url: string;
+	endpoint: string;
+	responseKey: Uint8Array;
+	promise: Promise<Response>;
+	startedAt: number;
+}
 
 export interface PreloadedResourceCacheLike {
 	set(
@@ -238,11 +247,10 @@ export class EdgeBundleClient {
 		const useWisp =
 			request.transport === 'wisp' ||
 			(request.transport === undefined && this.wispTransport !== undefined);
+		const endpoint = request.endpoint ?? this.endpoint;
 
 		if (!useWisp && this.isBackedOff()) {
-			throw new Error(
-				`Edge bundle endpoint ${request.endpoint ?? this.endpoint} in negative backoff`,
-			);
+			throw new Error(`Edge bundle endpoint ${endpoint} in negative backoff`);
 		}
 
 		let mergedHashes: bigint[];
@@ -297,75 +305,127 @@ export class EdgeBundleClient {
 			}
 		}
 
-		const encoded = encodePageBundleRequest({
-			...request,
-			headers: mergedHeaders,
-			flags: this.resolveRequestFlags(request.flags),
-			cacheHashes: mergedHashes,
-		});
-
 		let streamSource:
-			ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Uint8Array;
+			| ReadableStream<Uint8Array>
+			| AsyncIterable<Uint8Array>
+			| Uint8Array
+			| undefined;
+		let responseKey: Uint8Array | undefined;
 
-		if (useWisp) {
-			if (!this.wispTransport) {
-				throw new Error('Wisp transport requested but not configured');
-			}
-			streamSource = await this.wispTransport.openPageBundleStream(
-				encoded.bytes,
-				{
-					streamType: PB_WISP_STREAM_TYPE,
-					extType: PB_WISP_EXT_TYPE,
-					signal: request.signal,
-				},
-			);
-		} else {
-			const endpoint = request.endpoint ?? this.endpoint;
-			let response: Response;
-			try {
-				response = await this.fetchImpl(endpoint, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/octet-stream',
-					},
-					body: encoded.bytes as unknown as BodyInit,
-					signal: request.signal,
-				});
-			} catch (err) {
-				if (this.backoffMs > 0 && !request.signal?.aborted) {
-					this.recordTransientBackoff();
+		const early = (globalThis as { __earlyPb?: EarlyPbHandoff }).__earlyPb;
+		if (early) {
+			delete (globalThis as { __earlyPb?: EarlyPbHandoff }).__earlyPb;
+			if (
+				!useWisp &&
+				(request.method ?? 'GET') === 'GET' &&
+				!request.body &&
+				!haveHeader.has('cookie') &&
+				early.url === request.url &&
+				early.endpoint === endpoint &&
+				Date.now() - early.startedAt < EARLY_PB_MAX_AGE_MS
+			) {
+				try {
+					const res = await early.promise;
+					if (res.ok) {
+						this.backoffUntil = 0;
+						this.consecutiveFailures = 0;
+						streamSource = res.body
+							? res.body
+							: new Uint8Array(await res.arrayBuffer());
+						responseKey = early.responseKey;
+					} else {
+						res?.body?.cancel().catch(() => {
+							/* ignore */
+						});
+					}
+				} catch {
+					/* ignore */
 				}
-				throw err;
+			} else {
+				early.promise.then(
+					(r) =>
+						r?.body?.cancel().catch(() => {
+							/* ignore */
+						}),
+					() => {
+						/* ignore */
+					},
+				);
 			}
-			if (!response.ok) {
-				await response.body?.cancel().catch(() => {});
-				// Only enter global negative backoff when the /_pb endpoint itself is
-				// unavailable (404/405/501/503). Transient 503 steps 2s -> 5s -> 15s -> 60s.
-				if (this.backoffMs > 0) {
-					if (
-						response.status === 404 ||
-						response.status === 405 ||
-						response.status === 501
-					) {
-						this.backoffUntil = Date.now() + this.backoffMs;
-					} else if (response.status === 503) {
+		}
+
+		if (!streamSource || !responseKey) {
+			const encoded = encodePageBundleRequest({
+				...request,
+				headers: mergedHeaders,
+				flags: this.resolveRequestFlags(request.flags),
+				cacheHashes: mergedHashes,
+			});
+			responseKey = encoded.responseKey;
+
+			if (useWisp) {
+				if (!this.wispTransport) {
+					throw new Error('Wisp transport requested but not configured');
+				}
+				streamSource = await this.wispTransport.openPageBundleStream(
+					encoded.bytes,
+					{
+						streamType: PB_WISP_STREAM_TYPE,
+						extType: PB_WISP_EXT_TYPE,
+						signal: request.signal,
+					},
+				);
+			} else {
+				let response: Response;
+				try {
+					response = await this.fetchImpl(endpoint, {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/octet-stream',
+						},
+						body: encoded.bytes as unknown as BodyInit,
+						signal: request.signal,
+					});
+				} catch (err) {
+					if (this.backoffMs > 0 && !request.signal?.aborted) {
 						this.recordTransientBackoff();
 					}
+					throw err;
 				}
-				throw new Error(`Edge bundle HTTP ${response.status} from ${endpoint}`);
-			}
-			this.backoffUntil = 0;
-			this.consecutiveFailures = 0;
-			if (response.body) {
-				streamSource = response.body;
-			} else {
-				streamSource = new Uint8Array(await response.arrayBuffer());
+				if (!response.ok) {
+					await response.body?.cancel().catch(() => {
+						/* ignore */
+					});
+					// Only enter global negative backoff when the /_pb endpoint itself is
+					// unavailable (404/405/501/503). Transient 503 steps 2s -> 5s -> 15s -> 60s.
+					if (this.backoffMs > 0) {
+						if (
+							response.status === 404 ||
+							response.status === 405 ||
+							response.status === 501
+						) {
+							this.backoffUntil = Date.now() + this.backoffMs;
+						} else if (response.status === 503) {
+							this.recordTransientBackoff();
+						}
+					}
+					throw new Error(
+						`Edge bundle HTTP ${response.status} from ${endpoint}`,
+					);
+				}
+				this.backoffUntil = 0;
+				this.consecutiveFailures = 0;
+				if (response.body) {
+					streamSource = response.body;
+				} else {
+					streamSource = new Uint8Array(await response.arrayBuffer());
+				}
 			}
 		}
 
 		return decodePageBundleStream(
 			streamSource,
-			encoded.responseKey,
+			responseKey,
 			async (entry) => {
 				if (entry.entryType === PB_ENTRY_TYPE.CACHE_HIT_ACK) {
 					this.cacheManifest.touch(entry.urlHash);
