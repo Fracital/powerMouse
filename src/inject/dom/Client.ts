@@ -189,6 +189,8 @@ const nativeAddEventListener = EventTarget.prototype.addEventListener;
 const nativeCompareDocumentPosition = Node.prototype.compareDocumentPosition;
 /** the mark of a script or policy meta of the page's markup the write judges or counts (judgeParsed) */
 const PARSED_MARK = () => `${markerPrefix()}parsed`;
+/** the page's original nonce attribute saved before document.write() hides or clears it */
+const PARSED_NONCE = () => `${markerPrefix()}pn`;
 /** a held script's routed src (holdParsed) */
 const HELD_SRC = () => `${markerPrefix()}held`;
 const nativeDocumentQuerySelector = Document.prototype.querySelector;
@@ -1962,6 +1964,8 @@ export default class DocumentClient extends Client {
 	quietRefusal = false;
 	/** @internal the page's text of the script of its markup judged now (judgeParsed), which a violation places */
 	parsedSource: string | null = null;
+	/** @internal the original nonce attribute captured before document.write() (judgeParsed) */
+	parsedNonce: string | null = null;
 	/** @internal the page's markup so far, until it is parsed (./markupPlaces.ts markupScriptSite) */
 	markupSoFar = '';
 	/**
@@ -1980,6 +1984,11 @@ export default class DocumentClient extends Client {
 			const handlers =
 				Reflect.apply(nativeGetAttribute, script, [PARSED_MARK()]) !== '';
 			Reflect.apply(nativeRemoveAttribute, script, [PARSED_MARK()]);
+			const savedNonce = Reflect.apply(nativeGetAttribute, script, [
+				PARSED_NONCE(),
+			]) as string | null;
+			if (savedNonce !== null)
+				Reflect.apply(nativeRemoveAttribute, script, [PARSED_NONCE()]);
 			if (this.codeEnforced) this.#checks()?.parsedHandlers(this, script);
 			if (handlers) return;
 			const held = Reflect.apply(nativeGetAttribute, script, [HELD_SRC()]) as
@@ -2003,12 +2012,14 @@ export default class DocumentClient extends Client {
 				) as string;
 				const source = sources.get(text) ?? text;
 				this.parsedSource = source;
+				this.parsedNonce = savedNonce || null;
 				try {
 					if (this.refuseInlineScript(script, source, true))
 						Reflect.apply(nativeScriptText.set!, script, [trustedScript('')]);
 					else this.giveCodeNonce(script, null, source, true);
 				} finally {
 					this.parsedSource = null;
+					this.parsedNonce = null;
 				}
 				return;
 			}
@@ -4084,6 +4095,14 @@ export default class DocumentClient extends Client {
 				shouldRewriteScript(script);
 			if (judgedThere) {
 				Reflect.apply(nativeSetAttribute, script, [PARSED_MARK(), '']);
+				const origNonce = Reflect.apply(nativeGetAttribute, script, [
+					'nonce',
+				]) as string | null;
+				if (origNonce)
+					Reflect.apply(nativeSetAttribute, script, [
+						PARSED_NONCE(),
+						origNonce,
+					]);
 				this.#holdParsed(script);
 			}
 			if (!read()) continue;

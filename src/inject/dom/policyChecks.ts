@@ -296,11 +296,16 @@ function sinkSample(sink: string, value: string): string {
 function elementNonce(client: DocumentClient, element: Element): string | null {
 	try {
 		const own = nonceOf(element);
+		const attr = Reflect.apply(nativeGetAttribute, element, ['nonce']) as
+			string | null;
 		return (
-			(own !== client.scriptNonce ? own : '') || element.getAttribute('nonce')
+			(own !== client.scriptNonce ? own : '') ||
+			attr ||
+			client.parsedNonce ||
+			null
 		);
 	} catch (error) {
-		return null;
+		return client.parsedNonce || null;
 	}
 }
 

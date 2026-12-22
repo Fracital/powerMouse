@@ -185,7 +185,10 @@ import TransportWorker from '../transport/TransportWorker';
 import type { AdmitSession } from '../transport/webTransportHost';
 import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
 import { userAgentIdentity } from '../userAgent';
-import { EdgeBundleClient } from '../vdom/EdgeBundleClient';
+import {
+	ClientCacheManifest,
+	EdgeBundleClient,
+} from '../vdom/EdgeBundleClient';
 import {
 	createShadowFrame,
 	DEFAULT_AD_RENDER_MODE,
@@ -1752,6 +1755,7 @@ export class StompController extends EventTarget {
 	/** lazy in-window blocker engine for directOnly (Worker) mode */
 	#directBlocker: Blocker | null = null;
 	#shadowBlockerWarmTimer: ReturnType<typeof setTimeout> | null = null;
+	#shadowCacheManifest = new ClientCacheManifest(2048);
 	#hotWebSockets = new Map<
 		string,
 		{
@@ -6519,6 +6523,21 @@ export class StompController extends EventTarget {
 		}
 		this.#shadowDiskCachePromise = caches
 			.open('stomp-shadow-http-v1')
+			.then((cache) => {
+				if (cache) {
+					void cache
+						.keys()
+						.then((reqs) => {
+							for (const req of reqs) {
+								if (req.url) this.#shadowCacheManifest.add(req.url);
+							}
+						})
+						.catch(() => {
+							// ignore hydration errors
+						});
+				}
+				return cache;
+			})
 			.catch(() => null);
 		return this.#shadowDiskCachePromise;
 	}
@@ -6535,6 +6554,7 @@ export class StompController extends EventTarget {
 			);
 			this.#shadowMemCache.delete(key);
 		}
+		this.#shadowCacheManifest.add(key);
 		const entryBytes = result.body.byteLength;
 		const maxEntries = 256;
 		const maxBytes = 48 * 1024 * 1024;
@@ -8553,11 +8573,18 @@ export class StompController extends EventTarget {
 				: {}),
 			edgeBundle:
 				options.edgeBundle === undefined
-					? { enabled: true, endpoint: '/_pb', readyState: this.#quickLoad }
+					? {
+							enabled: true,
+							endpoint: '/_pb',
+							readyState: this.#quickLoad,
+							cacheManifest: this.#shadowCacheManifest,
+						}
 					: options.edgeBundle instanceof EdgeBundleClient
 						? options.edgeBundle
 						: {
 								...options.edgeBundle,
+								cacheManifest:
+									options.edgeBundle.cacheManifest ?? this.#shadowCacheManifest,
 								readyState: options.edgeBundle.readyState ?? this.#quickLoad,
 							},
 			getRequestCookies: options.getRequestCookies ?? readRequestCookies,
