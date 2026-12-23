@@ -8581,7 +8581,7 @@ export class ShadowFrame {
 		};
 
 		let childRuntime: VdomWorkerRuntime | null = null;
-		let childWorkerReady = false;
+		let childWorkerReady = isRemoteChildWorker;
 		let removeChildListener: (() => void) | null = null;
 		if (this.useRealWorker && childWorker) {
 			const childListener = (ev: PoolWorkerMessageEvent) => {

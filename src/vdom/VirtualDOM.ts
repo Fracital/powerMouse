@@ -1894,8 +1894,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
+				// Emit attach mutations before connectedCallback runs so a
+				// layout-triggered flushMutations() inside connectedCallback
+				// never sees the node still detached on ViewportHost.
+				const connectQueue: VirtualElement[] = [];
 				for (const child of moving) {
-					doc._onSubtreeConnected(child);
+					doc._prepareSubtreeConnected(child, connectQueue);
 					if (referenceNode) {
 						doc._emitMutation({
 							kind: 'insertBefore',
@@ -1912,6 +1916,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					}
 					child._hostChildSynced = true;
 				}
+				doc._runSubtreeConnectedCallbacks(connectQueue);
 			}
 
 			if (this instanceof VirtualElement && this._shadowRoot) {
@@ -1999,7 +2004,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (wasEmpty) this._ownStyleVer++;
 
 		if (this.isConnected) {
-			doc._onSubtreeConnected(node);
+			// Emit attach mutation before connectedCallback runs so a
+			// layout-triggered flushMutations() inside connectedCallback
+			// never sees a re-attached node still detached on ViewportHost.
+			const connectQueue: VirtualElement[] = [];
+			doc._prepareSubtreeConnected(node, connectQueue);
 			if (referenceNode) {
 				doc._emitMutation({
 					kind: 'insertBefore',
@@ -2015,6 +2024,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				});
 			}
 			node._hostChildSynced = true;
+			doc._runSubtreeConnectedCallbacks(connectQueue);
 		}
 
 		if (this instanceof VirtualElement && this._shadowRoot) {
@@ -7469,9 +7479,16 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
-	_onSubtreeConnected(node: VirtualNode): void {
-		const connectQueue: VirtualElement[] = [];
+	_prepareSubtreeConnected(
+		node: VirtualNode,
+		connectQueue: VirtualElement[],
+	): void {
+		this.pendingRemovedFromHost.delete(node);
 		this._connectSubtreeNodes(node, connectQueue);
+	}
+
+	/** @internal */
+	_runSubtreeConnectedCallbacks(connectQueue: VirtualElement[]): void {
 		if (!this.disposed) {
 			for (let i = 0; i < connectQueue.length; i++) {
 				const el = connectQueue[i];
@@ -7480,6 +7497,13 @@ export class VirtualDocument extends VirtualNode {
 				this._onAdSlotCandidate?.(el);
 			}
 		}
+	}
+
+	/** @internal */
+	_onSubtreeConnected(node: VirtualNode): void {
+		const connectQueue: VirtualElement[] = [];
+		this._connectSubtreeNodes(node, connectQueue);
+		this._runSubtreeConnectedCallbacks(connectQueue);
 	}
 
 	private _connectSubtreeNodes(

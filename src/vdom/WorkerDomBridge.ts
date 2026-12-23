@@ -8517,8 +8517,15 @@ export function installWorkerDomGlobals(
 		while (cur) {
 			if (cur instanceof VirtualElement) {
 				if (cur.hasAttribute('hidden')) return true;
-				const disp = cur.style.getPropertyValue('display').trim().toLowerCase();
-				if (disp === 'none') return true;
+				const styleObj = cur.style as
+					{ getPropertyValue?: (prop: string) => string } | undefined;
+				if (typeof styleObj?.getPropertyValue === 'function') {
+					const disp = styleObj
+						.getPropertyValue('display')
+						.trim()
+						.toLowerCase();
+					if (disp === 'none') return true;
+				}
 			}
 			if (cur.parentNode) {
 				cur = cur.parentNode;

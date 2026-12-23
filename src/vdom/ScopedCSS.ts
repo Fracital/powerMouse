@@ -3630,6 +3630,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 		'@layer stomp-reset {',
 		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }`,
 		`.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }`,
+		':where([hidden]:not([hidden="until-found" i])) { display: none; }',
 		'}',
 	].join('\n');
 }

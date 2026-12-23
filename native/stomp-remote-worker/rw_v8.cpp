@@ -1,9 +1,12 @@
 #include "rw_v8.h"
 
 #include <libplatform/libplatform.h>
+#include <openssl/bn.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
 #include <v8.h>
 #include <zlib.h>
 
@@ -196,10 +199,23 @@ struct rw_v8_session {
 	std::vector<TimerEntry> timers;
 	std::atomic<bool> stop{false};
 	std::atomic<int> inflight_fetches{0};
+	struct PendingFetch {
+		int64_t req_id = 0;
+		std::string url;
+		std::string method;
+		std::string hdr_json;
+		std::vector<uint8_t> body;
+	};
+	static constexpr int kMaxConcurrentFetches = 64;
+	static constexpr size_t kMaxQueuedFetches = 1024;
+	std::mutex fetch_mu;
+	std::deque<PendingFetch> pending_fetches;
 	std::thread thread;
 
 	std::unique_ptr<v8::ArrayBuffer::Allocator> allocator;
 	v8::Isolate *isolate = nullptr;
+	std::atomic<v8::Isolate *> live_isolate{nullptr};
+	std::mutex isolate_mu;
 	v8::Global<v8::Context> context;
 	Clock::time_point start_time;
 	std::string dist_dir;
@@ -458,35 +474,60 @@ static void b_fetch_async(const v8::FunctionCallbackInfo<v8::Value> &args) {
 		body.assign(p, p + bs->ByteLength());
 	}
 
-	if (sess->inflight_fetches.load() >= 64) {
-		Task fail_t;
-		fail_t.kind = Task::FETCH_DONE;
-		fail_t.req_id = req_id;
-		fail_t.fetch_rc = -1;
-		fail_t.fetch_res.error = strdup("too many concurrent fetches");
-		sess->enqueue(std::move(fail_t));
-		return;
+	rw_v8_session::PendingFetch initial_fetch;
+	initial_fetch.req_id = req_id;
+	initial_fetch.url = std::move(url);
+	initial_fetch.method = std::move(method);
+	initial_fetch.hdr_json = std::move(hdr_json);
+	initial_fetch.body = std::move(body);
+
+	{
+		std::lock_guard<std::mutex> lk(sess->fetch_mu);
+		if (sess->stop.load()) return;
+		if (sess->inflight_fetches.load() >= rw_v8_session::kMaxConcurrentFetches) {
+			if (sess->pending_fetches.size() >= rw_v8_session::kMaxQueuedFetches) {
+				Task fail_t;
+				fail_t.kind = Task::FETCH_DONE;
+				fail_t.req_id = initial_fetch.req_id;
+				fail_t.fetch_rc = -1;
+				fail_t.fetch_res.error = strdup("fetch queue full");
+				sess->enqueue(std::move(fail_t));
+				return;
+			}
+			sess->pending_fetches.push_back(std::move(initial_fetch));
+			return;
+		}
+		sess->inflight_fetches.fetch_add(1);
 	}
 
-	sess->inflight_fetches.fetch_add(1);
-	std::thread([sess, req_id, url = std::move(url), method = std::move(method),
-	             hdr_json = std::move(hdr_json), body = std::move(body)]() mutable {
-		std::vector<rw_header> req_headers;
-		parse_headers_json(hdr_json, req_headers);
-		rw_fetch_result res{};
-		int rc = rw_fetch(sess->store, method.c_str(), url.c_str(),
-		                  req_headers.empty() ? nullptr : req_headers.data(),
-		                  req_headers.size(),
-		                  body.empty() ? nullptr : body.data(),
-		                  body.size(), &res);
-		free_headers(req_headers);
-		Task t;
-		t.kind = Task::FETCH_DONE;
-		t.req_id = req_id;
-		t.fetch_rc = rc;
-		t.fetch_res = res;
-		sess->enqueue(std::move(t));
-		sess->inflight_fetches.fetch_sub(1);
+	std::thread([sess, cur = std::move(initial_fetch)]() mutable {
+		for (;;) {
+			std::vector<rw_header> req_headers;
+			parse_headers_json(cur.hdr_json, req_headers);
+			rw_fetch_result res{};
+			int rc = rw_fetch(sess->store, cur.method.c_str(), cur.url.c_str(),
+			                  req_headers.empty() ? nullptr : req_headers.data(),
+			                  req_headers.size(),
+			                  cur.body.empty() ? nullptr : cur.body.data(),
+			                  cur.body.size(), &res);
+			free_headers(req_headers);
+			Task t;
+			t.kind = Task::FETCH_DONE;
+			t.req_id = cur.req_id;
+			t.fetch_rc = rc;
+			t.fetch_res = res;
+			sess->enqueue(std::move(t));
+
+			// Reuse this thread for the next queued fetch to avoid extra spawns
+			// and keep concurrency capped at kMaxConcurrentFetches.
+			std::lock_guard<std::mutex> lk(sess->fetch_mu);
+			if (sess->stop.load() || sess->pending_fetches.empty()) {
+				sess->inflight_fetches.fetch_sub(1);
+				return;
+			}
+			cur = std::move(sess->pending_fetches.front());
+			sess->pending_fetches.pop_front();
+		}
 	}).detach();
 }
 
@@ -579,6 +620,212 @@ void b_crypto_hmac(const v8::FunctionCallbackInfo<v8::Value> &args) {
 		return;
 	}
 	args.GetReturnValue().Set(make_u8(iso, mac, mlen));
+}
+
+void b_crypto_rsa_keygen(const v8::FunctionCallbackInfo<v8::Value> &args) {
+	v8::Isolate *iso = args.GetIsolate();
+	int bits = 2048;
+	if (args.Length() >= 1 && args[0]->IsNumber()) {
+		bits = static_cast<int>(args[0]->Int32Value(iso->GetCurrentContext()).FromMaybe(2048));
+	}
+	if (bits < 512 || bits > 8192) {
+		iso->ThrowException(v8::Exception::RangeError(v8_str(iso, "modulusLength out of range")));
+		return;
+	}
+	unsigned long pubexp = 65537;
+	if (args.Length() >= 2 && args[1]->IsNumber()) {
+		double d = args[1]->NumberValue(iso->GetCurrentContext()).FromMaybe(65537.0);
+		if (d >= 3.0 && d <= 4294967295.0) pubexp = static_cast<unsigned long>(d);
+	}
+
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+	if (!ctx) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "EVP_PKEY_CTX_new_id failed")));
+		return;
+	}
+	EVP_PKEY *pkey = nullptr;
+	BIGNUM *e = BN_new();
+	bool ok = false;
+	if (e && BN_set_word(e, pubexp) == 1 &&
+	    EVP_PKEY_keygen_init(ctx) == 1 &&
+	    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits) == 1 &&
+	    EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, e) == 1 &&
+	    EVP_PKEY_keygen(ctx, &pkey) == 1 && pkey) {
+		ok = true;
+	}
+	BN_free(e);
+	EVP_PKEY_CTX_free(ctx);
+	if (!ok) {
+		EVP_PKEY_free(pkey);
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "RSA keygen failed")));
+		return;
+	}
+
+	unsigned char *spki_der = nullptr;
+	int spki_len = i2d_PUBKEY(pkey, &spki_der);
+	PKCS8_PRIV_KEY_INFO *p8 = EVP_PKEY2PKCS8(pkey);
+	unsigned char *p8_der = nullptr;
+	int p8_len = p8 ? i2d_PKCS8_PRIV_KEY_INFO(p8, &p8_der) : -1;
+	PKCS8_PRIV_KEY_INFO_free(p8);
+	EVP_PKEY_free(pkey);
+
+	if (spki_len <= 0 || !spki_der || p8_len <= 0 || !p8_der) {
+		OPENSSL_free(spki_der);
+		OPENSSL_free(p8_der);
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "RSA key serialization failed")));
+		return;
+	}
+
+	v8::Local<v8::Context> vctx = iso->GetCurrentContext();
+	v8::Local<v8::Object> res = v8::Object::New(iso);
+	(void)res->Set(vctx, v8_str(iso, "spki"), make_u8(iso, spki_der, static_cast<size_t>(spki_len)));
+	(void)res->Set(vctx, v8_str(iso, "pkcs8"), make_u8(iso, p8_der, static_cast<size_t>(p8_len)));
+	OPENSSL_free(spki_der);
+	OPENSSL_free(p8_der);
+	args.GetReturnValue().Set(res);
+}
+
+void b_crypto_rsa_oaep_decrypt(const v8::FunctionCallbackInfo<v8::Value> &args) {
+	v8::Isolate *iso = args.GetIsolate();
+	if (args.Length() < 3) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "rsa_oaep_decrypt requires (hash, pkcs8, data[, label])")));
+		return;
+	}
+	const EVP_MD *md = resolve_evp_md(v8_to_std_string(iso, args[0]));
+	if (!md) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "unsupported OAEP hash algorithm")));
+		return;
+	}
+	std::vector<uint8_t> pkcs8, cipher, label;
+	if (!read_bytes_arg(args[1], pkcs8) || !read_bytes_arg(args[2], cipher)) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "pkcs8 and data must be BufferSource")));
+		return;
+	}
+	if (args.Length() >= 4 && !args[3]->IsUndefined() && !args[3]->IsNull()) {
+		read_bytes_arg(args[3], label);
+	}
+
+	const unsigned char *p = pkcs8.data();
+	PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(nullptr, &p, static_cast<long>(pkcs8.size()));
+	if (!p8) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "invalid PKCS8 private key")));
+		return;
+	}
+	EVP_PKEY *pkey = EVP_PKCS82PKEY(p8);
+	PKCS8_PRIV_KEY_INFO_free(p8);
+	if (!pkey) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "EVP_PKCS82PKEY failed")));
+		return;
+	}
+
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, nullptr);
+	EVP_PKEY_free(pkey);
+	if (!ctx) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "EVP_PKEY_CTX_new failed")));
+		return;
+	}
+	bool ok = EVP_PKEY_decrypt_init(ctx) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_oaep_md(ctx, md) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, md) == 1;
+	if (ok && !label.empty()) {
+		unsigned char *lcopy = static_cast<unsigned char *>(OPENSSL_malloc(label.size()));
+		if (!lcopy) {
+			ok = false;
+		} else {
+			std::memcpy(lcopy, label.data(), label.size());
+			if (EVP_PKEY_CTX_set0_rsa_oaep_label(ctx, lcopy, static_cast<int>(label.size())) != 1) {
+				OPENSSL_free(lcopy);
+				ok = false;
+			}
+		}
+	}
+	size_t outlen = 0;
+	std::vector<uint8_t> out;
+	if (ok && EVP_PKEY_decrypt(ctx, nullptr, &outlen, cipher.data(), cipher.size()) == 1) {
+		out.resize(outlen);
+		if (EVP_PKEY_decrypt(ctx, out.data(), &outlen, cipher.data(), cipher.size()) == 1) {
+			out.resize(outlen);
+		} else {
+			ok = false;
+		}
+	} else {
+		ok = false;
+	}
+	EVP_PKEY_CTX_free(ctx);
+	if (!ok) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "RSA-OAEP decrypt failed")));
+		return;
+	}
+	args.GetReturnValue().Set(make_u8(iso, out.data(), out.size()));
+}
+
+void b_crypto_rsa_oaep_encrypt(const v8::FunctionCallbackInfo<v8::Value> &args) {
+	v8::Isolate *iso = args.GetIsolate();
+	if (args.Length() < 3) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "rsa_oaep_encrypt requires (hash, spki, data[, label])")));
+		return;
+	}
+	const EVP_MD *md = resolve_evp_md(v8_to_std_string(iso, args[0]));
+	if (!md) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "unsupported OAEP hash algorithm")));
+		return;
+	}
+	std::vector<uint8_t> spki, plain, label;
+	if (!read_bytes_arg(args[1], spki) || !read_bytes_arg(args[2], plain)) {
+		iso->ThrowException(v8::Exception::TypeError(v8_str(iso, "spki and data must be BufferSource")));
+		return;
+	}
+	if (args.Length() >= 4 && !args[3]->IsUndefined() && !args[3]->IsNull()) {
+		read_bytes_arg(args[3], label);
+	}
+
+	const unsigned char *p = spki.data();
+	EVP_PKEY *pkey = d2i_PUBKEY(nullptr, &p, static_cast<long>(spki.size()));
+	if (!pkey) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "invalid SPKI public key")));
+		return;
+	}
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, nullptr);
+	EVP_PKEY_free(pkey);
+	if (!ctx) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "EVP_PKEY_CTX_new failed")));
+		return;
+	}
+	bool ok = EVP_PKEY_encrypt_init(ctx) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_oaep_md(ctx, md) == 1 &&
+	          EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, md) == 1;
+	if (ok && !label.empty()) {
+		unsigned char *lcopy = static_cast<unsigned char *>(OPENSSL_malloc(label.size()));
+		if (!lcopy) {
+			ok = false;
+		} else {
+			std::memcpy(lcopy, label.data(), label.size());
+			if (EVP_PKEY_CTX_set0_rsa_oaep_label(ctx, lcopy, static_cast<int>(label.size())) != 1) {
+				OPENSSL_free(lcopy);
+				ok = false;
+			}
+		}
+	}
+	size_t outlen = 0;
+	std::vector<uint8_t> out;
+	if (ok && EVP_PKEY_encrypt(ctx, nullptr, &outlen, plain.data(), plain.size()) == 1) {
+		out.resize(outlen);
+		if (EVP_PKEY_encrypt(ctx, out.data(), &outlen, plain.data(), plain.size()) == 1) {
+			out.resize(outlen);
+		} else {
+			ok = false;
+		}
+	} else {
+		ok = false;
+	}
+	EVP_PKEY_CTX_free(ctx);
+	if (!ok) {
+		iso->ThrowException(v8::Exception::Error(v8_str(iso, "RSA-OAEP encrypt failed")));
+		return;
+	}
+	args.GetReturnValue().Set(make_u8(iso, out.data(), out.size()));
 }
 
 void b_zlib(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -746,6 +993,7 @@ void rw_v8_session::run_loop() {
 		log_msg(3, "failed to create V8 isolate");
 		return;
 	}
+	live_isolate.store(isolate);
 	isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
 	start_time = Clock::now();
 	{
@@ -770,17 +1018,20 @@ void rw_v8_session::run_loop() {
 		global->Set(v8_str(isolate, "__rw_storage_clear"), v8::FunctionTemplate::New(isolate, b_storage_clear, ext));
 		global->Set(v8_str(isolate, "__rw_crypto_digest"), v8::FunctionTemplate::New(isolate, b_crypto_digest, ext));
 		global->Set(v8_str(isolate, "__rw_crypto_hmac"), v8::FunctionTemplate::New(isolate, b_crypto_hmac, ext));
+		global->Set(v8_str(isolate, "__rw_crypto_rsa_keygen"), v8::FunctionTemplate::New(isolate, b_crypto_rsa_keygen, ext));
+		global->Set(v8_str(isolate, "__rw_crypto_rsa_oaep_decrypt"), v8::FunctionTemplate::New(isolate, b_crypto_rsa_oaep_decrypt, ext));
+		global->Set(v8_str(isolate, "__rw_crypto_rsa_oaep_encrypt"), v8::FunctionTemplate::New(isolate, b_crypto_rsa_oaep_encrypt, ext));
 		global->Set(v8_str(isolate, "__rw_zlib"), v8::FunctionTemplate::New(isolate, b_zlib, ext));
 
 		v8::Local<v8::Context> ctx = v8::Context::New(isolate, nullptr, global);
 		context.Reset(isolate, ctx);
 		v8::Context::Scope ctx_scope(ctx);
 
-		eval_file(native_dir + "/rw_bootstrap.js", "rw_bootstrap.js", ctx);
-		eval_file(native_dir + "/rw_polyfills.js", "rw_polyfills.js", ctx);
-		eval_file(dist_dir + "/vdomWorker.js", "vdomWorker.js", ctx);
+		if (!stop.load()) eval_file(native_dir + "/rw_bootstrap.js", "rw_bootstrap.js", ctx);
+		if (!stop.load()) eval_file(native_dir + "/rw_polyfills.js", "rw_polyfills.js", ctx);
+		if (!stop.load()) eval_file(dist_dir + "/vdomWorker.js", "vdomWorker.js", ctx);
 
-		while (true) {
+		while (!stop.load()) {
 			Task task;
 			bool has_task = false;
 			std::vector<int64_t> due_timers;
@@ -827,18 +1078,23 @@ void rw_v8_session::run_loop() {
 					}
 				}
 			}
-			if (has_task) {
+			if (has_task && !stop.load()) {
 				run_task(task, ctx);
 			}
 			for (int64_t tid : due_timers) {
+				if (stop.load()) break;
 				run_timer(tid, ctx);
 			}
 		}
 
 		context.Reset();
 	}
-	isolate->Dispose();
-	isolate = nullptr;
+	{
+		std::lock_guard<std::mutex> lk(isolate_mu);
+		live_isolate.store(nullptr);
+		isolate->Dispose();
+		isolate = nullptr;
+	}
 	allocator.reset();
 	std::lock_guard<std::mutex> lk(mu);
 	while (!queue.empty()) {
@@ -849,6 +1105,16 @@ void rw_v8_session::run_loop() {
 }
 
 extern "C" {
+
+#ifdef RW_V8_AS_IMPL
+#define rw_v8_init rw_v8_impl_init
+#define rw_v8_shutdown rw_v8_impl_shutdown
+#define rw_v8_session_create rw_v8_impl_session_create
+#define rw_v8_session_destroy rw_v8_impl_session_destroy
+#define rw_v8_session_set_callbacks rw_v8_impl_session_set_callbacks
+#define rw_v8_eval_script rw_v8_impl_eval_script
+#define rw_v8_dispatch_binary rw_v8_impl_dispatch_binary
+#endif
 
 int rw_v8_init(void) {
 	std::lock_guard<std::mutex> lk(g_v8_init_mu);
@@ -895,6 +1161,16 @@ void rw_v8_session_destroy(rw_v8_session *sess) {
 		sess->user_data = nullptr;
 	}
 	sess->stop.store(true);
+	{
+		std::lock_guard<std::mutex> lk(sess->fetch_mu);
+		sess->pending_fetches.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lk(sess->isolate_mu);
+		if (auto *iso = sess->live_isolate.load()) {
+			iso->TerminateExecution();
+		}
+	}
 	sess->cv.notify_all();
 	if (sess->thread.joinable()) sess->thread.join();
 	/* Wait briefly for detached fetch threads to finish before freeing sess. */
