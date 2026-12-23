@@ -11,7 +11,9 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_void};
+#[cfg(unix)]
+use std::ffi::c_int;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,7 +38,10 @@ pub type CallId = u64;
 /// Default usable stack size per coroutine (512 KiB, demand-paged).
 pub const DEFAULT_STACK_SIZE: usize = 512 * 1024;
 
-/// OS page size used for stack alignment and the `PROT_NONE` guard page.
+/// OS page size used for stack alignment and the guard page.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PAGE_SIZE: usize = 16384;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 const PAGE_SIZE: usize = 4096;
 
 /// Lifecycle state of a coroutine. Values are part of the C ABI.
@@ -86,16 +91,45 @@ pub struct PendingHostCall {
 }
 
 // ---------------------------------------------------------------------------
-// Native stack allocation (POSIX mmap + guard page, zero external crates)
+// Native stack allocation (mmap on Unix, VirtualAlloc on Windows)
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 const PROT_NONE: c_int = 0;
+#[cfg(unix)]
 const PROT_READ: c_int = 1;
+#[cfg(unix)]
 const PROT_WRITE: c_int = 2;
+#[cfg(unix)]
 const MAP_PRIVATE: c_int = 0x02;
+#[cfg(all(
+	unix,
+	any(
+		target_os = "macos",
+		target_os = "ios",
+		target_os = "freebsd",
+		target_os = "openbsd",
+		target_os = "netbsd",
+		target_os = "dragonfly"
+	)
+))]
+const MAP_ANONYMOUS: c_int = 0x1000;
+#[cfg(all(
+	unix,
+	not(any(
+		target_os = "macos",
+		target_os = "ios",
+		target_os = "freebsd",
+		target_os = "openbsd",
+		target_os = "netbsd",
+		target_os = "dragonfly"
+	))
+))]
 const MAP_ANONYMOUS: c_int = 0x20;
+#[cfg(unix)]
 const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
+#[cfg(unix)]
 unsafe extern "C" {
 	fn mmap(
 		addr: *mut c_void,
@@ -109,6 +143,35 @@ unsafe extern "C" {
 	fn munmap(addr: *mut c_void, length: usize) -> c_int;
 }
 
+#[cfg(windows)]
+const MEM_COMMIT: u32 = 0x1000;
+#[cfg(windows)]
+const MEM_RESERVE: u32 = 0x2000;
+#[cfg(windows)]
+const MEM_RELEASE: u32 = 0x8000;
+#[cfg(windows)]
+const PAGE_NOACCESS: u32 = 0x01;
+#[cfg(windows)]
+const PAGE_READWRITE: u32 = 0x04;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+	fn VirtualAlloc(
+		lp_address: *mut c_void,
+		dw_size: usize,
+		fl_allocation_type: u32,
+		fl_protect: u32,
+	) -> *mut c_void;
+	fn VirtualProtect(
+		lp_address: *mut c_void,
+		dw_size: usize,
+		fl_new_protect: u32,
+		lpfl_old_protect: *mut u32,
+	) -> i32;
+	fn VirtualFree(lp_address: *mut c_void, dw_size: usize, dw_free_type: u32) -> i32;
+}
+
 struct CoroStack {
 	base: *mut u8,
 	total_size: usize,
@@ -120,6 +183,7 @@ struct CoroStack {
 unsafe impl Send for CoroStack {}
 
 impl CoroStack {
+	#[cfg(unix)]
 	fn new(requested_bytes: usize) -> Result<Self, String> {
 		let aligned = (requested_bytes.max(16 * 1024) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
 		let total_size = PAGE_SIZE + aligned;
@@ -148,21 +212,57 @@ impl CoroStack {
 			usable_top,
 		})
 	}
+
+	#[cfg(windows)]
+	fn new(requested_bytes: usize) -> Result<Self, String> {
+		let aligned = (requested_bytes.max(16 * 1024) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+		let total_size = PAGE_SIZE + aligned;
+		let raw = unsafe {
+			VirtualAlloc(
+				std::ptr::null_mut(),
+				total_size,
+				MEM_COMMIT | MEM_RESERVE,
+				PAGE_READWRITE,
+			)
+		};
+		if raw.is_null() {
+			return Err("VirtualAlloc failed while allocating coroutine stack".to_owned());
+		}
+		let mut old_protect: u32 = 0;
+		if unsafe { VirtualProtect(raw, PAGE_SIZE, PAGE_NOACCESS, &mut old_protect) } == 0 {
+			unsafe { VirtualFree(raw, 0, MEM_RELEASE) };
+			return Err("VirtualProtect failed while installing coroutine guard page".to_owned());
+		}
+		let base = raw as *mut u8;
+		let usable_top = unsafe { base.add(total_size) };
+		Ok(Self {
+			base,
+			total_size,
+			usable_top,
+		})
+	}
 }
 
 impl Drop for CoroStack {
 	fn drop(&mut self) {
 		if !self.base.is_null() && self.total_size > 0 {
-			unsafe { munmap(self.base as *mut c_void, self.total_size) };
+			#[cfg(unix)]
+			unsafe {
+				munmap(self.base as *mut c_void, self.total_size);
+			}
+			#[cfg(windows)]
+			unsafe {
+				VirtualFree(self.base as *mut c_void, 0, MEM_RELEASE);
+			}
 		}
 	}
 }
 
 // ---------------------------------------------------------------------------
-// x86_64 SysV ABI context switch
+// Architecture/ABI context switch
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", unix))]
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct SavedRegs {
@@ -178,7 +278,7 @@ struct SavedRegs {
 	_pad: u16,  // offset 62
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", unix, not(target_os = "macos")))]
 core::arch::global_asm!(
 	".global js2wasm_coro_switch",
 	".type js2wasm_coro_switch, @function",
@@ -211,10 +311,258 @@ core::arch::global_asm!(
 	".size js2wasm_coro_trampoline, .-js2wasm_coro_trampoline",
 );
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+core::arch::global_asm!(
+	".global _js2wasm_coro_switch",
+	"_js2wasm_coro_switch:",
+	"    mov [rdi + 0],  rsp",
+	"    mov [rdi + 8],  rbx",
+	"    mov [rdi + 16], rbp",
+	"    mov [rdi + 24], r12",
+	"    mov [rdi + 32], r13",
+	"    mov [rdi + 40], r14",
+	"    mov [rdi + 48], r15",
+	"    stmxcsr [rdi + 56]",
+	"    fnstcw  [rdi + 60]",
+	"    ldmxcsr [rsi + 56]",
+	"    fldcw   [rsi + 60]",
+	"    mov rbx, [rsi + 8]",
+	"    mov rbp, [rsi + 16]",
+	"    mov r12, [rsi + 24]",
+	"    mov r13, [rsi + 32]",
+	"    mov r14, [rsi + 40]",
+	"    mov r15, [rsi + 48]",
+	"    mov rsp, [rsi + 0]",
+	"    ret",
+	".global _js2wasm_coro_trampoline",
+	"_js2wasm_coro_trampoline:",
+	"    mov rdi, r12",
+	"    jmp _js2wasm_coro_entry",
+);
+
+#[cfg(all(target_arch = "x86_64", windows))]
+#[repr(C, align(16))]
+#[derive(Default, Clone, Copy)]
+struct SavedRegs {
+	rsp: u64,             // offset 0
+	rbx: u64,             // offset 8
+	rbp: u64,             // offset 16
+	rdi: u64,             // offset 24
+	rsi: u64,             // offset 32
+	r12: u64,             // offset 40
+	r13: u64,             // offset 48
+	r14: u64,             // offset 56
+	r15: u64,             // offset 64
+	stack_base: u64,      // offset 72 (TEB gs:[0x08])
+	stack_limit: u64,     // offset 80 (TEB gs:[0x10])
+	dealloc_stack: u64,   // offset 88 (TEB gs:[0x1478])
+	mxcsr: u32,           // offset 96
+	fcw: u16,             // offset 100
+	_pad: [u16; 5],       // offset 102..112
+	xmm: [[u64; 2]; 10],  // offset 112..272 (xmm6..xmm15)
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+core::arch::global_asm!(
+	".global js2wasm_coro_switch",
+	"js2wasm_coro_switch:",
+	"    mov [rcx + 0],  rsp",
+	"    mov [rcx + 8],  rbx",
+	"    mov [rcx + 16], rbp",
+	"    mov [rcx + 24], rdi",
+	"    mov [rcx + 32], rsi",
+	"    mov [rcx + 40], r12",
+	"    mov [rcx + 48], r13",
+	"    mov [rcx + 56], r14",
+	"    mov [rcx + 64], r15",
+	"    mov rax, gs:[0x08]",
+	"    mov [rcx + 72], rax",
+	"    mov rax, gs:[0x10]",
+	"    mov [rcx + 80], rax",
+	"    mov rax, gs:[0x1478]",
+	"    mov [rcx + 88], rax",
+	"    stmxcsr [rcx + 96]",
+	"    fnstcw  [rcx + 100]",
+	"    movups [rcx + 112], xmm6",
+	"    movups [rcx + 128], xmm7",
+	"    movups [rcx + 144], xmm8",
+	"    movups [rcx + 160], xmm9",
+	"    movups [rcx + 176], xmm10",
+	"    movups [rcx + 192], xmm11",
+	"    movups [rcx + 208], xmm12",
+	"    movups [rcx + 224], xmm13",
+	"    movups [rcx + 240], xmm14",
+	"    movups [rcx + 256], xmm15",
+	"    movups xmm6,  [rdx + 112]",
+	"    movups xmm7,  [rdx + 128]",
+	"    movups xmm8,  [rdx + 144]",
+	"    movups xmm9,  [rdx + 160]",
+	"    movups xmm10, [rdx + 176]",
+	"    movups xmm11, [rdx + 192]",
+	"    movups xmm12, [rdx + 208]",
+	"    movups xmm13, [rdx + 224]",
+	"    movups xmm14, [rdx + 240]",
+	"    movups xmm15, [rdx + 256]",
+	"    ldmxcsr [rdx + 96]",
+	"    fldcw   [rdx + 100]",
+	"    mov rax, [rdx + 72]",
+	"    mov gs:[0x08], rax",
+	"    mov rax, [rdx + 80]",
+	"    mov gs:[0x10], rax",
+	"    mov rax, [rdx + 88]",
+	"    mov gs:[0x1478], rax",
+	"    mov rbx, [rdx + 8]",
+	"    mov rbp, [rdx + 16]",
+	"    mov rdi, [rdx + 24]",
+	"    mov rsi, [rdx + 32]",
+	"    mov r12, [rdx + 40]",
+	"    mov r13, [rdx + 48]",
+	"    mov r14, [rdx + 56]",
+	"    mov r15, [rdx + 64]",
+	"    mov rsp, [rdx + 0]",
+	"    ret",
+	".global js2wasm_coro_trampoline",
+	"js2wasm_coro_trampoline:",
+	"    mov rcx, r12",
+	"    jmp js2wasm_coro_entry",
+);
+
+#[cfg(all(target_arch = "aarch64", unix))]
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct SavedRegs {
+	sp: u64,            // offset 0
+	x19_x28: [u64; 10], // offsets 8..88
+	x29: u64,           // offset 88 (fp)
+	x30: u64,           // offset 96 (lr)
+	d8_d15: [u64; 8],   // offsets 104..168
+}
+
+#[cfg(all(target_arch = "aarch64", unix, not(target_os = "macos")))]
+core::arch::global_asm!(
+	".global js2wasm_coro_switch",
+	".type js2wasm_coro_switch, %function",
+	"js2wasm_coro_switch:",
+	"    mov x2, sp",
+	"    str x2, [x0, #0]",
+	"    stp x19, x20, [x0, #8]",
+	"    stp x21, x22, [x0, #24]",
+	"    stp x23, x24, [x0, #40]",
+	"    stp x25, x26, [x0, #56]",
+	"    stp x27, x28, [x0, #72]",
+	"    stp x29, x30, [x0, #88]",
+	"    stp d8,  d9,  [x0, #104]",
+	"    stp d10, d11, [x0, #120]",
+	"    stp d12, d13, [x0, #136]",
+	"    stp d14, d15, [x0, #152]",
+	"    ldp x19, x20, [x1, #8]",
+	"    ldp x21, x22, [x1, #24]",
+	"    ldp x23, x24, [x1, #40]",
+	"    ldp x25, x26, [x1, #56]",
+	"    ldp x27, x28, [x1, #72]",
+	"    ldp x29, x30, [x1, #88]",
+	"    ldp d8,  d9,  [x1, #104]",
+	"    ldp d10, d11, [x1, #120]",
+	"    ldp d12, d13, [x1, #136]",
+	"    ldp d14, d15, [x1, #152]",
+	"    ldr x2, [x1, #0]",
+	"    mov sp, x2",
+	"    ret",
+	".size js2wasm_coro_switch, .-js2wasm_coro_switch",
+	".global js2wasm_coro_trampoline",
+	".type js2wasm_coro_trampoline, %function",
+	"js2wasm_coro_trampoline:",
+	"    mov x0, x19",
+	"    b js2wasm_coro_entry",
+	".size js2wasm_coro_trampoline, .-js2wasm_coro_trampoline",
+);
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+core::arch::global_asm!(
+	".global _js2wasm_coro_switch",
+	".p2align 2",
+	"_js2wasm_coro_switch:",
+	"    mov x2, sp",
+	"    str x2, [x0, #0]",
+	"    stp x19, x20, [x0, #8]",
+	"    stp x21, x22, [x0, #24]",
+	"    stp x23, x24, [x0, #40]",
+	"    stp x25, x26, [x0, #56]",
+	"    stp x27, x28, [x0, #72]",
+	"    stp x29, x30, [x0, #88]",
+	"    stp d8,  d9,  [x0, #104]",
+	"    stp d10, d11, [x0, #120]",
+	"    stp d12, d13, [x0, #136]",
+	"    stp d14, d15, [x0, #152]",
+	"    ldp x19, x20, [x1, #8]",
+	"    ldp x21, x22, [x1, #24]",
+	"    ldp x23, x24, [x1, #40]",
+	"    ldp x25, x26, [x1, #56]",
+	"    ldp x27, x28, [x1, #72]",
+	"    ldp x29, x30, [x1, #88]",
+	"    ldp d8,  d9,  [x1, #104]",
+	"    ldp d10, d11, [x1, #120]",
+	"    ldp d12, d13, [x1, #136]",
+	"    ldp d14, d15, [x1, #152]",
+	"    ldr x2, [x1, #0]",
+	"    mov sp, x2",
+	"    ret",
+	".global _js2wasm_coro_trampoline",
+	".p2align 2",
+	"_js2wasm_coro_trampoline:",
+	"    mov x0, x19",
+	"    b _js2wasm_coro_entry",
+);
+
 unsafe extern "C" {
 	fn js2wasm_coro_switch(from: *mut SavedRegs, to: *const SavedRegs);
 	fn js2wasm_coro_trampoline();
+}
+
+#[cfg(all(target_arch = "x86_64", unix))]
+fn init_coro_regs(stack: &CoroStack, inner_ptr: *mut CoroInner) -> SavedRegs {
+	// `usable_top` is 16-byte aligned; placing `js2wasm_coro_trampoline` at
+	// `usable_top - 16` means after `ret` pops it, `rsp % 16 == 8`.
+	let init_rsp = unsafe { stack.usable_top.sub(16) as *mut u64 };
+	unsafe {
+		*init_rsp = js2wasm_coro_trampoline as *const () as u64;
+	}
+	SavedRegs {
+		rsp: init_rsp as u64,
+		r12: inner_ptr as u64,
+		mxcsr: 0x1f80, // default SSE MXCSR (all exceptions masked)
+		fcw: 0x037f,   // default x87 FPU control word
+		..SavedRegs::default()
+	}
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+fn init_coro_regs(stack: &CoroStack, inner_ptr: *mut CoroInner) -> SavedRegs {
+	// Win64 requires 32 bytes of caller shadow space above the return address
+	// and `rsp % 16 == 8` on entry to `js2wasm_coro_entry`.
+	let init_rsp = unsafe { stack.usable_top.sub(48) as *mut u64 };
+	unsafe {
+		*init_rsp = js2wasm_coro_trampoline as *const () as u64;
+	}
+	SavedRegs {
+		rsp: init_rsp as u64,
+		r12: inner_ptr as u64,
+		stack_base: stack.usable_top as u64,
+		stack_limit: (stack.base as usize + PAGE_SIZE) as u64,
+		dealloc_stack: stack.base as u64,
+		mxcsr: 0x1f80,
+		fcw: 0x037f,
+		..SavedRegs::default()
+	}
+}
+
+#[cfg(all(target_arch = "aarch64", unix))]
+fn init_coro_regs(stack: &CoroStack, inner_ptr: *mut CoroInner) -> SavedRegs {
+	let mut regs = SavedRegs::default();
+	regs.sp = stack.usable_top as u64;
+	regs.x19_x28[0] = inner_ptr as u64;
+	regs.x30 = js2wasm_coro_trampoline as *const () as u64;
+	regs
 }
 
 // ---------------------------------------------------------------------------
@@ -931,17 +1279,8 @@ impl CoroScheduler {
 			scheduler_ptr: sched_ptr,
 		});
 
-		// Prepare initial SysV AMD64 stack frame:
-		// `usable_top` is 16-byte aligned; placing `js2wasm_coro_trampoline` at
-		// `usable_top - 16` means after `ret` pops it, `rsp % 16 == 8`.
-		let init_rsp = unsafe { stack.usable_top.sub(16) as *mut u64 };
-		unsafe {
-			*init_rsp = js2wasm_coro_trampoline as *const () as u64;
-		}
-		inner.coro_regs.rsp = init_rsp as u64;
-		inner.coro_regs.r12 = (&mut *inner as *mut CoroInner) as u64;
-		inner.coro_regs.mxcsr = 0x1f80; // default SSE MXCSR (all exceptions masked)
-		inner.coro_regs.fcw = 0x037f; // default x87 FPU control word
+		let inner_ptr: *mut CoroInner = &mut *inner;
+		inner.coro_regs = init_coro_regs(&stack, inner_ptr);
 
 		self.coroutines.insert(
 			id,
