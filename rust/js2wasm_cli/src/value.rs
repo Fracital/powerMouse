@@ -1,0 +1,628 @@
+//! Shared dynamic JavaScript value representation and conversions to/from
+//! `js2wasm`'s NaN-boxed i64 linear memory heap and `serde_json::Value`.
+
+use std::collections::BTreeMap;
+
+use js2wasm_runner::runtime::{
+	TAG_HI_ARR, TAG_HI_BOOL, TAG_HI_CLOSURE, TAG_HI_DOM, TAG_HI_NULL, TAG_HI_OBJ, TAG_HI_STR,
+	TAG_HI_UNDEF, VAL_UNDEF, VmContext, WASM_PAGE_SIZE,
+};
+
+pub const HEAP_TAG_STR: u32 = 1;
+pub const HEAP_TAG_OBJ: u32 = 4;
+pub const HEAP_TAG_ARR: u32 = 5;
+pub const HDR_HEAP_PTR: usize = 0;
+
+pub const VAL_NULL: i64 = 0xfff8_0002_0000_0000_u64 as i64;
+pub const VAL_FALSE: i64 = 0xfff8_0003_0000_0000_u64 as i64;
+pub const VAL_TRUE: i64 = 0xfff8_0003_0000_0001_u64 as i64;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsVal {
+	Undefined,
+	Null,
+	Bool(bool),
+	Number(f64),
+	Str(String),
+	Bytes(Vec<u8>),
+	Array(Vec<JsVal>),
+	Object(BTreeMap<String, JsVal>),
+	Function { name: String },
+	Error { name: String, message: String, stack: String },
+}
+
+impl JsVal {
+	pub fn is_truthy(&self) -> bool {
+		match self {
+			Self::Undefined | Self::Null => false,
+			Self::Bool(b) => *b,
+			Self::Number(n) => *n != 0.0 && !n.is_nan(),
+			Self::Str(s) => !s.is_empty(),
+			Self::Bytes(_) | Self::Array(_) | Self::Object(_) | Self::Function { .. } | Self::Error { .. } => true,
+		}
+	}
+
+	pub fn type_of(&self) -> &'static str {
+		match self {
+			Self::Undefined => "undefined",
+			Self::Null => "object",
+			Self::Bool(_) => "boolean",
+			Self::Number(_) => "number",
+			Self::Str(_) => "string",
+			Self::Bytes(_) | Self::Array(_) | Self::Object(_) | Self::Error { .. } => "object",
+			Self::Function { .. } => "function",
+		}
+	}
+
+	pub fn as_str_lossy(&self) -> String {
+		match self {
+			Self::Undefined => "undefined".to_owned(),
+			Self::Null => "null".to_owned(),
+			Self::Bool(true) => "true".to_owned(),
+			Self::Bool(false) => "false".to_owned(),
+			Self::Number(n) => format_js_number(*n),
+			Self::Str(s) => s.clone(),
+			Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+			Self::Array(items) => items.iter().map(|v| v.as_str_lossy()).collect::<Vec<_>>().join(","),
+			Self::Object(_) => "[object Object]".to_owned(),
+			Self::Function { name } => {
+				if name.is_empty() {
+					"[Function (anonymous)]".to_owned()
+				} else {
+					format!("[Function: {name}]")
+				}
+			}
+			Self::Error { name, message, .. } => {
+				if message.is_empty() {
+					name.clone()
+				} else {
+					format!("{name}: {message}")
+				}
+			}
+		}
+	}
+
+	pub fn as_bytes(&self) -> Vec<u8> {
+		match self {
+			Self::Bytes(b) => b.clone(),
+			Self::Str(s) => s.as_bytes().to_vec(),
+			Self::Array(items) => items.iter().map(|v| (v.as_f64() as i64 & 0xff) as u8).collect(),
+			Self::Undefined | Self::Null => Vec::new(),
+			Self::Number(n) => vec![(*n as i64 & 0xff) as u8],
+			Self::Bool(b) => vec![u8::from(*b)],
+			_ => self.as_str_lossy().into_bytes(),
+		}
+	}
+
+	pub fn as_f64(&self) -> f64 {
+		match self {
+			Self::Undefined => f64::NAN,
+			Self::Null => 0.0,
+			Self::Bool(true) => 1.0,
+			Self::Bool(false) => 0.0,
+			Self::Number(n) => *n,
+			Self::Str(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
+			_ => f64::NAN,
+		}
+	}
+
+	pub fn as_i64(&self) -> i64 {
+		let f = self.as_f64();
+		if f.is_nan() || f.is_infinite() {
+			0
+		} else {
+			f as i64
+		}
+	}
+
+	pub fn as_object(&self) -> Option<&BTreeMap<String, JsVal>> {
+		match self {
+			Self::Object(m) => Some(m),
+			_ => None,
+		}
+	}
+
+	pub fn as_array(&self) -> Option<&[JsVal]> {
+		match self {
+			Self::Array(v) => Some(v),
+			_ => None,
+		}
+	}
+
+	pub fn get(&self, key: &str) -> JsVal {
+		match self {
+			Self::Object(m) => m.get(key).cloned().unwrap_or(Self::Undefined),
+			Self::Array(arr) => {
+				if key == "length" {
+					Self::Number(arr.len() as f64)
+				} else if let Ok(i) = key.parse::<usize>() {
+					arr.get(i).cloned().unwrap_or(Self::Undefined)
+				} else {
+					Self::Undefined
+				}
+			}
+			Self::Bytes(b) if key == "length" => Self::Number(b.len() as f64),
+			Self::Str(s) if key == "length" => Self::Number(s.encode_utf16().count() as f64),
+			Self::Error { name, message, stack } => match key {
+				"name" => Self::Str(name.clone()),
+				"message" => Self::Str(message.clone()),
+				"stack" => Self::Str(stack.clone()),
+				_ => Self::Undefined,
+			},
+			_ => Self::Undefined,
+		}
+	}
+
+	pub fn obj_from_pairs(pairs: impl IntoIterator<Item = (&'static str, JsVal)>) -> Self {
+		let mut m = BTreeMap::new();
+		for (k, v) in pairs {
+			m.insert(k.to_owned(), v);
+		}
+		Self::Object(m)
+	}
+
+	pub fn deep_strict_equal(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
+			(Self::Bool(a), Self::Bool(b)) => a == b,
+			(Self::Number(a), Self::Number(b)) => {
+				if a.is_nan() && b.is_nan() {
+					true
+				} else {
+					a.to_bits() == b.to_bits()
+				}
+			}
+			(Self::Str(a), Self::Str(b)) => a == b,
+			(Self::Bytes(a), Self::Bytes(b)) => a == b,
+			(Self::Array(a), Self::Array(b)) => {
+				a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.deep_strict_equal(y))
+			}
+			(Self::Object(a), Self::Object(b)) => {
+				a.len() == b.len()
+					&& a.iter()
+						.all(|(k, v)| b.get(k).is_some_and(|ov| v.deep_strict_equal(ov)))
+			}
+			(Self::Function { name: a }, Self::Function { name: b }) => a == b,
+			(
+				Self::Error { name: n1, message: m1, .. },
+				Self::Error { name: n2, message: m2, .. },
+			) => n1 == n2 && m1 == m2,
+			_ => false,
+		}
+	}
+
+	pub fn loose_equal(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Null, Self::Undefined) | (Self::Undefined, Self::Null) => true,
+			(Self::Number(a), Self::Number(b)) => a == b,
+			(Self::Number(a), Self::Str(b)) | (Self::Str(b), Self::Number(a)) => {
+				let nb = b.trim().parse::<f64>().unwrap_or(f64::NAN);
+				*a == nb
+			}
+			(Self::Bool(b), other) | (other, Self::Bool(b)) => {
+				Self::Number(if *b { 1.0 } else { 0.0 }).loose_equal(other)
+			}
+			_ => self.deep_strict_equal(other),
+		}
+	}
+
+	/// Format a value like Node's `util.inspect`.
+	pub fn inspect(&self, depth: usize, indent: usize) -> String {
+		match self {
+			Self::Undefined => "undefined".to_owned(),
+			Self::Null => "null".to_owned(),
+			Self::Bool(true) => "true".to_owned(),
+			Self::Bool(false) => "false".to_owned(),
+			Self::Number(n) => format_js_number(*n),
+			Self::Str(s) => format_js_string_literal(s),
+			Self::Bytes(b) => {
+				let preview = b
+					.iter()
+					.take(50)
+					.map(|byte| format!("{byte:02x}"))
+					.collect::<Vec<_>>()
+					.join(" ");
+				if b.len() > 50 {
+					format!("<Buffer {preview} ... {} more bytes>", b.len() - 50)
+				} else if b.is_empty() {
+					"<Buffer >".to_owned()
+				} else {
+					format!("<Buffer {preview}>")
+				}
+			}
+			Self::Array(items) => {
+				if items.is_empty() {
+					return "[]".to_owned();
+				}
+				if depth == 0 {
+					return "[Array]".to_owned();
+				}
+				let inner = items
+					.iter()
+					.map(|v| v.inspect(depth - 1, indent + 2))
+					.collect::<Vec<_>>()
+					.join(", ");
+				format!("[ {inner} ]")
+			}
+			Self::Object(map) => {
+				if map.is_empty() {
+					return "{}".to_owned();
+				}
+				if depth == 0 {
+					return "[Object]".to_owned();
+				}
+				let mut parts = Vec::with_capacity(map.len());
+				for (k, v) in map {
+					let key_fmt = if is_simple_ident(k) {
+						k.clone()
+					} else {
+						format_js_string_literal(k)
+					};
+					parts.push(format!("{key_fmt}: {}", v.inspect(depth - 1, indent + 2)));
+				}
+				format!("{{ {} }}", parts.join(", "))
+			}
+			Self::Function { name } => {
+				if name.is_empty() {
+					"[Function (anonymous)]".to_owned()
+				} else {
+					format!("[Function: {name}]")
+				}
+			}
+			Self::Error { name, message, stack } => {
+				if !stack.is_empty() {
+					stack.clone()
+				} else if message.is_empty() {
+					name.clone()
+				} else {
+					format!("{name}: {message}")
+				}
+			}
+		}
+	}
+
+	pub fn to_json(&self) -> serde_json::Value {
+		match self {
+			Self::Undefined | Self::Null | Self::Function { .. } => serde_json::Value::Null,
+			Self::Bool(b) => serde_json::Value::Bool(*b),
+			Self::Number(n) => {
+				if n.is_finite() && n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+					serde_json::Value::Number(serde_json::Number::from(*n as i64))
+				} else {
+					serde_json::Number::from_f64(*n)
+						.map(serde_json::Value::Number)
+						.unwrap_or(serde_json::Value::Null)
+				}
+			}
+			Self::Str(s) => serde_json::Value::String(s.clone()),
+			Self::Bytes(b) => {
+				let mut m = serde_json::Map::new();
+				m.insert("type".to_owned(), serde_json::Value::String("Buffer".to_owned()));
+				m.insert(
+					"data".to_owned(),
+					serde_json::Value::Array(b.iter().map(|&x| serde_json::Value::from(x)).collect()),
+				);
+				serde_json::Value::Object(m)
+			}
+			Self::Array(items) => {
+				serde_json::Value::Array(items.iter().map(Self::to_json).collect())
+			}
+			Self::Object(map) => {
+				let mut m = serde_json::Map::new();
+				for (k, v) in map {
+					if !matches!(v, Self::Undefined | Self::Function { .. }) {
+						m.insert(k.clone(), v.to_json());
+					}
+				}
+				serde_json::Value::Object(m)
+			}
+			Self::Error { name, message, stack } => {
+				let mut m = serde_json::Map::new();
+				m.insert("name".to_owned(), serde_json::Value::String(name.clone()));
+				m.insert("message".to_owned(), serde_json::Value::String(message.clone()));
+				m.insert("stack".to_owned(), serde_json::Value::String(stack.clone()));
+				serde_json::Value::Object(m)
+			}
+		}
+	}
+
+	pub fn from_json(v: serde_json::Value) -> Self {
+		match v {
+			serde_json::Value::Null => Self::Null,
+			serde_json::Value::Bool(b) => Self::Bool(b),
+			serde_json::Value::Number(n) => Self::Number(n.as_f64().unwrap_or(0.0)),
+			serde_json::Value::String(s) => Self::Str(s),
+			serde_json::Value::Array(arr) => Self::Array(arr.into_iter().map(Self::from_json).collect()),
+			serde_json::Value::Object(map) => {
+				let mut out = BTreeMap::new();
+				for (k, val) in map {
+					out.insert(k, Self::from_json(val));
+				}
+				Self::Object(out)
+			}
+		}
+	}
+}
+
+pub fn format_js_number(n: f64) -> String {
+	if n.is_nan() {
+		"NaN".to_owned()
+	} else if n.is_infinite() {
+		if n.is_sign_negative() {
+			"-Infinity".to_owned()
+		} else {
+			"Infinity".to_owned()
+		}
+	} else if n == 0.0 {
+		if n.is_sign_negative() {
+			"-0".to_owned()
+		} else {
+			"0".to_owned()
+		}
+	} else if n.abs() < 1e-6 || n.abs() >= 1e21 {
+		let s = format!("{n:e}");
+		if let Some((mant, exp)) = s.split_once('e') {
+			if let Ok(e) = exp.parse::<i32>() {
+				if e >= 0 {
+					return format!("{mant}e+{e}");
+				}
+				return format!("{mant}e{e}");
+			}
+		}
+		s
+	} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+		format!("{}", n as i64)
+	} else {
+		format!("{n}")
+	}
+}
+
+fn format_js_string_literal(s: &str) -> String {
+	let mut out = String::with_capacity(s.len() + 2);
+	out.push('\'');
+	for ch in s.chars() {
+		match ch {
+			'\\' => out.push_str("\\\\"),
+			'\'' => out.push_str("\\'"),
+			'\n' => out.push_str("\\n"),
+			'\r' => out.push_str("\\r"),
+			'\t' => out.push_str("\\t"),
+			'\0' => out.push_str("\\0"),
+			c => out.push(c),
+		}
+	}
+	out.push('\'');
+	out
+}
+
+fn is_simple_ident(s: &str) -> bool {
+	let mut chars = s.chars();
+	let Some(first) = chars.next() else {
+		return false;
+	};
+	if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+		return false;
+	}
+	chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+// ---------------------------------------------------------------------------
+// Linear-memory NaN-boxed encode / decode helpers for Cranelift host callbacks
+// ---------------------------------------------------------------------------
+
+unsafe fn read_u32(vmctx: *const VmContext, addr: usize) -> Option<u32> {
+	let ctx = unsafe { &*vmctx };
+	if addr.checked_add(4)? > ctx.mem_len {
+		return None;
+	}
+	let mut buf = [0u8; 4];
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(addr), buf.as_mut_ptr(), 4);
+	}
+	Some(u32::from_le_bytes(buf))
+}
+
+unsafe fn read_u64(vmctx: *const VmContext, addr: usize) -> Option<u64> {
+	let ctx = unsafe { &*vmctx };
+	if addr.checked_add(8)? > ctx.mem_len {
+		return None;
+	}
+	let mut buf = [0u8; 8];
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(addr), buf.as_mut_ptr(), 8);
+	}
+	Some(u64::from_le_bytes(buf))
+}
+
+pub unsafe fn read_mem_str(vmctx: *const VmContext, ptr: i32, len: i32) -> String {
+	if vmctx.is_null() || ptr < 0 || len <= 0 {
+		return String::new();
+	}
+	let ctx = unsafe { &*vmctx };
+	let start = ptr as usize;
+	let Some(end) = start.checked_add(len as usize) else {
+		return String::new();
+	};
+	if end > ctx.mem_len {
+		return String::new();
+	}
+	let slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(start), len as usize) };
+	String::from_utf8_lossy(slice).into_owned()
+}
+
+/// Decode a NaN-boxed i64 value from WASM linear memory into a `JsVal`.
+pub unsafe fn decode_wasm_val(vmctx: *const VmContext, raw: i64, depth: usize) -> JsVal {
+	if depth > 16 || vmctx.is_null() {
+		return JsVal::Undefined;
+	}
+	let bits = raw as u64;
+	let hi = (bits >> 32) as u32;
+	let lo = (bits & 0xffff_ffff) as u32;
+	match hi {
+		TAG_HI_UNDEF => JsVal::Undefined,
+		TAG_HI_NULL => JsVal::Null,
+		TAG_HI_BOOL => JsVal::Bool(lo != 0),
+		TAG_HI_STR => {
+			let addr = lo as usize;
+			if let Some(len) = unsafe { read_u32(vmctx, addr + 4) } {
+				let s = unsafe { read_mem_str(vmctx, (addr + 8) as i32, len as i32) };
+				JsVal::Str(s)
+			} else {
+				JsVal::Str(String::new())
+			}
+		}
+		TAG_HI_ARR => {
+			let addr = lo as usize;
+			let len = unsafe { read_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
+			let items_ptr = unsafe { read_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
+			let mut items = Vec::with_capacity(len.min(4096));
+			for i in 0..len.min(4096) {
+				if let Some(el) = unsafe { read_u64(vmctx, items_ptr + i * 8) } {
+					items.push(unsafe { decode_wasm_val(vmctx, el as i64, depth + 1) });
+				}
+			}
+			JsVal::Array(items)
+		}
+		TAG_HI_OBJ => {
+			let addr = lo as usize;
+			let count = unsafe { read_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
+			let entries_ptr = unsafe { read_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
+			let mut map = BTreeMap::new();
+			for i in 0..count.min(1024) {
+				let entry = entries_ptr + i * 16;
+				let Some(key_ptr) = (unsafe { read_u32(vmctx, entry) }) else {
+					continue;
+				};
+				if key_ptr == 0 {
+					continue;
+				}
+				let Some(key_len) = (unsafe { read_u32(vmctx, key_ptr as usize + 4) }) else {
+					continue;
+				};
+				let key = unsafe { read_mem_str(vmctx, (key_ptr + 8) as i32, key_len as i32) };
+				let val_bits = unsafe { read_u64(vmctx, entry + 8) }.unwrap_or(VAL_UNDEF as u64);
+				map.insert(key, unsafe { decode_wasm_val(vmctx, val_bits as i64, depth + 1) });
+			}
+			JsVal::Object(map)
+		}
+		TAG_HI_CLOSURE => JsVal::Function { name: String::new() },
+		TAG_HI_DOM => JsVal::Object(BTreeMap::new()),
+		_ => JsVal::Number(f64::from_bits(bits)),
+	}
+}
+
+/// Bump-allocate bytes inside the WASM module's linear memory, growing pages if needed.
+unsafe fn alloc_in_wasm(vmctx: *mut VmContext, backing: &mut Vec<u8>, size: usize) -> Option<u32> {
+	let aligned = (size + 7) & !7;
+	let ctx = unsafe { &mut *vmctx };
+	let cur = unsafe { read_u32(vmctx, HDR_HEAP_PTR) }.unwrap_or(1024) as usize;
+	let start = (cur + 7) & !7;
+	let end = start.checked_add(aligned)?;
+	if end > backing.len() {
+		let needed_pages = end.div_ceil(WASM_PAGE_SIZE) as u32;
+		if needed_pages > ctx.mem_max_pages {
+			return None;
+		}
+		let new_len = (needed_pages as usize).saturating_mul(WASM_PAGE_SIZE);
+		backing.resize(new_len, 0);
+		ctx.mem_pages = needed_pages;
+		ctx.mem_ptr = backing.as_mut_ptr();
+		ctx.mem_len = backing.len();
+	}
+	let end_bytes = (end as u32).to_le_bytes();
+	backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&end_bytes);
+	Some(start as u32)
+}
+
+unsafe fn write_str_in_wasm(vmctx: *mut VmContext, backing: &mut Vec<u8>, s: &str) -> Option<u32> {
+	let bytes = s.as_bytes();
+	let ptr = unsafe { alloc_in_wasm(vmctx, backing, 8 + bytes.len()) }?;
+	let base = ptr as usize;
+	backing[base..base + 4].copy_from_slice(&HEAP_TAG_STR.to_le_bytes());
+	backing[base + 4..base + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+	backing[base + 8..base + 8 + bytes.len()].copy_from_slice(bytes);
+	Some(ptr)
+}
+
+/// Encode a `JsVal` as a NaN-boxed i64 inside the WASM module's linear memory.
+pub unsafe fn encode_wasm_val(
+	vmctx: *mut VmContext,
+	backing: &mut Vec<u8>,
+	val: &JsVal,
+	depth: usize,
+) -> i64 {
+	if depth > 16 || vmctx.is_null() {
+		return VAL_UNDEF;
+	}
+	match val {
+		JsVal::Undefined => VAL_UNDEF,
+		JsVal::Null => VAL_NULL,
+		JsVal::Bool(true) => VAL_TRUE,
+		JsVal::Bool(false) => VAL_FALSE,
+		JsVal::Number(n) => f64::to_bits(*n) as i64,
+		JsVal::Str(s) => {
+			if let Some(ptr) = unsafe { write_str_in_wasm(vmctx, backing, s) } {
+				(((TAG_HI_STR as u64) << 32) | (ptr as u64)) as i64
+			} else {
+				VAL_UNDEF
+			}
+		}
+		JsVal::Bytes(b) => {
+			let items: Vec<JsVal> = b.iter().map(|&byte| JsVal::Number(byte as f64)).collect();
+			unsafe { encode_wasm_val(vmctx, backing, &JsVal::Array(items), depth + 1) }
+		}
+		JsVal::Array(items) => {
+			let len = items.len();
+			let Some(arr_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, 16) }) else {
+				return VAL_UNDEF;
+			};
+			let Some(items_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, len.max(1) * 8) }) else {
+				return VAL_UNDEF;
+			};
+			let ab = arr_ptr as usize;
+			backing[ab..ab + 4].copy_from_slice(&HEAP_TAG_ARR.to_le_bytes());
+			backing[ab + 4..ab + 8].copy_from_slice(&(len as u32).to_le_bytes());
+			backing[ab + 8..ab + 12].copy_from_slice(&(len.max(1) as u32).to_le_bytes());
+			backing[ab + 12..ab + 16].copy_from_slice(&items_ptr.to_le_bytes());
+			for (i, item) in items.iter().enumerate() {
+				let enc = unsafe { encode_wasm_val(vmctx, backing, item, depth + 1) };
+				let off = items_ptr as usize + i * 8;
+				backing[off..off + 8].copy_from_slice(&enc.to_le_bytes());
+			}
+			(((TAG_HI_ARR as u64) << 32) | (arr_ptr as u64)) as i64
+		}
+		JsVal::Object(map) => {
+			let count = map.len();
+			let Some(obj_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, 16) }) else {
+				return VAL_UNDEF;
+			};
+			let Some(entries_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, count.max(1) * 16) }) else {
+				return VAL_UNDEF;
+			};
+			let ob = obj_ptr as usize;
+			backing[ob..ob + 4].copy_from_slice(&HEAP_TAG_OBJ.to_le_bytes());
+			backing[ob + 4..ob + 8].copy_from_slice(&(count as u32).to_le_bytes());
+			backing[ob + 8..ob + 12].copy_from_slice(&(count.max(1) as u32).to_le_bytes());
+			backing[ob + 12..ob + 16].copy_from_slice(&entries_ptr.to_le_bytes());
+			for (i, (k, v)) in map.iter().enumerate() {
+				let Some(kp) = (unsafe { write_str_in_wasm(vmctx, backing, k) }) else {
+					continue;
+				};
+				let enc = unsafe { encode_wasm_val(vmctx, backing, v, depth + 1) };
+				let off = entries_ptr as usize + i * 16;
+				backing[off..off + 4].copy_from_slice(&kp.to_le_bytes());
+				backing[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
+				backing[off + 8..off + 16].copy_from_slice(&enc.to_le_bytes());
+			}
+			(((TAG_HI_OBJ as u64) << 32) | (obj_ptr as u64)) as i64
+		}
+		JsVal::Function { .. } => (((TAG_HI_CLOSURE as u64) << 32) | 1u64) as i64,
+		JsVal::Error { name, message, stack } => {
+			let mut m = BTreeMap::new();
+			m.insert("name".to_owned(), JsVal::Str(name.clone()));
+			m.insert("message".to_owned(), JsVal::Str(message.clone()));
+			m.insert("stack".to_owned(), JsVal::Str(stack.clone()));
+			unsafe { encode_wasm_val(vmctx, backing, &JsVal::Object(m), depth + 1) }
+		}
+	}
+}

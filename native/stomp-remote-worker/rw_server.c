@@ -60,6 +60,65 @@ static size_t g_active_conns = 0;
 static time_t g_start_time = 0;
 static size_t g_max_conns = 48;
 
+typedef struct rw_active_fd {
+	int fd;
+	struct rw_active_fd *next;
+} rw_active_fd;
+
+static pthread_mutex_t g_fds_mu = PTHREAD_MUTEX_INITIALIZER;
+static rw_active_fd *g_active_fds = NULL;
+static size_t g_live_threads = 0;
+static pthread_cond_t g_threads_cv = PTHREAD_COND_INITIALIZER;
+
+static void active_fd_add(int fd) {
+	rw_active_fd *n = (rw_active_fd *)malloc(sizeof(*n));
+	if (!n) return;
+	n->fd = fd;
+	pthread_mutex_lock(&g_fds_mu);
+	n->next = g_active_fds;
+	g_active_fds = n;
+	g_live_threads++;
+	pthread_mutex_unlock(&g_fds_mu);
+}
+
+static void active_fd_remove(int fd) {
+	pthread_mutex_lock(&g_fds_mu);
+	rw_active_fd **pp = &g_active_fds;
+	while (*pp) {
+		if ((*pp)->fd == fd) {
+			rw_active_fd *victim = *pp;
+			*pp = victim->next;
+			free(victim);
+			break;
+		}
+		pp = &(*pp)->next;
+	}
+	if (g_live_threads > 0) g_live_threads--;
+	if (g_live_threads == 0) pthread_cond_broadcast(&g_threads_cv);
+	pthread_mutex_unlock(&g_fds_mu);
+}
+
+static void shutdown_and_drain_conns(int timeout_ms) {
+	pthread_mutex_lock(&g_fds_mu);
+	for (rw_active_fd *cur = g_active_fds; cur; cur = cur->next) {
+		shutdown(cur->fd, SHUT_RDWR);
+	}
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += timeout_ms / 1000;
+	ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+	if (ts.tv_nsec >= 1000000000L) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000L;
+	}
+	while (g_live_threads > 0) {
+		if (pthread_cond_timedwait(&g_threads_cv, &g_fds_mu, &ts) == ETIMEDOUT) {
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_fds_mu);
+}
+
 typedef struct rw_ws_conn {
 	int fd;
 	pthread_mutex_t send_mu;
@@ -988,6 +1047,7 @@ static void run_ws_loop(rw_ws_conn *conn) {
 	uint8_t frag_op = 0;
 
 	for (;;) {
+		if (g_stop) break;
 		uint8_t hdr[2];
 		if (read_all(conn->fd, hdr, 2) < 0) break;
 
@@ -1081,6 +1141,7 @@ static void run_ws_loop(rw_ws_conn *conn) {
 static void *conn_thread(void *arg) {
 	int fd = *(int *)arg;
 	free(arg);
+	active_fd_add(fd);
 
 	int one = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -1092,6 +1153,7 @@ static void *conn_thread(void *arg) {
 		ssize_t r = recv(fd, buf + used, RW_MAX_HTTP_HDR - used, 0);
 		if (r <= 0) {
 			close(fd);
+			active_fd_remove(fd);
 			return NULL;
 		}
 		used += (size_t)r;
@@ -1101,6 +1163,7 @@ static void *conn_thread(void *arg) {
 	}
 	if (!hdr_end) {
 		close(fd);
+		active_fd_remove(fd);
 		return NULL;
 	}
 
@@ -1108,6 +1171,7 @@ static void *conn_thread(void *arg) {
 	if (sscanf(buf, "%15s %1023s", method, target) != 2) {
 		send_http_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"bad request\"}");
 		close(fd);
+		active_fd_remove(fd);
 		return NULL;
 	}
 
@@ -1124,11 +1188,14 @@ static void *conn_thread(void *arg) {
 		size_t sess_n = g_session_count;
 		pthread_mutex_unlock(&g_sessions_mu);
 		long up = g_start_time ? (long)(time(NULL) - g_start_time) : 0;
+		const char *eng = getenv("STOMP_RW_ENGINE");
+		const char *eng_name = (eng && strcmp(eng, "v8") == 0) ? "c11-v8" : "c11-js2wasm";
 		snprintf(json, sizeof(json),
-		         "{\"ok\":true,\"engine\":\"c11-v8-js2wasm\",\"sessions\":%zu,\"activeConnections\":%zu,\"rssMb\":%zu,\"uptimeSec\":%ld}",
-		         sess_n, active, rw_fetch_get_rss_mb(), up);
+		         "{\"ok\":true,\"engine\":\"%s\",\"sessions\":%zu,\"activeConnections\":%zu,\"rssMb\":%zu,\"uptimeSec\":%ld}",
+		         eng_name, sess_n, active, rw_fetch_get_rss_mb(), up);
 		send_http_json(fd, 200, "OK", json);
 		close(fd);
+		active_fd_remove(fd);
 		return NULL;
 	}
 
@@ -1140,6 +1207,7 @@ static void *conn_thread(void *arg) {
 			send_http_json(fd, 426, "Upgrade Required",
 			               "{\"ok\":false,\"error\":\"websocket upgrade required\"}");
 			close(fd);
+			active_fd_remove(fd);
 			return NULL;
 		}
 
@@ -1148,6 +1216,7 @@ static void *conn_thread(void *arg) {
 			send_http_json(fd, 400, "Bad Request",
 			               "{\"ok\":false,\"error\":\"invalid Sec-WebSocket-Key\"}");
 			close(fd);
+			active_fd_remove(fd);
 			return NULL;
 		}
 
@@ -1157,6 +1226,7 @@ static void *conn_thread(void *arg) {
 			send_http_json(fd, 503, "Service Unavailable",
 			               "{\"ok\":false,\"error\":\"max connections reached\"}");
 			close(fd);
+			active_fd_remove(fd);
 			return NULL;
 		}
 		g_active_conns++;
@@ -1174,6 +1244,7 @@ static void *conn_thread(void *arg) {
 			if (g_active_conns > 0) g_active_conns--;
 			pthread_mutex_unlock(&g_sessions_mu);
 			close(fd);
+			active_fd_remove(fd);
 			return NULL;
 		}
 
@@ -1202,11 +1273,13 @@ static void *conn_thread(void *arg) {
 		pthread_mutex_unlock(&g_sessions_mu);
 		pthread_mutex_destroy(&conn.send_mu);
 		close(fd);
+		active_fd_remove(fd);
 		return NULL;
 	}
 
 	send_http_json(fd, 404, "Not Found", "{\"ok\":false,\"error\":\"not found\"}");
 	close(fd);
+	active_fd_remove(fd);
 	return NULL;
 }
 
@@ -1274,7 +1347,9 @@ int main(void) {
 	}
 
 	g_listen_fd = lfd;
-	fprintf(stderr, "[rw-server] listening on http://%s:%d (engine=c-v8)\n", host, port);
+	const char *eng = getenv("STOMP_RW_ENGINE");
+	const char *eng_name = (eng && strcmp(eng, "v8") == 0) ? "v8" : "js2wasm";
+	fprintf(stderr, "[rw-server] listening on http://%s:%d (engine=%s)\n", host, port, eng_name);
 	fflush(stderr);
 
 	while (!g_stop) {
@@ -1305,6 +1380,7 @@ int main(void) {
 
 	close(lfd);
 	g_listen_fd = -1;
+	shutdown_and_drain_conns(10000);
 	sessions_destroy_all();
 	rw_v8_shutdown();
 	return 0;

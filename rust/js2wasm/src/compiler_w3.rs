@@ -1,0 +1,5543 @@
+// Wave 3 compiler helpers: built-in prototype tables, Object/Math/Function
+// helpers, loose equality, delete, try/finally jumps, optional chaining,
+// __promise_get_state/__promise_get_value exports, and Wave 2 stdlib dispatch.
+
+use super::*;
+
+#[allow(dead_code)]
+const CW_OBJ_PROTO_HAS_OWN: u32 = 0;
+#[allow(dead_code)]
+const CW_OBJ_PROTO_TO_STR: u32 = 1;
+#[allow(dead_code)]
+const CW_OBJ_PROTO_VALUE_OF: u32 = 2;
+pub(crate) const CW_OBJ_IS: u32 = 3;
+pub(crate) const CW_OBJ_VALUES: u32 = 4;
+pub(crate) const CW_OBJ_GET_OWN_NAMES: u32 = 5;
+pub(crate) const CW_OBJ_DEFINE_PROP: u32 = 6;
+pub(crate) const CW_OBJ_GET_OWN_DESC: u32 = 7;
+pub(crate) const CW_OBJ_CREATE: u32 = 8;
+pub(crate) const CW_OBJ_GET_PROTO: u32 = 9;
+pub(crate) const CW_OBJ_SET_PROTO: u32 = 10;
+pub(crate) const CW_OBJ_FREEZE: u32 = 11;
+pub(crate) const CW_OBJ_IS_FROZEN: u32 = 12;
+pub(crate) const CW_OBJ_FROM_ENTRIES: u32 = 13;
+pub(crate) const CW_OBJ_HAS_OWN: u32 = 14;
+const CW_ARR_SLICE: u32 = 15;
+const CW_ARR_MAP: u32 = 16;
+const CW_ARR_FILTER: u32 = 17;
+const CW_ARR_FOREACH: u32 = 18;
+const CW_ARR_REDUCE: u32 = 19;
+const CW_ARR_INDEX_OF: u32 = 20;
+const CW_ARR_INCLUDES: u32 = 21;
+const CW_ARR_AT: u32 = 22;
+const CW_ARR_JOIN: u32 = 23;
+const CW_ARR_POP: u32 = 24;
+const CW_ARR_SHIFT: u32 = 25;
+const CW_ARR_REVERSE: u32 = 26;
+#[allow(dead_code)]
+const CW_ARR_FROM: u32 = 27;
+#[allow(dead_code)]
+const CW_ARR_OF: u32 = 28;
+const CW_CTOR_STRING: u32 = 29;
+#[allow(dead_code)]
+const CW_CTOR_BOOLEAN: u32 = 30;
+#[allow(dead_code)]
+const CW_CTOR_FUNCTION: u32 = 31;
+#[allow(dead_code)]
+const CW_CTOR_ARRAYBUF: u32 = 32;
+#[allow(dead_code)]
+const CW_CTOR_TA_BASE: u32 = 33; // 33..=42
+const CW_MATH_BASE: u32 = 43;
+pub(crate) const CW_OBJ_IS_EXTENSIBLE: u32 = CW_MATH_BASE + MATH_METHODS.len() as u32 + 1;
+
+const MATH_METHODS: &[&str] = &[
+	"abs", "floor", "ceil", "trunc", "sqrt", "sign", "clz32", "imul", "fround", "min", "max",
+	"round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+	"asinh", "acosh", "atanh", "exp", "expm1", "log", "log1p", "log2", "log10", "cbrt", "pow",
+	"hypot", "random",
+];
+
+const MATH_CONSTANTS: &[(&str, f64)] = &[
+	("E", std::f64::consts::E),
+	("LN10", std::f64::consts::LN_10),
+	("LN2", std::f64::consts::LN_2),
+	("LOG10E", std::f64::consts::LOG10_E),
+	("LOG2E", std::f64::consts::LOG2_E),
+	("PI", std::f64::consts::PI),
+	("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
+	("SQRT2", std::f64::consts::SQRT_2),
+];
+
+fn math_host_name(method: &str) -> Option<&'static str> {
+	match method {
+		"round" => Some("__js_math_round"),
+		"sin" => Some("__js_math_sin"),
+		"cos" => Some("__js_math_cos"),
+		"tan" => Some("__js_math_tan"),
+		"asin" => Some("__js_math_asin"),
+		"acos" => Some("__js_math_acos"),
+		"atan" => Some("__js_math_atan"),
+		"atan2" => Some("__js_math_atan2"),
+		"sinh" => Some("__js_math_sinh"),
+		"cosh" => Some("__js_math_cosh"),
+		"tanh" => Some("__js_math_tanh"),
+		"asinh" => Some("__js_math_asinh"),
+		"acosh" => Some("__js_math_acosh"),
+		"atanh" => Some("__js_math_atanh"),
+		"exp" => Some("__js_math_exp"),
+		"expm1" => Some("__js_math_expm1"),
+		"log" => Some("__js_math_log"),
+		"log1p" => Some("__js_math_log1p"),
+		"log2" => Some("__js_math_log2"),
+		"log10" => Some("__js_math_log10"),
+		"cbrt" => Some("__js_math_cbrt"),
+		"pow" => Some("__js_math_pow"),
+		"hypot" => Some("__js_math_hypot2"),
+		"random" => Some("__js_math_random"),
+		_ => None,
+	}
+}
+
+impl<'s, 'a> Compiler<'s, 'a> {
+	/// Emit a return of `l_ret`, routing through any enclosing `try/finally` first.
+	pub(super) fn emit_return_from_local(&mut self, l_ret: u32, ctx: &mut EmitCtx) {
+		if let Some(frame) = ctx
+			.try_stack
+			.iter()
+			.rev()
+			.find(|f| f.finally_dispatch_depth.is_some())
+		{
+			let fd = frame.finally_dispatch_depth.unwrap();
+			let l_act = frame.l_pending_action.unwrap();
+			let l_val = frame.l_pending_ret.unwrap();
+			ctx.cb.i32_const(1).local_set(l_act);
+			ctx.cb.local_get(l_ret).local_set(l_val);
+			ctx.cb.br(ctx.block_depth - fd - 1);
+			return;
+		}
+		if !ctx.try_stack.is_empty() {
+			ctx.cb
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(ctx.try_stack.len() as i32)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+		}
+		if let Some(mark) = ctx.l_arena_mark {
+			ctx.cb.local_get(mark).call(self.fn_stack_reset);
+		}
+		ctx.cb.call(self.fn_pop_frame);
+		ctx.cb.local_get(l_ret);
+		ctx.cb.op(OP_RETURN);
+	}
+
+	/// Emit `break` or `continue`, running enclosing in-loop `try/finally` blocks first.
+	pub(super) fn emit_loop_jump(&mut self, is_continue: bool, ctx: &mut EmitCtx) {
+		let Some(loop_ctx) = ctx.loops.last() else {
+			return;
+		};
+		let target_loop_len = ctx.loops.len();
+		if let Some(frame) = ctx
+			.try_stack
+			.iter()
+			.rev()
+			.find(|f| f.finally_dispatch_depth.is_some() && f.loop_len_at_entry >= target_loop_len)
+		{
+			let fd = frame.finally_dispatch_depth.unwrap();
+			let l_act = frame.l_pending_action.unwrap();
+			ctx.cb.i32_const(if is_continue { 3 } else { 2 }).local_set(l_act);
+			ctx.cb.br(ctx.block_depth - fd - 1);
+			return;
+		}
+		let exit_tries = ctx
+			.try_stack
+			.iter()
+			.filter(|f| f.loop_len_at_entry >= target_loop_len)
+			.count();
+		if exit_tries > 0 {
+			ctx.cb
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(exit_tries as i32)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+		}
+		let target = if is_continue {
+			loop_ctx.continue_depth
+		} else {
+			loop_ctx.break_depth
+		};
+		ctx.cb.br(ctx.block_depth - target - 1);
+	}
+
+	fn emit_opt_nullish_branch(&mut self, l_val: u32, ctx: &mut EmitCtx) {
+		if let Some(short_depth) = ctx.opt_short_target {
+			ctx.cb
+				.local_get(l_val)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.local_get(l_val)
+				.i64_const(VAL_NULL)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			ctx.block_depth += 1;
+			ctx.cb
+				.i64_const(VAL_UNDEF)
+				.br(ctx.block_depth - short_depth - 1);
+			ctx.block_depth -= 1;
+			ctx.cb.end();
+		}
+	}
+
+	fn emit_chain_subexpr(&mut self, expr: &'a Expression<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
+		match expr {
+			Expression::StaticMemberExpression(me) => {
+				let prop_name = me.property.name.as_str();
+				if self.is_global_container(&me.object, ctx.plan_idx) {
+					self.emit_global_get_by_name(prop_name, ctx);
+					return Ok(());
+				}
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&me.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if me.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				let key_ptr = self.intern_string(prop_name);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get);
+				Ok(())
+			}
+			Expression::ComputedMemberExpression(me) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&me.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if me.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				ctx.cb.local_get(l_obj);
+				self.emit_expr(&me.expression, ctx)?;
+				ctx.cb.call(self.fn_arr_get);
+				Ok(())
+			}
+			Expression::CallExpression(c) => {
+				self.emit_chain_call(c, ctx)?;
+				Ok(())
+			}
+			Expression::ParenthesizedExpression(p) => self.emit_chain_subexpr(&p.expression, ctx),
+			other => self.emit_expr(other, ctx),
+		}
+	}
+
+	fn emit_chain_call(&mut self, c: &'a CallExpression<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
+		if !c.optional
+			&& !matches!(
+				&c.callee,
+				Expression::StaticMemberExpression(me) if me.optional || Self::expr_has_optional_base(&me.object)
+			) && !matches!(
+				&c.callee,
+				Expression::ComputedMemberExpression(me) if me.optional || Self::expr_has_optional_base(&me.object)
+			) && !matches!(&c.callee, Expression::CallExpression(inner) if inner.optional || Self::expr_has_optional_base(&inner.callee))
+		{
+			self.emit_call_repr(c, ctx)?;
+			return Ok(());
+		}
+
+		let l_callee = ctx.cb.add_local(T_I64);
+		let mut recv_local: Option<u32> = None;
+		match &c.callee {
+			Expression::StaticMemberExpression(me) => {
+				let prop_name = me.property.name.as_str();
+				if self.is_global_container(&me.object, ctx.plan_idx) {
+					self.emit_global_get_by_name(prop_name, ctx);
+					ctx.cb.local_set(l_callee);
+				} else {
+					let l_recv = ctx.cb.add_local(T_I64);
+					self.emit_chain_subexpr(&me.object, ctx)?;
+					ctx.cb.local_set(l_recv);
+					if me.optional {
+						self.emit_opt_nullish_branch(l_recv, ctx);
+					}
+					let key_ptr = self.intern_string(prop_name);
+					ctx.cb
+						.local_get(l_recv)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_callee);
+					recv_local = Some(l_recv);
+				}
+			}
+			Expression::ComputedMemberExpression(me) => {
+				let l_recv = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&me.object, ctx)?;
+				ctx.cb.local_set(l_recv);
+				if me.optional {
+					self.emit_opt_nullish_branch(l_recv, ctx);
+				}
+				ctx.cb.local_get(l_recv);
+				self.emit_expr(&me.expression, ctx)?;
+				ctx.cb.call(self.fn_arr_get).local_set(l_callee);
+				recv_local = Some(l_recv);
+			}
+			other => {
+				self.emit_chain_subexpr(other, ctx)?;
+				ctx.cb.local_set(l_callee);
+			}
+		}
+		if c.optional {
+			self.emit_opt_nullish_branch(l_callee, ctx);
+		}
+		let argc = c.arguments.len().min(MAX_CLOSURE_ARGS);
+		let mut arg_locals = Vec::with_capacity(argc);
+		for arg in c.arguments.iter().take(argc) {
+			let l_arg = ctx.cb.add_local(T_I64);
+			if let Some(e) = arg.as_expression() {
+				self.emit_expr(e, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l_arg);
+			arg_locals.push(l_arg);
+		}
+		for arg in c.arguments.iter().skip(argc) {
+			if let Some(e) = arg.as_expression() {
+				self.emit_expr(e, ctx)?;
+				ctx.cb.op(OP_DROP);
+			}
+		}
+		if let Some(l_recv) = recv_local {
+			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+		}
+		ctx.cb.local_get(l_callee).i32_const(argc as i32);
+		for i in 0..MAX_CLOSURE_ARGS {
+			if i < argc {
+				ctx.cb.local_get(arg_locals[i]);
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+		}
+		ctx.cb.call(self.fn_call_closure);
+		Ok(())
+	}
+
+	fn expr_has_optional_base(expr: &Expression<'_>) -> bool {
+		match expr {
+			Expression::StaticMemberExpression(me) => me.optional || Self::expr_has_optional_base(&me.object),
+			Expression::ComputedMemberExpression(me) => me.optional || Self::expr_has_optional_base(&me.object),
+			Expression::CallExpression(c) => c.optional || Self::expr_has_optional_base(&c.callee),
+			Expression::ParenthesizedExpression(p) => Self::expr_has_optional_base(&p.expression),
+			_ => false,
+		}
+	}
+
+	pub(super) fn emit_chain_elem(&mut self, elem: &'a ChainElement<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
+		match elem {
+			ChainElement::CallExpression(c) => self.emit_chain_call(c, ctx),
+			ChainElement::StaticMemberExpression(me) => {
+				let prop_name = me.property.name.as_str();
+				if self.is_global_container(&me.object, ctx.plan_idx) {
+					self.emit_global_get_by_name(prop_name, ctx);
+					return Ok(());
+				}
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&me.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if me.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				let key_ptr = self.intern_string(prop_name);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get);
+				Ok(())
+			}
+			ChainElement::ComputedMemberExpression(me) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&me.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if me.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				ctx.cb.local_get(l_obj);
+				self.emit_expr(&me.expression, ctx)?;
+				ctx.cb.call(self.fn_arr_get);
+				Ok(())
+			}
+			_ => {
+				ctx.cb.i64_const(VAL_UNDEF);
+				Ok(())
+			}
+		}
+	}
+
+	pub(super) fn reserve_extra_runtime_funcs(&mut self, next_idx: &mut u32) {
+		macro_rules! res {
+			($f:ident) => {{
+				self.$f = *next_idx;
+				*next_idx += 1;
+			}};
+		}
+		res!(fn_loose_eq);
+		res!(fn_obj_delete);
+		res!(fn_obj_has_own);
+		res!(fn_ensure_builtins_table);
+		res!(fn_ensure_builtin_proto);
+		res!(fn_proto_slot_for_val);
+		res!(fn_get_extra_ctor);
+		res!(fn_get_obj_math);
+		res!(fn_obj_values);
+		res!(fn_obj_define_prop);
+		res!(fn_obj_get_own_prop_desc);
+		res!(fn_obj_create);
+		res!(fn_obj_get_proto);
+		res!(fn_obj_set_proto);
+		res!(fn_obj_from_entries);
+		res!(fn_promise_get_state);
+		res!(fn_promise_get_value);
+		res!(fn_obj_set_accessor);
+		res!(fn_arr_from_compat);
+		res!(fn_obj_define_data);
+		res!(fn_super_get);
+		res!(fn_super_set);
+		res!(fn_str_char_code_at_fast);
+		res!(fn_str_at_fast);
+		res!(fn_str_u16_len);
+		res!(fn_str_u16_to_byte);
+		res!(fn_str_byte_to_u16);
+		res!(fn_str_slice_u16);
+		res!(fn_str_index_of_u16);
+		res!(fn_str_last_index_of_u16);
+	}
+
+	fn emit_math_f64_inline(&mut self, cb: &mut CodeBuilder, method: &str, l_a: u32, l_b: u32) {
+		match method {
+			"abs" => {
+				cb.local_get(l_a).op(OP_F64_ABS);
+			}
+			"floor" => {
+				cb.local_get(l_a).op(OP_F64_FLOOR);
+			}
+			"ceil" => {
+				cb.local_get(l_a).op(OP_F64_CEIL);
+			}
+			"trunc" => {
+				cb.local_get(l_a).op(OP_F64_TRUNC);
+			}
+			"sqrt" => {
+				cb.local_get(l_a).op(OP_F64_SQRT);
+			}
+			"fround" => {
+				cb.local_get(l_a).op(OP_F32_DEMOTE_F64).op(OP_F64_PROMOTE_F32);
+			}
+			"sign" => {
+				// ECMA-262 Math.sign: preserve NaN, +0, and -0.
+				cb.local_get(l_a).local_get(l_a).op(OP_F64_NE).if_(T_F64);
+				cb.f64_const(f64::NAN);
+				cb.else_();
+				cb.local_get(l_a).f64_const(0.0).op(OP_F64_EQ).if_(T_F64);
+				cb.local_get(l_a);
+				cb.else_();
+				cb.local_get(l_a).f64_const(0.0).op(OP_F64_GT).if_(T_F64);
+				cb.f64_const(1.0);
+				cb.else_();
+				cb.f64_const(-1.0);
+				cb.end();
+				cb.end();
+				cb.end();
+			}
+			"clz32" => {
+				cb.local_get(l_a)
+					.call(self.fn_f64_to_i32)
+					.op(OP_I32_CLZ)
+					.op(OP_F64_CONVERT_I32_U);
+			}
+			"imul" => {
+				cb.local_get(l_a)
+					.call(self.fn_f64_to_i32)
+					.local_get(l_b)
+					.call(self.fn_f64_to_i32)
+					.op(OP_I32_MUL)
+					.op(OP_F64_CONVERT_I32_S);
+			}
+			other => {
+				if let Some(host_name) = math_host_name(other) {
+					let hptr = self.intern_string(host_name);
+					cb.i32_const((hptr + 8) as i32)
+						.i32_const(host_name.len() as i32)
+						.local_get(l_a)
+						.op(OP_I64_REINTERPRET_F64)
+						.local_get(l_b)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(IMP_GLOBAL_CALL)
+						.op(OP_F64_REINTERPRET_I64);
+				} else {
+					cb.f64_const(f64::NAN);
+				}
+			}
+		}
+	}
+
+	#[inline(never)]
+	pub(super) fn emit_extra_runtime_helpers(&mut self) {
+		macro_rules! check_fn {
+			($f:ident, $t:expr, $cb:expr) => {{
+				let idx = self.add_func($t, $cb.encode_body());
+				debug_assert_eq!(idx, self.$f, stringify!($f));
+			}};
+		}
+
+		// __loose_eq(a: i64, b: i64) -> i32 (ECMA-262 Abstract Equality)
+		{
+			let t = self.add_type(&[T_I64, T_I64], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let l_a = cb.add_local(T_I64);
+			let l_b = cb.add_local(T_I64);
+			let l_ta = cb.add_local(T_I32);
+			let l_tb = cb.add_local(T_I32);
+			let l_na = cb.add_local(T_I32);
+			let l_nb = cb.add_local(T_I32);
+			cb.local_get(0).local_set(l_a);
+			cb.local_get(1).local_set(l_b);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_a).extract_tag_hi().local_set(l_ta);
+			cb.local_get(l_b).extract_tag_hi().local_set(l_tb);
+			// Same tag: delegate to strict_eq (covers numbers if both are unboxed).
+			cb.local_get(l_ta)
+				.local_get(l_tb)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_a)
+				.local_get(l_b)
+				.call(self.fn_strict_eq)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ta)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_LT_U)
+				.local_get(l_ta)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.local_set(l_na);
+			cb.local_get(l_tb)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_LT_U)
+				.local_get(l_tb)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.local_set(l_nb);
+			// Both unboxed f64
+			cb.local_get(l_na)
+				.local_get(l_nb)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_a)
+				.op(OP_F64_REINTERPRET_I64)
+				.local_get(l_b)
+				.op(OP_F64_REINTERPRET_I64)
+				.op(OP_F64_EQ)
+				.op(OP_RETURN);
+			cb.end();
+			// null == undefined -> true
+			cb.local_get(l_ta)
+				.i32_const(TAG_HI_NULL)
+				.op(OP_I32_EQ)
+				.local_get(l_tb)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.local_get(l_ta)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_EQ)
+				.local_get(l_tb)
+				.i32_const(TAG_HI_NULL)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			// bool -> ToNumber and loop
+			cb.local_get(l_ta)
+				.i32_const(TAG_HI_BOOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_a)
+				.op(OP_I32_WRAP_I64)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.local_set(l_a);
+			cb.br(1);
+			cb.end();
+			cb.local_get(l_tb)
+				.i32_const(TAG_HI_BOOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_b)
+				.op(OP_I32_WRAP_I64)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.local_set(l_b);
+			cb.br(1);
+			cb.end();
+			// number == string -> compare as f64
+			cb.local_get(l_na)
+				.local_get(l_tb)
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_a)
+				.op(OP_F64_REINTERPRET_I64)
+				.local_get(l_b)
+				.call(self.fn_to_f64)
+				.op(OP_F64_EQ)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ta)
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.local_get(l_nb)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_a)
+				.call(self.fn_to_f64)
+				.local_get(l_b)
+				.op(OP_F64_REINTERPRET_I64)
+				.op(OP_F64_EQ)
+				.op(OP_RETURN);
+			cb.end();
+			cb.br(1);
+			cb.end().end();
+			cb.i32_const(0);
+			check_fn!(fn_loose_eq, t, cb);
+		}
+
+		// __obj_delete(obj: i64, keyStrPtr: i32) -> i32 (always 1 for non-strict)
+		{
+			let t = self.add_type(&[T_I64, T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_j = cb.add_local(T_I32);
+			let l_dst = cb.add_local(T_I32);
+			let l_src = cb.add_local(T_I32);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.i32_load(0)
+				.local_get(1)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_i).local_set(l_j);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_j)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_cnt)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_j)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_dst);
+			cb.local_get(l_dst)
+				.i32_const(16)
+				.op(OP_I32_ADD)
+				.local_tee(l_src);
+			cb.i32_load(0).i32_store(0);
+			cb.local_get(l_dst).local_get(l_src).i32_load(4).i32_store(4);
+			cb.local_get(l_dst).local_get(l_src).i64_load(8).i64_store(8);
+			cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_j);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_ptr)
+				.local_get(l_cnt)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.i32_store(4);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.i32_const(1);
+			check_fn!(fn_obj_delete, t, cb);
+		}
+
+		// __obj_has_own(obj: i64, keyStrPtr: i32) -> i32
+		{
+			let t = self.add_type(&[T_I64, T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let l_tag = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_idx_f = cb.add_local(T_F64);
+			let l_idx_i = cb.add_local(T_I32);
+			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.else_();
+			cb.i32_const(0).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.i32_load(0)
+				.local_get(1)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.i32_const(0).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.i32_const(self.str_length as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(1)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_to_f64)
+				.local_tee(l_idx_f);
+			cb.local_get(l_idx_f).op(OP_F64_EQ).if_(T_VOID);
+			cb.local_get(l_idx_f)
+				.call(self.fn_f64_to_i32)
+				.local_tee(l_idx_i);
+			cb.i32_const(0)
+				.op(OP_I32_GE_S)
+				.local_get(l_idx_i)
+				.local_get(l_ptr)
+				.i32_load(4)
+				.op(OP_I32_LT_S)
+				.op(OP_I32_AND)
+				.local_get(l_idx_i)
+				.op(OP_F64_CONVERT_I32_S)
+				.local_get(l_idx_f)
+				.op(OP_F64_EQ)
+				.op(OP_I32_AND)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.i32_const(0);
+			check_fn!(fn_obj_has_own, t, cb);
+		}
+
+		// __ensure_builtins_table() -> i32 (256B = 64 x i32 zeroed)
+		{
+			let t = self.add_type(&[], &[T_I32]);
+			let mut cb = CodeBuilder::new(0);
+			let l_tbl = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			cb.i32_const(HDR_BUILTINS_TABLE)
+				.i32_load(0)
+				.local_tee(l_tbl);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(256).call(self.fn_alloc).local_set(l_tbl);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).i32_const(256).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_tbl)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_const(0)
+				.i32_store(0);
+			cb.local_get(l_i).i32_const(4).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.i32_const(HDR_BUILTINS_TABLE)
+				.local_get(l_tbl)
+				.i32_store(0);
+			cb.end();
+			cb.local_get(l_tbl);
+			check_fn!(fn_ensure_builtins_table, t, cb);
+		}
+
+		// __ensure_builtin_proto(slot: i32) -> i64
+		{
+			let str_has_own = self.intern_string("hasOwnProperty");
+			let str_to_str = self.intern_string("toString");
+			let str_value_of = self.intern_string("valueOf");
+			let str_prop_enum = self.intern_string("propertyIsEnumerable");
+			let arr_methods: Vec<(u32, u32)> = vec![
+				(self.str_slice, CW_ARR_SLICE),
+				(self.intern_string("map"), CW_ARR_MAP),
+				(self.intern_string("filter"), CW_ARR_FILTER),
+				(self.intern_string("forEach"), CW_ARR_FOREACH),
+				(self.intern_string("reduce"), CW_ARR_REDUCE),
+				(self.intern_string("indexOf"), CW_ARR_INDEX_OF),
+				(self.intern_string("includes"), CW_ARR_INCLUDES),
+				(self.intern_string("at"), CW_ARR_AT),
+				(self.intern_string("join"), CW_ARR_JOIN),
+				(self.intern_string("pop"), CW_ARR_POP),
+				(self.intern_string("shift"), CW_ARR_SHIFT),
+				(self.intern_string("reverse"), CW_ARR_REVERSE),
+			];
+
+			let t = self.add_type(&[T_I32], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_tbl = cb.add_local(T_I32);
+			let l_addr = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_obj = cb.add_local(T_I64);
+			cb.call(self.fn_ensure_builtins_table).local_set(l_tbl);
+			cb.local_get(l_tbl)
+				.local_get(0)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_addr)
+				.i32_load(0)
+				.local_tee(l_ptr);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(16)
+				.call(self.fn_new_obj)
+				.local_tee(l_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_ptr);
+			cb.local_get(l_addr).local_get(l_ptr).i32_store(0);
+			// Link non-Object builtin prototypes to Object.prototype.
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_OBJECT)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(self.str_proto as i32)
+				.i32_const(PROTO_SLOT_OBJECT)
+				.call(self.fn_ensure_builtin_proto)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.else_();
+			for (k, off) in [
+				(str_has_own, CW_OBJ_PROTO_HAS_OWN),
+				(str_to_str, CW_OBJ_PROTO_TO_STR),
+				(str_value_of, CW_OBJ_PROTO_VALUE_OF),
+				(str_prop_enum, CW_OBJ_PROTO_HAS_OWN),
+			] {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.end();
+			// Populate Array.prototype with core first-class method closures.
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_ARRAY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			for (k, off) in arr_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.end();
+			cb.end();
+			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
+			check_fn!(fn_ensure_builtin_proto, t, cb);
+		}
+
+		// __proto_slot_for_val(v: i64) -> i32 (-1 for null/undef/dom)
+		{
+			let t = self.add_type(&[T_I64], &[T_I32]);
+			let mut cb = CodeBuilder::new(1);
+			let l_tag = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_htag = cb.add_local(T_I32);
+			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_LT_U)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_NUMBER).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_BOOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_BOOLEAN).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_STRING).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_ARRAY).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_FUNCTION).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARRAYBUF)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_ARRAYBUF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(4)
+				.i32_const(PROTO_SLOT_TA_BASE)
+				.op(OP_I32_ADD)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(0).local_set(l_htag);
+			for (ht, slot) in [
+				(HEAP_TAG_MAP, PROTO_SLOT_MAP),
+				(HEAP_TAG_SET, PROTO_SLOT_SET),
+				(HEAP_TAG_REGEXP, PROTO_SLOT_REGEXP),
+				(HEAP_TAG_DATE, PROTO_SLOT_DATE),
+				(HEAP_TAG_PROMISE, PROTO_SLOT_PROMISE),
+			] {
+				cb.local_get(l_htag).i32_const(ht).op(OP_I32_EQ).if_(T_VOID);
+				cb.i32_const(slot).op(OP_RETURN);
+				cb.end();
+			}
+			cb.i32_const(PROTO_SLOT_OBJECT).op(OP_RETURN);
+			cb.end();
+			cb.i32_const(-1);
+			check_fn!(fn_proto_slot_for_val, t, cb);
+		}
+
+		// __get_extra_ctor(ctor_slot: i32) -> i64
+		{
+			let t = self.add_type(&[T_I32], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_tbl = cb.add_local(T_I32);
+			let l_addr = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_val = cb.add_local(T_I64);
+			let l_wrap = cb.add_local(T_I32);
+			let l_pslot = cb.add_local(T_I32);
+			cb.call(self.fn_ensure_builtins_table).local_set(l_tbl);
+			cb.local_get(l_tbl)
+				.local_get(0)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_addr)
+				.i32_load(0)
+				.local_tee(l_ptr);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			// Map CTOR_SLOT_* (40..=53) to compiler wrapper table index and proto slot (20..=39).
+			cb.i32_const((self.compiler_table_base + CW_CTOR_STRING) as i32)
+				.local_get(0)
+				.i32_const(CTOR_SLOT_STRING)
+				.op(OP_I32_SUB)
+				.op(OP_I32_ADD)
+				.local_set(l_wrap);
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_ARRAYBUF)
+				.op(OP_I32_GE_S)
+				.if_(T_I32);
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_ARRAYBUF)
+				.op(OP_I32_SUB)
+				.i32_const(PROTO_SLOT_ARRAYBUF)
+				.op(OP_I32_ADD);
+			cb.else_();
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_STRING)
+				.op(OP_I32_SUB)
+				.i32_const(PROTO_SLOT_STRING)
+				.op(OP_I32_ADD);
+			cb.end();
+			cb.local_set(l_pslot);
+			cb.local_get(l_wrap)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.local_tee(l_val)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_ptr);
+			cb.local_get(l_addr).local_get(l_ptr).i32_store(0);
+			cb.local_get(l_val)
+				.i32_const(self.str_prototype as i32)
+				.local_get(l_pslot)
+				.call(self.fn_ensure_builtin_proto)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			// Attach BYTES_PER_ELEMENT static property on TypedArray constructors.
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_TA_BASE)
+				.op(OP_I32_GE_S)
+				.local_get(0)
+				.i32_const(CTOR_SLOT_TA_BASE + TA_KIND_U8C)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			let l_k = cb.add_local(T_I32);
+			let l_bpe = cb.add_local(T_F64);
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_TA_BASE)
+				.op(OP_I32_SUB)
+				.local_set(l_k);
+			cb.f64_const(1.0).local_set(l_bpe);
+			cb.local_get(l_k)
+				.i32_const(TA_KIND_U16)
+				.op(OP_I32_GE_S)
+				.local_get(l_k)
+				.i32_const(TA_KIND_I16)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.f64_const(2.0).local_set(l_bpe);
+			cb.end();
+			cb.local_get(l_k)
+				.i32_const(TA_KIND_U32)
+				.op(OP_I32_GE_S)
+				.local_get(l_k)
+				.i32_const(TA_KIND_F32)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.f64_const(4.0).local_set(l_bpe);
+			cb.end();
+			cb.local_get(l_k).i32_const(TA_KIND_F64).op(OP_I32_EQ).if_(T_VOID);
+			cb.f64_const(8.0).local_set(l_bpe);
+			cb.end();
+			cb.local_get(l_val)
+				.i32_const(self.str_bytes_per_element as i32)
+				.local_get(l_bpe)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.end();
+			cb.end();
+			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
+			check_fn!(fn_get_extra_ctor, t, cb);
+		}
+
+		// __get_obj_math() -> i64
+		{
+			let const_ptrs: Vec<(u32, f64)> = MATH_CONSTANTS
+				.iter()
+				.map(|&(name, val)| (self.intern_string(name), val))
+				.collect();
+			let method_ptrs: Vec<(u32, u32)> = MATH_METHODS
+				.iter()
+				.enumerate()
+				.map(|(i, &name)| (self.intern_string(name), CW_MATH_BASE + i as u32))
+				.collect();
+			let t = self.add_type(&[], &[T_I64]);
+			let mut cb = CodeBuilder::new(0);
+			let l_ptr = cb.add_local(T_I32);
+			let l_obj = cb.add_local(T_I64);
+			cb.i32_const(HDR_OBJ_MATH).i32_load(0).local_tee(l_ptr);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(48)
+				.call(self.fn_new_obj)
+				.local_tee(l_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_ptr);
+			cb.i32_const(HDR_OBJ_MATH).local_get(l_ptr).i32_store(0);
+			for (k, v) in const_ptrs {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.f64_const(v)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			for (k, off) in method_ptrs {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.end();
+			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
+			check_fn!(fn_get_obj_math, t, cb);
+		}
+
+		// __obj_values(obj: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_out = cb.add_local(T_I64);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			cb.i32_const(4).call(self.fn_new_arr).local_set(l_out);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_out)
+				.local_get(0)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.call(self.fn_arr_push)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_out).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.i64_load(8)
+				.call(self.fn_arr_push)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.local_get(l_out);
+			check_fn!(fn_obj_values, t, cb);
+		}
+
+		// __obj_define_prop(obj: i64, key: i64, desc: i64) -> i64
+		{
+			let str_get = self.intern_string("get");
+			let str_set = self.intern_string("set");
+			let str_value = self.intern_string("value");
+			let t = self.add_type(&[T_I64, T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(3);
+			let l_kptr = cb.add_local(T_I32);
+			let l_getter = cb.add_local(T_I64);
+			let l_setter = cb.add_local(T_I64);
+			let l_has_acc = cb.add_local(T_I32);
+			cb.local_get(1).call(self.fn_to_str).local_set(l_kptr);
+			cb.i32_const(0).local_set(l_has_acc);
+			cb.local_get(2)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(2)
+				.i32_const(str_get as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_getter)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_kptr)
+				.local_get(l_getter)
+				.i32_const(0)
+				.call(self.fn_obj_set_accessor)
+				.op(OP_DROP);
+			cb.i32_const(1).local_set(l_has_acc);
+			cb.end();
+			cb.local_get(2)
+				.i32_const(str_set as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_setter)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_kptr)
+				.local_get(l_setter)
+				.i32_const(1)
+				.call(self.fn_obj_set_accessor)
+				.op(OP_DROP);
+			cb.i32_const(1).local_set(l_has_acc);
+			cb.end();
+			cb.local_get(l_has_acc).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_kptr)
+				.local_get(2)
+				.i32_const(str_value as i32)
+				.call(self.fn_obj_get)
+				.call(self.fn_obj_define_data)
+				.op(OP_DROP);
+			cb.end();
+			cb.end();
+			cb.local_get(0);
+			check_fn!(fn_obj_define_prop, t, cb);
+		}
+
+		// __obj_get_own_prop_desc(obj: i64, key: i64) -> i64
+		{
+			let str_value = self.intern_string("value");
+			let str_get = self.intern_string("get");
+			let str_set = self.intern_string("set");
+			let str_writable = self.intern_string("writable");
+			let str_enumerable = self.intern_string("enumerable");
+			let str_configurable = self.intern_string("configurable");
+			let t = self.add_type(&[T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			let l_kptr = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_e = cb.add_local(T_I32);
+			let l_desc = cb.add_local(T_I64);
+			cb.local_get(1).call(self.fn_to_str).local_set(l_kptr);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_e);
+			cb.i32_load(0)
+				.local_get(l_kptr)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(4).call(self.fn_new_obj).local_set(l_desc);
+			cb.local_get(l_e)
+				.i32_load(4)
+				.i32_const(2)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_desc)
+				.i32_const(str_get as i32)
+				.local_get(l_e)
+				.i32_load(8)
+				.i64_load(4)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_desc)
+				.i32_const(str_set as i32)
+				.local_get(l_e)
+				.i32_load(8)
+				.i64_load(12)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.else_();
+			cb.local_get(l_e)
+				.i32_load(4)
+				.i32_const(1)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_desc)
+				.i32_const(str_get as i32)
+				.local_get(l_e)
+				.i64_load(8)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_desc)
+				.i32_const(str_set as i32)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.else_();
+			cb.local_get(l_desc)
+				.i32_const(str_value as i32)
+				.local_get(l_e)
+				.i64_load(8)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_desc)
+				.i32_const(str_writable as i32)
+				.i64_const(VAL_TRUE)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.end();
+			cb.end();
+			cb.local_get(l_desc)
+				.i32_const(str_enumerable as i32)
+				.i64_const(VAL_TRUE)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_desc)
+				.i32_const(str_configurable as i32)
+				.i64_const(VAL_TRUE)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_desc).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.i64_const(VAL_UNDEF);
+			check_fn!(fn_obj_get_own_prop_desc, t, cb);
+		}
+
+		// __obj_create(proto: i64, props: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			let l_out = cb.add_local(T_I64);
+			let l_keys = cb.add_local(T_I64);
+			let l_len = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_k = cb.add_local(T_I64);
+			cb.i32_const(4).call(self.fn_new_obj).local_set(l_out);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.local_get(0)
+				.i64_const(VAL_NULL)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.local_get(l_out)
+				.i32_const(self.str_proto as i32)
+				.local_get(0)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.end();
+			cb.local_get(1)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.call(self.stdlib.fn_obj_keys)
+				.local_tee(l_keys)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.local_set(l_len);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_keys)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.local_set(l_k);
+			cb.local_get(l_out)
+				.local_get(l_k)
+				.local_get(1)
+				.local_get(l_k)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_get)
+				.call(self.fn_obj_define_prop)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.local_get(l_out);
+			check_fn!(fn_obj_create, t, cb);
+		}
+
+		// __obj_get_proto(obj: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_p = cb.add_local(T_I64);
+			cb.local_get(0)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_p)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.if_(T_I64);
+			cb.i64_const(VAL_NULL);
+			cb.else_();
+			cb.local_get(l_p);
+			cb.end();
+			check_fn!(fn_obj_get_proto, t, cb);
+		}
+
+		// __obj_set_proto(obj: i64, proto: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			cb.local_get(0)
+				.i32_const(self.str_proto as i32)
+				.local_get(1)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(0);
+			check_fn!(fn_obj_set_proto, t, cb);
+		}
+
+		// __obj_from_entries(iter: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_out = cb.add_local(T_I64);
+			let l_arr = cb.add_local(T_I64);
+			let l_len = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_pair = cb.add_local(T_I64);
+			cb.i32_const(4).call(self.fn_new_obj).local_set(l_out);
+			cb.local_get(0)
+				.call(self.stdlib.fn_to_iter_array)
+				.local_tee(l_arr)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_arr)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.local_set(l_len);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_arr)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.local_set(l_pair);
+			cb.local_get(l_out)
+				.local_get(l_pair)
+				.f64_const(0.0)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.call(self.fn_to_str)
+				.local_get(l_pair)
+				.f64_const(1.0)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.local_get(l_out);
+			check_fn!(fn_obj_from_entries, t, cb);
+		}
+
+		// __promise_get_state(p: i64) -> i32 (-1 not a promise, 0 pending, 1 fulfilled, 2 rejected)
+		{
+			let t = self.add_type(&[T_I64], &[T_I32]);
+			let mut cb = CodeBuilder::new(1);
+			let l_ptr = cb.add_local(T_I32);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.local_get(l_ptr).i32_load(4);
+			cb.else_();
+			cb.i32_const(-1);
+			cb.end();
+			cb.else_();
+			cb.i32_const(-1);
+			cb.end();
+			check_fn!(fn_promise_get_state, t, cb);
+		}
+
+		// __promise_get_value(p: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_ptr = cb.add_local(T_I32);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			cb.local_get(l_ptr).i32_load(4).if_(T_I64);
+			cb.local_get(l_ptr).i64_load(16);
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			check_fn!(fn_promise_get_value, t, cb);
+		}
+
+		// __obj_set_accessor(obj: i64, key_ptr: i32, accessor_fn: i64, is_setter: i32) -> i64
+		// Stores paired get/set closures in a 24-byte HEAP_TAG_ACCESSOR (flags=2) without
+		// widening the 16-byte object entry layout or clobbering the sibling accessor.
+		{
+			let t = self.add_type(&[T_I64, T_I32, T_I64, T_I32], &[T_I64]);
+			let mut cb = CodeBuilder::new(4);
+			let l_ptr = cb.add_local(T_I32);
+			let l_count = cb.add_local(T_I32);
+			let l_cap = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_new_entries = cb.add_local(T_I32);
+			let l_idx = cb.add_local(T_I32);
+			let l_entry = cb.add_local(T_I32);
+			let l_pair = cb.add_local(T_I32);
+			let l_flags = cb.add_local(T_I32);
+			let l_old = cb.add_local(T_I64);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr).i32_load(4).local_set(l_count);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_cap);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx).local_get(l_count).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.i32_load(0)
+				.local_get(1)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i32_load(4).local_tee(l_flags);
+			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_entry).i32_load(8).local_set(l_pair);
+			cb.else_();
+			cb.local_get(l_entry).i64_load(8).local_set(l_old);
+			cb.i32_const(24).call(self.fn_alloc).local_tee(l_pair);
+			cb.i32_const(HEAP_TAG_ACCESSOR).i32_store(0);
+			cb.local_get(l_flags).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_pair).local_get(l_old).i64_store(4);
+			cb.else_();
+			cb.local_get(l_pair).i64_const(VAL_UNDEF).i64_store(4);
+			cb.end();
+			cb.local_get(l_pair).i64_const(VAL_UNDEF).i64_store(12);
+			cb.local_get(l_entry).i32_const(2).i32_store(4);
+			cb.local_get(l_entry)
+				.local_get(l_pair)
+				.op(OP_I64_EXTEND_I32_U)
+				.i64_store(8);
+			cb.end();
+			cb.local_get(3).if_(T_VOID);
+			cb.local_get(l_pair).local_get(2).i64_store(12);
+			cb.else_();
+			cb.local_get(l_pair).local_get(2).i64_store(4);
+			cb.end();
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+
+			cb.local_get(l_count).local_get(l_cap).op(OP_I32_GE_U).if_(T_VOID);
+			cb.local_get(l_cap).i32_const(2).op(OP_I32_MUL).local_set(l_cap);
+			cb.local_get(l_cap).i32_const(8).op(OP_I32_LT_U).if_(T_VOID);
+			cb.i32_const(8).local_set(l_cap);
+			cb.end();
+			cb.local_get(l_cap)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.call(self.fn_alloc)
+				.local_set(l_new_entries);
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx).local_get(l_count).op(OP_I32_GE_U).br_if(1);
+			let src_e = cb.add_local(T_I32);
+			let dst_e = cb.add_local(T_I32);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_set(src_e);
+			cb.local_get(l_new_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_set(dst_e);
+			cb.local_get(dst_e).local_get(src_e).i32_load(0).i32_store(0);
+			cb.local_get(dst_e).local_get(src_e).i32_load(4).i32_store(4);
+			cb.local_get(dst_e).local_get(src_e).i64_load(8).i64_store(8);
+			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_entries).call(self.fn_free);
+			cb.local_get(l_new_entries).local_set(l_entries);
+			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
+			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
+			cb.end();
+
+			cb.i32_const(24).call(self.fn_alloc).local_tee(l_pair);
+			cb.i32_const(HEAP_TAG_ACCESSOR).i32_store(0);
+			cb.local_get(l_pair).i64_const(VAL_UNDEF).i64_store(4);
+			cb.local_get(l_pair).i64_const(VAL_UNDEF).i64_store(12);
+			cb.local_get(3).if_(T_VOID);
+			cb.local_get(l_pair).local_get(2).i64_store(12);
+			cb.else_();
+			cb.local_get(l_pair).local_get(2).i64_store(4);
+			cb.end();
+			cb.local_get(l_entries)
+				.local_get(l_count)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.local_get(1).i32_store(0);
+			cb.local_get(l_entry).i32_const(2).i32_store(4);
+			cb.local_get(l_entry)
+				.local_get(l_pair)
+				.op(OP_I64_EXTEND_I32_U)
+				.i64_store(8);
+			cb.local_get(l_ptr)
+				.local_get(l_count)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(4);
+			cb.local_get(2);
+			check_fn!(fn_obj_set_accessor, t, cb);
+		}
+
+		// __arr_from_compat(src: i64, mapFn: i64, thisArg: i64) -> i64
+		// Extends stdlib Array.from with array-like `{ length: N }` objects and TypedArrays.
+		{
+			let t = self.add_type(&[T_I64, T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(3);
+			let l_out = cb.add_local(T_I64);
+			let l_len = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_el = cb.add_local(T_I64);
+			let l_has_map = cb.add_local(T_I32);
+			let l_saved_this = cb.add_local(T_I64);
+			let l_src_tag = cb.add_local(T_I32);
+			cb.local_get(0)
+				.local_get(1)
+				.local_get(2)
+				.call(self.stdlib.fn_arr_from)
+				.local_set(l_out);
+			cb.local_get(0).extract_tag_hi().local_set(l_src_tag);
+			cb.local_get(l_out)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.op(OP_I32_EQZ)
+				.local_get(l_src_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.local_get(l_src_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.i32_const(self.str_length as i32)
+				.call(self.fn_obj_get)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_tee(l_len);
+			cb.i32_const(0).op(OP_I32_GT_S).if_(T_VOID);
+			cb.local_get(1)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.local_set(l_has_map);
+			cb.local_get(l_len).call(self.fn_new_arr).local_set(l_out);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_S).br_if(1);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.local_set(l_el);
+			cb.local_get(l_has_map).if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+			cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
+			cb.local_get(1)
+				.i32_const(2)
+				.local_get(l_el)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.local_set(l_el);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
+			cb.end();
+			cb.local_get(l_out).local_get(l_el).call(self.fn_arr_push).op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.local_get(l_out);
+			check_fn!(fn_arr_from_compat, t, cb);
+		}
+
+		// __obj_define_data(obj: i64, key_ptr: i32, val: i64) -> i64
+		// Own-property data write used by Object.defineProperty({ value }): overwrites
+		// any existing accessor entry (flags=1/2) directly without invoking setters.
+		{
+			let t = self.add_type(&[T_I64, T_I32, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(3);
+			let l_tag = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cprops = cb.add_local(T_I32);
+			let l_count = cb.add_local(T_I32);
+			let l_cap = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_new_entries = cb.add_local(T_I32);
+			let l_idx = cb.add_local(T_I32);
+			let l_entry = cb.add_local(T_I32);
+			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(12);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i64_load(4)
+				.local_get(1)
+				.local_get(2)
+				.call(self.fn_obj_define_data)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr).i32_load(4).local_set(l_count);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_cap);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx).local_get(l_count).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.i32_load(0)
+				.local_get(1)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i32_const(0).i32_store(4);
+			cb.local_get(l_entry).local_get(2).i64_store(8);
+			cb.local_get(2).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_count).local_get(l_cap).op(OP_I32_GE_U).if_(T_VOID);
+			cb.local_get(l_cap).i32_const(2).op(OP_I32_MUL).local_set(l_cap);
+			cb.local_get(l_cap).i32_const(8).op(OP_I32_LT_U).if_(T_VOID);
+			cb.i32_const(8).local_set(l_cap);
+			cb.end();
+			cb.local_get(l_cap)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.call(self.fn_alloc)
+				.local_set(l_new_entries);
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx).local_get(l_count).op(OP_I32_GE_U).br_if(1);
+			let src_e = cb.add_local(T_I32);
+			let dst_e = cb.add_local(T_I32);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_set(src_e);
+			cb.local_get(l_new_entries)
+				.local_get(l_idx)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_set(dst_e);
+			cb.local_get(dst_e).local_get(src_e).i32_load(0).i32_store(0);
+			cb.local_get(dst_e).local_get(src_e).i32_load(4).i32_store(4);
+			cb.local_get(dst_e).local_get(src_e).i64_load(8).i64_store(8);
+			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_entries).call(self.fn_free);
+			cb.local_get(l_new_entries).local_set(l_entries);
+			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
+			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
+			cb.end();
+			cb.local_get(l_entries)
+				.local_get(l_count)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.local_get(1).i32_store(0);
+			cb.local_get(l_entry).i32_const(0).i32_store(4);
+			cb.local_get(l_entry).local_get(2).i64_store(8);
+			cb.local_get(l_ptr)
+				.local_get(l_count)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(4);
+			cb.local_get(2);
+			check_fn!(fn_obj_define_data, t, cb);
+		}
+
+		// __super_get(this_val: i64, super_proto: i64, key_ptr: i32) -> i64
+		// Walks super_proto for key_ptr and invokes accessor getters with this = this_val.
+		{
+			let t = self.add_type(&[T_I64, T_I64, T_I32], &[T_I64]);
+			let mut cb = CodeBuilder::new(3);
+			let l_proto_val = cb.add_local(T_I64);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_entry = cb.add_local(T_I32);
+			let l_hops = cb.add_local(T_I32);
+			let l_flags = cb.add_local(T_I32);
+			let l_getter = cb.add_local(T_I64);
+			cb.local_get(1).local_set(l_proto_val);
+			cb.i32_const(0).local_set(l_hops);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_proto_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_proto_val)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.i32_load(0)
+				.local_get(2)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i32_load(4).local_tee(l_flags);
+			cb.i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).local_get(0).i64_store(0);
+			cb.local_get(l_entry)
+				.i64_load(8)
+				.i32_const(0)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_flags).i32_const(2).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_entry)
+				.i32_load(8)
+				.i64_load(4)
+				.local_tee(l_getter)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).local_get(0).i64_store(0);
+			cb.local_get(l_getter)
+				.i32_const(0)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_entry).i64_load(8).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_entry)
+				.i32_load(0)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i64_load(8).local_set(l_proto_val);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_hops).i32_const(1).op(OP_I32_ADD).local_set(l_hops);
+			cb.br(0);
+			cb.end().end();
+			cb.i64_const(VAL_UNDEF);
+			check_fn!(fn_super_get, t, cb);
+		}
+
+		// __super_set(this_val: i64, super_proto: i64, key_ptr: i32, val: i64) -> i64
+		// Walks super_proto for an accessor setter and calls it with this = this_val;
+		// falls back to defining/setting the own property on this_val.
+		{
+			let t = self.add_type(&[T_I64, T_I64, T_I32, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(4);
+			let l_proto_val = cb.add_local(T_I64);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cnt = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_entry = cb.add_local(T_I32);
+			let l_hops = cb.add_local(T_I32);
+			let l_flags = cb.add_local(T_I32);
+			let l_setter = cb.add_local(T_I64);
+			cb.local_get(1).local_set(l_proto_val);
+			cb.i32_const(0).local_set(l_hops);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_proto_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_proto_val)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_entries)
+				.local_get(l_i)
+				.i32_const(16)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry);
+			cb.i32_load(0)
+				.local_get(2)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i32_load(4).local_tee(l_flags);
+			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_entry)
+				.i32_load(8)
+				.i64_load(12)
+				.local_tee(l_setter)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).local_get(0).i64_store(0);
+			cb.local_get(l_setter)
+				.i32_const(1)
+				.local_get(3)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.op(OP_DROP);
+			cb.end();
+			cb.local_get(3).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_flags).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(3).op(OP_RETURN);
+			cb.end();
+			cb.br(4);
+			cb.end();
+			cb.local_get(l_entry)
+				.i32_load(0)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_entry).i64_load(8).local_set(l_proto_val);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_hops).i32_const(1).op(OP_I32_ADD).local_set(l_hops);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_obj_define_data);
+			check_fn!(fn_super_set, t, cb);
+		}
+
+		// __str_char_code_at_fast(strPtr: i32, idxVal: i64) -> f64
+		// 2-slot UTF-8 cursor cache (904..920 slot 0, 964..980 slot 1) plus fallback
+		// read of HDR_CUR (948..964) so alternating scans (`rC`) and `indexOf`+`charCodeAt`
+		// loops (`oC`) run in O(N).
+		{
+			const HDR_CCA0_PTR: i32 = 904;
+			const HDR_CCA0_LEN: i32 = 908;
+			const HDR_CCA0_BI: i32 = 912;
+			const HDR_CCA0_UI: i32 = 916;
+			const HDR_CUR_PTR: i32 = 948;
+			const HDR_CUR_LEN: i32 = 952;
+			const HDR_CUR_BI: i32 = 956;
+			const HDR_CUR_UI: i32 = 960;
+			const HDR_CCA1_PTR: i32 = 964;
+			const HDR_CCA1_LEN: i32 = 968;
+			const HDR_CCA1_BI: i32 = 972;
+			const HDR_CCA1_UI: i32 = 976;
+			let emit_store_cca = |cb: &mut CodeBuilder, l_len: u32, l_bi: u32, l_ui: u32| {
+				cb.i32_const(HDR_CCA0_PTR)
+					.i32_load(0)
+					.op(OP_I32_EQZ)
+					.i32_const(HDR_CCA0_PTR)
+					.i32_load(0)
+					.local_get(0)
+					.op(OP_I32_EQ)
+					.op(OP_I32_OR)
+					.if_(T_VOID);
+				cb.i32_const(HDR_CCA0_PTR).local_get(0).i32_store(0);
+				cb.i32_const(HDR_CCA0_LEN).local_get(l_len).i32_store(0);
+				cb.i32_const(HDR_CCA0_BI).local_get(l_bi).i32_store(0);
+				cb.i32_const(HDR_CCA0_UI).local_get(l_ui).i32_store(0);
+				cb.else_();
+				cb.i32_const(HDR_CCA1_PTR).local_get(0).i32_store(0);
+				cb.i32_const(HDR_CCA1_LEN).local_get(l_len).i32_store(0);
+				cb.i32_const(HDR_CCA1_BI).local_get(l_bi).i32_store(0);
+				cb.i32_const(HDR_CCA1_UI).local_get(l_ui).i32_store(0);
+				cb.end();
+			};
+			let t = self.add_type(&[T_I32, T_I64], &[T_F64]);
+			let mut cb = CodeBuilder::new(2);
+			let l_len = cb.add_local(T_I32);
+			let l_target = cb.add_local(T_I32);
+			let l_bi = cb.add_local(T_I32);
+			let l_ui = cb.add_local(T_I32);
+			let l_b0 = cb.add_local(T_I32);
+			let l_b1 = cb.add_local(T_I32);
+			let l_b2 = cb.add_local(T_I32);
+			let l_cp = cb.add_local(T_I32);
+
+			cb.local_get(0).i32_load(4).local_set(l_len);
+			cb.i32_const(0).local_set(l_target);
+			cb.local_get(1)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_set(l_target);
+			cb.end();
+			cb.local_get(l_target).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.f64_const(f64::NAN).op(OP_RETURN);
+			cb.end();
+
+			cb.i32_const(0).local_set(l_bi);
+			cb.i32_const(0).local_set(l_ui);
+			for (cp, cl, cbi, cui) in [
+				(HDR_CCA0_PTR, HDR_CCA0_LEN, HDR_CCA0_BI, HDR_CCA0_UI),
+				(HDR_CCA1_PTR, HDR_CCA1_LEN, HDR_CCA1_BI, HDR_CCA1_UI),
+				(HDR_CUR_PTR, HDR_CUR_LEN, HDR_CUR_BI, HDR_CUR_UI),
+			] {
+				cb.local_get(0)
+					.i32_const(0)
+					.op(OP_I32_NE)
+					.i32_const(cp)
+					.i32_load(0)
+					.local_get(0)
+					.op(OP_I32_EQ)
+					.op(OP_I32_AND)
+					.i32_const(cl)
+					.i32_load(0)
+					.local_get(l_len)
+					.op(OP_I32_EQ)
+					.op(OP_I32_AND)
+					.i32_const(cui)
+					.i32_load(0)
+					.local_get(l_target)
+					.op(OP_I32_LE_S)
+					.op(OP_I32_AND)
+					.i32_const(cui)
+					.i32_load(0)
+					.local_get(l_ui)
+					.op(OP_I32_GT_S)
+					.op(OP_I32_AND)
+					.i32_const(cbi)
+					.i32_load(0)
+					.local_get(l_len)
+					.op(OP_I32_LE_U)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
+				cb.i32_const(cbi).i32_load(0).local_set(l_bi);
+				cb.i32_const(cui).i32_load(0).local_set(l_ui);
+				cb.end();
+			}
+
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_b0);
+			cb.local_get(l_b0).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			emit_store_cca(&mut cb, l_len, l_bi, l_ui);
+			cb.local_get(l_b0).op(OP_F64_CONVERT_I32_U).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xe0)
+				.op(OP_I32_AND)
+				.i32_const(0xc0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.local_set(l_b1);
+			cb.local_get(l_b0)
+				.i32_const(0x1f)
+				.op(OP_I32_AND)
+				.i32_const(6)
+				.op(OP_I32_SHL)
+				.local_get(l_b1)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.local_set(l_cp);
+			emit_store_cca(&mut cb, l_len, l_bi, l_ui);
+			cb.local_get(l_cp).op(OP_F64_CONVERT_I32_U).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(2).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf0)
+				.op(OP_I32_AND)
+				.i32_const(0xe0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.local_set(l_b1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(10)
+				.local_set(l_b2);
+			cb.local_get(l_b0)
+				.i32_const(0x0f)
+				.op(OP_I32_AND)
+				.i32_const(12)
+				.op(OP_I32_SHL)
+				.local_get(l_b1)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.i32_const(6)
+				.op(OP_I32_SHL)
+				.op(OP_I32_OR)
+				.local_get(l_b2)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.local_set(l_cp);
+			emit_store_cca(&mut cb, l_len, l_bi, l_ui);
+			cb.local_get(l_cp).op(OP_F64_CONVERT_I32_U).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			// Delegate 4-byte UTF-8 surrogate pairs / malformed bytes to stdlib.
+			cb.local_get(0)
+				.local_get(1)
+				.call(self.stdlib.fn_str_char_code_at)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+			cb.f64_const(f64::NAN);
+			check_fn!(fn_str_char_code_at_fast, t, cb);
+		}
+
+		// __str_at_fast(strPtr: i32, idxVal: i64) -> i64
+		// 1-slot UTF-8 cursor cache at header bytes 920..936 for non-negative `s[i]`.
+		{
+			const HDR_SA_PTR: i32 = 920;
+			const HDR_SA_LEN: i32 = 924;
+			const HDR_SA_BI: i32 = 928;
+			const HDR_SA_UI: i32 = 932;
+			let t = self.add_type(&[T_I32, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			let l_len = cb.add_local(T_I32);
+			let l_target = cb.add_local(T_I32);
+			let l_bi = cb.add_local(T_I32);
+			let l_ui = cb.add_local(T_I32);
+			let l_b0 = cb.add_local(T_I32);
+
+			cb.local_get(0).i32_load(4).local_set(l_len);
+			cb.local_get(1)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_set(l_target);
+			cb.local_get(l_target).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+
+			cb.i32_const(0).local_set(l_bi);
+			cb.i32_const(0).local_set(l_ui);
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_SA_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SA_LEN)
+				.i32_load(0)
+				.local_get(l_len)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SA_UI)
+				.i32_load(0)
+				.local_get(l_target)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SA_BI)
+				.i32_load(0)
+				.local_get(l_len)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(HDR_SA_BI).i32_load(0).local_set(l_bi);
+			cb.i32_const(HDR_SA_UI).i32_load(0).local_set(l_ui);
+			cb.end();
+
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_b0);
+			cb.local_get(l_b0).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(HDR_SA_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SA_LEN).local_get(l_len).i32_store(0);
+			cb.i32_const(HDR_SA_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_SA_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(l_b0)
+				.call(self.fn_str_from_char_code)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xe0)
+				.op(OP_I32_AND)
+				.i32_const(0xc0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(HDR_SA_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SA_LEN).local_get(l_len).i32_store(0);
+			cb.i32_const(HDR_SA_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_SA_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(0)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_const(2)
+				.call(self.stdlib.fn_str_substr_raw)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(2).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf0)
+				.op(OP_I32_AND)
+				.i32_const(0xe0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(HDR_SA_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SA_LEN).local_get(l_len).i32_store(0);
+			cb.i32_const(HDR_SA_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_SA_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(0)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_const(3)
+				.call(self.stdlib.fn_str_substr_raw)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(0)
+				.local_get(1)
+				.call(self.stdlib.fn_str_at)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+			cb.i64_const(VAL_UNDEF);
+			check_fn!(fn_str_at_fast, t, cb);
+		}
+
+		// __str_u16_len(strPtr: i32) -> i32
+		// Cached UTF-16 code-unit length at header bytes 936..948 (invalidated on __free).
+		{
+			const HDR_SLEN_PTR: i32 = 936;
+			const HDR_SLEN_BLEN: i32 = 940;
+			const HDR_SLEN_ULEN: i32 = 944;
+			let t = self.add_type(&[T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(1);
+			let l_blen = cb.add_local(T_I32);
+			let l_bi = cb.add_local(T_I32);
+			let l_ulen = cb.add_local(T_I32);
+			let l_b0 = cb.add_local(T_I32);
+
+			cb.local_get(0).i32_load(4).local_tee(l_blen);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(0).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_SLEN_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_BLEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(HDR_SLEN_ULEN).i32_load(0).op(OP_RETURN);
+			cb.end();
+
+			cb.i32_const(0).local_set(l_bi);
+			cb.i32_const(0).local_set(l_ulen);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).local_get(l_blen).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_b0);
+			cb.local_get(l_b0).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ulen).i32_const(1).op(OP_I32_ADD).local_set(l_ulen);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xe0)
+				.op(OP_I32_AND)
+				.i32_const(0xc0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(2).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ulen).i32_const(1).op(OP_I32_ADD).local_set(l_ulen);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf0)
+				.op(OP_I32_AND)
+				.i32_const(0xe0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ulen).i32_const(1).op(OP_I32_ADD).local_set(l_ulen);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(4).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ulen).i32_const(2).op(OP_I32_ADD).local_set(l_ulen);
+			cb.else_();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ulen).i32_const(1).op(OP_I32_ADD).local_set(l_ulen);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+
+			cb.i32_const(HDR_SLEN_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SLEN_BLEN).local_get(l_blen).i32_store(0);
+			cb.i32_const(HDR_SLEN_ULEN).local_get(l_ulen).i32_store(0);
+			cb.local_get(l_ulen);
+			check_fn!(fn_str_u16_len, t, cb);
+		}
+
+		// __str_u16_to_byte(strPtr: i32, targetU16: i32) -> i32
+		// Uses HDR_SLEN ASCII fast path and HDR_CUR (948..964) cursor cache.
+		{
+			const HDR_SLEN_PTR: i32 = 936;
+			const HDR_SLEN_BLEN: i32 = 940;
+			const HDR_SLEN_ULEN: i32 = 944;
+			const HDR_CUR_PTR: i32 = 948;
+			const HDR_CUR_LEN: i32 = 952;
+			const HDR_CUR_BI: i32 = 956;
+			const HDR_CUR_UI: i32 = 960;
+			let t = self.add_type(&[T_I32, T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let l_blen = cb.add_local(T_I32);
+			let l_bi = cb.add_local(T_I32);
+			let l_ui = cb.add_local(T_I32);
+			let l_b0 = cb.add_local(T_I32);
+
+			cb.local_get(1).i32_const(0).op(OP_I32_LE_S).if_(T_VOID);
+			cb.i32_const(0).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0).i32_load(4).local_set(l_blen);
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_SLEN_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_BLEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_ULEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(1).local_get(l_blen).op(OP_I32_LT_S).if_(T_VOID);
+			cb.local_get(1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_blen).op(OP_RETURN);
+			cb.end();
+
+			cb.i32_const(0).local_set(l_bi);
+			cb.i32_const(0).local_set(l_ui);
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_CUR_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_LEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_UI)
+				.i32_load(0)
+				.local_get(1)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_BI)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(HDR_CUR_BI).i32_load(0).local_set(l_bi);
+			cb.i32_const(HDR_CUR_UI).i32_load(0).local_set(l_ui);
+			cb.end();
+
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).local_get(l_blen).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ui).local_get(1).op(OP_I32_GE_S).br_if(1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_b0);
+			cb.local_get(l_b0).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xe0)
+				.op(OP_I32_AND)
+				.i32_const(0xc0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(2).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf0)
+				.op(OP_I32_AND)
+				.i32_const(0xe0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ui)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(1)
+				.op(OP_I32_GT_S)
+				.br_if(5);
+			cb.local_get(l_bi).i32_const(4).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(2).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+
+			cb.local_get(l_bi).local_get(l_blen).op(OP_I32_GT_U).if_(T_VOID);
+			cb.local_get(l_blen).local_set(l_bi);
+			cb.end();
+			cb.i32_const(HDR_CUR_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_CUR_LEN).local_get(l_blen).i32_store(0);
+			cb.i32_const(HDR_CUR_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_CUR_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(l_bi);
+			check_fn!(fn_str_u16_to_byte, t, cb);
+		}
+
+		// __str_byte_to_u16(strPtr: i32, targetByte: i32) -> i32
+		// Uses HDR_SLEN ASCII fast path and HDR_CUR (948..964) cursor cache.
+		{
+			const HDR_SLEN_PTR: i32 = 936;
+			const HDR_SLEN_BLEN: i32 = 940;
+			const HDR_SLEN_ULEN: i32 = 944;
+			const HDR_CUR_PTR: i32 = 948;
+			const HDR_CUR_LEN: i32 = 952;
+			const HDR_CUR_BI: i32 = 956;
+			const HDR_CUR_UI: i32 = 960;
+			let t = self.add_type(&[T_I32, T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let l_blen = cb.add_local(T_I32);
+			let l_target = cb.add_local(T_I32);
+			let l_bi = cb.add_local(T_I32);
+			let l_ui = cb.add_local(T_I32);
+			let l_b0 = cb.add_local(T_I32);
+
+			cb.local_get(1).i32_const(0).op(OP_I32_LE_S).if_(T_VOID);
+			cb.i32_const(0).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0).i32_load(4).local_set(l_blen);
+			cb.local_get(1).local_set(l_target);
+			cb.local_get(l_target).local_get(l_blen).op(OP_I32_GT_U).if_(T_VOID);
+			cb.local_get(l_blen).local_set(l_target);
+			cb.end();
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_SLEN_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_BLEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_ULEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_target).op(OP_RETURN);
+			cb.end();
+
+			cb.i32_const(0).local_set(l_bi);
+			cb.i32_const(0).local_set(l_ui);
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_CUR_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_LEN)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_BI)
+				.i32_load(0)
+				.local_get(l_target)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.i32_const(HDR_CUR_BI)
+				.i32_load(0)
+				.local_get(l_blen)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(HDR_CUR_BI).i32_load(0).local_set(l_bi);
+			cb.i32_const(HDR_CUR_UI).i32_load(0).local_set(l_ui);
+			cb.end();
+
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).local_get(l_target).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_b0);
+			cb.local_get(l_b0).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xe0)
+				.op(OP_I32_AND)
+				.i32_const(0xc0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(2).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf0)
+				.op(OP_I32_AND)
+				.i32_const(0xe0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_bi).i32_const(4).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(2).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+
+			cb.i32_const(HDR_CUR_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_CUR_LEN).local_get(l_blen).i32_store(0);
+			cb.i32_const(HDR_CUR_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_CUR_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(l_ui);
+			check_fn!(fn_str_byte_to_u16, t, cb);
+		}
+
+		// __str_slice_u16(strVal: i64, startVal: i64, endVal: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64, T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(3);
+			let l_ptr = cb.add_local(T_I32);
+			let l_blen = cb.add_local(T_I32);
+			let l_ulen = cb.add_local(T_I32);
+			let l_b = cb.add_local(T_I32);
+			let l_e = cb.add_local(T_I32);
+			let l_bs = cb.add_local(T_I32);
+			let l_be = cb.add_local(T_I32);
+
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.i32_load(4).local_set(l_blen);
+			cb.local_get(l_ptr)
+				.call(self.fn_str_u16_len)
+				.local_set(l_ulen);
+
+			cb.i32_const(0).local_set(l_b);
+			cb.local_get(1)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_set(l_b);
+			cb.end();
+			cb.local_get(l_b).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.local_get(l_ulen).local_get(l_b).op(OP_I32_ADD).local_set(l_b);
+			cb.local_get(l_b).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i32_const(0).local_set(l_b);
+			cb.end();
+			cb.else_();
+			cb.local_get(l_b).local_get(l_ulen).op(OP_I32_GT_S).if_(T_VOID);
+			cb.local_get(l_ulen).local_set(l_b);
+			cb.end();
+			cb.end();
+
+			cb.local_get(l_ulen).local_set(l_e);
+			cb.local_get(2)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(2)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_set(l_e);
+			cb.end();
+			cb.local_get(l_e).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.local_get(l_ulen).local_get(l_e).op(OP_I32_ADD).local_set(l_e);
+			cb.local_get(l_e).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i32_const(0).local_set(l_e);
+			cb.end();
+			cb.else_();
+			cb.local_get(l_e).local_get(l_ulen).op(OP_I32_GT_S).if_(T_VOID);
+			cb.local_get(l_ulen).local_set(l_e);
+			cb.end();
+			cb.end();
+
+			cb.local_get(l_e).local_get(l_b).op(OP_I32_LE_S).if_(T_VOID);
+			cb.i32_const(self.str_empty as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+
+			cb.local_get(l_ulen).local_get(l_blen).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_b).local_set(l_bs);
+			cb.local_get(l_e).local_set(l_be);
+			cb.else_();
+			cb.local_get(l_ptr)
+				.local_get(l_b)
+				.call(self.fn_str_u16_to_byte)
+				.local_set(l_bs);
+			cb.local_get(l_ptr)
+				.local_get(l_e)
+				.call(self.fn_str_u16_to_byte)
+				.local_set(l_be);
+			cb.end();
+
+			cb.local_get(l_be).local_get(l_bs).op(OP_I32_LE_S).if_(T_VOID);
+			cb.i32_const(self.str_empty as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+
+			cb.local_get(l_ptr)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(l_bs)
+				.op(OP_I32_ADD)
+				.local_get(l_be)
+				.local_get(l_bs)
+				.op(OP_I32_SUB)
+				.call(self.stdlib.fn_str_substr_raw)
+				.box_tag_from_payload(TAG_HI_STR);
+			check_fn!(fn_str_slice_u16, t, cb);
+		}
+
+		// __str_index_of_u16(strPtr: i32, searchPtr: i32, fromVal: i64) -> i32
+		{
+			let t = self.add_type(&[T_I32, T_I32, T_I64], &[T_I32]);
+			let mut cb = CodeBuilder::new(3);
+			let l_ufrom = cb.add_local(T_I32);
+			let l_bfrom = cb.add_local(T_I32);
+			let l_bpos = cb.add_local(T_I32);
+			cb.i32_const(0).local_set(l_bfrom);
+			cb.local_get(2)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(2)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.local_tee(l_ufrom);
+			cb.i32_const(0).op(OP_I32_GT_S).if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_ufrom)
+				.call(self.fn_str_u16_to_byte)
+				.local_set(l_bfrom);
+			cb.end();
+			cb.end();
+			cb.local_get(0)
+				.local_get(1)
+				.local_get(l_bfrom)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.stdlib.fn_str_index_of)
+				.local_tee(l_bpos);
+			cb.i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i32_const(-1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.local_get(l_bpos)
+				.call(self.fn_str_byte_to_u16);
+			check_fn!(fn_str_index_of_u16, t, cb);
+		}
+
+		// __str_last_index_of_u16(strPtr: i32, searchPtr: i32, fromVal: i64) -> i32
+		{
+			let t = self.add_type(&[T_I32, T_I32, T_I64], &[T_I32]);
+			let mut cb = CodeBuilder::new(3);
+			let l_f = cb.add_local(T_F64);
+			let l_ufrom = cb.add_local(T_I32);
+			let l_bfrom_val = cb.add_local(T_I64);
+			let l_bpos = cb.add_local(T_I32);
+			cb.i64_const(VAL_UNDEF).local_set(l_bfrom_val);
+			cb.local_get(2)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(2).call(self.fn_to_f64).local_tee(l_f);
+			cb.local_get(l_f).op(OP_F64_EQ).if_(T_VOID);
+			cb.local_get(l_f).call(self.fn_f64_to_i32).local_tee(l_ufrom);
+			cb.i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i64_const(0).local_set(l_bfrom_val);
+			cb.else_();
+			cb.local_get(0)
+				.local_get(l_ufrom)
+				.call(self.fn_str_u16_to_byte)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.local_set(l_bfrom_val);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.local_get(0)
+				.local_get(1)
+				.local_get(l_bfrom_val)
+				.call(self.stdlib.fn_str_last_index_of)
+				.local_tee(l_bpos);
+			cb.i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.i32_const(-1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.local_get(l_bpos)
+				.call(self.fn_str_byte_to_u16);
+			check_fn!(fn_str_last_index_of_u16, t, cb);
+		}
+	}
+
+	/// Helper for `Object.getOwnPropertyNames(x)`: returns numeric indices + `"length"` for Arrays/TAs.
+	fn emit_get_own_prop_names_body(&mut self, cb: &mut CodeBuilder, l_obj: u32) {
+		let l_tag = cb.add_local(T_I32);
+		let l_ptr = cb.add_local(T_I32);
+		let l_len = cb.add_local(T_I32);
+		let l_i = cb.add_local(T_I32);
+		let l_out = cb.add_local(T_I64);
+		cb.local_get(l_obj).extract_tag_hi().local_set(l_tag);
+		cb.local_get(l_obj).op(OP_I32_WRAP_I64).local_set(l_ptr);
+		cb.local_get(l_tag)
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_EQ)
+			.local_get(l_tag)
+			.i32_const(TAG_HI_TA)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.if_(T_I64);
+		cb.local_get(l_tag)
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_EQ)
+			.if_(T_I32);
+		cb.local_get(l_ptr).i32_load(4);
+		cb.else_();
+		cb.local_get(l_ptr).i32_load(20);
+		cb.end();
+		cb.local_tee(l_len)
+			.i32_const(1)
+			.op(OP_I32_ADD)
+			.call(self.fn_new_arr)
+			.local_set(l_out);
+		cb.i32_const(0).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_out)
+			.local_get(l_i)
+			.op(OP_F64_CONVERT_I32_U)
+			.call(self.fn_f64_to_str)
+			.box_tag_from_payload(TAG_HI_STR)
+			.call(self.fn_arr_push)
+			.op(OP_DROP);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_out)
+			.i32_const(self.str_length as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.call(self.fn_arr_push)
+			.op(OP_DROP);
+		cb.local_get(l_out);
+		cb.else_();
+		cb.local_get(l_obj).call(self.stdlib.fn_obj_keys);
+		cb.end();
+	}
+
+	/// Helper for `Object.is(a, b)` (SameValue: NaN == NaN, +0 != -0).
+	fn emit_object_is_body(cb: &mut CodeBuilder, l_a: u32, l_b: u32, fn_strict_eq: u32) {
+		let l_ta = cb.add_local(T_I32);
+		let l_tb = cb.add_local(T_I32);
+		let l_fa = cb.add_local(T_F64);
+		let l_fb = cb.add_local(T_F64);
+		cb.local_get(l_a).extract_tag_hi().local_set(l_ta);
+		cb.local_get(l_b).extract_tag_hi().local_set(l_tb);
+		cb.local_get(l_ta)
+			.i32_const(TAG_HI_UNDEF)
+			.op(OP_I32_LT_U)
+			.local_get(l_ta)
+			.i32_const(TAG_HI_TA)
+			.op(OP_I32_GT_U)
+			.op(OP_I32_OR)
+			.local_get(l_tb)
+			.i32_const(TAG_HI_UNDEF)
+			.op(OP_I32_LT_U)
+			.local_get(l_tb)
+			.i32_const(TAG_HI_TA)
+			.op(OP_I32_GT_U)
+			.op(OP_I32_OR)
+			.op(OP_I32_AND)
+			.if_(T_I32);
+		cb.local_get(l_a).op(OP_F64_REINTERPRET_I64).local_set(l_fa);
+		cb.local_get(l_b).op(OP_F64_REINTERPRET_I64).local_set(l_fb);
+		cb.local_get(l_fa)
+			.local_get(l_fa)
+			.op(OP_F64_NE)
+			.local_get(l_fb)
+			.local_get(l_fb)
+			.op(OP_F64_NE)
+			.op(OP_I32_AND)
+			.if_(T_I32);
+		cb.i32_const(1);
+		cb.else_();
+		cb.local_get(l_a).local_get(l_b).op(OP_I64_EQ);
+		cb.end();
+		cb.else_();
+		cb.local_get(l_a).local_get(l_b).call(fn_strict_eq);
+		cb.end();
+	}
+
+	fn emit_obj_proto_to_str_body(&mut self, cb: &mut CodeBuilder, l_v: u32) {
+		let s_null = self.intern_string("[object Null]");
+		let s_undef = self.intern_string("[object Undefined]");
+		let s_str = self.intern_string("[object String]");
+		let s_num = self.intern_string("[object Number]");
+		let s_bool = self.intern_string("[object Boolean]");
+		let s_fn = self.intern_string("[object Function]");
+		let s_map = self.intern_string("[object Map]");
+		let s_set = self.intern_string("[object Set]");
+		let s_re = self.intern_string("[object RegExp]");
+		let s_date = self.intern_string("[object Date]");
+		let s_prom = self.intern_string("[object Promise]");
+		let s_ab = self.intern_string("[object ArrayBuffer]");
+		let l_tag = cb.add_local(T_I32);
+		let l_htag = cb.add_local(T_I32);
+		cb.local_get(l_v).extract_tag_hi().local_set(l_tag);
+		for (tag, sptr) in [
+			(TAG_HI_UNDEF, s_undef),
+			(TAG_HI_NULL, s_null),
+			(TAG_HI_BOOL, s_bool),
+			(TAG_HI_STR, s_str),
+			(TAG_HI_ARR, self.str_array),
+			(TAG_HI_CLOSURE, s_fn),
+			(TAG_HI_ARRAYBUF, s_ab),
+		] {
+			cb.local_get(l_tag)
+				.i32_const(tag)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(sptr as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+		}
+		cb.local_get(l_tag)
+			.i32_const(TAG_HI_UNDEF)
+			.op(OP_I32_LT_U)
+			.local_get(l_tag)
+			.i32_const(TAG_HI_TA)
+			.op(OP_I32_GT_U)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.i32_const(s_num as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_tag)
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_v)
+			.op(OP_I32_WRAP_I64)
+			.i32_load(0)
+			.local_set(l_htag);
+		for (ht, sptr) in [
+			(HEAP_TAG_MAP, s_map),
+			(HEAP_TAG_SET, s_set),
+			(HEAP_TAG_REGEXP, s_re),
+			(HEAP_TAG_DATE, s_date),
+			(HEAP_TAG_PROMISE, s_prom),
+		] {
+			cb.local_get(l_htag).i32_const(ht).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(sptr as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+		}
+		cb.end();
+		cb.i32_const(self.str_object as i32).box_tag_from_payload(TAG_HI_STR);
+	}
+
+	pub(crate) fn emit_compiler_table_wrappers(&mut self) -> Vec<u32> {
+		let sig = self.fn_closure_sig_type_idx;
+		let mut out = Vec::with_capacity((CW_MATH_BASE as usize) + MATH_METHODS.len());
+		let mut push_w = |this: &mut Self, cb: CodeBuilder| {
+			out.push(this.add_func(sig, cb.encode_body()));
+		};
+
+		// CW_OBJ_PROTO_HAS_OWN (0)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_has_own)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_OBJ_PROTO_TO_STR (1)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_this = cb.add_local(T_I64);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_this);
+			self.emit_obj_proto_to_str_body(&mut cb, l_this);
+			push_w(self, cb);
+		}
+		// CW_OBJ_PROTO_VALUE_OF (2)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0);
+			push_w(self, cb);
+		}
+		// CW_OBJ_IS (3)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			Self::emit_object_is_body(&mut cb, 2, 3, self.fn_strict_eq);
+			cb.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_OBJ_VALUES (4)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).call(self.fn_obj_values);
+			push_w(self, cb);
+		}
+		// CW_OBJ_GET_OWN_NAMES (5)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			self.emit_get_own_prop_names_body(&mut cb, 2);
+			push_w(self, cb);
+		}
+		// CW_OBJ_DEFINE_PROP (6)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.local_get(3)
+				.local_get(4)
+				.call(self.fn_obj_define_prop);
+			push_w(self, cb);
+		}
+		// CW_OBJ_GET_OWN_DESC (7)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.local_get(3)
+				.call(self.fn_obj_get_own_prop_desc);
+			push_w(self, cb);
+		}
+		// CW_OBJ_CREATE (8)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).local_get(3).call(self.fn_obj_create);
+			push_w(self, cb);
+		}
+		// CW_OBJ_GET_PROTO (9)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).call(self.fn_obj_get_proto);
+			push_w(self, cb);
+		}
+		// CW_OBJ_SET_PROTO (10)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).local_get(3).call(self.fn_obj_set_proto);
+			push_w(self, cb);
+		}
+		// CW_OBJ_FREEZE (11)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2);
+			push_w(self, cb);
+		}
+		// CW_OBJ_IS_FROZEN (12)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_OBJ_FROM_ENTRIES (13)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).call(self.fn_obj_from_entries);
+			push_w(self, cb);
+		}
+		// CW_OBJ_HAS_OWN (14)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.local_get(3)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_has_own)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_ARR_SLICE (15)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_ta_slice);
+			push_w(self, cb);
+		}
+		// CW_ARR_MAP (16)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_map);
+			push_w(self, cb);
+		}
+		// CW_ARR_FILTER (17)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_filter);
+			push_w(self, cb);
+		}
+		// CW_ARR_FOREACH (18)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_foreach);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_ARR_REDUCE (19)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_GE_U)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_reduce);
+			push_w(self, cb);
+		}
+		// CW_ARR_INDEX_OF (20)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_index_of)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_ARR_INCLUDES (21)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_includes)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_ARR_AT (22)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_arr_at);
+			push_w(self, cb);
+		}
+		// CW_ARR_JOIN (23)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_arr_join)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_ARR_POP (24)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_arr_pop);
+			push_w(self, cb);
+		}
+		// CW_ARR_SHIFT (25)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_arr_shift);
+			push_w(self, cb);
+		}
+		// CW_ARR_REVERSE (26)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_arr_reverse);
+			push_w(self, cb);
+		}
+		// CW_ARR_FROM (27)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.local_get(3)
+				.local_get(4)
+				.call(self.fn_arr_from_compat);
+			push_w(self, cb);
+		}
+		// CW_ARR_OF (28)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_out = cb.add_local(T_I64);
+			cb.local_get(1).call(self.fn_new_arr).local_set(l_out);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				cb.local_get(l_out)
+					.local_get((2 + i) as u32)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.end();
+			}
+			cb.local_get(l_out);
+			push_w(self, cb);
+		}
+		// CW_CTOR_STRING (29)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(1).if_(T_I64);
+			cb.local_get(2)
+				.call(self.fn_to_str)
+				.box_tag_from_payload(TAG_HI_STR);
+			cb.else_();
+			cb.i32_const(self.str_empty as i32)
+				.box_tag_from_payload(TAG_HI_STR);
+			cb.end();
+			push_w(self, cb);
+		}
+		// CW_CTOR_BOOLEAN (30)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.call(self.fn_is_truthy)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_CTOR_FUNCTION (31)
+		{
+			let fn_name_ptr = self.intern_string("__rw_new_function");
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_arr = cb.add_local(T_I64);
+			cb.i32_const(MAX_CLOSURE_ARGS as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_arr);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				cb.local_get(l_arr)
+					.local_get(2 + i as u32)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.end();
+			}
+			cb.i32_const((fn_name_ptr + 8) as i32)
+				.i32_const("__rw_new_function".len() as i32)
+				.local_get(l_arr)
+				.i64_const(VAL_UNDEF)
+				.call(IMP_GLOBAL_CALL);
+			push_w(self, cb);
+		}
+		// CW_CTOR_ARRAYBUF (32)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.call(self.fn_new_ab);
+			push_w(self, cb);
+		}
+		// CW_CTOR_TA_BASE (33..=42)
+		for kind in 0..=TA_KIND_DATAVIEW {
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(kind)
+				.local_get(2)
+				.local_get(3)
+				.local_get(4)
+				.call(self.fn_new_ta);
+			push_w(self, cb);
+		}
+		// CW_MATH_BASE (43..)
+		for &method in MATH_METHODS {
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			if method == "min" || method == "max" {
+				let is_min = method == "min";
+				let l_acc = cb.add_local(T_F64);
+				let l_v = cb.add_local(T_F64);
+				cb.f64_const(if is_min {
+					f64::INFINITY
+				} else {
+					f64::NEG_INFINITY
+				})
+				.local_set(l_acc);
+				for i in 0..MAX_CLOSURE_ARGS {
+					cb.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_VOID);
+					cb.local_get((2 + i) as u32)
+						.call(self.fn_to_f64)
+						.local_set(l_v);
+					cb.local_get(l_acc)
+						.local_get(l_v)
+						.op(if is_min { OP_F64_MIN } else { OP_F64_MAX })
+						.local_set(l_acc);
+					cb.end();
+				}
+				cb.local_get(l_acc).op(OP_I64_REINTERPRET_F64);
+			} else {
+				let l_a = cb.add_local(T_F64);
+				let l_b = cb.add_local(T_F64);
+				cb.local_get(2).call(self.fn_to_f64).local_set(l_a);
+				cb.local_get(3).call(self.fn_to_f64).local_set(l_b);
+				self.emit_math_f64_inline(&mut cb, method, l_a, l_b);
+				cb.op(OP_I64_REINTERPRET_F64);
+			}
+			push_w(self, cb);
+		}
+		// CW_FN_BOUND_CALL (CW_MATH_BASE + MATH_METHODS.len())
+		// Env layout (72 bytes): [0]=orig_fn(i64), [8]=this_arg(i64), [16]=bound_argc(i32),
+		// [24 + i*8]=bound_arg[i](i64) for i in 0..MAX_CLOSURE_ARGS.
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_bargc = cb.add_local(T_I32);
+			let l_total = cb.add_local(T_I32);
+			let l_in = cb.add_local(T_I32);
+			let mut out_slots = [0u32; MAX_CLOSURE_ARGS];
+			for slot in &mut out_slots {
+				*slot = cb.add_local(T_I64);
+				cb.i64_const(VAL_UNDEF).local_set(*slot);
+			}
+			cb.local_get(0).i32_load(16).local_set(l_bargc);
+			cb.local_get(l_bargc)
+				.local_get(1)
+				.op(OP_I32_ADD)
+				.local_set(l_total);
+			cb.local_get(l_total)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_total);
+			cb.end();
+			for (i, &oslot) in out_slots.iter().enumerate() {
+				cb.i32_const(i as i32)
+					.local_get(l_bargc)
+					.op(OP_I32_LT_U)
+					.if_(T_VOID);
+				cb.local_get(0)
+					.i64_load((24 + i * 8) as u32)
+					.local_set(oslot);
+				cb.else_();
+				cb.i32_const(i as i32)
+					.local_get(l_bargc)
+					.op(OP_I32_SUB)
+					.local_tee(l_in);
+				cb.local_get(1).op(OP_I32_LT_U).if_(T_VOID);
+				for j in 0..MAX_CLOSURE_ARGS {
+					cb.local_get(l_in)
+						.i32_const(j as i32)
+						.op(OP_I32_EQ)
+						.if_(T_VOID);
+					cb.local_get((2 + j) as u32).local_set(oslot);
+					cb.end();
+				}
+				cb.end();
+				cb.end();
+			}
+			cb.i32_const(HDR_THIS_VAL)
+				.local_get(0)
+				.i64_load(8)
+				.i64_store(0);
+			cb.local_get(0).i64_load(0).local_get(l_total);
+			for oslot in out_slots {
+				cb.local_get(oslot);
+			}
+			cb.call(self.fn_call_closure);
+			push_w(self, cb);
+		}
+		// CW_OBJ_IS_EXTENSIBLE (CW_MATH_BASE + MATH_METHODS.len() + 1)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_tag = cb.add_local(T_I32);
+			cb.local_get(2).extract_tag_hi().local_tee(l_tag);
+			cb.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_GE_U)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_BIGINT)
+				.op(OP_I32_NE)
+				.op(OP_I32_AND)
+				.if_(T_I32);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.local_get(2)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_NE);
+			cb.else_().i32_const(1).end();
+			cb.else_().i32_const(0).end();
+			cb.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		out
+	}
+
+	pub(super) fn emit_w3_global_call_dispatch(
+		&mut self,
+		name: &str,
+		args: &'a [Argument<'a>],
+		ctx: &mut EmitCtx,
+	) -> Result<Option<ExprRepr>, String> {
+		if self.resolve_var(ctx.plan_idx, name).is_some() {
+			return Ok(None);
+		}
+		match name {
+			"Function" => {
+				let l_arr = ctx.cb.add_local(T_I64);
+				let cap = args.len().max(1) as i32;
+				ctx.cb.i32_const(cap).call(self.fn_new_arr).local_set(l_arr);
+				for arg in args {
+					if let Argument::SpreadElement(sp) = arg {
+						let l_sp = ctx.cb.add_local(T_I64);
+						let l_slen = ctx.cb.add_local(T_I32);
+						let l_si = ctx.cb.add_local(T_I32);
+						self.emit_expr(&sp.argument, ctx)?;
+						ctx.cb.local_set(l_sp);
+						ctx.cb
+							.local_get(l_sp)
+							.extract_tag_hi()
+							.i32_const(TAG_HI_ARR)
+							.op(OP_I32_EQ)
+							.if_(T_VOID);
+						ctx.cb
+							.local_get(l_sp)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(4)
+							.local_set(l_slen);
+						ctx.cb.i32_const(0).local_set(l_si);
+						ctx.cb.block(T_VOID).loop_(T_VOID);
+						ctx.cb.local_get(l_si).local_get(l_slen).op(OP_I32_GE_U).br_if(1);
+						ctx.cb
+							.local_get(l_arr)
+							.local_get(l_sp)
+							.local_get(l_si)
+							.op(OP_F64_CONVERT_I32_U)
+							.op(OP_I64_REINTERPRET_F64)
+							.call(self.fn_arr_get)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+						ctx.cb.local_get(l_si).i32_const(1).op(OP_I32_ADD).local_set(l_si);
+						ctx.cb.br(0);
+						ctx.cb.end().end();
+						ctx.cb.end();
+					} else if let Some(e) = arg.as_expression() {
+						ctx.cb.local_get(l_arr);
+						self.emit_expr(e, ctx)?;
+						ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+					}
+				}
+				let fn_name_ptr = self.intern_string("__rw_new_function");
+				ctx.cb
+					.i32_const((fn_name_ptr + 8) as i32)
+					.i32_const("__rw_new_function".len() as i32)
+					.local_get(l_arr)
+					.i64_const(VAL_UNDEF)
+					.call(IMP_GLOBAL_CALL);
+				Ok(Some(ExprRepr::BoxedI64))
+			}
+			"Number" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr_f64(a0, ctx)?;
+				} else {
+					ctx.cb.f64_const(0.0);
+				}
+				Ok(Some(ExprRepr::UnboxedF64))
+			}
+			"Boolean" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr_bool(a0, ctx)?;
+				} else {
+					ctx.cb.i32_const(0);
+				}
+				Ok(Some(ExprRepr::BoolI32))
+			}
+			"isNaN" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.stdlib.fn_global_is_nan);
+				Ok(Some(ExprRepr::BoolI32))
+			}
+			"isFinite" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.stdlib.fn_global_is_finite);
+				Ok(Some(ExprRepr::BoolI32))
+			}
+			"parseFloat" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.stdlib.fn_parse_float);
+				Ok(Some(ExprRepr::UnboxedF64))
+			}
+			"parseInt" => {
+				let l_a0 = ctx.cb.add_local(T_I64);
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l_a0);
+				if let Some(a1) = args.get(1).and_then(|a| a.as_expression()) {
+					self.emit_expr(a1, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				let l_a1 = ctx.cb.add_local(T_I64);
+				ctx.cb.local_set(l_a1);
+				ctx.cb
+					.local_get(l_a0)
+					.local_get(l_a1)
+					.call(self.stdlib.fn_parse_int);
+				Ok(Some(ExprRepr::UnboxedF64))
+			}
+			"Symbol" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.stdlib.fn_sym_new);
+				Ok(Some(ExprRepr::BoxedI64))
+			}
+			"encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent" => {
+				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(a0, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				let (fidx, is_comp) = match name {
+					"encodeURI" => (self.stdlib.fn_uri_encode, 0),
+					"encodeURIComponent" => (self.stdlib.fn_uri_encode, 1),
+					"decodeURI" => (self.stdlib.fn_uri_decode, 0),
+					_ => (self.stdlib.fn_uri_decode, 1),
+				};
+				ctx.cb
+					.i32_const(is_comp)
+					.call(fidx)
+					.box_tag_from_payload(TAG_HI_STR);
+				Ok(Some(ExprRepr::BoxedI64))
+			}
+			_ => Ok(None),
+		}
+	}
+
+	pub(super) fn emit_w3_call_dispatch(
+		&mut self,
+		obj_node: &'a Expression<'a>,
+		prop_name: &str,
+		args: &'a [Argument<'a>],
+		ctx: &mut EmitCtx,
+	) -> Result<Option<ExprRepr>, String> {
+		// super.method(...args) — use lexical [[HomeObject]] super slot when available
+		// so Object.setPrototypeOf() and deep hierarchies resolve the exact parent method.
+		if matches!(obj_node, Expression::Super(_)) {
+			let key_ptr = self.intern_string(prop_name);
+			let l_super = ctx.cb.add_local(T_I64);
+			let l_callee = ctx.cb.add_local(T_I64);
+			let l_ret = ctx.cb.add_local(T_I64);
+			if let Some((depth, slot, is_static)) = self.resolve_super_slot(ctx.plan_idx) {
+				Self::emit_env_ptr(depth, ctx);
+				ctx.cb.i64_load(16 + slot * 8).local_tee(l_super);
+				if !is_static {
+					ctx.cb
+						.i32_const(self.str_prototype as i32)
+						.call(self.fn_obj_get);
+				}
+			} else {
+				ctx.cb
+					.local_get(ctx.l_this)
+					.i32_const(self.str_super as i32)
+					.call(self.fn_obj_get)
+					.local_tee(l_super)
+					.i32_const(self.str_prototype as i32)
+					.call(self.fn_obj_get);
+			}
+			ctx.cb
+				.i32_const(key_ptr as i32)
+				.call(self.fn_obj_get)
+				.local_set(l_callee);
+			let argc = args.len().min(MAX_CLOSURE_ARGS);
+			let mut arg_locals = Vec::with_capacity(argc);
+			for arg in args.iter().take(argc) {
+				let l = ctx.cb.add_local(T_I64);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l);
+				arg_locals.push(l);
+			}
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.local_get(ctx.l_this)
+				.i64_store(0);
+			ctx.cb.local_get(l_callee).i32_const(argc as i32);
+			for i in 0..MAX_CLOSURE_ARGS {
+				if i < argc {
+					ctx.cb.local_get(arg_locals[i]);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+			}
+			ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+			ctx.cb.local_get(l_ret);
+			return Ok(Some(ExprRepr::BoxedI64));
+		}
+
+		// JSON.stringify(val, replacer, space) & JSON.parse(text, reviver)
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "JSON"
+			&& self.resolve_var(ctx.plan_idx, "JSON").is_none()
+		{
+			if prop_name == "stringify" {
+				let mut al = [0u32; 3];
+				for (i, slot) in al.iter_mut().enumerate() {
+					let l = ctx.cb.add_local(T_I64);
+					if let Some(e) = args.get(i).and_then(|a| a.as_expression()) {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.local_set(l);
+					*slot = l;
+				}
+				ctx.cb
+					.local_get(al[0])
+					.local_get(al[1])
+					.local_get(al[2])
+					.call(self.stdlib.fn_json_stringify_full);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+			if prop_name == "parse" {
+				let l_a0 = ctx.cb.add_local(T_I64);
+				let l_a1 = ctx.cb.add_local(T_I64);
+				if let Some(e) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l_a0);
+				if let Some(e) = args.get(1).and_then(|a| a.as_expression()) {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l_a1);
+				ctx.cb
+					.local_get(l_a0)
+					.local_get(l_a1)
+					.call(self.stdlib.fn_json_parse);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+		}
+
+		// Object.* extended statics
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Object"
+			&& self.resolve_var(ctx.plan_idx, "Object").is_none()
+		{
+			let emit_arg = |this: &mut Self, idx: usize, ctx: &mut EmitCtx| -> Result<u32, String> {
+				let l = ctx.cb.add_local(T_I64);
+				if let Some(e) = args.get(idx).and_then(|a| a.as_expression()) {
+					this.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l);
+				Ok(l)
+			};
+			match prop_name {
+				"is" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					Self::emit_object_is_body(&mut ctx.cb, l_a, l_b, self.fn_strict_eq);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"values" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_a).call(self.fn_obj_values);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getOwnPropertyNames" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					self.emit_get_own_prop_names_body(&mut ctx.cb, l_a);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"defineProperty" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					let l_c = emit_arg(self, 2, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.local_get(l_c)
+						.call(self.fn_obj_define_prop);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getOwnPropertyDescriptor" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.call(self.fn_obj_get_own_prop_desc);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"create" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.call(self.fn_obj_create);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getPrototypeOf" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_a).call(self.fn_obj_get_proto);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"setPrototypeOf" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.call(self.fn_obj_set_proto);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"freeze" | "seal" | "preventExtensions" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_a);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"isFrozen" | "isSealed" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.extract_tag_hi()
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_NE);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"isExtensible" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_tag = ctx.cb.add_local(T_I32);
+					ctx.cb.local_get(l_a).extract_tag_hi().local_tee(l_tag);
+					ctx.cb
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_GE_U)
+						.local_get(l_tag)
+						.i32_const(TAG_HI_TA)
+						.op(OP_I32_LE_U)
+						.op(OP_I32_AND)
+						.local_get(l_tag)
+						.i32_const(TAG_HI_BIGINT)
+						.op(OP_I32_NE)
+						.op(OP_I32_AND)
+						.if_(T_I32);
+					ctx.cb
+						.local_get(l_tag)
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_EQ)
+						.if_(T_I32);
+					ctx.cb
+						.local_get(l_a)
+						.op(OP_I32_WRAP_I64)
+						.i32_load(0)
+						.i32_const(HEAP_TAG_SYMBOL)
+						.op(OP_I32_NE);
+					ctx.cb.else_().i32_const(1).end();
+					ctx.cb.else_().i32_const(0).end();
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"fromEntries" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_a).call(self.fn_obj_from_entries);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"hasOwn" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.call(self.fn_to_str)
+						.call(self.fn_obj_has_own);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				_ => {}
+			}
+		}
+
+		// Reflect.* static methods (required by Proxy handlers such as WorkerDomBridge's documentProxy/windowProxy)
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Reflect"
+			&& self.resolve_var(ctx.plan_idx, "Reflect").is_none()
+		{
+			let emit_arg = |s: &mut Self, idx: usize, ctx: &mut EmitCtx| -> Result<u32, String> {
+				let l = ctx.cb.add_local(T_I64);
+				if let Some(a) = args.get(idx).and_then(|a| a.as_expression()) {
+					s.emit_expr(a, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l);
+				Ok(l)
+			};
+			match prop_name {
+				"get" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					let l_r = emit_arg(self, 2, ctx)?;
+					ctx.cb
+						.local_get(l_r)
+						.i64_const(VAL_UNDEF)
+						.op(OP_I64_EQ)
+						.if_(T_VOID);
+					ctx.cb.local_get(l_t).local_set(l_r);
+					ctx.cb.end();
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_r).i64_store(0);
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.call(self.fn_to_str)
+						.call(self.fn_obj_get);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"set" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					let l_v = emit_arg(self, 2, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.call(self.fn_to_str)
+						.local_get(l_v)
+						.call(self.fn_obj_set)
+						.op(OP_DROP);
+					ctx.cb.i32_const(1);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"has" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.call(self.fn_to_str)
+						.call(self.fn_obj_has_own);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"deleteProperty" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.call(self.fn_to_str)
+						.call(self.fn_obj_delete);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"ownKeys" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					self.emit_get_own_prop_names_body(&mut ctx.cb, l_t);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getOwnPropertyDescriptor" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.call(self.fn_obj_get_own_prop_desc);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getPrototypeOf" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_t).call(self.fn_obj_get_proto);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"setPrototypeOf" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_p = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_p)
+						.call(self.fn_obj_set_proto)
+						.op(OP_DROP);
+					ctx.cb.i32_const(1);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"defineProperty" => {
+					let l_t = emit_arg(self, 0, ctx)?;
+					let l_k = emit_arg(self, 1, ctx)?;
+					let l_d = emit_arg(self, 2, ctx)?;
+					ctx.cb
+						.local_get(l_t)
+						.local_get(l_k)
+						.local_get(l_d)
+						.call(self.fn_obj_define_prop)
+						.op(OP_DROP);
+					ctx.cb.i32_const(1);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				_ => {}
+			}
+		}
+
+		// Array.from / Array.of
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Array"
+			&& self.resolve_var(ctx.plan_idx, "Array").is_none()
+		{
+			if prop_name == "from" {
+				let mut al = [0u32; 3];
+				for (i, slot) in al.iter_mut().enumerate() {
+					let l = ctx.cb.add_local(T_I64);
+					if let Some(e) = args.get(i).and_then(|a| a.as_expression()) {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.local_set(l);
+					*slot = l;
+				}
+				ctx.cb
+					.local_get(al[0])
+					.local_get(al[1])
+					.local_get(al[2])
+					.call(self.fn_arr_from_compat);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+			if prop_name == "of" {
+				let l_out = ctx.cb.add_local(T_I64);
+				ctx.cb
+					.i32_const(args.len().max(4) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_out);
+				for arg in args {
+					ctx.cb.local_get(l_out);
+					if let Some(e) = arg.as_expression() {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+				}
+				ctx.cb.local_get(l_out);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+		}
+
+		// String.fromCodePoint / String.raw
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "String"
+			&& self.resolve_var(ctx.plan_idx, "String").is_none()
+		{
+			if prop_name == "fromCodePoint" {
+				let l_arr = ctx.cb.add_local(T_I64);
+				ctx.cb
+					.i32_const(args.len().max(4) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_arr);
+				for arg in args {
+					ctx.cb.local_get(l_arr);
+					if let Some(e) = arg.as_expression() {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+				}
+				ctx.cb
+					.local_get(l_arr)
+					.call(self.stdlib.fn_str_from_code_point)
+					.box_tag_from_payload(TAG_HI_STR);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+			if prop_name == "raw" {
+				let l_tmpl = ctx.cb.add_local(T_I64);
+				let l_subs = ctx.cb.add_local(T_I64);
+				if let Some(e) = args.first().and_then(|a| a.as_expression()) {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l_tmpl);
+				ctx.cb
+					.i32_const(args.len().max(4) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_subs);
+				for arg in args.iter().skip(1) {
+					ctx.cb.local_get(l_subs);
+					if let Some(e) = arg.as_expression() {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+				}
+				let str_raw = self.intern_string("raw");
+				ctx.cb
+					.local_get(l_tmpl)
+					.i32_const(str_raw as i32)
+					.call(self.fn_obj_get)
+					.local_get(l_subs)
+					.call(self.stdlib.fn_str_raw)
+					.box_tag_from_payload(TAG_HI_STR);
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
+		}
+
+		// Number.* statics
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Number"
+			&& self.resolve_var(ctx.plan_idx, "Number").is_none()
+		{
+			match prop_name {
+				"isFinite" | "isNaN" | "isSafeInteger" => {
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					let fidx = match prop_name {
+						"isFinite" => self.stdlib.fn_num_is_finite,
+						"isNaN" => self.stdlib.fn_num_is_nan,
+						_ => self.stdlib.fn_num_is_safe_integer,
+					};
+					ctx.cb.call(fidx);
+					return Ok(Some(ExprRepr::BoolI32));
+				}
+				"parseFloat" => {
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.stdlib.fn_parse_float);
+					return Ok(Some(ExprRepr::UnboxedF64));
+				}
+				"parseInt" => {
+					let l_a0 = ctx.cb.add_local(T_I64);
+					let l_a1 = ctx.cb.add_local(T_I64);
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.local_set(l_a0);
+					if let Some(a1) = args.get(1).and_then(|a| a.as_expression()) {
+						self.emit_expr(a1, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.local_set(l_a1);
+					ctx.cb
+						.local_get(l_a0)
+						.local_get(l_a1)
+						.call(self.stdlib.fn_parse_int);
+					return Ok(Some(ExprRepr::UnboxedF64));
+				}
+				_ => {}
+			}
+		}
+
+		// Symbol.* statics
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Symbol"
+			&& self.resolve_var(ctx.plan_idx, "Symbol").is_none()
+		{
+			match prop_name {
+				"for" => {
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.stdlib.fn_sym_for);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"keyFor" => {
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.stdlib.fn_sym_key_for);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				_ => {}
+			}
+		}
+
+		// Date.* statics
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Date"
+			&& self.resolve_var(ctx.plan_idx, "Date").is_none()
+		{
+			match prop_name {
+				"now" => {
+					ctx.cb.call(self.stdlib.fn_date_now);
+					return Ok(Some(ExprRepr::UnboxedF64));
+				}
+				"parse" => {
+					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+						self.emit_expr(a0, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.stdlib.fn_date_parse_iso);
+					return Ok(Some(ExprRepr::UnboxedF64));
+				}
+				"UTC" => {
+					let argc = args.len().min(6);
+					let mut als = [0u32; 6];
+					for (i, slot) in als.iter_mut().enumerate() {
+						let l = ctx.cb.add_local(T_I64);
+						if let Some(e) = args.get(i).and_then(|a| a.as_expression()) {
+							self.emit_expr(e, ctx)?;
+						} else {
+							ctx.cb.i64_const(VAL_UNDEF);
+						}
+						ctx.cb.local_set(l);
+						*slot = l;
+					}
+					ctx.cb.i32_const(argc as i32);
+					for l in als {
+						ctx.cb.local_get(l);
+					}
+					ctx.cb.call(self.stdlib.fn_date_utc);
+					return Ok(Some(ExprRepr::UnboxedF64));
+				}
+				_ => {}
+			}
+		}
+
+		// Math.* methods
+		if let Expression::Identifier(id) = obj_node
+			&& id.name.as_str() == "Math"
+			&& self.resolve_var(ctx.plan_idx, "Math").is_none()
+			&& MATH_METHODS.contains(&prop_name)
+		{
+			if prop_name == "min" || prop_name == "max" {
+				let is_min = prop_name == "min";
+				let l_acc = ctx.cb.add_local(T_F64);
+				let l_v = ctx.cb.add_local(T_F64);
+				ctx.cb
+					.f64_const(if is_min {
+						f64::INFINITY
+					} else {
+						f64::NEG_INFINITY
+					})
+					.local_set(l_acc);
+				for arg in args {
+					if let Some(e) = arg.as_expression() {
+						self.emit_expr_f64(e, ctx)?;
+						ctx.cb.local_set(l_v);
+						ctx.cb
+							.local_get(l_acc)
+							.local_get(l_v)
+							.op(if is_min { OP_F64_MIN } else { OP_F64_MAX })
+							.local_set(l_acc);
+					}
+				}
+				ctx.cb.local_get(l_acc);
+				return Ok(Some(ExprRepr::UnboxedF64));
+			}
+			if prop_name == "hypot" {
+				let hptr = self.intern_string("__js_math_hypot2");
+				if args.is_empty() {
+					ctx.cb.f64_const(0.0);
+				} else if args.len() == 1 {
+					if let Some(e) = args[0].as_expression() {
+						self.emit_expr_f64(e, ctx)?;
+					} else {
+						ctx.cb.f64_const(f64::NAN);
+					}
+					ctx.cb.op(OP_F64_ABS);
+				} else {
+					let l_acc = ctx.cb.add_local(T_F64);
+					let l_v = ctx.cb.add_local(T_F64);
+					if let Some(e) = args[0].as_expression() {
+						self.emit_expr_f64(e, ctx)?;
+					} else {
+						ctx.cb.f64_const(f64::NAN);
+					}
+					ctx.cb.local_set(l_acc);
+					for arg in args.iter().skip(1) {
+						if let Some(e) = arg.as_expression() {
+							self.emit_expr_f64(e, ctx)?;
+						} else {
+							ctx.cb.f64_const(f64::NAN);
+						}
+						ctx.cb.local_set(l_v);
+						ctx.cb
+							.i32_const((hptr + 8) as i32)
+							.i32_const("__js_math_hypot2".len() as i32)
+							.local_get(l_acc)
+							.op(OP_I64_REINTERPRET_F64)
+							.local_get(l_v)
+							.op(OP_I64_REINTERPRET_F64)
+							.call(IMP_GLOBAL_CALL)
+							.op(OP_F64_REINTERPRET_I64)
+							.local_set(l_acc);
+					}
+					ctx.cb.local_get(l_acc);
+				}
+				return Ok(Some(ExprRepr::UnboxedF64));
+			}
+			let l_a = ctx.cb.add_local(T_F64);
+			let l_b = ctx.cb.add_local(T_F64);
+			if let Some(e) = args.first().and_then(|a| a.as_expression()) {
+				self.emit_expr_f64(e, ctx)?;
+			} else {
+				ctx.cb.f64_const(f64::NAN);
+			}
+			ctx.cb.local_set(l_a);
+			if let Some(e) = args.get(1).and_then(|a| a.as_expression()) {
+				self.emit_expr_f64(e, ctx)?;
+			} else {
+				ctx.cb.f64_const(f64::NAN);
+			}
+			ctx.cb.local_set(l_b);
+			let mut cb = std::mem::replace(&mut ctx.cb, CodeBuilder::new(0));
+			self.emit_math_f64_inline(&mut cb, prop_name, l_a, l_b);
+			ctx.cb = cb;
+			return Ok(Some(ExprRepr::UnboxedF64));
+		}
+
+		// Function.prototype.call(thisArg, ...args) / apply(thisArg, argsArr) / bind(thisArg, ...args)
+		if prop_name == "call" || prop_name == "apply" || prop_name == "bind" {
+			let l_fn = ctx.cb.add_local(T_I64);
+			self.emit_expr(obj_node, ctx)?;
+			ctx.cb.local_set(l_fn);
+			let l_this_arg = ctx.cb.add_local(T_I64);
+			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+				self.emit_expr(a0, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l_this_arg);
+			let mut extra_locals = Vec::new();
+			for arg in args.iter().skip(1).take(MAX_CLOSURE_ARGS) {
+				let l = ctx.cb.add_local(T_I64);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.local_set(l);
+				extra_locals.push(l);
+			}
+			ctx.cb
+				.local_get(l_fn)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			if prop_name == "bind" {
+				let bound_table_idx = self.compiler_table_base + CW_MATH_BASE + MATH_METHODS.len() as u32;
+				let l_benv = ctx.cb.add_local(T_I32);
+				ctx.cb
+					.i32_const((24 + MAX_CLOSURE_ARGS * 8) as i32)
+					.call(self.fn_alloc)
+					.local_set(l_benv);
+				ctx.cb.local_get(l_benv).local_get(l_fn).i64_store(0);
+				ctx.cb.local_get(l_benv).local_get(l_this_arg).i64_store(8);
+				ctx.cb
+					.local_get(l_benv)
+					.i32_const(extra_locals.len() as i32)
+					.i32_store(16);
+				for (i, &el) in extra_locals.iter().enumerate() {
+					ctx.cb
+						.local_get(l_benv)
+						.local_get(el)
+						.i64_store((24 + i * 8) as u32);
+				}
+				ctx.cb
+					.i32_const(bound_table_idx as i32)
+					.local_get(l_benv)
+					.call(self.fn_new_closure);
+			} else {
+				ctx.cb
+					.i32_const(HDR_THIS_VAL)
+					.local_get(l_this_arg)
+					.i64_store(0);
+				if prop_name == "call" {
+				ctx.cb
+					.local_get(l_fn)
+					.i32_const(extra_locals.len() as i32);
+				for i in 0..MAX_CLOSURE_ARGS {
+					if i < extra_locals.len() {
+						ctx.cb.local_get(extra_locals[i]);
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+				}
+				ctx.cb.call(self.fn_call_closure);
+			} else {
+				let l_arr = ctx.cb.add_local(T_I64);
+				let l_len = ctx.cb.add_local(T_I32);
+				let mut slots = [0u32; MAX_CLOSURE_ARGS];
+				for slot in &mut slots {
+					let l = ctx.cb.add_local(T_I64);
+					ctx.cb.i64_const(VAL_UNDEF).local_set(l);
+					*slot = l;
+				}
+				ctx.cb.i32_const(0).local_set(l_len);
+				if let Some(&l_arg1) = extra_locals.first() {
+					ctx.cb
+						.local_get(l_arg1)
+						.extract_tag_hi()
+						.i32_const(TAG_HI_ARR)
+						.op(OP_I32_EQ)
+						.if_(T_VOID);
+					ctx.cb
+						.local_get(l_arg1)
+						.local_tee(l_arr)
+						.op(OP_I32_WRAP_I64)
+						.i32_load(4)
+						.local_set(l_len);
+					ctx.cb
+						.local_get(l_len)
+						.i32_const(MAX_CLOSURE_ARGS as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_VOID);
+					ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_len);
+					ctx.cb.end();
+					for (i, &sl) in slots.iter().enumerate() {
+						ctx.cb
+							.local_get(l_len)
+							.i32_const(i as i32)
+							.op(OP_I32_GT_U)
+							.if_(T_VOID);
+						ctx.cb
+							.local_get(l_arr)
+							.i32_const(i as i32)
+							.op(OP_F64_CONVERT_I32_U)
+							.op(OP_I64_REINTERPRET_F64)
+							.call(self.fn_arr_get)
+							.local_set(sl);
+						ctx.cb.end();
+					}
+					ctx.cb.end();
+				}
+				ctx.cb.local_get(l_fn).local_get(l_len);
+				for sl in slots {
+					ctx.cb.local_get(sl);
+				}
+				ctx.cb.call(self.fn_call_closure);
+			}
+			}
+			ctx.cb.else_();
+			let key_ptr = self.intern_string(prop_name);
+			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
+			ctx.cb
+				.local_get(l_fn)
+				.i32_const(key_ptr as i32)
+				.call(self.fn_obj_get)
+				.i32_const(args.len().min(MAX_CLOSURE_ARGS) as i32);
+			if !args.is_empty() {
+				ctx.cb.local_get(l_this_arg);
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			for i in 0..(MAX_CLOSURE_ARGS - 1) {
+				if i < extra_locals.len() {
+					ctx.cb.local_get(extra_locals[i]);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+			}
+			ctx.cb.call(self.fn_call_closure);
+			ctx.cb.end();
+			return Ok(Some(ExprRepr::BoxedI64));
+		}
+
+		// Wave 2 prototype method dispatch (Array, String, Number, TypedArray, Object.prototype)
+		let is_w2_method = matches!(
+			prop_name,
+			"map" | "filter"
+				| "every" | "some"
+				| "find" | "findIndex"
+				| "findLast" | "findLastIndex"
+				| "reduce" | "reduceRight"
+				| "includes" | "at"
+				| "shift" | "unshift"
+				| "reverse" | "fill"
+				| "copyWithin" | "concat"
+				| "splice" | "flat"
+				| "flatMap" | "sort"
+				| "trim" | "trimStart"
+				| "trimEnd" | "charAt"
+				| "codePointAt" | "padStart"
+				| "padEnd" | "repeat"
+				| "replaceAll" | "search"
+				| "substring" | "substr"
+				| "matchAll" | "localeCompare"
+				| "toFixed" | "toPrecision"
+				| "toExponential" | "toString" | "hasOwnProperty"
+				| "propertyIsEnumerable" | "valueOf"
+				| "forEach" | "indexOf"
+				| "lastIndexOf"
+		);
+		if !is_w2_method {
+			return Ok(None);
+		}
+		// Leave Map/Set forEach untouched by handing off when receiver could be Map/Set.
+		let l_recv = ctx.cb.add_local(T_I64);
+		self.emit_expr(obj_node, ctx)?;
+		ctx.cb.local_set(l_recv);
+		let argc = args.len().min(MAX_CLOSURE_ARGS);
+		let mut arg_locals = Vec::with_capacity(argc);
+		for arg in args.iter().take(argc) {
+			let l = ctx.cb.add_local(T_I64);
+			if let Some(e) = arg.as_expression() {
+				self.emit_expr(e, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l);
+			arg_locals.push(l);
+		}
+		let l_concat_extra = if prop_name == "concat" && args.len() > argc {
+			let l_ex = ctx.cb.add_local(T_I64);
+			ctx.cb
+				.i32_const((args.len() - argc) as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_ex);
+			for arg in args.iter().skip(argc) {
+				ctx.cb.local_get(l_ex);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+			}
+			Some(l_ex)
+		} else {
+			for arg in args.iter().skip(argc) {
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+					ctx.cb.op(OP_DROP);
+				}
+			}
+			None
+		};
+		let l_a0 = arg_locals.first().copied();
+		let l_a1 = arg_locals.get(1).copied();
+		let l_a2 = arg_locals.get(2).copied();
+		let ea = |cb: &mut CodeBuilder, l: Option<u32>| {
+			if let Some(idx) = l {
+				cb.local_get(idx);
+			} else {
+				cb.i64_const(VAL_UNDEF);
+			}
+		};
+
+		let mut branch_depth = 0u32;
+
+		// Array branch
+		if matches!(
+			prop_name,
+			"map" | "filter"
+				| "forEach" | "every"
+				| "some" | "find"
+				| "findIndex" | "findLast"
+				| "findLastIndex" | "reduce"
+				| "reduceRight" | "includes"
+				| "indexOf" | "lastIndexOf"
+				| "at" | "shift"
+				| "unshift" | "reverse"
+				| "fill" | "copyWithin"
+				| "concat" | "splice"
+				| "flat" | "flatMap"
+				| "sort" | "toString"
+		) {
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			branch_depth += 1;
+			match prop_name {
+				"map" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_map);
+				}
+				"filter" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_filter);
+				}
+				"forEach" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_foreach);
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				"every" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_every)
+						.box_tag_from_payload(TAG_HI_BOOL);
+				}
+				"some" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_some)
+						.box_tag_from_payload(TAG_HI_BOOL);
+				}
+				"find" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_find);
+				}
+				"findIndex" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_find_index)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"findLast" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_find_last);
+				}
+				"findLastIndex" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_find_last_index)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"reduce" | "reduceRight" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.i32_const(if args.len() >= 2 { 1 } else { 0 });
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(if prop_name == "reduce" {
+						self.stdlib.fn_arr_reduce
+					} else {
+						self.stdlib.fn_arr_reduce_right
+					});
+				}
+				"includes" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_includes)
+						.box_tag_from_payload(TAG_HI_BOOL);
+				}
+				"indexOf" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_arr_index_of)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"lastIndexOf" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.i32_const(if args.len() >= 2 { 1 } else { 0 });
+					ctx.cb
+						.call(self.stdlib.fn_arr_last_index_of)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"at" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_arr_at);
+				}
+				"shift" => {
+					ctx.cb.local_get(l_recv).call(self.stdlib.fn_arr_shift);
+				}
+				"unshift" => {
+					let l_len = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(l_recv)
+						.op(OP_I32_WRAP_I64)
+						.i32_load(4)
+						.local_set(l_len);
+					for &al in arg_locals.iter().rev() {
+						ctx.cb
+							.local_get(l_recv)
+							.local_get(al)
+							.call(self.stdlib.fn_arr_unshift_one)
+							.local_set(l_len);
+					}
+					ctx.cb
+						.local_get(l_len)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"reverse" => {
+					ctx.cb.local_get(l_recv).call(self.stdlib.fn_arr_reverse);
+				}
+				"fill" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ea(&mut ctx.cb, l_a2);
+					ctx.cb.call(self.stdlib.fn_arr_fill);
+				}
+				"copyWithin" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ea(&mut ctx.cb, l_a2);
+					ctx.cb.call(self.stdlib.fn_arr_copy_within);
+				}
+				"concat" => {
+					let l_out = ctx.cb.add_local(T_I64);
+					ctx.cb
+						.i32_const(8)
+						.call(self.fn_new_arr)
+						.local_get(l_recv)
+						.call(self.stdlib.fn_arr_concat_one)
+						.local_set(l_out);
+					for &al in &arg_locals {
+						ctx.cb
+							.local_get(l_out)
+							.local_get(al)
+							.call(self.stdlib.fn_arr_concat_one)
+							.local_set(l_out);
+					}
+					if let Some(l_extra) = l_concat_extra {
+						let l_items = ctx.cb.add_local(T_I32);
+						let l_elen = ctx.cb.add_local(T_I32);
+						let l_ei = ctx.cb.add_local(T_I32);
+						ctx.cb
+							.local_get(l_extra)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(4)
+							.local_set(l_elen);
+						ctx.cb
+							.local_get(l_extra)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(12)
+							.local_set(l_items);
+						ctx.cb.i32_const(0).local_set(l_ei);
+						ctx.cb.block(T_VOID).loop_(T_VOID);
+						ctx.cb
+							.local_get(l_ei)
+							.local_get(l_elen)
+							.op(OP_I32_GE_U)
+							.br_if(1);
+						ctx.cb
+							.local_get(l_out)
+							.local_get(l_items)
+							.local_get(l_ei)
+							.i32_const(3)
+							.op(OP_I32_SHL)
+							.op(OP_I32_ADD)
+							.i64_load(0)
+							.call(self.stdlib.fn_arr_concat_one)
+							.local_set(l_out);
+						ctx.cb
+							.local_get(l_ei)
+							.i32_const(1)
+							.op(OP_I32_ADD)
+							.local_set(l_ei);
+						ctx.cb.br(0);
+						ctx.cb.end().end();
+					}
+					ctx.cb.local_get(l_out);
+				}
+				"splice" => {
+					let l_ins = ctx.cb.add_local(T_I64);
+					ctx.cb.i32_const(4).call(self.fn_new_arr).local_set(l_ins);
+					for &al in arg_locals.iter().skip(2) {
+						ctx.cb
+							.local_get(l_ins)
+							.local_get(al)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+					}
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.i32_const(if args.len() >= 2 { 1 } else { 0 })
+						.local_get(l_ins)
+						.call(self.stdlib.fn_arr_splice);
+				}
+				"flat" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_arr_flat);
+				}
+				"flatMap" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_arr_flat_map);
+				}
+				"sort" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_arr_sort);
+				}
+				_ => {
+					ctx.cb
+						.local_get(l_recv)
+						.i64_const(VAL_UNDEF)
+						.call(self.stdlib.fn_arr_join)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+			}
+			ctx.cb.else_();
+		}
+
+		// String branch
+		if matches!(
+			prop_name,
+			"trim" | "trimStart"
+				| "trimEnd" | "includes"
+				| "charAt" | "codePointAt"
+				| "padStart" | "padEnd"
+				| "repeat" | "replaceAll"
+				| "search" | "substring"
+				| "substr" | "at"
+				| "matchAll" | "localeCompare"
+				| "indexOf" | "lastIndexOf"
+				| "concat" | "toString"
+		) {
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			branch_depth += 1;
+			match prop_name {
+				"trim" | "trimStart" | "trimEnd" => {
+					let mode = match prop_name {
+						"trimStart" => 1,
+						"trimEnd" => 2,
+						_ => 0,
+					};
+					ctx.cb
+						.local_get(l_recv)
+						.op(OP_I32_WRAP_I64)
+						.i32_const(mode)
+						.call(self.stdlib.fn_str_trim)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"includes" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_str_includes)
+						.box_tag_from_payload(TAG_HI_BOOL);
+				}
+				"charAt" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_str_char_at)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"codePointAt" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_str_code_point_at);
+				}
+				"padStart" | "padEnd" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.i32_const(if prop_name == "padEnd" { 1 } else { 0 })
+						.call(self.stdlib.fn_str_pad)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"repeat" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_str_repeat)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"replaceAll" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_str_replace_all)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"search" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_str_search)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"substring" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_str_substring)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"substr" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_str_substr)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"at" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_str_at);
+				}
+				"matchAll" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_str_match_all);
+				}
+				"localeCompare" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_str_locale_compare)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"concat" => {
+					let l_carr = ctx.cb.add_local(T_I64);
+					ctx.cb
+						.i32_const(args.len().max(1) as i32)
+						.call(self.fn_new_arr)
+						.local_set(l_carr);
+					for &al in &arg_locals {
+						ctx.cb
+							.local_get(l_carr)
+							.local_get(al)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+					}
+					if let Some(l_extra) = l_concat_extra {
+						let l_items = ctx.cb.add_local(T_I32);
+						let l_elen = ctx.cb.add_local(T_I32);
+						let l_ei = ctx.cb.add_local(T_I32);
+						ctx.cb
+							.local_get(l_extra)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(4)
+							.local_set(l_elen);
+						ctx.cb
+							.local_get(l_extra)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(12)
+							.local_set(l_items);
+						ctx.cb.i32_const(0).local_set(l_ei);
+						ctx.cb.block(T_VOID).loop_(T_VOID);
+						ctx.cb
+							.local_get(l_ei)
+							.local_get(l_elen)
+							.op(OP_I32_GE_U)
+							.br_if(1);
+						ctx.cb
+							.local_get(l_carr)
+							.local_get(l_items)
+							.local_get(l_ei)
+							.i32_const(3)
+							.op(OP_I32_SHL)
+							.op(OP_I32_ADD)
+							.i64_load(0)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+						ctx.cb
+							.local_get(l_ei)
+							.i32_const(1)
+							.op(OP_I32_ADD)
+							.local_set(l_ei);
+						ctx.cb.br(0);
+						ctx.cb.end().end();
+					}
+					ctx.cb
+						.local_get(l_recv)
+						.op(OP_I32_WRAP_I64)
+						.local_get(l_carr)
+						.call(self.stdlib.fn_str_concat_arr)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"indexOf" | "lastIndexOf" => {
+					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.fn_to_str);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(if prop_name == "indexOf" {
+							self.fn_str_index_of_u16
+						} else {
+							self.fn_str_last_index_of_u16
+						})
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				_ => {
+					ctx.cb.local_get(l_recv);
+				}
+			}
+			ctx.cb.else_();
+		}
+
+		// TypedArray branch
+		if matches!(
+			prop_name,
+			"fill" | "copyWithin" | "indexOf" | "includes" | "at" | "forEach" | "map" | "filter" | "reduce"
+		) {
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			branch_depth += 1;
+			match prop_name {
+				"fill" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ea(&mut ctx.cb, l_a2);
+					ctx.cb.call(self.stdlib.fn_ta_fill);
+				}
+				"copyWithin" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ea(&mut ctx.cb, l_a2);
+					ctx.cb.call(self.stdlib.fn_ta_copy_within);
+				}
+				"indexOf" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_ta_index_of)
+						.op(OP_F64_CONVERT_I32_S)
+						.op(OP_I64_REINTERPRET_F64);
+				}
+				"includes" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb
+						.call(self.stdlib.fn_ta_includes)
+						.box_tag_from_payload(TAG_HI_BOOL);
+				}
+				"at" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.call(self.stdlib.fn_ta_at);
+				}
+				"forEach" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_ta_foreach);
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				"map" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_ta_map);
+				}
+				"filter" => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_ta_filter);
+				}
+				_ => {
+					ctx.cb.local_get(l_recv);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb.i32_const(if args.len() >= 2 { 1 } else { 0 });
+					ea(&mut ctx.cb, l_a1);
+					ctx.cb.call(self.stdlib.fn_ta_reduce);
+				}
+			}
+			ctx.cb.else_();
+		}
+
+		// Number branch: toFixed, toPrecision, toExponential, valueOf, toString(radix?)
+		if matches!(
+			prop_name,
+			"toFixed" | "toPrecision" | "toExponential" | "valueOf" | "toString"
+		) {
+			let l_tag = ctx.cb.add_local(T_I32);
+			ctx.cb.local_get(l_recv).extract_tag_hi().local_set(l_tag);
+			ctx.cb
+				.local_get(l_tag)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_LT_U)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.if_(T_I64);
+			branch_depth += 1;
+			match prop_name {
+				"toFixed" => {
+					ctx.cb.local_get(l_recv).op(OP_F64_REINTERPRET_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_num_to_fixed)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"toPrecision" => {
+					ctx.cb.local_get(l_recv).op(OP_F64_REINTERPRET_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_num_to_precision)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"toExponential" => {
+					ctx.cb.local_get(l_recv).op(OP_F64_REINTERPRET_I64);
+					ea(&mut ctx.cb, l_a0);
+					ctx.cb
+						.call(self.stdlib.fn_num_to_exponential)
+						.box_tag_from_payload(TAG_HI_STR);
+				}
+				"valueOf" => {
+					ctx.cb.local_get(l_recv);
+				}
+				_ => {
+					if args.is_empty() {
+						ctx.cb
+							.local_get(l_recv)
+							.op(OP_F64_REINTERPRET_I64)
+							.call(self.fn_f64_to_str)
+							.box_tag_from_payload(TAG_HI_STR);
+					} else {
+						ea(&mut ctx.cb, l_a0);
+						ctx.cb
+							.i64_const(VAL_UNDEF)
+							.op(OP_I64_EQ)
+							.if_(T_I64);
+						ctx.cb
+							.local_get(l_recv)
+							.op(OP_F64_REINTERPRET_I64)
+							.call(self.fn_f64_to_str)
+							.box_tag_from_payload(TAG_HI_STR);
+						ctx.cb.else_();
+						ctx.cb.local_get(l_recv).op(OP_F64_REINTERPRET_I64);
+						ea(&mut ctx.cb, l_a0);
+						ctx.cb
+							.call(self.stdlib.fn_num_to_radix_str)
+							.box_tag_from_payload(TAG_HI_STR);
+						ctx.cb.end();
+					}
+				}
+			}
+			ctx.cb.else_();
+		}
+
+		// Date.prototype.toString and Symbol.prototype.toString
+		if prop_name == "toString" {
+			let l_htag = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			ctx.cb
+				.local_get(l_recv)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.local_tee(l_htag)
+				.i32_const(HEAP_TAG_DATE)
+				.op(OP_I32_EQ)
+				.local_get(l_htag)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR);
+			ctx.cb.else_().i32_const(0).end();
+			ctx.cb.if_(T_I64);
+			branch_depth += 1;
+			ctx.cb
+				.local_get(l_htag)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			ctx.cb
+				.local_get(l_recv)
+				.op(OP_I32_WRAP_I64)
+				.call(self.stdlib.fn_sym_to_str)
+				.box_tag_from_payload(TAG_HI_STR);
+			ctx.cb.else_();
+			ctx.cb
+				.local_get(l_recv)
+				.op(OP_I32_WRAP_I64)
+				.call(self.stdlib.fn_date_to_string)
+				.box_tag_from_payload(TAG_HI_STR);
+			ctx.cb.end();
+			ctx.cb.else_();
+		}
+
+		// Map / Set forEach fallback so we never regress Map/Set.forEach
+		if prop_name == "forEach" {
+			let l_htag = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			ctx.cb
+				.local_get(l_recv)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.local_tee(l_htag)
+				.i32_const(HEAP_TAG_MAP)
+				.op(OP_I32_EQ)
+				.local_get(l_htag)
+				.i32_const(HEAP_TAG_SET)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR);
+			ctx.cb.else_().i32_const(0).end();
+			ctx.cb.if_(T_I64);
+			branch_depth += 1;
+			ctx.cb
+				.local_get(l_htag)
+				.i32_const(HEAP_TAG_MAP)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			ctx.cb.local_get(l_recv);
+			ea(&mut ctx.cb, l_a0);
+			ea(&mut ctx.cb, l_a1);
+			ctx.cb
+				.call(self.stdlib.fn_map_foreach)
+				.i64_const(VAL_UNDEF);
+			ctx.cb.else_();
+			ctx.cb.local_get(l_recv);
+			ea(&mut ctx.cb, l_a0);
+			ea(&mut ctx.cb, l_a1);
+			ctx.cb
+				.call(self.stdlib.fn_set_foreach)
+				.i64_const(VAL_UNDEF);
+			ctx.cb.end();
+			ctx.cb.else_();
+		}
+
+		// Final fallback: lookup property on receiver / prototype chain and call closure.
+		let key_ptr = self.intern_string(prop_name);
+		let l_fn = ctx.cb.add_local(T_I64);
+		ctx.cb
+			.local_get(l_recv)
+			.i32_const(key_ptr as i32)
+			.call(self.fn_obj_get)
+			.local_set(l_fn);
+		if prop_name == "hasOwnProperty" || prop_name == "propertyIsEnumerable" {
+			ctx.cb
+				.local_get(l_fn)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.local_get(l_recv)
+				.i64_store(0);
+			ctx.cb.local_get(l_fn).i32_const(argc as i32);
+			for i in 0..MAX_CLOSURE_ARGS {
+				if i < argc {
+					ctx.cb.local_get(arg_locals[i]);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+			}
+			ctx.cb.call(self.fn_call_closure);
+			ctx.cb.else_();
+			ctx.cb.local_get(l_recv);
+			ea(&mut ctx.cb, l_a0);
+			ctx.cb
+				.call(self.fn_to_str)
+				.call(self.fn_obj_has_own)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			ctx.cb.end();
+		} else {
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.local_get(l_recv)
+				.i64_store(0);
+			ctx.cb.local_get(l_fn).i32_const(argc as i32);
+			for i in 0..MAX_CLOSURE_ARGS {
+				if i < argc {
+					ctx.cb.local_get(arg_locals[i]);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+			}
+			ctx.cb.call(self.fn_call_closure);
+		}
+		for _ in 0..branch_depth {
+			ctx.cb.end();
+		}
+		Ok(Some(ExprRepr::BoxedI64))
+	}
+}

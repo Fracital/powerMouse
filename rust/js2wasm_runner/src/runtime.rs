@@ -1,0 +1,1914 @@
+//! Host runtime state, linear memory, NaN-boxed value decoders, host binding
+//! table, and extern "C" import callbacks wired into Cranelift-JITted `js2wasm` modules.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::offset_of;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+pub const WASM_PAGE_SIZE: usize = 65_536;
+pub const STATIC_DATA_START: u32 = 1024;
+pub const HDR_HEAP_PTR: usize = 0;
+pub const HDR_GLOBAL_ENV: usize = 4;
+pub const HDR_THIS_VAL: usize = 24;
+pub const HEAP_TAG_STR: u32 = 1;
+pub const HEAP_TAG_OBJ: u32 = 4;
+pub const HEAP_TAG_ARR: u32 = 5;
+pub const HEAP_TAG_ARRAYBUF: u32 = 7;
+pub const HEAP_TAG_TA: u32 = 8;
+
+/// Trap code written by `Js2wasmSession::terminate` to abort an in-flight loop.
+pub const TRAP_TERMINATED: i32 = 99;
+
+// NaN-boxed 64-bit value tags matching rust/js2wasm/src/compiler.rs
+pub const TAG_HI_UNDEF: u32 = 0xfff8_0001;
+pub const TAG_HI_NULL: u32 = 0xfff8_0002;
+pub const TAG_HI_BOOL: u32 = 0xfff8_0003;
+pub const TAG_HI_STR: u32 = 0xfff8_0004;
+pub const TAG_HI_OBJ: u32 = 0xfff8_0005;
+pub const TAG_HI_ARR: u32 = 0xfff8_0006;
+pub const TAG_HI_CLOSURE: u32 = 0xfff8_0007;
+pub const TAG_HI_DOM: u32 = 0xfff8_0008;
+pub const TAG_HI_BIGINT: u32 = 0xfff8_0009;
+pub const TAG_HI_ARRAYBUF: u32 = 0xfff8_000a;
+pub const TAG_HI_TA: u32 = 0xfff8_000b;
+
+pub const VAL_UNDEF: i64 = 0xfff8_0001_0000_0000_u64 as i64;
+pub const VAL_NULL: i64 = 0xfff8_0002_0000_0000_u64 as i64;
+pub const VAL_FALSE: i64 = 0xfff8_0003_0000_0000_u64 as i64;
+pub const VAL_TRUE: i64 = 0xfff8_0003_0000_0001_u64 as i64;
+
+/// C callback signature for `send_cb` passed to `js2wasm_session_create`.
+pub type SessionSendCb = unsafe extern "C" fn(user_data: *mut c_void, ptr: *const u8, len: usize);
+
+/// C callback signature for `log_cb` passed to `js2wasm_session_create`.
+pub type SessionLogCb =
+	unsafe extern "C" fn(user_data: *mut c_void, level: i32, ptr: *const u8, len: usize);
+
+/// Generic C callback signature for `__rw_*` host bindings.
+///
+/// Arguments are UTF-8 JSON strings representing JS args 0 and 1.
+/// On return `0`, `*out_json` / `*out_len` may contain a UTF-8 JSON return value
+/// (released via `Js2wasmHostBindings::free_buf` if non-null).
+pub type RwCallFn = unsafe extern "C" fn(
+	user_data: *mut c_void,
+	arg0_json: *const u8,
+	arg0_len: usize,
+	arg1_json: *const u8,
+	arg1_len: usize,
+	out_json: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32;
+
+pub type RwFreeBufFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
+
+/// N-argument JSON callback signature for host calls (`env::global_call` with N args).
+///
+/// `args_json` is a UTF-8 JSON array of encoded argument values (`["a",1,true,...]`).
+/// On return `0`, `*out_json` / `*out_len` may contain a UTF-8 JSON return value
+/// (released via `Js2wasmHostBindings::free_buf` if non-null).
+pub type RwCallArgsFn = unsafe extern "C" fn(
+	user_data: *mut c_void,
+	name_ptr: *const u8,
+	name_len: usize,
+	args_json: *const u8,
+	args_len: usize,
+	out_json: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32;
+
+// VDOM host binding signatures
+pub type VdomStrToI32Fn =
+	unsafe extern "C" fn(user_data: *mut c_void, ptr: *const u8, len: usize) -> i32;
+pub type VdomTwoI32ToI32Fn = unsafe extern "C" fn(user_data: *mut c_void, a: i32, b: i32) -> i32;
+pub type VdomSetTextFn =
+	unsafe extern "C" fn(user_data: *mut c_void, node_id: i32, ptr: *const u8, len: usize);
+pub type VdomGetTextFn =
+	unsafe extern "C" fn(user_data: *mut c_void, node_id: i32, out_ptr: *mut u8, max_len: usize) -> i32;
+pub type VdomSetAttrFn = unsafe extern "C" fn(
+	user_data: *mut c_void,
+	node_id: i32,
+	k_ptr: *const u8,
+	k_len: usize,
+	v_ptr: *const u8,
+	v_len: usize,
+);
+pub type VdomGetAttrFn = unsafe extern "C" fn(
+	user_data: *mut c_void,
+	node_id: i32,
+	k_ptr: *const u8,
+	k_len: usize,
+	out_ptr: *mut u8,
+	max_len: usize,
+) -> i32;
+pub type VdomAddListenerFn = unsafe extern "C" fn(
+	user_data: *mut c_void,
+	node_id: i32,
+	ev_ptr: *const u8,
+	ev_len: usize,
+	cb_idx: i32,
+);
+
+/// C function-pointer table matching the 17 `__rw_*` globals registered in
+/// `native/stomp-remote-worker/rw_v8.cpp:759-775` plus the 8 `env::vdom_*` imports.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Js2wasmHostBindings {
+	pub user_data: *mut c_void,
+	pub free_buf: Option<RwFreeBufFn>,
+
+	// `__rw_*` globals (17)
+	pub rw_log: Option<SessionLogCb>,
+	pub rw_send_binary: Option<SessionSendCb>,
+	pub rw_fetch_async: Option<RwCallFn>,
+	pub rw_set_timer: Option<RwCallFn>,
+	pub rw_clear_timer: Option<RwCallFn>,
+	pub rw_now_ms: Option<RwCallFn>,
+	pub rw_read_file: Option<RwCallFn>,
+	pub rw_random_bytes: Option<RwCallFn>,
+	pub rw_cookie_get: Option<RwCallFn>,
+	pub rw_cookie_set: Option<RwCallFn>,
+	pub rw_storage_get: Option<RwCallFn>,
+	pub rw_storage_set: Option<RwCallFn>,
+	pub rw_storage_remove: Option<RwCallFn>,
+	pub rw_storage_clear: Option<RwCallFn>,
+	pub rw_crypto_digest: Option<RwCallFn>,
+	pub rw_crypto_hmac: Option<RwCallFn>,
+	pub rw_zlib: Option<RwCallFn>,
+
+	// `env::vdom_*` imports (8)
+	pub vdom_get_by_id: Option<VdomStrToI32Fn>,
+	pub vdom_create_el: Option<VdomStrToI32Fn>,
+	pub vdom_append_child: Option<VdomTwoI32ToI32Fn>,
+	pub vdom_set_text: Option<VdomSetTextFn>,
+	pub vdom_get_text: Option<VdomGetTextFn>,
+	pub vdom_set_attr: Option<VdomSetAttrFn>,
+	pub vdom_get_attr: Option<VdomGetAttrFn>,
+	pub vdom_add_listener: Option<VdomAddListenerFn>,
+}
+
+impl Default for Js2wasmHostBindings {
+	fn default() -> Self {
+		Self {
+			user_data: std::ptr::null_mut(),
+			free_buf: None,
+			rw_log: None,
+			rw_send_binary: None,
+			rw_fetch_async: None,
+			rw_set_timer: None,
+			rw_clear_timer: None,
+			rw_now_ms: None,
+			rw_read_file: None,
+			rw_random_bytes: None,
+			rw_cookie_get: None,
+			rw_cookie_set: None,
+			rw_storage_get: None,
+			rw_storage_set: None,
+			rw_storage_remove: None,
+			rw_storage_clear: None,
+			rw_crypto_digest: None,
+			rw_crypto_hmac: None,
+			rw_zlib: None,
+			vdom_get_by_id: None,
+			vdom_create_el: None,
+			vdom_append_child: None,
+			vdom_set_text: None,
+			vdom_get_text: None,
+			vdom_set_attr: None,
+			vdom_get_attr: None,
+			vdom_add_listener: None,
+		}
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsError {
+	pub name: String,
+	pub message: String,
+	pub loc_idx: i32,
+}
+
+pub struct HostState {
+	pub logs: Vec<String>,
+	pub binary_frames: Vec<Vec<u8>>,
+	pub globals: HashMap<String, i64>,
+	pub error: Option<JsError>,
+	pub mem_backing: Vec<u8>,
+	pub table_backing: Vec<*const u8>,
+	pub send_cb: Option<SessionSendCb>,
+	pub log_cb: Option<SessionLogCb>,
+	pub user_data: *mut c_void,
+	pub bindings: Js2wasmHostBindings,
+	/// Optional N-argument host call handler invoked with a JSON array of arguments.
+	/// Stored on `HostState` rather than `Js2wasmHostBindings` to preserve C ABI layout.
+	pub call_n_handler: Option<RwCallArgsFn>,
+	/// Optional fixed timezone offset override (minutes, UTC - local) for deterministic Date tests.
+	pub tz_offset_override_min: Option<i32>,
+}
+
+impl HostState {
+	pub fn new(initial_pages: u32) -> Self {
+		let byte_len = (initial_pages as usize).saturating_mul(WASM_PAGE_SIZE);
+		Self {
+			logs: Vec::new(),
+			binary_frames: Vec::new(),
+			globals: HashMap::new(),
+			error: None,
+			mem_backing: vec![0u8; byte_len],
+			table_backing: Vec::new(),
+			send_cb: None,
+			log_cb: None,
+			user_data: std::ptr::null_mut(),
+			bindings: Js2wasmHostBindings::default(),
+			call_n_handler: None,
+			tz_offset_override_min: None,
+		}
+	}
+
+	pub fn binding_user_data(&self) -> *mut c_void {
+		if !self.bindings.user_data.is_null() {
+			self.bindings.user_data
+		} else {
+			self.user_data
+		}
+	}
+}
+
+/// Fixed-layout context struct passed as hidden arg 0 to every JITted WASM function.
+#[repr(C)]
+pub struct VmContext {
+	pub trapped: AtomicI32,
+	pub mem_pages: u32,
+	pub mem_max_pages: u32,
+	pub table_len: u32,
+	pub mem_ptr: *mut u8,
+	pub mem_len: usize,
+	pub table_ptr: *const *const u8,
+	pub host: *mut HostState,
+}
+
+pub const OFF_TRAPPED: i32 = offset_of!(VmContext, trapped) as i32;
+pub const OFF_MEM_PAGES: i32 = offset_of!(VmContext, mem_pages) as i32;
+pub const OFF_TABLE_LEN: i32 = offset_of!(VmContext, table_len) as i32;
+pub const OFF_MEM_PTR: i32 = offset_of!(VmContext, mem_ptr) as i32;
+pub const OFF_MEM_LEN: i32 = offset_of!(VmContext, mem_len) as i32;
+pub const OFF_TABLE_PTR: i32 = offset_of!(VmContext, table_ptr) as i32;
+
+unsafe fn read_mem_slice<'a>(vmctx: *const VmContext, ptr: i32, len: i32) -> &'a [u8] {
+	if vmctx.is_null() || ptr < 0 || len <= 0 {
+		return &[];
+	}
+	let ctx = unsafe { &*vmctx };
+	let start = ptr as usize;
+	let end = match start.checked_add(len as usize) {
+		Some(e) if e <= ctx.mem_len => e,
+		_ => return &[],
+	};
+	unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(start), end - start) }
+}
+
+unsafe fn read_mem_str(vmctx: *const VmContext, ptr: i32, len: i32) -> String {
+	let bytes = unsafe { read_mem_slice(vmctx, ptr, len) };
+	String::from_utf8_lossy(bytes).into_owned()
+}
+
+unsafe fn read_mem_u32(vmctx: *const VmContext, addr: usize) -> Option<u32> {
+	let ctx = unsafe { &*vmctx };
+	if addr.checked_add(4)? > ctx.mem_len {
+		return None;
+	}
+	let mut buf = [0u8; 4];
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(addr), buf.as_mut_ptr(), 4);
+	}
+	Some(u32::from_le_bytes(buf))
+}
+
+unsafe fn read_mem_u64(vmctx: *const VmContext, addr: usize) -> Option<u64> {
+	let ctx = unsafe { &*vmctx };
+	if addr.checked_add(8)? > ctx.mem_len {
+		return None;
+	}
+	let mut buf = [0u8; 8];
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(addr), buf.as_mut_ptr(), 8);
+	}
+	Some(u64::from_le_bytes(buf))
+}
+
+/// Bump-allocate a JS string object in linear memory using `HDR_HEAP_PTR`.
+pub unsafe fn alloc_js_str(vmctx: *mut VmContext, s: &str) -> Option<i64> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let bytes = s.as_bytes();
+	let total = (8 + bytes.len() + 7) & !7;
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	if host.mem_backing.len() < 4 {
+		return None;
+	}
+	let mut hdr = [0u8; 4];
+	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
+	let aligned = (heap_ptr + 7) & !7;
+	let needed = aligned.checked_add(total)?;
+	if needed > host.mem_backing.len() {
+		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
+		if new_pages > ctx.mem_max_pages {
+			return None;
+		}
+		host.mem_backing
+			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
+		ctx.mem_pages = new_pages;
+		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+		ctx.mem_len = host.mem_backing.len();
+	}
+	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_STR.to_le_bytes());
+	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+	host.mem_backing[aligned + 8..aligned + 8 + bytes.len()].copy_from_slice(bytes);
+	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	Some((((TAG_HI_STR as u64) << 32) | (aligned as u64)) as i64)
+}
+
+/// Bump-allocate a JS array object (`HEAP_TAG_ARR = 5`) in linear memory.
+/// Layout matches `rust/js2wasm/src/compiler.rs`:
+/// `[0..4]=tag, [4..8]=len, [8..12]=cap, [12..16]=items_ptr`.
+pub unsafe fn alloc_js_arr(vmctx: *mut VmContext, items: &[i64]) -> Option<i64> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let len = items.len();
+	let cap = len.max(4);
+	let hdr_bytes = 16usize;
+	let data_bytes = cap.checked_mul(8)?;
+	let total = hdr_bytes.checked_add(data_bytes)?;
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	if host.mem_backing.len() < 4 {
+		return None;
+	}
+	let mut hdr = [0u8; 4];
+	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
+	let aligned = (heap_ptr + 7) & !7;
+	let needed = aligned.checked_add(total)?;
+	if needed > host.mem_backing.len() {
+		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
+		if new_pages > ctx.mem_max_pages {
+			return None;
+		}
+		host.mem_backing
+			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
+		ctx.mem_pages = new_pages;
+		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+		ctx.mem_len = host.mem_backing.len();
+	}
+	let items_ptr = aligned + hdr_bytes;
+	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_ARR.to_le_bytes());
+	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(len as u32).to_le_bytes());
+	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
+	host.mem_backing[aligned + 12..aligned + 16].copy_from_slice(&(items_ptr as u32).to_le_bytes());
+	for (i, &val) in items.iter().enumerate() {
+		let off = items_ptr + i * 8;
+		host.mem_backing[off..off + 8].copy_from_slice(&val.to_le_bytes());
+	}
+	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	Some((((TAG_HI_ARR as u64) << 32) | (aligned as u64)) as i64)
+}
+
+/// Bump-allocate a JS object (`HEAP_TAG_OBJ = 4`) in linear memory.
+/// Layout matches `rust/js2wasm/src/compiler.rs`:
+/// Header `[0..4]=tag(4), [4..8]=count, [8..12]=cap, [12..16]=entries_ptr`.
+/// Entry (16B): `[0..4]=key_str_ptr, [4..8]=flags(0), [8..16]=val(i64)`.
+pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> Option<i64> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let mut key_ptrs = Vec::with_capacity(entries.len());
+	for (k, _) in entries {
+		let k_val = unsafe { alloc_js_str(vmctx, k) }?;
+		key_ptrs.push((k_val as u64 & 0xffff_ffff) as u32);
+	}
+	let count = entries.len();
+	let cap = count.max(4);
+	let hdr_bytes = 16usize;
+	let data_bytes = cap.checked_mul(16)?;
+	let total = hdr_bytes.checked_add(data_bytes)?;
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	if host.mem_backing.len() < 4 {
+		return None;
+	}
+	let mut hdr = [0u8; 4];
+	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
+	let aligned = (heap_ptr + 7) & !7;
+	let needed = aligned.checked_add(total)?;
+	if needed > host.mem_backing.len() {
+		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
+		if new_pages > ctx.mem_max_pages {
+			return None;
+		}
+		host.mem_backing
+			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
+		ctx.mem_pages = new_pages;
+		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+		ctx.mem_len = host.mem_backing.len();
+	}
+	let entries_ptr = aligned + hdr_bytes;
+	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_OBJ.to_le_bytes());
+	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(count as u32).to_le_bytes());
+	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
+	host.mem_backing[aligned + 12..aligned + 16]
+		.copy_from_slice(&(entries_ptr as u32).to_le_bytes());
+	for (i, (&k_ptr, (_, val))) in key_ptrs.iter().zip(entries.iter()).enumerate() {
+		let off = entries_ptr + i * 16;
+		host.mem_backing[off..off + 4].copy_from_slice(&k_ptr.to_le_bytes());
+		host.mem_backing[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
+		host.mem_backing[off + 8..off + 16].copy_from_slice(&val.to_le_bytes());
+	}
+	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	Some((((TAG_HI_OBJ as u64) << 32) | (aligned as u64)) as i64)
+}
+
+/// Split a JSON object string `{...}` into decoded key strings and raw JSON value slices.
+pub fn parse_json_object_entries(raw_json: &str) -> Option<Vec<(String, String)>> {
+	let s = raw_json.trim();
+	if !s.starts_with('{') || !s.ends_with('}') {
+		return None;
+	}
+	let mut rest = s[1..s.len() - 1].trim();
+	if rest.is_empty() {
+		return Some(Vec::new());
+	}
+	let mut out = Vec::new();
+	while !rest.is_empty() {
+		let (key, after_key) = parse_json_str_literal(rest)?;
+		let after_ws = after_key.trim_start();
+		let after_colon = after_ws.strip_prefix(':')?.trim_start();
+		let bytes = after_colon.as_bytes();
+		let mut i = 0usize;
+		let mut depth = 0usize;
+		let mut in_str = false;
+		let mut esc = false;
+		while i < bytes.len() {
+			let b = bytes[i];
+			if in_str {
+				if esc {
+					esc = false;
+				} else if b == b'\\' {
+					esc = true;
+				} else if b == b'"' {
+					in_str = false;
+				}
+			} else {
+				match b {
+					b'"' => in_str = true,
+					b'[' | b'{' => depth += 1,
+					b']' | b'}' => {
+						if depth == 0 {
+							return None;
+						}
+						depth -= 1;
+					}
+					b',' if depth == 0 => break,
+					_ => {}
+				}
+			}
+			i += 1;
+		}
+		if in_str || depth != 0 {
+			return None;
+		}
+		let val = after_colon[..i].trim();
+		if val.is_empty() {
+			return None;
+		}
+		out.push((key, val.to_owned()));
+		rest = after_colon[i..].trim_start();
+		if let Some(next) = rest.strip_prefix(',') {
+			rest = next.trim_start();
+		} else if !rest.is_empty() {
+			return None;
+		}
+	}
+	Some(out)
+}
+
+/// Escape a UTF-8 string as a JSON string literal.
+fn push_json_str(out: &mut String, s: &str) {
+	out.push('"');
+	for ch in s.chars() {
+		match ch {
+			'"' => out.push_str("\\\""),
+			'\\' => out.push_str("\\\\"),
+			'\n' => out.push_str("\\n"),
+			'\r' => out.push_str("\\r"),
+			'\t' => out.push_str("\\t"),
+			c if (c as u32) < 0x20 => {
+				out.push_str(&format!("\\u{:04x}", c as u32));
+			}
+			c => out.push(c),
+		}
+	}
+	out.push('"');
+}
+
+/// Encode a NaN-boxed `js2wasm` i64 value to JSON.
+pub unsafe fn encode_val_json(vmctx: *const VmContext, raw: i64) -> String {
+	let bits = raw as u64;
+	let hi = (bits >> 32) as u32;
+	let lo = (bits & 0xffff_ffff) as u32;
+	match hi {
+		TAG_HI_UNDEF | TAG_HI_NULL => "null".to_owned(),
+		TAG_HI_BOOL => {
+			if lo != 0 {
+				"true".to_owned()
+			} else {
+				"false".to_owned()
+			}
+		}
+		TAG_HI_STR => {
+			let addr = lo as usize;
+			let s = if let Some(len) = unsafe { read_mem_u32(vmctx, addr + 4) } {
+				unsafe { read_mem_str(vmctx, (addr + 8) as i32, len as i32) }
+			} else {
+				String::new()
+			};
+			let mut out = String::with_capacity(s.len() + 2);
+			push_json_str(&mut out, &s);
+			out
+		}
+		TAG_HI_ARR => {
+			let addr = lo as usize;
+			let len = unsafe { read_mem_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
+			let items = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
+			let capped = len.min(16 * 1024 * 1024);
+			let mut parts = Vec::with_capacity(capped.min(4096));
+			for i in 0..capped {
+				if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
+					parts.push(unsafe { encode_val_json(vmctx, el as i64) });
+				}
+			}
+			format!("[{}]", parts.join(","))
+		}
+		TAG_HI_OBJ => "{}".to_owned(),
+		TAG_HI_CLOSURE => "\"[Function]\"".to_owned(),
+		TAG_HI_DOM => "\"[DOMNode]\"".to_owned(),
+		TAG_HI_BIGINT => "\"[BigInt]\"".to_owned(),
+		TAG_HI_ARRAYBUF => {
+			let bytes = unsafe { read_arraybuf_slice(vmctx, lo as usize) }.unwrap_or(&[]);
+			encode_bytes_json(bytes)
+		}
+		TAG_HI_TA => {
+			let bytes = unsafe { read_typed_array_slice(vmctx, lo as usize) }.unwrap_or(&[]);
+			encode_bytes_json(bytes)
+		}
+		_ => {
+			let n = f64::from_bits(bits);
+			if n.is_nan() || n.is_infinite() {
+				"null".to_owned()
+			} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+				format!("{}", n as i64)
+			} else {
+				format!("{n}")
+			}
+		}
+	}
+}
+
+fn parse_json_str_literal(s: &str) -> Option<(String, &str)> {
+	let mut chars = s.char_indices();
+	let (_, first) = chars.next()?;
+	if first != '"' {
+		return None;
+	}
+	let mut out = String::new();
+	let mut esc = false;
+	for (i, ch) in chars {
+		if esc {
+			match ch {
+				'"' => out.push('"'),
+				'\\' => out.push('\\'),
+				'/' => out.push('/'),
+				'n' => out.push('\n'),
+				'r' => out.push('\r'),
+				't' => out.push('\t'),
+				'b' => out.push('\x08'),
+				'f' => out.push('\x0c'),
+				'u' => {
+					let rest = &s[i + 1..];
+					if rest.len() >= 4
+						&& let Ok(code) = u32::from_str_radix(&rest[..4], 16)
+						&& let Some(c) = char::from_u32(code)
+					{
+						out.push(c);
+						return Some((out, &rest[4..]));
+					}
+					return None;
+				}
+				other => out.push(other),
+			}
+			esc = false;
+		} else if ch == '\\' {
+			esc = true;
+		} else if ch == '"' {
+			return Some((out, &s[i + 1..]));
+		} else {
+			out.push(ch);
+		}
+	}
+	None
+}
+
+/// Parse a UTF-8 JSON array string into its top-level element JSON slices.
+///
+/// Handles arbitrarily nested arrays/objects, strings with backslash escapes
+/// (including `\uXXXX`), numbers, booleans, and `null`. Returns `None` if
+/// `raw_json` is not a well-formed JSON array.
+pub fn parse_json_array_elements(raw_json: &str) -> Option<Vec<String>> {
+	let s = raw_json.trim();
+	if !s.starts_with('[') || !s.ends_with(']') {
+		return None;
+	}
+	let bytes = s.as_bytes();
+	let mut i = 1usize;
+	let end = bytes.len() - 1;
+	while i < end && bytes[i].is_ascii_whitespace() {
+		i += 1;
+	}
+	if i == end {
+		return Some(Vec::new());
+	}
+
+	let mut elements = Vec::new();
+	while i < end {
+		while i < end && bytes[i].is_ascii_whitespace() {
+			i += 1;
+		}
+		if i >= end {
+			break;
+		}
+		let start = i;
+		let mut depth = 0usize;
+		let mut in_str = false;
+		let mut esc = false;
+		while i < end {
+			let b = bytes[i];
+			if in_str {
+				if esc {
+					esc = false;
+				} else if b == b'\\' {
+					esc = true;
+				} else if b == b'"' {
+					in_str = false;
+				}
+			} else {
+				match b {
+					b'"' => in_str = true,
+					b'[' | b'{' => depth += 1,
+					b']' | b'}' => {
+						if depth == 0 {
+							return None;
+						}
+						depth -= 1;
+					}
+					b',' if depth == 0 => break,
+					_ => {}
+				}
+			}
+			i += 1;
+		}
+		if in_str || depth != 0 {
+			return None;
+		}
+		let elem = s[start..i].trim();
+		if elem.is_empty() {
+			return None;
+		}
+		elements.push(elem.to_owned());
+		if i < end && bytes[i] == b',' {
+			i += 1;
+		}
+	}
+	Some(elements)
+}
+
+/// Format a list of already-JSON-encoded argument strings as a JSON array.
+pub fn pack_json_args_array(args: &[String]) -> String {
+	format!("[{}]", args.join(","))
+}
+
+/// Decode a JSON literal (string, number, bool, null, or first element of a JSON array)
+/// into a NaN-boxed `js2wasm` i64 value.
+pub unsafe fn decode_json_to_val(vmctx: *mut VmContext, raw_json: &str) -> i64 {
+	let s = raw_json.trim();
+	if s.is_empty() || s == "undefined" {
+		return VAL_UNDEF;
+	}
+	if s == "null" {
+		return VAL_NULL;
+	}
+	if s == "true" {
+		return VAL_TRUE;
+	}
+	if s == "false" {
+		return VAL_FALSE;
+	}
+	if s.starts_with('"') {
+		if let Some((decoded, _)) = parse_json_str_literal(s) {
+			return unsafe { alloc_js_str(vmctx, &decoded) }.unwrap_or(VAL_UNDEF);
+		}
+		return VAL_UNDEF;
+	}
+	if s.starts_with('[') {
+		if let Some(elems) = parse_json_array_elements(s) {
+			let mut vals = Vec::with_capacity(elems.len());
+			for el in elems {
+				vals.push(unsafe { decode_json_to_val(vmctx, &el) });
+			}
+			return unsafe { alloc_js_arr(vmctx, &vals) }.unwrap_or(VAL_UNDEF);
+		}
+		return VAL_UNDEF;
+	}
+	if s.starts_with('{') {
+		if let Some(pairs) = parse_json_object_entries(s) {
+			let mut decoded = Vec::with_capacity(pairs.len());
+			for (k, raw_v) in pairs {
+				let v = unsafe { decode_json_to_val(vmctx, &raw_v) };
+				decoded.push((k, v));
+			}
+			return unsafe { alloc_js_obj(vmctx, &decoded) }.unwrap_or(VAL_UNDEF);
+		}
+		return VAL_UNDEF;
+	}
+	if let Ok(n) = s.parse::<f64>() {
+		return f64::to_bits(n) as i64;
+	}
+	VAL_UNDEF
+}
+
+/// Format an IEEE 754 `f64` using ECMAScript `Number::toString(10)` shortest
+/// round-trip rules (no external crates).
+pub fn format_ecma_f64(n: f64) -> String {
+	if n.is_nan() {
+		return "NaN".to_owned();
+	}
+	if n.is_infinite() {
+		return if n.is_sign_negative() {
+			"-Infinity".to_owned()
+		} else {
+			"Infinity".to_owned()
+		};
+	}
+	if n == 0.0 {
+		return "0".to_owned();
+	}
+	let neg = n.is_sign_negative();
+	let abs = n.abs();
+
+	let mut chosen = String::new();
+	for prec in 1..=17 {
+		let cand = format!("{:.*e}", prec - 1, abs);
+		if cand.parse::<f64>().ok() == Some(abs) {
+			chosen = cand;
+			break;
+		}
+	}
+	if chosen.is_empty() {
+		chosen = format!("{:.16e}", abs);
+	}
+
+	let (mant, exp_str) = chosen.split_once('e').unwrap_or((chosen.as_str(), "0"));
+	let exp: i32 = exp_str.parse().unwrap_or(0);
+	let mut digits = String::with_capacity(17);
+	for ch in mant.chars() {
+		if ch != '.' {
+			digits.push(ch);
+		}
+	}
+	while digits.len() > 1 && digits.ends_with('0') {
+		digits.pop();
+	}
+	let k = digits.len() as i32;
+	let n_exp = exp + 1;
+
+	let mut out = String::with_capacity(28);
+	if neg {
+		out.push('-');
+	}
+	if k <= n_exp && n_exp <= 21 {
+		out.push_str(&digits);
+		for _ in 0..(n_exp - k) {
+			out.push('0');
+		}
+	} else if 0 < n_exp && n_exp <= 21 {
+		let split = n_exp as usize;
+		out.push_str(&digits[..split]);
+		out.push('.');
+		out.push_str(&digits[split..]);
+	} else if -6 < n_exp && n_exp <= 0 {
+		out.push_str("0.");
+		for _ in 0..(-n_exp) {
+			out.push('0');
+		}
+		out.push_str(&digits);
+	} else {
+		let e = n_exp - 1;
+		if k == 1 {
+			out.push_str(&digits);
+		} else {
+			out.push_str(&digits[..1]);
+			out.push('.');
+			out.push_str(&digits[1..]);
+		}
+		out.push('e');
+		if e >= 0 {
+			out.push('+');
+			out.push_str(&e.to_string());
+		} else {
+			out.push('-');
+			out.push_str(&(-e).to_string());
+		}
+	}
+	out
+}
+
+/// Decode a NaN-boxed `js2wasm` i64 value to a human-readable string for logging.
+pub unsafe fn format_js_val(vmctx: *const VmContext, raw: i64) -> String {
+	let bits = raw as u64;
+	let hi = (bits >> 32) as u32;
+	let lo = (bits & 0xffff_ffff) as u32;
+	match hi {
+		TAG_HI_UNDEF => "undefined".to_owned(),
+		TAG_HI_NULL => "null".to_owned(),
+		TAG_HI_BOOL => {
+			if lo != 0 {
+				"true".to_owned()
+			} else {
+				"false".to_owned()
+			}
+		}
+		TAG_HI_STR => {
+			let addr = lo as usize;
+			if let Some(len) = unsafe { read_mem_u32(vmctx, addr + 4) } {
+				unsafe { read_mem_str(vmctx, (addr + 8) as i32, len as i32) }
+			} else {
+				String::new()
+			}
+		}
+		TAG_HI_OBJ => "[object Object]".to_owned(),
+		TAG_HI_ARR => {
+			let addr = lo as usize;
+			let len = unsafe { read_mem_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
+			let items = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
+			let mut parts = Vec::with_capacity(len.min(64));
+			for i in 0..len.min(64) {
+				if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
+					parts.push(unsafe { format_js_val(vmctx, el as i64) });
+				}
+			}
+			format!("[{}]", parts.join(","))
+		}
+		TAG_HI_CLOSURE => "[Function]".to_owned(),
+		TAG_HI_DOM => "[DOMNode]".to_owned(),
+		TAG_HI_BIGINT => "[BigInt]".to_owned(),
+		TAG_HI_ARRAYBUF => {
+			let bytes = unsafe { read_arraybuf_slice(vmctx, lo as usize) }.unwrap_or(&[]);
+			format!("[ArrayBuffer({})]", bytes.len())
+		}
+		TAG_HI_TA => {
+			let bytes = unsafe { read_typed_array_slice(vmctx, lo as usize) }.unwrap_or(&[]);
+			format!("[TypedArray({})]", bytes.len())
+		}
+		_ => format_ecma_f64(f64::from_bits(bits)),
+	}
+}
+
+fn encode_bytes_json(bytes: &[u8]) -> String {
+	let mut out = String::with_capacity(bytes.len() * 3 + 2);
+	out.push('[');
+	for (i, b) in bytes.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		out.push_str(&b.to_string());
+	}
+	out.push(']');
+	out
+}
+
+/// Borrow the backing bytes of a `HEAP_TAG_ARRAYBUF` heap object with bounds checks.
+unsafe fn read_arraybuf_slice<'a>(vmctx: *const VmContext, addr: usize) -> Option<&'a [u8]> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let tag = unsafe { read_mem_u32(vmctx, addr) }?;
+	if tag != HEAP_TAG_ARRAYBUF {
+		return None;
+	}
+	let byte_len = unsafe { read_mem_u32(vmctx, addr + 4) }? as usize;
+	let data_ptr = unsafe { read_mem_u32(vmctx, addr + 8) }? as usize;
+	let ctx = unsafe { &*vmctx };
+	let end = data_ptr.checked_add(byte_len)?;
+	if end > ctx.mem_len {
+		return None;
+	}
+	Some(unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), byte_len) })
+}
+
+/// Borrow the viewed byte slice of a `HEAP_TAG_TA` (TypedArray / DataView) heap object.
+unsafe fn read_typed_array_slice<'a>(vmctx: *const VmContext, addr: usize) -> Option<&'a [u8]> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let tag = unsafe { read_mem_u32(vmctx, addr) }?;
+	if tag != HEAP_TAG_TA {
+		return None;
+	}
+	let ab_ptr = unsafe { read_mem_u32(vmctx, addr + 8) }? as usize;
+	let byte_off = unsafe { read_mem_u32(vmctx, addr + 12) }? as usize;
+	let byte_len = unsafe { read_mem_u32(vmctx, addr + 16) }? as usize;
+	let ab_bytes = unsafe { read_arraybuf_slice(vmctx, ab_ptr) }?;
+	let end = byte_off.checked_add(byte_len)?;
+	if end > ab_bytes.len() {
+		return None;
+	}
+	Some(&ab_bytes[byte_off..end])
+}
+
+/// Extract raw bytes from a NaN-boxed JS array of numbers, TypedArray, ArrayBuffer, JS string, or single byte.
+pub(crate) unsafe fn decode_binary_arg(vmctx: *const VmContext, raw: i64) -> Vec<u8> {
+	let bits = raw as u64;
+	let hi = (bits >> 32) as u32;
+	let lo = (bits & 0xffff_ffff) as u32;
+	match hi {
+		TAG_HI_ARR => {
+			let addr = lo as usize;
+			let len = unsafe { read_mem_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
+			let items = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
+			let mut out = Vec::with_capacity(len);
+			for i in 0..len {
+				if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
+					let el_hi = (el >> 32) as u32;
+					if el_hi < TAG_HI_UNDEF || el_hi > TAG_HI_TA {
+						let f = f64::from_bits(el);
+						out.push((f as i64 & 0xff) as u8);
+					} else {
+						out.push(0);
+					}
+				}
+			}
+			out
+		}
+		TAG_HI_ARRAYBUF => unsafe { read_arraybuf_slice(vmctx, lo as usize) }
+			.map(<[u8]>::to_vec)
+			.unwrap_or_default(),
+		TAG_HI_TA => unsafe { read_typed_array_slice(vmctx, lo as usize) }
+			.map(<[u8]>::to_vec)
+			.unwrap_or_default(),
+		TAG_HI_STR => {
+			let addr = lo as usize;
+			if let Some(len) = unsafe { read_mem_u32(vmctx, addr + 4) } {
+				unsafe { read_mem_slice(vmctx, (addr + 8) as i32, len as i32) }.to_vec()
+			} else {
+				Vec::new()
+			}
+		}
+		TAG_HI_UNDEF | TAG_HI_NULL => Vec::new(),
+		_ => {
+			let f = f64::from_bits(bits);
+			vec![(f as i64 & 0xff) as u8]
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Runtime helper callbacks registered with Cranelift JIT
+// ---------------------------------------------------------------------------
+
+pub unsafe extern "C" fn rt_memory_grow(vmctx: *mut VmContext, delta: i32) -> i32 {
+	if vmctx.is_null() || delta < 0 {
+		return -1;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let old_pages = ctx.mem_pages;
+	let Some(new_pages) = old_pages.checked_add(delta as u32) else {
+		return -1;
+	};
+	if new_pages > ctx.mem_max_pages {
+		return -1;
+	}
+	let host = unsafe { &mut *ctx.host };
+	let new_len = (new_pages as usize).saturating_mul(WASM_PAGE_SIZE);
+	host.mem_backing.resize(new_len, 0);
+	ctx.mem_pages = new_pages;
+	ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+	ctx.mem_len = host.mem_backing.len();
+	old_pages as i32
+}
+
+pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
+	if vmctx.is_null() {
+		return;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let trap_code = if code == 0 { 1 } else { code };
+	ctx.trapped.store(trap_code, Ordering::Release);
+	let host = unsafe { &mut *ctx.host };
+	if host.error.is_none() {
+		let (name, msg) = match trap_code {
+			1 => ("RuntimeError", "unreachable executed"),
+			2 => ("RuntimeError", "out of bounds memory access"),
+			3 => ("RuntimeError", "invalid indirect call target"),
+			4 => ("RuntimeError", "integer divide by zero"),
+			TRAP_TERMINATED => ("TerminationError", "execution terminated"),
+			_ => ("RuntimeError", "wasm trap"),
+		};
+		host.error = Some(JsError {
+			name: name.to_owned(),
+			message: msg.to_owned(),
+			loc_idx: -1,
+		});
+	}
+}
+
+// ---------------------------------------------------------------------------
+// `env.*` WASM host imports
+// ---------------------------------------------------------------------------
+
+pub unsafe extern "C" fn host_log(vmctx: *mut VmContext, ptr: i32, len: i32) {
+	if vmctx.is_null() {
+		return;
+	}
+	let s = unsafe { read_mem_str(vmctx, ptr, len) };
+	let host = unsafe { &mut *(*vmctx).host };
+	if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+		let ud = host.binding_user_data();
+		unsafe { cb(ud, 0, s.as_ptr(), s.len()) };
+	}
+	crate::coro::record_active_coro_log(&s);
+	host.logs.push(s);
+}
+
+pub unsafe extern "C" fn host_throw_error(
+	vmctx: *mut VmContext,
+	name_ptr: i32,
+	name_len: i32,
+	msg_ptr: i32,
+	msg_len: i32,
+	loc_idx: i32,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let name = unsafe { read_mem_str(vmctx, name_ptr, name_len) };
+	let message = unsafe { read_mem_str(vmctx, msg_ptr, msg_len) };
+	let ctx = unsafe { &mut *vmctx };
+	ctx.trapped.store(1, Ordering::Release);
+	let host = unsafe { &mut *ctx.host };
+	host.error = Some(JsError {
+		name,
+		message,
+		loc_idx,
+	});
+}
+
+pub unsafe extern "C" fn host_global_get(
+	vmctx: *mut VmContext,
+	name_ptr: i32,
+	name_len: i32,
+) -> i64 {
+	if vmctx.is_null() {
+		return VAL_UNDEF;
+	}
+	let name = unsafe { read_mem_str(vmctx, name_ptr, name_len) };
+	let host = unsafe { &*(*vmctx).host };
+	*host.globals.get(&name).unwrap_or(&VAL_UNDEF)
+}
+
+pub unsafe extern "C" fn host_global_set(
+	vmctx: *mut VmContext,
+	name_ptr: i32,
+	name_len: i32,
+	val: i64,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let name = unsafe { read_mem_str(vmctx, name_ptr, name_len) };
+	let host = unsafe { &mut *(*vmctx).host };
+	host.globals.insert(name, val);
+}
+
+unsafe fn invoke_rw_slot_json(
+	vmctx: *mut VmContext,
+	f: RwCallFn,
+	a0: &str,
+	a1: &str,
+) -> i64 {
+	let (ud, free_buf) = {
+		let host = unsafe { &*(*vmctx).host };
+		(host.binding_user_data(), host.bindings.free_buf)
+	};
+	let mut out_ptr: *mut u8 = std::ptr::null_mut();
+	let mut out_len: usize = 0;
+	let rc = unsafe {
+		f(
+			ud,
+			a0.as_ptr(),
+			a0.len(),
+			a1.as_ptr(),
+			a1.len(),
+			&mut out_ptr,
+			&mut out_len,
+		)
+	};
+	if rc != 0 || out_ptr.is_null() || out_len == 0 {
+		if !out_ptr.is_null()
+			&& let Some(free_fn) = free_buf
+		{
+			unsafe { free_fn(out_ptr, out_len) };
+		}
+		return VAL_UNDEF;
+	}
+	let ret_str = {
+		let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+		String::from_utf8_lossy(slice).into_owned()
+	};
+	if let Some(free_fn) = free_buf {
+		unsafe { free_fn(out_ptr, out_len) };
+	}
+	unsafe { decode_json_to_val(vmctx, &ret_str) }
+}
+
+unsafe fn invoke_rw_slot(
+	vmctx: *mut VmContext,
+	f: RwCallFn,
+	arg0: i64,
+	arg1: i64,
+) -> i64 {
+	let a0 = unsafe { encode_val_json(vmctx, arg0) };
+	let a1 = unsafe { encode_val_json(vmctx, arg1) };
+	unsafe { invoke_rw_slot_json(vmctx, f, &a0, &a1) }
+}
+
+unsafe fn invoke_call_n_handler(
+	vmctx: *mut VmContext,
+	handler: RwCallArgsFn,
+	name: &str,
+	args_json: &str,
+) -> i64 {
+	let (ud, free_buf) = {
+		let host = unsafe { &*(*vmctx).host };
+		(host.binding_user_data(), host.bindings.free_buf)
+	};
+	let mut out_ptr: *mut u8 = std::ptr::null_mut();
+	let mut out_len: usize = 0;
+	let rc = unsafe {
+		handler(
+			ud,
+			name.as_ptr(),
+			name.len(),
+			args_json.as_ptr(),
+			args_json.len(),
+			&mut out_ptr,
+			&mut out_len,
+		)
+	};
+	if rc != 0 || out_ptr.is_null() || out_len == 0 {
+		if !out_ptr.is_null()
+			&& let Some(free_fn) = free_buf
+		{
+			unsafe { free_fn(out_ptr, out_len) };
+		}
+		return VAL_UNDEF;
+	}
+	let ret_str = {
+		let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+		String::from_utf8_lossy(slice).into_owned()
+	};
+	if let Some(free_fn) = free_buf {
+		unsafe { free_fn(out_ptr, out_len) };
+	}
+	unsafe { decode_json_to_val(vmctx, &ret_str) }
+}
+
+/// Encode `(arg0, arg1)` from the 4-argument `env::global_call` ABI into a JSON
+/// argument array for N-argument host dispatch.
+///
+/// Supports:
+/// - Packed JS array in `arg0` with `arg1 == undefined`: `fn([a0, a1, a2, a3, a4])`
+/// - Packed JSON array string in `arg0` with `arg1 == undefined`: `fn('["a",2,true]')`
+/// - Standard 0/1/2-arg calls: `fn()`, `fn(a0)`, `fn(a0, a1)`
+unsafe fn encode_global_call_args_json(vmctx: *const VmContext, arg0: i64, arg1: i64) -> String {
+	if arg1 == VAL_UNDEF {
+		if arg0 == VAL_UNDEF {
+			return "[]".to_owned();
+		}
+		let hi = ((arg0 as u64) >> 32) as u32;
+		if hi == TAG_HI_ARR {
+			return unsafe { encode_val_json(vmctx, arg0) };
+		}
+		if hi == TAG_HI_STR {
+			let lo = (arg0 as u64 & 0xffff_ffff) as usize;
+			if let Some(len) = unsafe { read_mem_u32(vmctx, lo + 4) } {
+				let raw = unsafe { read_mem_str(vmctx, (lo + 8) as i32, len as i32) };
+				if parse_json_array_elements(&raw).is_some() {
+					return raw.trim().to_owned();
+				}
+			}
+		}
+		let a0 = unsafe { encode_val_json(vmctx, arg0) };
+		return format!("[{a0}]");
+	}
+	let a0 = unsafe { encode_val_json(vmctx, arg0) };
+	let a1 = unsafe { encode_val_json(vmctx, arg1) };
+	format!("[{a0},{a1}]")
+}
+
+/// Dispatch a host global call with an arbitrary JSON array of N arguments.
+///
+/// When a `call_n_handler` is registered, it receives the full JSON args array.
+/// Otherwise, built-in `__rw_log`, `__rw_send_binary`, and the 15 `RwCallFn` slots
+/// are invoked (with `args[0]` in `a0` and either `args[1]` or the packed JSON
+/// array of `args[1..]` in `a1` when `args.len() > 2`).
+pub unsafe fn host_global_call_n(
+	vmctx: *mut VmContext,
+	name: &str,
+	args_json: &str,
+) -> i64 {
+	if vmctx.is_null() {
+		return VAL_UNDEF;
+	}
+	let args = parse_json_array_elements(args_json).unwrap_or_else(|| {
+		let trimmed = args_json.trim();
+		if trimmed.is_empty() {
+			Vec::new()
+		} else {
+			vec![trimmed.to_owned()]
+		}
+	});
+	if let Some(val) = unsafe { crate::coro::maybe_handle_coro_call_n(vmctx, name, &args) } {
+		return val;
+	}
+	if let Some(val) = unsafe { crate::wasm_engine::maybe_handle_wasm_call_n(vmctx, name, &args) } {
+		return val;
+	}
+	let packed_array = pack_json_args_array(&args);
+	if let Some(handler) = unsafe { (*(*vmctx).host).call_n_handler }
+		&& !matches!(
+			name,
+			"__rw_log"
+				| "__rw_send_binary"
+				| "__js_f64_to_str"
+				| "__js_str_to_f64"
+				| "__rw_coro_await_promise"
+				| "__rw_tz_offset_min"
+		)
+		&& !name.starts_with("__js_math_")
+		&& rw_slot_for_name(unsafe { &(*(*vmctx).host).bindings }, name).is_none()
+	{
+		return unsafe { invoke_call_n_handler(vmctx, handler, name, &packed_array) };
+	}
+
+	let a0 = args.first().map_or("null", String::as_str).to_owned();
+	let a1 = match args.len() {
+		0 | 1 => "null".to_owned(),
+		2 => args[1].clone(),
+		_ => pack_json_args_array(&args[1..]),
+	};
+
+	match name {
+		"__rw_log" => {
+			let (level, body, formatted) = if args.len() >= 2 {
+				let lvl_val = unsafe { decode_json_to_val(vmctx, &args[0]) };
+				let lvl_str = unsafe { format_js_val(vmctx, lvl_val) };
+				let lvl_num = lvl_str.parse::<i32>().unwrap_or(0);
+				let mut rest = Vec::with_capacity(args.len() - 1);
+				for el in &args[1..] {
+					let v = unsafe { decode_json_to_val(vmctx, el) };
+					rest.push(unsafe { format_js_val(vmctx, v) });
+				}
+				let body = rest.join(" ");
+				let formatted = format!("[lvl={lvl_str}] {body}");
+				(lvl_num, body, formatted)
+			} else if let Some(first) = args.first() {
+				let v = unsafe { decode_json_to_val(vmctx, first) };
+				let body = unsafe { format_js_val(vmctx, v) };
+				(0, body.clone(), body)
+			} else {
+				(0, String::new(), String::new())
+			};
+			let host = unsafe { &mut *(*vmctx).host };
+			if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+				let ud = host.binding_user_data();
+				unsafe { cb(ud, level, body.as_ptr(), body.len()) };
+			}
+			crate::coro::record_active_coro_log(&formatted);
+			host.logs.push(formatted);
+			VAL_UNDEF
+		}
+		"__rw_send_binary" => {
+			let val = unsafe { decode_json_to_val(vmctx, &a0) };
+			let bytes = unsafe { decode_binary_arg(vmctx, val) };
+			let len = bytes.len() as f64;
+			let host = unsafe { &mut *(*vmctx).host };
+			if let Some(cb) = host.bindings.rw_send_binary.or(host.send_cb) {
+				let ud = host.binding_user_data();
+				unsafe { cb(ud, bytes.as_ptr(), bytes.len()) };
+			}
+			host.binary_frames.push(bytes);
+			f64::to_bits(len) as i64
+		}
+		_ => {
+			let slot = unsafe { rw_slot_for_name(&(*(*vmctx).host).bindings, name) };
+			if let Some(cb) = slot {
+				if args.len() > 2
+					&& let Some(handler) = unsafe { (*(*vmctx).host).call_n_handler }
+				{
+					return unsafe { invoke_call_n_handler(vmctx, handler, name, &packed_array) };
+				}
+				return unsafe { invoke_rw_slot_json(vmctx, cb, &a0, &a1) };
+			}
+			VAL_UNDEF
+		}
+	}
+}
+
+fn rw_slot_for_name(bindings: &Js2wasmHostBindings, name: &str) -> Option<RwCallFn> {
+	match name {
+		"__rw_fetch_async" => bindings.rw_fetch_async,
+		"__rw_set_timer" => bindings.rw_set_timer,
+		"__rw_clear_timer" => bindings.rw_clear_timer,
+		"__rw_now_ms" => bindings.rw_now_ms,
+		"__rw_read_file" => bindings.rw_read_file,
+		"__rw_random_bytes" => bindings.rw_random_bytes,
+		"__rw_cookie_get" => bindings.rw_cookie_get,
+		"__rw_cookie_set" => bindings.rw_cookie_set,
+		"__rw_storage_get" => bindings.rw_storage_get,
+		"__rw_storage_set" => bindings.rw_storage_set,
+		"__rw_storage_remove" => bindings.rw_storage_remove,
+		"__rw_storage_clear" => bindings.rw_storage_clear,
+		"__rw_crypto_digest" => bindings.rw_crypto_digest,
+		"__rw_crypto_hmac" => bindings.rw_crypto_hmac,
+		"__rw_zlib" => bindings.rw_zlib,
+		_ => None,
+	}
+}
+
+fn is_ecma_whitespace(c: char) -> bool {
+	matches!(
+		c,
+		'\t' | '\n'
+			| '\x0b'
+			| '\x0c'
+			| '\r'
+			| ' '
+			| '\u{00a0}'
+			| '\u{feff}'
+			| '\u{2028}'
+			| '\u{2029}'
+			| '\u{1680}'
+			| '\u{2000}'..='\u{200a}'
+			| '\u{202f}'
+			| '\u{205f}'
+			| '\u{3000}'
+	)
+}
+
+/// ECMA-262 StringToNumber conversion for `TAG_HI_STR` operands in `__to_f64`.
+pub fn parse_ecma_str_to_f64(raw: &str) -> f64 {
+	let s = raw.trim_matches(is_ecma_whitespace);
+	if s.is_empty() {
+		return 0.0;
+	}
+	match s {
+		"Infinity" | "+Infinity" => return f64::INFINITY,
+		"-Infinity" => return f64::NEG_INFINITY,
+		_ => {}
+	}
+	let parse_radix_f64 = |digits: &str, radix: f64, max_digit: u8, hex: bool| -> f64 {
+		if digits.is_empty() {
+			return f64::NAN;
+		}
+		let mut acc = 0.0_f64;
+		for b in digits.bytes() {
+			let d = if b.is_ascii_digit() {
+				b - b'0'
+			} else if hex && (b'a'..=b'f').contains(&b) {
+				b - b'a' + 10
+			} else if hex && (b'A'..=b'F').contains(&b) {
+				b - b'A' + 10
+			} else {
+				return f64::NAN;
+			};
+			if d >= max_digit {
+				return f64::NAN;
+			}
+			acc = acc * radix + (d as f64);
+		}
+		acc
+	};
+	if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+		return parse_radix_f64(rest, 16.0, 16, true);
+	}
+	if let Some(rest) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+		return parse_radix_f64(rest, 8.0, 8, false);
+	}
+	if let Some(rest) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+		return parse_radix_f64(rest, 2.0, 2, false);
+	}
+	// Reject Rust-only spellings such as "NaN", "inf", "infinity", and underscores.
+	let bytes = s.as_bytes();
+	let mut i = 0usize;
+	if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+		i += 1;
+	}
+	let mut int_digits = 0usize;
+	while i < bytes.len() && bytes[i].is_ascii_digit() {
+		int_digits += 1;
+		i += 1;
+	}
+	let mut frac_digits = 0usize;
+	if i < bytes.len() && bytes[i] == b'.' {
+		i += 1;
+		while i < bytes.len() && bytes[i].is_ascii_digit() {
+			frac_digits += 1;
+			i += 1;
+		}
+	}
+	if int_digits == 0 && frac_digits == 0 {
+		return f64::NAN;
+	}
+	if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+		i += 1;
+		if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+			i += 1;
+		}
+		let mut exp_digits = 0usize;
+		while i < bytes.len() && bytes[i].is_ascii_digit() {
+			exp_digits += 1;
+			i += 1;
+		}
+		if exp_digits == 0 {
+			return f64::NAN;
+		}
+	}
+	if i != bytes.len() {
+		return f64::NAN;
+	}
+	s.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// Evaluate libm-backed `Math.*` operations for both runner and CLI hosts.
+pub fn eval_math_op(name: &str, a: f64, b: f64) -> Option<f64> {
+	let v = match name {
+		"__js_math_sin" => a.sin(),
+		"__js_math_cos" => a.cos(),
+		"__js_math_tan" => a.tan(),
+		"__js_math_asin" => a.asin(),
+		"__js_math_acos" => a.acos(),
+		"__js_math_atan" => a.atan(),
+		"__js_math_atan2" => a.atan2(b),
+		"__js_math_sinh" => a.sinh(),
+		"__js_math_cosh" => a.cosh(),
+		"__js_math_tanh" => a.tanh(),
+		"__js_math_asinh" => a.asinh(),
+		"__js_math_acosh" => a.acosh(),
+		"__js_math_atanh" => a.atanh(),
+		"__js_math_exp" => a.exp(),
+		"__js_math_expm1" => a.exp_m1(),
+		"__js_math_log" => a.ln(),
+		"__js_math_log1p" => a.ln_1p(),
+		"__js_math_log2" => a.log2(),
+		"__js_math_log10" => a.log10(),
+		"__js_math_cbrt" => a.cbrt(),
+		"__js_math_pow" => {
+			// ECMA-262 Math.pow differs from libm for (+-1)^+-Inf and NaN^0.
+			if b == 0.0 {
+				1.0
+			} else if a.is_nan() || b.is_nan() {
+				f64::NAN
+			} else if a.abs() == 1.0 && b.is_infinite() {
+				f64::NAN
+			} else {
+				a.powf(b)
+			}
+		}
+		"__js_math_round" => {
+			if a.is_nan() || a.is_infinite() || a == 0.0 {
+				a
+			} else if a < 0.0 && a >= -0.5 {
+				-0.0
+			} else {
+				let f = a.floor();
+				if a - f >= 0.5 { f + 1.0 } else { f }
+			}
+		}
+		"__js_math_hypot2" => {
+			if a.is_infinite() || b.is_infinite() {
+				f64::INFINITY
+			} else {
+				a.hypot(b)
+			}
+		}
+		"__js_math_random" => {
+			use std::sync::atomic::{AtomicU64, Ordering};
+			static STATE: AtomicU64 = AtomicU64::new(0);
+			let mut x = STATE.load(Ordering::Relaxed);
+			if x == 0 {
+				let seed = std::time::SystemTime::now()
+					.duration_since(std::time::UNIX_EPOCH)
+					.map(|d| d.as_nanos() as u64)
+					.unwrap_or(0x9e37_79b9_7f4a_7c15);
+				x = seed ^ ((&x as *const u64 as u64).rotate_left(17)) | 1;
+			}
+			// SplitMix64 step into 53-bit uniform [0, 1).
+			x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+			STATE.store(x, Ordering::Relaxed);
+			let mut z = x;
+			z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+			z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+			z ^= z >> 31;
+			((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+		}
+		_ => return None,
+	};
+	Some(v)
+}
+
+/// Compute host local timezone offset matching ECMAScript `Date.prototype.getTimezoneOffset`
+/// (`UTC - local`, in minutes) via POSIX `localtime_r`.
+#[cfg(unix)]
+pub fn host_tz_offset_min(ms: f64) -> i32 {
+	#[repr(C)]
+	#[derive(Default)]
+	struct Tm {
+		tm_sec: i32,
+		tm_min: i32,
+		tm_hour: i32,
+		tm_mday: i32,
+		tm_mon: i32,
+		tm_year: i32,
+		tm_wday: i32,
+		tm_yday: i32,
+		tm_isdst: i32,
+		tm_gmtoff: isize,
+		tm_zone: *const i8,
+	}
+	unsafe extern "C" {
+		fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+	}
+	let secs = if ms.is_finite() {
+		(ms / 1000.0).floor() as i64
+	} else {
+		std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|d| d.as_secs() as i64)
+			.unwrap_or(0)
+	};
+	let mut tm = Tm::default();
+	let res = unsafe { localtime_r(&secs, &mut tm) };
+	if res.is_null() {
+		0
+	} else {
+		(-(tm.tm_gmtoff / 60)) as i32
+	}
+}
+
+#[cfg(not(unix))]
+pub fn host_tz_offset_min(_ms: f64) -> i32 {
+	0
+}
+
+pub unsafe extern "C" fn host_global_call(
+	vmctx: *mut VmContext,
+	name_ptr: i32,
+	name_len: i32,
+	arg0: i64,
+	arg1: i64,
+) -> i64 {
+	if vmctx.is_null() {
+		return VAL_UNDEF;
+	}
+	let name = unsafe { read_mem_str(vmctx, name_ptr, name_len) };
+	if let Some(val) = unsafe { crate::coro::maybe_handle_coro_call(vmctx, &name, arg0, arg1) } {
+		return val;
+	}
+	if let Some(val) = unsafe { crate::wasm_engine::maybe_handle_wasm_call(vmctx, &name, arg0, arg1) }
+	{
+		return val;
+	}
+	if let Some(v) = eval_math_op(&name, f64::from_bits(arg0 as u64), f64::from_bits(arg1 as u64)) {
+		return f64::to_bits(v) as i64;
+	}
+	match name.as_str() {
+		"__rw_new_function" => {
+			let mut str_args = Vec::new();
+			let bits = arg0 as u64;
+			let hi = (bits >> 32) as u32;
+			if hi == TAG_HI_ARR {
+				let lo = (bits & 0xffff_ffff) as usize;
+				let len = unsafe { read_mem_u32(vmctx, lo + 4) }.unwrap_or(0) as usize;
+				let items = unsafe { read_mem_u32(vmctx, lo + 12) }.unwrap_or(0) as usize;
+				for i in 0..len {
+					if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
+						str_args.push(unsafe { format_js_val(vmctx, el as i64) });
+					}
+				}
+			} else if arg0 != VAL_UNDEF {
+				str_args.push(unsafe { format_js_val(vmctx, arg0) });
+				if arg1 != VAL_UNDEF {
+					str_args.push(unsafe { format_js_val(vmctx, arg1) });
+				}
+			}
+			let sess = crate::wasm_engine::active_session_ptr();
+			if sess.is_null() {
+				return VAL_UNDEF;
+			}
+			match unsafe { (*sess).eval_new_function(&str_args) } {
+				Ok(val) => val,
+				Err(err) => {
+					let msg = format!("[rw-new-function] {err}");
+					let host = unsafe { &mut *(*vmctx).host };
+					if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+						let ud = host.binding_user_data();
+						unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+					}
+					host.logs.push(msg);
+					VAL_UNDEF
+				}
+			}
+		}
+		"__rw_call_n" => {
+			let target_name = unsafe { format_js_val(vmctx, arg0) };
+			let args_json = unsafe { encode_val_json(vmctx, arg1) };
+			unsafe { host_global_call_n(vmctx, &target_name, &args_json) }
+		}
+		"__js_f64_to_str" => {
+			let s = format_ecma_f64(f64::from_bits(arg0 as u64));
+			unsafe { alloc_js_str(vmctx, &s) }.unwrap_or(VAL_UNDEF)
+		}
+		"__js_str_to_f64" => {
+			let s = unsafe { format_js_val(vmctx, arg0) };
+			f64::to_bits(parse_ecma_str_to_f64(&s)) as i64
+		}
+		"__rw_tz_offset_min" => {
+			let override_off = unsafe { (*(*vmctx).host).tz_offset_override_min };
+			let min = if let Some(off) = override_off {
+				off
+			} else {
+				let ms = f64::from_bits(arg0 as u64);
+				host_tz_offset_min(ms)
+			};
+			f64::to_bits(min as f64) as i64
+		}
+		"__rw_now_ms" => {
+			if let Some(cb) = unsafe { (*(*vmctx).host).bindings.rw_now_ms } {
+				return unsafe { invoke_rw_slot(vmctx, cb, arg0, arg1) };
+			}
+			let ms = std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.map(|d| d.as_secs_f64() * 1000.0)
+				.unwrap_or(0.0);
+			f64::to_bits(ms) as i64
+		}
+		"__rw_log" => {
+			let (level, body, formatted) = if arg1 != VAL_UNDEF {
+				let lvl_str = unsafe { format_js_val(vmctx, arg0) };
+				let lvl_num = lvl_str.parse::<i32>().unwrap_or(0);
+				let body = unsafe { format_js_val(vmctx, arg1) };
+				let formatted = format!("[lvl={lvl_str}] {body}");
+				(lvl_num, body, formatted)
+			} else {
+				let body = unsafe { format_js_val(vmctx, arg0) };
+				(0, body.clone(), body)
+			};
+			let host = unsafe { &mut *(*vmctx).host };
+			if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+				let ud = host.binding_user_data();
+				unsafe { cb(ud, level, body.as_ptr(), body.len()) };
+			}
+			crate::coro::record_active_coro_log(&formatted);
+			host.logs.push(formatted);
+			VAL_UNDEF
+		}
+		"__rw_send_binary" => {
+			let bytes = unsafe { decode_binary_arg(vmctx, arg0) };
+			let len = bytes.len() as f64;
+			let host = unsafe { &mut *(*vmctx).host };
+			if let Some(cb) = host.bindings.rw_send_binary.or(host.send_cb) {
+				let ud = host.binding_user_data();
+				unsafe { cb(ud, bytes.as_ptr(), bytes.len()) };
+			}
+			host.binary_frames.push(bytes);
+			f64::to_bits(len) as i64
+		}
+		_ => {
+			// For packed N-argument JSON array strings (or arrays when call_n_handler is set),
+			// decode all elements and forward them through the N-arg path.
+			let is_packed_str = arg1 == VAL_UNDEF
+				&& ((arg0 as u64) >> 32) as u32 == TAG_HI_STR
+				&& {
+					let lo = (arg0 as u64 & 0xffff_ffff) as usize;
+					unsafe { read_mem_u32(vmctx, lo + 4) }
+						.map(|len| {
+							let raw = unsafe { read_mem_str(vmctx, (lo + 8) as i32, len as i32) };
+							parse_json_array_elements(&raw).is_some()
+						})
+						.unwrap_or(false)
+				};
+			if is_packed_str {
+				let args_json = unsafe { encode_global_call_args_json(vmctx, arg0, arg1) };
+				return unsafe { host_global_call_n(vmctx, &name, &args_json) };
+			}
+
+			if let Some(cb) = unsafe { rw_slot_for_name(&(*(*vmctx).host).bindings, &name) } {
+				return unsafe { invoke_rw_slot(vmctx, cb, arg0, arg1) };
+			}
+			if let Some(handler) = unsafe { (*(*vmctx).host).call_n_handler } {
+				let args_json = unsafe { encode_global_call_args_json(vmctx, arg0, arg1) };
+				return unsafe { invoke_call_n_handler(vmctx, handler, &name, &args_json) };
+			}
+			VAL_UNDEF
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// `env::vdom_*` dispatch entries (routed through `Js2wasmHostBindings`)
+// ---------------------------------------------------------------------------
+
+unsafe fn writable_mem_slice(vmctx: *mut VmContext, ptr: i32, max_len: usize) -> Option<(*mut u8, usize)> {
+	if vmctx.is_null() || ptr < 0 {
+		return None;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let start = ptr as usize;
+	if start > ctx.mem_len {
+		return None;
+	}
+	let avail = ctx.mem_len - start;
+	let cap = max_len.min(avail);
+	Some((unsafe { ctx.mem_ptr.add(start) }, cap))
+}
+
+pub unsafe extern "C" fn host_vdom_get_by_id(
+	vmctx: *mut VmContext,
+	ptr: i32,
+	len: i32,
+) -> i32 {
+	if vmctx.is_null() {
+		return 0;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_get_by_id else {
+		return 0;
+	};
+	let slice = unsafe { read_mem_slice(vmctx, ptr, len) };
+	unsafe { cb(host.binding_user_data(), slice.as_ptr(), slice.len()) }
+}
+
+pub unsafe extern "C" fn host_vdom_create_el(
+	vmctx: *mut VmContext,
+	ptr: i32,
+	len: i32,
+) -> i32 {
+	if vmctx.is_null() {
+		return 0;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_create_el else {
+		return 0;
+	};
+	let slice = unsafe { read_mem_slice(vmctx, ptr, len) };
+	unsafe { cb(host.binding_user_data(), slice.as_ptr(), slice.len()) }
+}
+
+pub unsafe extern "C" fn host_vdom_append_child(
+	vmctx: *mut VmContext,
+	parent_id: i32,
+	child_id: i32,
+) -> i32 {
+	if vmctx.is_null() {
+		return 0;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_append_child else {
+		return 0;
+	};
+	unsafe { cb(host.binding_user_data(), parent_id, child_id) }
+}
+
+pub unsafe extern "C" fn host_vdom_set_text(
+	vmctx: *mut VmContext,
+	node_id: i32,
+	ptr: i32,
+	len: i32,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_set_text else {
+		return;
+	};
+	let slice = unsafe { read_mem_slice(vmctx, ptr, len) };
+	unsafe { cb(host.binding_user_data(), node_id, slice.as_ptr(), slice.len()) };
+}
+
+pub unsafe extern "C" fn host_vdom_get_text(
+	vmctx: *mut VmContext,
+	node_id: i32,
+	out_ptr: i32,
+	max_len: i32,
+) -> i32 {
+	if vmctx.is_null() || max_len < 0 {
+		return 0;
+	}
+	let (cb, ud) = {
+		let host = unsafe { &*(*vmctx).host };
+		(host.bindings.vdom_get_text, host.binding_user_data())
+	};
+	let Some(cb) = cb else {
+		return 0;
+	};
+	let Some((dst, cap)) = (unsafe { writable_mem_slice(vmctx, out_ptr, max_len as usize) }) else {
+		return 0;
+	};
+	unsafe { cb(ud, node_id, dst, cap) }
+}
+
+pub unsafe extern "C" fn host_vdom_set_attr(
+	vmctx: *mut VmContext,
+	node_id: i32,
+	k_ptr: i32,
+	k_len: i32,
+	v_ptr: i32,
+	v_len: i32,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_set_attr else {
+		return;
+	};
+	let key = unsafe { read_mem_slice(vmctx, k_ptr, k_len) };
+	let val = unsafe { read_mem_slice(vmctx, v_ptr, v_len) };
+	unsafe {
+		cb(
+			host.binding_user_data(),
+			node_id,
+			key.as_ptr(),
+			key.len(),
+			val.as_ptr(),
+			val.len(),
+		)
+	};
+}
+
+pub unsafe extern "C" fn host_vdom_get_attr(
+	vmctx: *mut VmContext,
+	node_id: i32,
+	k_ptr: i32,
+	k_len: i32,
+	out_ptr: i32,
+	max_len: i32,
+) -> i32 {
+	if vmctx.is_null() || max_len < 0 {
+		return 0;
+	}
+	let (cb, ud) = {
+		let host = unsafe { &*(*vmctx).host };
+		(host.bindings.vdom_get_attr, host.binding_user_data())
+	};
+	let Some(cb) = cb else {
+		return 0;
+	};
+	let key = unsafe { read_mem_slice(vmctx, k_ptr, k_len) }.to_vec();
+	let Some((dst, cap)) = (unsafe { writable_mem_slice(vmctx, out_ptr, max_len as usize) }) else {
+		return 0;
+	};
+	unsafe { cb(ud, node_id, key.as_ptr(), key.len(), dst, cap) }
+}
+
+pub unsafe extern "C" fn host_vdom_add_listener(
+	vmctx: *mut VmContext,
+	node_id: i32,
+	ev_ptr: i32,
+	ev_len: i32,
+	cb_idx: i32,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let host = unsafe { &*(*vmctx).host };
+	let Some(cb) = host.bindings.vdom_add_listener else {
+		return;
+	};
+	let ev = unsafe { read_mem_slice(vmctx, ev_ptr, ev_len) };
+	unsafe { cb(host.binding_user_data(), node_id, ev.as_ptr(), ev.len(), cb_idx) };
+}

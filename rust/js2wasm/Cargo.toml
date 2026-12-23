@@ -1,6 +1,6 @@
 [package]
 name = "js2wasm"
-version = "0.1.0"
+version = "0.6.9"
 edition = "2024"
 description = "OXC-powered JS-to-WASM AOT compiler and AST scope-lifter for STomp VDOM"
 license = "GPL-3.0-only"
@@ -12,7 +12,7 @@ publish = false
 
 [lib]
 name = "js2wasm"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "rlib", "staticlib"]
 
 [dependencies]
 oxc = { version = "=0.158.0", default-features = false, features = ["ast_visit"] }

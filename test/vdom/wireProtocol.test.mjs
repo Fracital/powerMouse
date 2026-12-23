@@ -6,6 +6,7 @@ import {
 	isWireFrame,
 	sendWireFrame,
 	WIRE_FLAG_HAS_PORTS,
+	WIRE_FLAG_LZ4,
 	WIRE_HEADER_BYTES,
 	WIRE_OP,
 } from '../../dist/vdom.mjs';
@@ -86,17 +87,60 @@ test('WireProtocol: round-trips all JS types without JSON', () => {
 	assert.deepEqual(Array.from(out.set.values()), ['alpha', 'beta']);
 });
 
-test('WireProtocol: MUTATIONS fast path embeds Uint8Array directly with exact header overhead', () => {
+test('WireProtocol: MUTATIONS fast path LZ4-compresses compressible batches and stores incompressible/raw batches directly', () => {
+	// 1. Compressible 1024-byte batch: LZ4-compressed with explicit WIRE_FLAG_LZ4 flag.
 	const batch = new Uint8Array(1024);
 	for (let i = 0; i < batch.length; i++) {
 		batch[i] = i & 0xff;
 	}
 	const buf = encodeWireFrame(WIRE_OP.MUTATIONS, batch, { seq: 9 });
-	assert.equal(buf.byteLength, WIRE_HEADER_BYTES + batch.byteLength);
+	const header = new DataView(buf, 0, WIRE_HEADER_BYTES);
+	const compressedBodyLen = buf.byteLength - WIRE_HEADER_BYTES;
+	assert.equal((header.getUint8(3) & WIRE_FLAG_LZ4) !== 0, true);
+	assert.equal(header.getUint32(8, true), batch.byteLength);
+	assert.equal(buf.byteLength, WIRE_HEADER_BYTES + compressedBodyLen);
+	assert.ok(
+		buf.byteLength < WIRE_HEADER_BYTES + batch.byteLength,
+		'expected compressible MUTATIONS batch to compress smaller than raw',
+	);
 	const decoded = decodeWireFrame(buf);
 	assert.equal(decoded.opcode, WIRE_OP.MUTATIONS);
+	assert.equal((decoded.flags & WIRE_FLAG_LZ4) !== 0, true);
+	assert.equal(decoded.wireBytes, buf.byteLength);
 	assert.equal(decoded.rawBytes, batch.byteLength);
 	assert.deepEqual(Array.from(decoded.payload), Array.from(batch));
+
+	// 2. Incompressible 1024-byte batch (deterministic xorshift32): stored raw with exact header overhead.
+	const incompressible = new Uint8Array(1024);
+	let state = 0x12345678;
+	for (let i = 0; i < incompressible.length; i++) {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		incompressible[i] = state & 0xff;
+	}
+	const rawBuf = encodeWireFrame(WIRE_OP.MUTATIONS, incompressible, {
+		seq: 10,
+	});
+	const rawDecoded = decodeWireFrame(rawBuf);
+	assert.equal((rawDecoded.flags & WIRE_FLAG_LZ4) === 0, true);
+	assert.equal(
+		rawBuf.byteLength,
+		WIRE_HEADER_BYTES + incompressible.byteLength,
+	);
+	assert.equal(rawDecoded.rawBytes, incompressible.byteLength);
+	assert.deepEqual(Array.from(rawDecoded.payload), Array.from(incompressible));
+
+	// 3. Explicit compress: false stores compressible batch raw with exact header overhead.
+	const optOutBuf = encodeWireFrame(WIRE_OP.MUTATIONS, batch, {
+		seq: 11,
+		compress: false,
+	});
+	const optOutDecoded = decodeWireFrame(optOutBuf);
+	assert.equal((optOutDecoded.flags & WIRE_FLAG_LZ4) === 0, true);
+	assert.equal(optOutBuf.byteLength, WIRE_HEADER_BYTES + batch.byteLength);
+	assert.equal(optOutDecoded.rawBytes, batch.byteLength);
+	assert.deepEqual(Array.from(optOutDecoded.payload), Array.from(batch));
 });
 
 test('WireProtocol: blocks prototype pollution keys during decode', () => {

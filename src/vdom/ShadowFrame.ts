@@ -2619,6 +2619,19 @@ export class ShadowFrame {
 		}
 		const clientOpts = prevSessionId ? { sessionId: prevSessionId } : undefined;
 		if (this.remoteChildPool) {
+			for (const child of this.children.values()) {
+				try {
+					child.dispose();
+				} catch {
+					// ignore child dispose failure during remote reset
+				}
+			}
+			this.children.clear();
+			this.childSenders.clear();
+			this.pendingChildren.clear();
+			this.deferredBlankChildren.clear();
+			this.pendingChildWidgetMessages.clear();
+			this.loadedChildNodeIds.clear();
 			try {
 				this.remoteChildPool.dispose();
 			} catch {
@@ -2958,6 +2971,13 @@ export class ShadowFrame {
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
 		if (this.remoteChildPool && this.remoteWorkerUrl) {
+			const prevChildSessionId =
+				this.worker instanceof RemoteWorkerClient
+					? this.worker.sessionId
+					: undefined;
+			const childClientOpts = prevChildSessionId
+				? { sessionId: prevChildSessionId }
+				: undefined;
 			try {
 				this.remoteChildPool.dispose();
 			} catch {
@@ -2967,6 +2987,7 @@ export class ShadowFrame {
 				workerFactory: () =>
 					new RemoteWorkerClient(
 						this.remoteWorkerUrl!,
+						childClientOpts,
 					) as unknown as PoolWorkerLike,
 			});
 		}
@@ -8526,6 +8547,9 @@ export class ShadowFrame {
 							tabId: returnTabId,
 							url: snapUrl,
 							childFrame: true,
+							...(this.urlValue && this.urlValue !== 'about:blank'
+								? { referer: this.urlValue }
+								: {}),
 							initialCookies: snapCookies,
 						});
 					}

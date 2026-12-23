@@ -54,6 +54,9 @@ int rw_session_store_storage_remove(rw_session_store *store,
 void rw_session_store_storage_clear(rw_session_store *store,
                                     int is_session,
                                     const char *origin);
+char *rw_session_store_storage_keys_json(rw_session_store *store,
+                                         int is_session,
+                                         const char *origin);
 
 /* Real libcurl HTTP/1.1 + HTTP/2 fetch with unmodified browser headers. */
 int rw_fetch(rw_session_store *store,

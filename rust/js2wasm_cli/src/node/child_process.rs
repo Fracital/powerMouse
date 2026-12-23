@@ -1,0 +1,259 @@
+//! `node:child_process` implementation backed by real `std::process::Command`
+//! with both sync (`spawnSync`, `execSync`, `execFileSync`) and streaming async
+//! handle (`spawn`, `readStdout`, `readStderr`, `wait`) APIs.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+
+use crate::value::JsVal;
+
+#[derive(Default)]
+struct ChildStore {
+	next_id: u64,
+	children: HashMap<u64, Child>,
+}
+
+static STORE: OnceLock<Mutex<ChildStore>> = OnceLock::new();
+
+fn store() -> &'static Mutex<ChildStore> {
+	STORE.get_or_init(|| Mutex::new(ChildStore::default()))
+}
+
+pub fn spawn_handle(
+	cmd: &str,
+	args: &[String],
+	shell: bool,
+	cwd: Option<&str>,
+) -> Result<(u64, u32), String> {
+	let mut command = if shell {
+		let mut c = Command::new("/bin/sh");
+		let full = if args.is_empty() {
+			cmd.to_owned()
+		} else {
+			format!("{cmd} {}", args.join(" "))
+		};
+		c.arg("-c").arg(full);
+		c
+	} else {
+		let mut c = Command::new(cmd);
+		c.args(args);
+		c
+	};
+	if let Some(dir) = cwd {
+		if !dir.is_empty() {
+			command.current_dir(dir);
+		}
+	}
+	command
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	let child = command
+		.spawn()
+		.map_err(|e| format!("Error: spawn {cmd}: {e}"))?;
+	let pid = child.id();
+	let mut s = store().lock().unwrap();
+	s.next_id += 1;
+	let id = s.next_id;
+	s.children.insert(id, child);
+	Ok((id, pid))
+}
+
+pub fn read_child_stdout(id: u64) -> Result<Vec<u8>, String> {
+	let mut s = store().lock().unwrap();
+	let child = s
+		.children
+		.get_mut(&id)
+		.ok_or_else(|| format!("Error: invalid child handle {id}"))?;
+	let mut out = Vec::new();
+	if let Some(ref mut stdout) = child.stdout {
+		stdout
+			.read_to_end(&mut out)
+			.map_err(|e| format!("Error: read stdout: {e}"))?;
+	}
+	Ok(out)
+}
+
+pub fn wait_child(id: u64) -> Result<i32, String> {
+	let mut child = {
+		let mut s = store().lock().unwrap();
+		s.children
+			.remove(&id)
+			.ok_or_else(|| format!("Error: invalid child handle {id}"))?
+	};
+	let status = child.wait().map_err(|e| format!("Error: wait: {e}"))?;
+	Ok(status.code().unwrap_or(-1))
+}
+
+pub fn spawn_sync(
+	cmd: &str,
+	args: &[String],
+	shell: bool,
+	cwd: Option<&str>,
+	input: Option<&[u8]>,
+	encoding: Option<&str>,
+) -> Result<JsVal, String> {
+	let mut command = if shell {
+		let mut c = Command::new("/bin/sh");
+		let full = if args.is_empty() {
+			cmd.to_owned()
+		} else {
+			format!("{cmd} {}", args.join(" "))
+		};
+		c.arg("-c").arg(full);
+		c
+	} else {
+		let mut c = Command::new(cmd);
+		c.args(args);
+		c
+	};
+
+	if let Some(dir) = cwd {
+		if !dir.is_empty() {
+			command.current_dir(dir);
+		}
+	}
+
+	command.stdout(Stdio::piped()).stderr(Stdio::piped());
+	if input.is_some() {
+		command.stdin(Stdio::piped());
+	}
+
+	let output = if let Some(stdin_bytes) = input {
+		let mut child = command
+			.spawn()
+			.map_err(|e| format!("Error: spawn {cmd} ENOENT/failed: {e}"))?;
+		if let Some(mut stdin) = child.stdin.take() {
+			use std::io::Write;
+			let _ = stdin.write_all(stdin_bytes);
+		}
+		child
+			.wait_with_output()
+			.map_err(|e| format!("Error: wait_with_output {cmd}: {e}"))?
+	} else {
+		command
+			.output()
+			.map_err(|e| format!("Error: spawn {cmd}: {e}"))?
+	};
+
+	let stdout = match encoding {
+		Some(enc) if !enc.is_empty() && enc != "buffer" => {
+			crate::node::buffer::decode_bytes(&output.stdout, enc)
+		}
+		_ => JsVal::Bytes(output.stdout),
+	};
+	let stderr = match encoding {
+		Some(enc) if !enc.is_empty() && enc != "buffer" => {
+			crate::node::buffer::decode_bytes(&output.stderr, enc)
+		}
+		_ => JsVal::Bytes(output.stderr),
+	};
+	let status = output.status.code().unwrap_or(-1);
+	let mut m = BTreeMap::new();
+	m.insert("status".to_owned(), JsVal::Number(status as f64));
+	m.insert("stdout".to_owned(), stdout);
+	m.insert("stderr".to_owned(), stderr);
+	m.insert("pid".to_owned(), JsVal::Number(0.0));
+	m.insert("signal".to_owned(), JsVal::Null);
+	Ok(JsVal::Object(m))
+}
+
+pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
+	match method {
+		"spawn" => {
+			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let cmd_args: Vec<String> = args
+				.get(1)
+				.and_then(JsVal::as_array)
+				.map(|arr| arr.iter().map(JsVal::as_str_lossy).collect())
+				.unwrap_or_default();
+			let opts = args.get(2);
+			let shell = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("shell"))
+				.is_some_and(JsVal::is_truthy);
+			let cwd = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("cwd"))
+				.map(JsVal::as_str_lossy);
+			let (id, pid) = spawn_handle(&cmd, &cmd_args, shell, cwd.as_deref())?;
+			Ok(JsVal::obj_from_pairs([
+				("__child_id", JsVal::Number(id as f64)),
+				("pid", JsVal::Number(pid as f64)),
+			]))
+		}
+		"readStdout" => {
+			let id = args.first().map(|v| match v {
+				JsVal::Number(n) => *n as u64,
+				JsVal::Object(m) => m.get("__child_id").map(JsVal::as_i64).unwrap_or(0) as u64,
+				_ => 0,
+			}).unwrap_or(0);
+			let bytes = read_child_stdout(id)?;
+			Ok(JsVal::Bytes(bytes))
+		}
+		"wait" => {
+			let id = args.first().map(|v| match v {
+				JsVal::Number(n) => *n as u64,
+				JsVal::Object(m) => m.get("__child_id").map(JsVal::as_i64).unwrap_or(0) as u64,
+				_ => 0,
+			}).unwrap_or(0);
+			Ok(JsVal::Number(wait_child(id)? as f64))
+		}
+		"spawnSync" | "execFileSync" => {
+			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let cmd_args: Vec<String> = args
+				.get(1)
+				.and_then(JsVal::as_array)
+				.map(|arr| arr.iter().map(JsVal::as_str_lossy).collect())
+				.unwrap_or_default();
+			let opts = args.get(2);
+			let shell = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("shell"))
+				.is_some_and(JsVal::is_truthy);
+			let cwd = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("cwd"))
+				.map(JsVal::as_str_lossy);
+			let enc = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("encoding"))
+				.map(JsVal::as_str_lossy);
+			let input = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("input"))
+				.map(JsVal::as_bytes);
+			let res = spawn_sync(&cmd, &cmd_args, shell, cwd.as_deref(), input.as_deref(), enc.as_deref())?;
+			if method == "execFileSync" {
+				let status = res.get("status").as_i64();
+				if status != 0 {
+					return Err(format!("Error: Command failed: {cmd} (exit {status})"));
+				}
+				Ok(res.get("stdout"))
+			} else {
+				Ok(res)
+			}
+		}
+		"execSync" | "exec" => {
+			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let opts = args.get(1);
+			let cwd = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("cwd"))
+				.map(JsVal::as_str_lossy);
+			let enc = opts
+				.and_then(JsVal::as_object)
+				.and_then(|m| m.get("encoding"))
+				.map(JsVal::as_str_lossy);
+			let res = spawn_sync(&cmd, &[], true, cwd.as_deref(), None, enc.as_deref())?;
+			let status = res.get("status").as_i64();
+			if status != 0 {
+				return Err(format!("Error: Command failed: {cmd} (exit {status})"));
+			}
+			Ok(res.get("stdout"))
+		}
+		other => Err(format!("TypeError: child_process.{other} is not a function")),
+	}
+}

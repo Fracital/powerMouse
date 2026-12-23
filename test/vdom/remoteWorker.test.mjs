@@ -941,3 +941,127 @@ test('WorkerPool.evictDeadSlot clears tab record so re-acquire succeeds', async 
 		pool.dispose();
 	}
 });
+
+test('RemoteWorkerClient preserves binary WS_EVENT and resource ArrayBuffer payloads over postMessage', async () => {
+	const received = [];
+	const rwHttpServer = createServer((_req, res) => {
+		res.writeHead(404);
+		res.end();
+	});
+	const wss = new WebSocketServer({ noServer: true });
+	wss.on('connection', (ws) => {
+		ws.on('message', (raw, isBinary) => {
+			received.push({ raw, isBinary });
+		});
+	});
+	rwHttpServer.on('upgrade', (req, socket, head) => {
+		wss.handleUpgrade(req, socket, head, (ws) => {
+			wss.emit('connection', ws, req);
+		});
+	});
+
+	const rwBase = await listenServer(rwHttpServer);
+	const rwWsUrl = rwBase.replace(/^http:/, 'ws:') + '/_rw';
+	const expectedBytes = new Uint8Array([
+		0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x42, 0x13,
+	]);
+
+	let client;
+	try {
+		client = new rwClient.RemoteWorkerClient(rwWsUrl, {
+			sessionId: 'binary-ws-event-test',
+			WebSocketImpl: WebSocket,
+		});
+
+		// 1. Pre-encoded WIRE_OP.WS_EVENT frame (ShadowFrame.sendWsEventToWorker path).
+		const ab1 = expectedBytes.slice().buffer;
+		const encodedFrame = wire.encodeWireFrame(wire.WIRE_OP.WS_EVENT, {
+			type: 'message',
+			wsId: 1,
+			data: ab1,
+		});
+		client.postMessage(encodedFrame, [encodedFrame]);
+
+		// 2. Plain object with ArrayBuffer (RemoteWorkerClient.postMessage fallback).
+		const ab2 = expectedBytes.slice().buffer;
+		client.postMessage(
+			{
+				opcode: wire.WIRE_OP.WS_EVENT,
+				tabId: 'tab-ws-bin',
+				type: 'message',
+				wsId: 2,
+				data: ab2,
+			},
+			[ab2],
+		);
+
+		// 3. Tab-wrapped plain object with ArrayBufferView (Uint8Array).
+		const u8 = expectedBytes.slice();
+		client.postMessage({
+			__stompTabId: 'tab-ws-bin',
+			data: {
+				opcode: wire.WIRE_OP.WS_EVENT,
+				tabId: 'tab-ws-bin',
+				type: 'message',
+				wsId: 3,
+				data: u8,
+			},
+		});
+
+		// 4. Plain object carrying binary bytes field (FETCH_RESOURCE_RESULT).
+		const ab4 = expectedBytes.slice().buffer;
+		client.postMessage(
+			{
+				type: 'FETCH_RESOURCE_RESULT',
+				kind: 'FETCH_RESOURCE_RESULT',
+				requestId: 99,
+				ok: true,
+				bytes: ab4,
+			},
+			[ab4],
+		);
+
+		const deadline = Date.now() + 3000;
+		while (received.length < 4 && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		assert.equal(received.length, 4, 'expected all 4 binary frames on server');
+
+		for (let i = 0; i < 4; i++) {
+			assert.equal(
+				received[i].isBinary,
+				true,
+				`frame ${i} must arrive as binary, not JSON text`,
+			);
+			const buf = toArrayBuffer(received[i].raw);
+			assert.ok(buf, `frame ${i} must convert to ArrayBuffer`);
+			const decoded = wire.decodeWireFrame(buf);
+			if (i < 3) {
+				assert.equal(decoded.opcode, wire.WIRE_OP.WS_EVENT);
+				assert.equal(decoded.payload.type, 'message');
+				assert.equal(decoded.payload.wsId, i + 1);
+				assert.ok(
+					decoded.payload.data instanceof Uint8Array,
+					`frame ${i} payload.data must be Uint8Array, not {}`,
+				);
+				assert.deepEqual(
+					Array.from(decoded.payload.data),
+					Array.from(expectedBytes),
+				);
+			} else {
+				assert.equal(decoded.opcode, wire.WIRE_OP.CUSTOM);
+				assert.equal(decoded.payload.type, 'FETCH_RESOURCE_RESULT');
+				assert.equal(decoded.payload.requestId, 99);
+				assert.ok(decoded.payload.bytes instanceof Uint8Array);
+				assert.deepEqual(
+					Array.from(decoded.payload.bytes),
+					Array.from(expectedBytes),
+				);
+			}
+		}
+	} finally {
+		client?.terminate();
+		wss.close();
+		await closeServer(rwHttpServer);
+	}
+});

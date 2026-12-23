@@ -1,0 +1,180 @@
+# Build native js2wasm binaries and publish a stable @sysce/js2wasm release
+# under the npm dist-tag `latest` when a tag matching `js2wasm-v*` is pushed
+# (or on manual workflow_dispatch).
+#
+# Authenticates via npm trusted publishing (OIDC, id-token: write). Configure
+# Fracital/powerMouse and js2wasm-release.yml as a trusted publisher for
+# @sysce/js2wasm on npmjs.com.
+
+name: js2wasm Release
+
+on:
+  push:
+    tags:
+      - 'js2wasm-v*'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: js2wasm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: verify version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Check Cargo.toml and tag version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo_version="$(node npm/js2wasm/scripts/version.mjs)"
+          if [ "$EVENT" = push ]; then
+            tag_version="${REF_NAME#js2wasm-v}"
+            if [ "$cargo_version" != "$tag_version" ]; then
+              echo "::error::tag $REF_NAME ($tag_version) does not match rust/js2wasm_cli/Cargo.toml ($cargo_version)"
+              exit 1
+            fi
+          fi
+          echo "version=$cargo_version" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.platform_key }}
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            platform_key: linux-x64
+            ext: ''
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            platform_key: linux-arm64
+            ext: ''
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            platform_key: darwin-x64
+            ext: ''
+          - target: aarch64-apple-darwin
+            os: macos-15
+            platform_key: darwin-arm64
+            ext: ''
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            platform_key: win32-x64
+            ext: '.exe'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build js2wasm_cli
+        shell: bash
+        run: cargo build --release --manifest-path rust/js2wasm_cli/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Verify binary version
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          got="$("rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}" --version | tr -d '\r')"
+          expected="v20.0.0-js2wasm-${VERSION}"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::binary reported '$got', expected '$expected'"
+            exit 1
+          fi
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p staged
+          cp "rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}" "staged/js2wasm${{ matrix.ext }}"
+
+      - uses: actions/upload-artifact@v4.4.3
+        with:
+          name: js2wasm-${{ matrix.platform_key }}
+          path: staged/js2wasm${{ matrix.ext }}
+          if-no-files-found: error
+
+  publish:
+    name: publish @sysce/js2wasm@latest
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Do not pass registry-url: setup-node writes a placeholder _authToken
+      # into .npmrc that disables OIDC trusted publishing.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Trusted publishing requires npm 11.5.1 or newer.
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@11
+
+      - uses: actions/download-artifact@v4.1.8
+        with:
+          path: artifacts
+
+      - name: Stage binaries and sync version
+        run: |
+          set -euo pipefail
+          node npm/js2wasm/scripts/version.mjs --sync "$VERSION"
+          cp LICENSE npm/js2wasm/LICENSE
+          cp rust/js2wasm_cli/NODE_PARITY.md npm/js2wasm/NODE_PARITY.md
+          node npm/js2wasm/scripts/stage-binary.mjs --target linux-x64 --from artifacts/js2wasm-linux-x64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target linux-arm64 --from artifacts/js2wasm-linux-arm64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target darwin-x64 --from artifacts/js2wasm-darwin-x64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target darwin-arm64 --from artifacts/js2wasm-darwin-arm64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target win32-x64 --from artifacts/js2wasm-win32-x64/js2wasm.exe
+
+      - name: Smoke test launcher
+        run: |
+          set -euo pipefail
+          got="$(node npm/js2wasm/bin/js2wasm.js --version)"
+          test "$got" = "v20.0.0-js2wasm-${VERSION}"
+          test "$(node npm/js2wasm/bin/js2wasm.js -p '6 * 7')" = "42"
+
+      - name: Publish @sysce/js2wasm@latest
+        working-directory: npm/js2wasm
+        run: |
+          set -euo pipefail
+          if npm view "@sysce/js2wasm@${VERSION}" version >/dev/null 2>&1; then
+            echo "@sysce/js2wasm@${VERSION} is already published, skipping"
+            exit 0
+          fi
+          npm publish --provenance --access public --tag latest
+          echo "::notice::published @sysce/js2wasm@${VERSION}"

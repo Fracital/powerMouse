@@ -1997,7 +1997,11 @@ export class ViewportHost {
 			this.pendingShadowSheetRescopes.clear();
 			return;
 		}
+		// While renderBlocked is true the page has not revealed yet, so drain
+		// all queued initial stylesheets in one pass instead of splitting them
+		// across frames and risking a half-styled reveal (CLS).
 		const deadline =
+			!this.renderBlocked &&
 			typeof performance !== 'undefined' &&
 			typeof performance.now === 'function'
 				? performance.now() + 8

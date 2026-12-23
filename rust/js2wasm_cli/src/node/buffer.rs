@@ -1,0 +1,276 @@
+//! `node:buffer` implementation: real `Buffer` encoding/decoding for
+//! utf8, base64, base64url, hex, ascii, latin1/binary plus binary read/write,
+//! `swap16`/`swap32`, `slice`/`subarray`, `copy`, `fill`, `indexOf`, `includes`.
+
+use base64::Engine;
+
+use crate::value::JsVal;
+
+pub const POOL_SIZE: usize = 8192;
+
+pub fn encode_string(input: &str, encoding: &str) -> Vec<u8> {
+	match encoding.to_ascii_lowercase().as_str() {
+		"hex" => hex::decode(input.trim()).unwrap_or_default(),
+		"base64" => base64::engine::general_purpose::STANDARD
+			.decode(input.trim())
+			.unwrap_or_default(),
+		"base64url" => base64::engine::general_purpose::URL_SAFE_NO_PAD
+			.decode(input.trim().trim_end_matches('='))
+			.unwrap_or_default(),
+		"latin1" | "binary" | "ascii" => input.chars().map(|c| (c as u32 & 0xff) as u8).collect(),
+		_ => input.as_bytes().to_vec(),
+	}
+}
+
+pub fn decode_bytes(bytes: &[u8], encoding: &str) -> JsVal {
+	let s = match encoding.to_ascii_lowercase().as_str() {
+		"hex" => hex::encode(bytes),
+		"base64" => base64::engine::general_purpose::STANDARD.encode(bytes),
+		"base64url" => base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
+		"ascii" => bytes.iter().map(|&b| (b & 0x7f) as char).collect(),
+		"latin1" | "binary" => bytes.iter().map(|&b| b as char).collect(),
+		_ => String::from_utf8_lossy(bytes).into_owned(),
+	};
+	JsVal::Str(s)
+}
+
+pub fn buffer_from(val: &JsVal, encoding: &str) -> Vec<u8> {
+	match val {
+		JsVal::Str(s) => encode_string(s, encoding),
+		JsVal::Bytes(b) => b.clone(),
+		JsVal::Array(items) => items.iter().map(|v| (v.as_i64() & 0xff) as u8).collect(),
+		_ => val.as_bytes(),
+	}
+}
+
+pub fn byte_length(val: &JsVal, encoding: &str) -> usize {
+	match val {
+		JsVal::Str(s) => encode_string(s, encoding).len(),
+		JsVal::Bytes(b) => b.len(),
+		JsVal::Array(items) => items.len(),
+		_ => val.as_bytes().len(),
+	}
+}
+
+pub fn swap16(bytes: &mut [u8]) -> Result<(), String> {
+	if !bytes.len().is_multiple_of(2) {
+		return Err("RangeError: Buffer size must be a multiple of 16-bits".to_owned());
+	}
+	for chunk in bytes.chunks_exact_mut(2) {
+		chunk.swap(0, 1);
+	}
+	Ok(())
+}
+
+pub fn swap32(bytes: &mut [u8]) -> Result<(), String> {
+	if !bytes.len().is_multiple_of(4) {
+		return Err("RangeError: Buffer size must be a multiple of 32-bits".to_owned());
+	}
+	for chunk in bytes.chunks_exact_mut(4) {
+		chunk.reverse();
+	}
+	Ok(())
+}
+
+pub fn read_uint16_le(bytes: &[u8], off: usize) -> Result<u16, String> {
+	let s = bytes.get(off..off + 2).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(u16::from_le_bytes([s[0], s[1]]))
+}
+
+pub fn read_uint16_be(bytes: &[u8], off: usize) -> Result<u16, String> {
+	let s = bytes.get(off..off + 2).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(u16::from_be_bytes([s[0], s[1]]))
+}
+
+pub fn read_uint32_le(bytes: &[u8], off: usize) -> Result<u32, String> {
+	let s = bytes.get(off..off + 4).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub fn read_uint32_be(bytes: &[u8], off: usize) -> Result<u32, String> {
+	let s = bytes.get(off..off + 4).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub fn read_float_le(bytes: &[u8], off: usize) -> Result<f32, String> {
+	let s = bytes.get(off..off + 4).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub fn swap64(bytes: &mut [u8]) -> Result<(), String> {
+	if !bytes.len().is_multiple_of(8) {
+		return Err("RangeError: Buffer size must be a multiple of 64-bits".to_owned());
+	}
+	for chunk in bytes.chunks_exact_mut(8) {
+		chunk.reverse();
+	}
+	Ok(())
+}
+
+pub fn read_double_le(bytes: &[u8], off: usize) -> Result<f64, String> {
+	let s = bytes.get(off..off + 8).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+pub fn read_double_be(bytes: &[u8], off: usize) -> Result<f64, String> {
+	let s = bytes.get(off..off + 8).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(f64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+pub fn write_uint8(bytes: &mut [u8], value: u8, off: usize) -> Result<usize, String> {
+	let slot = bytes.get_mut(off).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	*slot = value;
+	Ok(off + 1)
+}
+
+pub fn write_uint16_le(bytes: &mut [u8], value: u16, off: usize) -> Result<usize, String> {
+	let s = bytes.get_mut(off..off + 2).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	s.copy_from_slice(&value.to_le_bytes());
+	Ok(off + 2)
+}
+
+pub fn write_uint32_le(bytes: &mut [u8], value: u32, off: usize) -> Result<usize, String> {
+	let s = bytes.get_mut(off..off + 4).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	s.copy_from_slice(&value.to_le_bytes());
+	Ok(off + 4)
+}
+
+pub fn read_float_be(bytes: &[u8], off: usize) -> Result<f32, String> {
+	let s = bytes.get(off..off + 4).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+	Ok(f32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub fn index_of(haystack: &[u8], needle: &[u8], offset: usize) -> i64 {
+	if needle.is_empty() {
+		return offset.min(haystack.len()) as i64;
+	}
+	if offset >= haystack.len() || needle.len() > haystack.len() - offset {
+		return -1;
+	}
+	haystack[offset..]
+		.windows(needle.len())
+		.position(|w| w == needle)
+		.map(|p| (offset + p) as i64)
+		.unwrap_or(-1)
+}
+
+pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
+	match method {
+		"poolSize" => Ok(JsVal::Number(POOL_SIZE as f64)),
+		"from" => {
+			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
+			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
+			Ok(JsVal::Bytes(buffer_from(&v, &enc)))
+		}
+		"alloc" | "allocUnsafe" => {
+			let size = args.first().map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			let fill = args.get(1).map(|v| (v.as_i64() & 0xff) as u8).unwrap_or(0);
+			Ok(JsVal::Bytes(vec![fill; size]))
+		}
+		"concat" => {
+			let mut out = Vec::new();
+			if let Some(JsVal::Array(list)) = args.first() {
+				for item in list {
+					out.extend_from_slice(&item.as_bytes());
+				}
+			}
+			if let Some(JsVal::Number(n)) = args.get(1) {
+				out.truncate((*n).max(0.0) as usize);
+			}
+			Ok(JsVal::Bytes(out))
+		}
+		"byteLength" => {
+			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
+			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
+			Ok(JsVal::Number(byte_length(&v, &enc) as f64))
+		}
+		"isBuffer" => Ok(JsVal::Bool(matches!(args.first(), Some(JsVal::Bytes(_))))),
+		"compare" => {
+			let a = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let ord = match a.cmp(&b) {
+				std::cmp::Ordering::Less => -1.0,
+				std::cmp::Ordering::Equal => 0.0,
+				std::cmp::Ordering::Greater => 1.0,
+			};
+			Ok(JsVal::Number(ord))
+		}
+		"toString" => {
+			let bytes = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
+			Ok(decode_bytes(&bytes, &enc))
+		}
+		"equals" => {
+			let a = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			Ok(JsVal::Bool(a == b))
+		}
+		"slice" | "subarray" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let len = b.len() as i64;
+			let start = args.get(1).map(JsVal::as_i64).unwrap_or(0);
+			let end = args.get(2).map(JsVal::as_i64).unwrap_or(len);
+			let s = if start < 0 { (len + start).max(0) } else { start.min(len) } as usize;
+			let e = if end < 0 { (len + end).max(0) } else { end.min(len) } as usize;
+			Ok(JsVal::Bytes(if s < e { b[s..e].to_vec() } else { Vec::new() }))
+		}
+		"indexOf" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let n = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(2).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(index_of(&b, &n, off) as f64))
+		}
+		"includes" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let n = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			Ok(JsVal::Bool(index_of(&b, &n, 0) >= 0))
+		}
+		"swap16" => {
+			let mut b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			swap16(&mut b)?;
+			Ok(JsVal::Bytes(b))
+		}
+		"swap32" => {
+			let mut b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			swap32(&mut b)?;
+			Ok(JsVal::Bytes(b))
+		}
+		"readUInt8" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			let v = *b.get(off).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
+			Ok(JsVal::Number(v as f64))
+		}
+		"readUInt16LE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_uint16_le(&b, off)? as f64))
+		}
+		"readUInt16BE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_uint16_be(&b, off)? as f64))
+		}
+		"readUInt32LE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_uint32_le(&b, off)? as f64))
+		}
+		"readUInt32BE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_uint32_be(&b, off)? as f64))
+		}
+		"readFloatLE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_float_le(&b, off)? as f64))
+		}
+		"readFloatBE" => {
+			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
+			Ok(JsVal::Number(read_float_be(&b, off)? as f64))
+		}
+		other => Err(format!("TypeError: Buffer.{other} is not a function")),
+	}
+}

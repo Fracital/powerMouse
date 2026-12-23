@@ -1,0 +1,1653 @@
+//! Per-session Wasmtime (Cranelift) WebAssembly runtime and guest JS `WebAssembly`
+//! bridge for `js2wasm_runner`.
+//!
+//! Security model (enforced per `Js2wasmSession`, never shared globally):
+//! - W^X: Wasmtime's Cranelift JIT allocates code pages RW, writes machine code,
+//!   flushes icache, and flips to RX before execution (never writable+executable).
+//! - Deterministic CPU budget: `Config::consume_fuel(true)` + `Store::set_fuel`.
+//! - External termination / wall-clock abort: `Config::epoch_interruption(true)` +
+//!   `Store::set_epoch_deadline`, wired directly to `Js2wasmSession::terminate()`
+//!   and `TerminateHandle::terminate()` via this session's own `wasmtime::Engine`.
+//! - Memory / table / instance caps: `StoreLimitsBuilder` attached to each
+//!   session's `Store` via `Store::limiter`, preventing a guest from allocating
+//!   the 4 GiB Wasm maximum on a shared multi-tenant edge host.
+//! - Multi-tenant safety: `Config::wasm_threads(false)` keeps shared memory off
+//!   by default while enabling `wasm_simd`, `wasm_bulk_memory`,
+//!   `wasm_reference_types`, and `wasm_multi_value`.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+
+use wasmtime::{
+	Config, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Memory, MemoryType,
+	Module, Mutability, OptLevel, Ref, Store, StoreLimits, StoreLimitsBuilder, Table, TableType,
+	Trap, Val, ValType,
+};
+
+use crate::Js2wasmSession;
+use crate::runtime::{
+	HDR_HEAP_PTR, HEAP_TAG_ARRAYBUF, JsError, STATIC_DATA_START, TAG_HI_ARRAYBUF, TAG_HI_STR,
+	TRAP_TERMINATED, VAL_FALSE, VAL_TRUE, VAL_UNDEF, VmContext, WASM_PAGE_SIZE, alloc_js_str,
+	decode_binary_arg, decode_json_to_val, encode_val_json, format_js_val,
+	parse_json_array_elements,
+};
+
+/// Default per-session deterministic fuel budget (~500M Wasm instructions per top-level call).
+pub const DEFAULT_WASM_FUEL_BUDGET: u64 = 500_000_000;
+/// Default per-session linear memory ceiling (64 MiB = 1024 Wasm pages).
+pub const DEFAULT_WASM_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+/// Default per-session table element cap.
+pub const DEFAULT_WASM_MAX_TABLE_ELEMENTS: usize = 10_000;
+/// Default per-session live instance cap.
+pub const DEFAULT_WASM_MAX_INSTANCES: usize = 32;
+/// Default per-session live table cap.
+pub const DEFAULT_WASM_MAX_TABLES: usize = 16;
+/// Default per-session live memory cap.
+pub const DEFAULT_WASM_MAX_MEMORIES: usize = 8;
+/// Default per-session epoch deadline (1 tick; `session.terminate()` bumps epoch by 1).
+pub const DEFAULT_WASM_EPOCH_DEADLINE: u64 = 1;
+
+/// Per-session resource and execution limits for guest WebAssembly execution.
+#[derive(Debug, Clone)]
+pub struct WasmLimits {
+	pub fuel_budget: u64,
+	pub max_memory_bytes: usize,
+	pub max_table_elements: usize,
+	pub max_instances: usize,
+	pub max_tables: usize,
+	pub max_memories: usize,
+	pub epoch_deadline: u64,
+}
+
+impl Default for WasmLimits {
+	fn default() -> Self {
+		Self {
+			fuel_budget: DEFAULT_WASM_FUEL_BUDGET,
+			max_memory_bytes: DEFAULT_WASM_MAX_MEMORY_BYTES,
+			max_table_elements: DEFAULT_WASM_MAX_TABLE_ELEMENTS,
+			max_instances: DEFAULT_WASM_MAX_INSTANCES,
+			max_tables: DEFAULT_WASM_MAX_TABLES,
+			max_memories: DEFAULT_WASM_MAX_MEMORIES,
+			epoch_deadline: DEFAULT_WASM_EPOCH_DEADLINE,
+		}
+	}
+}
+
+struct WasmStoreData {
+	limits: StoreLimits,
+}
+
+/// Guest-side JS prelude installed into each `Js2wasmSession` before running any
+/// script that references `WebAssembly`. Matches the V8 `globalThis.WebAssembly`
+/// shape wrapped by `native/stomp-remote-worker/rw_bootstrap.js:1121-1189`.
+pub const WEBASSEMBLY_PRELUDE_JS: &str = r#"
+if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
+	function CompileError(msg) {
+		this.name = "CompileError";
+		this.message = msg || "";
+	}
+	function LinkError(msg) {
+		this.name = "LinkError";
+		this.message = msg || "";
+	}
+	function RuntimeError(msg) {
+		this.name = "RuntimeError";
+		this.message = msg || "";
+	}
+
+	const __wasm_imp_list = [null];
+	const __wasm_mem_objs = [];
+	function syncWasmMemories() {
+		for (let i = 0; i < __wasm_mem_objs.length; i = i + 1) {
+			const m = __wasm_mem_objs[i];
+			const cur = __wasm_memory_byte_len(m.__wasm_mem_id);
+			if (cur !== m.__wasm_last_len) {
+				m.buffer = __wasm_memory_buffer(m.__wasm_mem_id);
+				m.__wasm_last_len = cur;
+			}
+		}
+	}
+	globalThis.__wasm_dispatch_import = function(cbId, a0, a1, a2, a3, a4) {
+		const fn = __wasm_imp_list[cbId];
+		return fn(a0, a1, a2, a3, a4);
+	};
+
+	function makePromise(ok, val) {
+		return {
+			then: function(onOk, onErr) {
+				if (ok) {
+					if (typeof onOk === "function") {
+						try {
+							return makePromise(true, onOk(val));
+						} catch (e) {
+							return makePromise(false, e);
+						}
+					}
+					return makePromise(true, val);
+				} else {
+					if (typeof onErr === "function") {
+						try {
+							return makePromise(true, onErr(val));
+						} catch (e) {
+							return makePromise(false, e);
+						}
+					}
+					return makePromise(false, val);
+				}
+			},
+			catch: function(onErr) {
+				if (!ok && typeof onErr === "function") {
+					try {
+						return makePromise(true, onErr(val));
+					} catch (e) {
+						return makePromise(false, e);
+					}
+				}
+				return makePromise(ok, val);
+			}
+		};
+	}
+
+	function parseExports(raw) {
+		const out = [];
+		if (!raw || raw.length === 0) return out;
+		const lines = raw.split("\n");
+		for (let i = 0; i < lines.length; i = i + 1) {
+			const line = lines[i];
+			if (!line) continue;
+			const parts = line.split("\t");
+			out.push({
+				name: parts[0],
+				kind: parts[1],
+				params: Number(parts[2])
+			});
+		}
+		return out;
+	}
+
+	function parseImports(raw) {
+		const out = [];
+		if (!raw || raw.length === 0) return out;
+		const lines = raw.split("\n");
+		for (let i = 0; i < lines.length; i = i + 1) {
+			const line = lines[i];
+			if (!line) continue;
+			const parts = line.split("\t");
+			out.push({
+				module: parts[0],
+				name: parts[1],
+				kind: parts[2]
+			});
+		}
+		return out;
+	}
+
+	function WasmMemory(descOrId, isExisting) {
+		let memId = 0;
+		if (isExisting === true) {
+			memId = descOrId;
+		} else {
+			const initPages = descOrId && typeof descOrId.initial === "number" ? descOrId.initial : 0;
+			const hasMax = descOrId && typeof descOrId.maximum === "number";
+			const maxPages = hasMax ? descOrId.maximum : -1;
+			memId = __wasm_memory_new(initPages, maxPages);
+		}
+		this.__wasm_mem_id = memId;
+		this.buffer = __wasm_memory_buffer(memId);
+		this.__wasm_last_len = this.buffer.byteLength;
+		__wasm_mem_objs.push(this);
+		const selfMem = this;
+		this.grow = function(delta) {
+			const prev = __wasm_memory_grow(memId, delta);
+			selfMem.buffer = __wasm_memory_buffer(memId);
+			selfMem.__wasm_last_len = selfMem.buffer.byteLength;
+			return prev;
+		};
+	}
+
+	function WasmTable(descOrId, isExisting) {
+		let tblId = 0;
+		if (isExisting === true) {
+			tblId = descOrId;
+		} else {
+			const initLen = descOrId && typeof descOrId.initial === "number" ? descOrId.initial : 0;
+			const hasMax = descOrId && typeof descOrId.maximum === "number";
+			const maxLen = hasMax ? descOrId.maximum : -1;
+			tblId = __wasm_table_new(initLen, maxLen);
+		}
+		this.__wasm_table_id = tblId;
+		this.length = __wasm_table_size(tblId);
+		const selfTbl = this;
+		this.grow = function(delta) {
+			const prev = __wasm_table_grow(tblId, delta);
+			selfTbl.length = __wasm_table_size(tblId);
+			return prev;
+		};
+		this.get = function(idx) {
+			return __wasm_table_get(tblId, idx);
+		};
+		this.set = function(idx, val) {
+			__wasm_table_set(tblId, idx, val);
+		};
+	}
+
+	function WasmGlobal(descOrId, valOrExisting) {
+		let glbId = 0;
+		if (valOrExisting === "__existing__") {
+			glbId = descOrId;
+		} else {
+			const vtype = descOrId && descOrId.value ? descOrId.value : "i32";
+			const mutFlag = descOrId && descOrId.mutable ? 1 : 0;
+			const initVal = typeof valOrExisting === "number" ? valOrExisting : 0;
+			glbId = __wasm_global_new(JSON.stringify([vtype, mutFlag, initVal]));
+		}
+		this.__wasm_global_id = glbId;
+		this.value = __wasm_global_get(glbId);
+	}
+
+	function WasmModule(bytes) {
+		this.__wasm_mod_id = __wasm_compile(bytes);
+	}
+	WasmModule.exports = function(mod) {
+		return parseExports(__wasm_module_exports(mod.__wasm_mod_id));
+	};
+	WasmModule.imports = function(mod) {
+		return parseImports(__wasm_module_imports(mod.__wasm_mod_id));
+	};
+	WasmModule.customSections = function(mod, name) {
+		return [];
+	};
+
+	function makeExportFn(instId, name, arity) {
+		function invoke(payload) {
+			const r = __wasm_call_export(payload);
+			syncWasmMemories();
+			return r;
+		}
+		if (arity === 0) {
+			return function() { return invoke(JSON.stringify([instId, name])); };
+		}
+		if (arity === 1) {
+			return function(a0) { return invoke(JSON.stringify([instId, name, a0])); };
+		}
+		if (arity === 2) {
+			return function(a0, a1) { return invoke(JSON.stringify([instId, name, a0, a1])); };
+		}
+		if (arity === 3) {
+			return function(a0, a1, a2) { return invoke(JSON.stringify([instId, name, a0, a1, a2])); };
+		}
+		if (arity === 4) {
+			return function(a0, a1, a2, a3) { return invoke(JSON.stringify([instId, name, a0, a1, a2, a3])); };
+		}
+		return function(a0, a1, a2, a3, a4, a5) {
+			return invoke(JSON.stringify([instId, name, a0, a1, a2, a3, a4, a5]));
+		};
+	}
+
+	function WasmInstance(mod, importObject) {
+		const modId = mod.__wasm_mod_id;
+		const imps = parseImports(__wasm_module_imports(modId));
+		const spec = [];
+		for (let i = 0; i < imps.length; i = i + 1) {
+			const imp = imps[i];
+			const ns = importObject ? importObject[imp.module] : undefined;
+			const val = ns ? ns[imp.name] : undefined;
+			if (imp.kind === "function") {
+				if (typeof val !== "function") {
+					throw new LinkError("missing function import " + imp.module + "." + imp.name);
+				}
+				const cbId = __wasm_imp_list.length;
+				__wasm_imp_list.push(val);
+				spec.push([imp.module, imp.name, "function", cbId]);
+			} else if (imp.kind === "memory") {
+				if (!val || typeof val.__wasm_mem_id !== "number") {
+					throw new LinkError("missing memory import " + imp.module + "." + imp.name);
+				}
+				spec.push([imp.module, imp.name, "memory", val.__wasm_mem_id]);
+			} else if (imp.kind === "table") {
+				if (!val || typeof val.__wasm_table_id !== "number") {
+					throw new LinkError("missing table import " + imp.module + "." + imp.name);
+				}
+				spec.push([imp.module, imp.name, "table", val.__wasm_table_id]);
+			} else if (imp.kind === "global") {
+				if (val && typeof val.__wasm_global_id === "number") {
+					spec.push([imp.module, imp.name, "global_id", val.__wasm_global_id]);
+				} else if (typeof val === "number") {
+					spec.push([imp.module, imp.name, "global_val", val]);
+				} else {
+					throw new LinkError("missing global import " + imp.module + "." + imp.name);
+				}
+			}
+		}
+
+		const instId = __wasm_instantiate(modId, JSON.stringify(spec));
+		this.__wasm_inst_id = instId;
+		const exps = parseExports(__wasm_module_exports(modId));
+		const exportObj = {};
+		for (let i = 0; i < exps.length; i = i + 1) {
+			const ex = exps[i];
+			if (ex.kind === "function") {
+				exportObj[ex.name] = makeExportFn(instId, ex.name, ex.params);
+			} else if (ex.kind === "memory") {
+				const memId = __wasm_instance_export_memory(instId, ex.name);
+				exportObj[ex.name] = new WasmMemory(memId, true);
+			} else if (ex.kind === "table") {
+				const tblId = __wasm_instance_export_table(instId, ex.name);
+				exportObj[ex.name] = new WasmTable(tblId, true);
+			} else if (ex.kind === "global") {
+				const glbId = __wasm_instance_export_global(instId, ex.name);
+				exportObj[ex.name] = new WasmGlobal(glbId, "__existing__");
+			}
+		}
+		this.exports = exportObj;
+	}
+
+	globalThis.WebAssembly = {
+		Module: WasmModule,
+		Instance: WasmInstance,
+		Memory: WasmMemory,
+		Table: WasmTable,
+		Global: WasmGlobal,
+		CompileError: CompileError,
+		LinkError: LinkError,
+		RuntimeError: RuntimeError,
+		validate: function(bytes) {
+			return __wasm_validate(bytes);
+		},
+		compile: function(bytes) {
+			try {
+				return makePromise(true, new WasmModule(bytes));
+			} catch (e) {
+				return makePromise(false, e);
+			}
+		},
+		instantiate: function(src, importObject) {
+			try {
+				if (src && typeof src.__wasm_mod_id === "number") {
+					return makePromise(true, new WasmInstance(src, importObject));
+				}
+				const mod = new WasmModule(src);
+				const inst = new WasmInstance(mod, importObject);
+				return makePromise(true, { module: mod, instance: inst });
+			} catch (e) {
+				return makePromise(false, e);
+			}
+		},
+		compileStreaming: function(resp) {
+			return makePromise(false, new CompileError("compileStreaming requires Response"));
+		},
+		instantiateStreaming: function(resp, importObject) {
+			return makePromise(false, new CompileError("instantiateStreaming requires Response"));
+		}
+	};
+}
+"#;
+
+/// Per-session Wasmtime runtime owning an isolated `Engine`, `Store`, and
+/// live Wasm handles (`Module`, `Instance`, `Memory`, `Table`, `Global`).
+pub struct WasmRuntime {
+	engine: Engine,
+	store: Store<WasmStoreData>,
+	limits: WasmLimits,
+	modules: Vec<Module>,
+	instances: Vec<Instance>,
+	memories: Vec<Memory>,
+	/// Maps 1-based `mem_id` -> `(js_arraybuf_addr, byte_len)` in `js2wasm` linear
+	/// memory so `new Uint8Array(mem.buffer)` stays synchronized across Wasm calls.
+	memory_buffers: HashMap<usize, (usize, usize)>,
+	tables: Vec<Table>,
+	globals: Vec<Global>,
+	call_depth: u32,
+}
+
+impl WasmRuntime {
+	pub fn new(limits: WasmLimits) -> Result<Self, String> {
+		let mut config = Config::new();
+		// Security enforcement points:
+		// 1. Deterministic instruction fuel metering (stops infinite loops).
+		config.consume_fuel(true);
+		// 2. Epoch interruption (wired to Js2wasmSession::terminate() / TerminateHandle).
+		config.epoch_interruption(true);
+		// 3. Cranelift JIT with speed optimization (W^X enforced by Wasmtime allocator).
+		config.cranelift_opt_level(OptLevel::Speed);
+		// 4. Web Wasm proposal baseline; shared memory/threads disabled by omitting the `threads` crate feature.
+		config.wasm_simd(true);
+		config.wasm_bulk_memory(true);
+		config.wasm_multi_value(true);
+
+		let engine = Engine::new(&config).map_err(|e| format!("wasmtime Engine::new failed: {e}"))?;
+
+		let store_limits = StoreLimitsBuilder::new()
+			.memory_size(limits.max_memory_bytes)
+			.table_elements(limits.max_table_elements)
+			.instances(limits.max_instances)
+			.tables(limits.max_tables)
+			.memories(limits.max_memories)
+			.build();
+
+		let mut store = Store::new(&engine, WasmStoreData { limits: store_limits });
+		store.limiter(|state| &mut state.limits);
+		store
+			.set_fuel(limits.fuel_budget)
+			.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+		store.set_epoch_deadline(limits.epoch_deadline);
+
+		Ok(Self {
+			engine,
+			store,
+			limits,
+			modules: Vec::new(),
+			instances: Vec::new(),
+			memories: Vec::new(),
+			memory_buffers: HashMap::new(),
+			tables: Vec::new(),
+			globals: Vec::new(),
+			call_depth: 0,
+		})
+	}
+
+	/// Cloneable, `Send + Sync` handle to this session's `Engine` so
+	/// `TerminateHandle::terminate()` can bump only this session's epoch.
+	pub fn engine_handle(&self) -> Engine {
+		self.engine.clone()
+	}
+
+	/// Bump this session's epoch counter to interrupt any in-flight Wasm execution.
+	pub fn increment_epoch(&self) {
+		self.engine.increment_epoch();
+	}
+
+	/// Return this session's configured resource limits.
+	pub fn limits(&self) -> &WasmLimits {
+		&self.limits
+	}
+
+	/// Remaining deterministic fuel in this session's `Store`.
+	pub fn remaining_fuel(&self) -> u64 {
+		self.store.get_fuel().unwrap_or(0)
+	}
+
+	/// Validate raw `.wasm` bytes against this session's Wasmtime engine config.
+	pub fn validate(&self, bytes: &[u8]) -> bool {
+		Module::validate(&self.engine, bytes).is_ok()
+	}
+
+	/// Compile raw `.wasm` bytes via Wasmtime/Cranelift and return a 1-based module id.
+	pub fn compile(&mut self, bytes: &[u8]) -> Result<usize, String> {
+		let module = Module::new(&self.engine, bytes).map_err(|e| format!("{e}"))?;
+		self.modules.push(module);
+		Ok(self.modules.len())
+	}
+
+	/// Return tab-separated lines `name\tkind\tparams` for a compiled module's exports.
+	pub fn module_exports_tsv(&self, mod_id: usize) -> Result<String, String> {
+		let module = self
+			.modules
+			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
+			.ok_or("invalid module id")?;
+		let mut lines = Vec::new();
+		for exp in module.exports() {
+			let (kind, params) = match exp.ty() {
+				ExternType::Func(ft) => ("function", ft.params().len()),
+				ExternType::Memory(_) => ("memory", 0),
+				ExternType::Table(_) => ("table", 0),
+				ExternType::Global(_) => ("global", 0),
+				ExternType::Tag(_) => ("tag", 0),
+			};
+			lines.push(format!("{}\t{kind}\t{params}", exp.name()));
+		}
+		Ok(lines.join("\n"))
+	}
+
+	/// Return tab-separated lines `module\tname\tkind` for a compiled module's imports.
+	pub fn module_imports_tsv(&self, mod_id: usize) -> Result<String, String> {
+		let module = self
+			.modules
+			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
+			.ok_or("invalid module id")?;
+		let mut lines = Vec::new();
+		for imp in module.imports() {
+			let kind = match imp.ty() {
+				ExternType::Func(_) => "function",
+				ExternType::Memory(_) => "memory",
+				ExternType::Table(_) => "table",
+				ExternType::Global(_) => "global",
+				ExternType::Tag(_) => "tag",
+			};
+			lines.push(format!("{}\t{}\t{kind}", imp.module(), imp.name()));
+		}
+		Ok(lines.join("\n"))
+	}
+
+	/// Allocate a standalone `WebAssembly.Memory` subject to this session's `StoreLimits`.
+	pub fn memory_new(&mut self, initial: u32, maximum: Option<u32>) -> Result<usize, String> {
+		let ty = MemoryType::new(initial, maximum).map_err(|e| format!("{e}"))?;
+		let mem = Memory::new(&mut self.store, ty).map_err(|e| format!("{e}"))?;
+		self.memories.push(mem);
+		Ok(self.memories.len())
+	}
+
+	/// Grow a `WebAssembly.Memory` by `delta` pages, subject to `StoreLimits`.
+	pub fn memory_grow(&mut self, mem_id: usize, delta: u64) -> Result<u64, String> {
+		let mem = *self
+			.memories
+			.get(mem_id.checked_sub(1).ok_or("invalid memory id")?)
+			.ok_or("invalid memory id")?;
+		mem.grow(&mut self.store, delta).map_err(|e| format!("{e}"))
+	}
+
+	/// Allocate a standalone `WebAssembly.Table` (funcref) subject to `StoreLimits`.
+	pub fn table_new(&mut self, initial: u32, maximum: Option<u32>) -> Result<usize, String> {
+		let ty =
+			TableType::new(wasmtime::RefType::FUNCREF, initial, maximum).map_err(|e| format!("{e}"))?;
+		let tbl = Table::new(&mut self.store, ty, Ref::Func(None)).map_err(|e| format!("{e}"))?;
+		self.tables.push(tbl);
+		Ok(self.tables.len())
+	}
+
+	pub fn table_size(&self, table_id: usize) -> Result<u64, String> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
+			.ok_or("invalid table id")?;
+		Ok(tbl.size(&self.store))
+	}
+
+	pub fn table_grow(&mut self, table_id: usize, delta: u64) -> Result<u64, String> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
+			.ok_or("invalid table id")?;
+		tbl.grow(&mut self.store, delta, Ref::Func(None))
+			.map_err(|e| format!("{e}"))
+	}
+
+	/// Allocate a standalone `WebAssembly.Global`.
+	pub fn global_new(&mut self, vtype: &str, mutable: bool, init: f64) -> Result<usize, String> {
+		let mutability = if mutable {
+			Mutability::Var
+		} else {
+			Mutability::Const
+		};
+		let (vt, val) = match vtype {
+			"i32" => (ValType::I32, Val::I32(init as i32)),
+			"i64" => (ValType::I64, Val::I64(init as i64)),
+			"f32" => (ValType::F32, Val::F32((init as f32).to_bits())),
+			"f64" => (ValType::F64, Val::F64(init.to_bits())),
+			other => return Err(format!("unsupported global value type '{other}'")),
+		};
+		let g = Global::new(&mut self.store, GlobalType::new(vt, mutability), val)
+			.map_err(|e| format!("{e}"))?;
+		self.globals.push(g);
+		Ok(self.globals.len())
+	}
+
+	pub fn global_get(&mut self, global_id: usize) -> Result<f64, String> {
+		let g = *self
+			.globals
+			.get(global_id.checked_sub(1).ok_or("invalid global id")?)
+			.ok_or("invalid global id")?;
+		Ok(wasm_val_to_f64(&g.get(&mut self.store)))
+	}
+
+	/// Instantiate a compiled module with the provided import spec entries:
+	/// `[module_name, field_name, kind, id_or_val]`.
+	pub fn instantiate(
+		&mut self,
+		mod_id: usize,
+		import_spec_json: &str,
+	) -> Result<usize, (String, String)> {
+		let module = self
+			.modules
+			.get(mod_id.checked_sub(1).ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Module id".to_owned())
+			})?)
+			.ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Module id".to_owned())
+			})?
+			.clone();
+
+		// Parse import spec array: [[mod, name, kind, id], ...]
+		let mut import_map: HashMap<(String, String), (String, f64)> = HashMap::new();
+		if let Some(entries) = parse_json_array_elements(import_spec_json) {
+			for entry in entries {
+				if let Some(fields) = parse_json_array_elements(&entry)
+					&& fields.len() >= 4
+				{
+					let m = unquote_json(&fields[0]);
+					let n = unquote_json(&fields[1]);
+					let k = unquote_json(&fields[2]);
+					let v = fields[3].trim().parse::<f64>().unwrap_or(0.0);
+					import_map.insert((m, n), (k, v));
+				}
+			}
+		}
+
+		let mut externs: Vec<Extern> = Vec::new();
+		for imp in module.imports() {
+			let key = (imp.module().to_owned(), imp.name().to_owned());
+			let Some((kind, id_or_val)) = import_map.get(&key) else {
+				return Err((
+					"LinkError".to_owned(),
+					format!("missing import {}.{}", imp.module(), imp.name()),
+				));
+			};
+			match imp.ty() {
+				ExternType::Func(ft) => {
+					if kind != "function" {
+						return Err((
+							"LinkError".to_owned(),
+							format!("import {}.{} must be a function", imp.module(), imp.name()),
+						));
+					}
+					let cb_id = *id_or_val as u64;
+					let result_types: Vec<ValType> = ft.results().collect();
+					let func = Func::new(&mut self.store, ft, move |_caller, params, results| {
+						let sess_ptr = ACTIVE_WASM_SESSION.get();
+						if sess_ptr.is_null() {
+							return Err(wasmtime::Error::msg(
+								"no active Js2wasmSession for Wasm host import",
+							));
+						}
+						let mut arg_strs = Vec::with_capacity(params.len() + 1);
+						arg_strs.push(cb_id.to_string());
+						for p in params {
+							arg_strs.push(wasm_val_to_json(p));
+						}
+						let args_json = format!("[{}]", arg_strs.join(","));
+						let ret_json = unsafe {
+							(*sess_ptr)
+								.invoke_global_closure_for_wasm("__wasm_dispatch_import", &args_json)
+						}
+						.map_err(wasmtime::Error::msg)?;
+						if !results.is_empty() && !result_types.is_empty() {
+							results[0] = json_to_wasm_val(&ret_json, &result_types[0]);
+						}
+						Ok(())
+					});
+					externs.push(Extern::Func(func));
+				}
+				ExternType::Memory(_) => {
+					let mem_id = *id_or_val as usize;
+					let mem = *self
+						.memories
+						.get(mem_id.checked_sub(1).ok_or_else(|| {
+							("LinkError".to_owned(), "invalid memory import id".to_owned())
+						})?)
+						.ok_or_else(|| {
+							("LinkError".to_owned(), "invalid memory import id".to_owned())
+						})?;
+					externs.push(Extern::Memory(mem));
+				}
+				ExternType::Table(_) => {
+					let tbl_id = *id_or_val as usize;
+					let tbl = *self
+						.tables
+						.get(tbl_id.checked_sub(1).ok_or_else(|| {
+							("LinkError".to_owned(), "invalid table import id".to_owned())
+						})?)
+						.ok_or_else(|| {
+							("LinkError".to_owned(), "invalid table import id".to_owned())
+						})?;
+					externs.push(Extern::Table(tbl));
+				}
+				ExternType::Global(gt) => {
+					if kind == "global_id" {
+						let gid = *id_or_val as usize;
+						let g = *self
+							.globals
+							.get(gid.checked_sub(1).ok_or_else(|| {
+								("LinkError".to_owned(), "invalid global import id".to_owned())
+							})?)
+							.ok_or_else(|| {
+								("LinkError".to_owned(), "invalid global import id".to_owned())
+							})?;
+						externs.push(Extern::Global(g));
+					} else {
+						let val = f64_to_wasm_val(*id_or_val, gt.content());
+						let g = Global::new(&mut self.store, gt, val)
+							.map_err(|e| ("LinkError".to_owned(), format!("{e}")))?;
+						externs.push(Extern::Global(g));
+					}
+				}
+				ExternType::Tag(_) => {
+					return Err((
+						"LinkError".to_owned(),
+						format!("unsupported tag import {}.{}", imp.module(), imp.name()),
+					));
+				}
+			}
+		}
+
+		let instance = Instance::new(&mut self.store, &module, &externs).map_err(|e| {
+			let msg = format!("{e}");
+			let err_name = if msg.contains("memory") || msg.contains("limit") || msg.contains("exceed")
+			{
+				"RangeError"
+			} else {
+				"LinkError"
+			};
+			(err_name.to_owned(), msg)
+		})?;
+		self.instances.push(instance);
+		Ok(self.instances.len())
+	}
+
+	/// Register an instance's exported memory and return its 1-based `mem_id`.
+	pub fn instance_export_memory(&mut self, inst_id: usize, name: &str) -> Result<usize, String> {
+		let inst = *self
+			.instances
+			.get(inst_id.checked_sub(1).ok_or("invalid instance id")?)
+			.ok_or("invalid instance id")?;
+		let mem = inst
+			.get_memory(&mut self.store, name)
+			.ok_or_else(|| format!("memory export '{name}' not found"))?;
+		self.memories.push(mem);
+		Ok(self.memories.len())
+	}
+
+	/// Register an instance's exported table and return its 1-based `table_id`.
+	pub fn instance_export_table(&mut self, inst_id: usize, name: &str) -> Result<usize, String> {
+		let inst = *self
+			.instances
+			.get(inst_id.checked_sub(1).ok_or("invalid instance id")?)
+			.ok_or("invalid instance id")?;
+		let tbl = inst
+			.get_table(&mut self.store, name)
+			.ok_or_else(|| format!("table export '{name}' not found"))?;
+		self.tables.push(tbl);
+		Ok(self.tables.len())
+	}
+
+	/// Register an instance's exported global and return its 1-based `global_id`.
+	pub fn instance_export_global(&mut self, inst_id: usize, name: &str) -> Result<usize, String> {
+		let inst = *self
+			.instances
+			.get(inst_id.checked_sub(1).ok_or("invalid instance id")?)
+			.ok_or("invalid instance id")?;
+		let glb = inst
+			.get_global(&mut self.store, name)
+			.ok_or_else(|| format!("global export '{name}' not found"))?;
+		self.globals.push(glb);
+		Ok(self.globals.len())
+	}
+
+	/// Sync all JS `ArrayBuffer` shadows into Wasmtime linear memory before a Wasm call.
+	unsafe fn sync_js_buffers_to_wasm(&mut self, vmctx: *mut VmContext) {
+		if vmctx.is_null() {
+			return;
+		}
+		let ctx = unsafe { &*vmctx };
+		for (&mem_id, &(ab_addr, ab_len)) in &self.memory_buffers {
+			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
+				continue;
+			};
+			let data_ptr = unsafe { read_ab_data_ptr(ctx, ab_addr) };
+			let Some(data_ptr) = data_ptr else {
+				continue;
+			};
+			if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+				let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
+				let wasm_slice = mem.data_mut(&mut self.store);
+				let n = js_slice.len().min(wasm_slice.len());
+				wasm_slice[..n].copy_from_slice(&js_slice[..n]);
+			}
+		}
+	}
+
+	/// Sync Wasmtime linear memory back into all JS `ArrayBuffer` shadows after a Wasm call.
+	unsafe fn sync_wasm_to_js_buffers(&mut self, vmctx: *mut VmContext) {
+		if vmctx.is_null() {
+			return;
+		}
+		let ctx = unsafe { &mut *vmctx };
+		for (&mem_id, &(ab_addr, ab_len)) in &self.memory_buffers {
+			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
+				continue;
+			};
+			let data_ptr = unsafe { read_ab_data_ptr(ctx, ab_addr) };
+			let Some(data_ptr) = data_ptr else {
+				continue;
+			};
+			if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+				let wasm_slice = mem.data(&self.store);
+				let n = ab_len.min(wasm_slice.len());
+				let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
+				js_slice.copy_from_slice(&wasm_slice[..n]);
+			}
+		}
+	}
+
+	/// Allocate (or refresh) a JS `ArrayBuffer` mirroring `mem_id`'s Wasmtime memory.
+	unsafe fn allocate_memory_buffer(&mut self, vmctx: *mut VmContext, mem_id: usize) -> Option<i64> {
+		let mem = *self.memories.get(mem_id.checked_sub(1)?)?;
+		let bytes = mem.data(&self.store);
+		let byte_len = bytes.len();
+		let (tagged_val, ab_addr) = unsafe { alloc_js_arraybuf(vmctx, bytes) }?;
+		self.memory_buffers.insert(mem_id, (ab_addr, byte_len));
+		Some(tagged_val)
+	}
+
+	/// Call an exported function on `inst_id` with JSON-encoded arguments.
+	pub unsafe fn call_export(
+		&mut self,
+		vmctx: *mut VmContext,
+		inst_id: usize,
+		export_name: &str,
+		arg_elems: &[String],
+	) -> Result<Option<f64>, (String, String)> {
+		let inst = *self
+			.instances
+			.get(inst_id.checked_sub(1).ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Instance id".to_owned())
+			})?)
+			.ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Instance id".to_owned())
+			})?;
+		let func = inst
+			.get_func(&mut self.store, export_name)
+			.ok_or_else(|| {
+				(
+					"TypeError".to_owned(),
+					format!("export '{export_name}' is not a function"),
+				)
+			})?;
+
+		let ft = func.ty(&self.store);
+		let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
+		for (idx, vt) in ft.params().enumerate() {
+			let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
+			params.push(json_to_wasm_val(raw, &vt));
+		}
+		let mut results: Vec<Val> = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
+
+		// Refuel on top-level calls so multi-module workloads (vdomCore, scopedCss,
+		// lowerer) do not exhaust a one-shot session counter; nested re-entrant calls
+		// keep sharing the outer budget so call/import loops still trap.
+		if self.call_depth == 0 {
+			let _ = self.store.set_fuel(self.limits.fuel_budget);
+		}
+		self.call_depth += 1;
+
+		unsafe { self.sync_js_buffers_to_wasm(vmctx) };
+
+		let call_res = func.call(&mut self.store, &params, &mut results);
+
+		unsafe { self.sync_wasm_to_js_buffers(vmctx) };
+		self.call_depth -= 1;
+
+		if let Err(err) = call_res {
+			if let Some(trap) = err.downcast_ref::<Trap>() {
+				let (name, msg) = match trap {
+					Trap::OutOfFuel => (
+						"RuntimeError".to_owned(),
+						"wasm trap: all fuel consumed by WebAssembly".to_owned(),
+					),
+					Trap::Interrupt => (
+						"TerminationError".to_owned(),
+						"wasm trap: execution interrupted by epoch deadline".to_owned(),
+					),
+					other => ("RuntimeError".to_owned(), format!("wasm trap: {other}")),
+				};
+				return Err((name, msg));
+			}
+			return Err(("RuntimeError".to_owned(), format!("{err}")));
+		}
+
+		Ok(results.first().map(wasm_val_to_f64))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Thread-local active session guard (mirrors coro.rs pattern)
+// ---------------------------------------------------------------------------
+
+thread_local! {
+	static ACTIVE_WASM_SESSION: Cell<*mut Js2wasmSession> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+pub(crate) struct ActiveWasmSessionGuard {
+	prev: *mut Js2wasmSession,
+}
+
+impl ActiveWasmSessionGuard {
+	pub(crate) fn enter(sess: *mut Js2wasmSession) -> Self {
+		let prev = ACTIVE_WASM_SESSION.replace(sess);
+		Self { prev }
+	}
+}
+
+impl Drop for ActiveWasmSessionGuard {
+	fn drop(&mut self) {
+		ACTIVE_WASM_SESSION.set(self.prev);
+	}
+}
+
+pub(crate) fn active_session_ptr() -> *mut Js2wasmSession {
+	ACTIVE_WASM_SESSION.get()
+}
+
+// ---------------------------------------------------------------------------
+// Host dispatch hooks called from runtime.rs (`__wasm_*`)
+// ---------------------------------------------------------------------------
+
+unsafe fn raise_wasm_error(vmctx: *mut VmContext, name: &str, message: &str) -> i64 {
+	if !vmctx.is_null() {
+		let ctx = unsafe { &mut *vmctx };
+		let code = if name == "TerminationError" {
+			TRAP_TERMINATED
+		} else {
+			1
+		};
+		ctx.trapped.store(code, Ordering::Release);
+		let host = unsafe { &mut *ctx.host };
+		host.error = Some(JsError {
+			name: name.to_owned(),
+			message: message.to_owned(),
+			loc_idx: -1,
+		});
+	}
+	VAL_UNDEF
+}
+
+/// Handle `__wasm_*` host calls from Cranelift-JITted guest JS (`env::global_call`).
+pub(crate) unsafe fn maybe_handle_wasm_call(
+	vmctx: *mut VmContext,
+	name: &str,
+	arg0: i64,
+	arg1: i64,
+) -> Option<i64> {
+	if !name.starts_with("__wasm_") {
+		return None;
+	}
+	let sess_ptr = ACTIVE_WASM_SESSION.get();
+	if sess_ptr.is_null() {
+		return Some(unsafe {
+			raise_wasm_error(vmctx, "RuntimeError", "no active WebAssembly runtime session")
+		});
+	}
+	let rt = unsafe { (*sess_ptr).wasm_runtime_mut() };
+
+	match name {
+		"__wasm_validate" => {
+			let bytes = unsafe { decode_binary_arg(vmctx, arg0) };
+			Some(if rt.validate(&bytes) {
+				VAL_TRUE
+			} else {
+				VAL_FALSE
+			})
+		}
+		"__wasm_compile" => {
+			let bytes = unsafe { decode_binary_arg(vmctx, arg0) };
+			match rt.compile(&bytes) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "CompileError", &e) }),
+			}
+		}
+		"__wasm_module_exports" => {
+			let mod_id = f64::from_bits(arg0 as u64) as usize;
+			match rt.module_exports_tsv(mod_id) {
+				Ok(tsv) => Some(unsafe { alloc_js_str(vmctx, &tsv) }.unwrap_or(VAL_UNDEF)),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_module_imports" => {
+			let mod_id = f64::from_bits(arg0 as u64) as usize;
+			match rt.module_imports_tsv(mod_id) {
+				Ok(tsv) => Some(unsafe { alloc_js_str(vmctx, &tsv) }.unwrap_or(VAL_UNDEF)),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_memory_new" => {
+			let init_pages = f64::from_bits(arg0 as u64) as u32;
+			let max_raw = f64::from_bits(arg1 as u64);
+			let max_pages = if max_raw >= 0.0 && max_raw.is_finite() {
+				Some(max_raw as u32)
+			} else {
+				None
+			};
+			match rt.memory_new(init_pages, max_pages) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+			}
+		}
+		"__wasm_memory_grow" => {
+			let mem_id = f64::from_bits(arg0 as u64) as usize;
+			let delta = f64::from_bits(arg1 as u64) as u64;
+			match rt.memory_grow(mem_id, delta) {
+				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+			}
+		}
+		"__wasm_memory_buffer" => {
+			let mem_id = f64::from_bits(arg0 as u64) as usize;
+			match unsafe { rt.allocate_memory_buffer(vmctx, mem_id) } {
+				Some(val) => Some(val),
+				None => Some(unsafe {
+					raise_wasm_error(vmctx, "RangeError", "failed to allocate memory buffer view")
+				}),
+			}
+		}
+		"__wasm_memory_byte_len" => {
+			let mem_id = f64::from_bits(arg0 as u64) as usize;
+			let sz = mem_id
+				.checked_sub(1)
+				.and_then(|idx| rt.memories.get(idx))
+				.map(|m| m.data_size(&rt.store))
+				.unwrap_or(0);
+			Some(f64::to_bits(sz as f64) as i64)
+		}
+		"__wasm_table_new" => {
+			let init_len = f64::from_bits(arg0 as u64) as u32;
+			let max_raw = f64::from_bits(arg1 as u64);
+			let max_len = if max_raw >= 0.0 && max_raw.is_finite() {
+				Some(max_raw as u32)
+			} else {
+				None
+			};
+			match rt.table_new(init_len, max_len) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+			}
+		}
+		"__wasm_table_size" => {
+			let tbl_id = f64::from_bits(arg0 as u64) as usize;
+			match rt.table_size(tbl_id) {
+				Ok(sz) => Some(f64::to_bits(sz as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_table_grow" => {
+			let tbl_id = f64::from_bits(arg0 as u64) as usize;
+			let delta = f64::from_bits(arg1 as u64) as u64;
+			match rt.table_grow(tbl_id, delta) {
+				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+			}
+		}
+		"__wasm_table_get" | "__wasm_table_set" => Some(VAL_UNDEF),
+		"__wasm_global_new" => {
+			let raw = unsafe { format_js_val(vmctx, arg0) };
+			let elems = parse_json_array_elements(&raw).unwrap_or_default();
+			let vtype = elems.first().map(|s| unquote_json(s)).unwrap_or_else(|| "i32".to_owned());
+			let mutable = elems.get(1).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0) != 0;
+			let init = elems.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+			match rt.global_new(&vtype, mutable, init) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_global_get" => {
+			let gid = f64::from_bits(arg0 as u64) as usize;
+			match rt.global_get(gid) {
+				Ok(v) => Some(f64::to_bits(v) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_instantiate" => {
+			let mod_id = f64::from_bits(arg0 as u64) as usize;
+			let spec_json = if arg1 == VAL_UNDEF {
+				"[]".to_owned()
+			} else {
+				unsafe { format_js_val(vmctx, arg1) }
+			};
+			match rt.instantiate(mod_id, &spec_json) {
+				Ok(inst_id) => Some(f64::to_bits(inst_id as f64) as i64),
+				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
+			}
+		}
+		"__wasm_instance_export_memory" => {
+			let inst_id = f64::from_bits(arg0 as u64) as usize;
+			let exp_name = unsafe { format_js_val(vmctx, arg1) };
+			match rt.instance_export_memory(inst_id, &exp_name) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_instance_export_table" => {
+			let inst_id = f64::from_bits(arg0 as u64) as usize;
+			let exp_name = unsafe { format_js_val(vmctx, arg1) };
+			match rt.instance_export_table(inst_id, &exp_name) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_instance_export_global" => {
+			let inst_id = f64::from_bits(arg0 as u64) as usize;
+			let exp_name = unsafe { format_js_val(vmctx, arg1) };
+			match rt.instance_export_global(inst_id, &exp_name) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		"__wasm_call_export" => {
+			let raw = if ((arg0 as u64) >> 32) as u32 == TAG_HI_STR {
+				unsafe { format_js_val(vmctx, arg0) }
+			} else {
+				unsafe { encode_val_json(vmctx, arg0) }
+			};
+			let elems = parse_json_array_elements(&raw).unwrap_or_default();
+			if elems.len() < 2 {
+				return Some(unsafe {
+					raise_wasm_error(vmctx, "TypeError", "__wasm_call_export requires [instId, name, ...]")
+				});
+			}
+			let inst_id = elems[0].trim().parse::<usize>().unwrap_or(0);
+			let exp_name = unquote_json(&elems[1]);
+			let fn_args = &elems[2..];
+			match unsafe { rt.call_export(vmctx, inst_id, &exp_name, fn_args) } {
+				Ok(Some(v)) => Some(f64::to_bits(v) as i64),
+				Ok(None) => Some(VAL_UNDEF),
+				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
+			}
+		}
+		_ => None,
+	}
+}
+
+/// Handle `__wasm_*` when routed via `host_global_call_n` (e.g. packed JSON array string).
+pub(crate) unsafe fn maybe_handle_wasm_call_n(
+	vmctx: *mut VmContext,
+	name: &str,
+	args: &[String],
+) -> Option<i64> {
+	if !name.starts_with("__wasm_") {
+		return None;
+	}
+	let sess_ptr = ACTIVE_WASM_SESSION.get();
+	if sess_ptr.is_null() {
+		return Some(unsafe {
+			raise_wasm_error(vmctx, "RuntimeError", "no active WebAssembly runtime session")
+		});
+	}
+	let rt = unsafe { (*sess_ptr).wasm_runtime_mut() };
+
+	match name {
+		"__wasm_call_export" => {
+			if args.len() < 2 {
+				return Some(unsafe {
+					raise_wasm_error(vmctx, "TypeError", "__wasm_call_export requires [instId, name, ...]")
+				});
+			}
+			let inst_id = args[0].trim().parse::<usize>().unwrap_or(0);
+			let exp_name = unquote_json(&args[1]);
+			let fn_args = &args[2..];
+			match unsafe { rt.call_export(vmctx, inst_id, &exp_name, fn_args) } {
+				Ok(Some(v)) => Some(f64::to_bits(v) as i64),
+				Ok(None) => Some(VAL_UNDEF),
+				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
+			}
+		}
+		"__wasm_global_new" => {
+			let vtype = args.first().map(|s| unquote_json(s)).unwrap_or_else(|| "i32".to_owned());
+			let mutable = args.get(1).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0) != 0;
+			let init = args.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+			match rt.global_new(&vtype, mutable, init) {
+				Ok(id) => Some(f64::to_bits(id as f64) as i64),
+				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+			}
+		}
+		_ => {
+			let a0 = args
+				.first()
+				.map(|s| unsafe { decode_json_to_val(vmctx, s) })
+				.unwrap_or(VAL_UNDEF);
+			let a1 = args
+				.get(1)
+				.map(|s| unsafe { decode_json_to_val(vmctx, s) })
+				.unwrap_or(VAL_UNDEF);
+			unsafe { maybe_handle_wasm_call(vmctx, name, a0, a1) }
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Helpers: ArrayBuffer allocation in js2wasm linear memory & Val conversion
+// ---------------------------------------------------------------------------
+
+unsafe fn read_ab_data_ptr(ctx: &VmContext, ab_addr: usize) -> Option<usize> {
+	if ab_addr.checked_add(12)? > ctx.mem_len {
+		return None;
+	}
+	let mut buf = [0u8; 4];
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(ab_addr), buf.as_mut_ptr(), 4);
+	}
+	if u32::from_le_bytes(buf) != HEAP_TAG_ARRAYBUF {
+		return None;
+	}
+	unsafe {
+		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(ab_addr + 8), buf.as_mut_ptr(), 4);
+	}
+	Some(u32::from_le_bytes(buf) as usize)
+}
+
+/// Bump-allocate a `HEAP_TAG_ARRAYBUF` header (`[tag=7, byte_len, data_ptr]`) plus
+/// backing byte payload in `js2wasm` linear memory.
+unsafe fn alloc_js_arraybuf(vmctx: *mut VmContext, bytes: &[u8]) -> Option<(i64, usize)> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	if host.mem_backing.len() < 4 {
+		return None;
+	}
+	let mut hdr = [0u8; 4];
+	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
+	let ab_addr = (heap_ptr + 7) & !7;
+	let data_ptr = ab_addr.checked_add(16)?;
+	let end = data_ptr.checked_add(bytes.len())?;
+	let aligned_end = (end + 7) & !7;
+	if aligned_end > host.mem_backing.len() {
+		let new_pages = aligned_end.div_ceil(WASM_PAGE_SIZE) as u32;
+		if new_pages > ctx.mem_max_pages {
+			ctx.mem_max_pages = new_pages;
+		}
+		host.mem_backing
+			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
+		ctx.mem_pages = new_pages;
+		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+		ctx.mem_len = host.mem_backing.len();
+	}
+	host.mem_backing[ab_addr..ab_addr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
+	host.mem_backing[ab_addr + 4..ab_addr + 8]
+		.copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+	host.mem_backing[ab_addr + 8..ab_addr + 12]
+		.copy_from_slice(&(data_ptr as u32).to_le_bytes());
+	host.mem_backing[data_ptr..data_ptr + bytes.len()].copy_from_slice(bytes);
+	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]
+		.copy_from_slice(&(aligned_end as u32).to_le_bytes());
+	let tagged = (((TAG_HI_ARRAYBUF as u64) << 32) | (ab_addr as u64)) as i64;
+	Some((tagged, ab_addr))
+}
+
+fn unquote_json(s: &str) -> String {
+	let t = s.trim();
+	if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+		let inner = &t[1..t.len() - 1];
+		inner
+			.replace("\\\"", "\"")
+			.replace("\\\\", "\\")
+			.replace("\\n", "\n")
+			.replace("\\r", "\r")
+			.replace("\\t", "\t")
+	} else {
+		t.to_owned()
+	}
+}
+
+fn zero_wasm_val(vt: &ValType) -> Val {
+	match vt {
+		ValType::I32 => Val::I32(0),
+		ValType::I64 => Val::I64(0),
+		ValType::F32 => Val::F32(0),
+		ValType::F64 => Val::F64(0),
+		_ => Val::I32(0),
+	}
+}
+
+fn f64_to_wasm_val(v: f64, vt: &ValType) -> Val {
+	match vt {
+		ValType::I32 => Val::I32(v as i32),
+		ValType::I64 => Val::I64(v as i64),
+		ValType::F32 => Val::F32((v as f32).to_bits()),
+		ValType::F64 => Val::F64(v.to_bits()),
+		_ => Val::I32(v as i32),
+	}
+}
+
+fn json_to_wasm_val(raw: &str, vt: &ValType) -> Val {
+	let n = raw.trim().parse::<f64>().unwrap_or(0.0);
+	f64_to_wasm_val(n, vt)
+}
+
+fn wasm_val_to_f64(v: &Val) -> f64 {
+	match *v {
+		Val::I32(x) => x as f64,
+		Val::I64(x) => x as f64,
+		Val::F32(bits) => f32::from_bits(bits) as f64,
+		Val::F64(bits) => f64::from_bits(bits),
+		_ => 0.0,
+	}
+}
+
+fn wasm_val_to_json(v: &Val) -> String {
+	let n = wasm_val_to_f64(v);
+	if n.is_nan() || n.is_infinite() {
+		"null".to_owned()
+	} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+		format!("{}", n as i64)
+	} else {
+		format!("{n}")
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::Js2wasmSession;
+
+	fn bytes_to_js_u8_literal(bytes: &[u8]) -> String {
+		let mut out = String::with_capacity(bytes.len() * 4 + 32);
+		out.push_str("new Uint8Array([");
+		for (i, b) in bytes.iter().enumerate() {
+			if i > 0 {
+				out.push(',');
+			}
+			out.push_str(&b.to_string());
+		}
+		out.push_str("])");
+		out
+	}
+
+	/// Hand-crafted valid MVP Wasm module:
+	/// (module
+	///   (import "env" "host_add" (func $host_add (param i32 i32) (result i32)))
+	///   (func (export "run") (param i32 i32) (result i32)
+	///     local.get 0
+	///     local.get 1
+	///     call $host_add
+	///     i32.const 2
+	///     i32.mul))
+	fn wasm_with_host_import() -> Vec<u8> {
+		vec![
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+			// Type section (id 1): 1 func type (i32, i32) -> (i32)
+			0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+			// Import section (id 2): env.host_add func type 0
+			0x02, 0x10, 0x01, 0x03, b'e', b'n', b'v', 0x08, b'h', b'o', b's', b't', b'_', b'a',
+			b'd', b'd', 0x00, 0x00,
+			// Function section (id 3): 1 func of type 0
+			0x03, 0x02, 0x01, 0x00,
+			// Export section (id 7): "run" -> func 1
+			0x07, 0x07, 0x01, 0x03, b'r', b'u', b'n', 0x00, 0x01,
+			// Code section (id 10): 1 body of 11 bytes: local.get 0, local.get 1, call 0, i32.const 2, i32.mul, end
+			0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x41, 0x02, 0x6c,
+			0x0b,
+		]
+	}
+
+	/// Hand-crafted valid MVP Wasm module with an infinite loop:
+	/// (module
+	///   (func (export "spin")
+	///     (loop (br 0))))
+	fn wasm_infinite_loop() -> Vec<u8> {
+		vec![
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+			// Type section: () -> ()
+			0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+			// Function section: 1 func of type 0
+			0x03, 0x02, 0x01, 0x00,
+			// Export section: "spin" -> func 0
+			0x07, 0x08, 0x01, 0x04, b's', b'p', b'i', b'n', 0x00, 0x00,
+			// Code section: loop (void), br 0, end, end
+			0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,
+		]
+	}
+
+	/// Hand-crafted valid MVP Wasm module declaring `(memory 4)` (256 KiB).
+	fn wasm_memory_4_pages() -> Vec<u8> {
+		vec![
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+			// Memory section (id 5): 1 memory, flags=0 (no max), initial=4 pages
+			0x05, 0x03, 0x01, 0x00, 0x04,
+			// Export section (id 7): "memory" -> mem 0
+			0x07, 0x0a, 0x01, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+		]
+	}
+
+	#[test]
+	fn wasm_guest_instantiate_real_codec_wasm_fixture() {
+		let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/codec.wasm");
+		let bytes = std::fs::read(&path).expect("read dist/codec.wasm");
+		assert_eq!(bytes.len(), 1449);
+
+		let js = format!(
+			r#"
+			const bytes = {u8_lit};
+			const valid = WebAssembly.validate(bytes);
+			const mod = new WebAssembly.Module(bytes);
+			const exps = WebAssembly.Module.exports(mod);
+			const inst = new WebAssembly.Instance(mod);
+			const ip = inst.exports.i();
+			const op = inst.exports.o();
+			const mem = new Uint8Array(inst.exports.memory.buffer);
+			// Write "hello" (104, 101, 108, 108, 111) into codec input buffer
+			mem[ip + 0] = 104;
+			mem[ip + 1] = 101;
+			mem[ip + 2] = 108;
+			mem[ip + 3] = 108;
+			mem[ip + 4] = 111;
+			const elen = inst.exports.e(5);
+			const out = String.fromCharCode(
+				mem[op + 0], mem[op + 1], mem[op + 2], mem[op + 3],
+				mem[op + 4], mem[op + 5], mem[op + 6]
+			);
+			let asyncOk = false;
+			WebAssembly.instantiate(bytes).then(function(res) {{
+				asyncOk = res.instance.exports.i() === 4160;
+			}});
+			console.log(valid + "|" + exps.length + "|" + ip + "|" + op + "|" + elen + "|" + out + "|" + asyncOk);
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "codec_e2e.js").expect("eval codec e2e");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|5|4160|20544|7|aGVsbA4|true"]);
+	}
+
+	#[test]
+	fn wasm_guest_host_import_function_roundtrip() {
+		let bytes = wasm_with_host_import();
+		let js = format!(
+			r#"
+			const bytes = {u8_lit};
+			const mod = new WebAssembly.Module(bytes);
+			const imps = WebAssembly.Module.imports(mod);
+			const inst = new WebAssembly.Instance(mod, {{
+				env: {{
+					host_add: function(a, b) {{
+						return a + b + 100;
+					}}
+				}}
+			}});
+			const res = inst.exports.run(10, 11);
+			console.log(imps.length + "|" + imps[0].module + "." + imps[0].name + "|" + res);
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "host_import.js").expect("eval host import");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["1|env.host_add|242"]);
+	}
+
+	#[test]
+	fn wasm_guest_fuel_budget_stops_infinite_loop() {
+		let bytes = wasm_infinite_loop();
+		let js = format!(
+			r#"
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod);
+			inst.exports.spin();
+			console.log("unreachable-after-spin");
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess.set_wasm_limits(WasmLimits {
+			fuel_budget: 50_000,
+			..WasmLimits::default()
+		})
+		.expect("set_wasm_limits");
+
+		let rc = sess.eval(&js, "fuel_limit.js").expect("eval fuel limit");
+		assert_ne!(rc, 0, "infinite loop must trap when fuel runs out");
+		assert!(sess.take_logs().is_empty());
+		let err = sess.take_error().expect("expected OutOfFuel RuntimeError");
+		assert_eq!(err.name, "RuntimeError");
+		assert!(
+			err.message.contains("all fuel consumed"),
+			"unexpected error message: {}",
+			err.message
+		);
+		assert_eq!(sess.wasm_remaining_fuel(), 0);
+	}
+
+	#[test]
+	fn wasm_guest_memory_cap_enforced_per_session() {
+		let bytes = wasm_memory_4_pages();
+		let js_mem_ctor = r#"
+			const m = new WebAssembly.Memory({ initial: 4 });
+			console.log("mem-bytes=" + m.buffer.byteLength);
+		"#;
+		let js_mod_mem = format!(
+			r#"
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod);
+			console.log("inst-bytes=" + inst.exports.memory.buffer.byteLength);
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		// Session A: tight 2-page (128 KiB) cap -> both 4-page requests must fail.
+		let mut sess_a = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess_a
+			.set_wasm_limits(WasmLimits {
+				max_memory_bytes: 2 * WASM_PAGE_SIZE,
+				..WasmLimits::default()
+			})
+			.expect("set tight memory cap");
+
+		let rc_ctor = sess_a.eval(js_mem_ctor, "mem_cap_ctor.js").expect("eval ctor");
+		assert_ne!(rc_ctor, 0, "new WebAssembly.Memory({{initial: 4}}) must fail under 2-page cap");
+		let err_ctor = sess_a.take_error().expect("expected RangeError");
+		assert_eq!(err_ctor.name, "RangeError");
+
+		let rc_mod = sess_a.eval(&js_mod_mem, "mem_cap_mod.js").expect("eval mod");
+		assert_ne!(rc_mod, 0, "instantiating 4-page module must fail under 2-page cap");
+		let err_mod = sess_a.take_error().expect("expected RangeError");
+		assert_eq!(err_mod.name, "RangeError");
+
+		// Session B (sibling in the same process): default 64 MiB cap -> succeeds!
+		let mut sess_b = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc_b = sess_b.eval(&js_mod_mem, "mem_cap_sibling.js").expect("eval sibling");
+		assert_eq!(rc_b, 0, "err={:?}", sess_b.take_error());
+		assert_eq!(sess_b.take_logs(), vec!["inst-bytes=262144"]);
+	}
+
+	#[test]
+	fn wasm_guest_epoch_interruption_wired_to_terminate() {
+		let bytes = wasm_infinite_loop();
+		let setup_js = format!(
+			r#"
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod);
+			globalThis.spinWasm = inst.exports.spin;
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess.set_wasm_limits(WasmLimits {
+			fuel_budget: 10_000_000_000,
+			..WasmLimits::default()
+		})
+		.expect("set high fuel");
+		assert_eq!(
+			sess.eval(&setup_js, "epoch_setup.js").expect("setup spin"),
+			0,
+			"err={:?}",
+			sess.take_error()
+		);
+
+		let handle = sess.terminate_handle();
+		let killer = std::thread::spawn(move || {
+			std::thread::sleep(std::time::Duration::from_millis(40));
+			handle.terminate();
+		});
+		let err_msg = sess
+			.call_global("spinWasm", "[]")
+			.expect_err("spinWasm must be interrupted by epoch bump");
+		killer.join().unwrap();
+
+		assert!(
+			err_msg.contains("TerminationError") && err_msg.contains("epoch"),
+			"unexpected error message: {err_msg}"
+		);
+	}
+
+	#[test]
+	fn wasm_guest_export_memory_grow_refreshes_buffer() {
+		// Minimal module: (memory (export "memory") 1)
+		// (func (export "grow_and_store") (param i32 i32 i32) (result i32)
+		//   local.get 0 memory.grow drop
+		//   local.get 1 local.get 2 i32.store8
+		//   local.get 1)
+		// (func (export "load_byte") (param i32) (result i32)
+		//   local.get 0 i32.load8_u)
+		let bytes: Vec<u8> = vec![
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+			// Type section: 2 types: (i32,i32,i32)->i32 and (i32)->i32
+			0x01, 0x0d, 0x02,
+			0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+			0x60, 0x01, 0x7f, 0x01, 0x7f,
+			// Function section: 2 funcs
+			0x03, 0x03, 0x02, 0x00, 0x01,
+			// Memory section: 1 memory, initial=1
+			0x05, 0x03, 0x01, 0x00, 0x01,
+			// Export section: memory, grow_and_store, load_byte
+			0x07, 0x27, 0x03,
+			0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+			0x0e, b'g', b'r', b'o', b'w', b'_', b'a', b'n', b'd', b'_', b's', b't', b'o', b'r', b'e', 0x00, 0x00,
+			0x09, b'l', b'o', b'a', b'd', b'_', b'b', b'y', b't', b'e', 0x00, 0x01,
+			// Code section
+			0x0a, 0x1a, 0x02,
+			// grow_and_store body (16 bytes)
+			0x10, 0x00,
+			0x20, 0x00, 0x40, 0x00, 0x1a,
+			0x20, 0x01, 0x20, 0x02, 0x3a, 0x00, 0x00,
+			0x20, 0x01, 0x0b,
+			// load_byte body (7 bytes)
+			0x07, 0x00,
+			0x20, 0x00, 0x2d, 0x00, 0x00, 0x0b,
+		];
+		let js = format!(
+			r#"
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod);
+			const before = inst.exports.memory.buffer.byteLength;
+			const ptr = inst.exports.grow_and_store(1, 65544, 173);
+			const after = inst.exports.memory.buffer.byteLength;
+			const view = new Uint8Array(inst.exports.memory.buffer, ptr, 4);
+			const readBack = view[0];
+			view.set([173, 42, 99, 7]);
+			console.log([
+				before,
+				after,
+				ptr,
+				readBack,
+				inst.exports.load_byte(ptr + 1),
+				inst.exports.load_byte(ptr + 2),
+				mod instanceof WebAssembly.Module,
+				inst instanceof WebAssembly.Instance
+			].join("|"));
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "wasm_mem_grow_refresh.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["65536|131072|65544|173|42|99|true|true"]
+		);
+	}
+}

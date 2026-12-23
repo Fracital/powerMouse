@@ -1,0 +1,116 @@
+//! `node:dns` implementation backed by real OS `std::net::ToSocketAddrs`.
+
+use std::net::ToSocketAddrs;
+
+use crate::value::JsVal;
+
+pub fn lookup(hostname: &str) -> Result<JsVal, String> {
+	let addrs: Vec<_> = format!("{hostname}:0")
+		.to_socket_addrs()
+		.map_err(|e| format!("Error: getaddrinfo ENOTFOUND {hostname}: {e}"))?
+		.collect();
+	let first = addrs
+		.first()
+		.ok_or_else(|| format!("Error: getaddrinfo ENOTFOUND {hostname}"))?;
+	let family = if first.is_ipv4() { 4.0 } else { 6.0 };
+	Ok(JsVal::obj_from_pairs([
+		("address", JsVal::Str(first.ip().to_string())),
+		("family", JsVal::Number(family)),
+	]))
+}
+
+pub fn resolve_all(hostname: &str, ipv4_only: bool, ipv6_only: bool) -> Result<JsVal, String> {
+	let addrs: Vec<_> = format!("{hostname}:0")
+		.to_socket_addrs()
+		.map_err(|e| format!("Error: queryA ENOTFOUND {hostname}: {e}"))?
+		.filter(|a| (!ipv4_only || a.is_ipv4()) && (!ipv6_only || a.is_ipv6()))
+		.map(|a| JsVal::Str(a.ip().to_string()))
+		.collect();
+	Ok(JsVal::Array(addrs))
+}
+
+pub fn get_servers() -> JsVal {
+	let mut servers = Vec::new();
+	if let Ok(resolv) = std::fs::read_to_string("/etc/resolv.conf") {
+		for line in resolv.lines() {
+			if let Some(rest) = line.strip_prefix("nameserver") {
+				let ip = rest.trim();
+				if !ip.is_empty() {
+					servers.push(JsVal::Str(ip.to_owned()));
+				}
+			}
+		}
+	}
+	JsVal::Array(servers)
+}
+
+pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
+	let ip: std::net::IpAddr = ip_str
+		.parse()
+		.map_err(|_| format!("TypeError: Invalid IP address: {ip_str}"))?;
+	let mut host = [0u8; 1025];
+	let rc = match ip {
+		std::net::IpAddr::V4(v4) => {
+			let sin = libc::sockaddr_in {
+				sin_family: libc::AF_INET as libc::sa_family_t,
+				sin_port: 0,
+				sin_addr: libc::in_addr {
+					s_addr: u32::from_ne_bytes(v4.octets()),
+				},
+				sin_zero: [0; 8],
+			};
+			unsafe {
+				libc::getnameinfo(
+					&sin as *const libc::sockaddr_in as *const libc::sockaddr,
+					std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+					host.as_mut_ptr() as *mut libc::c_char,
+					host.len() as libc::socklen_t,
+					std::ptr::null_mut(),
+					0,
+					0,
+				)
+			}
+		}
+		std::net::IpAddr::V6(v6) => {
+			let sin6 = libc::sockaddr_in6 {
+				sin6_family: libc::AF_INET6 as libc::sa_family_t,
+				sin6_port: 0,
+				sin6_flowinfo: 0,
+				sin6_addr: libc::in6_addr {
+					s6_addr: v6.octets(),
+				},
+				sin6_scope_id: 0,
+			};
+			unsafe {
+				libc::getnameinfo(
+					&sin6 as *const libc::sockaddr_in6 as *const libc::sockaddr,
+					std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+					host.as_mut_ptr() as *mut libc::c_char,
+					host.len() as libc::socklen_t,
+					std::ptr::null_mut(),
+					0,
+					0,
+				)
+			}
+		}
+	};
+	if rc != 0 {
+		return Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"));
+	}
+	let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
+	let name = String::from_utf8_lossy(&host[..end]).into_owned();
+	Ok(JsVal::Array(vec![JsVal::Str(name)]))
+}
+
+pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
+	let host = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+	match method {
+		"lookup" => lookup(&host),
+		"resolve" => resolve_all(&host, false, false),
+		"resolve4" => resolve_all(&host, true, false),
+		"resolve6" => resolve_all(&host, false, true),
+		"reverse" => reverse(&host),
+		"getServers" => Ok(get_servers()),
+		other => Err(format!("TypeError: dns.{other} is not a function")),
+	}
+}

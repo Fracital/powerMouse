@@ -15,6 +15,23 @@
 	}
 	g.WorkerGlobalScope = WorkerGlobalScope;
 	g.DedicatedWorkerGlobalScope = DedicatedWorkerGlobalScope;
+
+	// js2wasm represents Uint8Array/subarray views as plain array-like objects
+	// with length/byteLength and numeric byte elements.
+	function isArrayLikeByteView(val) {
+		return (
+			!!val &&
+			typeof val === 'object' &&
+			!Array.isArray(val) &&
+			typeof val.byteLength === 'number' &&
+			typeof val.length === 'number'
+		);
+	}
+	function toArrayLikeU8(val) {
+		const out = new Uint8Array(val.length);
+		for (let i = 0; i < val.length; i++) out[i] = val[i] & 0xff;
+		return out;
+	}
 	g.addEventListener = () => {};
 	g.removeEventListener = () => {};
 	g.importScripts = () => {};
@@ -185,18 +202,69 @@
 		__rw_clear_timer(Number(id) || 0);
 	};
 	g.queueMicrotask = (fn) => {
-		Promise.resolve().then(fn);
+		if (typeof fn !== 'function') {
+			throw new TypeError(
+				"Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.",
+			);
+		}
+		Promise.resolve().then(() => fn());
 	};
 
 	/* ---- Crypto ---- */
+	let rwRandomReturnsArray = null;
+	function fillRandomBytes(view) {
+		if (view.byteLength === 0) return;
+		if (rwRandomReturnsArray === null) {
+			try {
+				const probe = __rw_random_bytes(1);
+				rwRandomReturnsArray = Array.isArray(probe);
+			} catch {
+				rwRandomReturnsArray = false;
+			}
+		}
+		if (rwRandomReturnsArray) {
+			const bytes = __rw_random_bytes(view.byteLength);
+			if (Array.isArray(bytes)) {
+				const n = Math.min(view.byteLength, bytes.length);
+				for (let i = 0; i < n; i++) view[i] = bytes[i] & 0xff;
+			}
+		} else {
+			__rw_random_bytes(view);
+		}
+	}
+	function isIntegerTypedArray(arr) {
+		return (
+			arr instanceof Int8Array ||
+			arr instanceof Uint8Array ||
+			arr instanceof Uint8ClampedArray ||
+			arr instanceof Int16Array ||
+			arr instanceof Uint16Array ||
+			arr instanceof Int32Array ||
+			arr instanceof Uint32Array ||
+			(typeof BigInt64Array === 'function' && arr instanceof BigInt64Array) ||
+			(typeof BigUint64Array === 'function' && arr instanceof BigUint64Array)
+		);
+	}
 	g.crypto = {
 		getRandomValues(arr) {
-			__rw_random_bytes(arr);
+			if (!isIntegerTypedArray(arr)) {
+				throw new TypeError(
+					"Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not an integer TypedArray.",
+				);
+			}
+			if (arr.byteLength > 65536) {
+				throw new g.DOMException(
+					'The ArrayBufferView byte length exceeds 65536.',
+					'QuotaExceededError',
+				);
+			}
+			const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+			fillRandomBytes(view);
 			return arr;
 		},
 		randomUUID() {
 			const b = new Uint8Array(16);
-			__rw_random_bytes(b);
+			fillRandomBytes(b);
 			b[6] = (b[6] & 0x0f) | 0x40;
 			b[8] = (b[8] & 0x3f) | 0x80;
 			const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -244,16 +312,24 @@
 			this.encoding = 'utf-8';
 		}
 		encode(input = '') {
-			const s = String(input);
+			const s = input === undefined ? '' : String(input);
 			const out = [];
 			for (let i = 0; i < s.length; i++) {
 				let c = s.charCodeAt(i);
-				if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-					const d = s.charCodeAt(i + 1);
-					if (d >= 0xdc00 && d <= 0xdfff) {
-						c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
-						i++;
+				if (c >= 0xd800 && c <= 0xdbff) {
+					if (i + 1 < s.length) {
+						const d = s.charCodeAt(i + 1);
+						if (d >= 0xdc00 && d <= 0xdfff) {
+							c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+							i++;
+						} else {
+							c = 0xfffd;
+						}
+					} else {
+						c = 0xfffd;
 					}
+				} else if (c >= 0xdc00 && c <= 0xdfff) {
+					c = 0xfffd;
 				}
 				if (c < 0x80) out.push(c);
 				else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
@@ -274,49 +350,202 @@
 			return new Uint8Array(out);
 		}
 		encodeInto(source, dest) {
-			const enc = this.encode(source);
-			const n = Math.min(enc.length, dest.length);
-			dest.set(enc.subarray(0, n));
-			return { read: n, written: n };
+			if (!(dest instanceof Uint8Array)) {
+				throw new TypeError(
+					"Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.",
+				);
+			}
+			const s = String(source ?? '');
+			let read = 0;
+			let written = 0;
+			for (let i = 0; i < s.length; i++) {
+				let c = s.charCodeAt(i);
+				let units = 1;
+				if (c >= 0xd800 && c <= 0xdbff) {
+					if (i + 1 < s.length) {
+						const d = s.charCodeAt(i + 1);
+						if (d >= 0xdc00 && d <= 0xdfff) {
+							c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+							units = 2;
+						} else {
+							c = 0xfffd;
+						}
+					} else {
+						c = 0xfffd;
+					}
+				} else if (c >= 0xdc00 && c <= 0xdfff) {
+					c = 0xfffd;
+				}
+				const need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+				if (written + need > dest.length) break;
+				if (need === 1) {
+					dest[written++] = c;
+				} else if (need === 2) {
+					dest[written++] = 0xc0 | (c >> 6);
+					dest[written++] = 0x80 | (c & 0x3f);
+				} else if (need === 3) {
+					dest[written++] = 0xe0 | (c >> 12);
+					dest[written++] = 0x80 | ((c >> 6) & 0x3f);
+					dest[written++] = 0x80 | (c & 0x3f);
+				} else {
+					dest[written++] = 0xf0 | (c >> 18);
+					dest[written++] = 0x80 | ((c >> 12) & 0x3f);
+					dest[written++] = 0x80 | ((c >> 6) & 0x3f);
+					dest[written++] = 0x80 | (c & 0x3f);
+				}
+				read += units;
+				if (units === 2) i++;
+			}
+			return { read, written };
 		}
 	};
+	function resolveDecoderEncoding(rawLabel) {
+		let norm = String(rawLabel === undefined ? 'utf-8' : rawLabel);
+		if (typeof norm.trim === 'function') norm = norm.trim();
+		if (typeof norm.toLowerCase === 'function') norm = norm.toLowerCase();
+		if (!norm) norm = 'utf-8';
+		if (norm === 'utf-8' || norm === 'utf8' || norm === 'unicode-1-1-utf-8') {
+			return 'utf-8';
+		}
+		if (
+			norm === 'latin1' ||
+			norm === 'iso-8859-1' ||
+			norm === 'windows-1252' ||
+			norm === 'ascii' ||
+			norm === 'us-ascii'
+		) {
+			return 'windows-1252';
+		}
+		return null;
+	}
 	g.TextDecoder = class TextDecoder {
-		constructor(label = 'utf-8') {
-			this.encoding = String(label || 'utf-8').toLowerCase();
+		constructor(label, options) {
+			const rawLabel = label === undefined ? 'utf-8' : label;
+			const resolved = resolveDecoderEncoding(rawLabel);
+			if (!resolved) {
+				throw new RangeError(
+					`Failed to construct 'TextDecoder': The encoding label provided ('${rawLabel}') is invalid.`,
+				);
+			}
+			this.encoding = resolved;
+			this.fatal = !!(options && options.fatal);
+			this.ignoreBOM = !!(options && options.ignoreBOM);
 		}
 		decode(input) {
-			if (!input) return '';
-			const u8 =
-				input instanceof Uint8Array
-					? input
-					: ArrayBuffer.isView(input)
-						? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-						: new Uint8Array(input);
+			if (input === undefined || input === null) return '';
+			if (typeof input === 'string') return input;
+			let u8;
+			if (input instanceof Uint8Array) {
+				u8 = input;
+			} else if (ArrayBuffer.isView(input)) {
+				u8 = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+			} else if (input instanceof ArrayBuffer) {
+				u8 = new Uint8Array(input);
+			} else if (
+				input &&
+				typeof input === 'object' &&
+				(Array.isArray(input) || typeof input.byteLength === 'number') &&
+				typeof input.length === 'number'
+			) {
+				// js2wasm represents Uint8Array/subarray views as plain array-like
+				// objects with length/byteLength and numeric byte elements.
+				u8 = new Uint8Array(input.length);
+				for (let k = 0; k < input.length; k++) u8[k] = input[k] & 0xff;
+			} else {
+				const ctor =
+					input && input.constructor ? input.constructor.name : typeof input;
+				const preview =
+					input && typeof input === 'object'
+						? `isArray=${Array.isArray(input)} len=${input.length} byteLen=${input.byteLength} keys=${Object.keys(input).slice(0, 8).join(',')}`
+						: String(input).slice(0, 80);
+				throw new TypeError(
+					`Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'ArrayBuffer' or 'ArrayBufferView' (got typeof=${typeof input} ctor=${ctor} ${preview}).`,
+				);
+			}
+			if (this.encoding === 'windows-1252') {
+				let s = '';
+				for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+				return s;
+			}
 			let out = '';
 			let i = 0;
+			if (
+				!this.ignoreBOM &&
+				u8.length >= 3 &&
+				u8[0] === 0xef &&
+				u8[1] === 0xbb &&
+				u8[2] === 0xbf
+			) {
+				i = 3;
+			}
+			const fail = () => {
+				if (this.fatal) {
+					throw new TypeError(
+						'The encoded data was not valid for encoding utf-8',
+					);
+				}
+				return '\ufffd';
+			};
 			while (i < u8.length) {
 				const b0 = u8[i++];
 				if (b0 < 0x80) {
 					out += String.fromCharCode(b0);
-				} else if ((b0 & 0xe0) === 0xc0 && i < u8.length) {
-					out += String.fromCharCode(((b0 & 0x1f) << 6) | (u8[i++] & 0x3f));
-				} else if ((b0 & 0xf0) === 0xe0 && i + 1 < u8.length) {
+				} else if (b0 >= 0xc2 && b0 <= 0xdf) {
+					if (i >= u8.length || (u8[i] & 0xc0) !== 0x80) {
+						out += fail();
+						continue;
+					}
+					const b1 = u8[i++];
+					out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+				} else if (b0 >= 0xe0 && b0 <= 0xef) {
+					if (i + 1 >= u8.length) {
+						out += fail();
+						continue;
+					}
+					const b1 = u8[i];
+					const b2 = u8[i + 1];
+					const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
+					const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
+					if (b1 < minB1 || b1 > maxB1 || (b2 & 0xc0) !== 0x80) {
+						out += fail();
+						continue;
+					}
+					i += 2;
 					out += String.fromCharCode(
-						((b0 & 0x0f) << 12) | ((u8[i++] & 0x3f) << 6) | (u8[i++] & 0x3f),
+						((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
 					);
-				} else if ((b0 & 0xf8) === 0xf0 && i + 2 < u8.length) {
+				} else if (b0 >= 0xf0 && b0 <= 0xf4) {
+					if (i + 2 >= u8.length) {
+						out += fail();
+						continue;
+					}
+					const b1 = u8[i];
+					const b2 = u8[i + 1];
+					const b3 = u8[i + 2];
+					const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
+					const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
+					if (
+						b1 < minB1 ||
+						b1 > maxB1 ||
+						(b2 & 0xc0) !== 0x80 ||
+						(b3 & 0xc0) !== 0x80
+					) {
+						out += fail();
+						continue;
+					}
+					i += 3;
 					const cp =
 						((b0 & 0x07) << 18) |
-						((u8[i++] & 0x3f) << 12) |
-						((u8[i++] & 0x3f) << 6) |
-						(u8[i++] & 0x3f);
+						((b1 & 0x3f) << 12) |
+						((b2 & 0x3f) << 6) |
+						(b3 & 0x3f);
 					const off = cp - 0x10000;
 					out += String.fromCharCode(
 						0xd800 + (off >> 10),
 						0xdc00 + (off & 0x3ff),
 					);
 				} else {
-					out += '\ufffd';
+					out += fail();
 				}
 			}
 			return out;
@@ -364,41 +593,151 @@
 		};
 	}
 
+	/* ---- RFC 3986 encodeURIComponent / decodeURIComponent fallback for js2wasm ---- */
+	let uriEncOk = false;
+	try {
+		uriEncOk =
+			typeof g.encodeURIComponent === 'function' &&
+			g.encodeURIComponent('a b') === 'a%20b' &&
+			typeof g.decodeURIComponent === 'function' &&
+			g.decodeURIComponent('a%20b') === 'a b';
+	} catch {
+		uriEncOk = false;
+	}
+	if (!uriEncOk) {
+		const HEX = '0123456789ABCDEF';
+		const isUnescaped = (b) =>
+			(b >= 0x41 && b <= 0x5a) ||
+			(b >= 0x61 && b <= 0x7a) ||
+			(b >= 0x30 && b <= 0x39) ||
+			b === 0x2d ||
+			b === 0x5f ||
+			b === 0x2e ||
+			b === 0x21 ||
+			b === 0x7e ||
+			b === 0x2a ||
+			b === 0x27 ||
+			b === 0x28 ||
+			b === 0x29;
+		g.encodeURIComponent = function encodeURIComponent(str) {
+			const bytes = new g.TextEncoder().encode(String(str));
+			let out = '';
+			for (let i = 0; i < bytes.length; i++) {
+				const b = bytes[i];
+				if (isUnescaped(b)) out += String.fromCharCode(b);
+				else out += `%${HEX.charAt((b >> 4) & 15)}${HEX.charAt(b & 15)}`;
+			}
+			return out;
+		};
+		g.decodeURIComponent = function decodeURIComponent(str) {
+			const s = String(str);
+			const bytes = [];
+			for (let i = 0; i < s.length; i++) {
+				if (s[i] === '%' && i + 2 < s.length) {
+					const v = parseInt(s.slice(i + 1, i + 3), 16);
+					if (!Number.isNaN(v)) {
+						bytes.push(v);
+						i += 2;
+						continue;
+					}
+				}
+				const encB = new g.TextEncoder().encode(s[i]);
+				for (let j = 0; j < encB.length; j++) bytes.push(encB[j]);
+			}
+			return new g.TextDecoder('utf-8').decode(new Uint8Array(bytes));
+		};
+	}
+
 	/* ---- URLSearchParams / URL ---- */
+	function encodeFormComponent(s) {
+		return encodeURIComponent(s).replace(/%20/g, '+');
+	}
 	class URLSearchParams {
 		constructor(init = '') {
 			this._e = [];
-			if (typeof init === 'string') {
-				const q = init.startsWith('?') ? init.slice(1) : init;
-				if (q) {
-					for (const part of q.split('&')) {
-						const eq = part.indexOf('=');
-						const k = decodeURIComponent(
-							(eq >= 0 ? part.slice(0, eq) : part).replace(/\+/g, ' '),
-						);
-						const v = decodeURIComponent(
-							(eq >= 0 ? part.slice(eq + 1) : '').replace(/\+/g, ' '),
-						);
-						this._e.push([k, v]);
-					}
-				}
+			this._url = null;
+			if (init instanceof URLSearchParams) {
+				for (const [k, v] of init._e) this._e.push([k, v]);
+			} else if (typeof init === 'string') {
+				this._parseString(init);
 			} else if (Array.isArray(init)) {
-				for (const [k, v] of init) this._e.push([String(k), String(v)]);
+				for (const pair of init) {
+					if (!pair || pair.length !== 2) {
+						throw new TypeError(
+							'Failed to construct URLSearchParams: Sequence initializer must contain pairs.',
+						);
+					}
+					this._e.push([String(pair[0]), String(pair[1])]);
+				}
 			} else if (init && typeof init === 'object') {
 				for (const [k, v] of Object.entries(init)) this._e.push([k, String(v)]);
 			}
 		}
+		_parseString(init) {
+			this._e = [];
+			const q = init.startsWith('?') ? init.slice(1) : init;
+			if (!q) return;
+			for (const part of q.split('&')) {
+				if (!part) continue;
+				const eq = part.indexOf('=');
+				const rk = (eq >= 0 ? part.slice(0, eq) : part).replace(/\+/g, ' ');
+				const rv = (eq >= 0 ? part.slice(eq + 1) : '').replace(/\+/g, ' ');
+				let k, v;
+				try {
+					k = decodeURIComponent(rk);
+				} catch {
+					k = rk;
+				}
+				try {
+					v = decodeURIComponent(rv);
+				} catch {
+					v = rv;
+				}
+				this._e.push([k, v]);
+			}
+		}
+		_syncUrl() {
+			if (this._url) {
+				const s = this.toString();
+				this._url._search = s ? `?${s}` : '';
+			}
+		}
 		get(k) {
+			if (arguments.length < 1) {
+				throw new TypeError(
+					"Failed to execute 'get' on 'URLSearchParams': 1 argument required.",
+				);
+			}
 			const f = this._e.find((p) => p[0] === String(k));
 			return f ? f[1] : null;
 		}
 		getAll(k) {
+			if (arguments.length < 1) {
+				throw new TypeError(
+					"Failed to execute 'getAll' on 'URLSearchParams': 1 argument required.",
+				);
+			}
 			return this._e.filter((p) => p[0] === String(k)).map((p) => p[1]);
 		}
-		has(k) {
-			return this._e.some((p) => p[0] === String(k));
+		has(k, v) {
+			if (arguments.length < 1) {
+				throw new TypeError(
+					"Failed to execute 'has' on 'URLSearchParams': 1 argument required.",
+				);
+			}
+			const sk = String(k);
+			if (v !== undefined) {
+				const sv = String(v);
+				return this._e.some((p) => p[0] === sk && p[1] === sv);
+			}
+			return this._e.some((p) => p[0] === sk);
 		}
 		set(k, v) {
+			if (arguments.length < 2) {
+				throw new TypeError(
+					"Failed to execute 'set' on 'URLSearchParams': 2 arguments required.",
+				);
+			}
 			const sk = String(k);
 			const sv = String(v);
 			const idx = this._e.findIndex((p) => p[0] === sk);
@@ -408,13 +747,31 @@
 			} else {
 				this._e.push([sk, sv]);
 			}
+			this._syncUrl();
 		}
 		append(k, v) {
+			if (arguments.length < 2) {
+				throw new TypeError(
+					"Failed to execute 'append' on 'URLSearchParams': 2 arguments required.",
+				);
+			}
 			this._e.push([String(k), String(v)]);
+			this._syncUrl();
 		}
-		delete(k) {
+		delete(k, v) {
+			if (arguments.length < 1) {
+				throw new TypeError(
+					"Failed to execute 'delete' on 'URLSearchParams': 1 argument required.",
+				);
+			}
 			const sk = String(k);
-			this._e = this._e.filter((p) => p[0] !== sk);
+			if (v !== undefined) {
+				const sv = String(v);
+				this._e = this._e.filter((p) => !(p[0] === sk && p[1] === sv));
+			} else {
+				this._e = this._e.filter((p) => p[0] !== sk);
+			}
+			this._syncUrl();
 		}
 		entries() {
 			return this._e[Symbol.iterator]();
@@ -427,7 +784,7 @@
 		}
 		toString() {
 			return this._e
-				.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+				.map((p) => `${encodeFormComponent(p[0])}=${encodeFormComponent(p[1])}`)
 				.join('&');
 		}
 	}
@@ -445,13 +802,27 @@
 		if (p.endsWith('/') && !r.endsWith('/')) r += '/';
 		return r || '/';
 	}
+	const DEFAULT_PORTS = {
+		'http:': '80',
+		'https:': '443',
+		'ws:': '80',
+		'wss:': '443',
+	};
 	class URL {
 		constructor(input, base) {
-			let s = String(input);
+			if (arguments.length < 1) {
+				throw new TypeError("Failed to construct 'URL': 1 argument required.");
+			}
+			this._parse(input, base);
+		}
+		_parse(input, base) {
+			let s = String(input).trim();
 			const mAbs = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(\/\/)?/);
 			let proto,
 				rest,
 				host = '',
+				username = '',
+				password = '',
 				pathname = '',
 				search = '',
 				hash = '';
@@ -470,7 +841,20 @@
 				}
 				if (mAbs[2]) {
 					const sl = rest.indexOf('/');
-					host = sl >= 0 ? rest.slice(0, sl) : rest;
+					let auth = sl >= 0 ? rest.slice(0, sl) : rest;
+					const atIdx = auth.lastIndexOf('@');
+					if (atIdx >= 0) {
+						const userinfo = auth.slice(0, atIdx);
+						auth = auth.slice(atIdx + 1);
+						const cIdx = userinfo.indexOf(':');
+						if (cIdx >= 0) {
+							username = userinfo.slice(0, cIdx);
+							password = userinfo.slice(cIdx + 1);
+						} else {
+							username = userinfo;
+						}
+					}
+					host = auth;
 					pathname = sl >= 0 ? normalizePath(rest.slice(sl)) : '/';
 				} else {
 					pathname = rest;
@@ -482,10 +866,10 @@
 				const b = base instanceof URL ? base : new URL(base);
 				proto = b.protocol;
 				host = b.host;
+				username = b.username;
+				password = b.password;
 				if (s.startsWith('//')) {
-					const u2 = new URL(`${proto}${s}`);
-					Object.assign(this, u2);
-					this.searchParams = new URLSearchParams(this.search);
+					this._parse(`${proto}${s}`);
 					return;
 				}
 				const hIdx = s.indexOf('#');
@@ -510,27 +894,63 @@
 			} else {
 				throw new TypeError(`Invalid URL: ${input}`);
 			}
-			this.protocol = proto;
-			this.host = host;
-			const pIdx = host.indexOf(':');
-			this.hostname = pIdx >= 0 ? host.slice(0, pIdx) : host;
-			this.port = pIdx >= 0 ? host.slice(pIdx + 1) : '';
-			this.pathname = pathname || '/';
-			this.search = search;
-			this.hash = hash;
-			this.origin =
+			const isSpecial =
 				proto === 'http:' ||
 				proto === 'https:' ||
 				proto === 'ws:' ||
-				proto === 'wss:'
-					? `${proto}//${host}`
-					: 'null';
+				proto === 'wss:';
+			if (isSpecial && !host) {
+				throw new TypeError(`Invalid URL: ${input}`);
+			}
+			let hostname = host;
+			let port = '';
+			if (host.startsWith('[')) {
+				const rb = host.indexOf(']');
+				if (rb < 0) throw new TypeError(`Invalid URL: ${input}`);
+				hostname = host.slice(0, rb + 1).toLowerCase();
+				if (host[rb + 1] === ':') port = host.slice(rb + 2);
+			} else {
+				const pIdx = host.indexOf(':');
+				hostname = (pIdx >= 0 ? host.slice(0, pIdx) : host).toLowerCase();
+				port = pIdx >= 0 ? host.slice(pIdx + 1) : '';
+			}
+			if (port) {
+				if (!/^\d+$/.test(port) || Number(port) > 65535) {
+					throw new TypeError(`Invalid URL port: ${port}`);
+				}
+				if (DEFAULT_PORTS[proto] === port) port = '';
+			}
+			this.protocol = proto;
+			this.username = username;
+			this.password = password;
+			this.hostname = hostname;
+			this.port = port;
+			this.host = port ? `${hostname}:${port}` : hostname;
+			this.pathname = pathname || '/';
+			this._search = search;
+			this.hash = hash;
+			this.origin = isSpecial ? `${proto}//${this.host}` : 'null';
 			this.searchParams = new URLSearchParams(search);
+			this.searchParams._url = this;
+		}
+		get search() {
+			return this._search;
+		}
+		set search(val) {
+			const s = String(val ?? '');
+			this._search = s ? (s.startsWith('?') ? s : `?${s}`) : '';
+			this.searchParams._parseString(this._search);
 		}
 		get href() {
 			if (this.origin === 'null')
-				return `${this.protocol}${this.pathname}${this.search}${this.hash}`;
-			return `${this.protocol}//${this.host}${this.pathname}${this.search}${this.hash}`;
+				return `${this.protocol}${this.pathname}${this._search}${this.hash}`;
+			const auth = this.username
+				? `${this.username}${this.password ? `:${this.password}` : ''}@`
+				: '';
+			return `${this.protocol}//${auth}${this.host}${this.pathname}${this._search}${this.hash}`;
+		}
+		set href(val) {
+			this._parse(val);
 		}
 		toString() {
 			return this.href;
@@ -542,33 +962,74 @@
 	g.URL = URL;
 
 	/* ---- Headers / Response / fetch ---- */
+	const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+	function assertHeaderName(k) {
+		const s = String(k);
+		if (!HEADER_NAME_RE.test(s)) {
+			throw new TypeError(`Invalid header name: ${s}`);
+		}
+		return s.toLowerCase();
+	}
 	class Headers {
 		constructor(init) {
 			this._m = new Map();
+			this._sc = [];
 			if (init instanceof Headers) {
-				for (const [k, v] of init._m) this._m.set(k, v);
+				for (const [k, v] of init._m) {
+					if (k !== 'set-cookie') this._m.set(k, v);
+				}
+				if (Array.isArray(init._sc)) {
+					for (const v of init._sc) this.append('set-cookie', v);
+				} else if (init._m.has('set-cookie')) {
+					this.append('set-cookie', init._m.get('set-cookie'));
+				}
 			} else if (Array.isArray(init)) {
-				for (const [k, v] of init) this.append(k, v);
+				for (const pair of init) {
+					if (!Array.isArray(pair) || pair.length !== 2) {
+						throw new TypeError('Invalid Headers initializer sequence');
+					}
+					this.append(pair[0], pair[1]);
+				}
 			} else if (init && typeof init === 'object') {
 				for (const [k, v] of Object.entries(init)) this.set(k, v);
 			}
 		}
 		get(k) {
-			return this._m.get(String(k).toLowerCase()) ?? null;
+			if (arguments.length < 1)
+				throw new TypeError('Headers.get requires 1 argument');
+			return this._m.get(assertHeaderName(k)) ?? null;
 		}
 		has(k) {
-			return this._m.has(String(k).toLowerCase());
+			if (arguments.length < 1)
+				throw new TypeError('Headers.has requires 1 argument');
+			return this._m.has(assertHeaderName(k));
 		}
 		set(k, v) {
-			this._m.set(String(k).toLowerCase(), String(v));
+			if (arguments.length < 2)
+				throw new TypeError('Headers.set requires 2 arguments');
+			const lk = assertHeaderName(k);
+			const sv = String(v);
+			if (lk === 'set-cookie') this._sc = [sv];
+			this._m.set(lk, sv);
 		}
 		append(k, v) {
-			const lk = String(k).toLowerCase();
+			if (arguments.length < 2)
+				throw new TypeError('Headers.append requires 2 arguments');
+			const lk = assertHeaderName(k);
+			const sv = String(v);
+			if (lk === 'set-cookie') this._sc.push(sv);
 			const prev = this._m.get(lk);
-			this._m.set(lk, prev ? `${prev}, ${v}` : String(v));
+			this._m.set(lk, prev ? `${prev}, ${sv}` : sv);
 		}
 		delete(k) {
-			this._m.delete(String(k).toLowerCase());
+			if (arguments.length < 1)
+				throw new TypeError('Headers.delete requires 1 argument');
+			const lk = assertHeaderName(k);
+			if (lk === 'set-cookie') this._sc = [];
+			this._m.delete(lk);
+		}
+		getSetCookie() {
+			return this._sc.slice();
 		}
 		entries() {
 			return this._m.entries();
@@ -589,36 +1050,70 @@
 	let activeOriginUrl = '';
 
 	class Response {
-		constructor(body = null, init = {}) {
-			this.status = init.status ?? 200;
-			this.statusText = init.statusText ?? '';
+		constructor(body, init) {
+			const opts = init && typeof init === 'object' ? init : {};
+			const st =
+				opts.status === undefined
+					? 200
+					: typeof opts.status === 'number'
+						? opts.status
+						: Number(opts.status);
+			if (st !== st || (st !== 0 && (st < 200 || st > 599))) {
+				throw new RangeError(`Invalid Response status: ${opts.status}`);
+			}
+			this.status = st;
+			this.statusText = opts.statusText ?? '';
 			this.ok = this.status >= 200 && this.status < 300;
-			this.url = init.url ?? '';
-			this._rawHeaders = Array.isArray(init.headers)
-				? init.headers
-				: init.headers instanceof Headers
-					? [...init.headers.entries()]
-					: init.headers && typeof init.headers === 'object'
-						? Object.entries(init.headers)
+			this.url = opts.url ?? '';
+			this.type = 'default';
+			this._bodyUsed = false;
+			this._rawHeaders = Array.isArray(opts.headers)
+				? opts.headers
+				: opts.headers instanceof Headers
+					? [...opts.headers.entries()]
+					: opts.headers && typeof opts.headers === 'object'
+						? Object.entries(opts.headers)
 						: [];
 			this.headers = new Headers(this._rawHeaders);
 			this._body =
 				body instanceof Uint8Array
 					? body
-					: body === null || body === undefined
-						? new Uint8Array(0)
-						: enc.encode(String(body));
+					: Array.isArray(body)
+						? new Uint8Array(body)
+						: body instanceof ArrayBuffer
+							? new Uint8Array(body)
+							: ArrayBuffer.isView(body)
+								? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+								: isArrayLikeByteView(body)
+									? toArrayLikeU8(body)
+									: typeof g.Blob === 'function' && body instanceof g.Blob
+										? body._u8.slice()
+										: body === null || body === undefined
+											? new Uint8Array(0)
+											: enc.encode(String(body));
+		}
+		_consumeBody() {
+			if (this._bodyUsed) {
+				throw new TypeError('Body has already been consumed.');
+			}
+			this._bodyUsed = true;
+			return this._body;
 		}
 		async arrayBuffer() {
-			return this._body.slice().buffer;
+			return this._consumeBody().slice().buffer;
 		}
 		async text() {
-			return dec.decode(this._body);
+			return dec.decode(this._consumeBody());
 		}
 		async json() {
-			return JSON.parse(dec.decode(this._body));
+			return JSON.parse(dec.decode(this._consumeBody()));
 		}
 		clone() {
+			if (this._bodyUsed) {
+				throw new TypeError(
+					'Cannot clone a Response whose body has already been used.',
+				);
+			}
 			return new Response(this._body.slice(), {
 				status: this.status,
 				statusText: this.statusText,
@@ -631,6 +1126,11 @@
 
 	class Request {
 		constructor(input, init = {}) {
+			if (arguments.length < 1) {
+				throw new TypeError(
+					"Failed to construct 'Request': 1 argument required.",
+				);
+			}
 			if (input instanceof Request) {
 				this.url = input.url;
 				this.method = init.method
@@ -643,6 +1143,12 @@
 				this.method = String(init.method || 'GET').toUpperCase();
 				this.headers = new Headers(init.headers);
 				this.body = init.body !== undefined ? init.body : null;
+			}
+			if (
+				(this.method === 'GET' || this.method === 'HEAD') &&
+				this.body !== null
+			) {
+				throw new TypeError('Request with GET/HEAD method cannot have body.');
 			}
 			this.mode = init.mode || 'cors';
 			this.credentials = init.credentials || 'same-origin';
@@ -657,18 +1163,42 @@
 
 	if (typeof g.Blob !== 'function') {
 		g.Blob = class Blob {
-			constructor(parts = [], options = {}) {
+			constructor(parts, options) {
+				const list = parts === undefined ? [] : parts;
+				if (
+					list === null ||
+					(!Array.isArray(list) && typeof list[Symbol.iterator] !== 'function')
+				) {
+					throw new TypeError(
+						"Failed to construct 'Blob': parts is not iterable.",
+					);
+				}
+				const endings =
+					options && options.endings !== undefined
+						? String(options.endings)
+						: 'transparent';
+				if (endings !== 'transparent' && endings !== 'native') {
+					throw new TypeError(`Invalid Blob endings: ${endings}`);
+				}
 				const chunks = [];
 				let total = 0;
-				for (const p of parts) {
-					const u8 =
-						p instanceof Uint8Array
-							? p
-							: p instanceof ArrayBuffer
-								? new Uint8Array(p)
-								: p instanceof Blob
-									? p._u8
-									: enc.encode(String(p));
+				for (const p of list) {
+					let u8;
+					if (p instanceof Uint8Array) {
+						u8 = p;
+					} else if (p instanceof ArrayBuffer) {
+						u8 = new Uint8Array(p);
+					} else if (ArrayBuffer.isView(p)) {
+						u8 = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+					} else if (isArrayLikeByteView(p)) {
+						u8 = toArrayLikeU8(p);
+					} else if (p instanceof Blob) {
+						u8 = p._u8;
+					} else {
+						let s = String(p);
+						if (endings === 'native') s = s.replace(/\r\n|\r/g, '\n');
+						u8 = enc.encode(s);
+					}
 					chunks.push(u8);
 					total += u8.byteLength;
 				}
@@ -680,7 +1210,8 @@
 				}
 				this._u8 = out;
 				this.size = out.byteLength;
-				this.type = String(options.type || '').toLowerCase();
+				const rawType = String((options && options.type) || '');
+				this.type = /^[\x20-\x7e]*$/.test(rawType) ? rawType.toLowerCase() : '';
 			}
 			async arrayBuffer() {
 				return this._u8.slice().buffer;
@@ -689,7 +1220,15 @@
 				return dec.decode(this._u8);
 			}
 			slice(start = 0, end = this.size, contentType = '') {
-				return new Blob([this._u8.slice(start, end)], { type: contentType });
+				const len = this.size;
+				let s = Number(start) || 0;
+				let e = end === undefined ? len : Number(end) || 0;
+				if (s < 0) s = Math.max(len + s, 0);
+				else s = Math.min(s, len);
+				if (e < 0) e = Math.max(len + e, 0);
+				else e = Math.min(e, len);
+				const span = Math.max(e - s, 0);
+				return new Blob([this._u8.slice(s, s + span)], { type: contentType });
 			}
 		};
 	}
@@ -697,16 +1236,29 @@
 	if (typeof g.Event !== 'function') {
 		g.Event = class Event {
 			constructor(type, init = {}) {
+				if (arguments.length < 1) {
+					throw new TypeError(
+						"Failed to construct 'Event': 1 argument required.",
+					);
+				}
 				this.type = String(type);
 				this.bubbles = !!init.bubbles;
 				this.cancelable = !!init.cancelable;
+				this.composed = !!init.composed;
 				this.defaultPrevented = false;
+				this.isTrusted = false;
+				this.target = null;
+				this.currentTarget = null;
+				this.timeStamp = g.performance ? g.performance.now() : 0;
+				this._stopImmediate = false;
 			}
 			preventDefault() {
 				if (this.cancelable) this.defaultPrevented = true;
 			}
 			stopPropagation() {}
-			stopImmediatePropagation() {}
+			stopImmediatePropagation() {
+				this._stopImmediate = true;
+			}
 		};
 	}
 	if (typeof g.CustomEvent !== 'function') {
@@ -772,6 +1324,77 @@
 		}
 	}
 
+	let adblockActive = false;
+	function injectAdblockScript(html, script) {
+		const trimmed = String(script || '').trim();
+		if (!trimmed) return html;
+		const nullSafe = trimmed
+			.replace(
+				/const e=window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent;/g,
+				'const e=window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent;',
+			)
+			.replace(
+				/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
+				'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
+			);
+		const safe = nullSafe.replace(/<\/script/gi, '<\\/script');
+		const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
+		const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+		if (headMatch) {
+			const idx = headMatch.index + headMatch[0].length;
+			return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+		}
+		const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html);
+		if (htmlMatch) {
+			const idx = htmlMatch.index + htmlMatch[0].length;
+			return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+		}
+		return `${tag}${html}`;
+	}
+	function isYouTubePlayerUrl(urlStr) {
+		try {
+			const parsed = new URL(urlStr);
+			return (
+				/(^|\.)youtube\.com$/i.test(parsed.hostname) &&
+				parsed.pathname.startsWith('/youtubei/v1/player')
+			);
+		} catch {
+			return false;
+		}
+	}
+	function stripYouTubePlayerAds(body, urlStr) {
+		if (!adblockActive || !isYouTubePlayerUrl(urlStr)) return body;
+		try {
+			const text =
+				typeof body === 'string'
+					? body
+					: body instanceof Uint8Array
+						? dec.decode(body)
+						: body instanceof ArrayBuffer
+							? dec.decode(new Uint8Array(body))
+							: ArrayBuffer.isView(body)
+								? dec.decode(
+										new Uint8Array(
+											body.buffer,
+											body.byteOffset,
+											body.byteLength,
+										),
+									)
+								: '';
+			if (!text) return body;
+			const data = JSON.parse(text);
+			if (data && typeof data === 'object' && !Array.isArray(data)) {
+				delete data.adPlacements;
+				delete data.playerAds;
+				delete data.adSlots;
+				return enc.encode(JSON.stringify(data));
+			}
+		} catch {
+			// Leave malformed or non-JSON bodies untouched.
+		}
+		return body;
+	}
+
 	let nextFetchId = 1;
 	const pendingFetches = new Map();
 	g.__rw_on_fetch_done = (reqId, res) => {
@@ -782,19 +1405,102 @@
 			p.reject(new TypeError(res?.error || 'Network fetch failed'));
 			return;
 		}
-		const resp = new Response(res.body, {
+		const finalUrl = res.url || p.url;
+		const body = stripYouTubePlayerAds(res.body, finalUrl);
+		const resp = new Response(body, {
 			status: res.status || 200,
 			statusText: res.statusText || '',
-			url: res.url || p.url,
+			url: finalUrl,
 			headers: res.headers || [],
 		});
-		persistResponseCookies(resp.url || p.url, resp);
+		persistResponseCookies(finalUrl, resp);
 		p.resolve(resp);
 	};
+	function serializeFetchBody(body, hdrs) {
+		if (body === undefined || body === null) return null;
+		if (body instanceof Uint8Array) return body;
+		if (body instanceof ArrayBuffer) return new Uint8Array(body);
+		if (ArrayBuffer.isView(body)) {
+			return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+		}
+		if (isArrayLikeByteView(body)) {
+			return toArrayLikeU8(body);
+		}
+		if (
+			typeof g.URLSearchParams === 'function' &&
+			body instanceof g.URLSearchParams
+		) {
+			if (!hdrs.has('content-type')) {
+				hdrs.set(
+					'content-type',
+					'application/x-www-form-urlencoded;charset=UTF-8',
+				);
+			}
+			return enc.encode(body.toString());
+		}
+		if (typeof g.FormData === 'function' && body instanceof g.FormData) {
+			const boundary = `----WebKitFormBoundary${g.crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+			const parts = [];
+			for (const [k, v] of body.entries()) {
+				parts.push(enc.encode(`--${boundary}\r\n`));
+				if (typeof g.Blob === 'function' && v instanceof g.Blob) {
+					const fn = String(v.name || 'blob').replace(/"/g, '%22');
+					const ct = v.type || 'application/octet-stream';
+					parts.push(
+						enc.encode(
+							`Content-Disposition: form-data; name="${String(k).replace(/"/g, '%22')}"; filename="${fn}"\r\nContent-Type: ${ct}\r\n\r\n`,
+						),
+					);
+					if (v._u8) parts.push(v._u8);
+					parts.push(enc.encode('\r\n'));
+				} else {
+					parts.push(
+						enc.encode(
+							`Content-Disposition: form-data; name="${String(k).replace(/"/g, '%22')}"\r\n\r\n${String(v)}\r\n`,
+						),
+					);
+				}
+			}
+			parts.push(enc.encode(`--${boundary}--\r\n`));
+			let total = 0;
+			for (const chunk of parts) total += chunk.byteLength;
+			const out = new Uint8Array(total);
+			let off = 0;
+			for (const chunk of parts) {
+				out.set(chunk, off);
+				off += chunk.byteLength;
+			}
+			if (!hdrs.has('content-type')) {
+				hdrs.set('content-type', `multipart/form-data; boundary=${boundary}`);
+			}
+			return out;
+		}
+		if (typeof g.Blob === 'function' && body instanceof g.Blob) {
+			if (!hdrs.has('content-type') && body.type) {
+				hdrs.set('content-type', body.type);
+			}
+			return body._u8 ? body._u8.slice() : new Uint8Array(0);
+		}
+		return enc.encode(String(body));
+	}
+
 	g.fetch = (input, init = {}) => {
-		const url = typeof input === 'string' ? input : input?.url || String(input);
-		const method = String(init.method || 'GET').toUpperCase();
-		const hdrs = new Headers(init.headers);
+		const isReq = typeof g.Request === 'function' && input instanceof g.Request;
+		const url = isReq
+			? input.url
+			: typeof input === 'string'
+				? input
+				: input?.url || String(input);
+		const method = String(
+			init.method || (isReq ? input.method : 'GET'),
+		).toUpperCase();
+		const hdrs = new Headers(
+			init.headers !== undefined
+				? init.headers
+				: isReq
+					? input.headers
+					: undefined,
+		);
 		if (!hdrs.has('user-agent')) {
 			hdrs.set('user-agent', activeUserAgent);
 		}
@@ -809,13 +1515,9 @@
 				// Ignore cookie lookup error.
 			}
 		}
-		let bodyBytes = null;
-		if (init.body !== undefined && init.body !== null) {
-			if (init.body instanceof Uint8Array) bodyBytes = init.body;
-			else if (init.body instanceof ArrayBuffer)
-				bodyBytes = new Uint8Array(init.body);
-			else bodyBytes = enc.encode(String(init.body));
-		}
+		const rawBody =
+			init.body !== undefined ? init.body : isReq ? input.body : undefined;
+		const bodyBytes = serializeFetchBody(rawBody, hdrs);
 		const id = nextFetchId++;
 		return new Promise((resolve, reject) => {
 			pendingFetches.set(id, { resolve, reject, url });
@@ -975,6 +1677,12 @@
 			for (let i = 0; i < u8.length; i++) out.push(u8[i]);
 			return;
 		}
+		if (isArrayLikeByteView(val)) {
+			out.push(8);
+			writeVarUint(val.length, out);
+			for (let i = 0; i < val.length; i++) out.push(val[i] & 0xff);
+			return;
+		}
 		if (Array.isArray(val)) {
 			out.push(9);
 			writeVarUint(val.length, out);
@@ -1009,6 +1717,9 @@
 
 	function decodeWire(u8) {
 		if (!u8 || u8.length < 12) return null;
+		if (isArrayLikeByteView(u8) && !(u8.buffer instanceof ArrayBuffer)) {
+			u8 = toArrayLikeU8(u8);
+		}
 		if (u8[0] !== WIRE_MAGIC_0 || u8[1] !== WIRE_MAGIC_1) return null;
 		const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
 		const flags = u8[3];
@@ -1034,6 +1745,9 @@
 			if (src instanceof ArrayBuffer) return new Uint8Array(src);
 			if (ArrayBuffer.isView(src)) {
 				return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+			}
+			if (isArrayLikeByteView(src)) {
+				return toArrayLikeU8(src);
 			}
 			throw new TypeError(
 				'WebAssembly argument must be a BufferSource (ArrayBuffer or TypedArray)',
@@ -1261,8 +1975,10 @@
 			__rw_send_binary(u8);
 			return;
 		}
-		if (ArrayBuffer.isView(msg)) {
-			const u8 = new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength);
+		if (ArrayBuffer.isView(msg) || isArrayLikeByteView(msg)) {
+			const u8 = ArrayBuffer.isView(msg)
+				? new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength)
+				: toArrayLikeU8(msg);
 			const f = decodeWire(u8);
 			if (
 				f &&
@@ -1292,11 +2008,81 @@
 
 	let navGen = 0;
 	let activeTabId = 'default';
+	g.__rw_state = {
+		get url() {
+			return activeOriginUrl || 'about:blank';
+		},
+		set url(v) {
+			activeOriginUrl = String(v || '');
+		},
+		get tabId() {
+			return activeTabId;
+		},
+		viewport: { width: 1280, height: 720, dpr: 1, fps: 30 },
+		onViewportChange: null,
+		onUrlChange: null,
+		emitWireCustom(payload) {
+			__rw_send_binary(encodeWire(WIRE_OP_CUSTOM, payload));
+		},
+		navigate(url, replace = false) {
+			const next = String(url || '');
+			activeOriginUrl = next;
+			if (typeof g.__rw_state.onUrlChange === 'function') {
+				g.__rw_state.onUrlChange(next);
+			}
+			__rw_send_binary(
+				encodeWire(WIRE_OP_CUSTOM, {
+					kind: 'URL_CHANGE',
+					tabId: activeTabId,
+					url: next,
+					replace: !!replace,
+				}),
+			);
+		},
+	};
+	function updateViewportFromPayload(p) {
+		if (!p || typeof p !== 'object') return;
+		let changed = false;
+		const vp = g.__rw_state.viewport;
+		const w = Number(p.viewportWidth ?? p.width);
+		const h = Number(p.viewportHeight ?? p.height);
+		const dpr = Number(p.devicePixelRatio ?? p.dpr);
+		const fps = Number(p.paintFrameFps ?? p.fps);
+		if (Number.isFinite(w) && w >= 16 && w !== vp.width) {
+			vp.width = Math.round(w);
+			changed = true;
+		}
+		if (Number.isFinite(h) && h >= 16 && h !== vp.height) {
+			vp.height = Math.round(h);
+			changed = true;
+		}
+		if (Number.isFinite(dpr) && dpr > 0 && dpr <= 8 && dpr !== vp.dpr) {
+			vp.dpr = dpr;
+			changed = true;
+		}
+		if (Number.isFinite(fps) && fps >= 1 && fps <= 120 && fps !== vp.fps) {
+			vp.fps = Math.round(fps);
+			changed = true;
+		}
+		if (changed && typeof g.__rw_state.onViewportChange === 'function') {
+			g.__rw_state.onViewportChange(vp);
+		}
+	}
 	async function handleRemoteNavigate(p) {
 		const tabId = String(p.tabId || activeTabId || 'default');
 		activeTabId = tabId;
 		const targetUrl = String(p.url || '');
 		activeOriginUrl = targetUrl;
+		if (typeof p.adblockEnabled === 'boolean') {
+			adblockActive = p.adblockEnabled;
+		} else if (
+			typeof p.adblockScript === 'string' &&
+			p.adblockScript.trim().length > 0
+		) {
+			adblockActive = true;
+		}
+		const adblockScript =
+			typeof p.adblockScript === 'string' ? p.adblockScript : '';
 		if (typeof p.initialCookies === 'string' && p.initialCookies) {
 			for (const part of p.initialCookies.split(';')) {
 				const trimmed = part.trim();
@@ -1332,13 +2118,29 @@
 			encodeWire(WIRE_OP_CUSTOM, { kind: 'LOAD_STATE', tabId, loading: true }),
 		);
 		try {
+			const navMethod = String(p.method || 'GET').toUpperCase();
 			const reqHeaders = new Headers(
 				p.headers || {
 					accept:
-						'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+						'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
 					'accept-language': 'en-US,en;q=0.9',
+					'sec-fetch-dest': 'document',
+					'sec-fetch-mode': 'navigate',
+					'sec-fetch-site': 'none',
+					'sec-fetch-user': '?1',
+					'upgrade-insecure-requests': '1',
+					priority: 'u=0, i',
 				},
 			);
+			if (
+				navMethod === 'POST' &&
+				p.body !== undefined &&
+				p.body !== null &&
+				!reqHeaders.has('content-type') &&
+				typeof p.body === 'string'
+			) {
+				reqHeaders.set('content-type', 'application/x-www-form-urlencoded');
+			}
 			if (!reqHeaders.has('cookie')) {
 				try {
 					const ck = __rw_cookie_get(targetUrl);
@@ -1348,14 +2150,18 @@
 				}
 			}
 			const res = await g.fetch(targetUrl, {
-				method: p.method || 'GET',
+				method: navMethod,
 				headers: reqHeaders,
 				body: p.body,
 			});
 			if (myGen !== navGen) return;
 			const finalUrl = res.url || targetUrl;
 			activeOriginUrl = finalUrl;
-			const html = await res.text();
+			const rawHtml = await res.text();
+			const html =
+				adblockActive && adblockScript
+					? injectAdblockScript(rawHtml, adblockScript)
+					: rawHtml;
 			if (myGen !== navGen) return;
 			__rw_send_binary(
 				encodeWire(WIRE_OP_CUSTOM, {
@@ -1393,10 +2199,75 @@
 			g.onmessage?.({ data: loadFrame.buffer, ports: [] });
 		} catch (err) {
 			if (myGen !== navGen) return;
+			const MAX_ERR_JSON = 16384;
+			const MAX_ERR_STACK = 4096;
+			const formatError = (value) => {
+				if (value === null || value === undefined) return String(value);
+				if (typeof value !== 'object')
+					return String(value).slice(0, MAX_ERR_JSON);
+				const seen = new WeakSet();
+				const replacer = (_k, v) => {
+					if (v && typeof v === 'object') {
+						if (seen.has(v)) return '[Circular]';
+						seen.add(v);
+					}
+					if (typeof v === 'bigint') return v.toString();
+					if (typeof v === 'string' && v.length > MAX_ERR_STACK) {
+						return v.slice(0, MAX_ERR_STACK) + '...[truncated]';
+					}
+					return v;
+				};
+				const out = {};
+				const ctor = value.constructor && value.constructor.name;
+				if (ctor) out.constructor = ctor;
+				if (value.name !== undefined) out.name = value.name;
+				if (value.message !== undefined) out.message = value.message;
+				if (value.stack !== undefined) {
+					out.stack = String(value.stack).slice(0, MAX_ERR_STACK);
+				}
+				for (const key of [
+					'detail',
+					'reason',
+					'cause',
+					'data',
+					'code',
+					'status',
+				]) {
+					if (value[key] !== undefined) out[key] = value[key];
+				}
+				try {
+					for (const key of Object.getOwnPropertyNames(value)) {
+						if (!(key in out)) out[key] = value[key];
+					}
+				} catch {
+					// Ignore non-enumerable inspection errors.
+				}
+				let serialized;
+				try {
+					serialized = JSON.stringify(out, replacer);
+				} catch (jsonErr) {
+					serialized = JSON.stringify({
+						constructor: ctor || 'Object',
+						message: value.message !== undefined ? String(value.message) : '',
+						serializeError: String(jsonErr),
+					});
+				}
+				if (serialized.length > MAX_ERR_JSON) {
+					return serialized.slice(0, MAX_ERR_JSON - 16) + '...[truncated]"}';
+				}
+				return serialized;
+			};
+			const plainMsg =
+				err && typeof err === 'object' && err.message !== undefined
+					? String(err.message)
+					: err && typeof err === 'object' && err.reason !== undefined
+						? String(err.reason)
+						: String(err);
 			__rw_send_binary(
 				encodeWire(WIRE_OP_ERROR, {
 					tabId,
-					message: String(err?.message || err),
+					message: formatError(err),
+					errMessage: plainMsg.slice(0, MAX_ERR_STACK),
 				}),
 			);
 		}
@@ -1413,7 +2284,14 @@
 			if (frame.opcode === WIRE_OP_INIT && frame.payload) {
 				const p = frame.payload;
 				if (typeof p.tabId === 'string' && p.tabId) activeTabId = p.tabId;
-				if (typeof p.url === 'string' && p.url) activeOriginUrl = p.url;
+				if (typeof p.url === 'string' && p.url) {
+					activeOriginUrl = p.url;
+					if (typeof g.__rw_state.onUrlChange === 'function') {
+						g.__rw_state.onUrlChange(activeOriginUrl);
+					}
+				}
+				updateViewportFromPayload(p);
+				if (p.hostEnv) updateViewportFromPayload(p.hostEnv);
 				if (
 					p.hostEnv &&
 					typeof p.hostEnv.userAgent === 'string' &&

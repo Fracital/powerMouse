@@ -1,0 +1,4308 @@
+//! Cranelift-JIT execution backend for `js2wasm` (zero-V8 Remote Worker Phase 1).
+//!
+//! Compiles JavaScript source to MVP WebAssembly via `js2wasm::compile_js_to_wasm`,
+//! lowers the emitted WASM to native machine code via `cranelift-jit`, wires host
+//! imports (`__rw_log` / `console.log`, `__rw_send_binary`, `throw_error`), and
+//! exposes both a Rust API and a C ABI (`js2wasm_runner_run`, `js2wasm_runner_free`).
+
+#![allow(clippy::missing_safety_doc)]
+
+pub mod coro;
+pub mod jit;
+pub mod runtime;
+pub mod wasm;
+pub mod wasm_engine;
+
+use std::cell::RefCell;
+
+pub use coro::{
+	CallId, CoroId, CoroScheduler, CoroSession, CoroStatus, PendingHostCall, ResumeResult,
+	SuspendReason, TrapHandle, coro_await_host, coro_current, coro_sleep_ms, coro_spawn,
+	coro_yield, format_outbound_calls_json,
+};
+pub use wasm_engine::{
+	DEFAULT_WASM_EPOCH_DEADLINE, DEFAULT_WASM_FUEL_BUDGET, DEFAULT_WASM_MAX_INSTANCES,
+	DEFAULT_WASM_MAX_MEMORIES, DEFAULT_WASM_MAX_MEMORY_BYTES, DEFAULT_WASM_MAX_TABLE_ELEMENTS,
+	DEFAULT_WASM_MAX_TABLES, WEBASSEMBLY_PRELUDE_JS, WasmLimits, WasmRuntime,
+};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use js2wasm::{
+	COMPILER_HEAP_TAG_ARR, COMPILER_HEAP_TAG_ARRAYBUF, COMPILER_HEAP_TAG_TA, COMPILER_TAG_HI_ARR,
+	COMPILER_TAG_HI_ARRAYBUF, COMPILER_TAG_HI_TA, CompileOutput, compile_js_to_wasm,
+	compile_js_to_wasm_with_bases_and_cancel,
+};
+use jit::{
+	COMPILE_TERMINATED_MSG, CompiledModule, compile_into_jit_with_trap, jit_execute,
+};
+pub use runtime::{
+	HDR_HEAP_PTR, HostState, Js2wasmHostBindings, JsError, RwCallArgsFn, STATIC_DATA_START,
+	SessionLogCb, SessionSendCb, TAG_HI_CLOSURE, TRAP_TERMINATED, VmContext, WASM_PAGE_SIZE,
+	decode_json_to_val, encode_val_json, host_global_call_n, pack_json_args_array,
+	parse_json_array_elements,
+};
+use wasm::parse_module;
+
+#[derive(Debug, Clone)]
+pub struct RunResult {
+	pub exit_code: i32,
+	pub compiled: CompileOutput,
+	pub logs: Vec<String>,
+	pub binary_frames: Vec<Vec<u8>>,
+	pub error: Option<JsError>,
+}
+
+/// Compile JavaScript source to MVP WASM and JIT-execute it via Cranelift.
+pub fn run_js(source: &str, script_url: &str) -> Result<RunResult, String> {
+	let compiled = compile_js_to_wasm(source, script_url)?;
+	let module = parse_module(&compiled.wasm_binary)?;
+	let exec = jit_execute(&module)?;
+	Ok(RunResult {
+		exit_code: exec.exit_code,
+		compiled,
+		logs: exec.logs,
+		binary_frames: exec.binary_frames,
+		error: exec.error,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide cross-session Cranelift module cache
+// ---------------------------------------------------------------------------
+
+struct CachedDataSegment {
+	offset: usize,
+	bytes: Vec<u8>,
+}
+
+/// Immutable, finalized Cranelift-JIT code shared across `Js2wasmSession` instances.
+///
+/// Generated machine code is fully parameterized by `vmctx: *mut VmContext`, so
+/// any session compiling the same `(source, url, static_data_base, table_base)`
+/// can execute the shared machine code against its own `VmContext`, linear memory,
+/// funcref table, globals, and `Js2wasmHostBindings`.
+pub struct SharedCompiledModule {
+	compiled: Option<CompiledModule>,
+	pub main_ptr: *const u8,
+	pub invoke_val_ptr: Option<*const u8>,
+	pub invoke_val_n_ptr: Option<*const u8>,
+	pub promise_drain_ptr: Option<*const u8>,
+	pub promise_take_unhandled_ptr: Option<*const u8>,
+	pub promise_get_state_ptr: Option<*const u8>,
+	pub promise_get_value_ptr: Option<*const u8>,
+	pub mem_min: u32,
+	pub table_min: u32,
+	pub initial_heap_top: u32,
+	data_segments: Vec<CachedDataSegment>,
+	table_entries: Vec<(usize, *const u8)>,
+}
+
+// Finalized JIT code pages are immutable/read-only after `finalize_definitions()`.
+// `Drop` frees executable memory only once the final `Arc` refcount hits zero.
+unsafe impl Send for SharedCompiledModule {}
+unsafe impl Sync for SharedCompiledModule {}
+
+impl Drop for SharedCompiledModule {
+	fn drop(&mut self) {
+		if let Some(m) = self.compiled.take() {
+			unsafe {
+				m.jit.free_memory();
+			}
+		}
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ModuleCacheKey {
+	layout_fingerprint: u64,
+	static_data_base: u32,
+	table_base: u32,
+	url: String,
+	src_len: usize,
+	src_hash: u64,
+}
+
+/// Stable fingerprint of the `js2wasm` engine version, `VmContext` ABI layout,
+/// fixed linear-memory header constants, and compiler + runtime heap/value tags.
+/// Prevents a cached module compiled against one layout from ever being linked
+/// against another.
+fn engine_layout_fingerprint() -> u64 {
+	// Fail loudly at compile time if compiler and runtime tag values drift apart.
+	const _: () = assert!(COMPILER_HEAP_TAG_ARR == runtime::HEAP_TAG_ARR);
+	const _: () = assert!(COMPILER_HEAP_TAG_ARRAYBUF == runtime::HEAP_TAG_ARRAYBUF);
+	const _: () = assert!(COMPILER_HEAP_TAG_TA == runtime::HEAP_TAG_TA);
+	const _: () = assert!(COMPILER_TAG_HI_ARR == runtime::TAG_HI_ARR);
+	const _: () = assert!(COMPILER_TAG_HI_ARRAYBUF == runtime::TAG_HI_ARRAYBUF);
+	const _: () = assert!(COMPILER_TAG_HI_TA == runtime::TAG_HI_TA);
+
+	let mut h = fnv1a_64(env!("CARGO_PKG_VERSION").as_bytes());
+	let fields: [usize; 18] = [
+		std::mem::size_of::<VmContext>(),
+		runtime::OFF_TRAPPED as usize,
+		runtime::OFF_MEM_PAGES as usize,
+		runtime::OFF_TABLE_LEN as usize,
+		runtime::OFF_MEM_PTR as usize,
+		runtime::OFF_MEM_LEN as usize,
+		runtime::OFF_TABLE_PTR as usize,
+		STATIC_DATA_START as usize,
+		HDR_HEAP_PTR,
+		runtime::HEAP_TAG_ARR as usize,
+		runtime::HEAP_TAG_ARRAYBUF as usize,
+		runtime::HEAP_TAG_TA as usize,
+		COMPILER_HEAP_TAG_ARR as usize,
+		COMPILER_HEAP_TAG_ARRAYBUF as usize,
+		COMPILER_HEAP_TAG_TA as usize,
+		COMPILER_TAG_HI_ARR as u32 as usize,
+		COMPILER_TAG_HI_ARRAYBUF as u32 as usize,
+		COMPILER_TAG_HI_TA as u32 as usize,
+	];
+	for f in fields {
+		h ^= f as u64;
+		h = h.wrapping_mul(0x0000_0100_0000_01b3);
+	}
+	h
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+	let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+	for &b in bytes {
+		h ^= b as u64;
+		h = h.wrapping_mul(0x0000_0100_0000_01b3);
+	}
+	h
+}
+
+enum FlightState {
+	Compiling,
+	Ready(Arc<SharedCompiledModule>),
+	Failed(String),
+}
+
+struct ModuleFlight {
+	state: Mutex<FlightState>,
+	cv: Condvar,
+}
+
+impl ModuleFlight {
+	fn new() -> Self {
+		Self {
+			state: Mutex::new(FlightState::Compiling),
+			cv: Condvar::new(),
+		}
+	}
+}
+
+/// RAII guard that removes an incomplete cache entry and wakes waiters if the
+/// leader thread exits early via error, trap abort, or panic.
+struct FlightGuard {
+	key: ModuleCacheKey,
+	flight: Arc<ModuleFlight>,
+	finished: bool,
+}
+
+impl FlightGuard {
+	fn complete_ok(mut self, shared: Arc<SharedCompiledModule>) {
+		self.finished = true;
+		if let Ok(mut st) = self.flight.state.lock() {
+			*st = FlightState::Ready(shared);
+		}
+		self.flight.cv.notify_all();
+	}
+
+	fn complete_err(mut self, err: String) {
+		self.finished = true;
+		if let Ok(mut map) = module_cache().lock() {
+			// Only remove if this flight is still the installed entry.
+			if let Some(cur) = map.get(&self.key)
+				&& Arc::ptr_eq(cur, &self.flight)
+			{
+				map.remove(&self.key);
+			}
+		}
+		if let Ok(mut st) = self.flight.state.lock() {
+			*st = FlightState::Failed(err);
+		}
+		self.flight.cv.notify_all();
+	}
+}
+
+impl Drop for FlightGuard {
+	fn drop(&mut self) {
+		if !self.finished {
+			if let Ok(mut map) = module_cache().lock()
+				&& let Some(cur) = map.get(&self.key)
+				&& Arc::ptr_eq(cur, &self.flight)
+			{
+				map.remove(&self.key);
+			}
+			if let Ok(mut st) = self.flight.state.lock() {
+				*st = FlightState::Failed("compilation aborted unexpectedly".to_owned());
+			}
+			self.flight.cv.notify_all();
+		}
+	}
+}
+
+static MODULE_CACHE: OnceLock<Mutex<HashMap<ModuleCacheKey, Arc<ModuleFlight>>>> = OnceLock::new();
+static MODULE_CACHE_HITS: AtomicUsize = AtomicUsize::new(0);
+static MODULE_CACHE_MISSES: AtomicUsize = AtomicUsize::new(0);
+
+fn module_cache() -> &'static Mutex<HashMap<ModuleCacheKey, Arc<ModuleFlight>>> {
+	MODULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Return `(hits, misses, cached_entries)` for the cross-session JIT module cache.
+pub fn module_cache_stats() -> (usize, usize, usize) {
+	let entries = module_cache().lock().map(|m| m.len()).unwrap_or(0);
+	(
+		MODULE_CACHE_HITS.load(Ordering::Acquire),
+		MODULE_CACHE_MISSES.load(Ordering::Acquire),
+		entries,
+	)
+}
+
+/// Clear all cached modules from the process-wide JIT cache. Existing sessions
+/// holding an `Arc<SharedCompiledModule>` keep their code alive until dropped.
+pub fn clear_module_cache() {
+	if let Ok(mut map) = module_cache().lock() {
+		map.clear();
+	}
+}
+
+fn compile_shared_module(
+	source: &str,
+	script_url: &str,
+	static_data_base: u32,
+	table_base: u32,
+	trap: Option<&AtomicI32>,
+) -> Result<Arc<SharedCompiledModule>, String> {
+	if let Some(flag) = trap
+		&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
+	{
+		return Err(COMPILE_TERMINATED_MSG.to_owned());
+	}
+	let compiled_wasm = compile_js_to_wasm_with_bases_and_cancel(
+		source,
+		script_url,
+		static_data_base,
+		table_base,
+		trap,
+	)
+	.map_err(|e| {
+		if let Some(flag) = trap
+			&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
+		{
+			return COMPILE_TERMINATED_MSG.to_owned();
+		}
+		e
+	})?;
+	if let Some(flag) = trap
+		&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
+	{
+		return Err(COMPILE_TERMINATED_MSG.to_owned());
+	}
+	let module = parse_module(&compiled_wasm.wasm_binary)?;
+	let compiled = compile_into_jit_with_trap(&module, trap)?;
+
+	let mut data_segments = Vec::with_capacity(module.data_segments.len());
+	for seg in &module.data_segments {
+		let offset = seg.offset as usize;
+		let _ = offset
+			.checked_add(seg.bytes.len())
+			.ok_or_else(|| "data segment offset overflow".to_owned())?;
+		data_segments.push(CachedDataSegment {
+			offset,
+			bytes: seg.bytes.clone(),
+		});
+	}
+
+	let mut table_entries = Vec::new();
+	for elem in &module.elements {
+		for (i, &fidx) in elem.func_indices.iter().enumerate() {
+			let slot = elem.offset as usize + i;
+			let fid = *compiled
+				.func_ids
+				.get(fidx as usize)
+				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
+			table_entries.push((slot, compiled.jit.get_finalized_function(fid)));
+		}
+	}
+
+	let main_ptr = compiled.main_ptr;
+	let invoke_val_ptr = compiled.invoke_val_ptr;
+	let invoke_val_n_ptr = compiled.invoke_val_n_ptr;
+	let promise_drain_ptr = compiled.promise_drain_ptr;
+	let promise_take_unhandled_ptr = compiled.promise_take_unhandled_ptr;
+	let promise_get_state_ptr = compiled.promise_get_state_ptr;
+	let promise_get_value_ptr = compiled.promise_get_value_ptr;
+	Ok(Arc::new(SharedCompiledModule {
+		compiled: Some(compiled),
+		main_ptr,
+		invoke_val_ptr,
+		invoke_val_n_ptr,
+		promise_drain_ptr,
+		promise_take_unhandled_ptr,
+		promise_get_state_ptr,
+		promise_get_value_ptr,
+		mem_min: module.mem_min,
+		table_min: module.table_min,
+		initial_heap_top: compiled_wasm.initial_heap_top,
+		data_segments,
+		table_entries,
+	}))
+}
+
+/// Fetch a compiled module from `MODULE_CACHE` with per-key single-flight dedup.
+///
+/// Only one thread compiles a given key at a time. Concurrent callers missing
+/// the same key wait on that flight's `Condvar` (polling their own `trap` flag
+/// every 25 ms so a waiter receiving `SIGTERM` exits promptly without blocking
+/// on the leader). If the leader is aborted by its own trap flag, the entry is
+/// removed and waiters retry cleanly without publishing a partial module.
+///
+/// Returns `Ok((shared, was_hit))`.
+fn get_or_compile_shared(
+	source: &str,
+	script_url: &str,
+	static_data_base: u32,
+	table_base: u32,
+	trap: Option<&AtomicI32>,
+) -> Result<(Arc<SharedCompiledModule>, bool), String> {
+	let key = ModuleCacheKey {
+		layout_fingerprint: engine_layout_fingerprint(),
+		static_data_base,
+		table_base,
+		url: script_url.to_owned(),
+		src_len: source.len(),
+		src_hash: fnv1a_64(source.as_bytes()),
+	};
+
+	loop {
+		if let Some(flag) = trap
+			&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
+		{
+			return Err(COMPILE_TERMINATED_MSG.to_owned());
+		}
+
+		let (flight, is_leader) = {
+			let mut map = module_cache()
+				.lock()
+				.map_err(|_| "module cache mutex poisoned".to_owned())?;
+			if let Some(existing) = map.get(&key) {
+				(existing.clone(), false)
+			} else {
+				let f = Arc::new(ModuleFlight::new());
+				map.insert(key.clone(), f.clone());
+				(f, true)
+			}
+		};
+
+		let debug_cache = std::env::var_os("STOMP_RW_CACHE_DEBUG").is_some();
+		if is_leader {
+			if debug_cache {
+				eprintln!(
+					"[modcache] MISS(leader) url={} src_len={} hash=0x{:016x} data_base=0x{:x} table_base=0x{:x} layout_fp=0x{:016x}",
+					key.url, key.src_len, key.src_hash, key.static_data_base, key.table_base, key.layout_fingerprint
+				);
+			}
+			let guard = FlightGuard {
+				key: key.clone(),
+				flight: flight.clone(),
+				finished: false,
+			};
+			MODULE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+			match compile_shared_module(source, script_url, static_data_base, table_base, trap) {
+				Ok(shared) => {
+					guard.complete_ok(shared.clone());
+					return Ok((shared, false));
+				}
+				Err(err) => {
+					guard.complete_err(err.clone());
+					return Err(err);
+				}
+			}
+		}
+
+		// Follower path: wait for leader's flight while polling our own trap flag.
+		let mut st = flight
+			.state
+			.lock()
+			.map_err(|_| "module flight mutex poisoned".to_owned())?;
+		let mut waited = false;
+		loop {
+			match &*st {
+				FlightState::Ready(shared) => {
+					MODULE_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+					if debug_cache {
+						eprintln!(
+							"[modcache] {} url={} src_len={} hash=0x{:016x} data_base=0x{:x} table_base=0x{:x} layout_fp=0x{:016x}",
+							if waited { "HIT(waited)" } else { "HIT" },
+							key.url, key.src_len, key.src_hash, key.static_data_base, key.table_base, key.layout_fingerprint
+						);
+					}
+					return Ok((shared.clone(), true));
+				}
+				FlightState::Failed(err) => {
+					if err == COMPILE_TERMINATED_MSG {
+						// Leader was terminated externally; drop lock and retry so
+						// a live follower can compile instead of failing spuriously.
+						break;
+					}
+					return Err(err.clone());
+				}
+				FlightState::Compiling => {
+					waited = true;
+					if let Some(flag) = trap
+						&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
+					{
+						return Err(COMPILE_TERMINATED_MSG.to_owned());
+					}
+					let (next_st, _) = flight
+						.cv
+						.wait_timeout(st, Duration::from_millis(25))
+						.map_err(|_| "module flight condvar poisoned".to_owned())?;
+					st = next_st;
+				}
+			}
+		}
+	}
+}
+
+/// Pre-compile and cache a JS module into `MODULE_CACHE` off the request path.
+/// Returns `Ok(true)` if freshly compiled, `Ok(false)` if already cached.
+pub fn warm_module_cache(
+	source: &str,
+	script_url: &str,
+	static_data_base: u32,
+	table_base: u32,
+) -> Result<bool, String> {
+	let (_, was_hit) =
+		get_or_compile_shared(source, script_url, static_data_base, table_base, None)?;
+	Ok(!was_hit)
+}
+
+// ---------------------------------------------------------------------------
+// Persistent multi-script session
+// ---------------------------------------------------------------------------
+
+/// Persistent Cranelift-JIT session keeping compiled modules, linear memory,
+/// funcref table, `HostState`, and coroutine scheduler alive across multiple
+/// `eval` calls and suspended coroutines.
+pub struct Js2wasmSession {
+	modules: Vec<Arc<SharedCompiledModule>>,
+	vmctx: Box<VmContext>,
+	host: Box<HostState>,
+	pub scheduler: CoroScheduler,
+	wasm_runtime: Box<WasmRuntime>,
+	wasm_installed: bool,
+	eval_count: usize,
+	last_error_utf8: Vec<u8>,
+}
+
+/// Thread-safe handle for aborting an in-flight `Js2wasmSession::eval` loop
+/// and interrupting any in-flight Wasmtime execution via epoch bump.
+#[derive(Clone)]
+pub struct TerminateHandle {
+	trapped: *const AtomicI32,
+	wasm_engine: wasmtime::Engine,
+}
+
+unsafe impl Send for TerminateHandle {}
+unsafe impl Sync for TerminateHandle {}
+
+impl TerminateHandle {
+	pub fn terminate(&self) {
+		if !self.trapped.is_null() {
+			unsafe {
+				(*self.trapped).store(TRAP_TERMINATED, Ordering::Release);
+			}
+		}
+		self.wasm_engine.increment_epoch();
+	}
+}
+
+impl Js2wasmSession {
+	pub fn new(
+		send_cb: Option<SessionSendCb>,
+		log_cb: Option<SessionLogCb>,
+		user_data: *mut c_void,
+	) -> Self {
+		let initial_pages: u32 = 1;
+		let max_pages: u32 = 4096;
+		let mut host = Box::new(HostState::new(initial_pages));
+		host.send_cb = send_cb;
+		host.log_cb = log_cb;
+		host.user_data = user_data;
+		host.bindings.user_data = user_data;
+
+		let mem_ptr = host.mem_backing.as_mut_ptr();
+		let mem_len = host.mem_backing.len();
+		let table_ptr = host.table_backing.as_ptr();
+		let table_len = host.table_backing.len() as u32;
+		let host_ptr: *mut HostState = &mut *host;
+
+		let vmctx = Box::new(VmContext {
+			trapped: AtomicI32::new(0),
+			mem_pages: initial_pages,
+			mem_max_pages: max_pages,
+			table_len,
+			mem_ptr,
+			mem_len,
+			table_ptr,
+			host: host_ptr,
+		});
+
+		let wasm_runtime = Box::new(
+			WasmRuntime::new(WasmLimits::default())
+				.expect("default Wasmtime engine initialization must succeed"),
+		);
+
+		Self {
+			modules: Vec::new(),
+			vmctx,
+			host,
+			scheduler: CoroScheduler::new(),
+			wasm_runtime,
+			wasm_installed: false,
+			eval_count: 0,
+			last_error_utf8: Vec::new(),
+		}
+	}
+
+	/// Replace this session's per-session WebAssembly limits (fuel budget,
+	/// memory cap, table/instance/memory counts, epoch deadline).
+	pub fn set_wasm_limits(&mut self, limits: WasmLimits) -> Result<(), String> {
+		self.wasm_runtime = Box::new(WasmRuntime::new(limits)?);
+		Ok(())
+	}
+
+	/// Return this session's active per-session WebAssembly limits.
+	pub fn wasm_limits(&self) -> &WasmLimits {
+		self.wasm_runtime.limits()
+	}
+
+	/// Return remaining deterministic fuel in this session's Wasmtime store.
+	pub fn wasm_remaining_fuel(&self) -> u64 {
+		self.wasm_runtime.remaining_fuel()
+	}
+
+	pub(crate) fn wasm_runtime_mut(&mut self) -> &mut WasmRuntime {
+		&mut self.wasm_runtime
+	}
+
+	/// Explicitly install the guest `globalThis.WebAssembly` object on this session.
+	pub fn install_webassembly(&mut self) -> Result<(), String> {
+		if self.wasm_installed {
+			return Ok(());
+		}
+		self.wasm_installed = true;
+		let rc = self.eval_raw(WEBASSEMBLY_PRELUDE_JS, "internal:webassembly.js")?;
+		if rc != 0 {
+			let msg = match &self.host.error {
+				Some(e) => format!("{}: {}", e.name, e.message),
+				None => format!("WebAssembly prelude trapped with code {rc}"),
+			};
+			return Err(msg);
+		}
+		Ok(())
+	}
+
+	/// Invoke a registered guest JS closure from inside a Wasmtime host import trampoline.
+	pub(crate) fn invoke_global_closure_for_wasm(
+		&mut self,
+		name: &str,
+		args_json: &str,
+	) -> Result<String, String> {
+		self.call_global(name, args_json)
+	}
+
+	pub fn set_bindings(&mut self, bindings: Js2wasmHostBindings) {
+		self.host.bindings = bindings;
+		if self.host.bindings.user_data.is_null() {
+			self.host.bindings.user_data = self.host.user_data;
+		}
+	}
+
+	/// Register an optional N-argument JSON host call handler on this session.
+	pub fn set_call_handler(&mut self, handler: Option<RwCallArgsFn>) {
+		self.host.call_n_handler = handler;
+	}
+
+	/// Spawn a JS coroutine attached to this session (shares bindings, memory,
+	/// `VmContext`, globals, and funcref table).
+	pub fn spawn_coro_js(&mut self, src: &str, url: &str) -> CoroId {
+		self.scheduler.coro_create_js(src, url)
+	}
+
+	/// Resume coroutine `id` attached to this session.
+	pub fn resume_coro(&mut self, id: CoroId) -> ResumeResult {
+		let self_ptr: *mut Js2wasmSession = self;
+		let mut sched = std::mem::take(&mut self.scheduler);
+		let res = sched.coro_resume_with_session(id, self_ptr);
+		self.scheduler = sched;
+		res
+	}
+
+	/// Spawn an auto-reaped coroutine that invokes a global JS function inside
+	/// this session (sharing bindings, memory, `VmContext`, and Promise queues).
+	pub fn call_global_coro(&mut self, name: &str, args_json: &str) -> CoroId {
+		self.scheduler.coro_create_call_global(name, args_json)
+	}
+
+	/// Drain the guest Promise microtask FIFO queue. Returns the number of jobs run.
+	/// Wakes any coroutines awaiting a Promise when at least one reaction ran.
+	pub fn drain_promises(&mut self) -> i32 {
+		if self.vmctx.trapped.load(Ordering::Acquire) != 0 {
+			return 0;
+		}
+		let Some(drain_ptr) = self.modules.iter().rev().find_map(|m| m.promise_drain_ptr) else {
+			return 0;
+		};
+		self.sync_vmctx_ptrs();
+		let drain_fn: unsafe extern "C" fn(*mut VmContext) -> i32 =
+			unsafe { std::mem::transmute(drain_ptr) };
+		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let ran = unsafe { drain_fn(&mut *self.vmctx) };
+		drop(_wasm_guard);
+		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
+		if trapped != 0 {
+			let msg = match &self.host.error {
+				Some(e) => format!("{}: {}", e.name, e.message),
+				None if trapped == TRAP_TERMINATED => {
+					"TerminationError: execution terminated".to_owned()
+				}
+				None => format!("wasm trap exit_code={trapped}"),
+			};
+			self.record_coro_error(&msg);
+			return 0;
+		}
+		if ran > 0 {
+			self.scheduler.wake_promise_waiters();
+		}
+		ran
+	}
+
+	/// Pop the next unhandled rejected Promise reason, formatted as a UTF-8 string.
+	pub fn take_unhandled_rejection(&mut self) -> Option<String> {
+		if self.vmctx.trapped.load(Ordering::Acquire) != 0 {
+			return None;
+		}
+		let take_ptr = self
+			.modules
+			.iter()
+			.rev()
+			.find_map(|m| m.promise_take_unhandled_ptr)?;
+		self.sync_vmctx_ptrs();
+		let take_fn: unsafe extern "C" fn(*mut VmContext) -> i64 =
+			unsafe { std::mem::transmute(take_ptr) };
+		let raw = unsafe { take_fn(&mut *self.vmctx) };
+		// A trap inside take_fn leaves the return register zeroed (looks like JS 0).
+		if self.vmctx.trapped.load(Ordering::Acquire) != 0 || raw == runtime::VAL_UNDEF {
+			return None;
+		}
+		let bits = raw as u64;
+		if ((bits >> 32) as u32) == runtime::TAG_HI_OBJ {
+			let addr = (bits & 0xffff_ffff) as usize;
+			let mem = &self.host.mem_backing;
+			let read_u32 = |off: usize| -> Option<u32> {
+				let end = off.checked_add(4)?;
+				Some(u32::from_le_bytes(mem.get(off..end)?.try_into().ok()?))
+			};
+			let read_u64 = |off: usize| -> Option<u64> {
+				let end = off.checked_add(8)?;
+				Some(u64::from_le_bytes(mem.get(off..end)?.try_into().ok()?))
+			};
+			let read_str = |s_addr: usize| -> Option<String> {
+				let tag = read_u32(s_addr)?;
+				if tag != runtime::HEAP_TAG_STR {
+					return None;
+				}
+				let len = read_u32(s_addr + 4)? as usize;
+				let bytes = mem.get(s_addr + 8..s_addr.checked_add(8)?.checked_add(len)?)?;
+				Some(String::from_utf8_lossy(bytes).into_owned())
+			};
+			if read_u32(addr) == Some(runtime::HEAP_TAG_OBJ)
+				&& let (Some(cnt), Some(entries)) = (read_u32(addr + 4), read_u32(addr + 12))
+			{
+				let mut err_name = None;
+				let mut err_msg = None;
+				let mut err_stack = None;
+				let mut keys = Vec::new();
+				for i in 0..(cnt as usize).min(32) {
+					let entry_off = (entries as usize).saturating_add(i.saturating_mul(16));
+					let Some(k_ptr) = read_u32(entry_off) else { break };
+					let Some(k) = read_str(k_ptr as usize) else { continue };
+					let val = read_u64(entry_off + 8).unwrap_or(runtime::VAL_UNDEF as u64) as i64;
+					match k.as_str() {
+						"name" => err_name = Some(unsafe { runtime::format_js_val(&*self.vmctx, val) }),
+						"message" => err_msg = Some(unsafe { runtime::format_js_val(&*self.vmctx, val) }),
+						"stack" => err_stack = Some(unsafe { runtime::format_js_val(&*self.vmctx, val) }),
+						_ => {}
+					}
+					if keys.len() < 8 {
+						keys.push(k);
+					}
+				}
+				if err_name.is_some() || err_msg.is_some() {
+					let n = err_name.unwrap_or_else(|| "Error".to_owned());
+					let m = err_msg.unwrap_or_default();
+					let base = if m.is_empty() { n } else { format!("{n}: {m}") };
+					return Some(if let Some(st) = err_stack {
+						if st.contains(&base) { st } else { format!("{base}\n{st}") }
+					} else {
+						base
+					});
+				}
+				if !keys.is_empty() {
+					return Some(format!("[object Object keys={}]", keys.join(",")));
+				}
+			}
+		}
+		let msg = unsafe { runtime::format_js_val(&*self.vmctx, raw) };
+		Some(msg)
+	}
+
+	/// Query a guest Promise's state (-1 not a promise, 0 pending, 1 fulfilled, 2 rejected).
+	pub fn promise_get_state(&mut self, raw_promise: i64) -> i32 {
+		let Some(state_ptr) = self
+			.modules
+			.iter()
+			.rev()
+			.find_map(|m| m.promise_get_state_ptr)
+		else {
+			return -1;
+		};
+		self.sync_vmctx_ptrs();
+		let state_fn: unsafe extern "C" fn(*mut VmContext, i64) -> i32 =
+			unsafe { std::mem::transmute(state_ptr) };
+		unsafe { state_fn(&mut *self.vmctx, raw_promise) }
+	}
+
+	/// Query a settled guest Promise's raw NaN-boxed value or rejection reason.
+	pub fn promise_get_value(&mut self, raw_promise: i64) -> i64 {
+		let Some(val_ptr) = self
+			.modules
+			.iter()
+			.rev()
+			.find_map(|m| m.promise_get_value_ptr)
+		else {
+			return runtime::VAL_UNDEF;
+		};
+		self.sync_vmctx_ptrs();
+		let val_fn: unsafe extern "C" fn(*mut VmContext, i64) -> i64 =
+			unsafe { std::mem::transmute(val_ptr) };
+		unsafe { val_fn(&mut *self.vmctx, raw_promise) }
+	}
+
+	/// Return milliseconds until the next sleeping coroutine timer fires, or `None`.
+	pub fn next_coro_wait_ms(&self) -> Option<u64> {
+		if self.scheduler.ready_count() > 0 {
+			return Some(0);
+		}
+		self.scheduler
+			.next_timer_wait()
+			.map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+	}
+
+	pub(crate) fn record_coro_error(&mut self, msg: &str) {
+		self.last_error_utf8 = msg.as_bytes().to_vec();
+		if let Some(cb) = self.host.bindings.rw_log.or(self.host.log_cb) {
+			let ud = self.host.binding_user_data();
+			unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+		}
+		self.host.logs.push(msg.to_owned());
+	}
+
+	/// Step all currently ready coroutines attached to this session.
+	pub fn step_coros(&mut self) -> usize {
+		let self_ptr: *mut Js2wasmSession = self;
+		let mut sched = std::mem::take(&mut self.scheduler);
+		let steps = sched.run_until_idle_with_session(self_ptr);
+		self.scheduler = sched;
+		steps
+	}
+
+	/// Drain pending outbound host round-trip calls emitted by suspended coroutines.
+	pub fn drain_outbound_calls(&mut self) -> Vec<PendingHostCall> {
+		self.scheduler.drain_outbound_calls()
+	}
+
+	/// Deliver a host/browser answer for `call_id`. Thread-safe.
+	pub fn answer_host_call(&self, call_id: CallId, payload_json: &str) {
+		self.scheduler.answer_host_call(call_id, payload_json);
+	}
+
+	pub(crate) fn vmctx_mut_ptr(&mut self) -> *mut VmContext {
+		&mut *self.vmctx
+	}
+
+	pub(crate) fn clear_run_state(&mut self) {
+		self.vmctx.trapped.store(0, Ordering::Release);
+		self.host.error = None;
+	}
+
+	pub fn terminate_handle(&self) -> TerminateHandle {
+		TerminateHandle {
+			trapped: &self.vmctx.trapped as *const AtomicI32,
+			wasm_engine: self.wasm_runtime.engine_handle(),
+		}
+	}
+
+	/// Signal the session's atomic trap flag and bump its Wasmtime epoch so an
+	/// in-flight JS or guest Wasm loop exits promptly.
+	pub fn terminate(&self) {
+		self.vmctx.trapped.store(TRAP_TERMINATED, Ordering::Release);
+		self.wasm_runtime.increment_epoch();
+	}
+
+	pub fn take_logs(&mut self) -> Vec<String> {
+		std::mem::take(&mut self.host.logs)
+	}
+
+	pub fn take_binary_frames(&mut self) -> Vec<Vec<u8>> {
+		std::mem::take(&mut self.host.binary_frames)
+	}
+
+	pub fn take_error(&mut self) -> Option<JsError> {
+		self.host.error.take()
+	}
+
+	fn current_heap_ptr(&self) -> u32 {
+		if self.host.mem_backing.len() < HDR_HEAP_PTR + 4 {
+			return STATIC_DATA_START;
+		}
+		let mut buf = [0u8; 4];
+		buf.copy_from_slice(&self.host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+		let raw = u32::from_le_bytes(buf);
+		let aligned = (raw + 7) & !7;
+		aligned.max(STATIC_DATA_START)
+	}
+
+	fn ensure_memory_bytes(&mut self, required_bytes: usize) -> Result<(), String> {
+		if required_bytes <= self.host.mem_backing.len() {
+			return Ok(());
+		}
+		let needed_pages = required_bytes.div_ceil(WASM_PAGE_SIZE) as u32;
+		if needed_pages > self.vmctx.mem_max_pages {
+			self.vmctx.mem_max_pages = needed_pages;
+		}
+		self.host
+			.mem_backing
+			.resize((needed_pages as usize) * WASM_PAGE_SIZE, 0);
+		self.vmctx.mem_pages = needed_pages;
+		self.vmctx.mem_ptr = self.host.mem_backing.as_mut_ptr();
+		self.vmctx.mem_len = self.host.mem_backing.len();
+		Ok(())
+	}
+
+	fn sync_vmctx_ptrs(&mut self) {
+		self.vmctx.mem_ptr = self.host.mem_backing.as_mut_ptr();
+		self.vmctx.mem_len = self.host.mem_backing.len();
+		self.vmctx.mem_pages = (self.host.mem_backing.len() / WASM_PAGE_SIZE) as u32;
+		self.vmctx.table_ptr = self.host.table_backing.as_ptr();
+		self.vmctx.table_len = self.host.table_backing.len() as u32;
+	}
+
+	/// Compile a JS script (or reuse a cached `SharedCompiledModule` from
+	/// another session with matching layout fingerprint and
+	/// `(url, source, static_data_base, table_base)` using per-key single-flight
+	/// deduplication), initialize this session's linear memory data segments and
+	/// funcref table entries, and return its finalized `__vdom_main` pointer.
+	pub(crate) fn compile_and_link(
+		&mut self,
+		source: &str,
+		script_url: &str,
+	) -> Result<*const u8, String> {
+		let static_data_base = if self.eval_count == 0 {
+			STATIC_DATA_START
+		} else {
+			self.current_heap_ptr()
+		};
+		let table_base = self.host.table_backing.len() as u32;
+
+		let (shared, _was_hit) = get_or_compile_shared(
+			source,
+			script_url,
+			static_data_base,
+			table_base,
+			Some(&self.vmctx.trapped),
+		)
+		.map_err(|e| {
+			if e == COMPILE_TERMINATED_MSG {
+				self.host.error = Some(JsError {
+					name: "TerminationError".to_owned(),
+					message: "execution terminated".to_owned(),
+					loc_idx: -1,
+				});
+			}
+			self.last_error_utf8 = e.as_bytes().to_vec();
+			e
+		})?;
+
+		// Ensure shared linear memory is large enough for new static data and heap top.
+		let mut max_end = (shared.mem_min.max(1) as usize) * WASM_PAGE_SIZE;
+		max_end = max_end.max(shared.initial_heap_top as usize);
+		for seg in &shared.data_segments {
+			let end = seg
+				.offset
+				.checked_add(seg.bytes.len())
+				.ok_or_else(|| "data segment offset overflow".to_owned())?;
+			max_end = max_end.max(end);
+		}
+		self.ensure_memory_bytes(max_end)?;
+
+		// On the first eval copy the header segment too; on subsequent evals keep
+		// HDR_GLOBAL_ENV / HDR_LISTENER_COUNT and only advance HDR_HEAP_PTR.
+		for seg in &shared.data_segments {
+			let start = seg.offset;
+			let end = start + seg.bytes.len();
+			if self.eval_count > 0 && start == 0 {
+				continue;
+			}
+			self.host.mem_backing[start..end].copy_from_slice(&seg.bytes);
+		}
+		if self.eval_count > 0 {
+			let next_heap = shared.initial_heap_top.max(self.current_heap_ptr());
+			self.host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]
+				.copy_from_slice(&next_heap.to_le_bytes());
+		}
+
+		// Append new script's funcref table entries without disturbing prior scripts.
+		let required_table = (shared.table_min as usize).max(self.host.table_backing.len());
+		if self.host.table_backing.len() < required_table {
+			self.host
+				.table_backing
+				.resize(required_table, std::ptr::null());
+		}
+		for &(slot, fn_ptr) in &shared.table_entries {
+			if slot >= self.host.table_backing.len() {
+				self.host.table_backing.resize(slot + 1, std::ptr::null());
+			}
+			self.host.table_backing[slot] = fn_ptr;
+		}
+
+		let main_ptr = shared.main_ptr;
+		self.modules.push(shared);
+		self.eval_count += 1;
+		self.sync_vmctx_ptrs();
+		Ok(main_ptr)
+	}
+
+	/// Compile a dynamic `new Function(...args)` closure inside this session's
+	/// shared heap/table without disturbing the caller's global env or `this`.
+	pub(crate) fn eval_new_function(&mut self, args: &[String]) -> Result<i64, String> {
+		let (params, body) = if args.is_empty() {
+			(String::new(), String::new())
+		} else {
+			let body = args[args.len() - 1].clone();
+			let params = args[..args.len() - 1].join(", ");
+			(params, body)
+		};
+		let src = format!("globalThis.__rw_fn_ret = (function({params}) {{\n{body}\n}});");
+		let saved_global_env = {
+			let o = runtime::HDR_GLOBAL_ENV;
+			self.host.mem_backing.get(o..o + 4).map(|s| s.to_vec())
+		};
+		let saved_this = {
+			let o = runtime::HDR_THIS_VAL;
+			self.host.mem_backing.get(o..o + 8).map(|s| s.to_vec())
+		};
+		let saved_ret = self.host.globals.remove("__rw_fn_ret");
+		let saved_err = self.host.error.take();
+		let saved_last_err = self.last_error_utf8.clone();
+		let saved_trapped = self.vmctx.trapped.swap(0, Ordering::AcqRel);
+
+		let restore = |sess: &mut Js2wasmSession| {
+			if let Some(prev) = saved_global_env
+				&& sess.host.mem_backing.len() >= runtime::HDR_GLOBAL_ENV + 4
+			{
+				sess.host.mem_backing[runtime::HDR_GLOBAL_ENV..runtime::HDR_GLOBAL_ENV + 4]
+					.copy_from_slice(&prev);
+			}
+			if let Some(prev) = saved_this
+				&& sess.host.mem_backing.len() >= runtime::HDR_THIS_VAL + 8
+			{
+				sess.host.mem_backing[runtime::HDR_THIS_VAL..runtime::HDR_THIS_VAL + 8]
+					.copy_from_slice(&prev);
+			}
+			match saved_ret {
+				Some(v) => {
+					sess.host.globals.insert("__rw_fn_ret".to_owned(), v);
+				}
+				None => {
+					sess.host.globals.remove("__rw_fn_ret");
+				}
+			}
+			sess.host.error = saved_err;
+			sess.last_error_utf8 = saved_last_err;
+			sess.vmctx.trapped.store(saved_trapped, Ordering::Release);
+		};
+
+		let main_ptr = match self.compile_and_link(&src, "new-Function") {
+			Ok(p) => p,
+			Err(e) => {
+				restore(self);
+				return Err(e);
+			}
+		};
+		let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
+		unsafe {
+			main_fn(&mut *self.vmctx);
+		}
+		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
+		let compile_err = if trapped != 0 {
+			self.host
+				.error
+				.as_ref()
+				.map(|e| format!("{}: {}", e.name, e.message))
+				.or_else(|| Some(format!("trap {trapped}")))
+		} else {
+			None
+		};
+		let fn_val = self
+			.host
+			.globals
+			.get("__rw_fn_ret")
+			.copied()
+			.unwrap_or(runtime::VAL_UNDEF);
+		restore(self);
+		if let Some(e) = compile_err {
+			return Err(e);
+		}
+		Ok(fn_val)
+	}
+
+	/// Compile and execute a JS script inside this session's shared realm.
+	///
+	/// Lazily installs the guest `globalThis.WebAssembly` global (backed by this
+	/// session's Wasmtime engine) the first time a script references `WebAssembly`.
+	pub fn eval(&mut self, source: &str, script_url: &str) -> Result<i32, String> {
+		if !self.wasm_installed && source.contains("WebAssembly") {
+			self.install_webassembly()?;
+		}
+		self.eval_raw(source, script_url)
+	}
+
+	fn eval_raw(&mut self, source: &str, script_url: &str) -> Result<i32, String> {
+		self.last_error_utf8.clear();
+		// Clear trap before compiling so a concurrent terminate() during JIT
+		// compilation is not overwritten before the script enters its loop.
+		self.vmctx.trapped.store(0, Ordering::Release);
+		self.host.error = None;
+		let main_ptr = match self.compile_and_link(source, script_url) {
+			Ok(p) => p,
+			Err(e) if e == COMPILE_TERMINATED_MSG => {
+				return Ok(TRAP_TERMINATED);
+			}
+			Err(e) => return Err(e),
+		};
+
+		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
+		unsafe {
+			main_fn(&mut *self.vmctx);
+		}
+		drop(_wasm_guard);
+
+		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
+		if trapped == 0 && coro::coro_current().is_none() {
+			self.drain_promises();
+			self.scheduler.wake_promise_waiters();
+		}
+		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
+		if trapped == TRAP_TERMINATED && self.host.error.is_none() {
+			self.host.error = Some(JsError {
+				name: "TerminationError".to_owned(),
+				message: "execution terminated".to_owned(),
+				loc_idx: -1,
+			});
+		}
+		if let Some(err) = &self.host.error {
+			self.last_error_utf8 = format!("{}: {}", err.name, err.message).into_bytes();
+		}
+		Ok(trapped)
+	}
+
+	/// Invoke a closure stored on `globalThis` / `window` with a JSON argument
+	/// (or JSON array of up to 6 arguments via `__vdom_invoke_val_n`) and return
+	/// its result serialized as JSON.
+	///
+	/// PITFALL: `call_global` treats a **top-level** JSON array as an ARGUMENT
+	/// LIST (`"[a,b,c]"` invokes the callee with `argc = 3`, NOT 1 array arg).
+	/// Callers passing a single array argument (such as `Task::BINARY` calling
+	/// `__rw_on_binary` with a byte frame) MUST double-wrap it as `"[[b0,b1,...]]"`
+	/// so `argc` stays `1` and the inner array is passed as `a0`. Do not
+	/// "simplify" a double wrap back into a single array.
+	pub fn call_global(&mut self, name: &str, args_json: &str) -> Result<String, String> {
+		let res = self.call_global_no_drain(name, args_json);
+		if res.is_ok() && coro::coro_current().is_none() {
+			self.drain_promises();
+			self.scheduler.wake_promise_waiters();
+		}
+		res
+	}
+
+	pub(crate) fn call_global_no_drain(
+		&mut self,
+		name: &str,
+		args_json: &str,
+	) -> Result<String, String> {
+		self.last_error_utf8.clear();
+		let Some(&raw_val) = self.host.globals.get(name) else {
+			let msg = format!("global '{name}' is not defined");
+			self.last_error_utf8 = msg.as_bytes().to_vec();
+			return Err(msg);
+		};
+		let bits = raw_val as u64;
+		let hi = (bits >> 32) as u32;
+		let lo = (bits & 0xffff_ffff) as u32;
+		if hi != TAG_HI_CLOSURE {
+			let msg = format!("global '{name}' is not a function");
+			self.last_error_utf8 = msg.as_bytes().to_vec();
+			return Err(msg);
+		}
+		let invoke_n_ptr = self.modules.iter().rev().find_map(|m| m.invoke_val_n_ptr);
+		let invoke_ptr = self.modules.iter().rev().find_map(|m| m.invoke_val_ptr);
+		if invoke_n_ptr.is_none() && invoke_ptr.is_none() {
+			let msg = "no loaded module exports __vdom_invoke_val_n or __vdom_invoke_val".to_owned();
+			self.last_error_utf8 = msg.as_bytes().to_vec();
+			return Err(msg);
+		}
+
+		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let ret_val = if let Some(ptr_n) = invoke_n_ptr {
+			let mut vals = [runtime::VAL_UNDEF; 6];
+			let argc = if let Some(elems) = parse_json_array_elements(args_json) {
+				let n = elems.len().min(6);
+				for (slot, el) in vals.iter_mut().zip(elems.iter().take(n)) {
+					*slot = unsafe { decode_json_to_val(&mut *self.vmctx, el) };
+				}
+				n as i32
+			} else if !args_json.trim().is_empty() {
+				vals[0] = unsafe { decode_json_to_val(&mut *self.vmctx, args_json) };
+				1
+			} else {
+				0
+			};
+			self.sync_vmctx_ptrs();
+			self.vmctx.trapped.store(0, Ordering::Release);
+			self.host.error = None;
+
+			let invoke_n_fn: unsafe extern "C" fn(
+				*mut VmContext,
+				i32,
+				i32,
+				i64,
+				i64,
+				i64,
+				i64,
+				i64,
+				i64,
+			) -> i64 = unsafe { std::mem::transmute(ptr_n) };
+			unsafe {
+				invoke_n_fn(
+					&mut *self.vmctx,
+					lo as i32,
+					argc,
+					vals[0],
+					vals[1],
+					vals[2],
+					vals[3],
+					vals[4],
+					vals[5],
+				)
+			}
+		} else {
+			let arg_val = unsafe { decode_json_to_val(&mut *self.vmctx, args_json) };
+			self.sync_vmctx_ptrs();
+			self.vmctx.trapped.store(0, Ordering::Release);
+			self.host.error = None;
+
+			let invoke_fn: unsafe extern "C" fn(*mut VmContext, i32, i64) -> i64 =
+				unsafe { std::mem::transmute(invoke_ptr.unwrap()) };
+			unsafe { invoke_fn(&mut *self.vmctx, lo as i32, arg_val) }
+		};
+
+		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
+		if trapped != 0 {
+			if trapped == TRAP_TERMINATED && self.host.error.is_none() {
+				self.host.error = Some(JsError {
+					name: "TerminationError".to_owned(),
+					message: "execution terminated".to_owned(),
+					loc_idx: -1,
+				});
+			}
+			let msg = match &self.host.error {
+				Some(err) => format!("{}: {}", err.name, err.message),
+				None => format!("call_global '{name}' trapped with code {trapped}"),
+			};
+			self.last_error_utf8 = msg.as_bytes().to_vec();
+			return Err(msg);
+		}
+
+		Ok(unsafe { encode_val_json(&*self.vmctx, ret_val) })
+	}
+}
+
+impl Drop for Js2wasmSession {
+	fn drop(&mut self) {
+		// Shared JIT modules are released automatically via `Arc<SharedCompiledModule>`;
+		// executable pages are freed only when the last reference drops.
+		self.modules.clear();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// C ABI (one-shot runner)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct LastRunBuffers {
+	logs_utf8: Vec<u8>,
+	error_utf8: Vec<u8>,
+	binary_flat: Vec<u8>,
+}
+
+thread_local! {
+	static LAST_RUN: RefCell<LastRunBuffers> = RefCell::new(LastRunBuffers::default());
+}
+
+/// Compile and JIT-execute UTF-8 JS source.
+///
+/// Return codes:
+/// - `0`: clean execution
+/// - `> 0`: uncaught JS exception or WASM trap
+/// - `-1`: invalid UTF-8 input
+/// - `-2`: `js2wasm` compilation error
+/// - `-3`: WASM parse or Cranelift JIT error
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_runner_run(
+	src_ptr: *const u8,
+	src_len: usize,
+	url_ptr: *const u8,
+	url_len: usize,
+) -> i32 {
+	let src_slice = if src_ptr.is_null() || src_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(src_ptr, src_len) }
+	};
+	let Ok(src_str) = std::str::from_utf8(src_slice) else {
+		LAST_RUN.with(|b| {
+			let mut b = b.borrow_mut();
+			b.logs_utf8.clear();
+			b.binary_flat.clear();
+			b.error_utf8 = b"invalid UTF-8 source".to_vec();
+		});
+		return -1;
+	};
+	let url_str = if url_ptr.is_null() || url_len == 0 {
+		"inline.js"
+	} else {
+		let url_slice = unsafe { std::slice::from_raw_parts(url_ptr, url_len) };
+		std::str::from_utf8(url_slice).unwrap_or("inline.js")
+	};
+
+	let compiled = match compile_js_to_wasm(src_str, url_str) {
+		Ok(c) => c,
+		Err(e) => {
+			LAST_RUN.with(|b| {
+				let mut b = b.borrow_mut();
+				b.logs_utf8.clear();
+				b.binary_flat.clear();
+				b.error_utf8 = e.into_bytes();
+			});
+			return -2;
+		}
+	};
+
+	let module = match parse_module(&compiled.wasm_binary) {
+		Ok(m) => m,
+		Err(e) => {
+			LAST_RUN.with(|b| {
+				let mut b = b.borrow_mut();
+				b.logs_utf8.clear();
+				b.binary_flat.clear();
+				b.error_utf8 = e.into_bytes();
+			});
+			return -3;
+		}
+	};
+
+	match jit_execute(&module) {
+		Ok(exec) => {
+			LAST_RUN.with(|b| {
+				let mut b = b.borrow_mut();
+				b.logs_utf8 = exec.logs.join("\n").into_bytes();
+				b.binary_flat.clear();
+				for frame in &exec.binary_frames {
+					b.binary_flat.extend_from_slice(frame);
+				}
+				b.error_utf8 = match exec.error {
+					Some(err) => format!("{}: {}", err.name, err.message).into_bytes(),
+					None => Vec::new(),
+				};
+			});
+			exec.exit_code
+		}
+		Err(e) => {
+			LAST_RUN.with(|b| {
+				let mut b = b.borrow_mut();
+				b.logs_utf8.clear();
+				b.binary_flat.clear();
+				b.error_utf8 = e.into_bytes();
+			});
+			-3
+		}
+	}
+}
+
+/// Copy the last run's captured log output into a heap buffer that the caller
+/// must release via `js2wasm_runner_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_runner_take_logs(
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	LAST_RUN.with(|b| {
+		let bytes = b.borrow().logs_utf8.clone().into_boxed_slice();
+		let len = bytes.len();
+		let ptr = Box::into_raw(bytes) as *mut u8;
+		unsafe {
+			*out_ptr = ptr;
+			*out_len = len;
+		}
+	});
+	0
+}
+
+/// Copy the last run's captured error string into a heap buffer that the caller
+/// must release via `js2wasm_runner_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_runner_take_error(
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	LAST_RUN.with(|b| {
+		let bytes = b.borrow().error_utf8.clone().into_boxed_slice();
+		let len = bytes.len();
+		let ptr = Box::into_raw(bytes) as *mut u8;
+		unsafe {
+			*out_ptr = ptr;
+			*out_len = len;
+		}
+	});
+	0
+}
+
+/// Free a buffer returned by `js2wasm_runner_take_logs` or `js2wasm_runner_take_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_runner_free(ptr: *mut u8, len: usize) {
+	if ptr.is_null() || len == 0 {
+		return;
+	}
+	unsafe {
+		drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// C ABI (persistent session)
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_create(
+	send_cb: Option<SessionSendCb>,
+	log_cb: Option<SessionLogCb>,
+	user_data: *mut c_void,
+) -> *mut Js2wasmSession {
+	Box::into_raw(Box::new(Js2wasmSession::new(send_cb, log_cb, user_data)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_set_bindings(
+	sess: *mut Js2wasmSession,
+	bindings: *const Js2wasmHostBindings,
+) -> i32 {
+	if sess.is_null() || bindings.is_null() {
+		return -1;
+	}
+	unsafe {
+		(*sess).set_bindings(*bindings);
+	}
+	0
+}
+
+/// Register an optional N-argument JSON host call handler on `sess`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_set_call_handler(
+	sess: *mut Js2wasmSession,
+	handler: Option<RwCallArgsFn>,
+) -> i32 {
+	if sess.is_null() {
+		return -1;
+	}
+	unsafe {
+		(*sess).set_call_handler(handler);
+	}
+	0
+}
+
+/// Compile and execute UTF-8 JS source in the persistent session.
+///
+/// Return codes: `0` ok, `> 0` uncaught JS exception or trap (including `TRAP_TERMINATED`),
+/// `-1` null/invalid UTF-8 input, `-2` compile/parse/JIT error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_eval(
+	sess: *mut Js2wasmSession,
+	src: *const u8,
+	src_len: usize,
+	url: *const u8,
+	url_len: usize,
+) -> i32 {
+	if sess.is_null() {
+		return -1;
+	}
+	let src_slice = if src.is_null() || src_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(src, src_len) }
+	};
+	let Ok(src_str) = std::str::from_utf8(src_slice) else {
+		unsafe {
+			(*sess).last_error_utf8 = b"invalid UTF-8 source".to_vec();
+		}
+		return -1;
+	};
+	let url_str = if url.is_null() || url_len == 0 {
+		"inline.js"
+	} else {
+		let url_slice = unsafe { std::slice::from_raw_parts(url, url_len) };
+		std::str::from_utf8(url_slice).unwrap_or("inline.js")
+	};
+	match unsafe { (*sess).eval(src_str, url_str) } {
+		Ok(code) => code,
+		Err(_) => -2,
+	}
+}
+
+/// Invoke a callable global stored on `globalThis` / `window` with a JSON argument
+/// string and write the UTF-8 JSON result into `*out_json` / `*out_len`.
+/// Free `*out_json` with `js2wasm_session_free` (or `js2wasm_runner_free`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_call_global(
+	sess: *mut Js2wasmSession,
+	name: *const u8,
+	name_len: usize,
+	args_json: *const u8,
+	args_len: usize,
+	out_json: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if sess.is_null() || name.is_null() || out_json.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_json = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	let name_slice = unsafe { std::slice::from_raw_parts(name, name_len) };
+	let Ok(name_str) = std::str::from_utf8(name_slice) else {
+		unsafe {
+			(*sess).last_error_utf8 = b"invalid UTF-8 global name".to_vec();
+		}
+		return -1;
+	};
+	let args_slice = if args_json.is_null() || args_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(args_json, args_len) }
+	};
+	let Ok(args_str) = std::str::from_utf8(args_slice) else {
+		unsafe {
+			(*sess).last_error_utf8 = b"invalid UTF-8 args JSON".to_vec();
+		}
+		return -1;
+	};
+	match unsafe { (*sess).call_global(name_str, args_str) } {
+		Ok(json) => {
+			let bytes = json.into_bytes().into_boxed_slice();
+			let len = bytes.len();
+			let ptr = Box::into_raw(bytes) as *mut u8;
+			unsafe {
+				*out_json = ptr;
+				*out_len = len;
+			}
+			0
+		}
+		Err(_) => -2,
+	}
+}
+
+/// Spawn an auto-reaped coroutine to call a global JS function on `sess`.
+/// Returns the coroutine handle (> 0), or 0 on invalid arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_call_global_coro(
+	sess: *mut Js2wasmSession,
+	name: *const u8,
+	name_len: usize,
+	args_json: *const u8,
+	args_len: usize,
+) -> u64 {
+	if sess.is_null() || name.is_null() {
+		return 0;
+	}
+	let name_slice = unsafe { std::slice::from_raw_parts(name, name_len) };
+	let Ok(name_str) = std::str::from_utf8(name_slice) else {
+		return 0;
+	};
+	let args_slice = if args_json.is_null() || args_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(args_json, args_len) }
+	};
+	let Ok(args_str) = std::str::from_utf8(args_slice) else {
+		return 0;
+	};
+	unsafe { (*sess).call_global_coro(name_str, args_str) }
+}
+
+/// Drain the session's guest Promise microtask FIFO queue.
+/// Returns the number of jobs executed, or `-1` on null `sess`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_drain_promises(sess: *mut Js2wasmSession) -> i32 {
+	if sess.is_null() {
+		return -1;
+	}
+	unsafe { (*sess).drain_promises() }
+}
+
+/// Pop the next unhandled rejected Promise reason into `*out_ptr` / `*out_len`.
+/// Returns `1` when a rejection was popped, `0` when none, `-1` on null args.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_take_unhandled(
+	sess: *mut Js2wasmSession,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if sess.is_null() || out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	match unsafe { (*sess).take_unhandled_rejection() } {
+		Some(msg) => {
+			let bytes = msg.into_bytes().into_boxed_slice();
+			let len = bytes.len();
+			let ptr = Box::into_raw(bytes) as *mut u8;
+			unsafe {
+				*out_ptr = ptr;
+				*out_len = len;
+			}
+			1
+		}
+		None => 0,
+	}
+}
+
+/// Return milliseconds until the next coroutine timer/awaiter fires, or `-1` if none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_next_coro_wait_ms(sess: *mut Js2wasmSession) -> i64 {
+	if sess.is_null() {
+		return -1;
+	}
+	unsafe { (*sess).next_coro_wait_ms() }
+		.map(|ms| ms.min(i64::MAX as u64) as i64)
+		.unwrap_or(-1)
+}
+
+/// Atomically abort any in-flight JS loop running inside `sess`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_terminate(sess: *mut Js2wasmSession) {
+	if sess.is_null() {
+		return;
+	}
+	unsafe {
+		(*sess).terminate();
+	}
+}
+
+/// Destroy a session created by `js2wasm_session_create` and release all JIT code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_destroy(sess: *mut Js2wasmSession) {
+	if sess.is_null() {
+		return;
+	}
+	unsafe {
+		drop(Box::from_raw(sess));
+	}
+}
+
+/// Drain the session's captured logs into a UTF-8 buffer joined by `\n`.
+/// Free via `js2wasm_session_free` (or `js2wasm_runner_free`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_take_logs(
+	sess: *mut Js2wasmSession,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if sess.is_null() || out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	let logs = unsafe { (*sess).take_logs() };
+	let bytes = logs.join("\n").into_bytes().into_boxed_slice();
+	let len = bytes.len();
+	let ptr = Box::into_raw(bytes) as *mut u8;
+	unsafe {
+		*out_ptr = ptr;
+		*out_len = len;
+	}
+	0
+}
+
+/// Copy the session's last error text into a UTF-8 heap buffer.
+/// Free via `js2wasm_session_free` (or `js2wasm_runner_free`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_take_error(
+	sess: *mut Js2wasmSession,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if sess.is_null() || out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	let bytes = unsafe { (*sess).last_error_utf8.clone().into_boxed_slice() };
+	let len = bytes.len();
+	let ptr = Box::into_raw(bytes) as *mut u8;
+	unsafe {
+		*out_ptr = ptr;
+		*out_len = len;
+	}
+	0
+}
+
+/// Free a buffer returned by `js2wasm_session_*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_free(ptr: *mut u8, len: usize) {
+	unsafe { js2wasm_runner_free(ptr, len) };
+}
+
+/// Clear the process-wide cross-session Cranelift module cache.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_module_cache_clear() {
+	clear_module_cache();
+}
+
+/// Query `(hits, misses, entries)` for the process-wide cross-session module cache.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_module_cache_stats(
+	out_hits: *mut usize,
+	out_misses: *mut usize,
+	out_entries: *mut usize,
+) -> i32 {
+	let (hits, misses, entries) = module_cache_stats();
+	if !out_hits.is_null() {
+		unsafe { *out_hits = hits };
+	}
+	if !out_misses.is_null() {
+		unsafe { *out_misses = misses };
+	}
+	if !out_entries.is_null() {
+		unsafe { *out_entries = entries };
+	}
+	0
+}
+
+/// Pre-compile and cache a JS bundle into the process-wide `MODULE_CACHE`
+/// off the request path so the first session links in milliseconds.
+///
+/// Return codes:
+/// - `0`: freshly compiled and inserted into cache
+/// - `1`: already cached (no compile performed)
+/// - `-1`: null/invalid UTF-8 input
+/// - `-2`: compile, parse, or JIT error
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_module_cache_warm(
+	src_ptr: *const u8,
+	src_len: usize,
+	url_ptr: *const u8,
+	url_len: usize,
+	static_data_base: u32,
+	table_base: u32,
+) -> i32 {
+	if src_ptr.is_null() && src_len > 0 {
+		return -1;
+	}
+	let src_slice = if src_ptr.is_null() || src_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(src_ptr, src_len) }
+	};
+	let Ok(src_str) = std::str::from_utf8(src_slice) else {
+		return -1;
+	};
+	let url_str = if url_ptr.is_null() || url_len == 0 {
+		"warm.js"
+	} else {
+		let url_slice = unsafe { std::slice::from_raw_parts(url_ptr, url_len) };
+		std::str::from_utf8(url_slice).unwrap_or("warm.js")
+	};
+	match warm_module_cache(src_str, url_str, static_data_base, table_base) {
+		Ok(true) => 0,
+		Ok(false) => 1,
+		Err(_) => -2,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn valid_wasm_header_and_compile() {
+		let src = "let x = 20; let y = 22; console.log('sum=' + (x + y));";
+		let res = run_js(src, "header_test.js").expect("run_js should succeed");
+		assert_eq!(
+			&res.compiled.wasm_binary[0..8],
+			&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+		);
+		assert_eq!(res.exit_code, 0);
+		assert_eq!(res.logs, vec!["sum=42"]);
+	}
+
+	#[test]
+	fn jit_execution_logs_and_binary_sink() {
+		let src = r#"
+			function fib(n) {
+				let a = 0;
+				let b = 1;
+				let i = 0;
+				while (i < n) {
+					let t = a + b;
+					a = b;
+					b = t;
+					i = i + 1;
+				}
+				return a;
+			}
+			const f10 = fib(10);
+			console.log("fib10=" + f10);
+			__rw_log(1, "hello from __rw_log");
+			const payload = [0xde, 0xad, 0xbe, 0xef, f10];
+			const sent = __rw_send_binary(payload);
+			console.log("sent=" + sent);
+		"#;
+		let res = run_js(src, "smoke.js").expect("run_js should succeed");
+		assert_eq!(res.exit_code, 0);
+		assert!(res.error.is_none());
+		assert_eq!(
+			res.logs,
+			vec!["fib10=55", "[lvl=1] hello from __rw_log", "sent=5"]
+		);
+		assert_eq!(res.binary_frames, vec![vec![0xde, 0xad, 0xbe, 0xef, 55]]);
+	}
+
+	#[test]
+	fn jit_error_path_throw_returns_nonzero() {
+		let src = r#"
+			function boom(tag) {
+				console.log("before-throw:" + tag);
+				__rw_send_binary([1, 2, 3]);
+				throw new TypeError("intentional-" + tag);
+			}
+			boom("v8-gone");
+			console.log("unreachable-after-throw");
+		"#;
+		let res = run_js(src, "throw_test.js").expect("compile + jit should succeed");
+		assert_ne!(res.exit_code, 0);
+		assert_eq!(res.logs, vec!["before-throw:v8-gone"]);
+		assert_eq!(res.binary_frames, vec![vec![1, 2, 3]]);
+		let err = res.error.expect("expected captured JS error");
+		assert_eq!(err.name, "TypeError");
+		assert_eq!(err.message, "intentional-v8-gone");
+	}
+
+	#[test]
+	fn c_abi_run_and_free() {
+		let ok_src = b"console.log('c-abi-ok'); __rw_send_binary([7, 8]);";
+		let url = b"c_abi.js";
+		let rc = unsafe { js2wasm_runner_run(ok_src.as_ptr(), ok_src.len(), url.as_ptr(), url.len()) };
+		assert_eq!(rc, 0);
+
+		let mut log_ptr: *mut u8 = std::ptr::null_mut();
+		let mut log_len: usize = 0;
+		assert_eq!(unsafe { js2wasm_runner_take_logs(&mut log_ptr, &mut log_len) }, 0);
+		let log_str = unsafe {
+			std::str::from_utf8(std::slice::from_raw_parts(log_ptr, log_len))
+				.unwrap()
+				.to_owned()
+		};
+		unsafe { js2wasm_runner_free(log_ptr, log_len) };
+		assert_eq!(log_str, "c-abi-ok");
+
+		let err_src = b"throw new Error('c-abi-boom');";
+		let rc_err =
+			unsafe { js2wasm_runner_run(err_src.as_ptr(), err_src.len(), url.as_ptr(), url.len()) };
+		assert_ne!(rc_err, 0);
+
+		let mut err_ptr: *mut u8 = std::ptr::null_mut();
+		let mut err_len: usize = 0;
+		assert_eq!(unsafe { js2wasm_runner_take_error(&mut err_ptr, &mut err_len) }, 0);
+		let err_str = unsafe {
+			std::str::from_utf8(std::slice::from_raw_parts(err_ptr, err_len))
+				.unwrap()
+				.to_owned()
+		};
+		unsafe { js2wasm_runner_free(err_ptr, err_len) };
+		assert_eq!(err_str, "Error: c-abi-boom");
+	}
+
+	// -----------------------------------------------------------------------
+	// Persistent session tests
+	// -----------------------------------------------------------------------
+
+	#[test]
+	fn session_create_eval_destroy() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval("console.log('session-ok:' + (20 + 22));", "s1.js")
+			.expect("eval should succeed");
+		assert_eq!(rc, 0);
+		assert_eq!(sess.take_logs(), vec!["session-ok:42"]);
+		assert!(sess.take_error().is_none());
+		drop(sess);
+	}
+
+	#[test]
+	fn session_cross_eval_global_persistence() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc1 = sess
+			.eval(
+				"globalThis.sharedVal = 100; globalThis.sharedName = 'stomp';",
+				"first.js",
+			)
+			.expect("first eval");
+		assert_eq!(rc1, 0);
+
+		let rc2 = sess
+			.eval(
+				"console.log(globalThis.sharedName + ':' + (globalThis.sharedVal + 23));",
+				"second.js",
+			)
+			.expect("second eval");
+		assert_eq!(rc2, 0);
+		assert_eq!(sess.take_logs(), vec!["stomp:123"]);
+	}
+
+	#[test]
+	fn session_terminate_aborts_infinite_loop() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let handle = sess.terminate_handle();
+		let thread = std::thread::spawn(move || {
+			std::thread::sleep(std::time::Duration::from_millis(50));
+			handle.terminate();
+		});
+		let rc = sess
+			.eval("while (true) {}", "inf.js")
+			.expect("eval should return cleanly on trap");
+		thread.join().unwrap();
+		assert_eq!(rc, TRAP_TERMINATED);
+		let err = sess.take_error().expect("expected TerminationError");
+		assert_eq!(err.name, "TerminationError");
+	}
+
+	#[test]
+	fn session_host_binding_dispatch() {
+		#[derive(Default)]
+		struct Ctx {
+			logs: Vec<(i32, String)>,
+			frames: Vec<Vec<u8>>,
+			vdom_ids: Vec<String>,
+			cookie_calls: Vec<(String, String)>,
+			now_calls: usize,
+		}
+
+		unsafe extern "C" fn on_log(ud: *mut c_void, lvl: i32, ptr: *const u8, len: usize) {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			let s = unsafe { std::slice::from_raw_parts(ptr, len) };
+			ctx.logs.push((lvl, String::from_utf8_lossy(s).into_owned()));
+		}
+		unsafe extern "C" fn on_send(ud: *mut c_void, ptr: *const u8, len: usize) {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			let s = unsafe { std::slice::from_raw_parts(ptr, len) };
+			ctx.frames.push(s.to_vec());
+		}
+		unsafe extern "C" fn free_buf(ptr: *mut u8, len: usize) {
+			unsafe {
+				drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+			}
+		}
+		unsafe extern "C" fn on_now_ms(
+			ud: *mut c_void,
+			_a0: *const u8,
+			_l0: usize,
+			_a1: *const u8,
+			_l1: usize,
+			out_ptr: *mut *mut u8,
+			out_len: *mut usize,
+		) -> i32 {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			ctx.now_calls += 1;
+			let bytes = b"123456".to_vec().into_boxed_slice();
+			unsafe {
+				*out_len = bytes.len();
+				*out_ptr = Box::into_raw(bytes) as *mut u8;
+			}
+			0
+		}
+		unsafe extern "C" fn on_cookie_set(
+			ud: *mut c_void,
+			a0: *const u8,
+			l0: usize,
+			a1: *const u8,
+			l1: usize,
+			out_ptr: *mut *mut u8,
+			out_len: *mut usize,
+		) -> i32 {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			let s0 = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(a0, l0) }).into_owned();
+			let s1 = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(a1, l1) }).into_owned();
+			ctx.cookie_calls.push((s0, s1));
+			let bytes = b"\"ok\"".to_vec().into_boxed_slice();
+			unsafe {
+				*out_len = bytes.len();
+				*out_ptr = Box::into_raw(bytes) as *mut u8;
+			}
+			0
+		}
+		unsafe extern "C" fn on_vdom_get_by_id(ud: *mut c_void, ptr: *const u8, len: usize) -> i32 {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			let s = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }).into_owned();
+			ctx.vdom_ids.push(s);
+			7
+		}
+
+		let mut ctx = Box::new(Ctx::default());
+		let ud = (&mut *ctx as *mut Ctx) as *mut c_void;
+		let mut sess = Js2wasmSession::new(Some(on_send), Some(on_log), ud);
+		sess.set_bindings(Js2wasmHostBindings {
+			user_data: ud,
+			free_buf: Some(free_buf),
+			rw_now_ms: Some(on_now_ms),
+			rw_cookie_set: Some(on_cookie_set),
+			vdom_get_by_id: Some(on_vdom_get_by_id),
+			..Js2wasmHostBindings::default()
+		});
+
+		let rc = sess
+			.eval(
+				r#"
+					const el = document.getElementById("root");
+					const t = __rw_now_ms();
+					const ck = __rw_cookie_set("sid", "abc");
+					__rw_log(2, "t=" + t + ",ck=" + ck);
+					__rw_send_binary([9, 8, 7]);
+				"#,
+				"bindings.js",
+			)
+			.expect("eval with bindings");
+		assert_eq!(rc, 0);
+		assert_eq!(ctx.now_calls, 1);
+		assert_eq!(
+			ctx.cookie_calls,
+			vec![("\"sid\"".to_owned(), "\"abc\"".to_owned())]
+		);
+		assert_eq!(ctx.vdom_ids, vec!["root"]);
+		assert_eq!(ctx.frames, vec![vec![9, 8, 7]]);
+		assert_eq!(ctx.logs, vec![(2, "t=123456,ck=ok".to_owned())]);
+	}
+
+	#[test]
+	fn send_binary_decodes_typed_array_and_array_buffer() {
+		let src = r#"
+			const u8 = new Uint8Array([0x53, 0x57, 0x01, 0x00, 0x7f, 0x00]);
+			const n1 = __rw_send_binary(u8);
+			const sub = u8.subarray(1, 5);
+			const n2 = __rw_send_binary(sub);
+			const ab = new ArrayBuffer(3);
+			const v = new Uint8Array(ab);
+			v[0] = 0xaa;
+			v[1] = 0xbb;
+			v[2] = 0xcc;
+			const n3 = __rw_send_binary(ab);
+			console.log(n1 + "," + n2 + "," + n3);
+		"#;
+		let res = run_js(src, "send_bin_ta.js").expect("run_js should succeed");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(
+			res.binary_frames,
+			vec![
+				vec![0x53, 0x57, 0x01, 0x00, 0x7f, 0x00],
+				vec![0x57, 0x01, 0x00, 0x7f],
+				vec![0xaa, 0xbb, 0xcc],
+			]
+		);
+		assert_eq!(res.logs, vec!["6,4,3"]);
+	}
+
+	#[test]
+	fn try_catch_finally_and_rethrow_work() {
+		let src = r#"
+			try {
+				throw new Error("boom");
+				console.log("unreachable-in-try");
+			} catch (e) {
+				console.log("caught:" + e.message);
+			} finally {
+				console.log("finally");
+			}
+			function inner() {
+				throw new TypeError("bad");
+			}
+			try {
+				inner();
+				console.log("unreachable-after-inner");
+			} catch (e2) {
+				console.log("cross:" + e2.name + ":" + e2.message);
+			}
+		"#;
+		let res = run_js(src, "try_catch.js").expect("try_catch should compile and run");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(res.logs, vec!["caught:boom", "finally", "cross:TypeError:bad"]);
+
+		let rethrow_src = r#"
+			const out = [];
+			try {
+				throw new Error("boom");
+			} catch (e) {
+				out.push("c");
+				throw e;
+				out.push("no");
+			} finally {
+				console.log("finally-before-rethrow:" + out.join(","));
+			}
+			console.log("unreachable-after-rethrow");
+		"#;
+		let res2 = run_js(rethrow_src, "rethrow.js").expect("rethrow should compile");
+		assert_ne!(res2.exit_code, 0);
+		assert_eq!(res2.logs, vec!["finally-before-rethrow:c"]);
+		let err = res2.error.expect("expected uncaught rethrown Error");
+		assert_eq!(err.name, "Error");
+		assert_eq!(err.message, "boom");
+	}
+
+	#[test]
+	fn session_call_global_roundtrip() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				"globalThis.greet = function(name) { return 'hi:' + name; };",
+				"fn.js",
+			)
+			.expect("define global fn");
+		assert_eq!(rc, 0);
+
+		let out = sess
+			.call_global("greet", "[\"vida\"]")
+			.expect("call_global should succeed");
+		assert_eq!(out, "\"hi:vida\"");
+
+		let missing = sess.call_global("doesNotExist", "[]");
+		assert!(missing.is_err());
+
+		// Multi-arg forwarding via __vdom_invoke_val_n (up to 6 args).
+		let rc_multi = sess
+			.eval(
+				"function sum5(a, b, c, d, e) { return a + b + c + d + e; }",
+				"sum5.js",
+			)
+			.expect("define top-level multi-arg fn");
+		assert_eq!(rc_multi, 0);
+		let sum = sess
+			.call_global("sum5", "[1, 2, 3, 4, 5]")
+			.expect("multi-arg call_global should succeed");
+		assert_eq!(sum, "15");
+	}
+
+	#[test]
+	fn session_c_abi_roundtrip() {
+		let sess = unsafe { js2wasm_session_create(None, None, std::ptr::null_mut()) };
+		assert!(!sess.is_null());
+
+		let url = b"c_sess.js";
+		let src1 = b"globalThis.addOne = function(n) { return n + 1; }; console.log('boot');";
+		assert_eq!(
+			unsafe { js2wasm_session_eval(sess, src1.as_ptr(), src1.len(), url.as_ptr(), url.len()) },
+			0
+		);
+
+		let fn_name = b"addOne";
+		let args = b"[41]";
+		let mut out_ptr: *mut u8 = std::ptr::null_mut();
+		let mut out_len: usize = 0;
+		assert_eq!(
+			unsafe {
+				js2wasm_session_call_global(
+					sess,
+					fn_name.as_ptr(),
+					fn_name.len(),
+					args.as_ptr(),
+					args.len(),
+					&mut out_ptr,
+					&mut out_len,
+				)
+			},
+			0
+		);
+		let out_str = unsafe {
+			std::str::from_utf8(std::slice::from_raw_parts(out_ptr, out_len))
+				.unwrap()
+				.to_owned()
+		};
+		unsafe { js2wasm_session_free(out_ptr, out_len) };
+		assert_eq!(out_str, "42");
+
+		let mut log_ptr: *mut u8 = std::ptr::null_mut();
+		let mut log_len: usize = 0;
+		assert_eq!(
+			unsafe { js2wasm_session_take_logs(sess, &mut log_ptr, &mut log_len) },
+			0
+		);
+		let log_str = unsafe {
+			std::str::from_utf8(std::slice::from_raw_parts(log_ptr, log_len))
+				.unwrap()
+				.to_owned()
+		};
+		unsafe { js2wasm_session_free(log_ptr, log_len) };
+		assert_eq!(log_str, "boot");
+
+		let bad = b"throw new Error('sess-boom');";
+		assert_ne!(
+			unsafe { js2wasm_session_eval(sess, bad.as_ptr(), bad.len(), url.as_ptr(), url.len()) },
+			0
+		);
+		let mut err_ptr: *mut u8 = std::ptr::null_mut();
+		let mut err_len: usize = 0;
+		assert_eq!(
+			unsafe { js2wasm_session_take_error(sess, &mut err_ptr, &mut err_len) },
+			0
+		);
+		let err_str = unsafe {
+			std::str::from_utf8(std::slice::from_raw_parts(err_ptr, err_len))
+				.unwrap()
+				.to_owned()
+		};
+		unsafe { js2wasm_session_free(err_ptr, err_len) };
+		assert_eq!(err_str, "Error: sess-boom");
+
+		unsafe { js2wasm_session_destroy(sess) };
+	}
+
+	#[test]
+	fn session_n_arg_host_call_delivers_all_five_args() {
+		#[derive(Default)]
+		struct Ctx {
+			calls: Vec<(String, Vec<String>)>,
+		}
+
+		unsafe extern "C" fn free_buf(ptr: *mut u8, len: usize) {
+			unsafe {
+				drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+			}
+		}
+
+		unsafe extern "C" fn on_call_n(
+			ud: *mut c_void,
+			name_ptr: *const u8,
+			name_len: usize,
+			args_ptr: *const u8,
+			args_len: usize,
+			out_ptr: *mut *mut u8,
+			out_len: *mut usize,
+		) -> i32 {
+			let ctx = unsafe { &mut *(ud as *mut Ctx) };
+			let name =
+				String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name_ptr, name_len) })
+					.into_owned();
+			let args_json =
+				String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(args_ptr, args_len) })
+					.into_owned();
+			let parsed = parse_json_array_elements(&args_json).unwrap_or_default();
+			let count = parsed.len();
+			ctx.calls.push((name, parsed));
+			let ret = format!("{count}").into_bytes().into_boxed_slice();
+			unsafe {
+				*out_len = ret.len();
+				*out_ptr = Box::into_raw(ret) as *mut u8;
+			}
+			0
+		}
+
+		let mut ctx = Box::new(Ctx::default());
+		let ud = (&mut *ctx as *mut Ctx) as *mut c_void;
+		let mut sess = Js2wasmSession::new(None, None, ud);
+		sess.set_bindings(Js2wasmHostBindings {
+			user_data: ud,
+			free_buf: Some(free_buf),
+			..Js2wasmHostBindings::default()
+		});
+		sess.set_call_handler(Some(on_call_n));
+
+		// 1. Packed JS array (5 heterogeneous args) through Cranelift JIT env::global_call.
+		// 2. Packed JSON array string (5 args including escaped quotes & commas) through JIT.
+		// 3. Standard 2-arg call remains backward compatible.
+		let rc = sess
+			.eval(
+				r#"
+					const n1 = __rw_custom_five(["alpha", 42, true, null, [1, 2]]);
+					const n2 = __rw_custom_json('["a,b","he\\"llo",3,false,{"k":1}]');
+					const n3 = __rw_custom_two("x", 99);
+					console.log("counts=" + n1 + "," + n2 + "," + n3);
+				"#,
+				"n_args.js",
+			)
+			.expect("eval with 5-arg host calls");
+		assert_eq!(rc, 0);
+		assert_eq!(sess.take_logs(), vec!["counts=5,5,2"]);
+		assert_eq!(ctx.calls.len(), 3);
+		assert_eq!(ctx.calls[0].0, "__rw_custom_five");
+		assert_eq!(
+			ctx.calls[0].1,
+			vec!["\"alpha\"", "42", "true", "null", "[1,2]"]
+		);
+		assert_eq!(ctx.calls[1].0, "__rw_custom_json");
+		assert_eq!(
+			ctx.calls[1].1,
+			vec!["\"a,b\"", "\"he\\\"llo\"", "3", "false", "{\"k\":1}"]
+		);
+		assert_eq!(ctx.calls[2].0, "__rw_custom_two");
+		assert_eq!(ctx.calls[2].1, vec!["\"x\"", "99"]);
+
+		// 4. Direct host_global_call_n dispatch with 5 JSON args.
+		let vmctx_ptr = sess.vmctx_mut_ptr();
+		let ret = unsafe {
+			host_global_call_n(
+				vmctx_ptr,
+				"__rw_direct_five",
+				"[\"p0\",1,true,null,\"p4\"]",
+			)
+		};
+		assert_eq!(f64::from_bits(ret as u64) as i32, 5);
+		assert_eq!(ctx.calls[3].0, "__rw_direct_five");
+		assert_eq!(
+			ctx.calls[3].1,
+			vec!["\"p0\"", "1", "true", "null", "\"p4\""]
+		);
+	}
+
+	#[test]
+	fn session_unified_coro_c_abi_host_roundtrip() {
+		use std::sync::atomic::AtomicUsize;
+		use std::time::{Duration, Instant};
+
+		#[derive(Default)]
+		struct Ctx {
+			now_calls: AtomicUsize,
+			logs: std::sync::Mutex<Vec<String>>,
+		}
+
+		unsafe extern "C" fn free_buf(ptr: *mut u8, len: usize) {
+			unsafe {
+				drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+			}
+		}
+		unsafe extern "C" fn on_log(ud: *mut c_void, _lvl: i32, ptr: *const u8, len: usize) {
+			let ctx = unsafe { &*(ud as *const Ctx) };
+			let s = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
+				.into_owned();
+			ctx.logs.lock().unwrap().push(s);
+		}
+		unsafe extern "C" fn on_now_ms(
+			ud: *mut c_void,
+			_a0: *const u8,
+			_l0: usize,
+			_a1: *const u8,
+			_l1: usize,
+			out_ptr: *mut *mut u8,
+			out_len: *mut usize,
+		) -> i32 {
+			let ctx = unsafe { &*(ud as *const Ctx) };
+			ctx.now_calls.fetch_add(1, Ordering::Release);
+			let bytes = b"9876".to_vec().into_boxed_slice();
+			unsafe {
+				*out_len = bytes.len();
+				*out_ptr = Box::into_raw(bytes) as *mut u8;
+			}
+			0
+		}
+
+		let mut ctx = Box::new(Ctx::default());
+		let ud = (&mut *ctx as *mut Ctx) as *mut c_void;
+
+		// Single unified Js2wasmSession handle used for eval, bindings, and coroutines.
+		let sess = unsafe { js2wasm_session_create(None, Some(on_log), ud) };
+		assert!(!sess.is_null());
+
+		let bindings = Js2wasmHostBindings {
+			user_data: ud,
+			free_buf: Some(free_buf),
+			rw_log: Some(on_log),
+			rw_now_ms: Some(on_now_ms),
+			..Js2wasmHostBindings::default()
+		};
+		assert_eq!(unsafe { js2wasm_session_set_bindings(sess, &bindings) }, 0);
+
+		// Define shared global via eval; coroutine must observe it.
+		let init_src = b"globalThis.sharedBase = 20;";
+		let init_url = b"init.js";
+		assert_eq!(
+			unsafe {
+				js2wasm_session_eval(
+					sess,
+					init_src.as_ptr(),
+					init_src.len(),
+					init_url.as_ptr(),
+					init_url.len(),
+				)
+			},
+			0
+		);
+
+		let waiter_js = br#"
+			let t = __rw_now_ms();
+			let ans = __rw_coro_await_host("notification.requestPermission", "ask");
+			let sum = globalThis.sharedBase + 22;
+			console.log("ans=" + ans + ",sum=" + sum + ",t=" + t);
+		"#;
+		let compute_js = br#"
+			let s = 0;
+			let i = 1;
+			while (i <= 100) {
+				s = s + i;
+				i = i + 1;
+			}
+			console.log("compute=" + s);
+		"#;
+		let w_url = b"waiter.js";
+		let c_url = b"compute.js";
+
+		let w_handle = unsafe {
+			coro::js2wasm_session_spawn_coro(
+				sess,
+				waiter_js.as_ptr(),
+				waiter_js.len(),
+				w_url.as_ptr(),
+				w_url.len(),
+			)
+		};
+		let c_handle = unsafe {
+			coro::js2wasm_session_spawn_coro(
+				sess,
+				compute_js.as_ptr(),
+				compute_js.len(),
+				c_url.as_ptr(),
+				c_url.len(),
+			)
+		};
+		assert!(w_handle > 0 && c_handle > 0);
+
+		let delay = Duration::from_millis(60);
+		let start = Instant::now();
+
+		// Step both coroutines: waiter suspends on host call; compute finishes immediately.
+		let steps = unsafe { coro::js2wasm_session_step_coros(sess) };
+		let compute_elapsed = start.elapsed();
+		assert!(steps >= 2);
+
+		let mut w_status: i32 = -1;
+		let mut c_status: i32 = -1;
+		assert_eq!(
+			unsafe {
+				coro::js2wasm_session_poll_coro(sess, w_handle, &mut w_status, std::ptr::null_mut())
+			},
+			0
+		);
+		assert_eq!(
+			unsafe {
+				coro::js2wasm_session_poll_coro(sess, c_handle, &mut c_status, std::ptr::null_mut())
+			},
+			0
+		);
+		assert_eq!(w_status, CoroStatus::Suspended as i32);
+		assert_eq!(c_status, CoroStatus::Done as i32);
+		// Host binding __rw_now_ms ran directly from inside the coroutine.
+		assert_eq!(ctx.now_calls.load(Ordering::Acquire), 1);
+
+		// Drain outbound calls: first verify -2 too-small buffer preserves the queue.
+		let mut tiny = [0u8; 4];
+		let mut out_len: usize = 0;
+		assert_eq!(
+			unsafe {
+				coro::js2wasm_session_drain_outbound_calls(
+					sess,
+					tiny.as_mut_ptr(),
+					tiny.len(),
+					&mut out_len,
+				)
+			},
+			-2
+		);
+		assert!(out_len > tiny.len());
+
+		let mut buf = vec![0u8; out_len];
+		assert_eq!(
+			unsafe {
+				coro::js2wasm_session_drain_outbound_calls(
+					sess,
+					buf.as_mut_ptr(),
+					buf.len(),
+					&mut out_len,
+				)
+			},
+			0
+		);
+		let drained = std::str::from_utf8(&buf[..out_len]).unwrap().to_owned();
+		assert!(
+			drained.contains("\"kind\":\"notification.requestPermission\""),
+			"unexpected drained JSON: {drained}"
+		);
+		assert!(
+			drained.contains("\"arg_json\":\"ask\""),
+			"unexpected drained JSON: {drained}"
+		);
+
+		// Parse call_id from drained JSON.
+		let call_id_pos = drained.find("\"call_id\":").unwrap() + "\"call_id\":".len();
+		let call_id_end = drained[call_id_pos..].find([',', '}']).unwrap() + call_id_pos;
+		let call_id: u64 = drained[call_id_pos..call_id_end].trim().parse().unwrap();
+		assert!(call_id > 0);
+
+		// Subsequent drain must return empty JSON array.
+		let mut empty_buf = [0u8; 16];
+		let mut empty_len: usize = 0;
+		assert_eq!(
+			unsafe {
+				coro::js2wasm_session_drain_outbound_calls(
+					sess,
+					empty_buf.as_mut_ptr(),
+					empty_buf.len(),
+					&mut empty_len,
+				)
+			},
+			0
+		);
+		assert_eq!(&empty_buf[..empty_len], b"[]");
+
+		// Deliver answer from another thread after `delay` without blocking the worker.
+		let sess_addr = sess as usize;
+		let reply_thread = std::thread::spawn(move || {
+			std::thread::sleep(delay);
+			let reply = b"\"granted\"";
+			unsafe {
+				coro::js2wasm_session_answer_host_call(
+					sess_addr as *mut Js2wasmSession,
+					call_id,
+					reply.as_ptr(),
+					reply.len(),
+				)
+			}
+		});
+
+		while w_status != CoroStatus::Done as i32 {
+			unsafe { coro::js2wasm_session_step_coros(sess) };
+			unsafe {
+				coro::js2wasm_session_poll_coro(sess, w_handle, &mut w_status, std::ptr::null_mut());
+			}
+			if w_status != CoroStatus::Done as i32 {
+				std::thread::sleep(Duration::from_millis(2));
+			}
+		}
+		let total_elapsed = start.elapsed();
+		assert_eq!(reply_thread.join().unwrap(), 0);
+
+		let logs = ctx.logs.lock().unwrap().clone();
+		assert!(logs.contains(&"compute=5050".to_owned()), "logs={logs:?}");
+		assert!(
+			logs.contains(&"ans=granted,sum=42,t=9876".to_owned()),
+			"logs={logs:?}"
+		);
+
+		eprintln!(
+			"[unified coro proof] compute sibling finished in {:.1} ms (before {} ms host reply), drained call_id={call_id}, waiter resumed in {:.1} ms total",
+			compute_elapsed.as_secs_f64() * 1000.0,
+			delay.as_millis(),
+			total_elapsed.as_secs_f64() * 1000.0,
+		);
+		assert!(total_elapsed >= Duration::from_millis(55));
+
+		unsafe { js2wasm_session_destroy(sess) };
+	}
+
+	#[test]
+	fn session_cross_session_module_cache_reuses_jit_and_isolates_state() {
+		let src = r#"
+			globalThis.counter = (globalThis.counter || 0) + 1;
+			function bump(n) {
+				globalThis.counter = globalThis.counter + n;
+				return globalThis.counter;
+			}
+			console.log("init=" + globalThis.counter);
+		"#;
+		let url = "cache_shared_unit_test.js";
+		let (hits_before, misses_before, _) = module_cache_stats();
+
+		let t0 = std::time::Instant::now();
+		let mut s1 = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		assert_eq!(s1.eval(src, url).expect("s1 eval"), 0);
+		let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+		let t1 = std::time::Instant::now();
+		let mut s2 = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		assert_eq!(s2.eval(src, url).expect("s2 eval"), 0);
+		let second_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+		let (hits_after, misses_after, entries_after) = module_cache_stats();
+		// Other unit tests run in parallel and increment the process-wide counters,
+		// so assert monotonic growth rather than exact deltas.
+		assert!(misses_after >= misses_before + 1);
+		assert!(hits_after >= hits_before + 1);
+		assert!(entries_after >= 1);
+
+		// State must stay completely isolated per session despite shared JIT code.
+		assert_eq!(s1.take_logs(), vec!["init=1"]);
+		assert_eq!(s2.take_logs(), vec!["init=1"]);
+		assert_eq!(s1.call_global("bump", "[41]").unwrap(), "42");
+		assert_eq!(s2.call_global("bump", "[9]").unwrap(), "10");
+
+		assert_ne!(engine_layout_fingerprint(), 0);
+		assert_eq!(engine_layout_fingerprint(), engine_layout_fingerprint());
+		eprintln!(
+			"[cache proof] first session compile={first_ms:.2} ms, cached session link={second_ms:.2} ms (state isolated: s1=42, s2=10, layout_fp=0x{:016x})",
+			engine_layout_fingerprint()
+		);
+	}
+
+	#[test]
+	fn session_terminate_aborts_mid_compile() {
+		// Generate a large JS script with 300 functions so Cranelift spends
+		// noticeable time inside the per-function compile loop.
+		let mut src = String::with_capacity(40_000);
+		for i in 0..300 {
+			src.push_str(&format!(
+				"function f_{i}(a, b) {{ let x = a + b + {i}; if (x > 10) {{ x = x * 2; }} else {{ x = x + 3; }} return x; }}\n"
+			));
+		}
+		src.push_str("console.log('should-not-run:' + f_0(1, 2));\n");
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let handle = sess.terminate_handle();
+		let (_, _, entries_before) = module_cache_stats();
+
+		let start = std::time::Instant::now();
+		let killer = std::thread::spawn(move || {
+			std::thread::sleep(std::time::Duration::from_millis(20));
+			handle.terminate();
+		});
+		let rc = sess
+			.eval(&src, "mid_compile_abort_test.js")
+			.expect("mid-compile terminate should return Ok(TRAP_TERMINATED)");
+		let elapsed = start.elapsed();
+		killer.join().unwrap();
+
+		assert_eq!(rc, TRAP_TERMINATED);
+		let err = sess.take_error().expect("expected TerminationError");
+		assert_eq!(err.name, "TerminationError");
+		assert!(
+			sess.take_logs().is_empty(),
+			"aborted compile must not execute __vdom_main"
+		);
+		let (_, _, entries_after) = module_cache_stats();
+		assert!(
+			entries_after >= entries_before,
+			"cache stats should stay valid"
+		);
+		eprintln!(
+			"[terminate mid-compile proof] 300-fn compile aborted cleanly with TRAP_TERMINATED in {:.1} ms",
+			elapsed.as_secs_f64() * 1000.0
+		);
+		assert!(
+			elapsed < std::time::Duration::from_secs(1),
+			"expected sub-second mid-compile termination, got {elapsed:?}"
+		);
+	}
+
+	#[test]
+	fn session_real_bootstrap_module_cache_hit_and_isolation() {
+		let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("../../native/stomp-remote-worker/rw_bootstrap.js");
+		let src = std::fs::read_to_string(&path).expect("read rw_bootstrap.js");
+		let url = "rw_bootstrap_cache_regression.js";
+		let (hits_before, misses_before, _) = module_cache_stats();
+
+		let t0 = std::time::Instant::now();
+		let mut s1 = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc1 = s1.eval(&src, url).expect("s1 eval rw_bootstrap.js");
+		let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+		assert_eq!(rc1, 0);
+
+		let t1 = std::time::Instant::now();
+		let mut s2 = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc2 = s2.eval(&src, url).expect("s2 eval rw_bootstrap.js");
+		let second_ms = t1.elapsed().as_secs_f64() * 1000.0;
+		assert_eq!(rc2, 0);
+
+		let (hits_after, misses_after, entries_after) = module_cache_stats();
+		assert!(misses_after >= misses_before + 1);
+		assert!(hits_after >= hits_before + 1);
+		assert!(entries_after >= 1);
+
+		// Confirm isolated globals and linear memory between the two sessions.
+		assert_eq!(s1.eval("globalThis.__iso = 111;", "iso1.js").unwrap(), 0);
+		assert_eq!(s2.eval("globalThis.__iso = 222;", "iso2.js").unwrap(), 0);
+		assert_eq!(
+			s1.eval("console.log('iso=' + globalThis.__iso);", "chk1.js")
+				.unwrap(),
+			0
+		);
+		assert_eq!(
+			s2.eval("console.log('iso=' + globalThis.__iso);", "chk2.js")
+				.unwrap(),
+			0
+		);
+		assert!(s1.take_logs().iter().any(|l| l == "iso=111"));
+		assert!(s2.take_logs().iter().any(|l| l == "iso=222"));
+
+		eprintln!(
+			"[real-bundle cache proof] rw_bootstrap.js ({} B): first={first_ms:.2} ms, cached={second_ms:.2} ms, isolated globals verified",
+			src.len()
+		);
+	}
+
+	#[test]
+	fn session_single_flight_dedups_concurrent_compiles() {
+		let mut src = String::with_capacity(20_000);
+		for i in 0..120 {
+			src.push_str(&format!(
+				"function sf_{i}(x) {{ return x + {i}; }}\n"
+			));
+		}
+		src.push_str("globalThis.sfResult = sf_119(1); console.log('sf=' + globalThis.sfResult);\n");
+		let url = "single_flight_8x_test.js";
+
+		let n = 8usize;
+		let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+		let src_arc = std::sync::Arc::new(src);
+		let mut handles = Vec::with_capacity(n);
+
+		let start = std::time::Instant::now();
+		for idx in 0..n {
+			let b = barrier.clone();
+			let s = src_arc.clone();
+			handles.push(std::thread::spawn(move || {
+				let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+				b.wait();
+				let rc = sess.eval(&s, url).expect("single-flight eval");
+				assert_eq!(rc, 0, "thread {idx} failed");
+				assert_eq!(sess.take_logs(), vec!["sf=120"]);
+			}));
+		}
+		for h in handles {
+			h.join().unwrap();
+		}
+		let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+		// Verify a second warm call returns 1 (already cached).
+		let warm_rc = unsafe {
+			js2wasm_module_cache_warm(
+				src_arc.as_ptr(),
+				src_arc.len(),
+				url.as_ptr(),
+				url.len(),
+				STATIC_DATA_START,
+				0,
+			)
+		};
+		assert_eq!(warm_rc, 1, "expected already-cached hit (rc=1)");
+
+		eprintln!(
+			"[single-flight proof] 8 concurrent threads compiled {url} once and shared entry in {elapsed_ms:.1} ms"
+		);
+	}
+
+	#[test]
+	fn stdlib_string_match_and_regexp_test() {
+		let src = r#"
+			const s = "https://example.com/";
+			const m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(\/\/)?/);
+			const m2 = "mailto:a@b".match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(\/\/)?/);
+			const m3 = "foo=42 bar=7".match(/(\d+)/);
+			const mg = "a1 b22 c333".match(/\d+/g);
+			const mn = "nope".match(/\d+/);
+			const mgn = "nope".match(/\d+/g);
+			const ms = "hello world".match("wor");
+			const t1 = /^(?:about|data|blob|javascript):/i.test("https://example.com/");
+			const t2 = /^(?:about|data|blob|javascript):/i.test("DATA:text/html,hi");
+			const t3 = /^(?:about|data|blob|javascript):/i.test("javascript:void(0)");
+			const t4 = /^foo$/m.test("a\nfoo\nb");
+			const re = /ab+c/gi;
+			const z = "ab".match(/x*/g);
+			console.log([
+				m.length, m[0], m[1], m[2], m.index, m.input,
+				m2[0], m2[1], typeof m2[2], m2.index,
+				m3[0], m3[1], m3.index,
+				mg.length, mg[0], mg[1], mg[2],
+				mn === null, mgn === null,
+				ms[0], ms.index,
+				t1, t2, t3, t4,
+				re.source, re.flags, re.global, re.ignoreCase, re.multiline,
+				z.length
+			].length + "|" + m[0] + "|" + m[1] + "|" + m[2] + "|" + m.index + "|" + m.input
+			  + "|" + m2[1] + "|" + (m2[2] === undefined) + "|" + m3[0] + "|" + m3.index
+			  + "|" + mg[0] + "," + mg[1] + "," + mg[2] + "|" + (mn === null) + "|" + (mgn === null)
+			  + "|" + ms[0] + "@" + ms.index + "|" + t1 + "," + t2 + "," + t3 + "," + t4
+			  + "|" + re.source + "/" + re.flags + "/" + re.global + "/" + re.ignoreCase + "/" + re.multiline);
+		"#;
+		let res = run_js(src, "stdlib_regex.js").expect("regex run");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(
+			res.logs,
+			vec![
+				"31|https://|https|//|0|https://example.com/|mailto|true|42|4|1,22,333|true|true|wor@6|false,true,true,true|ab+c/gi/true/true/false"
+			]
+		);
+	}
+
+	#[test]
+	fn stdlib_object_array_number_and_json() {
+		let src = r#"
+			const obj = { kind: "LOAD_STATE", tabId: "t1", loading: true };
+			const es = Object.entries(obj);
+			const ks = Object.keys({ a: 1, b: 2 });
+			const pairs = [];
+			for (const [k, v] of es) {
+				pairs.push(k + "=" + v);
+			}
+			const target = { a: 1 };
+			const ret = Object.assign(target, { b: 2 }, { a: 3, c: 4 }, null, undefined);
+			const fnKeys = Object.keys;
+			const k2 = fnKeys({ x: 9 });
+			const mapKeys = Object.keys(new Map([["a", 1]]));
+			const arrChecks = [
+				Array.isArray([1]),
+				Array.isArray([]),
+				Array.isArray(new Map()),
+				Array.isArray({}),
+				Array.isArray("ab"),
+				Array.isArray(new Uint8Array(2)),
+				Array.isArray(null),
+				Array.isArray(undefined)
+			];
+			const intChecks = [
+				Number.isInteger(4),
+				Number.isInteger(4.0),
+				Number.isInteger(0),
+				Number.isInteger(-0),
+				Number.isInteger(-7),
+				Number.isInteger(4.5),
+				Number.isInteger(NaN),
+				Number.isInteger(Infinity),
+				Number.isInteger(-Infinity),
+				Number.isInteger("4"),
+				Number.isInteger(true),
+				Number.isInteger(null),
+				Number.isInteger(undefined)
+			];
+			const j = JSON.stringify({
+				kind: "LOAD_STATE",
+				tabId: "t1",
+				loading: true,
+				n: 42,
+				bad: undefined,
+				fn: () => {},
+				nil: null,
+				arr: [1, undefined, "x\n\"y"]
+			});
+			console.log(
+				(typeof Object.assign) + "|" + (typeof Object.keys) + "|" + (typeof Object.entries)
+				+ "|" + (typeof Array.isArray) + "|" + (typeof Number.isInteger)
+				+ "|" + (typeof JSON) + "|" + (typeof JSON.stringify)
+				+ "|" + pairs[0] + "," + pairs[1] + "," + pairs[2]
+				+ "|" + ks[0] + "," + ks[1] + "|" + k2[0] + "|" + mapKeys.length
+				+ "|" + (ret === target) + ":" + target.a + "," + target.b + "," + target.c
+				+ "|" + JSON.stringify(arrChecks)
+				+ "|" + JSON.stringify(intChecks)
+				+ "|" + j
+				+ "|" + (JSON.stringify(undefined) === undefined)
+				+ "|" + JSON.stringify(NaN) + "|" + JSON.stringify(Infinity)
+				+ "|" + JSON.stringify(new Map()) + "|" + JSON.stringify(/abc/)
+			);
+		"#;
+		let res = run_js(src, "stdlib_obj_json.js").expect("obj/array/num/json run");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(
+			res.logs,
+			vec![
+				"function|function|function|function|function|object|function|kind=LOAD_STATE,tabId=t1,loading=true|a,b|x|0|true:3,2,4|[true,true,false,false,false,false,false,false]|[true,true,true,true,true,false,false,false,false,false,false,false,false]|{\"kind\":\"LOAD_STATE\",\"tabId\":\"t1\",\"loading\":true,\"n\":42,\"nil\":null,\"arr\":[1,null,\"x\\n\\\"y\"]}|true|null|null|{}|{}"
+			]
+		);
+	}
+
+	#[test]
+	fn stdlib_map_full_surface() {
+		let src = r#"
+			const m = new Map([["a", 1], ["b", 2]]);
+			const chained = m.set("a", 10).set("c", 3);
+			const keyObj = { id: 1 };
+			m.set(keyObj, "obj");
+			m.set(NaN, "nan");
+			m.set(-0, "zero");
+			const iterEntries = [];
+			for (const [k, v] of m) {
+				iterEntries.push(String(k) + ":" + String(v));
+			}
+			const it = m.keys();
+			const firstKey = it.next();
+			const restKeys = [...it];
+			const vals = [...m.values()];
+			const spreadAll = [...m];
+			const fe = [];
+			m.forEach((v, k) => fe.push(String(k) + "=" + v));
+			const getObj = m.get(keyObj);
+			const getNan = m.get(NaN);
+			const getZero = m.get(0);
+			const getMiss = m.get("missing");
+			const hasA = m.has("a");
+			const hasMiss = m.has("missing");
+			const hasNan = m.has(NaN);
+			const hasNewObj = m.has({});
+			const entriesIsArr = Array.isArray(m.entries());
+			const delOk = m.delete("b");
+			const delMiss = m.delete("missing");
+			const sizeAfterDel = m.size;
+			const M = Map;
+			const m2 = new M([["x", 9]]);
+			m.clear();
+			console.log(
+				(typeof Map) + "|" + (typeof m) + "|" + (chained === m)
+				+ "|" + getObj + "|" + getNan + "|" + getZero + "|" + getMiss
+				+ "|" + hasA + "|" + hasMiss + "|" + hasNan + "|" + hasNewObj
+				+ "|" + entriesIsArr
+				+ "|" + firstKey.value + ":" + firstKey.done + "|" + restKeys.length + "|" + vals.length
+				+ "|" + spreadAll.length + "|" + iterEntries.length + "|" + fe.length
+				+ "|" + delOk + "," + delMiss + "," + sizeAfterDel + "," + m.size
+				+ "|" + m2.get("x")
+			);
+		"#;
+		let res = run_js(src, "stdlib_map.js").expect("map run");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(
+			res.logs,
+			vec!["function|object|true|obj|nan|zero|undefined|true|false|true|false|false|a:false|5|6|6|6|6|true,false,5,0|9"]
+		);
+	}
+
+	#[test]
+	fn stdlib_string_methods_and_existing_invariants() {
+		let src = r#"
+			const arr = [10, 20, 30, 40];
+			const arrSl = arr.slice(1, 3);
+			const u8 = new Uint8Array(4);
+			console.log(JSON.stringify([
+				"abcd".length,
+				ArrayBuffer.isView(new Uint8Array(2)),
+				u8.length,
+				String.fromCharCode(65, 66),
+				"abcd".slice(1, 3),
+				"abcd".slice(-2),
+				"abcd".slice(2),
+				"abcd".slice(3, 1),
+				arrSl[0] + "," + arrSl[1],
+				"HTTPS".toLowerCase(),
+				"https".toUpperCase(),
+				"/a/".endsWith("/"),
+				"/a/".endsWith("a"),
+				"/abc".endsWith("b", 3),
+				"//x".startsWith("//"),
+				"//x".startsWith("x", 2),
+				"//x".startsWith("y"),
+				"a:b".indexOf(":"),
+				"a:b:c".indexOf(":", 2),
+				"a:b".indexOf("z"),
+				"/a/b".lastIndexOf("/"),
+				"/a/b".lastIndexOf("/", 1),
+				"/a/b".lastIndexOf("z"),
+				"A".charCodeAt(0),
+				"AB".charCodeAt(1),
+				"A".charCodeAt(5) !== "A".charCodeAt(5),
+				"a,b,c".split(","),
+				"a,b,c".split(",", 2),
+				"ab".split(""),
+				"ab".split(),
+				"ab".replace("a", "x"),
+				"a+b+c".replace(/\+/g, " "),
+				"a/b".replace("/a/g", "x"),
+				"x.y".replace(/[.\\]/g, "\\$&"),
+				"a b\tc".replace(/[\t\n\f\r ]+/g, "")
+			]));
+		"#;
+		let res = run_js(src, "stdlib_string.js").expect("string run");
+		assert_eq!(res.exit_code, 0, "err={:?}", res.error);
+		assert_eq!(
+			res.logs,
+			vec![
+				r#"[4,true,4,"AB","bc","cd","cd","","20,30","https","HTTPS",true,false,true,true,true,false,1,3,-1,2,0,-1,65,66,true,["a","b","c"],["a","b"],["a","b"],["ab"],"xb","a b c","a/b","x\\.y","abc"]"#
+			]
+		);
+	}
+
+	#[test]
+	fn session_bootstrap_url_and_wire_payload_work() {
+		let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("../../native/stomp-remote-worker/rw_bootstrap.js");
+		let src = std::fs::read_to_string(&path).expect("read rw_bootstrap.js");
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		assert_eq!(sess.eval(&src, "rw_bootstrap.js").expect("eval bootstrap"), 0);
+		assert!(sess.take_error().is_none());
+
+		let check_js = r#"
+			const u = new URL("https://example.com/a/b?x=1#h");
+			const d = new URL("data:text/plain,hi");
+			const rel = new URL("../c", "https://example.com/a/b");
+			console.log(JSON.stringify([
+				u.protocol, u.hostname, u.pathname, u.search, u.hash, u.origin, u.href,
+				d.protocol, d.origin,
+				rel.href
+			]));
+			// Feed a WIRE_OP_CUSTOM REMOTE_NAVIGATE frame and verify outbound LOAD_STATE is > 14 bytes (not "{}").
+			globalThis.onmessage = () => {};
+			const payload = { kind: "LOAD_STATE", tabId: "t1", loading: true };
+			const hdrs = new Headers({ "content-type": "text/html" });
+			console.log("hdr=" + hdrs.get("Content-Type"));
+		"#;
+		let rc = sess.eval(check_js, "bootstrap_check.js").expect("eval check");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let logs = sess.take_logs();
+		assert_eq!(
+			logs,
+			vec![
+				r##"["https:","example.com","/a/b","?x=1","#h","https://example.com","https://example.com/a/b?x=1#h","data:","null","https://example.com/c"]"##,
+				"hdr=text/html",
+			]
+		);
+
+		// Send a real PING frame (magic 'S','W', ver=1, flags=0, opcode=0x0f, rsv=0, seq=7, len=0)
+		let ping = "[83,87,1,0,15,0,7,0,0,0,0,0]";
+		let _ = sess.call_global("__rw_on_binary", &format!("[{ping}]"));
+		let frames = sess.take_binary_frames();
+		assert_eq!(frames.len(), 1, "expected PONG frame");
+		assert_eq!(frames[0][0], 0x53);
+		assert_eq!(frames[0][1], 0x57);
+		assert_eq!(frames[0][4], 0x10); // WIRE_OP_PONG
+
+		// Send a real REMOTE_NAVIGATE CUSTOM frame (opcode 0x7f) and verify LOAD_STATE body is encoded (not "{}").
+		let mut body: Vec<u8> = Vec::new();
+		body.push(10); // object
+		body.push(3); // 3 entries
+		for (k, v) in [
+			("kind", "REMOTE_NAVIGATE"),
+			("tabId", "t1"),
+			("url", "https://example.com/"),
+		] {
+			body.push(6);
+			body.push(k.len() as u8);
+			body.extend_from_slice(k.as_bytes());
+			body.push(6);
+			body.push(v.len() as u8);
+			body.extend_from_slice(v.as_bytes());
+		}
+		let mut nav: Vec<u8> = vec![0x53, 0x57, 1, 0, 0x7f, 0, 0, 0];
+		nav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+		nav.extend_from_slice(&body);
+		let nav_json = format!(
+			"[[{}]]",
+			nav.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",")
+		);
+		let _ = sess.call_global("__rw_on_binary", &nav_json);
+		let nav_frames = sess.take_binary_frames();
+		assert!(!nav_frames.is_empty(), "expected outbound LOAD_STATE frame, err={:?}", sess.take_error());
+		let load_frame = &nav_frames[0];
+		assert_eq!(load_frame[4], 0x7f);
+		assert!(
+			load_frame.len() > 14,
+			"LOAD_STATE frame encoded as empty object: len={} bytes={load_frame:?}",
+			load_frame.len()
+		);
+		assert!(
+			load_frame.windows(b"LOAD_STATE".len()).any(|w| w == b"LOAD_STATE"),
+			"LOAD_STATE missing from frame: bytes={load_frame:?}"
+		);
+	}
+
+	#[test]
+	fn format_ecma_f64_shortest_round_trip() {
+		assert_eq!(runtime::format_ecma_f64(1.0 / 3.0), "0.3333333333333333");
+		assert_eq!(
+			runtime::format_ecma_f64(std::f64::consts::PI),
+			"3.141592653589793"
+		);
+		assert_eq!(runtime::format_ecma_f64(1234.56789012), "1234.56789012");
+		assert_eq!(runtime::format_ecma_f64(1e-7), "1e-7");
+		assert_eq!(runtime::format_ecma_f64(1e21), "1e+21");
+		assert_eq!(runtime::format_ecma_f64(1e20), "100000000000000000000");
+		assert_eq!(runtime::format_ecma_f64(0.1 + 0.2), "0.30000000000000004");
+		assert_eq!(runtime::format_ecma_f64(-0.0), "0");
+		assert_eq!(runtime::format_ecma_f64(f64::NAN), "NaN");
+		assert_eq!(runtime::format_ecma_f64(f64::INFINITY), "Infinity");
+		assert_eq!(runtime::format_ecma_f64(f64::NEG_INFINITY), "-Infinity");
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				console.log(1 / 3);
+				console.log(3.141592653589793);
+				console.log(1234.56789012);
+				console.log(1e-7);
+				console.log(1e21);
+				console.log(0.1 + 0.2);
+				console.log(String(0.1 + 0.2));
+				const f32 = new Float32Array([5.05]);
+				console.log(f32[0] + "|" + (f32[0] === 5.05) + "|" + (f32[0] > 5.05));
+				"#,
+				"ecma_f64.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				"0.3333333333333333",
+				"3.141592653589793",
+				"1234.56789012",
+				"1e-7",
+				"1e+21",
+				"0.30000000000000004",
+				"0.30000000000000004",
+				"5.050000190734863|false|true",
+			]
+		);
+	}
+
+	#[test]
+	fn promise_core_coro_await_and_unhandled() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const log = [];
+				Promise.resolve(10)
+					.then(x => x + 5)
+					.finally(() => log.push("fin"))
+					.then(x => log.push("v=" + x));
+				new Promise(() => { throw "exec-boom"; })
+					.catch(e => log.push("exec=" + e));
+				Promise.all([Promise.resolve(1), Promise.resolve(2)])
+					.then(a => log.push("all=" + a[0] + "," + a[1]));
+				Promise.race([Promise.resolve("fast"), Promise.resolve("slow")])
+					.then(x => log.push("race=" + x));
+				Promise.any([Promise.reject("no"), Promise.resolve("yes")])
+					.then(x => log.push("any=" + x));
+				Promise.allSettled([Promise.resolve(7), Promise.reject("bad")])
+					.then(r => log.push("set=" + r[0].status + ":" + r[0].value + "," + r[1].status + ":" + r[1].reason));
+				Promise.reject("unhandled-oops");
+
+				let extResolve;
+				let extReject;
+				globalThis.startWait = async () => {
+					const p = new Promise((res, rej) => { extResolve = res; extReject = rej; });
+					const v = await p;
+					console.log("resumed=" + v);
+					return v;
+				};
+				globalThis.startWaitReject = async () => {
+					const p = new Promise((res, rej) => { extResolve = res; extReject = rej; });
+					try {
+						await p;
+						console.log("BAD");
+					} catch (e) {
+						console.log("caught=" + e);
+					}
+				};
+				globalThis.resolveWait = (v) => { extResolve(v); };
+				globalThis.rejectWait = (e) => { extReject(e); };
+				globalThis.dumpLog = () => { console.log(log.join("|")); };
+				"#,
+				"promise_test.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_unhandled_rejection(),
+			Some("unhandled-oops".to_owned())
+		);
+		assert_eq!(sess.take_unhandled_rejection(), None);
+		let _ = sess.call_global("dumpLog", "[]");
+		assert_eq!(
+			sess.take_logs(),
+			vec!["exec=exec-boom|fin|all=1,2|race=fast|any=yes|set=fulfilled:7,rejected:bad|v=15"]
+		);
+
+		// async_gen lowers `async () => { await p; }` to Promise microtask state machines.
+		let _ = sess.call_global("startWait", "[]");
+		assert!(sess.take_logs().is_empty(), "async fn must stay suspended until resolve");
+		let _ = sess.call_global("resolveWait", "[42]");
+		let _ = sess.drain_promises();
+		assert_eq!(sess.take_logs(), vec!["resumed=42"]);
+
+		let _ = sess.call_global("startWaitReject", "[]");
+		assert!(sess.take_logs().is_empty(), "reject async fn must stay suspended until reject");
+		let _ = sess.call_global("rejectWait", "[\"nope\"]");
+		let _ = sess.drain_promises();
+		assert_eq!(sess.take_logs(), vec!["caught=nope"]);
+	}
+
+	#[test]
+	fn json_object_decode_catch_capture_and_wave2_ctors() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess.host.tz_offset_override_min = Some(300);
+		let rc = sess
+			.eval(
+				r#"
+				globalThis.onObj = (id, res) => {
+					console.log(
+						id + "|" + res.ok + "|" + res.status + "|" + res.url
+						+ "|" + res.headers[0][0] + "=" + res.headers[0][1]
+						+ "|" + res.body.length
+					);
+				};
+				(() => {
+					const WIRE_ONLY_IN_CATCH = 0x12;
+					const fn = () => {
+						try {
+							throw new TypeError("bad-type");
+						} catch (e) {
+							console.log(e.name + ":" + e.message + ":" + WIRE_ONLY_IN_CATCH);
+						}
+					};
+					fn();
+				})();
+				const err = new RangeError("oor");
+				const s = new Set([1, 2, 2, 3]);
+				s.add(4);
+				const has2 = s.has(2);
+				s.delete(2);
+				const re = new RegExp("a+", "g");
+				const m1 = re.exec("baa aa");
+				const li1 = re.lastIndex;
+				const m2 = re.exec("baa aa");
+				const d = new Date(0);
+				const u8c = new Uint8ClampedArray([0.5, 1.5, 2.5, 3.5, 2.6, NaN, -1, 300]);
+				console.log(
+					err.name + ":" + err.message
+					+ "|set=" + s.size + "," + has2 + "," + s.has(2)
+					+ "|re=" + m1[0] + "@" + m1.index + ":" + li1 + "," + m2[0] + "@" + m2.index
+					+ "|d=" + d.toISOString() + ":" + d.getTimezoneOffset()
+					+ "|u8c=" + u8c[0] + "," + u8c[1] + "," + u8c[2] + "," + u8c[3] + "," + u8c[4] + "," + u8c[5] + "," + u8c[6] + "," + u8c[7]
+				);
+				"#,
+				"wave2_and_regressions.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let _ = sess.call_global(
+			"onObj",
+			r#"[1,{"ok":true,"status":200,"url":"https://example.com/","headers":[["content-type","text/html"]],"body":[60,104,105,62]}]"#,
+		);
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				"TypeError:bad-type:18",
+				"RangeError:oor|set=3,true,false|re=aa@1:3,aa@4|d=1970-01-01T00:00:00.000Z:300|u8c=0,2,2,4,3,0,0,255",
+				"1|true|200|https://example.com/|content-type=text/html|4",
+			]
+		);
+	}
+
+	#[test]
+	fn wave3_parity_batch_and_call_n() {
+		use std::sync::Mutex;
+		static CALL_N_CAPTURE: Mutex<Option<(String, String)>> = Mutex::new(None);
+		extern "C" fn capture_call_n(
+			_ud: *mut std::ffi::c_void,
+			name_ptr: *const u8,
+			name_len: usize,
+			args_ptr: *const u8,
+			args_len: usize,
+			_out_json: *mut *mut u8,
+			_out_len: *mut usize,
+		) -> i32 {
+			let name = unsafe {
+				std::str::from_utf8(std::slice::from_raw_parts(name_ptr, name_len))
+					.unwrap_or("")
+					.to_owned()
+			};
+			let args = unsafe {
+				std::str::from_utf8(std::slice::from_raw_parts(args_ptr, args_len))
+					.unwrap_or("")
+					.to_owned()
+			};
+			*CALL_N_CAPTURE.lock().unwrap() = Some((name, args));
+			0
+		}
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess.set_call_handler(Some(capture_call_n));
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Prototype chain + polyfill + instanceof
+				Object.prototype.tag = "ok";
+				Array.prototype.doubleLen = function() { return this.length * 2; };
+				const plainTag = ({}).tag;
+				const ioArr = [] instanceof Array;
+				const ioU8 = new Uint8Array(1) instanceof Uint8Array;
+				const ioObj = ({}) instanceof Object;
+				const polyRes = [1, 2, 3].doubleLen();
+				console.log("proto=" + plainTag + "," + ioArr + "," + ioU8 + "," + ioObj + "," + polyRes);
+
+				// 2. Float32Array exact IEEE 754 + raw bits 0x3f8ccccd
+				const f32 = new Float32Array([1.1, 5.05, 0.1, -1.1, 1e40, NaN]);
+				const bits0 = new Uint32Array(f32.buffer)[0].toString(16);
+				console.log("f32=" + f32[0] + "," + f32[1] + "," + f32[2] + "," + f32[3] + "," + f32[4] + "," + f32[5] + ",0x" + bits0);
+
+				// 3. JSON.stringify space + JSON.parse
+				const jsSp = JSON.stringify({ a: 1 }, null, 20);
+				const jp = JSON.parse('{"x":42}');
+				console.log("json=" + jsSp.length + "," + jp.x);
+
+				// 4. __to_f64 string coercion
+				console.log(
+					"num=" + Number("42") + "," + (+"42") + "," + ("10" - "2") + ","
+					+ Number("") + "," + Number(" 42 ") + "," + Number("0x10") + ","
+					+ Number("0o10") + "," + Number("0b10") + "," + Number("1e3") + ","
+					+ Number("inf") + "," + Number("Infinity")
+				);
+
+				// 5. Loose equality == / !=
+				console.log("eq=" + (null == undefined) + "," + (null == 0) + "," + ("42" == 42) + "," + (true == 1) + "," + (false != 1));
+
+				// 6. try/finally on return / break / continue
+				let finMark = 0;
+				function testFinRet() {
+					try { return 1; } finally { finMark += 1; }
+				}
+				const rFin = testFinRet();
+				for (let i = 0; i < 3; i++) {
+					try {
+						if (i === 0) continue;
+						if (i === 2) break;
+					} finally {
+						finMark += 10;
+					}
+				}
+				console.log("fin=" + rFin + "," + finMark);
+
+				// 7. Optional chaining (short-circuit + nested)
+				const oc1 = null?.a.b.c;
+				const oc2 = ({ a: { b: 7 } })?.a.b;
+				const fnNull = null;
+				const oc3 = fnNull?.();
+				console.log("opt=" + oc1 + "," + oc2 + "," + oc3);
+
+				// 8. delete
+				const delObj = { a: 1, b: 2 };
+				const delOk = delete delObj.a;
+				console.log("del=" + delOk + "," + ("a" in delObj) + "," + delObj.b);
+
+				// 9. throw new TypeError -> fn_new_error with instanceof + stack
+				let errInfo = "";
+				try {
+					throw new TypeError("boom");
+				} catch (e) {
+					errInfo = (e instanceof TypeError) + "," + (e instanceof Error) + "," + e.name + ":" + e.message + "," + e.stack.includes("TypeError");
+				}
+				console.log("err=" + errInfo);
+
+				// 10. super.method()
+				class Animal {
+					speak() { return "Rex"; }
+				}
+				class Dog extends Animal {
+					speak() { return super.speak() + "! woof"; }
+				}
+				console.log("super=" + new Dog().speak());
+
+				// 11. Math traps
+				console.log(
+					"math=" + Math.max() + "," + Math.min() + "," + Math.abs(-5) + ","
+					+ Object.is(Math.sign(-0), -0) + "," + Math.trunc(1.9) + ","
+					+ Math.floor(-4.1) + "," + Math.pow(NaN, 0) + "," + Math.pow(1, Infinity) + ","
+					+ Math.log(0) + "," + Math.clz32(0) + "," + Math.imul(3, 4) + ","
+					+ Math.imul(-5, 12) + "," + Math.hypot(1e200, 1e200) + "," + Math.fround(1.1)
+				);
+
+				// 12. Object.* & Function.prototype.call/apply
+				const dObj = {};
+				Object.defineProperty(dObj, "v", { value: 9 });
+				Object.defineProperty(dObj, "g", { get: function() { return this.v + 1; } });
+				const hasOwnOk = Object.prototype.hasOwnProperty.call({ k: 1 }, "k");
+				const hasOwnNo = Object.prototype.hasOwnProperty.call({ k: 1 }, "tag");
+				console.log(
+					"obj=" + Object.is(NaN, NaN) + "," + Object.is(+0, -0) + ","
+					+ Object.getOwnPropertyNames([1, 2]).join(",") + ","
+					+ dObj.v + "," + dObj.g + "," + hasOwnOk + "," + hasOwnNo + ","
+					+ Object.values({ a: 3, b: 4 }).join(",")
+				);
+
+				// 13. Array / String / Number / global / Date.UTC Wave 2
+				const mapped = [1, 2, 3].map(function(x) { return x * 2; }).join(",");
+				const red = [1, 2, 3, 4].reduce(function(a, b) { return a + b; }, 0);
+				const flat = [1, [2, [3]]].flat(2).join(",");
+				const cw = [1, 2, 3, 4].copyWithin(0, 2).join(",");
+				console.log(
+					"w2=" + mapped + "|" + red + "|" + flat + "|" + cw + "|"
+					+ [10, 20, 30].at(-1) + "|" + [1, 2].indexOf(9) + "|" + [1, 2].includes(2) + "|"
+					+ "hello".at(-1) + "|" + (5).toFixed(2) + "|" + (255).toString(16) + "|"
+					+ (123.456).toPrecision(4) + "|" + isNaN("x") + "|" + isFinite("10") + "|"
+					+ Date.UTC(99, 0, 1)
+				);
+
+				// 14. 4-arg host call (__rw_storage_set)
+				__rw_storage_set("https://example.com", "k1", "v1", true);
+				"#,
+				"wave3.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let logs = sess.take_logs();
+		assert_eq!(
+			logs,
+			vec![
+				"proto=ok,true,true,true,6",
+				"f32=1.100000023841858,5.050000190734863,0.10000000149011612,-1.100000023841858,Infinity,NaN,0x3f8ccccd",
+				"json=20,42",
+				"num=42,42,8,0,42,16,8,2,1000,NaN,Infinity",
+				"eq=true,false,true,true,true",
+				"fin=1,31",
+				"opt=undefined,7,undefined",
+				"del=true,false,2",
+				"err=true,true,TypeError:boom,true",
+				"super=Rex! woof",
+				"math=-Infinity,Infinity,5,true,1,-5,1,NaN,-Infinity,32,12,-60,1.414213562373095e+200,1.100000023841858",
+				"obj=true,false,0,1,length,9,10,true,false,3,4",
+				"w2=2,4,6|10|1,2,3|3,4,3,4|30|-1|true|o|5.00|ff|123.5|true|true|915148800000",
+			]
+		);
+		let captured = CALL_N_CAPTURE.lock().unwrap().take().expect("call_n captured");
+		assert_eq!(captured.0, "__rw_storage_set");
+		assert_eq!(captured.1, r#"["https://example.com","k1","v1",true]"#);
+		// Check __promise_get_state / __promise_get_value exports
+		let _ = sess.eval("globalThis.__p = Promise.resolve(42);", "p_export.js").unwrap();
+		let p_raw = sess.host.globals.get("__p").copied().unwrap_or(runtime::VAL_UNDEF);
+		assert_eq!(sess.promise_get_state(p_raw), 1);
+		let v_raw = sess.promise_get_value(p_raw);
+		assert_eq!(f64::from_bits(v_raw as u64), 42.0);
+	}
+
+	#[test]
+	fn virtual_dom_objects_bypass_native_dom_fast_paths_and_bind_and_chain() {
+		use std::sync::Mutex;
+		#[derive(Default)]
+		struct NativeVdomSpy {
+			create_calls: usize,
+			set_attr_calls: usize,
+			get_attr_calls: usize,
+			last_attr: String,
+		}
+		static SPY: Mutex<Option<NativeVdomSpy>> = Mutex::new(None);
+		*SPY.lock().unwrap() = Some(NativeVdomSpy::default());
+
+		unsafe extern "C" fn spy_create_el(_ud: *mut std::ffi::c_void, _ptr: *const u8, _len: usize) -> i32 {
+			if let Some(s) = SPY.lock().unwrap().as_mut() {
+				s.create_calls += 1;
+			}
+			77
+		}
+		unsafe extern "C" fn spy_set_attr(
+			_ud: *mut std::ffi::c_void,
+			node_id: i32,
+			_k_ptr: *const u8,
+			_k_len: usize,
+			v_ptr: *const u8,
+			v_len: usize,
+		) {
+			if let Some(s) = SPY.lock().unwrap().as_mut() {
+				s.set_attr_calls += 1;
+				if node_id == 77 {
+					let v = unsafe { std::slice::from_raw_parts(v_ptr, v_len) };
+					s.last_attr = String::from_utf8_lossy(v).into_owned();
+				}
+			}
+		}
+		unsafe extern "C" fn spy_get_attr(
+			_ud: *mut std::ffi::c_void,
+			node_id: i32,
+			_k_ptr: *const u8,
+			_k_len: usize,
+			out_ptr: *mut u8,
+			max_len: usize,
+		) -> i32 {
+			let mut guard = SPY.lock().unwrap();
+			let Some(s) = guard.as_mut() else { return -1; };
+			s.get_attr_calls += 1;
+			if node_id != 77 {
+				return -1;
+			}
+			let bytes = s.last_attr.as_bytes();
+			if max_len > 0 && !out_ptr.is_null() {
+				let n = bytes.len().min(max_len);
+				unsafe {
+					std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n);
+				}
+			}
+			bytes.len() as i32
+		}
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let mut bindings = runtime::Js2wasmHostBindings::default();
+		bindings.vdom_create_el = Some(spy_create_el);
+		bindings.vdom_set_attr = Some(spy_set_attr);
+		bindings.vdom_get_attr = Some(spy_get_attr);
+		sess.set_bindings(bindings);
+		let rc = sess
+			.eval(
+				r#"
+				class VNode {
+					constructor(tag) {
+						this.tag = tag;
+						this.attrs = {};
+						this.children = [];
+						this.listeners = [];
+					}
+					appendChild(child) {
+						this.children.push(child);
+						return child;
+					}
+					setAttribute(k, v) {
+						this.attrs[k] = v;
+					}
+					getAttribute(k) {
+						return this.attrs[k] !== undefined ? this.attrs[k] : null;
+					}
+					addEventListener(type, fn, opts) {
+						this.listeners.push(type + ":" + (opts && opts.once ? "once" : "norm"));
+						fn({ type: type });
+					}
+				}
+				class VDoc {
+					constructor() {
+						this.byId = {};
+					}
+					createElement(tag, opts) {
+						const el = new VNode(tag + (opts && opts.is ? ":" + opts.is : ""));
+						return el;
+					}
+					getElementById(id) {
+						return this.byId[id] || null;
+					}
+				}
+				const vdoc = new VDoc();
+				const root = vdoc.createElement("div", { is: "x-box" });
+				const child = vdoc.createElement("h1");
+				child.setAttribute("id", "hero");
+				root.appendChild(child);
+				vdoc.byId["hero"] = child;
+				let fired = "";
+				child.addEventListener("click", (ev) => { fired = ev.type; }, { once: true });
+				const found = vdoc.getElementById("hero");
+				const box = { tag: "B", get() { return this.tag; } };
+				const boundGet = box.get.bind(box);
+				console.log(
+					"vdom=" + root.tag + "|" + root.children.length + "|"
+					+ (found === child) + "|" + found.getAttribute("id") + "|"
+					+ found.listeners[0] + "|" + fired + "|" + boundGet()
+				);
+
+				// Optional chaining on global container callback
+				let cbRes = "none";
+				globalThis.__optCb = (v) => { cbRes = "ok:" + v; };
+				globalThis.__optCb?.(7);
+				globalThis.__missingCb?.(9);
+				console.log("gchain=" + cbRes);
+
+				// Native TAG_HI_DOM document fast-path still works
+				const realEl = document.createElement("span");
+				realEl.setAttribute("data-k", "native");
+				document.body;
+				const realGot = realEl.getAttribute("data-k");
+				console.log("native=" + realGot);
+				"#,
+				"vdom_bypass.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let logs = sess.take_logs();
+		assert_eq!(
+			logs,
+			vec![
+				"vdom=div:x-box|1|true|hero|click:once|click|B",
+				"gchain=ok:7",
+				"native=native",
+			]
+		);
+		let spy = SPY.lock().unwrap().take().unwrap();
+		assert_eq!(spy.create_calls, 1, "only native document.createElement hits IMP_VDOM_CREATE_EL");
+		assert_eq!(spy.set_attr_calls, 1, "only native el.setAttribute hits IMP_VDOM_SET_ATTR");
+		assert_eq!(spy.get_attr_calls, 2, "only native el.getAttribute hits IMP_VDOM_GET_ATTR (len + copy)");
+	}
+
+	#[test]
+	fn class_instance_fields_are_per_instance_in_spec_order() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const order = [];
+				class Base {
+					items = (order.push("base-field"), []);
+					constructor(tag) {
+						order.push("base-ctor");
+						this.tag = tag;
+					}
+				}
+				class Mid extends Base {
+					map = (order.push("mid-field"), new Map());
+					getTag = () => this.tag;
+					constructor(tag) {
+						super(tag);
+						order.push("mid-ctor");
+					}
+				}
+				class Leaf extends Mid {
+					extra = (order.push("leaf-field"), []);
+				}
+				const a = new Leaf("A");
+				const b = new Leaf("B");
+				a.items.push(1);
+				a.extra.push(2);
+				a.map.set("k", 3);
+				console.log(
+					"inst=" + (a.items !== b.items) + "|" + b.items.length
+					+ "|" + (a.extra !== b.extra) + "|" + b.extra.length
+					+ "|" + (a.map !== b.map) + "|" + b.map.size
+					+ "|" + a.getTag() + "|" + b.getTag()
+					+ "|" + order.slice(0, 5).join(",")
+				);
+				"#,
+				"class_fields.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["inst=true|0|true|0|true|0|A|B|base-field,base-ctor,mid-field,mid-ctor,leaf-field"]
+		);
+	}
+
+	#[test]
+	fn arrow_functions_capture_lexical_this() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class Box {
+					constructor(name) { this.name = name; }
+					tag = () => this.name;
+					makeCb() { return (x) => this.handle(x); }
+					makeNested() { return () => () => this.name; }
+					makeOpt() { return () => this?.name; }
+					makeAsync() { return async (x) => { const v = await x; return this.name + ":" + v; }; }
+					handle(x) { return this.name + ":" + x; }
+				}
+				const b = new Box("Box");
+				const holder = {
+					name: "Holder",
+					tag: b.tag,
+					cb: b.makeCb(),
+					nested: b.makeNested()(),
+					opt: b.makeOpt(),
+					asyncFn: b.makeAsync(),
+				};
+				let asyncOut = "";
+				holder.asyncFn(7).then((v) => { asyncOut = v; });
+				console.log(
+					"arrow=" + holder.tag() + "|" + holder.cb(42) + "|" + holder.nested() + "|" + holder.opt()
+				);
+				globalThis.__getAsync = () => asyncOut;
+				"#,
+				"arrow_this.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let _ = sess.drain_promises();
+		let r = sess.eval("console.log('async=' + globalThis.__getAsync());", "arrow_this2.js").unwrap();
+		assert_eq!(r, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["arrow=Box|Box:42|Box|Box", "async=Box:7"]);
+	}
+
+	#[test]
+	fn custom_push_subarray_and_dataview_methods_bypass_fast_paths() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class Ring {
+					items = [];
+					push(x) {
+						this.items.push(x);
+						return true;
+					}
+					subarray(a, b) { return "sub:" + a + ":" + b; }
+					getUint8(o) { return 100 + o; }
+					setUint8(o, v) { this.last = o + ":" + v; return "set"; }
+				}
+				const r = new Ring();
+				const ok = r.push("cmd");
+				const s = r.subarray(1, 3);
+				const g = r.getUint8(5);
+				const st = r.setUint8(2, 9);
+				const arr = [1];
+				const arrLen = arr.push(2, 3);
+				const u8 = new Uint8Array([10, 20, 30]);
+				const dv = new DataView(u8.buffer);
+				dv.setUint8(1, 42);
+				console.log(
+					ok + "|" + r.items.length + "|" + s + "|" + g + "|" + st + "|" + r.last
+					+ "|" + arrLen + "|" + u8.subarray(1, 3)[0] + "|" + dv.getUint8(1)
+				);
+				"#,
+				"custom_fastpaths.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|1|sub:1:3|105|set|2:9|3|42|42"]);
+	}
+
+	#[test]
+	fn lexical_super_with_set_prototype_of_and_array_length_mutation() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class Base {
+					attrs = new Map();
+					setAttribute(k, v) { this.attrs.set(k, v); }
+					getAttribute(k) { return this.attrs.get(k); }
+					who() { return "Base"; }
+					static swho() { return "SBase"; }
+				}
+				class Mid extends Base {
+					who() { return super.who() + ">Mid"; }
+					static swho() { return super.swho() + ">SMid"; }
+				}
+				class CanvasLike extends Mid {
+					setAttribute(k, v) {
+						super.setAttribute(k, v + "!");
+					}
+					who() { return super.who() + ">Canvas"; }
+					whoArrow() { return () => super.who(); }
+				}
+				const raw = new Base();
+				Object.setPrototypeOf(raw, CanvasLike.prototype);
+				raw.setAttribute("id", "c");
+				const stack = [1, 2, 3, 4];
+				stack.length = 2;
+				const truncLen = stack.length;
+				const popped = stack[2];
+				stack.length = 4;
+				const grownLen = stack.length;
+				const grownSlot = stack[3];
+				console.log(
+					raw.getAttribute("id") + "|" + raw.who() + "|" + raw.whoArrow()()
+					+ "|" + CanvasLike.swho() + "|" + truncLen + "|" + popped
+					+ "|" + grownLen + "|" + grownSlot
+				);
+				"#,
+				"lexical_super_and_arr_len.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["c!|Base>Mid>Canvas|Base>Mid|SBase>SMid|2|undefined|4|undefined"]
+		);
+	}
+
+	#[test]
+	fn class_setters_define_property_and_array_from_array_like_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let code = r#"
+			class Box {
+				constructor() { this._w = 10; this._h = 20; this._ro = 7; }
+				get width() { return this._w; }
+				set width(v) { this._w = v * 2; }
+				set height(v) { this._h = v + 5; }
+				get height() { return this._h; }
+				get ro() { return this._ro; }
+			}
+			class SubBox extends Box {}
+			const b = new SubBox();
+			b.width = 50;
+			b.height = 100;
+			b.ro = 999;
+			const o = { _x: 1 };
+			Object.defineProperty(o, "x", {
+				get() { return this._x; },
+				set(v) { this._x = v + 10; }
+			});
+			o.x = 5;
+			const d = Object.getOwnPropertyDescriptor(o, "x");
+			const a1 = Array.from({ length: 5 }, (_, i) => String.fromCharCode(65 + i));
+			const a2 = Array.from({ length: 3 }).map((_, i) => i * 2);
+			// defineLazyProperty self-replacing getter/setter must not recurse.
+			const lazyG = {};
+			Object.defineProperty(lazyG, "p", {
+				configurable: true,
+				get() { Object.defineProperty(lazyG, "p", { value: 42 }); return 42; },
+				set(v) { Object.defineProperty(lazyG, "p", { value: v }); }
+			});
+			const lazyS = {};
+			Object.defineProperty(lazyS, "p", {
+				configurable: true,
+				get() { Object.defineProperty(lazyS, "p", { value: 1 }); return 1; },
+				set(v) { Object.defineProperty(lazyS, "p", { value: v }); }
+			});
+			lazyS.p = 77;
+			// super.width = v must call Base setter with this = Child (no recursion).
+			class SuperBase {
+				constructor() { this._w = 0; }
+				get width() { return this._w; }
+				set width(v) { this._w = v; }
+			}
+			class SuperChild extends SuperBase {
+				get width() { return super.width; }
+				set width(v) { super.width = v * 3; }
+			}
+			const sc = new SuperChild();
+			sc.width = 200;
+			// Own data property on Mid.prototype shadows Grand's setter (defineProperty
+			// bypasses Grand's setter, so leaf.tag = "leaf" writes an own property).
+			let grandHits = 0;
+			class Grand { set tag(v) { grandHits++; } }
+			class Mid extends Grand {}
+			Object.defineProperty(Mid.prototype, "tag", { value: "mid" });
+			const leaf = new Mid();
+			leaf.tag = "leaf";
+			console.log([
+				b.width,
+				b.height,
+				b.ro,
+				o.x,
+				typeof d.get,
+				typeof d.set,
+				a1.join(","),
+				a2.join(","),
+				lazyG.p,
+				lazyS.p,
+				sc.width,
+				leaf.tag,
+				grandHits
+			].join(" || "));
+		"#;
+		let rc = sess.eval(code, "test-setters.js").expect("eval");
+		assert_eq!(rc, 0, "err={}", String::from_utf8_lossy(&sess.last_error_utf8));
+		let logs = sess.take_logs();
+		assert!(
+			logs.iter().any(|l| l == "100 || 105 || 7 || 15 || function || function || A,B,C,D,E || 0,2,4 || 42 || 77 || 600 || leaf || 0"),
+			"unexpected logs: {logs:?}"
+		);
+	}
+
+	#[test]
+	fn rest_params_spread_calls_and_new_function_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let code = r#"
+			function collect(...args) { return args; }
+			function headTail(a, ...rest) { return a + ":" + rest.join(","); }
+			const arrowRest = (x, ...xs) => x + "|" + xs.join("-");
+			class Box {
+				wrap(orig) {
+					const self = this;
+					return function(...args) {
+						return orig.apply(self, args);
+					};
+				}
+				grab(tag) { return this.prefix + ":" + tag; }
+			}
+			const b = new Box();
+			b.prefix = "DOC";
+			const wrapped = b.wrap(b.grab);
+			function sum3(a, b, c) { return a + b + c; }
+			const spreadArgs = [10, 20, 30];
+			const dynAdd = new Function("a", "b", "return a + b;");
+			const dynThis = new Function("a", "return this.prefix + '=' + a;");
+			const dynFn = Function("x", "return x * 3;");
+			const F = Function;
+			const dynIndirect = new F("x", "return x + 1;");
+			const dynBad = new Function("return (;");
+			console.log([
+				collect(1, 2, 3).join(","),
+				headTail("h", 4, 5),
+				arrowRest("k", "m", "n"),
+				wrapped.call(b, "script"),
+				sum3(...spreadArgs),
+				dynAdd(20, 22),
+				dynThis.call(b, "ok"),
+				dynFn(7),
+				dynIndirect(41),
+				typeof dynBad
+			].join(" || "));
+		"#;
+		let rc = sess.eval(code, "test-rest-fn.js").expect("eval");
+		assert_eq!(rc, 0, "err={}", String::from_utf8_lossy(&sess.last_error_utf8));
+		let logs = sess.take_logs();
+		assert!(
+			logs.iter().any(|l| l == "1,2,3 || h:4,5 || k|m-n || DOC:script || 60 || 42 || DOC=ok || 21 || 42 || undefined"),
+			"unexpected logs: {logs:?}"
+		);
+	}
+
+	#[test]
+	fn proxy_reflect_and_weak_collections_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class Doc {
+					constructor() { this.title = "T"; this.events = []; }
+					emit(ev) { this.events.push(ev); return this.events.length; }
+				}
+				const doc = new Doc();
+				const cache = new WeakMap();
+				const seen = new WeakSet();
+				const p = new Proxy(doc, {
+					get(t, prop) {
+						if (prop === "magic") return 99;
+						const v = Reflect.get(t, prop, t);
+						if (typeof v === "function") {
+							let b = cache.get(v);
+							if (!b) { b = v.bind(t); cache.set(v, b); }
+							return b;
+						}
+						return v;
+					},
+					set(t, prop, val) {
+						return Reflect.set(t, prop, prop === "title" ? val + "!" : val, t);
+					},
+				});
+				seen.add(doc);
+				p.title = "Hi";
+				const n1 = p.emit("setAttr");
+				const n2 = p.emit("setText");
+				console.log(
+					p.magic + "|" + p.title + "|" + (p instanceof Doc)
+					+ "|" + n1 + "," + n2 + "|" + doc.events.join(",")
+					+ "|" + seen.has(doc) + "|" + (typeof WeakMap) + "|" + Reflect.has(doc, "title")
+				);
+				"#,
+				"proxy_reflect.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["99|Hi!|true|1,2|setAttr,setText|true|function|true"]
+		);
+	}
+
+	#[test]
+	fn for_loop_per_iteration_lexical_env_works() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. for-of capturing let t and let n (mirrors ensureCanvasProtoHooksInstalled)
+				const proto = { a() { return "A"; }, b() { return "B"; }, skip() { return "S"; }, c() { return "C"; } };
+				const methods = ["a", "b", "skip", "c"];
+				const calls = [];
+				for (let t of methods) {
+					let n = proto[t];
+					if (t === "skip") continue;
+					proto[t] = function(...args) {
+						calls.push(t);
+						return n.apply(this, args);
+					};
+				}
+				const r1 = [proto.a(), proto.b(), proto.skip(), proto.c()].join(",");
+
+				// 2. for (let i = 0; i < 4; i++) with continue, outer mutation, and shadowing
+				let n = 100;
+				let count = 0;
+				const fns = [];
+				for (let i = 0; i < 4; i++) {
+					if (i === 2) continue;
+					let n = i * 10;
+					fns.push(() => { count++; return i + ":" + n; });
+				}
+				const r2 = fns.map((f) => f()).join(",");
+
+				// 3. for-in capturing key and value
+				const obj = { x: 1, y: 2 };
+				const getters = [];
+				for (const k in obj) {
+					const v = obj[k];
+					getters.push(() => k + "=" + v);
+				}
+				const r3 = getters.map((g) => g()).join(",");
+
+				// 4. Nested for loops
+				const pairs = [];
+				for (let i = 0; i < 2; i++) {
+					for (let j = 0; j < 2; j++) {
+						pairs.push(() => i + "." + j);
+					}
+				}
+				const r4 = pairs.map((p) => p()).join(",");
+
+				console.log([r1, calls.join(","), r2, count, n, r3, r4].join(" || "));
+				"#,
+				"for_loop_lex.js",
+			)
+			.expect("eval ok");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["A,B,S,C || a,b,c || 0:0,1:10,3:30 || 3 || 100 || x=1,y=2 || 0.0,0.1,1.0,1.1"]
+		);
+	}
+
+	#[test]
+	fn global_this_alias_syncs_with_globals() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc1 = sess
+			.eval(
+				r#"
+				(function(g) {
+					g.MyPoly = function(v) { return v + 1; };
+					g.MyVal = 10;
+					g.MyVal = 20;
+				})(globalThis);
+				"#,
+				"g_alias_1.js",
+			)
+			.expect("eval 1");
+		assert_eq!(rc1, 0, "err={:?}", sess.take_error());
+		let rc2 = sess
+			.eval(
+				r#"
+				const alias = globalThis;
+				const a = typeof globalThis.MyPoly;
+				const b = typeof MyPoly;
+				const c = alias.MyPoly(41);
+				globalThis.MyVal = 99;
+				const d = alias.MyVal;
+				console.log([a, b, c, d].join("|"));
+				"#,
+				"g_alias_2.js",
+			)
+			.expect("eval 2");
+		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["function|function|42|99"]);
+	}
+
+	#[test]
+	fn string_indexing_and_array_from_typed_array_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const s = "Ab/9";
+				const a = new Uint8Array(310);
+				for (let i = 0; i < 310; i++) a[i] = i & 0xff;
+				const sub = a.subarray(0, 310);
+				const arr = Array.from(sub);
+				console.log([
+					s[0], s[2], s[3], String(s[-1]), String(s[99]),
+					arr.length, arr[0], arr[255], arr[256], arr[309]
+				].join("|"));
+				"#,
+				"str_idx_ta_from.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["A|/|9|undefined|undefined|310|0|255|0|53"]
+		);
+	}
+
+	#[test]
+	fn indirect_new_typed_array_and_array_buffer_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const F = Float32Array;
+				const U = Uint8Array;
+				const A = ArrayBuffer;
+				const f = new F([-0.8, 0.8]);
+				const u = new U(f.buffer, f.byteOffset, f.byteLength);
+				const ab = new A(16);
+				const okJson = (() => { try { JSON.parse(""); return "no"; } catch (e) { return e.name; } })();
+				console.log([
+					ArrayBuffer.isView(f),
+					f.length,
+					f.byteLength,
+					u.length,
+					u[0], u[1], u[2], u[3],
+					ab.byteLength,
+					okJson
+				].join("|"));
+				"#,
+				"indirect_new_ta.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|2|8|8|205|204|76|191|16|SyntaxError"]
+		);
+	}
+
+	#[test]
+	fn large_string_char_code_at_and_index_are_linear() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				let s = "abcd";
+				for (let k = 0; k < 16; k++) s = s + s; // 262,144 ASCII chars
+				let sum = 0;
+				for (let i = 0; i < s.length; i++) sum += s.charCodeAt(i);
+				let hit = 0;
+				for (let i = 0; i < s.length; i += 4) if (s[i] === "a" && s[i + 3] === "d") hit++;
+				const u = "aé中x";
+				console.log([
+					sum, hit,
+					u.charCodeAt(0), u.charCodeAt(1), u.charCodeAt(2), u.charCodeAt(3),
+					u[1], u[2], u[0]
+				].join("|"));
+				"#,
+				"large_str_scan.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["25821184|65536|97|233|20013|120|é|中|a"]
+		);
+	}
+
+	#[test]
+	fn object_literal_getter_and_setter_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				let backing = "https://example.com/";
+				const k = "dyn";
+				const obj = {
+					prefix: "p:",
+					get url() { return backing; },
+					set url(v) { backing = String(v); },
+					get full() { return this.prefix + backing; },
+					get [k]() { return 42; }
+				};
+				const first = obj.url;
+				obj.url = "https://react.dev/";
+				console.log([typeof first, first, obj.url, obj.full, obj.dyn].join("|"));
+				"#,
+				"obj_accessor.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["string|https://example.com/|https://react.dev/|p:https://react.dev/|42"]
+		);
+	}
+
+	#[test]
+	fn small_alloc_and_from_char_code_do_not_exhaust_memory() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function dec(u8) {
+					let out = "";
+					let i = 0;
+					while (i < u8.length) {
+						const b0 = u8[i++];
+						if (b0 < 0x80) out += String.fromCharCode(b0);
+						else if (b0 >= 0xc2 && b0 <= 0xdf) {
+							const b1 = u8[i++];
+							out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+						} else if (b0 >= 0xe0 && b0 <= 0xef) {
+							const b1 = u8[i++];
+							const b2 = u8[i++];
+							out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+						} else {
+							out += "\ufffd";
+						}
+					}
+					return out;
+				}
+				const u8 = new Uint8Array(252633);
+				for (let i = 0; i < u8.length; i++) u8[i] = 65 + (i % 26);
+				u8[60796] = 226; u8[60797] = 128; u8[60798] = 156;
+				const lens = [];
+				for (let k = 0; k < 8; k++) lens.push(dec(u8).length);
+				const hi = String.fromCharCode(0xff);
+				console.log(lens.join(",") + "|" + hi.length + "|" + hi.charCodeAt(0));
+				"#,
+				"small_alloc_td.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_error().is_none(), true);
+		assert_eq!(
+			sess.take_logs(),
+			vec!["252631,252631,252631,252631,252631,252631,252631,252631|1|255"]
+		);
+	}
+
+	#[test]
+	fn trapped_session_does_not_emit_fake_zero_unhandled_rejection() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let _ = sess.eval("console.log(1);", "trap_seed.js");
+		sess.vmctx.trapped.store(1, std::sync::atomic::Ordering::Release);
+		assert_eq!(sess.drain_promises(), 0);
+		assert_eq!(sess.take_unhandled_rejection(), None);
+	}
+
+	#[test]
+	fn string_utf16_offsets_align_length_index_of_slice_and_char_code_at() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const html = '<a>⌘</a>“<span>hi</span>”<div>ok</div>';
+				const d1 = html.indexOf("<span");
+				const tag = html.slice(d1 + 1, d1 + 5);
+				const close = html.lastIndexOf("</div");
+				const endTag = html.slice(close + 2, close + 5);
+				const cmdIdx = html.indexOf("⌘");
+				const u = "aé中x";
+				const last = html.slice(-6);
+				const codes = [];
+				for (let i = 0; i < u.length; i++) codes.push(u.charCodeAt(i));
+				console.log([
+					u.length,
+					codes.join(","),
+					u.indexOf("中"),
+					u.slice(1, 3),
+					html.charCodeAt(d1 + 1),
+					tag,
+					endTag,
+					cmdIdx,
+					html.charCodeAt(cmdIdx),
+					last
+				].join("|"));
+				"#,
+				"utf16_offsets.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["4|97,233,20013,120|2|é中|115|span|div|3|8984|</div>"]
+		);
+	}
+
+	#[test]
+	fn default_and_destructured_params_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				let outer = 10;
+				function fd(a = 1, b = a + outer) { return a + ":" + b; }
+				const fe = function(a = 2, b = a * 3) { return a + ":" + b; };
+				const af = (offset = 1) => offset;
+				const obj = { m(a = 4) { return a; } };
+				class C {
+					constructor(a = 5) { this.a = a; }
+					m(b = 6) { return this.a + ":" + b; }
+				}
+				const dp = ({ p = 9 } = {}, q = 3) => p + ":" + q;
+				const da = ([x = 7, y = 8] = [], ...rest) => x + ":" + y + ":" + rest.join(",");
+				const da2 = ([x = 7] = [42]) => x;
+				const c = new C();
+				console.log([
+					fd(),
+					fd(5),
+					fd(undefined, 20),
+					fe(),
+					af(),
+					af(2),
+					obj.m(),
+					c.m(),
+					dp(),
+					dp({}),
+					dp({ p: 1 }, 4),
+					da(),
+					da([11], "z", "w"),
+					da2()
+				].join("|"));
+				"#,
+				"default_params.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["1:11|5:15|1:20|2:6|1|2|4|5:6|9:3|9:3|1:4|7:8:|11:8:z,w|42"]
+		);
+	}
+
+	#[test]
+	fn function_prototype_lazy_materialization_and_instanceof_work() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function Foo(x) { this.x = x; }
+				Foo.prototype.read = function() { return this.x; };
+				function Bar(y) { this.y = y; }
+				const ns = { Bar };
+				const a = new Foo(7);
+				const b = new ns.Bar(9);
+				console.log([
+					a instanceof Foo,
+					a.read(),
+					a.constructor === Foo,
+					b instanceof ns.Bar,
+					b instanceof Bar,
+					b.constructor === Bar,
+					b instanceof Foo
+				].join("|"));
+				"#,
+				"fn_proto_io.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|7|true|true|true|true|false"]);
+	}
+}

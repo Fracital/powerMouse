@@ -1,0 +1,23 @@
+[package]
+name = "js2wasm_runner"
+version = "0.6.9"
+edition = "2024"
+description = "Cranelift JIT runner for js2wasm MVP WebAssembly modules"
+license = "GPL-3.0-only"
+publish = false
+
+# Standalone crate: keep separate from the wasm32 workspace in ../Cargo.toml
+[workspace]
+
+[lib]
+name = "js2wasm_runner"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+js2wasm = { path = "../js2wasm" }
+cranelift-codegen = "=0.138.1"
+cranelift-frontend = "=0.138.1"
+cranelift-jit = "=0.138.1"
+cranelift-module = "=0.138.1"
+cranelift-native = "=0.138.1"
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "cranelift"] }

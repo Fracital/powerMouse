@@ -10,11 +10,16 @@
 pub mod compiler;
 pub mod json;
 pub mod scope_lift;
+mod stdlib;
 
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
 
-pub use compiler::{CompileOutput, DebugFunctionInfo, DebugLocation, compile_js_to_wasm};
+pub use compiler::{
+	COMPILER_HEAP_TAG_ARR, COMPILER_HEAP_TAG_ARRAYBUF, COMPILER_HEAP_TAG_TA, COMPILER_TAG_HI_ARR,
+	COMPILER_TAG_HI_ARRAYBUF, COMPILER_TAG_HI_TA, CompileOutput, DebugFunctionInfo, DebugLocation,
+	compile_js_to_wasm, compile_js_to_wasm_with_bases, compile_js_to_wasm_with_bases_and_cancel,
+};
 pub use scope_lift::{LiftResult, lift_scopes_for_suspend};
 
 thread_local! {
@@ -56,6 +61,67 @@ pub extern "C" fn out_len() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn meta_ptr() -> *const u8 {
 	OUT_META.with(|buf| buf.borrow().as_ptr())
+}
+
+/// Native C-ABI entry point for compiling JS to MVP WebAssembly via OXC.
+/// Returns 0 on success and populates `out_ptr` / `out_len` with a buffer that
+/// must be released via `js2wasm_free_buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_compile_c(
+	src: *const u8,
+	src_len: usize,
+	url: *const u8,
+	url_len: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	let src_slice = if src.is_null() || src_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(src, src_len) }
+	};
+	let Ok(src_str) = std::str::from_utf8(src_slice) else {
+		return -2;
+	};
+	let url_str = if url.is_null() || url_len == 0 {
+		"inline.js"
+	} else {
+		let url_slice = unsafe { std::slice::from_raw_parts(url, url_len) };
+		std::str::from_utf8(url_slice).unwrap_or("inline.js")
+	};
+	let Ok(compiled) = compile_js_to_wasm(src_str, url_str) else {
+		return -3;
+	};
+	if compiled.wasm_binary.is_empty() {
+		return -4;
+	}
+	let mut boxed = compiled.wasm_binary.into_boxed_slice();
+	let len = boxed.len();
+	let ptr = boxed.as_mut_ptr();
+	std::mem::forget(boxed);
+	unsafe {
+		*out_ptr = ptr;
+		*out_len = len;
+	}
+	0
+}
+
+/// Frees a buffer returned by `js2wasm_compile_c`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_free_buf(ptr: *mut u8, len: usize) {
+	if ptr.is_null() || len == 0 {
+		return;
+	}
+	unsafe {
+		drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+	}
 }
 
 #[unsafe(no_mangle)]
@@ -257,5 +323,328 @@ mod tests {
 		let res = lift_scopes_for_suspend(src, "s2");
 		assert!(!res.lifted);
 		assert!(res.reason.is_some());
+	}
+
+	#[test]
+	fn compile_class_declaration_extends_super_static_and_private_fields() {
+		let src = r#"
+			class WorkerGlobalScope {}
+			class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
+				#secret = 7;
+				constructor(v) {
+					super();
+					this.v = v;
+				}
+				getV() { return this.v + this.#secret; }
+				static tag() { return "worker"; }
+				static [Symbol.hasInstance](inst) { return inst === globalThis; }
+			}
+			const w = new DedicatedWorkerGlobalScope(35);
+			const ok = w instanceof WorkerGlobalScope;
+		"#;
+		let out = compile_js_to_wasm(src, "class_test.js").expect("class compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(out.function_count >= 5);
+	}
+
+	#[test]
+	fn compile_new_expression_on_member_and_identifier() {
+		let src = r#"
+			const g = globalThis;
+			const enc = new g.TextEncoder();
+			const dec = new g.TextDecoder();
+			const u8 = new Uint8Array(16);
+		"#;
+		let out = compile_js_to_wasm(src, "new_test.js").expect("new expr compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+	}
+
+	#[test]
+	fn compile_bigint_literal_and_fnv1a_ops() {
+		let src = r#"
+			var zT = 0xcbf29ce484222325n, Cn = 0x100000001b3n, Rn = 0xffffffffffffffffn;
+			function hashByte(b) {
+				let e = zT;
+				e ^= BigInt(b);
+				e = (e * Cn) & Rn;
+				return e;
+			}
+			hashByte(65);
+		"#;
+		let out = compile_js_to_wasm(src, "bigint_test.js").expect("bigint compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+	}
+
+	#[test]
+	fn compile_exports_multi_arg_invoke_val_n_and_top_level_globals() {
+		let src = "let x = 10; function add(a, b, c) { return a + b + c + x; }";
+		let out = compile_js_to_wasm(src, "globals_test.js").expect("compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(
+			out.wasm_binary
+				.windows(b"__vdom_invoke_val_n".len())
+				.any(|w| w == b"__vdom_invoke_val_n"),
+			"expected __vdom_invoke_val_n export in WASM binary"
+		);
+	}
+
+	#[test]
+	fn compile_perf_optimizations_emit_valid_wasm() {
+		let src = r#"
+			function add1(x) { return x + 1; }
+			let s = 0;
+			let acc = 0;
+			let rem = 0;
+			for (let i = 0; i < 1000000; i++) {
+				s = s + add1(i);
+				acc = ((acc + i) ^ ((acc << 3) & 0xffff)) | 0;
+				rem = rem + (i % 7);
+			}
+			let out = "";
+			for (let i = 0; i < 100; i++) {
+				out = out + "a" + "b" + i;
+			}
+			const arr = [];
+			for (let i = 0; i < 100; i++) {
+				arr.push(i);
+			}
+		"#;
+		let out = compile_js_to_wasm(src, "perf_test.js").expect("perf compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		// i32.rem_s opcode (0x6f) should be emitted for `i % 7`
+		assert!(out.wasm_binary.contains(&0x6f));
+	}
+
+	#[test]
+	fn c_abi_compile_and_free_round_trip() {
+		let src = br#"
+			const x = typeof 42;
+			const y = null ?? "fallback";
+			const items = [1, 2, 3];
+			let sum = 0;
+			for (const n of items) {
+				sum += n;
+			}
+			try {
+				sum = sum | 0;
+			} catch (e) {
+				sum = -1;
+			}
+			const label = `${x}:${y}:${sum}`;
+		"#;
+		let url = b"c_abi_test.js";
+		let mut out_ptr: *mut u8 = std::ptr::null_mut();
+		let mut out_len: usize = 0;
+
+		let rc = unsafe {
+			js2wasm_compile_c(
+				src.as_ptr(),
+				src.len(),
+				url.as_ptr(),
+				url.len(),
+				&mut out_ptr,
+				&mut out_len,
+			)
+		};
+		assert_eq!(rc, 0);
+		assert!(!out_ptr.is_null());
+		assert!(out_len >= 8);
+		let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+		assert_eq!(&bytes[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		unsafe { js2wasm_free_buf(out_ptr, out_len) };
+
+		// Null output pointers return -1
+		let rc_null = unsafe {
+			js2wasm_compile_c(
+				src.as_ptr(),
+				src.len(),
+				url.as_ptr(),
+				url.len(),
+				std::ptr::null_mut(),
+				&mut out_len,
+			)
+		};
+		assert_eq!(rc_null, -1);
+
+		// Invalid UTF-8 returns -2
+		let bad_utf8: &[u8] = &[0xff, 0xfe];
+		let rc_utf8 = unsafe {
+			js2wasm_compile_c(
+				bad_utf8.as_ptr(),
+				bad_utf8.len(),
+				url.as_ptr(),
+				url.len(),
+				&mut out_ptr,
+				&mut out_len,
+			)
+		};
+		assert_eq!(rc_utf8, -2);
+		assert!(out_ptr.is_null());
+		assert_eq!(out_len, 0);
+
+		// Invalid JS syntax returns -3
+		let bad_js = b"function ( { broken";
+		let rc_syn = unsafe {
+			js2wasm_compile_c(
+				bad_js.as_ptr(),
+				bad_js.len(),
+				url.as_ptr(),
+				url.len(),
+				&mut out_ptr,
+				&mut out_len,
+			)
+		};
+		assert_eq!(rc_syn, -3);
+		assert!(out_ptr.is_null());
+		assert_eq!(out_len, 0);
+
+		// Freeing null / zero-length buffer is a safe no-op
+		unsafe { js2wasm_free_buf(std::ptr::null_mut(), 0) };
+	}
+
+	#[test]
+	fn compile_modern_js_guard_slice() {
+		let src = r#"
+			// Destructuring declarations and assignments (nested, defaults, renames, member targets)
+			const { a, b: renamed = 10 } = { a: 1 };
+			const [x, y = 20] = [5];
+			let p = 0, q = 0;
+			const box = { v: 0 };
+			const arr = [1, 2, 3];
+			[p = 1, box.v, arr[0]] = [undefined, 7, 9];
+			({ a: p, b: q = 42 } = { a: 3 });
+
+			// Update expressions on computed members and private fields
+			arr[1]++;
+			--arr[2];
+			class Counter {
+				#n = 0;
+				inc() { return ++this.#n; }
+			}
+
+			// Exponentiation, logical assignment, spread
+			let pow = 2 ** 8;
+			pow **= 2;
+			let opt = null;
+			opt ??= "fallback";
+			opt &&= "kept";
+			let zero = 0;
+			zero ||= 99;
+			const mergedArr = [...arr, 4];
+			const mergedObj = { ...box, extra: true };
+
+			// Tagged templates, debugger, with, dynamic import
+			function tag(parts, v) { return parts; }
+			const tagged = tag`val=${pow}`;
+			debugger;
+			with (box) { p = p + 1; }
+			const mod = import("./mod.js");
+
+			// Generator + for..of
+			function* gen() {
+				yield 1;
+				yield 2;
+			}
+			let total = 0;
+			for (const item of gen()) {
+				total += item;
+			}
+		"#;
+		let out = compile_js_to_wasm(src, "modern_js_guard.js")
+			.expect("modern JS guard slice should compile");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(out.function_count >= 4);
+	}
+
+	#[test]
+	fn compile_typed_arrays_arraybuffer_and_dataview_surface() {
+		let src = r#"
+			const ab = new ArrayBuffer(32);
+			const u8 = new Uint8Array(ab, 4, 16);
+			u8[0] = 0x53;
+			u8[1] = 0x57;
+			const sub = u8.subarray(0, 4);
+			sub[2] = 1;
+			const sl = u8.slice(0, 4);
+			const other = new Uint8Array([10, 20, 30]);
+			u8.set(other, 4);
+			const i32 = new Int32Array(ab, 8, 4);
+			i32[0] = -42;
+			const u32 = new Uint32Array(ab, 8, 4);
+			const f64 = new Float64Array(ab, 16, 2);
+			f64[0] = 3.141592653589793;
+			const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+			dv.setFloat64(8, 1234.5, true);
+			const v = dv.getFloat64(8, true);
+			const ok = ArrayBuffer.isView(u8) && ArrayBuffer.isView(dv) && !ArrayBuffer.isView(ab);
+			const instOk = (u8 instanceof Uint8Array) && (ab instanceof ArrayBuffer) && (dv instanceof DataView);
+		"#;
+		let out = compile_js_to_wasm(src, "typed_arrays_test.js")
+			.expect("typed arrays / ArrayBuffer / DataView should compile");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+	}
+
+	#[test]
+	fn compile_byte_arr_slice_symbol_has_instance_and_onmessage_alias() {
+		let src = r#"
+			const g = globalThis;
+			g.self = g;
+			class WorkerGlobalScope {}
+			class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
+				static [Symbol.hasInstance](inst) {
+					return inst === g;
+				}
+			}
+			g.DedicatedWorkerGlobalScope = DedicatedWorkerGlobalScope;
+
+			const bytes = [83, 87, 1, 0, 2, 0];
+			const hasSlice = typeof bytes.slice;
+			const b4 = bytes.slice(0, 4).buffer;
+			const rest = bytes.slice(2).buffer;
+			const ch = String.fromCharCode(65, 66);
+
+			if (typeof DedicatedWorkerGlobalScope < "u" && typeof self < "u" && self instanceof DedicatedWorkerGlobalScope) {
+				let r = self;
+				r.onmessage = function(ev) { return ev; };
+			}
+			globalThis.onmessage = (ev) => ev;
+		"#;
+		let out = compile_js_to_wasm(src, "onmsg_slice_test.js")
+			.expect("slice + Symbol.hasInstance + onmessage alias should compile");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+
+		// Verify cancel flag aborts compilation immediately
+		let cancel = std::sync::atomic::AtomicI32::new(1);
+		let res = compile_js_to_wasm_with_bases_and_cancel(src, "cancel.js", 1024, 0, Some(&cancel));
+		assert!(res.is_err());
+	}
+
+	#[test]
+	fn compile_stdlib_regex_object_array_number_map_string_json() {
+		let src = r#"
+			const m = "https://example.com/".match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(\/\/)?/);
+			const t = /^(?:about|data|blob|javascript):/i.test("https://example.com/");
+			const ks = Object.keys({ a: 1, b: 2 });
+			const es = Object.entries({ kind: "LOAD_STATE", tabId: "t1", loading: true });
+			const merged = Object.assign({ a: 1 }, { b: 2 });
+			const isArr = Array.isArray([1]);
+			const isInt = Number.isInteger(4);
+			const mp = new Map([["k", "v"]]);
+			mp.set("x", 42);
+			for (const [k, v] of es) { mp.set(k, v); }
+			for (const [k, v] of mp) { mp.has(k); }
+			const sl = "abcd".slice(1, 3);
+			const lo = "HTTPS".toLowerCase();
+			const ew = "/a/".endsWith("/");
+			const sw = "//x".startsWith("//");
+			const io = "a:b".indexOf(":");
+			const lio = "/a/b".lastIndexOf("/");
+			const cc = "A".charCodeAt(0);
+			const sp = "a,b".split(",");
+			const rp = "ab".replace("a", "x");
+			const js = JSON.stringify({ ok: true, m, ks, isArr, isInt, sl, lo, ew, sw, io, lio, cc, sp, rp, t });
+		"#;
+		let out = compile_js_to_wasm(src, "stdlib_test.js").expect("stdlib compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 	}
 }

@@ -1,4 +1,5 @@
 #include "rw_fetch.h"
+#include "rw_cache.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -104,6 +105,8 @@ typedef struct rw_cookie {
 	int http_only;
 	int secure;
 	int host_only;
+	int same_site;   /* 0 = unspecified, 1 = Lax, 2 = Strict, 3 = None */
+	int partitioned; /* 0 or 1 */
 	long long expires; /* unix epoch seconds; 0 = session cookie */
 } rw_cookie;
 
@@ -417,6 +420,16 @@ int rw_session_store_set_cookie_header(rw_session_store *store,
 		} else if (strcasecmp(aname, "expires") == 0 && aval && !has_max_age) {
 			long long exp = rw_parse_http_date(aval);
 			if (exp > 0) c.expires = exp;
+		} else if (strcasecmp(aname, "samesite") == 0 && aval && *aval) {
+			if (strcasecmp(aval, "lax") == 0) {
+				c.same_site = 1;
+			} else if (strcasecmp(aval, "strict") == 0) {
+				c.same_site = 2;
+			} else if (strcasecmp(aval, "none") == 0) {
+				c.same_site = 3;
+			}
+		} else if (strcasecmp(aname, "partitioned") == 0) {
+			c.partitioned = 1;
 		}
 	}
 
@@ -424,6 +437,12 @@ int rw_session_store_set_cookie_header(rw_session_store *store,
 	free(scheme);
 	free(host);
 	free(req_path);
+
+	/* Chrome rejects SameSite=None and Partitioned cookies without Secure. */
+	if ((c.same_site == 3 || c.partitioned) && !c.secure) {
+		rw_cookie_free(&c);
+		return -1;
+	}
 
 	int expired = (c.expires > 0 && c.expires <= now);
 
@@ -516,6 +535,10 @@ char *rw_session_store_build_cookie_header(rw_session_store *store,
 	long long now = (long long)time(NULL);
 
 	pthread_mutex_lock(&store->mu);
+	size_t match_count = 0;
+	size_t *matches = store->cookie_count
+	                      ? (size_t *)malloc(store->cookie_count * sizeof(*matches))
+	                      : NULL;
 	for (size_t i = 0; i < store->cookie_count; i++) {
 		rw_cookie *c = &store->cookies[i];
 		if (c->expires > 0 && c->expires <= now) continue;
@@ -523,7 +546,21 @@ char *rw_session_store_build_cookie_header(rw_session_store *store,
 		if (!rw_domain_matches(host, c->domain, c->host_only)) continue;
 		if (!rw_path_matches(req_path, c->path)) continue;
 		if (rw_cookie_header_contains_name(caller_cookie, c->name)) continue;
-
+		if (matches) matches[match_count++] = i;
+	}
+	/* RFC 6265 section 5.4: longer cookie paths come first. */
+	for (size_t i = 1; i < match_count; i++) {
+		size_t key_idx = matches[i];
+		size_t key_plen = strlen(store->cookies[key_idx].path);
+		size_t j = i;
+		while (j > 0 && strlen(store->cookies[matches[j - 1]].path) < key_plen) {
+			matches[j] = matches[j - 1];
+			j--;
+		}
+		matches[j] = key_idx;
+	}
+	for (size_t m = 0; m < match_count; m++) {
+		rw_cookie *c = &store->cookies[matches[m]];
 		size_t add_len = (len > 0 ? 2 : 0) + strlen(c->name) + 1 + strlen(c->value);
 		if (len + add_len + 1 > cap) {
 			size_t ncap = (cap * 2 > len + add_len + 1) ? cap * 2 : (len + add_len + 64);
@@ -539,6 +576,7 @@ char *rw_session_store_build_cookie_header(rw_session_store *store,
 		int n = snprintf(buf + len, cap - len, "%s=%s", c->name, c->value);
 		if (n > 0) len += (size_t)n;
 	}
+	free(matches);
 	pthread_mutex_unlock(&store->mu);
 
 	free(scheme);
@@ -561,12 +599,78 @@ static rw_kv_entry **rw_pick_storage(rw_session_store *s,
 	return &s->local_storage;
 }
 
+static _Atomic uint64_t g_storage_ops = 0;
+
+char *rw_session_store_storage_keys_json(rw_session_store *store,
+                                         int is_session,
+                                         const char *origin) {
+	if (!store || !origin) return rw_strdup("[]");
+	pthread_mutex_lock(&store->mu);
+	size_t *count, *cap;
+	rw_kv_entry **arr = rw_pick_storage(store, is_session, &count, &cap);
+	size_t bcap = 64;
+	size_t blen = 0;
+	char *buf = (char *)malloc(bcap);
+	if (!buf) {
+		pthread_mutex_unlock(&store->mu);
+		return NULL;
+	}
+	buf[blen++] = '[';
+	int first = 1;
+	for (size_t i = 0; i < *count; i++) {
+		if (strcmp((*arr)[i].origin, origin) != 0) continue;
+		const char *k = (*arr)[i].key ? (*arr)[i].key : "";
+		size_t klen = strlen(k);
+		/* Worst-case JSON escape: 6 chars per byte + quotes + comma + ']'. */
+		size_t need = blen + (klen * 6) + 8;
+		if (need > bcap) {
+			size_t ncap = bcap * 2;
+			while (ncap < need) ncap *= 2;
+			char *nb = (char *)realloc(buf, ncap);
+			if (!nb) break;
+			buf = nb;
+			bcap = ncap;
+		}
+		if (!first) buf[blen++] = ',';
+		first = 0;
+		buf[blen++] = '"';
+		for (size_t j = 0; j < klen; j++) {
+			unsigned char c = (unsigned char)k[j];
+			if (c == '"' || c == '\\') {
+				buf[blen++] = '\\';
+				buf[blen++] = (char)c;
+			} else if (c == '\n') {
+				buf[blen++] = '\\';
+				buf[blen++] = 'n';
+			} else if (c == '\r') {
+				buf[blen++] = '\\';
+				buf[blen++] = 'r';
+			} else if (c == '\t') {
+				buf[blen++] = '\\';
+				buf[blen++] = 't';
+			} else if (c < 0x20) {
+				blen += (size_t)snprintf(buf + blen, bcap - blen, "\\u%04x", c);
+			} else {
+				buf[blen++] = (char)c;
+			}
+		}
+		buf[blen++] = '"';
+	}
+	buf[blen++] = ']';
+	buf[blen] = '\0';
+	pthread_mutex_unlock(&store->mu);
+	return buf;
+}
+
 int rw_session_store_storage_set(rw_session_store *store,
                                  int is_session,
                                  const char *origin,
                                  const char *key,
                                  const char *value) {
 	if (!store || !origin || !key || !value) return -1;
+	uint64_t op = atomic_fetch_add(&g_storage_ops, 1) + 1;
+	fprintf(stderr, "[rw-webapi] storage_set #%llu kind=%s origin=%s key=%s\n",
+	        (unsigned long long)op, is_session ? "session" : "local", origin, key);
 	pthread_mutex_lock(&store->mu);
 	size_t *count, *cap;
 	rw_kv_entry **arr = rw_pick_storage(store, is_session, &count, &cap);
@@ -602,6 +706,9 @@ char *rw_session_store_storage_get(rw_session_store *store,
                                    const char *origin,
                                    const char *key) {
 	if (!store || !origin || !key) return NULL;
+	if (strcmp(key, "\x01__rw_storage_keys__") == 0) {
+		return rw_session_store_storage_keys_json(store, is_session, origin);
+	}
 	pthread_mutex_lock(&store->mu);
 	size_t *count, *cap;
 	rw_kv_entry **arr = rw_pick_storage(store, is_session, &count, &cap);
@@ -690,6 +797,7 @@ typedef struct rw_hdr_acc {
 	rw_fetch_result *res;
 	rw_session_store *store;
 	const char *url;
+	char *location;
 	size_t cap;
 } rw_hdr_acc;
 
@@ -703,6 +811,100 @@ static void rw_clear_response_headers(rw_fetch_result *res) {
 	res->status_text = NULL;
 }
 
+static char *rw_resolve_redirect_url(const char *base_url, const char *location) {
+	if (!location || !*location) return NULL;
+	while (*location && isspace((unsigned char)*location)) location++;
+	if (!*location) return NULL;
+
+	/* Strip fragment for wire requests. */
+	const char *frag = strchr(location, '#');
+	size_t loc_len = frag ? (size_t)(frag - location) : strlen(location);
+	if (loc_len == 0) {
+		const char *bfrag = strchr(base_url, '#');
+		return bfrag ? rw_strndup(base_url, (size_t)(bfrag - base_url)) : rw_strdup(base_url);
+	}
+
+	if (strncasecmp(location, "http://", 7) == 0 ||
+	    strncasecmp(location, "https://", 8) == 0) {
+		return rw_strndup(location, loc_len);
+	}
+
+	const char *sep = strstr(base_url, "://");
+	if (!sep) return rw_strndup(location, loc_len);
+	size_t scheme_len = (size_t)(sep - base_url);
+
+	if (loc_len >= 2 && location[0] == '/' && location[1] == '/') {
+		size_t total = scheme_len + 1 + loc_len;
+		char *out = (char *)malloc(total + 1);
+		if (!out) return NULL;
+		memcpy(out, base_url, scheme_len);
+		out[scheme_len] = ':';
+		memcpy(out + scheme_len + 1, location, loc_len);
+		out[total] = '\0';
+		return out;
+	}
+
+	const char *host_start = sep + 3;
+	const char *path_start = strpbrk(host_start, "/?#");
+	size_t origin_len = path_start ? (size_t)(path_start - base_url) : strlen(base_url);
+
+	if (location[0] == '/') {
+		size_t total = origin_len + loc_len;
+		char *out = (char *)malloc(total + 1);
+		if (!out) return NULL;
+		memcpy(out, base_url, origin_len);
+		memcpy(out + origin_len, location, loc_len);
+		out[total] = '\0';
+		return out;
+	}
+
+	if (location[0] == '?') {
+		const char *q_end = path_start ? strpbrk(path_start, "?#") : NULL;
+		size_t base_noq_len = q_end ? (size_t)(q_end - base_url) : strlen(base_url);
+		size_t total = base_noq_len + loc_len;
+		char *out = (char *)malloc(total + 1);
+		if (!out) return NULL;
+		memcpy(out, base_url, base_noq_len);
+		memcpy(out + base_noq_len, location, loc_len);
+		out[total] = '\0';
+		return out;
+	}
+
+	/* Relative path resolved against directory of base_url's path. */
+	if (path_start && *path_start == '/') {
+		const char *end = strpbrk(path_start, "?#");
+		size_t plen = end ? (size_t)(end - path_start) : strlen(path_start);
+		const char *last_slash = NULL;
+		for (size_t i = 0; i < plen; i++) {
+			if (path_start[i] == '/') last_slash = path_start + i;
+		}
+		size_t dir_len = last_slash ? (size_t)((last_slash + 1) - base_url) : origin_len;
+		int need_slash = (!last_slash);
+		size_t total = dir_len + (size_t)need_slash + loc_len;
+		char *out = (char *)malloc(total + 1);
+		if (!out) return NULL;
+		memcpy(out, base_url, dir_len);
+		if (need_slash) out[dir_len] = '/';
+		memcpy(out + dir_len + (size_t)need_slash, location, loc_len);
+		out[total] = '\0';
+		return out;
+	}
+
+	size_t total = origin_len + 1 + loc_len;
+	char *out = (char *)malloc(total + 1);
+	if (!out) return NULL;
+	memcpy(out, base_url, origin_len);
+	out[origin_len] = '/';
+	memcpy(out + origin_len + 1, location, loc_len);
+	out[total] = '\0';
+	return out;
+}
+
+static int rw_is_redirect_status(long status) {
+	return status == 301 || status == 302 || status == 303 ||
+	       status == 307 || status == 308;
+}
+
 static size_t rw_write_header_cb(char *buffer, size_t size, size_t nitems, void *userdata) {
 	rw_hdr_acc *ha = (rw_hdr_acc *)userdata;
 	size_t n = size * nitems;
@@ -714,6 +916,8 @@ static size_t rw_write_header_cb(char *buffer, size_t size, size_t nitems, void 
 
 	if (strncmp(t, "HTTP/", 5) == 0) {
 		rw_clear_response_headers(ha->res);
+		free(ha->location);
+		ha->location = NULL;
 		char *sp1 = strchr(t, ' ');
 		if (sp1) {
 			while (*sp1 == ' ') sp1++;
@@ -743,6 +947,9 @@ static size_t rw_write_header_cb(char *buffer, size_t size, size_t nitems, void 
 
 	if (strcasecmp(name, "set-cookie") == 0 && ha->store) {
 		rw_session_store_set_cookie_header(ha->store, ha->url, value);
+	} else if (strcasecmp(name, "location") == 0 && *value) {
+		free(ha->location);
+		ha->location = rw_strdup(value);
 	}
 
 	if (ha->res->header_count == ha->cap) {
@@ -763,6 +970,19 @@ static size_t rw_write_header_cb(char *buffer, size_t size, size_t nitems, void 
 	return n;
 }
 
+static struct curl_slist *rw_append_cookie_header(struct curl_slist *slist,
+                                                  const char *merged_cookie) {
+	if (!merged_cookie || !*merged_cookie) return slist;
+	size_t line_len = strlen("Cookie: ") + strlen(merged_cookie) + 1;
+	char *line = (char *)malloc(line_len);
+	if (line) {
+		snprintf(line, line_len, "Cookie: %s", merged_cookie);
+		slist = curl_slist_append(slist, line);
+		free(line);
+	}
+	return slist;
+}
+
 int rw_fetch(rw_session_store *store,
              const char *method,
              const char *url,
@@ -779,124 +999,291 @@ int rw_fetch(rw_session_store *store,
 	}
 	if (!method || !*method) method = "GET";
 
+	const char *caller_cookie = NULL;
+	for (size_t i = 0; i < req_header_count; i++) {
+		const char *hn = req_headers[i].name;
+		const char *hv = req_headers[i].value ? req_headers[i].value : "";
+		if (hn && strcasecmp(hn, "cookie") == 0) {
+			caller_cookie = hv;
+		}
+	}
+
+	/* Check shared on-disk HTTP cache before touching libcurl. */
+	char *init_cookie = rw_session_store_build_cookie_header(store, url, caller_cookie);
+	rw_cache_req_policy cache_pol;
+	rw_cache_eval_request(method, req_headers, req_header_count, req_body_len,
+	                      init_cookie, &cache_pol);
+	free(init_cookie);
+
+	rw_cache_reval_entry reval_entry;
+	memset(&reval_entry, 0, sizeof(reval_entry));
+	int has_reval = 0;
+
+	if (cache_pol.eligible || cache_pol.html_excluded) {
+		rw_cache_lookup_status lstat = rw_cache_lookup(
+		    method, url, &cache_pol, out, &reval_entry);
+		if (lstat == RW_CACHE_HIT) {
+			return 0;
+		}
+		if (lstat == RW_CACHE_REVALIDATE) {
+			has_reval = 1;
+		}
+	}
+
 	CURL *curl = curl_easy_init();
 	if (!curl) {
+		if (has_reval) rw_cache_reval_free(&reval_entry);
 		out->error = rw_strdup("curl_easy_init failed");
 		return -1;
 	}
 
-	struct curl_slist *slist = NULL;
-	int has_accept = 0;
-	int has_expect = 0;
-	const char *caller_cookie = NULL;
-
-	for (size_t i = 0; i < req_header_count; i++) {
-		const char *hn = req_headers[i].name;
-		const char *hv = req_headers[i].value ? req_headers[i].value : "";
-		if (!hn || !*hn) continue;
-		if (strcasecmp(hn, "cookie") == 0) {
-			caller_cookie = hv;
-			continue;
-		}
-		if (strcasecmp(hn, "accept") == 0) has_accept = 1;
-		if (strcasecmp(hn, "expect") == 0) has_expect = 1;
-		size_t line_len = strlen(hn) + 2 + strlen(hv) + 1;
-		char *line = (char *)malloc(line_len);
-		if (!line) continue;
-		snprintf(line, line_len, "%s: %s", hn, hv);
-		slist = curl_slist_append(slist, line);
-		free(line);
+	char *cur_url = rw_strdup(url);
+	char *cur_method = rw_strdup(method);
+	if (!cur_url || !cur_method) {
+		if (has_reval) rw_cache_reval_free(&reval_entry);
+		free(cur_url);
+		free(cur_method);
+		curl_easy_cleanup(curl);
+		out->error = rw_strdup("out of memory");
+		return -1;
 	}
 
-	/* Suppress libcurl's synthetic defaults unless caller sent them. */
-	if (!has_accept) slist = curl_slist_append(slist, "Accept:");
-	if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+	int any_hop_auth_or_cookie = cache_pol.has_auth_or_cookie;
 
-	char *merged_cookie = rw_session_store_build_cookie_header(store, url, caller_cookie);
-	if (merged_cookie && *merged_cookie) {
-		size_t line_len = strlen("Cookie: ") + strlen(merged_cookie) + 1;
-		char *line = (char *)malloc(line_len);
-		if (line) {
-			snprintf(line, line_len, "Cookie: %s", merged_cookie);
-			slist = curl_slist_append(slist, line);
-			free(line);
-		}
-	}
-	free(merged_cookie);
+	const uint8_t *cur_body = req_body;
+	size_t cur_body_len = req_body_len;
+	int drop_body_headers = 0;
+	int debug_fetch = (getenv("STOMP_RW_DEBUG_FETCH") != NULL &&
+	                   *getenv("STOMP_RW_DEBUG_FETCH") != '\0');
+	const int max_redirs = 10;
 
 	rw_buf_acc body_acc = {0};
-	rw_hdr_acc hdr_acc = {.res = out, .store = store, .url = url, .cap = 0};
+	rw_hdr_acc hdr_acc = {.res = out, .store = store, .url = cur_url, .location = NULL, .cap = 0};
 
-	curl_easy_setopt(curl, CURLOPT_URL, url);
-	curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
-	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
 	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
-	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, rw_write_body_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_acc);
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rw_write_header_cb);
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hdr_acc);
 
-	struct curl_slist *resolve_list = rw_build_hairpin_resolve(url);
-	if (resolve_list) {
-		curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
-	}
-
-	const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
-	int used_proxy = 0;
-	if (!resolve_list && proxy_url && *proxy_url) {
-		long long down_until = atomic_load(&g_proxy_down_until_ms);
-		if (rw_now_ms() >= down_until) {
-			curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
-			used_proxy = 1;
+	CURLcode rc = CURLE_OK;
+	for (int hop = 0; hop <= max_redirs; hop++) {
+		char *merged_cookie = rw_session_store_build_cookie_header(
+		    store, cur_url, hop == 0 ? caller_cookie : NULL);
+		if (merged_cookie && *merged_cookie) {
+			any_hop_auth_or_cookie = 1;
 		}
-	}
+		if (debug_fetch) {
+			fprintf(stderr, "[rw-fetch] hop=%d %s %s cookie=%s\n",
+			        hop, cur_method, cur_url,
+			        (merged_cookie && *merged_cookie) ? merged_cookie : "(none)");
+		}
 
-	if (req_body && req_body_len > 0) {
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req_body_len);
-	} else if (strcasecmp(method, "HEAD") == 0) {
-		curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
-	}
+		struct curl_slist *slist = NULL;
+		int has_accept = 0;
+		int has_expect = 0;
+		int cookie_emitted = 0;
 
-	CURLcode rc = curl_easy_perform(curl);
-	if (rc != CURLE_OK && used_proxy) {
-		/* Trip 30s circuit breaker on dead proxy and retry direct once. */
-		atomic_store(&g_proxy_down_until_ms, rw_now_ms() + 30000LL);
-		curl_easy_setopt(curl, CURLOPT_PROXY, "");
+		for (size_t i = 0; i < req_header_count; i++) {
+			const char *hn = req_headers[i].name;
+			const char *hv = req_headers[i].value ? req_headers[i].value : "";
+			if (!hn || !*hn) continue;
+			if (strcasecmp(hn, "cookie") == 0) continue;
+			if (hop > 0 && strcasecmp(hn, "host") == 0) continue;
+			if (drop_body_headers &&
+			    (strcasecmp(hn, "content-length") == 0 ||
+			     strcasecmp(hn, "content-type") == 0 ||
+			     strcasecmp(hn, "content-encoding") == 0 ||
+			     strcasecmp(hn, "transfer-encoding") == 0)) {
+				continue;
+			}
+			/* Chrome sends Cookie before Priority. */
+			if (!cookie_emitted && strcasecmp(hn, "priority") == 0) {
+				slist = rw_append_cookie_header(slist, merged_cookie);
+				cookie_emitted = 1;
+			}
+			if (strcasecmp(hn, "accept") == 0) has_accept = 1;
+			if (strcasecmp(hn, "expect") == 0) has_expect = 1;
+			size_t line_len = strlen(hn) + 2 + strlen(hv) + 1;
+			char *line = (char *)malloc(line_len);
+			if (!line) continue;
+			snprintf(line, line_len, "%s: %s", hn, hv);
+			slist = curl_slist_append(slist, line);
+			free(line);
+		}
+		if (!cookie_emitted) {
+			slist = rw_append_cookie_header(slist, merged_cookie);
+		}
+		free(merged_cookie);
+
+		/* Suppress libcurl's synthetic defaults unless caller sent them. */
+		if (!has_accept) slist = curl_slist_append(slist, "Accept:");
+		if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+
+		/* Attach conditional validators on hop 0 when revalidating a stale cache entry. */
+		if (hop == 0 && has_reval) {
+			if (reval_entry.etag && *reval_entry.etag) {
+				size_t len = strlen("If-None-Match: ") + strlen(reval_entry.etag) + 1;
+				char *line = (char *)malloc(len);
+				if (line) {
+					snprintf(line, len, "If-None-Match: %s", reval_entry.etag);
+					slist = curl_slist_append(slist, line);
+					free(line);
+				}
+			}
+			if (reval_entry.last_modified && *reval_entry.last_modified) {
+				size_t len = strlen("If-Modified-Since: ") + strlen(reval_entry.last_modified) + 1;
+				char *line = (char *)malloc(len);
+				if (line) {
+					snprintf(line, len, "If-Modified-Since: %s", reval_entry.last_modified);
+					slist = curl_slist_append(slist, line);
+					free(line);
+				}
+			}
+		}
+
 		rw_clear_response_headers(out);
+		free(hdr_acc.location);
+		hdr_acc.location = NULL;
+		hdr_acc.url = cur_url;
 		body_acc.len = 0;
 		if (body_acc.data) body_acc.data[0] = '\0';
+
+		curl_easy_setopt(curl, CURLOPT_URL, cur_url);
+		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
+
+		struct curl_slist *resolve_list = rw_build_hairpin_resolve(cur_url);
+		curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
+
+		const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
+		int used_proxy = 0;
+		if (!resolve_list && proxy_url && *proxy_url) {
+			long long down_until = atomic_load(&g_proxy_down_until_ms);
+			if (rw_now_ms() >= down_until) {
+				curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
+				used_proxy = 1;
+			} else {
+				curl_easy_setopt(curl, CURLOPT_PROXY, "");
+			}
+		} else {
+			curl_easy_setopt(curl, CURLOPT_PROXY, "");
+		}
+
+		if (cur_body && cur_body_len > 0) {
+			curl_easy_setopt(curl, CURLOPT_HTTPGET, 0L);
+			curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, cur_body);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)cur_body_len);
+		} else if (strcasecmp(cur_method, "HEAD") == 0) {
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, NULL);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
+			curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+		} else {
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, NULL);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
+			curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+			if (strcasecmp(cur_method, "GET") == 0) {
+				curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+			}
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
+		}
+
 		rc = curl_easy_perform(curl);
-	}
-	if (rc != CURLE_OK) {
-		out->error = rw_strdup(curl_easy_strerror(rc));
-		free(body_acc.data);
+		if (rc != CURLE_OK && used_proxy) {
+			/* Trip 30s circuit breaker on dead proxy and retry direct once. */
+			atomic_store(&g_proxy_down_until_ms, rw_now_ms() + 30000LL);
+			curl_easy_setopt(curl, CURLOPT_PROXY, "");
+			rw_clear_response_headers(out);
+			free(hdr_acc.location);
+			hdr_acc.location = NULL;
+			body_acc.len = 0;
+			if (body_acc.data) body_acc.data[0] = '\0';
+			rc = curl_easy_perform(curl);
+		}
+
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, NULL);
+		curl_easy_setopt(curl, CURLOPT_RESOLVE, NULL);
 		if (resolve_list) curl_slist_free_all(resolve_list);
 		curl_slist_free_all(slist);
+
+		if (rc != CURLE_OK) break;
+
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &out->status);
+		if (debug_fetch) {
+			fprintf(stderr, "[rw-fetch] hop=%d status=%ld location=%s\n",
+			        hop, out->status, hdr_acc.location ? hdr_acc.location : "(none)");
+		}
+
+		/* Handle 304 Not Modified for conditional cache revalidation. */
+		if (hop == 0 && has_reval && out->status == 304) {
+			rw_cache_apply_not_modified(method, url, &reval_entry, out, out);
+			rw_cache_reval_free(&reval_entry);
+			free(hdr_acc.location);
+			free(cur_method);
+			free(cur_url);
+			free(body_acc.data);
+			curl_easy_cleanup(curl);
+			return 0;
+		}
+
+		if (hop < max_redirs && rw_is_redirect_status(out->status) && hdr_acc.location) {
+			char *next_url = rw_resolve_redirect_url(cur_url, hdr_acc.location);
+			if (!next_url) break;
+			if (out->status == 303 &&
+			    strcasecmp(cur_method, "GET") != 0 &&
+			    strcasecmp(cur_method, "HEAD") != 0) {
+				free(cur_method);
+				cur_method = rw_strdup("GET");
+				cur_body = NULL;
+				cur_body_len = 0;
+				drop_body_headers = 1;
+			} else if ((out->status == 301 || out->status == 302) &&
+			           strcasecmp(cur_method, "POST") == 0) {
+				free(cur_method);
+				cur_method = rw_strdup("GET");
+				cur_body = NULL;
+				cur_body_len = 0;
+				drop_body_headers = 1;
+			}
+			free(cur_url);
+			cur_url = next_url;
+			continue;
+		}
+		break;
+	}
+
+	free(hdr_acc.location);
+	free(cur_method);
+
+	if (rc != CURLE_OK) {
+		if (has_reval) rw_cache_reval_free(&reval_entry);
+		out->error = rw_strdup(curl_easy_strerror(rc));
+		free(cur_url);
+		free(body_acc.data);
 		curl_easy_cleanup(curl);
 		return -1;
 	}
 
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &out->status);
-	char *eff_url = NULL;
-	if (curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url) == CURLE_OK && eff_url) {
-		out->final_url = rw_strdup(eff_url);
-	} else {
-		out->final_url = rw_strdup(url);
-	}
-
+	out->final_url = cur_url;
 	out->body = body_acc.data;
 	out->body_len = body_acc.len;
 	if (!out->status_text) out->status_text = rw_strdup("");
 
-	if (resolve_list) curl_slist_free_all(resolve_list);
-	curl_slist_free_all(slist);
+	if (has_reval) {
+		rw_cache_note_reval_miss(url, out->status);
+		rw_cache_reval_free(&reval_entry);
+	}
+	if (cache_pol.eligible) {
+		rw_cache_store(method, url, any_hop_auth_or_cookie, out);
+	}
+
 	curl_easy_cleanup(curl);
 	return 0;
 }

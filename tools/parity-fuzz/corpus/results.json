@@ -1,0 +1,2145 @@
+{
+  "timestamp": "2026-12-23T07:50:52.145Z",
+  "nodeVersion": "v24.22.3",
+  "engine": {
+    "bin": "/home/dev/src/powermouse/rust/js2wasm_cli/target/release/js2wasm",
+    "label": "release",
+    "mtime": "2026-12-23T07:48:55.511Z",
+    "probe": {
+      "release": {
+        "path": "/home/dev/src/powermouse/rust/js2wasm_cli/target/release/js2wasm",
+        "mtime": "2026-12-23T07:48:55.511Z",
+        "ok": true,
+        "stdout": "2",
+        "stderr": "",
+        "code": 0
+      }
+    }
+  },
+  "method": "execFile -p <expr> for sync expressions (wrapping leading '-' in parens); temp file for async/microtask scripts",
+  "config": {
+    "max": 850,
+    "seed": 42,
+    "concurrency": 2
+  },
+  "loadBefore": "29.27 27.47 27.34 20/9587 1279911",
+  "loadAfter": "23.99 26.02 26.83 22/9539 1291700",
+  "elapsedSec": 75.04,
+  "counts": {
+    "generated": 850,
+    "evaluated": 850,
+    "MATCH": 697,
+    "SILENT UNDEFINED": 12,
+    "MISSING THROW": 83,
+    "WRONG ERROR TYPE": 0,
+    "WRONG VALUE": 58,
+    "OTHER": 0
+  },
+  "uniqueFindingsCount": 102,
+  "findings": [
+    {
+      "key": "escape||SILENT UNDEFINED",
+      "category": "Globals",
+      "surface": "escape",
+      "shape": "escape(<str>)",
+      "expr": "escape(\"abc 123@*_+-./\")",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "LOW (legacy Annex B)",
+      "multiArgHostCall": false,
+      "nodeSummary": "abc%20123@*_+-./",
+      "engSummary": "undefined",
+      "hits": 3,
+      "examples": [
+        "escape(\"abc 123@*_+-./\")",
+        "escape(\"0\")",
+        "escape(true)"
+      ]
+    },
+    {
+      "key": "unescape||SILENT UNDEFINED",
+      "category": "Globals",
+      "surface": "unescape",
+      "shape": "unescape(<str>)",
+      "expr": "unescape(\"abc%20123\")",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "LOW (legacy Annex B)",
+      "multiArgHostCall": true,
+      "nodeSummary": "abc 123",
+      "engSummary": "undefined",
+      "hits": 3,
+      "examples": [
+        "unescape(\"abc%20123\")",
+        "unescape(new Uint8Array([1,2,3]))",
+        "unescape(({}))"
+      ]
+    },
+    {
+      "key": "async return Promise||SILENT UNDEFINED",
+      "category": "Async",
+      "surface": "async return Promise",
+      "shape": "typeof (async()=>{})().then",
+      "expr": "typeof (async () => 1)().then",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES (breaks modern async/generator bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "function",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "typeof (async () => 1)().then"
+      ]
+    },
+    {
+      "key": "Function.prototype.call||SILENT UNDEFINED",
+      "category": "Function",
+      "surface": "Function.prototype.call",
+      "shape": "fn.call(thisArg, ...args)",
+      "expr": "((a, b) => this.x + a + b).call ? (function(a, b) { return this.x + a + b; }).call({x: 10}, 2, 3) : undefined",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES (silent wrong branch in real bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "15",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "((a, b) => this.x + a + b).call ? (function(a, b) { return this.x + a + b; }).call({x: 10}, 2, 3) : undefined"
+      ]
+    },
+    {
+      "key": "String.prototype.normalize||SILENT UNDEFINED",
+      "category": "String.prototype",
+      "surface": "String.prototype.normalize",
+      "shape": "String.prototype.normalize(<form>)",
+      "expr": "\"e\\u0301\".normalize(\"NFC\").length",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES (silent wrong branch in real bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "1",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "\"e\\u0301\".normalize(\"NFC\").length"
+      ]
+    },
+    {
+      "key": "Symbol.toPrimitive||SILENT UNDEFINED",
+      "category": "Symbol",
+      "surface": "Symbol.toPrimitive",
+      "shape": "typeof Symbol.toPrimitive",
+      "expr": "typeof Symbol.toPrimitive",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES (silent wrong branch in real bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "symbol",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "typeof Symbol.toPrimitive"
+      ]
+    },
+    {
+      "key": "Symbol.toStringTag||SILENT UNDEFINED",
+      "category": "Symbol",
+      "surface": "Symbol.toStringTag",
+      "shape": "typeof Symbol.toStringTag",
+      "expr": "typeof Symbol.toStringTag",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES (silent wrong branch in real bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "symbol",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "typeof Symbol.toStringTag"
+      ]
+    },
+    {
+      "key": "TextDecoder||SILENT UNDEFINED",
+      "category": "Globals",
+      "surface": "TextDecoder",
+      "shape": "new TextDecoder().decode(<ta>)",
+      "expr": "new TextDecoder().decode(new Uint8Array([104, 105]))",
+      "mode": "eval",
+      "diffClass": "SILENT UNDEFINED",
+      "severity": "CRITICAL",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES (silent wrong branch in real bundles)",
+      "multiArgHostCall": false,
+      "nodeSummary": "hi",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "new TextDecoder().decode(new Uint8Array([104, 105]))"
+      ]
+    },
+    {
+      "key": "JSON.parse||MISSING THROW||SyntaxError",
+      "category": "JSON",
+      "surface": "JSON.parse",
+      "shape": "JSON.parse(<invalid>)",
+      "expr": "JSON.parse(\"{bad}\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "SyntaxError",
+      "engSummary": "undefined",
+      "hits": 13,
+      "examples": [
+        "JSON.parse(\"{bad}\")",
+        "JSON.parse(\"\")",
+        "JSON.parse(({}))",
+        "JSON.parse(NaN)",
+        "JSON.parse([1,2,3])"
+      ]
+    },
+    {
+      "key": "Number.prototype.toString||MISSING THROW||RangeError",
+      "category": "Number",
+      "surface": "Number.prototype.toString",
+      "shape": "Number.prototype.toString(<oob>)",
+      "expr": "(10).toString(37)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 7,
+      "examples": [
+        "(10).toString(37)",
+        "(2.5).toString(0)",
+        "(1.5).toString((-1))",
+        "(1.5).toString(101)",
+        "(1e-7).toString(101)"
+      ]
+    },
+    {
+      "key": "Number.prototype.toFixed||MISSING THROW||RangeError",
+      "category": "Number",
+      "surface": "Number.prototype.toFixed",
+      "shape": "Number.prototype.toFixed(<oob>)",
+      "expr": "(1.5).toFixed(-1)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 6,
+      "examples": [
+        "(1.5).toFixed(-1)",
+        "(1.5).toFixed(101)",
+        "((-Infinity)).toFixed(101)",
+        "(1e-7).toFixed((-1))",
+        "(2.5).toFixed(101)"
+      ]
+    },
+    {
+      "key": "Math.max||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.max",
+      "shape": "Math.max(<bigint>, <nan>)",
+      "expr": "Math.max(5n, NaN)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": true,
+      "nodeSummary": "TypeError",
+      "engSummary": "NaN",
+      "hits": 4,
+      "examples": [
+        "Math.max(5n, NaN)",
+        "Math.max(5n, \"1e3\", 5n)",
+        "Math.max(2.5, (-2147483648), Symbol(\"x\"))",
+        "Math.max(Symbol(\"x\"), (-Infinity), 1e-300)"
+      ]
+    },
+    {
+      "key": "Number.prototype.toPrecision||MISSING THROW||RangeError",
+      "category": "Number",
+      "surface": "Number.prototype.toPrecision",
+      "shape": "Number.prototype.toPrecision(<oob>)",
+      "expr": "(1.5).toPrecision(0)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 4,
+      "examples": [
+        "(1.5).toPrecision(0)",
+        "(9007199254740993).toPrecision(0)",
+        "(2.5).toPrecision(0)",
+        "(0).toPrecision(0)"
+      ]
+    },
+    {
+      "key": "Math.min||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.min",
+      "shape": "Math.min(<obj>, <str>, <bigint>)",
+      "expr": "Math.min(({}), \" 42 \", 5n)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": true,
+      "nodeSummary": "TypeError",
+      "engSummary": "NaN",
+      "hits": 3,
+      "examples": [
+        "Math.min(({}), \" 42 \", 5n)",
+        "Math.min(5n, 1e-300, Infinity)",
+        "Math.min(1.5, new Map([[1,2]]), Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "String.prototype.repeat||MISSING THROW||RangeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.repeat",
+      "shape": "String.prototype.repeat(<neg>)",
+      "expr": "\"ab\".repeat(-1)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 3,
+      "examples": [
+        "\"ab\".repeat(-1)",
+        "\"ab\".repeat(Infinity)",
+        "\"0\".repeat(Infinity)"
+      ]
+    },
+    {
+      "key": "JSON.stringify||MISSING THROW||TypeError",
+      "category": "JSON",
+      "surface": "JSON.stringify",
+      "shape": "JSON.stringify(<bigint>)",
+      "expr": "JSON.stringify(5n)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "5",
+      "hits": 2,
+      "examples": [
+        "JSON.stringify(5n)",
+        "(() => { const a = {}; a.self = a; return JSON.stringify(a); })()"
+      ]
+    },
+    {
+      "key": "Math.abs||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.abs",
+      "shape": "Math.abs(<sym>)",
+      "expr": "Math.abs(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "NaN",
+      "hits": 2,
+      "examples": [
+        "Math.abs(Symbol(\"x\"))",
+        "Math.abs(5n)"
+      ]
+    },
+    {
+      "key": "Math.hypot||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.hypot",
+      "shape": "Math.hypot(<inf>, <sym>, <str>)",
+      "expr": "Math.hypot(Infinity, Symbol(\"x\"), \"0\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "Infinity",
+      "hits": 2,
+      "examples": [
+        "Math.hypot(Infinity, Symbol(\"x\"), \"0\")",
+        "Math.hypot(\"1_000\", 5n)"
+      ]
+    },
+    {
+      "key": "Object.keys||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.keys",
+      "shape": "Object.keys(<nullish>)",
+      "expr": "Object.keys(null)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "[]",
+      "hits": 2,
+      "examples": [
+        "Object.keys(null)",
+        "Object.keys(undefined)"
+      ]
+    },
+    {
+      "key": "Array.prototype.map||MISSING THROW||TypeError",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.map",
+      "shape": "Array.prototype.map(<badcb>)",
+      "expr": "[1,2].map(null)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "[1,2].map(null)"
+      ]
+    },
+    {
+      "key": "Array.prototype.reduce||MISSING THROW||TypeError",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.reduce",
+      "shape": "Array.prototype.reduce(<empty>)",
+      "expr": "[].reduce((a, b) => a + b)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "[].reduce((a, b) => a + b)"
+      ]
+    },
+    {
+      "key": "Array.prototype.reduceRight||MISSING THROW||TypeError",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.reduceRight",
+      "shape": "Array.prototype.reduceRight(<empty>)",
+      "expr": "[].reduceRight((a, b) => a + b)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "[].reduceRight((a, b) => a + b)"
+      ]
+    },
+    {
+      "key": "Array.prototype.slice||MISSING THROW||TypeError",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.slice",
+      "shape": "Array.prototype.slice(<bigint>)",
+      "expr": "[,1,,2].slice(5n)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "[,1,,2].slice(5n)"
+      ]
+    },
+    {
+      "key": "Date.prototype.toISOString||MISSING THROW||RangeError",
+      "category": "Date",
+      "surface": "Date.prototype.toISOString",
+      "shape": "Date.prototype.toISOString(<invalid>)",
+      "expr": "new Date(NaN).toISOString()",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "new Date(NaN).toISOString()"
+      ]
+    },
+    {
+      "key": "decodeURI||MISSING THROW||URIError",
+      "category": "Globals",
+      "surface": "decodeURI",
+      "shape": "decodeURI(<bad>)",
+      "expr": "decodeURI(\"%ZZ\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL",
+      "multiArgHostCall": false,
+      "nodeSummary": "URIError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "decodeURI(\"%ZZ\")"
+      ]
+    },
+    {
+      "key": "decodeURIComponent||MISSING THROW||URIError",
+      "category": "Globals",
+      "surface": "decodeURIComponent",
+      "shape": "decodeURIComponent(<bad>)",
+      "expr": "decodeURIComponent(\"%E0%A4%A\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "URIError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "decodeURIComponent(\"%E0%A4%A\")"
+      ]
+    },
+    {
+      "key": "encodeURIComponent||MISSING THROW||URIError",
+      "category": "Globals",
+      "surface": "encodeURIComponent",
+      "shape": "encodeURIComponent(<lone_surrogate>)",
+      "expr": "encodeURIComponent(\"\\uD800\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "URIError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "encodeURIComponent(\"\\uD800\")"
+      ]
+    },
+    {
+      "key": "isNaN||MISSING THROW||TypeError",
+      "category": "Globals",
+      "surface": "isNaN",
+      "shape": "isNaN(<sym>)",
+      "expr": "isNaN(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "true",
+      "hits": 1,
+      "examples": [
+        "isNaN(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "JSON.parse||MISSING THROW||TypeError",
+      "category": "JSON",
+      "surface": "JSON.parse",
+      "shape": "JSON.parse(<sym>)",
+      "expr": "JSON.parse(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "JSON.parse(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "Math.cbrt||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.cbrt",
+      "shape": "Math.cbrt(<bigint>)",
+      "expr": "Math.cbrt(5n)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "1.709975946676697",
+      "hits": 1,
+      "examples": [
+        "Math.cbrt(5n)"
+      ]
+    },
+    {
+      "key": "Math.imul||MISSING THROW||TypeError",
+      "category": "Math",
+      "surface": "Math.imul",
+      "shape": "Math.imul(<sym>)",
+      "expr": "Math.imul(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "0",
+      "hits": 1,
+      "examples": [
+        "Math.imul(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "Number.prototype.toExponential||MISSING THROW||RangeError",
+      "category": "Number",
+      "surface": "Number.prototype.toExponential",
+      "shape": "Number.prototype.toExponential(<num>, <arg>)",
+      "expr": "(0.5).toExponential((-1))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL (error-handling edge case)",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "(0.5).toExponential((-1))"
+      ]
+    },
+    {
+      "key": "Object.assign||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.assign",
+      "shape": "Object.assign(<nullish>, <obj>)",
+      "expr": "Object.assign(null, {a:1})",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "null",
+      "hits": 1,
+      "examples": [
+        "Object.assign(null, {a:1})"
+      ]
+    },
+    {
+      "key": "Object.create||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.create",
+      "shape": "Object.create(<num>)",
+      "expr": "Object.create(1)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "{}",
+      "hits": 1,
+      "examples": [
+        "Object.create(1)"
+      ]
+    },
+    {
+      "key": "Object.defineProperty||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.defineProperty",
+      "shape": "Object.defineProperty(<num>, <str>, <desc>)",
+      "expr": "Object.defineProperty(1, \"k\", { value: 1 })",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "TypeError",
+      "engSummary": "1",
+      "hits": 1,
+      "examples": [
+        "Object.defineProperty(1, \"k\", { value: 1 })"
+      ]
+    },
+    {
+      "key": "Object.entries||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.entries",
+      "shape": "Object.entries(<nullish>)",
+      "expr": "Object.entries(null)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Object.entries(null)"
+      ]
+    },
+    {
+      "key": "Object.freeze||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.freeze",
+      "shape": "Object.freeze(<obj>)+mutate",
+      "expr": "(() => { \"use strict\"; const o = Object.freeze({a:1}); o.a = 2; return o.a; })()",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "2",
+      "hits": 1,
+      "examples": [
+        "(() => { \"use strict\"; const o = Object.freeze({a:1}); o.a = 2; return o.a; })()"
+      ]
+    },
+    {
+      "key": "Object.fromEntries||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.fromEntries",
+      "shape": "Object.fromEntries(<nullish>)",
+      "expr": "Object.fromEntries(null)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "{}",
+      "hits": 1,
+      "examples": [
+        "Object.fromEntries(null)"
+      ]
+    },
+    {
+      "key": "Object.getPrototypeOf||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.getPrototypeOf",
+      "shape": "Object.getPrototypeOf(<nullish>)",
+      "expr": "Object.getPrototypeOf(null)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "null",
+      "hits": 1,
+      "examples": [
+        "Object.getPrototypeOf(null)"
+      ]
+    },
+    {
+      "key": "Object.setPrototypeOf||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.setPrototypeOf",
+      "shape": "Object.setPrototypeOf(<nullish>, <obj>)",
+      "expr": "Object.setPrototypeOf(null, {})",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "null",
+      "hits": 1,
+      "examples": [
+        "Object.setPrototypeOf(null, {})"
+      ]
+    },
+    {
+      "key": "Object.values||MISSING THROW||TypeError",
+      "category": "Object",
+      "surface": "Object.values",
+      "shape": "Object.values(<nullish>)",
+      "expr": "Object.values(undefined)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Object.values(undefined)"
+      ]
+    },
+    {
+      "key": "RegExp.constructor||MISSING THROW||SyntaxError",
+      "category": "RegExp",
+      "surface": "RegExp.constructor",
+      "shape": "new RegExp(<invalid>)",
+      "expr": "new RegExp(\"[\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "SyntaxError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "new RegExp(\"[\")"
+      ]
+    },
+    {
+      "key": "String.fromCodePoint||MISSING THROW||RangeError",
+      "category": "String",
+      "surface": "String.fromCodePoint",
+      "shape": "String.fromCodePoint(<bad>)",
+      "expr": "String.fromCodePoint(-1)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "String.fromCodePoint(-1)"
+      ]
+    },
+    {
+      "key": "String.prototype.at||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.at",
+      "shape": "String.prototype.at(<sym>)",
+      "expr": "\" 42 \".at(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "\" 42 \".at(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "String.prototype.endsWith||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.endsWith",
+      "shape": "String.prototype.endsWith(<regex>)",
+      "expr": "\"abc\".endsWith(/c/)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "\"abc\".endsWith(/c/)"
+      ]
+    },
+    {
+      "key": "String.prototype.includes||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.includes",
+      "shape": "String.prototype.includes(<regex>)",
+      "expr": "\"abc\".includes(/a/)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "\"abc\".includes(/a/)"
+      ]
+    },
+    {
+      "key": "String.prototype.matchAll||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.matchAll",
+      "shape": "String.prototype.matchAll(<nonglobal>)",
+      "expr": "\"a1\".matchAll(/\\d/)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "\"a1\".matchAll(/\\d/)"
+      ]
+    },
+    {
+      "key": "String.prototype.normalize||MISSING THROW||RangeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.normalize",
+      "shape": "String.prototype.normalize(<bad>)",
+      "expr": "\"abc\".normalize(\"BAD\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "RangeError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "\"abc\".normalize(\"BAD\")"
+      ]
+    },
+    {
+      "key": "String.prototype.replaceAll||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.replaceAll",
+      "shape": "String.prototype.replaceAll(<nonglobal>)",
+      "expr": "\"a-a\".replaceAll(/a/, \"X\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "\"a-a\".replaceAll(/a/, \"X\")"
+      ]
+    },
+    {
+      "key": "String.prototype.split||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.split",
+      "shape": "String.prototype.split(<sym>)",
+      "expr": "\"0\".split(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "[ '0' ]",
+      "hits": 1,
+      "examples": [
+        "\"0\".split(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "String.prototype.startsWith||MISSING THROW||TypeError",
+      "category": "String.prototype",
+      "surface": "String.prototype.startsWith",
+      "shape": "String.prototype.startsWith(<regex>)",
+      "expr": "\"abc\".startsWith(/a/)",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "\"abc\".startsWith(/a/)"
+      ]
+    },
+    {
+      "key": "structuredClone||MISSING THROW||DataCloneError",
+      "category": "Globals",
+      "surface": "structuredClone",
+      "shape": "structuredClone(<fn>)",
+      "expr": "structuredClone(() => {})",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_polyfills.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "DataCloneError",
+      "engSummary": "undefined",
+      "hits": 1,
+      "examples": [
+        "structuredClone(() => {})"
+      ]
+    },
+    {
+      "key": "Symbol.coercion||MISSING THROW||TypeError",
+      "category": "Symbol",
+      "surface": "Symbol.coercion",
+      "shape": "\"\" + Symbol(<str>)",
+      "expr": "\"\" + Symbol(\"x\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "Symbol(x)",
+      "hits": 1,
+      "examples": [
+        "\"\" + Symbol(\"x\")"
+      ]
+    },
+    {
+      "key": "URL||MISSING THROW||TypeError",
+      "category": "Globals",
+      "surface": "URL",
+      "shape": "new URL(<bad>)",
+      "expr": "new URL(\"not a url\")",
+      "mode": "eval",
+      "diffClass": "MISSING THROW",
+      "severity": "HIGH",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_polyfills.js",
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "TypeError",
+      "engSummary": "{}",
+      "hits": 1,
+      "examples": [
+        "new URL(\"not a url\")"
+      ]
+    },
+    {
+      "key": "Date.parse||WRONG VALUE||NaN",
+      "category": "Date",
+      "surface": "Date.parse",
+      "shape": "Date.parse(<sparse>)",
+      "expr": "Date.parse([,1,,2])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "978411600000",
+      "engSummary": "NaN",
+      "hits": 7,
+      "examples": [
+        "Date.parse([,1,,2])",
+        "Date.parse(new Uint8Array([1,2,3]))",
+        "Date.parse(5n)",
+        "Date.parse((-1))",
+        "Date.parse(0.5)"
+      ]
+    },
+    {
+      "key": "Object.getPrototypeOf||WRONG VALUE||Object.getPrototypeOf(<num>)",
+      "category": "Object",
+      "surface": "Object.getPrototypeOf",
+      "shape": "Object.getPrototypeOf(<num>)",
+      "expr": "Object.getPrototypeOf(1e-7)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "{}",
+      "engSummary": "{ __proto__: { hasOwnProperty: [Function (anonymous)], propertyIsEnumerable: [Function (anonymous)], toString: [Function",
+      "hits": 3,
+      "examples": [
+        "Object.getPrototypeOf(1e-7)",
+        "Object.getPrototypeOf(1.5)",
+        "Object.getPrototypeOf((-1))"
+      ]
+    },
+    {
+      "key": "Number.prototype.toExponential||WRONG VALUE||Number.prototype.toExponential(<inf>, <arg>)",
+      "category": "Number",
+      "surface": "Number.prototype.toExponential",
+      "shape": "Number.prototype.toExponential(<inf>, <arg>)",
+      "expr": "((-Infinity)).toExponential((-1))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "-Infinity",
+      "engSummary": "\"\"",
+      "hits": 2,
+      "examples": [
+        "((-Infinity)).toExponential((-1))",
+        "(Infinity).toExponential((-1))"
+      ]
+    },
+    {
+      "key": "Number.prototype.toPrecision||WRONG VALUE||Number.prototype.toPrecision(<inf>, <arg>)",
+      "category": "Number",
+      "surface": "Number.prototype.toPrecision",
+      "shape": "Number.prototype.toPrecision(<inf>, <arg>)",
+      "expr": "((-Infinity)).toPrecision((-1))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "-Infinity",
+      "engSummary": "\"\"",
+      "hits": 2,
+      "examples": [
+        "((-Infinity)).toPrecision((-1))",
+        "(Infinity).toPrecision((-1))"
+      ]
+    },
+    {
+      "key": "AbortController||WRONG VALUE||new AbortController()",
+      "category": "Globals",
+      "surface": "AbortController",
+      "shape": "new AbortController()",
+      "expr": "(() => { const c = new AbortController(); const b0 = c.signal.aborted; c.abort(); return [b0, c.signal.aborted]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ false, true ]",
+      "engSummary": "[ undefined, undefined ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const c = new AbortController(); const b0 = c.signal.aborted; c.abort(); return [b0, c.signal.aborted]; })()"
+      ]
+    },
+    {
+      "key": "Array.prototype.entries||WRONG VALUE||Array.prototype.entries(<arr>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.entries",
+      "shape": "Array.prototype.entries(<arr>)",
+      "expr": "Array.from([10,20].entries())",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ [ 0, 10 ], [ 1, 20 ] ]",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Array.from([10,20].entries())"
+      ]
+    },
+    {
+      "key": "Array.prototype.join||WRONG VALUE||Array.prototype.join(<arr>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.join",
+      "shape": "Array.prototype.join(<arr>)",
+      "expr": "[1,2,3].join([1,2,3])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "11,2,321,2,33",
+      "engSummary": "1[object Array]2[object Array]3",
+      "hits": 1,
+      "examples": [
+        "[1,2,3].join([1,2,3])"
+      ]
+    },
+    {
+      "key": "Array.prototype.join||WRONG VALUE||Array.prototype.join(<set>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.join",
+      "shape": "Array.prototype.join(<set>)",
+      "expr": "[3,1,2].join(new Set([1,2]))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "3[object Set]1[object Set]2",
+      "engSummary": "3[object Map]1[object Map]2",
+      "hits": 1,
+      "examples": [
+        "[3,1,2].join(new Set([1,2]))"
+      ]
+    },
+    {
+      "key": "Array.prototype.keys||WRONG VALUE||Array.prototype.keys(<arr>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.keys",
+      "shape": "Array.prototype.keys(<arr>)",
+      "expr": "Array.from([10,20].keys())",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 0, 1 ]",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Array.from([10,20].keys())"
+      ]
+    },
+    {
+      "key": "Array.prototype.slice||WRONG VALUE||Array.prototype.slice(<num>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.slice",
+      "shape": "Array.prototype.slice(<num>)",
+      "expr": "[,1,,2].slice(1.5)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 1, <1 empty item>, 2 ]",
+      "engSummary": "[ 1, undefined, 2 ]",
+      "hits": 1,
+      "examples": [
+        "[,1,,2].slice(1.5)"
+      ]
+    },
+    {
+      "key": "Array.prototype.slice||WRONG VALUE||Array.prototype.slice(<obj>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.slice",
+      "shape": "Array.prototype.slice(<obj>)",
+      "expr": "[,1,,2].slice(({}))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ <1 empty item>, 1, <1 empty item>, 2 ]",
+      "engSummary": "[ undefined, 1, undefined, 2 ]",
+      "hits": 1,
+      "examples": [
+        "[,1,,2].slice(({}))"
+      ]
+    },
+    {
+      "key": "Array.prototype.slice||WRONG VALUE||Array.prototype.slice(<arr>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.slice",
+      "shape": "Array.prototype.slice(<arr>)",
+      "expr": "[,1,,2].slice([3,1,2])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "[ <1 empty item>, 1, <1 empty item>, 2 ]",
+      "engSummary": "[ undefined, 1, undefined, 2 ]",
+      "hits": 1,
+      "examples": [
+        "[,1,,2].slice([3,1,2])"
+      ]
+    },
+    {
+      "key": "Array.prototype.values||WRONG VALUE||Array.prototype.values(<arr>)",
+      "category": "Array.prototype",
+      "surface": "Array.prototype.values",
+      "shape": "Array.prototype.values(<arr>)",
+      "expr": "Array.from([10,20].values())",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 10, 20 ]",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Array.from([10,20].values())"
+      ]
+    },
+    {
+      "key": "Date.prototype.getMilliseconds||WRONG VALUE||Date.prototype.getMilliseconds()",
+      "category": "Date",
+      "surface": "Date.prototype.getMilliseconds",
+      "shape": "Date.prototype.getMilliseconds()",
+      "expr": "new Date(Date.UTC(2020, 5, 15, 12, 30, 45, 500)).getMilliseconds()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "500",
+      "engSummary": "0",
+      "hits": 1,
+      "examples": [
+        "new Date(Date.UTC(2020, 5, 15, 12, 30, 45, 500)).getMilliseconds()"
+      ]
+    },
+    {
+      "key": "Date.prototype.toString||WRONG VALUE||Date.prototype.toString()",
+      "category": "Date",
+      "surface": "Date.prototype.toString",
+      "shape": "Date.prototype.toString()",
+      "expr": "new Date(0).toString()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "Wed Dec 31 1969 19:00:00 GMT-0500 (Eastern Standard Time)",
+      "engSummary": "1970-01-01T00:00:00.000Z UTC",
+      "hits": 1,
+      "examples": [
+        "new Date(0).toString()"
+      ]
+    },
+    {
+      "key": "Date.UTC||WRONG VALUE||Date.UTC(<args>)",
+      "category": "Date",
+      "surface": "Date.UTC",
+      "shape": "Date.UTC(<args>)",
+      "expr": "Date.UTC(2020, 0, 2, 3, 4, 5, 678)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "1577934245678",
+      "engSummary": "1577934245000",
+      "hits": 1,
+      "examples": [
+        "Date.UTC(2020, 0, 2, 3, 4, 5, 678)"
+      ]
+    },
+    {
+      "key": "encodeURI||WRONG VALUE||encodeURI(<arr>)",
+      "category": "Globals",
+      "surface": "encodeURI",
+      "shape": "encodeURI(<arr>)",
+      "expr": "encodeURI([1,2,3])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "PARTIAL",
+      "multiArgHostCall": true,
+      "nodeSummary": "1,2,3",
+      "engSummary": "%5Bobject%20Array%5D",
+      "hits": 1,
+      "examples": [
+        "encodeURI([1,2,3])"
+      ]
+    },
+    {
+      "key": "encodeURIComponent||WRONG VALUE||encodeURIComponent(<set>)",
+      "category": "Globals",
+      "surface": "encodeURIComponent",
+      "shape": "encodeURIComponent(<set>)",
+      "expr": "encodeURIComponent(new Set([1,2]))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "%5Bobject%20Set%5D",
+      "engSummary": "%5Bobject%20Map%5D",
+      "hits": 1,
+      "examples": [
+        "encodeURIComponent(new Set([1,2]))"
+      ]
+    },
+    {
+      "key": "globalThis||WRONG VALUE||globalThis === globalThis.globalThis",
+      "category": "Globals",
+      "surface": "globalThis",
+      "shape": "globalThis === globalThis.globalThis",
+      "expr": "globalThis === globalThis.globalThis",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "true",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "globalThis === globalThis.globalThis"
+      ]
+    },
+    {
+      "key": "JSON.parse||WRONG VALUE||JSON.parse(<num>)",
+      "category": "JSON",
+      "surface": "JSON.parse",
+      "shape": "JSON.parse(<num>)",
+      "expr": "JSON.parse(1e-300)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "1e-300",
+      "engSummary": "9.999999999999994e-301",
+      "hits": 1,
+      "examples": [
+        "JSON.parse(1e-300)"
+      ]
+    },
+    {
+      "key": "Math.abs||WRONG VALUE||NaN",
+      "category": "Math",
+      "surface": "Math.abs",
+      "shape": "Math.abs(<arr>)",
+      "expr": "Math.abs([])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "0",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Math.abs([])"
+      ]
+    },
+    {
+      "key": "Math.atan2||WRONG VALUE||Math.atan2(<num>, <num>)",
+      "category": "Math",
+      "surface": "Math.atan2",
+      "shape": "Math.atan2(<num>, <num>)",
+      "expr": "Math.atan2((-0.5), 2.5)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "-0.19739555984988078",
+      "engSummary": "-0.19739555984988075",
+      "hits": 1,
+      "examples": [
+        "Math.atan2((-0.5), 2.5)"
+      ]
+    },
+    {
+      "key": "Math.hypot||WRONG VALUE||NaN",
+      "category": "Math",
+      "surface": "Math.hypot",
+      "shape": "Math.hypot(<arr>, <num>)",
+      "expr": "Math.hypot([], (-2147483648))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "2147483648",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Math.hypot([], (-2147483648))"
+      ]
+    },
+    {
+      "key": "Math.min||WRONG VALUE||NaN",
+      "category": "Math",
+      "surface": "Math.min",
+      "shape": "Math.min(<str>, <num>, <date>)",
+      "expr": "Math.min(\"1e3\", 2.5, new Date(0))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "0",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Math.min(\"1e3\", 2.5, new Date(0))"
+      ]
+    },
+    {
+      "key": "Math.pow||WRONG VALUE||NaN",
+      "category": "Math",
+      "surface": "Math.pow",
+      "shape": "Math.pow(<obj>, <date>)",
+      "expr": "Math.pow(({a:1}), new Date(0))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "1",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Math.pow(({a:1}), new Date(0))"
+      ]
+    },
+    {
+      "key": "Math.trunc||WRONG VALUE||NaN",
+      "category": "Math",
+      "surface": "Math.trunc",
+      "shape": "Math.trunc(<arr>)",
+      "expr": "Math.trunc([])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "0",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Math.trunc([])"
+      ]
+    },
+    {
+      "key": "Number.parseFloat||WRONG VALUE||NaN",
+      "category": "Number",
+      "surface": "Number.parseFloat",
+      "shape": "Number.parseFloat(<ta>)",
+      "expr": "Number.parseFloat(new Uint8Array([1,2,3]))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "1",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "Number.parseFloat(new Uint8Array([1,2,3]))"
+      ]
+    },
+    {
+      "key": "Number.prototype.toPrecision||WRONG VALUE||Number.prototype.toPrecision(<nan>, <arg>)",
+      "category": "Number",
+      "surface": "Number.prototype.toPrecision",
+      "shape": "Number.prototype.toPrecision(<nan>, <arg>)",
+      "expr": "(NaN).toPrecision((-1))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "NaN",
+      "engSummary": "\"\"",
+      "hits": 1,
+      "examples": [
+        "(NaN).toPrecision((-1))"
+      ]
+    },
+    {
+      "key": "Object.defineProperty||WRONG VALUE||Object.defineProperty(<obj>, <str>, <desc>)",
+      "category": "Object",
+      "surface": "Object.defineProperty",
+      "shape": "Object.defineProperty(<obj>, <str>, <desc>)",
+      "expr": "(() => { const o = {}; Object.defineProperty(o, \"k\", { value: 7, enumerable: false }); return [o.k, Object.keys(o).length]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "[ 7, 0 ]",
+      "engSummary": "[ 7, 1 ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const o = {}; Object.defineProperty(o, \"k\", { value: 7, enumerable: false }); return [o.k, Object.keys(o).length]; })()"
+      ]
+    },
+    {
+      "key": "Object.freeze||WRONG VALUE||Object.freeze(<obj>)",
+      "category": "Object",
+      "surface": "Object.freeze",
+      "shape": "Object.freeze(<obj>)",
+      "expr": "(() => { const o = Object.freeze({a:1}); return Object.isFrozen(o); })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "true",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "(() => { const o = Object.freeze({a:1}); return Object.isFrozen(o); })()"
+      ]
+    },
+    {
+      "key": "Object.getOwnPropertyNames||WRONG VALUE||Object.getOwnPropertyNames(<str>)",
+      "category": "Object",
+      "surface": "Object.getOwnPropertyNames",
+      "shape": "Object.getOwnPropertyNames(<str>)",
+      "expr": "Object.getOwnPropertyNames(\"0x10\")",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ '0', '1', '2', '3', 'length' ]",
+      "engSummary": "[ '0', '1', '2', '3' ]",
+      "hits": 1,
+      "examples": [
+        "Object.getOwnPropertyNames(\"0x10\")"
+      ]
+    },
+    {
+      "key": "Object.getPrototypeOf||WRONG VALUE||Object.getPrototypeOf(<str>)",
+      "category": "Object",
+      "surface": "Object.getPrototypeOf",
+      "shape": "Object.getPrototypeOf(<str>)",
+      "expr": "Object.getPrototypeOf(\"0\")",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "{}",
+      "engSummary": "{ __proto__: { hasOwnProperty: [Function (anonymous)], propertyIsEnumerable: [Function (anonymous)], toString: [Function",
+      "hits": 1,
+      "examples": [
+        "Object.getPrototypeOf(\"0\")"
+      ]
+    },
+    {
+      "key": "Object.getPrototypeOf||WRONG VALUE||Object.getPrototypeOf(<obj>)",
+      "category": "Object",
+      "surface": "Object.getPrototypeOf",
+      "shape": "Object.getPrototypeOf(<obj>)",
+      "expr": "Object.getPrototypeOf(({}))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[Object: null prototype] {}",
+      "engSummary": "{ hasOwnProperty: [Function (anonymous)], propertyIsEnumerable: [Function (anonymous)], toString: [Function (anonymous)]",
+      "hits": 1,
+      "examples": [
+        "Object.getPrototypeOf(({}))"
+      ]
+    },
+    {
+      "key": "Object.getPrototypeOf||WRONG VALUE||Object.getPrototypeOf(<sym>)",
+      "category": "Object",
+      "surface": "Object.getPrototypeOf",
+      "shape": "Object.getPrototypeOf(<sym>)",
+      "expr": "Object.getPrototypeOf(Symbol(\"x\"))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "Object [Symbol] {}",
+      "engSummary": "{ hasOwnProperty: [Function (anonymous)], propertyIsEnumerable: [Function (anonymous)], toString: [Function (anonymous)]",
+      "hits": 1,
+      "examples": [
+        "Object.getPrototypeOf(Symbol(\"x\"))"
+      ]
+    },
+    {
+      "key": "Object.isSealed||WRONG VALUE||Object.isSealed(<sparse>)",
+      "category": "Object",
+      "surface": "Object.isSealed",
+      "shape": "Object.isSealed(<sparse>)",
+      "expr": "Object.isSealed([,1,,2])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "false",
+      "engSummary": "true",
+      "hits": 1,
+      "examples": [
+        "Object.isSealed([,1,,2])"
+      ]
+    },
+    {
+      "key": "Object.isSealed||WRONG VALUE||Object.isSealed(<ta>)",
+      "category": "Object",
+      "surface": "Object.isSealed",
+      "shape": "Object.isSealed(<ta>)",
+      "expr": "Object.isSealed(new Uint8Array([1,2,3]))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "false",
+      "engSummary": "true",
+      "hits": 1,
+      "examples": [
+        "Object.isSealed(new Uint8Array([1,2,3]))"
+      ]
+    },
+    {
+      "key": "Object.seal||WRONG VALUE||Object.seal(<obj>)",
+      "category": "Object",
+      "surface": "Object.seal",
+      "shape": "Object.seal(<obj>)",
+      "expr": "(() => { const o = Object.seal({a:1}); return Object.isSealed(o); })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "true",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "(() => { const o = Object.seal({a:1}); return Object.isSealed(o); })()"
+      ]
+    },
+    {
+      "key": "parseFloat||WRONG VALUE||NaN",
+      "category": "Globals",
+      "surface": "parseFloat",
+      "shape": "parseFloat(<arr>)",
+      "expr": "parseFloat([1,2,3])",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": true,
+      "nodeSummary": "1",
+      "engSummary": "NaN",
+      "hits": 1,
+      "examples": [
+        "parseFloat([1,2,3])"
+      ]
+    },
+    {
+      "key": "RegExp.flags.u||WRONG VALUE||RegExp(/u)",
+      "category": "RegExp",
+      "surface": "RegExp.flags.u",
+      "shape": "RegExp(/u)",
+      "expr": "/\\u{1F600}/u.test(\"\\uD83D\\uDE00\")",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "true",
+      "engSummary": "false",
+      "hits": 1,
+      "examples": [
+        "/\\u{1F600}/u.test(\"\\uD83D\\uDE00\")"
+      ]
+    },
+    {
+      "key": "RegExp.flags.y||WRONG VALUE||RegExp(/y)",
+      "category": "RegExp",
+      "surface": "RegExp.flags.y",
+      "shape": "RegExp(/y)",
+      "expr": "(() => { const r = /a/y; r.lastIndex = 1; return [r.test(\"ba\"), r.lastIndex, r.test(\"ba\")]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ true, 2, false ]",
+      "engSummary": "[ false, 0, false ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const r = /a/y; r.lastIndex = 1; return [r.test(\"ba\"), r.lastIndex, r.test(\"ba\")]; })()"
+      ]
+    },
+    {
+      "key": "String.prototype.at||WRONG VALUE||String.prototype.at(<num>)",
+      "category": "String.prototype",
+      "surface": "String.prototype.at",
+      "shape": "String.prototype.at(<num>)",
+      "expr": "\"ababa\".at(9007199254740993)",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "undefined",
+      "engSummary": "a",
+      "hits": 1,
+      "examples": [
+        "\"ababa\".at(9007199254740993)"
+      ]
+    },
+    {
+      "key": "structuredClone||WRONG VALUE||structuredClone(<obj>)",
+      "category": "Globals",
+      "surface": "structuredClone",
+      "shape": "structuredClone(<obj>)",
+      "expr": "(() => { const a = { x: [1, 2] }; const b = structuredClone(a); b.x.push(3); return [a.x.length, b.x.length]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_polyfills.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 2, 3 ]",
+      "engSummary": "[ 2, undefined ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const a = { x: [1, 2] }; const b = structuredClone(a); b.x.push(3); return [a.x.length, b.x.length]; })()"
+      ]
+    },
+    {
+      "key": "Symbol.asyncIterator||WRONG VALUE||typeof Symbol.asyncIterator",
+      "category": "Symbol",
+      "surface": "Symbol.asyncIterator",
+      "shape": "typeof Symbol.asyncIterator",
+      "expr": "typeof Symbol.asyncIterator",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "symbol",
+      "engSummary": "string",
+      "hits": 1,
+      "examples": [
+        "typeof Symbol.asyncIterator"
+      ]
+    },
+    {
+      "key": "Symbol.hasInstance||WRONG VALUE||typeof Symbol.hasInstance",
+      "category": "Symbol",
+      "surface": "Symbol.hasInstance",
+      "shape": "typeof Symbol.hasInstance",
+      "expr": "typeof Symbol.hasInstance",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "symbol",
+      "engSummary": "string",
+      "hits": 1,
+      "examples": [
+        "typeof Symbol.hasInstance"
+      ]
+    },
+    {
+      "key": "Symbol.iterator||WRONG VALUE||typeof Symbol.iterator",
+      "category": "Symbol",
+      "surface": "Symbol.iterator",
+      "shape": "typeof Symbol.iterator",
+      "expr": "typeof Symbol.iterator",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "ENGINE-GAP",
+      "polyfillSources": [],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "symbol",
+      "engSummary": "string",
+      "hits": 1,
+      "examples": [
+        "typeof Symbol.iterator"
+      ]
+    },
+    {
+      "key": "TextEncoder||WRONG VALUE||new TextEncoder().encode(<str>)",
+      "category": "Globals",
+      "surface": "TextEncoder",
+      "shape": "new TextEncoder().encode(<str>)",
+      "expr": "Array.from(new TextEncoder().encode(\"hi\"))",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 104, 105 ]",
+      "engSummary": "[]",
+      "hits": 1,
+      "examples": [
+        "Array.from(new TextEncoder().encode(\"hi\"))"
+      ]
+    },
+    {
+      "key": "URL||WRONG VALUE||new URL(<str>)",
+      "category": "Globals",
+      "surface": "URL",
+      "shape": "new URL(<str>)",
+      "expr": "(() => { const u = new URL(\"https://example.com:8080/p?a=1#h\"); return [u.protocol, u.hostname, u.port, u.pathname, u.search, u.hash]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_polyfills.js",
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ 'https:', 'example.com', '8080', '/p', '?a=1', '#h' ]",
+      "engSummary": "[ undefined, undefined, undefined, undefined, undefined, undefined ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const u = new URL(\"https://example.com:8080/p?a=1#h\"); return [u.protocol, u.hostname, u.port, u.pathname, u.search, u.hash]; })()"
+      ]
+    },
+    {
+      "key": "URLSearchParams||WRONG VALUE||new URLSearchParams(<str>)",
+      "category": "Globals",
+      "surface": "URLSearchParams",
+      "shape": "new URLSearchParams(<str>)",
+      "expr": "(() => { const p = new URLSearchParams(\"a=1&b=2&a=3\"); return [p.get(\"a\"), p.getAll(\"a\").join(\",\"), p.has(\"b\"), p.toString()]; })()",
+      "mode": "eval",
+      "diffClass": "WRONG VALUE",
+      "severity": "MEDIUM",
+      "ownership": "PRESENT-IN-POLYFILL",
+      "polyfillSources": [
+        "native/stomp-remote-worker/rw_polyfills.js",
+        "native/stomp-remote-worker/rw_bootstrap.js"
+      ],
+      "blocksRealSite": "YES",
+      "multiArgHostCall": false,
+      "nodeSummary": "[ '1', '1,3', true, 'a=1&b=2&a=3' ]",
+      "engSummary": "[ undefined, undefined, undefined, undefined ]",
+      "hits": 1,
+      "examples": [
+        "(() => { const p = new URLSearchParams(\"a=1&b=2&a=3\"); return [p.get(\"a\"), p.getAll(\"a\").join(\",\"), p.has(\"b\"), p.toString()]; })()"
+      ]
+    }
+  ],
+  "rawFailuresCount": 153
+}

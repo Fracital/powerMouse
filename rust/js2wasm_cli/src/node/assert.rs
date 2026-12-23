@@ -1,0 +1,126 @@
+//! `node:assert` implementation (loose + strict assertions).
+
+use regex::Regex;
+
+use crate::value::JsVal;
+
+pub fn assertion_error(msg: &str) -> String {
+	format!("AssertionError [ERR_ASSERTION]: {msg}")
+}
+
+pub fn make_assertion_error(
+	message: &str,
+	actual: JsVal,
+	expected: JsVal,
+	operator: &str,
+	generated: bool,
+) -> JsVal {
+	JsVal::obj_from_pairs([
+		("name", JsVal::Str("AssertionError".to_owned())),
+		("code", JsVal::Str("ERR_ASSERTION".to_owned())),
+		("message", JsVal::Str(message.to_owned())),
+		("generatedMessage", JsVal::Bool(generated)),
+		("actual", actual),
+		("expected", expected),
+		("operator", JsVal::Str(operator.to_owned())),
+	])
+}
+
+pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
+	let a = args.first().cloned().unwrap_or(JsVal::Undefined);
+	let b = args.get(1).cloned().unwrap_or(JsVal::Undefined);
+	let msg = args.get(2).map(JsVal::as_str_lossy);
+
+	match method {
+		"ok" | "assert" => {
+			if !a.is_truthy() {
+				let m = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| {
+					format!("The expression evaluated to a falsy value: {}", a.inspect(2, 0))
+				});
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"strictEqual" => {
+			if !a.deep_strict_equal(&b) {
+				let m = msg.unwrap_or_else(|| {
+					format!("Expected values to be strictly equal:\n+ {}\n- {}", a.inspect(2, 0), b.inspect(2, 0))
+				});
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"notStrictEqual" => {
+			if a.deep_strict_equal(&b) {
+				let m = msg.unwrap_or_else(|| format!("Expected \"actual\" not to be strictly equal to: {}", b.inspect(2, 0)));
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"equal" => {
+			if !a.loose_equal(&b) {
+				let m = msg.unwrap_or_else(|| format!("{} == {}", a.inspect(2, 0), b.inspect(2, 0)));
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"notEqual" => {
+			if a.loose_equal(&b) {
+				let m = msg.unwrap_or_else(|| format!("{} != {}", a.inspect(2, 0), b.inspect(2, 0)));
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"deepStrictEqual" | "deepEqual" => {
+			if !a.deep_strict_equal(&b) {
+				let m = msg.unwrap_or_else(|| {
+					format!("Expected values to be strictly deep-equal:\n+ {}\n- {}", a.inspect(2, 0), b.inspect(2, 0))
+				});
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"notDeepStrictEqual" | "notDeepEqual" => {
+			if a.deep_strict_equal(&b) {
+				let m = msg.unwrap_or_else(|| "Expected \"actual\" not to be strictly deep-equal".to_owned());
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"match" => {
+			let s = a.as_str_lossy();
+			let pat = b.as_str_lossy();
+			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
+			if !re.is_match(&s) {
+				let m = msg.unwrap_or_else(|| format!("The input did not match the regular expression /{pat}/"));
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"doesNotMatch" => {
+			let s = a.as_str_lossy();
+			let pat = b.as_str_lossy();
+			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
+			if re.is_match(&s) {
+				let m = msg.unwrap_or_else(|| format!("The input was expected not to match /{pat}/"));
+				return Err(assertion_error(&m));
+			}
+			Ok(JsVal::Undefined)
+		}
+		"fail" => {
+			let m = if matches!(a, JsVal::Undefined) {
+				"Failed".to_owned()
+			} else {
+				a.as_str_lossy()
+			};
+			Err(assertion_error(&m))
+		}
+		"ifError" => {
+			if !matches!(a, JsVal::Null | JsVal::Undefined) {
+				return Err(format!("ifError got unwanted exception: {}", a.inspect(2, 0)));
+			}
+			Ok(JsVal::Undefined)
+		}
+		other => Err(format!("TypeError: assert.{other} is not a function")),
+	}
+}

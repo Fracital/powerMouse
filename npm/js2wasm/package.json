@@ -1,0 +1,62 @@
+{
+	"name": "@sysce/js2wasm",
+	"version": "0.6.9",
+	"description": "Node-compatible JavaScript runtime, REPL, and script runner powered by an OXC-to-MVP-WASM AOT compiler and Cranelift JIT. Zero V8, zero libnode.",
+	"keywords": [
+		"javascript",
+		"wasm",
+		"webassembly",
+		"compiler",
+		"jit",
+		"cranelift",
+		"oxc",
+		"repl",
+		"runtime",
+		"js2wasm"
+	],
+	"license": "GPL-3.0-only",
+	"author": {
+		"name": "David Reed",
+		"url": "https://github.com/Fracital"
+	},
+	"homepage": "https://github.com/Fracital/powerMouse/tree/master/npm/js2wasm#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Fracital/powerMouse.git",
+		"directory": "npm/js2wasm"
+	},
+	"bugs": {
+		"url": "https://github.com/Fracital/powerMouse/issues"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"type": "module",
+	"bin": {
+		"js2wasm": "bin/js2wasm.js"
+	},
+	"main": "./lib/index.mjs",
+	"types": "./lib/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./lib/index.d.ts",
+			"default": "./lib/index.mjs"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"assets",
+		"bin",
+		"lib",
+		"native",
+		"README.md",
+		"NODE_PARITY.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=18"
+	},
+	"scripts": {
+		"prepublishOnly": "node scripts/stage-binary.mjs --check"
+	}
+}

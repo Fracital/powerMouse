@@ -1,0 +1,252 @@
+//! `node:http` implementation: `METHODS`, `STATUS_CODES`, chunked transfer
+//! decoding, and real HTTP/1.1 client via `TcpStream`.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
+
+use crate::value::JsVal;
+
+pub const METHODS: &[&str] = &[
+	"ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK",
+	"M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS",
+	"PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "REBIND", "REPORT", "SEARCH",
+	"SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE",
+];
+
+pub fn status_codes() -> JsVal {
+	let mut m = BTreeMap::new();
+	for (code, msg) in [
+		("100", "Continue"),
+		("101", "Switching Protocols"),
+		("200", "OK"),
+		("201", "Created"),
+		("202", "Accepted"),
+		("204", "No Content"),
+		("301", "Moved Permanently"),
+		("302", "Found"),
+		("304", "Not Modified"),
+		("400", "Bad Request"),
+		("401", "Unauthorized"),
+		("403", "Forbidden"),
+		("404", "Not Found"),
+		("405", "Method Not Allowed"),
+		("408", "Request Timeout"),
+		("409", "Conflict"),
+		("429", "Too Many Requests"),
+		("500", "Internal Server Error"),
+		("502", "Bad Gateway"),
+		("503", "Service Unavailable"),
+		("504", "Gateway Timeout"),
+	] {
+		m.insert(code.to_owned(), JsVal::Str(msg.to_owned()));
+	}
+	JsVal::Object(m)
+}
+
+/// Decode HTTP/1.1 `Transfer-Encoding: chunked` body.
+pub fn decode_chunked(mut input: &[u8]) -> Vec<u8> {
+	let mut out = Vec::new();
+	while let Some(pos) = input.windows(2).position(|w| w == b"\r\n") {
+		let size_line = String::from_utf8_lossy(&input[..pos]);
+		let hex_part = size_line.split(';').next().unwrap_or("").trim();
+		let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+			break;
+		};
+		if chunk_len == 0 {
+			break;
+		}
+		let start = pos + 2;
+		let Some(end) = start.checked_add(chunk_len) else {
+			break;
+		};
+		if end > input.len() {
+			out.extend_from_slice(&input[start..]);
+			break;
+		}
+		out.extend_from_slice(&input[start..end]);
+		input = &input[end..];
+		if input.starts_with(b"\r\n") {
+			input = &input[2..];
+		}
+	}
+	out
+}
+
+pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
+	let parsed = crate::node::url::parse_url(url_str, None)?;
+	let host = parsed.get("hostname").as_str_lossy();
+	let port = parsed.get("port").as_str_lossy();
+	let port_num: u16 = if port.is_empty() { 80 } else { port.parse().unwrap_or(80) };
+	let path = format!(
+		"{}{}",
+		parsed.get("pathname").as_str_lossy(),
+		parsed.get("search").as_str_lossy()
+	);
+	let mut stream = TcpStream::connect((host.as_str(), port_num))
+		.map_err(|e| format!("Error: connect {host}:{port_num}: {e}"))?;
+	let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+	let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: js2wasm\r\n\r\n");
+	stream
+		.write_all(req.as_bytes())
+		.map_err(|e| format!("Error: write request: {e}"))?;
+	let mut raw = Vec::new();
+	stream
+		.read_to_end(&mut raw)
+		.map_err(|e| format!("Error: read response: {e}"))?;
+	let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+	let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+	let raw_body = if split + 4 <= raw.len() { &raw[split + 4..] } else { &[] };
+	let status_code = head
+		.lines()
+		.next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|s| s.parse::<f64>().ok())
+		.unwrap_or(0.0);
+	let mut headers = BTreeMap::new();
+	let mut is_chunked = false;
+	for line in head.lines().skip(1) {
+		if let Some((k, v)) = line.split_once(':') {
+			let lk = k.trim().to_ascii_lowercase();
+			let lv = v.trim().to_owned();
+			if lk == "transfer-encoding" && lv.to_ascii_lowercase().contains("chunked") {
+				is_chunked = true;
+			}
+			headers.insert(lk, JsVal::Str(lv));
+		}
+	}
+	let body_bytes = if is_chunked {
+		decode_chunked(raw_body)
+	} else {
+		raw_body.to_vec()
+	};
+	Ok(JsVal::obj_from_pairs([
+		("statusCode", JsVal::Number(status_code)),
+		("headers", JsVal::Object(headers)),
+		("body", JsVal::Str(String::from_utf8_lossy(&body_bytes).into_owned())),
+	]))
+}
+
+/// Bind a real loopback `TcpListener`, accept one HTTP/1.1 request, invoke
+/// `handler(method, path)` to build the response body, and send `HTTP/1.1 200 OK`.
+pub fn serve_once<F>(bind_addr: &str, handler: F) -> Result<String, String>
+where
+	F: FnOnce(&str, &str) -> (u16, String),
+{
+	let listener = TcpListener::bind(bind_addr)
+		.map_err(|e| format!("Error: listen {bind_addr}: {e}"))?;
+	let local = listener
+		.local_addr()
+		.map_err(|e| format!("Error: local_addr: {e}"))?;
+	let addr = local.to_string();
+	let (mut stream, _) = listener
+		.accept()
+		.map_err(|e| format!("Error: accept: {e}"))?;
+	let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+	let mut buf = [0u8; 4096];
+	let n = stream.read(&mut buf).unwrap_or(0);
+	let req_text = String::from_utf8_lossy(&buf[..n]);
+	let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
+	let mut parts = first_line.split_whitespace();
+	let method = parts.next().unwrap_or("GET");
+	let path = parts.next().unwrap_or("/");
+	let (status, body) = handler(method, path);
+	let reason = match status {
+		200 => "OK",
+		404 => "Not Found",
+		500 => "Internal Server Error",
+		_ => "OK",
+	};
+	let resp = format!(
+		"HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+		body.len()
+	);
+	let _ = stream.write_all(resp.as_bytes());
+	let _ = stream.flush();
+	Ok(addr)
+}
+
+/// Persistent background HTTP/1.1 server backed by `std::net::TcpListener`.
+/// Each accepted connection runs `handler(method, url, headers)` inside an
+/// isolated `js2wasm` `Session`.
+pub fn start_server_background(
+	bind_addr: &str,
+	body_fn_src: String,
+) -> Result<(String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>), String> {
+	use std::sync::Arc;
+	use std::sync::atomic::{AtomicBool, Ordering};
+
+	let listener = TcpListener::bind(bind_addr)
+		.map_err(|e| format!("Error: listen {bind_addr}: {e}"))?;
+	listener
+		.set_nonblocking(true)
+		.map_err(|e| format!("Error: set_nonblocking: {e}"))?;
+	let addr = listener
+		.local_addr()
+		.map_err(|e| format!("Error: local_addr: {e}"))?
+		.to_string();
+	let stop = Arc::new(AtomicBool::new(false));
+	let stop_flag = Arc::clone(&stop);
+
+	let handle = std::thread::spawn(move || {
+		while !stop_flag.load(Ordering::SeqCst) {
+			match listener.accept() {
+				Ok((mut stream, _)) => {
+					let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+					let mut buf = [0u8; 4096];
+					let n = stream.read(&mut buf).unwrap_or(0);
+					let req_text = String::from_utf8_lossy(&buf[..n]);
+					let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
+					let mut parts = first_line.split_whitespace();
+					let method = parts.next().unwrap_or("GET");
+					let path = parts.next().unwrap_or("/");
+					let mut sess = crate::session::Session::create();
+					let _ = sess.register_callback(1, &body_fn_src);
+					let res = sess.invoke_callback(
+						1,
+						&[
+							JsVal::Str(method.to_owned()),
+							JsVal::Str(path.to_owned()),
+						],
+					);
+					let body = if let Some(err) = res.error {
+						err
+					} else {
+						res.value.as_str_lossy()
+					};
+					let resp = format!(
+						"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+						body.len()
+					);
+					let _ = stream.write_all(resp.as_bytes());
+					let _ = stream.flush();
+				}
+				Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+					std::thread::sleep(Duration::from_millis(5));
+				}
+				Err(_) => break,
+			}
+		}
+	});
+	Ok((addr, stop, handle))
+}
+
+pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
+	match method {
+		"METHODS" => Ok(JsVal::Array(
+			METHODS.iter().map(|s| JsVal::Str((*s).to_owned())).collect(),
+		)),
+		"STATUS_CODES" => Ok(status_codes()),
+		"get" => {
+			let url = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			http_request_sync("GET", &url)
+		}
+		"request" => {
+			let url = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let verb = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "GET".to_owned());
+			http_request_sync(&verb, &url)
+		}
+		other => Err(format!("TypeError: http.{other} is not a function")),
+	}
+}

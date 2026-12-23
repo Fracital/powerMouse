@@ -1,0 +1,203 @@
+# Build native js2wasm binaries and publish @sysce/js2wasm@nightly to npm
+# once a night and on manual dispatch. Only publishes a commit that has not
+# been published yet.
+#
+# Authenticates via npm trusted publishing (OIDC, id-token: write). No
+# long-lived npm token is stored in CI. Configure Fracital/powerMouse and
+# js2wasm-nightly.yml as a trusted publisher for @sysce/js2wasm on npmjs.com.
+
+name: js2wasm Nightly
+
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: js2wasm-nightly
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.fresh.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Compute nightly version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(node npm/js2wasm/scripts/version.mjs --nightly)"
+          commit="$(node npm/js2wasm/scripts/version.mjs --commit)"
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Not published yet?
+        id: fresh
+        env:
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! versions="$(npm view @sysce/js2wasm versions --json 2>&1)"; then
+            grep -q E404 <<<"$versions" || { echo "$versions"; exit 1; }
+            versions=""
+          fi
+          if grep -q "\.$COMMIT\"" <<<"$versions"; then
+            echo "::notice::$COMMIT is already published for @sysce/js2wasm"
+            echo "publish=false" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build ${{ matrix.platform_key }}
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            platform_key: linux-x64
+            ext: ''
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            platform_key: linux-arm64
+            ext: ''
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            platform_key: darwin-x64
+            ext: ''
+          - target: aarch64-apple-darwin
+            os: macos-15
+            platform_key: darwin-arm64
+            ext: ''
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            platform_key: win32-x64
+            ext: '.exe'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Sync nightly version into Cargo.toml and package.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: node npm/js2wasm/scripts/version.mjs --sync "$VERSION"
+
+      - name: Build js2wasm_cli
+        shell: bash
+        run: cargo build --release --manifest-path rust/js2wasm_cli/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Verify binary version
+        shell: bash
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          got="$("rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}" --version | tr -d '\r')"
+          expected="v20.0.0-js2wasm-${VERSION}"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::binary reported '$got', expected '$expected'"
+            exit 1
+          fi
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p staged
+          cp "rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}" "staged/js2wasm${{ matrix.ext }}"
+
+      - uses: actions/upload-artifact@v4.4.3
+        with:
+          name: js2wasm-${{ matrix.platform_key }}
+          path: staged/js2wasm${{ matrix.ext }}
+          if-no-files-found: error
+
+  publish:
+    name: publish @sysce/js2wasm@nightly
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      # Do not pass registry-url: setup-node writes a placeholder _authToken
+      # into .npmrc that disables OIDC trusted publishing.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Trusted publishing requires npm 11.5.1 or newer.
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@11
+
+      - uses: actions/download-artifact@v4.1.8
+        with:
+          path: artifacts
+
+      - name: Stage binaries and sync version
+        run: |
+          set -euo pipefail
+          node npm/js2wasm/scripts/version.mjs --sync "$VERSION"
+          cp LICENSE npm/js2wasm/LICENSE
+          cp rust/js2wasm_cli/NODE_PARITY.md npm/js2wasm/NODE_PARITY.md
+          node npm/js2wasm/scripts/stage-binary.mjs --target linux-x64 --from artifacts/js2wasm-linux-x64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target linux-arm64 --from artifacts/js2wasm-linux-arm64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target darwin-x64 --from artifacts/js2wasm-darwin-x64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target darwin-arm64 --from artifacts/js2wasm-darwin-arm64/js2wasm
+          node npm/js2wasm/scripts/stage-binary.mjs --target win32-x64 --from artifacts/js2wasm-win32-x64/js2wasm.exe
+
+      - name: Smoke test launcher
+        run: |
+          set -euo pipefail
+          got="$(node npm/js2wasm/bin/js2wasm.js --version)"
+          test "$got" = "v20.0.0-js2wasm-${VERSION}"
+          test "$(node npm/js2wasm/bin/js2wasm.js -p '6 * 7')" = "42"
+
+      - name: Publish @sysce/js2wasm@nightly
+        working-directory: npm/js2wasm
+        run: |
+          set -euo pipefail
+          if npm view "@sysce/js2wasm@${VERSION}" version >/dev/null 2>&1; then
+            echo "@sysce/js2wasm@${VERSION} is already published, skipping"
+            exit 0
+          fi
+          npm publish --provenance --access public --tag nightly
+          echo "::notice::published @sysce/js2wasm@${VERSION}"

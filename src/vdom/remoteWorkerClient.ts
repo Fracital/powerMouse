@@ -1,4 +1,35 @@
+import { encodeWireFrame, WIRE_OP, type WireOpcode } from './WireProtocol';
 import type { PoolWorkerLike, PoolWorkerMessageEvent } from './WorkerPool';
+
+const VALID_WIRE_OPCODES = new Set<number>(Object.values(WIRE_OP));
+
+function containsBinaryData(value: unknown, depth = 0): boolean {
+	if (depth > 8 || !value || typeof value !== 'object') return false;
+	if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+		return true;
+	}
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) {
+			if (containsBinaryData(value[i], depth + 1)) return true;
+		}
+		return false;
+	}
+	const obj = value as Record<string, unknown>;
+	for (const key of Object.keys(obj)) {
+		if (containsBinaryData(obj[key], depth + 1)) return true;
+	}
+	return false;
+}
+
+function resolveWireOpcode(obj: Record<string, unknown>): WireOpcode {
+	if (typeof obj.opcode === 'number' && VALID_WIRE_OPCODES.has(obj.opcode)) {
+		return obj.opcode as WireOpcode;
+	}
+	if (obj.type === 'WS_EVENT') {
+		return WIRE_OP.WS_EVENT;
+	}
+	return WIRE_OP.CUSTOM;
+}
 
 const REMOTE_SESSION_STORAGE_KEY = 'stomp-remote-session-id';
 let fallbackSessionId: string | null = null;
@@ -194,10 +225,23 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 		} else if (candidate && typeof candidate === 'object') {
 			// Skip OffscreenCanvas transfer messages over WebSocket.
 			if ('offscreen' in candidate) return;
-			try {
-				payload = JSON.stringify(candidate);
-			} catch {
-				return;
+			if (containsBinaryData(candidate)) {
+				// Plain objects carrying ArrayBuffer or ArrayBufferView payloads must
+				// use the binary wire encoder; JSON.stringify turns binary fields into {}.
+				try {
+					payload = encodeWireFrame(
+						resolveWireOpcode(candidate as Record<string, unknown>),
+						candidate,
+					);
+				} catch {
+					return;
+				}
+			} else {
+				try {
+					payload = JSON.stringify(candidate);
+				} catch {
+					return;
+				}
 			}
 		} else if (typeof candidate === 'string') {
 			payload = candidate;
@@ -301,7 +345,10 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 		this.errorListeners.clear();
 		this.onmessage = null;
 		this.onerror = null;
-		if (this.ws.readyState === 1 /* OPEN */) {
+		if (
+			this.ws.readyState === 0 /* CONNECTING */ ||
+			this.ws.readyState === 1 /* OPEN */
+		) {
 			try {
 				this.ws.close(1000, 'terminate');
 			} catch {

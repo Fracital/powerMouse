@@ -114,6 +114,7 @@ export interface WasmRuntimeExports {
 	__vdom_get_heap_top: () => number;
 	__vdom_set_heap_top: (ptr: number) => void;
 	__vdom_alloc_str: (byteLen: number) => number;
+	__promise_drain?: () => void;
 }
 
 export interface WasmRuntimeInstance {
@@ -604,6 +605,36 @@ export function createVirtualDomWasmHost(
 					): bigint => {
 						if (!boundExports) return VAL_UNDEF;
 						const name = readUtf8(namePtr, nameLen);
+						if (name === '__js_f64_to_str') {
+							const bitsBuf = new ArrayBuffer(8);
+							const dv = new DataView(bitsBuf);
+							dv.setBigUint64(0, BigInt.asUintN(64, arg0), true);
+							const num = dv.getFloat64(0, true);
+							return boxJsValToWasm(String(num), boundExports);
+						}
+						if (name === '__rw_now_ms') {
+							if (typeof globals.__rw_now_ms === 'function') {
+								const res = (globals.__rw_now_ms as () => unknown)();
+								return boxJsValToWasm(res, boundExports);
+							}
+							return boxJsValToWasm(Date.now(), boundExports);
+						}
+						if (name === '__rw_tz_offset_min') {
+							const bitsBuf = new ArrayBuffer(8);
+							const dv = new DataView(bitsBuf);
+							dv.setBigUint64(0, BigInt.asUintN(64, arg0), true);
+							const ms = dv.getFloat64(0, true);
+							const offMin = Number.isFinite(ms)
+								? new Date(ms).getTimezoneOffset()
+								: new Date().getTimezoneOffset();
+							return boxJsValToWasm(offMin, boundExports);
+						}
+						if (name === '__promise_drain') {
+							if (typeof boundExports.__promise_drain === 'function') {
+								boundExports.__promise_drain();
+							}
+							return VAL_UNDEF;
+						}
 						const fn = globals[name];
 						if (typeof fn !== 'function') return VAL_UNDEF;
 						const a0 = unboxWasmValToJs(
@@ -803,6 +834,9 @@ export function runWasmRuntime(
 
 	const exports = instance.exports as unknown as WasmRuntimeExports;
 	exports.__vdom_main();
+	if (typeof exports.__promise_drain === 'function') {
+		exports.__promise_drain();
+	}
 
 	return makeRuntimeHandle(
 		instance,

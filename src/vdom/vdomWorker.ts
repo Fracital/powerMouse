@@ -10656,7 +10656,9 @@ export class VdomWorkerRuntime {
 		}
 		if (!child) return;
 
-		this.walkInsertedSubtree(child);
+		// During parseHTML, _connectSubtreeNodes emits append post-order for every
+		// descendant, so recursing here re-walks subtrees O(N * depth).
+		this.walkInsertedSubtree(child, this.isParsingHtml);
 	}
 
 	private ensureShadowRootEmitted(sr: VirtualShadowRoot): void {
@@ -10694,7 +10696,10 @@ export class VdomWorkerRuntime {
 		return false;
 	}
 
-	private walkInsertedSubtree(node: VirtualNode): void {
+	private walkInsertedSubtree(
+		node: VirtualNode,
+		skipDescendants = false,
+	): void {
 		if (node instanceof VirtualElement) {
 			if (node.localName === 'iframe') {
 				if (this.isInsideNoscript(node)) {
@@ -10725,14 +10730,18 @@ export class VdomWorkerRuntime {
 			}
 			if (node._shadowRoot) {
 				this.ensureShadowRootEmitted(node._shadowRoot);
-				for (let i = 0; i < node._shadowRoot.childNodes.length; i++) {
-					this.walkInsertedSubtree(node._shadowRoot.childNodes[i]);
+				if (!skipDescendants) {
+					for (let i = 0; i < node._shadowRoot.childNodes.length; i++) {
+						this.walkInsertedSubtree(node._shadowRoot.childNodes[i]);
+					}
 				}
 			}
 		}
 
-		for (let i = 0; i < node.childNodes.length; i++) {
-			this.walkInsertedSubtree(node.childNodes[i]);
+		if (!skipDescendants) {
+			for (let i = 0; i < node.childNodes.length; i++) {
+				this.walkInsertedSubtree(node.childNodes[i]);
+			}
 		}
 	}
 

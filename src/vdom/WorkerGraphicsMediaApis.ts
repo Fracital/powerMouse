@@ -4653,7 +4653,13 @@ function scheduleCanvasFrameFlush(
 	queueMicrotask(() => {
 		canvasFlushPending.delete(canvas);
 		if (isDisposed() || typeof bridge.sendCanvasFrame !== 'function') return;
-		const nId = (canvas as unknown as { nodeId?: unknown }).nodeId;
+		const currentHostEl = canvasHostElementMap.get(canvas) as
+			| { nodeId?: unknown }
+			| undefined;
+		const nId =
+			typeof currentHostEl?.nodeId === 'number' && currentHostEl.nodeId > 0
+				? currentHostEl.nodeId
+				: (canvas as unknown as { nodeId?: unknown }).nodeId;
 		if (typeof nId !== 'number' || !Number.isFinite(nId) || nId <= 0) return;
 		const cw = canvas.width | 0;
 		const ch = canvas.height | 0;
