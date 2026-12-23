@@ -1,3 +1,4 @@
+import { isReply, TRANSFORM_KEY } from '../../rtc/protocol';
 import type {
 	ChannelOptions,
 	CodecCapability,
@@ -17,7 +18,6 @@ import type {
 	WorkerEvent,
 	WorkerMessage,
 } from '../../rtc/protocol';
-import { isReply, TRANSFORM_KEY } from '../../rtc/protocol';
 import { frameRealm, type FrameRealm } from '../encodedFrames';
 import {
 	candidateLine,

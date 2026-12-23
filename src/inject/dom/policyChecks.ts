@@ -35,8 +35,6 @@ import StompURL from '../../StompURL';
 import ProxyModule from '../modules/Proxy';
 import UnrouteModule from '../modules/Unroute';
 import { LazySet, LazyWeakMap } from '../ownCollections';
-import type DocumentClient from './Client';
-import type { JsNote } from './Client';
 import {
 	nativeGetAttribute,
 	nativeQuerySelectorAll,
@@ -44,6 +42,8 @@ import {
 	nativeSetTimeout,
 	nonceOf,
 } from './Client';
+import type DocumentClient from './Client';
+import type { JsNote } from './Client';
 import { nativeGetAttributeNames, nativeNodeType } from './cloneNode';
 import { deferred } from './deferred';
 import { nativeContentWindow, nativeFrameElement } from './longEntryNatives';

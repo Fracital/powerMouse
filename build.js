@@ -17,7 +17,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { context, build as esbuildBuild, formatMessages } from 'esbuild';
+import { build as esbuildBuild, context, formatMessages } from 'esbuild';
 import { rimraf } from 'rimraf';
 import ts from 'typescript';
 import {

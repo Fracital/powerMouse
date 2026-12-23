@@ -54,9 +54,7 @@ import MediaEncryptedModule from './modules/MediaEncrypted';
 import MediaSessionModule from './modules/MediaSession';
 import MediaTaintModule from './modules/MediaTaint';
 import MemoryModule from './modules/Memory';
-import MutationObserverModule, {
-	markerPrefix,
-} from './modules/MutationObserver';
+import MutationObserverModule, { markerPrefix } from './modules/MutationObserver';
 import NavigateModule from './modules/Navigate';
 import NavigationHintModule from './modules/NavigationHint';
 import NavigationTimingModule from './modules/NavigationTiming';

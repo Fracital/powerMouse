@@ -25,8 +25,8 @@ import cloneRawNode, {
 } from './cloneNode';
 import type { DeferredParts } from './deferredParts';
 import type { MarkupContext, ScriptNotes } from './markupMembers';
-import type DOMHooksModule from './modules/DOMHooks';
 import { CustomElement } from './modules/DOMHooks';
+import type DOMHooksModule from './modules/DOMHooks';
 import { stylesheetPIs } from './stylesheetPIs';
 
 type Fn = (...args: any[]) => any;

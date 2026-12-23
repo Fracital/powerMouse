@@ -1,5 +1,6 @@
 import type { IDBPDatabase } from 'idb';
 import { openStoreDB } from '../storeDB';
+import { PERMISSION_ROUTE } from '../transport/messages';
 import type {
 	DeviceGrant,
 	DeviceKind,
@@ -8,7 +9,6 @@ import type {
 	PermissionState,
 	PermissionStates,
 } from '../transport/messages';
-import { PERMISSION_ROUTE } from '../transport/messages';
 import type { HintsDocument } from './clientHints';
 import {
 	DEVICE_GRANTS_DATABASE,
@@ -17,8 +17,8 @@ import {
 	PERMISSIONS_STORE,
 	type JarDB,
 } from './jarDB';
-import type Router from './Router';
 import { json } from './Router';
+import type Router from './Router';
 
 /**
  * Permissions per proxied site (docs/permissions.md). The browser keeps

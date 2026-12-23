@@ -13,8 +13,8 @@
 // the element plays on from what it has.
 import type { IDBPDatabase } from 'idb';
 import { openStoreDB } from '../storeDB';
-import type Router from './Router';
 import { jsonAPI } from './Router';
+import type Router from './Router';
 
 const KEPT = 2048;
 const KEPT_MS = 7 * 24 * 60 * 60 * 1000;

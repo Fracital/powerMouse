@@ -8,8 +8,8 @@
 // kept: a refused stylesheet asked for again is answered with bytes made to
 // fail (REFUSED_FRAGMENT).
 import type { RouteContext } from '../transport/messages';
-import type Router from './Router';
 import { json } from './Router';
+import type Router from './Router';
 
 /** the documents whose import maps are kept, the least recently given first out */
 const MAP_CLIENTS = 256;

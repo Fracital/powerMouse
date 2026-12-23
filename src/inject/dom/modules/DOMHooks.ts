@@ -439,7 +439,7 @@ do it statefully
 
 useAttributes(element => {
 	if(element.hasAttribute('href') && element.hasAttribute('rel')) {
-		
+
 	}
 }, ['rel', 'href']);
 

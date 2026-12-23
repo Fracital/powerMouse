@@ -20,8 +20,8 @@ import { nativeBodyOf, recordResponse } from '../../modules/Fetch';
 import ProxyModule from '../../modules/Proxy';
 import { withStack } from '../../nativeErrors';
 import ServiceWorkerObjects from '../../serviceWorkerObjects';
-import type WorkerClient from '../Client';
 import { getServiceWorkerPort } from '../Client';
+import type WorkerClient from '../Client';
 
 /** an emulated event's lifetime, as ExtendableEvent keeps it */
 interface Extension {

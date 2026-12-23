@@ -18,7 +18,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer as createHttp } from 'node:http';
 import { createServer as createHttps } from 'node:https';
-import { createServer as createNet, connect as netConnect } from 'node:net';
+import { connect as netConnect, createServer as createNet } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { done, launch, ok, PROXY, sleep } from '../lib.mjs';
 

@@ -2,8 +2,8 @@ import { CSP_REPORT } from '../../../transport/messages';
 import Module from '../../Module';
 import ProxyModule, { memberName } from '../../modules/Proxy';
 import { trustTaggedViolations } from '../../violationViews';
-import type DocumentClient from '../Client';
 import { addDocumentOpenListener } from '../Client';
+import type DocumentClient from '../Client';
 import { deferred } from '../deferred';
 import type { ViolationNatives } from '../violations';
 

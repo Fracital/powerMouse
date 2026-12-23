@@ -110,14 +110,6 @@ import {
 	type LoopbackProto,
 	type UnifiedHostRecord,
 } from '../transport/localNetwork';
-import type {
-	HostReload,
-	IdentityChooserRequest,
-	PermissionRequestInfo,
-	RequestRule,
-	SiteArrival,
-	TabLoad,
-} from '../transport/messages';
 import {
 	ACTIVATED,
 	BLOCKER_SERVE,
@@ -165,17 +157,21 @@ import {
 	TRANSPORT_INIT,
 	WORKER_MODULES,
 } from '../transport/messages';
+import type {
+	HostReload,
+	IdentityChooserRequest,
+	PermissionRequestInfo,
+	RequestRule,
+	SiteArrival,
+	TabLoad,
+} from '../transport/messages';
 import RemoteTransport from '../transport/RemoteTransport';
 import { connectionLost } from '../transport/RevivingTransport';
 import { RpcHelper } from '../transport/rpc';
-import serveTransport, {
-	type DecorateHandshake,
-} from '../transport/serveTransport';
+import serveTransport, { type DecorateHandshake } from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
 import StreamTransport from '../transport/StreamTransport';
-import TransparentHttpTransport, {
-	AdSessionTracker,
-} from '../transport/transparentHttp';
+import TransparentHttpTransport, { AdSessionTracker } from '../transport/transparentHttp';
 import {
 	transportLog,
 	watchTransportNotes,

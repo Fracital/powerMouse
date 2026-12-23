@@ -4,8 +4,8 @@
 // (./dom/deferred.ts) made at the first such error, and the worker bundle's
 // own (./accessFailureParts.ts). ErrorMessages keeps the paths that succeed,
 // and without the part throws the error the operation threw.
-import type ErrorMessages from './errorMessages';
 import { messageOf } from './errorMessages';
+import type ErrorMessages from './errorMessages';
 import { printExpression } from './rewriter';
 
 /** a function to spread arguments into, which is nothing of the page's */

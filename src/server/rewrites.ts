@@ -16,8 +16,8 @@ import {
 	type OpenerFacts,
 } from '../coop';
 import {
-	browserPolicy as browserContentPolicy,
 	browserHeaders,
+	browserPolicy as browserContentPolicy,
 	parsePolicies,
 	policyMark,
 	policyNonce,
@@ -152,15 +152,6 @@ import {
 import { refusalBytes } from '../sriDigest';
 import StompURL from '../StompURL';
 import { getDomain, getPublicSuffix } from '../suffix';
-import type {
-	HostReload,
-	IdentityReadMessage,
-	RequestErrorKind,
-	RequestInfo,
-	RequestRule,
-	RouteContext,
-	SiteArrival,
-} from '../transport/messages';
 import {
 	ABORT_HEADER,
 	AWAY_MARKER,
@@ -198,6 +189,15 @@ import {
 	WORKER_REPORT_LOAD,
 	WORKER_SCRIPT_MARKER,
 	XHR_MARKER,
+} from '../transport/messages';
+import type {
+	HostReload,
+	IdentityReadMessage,
+	RequestErrorKind,
+	RequestInfo,
+	RequestRule,
+	RouteContext,
+	SiteArrival,
 } from '../transport/messages';
 import {
 	NETWORK_PARTITION,

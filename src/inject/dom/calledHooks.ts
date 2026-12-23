@@ -24,8 +24,8 @@ import { CALL_WAIT_MS, type CalledSession } from '../../transport/messages';
 import ProxyModule from '../modules/Proxy';
 import { calledFrames } from './calledFrames';
 import { calledNavigation } from './calledNavigation';
-import type DocumentClient from './Client';
 import { addDocumentOpenListener } from './Client';
+import type DocumentClient from './Client';
 
 type Globals = typeof globalThis & Record<string, any>;
 

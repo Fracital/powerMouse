@@ -15,8 +15,8 @@ import {
 } from '../../xmlStylesheet';
 import ProxyModule from '../modules/Proxy';
 import { unrouteURL } from '../modules/Unroute';
-import type DocumentClient from './Client';
 import { runDocumentOpenListeners, setGlobalParsingState } from './Client';
+import type DocumentClient from './Client';
 import cloneRawNode, { nativeAttributes, parseHTML } from './cloneNode';
 import { stripScripts } from './sandbox';
 import { isStylesheetPI, type InstructionNatives } from './stylesheetPIs';

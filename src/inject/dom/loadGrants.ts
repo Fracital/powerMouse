@@ -8,8 +8,8 @@ import {
 	type LoadGrantMessage,
 } from '../../transport/messages';
 import type Client from '../Client';
-import type DocumentClient from './Client';
 import { addDocumentOpenListener } from './Client';
+import type DocumentClient from './Client';
 import { deferred } from './deferred';
 import { seenImageNatives } from './seenImageNatives';
 

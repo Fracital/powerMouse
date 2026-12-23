@@ -4,8 +4,8 @@
 // web_request_api_helpers.cc (ModifyRequestHeadersForAction,
 // ModifyResponseHeadersForAction and the conflicts between them).
 
-import type { IndexedHeader, IndexedTransform } from './indexRule';
 import { REQUEST_APPEND_DELIMITERS } from './indexRule';
+import type { IndexedHeader, IndexedTransform } from './indexRule';
 import type { DnrAction } from './types';
 
 const PATH_ESC_RE = /[ ?#]/g;

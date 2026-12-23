@@ -70,7 +70,7 @@ import {
 } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { createServer as createHttps } from 'node:https';
-import { createServer as createNet, connect as netConnect } from 'node:net';
+import { connect as netConnect, createServer as createNet } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';

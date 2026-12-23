@@ -12,8 +12,8 @@
 // bridge: the worker that just answered the load is running, and has it
 // here. Nothing is kept past the worker: a window has its notes already.
 import { Delivery, KEPT_LOAD, KeptLoad } from '../transport/messages';
-import type Router from './Router';
 import { jsonAPI } from './Router';
+import type Router from './Router';
 
 const KEPT = 4096;
 

@@ -1,8 +1,8 @@
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { LazyMap, LazySet } from '../../ownCollections';
-import type DocumentClient from '../Client';
 import { addDocumentOpenListener } from '../Client';
+import type DocumentClient from '../Client';
 import { Pool } from '../pool';
 import { mainFrameElsewhere } from '../siteWindows';
 

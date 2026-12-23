@@ -15,8 +15,8 @@
 // applyDescriptors), where a frame's markup uses a few names.
 import ProxyModule from '../modules/Proxy';
 import { LazyWeakMap } from '../ownCollections';
-import type DocumentClient from './Client';
 import { nativeGetAttribute } from './Client';
+import type DocumentClient from './Client';
 import { nativeNodeType } from './cloneNode';
 
 const EMPTY: [] = [];

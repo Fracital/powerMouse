@@ -33,7 +33,6 @@ import {
 	hostMatchesLists,
 	suffixHashes,
 } from './domains';
-import type { IndexedRule } from './indexRule';
 import {
 	ELEMENT_IMAGE,
 	ELEMENT_MAIN_FRAME,
@@ -47,6 +46,7 @@ import {
 	PARTY_THIRD,
 	type HeaderCondition,
 } from './indexRule';
+import type { IndexedRule } from './indexRule';
 import { replaceFirst } from './re2';
 import type { DnrAction, DnrRequest, ResourceType } from './types';
 import {

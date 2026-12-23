@@ -9,7 +9,7 @@
 // - WireGuard refuses unproxied fallback without module/bridge
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { done, OUT, ok as rawOk } from '../lib.mjs';
+import { done, ok as rawOk, OUT } from '../lib.mjs';
 
 const ok = (cond, name) => rawOk(name, cond);
 

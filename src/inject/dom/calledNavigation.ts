@@ -33,8 +33,8 @@ import type { CalledSession } from '../../transport/messages';
 import ProxyModule from '../modules/Proxy';
 import { unrouteURL } from '../modules/Unroute';
 import { withStack } from '../nativeErrors';
-import type DocumentClient from './Client';
 import { addDocumentOpenListener } from './Client';
+import type DocumentClient from './Client';
 import { destinationURL } from './freshContext';
 import { sourcePolicy } from './sourcePolicy';
 

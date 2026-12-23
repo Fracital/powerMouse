@@ -49,8 +49,8 @@ import {
 } from '../../transport/messages';
 import ProxyModule from '../modules/Proxy';
 import { scopePrefix } from '../modules/Unroute';
-import type DocumentClient from './Client';
 import { addDocumentOpenListener } from './Client';
+import type DocumentClient from './Client';
 import { frameWindow } from './freshContext';
 import { nativeElement } from './modules/DOMHooks';
 

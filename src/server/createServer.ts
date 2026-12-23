@@ -23,12 +23,12 @@ import { isDocumentKind, parseRoutedURL, proxyOrigins } from '../routeURL';
 import StompURL from '../StompURL';
 import { openStoreDB } from '../storeDB';
 import { getPublicSuffix } from '../suffix';
+import { ECHO_ROUTE, SEALER_ROUTE, SEALER_SOURCE } from '../transport/messages';
 import type {
 	HostReload,
 	RequestInfo,
 	RequestRule,
 } from '../transport/messages';
-import { ECHO_ROUTE, SEALER_ROUTE, SEALER_SOURCE } from '../transport/messages';
 import { networkPartitionName } from '../transport/networkPartition';
 import {
 	contextText,

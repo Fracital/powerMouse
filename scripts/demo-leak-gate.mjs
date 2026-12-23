@@ -136,6 +136,9 @@ const check = spawnSync(
 	[
 		'--check',
 		'-v',
+		// CSS minification already ran in build-demo-site.mjs (and we scan CSS directly above);
+		// estrogen --check reports already-minified main.css/embed.css as unprotected without this.
+		'--no-minify-css',
 		'--canary',
 		canaryFile,
 		'--config',

@@ -15,7 +15,6 @@ import type {
 	WebSocketDataType,
 } from '@mercuryworkshop/proxy-transports';
 import {
-	WispClient as BaseWispClient,
 	CLOSE_BAD_VERSION as HW_CLOSE_BAD_VERSION,
 	CLOSE_BLOCKED as HW_CLOSE_BLOCKED,
 	CLOSE_NET_ERR as HW_CLOSE_NET_ERR,
@@ -39,6 +38,7 @@ import {
 	WISP_CREDIT as HW_WISP_CREDIT,
 	WISP_DATA as HW_WISP_DATA,
 	WISP_INFO as HW_WISP_INFO,
+	WispClient as BaseWispClient,
 } from 'holywisp/client';
 import {
 	compileDomainMatcher as baseCompileDomainMatcher,
