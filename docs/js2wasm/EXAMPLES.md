@@ -10,7 +10,18 @@ const b = 0.1 + 0.2;
 const ok = a === 42;
 const empty = null;
 let unset;
-console.log("int:", a, "float:", b, "bool:", ok, "null:", empty, "undef:", unset);
+console.log(
+	'int:',
+	a,
+	'float:',
+	b,
+	'bool:',
+	ok,
+	'null:',
+	empty,
+	'undef:',
+	unset,
+);
 ```
 
 Line by line:
@@ -36,15 +47,18 @@ int: 42 float: 0.3 bool: true null: null undef: undefined
 In `js2wasm`, string primitives carry `.length`, `+` concatenation, and template literals directly in WASM linear memory (`HEAP_TAG_STR`). For byte-level search, encoding conversion, and multi-byte UTF-8 streaming, use `Buffer` and `node:string_decoder`.
 
 ```js
-const name = "js2wasm";
+const name = 'js2wasm';
 const msg = `hello, ${name}!`;
-console.log("msg:", msg, "len:", msg.length);
-const buf = Buffer.from(msg, "utf8");
-console.log("hex:", Buffer.toString(buf, "hex"));
-console.log("indexOf wasm:", Buffer.indexOf(buf, "wasm", 0));
-const sd = require("node:string_decoder");
-const dec = sd.create("utf8");
-console.log("decoded:", sd.write(dec, [0xf0, 0x9f]) + sd.write(dec, [0x92, 0x9c]) + sd.end(dec));
+console.log('msg:', msg, 'len:', msg.length);
+const buf = Buffer.from(msg, 'utf8');
+console.log('hex:', Buffer.toString(buf, 'hex'));
+console.log('indexOf wasm:', Buffer.indexOf(buf, 'wasm', 0));
+const sd = require('node:string_decoder');
+const dec = sd.create('utf8');
+console.log(
+	'decoded:',
+	sd.write(dec, [0xf0, 0x9f]) + sd.write(dec, [0x92, 0x9c]) + sd.end(dec),
+);
 ```
 
 Line by line:
@@ -67,11 +81,11 @@ decoded: 💜
 
 ```js
 function makeCounter(start) {
-  let n = start;
-  return function(step) {
-    n = n + step;
-    return n;
-  };
+	let n = start;
+	return function (step) {
+		n = n + step;
+		return n;
+	};
 }
 const inc = makeCounter(10);
 console.log(inc(1), inc(5), inc(26));
@@ -94,13 +108,13 @@ Real output:
 Create `math_helper.js`:
 
 ```js
-module.exports = { base: 40, label: "from-local-cjs" };
+module.exports = { base: 40, label: 'from-local-cjs' };
 ```
 
 Create `config.json`:
 
 ```json
-{"engine": "js2wasm", "version": "0.6.9"}
+{ "engine": "js2wasm", "version": "0.6.9" }
 ```
 
 Create `main_req.js`:
@@ -108,8 +122,8 @@ Create `main_req.js`:
 ```js
 const helper = require('./math_helper');
 const cfg = require('./config.json');
-console.log("label:", helper.label, "sum:", helper.base + 2);
-console.log("engine:", cfg.engine, "version:", cfg.version);
+console.log('label:', helper.label, 'sum:', helper.base + 2);
+console.log('engine:', cfg.engine, 'version:', cfg.version);
 ```
 
 Line by line:
@@ -131,14 +145,16 @@ engine: js2wasm version: 0.6.9
 ## 5. `node:fs` sync and async
 
 ```js
-const fs = require("node:fs");
-fs.writeFileSync("demo.txt", "line1\nline2\n");
-const text = fs.readFileSync("demo.txt", "utf8");
-const st = fs.statSync("demo.txt");
-console.log("sync size:", st.size, "exists:", fs.existsSync("demo.txt"));
-fs.readFile("demo.txt", "utf8", (err, data) => console.log("async err:", err, "bytes:", data.length));
-fs.unlinkSync("demo.txt");
-console.log("after unlink:", fs.existsSync("demo.txt"));
+const fs = require('node:fs');
+fs.writeFileSync('demo.txt', 'line1\nline2\n');
+const text = fs.readFileSync('demo.txt', 'utf8');
+const st = fs.statSync('demo.txt');
+console.log('sync size:', st.size, 'exists:', fs.existsSync('demo.txt'));
+fs.readFile('demo.txt', 'utf8', (err, data) =>
+	console.log('async err:', err, 'bytes:', data.length),
+);
+fs.unlinkSync('demo.txt');
+console.log('after unlink:', fs.existsSync('demo.txt'));
 ```
 
 Line by line:
@@ -157,13 +173,13 @@ async err: null bytes: 12
 ## 6. `node:path`
 
 ```js
-const path = require("node:path");
-const full = path.join("/srv", "app", "..", "js2wasm", "index.js");
-console.log("join:", full);
-console.log("dirname:", path.dirname(full));
-console.log("basename:", path.basename(full, ".js"));
-console.log("extname:", path.extname(full));
-console.log("relative:", path.relative("/srv/js2wasm", "/srv/docs/README.md"));
+const path = require('node:path');
+const full = path.join('/srv', 'app', '..', 'js2wasm', 'index.js');
+console.log('join:', full);
+console.log('dirname:', path.dirname(full));
+console.log('basename:', path.basename(full, '.js'));
+console.log('extname:', path.extname(full));
+console.log('relative:', path.relative('/srv/js2wasm', '/srv/docs/README.md'));
 ```
 
 Line by line:
@@ -184,16 +200,21 @@ relative: ../docs/README.md
 ## 7. `node:crypto` hashing and AES-CBC / AES-256-GCM
 
 ```js
-const crypto = require("node:crypto");
-console.log("sha256:", crypto.hash("sha256", "hello", "hex"));
-console.log("hmac:", crypto.hmac("sha256", "key", "hello", "hex"));
+const crypto = require('node:crypto');
+console.log('sha256:', crypto.hash('sha256', 'hello', 'hex'));
+console.log('hmac:', crypto.hmac('sha256', 'key', 'hello', 'hex'));
 
-const key128 = Buffer.from("000102030405060708090a0b0c0d0e0f", "hex");
-const iv = Buffer.from("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", "hex");
-const ct128 = crypto.createCipheriv("aes-128-cbc", key128, iv, "hello js2wasm aes!");
-console.log("ct_hex:", Buffer.toString(ct128, "hex"));
-const pt128 = crypto.createDecipheriv("aes-128-cbc", key128, iv, ct128);
-console.log("pt:", Buffer.toString(pt128, "utf8"));
+const key128 = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
+const iv = Buffer.from('a0a1a2a3a4a5a6a7a8a9aaabacadaeaf', 'hex');
+const ct128 = crypto.createCipheriv(
+	'aes-128-cbc',
+	key128,
+	iv,
+	'hello js2wasm aes!',
+);
+console.log('ct_hex:', Buffer.toString(ct128, 'hex'));
+const pt128 = crypto.createDecipheriv('aes-128-cbc', key128, iv, ct128);
+console.log('pt:', Buffer.toString(pt128, 'utf8'));
 ```
 
 Line by line:
@@ -222,10 +243,14 @@ aes256_pt: hello js2wasm aes!
 ## 8. `node:child_process`
 
 ```js
-const cp = require("node:child_process");
-const res = cp.spawnSync("/bin/echo", ["hello", "from", "spawnSync"], { encoding: "utf8" });
-console.log("status:", res.status, "stdout:", res.stdout);
-cp.exec("/bin/echo hello-from-exec", (err, stdout) => console.log("exec err:", err, "out:", stdout));
+const cp = require('node:child_process');
+const res = cp.spawnSync('/bin/echo', ['hello', 'from', 'spawnSync'], {
+	encoding: 'utf8',
+});
+console.log('status:', res.status, 'stdout:', res.stdout);
+cp.exec('/bin/echo hello-from-exec', (err, stdout) =>
+	console.log('exec err:', err, 'out:', stdout),
+);
 ```
 
 Line by line:
@@ -245,14 +270,14 @@ exec err: null out: hello-from-exec
 ## 9. `node:events`
 
 ```js
-const events = require("node:events");
+const events = require('node:events');
 const em = events.create();
-events.on(em, "tick", (v) => console.log("on tick:", v));
-events.once(em, "tick", (v) => console.log("once tick:", v));
-console.log("count before:", events.listenerCount(em, "tick"));
-events.emit(em, "tick", "first");
-events.emit(em, "tick", "second");
-console.log("count after:", events.listenerCount(em, "tick"));
+events.on(em, 'tick', (v) => console.log('on tick:', v));
+events.once(em, 'tick', (v) => console.log('once tick:', v));
+console.log('count before:', events.listenerCount(em, 'tick'));
+events.emit(em, 'tick', 'first');
+events.emit(em, 'tick', 'second');
+console.log('count after:', events.listenerCount(em, 'tick'));
 ```
 
 Line by line:
@@ -274,13 +299,13 @@ on tick: second
 ## 10. `node:vm` with a sandboxed context
 
 ```js
-const vm = require("node:vm");
+const vm = require('node:vm');
 const ctx = vm.createContext({ base: 40 });
-const r1 = vm.runInContext("base + 2", ctx, "calc.js");
-const r2 = vm.runInNewContext("x * 6", { x: 7 }, "new.js");
-const sc = vm.createScript("base * 2", "double.js");
+const r1 = vm.runInContext('base + 2', ctx, 'calc.js');
+const r2 = vm.runInNewContext('x * 6', { x: 7 }, 'new.js');
+const sc = vm.createScript('base * 2', 'double.js');
 const r3 = vm.scriptRunInContext(sc, ctx);
-console.log("isContext:", vm.isContext(ctx), "r1:", r1, "r2:", r2, "r3:", r3);
+console.log('isContext:', vm.isContext(ctx), 'r1:', r1, 'r2:', r2, 'r3:', r3);
 ```
 
 Line by line:
@@ -298,15 +323,15 @@ isContext: true r1: 42 r2: 42 r3: 80
 ## 11. `node:worker_threads`
 
 ```js
-const wt = require("node:worker_threads");
-console.log("isMainThread:", wt.isMainThread(), "threadId:", wt.threadId());
+const wt = require('node:worker_threads');
+console.log('isMainThread:', wt.isMainThread(), 'threadId:', wt.threadId());
 const ch = wt.createChannel();
-wt.postMessage(ch.port1, "ping-from-main");
+wt.postMessage(ch.port1, 'ping-from-main');
 const msg = wt.receiveMessageOnPort(ch.port2);
-console.log("channel msg:", msg.message);
-const wid = wt.spawnWorker("6 * 7");
+console.log('channel msg:', msg.message);
+const wid = wt.spawnWorker('6 * 7');
 const out = wt.joinWorker(wid);
-console.log("worker result:", out);
+console.log('worker result:', out);
 ```
 
 Line by line:
@@ -330,9 +355,9 @@ worker result: 42
 Client call from JS against a local HTTP/1.1 server listening on `127.0.0.1:<port>`:
 
 ```js
-const http = require("node:http");
-const res = http.get("http://127.0.0.1:42207/ping");
-console.log("status:", res.statusCode, "body:", res.body);
+const http = require('node:http');
+const res = http.get('http://127.0.0.1:42207/ping');
+console.log('status:', res.statusCode, 'body:', res.body);
 ```
 
 Real output (tested against a live loopback HTTP/1.1 server responding `hello from GET /ping`):
@@ -386,8 +411,8 @@ Real output:
 Create `hello.js`:
 
 ```js
-const who = "world";
-console.log("hello, " + who + "!");
+const who = 'world';
+console.log('hello, ' + who + '!');
 ```
 
 Run with `js2wasm run` (or `js2wasm hello.js`) and evaluate inline expressions with `-p`:

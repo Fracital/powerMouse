@@ -4,7 +4,6 @@
 // stdio, forwarding argv and the exit code.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-
 import {
 	LauncherLoopError,
 	MissingBinaryError,
@@ -15,7 +14,10 @@ let target;
 try {
 	target = resolveLaunchTarget(fileURLToPath(import.meta.url));
 } catch (error) {
-	if (error instanceof MissingBinaryError || error instanceof LauncherLoopError) {
+	if (
+		error instanceof MissingBinaryError ||
+		error instanceof LauncherLoopError
+	) {
 		process.stderr.write(`${error.message}\n`);
 		process.exit(1);
 	}

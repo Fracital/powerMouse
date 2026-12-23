@@ -7,11 +7,10 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
 import {
-	SUPPORTED_TARGETS,
 	binFilename,
 	bundledTargets,
+	SUPPORTED_TARGETS,
 } from '../lib/resolve-binary.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));

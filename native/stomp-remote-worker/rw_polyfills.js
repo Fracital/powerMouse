@@ -114,14 +114,11 @@
 					);
 				}
 				const ac = new g.AbortController();
-				g.setTimeout(
-					() => {
-						ac.abort(
-							new g.DOMException('The operation timed out.', 'TimeoutError'),
-						);
-					},
-					Math.floor(n),
-				);
+				g.setTimeout(() => {
+					ac.abort(
+						new g.DOMException('The operation timed out.', 'TimeoutError'),
+					);
+				}, Math.floor(n));
 				return ac.signal;
 			};
 		}
@@ -163,10 +160,7 @@
 					);
 				}
 				if (listener === null || listener === undefined) return;
-				if (
-					typeof listener !== 'function' &&
-					typeof listener !== 'object'
-				) {
+				if (typeof listener !== 'function' && typeof listener !== 'object') {
 					throw new TypeError(
 						"Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not an object or function.",
 					);
@@ -796,7 +790,9 @@
 		g.File = class File extends g.Blob {
 			constructor(bits, name, options = {}) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to construct 'File': 2 arguments required.");
+					throw new TypeError(
+						"Failed to construct 'File': 2 arguments required.",
+					);
 				}
 				super(bits, options);
 				this.name = String(name);
@@ -816,7 +812,9 @@
 			}
 			append(name, value, filename) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'append' on 'FormData': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'append' on 'FormData': 2 arguments required.",
+					);
 				}
 				const k = String(name);
 				if (value instanceof g.Blob) {
@@ -836,7 +834,9 @@
 			}
 			set(name, value, filename) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'set' on 'FormData': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'set' on 'FormData': 2 arguments required.",
+					);
 				}
 				const k = String(name);
 				this.delete(k);
@@ -844,14 +844,18 @@
 			}
 			delete(name) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'delete' on 'FormData': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'delete' on 'FormData': 1 argument required.",
+					);
 				}
 				const k = String(name);
 				this._e = this._e.filter((p) => p[0] !== k);
 			}
 			get(name) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'get' on 'FormData': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'get' on 'FormData': 1 argument required.",
+					);
 				}
 				const k = String(name);
 				const f = this._e.find((p) => p[0] === k);
@@ -859,14 +863,18 @@
 			}
 			getAll(name) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'getAll' on 'FormData': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'getAll' on 'FormData': 1 argument required.",
+					);
 				}
 				const k = String(name);
 				return this._e.filter((p) => p[0] === k).map((p) => p[1]);
 			}
 			has(name) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'has' on 'FormData': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'has' on 'FormData': 1 argument required.",
+					);
 				}
 				const k = String(name);
 				return this._e.some((p) => p[0] === k);
@@ -1423,7 +1431,11 @@
 			EvalError,
 		};
 		g.structuredClone = function structuredClone(value, options) {
-			if (options !== undefined && options !== null && typeof options !== 'object') {
+			if (
+				options !== undefined &&
+				options !== null &&
+				typeof options !== 'object'
+			) {
 				throw new TypeError(
 					"Failed to execute 'structuredClone': parameter 2 is not an object.",
 				);
@@ -1439,7 +1451,10 @@
 				}
 				const seenTx = new Set();
 				for (const item of options.transfer) {
-					if (!(item instanceof ArrayBuffer) && !(g.MessagePort && item instanceof g.MessagePort)) {
+					if (
+						!(item instanceof ArrayBuffer) &&
+						!(g.MessagePort && item instanceof g.MessagePort)
+					) {
 						throw new g.DOMException(
 							'Value in transfer list is not transferable.',
 							'DataCloneError',
@@ -1463,7 +1478,12 @@
 			function clone(v) {
 				if (v === null || v === undefined) return v;
 				const t = typeof v;
-				if (t === 'boolean' || t === 'number' || t === 'string' || t === 'bigint') {
+				if (
+					t === 'boolean' ||
+					t === 'number' ||
+					t === 'string' ||
+					t === 'bigint'
+				) {
 					return v;
 				}
 				if (t === 'function' || t === 'symbol') {
@@ -1617,7 +1637,9 @@
 			}
 			postMessage(data) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'postMessage' on 'MessagePort': 1 argument required.",
+					);
 				}
 				if (this._closed || !this._other || this._other._closed) return;
 				const target = this._other;
@@ -1646,7 +1668,9 @@
 		g.BroadcastChannel = class BroadcastChannel extends g.EventTarget {
 			constructor(name) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required.");
+					throw new TypeError(
+						"Failed to construct 'BroadcastChannel': 1 argument required.",
+					);
 				}
 				super();
 				this.name = String(name);
@@ -1662,7 +1686,9 @@
 			}
 			postMessage(data) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'postMessage' on 'BroadcastChannel': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'postMessage' on 'BroadcastChannel': 1 argument required.",
+					);
 				}
 				if (this._closed)
 					throw new g.DOMException('Channel is closed', 'InvalidStateError');
@@ -2224,7 +2250,9 @@
 			}
 			key(index) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'key' on 'Storage': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'key' on 'Storage': 1 argument required.",
+					);
 				}
 				const idx = Number(index) >>> 0;
 				const keys = hostStorageKeys(activeStorageOrigin(), this._isSession);
@@ -2232,10 +2260,16 @@
 			}
 			getItem(key) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'getItem' on 'Storage': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'getItem' on 'Storage': 1 argument required.",
+					);
 				}
 				try {
-					const v = __rw_storage_get(activeStorageOrigin(), String(key), this._isSession);
+					const v = __rw_storage_get(
+						activeStorageOrigin(),
+						String(key),
+						this._isSession,
+					);
 					return v === undefined || v === null ? null : String(v);
 				} catch {
 					return null;
@@ -2243,16 +2277,29 @@
 			}
 			setItem(key, value) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'setItem' on 'Storage': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'setItem' on 'Storage': 2 arguments required.",
+					);
 				}
-				__rw_storage_set(activeStorageOrigin(), String(key), String(value), this._isSession);
+				__rw_storage_set(
+					activeStorageOrigin(),
+					String(key),
+					String(value),
+					this._isSession,
+				);
 			}
 			removeItem(key) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'removeItem' on 'Storage': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'removeItem' on 'Storage': 1 argument required.",
+					);
 				}
 				try {
-					__rw_storage_remove(activeStorageOrigin(), String(key), this._isSession);
+					__rw_storage_remove(
+						activeStorageOrigin(),
+						String(key),
+						this._isSession,
+					);
 				} catch {
 					// Ignore if host hook unavailable.
 				}
@@ -2321,14 +2368,18 @@
 			}
 			assign(url) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'assign' on 'Location': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'assign' on 'Location': 1 argument required.",
+					);
 				}
 				const resolved = new g.URL(String(url), this.href).href;
 				if (g.__rw_state) g.__rw_state.navigate(resolved, false);
 			}
 			replace(url) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'replace' on 'Location': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'replace' on 'Location': 1 argument required.",
+					);
 				}
 				const resolved = new g.URL(String(url), this.href).href;
 				if (g.__rw_state) g.__rw_state.navigate(resolved, true);
@@ -2385,7 +2436,9 @@
 			}
 			pushState(data, _unused, url) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'pushState' on 'History': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'pushState' on 'History': 2 arguments required.",
+					);
 				}
 				const cloned = g.structuredClone(data);
 				const nextUrl = this._resolveSameOriginUrl(url);
@@ -2396,7 +2449,9 @@
 			}
 			replaceState(data, _unused, url) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'replaceState' on 'History': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'replaceState' on 'History': 2 arguments required.",
+					);
 				}
 				const cloned = g.structuredClone(data);
 				const nextUrl = this._resolveSameOriginUrl(url);
@@ -2434,7 +2489,9 @@
 		if (g.__rw_state) {
 			g.__rw_state.onUrlChange = (url) => {
 				if (g.history._entries[g.history._index]) {
-					g.history._entries[g.history._index].url = String(url || 'about:blank');
+					g.history._entries[g.history._index].url = String(
+						url || 'about:blank',
+					);
 				}
 			};
 		}
@@ -2506,7 +2563,8 @@
 				const vp = readRealViewport();
 				return {
 					angle: 0,
-					type: vp.width >= vp.height ? 'landscape-primary' : 'portrait-primary',
+					type:
+						vp.width >= vp.height ? 'landscape-primary' : 'portrait-primary',
 					onchange: null,
 				};
 			}
@@ -2546,7 +2604,9 @@
 			};
 		}
 		function parseCssLenPx(raw) {
-			const m = String(raw).trim().match(/^(-?\d+(?:\.\d+)?)(px|em|rem|vw|vh)?$/i);
+			const m = String(raw)
+				.trim()
+				.match(/^(-?\d+(?:\.\d+)?)(px|em|rem|vw|vh)?$/i);
 			if (!m) return NaN;
 			const v = Number(m[1]);
 			const u = (m[2] || 'px').toLowerCase();
@@ -2558,7 +2618,9 @@
 			return v;
 		}
 		function parseRatio(raw) {
-			const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+			const m = String(raw)
+				.trim()
+				.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
 			if (m) {
 				const den = Number(m[2]);
 				return den > 0 ? Number(m[1]) / den : NaN;
@@ -2609,12 +2671,18 @@
 			if (feat === 'orientation') {
 				return val === (vp.width >= vp.height ? 'landscape' : 'portrait');
 			}
-			if (feat === 'min-aspect-ratio') return vp.width / vp.height >= parseRatio(val);
-			if (feat === 'max-aspect-ratio') return vp.width / vp.height <= parseRatio(val);
+			if (feat === 'min-aspect-ratio')
+				return vp.width / vp.height >= parseRatio(val);
+			if (feat === 'max-aspect-ratio')
+				return vp.width / vp.height <= parseRatio(val);
 			if (feat === 'aspect-ratio') {
 				return Math.abs(vp.width / vp.height - parseRatio(val)) < 1e-4;
 			}
-			if (feat === 'min-resolution' || feat === 'max-resolution' || feat === 'resolution') {
+			if (
+				feat === 'min-resolution' ||
+				feat === 'max-resolution' ||
+				feat === 'resolution'
+			) {
 				const rm = val.match(/^(\d+(?:\.\d+)?)(dppx|x|dpi)$/);
 				if (!rm) return false;
 				const dppx = rm[2] === 'dpi' ? Number(rm[1]) / 96 : Number(rm[1]);
@@ -2689,7 +2757,9 @@
 		g.MediaQueryList = MediaQueryList;
 		g.matchMedia = function matchMedia(query) {
 			if (arguments.length < 1) {
-				throw new TypeError("Failed to execute 'matchMedia': 1 argument required.");
+				throw new TypeError(
+					"Failed to execute 'matchMedia': 1 argument required.",
+				);
 			}
 			return new MediaQueryList(String(query));
 		};
@@ -2716,7 +2786,9 @@
 		let nextRafId = 1;
 		const rafCbs = new Map();
 		g.__rw_on_raf = (nowMs, ids) => {
-			const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : g.performance.now();
+			const ts = Number.isFinite(Number(nowMs))
+				? Number(nowMs)
+				: g.performance.now();
 			const list = Array.isArray(ids) ? ids : [...rafCbs.keys()];
 			for (const id of list) {
 				const cb = rafCbs.get(id);
@@ -2829,8 +2901,10 @@
 			} else if (type === 'message') {
 				let payload = data;
 				if (isBinary) {
-					const u8 = data instanceof Uint8Array ? data : new Uint8Array(data || []);
-					payload = ws.binaryType === 'arraybuffer' ? u8.buffer : new g.Blob([u8]);
+					const u8 =
+						data instanceof Uint8Array ? data : new Uint8Array(data || []);
+					payload =
+						ws.binaryType === 'arraybuffer' ? u8.buffer : new g.Blob([u8]);
 				}
 				const ev = new g.MessageEvent('message', {
 					data: payload,
@@ -2857,14 +2931,19 @@
 		class WebSocket extends g.EventTarget {
 			constructor(url, protocols) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to construct 'WebSocket': 1 argument required.");
+					throw new TypeError(
+						"Failed to construct 'WebSocket': 1 argument required.",
+					);
 				}
 				super();
 				let parsed;
 				try {
 					parsed = new g.URL(String(url));
 				} catch {
-					throw new g.DOMException(`Invalid WebSocket URL: ${url}`, 'SyntaxError');
+					throw new g.DOMException(
+						`Invalid WebSocket URL: ${url}`,
+						'SyntaxError',
+					);
 				}
 				if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
 					throw new g.DOMException(
@@ -2885,7 +2964,11 @@
 						: [String(protocols)];
 					const seen = new Set();
 					for (const p of protoList) {
-						if (!p || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p) || seen.has(p)) {
+						if (
+							!p ||
+							!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p) ||
+							seen.has(p)
+						) {
 							throw new g.DOMException(
 								`Invalid or duplicate subprotocol: '${p}'`,
 								'SyntaxError',
@@ -2921,7 +3004,9 @@
 			}
 			send(data) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'send' on 'WebSocket': 1 argument required.",
+					);
 				}
 				if (this.readyState === 0) {
 					throw new g.DOMException(
@@ -2944,7 +3029,11 @@
 					} else if (isArrayLikeByteView(data)) {
 						__rw_ws_send(this._id, true, toU8(data));
 					} else if (data instanceof g.Blob) {
-						__rw_ws_send(this._id, true, data._u8 ? data._u8.slice() : new Uint8Array(0));
+						__rw_ws_send(
+							this._id,
+							true,
+							data._u8 ? data._u8.slice() : new Uint8Array(0),
+						);
 					} else {
 						__rw_ws_send(this._id, false, String(data));
 					}
@@ -3010,7 +3099,9 @@
 				if (typeof w.onmessage === 'function') w.onmessage(ev);
 				w.dispatchEvent(ev);
 			} else if (type === 'error') {
-				const ev = new g.ErrorEvent('error', { message: String(payloadJson || 'Worker error') });
+				const ev = new g.ErrorEvent('error', {
+					message: String(payloadJson || 'Worker error'),
+				});
 				if (typeof w.onerror === 'function') w.onerror(ev);
 				w.dispatchEvent(ev);
 			}
@@ -3018,7 +3109,9 @@
 		class Worker extends g.EventTarget {
 			constructor(scriptURL, options = {}) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to construct 'Worker': 1 argument required.");
+					throw new TypeError(
+						"Failed to construct 'Worker': 1 argument required.",
+					);
 				}
 				super();
 				const resolved = new g.URL(String(scriptURL), g.location.href).href;
@@ -3030,7 +3123,10 @@
 				this._name = String((options && options.name) || '');
 				workerMap.set(this._id, this);
 				let inlineCode = '';
-				if (resolved.startsWith('blob:') && typeof g.__rw_get_blob_url === 'function') {
+				if (
+					resolved.startsWith('blob:') &&
+					typeof g.__rw_get_blob_url === 'function'
+				) {
 					const blob = g.__rw_get_blob_url(resolved);
 					if (blob && blob._u8) inlineCode = dec.decode(blob._u8);
 				}
@@ -3042,7 +3138,9 @@
 			}
 			postMessage(message) {
 				if (arguments.length < 1) {
-					throw new TypeError("Failed to execute 'postMessage' on 'Worker': 1 argument required.");
+					throw new TypeError(
+						"Failed to execute 'postMessage' on 'Worker': 1 argument required.",
+					);
 				}
 				if (this._terminated) return;
 				const cloned = g.structuredClone(message);
@@ -3108,7 +3206,9 @@
 			}
 			open(method, url, async = true) {
 				if (arguments.length < 2) {
-					throw new TypeError("Failed to execute 'open' on 'XMLHttpRequest': 2 arguments required.");
+					throw new TypeError(
+						"Failed to execute 'open' on 'XMLHttpRequest': 2 arguments required.",
+					);
 				}
 				if (async === false) {
 					throw new g.DOMException(
@@ -3118,7 +3218,10 @@
 				}
 				const m = String(method).toUpperCase();
 				if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(m)) {
-					throw new g.DOMException(`Invalid HTTP method: ${method}`, 'SyntaxError');
+					throw new g.DOMException(
+						`Invalid HTTP method: ${method}`,
+						'SyntaxError',
+					);
 				}
 				this._method = m;
 				this._url = new g.URL(String(url), g.location.href).href;
@@ -3211,7 +3314,12 @@
 					method: this._method,
 					headers: this._reqHeaders,
 				};
-				if (body !== null && body !== undefined && this._method !== 'GET' && this._method !== 'HEAD') {
+				if (
+					body !== null &&
+					body !== undefined &&
+					this._method !== 'GET' &&
+					this._method !== 'HEAD'
+				) {
 					init.body = body;
 				}
 				g.fetch(this._url, init)
@@ -3235,7 +3343,10 @@
 							this.response = buf;
 						} else if (this.responseType === 'blob') {
 							this.response = new g.Blob([u8], {
-								type: this._overrideMime || this._resHeaders.get('content-type') || '',
+								type:
+									this._overrideMime ||
+									this._resHeaders.get('content-type') ||
+									'',
 							});
 						} else if (this.responseType === 'json') {
 							try {
@@ -3255,8 +3366,22 @@
 							total,
 						});
 						this._fire('progress', pe);
-						this._fire('load', new g.ProgressEvent('load', { lengthComputable: total > 0, loaded: total, total }));
-						this._fire('loadend', new g.ProgressEvent('loadend', { lengthComputable: total > 0, loaded: total, total }));
+						this._fire(
+							'load',
+							new g.ProgressEvent('load', {
+								lengthComputable: total > 0,
+								loaded: total,
+								total,
+							}),
+						);
+						this._fire(
+							'loadend',
+							new g.ProgressEvent('loadend', {
+								lengthComputable: total > 0,
+								loaded: total,
+								total,
+							}),
+						);
 					})
 					.catch(() => {
 						if (this._aborted) return;
@@ -3287,18 +3412,16 @@
 	/* ---- ES2020 Atomics (honest on ArrayBuffer integer TypedArrays; wait/notify throw TypeError) ---- */
 	if (typeof g.Atomics !== 'object' || !g.Atomics) {
 		function assertAtomicIntArray(ta) {
-			if (
-				!(
-					ta instanceof Int8Array ||
-					ta instanceof Uint8Array ||
-					ta instanceof Int16Array ||
-					ta instanceof Uint16Array ||
-					ta instanceof Int32Array ||
-					ta instanceof Uint32Array ||
-					(typeof BigInt64Array === 'function' && ta instanceof BigInt64Array) ||
-					(typeof BigUint64Array === 'function' && ta instanceof BigUint64Array)
-				)
-			) {
+			if (!(
+				ta instanceof Int8Array ||
+				ta instanceof Uint8Array ||
+				ta instanceof Int16Array ||
+				ta instanceof Uint16Array ||
+				ta instanceof Int32Array ||
+				ta instanceof Uint32Array ||
+				(typeof BigInt64Array === 'function' && ta instanceof BigInt64Array) ||
+				(typeof BigUint64Array === 'function' && ta instanceof BigUint64Array)
+			)) {
 				throw new TypeError(
 					'Atomics operation requires an integer TypedArray (not Uint8ClampedArray or Float array).',
 				);
@@ -3306,8 +3429,15 @@
 		}
 		function assertAtomicIndex(ta, index) {
 			const i = Number(index);
-			if (!Number.isFinite(i) || i < 0 || Math.trunc(i) !== i || i >= ta.length) {
-				throw new RangeError(`Atomics index ${index} out of bounds for length ${ta.length}`);
+			if (
+				!Number.isFinite(i) ||
+				i < 0 ||
+				Math.trunc(i) !== i ||
+				i >= ta.length
+			) {
+				throw new RangeError(
+					`Atomics index ${index} out of bounds for length ${ta.length}`,
+				);
 			}
 			return i;
 		}

@@ -9,12 +9,14 @@ No edits to `lib.rs`, `stdlib.rs`, or `js2wasm_runner` are required.
 ## Hunk 1: Declare `mod async_gen` in `compiler.rs` (after line 21)
 
 Current:
+
 ```rust
 #[path = "compiler_w3.rs"]
 mod compiler_w3;
 ```
 
 Replacement:
+
 ```rust
 #[path = "compiler_w3.rs"]
 mod compiler_w3;
@@ -27,6 +29,7 @@ mod async_gen;
 ## Hunk 2: Add `is_async` and `is_generator` to `FunctionPlan` (around line 689)
 
 Current:
+
 ```rust
 	promoted_slots: HashMap<String, PromotedSlotKind>,
 	has_child_fns: bool,
@@ -34,6 +37,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 	promoted_slots: HashMap<String, PromotedSlotKind>,
 	has_child_fns: bool,
@@ -47,6 +51,7 @@ Replacement:
 ## Hunk 3: Add `l_coro_frame` and `temp_overrides` to `EmitCtx` (around line 735)
 
 Current:
+
 ```rust
 	try_stack: Vec<TryFrame>,
 	opt_short_target: Option<u32>,
@@ -54,6 +59,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 	try_stack: Vec<TryFrame>,
 	opt_short_target: Option<u32>,
@@ -65,6 +71,7 @@ Replacement:
 And in `compile_function_plan` where `EmitCtx` is initialized (around line 7555):
 
 Current:
+
 ```rust
 			try_stack: Vec::new(),
 			opt_short_target: None,
@@ -72,6 +79,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 			try_stack: Vec::new(),
 			opt_short_target: None,
@@ -86,11 +94,14 @@ Replacement:
 
 In `struct Compiler`:
 Current:
+
 ```rust
 	pub(crate) stdlib_table_base: u32,
 	compiler_table_base: u32,
 ```
+
 Replacement:
+
 ```rust
 	pub(crate) stdlib_table_base: u32,
 	async_gen_table_base: u32,
@@ -99,10 +110,13 @@ Replacement:
 
 In `struct Compiler` (next to `stdlib: StdlibIds,`):
 Current:
+
 ```rust
 	stdlib: StdlibIds,
 ```
+
 Replacement:
+
 ```rust
 	stdlib: StdlibIds,
 	async_gen: async_gen::AsyncGenIds,
@@ -110,17 +124,22 @@ Replacement:
 
 In `Compiler::new`:
 Current:
+
 ```rust
 			stdlib_table_base: table_base,
 			compiler_table_base: table_base,
 ```
+
 Replacement:
+
 ```rust
 			stdlib_table_base: table_base,
 			async_gen_table_base: table_base,
 			compiler_table_base: table_base,
 ```
+
 And next to `stdlib: StdlibIds::default(),`:
+
 ```rust
 			stdlib: StdlibIds::default(),
 			async_gen: async_gen::AsyncGenIds::default(),
@@ -131,6 +150,7 @@ And next to `stdlib: StdlibIds::default(),`:
 ## Hunk 5: Initialize `is_async` and `is_generator` in `plan_function` (around line 1088)
 
 Current:
+
 ```rust
 			promoted_slots: HashMap::new(),
 			has_child_fns: false,
@@ -138,6 +158,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 			promoted_slots: HashMap::new(),
 			has_child_fns: false,
@@ -152,6 +173,7 @@ Replacement:
 
 1. `Statement::FunctionDeclaration(func)` (around line 1212):
    Right after `let child = self.plan_function(...);`:
+
    ```rust
    self.plans[child].is_async = func.r#async;
    self.plans[child].is_generator = func.generator;
@@ -159,6 +181,7 @@ Replacement:
 
 2. `ExportDefaultDeclarationKind::FunctionDeclaration(func)` (around line 1361):
    Right after `let child = self.plan_function(...);`:
+
    ```rust
    self.plans[child].is_async = func.r#async;
    self.plans[child].is_generator = func.generator;
@@ -167,6 +190,7 @@ Replacement:
 3. `Expression::FunctionExpression(func)` (around line 1391):
    (Covers both function expressions and object literal methods `{ async m() {}, *g() {} }`.)
    Right after `let child = self.plan_function(...);`:
+
    ```rust
    self.plans[child].is_async = func.r#async;
    self.plans[child].is_generator = func.generator;
@@ -174,12 +198,14 @@ Replacement:
 
 4. `Expression::ArrowFunctionExpression(arrow)` (around line 1413):
    Right after `let child = self.plan_function(...);`:
+
    ```rust
    self.plans[child].is_async = arrow.r#async;
    ```
 
 5. `ClassElement::MethodDefinition(m)` (around line 1570):
    Right after `let child = self.plan_function(...);`:
+
    ```rust
    self.plans[child].is_async = func.r#async;
    self.plans[child].is_generator = func.generator;
@@ -187,14 +213,14 @@ Replacement:
 
 6. In `collect_expr` (before `_ => {}` around line 1524):
    ```rust
-			Expression::AwaitExpression(aw) => {
-				self.collect_expr(&aw.argument, plan_idx, None);
-			}
-			Expression::YieldExpression(y) => {
-				if let Some(arg) = &y.argument {
-					self.collect_expr(arg, plan_idx, None);
-				}
-			}
+    		Expression::AwaitExpression(aw) => {
+    			self.collect_expr(&aw.argument, plan_idx, None);
+    		}
+    		Expression::YieldExpression(y) => {
+    			if let Some(arg) = &y.argument {
+    				self.collect_expr(arg, plan_idx, None);
+    			}
+    		}
    ```
 
 ---
@@ -202,6 +228,7 @@ Replacement:
 ## Hunk 7: Skip slot promotion and inlining for async / generator functions
 
 1. In `promote_slots` (start of `for plan_idx in 0..plan_count` loop):
+
    ```rust
    if self.plans[plan_idx].is_async || self.plans[plan_idx].is_generator {
        continue;
@@ -233,6 +260,7 @@ Replacement:
 ## Hunk 8: Check `temp_overrides` at top of `emit_expr_repr` (around line 9248)
 
 Current:
+
 ```rust
 	fn emit_expr_repr(
 		&mut self,
@@ -243,6 +271,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 	fn emit_expr_repr(
 		&mut self,
@@ -266,6 +295,7 @@ Replacement:
 ## Hunk 9: Support `Symbol.iterator` and `Symbol.asyncIterator` in `StaticMemberExpression` (around line 9685)
 
 Current:
+
 ```rust
 				if matches!(&me.object, Expression::Identifier(id) if id.name.as_str() == "Symbol")
 					&& prop_name == "hasInstance"
@@ -278,6 +308,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 				if matches!(&me.object, Expression::Identifier(id) if id.name.as_str() == "Symbol") {
 					if prop_name == "hasInstance" {
@@ -316,6 +347,7 @@ Replacement:
 ## Hunk 11: Wire function reservation, helper emission, async/gen compilation, and table wrappers (around lines 13481-13506)
 
 Current:
+
 ```rust
 		self.reserve_extra_runtime_funcs(&mut next_idx);
 		self.stdlib_table_base = self.table_base + self.plans.len() as u32;
@@ -345,6 +377,7 @@ Current:
 ```
 
 Replacement:
+
 ```rust
 		self.reserve_extra_runtime_funcs(&mut next_idx);
 		let async_gen_plan_count = self

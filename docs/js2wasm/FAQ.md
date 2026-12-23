@@ -16,14 +16,14 @@ A headless browser (Chromium/Firefox) runs a multi-process renderer, compositor,
 
 Measured on devbox (x86_64, 2026-12-22) against Node.js `v24.22.3`:
 
-| Benchmark | `js2wasm` (Cranelift JIT) | Node.js `v24.22.3` | Ratio |
-| --- | --- | --- | --- |
-| `int_loop_10m` | `27.5 ms` | `64.8 ms` | 2.3x faster |
-| `int_i32_10m` | `3.8-8.2 ms` | `16.3 ms` | 2.0-4.3x faster |
-| `bitwise_10m` | `0.7-6.9 ms` | `21.7 ms` | 3.1x faster (at 6.9 ms) |
-| `helper_5m` | `23.2 ms` | `32.4 ms` | 1.4x faster |
-| `rem_loop_10m` | `34.8 ms` | `20.4 ms` | 1.7x slower |
-| `arr_sum_1m` | `86.2 ms` | `44.0 ms` | 1.96x slower |
+| Benchmark      | `js2wasm` (Cranelift JIT) | Node.js `v24.22.3` | Ratio                   |
+| -------------- | ------------------------- | ------------------ | ----------------------- |
+| `int_loop_10m` | `27.5 ms`                 | `64.8 ms`          | 2.3x faster             |
+| `int_i32_10m`  | `3.8-8.2 ms`              | `16.3 ms`          | 2.0-4.3x faster         |
+| `bitwise_10m`  | `0.7-6.9 ms`              | `21.7 ms`          | 3.1x faster (at 6.9 ms) |
+| `helper_5m`    | `23.2 ms`                 | `32.4 ms`          | 1.4x faster             |
+| `rem_loop_10m` | `34.8 ms`                 | `20.4 ms`          | 1.7x slower             |
+| `arr_sum_1m`   | `86.2 ms`                 | `44.0 ms`          | 1.96x slower            |
 
 The win is on tight integer, bitwise, and loop paths lowered directly to native Cranelift machine code. The loss is on dynamically typed array access (`arr_sum_1m`), because array elements are still NaN-boxed `i64` values read through `__arr_get`.
 

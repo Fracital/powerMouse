@@ -37,6 +37,22 @@ extern "C" __attribute__((weak)) int rw_render_set_canvas_pixels(rw_render_ctx *
 #include <unordered_map>
 #include <vector>
 
+// Expose the 7 host WebGL entry points as real JS closures so
+// `typeof g.__rw_gl_* === "function"` in rw_gl_polyfill.js succeeds.
+// Shared between run_loop() and run_cache_prewarm() so MODULE_CACHE
+// keys (data_base, table_base) match across prewarm and real sessions.
+static const char *kGlShim =
+    "(function(g){"
+    "for(const name of ["
+    "\"__rw_gl_create_ctx\",\"__rw_gl_resize\",\"__rw_gl_destroy_ctx\","
+    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\""
+    "]){"
+    "const fn=function(...args){return __rw_call_n(name,args);};"
+    "g[name]=fn;"
+    "}"
+    "})(globalThis);";
+static const char *kGlShimUrl = "__rw_gl_bindings.js";
+
 extern "C" {
 
 /* Opaque handle exported by rust/js2wasm_runner (libjs2wasm_runner.a).
@@ -2492,19 +2508,6 @@ void Js2wasmWorkerSession::run_loop() {
 	if (!stop.load()) eval_file(native_dir + "/rw_bootstrap.js", "rw_bootstrap.js");
 	if (!stop.load()) eval_file(native_dir + "/rw_polyfills.js", "rw_polyfills.js");
 	if (!stop.load() && gl_mgr) {
-		// Expose the 7 host WebGL entry points as real JS closures so
-		// `typeof g.__rw_gl_* === "function"` in rw_gl_polyfill.js succeeds.
-		static const char *kGlShim =
-		    "(function(g){"
-		    "for(const name of ["
-		    "\"__rw_gl_create_ctx\",\"__rw_gl_resize\",\"__rw_gl_destroy_ctx\","
-		    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\""
-		    "]){"
-		    "const fn=function(...args){return __rw_call_n(name,args);};"
-		    "g[name]=fn;"
-		    "}"
-		    "})(globalThis);";
-		static const char *kGlShimUrl = "__rw_gl_bindings.js";
 		js2wasm_session_eval(local_js,
 		                     reinterpret_cast<const uint8_t *>(kGlShim),
 		                     std::strlen(kGlShim),
@@ -2676,14 +2679,31 @@ void run_cache_prewarm() {
 	Js2wasmSession *s = js2wasm_session_create(nullptr, nullptr, nullptr);
 	if (!s) return;
 	g_warm_sess.store(s);
-	const char *labels[3] = {"rw_bootstrap.js", "rw_polyfills.js", "vdomWorker.js"};
-	std::string paths[3] = {
+	rw_gl_mgr *probe_gl = rw_gl_mgr_create();
+	bool has_gl = (probe_gl != nullptr);
+	if (probe_gl) rw_gl_mgr_destroy(probe_gl);
+	const char *labels[4] = {
+	    "rw_bootstrap.js",
+	    "rw_polyfills.js",
+	    "rw_gl_polyfill.js",
+	    "vdomWorker.js",
+	};
+	std::string paths[4] = {
 	    native_dir + "/rw_bootstrap.js",
 	    native_dir + "/rw_polyfills.js",
+	    native_dir + "/rw_gl_polyfill.js",
 	    dist_dir + "/vdomWorker.js",
 	};
 	int warmed = 0;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
+		if (i == 2 && has_gl) {
+			js2wasm_session_eval(
+			    s,
+			    reinterpret_cast<const uint8_t *>(kGlShim),
+			    std::strlen(kGlShim),
+			    reinterpret_cast<const uint8_t *>(kGlShimUrl),
+			    std::strlen(kGlShimUrl));
+		}
 		std::vector<uint8_t> bytes;
 		if (!read_file_bytes(paths[i], bytes)) continue;
 		int64_t bt0 = monotonic_ms();
@@ -2693,7 +2713,7 @@ void run_cache_prewarm() {
 		int64_t bms = monotonic_ms() - bt0;
 		if (rc == 0) {
 			warmed++;
-			std::fprintf(stderr, "[rw-server] module cache warm: %d/3 %s (%lld ms)\n",
+			std::fprintf(stderr, "[rw-server] module cache warm: %d/4 %s (%lld ms)\n",
 			             warmed, labels[i], static_cast<long long>(bms));
 			std::fflush(stderr);
 		} else {
@@ -2710,7 +2730,7 @@ void run_cache_prewarm() {
 	size_t rss_after = rw_fetch_get_rss_mb();
 	int64_t elapsed = monotonic_ms() - t0;
 	std::fprintf(stderr,
-	             "[rw-server] module cache warm: %d/3 bundles, %lld ms (rss %zu MB -> %zu MB after malloc_trim)\n",
+	             "[rw-server] module cache warm: %d/4 bundles, %lld ms (rss %zu MB -> %zu MB after malloc_trim)\n",
 	             warmed, static_cast<long long>(elapsed), rss_before, rss_after);
 	std::fflush(stderr);
 }

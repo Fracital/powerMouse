@@ -44,11 +44,11 @@ flowchart LR
 
 The workspace splits these stages across three standalone Rust crates:
 
-| Crate | Path | Role |
-| --- | --- | --- |
-| `js2wasm` | `rust/js2wasm` | OXC parser to MVP WebAssembly binary compiler (`compile_js_to_wasm`) and AST scope-lifter (`lift_scopes_for_suspend`). |
+| Crate            | Path                  | Role                                                                                                                                                                                                                |
+| ---------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `js2wasm`        | `rust/js2wasm`        | OXC parser to MVP WebAssembly binary compiler (`compile_js_to_wasm`) and AST scope-lifter (`lift_scopes_for_suspend`).                                                                                              |
 | `js2wasm_runner` | `rust/js2wasm_runner` | MVP WASM binary parser (`wasm.rs`), Cranelift JIT lowerer (`jit.rs`), linear memory and host binding runtime (`runtime.rs`), persistent session and C ABI (`lib.rs`), and stackful coroutine scheduler (`coro.rs`). |
-| `js2wasm_cli` | `rust/js2wasm_cli` | Node-compatible interactive REPL, script runner (`js2wasm`), and Rust implementations of 34 `node:*` core modules (`src/node/`). |
+| `js2wasm_cli`    | `rust/js2wasm_cli`    | Node-compatible interactive REPL, script runner (`js2wasm`), and Rust implementations of 34 `node:*` core modules (`src/node/`).                                                                                    |
 
 ### Stage 1 and 2: Source text to OXC AST
 
@@ -85,31 +85,31 @@ Cranelift (`cranelift-jit 0.138.1`) compiles small WASM modules to x86_64 or aar
 
 Every JavaScript value in `js2wasm` fits in a single 64-bit integer (`i64` in WASM, `int64_t` in C). IEEE 754 double-precision floats (`f64`) are stored directly as their raw 64-bit bit patterns. All other JavaScript types are packed into the quiet-NaN bit space (`0xfff8_0001_xxxx_xxxx` through `0xfff8_0009_xxxx_xxxx`): the upper 32 bits (`hi`) hold the type tag, and the lower 32 bits (`lo`) hold either an immediate payload or a 32-bit byte offset into WASM linear memory.
 
-| Type | Upper 32 bits (`hi`) | Lower 32 bits (`lo`) | Constant in `compiler.rs` / `runtime.rs` |
-| --- | --- | --- | --- |
-| Number (`f64`) | Any bit pattern not in `0xfff8_0001..=0xfff8_0009` | IEEE 754 `f64` low bits | Raw `f64::to_bits(n)` |
-| `undefined` | `0xfff8_0001` | `0` | `TAG_HI_UNDEF` (`VAL_UNDEF`) |
-| `null` | `0xfff8_0002` | `0` | `TAG_HI_NULL` (`VAL_NULL`) |
-| Boolean | `0xfff8_0003` | `0` (`false`) or `1` (`true`) | `TAG_HI_BOOL` (`VAL_FALSE`, `VAL_TRUE`) |
-| String | `0xfff8_0004` | Linear memory byte offset of `HEAP_TAG_STR` | `TAG_HI_STR` |
-| Object | `0xfff8_0005` | Linear memory byte offset of `HEAP_TAG_OBJ` | `TAG_HI_OBJ` |
-| Array | `0xfff8_0006` | Linear memory byte offset of `HEAP_TAG_ARR` | `TAG_HI_ARR` |
-| Closure / Function | `0xfff8_0007` | Linear memory byte offset of `HEAP_TAG_CLOSURE` | `TAG_HI_CLOSURE` |
-| DOM node handle | `0xfff8_0008` | Host-assigned `i32` node ID (`0` = `document`) | `TAG_HI_DOM` (`VAL_DOM_DOC`) |
-| BigInt | `0xfff8_0009` | Linear memory byte offset of `HEAP_TAG_BIGINT` | `TAG_HI_BIGINT` |
+| Type               | Upper 32 bits (`hi`)                               | Lower 32 bits (`lo`)                            | Constant in `compiler.rs` / `runtime.rs` |
+| ------------------ | -------------------------------------------------- | ----------------------------------------------- | ---------------------------------------- |
+| Number (`f64`)     | Any bit pattern not in `0xfff8_0001..=0xfff8_0009` | IEEE 754 `f64` low bits                         | Raw `f64::to_bits(n)`                    |
+| `undefined`        | `0xfff8_0001`                                      | `0`                                             | `TAG_HI_UNDEF` (`VAL_UNDEF`)             |
+| `null`             | `0xfff8_0002`                                      | `0`                                             | `TAG_HI_NULL` (`VAL_NULL`)               |
+| Boolean            | `0xfff8_0003`                                      | `0` (`false`) or `1` (`true`)                   | `TAG_HI_BOOL` (`VAL_FALSE`, `VAL_TRUE`)  |
+| String             | `0xfff8_0004`                                      | Linear memory byte offset of `HEAP_TAG_STR`     | `TAG_HI_STR`                             |
+| Object             | `0xfff8_0005`                                      | Linear memory byte offset of `HEAP_TAG_OBJ`     | `TAG_HI_OBJ`                             |
+| Array              | `0xfff8_0006`                                      | Linear memory byte offset of `HEAP_TAG_ARR`     | `TAG_HI_ARR`                             |
+| Closure / Function | `0xfff8_0007`                                      | Linear memory byte offset of `HEAP_TAG_CLOSURE` | `TAG_HI_CLOSURE`                         |
+| DOM node handle    | `0xfff8_0008`                                      | Host-assigned `i32` node ID (`0` = `document`)  | `TAG_HI_DOM` (`VAL_DOM_DOC`)             |
+| BigInt             | `0xfff8_0009`                                      | Linear memory byte offset of `HEAP_TAG_BIGINT`  | `TAG_HI_BIGINT`                          |
 
 #### How strings are stored
 
 Every heap object starts with a 4-byte `i32` tag at offset `0`:
 
-| Heap tag | Value | Kind |
-| --- | --- | --- |
-| `HEAP_TAG_STR` | `1` | UTF-8 string |
-| `HEAP_TAG_ENV` | `2` | Captured lexical scope environment |
-| `HEAP_TAG_CLOSURE` | `3` | Function table index + captured env pointer |
-| `HEAP_TAG_OBJ` | `4` | Key-value JS object |
-| `HEAP_TAG_ARR` | `5` | Resizable JS array (`len` at `+4`, `items` pointer at `+12`) |
-| `HEAP_TAG_BIGINT` | `6` | 64-bit signed integer payload |
+| Heap tag           | Value | Kind                                                         |
+| ------------------ | ----- | ------------------------------------------------------------ |
+| `HEAP_TAG_STR`     | `1`   | UTF-8 string                                                 |
+| `HEAP_TAG_ENV`     | `2`   | Captured lexical scope environment                           |
+| `HEAP_TAG_CLOSURE` | `3`   | Function table index + captured env pointer                  |
+| `HEAP_TAG_OBJ`     | `4`   | Key-value JS object                                          |
+| `HEAP_TAG_ARR`     | `5`   | Resizable JS array (`len` at `+4`, `items` pointer at `+12`) |
+| `HEAP_TAG_BIGINT`  | `6`   | 64-bit signed integer payload                                |
 
 A string at linear memory address `addr` has the layout:
 
@@ -153,25 +153,25 @@ To wire bindings from C or C++, zero-initialize a `Js2wasmHostBindings` struct, 
 
 Dispatched through `env::global_call` in `rust/js2wasm_runner/src/runtime.rs`. All `RwCallFn` slots receive JSON-encoded `arg0` and `arg1` slices and return a heap-allocated JSON slice freed via `free_buf`.
 
-| JS global name | Struct field | Description |
-| --- | --- | --- |
-| `__rw_log` | `rw_log` | Emit a log message with an integer level (`SessionLogCb`); also used by `console.log`. |
-| `__rw_send_binary` | `rw_send_binary` | Send raw bytes (from a JS array of byte numbers or string) to the host (`SessionSendCb`); returns byte count. |
-| `__rw_fetch_async` | `rw_fetch_async` | Start an asynchronous HTTP/network fetch handled by the host. |
-| `__rw_set_timer` | `rw_set_timer` | Schedule a host-managed timer callback. |
-| `__rw_clear_timer` | `rw_clear_timer` | Cancel a host-managed timer by ID. |
-| `__rw_now_ms` | `rw_now_ms` | Return the current host wall-clock timestamp in milliseconds. |
-| `__rw_read_file` | `rw_read_file` | Read a file from the host filesystem or virtual bundle. |
-| `__rw_random_bytes` | `rw_random_bytes` | Fill/return cryptographically random bytes from the host. |
-| `__rw_cookie_get` | `rw_cookie_get` | Read cookies for the current origin from the host jar. |
-| `__rw_cookie_set` | `rw_cookie_set` | Write a `Set-Cookie` / `document.cookie` entry to the host jar. |
-| `__rw_storage_get` | `rw_storage_get` | Read a key from host-backed `localStorage` / `sessionStorage`. |
-| `__rw_storage_set` | `rw_storage_set` | Write a key/value pair to host-backed web storage. |
-| `__rw_storage_remove` | `rw_storage_remove` | Delete a key from host-backed web storage. |
-| `__rw_storage_clear` | `rw_storage_clear` | Clear all keys in host-backed web storage. |
-| `__rw_crypto_digest` | `rw_crypto_digest` | Compute a cryptographic hash digest via the host. |
-| `__rw_crypto_hmac` | `rw_crypto_hmac` | Compute an HMAC tag via the host. |
-| `__rw_zlib` | `rw_zlib` | Compress or decompress a payload via host zlib. |
+| JS global name        | Struct field        | Description                                                                                                   |
+| --------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `__rw_log`            | `rw_log`            | Emit a log message with an integer level (`SessionLogCb`); also used by `console.log`.                        |
+| `__rw_send_binary`    | `rw_send_binary`    | Send raw bytes (from a JS array of byte numbers or string) to the host (`SessionSendCb`); returns byte count. |
+| `__rw_fetch_async`    | `rw_fetch_async`    | Start an asynchronous HTTP/network fetch handled by the host.                                                 |
+| `__rw_set_timer`      | `rw_set_timer`      | Schedule a host-managed timer callback.                                                                       |
+| `__rw_clear_timer`    | `rw_clear_timer`    | Cancel a host-managed timer by ID.                                                                            |
+| `__rw_now_ms`         | `rw_now_ms`         | Return the current host wall-clock timestamp in milliseconds.                                                 |
+| `__rw_read_file`      | `rw_read_file`      | Read a file from the host filesystem or virtual bundle.                                                       |
+| `__rw_random_bytes`   | `rw_random_bytes`   | Fill/return cryptographically random bytes from the host.                                                     |
+| `__rw_cookie_get`     | `rw_cookie_get`     | Read cookies for the current origin from the host jar.                                                        |
+| `__rw_cookie_set`     | `rw_cookie_set`     | Write a `Set-Cookie` / `document.cookie` entry to the host jar.                                               |
+| `__rw_storage_get`    | `rw_storage_get`    | Read a key from host-backed `localStorage` / `sessionStorage`.                                                |
+| `__rw_storage_set`    | `rw_storage_set`    | Write a key/value pair to host-backed web storage.                                                            |
+| `__rw_storage_remove` | `rw_storage_remove` | Delete a key from host-backed web storage.                                                                    |
+| `__rw_storage_clear`  | `rw_storage_clear`  | Clear all keys in host-backed web storage.                                                                    |
+| `__rw_crypto_digest`  | `rw_crypto_digest`  | Compute a cryptographic hash digest via the host.                                                             |
+| `__rw_crypto_hmac`    | `rw_crypto_hmac`    | Compute an HMAC tag via the host.                                                                             |
+| `__rw_zlib`           | `rw_zlib`           | Compress or decompress a payload via host zlib.                                                               |
 
 Custom host functions outside those 17 names can be handled by registering a single N-argument dispatcher via `js2wasm_session_set_call_handler` (`RwCallArgsFn`), which receives `(user_data, name, args_json_array, &out_json, &out_len)`.
 
@@ -179,16 +179,16 @@ Custom host functions outside those 17 names can be handled by registering a sin
 
 Direct WASM imports for virtual DOM manipulation when running browser-like scripts:
 
-| WASM import | Struct field | Description |
-| --- | --- | --- |
-| `env::vdom_get_by_id` | `vdom_get_by_id` | Look up a DOM node by UTF-8 `id` string; returns `i32` node ID (`0` if not found). |
-| `env::vdom_create_el` | `vdom_create_el` | Create a new DOM element for the given tag name; returns its `i32` node ID. |
-| `env::vdom_append_child` | `vdom_append_child` | Append `child_id` under `parent_id`; returns `child_id` (or `0` on failure). |
-| `env::vdom_set_text` | `vdom_set_text` | Set the `textContent` of `node_id` from a UTF-8 byte slice. |
-| `env::vdom_get_text` | `vdom_get_text` | Copy `node_id`'s `textContent` into WASM linear memory up to `max_len`; returns bytes written. |
-| `env::vdom_set_attr` | `vdom_set_attr` | Set attribute `(key, value)` on `node_id`. |
-| `env::vdom_get_attr` | `vdom_get_attr` | Copy attribute `key` of `node_id` into WASM linear memory up to `max_len`; returns bytes written. |
-| `env::vdom_add_listener` | `vdom_add_listener` | Register JS closure index `cb_idx` as an event listener on `node_id` for event name `ev`. |
+| WASM import              | Struct field        | Description                                                                                       |
+| ------------------------ | ------------------- | ------------------------------------------------------------------------------------------------- |
+| `env::vdom_get_by_id`    | `vdom_get_by_id`    | Look up a DOM node by UTF-8 `id` string; returns `i32` node ID (`0` if not found).                |
+| `env::vdom_create_el`    | `vdom_create_el`    | Create a new DOM element for the given tag name; returns its `i32` node ID.                       |
+| `env::vdom_append_child` | `vdom_append_child` | Append `child_id` under `parent_id`; returns `child_id` (or `0` on failure).                      |
+| `env::vdom_set_text`     | `vdom_set_text`     | Set the `textContent` of `node_id` from a UTF-8 byte slice.                                       |
+| `env::vdom_get_text`     | `vdom_get_text`     | Copy `node_id`'s `textContent` into WASM linear memory up to `max_len`; returns bytes written.    |
+| `env::vdom_set_attr`     | `vdom_set_attr`     | Set attribute `(key, value)` on `node_id`.                                                        |
+| `env::vdom_get_attr`     | `vdom_get_attr`     | Copy attribute `key` of `node_id` into WASM linear memory up to `max_len`; returns bytes written. |
+| `env::vdom_add_listener` | `vdom_add_listener` | Register JS closure index `cb_idx` as an event listener on `node_id` for event name `ev`.         |
 
 The remaining 5 `"env"` imports (`global_get`, `global_set`, `global_call`, `throw_error`, `log`) are handled internally by `runtime.rs` using `HostState` and the callbacks above.
 

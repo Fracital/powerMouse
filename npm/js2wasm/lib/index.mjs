@@ -1,14 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
-
 import {
-	LauncherLoopError,
-	MissingBinaryError,
-	SUPPORTED_TARGETS,
 	binFilename,
 	bundledBinaryPath,
 	bundledTargets,
+	LauncherLoopError,
+	MissingBinaryError,
 	resolveBinaryPath,
 	resolveLaunchTarget,
+	SUPPORTED_TARGETS,
 	targetKey,
 } from './resolve-binary.mjs';
 

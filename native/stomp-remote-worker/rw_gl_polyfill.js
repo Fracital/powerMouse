@@ -339,7 +339,8 @@
 			for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
 			return out;
 		}
-		const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+		const chars =
+			'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 		const clean = String(b64).replace(/=+$/, '');
 		const out = new Uint8Array((clean.length * 3) >> 2);
 		let p = 0;
@@ -368,9 +369,11 @@
 	}
 
 	function hasHostGlBindings() {
-		return typeof g.__rw_gl_create_ctx === 'function' &&
+		return (
+			typeof g.__rw_gl_create_ctx === 'function' &&
 			typeof g.__rw_gl_exec_batch === 'function' &&
-			typeof g.__rw_gl_query === 'function';
+			typeof g.__rw_gl_query === 'function'
+		);
 	}
 
 	/* ---- Reusable binary command encoder ---- */
@@ -396,17 +399,34 @@
 			this.buf = nb;
 			this.dv = new DataView(this.buf.buffer);
 		}
-		u8(v) { this.ensure(1); this.buf[this.pos++] = v & 0xff; }
-		u32(v) { this.ensure(4); this.dv.setUint32(this.pos, v >>> 0, true); this.pos += 4; }
-		i32(v) { this.ensure(4); this.dv.setInt32(this.pos, v | 0, true); this.pos += 4; }
-		f32(v) { this.ensure(4); this.dv.setFloat32(this.pos, Number(v) || 0, true); this.pos += 4; }
+		u8(v) {
+			this.ensure(1);
+			this.buf[this.pos++] = v & 0xff;
+		}
+		u32(v) {
+			this.ensure(4);
+			this.dv.setUint32(this.pos, v >>> 0, true);
+			this.pos += 4;
+		}
+		i32(v) {
+			this.ensure(4);
+			this.dv.setInt32(this.pos, v | 0, true);
+			this.pos += 4;
+		}
+		f32(v) {
+			this.ensure(4);
+			this.dv.setFloat32(this.pos, Number(v) || 0, true);
+			this.pos += 4;
+		}
 		bytes(u8arr) {
 			if (!u8arr || u8arr.byteLength === 0) return;
 			this.ensure(u8arr.byteLength);
 			this.buf.set(u8arr, this.pos);
 			this.pos += u8arr.byteLength;
 		}
-		hasPending() { return this.pos > CMD_HDR_LEN; }
+		hasPending() {
+			return this.pos > CMD_HDR_LEN;
+		}
 	}
 
 	/* ---- HostWebGLRenderingContext ---- */
@@ -438,8 +458,12 @@
 			this._ctxId = id;
 		}
 
-		get drawingBufferWidth() { return Math.max(1, Math.trunc(this.canvas.width || 300)); }
-		get drawingBufferHeight() { return Math.max(1, Math.trunc(this.canvas.height || 150)); }
+		get drawingBufferWidth() {
+			return Math.max(1, Math.trunc(this.canvas.width || 300));
+		}
+		get drawingBufferHeight() {
+			return Math.max(1, Math.trunc(this.canvas.height || 150));
+		}
 
 		_flush() {
 			if (!this._cmd.hasPending()) return;
@@ -451,14 +475,16 @@
 		_schedulePresent() {
 			if (this._presentQueued) return;
 			this._presentQueued = true;
-			const schedule = typeof queueMicrotask === 'function'
-				? queueMicrotask
-				: (fn) => Promise.resolve().then(fn);
+			const schedule =
+				typeof queueMicrotask === 'function'
+					? queueMicrotask
+					: (fn) => Promise.resolve().then(fn);
 			schedule(() => {
 				this._presentQueued = false;
 				this._flush();
 				const c = this.canvas;
-				const nodeId = c && typeof c.nodeId === 'number' && c.nodeId > 0 ? c.nodeId : 0;
+				const nodeId =
+					c && typeof c.nodeId === 'number' && c.nodeId > 0 ? c.nodeId : 0;
 				if (nodeId > 0 && typeof g.__rw_gl_present === 'function') {
 					g.__rw_gl_present(this._ctxId, nodeId);
 				}
@@ -467,66 +493,254 @@
 
 		_query(op, argsObj) {
 			this._flush();
-			const raw = g.__rw_gl_query(this._ctxId, op, JSON.stringify(argsObj || {}));
+			const raw = g.__rw_gl_query(
+				this._ctxId,
+				op,
+				JSON.stringify(argsObj || {}),
+			);
 			if (raw === null || raw === undefined) return null;
 			if (typeof raw === 'string') {
 				if (raw.length === 0) return '';
-				try { return JSON.parse(raw); } catch { return raw; }
+				try {
+					return JSON.parse(raw);
+				} catch {
+					return raw;
+				}
 			}
 			return raw;
 		}
 
-		_idOf(obj) { return obj && typeof obj._id === 'number' ? obj._id : 0; }
-		_locOf(loc) { return loc && typeof loc._loc === 'number' ? loc._loc : (typeof loc === 'number' ? loc : -1); }
+		_idOf(obj) {
+			return obj && typeof obj._id === 'number' ? obj._id : 0;
+		}
+		_locOf(loc) {
+			return loc && typeof loc._loc === 'number'
+				? loc._loc
+				: typeof loc === 'number'
+					? loc
+					: -1;
+		}
 
 		/* State */
-		viewport(x, y, w, h) { const c = this._cmd; c.u8(OP.VIEWPORT); c.i32(x); c.i32(y); c.i32(w); c.i32(h); }
-		scissor(x, y, w, h) { const c = this._cmd; c.u8(OP.SCISSOR); c.i32(x); c.i32(y); c.i32(w); c.i32(h); }
-		clearColor(r, gg, b, a) { const c = this._cmd; c.u8(OP.CLEAR_COLOR); c.f32(r); c.f32(gg); c.f32(b); c.f32(a); }
-		clearDepth(d) { const c = this._cmd; c.u8(OP.CLEAR_DEPTH); c.f32(d); }
-		clearStencil(s) { const c = this._cmd; c.u8(OP.CLEAR_STENCIL); c.i32(s); }
-		clear(mask) { const c = this._cmd; c.u8(OP.CLEAR); c.u32(mask); this._schedulePresent(); }
-		enable(cap) { const c = this._cmd; c.u8(OP.ENABLE); c.u32(cap); }
-		disable(cap) { const c = this._cmd; c.u8(OP.DISABLE); c.u32(cap); }
-		colorMask(r, gg, b, a) { const c = this._cmd; c.u8(OP.COLOR_MASK); c.u8(r ? 1 : 0); c.u8(gg ? 1 : 0); c.u8(b ? 1 : 0); c.u8(a ? 1 : 0); }
-		depthMask(f) { const c = this._cmd; c.u8(OP.DEPTH_MASK); c.u8(f ? 1 : 0); }
-		depthFunc(fn) { const c = this._cmd; c.u8(OP.DEPTH_FUNC); c.u32(fn); }
-		depthRange(zn, zf) { const c = this._cmd; c.u8(OP.DEPTH_RANGE); c.f32(zn); c.f32(zf); }
-		cullFace(m) { const c = this._cmd; c.u8(OP.CULL_FACE); c.u32(m); }
-		frontFace(m) { const c = this._cmd; c.u8(OP.FRONT_FACE); c.u32(m); }
-		blendFunc(s, d) { const c = this._cmd; c.u8(OP.BLEND_FUNC); c.u32(s); c.u32(d); }
-		blendFuncSeparate(sr, dr, sa, da) { const c = this._cmd; c.u8(OP.BLEND_FUNC_SEPARATE); c.u32(sr); c.u32(dr); c.u32(sa); c.u32(da); }
-		blendEquation(m) { const c = this._cmd; c.u8(OP.BLEND_EQUATION); c.u32(m); }
-		blendEquationSeparate(mr, ma) { const c = this._cmd; c.u8(OP.BLEND_EQUATION_SEPARATE); c.u32(mr); c.u32(ma); }
-		blendColor(r, gg, b, a) { const c = this._cmd; c.u8(OP.BLEND_COLOR); c.f32(r); c.f32(gg); c.f32(b); c.f32(a); }
-		stencilFunc(fn, ref, m) { const c = this._cmd; c.u8(OP.STENCIL_FUNC); c.u32(fn); c.i32(ref); c.u32(m); }
-		stencilFuncSeparate(face, fn, ref, m) { const c = this._cmd; c.u8(OP.STENCIL_FUNC_SEPARATE); c.u32(face); c.u32(fn); c.i32(ref); c.u32(m); }
-		stencilOp(f, zf, zp) { const c = this._cmd; c.u8(OP.STENCIL_OP); c.u32(f); c.u32(zf); c.u32(zp); }
-		stencilOpSeparate(face, f, zf, zp) { const c = this._cmd; c.u8(OP.STENCIL_OP_SEPARATE); c.u32(face); c.u32(f); c.u32(zf); c.u32(zp); }
-		stencilMask(m) { const c = this._cmd; c.u8(OP.STENCIL_MASK); c.u32(m); }
-		stencilMaskSeparate(face, m) { const c = this._cmd; c.u8(OP.STENCIL_MASK_SEPARATE); c.u32(face); c.u32(m); }
-		pixelStorei(pname, param) { const c = this._cmd; c.u8(OP.PIXEL_STOREI); c.u32(pname); c.i32(param ? (typeof param === 'boolean' ? 1 : param) : 0); }
-		lineWidth(w) { const c = this._cmd; c.u8(OP.LINE_WIDTH); c.f32(w); }
-		polygonOffset(f, u) { const c = this._cmd; c.u8(OP.POLYGON_OFFSET); c.f32(f); c.f32(u); }
-		flush() { this._cmd.u8(OP.FLUSH); this._flush(); }
-		finish() { this._cmd.u8(OP.FINISH); this._flush(); }
+		viewport(x, y, w, h) {
+			const c = this._cmd;
+			c.u8(OP.VIEWPORT);
+			c.i32(x);
+			c.i32(y);
+			c.i32(w);
+			c.i32(h);
+		}
+		scissor(x, y, w, h) {
+			const c = this._cmd;
+			c.u8(OP.SCISSOR);
+			c.i32(x);
+			c.i32(y);
+			c.i32(w);
+			c.i32(h);
+		}
+		clearColor(r, gg, b, a) {
+			const c = this._cmd;
+			c.u8(OP.CLEAR_COLOR);
+			c.f32(r);
+			c.f32(gg);
+			c.f32(b);
+			c.f32(a);
+		}
+		clearDepth(d) {
+			const c = this._cmd;
+			c.u8(OP.CLEAR_DEPTH);
+			c.f32(d);
+		}
+		clearStencil(s) {
+			const c = this._cmd;
+			c.u8(OP.CLEAR_STENCIL);
+			c.i32(s);
+		}
+		clear(mask) {
+			const c = this._cmd;
+			c.u8(OP.CLEAR);
+			c.u32(mask);
+			this._schedulePresent();
+		}
+		enable(cap) {
+			const c = this._cmd;
+			c.u8(OP.ENABLE);
+			c.u32(cap);
+		}
+		disable(cap) {
+			const c = this._cmd;
+			c.u8(OP.DISABLE);
+			c.u32(cap);
+		}
+		colorMask(r, gg, b, a) {
+			const c = this._cmd;
+			c.u8(OP.COLOR_MASK);
+			c.u8(r ? 1 : 0);
+			c.u8(gg ? 1 : 0);
+			c.u8(b ? 1 : 0);
+			c.u8(a ? 1 : 0);
+		}
+		depthMask(f) {
+			const c = this._cmd;
+			c.u8(OP.DEPTH_MASK);
+			c.u8(f ? 1 : 0);
+		}
+		depthFunc(fn) {
+			const c = this._cmd;
+			c.u8(OP.DEPTH_FUNC);
+			c.u32(fn);
+		}
+		depthRange(zn, zf) {
+			const c = this._cmd;
+			c.u8(OP.DEPTH_RANGE);
+			c.f32(zn);
+			c.f32(zf);
+		}
+		cullFace(m) {
+			const c = this._cmd;
+			c.u8(OP.CULL_FACE);
+			c.u32(m);
+		}
+		frontFace(m) {
+			const c = this._cmd;
+			c.u8(OP.FRONT_FACE);
+			c.u32(m);
+		}
+		blendFunc(s, d) {
+			const c = this._cmd;
+			c.u8(OP.BLEND_FUNC);
+			c.u32(s);
+			c.u32(d);
+		}
+		blendFuncSeparate(sr, dr, sa, da) {
+			const c = this._cmd;
+			c.u8(OP.BLEND_FUNC_SEPARATE);
+			c.u32(sr);
+			c.u32(dr);
+			c.u32(sa);
+			c.u32(da);
+		}
+		blendEquation(m) {
+			const c = this._cmd;
+			c.u8(OP.BLEND_EQUATION);
+			c.u32(m);
+		}
+		blendEquationSeparate(mr, ma) {
+			const c = this._cmd;
+			c.u8(OP.BLEND_EQUATION_SEPARATE);
+			c.u32(mr);
+			c.u32(ma);
+		}
+		blendColor(r, gg, b, a) {
+			const c = this._cmd;
+			c.u8(OP.BLEND_COLOR);
+			c.f32(r);
+			c.f32(gg);
+			c.f32(b);
+			c.f32(a);
+		}
+		stencilFunc(fn, ref, m) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_FUNC);
+			c.u32(fn);
+			c.i32(ref);
+			c.u32(m);
+		}
+		stencilFuncSeparate(face, fn, ref, m) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_FUNC_SEPARATE);
+			c.u32(face);
+			c.u32(fn);
+			c.i32(ref);
+			c.u32(m);
+		}
+		stencilOp(f, zf, zp) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_OP);
+			c.u32(f);
+			c.u32(zf);
+			c.u32(zp);
+		}
+		stencilOpSeparate(face, f, zf, zp) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_OP_SEPARATE);
+			c.u32(face);
+			c.u32(f);
+			c.u32(zf);
+			c.u32(zp);
+		}
+		stencilMask(m) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_MASK);
+			c.u32(m);
+		}
+		stencilMaskSeparate(face, m) {
+			const c = this._cmd;
+			c.u8(OP.STENCIL_MASK_SEPARATE);
+			c.u32(face);
+			c.u32(m);
+		}
+		pixelStorei(pname, param) {
+			const c = this._cmd;
+			c.u8(OP.PIXEL_STOREI);
+			c.u32(pname);
+			c.i32(param ? (typeof param === 'boolean' ? 1 : param) : 0);
+		}
+		lineWidth(w) {
+			const c = this._cmd;
+			c.u8(OP.LINE_WIDTH);
+			c.f32(w);
+		}
+		polygonOffset(f, u) {
+			const c = this._cmd;
+			c.u8(OP.POLYGON_OFFSET);
+			c.f32(f);
+			c.f32(u);
+		}
+		flush() {
+			this._cmd.u8(OP.FLUSH);
+			this._flush();
+		}
+		finish() {
+			this._cmd.u8(OP.FINISH);
+			this._flush();
+		}
 
 		/* Buffers */
 		createBuffer() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_BUFFER); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_BUFFER);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'buffer');
 		}
-		deleteBuffer(b) { const id = this._idOf(b); if (id) { this._cmd.u8(OP.DELETE_BUFFER); this._cmd.u32(id); } }
-		bindBuffer(target, b) { this._cmd.u8(OP.BIND_BUFFER); this._cmd.u32(target); this._cmd.u32(this._idOf(b)); }
+		deleteBuffer(b) {
+			const id = this._idOf(b);
+			if (id) {
+				this._cmd.u8(OP.DELETE_BUFFER);
+				this._cmd.u32(id);
+			}
+		}
+		bindBuffer(target, b) {
+			this._cmd.u8(OP.BIND_BUFFER);
+			this._cmd.u32(target);
+			this._cmd.u32(this._idOf(b));
+		}
 		bufferData(target, dataOrSize, usage) {
 			const c = this._cmd;
 			if (typeof dataOrSize === 'number') {
-				c.u8(OP.BUFFER_DATA); c.u32(target); c.u32(usage); c.u32(dataOrSize >>> 0); c.u8(0);
+				c.u8(OP.BUFFER_DATA);
+				c.u32(target);
+				c.u32(usage);
+				c.u32(dataOrSize >>> 0);
+				c.u8(0);
 			} else {
 				const u8 = toUint8View(dataOrSize);
 				const len = u8 ? u8.byteLength : 0;
-				c.u8(OP.BUFFER_DATA); c.u32(target); c.u32(usage); c.u32(len); c.u8(u8 ? 1 : 0);
+				c.u8(OP.BUFFER_DATA);
+				c.u32(target);
+				c.u32(usage);
+				c.u32(len);
+				c.u8(u8 ? 1 : 0);
 				if (u8) c.bytes(u8);
 			}
 		}
@@ -534,216 +748,562 @@
 			const u8 = toUint8View(data);
 			if (!u8) return;
 			const c = this._cmd;
-			c.u8(OP.BUFFER_SUB_DATA); c.u32(target); c.u32(offset >>> 0); c.u32(u8.byteLength); c.bytes(u8);
+			c.u8(OP.BUFFER_SUB_DATA);
+			c.u32(target);
+			c.u32(offset >>> 0);
+			c.u32(u8.byteLength);
+			c.bytes(u8);
 		}
 
 		/* Shaders & Programs */
 		createShader(type) {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_SHADER); this._cmd.u32(id); this._cmd.u32(type);
+			this._cmd.u8(OP.CREATE_SHADER);
+			this._cmd.u32(id);
+			this._cmd.u32(type);
 			return new WebGLHandle(id, 'shader');
 		}
-		deleteShader(s) { const id = this._idOf(s); if (id) { this._cmd.u8(OP.DELETE_SHADER); this._cmd.u32(id); } }
+		deleteShader(s) {
+			const id = this._idOf(s);
+			if (id) {
+				this._cmd.u8(OP.DELETE_SHADER);
+				this._cmd.u32(id);
+			}
+		}
 		shaderSource(s, src) {
 			const id = this._idOf(s);
 			if (!id) return;
 			const bytes = encodeUtf8(src);
 			const c = this._cmd;
-			c.u8(OP.SHADER_SOURCE); c.u32(id); c.u32(bytes.byteLength); c.bytes(bytes);
+			c.u8(OP.SHADER_SOURCE);
+			c.u32(id);
+			c.u32(bytes.byteLength);
+			c.bytes(bytes);
 		}
-		compileShader(s) { const id = this._idOf(s); if (id) { this._cmd.u8(OP.COMPILE_SHADER); this._cmd.u32(id); } }
+		compileShader(s) {
+			const id = this._idOf(s);
+			if (id) {
+				this._cmd.u8(OP.COMPILE_SHADER);
+				this._cmd.u32(id);
+			}
+		}
 		createProgram() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_PROGRAM); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_PROGRAM);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'program');
 		}
-		deleteProgram(p) { const id = this._idOf(p); if (id) { this._cmd.u8(OP.DELETE_PROGRAM); this._cmd.u32(id); } }
-		attachShader(p, s) { this._cmd.u8(OP.ATTACH_SHADER); this._cmd.u32(this._idOf(p)); this._cmd.u32(this._idOf(s)); }
-		detachShader(p, s) { this._cmd.u8(OP.DETACH_SHADER); this._cmd.u32(this._idOf(p)); this._cmd.u32(this._idOf(s)); }
-		linkProgram(p) { const id = this._idOf(p); if (id) { this._cmd.u8(OP.LINK_PROGRAM); this._cmd.u32(id); } }
-		useProgram(p) { this._cmd.u8(OP.USE_PROGRAM); this._cmd.u32(this._idOf(p)); }
+		deleteProgram(p) {
+			const id = this._idOf(p);
+			if (id) {
+				this._cmd.u8(OP.DELETE_PROGRAM);
+				this._cmd.u32(id);
+			}
+		}
+		attachShader(p, s) {
+			this._cmd.u8(OP.ATTACH_SHADER);
+			this._cmd.u32(this._idOf(p));
+			this._cmd.u32(this._idOf(s));
+		}
+		detachShader(p, s) {
+			this._cmd.u8(OP.DETACH_SHADER);
+			this._cmd.u32(this._idOf(p));
+			this._cmd.u32(this._idOf(s));
+		}
+		linkProgram(p) {
+			const id = this._idOf(p);
+			if (id) {
+				this._cmd.u8(OP.LINK_PROGRAM);
+				this._cmd.u32(id);
+			}
+		}
+		useProgram(p) {
+			this._cmd.u8(OP.USE_PROGRAM);
+			this._cmd.u32(this._idOf(p));
+		}
 		bindAttribLocation(p, idx, name) {
 			const bytes = encodeUtf8(name);
 			const c = this._cmd;
-			c.u8(OP.BIND_ATTRIB_LOCATION); c.u32(this._idOf(p)); c.u32(idx); c.u32(bytes.byteLength); c.bytes(bytes);
+			c.u8(OP.BIND_ATTRIB_LOCATION);
+			c.u32(this._idOf(p));
+			c.u32(idx);
+			c.u32(bytes.byteLength);
+			c.bytes(bytes);
 		}
 
 		/* Uniforms */
-		uniform1i(loc, v0) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_1I); this._cmd.i32(l); this._cmd.i32(v0); }
-		uniform2i(loc, v0, v1) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_2I); this._cmd.i32(l); this._cmd.i32(v0); this._cmd.i32(v1); }
-		uniform3i(loc, v0, v1, v2) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_3I); this._cmd.i32(l); this._cmd.i32(v0); this._cmd.i32(v1); this._cmd.i32(v2); }
-		uniform4i(loc, v0, v1, v2, v3) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_4I); this._cmd.i32(l); this._cmd.i32(v0); this._cmd.i32(v1); this._cmd.i32(v2); this._cmd.i32(v3); }
-		uniform1f(loc, v0) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_1F); this._cmd.i32(l); this._cmd.f32(v0); }
-		uniform2f(loc, v0, v1) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_2F); this._cmd.i32(l); this._cmd.f32(v0); this._cmd.f32(v1); }
-		uniform3f(loc, v0, v1, v2) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_3F); this._cmd.i32(l); this._cmd.f32(v0); this._cmd.f32(v1); this._cmd.f32(v2); }
-		uniform4f(loc, v0, v1, v2, v3) { const l = this._locOf(loc); if (l < 0) return; this._cmd.u8(OP.UNIFORM_4F); this._cmd.i32(l); this._cmd.f32(v0); this._cmd.f32(v1); this._cmd.f32(v2); this._cmd.f32(v3); }
+		uniform1i(loc, v0) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_1I);
+			this._cmd.i32(l);
+			this._cmd.i32(v0);
+		}
+		uniform2i(loc, v0, v1) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_2I);
+			this._cmd.i32(l);
+			this._cmd.i32(v0);
+			this._cmd.i32(v1);
+		}
+		uniform3i(loc, v0, v1, v2) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_3I);
+			this._cmd.i32(l);
+			this._cmd.i32(v0);
+			this._cmd.i32(v1);
+			this._cmd.i32(v2);
+		}
+		uniform4i(loc, v0, v1, v2, v3) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_4I);
+			this._cmd.i32(l);
+			this._cmd.i32(v0);
+			this._cmd.i32(v1);
+			this._cmd.i32(v2);
+			this._cmd.i32(v3);
+		}
+		uniform1f(loc, v0) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_1F);
+			this._cmd.i32(l);
+			this._cmd.f32(v0);
+		}
+		uniform2f(loc, v0, v1) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_2F);
+			this._cmd.i32(l);
+			this._cmd.f32(v0);
+			this._cmd.f32(v1);
+		}
+		uniform3f(loc, v0, v1, v2) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_3F);
+			this._cmd.i32(l);
+			this._cmd.f32(v0);
+			this._cmd.f32(v1);
+			this._cmd.f32(v2);
+		}
+		uniform4f(loc, v0, v1, v2, v3) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_4F);
+			this._cmd.i32(l);
+			this._cmd.f32(v0);
+			this._cmd.f32(v1);
+			this._cmd.f32(v2);
+			this._cmd.f32(v3);
+		}
 		_uniformFv(loc, comp, vals) {
-			const l = this._locOf(loc); if (l < 0 || !vals) return;
+			const l = this._locOf(loc);
+			if (l < 0 || !vals) return;
 			const f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
 			const count = Math.floor(f32.length / comp);
 			const c = this._cmd;
-			c.u8(OP.UNIFORM_FV); c.i32(l); c.u8(comp); c.u32(count);
+			c.u8(OP.UNIFORM_FV);
+			c.i32(l);
+			c.u8(comp);
+			c.u32(count);
 			c.bytes(new Uint8Array(f32.buffer, f32.byteOffset, count * comp * 4));
 		}
 		_uniformIv(loc, comp, vals) {
-			const l = this._locOf(loc); if (l < 0 || !vals) return;
+			const l = this._locOf(loc);
+			if (l < 0 || !vals) return;
 			const i32 = vals instanceof Int32Array ? vals : new Int32Array(vals);
 			const count = Math.floor(i32.length / comp);
 			const c = this._cmd;
-			c.u8(OP.UNIFORM_IV); c.i32(l); c.u8(comp); c.u32(count);
+			c.u8(OP.UNIFORM_IV);
+			c.i32(l);
+			c.u8(comp);
+			c.u32(count);
 			c.bytes(new Uint8Array(i32.buffer, i32.byteOffset, count * comp * 4));
 		}
 		_uniformMat(loc, dim, transpose, vals) {
-			const l = this._locOf(loc); if (l < 0 || !vals) return;
+			const l = this._locOf(loc);
+			if (l < 0 || !vals) return;
 			const f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
 			const count = Math.floor(f32.length / (dim * dim));
 			const c = this._cmd;
-			c.u8(OP.UNIFORM_MATRIX_FV); c.i32(l); c.u8(dim); c.u8(transpose ? 1 : 0); c.u32(count);
-			c.bytes(new Uint8Array(f32.buffer, f32.byteOffset, count * dim * dim * 4));
+			c.u8(OP.UNIFORM_MATRIX_FV);
+			c.i32(l);
+			c.u8(dim);
+			c.u8(transpose ? 1 : 0);
+			c.u32(count);
+			c.bytes(
+				new Uint8Array(f32.buffer, f32.byteOffset, count * dim * dim * 4),
+			);
 		}
-		uniform1fv(l, v) { this._uniformFv(l, 1, v); }
-		uniform2fv(l, v) { this._uniformFv(l, 2, v); }
-		uniform3fv(l, v) { this._uniformFv(l, 3, v); }
-		uniform4fv(l, v) { this._uniformFv(l, 4, v); }
-		uniform1iv(l, v) { this._uniformIv(l, 1, v); }
-		uniform2iv(l, v) { this._uniformIv(l, 2, v); }
-		uniform3iv(l, v) { this._uniformIv(l, 3, v); }
-		uniform4iv(l, v) { this._uniformIv(l, 4, v); }
-		uniformMatrix2fv(l, t, v) { this._uniformMat(l, 2, t, v); }
-		uniformMatrix3fv(l, t, v) { this._uniformMat(l, 3, t, v); }
-		uniformMatrix4fv(l, t, v) { this._uniformMat(l, 4, t, v); }
+		uniform1fv(l, v) {
+			this._uniformFv(l, 1, v);
+		}
+		uniform2fv(l, v) {
+			this._uniformFv(l, 2, v);
+		}
+		uniform3fv(l, v) {
+			this._uniformFv(l, 3, v);
+		}
+		uniform4fv(l, v) {
+			this._uniformFv(l, 4, v);
+		}
+		uniform1iv(l, v) {
+			this._uniformIv(l, 1, v);
+		}
+		uniform2iv(l, v) {
+			this._uniformIv(l, 2, v);
+		}
+		uniform3iv(l, v) {
+			this._uniformIv(l, 3, v);
+		}
+		uniform4iv(l, v) {
+			this._uniformIv(l, 4, v);
+		}
+		uniformMatrix2fv(l, t, v) {
+			this._uniformMat(l, 2, t, v);
+		}
+		uniformMatrix3fv(l, t, v) {
+			this._uniformMat(l, 3, t, v);
+		}
+		uniformMatrix4fv(l, t, v) {
+			this._uniformMat(l, 4, t, v);
+		}
 
 		/* Attributes */
-		enableVertexAttribArray(idx) { this._cmd.u8(OP.ENABLE_VERTEX_ATTRIB); this._cmd.u32(idx); }
-		disableVertexAttribArray(idx) { this._cmd.u8(OP.DISABLE_VERTEX_ATTRIB); this._cmd.u32(idx); }
+		enableVertexAttribArray(idx) {
+			this._cmd.u8(OP.ENABLE_VERTEX_ATTRIB);
+			this._cmd.u32(idx);
+		}
+		disableVertexAttribArray(idx) {
+			this._cmd.u8(OP.DISABLE_VERTEX_ATTRIB);
+			this._cmd.u32(idx);
+		}
 		vertexAttribPointer(idx, size, type, norm, stride, off) {
 			const c = this._cmd;
-			c.u8(OP.VERTEX_ATTRIB_POINTER); c.u32(idx); c.i32(size); c.u32(type); c.u8(norm ? 1 : 0); c.i32(stride); c.u32(off >>> 0);
+			c.u8(OP.VERTEX_ATTRIB_POINTER);
+			c.u32(idx);
+			c.i32(size);
+			c.u32(type);
+			c.u8(norm ? 1 : 0);
+			c.i32(stride);
+			c.u32(off >>> 0);
 		}
-		vertexAttrib1f(i, x) { this.vertexAttrib4f(i, x, 0, 0, 1); }
-		vertexAttrib2f(i, x, y) { this.vertexAttrib4f(i, x, y, 0, 1); }
-		vertexAttrib3f(i, x, y, z) { this.vertexAttrib4f(i, x, y, z, 1); }
-		vertexAttrib4f(i, x, y, z, w) { const c = this._cmd; c.u8(OP.VERTEX_ATTRIB_4F); c.u32(i); c.f32(x); c.f32(y); c.f32(z); c.f32(w); }
+		vertexAttrib1f(i, x) {
+			this.vertexAttrib4f(i, x, 0, 0, 1);
+		}
+		vertexAttrib2f(i, x, y) {
+			this.vertexAttrib4f(i, x, y, 0, 1);
+		}
+		vertexAttrib3f(i, x, y, z) {
+			this.vertexAttrib4f(i, x, y, z, 1);
+		}
+		vertexAttrib4f(i, x, y, z, w) {
+			const c = this._cmd;
+			c.u8(OP.VERTEX_ATTRIB_4F);
+			c.u32(i);
+			c.f32(x);
+			c.f32(y);
+			c.f32(z);
+			c.f32(w);
+		}
 
 		/* Textures */
 		createTexture() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_TEXTURE); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_TEXTURE);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'texture');
 		}
-		deleteTexture(t) { const id = this._idOf(t); if (id) { this._cmd.u8(OP.DELETE_TEXTURE); this._cmd.u32(id); } }
-		activeTexture(u) { this._cmd.u8(OP.ACTIVE_TEXTURE); this._cmd.u32(u); }
-		bindTexture(target, t) { this._cmd.u8(OP.BIND_TEXTURE); this._cmd.u32(target); this._cmd.u32(this._idOf(t)); }
+		deleteTexture(t) {
+			const id = this._idOf(t);
+			if (id) {
+				this._cmd.u8(OP.DELETE_TEXTURE);
+				this._cmd.u32(id);
+			}
+		}
+		activeTexture(u) {
+			this._cmd.u8(OP.ACTIVE_TEXTURE);
+			this._cmd.u32(u);
+		}
+		bindTexture(target, t) {
+			this._cmd.u8(OP.BIND_TEXTURE);
+			this._cmd.u32(target);
+			this._cmd.u32(this._idOf(t));
+		}
 		texImage2D(target, level, ifmt, a3, a4, a5, a6, a7, a8) {
 			let w, h, border, fmt, type, pixels;
 			if (arguments.length >= 9) {
-				w = a3; h = a4; border = a5; fmt = a6; type = a7; pixels = a8;
+				w = a3;
+				h = a4;
+				border = a5;
+				fmt = a6;
+				type = a7;
+				pixels = a8;
 			} else {
-				fmt = a3; type = a4;
+				fmt = a3;
+				type = a4;
 				const src = a5;
-				w = src ? (src.width || 0) : 0;
-				h = src ? (src.height || 0) : 0;
+				w = src ? src.width || 0 : 0;
+				h = src ? src.height || 0 : 0;
 				border = 0;
-				pixels = src && (src.data || src._rgba) ? (src.data || src._rgba) : null;
+				pixels = src && (src.data || src._rgba) ? src.data || src._rgba : null;
 			}
 			const u8 = toUint8View(pixels);
 			const len = u8 ? u8.byteLength : 0;
 			const c = this._cmd;
-			c.u8(OP.TEX_IMAGE_2D); c.u32(target); c.i32(level); c.i32(ifmt);
-			c.i32(w); c.i32(h); c.i32(border); c.u32(fmt); c.u32(type);
-			c.u32(len); c.u8(u8 ? 1 : 0);
+			c.u8(OP.TEX_IMAGE_2D);
+			c.u32(target);
+			c.i32(level);
+			c.i32(ifmt);
+			c.i32(w);
+			c.i32(h);
+			c.i32(border);
+			c.u32(fmt);
+			c.u32(type);
+			c.u32(len);
+			c.u8(u8 ? 1 : 0);
 			if (u8) c.bytes(u8);
 		}
 		texSubImage2D(target, level, xoff, yoff, a4, a5, a6, a7, a8) {
 			let w, h, fmt, type, pixels;
 			if (arguments.length >= 9) {
-				w = a4; h = a5; fmt = a6; type = a7; pixels = a8;
+				w = a4;
+				h = a5;
+				fmt = a6;
+				type = a7;
+				pixels = a8;
 			} else {
-				fmt = a4; type = a5;
+				fmt = a4;
+				type = a5;
 				const src = a6;
-				w = src ? (src.width || 0) : 0;
-				h = src ? (src.height || 0) : 0;
-				pixels = src && (src.data || src._rgba) ? (src.data || src._rgba) : null;
+				w = src ? src.width || 0 : 0;
+				h = src ? src.height || 0 : 0;
+				pixels = src && (src.data || src._rgba) ? src.data || src._rgba : null;
 			}
 			const u8 = toUint8View(pixels);
 			if (!u8) return;
 			const c = this._cmd;
-			c.u8(OP.TEX_SUB_IMAGE_2D); c.u32(target); c.i32(level); c.i32(xoff); c.i32(yoff);
-			c.i32(w); c.i32(h); c.u32(fmt); c.u32(type); c.u32(u8.byteLength); c.bytes(u8);
+			c.u8(OP.TEX_SUB_IMAGE_2D);
+			c.u32(target);
+			c.i32(level);
+			c.i32(xoff);
+			c.i32(yoff);
+			c.i32(w);
+			c.i32(h);
+			c.u32(fmt);
+			c.u32(type);
+			c.u32(u8.byteLength);
+			c.bytes(u8);
 		}
-		texParameteri(target, pname, param) { const c = this._cmd; c.u8(OP.TEX_PARAMETERI); c.u32(target); c.u32(pname); c.i32(param); }
-		texParameterf(target, pname, param) { const c = this._cmd; c.u8(OP.TEX_PARAMETERF); c.u32(target); c.u32(pname); c.f32(param); }
-		generateMipmap(target) { this._cmd.u8(OP.GENERATE_MIPMAP); this._cmd.u32(target); }
+		texParameteri(target, pname, param) {
+			const c = this._cmd;
+			c.u8(OP.TEX_PARAMETERI);
+			c.u32(target);
+			c.u32(pname);
+			c.i32(param);
+		}
+		texParameterf(target, pname, param) {
+			const c = this._cmd;
+			c.u8(OP.TEX_PARAMETERF);
+			c.u32(target);
+			c.u32(pname);
+			c.f32(param);
+		}
+		generateMipmap(target) {
+			this._cmd.u8(OP.GENERATE_MIPMAP);
+			this._cmd.u32(target);
+		}
 
 		/* Framebuffers & Renderbuffers */
 		createFramebuffer() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_FRAMEBUFFER); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_FRAMEBUFFER);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'framebuffer');
 		}
-		deleteFramebuffer(fb) { const id = this._idOf(fb); if (id) { this._cmd.u8(OP.DELETE_FRAMEBUFFER); this._cmd.u32(id); } }
-		bindFramebuffer(target, fb) { this._cmd.u8(OP.BIND_FRAMEBUFFER); this._cmd.u32(target); this._cmd.u32(this._idOf(fb)); }
+		deleteFramebuffer(fb) {
+			const id = this._idOf(fb);
+			if (id) {
+				this._cmd.u8(OP.DELETE_FRAMEBUFFER);
+				this._cmd.u32(id);
+			}
+		}
+		bindFramebuffer(target, fb) {
+			this._cmd.u8(OP.BIND_FRAMEBUFFER);
+			this._cmd.u32(target);
+			this._cmd.u32(this._idOf(fb));
+		}
 		framebufferTexture2D(target, att, textarget, tex, level) {
 			const c = this._cmd;
-			c.u8(OP.FRAMEBUFFER_TEXTURE_2D); c.u32(target); c.u32(att); c.u32(textarget); c.u32(this._idOf(tex)); c.i32(level);
+			c.u8(OP.FRAMEBUFFER_TEXTURE_2D);
+			c.u32(target);
+			c.u32(att);
+			c.u32(textarget);
+			c.u32(this._idOf(tex));
+			c.i32(level);
 		}
 		createRenderbuffer() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_RENDERBUFFER); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_RENDERBUFFER);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'renderbuffer');
 		}
-		deleteRenderbuffer(rb) { const id = this._idOf(rb); if (id) { this._cmd.u8(OP.DELETE_RENDERBUFFER); this._cmd.u32(id); } }
-		bindRenderbuffer(target, rb) { this._cmd.u8(OP.BIND_RENDERBUFFER); this._cmd.u32(target); this._cmd.u32(this._idOf(rb)); }
+		deleteRenderbuffer(rb) {
+			const id = this._idOf(rb);
+			if (id) {
+				this._cmd.u8(OP.DELETE_RENDERBUFFER);
+				this._cmd.u32(id);
+			}
+		}
+		bindRenderbuffer(target, rb) {
+			this._cmd.u8(OP.BIND_RENDERBUFFER);
+			this._cmd.u32(target);
+			this._cmd.u32(this._idOf(rb));
+		}
 		renderbufferStorage(target, ifmt, w, h) {
 			const c = this._cmd;
-			c.u8(OP.RENDERBUFFER_STORAGE); c.u32(target); c.u32(ifmt); c.i32(w); c.i32(h);
+			c.u8(OP.RENDERBUFFER_STORAGE);
+			c.u32(target);
+			c.u32(ifmt);
+			c.i32(w);
+			c.i32(h);
 		}
 		framebufferRenderbuffer(target, att, rbt, rb) {
 			const c = this._cmd;
-			c.u8(OP.FRAMEBUFFER_RENDERBUFFER); c.u32(target); c.u32(att); c.u32(rbt); c.u32(this._idOf(rb));
+			c.u8(OP.FRAMEBUFFER_RENDERBUFFER);
+			c.u32(target);
+			c.u32(att);
+			c.u32(rbt);
+			c.u32(this._idOf(rb));
 		}
 
 		/* Draw calls */
 		drawArrays(mode, first, count) {
 			const c = this._cmd;
-			c.u8(OP.DRAW_ARRAYS); c.u32(mode); c.i32(first); c.i32(count);
+			c.u8(OP.DRAW_ARRAYS);
+			c.u32(mode);
+			c.i32(first);
+			c.i32(count);
 			this._schedulePresent();
 		}
 		drawElements(mode, count, type, offset) {
 			const c = this._cmd;
-			c.u8(OP.DRAW_ELEMENTS); c.u32(mode); c.i32(count); c.u32(type); c.u32(offset >>> 0);
+			c.u8(OP.DRAW_ELEMENTS);
+			c.u32(mode);
+			c.i32(count);
+			c.u32(type);
+			c.u32(offset >>> 0);
 			this._schedulePresent();
 		}
 
 		/* Synchronous queries */
-		getError() { return Number(this._query(QOP.GET_ERROR, {})) || 0; }
-		getParameter(pname) { return this._query(QOP.GET_PARAMETER, { pname: pname >>> 0 }); }
-		getShaderParameter(s, pname) { return this._query(QOP.GET_SHADER_PARAMETER, { shader: this._idOf(s), pname: pname >>> 0 }); }
-		getShaderInfoLog(s) { return this._query(QOP.GET_SHADER_INFO_LOG, { shader: this._idOf(s) }) || ''; }
-		getProgramParameter(p, pname) { return this._query(QOP.GET_PROGRAM_PARAMETER, { program: this._idOf(p), pname: pname >>> 0 }); }
-		getProgramInfoLog(p) { return this._query(QOP.GET_PROGRAM_INFO_LOG, { program: this._idOf(p) }) || ''; }
-		getAttribLocation(p, name) { return Number(this._query(QOP.GET_ATTRIB_LOCATION, { program: this._idOf(p), name: String(name) })); }
+		getError() {
+			return Number(this._query(QOP.GET_ERROR, {})) || 0;
+		}
+		getParameter(pname) {
+			return this._query(QOP.GET_PARAMETER, { pname: pname >>> 0 });
+		}
+		getShaderParameter(s, pname) {
+			return this._query(QOP.GET_SHADER_PARAMETER, {
+				shader: this._idOf(s),
+				pname: pname >>> 0,
+			});
+		}
+		getShaderInfoLog(s) {
+			return (
+				this._query(QOP.GET_SHADER_INFO_LOG, { shader: this._idOf(s) }) || ''
+			);
+		}
+		getProgramParameter(p, pname) {
+			return this._query(QOP.GET_PROGRAM_PARAMETER, {
+				program: this._idOf(p),
+				pname: pname >>> 0,
+			});
+		}
+		getProgramInfoLog(p) {
+			return (
+				this._query(QOP.GET_PROGRAM_INFO_LOG, { program: this._idOf(p) }) || ''
+			);
+		}
+		getAttribLocation(p, name) {
+			return Number(
+				this._query(QOP.GET_ATTRIB_LOCATION, {
+					program: this._idOf(p),
+					name: String(name),
+				}),
+			);
+		}
 		getUniformLocation(p, name) {
-			const loc = Number(this._query(QOP.GET_UNIFORM_LOCATION, { program: this._idOf(p), name: String(name) }));
+			const loc = Number(
+				this._query(QOP.GET_UNIFORM_LOCATION, {
+					program: this._idOf(p),
+					name: String(name),
+				}),
+			);
 			return loc >= 0 ? new WebGLUniformLocation(loc) : null;
 		}
-		checkFramebufferStatus(target) { return Number(this._query(QOP.CHECK_FRAMEBUFFER_STATUS, { target: target >>> 0 })) || 0; }
-		getSupportedExtensions() { return this._query(QOP.GET_SUPPORTED_EXTENSIONS, {}) || []; }
+		checkFramebufferStatus(target) {
+			return (
+				Number(
+					this._query(QOP.CHECK_FRAMEBUFFER_STATUS, { target: target >>> 0 }),
+				) || 0
+			);
+		}
+		getSupportedExtensions() {
+			return this._query(QOP.GET_SUPPORTED_EXTENSIONS, {}) || [];
+		}
 		getExtension(name) {
 			if (name === 'WEBGL_lose_context') {
-				return { loseContext: () => { this._lost = true; }, restoreContext: () => { this._lost = false; } };
+				return {
+					loseContext: () => {
+						this._lost = true;
+					},
+					restoreContext: () => {
+						this._lost = false;
+					},
+				};
 			}
 			return null;
 		}
-		getActiveAttrib(p, idx) { return this._query(QOP.GET_ACTIVE_ATTRIB, { program: this._idOf(p), index: idx | 0 }); }
-		getActiveUniform(p, idx) { return this._query(QOP.GET_ACTIVE_UNIFORM, { program: this._idOf(p), index: idx | 0 }); }
-		getBufferParameter(target, pname) { return this._query(QOP.GET_BUFFER_PARAMETER, { target: target >>> 0, pname: pname >>> 0 }); }
+		getActiveAttrib(p, idx) {
+			return this._query(QOP.GET_ACTIVE_ATTRIB, {
+				program: this._idOf(p),
+				index: idx | 0,
+			});
+		}
+		getActiveUniform(p, idx) {
+			return this._query(QOP.GET_ACTIVE_UNIFORM, {
+				program: this._idOf(p),
+				index: idx | 0,
+			});
+		}
+		getBufferParameter(target, pname) {
+			return this._query(QOP.GET_BUFFER_PARAMETER, {
+				target: target >>> 0,
+				pname: pname >>> 0,
+			});
+		}
 		readPixels(x, y, w, h, fmt, type, dst) {
-			const res = this._query(QOP.READ_PIXELS, { x: x | 0, y: y | 0, width: w | 0, height: h | 0, format: fmt >>> 0, type: type >>> 0 });
+			const res = this._query(QOP.READ_PIXELS, {
+				x: x | 0,
+				y: y | 0,
+				width: w | 0,
+				height: h | 0,
+				format: fmt >>> 0,
+				type: type >>> 0,
+			});
 			if (res && res.data && dst) {
 				const bytes = decodeBase64(res.data);
 				const out = toUint8View(dst);
-				if (out) out.set(bytes.subarray(0, Math.min(bytes.byteLength, out.byteLength)), 0);
+				if (out)
+					out.set(
+						bytes.subarray(0, Math.min(bytes.byteLength, out.byteLength)),
+						0,
+					);
 			}
 		}
 		getContextAttributes() {
@@ -759,8 +1319,12 @@
 				desynchronized: false,
 			};
 		}
-		isContextLost() { return this._lost; }
-		getShaderPrecisionFormat() { return { rangeMin: 127, rangeMax: 127, precision: 23 }; }
+		isContextLost() {
+			return this._lost;
+		}
+		getShaderPrecisionFormat() {
+			return { rangeMin: 127, rangeMax: 127, precision: 23 };
+		}
 	}
 
 	/* ---- HostWebGL2RenderingContext ---- */
@@ -770,58 +1334,142 @@
 		}
 		createVertexArray() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_VAO); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_VAO);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'vao');
 		}
-		deleteVertexArray(v) { const id = this._idOf(v); if (id) { this._cmd.u8(OP.DELETE_VAO); this._cmd.u32(id); } }
-		bindVertexArray(v) { this._cmd.u8(OP.BIND_VAO); this._cmd.u32(this._idOf(v)); }
+		deleteVertexArray(v) {
+			const id = this._idOf(v);
+			if (id) {
+				this._cmd.u8(OP.DELETE_VAO);
+				this._cmd.u32(id);
+			}
+		}
+		bindVertexArray(v) {
+			this._cmd.u8(OP.BIND_VAO);
+			this._cmd.u32(this._idOf(v));
+		}
 		vertexAttribIPointer(idx, size, type, stride, off) {
 			const c = this._cmd;
-			c.u8(OP.VERTEX_ATTRIB_IPOINTER); c.u32(idx); c.i32(size); c.u32(type); c.i32(stride); c.u32(off >>> 0);
+			c.u8(OP.VERTEX_ATTRIB_IPOINTER);
+			c.u32(idx);
+			c.i32(size);
+			c.u32(type);
+			c.i32(stride);
+			c.u32(off >>> 0);
 		}
-		vertexAttribDivisor(idx, div) { this._cmd.u8(OP.VERTEX_ATTRIB_DIVISOR); this._cmd.u32(idx); this._cmd.u32(div); }
+		vertexAttribDivisor(idx, div) {
+			this._cmd.u8(OP.VERTEX_ATTRIB_DIVISOR);
+			this._cmd.u32(idx);
+			this._cmd.u32(div);
+		}
 		drawArraysInstanced(mode, first, count, inst) {
 			const c = this._cmd;
-			c.u8(OP.DRAW_ARRAYS_INSTANCED); c.u32(mode); c.i32(first); c.i32(count); c.i32(inst);
+			c.u8(OP.DRAW_ARRAYS_INSTANCED);
+			c.u32(mode);
+			c.i32(first);
+			c.i32(count);
+			c.i32(inst);
 			this._schedulePresent();
 		}
 		drawElementsInstanced(mode, count, type, offset, inst) {
 			const c = this._cmd;
-			c.u8(OP.DRAW_ELEMENTS_INSTANCED); c.u32(mode); c.i32(count); c.u32(type); c.u32(offset >>> 0); c.i32(inst);
+			c.u8(OP.DRAW_ELEMENTS_INSTANCED);
+			c.u32(mode);
+			c.i32(count);
+			c.u32(type);
+			c.u32(offset >>> 0);
+			c.i32(inst);
 			this._schedulePresent();
 		}
-		bindBufferBase(target, idx, buf) { this._cmd.u8(OP.BIND_BUFFER_BASE); this._cmd.u32(target); this._cmd.u32(idx); this._cmd.u32(this._idOf(buf)); }
+		bindBufferBase(target, idx, buf) {
+			this._cmd.u8(OP.BIND_BUFFER_BASE);
+			this._cmd.u32(target);
+			this._cmd.u32(idx);
+			this._cmd.u32(this._idOf(buf));
+		}
 		bindBufferRange(target, idx, buf, off, sz) {
 			const c = this._cmd;
-			c.u8(OP.BIND_BUFFER_RANGE); c.u32(target); c.u32(idx); c.u32(this._idOf(buf)); c.u32(off >>> 0); c.u32(sz >>> 0);
+			c.u8(OP.BIND_BUFFER_RANGE);
+			c.u32(target);
+			c.u32(idx);
+			c.u32(this._idOf(buf));
+			c.u32(off >>> 0);
+			c.u32(sz >>> 0);
 		}
-		getUniformBlockIndex(p, name) { return Number(this._query(QOP.GET_UNIFORM_BLOCK_INDEX, { program: this._idOf(p), name: String(name) })); }
-		uniformBlockBinding(p, bidx, bind) { this._cmd.u8(OP.UNIFORM_BLOCK_BINDING); this._cmd.u32(this._idOf(p)); this._cmd.u32(bidx); this._cmd.u32(bind); }
+		getUniformBlockIndex(p, name) {
+			return Number(
+				this._query(QOP.GET_UNIFORM_BLOCK_INDEX, {
+					program: this._idOf(p),
+					name: String(name),
+				}),
+			);
+		}
+		uniformBlockBinding(p, bidx, bind) {
+			this._cmd.u8(OP.UNIFORM_BLOCK_BINDING);
+			this._cmd.u32(this._idOf(p));
+			this._cmd.u32(bidx);
+			this._cmd.u32(bind);
+		}
 		texStorage2D(target, levels, ifmt, w, h) {
 			const c = this._cmd;
-			c.u8(OP.TEX_STORAGE_2D); c.u32(target); c.i32(levels); c.u32(ifmt); c.i32(w); c.i32(h);
+			c.u8(OP.TEX_STORAGE_2D);
+			c.u32(target);
+			c.i32(levels);
+			c.u32(ifmt);
+			c.i32(w);
+			c.i32(h);
 		}
 		createSampler() {
 			const id = this._nextId++;
-			this._cmd.u8(OP.CREATE_SAMPLER); this._cmd.u32(id);
+			this._cmd.u8(OP.CREATE_SAMPLER);
+			this._cmd.u32(id);
 			return new WebGLHandle(id, 'sampler');
 		}
-		deleteSampler(s) { const id = this._idOf(s); if (id) { this._cmd.u8(OP.DELETE_SAMPLER); this._cmd.u32(id); } }
-		bindSampler(unit, s) { this._cmd.u8(OP.BIND_SAMPLER); this._cmd.u32(unit); this._cmd.u32(this._idOf(s)); }
-		samplerParameteri(s, pname, param) { this._cmd.u8(OP.SAMPLER_PARAMETERI); this._cmd.u32(this._idOf(s)); this._cmd.u32(pname); this._cmd.i32(param); }
-		samplerParameterf(s, pname, param) { this._cmd.u8(OP.SAMPLER_PARAMETERF); this._cmd.u32(this._idOf(s)); this._cmd.u32(pname); this._cmd.f32(param); }
+		deleteSampler(s) {
+			const id = this._idOf(s);
+			if (id) {
+				this._cmd.u8(OP.DELETE_SAMPLER);
+				this._cmd.u32(id);
+			}
+		}
+		bindSampler(unit, s) {
+			this._cmd.u8(OP.BIND_SAMPLER);
+			this._cmd.u32(unit);
+			this._cmd.u32(this._idOf(s));
+		}
+		samplerParameteri(s, pname, param) {
+			this._cmd.u8(OP.SAMPLER_PARAMETERI);
+			this._cmd.u32(this._idOf(s));
+			this._cmd.u32(pname);
+			this._cmd.i32(param);
+		}
+		samplerParameterf(s, pname, param) {
+			this._cmd.u8(OP.SAMPLER_PARAMETERF);
+			this._cmd.u32(this._idOf(s));
+			this._cmd.u32(pname);
+			this._cmd.f32(param);
+		}
 		drawBuffers(bufs) {
 			const arr = Array.isArray(bufs) ? bufs : [];
 			const c = this._cmd;
-			c.u8(OP.DRAW_BUFFERS); c.u32(arr.length);
+			c.u8(OP.DRAW_BUFFERS);
+			c.u32(arr.length);
 			for (let i = 0; i < arr.length; i++) c.u32(arr[i] >>> 0);
 		}
 		blitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter) {
 			const c = this._cmd;
 			c.u8(OP.BLIT_FRAMEBUFFER);
-			c.i32(sx0); c.i32(sy0); c.i32(sx1); c.i32(sy1);
-			c.i32(dx0); c.i32(dy0); c.i32(dx1); c.i32(dy1);
-			c.u32(mask); c.u32(filter);
+			c.i32(sx0);
+			c.i32(sy0);
+			c.i32(sx1);
+			c.i32(sy1);
+			c.i32(dx0);
+			c.i32(dy0);
+			c.i32(dx1);
+			c.i32(dy1);
+			c.u32(mask);
+			c.u32(filter);
 		}
 	}
 
@@ -838,8 +1486,12 @@
 			this._rgba = rgba || null;
 			this._closed = false;
 		}
-		get width() { return this._closed ? 0 : this._width; }
-		get height() { return this._closed ? 0 : this._height; }
+		get width() {
+			return this._closed ? 0 : this._width;
+		}
+		get height() {
+			return this._closed ? 0 : this._height;
+		}
 		close() {
 			this._closed = true;
 			this._rgba = null;
@@ -847,17 +1499,34 @@
 	}
 
 	function createImageBitmap(source) {
-		if (!source) return Promise.reject(new TypeError('createImageBitmap requires a source'));
+		if (!source)
+			return Promise.reject(
+				new TypeError('createImageBitmap requires a source'),
+			);
 		if (source instanceof HostImageBitmap) {
 			const copy = source._rgba ? new Uint8Array(source._rgba) : null;
-			return Promise.resolve(new HostImageBitmap(source.width, source.height, copy));
+			return Promise.resolve(
+				new HostImageBitmap(source.width, source.height, copy),
+			);
 		}
 		if (source instanceof HostOffscreenCanvas) {
 			return Promise.resolve(source.transferToImageBitmap());
 		}
-		if (source && typeof source.width === 'number' && typeof source.height === 'number') {
-			const data = source.data ? new Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength) : null;
-			return Promise.resolve(new HostImageBitmap(source.width, source.height, data));
+		if (
+			source &&
+			typeof source.width === 'number' &&
+			typeof source.height === 'number'
+		) {
+			const data = source.data
+				? new Uint8Array(
+						source.data.buffer,
+						source.data.byteOffset,
+						source.data.byteLength,
+					)
+				: null;
+			return Promise.resolve(
+				new HostImageBitmap(source.width, source.height, data),
+			);
 		}
 		return Promise.resolve(new HostImageBitmap(1, 1, new Uint8Array(4)));
 	}
@@ -870,28 +1539,52 @@
 			this._ctx = null;
 			this._ctxType = null;
 		}
-		get width() { return this._width; }
+		get width() {
+			return this._width;
+		}
 		set width(v) {
 			const nw = Math.max(0, Math.trunc(Number(v) || 0));
 			if (nw === this._width) return;
 			this._width = nw;
-			if (this._ctx && this._ctx._ctxId && typeof g.__rw_gl_resize === 'function') {
-				g.__rw_gl_resize(this._ctx._ctxId, Math.max(1, this._width), Math.max(1, this._height));
+			if (
+				this._ctx &&
+				this._ctx._ctxId &&
+				typeof g.__rw_gl_resize === 'function'
+			) {
+				g.__rw_gl_resize(
+					this._ctx._ctxId,
+					Math.max(1, this._width),
+					Math.max(1, this._height),
+				);
 			}
 		}
-		get height() { return this._height; }
+		get height() {
+			return this._height;
+		}
 		set height(v) {
 			const nh = Math.max(0, Math.trunc(Number(v) || 0));
 			if (nh === this._height) return;
 			this._height = nh;
-			if (this._ctx && this._ctx._ctxId && typeof g.__rw_gl_resize === 'function') {
-				g.__rw_gl_resize(this._ctx._ctxId, Math.max(1, this._width), Math.max(1, this._height));
+			if (
+				this._ctx &&
+				this._ctx._ctxId &&
+				typeof g.__rw_gl_resize === 'function'
+			) {
+				g.__rw_gl_resize(
+					this._ctx._ctxId,
+					Math.max(1, this._width),
+					Math.max(1, this._height),
+				);
 			}
 		}
 		getContext(contextId, options) {
 			const id = String(contextId || '').toLowerCase();
 			if (this._ctx) {
-				if ((id === 'webgl' || id === 'experimental-webgl') && this._ctxType === 'webgl') return this._ctx;
+				if (
+					(id === 'webgl' || id === 'experimental-webgl') &&
+					this._ctxType === 'webgl'
+				)
+					return this._ctx;
 				if (id === 'webgl2' && this._ctxType === 'webgl2') return this._ctx;
 				return null;
 			}
@@ -922,10 +1615,19 @@
 				this._ctx._flush();
 				if (typeof g.__rw_gl_readback === 'function') {
 					const raw = g.__rw_gl_readback(this._ctx._ctxId);
-					const parsed = typeof raw === 'string' ? (raw.length > 0 ? JSON.parse(raw) : null) : raw;
+					const parsed =
+						typeof raw === 'string'
+							? raw.length > 0
+								? JSON.parse(raw)
+								: null
+							: raw;
 					if (parsed && parsed.data) {
 						const bytes = decodeBase64(parsed.data);
-						return new HostImageBitmap(parsed.width || this._width, parsed.height || this._height, bytes);
+						return new HostImageBitmap(
+							parsed.width || this._width,
+							parsed.height || this._height,
+							bytes,
+						);
 					}
 				}
 			}
@@ -938,15 +1640,23 @@
 			if (typeof g.Blob === 'function') {
 				return Promise.resolve(new g.Blob([bytes], { type }));
 			}
-			return Promise.resolve({ size: bytes.byteLength, type, arrayBuffer: () => Promise.resolve(bytes.buffer) });
+			return Promise.resolve({
+				size: bytes.byteLength,
+				type,
+				arrayBuffer: () => Promise.resolve(bytes.buffer),
+			});
 		}
 	}
 
 	g.HostWebGLRenderingContext = HostWebGLRenderingContext;
 	g.HostWebGL2RenderingContext = HostWebGL2RenderingContext;
-	if (typeof g.WebGLRenderingContext !== 'function') g.WebGLRenderingContext = HostWebGLRenderingContext;
-	if (typeof g.WebGL2RenderingContext !== 'function') g.WebGL2RenderingContext = HostWebGL2RenderingContext;
+	if (typeof g.WebGLRenderingContext !== 'function')
+		g.WebGLRenderingContext = HostWebGLRenderingContext;
+	if (typeof g.WebGL2RenderingContext !== 'function')
+		g.WebGL2RenderingContext = HostWebGL2RenderingContext;
 	if (typeof g.ImageBitmap !== 'function') g.ImageBitmap = HostImageBitmap;
-	if (typeof g.createImageBitmap !== 'function') g.createImageBitmap = createImageBitmap;
-	if (typeof g.OffscreenCanvas !== 'function') g.OffscreenCanvas = HostOffscreenCanvas;
+	if (typeof g.createImageBitmap !== 'function')
+		g.createImageBitmap = createImageBitmap;
+	if (typeof g.OffscreenCanvas !== 'function')
+		g.OffscreenCanvas = HostOffscreenCanvas;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

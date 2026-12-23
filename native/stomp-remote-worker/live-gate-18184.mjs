@@ -9,7 +9,9 @@ import {
 
 const repo = '/home/dev/src/powerMouse';
 const bin = resolve(repo, 'native/stomp-remote-worker/stomp-remote-worker');
-const nativeDir = process.env.STOMP_RW_NATIVE_DIR || resolve(repo, 'native/stomp-remote-worker');
+const nativeDir =
+	process.env.STOMP_RW_NATIVE_DIR ||
+	resolve(repo, 'native/stomp-remote-worker');
 const distDir = process.env.STOMP_RW_DIST_DIR || resolve(repo, 'dist');
 const port = Number(process.env.GATE_PORT || 18345);
 const targetUrl = process.argv[2] || 'https://example.com/';
@@ -121,7 +123,8 @@ try {
 			);
 			return;
 		}
-		const opName = OP_NAMES[decoded.opcode] || `0x${decoded.opcode.toString(16)}`;
+		const opName =
+			OP_NAMES[decoded.opcode] || `0x${decoded.opcode.toString(16)}`;
 		counts.byOp[opName] = (counts.byOp[opName] || 0) + 1;
 		const p = decoded.payload;
 		const kind = p && typeof p === 'object' ? p.kind || p.type : undefined;
@@ -208,13 +211,17 @@ try {
 	});
 }
 
-const mutations = (counts.byOp.MUTATIONS || 0) + (counts.byCustomKind.MUTATIONS || 0);
+const mutations =
+	(counts.byOp.MUTATIONS || 0) + (counts.byCustomKind.MUTATIONS || 0);
 const paintFrames = counts.byCustomKind.PAINT_FRAME || 0;
 const failures = [];
 if (mutations <= 0) failures.push('mutations === 0');
-if (counts.loadStateFalse <= 0) failures.push('missing LOAD_STATE loading=false');
-if (counts.paintFramesAfterUrlChange <= 0) failures.push('missing PAINT_FRAME after URL_CHANGE');
-if (counts.errors.length > 0) failures.push(`errorCount=${counts.errors.length}`);
+if (counts.loadStateFalse <= 0)
+	failures.push('missing LOAD_STATE loading=false');
+if (counts.paintFramesAfterUrlChange <= 0)
+	failures.push('missing PAINT_FRAME after URL_CHANGE');
+if (counts.errors.length > 0)
+	failures.push(`errorCount=${counts.errors.length}`);
 
 console.log('\n=== SUMMARY ===');
 console.log(

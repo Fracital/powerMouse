@@ -4654,8 +4654,7 @@ function scheduleCanvasFrameFlush(
 		canvasFlushPending.delete(canvas);
 		if (isDisposed() || typeof bridge.sendCanvasFrame !== 'function') return;
 		const currentHostEl = canvasHostElementMap.get(canvas) as
-			| { nodeId?: unknown }
-			| undefined;
+			{ nodeId?: unknown } | undefined;
 		const nId =
 			typeof currentHostEl?.nodeId === 'number' && currentHostEl.nodeId > 0
 				? currentHostEl.nodeId

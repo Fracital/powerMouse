@@ -79,14 +79,14 @@ console.log(resolveBinaryPath());
 
 ## Features
 
-| Area | Implementation |
-| --- | --- |
-| Parser | OXC (`oxc` 0.158) with full ES syntax and diagnostics |
-| AOT compiler | `js2wasm` crate lowers JavaScript AST to valid MVP WebAssembly |
-| Native execution | `js2wasm_runner` parses MVP WebAssembly and lowers to native code via `cranelift-jit` 0.138 |
-| Interactive REPL | Raw-mode `termios` editor on TTY, piped stdin fallback, multiline OXC detection, persistent history, dot-commands (`.exit`, `.help`, `.break`, `.clear`, `.editor`, `.history`, `.load`, `.save`), `_` last value |
-| Node core modules | `node:` and bare specifiers across `fs`, `path`, `os`, `util`, `events`, `buffer`, `crypto`, `zlib`, `url`, `querystring`, `assert`, `timers`, `process`, `tty`, `readline`, `module`, `vm`, `v8`, `child_process`, `worker_threads`, `http`, `dns`, `dgram`, and more |
-| Offline Rust build | All crate dependencies resolve from the local Cargo cache with `--offline` |
+| Area               | Implementation                                                                                                                                                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parser             | OXC (`oxc` 0.158) with full ES syntax and diagnostics                                                                                                                                                                                                                  |
+| AOT compiler       | `js2wasm` crate lowers JavaScript AST to valid MVP WebAssembly                                                                                                                                                                                                         |
+| Native execution   | `js2wasm_runner` parses MVP WebAssembly and lowers to native code via `cranelift-jit` 0.138                                                                                                                                                                            |
+| Interactive REPL   | Raw-mode `termios` editor on TTY, piped stdin fallback, multiline OXC detection, persistent history, dot-commands (`.exit`, `.help`, `.break`, `.clear`, `.editor`, `.history`, `.load`, `.save`), `_` last value                                                      |
+| Node core modules  | `node:` and bare specifiers across `fs`, `path`, `os`, `util`, `events`, `buffer`, `crypto`, `zlib`, `url`, `querystring`, `assert`, `timers`, `process`, `tty`, `readline`, `module`, `vm`, `v8`, `child_process`, `worker_threads`, `http`, `dns`, `dgram`, and more |
+| Offline Rust build | All crate dependencies resolve from the local Cargo cache with `--offline`                                                                                                                                                                                             |
 
 ## Architecture
 
@@ -113,33 +113,33 @@ js2wasm_cli (rust/js2wasm_cli)
 
 ### CLI options and environment variables
 
-| Flag or variable | Behavior |
-| --- | --- |
-| `js2wasm` | Start the interactive REPL |
-| `js2wasm run <file>` | Execute a JavaScript file |
-| `js2wasm eval "<code>"` / `-e "<code>"` | Evaluate JavaScript |
-| `js2wasm -p "<code>"` | Evaluate JavaScript and print the result |
-| `js2wasm --version` / `-v` | Print `v20.0.0-js2wasm-<version>` |
-| `js2wasm --help` / `-h` | Print CLI usage |
-| `JS2WASM_BINARY` | Override the native binary path launched by `bin/js2wasm.js` |
-| `NODE_REPL_HISTORY` | Override REPL history file path (default `~/.js2wasm_repl_history`) |
-| `NODE_PATH` | Additional module search directories for `require` |
-| `NODE_OPTIONS` | Accepted for Node flag compatibility |
+| Flag or variable                        | Behavior                                                            |
+| --------------------------------------- | ------------------------------------------------------------------- |
+| `js2wasm`                               | Start the interactive REPL                                          |
+| `js2wasm run <file>`                    | Execute a JavaScript file                                           |
+| `js2wasm eval "<code>"` / `-e "<code>"` | Evaluate JavaScript                                                 |
+| `js2wasm -p "<code>"`                   | Evaluate JavaScript and print the result                            |
+| `js2wasm --version` / `-v`              | Print `v20.0.0-js2wasm-<version>`                                   |
+| `js2wasm --help` / `-h`                 | Print CLI usage                                                     |
+| `JS2WASM_BINARY`                        | Override the native binary path launched by `bin/js2wasm.js`        |
+| `NODE_REPL_HISTORY`                     | Override REPL history file path (default `~/.js2wasm_repl_history`) |
+| `NODE_PATH`                             | Additional module search directories for `require`                  |
+| `NODE_OPTIONS`                          | Accepted for Node flag compatibility                                |
 
 Node runtime flags `--experimental-*`, `--no-warnings`, `--trace-*`,
 `--inspect*`, and `--max-old-space-size` are accepted and ignored before `--`.
 
 ### JavaScript API (`@sysce/js2wasm`)
 
-| Export | Description |
-| --- | --- |
-| `resolveBinaryPath(override?)` | Return the resolved path to the native `js2wasm` executable |
+| Export                                | Description                                                                  |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| `resolveBinaryPath(override?)`        | Return the resolved path to the native `js2wasm` executable                  |
 | `resolveLaunchTarget(launcher, env?)` | Resolve the spawn target and child environment with launcher-loop protection |
-| `bundledTargets()` | List `<platform>-<arch>` native binaries bundled in this install |
-| `version(options?)` | Run `js2wasm --version` and return the trimmed output |
-| `evalCode(code, options?)` | Evaluate code via `js2wasm eval` (or `-p` when `options.print` is `true`) |
-| `runFile(filePath, options?)` | Execute a file via `js2wasm run` |
-| `spawnJs2Wasm(args?, options?)` | Spawn the native binary directly and return the `ChildProcess` |
+| `bundledTargets()`                    | List `<platform>-<arch>` native binaries bundled in this install             |
+| `version(options?)`                   | Run `js2wasm --version` and return the trimmed output                        |
+| `evalCode(code, options?)`            | Evaluate code via `js2wasm eval` (or `-p` when `options.print` is `true`)    |
+| `runFile(filePath, options?)`         | Execute a file via `js2wasm run`                                             |
+| `spawnJs2Wasm(args?, options?)`       | Spawn the native binary directly and return the `ChildProcess`               |
 
 ### Rust crates
 

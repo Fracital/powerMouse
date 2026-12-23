@@ -26,17 +26,17 @@ Each coroutine allocates a dedicated stack via POSIX `mmap`
 
 Register state is stored in `SavedRegs` (`#[repr(C)]`, 64 bytes):
 
-| Offset | Field   | Purpose |
-| ------ | ------- | ------- |
-| 0      | `rsp`   | Native stack pointer (points at saved return address) |
-| 8      | `rbx`   | SysV callee-saved |
-| 16     | `rbp`   | SysV callee-saved frame pointer |
+| Offset | Field   | Purpose                                                 |
+| ------ | ------- | ------------------------------------------------------- |
+| 0      | `rsp`   | Native stack pointer (points at saved return address)   |
+| 8      | `rbx`   | SysV callee-saved                                       |
+| 16     | `rbp`   | SysV callee-saved frame pointer                         |
 | 24     | `r12`   | SysV callee-saved (holds `CoroInner*` on initial entry) |
-| 32     | `r13`   | SysV callee-saved |
-| 40     | `r14`   | SysV callee-saved |
-| 48     | `r15`   | SysV callee-saved |
-| 56     | `mxcsr` | SSE rounding and exception flags |
-| 60     | `fcw`   | x87 FPU control word |
+| 32     | `r13`   | SysV callee-saved                                       |
+| 40     | `r14`   | SysV callee-saved                                       |
+| 48     | `r15`   | SysV callee-saved                                       |
+| 56     | `mxcsr` | SSE rounding and exception flags                        |
+| 60     | `fcw`   | x87 FPU control word                                    |
 
 `js2wasm_coro_switch(from: *mut SavedRegs, to: *const SavedRegs)` saves those
 fields from the active context, loads the target context, restores `rsp`, and

@@ -9,18 +9,18 @@ This directory adds a standalone Chrome-profile TLS 1.3 and HTTP/2 client:
 
 Measured live against `https://tls.peet.ws/api/all` from the same host and egress IP:
 
-| Metric | `curl/8.14.1` (libcurl/OpenSSL 3.5.10) | `rw_tls` + `rw_h2` (Chrome 133 profile) | Chrome 131/133 target |
-| --- | --- | --- | --- |
-| TLS protocol | TLS 1.3 + TLS 1.2 | TLS 1.3 only (`tls13_only = 1`) | TLS 1.3 (+ 1.2 fallback) |
-| JA3 hash | `32e4b8812cda0c0d50783b438492a769` | `b5077a6aae4074318e01d0ff5d6c5a9e` | Varies per session (GREASE + extension shuffle) |
-| JA3 string | `771,4866-4867-4865-49196-...,65281-0-11-10-16-22-23-49-13-43-45-51-27,4588-29-23-30-24-25-256-257,0-1-2` | `771,4865-4866-4867,0-11-10-35-16-22-23-13-43-45-51-27,29-23-24,0-1-2` | `771,GREASE-4865-4866-4867-...,...,GREASE-4588-29-23-24,0` |
-| JA4 | `t13d3013h2_1d37bd780c83_8537cf56674e` | `t13d312h2_55b375c5d22e_a81fec636609` | `t13d1516h2_8daaf6152771_...` |
-| TLS 1.3 ciphersuites | `4866-4867-4865` (AES-256 first) | `4865-4866-4867` (`1301,1302,1303`) | `4865-4866-4867` (exact match) |
-| Supported groups | `4588-29-23-30-24-25-256-257` | `29-23-24` (`X25519:P-256:P-384`) | `X25519:P-256:P-384` (PQ opt-in via `RW_TLS_CHROME_GROUPS_PQ`) |
-| Sigalgs | 26 OpenSSL defaults incl. `0x905`, brainpool, SHA-1 | `0403,0804,0401,0503,0805,0501,0806,0601` | Exact match |
-| ALPN | `h2,http/1.1` | `h2,http/1.1` | `h2,http/1.1` (exact match) |
-| Akamai h2 hash | `55cb2bd667724e6d46cc3c8dd15d50de` | `7fd5b1390af9ae50572fa317695b0ec1` | Matches 5-setting Chrome profile |
-| Akamai h2 string | `3:100;4:65536;2:0\|1048510465\|0\|m,s,a,p` | `1:65536;2:0;3:1000;4:6291456;5:16384\|15663105\|0\|m,a,s,p` | `1:65536;2:0;3:1000;4:6291456;5:16384\|15663105\|0\|m,a,s,p` |
+| Metric               | `curl/8.14.1` (libcurl/OpenSSL 3.5.10)                                                                    | `rw_tls` + `rw_h2` (Chrome 133 profile)                                | Chrome 131/133 target                                          |
+| -------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------- |
+| TLS protocol         | TLS 1.3 + TLS 1.2                                                                                         | TLS 1.3 only (`tls13_only = 1`)                                        | TLS 1.3 (+ 1.2 fallback)                                       |
+| JA3 hash             | `32e4b8812cda0c0d50783b438492a769`                                                                        | `b5077a6aae4074318e01d0ff5d6c5a9e`                                     | Varies per session (GREASE + extension shuffle)                |
+| JA3 string           | `771,4866-4867-4865-49196-...,65281-0-11-10-16-22-23-49-13-43-45-51-27,4588-29-23-30-24-25-256-257,0-1-2` | `771,4865-4866-4867,0-11-10-35-16-22-23-13-43-45-51-27,29-23-24,0-1-2` | `771,GREASE-4865-4866-4867-...,...,GREASE-4588-29-23-24,0`     |
+| JA4                  | `t13d3013h2_1d37bd780c83_8537cf56674e`                                                                    | `t13d312h2_55b375c5d22e_a81fec636609`                                  | `t13d1516h2_8daaf6152771_...`                                  |
+| TLS 1.3 ciphersuites | `4866-4867-4865` (AES-256 first)                                                                          | `4865-4866-4867` (`1301,1302,1303`)                                    | `4865-4866-4867` (exact match)                                 |
+| Supported groups     | `4588-29-23-30-24-25-256-257`                                                                             | `29-23-24` (`X25519:P-256:P-384`)                                      | `X25519:P-256:P-384` (PQ opt-in via `RW_TLS_CHROME_GROUPS_PQ`) |
+| Sigalgs              | 26 OpenSSL defaults incl. `0x905`, brainpool, SHA-1                                                       | `0403,0804,0401,0503,0805,0501,0806,0601`                              | Exact match                                                    |
+| ALPN                 | `h2,http/1.1`                                                                                             | `h2,http/1.1`                                                          | `h2,http/1.1` (exact match)                                    |
+| Akamai h2 hash       | `55cb2bd667724e6d46cc3c8dd15d50de`                                                                        | `7fd5b1390af9ae50572fa317695b0ec1`                                     | Matches 5-setting Chrome profile                               |
+| Akamai h2 string     | `3:100;4:65536;2:0\|1048510465\|0\|m,s,a,p`                                                               | `1:65536;2:0;3:1000;4:6291456;5:16384\|15663105\|0\|m,a,s,p`           | `1:65536;2:0;3:1000;4:6291456;5:16384\|15663105\|0\|m,a,s,p`   |
 
 ## What OpenSSL 3.5 cannot match
 
@@ -72,12 +72,12 @@ Note: `rw_h2_request` also sorts arbitrary caller-supplied headers into this exa
 
 Side-by-side comparison run from devbox:
 
-| URL | Transport | HTTP status | Body size | Encoding | `SG_SS` / `enablejs` | Redirect to `/sorry/index` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `https://www.google.com/` | `curl/8.14.1` | 200 | 90,370 bytes | ISO-8859-1, raw | No | No |
-| `https://www.google.com/` | `rw_tls` + `rw_h2` | 200 | 67,678 bytes br (229,468 decoded) | UTF-8, `br` | No | No (string `/sorry/index` only appears inside Google's client JS) |
-| `https://www.google.com/search?q=weather` | `curl/8.14.1` | 200 | 93,039 bytes | ISO-8859-1, raw | Yes (`sei=yvsqa9P1HLzm5NoPk_eBqAY`) | No |
-| `https://www.google.com/search?q=weather` | `rw_tls` + `rw_h2` | 200 | 47,613 bytes br (94,666 decoded) | UTF-8, `br` | Yes (`sei=v_sqa8bFL7fZ5NoPtt74uAQ`) | No |
+| URL                                       | Transport          | HTTP status | Body size                         | Encoding        | `SG_SS` / `enablejs`                | Redirect to `/sorry/index`                                        |
+| ----------------------------------------- | ------------------ | ----------- | --------------------------------- | --------------- | ----------------------------------- | ----------------------------------------------------------------- |
+| `https://www.google.com/`                 | `curl/8.14.1`      | 200         | 90,370 bytes                      | ISO-8859-1, raw | No                                  | No                                                                |
+| `https://www.google.com/`                 | `rw_tls` + `rw_h2` | 200         | 67,678 bytes br (229,468 decoded) | UTF-8, `br`     | No                                  | No (string `/sorry/index` only appears inside Google's client JS) |
+| `https://www.google.com/search?q=weather` | `curl/8.14.1`      | 200         | 93,039 bytes                      | ISO-8859-1, raw | Yes (`sei=yvsqa9P1HLzm5NoPk_eBqAY`) | No                                                                |
+| `https://www.google.com/search?q=weather` | `rw_tls` + `rw_h2` | 200         | 47,613 bytes br (94,666 decoded)  | UTF-8, `br`     | Yes (`sei=v_sqa8bFL7fZ5NoPtt74uAQ`) | No                                                                |
 
 Conclusion: matching Chrome's TLS 1.3 cipher/group/sigalg order, HTTP/2 SETTINGS/WINDOW_UPDATE, pseudo-header order, and full Chrome 133 header set changes Google's homepage variant (`229 KB` modern desktop HTML with `SEARCH_SAMESITE` cookie vs `90 KB` legacy HTML), but does NOT remove the SearchGuard (`SG_SS`) JS challenge on `/search`. Both `curl` and `rw_tls`+`rw_h2` receive the same ~94 KB SearchGuard page.
 

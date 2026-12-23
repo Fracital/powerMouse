@@ -18,8 +18,8 @@ cargo build --manifest-path rust/js2wasm_cli/Cargo.toml --offline --release
 Create `hello.js`:
 
 ```js
-const who = "world";
-console.log("hello, " + who + "!");
+const who = 'world';
+console.log('hello, ' + who + '!');
 ```
 
 Run it with `js2wasm`:
