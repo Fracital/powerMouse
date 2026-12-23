@@ -752,7 +752,13 @@ unsafe extern "C" fn cb_global_get(vmctx: *mut VmContext, name_ptr: i32, name_le
 			"global" => JsVal::Object(h.globals.clone()),
 			"process" => JsVal::obj_from_pairs([
 				("pid", JsVal::Number(std::process::id() as f64)),
-				("ppid", JsVal::Number(unsafe { libc::getppid() } as f64)),
+				("ppid", {
+					#[cfg(unix)]
+					let ppid = unsafe { libc::getppid() } as f64;
+					#[cfg(not(unix))]
+					let ppid = 0.0;
+					JsVal::Number(ppid)
+				}),
 				("platform", JsVal::Str(node::os::platform().to_owned())),
 				("arch", JsVal::Str(node::os::arch().to_owned())),
 				("version", JsVal::Str(crate::cli::VERSION.to_owned())),

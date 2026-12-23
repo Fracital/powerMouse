@@ -48,58 +48,63 @@ pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
 	let ip: std::net::IpAddr = ip_str
 		.parse()
 		.map_err(|_| format!("TypeError: Invalid IP address: {ip_str}"))?;
-	let mut host = [0u8; 1025];
-	let rc = match ip {
-		std::net::IpAddr::V4(v4) => {
-			let sin = libc::sockaddr_in {
-				sin_family: libc::AF_INET as libc::sa_family_t,
-				sin_port: 0,
-				sin_addr: libc::in_addr {
+	#[cfg(unix)]
+	{
+		let mut host = [0u8; 1025];
+		let rc = match ip {
+			std::net::IpAddr::V4(v4) => {
+				let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+				sin.sin_family = libc::AF_INET as libc::sa_family_t;
+				sin.sin_port = 0;
+				sin.sin_addr = libc::in_addr {
 					s_addr: u32::from_ne_bytes(v4.octets()),
-				},
-				sin_zero: [0; 8],
-			};
-			unsafe {
-				libc::getnameinfo(
-					&sin as *const libc::sockaddr_in as *const libc::sockaddr,
-					std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-					host.as_mut_ptr() as *mut libc::c_char,
-					host.len() as libc::socklen_t,
-					std::ptr::null_mut(),
-					0,
-					0,
-				)
+				};
+				unsafe {
+					libc::getnameinfo(
+						&sin as *const libc::sockaddr_in as *const libc::sockaddr,
+						std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+						host.as_mut_ptr() as *mut libc::c_char,
+						host.len() as libc::socklen_t,
+						std::ptr::null_mut(),
+						0,
+						0,
+					)
+				}
 			}
-		}
-		std::net::IpAddr::V6(v6) => {
-			let sin6 = libc::sockaddr_in6 {
-				sin6_family: libc::AF_INET6 as libc::sa_family_t,
-				sin6_port: 0,
-				sin6_flowinfo: 0,
-				sin6_addr: libc::in6_addr {
+			std::net::IpAddr::V6(v6) => {
+				let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+				sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+				sin6.sin6_port = 0;
+				sin6.sin6_flowinfo = 0;
+				sin6.sin6_addr = libc::in6_addr {
 					s6_addr: v6.octets(),
-				},
-				sin6_scope_id: 0,
-			};
-			unsafe {
-				libc::getnameinfo(
-					&sin6 as *const libc::sockaddr_in6 as *const libc::sockaddr,
-					std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-					host.as_mut_ptr() as *mut libc::c_char,
-					host.len() as libc::socklen_t,
-					std::ptr::null_mut(),
-					0,
-					0,
-				)
+				};
+				sin6.sin6_scope_id = 0;
+				unsafe {
+					libc::getnameinfo(
+						&sin6 as *const libc::sockaddr_in6 as *const libc::sockaddr,
+						std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+						host.as_mut_ptr() as *mut libc::c_char,
+						host.len() as libc::socklen_t,
+						std::ptr::null_mut(),
+						0,
+						0,
+					)
+				}
 			}
+		};
+		if rc != 0 {
+			return Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"));
 		}
-	};
-	if rc != 0 {
-		return Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"));
+		let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
+		let name = String::from_utf8_lossy(&host[..end]).into_owned();
+		Ok(JsVal::Array(vec![JsVal::Str(name)]))
 	}
-	let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
-	let name = String::from_utf8_lossy(&host[..end]).into_owned();
-	Ok(JsVal::Array(vec![JsVal::Str(name)]))
+	#[cfg(not(unix))]
+	{
+		let _ = ip;
+		Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"))
+	}
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {

@@ -331,6 +331,12 @@ fn read_editor_plain() -> Option<String> {
 	}
 }
 
+#[cfg(not(unix))]
+fn read_editor_tty(_out: &mut impl Write) -> Option<String> {
+	read_editor_plain()
+}
+
+#[cfg(unix)]
 fn read_editor_tty(out: &mut impl Write) -> Option<String> {
 	let mut orig: libc::termios = unsafe { std::mem::zeroed() };
 	if unsafe { libc::tcgetattr(0, &mut orig) } != 0 {
@@ -591,8 +597,10 @@ fn read_line_plain(prompt: &str, out: &mut impl Write) -> ReadEvent {
 	}
 }
 
+#[cfg(unix)]
 struct TermiosGuard(libc::termios);
 
+#[cfg(unix)]
 impl Drop for TermiosGuard {
 	fn drop(&mut self) {
 		unsafe {
@@ -797,6 +805,12 @@ pub fn compute_completions(before_cursor: &str, user_globals: &[String]) -> (usi
 	(token_start, matches)
 }
 
+#[cfg(not(unix))]
+fn read_line_tty(prompt: &str, _history: &[String], _user_globals: &[String]) -> ReadEvent {
+	read_line_plain(prompt, &mut io::stdout())
+}
+
+#[cfg(unix)]
 fn read_line_tty(prompt: &str, history: &[String], user_globals: &[String]) -> ReadEvent {
 	let mut orig: libc::termios = unsafe { std::mem::zeroed() };
 	if unsafe { libc::tcgetattr(0, &mut orig) } != 0 {

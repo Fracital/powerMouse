@@ -75,7 +75,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				.unwrap_or_default(),
 		)),
 		"pid" => Ok(JsVal::Number(std::process::id() as f64)),
-		"ppid" => Ok(JsVal::Number(unsafe { libc::getppid() } as f64)),
+		"ppid" => {
+			#[cfg(unix)]
+			let ppid = unsafe { libc::getppid() } as f64;
+			#[cfg(not(unix))]
+			let ppid = 0.0;
+			Ok(JsVal::Number(ppid))
+		}
 		"platform" => Ok(JsVal::Str(crate::node::os::platform().to_owned())),
 		"arch" => Ok(JsVal::Str(crate::node::os::arch().to_owned())),
 		"version" => Ok(JsVal::Str(crate::cli::VERSION.to_owned())),

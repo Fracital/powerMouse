@@ -41,14 +41,18 @@ pub fn tmpdir() -> String {
 }
 
 pub fn hostname() -> String {
-	let mut buf = [0u8; 256];
-	let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-	if rc == 0 {
-		let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-		String::from_utf8_lossy(&buf[..end]).into_owned()
-	} else {
-		"localhost".to_owned()
+	#[cfg(unix)]
+	{
+		let mut buf = [0u8; 256];
+		let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+		if rc == 0 {
+			let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+			return String::from_utf8_lossy(&buf[..end]).into_owned();
+		}
 	}
+	std::env::var("COMPUTERNAME")
+		.or_else(|_| std::env::var("HOSTNAME"))
+		.unwrap_or_else(|_| "localhost".to_owned())
 }
 
 pub fn totalmem() -> u64 {
@@ -131,6 +135,7 @@ pub fn cpus() -> JsVal {
 }
 
 pub fn network_interfaces() -> JsVal {
+	#[allow(unused_mut)]
 	let mut out: BTreeMap<String, Vec<JsVal>> = BTreeMap::new();
 	#[cfg(unix)]
 	unsafe {
@@ -178,14 +183,17 @@ pub fn network_interfaces() -> JsVal {
 
 pub fn user_info() -> JsVal {
 	let username = std::env::var("USER")
+		.or_else(|_| std::env::var("USERNAME"))
 		.or_else(|_| std::env::var("LOGNAME"))
 		.unwrap_or_else(|_| "unknown".to_owned());
 	let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-	let uid = unsafe { libc::getuid() };
-	let gid = unsafe { libc::getgid() };
+	#[cfg(unix)]
+	let (uid, gid) = unsafe { (libc::getuid() as f64, libc::getgid() as f64) };
+	#[cfg(not(unix))]
+	let (uid, gid) = (-1.0, -1.0);
 	JsVal::obj_from_pairs([
-		("uid", JsVal::Number(uid as f64)),
-		("gid", JsVal::Number(gid as f64)),
+		("uid", JsVal::Number(uid)),
+		("gid", JsVal::Number(gid)),
 		("username", JsVal::Str(username)),
 		("homedir", JsVal::Str(homedir())),
 		("shell", JsVal::Str(shell)),
@@ -217,6 +225,7 @@ pub fn machine() -> &'static str {
 }
 
 pub fn constants() -> JsVal {
+	#[cfg(unix)]
 	let signals = JsVal::obj_from_pairs([
 		("SIGHUP", JsVal::Number(libc::SIGHUP as f64)),
 		("SIGINT", JsVal::Number(libc::SIGINT as f64)),
@@ -224,6 +233,17 @@ pub fn constants() -> JsVal {
 		("SIGILL", JsVal::Number(libc::SIGILL as f64)),
 		("SIGABRT", JsVal::Number(libc::SIGABRT as f64)),
 		("SIGKILL", JsVal::Number(libc::SIGKILL as f64)),
+		("SIGSEGV", JsVal::Number(libc::SIGSEGV as f64)),
+		("SIGTERM", JsVal::Number(libc::SIGTERM as f64)),
+	]);
+	#[cfg(not(unix))]
+	let signals = JsVal::obj_from_pairs([
+		("SIGHUP", JsVal::Number(1.0)),
+		("SIGINT", JsVal::Number(libc::SIGINT as f64)),
+		("SIGQUIT", JsVal::Number(3.0)),
+		("SIGILL", JsVal::Number(libc::SIGILL as f64)),
+		("SIGABRT", JsVal::Number(libc::SIGABRT as f64)),
+		("SIGKILL", JsVal::Number(9.0)),
 		("SIGSEGV", JsVal::Number(libc::SIGSEGV as f64)),
 		("SIGTERM", JsVal::Number(libc::SIGTERM as f64)),
 	]);
