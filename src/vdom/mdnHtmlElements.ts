@@ -414,7 +414,7 @@ export function serializeFormSubmission(
 		let finalUrl = actionUrl;
 		try {
 			const parsed = new URL(actionUrl);
-			parsed.search = qs;
+			parsed.search = qs ? `?${qs}` : '';
 			finalUrl = parsed.href;
 		} catch {
 			if (qs) {

@@ -3166,6 +3166,7 @@ export class VdomWorkerRuntime {
 	private ssrDomContentLoadedFired = false;
 	private ssrLoadFired = false;
 	private initialized = false;
+	private pendingLoadHtml: VdomWorkerLoadHtmlMessage | null = null;
 	private disposed = false;
 	private hasOpener = false;
 	private hostMeta: {
@@ -7273,10 +7274,18 @@ export class VdomWorkerRuntime {
 		if (typeof msg.html === 'string') {
 			this.loadHtmlInternal(msg.html);
 		}
+		if (this.pendingLoadHtml) {
+			const queued = this.pendingLoadHtml;
+			this.pendingLoadHtml = null;
+			this.handleLoadHtml(queued);
+		}
 	}
 
 	private handleLoadHtml(msg: VdomWorkerLoadHtmlMessage): void {
-		if (!this.initialized || !this.doc || !this.styleEngine) return;
+		if (!this.initialized || !this.doc || !this.styleEngine) {
+			this.pendingLoadHtml = msg;
+			return;
+		}
 		this.loadGeneration += 1;
 		this.lastEmittedTitle = '';
 		this.lastEmittedIcon = null;
@@ -9250,7 +9259,7 @@ export class VdomWorkerRuntime {
 			if (qs) {
 				try {
 					const parsed = new URL(targetUrl);
-					parsed.search = qs;
+					parsed.search = qs ? `?${qs}` : '';
 					targetUrl = parsed.href;
 				} catch {
 					targetUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${qs}`;
@@ -11295,7 +11304,8 @@ if (
 					}
 				}
 				return;
-			} catch {
+			} catch (err) {
+				console.error('[vdomWorker] dispatchWorkerMessage wire error:', err);
 				return;
 			}
 		}
