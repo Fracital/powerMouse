@@ -12,11 +12,16 @@
 // (Chrome's Service Worker Static Routing API), and the fetch handler
 // lets them through too where a browser has no such routes.
 const SHELL_PREFIX = 'pm-app-shell';
-const SHELL = `${SHELL_PREFIX}-v2`;
+const SHELL = `${SHELL_PREFIX}-v3`;
 const ICON = '/pm/icons/app-192.png';
 const SHELL_SCRIPTS = new Set([
 	'/config.js',
 	'/pm/main.js',
+	'/pm/profile.js',
+	'/pm/theme.js',
+	'/pm/vault-ui.js',
+	'/pm/extensions-page.js',
+	'/pm/ads.js',
 	'/runtime/Controller.js',
 	'/runtime/SearchBuilder.js',
 	'/runtime/omnibox.js',

@@ -13671,6 +13671,10 @@ const clearStuckBootClasses = () => {
 	document.documentElement.classList.remove('opening', 'restoring');
 };
 const bootStallTimer = setTimeout(clearStuckBootClasses, 15000);
+window.__pmBooted = true;
+try {
+	sessionStorage.removeItem('pm:boot-recover');
+} catch {}
 booted
 	.then(async () => {
 		try {
@@ -13725,6 +13729,10 @@ booted
 	.catch((error) => {
 		bootSettled = true;
 		clearTimeout(bootStallTimer);
+		clearStuckBootClasses();
+		if (!activeTab && !pressedEarly && !browser.classList.contains('hidden')) {
+			showLanding();
+		}
 		badge('Error', error.message, 'red');
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);

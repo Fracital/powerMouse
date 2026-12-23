@@ -111,7 +111,10 @@ export class VirtualDOMException extends Error {
 		)
 			? DOM_EXCEPTION_CODES[this.name]
 			: 0;
-		Object.setPrototypeOf(this, new.target.prototype);
+		Object.setPrototypeOf(
+			this,
+			new.target?.prototype ?? VirtualDOMException.prototype,
+		);
 	}
 }
 

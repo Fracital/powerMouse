@@ -3049,7 +3049,7 @@ export function installWorkerBrowserParityApis(
 			defaultSelected = false,
 			selected = false,
 		): object {
-			if (!new.target) {
+			if (!new.target && !(this instanceof Option)) {
 				throw new TypeError(
 					"Failed to construct 'Option': Please use the 'new' operator",
 				);
@@ -3283,7 +3283,7 @@ export function installWorkerBrowserParityApis(
 		}
 		const ctor = rawImage as new (w?: number, h?: number) => object;
 		function Image(this: unknown, width?: number, height?: number): object {
-			if (!new.target) {
+			if (!new.target && !(this instanceof Image)) {
 				throw new TypeError(
 					"Failed to construct 'Image': Please use the 'new' operator",
 				);
@@ -3302,7 +3302,7 @@ export function installWorkerBrowserParityApis(
 		if (typeof rawAudio !== 'function' || !HtmlAudio) return rawAudio;
 		const ctor = rawAudio as new (src?: string) => object;
 		function Audio(this: unknown, src?: string): object {
-			if (!new.target) {
+			if (!new.target && !(this instanceof Audio)) {
 				throw new TypeError(
 					"Failed to construct 'Audio': Please use the 'new' operator",
 				);

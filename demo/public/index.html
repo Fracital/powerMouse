@@ -1040,23 +1040,134 @@
 		<template id="pm-main"><script src="/pm/main.js"></script></template>
 		<script>
 			(() => {
+				window.__pmBooted = false;
+				const RECOVER_KEY = 'pm:boot-recover';
+				const RECOVER_WINDOW_MS = 30000;
 				const DELAYS = [150, 400, 900];
+				let recovering = false;
+				const clearBootClasses = () => {
+					document.documentElement.classList.remove('opening', 'restoring');
+				};
+				const showRecoveryBanner = (reason) => {
+					if (document.getElementById('pm-boot-recovery')) return;
+					const bar = document.createElement('div');
+					bar.id = 'pm-boot-recovery';
+					bar.setAttribute('role', 'alert');
+					bar.style.cssText =
+						'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;gap:12px;padding:10px 16px;background:#1b1e1f;color:#eeeeec;border-bottom:1px solid #d9534f;font:500 14px system-ui,sans-serif;';
+					const msg = document.createElement('span');
+					msg.textContent = `powerMouse failed to finish loading (${reason}).`;
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.textContent = 'Reload';
+					btn.style.cssText =
+						'padding:4px 12px;border:1px solid #666;border-radius:4px;background:#2f3437;color:#fff;cursor:pointer;font:inherit;';
+					btn.onclick = () => {
+						try {
+							sessionStorage.removeItem(RECOVER_KEY);
+						} catch {}
+						location.reload();
+					};
+					bar.append(msg, btn);
+					(document.body || document.documentElement).append(bar);
+				};
+				const recover = (reason) => {
+					if (window.__pmBooted || recovering) return;
+					recovering = true;
+					clearBootClasses();
+					let last = 0;
+					try {
+						last = Number(sessionStorage.getItem(RECOVER_KEY) || '0');
+					} catch {}
+					const now = Date.now();
+					if (last && now - last < RECOVER_WINDOW_MS) {
+						showRecoveryBanner(reason);
+						return;
+					}
+					try {
+						sessionStorage.setItem(RECOVER_KEY, String(now));
+					} catch {}
+					const tasks = [];
+					try {
+						if (globalThis.caches?.keys) {
+							tasks.push(
+								caches
+									.keys()
+									.then((keys) =>
+										Promise.all(
+											keys
+												.filter((k) => k.startsWith('pm-app-shell'))
+												.map((k) => caches.delete(k)),
+										),
+									)
+									.catch(() => {}),
+							);
+						}
+					} catch {}
+					try {
+						if (navigator.serviceWorker?.getRegistration) {
+							tasks.push(
+								navigator.serviceWorker
+									.getRegistration('/')
+									.then((r) => r?.update?.())
+									.catch(() => {}),
+							);
+						}
+					} catch {}
+					const reload = () => location.reload();
+					if (tasks.length) {
+						const timer = setTimeout(reload, 150);
+						Promise.all(tasks).finally(() => {
+							clearTimeout(timer);
+							reload();
+						});
+					} else {
+						setTimeout(reload, 150);
+					}
+				};
+				window.addEventListener('error', (ev) => {
+					if (window.__pmBooted) return;
+					const src = ev?.filename || '';
+					const isBootScript =
+						src.includes('/pm/main.js') ||
+						src.includes('/runtime/Controller.js');
+					if (!isBootScript) return;
+					const msg = String(ev?.message || '');
+					if (
+						msg.includes('ReferenceError') ||
+						msg.includes('SyntaxError') ||
+						msg.includes('TypeError') ||
+						ev?.error instanceof ReferenceError ||
+						ev?.error instanceof SyntaxError ||
+						ev?.error instanceof TypeError
+					) {
+						recover('boot-error');
+					}
+				});
+				const bootWatchdog = setTimeout(() => {
+					if (!window.__pmBooted) recover('boot-timeout');
+				}, 8000);
 				const headSrc = (name, fallback) =>
 					document.head
 						.querySelector(`script[src*="/${name}"]`)
 						?.getAttribute('src') || fallback;
 				const bust = (url, n) =>
 					n ? `${url}${url.includes('?') ? '&' : '?'}_r=${n}` : url;
-				const load = (src, ready, attempt, next) => {
+				const load = (src, ready, attempt, next, onExhausted) => {
 					const s = document.createElement('script');
 					s.src = bust(src, attempt);
-					const fail = () =>
-						attempt < DELAYS.length
-							? setTimeout(
-									() => load(src, ready, attempt + 1, next),
-									DELAYS[attempt],
-								)
-							: next();
+					const fail = () => {
+						if (attempt < DELAYS.length) {
+							setTimeout(
+								() => load(src, ready, attempt + 1, next, onExhausted),
+								DELAYS[attempt],
+							);
+						} else if (onExhausted) {
+							onExhausted();
+						} else {
+							next();
+						}
+					};
 					s.onload = () => (!ready || ready() ? next() : fail());
 					s.onerror = fail;
 					document.body.append(s);
@@ -1065,15 +1176,27 @@
 					ready()
 						? next()
 						: setTimeout(
-								() => load(headSrc(name, fallback), ready, 1, next),
+								() =>
+									load(headSrc(name, fallback), ready, 1, next, () =>
+										recover(`missing-${name}`),
+									),
 								DELAYS[0],
 							);
 				const bootMain = () => {
+					clearTimeout(bootWatchdog);
 					const tpl = document.getElementById('pm-main');
 					const s = tpl?.content.querySelector('script');
 					const src = s?.getAttribute('src');
 					if (s && !src) document.body.append(tpl.content);
-					else load(src || '/pm/main.js', null, 0, () => {});
+					else {
+						load(
+							src || '/pm/main.js',
+							() => window.__pmBooted,
+							0,
+							() => {},
+							() => recover('main-load-failed'),
+						);
+					}
 				};
 				retry(
 					'Controller.js',
