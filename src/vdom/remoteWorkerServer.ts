@@ -1405,6 +1405,79 @@ export function attachRemoteWorkerServer(
 				return headers;
 			};
 
+			let adblockActive = false;
+
+			const injectRemoteAdblockScript = (
+				html: string,
+				script: string,
+			): string => {
+				const trimmed = script.trim();
+				if (!trimmed) return html;
+				const nullSafe = trimmed
+					.replace(
+						/const e=window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent;/g,
+						'const e=window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent;',
+					)
+					.replace(
+						/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
+						'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
+					);
+				const safe = nullSafe.replace(/<\/script/gi, '<\\/script');
+				const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
+				const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+				if (headMatch) {
+					const idx = headMatch.index + headMatch[0].length;
+					return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+				}
+				const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html);
+				if (htmlMatch) {
+					const idx = htmlMatch.index + htmlMatch[0].length;
+					return `${html.slice(0, idx)}${tag}${html.slice(idx)}`;
+				}
+				return `${tag}${html}`;
+			};
+
+			const isYouTubePlayerUrl = (urlStr: string): boolean => {
+				try {
+					const parsed = new URL(urlStr);
+					return (
+						/(^|\.)youtube\.com$/i.test(parsed.hostname) &&
+						parsed.pathname.startsWith('/youtubei/v1/player')
+					);
+				} catch {
+					return false;
+				}
+			};
+
+			const stripYouTubeAdFieldsFromResponse = async (
+				res: Response,
+			): Promise<Response> => {
+				try {
+					const text = await res.text();
+					const data = JSON.parse(text) as Record<string, unknown>;
+					if (data && typeof data === 'object' && !Array.isArray(data)) {
+						delete data.adPlacements;
+						delete data.playerAds;
+						delete data.adSlots;
+						const nextHeaders = new Headers(res.headers);
+						nextHeaders.delete('content-length');
+						nextHeaders.delete('content-encoding');
+						return new Response(JSON.stringify(data), {
+							status: res.status,
+							statusText: res.statusText,
+							headers: nextHeaders,
+						});
+					}
+					return new Response(text, {
+						status: res.status,
+						statusText: res.statusText,
+						headers: res.headers,
+					});
+				} catch {
+					return res;
+				}
+			};
+
 			const runServerFetch = async (
 				urlStr: string,
 				init: {
@@ -1431,7 +1504,11 @@ export function attachRemoteWorkerServer(
 						redirect: 'follow',
 						signal: controller.signal,
 					});
-					session.applyResponseHeaders(res.url || urlStr, res.headers);
+					const finalUrl = res.url || urlStr;
+					session.applyResponseHeaders(finalUrl, res.headers);
+					if (adblockActive && isYouTubePlayerUrl(finalUrl)) {
+						return await stripYouTubeAdFieldsFromResponse(res);
+					}
 					return res;
 				} finally {
 					clearTimeout(timer);
@@ -1872,6 +1949,18 @@ export function attachRemoteWorkerServer(
 				const tabId = String(payload.tabId || activeTabId);
 				const targetUrl = String(payload.url || '');
 				const navOrigin = safeOriginOf(targetUrl);
+				if (typeof payload.adblockEnabled === 'boolean') {
+					adblockActive = payload.adblockEnabled;
+				} else if (
+					typeof payload.adblockScript === 'string' &&
+					payload.adblockScript.trim().length > 0
+				) {
+					adblockActive = true;
+				}
+				const adblockScript =
+					typeof payload.adblockScript === 'string'
+						? payload.adblockScript
+						: '';
 				if (
 					typeof payload.initialCookies === 'string' &&
 					payload.initialCookies
@@ -1962,7 +2051,11 @@ export function attachRemoteWorkerServer(
 							: rawFinalUrl;
 					activeUrl = finalUrl;
 					const origin = safeOriginOf(finalUrl);
-					const html = await res.text();
+					const rawHtml = await res.text();
+					const html =
+						adblockActive && adblockScript
+							? injectRemoteAdblockScript(rawHtml, adblockScript)
+							: rawHtml;
 					if (closed || myGen !== navGeneration) return;
 					sendToClient(
 						encodeWireFrame(WIRE_OP.CUSTOM, {
