@@ -148,7 +148,10 @@ const NO_ACCT_OPTIONS = {
 };
 
 function loadAccountOptions() {
-	if (!acctBaseUrl()) return Promise.resolve(NO_ACCT_OPTIONS);
+	if (!acctBaseUrl()) {
+		VAULT_UI.acctOptions = NO_ACCT_OPTIONS;
+		return Promise.resolve(NO_ACCT_OPTIONS);
+	}
 	if (VAULT_UI.acctOptions) return Promise.resolve(VAULT_UI.acctOptions);
 	if (!VAULT_UI.acctOptionsPromise) {
 		VAULT_UI.acctOptionsPromise = acctFetch('/api/me/options')
@@ -162,6 +165,7 @@ function loadAccountOptions() {
 				return opts;
 			})
 			.catch(() => {
+				VAULT_UI.acctOptions = NO_ACCT_OPTIONS;
 				VAULT_UI.acctOptionsPromise = null;
 				return NO_ACCT_OPTIONS;
 			});
@@ -793,8 +797,9 @@ function buildAccountSubmenu() {
 	const me = VAULT_UI.acctMe;
 	const opts = VAULT_UI.acctOptions;
 	if (!opts) {
-		loadAccountOptions().then(() => {
-			if (wrap.isConnected) VAULT_UI.hooks?.refreshSubmenu?.();
+		loadAccountOptions().then((loaded) => {
+			if (wrap.isConnected && loaded && loaded !== opts)
+				VAULT_UI.hooks?.refreshSubmenu?.();
 		});
 	}
 

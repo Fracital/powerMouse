@@ -1913,6 +1913,13 @@ export class ViewportHost {
 	private readonly hostOverlays = new Map<string, HostOverlayHandle>();
 	private readonly collapsedNodeIds = new Set<number>();
 	private hostOverlayLayer: HostDOMElementLike | null = null;
+	private paintCanvas: HostDOMElementLike | null = null;
+	private paintCtx: CanvasRenderingContext2D | null = null;
+	private paintDecoder: VideoDecoder | null = null;
+	private paintDecoderCodec = '';
+	private paintDecoderWidth = 0;
+	private paintDecoderHeight = 0;
+	private paintNeedKey = true;
 	private readonly sharedKeyframes = new Map<string, string>();
 	private readonly sharedFonts = new Map<string, string>();
 	private readonly scopeCssOptions: {
@@ -1990,6 +1997,11 @@ export class ViewportHost {
 			this.pendingShadowSheetRescopes.clear();
 			return;
 		}
+		const deadline =
+			typeof performance !== 'undefined' &&
+			typeof performance.now === 'function'
+				? performance.now() + 8
+				: 0;
 		const sheetIds = Array.from(this.pendingSheetRescopes);
 		this.pendingSheetRescopes.clear();
 		for (let i = 0; i < sheetIds.length; i++) {
@@ -1997,8 +2009,21 @@ export class ViewportHost {
 			if (this.rawSheets.has(sid)) {
 				this.rescopeSheet(sid, 0, true);
 			}
+			if (
+				deadline > 0 &&
+				i + 1 < sheetIds.length &&
+				performance.now() >= deadline
+			) {
+				for (let j = i + 1; j < sheetIds.length; j++) {
+					this.pendingSheetRescopes.add(sheetIds[j]);
+				}
+				break;
+			}
 		}
-		if (this.pendingShadowSheetRescopes.size > 0) {
+		if (
+			this.pendingShadowSheetRescopes.size > 0 &&
+			(deadline === 0 || performance.now() < deadline)
+		) {
 			const srEntries = Array.from(this.pendingShadowSheetRescopes.entries());
 			this.pendingShadowSheetRescopes.clear();
 			for (let i = 0; i < srEntries.length; i++) {
@@ -2006,16 +2031,51 @@ export class ViewportHost {
 				if (!this.nativeShadowRoots.has(srNodeId)) continue;
 				const srMap = this.shadowRootSheets.get(srNodeId);
 				if (!srMap) continue;
+				let hitBudget = false;
 				for (const sid of srSheets) {
+					if (hitBudget) {
+						let rem = this.pendingShadowSheetRescopes.get(srNodeId);
+						if (!rem) {
+							rem = new Set();
+							this.pendingShadowSheetRescopes.set(srNodeId, rem);
+						}
+						rem.add(sid);
+						continue;
+					}
 					const latestCss = srMap.get(sid);
 					if (latestCss !== undefined) {
 						this.applyShadowRootSheet(srNodeId, sid, latestCss, 0, true);
 					}
+					if (deadline > 0 && performance.now() >= deadline) {
+						hitBudget = true;
+					}
+				}
+				if (hitBudget) {
+					for (let j = i + 1; j < srEntries.length; j++) {
+						const [remSrId, remSet] = srEntries[j];
+						let target = this.pendingShadowSheetRescopes.get(remSrId);
+						if (!target) {
+							target = new Set();
+							this.pendingShadowSheetRescopes.set(remSrId, target);
+						}
+						for (const sid of remSet) target.add(sid);
+					}
+					break;
 				}
 			}
 		}
 		this.syncHostFontStyles();
 		this.syncHostPropertyStyles();
+		if (
+			!this.disposed &&
+			this.pendingRescopeFrameId === null &&
+			(this.pendingSheetRescopes.size > 0 ||
+				this.pendingShadowSheetRescopes.size > 0)
+		) {
+			this.pendingRescopeFrameId = this.scheduleFrame(
+				this.onScheduledRescopeFrame,
+			);
+		}
 	}
 
 	private readonly shadowRootNodeIds = new Set<number>();
@@ -3417,6 +3477,7 @@ export class ViewportHost {
 			this.hostOverlayLayer.parentNode.removeChild(this.hostOverlayLayer);
 		}
 		this.hostOverlayLayer = null;
+		this.disposePaintSurface();
 
 		for (const child of this.childViewports.values()) {
 			child.dispose();
@@ -12272,6 +12333,239 @@ export class ViewportHost {
 		}
 		if (imgData) {
 			ctx.putImageData(imgData, 0, 0);
+		}
+	}
+
+	private disposePaintSurface(): void {
+		if (this.paintDecoder) {
+			try {
+				if (this.paintDecoder.state !== 'closed') {
+					this.paintDecoder.close();
+				}
+			} catch {
+				// Ignore decoder close errors during teardown.
+			}
+			this.paintDecoder = null;
+		}
+		this.paintDecoderCodec = '';
+		this.paintDecoderWidth = 0;
+		this.paintDecoderHeight = 0;
+		this.paintNeedKey = true;
+		if (this.paintCanvas && this.paintCanvas.parentNode) {
+			this.paintCanvas.parentNode.removeChild(this.paintCanvas);
+		}
+		this.paintCanvas = null;
+		this.paintCtx = null;
+	}
+
+	private ensurePaintCanvas(
+		width: number,
+		height: number,
+	): CanvasRenderingContext2D | null {
+		if (!this.paintCanvas) {
+			const canvas = this.hostDoc.createElement('canvas');
+			canvas.setAttribute('data-stomp-paint-overlay', '1');
+			canvas.style.setProperty('position', 'absolute');
+			canvas.style.setProperty('inset', '0');
+			canvas.style.setProperty('width', '100%');
+			canvas.style.setProperty('height', '100%');
+			canvas.style.setProperty('pointer-events', 'none');
+			canvas.style.setProperty('z-index', '2147483646');
+			this.shadowRoot.appendChild(canvas);
+			this.paintCanvas = canvas;
+			const htmlCanvas = canvas as unknown as {
+				getContext?: (id: string) => CanvasRenderingContext2D | null;
+			};
+			this.paintCtx =
+				typeof htmlCanvas.getContext === 'function'
+					? htmlCanvas.getContext('2d')
+					: null;
+		}
+		const htmlCanvas = this.paintCanvas as unknown as {
+			width?: number;
+			height?: number;
+		};
+		if (htmlCanvas.width !== width) htmlCanvas.width = width;
+		if (htmlCanvas.height !== height) htmlCanvas.height = height;
+		return this.paintCtx;
+	}
+
+	private selectPaintH264Codec(
+		width: number,
+		height: number,
+		explicit?: string,
+	): string {
+		if (explicit && /^avc1\.[0-9a-fA-F]{6}$/.test(explicit)) {
+			return explicit;
+		}
+		const pixels = width * height;
+		if (pixels <= 1280 * 720) return 'avc1.42E020';
+		if (pixels <= 1920 * 1080) return 'avc1.42E02A';
+		return 'avc1.42E033';
+	}
+
+	private ensurePaintVideoDecoder(
+		width: number,
+		height: number,
+		codecString: string,
+	): VideoDecoder | null {
+		if (
+			typeof VideoDecoder !== 'function' ||
+			typeof EncodedVideoChunk !== 'function'
+		) {
+			return null;
+		}
+		const needsConfig =
+			!this.paintDecoder ||
+			this.paintDecoder.state === 'closed' ||
+			this.paintDecoderCodec !== codecString ||
+			this.paintDecoderWidth !== width ||
+			this.paintDecoderHeight !== height;
+
+		if (!needsConfig && this.paintDecoder) {
+			return this.paintDecoder;
+		}
+
+		if (this.paintDecoder) {
+			try {
+				if (this.paintDecoder.state !== 'closed') {
+					this.paintDecoder.reset();
+				} else {
+					this.paintDecoder = null;
+				}
+			} catch {
+				try {
+					this.paintDecoder?.close();
+				} catch {
+					// Ignore close error on broken decoder.
+				}
+				this.paintDecoder = null;
+			}
+		}
+
+		if (!this.paintDecoder) {
+			this.paintDecoder = new VideoDecoder({
+				output: (videoFrame: VideoFrame) => {
+					try {
+						if (this.disposed) return;
+						const w = videoFrame.displayWidth || this.paintDecoderWidth;
+						const h = videoFrame.displayHeight || this.paintDecoderHeight;
+						const ctx = this.ensurePaintCanvas(w, h);
+						if (ctx) {
+							ctx.drawImage(videoFrame, 0, 0);
+						}
+					} finally {
+						videoFrame.close();
+					}
+				},
+				error: () => {
+					this.paintNeedKey = true;
+				},
+			});
+		}
+
+		const config: VideoDecoderConfig & {
+			avc?: { format: 'annexb' | 'avc' };
+		} = {
+			codec: codecString,
+			codedWidth: width,
+			codedHeight: height,
+			hardwareAcceleration: 'prefer-hardware',
+			optimizeForLatency: true,
+			avc: { format: 'annexb' },
+		};
+		this.paintDecoder.configure(config);
+		this.paintDecoderCodec = codecString;
+		this.paintDecoderWidth = width;
+		this.paintDecoderHeight = height;
+		this.paintNeedKey = true;
+		return this.paintDecoder;
+	}
+
+	applyPaintFrame(frame: {
+		codec: string;
+		width: number;
+		height: number;
+		data: Uint8Array;
+		frameId?: number;
+		timestampUs?: number;
+		keyframe?: boolean;
+		codecString?: string;
+	}): void {
+		if (this.disposed) return;
+		const w = Math.trunc(frame.width);
+		const h = Math.trunc(frame.height);
+		if (w <= 0 || h <= 0 || !frame.data || frame.data.byteLength === 0) return;
+
+		if (frame.codec === 'h264') {
+			const codecStr = this.selectPaintH264Codec(w, h, frame.codecString);
+			const decoder = this.ensurePaintVideoDecoder(w, h, codecStr);
+			if (!decoder) return;
+			this.ensurePaintCanvas(w, h);
+			const isKey = frame.keyframe === true;
+			if (this.paintNeedKey && !isKey) {
+				return;
+			}
+			const tsUs =
+				typeof frame.timestampUs === 'number' &&
+				Number.isFinite(frame.timestampUs)
+					? Math.max(0, Math.trunc(frame.timestampUs))
+					: Math.max(0, Math.trunc((frame.frameId ?? 0) * 33333));
+			try {
+				const chunk = new EncodedVideoChunk({
+					type: isKey ? 'key' : 'delta',
+					timestamp: tsUs,
+					data: frame.data,
+				});
+				decoder.decode(chunk);
+				if (isKey) this.paintNeedKey = false;
+			} catch {
+				this.paintNeedKey = true;
+			}
+			return;
+		}
+
+		const ctx = this.ensurePaintCanvas(w, h);
+		if (!ctx) return;
+
+		if (frame.codec === 'png') {
+			if (
+				typeof createImageBitmap !== 'function' ||
+				typeof Blob === 'undefined'
+			) {
+				return;
+			}
+			const copy = new Uint8Array(frame.data.byteLength);
+			copy.set(frame.data);
+			const blob = new Blob([copy], { type: 'image/png' });
+			void createImageBitmap(blob)
+				.then((bmp) => {
+					try {
+						if (!this.disposed && this.paintCtx) {
+							this.paintCtx.drawImage(bmp, 0, 0);
+						}
+					} finally {
+						bmp.close();
+					}
+				})
+				.catch(() => {});
+			return;
+		}
+
+		if (frame.codec === 'raw') {
+			const expected = w * h * 4;
+			if (frame.data.byteLength < expected) return;
+			const src = frame.data.subarray(0, expected);
+			let imgData: ImageData | null = null;
+			if (typeof ctx.createImageData === 'function') {
+				imgData = ctx.createImageData(w, h);
+				imgData.data.set(src);
+			} else if (typeof ImageData === 'function') {
+				const copy = new Uint8ClampedArray(expected);
+				copy.set(src);
+				imgData = new ImageData(copy, w, h);
+			}
+			if (imgData) ctx.putImageData(imgData, 0, 0);
 		}
 	}
 
