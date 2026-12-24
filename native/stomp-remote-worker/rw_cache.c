@@ -171,7 +171,8 @@ static int cache_is_hex64_rwc(const char *name, char out_hex[65]) {
 
 static ssize_t cache_index_find_locked(const char *key_hex) {
 	for (size_t i = 0; i < g_entry_count; i++) {
-		if (strcmp(g_entries[i].key_hex, key_hex) == 0) return (ssize_t)i;
+		if (memcmp(g_entries[i].key_hex + 56, key_hex + 56, 8) == 0 &&
+		    memcmp(g_entries[i].key_hex, key_hex, 56) == 0) return (ssize_t)i;
 	}
 	return -1;
 }
