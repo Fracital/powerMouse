@@ -169,40 +169,37 @@ static int cache_is_hex64_rwc(const char *name, char out_hex[65]) {
 	return 1;
 }
 
+static size_t cache_index_lower_bound_locked(const char *key_hex) {
+	size_t lo = 0;
+	size_t hi = g_entry_count;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		if (memcmp(g_entries[mid].key_hex, key_hex, 64) < 0) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
 static ssize_t cache_index_find_locked(const char *key_hex) {
-	for (size_t i = 0; i < g_entry_count; i++) {
-		if (memcmp(g_entries[i].key_hex + 56, key_hex + 56, 8) == 0 &&
-		    memcmp(g_entries[i].key_hex, key_hex, 56) == 0) return (ssize_t)i;
+	size_t pos = cache_index_lower_bound_locked(key_hex);
+	if (pos < g_entry_count &&
+	    memcmp(g_entries[pos].key_hex, key_hex, 64) == 0) {
+		return (ssize_t)pos;
 	}
 	return -1;
 }
 
-static void cache_index_remove_locked(size_t idx) {
-	if (idx >= g_entry_count) return;
-	if (g_total_bytes >= g_entries[idx].disk_bytes) {
-		g_total_bytes -= g_entries[idx].disk_bytes;
-	} else {
-		g_total_bytes = 0;
-	}
-	if (idx + 1 < g_entry_count) {
-		g_entries[idx] = g_entries[g_entry_count - 1];
-	}
-	g_entry_count--;
+static int cache_index_key_cmp(const void *a, const void *b) {
+	const rw_cache_index_entry *ea = (const rw_cache_index_entry *)a;
+	const rw_cache_index_entry *eb = (const rw_cache_index_entry *)b;
+	return memcmp(ea->key_hex, eb->key_hex, 64);
 }
 
-static void cache_index_upsert_locked(const char *key_hex, uint64_t disk_bytes, int64_t now_ns) {
-	ssize_t idx = cache_index_find_locked(key_hex);
-	if (idx >= 0) {
-		if (g_total_bytes >= g_entries[idx].disk_bytes) {
-			g_total_bytes -= g_entries[idx].disk_bytes;
-		} else {
-			g_total_bytes = 0;
-		}
-		g_entries[idx].disk_bytes = disk_bytes;
-		g_entries[idx].last_used_ns = now_ns;
-		g_total_bytes += disk_bytes;
-		return;
-	}
+/* Startup directory entries have unique filenames; append then sort once. */
+static void cache_index_append_locked(const char *key_hex, uint64_t disk_bytes, int64_t now_ns) {
 	if (g_entry_count == g_entry_cap) {
 		size_t ncap = g_entry_cap ? g_entry_cap * 2 : 64;
 		rw_cache_index_entry *ne =
@@ -214,6 +211,53 @@ static void cache_index_upsert_locked(const char *key_hex, uint64_t disk_bytes, 
 	memcpy(g_entries[g_entry_count].key_hex, key_hex, 65);
 	g_entries[g_entry_count].disk_bytes = disk_bytes;
 	g_entries[g_entry_count].last_used_ns = now_ns;
+	g_entry_count++;
+	g_total_bytes += disk_bytes;
+}
+
+static void cache_index_remove_locked(size_t idx) {
+	if (idx >= g_entry_count) return;
+	if (g_total_bytes >= g_entries[idx].disk_bytes) {
+		g_total_bytes -= g_entries[idx].disk_bytes;
+	} else {
+		g_total_bytes = 0;
+	}
+	if (idx + 1 < g_entry_count) {
+		memmove(&g_entries[idx], &g_entries[idx + 1],
+		        (g_entry_count - idx - 1) * sizeof(*g_entries));
+	}
+	g_entry_count--;
+}
+
+static void cache_index_upsert_locked(const char *key_hex, uint64_t disk_bytes, int64_t now_ns) {
+	size_t pos = cache_index_lower_bound_locked(key_hex);
+	if (pos < g_entry_count &&
+	    memcmp(g_entries[pos].key_hex, key_hex, 64) == 0) {
+		if (g_total_bytes >= g_entries[pos].disk_bytes) {
+			g_total_bytes -= g_entries[pos].disk_bytes;
+		} else {
+			g_total_bytes = 0;
+		}
+		g_entries[pos].disk_bytes = disk_bytes;
+		g_entries[pos].last_used_ns = now_ns;
+		g_total_bytes += disk_bytes;
+		return;
+	}
+	if (g_entry_count == g_entry_cap) {
+		size_t ncap = g_entry_cap ? g_entry_cap * 2 : 64;
+		rw_cache_index_entry *ne =
+		    (rw_cache_index_entry *)realloc(g_entries, ncap * sizeof(*ne));
+		if (!ne) return;
+		g_entries = ne;
+		g_entry_cap = ncap;
+	}
+	if (pos < g_entry_count) {
+		memmove(&g_entries[pos + 1], &g_entries[pos],
+		        (g_entry_count - pos) * sizeof(*g_entries));
+	}
+	memcpy(g_entries[pos].key_hex, key_hex, 65);
+	g_entries[pos].disk_bytes = disk_bytes;
+	g_entries[pos].last_used_ns = now_ns;
 	g_entry_count++;
 	g_total_bytes += disk_bytes;
 }
@@ -320,9 +364,12 @@ static void cache_init_once(void) {
 			if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
 			int64_t mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL +
 			                   (int64_t)st.st_mtim.tv_nsec;
-			cache_index_upsert_locked(key_hex, (uint64_t)st.st_size, mtime_ns);
+			cache_index_append_locked(key_hex, (uint64_t)st.st_size, mtime_ns);
 		}
 		closedir(d);
+	}
+	if (g_entry_count > 1) {
+		qsort(g_entries, g_entry_count, sizeof(*g_entries), cache_index_key_cmp);
 	}
 	if (g_total_bytes > g_max_bytes) {
 		cache_evict_lru_locked(g_max_bytes, NULL);

@@ -43,7 +43,7 @@ HW_SO     := libhw_stomp_rw.so
 SR_PIC_OBJS := sr_style.pic.o sr_dom.pic.o sr_font.pic.o sr_layout.pic.o sr_paint.pic.o
 HW_OBJS   := rw_fetch.pic.o rw_cache.pic.o rw_webapi.pic.o rw_video_enc.pic.o rw_render.pic.o rw_gl.pic.o $(SR_PIC_OBJS) rw_js2wasm_backend.pic.o rw_js2wasm.pic.o rw_holywisp_app.pic.o
 
-.PHONY: all v8 hw-app hw-app-edge clean-hw-pic clean
+.PHONY: all v8 hw-app hw-app-edge rw_cache_index_test clean-hw-pic clean
 
 define check_no_v8
 	@if nm -D --demangle "$(1)" 2>/dev/null | grep -qE '(v8::|libnode)'; then \
@@ -84,6 +84,9 @@ rw_gl.o: rw_gl.c rw_gl.h
 
 rw_gl_test: rw_gl_test.c rw_gl.o
 	$(CC) $(CFLAGS) -o $@ rw_gl_test.c rw_gl.o $(GL_LIBS) -lm -lpthread
+
+rw_cache_index_test: rw_cache_index_test.c rw_cache.c rw_cache.h rw_fetch.h
+	$(CC) $(CFLAGS) -o $@ rw_cache_index_test.c -lcrypto -lpthread
 
 sr_%.o: ../stomp-render/sr_%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -159,4 +162,4 @@ rw_holywisp_app.pic.o: rw_holywisp_app.c rw_fetch.h rw_v8.h $(HW_INC)/holywisp/a
 	$(CC) $(CFLAGS) -fPIC -I$(HW_INC) -c -o $@ $<
 
 clean:
-	rm -f $(OBJS) $(V8_OBJS) $(HW_OBJS) $(TARGET) $(V8_TARGET) $(HW_SO) rw_gl_test
+	rm -f $(OBJS) $(V8_OBJS) $(HW_OBJS) $(TARGET) $(V8_TARGET) $(HW_SO) rw_gl_test rw_cache_index_test

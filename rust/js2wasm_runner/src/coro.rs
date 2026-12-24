@@ -1441,9 +1441,18 @@ impl CoroScheduler {
 		id: CoroId,
 		sess: *mut Js2wasmSession,
 	) -> ResumeResult {
+		self.coro_resume_with_session_inner(id, sess, true)
+	}
+
+	fn coro_resume_with_session_inner(
+		&mut self,
+		id: CoroId,
+		sess: *mut Js2wasmSession,
+		remove_from_ready: bool,
+	) -> ResumeResult {
 		let prev = self.attached_session;
 		self.attached_session = sess;
-		let res = self.coro_resume(id);
+		let res = self.coro_resume_inner(id, remove_from_ready);
 		self.attached_session = prev;
 		res
 	}
@@ -1454,7 +1463,7 @@ impl CoroScheduler {
 		let Some(id) = self.ready.pop_front() else {
 			return false;
 		};
-		let _ = self.coro_resume_with_session(id, sess);
+		let _ = self.coro_resume_with_session_inner(id, sess, false);
 		true
 	}
 
@@ -1470,15 +1479,22 @@ impl CoroScheduler {
 	/// Resume a single coroutine until it yields, sleeps, awaits a host call,
 	/// completes, or errors.
 	pub fn coro_resume(&mut self, id: CoroId) -> ResumeResult {
+		self.coro_resume_inner(id, true)
+	}
+
+	fn coro_resume_inner(&mut self, id: CoroId, remove_from_ready: bool) -> ResumeResult {
 		self.pump_events();
 
 		let Some(coro) = self.coroutines.get_mut(&id) else {
 			return ResumeResult::Error(format!("unknown coroutine {id}"));
 		};
 
-		// Remove from ready queue if present.
-		if let Some(pos) = self.ready.iter().position(|&cid| cid == id) {
-			self.ready.remove(pos);
+		// The scheduler's step methods have already dequeued this ID. Direct
+		// resume calls still remove it to preserve the public API semantics.
+		if remove_from_ready {
+			if let Some(pos) = self.ready.iter().position(|&cid| cid == id) {
+				self.ready.remove(pos);
+			}
 		}
 
 		match coro.inner.status {
@@ -1650,7 +1666,7 @@ impl CoroScheduler {
 		let Some(id) = self.ready.pop_front() else {
 			return false;
 		};
-		let _ = self.coro_resume(id);
+		let _ = self.coro_resume_inner(id, false);
 		true
 	}
 
@@ -1976,6 +1992,29 @@ mod tests {
 				format!("c{c2}:b"),
 			]
 		);
+	}
+
+	#[test]
+	fn coro_direct_resume_removes_ready_entry_before_idle_drain() {
+		let mut sched = CoroScheduler::new();
+		let completed = Arc::new(AtomicUsize::new(0));
+		let mut ids = Vec::new();
+		for _ in 0..4 {
+			let completed = completed.clone();
+			ids.push(
+				sched
+					.coro_create(move || {
+						completed.fetch_add(1, Ordering::Relaxed);
+						Ok("null".to_owned())
+					})
+					.unwrap(),
+			);
+		}
+		assert!(matches!(sched.coro_resume(ids[0]), ResumeResult::Done(_)));
+		assert_eq!(sched.ready_count(), 3);
+		assert_eq!(sched.run_until_idle(), 3);
+		assert_eq!(completed.load(Ordering::Relaxed), 4);
+		assert_eq!(sched.ready_count(), 0);
 	}
 
 	#[test]
