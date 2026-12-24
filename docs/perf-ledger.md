@@ -26,3 +26,7 @@
 | 2026-12-24 | 5bf711abc | 42.78/35.31/29.08 | rw_cache | 100k hits, 256 entries ms | 42.881 | 6.552 | -84.72% | KEEP | CPU 20; realistic SHA-256 URL keys; ABBA; checksum 16099872 |
 | 2026-12-24 | 5bf711abc | 42.78/35.31/29.08 | rw_cache | 100k hits, 1024 entries ms | 175.900 | 31.383 | -82.16% | KEEP | CPU 20; realistic SHA-256 URL keys; ABBA; checksum 67342096 |
 | 2026-12-24 | 5bf711abc | 42.78/35.31/29.08 | rw_cache | 100k hits, 8192 entries ms | 1267.380 | 282.540 | -77.71% | KEEP | CPU 20; realistic SHA-256 URL keys; ABBA; checksum 476883968 |
+| 2026-12-24 | 390f4e8da | 48.99/37.67/30.07 | rw_cache | 100k misses, 64 entries ms (median) | 60.702 | 47.446 | -21.84% | KEEP | CPU 20; SHA-256 URL keys; 4 rotated runs; checksum 0 |
+| 2026-12-24 | 390f4e8da | 48.99/37.67/30.07 | rw_cache | 100k misses, 256 entries ms (median) | 124.145 | 58.237 | -53.10% | KEEP | CPU 20; SHA-256 URL keys; 4 rotated runs; checksum 0 |
+| 2026-12-24 | 390f4e8da | 48.99/37.67/30.07 | rw_cache | 100k misses, 1024 entries ms (median) | 317.675 | 138.527 | -56.39% | KEEP | CPU 20; SHA-256 URL keys; 4 rotated runs; checksum 0 |
+| 2026-12-24 | 390f4e8da | 48.99/37.67/30.07 | rw_cache | 100k misses, 8192 entries ms (median) | 2072.600 | 685.679 | -66.91% | KEEP | CPU 20; SHA-256 URL keys; 4 rotated runs; checksum 0 |
