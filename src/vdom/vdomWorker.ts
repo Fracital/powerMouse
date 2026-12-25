@@ -6443,9 +6443,10 @@ export class VdomWorkerRuntime {
 		this.realm.installGlobals((g) => {
 			this.windowObject = this.domBridge?.windowProxy ?? g;
 			if (typeof g.dispatchEvent === 'function') {
-				this.windowDispatchEvent = g.dispatchEvent as (
-					event: VirtualEvent,
-				) => boolean;
+				const dispatchTarget = this.windowObject ?? g;
+				this.windowDispatchEvent = (
+					g.dispatchEvent as (event: VirtualEvent) => boolean
+				).bind(dispatchTarget);
 			}
 			this.installMatchMedia(g);
 			this.installAdoptedStyleSheetsBridge(g);
