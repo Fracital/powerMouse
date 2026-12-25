@@ -6390,4 +6390,34 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["function|.ab|ABC|stylis!1"]);
 	}
+
+	#[test]
+	fn indirect_call_resets_stale_this_after_proxy_get() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const rawDoc = {
+					tag: "doc",
+					get readyState() { return "loading"; }
+				};
+				const docProxy = new Proxy(rawDoc, {
+					get(target, prop) { return Reflect.get(target, prop, target); }
+				});
+				const win = {
+					addEventListener(type) {
+						return `${type}:${this === undefined ? "undef" : this.tag}`;
+					}
+				};
+				const res1 = docProxy.readyState === "complete" ? "done" : (0, win.addEventListener)("load");
+				const args = ["load"];
+				const res2 = docProxy.readyState === "complete" ? "done" : (0, win.addEventListener)(...args);
+				console.log(`${res1}|${res2}`);
+				"#,
+				"indirect_call_stale_this.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["load:undef|load:undef"]);
+	}
 }

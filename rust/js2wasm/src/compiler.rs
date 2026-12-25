@@ -17787,6 +17787,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			if let Some(l_recv) = recv_local {
 				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+			} else {
+				ctx.cb
+					.i32_const(HDR_THIS_VAL)
+					.i64_const(VAL_UNDEF)
+					.i64_store(0);
 			}
 			ctx.cb.local_get(l_callee).local_get(l_argc);
 			for sl in slots {
@@ -17839,6 +17844,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		if let Some(l_recv) = recv_local {
 			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+		} else {
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.i64_const(VAL_UNDEF)
+				.i64_store(0);
 		}
 		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
