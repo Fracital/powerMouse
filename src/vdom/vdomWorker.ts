@@ -621,29 +621,168 @@ function readStringLiteralEnd(src: string, start: number): number {
 	return len;
 }
 
-const REGEX_PRECEDING_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'in',
-	'instanceof',
-	'typeof',
-	'void',
-	'delete',
-	'new',
-	'of',
-	'yield',
-	'await',
-	'else',
-	'do',
-	'export',
-	'default',
-]);
+function isRegexPrecedingKeywordAt(
+	src: string,
+	start: number,
+	len: number,
+): boolean {
+	if (len < 2 || len > 10) return false;
+	const c0 = src.charCodeAt(start);
+	switch (len) {
+		case 2:
+			if (c0 === 105 /* 'i' */) return src.charCodeAt(start + 1) === 110; /* in */
+			if (c0 === 111 /* 'o' */) return src.charCodeAt(start + 1) === 102; /* of */
+			if (c0 === 100 /* 'd' */) return src.charCodeAt(start + 1) === 111; /* do */
+			return false;
+		case 3:
+			return (
+				c0 === 110 /* 'n' */ &&
+				src.charCodeAt(start + 1) === 101 &&
+				src.charCodeAt(start + 2) === 119 /* new */
+			);
+		case 4:
+			if (c0 === 99 /* 'c' */)
+				return (
+					src.charCodeAt(start + 1) === 97 &&
+					src.charCodeAt(start + 2) === 115 &&
+					src.charCodeAt(start + 3) === 101 /* case */
+				);
+			if (c0 === 118 /* 'v' */)
+				return (
+					src.charCodeAt(start + 1) === 111 &&
+					src.charCodeAt(start + 2) === 105 &&
+					src.charCodeAt(start + 3) === 100 /* void */
+				);
+			if (c0 === 101 /* 'e' */)
+				return (
+					src.charCodeAt(start + 1) === 108 &&
+					src.charCodeAt(start + 2) === 115 &&
+					src.charCodeAt(start + 3) === 101 /* else */
+				);
+			return false;
+		case 5:
+			if (c0 === 116 /* 't' */)
+				return (
+					src.charCodeAt(start + 1) === 104 &&
+					src.charCodeAt(start + 2) === 114 &&
+					src.charCodeAt(start + 3) === 111 &&
+					src.charCodeAt(start + 4) === 119 /* throw */
+				);
+			if (c0 === 121 /* 'y' */)
+				return (
+					src.charCodeAt(start + 1) === 105 &&
+					src.charCodeAt(start + 2) === 101 &&
+					src.charCodeAt(start + 3) === 108 &&
+					src.charCodeAt(start + 4) === 100 /* yield */
+				);
+			if (c0 === 97 /* 'a' */)
+				return (
+					src.charCodeAt(start + 1) === 119 &&
+					src.charCodeAt(start + 2) === 97 &&
+					src.charCodeAt(start + 3) === 105 &&
+					src.charCodeAt(start + 4) === 116 /* await */
+				);
+			return false;
+		case 6:
+			if (c0 === 114 /* 'r' */)
+				return (
+					src.charCodeAt(start + 1) === 101 &&
+					src.charCodeAt(start + 2) === 116 &&
+					src.charCodeAt(start + 3) === 117 &&
+					src.charCodeAt(start + 4) === 114 &&
+					src.charCodeAt(start + 5) === 110 /* return */
+				);
+			if (c0 === 116 /* 't' */)
+				return (
+					src.charCodeAt(start + 1) === 121 &&
+					src.charCodeAt(start + 2) === 112 &&
+					src.charCodeAt(start + 3) === 101 &&
+					src.charCodeAt(start + 4) === 111 &&
+					src.charCodeAt(start + 5) === 102 /* typeof */
+				);
+			if (c0 === 100 /* 'd' */)
+				return (
+					src.charCodeAt(start + 1) === 101 &&
+					src.charCodeAt(start + 2) === 108 &&
+					src.charCodeAt(start + 3) === 101 &&
+					src.charCodeAt(start + 4) === 116 &&
+					src.charCodeAt(start + 5) === 101 /* delete */
+				);
+			if (c0 === 101 /* 'e' */)
+				return (
+					src.charCodeAt(start + 1) === 120 &&
+					src.charCodeAt(start + 2) === 112 &&
+					src.charCodeAt(start + 3) === 111 &&
+					src.charCodeAt(start + 4) === 114 &&
+					src.charCodeAt(start + 5) === 116 /* export */
+				);
+			return false;
+		case 7:
+			return (
+				c0 === 100 /* 'd' */ &&
+				src.charCodeAt(start + 1) === 101 &&
+				src.charCodeAt(start + 2) === 102 &&
+				src.charCodeAt(start + 3) === 97 &&
+				src.charCodeAt(start + 4) === 117 &&
+				src.charCodeAt(start + 5) === 108 &&
+				src.charCodeAt(start + 6) === 116 /* default */
+			);
+		case 10:
+			return (
+				c0 === 105 /* 'i' */ &&
+				src.charCodeAt(start + 1) === 110 &&
+				src.charCodeAt(start + 2) === 115 &&
+				src.charCodeAt(start + 3) === 116 &&
+				src.charCodeAt(start + 4) === 97 &&
+				src.charCodeAt(start + 5) === 110 &&
+				src.charCodeAt(start + 6) === 99 &&
+				src.charCodeAt(start + 7) === 101 &&
+				src.charCodeAt(start + 8) === 111 &&
+				src.charCodeAt(start + 9) === 102 /* instanceof */
+			);
+		default:
+			return false;
+	}
+}
 
-function canPrecedeRegex(prevNonWsChar: string, prevWord: string): boolean {
-	if (!prevNonWsChar) return true;
-	if (prevWord && REGEX_PRECEDING_KEYWORDS.has(prevWord)) return true;
-	return '([{:;,?!~+-*%=&|^<>}'.includes(prevNonWsChar);
+function canPrecedeRegexCode(
+	prevNonWsCode: number,
+	prevWordIsRegexKw: boolean,
+): boolean {
+	if (prevNonWsCode === 0 || prevWordIsRegexKw) return true;
+	switch (prevNonWsCode) {
+		case 40 /* '(' */:
+		case 91 /* '[' */:
+		case 123 /* '{' */:
+		case 58 /* ':' */:
+		case 59 /* ';' */:
+		case 44 /* ',' */:
+		case 63 /* '?' */:
+		case 33 /* '!' */:
+		case 126 /* '~' */:
+		case 43 /* '+' */:
+		case 45 /* '-' */:
+		case 42 /* '*' */:
+		case 37 /* '%' */:
+		case 61 /* '=' */:
+		case 38 /* '&' */:
+		case 124 /* '|' */:
+		case 94 /* '^' */:
+		case 60 /* '<' */:
+		case 62 /* '>' */:
+		case 125 /* '}' */:
+			return true;
+		default:
+			return false;
+	}
+}
+
+function isWordAt(src: string, start: number, word: string): boolean {
+	const wlen = word.length;
+	for (let k = 0; k < wlen; k++) {
+		if (src.charCodeAt(start + k) !== word.charCodeAt(k)) return false;
+	}
+	return true;
 }
 
 function readRegexLiteralEnd(src: string, start: number): number {
@@ -685,15 +824,15 @@ function readTemplateLiteralEnd(src: string, start: number): number {
 	const len = src.length;
 	let i = start + 1;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '\\') {
+		const c = src.charCodeAt(i);
+		if (c === 92 /* '\\' */) {
 			i += 2;
 			continue;
 		}
-		if (ch === '`') {
+		if (c === 96 /* '`' */) {
 			return i + 1;
 		}
-		if (ch === '$' && src[i + 1] === '{') {
+		if (c === 36 /* '$' */ && i + 1 < len && src.charCodeAt(i + 1) === 123 /* '{' */) {
 			const exprEnd = findBracedBlockEnd(src, i + 1);
 			if (exprEnd === -1) return len;
 			i = exprEnd;
@@ -706,62 +845,68 @@ function readTemplateLiteralEnd(src: string, start: number): number {
 
 function findBracedBlockEnd(src: string, openBraceIdx: number): number {
 	const len = src.length;
-	if (src[openBraceIdx] !== '{') return -1;
+	if (src.charCodeAt(openBraceIdx) !== 123 /* '{' */) return -1;
 	let i = openBraceIdx + 1;
 	let depth = 1;
-	let prevNonWsChar = '{';
-	let prevWord = '';
+	let prevNonWsCode = 123 /* '{' */;
+	let prevWordIsRegexKw = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '/' && src[i + 1] === '/') {
-			i += 2;
-			while (i < len && src[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
-			i = readStringLiteralEnd(src, i);
-			prevNonWsChar = ch;
-			prevWord = '';
-			continue;
-		}
-		if (ch === '`') {
-			i = readTemplateLiteralEnd(src, i);
-			prevNonWsChar = '`';
-			prevWord = '';
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(src, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
+		const c = src.charCodeAt(i);
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (isIdentStart(ch)) {
-			const start = i;
+			if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(src, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(src[i])) i++;
-			prevWord = src.slice(start, i);
-			prevNonWsChar = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '{') {
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const start = i;
+			i++;
+			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, start, i - start);
+			prevNonWsCode = src.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 123 /* '{' */) {
 			depth++;
-		} else if (ch === '}') {
+		} else if (c === 125 /* '}' */) {
 			depth--;
 			if (depth === 0) return i + 1;
 		}
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
-			prevWord = '';
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -773,59 +918,65 @@ function findClassBodyOpenBrace(src: string, start: number): number {
 	let i = start;
 	let paren = 0;
 	let bracket = 0;
-	let prevNonWsChar = '';
-	let prevWord = '';
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '/' && src[i + 1] === '/') {
-			i += 2;
-			while (i < len && src[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
-			i = readStringLiteralEnd(src, i);
-			prevNonWsChar = ch;
-			prevWord = '';
-			continue;
-		}
-		if (ch === '`') {
-			i = readTemplateLiteralEnd(src, i);
-			prevNonWsChar = '`';
-			prevWord = '';
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(src, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
+		const c = src.charCodeAt(i);
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (isIdentStart(ch)) {
-			const wStart = i;
+			if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(src, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(src[i])) i++;
-			prevWord = src.slice(wStart, i);
-			prevNonWsChar = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '(') paren++;
-		else if (ch === ')') paren = Math.max(0, paren - 1);
-		else if (ch === '[') bracket++;
-		else if (ch === ']') bracket = Math.max(0, bracket - 1);
-		else if (ch === '{' && paren === 0 && bracket === 0) return i;
-		else if (ch === ';' && paren === 0 && bracket === 0) return -1;
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
-			prevWord = '';
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, wStart, i - wStart);
+			prevNonWsCode = src.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 40 /* '(' */) paren++;
+		else if (c === 41 /* ')' */) paren = Math.max(0, paren - 1);
+		else if (c === 91 /* '[' */) bracket++;
+		else if (c === 93 /* ']' */) bracket = Math.max(0, bracket - 1);
+		else if (c === 123 /* '{' */ && paren === 0 && bracket === 0) return i;
+		else if (c === 59 /* ';' */ && paren === 0 && bracket === 0) return -1;
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -837,63 +988,69 @@ function findAnonFunctionBodyOpenBrace(src: string, start: number): number {
 	let i = start;
 	let paren = 0;
 	let sawParen = false;
-	let prevNonWsChar = '';
-	let prevWord = '';
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '/' && src[i + 1] === '/') {
-			i += 2;
-			while (i < len && src[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
-			i = readStringLiteralEnd(src, i);
-			prevNonWsChar = ch;
-			prevWord = '';
-			continue;
-		}
-		if (ch === '`') {
-			i = readTemplateLiteralEnd(src, i);
-			prevNonWsChar = '`';
-			prevWord = '';
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(src, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
+		const c = src.charCodeAt(i);
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (isIdentStart(ch)) {
-			const wStart = i;
+			if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(src, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(src[i])) i++;
-			prevWord = src.slice(wStart, i);
-			prevNonWsChar = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '(') {
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, wStart, i - wStart);
+			prevNonWsCode = src.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 40 /* '(' */) {
 			sawParen = true;
 			paren++;
-		} else if (ch === ')') {
+		} else if (c === 41 /* ')' */) {
 			paren = Math.max(0, paren - 1);
 			if (sawParen && paren === 0) {
 				const next = skipWsAndComments(src, i + 1);
-				return src[next] === '{' ? next : -1;
+				return src.charCodeAt(next) === 123 /* '{' */ ? next : -1;
 			}
 		}
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
-			prevWord = '';
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -902,65 +1059,71 @@ function findAnonFunctionBodyOpenBrace(src: string, start: number): number {
 
 function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
 	const len = src.length;
-	if (src[openParenIdx] !== '(') return false;
+	if (src.charCodeAt(openParenIdx) !== 40 /* '(' */) return false;
 	let i = openParenIdx + 1;
 	let depth = 1;
-	let prevNonWsChar = '(';
-	let prevWord = '';
+	let prevNonWsCode = 40 /* '(' */;
+	let prevWordIsRegexKw = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '/' && src[i + 1] === '/') {
-			i += 2;
-			while (i < len && src[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
-			i = readStringLiteralEnd(src, i);
-			prevNonWsChar = ch;
-			prevWord = '';
-			continue;
-		}
-		if (ch === '`') {
-			i = readTemplateLiteralEnd(src, i);
-			prevNonWsChar = '`';
-			prevWord = '';
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(src, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
+		const c = src.charCodeAt(i);
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (isIdentStart(ch)) {
-			const wStart = i;
+			if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(src, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(src[i])) i++;
-			prevWord = src.slice(wStart, i);
-			prevNonWsChar = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '(') {
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, wStart, i - wStart);
+			prevNonWsCode = src.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 40 /* '(' */) {
 			depth++;
-		} else if (ch === ')') {
+		} else if (c === 41 /* ')' */) {
 			depth--;
 			if (depth === 0) {
 				const afterClose = skipWsAndComments(src, i + 1);
-				return src[afterClose] === '{';
+				return src.charCodeAt(afterClose) === 123 /* '{' */;
 			}
 		}
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
-			prevWord = '';
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -1114,60 +1277,74 @@ function extractDeclaredNamesFromVarDecl(declText: string): string[] {
 	let inBinding = true;
 	let segStart = 0;
 	let i = 0;
-	let prevNonWsChar = '';
-	let prevWord = '';
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 	while (i <= len) {
-		const ch = stripped[i];
-		if (ch === '/' && stripped[i + 1] === '/') {
-			i += 2;
-			while (i < len && stripped[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && stripped[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(stripped[i] === '*' && stripped[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
-			i = readStringLiteralEnd(stripped, i);
-			prevNonWsChar = ch;
-			prevWord = '';
-			continue;
-		}
-		if (ch === '`') {
-			i = readTemplateLiteralEnd(stripped, i);
-			prevNonWsChar = '`';
-			prevWord = '';
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(stripped, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
+		const c = i < len ? stripped.charCodeAt(i) : 0;
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? stripped.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = stripped.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (ch && isIdentStart(ch)) {
-			const wStart = i;
+			if (c1 === 42 /* '*' */) {
+				const end = stripped.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(stripped, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(stripped[i])) i++;
-			prevWord = stripped.slice(wStart, i);
-			prevNonWsChar = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '{' || ch === '[' || ch === '(') {
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(stripped, i);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			i = readTemplateLiteralEnd(stripped, i);
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c !== 0 && isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPartCode(stripped.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(
+				stripped,
+				wStart,
+				i - wStart,
+			);
+			prevNonWsCode = stripped.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 123 /* '{' */ || c === 91 /* '[' */ || c === 40 /* '(' */) {
 			depth++;
-		} else if (ch === '}' || ch === ']' || ch === ')') {
+		} else if (
+			c === 125 /* '}' */ ||
+			c === 93 /* ']' */ ||
+			c === 41 /* ')' */
+		) {
 			depth--;
 		} else if (depth === 0) {
-			if (ch === '=' && inBinding) {
+			if (c === 61 /* '=' */ && inBinding) {
 				const lhs = stripped.slice(segStart, i).trim();
 				names.push(...extractBindingNamesFromPattern(lhs));
 				inBinding = false;
-			} else if (ch === ',' || ch === ';' || i === len) {
+			} else if (c === 44 /* ',' */ || c === 59 /* ';' */ || i === len) {
 				if (inBinding) {
 					const lhs = stripped.slice(segStart, i).trim();
 					names.push(...extractBindingNamesFromPattern(lhs));
@@ -1176,9 +1353,9 @@ function extractDeclaredNamesFromVarDecl(declText: string): string[] {
 				segStart = i + 1;
 			}
 		}
-		if (ch && ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
-			prevWord = '';
+		if (c !== 0 && c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -1191,95 +1368,102 @@ function findDeclarationEnd(src: string, start: number): number {
 	let paren = 0;
 	let bracket = 0;
 	let brace = 0;
-	let lastNonWs = '';
-	let prevWord = '';
+	let lastNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === "'" || ch === '"') {
+		const c = src.charCodeAt(i);
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(src, i);
-			lastNonWs = ch;
-			prevWord = '';
+			lastNonWsCode = c;
+			prevWordIsRegexKw = false;
 			continue;
 		}
-		if (ch === '`') {
+		if (c === 96 /* '`' */) {
 			i = readTemplateLiteralEnd(src, i);
-			lastNonWs = '`';
-			prevWord = '';
+			lastNonWsCode = 96;
+			prevWordIsRegexKw = false;
 			continue;
 		}
-		if (ch === '/' && src[i + 1] === '/') {
-			while (i < len && src[i] !== '\n') i++;
-			continue;
-		}
-		if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === '/' && canPrecedeRegex(lastNonWs, prevWord)) {
-			const reEnd = readRegexLiteralEnd(src, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				lastNonWs = '/';
-				prevWord = '';
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
 				continue;
 			}
-		}
-		if (isIdentStart(ch)) {
-			const wStart = i;
+			if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(lastNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = readRegexLiteralEnd(src, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					lastNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			lastNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
-			while (i < len && isIdentPart(src[i])) i++;
-			prevWord = src.slice(wStart, i);
-			lastNonWs = prevWord[prevWord.length - 1];
 			continue;
 		}
-		if (ch === '(') paren++;
-		else if (ch === ')') paren--;
-		else if (ch === '[') bracket++;
-		else if (ch === ']') bracket--;
-		else if (ch === '{') brace++;
-		else if (ch === '}') brace--;
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, wStart, i - wStart);
+			lastNonWsCode = src.charCodeAt(i - 1);
+			continue;
+		}
+		if (c === 40 /* '(' */) paren++;
+		else if (c === 41 /* ')' */) paren--;
+		else if (c === 91 /* '[' */) bracket++;
+		else if (c === 93 /* ']' */) bracket--;
+		else if (c === 123 /* '{' */) brace++;
+		else if (c === 125 /* '}' */) brace--;
 		else if (paren === 0 && bracket === 0 && brace === 0) {
-			if (ch === ';') {
+			if (c === 59 /* ';' */) {
 				return i + 1;
 			}
-			if (ch === '\n') {
+			if (c === 10 /* '\n' */) {
 				const contPrev =
-					lastNonWs === '=' ||
-					lastNonWs === ',' ||
-					lastNonWs === '+' ||
-					lastNonWs === '-' ||
-					lastNonWs === '*' ||
-					lastNonWs === '/' ||
-					lastNonWs === '?' ||
-					lastNonWs === ':' ||
-					lastNonWs === '&' ||
-					lastNonWs === '|' ||
-					lastNonWs === '.';
+					lastNonWsCode === 61 /* '=' */ ||
+					lastNonWsCode === 44 /* ',' */ ||
+					lastNonWsCode === 43 /* '+' */ ||
+					lastNonWsCode === 45 /* '-' */ ||
+					lastNonWsCode === 42 /* '*' */ ||
+					lastNonWsCode === 47 /* '/' */ ||
+					lastNonWsCode === 63 /* '?' */ ||
+					lastNonWsCode === 58 /* ':' */ ||
+					lastNonWsCode === 38 /* '&' */ ||
+					lastNonWsCode === 124 /* '|' */ ||
+					lastNonWsCode === 46 /* '.' */;
 				if (!contPrev) {
 					const nextPos = skipWsAndComments(src, i + 1);
-					const nextCh = src[nextPos] ?? '';
+					const nextCode = nextPos < len ? src.charCodeAt(nextPos) : 0;
 					const contNext =
-						nextCh === '.' ||
-						nextCh === '?' ||
-						nextCh === ':' ||
-						nextCh === ',' ||
-						nextCh === '+' ||
-						nextCh === '-' ||
-						nextCh === '*' ||
-						nextCh === '/' ||
-						nextCh === '&' ||
-						nextCh === '|';
+						nextCode === 46 /* '.' */ ||
+						nextCode === 63 /* '?' */ ||
+						nextCode === 58 /* ':' */ ||
+						nextCode === 44 /* ',' */ ||
+						nextCode === 43 /* '+' */ ||
+						nextCode === 45 /* '-' */ ||
+						nextCode === 42 /* '*' */ ||
+						nextCode === 47 /* '/' */ ||
+						nextCode === 38 /* '&' */ ||
+						nextCode === 124 /* '|' */;
 					if (!contNext) {
 						return i;
 					}
 				}
 			}
 		}
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			lastNonWs = ch;
-			prevWord = '';
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			lastNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -1306,8 +1490,8 @@ function transformEsmToAsyncBody(
 	let i = 0;
 	let braceDepth = 0;
 	let tempCounter = 0;
-	let prevNonWsChar = '';
-	let prevWord = '';
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 	const templateBraceStack: number[] = [];
 
 	const emitReplacement = (
@@ -1340,25 +1524,25 @@ function transformEsmToAsyncBody(
 				i = end === -1 ? len : end + 2;
 				continue;
 			}
-			if (canPrecedeRegex(prevNonWsChar, prevWord)) {
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
 				const reEnd = readRegexLiteralEnd(code, i);
 				if (reEnd !== -1) {
 					i = reEnd;
-					prevNonWsChar = '/';
-					prevWord = '';
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 			}
-			prevNonWsChar = '/';
-			prevWord = '';
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
 			continue;
 		}
 		// Skip single/double quoted strings.
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(code, i);
-			prevNonWsChar = c === 39 ? "'" : '"';
-			prevWord = '';
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		// Handle template literals while still allowing import.meta inside ${...}.
@@ -1378,15 +1562,15 @@ function transformEsmToAsyncBody(
 					i += 2;
 					braceDepth++;
 					templateBraceStack.push(braceDepth);
-					prevNonWsChar = '{';
-					prevWord = '';
+					prevNonWsCode = 123;
+					prevWordIsRegexKw = false;
 					break;
 				}
 				i++;
 			}
-			if (prevNonWsChar !== '{') {
-				prevNonWsChar = '`';
-				prevWord = '';
+			if (prevNonWsCode !== 123) {
+				prevNonWsCode = 96;
+				prevWordIsRegexKw = false;
 			}
 			continue;
 		}
@@ -1394,8 +1578,8 @@ function transformEsmToAsyncBody(
 		if (c === 123 /* '{' */) {
 			braceDepth++;
 			i++;
-			prevNonWsChar = '{';
-			prevWord = '';
+			prevNonWsCode = 123;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 125 /* '}' */) {
@@ -1427,14 +1611,14 @@ function transformEsmToAsyncBody(
 					}
 					i++;
 				}
-				prevNonWsChar = reenteredExpr ? '{' : '`';
-				prevWord = '';
+				prevNonWsCode = reenteredExpr ? 123 : 96;
+				prevWordIsRegexKw = false;
 				continue;
 			}
 			braceDepth = Math.max(0, braceDepth - 1);
 			i++;
-			prevNonWsChar = '}';
-			prevWord = '';
+			prevNonWsCode = 125;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 
@@ -1444,44 +1628,36 @@ function transformEsmToAsyncBody(
 			i++;
 			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
 			const wordLen = i - wordStart;
-			const word =
-				wordLen <= 10 &&
-				(wordLen === 6 ||
-					c === 105 /* 'i' */ ||
-					c === 101 /* 'e' */ ||
-					c === 114 /* 'r' */ ||
-					c === 116 /* 't' */ ||
-					c === 121 /* 'y' */ ||
-					c === 100 /* 'd' */ ||
-					c === 118 /* 'v' */ ||
-					c === 110 /* 'n' */ ||
-					c === 111 /* 'o' */ ||
-					c === 97 /* 'a' */ ||
-					c === 99 /* 'c' */)
-					? code.slice(wordStart, i)
-					: '';
 
-			if (wordLen === 6 && word === 'import' && prevNonWsChar !== '.') {
+			if (
+				wordLen === 6 &&
+				c === 105 /* 'i' */ &&
+				prevNonWsCode !== 46 /* '.' */ &&
+				isWordAt(code, wordStart, 'import')
+			) {
 				const afterWs = skipWsAndComments(code, i);
 				// import.meta -> __importMeta
-				if (code[afterWs] === '.') {
+				if (code.charCodeAt(afterWs) === 46 /* '.' */) {
 					const afterDot = skipWsAndComments(code, afterWs + 1);
 					if (
-						code.slice(afterDot, afterDot + 4) === 'meta' &&
+						isWordAt(code, afterDot, 'meta') &&
 						!isIdentPart(code[afterDot + 4] ?? '')
 					) {
 						emitReplacement(wordStart, '__importMeta', afterDot + 4);
 						i = afterDot + 4;
-						prevNonWsChar = 'a';
-						prevWord = '__importMeta';
+						prevNonWsCode = 97;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 				}
 				// Dynamic import(...) -> __import(...)
-				if (code[afterWs] === '(' && !isMethodDefinitionParen(code, afterWs)) {
+				if (
+					code.charCodeAt(afterWs) === 40 /* '(' */ &&
+					!isMethodDefinitionParen(code, afterWs)
+				) {
 					emitReplacement(wordStart, '__import', i);
-					prevNonWsChar = 't';
-					prevWord = '__import';
+					prevNonWsCode = 116;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 				// Static top-level import statement.
@@ -1506,11 +1682,11 @@ function transformEsmToAsyncBody(
 							}
 						}
 						let stmtEnd = skipImportAttributes(code, strEnd);
-						if (code[stmtEnd] === ';') stmtEnd++;
+						if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 						emitReplacement(wordStart, `await __import(${specLit});`, stmtEnd);
 						i = stmtEnd;
-						prevNonWsChar = ';';
-						prevWord = '';
+						prevNonWsCode = 59;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 					// Find the `from 'spec'` clause.
@@ -1539,8 +1715,8 @@ function transformEsmToAsyncBody(
 							fromMatch.end,
 						);
 						i = fromMatch.end;
-						prevNonWsChar = ';';
-						prevWord = '';
+						prevNonWsCode = 59;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 				}
@@ -1548,9 +1724,10 @@ function transformEsmToAsyncBody(
 
 			if (
 				wordLen === 6 &&
-				word === 'export' &&
-				prevNonWsChar !== '.' &&
-				braceDepth === 0
+				c === 101 /* 'e' */ &&
+				prevNonWsCode !== 46 /* '.' */ &&
+				braceDepth === 0 &&
+				isWordAt(code, wordStart, 'export')
 			) {
 				const afterWs = skipWsAndComments(code, i);
 				const restHead = code.slice(afterWs, afterWs + 96);
@@ -1570,8 +1747,8 @@ function transformEsmToAsyncBody(
 						const fnName = namedFnMatch[2];
 						emitReplacement(wordStart, `exports.default = ${fnName}; `, afterDef);
 						i = afterDef;
-						prevNonWsChar = ';';
-						prevWord = '';
+						prevNonWsCode = 59;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 					const anonFnMatch = /^(async\s+)?function(?:\s*\*)?\s*\(/.exec(
@@ -1586,15 +1763,15 @@ function transformEsmToAsyncBody(
 									code.slice(afterDef, fnEnd),
 								);
 								let stmtEnd = skipWsAndComments(code, fnEnd);
-								if (code[stmtEnd] === ';') stmtEnd++;
+								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 								emitReplacement(
 									wordStart,
 									`exports.default = ${transformedFn};`,
 									stmtEnd,
 								);
 								i = stmtEnd;
-								prevNonWsChar = ';';
-								prevWord = '';
+								prevNonWsCode = 59;
+								prevWordIsRegexKw = false;
 								continue;
 							}
 						}
@@ -1613,15 +1790,15 @@ function transformEsmToAsyncBody(
 									code.slice(afterDef, clsEnd),
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
-								if (code[stmtEnd] === ';') stmtEnd++;
+								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 								emitReplacement(
 									wordStart,
 									`${transformedCls} exports.default = ${clsName};`,
 									stmtEnd,
 								);
 								i = stmtEnd;
-								prevNonWsChar = ';';
-								prevWord = '';
+								prevNonWsCode = 59;
+								prevWordIsRegexKw = false;
 								continue;
 							}
 						}
@@ -1631,8 +1808,8 @@ function transformEsmToAsyncBody(
 							afterDef,
 						);
 						i = afterDef;
-						prevNonWsChar = '=';
-						prevWord = '';
+						prevNonWsCode = 61;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 					const anonClassMatch = /^class(?=\s|\{)/.exec(defHead);
@@ -1645,28 +1822,28 @@ function transformEsmToAsyncBody(
 									code.slice(afterDef, clsEnd),
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
-								if (code[stmtEnd] === ';') stmtEnd++;
+								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 								emitReplacement(
 									wordStart,
 									`exports.default = ${transformedCls};`,
 									stmtEnd,
 								);
 								i = stmtEnd;
-								prevNonWsChar = ';';
-								prevWord = '';
+								prevNonWsCode = 59;
+								prevWordIsRegexKw = false;
 								continue;
 							}
 						}
 					}
 					emitReplacement(wordStart, 'exports.default = ', afterDef);
 					i = afterDef;
-					prevNonWsChar = '=';
-					prevWord = '';
+					prevNonWsCode = 61;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 
 				// export * [as ns] from 'spec';
-				if (code[afterWs] === '*') {
+				if (code.charCodeAt(afterWs) === 42 /* '*' */) {
 					const starFrom = findImportFromClause(code, afterWs + 1);
 					if (starFrom) {
 						const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
@@ -1682,29 +1859,32 @@ function transformEsmToAsyncBody(
 						}
 						emitReplacement(wordStart, rep, starFrom.end);
 						i = starFrom.end;
-						prevNonWsChar = ';';
-						prevWord = '';
+						prevNonWsCode = 59;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 				}
 
 				// export { ... } [from 'spec'];
-				if (code[afterWs] === '{') {
+				if (code.charCodeAt(afterWs) === 123 /* '{' */) {
 					const closeEnd = findBracedBlockEnd(code, afterWs);
 					if (closeEnd !== -1) {
 						const listText = code.slice(afterWs + 1, closeEnd - 1);
 						const pairs = parseImportExportSpecifiers(listText);
 						const afterClose = skipWsAndComments(code, closeEnd);
 						if (
-							code.slice(afterClose, afterClose + 4) === 'from' &&
+							isWordAt(code, afterClose, 'from') &&
 							!isIdentPart(code[afterClose + 4] ?? '')
 						) {
 							const afterFrom = skipWsAndComments(code, afterClose + 4);
-							if (code[afterFrom] === "'" || code[afterFrom] === '"') {
+							if (
+								code.charCodeAt(afterFrom) === 39 ||
+								code.charCodeAt(afterFrom) === 34
+							) {
 								const strEnd = readStringLiteralEnd(code, afterFrom);
 								const specLit = code.slice(afterFrom, strEnd);
 								let stmtEnd = skipImportAttributes(code, strEnd);
-								if (code[stmtEnd] === ';') stmtEnd++;
+								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 								const tmp = `__stomp_re${tempCounter++}`;
 								const assigns = pairs
 									.map(
@@ -1718,13 +1898,13 @@ function transformEsmToAsyncBody(
 									stmtEnd,
 								);
 								i = stmtEnd;
-								prevNonWsChar = ';';
-								prevWord = '';
+								prevNonWsCode = 59;
+								prevWordIsRegexKw = false;
 								continue;
 							}
 						}
 						let stmtEnd = afterClose;
-						if (code[stmtEnd] === ';') stmtEnd++;
+						if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 						const assigns = pairs
 							.map(
 								(p) =>
@@ -1733,8 +1913,8 @@ function transformEsmToAsyncBody(
 							.join(' ');
 						emitReplacement(wordStart, assigns, stmtEnd);
 						i = stmtEnd;
-						prevNonWsChar = ';';
-						prevWord = '';
+						prevNonWsCode = 59;
+						prevWordIsRegexKw = false;
 						continue;
 					}
 				}
@@ -1748,8 +1928,8 @@ function transformEsmToAsyncBody(
 					const fnName = fnMatch[2];
 					emitReplacement(wordStart, `exports.${fnName} = ${fnName}; `, afterWs);
 					i = afterWs;
-					prevNonWsChar = ';';
-					prevWord = '';
+					prevNonWsCode = 59;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 
@@ -1768,15 +1948,15 @@ function transformEsmToAsyncBody(
 								code.slice(afterWs, clsEnd),
 							);
 							let stmtEnd = skipWsAndComments(code, clsEnd);
-							if (code[stmtEnd] === ';') stmtEnd++;
+							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 							emitReplacement(
 								wordStart,
 								`${transformedCls} exports.${clsName} = ${clsName};`,
 								stmtEnd,
 							);
 							i = stmtEnd;
-							prevNonWsChar = ';';
-							prevWord = '';
+							prevNonWsCode = 59;
+							prevWordIsRegexKw = false;
 							continue;
 						}
 					}
@@ -1786,8 +1966,8 @@ function transformEsmToAsyncBody(
 						afterWs,
 					);
 					i = afterWs;
-					prevNonWsChar = '=';
-					prevWord = '';
+					prevNonWsCode = 61;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 
@@ -1806,20 +1986,20 @@ function transformEsmToAsyncBody(
 						declEnd,
 					);
 					i = declEnd;
-					prevNonWsChar = ';';
-					prevWord = '';
+					prevNonWsCode = 59;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 			}
 
-			prevNonWsChar = code[i - 1];
-			prevWord = word;
+			prevNonWsCode = code.charCodeAt(i - 1);
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(code, wordStart, wordLen);
 			continue;
 		}
 
 		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
-			prevNonWsChar = code[i];
-			prevWord = '';
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}
@@ -1836,8 +2016,8 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	const len = code.length;
 	let i = 0;
 	let braceDepth = 0;
-	let prevNonWsChar = '';
-	let prevWord = '';
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
 
 	while (i < len) {
 		const c = code.charCodeAt(i);
@@ -1853,44 +2033,44 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 				i = end === -1 ? len : end + 2;
 				continue;
 			}
-			if (canPrecedeRegex(prevNonWsChar, prevWord)) {
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
 				const reEnd = readRegexLiteralEnd(code, i);
 				if (reEnd !== -1) {
 					i = reEnd;
-					prevNonWsChar = '/';
-					prevWord = '';
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
 					continue;
 				}
 			}
-			prevNonWsChar = '/';
-			prevWord = '';
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
 			i++;
 			continue;
 		}
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(code, i);
-			prevNonWsChar = c === 39 ? "'" : '"';
-			prevWord = '';
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 96 /* '`' */) {
 			i = readTemplateLiteralEnd(code, i);
-			prevNonWsChar = '`';
-			prevWord = '';
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 123 /* '{' */) {
 			braceDepth++;
 			i++;
-			prevNonWsChar = '{';
-			prevWord = '';
+			prevNonWsCode = 123;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 125 /* '}' */) {
 			braceDepth = Math.max(0, braceDepth - 1);
 			i++;
-			prevNonWsChar = '}';
-			prevWord = '';
+			prevNonWsCode = 125;
+			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (isIdentStartCode(c)) {
@@ -1898,40 +2078,24 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 			i++;
 			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
 			const wordLen = i - wStart;
-			const word =
-				wordLen <= 10 &&
-				(wordLen === 6 ||
-					c === 105 /* 'i' */ ||
-					c === 101 /* 'e' */ ||
-					c === 114 /* 'r' */ ||
-					c === 116 /* 't' */ ||
-					c === 121 /* 'y' */ ||
-					c === 100 /* 'd' */ ||
-					c === 118 /* 'v' */ ||
-					c === 110 /* 'n' */ ||
-					c === 111 /* 'o' */ ||
-					c === 97 /* 'a' */ ||
-					c === 99 /* 'c' */)
-					? code.slice(wStart, i)
-					: '';
-			if (wordLen === 6 && braceDepth === 0 && prevNonWsChar !== '.') {
-				if (word === 'import') {
+			if (wordLen === 6 && braceDepth === 0 && prevNonWsCode !== 46 /* '.' */) {
+				if (c === 105 /* 'i' */ && isWordAt(code, wStart, 'import')) {
 					const afterWs = skipWsAndComments(code, i);
-					const nextCh = code[afterWs];
-					if (nextCh === "'" || nextCh === '"') return true;
+					const nextCode = afterWs < len ? code.charCodeAt(afterWs) : 0;
+					if (nextCode === 39 || nextCode === 34) return true;
 					if (
-						nextCh !== '.' &&
-						nextCh !== '(' &&
+						nextCode !== 46 &&
+						nextCode !== 40 &&
 						findImportFromClause(code, afterWs) !== null
 					) {
 						return true;
 					}
-				} else if (word === 'export') {
+				} else if (c === 101 /* 'e' */ && isWordAt(code, wStart, 'export')) {
 					const afterWs = skipWsAndComments(code, i);
 					const rest = code.slice(afterWs, afterWs + 32);
 					if (
-						code[afterWs] === '{' ||
-						code[afterWs] === '*' ||
+						code.charCodeAt(afterWs) === 123 ||
+						code.charCodeAt(afterWs) === 42 ||
 						/^(?:default|const|let|var|class|function|async\s+function)\b/.test(
 							rest,
 						)
@@ -1940,13 +2104,13 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 					}
 				}
 			}
-			prevWord = word;
-			prevNonWsChar = code[i - 1];
+			prevWordIsRegexKw = isRegexPrecedingKeywordAt(code, wStart, wordLen);
+			prevNonWsCode = code.charCodeAt(i - 1);
 			continue;
 		}
 		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
-			prevNonWsChar = code[i];
-			prevWord = '';
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
 		}
 		i++;
 	}

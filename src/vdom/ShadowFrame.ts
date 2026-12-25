@@ -62,6 +62,7 @@ import {
 	SYNC_LAYOUT_IDX_STATE,
 	SYNC_LAYOUT_STATE,
 	WIRE_OP,
+	type WireFrame,
 	type WireOpcode,
 } from './WireProtocol';
 import type {
@@ -2178,6 +2179,7 @@ export class ShadowFrame {
 				this.handleWorkerInbound(env.data, ev.ports);
 				return;
 			}
+			let preDecoded: WireFrame<Record<string, unknown>> | undefined;
 			if (!this.workerReady) {
 				if (isWireFrame(raw)) {
 					try {
@@ -2187,6 +2189,7 @@ export class ShadowFrame {
 							peek.payload?.tabId === this.tabId
 						) {
 							this.workerReady = true;
+							preDecoded = peek;
 						} else if (
 							typeof peek.payload?.tabId === 'string' &&
 							peek.payload.tabId !== this.tabId
@@ -2207,7 +2210,7 @@ export class ShadowFrame {
 					return;
 				}
 			}
-			this.handleWorkerInbound(raw, ev.ports);
+			this.handleWorkerInbound(raw, ev.ports, preDecoded);
 		};
 		this.workerMessageListener = listener;
 		const errorListener = (ev: unknown) => {
@@ -5951,6 +5954,7 @@ export class ShadowFrame {
 	private handleWorkerInbound(
 		rawData: unknown,
 		_ports?: readonly MessagePortLike[],
+		preDecodedFrame?: WireFrame<Record<string, unknown>>,
 	): void {
 		if (this.disposed) {
 			if (rawData && typeof rawData === 'object' && 'bitmap' in rawData) {
@@ -6014,7 +6018,8 @@ export class ShadowFrame {
 			return;
 		}
 
-		const frame = decodeWireFrame<Record<string, unknown>>(rawData);
+		const frame =
+			preDecodedFrame ?? decodeWireFrame<Record<string, unknown>>(rawData);
 		if (
 			frame.payload &&
 			typeof frame.payload === 'object' &&
@@ -6444,7 +6449,6 @@ export class ShadowFrame {
 					if (Number.isFinite(nodeId) && nodeId > 0) {
 						this.viewport.observeLayout(nodeId);
 					}
-					this.viewport.flush();
 				} else if (customKind === 'UNOBSERVE_LAYOUT') {
 					const nodeId = Number(frame.payload.nodeId);
 					if (Number.isFinite(nodeId) && nodeId > 0) {
@@ -6735,7 +6739,6 @@ export class ShadowFrame {
 						this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
 					}
 				} else if (customKind === 'AD_SLOT') {
-					this.viewport.flush();
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
 					this.setLoading(Boolean(frame.payload.loading));

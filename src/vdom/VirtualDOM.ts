@@ -464,6 +464,7 @@ interface ListenerEntry {
 	capture: boolean;
 	once: boolean;
 	passive: boolean;
+	removed?: boolean;
 }
 
 function getContainingShadowRoot(
@@ -530,6 +531,10 @@ const EVENT_TARGET_ALIASES = new WeakMap<object, VirtualEventTarget>();
 const EVENT_LISTENERS_MAP = new WeakMap<
 	VirtualEventTarget,
 	Map<string, ListenerEntry[]>
+>();
+const LISTENER_DEDUP_INDEX = new WeakMap<
+	ListenerEntry[],
+	{ cap: Set<VirtualEventListener>; bub: Set<VirtualEventListener> }
 >();
 
 function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
@@ -615,9 +620,27 @@ export class VirtualEventTarget {
 			list = [];
 			listenersMap.set(type, list);
 		}
-		for (let i = 0; i < list.length; i++) {
-			if (list[i].listener === listener && list[i].capture === capture) {
-				return;
+		let dedup = LISTENER_DEDUP_INDEX.get(list);
+		if (dedup) {
+			const bucket = capture ? dedup.cap : dedup.bub;
+			if (bucket.has(listener)) return;
+			bucket.add(listener);
+		} else {
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].listener === listener && list[i].capture === capture) {
+					return;
+				}
+			}
+			if (list.length >= 16) {
+				const cap = new Set<VirtualEventListener>();
+				const bub = new Set<VirtualEventListener>();
+				for (let i = 0; i < list.length; i++) {
+					if (list[i].capture) cap.add(list[i].listener);
+					else bub.add(list[i].listener);
+				}
+				if (capture) cap.add(listener);
+				else bub.add(listener);
+				LISTENER_DEDUP_INDEX.set(list, { cap, bub });
 			}
 		}
 		list.push({ listener, capture, once, passive });
@@ -646,8 +669,16 @@ export class VirtualEventTarget {
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
+				list[i].removed = true;
 				list.splice(i, 1);
-				if (list.length === 0) listenersMap.delete(type);
+				const dedup = LISTENER_DEDUP_INDEX.get(list);
+				if (dedup) {
+					(capture ? dedup.cap : dedup.bub).delete(listener);
+				}
+				if (list.length === 0) {
+					LISTENER_DEDUP_INDEX.delete(list);
+					listenersMap.delete(type);
+				}
 				return;
 			}
 		}
@@ -756,6 +787,7 @@ export class VirtualEventTarget {
 		for (let i = 0; i < snapshot.length; i++) {
 			if (event._immediatePropagationStopped) break;
 			const entry = snapshot[i];
+			if (entry.removed) continue;
 			if (phase === EVENT_PHASE.CAPTURING_PHASE && !entry.capture) continue;
 			if (phase === EVENT_PHASE.BUBBLING_PHASE && entry.capture) continue;
 
