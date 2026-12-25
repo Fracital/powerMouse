@@ -4598,8 +4598,12 @@ export class ViewportHost {
 			for (const sid of srSheets.keys()) {
 				this.sheetShadowRootIds.delete(sid);
 				this.mediaDependentShadowSheets.delete(sid);
-				this.sheetFontFaces.delete(sid);
-				this.sheetProperties.delete(sid);
+				if (this.sheetFontFaces.delete(sid)) {
+					this.hostFontStylesDirty = true;
+				}
+				if (this.sheetProperties.delete(sid)) {
+					this.hostPropertyStylesDirty = true;
+				}
 				this.sheetBaseUrls.delete(sid);
 			}
 			this.shadowRootSheets.delete(id);
@@ -4611,8 +4615,12 @@ export class ViewportHost {
 				if (ownerSrId === id) {
 					this.sheetShadowRootIds.delete(sid);
 					this.mediaDependentShadowSheets.delete(sid);
-					this.sheetFontFaces.delete(sid);
-					this.sheetProperties.delete(sid);
+					if (this.sheetFontFaces.delete(sid)) {
+						this.hostFontStylesDirty = true;
+					}
+					if (this.sheetProperties.delete(sid)) {
+						this.hostPropertyStylesDirty = true;
+					}
 					this.sheetBaseUrls.delete(sid);
 					removedShadowRootSheets = true;
 				}
@@ -5006,6 +5014,13 @@ export class ViewportHost {
 		if ((node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy') {
 			return false;
 		}
+		// When IntersectionObserver is available, always defer to lazyImgObserver
+		// (rootMargin: '200px 0px') instead of calling getBoundingClientRect()
+		// synchronously inside DOM mutation batch application, which would force
+		// synchronous layout reflows interleaved with DOM writes.
+		if (typeof IntersectionObserver === 'function') {
+			return true;
+		}
 		// Defer detached lazy images until connected and observed by lazyImgObserver.
 		if (!node.parentNode) return true;
 		if ((node as { isConnected?: boolean }).isConnected === false) return true;
@@ -5158,12 +5173,10 @@ export class ViewportHost {
 			const widthAttr = Number.parseFloat(node.getAttribute?.('width') ?? '');
 			if (Number.isFinite(widthAttr) && widthAttr > 0) {
 				targetWidth = widthAttr;
-			} else if (typeof node.getBoundingClientRect === 'function') {
-				try {
-					const rect = node.getBoundingClientRect();
-					if (rect.width > 0) targetWidth = rect.width;
-				} catch {
-					// Ignore rect read failures on detached nodes.
+			} else {
+				const cachedWidth = this.lastLayoutMetrics.get(nodeId)?.width ?? 0;
+				if (cachedWidth > 0) {
+					targetWidth = cachedWidth;
 				}
 			}
 			const best = selectBestSrcsetCandidate(candidates, dpr, targetWidth);
@@ -5410,15 +5423,27 @@ export class ViewportHost {
 					Boolean(this.loadAssetBlobUrl),
 				)
 			: '';
+		const prevFonts = this.sheetFontFaces.get(sheetId);
 		if (hoistableFonts) {
-			this.sheetFontFaces.set(sheetId, hoistableFonts);
+			if (prevFonts !== hoistableFonts) {
+				this.sheetFontFaces.set(sheetId, hoistableFonts);
+				this.hostFontStylesDirty = true;
+			}
 		} else if (!fontPending || fontPending.size === 0) {
-			this.sheetFontFaces.delete(sheetId);
+			if (prevFonts !== undefined) {
+				this.sheetFontFaces.delete(sheetId);
+				this.hostFontStylesDirty = true;
+			}
 		}
+		const prevProps = this.sheetProperties.get(sheetId);
 		if (scoped.propertiesCss) {
-			this.sheetProperties.set(sheetId, scoped.propertiesCss);
-		} else {
+			if (prevProps !== scoped.propertiesCss) {
+				this.sheetProperties.set(sheetId, scoped.propertiesCss);
+				this.hostPropertyStylesDirty = true;
+			}
+		} else if (prevProps !== undefined) {
 			this.sheetProperties.delete(sheetId);
+			this.hostPropertyStylesDirty = true;
 		}
 		this.dirtySheetIds.add(sheetId);
 		this.sheetsDirty = true;
@@ -5787,6 +5812,17 @@ export class ViewportHost {
 	}
 
 	private syncHostFontStyles(): void {
+		if (
+			!this.hostFontStylesDirty &&
+			(this.sheetFontFaces.size === 0
+				? !this.hostFontStyleEl &&
+					this.hostFontFaces.size === 0 &&
+					this.supersededFontFaces.size === 0
+				: this.lastHostFontCss === '' ||
+					Boolean(this.hostFontStyleEl && this.hostFontStyleEl.parentNode))
+		) {
+			return;
+		}
 		this.hostFontStylesDirty = false;
 		if (this.sheetFontFaces.size === 0) {
 			if (
@@ -5853,6 +5889,17 @@ export class ViewportHost {
 	}
 
 	private syncHostPropertyStyles(): void {
+		if (
+			!this.hostPropertyStylesDirty &&
+			(this.sheetProperties.size === 0
+				? !this.hostPropertyStyleEl
+				: this.lastHostPropertyCss === '' ||
+					Boolean(
+						this.hostPropertyStyleEl && this.hostPropertyStyleEl.parentNode,
+					))
+		) {
+			return;
+		}
 		this.hostPropertyStylesDirty = false;
 		if (this.sheetProperties.size === 0) {
 			if (this.hostPropertyStyleEl) {
@@ -7132,8 +7179,12 @@ export class ViewportHost {
 					this.sheetBaseUrls.delete(cmd.sheetId);
 					this.mediaDependentSheetIds.delete(cmd.sheetId);
 					this.sheets.delete(cmd.sheetId);
-					this.sheetFontFaces.delete(cmd.sheetId);
-					this.sheetProperties.delete(cmd.sheetId);
+					if (this.sheetFontFaces.delete(cmd.sheetId)) {
+						this.hostFontStylesDirty = true;
+					}
+					if (this.sheetProperties.delete(cmd.sheetId)) {
+						this.hostPropertyStylesDirty = true;
+					}
 					this.constructedSheets.delete(cmd.sheetId);
 					this.dirtySheetIds.delete(cmd.sheetId);
 					const fallbackEl = this.fallbackStyleNodes.get(cmd.sheetId);
@@ -7186,15 +7237,27 @@ export class ViewportHost {
 							Boolean(this.loadAssetBlobUrl),
 						)
 					: '';
+				const prevFonts = this.sheetFontFaces.get(cmd.sheetId);
 				if (hoistableFonts) {
-					this.sheetFontFaces.set(cmd.sheetId, hoistableFonts);
+					if (prevFonts !== hoistableFonts) {
+						this.sheetFontFaces.set(cmd.sheetId, hoistableFonts);
+						this.hostFontStylesDirty = true;
+					}
 				} else if (!fontPendingUrls || fontPendingUrls.size === 0) {
-					this.sheetFontFaces.delete(cmd.sheetId);
+					if (prevFonts !== undefined) {
+						this.sheetFontFaces.delete(cmd.sheetId);
+						this.hostFontStylesDirty = true;
+					}
 				}
+				const prevProps = this.sheetProperties.get(cmd.sheetId);
 				if (scoped.propertiesCss) {
-					this.sheetProperties.set(cmd.sheetId, scoped.propertiesCss);
-				} else {
+					if (prevProps !== scoped.propertiesCss) {
+						this.sheetProperties.set(cmd.sheetId, scoped.propertiesCss);
+						this.hostPropertyStylesDirty = true;
+					}
+				} else if (prevProps !== undefined) {
 					this.sheetProperties.delete(cmd.sheetId);
+					this.hostPropertyStylesDirty = true;
 				}
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
@@ -8066,7 +8129,7 @@ export class ViewportHost {
 					}
 				}
 			}
-			for (const nodeId of Array.from(this.dirtyLayoutNodeIds)) {
+			for (const nodeId of this.dirtyLayoutNodeIds) {
 				if (this.observedLayoutNodeIds.has(nodeId)) {
 					this.dirtyLayoutNodeIds.delete(nodeId);
 					continue;

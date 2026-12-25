@@ -730,7 +730,7 @@ export function decodeWireFrame<T = unknown>(
 
 	let payload: unknown;
 	if (opcode === WIRE_OP.MUTATIONS) {
-		payload = (flags & WIRE_FLAG_LZ4) !== 0 ? decodedBody : decodedBody.slice();
+		payload = decodedBody;
 	} else {
 		const reader = new BinaryReader(decodedBody);
 		payload = reader.readValue();

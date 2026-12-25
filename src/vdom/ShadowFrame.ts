@@ -3313,6 +3313,9 @@ export class ShadowFrame {
 				);
 			}
 			this.setLoading(true);
+			// Open the remote worker WebSocket before awaiting getAdblockPage so
+			// TCP/TLS/WS handshake overlaps with the async blocker lookup.
+			this.ensureRemoteWorker();
 			let adblockEnabled = false;
 			let adblockScript: string | undefined;
 			if (this.getAdblockPage && /^https?:/i.test(trimmed)) {
@@ -5646,9 +5649,11 @@ export class ShadowFrame {
 		seq?: number,
 	): void {
 		const hasPorts = Boolean(ports && ports.length > 0);
+		const compress = this.worker instanceof RemoteWorkerClient;
 		const buf = encodeWireFrame(opcode, payload, {
 			seq: seq ?? this.nextSeq(),
 			hasPorts,
+			compress,
 		});
 		this.stats.framesSent += 1;
 		this.stats.wireBytesSent += buf.byteLength;

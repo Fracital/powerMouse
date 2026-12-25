@@ -2236,7 +2236,21 @@ const controllerCallbacks = {
 	},
 };
 
+let controllerStartGen = 0;
+
+function disposeControllerSafe(ctrl) {
+	if (!ctrl) return;
+	try {
+		if (typeof ctrl.dispose === 'function') ctrl.dispose();
+		else ctrl.close?.();
+	} catch {}
+	try {
+		ctrl.element?.remove?.();
+	} catch {}
+}
+
 async function startController(name) {
+	const gen = ++controllerStartGen;
 	badge(
 		'Mode',
 		ISOLATED
@@ -2277,6 +2291,7 @@ async function startController(name) {
 	// a real user verification when this page can make one
 	if (!PASSKEY_FLAGS.includes('off')) {
 		passkeysVerify = await hostVerifies();
+		if (gen !== controllerStartGen) return false;
 		controllerCallbacks.passkeys = {
 			onRequest: askPasskey,
 			...(passkeysVerify && { userVerification: true }),
@@ -2284,9 +2299,10 @@ async function startController(name) {
 		};
 	}
 	const shadowMode = isShadowEngine();
+	let nextController;
 	if (shadowMode && !OFFLINE) {
 		setStatus(`Loading ${transportLabel(name)}…`);
-		controller = new StompController({
+		nextController = new StompController({
 			serviceWorker: false,
 			directOnly: true,
 			renderMode: 'shadow',
@@ -2305,7 +2321,7 @@ async function startController(name) {
 		});
 	} else if (ISOLATED) {
 		setStatus('Starting controller frame…');
-		controller = new StompRemoteController({
+		nextController = new StompRemoteController({
 			proxyOrigin: PROXY_ORIGIN,
 			directory: DIRECTORY,
 			...(PROFILE && { profile: PROFILE, freshProfile: torSession.fresh }),
@@ -2345,12 +2361,17 @@ async function startController(name) {
 						{ scope: DIRECTORY, updateViaCache: 'none' },
 					)
 					.then((made) => {
+						if (gen !== controllerStartGen || isShadowEngine()) {
+							made.unregister().catch(() => {});
+							return made;
+						}
 						if (made.active && !made.installing && !made.waiting)
 							queueDeferredSwUpdate(made);
 						return made;
 					});
+		if (gen !== controllerStartGen) return false;
 		setStatus(`Loading ${transportLabel(name)}…`);
-		controller = new StompController({
+		nextController = new StompController({
 			serviceworker: registration,
 			transport: transportFor(name),
 			directory: DIRECTORY,
@@ -2381,18 +2402,36 @@ async function startController(name) {
 			...OFFLINE?.controllerInit,
 		});
 	}
-	window.controller = controller; // handy from devtools
-	controller.extensions.onPrompt(askExtension);
-	watchCarrier(controller);
+	if (gen !== controllerStartGen) {
+		disposeControllerSafe(nextController);
+		return false;
+	}
+	controller = nextController;
+	window.controller = nextController; // handy from devtools
+	nextController.extensions.onPrompt(askExtension);
+	watchCarrier(nextController);
 
 	setStatus(
-		controller.directOnly
+		nextController.directOnly
 			? `Starting ${transportLabel(name)}…`
 			: 'Waiting for the service worker…',
 	);
-	await controller.wait(5000);
+	try {
+		await nextController.wait(5000);
+	} catch (error) {
+		if (gen !== controllerStartGen || controller !== nextController) {
+			disposeControllerSafe(nextController);
+			return false;
+		}
+		throw error;
+	}
+	if (gen !== controllerStartGen || controller !== nextController) {
+		disposeControllerSafe(nextController);
+		return false;
+	}
 	flushWispAssets();
-	window.__pmAds?.onControllerReady?.(controller);
+	window.__pmAds?.onControllerReady?.(nextController);
+	return true;
 }
 
 let booted = null;
@@ -2596,7 +2635,12 @@ function prewarmShadowRuntime(ctrl) {
 			}
 		}
 	}
-	if (!TOR_REQUESTED && !OFFLINE && typeof ctrl?.wait === 'function') {
+	if (
+		!REMOTE_MODE &&
+		!TOR_REQUESTED &&
+		!OFFLINE &&
+		typeof ctrl?.wait === 'function'
+	) {
 		void ctrl
 			.wait()
 			.then(() => {
@@ -2641,10 +2685,13 @@ async function boot() {
 		prewarmShadowWasm(DIRECTORY);
 	}
 	await beginTorSession();
+	const bootGen = controllerStartGen;
 
+	let started = false;
 	try {
-		await startController(name);
+		started = await startController(name);
 	} catch (error) {
+		if (controllerStartGen !== bootGen + 1) return;
 		// localhost's proxy origin, 127.0.0.1, is another site: a browser that
 		// blocks third-party cookies (Brave and incognito windows by default)
 		// gives its frame no service worker, and nothing would load. Isolation
@@ -2658,10 +2705,11 @@ async function boot() {
 		)
 			throw error;
 		badge('Isolation', error.message, 'orange');
-		controller.element.remove();
+		controller?.element?.remove?.();
 		ISOLATED = false;
-		await startController(name);
+		started = await startController(name);
 	}
+	if (!started || !controller) return;
 	prewarmShadowRuntime(controller);
 	// a deploy can leave an older service worker in charge for a moment: the
 	// controller keeps working on it and rebinds when the new one activates.
@@ -2703,6 +2751,7 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		return;
 	}
 	torSwitching = true;
+	controllerStartGen++;
 	let resolveSwitch;
 	const releaseSwitch = () => {
 		if (!resolveSwitch) return;
@@ -6109,6 +6158,7 @@ async function switchWorkerMode(enable) {
 		return;
 	}
 	workerModeSwitching = true;
+	controllerStartGen++;
 	let resolveSwitch;
 	const releaseSwitch = () => {
 		if (!resolveSwitch) return;
@@ -6413,6 +6463,7 @@ async function switchRemoteMode(enable) {
 		return;
 	}
 	remoteModeSwitching = true;
+	controllerStartGen++;
 	let resolveSwitch;
 	const releaseSwitch = () => {
 		if (!resolveSwitch) return;
@@ -13630,9 +13681,18 @@ document.documentElement.classList.remove('opening');
 async function bootWithRetry() {
 	let lastError;
 	for (let attempt = 0; attempt < 3; attempt++) {
+		const genBefore = controllerStartGen;
 		try {
 			return await boot();
 		} catch (error) {
+			if (
+				controllerStartGen > genBefore + 1 ||
+				remoteModeSwitching ||
+				workerModeSwitching ||
+				torSwitching
+			) {
+				return;
+			}
 			lastError = error;
 			const msg = error?.message || String(error || '');
 			const transient =
@@ -13641,6 +13701,14 @@ async function bootWithRetry() {
 				);
 			if (!transient || attempt === 2) throw error;
 			await new Promise((resolve) => setTimeout(resolve, 150));
+			if (
+				controllerStartGen > genBefore + 1 ||
+				remoteModeSwitching ||
+				workerModeSwitching ||
+				torSwitching
+			) {
+				return;
+			}
 			try {
 				controller?.close?.();
 			} catch {}
