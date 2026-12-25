@@ -5071,6 +5071,57 @@ export function installWorkerDomGlobals(
 		}
 	};
 
+	let pendingCustomElementsBuilt = false;
+	const pendingCustomElementsByTag = new Map<string, Set<VirtualElement>>();
+
+	const trackPendingCustomElement = (el: VirtualElement): void => {
+		const tag = el.localName;
+		if (
+			!tag.includes('-') ||
+			upgradedElements.has(el) ||
+			customElementDefs.has(tag)
+		) {
+			return;
+		}
+		let set = pendingCustomElementsByTag.get(tag);
+		if (!set) {
+			set = new Set<VirtualElement>();
+			pendingCustomElementsByTag.set(tag, set);
+		}
+		set.add(el);
+	};
+
+	const untrackPendingCustomElement = (el: VirtualElement): void => {
+		const set = pendingCustomElementsByTag.get(el.localName);
+		if (set) {
+			set.delete(el);
+			if (set.size === 0) pendingCustomElementsByTag.delete(el.localName);
+		}
+	};
+
+	const indexPendingSubtree = (root: VirtualNode): void => {
+		if (root instanceof VirtualElement) {
+			trackPendingCustomElement(root);
+			const sr = root._shadowRoot;
+			if (sr) {
+				const sc = sr._childNodes;
+				for (let i = 0; i < sc.length; i++) {
+					indexPendingSubtree(sc[i]);
+				}
+			}
+		}
+		const children = root._childNodes;
+		for (let i = 0; i < children.length; i++) {
+			indexPendingSubtree(children[i]);
+		}
+	};
+
+	const ensurePendingCustomElementsIndex = (): void => {
+		if (pendingCustomElementsBuilt) return;
+		pendingCustomElementsBuilt = true;
+		indexPendingSubtree(doc);
+	};
+
 	const upgradeTree = (root: VirtualNode, onlyTag?: string): void => {
 		if (root instanceof VirtualElement) {
 			if (!onlyTag || root.localName === onlyTag) {
@@ -5643,6 +5694,8 @@ export function installWorkerDomGlobals(
 			if (!upgradedElements.has(el)) {
 				if (customElementDefs.has(el.localName)) {
 					upgradeElement(el, true);
+				} else if (pendingCustomElementsBuilt && el.localName.includes('-')) {
+					trackPendingCustomElement(el);
 				}
 				return;
 			}
@@ -5660,7 +5713,12 @@ export function installWorkerDomGlobals(
 				}
 				syncFrameWindowSlots();
 			}
-			if (!upgradedElements.has(el)) return;
+			if (!upgradedElements.has(el)) {
+				if (pendingCustomElementsBuilt && el.localName.includes('-')) {
+					untrackPendingCustomElement(el);
+				}
+				return;
+			}
 			const cb = (el as CustomElementInstance).disconnectedCallback;
 			if (typeof cb === 'function') {
 				cb.call(el);
@@ -5726,10 +5784,19 @@ export function installWorkerDomGlobals(
 				rawObserved && typeof rawObserved[Symbol.iterator] === 'function'
 					? new Set(Array.from(rawObserved, (a) => String(a).toLowerCase()))
 					: new Set<string>();
+			ensurePendingCustomElementsIndex();
 			customElementDefs.set(lower, ctor);
 			customElementObserved.set(lower, observed);
 			customElementTagByCtor.set(ctor, lower);
-			upgradeTree(doc, lower);
+			const pending = pendingCustomElementsByTag.get(lower);
+			if (pending && pending.size > 0) {
+				pendingCustomElementsByTag.delete(lower);
+				for (const el of Array.from(pending)) {
+					if (el.isConnected && !upgradedElements.has(el)) {
+						upgradeElement(el, true);
+					}
+				}
+			}
 			const waiters = customElementWaiters.get(lower);
 			if (waiters) {
 				customElementWaiters.delete(lower);
