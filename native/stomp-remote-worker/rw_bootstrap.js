@@ -803,6 +803,35 @@
 			return new Promise((resolve) => resolve(fn(...args)));
 		};
 	}
+	if (typeof Object.defineProperties !== 'function') {
+		Object.defineProperties = function defineProperties(obj, props) {
+			if (
+				obj === null ||
+				(typeof obj !== 'object' && typeof obj !== 'function')
+			) {
+				throw new TypeError('Object.defineProperties called on non-object');
+			}
+			if (props === null || props === undefined) {
+				throw new TypeError('Cannot convert undefined or null to object');
+			}
+			const keys = Object.keys(props);
+			for (let i = 0; i < keys.length; i++) {
+				const k = keys[i];
+				Object.defineProperty(obj, k, props[k]);
+			}
+			if (typeof Object.getOwnPropertySymbols === 'function') {
+				const syms = Object.getOwnPropertySymbols(props);
+				for (let i = 0; i < syms.length; i++) {
+					const s = syms[i];
+					const d = Object.getOwnPropertyDescriptor(props, s);
+					if (d && d.enumerable) {
+						Object.defineProperty(obj, s, props[s]);
+					}
+				}
+			}
+			return obj;
+		};
+	}
 	if (typeof Object.getOwnPropertyDescriptors !== 'function') {
 		Object.getOwnPropertyDescriptors = function (obj) {
 			const out = {};
