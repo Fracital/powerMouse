@@ -3055,6 +3055,28 @@ function serializeMediaEnvKey(env: MediaQueryEnv | undefined): string {
 	return `${env.width},${env.height},${env.colorScheme},${env.mediaType},${env.dpr ?? ''},${env.devicePixelRatio ?? ''},${env.reducedMotion ?? ''},${env.forcedColors ?? ''},${env.prefersContrast ?? ''},${env.prefersReducedTransparency ?? ''},${env.invertedColors ?? ''},${env.colorGamut ?? ''},${env.hover ?? ''},${env.anyHover ?? ''},${env.pointer ?? ''},${env.anyPointer ?? ''}`;
 }
 
+const IMPORT_AT_RE = /@import\b/i;
+
+function fingerprintSharedMap(map: Map<string, string> | undefined): string {
+	if (!map || map.size === 0) return '';
+	let h = 2166136261;
+	for (const [k, v] of map) {
+		for (let i = 0; i < k.length; i++) {
+			h ^= k.charCodeAt(i);
+			h = Math.imul(h, 0x01000193);
+		}
+		h ^= 58;
+		h = Math.imul(h, 0x01000193);
+		for (let i = 0; i < v.length; i++) {
+			h ^= v.charCodeAt(i);
+			h = Math.imul(h, 0x01000193);
+		}
+		h ^= 44;
+		h = Math.imul(h, 0x01000193);
+	}
+	return `${map.size}:${(h >>> 0).toString(36)}`;
+}
+
 function buildScopeCssCacheKey(
 	css: string,
 	prefix: string,
@@ -3073,17 +3095,41 @@ function buildScopeCssCacheKey(
 	const bodyClass = options.bodyClass ?? 'vdom-body';
 	const baseUrl = options.baseUrl ?? '';
 	const mediaKey = serializeMediaEnvKey(options.mediaEnv);
-	return `${hashCssFnv1aPair(css)}|${flags}|${prefix}|${htmlClass}|${bodyClass}|${baseUrl}|${mediaKey}`;
+	const kfKey = fingerprintSharedMap(options.sharedKeyframes);
+	const fontKey = fingerprintSharedMap(options.sharedFonts);
+	return `${hashCssFnv1aPair(css)}|${flags}|${prefix}|${htmlClass}|${bodyClass}|${baseUrl}|${mediaKey}|${kfKey}|${fontKey}`;
 }
 
-function cloneScopedCSSResult(cached: ScopedCSSResult): ScopedCSSResult {
+function cloneScopedCSSResult(
+	cached: ScopedCSSResult,
+	sharedKeyframes?: Map<string, string>,
+	sharedFonts?: Map<string, string>,
+): ScopedCSSResult {
+	let keyframes: Map<string, string>;
+	if (sharedKeyframes) {
+		for (const [k, v] of cached.keyframes) {
+			if (!sharedKeyframes.has(k)) sharedKeyframes.set(k, v);
+		}
+		keyframes = sharedKeyframes;
+	} else {
+		keyframes = new Map(cached.keyframes);
+	}
+	let fonts: Map<string, string>;
+	if (sharedFonts) {
+		for (const [k, v] of cached.fonts) {
+			if (!sharedFonts.has(k)) sharedFonts.set(k, v);
+		}
+		fonts = sharedFonts;
+	} else {
+		fonts = new Map(cached.fonts);
+	}
 	const out = {
 		css: cached.css,
 		fontFacesCss: cached.fontFacesCss,
 		propertiesCss: cached.propertiesCss,
 		imports: cached.imports.slice(),
-		keyframes: new Map(cached.keyframes),
-		fonts: new Map(cached.fonts),
+		keyframes,
+		fonts,
 		hasMediaRules: cached.hasMediaRules,
 	} as ScopedCSSResult;
 	const rulesDesc = Object.getOwnPropertyDescriptor(cached, 'rules');
@@ -3164,12 +3210,18 @@ export function scopeCSS(
 	options: ScopeCSSOptions,
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
+	// Custom URL resolvers may carry side effects (e.g. collecting pending blob
+	// URLs) when the stylesheet contains `url(...)`, `image-set(...)`, or `@import`.
+	// Sheets without URL references never invoke the resolver and are always safe
+	// to cache; sharedKeyframes/sharedFonts are fingerprinted in the cache key and
+	// merged back into the caller's maps on hit.
+	const hasCustomUrlResolver = Boolean(
+		options.resolveUrl || options.resolveFontUrl,
+	);
 	const canCache =
 		css.length <= SCOPE_CSS_CACHE_MAX_BYTES / 2 &&
-		!options.resolveUrl &&
-		!options.resolveFontUrl &&
-		!options.sharedKeyframes &&
-		!options.sharedFonts;
+		(!hasCustomUrlResolver ||
+			(!URL_FUNC_RE.test(css) && !IMPORT_AT_RE.test(css)));
 	let cacheKey: string | null = null;
 	let wasmReadyAtLookup = false;
 	if (canCache) {
@@ -3181,7 +3233,11 @@ export function scopeCSS(
 			// Refresh LRU position.
 			scopeCssCache.delete(cacheKey);
 			scopeCssCache.set(cacheKey, cached);
-			return cloneScopedCSSResult(cached.result);
+			return cloneScopedCSSResult(
+				cached.result,
+				options.sharedKeyframes,
+				options.sharedFonts,
+			);
 		}
 		scopeCssCacheMisses += 1;
 	}
