@@ -7,16 +7,10 @@
 	g.document = undefined;
 
 	/* ---- Builtin Error constructors on globalThis (for realm/proxy lookups) ---- */
-	/* Bind bare js2wasm __rw_call_n intrinsic onto globalThis so native C11/Rust hooks activate. */
-	const rwCallN =
-		typeof __rw_call_n === 'function'
-			? __rw_call_n
-			: typeof g.__rw_call_n === 'function'
-				? g.__rw_call_n
-				: null;
-	if (rwCallN && typeof g.__rw_call_n !== 'function') {
-		g.__rw_call_n = rwCallN;
-	}
+	/* Keep bare js2wasm __rw_call_n unbound on globalThis until large-payload and
+	 * high-frequency hooks (__rw_compartment_lower, __rw_scoped_css_scope,
+	 * __rw_vdom_*, __rw_url_parse) avoid JSON round-trip allocations in js2wasm's
+	 * non-GC linear heap. */
 	if (g.Error === undefined) g.Error = Error;
 	if (g.TypeError === undefined) g.TypeError = TypeError;
 	if (g.RangeError === undefined) g.RangeError = RangeError;
