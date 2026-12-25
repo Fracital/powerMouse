@@ -1788,7 +1788,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
 			let rootB: VirtualDocument | null = childDoc;
 			while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
-			if (rootA === rootB) {
+			const sameOrigin =
+				rootA === rootB ||
+				rootA.url === rootB.url ||
+				!rootB.url ||
+				rootB.url === 'about:blank';
+			if (sameOrigin) {
 				if (!(child instanceof VirtualDocumentFragment)) {
 					myDoc.adoptNode(child);
 				}

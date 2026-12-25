@@ -109,6 +109,74 @@ function isWhitespaceCode(code: number): boolean {
 
 const MAX_SELECTOR_NESTING_DEPTH = 32;
 
+const STANDARD_NON_FUNC_PSEUDOS = new Set([
+	'active',
+	'any-link',
+	'autofill',
+	'blank',
+	'buffering',
+	'current',
+	'default',
+	'defined',
+	'fullscreen',
+	'future',
+	'focus-visible',
+	'host',
+	'hover',
+	'in-range',
+	'indeterminate',
+	'invalid',
+	'left',
+	'link',
+	'local-link',
+	'muted',
+	'optional',
+	'out-of-range',
+	'past',
+	'paused',
+	'picture-in-picture',
+	'placeholder-shown',
+	'playing',
+	'read-only',
+	'read-write',
+	'required',
+	'right',
+	'seeking',
+	'stalled',
+	'target',
+	'target-within',
+	'user-invalid',
+	'user-valid',
+	'valid',
+	'visited',
+	'volume-locked',
+	// Legacy single-colon pseudo-elements valid in CSS Selectors Level 3/4.
+	'before',
+	'after',
+	'first-line',
+	'first-letter',
+]);
+
+const STANDARD_FUNC_PSEUDOS = new Set([
+	'active-view-transition-type',
+	'dir',
+	'host',
+	'host-context',
+	'lang',
+	'part',
+	'slotted',
+	'state',
+]);
+
+function isVendorPseudo(name: string): boolean {
+	return (
+		name.startsWith('-webkit-') ||
+		name.startsWith('-moz-') ||
+		name.startsWith('-ms-') ||
+		name.startsWith('-o-')
+	);
+}
+
 class SelectorParser {
 	private pos = 0;
 	private readonly len: number;
@@ -337,7 +405,12 @@ class SelectorParser {
 					selectors: parseSelectorListInternal(arg, this.depth + 1),
 				};
 			}
-			return { kind: 'unknown', name };
+			if (STANDARD_FUNC_PSEUDOS.has(name) || isVendorPseudo(name)) {
+				return { kind: 'unknown', name };
+			}
+			throw new SyntaxError(
+				`Unsupported pseudo-class ':${name}()' in selector: ${this.input}`,
+			);
 		}
 
 		switch (name) {
@@ -360,7 +433,12 @@ class SelectorParser {
 			case 'focus-within':
 				return { kind: name };
 			default:
-				return { kind: 'unknown', name };
+				if (STANDARD_NON_FUNC_PSEUDOS.has(name) || isVendorPseudo(name)) {
+					return { kind: 'unknown', name };
+				}
+				throw new SyntaxError(
+					`Unsupported pseudo-class ':${name}' in selector: ${this.input}`,
+				);
 		}
 	}
 
