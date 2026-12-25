@@ -18,7 +18,7 @@ use crate::compiler::{
 	CodeBuilder, Compiler, HDR_CTOR_ARRAY, HDR_CTOR_MAP, HDR_CTOR_NUMBER, HDR_CTOR_OBJECT,
 	HDR_CTOR_PROMISE, HDR_EXC_ACTIVE, HDR_EXC_DEPTH, HDR_EXC_VAL, HDR_OBJ_JSON,
 	HDR_PROMISE_JOB_HEAD, HDR_PROMISE_JOB_TAIL, HDR_PROMISE_UNHANDLED_HEAD, HDR_THIS_VAL, HEAP_TAG_ITER, HEAP_TAG_MAP, HEAP_TAG_MATCH_ARR,
-	HEAP_TAG_OBJ, HEAP_TAG_PROMISE, HEAP_TAG_REGEXP, HEAP_TAG_STR, OP_DROP, OP_F64_CONVERT_I32_U,
+	HEAP_TAG_OBJ, HEAP_TAG_PROMISE, HEAP_TAG_PROXY, HEAP_TAG_REGEXP, HEAP_TAG_STR, OP_DROP, OP_F64_CONVERT_I32_U,
 	OP_F64_EQ, OP_F64_NE, OP_F64_REINTERPRET_I64, OP_F64_SUB, OP_F64_TRUNC, OP_I32_ADD,
 	OP_I32_AND, OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U,
 	OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL, OP_I32_NE, OP_I32_OR,
@@ -176,7 +176,10 @@ pub(crate) const STDLIB_WRAP_DECODE_URI: u32 = 45;
 pub(crate) const STDLIB_WRAP_DECODE_URI_COMPONENT: u32 = 46;
 pub(crate) const STDLIB_WRAP_OBJECT_CTOR: u32 = 47;
 pub(crate) const STDLIB_WRAP_ARRAY_CTOR: u32 = 48;
-pub(crate) const STDLIB_WRAP_COUNT: u32 = 49;
+pub(crate) const STDLIB_WRAP_PROMISE_PROTO_THEN: u32 = 49;
+pub(crate) const STDLIB_WRAP_PROMISE_PROTO_CATCH: u32 = 50;
+pub(crate) const STDLIB_WRAP_PROMISE_PROTO_FINALLY: u32 = 51;
+pub(crate) const STDLIB_WRAP_COUNT: u32 = 52;
 
 #[derive(Default)]
 pub(crate) struct StdlibIds {
@@ -981,8 +984,56 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
 
-			// Plain object (HEAP_TAG_OBJ)
+			// Proxy (HEAP_TAG_PROXY): honor handler.ownKeys(target), else delegate to target
 			cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_ptarget = cb.add_local(T_I64);
+			let l_phandler = cb.add_local(T_I64);
+			let l_pown = cb.add_local(T_I64);
+			let l_pres = cb.add_local(T_I64);
+			let l_saved_this = cb.add_local(T_I64);
+			let k_own_keys = self.intern_string("ownKeys");
+			cb.local_get(l_ptr).i64_load(4).local_set(l_ptarget);
+			cb.local_get(l_ptr).i64_load(12).local_set(l_phandler);
+			cb.local_get(l_phandler)
+				.i32_const(k_own_keys as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_pown)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_phandler).i64_store(0);
+			cb.local_get(l_pown)
+				.i32_const(1)
+				.local_get(l_ptarget)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.local_set(l_pres);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
+			cb.local_get(l_pres)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_pres).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_arr).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptarget)
+				.call(self.stdlib.fn_obj_keys)
+				.op(OP_RETURN);
+			cb.end();
+			// Plain object (HEAP_TAG_OBJ)
 			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)
@@ -1089,8 +1140,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
 
-			// Plain object (HEAP_TAG_OBJ)
+			// Plain object (HEAP_TAG_OBJ) - also unwrap HEAP_TAG_PROXY target
 			cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i64_load(4)
+				.call(self.stdlib.fn_obj_entries)
+				.op(OP_RETURN);
+			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)
@@ -7187,11 +7248,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 
 		// __promise_resolve(val: i64) -> i64
-		// Returns val directly if already a HEAP_TAG_PROMISE; else a fulfilled promise.
+		// Returns val directly if already a HEAP_TAG_PROMISE; else resolves a new promise
+		// through __promise_settle_resolve (so thenables and Proxy-wrapped Promises unwrap).
 		{
 			let t = self.add_type(&[T_I64], &[T_I64]);
 			let mut cb = CodeBuilder::new(1);
 			let l_ptr = cb.add_local(T_I32);
+			let l_val = cb.add_local(T_I64);
 			cb.local_get(0)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
@@ -7206,9 +7269,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(0).op(OP_RETURN);
 			cb.end().end();
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_ptr);
-			cb.i32_const(1).i32_store(4);
-			cb.local_get(l_ptr).local_get(0).i64_store(16);
-			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
+			cb.box_tag_from_payload(TAG_HI_OBJ).local_tee(l_val);
+			cb.local_get(0)
+				.call(self.stdlib.fn_promise_settle_resolve)
+				.op(OP_DROP);
+			cb.local_get(l_val);
 			check_fn!(fn_promise_resolve, t, cb);
 		}
 
@@ -7325,6 +7390,99 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_rej_fn)
 				.call(self.stdlib.fn_promise_then)
 				.op(OP_DROP);
+			cb.local_get(0).op(OP_RETURN);
+			cb.end().end();
+			// Unwrap thenables (plain objects, Proxy-wrapped Promises, callable thenables)
+			let str_then = self.intern_string("then");
+			let l_vtag = cb.add_local(T_I32);
+			let l_then_fn = cb.add_local(T_I64);
+			let l_saved_this = cb.add_local(T_I64);
+			cb.local_get(1)
+				.extract_tag_hi()
+				.local_tee(l_vtag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.local_get(l_vtag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(0);
+			cb.local_get(1)
+				.i32_const(str_then as i32)
+				.call(self.fn_obj_get)
+				.local_set(l_then_fn);
+			cb.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
+			cb.local_get(0)
+				.i32_const(HDR_EXC_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_promise_settle_reject)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_then_fn)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(16).call(self.fn_alloc).local_tee(l_rstate);
+			cb.local_get(l_ptr).i32_store(0);
+			cb.local_get(l_rstate).i32_const(0).i32_store(4);
+			cb.local_get(l_rstate).i64_const(0).i64_store(8);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_PROMISE_RESOLVE_FN) as i32)
+				.local_get(l_rstate)
+				.call(self.fn_new_closure)
+				.local_set(l_res_fn);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_PROMISE_REJECT_FN) as i32)
+				.local_get(l_rstate)
+				.call(self.fn_new_closure)
+				.local_set(l_rej_fn);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+			cb.i32_const(HDR_THIS_VAL).local_get(1).i64_store(0);
+			cb.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(0);
+			cb.local_get(l_then_fn)
+				.i32_const(2)
+				.local_get(l_res_fn)
+				.local_get(l_rej_fn)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.op(OP_DROP);
+			cb.i32_const(HDR_EXC_DEPTH)
+				.i32_const(HDR_EXC_DEPTH)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
+			cb.local_get(l_rstate).i32_load(4).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_rstate).i32_const(1).i32_store(4);
+			cb.local_get(0)
+				.i32_const(HDR_EXC_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_promise_settle_reject)
+				.op(OP_DROP);
+			cb.end().end();
 			cb.local_get(0).op(OP_RETURN);
 			cb.end().end();
 			// Fulfill with non-promise value
@@ -8886,6 +9044,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cb.end();
 			}
 			cb.local_get(l_arr);
+			out.push(self.add_func(sig, cb.encode_body()));
+		}
+
+		// 49. Promise.prototype.then(onFulfilled, onRejected)
+		{
+			let mut cb = CodeBuilder::new(8);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_promise_then);
+			out.push(self.add_func(sig, cb.encode_body()));
+		}
+
+		// 50. Promise.prototype.catch(onRejected)
+		{
+			let mut cb = CodeBuilder::new(8);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_promise_catch);
+			out.push(self.add_func(sig, cb.encode_body()));
+		}
+
+		// 51. Promise.prototype.finally(onFinally)
+		{
+			let mut cb = CodeBuilder::new(8);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_promise_finally);
 			out.push(self.add_func(sig, cb.encode_body()));
 		}
 

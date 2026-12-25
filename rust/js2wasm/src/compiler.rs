@@ -26,7 +26,8 @@ use crate::stdlib::{
 	BUILTIN_SLOT_RANGE_ERROR, BUILTIN_SLOT_REFERENCE_ERROR, BUILTIN_SLOT_REGEXP,
 	BUILTIN_SLOT_SYNTAX_ERROR, BUILTIN_SLOT_TYPE_ERROR, BUILTIN_SLOT_URI_ERROR, HEAP_TAG_SYMBOL,
 	RE_FLAG_G, RE_FLAG_I, RE_FLAG_M, RE_FLAG_S, RE_FLAG_Y, STDLIB_WRAP_COUNT, STDLIB_WRAP_ITER_NEXT,
-	StdlibIds, parse_regexp_flags,
+	STDLIB_WRAP_PROMISE_PROTO_CATCH, STDLIB_WRAP_PROMISE_PROTO_FINALLY,
+	STDLIB_WRAP_PROMISE_PROTO_THEN, StdlibIds, parse_regexp_flags,
 };
 
 // ---------------------------------------------------------------------------
@@ -816,7 +817,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_add: u32,
 	fn_strict_eq: u32,
 	pub(crate) fn_new_obj: u32,
-	fn_obj_get: u32,
+	pub(crate) fn_obj_get: u32,
 	pub(crate) fn_obj_set: u32,
 	pub(crate) fn_new_arr: u32,
 	pub(crate) fn_arr_push: u32,
@@ -5896,6 +5897,43 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.else_();
+			// Promise: expose .then / .catch / .finally closures so Reflect.get / Proxy-wrapped Promises work
+			cb.local_get(l_htag)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let k_pthen = self.intern_string("then");
+			let k_pcatch = self.intern_string("catch");
+			let k_pfinally = self.intern_string("finally");
+			cb.local_get(p_key)
+				.i32_const(k_pthen as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_PROMISE_PROTO_THEN) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(k_pcatch as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_PROMISE_PROTO_CATCH) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(k_pfinally as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_PROMISE_PROTO_FINALLY) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
 			// Proxy: route property reads through handler.get (and __proto__ through handler.getPrototypeOf)
 			cb.local_get(l_htag)
 				.i32_const(HEAP_TAG_PROXY)
@@ -11041,21 +11079,39 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let prev_lex = ctx.cur_lex_scope;
 				let prev_env = ctx.l_env;
 				let l_obj = ctx.cb.add_local(T_I64);
-				let l_ptr = ctx.cb.add_local(T_I32);
+				let l_tag = ctx.cb.add_local(T_I32);
+				let l_keys = ctx.cb.add_local(T_I64);
 				let l_cnt = ctx.cb.add_local(T_I32);
-				let l_entries = ctx.cb.add_local(T_I32);
 				let l_idx = ctx.cb.add_local(T_I32);
 				self.emit_expr(&fi.right, ctx)?;
 				ctx.cb.local_tee(l_obj);
 				ctx.cb
 					.extract_tag_hi()
-					.i32_const(TAG_HI_OBJ)
-					.op(OP_I32_EQ)
+					.local_tee(l_tag)
+					.i32_const(TAG_HI_NULL)
+					.op(OP_I32_NE)
+					.local_get(l_tag)
+					.i32_const(TAG_HI_UNDEF)
+					.op(OP_I32_NE)
+					.op(OP_I32_AND)
 					.if_(T_VOID);
 				ctx.block_depth += 1;
-				ctx.cb.local_get(l_obj).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-				ctx.cb.i32_load(4).local_set(l_cnt);
-				ctx.cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+				ctx.cb
+					.local_get(l_obj)
+					.call(self.stdlib.fn_obj_keys)
+					.local_tee(l_keys);
+				self.emit_check_exc_void(ctx);
+				ctx.cb
+					.local_get(l_keys)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_ARR)
+					.op(OP_I32_EQ)
+					.if_(T_I32);
+				ctx.cb.local_get(l_keys).op(OP_I32_WRAP_I64).i32_load(4);
+				ctx.cb.else_();
+				ctx.cb.i32_const(0);
+				ctx.cb.end();
+				ctx.cb.local_set(l_cnt);
 				ctx.cb.i32_const(0).local_set(l_idx);
 
 				let break_depth = ctx.block_depth;
@@ -11082,13 +11138,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 
 				ctx.cb
-					.local_get(l_entries)
+					.local_get(l_keys)
 					.local_get(l_idx)
-					.i32_const(16)
-					.op(OP_I32_MUL)
-					.op(OP_I32_ADD)
-					.i32_load(0)
-					.box_tag_from_payload(TAG_HI_STR)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
 					.local_set(ctx.l_tmp_i64_a);
 				if let ForStatementLeft::VariableDeclaration(decl) = &fi.left
 					&& let Some(d) = decl.declarations.first()

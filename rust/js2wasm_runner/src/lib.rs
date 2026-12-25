@@ -5845,4 +5845,69 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|true"]);
 	}
+
+	#[test]
+	fn promise_resolve_and_await_unwrap_thenables_and_proxy_promises() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				async function run() {
+					const r1 = await Promise.resolve({ then(res) { res({ ok: true, status: 200 }); } });
+					const r2 = await { then(res) { res({ ok: true, status: 201 }); } };
+					const inner = Promise.resolve({ ok: true, status: 202 });
+					const proxied = new Proxy(inner, {
+						get(t, p) {
+							const v = Reflect.get(t, p);
+							return typeof v === "function" ? v.bind(t) : v;
+						}
+					});
+					const r3 = await proxied;
+					console.log([r1.status, r2.status, r3.status].join("|"));
+				}
+				run();
+				"#,
+				"thenable_unwrap.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["200|201|202"]);
+	}
+
+	#[test]
+	fn for_in_and_object_keys_support_proxy_without_oob() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const style = new Proxy({ color: "red", WebkitTransform: "none" }, {
+					get(t, p) { return t[p]; }
+				});
+				const seen = [];
+				for (var prop in style) seen.push(prop);
+				const custom = new Proxy({}, {
+					ownKeys() { return ["a", "b"]; }
+				});
+				const seenCustom = [];
+				for (var k in custom) seenCustom.push(k);
+				let nullIters = 0;
+				for (var x in undefined) nullIters++;
+				for (var y in null) nullIters++;
+				console.log([
+					seen.join(","),
+					seenCustom.join(","),
+					Object.keys(style).join(","),
+					Object.keys(custom).join(","),
+					nullIters,
+				].join("|"));
+				"#,
+				"for_in_proxy.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["color,WebkitTransform|a,b|color,WebkitTransform|a,b|0"]
+		);
+	}
 }
