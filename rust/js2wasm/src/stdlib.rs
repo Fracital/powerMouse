@@ -9323,9 +9323,30 @@ fn emit_w2_error_helpers(c: &mut Compiler<'_, '_>) {
 			.call(c.fn_str_concat)
 			.local_get(l_msg)
 			.call(c.fn_str_concat)
+			.local_set(l_stack);
+		let fmt_stack_ptr = c.intern_string("__rw_format_stack");
+		let l_frames = cb.add_local(T_I64);
+		cb.i32_const((fmt_stack_ptr + 8) as i32)
+			.i32_const("__rw_format_stack".len() as i32)
+			.i64_const(VAL_UNDEF)
+			.i64_const(VAL_UNDEF)
+			.call(IMP_GLOBAL_CALL_IDX)
+			.local_tee(l_frames);
+		cb.extract_tag_hi()
+			.i32_const(TAG_HI_STR)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_stack)
+			.local_get(l_frames)
+			.op(OP_I32_WRAP_I64)
+			.call(c.fn_str_concat)
+			.local_set(l_stack);
+		cb.else_();
+		cb.local_get(l_stack)
 			.i32_const(c.stdlib.str_err_stack_tail as i32)
 			.call(c.fn_str_concat)
 			.local_set(l_stack);
+		cb.end();
 		cb.end();
 
 		cb.i32_const(4).call(c.fn_new_obj).local_tee(l_obj);

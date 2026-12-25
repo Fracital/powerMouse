@@ -1961,6 +1961,33 @@ pub unsafe extern "C" fn host_global_call(
 			};
 			f64::to_bits(min as f64) as i64
 		}
+		"__rw_format_stack" => {
+			let sess = crate::wasm_engine::active_session_ptr();
+			let depth = unsafe { read_mem_u32(vmctx, 16) }.unwrap_or(0) as usize;
+			if depth == 0 {
+				return VAL_UNDEF;
+			}
+			let count = depth.min(16);
+			let mut out = String::new();
+			for i in 0..count {
+				let logical = depth - 1 - i;
+				let slot = logical % 48;
+				let tidx = unsafe { read_mem_u32(vmctx, 128 + slot * 8) }.unwrap_or(0);
+				if !sess.is_null() {
+					if let Some(desc) = unsafe { (*sess).describe_table_idx(tidx) } {
+						out.push_str("\n    at ");
+						out.push_str(&desc);
+						continue;
+					}
+				}
+				out.push_str(&format!("\n    at fn#{tidx}"));
+			}
+			if out.is_empty() {
+				VAL_UNDEF
+			} else {
+				unsafe { alloc_js_str(vmctx, &out) }.unwrap_or(VAL_UNDEF)
+			}
+		}
 		"__rw_utf8_encode" => {
 			let bits = arg0 as u64;
 			let hi = (bits >> 32) as u32;

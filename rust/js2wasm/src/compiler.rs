@@ -9105,23 +9105,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let t = self.add_type(&[T_I32, T_I32], &[]);
 			let mut cb = CodeBuilder::new(2);
 			let l_depth = cb.add_local(T_I32);
+			let l_slot = cb.add_local(T_I32);
 			let l_addr = cb.add_local(T_I32);
 
 			cb.i32_const(HDR_STACK_DEPTH)
 				.i32_load(0)
 				.local_tee(l_depth);
 			cb.i32_const(SHADOW_STACK_MAX)
-				.op(OP_I32_LT_U)
-				.if_(T_VOID);
+				.op(OP_I32_REM_S)
+				.local_set(l_slot);
 			cb.i32_const(SHADOW_STACK_BASE)
-				.local_get(l_depth)
+				.local_get(l_slot)
 				.i32_const(8)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
 				.local_tee(l_addr);
 			cb.local_get(0).i32_store(0);
 			cb.local_get(l_addr).local_get(1).i32_store(4);
-			cb.end();
 			cb.i32_const(HDR_STACK_DEPTH)
 				.local_get(l_depth)
 				.i32_const(1)

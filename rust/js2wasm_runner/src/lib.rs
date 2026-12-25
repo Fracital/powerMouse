@@ -105,6 +105,7 @@ pub struct SharedCompiledModule {
 	lazy_module: Option<Arc<jit::LazyModule>>,
 	lazy_table_entries: Vec<(usize, usize)>,
 	script_url: String,
+	table_base: u32,
 	total_bodies: usize,
 	user_func_base: usize,
 	func_debug: Vec<(String, u32, u32, String)>,
@@ -407,6 +408,7 @@ fn compile_shared_module(
 			lazy_module: Some(lazy_module),
 			lazy_table_entries,
 			script_url: script_url.to_owned(),
+			table_base,
 			total_bodies,
 			user_func_base,
 			func_debug,
@@ -481,6 +483,7 @@ fn compile_shared_module(
 		lazy_module,
 		lazy_table_entries,
 		script_url: script_url.to_owned(),
+		table_base,
 		total_bodies,
 		user_func_base,
 		func_debug,
@@ -1001,6 +1004,18 @@ impl Js2wasmSession {
 	/// Deliver a host/browser answer for `call_id`. Thread-safe.
 	pub fn answer_host_call(&self, call_id: CallId, payload_json: &str) {
 		self.scheduler.answer_host_call(call_id, payload_json);
+	}
+
+	pub(crate) fn describe_table_idx(&self, tidx: u32) -> Option<String> {
+		for m in &self.modules {
+			if tidx >= m.table_base {
+				let off = (tidx - m.table_base) as usize;
+				if let Some((name, line, col, _)) = m.func_debug.get(off) {
+					return Some(format!("{name} ({}:{line}:{col})", m.script_url));
+				}
+			}
+		}
+		None
 	}
 
 	pub(crate) fn vmctx_mut_ptr(&mut self) -> *mut VmContext {
@@ -5515,6 +5530,34 @@ mod tests {
 			sess.take_logs(),
 			vec!["RangeError:Maximum call stack size exceeded|5050|RangeError|5050"]
 		);
+	}
+
+	#[test]
+	fn error_stack_reports_real_js_frames_including_overflow() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function boomInner() { return new Error("hi").stack; }
+				function boomOuter() { return boomInner(); }
+				const s1 = boomOuter();
+				let s2 = "";
+				try {
+					(function loopy() { return loopy(); })();
+				} catch (e) {
+					s2 = e.stack;
+				}
+				console.log([
+					s1.includes("boomInner"),
+					s1.includes("boomOuter"),
+					s2.includes("loopy"),
+				].join("|"));
+				"#,
+				"err_stack_frames.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true"]);
 	}
 
 	#[test]
