@@ -789,15 +789,49 @@ function isWordAt(src: string, start: number, word: string): boolean {
 }
 
 /**
- * Scans backward from `pos - 1` skipping ASCII whitespace and block comments
- * to find the index of the immediately preceding significant character.
+ * Scans backward from `pos - 1` skipping ASCII whitespace, `//` line comments,
+ * and block comments to find the index of the immediately preceding
+ * significant character.
  */
 function prevNonWsIndexBefore(src: string, pos: number): number {
 	let p = pos - 1;
 	while (p >= 0) {
 		const c = src.charCodeAt(p);
-		if (c === 32 || c === 9 || c === 10 || c === 13) {
+		if (c === 32 || c === 9) {
 			p--;
+			continue;
+		}
+		if (c === 10 || c === 13) {
+			p--;
+			// Check whether the line immediately above ends with a `//` comment
+			// (outside string/template quotes).
+			const lineStart = src.lastIndexOf('\n', p) + 1;
+			let sl = src.indexOf('//', lineStart);
+			while (sl !== -1 && sl <= p) {
+				let inQuote = 0;
+				let escaped = false;
+				for (let k = lineStart; k < sl; k++) {
+					const qc = src.charCodeAt(k);
+					if (escaped) {
+						escaped = false;
+						continue;
+					}
+					if (qc === 92 /* '\\' */) {
+						escaped = true;
+						continue;
+					}
+					if (inQuote === 0) {
+						if (qc === 39 || qc === 34 || qc === 96) inQuote = qc;
+					} else if (qc === inQuote) {
+						inQuote = 0;
+					}
+				}
+				if (inQuote === 0) {
+					p = sl - 1;
+					break;
+				}
+				sl = src.indexOf('//', sl + 2);
+			}
 			continue;
 		}
 		if (c === 47 /* '/' */ && p > 0 && src.charCodeAt(p - 1) === 42 /* '*' */) {
