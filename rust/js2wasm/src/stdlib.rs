@@ -11454,6 +11454,8 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end().end();
 
 		// Validate syntax and flags before allocating RegExp object; throw SyntaxError on invalid input.
+		let str_re_err_pfx = c.intern_string("Invalid regular expression: /");
+		let str_re_err_sep = c.intern_string("/");
 		cb.local_get(l_pat)
 			.local_get(l_flags_str)
 			.call(c.stdlib.fn_re_validate_syntax)
@@ -11461,7 +11463,13 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
 		cb.i32_const(HDR_EXC_VAL)
 			.i32_const(BUILTIN_SLOT_SYNTAX_ERROR)
-			.i32_const(c.stdlib.str_err_invalid_re as i32)
+			.i32_const(str_re_err_pfx as i32)
+			.local_get(l_pat)
+			.call(c.fn_str_concat)
+			.i32_const(str_re_err_sep as i32)
+			.call(c.fn_str_concat)
+			.local_get(l_flags_str)
+			.call(c.fn_str_concat)
 			.box_tag_from_payload(TAG_HI_STR)
 			.i64_const(VAL_UNDEF)
 			.call(c.stdlib.fn_new_error)
@@ -17682,7 +17690,7 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 			.if_(T_VOID);
 		cb.i32_const(0).local_set(l_has_prev);
 		cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
-		cb.br(5);
+		cb.br(6);
 		cb.end();
 		cb.end();
 		cb.local_get(l_next).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);

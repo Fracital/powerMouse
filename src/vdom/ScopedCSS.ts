@@ -3049,16 +3049,22 @@ function buildScopeCssCacheKey(
 }
 
 function cloneScopedCSSResult(cached: ScopedCSSResult): ScopedCSSResult {
-	return {
+	const out = {
 		css: cached.css,
 		fontFacesCss: cached.fontFacesCss,
 		propertiesCss: cached.propertiesCss,
-		rules: cached.rules,
 		imports: cached.imports.slice(),
 		keyframes: new Map(cached.keyframes),
 		fonts: new Map(cached.fonts),
 		hasMediaRules: cached.hasMediaRules,
-	};
+	} as ScopedCSSResult;
+	const rulesDesc = Object.getOwnPropertyDescriptor(cached, 'rules');
+	if (rulesDesc) {
+		Object.defineProperty(out, 'rules', rulesDesc);
+	} else {
+		out.rules = cached.rules;
+	}
+	return out;
 }
 
 function estimateScopedCSSBytes(css: string, result: ScopedCSSResult): number {

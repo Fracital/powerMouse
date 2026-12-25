@@ -5284,13 +5284,15 @@ mod tests {
 					new RegExp(/[!-#%-\*,-/:;\?@\[-\]_\{\}\xA1\u055A-\u055F\u066A-\u066D]/).test("!"),
 					new RegExp("[^-0-9a-z]").test("!"),
 					new RegExp("[\t-\r\\x00-\\x1f\\u0080-\\u00ff]").test("\n"),
+					new RegExp("[\\t-\\r]").test("\r"),
+					new RegExp("[\\t-\\r]").test("\n"),
 					new RegExp("a{1,3}?").test("aa"),
 				];
 				let bad = false;
 				try {
 					new RegExp("[z-a]");
 				} catch (e) {
-					bad = e && e.name === "SyntaxError";
+					bad = e && e.name === "SyntaxError" && String(e.message).includes("[z-a]");
 				}
 				console.log([...ok, bad].join("|"));
 				"#,
@@ -5298,6 +5300,6 @@ mod tests {
 			)
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
-		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true|true"]);
 	}
 }
