@@ -95,6 +95,8 @@ typedef struct rw_ws_conn_entry {
 	int64_t id;
 	char *url;
 	char *protocols;
+	char *origin;
+	char *user_agent;
 	CURL *curl;
 	pthread_t thread;
 	pthread_mutex_t send_mu;
@@ -135,6 +137,8 @@ static void ws_entry_detach_and_free(rw_ws_conn_entry *e) {
 	}
 	free(e->url);
 	free(e->protocols);
+	free(e->origin);
+	free(e->user_agent);
 	pthread_mutex_destroy(&e->send_mu);
 	free(e);
 }
@@ -155,6 +159,32 @@ void rw_ws_manager_destroy(rw_ws_manager *mgr) {
 	}
 	pthread_mutex_destroy(&mgr->mu);
 	free(mgr);
+}
+
+static char *ws_derive_origin(const char *url) {
+	if (!url) return NULL;
+	const char *scheme = NULL;
+	const char *rest = NULL;
+	if (strncasecmp(url, "wss://", 6) == 0) {
+		scheme = "https://";
+		rest = url + 6;
+	} else if (strncasecmp(url, "ws://", 5) == 0) {
+		scheme = "http://";
+		rest = url + 5;
+	} else {
+		return NULL;
+	}
+	const char *end = rest;
+	while (*end && *end != '/' && *end != '?' && *end != '#') end++;
+	size_t auth_len = (size_t)(end - rest);
+	if (auth_len == 0) return NULL;
+	size_t slen = strlen(scheme);
+	char *out = (char *)malloc(slen + auth_len + 1);
+	if (!out) return NULL;
+	memcpy(out, scheme, slen);
+	memcpy(out + slen, rest, auth_len);
+	out[slen + auth_len] = '\0';
+	return out;
 }
 
 static void *ws_reader_thread(void *arg) {
@@ -184,6 +214,35 @@ static void *ws_reader_thread(void *arg) {
 	}
 
 	struct curl_slist *hdrs = NULL;
+	static const char *kDefaultWsUa =
+		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+		"(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+	const char *ua = (e->user_agent && *e->user_agent) ? e->user_agent : kDefaultWsUa;
+	{
+		size_t ulen = strlen("User-Agent: ") + strlen(ua) + 1;
+		char *line = (char *)malloc(ulen);
+		if (line) {
+			snprintf(line, ulen, "User-Agent: %s", ua);
+			hdrs = curl_slist_append(hdrs, line);
+			free(line);
+		}
+	}
+	char *derived_origin = NULL;
+	const char *origin = (e->origin && *e->origin) ? e->origin : NULL;
+	if (!origin) {
+		derived_origin = ws_derive_origin(e->url);
+		origin = derived_origin;
+	}
+	if (origin && *origin) {
+		size_t olen = strlen("Origin: ") + strlen(origin) + 1;
+		char *line = (char *)malloc(olen);
+		if (line) {
+			snprintf(line, olen, "Origin: %s", origin);
+			hdrs = curl_slist_append(hdrs, line);
+			free(line);
+		}
+	}
+	free(derived_origin);
 	if (e->protocols && *e->protocols) {
 		size_t plen = strlen("Sec-WebSocket-Protocol: ") + strlen(e->protocols) + 1;
 		char *line = (char *)malloc(plen);
@@ -322,10 +381,12 @@ static void *ws_reader_thread(void *arg) {
 	return NULL;
 }
 
-int rw_ws_open(rw_ws_manager *mgr,
-               int64_t ws_id,
-               const char *url,
-               const char *protocols_csv) {
+int rw_ws_open_with_headers(rw_ws_manager *mgr,
+                            int64_t ws_id,
+                            const char *url,
+                            const char *protocols_csv,
+                            const char *origin,
+                            const char *user_agent) {
 	if (!mgr || !url || !*url) return -1;
 	if (strncasecmp(url, "ws://", 5) != 0 && strncasecmp(url, "wss://", 6) != 0) {
 		return -1;
@@ -339,6 +400,8 @@ int rw_ws_open(rw_ws_manager *mgr,
 	e->id = ws_id;
 	e->url = wa_strdup(url);
 	e->protocols = protocols_csv ? wa_strdup(protocols_csv) : NULL;
+	e->origin = (origin && *origin) ? wa_strdup(origin) : NULL;
+	e->user_agent = (user_agent && *user_agent) ? wa_strdup(user_agent) : NULL;
 	e->mgr = mgr;
 	pthread_mutex_init(&e->send_mu, NULL);
 
@@ -362,6 +425,13 @@ int rw_ws_open(rw_ws_manager *mgr,
 		return -1;
 	}
 	return 0;
+}
+
+int rw_ws_open(rw_ws_manager *mgr,
+               int64_t ws_id,
+               const char *url,
+               const char *protocols_csv) {
+	return rw_ws_open_with_headers(mgr, ws_id, url, protocols_csv, NULL, NULL);
 }
 
 int rw_ws_send(rw_ws_manager *mgr,
@@ -781,7 +851,7 @@ rw_webapi_state *rw_webapi_state_create(void) {
 	st->vp_width = 1280;
 	st->vp_height = 720;
 	st->vp_dpr = 1.0;
-	st->vp_fps = 30;
+	st->vp_fps = 60;
 	return st;
 }
 
@@ -830,8 +900,11 @@ int rw_webapi_viewport_json(const rw_webapi_state *st, char *buf, size_t cap) {
 int rw_webapi_raf_request(rw_webapi_state *st, int64_t id) {
 	if (!st || id <= 0) return -1;
 	uint64_t n = atomic_fetch_add(&st->raf_req_count, 1) + 1;
-	fprintf(stderr, "[rw-webapi] raf_request #%llu id=%lld\n",
-	        (unsigned long long)n, (long long)id);
+	const char *dbg = getenv("STOMP_RW_DEBUG_WEBAPI");
+	if (dbg && *dbg) {
+		fprintf(stderr, "[rw-webapi] raf_request #%llu id=%lld\n",
+		        (unsigned long long)n, (long long)id);
+	}
 	pthread_mutex_lock(&st->mu);
 	if (st->raf_count == st->raf_cap) {
 		size_t ncap = st->raf_cap ? st->raf_cap * 2 : 16;
@@ -872,7 +945,7 @@ int64_t rw_webapi_raf_next_due_ms(const rw_webapi_state *st, int64_t now_ms) {
 		pthread_mutex_unlock(&mst->mu);
 		return -1;
 	}
-	int64_t interval = 1000 / (int64_t)(st->vp_fps > 0 ? st->vp_fps : 30);
+	int64_t interval = 1000 / (int64_t)(st->vp_fps > 0 ? st->vp_fps : 60);
 	if (interval < 1) interval = 1;
 	int64_t due = st->last_raf_ms > 0 ? (st->last_raf_ms + interval) : now_ms;
 	pthread_mutex_unlock(&mst->mu);
@@ -889,7 +962,7 @@ size_t rw_webapi_raf_drain_due(rw_webapi_state *st,
 		pthread_mutex_unlock(&st->mu);
 		return 0;
 	}
-	int64_t interval = 1000 / (int64_t)(st->vp_fps > 0 ? st->vp_fps : 30);
+	int64_t interval = 1000 / (int64_t)(st->vp_fps > 0 ? st->vp_fps : 60);
 	if (interval < 1) interval = 1;
 	if (st->last_raf_ms > 0 && (now_ms - st->last_raf_ms) < interval) {
 		pthread_mutex_unlock(&st->mu);
@@ -901,7 +974,16 @@ size_t rw_webapi_raf_drain_due(rw_webapi_state *st,
 		memmove(st->raf_ids, st->raf_ids + n, (st->raf_count - n) * sizeof(int64_t));
 	}
 	st->raf_count -= n;
-	st->last_raf_ms = now_ms;
+	if (st->last_raf_ms <= 0) {
+		st->last_raf_ms = now_ms;
+	} else {
+		int64_t next_ms = st->last_raf_ms + interval;
+		if (now_ms - next_ms >= interval) {
+			st->last_raf_ms = now_ms;
+		} else {
+			st->last_raf_ms = next_ms <= now_ms ? next_ms : now_ms;
+		}
+	}
 	pthread_mutex_unlock(&st->mu);
 	return n;
 }

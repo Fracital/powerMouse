@@ -907,8 +907,11 @@ int rw_session_store_storage_set(rw_session_store *store,
                                  const char *value) {
 	if (!store || !origin || !key || !value) return -1;
 	uint64_t op = atomic_fetch_add(&g_storage_ops, 1) + 1;
-	fprintf(stderr, "[rw-webapi] storage_set #%llu kind=%s origin=%s key=%s\n",
-	        (unsigned long long)op, is_session ? "session" : "local", origin, key);
+	const char *dbg = getenv("STOMP_RW_DEBUG_FETCH");
+	if (dbg && *dbg) {
+		fprintf(stderr, "[rw-webapi] storage_set #%llu kind=%s origin=%s key=%s\n",
+		        (unsigned long long)op, is_session ? "session" : "local", origin, key);
+	}
 	pthread_mutex_lock(&store->mu);
 	size_t *count, *cap;
 	rw_kv_entry **arr = rw_pick_storage(store, is_session, &count, &cap);
@@ -1457,6 +1460,7 @@ int rw_fetch(rw_session_store *store,
 	}
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 131072L);
 
 	char *cur_url = rw_strdup(url);
 	char *cur_method = rw_strdup(method);
@@ -1866,6 +1870,7 @@ int rw_fetch_stream(rw_session_store *store,
 	if (share) curl_easy_setopt(curl, CURLOPT_SHARE, share);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 131072L);
 
 	const char *caller_cookie = NULL;
 	for (size_t i = 0; i < req_header_count; i++) {
@@ -1905,6 +1910,7 @@ int rw_fetch_stream(rw_session_store *store,
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 131072L);
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
 	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
 	curl_easy_setopt(curl, CURLOPT_URL, url);

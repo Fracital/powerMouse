@@ -2872,6 +2872,21 @@
 		persistResponseCookies(finalUrl, resp);
 		p.resolve(resp);
 	};
+	function bytesToBase64(u8) {
+		if (!u8 || u8.length === 0) return '';
+		let out = '';
+		const len = u8.length;
+		for (let i = 0; i < len; i += 3) {
+			const a = u8[i];
+			const b = i + 1 < len ? u8[i + 1] : 0;
+			const c = i + 2 < len ? u8[i + 2] : 0;
+			const n = (a << 16) | (b << 8) | c;
+			out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+			out += i + 1 < len ? B64[(n >> 6) & 63] : '=';
+			out += i + 2 < len ? B64[n & 63] : '=';
+		}
+		return out;
+	}
 	function serializeFetchBody(body, hdrs) {
 		if (body === undefined || body === null) return null;
 		if (body instanceof Uint8Array) return body;
@@ -2963,6 +2978,27 @@
 		if (!hdrs.has('accept')) {
 			hdrs.set('accept', '*/*');
 		}
+		if (activeOriginUrl && /^https?:\/\//i.test(activeOriginUrl)) {
+			try {
+				const pageUrl = new g.URL(activeOriginUrl);
+				let reqUrl = null;
+				try {
+					reqUrl = new g.URL(url, activeOriginUrl);
+				} catch {
+					reqUrl = null;
+				}
+				const isSameOrigin = reqUrl && reqUrl.origin === pageUrl.origin;
+				const isStateChanging = method !== 'GET' && method !== 'HEAD';
+				if (!hdrs.has('origin') && (isStateChanging || isSameOrigin)) {
+					hdrs.set('origin', pageUrl.origin);
+				}
+				if (!hdrs.has('referer') && (isStateChanging || isSameOrigin)) {
+					hdrs.set('referer', pageUrl.href);
+				}
+			} catch {
+				// Ignore invalid activeOriginUrl.
+			}
+		}
 		if (!hdrs.has('cookie')) {
 			try {
 				const ck = __rw_cookie_get(url);
@@ -3014,7 +3050,7 @@
 					url,
 					method,
 					JSON.stringify([...hdrs.entries()]),
-					bodyBytes ? Array.from(bodyBytes) : null,
+					bodyBytes ? bytesToBase64(bodyBytes) : null,
 				);
 				if (!ok) {
 					activeStreams.delete(id);
@@ -3029,7 +3065,7 @@
 				url,
 				method,
 				JSON.stringify([...hdrs.entries()]),
-				bodyBytes || undefined,
+				bodyBytes ? bytesToBase64(bodyBytes) : null,
 			);
 		});
 	};

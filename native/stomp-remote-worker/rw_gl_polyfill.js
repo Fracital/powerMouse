@@ -332,6 +332,25 @@
 		return out;
 	}
 
+	const GL_B64 =
+		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+	function encodeBase64(u8) {
+		if (!u8 || u8.length === 0) return '';
+		let out = '';
+		const len = u8.length;
+		for (let i = 0; i < len; i += 3) {
+			const a = u8[i];
+			const b = i + 1 < len ? u8[i + 1] : 0;
+			const c = i + 2 < len ? u8[i + 2] : 0;
+			const n = (a << 16) | (b << 8) | c;
+			out += GL_B64[(n >> 18) & 63] + GL_B64[(n >> 12) & 63];
+			out += i + 1 < len ? GL_B64[(n >> 6) & 63] : '=';
+			out += i + 2 < len ? GL_B64[n & 63] : '=';
+		}
+		return out;
+	}
+
 	function decodeBase64(b64) {
 		if (typeof atob === 'function') {
 			const bin = atob(b64);
@@ -468,8 +487,9 @@
 		_flush() {
 			if (!this._cmd.hasPending()) return;
 			const slice = this._cmd.buf.subarray(0, this._cmd.pos);
+			const b64 = encodeBase64(slice);
 			this._cmd.reset();
-			g.__rw_gl_exec_batch(this._ctxId, Array.from(slice));
+			g.__rw_gl_exec_batch(this._ctxId, b64);
 		}
 
 		_schedulePresent() {

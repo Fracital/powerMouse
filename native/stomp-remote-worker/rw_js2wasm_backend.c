@@ -3340,7 +3340,11 @@ static int32_t b_rw_call_args(void *ud,
 		char *method = argc >= 3 ? arg_to_str(ARG(2).ptr, ARG(2).len, NULL) : rw_strdup_c("GET");
 		char *hdr_json = argc >= 4 ? arg_to_str(ARG(3).ptr, ARG(3).len, NULL) : NULL;
 		rw_buf body = {0};
-		if (argc >= 5) parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &body);
+		if (argc >= 5 && ARG(4).len > 0 &&
+		    !(ARG(4).len == 4 && memcmp(ARG(4).ptr, "null", 4) == 0) &&
+		    !(ARG(4).len == 9 && memcmp(ARG(4).ptr, "undefined", 9) == 0)) {
+			parse_json_b64_or_bytes_array(ARG(4).ptr, ARG(4).len, &body);
+		}
 		bool ok = enqueue_async_fetch(sess, req_id, url, method, hdr_json, body.data, body.len);
 		write_json_cstr(ok ? "true" : "false", out_json, out_len);
 	} else if (name_eq(name_ptr, name_len, "__rw_storage_set") && argc >= 3) {
@@ -3421,8 +3425,13 @@ static int32_t b_rw_call_args(void *ud,
 		int64_t id = arg_to_i64(ARG(0).ptr, ARG(0).len, 0);
 		char *url = arg_to_str(ARG(1).ptr, ARG(1).len, NULL);
 		char *protos = argc >= 3 ? arg_to_str(ARG(2).ptr, ARG(2).len, NULL) : NULL;
-		int r = rw_ws_open(sess->ws_mgr, id, url ? url : "", (protos && *protos) ? protos : NULL);
-		free(url); free(protos);
+		char *origin = argc >= 4 ? arg_to_str(ARG(3).ptr, ARG(3).len, NULL) : NULL;
+		char *ua = argc >= 5 ? arg_to_str(ARG(4).ptr, ARG(4).len, NULL) : NULL;
+		int r = rw_ws_open_with_headers(sess->ws_mgr, id, url ? url : "",
+		                                (protos && *protos) ? protos : NULL,
+		                                (origin && *origin) ? origin : NULL,
+		                                (ua && *ua) ? ua : NULL);
+		free(url); free(protos); free(origin); free(ua);
 		write_json_cstr(r == 0 ? "true" : "false", out_json, out_len);
 	} else if (name_eq(name_ptr, name_len, "__rw_ws_send") && argc >= 3) {
 		if (!sess->ws_mgr) { rc = -1; goto done; }
@@ -3433,7 +3442,7 @@ static int32_t b_rw_call_args(void *ud,
 		int r = -1;
 		if (is_bin) {
 			rw_buf b = {0};
-			parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &b);
+			parse_json_b64_or_bytes_array(ARG(2).ptr, ARG(2).len, &b);
 			r = rw_ws_send(sess->ws_mgr, id, b.data, b.len, 1);
 			rw_buf_free(&b);
 		} else {
@@ -3497,7 +3506,7 @@ static int32_t b_rw_call_args(void *ud,
 		if (!sess->gl_mgr) { rc = -1; goto done; }
 		int32_t id = (int32_t)arg_to_i64(ARG(0).ptr, ARG(0).len, 0);
 		rw_buf buf = {0};
-		if (!parse_json_bytes_array(ARG(1).ptr, ARG(1).len, &buf)) {
+		if (!parse_json_b64_or_bytes_array(ARG(1).ptr, ARG(1).len, &buf)) {
 			fprintf(stderr, "[rw-gl] exec_batch bad json len=%zu\n", ARG(1).len);
 			write_json_cstr("false", out_json, out_len);
 		} else {
@@ -4211,18 +4220,15 @@ static int32_t b_rw_call_args(void *ud,
 		char *hdr_json = argc >= 4 ? arg_to_str(ARG(3).ptr, ARG(3).len, NULL) : NULL;
 		uint8_t *body = NULL;
 		size_t body_len = 0;
-		if (argc >= 5 && ARG(4).len > 0 && !(ARG(4).len == 4 && memcmp(ARG(4).ptr, "null", 4) == 0)) {
+		if (argc >= 5 && ARG(4).len > 0 &&
+		    !(ARG(4).len == 4 && memcmp(ARG(4).ptr, "null", 4) == 0) &&
+		    !(ARG(4).len == 9 && memcmp(ARG(4).ptr, "undefined", 9) == 0)) {
 			rw_buf b = {0};
-			if (ARG(4).ptr[0] == '[') {
-				if (parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &b)) {
-					body = b.data;
-					body_len = b.len;
-				}
-			} else if (ARG(4).ptr[0] == '"') {
-				size_t slen = 0;
-				char *s = arg_to_str(ARG(4).ptr, ARG(4).len, &slen);
-				body = (uint8_t *)s;
-				body_len = slen;
+			if (parse_json_b64_or_bytes_array(ARG(4).ptr, ARG(4).len, &b)) {
+				body = b.data;
+				body_len = b.len;
+			} else {
+				rw_buf_free(&b);
 			}
 		}
 		bool ok = enqueue_stream_fetch(sess, req_id, url, method, hdr_json, body, body_len);

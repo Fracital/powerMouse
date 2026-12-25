@@ -33,6 +33,13 @@ int rw_ws_open(rw_ws_manager *mgr,
                const char *url,
                const char *protocols_csv);
 
+int rw_ws_open_with_headers(rw_ws_manager *mgr,
+                            int64_t ws_id,
+                            const char *url,
+                            const char *protocols_csv,
+                            const char *origin,
+                            const char *user_agent);
+
 /* Send a text (is_binary=0) or binary (is_binary=1) WebSocket frame. */
 int rw_ws_send(rw_ws_manager *mgr,
                int64_t ws_id,

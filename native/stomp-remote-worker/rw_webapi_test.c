@@ -1,9 +1,14 @@
 #include "rw_webapi.h"
 
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "/home/dev/src/holyWisp/include/holywisp/app.h"
 
@@ -582,6 +587,137 @@ static int test_dlopen_hw_app_abi(void) {
 	return 0;
 }
 
+typedef struct {
+	int listen_fd;
+	uint8_t body[64];
+	size_t body_len;
+	int got_req;
+} post_echo_srv;
+
+static void *post_echo_thread(void *arg) {
+	post_echo_srv *s = (post_echo_srv *)arg;
+	int cfd = accept(s->listen_fd, NULL, NULL);
+	if (cfd < 0) return NULL;
+	char buf[4096];
+	size_t total = 0;
+	size_t hdr_end = 0;
+	size_t content_len = 0;
+	while (total + 1 < sizeof(buf)) {
+		ssize_t r = read(cfd, buf + total, sizeof(buf) - 1 - total);
+		if (r <= 0) break;
+		total += (size_t)r;
+		buf[total] = '\0';
+		if (hdr_end == 0) {
+			char *sep = strstr(buf, "\r\n\r\n");
+			if (sep) {
+				hdr_end = (size_t)(sep - buf) + 4;
+				const char *cl = strcasestr(buf, "Content-Length:");
+				if (cl && cl < sep) {
+					content_len = (size_t)strtoul(cl + 15, NULL, 10);
+				}
+			}
+		}
+		if (hdr_end > 0 && total >= hdr_end + content_len) break;
+	}
+	if (hdr_end > 0) {
+		size_t avail = total - hdr_end;
+		if (avail > content_len && content_len > 0) avail = content_len;
+		if (avail > sizeof(s->body)) avail = sizeof(s->body);
+		memcpy(s->body, buf + hdr_end, avail);
+		s->body_len = avail;
+		s->got_req = 1;
+	}
+	const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+	ssize_t w = write(cfd, resp, strlen(resp));
+	(void)w;
+	close(cfd);
+	return NULL;
+}
+
+static int test_raf_60fps_no_drift(void) {
+	rw_webapi_state *st = rw_webapi_state_create();
+	CHECK(st != NULL, "rw_webapi_state_create");
+
+	char vbuf[256];
+	CHECK(rw_webapi_viewport_json(st, vbuf, sizeof(vbuf)) > 0, "viewport_json");
+	CHECK(strstr(vbuf, "\"fps\":60") != NULL, "default vp_fps is 60");
+
+	int64_t out[4];
+	CHECK(rw_webapi_raf_request(st, 1) == 0, "raf_request 1");
+	CHECK(rw_webapi_raf_drain_due(st, 1000, out, 4) == 1 && out[0] == 1, "raf drain first frame");
+
+	CHECK(rw_webapi_raf_request(st, 2) == 0, "raf_request 2");
+	CHECK(rw_webapi_raf_next_due_ms(st, 1005) == 1016, "raf next due is 16ms");
+	CHECK(rw_webapi_raf_drain_due(st, 1015, out, 4) == 0, "raf not due at 15ms");
+	/* Drain 3ms late (jitter): next due should still be 1016 + 16 = 1032 (zero drift). */
+	CHECK(rw_webapi_raf_drain_due(st, 1019, out, 4) == 1 && out[0] == 2, "raf drain with jitter");
+	CHECK(rw_webapi_raf_request(st, 3) == 0, "raf_request 3");
+	CHECK(rw_webapi_raf_next_due_ms(st, 1020) == 1032, "raf zero-drift next due");
+
+	/* Stall > 1 frame: last_raf_ms clamps to now_ms so we do not burst. */
+	CHECK(rw_webapi_raf_drain_due(st, 1200, out, 4) == 1 && out[0] == 3, "raf drain after stall");
+	CHECK(rw_webapi_raf_request(st, 4) == 0, "raf_request 4");
+	CHECK(rw_webapi_raf_next_due_ms(st, 1201) == 1216, "raf clamped after stall");
+
+	rw_webapi_state_destroy(st);
+	printf("[PASS] rw_webapi_raf 60 FPS zero-drift pacing\n");
+	return 0;
+}
+
+static int test_fetch_post_raw_bytes_roundtrip(void) {
+	int lfd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(lfd >= 0, "socket");
+	int opt = 1;
+	setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = 0;
+	CHECK(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0, "bind");
+	CHECK(listen(lfd, 4) == 0, "listen");
+	socklen_t alen = sizeof(addr);
+	CHECK(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0, "getsockname");
+	unsigned short port = ntohs(addr.sin_port);
+
+	post_echo_srv srv;
+	memset(&srv, 0, sizeof(srv));
+	srv.listen_fd = lfd;
+	pthread_t tid;
+	CHECK(pthread_create(&tid, NULL, post_echo_thread, &srv) == 0, "pthread_create");
+
+	/* Roundtrip via rw_webapi_atob (Base64 "AQIDBA==") -> exact raw bytes [1,2,3,4]. */
+	char *dec = NULL;
+	size_t dlen = 0;
+	CHECK(rw_webapi_atob("AQIDBA==", 8, &dec, &dlen) == 0 && dlen == 4, "atob AQIDBA==");
+	const uint8_t expected[4] = {1, 2, 3, 4};
+	CHECK(memcmp(dec, expected, 4) == 0, "decoded bytes match [1,2,3,4]");
+
+	char url[128];
+	snprintf(url, sizeof(url), "http://127.0.0.1:%u/post", port);
+	const char *saved_proxy = getenv("STOMP_REMOTE_PROXY");
+	char *proxy_copy = saved_proxy ? strdup(saved_proxy) : NULL;
+	unsetenv("STOMP_REMOTE_PROXY");
+
+	rw_fetch_result res;
+	int rc = rw_fetch(NULL, "POST", url, NULL, 0, (const uint8_t *)dec, dlen, &res);
+	if (proxy_copy) {
+		setenv("STOMP_REMOTE_PROXY", proxy_copy, 1);
+		free(proxy_copy);
+	}
+	free(dec);
+	pthread_join(tid, NULL);
+	close(lfd);
+
+	CHECK(rc == 0 && res.status == 200, "rw_fetch POST 200");
+	CHECK(srv.got_req == 1 && srv.body_len == 4 && memcmp(srv.body, expected, 4) == 0,
+	      "server received exact raw bytes [1,2,3,4]");
+	rw_fetch_result_free(&res);
+
+	printf("[PASS] rw_fetch POST raw bytes [1,2,3,4] roundtrip\n");
+	return 0;
+}
+
 int main(void) {
 	if (test_btoa_atob() != 0) return 1;
 	if (test_text_codec() != 0) return 1;
@@ -594,6 +730,8 @@ int main(void) {
 	if (test_uuid_v4_c11() != 0) return 1;
 	if (test_html_entities_c11() != 0) return 1;
 	if (test_wire_protocol_v1_c11() != 0) return 1;
+	if (test_raf_60fps_no_drift() != 0) return 1;
+	if (test_fetch_post_raw_bytes_roundtrip() != 0) return 1;
 	if (test_dlopen_hw_app_abi() != 0) return 1;
 	printf("rw_webapi_test: ALL PASSED\n");
 	return 0;

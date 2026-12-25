@@ -3247,6 +3247,23 @@
 
 	/* ---- Real WebSocket backed by libcurl host transport (__rw_ws_*) ---- */
 	if (typeof g.WebSocket !== 'function') {
+		const WS_B64 =
+			'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+		function u8ToBase64(u8) {
+			if (!u8 || u8.length === 0) return '';
+			let out = '';
+			const len = u8.length;
+			for (let i = 0; i < len; i += 3) {
+				const a = u8[i];
+				const b = i + 1 < len ? u8[i + 1] : 0;
+				const c = i + 2 < len ? u8[i + 2] : 0;
+				const n = (a << 16) | (b << 8) | c;
+				out += WS_B64[(n >> 18) & 63] + WS_B64[(n >> 12) & 63];
+				out += i + 1 < len ? WS_B64[(n >> 6) & 63] : '=';
+				out += i + 2 < len ? WS_B64[n & 63] : '=';
+			}
+			return out;
+		}
 		let nextWsId = 1;
 		const wsMap = new Map();
 		g.__rw_on_ws_event = (id, type, code, data, isBinary) => {
@@ -3263,7 +3280,9 @@
 					const u8 =
 						data instanceof Uint8Array ? data : new Uint8Array(data || []);
 					payload =
-						ws.binaryType === 'arraybuffer' ? u8.buffer : new g.Blob([u8]);
+						ws.binaryType === 'arraybuffer'
+							? u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)
+							: new g.Blob([u8]);
 				}
 				const ev = new g.MessageEvent('message', {
 					data: payload,
@@ -3350,7 +3369,17 @@
 				this._id = nextWsId++;
 				wsMap.set(this._id, this);
 				try {
-					__rw_ws_open(this._id, this.url, protoList.join(', '));
+					const origin =
+						g.location &&
+						typeof g.location.origin === 'string' &&
+						g.location.origin !== 'null'
+							? g.location.origin
+							: '';
+					const ua =
+						g.navigator && typeof g.navigator.userAgent === 'string'
+							? g.navigator.userAgent
+							: '';
+					__rw_ws_open(this._id, this.url, protoList.join(', '), origin, ua);
 				} catch {
 					// Host WebSocket hook not wired in this embed.
 				}
@@ -3378,20 +3407,22 @@
 					if (typeof data === 'string') {
 						__rw_ws_send(this._id, false, data);
 					} else if (data instanceof ArrayBuffer) {
-						__rw_ws_send(this._id, true, new Uint8Array(data));
+						__rw_ws_send(this._id, true, u8ToBase64(new Uint8Array(data)));
 					} else if (ArrayBuffer.isView(data)) {
 						__rw_ws_send(
 							this._id,
 							true,
-							new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+							u8ToBase64(
+								new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+							),
 						);
 					} else if (isArrayLikeByteView(data)) {
-						__rw_ws_send(this._id, true, toU8(data));
+						__rw_ws_send(this._id, true, u8ToBase64(toU8(data)));
 					} else if (data instanceof g.Blob) {
 						__rw_ws_send(
 							this._id,
 							true,
-							data._u8 ? data._u8.slice() : new Uint8Array(0),
+							u8ToBase64(data._u8 ? data._u8 : new Uint8Array(0)),
 						);
 					} else {
 						__rw_ws_send(this._id, false, String(data));
