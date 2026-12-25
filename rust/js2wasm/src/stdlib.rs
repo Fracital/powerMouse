@@ -4550,6 +4550,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_after = cb.add_local(T_I32);
 			let l_g = cb.add_local(T_I32);
 			let l_saved_g = cb.add_local(T_I32);
+			let l_b2 = cb.add_local(T_I32);
 			let l_k = cb.add_local(T_I32);
 			let l_split_pc = cb.add_local(T_I32);
 			let l_body_pc = cb.add_local(T_I32);
@@ -4594,6 +4595,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(b'(' as i32)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.i32_const(0).local_set(l_b2);
 			cb.local_get(l_pos)
 				.i32_const(2)
 				.op(OP_I32_ADD)
@@ -4606,13 +4608,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(b'?' as i32)
 				.op(OP_I32_EQ)
 				.op(OP_I32_AND)
-				.local_get(l_pat)
+				.if_(T_VOID);
+			cb.local_get(l_pat)
 				.local_get(l_pos)
 				.op(OP_I32_ADD)
 				.i32_load8_u(2)
+				.local_set(l_b2);
+			cb.end();
+			// Lookaheads (?= / (?! and non-capturing (?: do not allocate a capture slot.
+			cb.local_get(l_b2)
 				.i32_const(b':' as i32)
 				.op(OP_I32_EQ)
-				.op(OP_I32_AND)
+				.local_get(l_b2)
+				.i32_const(b'=' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_b2)
+				.i32_const(b'!' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
 				.op(OP_I32_EQZ)
 				.if_(T_VOID);
 			cb.local_get(l_saved_g).local_set(l_g);

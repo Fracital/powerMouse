@@ -5215,4 +5215,33 @@ mod tests {
 			vec!["a|b|c|1|2::true|true::hi:x7::true"]
 		);
 	}
+
+	#[test]
+	fn regexp_lookahead_does_not_shift_capture_groups() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const yrh = /^(?:([^:/?#.]+):)?(?:\/\/(?:([^\\/?#]*)@)?([^\\/?#]*?)(?::([0-9]+))?(?=[\\/?#]|$))?([^?#]+)?(?:\?([^#]*))?(?:#([\s\S]*))?$/;
+				const m = "https://www.youtube.com/s/_/ytmainappweb/_/js/k=foo/m=base".match(yrh);
+				const neg = /^(?!foo)(bar)(baz)$/.exec("barbaz");
+				console.log([
+					m && m.length,
+					m && m[1],
+					m && m[3],
+					m && m[5],
+					neg && neg.length,
+					neg && neg[1],
+					neg && neg[2],
+				].join("|"));
+				"#,
+				"re_lookahead.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["8|https|www.youtube.com|/s/_/ytmainappweb/_/js/k=foo/m=base|3|bar|baz"]
+		);
+	}
 }
