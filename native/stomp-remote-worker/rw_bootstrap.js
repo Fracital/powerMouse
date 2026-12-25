@@ -508,6 +508,89 @@
 			};
 		}
 	}
+	if (typeof Date !== 'undefined' && Date.prototype) {
+		// js2wasm fast-paths direct `.getHours()` etc. on HEAP_TAG_DATE, so defining
+		// them on Date.prototype lets `if (d.getHours && d.getMinutes && d.getSeconds)`
+		// and `Date.prototype.getTime.call(d)` work without recursion.
+		const dp = Date.prototype;
+		const def0 = (name, fn) => {
+			if (typeof dp[name] !== 'function') dp[name] = fn;
+		};
+		def0('getFullYear', function () { return this.getFullYear(); });
+		def0('getMonth', function () { return this.getMonth(); });
+		def0('getDate', function () { return this.getDate(); });
+		def0('getDay', function () { return this.getDay(); });
+		def0('getHours', function () { return this.getHours(); });
+		def0('getMinutes', function () { return this.getMinutes(); });
+		def0('getSeconds', function () { return this.getSeconds(); });
+		def0('getMilliseconds', function () { return this.getMilliseconds(); });
+		def0('getTime', function () { return this.getTime(); });
+		def0('getTimezoneOffset', function () { return this.getTimezoneOffset(); });
+		def0('valueOf', function () { return this.valueOf(); });
+		def0('toISOString', function () { return this.toISOString(); });
+		def0('toUTCString', function () { return this.toUTCString(); });
+		def0('toDateString', function () { return this.toDateString(); });
+		def0('toTimeString', function () { return this.toTimeString(); });
+		def0('toString', function () { return this.toString(); });
+		def0('toJSON', function () { return this.toJSON(); });
+		def0('getUTCFullYear', function () { return this.getUTCFullYear(); });
+		def0('getUTCMonth', function () { return this.getUTCMonth(); });
+		def0('getUTCDate', function () { return this.getUTCDate(); });
+		def0('getUTCDay', function () { return this.getUTCDay(); });
+		def0('getUTCHours', function () { return this.getUTCHours(); });
+		def0('getUTCMinutes', function () { return this.getUTCMinutes(); });
+		def0('getUTCSeconds', function () { return this.getUTCSeconds(); });
+		def0('getUTCMilliseconds', function () { return this.getUTCMilliseconds(); });
+		def0('setTime', function (v) { return this.setTime(v); });
+		def0('setDate', function (a) { return this.setDate(a); });
+		def0('setMilliseconds', function (a) { return this.setMilliseconds(a); });
+		def0('setUTCDate', function (a) { return this.setUTCDate(a); });
+		def0('setUTCMilliseconds', function (a) { return this.setUTCMilliseconds(a); });
+		def0('setMonth', function (a, b) {
+			return arguments.length < 2 ? this.setMonth(a) : this.setMonth(a, b);
+		});
+		def0('setUTCMonth', function (a, b) {
+			return arguments.length < 2 ? this.setUTCMonth(a) : this.setUTCMonth(a, b);
+		});
+		def0('setSeconds', function (a, b) {
+			return arguments.length < 2 ? this.setSeconds(a) : this.setSeconds(a, b);
+		});
+		def0('setUTCSeconds', function (a, b) {
+			return arguments.length < 2 ? this.setUTCSeconds(a) : this.setUTCSeconds(a, b);
+		});
+		def0('setFullYear', function (a, b, c) {
+			if (arguments.length === 1) return this.setFullYear(a);
+			if (arguments.length === 2) return this.setFullYear(a, b);
+			return this.setFullYear(a, b, c);
+		});
+		def0('setUTCFullYear', function (a, b, c) {
+			if (arguments.length === 1) return this.setUTCFullYear(a);
+			if (arguments.length === 2) return this.setUTCFullYear(a, b);
+			return this.setUTCFullYear(a, b, c);
+		});
+		def0('setMinutes', function (a, b, c) {
+			if (arguments.length === 1) return this.setMinutes(a);
+			if (arguments.length === 2) return this.setMinutes(a, b);
+			return this.setMinutes(a, b, c);
+		});
+		def0('setUTCMinutes', function (a, b, c) {
+			if (arguments.length === 1) return this.setUTCMinutes(a);
+			if (arguments.length === 2) return this.setUTCMinutes(a, b);
+			return this.setUTCMinutes(a, b, c);
+		});
+		def0('setHours', function (a, b, c, d) {
+			if (arguments.length === 1) return this.setHours(a);
+			if (arguments.length === 2) return this.setHours(a, b);
+			if (arguments.length === 3) return this.setHours(a, b, c);
+			return this.setHours(a, b, c, d);
+		});
+		def0('setUTCHours', function (a, b, c, d) {
+			if (arguments.length === 1) return this.setUTCHours(a);
+			if (arguments.length === 2) return this.setUTCHours(a, b);
+			if (arguments.length === 3) return this.setUTCHours(a, b, c);
+			return this.setUTCHours(a, b, c, d);
+		});
+	}
 	if (typeof String !== 'undefined' && String.prototype) {
 		const stp = String.prototype;
 		if (typeof stp.replace !== 'function') {

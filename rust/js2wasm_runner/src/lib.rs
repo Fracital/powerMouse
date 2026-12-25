@@ -5380,4 +5380,26 @@ mod tests {
 			vec!["true|6|true|true|true|true|true|true"]
 		);
 	}
+
+	#[test]
+	fn new_expr_passes_more_than_six_constructor_args() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function QEa(a, b, c, d, e, f, g, h, l) {
+					this.out = [a, b, c, d, e, f, g, h, l].join("|");
+				}
+				const inst = new QEa("surface", 2, 3, 4, 5, "bg", 7, "pc", "zh");
+				console.log(inst.out);
+				"#,
+				"new_expr_overflow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["surface|2|3|4|5|bg|7|pc|zh"]
+		);
+	}
 }

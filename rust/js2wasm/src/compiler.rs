@@ -14219,7 +14219,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.emit_expr(&new_e.callee, ctx)?;
 		ctx.cb.local_set(l_callee);
 
-		let argc = new_e.arguments.len().min(MAX_CLOSURE_ARGS);
+		let total_argc = new_e.arguments.len();
+		let argc = total_argc.min(MAX_CLOSURE_ARGS);
 		let mut arg_locals = Vec::with_capacity(argc);
 		for arg in new_e.arguments.iter().take(argc) {
 			let l_arg = ctx.cb.add_local(T_I64);
@@ -14231,12 +14232,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ctx.cb.local_set(l_arg);
 			arg_locals.push(l_arg);
 		}
-		for arg in new_e.arguments.iter().skip(argc) {
-			if let Some(e) = arg.as_expression() {
-				self.emit_expr(e, ctx)?;
-				ctx.cb.op(OP_DROP);
+		let l_ovf_arr: Option<u32> = if total_argc > MAX_CLOSURE_ARGS {
+			let l_ovf = ctx.cb.add_local(T_I64);
+			ctx.cb
+				.i32_const((total_argc - MAX_CLOSURE_ARGS) as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_ovf);
+			for arg in new_e.arguments.iter().skip(MAX_CLOSURE_ARGS) {
+				ctx.cb.local_get(l_ovf);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 			}
-		}
+			Some(l_ovf)
+		} else {
+			None
+		};
 
 		let l_inst = ctx.cb.add_local(T_I64);
 		let l_proto = ctx.cb.add_local(T_I64);
@@ -14292,8 +14306,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx.cb.end();
 
 		// Set HDR_THIS_VAL = l_inst and call constructor
+		let l_prev_ovf: Option<u32> = if let Some(l_ovf) = l_ovf_arr {
+			let l_prev = ctx.cb.add_local(T_I32);
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.local_get(l_ovf)
+				.op(OP_I32_WRAP_I64)
+				.i32_store(0);
+			Some(l_prev)
+		} else {
+			None
+		};
 		ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_inst).i64_store(0);
-		ctx.cb.local_get(l_callee).i32_const(argc as i32);
+		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
 			if i < argc {
 				ctx.cb.local_get(arg_locals[i]);
@@ -14302,6 +14328,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+		if let Some(l_prev) = l_prev_ovf {
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
+		}
 		self.emit_check_exc_void(ctx);
 
 		// If constructor returned an object/array/closure/dom/bigint/arraybuf/ta, return it; else l_inst
