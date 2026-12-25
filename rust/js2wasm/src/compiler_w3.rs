@@ -5626,6 +5626,155 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_fn = ctx.cb.add_local(T_I64);
 			self.emit_expr(obj_node, ctx)?;
 			ctx.cb.local_set(l_fn);
+			let has_spread = args.iter().any(|a| matches!(a, Argument::SpreadElement(_)));
+			if prop_name == "call" && has_spread {
+				let l_sarr = ctx.cb.add_local(T_I64);
+				let l_slen = ctx.cb.add_local(T_I32);
+				let l_si = ctx.cb.add_local(T_I32);
+				let l_total = ctx.cb.add_local(T_I32);
+				let l_this_arg = ctx.cb.add_local(T_I64);
+				let l_argc = ctx.cb.add_local(T_I32);
+				let mut slots = [0u32; MAX_CLOSURE_ARGS];
+				for slot in &mut slots {
+					let l = ctx.cb.add_local(T_I64);
+					ctx.cb.i64_const(VAL_UNDEF).local_set(l);
+					*slot = l;
+				}
+				ctx.cb
+					.i32_const(args.len().max(4) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_sarr);
+				for arg in args {
+					if let Argument::SpreadElement(sp) = arg {
+						let l_sp = ctx.cb.add_local(T_I64);
+						self.emit_expr(&sp.argument, ctx)?;
+						ctx.cb.local_set(l_sp);
+						ctx.cb
+							.local_get(l_sp)
+							.extract_tag_hi()
+							.i32_const(TAG_HI_ARR)
+							.op(OP_I32_EQ)
+							.if_(T_VOID);
+						ctx.cb
+							.local_get(l_sp)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(4)
+							.local_set(l_slen);
+						ctx.cb.i32_const(0).local_set(l_si);
+						ctx.cb.block(T_VOID).loop_(T_VOID);
+						ctx.cb
+							.local_get(l_si)
+							.local_get(l_slen)
+							.op(OP_I32_GE_U)
+							.br_if(1);
+						ctx.cb
+							.local_get(l_sarr)
+							.local_get(l_sp)
+							.local_get(l_si)
+							.op(OP_F64_CONVERT_I32_U)
+							.op(OP_I64_REINTERPRET_F64)
+							.call(self.fn_arr_get)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+						ctx.cb
+							.local_get(l_si)
+							.i32_const(1)
+							.op(OP_I32_ADD)
+							.local_set(l_si);
+						ctx.cb.br(0);
+						ctx.cb.end().end();
+						ctx.cb.end();
+					} else if let Some(e) = arg.as_expression() {
+						let l_v = ctx.cb.add_local(T_I64);
+						self.emit_expr(e, ctx)?;
+						ctx.cb.local_set(l_v);
+						ctx.cb
+							.local_get(l_sarr)
+							.local_get(l_v)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+					}
+				}
+				ctx.cb
+					.local_get(l_sarr)
+					.op(OP_I32_WRAP_I64)
+					.i32_load(4)
+					.local_set(l_total);
+				ctx.cb.i64_const(VAL_UNDEF).local_set(l_this_arg);
+				ctx.cb.i32_const(0).local_set(l_argc);
+				ctx.cb.local_get(l_total).i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+				ctx.cb
+					.local_get(l_sarr)
+					.f64_const(0.0)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.local_set(l_this_arg);
+				ctx.cb
+					.local_get(l_total)
+					.i32_const(1)
+					.op(OP_I32_SUB)
+					.local_set(l_argc);
+				ctx.cb
+					.local_get(l_argc)
+					.i32_const(MAX_CLOSURE_ARGS as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_argc);
+				ctx.cb.end();
+				for (i, &sl) in slots.iter().enumerate() {
+					ctx.cb
+						.local_get(l_argc)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_VOID);
+					ctx.cb
+						.local_get(l_sarr)
+						.i32_const((i + 1) as i32)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get)
+						.local_set(sl);
+					ctx.cb.end();
+				}
+				ctx.cb.end();
+				ctx.cb
+					.local_get(l_fn)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_CLOSURE)
+					.op(OP_I32_EQ)
+					.if_(T_I64);
+				ctx.cb
+					.i32_const(HDR_THIS_VAL)
+					.local_get(l_this_arg)
+					.i64_store(0);
+				ctx.cb.local_get(l_fn).local_get(l_argc);
+				for sl in slots {
+					ctx.cb.local_get(sl);
+				}
+				ctx.cb.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
+				ctx.cb.else_();
+				let key_ptr = self.intern_string("call");
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
+				ctx.cb
+					.local_get(l_fn)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get)
+					.local_set(ctx.l_tmp_i64_a);
+				ctx.cb.local_get(ctx.l_tmp_i64_a).local_get(l_total);
+				ctx.cb.local_get(l_this_arg);
+				for sl in slots.iter().take(MAX_CLOSURE_ARGS - 1) {
+					ctx.cb.local_get(*sl);
+				}
+				ctx.cb.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
+				ctx.cb.end();
+				return Ok(Some(ExprRepr::BoxedI64));
+			}
 			let l_this_arg = ctx.cb.add_local(T_I64);
 			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 				self.emit_expr(a0, ctx)?;

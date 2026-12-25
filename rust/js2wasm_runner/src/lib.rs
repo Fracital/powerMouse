@@ -5619,4 +5619,29 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["en-US/:2:3:2|true"]);
 	}
+
+	#[test]
+	fn function_call_expands_spread_arguments() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const f = (...a) => a.join(",");
+				const g = function(...a) { return this.tag + ":" + a.join(","); };
+				const args = ["a", "b", "c"];
+				console.log([
+					f.call(null, "[guest]", ...args),
+					g.call({ tag: "T" }, "[guest]", ...args),
+					f.call(...[null, "p", "q"]),
+				].join("|"));
+				"#,
+				"fn_call_spread.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["[guest],a,b,c|T:[guest],a,b,c|p,q"]
+		);
+	}
 }
