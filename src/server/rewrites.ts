@@ -16,8 +16,8 @@ import {
 	type OpenerFacts,
 } from '../coop';
 import {
-	browserPolicy as browserContentPolicy,
 	browserHeaders,
+	browserPolicy as browserContentPolicy,
 	parsePolicies,
 	policyMark,
 	policyNonce,
