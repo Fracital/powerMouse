@@ -6545,4 +6545,54 @@ mod tests {
 			vec!["true|255,128,0|true|10,20,30|inner:outer:/xrpc/ok"]
 		);
 	}
+
+	#[test]
+	fn object_assign_entries_values_invoke_getters_and_symbol_description() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function PageLoader(id) { this.id = id; }
+				const ns = {};
+				Object.defineProperty(ns, "default", { enumerable: true, get() { return PageLoader; } });
+				Object.defineProperty(ns, "extra", { enumerable: true, get() { return "ok"; } });
+				Object.assign(ns.default, ns);
+				const ents = Object.entries(ns);
+				const vals = Object.values(ns);
+				const assignOk = ns.default.default === PageLoader && ns.default.extra === "ok";
+				const entriesOk = ents.length === 2 && ents[0][1] === PageLoader && ents[1][1] === "ok";
+				const valuesOk = vals.length === 2 && vals[0] === PageLoader && vals[1] === "ok";
+				const symDescOk = ("description" in Symbol.prototype) && Symbol().description === undefined && Symbol("abc").description === "abc";
+				const symKeys = Object.getOwnPropertyNames(Symbol);
+				const symKeysOk = symKeys.includes("for") && symKeys.includes("keyFor");
+				console.log(`${assignOk}|${entriesOk}|${valuesOk}|${symDescOk}|${symKeysOk}`);
+				"#,
+				"assign_getters_and_sym_desc.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+	}
+
+	#[test]
+	fn object_create_globalthis_proxy_and_dynamic_array_push() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				globalThis.__cfProbeVal = 42;
+				const fromGlob = Object.create(globalThis);
+				const fromProxy = Object.create(new Proxy({ x: 99 }, { get(t, k) { return t[k]; } }));
+				const arr = [1, 2];
+				const pushKey = "pu" + "sh";
+				const newLen = arr[pushKey](3, 4);
+				const protoPush = typeof Array.prototype.push;
+				console.log(`${fromGlob.__cfProbeVal}|${fromProxy.x}|${protoPush}|${newLen}|${arr.join(",")}`);
+				"#,
+				"cf_proto_and_arr_push.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["42|99|function|4|1,2,3,4"]);
+	}
 }

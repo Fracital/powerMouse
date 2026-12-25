@@ -69,6 +69,8 @@ const CW_NUM_TO_STRING: u32 = CW_ARR_CONCAT + 12;
 const CW_FN_PROTO_TO_STR: u32 = CW_ARR_CONCAT + 13;
 const CW_STR_FROM_CHAR_CODE: u32 = CW_ARR_CONCAT + 14;
 const CW_STR_FROM_CODE_POINT: u32 = CW_ARR_CONCAT + 15;
+const CW_SYM_PROTO_DESC: u32 = CW_ARR_CONCAT + 16;
+const CW_ARR_PUSH: u32 = CW_ARR_CONCAT + 17;
 
 const MATH_METHODS: &[&str] = &[
 	"abs", "floor", "ceil", "trunc", "sqrt", "sign", "clz32", "imul", "fround", "min", "max",
@@ -1245,6 +1247,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let str_fn_call = self.intern_string("call");
 			let str_fn_apply = self.intern_string("apply");
 			let str_fn_bind = self.intern_string("bind");
+			let str_sym_desc = self.intern_string("description");
 			let arr_methods: Vec<(u32, u32)> = vec![
 				(self.str_slice, CW_ARR_SLICE),
 				(self.intern_string("map"), CW_ARR_MAP),
@@ -1256,6 +1259,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(self.intern_string("at"), CW_ARR_AT),
 				(self.intern_string("join"), CW_ARR_JOIN),
 				(self.intern_string("pop"), CW_ARR_POP),
+				(self.intern_string("push"), CW_ARR_PUSH),
 				(self.intern_string("shift"), CW_ARR_SHIFT),
 				(self.intern_string("reverse"), CW_ARR_REVERSE),
 				(self.intern_string("concat"), CW_ARR_CONCAT),
@@ -1390,6 +1394,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
+			cb.end();
+			// Populate Symbol.prototype with `description` accessor (required by core-js es.symbol.description).
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(str_sym_desc as i32)
+				.i32_const((self.compiler_table_base + CW_SYM_PROTO_DESC) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.i32_const(0)
+				.call(self.fn_obj_set_accessor);
 			cb.end();
 			cb.end();
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
@@ -1692,6 +1709,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end().end();
 			cb.local_get(l_out).op(OP_RETURN);
 			cb.end();
+			let str_proto_k = self.intern_string("__proto__") as i32;
+			let str_super_k = self.intern_string("__super__") as i32;
+			let l_kptr = cb.add_local(T_I32);
 			cb.local_get(0)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
@@ -1703,19 +1723,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
-			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_out)
-				.local_get(l_entries)
+			cb.local_get(l_ptr)
+				.i32_load(12)
 				.local_get(l_i)
 				.i32_const(16)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.i64_load(8)
+				.i32_load(0)
+				.local_tee(l_kptr);
+			cb.i32_const(str_proto_k)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.local_get(l_kptr)
+				.i32_const(str_super_k)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_out)
+				.local_get(0)
+				.local_get(l_kptr)
+				.call(self.fn_obj_get)
 				.call(self.fn_arr_push)
 				.op(OP_DROP);
+			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
@@ -5310,6 +5344,104 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_arr)
 				.call(self.stdlib.fn_str_from_code_point)
 				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_SYM_PROTO_DESC (Symbol.prototype.description getter)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_this = cb.add_local(T_I64);
+			let l_ptr = cb.add_local(T_I32);
+			let l_desc = cb.add_local(T_I32);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_this);
+			cb.local_get(l_this)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			cb.local_get(l_this)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_I64);
+			cb.local_get(l_ptr).i32_load(8).local_tee(l_desc);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_I64);
+			cb.local_get(l_desc).box_tag_from_payload(TAG_HI_STR);
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			cb.else_();
+			cb.i64_const(VAL_UNDEF);
+			cb.end();
+			push_w(self, cb);
+		}
+		// CW_ARR_PUSH (first-class Array.prototype.push with HDR_OVERFLOW_ARGS support)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_this = cb.add_local(T_I64);
+			let l_res = cb.add_local(T_I64);
+			let l_ovf = cb.add_local(T_I32);
+			let l_olen = cb.add_local(T_I32);
+			let l_oitems = cb.add_local(T_I32);
+			let l_oi = cb.add_local(T_I32);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_this);
+			cb.f64_const(0.0)
+				.op(OP_I64_REINTERPRET_F64)
+				.local_set(l_res);
+			cb.local_get(l_this)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_this)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.local_set(l_res);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const((i + 1) as i32)
+					.op(OP_I32_GE_U)
+					.if_(T_VOID);
+				cb.local_get(l_this)
+					.local_get((2 + i) as u32)
+					.call(self.fn_arr_push)
+					.local_set(l_res);
+				cb.end();
+			}
+			cb.local_get(1)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_tee(l_ovf);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+			cb.local_get(l_ovf).i32_load(12).local_set(l_oitems);
+			cb.i32_const(0).local_set(l_oi);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_this)
+				.local_get(l_oitems)
+				.local_get(l_oi)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(0)
+				.call(self.fn_arr_push)
+				.local_set(l_res);
+			cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.local_get(l_res);
 			push_w(self, cb);
 		}
 		out

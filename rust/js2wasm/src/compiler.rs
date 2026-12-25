@@ -6133,6 +6133,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(0).local_set(l_hops);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
+			// Prototype hop landed on a Proxy (e.g. Object.create(windowProxy)) -> delegate via fn_obj_get.
+			cb.local_get(l_hops).i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(p_key)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
+			// Prototype hop landed on HDR_GLOBAL_OBJ (e.g. Object.create(globalThis)) -> mirror IMP_GLOBAL_GET.
+			cb.i32_const(HDR_GLOBAL_OBJ).i32_load(0).local_tee(l_hdr_glob);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr).local_get(l_hdr_glob).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(p_key).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(p_key)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(p_key)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(p_key)
+				.i32_load(4)
+				.call(IMP_GLOBAL_GET)
+				.local_tee(l_glob_val);
+			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_glob_val).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
 			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
 			cb.local_get(l_ptr)
@@ -6420,6 +6458,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_FUNCTION)
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_SYMBOL)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
 				.if_(T_VOID);
 			cb.local_get(l_bslot)
 				.call(self.fn_ensure_builtin_proto)
@@ -6466,6 +6508,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(0).local_set(l_hops);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
+			// Prototype hop landed on a Proxy (e.g. Object.create(windowProxy)) -> delegate via fn_obj_get.
+			cb.local_get(l_hops).i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(p_key)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
+			// Prototype hop landed on HDR_GLOBAL_OBJ (e.g. Object.create(globalThis)) -> mirror IMP_GLOBAL_GET.
+			cb.i32_const(HDR_GLOBAL_OBJ).i32_load(0).local_tee(l_hdr_glob);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr).local_get(l_hdr_glob).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(p_key).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(p_key)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(p_key)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(p_key)
+				.i32_load(4)
+				.call(IMP_GLOBAL_GET)
+				.local_tee(l_glob_val);
+			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_glob_val).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
 			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
 			cb.local_get(l_ptr)

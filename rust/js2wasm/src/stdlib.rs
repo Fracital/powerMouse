@@ -984,6 +984,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
 
+			// Closure (TAG_HI_CLOSURE): enumerate its optional expando properties bag at offset 12.
+			cb.local_get(l_tag).i32_const(TAG_HI_CLOSURE).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.call(self.stdlib.fn_obj_keys)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_arr).op(OP_RETURN);
+			cb.end();
+
 			// Proxy (HEAP_TAG_PROXY): honor handler.ownKeys(target), else delegate to target
 			cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_ptr)
@@ -1140,6 +1152,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
 
+			// Closure (TAG_HI_CLOSURE): enumerate its optional expando properties bag at offset 12.
+			cb.local_get(l_tag).i32_const(TAG_HI_CLOSURE).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.call(self.stdlib.fn_obj_entries)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_arr).op(OP_RETURN);
+			cb.end();
+
 			// Plain object (HEAP_TAG_OBJ) - also unwrap HEAP_TAG_PROXY target
 			cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_ptr)
@@ -1189,8 +1213,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_arr_push)
 				.op(OP_DROP);
 			cb.local_get(l_pair)
-				.local_get(l_ep)
-				.i64_load(8)
+				.local_get(0)
+				.local_get(l_kptr)
+				.call(self.fn_obj_get)
 				.call(self.fn_arr_push)
 				.op(OP_DROP);
 			cb.local_get(l_arr)
@@ -1279,41 +1304,78 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		// 4. __obj_assign_one(target: i64, src: i64) -> void
 		{
+			let str_proto_k = self.intern_string("__proto__") as i32;
+			let str_super_k = self.intern_string("__super__") as i32;
 			let t = self.add_type(&[T_I64, T_I64], &[]);
 			let mut cb = CodeBuilder::new(2);
+			let l_tag = cb.add_local(T_I32);
 			let l_ptr = cb.add_local(T_I32);
 			let l_cnt = cb.add_local(T_I32);
-			let l_entries = cb.add_local(T_I32);
-			let l_ep = cb.add_local(T_I32);
+			let l_kptr = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
-			cb.local_get(1)
-				.extract_tag_hi()
+			cb.local_get(1).extract_tag_hi().local_set(l_tag);
+			cb.local_get(1).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			// Closure: unwrap optional expando bag at offset 12
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.end();
+			cb.local_get(l_tag)
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			cb.local_get(1).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-			cb.i32_load(0)
+			// Proxy: unwrap target at offset 4
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_ptr)
+				.i64_load(4)
+				.call(self.stdlib.fn_obj_assign_one)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
-			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_entries)
+			// Reload entries pointer each iteration in case a getter mutates src.
+			cb.local_get(l_ptr)
+				.i32_load(12)
 				.local_get(l_i)
 				.i32_const(16)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.local_set(l_ep);
-			cb.local_get(0)
-				.local_get(l_ep)
 				.i32_load(0)
-				.local_get(l_ep)
-				.i64_load(8)
+				.local_tee(l_kptr);
+			cb.i32_const(str_proto_k)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.local_get(l_kptr)
+				.i32_const(str_super_k)
+				.call(self.fn_str_eq)
+				.op(OP_I32_EQZ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_kptr)
+				.local_get(1)
+				.local_get(l_kptr)
+				.call(self.fn_obj_get)
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
+			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
