@@ -53,13 +53,153 @@ static void rw_curl_share_init_once(void) {
 	curl_share_setopt(sh, CURLSHOPT_UNLOCKFUNC, rw_curl_share_unlock_cb);
 	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
 	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
 	g_curl_share = sh;
 }
 
 static CURLSH *rw_get_curl_share(void) {
 	pthread_once(&g_curl_share_once, rw_curl_share_init_once);
 	return g_curl_share;
+}
+
+/* Process-wide persistent CURLM event loop for true HTTP/2 multiplexing
+ * across concurrent rw_fetch() calls (all easy handles share one CURLM
+ * connection pool with CURLPIPE_MULTIPLEX + CURLOPT_PIPEWAIT). */
+typedef struct rw_multi_job {
+	CURL *easy;
+	CURLcode rc;
+	int done;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	struct rw_multi_job *next;
+} rw_multi_job;
+
+static pthread_once_t g_multi_once = PTHREAD_ONCE_INIT;
+static CURLM *g_curlm = NULL;
+static pthread_mutex_t g_multi_mu = PTHREAD_MUTEX_INITIALIZER;
+static rw_multi_job *g_multi_head = NULL;
+static rw_multi_job *g_multi_tail = NULL;
+static int g_multi_ready = 0;
+static pthread_t g_multi_tid;
+static _Atomic int g_multi_stop = 0;
+
+static void *rw_multi_thread_fn(void *arg) {
+	(void)arg;
+	while (!atomic_load(&g_multi_stop)) {
+		rw_multi_job *batch = NULL;
+		pthread_mutex_lock(&g_multi_mu);
+		batch = g_multi_head;
+		g_multi_head = NULL;
+		g_multi_tail = NULL;
+		pthread_mutex_unlock(&g_multi_mu);
+
+		while (batch) {
+			rw_multi_job *next = batch->next;
+			batch->next = NULL;
+			CURLMcode mc = curl_multi_add_handle(g_curlm, batch->easy);
+			if (mc != CURLM_OK) {
+				pthread_mutex_lock(&batch->mu);
+				batch->rc = CURLE_FAILED_INIT;
+				batch->done = 1;
+				pthread_cond_signal(&batch->cv);
+				pthread_mutex_unlock(&batch->mu);
+			}
+			batch = next;
+		}
+
+		int still_running = 0;
+		curl_multi_perform(g_curlm, &still_running);
+
+		int msgs_left = 0;
+		CURLMsg *msg;
+		while ((msg = curl_multi_info_read(g_curlm, &msgs_left)) != NULL) {
+			if (msg->msg == CURLMSG_DONE) {
+				CURL *e = msg->easy_handle;
+				CURLcode res = msg->data.result;
+				rw_multi_job *job = NULL;
+				curl_easy_getinfo(e, CURLINFO_PRIVATE, &job);
+				curl_multi_remove_handle(g_curlm, e);
+				if (job) {
+					pthread_mutex_lock(&job->mu);
+					job->rc = res;
+					job->done = 1;
+					pthread_cond_signal(&job->cv);
+					pthread_mutex_unlock(&job->mu);
+				}
+			}
+		}
+
+		if (atomic_load(&g_multi_stop)) break;
+		int numfds = 0;
+		curl_multi_poll(g_curlm, NULL, 0, 500, &numfds);
+	}
+	return NULL;
+}
+
+static void rw_multi_init_once(void) {
+	(void)rw_get_curl_share();
+	CURLM *m = curl_multi_init();
+	if (!m) return;
+	curl_multi_setopt(m, CURLMOPT_PIPELINING, (long)CURLPIPE_MULTIPLEX);
+	curl_multi_setopt(m, CURLMOPT_MAX_HOST_CONNECTIONS, 6L);
+	curl_multi_setopt(m, CURLMOPT_MAX_TOTAL_CONNECTIONS, 128L);
+	curl_multi_setopt(m, CURLMOPT_MAXCONNECTS, 128L);
+	g_curlm = m;
+
+	if (pthread_create(&g_multi_tid, NULL, rw_multi_thread_fn, NULL) == 0) {
+		g_multi_ready = 1;
+	} else {
+		curl_multi_cleanup(g_curlm);
+		g_curlm = NULL;
+	}
+}
+
+__attribute__((destructor))
+static void rw_multi_shutdown_dtor(void) {
+	if (!g_multi_ready || !g_curlm) return;
+	atomic_store(&g_multi_stop, 1);
+	curl_multi_wakeup(g_curlm);
+	pthread_join(g_multi_tid, NULL);
+	curl_multi_cleanup(g_curlm);
+	g_curlm = NULL;
+	g_multi_ready = 0;
+}
+
+static CURLcode rw_multi_perform(CURL *easy) {
+	pthread_once(&g_multi_once, rw_multi_init_once);
+	if (!g_multi_ready || !g_curlm) {
+		return curl_easy_perform(easy);
+	}
+	rw_multi_job job;
+	memset(&job, 0, sizeof(job));
+	job.easy = easy;
+	job.rc = CURLE_OK;
+	job.done = 0;
+	pthread_mutex_init(&job.mu, NULL);
+	pthread_cond_init(&job.cv, NULL);
+	curl_easy_setopt(easy, CURLOPT_PRIVATE, &job);
+
+	pthread_mutex_lock(&g_multi_mu);
+	if (g_multi_tail) {
+		g_multi_tail->next = &job;
+		g_multi_tail = &job;
+	} else {
+		g_multi_head = &job;
+		g_multi_tail = &job;
+	}
+	pthread_mutex_unlock(&g_multi_mu);
+	curl_multi_wakeup(g_curlm);
+
+	pthread_mutex_lock(&job.mu);
+	while (!job.done) {
+		pthread_cond_wait(&job.cv, &job.mu);
+	}
+	CURLcode rc = job.rc;
+	pthread_mutex_unlock(&job.mu);
+
+	curl_easy_setopt(easy, CURLOPT_PRIVATE, NULL);
+	pthread_cond_destroy(&job.cv);
+	pthread_mutex_destroy(&job.mu);
+	return rc;
 }
 
 /* Thread-safe 60s TTL cache for hairpin DNS resolution so we avoid calling
@@ -1316,6 +1456,7 @@ int rw_fetch(rw_session_store *store,
 		curl_easy_setopt(curl, CURLOPT_SHARE, share);
 	}
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
 
 	char *cur_url = rw_strdup(url);
 	char *cur_method = rw_strdup(method);
@@ -1543,7 +1684,7 @@ int rw_fetch(rw_session_store *store,
 			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
 		}
 
-		rc = curl_easy_perform(curl);
+		rc = rw_multi_perform(curl);
 		if (rc != CURLE_OK && used_proxy) {
 			/* Trip 30s circuit breaker on dead proxy and retry direct once. */
 			atomic_store(&g_proxy_down_until_ms, rw_now_ms() + 30000LL);
@@ -1553,7 +1694,7 @@ int rw_fetch(rw_session_store *store,
 			hdr_acc.location = NULL;
 			body_acc.len = 0;
 			if (body_acc.data) body_acc.data[0] = '\0';
-			rc = curl_easy_perform(curl);
+			rc = rw_multi_perform(curl);
 		}
 
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, NULL);
@@ -1724,6 +1865,7 @@ int rw_fetch_stream(rw_session_store *store,
 	CURLSH *share = rw_get_curl_share();
 	if (share) curl_easy_setopt(curl, CURLOPT_SHARE, share);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
 
 	const char *caller_cookie = NULL;
 	for (size_t i = 0; i < req_header_count; i++) {
