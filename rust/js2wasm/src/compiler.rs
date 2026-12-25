@@ -779,7 +779,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	types: Vec<FuncTypeSig>,
 	type_map: HashMap<FuncTypeSig, u32>,
 
-	static_strings: HashMap<String, u32>,
+	static_strings: HashMap<Vec<u8>, u32>,
 	static_bytes: Vec<u8>,
 	static_data_base: u32,
 	static_cursor: u32,
@@ -1089,23 +1089,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
-	pub(crate) fn intern_string(&mut self, s: &str) -> u32 {
-		if let Some(&existing) = self.static_strings.get(s) {
+	pub(crate) fn intern_bytes(&mut self, bytes: &[u8]) -> u32 {
+		if let Some(&existing) = self.static_strings.get(bytes) {
 			return existing;
 		}
-		let utf8 = s.as_bytes();
 		let ptr = self.static_cursor;
-		let total_size = align8(8 + utf8.len() as u32);
+		let total_size = align8(8 + bytes.len() as u32);
 		self.static_bytes
 			.extend_from_slice(&(HEAP_TAG_STR as u32).to_le_bytes());
 		self.static_bytes
-			.extend_from_slice(&(utf8.len() as u32).to_le_bytes());
-		self.static_bytes.extend_from_slice(utf8);
-		let pad = (total_size as usize) - (8 + utf8.len());
+			.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+		self.static_bytes.extend_from_slice(bytes);
+		let pad = (total_size as usize) - (8 + bytes.len());
 		self.static_bytes.resize(self.static_bytes.len() + pad, 0);
 		self.static_cursor += total_size;
-		self.static_strings.insert(s.to_owned(), ptr);
+		self.static_strings.insert(bytes.to_vec(), ptr);
 		ptr
+	}
+
+	pub(crate) fn intern_string(&mut self, s: &str) -> u32 {
+		self.intern_bytes(s.as_bytes())
 	}
 
 	fn record_location(&mut self, plan_idx: usize, span: Span) -> u32 {
@@ -11443,7 +11446,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				return self.emit_expr_to_str_ptr(&p.expression, ctx);
 			}
 			Expression::StringLiteral(s) => {
-				let ptr = self.intern_string(s.value.as_str().unwrap_or_default());
+				let ptr = self.intern_bytes(s.value.as_bytes());
 				ctx.cb.i32_const(ptr as i32);
 				return Ok(());
 			}
@@ -11488,7 +11491,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx: &mut EmitCtx,
 	) -> Result<usize, String> {
 		enum StrPart<'a> {
-			Lit(String),
+			Lit(Vec<u8>),
 			Dyn(&'a Expression<'a>),
 		}
 		let mut coalesced: Vec<StrPart<'a>> = Vec::with_capacity(parts.len());
@@ -11498,11 +11501,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cur = &par.expression;
 			}
 			if let Expression::StringLiteral(s) = cur {
-				let txt = s.value.as_str().unwrap_or_default();
+				let txt = s.value.as_bytes();
 				if let Some(StrPart::Lit(prev)) = coalesced.last_mut() {
-					prev.push_str(txt);
+					prev.extend_from_slice(txt);
 				} else {
-					coalesced.push(StrPart::Lit(txt.to_owned()));
+					coalesced.push(StrPart::Lit(txt.to_vec()));
 				}
 			} else {
 				coalesced.push(StrPart::Dyn(cur));
@@ -11513,7 +11516,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			coalesced.retain(|p| !matches!(p, StrPart::Lit(s) if s.is_empty()));
 		}
 		if coalesced.is_empty() {
-			coalesced.push(StrPart::Lit(String::new()));
+			coalesced.push(StrPart::Lit(Vec::new()));
 		}
 
 		// Evaluate all parts into WASM locals FIRST (so nested concats cannot
@@ -11522,8 +11525,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		for part in &coalesced {
 			let l = ctx.cb.add_local(T_I32);
 			match part {
-				StrPart::Lit(s) => {
-					let ptr = self.intern_string(s);
+				StrPart::Lit(b) => {
+					let ptr = self.intern_bytes(b);
 					ctx.cb.i32_const(ptr as i32).local_set(l);
 				}
 				StrPart::Dyn(e) => {
@@ -11573,7 +11576,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(ExprRepr::UnboxedF64)
 			}
 			Expression::StringLiteral(s) => {
-				let ptr = self.intern_string(s.value.as_str().unwrap_or_default());
+				let ptr = self.intern_bytes(s.value.as_bytes());
 				ctx.cb.i32_const(ptr as i32).box_tag_from_payload(TAG_HI_STR);
 				Ok(ExprRepr::BoxedI64)
 			}
@@ -11762,8 +11765,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_set(l_raw);
 				for q in &tt.quasi.quasis {
 					ctx.cb.local_get(l_cooked);
-					if let Some(cooked) = q.value.cooked.as_ref().and_then(|a| a.as_str()) {
-						let s_ptr = self.intern_string(cooked);
+					if let Some(cooked) = q.value.cooked.as_ref() {
+						let s_ptr = self.intern_bytes(cooked.as_bytes());
 						ctx.cb
 							.i32_const(s_ptr as i32)
 							.box_tag_from_payload(TAG_HI_STR);
@@ -11868,7 +11871,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::TemplateLiteral(tpl) => {
 				// Fuse template literal into a single N-ary __str_concat_n call
 				enum TplPart<'a> {
-					Lit(String),
+					Lit(Vec<u8>),
 					Dyn(&'a Expression<'a>),
 				}
 				let mut parts: Vec<TplPart<'a>> = Vec::with_capacity(tpl.quasis.len() + tpl.expressions.len());
@@ -11877,13 +11880,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.value
 						.cooked
 						.as_ref()
-						.and_then(|a| a.as_str())
-						.unwrap_or_else(|| q.value.raw.as_str());
+						.map(|a| a.as_bytes())
+						.unwrap_or_else(|| q.value.raw.as_bytes());
 					if !cooked.is_empty() {
 						if let Some(TplPart::Lit(prev)) = parts.last_mut() {
-							prev.push_str(cooked);
+							prev.extend_from_slice(cooked);
 						} else {
-							parts.push(TplPart::Lit(cooked.to_owned()));
+							parts.push(TplPart::Lit(cooked.to_vec()));
 						}
 					}
 					if let Some(e) = tpl.expressions.get(i) {
@@ -11898,8 +11901,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				if parts.len() == 1 {
 					match &parts[0] {
-						TplPart::Lit(s) => {
-							let ptr = self.intern_string(s);
+						TplPart::Lit(b) => {
+							let ptr = self.intern_bytes(b);
 							ctx.cb.i32_const(ptr as i32).box_tag_from_payload(TAG_HI_STR);
 						}
 						TplPart::Dyn(e) => {
@@ -11914,8 +11917,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					for part in &parts {
 						let l = ctx.cb.add_local(T_I32);
 						match part {
-							TplPart::Lit(s) => {
-								let ptr = self.intern_string(s);
+							TplPart::Lit(b) => {
+								let ptr = self.intern_bytes(b);
 								ctx.cb.i32_const(ptr as i32).local_set(l);
 							}
 							TplPart::Dyn(e) => {
@@ -11944,8 +11947,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.box_tag_from_payload(TAG_HI_STR);
 				for part in &parts {
 					match part {
-						TplPart::Lit(s) => {
-							let ptr = self.intern_string(s);
+						TplPart::Lit(b) => {
+							let ptr = self.intern_bytes(b);
 							ctx.cb
 								.i32_const(ptr as i32)
 								.box_tag_from_payload(TAG_HI_STR)

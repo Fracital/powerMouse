@@ -5350,4 +5350,34 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
 	}
+
+	#[test]
+	fn string_literal_preserves_lone_utf16_surrogates() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const obj = { name: "InAdlam", astral: "\ud83a[\udd00-\udd5f]" };
+				const tpl = `\ud83a`;
+				const cat = "\ud83a" + "[";
+				console.log([
+					Boolean(obj.astral),
+					obj.astral.length,
+					obj.astral.charCodeAt(0) === 0xd83a,
+					obj.astral.charCodeAt(1) === 0x5b,
+					obj.astral.charCodeAt(2) === 0xdd00,
+					obj.astral.charCodeAt(4) === 0xdd5f,
+					tpl.charCodeAt(0) === 0xd83a,
+					cat.length === 2,
+				].join("|"));
+				"#,
+				"wtf8_surrogates.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|6|true|true|true|true|true|true"]
+		);
+	}
 }
