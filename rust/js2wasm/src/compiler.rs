@@ -25,7 +25,7 @@ use crate::stdlib::{
 	BUILTIN_SLOT_AGG_ERROR, BUILTIN_SLOT_DATE, BUILTIN_SLOT_ERROR, BUILTIN_SLOT_EVAL_ERROR,
 	BUILTIN_SLOT_RANGE_ERROR, BUILTIN_SLOT_REFERENCE_ERROR, BUILTIN_SLOT_REGEXP,
 	BUILTIN_SLOT_SYNTAX_ERROR, BUILTIN_SLOT_TYPE_ERROR, BUILTIN_SLOT_URI_ERROR, HEAP_TAG_SYMBOL,
-	RE_FLAG_G, RE_FLAG_I, RE_FLAG_M, RE_FLAG_S, STDLIB_WRAP_COUNT, STDLIB_WRAP_ITER_NEXT,
+	RE_FLAG_G, RE_FLAG_I, RE_FLAG_M, RE_FLAG_S, RE_FLAG_Y, STDLIB_WRAP_COUNT, STDLIB_WRAP_ITER_NEXT,
 	StdlibIds, parse_regexp_flags,
 };
 
@@ -5771,11 +5771,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I64_REINTERPRET_F64)
 				.op(OP_RETURN);
 			cb.end();
+			let k_sticky = self.intern_string("sticky");
 			for (flag_str, mask) in [
 				(self.stdlib.str_global, RE_FLAG_G),
 				(self.stdlib.str_ignore_case, RE_FLAG_I),
 				(self.stdlib.str_multiline, RE_FLAG_M),
 				(self.stdlib.str_dot_all, RE_FLAG_S),
+				(k_sticky, RE_FLAG_Y),
 			] {
 				cb.local_get(p_key)
 					.i32_const(flag_str as i32)
@@ -5791,6 +5793,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_RETURN);
 				cb.end();
 			}
+			// Check optional expando properties object at offset 12 (e.g. XRegExp `re.xregexp`).
+			let l_re_exp = cb.add_local(T_I32);
+			let l_re_val = cb.add_local(T_I64);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_re_exp);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_re_exp)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(p_key)
+				.call(self.fn_obj_get)
+				.local_tee(l_re_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(l_re_val).op(OP_RETURN);
+			cb.end();
+			cb.end();
 			cb.else_();
 			// Proxy: route property reads through handler.get (and __proto__ through handler.getPrototypeOf)
 			cb.local_get(l_htag)
@@ -6480,6 +6499,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(p_val)
 				.call(self.fn_obj_set)
 				.op(OP_RETURN);
+			cb.end();
+			// RegExp: writable lastIndex at offset 28, lazy expando HEAP_TAG_OBJ at offset 12.
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_REGEXP)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let k_last_index = self.intern_string("lastIndex");
+			cb.local_get(p_key)
+				.i32_const(k_last_index as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			let l_li_num = cb.add_local(T_F64);
+			let l_li_i32 = cb.add_local(T_I32);
+			cb.local_get(p_val).call(self.fn_to_f64).local_set(l_li_num);
+			cb.local_get(l_li_num)
+				.f64_const(0.0)
+				.op(OP_F64_LT)
+				.if_(T_I32);
+			cb.i32_const(0);
+			cb.else_();
+			cb.local_get(l_li_num).op(OP_I32_TRUNC_F64_S);
+			cb.end();
+			cb.local_set(l_li_i32);
+			cb.local_get(l_ptr).local_get(l_li_i32).i32_store(28);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			let l_re_props = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_re_props);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_re_props);
+			cb.local_get(l_ptr).local_get(l_re_props).i32_store(12);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_re_props).local_set(l_ptr);
 			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)

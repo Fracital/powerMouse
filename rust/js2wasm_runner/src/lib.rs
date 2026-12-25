@@ -5322,4 +5322,32 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["gy|abc|true|false|true"]);
 	}
+
+	#[test]
+	fn regexp_lastindex_write_sticky_flag_and_expando() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const re = /\((?!\?)/gy;
+				const sticky = re.sticky === true;
+				re.lastIndex = 0;
+				const m0 = re.exec("(abc)(");
+				const ok0 = Boolean(m0 && m0[0] === "(" && re.lastIndex === 1);
+				re.lastIndex = 2;
+				const m2 = re.exec("(abc)(");
+				const ok2 = Boolean(m2 === null && re.lastIndex === 0);
+				re.lastIndex = 5;
+				const m5 = re.exec("(abc)(");
+				const ok5 = Boolean(m5 && m5[0] === "(" && m5.index === 5 && re.lastIndex === 6);
+				re.xregexp = { tag: "ok" };
+				const expOk = re.xregexp.tag === "ok";
+				console.log([sticky, ok0, ok2, ok5, expOk].join("|"));
+				"#,
+				"re_lastindex_sticky.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+	}
 }
