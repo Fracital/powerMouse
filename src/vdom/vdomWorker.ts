@@ -8733,15 +8733,17 @@ export class VdomWorkerRuntime {
 		queue: DeferredScriptEntry[],
 		generation: number,
 	): Promise<void> {
+		// Wait for all deferred script payloads (already fetching in parallel)
+		// before executing the queue in document order so a macrotask/MessageChannel
+		// scheduled by an early runtime chunk (e.g. Next.js/Turbopack) cannot
+		// hydrate before later deferred page/manifest chunks have registered.
+		const codes = await Promise.all(queue.map((entry) => entry.codePromise));
 		for (let i = 0; i < queue.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
 			}
 			const entry = queue[i];
-			const code = await entry.codePromise;
-			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
-				return;
-			}
+			const code = codes[i];
 			if (code === '__STOMP_LOAD_ERROR__') {
 				entry.el.dispatchEvent(
 					new VirtualEvent('error', { bubbles: false, cancelable: false }),
