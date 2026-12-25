@@ -5302,4 +5302,24 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true|true"]);
 	}
+
+	#[test]
+	fn regexp_backreference_and_lookahead_dedup_flags() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const dedup = "gygy".replace(/([\s\S])(?=[\s\S]*\1)/g, "");
+				const pairs = "aabbcc".replace(/(.)\1/g, "$1");
+				const ci = /([a-z]+)-\1/i.test("Foo-fOO");
+				const mismatch = /([a-z]+)-\1/.test("foo-bar");
+				const optEmpty = /(a)?\1/.test("");
+				console.log([dedup, pairs, ci, mismatch, optEmpty].join("|"));
+				"#,
+				"re_backref.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["gy|abc|true|false|true"]);
+	}
 }
