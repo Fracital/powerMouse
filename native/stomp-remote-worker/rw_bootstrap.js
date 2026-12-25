@@ -1173,61 +1173,95 @@
 				return null;
 			}
 		};
+		const B64_REV = new Int8Array(128).fill(-1);
+		for (let i = 0; i < B64.length; i++) B64_REV[B64.charCodeAt(i)] = i;
+		const u8ToB64 = (u8) => {
+			if (!u8 || typeof u8.length !== 'number') return null;
+			const len = u8.length;
+			let out = '';
+			for (let i = 0; i < len; i += 3) {
+				const a = u8[i] & 0xff;
+				const b = i + 1 < len ? u8[i + 1] & 0xff : 0;
+				const c = i + 2 < len ? u8[i + 2] & 0xff : 0;
+				const n = (a << 16) | (b << 8) | c;
+				out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+				out += i + 1 < len ? B64[(n >> 6) & 63] : '=';
+				out += i + 2 < len ? B64[n & 63] : '=';
+			}
+			return out;
+		};
+		const b64ToU8 = (b64) => {
+			const len = b64.length;
+			if (len === 0) return new Uint8Array(0);
+			let pad = 0;
+			if (len >= 1 && b64.charCodeAt(len - 1) === 61) pad++;
+			if (len >= 2 && b64.charCodeAt(len - 2) === 61) pad++;
+			const outLen = Math.max(0, ((len >>> 2) * 3) - pad);
+			const out = new Uint8Array(outLen);
+			let o = 0;
+			for (let i = 0; i < len; i += 4) {
+				const c0 = b64.charCodeAt(i);
+				const c1 = b64.charCodeAt(i + 1);
+				const c2 = b64.charCodeAt(i + 2);
+				const c3 = b64.charCodeAt(i + 3);
+				const a = c0 < 128 ? B64_REV[c0] : -1;
+				const b = c1 < 128 ? B64_REV[c1] : -1;
+				const c = c2 === 61 ? 0 : c2 < 128 ? B64_REV[c2] : -1;
+				const d = c3 === 61 ? 0 : c3 < 128 ? B64_REV[c3] : -1;
+				if (a < 0 || b < 0 || c < 0 || d < 0) return null;
+				const n = (a << 18) | (b << 12) | (c << 6) | d;
+				if (o < outLen) out[o++] = (n >> 16) & 0xff;
+				if (o < outLen) out[o++] = (n >> 8) & 0xff;
+				if (o < outLen) out[o++] = n & 0xff;
+			}
+			return out;
+		};
+		const decodeNativeBytes = (res) =>
+			typeof res === 'string'
+				? b64ToU8(res)
+				: Array.isArray(res)
+					? new Uint8Array(res)
+					: null;
 		g.__rw_vdom_tokenize_html = (html) => {
 			try {
-				const arr = g.__rw_call_n('__rw_vdom_tokenize_html', [
+				const res = g.__rw_call_n('__rw_vdom_tokenize_html', [
 					String(html ?? ''),
 				]);
-				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+				return decodeNativeBytes(res);
 			} catch {
 				return null;
 			}
 		};
 		g.__rw_vdom_lz4_compress = (input) => {
 			try {
-				const bytes =
-					input instanceof Uint8Array
-						? Array.from(input)
-						: Array.isArray(input)
-							? input
-							: null;
-				if (!bytes) return null;
-				const arr = g.__rw_call_n('__rw_vdom_lz4_compress', [bytes]);
-				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+				const b64 = u8ToB64(input);
+				if (b64 === null) return null;
+				const res = g.__rw_call_n('__rw_vdom_lz4_compress', [b64]);
+				return decodeNativeBytes(res);
 			} catch {
 				return null;
 			}
 		};
 		g.__rw_vdom_lz4_decompress = (input, maxOutputBytes) => {
 			try {
-				const bytes =
-					input instanceof Uint8Array
-						? Array.from(input)
-						: Array.isArray(input)
-							? input
-							: null;
-				if (!bytes) return null;
+				const b64 = u8ToB64(input);
+				if (b64 === null) return null;
 				const maxOut =
 					typeof maxOutputBytes === 'number' && maxOutputBytes >= 0
 						? maxOutputBytes
 						: 32 * 1024 * 1024;
-				const arr = g.__rw_call_n('__rw_vdom_lz4_decompress', [bytes, maxOut]);
-				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+				const res = g.__rw_call_n('__rw_vdom_lz4_decompress', [b64, maxOut]);
+				return decodeNativeBytes(res);
 			} catch {
 				return null;
 			}
 		};
 		g.__rw_scoped_css_scope = (req) => {
 			try {
-				const bytes =
-					req instanceof Uint8Array
-						? Array.from(req)
-						: Array.isArray(req)
-							? req
-							: null;
-				if (!bytes) return null;
-				const arr = g.__rw_call_n('__rw_scoped_css_scope', [bytes]);
-				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+				const b64 = u8ToB64(req);
+				if (b64 === null) return null;
+				const res = g.__rw_call_n('__rw_scoped_css_scope', [b64]);
+				return decodeNativeBytes(res);
 			} catch {
 				return null;
 			}

@@ -462,6 +462,77 @@ static void write_bytes_json_out(const uint8_t *data, size_t len, uint8_t **out_
 	rw_buf_free(&b);
 }
 
+/* Encode raw bytes as a quoted Base64 JSON string to avoid huge JS number arrays. */
+static void write_bytes_b64_json_out(const uint8_t *data, size_t len, uint8_t **out_json, size_t *out_len) {
+	static const char kB64[] =
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	size_t enc_len = ((len + 2) / 3) * 4;
+	size_t total = enc_len + 2;
+	char *out = (char *)malloc(total + 1);
+	if (!out) {
+		write_json_cstr("null", out_json, out_len);
+		return;
+	}
+	size_t o = 0;
+	out[o++] = '"';
+	for (size_t i = 0; i < len; i += 3) {
+		uint32_t b0 = data[i];
+		uint32_t b1 = (i + 1 < len) ? data[i + 1] : 0;
+		uint32_t b2 = (i + 2 < len) ? data[i + 2] : 0;
+		uint32_t n = (b0 << 16) | (b1 << 8) | b2;
+		out[o++] = kB64[(n >> 18) & 63];
+		out[o++] = kB64[(n >> 12) & 63];
+		out[o++] = (i + 1 < len) ? kB64[(n >> 6) & 63] : '=';
+		out[o++] = (i + 2 < len) ? kB64[n & 63] : '=';
+	}
+	out[o++] = '"';
+	out[o] = '\0';
+	write_json_out(out, o, out_json, out_len);
+	free(out);
+}
+
+static int b64_val(unsigned char c) {
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+static bool parse_json_bytes_array(const uint8_t *ptr, size_t len, rw_buf *out);
+
+/* Decode a quoted Base64 JSON string into raw bytes, falling back to JSON byte arrays. */
+static bool parse_json_b64_or_bytes_array(const uint8_t *ptr, size_t len, rw_buf *out) {
+	if (!ptr || len == 0 || !out) return false;
+	size_t s = 0, e = len;
+	while (s < e && isspace((unsigned char)ptr[s])) s++;
+	while (e > s && isspace((unsigned char)ptr[e - 1])) e--;
+	if (e - s >= 2 && ptr[s] == '"' && ptr[e - 1] == '"') {
+		s++;
+		e--;
+		size_t max_bytes = ((e - s) / 4) * 3 + 3;
+		if (!rw_buf_reserve(out, max_bytes)) return false;
+		uint32_t acc = 0;
+		int bits = 0;
+		for (size_t i = s; i < e; i++) {
+			unsigned char c = ptr[i];
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f') continue;
+			if (c == '=') break;
+			int v = b64_val(c);
+			if (v < 0) return false;
+			acc = (acc << 6) | (uint32_t)v;
+			bits += 6;
+			if (bits >= 8) {
+				bits -= 8;
+				if (!rw_buf_push(out, (char)((acc >> bits) & 0xFF))) return false;
+			}
+		}
+		return true;
+	}
+	return parse_json_bytes_array(ptr, len, out);
+}
+
 static void write_quoted_json_out(const char *s, size_t len, uint8_t **out_json, size_t *out_len) {
 	rw_buf b = {0};
 	if (buf_append_json_quote(&b, s, len)) {
@@ -2539,7 +2610,7 @@ static int32_t b_rw_call_args(void *ud,
 		uint8_t *tok_ptr = NULL;
 		size_t tok_len = 0;
 		if (html && rw_vdom_tokenize_html_c((const uint8_t *)html, hlen, &tok_ptr, &tok_len) == 0) {
-			write_bytes_json_out(tok_ptr, tok_len, out_json, out_len);
+			write_bytes_b64_json_out(tok_ptr, tok_len, out_json, out_len);
 			rw_native_free_buf(tok_ptr, tok_len);
 		} else {
 			write_json_cstr("null", out_json, out_len);
@@ -2547,11 +2618,11 @@ static int32_t b_rw_call_args(void *ud,
 		free(html);
 	} else if (name_eq(name_ptr, name_len, "__rw_vdom_lz4_compress") && argc >= 1) {
 		rw_buf in = {0};
-		if (parse_json_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
+		if (parse_json_b64_or_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
 			uint8_t *cptr = NULL;
 			size_t clen = 0;
 			if (rw_vdom_lz4_compress_c(in.data, in.len, &cptr, &clen) == 0) {
-				write_bytes_json_out(cptr, clen, out_json, out_len);
+				write_bytes_b64_json_out(cptr, clen, out_json, out_len);
 				rw_native_free_buf(cptr, clen);
 			} else {
 				write_json_cstr("null", out_json, out_len);
@@ -2564,11 +2635,11 @@ static int32_t b_rw_call_args(void *ud,
 		rw_buf in = {0};
 		int64_t max_out = argc >= 2 ? arg_to_i64(ARG(1).ptr, ARG(1).len, 32 * 1024 * 1024) : 32 * 1024 * 1024;
 		if (max_out < 0) max_out = 0;
-		if (parse_json_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
+		if (parse_json_b64_or_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
 			uint8_t *dptr = NULL;
 			size_t dlen = 0;
 			if (rw_vdom_lz4_decompress_c(in.data, in.len, (size_t)max_out, &dptr, &dlen) == 0) {
-				write_bytes_json_out(dptr, dlen, out_json, out_len);
+				write_bytes_b64_json_out(dptr, dlen, out_json, out_len);
 				rw_native_free_buf(dptr, dlen);
 			} else {
 				write_json_cstr("null", out_json, out_len);
@@ -2579,11 +2650,11 @@ static int32_t b_rw_call_args(void *ud,
 		rw_buf_free(&in);
 	} else if (name_eq(name_ptr, name_len, "__rw_scoped_css_scope") && argc >= 1) {
 		rw_buf in = {0};
-		if (parse_json_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
+		if (parse_json_b64_or_bytes_array(ARG(0).ptr, ARG(0).len, &in)) {
 			uint8_t *optr = NULL;
 			size_t olen = 0;
 			if (rw_scoped_css_scope_c(in.data, in.len, &optr, &olen) == 0) {
-				write_bytes_json_out(optr, olen, out_json, out_len);
+				write_bytes_b64_json_out(optr, olen, out_json, out_len);
 				rw_native_free_buf(optr, olen);
 			} else {
 				write_json_cstr("null", out_json, out_len);
