@@ -1209,6 +1209,7 @@ struct rw_session {
 	_Atomic int64_t active_timer_id;
 	_Atomic int64_t active_timer_start_ms;
 	_Atomic int64_t active_timer_deadline_ms;
+	_Atomic uint64_t active_timer_gen;
 	_Atomic bool watchdog_tripped;
 	_Atomic(rw_render_ctx *) render;
 
@@ -1643,17 +1644,19 @@ static void *watchdog_thread_fn(void *arg) {
 		for (size_t i = 0; i < g_watchdog_count; i++) {
 			rw_session *s = g_watchdog_sessions[i];
 			if (!s) continue;
+			uint64_t gen = atomic_load(&s->active_timer_gen);
 			int64_t deadline = atomic_load(&s->active_timer_deadline_ms);
 			if (deadline > 0 && now > deadline && !atomic_exchange(&s->watchdog_tripped, true)) {
 				int64_t tid = atomic_load(&s->active_timer_id);
 				int64_t started = atomic_load(&s->active_timer_start_ms);
-				char msg[256];
-				snprintf(msg, sizeof(msg),
-				         "[rw-watchdog] aborting runaway timer id=%lld after %lldms",
-				         (long long)tid, (long long)(now - started));
-				sess_log(s, 3, msg);
 				pthread_mutex_lock(&s->coro_mu);
-				if (atomic_load(&s->active_timer_deadline_ms) > 0) {
+				if (atomic_load(&s->active_timer_gen) == gen &&
+				    atomic_load(&s->active_timer_deadline_ms) > 0) {
+					char msg[256];
+					snprintf(msg, sizeof(msg),
+					         "[rw-watchdog] aborting runaway timer id=%lld after %lldms",
+					         (long long)tid, (long long)(now - started));
+					sess_log(s, 3, msg);
 					Js2wasmSession *js = atomic_load(&s->js_sess);
 					if (js) js2wasm_session_terminate(js);
 				}
@@ -4563,15 +4566,25 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 		char fetch_url[160];
 		snprintf(fetch_url, sizeof(fetch_url), "%s", fu);
 		rw_fetch_result_free(&t->fetch_res);
-		static const int64_t kFetchWatchdogTimeoutMs = 10000;
+		static const int64_t kFetchWatchdogTimeoutMs = 15000;
 		int64_t start_ms = monotonic_ms();
+		pthread_mutex_lock(&sess->coro_mu);
+		if (!atomic_load(&sess->stop)) {
+			Js2wasmSession *s_clr = atomic_load(&sess->js_sess);
+			if (s_clr) js2wasm_session_clear_trap(s_clr);
+		}
+		atomic_fetch_add(&sess->active_timer_gen, 1);
 		atomic_store(&sess->active_timer_id, -(int64_t)t->req_id);
 		atomic_store(&sess->active_timer_start_ms, start_ms);
 		atomic_store(&sess->watchdog_tripped, false);
 		atomic_store(&sess->active_timer_deadline_ms, start_ms + kFetchWatchdogTimeoutMs);
+		pthread_mutex_unlock(&sess->coro_mu);
 		bool ok = sess_call_global(sess, "__rw_on_fetch_done", (const char *)args.data, args.len, "on_fetch_done");
+		pthread_mutex_lock(&sess->coro_mu);
 		atomic_store(&sess->active_timer_deadline_ms, 0);
+		atomic_fetch_add(&sess->active_timer_gen, 1);
 		bool watchdog_hit = atomic_exchange(&sess->watchdog_tripped, false);
+		pthread_mutex_unlock(&sess->coro_mu);
 		if (watchdog_hit || !ok) {
 			char wmsg[256];
 			snprintf(wmsg, sizeof(wmsg),
@@ -4675,17 +4688,27 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 static void sess_run_timer(rw_session *sess, int64_t id) {
 	static const int64_t kTimerWatchdogTimeoutMs = 45000;
 	int64_t start_ms = monotonic_ms();
+	pthread_mutex_lock(&sess->coro_mu);
+	if (!atomic_load(&sess->stop)) {
+		Js2wasmSession *s_clr = atomic_load(&sess->js_sess);
+		if (s_clr) js2wasm_session_clear_trap(s_clr);
+	}
+	atomic_fetch_add(&sess->active_timer_gen, 1);
 	atomic_store(&sess->active_timer_id, id);
 	atomic_store(&sess->active_timer_start_ms, start_ms);
 	atomic_store(&sess->watchdog_tripped, false);
 	atomic_store(&sess->active_timer_deadline_ms, start_ms + kTimerWatchdogTimeoutMs);
+	pthread_mutex_unlock(&sess->coro_mu);
 
 	char idbuf[32];
 	int n = snprintf(idbuf, sizeof(idbuf), "%lld", (long long)id);
 	bool ok = sess_call_global(sess, "__rw_on_timer", idbuf, n > 0 ? (size_t)n : 0, "on_timer");
 
+	pthread_mutex_lock(&sess->coro_mu);
 	atomic_store(&sess->active_timer_deadline_ms, 0);
+	atomic_fetch_add(&sess->active_timer_gen, 1);
 	bool watchdog_hit = atomic_exchange(&sess->watchdog_tripped, false);
+	pthread_mutex_unlock(&sess->coro_mu);
 	if (watchdog_hit || !ok) {
 		sess_clear_timer(sess, id);
 		char dmsg[128];
