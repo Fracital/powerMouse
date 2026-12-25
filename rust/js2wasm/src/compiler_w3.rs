@@ -66,6 +66,7 @@ const CW_STR_TRIM: u32 = CW_ARR_CONCAT + 9;
 const CW_STR_TO_LOWER: u32 = CW_ARR_CONCAT + 10;
 const CW_STR_TO_UPPER: u32 = CW_ARR_CONCAT + 11;
 const CW_NUM_TO_STRING: u32 = CW_ARR_CONCAT + 12;
+const CW_FN_PROTO_TO_STR: u32 = CW_ARR_CONCAT + 13;
 
 const MATH_METHODS: &[&str] = &[
 	"abs", "floor", "ceil", "trunc", "sqrt", "sign", "clz32", "imul", "fround", "min", "max",
@@ -1377,6 +1378,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(str_fn_call, CW_FN_PROTO_CALL),
 				(str_fn_apply, CW_FN_PROTO_APPLY),
 				(str_fn_bind, CW_FN_PROTO_BIND),
+				(str_to_str, CW_FN_PROTO_TO_STR),
 			] {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)
@@ -1512,9 +1514,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.else_();
 			cb.local_get(0)
 				.i32_const(CTOR_SLOT_STRING)
-				.op(OP_I32_SUB)
-				.i32_const(PROTO_SLOT_STRING)
-				.op(OP_I32_ADD);
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const(PROTO_SLOT_STRING);
+			cb.else_();
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_BOOLEAN)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const(PROTO_SLOT_BOOLEAN);
+			cb.else_();
+			cb.i32_const(PROTO_SLOT_FUNCTION);
+			cb.end();
+			cb.end();
 			cb.end();
 			cb.local_set(l_pslot);
 			cb.local_get(l_wrap)
@@ -5125,6 +5137,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_to_f64)
 				.local_get(2)
 				.call(self.stdlib.fn_num_to_radix_str)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_FN_PROTO_TO_STR (Function.prototype.toString)
+		{
+			let str_fn_pfx = self.intern_string("function ");
+			let str_fn_sfx = self.intern_string("() { [native code] }");
+			let str_name_k = self.intern_string("name");
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_name = cb.add_local(T_I32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.i32_const(str_name_k as i32)
+				.call(self.fn_obj_get)
+				.call(self.fn_to_str)
+				.local_set(l_name);
+			cb.i32_const(str_fn_pfx as i32)
+				.local_get(l_name)
+				.call(self.fn_str_concat)
+				.i32_const(str_fn_sfx as i32)
+				.call(self.fn_str_concat)
 				.box_tag_from_payload(TAG_HI_STR);
 			push_w(self, cb);
 		}

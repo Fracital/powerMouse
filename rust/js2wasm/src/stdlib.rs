@@ -6980,6 +6980,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_slen = cb.add_local(T_I32);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_len);
+			cb.local_get(l_len)
+				.local_get(l_ptr)
+				.i32_load(8)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+			cb.end();
 			cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
 			cb.i32_const(self.str_empty as i32).op(OP_RETURN);
 			cb.end();
@@ -12148,6 +12155,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len).call(c.fn_new_arr).local_set(l_out);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
@@ -12216,6 +12230,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(4).call(c.fn_new_arr).local_set(l_out);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
@@ -12287,6 +12308,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.i32_const(0).local_set(l_i);
@@ -12330,6 +12358,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		let l_res = cb.add_local(T_I64);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.i32_const(0).local_set(l_i);
@@ -12382,6 +12417,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		let l_res = cb.add_local(T_I64);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.i32_const(0).local_set(l_i);
@@ -12458,6 +12500,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		let l_res = cb.add_local(T_I64);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.i32_const(0).local_set(l_i);
@@ -12584,6 +12633,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		let l_err = cb.add_local(T_I64);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(2).if_(T_VOID);
 		cb.local_get(3).local_set(l_acc);
@@ -12648,6 +12704,13 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		let l_err = cb.add_local(T_I64);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(2).if_(T_VOID);
 		cb.local_get(3).local_set(l_acc);
@@ -12728,6 +12791,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 		let l_i = cb.add_local(T_I32);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(0).local_set(l_i);
 		cb.local_get(2)
@@ -12770,6 +12840,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 		let l_i = cb.add_local(T_I32);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(0).local_set(l_i);
 		cb.local_get(2)
@@ -13026,6 +13103,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 		let l_e = cb.add_local(T_I32);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(0).local_set(l_s);
 		cb.local_get(2)
@@ -13079,6 +13163,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 		let l_dir = cb.add_local(T_I32);
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len)
 			.local_get(1)
@@ -13177,6 +13268,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 			.if_(T_VOID);
 		cb.local_get(1).op(OP_I32_WRAP_I64).local_tee(l_src);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_src)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_src).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_src).i32_load(12).local_set(l_items);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
@@ -13221,6 +13319,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len)
 			.local_get(1)
@@ -13375,6 +13480,13 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len).call(c.fn_new_arr).local_set(l_out);
 		cb.i32_const(0).local_set(l_i);
@@ -13541,8 +13653,15 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 		let l_c = cb.add_local(T_F64);
 
 		cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-		cb.i32_load(4).local_tee(l_len);
-		cb.i32_const(1).op(OP_I32_LE_U).if_(T_VOID);
+		cb.i32_load(4).local_set(l_len);
+		cb.local_get(l_len)
+			.local_get(l_ptr)
+			.i32_load(8)
+			.op(OP_I32_GT_U)
+			.if_(T_VOID);
+		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+		cb.end();
+		cb.local_get(l_len).i32_const(1).op(OP_I32_LE_U).if_(T_VOID);
 		cb.local_get(0).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);

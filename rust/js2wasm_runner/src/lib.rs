@@ -6215,18 +6215,23 @@ mod tests {
 			.eval(
 				r#"
 				function myFn(a, b) { return a + b; }
+				const arrow3 = (x, y, z) => x + y + z;
+				class Link { request(op, fwd) { return fwd(op); } }
 				const hasLen = Object.prototype.hasOwnProperty.call(myFn, "length");
 				const hasName = Object.prototype.hasOwnProperty.call(myFn, "name");
+				const initLen = myFn.length;
+				const arrowLen = arrow3.length;
+				const methodLen = Link.prototype.request.length;
 				const lenType = typeof myFn.length;
 				const nameType = typeof myFn.name;
-				Object.defineProperty(myFn, "length", { value: 2 });
-				console.log(`${hasLen}|${hasName}|${lenType}|${nameType}|${myFn.length}`);
+				Object.defineProperty(myFn, "length", { value: 9 });
+				console.log(`${hasLen}|${hasName}|${lenType}|${nameType}|${initLen}|${arrowLen}|${methodLen}|${myFn.length}`);
 				"#,
 				"fn_own_length_name.js",
 			)
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
-		assert_eq!(sess.take_logs(), vec!["true|true|number|string|2"]);
+		assert_eq!(sess.take_logs(), vec!["true|true|number|string|2|3|2|9"]);
 	}
 
 	#[test]
@@ -6238,19 +6243,23 @@ mod tests {
 				let c1 = false;
 				try { new Array(-23961600); } catch (e) { c1 = e instanceof RangeError; }
 				const single = new Array("hi");
-				const sparse = [];
+				const sparse = [1, 2];
 				sparse[0x0F493000] = 7;
+				const sparseVal = sparse[0x0F493000];
+				const sparseJoined = sparse.join(",");
+				const sparseSliced = sparse.slice(0).length;
+				const sparseMapped = sparse.map(x => x).length;
 				let c2 = false;
 				try { const a = []; a.length = -1; } catch (e) { c2 = e instanceof RangeError; }
 				let c3 = false;
 				try { "x".padStart(1e9, "0"); } catch (e) { c3 = e instanceof RangeError; }
-				console.log(`${c1}|${single.length}:${single[0]}|${sparse.length}|${c2}|${c3}`);
+				console.log(`${c1}|${single.length}:${single[0]}|${sparse.length}:${sparseVal}:${sparseJoined}:${sparseSliced}:${sparseMapped}|${c2}|${c3}`);
 				"#,
 				"array_bounds_range_error.js",
 			)
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
-		assert_eq!(sess.take_logs(), vec!["true|1:hi|256454657|true|true"]);
+		assert_eq!(sess.take_logs(), vec!["true|1:hi|256454657:7:1,2,,:4:4|true|true"]);
 	}
 
 	#[test]
@@ -6312,6 +6321,30 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["c0,fin0,after1,fin1,b2,after2,fin2,after3,fin3"]
+		);
+	}
+
+	#[test]
+	fn class_extends_prototype_chain_and_function_to_string() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class A { static id() { return "A"; } }
+				class B extends A {}
+				class C extends B {}
+				function foo() {}
+				console.log(
+					`${Object.getPrototypeOf(B) === A}|${Object.getPrototypeOf(C) === B}|${C.id()}|${Function.prototype.toString.call(foo)}|${C.toString()}`
+				);
+				"#,
+				"class_proto_and_fn_tostr.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|A|function () { [native code] }|function C() { [native code] }"]
 		);
 	}
 }

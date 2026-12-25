@@ -701,6 +701,7 @@ struct FunctionPlan {
 	parent: Option<usize>,
 	parent_lex: Option<usize>,
 	params: Vec<String>,
+	js_length: u32,
 	is_top_level: bool,
 	slots: HashMap<String, u32>,
 	hoisted_fns: Vec<(String, u32)>,
@@ -1197,6 +1198,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			source_slice,
 			parent,
 			parent_lex,
+			js_length: params.len() as u32,
 			params,
 			is_top_level,
 			slots,
@@ -4289,11 +4291,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let p_env = 1;
 			let l_ptr = cb.add_local(T_I32);
 
-			cb.i32_const(16).call(self.fn_alloc).local_tee(l_ptr);
+			cb.i32_const(20).call(self.fn_alloc).local_tee(l_ptr);
 			cb.i32_const(HEAP_TAG_CLOSURE).i32_store(0);
 			cb.local_get(l_ptr).local_get(p_fn_idx).i32_store(4);
 			cb.local_get(l_ptr).local_get(p_env).i32_store(8);
 			cb.local_get(l_ptr).i32_const(0).i32_store(12);
+			cb.local_get(l_ptr).i32_const(0).i32_store(16);
 
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
 			self.add_func(t, cb.encode_body());
@@ -6109,14 +6112,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i64_load(8)
 				.local_set(l_proto_val);
 			cb.end();
+			// Follow __proto__ hops through both plain objects (TAG_HI_OBJ) and
+			// functions/classes (TAG_HI_CLOSURE -> optional expando bag at offset 12).
+			cb.local_get(l_proto_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_proto_val)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(12)
+				.local_tee(l_ptr);
+			cb.op(OP_I32_EQZ).br_if(2);
+			cb.else_();
 			cb.local_get(l_proto_val)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_NE)
-				.br_if(1);
+				.br_if(2);
 			cb.local_get(l_proto_val)
 				.op(OP_I32_WRAP_I64)
 				.local_set(l_ptr);
+			cb.end();
 			cb.local_get(l_hops)
 				.i32_const(1)
 				.op(OP_I32_ADD)
@@ -6176,6 +6193,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			for (btbl_slot, proto_slot) in [
 				(BUILTIN_SLOT_REGEXP, PROTO_SLOT_REGEXP),
 				(BUILTIN_SLOT_DATE, PROTO_SLOT_DATE),
+				(CTOR_SLOT_STRING, PROTO_SLOT_STRING),
+				(CTOR_SLOT_BOOLEAN, PROTO_SLOT_BOOLEAN),
+				(CTOR_SLOT_FUNCTION, PROTO_SLOT_FUNCTION),
+				(CTOR_SLOT_ARRAYBUF, PROTO_SLOT_ARRAYBUF),
 			] {
 				cb.local_get(l_cptr)
 					.local_get(l_btbl)
@@ -6231,7 +6252,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(self.str_length as i32)
 				.call(self.fn_str_eq)
 				.if_(T_VOID);
-			cb.f64_const(0.0).op(OP_I64_REINTERPRET_F64).op(OP_RETURN);
+			cb.local_get(p_obj)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(16)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.op(OP_RETURN);
 			cb.end();
 			cb.local_get(p_key)
 				.i32_const(str_fn_name as i32)
@@ -7340,7 +7366,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_set(l_ptr);
 			cb.local_get(p_idx)
 				.call(self.fn_to_f64)
-				.op(OP_I32_TRUNC_F64_S)
+				.call(self.fn_f64_to_i32)
 				.local_set(l_idx);
 			cb.local_get(l_idx)
 				.i32_const(0)
@@ -7351,6 +7377,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_LT_S)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
+			// Sparse array safety: only read dense backing buffer when l_idx < l_cap;
+			// otherwise look up on the array's expando object (or return undefined).
+			cb.local_get(l_idx)
+				.local_get(l_ptr)
+				.i32_load(8)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
 			cb.local_get(l_ptr)
 				.i32_load(12)
 				.local_get(l_idx)
@@ -7359,6 +7392,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.i64_load(0)
 				.op(OP_RETURN);
+			cb.else_();
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
 			cb.end();
 			cb.end();
 
@@ -7662,6 +7702,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_cap);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_items);
+			cb.local_get(l_len).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cap).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_items)
+				.local_get(l_i)
+				.i32_const(8)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.i64_const(VAL_UNDEF)
+				.i64_store(0);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
 			cb.local_get(l_idx).local_get(l_len).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_ptr)
 				.local_get(l_idx)
@@ -8726,6 +8781,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
+			cb.local_get(l_len)
+				.local_get(l_ptr)
+				.i32_load(8)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_len);
+			cb.end();
 			cb.i32_const(0).local_set(l_b);
 			cb.local_get(p_begin)
 				.i64_const(VAL_UNDEF)
@@ -10005,10 +10067,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			})
 			.collect();
 		for (fn_name, fn_table_idx, slot) in hoisted_slots {
+			let fn_js_len = self
+				.plans
+				.iter()
+				.find(|p| p.table_idx == fn_table_idx)
+				.map(|p| p.js_length)
+				.unwrap_or(0);
 			cb.i32_const(fn_table_idx as i32)
 				.local_get(l_env)
 				.call(self.fn_new_closure)
 				.local_set(l_tmp_i64_a);
+			if fn_js_len > 0 {
+				cb.local_get(l_tmp_i64_a)
+					.op(OP_I32_WRAP_I64)
+					.i32_const(fn_js_len as i32)
+					.i32_store(16);
+			}
 			cb.local_get(l_env)
 				.local_get(l_tmp_i64_a)
 				.i64_store(16 + slot * 8);
@@ -12740,6 +12814,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(&child_idx) = self.fn_span_to_plan.get(&(func.span.start, func.span.end))
 				{
 					let table_idx = self.plans[child_idx].table_idx;
+					let fn_js_len = self.plans[child_idx].js_length;
 					if let Some(&s_id) = self.loop_span_to_lex.get(&(func.span.start, func.span.end))
 					{
 						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
@@ -12755,12 +12830,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.local_get(l_fn_env)
 							.call(self.fn_new_closure)
 							.local_tee(l_fn);
+						if fn_js_len > 0 {
+							ctx.cb
+								.local_get(l_fn)
+								.op(OP_I32_WRAP_I64)
+								.i32_const(fn_js_len as i32)
+								.i32_store(16);
+						}
 						ctx.cb.local_get(l_fn_env).local_get(l_fn).i64_store(16);
 					} else {
 						ctx.cb
 							.i32_const(table_idx as i32)
 							.local_get(ctx.l_env)
 							.call(self.fn_new_closure);
+						if fn_js_len > 0 {
+							let l_fn = ctx.cb.add_local(T_I64);
+							ctx.cb
+								.local_tee(l_fn)
+								.op(OP_I32_WRAP_I64)
+								.i32_const(fn_js_len as i32)
+								.i32_store(16);
+							ctx.cb.local_get(l_fn);
+						}
 					}
 				} else {
 					ctx.cb.i64_const(VAL_UNDEF);
@@ -12773,10 +12864,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.get(&(arrow.span.start, arrow.span.end))
 				{
 					let table_idx = self.plans[child_idx].table_idx;
+					let fn_js_len = self.plans[child_idx].js_length;
 					ctx.cb
 						.i32_const(table_idx as i32)
 						.local_get(ctx.l_env)
 						.call(self.fn_new_closure);
+					if fn_js_len > 0 {
+						let l_fn = ctx.cb.add_local(T_I64);
+						ctx.cb
+							.local_tee(l_fn)
+							.op(OP_I32_WRAP_I64)
+							.i32_const(fn_js_len as i32)
+							.i32_store(16);
+						ctx.cb.local_get(l_fn);
+					}
 				} else {
 					ctx.cb.i64_const(VAL_UNDEF);
 				}
@@ -14579,29 +14680,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
 
-			// Static inheritance: ctor.__proto__ = super_cls's props object if present
-			ctx.cb
-				.local_get(l_super)
-				.extract_tag_hi()
-				.i32_const(TAG_HI_CLOSURE)
-				.op(OP_I32_EQ)
-				.if_(T_VOID);
-			let l_super_props = ctx.cb.add_local(T_I32);
-			ctx.cb
-				.local_get(l_super)
-				.op(OP_I32_WRAP_I64)
-				.i32_load(12)
-				.local_tee(l_super_props);
-			ctx.cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			// Static inheritance: ctor.__proto__ = super_cls so Object.getPrototypeOf(Sub) === Base
+			// and static properties/methods resolve through the class prototype chain.
 			ctx.cb
 				.local_get(l_ctor)
 				.i32_const(self.str_proto as i32)
-				.local_get(l_super_props)
-				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(l_super)
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
-			ctx.cb.end();
-			ctx.cb.end();
 
 			// Link proto.__proto__ = super_cls.prototype
 			let l_super_proto = ctx.cb.add_local(T_I64);
@@ -14639,6 +14725,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						continue;
 					};
 					let m_table_idx = self.plans[m_plan_idx].table_idx;
+					let m_js_len = self.plans[m_plan_idx].js_length;
 					let target_local = if m.r#static { l_ctor } else { l_proto };
 					if m.computed {
 						if let Some(k_expr) = m.key.as_expression() {
@@ -14651,6 +14738,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.i32_const(m_table_idx as i32)
 								.local_get(ctx.l_env)
 								.call(self.fn_new_closure);
+							if m_js_len > 0 {
+								let l_mfn = ctx.cb.add_local(T_I64);
+								ctx.cb
+									.local_tee(l_mfn)
+									.op(OP_I32_WRAP_I64)
+									.i32_const(m_js_len as i32)
+									.i32_store(16);
+								ctx.cb.local_get(l_mfn);
+							}
 							if m.kind == MethodDefinitionKind::Get {
 								ctx.cb.i32_const(0).call(self.fn_obj_set_accessor);
 							} else if m.kind == MethodDefinitionKind::Set {
@@ -14677,6 +14773,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.i32_const(m_table_idx as i32)
 							.local_get(ctx.l_env)
 							.call(self.fn_new_closure);
+						if m_js_len > 0 {
+							let l_mfn = ctx.cb.add_local(T_I64);
+							ctx.cb
+								.local_tee(l_mfn)
+								.op(OP_I32_WRAP_I64)
+								.i32_const(m_js_len as i32)
+								.i32_store(16);
+							ctx.cb.local_get(l_mfn);
+						}
 						if m.kind == MethodDefinitionKind::Get {
 							ctx.cb.i32_const(0).call(self.fn_obj_set_accessor);
 						} else if m.kind == MethodDefinitionKind::Set {
