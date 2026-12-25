@@ -59,6 +59,7 @@ static pthread_mutex_t g_cache_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_cache_dir[RW_CACHE_PATH_MAX];
 static int g_cache_ready = 0;
 static int g_allow_html = 0;
+static int g_cache_debug = 0;
 static uint64_t g_max_bytes = RW_CACHE_DEFAULT_MAX_BYTES;
 static uint64_t g_max_entry_bytes = RW_CACHE_DEFAULT_MAX_ENTRY;
 
@@ -296,6 +297,10 @@ static void cache_init_once(void) {
 	const char *env_allow_html = getenv("STOMP_RW_CACHE_ALLOW_HTML");
 	if (env_allow_html && strcmp(env_allow_html, "1") == 0) {
 		g_allow_html = 1;
+	}
+	const char *env_debug = getenv("STOMP_RW_DEBUG_CACHE");
+	if (env_debug && *env_debug && strcmp(env_debug, "0") != 0) {
+		g_cache_debug = 1;
 	}
 
 	if (cache_mkdir_p(g_cache_dir) != 0) {
@@ -883,7 +888,7 @@ static int cache_write_atomic(const char *key_hex,
 	return 0;
 }
 
-static void cache_touch_lru(const char *key_hex, const char *path) {
+static void cache_touch_lru(const char *key_hex) {
 	int64_t now_ns = cache_now_ns();
 	pthread_mutex_lock(&g_cache_mu);
 	ssize_t idx = cache_index_find_locked(key_hex);
@@ -891,7 +896,6 @@ static void cache_touch_lru(const char *key_hex, const char *path) {
 		g_entries[idx].last_used_ns = now_ns;
 	}
 	pthread_mutex_unlock(&g_cache_mu);
-	utimensat(AT_FDCWD, path, NULL, 0);
 }
 
 static void cache_remove_entry(const char *key_hex, const char *path) {
@@ -914,15 +918,17 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 	if (policy->html_excluded) {
 		uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
 		uint64_t hexcl = atomic_fetch_add(&g_stat_html_excluded, 1) + 1;
-		fprintf(stderr,
-		        "[rw-cache] MISS url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
-		        url,
-		        (unsigned long long)atomic_load(&g_stat_hits),
-		        (unsigned long long)misses,
-		        (unsigned long long)atomic_load(&g_stat_stores),
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)hexcl);
-		fflush(stderr);
+		if (g_cache_debug) {
+			fprintf(stderr,
+			        "[rw-cache] MISS url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
+			        url,
+			        (unsigned long long)atomic_load(&g_stat_hits),
+			        (unsigned long long)misses,
+			        (unsigned long long)atomic_load(&g_stat_stores),
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)hexcl);
+			fflush(stderr);
+		}
 		return RW_CACHE_MISS;
 	}
 	if (!policy->eligible) {
@@ -939,15 +945,17 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 	rw_cache_disk_entry entry;
 	if (cache_read_file(path, url, &entry) != 0) {
 		uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
-		fprintf(stderr,
-		        "[rw-cache] MISS url=%s reason=not_found hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
-		        url,
-		        (unsigned long long)atomic_load(&g_stat_hits),
-		        (unsigned long long)misses,
-		        (unsigned long long)atomic_load(&g_stat_stores),
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)atomic_load(&g_stat_html_excluded));
-		fflush(stderr);
+		if (g_cache_debug) {
+			fprintf(stderr,
+			        "[rw-cache] MISS url=%s reason=not_found hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
+			        url,
+			        (unsigned long long)atomic_load(&g_stat_hits),
+			        (unsigned long long)misses,
+			        (unsigned long long)atomic_load(&g_stat_stores),
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)atomic_load(&g_stat_html_excluded));
+			fflush(stderr);
+		}
 		return RW_CACHE_MISS;
 	}
 
@@ -956,15 +964,17 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 		cache_disk_entry_free(&entry);
 		uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
 		uint64_t hexcl = atomic_fetch_add(&g_stat_html_excluded, 1) + 1;
-		fprintf(stderr,
-		        "[rw-cache] MISS url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
-		        url,
-		        (unsigned long long)atomic_load(&g_stat_hits),
-		        (unsigned long long)misses,
-		        (unsigned long long)atomic_load(&g_stat_stores),
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)hexcl);
-		fflush(stderr);
+		if (g_cache_debug) {
+			fprintf(stderr,
+			        "[rw-cache] MISS url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
+			        url,
+			        (unsigned long long)atomic_load(&g_stat_hits),
+			        (unsigned long long)misses,
+			        (unsigned long long)atomic_load(&g_stat_stores),
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)hexcl);
+			fflush(stderr);
+		}
 		return RW_CACHE_MISS;
 	}
 
@@ -973,15 +983,17 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 	if (policy->has_auth_or_cookie && !(entry.hdr.flags & RW_CACHE_FLAG_PUBLIC)) {
 		cache_disk_entry_free(&entry);
 		uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
-		fprintf(stderr,
-		        "[rw-cache] MISS url=%s reason=auth_cookie_not_public hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
-		        url,
-		        (unsigned long long)atomic_load(&g_stat_hits),
-		        (unsigned long long)misses,
-		        (unsigned long long)atomic_load(&g_stat_stores),
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)atomic_load(&g_stat_html_excluded));
-		fflush(stderr);
+		if (g_cache_debug) {
+			fprintf(stderr,
+			        "[rw-cache] MISS url=%s reason=auth_cookie_not_public hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
+			        url,
+			        (unsigned long long)atomic_load(&g_stat_hits),
+			        (unsigned long long)misses,
+			        (unsigned long long)atomic_load(&g_stat_stores),
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)atomic_load(&g_stat_html_excluded));
+			fflush(stderr);
+		}
 		return RW_CACHE_MISS;
 	}
 
@@ -1002,24 +1014,26 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 		*hit_out = entry.res;
 		memset(&entry.res, 0, sizeof(entry.res));
 		cache_disk_entry_free(&entry);
-		cache_touch_lru(key_hex, path);
+		cache_touch_lru(key_hex);
 
 		uint64_t hits = atomic_fetch_add(&g_stat_hits, 1) + 1;
-		pthread_mutex_lock(&g_cache_mu);
-		uint64_t disk_b = g_total_bytes;
-		pthread_mutex_unlock(&g_cache_mu);
-		fprintf(stderr,
-		        "[rw-cache] HIT url=%s bytes=%zu immutable=%d hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
-		        url,
-		        hit_out->body_len,
-		        is_immutable,
-		        (unsigned long long)hits,
-		        (unsigned long long)atomic_load(&g_stat_misses),
-		        (unsigned long long)atomic_load(&g_stat_stores),
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)atomic_load(&g_stat_html_excluded),
-		        (unsigned long long)disk_b);
-		fflush(stderr);
+		if (g_cache_debug) {
+			pthread_mutex_lock(&g_cache_mu);
+			uint64_t disk_b = g_total_bytes;
+			pthread_mutex_unlock(&g_cache_mu);
+			fprintf(stderr,
+			        "[rw-cache] HIT url=%s bytes=%zu immutable=%d hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
+			        url,
+			        hit_out->body_len,
+			        is_immutable,
+			        (unsigned long long)hits,
+			        (unsigned long long)atomic_load(&g_stat_misses),
+			        (unsigned long long)atomic_load(&g_stat_stores),
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)atomic_load(&g_stat_html_excluded),
+			        (unsigned long long)disk_b);
+			fflush(stderr);
+		}
 		return RW_CACHE_HIT;
 	}
 
@@ -1044,14 +1058,16 @@ rw_cache_lookup_status rw_cache_lookup(const char *method,
 
 	cache_disk_entry_free(&entry);
 	uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
-	fprintf(stderr,
-	        "[rw-cache] MISS url=%s reason=stale_no_validator hits=%llu misses=%llu stores=%llu reval=%llu\n",
-	        url,
-	        (unsigned long long)atomic_load(&g_stat_hits),
-	        (unsigned long long)misses,
-	        (unsigned long long)atomic_load(&g_stat_stores),
-	        (unsigned long long)atomic_load(&g_stat_revalidates));
-	fflush(stderr);
+	if (g_cache_debug) {
+		fprintf(stderr,
+		        "[rw-cache] MISS url=%s reason=stale_no_validator hits=%llu misses=%llu stores=%llu reval=%llu\n",
+		        url,
+		        (unsigned long long)atomic_load(&g_stat_hits),
+		        (unsigned long long)misses,
+		        (unsigned long long)atomic_load(&g_stat_stores),
+		        (unsigned long long)atomic_load(&g_stat_revalidates));
+		fflush(stderr);
+	}
 	return RW_CACHE_MISS;
 }
 
@@ -1214,15 +1230,17 @@ void rw_cache_store(const char *method,
 	if (!meta.cacheable) {
 		if (meta.reject_reason && strcmp(meta.reject_reason, "html_excluded") == 0) {
 			uint64_t hexcl = atomic_fetch_add(&g_stat_html_excluded, 1) + 1;
-			fprintf(stderr,
-			        "[rw-cache] SKIP url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
-			        url,
-			        (unsigned long long)atomic_load(&g_stat_hits),
-			        (unsigned long long)atomic_load(&g_stat_misses),
-			        (unsigned long long)atomic_load(&g_stat_stores),
-			        (unsigned long long)atomic_load(&g_stat_revalidates),
-			        (unsigned long long)hexcl);
-			fflush(stderr);
+			if (g_cache_debug) {
+				fprintf(stderr,
+				        "[rw-cache] SKIP url=%s reason=html_excluded hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu\n",
+				        url,
+				        (unsigned long long)atomic_load(&g_stat_hits),
+				        (unsigned long long)atomic_load(&g_stat_misses),
+				        (unsigned long long)atomic_load(&g_stat_stores),
+				        (unsigned long long)atomic_load(&g_stat_revalidates),
+				        (unsigned long long)hexcl);
+				fflush(stderr);
+			}
 		}
 		return;
 	}
@@ -1234,24 +1252,26 @@ void rw_cache_store(const char *method,
 	if (cache_write_atomic(key_hex, url, meta.flags, meta.stored_at, meta.expires_at,
 	                       meta.etag, meta.last_modified, res, &written) == 0) {
 		uint64_t stores = atomic_fetch_add(&g_stat_stores, 1) + 1;
-		pthread_mutex_lock(&g_cache_mu);
-		uint64_t disk_b = g_total_bytes;
-		pthread_mutex_unlock(&g_cache_mu);
-		fprintf(stderr,
-		        "[rw-cache] STORE url=%s bytes=%zu disk_entry=%lluB immutable=%d public=%d ttl=%llds hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
-		        url,
-		        res->body_len,
-		        (unsigned long long)written,
-		        (meta.flags & RW_CACHE_FLAG_IMMUTABLE) ? 1 : 0,
-		        (meta.flags & RW_CACHE_FLAG_PUBLIC) ? 1 : 0,
-		        (long long)meta.ttl,
-		        (unsigned long long)atomic_load(&g_stat_hits),
-		        (unsigned long long)atomic_load(&g_stat_misses),
-		        (unsigned long long)stores,
-		        (unsigned long long)atomic_load(&g_stat_revalidates),
-		        (unsigned long long)atomic_load(&g_stat_html_excluded),
-		        (unsigned long long)disk_b);
-		fflush(stderr);
+		if (g_cache_debug) {
+			pthread_mutex_lock(&g_cache_mu);
+			uint64_t disk_b = g_total_bytes;
+			pthread_mutex_unlock(&g_cache_mu);
+			fprintf(stderr,
+			        "[rw-cache] STORE url=%s bytes=%zu disk_entry=%lluB immutable=%d public=%d ttl=%llds hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
+			        url,
+			        res->body_len,
+			        (unsigned long long)written,
+			        (meta.flags & RW_CACHE_FLAG_IMMUTABLE) ? 1 : 0,
+			        (meta.flags & RW_CACHE_FLAG_PUBLIC) ? 1 : 0,
+			        (long long)meta.ttl,
+			        (unsigned long long)atomic_load(&g_stat_hits),
+			        (unsigned long long)atomic_load(&g_stat_misses),
+			        (unsigned long long)stores,
+			        (unsigned long long)atomic_load(&g_stat_revalidates),
+			        (unsigned long long)atomic_load(&g_stat_html_excluded),
+			        (unsigned long long)disk_b);
+			fflush(stderr);
+		}
 	}
 }
 
@@ -1322,34 +1342,38 @@ int rw_cache_apply_not_modified(const char *method,
 	memset(&reval->cached, 0, sizeof(reval->cached));
 
 	uint64_t revals = atomic_fetch_add(&g_stat_revalidates, 1) + 1;
-	pthread_mutex_lock(&g_cache_mu);
-	uint64_t disk_b = g_total_bytes;
-	pthread_mutex_unlock(&g_cache_mu);
-	fprintf(stderr,
-	        "[rw-cache] REVALIDATE (304) url=%s saved=%zuB hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
-	        url,
-	        saved_bytes,
-	        (unsigned long long)atomic_load(&g_stat_hits),
-	        (unsigned long long)atomic_load(&g_stat_misses),
-	        (unsigned long long)atomic_load(&g_stat_stores),
-	        (unsigned long long)revals,
-	        (unsigned long long)atomic_load(&g_stat_html_excluded),
-	        (unsigned long long)disk_b);
-	fflush(stderr);
+	if (g_cache_debug) {
+		pthread_mutex_lock(&g_cache_mu);
+		uint64_t disk_b = g_total_bytes;
+		pthread_mutex_unlock(&g_cache_mu);
+		fprintf(stderr,
+		        "[rw-cache] REVALIDATE (304) url=%s saved=%zuB hits=%llu misses=%llu stores=%llu reval=%llu html_excluded=%llu disk=%lluB\n",
+		        url,
+		        saved_bytes,
+		        (unsigned long long)atomic_load(&g_stat_hits),
+		        (unsigned long long)atomic_load(&g_stat_misses),
+		        (unsigned long long)atomic_load(&g_stat_stores),
+		        (unsigned long long)revals,
+		        (unsigned long long)atomic_load(&g_stat_html_excluded),
+		        (unsigned long long)disk_b);
+		fflush(stderr);
+	}
 	return 0;
 }
 
 void rw_cache_note_reval_miss(const char *url, long status) {
 	uint64_t misses = atomic_fetch_add(&g_stat_misses, 1) + 1;
-	fprintf(stderr,
-	        "[rw-cache] MISS url=%s reason=reval_status_%ld hits=%llu misses=%llu stores=%llu reval=%llu\n",
-	        url ? url : "",
-	        status,
-	        (unsigned long long)atomic_load(&g_stat_hits),
-	        (unsigned long long)misses,
-	        (unsigned long long)atomic_load(&g_stat_stores),
-	        (unsigned long long)atomic_load(&g_stat_revalidates));
-	fflush(stderr);
+	if (g_cache_debug) {
+		fprintf(stderr,
+		        "[rw-cache] MISS url=%s reason=reval_status_%ld hits=%llu misses=%llu stores=%llu reval=%llu\n",
+		        url ? url : "",
+		        status,
+		        (unsigned long long)atomic_load(&g_stat_hits),
+		        (unsigned long long)misses,
+		        (unsigned long long)atomic_load(&g_stat_stores),
+		        (unsigned long long)atomic_load(&g_stat_revalidates));
+		fflush(stderr);
+	}
 }
 
 void rw_cache_reval_free(rw_cache_reval_entry *reval) {

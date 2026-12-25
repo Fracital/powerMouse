@@ -15,6 +15,68 @@
 
 static _Atomic long long g_proxy_down_until_ms = 0;
 
+/* Shared libcurl DNS + SSL session + connection pool across all rw_fetch handles. */
+static pthread_once_t g_curl_share_once = PTHREAD_ONCE_INIT;
+static CURLSH *g_curl_share = NULL;
+static pthread_mutex_t g_curl_share_locks[CURL_LOCK_DATA_LAST];
+
+static void rw_curl_share_lock_cb(CURL *handle,
+                                  curl_lock_data data,
+                                  curl_lock_access access,
+                                  void *userptr) {
+	(void)handle;
+	(void)access;
+	(void)userptr;
+	if (data >= 0 && data < CURL_LOCK_DATA_LAST) {
+		pthread_mutex_lock(&g_curl_share_locks[data]);
+	}
+}
+
+static void rw_curl_share_unlock_cb(CURL *handle,
+                                    curl_lock_data data,
+                                    void *userptr) {
+	(void)handle;
+	(void)userptr;
+	if (data >= 0 && data < CURL_LOCK_DATA_LAST) {
+		pthread_mutex_unlock(&g_curl_share_locks[data]);
+	}
+}
+
+static void rw_curl_share_init_once(void) {
+	curl_global_init(CURL_GLOBAL_DEFAULT);
+	for (int i = 0; i < CURL_LOCK_DATA_LAST; i++) {
+		pthread_mutex_init(&g_curl_share_locks[i], NULL);
+	}
+	CURLSH *sh = curl_share_init();
+	if (!sh) return;
+	curl_share_setopt(sh, CURLSHOPT_LOCKFUNC, rw_curl_share_lock_cb);
+	curl_share_setopt(sh, CURLSHOPT_UNLOCKFUNC, rw_curl_share_unlock_cb);
+	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+	g_curl_share = sh;
+}
+
+static CURLSH *rw_get_curl_share(void) {
+	pthread_once(&g_curl_share_once, rw_curl_share_init_once);
+	return g_curl_share;
+}
+
+/* Thread-safe 60s TTL cache for hairpin DNS resolution so we avoid calling
+ * synchronous getaddrinfo() on every request/redirect hop. */
+#define RW_HAIRPIN_CACHE_CAP 64
+#define RW_HAIRPIN_CACHE_TTL_MS 60000LL
+
+typedef struct rw_hairpin_cache_entry {
+	char host[256];
+	int is_hairpin;
+	long long expires_ms;
+} rw_hairpin_cache_entry;
+
+static pthread_mutex_t g_hairpin_mu = PTHREAD_MUTEX_INITIALIZER;
+static rw_hairpin_cache_entry g_hairpin_cache[RW_HAIRPIN_CACHE_CAP];
+static size_t g_hairpin_next_slot = 0;
+
 static long long rw_now_ms(void) {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -65,32 +127,68 @@ static struct curl_slist *rw_build_hairpin_resolve(const char *url) {
 	char host[256];
 	int port = 443;
 	if (rw_parse_host_port(url, host, sizeof(host), &port) != 0) return NULL;
-	struct addrinfo hints, *res = NULL;
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return NULL;
+
+	long long now = rw_now_ms();
+	int cached_hit = 0;
 	int match = 0;
-	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-		char ipbuf[INET_ADDRSTRLEN];
-		struct sockaddr_in *sin = (struct sockaddr_in *)ai->ai_addr;
-		if (inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf))) {
-			const char *tok = hp_env;
-			while (*tok) {
-				while (*tok == ',' || *tok == ' ') tok++;
-				const char *end = tok;
-				while (*end && *end != ',' && *end != ' ') end++;
-				size_t tlen = (size_t)(end - tok);
-				if (tlen > 0 && strlen(ipbuf) == tlen && strncmp(ipbuf, tok, tlen) == 0) {
-					match = 1;
-					break;
-				}
-				tok = end;
-			}
-			if (match) break;
+	pthread_mutex_lock(&g_hairpin_mu);
+	for (size_t i = 0; i < RW_HAIRPIN_CACHE_CAP; i++) {
+		if (g_hairpin_cache[i].expires_ms > now &&
+		    g_hairpin_cache[i].host[0] &&
+		    strcasecmp(g_hairpin_cache[i].host, host) == 0) {
+			match = g_hairpin_cache[i].is_hairpin;
+			cached_hit = 1;
+			break;
 		}
 	}
-	freeaddrinfo(res);
+	pthread_mutex_unlock(&g_hairpin_mu);
+
+	if (!cached_hit) {
+		struct addrinfo hints, *res = NULL;
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return NULL;
+		for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+			char ipbuf[INET_ADDRSTRLEN];
+			struct sockaddr_in *sin = (struct sockaddr_in *)ai->ai_addr;
+			if (inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf))) {
+				const char *tok = hp_env;
+				while (*tok) {
+					while (*tok == ',' || *tok == ' ') tok++;
+					const char *end = tok;
+					while (*end && *end != ',' && *end != ' ') end++;
+					size_t tlen = (size_t)(end - tok);
+					if (tlen > 0 && strlen(ipbuf) == tlen && strncmp(ipbuf, tok, tlen) == 0) {
+						match = 1;
+						break;
+					}
+					tok = end;
+				}
+				if (match) break;
+			}
+		}
+		freeaddrinfo(res);
+
+		pthread_mutex_lock(&g_hairpin_mu);
+		size_t slot = RW_HAIRPIN_CACHE_CAP;
+		for (size_t i = 0; i < RW_HAIRPIN_CACHE_CAP; i++) {
+			if (g_hairpin_cache[i].host[0] &&
+			    strcasecmp(g_hairpin_cache[i].host, host) == 0) {
+				slot = i;
+				break;
+			}
+		}
+		if (slot == RW_HAIRPIN_CACHE_CAP) {
+			slot = g_hairpin_next_slot;
+			g_hairpin_next_slot = (g_hairpin_next_slot + 1) % RW_HAIRPIN_CACHE_CAP;
+		}
+		snprintf(g_hairpin_cache[slot].host, sizeof(g_hairpin_cache[slot].host), "%s", host);
+		g_hairpin_cache[slot].is_hairpin = match;
+		g_hairpin_cache[slot].expires_ms = now + RW_HAIRPIN_CACHE_TTL_MS;
+		pthread_mutex_unlock(&g_hairpin_mu);
+	}
+
 	if (!match) return NULL;
 	char entry[320];
 	snprintf(entry, sizeof(entry), "%s:%d:127.0.0.1", host, port);
@@ -1213,6 +1311,11 @@ int rw_fetch(rw_session_store *store,
 		out->error = rw_strdup("curl_easy_init failed");
 		return -1;
 	}
+	CURLSH *share = rw_get_curl_share();
+	if (share) {
+		curl_easy_setopt(curl, CURLOPT_SHARE, share);
+	}
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 
 	char *cur_url = rw_strdup(url);
 	char *cur_method = rw_strdup(method);

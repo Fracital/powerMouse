@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -389,6 +390,93 @@ static bool read_file_bytes(const char *path, uint8_t **out_ptr, size_t *out_len
 	*out_ptr = buf;
 	*out_len = rd;
 	return true;
+}
+
+/* Process-wide in-memory cache of boot JS bundles (with stat mtime/size check)
+ * so new sessions avoid re-reading 1.56 MB from disk on every WS connection. */
+#define RW_BUNDLE_CACHE_CAP 8
+
+typedef struct rw_cached_file {
+	_Atomic int refs;
+	char *path;
+	uint8_t *bytes;
+	size_t len;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+	int64_t file_size;
+} rw_cached_file;
+
+static pthread_mutex_t g_bundle_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static rw_cached_file *g_bundle_cache[RW_BUNDLE_CACHE_CAP];
+
+static void rw_cached_file_unref(rw_cached_file *e) {
+	if (!e) return;
+	if (atomic_fetch_sub(&e->refs, 1) == 1) {
+		free(e->path);
+		free(e->bytes);
+		free(e);
+	}
+}
+
+static rw_cached_file *read_file_bytes_cached(const char *path) {
+	if (!path || !*path) return NULL;
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
+	int64_t msec = (int64_t)st.st_mtim.tv_sec;
+	int64_t mnsec = (int64_t)st.st_mtim.tv_nsec;
+	int64_t fsz = (int64_t)st.st_size;
+
+	pthread_mutex_lock(&g_bundle_cache_mu);
+	for (size_t i = 0; i < RW_BUNDLE_CACHE_CAP; i++) {
+		rw_cached_file *e = g_bundle_cache[i];
+		if (e && strcmp(e->path, path) == 0 &&
+		    e->mtime_sec == msec && e->mtime_nsec == mnsec && e->file_size == fsz) {
+			atomic_fetch_add(&e->refs, 1);
+			pthread_mutex_unlock(&g_bundle_cache_mu);
+			return e;
+		}
+	}
+	pthread_mutex_unlock(&g_bundle_cache_mu);
+
+	uint8_t *bytes = NULL;
+	size_t len = 0;
+	if (!read_file_bytes(path, &bytes, &len)) return NULL;
+
+	rw_cached_file *ne = (rw_cached_file *)calloc(1, sizeof(*ne));
+	if (!ne) {
+		free(bytes);
+		return NULL;
+	}
+	atomic_init(&ne->refs, 2); /* 1 for cache slot + 1 for caller */
+	ne->path = rw_strdup_c(path);
+	ne->bytes = bytes;
+	ne->len = len;
+	ne->mtime_sec = msec;
+	ne->mtime_nsec = mnsec;
+	ne->file_size = fsz;
+
+	rw_cached_file *evicted = NULL;
+	pthread_mutex_lock(&g_bundle_cache_mu);
+	size_t slot = RW_BUNDLE_CACHE_CAP;
+	for (size_t i = 0; i < RW_BUNDLE_CACHE_CAP; i++) {
+		if (!g_bundle_cache[i]) {
+			slot = i;
+			break;
+		}
+		if (strcmp(g_bundle_cache[i]->path, path) == 0) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot == RW_BUNDLE_CACHE_CAP) {
+		slot = 0;
+	}
+	evicted = g_bundle_cache[slot];
+	g_bundle_cache[slot] = ne;
+	pthread_mutex_unlock(&g_bundle_cache_mu);
+
+	if (evicted) rw_cached_file_unref(evicted);
+	return ne;
 }
 
 static bool is_safe_rel_path(const char *rel, size_t len) {
@@ -1229,6 +1317,29 @@ static void sess_drain_outbound_coro_calls(rw_session *sess) {
 	free(buf);
 }
 
+static void render_send_trampoline(void *ud, const uint8_t *data, size_t len);
+
+static rw_render_ctx *sess_ensure_render_ctx(rw_session *sess, uint32_t w, uint32_t h) {
+	rw_render_ctx *rc = atomic_load(&sess->render);
+	if (rc) return rc;
+	if (w < 16) w = 1280;
+	if (h < 16) h = 720;
+	rw_render_ctx *created = rw_render_create(w, h, render_send_trampoline, sess);
+	if (!created) return NULL;
+	rw_render_set_codec(created, RW_RENDER_CODEC_H264);
+	rw_render_set_video_options(created, sess->render_target_fps, sess->render_target_bitrate);
+	pthread_mutex_lock(&sess->coro_mu);
+	rc = atomic_load(&sess->render);
+	if (!rc) {
+		atomic_store(&sess->render, created);
+		rc = created;
+		created = NULL;
+	}
+	pthread_mutex_unlock(&sess->coro_mu);
+	if (created) rw_render_destroy(created);
+	return rc;
+}
+
 static void sess_apply_paint_init_caps(rw_session *sess, const uint8_t *data, size_t len) {
 	paint_init_caps caps = parse_init_paint_caps(data, len);
 	if (!caps.found_init) return;
@@ -1242,20 +1353,25 @@ static void sess_apply_paint_init_caps(rw_session *sess, const uint8_t *data, si
 		}
 		rw_webapi_set_viewport(sess->webapi, vw, vh, 1.0, vfps);
 	}
-	rw_render_ctx *rc = atomic_load(&sess->render);
-	if (caps.has_paint_frames) {
-		atomic_store(&sess->paint_frames_enabled, caps.paint_frames);
-	}
-	if (!rc) return;
-	if (caps.width >= 16 && caps.height >= 16) {
-		rw_render_resize(rc, (uint32_t)caps.width, (uint32_t)caps.height);
-	}
 	if (caps.fps > 0) {
 		int32_t f = caps.fps < 1 ? 1 : (caps.fps > 60 ? 60 : caps.fps);
 		sess->render_target_fps = (uint32_t)f;
 	}
 	if (caps.bitrate >= 100000) {
 		sess->render_target_bitrate = (uint32_t)caps.bitrate;
+	}
+	if (caps.has_paint_frames) {
+		atomic_store(&sess->paint_frames_enabled, caps.paint_frames);
+	}
+	rw_render_ctx *rc = atomic_load(&sess->render);
+	if (!rc && atomic_load(&sess->paint_frames_enabled)) {
+		uint32_t rw = caps.width >= 16 ? (uint32_t)caps.width : 1280;
+		uint32_t rh = caps.height >= 16 ? (uint32_t)caps.height : 720;
+		rc = sess_ensure_render_ctx(sess, rw, rh);
+	}
+	if (!rc) return;
+	if (caps.width >= 16 && caps.height >= 16) {
+		rw_render_resize(rc, (uint32_t)caps.width, (uint32_t)caps.height);
 	}
 	if (caps.codec[0]) {
 		if (strcmp(caps.codec, "h264") == 0) rw_render_set_codec(rc, RW_RENDER_CODEC_H264);
@@ -1353,16 +1469,15 @@ static bool sess_eval_source(rw_session *sess, const char *src, size_t src_len, 
 }
 
 static bool sess_eval_file(rw_session *sess, const char *path, const char *label) {
-	uint8_t *bytes = NULL;
-	size_t len = 0;
-	if (!read_file_bytes(path, &bytes, &len)) {
+	rw_cached_file *cf = read_file_bytes_cached(path);
+	if (!cf) {
 		char msg[512];
 		snprintf(msg, sizeof(msg), "failed to read %s", path);
 		sess_log(sess, 3, msg);
 		return false;
 	}
-	bool ok = sess_eval_source(sess, (const char *)bytes, len, label ? label : path);
-	free(bytes);
+	bool ok = sess_eval_source(sess, (const char *)cf->bytes, cf->len, label ? label : path);
+	rw_cached_file_unref(cf);
 	return ok;
 }
 
@@ -2111,11 +2226,175 @@ static void on_worker_event_cb(void *ud,
 	sess_enqueue(sess, t);
 }
 
+/* Standard LZ4 raw block compressor matching lz4_decompress_block() and
+ * src/vdom/WireProtocol.ts (lz4DecompressWasm). Returns compressed length, or
+ * 0 if dst_cap would be exceeded. */
+static size_t lz4_compress_block(const uint8_t *src, size_t src_len,
+                                 uint8_t *dst, size_t dst_cap) {
+	if (!src || !dst || src_len == 0 || dst_cap == 0) return 0;
+	static const size_t kHashLog = 12;
+	static const size_t kHashSize = 1U << 12;
+	static const size_t kMinMatch = 4;
+	static const size_t kLastLiterals = 5;
+	static const size_t kMfLimit = 12;
+
+	uint32_t htab[1U << 12];
+	memset(htab, 0, sizeof(htab));
+
+	size_t ip = 0;
+	size_t anchor = 0;
+	size_t op = 0;
+	size_t mflimit = src_len > kMfLimit ? src_len - kMfLimit : 0;
+	size_t matchlimit = src_len > kLastLiterals ? src_len - kLastLiterals : 0;
+
+	if (src_len >= kMfLimit) {
+		uint32_t v0 = read_u32_le(src);
+		htab[(v0 * 2654435761U) >> (32 - kHashLog)] = 0;
+		ip = 1;
+
+		while (ip <= mflimit) {
+			size_t ref = 0;
+			size_t step = 1;
+			size_t search_miss = 1U << 6;
+			bool found = false;
+			while (ip <= mflimit) {
+				uint32_t v = read_u32_le(src + ip);
+				uint32_t h = (v * 2654435761U) >> (32 - kHashLog);
+				ref = (size_t)htab[h];
+				htab[h] = (uint32_t)ip;
+				if (ip > ref && (ip - ref) <= 65535U &&
+				    read_u32_le(src + ref) == v) {
+					found = true;
+					break;
+				}
+				ip += step;
+				step = search_miss++ >> 6;
+			}
+			if (!found) break;
+
+			/* Emit literals [anchor, ip). */
+			size_t lit_len = ip - anchor;
+			size_t token_pos = op;
+			if (op + 1 >= dst_cap) return 0;
+			op++;
+			if (lit_len >= 15) {
+				dst[token_pos] = 15U << 4;
+				size_t rem = lit_len - 15;
+				while (rem >= 255) {
+					if (op >= dst_cap) return 0;
+					dst[op++] = 255;
+					rem -= 255;
+				}
+				if (op >= dst_cap) return 0;
+				dst[op++] = (uint8_t)rem;
+			} else {
+				dst[token_pos] = (uint8_t)(lit_len << 4);
+			}
+			if (lit_len > 0) {
+				if (op + lit_len > dst_cap) return 0;
+				memcpy(dst + op, src + anchor, lit_len);
+				op += lit_len;
+			}
+
+			/* Emit match offset & length. */
+			uint16_t offset = (uint16_t)(ip - ref);
+			if (op + 2 > dst_cap) return 0;
+			dst[op++] = (uint8_t)(offset & 0xff);
+			dst[op++] = (uint8_t)((offset >> 8) & 0xff);
+
+			ip += kMinMatch;
+			ref += kMinMatch;
+			size_t match_start = ip;
+			while (ip < matchlimit && src[ip] == src[ref]) {
+				ip++;
+				ref++;
+			}
+			size_t match_len = ip - match_start; /* excluding kMinMatch */
+			if (match_len >= 15) {
+				dst[token_pos] |= 15U;
+				size_t rem = match_len - 15;
+				while (rem >= 255) {
+					if (op >= dst_cap) return 0;
+					dst[op++] = 255;
+					rem -= 255;
+				}
+				if (op >= dst_cap) return 0;
+				dst[op++] = (uint8_t)rem;
+			} else {
+				dst[token_pos] |= (uint8_t)match_len;
+			}
+
+			anchor = ip;
+			if (ip > mflimit) break;
+			/* Update hash table at ip - 2 for better ratio. */
+			if (ip >= 2) {
+				uint32_t vp = read_u32_le(src + ip - 2);
+				htab[(vp * 2654435761U) >> (32 - kHashLog)] = (uint32_t)(ip - 2);
+			}
+		}
+	}
+
+	/* Emit trailing literals [anchor, src_len). */
+	size_t last_lit = src_len - anchor;
+	if (op + 1 >= dst_cap) return 0;
+	if (last_lit >= 15) {
+		dst[op++] = 15U << 4;
+		size_t rem = last_lit - 15;
+		while (rem >= 255) {
+			if (op >= dst_cap) return 0;
+			dst[op++] = 255;
+			rem -= 255;
+		}
+		if (op >= dst_cap) return 0;
+		dst[op++] = (uint8_t)rem;
+	} else {
+		dst[op++] = (uint8_t)(last_lit << 4);
+	}
+	if (last_lit > 0) {
+		if (op + last_lit > dst_cap) return 0;
+		memcpy(dst + op, src + anchor, last_lit);
+		op += last_lit;
+	}
+	(void)kHashSize;
+	return op;
+}
+
 static void b_rw_send_binary(void *ud, const uint8_t *ptr, size_t len) {
 	rw_session *sess = (rw_session *)ud;
 	if (!sess) return;
-	handle_mutations_intercept(sess, ptr, len);
-	handle_canvas_frame_intercept(sess, ptr, len);
+	if (atomic_load(&sess->paint_frames_enabled)) {
+		handle_mutations_intercept(sess, ptr, len);
+		handle_canvas_frame_intercept(sess, ptr, len);
+	}
+	/* Native C-side LZ4 block compression for large uncompressed wire frames
+	 * (>= 1024 B payload) when compression saves >= 10%. */
+	if (ptr && len >= K_WIRE_HEADER_BYTES + 1024 &&
+	    ptr[0] == K_WIRE_MAGIC0 && ptr[1] == K_WIRE_MAGIC1 &&
+	    ptr[2] == K_WIRE_VERSION && (ptr[3] & K_WIRE_FLAG_LZ4) == 0) {
+		size_t raw_len = len - K_WIRE_HEADER_BYTES;
+		size_t max_comp = (raw_len * 9) / 10;
+		if (max_comp > 0 && raw_len <= 0xffffffffU) {
+			uint8_t *out = (uint8_t *)malloc(K_WIRE_HEADER_BYTES + max_comp);
+			if (out) {
+				size_t comp_len = lz4_compress_block(
+				    ptr + K_WIRE_HEADER_BYTES, raw_len,
+				    out + K_WIRE_HEADER_BYTES, max_comp);
+				if (comp_len > 0 && comp_len < max_comp) {
+					memcpy(out, ptr, K_WIRE_HEADER_BYTES);
+					out[3] = (uint8_t)(ptr[3] | K_WIRE_FLAG_LZ4);
+					uint32_t rl = (uint32_t)raw_len;
+					out[8] = (uint8_t)(rl & 0xff);
+					out[9] = (uint8_t)((rl >> 8) & 0xff);
+					out[10] = (uint8_t)((rl >> 16) & 0xff);
+					out[11] = (uint8_t)((rl >> 24) & 0xff);
+					sess_send_bytes(sess, out, K_WIRE_HEADER_BYTES + comp_len);
+					free(out);
+					return;
+				}
+				free(out);
+			}
+		}
+	}
 	sess_send_bytes(sess, ptr, len);
 }
 
@@ -3615,7 +3894,6 @@ static void *sess_run_loop(void *arg) {
 	sess->start_ns = monotonic_ns();
 
 	Js2wasmSession *local_js = js2wasm_session_create(b_rw_send_binary, b_rw_log, sess);
-	rw_render_ctx *local_render = rw_render_create(1280, 720, render_send_trampoline, sess);
 	const char *fps_env = getenv("STOMP_RENDER_FPS");
 	if (fps_env && *fps_env) {
 		int v = atoi(fps_env);
@@ -3627,12 +3905,14 @@ static void *sess_run_loop(void *arg) {
 		if (v >= 100000) sess->render_target_bitrate = (uint32_t)v;
 	}
 	const char *force_env = getenv("STOMP_RENDER_FORCE_ENABLE");
+	rw_render_ctx *local_render = NULL;
 	if (force_env && strcmp(force_env, "1") == 0) {
 		atomic_store(&sess->paint_frames_enabled, true);
-	}
-	if (local_render) {
-		rw_render_set_codec(local_render, RW_RENDER_CODEC_H264);
-		rw_render_set_video_options(local_render, sess->render_target_fps, sess->render_target_bitrate);
+		local_render = rw_render_create(1280, 720, render_send_trampoline, sess);
+		if (local_render) {
+			rw_render_set_codec(local_render, RW_RENDER_CODEC_H264);
+			rw_render_set_video_options(local_render, sess->render_target_fps, sess->render_target_bitrate);
+		}
 	}
 	sess->webapi = rw_webapi_state_create();
 	if (sess->webapi) rw_webapi_set_viewport(sess->webapi, 1280, 720, 1.0, sess->render_target_fps);
@@ -3768,7 +4048,8 @@ static void *sess_run_loop(void *arg) {
 			sess->qhead = task->next;
 			if (!sess->qhead) sess->qtail = NULL;
 			task->next = NULL;
-		} else {
+		}
+		if (sess->timer_count > 0) {
 			int64_t now = monotonic_ms();
 			for (size_t i = 0; i < sess->timer_count;) {
 				if (sess->timers[i].due_ms <= now) {
@@ -3909,16 +4190,14 @@ static void *run_cache_prewarm(void *arg) {
 		}
 		char *p = path_join(i == 3 ? dist_dir : native_dir, labels[i]);
 		if (!p) continue;
-		uint8_t *bytes = NULL;
-		size_t blen = 0;
-		bool read_ok = read_file_bytes(p, &bytes, &blen);
+		rw_cached_file *cf = read_file_bytes_cached(p);
 		free(p);
-		if (!read_ok) continue;
+		if (!cf) continue;
 		int64_t bt0 = monotonic_ms();
-		int32_t rc = js2wasm_session_eval(s, bytes, blen,
+		int32_t rc = js2wasm_session_eval(s, cf->bytes, cf->len,
 		                                  (const uint8_t *)labels[i], strlen(labels[i]));
 		int64_t bms = monotonic_ms() - bt0;
-		free(bytes);
+		rw_cached_file_unref(cf);
 		if (rc == 0) {
 			warmed++;
 			fprintf(stderr, "[rw-server] module cache warm: %d/4 %s (%lld ms)\n",

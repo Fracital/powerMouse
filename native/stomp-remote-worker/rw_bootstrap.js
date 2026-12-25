@@ -1078,7 +1078,30 @@
 	/* ---- Timers ---- */
 	let nextTimerId = 1;
 	const timerCbs = new Map();
-	g.__rw_active_timer_info = '';
+	let activeTimerId = 0;
+	let activeTimerEntry = null;
+	const formatActiveTimerInfo = () => {
+		if (!activeTimerEntry) return '';
+		const fn = activeTimerEntry.fn;
+		const fnName = fn && fn.name ? fn.name : '';
+		return (
+			'id=' +
+			activeTimerId +
+			' ms=' +
+			activeTimerEntry.ms +
+			' name=' +
+			fnName +
+			' argc=' +
+			activeTimerEntry.args.length +
+			' fn=' +
+			String(fn).slice(0, 180)
+		);
+	};
+	Object.defineProperty(g, '__rw_active_timer_info', {
+		configurable: true,
+		enumerable: false,
+		get: formatActiveTimerInfo,
+	});
 	g.__rw_disarm_timer = (id) => {
 		timerCbs.delete(id);
 	};
@@ -1089,8 +1112,8 @@
 			timerCbs.delete(id);
 		}
 		const t0 = __rw_now_ms();
-		const fnName = entry.fn && entry.fn.name ? entry.fn.name : '';
-		g.__rw_active_timer_info = 'id=' + id + ' ms=' + entry.ms + ' name=' + fnName + ' argc=' + entry.args.length + ' fn=' + String(entry.fn).slice(0, 180);
+		activeTimerId = id;
+		activeTimerEntry = entry;
 		try {
 			entry.fn(...entry.args);
 		} catch (err) {
@@ -1103,15 +1126,12 @@
 						: String(err);
 			__rw_log(
 				3,
-				`[timer] ${g.__rw_active_timer_info} dt=${dtErr}ms err=${errText}`,
+				`[timer] ${formatActiveTimerInfo()} dt=${dtErr}ms err=${errText}`,
 			);
-		}
-		if (entry.repeat && timerCbs.has(id)) {
-			__rw_set_timer(id, entry.ms, true);
 		}
 		const dt = __rw_now_ms() - t0;
 		if (dt > 1000) {
-			__rw_log(2, `[timer-slow] ${g.__rw_active_timer_info} took ${dt}ms`);
+			__rw_log(2, `[timer-slow] ${formatActiveTimerInfo()} took ${dt}ms`);
 		}
 	};
 	g.setTimeout = (fn, delay = 0, ...args) => {
@@ -3321,11 +3341,16 @@
 			if (core) msg.vdomCore = core;
 			if (lowerer) msg.lowerer = lowerer;
 			if (scopedCss) msg.scopedCss = scopedCss;
-			const j2w = __rw_read_file('js2wasm.wasm');
-			if (j2w) {
-				g.__stompJs2WasmBytes = j2w;
-				msg.js2wasm = j2w;
-				__rw_log(1, `[c11-v8] loaded js2wasm.wasm (${j2w.byteLength} bytes)`);
+			/* Skip loading js2wasm.wasm (875 KB) into the bump heap when already
+			 * running inside the native js2wasm backend (__rw_call_n active). */
+			const inNativeJs2Wasm = typeof __rw_call_n === 'function';
+			if (!inNativeJs2Wasm) {
+				const j2w = __rw_read_file('js2wasm.wasm');
+				if (j2w) {
+					g.__stompJs2WasmBytes = j2w;
+					msg.js2wasm = j2w;
+					__rw_log(1, `[c11-v8] loaded js2wasm.wasm (${j2w.byteLength} bytes)`);
+				}
 			}
 			g.onmessage({ data: msg, ports: [] });
 		} catch (err) {
