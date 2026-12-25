@@ -6794,13 +6794,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			use crate::compiler::compiler_w3::{
 				CW_OBJ_CREATE, CW_OBJ_DEFINE_PROP, CW_OBJ_FREEZE, CW_OBJ_FROM_ENTRIES,
-				CW_OBJ_GET_OWN_DESC, CW_OBJ_GET_OWN_NAMES, CW_OBJ_GET_PROTO, CW_OBJ_HAS_OWN,
-				CW_OBJ_IS, CW_OBJ_IS_EXTENSIBLE, CW_OBJ_IS_FROZEN, CW_OBJ_SET_PROTO, CW_OBJ_VALUES,
+				CW_OBJ_GET_OWN_DESC, CW_OBJ_GET_OWN_NAMES, CW_OBJ_GET_OWN_SYMBOLS,
+				CW_OBJ_GET_PROTO, CW_OBJ_HAS_OWN, CW_OBJ_IS, CW_OBJ_IS_EXTENSIBLE,
+				CW_OBJ_IS_FROZEN, CW_OBJ_SET_PROTO, CW_OBJ_VALUES,
 			};
 			let cw_methods: Vec<(u32, u32)> = [
 				("is", CW_OBJ_IS),
 				("values", CW_OBJ_VALUES),
 				("getOwnPropertyNames", CW_OBJ_GET_OWN_NAMES),
+				("getOwnPropertySymbols", CW_OBJ_GET_OWN_SYMBOLS),
 				("defineProperty", CW_OBJ_DEFINE_PROP),
 				("getOwnPropertyDescriptor", CW_OBJ_GET_OWN_DESC),
 				("create", CW_OBJ_CREATE),
@@ -14386,8 +14388,25 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		let l_pad = cb.add_local(T_I32);
 		let l_i = cb.add_local(T_I32);
 		let l_pos = cb.add_local(T_I32);
+		let l_pad_f = cb.add_local(T_F64);
+		let l_pad_err = cb.add_local(T_I64);
 		cb.local_get(0).i32_load(4).local_set(l_len);
-		cb.local_get(1).call(c.fn_to_f64).call(c.fn_f64_to_i32).local_set(l_target);
+		cb.local_get(1).call(c.fn_to_f64).local_set(l_pad_f);
+		cb.local_get(l_pad_f)
+			.f64_const(268_435_456.0)
+			.op(OP_F64_GE)
+			.if_(T_VOID);
+		cb.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+			.i32_const(c.stdlib.str_repeat_range as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.i64_const(VAL_UNDEF)
+			.call(c.stdlib.fn_new_error)
+			.local_set(l_pad_err);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+		cb.i32_const(HDR_EXC_VAL).local_get(l_pad_err).i64_store(0);
+		cb.local_get(0).op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_pad_f).call(c.fn_f64_to_i32).local_set(l_target);
 		cb.local_get(l_target).local_get(l_len).op(OP_I32_LE_S).if_(T_VOID);
 		cb.local_get(0).op(OP_RETURN);
 		cb.end();

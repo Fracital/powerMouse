@@ -722,7 +722,7 @@ struct FunctionPlan {
 
 struct LoopContext {
 	break_depth: u32,
-	continue_depth: u32,
+	continue_depth: Option<u32>,
 	labels: Vec<String>,
 }
 
@@ -5486,8 +5486,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_obj = cb.add_local(T_I32);
 			let l_entries = cb.add_local(T_I32);
 
-			cb.local_get(p_cap).i32_const(4).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(p_cap).i32_const(4).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(4).local_set(p_cap);
+			cb.end();
+			cb.local_get(p_cap).i32_const(16_777_216).op(OP_I32_GT_S).if_(T_VOID);
+			cb.i32_const(16_777_216).local_set(p_cap);
 			cb.end();
 
 			cb.i32_const(24).call(self.fn_alloc).local_set(l_obj);
@@ -6215,6 +6218,31 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 
+			// Functions carry own virtual `.length` (default 0) and `.name` (default "")
+			// when not overridden in the closure's expando bag.
+			let str_fn_name = self.intern_string("name");
+			let str_empty = self.intern_string("");
+			cb.local_get(p_obj)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_key)
+				.i32_const(self.str_length as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.f64_const(0.0).op(OP_I64_REINTERPRET_F64).op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(str_fn_name as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(str_empty as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+
 			// Missing __proto__ on any non-null/non-undef/non-dom value resolves to its builtin prototype.
 			cb.local_get(p_key)
 				.i32_const(self.str_proto as i32)
@@ -6254,6 +6282,29 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			// Walk materialized builtin prototype (and fallback Object.prototype) if any exist.
+			cb.local_get(p_obj)
+				.call(self.fn_proto_slot_for_val)
+				.local_set(l_bslot);
+			cb.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_ARRAY)
+				.op(OP_I32_EQ)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_STRING)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_NUMBER)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_FUNCTION)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.local_get(l_bslot)
+				.call(self.fn_ensure_builtin_proto)
+				.op(OP_DROP);
+			cb.end();
 			cb.i32_const(HDR_BUILTINS_TABLE)
 				.i32_load(0)
 				.local_tee(l_btbl);
@@ -6261,10 +6312,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_btbl)
 				.i32_load((PROTO_SLOT_OBJECT * 4) as u32)
 				.local_set(l_obj_proto_ptr);
-			cb.local_get(p_obj)
-				.call(self.fn_proto_slot_for_val)
-				.local_tee(l_bslot);
-			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_bslot).i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_btbl)
 				.local_get(l_bslot)
 				.i32_const(2)
@@ -6273,17 +6321,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(0)
 				.local_tee(l_bproto);
 			cb.op(OP_I32_EQZ).if_(T_VOID);
-			cb.local_get(l_bslot)
-				.i32_const(PROTO_SLOT_FUNCTION)
-				.op(OP_I32_EQ)
-				.if_(T_VOID);
-			cb.i32_const(PROTO_SLOT_FUNCTION)
-				.call(self.fn_ensure_builtin_proto)
-				.op(OP_I32_WRAP_I64)
-				.local_set(l_bproto);
-			cb.else_();
 			cb.local_get(l_obj_proto_ptr).local_set(l_bproto);
-			cb.end();
 			cb.end();
 			// Restore original l_tag/l_ptr lookup semantics for builtin fallback on closures with props.
 			cb.local_get(p_obj).extract_tag_hi().local_set(l_tag);
@@ -6513,8 +6551,39 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_new_len = cb.add_local(T_I32);
 			let l_old_len = cb.add_local(T_I32);
 			let l_new_items = cb.add_local(T_I32);
-			cb.local_get(p_val)
-				.call(self.fn_to_f64)
+			let l_len_f = cb.add_local(T_F64);
+			let l_len_err = cb.add_local(T_I64);
+			let str_inv_arr_len = self.intern_string("Invalid array length");
+			cb.local_get(p_val).call(self.fn_to_f64).local_set(l_len_f);
+			// Validate 0 <= f <= 16_777_216 && f === floor(f) && !isNaN(f), else throw RangeError.
+			cb.local_get(l_len_f)
+				.f64_const(0.0)
+				.op(OP_F64_LT)
+				.local_get(l_len_f)
+				.local_get(l_len_f)
+				.op(OP_F64_NE)
+				.op(OP_I32_OR)
+				.local_get(l_len_f)
+				.f64_const(16_777_216.0)
+				.op(OP_F64_GT)
+				.op(OP_I32_OR)
+				.local_get(l_len_f)
+				.local_get(l_len_f)
+				.op(OP_F64_FLOOR)
+				.op(OP_F64_NE)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+				.i32_const(str_inv_arr_len as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_len_err);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_len_err).i64_store(0);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_len_f)
 				.call(self.fn_f64_to_i32)
 				.local_tee(l_new_len);
 			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
@@ -6529,14 +6598,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(2)
 				.op(OP_I32_MUL)
 				.local_set(l_cap);
-			cb.local_get(l_cap).i32_const(8).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_cap).i32_const(8).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(8).local_set(l_cap);
 			cb.end();
 			cb.local_get(l_cap)
 				.local_get(l_new_len)
-				.op(OP_I32_LT_U)
+				.op(OP_I32_LT_S)
 				.if_(T_VOID);
 			cb.local_get(l_new_len).local_set(l_cap);
+			cb.end();
+			cb.local_get(l_cap).i32_const(16_777_216).op(OP_I32_GT_S).if_(T_VOID);
+			cb.i32_const(16_777_216).local_set(l_cap);
 			cb.end();
 			cb.local_get(l_cap)
 				.i32_const(8)
@@ -7075,8 +7147,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_arr = cb.add_local(T_I32);
 			let l_items = cb.add_local(T_I32);
 
-			cb.local_get(p_cap).i32_const(4).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(p_cap).i32_const(4).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(4).local_set(p_cap);
+			cb.end();
+			cb.local_get(p_cap).i32_const(16_777_216).op(OP_I32_GT_S).if_(T_VOID);
+			cb.i32_const(16_777_216).local_set(p_cap);
 			cb.end();
 
 			cb.i32_const(24).call(self.fn_alloc).local_set(l_arr);
@@ -7471,6 +7546,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.end();
+			// Numbers and booleans fall through to fn_obj_get so dynamic bracket lookups
+			// like `(99)[k](16)` resolve Number.prototype / Boolean.prototype methods.
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_NULL)
+				.op(OP_I32_NE)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
 			cb.i64_const(VAL_UNDEF);
 			self.add_func(t, cb.encode_body());
 		}
@@ -7559,6 +7650,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_f64_to_i32)
 				.local_set(l_idx);
 			cb.local_get(l_idx).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			// Sparse array index (>= 1M): store on expando object to avoid dense OOM-cap
+			// and i32 wraparound in `(l_idx + 1) * 16`.
+			cb.local_get(l_idx).i32_const(1_048_576).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.local_get(p_val)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
+			cb.local_get(l_idx).local_get(l_len).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(4);
+			cb.end();
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
 
@@ -8169,7 +8279,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_data = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
 
-			cb.local_get(p_len).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
+			let l_ab_err = cb.add_local(T_I64);
+			let str_inv_ab_len = self.intern_string("Invalid array buffer length");
+			cb.local_get(p_len)
+				.i32_const(0)
+				.op(OP_I32_LT_S)
+				.local_get(p_len)
+				.i32_const(268_435_456)
+				.op(OP_I32_GT_S)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+				.i32_const(str_inv_ab_len as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_ab_err);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_ab_err).i64_store(0);
 			cb.i32_const(0).local_set(p_len);
 			cb.end();
 
@@ -8373,16 +8500,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			// Case 3: a0 is length (number or undefined)
+			let l_ta_f = cb.add_local(T_F64);
+			let l_ta_max = cb.add_local(T_I32);
+			let l_ta_err = cb.add_local(T_I64);
+			let str_inv_ta_len = self.intern_string("Invalid typed array length");
 			cb.i32_const(0).local_set(l_len);
 			cb.local_get(p_a0)
 				.i64_const(VAL_UNDEF)
 				.op(OP_I64_EQ)
 				.op(OP_I32_EQZ)
 				.if_(T_VOID);
-			cb.local_get(p_a0)
-				.call(self.fn_to_f64)
+			cb.local_get(p_a0).call(self.fn_to_f64).local_set(l_ta_f);
+			cb.i32_const(268_435_456)
+				.local_get(l_shift)
+				.op(OP_I32_SHR_U)
+				.local_set(l_ta_max);
+			cb.local_get(l_ta_f)
+				.f64_const(0.0)
+				.op(OP_F64_LT)
+				.local_get(l_ta_f)
+				.local_get(l_ta_max)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_F64_GT)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+				.i32_const(str_inv_ta_len as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_ta_err);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_ta_err).i64_store(0);
+			cb.i32_const(0).local_set(l_len);
+			cb.else_();
+			cb.local_get(l_ta_f)
 				.call(self.fn_f64_to_i32)
 				.local_set(l_len);
+			cb.end();
 			cb.end();
 			cb.local_get(l_len).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(0).local_set(l_len);
@@ -11087,7 +11242,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 2;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth,
+					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 
@@ -11155,7 +11310,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 1;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth,
+					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&f.body, ctx)?;
@@ -11212,7 +11367,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 1;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth,
+					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&dw.body, ctx)?;
@@ -11290,7 +11445,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 1;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth,
+					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&fo.body, ctx)?;
@@ -11396,7 +11551,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 1;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth,
+					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&fi.body, ctx)?;
@@ -11673,7 +11828,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth += 1;
 				ctx.loops.push(LoopContext {
 					break_depth,
-					continue_depth: break_depth,
+					continue_depth: None,
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				for case in &sw.cases {
@@ -11727,7 +11882,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					labels.push(lbl);
 					ctx.loops.push(LoopContext {
 						break_depth,
-						continue_depth: break_depth,
+						continue_depth: None,
 						labels,
 					});
 					let r = self.emit_stmt(&ls.body, ctx);
@@ -14634,6 +14789,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::StaticMemberExpression(me) if self.is_global_container(&me.object, ctx) => {
 				Some(me.property.name.as_str())
 			}
+			Expression::ComputedMemberExpression(me) if self.is_global_container(&me.object, ctx) => {
+				match &me.expression {
+					Expression::StringLiteral(lit) => lit.value.as_str(),
+					_ => None,
+				}
+			}
 			_ => None,
 		};
 		if let Some("Function") = builtin_name {
@@ -14851,11 +15012,74 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if new_e.arguments.len() == 1
 				&& let Some(a0) = new_e.arguments[0].as_expression()
 			{
+				let l_a0 = ctx.cb.add_local(T_I64);
+				let l_tag = ctx.cb.add_local(T_I32);
+				let l_f = ctx.cb.add_local(T_F64);
 				let l_n = ctx.cb.add_local(T_I32);
 				let l_arr = ctx.cb.add_local(T_I64);
 				let l_i = ctx.cb.add_local(T_I32);
-				self.emit_expr_i32(a0, ctx)?;
-				ctx.cb.local_tee(l_n).call(self.fn_new_arr).local_set(l_arr);
+				let l_err = ctx.cb.add_local(T_I64);
+				let str_inv_arr = self.intern_string("Invalid array length");
+				self.emit_expr(a0, ctx)?;
+				ctx.cb.local_tee(l_a0).extract_tag_hi().local_set(l_tag);
+				// NaN-boxed number iff tag < TAG_HI_UNDEF || tag > TAG_HI_TA.
+				ctx.cb
+					.local_get(l_tag)
+					.i32_const(TAG_HI_UNDEF)
+					.op(OP_I32_GE_U)
+					.local_get(l_tag)
+					.i32_const(TAG_HI_TA)
+					.op(OP_I32_LE_U)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
+				// Non-number single arg: [a0]
+				ctx.cb.i32_const(4).call(self.fn_new_arr).local_set(l_arr);
+				ctx.cb
+					.local_get(l_arr)
+					.local_get(l_a0)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				ctx.cb.else_();
+				ctx.cb
+					.local_get(l_a0)
+					.op(OP_F64_REINTERPRET_I64)
+					.local_set(l_f);
+				ctx.cb
+					.local_get(l_f)
+					.f64_const(0.0)
+					.op(OP_F64_LT)
+					.local_get(l_f)
+					.local_get(l_f)
+					.op(OP_F64_NE)
+					.op(OP_I32_OR)
+					.local_get(l_f)
+					.f64_const(16_777_216.0)
+					.op(OP_F64_GT)
+					.op(OP_I32_OR)
+					.local_get(l_f)
+					.local_get(l_f)
+					.op(OP_F64_FLOOR)
+					.op(OP_F64_NE)
+					.op(OP_I32_OR)
+					.if_(T_VOID);
+				ctx.cb
+					.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+					.i32_const(str_inv_arr as i32)
+					.box_tag_from_payload(TAG_HI_STR)
+					.i64_const(VAL_UNDEF)
+					.call(self.stdlib.fn_new_error)
+					.local_set(l_err);
+				ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+				ctx.cb.i32_const(HDR_EXC_VAL).local_get(l_err).i64_store(0);
+				self.emit_exc_unwind(ctx);
+				ctx.cb.i32_const(4).call(self.fn_new_arr).local_set(l_arr);
+				ctx.cb.else_();
+				ctx.cb
+					.local_get(l_f)
+					.call(self.fn_f64_to_i32)
+					.local_tee(l_n)
+					.call(self.fn_new_arr)
+					.local_set(l_arr);
 				ctx.cb.i32_const(0).local_set(l_i);
 				ctx.cb.block(T_VOID).loop_(T_VOID);
 				ctx.cb.local_get(l_i).local_get(l_n).op(OP_I32_GE_S).br_if(1);
@@ -14867,6 +15091,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 				ctx.cb.br(0);
 				ctx.cb.end().end();
+				ctx.cb.end();
+				ctx.cb.end();
 				ctx.cb.local_get(l_arr);
 			} else {
 				let cap = new_e.arguments.len().max(4) as i32;
@@ -15163,6 +15389,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let host_name = match &new_e.callee {
 			Expression::Identifier(id) => Some(id.name.as_str()),
 			Expression::StaticMemberExpression(me) => Some(me.property.name.as_str()),
+			Expression::ComputedMemberExpression(me) => match &me.expression {
+				Expression::StringLiteral(lit) => lit.value.as_str(),
+				_ => None,
+			},
 			_ => None,
 		};
 		if let Some(name) = host_name {
@@ -15378,9 +15608,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.call(self.fn_set_frame_loc);
 
 		// Member calls: document.*, el.*, arr.push, console.log, Math.*, window.*
-		if let Expression::StaticMemberExpression(me) = &call.callee {
-			let obj_node = &me.object;
-			let prop_name = me.property.name.as_str();
+		// Match both dot notation (`obj.prop(...)`) and constant bracket notation (`obj["prop"](...)`).
+		let member_call: Option<(&Expression<'a>, &str)> = match &call.callee {
+			Expression::StaticMemberExpression(me) => Some((&me.object, me.property.name.as_str())),
+			Expression::ComputedMemberExpression(me) => match &me.expression {
+				Expression::StringLiteral(lit) => lit.value.as_str().map(|s| (&me.object, s)),
+				_ => None,
+			},
+			_ => None,
+		};
+		if let Some((obj_node, prop_name)) = member_call {
 
 			if let Some(repr) = self.emit_w3_call_dispatch(obj_node, prop_name, args, ctx)? {
 				return Ok(repr);

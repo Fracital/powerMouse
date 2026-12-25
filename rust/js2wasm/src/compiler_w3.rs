@@ -52,6 +52,20 @@ pub(crate) const CW_OBJ_IS_EXTENSIBLE: u32 = CW_MATH_BASE + MATH_METHODS.len() a
 const CW_FN_PROTO_CALL: u32 = CW_OBJ_IS_EXTENSIBLE + 1;
 const CW_FN_PROTO_APPLY: u32 = CW_OBJ_IS_EXTENSIBLE + 2;
 const CW_FN_PROTO_BIND: u32 = CW_OBJ_IS_EXTENSIBLE + 3;
+pub(crate) const CW_OBJ_GET_OWN_SYMBOLS: u32 = CW_FN_PROTO_BIND + 1;
+const CW_ARR_CONCAT: u32 = CW_OBJ_GET_OWN_SYMBOLS + 1;
+const CW_STR_CHAR_AT: u32 = CW_ARR_CONCAT + 1;
+const CW_STR_CHAR_CODE_AT: u32 = CW_ARR_CONCAT + 2;
+const CW_STR_INDEX_OF: u32 = CW_ARR_CONCAT + 3;
+const CW_STR_LAST_INDEX_OF: u32 = CW_ARR_CONCAT + 4;
+const CW_STR_SLICE: u32 = CW_ARR_CONCAT + 5;
+const CW_STR_SUBSTRING: u32 = CW_ARR_CONCAT + 6;
+const CW_STR_SPLIT: u32 = CW_ARR_CONCAT + 7;
+const CW_STR_REPLACE: u32 = CW_ARR_CONCAT + 8;
+const CW_STR_TRIM: u32 = CW_ARR_CONCAT + 9;
+const CW_STR_TO_LOWER: u32 = CW_ARR_CONCAT + 10;
+const CW_STR_TO_UPPER: u32 = CW_ARR_CONCAT + 11;
+const CW_NUM_TO_STRING: u32 = CW_ARR_CONCAT + 12;
 
 const MATH_METHODS: &[&str] = &[
 	"abs", "floor", "ceil", "trunc", "sqrt", "sign", "clz32", "imul", "fround", "min", "max",
@@ -148,6 +162,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.enumerate()
 				.rev()
 				.find(|(_, l)| l.labels.iter().any(|x| x == name))
+		} else if is_continue {
+			ctx.loops
+				.iter()
+				.enumerate()
+				.rev()
+				.find(|(_, l)| l.continue_depth.is_some())
 		} else {
 			ctx.loops
 				.len()
@@ -184,7 +204,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_store(0);
 		}
 		let target = if is_continue {
-			loop_ctx.continue_depth
+			let Some(cd) = loop_ctx.continue_depth else {
+				return;
+			};
+			cd
 		} else {
 			loop_ctx.break_depth
 		};
@@ -977,6 +1000,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_CLOSURE)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			let str_name = self.intern_string("name");
+			cb.local_get(1)
+				.i32_const(self.str_length as i32)
+				.call(self.fn_str_eq)
+				.local_get(1)
+				.i32_const(str_name as i32)
+				.call(self.fn_str_eq)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
 			cb.local_get(l_ptr).i32_load(12).local_tee(l_ptr);
 			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
 			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
@@ -1221,6 +1255,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(self.intern_string("pop"), CW_ARR_POP),
 				(self.intern_string("shift"), CW_ARR_SHIFT),
 				(self.intern_string("reverse"), CW_ARR_REVERSE),
+				(self.intern_string("concat"), CW_ARR_CONCAT),
+			];
+			let str_methods: Vec<(u32, u32)> = vec![
+				(self.intern_string("charAt"), CW_STR_CHAR_AT),
+				(self.intern_string("charCodeAt"), CW_STR_CHAR_CODE_AT),
+				(self.intern_string("indexOf"), CW_STR_INDEX_OF),
+				(self.intern_string("lastIndexOf"), CW_STR_LAST_INDEX_OF),
+				(self.str_slice, CW_STR_SLICE),
+				(self.intern_string("substring"), CW_STR_SUBSTRING),
+				(self.intern_string("split"), CW_STR_SPLIT),
+				(self.intern_string("replace"), CW_STR_REPLACE),
+				(self.intern_string("trim"), CW_STR_TRIM),
+				(self.intern_string("toLowerCase"), CW_STR_TO_LOWER),
+				(self.intern_string("toUpperCase"), CW_STR_TO_UPPER),
+			];
+			let num_methods: Vec<(u32, u32)> = vec![
+				(str_to_str, CW_NUM_TO_STRING),
 			];
 
 			let t = self.add_type(&[T_I32], &[T_I64]);
@@ -1278,6 +1329,36 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			for (k, off) in arr_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.end();
+			// Populate String.prototype with core first-class method closures.
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_STRING)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			for (k, off) in str_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.end();
+			// Populate Number.prototype with toString(radix) closure.
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_NUMBER)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			for (k, off) in num_methods {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)
 					.i32_const((self.compiler_table_base + off) as i32)
@@ -4876,6 +4957,177 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_new_closure);
 			push_w(self, cb);
 		}
+		// CW_OBJ_GET_OWN_SYMBOLS
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(0).call(self.fn_new_arr);
+			push_w(self, cb);
+		}
+		// CW_ARR_CONCAT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_out = cb.add_local(T_I64);
+			cb.i32_const(8)
+				.call(self.fn_new_arr)
+				.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_arr_concat_one)
+				.local_set(l_out);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const((i + 1) as i32)
+					.op(OP_I32_GE_U)
+					.if_(T_VOID);
+				cb.local_get(l_out)
+					.local_get((2 + i) as u32)
+					.call(self.stdlib.fn_arr_concat_one)
+					.local_set(l_out);
+				cb.end();
+			}
+			cb.local_get(l_out);
+			push_w(self, cb);
+		}
+		// CW_STR_CHAR_AT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.call(self.stdlib.fn_str_char_at)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_STR_CHAR_CODE_AT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.call(self.fn_str_char_code_at_fast)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_STR_INDEX_OF
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.call(self.fn_to_str)
+				.local_get(3)
+				.call(self.fn_str_index_of_u16)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_STR_LAST_INDEX_OF
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.call(self.fn_to_str)
+				.local_get(3)
+				.call(self.fn_str_last_index_of_u16)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_STR_SLICE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.box_tag_from_payload(TAG_HI_STR)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_str_slice_u16);
+			push_w(self, cb);
+		}
+		// CW_STR_SUBSTRING
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_str_substring)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_STR_SPLIT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_str_split);
+			push_w(self, cb);
+		}
+		// CW_STR_REPLACE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_str_replace)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_STR_TRIM
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.i32_const(0)
+				.call(self.stdlib.fn_str_trim)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_STR_TO_LOWER
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.i32_const(0)
+				.call(self.stdlib.fn_str_case)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_STR_TO_UPPER
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_str)
+				.i32_const(1)
+				.call(self.stdlib.fn_str_case)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_NUM_TO_STRING
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.fn_to_f64)
+				.local_get(2)
+				.call(self.stdlib.fn_num_to_radix_str)
+				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
 		out
 	}
 
@@ -5032,6 +5284,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i32_const(is_comp)
 					.call(fidx)
 					.box_tag_from_payload(TAG_HI_STR);
+				if matches!(name, "decodeURI" | "decodeURIComponent") {
+					self.emit_check_exc_i64(ctx);
+				}
 				Ok(Some(ExprRepr::BoxedI64))
 			}
 			_ => Ok(None),
@@ -5180,6 +5435,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				"getOwnPropertyNames" => {
 					let l_a = emit_arg(self, 0, ctx)?;
 					self.emit_get_own_prop_names_body(&mut ctx.cb, l_a);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getOwnPropertySymbols" => {
+					let _l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.i32_const(0).call(self.fn_new_arr);
 					return Ok(Some(ExprRepr::BoxedI64));
 				}
 				"defineProperty" => {

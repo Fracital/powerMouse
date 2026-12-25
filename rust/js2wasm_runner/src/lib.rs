@@ -6188,4 +6188,130 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["11|20|99|2"]);
 	}
+
+	#[test]
+	fn object_get_own_property_symbols_returns_empty_array() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const direct = Object.getOwnPropertySymbols({ a: 1 });
+				const fnRef = Object.getOwnPropertySymbols;
+				const indirect = fnRef({ a: 1 });
+				const merged = Array.prototype.concat.call(["a"], direct, indirect);
+				console.log(`${typeof fnRef}|${Array.isArray(direct)}|${direct.length}|${Array.isArray(indirect)}|${indirect.length}|${merged.join(",")}`);
+				"#,
+				"obj_get_own_prop_symbols.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["function|true|0|true|0|a"]);
+	}
+
+	#[test]
+	fn function_has_own_length_and_name_properties() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function myFn(a, b) { return a + b; }
+				const hasLen = Object.prototype.hasOwnProperty.call(myFn, "length");
+				const hasName = Object.prototype.hasOwnProperty.call(myFn, "name");
+				const lenType = typeof myFn.length;
+				const nameType = typeof myFn.name;
+				Object.defineProperty(myFn, "length", { value: 2 });
+				console.log(`${hasLen}|${hasName}|${lenType}|${nameType}|${myFn.length}`);
+				"#,
+				"fn_own_length_name.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|number|string|2"]);
+	}
+
+	#[test]
+	fn array_and_buffer_invalid_lengths_throw_range_error_instead_of_oom() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				let c1 = false;
+				try { new Array(-23961600); } catch (e) { c1 = e instanceof RangeError; }
+				const single = new Array("hi");
+				const sparse = [];
+				sparse[0x0F493000] = 7;
+				let c2 = false;
+				try { const a = []; a.length = -1; } catch (e) { c2 = e instanceof RangeError; }
+				let c3 = false;
+				try { "x".padStart(1e9, "0"); } catch (e) { c3 = e instanceof RangeError; }
+				console.log(`${c1}|${single.length}:${single[0]}|${sparse.length}|${c2}|${c3}`);
+				"#,
+				"array_bounds_range_error.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|1:hi|256454657|true|true"]);
+	}
+
+	#[test]
+	fn computed_bracket_method_calls_and_string_proto_dynamic_lookup() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const s = "abc";
+				const kCharAt = "charAt";
+				const kToStr = "toString";
+				const kMap = "map";
+				const kJoin = "join";
+				const a = s["charAt"](1);
+				const b = s[kCharAt](2);
+				const c = s["indexOf"]("b");
+				const d = (99)["toString"](16);
+				const e = (99)[kToStr](16);
+				const f = String["fromCharCode"](99);
+				const g = [10, 11]["map"](x => x["toString"](16))["join"]("%");
+				const h = [10, 11][kMap](x => x[kToStr](16))[kJoin]("-");
+				console.log(`${a}|${b}|${c}|${d}|${e}|${f}|${g}|${h}`);
+				"#,
+				"bracket_method_calls.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["b|c|1|63|63|c|a%b|a-b"]);
+	}
+
+	#[test]
+	fn continue_inside_switch_continues_enclosing_loop() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const out = [];
+				for (let i = 0; i < 4; i++) {
+					try {
+						switch (i) {
+							case 0:
+								out.push("c0");
+								continue;
+							case 2:
+								out.push("b2");
+								break;
+						}
+						out.push("after" + i);
+					} finally {
+						out.push("fin" + i);
+					}
+				}
+				console.log(out.join(","));
+				"#,
+				"continue_in_switch.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["c0,fin0,after1,fin1,b2,after2,fin2,after3,fin3"]
+		);
+	}
 }
