@@ -1282,47 +1282,82 @@
 	}
 
 	/* ---- UTF-8 TextEncoder / TextDecoder ---- */
+	function encodeUtf8(s) {
+		const len = s.length;
+		if (len === 0) return new Uint8Array(0);
+		let out = new Uint8Array(len);
+		let i = 0;
+		for (; i < len; i++) {
+			const c = s.charCodeAt(i);
+			if (c >= 0x80) break;
+			out[i] = c;
+		}
+		if (i === len) return out;
+		let pos = i;
+		let cap = len + Math.min(len >> 2, 65536) + 64;
+		if (cap < pos + 4) cap = pos + 64;
+		let grown = new Uint8Array(cap);
+		grown.set(out.subarray(0, pos));
+		out = grown;
+		for (; i < len; i++) {
+			let c = s.charCodeAt(i);
+			if (c < 0x80) {
+				if (pos >= cap) {
+					cap = cap + (cap >> 1) + 64;
+					const next = new Uint8Array(cap);
+					next.set(out);
+					out = next;
+				}
+				out[pos++] = c;
+				continue;
+			}
+			if (pos + 4 > cap) {
+				cap = Math.max(cap + (cap >> 1) + 64, pos + 4);
+				const next = new Uint8Array(cap);
+				next.set(out.subarray(0, pos));
+				out = next;
+			}
+			if (c < 0x800) {
+				out[pos++] = 0xc0 | (c >> 6);
+				out[pos++] = 0x80 | (c & 0x3f);
+			} else if (c >= 0xd800 && c <= 0xdbff) {
+				if (i + 1 < len) {
+					const d = s.charCodeAt(i + 1);
+					if (d >= 0xdc00 && d <= 0xdfff) {
+						c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+						i++;
+						out[pos++] = 0xf0 | (c >> 18);
+						out[pos++] = 0x80 | ((c >> 12) & 0x3f);
+						out[pos++] = 0x80 | ((c >> 6) & 0x3f);
+						out[pos++] = 0x80 | (c & 0x3f);
+						continue;
+					}
+				}
+				out[pos++] = 0xef;
+				out[pos++] = 0xbf;
+				out[pos++] = 0xbd;
+			} else if (c >= 0xdc00 && c <= 0xdfff) {
+				out[pos++] = 0xef;
+				out[pos++] = 0xbf;
+				out[pos++] = 0xbd;
+			} else {
+				out[pos++] = 0xe0 | (c >> 12);
+				out[pos++] = 0x80 | ((c >> 6) & 0x3f);
+				out[pos++] = 0x80 | (c & 0x3f);
+			}
+		}
+		return pos === cap ? out : out.subarray(0, pos);
+	}
 	g.TextEncoder = class TextEncoder {
 		constructor() {
 			this.encoding = 'utf-8';
 		}
 		encode(input = '') {
 			const s = input === undefined ? '' : String(input);
-			const out = [];
-			for (let i = 0; i < s.length; i++) {
-				let c = s.charCodeAt(i);
-				if (c >= 0xd800 && c <= 0xdbff) {
-					if (i + 1 < s.length) {
-						const d = s.charCodeAt(i + 1);
-						if (d >= 0xdc00 && d <= 0xdfff) {
-							c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
-							i++;
-						} else {
-							c = 0xfffd;
-						}
-					} else {
-						c = 0xfffd;
-					}
-				} else if (c >= 0xdc00 && c <= 0xdfff) {
-					c = 0xfffd;
-				}
-				if (c < 0x80) out.push(c);
-				else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
-				else if (c < 0x10000)
-					out.push(
-						0xe0 | (c >> 12),
-						0x80 | ((c >> 6) & 0x3f),
-						0x80 | (c & 0x3f),
-					);
-				else
-					out.push(
-						0xf0 | (c >> 18),
-						0x80 | ((c >> 12) & 0x3f),
-						0x80 | ((c >> 6) & 0x3f),
-						0x80 | (c & 0x3f),
-					);
-			}
-			return new Uint8Array(out);
+			const u8 = encodeUtf8(s);
+			return u8.byteOffset === 0 && u8.buffer.byteLength === u8.byteLength
+				? u8
+				: u8.slice();
 		}
 		encodeInto(source, dest) {
 			if (!(dest instanceof Uint8Array)) {
@@ -2763,13 +2798,61 @@
 		}
 		return v >>> 0;
 	}
-	function writeVarUint(v, out) {
+	const WIRE_F64_BUF = new ArrayBuffer(8);
+	const WIRE_F64_DV = new DataView(WIRE_F64_BUF);
+	const WIRE_F64_U8 = new Uint8Array(WIRE_F64_BUF);
+
+	function createWireWriter() {
+		return {
+			chunks: [],
+			cur: new Uint8Array(256),
+			start: 0,
+			pos: 0,
+			total: 0,
+		};
+	}
+	function wireFlushCur(w) {
+		if (w.pos > w.start) {
+			w.chunks.push(w.cur.subarray(w.start, w.pos));
+			w.total += w.pos - w.start;
+			w.start = w.pos;
+		}
+	}
+	function wireEnsure(w, n) {
+		if (w.pos + n <= w.cur.length) return;
+		wireFlushCur(w);
+		const nextCap = n > 256 ? n : Math.min(w.cur.length * 2, 4096);
+		w.cur = new Uint8Array(nextCap);
+		w.start = 0;
+		w.pos = 0;
+	}
+	function wirePushByte(w, b) {
+		if (w.pos >= w.cur.length) wireEnsure(w, 1);
+		w.cur[w.pos++] = b;
+	}
+	function wirePushBytes(w, u8) {
+		const n = u8.length;
+		if (n === 0) return;
+		if (n <= 256 && w.pos + n <= w.cur.length) {
+			w.cur.set(u8, w.pos);
+			w.pos += n;
+			return;
+		}
+		wireFlushCur(w);
+		w.chunks.push(u8);
+		w.total += n;
+	}
+	function writeVarUint(v, w) {
 		let n = v >>> 0;
+		if (w.pos + 5 > w.cur.length) wireEnsure(w, 5);
+		const cur = w.cur;
+		let p = w.pos;
 		while (n >= 0x80) {
-			out.push((n & 0x7f) | 0x80);
+			cur[p++] = (n & 0x7f) | 0x80;
 			n >>>= 7;
 		}
-		out.push(n);
+		cur[p++] = n;
+		w.pos = p;
 	}
 	function decodeVal(u8, dv, st, table) {
 		const tag = u8[st.o++];
@@ -2829,89 +2912,95 @@
 		return undefined;
 	}
 
-	function encodeStr(str, out, table) {
+	function encodeStr(str, w, table) {
 		const prev = table.get(str);
 		if (prev !== undefined) {
-			out.push(7);
-			writeVarUint(prev, out);
+			wirePushByte(w, 7);
+			writeVarUint(prev, w);
 			return;
 		}
 		if (str.length <= 256) table.set(str, table.size);
-		const sb = enc.encode(str);
-		out.push(6);
-		writeVarUint(sb.length, out);
-		for (let i = 0; i < sb.length; i++) out.push(sb[i]);
+		const sb = encodeUtf8(str);
+		wirePushByte(w, 6);
+		writeVarUint(sb.length, w);
+		wirePushBytes(w, sb);
 	}
 
-	function encodeVal(val, out, table) {
+	function encodeVal(val, w, table) {
 		if (val === undefined) {
-			out.push(0);
+			wirePushByte(w, 0);
 			return;
 		}
 		if (val === null) {
-			out.push(1);
+			wirePushByte(w, 1);
 			return;
 		}
 		const t = typeof val;
 		if (t === 'boolean') {
-			out.push(val ? 3 : 2);
+			wirePushByte(w, val ? 3 : 2);
 			return;
 		}
 		if (t === 'number') {
 			if (Number.isInteger(val) && val >= -2147483648 && val <= 2147483647) {
-				out.push(4);
-				writeVarUint((val << 1) ^ (val >> 31), out);
+				wirePushByte(w, 4);
+				writeVarUint((val << 1) ^ (val >> 31), w);
 			} else {
-				out.push(5);
-				const b = new Uint8Array(8);
-				new DataView(b.buffer).setFloat64(0, val, true);
-				for (let i = 0; i < 8; i++) out.push(b[i]);
+				WIRE_F64_DV.setFloat64(0, val, true);
+				wireEnsure(w, 9);
+				w.cur[w.pos++] = 5;
+				w.cur.set(WIRE_F64_U8, w.pos);
+				w.pos += 8;
 			}
 			return;
 		}
 		if (t === 'string') {
-			encodeStr(val, out, table);
+			encodeStr(val, w, table);
 			return;
 		}
 		if (val instanceof ArrayBuffer) {
 			const u8 = new Uint8Array(val);
-			out.push(8);
-			writeVarUint(u8.length, out);
-			for (let i = 0; i < u8.length; i++) out.push(u8[i]);
+			wirePushByte(w, 8);
+			writeVarUint(u8.length, w);
+			wirePushBytes(w, u8);
 			return;
 		}
 		if (ArrayBuffer.isView(val)) {
 			const u8 = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
-			out.push(8);
-			writeVarUint(u8.length, out);
-			for (let i = 0; i < u8.length; i++) out.push(u8[i]);
+			wirePushByte(w, 8);
+			writeVarUint(u8.length, w);
+			wirePushBytes(w, u8);
 			return;
 		}
 		if (isArrayLikeByteView(val)) {
-			out.push(8);
-			writeVarUint(val.length, out);
-			for (let i = 0; i < val.length; i++) out.push(val[i] & 0xff);
+			const n = val.length >>> 0;
+			wirePushByte(w, 8);
+			writeVarUint(n, w);
+			const copy = new Uint8Array(n);
+			for (let i = 0; i < n; i++) copy[i] = val[i] & 0xff;
+			wirePushBytes(w, copy);
 			return;
 		}
 		if (Array.isArray(val)) {
-			out.push(9);
-			writeVarUint(val.length, out);
-			for (let i = 0; i < val.length; i++) encodeVal(val[i], out, table);
+			wirePushByte(w, 9);
+			writeVarUint(val.length, w);
+			for (let i = 0; i < val.length; i++) encodeVal(val[i], w, table);
 			return;
 		}
 		const entries = Object.entries(val);
-		out.push(10);
-		writeVarUint(entries.length, out);
+		wirePushByte(w, 10);
+		writeVarUint(entries.length, w);
 		for (const [k, v] of entries) {
-			encodeStr(k, out, table);
-			encodeVal(v, out, table);
+			encodeStr(k, w, table);
+			encodeVal(v, w, table);
 		}
 	}
 
 	function encodeWire(opcode, payload, seq = 0) {
-		const body = [];
-		if (payload !== undefined) encodeVal(payload, body, new Map());
-		const buf = new Uint8Array(12 + body.length);
+		const w = createWireWriter();
+		if (payload !== undefined) encodeVal(payload, w, new Map());
+		wireFlushCur(w);
+		const bodyLen = w.total;
+		const buf = new Uint8Array(12 + bodyLen);
 		buf[0] = WIRE_MAGIC_0;
 		buf[1] = WIRE_MAGIC_1;
 		buf[2] = 1;
@@ -2920,8 +3009,14 @@
 		buf[5] = 0;
 		const dv = new DataView(buf.buffer);
 		dv.setUint16(6, seq & 0xffff, true);
-		dv.setUint32(8, body.length, true);
-		for (let i = 0; i < body.length; i++) buf[12 + i] = body[i];
+		dv.setUint32(8, bodyLen, true);
+		let off = 12;
+		const chunks = w.chunks;
+		for (let i = 0; i < chunks.length; i++) {
+			const c = chunks[i];
+			buf.set(c, off);
+			off += c.length;
+		}
 		return buf;
 	}
 
