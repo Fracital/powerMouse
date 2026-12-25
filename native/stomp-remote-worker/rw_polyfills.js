@@ -22,7 +22,7 @@
 		if (ArrayBuffer.isView(input)) {
 			return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
 		}
-		if (isArrayLikeByteView(input)) {
+		if (Array.isArray(input) || isArrayLikeByteView(input)) {
 			const out = new Uint8Array(input.length);
 			for (let i = 0; i < input.length; i++) out[i] = input[i] & 0xff;
 			return out;
@@ -1107,6 +1107,23 @@
 				? hash.toUpperCase()
 				: String((hash && hash.name) || 'SHA-256').toUpperCase();
 		}
+		function b64UrlToU8(str) {
+			let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
+			while (b64.length % 4 !== 0) b64 += '=';
+			const bin = g.atob(b64);
+			const bytes = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+			return bytes;
+		}
+		function u8ToB64Url(u8) {
+			let bin = '';
+			for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+			return g
+				.btoa(bin)
+				.replace(/\+/g, '-')
+				.replace(/\//g, '_')
+				.replace(/=+$/, '');
+		}
 		class CryptoKey {
 			constructor(type, extractable, algorithm, usages, rawBytes) {
 				this.type = type;
@@ -1116,305 +1133,620 @@
 				this._raw = rawBytes ? toU8(rawBytes).slice() : new Uint8Array(0);
 			}
 		}
+		function u8ToArr(u8) {
+			const n = u8 ? u8.length : 0;
+			const out = new Array(n);
+			for (let i = 0; i < n; i++) out[i] = u8[i];
+			return out;
+		}
+		function runSubtle(fn) {
+			try {
+				return Promise.resolve(fn());
+			} catch (err) {
+				return Promise.reject(err);
+			}
+		}
 		class SubtleCrypto {
-			async digest(algorithm, data) {
-				const out = __rw_crypto_digest(normAlgName(algorithm), toU8(data));
-				return out.slice().buffer;
+			digest(algorithm, data) {
+				return runSubtle(() => {
+					const out = __rw_crypto_digest(normAlgName(algorithm), toU8(data));
+					return toU8(out).slice().buffer;
+				});
 			}
-			async importKey(format, keyData, algorithm, extractable, keyUsages) {
-				const algName = normAlgName(algorithm);
-				const algObj =
-					typeof algorithm === 'string'
-						? { name: algName }
-						: { ...algorithm, name: algName };
-				if (format === 'raw') {
-					return new CryptoKey(
-						'secret',
-						extractable,
-						algObj,
-						keyUsages,
-						toU8(keyData),
-					);
-				}
-				if (format === 'jwk' && keyData && typeof keyData.k === 'string') {
-					const b64 = keyData.k.replace(/-/g, '+').replace(/_/g, '/');
-					const bin = g.atob(b64);
-					const bytes = new Uint8Array(bin.length);
-					for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-					return new CryptoKey('secret', extractable, algObj, keyUsages, bytes);
-				}
-				if (format === 'spki') {
-					return new CryptoKey(
-						'public',
-						extractable,
-						algObj,
-						keyUsages,
-						toU8(keyData),
-					);
-				}
-				if (format === 'pkcs8') {
-					return new CryptoKey(
-						'private',
-						extractable,
-						algObj,
-						keyUsages,
-						toU8(keyData),
-					);
-				}
-				throw new g.DOMException(
-					`Unsupported key format: ${format}`,
-					'NotSupportedError',
-				);
-			}
-			async exportKey(format, key) {
-				if (!key || !key.extractable) {
-					throw new g.DOMException(
-						'Key is not extractable',
-						'InvalidAccessError',
-					);
-				}
-				if (format === 'raw') return key._raw.slice().buffer;
-				if (format === 'spki' && key.type === 'public') {
-					return key._raw.slice().buffer;
-				}
-				if (format === 'pkcs8' && key.type === 'private') {
-					return key._raw.slice().buffer;
-				}
-				if (format === 'jwk') {
-					let bin = '';
-					for (let i = 0; i < key._raw.length; i++)
-						bin += String.fromCharCode(key._raw[i]);
-					return {
-						kty: 'oct',
-						k: g
-							.btoa(bin)
-							.replace(/\+/g, '-')
-							.replace(/\//g, '_')
-							.replace(/=+$/, ''),
-						ext: true,
-						key_ops: key.usages,
-					};
-				}
-				throw new g.DOMException(
-					`Unsupported export format: ${format}`,
-					'NotSupportedError',
-				);
-			}
-			async generateKey(algorithm, extractable, keyUsages) {
-				const algName = normAlgName(algorithm);
-				if (
-					algName === 'RSA-OAEP' ||
-					algName === 'RSASSA-PKCS1-V1_5' ||
-					algName === 'RSA-PSS'
-				) {
-					if (typeof __rw_crypto_rsa_keygen !== 'function') {
-						throw new g.DOMException(
-							`Unsupported generateKey algorithm: ${algName}`,
-							'NotSupportedError',
-						);
-					}
-					const modulusLength =
-						(algorithm && Number(algorithm.modulusLength)) || 2048;
-					const peBytes =
-						algorithm && algorithm.publicExponent
-							? toU8(algorithm.publicExponent)
-							: new Uint8Array([1, 0, 1]);
-					let pubExpNum = 0;
-					for (let i = 0; i < peBytes.length; i++) {
-						pubExpNum = pubExpNum * 256 + peBytes[i];
-					}
-					if (!pubExpNum) pubExpNum = 65537;
-					const hashName = normHashName(algorithm && algorithm.hash);
-					const pair = __rw_crypto_rsa_keygen(modulusLength, pubExpNum);
-					if (!pair || !pair.spki || !pair.pkcs8) {
-						throw new g.DOMException(
-							`RSA key generation failed for ${algName}`,
-							'OperationError',
-						);
-					}
-					const algObj = {
-						name: algName,
-						modulusLength,
-						publicExponent: peBytes.slice(),
-						hash: { name: hashName },
-					};
-					const usages = Array.isArray(keyUsages) ? keyUsages : [];
-					const pubUsages = usages.filter(
-						(u) => u === 'encrypt' || u === 'wrapKey' || u === 'verify',
-					);
-					const privUsages = usages.filter(
-						(u) => u === 'decrypt' || u === 'unwrapKey' || u === 'sign',
-					);
-					return {
-						publicKey: new CryptoKey(
-							'public',
-							true,
+			importKey(format, keyData, algorithm, extractable, keyUsages) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					const algObj =
+						typeof algorithm === 'string'
+							? { name: algName }
+							: { ...algorithm, name: algName };
+					if (format === 'raw') {
+						return new CryptoKey(
+							'secret',
+							extractable,
 							algObj,
-							pubUsages,
-							toU8(pair.spki),
-						),
-						privateKey: new CryptoKey(
+							keyUsages,
+							toU8(keyData),
+						);
+					}
+					if (format === 'jwk' && keyData && typeof keyData === 'object') {
+						if (keyData.kty === 'oct' && typeof keyData.k === 'string') {
+							return new CryptoKey(
+								'secret',
+								extractable,
+								algObj,
+								keyUsages,
+								b64UrlToU8(keyData.k),
+							);
+						}
+						if (
+							keyData.kty === 'EC' &&
+							typeof __rw_crypto_jwk_import === 'function'
+						) {
+							const crv = String(
+								keyData.crv || (algorithm && algorithm.namedCurve) || 'P-256',
+							);
+							const bx = u8ToArr(b64UrlToU8(keyData.x));
+							const by = u8ToArr(b64UrlToU8(keyData.y));
+							const hasD = typeof keyData.d === 'string' && keyData.d.length > 0;
+							const bd = hasD ? u8ToArr(b64UrlToU8(keyData.d)) : null;
+							const der = __rw_crypto_jwk_import('EC', crv, bx, by, bd);
+							if (!der) {
+								throw new g.DOMException('EC JWK import failed', 'DataError');
+							}
+							return new CryptoKey(
+								hasD ? 'private' : 'public',
+								extractable,
+								{ ...algObj, namedCurve: crv },
+								keyUsages,
+								toU8(der),
+							);
+						}
+						if (
+							keyData.kty === 'RSA' &&
+							typeof __rw_crypto_jwk_import === 'function'
+						) {
+							const bn = u8ToArr(b64UrlToU8(keyData.n));
+							const be = u8ToArr(b64UrlToU8(keyData.e));
+							const hasD = typeof keyData.d === 'string' && keyData.d.length > 0;
+							const der = hasD
+								? __rw_crypto_jwk_import(
+										'RSA',
+										'',
+										bn,
+										be,
+										u8ToArr(b64UrlToU8(keyData.d)),
+										keyData.p ? u8ToArr(b64UrlToU8(keyData.p)) : [],
+										keyData.q ? u8ToArr(b64UrlToU8(keyData.q)) : [],
+										keyData.dp ? u8ToArr(b64UrlToU8(keyData.dp)) : [],
+										keyData.dq ? u8ToArr(b64UrlToU8(keyData.dq)) : [],
+										keyData.qi ? u8ToArr(b64UrlToU8(keyData.qi)) : [],
+									)
+								: __rw_crypto_jwk_import('RSA', '', bn, be);
+							if (!der) {
+								throw new g.DOMException('RSA JWK import failed', 'DataError');
+							}
+							return new CryptoKey(
+								hasD ? 'private' : 'public',
+								extractable,
+								algObj,
+								keyUsages,
+								toU8(der),
+							);
+						}
+					}
+					if (format === 'spki') {
+						return new CryptoKey(
+							'public',
+							extractable,
+							algObj,
+							keyUsages,
+							toU8(keyData),
+						);
+					}
+					if (format === 'pkcs8') {
+						return new CryptoKey(
 							'private',
 							extractable,
 							algObj,
-							privUsages,
-							toU8(pair.pkcs8),
-						),
-					};
-				}
-				const lenBytes =
-					algorithm && algorithm.length
-						? Math.ceil(Number(algorithm.length) / 8)
-						: 32;
-				const raw = new Uint8Array(lenBytes);
-				g.crypto.getRandomValues(raw);
-				const algObj =
-					typeof algorithm === 'string'
-						? { name: algName }
-						: { ...algorithm, name: algName };
-				return new CryptoKey('secret', extractable, algObj, keyUsages, raw);
-			}
-			async encrypt(algorithm, key, data) {
-				const algName = normAlgName(algorithm);
-				if (algName === 'RSA-OAEP') {
-					if (typeof __rw_crypto_rsa_oaep_encrypt !== 'function') {
-						throw new g.DOMException(
-							'RSA-OAEP encrypt unavailable',
-							'NotSupportedError',
+							keyUsages,
+							toU8(keyData),
 						);
 					}
-					const hash = normHashName(key && key.algorithm && key.algorithm.hash);
-					const label =
-						algorithm && algorithm.label
-							? toU8(algorithm.label)
-							: new Uint8Array(0);
-					const out = __rw_crypto_rsa_oaep_encrypt(
-						hash,
-						Array.from(key._raw),
-						Array.from(toU8(data)),
-						Array.from(label),
+					throw new g.DOMException(
+						`Unsupported key format: ${format}`,
+						'NotSupportedError',
 					);
-					if (!out) {
-						throw new g.DOMException(
-							'RSA-OAEP encrypt failed',
-							'OperationError',
-						);
-					}
-					return toU8(out).slice().buffer;
-				}
-				throw new g.DOMException(
-					`Unsupported encrypt algorithm: ${algName}`,
-					'NotSupportedError',
-				);
+				});
 			}
-			async decrypt(algorithm, key, data) {
-				const algName = normAlgName(algorithm);
-				if (algName === 'RSA-OAEP') {
-					if (typeof __rw_crypto_rsa_oaep_decrypt !== 'function') {
+			exportKey(format, key) {
+				return runSubtle(() => {
+					if (!key || !key.extractable) {
 						throw new g.DOMException(
-							'RSA-OAEP decrypt unavailable',
-							'NotSupportedError',
+							'Key is not extractable',
+							'InvalidAccessError',
 						);
 					}
-					const hash = normHashName(key && key.algorithm && key.algorithm.hash);
-					const label =
-						algorithm && algorithm.label
-							? toU8(algorithm.label)
-							: new Uint8Array(0);
-					const out = __rw_crypto_rsa_oaep_decrypt(
-						hash,
-						Array.from(key._raw),
-						Array.from(toU8(data)),
-						Array.from(label),
+					if (format === 'raw') return key._raw.slice().buffer;
+					if (format === 'spki' && key.type === 'public') {
+						return key._raw.slice().buffer;
+					}
+					if (format === 'pkcs8' && key.type === 'private') {
+						return key._raw.slice().buffer;
+					}
+					if (format === 'jwk') {
+						if (
+							(key.type === 'public' || key.type === 'private') &&
+							typeof __rw_crypto_jwk_export === 'function'
+						) {
+							const raw = __rw_crypto_jwk_export(
+								key.type === 'private',
+								u8ToArr(key._raw),
+							);
+							if (!raw || !raw.kty) {
+								throw new g.DOMException('JWK export failed', 'OperationError');
+							}
+							const out = { kty: raw.kty, ext: true, key_ops: key.usages };
+							if (raw.kty === 'EC') {
+								out.crv = raw.crv;
+								out.x = u8ToB64Url(toU8(raw.x));
+								out.y = u8ToB64Url(toU8(raw.y));
+								if (raw.d) out.d = u8ToB64Url(toU8(raw.d));
+							} else if (raw.kty === 'RSA') {
+								for (const f of ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi']) {
+									if (raw[f]) out[f] = u8ToB64Url(toU8(raw[f]));
+								}
+							}
+							return out;
+						}
+						return {
+							kty: 'oct',
+							k: u8ToB64Url(key._raw),
+							ext: true,
+							key_ops: key.usages,
+						};
+					}
+					throw new g.DOMException(
+						`Unsupported export format: ${format}`,
+						'NotSupportedError',
 					);
-					if (!out) {
-						throw new g.DOMException(
-							'RSA-OAEP decrypt failed',
-							'OperationError',
-						);
-					}
-					return toU8(out).slice().buffer;
-				}
-				throw new g.DOMException(
-					`Unsupported decrypt algorithm: ${algName}`,
-					'NotSupportedError',
-				);
+				});
 			}
-			async sign(algorithm, key, data) {
-				const algName = normAlgName(algorithm);
-				if (algName !== 'HMAC') {
+			generateKey(algorithm, extractable, keyUsages) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					if (algName === 'ECDSA' || algName === 'ECDH') {
+						if (typeof __rw_crypto_ec_keygen !== 'function') {
+							throw new g.DOMException(
+								`Unsupported generateKey algorithm: ${algName}`,
+								'NotSupportedError',
+							);
+						}
+						const namedCurve = String(
+							(algorithm && algorithm.namedCurve) || 'P-256',
+						);
+						const pair = __rw_crypto_ec_keygen(namedCurve);
+						if (!pair || !pair.spki || !pair.pkcs8) {
+							throw new g.DOMException(
+								`EC key generation failed for ${namedCurve}`,
+								'OperationError',
+							);
+						}
+						const algObj = { name: algName, namedCurve };
+						const usages = Array.isArray(keyUsages) ? keyUsages : [];
+						const pubUsages = usages.filter((u) => u === 'verify');
+						const privUsages = usages.filter(
+							(u) => u === 'sign' || u === 'deriveKey' || u === 'deriveBits',
+						);
+						return {
+							publicKey: new CryptoKey(
+								'public',
+								true,
+								algObj,
+								pubUsages,
+								toU8(pair.spki),
+							),
+							privateKey: new CryptoKey(
+								'private',
+								extractable,
+								algObj,
+								privUsages,
+								toU8(pair.pkcs8),
+							),
+						};
+					}
+					if (
+						algName === 'RSA-OAEP' ||
+						algName === 'RSASSA-PKCS1-V1_5' ||
+						algName === 'RSA-PSS'
+					) {
+						if (typeof __rw_crypto_rsa_keygen !== 'function') {
+							throw new g.DOMException(
+								`Unsupported generateKey algorithm: ${algName}`,
+								'NotSupportedError',
+							);
+						}
+						const modulusLength =
+							(algorithm && Number(algorithm.modulusLength)) || 2048;
+						const peBytes =
+							algorithm && algorithm.publicExponent
+								? toU8(algorithm.publicExponent)
+								: new Uint8Array([1, 0, 1]);
+						let pubExpNum = 0;
+						for (let i = 0; i < peBytes.length; i++) {
+							pubExpNum = pubExpNum * 256 + peBytes[i];
+						}
+						if (!pubExpNum) pubExpNum = 65537;
+						const hashName = normHashName(algorithm && algorithm.hash);
+						const pair = __rw_crypto_rsa_keygen(modulusLength, pubExpNum);
+						if (!pair || !pair.spki || !pair.pkcs8) {
+							throw new g.DOMException(
+								`RSA key generation failed for ${algName}`,
+								'OperationError',
+							);
+						}
+						const algObj = {
+							name: algName,
+							modulusLength,
+							publicExponent: peBytes.slice(),
+							hash: { name: hashName },
+						};
+						const usages = Array.isArray(keyUsages) ? keyUsages : [];
+						const pubUsages = usages.filter(
+							(u) => u === 'encrypt' || u === 'wrapKey' || u === 'verify',
+						);
+						const privUsages = usages.filter(
+							(u) => u === 'decrypt' || u === 'unwrapKey' || u === 'sign',
+						);
+						return {
+							publicKey: new CryptoKey(
+								'public',
+								true,
+								algObj,
+								pubUsages,
+								toU8(pair.spki),
+							),
+							privateKey: new CryptoKey(
+								'private',
+								extractable,
+								algObj,
+								privUsages,
+								toU8(pair.pkcs8),
+							),
+						};
+					}
+					const lenBytes =
+						algorithm && algorithm.length
+							? Math.ceil(Number(algorithm.length) / 8)
+							: 32;
+					const raw = new Uint8Array(lenBytes);
+					g.crypto.getRandomValues(raw);
+					const algObj =
+						typeof algorithm === 'string'
+							? { name: algName }
+							: { ...algorithm, name: algName };
+					return new CryptoKey('secret', extractable, algObj, keyUsages, raw);
+				});
+			}
+			encrypt(algorithm, key, data) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					if (
+						algName === 'AES-GCM' ||
+						algName === 'AES-CBC' ||
+						algName === 'AES-CTR'
+					) {
+						if (typeof __rw_crypto_aes_crypt !== 'function') {
+							throw new g.DOMException(
+								`${algName} encrypt unavailable`,
+								'NotSupportedError',
+							);
+						}
+						const iv = toU8(
+							algName === 'AES-CTR' ? algorithm.counter : algorithm.iv,
+						);
+						const aad =
+							algName === 'AES-GCM' && algorithm.additionalData
+								? u8ToArr(toU8(algorithm.additionalData))
+								: null;
+						const tagBits =
+							algName === 'AES-GCM' && algorithm.tagLength
+								? Number(algorithm.tagLength)
+								: 128;
+						const out = __rw_crypto_aes_crypt(
+							algName,
+							false,
+							u8ToArr(key._raw),
+							u8ToArr(iv),
+							u8ToArr(toU8(data)),
+							aad,
+							tagBits,
+						);
+						if (!out) {
+							throw new g.DOMException(
+								`${algName} encrypt failed`,
+								'OperationError',
+							);
+						}
+						return toU8(out).slice().buffer;
+					}
+					if (algName === 'RSA-OAEP') {
+						if (typeof __rw_crypto_rsa_oaep_encrypt !== 'function') {
+							throw new g.DOMException(
+								'RSA-OAEP encrypt unavailable',
+								'NotSupportedError',
+							);
+						}
+						const hash = normHashName(key && key.algorithm && key.algorithm.hash);
+						const label =
+							algorithm && algorithm.label
+								? toU8(algorithm.label)
+								: new Uint8Array(0);
+						const out = __rw_crypto_rsa_oaep_encrypt(
+							hash,
+							u8ToArr(key._raw),
+							u8ToArr(toU8(data)),
+							u8ToArr(label),
+						);
+						if (!out) {
+							throw new g.DOMException(
+								'RSA-OAEP encrypt failed',
+								'OperationError',
+							);
+						}
+						return toU8(out).slice().buffer;
+					}
+					throw new g.DOMException(
+						`Unsupported encrypt algorithm: ${algName}`,
+						'NotSupportedError',
+					);
+				});
+			}
+			decrypt(algorithm, key, data) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					if (
+						algName === 'AES-GCM' ||
+						algName === 'AES-CBC' ||
+						algName === 'AES-CTR'
+					) {
+						if (typeof __rw_crypto_aes_crypt !== 'function') {
+							throw new g.DOMException(
+								`${algName} decrypt unavailable`,
+								'NotSupportedError',
+							);
+						}
+						const iv = toU8(
+							algName === 'AES-CTR' ? algorithm.counter : algorithm.iv,
+						);
+						const aad =
+							algName === 'AES-GCM' && algorithm.additionalData
+								? u8ToArr(toU8(algorithm.additionalData))
+								: null;
+						const tagBits =
+							algName === 'AES-GCM' && algorithm.tagLength
+								? Number(algorithm.tagLength)
+								: 128;
+						const out = __rw_crypto_aes_crypt(
+							algName,
+							true,
+							u8ToArr(key._raw),
+							u8ToArr(iv),
+							u8ToArr(toU8(data)),
+							aad,
+							tagBits,
+						);
+						if (!out) {
+							throw new g.DOMException(
+								`${algName} decrypt failed`,
+								'OperationError',
+							);
+						}
+						return toU8(out).slice().buffer;
+					}
+					if (algName === 'RSA-OAEP') {
+						if (typeof __rw_crypto_rsa_oaep_decrypt !== 'function') {
+							throw new g.DOMException(
+								'RSA-OAEP decrypt unavailable',
+								'NotSupportedError',
+							);
+						}
+						const hash = normHashName(key && key.algorithm && key.algorithm.hash);
+						const label =
+							algorithm && algorithm.label
+								? toU8(algorithm.label)
+								: new Uint8Array(0);
+						const out = __rw_crypto_rsa_oaep_decrypt(
+							hash,
+							u8ToArr(key._raw),
+							u8ToArr(toU8(data)),
+							u8ToArr(label),
+						);
+						if (!out) {
+							throw new g.DOMException(
+								'RSA-OAEP decrypt failed',
+								'OperationError',
+							);
+						}
+						return toU8(out).slice().buffer;
+					}
+					throw new g.DOMException(
+						`Unsupported decrypt algorithm: ${algName}`,
+						'NotSupportedError',
+					);
+				});
+			}
+			sign(algorithm, key, data) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					if (algName === 'HMAC') {
+						const hash = normHashName(key.algorithm.hash);
+						const mac = __rw_crypto_hmac(hash, key._raw, toU8(data));
+						return toU8(mac).slice().buffer;
+					}
+					if (
+						(algName === 'ECDSA' ||
+							algName === 'RSASSA-PKCS1-V1_5' ||
+							algName === 'RSA-PSS') &&
+						typeof __rw_crypto_sign === 'function'
+					) {
+						const hash = normHashName(
+							(algorithm && algorithm.hash) || (key.algorithm && key.algorithm.hash),
+						);
+						const saltLen =
+							algName === 'RSA-PSS' &&
+							algorithm &&
+							algorithm.saltLength !== undefined
+								? Number(algorithm.saltLength)
+								: 32;
+						const out = __rw_crypto_sign(
+							algName,
+							hash,
+							u8ToArr(key._raw),
+							u8ToArr(toU8(data)),
+							saltLen,
+						);
+						if (!out) {
+							throw new g.DOMException(
+								`${algName} sign failed`,
+								'OperationError',
+							);
+						}
+						return toU8(out).slice().buffer;
+					}
 					throw new g.DOMException(
 						`Unsupported sign algorithm: ${algName}`,
 						'NotSupportedError',
 					);
-				}
-				const hash = normHashName(key.algorithm.hash);
-				const mac = __rw_crypto_hmac(hash, key._raw, toU8(data));
-				return mac.slice().buffer;
+				});
 			}
-			async verify(algorithm, key, signature, data) {
-				const expected = new Uint8Array(await this.sign(algorithm, key, data));
-				const actual = toU8(signature);
-				if (expected.length !== actual.length) return false;
-				let diff = 0;
-				for (let i = 0; i < expected.length; i++)
-					diff |= expected[i] ^ actual[i];
-				return diff === 0;
-			}
-			async deriveBits(algorithm, baseKey, length) {
-				const algName = normAlgName(algorithm);
-				const outLen = Math.ceil((Number(length) || 0) / 8);
-				if (algName === 'HKDF') {
-					const hash = normHashName(algorithm.hash);
-					const salt = algorithm.salt
-						? toU8(algorithm.salt)
-						: new Uint8Array(32);
-					const info = algorithm.info
-						? toU8(algorithm.info)
-						: new Uint8Array(0);
-					const prk = __rw_crypto_hmac(hash, salt, baseKey._raw);
-					const blocks = [];
-					let total = 0;
-					let prev = new Uint8Array(0);
-					let counter = 1;
-					while (total < outLen) {
-						const input = new Uint8Array(prev.length + info.length + 1);
-						input.set(prev, 0);
-						input.set(info, prev.length);
-						input[prev.length + info.length] = counter++;
-						prev = __rw_crypto_hmac(hash, prk, input);
-						blocks.push(prev);
-						total += prev.length;
+			verify(algorithm, key, signature, data) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					if (algName === 'HMAC') {
+						const hash = normHashName(key.algorithm.hash);
+						const expected = toU8(__rw_crypto_hmac(hash, key._raw, toU8(data)));
+						const actual = toU8(signature);
+						if (expected.length !== actual.length) return false;
+						let diff = 0;
+						for (let i = 0; i < expected.length; i++)
+							diff |= expected[i] ^ actual[i];
+						return diff === 0;
 					}
-					return concatU8(blocks).slice(0, outLen).buffer;
-				}
-				if (algName === 'PBKDF2') {
-					const hash = normHashName(algorithm.hash);
-					const salt = toU8(algorithm.salt);
-					const iters = Math.max(1, Number(algorithm.iterations) || 1);
-					const hLen = __rw_crypto_digest(hash, new Uint8Array(0)).length;
-					const blocks = [];
-					const numBlocks = Math.ceil(outLen / hLen);
-					for (let b = 1; b <= numBlocks; b++) {
-						const sb = new Uint8Array(salt.length + 4);
-						sb.set(salt, 0);
-						new DataView(sb.buffer).setUint32(salt.length, b, false);
-						let u = __rw_crypto_hmac(hash, baseKey._raw, sb);
-						const t = u.slice();
-						for (let i = 1; i < iters; i++) {
-							u = __rw_crypto_hmac(hash, baseKey._raw, u);
-							for (let j = 0; j < t.length; j++) t[j] ^= u[j];
+					if (
+						(algName === 'ECDSA' ||
+							algName === 'RSASSA-PKCS1-V1_5' ||
+							algName === 'RSA-PSS') &&
+						typeof __rw_crypto_verify === 'function'
+					) {
+						const hash = normHashName(
+							(algorithm && algorithm.hash) || (key.algorithm && key.algorithm.hash),
+						);
+						const saltLen =
+							algName === 'RSA-PSS' &&
+							algorithm &&
+							algorithm.saltLength !== undefined
+								? Number(algorithm.saltLength)
+								: 32;
+						return Boolean(
+							__rw_crypto_verify(
+								algName,
+								hash,
+								u8ToArr(key._raw),
+								u8ToArr(toU8(signature)),
+								u8ToArr(toU8(data)),
+								saltLen,
+							),
+						);
+					}
+					throw new g.DOMException(
+						`Unsupported verify algorithm: ${algName}`,
+						'NotSupportedError',
+					);
+				});
+			}
+			deriveBits(algorithm, baseKey, length) {
+				return runSubtle(() => {
+					const algName = normAlgName(algorithm);
+					const outLen = Math.ceil((Number(length) || 0) / 8);
+					if (algName === 'ECDH') {
+						if (typeof __rw_crypto_ecdh_derive !== 'function') {
+							throw new g.DOMException(
+								'ECDH deriveBits unavailable',
+								'NotSupportedError',
+							);
 						}
-						blocks.push(t);
+						const peer = algorithm && algorithm.public;
+						if (!peer || !peer._raw) {
+							throw new g.DOMException('ECDH requires public key', 'TypeError');
+						}
+						const secret = __rw_crypto_ecdh_derive(
+							u8ToArr(baseKey._raw),
+							u8ToArr(peer._raw),
+						);
+						if (!secret) {
+							throw new g.DOMException(
+								'ECDH deriveBits failed',
+								'OperationError',
+							);
+						}
+						const u8 = toU8(secret);
+						return (outLen > 0 ? u8.slice(0, outLen) : u8.slice()).buffer;
 					}
-					return concatU8(blocks).slice(0, outLen).buffer;
-				}
-				throw new g.DOMException(
-					`Unsupported deriveBits algorithm: ${algName}`,
-					'NotSupportedError',
-				);
+					if (algName === 'HKDF') {
+						const hash = normHashName(algorithm.hash);
+						const salt = algorithm.salt
+							? toU8(algorithm.salt)
+							: new Uint8Array(32);
+						const info = algorithm.info
+							? toU8(algorithm.info)
+							: new Uint8Array(0);
+						const prk = toU8(__rw_crypto_hmac(hash, salt, baseKey._raw));
+						const blocks = [];
+						let total = 0;
+						let prev = new Uint8Array(0);
+						let counter = 1;
+						while (total < outLen) {
+							const input = new Uint8Array(prev.length + info.length + 1);
+							input.set(prev, 0);
+							input.set(info, prev.length);
+							input[prev.length + info.length] = counter++;
+							prev = toU8(__rw_crypto_hmac(hash, prk, input));
+							blocks.push(prev);
+							total += prev.length;
+						}
+						return concatU8(blocks).slice(0, outLen).buffer;
+					}
+					if (algName === 'PBKDF2') {
+						const hash = normHashName(algorithm.hash);
+						const salt = toU8(algorithm.salt);
+						const iters = Math.max(1, Number(algorithm.iterations) || 1);
+						const hLen = toU8(
+							__rw_crypto_digest(hash, new Uint8Array(0)),
+						).length;
+						const blocks = [];
+						const numBlocks = Math.ceil(outLen / hLen);
+						for (let b = 1; b <= numBlocks; b++) {
+							const sb = new Uint8Array(salt.length + 4);
+							sb.set(salt, 0);
+							new DataView(sb.buffer).setUint32(salt.length, b, false);
+							let u = toU8(__rw_crypto_hmac(hash, baseKey._raw, sb));
+							const t = u.slice();
+							for (let i = 1; i < iters; i++) {
+								u = toU8(__rw_crypto_hmac(hash, baseKey._raw, u));
+								for (let j = 0; j < t.length; j++) t[j] ^= u[j];
+							}
+							blocks.push(t);
+						}
+						return concatU8(blocks).slice(0, outLen).buffer;
+					}
+					throw new g.DOMException(
+						`Unsupported deriveBits algorithm: ${algName}`,
+						'NotSupportedError',
+					);
+				});
 			}
-			async deriveKey(
+			deriveKey(
 				algorithm,
 				baseKey,
 				derivedKeyType,
@@ -1422,13 +1754,14 @@
 				keyUsages,
 			) {
 				const bitsLen = Number(derivedKeyType.length) || 256;
-				const bits = await this.deriveBits(algorithm, baseKey, bitsLen);
-				return this.importKey(
-					'raw',
-					bits,
-					derivedKeyType,
-					extractable,
-					keyUsages,
+				return this.deriveBits(algorithm, baseKey, bitsLen).then((bits) =>
+					this.importKey(
+						'raw',
+						bits,
+						derivedKeyType,
+						extractable,
+						keyUsages,
+					),
 				);
 			}
 		}

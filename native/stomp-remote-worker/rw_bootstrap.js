@@ -2330,6 +2330,11 @@
 			this.url = opts.url ?? '';
 			this.type = 'default';
 			this._bodyUsed = false;
+			this._stream = null;
+			this._liveStream =
+				opts._liveStream && typeof opts._liveStream === 'object'
+					? opts._liveStream
+					: null;
 			this._rawHeaders = Array.isArray(opts.headers)
 				? opts.headers
 				: opts.headers instanceof Headers
@@ -2362,6 +2367,23 @@
 											: body === null || body === undefined
 												? new Uint8Array(0)
 												: enc.encode(String(body));
+		}
+		get bodyUsed() {
+			return this._bodyUsed;
+		}
+		get body() {
+			if (this._liveStream) return this._liveStream;
+			if (!this._stream && typeof g.ReadableStream === 'function') {
+				const self = this;
+				this._stream = new g.ReadableStream({
+					start(controller) {
+						const bytes = self._consumeBody();
+						if (bytes && bytes.byteLength > 0) controller.enqueue(bytes);
+						controller.close();
+					},
+				});
+			}
+			return this._stream;
 		}
 		get _body() {
 			if (this._bodyId > 0) {
@@ -2423,6 +2445,11 @@
 		}
 		async json() {
 			return JSON.parse(this._consumeText());
+		}
+		async blob() {
+			const bytes = this._consumeBody();
+			const ct = this.headers.get('content-type') || '';
+			return new g.Blob([bytes], { type: ct });
 		}
 		clone() {
 			if (this._bodyUsed) {
@@ -2723,6 +2750,87 @@
 
 	let nextFetchId = 1;
 	const pendingFetches = new Map();
+	const activeStreams = new Map();
+	g.__rw_on_fetch_stream_start = (reqId, info) => {
+		const st = activeStreams.get(reqId);
+		if (!st) return;
+		st.started = true;
+		const finalUrl = (info && info.url) || st.url;
+		let ctrlRef = null;
+		const stream =
+			typeof g.ReadableStream === 'function'
+				? new g.ReadableStream({
+						start(controller) {
+							ctrlRef = controller;
+						},
+						cancel() {
+							activeStreams.delete(reqId);
+							if (typeof __rw_fetch_abort === 'function') {
+								try {
+									__rw_fetch_abort(reqId);
+								} catch {
+									// Ignore abort error.
+								}
+							}
+						},
+					})
+				: null;
+		st.controller = ctrlRef;
+		const resp = new Response(null, {
+			status: (info && info.status) || 200,
+			statusText: (info && info.statusText) || '',
+			url: finalUrl,
+			headers: (info && info.headers) || [],
+			_liveStream: stream,
+		});
+		persistResponseCookies(finalUrl, resp);
+		st.resolve(resp);
+	};
+	g.__rw_on_fetch_stream_chunk = (reqId, chunkId) => {
+		const st = activeStreams.get(reqId);
+		const bytes = chunkId > 0 ? __rw_take_staged_bytes(chunkId) : null;
+		if (!st || !st.controller || !bytes || bytes.byteLength === 0) return;
+		try {
+			st.controller.enqueue(bytes);
+		} catch {
+			// Stream already closed or errored.
+		}
+	};
+	g.__rw_on_fetch_stream_end = (reqId, rc, errMsg) => {
+		const st = activeStreams.get(reqId);
+		if (!st) return;
+		activeStreams.delete(reqId);
+		if (st.signal && st.onAbort) {
+			try {
+				st.signal.removeEventListener('abort', st.onAbort);
+			} catch {
+				// Ignore cleanup error.
+			}
+		}
+		if (!st.started) {
+			if (rc === -2) {
+				st.reject(new g.DOMException('The operation was aborted.', 'AbortError'));
+			} else {
+				st.reject(new TypeError(errMsg || 'Network stream failed'));
+			}
+			return;
+		}
+		if (st.controller) {
+			try {
+				if (rc === 0) {
+					st.controller.close();
+				} else if (rc === -2) {
+					st.controller.error(
+						new g.DOMException('The operation was aborted.', 'AbortError'),
+					);
+				} else {
+					st.controller.error(new TypeError(errMsg || 'Network stream error'));
+				}
+			} catch {
+				// Ignore close/error on already-closed controller.
+			}
+		}
+	};
 	g.__rw_on_fetch_done = (reqId, res) => {
 		const p = pendingFetches.get(reqId);
 		const bodyId =
@@ -2863,7 +2971,54 @@
 		const rawBody =
 			init.body !== undefined ? init.body : isReq ? input.body : undefined;
 		const bodyBytes = serializeFetchBody(rawBody, hdrs);
+		const signal = init.signal || (isReq ? input.signal : null) || null;
+		if (signal && signal.aborted) {
+			return Promise.reject(
+				new g.DOMException('The operation was aborted.', 'AbortError'),
+			);
+		}
 		const id = nextFetchId++;
+		const acceptHdr = String(hdrs.get('accept') || '').toLowerCase();
+		const wantsStream =
+			typeof __rw_fetch_stream === 'function' &&
+			(init._stream === true || acceptHdr.includes('text/event-stream'));
+		if (wantsStream) {
+			return new Promise((resolve, reject) => {
+				const st = {
+					resolve,
+					reject,
+					url,
+					started: false,
+					controller: null,
+					signal,
+					onAbort: null,
+				};
+				if (signal && typeof signal.addEventListener === 'function') {
+					st.onAbort = () => {
+						if (typeof __rw_fetch_abort === 'function') {
+							try {
+								__rw_fetch_abort(id);
+							} catch {
+								// Ignore abort error.
+							}
+						}
+					};
+					signal.addEventListener('abort', st.onAbort, { once: true });
+				}
+				activeStreams.set(id, st);
+				const ok = __rw_fetch_stream(
+					id,
+					url,
+					method,
+					JSON.stringify([...hdrs.entries()]),
+					bodyBytes ? Array.from(bodyBytes) : null,
+				);
+				if (!ok) {
+					activeStreams.delete(id);
+					reject(new TypeError('Failed to start streaming fetch'));
+				}
+			});
+		}
 		return new Promise((resolve, reject) => {
 			pendingFetches.set(id, { resolve, reject, url });
 			__rw_fetch_async(

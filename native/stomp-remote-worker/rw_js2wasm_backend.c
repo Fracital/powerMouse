@@ -7,8 +7,12 @@
 #include <errno.h>
 #include <malloc.h>
 #include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/param_build.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -38,7 +42,10 @@ __attribute__((weak)) int rw_render_set_canvas_pixels(rw_render_ctx *ctx,
 static const char *kCryptoShim =
     "(function(g){"
     "for(const name of ["
-    "\"__rw_crypto_rsa_keygen\",\"__rw_crypto_rsa_oaep_encrypt\",\"__rw_crypto_rsa_oaep_decrypt\""
+    "\"__rw_crypto_rsa_keygen\",\"__rw_crypto_rsa_oaep_encrypt\",\"__rw_crypto_rsa_oaep_decrypt\","
+    "\"__rw_crypto_aes_crypt\",\"__rw_crypto_ec_keygen\",\"__rw_crypto_sign\",\"__rw_crypto_verify\","
+    "\"__rw_crypto_ecdh_derive\",\"__rw_crypto_jwk_import\",\"__rw_crypto_jwk_export\","
+    "\"__rw_fetch_stream\",\"__rw_fetch_abort\""
     "]){"
     "const fn=function(...args){return __rw_call_n(name,args);};"
     "g[name]=fn;"
@@ -712,6 +719,21 @@ static int64_t arg_to_i64(const uint8_t *ptr, size_t len, int64_t fallback) {
 	return out;
 }
 
+static bool arg_to_bool(const uint8_t *ptr, size_t len, bool fallback) {
+	if (!ptr || len == 0) return fallback;
+	if (len == 4 && memcmp(ptr, "true", 4) == 0) return true;
+	if (len == 5 && memcmp(ptr, "false", 5) == 0) return false;
+	if (len == 1 && ptr[0] == '1') return true;
+	if (len == 1 && ptr[0] == '0') return false;
+	char *s = arg_to_str(ptr, len, NULL);
+	if (!s) return fallback;
+	bool out = fallback;
+	if (strcmp(s, "true") == 0 || strcmp(s, "1") == 0) out = true;
+	else if (strcmp(s, "false") == 0 || strcmp(s, "0") == 0) out = false;
+	free(s);
+	return out;
+}
+
 static double arg_to_f64(const uint8_t *ptr, size_t len, double fallback) {
 	char *s = arg_to_str(ptr, len, NULL);
 	if (!s || !*s) {
@@ -1056,6 +1078,9 @@ typedef struct timer_entry {
 typedef enum task_kind {
 	TASK_BINARY = 0,
 	TASK_FETCH_DONE,
+	TASK_FETCH_STREAM_START,
+	TASK_FETCH_STREAM_CHUNK,
+	TASK_FETCH_STREAM_END,
 	TASK_EVAL_CODE,
 	TASK_WS_EVENT,
 	TASK_WORKER_EVENT,
@@ -1081,7 +1106,9 @@ typedef struct rw_task {
 static void task_free(rw_task *t) {
 	if (!t) return;
 	free(t->bytes);
-	if (t->kind == TASK_FETCH_DONE) rw_fetch_result_free(&t->fetch_res);
+	if (t->kind == TASK_FETCH_DONE || t->kind == TASK_FETCH_STREAM_START) {
+		rw_fetch_result_free(&t->fetch_res);
+	}
 	free(t->code);
 	free(t->filename);
 	free(t->ev_type);
@@ -1091,6 +1118,13 @@ static void task_free(rw_task *t) {
 
 #define K_MAX_CONCURRENT_FETCHES 12
 #define K_MAX_QUEUED_FETCHES 1024
+#define K_MAX_ACTIVE_STREAMS 16
+
+typedef struct active_stream {
+	int64_t req_id;
+	volatile int abort_flag;
+	struct active_stream *next;
+} active_stream;
 
 typedef struct pending_fetch {
 	int64_t req_id;
@@ -1157,6 +1191,8 @@ struct rw_session {
 	pending_fetch *pf_tail;
 	size_t pf_count;
 	_Atomic int inflight_fetches;
+	active_stream *streams;
+	size_t stream_count;
 
 	_Atomic bool has_binary_handler;
 	_Atomic uint16_t wire_seq;
@@ -2169,6 +2205,200 @@ static bool enqueue_async_fetch(rw_session *sess,
 	}
 	pthread_attr_destroy(&attr);
 	return true;
+}
+
+typedef struct stream_worker_arg {
+	rw_session *sess;
+	active_stream *slot;
+	pending_fetch *pf;
+} stream_worker_arg;
+
+static void stream_on_headers_cb(void *ud,
+                                 long status,
+                                 const char *status_text,
+                                 const char *final_url,
+                                 const rw_header *headers,
+                                 size_t header_count) {
+	stream_worker_arg *sa = (stream_worker_arg *)ud;
+	if (!sa || !sa->sess || atomic_load(&sa->sess->stop)) return;
+	rw_task *t = (rw_task *)calloc(1, sizeof(*t));
+	if (!t) return;
+	t->kind = TASK_FETCH_STREAM_START;
+	t->req_id = sa->slot->req_id;
+	t->fetch_res.status = status;
+	t->fetch_res.status_text = rw_strdup_c(status_text ? status_text : "");
+	t->fetch_res.final_url = rw_strdup_c(final_url ? final_url : "");
+	if (header_count > 0 && headers) {
+		t->fetch_res.headers = (rw_header *)calloc(header_count, sizeof(rw_header));
+		if (t->fetch_res.headers) {
+			t->fetch_res.header_count = header_count;
+			for (size_t i = 0; i < header_count; i++) {
+				t->fetch_res.headers[i].name = rw_strdup_c(headers[i].name ? headers[i].name : "");
+				t->fetch_res.headers[i].value = rw_strdup_c(headers[i].value ? headers[i].value : "");
+			}
+		}
+	}
+	sess_enqueue(sa->sess, t);
+}
+
+static int stream_on_chunk_cb(void *ud, const uint8_t *data, size_t len) {
+	stream_worker_arg *sa = (stream_worker_arg *)ud;
+	if (!sa || !sa->sess || atomic_load(&sa->sess->stop) || sa->slot->abort_flag) {
+		return -1;
+	}
+	if (!data || len == 0) return 0;
+	rw_task *t = (rw_task *)calloc(1, sizeof(*t));
+	if (!t) return -1;
+	t->kind = TASK_FETCH_STREAM_CHUNK;
+	t->req_id = sa->slot->req_id;
+	t->bytes = (uint8_t *)malloc(len);
+	if (!t->bytes) {
+		free(t);
+		return -1;
+	}
+	memcpy(t->bytes, data, len);
+	t->bytes_len = len;
+	sess_enqueue(sa->sess, t);
+	return 0;
+}
+
+static void *stream_worker_thread(void *arg) {
+	stream_worker_arg *sa = (stream_worker_arg *)arg;
+	rw_session *sess = sa->sess;
+	active_stream *slot = sa->slot;
+	pending_fetch *pf = sa->pf;
+
+	rw_header *req_hdrs = NULL;
+	size_t req_hdr_count = 0;
+	if (pf->hdr_json && pf->hdr_json[0]) {
+		parse_fetch_headers_json(pf->hdr_json, &req_hdrs, &req_hdr_count);
+	}
+	rw_fetch_stream_cbs cbs;
+	cbs.on_headers = stream_on_headers_cb;
+	cbs.on_chunk = stream_on_chunk_cb;
+	cbs.user_data = sa;
+	cbs.abort_flag = &slot->abort_flag;
+
+	char *err = NULL;
+	int rc = rw_fetch_stream(sess->store, pf->method ? pf->method : "GET", pf->url,
+	                         req_hdrs, req_hdr_count, pf->body, pf->body_len,
+	                         &cbs, &err);
+	free_fetch_headers(req_hdrs, req_hdr_count);
+
+	if (!atomic_load(&sess->stop)) {
+		rw_task *t = (rw_task *)calloc(1, sizeof(*t));
+		if (t) {
+			t->kind = TASK_FETCH_STREAM_END;
+			t->req_id = slot->req_id;
+			t->fetch_rc = rc;
+			t->payload_json = err ? err : rw_strdup_c("");
+			err = NULL;
+			sess_enqueue(sess, t);
+		}
+	}
+	free(err);
+
+	pthread_mutex_lock(&sess->fetch_mu);
+	active_stream **pp = &sess->streams;
+	while (*pp) {
+		if (*pp == slot) {
+			*pp = slot->next;
+			if (sess->stream_count > 0) sess->stream_count--;
+			break;
+		}
+		pp = &(*pp)->next;
+	}
+	atomic_fetch_sub(&sess->inflight_fetches, 1);
+	pthread_mutex_unlock(&sess->fetch_mu);
+
+	pending_fetch_free(pf);
+	free(slot);
+	free(sa);
+	return NULL;
+}
+
+static bool enqueue_stream_fetch(rw_session *sess,
+                                 int64_t req_id,
+                                 char *url,
+                                 char *method,
+                                 char *hdr_json,
+                                 uint8_t *body,
+                                 size_t body_len) {
+	if (!sess || !url || !*url) {
+		free(url); free(method); free(hdr_json); free(body);
+		return false;
+	}
+	pthread_mutex_lock(&sess->fetch_mu);
+	if (atomic_load(&sess->stop) || sess->stream_count >= K_MAX_ACTIVE_STREAMS) {
+		pthread_mutex_unlock(&sess->fetch_mu);
+		free(url); free(method); free(hdr_json); free(body);
+		return false;
+	}
+	active_stream *slot = (active_stream *)calloc(1, sizeof(*slot));
+	pending_fetch *pf = (pending_fetch *)calloc(1, sizeof(*pf));
+	stream_worker_arg *sa = (stream_worker_arg *)calloc(1, sizeof(*sa));
+	if (!slot || !pf || !sa) {
+		pthread_mutex_unlock(&sess->fetch_mu);
+		free(slot); free(pf); free(sa);
+		free(url); free(method); free(hdr_json); free(body);
+		return false;
+	}
+	slot->req_id = req_id;
+	slot->abort_flag = 0;
+	slot->next = sess->streams;
+	sess->streams = slot;
+	sess->stream_count++;
+	atomic_fetch_add(&sess->inflight_fetches, 1);
+	pthread_mutex_unlock(&sess->fetch_mu);
+
+	pf->req_id = req_id;
+	pf->url = url;
+	pf->method = (method && *method) ? method : (free(method), rw_strdup_c("GET"));
+	pf->hdr_json = hdr_json;
+	pf->body = body;
+	pf->body_len = body_len;
+
+	sa->sess = sess;
+	sa->slot = slot;
+	sa->pf = pf;
+
+	pthread_t th;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&th, &attr, stream_worker_thread, sa) != 0) {
+		pthread_attr_destroy(&attr);
+		pthread_mutex_lock(&sess->fetch_mu);
+		active_stream **pp = &sess->streams;
+		while (*pp) {
+			if (*pp == slot) {
+				*pp = slot->next;
+				if (sess->stream_count > 0) sess->stream_count--;
+				break;
+			}
+			pp = &(*pp)->next;
+		}
+		atomic_fetch_sub(&sess->inflight_fetches, 1);
+		pthread_mutex_unlock(&sess->fetch_mu);
+		pending_fetch_free(pf);
+		free(slot);
+		free(sa);
+		return false;
+	}
+	pthread_attr_destroy(&attr);
+	return true;
+}
+
+static void abort_stream_fetch(rw_session *sess, int64_t req_id) {
+	if (!sess) return;
+	pthread_mutex_lock(&sess->fetch_mu);
+	for (active_stream *cur = sess->streams; cur; cur = cur->next) {
+		if (cur->req_id == req_id) {
+			cur->abort_flag = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&sess->fetch_mu);
 }
 
 /* =========================================================================
@@ -3443,6 +3673,559 @@ static int32_t b_rw_call_args(void *ud,
 		rw_buf_free(&payload);
 		rw_buf_free(&label);
 		if (!ok) rc = -1;
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_aes_crypt") && argc >= 5) {
+		/* Args: mode ("AES-GCM"|"AES-CBC"|"AES-CTR"), isDec (bool), key[], iv[], data[], [aad[], tagBits] */
+		char *mode = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
+		bool is_dec = arg_to_bool(ARG(1).ptr, ARG(1).len, false);
+		rw_buf key = {0}, iv = {0}, data = {0}, aad = {0};
+		int tag_bits = 128;
+		bool parsed = mode &&
+		              parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &key) &&
+		              parse_json_bytes_array(ARG(3).ptr, ARG(3).len, &iv) &&
+		              parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &data);
+		if (parsed && argc >= 6 && ARG(5).len > 0 && ARG(5).ptr[0] == '[') {
+			parse_json_bytes_array(ARG(5).ptr, ARG(5).len, &aad);
+		}
+		if (parsed && argc >= 7) {
+			tag_bits = (int)arg_to_i64(ARG(6).ptr, ARG(6).len, 128);
+		}
+		const EVP_CIPHER *cipher = NULL;
+		bool is_gcm = false;
+		if (parsed) {
+			if (strcmp(mode, "AES-GCM") == 0) {
+				is_gcm = true;
+				if (key.len == 16) cipher = EVP_aes_128_gcm();
+				else if (key.len == 24) cipher = EVP_aes_192_gcm();
+				else if (key.len == 32) cipher = EVP_aes_256_gcm();
+			} else if (strcmp(mode, "AES-CBC") == 0) {
+				if (key.len == 16) cipher = EVP_aes_128_cbc();
+				else if (key.len == 24) cipher = EVP_aes_192_cbc();
+				else if (key.len == 32) cipher = EVP_aes_256_cbc();
+			} else if (strcmp(mode, "AES-CTR") == 0) {
+				if (key.len == 16) cipher = EVP_aes_128_ctr();
+				else if (key.len == 24) cipher = EVP_aes_192_ctr();
+				else if (key.len == 32) cipher = EVP_aes_256_ctr();
+			}
+		}
+		int tag_len = tag_bits / 8;
+		if (!cipher || (is_gcm && (tag_len < 4 || tag_len > 16 || (is_dec && data.len < (size_t)tag_len))) ||
+		    (!is_gcm && iv.len != 16)) {
+			free(mode);
+			rw_buf_free(&key); rw_buf_free(&iv); rw_buf_free(&data); rw_buf_free(&aad);
+			rc = -1; goto done;
+		}
+		EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+		size_t in_len = (is_gcm && is_dec) ? (data.len - (size_t)tag_len) : data.len;
+		size_t out_cap = in_len + 32 + (is_gcm && !is_dec ? (size_t)tag_len : 0);
+		uint8_t *outb = (uint8_t *)malloc(out_cap ? out_cap : 1);
+		bool ok = ctx != NULL && outb != NULL;
+		int len1 = 0, len2 = 0;
+		if (ok) {
+			if (is_dec) {
+				ok = EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1;
+				if (ok && is_gcm) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, (int)iv.len, NULL) == 1;
+				if (ok) ok = EVP_DecryptInit_ex(ctx, NULL, NULL, key.data, iv.data) == 1;
+				if (ok && is_gcm && aad.len > 0) {
+					int aad_out = 0;
+					ok = EVP_DecryptUpdate(ctx, NULL, &aad_out, aad.data, (int)aad.len) == 1;
+				}
+				if (ok && in_len > 0) {
+					ok = EVP_DecryptUpdate(ctx, outb, &len1, data.data, (int)in_len) == 1;
+				}
+				if (ok && is_gcm) {
+					ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, tag_len,
+					                         (void *)(data.data + in_len)) == 1;
+				}
+				if (ok) ok = EVP_DecryptFinal_ex(ctx, outb + len1, &len2) == 1;
+			} else {
+				ok = EVP_EncryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1;
+				if (ok && is_gcm) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, (int)iv.len, NULL) == 1;
+				if (ok) ok = EVP_EncryptInit_ex(ctx, NULL, NULL, key.data, iv.data) == 1;
+				if (ok && is_gcm && aad.len > 0) {
+					int aad_out = 0;
+					ok = EVP_EncryptUpdate(ctx, NULL, &aad_out, aad.data, (int)aad.len) == 1;
+				}
+				if (ok && in_len > 0) {
+					ok = EVP_EncryptUpdate(ctx, outb, &len1, data.data, (int)in_len) == 1;
+				}
+				if (ok) ok = EVP_EncryptFinal_ex(ctx, outb + len1, &len2) == 1;
+				if (ok && is_gcm) {
+					ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, tag_len, outb + len1 + len2) == 1;
+					if (ok) len2 += tag_len;
+				}
+			}
+		}
+		if (ok) {
+			write_bytes_json_out(outb, (size_t)(len1 + len2), out_json, out_len);
+		} else {
+			rc = -1;
+		}
+		free(outb);
+		EVP_CIPHER_CTX_free(ctx);
+		free(mode);
+		rw_buf_free(&key); rw_buf_free(&iv); rw_buf_free(&data); rw_buf_free(&aad);
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_ec_keygen") && argc >= 1) {
+		char *crv = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
+		int nid = NID_undef;
+		if (crv) {
+			if (strcmp(crv, "P-256") == 0) nid = NID_X9_62_prime256v1;
+			else if (strcmp(crv, "P-384") == 0) nid = NID_secp384r1;
+			else if (strcmp(crv, "P-521") == 0) nid = NID_secp521r1;
+		}
+		free(crv);
+		if (nid == NID_undef) { rc = -1; goto done; }
+		EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, NULL);
+		EVP_PKEY *pkey = NULL;
+		bool ok = ctx &&
+		          EVP_PKEY_keygen_init(ctx) == 1 &&
+		          EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, nid) == 1 &&
+		          EVP_PKEY_keygen(ctx, &pkey) == 1 && pkey;
+		EVP_PKEY_CTX_free(ctx);
+		if (!ok) { EVP_PKEY_free(pkey); rc = -1; goto done; }
+		unsigned char *spki_der = NULL;
+		int spki_len = i2d_PUBKEY(pkey, &spki_der);
+		PKCS8_PRIV_KEY_INFO *p8 = EVP_PKEY2PKCS8(pkey);
+		unsigned char *p8_der = NULL;
+		int p8_len = p8 ? i2d_PKCS8_PRIV_KEY_INFO(p8, &p8_der) : -1;
+		PKCS8_PRIV_KEY_INFO_free(p8);
+		EVP_PKEY_free(pkey);
+		if (spki_len > 0 && spki_der && p8_len > 0 && p8_der) {
+			rw_buf jb = {0};
+			rw_buf_append_cstr(&jb, "{\"spki\":");
+			buf_append_bytes_json_array(&jb, spki_der, (size_t)spki_len);
+			rw_buf_append_cstr(&jb, ",\"pkcs8\":");
+			buf_append_bytes_json_array(&jb, p8_der, (size_t)p8_len);
+			rw_buf_push(&jb, '}');
+			write_json_out((const char *)jb.data, jb.len, out_json, out_len);
+			rw_buf_free(&jb);
+		} else {
+			rc = -1;
+		}
+		OPENSSL_free(spki_der);
+		OPENSSL_free(p8_der);
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_sign") && argc >= 4) {
+		/* Args: alg ("ECDSA"|"RSASSA-PKCS1-V1_5"|"RSA-PSS"), hash, pkcs8[], data[], [saltLength] */
+		char *alg = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
+		char *hname = arg_to_str(ARG(1).ptr, ARG(1).len, NULL);
+		const EVP_MD *md = resolve_evp_md(hname);
+		free(hname);
+		rw_buf key = {0}, data = {0};
+		int salt_len = argc >= 5 ? (int)arg_to_i64(ARG(4).ptr, ARG(4).len, 32) : 32;
+		bool parsed = alg && md &&
+		              parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &key) &&
+		              parse_json_bytes_array(ARG(3).ptr, ARG(3).len, &data);
+		if (!parsed) {
+			free(alg); rw_buf_free(&key); rw_buf_free(&data);
+			rc = -1; goto done;
+		}
+		const unsigned char *p = key.data;
+		PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, (long)key.len);
+		EVP_PKEY *pkey = p8 ? EVP_PKCS82PKEY(p8) : NULL;
+		PKCS8_PRIV_KEY_INFO_free(p8);
+		rw_buf_free(&key);
+		if (!pkey) { free(alg); rw_buf_free(&data); rc = -1; goto done; }
+
+		EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+		EVP_PKEY_CTX *pctx = NULL;
+		bool is_ecdsa = strcmp(alg, "ECDSA") == 0;
+		bool is_pss = strcmp(alg, "RSA-PSS") == 0;
+		bool ok = mctx && EVP_DigestSignInit(mctx, &pctx, md, NULL, pkey) == 1;
+		if (ok && is_pss) {
+			ok = EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1 &&
+			     EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, salt_len) == 1 &&
+			     EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, md) == 1;
+		}
+		size_t sig_len = 0;
+		uint8_t *sig = NULL;
+		if (ok && EVP_DigestSign(mctx, NULL, &sig_len, data.data, data.len) == 1) {
+			sig = (uint8_t *)malloc(sig_len ? sig_len : 1);
+			if (!sig || EVP_DigestSign(mctx, sig, &sig_len, data.data, data.len) != 1) {
+				ok = false;
+			}
+		} else {
+			ok = false;
+		}
+		if (ok && is_ecdsa) {
+			/* Convert ASN.1 DER ECDSA_SIG to WebCrypto IEEE P1363 raw (r || s). */
+			const unsigned char *sp = sig;
+			ECDSA_SIG *esig = d2i_ECDSA_SIG(NULL, &sp, (long)sig_len);
+			int coord = (EVP_PKEY_bits(pkey) + 7) / 8;
+			if (esig && coord > 0 && coord <= 128) {
+				const BIGNUM *r = NULL, *s = NULL;
+				ECDSA_SIG_get0(esig, &r, &s);
+				uint8_t raw[256];
+				if (r && s &&
+				    BN_bn2binpad(r, raw, coord) == coord &&
+				    BN_bn2binpad(s, raw + coord, coord) == coord) {
+					write_bytes_json_out(raw, (size_t)(coord * 2), out_json, out_len);
+				} else {
+					ok = false;
+				}
+			} else {
+				ok = false;
+			}
+			ECDSA_SIG_free(esig);
+		} else if (ok) {
+			write_bytes_json_out(sig, sig_len, out_json, out_len);
+		}
+		free(sig);
+		EVP_MD_CTX_free(mctx);
+		EVP_PKEY_free(pkey);
+		free(alg);
+		rw_buf_free(&data);
+		if (!ok) rc = -1;
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_verify") && argc >= 5) {
+		/* Args: alg, hash, spki[], sig[], data[], [saltLength] */
+		char *alg = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
+		char *hname = arg_to_str(ARG(1).ptr, ARG(1).len, NULL);
+		const EVP_MD *md = resolve_evp_md(hname);
+		free(hname);
+		rw_buf key = {0}, sig = {0}, data = {0};
+		int salt_len = argc >= 6 ? (int)arg_to_i64(ARG(5).ptr, ARG(5).len, 32) : 32;
+		bool parsed = alg && md &&
+		              parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &key) &&
+		              parse_json_bytes_array(ARG(3).ptr, ARG(3).len, &sig) &&
+		              parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &data);
+		if (!parsed) {
+			free(alg); rw_buf_free(&key); rw_buf_free(&sig); rw_buf_free(&data);
+			rc = -1; goto done;
+		}
+		const unsigned char *p = key.data;
+		EVP_PKEY *pkey = d2i_PUBKEY(NULL, &p, (long)key.len);
+		rw_buf_free(&key);
+		if (!pkey) {
+			free(alg); rw_buf_free(&sig); rw_buf_free(&data);
+			rc = -1; goto done;
+		}
+		const uint8_t *ver_sig = sig.data;
+		size_t ver_sig_len = sig.len;
+		unsigned char *der_sig = NULL;
+		bool is_ecdsa = strcmp(alg, "ECDSA") == 0;
+		bool is_pss = strcmp(alg, "RSA-PSS") == 0;
+		bool ok = true;
+		if (is_ecdsa) {
+			int coord = (EVP_PKEY_bits(pkey) + 7) / 8;
+			if (coord <= 0 || sig.len != (size_t)(coord * 2)) {
+				ok = false;
+			} else {
+				ECDSA_SIG *esig = ECDSA_SIG_new();
+				BIGNUM *r = BN_bin2bn(sig.data, coord, NULL);
+				BIGNUM *s = BN_bin2bn(sig.data + coord, coord, NULL);
+				if (esig && r && s && ECDSA_SIG_set0(esig, r, s) == 1) {
+					int dlen = i2d_ECDSA_SIG(esig, &der_sig);
+					if (dlen > 0 && der_sig) {
+						ver_sig = der_sig;
+						ver_sig_len = (size_t)dlen;
+					} else {
+						ok = false;
+					}
+				} else {
+					BN_free(r);
+					BN_free(s);
+					ok = false;
+				}
+				ECDSA_SIG_free(esig);
+			}
+		}
+		int verified = 0;
+		if (ok) {
+			EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+			EVP_PKEY_CTX *pctx = NULL;
+			bool init_ok = mctx && EVP_DigestVerifyInit(mctx, &pctx, md, NULL, pkey) == 1;
+			if (init_ok && is_pss) {
+				init_ok = EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1 &&
+				          EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, salt_len) == 1 &&
+				          EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, md) == 1;
+			}
+			if (init_ok) {
+				verified = EVP_DigestVerify(mctx, ver_sig, ver_sig_len, data.data, data.len) == 1 ? 1 : 0;
+			}
+			EVP_MD_CTX_free(mctx);
+		}
+		OPENSSL_free(der_sig);
+		EVP_PKEY_free(pkey);
+		free(alg);
+		rw_buf_free(&sig);
+		rw_buf_free(&data);
+		write_json_cstr(verified ? "true" : "false", out_json, out_len);
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_ecdh_derive") && argc >= 2) {
+		rw_buf priv = {0}, pub = {0};
+		if (!parse_json_bytes_array(ARG(0).ptr, ARG(0).len, &priv) ||
+		    !parse_json_bytes_array(ARG(1).ptr, ARG(1).len, &pub)) {
+			rw_buf_free(&priv); rw_buf_free(&pub);
+			rc = -1; goto done;
+		}
+		const unsigned char *p1 = priv.data;
+		PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p1, (long)priv.len);
+		EVP_PKEY *priv_key = p8 ? EVP_PKCS82PKEY(p8) : NULL;
+		PKCS8_PRIV_KEY_INFO_free(p8);
+		const unsigned char *p2 = pub.data;
+		EVP_PKEY *pub_key = d2i_PUBKEY(NULL, &p2, (long)pub.len);
+		rw_buf_free(&priv);
+		rw_buf_free(&pub);
+		if (!priv_key || !pub_key) {
+			EVP_PKEY_free(priv_key);
+			EVP_PKEY_free(pub_key);
+			rc = -1; goto done;
+		}
+		EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(priv_key, NULL);
+		size_t slen = 0;
+		uint8_t *secret = NULL;
+		bool ok = ctx &&
+		          EVP_PKEY_derive_init(ctx) == 1 &&
+		          EVP_PKEY_derive_set_peer(ctx, pub_key) == 1 &&
+		          EVP_PKEY_derive(ctx, NULL, &slen) == 1 && slen > 0;
+		if (ok) {
+			secret = (uint8_t *)malloc(slen);
+			if (!secret || EVP_PKEY_derive(ctx, secret, &slen) != 1) ok = false;
+		}
+		if (ok) {
+			write_bytes_json_out(secret, slen, out_json, out_len);
+		} else {
+			rc = -1;
+		}
+		free(secret);
+		EVP_PKEY_CTX_free(ctx);
+		EVP_PKEY_free(priv_key);
+		EVP_PKEY_free(pub_key);
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_jwk_import") && argc >= 3) {
+		/* EC JWK import: ("EC", crv, x[], y[], [d[]]) -> {spki?, pkcs8?} */
+		/* RSA JWK import: ("RSA", "", n[], e[], [d[], p[], q[], dp[], dq[], qi[]]) -> {spki?, pkcs8?} */
+		char *kty = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
+		char *crv = arg_to_str(ARG(1).ptr, ARG(1).len, NULL);
+		EVP_PKEY *pkey = NULL;
+		bool is_priv = false;
+		if (kty && strcmp(kty, "EC") == 0 && argc >= 4) {
+			const char *gname = NULL;
+			size_t clen = 0;
+			if (crv && strcmp(crv, "P-256") == 0) { gname = "prime256v1"; clen = 32; }
+			else if (crv && strcmp(crv, "P-384") == 0) { gname = "secp384r1"; clen = 48; }
+			else if (crv && strcmp(crv, "P-521") == 0) { gname = "secp521r1"; clen = 66; }
+			rw_buf bx = {0}, by = {0}, bd = {0};
+			bool ok = gname &&
+			          parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &bx) &&
+			          parse_json_bytes_array(ARG(3).ptr, ARG(3).len, &by) &&
+			          bx.len <= clen && by.len <= clen;
+			if (ok && argc >= 5 && ARG(4).len > 0 && ARG(4).ptr[0] == '[') {
+				if (parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &bd) && bd.len > 0) {
+					is_priv = true;
+				}
+			}
+			if (ok) {
+				uint8_t uncomp[1 + 66 * 2];
+				memset(uncomp, 0, sizeof(uncomp));
+				uncomp[0] = 0x04;
+				memcpy(uncomp + 1 + (clen - bx.len), bx.data, bx.len);
+				memcpy(uncomp + 1 + clen + (clen - by.len), by.data, by.len);
+				OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+				BIGNUM *priv_bn = is_priv ? BN_bin2bn(bd.data, (int)bd.len, NULL) : NULL;
+				if (bld &&
+				    OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, gname, 0) == 1 &&
+				    OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, uncomp, 1 + clen * 2) == 1 &&
+				    (!is_priv || (priv_bn && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, priv_bn) == 1))) {
+					OSSL_PARAM *params = OSSL_PARAM_BLD_to_param(bld);
+					EVP_PKEY_CTX *ctx = params ? EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL) : NULL;
+					if (ctx && EVP_PKEY_fromdata_init(ctx) == 1) {
+						(void)EVP_PKEY_fromdata(ctx, &pkey, is_priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params);
+					}
+					EVP_PKEY_CTX_free(ctx);
+					OSSL_PARAM_free(params);
+				}
+				BN_free(priv_bn);
+				OSSL_PARAM_BLD_free(bld);
+			}
+			rw_buf_free(&bx); rw_buf_free(&by); rw_buf_free(&bd);
+		} else if (kty && strcmp(kty, "RSA") == 0 && argc >= 4) {
+			rw_buf bn = {0}, be = {0}, bd = {0}, bp = {0}, bq = {0}, bdp = {0}, bdq = {0}, bqi = {0};
+			bool ok = parse_json_bytes_array(ARG(2).ptr, ARG(2).len, &bn) &&
+			          parse_json_bytes_array(ARG(3).ptr, ARG(3).len, &be) &&
+			          bn.len > 0 && be.len > 0;
+			if (ok && argc >= 5 && ARG(4).len > 0 && ARG(4).ptr[0] == '[') {
+				if (parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &bd) && bd.len > 0) is_priv = true;
+			}
+			if (is_priv && argc >= 10) {
+				parse_json_bytes_array(ARG(5).ptr, ARG(5).len, &bp);
+				parse_json_bytes_array(ARG(6).ptr, ARG(6).len, &bq);
+				parse_json_bytes_array(ARG(7).ptr, ARG(7).len, &bdp);
+				parse_json_bytes_array(ARG(8).ptr, ARG(8).len, &bdq);
+				parse_json_bytes_array(ARG(9).ptr, ARG(9).len, &bqi);
+			}
+			if (ok) {
+				OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+				BIGNUM *n = BN_bin2bn(bn.data, (int)bn.len, NULL);
+				BIGNUM *e = BN_bin2bn(be.data, (int)be.len, NULL);
+				BIGNUM *d = is_priv ? BN_bin2bn(bd.data, (int)bd.len, NULL) : NULL;
+				BIGNUM *p = bp.len ? BN_bin2bn(bp.data, (int)bp.len, NULL) : NULL;
+				BIGNUM *q = bq.len ? BN_bin2bn(bq.data, (int)bq.len, NULL) : NULL;
+				BIGNUM *dp = bdp.len ? BN_bin2bn(bdp.data, (int)bdp.len, NULL) : NULL;
+				BIGNUM *dq = bdq.len ? BN_bin2bn(bdq.data, (int)bdq.len, NULL) : NULL;
+				BIGNUM *qi = bqi.len ? BN_bin2bn(bqi.data, (int)bqi.len, NULL) : NULL;
+				if (bld && n && e &&
+				    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, n) == 1 &&
+				    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, e) == 1 &&
+				    (!is_priv || (d && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_D, d) == 1))) {
+					if (p) OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_FACTOR1, p);
+					if (q) OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_FACTOR2, q);
+					if (dp) OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_EXPONENT1, dp);
+					if (dq) OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_EXPONENT2, dq);
+					if (qi) OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_COEFFICIENT1, qi);
+					OSSL_PARAM *params = OSSL_PARAM_BLD_to_param(bld);
+					EVP_PKEY_CTX *ctx = params ? EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL) : NULL;
+					if (ctx && EVP_PKEY_fromdata_init(ctx) == 1) {
+						(void)EVP_PKEY_fromdata(ctx, &pkey, is_priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params);
+					}
+					EVP_PKEY_CTX_free(ctx);
+					OSSL_PARAM_free(params);
+				}
+				BN_free(n); BN_free(e); BN_free(d); BN_free(p); BN_free(q); BN_free(dp); BN_free(dq); BN_free(qi);
+				OSSL_PARAM_BLD_free(bld);
+			}
+			rw_buf_free(&bn); rw_buf_free(&be); rw_buf_free(&bd);
+			rw_buf_free(&bp); rw_buf_free(&bq); rw_buf_free(&bdp); rw_buf_free(&bdq); rw_buf_free(&bqi);
+		}
+		free(kty);
+		free(crv);
+		if (!pkey) { rc = -1; goto done; }
+		unsigned char *der = NULL;
+		int dlen = -1;
+		if (is_priv) {
+			PKCS8_PRIV_KEY_INFO *p8 = EVP_PKEY2PKCS8(pkey);
+			dlen = p8 ? i2d_PKCS8_PRIV_KEY_INFO(p8, &der) : -1;
+			PKCS8_PRIV_KEY_INFO_free(p8);
+		} else {
+			dlen = i2d_PUBKEY(pkey, &der);
+		}
+		EVP_PKEY_free(pkey);
+		if (dlen > 0 && der) {
+			write_bytes_json_out(der, (size_t)dlen, out_json, out_len);
+		} else {
+			rc = -1;
+		}
+		OPENSSL_free(der);
+	} else if (name_eq(name_ptr, name_len, "__rw_crypto_jwk_export") && argc >= 2) {
+		/* Args: isPrivate (bool), der[] -> JSON object with raw byte arrays */
+		bool is_priv = arg_to_bool(ARG(0).ptr, ARG(0).len, false);
+		rw_buf der = {0};
+		if (!parse_json_bytes_array(ARG(1).ptr, ARG(1).len, &der)) {
+			rw_buf_free(&der);
+			rc = -1; goto done;
+		}
+		const unsigned char *p = der.data;
+		EVP_PKEY *pkey = NULL;
+		if (is_priv) {
+			PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, (long)der.len);
+			if (p8) { pkey = EVP_PKCS82PKEY(p8); PKCS8_PRIV_KEY_INFO_free(p8); }
+		} else {
+			pkey = d2i_PUBKEY(NULL, &p, (long)der.len);
+		}
+		rw_buf_free(&der);
+		if (!pkey) { rc = -1; goto done; }
+		int base_id = EVP_PKEY_base_id(pkey);
+		rw_buf jb = {0};
+		bool ok = false;
+		if (base_id == EVP_PKEY_EC) {
+			char gname[64] = {0};
+			size_t g_len = 0;
+			uint8_t pub[1 + 66 * 2];
+			size_t pub_len = 0;
+			if (EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME, gname, sizeof(gname), &g_len) == 1 &&
+			    EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub), &pub_len) == 1 &&
+			    pub_len >= 65 && pub[0] == 0x04) {
+				const char *crv = strcmp(gname, "prime256v1") == 0 ? "P-256" :
+				                  strcmp(gname, "secp384r1") == 0 ? "P-384" :
+				                  strcmp(gname, "secp521r1") == 0 ? "P-521" : gname;
+				size_t clen = (pub_len - 1) / 2;
+				rw_buf_append_cstr(&jb, "{\"kty\":\"EC\",\"crv\":\"");
+				rw_buf_append_cstr(&jb, crv);
+				rw_buf_append_cstr(&jb, "\",\"x\":");
+				buf_append_bytes_json_array(&jb, pub + 1, clen);
+				rw_buf_append_cstr(&jb, ",\"y\":");
+				buf_append_bytes_json_array(&jb, pub + 1 + clen, clen);
+				if (is_priv) {
+					BIGNUM *d = NULL;
+					if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 && d) {
+						uint8_t dbuf[66];
+						if (clen <= sizeof(dbuf) && BN_bn2binpad(d, dbuf, (int)clen) == (int)clen) {
+							rw_buf_append_cstr(&jb, ",\"d\":");
+							buf_append_bytes_json_array(&jb, dbuf, clen);
+						}
+						BN_free(d);
+					}
+				}
+				rw_buf_push(&jb, '}');
+				ok = true;
+			}
+		} else if (base_id == EVP_PKEY_RSA) {
+			BIGNUM *n = NULL, *e = NULL;
+			if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_N, &n) == 1 &&
+			    EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_E, &e) == 1 && n && e) {
+				rw_buf_append_cstr(&jb, "{\"kty\":\"RSA\"");
+				const char *fnames[] = {
+				    OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E,
+				    OSSL_PKEY_PARAM_RSA_D, OSSL_PKEY_PARAM_RSA_FACTOR1,
+				    OSSL_PKEY_PARAM_RSA_FACTOR2, OSSL_PKEY_PARAM_RSA_EXPONENT1,
+				    OSSL_PKEY_PARAM_RSA_EXPONENT2, OSSL_PKEY_PARAM_RSA_COEFFICIENT1,
+				};
+				const char *jnames[] = {"n", "e", "d", "p", "q", "dp", "dq", "qi"};
+				int count = is_priv ? 8 : 2;
+				for (int fi = 0; fi < count; fi++) {
+					BIGNUM *bn = (fi == 0) ? n : (fi == 1) ? e : NULL;
+					bool own = (fi >= 2);
+					if (own && EVP_PKEY_get_bn_param(pkey, fnames[fi], &bn) != 1) bn = NULL;
+					if (bn) {
+						int bl = BN_num_bytes(bn);
+						uint8_t *tmp = (uint8_t *)malloc(bl ? (size_t)bl : 1);
+						if (tmp) {
+							BN_bn2bin(bn, tmp);
+							rw_buf_append_cstr(&jb, ",\"");
+							rw_buf_append_cstr(&jb, jnames[fi]);
+							rw_buf_append_cstr(&jb, "\":");
+							buf_append_bytes_json_array(&jb, tmp, (size_t)bl);
+							free(tmp);
+						}
+						if (own) BN_free(bn);
+					}
+				}
+				rw_buf_push(&jb, '}');
+				ok = true;
+			}
+			BN_free(n);
+			BN_free(e);
+		}
+		EVP_PKEY_free(pkey);
+		if (ok) {
+			write_json_out((const char *)jb.data, jb.len, out_json, out_len);
+		} else {
+			rc = -1;
+		}
+		rw_buf_free(&jb);
+	} else if (name_eq(name_ptr, name_len, "__rw_fetch_stream") && argc >= 2) {
+		int64_t req_id = arg_to_i64(ARG(0).ptr, ARG(0).len, 0);
+		char *url = arg_to_str(ARG(1).ptr, ARG(1).len, NULL);
+		char *method = argc >= 3 ? arg_to_str(ARG(2).ptr, ARG(2).len, NULL) : rw_strdup_c("GET");
+		char *hdr_json = argc >= 4 ? arg_to_str(ARG(3).ptr, ARG(3).len, NULL) : NULL;
+		uint8_t *body = NULL;
+		size_t body_len = 0;
+		if (argc >= 5 && ARG(4).len > 0 && !(ARG(4).len == 4 && memcmp(ARG(4).ptr, "null", 4) == 0)) {
+			rw_buf b = {0};
+			if (ARG(4).ptr[0] == '[') {
+				if (parse_json_bytes_array(ARG(4).ptr, ARG(4).len, &b)) {
+					body = b.data;
+					body_len = b.len;
+				}
+			} else if (ARG(4).ptr[0] == '"') {
+				size_t slen = 0;
+				char *s = arg_to_str(ARG(4).ptr, ARG(4).len, &slen);
+				body = (uint8_t *)s;
+				body_len = slen;
+			}
+		}
+		bool ok = enqueue_stream_fetch(sess, req_id, url, method, hdr_json, body, body_len);
+		write_json_cstr(ok ? "true" : "false", out_json, out_len);
+	} else if (name_eq(name_ptr, name_len, "__rw_fetch_abort") && argc >= 1) {
+		int64_t req_id = arg_to_i64(ARG(0).ptr, ARG(0).len, 0);
+		abort_stream_fetch(sess, req_id);
+		write_json_cstr("true", out_json, out_len);
 	} else if (name_eq(name_ptr, name_len, "__rw_zlib") && argc >= 3) {
 		char *ds = arg_to_str(ARG(0).ptr, ARG(0).len, NULL);
 		bool decompress = ds && (strcmp(ds, "true") == 0 || strcmp(ds, "1") == 0);
@@ -3801,6 +4584,53 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 				sess_drain_logs(sess);
 			}
 		}
+		rw_buf_free(&args);
+	} else if (t->kind == TASK_FETCH_STREAM_START) {
+		rw_buf args = {0};
+		char prefix[64];
+		snprintf(prefix, sizeof(prefix), "[%lld,{\"status\":%ld,\"statusText\":",
+		         (long long)t->req_id, t->fetch_res.status);
+		rw_buf_append_cstr(&args, prefix);
+		const char *st = t->fetch_res.status_text ? t->fetch_res.status_text : "";
+		buf_append_json_quote(&args, st, strlen(st));
+		rw_buf_append_cstr(&args, ",\"url\":");
+		const char *fu = t->fetch_res.final_url ? t->fetch_res.final_url : "";
+		buf_append_json_quote(&args, fu, strlen(fu));
+		rw_buf_append_cstr(&args, ",\"headers\":[");
+		for (size_t i = 0; i < t->fetch_res.header_count; i++) {
+			if (i > 0) rw_buf_push(&args, ',');
+			rw_buf_push(&args, '[');
+			const char *hn = t->fetch_res.headers[i].name ? t->fetch_res.headers[i].name : "";
+			const char *hv = t->fetch_res.headers[i].value ? t->fetch_res.headers[i].value : "";
+			buf_append_json_quote(&args, hn, strlen(hn));
+			rw_buf_push(&args, ',');
+			buf_append_json_quote(&args, hv, strlen(hv));
+			rw_buf_push(&args, ']');
+		}
+		rw_buf_append_cstr(&args, "]}]");
+		rw_fetch_result_free(&t->fetch_res);
+		sess_call_global(sess, "__rw_on_fetch_stream_start", (const char *)args.data, args.len, "on_fetch_stream_start");
+		rw_buf_free(&args);
+	} else if (t->kind == TASK_FETCH_STREAM_CHUNK) {
+		Js2wasmSession *s = atomic_load(&sess->js_sess);
+		if (s && t->bytes && t->bytes_len > 0) {
+			uint64_t chunk_id = js2wasm_session_stage_bytes(s, t->bytes, t->bytes_len);
+			char arg[64];
+			int n = snprintf(arg, sizeof(arg), "[%lld,%llu]",
+			                 (long long)t->req_id, (unsigned long long)chunk_id);
+			if (n > 0) {
+				sess_call_global(sess, "__rw_on_fetch_stream_chunk", arg, (size_t)n, "on_fetch_stream_chunk");
+			}
+		}
+	} else if (t->kind == TASK_FETCH_STREAM_END) {
+		rw_buf args = {0};
+		char prefix[64];
+		snprintf(prefix, sizeof(prefix), "[%lld,%d,", (long long)t->req_id, t->fetch_rc);
+		rw_buf_append_cstr(&args, prefix);
+		const char *err = t->payload_json ? t->payload_json : "";
+		buf_append_json_quote(&args, err, strlen(err));
+		rw_buf_push(&args, ']');
+		sess_call_global(sess, "__rw_on_fetch_stream_end", (const char *)args.data, args.len, "on_fetch_stream_end");
 		rw_buf_free(&args);
 	} else if (t->kind == TASK_EVAL_CODE) {
 		sess_eval_source(sess, t->code ? t->code : "", t->code ? strlen(t->code) : 0,
@@ -4334,6 +5164,9 @@ void rw_session_destroy(rw_session *sess) {
 	atomic_store(&sess->stop, true);
 
 	pthread_mutex_lock(&sess->fetch_mu);
+	for (active_stream *cur = sess->streams; cur; cur = cur->next) {
+		cur->abort_flag = 1;
+	}
 	pending_fetch *pf = sess->pf_head;
 	sess->pf_head = NULL;
 	sess->pf_tail = NULL;

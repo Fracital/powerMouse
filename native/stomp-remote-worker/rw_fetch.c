@@ -1644,6 +1644,178 @@ int rw_fetch(rw_session_store *store,
 	return 0;
 }
 
+typedef struct rw_stream_state {
+	const rw_fetch_stream_cbs *cbs;
+	rw_hdr_acc *hdr_acc;
+	CURL *curl;
+	int headers_emitted;
+} rw_stream_state;
+
+static void rw_stream_emit_headers_once(rw_stream_state *st) {
+	if (!st || st->headers_emitted) return;
+	st->headers_emitted = 1;
+	long status = 200;
+	const char *eff_url = st->hdr_acc->url;
+	curl_easy_getinfo(st->curl, CURLINFO_RESPONSE_CODE, &status);
+	char *curl_url = NULL;
+	if (curl_easy_getinfo(st->curl, CURLINFO_EFFECTIVE_URL, &curl_url) == CURLE_OK &&
+	    curl_url && *curl_url) {
+		eff_url = curl_url;
+	}
+	if (st->cbs && st->cbs->on_headers) {
+		st->cbs->on_headers(st->cbs->user_data,
+		                    status,
+		                    st->hdr_acc->res->status_text ? st->hdr_acc->res->status_text : "",
+		                    eff_url ? eff_url : "",
+		                    st->hdr_acc->res->headers,
+		                    st->hdr_acc->res->header_count);
+	}
+}
+
+static size_t rw_stream_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+	rw_stream_state *st = (rw_stream_state *)userdata;
+	size_t n = size * nmemb;
+	if (st->cbs && st->cbs->abort_flag && *st->cbs->abort_flag) {
+		return 0;
+	}
+	rw_stream_emit_headers_once(st);
+	if (n > 0 && st->cbs && st->cbs->on_chunk) {
+		if (st->cbs->on_chunk(st->cbs->user_data, (const uint8_t *)ptr, n) != 0) {
+			return 0;
+		}
+	}
+	return n;
+}
+
+static int rw_stream_xferinfo_cb(void *clientp,
+                                 curl_off_t dltotal,
+                                 curl_off_t dlnow,
+                                 curl_off_t ultotal,
+                                 curl_off_t ulnow) {
+	(void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+	rw_stream_state *st = (rw_stream_state *)clientp;
+	if (st && st->cbs && st->cbs->abort_flag && *st->cbs->abort_flag) {
+		return 1;
+	}
+	return 0;
+}
+
+int rw_fetch_stream(rw_session_store *store,
+                    const char *method,
+                    const char *url,
+                    const rw_header *req_headers,
+                    size_t req_header_count,
+                    const uint8_t *req_body,
+                    size_t req_body_len,
+                    const rw_fetch_stream_cbs *cbs,
+                    char **err_out) {
+	if (err_out) *err_out = NULL;
+	if (!url || !*url || !cbs) {
+		if (err_out) *err_out = rw_strdup("missing url or callbacks");
+		return -1;
+	}
+	if (!method || !*method) method = "GET";
+
+	CURL *curl = curl_easy_init();
+	if (!curl) {
+		if (err_out) *err_out = rw_strdup("curl_easy_init failed");
+		return -1;
+	}
+	CURLSH *share = rw_get_curl_share();
+	if (share) curl_easy_setopt(curl, CURLOPT_SHARE, share);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+
+	const char *caller_cookie = NULL;
+	for (size_t i = 0; i < req_header_count; i++) {
+		const char *hn = req_headers[i].name;
+		const char *hv = req_headers[i].value ? req_headers[i].value : "";
+		if (hn && strcasecmp(hn, "cookie") == 0) caller_cookie = hv;
+	}
+	char *merged_cookie = rw_session_store_build_cookie_header(store, url, caller_cookie);
+
+	struct curl_slist *slist = NULL;
+	int has_ua = 0, has_accept = 0, has_accept_lang = 0, has_expect = 0;
+	for (size_t i = 0; i < req_header_count; i++) {
+		const char *hn = req_headers[i].name;
+		const char *hv = req_headers[i].value ? req_headers[i].value : "";
+		if (!hn || !*hn) continue;
+		if (strcasecmp(hn, "cookie") == 0) continue;
+		if (strcasecmp(hn, "user-agent") == 0 && *hv) has_ua = 1;
+		else if (strcasecmp(hn, "accept") == 0) has_accept = 1;
+		else if (strcasecmp(hn, "accept-language") == 0) has_accept_lang = 1;
+		else if (strcasecmp(hn, "expect") == 0) has_expect = 1;
+		slist = rw_append_hdr(slist, hn, hv);
+	}
+	slist = rw_append_cookie_header(slist, merged_cookie);
+	free(merged_cookie);
+	if (!has_ua) slist = rw_append_hdr(slist, "User-Agent", RW_DEFAULT_UA);
+	if (!has_accept) slist = rw_append_hdr(slist, "Accept", RW_DEFAULT_ACCEPT_ANY);
+	if (!has_accept_lang) slist = rw_append_hdr(slist, "Accept-Language", RW_DEFAULT_ACCEPT_LANG);
+	if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+
+	rw_fetch_result hdr_res;
+	memset(&hdr_res, 0, sizeof(hdr_res));
+	rw_hdr_acc hdr_acc = {.res = &hdr_res, .store = store, .url = url, .location = NULL, .cap = 0};
+	rw_stream_state st = {.cbs = cbs, .hdr_acc = &hdr_acc, .curl = curl, .headers_emitted = 0};
+
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
+	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
+	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rw_write_header_cb);
+	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hdr_acc);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, rw_stream_write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &st);
+	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, rw_stream_xferinfo_cb);
+	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &st);
+
+	struct curl_slist *resolve_list = rw_build_hairpin_resolve(url);
+	curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
+
+	const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
+	if (!resolve_list && proxy_url && *proxy_url &&
+	    rw_now_ms() >= atomic_load(&g_proxy_down_until_ms)) {
+		curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
+	} else {
+		curl_easy_setopt(curl, CURLOPT_PROXY, "");
+	}
+
+	if (req_body && req_body_len > 0) {
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req_body_len);
+	}
+
+	CURLcode rc = curl_easy_perform(curl);
+	if (rc == CURLE_OK) {
+		rw_stream_emit_headers_once(&st);
+	}
+
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, NULL);
+	curl_easy_setopt(curl, CURLOPT_RESOLVE, NULL);
+	if (resolve_list) curl_slist_free_all(resolve_list);
+	curl_slist_free_all(slist);
+	free(hdr_acc.location);
+	rw_fetch_result_free(&hdr_res);
+	curl_easy_cleanup(curl);
+
+	if (rc != CURLE_OK) {
+		if (cbs->abort_flag && *cbs->abort_flag) {
+			if (err_out) *err_out = rw_strdup("The operation was aborted.");
+			return -2;
+		}
+		if (err_out) *err_out = rw_strdup(curl_easy_strerror(rc));
+		return -1;
+	}
+	return 0;
+}
+
 size_t rw_fetch_get_rss_mb(void) {
 	FILE *f = fopen("/proc/self/statm", "r");
 	if (!f) return 0;

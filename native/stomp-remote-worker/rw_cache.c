@@ -280,6 +280,13 @@ static void cache_init_once(void) {
 		snprintf(g_cache_dir, sizeof(g_cache_dir), "/tmp/stomp-remote-worker-http-cache");
 	}
 
+	const char *env_max_mb = getenv("STOMP_RW_CACHE_MAX_MB");
+	if (env_max_mb && *env_max_mb) {
+		unsigned long long mb = strtoull(env_max_mb, NULL, 10);
+		if (mb >= 1ULL && mb <= 4096ULL) {
+			g_max_bytes = (uint64_t)(mb * 1024ULL * 1024ULL);
+		}
+	}
 	const char *env_max = getenv("STOMP_RW_CACHE_MAX_BYTES");
 	if (env_max && *env_max) {
 		unsigned long long v = strtoull(env_max, NULL, 10);

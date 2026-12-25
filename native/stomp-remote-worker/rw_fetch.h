@@ -68,6 +68,34 @@ int rw_fetch(rw_session_store *store,
              size_t req_body_len,
              rw_fetch_result *out);
 
+typedef void (*rw_stream_headers_cb)(void *user_data,
+                                     long status,
+                                     const char *status_text,
+                                     const char *final_url,
+                                     const rw_header *headers,
+                                     size_t header_count);
+typedef int (*rw_stream_chunk_cb)(void *user_data,
+                                  const uint8_t *data,
+                                  size_t len);
+
+typedef struct rw_fetch_stream_cbs {
+	rw_stream_headers_cb on_headers;
+	rw_stream_chunk_cb on_chunk;
+	void *user_data;
+	const volatile int *abort_flag;
+} rw_fetch_stream_cbs;
+
+/* Streaming libcurl fetch (no 30s total timeout) for SSE / Response.body readers. */
+int rw_fetch_stream(rw_session_store *store,
+                    const char *method,
+                    const char *url,
+                    const rw_header *req_headers,
+                    size_t req_header_count,
+                    const uint8_t *req_body,
+                    size_t req_body_len,
+                    const rw_fetch_stream_cbs *cbs,
+                    char **err_out);
+
 void rw_fetch_result_free(rw_fetch_result *res);
 
 /* Return current process RSS in MiB (0 if unavailable). */
