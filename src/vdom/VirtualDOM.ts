@@ -998,7 +998,11 @@ export class VirtualEventTarget {
 		}
 
 		const tail = dispatchPath[dispatchPath.length - 1];
-		const exposedPath: VirtualEventTarget[] = dispatchPath.slice();
+		const exposedPath: VirtualEventTarget[] = dispatchPath.map((n) =>
+			n instanceof VirtualDocument && n._exposedDocument
+				? (n._exposedDocument as VirtualEventTarget)
+				: n,
+		);
 		if (
 			tail instanceof VirtualDocument &&
 			tail._windowEventTarget &&
@@ -1077,6 +1081,7 @@ export class VirtualEventTarget {
 			finalTarget = finalTarget._exposedDocument as VirtualEventTarget;
 		}
 		assignEventField(event, 'target', finalTarget);
+		event._path = [];
 		event._currentTargetRaw = null;
 		assignEventField(event, 'currentTarget', null);
 		assignEventField(event, 'eventPhase', EVENT_PHASE.NONE);
@@ -4086,18 +4091,18 @@ export class VirtualAnimation extends VirtualEventTarget {
 			clearTimeout(this._finishTimer);
 			this._finishTimer = null;
 		}
-		const rawDuration = this.effect?.getTiming().duration;
+		const timing = this.effect?.getTiming();
+		const iterations =
+			typeof timing?.iterations === 'number' ? timing.iterations : 1;
+		if (iterations === Infinity) {
+			this.playState = 'running';
+			return;
+		}
+		const rawDuration = timing?.duration;
 		const duration =
 			typeof rawDuration === 'number' && Number.isFinite(rawDuration)
 				? Math.max(0, rawDuration)
 				: 0;
-		if (duration === 0) {
-			this.playState = 'finished';
-			if (this._shouldFillForwards()) {
-				this._applyKeyframeStyles(this._isFinalReversed());
-			}
-			return;
-		}
 		this.playState = 'running';
 		this._finishTimer = setTimeout(
 			() => {
@@ -4106,7 +4111,7 @@ export class VirtualAnimation extends VirtualEventTarget {
 					this.finish();
 				}
 			},
-			Math.min(duration, 16),
+			duration === 0 ? 0 : Math.min(duration, 16),
 		);
 	}
 
@@ -4138,8 +4143,14 @@ export class VirtualAnimation extends VirtualEventTarget {
 	}
 
 	play(): void {
+		const shouldResetFinished =
+			this.playState === 'finished' || this._cancelled;
 		this._cancelled = false;
-		this._finishedPromise = null;
+		if (shouldResetFinished) {
+			this._finishedPromise = null;
+			this._resolveFinished = null;
+			this._rejectFinished = null;
+		}
 		this._scheduleAutoFinish();
 	}
 
