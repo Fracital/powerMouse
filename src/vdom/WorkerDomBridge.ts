@@ -5065,6 +5065,7 @@ export function installWorkerDomGlobals(
 				console.warn(
 					`[vdom] Failed to upgrade custom element <${el.localName}>:`,
 					err,
+					(err as Error | null)?.stack || '',
 				);
 			}
 		}

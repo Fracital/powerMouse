@@ -5402,4 +5402,62 @@ mod tests {
 			vec!["surface|2|3|4|5|bg|7|pc|zh"]
 		);
 	}
+
+	#[test]
+	fn named_class_expression_binds_inner_name_without_leaking() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const r = "outer";
+				const Re = class r {
+					static selfRef = r;
+					constructor(v) {
+						this.v = v;
+					}
+					make() {
+						return new r(this.v + 1);
+					}
+				};
+				const a = new Re(10);
+				const b = a.make();
+
+				class Base {
+					constructor(tag) {
+						this.tag = tag;
+					}
+					baseTag() {
+						return this.tag;
+					}
+				}
+				const Sub = class r extends Base {
+					constructor(tag) {
+						super(tag);
+					}
+					make() {
+						return new r(this.baseTag() + "!");
+					}
+				};
+				const s1 = new Sub("ok");
+				const s2 = s1.make();
+
+				console.log([
+					b instanceof Re,
+					b.v === 11,
+					Re.selfRef === Re,
+					r === "outer",
+					s2 instanceof Sub,
+					s2 instanceof Base,
+					s2.baseTag() === "ok!",
+				].join("|"));
+				"#,
+				"named_class_expr.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|true|true|true|true|true"]
+		);
+	}
 }

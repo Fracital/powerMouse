@@ -1587,7 +1587,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(id) = &cls.id {
 					self.ensure_slot(plan_idx, id.name.as_str());
 				}
-				self.collect_class(cls, plan_idx);
+				self.collect_class(cls, plan_idx, false);
 			}
 			Statement::BlockStatement(block) => {
 				let mut direct_lex = Vec::new();
@@ -1845,7 +1845,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if let Some(id) = &cls.id {
 						self.ensure_slot(plan_idx, id.name.as_str());
 					}
-					self.collect_class(cls, plan_idx);
+					self.collect_class(cls, plan_idx, false);
 				}
 				other => {
 					if let Some(e) = other.as_expression() {
@@ -2048,7 +2048,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 			Expression::ClassExpression(cls) => {
-				self.collect_class(cls, plan_idx);
+				self.collect_class(cls, plan_idx, true);
 			}
 			Expression::AwaitExpression(aw) => {
 				self.collect_expr(&aw.argument, plan_idx, None);
@@ -2110,7 +2110,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
-	fn collect_class(&mut self, cls: &'a Class<'a>, plan_idx: usize) {
+	fn collect_class(&mut self, cls: &'a Class<'a>, plan_idx: usize, is_expr: bool) {
 		let class_name = cls
 			.id
 			.as_ref()
@@ -2129,6 +2129,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		} else {
 			None
 		};
+		let prev_lex_for_cls = self.cur_collect_lex;
+		if is_expr
+			&& let Some(id) = &cls.id
+		{
+			let s_id = self.alloc_lex_scope(&[], &[id.name.as_str().to_owned()]);
+			self.loop_span_to_lex
+				.insert((cls.span.start, cls.span.end), s_id);
+			self.cur_collect_lex = Some(s_id);
+		}
 		let mut ctor_plan_idx: Option<usize> = None;
 		let mut inst_fields: Vec<&'a PropertyDefinition<'a>> = Vec::new();
 		for elem in &cls.body.body {
@@ -2235,6 +2244,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.cur_collect_lex = prev_lex;
 			self.ctor_inst_fields.insert(ctor_plan, inst_fields);
 		}
+		self.cur_collect_lex = prev_lex_for_cls;
 	}
 
 	fn resolve_lex_only(&self, mut cur_lex: Option<usize>, name: &str) -> Option<(u32, u32)> {
@@ -13708,12 +13718,57 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let l_ctor = ctx.cb.add_local(T_I64);
 		let l_proto = ctx.cb.add_local(T_I64);
 
+		// Evaluate `extends SuperClass` in the enclosing scope before entering any
+		// inner class-expression lexical scope.
+		let l_super = if let Some(heritage) = &cls.heritage {
+			let l_s = ctx.cb.add_local(T_I64);
+			self.emit_expr(&heritage.expression, ctx)?;
+			ctx.cb.local_set(l_s);
+
+			let sname = format!("\x01super_{}", cls.span.start);
+			if let Some((depth, slot)) =
+				self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, &sname)
+			{
+				Self::emit_env_ptr(depth, ctx);
+				ctx.cb.local_get(l_s).i64_store(16 + slot * 8);
+			}
+			Some(l_s)
+		} else {
+			None
+		};
+
+		// Bind named ClassExpression identifier in its dedicated inner lexical scope.
+		let cls_lex = self
+			.loop_span_to_lex
+			.get(&(cls.span.start, cls.span.end))
+			.copied();
+		let prev_lex = ctx.cur_lex_scope;
+		let prev_env = ctx.l_env;
+		if let Some(s_id) = cls_lex {
+			let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+			let l_cls_env = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.local_get(prev_env)
+				.i32_const(slot_count)
+				.call(self.fn_new_env)
+				.local_set(l_cls_env);
+			ctx.cur_lex_scope = Some(s_id);
+			ctx.l_env = l_cls_env;
+		}
+
 		// Create constructor closure
 		ctx.cb
 			.i32_const(ctor_table_idx as i32)
 			.local_get(ctx.l_env)
 			.call(self.fn_new_closure)
 			.local_set(l_ctor);
+
+		if cls_lex.is_some() {
+			ctx.cb
+				.local_get(ctx.l_env)
+				.local_get(l_ctor)
+				.i64_store(16);
+		}
 
 		// Set default ctor.name before static fields so an explicit `static name = ...` overrides it.
 		if let Some(id) = &cls.id {
@@ -13736,19 +13791,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.local_set(l_proto);
 
 		// Handle `extends SuperClass`
-		if let Some(heritage) = &cls.heritage {
-			let l_super = ctx.cb.add_local(T_I64);
-			self.emit_expr(&heritage.expression, ctx)?;
-			ctx.cb.local_set(l_super);
-
-			let sname = format!("\x01super_{}", cls.span.start);
-			if let Some((depth, slot)) =
-				self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, &sname)
-			{
-				Self::emit_env_ptr(depth, ctx);
-				ctx.cb.local_get(l_super).i64_store(16 + slot * 8);
-			}
-
+		if let Some(l_super) = l_super {
 			// Store ctor.__super__ = super_cls
 			ctx.cb
 				.local_get(l_ctor)
@@ -13930,6 +13973,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.local_get(l_proto)
 			.call(self.fn_obj_set)
 			.op(OP_DROP);
+
+		ctx.cur_lex_scope = prev_lex;
+		ctx.l_env = prev_env;
 
 		ctx.cb.local_get(l_ctor);
 		Ok(())
