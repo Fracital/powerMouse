@@ -630,9 +630,12 @@ function isRegexPrecedingKeywordAt(
 	const c0 = src.charCodeAt(start);
 	switch (len) {
 		case 2:
-			if (c0 === 105 /* 'i' */) return src.charCodeAt(start + 1) === 110; /* in */
-			if (c0 === 111 /* 'o' */) return src.charCodeAt(start + 1) === 102; /* of */
-			if (c0 === 100 /* 'd' */) return src.charCodeAt(start + 1) === 111; /* do */
+			if (c0 === 105 /* 'i' */)
+				return src.charCodeAt(start + 1) === 110; /* in */
+			if (c0 === 111 /* 'o' */)
+				return src.charCodeAt(start + 1) === 102; /* of */
+			if (c0 === 100 /* 'd' */)
+				return src.charCodeAt(start + 1) === 111; /* do */
 			return false;
 		case 3:
 			return (
@@ -785,6 +788,82 @@ function isWordAt(src: string, start: number, word: string): boolean {
 	return true;
 }
 
+/**
+ * Scans backward from `pos - 1` skipping ASCII whitespace and block comments
+ * to find the index of the immediately preceding significant character.
+ */
+function prevNonWsIndexBefore(src: string, pos: number): number {
+	let p = pos - 1;
+	while (p >= 0) {
+		const c = src.charCodeAt(p);
+		if (c === 32 || c === 9 || c === 10 || c === 13) {
+			p--;
+			continue;
+		}
+		if (c === 47 /* '/' */ && p > 0 && src.charCodeAt(p - 1) === 42 /* '*' */) {
+			const open = src.lastIndexOf('/*', p - 2);
+			if (open === -1) return -1;
+			p = open - 1;
+			continue;
+		}
+		return p;
+	}
+	return -1;
+}
+
+/**
+ * Lazily determines whether a `/` at `slashIdx` can begin a regex literal by
+ * inspecting only the immediately preceding token, avoiding per-identifier
+ * bookkeeping across megabyte bundles.
+ */
+function canSlashStartRegexAt(src: string, slashIdx: number): boolean {
+	const p = prevNonWsIndexBefore(src, slashIdx);
+	if (p < 0) return true;
+	const pc = src.charCodeAt(p);
+	if (isIdentPartCode(pc)) {
+		let wStart = p;
+		while (wStart > 0 && isIdentPartCode(src.charCodeAt(wStart - 1))) {
+			wStart--;
+		}
+		return isRegexPrecedingKeywordAt(src, wStart, p - wStart + 1);
+	}
+	return canPrecedeRegexCode(pc, false);
+}
+
+/**
+ * Fast native `indexOf`-based template literal segment scanner starting at
+ * `start` (immediately after an opening backtick or closing `}`).
+ * Returns the next index after `` ` `` or `${`, and whether `${` was entered.
+ */
+function scanTemplateLiteralSegment(
+	src: string,
+	start: number,
+): { end: number; enteredExpr: boolean } {
+	const len = src.length;
+	let i = start;
+	while (i < len) {
+		const nextTick = src.indexOf('`', i);
+		const nextExpr = src.indexOf('${', i);
+		if (nextTick === -1 && nextExpr === -1) {
+			return { end: len, enteredExpr: false };
+		}
+		const isExpr = nextExpr !== -1 && (nextTick === -1 || nextExpr < nextTick);
+		const pos = isExpr ? nextExpr : nextTick;
+		let bs = 0;
+		while (pos - 1 - bs >= start && src.charCodeAt(pos - 1 - bs) === 92) {
+			bs++;
+		}
+		if ((bs & 1) === 1) {
+			i = pos + 1;
+			continue;
+		}
+		return isExpr
+			? { end: pos + 2, enteredExpr: true }
+			: { end: pos + 1, enteredExpr: false };
+	}
+	return { end: len, enteredExpr: false };
+}
+
 function readRegexLiteralEnd(src: string, start: number): number {
 	const len = src.length;
 	let i = start + 1;
@@ -832,7 +911,11 @@ function readTemplateLiteralEnd(src: string, start: number): number {
 		if (c === 96 /* '`' */) {
 			return i + 1;
 		}
-		if (c === 36 /* '$' */ && i + 1 < len && src.charCodeAt(i + 1) === 123 /* '{' */) {
+		if (
+			c === 36 /* '$' */ &&
+			i + 1 < len &&
+			src.charCodeAt(i + 1) === 123 /* '{' */
+		) {
 			const exprEnd = findBracedBlockEnd(src, i + 1);
 			if (exprEnd === -1) return len;
 			i = exprEnd;
@@ -848,7 +931,7 @@ function findBracedBlockEnd(src: string, openBraceIdx: number): number {
 	if (src.charCodeAt(openBraceIdx) !== 123 /* '{' */) return -1;
 	let i = openBraceIdx + 1;
 	let depth = 1;
-	let prevNonWsCode = 123 /* '{' */;
+	let prevNonWsCode = 123; /* '{' */
 	let prevWordIsRegexKw = false;
 	while (i < len) {
 		const c = src.charCodeAt(i);
@@ -1062,7 +1145,7 @@ function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
 	if (src.charCodeAt(openParenIdx) !== 40 /* '(' */) return false;
 	let i = openParenIdx + 1;
 	let depth = 1;
-	let prevNonWsCode = 40 /* '(' */;
+	let prevNonWsCode = 40; /* '(' */
 	let prevWordIsRegexKw = false;
 	while (i < len) {
 		const c = src.charCodeAt(i);
@@ -1118,7 +1201,7 @@ function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
 			depth--;
 			if (depth === 0) {
 				const afterClose = skipWsAndComments(src, i + 1);
-				return src.charCodeAt(afterClose) === 123 /* '{' */;
+				return src.charCodeAt(afterClose) === 123; /* '{' */
 			}
 		}
 		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
@@ -1440,7 +1523,7 @@ function findDeclarationEnd(src: string, start: number): number {
 					lastNonWsCode === 58 /* ':' */ ||
 					lastNonWsCode === 38 /* '&' */ ||
 					lastNonWsCode === 124 /* '|' */ ||
-					lastNonWsCode === 46 /* '.' */;
+					lastNonWsCode === 46; /* '.' */
 				if (!contPrev) {
 					const nextPos = skipWsAndComments(src, i + 1);
 					const nextCode = nextPos < len ? src.charCodeAt(nextPos) : 0;
@@ -1454,7 +1537,7 @@ function findDeclarationEnd(src: string, start: number): number {
 						nextCode === 42 /* '*' */ ||
 						nextCode === 47 /* '/' */ ||
 						nextCode === 38 /* '&' */ ||
-						nextCode === 124 /* '|' */;
+						nextCode === 124; /* '|' */
 					if (!contNext) {
 						return i;
 					}
@@ -1493,9 +1576,13 @@ function transformEsmToAsyncBody(
 	let i = 0;
 	let braceDepth = 0;
 	let tempCounter = 0;
-	let prevNonWsCode = 0;
-	let prevWordIsRegexKw = false;
 	const templateBraceStack: number[] = [];
+	// Native RegExp structural scanner: jumps directly between string/comment/
+	// template/brace delimiters and `import`/`export` keywords instead of
+	// iterating char-by-char across multi-megabyte bundles.
+	const scanRe = nestedOnly
+		? /[/"'`{}]|\bimport\b/g
+		: /[/"'`{}]|\b(?:import|export)\b/g;
 
 	const emitReplacement = (
 		replaceStart: number,
@@ -1522,6 +1609,12 @@ function transformEsmToAsyncBody(
 		if (nextImport === -1 && nextExport === -1) {
 			break;
 		}
+		scanRe.lastIndex = i;
+		const m = scanRe.exec(code);
+		if (!m) {
+			break;
+		}
+		i = m.index;
 		const c = code.charCodeAt(i);
 
 		// Skip line / block comments and regex literals.
@@ -1529,7 +1622,7 @@ function transformEsmToAsyncBody(
 			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
 			if (c1 === 47 /* '/' */) {
 				const nl = code.indexOf('\n', i + 2);
-				i = nl === -1 ? len : nl;
+				i = nl === -1 ? len : nl + 1;
 				continue;
 			}
 			if (c1 === 42 /* '*' */) {
@@ -1537,53 +1630,28 @@ function transformEsmToAsyncBody(
 				i = end === -1 ? len : end + 2;
 				continue;
 			}
-			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+			if (canSlashStartRegexAt(code, i)) {
 				const reEnd = readRegexLiteralEnd(code, i);
 				if (reEnd !== -1) {
 					i = reEnd;
-					prevNonWsCode = 47;
-					prevWordIsRegexKw = false;
 					continue;
 				}
 			}
-			prevNonWsCode = 47;
-			prevWordIsRegexKw = false;
 			i++;
 			continue;
 		}
 		// Skip single/double quoted strings.
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(code, i);
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 		// Handle template literals while still allowing import.meta inside ${...}.
 		if (c === 96 /* '`' */) {
-			i++;
-			while (i < len) {
-				const tc = code.charCodeAt(i);
-				if (tc === 92 /* '\\' */) {
-					i += 2;
-					continue;
-				}
-				if (tc === 96 /* '`' */) {
-					i++;
-					break;
-				}
-				if (tc === 36 /* '$' */ && i + 1 < len && code.charCodeAt(i + 1) === 123 /* '{' */) {
-					i += 2;
-					braceDepth++;
-					templateBraceStack.push(braceDepth);
-					prevNonWsCode = 123;
-					prevWordIsRegexKw = false;
-					break;
-				}
-				i++;
-			}
-			if (prevNonWsCode !== 123) {
-				prevNonWsCode = 96;
-				prevWordIsRegexKw = false;
+			const seg = scanTemplateLiteralSegment(code, i + 1);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				templateBraceStack.push(braceDepth);
 			}
 			continue;
 		}
@@ -1591,8 +1659,6 @@ function transformEsmToAsyncBody(
 		if (c === 123 /* '{' */) {
 			braceDepth++;
 			i++;
-			prevNonWsCode = 123;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 125 /* '}' */) {
@@ -1602,390 +1668,178 @@ function transformEsmToAsyncBody(
 			) {
 				templateBraceStack.pop();
 				braceDepth--;
-				i++;
-				let reenteredExpr = false;
-				// Resume scanning the rest of the template literal.
-				while (i < len) {
-					const tc = code.charCodeAt(i);
-					if (tc === 92 /* '\\' */) {
-						i += 2;
-						continue;
-					}
-					if (tc === 96 /* '`' */) {
-						i++;
-						break;
-					}
-					if (tc === 36 /* '$' */ && i + 1 < len && code.charCodeAt(i + 1) === 123 /* '{' */) {
-						i += 2;
-						braceDepth++;
-						templateBraceStack.push(braceDepth);
-						reenteredExpr = true;
-						break;
-					}
-					i++;
+				const seg = scanTemplateLiteralSegment(code, i + 1);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					templateBraceStack.push(braceDepth);
 				}
-				prevNonWsCode = reenteredExpr ? 123 : 96;
-				prevWordIsRegexKw = false;
 				continue;
 			}
 			braceDepth = Math.max(0, braceDepth - 1);
 			i++;
-			prevNonWsCode = 125;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 
-		// Identifier / keyword handling (inline ASCII fast-path to avoid millions of calls).
+		// Keyword match (`import` or `export`): verify full JS identifier
+		// boundaries (RegExp `\b` does not treat `$` or non-ASCII as word chars)
+		// and ensure it is not a member property access (`obj.import`).
+		const wordStart = i;
+		const wordLen = m[0].length;
+		i += wordLen;
 		if (
-			(c >= 97 && c <= 122) ||
-			(c >= 65 && c <= 90) ||
-			c === 95 ||
-			c === 36 ||
-			c > 127
+			(wordStart > 0 && isIdentPartCode(code.charCodeAt(wordStart - 1))) ||
+			(i < len && isIdentPartCode(code.charCodeAt(i)))
 		) {
-			const wordStart = i;
-			i++;
-			while (i < len) {
-				const ic = code.charCodeAt(i);
-				if (
-					(ic >= 97 && ic <= 122) ||
-					(ic >= 65 && ic <= 90) ||
-					(ic >= 48 && ic <= 57) ||
-					ic === 95 ||
-					ic === 36 ||
-					ic > 127
-				) {
-					i++;
-				} else {
-					break;
-				}
-			}
-			const wordLen = i - wordStart;
+			continue;
+		}
+		const prevIdx = prevNonWsIndexBefore(code, wordStart);
+		const prevNonWsCode = prevIdx >= 0 ? code.charCodeAt(prevIdx) : 0;
 
-			if (
-				wordLen === 6 &&
-				c === 105 /* 'i' */ &&
-				prevNonWsCode !== 46 /* '.' */ &&
-				isWordAt(code, wordStart, 'import')
-			) {
-				const afterWs = skipWsAndComments(code, i);
-				// import.meta -> __importMeta
-				if (code.charCodeAt(afterWs) === 46 /* '.' */) {
-					const afterDot = skipWsAndComments(code, afterWs + 1);
-					if (
-						isWordAt(code, afterDot, 'meta') &&
-						!isIdentPart(code[afterDot + 4] ?? '')
-					) {
-						emitReplacement(wordStart, '__importMeta', afterDot + 4);
-						i = afterDot + 4;
-						prevNonWsCode = 97;
-						prevWordIsRegexKw = false;
-						continue;
-					}
-				}
-				// Dynamic import(...) -> __import(...)
+		if (
+			wordLen === 6 &&
+			c === 105 /* 'i' */ &&
+			prevNonWsCode !== 46 /* '.' */
+		) {
+			const afterWs = skipWsAndComments(code, i);
+			// import.meta -> __importMeta
+			if (code.charCodeAt(afterWs) === 46 /* '.' */) {
+				const afterDot = skipWsAndComments(code, afterWs + 1);
 				if (
-					code.charCodeAt(afterWs) === 40 /* '(' */ &&
-					!isMethodDefinitionParen(code, afterWs)
+					isWordAt(code, afterDot, 'meta') &&
+					!isIdentPart(code[afterDot + 4] ?? '')
 				) {
-					emitReplacement(wordStart, '__import', i);
-					prevNonWsCode = 116;
-					prevWordIsRegexKw = false;
+					emitReplacement(wordStart, '__importMeta', afterDot + 4);
+					i = afterDot + 4;
 					continue;
 				}
-				// Static top-level import statement.
-				if (braceDepth === 0) {
-					const nextCh = code[afterWs];
-					// Side-effect import: import 'spec';
-					if (nextCh === "'" || nextCh === '"') {
-						const strEnd = readStringLiteralEnd(code, afterWs);
-						const specLit = code.slice(afterWs, strEnd);
-						if (collectedSpecifiers) {
-							try {
-								const parsed = JSON.parse(
-									specLit.startsWith("'")
-										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
-										: specLit,
-								);
-								if (typeof parsed === 'string' && parsed) {
-									collectedSpecifiers.add(parsed);
-								}
-							} catch {
-								// Ignore dynamic or unusual escapes.
+			}
+			// Dynamic import(...) -> __import(...)
+			if (
+				code.charCodeAt(afterWs) === 40 /* '(' */ &&
+				!isMethodDefinitionParen(code, afterWs)
+			) {
+				emitReplacement(wordStart, '__import', i);
+				continue;
+			}
+			// Static top-level import statement.
+			if (braceDepth === 0) {
+				const nextCh = code[afterWs];
+				// Side-effect import: import 'spec';
+				if (nextCh === "'" || nextCh === '"') {
+					const strEnd = readStringLiteralEnd(code, afterWs);
+					const specLit = code.slice(afterWs, strEnd);
+					if (collectedSpecifiers) {
+						try {
+							const parsed = JSON.parse(
+								specLit.startsWith("'")
+									? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+									: specLit,
+							);
+							if (typeof parsed === 'string' && parsed) {
+								collectedSpecifiers.add(parsed);
 							}
+						} catch {
+							// Ignore dynamic or unusual escapes.
 						}
-						let stmtEnd = skipImportAttributes(code, strEnd);
-						if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-						emitReplacement(wordStart, `await __import(${specLit});`, stmtEnd);
-						i = stmtEnd;
-						prevNonWsCode = 59;
-						prevWordIsRegexKw = false;
-						continue;
 					}
-					// Find the `from 'spec'` clause.
-					const fromMatch = findImportFromClause(code, afterWs);
-					if (fromMatch) {
-						const clause = code.slice(afterWs, fromMatch.fromStart).trim();
-						const specLit = fromMatch.specLiteral;
-						if (collectedSpecifiers) {
-							try {
-								const parsed = JSON.parse(
-									specLit.startsWith("'")
-										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
-										: specLit,
-								);
-								if (typeof parsed === 'string' && parsed) {
-									collectedSpecifiers.add(parsed);
-								}
-							} catch {
-								// Ignore dynamic or unusual escapes.
+					let stmtEnd = skipImportAttributes(code, strEnd);
+					if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+					emitReplacement(wordStart, `await __import(${specLit});`, stmtEnd);
+					i = stmtEnd;
+					continue;
+				}
+				// Find the `from 'spec'` clause.
+				const fromMatch = findImportFromClause(code, afterWs);
+				if (fromMatch) {
+					const clause = code.slice(afterWs, fromMatch.fromStart).trim();
+					const specLit = fromMatch.specLiteral;
+					if (collectedSpecifiers) {
+						try {
+							const parsed = JSON.parse(
+								specLit.startsWith("'")
+									? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+									: specLit,
+							);
+							if (typeof parsed === 'string' && parsed) {
+								collectedSpecifiers.add(parsed);
 							}
+						} catch {
+							// Ignore dynamic or unusual escapes.
 						}
-						const tmp = `__stomp_m${tempCounter++}`;
-						emitReplacement(
-							wordStart,
-							rewriteImportClause(clause, specLit, tmp),
-							fromMatch.end,
-						);
-						i = fromMatch.end;
-						prevNonWsCode = 59;
-						prevWordIsRegexKw = false;
-						continue;
 					}
+					const tmp = `__stomp_m${tempCounter++}`;
+					emitReplacement(
+						wordStart,
+						rewriteImportClause(clause, specLit, tmp),
+						fromMatch.end,
+					);
+					i = fromMatch.end;
+					continue;
 				}
 			}
+		}
 
-			if (
-				!nestedOnly &&
-				wordLen === 6 &&
-				c === 101 /* 'e' */ &&
-				prevNonWsCode !== 46 /* '.' */ &&
-				braceDepth === 0 &&
-				isWordAt(code, wordStart, 'export')
-			) {
-				const afterWs = skipWsAndComments(code, i);
-				const restHead = code.slice(afterWs, afterWs + 96);
+		if (
+			!nestedOnly &&
+			wordLen === 6 &&
+			c === 101 /* 'e' */ &&
+			prevNonWsCode !== 46 /* '.' */ &&
+			braceDepth === 0 &&
+			isWordAt(code, wordStart, 'export')
+		) {
+			const afterWs = skipWsAndComments(code, i);
+			const restHead = code.slice(afterWs, afterWs + 96);
 
-				// export default ...
-				if (
-					restHead.startsWith('default') &&
-					!isIdentPart(restHead[7] ?? '')
-				) {
-					const afterDef = skipWsAndComments(code, afterWs + 7);
-					const defHead = code.slice(afterDef, afterDef + 96);
-					const namedFnMatch =
-						/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
-							defHead,
-						);
-					if (namedFnMatch) {
-						const fnName = namedFnMatch[2];
-						emitReplacement(wordStart, `exports.default = ${fnName}; `, afterDef);
-						i = afterDef;
-						prevNonWsCode = 59;
-						prevWordIsRegexKw = false;
-						continue;
-					}
-					const anonFnMatch = /^(async\s+)?function(?:\s*\*)?\s*\(/.exec(
+			// export default ...
+			if (restHead.startsWith('default') && !isIdentPart(restHead[7] ?? '')) {
+				const afterDef = skipWsAndComments(code, afterWs + 7);
+				const defHead = code.slice(afterDef, afterDef + 96);
+				const namedFnMatch =
+					/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
 						defHead,
 					);
-					if (anonFnMatch) {
-						const openBrace = findAnonFunctionBodyOpenBrace(code, afterDef);
-						if (openBrace !== -1) {
-							const fnEnd = findBracedBlockEnd(code, openBrace);
-							if (fnEnd !== -1) {
-								const transformedFn = transformEsmToAsyncBody(
-									code.slice(afterDef, fnEnd),
-									undefined,
-									true,
-								);
-								let stmtEnd = skipWsAndComments(code, fnEnd);
-								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-								emitReplacement(
-									wordStart,
-									`exports.default = ${transformedFn};`,
-									stmtEnd,
-								);
-								i = stmtEnd;
-								prevNonWsCode = 59;
-								prevWordIsRegexKw = false;
-								continue;
-							}
-						}
-					}
-					const namedClassMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defHead);
-					if (namedClassMatch) {
-						const clsName = namedClassMatch[1];
-						const openBrace = findClassBodyOpenBrace(
-							code,
-							afterDef + namedClassMatch[0].length,
-						);
-						if (openBrace !== -1) {
-							const clsEnd = findBracedBlockEnd(code, openBrace);
-							if (clsEnd !== -1) {
-								const transformedCls = transformEsmToAsyncBody(
-									code.slice(afterDef, clsEnd),
-									undefined,
-									true,
-								);
-								let stmtEnd = skipWsAndComments(code, clsEnd);
-								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-								emitReplacement(
-									wordStart,
-									`${transformedCls} exports.default = ${clsName};`,
-									stmtEnd,
-								);
-								i = stmtEnd;
-								prevNonWsCode = 59;
-								prevWordIsRegexKw = false;
-								continue;
-							}
-						}
-						emitReplacement(
-							wordStart,
-							`const ${clsName} = exports.default = `,
-							afterDef,
-						);
-						i = afterDef;
-						prevNonWsCode = 61;
-						prevWordIsRegexKw = false;
-						continue;
-					}
-					const anonClassMatch = /^class(?=\s|\{)/.exec(defHead);
-					if (anonClassMatch) {
-						const openBrace = findClassBodyOpenBrace(code, afterDef + 5);
-						if (openBrace !== -1) {
-							const clsEnd = findBracedBlockEnd(code, openBrace);
-							if (clsEnd !== -1) {
-								const transformedCls = transformEsmToAsyncBody(
-									code.slice(afterDef, clsEnd),
-									undefined,
-									true,
-								);
-								let stmtEnd = skipWsAndComments(code, clsEnd);
-								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-								emitReplacement(
-									wordStart,
-									`exports.default = ${transformedCls};`,
-									stmtEnd,
-								);
-								i = stmtEnd;
-								prevNonWsCode = 59;
-								prevWordIsRegexKw = false;
-								continue;
-							}
-						}
-					}
-					emitReplacement(wordStart, 'exports.default = ', afterDef);
+				if (namedFnMatch) {
+					const fnName = namedFnMatch[2];
+					emitReplacement(wordStart, `exports.default = ${fnName}; `, afterDef);
 					i = afterDef;
-					prevNonWsCode = 61;
-					prevWordIsRegexKw = false;
 					continue;
 				}
-
-				// export * [as ns] from 'spec';
-				if (code.charCodeAt(afterWs) === 42 /* '*' */) {
-					const starFrom = findImportFromClause(code, afterWs + 1);
-					if (starFrom) {
-						const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
-						const asMatch =
-							/^as(?:\s+([A-Za-z_$][\w$]*)|\s*(['"][^'"]*['"]))$/.exec(between);
-						let rep: string;
-						if (asMatch) {
-							const nsKey = asMatch[1] ?? asMatch[2];
-							rep = `${formatPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
-						} else {
-							const tmp = `__stomp_re${tempCounter++}`;
-							rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+				const anonFnMatch = /^(async\s+)?function(?:\s*\*)?\s*\(/.exec(defHead);
+				if (anonFnMatch) {
+					const openBrace = findAnonFunctionBodyOpenBrace(code, afterDef);
+					if (openBrace !== -1) {
+						const fnEnd = findBracedBlockEnd(code, openBrace);
+						if (fnEnd !== -1) {
+							const transformedFn = transformEsmToAsyncBody(
+								code.slice(afterDef, fnEnd),
+								undefined,
+								true,
+							);
+							let stmtEnd = skipWsAndComments(code, fnEnd);
+							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+							emitReplacement(
+								wordStart,
+								`exports.default = ${transformedFn};`,
+								stmtEnd,
+							);
+							i = stmtEnd;
+							continue;
 						}
-						emitReplacement(wordStart, rep, starFrom.end);
-						i = starFrom.end;
-						prevNonWsCode = 59;
-						prevWordIsRegexKw = false;
-						continue;
 					}
 				}
-
-				// export { ... } [from 'spec'];
-				if (code.charCodeAt(afterWs) === 123 /* '{' */) {
-					const closeEnd = findBracedBlockEnd(code, afterWs);
-					if (closeEnd !== -1) {
-						const listText = code.slice(afterWs + 1, closeEnd - 1);
-						const pairs = parseImportExportSpecifiers(listText);
-						const afterClose = skipWsAndComments(code, closeEnd);
-						if (
-							isWordAt(code, afterClose, 'from') &&
-							!isIdentPart(code[afterClose + 4] ?? '')
-						) {
-							const afterFrom = skipWsAndComments(code, afterClose + 4);
-							if (
-								code.charCodeAt(afterFrom) === 39 ||
-								code.charCodeAt(afterFrom) === 34
-							) {
-								const strEnd = readStringLiteralEnd(code, afterFrom);
-								const specLit = code.slice(afterFrom, strEnd);
-								let stmtEnd = skipImportAttributes(code, strEnd);
-								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-								const tmp = `__stomp_re${tempCounter++}`;
-								const assigns = pairs
-									.map(
-										(p) =>
-											`${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`,
-									)
-									.join(' ');
-								emitReplacement(
-									wordStart,
-									`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
-									stmtEnd,
-								);
-								i = stmtEnd;
-								prevNonWsCode = 59;
-								prevWordIsRegexKw = false;
-								continue;
-							}
-						}
-						let stmtEnd = afterClose;
-						if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
-						const assigns = pairs
-							.map(
-								(p) =>
-									`${formatPropAccess('exports', p.local)} = ${p.imported};`,
-							)
-							.join(' ');
-						emitReplacement(wordStart, assigns, stmtEnd);
-						i = stmtEnd;
-						prevNonWsCode = 59;
-						prevWordIsRegexKw = false;
-						continue;
-					}
-				}
-
-				// export [async] function[*] name(...)
-				const fnMatch =
-					/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
-						restHead,
-					);
-				if (fnMatch) {
-					const fnName = fnMatch[2];
-					emitReplacement(wordStart, `exports.${fnName} = ${fnName}; `, afterWs);
-					i = afterWs;
-					prevNonWsCode = 59;
-					prevWordIsRegexKw = false;
-					continue;
-				}
-
-				// export class Name ...
-				const classMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(restHead);
-				if (classMatch) {
-					const clsName = classMatch[1];
+				const namedClassMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defHead);
+				if (namedClassMatch) {
+					const clsName = namedClassMatch[1];
 					const openBrace = findClassBodyOpenBrace(
 						code,
-						afterWs + classMatch[0].length,
+						afterDef + namedClassMatch[0].length,
 					);
 					if (openBrace !== -1) {
 						const clsEnd = findBracedBlockEnd(code, openBrace);
 						if (clsEnd !== -1) {
 							const transformedCls = transformEsmToAsyncBody(
-								code.slice(afterWs, clsEnd),
+								code.slice(afterDef, clsEnd),
 								undefined,
 								true,
 							);
@@ -1993,60 +1847,188 @@ function transformEsmToAsyncBody(
 							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
 							emitReplacement(
 								wordStart,
-								`${transformedCls} exports.${clsName} = ${clsName};`,
+								`${transformedCls} exports.default = ${clsName};`,
 								stmtEnd,
 							);
 							i = stmtEnd;
-							prevNonWsCode = 59;
-							prevWordIsRegexKw = false;
 							continue;
 						}
 					}
 					emitReplacement(
 						wordStart,
-						`const ${clsName} = exports.${clsName} = `,
-						afterWs,
+						`const ${clsName} = exports.default = `,
+						afterDef,
 					);
-					i = afterWs;
-					prevNonWsCode = 61;
-					prevWordIsRegexKw = false;
+					i = afterDef;
 					continue;
 				}
+				const anonClassMatch = /^class(?=\s|\{)/.exec(defHead);
+				if (anonClassMatch) {
+					const openBrace = findClassBodyOpenBrace(code, afterDef + 5);
+					if (openBrace !== -1) {
+						const clsEnd = findBracedBlockEnd(code, openBrace);
+						if (clsEnd !== -1) {
+							const transformedCls = transformEsmToAsyncBody(
+								code.slice(afterDef, clsEnd),
+								undefined,
+								true,
+							);
+							let stmtEnd = skipWsAndComments(code, clsEnd);
+							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+							emitReplacement(
+								wordStart,
+								`exports.default = ${transformedCls};`,
+								stmtEnd,
+							);
+							i = stmtEnd;
+							continue;
+						}
+					}
+				}
+				emitReplacement(wordStart, 'exports.default = ', afterDef);
+				i = afterDef;
+				continue;
+			}
 
-				// export const|let|var ...
-				const varMatch = /^(const|let|var)\b/.exec(restHead);
-				if (varMatch) {
-					const declEnd = findDeclarationEnd(code, afterWs);
-					const declBody = code.slice(afterWs, declEnd);
-					const names = extractDeclaredNamesFromVarDecl(declBody);
-					const transformedDecl =
-						declBody.indexOf('import') === -1
-							? declBody
-							: transformEsmToAsyncBody(declBody, undefined, true);
-					const needsSemi = !transformedDecl.trimEnd().endsWith(';');
-					const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
-					emitReplacement(
-						wordStart,
-						`${transformedDecl}${needsSemi ? ';' : ''} ${assigns}`,
-						declEnd,
-					);
-					i = declEnd;
-					prevNonWsCode = 59;
-					prevWordIsRegexKw = false;
+			// export * [as ns] from 'spec';
+			if (code.charCodeAt(afterWs) === 42 /* '*' */) {
+				const starFrom = findImportFromClause(code, afterWs + 1);
+				if (starFrom) {
+					const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
+					const asMatch =
+						/^as(?:\s+([A-Za-z_$][\w$]*)|\s*(['"][^'"]*['"]))$/.exec(between);
+					let rep: string;
+					if (asMatch) {
+						const nsKey = asMatch[1] ?? asMatch[2];
+						rep = `${formatPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
+					} else {
+						const tmp = `__stomp_re${tempCounter++}`;
+						rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+					}
+					emitReplacement(wordStart, rep, starFrom.end);
+					i = starFrom.end;
 					continue;
 				}
 			}
 
-			prevNonWsCode = code.charCodeAt(i - 1);
-			prevWordIsRegexKw = isRegexPrecedingKeywordAt(code, wordStart, wordLen);
-			continue;
-		}
+			// export { ... } [from 'spec'];
+			if (code.charCodeAt(afterWs) === 123 /* '{' */) {
+				const closeEnd = findBracedBlockEnd(code, afterWs);
+				if (closeEnd !== -1) {
+					const listText = code.slice(afterWs + 1, closeEnd - 1);
+					const pairs = parseImportExportSpecifiers(listText);
+					const afterClose = skipWsAndComments(code, closeEnd);
+					if (
+						isWordAt(code, afterClose, 'from') &&
+						!isIdentPart(code[afterClose + 4] ?? '')
+					) {
+						const afterFrom = skipWsAndComments(code, afterClose + 4);
+						if (
+							code.charCodeAt(afterFrom) === 39 ||
+							code.charCodeAt(afterFrom) === 34
+						) {
+							const strEnd = readStringLiteralEnd(code, afterFrom);
+							const specLit = code.slice(afterFrom, strEnd);
+							let stmtEnd = skipImportAttributes(code, strEnd);
+							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+							const tmp = `__stomp_re${tempCounter++}`;
+							const assigns = pairs
+								.map(
+									(p) =>
+										`${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`,
+								)
+								.join(' ');
+							emitReplacement(
+								wordStart,
+								`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
+								stmtEnd,
+							);
+							i = stmtEnd;
+							continue;
+						}
+					}
+					let stmtEnd = afterClose;
+					if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+					const assigns = pairs
+						.map(
+							(p) => `${formatPropAccess('exports', p.local)} = ${p.imported};`,
+						)
+						.join(' ');
+					emitReplacement(wordStart, assigns, stmtEnd);
+					i = stmtEnd;
+					continue;
+				}
+			}
 
-		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
+			// export [async] function[*] name(...)
+			const fnMatch =
+				/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
+					restHead,
+				);
+			if (fnMatch) {
+				const fnName = fnMatch[2];
+				emitReplacement(wordStart, `exports.${fnName} = ${fnName}; `, afterWs);
+				i = afterWs;
+				continue;
+			}
+
+			// export class Name ...
+			const classMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(restHead);
+			if (classMatch) {
+				const clsName = classMatch[1];
+				const openBrace = findClassBodyOpenBrace(
+					code,
+					afterWs + classMatch[0].length,
+				);
+				if (openBrace !== -1) {
+					const clsEnd = findBracedBlockEnd(code, openBrace);
+					if (clsEnd !== -1) {
+						const transformedCls = transformEsmToAsyncBody(
+							code.slice(afterWs, clsEnd),
+							undefined,
+							true,
+						);
+						let stmtEnd = skipWsAndComments(code, clsEnd);
+						if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+						emitReplacement(
+							wordStart,
+							`${transformedCls} exports.${clsName} = ${clsName};`,
+							stmtEnd,
+						);
+						i = stmtEnd;
+						continue;
+					}
+				}
+				emitReplacement(
+					wordStart,
+					`const ${clsName} = exports.${clsName} = `,
+					afterWs,
+				);
+				i = afterWs;
+				continue;
+			}
+
+			// export const|let|var ...
+			const varMatch = /^(const|let|var)\b/.exec(restHead);
+			if (varMatch) {
+				const declEnd = findDeclarationEnd(code, afterWs);
+				const declBody = code.slice(afterWs, declEnd);
+				const names = extractDeclaredNamesFromVarDecl(declBody);
+				const transformedDecl =
+					declBody.indexOf('import') === -1
+						? declBody
+						: transformEsmToAsyncBody(declBody, undefined, true);
+				const needsSemi = !transformedDecl.trimEnd().endsWith(';');
+				const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
+				emitReplacement(
+					wordStart,
+					`${transformedDecl}${needsSemi ? ';' : ''} ${assigns}`,
+					declEnd,
+				);
+				i = declEnd;
+				continue;
+			}
 		}
-		i++;
 	}
 
 	if (chunks.length === 0) return code;
@@ -2063,8 +2045,7 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	const len = code.length;
 	let i = 0;
 	let braceDepth = 0;
-	let prevNonWsCode = 0;
-	let prevWordIsRegexKw = false;
+	const scanRe = /[/"'`{}]|\b(?:import|export)\b/g;
 
 	while (i < len) {
 		if (nextImport !== -1 && i > nextImport) {
@@ -2076,12 +2057,18 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		if (nextImport === -1 && nextExport === -1) {
 			return false;
 		}
+		scanRe.lastIndex = i;
+		const m = scanRe.exec(code);
+		if (!m) {
+			return false;
+		}
+		i = m.index;
 		const c = code.charCodeAt(i);
 		if (c === 47 /* '/' */) {
 			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
 			if (c1 === 47 /* '/' */) {
 				const nl = code.indexOf('\n', i + 2);
-				i = nl === -1 ? len : nl;
+				i = nl === -1 ? len : nl + 1;
 				continue;
 			}
 			if (c1 === 42 /* '*' */) {
@@ -2089,86 +2076,72 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 				i = end === -1 ? len : end + 2;
 				continue;
 			}
-			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+			if (canSlashStartRegexAt(code, i)) {
 				const reEnd = readRegexLiteralEnd(code, i);
 				if (reEnd !== -1) {
 					i = reEnd;
-					prevNonWsCode = 47;
-					prevWordIsRegexKw = false;
 					continue;
 				}
 			}
-			prevNonWsCode = 47;
-			prevWordIsRegexKw = false;
 			i++;
 			continue;
 		}
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(code, i);
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 96 /* '`' */) {
 			i = readTemplateLiteralEnd(code, i);
-			prevNonWsCode = 96;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 123 /* '{' */) {
 			braceDepth++;
 			i++;
-			prevNonWsCode = 123;
-			prevWordIsRegexKw = false;
 			continue;
 		}
 		if (c === 125 /* '}' */) {
 			braceDepth = Math.max(0, braceDepth - 1);
 			i++;
-			prevNonWsCode = 125;
-			prevWordIsRegexKw = false;
 			continue;
 		}
-		if (isIdentStartCode(c)) {
-			const wStart = i;
-			i++;
-			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
-			const wordLen = i - wStart;
-			if (wordLen === 6 && braceDepth === 0 && prevNonWsCode !== 46 /* '.' */) {
-				if (c === 105 /* 'i' */ && isWordAt(code, wStart, 'import')) {
-					const afterWs = skipWsAndComments(code, i);
-					const nextCode = afterWs < len ? code.charCodeAt(afterWs) : 0;
-					if (nextCode === 39 || nextCode === 34) return true;
-					if (
-						nextCode !== 46 &&
-						nextCode !== 40 &&
-						findImportFromClause(code, afterWs) !== null
-					) {
-						return true;
-					}
-				} else if (c === 101 /* 'e' */ && isWordAt(code, wStart, 'export')) {
-					const afterWs = skipWsAndComments(code, i);
-					const rest = code.slice(afterWs, afterWs + 32);
-					if (
-						code.charCodeAt(afterWs) === 123 ||
-						code.charCodeAt(afterWs) === 42 ||
-						/^(?:default|const|let|var|class|function|async\s+function)\b/.test(
-							rest,
-						)
-					) {
-						return true;
-					}
-				}
+		const wStart = i;
+		const wordLen = m[0].length;
+		i += wordLen;
+		if (
+			braceDepth !== 0 ||
+			(wStart > 0 && isIdentPartCode(code.charCodeAt(wStart - 1))) ||
+			(i < len && isIdentPartCode(code.charCodeAt(i)))
+		) {
+			continue;
+		}
+		const prevIdx = prevNonWsIndexBefore(code, wStart);
+		if (prevIdx >= 0 && code.charCodeAt(prevIdx) === 46 /* '.' */) {
+			continue;
+		}
+		if (c === 105 /* 'i' */) {
+			const afterWs = skipWsAndComments(code, i);
+			const nextCode = afterWs < len ? code.charCodeAt(afterWs) : 0;
+			if (nextCode === 39 || nextCode === 34) return true;
+			if (
+				nextCode !== 46 &&
+				nextCode !== 40 &&
+				findImportFromClause(code, afterWs) !== null
+			) {
+				return true;
 			}
-			prevWordIsRegexKw = isRegexPrecedingKeywordAt(code, wStart, wordLen);
-			prevNonWsCode = code.charCodeAt(i - 1);
-			continue;
+		} else if (c === 101 /* 'e' */) {
+			const afterWs = skipWsAndComments(code, i);
+			const rest = code.slice(afterWs, afterWs + 32);
+			if (
+				code.charCodeAt(afterWs) === 123 ||
+				code.charCodeAt(afterWs) === 42 ||
+				/^(?:default|const|let|var|class|function|async\s+function)\b/.test(
+					rest,
+				)
+			) {
+				return true;
+			}
 		}
-		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
-		}
-		i++;
 	}
 	return false;
 }
@@ -7835,7 +7808,8 @@ export class VdomWorkerRuntime {
 					...a: unknown[]
 				) => number;
 				const ct = rG.clearTimeout as (id: number) => void;
-				rG.setImmediate = (fn: (...a: unknown[]) => unknown, ...a: unknown[]) => st(fn, 0, ...a);
+				rG.setImmediate = (fn: (...a: unknown[]) => unknown, ...a: unknown[]) =>
+					st(fn, 0, ...a);
 				rG.clearImmediate = (id: number) => ct(id);
 			}
 		}
