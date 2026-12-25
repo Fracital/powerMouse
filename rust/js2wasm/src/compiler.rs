@@ -1493,7 +1493,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			{
 				self.plans[plan_idx].has_complex_params = true;
 			}
-			self.collect_binding_pattern(&item.pattern, plan_idx);
+			self.collect_binding_pattern(&item.pattern, plan_idx, false);
 			if let Some(init) = &item.initializer {
 				self.collect_expr(init, plan_idx, None);
 			}
@@ -1505,16 +1505,70 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.cur_collect_lex = prev_lex;
 	}
 
+	fn collect_direct_lex_names(stmts: &[Statement<'_>]) -> Vec<String> {
+		let mut out = Vec::new();
+		for s in stmts {
+			match s {
+				Statement::VariableDeclaration(decl) if decl.kind.is_lexical() => {
+					for d in &decl.declarations {
+						Self::collect_binding_names(&d.id, &mut out);
+					}
+				}
+				Statement::ClassDeclaration(cls) => {
+					if let Some(id) = &cls.id {
+						out.push(id.name.as_str().to_owned());
+					}
+				}
+				_ => {}
+			}
+		}
+		out
+	}
+
+	fn name_exists_in_outer_scope(&self, plan_idx: usize, name: &str) -> bool {
+		if self.plans[plan_idx].slots.contains_key(name)
+			|| self.resolve_lex_only(self.cur_collect_lex, name).is_some()
+		{
+			return true;
+		}
+		let mut cur = self.plans[plan_idx].parent;
+		while let Some(p) = cur {
+			if self.plans[p].slots.contains_key(name) {
+				return true;
+			}
+			cur = self.plans[p].parent;
+		}
+		false
+	}
+
 	fn collect_stmts(&mut self, stmts: &'a [Statement<'a>], plan_idx: usize) {
+		for stmt in stmts {
+			if let Statement::FunctionDeclaration(func) = stmt
+				&& let Some(id) = &func.id
+			{
+				self.ensure_slot(plan_idx, id.name.as_str());
+			}
+		}
 		for stmt in stmts {
 			self.collect_stmt(stmt, plan_idx);
 		}
 	}
 
-	fn collect_binding_pattern(&mut self, pat: &'a BindingPattern<'a>, plan_idx: usize) {
+	fn collect_binding_pattern(
+		&mut self,
+		pat: &'a BindingPattern<'a>,
+		plan_idx: usize,
+		is_lexical: bool,
+	) {
 		match pat {
 			BindingPattern::BindingIdentifier(id) => {
-				self.ensure_slot(plan_idx, id.name.as_str());
+				if !is_lexical
+					|| self
+						.resolve_lex_only(self.cur_collect_lex, id.name.as_str())
+						.is_none()
+				{
+					self.ensure_slot(plan_idx, id.name.as_str());
+				}
 			}
 			BindingPattern::ObjectPattern(op) => {
 				for prop in &op.properties {
@@ -1523,22 +1577,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					{
 						self.collect_expr(k, plan_idx, None);
 					}
-					self.collect_binding_pattern(&prop.value, plan_idx);
+					self.collect_binding_pattern(&prop.value, plan_idx, is_lexical);
 				}
 				if let Some(rest) = &op.rest {
-					self.collect_binding_pattern(&rest.argument, plan_idx);
+					self.collect_binding_pattern(&rest.argument, plan_idx, is_lexical);
 				}
 			}
 			BindingPattern::ArrayPattern(ap) => {
 				for el in ap.elements.iter().flatten() {
-					self.collect_binding_pattern(el, plan_idx);
+					self.collect_binding_pattern(el, plan_idx, is_lexical);
 				}
 				if let Some(rest) = &ap.rest {
-					self.collect_binding_pattern(&rest.argument, plan_idx);
+					self.collect_binding_pattern(&rest.argument, plan_idx, is_lexical);
 				}
 			}
 			BindingPattern::AssignmentPattern(asgn) => {
-				self.collect_binding_pattern(&asgn.left, plan_idx);
+				self.collect_binding_pattern(&asgn.left, plan_idx, is_lexical);
 				self.collect_expr(&asgn.right, plan_idx, None);
 			}
 		}
@@ -1552,7 +1606,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
 						_ => None,
 					};
-					self.collect_binding_pattern(&d.id, plan_idx);
+					self.collect_binding_pattern(&d.id, plan_idx, decl.kind.is_lexical());
 					if let Some(init) = &d.init {
 						self.collect_expr(init, plan_idx, var_name);
 					}
@@ -1595,33 +1649,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::ClassDeclaration(cls) => {
-				if let Some(id) = &cls.id {
+				if let Some(id) = &cls.id
+					&& self
+						.resolve_lex_only(self.cur_collect_lex, id.name.as_str())
+						.is_none()
+				{
 					self.ensure_slot(plan_idx, id.name.as_str());
 				}
 				self.collect_class(cls, plan_idx, false);
 			}
 			Statement::BlockStatement(block) => {
-				let mut direct_lex = Vec::new();
-				for s in &block.body {
-					match s {
-						Statement::VariableDeclaration(decl) if decl.kind.is_lexical() => {
-							for d in &decl.declarations {
-								Self::collect_binding_names(&d.id, &mut direct_lex);
-							}
-						}
-						Statement::ClassDeclaration(cls) => {
-							if let Some(id) = &cls.id {
-								direct_lex.push(id.name.as_str().to_owned());
-							}
-						}
-						_ => {}
-					}
-				}
+				let direct_lex = Self::collect_direct_lex_names(&block.body);
 				let mut shadow_names = Vec::new();
 				for name in direct_lex {
-					if self.plans[plan_idx].slots.contains_key(&name)
-						|| self.resolve_lex_only(self.cur_collect_lex, &name).is_some()
-					{
+					if self.name_exists_in_outer_scope(plan_idx, &name) {
 						if !shadow_names.contains(&name) {
 							shadow_names.push(name);
 						}
@@ -1683,7 +1724,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				if let ForStatementLeft::VariableDeclaration(decl) = &fo.left {
 					for d in &decl.declarations {
-						self.collect_binding_pattern(&d.id, plan_idx);
+						self.collect_binding_pattern(&d.id, plan_idx, decl.kind.is_lexical());
 					}
 				}
 				self.collect_stmt(&fo.body, plan_idx);
@@ -1722,7 +1763,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				if let ForStatementLeft::VariableDeclaration(decl) = &fi.left {
 					for d in &decl.declarations {
-						if let BindingPattern::BindingIdentifier(id) = &d.id {
+						if let BindingPattern::BindingIdentifier(id) = &d.id
+							&& (!decl.kind.is_lexical()
+								|| self
+									.resolve_lex_only(self.cur_collect_lex, id.name.as_str())
+									.is_none())
+						{
 							self.ensure_slot(plan_idx, id.name.as_str());
 						}
 					}
@@ -1731,15 +1777,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::TryStatement(tr) => {
+				let try_lex = Self::collect_direct_lex_names(&tr.block.body);
+				let mut try_shadows = Vec::new();
+				for name in try_lex {
+					if self.name_exists_in_outer_scope(plan_idx, &name)
+						&& !try_shadows.contains(&name)
+					{
+						try_shadows.push(name);
+					}
+				}
+				let prev_try_lex = self.cur_collect_lex;
+				if !try_shadows.is_empty() {
+					let s_id = self.alloc_lex_scope(&[], &try_shadows);
+					self.loop_span_to_lex
+						.insert((tr.block.span.start, tr.block.span.end), s_id);
+					self.cur_collect_lex = Some(s_id);
+				}
 				self.collect_stmts(&tr.block.body, plan_idx);
+				self.cur_collect_lex = prev_try_lex;
 				if let Some(h) = &tr.handler {
 					let mut head_names = Vec::new();
 					if let Some(p) = &h.param {
 						Self::collect_binding_names(&p.pattern, &mut head_names);
 					}
+					let body_lex = Self::collect_direct_lex_names(&h.body.body);
 					let prev_lex = self.cur_collect_lex;
-					if !head_names.is_empty() {
-						let s_id = self.alloc_lex_scope(&head_names, &[]);
+					if !head_names.is_empty() || !body_lex.is_empty() {
+						let s_id = self.alloc_lex_scope(&head_names, &body_lex);
 						self.loop_span_to_lex
 							.insert((h.span.start, h.span.end), s_id);
 						self.cur_collect_lex = Some(s_id);
@@ -1748,7 +1812,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.cur_collect_lex = prev_lex;
 				}
 				if let Some(f) = &tr.finalizer {
+					let fin_lex = Self::collect_direct_lex_names(&f.body);
+					let prev_fin_lex = self.cur_collect_lex;
+					if !fin_lex.is_empty() {
+						let s_id = self.alloc_lex_scope(&[], &fin_lex);
+						self.loop_span_to_lex
+							.insert((f.span.start, f.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					}
 					self.collect_stmts(&f.body, plan_idx);
+					self.cur_collect_lex = prev_fin_lex;
 				}
 			}
 			Statement::SwitchStatement(sw) => {
@@ -1808,7 +1881,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
 									_ => None,
 								};
-								if let Some(name) = var_name {
+								if let Some(name) = var_name
+									&& (!decl.kind.is_lexical()
+										|| self
+											.resolve_lex_only(self.cur_collect_lex, name)
+											.is_none())
+								{
 									self.ensure_slot(plan_idx, name);
 								}
 								if let Some(expr) = &d.init {
@@ -11701,6 +11779,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					l_pending_ret,
 					loop_len_at_entry,
 				});
+				let try_blk_lex = self
+					.loop_span_to_lex
+					.get(&(tr.block.span.start, tr.block.span.end))
+					.copied();
+				let prev_try_lex = ctx.cur_lex_scope;
+				let prev_try_env = ctx.l_env;
+				if let Some(s_id) = try_blk_lex {
+					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+					let l_try_env = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(prev_try_env)
+						.i32_const(slot_count)
+						.call(self.fn_new_env)
+						.local_set(l_try_env);
+					ctx.cur_lex_scope = Some(s_id);
+					ctx.l_env = l_try_env;
+				}
 				for s in &tr.block.body {
 					self.emit_stmt(s, ctx)?;
 					ctx.cb
@@ -11708,6 +11803,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_load(0)
 						.br_if(ctx.block_depth - try_target - 1);
 				}
+				ctx.cur_lex_scope = prev_try_lex;
+				ctx.l_env = prev_try_env;
 				ctx.try_stack.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
@@ -11825,6 +11922,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_load(0)
 						.local_set(l_saved_loc);
 					ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
+					let fin_blk_lex = self
+						.loop_span_to_lex
+						.get(&(f.span.start, f.span.end))
+						.copied();
+					let prev_fin_lex = ctx.cur_lex_scope;
+					let prev_fin_env = ctx.l_env;
+					if let Some(s_id) = fin_blk_lex {
+						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+						let l_fin_env = ctx.cb.add_local(T_I32);
+						ctx.cb
+							.local_get(prev_fin_env)
+							.i32_const(slot_count)
+							.call(self.fn_new_env)
+							.local_set(l_fin_env);
+						ctx.cur_lex_scope = Some(s_id);
+						ctx.l_env = l_fin_env;
+					}
 					for s in &f.body {
 						self.emit_stmt(s, ctx)?;
 						if let Some(outer) = ctx.try_stack.last() {
@@ -11835,6 +11949,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.br_if(ctx.block_depth - od - 1);
 						}
 					}
+					ctx.cur_lex_scope = prev_fin_lex;
+					ctx.l_env = prev_fin_env;
 					ctx.cb
 						.i32_const(HDR_EXC_ACTIVE)
 						.i32_load(0)

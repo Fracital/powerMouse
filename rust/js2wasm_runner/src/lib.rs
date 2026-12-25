@@ -6420,4 +6420,59 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["load:undef|load:undef"]);
 	}
+
+	#[test]
+	fn block_scoped_const_in_catch_does_not_shadow_outer_fn_in_try() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function n(x) { return "/xrpc/" + x; }
+				function run(u) {
+					try {
+						const p = n(u);
+						return p;
+					} catch (e) {
+						const n = "caught";
+						return n;
+					}
+				}
+				function runLate(u) {
+					if (u === "later") {
+						const lateFn = "shadow";
+						return lateFn;
+					}
+					return lateFn(u);
+				}
+				function lateFn(x) { return "L:" + x; }
+				console.log(`${run("ok")}|${runLate("go")}|${runLate("later")}`);
+				"#,
+				"block_scoped_catch_shadow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["/xrpc/ok|L:go|shadow"]);
+	}
+
+	#[test]
+	fn object_array_error_calls_and_from_code_point() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function add1(x) { return x + 1; }
+				const obj = { add1 };
+				const fcp = String.fromCodePoint;
+				const fire = fcp(0x1F525);
+				const arr3 = Array(3);
+				const arr2 = Array(10, 20);
+				const err = TypeError("bad");
+				console.log(`${typeof Object(add1)}|${Object(obj.add1)(5)}|${arr3.length}|${arr2.join(",")}|${err.name}:${err.message}|${fire}`);
+				"#,
+				"object_array_error_fcp.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["function|6|3|10,20|TypeError:bad|🔥"]);
+	}
 }
