@@ -590,7 +590,7 @@ export function scopeCssWithWasm(
 	let memBytes: Uint8Array;
 	let outView: DataView;
 	if (nativeScope) {
-		let nativeOut: Uint8Array | null = null;
+		let nativeOut: Uint8Array | null;
 		try {
 			nativeOut = normalizeNativeBytes(nativeScope(buf.subarray(0, totalLen)));
 		} catch {
