@@ -5815,4 +5815,34 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
 	}
+
+	#[test]
+	fn derived_constructor_super_spread_and_arrow_this_capture() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const queue = [];
+				let seenArgs = null;
+				function BridgeBase(a, b) {
+					seenArgs = [a, b].join(",");
+					return queue.pop();
+				}
+				class SubArrow extends BridgeBase {
+					constructor(...args) {
+						super(...args);
+						this.getTag = () => this._tag;
+					}
+				}
+				const el = { _tag: "ytd-el" };
+				queue.push(el);
+				const r = Reflect.construct(SubArrow, ["x", "y"], SubArrow);
+				console.log([r === el, seenArgs === "x,y", r.getTag() === "ytd-el"].join("|"));
+				"#,
+				"derived_super_spread_arrow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true"]);
+	}
 }

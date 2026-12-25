@@ -9804,6 +9804,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_const(HDR_THIS_VAL)
 						.local_get(ctx.l_this)
 						.i64_store(0);
+					if let Some(&slot) = self.plans[plan_idx].slots.get("\x01this") {
+						ctx.cb
+							.local_get(ctx.l_env)
+							.local_get(ctx.l_this)
+							.i64_store(16 + slot * 8);
+					}
 					ctx.cb.end();
 					ctx.block_depth -= 1;
 					ctx.cb.end();
@@ -16501,28 +16507,116 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_get)
 					.local_set(l_super);
 			}
-			let argc = args.len().min(MAX_CLOSURE_ARGS);
-			let mut arg_locals = Vec::with_capacity(argc);
-			for arg in args.iter().take(argc) {
-				let l_arg = ctx.cb.add_local(T_I64);
-				if let Some(e) = arg.as_expression() {
-					self.emit_expr(e, ctx)?;
-				} else {
-					ctx.cb.i64_const(VAL_UNDEF);
+			if args.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+				let l_sarr = ctx.cb.add_local(T_I64);
+				let l_slen = ctx.cb.add_local(T_I32);
+				let l_si = ctx.cb.add_local(T_I32);
+				let l_argc = ctx.cb.add_local(T_I32);
+				let mut slots = [0u32; MAX_CLOSURE_ARGS];
+				for slot in &mut slots {
+					let l = ctx.cb.add_local(T_I64);
+					ctx.cb.i64_const(VAL_UNDEF).local_set(l);
+					*slot = l;
 				}
-				ctx.cb.local_set(l_arg);
-				arg_locals.push(l_arg);
-			}
-			ctx.cb.i32_const(HDR_THIS_VAL).local_get(ctx.l_this).i64_store(0);
-			ctx.cb.local_get(l_super).i32_const(argc as i32);
-			for i in 0..MAX_CLOSURE_ARGS {
-				if i < argc {
-					ctx.cb.local_get(arg_locals[i]);
-				} else {
-					ctx.cb.i64_const(VAL_UNDEF);
+				ctx.cb
+					.i32_const(args.len().max(4) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_sarr);
+				for arg in args {
+					if let Argument::SpreadElement(sp) = arg {
+						let l_sp = ctx.cb.add_local(T_I64);
+						self.emit_expr(&sp.argument, ctx)?;
+						ctx.cb.local_set(l_sp);
+						ctx.cb
+							.local_get(l_sp)
+							.extract_tag_hi()
+							.i32_const(TAG_HI_ARR)
+							.op(OP_I32_EQ)
+							.if_(T_VOID);
+						ctx.cb
+							.local_get(l_sp)
+							.op(OP_I32_WRAP_I64)
+							.i32_load(4)
+							.local_set(l_slen);
+						ctx.cb.i32_const(0).local_set(l_si);
+						ctx.cb.block(T_VOID).loop_(T_VOID);
+						ctx.cb.local_get(l_si).local_get(l_slen).op(OP_I32_GE_U).br_if(1);
+						ctx.cb
+							.local_get(l_sarr)
+							.local_get(l_sp)
+							.local_get(l_si)
+							.op(OP_F64_CONVERT_I32_U)
+							.op(OP_I64_REINTERPRET_F64)
+							.call(self.fn_arr_get)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+						ctx.cb.local_get(l_si).i32_const(1).op(OP_I32_ADD).local_set(l_si);
+						ctx.cb.br(0);
+						ctx.cb.end().end();
+						ctx.cb.end();
+					} else if let Some(e) = arg.as_expression() {
+						ctx.cb.local_get(l_sarr);
+						self.emit_expr(e, ctx)?;
+						ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+					}
 				}
+				ctx.cb
+					.local_get(l_sarr)
+					.op(OP_I32_WRAP_I64)
+					.i32_load(4)
+					.local_set(l_argc);
+				ctx.cb
+					.local_get(l_argc)
+					.i32_const(MAX_CLOSURE_ARGS as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_argc);
+				ctx.cb.end();
+				for (i, &sl) in slots.iter().enumerate() {
+					ctx.cb
+						.local_get(l_argc)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_VOID);
+					ctx.cb
+						.local_get(l_sarr)
+						.i32_const(i as i32)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get)
+						.local_set(sl);
+					ctx.cb.end();
+				}
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(ctx.l_this).i64_store(0);
+				ctx.cb.local_get(l_super).local_get(l_argc);
+				for sl in slots {
+					ctx.cb.local_get(sl);
+				}
+				ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+			} else {
+				let argc = args.len().min(MAX_CLOSURE_ARGS);
+				let mut arg_locals = Vec::with_capacity(argc);
+				for arg in args.iter().take(argc) {
+					let l_arg = ctx.cb.add_local(T_I64);
+					if let Some(e) = arg.as_expression() {
+						self.emit_expr(e, ctx)?;
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.local_set(l_arg);
+					arg_locals.push(l_arg);
+				}
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(ctx.l_this).i64_store(0);
+				ctx.cb.local_get(l_super).i32_const(argc as i32);
+				for i in 0..MAX_CLOSURE_ARGS {
+					if i < argc {
+						ctx.cb.local_get(arg_locals[i]);
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+				}
+				ctx.cb.call(self.fn_call_closure).local_set(l_ret);
 			}
-			ctx.cb.call(self.fn_call_closure).local_set(l_ret);
 			self.emit_check_exc_void(ctx);
 			let l_ret_tag = ctx.cb.add_local(T_I32);
 			ctx.cb
@@ -16553,6 +16647,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(HDR_THIS_VAL)
 				.local_get(ctx.l_this)
 				.i64_store(0);
+			if let Some(&slot) = self.plans[ctx.plan_idx].slots.get("\x01this") {
+				ctx.cb
+					.local_get(ctx.l_env)
+					.local_get(ctx.l_this)
+					.i64_store(16 + slot * 8);
+			}
 			ctx.cb.end();
 			if self.ctor_has_super.contains(&ctx.plan_idx) {
 				self.emit_instance_field_inits(ctx.plan_idx, ctx)?;

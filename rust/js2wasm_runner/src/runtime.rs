@@ -1089,7 +1089,7 @@ pub(crate) unsafe fn decode_binary_arg(vmctx: *const VmContext, raw: i64) -> Vec
 // Runtime helper callbacks registered with Cranelift JIT
 // ---------------------------------------------------------------------------
 
-unsafe fn format_js_stack_compact(vmctx: *mut VmContext, max_frames: usize) -> String {
+pub(crate) unsafe fn format_js_stack_compact(vmctx: *mut VmContext, max_frames: usize) -> String {
 	let sess = crate::wasm_engine::active_session_ptr();
 	let depth = unsafe { read_mem_u32(vmctx, 16) }.unwrap_or(0) as usize;
 	if depth == 0 {

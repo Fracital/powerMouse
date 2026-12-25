@@ -260,10 +260,11 @@ unsafe fn mem_load<const N: usize>(vmctx: *mut VmContext, addr: usize) -> Option
 	};
 	if end > ctx.mem_len {
 		unsafe {
+			let stack = crate::runtime::format_js_stack_compact(vmctx, 8);
 			set_interp_err(
 				vmctx,
 				format!(
-					"out of bounds memory access (interp addr=0x{addr:x} size={N} mem_len=0x{:x} pages={}/{})",
+					"out of bounds memory access (interp addr=0x{addr:x} size={N} mem_len=0x{:x} pages={}/{} stack={stack})",
 					ctx.mem_len, ctx.mem_pages, ctx.mem_max_pages
 				),
 			);
