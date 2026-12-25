@@ -5716,7 +5716,9 @@ export function installWorkerDomGlobals(
 				);
 			}
 			if (typeof ctor !== 'function') {
-				throw new TypeError('Custom element constructor must be a function');
+				throw new TypeError(
+					`Custom element "${lower}" constructor must be a function (got ${typeof ctor})`,
+				);
 			}
 			const rawObserved = ctor.observedAttributes as
 				Iterable<unknown> | undefined;

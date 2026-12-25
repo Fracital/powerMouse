@@ -5323,20 +5323,18 @@ export class ScopedStyleEngine {
 	}
 
 	private ensureSheetCompiled(entry: SheetEntry): {
-		scoped: ScopedCSSResult;
 		rules: CompiledRule[];
 		index: SheetRuleIndex;
 	} {
-		if (entry.scoped !== null && entry.rules !== null && entry.index !== null) {
+		if (entry.rules !== null && entry.index !== null) {
 			return {
-				scoped: entry.scoped,
 				rules: entry.rules,
 				index: entry.index,
 			};
 		}
-		const scoped = this.ensureSheetScoped(entry);
-		/* Skip pure-JS AST compilation on huge stylesheets (e.g. YouTube 3.19 MB CSS)
-		 * so ShadowFrame still receives scopedCss.wasm output without stalling js2wasm. */
+		/* Skip pure-JS AST compilation (and scoping when not needed for rule matching)
+		 * on huge stylesheets (e.g. YouTube 3.19 MB CSS) so getComputedStyle never
+		 * stalls js2wasm; ShadowFrame still scopes the sheet on demand via getScopedSheetCss. */
 		if (
 			entry.rawCss.length > MAX_COMPILED_SINGLE_SHEET_BYTES ||
 			this.compiledRuleBytes + entry.rawCss.length >
@@ -5344,8 +5342,9 @@ export class ScopedStyleEngine {
 		) {
 			entry.rules = [];
 			entry.index = indexCompiledRules(entry.rules);
-			return { scoped, rules: entry.rules, index: entry.index };
+			return { rules: entry.rules, index: entry.index };
 		}
+		const scoped = this.ensureSheetScoped(entry);
 
 		const compiled: CompiledRule[] = [];
 		const pushRule = (
@@ -5488,7 +5487,7 @@ export class ScopedStyleEngine {
 		entry.scoped = scoped;
 		entry.rules = compiled;
 		entry.index = index;
-		return { scoped, rules: compiled, index };
+		return { rules: compiled, index };
 	}
 
 	private ensureAllSheetsCompiled(): void {
