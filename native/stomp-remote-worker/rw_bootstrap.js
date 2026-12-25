@@ -1178,17 +1178,32 @@
 		const u8ToB64 = (u8) => {
 			if (!u8 || typeof u8.length !== 'number') return null;
 			const len = u8.length;
-			let out = '';
-			for (let i = 0; i < len; i += 3) {
-				const a = u8[i] & 0xff;
-				const b = i + 1 < len ? u8[i + 1] & 0xff : 0;
-				const c = i + 2 < len ? u8[i + 2] & 0xff : 0;
-				const n = (a << 16) | (b << 8) | c;
-				out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
-				out += i + 1 < len ? B64[(n >> 6) & 63] : '=';
-				out += i + 2 < len ? B64[n & 63] : '=';
+			if (len === 0) return '';
+			/* Encode in 192-byte chunks and pairwise-join to avoid O(N^2) flat-string copies in js2wasm. */
+			const chunks = [];
+			for (let start = 0; start < len; start += 192) {
+				const end = start + 192 < len ? start + 192 : len;
+				let part = '';
+				for (let i = start; i < end; i += 3) {
+					const a = u8[i] & 0xff;
+					const b = i + 1 < len ? u8[i + 1] & 0xff : 0;
+					const c = i + 2 < len ? u8[i + 2] & 0xff : 0;
+					const n = (a << 16) | (b << 8) | c;
+					part += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+					part += i + 1 < len ? B64[(n >> 6) & 63] : '=';
+					part += i + 2 < len ? B64[n & 63] : '=';
+				}
+				chunks.push(part);
 			}
-			return out;
+			let cur = chunks;
+			while (cur.length > 1) {
+				const next = [];
+				for (let i = 0; i < cur.length; i += 2) {
+					next.push(i + 1 < cur.length ? cur[i] + cur[i + 1] : cur[i]);
+				}
+				cur = next;
+			}
+			return cur[0];
 		};
 		const b64ToU8 = (b64) => {
 			const len = b64.length;
