@@ -2002,7 +2002,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			let t = self.add_type(&[T_I64, T_I32, T_I64, T_I32], &[T_I64]);
 			let mut cb = CodeBuilder::new(4);
+			let l_tag = cb.add_local(T_I32);
 			let l_ptr = cb.add_local(T_I32);
+			let l_cprops = cb.add_local(T_I32);
 			let l_count = cb.add_local(T_I32);
 			let l_cap = cb.add_local(T_I32);
 			let l_entries = cb.add_local(T_I32);
@@ -2012,16 +2014,45 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_pair = cb.add_local(T_I32);
 			let l_flags = cb.add_local(T_I32);
 			let l_old = cb.add_local(T_I64);
-			cb.local_get(0)
-				.extract_tag_hi()
+			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			// Mirror fn_obj_define_data so `static get/set` and defineProperty work on functions/classes.
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(12);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_NE)
 				.if_(T_VOID);
 			cb.local_get(2).op(OP_RETURN);
 			cb.end();
-			cb.local_get(0)
-				.op(OP_I32_WRAP_I64)
-				.local_tee(l_ptr)
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i64_load(4)
+				.local_get(1)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_obj_set_accessor)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)
 				.op(OP_I32_NE)

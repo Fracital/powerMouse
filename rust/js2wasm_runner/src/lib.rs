@@ -5244,4 +5244,33 @@ mod tests {
 			vec!["8|https|www.youtube.com|/s/_/ytmainappweb/_/js/k=foo/m=base|3|bar|baz"]
 		);
 	}
+
+	#[test]
+	fn class_static_get_set_and_define_property_on_function() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				class Base {
+					static get is() { return "base-el"; }
+					static get val() { return this._v || 1; }
+					static set val(x) { this._v = x * 2; }
+				}
+				const Sub = class extends Base {
+					static get is() { return "array-selector"; }
+				};
+				function fn() {}
+				Object.defineProperty(fn, "tag", { get() { return "fn-tag"; } });
+				Sub.val = 21;
+				console.log([Base.is, Sub.is, Sub.val, fn.tag].join("|"));
+				"#,
+				"static_get_set.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["base-el|array-selector|42|fn-tag"]
+		);
+	}
 }
