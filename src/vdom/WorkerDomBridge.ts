@@ -4065,6 +4065,190 @@ export function installWorkerDomGlobals(
 	options: WorkerDomBridgeOptions,
 ): WorkerDomBridgeHandle {
 	installNativeToString(target);
+	// Under runtimes where indirect `env.Array.from` / `env.Array.of` /
+	// `env.String.raw` / `env.Reflect.*` are not yet attached on the constructor
+	// object (while direct calls hit compiler fast-paths), wire them up once so
+	// StompRealm-lowered guest code (`__vdom_env__.Array.from(...)`, etc.) works.
+	const arrCtor = Array as unknown as Record<string, unknown>;
+	if (typeof arrCtor.from !== 'function') {
+		arrCtor.from = markNative(
+			function from(
+				items: unknown,
+				mapFn?: (v: unknown, k: number) => unknown,
+				thisArg?: unknown,
+			): unknown[] {
+				return mapFn !== undefined
+					? Array.from(items as ArrayLike<unknown>, mapFn, thisArg)
+					: Array.from(items as ArrayLike<unknown>);
+			},
+			'from',
+			1,
+		);
+	}
+	if (typeof arrCtor.of !== 'function') {
+		arrCtor.of = markNative(
+			function of(...items: unknown[]): unknown[] {
+				return items;
+			},
+			'of',
+			0,
+		);
+	}
+	const strCtor = String as unknown as Record<string, unknown>;
+	if (typeof strCtor.raw !== 'function') {
+		strCtor.raw = markNative(
+			function raw(
+				template: { raw: ArrayLike<string> },
+				...substitutions: unknown[]
+			): string {
+				const rawStrings = template?.raw;
+				if (!rawStrings) return '';
+				const len = Number(rawStrings.length) >>> 0;
+				if (len === 0) return '';
+				let out = String(rawStrings[0] ?? '');
+				for (let i = 1; i < len; i++) {
+					if (i - 1 < substitutions.length) {
+						out += String(substitutions[i - 1]);
+					}
+					out += String(rawStrings[i] ?? '');
+				}
+				return out;
+			},
+			'raw',
+			1,
+		);
+	}
+	const existingReflect = target.Reflect as Record<string, unknown> | undefined;
+	if (
+		!existingReflect ||
+		typeof existingReflect.apply !== 'function' ||
+		typeof existingReflect.construct !== 'function'
+	) {
+		const reflectObj: Record<string, unknown> = {
+			apply: markNative(
+				function apply(
+					fn: (...a: unknown[]) => unknown,
+					thisArg: unknown,
+					args: ArrayLike<unknown>,
+				): unknown {
+					return Function.prototype.apply.call(fn, thisArg, args);
+				},
+				'apply',
+				3,
+			),
+			construct: markNative(
+				function construct(
+					ctor: new (...a: unknown[]) => unknown,
+					args: ArrayLike<unknown>,
+					newTarget?: new (...a: unknown[]) => unknown,
+				): unknown {
+					return newTarget !== undefined
+						? Reflect.construct(ctor, args, newTarget)
+						: Reflect.construct(ctor, args);
+				},
+				'construct',
+				2,
+			),
+			defineProperty: markNative(
+				function defineProperty(
+					obj: object,
+					key: PropertyKey,
+					desc: PropertyDescriptor,
+				): boolean {
+					return Reflect.defineProperty(obj, key, desc);
+				},
+				'defineProperty',
+				3,
+			),
+			deleteProperty: markNative(
+				function deleteProperty(obj: object, key: PropertyKey): boolean {
+					return Reflect.deleteProperty(obj, key);
+				},
+				'deleteProperty',
+				2,
+			),
+			get: markNative(
+				function get(
+					obj: object,
+					key: PropertyKey,
+					receiver?: unknown,
+				): unknown {
+					return arguments.length >= 3
+						? Reflect.get(obj, key, receiver)
+						: Reflect.get(obj, key);
+				},
+				'get',
+				2,
+			),
+			getOwnPropertyDescriptor: markNative(
+				function getOwnPropertyDescriptor(
+					obj: object,
+					key: PropertyKey,
+				): PropertyDescriptor | undefined {
+					return Reflect.getOwnPropertyDescriptor(obj, key);
+				},
+				'getOwnPropertyDescriptor',
+				2,
+			),
+			getPrototypeOf: markNative(
+				function getPrototypeOf(obj: object): object | null {
+					return Reflect.getPrototypeOf(obj);
+				},
+				'getPrototypeOf',
+				1,
+			),
+			has: markNative(
+				function has(obj: object, key: PropertyKey): boolean {
+					return key in obj;
+				},
+				'has',
+				2,
+			),
+			isExtensible: markNative(
+				function isExtensible(obj: object): boolean {
+					return Reflect.isExtensible(obj);
+				},
+				'isExtensible',
+				1,
+			),
+			ownKeys: markNative(
+				function ownKeys(obj: object): (string | symbol)[] {
+					return Reflect.ownKeys(obj);
+				},
+				'ownKeys',
+				1,
+			),
+			preventExtensions: markNative(
+				function preventExtensions(obj: object): boolean {
+					return Reflect.preventExtensions(obj);
+				},
+				'preventExtensions',
+				1,
+			),
+			set: markNative(
+				function set(
+					obj: object,
+					key: PropertyKey,
+					value: unknown,
+					receiver?: unknown,
+				): boolean {
+					return arguments.length >= 4
+						? Reflect.set(obj, key, value, receiver)
+						: Reflect.set(obj, key, value);
+				},
+				'set',
+				3,
+			),
+			setPrototypeOf: markNative(
+				function setPrototypeOf(obj: object, proto: object | null): boolean {
+					return Reflect.setPrototypeOf(obj, proto);
+				},
+				'setPrototypeOf',
+				2,
+			),
+		};
+		defineGlobal(target, 'Reflect', reflectObj);
+	}
 	const { doc, styleEngine } = options;
 
 	let viewportWidth = options.innerWidth ?? 1280;
