@@ -11661,13 +11661,130 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(ExprRepr::BoolI32)
 			}
 			Expression::TaggedTemplateExpression(tt) => {
-				self.emit_expr(&tt.tag, ctx)?;
-				ctx.cb.op(OP_DROP);
-				for e in &tt.quasi.expressions {
-					self.emit_expr(e, ctx)?;
-					ctx.cb.op(OP_DROP);
+				let l_callee = ctx.cb.add_local(T_I64);
+				let recv_local: Option<u32> = match &tt.tag {
+					Expression::StaticMemberExpression(m) => {
+						let l_recv = ctx.cb.add_local(T_I64);
+						self.emit_expr(&m.object, ctx)?;
+						ctx.cb.local_tee(l_recv);
+						let key_ptr = self.intern_string(m.property.name.as_str());
+						ctx.cb
+							.i32_const(key_ptr as i32)
+							.call(self.fn_obj_get)
+							.local_set(l_callee);
+						Some(l_recv)
+					}
+					Expression::ComputedMemberExpression(m) => {
+						let l_recv = ctx.cb.add_local(T_I64);
+						self.emit_expr(&m.object, ctx)?;
+						ctx.cb.local_tee(l_recv);
+						self.emit_expr(&m.expression, ctx)?;
+						ctx.cb
+							.call(self.fn_to_str)
+							.call(self.fn_obj_get)
+							.local_set(l_callee);
+						Some(l_recv)
+					}
+					_ => {
+						self.emit_expr(&tt.tag, ctx)?;
+						ctx.cb.local_set(l_callee);
+						None
+					}
+				};
+
+				let qlen = tt.quasi.quasis.len();
+				let l_cooked = ctx.cb.add_local(T_I64);
+				let l_raw = ctx.cb.add_local(T_I64);
+				ctx.cb
+					.i32_const(qlen.max(1) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_cooked);
+				ctx.cb
+					.i32_const(qlen.max(1) as i32)
+					.call(self.fn_new_arr)
+					.local_set(l_raw);
+				for q in &tt.quasi.quasis {
+					ctx.cb.local_get(l_cooked);
+					if let Some(cooked) = q.value.cooked.as_ref().and_then(|a| a.as_str()) {
+						let s_ptr = self.intern_string(cooked);
+						ctx.cb
+							.i32_const(s_ptr as i32)
+							.box_tag_from_payload(TAG_HI_STR);
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+
+					let r_ptr = self.intern_string(q.value.raw.as_str());
+					ctx.cb
+						.local_get(l_raw)
+						.i32_const(r_ptr as i32)
+						.box_tag_from_payload(TAG_HI_STR)
+						.call(self.fn_arr_push)
+						.op(OP_DROP);
 				}
-				ctx.cb.i64_const(VAL_UNDEF);
+				let str_raw = self.intern_string("raw");
+				ctx.cb
+					.local_get(l_cooked)
+					.i32_const(str_raw as i32)
+					.local_get(l_raw)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+
+				let total_argc = 1 + tt.quasi.expressions.len();
+				let argc = total_argc.min(MAX_CLOSURE_ARGS);
+				let mut arg_locals = Vec::with_capacity(argc);
+				arg_locals.push(l_cooked);
+				for expr in tt.quasi.expressions.iter().take(argc - 1) {
+					let l_arg = ctx.cb.add_local(T_I64);
+					self.emit_expr(expr, ctx)?;
+					ctx.cb.local_set(l_arg);
+					arg_locals.push(l_arg);
+				}
+				let l_saved_ovf: Option<u32> = if total_argc > MAX_CLOSURE_ARGS {
+					let l_ovf = ctx.cb.add_local(T_I64);
+					let l_prev = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.i32_const((total_argc - MAX_CLOSURE_ARGS) as i32)
+						.call(self.fn_new_arr)
+						.local_set(l_ovf);
+					for expr in tt.quasi.expressions.iter().skip(MAX_CLOSURE_ARGS - 1) {
+						ctx.cb.local_get(l_ovf);
+						self.emit_expr(expr, ctx)?;
+						ctx.cb.call(self.fn_arr_push).op(OP_DROP);
+					}
+					ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+					ctx.cb
+						.i32_const(HDR_OVERFLOW_ARGS)
+						.local_get(l_ovf)
+						.op(OP_I32_WRAP_I64)
+						.i32_store(0);
+					Some(l_prev)
+				} else {
+					None
+				};
+
+				if let Some(l_recv) = recv_local {
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+				} else {
+					ctx.cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
+				}
+				ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
+				for i in 0..MAX_CLOSURE_ARGS {
+					if i < argc {
+						ctx.cb.local_get(arg_locals[i]);
+					} else {
+						ctx.cb.i64_const(VAL_UNDEF);
+					}
+				}
+				ctx.cb.call(self.fn_call_closure);
+				if let Some(l_prev) = l_saved_ovf {
+					let l_res = ctx.cb.add_local(T_I64);
+					ctx.cb.local_set(l_res);
+					ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
+					ctx.cb.local_get(l_res);
+				}
+				self.emit_check_exc_i64(ctx);
 				Ok(ExprRepr::BoxedI64)
 			}
 			Expression::ThisExpression(_) => {

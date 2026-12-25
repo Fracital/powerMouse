@@ -5182,4 +5182,37 @@ mod tests {
 		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true"]);
 		assert!(elapsed.as_millis() < 3000, "obj hash test too slow: {elapsed:?}");
 	}
+
+	#[test]
+	fn tagged_template_expression_passes_cooked_raw_and_this() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function tag(strings, a, b) {
+					return strings[0] + "|" + strings[1] + "|" + strings[2] + "|" + a + "|" + b;
+				}
+				const r1 = tag`a${1}b${2}c`;
+				function rawTag(strings) {
+					return (strings[0] === "a\nb") + "|" + (strings.raw[0] === "a\\nb");
+				}
+				const r2 = rawTag`a\nb`;
+				const obj = {
+					prefix: "hi:",
+					m(strings, v) { return this.prefix + strings[0] + v; },
+				};
+				const r3 = obj.m`x${7}`;
+				function QVh(N) { return Object.isFrozen(N) && Object.isFrozen(N.raw); }
+				const r4 = QVh``;
+				console.log([r1, r2, r3, r4].join("::"));
+				"#,
+				"tagged_tpl.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["a|b|c|1|2::true|true::hi:x7::true"]
+		);
+	}
 }
