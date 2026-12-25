@@ -970,9 +970,10 @@ function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
 function skipImportAttributes(src: string, pos: number): number {
 	const afterSpec = skipWsAndComments(src, pos);
 	const kw =
-		src.startsWith('with', afterSpec) && !isIdentPart(src[afterSpec + 4] ?? '')
+		src.slice(afterSpec, afterSpec + 4) === 'with' &&
+		!isIdentPart(src[afterSpec + 4] ?? '')
 			? 4
-			: src.startsWith('assert', afterSpec) &&
+			: src.slice(afterSpec, afterSpec + 6) === 'assert' &&
 				  !isIdentPart(src[afterSpec + 6] ?? '')
 				? 6
 				: 0;
@@ -1030,7 +1031,10 @@ function parseImportExportSpecifiers(
 			continue;
 		}
 		i = skipWsAndComments(listText, i);
-		if (listText.startsWith('as', i) && !isIdentPart(listText[i + 2] ?? '')) {
+		if (
+			listText.slice(i, i + 2) === 'as' &&
+			!isIdentPart(listText[i + 2] ?? '')
+		) {
 			i += 2;
 			const second = readAtom();
 			if (second) {
@@ -1463,7 +1467,7 @@ function transformEsmToAsyncBody(
 				if (code[afterWs] === '.') {
 					const afterDot = skipWsAndComments(code, afterWs + 1);
 					if (
-						code.startsWith('meta', afterDot) &&
+						code.slice(afterDot, afterDot + 4) === 'meta' &&
 						!isIdentPart(code[afterDot + 4] ?? '')
 					) {
 						emitReplacement(wordStart, '__importMeta', afterDot + 4);
@@ -1692,7 +1696,7 @@ function transformEsmToAsyncBody(
 						const pairs = parseImportExportSpecifiers(listText);
 						const afterClose = skipWsAndComments(code, closeEnd);
 						if (
-							code.startsWith('from', afterClose) &&
+							code.slice(afterClose, afterClose + 4) === 'from' &&
 							!isIdentPart(code[afterClose + 4] ?? '')
 						) {
 							const afterFrom = skipWsAndComments(code, afterClose + 4);

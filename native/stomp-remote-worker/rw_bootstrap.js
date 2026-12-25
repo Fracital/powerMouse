@@ -271,25 +271,27 @@
 				return out;
 			};
 		}
-		if (typeof ap.slice !== 'function') {
-			ap.slice = function (start, end) {
-				const len = this.length >>> 0;
-				let s = start === undefined ? 0 : Math.trunc(start);
-				if (s < 0) s = Math.max(len + s, 0);
-				else if (s > len) s = len;
-				let e = end === undefined ? len : Math.trunc(end);
-				if (e < 0) e = Math.max(len + e, 0);
-				else if (e > len) e = len;
-				const out = [];
-				let k = 0;
-				for (let i = s; i < e; i++) {
-					if (i in this) out[k] = this[i];
-					k++;
-				}
-				out.length = k;
-				return out;
-			};
-		}
+		const _origSlice = typeof ap.slice === 'function' ? ap.slice : null;
+		ap.slice = function (start, end) {
+			if (_origSlice && Array.isArray(this)) {
+				return _origSlice.call(this, start, end);
+			}
+			const len = this.length >>> 0;
+			let s = start === undefined ? 0 : Math.trunc(start);
+			if (s < 0) s = Math.max(len + s, 0);
+			else if (s > len) s = len;
+			let e = end === undefined ? len : Math.trunc(end);
+			if (e < 0) e = Math.max(len + e, 0);
+			else if (e > len) e = len;
+			const out = [];
+			let k = 0;
+			for (let i = s; i < e; i++) {
+				if (i in this) out[k] = this[i];
+				k++;
+			}
+			out.length = k;
+			return out;
+		};
 		if (typeof ap.pop !== 'function') {
 			ap.pop = function () {
 				const len = this.length >>> 0;

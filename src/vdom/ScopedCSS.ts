@@ -3009,15 +3009,43 @@ let scopeCssCacheEvictions = 0;
 
 function hashCssFnv1aPair(css: string): string {
 	// Two independent 32-bit FNV-1a lanes (forward + salted step) to avoid BigInt allocations.
+	// Cap work on multi-megabyte stylesheets (e.g. YouTube) by sampling head, tail, and
+	// strided middle characters so getComputedStyle never stalls in js2wasm.
 	let h1 = 0x811c9dc5;
 	let h2 = 0x9e3779b9;
 	const len = css.length;
-	for (let i = 0; i < len; i++) {
-		const code = css.charCodeAt(i);
-		h1 ^= code;
-		h1 = Math.imul(h1, 0x01000193);
-		h2 ^= code ^ ((i & 0xff) << 8);
-		h2 = Math.imul(h2, 0x01000193);
+	if (len <= 2048) {
+		for (let i = 0; i < len; i++) {
+			const code = css.charCodeAt(i);
+			h1 ^= code;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= code ^ ((i & 0xff) << 8);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+	} else {
+		for (let i = 0; i < 512; i++) {
+			const code = css.charCodeAt(i);
+			h1 ^= code;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= code ^ ((i & 0xff) << 8);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+		const midEnd = len - 512;
+		const step = Math.max(1, (midEnd - 512) >> 9);
+		for (let i = 512; i < midEnd; i += step) {
+			const code = css.charCodeAt(i);
+			h1 ^= code;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= code ^ ((i & 0xff) << 8);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+		for (let i = midEnd; i < len; i++) {
+			const code = css.charCodeAt(i);
+			h1 ^= code;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= code ^ ((i & 0xff) << 8);
+			h2 = Math.imul(h2, 0x01000193);
+		}
 	}
 	return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${len}`;
 }
@@ -3137,6 +3165,7 @@ export function scopeCSS(
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
 	const canCache =
+		css.length <= SCOPE_CSS_CACHE_MAX_BYTES / 2 &&
 		!options.resolveUrl &&
 		!options.resolveFontUrl &&
 		!options.sharedKeyframes &&
