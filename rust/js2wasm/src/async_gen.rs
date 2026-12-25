@@ -184,6 +184,10 @@ pub(crate) fn expr_has_suspend(expr: &Expression<'_>) -> bool {
 	}
 }
 
+pub(super) fn stmts_have_suspend(stmts: &[Statement<'_>]) -> bool {
+	stmts.iter().any(stmt_has_suspend)
+}
+
 pub(crate) fn stmt_has_suspend(stmt: &Statement<'_>) -> bool {
 	match stmt {
 		Statement::FunctionDeclaration(_) | Statement::ClassDeclaration(_) => false,
@@ -292,6 +296,8 @@ enum StateOp<'a> {
 	TakeSentToTemp(u32),
 	/// Bind caught exception `frame.exc_val` into catch parameter (if any).
 	BindCatchParam(Option<&'a BindingPattern<'a>>),
+	/// Execute a synchronous catch clause (no await/yield inside) with its LexScope active.
+	ExecSyncCatch(&'a CatchClause<'a>),
 	/// Set `frame.pending_mode` and `frame.pending_val`.
 	SetPending { mode: i32, val_temp: Option<u32> },
 	/// Get sync iterator from `temp[src_temp]` into `temp[dst_temp]`.
@@ -729,10 +735,14 @@ impl<'a> CfgBuilder<'a> {
 						});
 					}
 					self.switch_to(c_bb);
-					self.push_op(StateOp::BindCatchParam(
-						handler.param.as_ref().map(|p| &p.pattern),
-					));
-					self.lower_stmts(&handler.body.body);
+					if !stmts_have_suspend(&handler.body.body) {
+						self.push_op(StateOp::ExecSyncCatch(handler));
+					} else {
+						self.push_op(StateOp::BindCatchParam(
+							handler.param.as_ref().map(|p| &p.pattern),
+						));
+						self.lower_stmts(&handler.body.body);
+					}
 					self.set_term(Terminator::Jump(finally_bb.unwrap_or(after_bb)));
 					if finally_bb.is_some() {
 						self.trys.pop();
@@ -2591,6 +2601,49 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_set(l_err);
 					self.emit_binding_pattern_from_local(p, l_err, ctx)?;
 				}
+			}
+			StateOp::ExecSyncCatch(handler) => {
+				let l_err = ctx.cb.add_local(T_I64);
+				ctx.cb
+					.local_get(l_frame)
+					.i64_load(OFF_EXC_VAL)
+					.local_set(l_err);
+				let catch_lex = self
+					.loop_span_to_lex
+					.get(&(handler.span.start, handler.span.end))
+					.copied();
+				let prev_lex = ctx.cur_lex_scope;
+				let prev_env = ctx.l_env;
+				if let Some(s_id) = catch_lex {
+					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+					let l_catch_env = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(prev_env)
+						.i32_const(slot_count)
+						.call(self.fn_new_env)
+						.local_set(l_catch_env);
+					ctx.cur_lex_scope = Some(s_id);
+					ctx.l_env = l_catch_env;
+				}
+				if let Some(p) = &handler.param {
+					self.emit_binding_pattern_from_local(&p.pattern, l_err, ctx)?;
+				}
+				for s in &handler.body.body {
+					self.emit_stmt(s, ctx)?;
+					self.emit_check_active_exc(
+						catch_target,
+						finally_target,
+						is_async,
+						is_generator,
+						l_frame,
+						l_ret_val,
+						dispatch_depth,
+						exit_depth,
+						ctx,
+					);
+				}
+				ctx.cur_lex_scope = prev_lex;
+				ctx.l_env = prev_env;
 			}
 			StateOp::SetPending { mode, val_temp } => {
 				ctx.cb

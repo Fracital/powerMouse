@@ -126,6 +126,7 @@ pub(crate) const HDR_CTOR_SET: i32 = 120;
 pub(crate) const HDR_BUILTINS_TABLE: i32 = 124;
 const HDR_OBJ_MATH: i32 = 896;
 pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
+pub(crate) const HDR_NEW_FLAG: i32 = 904;
 const HDR_FREE_HEAD_HUGE: i32 = 984;
 
 // Builtin prototype slots inside HDR_BUILTINS_TABLE (slots 0..=17 are used by stdlib.rs).
@@ -148,6 +149,7 @@ const CTOR_SLOT_BOOLEAN: i32 = 41;
 const CTOR_SLOT_FUNCTION: i32 = 42;
 const CTOR_SLOT_ARRAYBUF: i32 = 43;
 const CTOR_SLOT_TA_BASE: i32 = 44; // 44..=53
+pub(crate) const PROTO_SLOT_SYMBOL: i32 = 58;
 const ALLOC_MAGIC: i32 = 0x5a4c_3100_u32 as i32;
 const ARENA_SLAB_BYTES: i32 = 32768;
 const SHADOW_STACK_BASE: i32 = 128;
@@ -847,7 +849,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_obj_has_own: u32,
 	fn_obj_in: u32,
 	fn_ensure_builtins_table: u32,
-	fn_ensure_builtin_proto: u32,
+	pub(crate) fn_ensure_builtin_proto: u32,
 	fn_proto_slot_for_val: u32,
 	fn_get_extra_ctor: u32,
 	fn_get_obj_math: u32,
@@ -899,7 +901,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	str_inner_text: u32,
 	str_length: u32,
 	str_error: u32,
-	str_prototype: u32,
+	pub(crate) str_prototype: u32,
 	str_proto: u32,
 	str_super: u32,
 	str_type_boolean: u32,
@@ -1659,21 +1661,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.collect_class(cls, plan_idx, false);
 			}
 			Statement::BlockStatement(block) => {
-				let direct_lex = Self::collect_direct_lex_names(&block.body);
-				let mut shadow_names = Vec::new();
-				for name in direct_lex {
-					if self.name_exists_in_outer_scope(plan_idx, &name) {
-						if !shadow_names.contains(&name) {
-							shadow_names.push(name);
+				let is_async_or_gen =
+					self.plans[plan_idx].is_async || self.plans[plan_idx].is_generator;
+				let prev_lex = self.cur_collect_lex;
+				if !is_async_or_gen {
+					let direct_lex = Self::collect_direct_lex_names(&block.body);
+					let mut shadow_names = Vec::new();
+					for name in direct_lex {
+						if self.name_exists_in_outer_scope(plan_idx, &name) {
+							if !shadow_names.contains(&name) {
+								shadow_names.push(name);
+							}
 						}
 					}
-				}
-				let prev_lex = self.cur_collect_lex;
-				if !shadow_names.is_empty() {
-					let s_id = self.alloc_lex_scope(&[], &shadow_names);
-					self.loop_span_to_lex
-						.insert((block.span.start, block.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
+					if !shadow_names.is_empty() {
+						let s_id = self.alloc_lex_scope(&[], &shadow_names);
+						self.loop_span_to_lex
+							.insert((block.span.start, block.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					}
 				}
 				self.collect_stmts(&block.body, plan_idx);
 				self.cur_collect_lex = prev_lex;
@@ -1777,21 +1783,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::TryStatement(tr) => {
-				let try_lex = Self::collect_direct_lex_names(&tr.block.body);
-				let mut try_shadows = Vec::new();
-				for name in try_lex {
-					if self.name_exists_in_outer_scope(plan_idx, &name)
-						&& !try_shadows.contains(&name)
-					{
-						try_shadows.push(name);
-					}
-				}
+				let is_async_or_gen =
+					self.plans[plan_idx].is_async || self.plans[plan_idx].is_generator;
 				let prev_try_lex = self.cur_collect_lex;
-				if !try_shadows.is_empty() {
-					let s_id = self.alloc_lex_scope(&[], &try_shadows);
-					self.loop_span_to_lex
-						.insert((tr.block.span.start, tr.block.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
+				if !is_async_or_gen {
+					let try_lex = Self::collect_direct_lex_names(&tr.block.body);
+					let mut try_shadows = Vec::new();
+					for name in try_lex {
+						if self.name_exists_in_outer_scope(plan_idx, &name)
+							&& !try_shadows.contains(&name)
+						{
+							try_shadows.push(name);
+						}
+					}
+					if !try_shadows.is_empty() {
+						let s_id = self.alloc_lex_scope(&[], &try_shadows);
+						self.loop_span_to_lex
+							.insert((tr.block.span.start, tr.block.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					}
 				}
 				self.collect_stmts(&tr.block.body, plan_idx);
 				self.cur_collect_lex = prev_try_lex;
@@ -1800,25 +1810,31 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if let Some(p) = &h.param {
 						Self::collect_binding_names(&p.pattern, &mut head_names);
 					}
-					let body_lex = Self::collect_direct_lex_names(&h.body.body);
 					let prev_lex = self.cur_collect_lex;
-					if !head_names.is_empty() || !body_lex.is_empty() {
-						let s_id = self.alloc_lex_scope(&head_names, &body_lex);
-						self.loop_span_to_lex
-							.insert((h.span.start, h.span.end), s_id);
-						self.cur_collect_lex = Some(s_id);
+					if !is_async_or_gen || !async_gen::stmts_have_suspend(&h.body.body) {
+						let body_lex = Self::collect_direct_lex_names(&h.body.body);
+						if !head_names.is_empty() || !body_lex.is_empty() {
+							let s_id = self.alloc_lex_scope(&head_names, &body_lex);
+							self.loop_span_to_lex
+								.insert((h.span.start, h.span.end), s_id);
+							self.cur_collect_lex = Some(s_id);
+						}
+					} else if let Some(p) = &h.param {
+						self.collect_binding_pattern(&p.pattern, plan_idx, false);
 					}
 					self.collect_stmts(&h.body.body, plan_idx);
 					self.cur_collect_lex = prev_lex;
 				}
 				if let Some(f) = &tr.finalizer {
-					let fin_lex = Self::collect_direct_lex_names(&f.body);
 					let prev_fin_lex = self.cur_collect_lex;
-					if !fin_lex.is_empty() {
-						let s_id = self.alloc_lex_scope(&[], &fin_lex);
-						self.loop_span_to_lex
-							.insert((f.span.start, f.span.end), s_id);
-						self.cur_collect_lex = Some(s_id);
+					if !is_async_or_gen {
+						let fin_lex = Self::collect_direct_lex_names(&f.body);
+						if !fin_lex.is_empty() {
+							let s_id = self.alloc_lex_scope(&[], &fin_lex);
+							self.loop_span_to_lex
+								.insert((f.span.start, f.span.end), s_id);
+							self.cur_collect_lex = Some(s_id);
+						}
 					}
 					self.collect_stmts(&f.body, plan_idx);
 					self.cur_collect_lex = prev_fin_lex;
@@ -10503,6 +10519,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ctx.cb.i64_load(16 + slot * 8);
 			return;
 		}
+		self.emit_load_builtin_or_global(name, ctx);
+	}
+
+	fn emit_load_builtin_or_global(&mut self, name: &str, ctx: &mut EmitCtx) {
 		match name {
 			"document" => {
 				ctx.cb.i64_const(VAL_DOM_DOC);
@@ -13203,7 +13223,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					return Ok(ExprRepr::BoxedI64);
 				}
 				if self.is_global_container(&me.object, ctx) {
-					self.emit_global_get_by_name(prop_name, ctx);
+					self.emit_load_builtin_or_global(prop_name, ctx);
 					return Ok(ExprRepr::BoxedI64);
 				}
 				// Fast path: s.length on a StringBuilder local (no CoW invalidation or __obj_get)
@@ -15519,10 +15539,43 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.if_(T_I64);
 		ctx.block_depth += 1;
 
-		// Allocate instance object and wire __proto__ and __super__
+		// Allocate instance object and wire __proto__ and __super__.
+		// For bound functions (Function.prototype.bind), unwrap [[BoundTargetFunction]]
+		// so `new BoundFn(...)` uses the target's `.prototype` and `.__super__` (ES §10.4.1.2).
+		let bound_table_idx = self.bound_call_table_idx() as i32;
+		let l_proto_ctor = ctx.cb.add_local(T_I64);
+		let l_bhops = ctx.cb.add_local(T_I32);
+		let l_bcptr = ctx.cb.add_local(T_I32);
+		ctx.cb.local_get(l_callee).local_set(l_proto_ctor);
+		ctx.cb.i32_const(0).local_set(l_bhops);
+		ctx.cb.block(T_VOID).loop_(T_VOID);
+		ctx.cb.local_get(l_bhops).i32_const(16).op(OP_I32_GE_U).br_if(1);
+		ctx.cb
+			.local_get(l_proto_ctor)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_CLOSURE)
+			.op(OP_I32_NE)
+			.br_if(1);
+		ctx.cb
+			.local_get(l_proto_ctor)
+			.op(OP_I32_WRAP_I64)
+			.local_tee(l_bcptr)
+			.i32_load(4)
+			.i32_const(bound_table_idx)
+			.op(OP_I32_NE)
+			.br_if(1);
+		ctx.cb
+			.local_get(l_bcptr)
+			.i32_load(8)
+			.i64_load(0)
+			.local_set(l_proto_ctor);
+		ctx.cb.local_get(l_bhops).i32_const(1).op(OP_I32_ADD).local_set(l_bhops);
+		ctx.cb.br(0);
+		ctx.cb.end().end();
+
 		ctx.cb.i32_const(4).call(self.fn_new_obj).local_set(l_inst);
 		ctx.cb
-			.local_get(l_callee)
+			.local_get(l_proto_ctor)
 			.i32_const(self.str_prototype as i32)
 			.call(self.fn_obj_get)
 			.local_set(l_proto);
@@ -15541,7 +15594,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx.cb.end();
 
 		ctx.cb
-			.local_get(l_callee)
+			.local_get(l_proto_ctor)
 			.i32_const(self.str_super as i32)
 			.call(self.fn_obj_get)
 			.local_set(l_super);
@@ -15559,7 +15612,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.op(OP_DROP);
 		ctx.cb.end();
 
-		// Set HDR_THIS_VAL = l_inst and call constructor
+		// Set HDR_THIS_VAL = l_inst, HDR_NEW_FLAG = 1 and call constructor
 		let l_prev_ovf: Option<u32> = if let Some(l_ovf) = l_ovf_arr {
 			let l_prev = ctx.cb.add_local(T_I32);
 			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
@@ -15572,6 +15625,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		} else {
 			None
 		};
+		let l_prev_new_flag = ctx.cb.add_local(T_I32);
+		ctx.cb
+			.i32_const(HDR_NEW_FLAG)
+			.i32_load(0)
+			.local_set(l_prev_new_flag);
+		ctx.cb.i32_const(HDR_NEW_FLAG).i32_const(1).i32_store(0);
 		ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_inst).i64_store(0);
 		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
@@ -15582,6 +15641,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+		ctx.cb
+			.i32_const(HDR_NEW_FLAG)
+			.local_get(l_prev_new_flag)
+			.i32_store(0);
 		if let Some(l_prev) = l_prev_ovf {
 			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
 		}
@@ -15846,6 +15909,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			// window.fn(...) / globalThis.fn(...)
 			if self.is_global_container(obj_node, ctx) {
+				if let Some(repr) =
+					self.emit_w3_global_call_dispatch_inner(prop_name, args, ctx)?
+				{
+					return Ok(repr);
+				}
 				self.emit_global_call_by_name(prop_name, args, ctx)?;
 				return Ok(ExprRepr::BoxedI64);
 			}

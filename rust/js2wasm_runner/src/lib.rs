@@ -6475,4 +6475,74 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["function|6|3|10,20|TypeError:bad|🔥"]);
 	}
+
+	#[test]
+	fn symbol_prototype_instanceof_and_globalthis_builtins() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const s = Symbol("corejs");
+				const inst = Object(s) instanceof Symbol;
+				const protoOk = Object.getPrototypeOf(s) === Symbol.prototype;
+				const ctorOk = Symbol.prototype.constructor === Symbol;
+				function f(x) { return x * 2; }
+				const gObjOk = typeof globalThis.Object === "function" && globalThis.Object(f)(7) === 14;
+				const gArrOk = globalThis.Array(4).length === 4;
+				const gErrOk = globalThis.TypeError("boom").name === "TypeError";
+				console.log(`${inst}|${protoOk}|${ctorOk}|${gObjOk}|${gArrOk}|${gErrOk}`);
+				"#,
+				"symbol_proto_and_globalthis.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true"]);
+	}
+
+	#[test]
+	fn new_bound_function_and_async_try_block_scoping() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function Color(r, g, b) {
+					this.r = r;
+					this.g = g;
+					this.b = b;
+				}
+				Color.prototype.hex = function() {
+					return `${this.r},${this.g},${this.b}`;
+				};
+				const args = [255, 128, 0];
+				const Bound = Function.prototype.bind.apply(Color, [null].concat(args));
+				const c = new Bound();
+				const Chain = Color.bind({ wrong: 1 }, 10).bind({ wrong: 2 }, 20);
+				const c2 = new Chain(30);
+
+				var outerG = "outer";
+				function n(x) { return "/xrpc/" + x; }
+				async function ppk() {
+					let res = "";
+					try {
+						const g = await Promise.resolve("inner");
+						res = g;
+					} catch (e) {
+						const n = "caught";
+						res = n;
+					}
+					return `${res}:${outerG}:${n("ok")}`;
+				}
+				ppk().then((v) => {
+					console.log(`${c instanceof Color}|${c.hex()}|${c2 instanceof Color}|${c2.hex()}|${v}`);
+				});
+				"#,
+				"new_bound_and_async_try.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|255,128,0|true|10,20,30|inner:outer:/xrpc/ok"]
+		);
+	}
 }

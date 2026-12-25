@@ -19001,11 +19001,13 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 
 	// fn_get_ctor_symbol() -> i64
 	{
+		let str_ctor = c.intern_string("constructor");
 		let t = c.add_type(&[], &[T_I64]);
 		let mut cb = CodeBuilder::new(0);
 		let l_slot = cb.add_local(T_I32);
 		let l_ptr = cb.add_local(T_I32);
 		let l_val = cb.add_local(T_I64);
+		let l_proto = cb.add_local(T_I64);
 		cb.call(c.stdlib.fn_get_builtins_table)
 			.i32_const(BUILTIN_SLOT_SYMBOL_CTOR * 4)
 			.op(OP_I32_ADD)
@@ -19018,6 +19020,19 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 			.local_tee(l_val)
 			.op(OP_I32_WRAP_I64)
 			.local_set(l_ptr);
+		cb.i32_const(crate::compiler::PROTO_SLOT_SYMBOL)
+			.call(c.fn_ensure_builtin_proto)
+			.local_set(l_proto);
+		cb.local_get(l_val)
+			.i32_const(c.str_prototype as i32)
+			.local_get(l_proto)
+			.call(c.fn_obj_set)
+			.op(OP_DROP);
+		cb.local_get(l_proto)
+			.i32_const(str_ctor as i32)
+			.local_get(l_val)
+			.call(c.fn_obj_set)
+			.op(OP_DROP);
 		for (k, w) in [
 			(c.stdlib.str_sym_for, STDLIB_WRAP_SYMBOL_FOR),
 			(c.stdlib.str_sym_key_for, STDLIB_WRAP_SYMBOL_KEY_FOR),

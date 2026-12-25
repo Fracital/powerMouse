@@ -1466,6 +1466,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(HEAP_TAG_REGEXP, PROTO_SLOT_REGEXP),
 				(HEAP_TAG_DATE, PROTO_SLOT_DATE),
 				(HEAP_TAG_PROMISE, PROTO_SLOT_PROMISE),
+				(HEAP_TAG_SYMBOL, PROTO_SLOT_SYMBOL),
 			] {
 				cb.local_get(l_htag).i32_const(ht).op(OP_I32_EQ).if_(T_VOID);
 				cb.i32_const(slot).op(OP_RETURN);
@@ -4721,11 +4722,35 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cb.end();
 				cb.end();
 			}
+			let bound_table_idx = self.bound_call_table_idx() as i32;
+			let l_orig = cb.add_local(T_I64);
+			cb.local_get(0).i64_load(0).local_set(l_orig);
+			cb.i32_const(HDR_NEW_FLAG).i32_load(0).if_(T_VOID);
+			// Constructed via `new BoundFn(...)`: preserve HDR_THIS_VAL (= l_inst)
+			// and clear HDR_NEW_FLAG unless `orig_fn` is itself another bound closure.
+			cb.local_get(l_orig)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_orig)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.i32_const(bound_table_idx)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.i32_const(HDR_NEW_FLAG).i32_const(0).i32_store(0);
+			cb.end();
+			cb.else_();
+			cb.i32_const(HDR_NEW_FLAG).i32_const(0).i32_store(0);
+			cb.end();
+			cb.else_();
 			cb.i32_const(HDR_THIS_VAL)
 				.local_get(0)
 				.i64_load(8)
 				.i64_store(0);
-			cb.local_get(0).i64_load(0).local_get(l_total);
+			cb.end();
+			cb.local_get(l_orig).local_get(l_total);
 			for oslot in out_slots {
 				cb.local_get(oslot);
 			}
@@ -5290,6 +5315,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		out
 	}
 
+	pub(super) fn bound_call_table_idx(&self) -> u32 {
+		self.compiler_table_base + CW_MATH_BASE + MATH_METHODS.len() as u32
+	}
+
 	pub(super) fn emit_w3_global_call_dispatch(
 		&mut self,
 		name: &str,
@@ -5299,6 +5328,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if self.resolve_var(ctx.plan_idx, name).is_some() {
 			return Ok(None);
 		}
+		self.emit_w3_global_call_dispatch_inner(name, args, ctx)
+	}
+
+	pub(super) fn emit_w3_global_call_dispatch_inner(
+		&mut self,
+		name: &str,
+		args: &'a [Argument<'a>],
+		ctx: &mut EmitCtx,
+	) -> Result<Option<ExprRepr>, String> {
 		match name {
 			"Function" => {
 				let l_arr = ctx.cb.add_local(T_I64);
