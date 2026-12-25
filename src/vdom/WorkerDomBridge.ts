@@ -4125,6 +4125,13 @@ export function installWorkerDomGlobals(
 		) {
 			return geom;
 		}
+		if (
+			inlinePos !== 'fixed' &&
+			inlinePos !== 'absolute' &&
+			styleEngine.hasLargeUncompiledSheets()
+		) {
+			return geom;
+		}
 		inFullViewportFallback = true;
 		let wVal: string;
 		let hVal: string;

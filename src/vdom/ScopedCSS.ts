@@ -5221,6 +5221,9 @@ function resolveFontSizePxAtNode(
 	});
 }
 
+const MAX_COMPILED_SINGLE_SHEET_BYTES = 256 * 1024;
+const MAX_COMPILED_TOTAL_SHEET_BYTES = 1024 * 1024;
+
 export class ScopedStyleEngine {
 	readonly instanceId: string;
 	private mediaEnv: MediaQueryEnv;
@@ -5229,6 +5232,7 @@ export class ScopedStyleEngine {
 	private nextLayerRank = 1;
 	private sheetGeneration = 0;
 	private hasUncompiledSheets = false;
+	private compiledRuleBytes = 0;
 	private totalHasRules = 0;
 	private readonly layerOrder = new Map<string, number>();
 	private readonly mediaEvalCache = new Map<string, boolean>();
@@ -5270,6 +5274,19 @@ export class ScopedStyleEngine {
 		return scoped;
 	}
 
+	hasLargeUncompiledSheets(): boolean {
+		if (!this.hasUncompiledSheets) return false;
+		for (const entry of this.sheets.values()) {
+			if (
+				entry.index === null &&
+				entry.rawCss.length > MAX_COMPILED_SINGLE_SHEET_BYTES
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private ensureSheetCompiled(entry: SheetEntry): {
 		scoped: ScopedCSSResult;
 		rules: CompiledRule[];
@@ -5283,6 +5300,17 @@ export class ScopedStyleEngine {
 			};
 		}
 		const scoped = this.ensureSheetScoped(entry);
+		/* Skip pure-JS AST compilation on huge stylesheets (e.g. YouTube 3.19 MB CSS)
+		 * so ShadowFrame still receives scopedCss.wasm output without stalling js2wasm. */
+		if (
+			entry.rawCss.length > MAX_COMPILED_SINGLE_SHEET_BYTES ||
+			this.compiledRuleBytes + entry.rawCss.length >
+				MAX_COMPILED_TOTAL_SHEET_BYTES
+		) {
+			entry.rules = [];
+			entry.index = indexCompiledRules(entry.rules);
+			return { scoped, rules: entry.rules, index: entry.index };
+		}
 
 		const compiled: CompiledRule[] = [];
 		const pushRule = (
@@ -5421,6 +5449,7 @@ export class ScopedStyleEngine {
 
 		const index = indexCompiledRules(compiled);
 		this.totalHasRules += index.hasRules.length;
+		this.compiledRuleBytes += entry.rawCss.length;
 		entry.scoped = scoped;
 		entry.rules = compiled;
 		entry.index = index;
