@@ -58,6 +58,7 @@ const VAL_DOM_DOC: u64 = 0xfff8_0008_0000_0000;
 pub(crate) const HEAP_TAG_STR: i32 = 1;
 const HEAP_TAG_ENV: i32 = 2;
 const HEAP_TAG_CLOSURE: i32 = 3;
+pub(crate) const HEAP_TAG_BOUND_CLOSURE: i32 = 20;
 pub(crate) const HEAP_TAG_OBJ: i32 = 4;
 pub(crate) const HEAP_TAG_ARR: i32 = 5;
 const HEAP_TAG_BIGINT: i32 = 6;
@@ -751,6 +752,18 @@ struct TryFrame {
 	loop_len_at_entry: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CoroSyncExit {
+	pub(super) is_async: bool,
+	pub(super) is_generator: bool,
+	pub(super) l_frame: u32,
+	pub(super) l_ret_val: u32,
+	pub(super) catch_target: Option<u32>,
+	pub(super) finally_target: Option<u32>,
+	pub(super) dispatch_depth: u32,
+	pub(super) exit_depth: u32,
+}
+
 struct EmitCtx {
 	cb: CodeBuilder,
 	plan_idx: usize,
@@ -772,6 +785,7 @@ struct EmitCtx {
 	try_stack: Vec<TryFrame>,
 	opt_short_target: Option<u32>,
 	l_coro_frame: Option<u32>,
+	coro_exit: Option<CoroSyncExit>,
 	temp_overrides: HashMap<(u32, u32), u32>,
 }
 
@@ -5165,7 +5179,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_ARR)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			cb.i32_const(self.str_array as i32).op(OP_RETURN);
+			cb.local_get(p_v)
+				.i32_const(self.stdlib.str_comma as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_arr_join)
+				.op(OP_RETURN);
 			cb.end();
 
 			cb.local_get(l_tag)
@@ -10312,6 +10330,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			try_stack: Vec::new(),
 			opt_short_target: None,
 			l_coro_frame: None,
+			coro_exit: None,
 			temp_overrides: HashMap::new(),
 		};
 
@@ -11265,6 +11284,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if let Some(frame) = ctx.try_stack.last() {
 			let target_depth = frame.unwind_depth;
 			ctx.cb.br(ctx.block_depth - target_depth - 1);
+			return;
+		}
+		if let Some(ce) = ctx.coro_exit {
+			let l_exc = ctx.cb.add_local(T_I64);
+			ctx.cb.i32_const(HDR_EXC_VAL).i64_load(0).local_set(l_exc);
+			ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
+			self.emit_exc_dispatch(
+				ce.catch_target,
+				ce.finally_target,
+				ce.is_async,
+				ce.is_generator,
+				ce.l_frame,
+				l_exc,
+				ce.l_ret_val,
+				ce.dispatch_depth,
+				ce.exit_depth,
+				ctx,
+			);
 			return;
 		}
 		ctx.cb.i32_const(HDR_EXC_DEPTH).i32_load(0).if_(T_VOID);
@@ -13108,47 +13145,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					match prop_kind {
 						ObjectPropertyKind::SpreadProperty(sp) => {
 							let l_src = ctx.cb.add_local(T_I64);
-							let l_ptr = ctx.cb.add_local(T_I32);
-							let l_cnt = ctx.cb.add_local(T_I32);
-							let l_entries = ctx.cb.add_local(T_I32);
-							let l_idx = ctx.cb.add_local(T_I32);
-							let l_ep = ctx.cb.add_local(T_I32);
 							self.emit_expr(&sp.argument, ctx)?;
-							ctx.cb.local_tee(l_src);
-							ctx.cb
-								.extract_tag_hi()
-								.i32_const(TAG_HI_OBJ)
-								.op(OP_I32_EQ)
-								.if_(T_VOID);
-							ctx.cb.local_get(l_src).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-							ctx.cb.i32_load(4).local_set(l_cnt);
-							ctx.cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
-							ctx.cb.i32_const(0).local_set(l_idx);
-							ctx.cb.block(T_VOID).loop_(T_VOID);
-							ctx.cb.local_get(l_idx).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
-							ctx.cb
-								.local_get(l_entries)
-								.local_get(l_idx)
-								.i32_const(16)
-								.op(OP_I32_MUL)
-								.op(OP_I32_ADD)
-								.local_set(l_ep);
+							ctx.cb.local_set(l_src);
 							ctx.cb
 								.local_get(l_obj)
-								.local_get(l_ep)
-								.i32_load(0)
-								.local_get(l_ep)
-								.i64_load(8)
-								.call(self.fn_obj_set)
-								.op(OP_DROP);
-							ctx.cb
-								.local_get(l_idx)
-								.i32_const(1)
-								.op(OP_I32_ADD)
-								.local_set(l_idx);
-							ctx.cb.br(0);
-							ctx.cb.end().end();
-							ctx.cb.end();
+								.local_get(l_src)
+								.call(self.stdlib.fn_obj_assign_one);
 						}
 						ObjectPropertyKind::ObjectProperty(prop) => {
 							if prop.computed {
@@ -15621,8 +15623,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		// Allocate instance object and wire __proto__ and __super__.
 		// For bound functions (Function.prototype.bind), unwrap [[BoundTargetFunction]]
-		// so `new BoundFn(...)` uses the target's `.prototype` and `.__super__` (ES §10.4.1.2).
-		let bound_table_idx = self.bound_call_table_idx() as i32;
+		// using module-independent HEAP_TAG_BOUND_CLOSURE so `new BoundFn(...)` works
+		// across `new Function(...)` / `eval` WASM modules (ES §10.4.1.2).
 		let l_proto_ctor = ctx.cb.add_local(T_I64);
 		let l_bhops = ctx.cb.add_local(T_I32);
 		let l_bcptr = ctx.cb.add_local(T_I32);
@@ -15640,8 +15642,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.local_get(l_proto_ctor)
 			.op(OP_I32_WRAP_I64)
 			.local_tee(l_bcptr)
-			.i32_load(4)
-			.i32_const(bound_table_idx)
+			.i32_load(0)
+			.i32_const(HEAP_TAG_BOUND_CLOSURE)
 			.op(OP_I32_NE)
 			.br_if(1);
 		ctx.cb
@@ -15710,7 +15712,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.i32_const(HDR_NEW_FLAG)
 			.i32_load(0)
 			.local_set(l_prev_new_flag);
-		ctx.cb.i32_const(HDR_NEW_FLAG).i32_const(1).i32_store(0);
+		ctx.cb
+			.i32_const(HDR_NEW_FLAG)
+			.local_get(l_bhops)
+			.i32_const(0)
+			.op(OP_I32_NE)
+			.i32_store(0);
 		ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_inst).i64_store(0);
 		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {

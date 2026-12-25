@@ -1381,6 +1381,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end().end();
 			cb.end();
 			cb.end();
+			// Array: copy indices "0"..len-1 into target
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.call(self.fn_f64_to_str)
+				.local_get(1)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
 			check_fn!(fn_obj_assign_one, t, cb);
 		}
 	}
@@ -6921,14 +6945,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let idx = self.add_func(t, cb.encode_body());
 			debug_assert_eq!(idx, fn_obj_id, "fn_get_ctor_object");
 		}
-		emit_ctor_getter(
-			self,
-			HDR_CTOR_ARRAY,
-			STDLIB_WRAP_ARRAY_CTOR,
-			&[(str_is_array, STDLIB_WRAP_ARR_IS_ARRAY)],
-			fn_arr_id,
-			"fn_get_ctor_array",
-		);
+		// Array constructor with static methods: isArray, from, of
+		{
+			use crate::compiler::compiler_w3::{CW_ARR_FROM, CW_ARR_OF};
+			let str_from = self.intern_string("from");
+			let str_of = self.intern_string("of");
+			let t = self.add_type(&[], &[T_I64]);
+			let mut cb = CodeBuilder::new(0);
+			let l_ptr = cb.add_local(T_I32);
+			let l_val = cb.add_local(T_I64);
+			cb.i32_const(HDR_CTOR_ARRAY).i32_load(0).local_tee(l_ptr);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const((self.stdlib_table_base + STDLIB_WRAP_ARRAY_CTOR) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.local_tee(l_val);
+			cb.op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(l_val)
+				.i32_const(str_is_array as i32)
+				.i32_const((self.stdlib_table_base + STDLIB_WRAP_ARR_IS_ARRAY) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			for (key_ptr, m_off) in [(str_from, CW_ARR_FROM), (str_of, CW_ARR_OF)] {
+				cb.local_get(l_val)
+					.i32_const(key_ptr as i32)
+					.i32_const((self.compiler_table_base + m_off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.i32_const(HDR_CTOR_ARRAY).local_get(l_ptr).i32_store(0);
+			cb.end();
+			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
+			let idx = self.add_func(t, cb.encode_body());
+			debug_assert_eq!(idx, fn_arr_id, "fn_get_ctor_array");
+		}
 		// Number constructor with static methods & IEEE-754 constants
 		{
 			let t = self.add_type(&[], &[T_I64]);
@@ -7765,14 +7819,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_walk = cb.add_local(T_I32);
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_child_ptr);
 			cb.box_tag_from_payload(TAG_HI_OBJ).local_set(l_child_val);
-			cb.local_get(0)
+			// Unwrap Proxy(Promise) chain so `new Proxy(p, {}).then(...)` settles properly.
+			let l_recv = cb.add_local(T_I64);
+			let l_phops = cb.add_local(T_I32);
+			cb.local_get(0).local_set(l_recv);
+			cb.i32_const(0).local_set(l_phops);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_phops).i32_const(16).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_recv)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_ptr).i64_load(4).local_set(l_recv);
+			cb.local_get(l_phops).i32_const(1).op(OP_I32_ADD).local_set(l_phops);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_recv)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_NE)
 				.if_(T_VOID);
 			cb.local_get(l_child_val).op(OP_RETURN);
 			cb.end();
-			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.local_get(l_recv).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(0)
 				.i32_const(HEAP_TAG_PROMISE)
 				.op(OP_I32_NE)
@@ -11137,40 +11214,16 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 
 		cb.local_get(2).local_set(l_val);
-		// Step 1: call val.toJSON(key) if val is a HEAP_TAG_OBJ with own callable toJSON
+		// Step 1: check for .toJSON() on own + prototype chain (and Proxy)
 		cb.local_get(l_val)
 			.extract_tag_hi()
 			.i32_const(TAG_HI_OBJ)
 			.op(OP_I32_EQ)
 			.if_(T_VOID);
-		cb.local_get(l_val).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-		cb.i32_load(0)
-			.i32_const(HEAP_TAG_OBJ)
-			.op(OP_I32_EQ)
-			.if_(T_VOID);
-		cb.local_get(l_ptr).i32_load(4).local_set(l_len);
-		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
-		cb.i64_const(VAL_UNDEF).local_set(l_to_json);
-		cb.i32_const(0).local_set(l_i);
-		cb.block(T_VOID).loop_(T_VOID);
-		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.local_get(l_items)
-			.local_get(l_i)
-			.i32_const(16)
-			.op(OP_I32_MUL)
-			.op(OP_I32_ADD)
-			.local_tee(l_ep);
-		cb.i32_load(0)
+		cb.local_get(l_val)
 			.i32_const(c.stdlib.str_to_json as i32)
-			.call(c.fn_str_eq)
-			.if_(T_VOID);
-		cb.local_get(l_ep).i64_load(8).local_set(l_to_json);
-		cb.br(2);
-		cb.end();
-		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
-		cb.br(0);
-		cb.end().end();
-		cb.local_get(l_to_json)
+			.call(c.fn_obj_get)
+			.local_tee(l_to_json)
 			.extract_tag_hi()
 			.i32_const(TAG_HI_CLOSURE)
 			.op(OP_I32_EQ)
@@ -11191,7 +11244,7 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i32_const(0).op(OP_RETURN);
-		cb.end().end().end().end();
+		cb.end().end().end();
 
 		// Step 2: invoke replacer function(key, val) with this = holder
 		cb.local_get(4).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
@@ -11345,17 +11398,30 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_RETURN);
 		cb.end();
 
-		// Object (non-HEAP_TAG_OBJ sub-tags serialize as "{}")
+		// Object (HEAP_TAG_OBJ and HEAP_TAG_PROXY; other sub-tags serialize as "{}")
 		cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
-		cb.local_get(l_ptr)
-			.i32_load(0)
+		let l_ht = cb.add_local(T_I32);
+		cb.local_get(l_ptr).i32_load(0).local_set(l_ht);
+		cb.local_get(l_ht)
 			.i32_const(HEAP_TAG_OBJ)
 			.op(OP_I32_NE)
+			.local_get(l_ht)
+			.i32_const(HEAP_TAG_PROXY)
+			.op(OP_I32_NE)
+			.op(OP_I32_AND)
 			.if_(T_VOID);
 		cb.i32_const(c.stdlib.str_empty_obj as i32).op(OP_RETURN);
 		cb.end();
+		cb.local_get(l_ht)
+			.i32_const(HEAP_TAG_OBJ)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
 		cb.local_get(l_ptr).i32_load(4).local_set(l_len);
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
+		cb.else_();
+		cb.i32_const(0).local_set(l_len);
+		cb.i32_const(0).local_set(l_items);
+		cb.end();
 		cb.i32_const(c.stdlib.str_lbrace as i32).local_set(l_out);
 		cb.i32_const(1).local_set(l_first);
 
@@ -11394,7 +11460,10 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_kptr)
 			.call(c.fn_str_eq)
 			.if_(T_VOID);
-		cb.local_get(l_ep).i64_load(8).local_set(l_ev);
+		cb.local_get(l_val)
+			.local_get(l_kptr)
+			.call(c.fn_obj_get)
+			.local_set(l_ev);
 		cb.i32_const(1).local_set(l_found);
 		cb.br(2);
 		cb.end();
@@ -11444,21 +11513,37 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.br(0);
 		cb.end().end();
 		cb.else_();
-		// Normal object iteration
+		// Normal object iteration: use fn_obj_keys (skips __proto__/__super__, supports Proxy)
+		// and fn_obj_get (invokes getters instead of leaking raw HEAP_TAG_ACCESSOR pointers).
+		let l_karr = cb.add_local(T_I64);
+		let l_klen = cb.add_local(T_I32);
+		let l_kitems = cb.add_local(T_I32);
+		cb.local_get(l_val)
+			.call(c.stdlib.fn_obj_keys)
+			.local_tee(l_karr)
+			.op(OP_I32_WRAP_I64)
+			.i32_load(4)
+			.local_set(l_klen);
+		cb.local_get(l_karr)
+			.op(OP_I32_WRAP_I64)
+			.i32_load(12)
+			.local_set(l_kitems);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
-		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.local_get(l_items)
+		cb.local_get(l_i).local_get(l_klen).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_kitems)
 			.local_get(l_i)
-			.i32_const(16)
-			.op(OP_I32_MUL)
+			.i32_const(3)
+			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
-			.local_tee(l_ep);
-		cb.i32_load(0).local_set(l_kptr);
+			.i64_load(0)
+			.call(c.fn_to_str)
+			.local_set(l_kptr);
 		cb.local_get(l_val)
 			.local_get(l_kptr)
-			.local_get(l_ep)
-			.i64_load(8)
+			.local_get(l_val)
+			.local_get(l_kptr)
+			.call(c.fn_obj_get)
 			.local_get(3)
 			.i32_const(1)
 			.op(OP_I32_ADD)

@@ -6595,4 +6595,109 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["42|99|function|4|1,2,3,4"]);
 	}
+
+	#[test]
+	fn cross_module_bound_new_hdr_new_flag_spread_json_and_array_from() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Cross-module new (Function.prototype.bind.apply(Color, ...)) inside new Function()
+				const runCross = new Function(`
+					function Color(r, g, b) { this.r = r; this.g = g; this.b = b; }
+					Color.prototype.hex = function() { return this.r + "," + this.g + "," + this.b; };
+					const Bound = Function.prototype.bind.apply(Color, [null, 88, 101, 242]);
+					const c = new Bound();
+					return (c instanceof Color) + ":" + c.hex();
+				`);
+				// 2. HDR_NEW_FLAG must NOT leak into bound calls inside normal constructors
+				const hasOwn = Function.prototype.bind.call(Function.prototype.call, Object.prototype.hasOwnProperty);
+				function NormalCtor() { this.ok = hasOwn({ a: 1 }, "a"); }
+				const normalOk = new NormalCtor().ok;
+				// 3. Indirect env.Array.from & env.Array.of
+				const env = { Array };
+				const af = env.Array.from([10, 20], (x) => x + 1).join(",");
+				const ao = env.Array.of(3, 4).join(",");
+				// 4. Object spread on Proxy, getter, and Array
+				const spProxy = { ...new Proxy({ a: 7 }, {}) }.a;
+				const gSrc = { get x() { return 99; } };
+				const spGetter = { ...gSrc }.x;
+				const spArr = { ...[11, 22] }[1];
+				// 5. JSON.stringify on getter, Proxy, prototype toJSON, and no __proto__ leak
+				class JObj { toJSON() { return { ok: true }; } }
+				const j1 = JSON.stringify({ get x() { return 42; }, y: 1 });
+				const j2 = JSON.stringify(new Proxy({ a: 2 }, { get(t, k) { return t[k] * 10; } }));
+				const j3 = JSON.stringify(new JObj());
+				const j4 = JSON.stringify(Object.create({ inh: 1 }));
+				// 6. Proxy(Promise).then settles
+				const pp = new Proxy(Promise.resolve(55), {});
+				pp.then((v) => {
+					console.log(`${runCross()}|${normalOk}|${af}|${ao}|${spProxy}|${spGetter}|${spArr}|${j1}|${j2}|${j3}|${j4}|${v}`);
+				});
+				"#,
+				"cross_bound_spread_json_arr_from.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![r#"true:88,101,242|true|11,21|3,4|7|99|22|{"x":42,"y":1}|{"a":20}|{"ok":true}|{}|55"#]
+		);
+	}
+
+	#[test]
+	fn async_sync_return_throw_define_prop_prototype_string_raw_and_array_to_str() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. TikTok/Netflix: Object.defineProperty(Ctor, "prototype", { writable: false })
+				function EmptyClass() {
+					if (!(this instanceof EmptyClass)) throw new TypeError("Cannot call a class as a function");
+				}
+				Object.defineProperty(EmptyClass, "prototype", { writable: false });
+				const ecOk = typeof EmptyClass.prototype === "object" && (new EmptyClass() instanceof EmptyClass);
+
+				// 2. Desmos: String(["numeric"]) === "numeric" and first-class String.raw
+				const arrStr = String(["numeric", "ok"]);
+				const rawFn = String.raw;
+				const rawRes = rawFn`a\nb${1 + 2}c`;
+
+				// 3. Reddit SML: early return & throw inside async SyncStmt and ExecSyncCatch
+				async function fRet(flag) {
+					if (flag) return "early";
+					await Promise.resolve();
+					return "late";
+				}
+				async function fThrow(flag) {
+					if (flag) throw new Error("early_err");
+					await Promise.resolve();
+					return "ok";
+				}
+				async function fCatchThrow() {
+					try {
+						await Promise.resolve();
+						throw new Error("boom");
+					} catch (e) {
+						throw new Error("re:" + e.message);
+					}
+				}
+				Promise.all([
+					fRet(true),
+					fRet(false),
+					fThrow(true).catch((e) => e.message),
+					fCatchThrow().catch((e) => e.message),
+				]).then((vals) => {
+					console.log(`${ecOk}|${arrStr}|${rawRes}|${vals.join(",")}`);
+				});
+				"#,
+				"async_ret_proto_raw_arrstr.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![r#"true|numeric,ok|a\nb3c|early,late,early_err,re:boom"#]
+		);
+	}
 }

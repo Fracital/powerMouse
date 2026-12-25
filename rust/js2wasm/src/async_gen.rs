@@ -2122,6 +2122,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			try_stack: Vec::new(),
 			opt_short_target: None,
 			l_coro_frame: Some(l_frame),
+			coro_exit: None,
 			temp_overrides: HashMap::new(),
 		};
 
@@ -2218,7 +2219,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	#[allow(clippy::too_many_arguments)]
-	fn emit_exc_dispatch(
+	pub(super) fn emit_exc_dispatch(
 		&mut self,
 		catch_target: Option<StateId>,
 		finally_target: Option<StateId>,
@@ -2376,6 +2377,39 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx.cb.br(ctx.block_depth - exit_depth - 1);
 	}
 
+	pub(super) fn emit_coro_sync_return(
+		&mut self,
+		ce: CoroSyncExit,
+		l_ret: u32,
+		ctx: &mut EmitCtx,
+	) {
+		if let Some(f_bb) = ce.finally_target {
+			ctx.cb
+				.local_get(ce.l_frame)
+				.i32_const(PENDING_RETURN)
+				.i32_store(OFF_PENDING_MODE);
+			ctx.cb
+				.local_get(ce.l_frame)
+				.local_get(l_ret)
+				.i64_store(OFF_PENDING_VAL);
+			ctx.cb
+				.local_get(ce.l_frame)
+				.i32_const(f_bb as i32)
+				.i32_store(OFF_STATE_ID);
+			ctx.cb.br(ctx.block_depth - ce.dispatch_depth - 1);
+		} else {
+			self.emit_complete_return(
+				ce.is_async,
+				ce.is_generator,
+				ce.l_frame,
+				Some(l_ret),
+				ce.l_ret_val,
+				ce.exit_depth,
+				ctx,
+			);
+		}
+	}
+
 	#[allow(clippy::too_many_arguments)]
 	fn emit_state_op(
 		&mut self,
@@ -2392,7 +2426,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	) -> Result<(), String> {
 		match op {
 			StateOp::SyncStmt(stmt) => {
-				self.emit_stmt(stmt, ctx)?;
+				let prev_ce = ctx.coro_exit;
+				ctx.coro_exit = Some(CoroSyncExit {
+					is_async,
+					is_generator,
+					l_frame,
+					l_ret_val,
+					catch_target,
+					finally_target,
+					dispatch_depth,
+					exit_depth,
+				});
+				let res = self.emit_stmt(stmt, ctx);
+				ctx.coro_exit = prev_ce;
+				res?;
 				self.emit_check_active_exc(
 					catch_target,
 					finally_target,
@@ -2628,8 +2675,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(p) = &handler.param {
 					self.emit_binding_pattern_from_local(&p.pattern, l_err, ctx)?;
 				}
+				let prev_ce = ctx.coro_exit;
+				ctx.coro_exit = Some(CoroSyncExit {
+					is_async,
+					is_generator,
+					l_frame,
+					l_ret_val,
+					catch_target,
+					finally_target,
+					dispatch_depth,
+					exit_depth,
+				});
 				for s in &handler.body.body {
-					self.emit_stmt(s, ctx)?;
+					if let Err(e) = self.emit_stmt(s, ctx) {
+						ctx.coro_exit = prev_ce;
+						ctx.cur_lex_scope = prev_lex;
+						ctx.l_env = prev_env;
+						return Err(e);
+					}
 					self.emit_check_active_exc(
 						catch_target,
 						finally_target,
@@ -2642,6 +2705,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx,
 					);
 				}
+				ctx.coro_exit = prev_ce;
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
 			}
