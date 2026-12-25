@@ -5748,6 +5748,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_new_closure)
 				.op(OP_RETURN);
 			cb.end();
+			// Optional backing HEAP_TAG_OBJ at offset 24 for custom __proto__ / expando props.
+			cb.local_get(l_ptr).i32_load(24).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
 			cb.end();
 
 			// String: .length
@@ -6411,6 +6416,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.op(OP_DROP);
 			cb.end();
 			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+
+			// TypedArray / DataView: lazily attach a backing HEAP_TAG_OBJ at offset 24
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_tprops = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(24).local_tee(l_tprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_tprops);
+			cb.local_get(l_ptr)
+				.local_get(l_tprops)
+				.i32_store(24);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_tprops).local_set(l_ptr);
 			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
 			cb.end();
 
@@ -8047,13 +8073,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_SHL)
 				.local_set(l_byte_len);
 			cb.end();
-			cb.i32_const(24).call(self.fn_alloc).local_tee(l_ta);
+			cb.i32_const(28).call(self.fn_alloc).local_tee(l_ta);
 			cb.i32_const(HEAP_TAG_TA).i32_store(0);
 			cb.local_get(l_ta).local_get(p_kind).i32_store(4);
 			cb.local_get(l_ta).local_get(l_ab_ptr).i32_store(8);
 			cb.local_get(l_ta).local_get(l_byte_off).i32_store(12);
 			cb.local_get(l_ta).local_get(l_byte_len).i32_store(16);
 			cb.local_get(l_ta).local_get(l_len).i32_store(20);
+			cb.local_get(l_ta).i32_const(0).i32_store(24);
 			cb.local_get(l_ta)
 				.box_tag_from_payload(TAG_HI_TA)
 				.op(OP_RETURN);
@@ -8083,13 +8110,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.fn_new_ab)
 				.op(OP_I32_WRAP_I64)
 				.local_set(l_ab_ptr);
-			cb.i32_const(24).call(self.fn_alloc).local_tee(l_ta);
+			cb.i32_const(28).call(self.fn_alloc).local_tee(l_ta);
 			cb.i32_const(HEAP_TAG_TA).i32_store(0);
 			cb.local_get(l_ta).local_get(p_kind).i32_store(4);
 			cb.local_get(l_ta).local_get(l_ab_ptr).i32_store(8);
 			cb.local_get(l_ta).i32_const(0).i32_store(12);
 			cb.local_get(l_ta).local_get(l_byte_len).i32_store(16);
 			cb.local_get(l_ta).local_get(l_len).i32_store(20);
+			cb.local_get(l_ta).i32_const(0).i32_store(24);
 			cb.local_get(l_ta)
 				.box_tag_from_payload(TAG_HI_TA)
 				.local_tee(l_ta_val);
@@ -8122,13 +8150,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.fn_new_ab)
 				.op(OP_I32_WRAP_I64)
 				.local_set(l_ab_ptr);
-			cb.i32_const(24).call(self.fn_alloc).local_tee(l_ta);
+			cb.i32_const(28).call(self.fn_alloc).local_tee(l_ta);
 			cb.i32_const(HEAP_TAG_TA).i32_store(0);
 			cb.local_get(l_ta).local_get(p_kind).i32_store(4);
 			cb.local_get(l_ta).local_get(l_ab_ptr).i32_store(8);
 			cb.local_get(l_ta).i32_const(0).i32_store(12);
 			cb.local_get(l_ta).local_get(l_byte_len).i32_store(16);
 			cb.local_get(l_ta).local_get(l_len).i32_store(20);
+			cb.local_get(l_ta).i32_const(0).i32_store(24);
 			cb.local_get(l_ta).box_tag_from_payload(TAG_HI_TA);
 			self.add_func(t, cb.encode_body());
 		}
@@ -8240,7 +8269,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(0).local_set(l_new_len);
 			cb.end();
 
-			cb.i32_const(24).call(self.fn_alloc).local_tee(l_out);
+			cb.i32_const(28).call(self.fn_alloc).local_tee(l_out);
 			cb.i32_const(HEAP_TAG_TA).i32_store(0);
 			cb.local_get(l_out).local_get(l_kind).i32_store(4);
 			cb.local_get(l_out)
@@ -8261,6 +8290,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_SHL)
 				.i32_store(16);
 			cb.local_get(l_out).local_get(l_new_len).i32_store(20);
+			cb.local_get(l_out).i32_const(0).i32_store(24);
 			cb.local_get(l_out).box_tag_from_payload(TAG_HI_TA);
 			self.add_func(t, cb.encode_body());
 		}
@@ -8481,7 +8511,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_ab_val).op(OP_RETURN);
 			cb.end();
 
-			cb.i32_const(24).call(self.fn_alloc).local_tee(l_out);
+			cb.i32_const(28).call(self.fn_alloc).local_tee(l_out);
 			cb.i32_const(HEAP_TAG_TA).i32_store(0);
 			cb.local_get(l_out).local_get(l_kind).i32_store(4);
 			cb.local_get(l_out)
@@ -8491,6 +8521,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_out).i32_const(0).i32_store(12);
 			cb.local_get(l_out).local_get(l_new_bl).i32_store(16);
 			cb.local_get(l_out).local_get(l_new_len).i32_store(20);
+			cb.local_get(l_out).i32_const(0).i32_store(24);
 			cb.local_get(l_out).box_tag_from_payload(TAG_HI_TA);
 			self.add_func(t, cb.encode_body());
 		}
@@ -9731,6 +9762,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_const(HDR_THIS_VAL)
 						.local_get(ctx.l_this)
 						.i64_store(0);
+					let l_super_ret = ctx.cb.add_local(T_I64);
+					let l_super_tag = ctx.cb.add_local(T_I32);
 					ctx.cb
 						.local_get(ctx.l_tmp_i64_a)
 						.local_get(1)
@@ -9741,7 +9774,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_get(6)
 						.local_get(7)
 						.call(self.fn_call_closure)
-						.op(OP_DROP);
+						.local_set(l_super_ret);
+					self.emit_check_exc_void(&mut ctx);
+					ctx.cb
+						.local_get(l_super_ret)
+						.extract_tag_hi()
+						.local_tee(l_super_tag)
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_EQ)
+						.local_get(l_super_tag)
+						.i32_const(TAG_HI_ARR)
+						.op(OP_I32_EQ)
+						.op(OP_I32_OR)
+						.local_get(l_super_tag)
+						.i32_const(TAG_HI_CLOSURE)
+						.op(OP_I32_EQ)
+						.op(OP_I32_OR)
+						.local_get(l_super_tag)
+						.i32_const(TAG_HI_TA)
+						.op(OP_I32_EQ)
+						.op(OP_I32_OR)
+						.local_get(l_super_tag)
+						.i32_const(TAG_HI_ARRAYBUF)
+						.op(OP_I32_EQ)
+						.op(OP_I32_OR)
+						.if_(T_VOID);
+					ctx.cb.local_get(l_super_ret).local_set(ctx.l_this);
+					ctx.cb
+						.i32_const(HDR_THIS_VAL)
+						.local_get(ctx.l_this)
+						.i64_store(0);
+					ctx.cb.end();
 					ctx.block_depth -= 1;
 					ctx.cb.end();
 					self.emit_instance_field_inits(plan_idx, &mut ctx)?;
@@ -9804,7 +9867,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_get(mark).call(self.fn_stack_reset);
 				}
 				ctx.cb.call(self.fn_pop_frame);
-				ctx.cb.i64_const(VAL_UNDEF);
+				if self.ctor_has_super.contains(&plan_idx)
+					|| self.plans[plan_idx].is_default_derived_ctor
+				{
+					ctx.cb.local_get(ctx.l_this);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
 			}
 		}
 
@@ -10637,6 +10706,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(arg) = &ret.argument {
 					self.emit_expr(arg, ctx)?;
 					ctx.cb.local_set(ctx.l_tmp_i64_a);
+					if self.ctor_has_super.contains(&ctx.plan_idx) {
+						ctx.cb
+							.local_get(ctx.l_tmp_i64_a)
+							.i64_const(VAL_UNDEF)
+							.op(OP_I64_EQ)
+							.if_(T_VOID);
+						ctx.cb.local_get(ctx.l_this).local_set(ctx.l_tmp_i64_a);
+						ctx.cb.end();
+					}
+				} else if self.ctor_has_super.contains(&ctx.plan_idx) {
+					ctx.cb.local_get(ctx.l_this).local_set(ctx.l_tmp_i64_a);
 				} else {
 					ctx.cb.i64_const(VAL_UNDEF).local_set(ctx.l_tmp_i64_a);
 				}
@@ -16444,10 +16524,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			ctx.cb.call(self.fn_call_closure).local_set(l_ret);
 			self.emit_check_exc_void(ctx);
+			let l_ret_tag = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.local_get(l_ret)
+				.extract_tag_hi()
+				.local_tee(l_ret_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.local_get(l_ret_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_ret_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_ret_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_ret_tag)
+				.i32_const(TAG_HI_ARRAYBUF)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			ctx.cb.local_get(l_ret).local_set(ctx.l_this);
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.local_get(ctx.l_this)
+				.i64_store(0);
+			ctx.cb.end();
 			if self.ctor_has_super.contains(&ctx.plan_idx) {
 				self.emit_instance_field_inits(ctx.plan_idx, ctx)?;
 			}
-			ctx.cb.local_get(l_ret);
+			ctx.cb.local_get(ctx.l_this);
 			return Ok(ExprRepr::BoxedI64);
 		}
 

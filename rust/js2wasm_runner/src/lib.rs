@@ -5747,4 +5747,72 @@ mod tests {
 			"600KB non-ASCII charCodeAt loop took too long: {elapsed:?}"
 		);
 	}
+
+	#[test]
+	fn derived_constructor_super_return_rebinds_this_and_implicit_return() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const queue = [];
+				function BridgeBase() {
+					return queue.pop();
+				}
+				class SubExplicit extends BridgeBase {
+					tag = "field-ok";
+					constructor() {
+						super();
+						this.is = "ytd-page-manager";
+					}
+				}
+				class SubDefault extends BridgeBase {
+					tag = "default-ok";
+				}
+				const el1 = { _id: 101 };
+				queue.push(el1);
+				const r1 = Reflect.construct(SubExplicit, [], SubExplicit);
+				const el2 = { _id: 202 };
+				queue.push(el2);
+				const r2 = Reflect.construct(SubDefault, [], SubDefault);
+				console.log([
+					r1 === el1,
+					el1.is === "ytd-page-manager",
+					el1.tag === "field-ok",
+					r2 === el2,
+					el2.tag === "default-ok",
+				].join("|"));
+				"#,
+				"derived_super_rebind.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+	}
+
+	#[test]
+	fn uint8array_set_prototype_of_supports_buffer_v5_check() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const arr = new Uint8Array(4);
+				arr[0] = 7;
+				const proto = { foo() { return 42; } };
+				Object.setPrototypeOf(proto, Uint8Array.prototype);
+				Object.setPrototypeOf(arr, proto);
+				arr.customProp = "ok";
+				console.log([
+					arr.foo() === 42,
+					arr.length === 4,
+					arr[0] === 7,
+					arr.customProp === "ok",
+					Object.getPrototypeOf(arr) === proto,
+				].join("|"));
+				"#,
+				"ta_set_proto.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+	}
 }

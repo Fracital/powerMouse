@@ -380,8 +380,8 @@ pub unsafe fn alloc_js_uint8array(vmctx: *mut VmContext, bytes: &[u8]) -> Option
 	}
 	let byte_len = bytes.len();
 	let data_padded = (byte_len.checked_add(7)?) & !7;
-	// Layout: [ta: 24B][ab: 16B][data: data_padded]
-	let total = 24usize.checked_add(16)?.checked_add(data_padded)?;
+	// Layout: [ta: 32B][ab: 16B][data: data_padded]
+	let total = 32usize.checked_add(16)?.checked_add(data_padded)?;
 	let ctx = unsafe { &mut *vmctx };
 	let host = unsafe { &mut *ctx.host };
 	if host.mem_backing.len() < 4 {
@@ -404,16 +404,18 @@ pub unsafe fn alloc_js_uint8array(vmctx: *mut VmContext, bytes: &[u8]) -> Option
 		ctx.mem_len = host.mem_backing.len();
 	}
 	let ta_ptr = aligned;
-	let ab_ptr = ta_ptr + 24;
+	let ab_ptr = ta_ptr + 32;
 	let data_ptr = ab_ptr + 16;
 
-	// HEAP_TAG_TA header (24B): [tag, kind=0(U8), ab_ptr, byte_off=0, byte_len, len]
+	// HEAP_TAG_TA header (28B + 4B pad): [tag, kind=0(U8), ab_ptr, byte_off=0, byte_len, len, props_obj_ptr=0]
 	host.mem_backing[ta_ptr..ta_ptr + 4].copy_from_slice(&HEAP_TAG_TA.to_le_bytes());
 	host.mem_backing[ta_ptr + 4..ta_ptr + 8].copy_from_slice(&0u32.to_le_bytes());
 	host.mem_backing[ta_ptr + 8..ta_ptr + 12].copy_from_slice(&(ab_ptr as u32).to_le_bytes());
 	host.mem_backing[ta_ptr + 12..ta_ptr + 16].copy_from_slice(&0u32.to_le_bytes());
 	host.mem_backing[ta_ptr + 16..ta_ptr + 20].copy_from_slice(&(byte_len as u32).to_le_bytes());
 	host.mem_backing[ta_ptr + 20..ta_ptr + 24].copy_from_slice(&(byte_len as u32).to_le_bytes());
+	host.mem_backing[ta_ptr + 24..ta_ptr + 28].copy_from_slice(&0u32.to_le_bytes());
+	host.mem_backing[ta_ptr + 28..ta_ptr + 32].copy_from_slice(&0u32.to_le_bytes());
 
 	// HEAP_TAG_ARRAYBUF header (16B): [tag, byte_len, data_ptr, 0]
 	host.mem_backing[ab_ptr..ab_ptr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
