@@ -3488,8 +3488,30 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 		char suffix[64];
 		snprintf(suffix, sizeof(suffix), "],\"bodyId\":%llu}]", (unsigned long long)body_id);
 		rw_buf_append_cstr(&args, suffix);
+		char fetch_url[160];
+		snprintf(fetch_url, sizeof(fetch_url), "%s", fu);
 		rw_fetch_result_free(&t->fetch_res);
-		sess_call_global(sess, "__rw_on_fetch_done", (const char *)args.data, args.len, "on_fetch_done");
+		static const int64_t kFetchWatchdogTimeoutMs = 10000;
+		int64_t start_ms = monotonic_ms();
+		atomic_store(&sess->active_timer_id, -(int64_t)t->req_id);
+		atomic_store(&sess->active_timer_start_ms, start_ms);
+		atomic_store(&sess->watchdog_tripped, false);
+		atomic_store(&sess->active_timer_deadline_ms, start_ms + kFetchWatchdogTimeoutMs);
+		bool ok = sess_call_global(sess, "__rw_on_fetch_done", (const char *)args.data, args.len, "on_fetch_done");
+		atomic_store(&sess->active_timer_deadline_ms, 0);
+		bool watchdog_hit = atomic_exchange(&sess->watchdog_tripped, false);
+		if (watchdog_hit || !ok) {
+			char wmsg[256];
+			snprintf(wmsg, sizeof(wmsg),
+			         "[fetch-watchdog] fetch_done aborted watchdog=%d url=%s",
+			         watchdog_hit ? 1 : 0, fetch_url);
+			sess_log(sess, 3, wmsg);
+			Js2wasmSession *s = atomic_load(&sess->js_sess);
+			if (s) {
+				js2wasm_session_clear_trap(s);
+				sess_drain_logs(sess);
+			}
+		}
 		rw_buf_free(&args);
 	} else if (t->kind == TASK_EVAL_CODE) {
 		sess_eval_source(sess, t->code ? t->code : "", t->code ? strlen(t->code) : 0,
