@@ -2702,6 +2702,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.f64_const(f64::NAN).op(OP_RETURN);
 			cb.end();
 
+			// O(1) pure-ASCII fast path when HDR_SLEN confirmed byte_len == u16_len.
+			const HDR_SLEN_PTR: i32 = 936;
+			const HDR_SLEN_BLEN: i32 = 940;
+			const HDR_SLEN_ULEN: i32 = 944;
+			cb.local_get(0)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.i32_const(HDR_SLEN_PTR)
+				.i32_load(0)
+				.local_get(0)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_BLEN)
+				.i32_load(0)
+				.local_get(l_len)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.i32_const(HDR_SLEN_ULEN)
+				.i32_load(0)
+				.local_get(l_len)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_target).local_get(l_len).op(OP_I32_GE_U).if_(T_VOID);
+			cb.f64_const(f64::NAN).op(OP_RETURN);
+			cb.end();
+			cb.local_get(0)
+				.local_get(l_target)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_RETURN);
+			cb.end();
+
 			cb.i32_const(0).local_set(l_bi);
 			cb.i32_const(0).local_set(l_ui);
 			for (cp, cl, cbi, cui) in [
@@ -2837,11 +2871,100 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
 			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
 			cb.else_();
-			// Delegate 4-byte UTF-8 surrogate pairs / malformed bytes to stdlib.
+			// Handle 4-byte UTF-8 surrogate pairs inline so the cursor cache stays warm
+			// and scanning past an emoji never degrades to O(n^2) via stdlib fallback!
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(3)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui)
+				.local_get(l_target)
+				.op(OP_I32_EQ)
+				.local_get(l_ui)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_target)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
 			cb.local_get(0)
-				.local_get(1)
-				.call(self.stdlib.fn_str_char_code_at)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.local_set(l_b1);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(10)
+				.local_set(l_b2);
+			let l_b3 = cb.add_local(T_I32);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(11)
+				.local_set(l_b3);
+			cb.local_get(l_b0)
+				.i32_const(0x07)
+				.op(OP_I32_AND)
+				.i32_const(18)
+				.op(OP_I32_SHL)
+				.local_get(l_b1)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.i32_const(12)
+				.op(OP_I32_SHL)
+				.op(OP_I32_OR)
+				.local_get(l_b2)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.i32_const(6)
+				.op(OP_I32_SHL)
+				.op(OP_I32_OR)
+				.local_get(l_b3)
+				.i32_const(0x3f)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.i32_const(0x10000)
+				.op(OP_I32_SUB)
+				.local_set(l_cp);
+			emit_store_cca(&mut cb, l_len, l_bi, l_ui);
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(0xd800)
+				.local_get(l_cp)
+				.i32_const(10)
+				.op(OP_I32_SHR_U)
+				.op(OP_I32_ADD)
+				.op(OP_F64_CONVERT_I32_U)
 				.op(OP_RETURN);
+			cb.else_();
+			cb.i32_const(0xdc00)
+				.local_get(l_cp)
+				.i32_const(0x3ff)
+				.op(OP_I32_AND)
+				.op(OP_I32_ADD)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.local_get(l_bi).i32_const(4).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(2).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			// Single malformed/lone byte fallback without losing cursor progress.
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			emit_store_cca(&mut cb, l_len, l_bi, l_ui);
+			cb.local_get(l_b0).op(OP_F64_CONVERT_I32_U).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();
@@ -2986,10 +3109,55 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_bi).i32_const(3).op(OP_I32_ADD).local_set(l_bi);
 			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
 			cb.else_();
+			// Skip past 4-byte UTF-8 surrogate pairs (2 UTF-16 code units) without
+			// falling back to stdlib O(n^2) unless the target is actually inside it.
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.local_get(l_bi)
+				.i32_const(3)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ui)
+				.local_get(l_target)
+				.op(OP_I32_EQ)
+				.local_get(l_ui)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_target)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(HDR_SA_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SA_LEN).local_get(l_len).i32_store(0);
+			cb.i32_const(HDR_SA_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_SA_UI).local_get(l_ui).i32_store(0);
 			cb.local_get(0)
 				.local_get(1)
 				.call(self.stdlib.fn_str_at)
 				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(4).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(2).op(OP_I32_ADD).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_ui).local_get(l_target).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(HDR_SA_PTR).local_get(0).i32_store(0);
+			cb.i32_const(HDR_SA_LEN).local_get(l_len).i32_store(0);
+			cb.i32_const(HDR_SA_BI).local_get(l_bi).i32_store(0);
+			cb.i32_const(HDR_SA_UI).local_get(l_ui).i32_store(0);
+			cb.local_get(l_b0)
+				.call(self.fn_str_from_char_code)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_ADD).local_set(l_bi);
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_ADD).local_set(l_ui);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();

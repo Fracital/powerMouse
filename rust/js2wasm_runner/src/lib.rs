@@ -5710,4 +5710,41 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["10,11,12|3"]);
 	}
+
+	#[test]
+	fn char_code_at_is_linear_across_4byte_utf8_emoji_in_large_string() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let t0 = std::time::Instant::now();
+		let rc = sess
+			.eval(
+				r#"
+				const s = "a".repeat(200000) + "\u{1F600}" + "b".repeat(200000) + "\u00e9" + "c".repeat(200000);
+				let h = 2166136261;
+				for (let i = 0; i < s.length; i++) {
+					h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+				}
+				const hi = s.charCodeAt(200000);
+				const lo = s.charCodeAt(200001);
+				const afterEmoji = s.charCodeAt(200002);
+				const eAcute = s.charCodeAt(400002);
+				console.log([
+					s.length === 600003,
+					hi === 0xd83d,
+					lo === 0xde00,
+					afterEmoji === 98,
+					eAcute === 0x00e9,
+					h > 0,
+				].join("|"));
+				"#,
+				"char_code_at_4byte.js",
+			)
+			.expect("eval");
+		let elapsed = t0.elapsed();
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true"]);
+		assert!(
+			elapsed.as_millis() < 2000,
+			"600KB non-ASCII charCodeAt loop took too long: {elapsed:?}"
+		);
+	}
 }
