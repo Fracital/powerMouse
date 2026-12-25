@@ -3671,7 +3671,7 @@ export class VirtualMessagePort extends VirtualEventTarget {
 			}
 		}
 		const target = this.#peer;
-		queueMicrotask(() => {
+		const deliver = () => {
 			if (this.#closed) return;
 			target._receive(
 				new VirtualMessageEvent(
@@ -3679,7 +3679,12 @@ export class VirtualMessagePort extends VirtualEventTarget {
 					ports.length > 0 ? { data: cloned, ports } : { data: cloned },
 				),
 			);
-		});
+		};
+		if (typeof setTimeout === 'function') {
+			setTimeout(deliver, 0);
+		} else {
+			queueMicrotask(deliver);
+		}
 	}
 
 	start(): void {

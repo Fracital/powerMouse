@@ -8,6 +8,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod coro;
+pub mod interp;
 pub mod jit;
 pub mod runtime;
 pub mod wasm;
@@ -37,7 +38,7 @@ use js2wasm::{
 	compile_js_to_wasm_with_bases_and_cancel,
 };
 use jit::{
-	COMPILE_TERMINATED_MSG, CompiledModule, compile_into_jit_with_trap, jit_execute,
+	COMPILE_TERMINATED_MSG, CompiledModule, compile_into_jit_with_opts, jit_execute,
 };
 pub use runtime::{
 	HDR_HEAP_PTR, HostState, Js2wasmHostBindings, JsError, RwCallArgsFn, STATIC_DATA_START,
@@ -45,6 +46,7 @@ pub use runtime::{
 	decode_json_to_val, encode_val_json, host_global_call_n, pack_json_args_array,
 	parse_json_array_elements,
 };
+pub use lowerer::{FLAG_ALLOW_SLOPPY, LowerResult, lower_compartment_script};
 use wasm::parse_module;
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,7 @@ struct CachedDataSegment {
 pub struct SharedCompiledModule {
 	compiled: Option<CompiledModule>,
 	pub main_ptr: *const u8,
+	pub main_local_idx: Option<usize>,
 	pub invoke_val_ptr: Option<*const u8>,
 	pub invoke_val_n_ptr: Option<*const u8>,
 	pub promise_drain_ptr: Option<*const u8>,
@@ -99,6 +102,12 @@ pub struct SharedCompiledModule {
 	pub initial_heap_top: u32,
 	data_segments: Vec<CachedDataSegment>,
 	table_entries: Vec<(usize, *const u8)>,
+	lazy_module: Option<Arc<jit::LazyModule>>,
+	lazy_table_entries: Vec<(usize, usize)>,
+	script_url: String,
+	total_bodies: usize,
+	user_func_base: usize,
+	func_debug: Vec<(String, u32, u32, String)>,
 }
 
 // Finalized JIT code pages are immutable/read-only after `finalize_definitions()`.
@@ -273,12 +282,22 @@ pub fn clear_module_cache() {
 	}
 }
 
+/// Dynamic chunks with at most this many WASM bodies skip Cranelift JIT
+/// compilation completely and run through the bytecode interpreter.
+const INTERP_ONLY_MAX_FUNCS: usize = 2048;
+
+fn is_hot_runtime_bundle(script_url: &str) -> bool {
+	let base = script_url.rsplit('/').next().unwrap_or(script_url);
+	matches!(base, "rw_bootstrap.js" | "rw_polyfills.js" | "vdomWorker.js")
+}
+
 fn compile_shared_module(
 	source: &str,
 	script_url: &str,
 	static_data_base: u32,
 	table_base: u32,
 	trap: Option<&AtomicI32>,
+	fast_compile: bool,
 ) -> Result<Arc<SharedCompiledModule>, String> {
 	if let Some(flag) = trap
 		&& flag.load(Ordering::Acquire) == TRAP_TERMINATED
@@ -306,7 +325,6 @@ fn compile_shared_module(
 		return Err(COMPILE_TERMINATED_MSG.to_owned());
 	}
 	let module = parse_module(&compiled_wasm.wasm_binary)?;
-	let compiled = compile_into_jit_with_trap(&module, trap)?;
 
 	let mut data_segments = Vec::with_capacity(module.data_segments.len());
 	for seg in &module.data_segments {
@@ -320,18 +338,101 @@ fn compile_shared_module(
 		});
 	}
 
+	let n_imports = module.imports.len();
+	if fast_compile && module.bodies.len() <= INTERP_ONLY_MAX_FUNCS {
+		let main_fidx = module
+			.export_func("__vdom_main")
+			.ok_or_else(|| "wasm module missing __vdom_main export".to_owned())? as usize;
+		if main_fidx < n_imports {
+			return Err("__vdom_main export is an import".to_owned());
+		}
+		let main_local_idx = main_fidx - n_imports;
+		let mut lazy_table_entries = Vec::new();
+		for elem in &module.elements {
+			for (i, &fidx) in elem.func_indices.iter().enumerate() {
+				let slot = elem.offset as usize + i;
+				let fidx_usize = fidx as usize;
+				if fidx_usize >= n_imports && fidx_usize - n_imports < module.bodies.len() {
+					lazy_table_entries.push((slot, fidx_usize - n_imports));
+				} else {
+					return Err(format!("element references invalid or imported func {fidx}"));
+				}
+			}
+		}
+		let mem_min = module.mem_min;
+		let table_min = module.table_min;
+		let total_bodies = module.bodies.len();
+		let elem_base_offset = module.elements.first().map(|e| e.offset as usize).unwrap_or(0);
+		let mut exact_user_base = total_bodies.saturating_sub(compiled_wasm.functions.len());
+		if let Some(first_fn) = compiled_wasm.functions.first() {
+			let slot_in_elem = (first_fn.fn_table_idx as usize).saturating_sub(elem_base_offset);
+			if let Some(elem) = module.elements.first()
+				&& let Some(&fidx) = elem.func_indices.get(slot_in_elem)
+				&& (fidx as usize) >= n_imports
+			{
+				exact_user_base = (fidx as usize) - n_imports;
+			}
+		}
+		let user_func_base = exact_user_base;
+		let eager_ptrs = vec![std::ptr::null(); total_bodies];
+		let lazy_module = Arc::new(
+			jit::LazyModule::new(Arc::new(module), eager_ptrs)
+				.with_script_url(script_url.to_owned()),
+		);
+		let func_debug: Vec<(String, u32, u32, String)> = compiled_wasm
+			.functions
+			.iter()
+			.map(|f| {
+				let snip: String = f.source.chars().take(80).collect();
+				(f.name.clone(), f.line, f.col, snip.replace('\n', " "))
+			})
+			.collect();
+		return Ok(Arc::new(SharedCompiledModule {
+			compiled: None,
+			main_ptr: std::ptr::null(),
+			main_local_idx: Some(main_local_idx),
+			invoke_val_ptr: None,
+			invoke_val_n_ptr: None,
+			promise_drain_ptr: None,
+			promise_take_unhandled_ptr: None,
+			promise_get_state_ptr: None,
+			promise_get_value_ptr: None,
+			mem_min,
+			table_min,
+			initial_heap_top: compiled_wasm.initial_heap_top,
+			data_segments,
+			table_entries: Vec::new(),
+			lazy_module: Some(lazy_module),
+			lazy_table_entries,
+			script_url: script_url.to_owned(),
+			total_bodies,
+			user_func_base,
+			func_debug,
+		}));
+	}
+
+	let compiled = compile_into_jit_with_opts(&module, trap, fast_compile)?;
+
 	let mut table_entries = Vec::new();
+	let mut lazy_table_entries = Vec::new();
 	for elem in &module.elements {
 		for (i, &fidx) in elem.func_indices.iter().enumerate() {
 			let slot = elem.offset as usize + i;
-			let fid = *compiled
+			let fid_opt = *compiled
 				.func_ids
 				.get(fidx as usize)
 				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			table_entries.push((slot, compiled.jit.get_finalized_function(fid)));
+			if let Some(fid) = fid_opt {
+				table_entries.push((slot, compiled.jit.get_finalized_function(fid)));
+			} else if compiled.lazy_module.is_some() && (fidx as usize) >= n_imports {
+				lazy_table_entries.push((slot, (fidx as usize) - n_imports));
+			} else {
+				return Err(format!("element references uncompiled func {fidx}"));
+			}
 		}
 	}
 
+	let lazy_module = compiled.lazy_module.clone();
 	let main_ptr = compiled.main_ptr;
 	let invoke_val_ptr = compiled.invoke_val_ptr;
 	let invoke_val_n_ptr = compiled.invoke_val_n_ptr;
@@ -339,9 +440,31 @@ fn compile_shared_module(
 	let promise_take_unhandled_ptr = compiled.promise_take_unhandled_ptr;
 	let promise_get_state_ptr = compiled.promise_get_state_ptr;
 	let promise_get_value_ptr = compiled.promise_get_value_ptr;
+	let total_bodies = module.bodies.len();
+	let elem_base_offset = module.elements.first().map(|e| e.offset as usize).unwrap_or(0);
+	let mut exact_user_base = total_bodies.saturating_sub(compiled_wasm.functions.len());
+	if let Some(first_fn) = compiled_wasm.functions.first() {
+		let slot_in_elem = (first_fn.fn_table_idx as usize).saturating_sub(elem_base_offset);
+		if let Some(elem) = module.elements.first()
+			&& let Some(&fidx) = elem.func_indices.get(slot_in_elem)
+			&& (fidx as usize) >= n_imports
+		{
+			exact_user_base = (fidx as usize) - n_imports;
+		}
+	}
+	let user_func_base = exact_user_base;
+	let func_debug: Vec<(String, u32, u32, String)> = compiled_wasm
+		.functions
+		.iter()
+		.map(|f| {
+			let snip: String = f.source.chars().take(80).collect();
+			(f.name.clone(), f.line, f.col, snip.replace('\n', " "))
+		})
+		.collect();
 	Ok(Arc::new(SharedCompiledModule {
 		compiled: Some(compiled),
 		main_ptr,
+		main_local_idx: None,
 		invoke_val_ptr,
 		invoke_val_n_ptr,
 		promise_drain_ptr,
@@ -353,6 +476,12 @@ fn compile_shared_module(
 		initial_heap_top: compiled_wasm.initial_heap_top,
 		data_segments,
 		table_entries,
+		lazy_module,
+		lazy_table_entries,
+		script_url: script_url.to_owned(),
+		total_bodies,
+		user_func_base,
+		func_debug,
 	}))
 }
 
@@ -371,6 +500,7 @@ fn get_or_compile_shared(
 	static_data_base: u32,
 	table_base: u32,
 	trap: Option<&AtomicI32>,
+	fast_compile: bool,
 ) -> Result<(Arc<SharedCompiledModule>, bool), String> {
 	let key = ModuleCacheKey {
 		layout_fingerprint: engine_layout_fingerprint(),
@@ -380,6 +510,22 @@ fn get_or_compile_shared(
 		src_len: source.len(),
 		src_hash: fnv1a_64(source.as_bytes()),
 	};
+
+	// Avoid pinning hundreds of tiny dynamic `new Function` chunks forever in the global cache.
+	if source.len() < 16_384 {
+		let cur_len = module_cache().lock().map(|m| m.len()).unwrap_or(0);
+		if cur_len >= 64 {
+			let shared = compile_shared_module(
+				source,
+				script_url,
+				static_data_base,
+				table_base,
+				trap,
+				true,
+			)?;
+			return Ok((shared, false));
+		}
+	}
 
 	loop {
 		if let Some(flag) = trap
@@ -415,7 +561,14 @@ fn get_or_compile_shared(
 				finished: false,
 			};
 			MODULE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-			match compile_shared_module(source, script_url, static_data_base, table_base, trap) {
+			match compile_shared_module(
+				source,
+				script_url,
+				static_data_base,
+				table_base,
+				trap,
+				fast_compile,
+			) {
 				Ok(shared) => {
 					guard.complete_ok(shared.clone());
 					return Ok((shared, false));
@@ -481,7 +634,7 @@ pub fn warm_module_cache(
 	table_base: u32,
 ) -> Result<bool, String> {
 	let (_, was_hit) =
-		get_or_compile_shared(source, script_url, static_data_base, table_base, None)?;
+		get_or_compile_shared(source, script_url, static_data_base, table_base, None, false)?;
 	Ok(!was_hit)
 }
 
@@ -532,7 +685,13 @@ impl Js2wasmSession {
 		user_data: *mut c_void,
 	) -> Self {
 		let initial_pages: u32 = 1;
-		let max_pages: u32 = 4096;
+		// Default 1536 MiB (24576 pages); configurable via STOMP_RW_MAX_WASM_MB (256..=2048 MiB).
+		let max_mb: u32 = std::env::var("STOMP_RW_MAX_WASM_MB")
+			.ok()
+			.and_then(|v| v.parse::<u32>().ok())
+			.unwrap_or(1536)
+			.clamp(256, 2048);
+		let max_pages: u32 = max_mb.saturating_mul(16);
 		let mut host = Box::new(HostState::new(initial_pages));
 		host.send_cb = send_cb;
 		host.log_cb = log_cb;
@@ -871,6 +1030,27 @@ impl Js2wasmSession {
 		self.host.error.take()
 	}
 
+	/// Stage raw bytes on the host for direct transfer into WASM linear memory via
+	/// `__rw_take_staged_text` / `__rw_take_staged_bytes` without JSON array marshaling.
+	pub fn stage_bytes(&mut self, bytes: &[u8]) -> u64 {
+		self.host.stage_bytes(bytes)
+	}
+
+	/// Release a staged host byte buffer if it was not consumed by JS.
+	pub fn drop_staged_bytes(&mut self, id: u64) {
+		self.host.drop_staged_bytes(id);
+	}
+
+	/// Return the current committed WASM linear memory size in bytes.
+	pub fn memory_bytes(&self) -> usize {
+		self.host.mem_backing.len()
+	}
+
+	/// Return the current WASM linear heap bump pointer in bytes.
+	pub fn heap_used_bytes(&self) -> usize {
+		self.current_heap_ptr() as usize
+	}
+
 	fn current_heap_ptr(&self) -> u32 {
 		if self.host.mem_backing.len() < HDR_HEAP_PTR + 4 {
 			return STATIC_DATA_START;
@@ -917,6 +1097,16 @@ impl Js2wasmSession {
 		source: &str,
 		script_url: &str,
 	) -> Result<*const u8, String> {
+		let (main_ptr, _) = self.compile_and_link_with_opts(source, script_url, false)?;
+		Ok(main_ptr)
+	}
+
+	pub(crate) fn compile_and_link_with_opts(
+		&mut self,
+		source: &str,
+		script_url: &str,
+		fast_compile: bool,
+	) -> Result<(*const u8, Option<(Arc<jit::LazyModule>, usize)>), String> {
 		let static_data_base = if self.eval_count == 0 {
 			STATIC_DATA_START
 		} else {
@@ -930,6 +1120,7 @@ impl Js2wasmSession {
 			static_data_base,
 			table_base,
 			Some(&self.vmctx.trapped),
+			fast_compile,
 		)
 		.map_err(|e| {
 			if e == COMPILE_TERMINATED_MSG {
@@ -984,12 +1175,36 @@ impl Js2wasmSession {
 			}
 			self.host.table_backing[slot] = fn_ptr;
 		}
+		if let Some(ref lazy_mod) = shared.lazy_module {
+			for &(slot, local_idx) in &shared.lazy_table_entries {
+				if slot >= self.host.table_backing.len() {
+					self.host.table_backing.resize(slot + 1, std::ptr::null());
+				}
+				self.host.table_backing[slot] = std::ptr::null();
+				self.host
+					.lazy_slots
+					.insert(slot as u32, (lazy_mod.clone(), local_idx));
+			}
+		}
 
 		let main_ptr = shared.main_ptr;
+		let interp_main = if main_ptr.is_null() {
+			match (shared.lazy_module.clone(), shared.main_local_idx) {
+				(Some(lazy_mod), Some(idx)) => Some((lazy_mod, idx)),
+				_ => {
+					return Err(
+						"compiled module has neither main_ptr nor interp lazy_module/main_local_idx"
+							.to_owned(),
+					);
+				}
+			}
+		} else {
+			None
+		};
 		self.modules.push(shared);
 		self.eval_count += 1;
 		self.sync_vmctx_ptrs();
-		Ok(main_ptr)
+		Ok((main_ptr, interp_main))
 	}
 
 	/// Compile a dynamic `new Function(...args)` closure inside this session's
@@ -1042,16 +1257,22 @@ impl Js2wasmSession {
 			sess.vmctx.trapped.store(saved_trapped, Ordering::Release);
 		};
 
-		let main_ptr = match self.compile_and_link(&src, "new-Function") {
+		let (main_ptr, interp_main) = match self.compile_and_link_with_opts(&src, "new-Function", true) {
 			Ok(p) => p,
 			Err(e) => {
 				restore(self);
 				return Err(e);
 			}
 		};
-		let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
-		unsafe {
-			main_fn(&mut *self.vmctx);
+		if !main_ptr.is_null() {
+			let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
+			unsafe {
+				main_fn(&mut *self.vmctx);
+			}
+		} else if let Some((lazy_mod, main_local_idx)) = interp_main {
+			unsafe {
+				interp::exec_body(&mut *self.vmctx, &lazy_mod, main_local_idx, &[]);
+			}
 		}
 		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
 		let compile_err = if trapped != 0 {
@@ -1089,11 +1310,14 @@ impl Js2wasmSession {
 
 	fn eval_raw(&mut self, source: &str, script_url: &str) -> Result<i32, String> {
 		self.last_error_utf8.clear();
+		self.host.trap_trace.clear();
 		// Clear trap before compiling so a concurrent terminate() during JIT
 		// compilation is not overwritten before the script enters its loop.
 		self.vmctx.trapped.store(0, Ordering::Release);
 		self.host.error = None;
-		let main_ptr = match self.compile_and_link(source, script_url) {
+		let has_runtime_exports = self.modules.iter().any(|m| m.invoke_val_n_ptr.is_some());
+		let fast_compile = has_runtime_exports && !is_hot_runtime_bundle(script_url);
+		let (main_ptr, interp_main) = match self.compile_and_link_with_opts(source, script_url, fast_compile) {
 			Ok(p) => p,
 			Err(e) if e == COMPILE_TERMINATED_MSG => {
 				return Ok(TRAP_TERMINATED);
@@ -1102,9 +1326,15 @@ impl Js2wasmSession {
 		};
 
 		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
-		let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
-		unsafe {
-			main_fn(&mut *self.vmctx);
+		if !main_ptr.is_null() {
+			let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
+			unsafe {
+				main_fn(&mut *self.vmctx);
+			}
+		} else if let Some((lazy_mod, main_local_idx)) = interp_main {
+			unsafe {
+				interp::exec_body(&mut *self.vmctx, &lazy_mod, main_local_idx, &[]);
+			}
 		}
 		drop(_wasm_guard);
 
@@ -1152,6 +1382,7 @@ impl Js2wasmSession {
 		args_json: &str,
 	) -> Result<String, String> {
 		self.last_error_utf8.clear();
+		self.host.trap_trace.clear();
 		let Some(&raw_val) = self.host.globals.get(name) else {
 			let msg = format!("global '{name}' is not defined");
 			self.last_error_utf8 = msg.as_bytes().to_vec();
@@ -1549,6 +1780,43 @@ pub unsafe extern "C" fn js2wasm_session_call_global(
 	}
 }
 
+/// Stage raw bytes on `sess` for direct zero-JSON transfer into WASM linear memory.
+/// Returns a non-zero staging id, or `0` on null `sess`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_stage_bytes(
+	sess: *mut Js2wasmSession,
+	ptr: *const u8,
+	len: usize,
+) -> u64 {
+	if sess.is_null() {
+		return 0;
+	}
+	let slice = if ptr.is_null() || len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	unsafe { (*sess).stage_bytes(slice) }
+}
+
+/// Release a previously staged byte buffer on `sess` if not yet consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_drop_staged_bytes(sess: *mut Js2wasmSession, id: u64) {
+	if sess.is_null() || id == 0 {
+		return;
+	}
+	unsafe { (*sess).drop_staged_bytes(id) };
+}
+
+/// Return the current committed WASM linear memory size in bytes for `sess`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_memory_bytes(sess: *mut Js2wasmSession) -> usize {
+	if sess.is_null() {
+		return 0;
+	}
+	unsafe { (*sess).memory_bytes() }
+}
+
 /// Spawn an auto-reaped coroutine to call a global JS function on `sess`.
 /// Returns the coroutine handle (> 0), or 0 on invalid arguments.
 #[unsafe(no_mangle)]
@@ -1637,6 +1905,81 @@ pub unsafe extern "C" fn js2wasm_session_terminate(sess: *mut Js2wasmSession) {
 	unsafe {
 		(*sess).terminate();
 	}
+}
+
+/// Reset a session's atomic trap flag and clear any sticky TerminationError
+/// so subsequent eval/call_global calls can run cleanly after a timeout.
+#[unsafe(no_mangle)]
+pub extern "C" fn js2wasm_session_clear_trap(sess: *mut Js2wasmSession) {
+	if sess.is_null() {
+		return;
+	}
+	let s = unsafe { &mut *sess };
+	if !s.host.trap_trace.is_empty() {
+		let frames: Vec<String> = s
+			.host
+			.trap_trace
+			.iter()
+			.map(|(kind, idx, mb)| format!("{kind}#{idx}/{mb}"))
+			.collect();
+		let msg = format!(
+			"[rw-watchdog] trap_trace: {} [jit_promoted={} skips={}]",
+			frames.join(" <- "),
+			s.host.lazy_jit_compiled,
+			s.host.lazy_jit_skips
+		);
+		if let Some(cb) = s.host.log_cb {
+			unsafe { cb(s.host.user_data, 3, msg.as_ptr(), msg.len()) };
+			// Exact match each frame by `(mod_bodies, local_idx)`.
+			let mut seen = Vec::new();
+			for &(_, idx, mb) in &s.host.trap_trace {
+				let u = idx as usize;
+				if u < 50 || seen.contains(&(u, mb)) || seen.len() >= 10 {
+					continue;
+				}
+				seen.push((u, mb));
+				let matched = s.modules.iter().find(|m| m.total_bodies == mb as usize);
+				if let Some(m) = matched {
+					if u >= m.user_func_base
+						&& let Some((name, line, col, snip)) =
+							m.func_debug.get(u - m.user_func_base)
+					{
+						let line_msg = format!(
+							"[rw-watchdog] frame #{u}/{mb} (base={} funcs={}) {} ({}:{}:{}) {}",
+							m.user_func_base,
+							m.func_debug.len(),
+							name,
+							m.script_url,
+							line,
+							col,
+							snip
+						);
+						unsafe { cb(s.host.user_data, 3, line_msg.as_ptr(), line_msg.len()) };
+					} else {
+						let line_msg = format!(
+							"[rw-watchdog] frame #{u}/{mb} (runtime/stdlib, base={} url={})",
+							m.user_func_base, m.script_url
+						);
+						unsafe { cb(s.host.user_data, 3, line_msg.as_ptr(), line_msg.len()) };
+					}
+				} else {
+					let line_msg = format!("[rw-watchdog] frame #{u}/{mb} (module not in s.modules)");
+					unsafe { cb(s.host.user_data, 3, line_msg.as_ptr(), line_msg.len()) };
+				}
+			}
+		}
+		s.host.trap_trace.clear();
+	}
+	s.vmctx.trapped.store(0, Ordering::Release);
+	s.wasm_runtime.reset_epoch_deadline();
+	if s.host
+		.error
+		.as_ref()
+		.is_some_and(|e| e.name == "TerminationError")
+	{
+		s.host.error = None;
+	}
+	s.last_error_utf8.clear();
 }
 
 /// Destroy a session created by `js2wasm_session_create` and release all JIT code.
@@ -1763,6 +2106,366 @@ pub unsafe extern "C" fn js2wasm_module_cache_warm(
 		Ok(true) => 0,
 		Ok(false) => 1,
 		Err(_) => -2,
+	}
+}
+
+/// Native C-ABI entry point for lowering a UTF-8 compartment script via `lowerer`.
+///
+/// Return codes:
+/// - `0`: `prelowered = true`; `out_ptr`/`out_len` hold the lowered UTF-8 JS.
+/// - `1`: `prelowered = false`; `out_ptr`/`out_len` hold the bailout reason UTF-8 string.
+/// - `-1`: invalid arguments (`out_ptr`/`out_len` null, or `src` null with `src_len > 0`).
+/// - `-2`: invalid UTF-8 input.
+///
+/// When `*out_ptr` is non-null, the caller must release it with `rw_lower_free_buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_lower_compartment_script_c(
+	src: *const u8,
+	src_len: usize,
+	flags: u32,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if src.is_null() && src_len > 0 {
+		return -1;
+	}
+	let src_slice = if src.is_null() || src_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(src, src_len) }
+	};
+	let Ok(src_str) = std::str::from_utf8(src_slice) else {
+		return -2;
+	};
+	let allow_sloppy = (flags & lowerer::FLAG_ALLOW_SLOPPY) != 0;
+	let (status, out_bytes) = match lowerer::lower_compartment_script(src_str, allow_sloppy) {
+		lowerer::LowerResult::Lowered(code) => (0, code.into_bytes()),
+		lowerer::LowerResult::Bailout(reason) => (1, reason.as_bytes().to_vec()),
+	};
+	if !out_bytes.is_empty() {
+		let mut boxed = out_bytes.into_boxed_slice();
+		let len = boxed.len();
+		let ptr = boxed.as_mut_ptr();
+		std::mem::forget(boxed);
+		unsafe {
+			*out_ptr = ptr;
+			*out_len = len;
+		}
+	}
+	status
+}
+
+/// Frees a buffer returned by `rw_lower_compartment_script_c`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_lower_free_buf(ptr: *mut u8, len: usize) {
+	if ptr.is_null() || len == 0 {
+		return;
+	}
+	unsafe {
+		drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+	}
+}
+
+unsafe fn write_native_out(data: Vec<u8>, out_ptr: *mut *mut u8, out_len: *mut usize) {
+	if !data.is_empty() {
+		let mut boxed = data.into_boxed_slice();
+		let len = boxed.len();
+		let ptr = boxed.as_mut_ptr();
+		std::mem::forget(boxed);
+		unsafe {
+			*out_ptr = ptr;
+			*out_len = len;
+		}
+	}
+}
+
+/// Frees a buffer returned by `rw_vdom_*_c` or `rw_scoped_css_scope_c`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_native_free_buf(ptr: *mut u8, len: usize) {
+	if ptr.is_null() || len == 0 {
+		return;
+	}
+	unsafe {
+		drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+	}
+}
+
+/// Tokenizes UTF-8 HTML into the flat binary buffer produced by `vdom_core`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_vdom_tokenize_html_c(
+	ptr: *const u8,
+	len: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if ptr.is_null() && len > 0 {
+		return -1;
+	}
+	let bytes = if ptr.is_null() || len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	let Ok(src) = std::str::from_utf8(bytes) else {
+		return -2;
+	};
+	let tokens = vdom_core::html::tokenize_html(src);
+	unsafe { write_native_out(tokens, out_ptr, out_len) };
+	0
+}
+
+/// Compresses `ptr..ptr+len` as a raw LZ4 block via `vdom_core`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_vdom_lz4_compress_c(
+	ptr: *const u8,
+	len: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if ptr.is_null() && len > 0 {
+		return -1;
+	}
+	let src = if ptr.is_null() || len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	let compressed = vdom_core::lz4::compress_block(src);
+	unsafe { write_native_out(compressed, out_ptr, out_len) };
+	0
+}
+
+/// Decompresses a raw LZ4 block via `vdom_core` up to `max_out` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_vdom_lz4_decompress_c(
+	ptr: *const u8,
+	len: usize,
+	max_out: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if ptr.is_null() && len > 0 {
+		return -1;
+	}
+	let src = if ptr.is_null() || len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	let Some(decompressed) = vdom_core::lz4::decompress_block(src, max_out) else {
+		return -2;
+	};
+	unsafe { write_native_out(decompressed, out_ptr, out_len) };
+	0
+}
+
+/// Seals `in_ptr..in_ptr+in_len` using the STomp XOR URL codec.
+/// Free the returned buffer with `rw_native_free_buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_codec_seal_c(
+	in_ptr: *const u8,
+	in_len: usize,
+	at: u32,
+	a: u32,
+	b: u32,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if in_ptr.is_null() && in_len > 0 {
+		return -1;
+	}
+	let src = if in_ptr.is_null() || in_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(in_ptr, in_len) }
+	};
+	let mut buf = vec![0u8; codec::sealed_len(src.len())];
+	let Some(written) = codec::seal(src, &mut buf, at, a, b) else {
+		return -2;
+	};
+	buf.truncate(written);
+	unsafe { write_native_out(buf, out_ptr, out_len) };
+	0
+}
+
+/// Opens `in_ptr..in_ptr+in_len` using the STomp XOR URL codec.
+/// Free the returned buffer with `rw_native_free_buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_codec_open_c(
+	in_ptr: *const u8,
+	in_len: usize,
+	at: u32,
+	a: u32,
+	b: u32,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if in_ptr.is_null() && in_len > 0 {
+		return -1;
+	}
+	let src = if in_ptr.is_null() || in_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(in_ptr, in_len) }
+	};
+	let mut buf = vec![0u8; src.len()];
+	let Some(written) = codec::open(src, &mut buf, at, a, b) else {
+		return -2;
+	};
+	buf.truncate(written);
+	unsafe { write_native_out(buf, out_ptr, out_len) };
+	0
+}
+
+/// Decompresses a Brotli stream via `brotli_dec::decompress_slice` up to `max_out` bytes.
+/// Free the returned buffer with `rw_native_free_buf`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_brotli_decompress_c(
+	in_ptr: *const u8,
+	in_len: usize,
+	max_out: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if in_ptr.is_null() && in_len > 0 {
+		return -3;
+	}
+	let src = if in_ptr.is_null() || in_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(in_ptr, in_len) }
+	};
+	match brotli_dec::decompress_slice(src, max_out) {
+		Ok(decoded) => {
+			unsafe { write_native_out(decoded, out_ptr, out_len) };
+			0
+		}
+		Err(code) => code,
+	}
+}
+
+/// Scopes a CSS stylesheet encoded in `scoped_css`'s binary request format.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_scoped_css_scope_c(
+	req_ptr: *const u8,
+	req_len: usize,
+	out_ptr: *mut *mut u8,
+	out_len: *mut usize,
+) -> i32 {
+	if out_ptr.is_null() || out_len.is_null() {
+		return -1;
+	}
+	unsafe {
+		*out_ptr = std::ptr::null_mut();
+		*out_len = 0;
+	}
+	if req_ptr.is_null() || req_len == 0 {
+		return -1;
+	}
+	let req = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
+	let Some(encoded) = scoped_css::scope_css_binary(req) else {
+		return -2;
+	};
+	unsafe { write_native_out(encoded, out_ptr, out_len) };
+	0
+}
+
+/// Evaluates a CSS media query string against the given environment.
+/// Returns `1` if matched, `0` if not matched, `-1` on invalid input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rw_scoped_css_eval_media_c(
+	query_ptr: *const u8,
+	query_len: usize,
+	width: f64,
+	height: f64,
+	dpr: f64,
+	dark_mode: i32,
+	reduced_motion: i32,
+	pointer_coarse: i32,
+	hover_none: i32,
+) -> i32 {
+	if query_ptr.is_null() && query_len > 0 {
+		return -1;
+	}
+	let bytes = if query_ptr.is_null() || query_len == 0 {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(query_ptr, query_len) }
+	};
+	let Ok(query) = std::str::from_utf8(bytes) else {
+		return -1;
+	};
+	let ptr_kind = if pointer_coarse != 0 { 1 } else { 0 };
+	let env = scoped_css::media::MediaEnv {
+		width,
+		height,
+		dpr: if dpr > 0.0 { dpr } else { 1.0 },
+		is_dark: dark_mode != 0,
+		is_print: false,
+		reduced_motion: reduced_motion != 0,
+		forced_colors: false,
+		prefers_contrast: 0,
+		prefers_reduced_transparency: false,
+		inverted_colors: false,
+		color_gamut: 1,
+		hover_none: hover_none != 0,
+		any_hover_none: hover_none != 0,
+		pointer: ptr_kind,
+		any_pointer: ptr_kind,
+	};
+	if scoped_css::media::evaluate_media_query(query, &env) {
+		1
+	} else {
+		0
 	}
 }
 
@@ -4184,6 +4887,29 @@ mod tests {
 	}
 
 	#[test]
+	fn str_replace_fast_and_zero_len_regex() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let t0 = std::time::Instant::now();
+		let rc = sess
+			.eval(
+				r#"
+				const big = "ab1cd".repeat(10000);
+				const r1 = big.replace(/1/g, "X");
+				const r2 = "bbb".replace(/a*/g, "-");
+				const r3 = "a1b2".replace(/(?:^|a)/g, "!");
+				const r4 = "a-b-c".replace(/-/g, "[$&]");
+				console.log([r1.length, r1.slice(0, 5), r2, r3, r4].join("|"));
+				"#,
+				"str_replace_fast.js",
+			)
+			.expect("eval");
+		let dt_ms = t0.elapsed().as_millis();
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["50000|abXcd|-b-b-b-|!a1b2|a[-]b[-]c"]);
+		assert!(dt_ms < 2000, "str.replace took {dt_ms}ms (expected < 2000ms including compile)");
+	}
+
+	#[test]
 	fn trapped_session_does_not_emit_fake_zero_unhandled_rejection() {
 		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
 		let _ = sess.eval("console.log(1);", "trap_seed.js");
@@ -4304,5 +5030,154 @@ mod tests {
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|7|true|true|true|true|false"]);
+	}
+
+	#[test]
+	fn map_set_hash_large_and_edge_keys() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let t0 = std::time::Instant::now();
+		let rc = sess
+			.eval(
+				r#"
+				const arr = [];
+				for (let i = 0; i < 50000; i++) arr.push("k" + i);
+				const s = new Set(arr);
+				const setOk = s.size === 50000 && s.has("k0") && s.has("k25000") && s.has("k49999") && !s.has("missing");
+
+				const m = new Map();
+				for (let i = 0; i < 5000; i++) m.set("m" + i, i);
+				m.set("m100", 99999);
+				let mapOk = m.size === 5000 && m.get("m0") === 0 && m.get("m100") === 99999 && m.get("m4999") === 4999 && !m.has("nope");
+				const delOk = m.delete("m100") === true && m.delete("m100") === false && !m.has("m100") && m.size === 4999;
+				m.set("m100", 12345);
+				const reOk = m.get("m100") === 12345 && m.size === 5000;
+
+				const o1 = {};
+				const o2 = {};
+				const em = new Map();
+				em.set(-0, "zero");
+				em.set(NaN, "nan");
+				em.set(o1, "o1");
+				em.set(o2, "o2");
+				const keysOk = em.get(0) === "zero" && em.get(NaN) === "nan" && em.get(o1) === "o1" && em.get(o2) === "o2" && em.size === 4;
+				const order = Array.from(em.values()).join(",");
+				em.clear();
+				const clearOk = em.size === 0 && !em.has(0) && !em.has(NaN);
+				console.log([setOk, mapOk, delOk, reOk, keysOk, order, clearOk].join("|"));
+				"#,
+				"map_set_hash.js",
+			)
+			.expect("eval");
+		let elapsed = t0.elapsed();
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|true|true|true|zero,nan,o1,o2|true"]
+		);
+		assert!(elapsed.as_millis() < 2000, "map/set hash test too slow: {elapsed:?}");
+	}
+
+	#[test]
+	fn bootstrap_symbol_iterator_terminates_discord_hotkey_loop() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let boot_path = concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../native/stomp-remote-worker/rw_bootstrap.js"
+		);
+		let boot_src = std::fs::read_to_string(boot_path).expect("read rw_bootstrap.js");
+		let rc_boot = sess.eval(&boot_src, "rw_bootstrap.js").expect("eval bootstrap");
+		assert_eq!(rc_boot, 0, "bootstrap err={:?}", sess.take_error());
+		let rc = sess
+			.eval(
+				r#"
+				var a = "mod+shift+a".split("+");
+				var out = [];
+				var l = true;
+				var f = false;
+				var h = void 0;
+				try {
+					for (var d, g = a[Symbol.iterator](); !(l = (d = g.next()).done); l = true) {
+						out.push(d.value);
+						if (out.length > 20) throw new Error("array iterator did not terminate");
+					}
+				} catch (t) { f = true; h = t; } finally {
+					try { if (!l && g.return) g.return(); } finally { if (f) throw h; }
+				}
+				var chars = [];
+				var sg = "hi".split("").join("")[Symbol.iterator]();
+				for (var sd; !(sd = sg.next()).done;) chars.push(sd.value);
+				var mv = [];
+				var m = new Map([["x", 1], ["y", 2]]);
+				var mg = m[Symbol.iterator]();
+				for (var md; !(md = mg.next()).done;) mv.push(md.value[0] + "=" + md.value[1]);
+				var sv = [];
+				var s = new Set([3, 4]);
+				var seg = s[Symbol.iterator]();
+				for (var sed; !(sed = seg.next()).done;) sv.push(sed.value);
+				var uv = [];
+				var u = new Uint8Array([7, 8]);
+				var ug = u[Symbol.iterator]();
+				for (var ud; !(ud = ug.next()).done;) uv.push(ud.value);
+				var __g = globalThis;
+				var symEq = __g.Symbol.iterator === Symbol.iterator;
+				var out2 = [];
+				var l2 = true;
+				for (var d2, g2 = a[__g.Symbol.iterator](); !(l2 = (d2 = g2.next()).done); l2 = true) {
+					out2.push(d2.value);
+					if (out2.length > 20) throw new Error("__g array iterator did not terminate");
+				}
+				console.log([out.join(","), chars.join(","), mv.join(","), sv.join(","), uv.join(","), symEq, out2.join(",")].join("|"));
+				"#,
+				"sym_iter_test.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["mod,shift,a|h,i|x=1,y=2|3,4|7,8|true|mod,shift,a"]
+		);
+	}
+
+	#[test]
+	fn obj_hash_large_reduce_and_edge_cases() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let t0 = std::time::Instant::now();
+		let rc = sess
+			.eval(
+				r#"
+				const keys = [];
+				for (let i = 0; i < 30000; i++) keys.push("p" + i);
+				const big = keys.reduce((acc, k, idx) => {
+					acc[k] = idx;
+					return acc;
+				}, {});
+				big.p100 = 99999;
+				const ok1 = big.p0 === 0 && big.p100 === 99999 && big.p29999 === 29999 && big.missing === undefined;
+				const ok2 = Object.prototype.hasOwnProperty.call(big, "p12345") && !Object.prototype.hasOwnProperty.call(big, "missing");
+				delete big.p100;
+				const ok3 = big.p100 === undefined && !Object.prototype.hasOwnProperty.call(big, "p100");
+				big.p100 = 424242;
+				const ok4 = big.p100 === 424242 && Object.prototype.hasOwnProperty.call(big, "p100");
+				const proto = { inherited: 77 };
+				for (let i = 0; i < 40; i++) proto["q" + i] = i;
+				const child = Object.create(proto);
+				for (let i = 0; i < 40; i++) child["c" + i] = i;
+				const ok5 = child.inherited === 77 && child.q39 === 39 && child.c39 === 39;
+				let backing = 1;
+				Object.defineProperty(child, "dyn", {
+					get() { return backing * 2; },
+					set(v) { backing = v; },
+				});
+				child.dyn = 21;
+				const ok6 = child.dyn === 42;
+				console.log([ok1, ok2, ok3, ok4, ok5, ok6].join("|"));
+				"#,
+				"obj_hash_reduce.js",
+			)
+			.expect("eval");
+		let elapsed = t0.elapsed();
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true|true"]);
+		assert!(elapsed.as_millis() < 3000, "obj hash test too slow: {elapsed:?}");
 	}
 }

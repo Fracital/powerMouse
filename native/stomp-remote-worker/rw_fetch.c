@@ -801,6 +801,52 @@ typedef struct rw_hdr_acc {
 	size_t cap;
 } rw_hdr_acc;
 
+/**
+ * The headers of a response whose body curl already decoded.
+ *
+ * curl decompresses the body when CURLOPT_ACCEPT_ENCODING asked for it, so
+ * what the body holds is the decoded bytes. The origin's Content-Encoding
+ * then lies about them (the browser would try to decode plain bytes and
+ * drop the response), and the origin's Content-Length counts the compressed
+ * bytes, so the browser reads only the first few kilobytes of a large file.
+ * Both headers are corrected here, once, where the decode happened.
+ *
+ * A body curl did not decode keeps its headers: a 206 partial is a
+ * fragment of the coded stream and must stay coded, and an encoding curl
+ * does not know leaves the body as it came.
+ */
+static void rw_fix_decoded_body_headers(rw_fetch_result *res, size_t body_len,
+                                         int decoded) {
+	/* The decoded body no longer carries the encoding the origin named. */
+	if (decoded) {
+		for (size_t i = 0; i < res->header_count; i++) {
+			const char *hn = res->headers[i].name;
+			if (!hn) continue;
+			if (strcasecmp(hn, "content-encoding") != 0) continue;
+			free(res->headers[i].name);
+			free(res->headers[i].value);
+			res->headers[i].name = rw_strdup("content-encoding");
+			res->headers[i].value = rw_strdup("identity");
+			break;
+		}
+	}
+	/* The length must count what the body holds, not what was compressed.
+	 * A HEAD has no body, so the length of the GET's body is what it says
+	 * and it stays. */
+	if (body_len > 0) {
+		for (size_t i = 0; i < res->header_count; i++) {
+			const char *hn = res->headers[i].name;
+			if (!hn) continue;
+			if (strcasecmp(hn, "content-length") != 0) continue;
+			char num[32];
+			snprintf(num, sizeof(num), "%zu", body_len);
+			free(res->headers[i].value);
+			res->headers[i].value = rw_strdup(num);
+			return;
+		}
+	}
+}
+
 static void rw_clear_response_headers(rw_fetch_result *res) {
 	for (size_t i = 0; i < res->header_count; i++) {
 		free(res->headers[i].name);
@@ -983,6 +1029,124 @@ static struct curl_slist *rw_append_cookie_header(struct curl_slist *slist,
 	return slist;
 }
 
+/* Modern Chrome header defaults used when callers omit browser headers.
+ * Sites such as google.com serve legacy ES5/1990s table layouts when
+ * User-Agent, Accept, or Client Hints are absent. */
+static const char *RW_DEFAULT_UA =
+	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+	"(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+static const char *RW_DEFAULT_ACCEPT_DOC =
+	"text/html,application/xhtml+xml,application/xml;q=0.9,"
+	"image/avif,image/webp,image/apng,*/*;q=0.8";
+static const char *RW_DEFAULT_ACCEPT_CSS = "text/css,*/*;q=0.1";
+static const char *RW_DEFAULT_ACCEPT_IMG =
+	"image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+static const char *RW_DEFAULT_ACCEPT_ANY = "*/*";
+static const char *RW_DEFAULT_ACCEPT_LANG = "en-US,en;q=0.9";
+
+static int rw_url_is_https(const char *url) {
+	return url && strncasecmp(url, "https://", 8) == 0;
+}
+
+static int rw_ext_eq(const char *ext, size_t len, const char *lit) {
+	size_t llen = strlen(lit);
+	return len == llen && strncasecmp(ext, lit, len) == 0;
+}
+
+static const char *rw_pick_default_accept(const char *url,
+                                          const char *method,
+                                          int is_navigate) {
+	if (is_navigate) return RW_DEFAULT_ACCEPT_DOC;
+	if (!method || (strcasecmp(method, "GET") != 0 && strcasecmp(method, "HEAD") != 0)) {
+		return RW_DEFAULT_ACCEPT_ANY;
+	}
+	if (!url) return RW_DEFAULT_ACCEPT_DOC;
+	const char *sep = strstr(url, "://");
+	const char *p = sep ? sep + 3 : url;
+	const char *path = strchr(p, '/');
+	if (!path) return RW_DEFAULT_ACCEPT_DOC;
+	const char *q = strpbrk(path, "?#");
+	const char *end = q ? q : path + strlen(path);
+	const char *last_slash = path;
+	const char *last_dot = NULL;
+	for (const char *c = path; c < end; c++) {
+		if (*c == '/') {
+			last_slash = c;
+			last_dot = NULL;
+		} else if (*c == '.') {
+			last_dot = c;
+		}
+	}
+	if (!last_dot || last_dot <= last_slash + 1) return RW_DEFAULT_ACCEPT_DOC;
+	const char *ext = last_dot + 1;
+	size_t elen = (size_t)(end - ext);
+	if (elen == 0 || elen > 8) return RW_DEFAULT_ACCEPT_DOC;
+	if (rw_ext_eq(ext, elen, "css")) return RW_DEFAULT_ACCEPT_CSS;
+	if (rw_ext_eq(ext, elen, "png") || rw_ext_eq(ext, elen, "jpg") ||
+	    rw_ext_eq(ext, elen, "jpeg") || rw_ext_eq(ext, elen, "gif") ||
+	    rw_ext_eq(ext, elen, "webp") || rw_ext_eq(ext, elen, "avif") ||
+	    rw_ext_eq(ext, elen, "svg") || rw_ext_eq(ext, elen, "ico") ||
+	    rw_ext_eq(ext, elen, "bmp")) {
+		return RW_DEFAULT_ACCEPT_IMG;
+	}
+	if (rw_ext_eq(ext, elen, "js") || rw_ext_eq(ext, elen, "mjs") ||
+	    rw_ext_eq(ext, elen, "cjs") || rw_ext_eq(ext, elen, "json") ||
+	    rw_ext_eq(ext, elen, "woff") || rw_ext_eq(ext, elen, "woff2") ||
+	    rw_ext_eq(ext, elen, "ttf") || rw_ext_eq(ext, elen, "otf") ||
+	    rw_ext_eq(ext, elen, "eot") || rw_ext_eq(ext, elen, "wasm") ||
+	    rw_ext_eq(ext, elen, "mp4") || rw_ext_eq(ext, elen, "webm") ||
+	    rw_ext_eq(ext, elen, "mp3") || rw_ext_eq(ext, elen, "ogg") ||
+	    rw_ext_eq(ext, elen, "wav") || rw_ext_eq(ext, elen, "m3u8") ||
+	    rw_ext_eq(ext, elen, "ts") || rw_ext_eq(ext, elen, "map") ||
+	    rw_ext_eq(ext, elen, "txt") || rw_ext_eq(ext, elen, "xml")) {
+		return RW_DEFAULT_ACCEPT_ANY;
+	}
+	return RW_DEFAULT_ACCEPT_DOC;
+}
+
+static int rw_extract_chrome_major(const char *ua, char *major_out, size_t cap) {
+	if (!ua || !major_out || cap < 2) return 0;
+	const char *p = strstr(ua, "Chrome/");
+	if (!p) return 0;
+	p += 7;
+	size_t n = 0;
+	while (isdigit((unsigned char)p[n]) && n + 1 < cap) {
+		major_out[n] = p[n];
+		n++;
+	}
+	if (n == 0) return 0;
+	major_out[n] = '\0';
+	return 1;
+}
+
+static const char *rw_derive_sec_ch_platform(const char *ua) {
+	if (!ua) return "Linux";
+	if (strstr(ua, "Android")) return "Android";
+	if (strstr(ua, "Windows")) return "Windows";
+	if (strstr(ua, "Macintosh") || strstr(ua, "Mac OS X")) return "macOS";
+	if (strstr(ua, "CrOS")) return "Chrome OS";
+	return "Linux";
+}
+
+static int rw_ua_is_mobile(const char *ua) {
+	if (!ua) return 0;
+	return strstr(ua, "Mobile") != NULL || strstr(ua, "Android") != NULL;
+}
+
+static struct curl_slist *rw_append_hdr(struct curl_slist *slist,
+                                        const char *name,
+                                        const char *value) {
+	if (!name || !*name || !value) return slist;
+	size_t line_len = strlen(name) + 2 + strlen(value) + 1;
+	char *line = (char *)malloc(line_len);
+	if (line) {
+		snprintf(line, line_len, "%s: %s", name, value);
+		slist = curl_slist_append(slist, line);
+		free(line);
+	}
+	return slist;
+}
+
 int rw_fetch(rw_session_store *store,
              const char *method,
              const char *url,
@@ -1085,8 +1249,15 @@ int rw_fetch(rw_session_store *store,
 		}
 
 		struct curl_slist *slist = NULL;
+		int has_ua = 0;
+		const char *caller_ua = NULL;
 		int has_accept = 0;
+		int has_accept_lang = 0;
 		int has_expect = 0;
+		int has_sec_ch_ua = 0;
+		int has_sec_ch_ua_mobile = 0;
+		int has_sec_ch_ua_platform = 0;
+		int is_navigate = 0;
 		int cookie_emitted = 0;
 
 		for (size_t i = 0; i < req_header_count; i++) {
@@ -1107,8 +1278,27 @@ int rw_fetch(rw_session_store *store,
 				slist = rw_append_cookie_header(slist, merged_cookie);
 				cookie_emitted = 1;
 			}
-			if (strcasecmp(hn, "accept") == 0) has_accept = 1;
-			if (strcasecmp(hn, "expect") == 0) has_expect = 1;
+			if (strcasecmp(hn, "user-agent") == 0 && *hv) {
+				has_ua = 1;
+				caller_ua = hv;
+			} else if (strcasecmp(hn, "accept") == 0) {
+				has_accept = 1;
+			} else if (strcasecmp(hn, "accept-language") == 0) {
+				has_accept_lang = 1;
+			} else if (strcasecmp(hn, "expect") == 0) {
+				has_expect = 1;
+			} else if (strcasecmp(hn, "sec-ch-ua") == 0) {
+				has_sec_ch_ua = 1;
+			} else if (strcasecmp(hn, "sec-ch-ua-mobile") == 0) {
+				has_sec_ch_ua_mobile = 1;
+			} else if (strcasecmp(hn, "sec-ch-ua-platform") == 0) {
+				has_sec_ch_ua_platform = 1;
+			} else if ((strcasecmp(hn, "sec-fetch-mode") == 0 &&
+			            strcasecmp(hv, "navigate") == 0) ||
+			           (strcasecmp(hn, "sec-fetch-dest") == 0 &&
+			            strcasecmp(hv, "document") == 0)) {
+				is_navigate = 1;
+			}
 			size_t line_len = strlen(hn) + 2 + strlen(hv) + 1;
 			char *line = (char *)malloc(line_len);
 			if (!line) continue;
@@ -1121,8 +1311,43 @@ int rw_fetch(rw_session_store *store,
 		}
 		free(merged_cookie);
 
-		/* Suppress libcurl's synthetic defaults unless caller sent them. */
-		if (!has_accept) slist = curl_slist_append(slist, "Accept:");
+		/* Supply modern Chrome defaults when callers omit them so sites do
+		 * not downgrade to legacy ES5/table fallbacks. */
+		const char *effective_ua = has_ua ? caller_ua : RW_DEFAULT_UA;
+		if (!has_ua) {
+			slist = rw_append_hdr(slist, "User-Agent", RW_DEFAULT_UA);
+		}
+		if (!has_accept) {
+			slist = rw_append_hdr(
+			    slist, "Accept",
+			    rw_pick_default_accept(cur_url, cur_method, is_navigate));
+		}
+		if (!has_accept_lang) {
+			slist = rw_append_hdr(slist, "Accept-Language", RW_DEFAULT_ACCEPT_LANG);
+		}
+		if (rw_url_is_https(cur_url)) {
+			char major[16];
+			if (rw_extract_chrome_major(effective_ua, major, sizeof(major))) {
+				if (!has_sec_ch_ua) {
+					char brands[160];
+					snprintf(brands, sizeof(brands),
+					         "\"Chromium\";v=\"%s\", \"Google Chrome\";v=\"%s\", \"Not.A/Brand\";v=\"99\"",
+					         major, major);
+					slist = rw_append_hdr(slist, "Sec-CH-UA", brands);
+				}
+				if (!has_sec_ch_ua_mobile) {
+					slist = rw_append_hdr(slist, "Sec-CH-UA-Mobile",
+					                      rw_ua_is_mobile(effective_ua) ? "?1" : "?0");
+				}
+				if (!has_sec_ch_ua_platform) {
+					char plat[48];
+					snprintf(plat, sizeof(plat), "\"%s\"",
+					         rw_derive_sec_ch_platform(effective_ua));
+					slist = rw_append_hdr(slist, "Sec-CH-UA-Platform", plat);
+				}
+			}
+		}
+		/* Suppress libcurl's Expect: 100-continue unless caller sent Expect. */
 		if (!has_expect) slist = curl_slist_append(slist, "Expect:");
 
 		/* Attach conditional validators on hop 0 when revalidating a stale cache entry. */
@@ -1275,6 +1500,13 @@ int rw_fetch(rw_session_store *store,
 	out->body = body_acc.data;
 	out->body_len = body_acc.len;
 	if (!out->status_text) out->status_text = rw_strdup("");
+
+	/* curl decoded the body, so the origin's encoding and length no longer
+	 * describe it: the browser would try to decode plain bytes and would read
+	 * only the compressed length of a larger file. A 206 partial stays as it
+	 * came: it is a fragment of the coded stream. */
+	rw_fix_decoded_body_headers(out, out->body_len,
+	                            out->status != 206 && out->status != 304);
 
 	if (has_reval) {
 		rw_cache_note_reval_miss(url, out->status);

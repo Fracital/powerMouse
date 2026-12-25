@@ -113,11 +113,23 @@ export function setScopedCssWasmEnabled(enabled: boolean): void {
 	wasmDisabled = !enabled;
 }
 
+function getNativeScopedCssScope(): ((req: Uint8Array) => Uint8Array | null) | null {
+	const fn = (
+		globalThis as unknown as {
+			__rw_scoped_css_scope?: (req: Uint8Array) => Uint8Array | null;
+		}
+	).__rw_scoped_css_scope;
+	return typeof fn === 'function' ? fn : null;
+}
+
 /**
- * Returns true if `scopedCss.wasm` is instantiated and ready for synchronous calls.
+ * Returns true if `scopedCss.wasm` or native `__rw_scoped_css_scope` is ready.
  */
 export function isScopedCssWasmReady(): boolean {
-	return !wasmDisabled && cachedExports !== null;
+	return (
+		!wasmDisabled &&
+		(getNativeScopedCssScope() !== null || cachedExports !== null)
+	);
 }
 
 /**
@@ -438,12 +450,16 @@ export function scopeCssWithWasm(
 	parseStylesheetFallback: (rawCss: string) => CSSRuleNode[],
 ): ScopedCSSResult | null {
 	if (wasmDisabled) return null;
-	if (!cachedExports && cachedModule) {
-		const inst = new WebAssembly.Instance(cachedModule, {});
-		cachedExports = inst.exports as unknown as ScopedCssWasmExports;
+	const nativeScope = getNativeScopedCssScope();
+	let ex: ScopedCssWasmExports | null = null;
+	if (!nativeScope) {
+		if (!cachedExports && cachedModule) {
+			const inst = new WebAssembly.Instance(cachedModule, {});
+			cachedExports = inst.exports as unknown as ScopedCssWasmExports;
+		}
+		ex = cachedExports ?? tryLoadNodeSync();
+		if (!ex) return null;
 	}
-	const ex = cachedExports ?? tryLoadNodeSync();
-	if (!ex) return null;
 
 	const namespaceCustomProps = options.namespaceCustomProps === true;
 	const scopeViewportUnits = options.scopeViewportUnits === true;
@@ -559,28 +575,47 @@ export function scopeCssWithWasm(
 
 	writeBytesField(cssBytes);
 
-	const reqPtr = ex.alloc(totalLen);
-	if (reqPtr === 0) return null;
-	new Uint8Array(ex.memory.buffer, reqPtr, totalLen).set(
-		buf.subarray(0, totalLen),
-	);
+	let memBytes: Uint8Array;
+	let outView: DataView;
+	if (nativeScope) {
+		let nativeOut: Uint8Array | null;
+		try {
+			nativeOut = nativeScope(buf.subarray(0, totalLen));
+		} finally {
+			maybeShrinkScratch();
+		}
+		if (!(nativeOut instanceof Uint8Array)) return null;
+		memBytes = nativeOut;
+		outView = new DataView(
+			nativeOut.buffer,
+			nativeOut.byteOffset,
+			nativeOut.byteLength,
+		);
+	} else {
+		const wasmEx = ex!;
+		const reqPtr = wasmEx.alloc(totalLen);
+		if (reqPtr === 0) return null;
+		new Uint8Array(wasmEx.memory.buffer, reqPtr, totalLen).set(
+			buf.subarray(0, totalLen),
+		);
 
-	let status: number;
-	try {
-		status = ex.scope_css(reqPtr, totalLen);
-	} finally {
-		ex.dealloc(reqPtr, totalLen);
-		maybeShrinkScratch();
-	}
-	if (status !== 0) {
-		maybeTrimWasmInstance(ex);
-		return null;
-	}
+		let status: number;
+		try {
+			status = wasmEx.scope_css(reqPtr, totalLen);
+		} finally {
+			wasmEx.dealloc(reqPtr, totalLen);
+			maybeShrinkScratch();
+		}
+		if (status !== 0) {
+			maybeTrimWasmInstance(wasmEx);
+			return null;
+		}
 
-	const oPtr = ex.out_ptr();
-	const oLen = ex.out_len();
-	const memBytes = new Uint8Array(ex.memory.buffer, oPtr, oLen);
-	const outView = new DataView(ex.memory.buffer, oPtr, oLen);
+		const oPtr = wasmEx.out_ptr();
+		const oLen = wasmEx.out_len();
+		memBytes = new Uint8Array(wasmEx.memory.buffer, oPtr, oLen);
+		outView = new DataView(wasmEx.memory.buffer, oPtr, oLen);
+	}
 	let rpos = 0;
 
 	const outFlags = outView.getUint32(rpos, true);
@@ -708,6 +743,6 @@ export function scopeCssWithWasm(
 		fonts,
 		hasMediaRules,
 	};
-	maybeTrimWasmInstance(ex);
+	if (ex) maybeTrimWasmInstance(ex);
 	return result;
 }

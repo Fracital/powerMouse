@@ -1,8 +1,10 @@
-//! STomp WireProtocol v1 (`SW\x01`) binary decoder and RGBA8 PNG encoder.
+//! STomp WireProtocol v1 (`SW\x01`) binary encoder/decoder, pure-Rust LZ4 block
+//! codec, WebSocket frame helpers, and RGBA8 PNG encoder.
 //!
 //! Matches `src/vdom/WireProtocol.ts`, `native/stomp-remote-worker/rw_server.c`,
-//! and `native/stomp-render/PROTOCOL.md`.
+//! `native/stomp-remote-worker/rw_bootstrap.js`, and `native/stomp-render/PROTOCOL.md`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
@@ -14,7 +16,41 @@ pub const WIRE_MAGIC_0: u8 = 0x53; // 'S'
 pub const WIRE_MAGIC_1: u8 = 0x57; // 'W'
 pub const WIRE_VERSION: u8 = 1;
 pub const WIRE_HEADER_BYTES: usize = 12;
+
+pub const WIRE_FLAG_HAS_PORTS: u8 = 1 << 1; // 0x02
+pub const WIRE_FLAG_LZ4: u8 = 1 << 2; // 0x04
+
+pub const WIRE_OP_INIT: u8 = 0x01;
+pub const WIRE_OP_READY: u8 = 0x02;
+pub const WIRE_OP_LOAD_HTML: u8 = 0x03;
+pub const WIRE_OP_EVAL: u8 = 0x04;
+pub const WIRE_OP_EVAL_RESULT: u8 = 0x05;
+pub const WIRE_OP_MUTATIONS: u8 = 0x06;
+pub const WIRE_OP_EVENT: u8 = 0x07;
+pub const WIRE_OP_CHILD_FRAME_CREATE: u8 = 0x08;
+pub const WIRE_OP_CHILD_FRAME_NAVIGATE: u8 = 0x09;
+pub const WIRE_OP_CHILD_FRAME_REMOVE: u8 = 0x0a;
+pub const WIRE_OP_PORT_CONNECT: u8 = 0x0b;
+pub const WIRE_OP_PORT_DISCONNECT: u8 = 0x0c;
+pub const WIRE_OP_POST_MESSAGE: u8 = 0x0d;
+pub const WIRE_OP_BROADCAST: u8 = 0x0e;
+pub const WIRE_OP_PING: u8 = 0x0f;
+pub const WIRE_OP_PONG: u8 = 0x10;
+pub const WIRE_OP_DISPOSE: u8 = 0x11;
+pub const WIRE_OP_ERROR: u8 = 0x12;
+pub const WIRE_OP_NAVIGATE: u8 = 0x13;
+pub const WIRE_OP_LAYOUT_SYNC: u8 = 0x14;
+pub const WIRE_OP_SYNC_DIALOG: u8 = 0x15;
+pub const WIRE_OP_MEDIA_CMD: u8 = 0x16;
+pub const WIRE_OP_MEDIA_EVENT: u8 = 0x17;
+pub const WIRE_OP_CANVAS_FRAME: u8 = 0x18;
+pub const WIRE_OP_SYNC_LAYOUT: u8 = 0x19;
+pub const WIRE_OP_CANVAS_TRANSFER: u8 = 0x1a;
+pub const WIRE_OP_WS_CMD: u8 = 0x1b;
+pub const WIRE_OP_WS_EVENT: u8 = 0x1c;
 pub const WIRE_OP_CUSTOM: u8 = 0x7f;
+
+pub const MAX_WIRE_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 
 pub const TAG_UNDEFINED: u8 = 0x00;
 pub const TAG_NULL: u8 = 0x01;
@@ -28,7 +64,257 @@ pub const TAG_BYTES: u8 = 0x08;
 pub const TAG_ARRAY: u8 = 0x09;
 pub const TAG_OBJECT: u8 = 0x0a;
 
-#[derive(Debug, Clone)]
+pub fn wire_opcode_name(opcode: u8) -> &'static str {
+	match opcode {
+		WIRE_OP_INIT => "INIT",
+		WIRE_OP_READY => "READY",
+		WIRE_OP_LOAD_HTML => "LOAD_HTML",
+		WIRE_OP_EVAL => "EVAL",
+		WIRE_OP_EVAL_RESULT => "EVAL_RESULT",
+		WIRE_OP_MUTATIONS => "MUTATIONS",
+		WIRE_OP_EVENT => "EVENT",
+		WIRE_OP_CHILD_FRAME_CREATE => "CHILD_FRAME_CREATE",
+		WIRE_OP_CHILD_FRAME_NAVIGATE => "CHILD_FRAME_NAVIGATE",
+		WIRE_OP_CHILD_FRAME_REMOVE => "CHILD_FRAME_REMOVE",
+		WIRE_OP_PORT_CONNECT => "PORT_CONNECT",
+		WIRE_OP_PORT_DISCONNECT => "PORT_DISCONNECT",
+		WIRE_OP_POST_MESSAGE => "POST_MESSAGE",
+		WIRE_OP_BROADCAST => "BROADCAST",
+		WIRE_OP_PING => "PING",
+		WIRE_OP_PONG => "PONG",
+		WIRE_OP_DISPOSE => "DISPOSE",
+		WIRE_OP_ERROR => "ERROR",
+		WIRE_OP_NAVIGATE => "NAVIGATE",
+		WIRE_OP_LAYOUT_SYNC => "LAYOUT_SYNC",
+		WIRE_OP_SYNC_DIALOG => "SYNC_DIALOG",
+		WIRE_OP_MEDIA_CMD => "MEDIA_CMD",
+		WIRE_OP_MEDIA_EVENT => "MEDIA_EVENT",
+		WIRE_OP_CANVAS_FRAME => "CANVAS_FRAME",
+		WIRE_OP_SYNC_LAYOUT => "SYNC_LAYOUT",
+		WIRE_OP_CANVAS_TRANSFER => "CANVAS_TRANSFER",
+		WIRE_OP_WS_CMD => "WS_CMD",
+		WIRE_OP_WS_EVENT => "WS_EVENT",
+		WIRE_OP_CUSTOM => "CUSTOM",
+		_ => "UNKNOWN",
+	}
+}
+
+pub fn is_wire_frame(buf: &[u8]) -> bool {
+	buf.len() >= WIRE_HEADER_BYTES
+		&& buf[0] == WIRE_MAGIC_0
+		&& buf[1] == WIRE_MAGIC_1
+		&& buf[2] == WIRE_VERSION
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust raw LZ4 block compressor and decompressor (matches vdom_core::lz4)
+// ---------------------------------------------------------------------------
+
+const LZ4_HASH_BITS: usize = 12;
+const LZ4_HASH_SIZE: usize = 1 << LZ4_HASH_BITS;
+const LZ4_MIN_MATCH: usize = 4;
+const LZ4_LAST_LITERALS: usize = 5;
+const LZ4_MFLIMIT: usize = 12;
+const LZ4_MAX_OFFSET: usize = 65535;
+
+#[inline]
+fn lz4_hash4(data: &[u8], pos: usize) -> usize {
+	let v = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+	(v.wrapping_mul(2654435761u32) >> (32 - LZ4_HASH_BITS)) as usize
+}
+
+#[inline]
+fn lz4_write_len(out: &mut Vec<u8>, mut extra: usize) {
+	while extra >= 255 {
+		out.push(255);
+		extra -= 255;
+	}
+	out.push(extra as u8);
+}
+
+fn lz4_emit_literals(out: &mut Vec<u8>, lits: &[u8]) {
+	let lit_len = lits.len();
+	let token_lit = lit_len.min(15) as u8;
+	out.push(token_lit << 4);
+	if lit_len >= 15 {
+		lz4_write_len(out, lit_len - 15);
+	}
+	out.extend_from_slice(lits);
+}
+
+/// Compresses `src` into a raw LZ4 block (no frame header).
+pub fn lz4_compress_block(src: &[u8]) -> Vec<u8> {
+	let n = src.len();
+	let mut out = Vec::with_capacity(n + (n / 255) + 16);
+	if n < LZ4_MFLIMIT {
+		lz4_emit_literals(&mut out, src);
+		return out;
+	}
+
+	let mut table = [0u32; LZ4_HASH_SIZE];
+	let mut anchor = 0usize;
+	let mut ip = 0usize;
+	let match_limit = n - LZ4_LAST_LITERALS;
+	let mf_limit = n - LZ4_MFLIMIT;
+
+	while ip <= mf_limit {
+		let mut search_match = 64usize;
+		let mut found = false;
+
+		while ip <= mf_limit {
+			let h = lz4_hash4(src, ip);
+			let candidate = table[h] as usize;
+			table[h] = ip as u32;
+			if ip > candidate
+				&& ip - candidate <= LZ4_MAX_OFFSET
+				&& candidate + LZ4_MIN_MATCH <= n
+				&& src[candidate..candidate + 4] == src[ip..ip + 4]
+			{
+				let lit_len = ip - anchor;
+				let mut ml = LZ4_MIN_MATCH;
+				while ip + ml < match_limit && src[candidate + ml] == src[ip + ml] {
+					ml += 1;
+				}
+				let token_lit = lit_len.min(15) as u8;
+				let token_match = (ml - LZ4_MIN_MATCH).min(15) as u8;
+				out.push((token_lit << 4) | token_match);
+				if lit_len >= 15 {
+					lz4_write_len(&mut out, lit_len - 15);
+				}
+				out.extend_from_slice(&src[anchor..ip]);
+				let offset = (ip - candidate) as u16;
+				out.extend_from_slice(&offset.to_le_bytes());
+				if ml - LZ4_MIN_MATCH >= 15 {
+					lz4_write_len(&mut out, ml - LZ4_MIN_MATCH - 15);
+				}
+				ip += ml;
+				anchor = ip;
+				if ip > 2 && ip - 2 <= mf_limit {
+					let h2 = lz4_hash4(src, ip - 2);
+					table[h2] = (ip - 2) as u32;
+				}
+				found = true;
+				break;
+			}
+			search_match += 1;
+			let step = search_match >> 6;
+			ip += step;
+		}
+		if !found {
+			break;
+		}
+	}
+
+	lz4_emit_literals(&mut out, &src[anchor..]);
+	out
+}
+
+/// Decompresses a raw LZ4 block into at most `max_output_bytes`.
+pub fn lz4_decompress_block(src: &[u8], max_output_bytes: usize) -> Result<Vec<u8>, String> {
+	let mut out = Vec::with_capacity(src.len().saturating_mul(2).min(max_output_bytes));
+	let mut ip = 0usize;
+	let n = src.len();
+
+	while ip < n {
+		let token = src[ip];
+		ip += 1;
+
+		let mut lit_len = (token >> 4) as usize;
+		if lit_len == 15 {
+			loop {
+				if ip >= n {
+					return Err("lz4 truncated literal length".to_string());
+				}
+				let b = src[ip] as usize;
+				ip += 1;
+				lit_len = lit_len
+					.checked_add(b)
+					.ok_or_else(|| "lz4 literal length overflow".to_string())?;
+				if b != 255 {
+					break;
+				}
+			}
+		}
+
+		let lit_end = ip
+			.checked_add(lit_len)
+			.ok_or_else(|| "lz4 literal end overflow".to_string())?;
+		if lit_end > n {
+			return Err("lz4 truncated literals".to_string());
+		}
+		let new_len = out
+			.len()
+			.checked_add(lit_len)
+			.ok_or_else(|| "lz4 output overflow".to_string())?;
+		if new_len > max_output_bytes {
+			return Err(format!(
+				"lz4 output exceeds limit: {} > {}",
+				new_len, max_output_bytes
+			));
+		}
+		out.extend_from_slice(&src[ip..lit_end]);
+		ip = lit_end;
+
+		if ip >= n {
+			break;
+		}
+
+		if ip + 2 > n {
+			return Err("lz4 truncated match offset".to_string());
+		}
+		let offset = u16::from_le_bytes([src[ip], src[ip + 1]]) as usize;
+		ip += 2;
+		if offset == 0 || offset > out.len() {
+			return Err(format!(
+				"lz4 invalid match offset {} (out len {})",
+				offset,
+				out.len()
+			));
+		}
+
+		let mut match_len = (token & 0x0f) as usize + LZ4_MIN_MATCH;
+		if (token & 0x0f) == 15 {
+			loop {
+				if ip >= n {
+					return Err("lz4 truncated match length".to_string());
+				}
+				let b = src[ip] as usize;
+				ip += 1;
+				match_len = match_len
+					.checked_add(b)
+					.ok_or_else(|| "lz4 match length overflow".to_string())?;
+				if b != 255 {
+					break;
+				}
+			}
+		}
+
+		let new_len = out
+			.len()
+			.checked_add(match_len)
+			.ok_or_else(|| "lz4 output overflow".to_string())?;
+		if new_len > max_output_bytes {
+			return Err(format!(
+				"lz4 output exceeds limit: {} > {}",
+				new_len, max_output_bytes
+			));
+		}
+
+		let start = out.len() - offset;
+		if offset >= match_len {
+			out.extend_from_within(start..start + match_len);
+		} else {
+			for i in 0..match_len {
+				let byte = out[start + i];
+				out.push(byte);
+			}
+		}
+	}
+
+	Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum WireValue {
 	Undefined,
 	Null,
@@ -85,7 +371,14 @@ pub struct WireMessage {
 	pub opcode: u8,
 	pub seq: u16,
 	pub raw_len: u32,
+	pub wire_len: usize,
 	pub payload: WireValue,
+}
+
+impl WireMessage {
+	pub fn is_compressed(&self) -> bool {
+		(self.flags & WIRE_FLAG_LZ4) != 0
+	}
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -241,6 +534,134 @@ impl<'a> Reader<'a> {
 	}
 }
 
+struct Writer {
+	buf: Vec<u8>,
+	strings: BTreeMap<String, u32>,
+}
+
+impl Writer {
+	fn new() -> Self {
+		Self {
+			buf: Vec::with_capacity(256),
+			strings: BTreeMap::new(),
+		}
+	}
+
+	fn write_u8(&mut self, b: u8) {
+		self.buf.push(b);
+	}
+
+	fn write_varuint(&mut self, mut n: u32) {
+		while n >= 0x80 {
+			self.buf.push(((n & 0x7f) as u8) | 0x80);
+			n >>= 7;
+		}
+		self.buf.push(n as u8);
+	}
+
+	fn write_zigzag(&mut self, v: i32) {
+		let zz = ((v << 1) ^ (v >> 31)) as u32;
+		self.write_varuint(zz);
+	}
+
+	fn write_string_interned(&mut self, s: &str) {
+		let utf16_len = s.encode_utf16().count();
+		if utf16_len <= 256 {
+			if let Some(&idx) = self.strings.get(s) {
+				self.write_u8(TAG_STRING_REF);
+				self.write_varuint(idx);
+				return;
+			}
+			let idx = self.strings.len() as u32;
+			self.strings.insert(s.to_owned(), idx);
+		}
+		self.write_u8(TAG_STRING);
+		self.write_varuint(s.len() as u32);
+		self.buf.extend_from_slice(s.as_bytes());
+	}
+
+	fn write_value(&mut self, val: &WireValue) {
+		match val {
+			WireValue::Undefined => self.write_u8(TAG_UNDEFINED),
+			WireValue::Null => self.write_u8(TAG_NULL),
+			WireValue::Bool(false) => self.write_u8(TAG_FALSE),
+			WireValue::Bool(true) => self.write_u8(TAG_TRUE),
+			WireValue::Int32(v) => {
+				self.write_u8(TAG_INT32);
+				self.write_zigzag(*v);
+			}
+			WireValue::Float64(v) => {
+				self.write_u8(TAG_FLOAT64);
+				self.buf.extend_from_slice(&v.to_le_bytes());
+			}
+			WireValue::String(s) => self.write_string_interned(s),
+			WireValue::Bytes(b) => {
+				self.write_u8(TAG_BYTES);
+				self.write_varuint(b.len() as u32);
+				self.buf.extend_from_slice(b);
+			}
+			WireValue::Array(items) => {
+				self.write_u8(TAG_ARRAY);
+				self.write_varuint(items.len() as u32);
+				for item in items {
+					self.write_value(item);
+				}
+			}
+			WireValue::Object(map) => {
+				self.write_u8(TAG_OBJECT);
+				self.write_varuint(map.len() as u32);
+				for (k, v) in map {
+					self.write_string_interned(k);
+					self.write_value(v);
+				}
+			}
+		}
+	}
+}
+
+pub fn encode_wire_message(
+	opcode: u8,
+	payload: &WireValue,
+	seq: u16,
+	compress: bool,
+) -> Result<Vec<u8>, String> {
+	let raw_body: Vec<u8> = match (opcode, payload) {
+		(WIRE_OP_MUTATIONS, WireValue::Bytes(b)) => b.clone(),
+		_ => {
+			let mut w = Writer::new();
+			w.write_value(payload);
+			w.buf
+		}
+	};
+	let raw_len = u32::try_from(raw_body.len())
+		.map_err(|_| format!("wire payload too large: {} bytes", raw_body.len()))?;
+
+	let mut flags: u8 = 0;
+	let body: Cow<'_, [u8]> = if compress {
+		let compressed = lz4_compress_block(&raw_body);
+		if compressed.len() < raw_body.len() {
+			flags |= WIRE_FLAG_LZ4;
+			Cow::Owned(compressed)
+		} else {
+			Cow::Borrowed(&raw_body)
+		}
+	} else {
+		Cow::Borrowed(&raw_body)
+	};
+
+	let mut frame = Vec::with_capacity(WIRE_HEADER_BYTES + body.len());
+	frame.push(WIRE_MAGIC_0);
+	frame.push(WIRE_MAGIC_1);
+	frame.push(WIRE_VERSION);
+	frame.push(flags);
+	frame.push(opcode);
+	frame.push(0);
+	frame.extend_from_slice(&seq.to_le_bytes());
+	frame.extend_from_slice(&raw_len.to_le_bytes());
+	frame.extend_from_slice(&body);
+	Ok(frame)
+}
+
 pub fn decode_wire_message(buf: &[u8]) -> Result<WireMessage, String> {
 	if buf.len() < WIRE_HEADER_BYTES {
 		return Err(format!("wire frame too short: {} bytes", buf.len()));
@@ -255,16 +676,146 @@ pub fn decode_wire_message(buf: &[u8]) -> Result<WireMessage, String> {
 	let opcode = buf[4];
 	let seq = u16::from_le_bytes([buf[6], buf[7]]);
 	let raw_len = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+	let raw_len_usize = raw_len as usize;
+	if raw_len_usize > MAX_WIRE_DECOMPRESSED_BYTES {
+		return Err(format!(
+			"wire decompressed length exceeds limit: {} > {}",
+			raw_len_usize, MAX_WIRE_DECOMPRESSED_BYTES
+		));
+	}
 
-	let mut reader = Reader::new(buf, WIRE_HEADER_BYTES);
-	let payload = reader.read_value()?;
+	let body_slice = &buf[WIRE_HEADER_BYTES..];
+	let decoded_body: Cow<'_, [u8]> = if (flags & WIRE_FLAG_LZ4) != 0 {
+		let inflated = lz4_decompress_block(body_slice, raw_len_usize)?;
+		if inflated.len() != raw_len_usize {
+			return Err(format!(
+				"wire LZ4 decompressed length mismatch: got {}, expected {}",
+				inflated.len(),
+				raw_len_usize
+			));
+		}
+		Cow::Owned(inflated)
+	} else {
+		if body_slice.len() != raw_len_usize {
+			return Err(format!(
+				"wire payload length mismatch: got {}, expected {}",
+				body_slice.len(),
+				raw_len_usize
+			));
+		}
+		Cow::Borrowed(body_slice)
+	};
+
+	let payload = if opcode == WIRE_OP_MUTATIONS {
+		WireValue::Bytes(decoded_body.into_owned())
+	} else {
+		let mut reader = Reader::new(&decoded_body, 0);
+		reader.read_value()?
+	};
 	Ok(WireMessage {
 		flags,
 		opcode,
 		seq,
 		raw_len,
+		wire_len: buf.len(),
 		payload,
 	})
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket RFC 6455 frame encode/parse helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WsFrame {
+	pub fin: bool,
+	pub opcode: u8,
+	pub payload: Vec<u8>,
+}
+
+/// Encodes a single WebSocket frame. Pass `mask = Some([m0,m1,m2,m3])` for
+/// client-to-server frames or `None` for unmasked server-to-client frames.
+pub fn ws_encode_frame(fin: bool, opcode: u8, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
+	let mut frame = Vec::with_capacity(14 + payload.len());
+	let b0 = if fin { 0x80 } else { 0x00 } | (opcode & 0x0f);
+	let mask_bit = if mask.is_some() { 0x80 } else { 0x00 };
+	frame.push(b0);
+	if payload.len() < 126 {
+		frame.push(mask_bit | (payload.len() as u8));
+	} else if payload.len() <= 0xffff {
+		frame.push(mask_bit | 126);
+		frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+	} else {
+		frame.push(mask_bit | 127);
+		frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+	}
+	if let Some(m) = mask {
+		frame.extend_from_slice(&m);
+		for (i, &b) in payload.iter().enumerate() {
+			frame.push(b ^ m[i & 3]);
+		}
+	} else {
+		frame.extend_from_slice(payload);
+	}
+	frame
+}
+
+/// Parses one complete WebSocket frame from the front of `buf`.
+/// Returns `Ok(Some((frame, consumed_bytes)))`, `Ok(None)` if more bytes are
+/// needed, or `Err` on malformed/overflowing frame length.
+pub fn ws_parse_frame(buf: &[u8]) -> Result<Option<(WsFrame, usize)>, String> {
+	if buf.len() < 2 {
+		return Ok(None);
+	}
+	let fin = (buf[0] & 0x80) != 0;
+	let opcode = buf[0] & 0x0f;
+	let masked = (buf[1] & 0x80) != 0;
+	let mut plen = (buf[1] & 0x7f) as usize;
+	let mut off = 2usize;
+
+	if plen == 126 {
+		if buf.len() < 4 {
+			return Ok(None);
+		}
+		plen = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+		off = 4;
+	} else if plen == 127 {
+		if buf.len() < 10 {
+			return Ok(None);
+		}
+		let mut arr = [0u8; 8];
+		arr.copy_from_slice(&buf[2..10]);
+		let len64 = u64::from_be_bytes(arr);
+		plen = usize::try_from(len64)
+			.map_err(|_| format!("websocket frame length overflow: {len64}"))?;
+		off = 10;
+	}
+
+	let mask_len = if masked { 4usize } else { 0usize };
+	let total = off
+		.checked_add(mask_len)
+		.and_then(|v| v.checked_add(plen))
+		.ok_or_else(|| "websocket frame size overflow".to_string())?;
+	if buf.len() < total {
+		return Ok(None);
+	}
+
+	let mut payload = buf[off + mask_len..total].to_vec();
+	if masked {
+		let m = &buf[off..off + 4];
+		for (i, b) in payload.iter_mut().enumerate() {
+			*b ^= m[i & 3];
+		}
+	}
+
+	Ok(Some((
+		WsFrame {
+			fin,
+			opcode,
+			payload,
+		},
+		total,
+	)))
 }
 
 pub fn parse_dirty_rects(bytes: &[u8]) -> Vec<DirtyRect> {
@@ -340,4 +891,221 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 	push_png_chunk(&mut png, b"IDAT", &idat);
 	push_png_chunk(&mut png, b"IEND", &[]);
 	Ok(png)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn lz4_roundtrip_empty_small_and_repetitive() {
+		let empty: &[u8] = &[];
+		let tiny: &[u8] = b"hi";
+		let short: &[u8] = b"hello world";
+		let rle = vec![b'A'; 512];
+		let rep = b"stomp-wire-v1-lz4-payload-".repeat(256);
+
+		for sample in [empty, tiny, short, rle.as_slice(), rep.as_slice()] {
+			let comp = lz4_compress_block(sample);
+			let dec = lz4_decompress_block(&comp, sample.len().max(16)).expect("decompress ok");
+			assert_eq!(dec, sample);
+		}
+
+		// Highly repetitive input should compress smaller than raw.
+		assert!(lz4_compress_block(&rep).len() < rep.len());
+	}
+
+	#[test]
+	fn lz4_roundtrip_large_and_incompressible() {
+		let mut large = Vec::with_capacity(96 * 1024);
+		for i in 0..(96 * 1024) {
+			large.push(((i * 31 + (i >> 8) * 17) & 0xff) as u8);
+		}
+		let comp = lz4_compress_block(&large);
+		let dec = lz4_decompress_block(&comp, large.len()).expect("large decompress ok");
+		assert_eq!(dec, large);
+
+		// Pseudo-random incompressible bytes (xorshift32).
+		let mut state: u32 = 0x1234_5678;
+		let mut noise = Vec::with_capacity(2048);
+		for _ in 0..2048 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			noise.push(state as u8);
+		}
+		let comp_noise = lz4_compress_block(&noise);
+		let dec_noise = lz4_decompress_block(&comp_noise, noise.len()).expect("noise roundtrip");
+		assert_eq!(dec_noise, noise);
+	}
+
+	#[test]
+	fn lz4_rejects_corrupt_and_overflow() {
+		// Truncated literal length continuation (token lit=15, no extra byte).
+		assert!(lz4_decompress_block(&[0xf0], 64).is_err());
+		// Truncated literals (claims 4 literals, provides 2).
+		assert!(lz4_decompress_block(&[0x40, b'a', b'b'], 64).is_err());
+		// Truncated match offset (only 1 byte after literals).
+		assert!(lz4_decompress_block(&[0x20, b'a', b'b', 0x01], 64).is_err());
+		// Zero match offset.
+		assert!(lz4_decompress_block(&[0x20, b'a', b'b', 0x00, 0x00], 64).is_err());
+		// Match offset larger than output buffer.
+		assert!(lz4_decompress_block(&[0x20, b'a', b'b', 0x05, 0x00], 64).is_err());
+		// Truncated match length continuation (token match=15, no extra byte).
+		assert!(lz4_decompress_block(&[0x2f, b'a', b'b', 0x01, 0x00], 64).is_err());
+		// Output limit overflow.
+		let sample = vec![b'z'; 128];
+		let comp = lz4_compress_block(&sample);
+		assert!(lz4_decompress_block(&comp, 32).is_err());
+		assert!(lz4_decompress_block(&comp, 127).is_err());
+		assert_eq!(lz4_decompress_block(&comp, 128).unwrap(), sample);
+	}
+
+	#[test]
+	fn wire_raw_roundtrip_all_types() {
+		let mut inner = BTreeMap::new();
+		inner.insert("kind".to_string(), WireValue::String("PAINT_FRAME".to_string()));
+		inner.insert("frameId".to_string(), WireValue::Int32(42));
+		inner.insert("delta".to_string(), WireValue::Int32(-12345));
+		inner.insert("zero".to_string(), WireValue::Int32(0));
+		inner.insert("ratio".to_string(), WireValue::Float64(2.5));
+		inner.insert("full".to_string(), WireValue::Bool(true));
+		inner.insert("partial".to_string(), WireValue::Bool(false));
+		inner.insert("empty".to_string(), WireValue::Null);
+		inner.insert("missing".to_string(), WireValue::Undefined);
+		inner.insert("data".to_string(), WireValue::Bytes(vec![1, 2, 3, 4, 255]));
+		inner.insert(
+			"tags".to_string(),
+			WireValue::Array(vec![
+				WireValue::String("PAINT_FRAME".to_string()), // hits string interning
+				WireValue::String("alpha".to_string()),
+			]),
+		);
+		let payload = WireValue::Object(inner);
+
+		let raw = encode_wire_message(WIRE_OP_CUSTOM, &payload, 0x1234, false).expect("encode ok");
+		assert!(is_wire_frame(&raw));
+		assert_eq!(raw[0], WIRE_MAGIC_0);
+		assert_eq!(raw[1], WIRE_MAGIC_1);
+		assert_eq!(raw[2], WIRE_VERSION);
+		assert_eq!(raw[3] & WIRE_FLAG_LZ4, 0);
+
+		let msg = decode_wire_message(&raw).expect("decode ok");
+		assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+		assert_eq!(msg.seq, 0x1234);
+		assert!(!msg.is_compressed());
+		assert_eq!(msg.wire_len, raw.len());
+		assert_eq!(msg.raw_len as usize, raw.len() - WIRE_HEADER_BYTES);
+		assert_eq!(msg.payload, payload);
+	}
+
+	#[test]
+	fn wire_lz4_roundtrip_object_and_mutations() {
+		let mut obj = BTreeMap::new();
+		obj.insert("kind".to_string(), WireValue::String("SNAPSHOT".to_string()));
+		obj.insert("html".to_string(), WireValue::String("<div>hello world</div>".repeat(100)));
+		let payload = WireValue::Object(obj);
+
+		let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, 7, true).expect("encode lz4 ok");
+		assert!(is_wire_frame(&frame));
+		assert_ne!(frame[3] & WIRE_FLAG_LZ4, 0);
+
+		let msg = decode_wire_message(&frame).expect("decode lz4 ok");
+		assert!(msg.is_compressed());
+		assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+		assert_eq!(msg.seq, 7);
+		assert!(msg.wire_len < WIRE_HEADER_BYTES + (msg.raw_len as usize));
+		assert_eq!(msg.payload, payload);
+
+		// MUTATIONS raw binary body with LZ4.
+		let mut_bytes = vec![0xaa, 0xbb, 0xcc, 0xdd].repeat(200);
+		let mut_payload = WireValue::Bytes(mut_bytes);
+		let mut_frame =
+			encode_wire_message(WIRE_OP_MUTATIONS, &mut_payload, 99, true).expect("mut encode ok");
+		assert_ne!(mut_frame[3] & WIRE_FLAG_LZ4, 0);
+		let mut_msg = decode_wire_message(&mut_frame).expect("mut decode ok");
+		assert_eq!(mut_msg.opcode, WIRE_OP_MUTATIONS);
+		assert_eq!(mut_msg.seq, 99);
+		assert_eq!(mut_msg.payload, mut_payload);
+	}
+
+	#[test]
+	fn wire_rejects_bad_headers_and_corrupt_lz4() {
+		assert!(!is_wire_frame(&[WIRE_MAGIC_0, WIRE_MAGIC_1, WIRE_VERSION]));
+		assert!(decode_wire_message(&[0u8; 5]).is_err());
+
+		let mut bad_magic = [0u8; WIRE_HEADER_BYTES];
+		bad_magic[0] = b'X';
+		bad_magic[1] = b'Y';
+		bad_magic[2] = WIRE_VERSION;
+		assert!(decode_wire_message(&bad_magic).is_err());
+
+		let mut bad_ver = [0u8; WIRE_HEADER_BYTES];
+		bad_ver[0] = WIRE_MAGIC_0;
+		bad_ver[1] = WIRE_MAGIC_1;
+		bad_ver[2] = 9;
+		assert!(decode_wire_message(&bad_ver).is_err());
+
+		// Raw length mismatch.
+		let mut raw_mismatch =
+			encode_wire_message(WIRE_OP_PING, &WireValue::Null, 1, false).unwrap();
+		raw_mismatch[8] = 99;
+		assert!(decode_wire_message(&raw_mismatch).is_err());
+
+		// Decompressed length mismatch on LZ4 frame.
+		let big = WireValue::String("repeat-me-".repeat(200));
+		let mut lz4_mismatch = encode_wire_message(WIRE_OP_CUSTOM, &big, 1, true).unwrap();
+		assert_ne!(lz4_mismatch[3] & WIRE_FLAG_LZ4, 0);
+		let bad_len: u32 = 10;
+		lz4_mismatch[8..12].copy_from_slice(&bad_len.to_le_bytes());
+		assert!(decode_wire_message(&lz4_mismatch).is_err());
+
+		// Corrupt LZ4 body.
+		let mut lz4_corrupt = encode_wire_message(WIRE_OP_CUSTOM, &big, 1, true).unwrap();
+		lz4_corrupt.truncate(WIRE_HEADER_BYTES + 1);
+		lz4_corrupt[WIRE_HEADER_BYTES] = 0xf0;
+		assert!(decode_wire_message(&lz4_corrupt).is_err());
+
+		// Exceeds MAX_WIRE_DECOMPRESSED_BYTES.
+		let mut huge_len = [0u8; WIRE_HEADER_BYTES];
+		huge_len[0] = WIRE_MAGIC_0;
+		huge_len[1] = WIRE_MAGIC_1;
+		huge_len[2] = WIRE_VERSION;
+		huge_len[3] = WIRE_FLAG_LZ4;
+		let too_big = (MAX_WIRE_DECOMPRESSED_BYTES as u32) + 1;
+		huge_len[8..12].copy_from_slice(&too_big.to_le_bytes());
+		assert!(decode_wire_message(&huge_len).is_err());
+	}
+
+	#[test]
+	fn ws_frame_encode_parse_lengths_and_masking() {
+		let mask = [0x37, 0xfa, 0x21, 0x3d];
+		for (len, op) in [(0usize, 0x09u8), (125, 0x01), (126, 0x02), (65535, 0x02), (65536, 0x02)] {
+			let payload: Vec<u8> = (0..len).map(|i| (i & 0xff) as u8).collect();
+			for m in [None, Some(mask)] {
+				let encoded = ws_encode_frame(true, op, &payload, m);
+				// Truncated buffer should return Ok(None).
+				assert!(ws_parse_frame(&encoded[..1]).unwrap().is_none());
+				if encoded.len() > 2 {
+					assert!(ws_parse_frame(&encoded[..encoded.len() - 1]).unwrap().is_none());
+				}
+				let (parsed, consumed) = ws_parse_frame(&encoded).unwrap().expect("complete frame");
+				assert_eq!(consumed, encoded.len());
+				assert!(parsed.fin);
+				assert_eq!(parsed.opcode, op);
+				assert_eq!(parsed.payload, payload);
+			}
+		}
+
+		// Close frame with trailing data leaves trailing bytes unconsumed.
+		let mut stream = ws_encode_frame(true, 0x08, &[0x03, 0xe8], None);
+		stream.extend_from_slice(&ws_encode_frame(true, 0x0a, b"pong", None));
+		let (f1, n1) = ws_parse_frame(&stream).unwrap().unwrap();
+		assert_eq!(f1.opcode, 0x08);
+		assert_eq!(f1.payload, vec![0x03, 0xe8]);
+		let (f2, n2) = ws_parse_frame(&stream[n1..]).unwrap().unwrap();
+		assert_eq!(n1 + n2, stream.len());
+		assert_eq!(f2.opcode, 0x0a);
+		assert_eq!(f2.payload, b"pong");
+	}
 }

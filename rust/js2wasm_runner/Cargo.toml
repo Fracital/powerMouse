@@ -15,9 +15,14 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 js2wasm = { path = "../js2wasm" }
+lowerer = { path = "../lowerer" }
+vdom_core = { path = "../vdom_core" }
+scoped_css = { path = "../scoped_css" }
+codec = { path = "../codec" }
+brotli_dec = { path = "../brotli_dec" }
 cranelift-codegen = "=0.138.1"
 cranelift-frontend = "=0.138.1"
 cranelift-jit = "=0.138.1"
 cranelift-module = "=0.138.1"
 cranelift-native = "=0.138.1"
-wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "cranelift"] }
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "cranelift", "gc", "gc-drc"] }

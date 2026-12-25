@@ -34,7 +34,7 @@ struct rw_render_ctx {
 	uint32_t video_bitrate;
 	uint64_t start_us;
 	bool video_init_failed;
-	rw_v8_send_fn send_fn;
+	rw_send_fn send_fn;
 	void *user_data;
 	rw_render_codec codec;
 	uint16_t seq;
@@ -134,7 +134,7 @@ static void wp_header(wp_out *b, uint8_t opcode, uint16_t seq) {
 
 rw_render_ctx *rw_render_create(uint32_t width,
                                 uint32_t height,
-                                rw_v8_send_fn send_fn,
+                                rw_send_fn send_fn,
                                 void *user_data) {
 	rw_render_ctx *ctx = (rw_render_ctx *)calloc(1, sizeof(rw_render_ctx));
 	if (!ctx) return NULL;
@@ -163,7 +163,7 @@ void rw_render_destroy(rw_render_ctx *ctx) {
 	free(ctx);
 }
 
-void rw_render_set_send(rw_render_ctx *ctx, rw_v8_send_fn send_fn, void *user_data) {
+void rw_render_set_send(rw_render_ctx *ctx, rw_send_fn send_fn, void *user_data) {
 	if (!ctx) return;
 	ctx->send_fn = send_fn;
 	ctx->user_data = user_data;

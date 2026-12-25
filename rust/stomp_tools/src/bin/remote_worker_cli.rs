@@ -8,7 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::Serialize;
+use stomp_tools::wire::{
+	decode_wire_message, is_wire_frame, wire_opcode_name, ws_encode_frame, ws_parse_frame,
+};
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -32,10 +36,47 @@ struct Config {
 	binary_path: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct TraceOpts {
+	ws_url: String,
+	count: Option<usize>,
+	timeout_ms: u64,
+	json: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceFrame {
+	index: usize,
+	opcode: u8,
+	opcode_name: &'static str,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	kind: Option<String>,
+	flags: u8,
+	compressed: bool,
+	seq: u16,
+	wire_bytes: usize,
+	raw_bytes: u32,
+	elapsed_ms: u64,
+	delta_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceResult {
+	ok: bool,
+	url: String,
+	frame_count: usize,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	error: Option<String>,
+	frames: Vec<TraceFrame>,
+}
+
 enum Mode {
 	Serve,
 	Health,
 	PrintConfig,
+	Trace(TraceOpts),
 	Help,
 	Version,
 }
@@ -67,6 +108,13 @@ fn print_help() {
 		  remote-worker-cli [options]           Start and supervise stomp-remote-worker\n\
 		  remote-worker-cli health [options]    Probe http://<host>:<port>/health\n\
 		  remote-worker-cli config [options]    Print resolved configuration as JSON\n\
+		  remote-worker-cli trace <ws_url> [trace-options]\n\
+		                                        Connect to WS and trace WireProtocol v1 frames\n\
+		\n\
+		Trace options:\n\
+		  --count <N>                 Exit after receiving N WireProtocol v1 frames\n\
+		  --timeout-ms <MS>           Trace timeout in milliseconds (default: 10000)\n\
+		  --json                      Output trace summary as JSON\n\
 		\n\
 		Options:\n\
 		  --host <HOST>               Bind/target host (env: HOST, default: 127.0.0.1)\n\
@@ -202,6 +250,60 @@ fn parse_args() -> Result<(Mode, Config), String> {
 
 	let mut mode = Mode::Serve;
 	let args: Vec<String> = env::args().skip(1).collect();
+	if args.first().map(|s| s.as_str()) == Some("trace") {
+		let mut ws_url: Option<String> = None;
+		let mut count: Option<usize> = None;
+		let mut timeout_ms: u64 = 10_000;
+		let mut json = false;
+		let mut i = 1;
+		while i < args.len() {
+			let a = args[i].as_str();
+			let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+				*idx += 1;
+				args.get(*idx)
+					.cloned()
+					.ok_or_else(|| format!("missing value for {flag}"))
+			};
+			match a {
+				"--help" | "-h" => return Ok((Mode::Help, cfg)),
+				"--version" | "-v" => return Ok((Mode::Version, cfg)),
+				"--count" => {
+					let v = next_val(&mut i, "--count")?;
+					count = Some(
+						v.parse::<usize>()
+							.map_err(|_| format!("invalid --count value: {v}"))?,
+					);
+				}
+				"--timeout-ms" => {
+					let v = next_val(&mut i, "--timeout-ms")?;
+					timeout_ms = v
+						.parse::<u64>()
+						.map_err(|_| format!("invalid --timeout-ms value: {v}"))?;
+				}
+				"--json" => json = true,
+				s if s.starts_with('-') => return Err(format!("unknown argument: {s}")),
+				s => {
+					if ws_url.is_none() {
+						ws_url = Some(s.to_string());
+					} else {
+						return Err(format!("unexpected argument: {s}"));
+					}
+				}
+			}
+			i += 1;
+		}
+		let url = ws_url.ok_or_else(|| "missing <ws_url> for trace subcommand".to_string())?;
+		return Ok((
+			Mode::Trace(TraceOpts {
+				ws_url: url,
+				count,
+				timeout_ms,
+				json,
+			}),
+			cfg,
+		));
+	}
+
 	let mut i = 0;
 	while i < args.len() {
 		let a = args[i].as_str();
@@ -476,6 +578,317 @@ fn run_serve(cfg: &Config) -> ExitCode {
 	}
 }
 
+fn parse_ws_url(url: &str) -> Result<(String, u16, String), String> {
+	let rest = if let Some(r) = url.strip_prefix("ws://") {
+		r
+	} else if url.starts_with("wss://") {
+		return Err("wss:// is not supported (plain ws:// only)".to_string());
+	} else {
+		return Err(format!("invalid ws URL (expected ws://...): {url}"));
+	};
+
+	let (authority, path) = match rest.find('/') {
+		Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+		None => (rest, "/".to_string()),
+	};
+	if authority.is_empty() {
+		return Err(format!("missing host in ws URL: {url}"));
+	}
+
+	let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+		let end = stripped
+			.find(']')
+			.ok_or_else(|| format!("unclosed IPv6 host in ws URL: {url}"))?;
+		let h = stripped[..end].to_string();
+		let tail = &stripped[end + 1..];
+		if tail.is_empty() {
+			(h, 80u16)
+		} else if let Some(p) = tail.strip_prefix(':') {
+			let port = p
+				.parse::<u16>()
+				.map_err(|_| format!("invalid port in ws URL: {url}"))?;
+			(h, port)
+		} else {
+			return Err(format!("invalid authority in ws URL: {url}"));
+		}
+	} else if let Some((h, p)) = authority.rsplit_once(':') {
+		if h.is_empty() {
+			return Err(format!("missing host in ws URL: {url}"));
+		}
+		let port = p
+			.parse::<u16>()
+			.map_err(|_| format!("invalid port in ws URL: {url}"))?;
+		(h.to_string(), port)
+	} else {
+		(authority.to_string(), 80u16)
+	};
+
+	Ok((host, port, path))
+}
+
+fn ws_send_client_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+	let mut mask = [0u8; 4];
+	getrandom::getrandom(&mut mask).map_err(|e| io::Error::other(e.to_string()))?;
+	let frame = ws_encode_frame(true, opcode, payload, Some(mask));
+	stream.write_all(&frame)?;
+	stream.flush()
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+	buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn run_trace(opts: &TraceOpts) -> ExitCode {
+	unsafe {
+		libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+		libc::signal(
+			libc::SIGTERM,
+			handle_signal as *const () as libc::sighandler_t,
+		);
+	}
+
+	let (host, port, path) = match parse_ws_url(&opts.ws_url) {
+		Ok(v) => v,
+		Err(e) => {
+			eprintln!("Error: {e}");
+			return ExitCode::from(2);
+		}
+	};
+
+	let start = Instant::now();
+	let deadline = start + Duration::from_millis(opts.timeout_ms);
+	let mut last_frame = start;
+	let mut frames: Vec<TraceFrame> = Vec::new();
+	let mut error: Option<String> = None;
+
+	let addr = match resolve_addr(&host, port) {
+		Ok(a) => a,
+		Err(e) => {
+			eprintln!("Error: {e}");
+			return ExitCode::from(1);
+		}
+	};
+
+	let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(opts.timeout_ms)) {
+		Ok(s) => s,
+		Err(e) => {
+			eprintln!("Error: connect {host}:{port} failed: {e}");
+			return ExitCode::from(1);
+		}
+	};
+	let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+	let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+	let mut key_raw = [0u8; 16];
+	if let Err(e) = getrandom::getrandom(&mut key_raw) {
+		eprintln!("Error: getrandom failed: {e}");
+		return ExitCode::from(1);
+	}
+	let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_raw);
+	let handshake = format!(
+		"GET {path} HTTP/1.1\r\n\
+		Host: {host}:{port}\r\n\
+		Upgrade: websocket\r\n\
+		Connection: Upgrade\r\n\
+		Sec-WebSocket-Key: {key_b64}\r\n\
+		Sec-WebSocket-Version: 13\r\n\r\n"
+	);
+	if let Err(e) = stream.write_all(handshake.as_bytes()).and_then(|_| stream.flush()) {
+		eprintln!("Error: handshake write failed: {e}");
+		return ExitCode::from(1);
+	}
+
+	let mut rx: Vec<u8> = Vec::with_capacity(65536);
+	let mut tmp = [0u8; 65536];
+	let mut upgraded = false;
+	let mut done = false;
+
+	while !done {
+		if STOP_REQUESTED.load(Ordering::SeqCst) {
+			let _ = ws_send_client_frame(&mut stream, 0x08, &[0x03, 0xe8]);
+			break;
+		}
+		if Instant::now() >= deadline {
+			if let Some(target) = opts.count {
+				if frames.len() < target {
+					error = Some(format!(
+						"timeout after {}ms ({}/{} frames)",
+						opts.timeout_ms,
+						frames.len(),
+						target
+					));
+				}
+			}
+			let _ = ws_send_client_frame(&mut stream, 0x08, &[0x03, 0xe8]);
+			break;
+		}
+
+		match stream.read(&mut tmp) {
+			Ok(0) => {
+				if let Some(target) = opts.count {
+					if frames.len() < target {
+						error = Some(format!(
+							"connection closed before target ({}/{} frames)",
+							frames.len(),
+							target
+						));
+					}
+				}
+				break;
+			}
+			Ok(n) => rx.extend_from_slice(&tmp[..n]),
+			Err(e)
+				if e.kind() == io::ErrorKind::WouldBlock
+					|| e.kind() == io::ErrorKind::TimedOut =>
+			{
+				continue;
+			}
+			Err(e) => {
+				error = Some(format!("socket read failed: {e}"));
+				break;
+			}
+		}
+
+		if !upgraded {
+			if let Some(idx) = find_header_end(&rx) {
+				let hdr = String::from_utf8_lossy(&rx[..idx]).into_owned();
+				let status_line = hdr.lines().next().unwrap_or("");
+				if !status_line.contains(" 101") {
+					error = Some(format!("websocket upgrade failed: {status_line}"));
+					break;
+				}
+				rx.drain(..idx + 4);
+				upgraded = true;
+			} else {
+				continue;
+			}
+		}
+
+		loop {
+			match ws_parse_frame(&rx) {
+				Ok(None) => break,
+				Err(e) => {
+					error = Some(e);
+					done = true;
+					break;
+				}
+				Ok(Some((ws_frame, consumed))) => {
+					rx.drain(..consumed);
+					match ws_frame.opcode {
+						0x08 => {
+							let _ = ws_send_client_frame(&mut stream, 0x08, &[0x03, 0xe8]);
+							done = true;
+							break;
+						}
+						0x09 => {
+							let _ = ws_send_client_frame(&mut stream, 0x0a, &ws_frame.payload);
+						}
+						0x02 if is_wire_frame(&ws_frame.payload) => {
+							let now = Instant::now();
+							let elapsed_ms = now.duration_since(start).as_millis() as u64;
+							let delta_ms = now.duration_since(last_frame).as_millis() as u64;
+							last_frame = now;
+
+							match decode_wire_message(&ws_frame.payload) {
+								Ok(msg) => {
+									let kind = msg
+										.payload
+										.as_object()
+										.and_then(|o| o.get("kind"))
+										.and_then(|v| v.as_str())
+										.map(|s| s.to_string());
+									let tf = TraceFrame {
+										index: frames.len(),
+										opcode: msg.opcode,
+										opcode_name: wire_opcode_name(msg.opcode),
+										kind,
+										flags: msg.flags,
+										compressed: msg.is_compressed(),
+										seq: msg.seq,
+										wire_bytes: msg.wire_len,
+										raw_bytes: msg.raw_len,
+										elapsed_ms,
+										delta_ms,
+									};
+									if !opts.json {
+										let kind_str = tf
+											.kind
+											.as_deref()
+											.map(|k| format!(" kind={k}"))
+											.unwrap_or_default();
+										let lz4_str = if tf.compressed { " lz4" } else { "" };
+										println!(
+											"#{} op=0x{:02x}({}){} flags=0x{:02x}{} raw={}B wire={}B seq={} elapsed={}ms delta={}ms",
+											tf.index,
+											tf.opcode,
+											tf.opcode_name,
+											kind_str,
+											tf.flags,
+											lz4_str,
+											tf.raw_bytes,
+											tf.wire_bytes,
+											tf.seq,
+											tf.elapsed_ms,
+											tf.delta_ms
+										);
+									}
+									frames.push(tf);
+									if let Some(target) = opts.count {
+										if frames.len() >= target {
+											let _ = ws_send_client_frame(
+												&mut stream,
+												0x08,
+												&[0x03, 0xe8],
+											);
+											done = true;
+											break;
+										}
+									}
+								}
+								Err(e) => {
+									if !opts.json {
+										eprintln!(
+											"warn: failed to decode wire frame ({}B): {e}",
+											ws_frame.payload.len()
+										);
+									}
+								}
+							}
+						}
+						_ => {}
+					}
+				}
+			}
+		}
+	}
+
+	let ok = error.is_none();
+	if opts.json {
+		let res = TraceResult {
+			ok,
+			url: opts.ws_url.clone(),
+			frame_count: frames.len(),
+			error,
+			frames,
+		};
+		match serde_json::to_string_pretty(&res) {
+			Ok(s) => println!("{s}"),
+			Err(e) => {
+				eprintln!("Error: failed to serialize trace result: {e}");
+				return ExitCode::from(1);
+			}
+		}
+	} else if let Some(e) = error {
+		eprintln!("Error: {e}");
+	}
+
+	if ok {
+		ExitCode::SUCCESS
+	} else {
+		ExitCode::from(1)
+	}
+}
+
 fn main() -> ExitCode {
 	let (mode, cfg) = match parse_args() {
 		Ok(v) => v,
@@ -520,6 +933,7 @@ fn main() -> ExitCode {
 				ExitCode::from(1)
 			}
 		},
+		Mode::Trace(ref opts) => run_trace(opts),
 		Mode::Serve => run_serve(&cfg),
 	}
 }

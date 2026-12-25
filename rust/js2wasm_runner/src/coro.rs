@@ -1023,11 +1023,17 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 			if slot >= host.table_backing.len() {
 				host.table_backing.resize(slot + 1, std::ptr::null());
 			}
-			let fid = *compiled
+			let fid_opt = *compiled
 				.func_ids
 				.get(fidx as usize)
 				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			if let Some(fid) = fid_opt {
+				host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			} else if let Some(ref lazy_mod) = compiled.lazy_module {
+				let local_idx = (fidx as usize) - module.imports.len();
+				host.lazy_slots
+					.insert(slot as u32, (lazy_mod.clone(), local_idx));
+			}
 		}
 	}
 

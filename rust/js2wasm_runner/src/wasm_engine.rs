@@ -33,10 +33,10 @@ use crate::runtime::{
 	parse_json_array_elements,
 };
 
-/// Default per-session deterministic fuel budget (~500M Wasm instructions per top-level call).
-pub const DEFAULT_WASM_FUEL_BUDGET: u64 = 500_000_000;
-/// Default per-session linear memory ceiling (64 MiB = 1024 Wasm pages).
-pub const DEFAULT_WASM_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+/// Default per-session deterministic fuel budget (~4B Wasm instructions per top-level call).
+pub const DEFAULT_WASM_FUEL_BUDGET: u64 = 4_000_000_000;
+/// Default per-session linear memory ceiling (512 MiB = 8192 Wasm pages).
+pub const DEFAULT_WASM_MAX_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 /// Default per-session table element cap.
 pub const DEFAULT_WASM_MAX_TABLE_ELEMENTS: usize = 10_000;
 /// Default per-session live instance cap.
@@ -112,6 +112,9 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		const fn = __wasm_imp_list[cbId];
 		return fn(a0, a1, a2, a3, a4);
 	};
+	globalThis.__rw_lower_compartment_wasm = function(modId, code, allowSloppy) {
+		return __wasm_lower_compartment(modId * 2 + (allowSloppy ? 1 : 0), code);
+	};
 
 	function makePromise(ok, val) {
 		return {
@@ -183,6 +186,19 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		return out;
 	}
 
+	function throwLastWasmError() {
+		const raw = __wasm_take_error();
+		if (!raw) return;
+		const sep = raw.indexOf("\t");
+		const kind = sep >= 0 ? raw.slice(0, sep) : "RuntimeError";
+		const msg = sep >= 0 ? raw.slice(sep + 1) : raw;
+		if (kind === "CompileError") throw new CompileError(msg);
+		if (kind === "LinkError") throw new LinkError(msg);
+		if (kind === "TypeError") throw new TypeError(msg);
+		if (kind === "RangeError") throw new RangeError(msg);
+		throw new RuntimeError(msg);
+	}
+
 	function WasmMemory(descOrId, isExisting) {
 		let memId = 0;
 		if (isExisting === true) {
@@ -192,14 +208,17 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			const hasMax = descOrId && typeof descOrId.maximum === "number";
 			const maxPages = hasMax ? descOrId.maximum : -1;
 			memId = __wasm_memory_new(initPages, maxPages);
+			if (memId < 0) throwLastWasmError();
 		}
 		this.__wasm_mem_id = memId;
 		this.buffer = __wasm_memory_buffer(memId);
+		if (this.buffer === undefined) throwLastWasmError();
 		this.__wasm_last_len = this.buffer.byteLength;
 		__wasm_mem_objs.push(this);
 		const selfMem = this;
 		this.grow = function(delta) {
 			const prev = __wasm_memory_grow(memId, delta);
+			if (prev < 0) throwLastWasmError();
 			selfMem.buffer = __wasm_memory_buffer(memId);
 			selfMem.__wasm_last_len = selfMem.buffer.byteLength;
 			return prev;
@@ -215,12 +234,14 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			const hasMax = descOrId && typeof descOrId.maximum === "number";
 			const maxLen = hasMax ? descOrId.maximum : -1;
 			tblId = __wasm_table_new(initLen, maxLen);
+			if (tblId < 0) throwLastWasmError();
 		}
 		this.__wasm_table_id = tblId;
 		this.length = __wasm_table_size(tblId);
 		const selfTbl = this;
 		this.grow = function(delta) {
 			const prev = __wasm_table_grow(tblId, delta);
+			if (prev < 0) throwLastWasmError();
 			selfTbl.length = __wasm_table_size(tblId);
 			return prev;
 		};
@@ -241,19 +262,26 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			const mutFlag = descOrId && descOrId.mutable ? 1 : 0;
 			const initVal = typeof valOrExisting === "number" ? valOrExisting : 0;
 			glbId = __wasm_global_new(JSON.stringify([vtype, mutFlag, initVal]));
+			if (glbId < 0) throwLastWasmError();
 		}
 		this.__wasm_global_id = glbId;
 		this.value = __wasm_global_get(glbId);
 	}
 
 	function WasmModule(bytes) {
-		this.__wasm_mod_id = __wasm_compile(bytes);
+		const modId = __wasm_compile(bytes);
+		if (modId < 0) throwLastWasmError();
+		this.__wasm_mod_id = modId;
 	}
 	WasmModule.exports = function(mod) {
-		return parseExports(__wasm_module_exports(mod.__wasm_mod_id));
+		const raw = __wasm_module_exports(mod.__wasm_mod_id);
+		if (raw === undefined) throwLastWasmError();
+		return parseExports(raw);
 	};
 	WasmModule.imports = function(mod) {
-		return parseImports(__wasm_module_imports(mod.__wasm_mod_id));
+		const raw = __wasm_module_imports(mod.__wasm_mod_id);
+		if (raw === undefined) throwLastWasmError();
+		return parseImports(raw);
 	};
 	WasmModule.customSections = function(mod, name) {
 		return [];
@@ -262,6 +290,7 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 	function makeExportFn(instId, name, arity) {
 		function invoke(payload) {
 			const r = __wasm_call_export(payload);
+			throwLastWasmError();
 			syncWasmMemories();
 			return r;
 		}
@@ -322,6 +351,7 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		}
 
 		const instId = __wasm_instantiate(modId, JSON.stringify(spec));
+		if (instId < 0) throwLastWasmError();
 		this.__wasm_inst_id = instId;
 		const exps = parseExports(__wasm_module_exports(modId));
 		const exportObj = {};
@@ -396,9 +426,13 @@ pub struct WasmRuntime {
 	/// Maps 1-based `mem_id` -> `(js_arraybuf_addr, byte_len)` in `js2wasm` linear
 	/// memory so `new Uint8Array(mem.buffer)` stays synchronized across Wasm calls.
 	memory_buffers: HashMap<usize, (usize, usize)>,
+	/// Maps 1-based `inst_id` -> list of 1-based `mem_id`s owned/imported by that instance.
+	instance_memories: HashMap<usize, Vec<usize>>,
 	tables: Vec<Table>,
 	globals: Vec<Global>,
 	call_depth: u32,
+	last_error: Option<(String, String)>,
+	lowerer_cache: Option<(usize, Store<WasmStoreData>, Instance)>,
 }
 
 impl WasmRuntime {
@@ -415,6 +449,8 @@ impl WasmRuntime {
 		config.wasm_simd(true);
 		config.wasm_bulk_memory(true);
 		config.wasm_multi_value(true);
+		config.wasm_function_references(true);
+		config.wasm_gc(true);
 
 		let engine = Engine::new(&config).map_err(|e| format!("wasmtime Engine::new failed: {e}"))?;
 
@@ -441,10 +477,21 @@ impl WasmRuntime {
 			instances: Vec::new(),
 			memories: Vec::new(),
 			memory_buffers: HashMap::new(),
+			instance_memories: HashMap::new(),
 			tables: Vec::new(),
 			globals: Vec::new(),
 			call_depth: 0,
+			last_error: None,
+			lowerer_cache: None,
 		})
+	}
+
+	pub fn set_last_error(&mut self, kind: &str, msg: &str) {
+		self.last_error = Some((kind.to_owned(), msg.to_owned()));
+	}
+
+	pub fn take_last_error(&mut self) -> Option<(String, String)> {
+		self.last_error.take()
 	}
 
 	/// Cloneable, `Send + Sync` handle to this session's `Engine` so
@@ -456,6 +503,15 @@ impl WasmRuntime {
 	/// Bump this session's epoch counter to interrupt any in-flight Wasm execution.
 	pub fn increment_epoch(&self) {
 		self.engine.increment_epoch();
+	}
+
+	/// Reset this session's epoch deadline on the active store and any cached
+	/// lowerer store so subsequent Wasm calls execute cleanly after a watchdog abort.
+	pub fn reset_epoch_deadline(&mut self) {
+		self.store.set_epoch_deadline(self.limits.epoch_deadline);
+		if let Some((_, ref mut s, _)) = self.lowerer_cache {
+			s.set_epoch_deadline(self.limits.epoch_deadline);
+		}
 	}
 
 	/// Return this session's configured resource limits.
@@ -475,9 +531,138 @@ impl WasmRuntime {
 
 	/// Compile raw `.wasm` bytes via Wasmtime/Cranelift and return a 1-based module id.
 	pub fn compile(&mut self, bytes: &[u8]) -> Result<usize, String> {
-		let module = Module::new(&self.engine, bytes).map_err(|e| format!("{e}"))?;
+		let module = Module::new(&self.engine, bytes).map_err(|e| format!("{e:#}"))?;
 		self.modules.push(module);
 		Ok(self.modules.len())
+	}
+
+	/// Run `lowerer.wasm` directly in a host Wasmtime `Store` without mirroring
+	/// its linear memory into `js2wasm`'s JS bump heap. Stores larger than 32 MiB
+	/// are dropped immediately after copying out the lowered string so OS pages
+	/// are reclaimed right away.
+	pub fn lower_compartment(
+		&mut self,
+		mod_id: usize,
+		src: &[u8],
+		flags: u32,
+	) -> Result<String, String> {
+		let module = self
+			.modules
+			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
+			.ok_or("invalid module id")?
+			.clone();
+
+		let (mut store, instance) = match self.lowerer_cache.take() {
+			Some((cached_id, s, inst)) if cached_id == mod_id => (s, inst),
+			_ => {
+				let store_limits = StoreLimitsBuilder::new()
+					.memory_size(self.limits.max_memory_bytes)
+					.table_elements(self.limits.max_table_elements)
+					.instances(self.limits.max_instances)
+					.tables(self.limits.max_tables)
+					.memories(self.limits.max_memories)
+					.build();
+				let mut s = Store::new(&self.engine, WasmStoreData { limits: store_limits });
+				s.limiter(|state| &mut state.limits);
+				s.set_epoch_deadline(self.limits.epoch_deadline);
+				s.set_fuel(self.limits.fuel_budget)
+					.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+				let inst =
+					Instance::new(&mut s, &module, &[]).map_err(|e| format!("instantiate failed: {e:#}"))?;
+				(s, inst)
+			}
+		};
+
+		store
+			.set_fuel(self.limits.fuel_budget)
+			.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+
+		let memory = instance
+			.get_memory(&mut store, "memory")
+			.ok_or("lowerer missing memory export")?;
+		let alloc = instance
+			.get_typed_func::<i32, i32>(&mut store, "alloc")
+			.map_err(|e| format!("lowerer missing alloc: {e}"))?;
+		let dealloc = instance
+			.get_typed_func::<(i32, i32), ()>(&mut store, "dealloc")
+			.map_err(|e| format!("lowerer missing dealloc: {e}"))?;
+		let lower = instance
+			.get_typed_func::<(i32, i32, i32), i32>(&mut store, "lower")
+			.map_err(|e| format!("lowerer missing lower: {e}"))?;
+		let out_ptr_fn = instance
+			.get_typed_func::<(), i32>(&mut store, "out_ptr")
+			.map_err(|e| format!("lowerer missing out_ptr: {e}"))?;
+		let out_len_fn = instance
+			.get_typed_func::<(), i32>(&mut store, "out_len")
+			.map_err(|e| format!("lowerer missing out_len: {e}"))?;
+		let clear_out = instance
+			.get_typed_func::<(), ()>(&mut store, "clear_out")
+			.ok();
+
+		let len = i32::try_from(src.len()).map_err(|_| "source too large for wasm i32")?;
+		let ptr = if len > 0 {
+			let p = alloc
+				.call(&mut store, len)
+				.map_err(|e| format!("lowerer alloc trapped: {e:#}"))?;
+			if p == 0 {
+				return Err("lowerer alloc returned 0".to_owned());
+			}
+			let start = p as usize;
+			let end = start + src.len();
+			let data = memory.data_mut(&mut store);
+			if end > data.len() {
+				return Err("lowerer alloc out of bounds".to_owned());
+			}
+			data[start..end].copy_from_slice(src);
+			p
+		} else {
+			0
+		};
+
+		let status_res = lower.call(&mut store, (ptr, len, flags as i32));
+		let result = match status_res {
+			Ok(status) => {
+				let o_ptr = out_ptr_fn.call(&mut store, ()).unwrap_or(0) as usize;
+				let o_len = out_len_fn.call(&mut store, ()).unwrap_or(0) as usize;
+				let out_text = if o_len > 0 {
+					let data = memory.data(&store);
+					let end = o_ptr.saturating_add(o_len);
+					if end <= data.len() {
+						String::from_utf8_lossy(&data[o_ptr..end]).into_owned()
+					} else {
+						String::new()
+					}
+				} else {
+					String::new()
+				};
+				if ptr != 0 {
+					let _ = dealloc.call(&mut store, (ptr, len));
+				}
+				if o_len > 256 * 1024 {
+					if let Some(ref clr) = clear_out {
+						let _ = clr.call(&mut store, ());
+					}
+				}
+				if status == 0 {
+					Ok(format!("0:{out_text}"))
+				} else if status == 1 {
+					Ok(format!("1:{out_text}"))
+				} else {
+					Err(format!("lowerer returned unexpected status {status}"))
+				}
+			}
+			Err(e) => {
+				if ptr != 0 {
+					let _ = dealloc.call(&mut store, (ptr, len));
+				}
+				Err(format!("lowerer trapped: {e:#}"))
+			}
+		};
+
+		if memory.data_size(&store) <= 32 * 1024 * 1024 {
+			self.lowerer_cache = Some((mod_id, store, instance));
+		}
+		result
 	}
 
 	/// Return tab-separated lines `name\tkind\tparams` for a compiled module's exports.
@@ -610,6 +795,7 @@ impl WasmRuntime {
 
 		// Parse import spec array: [[mod, name, kind, id], ...]
 		let mut import_map: HashMap<(String, String), (String, f64)> = HashMap::new();
+		let mut imported_mem_ids: Vec<usize> = Vec::new();
 		if let Some(entries) = parse_json_array_elements(import_spec_json) {
 			for entry in entries {
 				if let Some(fields) = parse_json_array_elements(&entry)
@@ -678,6 +864,7 @@ impl WasmRuntime {
 						.ok_or_else(|| {
 							("LinkError".to_owned(), "invalid memory import id".to_owned())
 						})?;
+					imported_mem_ids.push(mem_id);
 					externs.push(Extern::Memory(mem));
 				}
 				ExternType::Table(_) => {
@@ -731,7 +918,11 @@ impl WasmRuntime {
 			(err_name.to_owned(), msg)
 		})?;
 		self.instances.push(instance);
-		Ok(self.instances.len())
+		let inst_id = self.instances.len();
+		if !imported_mem_ids.is_empty() {
+			self.instance_memories.insert(inst_id, imported_mem_ids);
+		}
+		Ok(inst_id)
 	}
 
 	/// Register an instance's exported memory and return its 1-based `mem_id`.
@@ -744,7 +935,12 @@ impl WasmRuntime {
 			.get_memory(&mut self.store, name)
 			.ok_or_else(|| format!("memory export '{name}' not found"))?;
 		self.memories.push(mem);
-		Ok(self.memories.len())
+		let mem_id = self.memories.len();
+		let entry = self.instance_memories.entry(inst_id).or_default();
+		if !entry.contains(&mem_id) {
+			entry.push(mem_id);
+		}
+		Ok(mem_id)
 	}
 
 	/// Register an instance's exported table and return its 1-based `table_id`.
@@ -773,13 +969,21 @@ impl WasmRuntime {
 		Ok(self.globals.len())
 	}
 
-	/// Sync all JS `ArrayBuffer` shadows into Wasmtime linear memory before a Wasm call.
-	unsafe fn sync_js_buffers_to_wasm(&mut self, vmctx: *mut VmContext) {
+	/// Sync JS `ArrayBuffer` shadows for `inst_id` into Wasmtime linear memory before a Wasm call.
+	unsafe fn sync_js_buffers_to_wasm(&mut self, vmctx: *mut VmContext, inst_id: usize) {
 		if vmctx.is_null() {
 			return;
 		}
 		let ctx = unsafe { &*vmctx };
-		for (&mem_id, &(ab_addr, ab_len)) in &self.memory_buffers {
+		let scoped = self.instance_memories.get(&inst_id);
+		let mem_ids: Vec<usize> = match scoped {
+			Some(list) if !list.is_empty() => list.clone(),
+			_ => self.memory_buffers.keys().copied().collect(),
+		};
+		for mem_id in mem_ids {
+			let Some(&(ab_addr, ab_len)) = self.memory_buffers.get(&mem_id) else {
+				continue;
+			};
 			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
 				continue;
 			};
@@ -796,13 +1000,21 @@ impl WasmRuntime {
 		}
 	}
 
-	/// Sync Wasmtime linear memory back into all JS `ArrayBuffer` shadows after a Wasm call.
-	unsafe fn sync_wasm_to_js_buffers(&mut self, vmctx: *mut VmContext) {
+	/// Sync Wasmtime linear memory for `inst_id` back into JS `ArrayBuffer` shadows after a Wasm call.
+	unsafe fn sync_wasm_to_js_buffers(&mut self, vmctx: *mut VmContext, inst_id: usize) {
 		if vmctx.is_null() {
 			return;
 		}
 		let ctx = unsafe { &mut *vmctx };
-		for (&mem_id, &(ab_addr, ab_len)) in &self.memory_buffers {
+		let scoped = self.instance_memories.get(&inst_id);
+		let mem_ids: Vec<usize> = match scoped {
+			Some(list) if !list.is_empty() => list.clone(),
+			_ => self.memory_buffers.keys().copied().collect(),
+		};
+		for mem_id in mem_ids {
+			let Some(&(ab_addr, ab_len)) = self.memory_buffers.get(&mem_id) else {
+				continue;
+			};
 			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
 				continue;
 			};
@@ -870,11 +1082,11 @@ impl WasmRuntime {
 		}
 		self.call_depth += 1;
 
-		unsafe { self.sync_js_buffers_to_wasm(vmctx) };
+		unsafe { self.sync_js_buffers_to_wasm(vmctx, inst_id) };
 
 		let call_res = func.call(&mut self.store, &params, &mut results);
 
-		unsafe { self.sync_wasm_to_js_buffers(vmctx) };
+		unsafe { self.sync_wasm_to_js_buffers(vmctx, inst_id) };
 		self.call_depth -= 1;
 
 		if let Err(err) = call_res {
@@ -882,17 +1094,23 @@ impl WasmRuntime {
 				let (name, msg) = match trap {
 					Trap::OutOfFuel => (
 						"RuntimeError".to_owned(),
-						"wasm trap: all fuel consumed by WebAssembly".to_owned(),
+						format!("wasm trap: all fuel consumed by WebAssembly (inst={inst_id} export={export_name})"),
 					),
 					Trap::Interrupt => (
 						"TerminationError".to_owned(),
-						"wasm trap: execution interrupted by epoch deadline".to_owned(),
+						format!("wasm trap: execution interrupted by epoch deadline (inst={inst_id} export={export_name})"),
 					),
-					other => ("RuntimeError".to_owned(), format!("wasm trap: {other}")),
+					other => (
+						"RuntimeError".to_owned(),
+						format!("wasm trap: {other} (inst={inst_id} export={export_name})"),
+					),
 				};
 				return Err((name, msg));
 			}
-			return Err(("RuntimeError".to_owned(), format!("{err}")));
+			return Err((
+				"RuntimeError".to_owned(),
+				format!("{err} (inst={inst_id} export={export_name})"),
+			));
 		}
 
 		Ok(results.first().map(wasm_val_to_f64))
@@ -970,6 +1188,13 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 	let rt = unsafe { (*sess_ptr).wasm_runtime_mut() };
 
 	match name {
+		"__wasm_take_error" => {
+			let msg = match rt.take_last_error() {
+				Some((kind, m)) => format!("{kind}\t{m}"),
+				None => String::new(),
+			};
+			Some(unsafe { alloc_js_str(vmctx, &msg) }.unwrap_or(VAL_UNDEF))
+		}
 		"__wasm_validate" => {
 			let bytes = unsafe { decode_binary_arg(vmctx, arg0) };
 			Some(if rt.validate(&bytes) {
@@ -982,21 +1207,46 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let bytes = unsafe { decode_binary_arg(vmctx, arg0) };
 			match rt.compile(&bytes) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "CompileError", &e) }),
+				Err(e) => {
+					let msg = if bytes.is_empty() {
+						let tag = ((arg0 as u64) >> 32) as u32;
+						format!("{e} (input_len=0, tag=0x{tag:08x})")
+					} else {
+						e
+					};
+					rt.set_last_error("CompileError", &msg);
+					Some(f64::to_bits(-1.0) as i64)
+				}
+			}
+		}
+		"__wasm_lower_compartment" => {
+			let packed = f64::from_bits(arg0 as u64) as usize;
+			let mod_id = packed >> 1;
+			let flags = (packed & 1) as u32;
+			let src = unsafe { format_js_val(vmctx, arg1) };
+			match rt.lower_compartment(mod_id, src.as_bytes(), flags) {
+				Ok(res) => Some(unsafe { alloc_js_str(vmctx, &res) }.unwrap_or(VAL_UNDEF)),
+				Err(_) => Some(VAL_UNDEF),
 			}
 		}
 		"__wasm_module_exports" => {
 			let mod_id = f64::from_bits(arg0 as u64) as usize;
 			match rt.module_exports_tsv(mod_id) {
 				Ok(tsv) => Some(unsafe { alloc_js_str(vmctx, &tsv) }.unwrap_or(VAL_UNDEF)),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(VAL_UNDEF)
+				}
 			}
 		}
 		"__wasm_module_imports" => {
 			let mod_id = f64::from_bits(arg0 as u64) as usize;
 			match rt.module_imports_tsv(mod_id) {
 				Ok(tsv) => Some(unsafe { alloc_js_str(vmctx, &tsv) }.unwrap_or(VAL_UNDEF)),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(VAL_UNDEF)
+				}
 			}
 		}
 		"__wasm_memory_new" => {
@@ -1009,7 +1259,10 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			};
 			match rt.memory_new(init_pages, max_pages) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("RangeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_memory_grow" => {
@@ -1017,16 +1270,20 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let delta = f64::from_bits(arg1 as u64) as u64;
 			match rt.memory_grow(mem_id, delta) {
 				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("RangeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_memory_buffer" => {
 			let mem_id = f64::from_bits(arg0 as u64) as usize;
 			match unsafe { rt.allocate_memory_buffer(vmctx, mem_id) } {
 				Some(val) => Some(val),
-				None => Some(unsafe {
-					raise_wasm_error(vmctx, "RangeError", "failed to allocate memory buffer view")
-				}),
+				None => {
+					rt.set_last_error("RangeError", "failed to allocate memory buffer view");
+					Some(VAL_UNDEF)
+				}
 			}
 		}
 		"__wasm_memory_byte_len" => {
@@ -1048,14 +1305,20 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			};
 			match rt.table_new(init_len, max_len) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("RangeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_table_size" => {
 			let tbl_id = f64::from_bits(arg0 as u64) as usize;
 			match rt.table_size(tbl_id) {
 				Ok(sz) => Some(f64::to_bits(sz as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_table_grow" => {
@@ -1063,7 +1326,10 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let delta = f64::from_bits(arg1 as u64) as u64;
 			match rt.table_grow(tbl_id, delta) {
 				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "RangeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("RangeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_table_get" | "__wasm_table_set" => Some(VAL_UNDEF),
@@ -1075,14 +1341,20 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let init = elems.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
 			match rt.global_new(&vtype, mutable, init) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_global_get" => {
 			let gid = f64::from_bits(arg0 as u64) as usize;
 			match rt.global_get(gid) {
 				Ok(v) => Some(f64::to_bits(v) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(VAL_UNDEF)
+				}
 			}
 		}
 		"__wasm_instantiate" => {
@@ -1094,7 +1366,14 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			};
 			match rt.instantiate(mod_id, &spec_json) {
 				Ok(inst_id) => Some(f64::to_bits(inst_id as f64) as i64),
-				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
+				Err((err_name, msg)) => {
+					if err_name == "TerminationError" {
+						Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) })
+					} else {
+						rt.set_last_error(&err_name, &msg);
+						Some(f64::to_bits(-1.0) as i64)
+					}
+				}
 			}
 		}
 		"__wasm_instance_export_memory" => {
@@ -1102,7 +1381,10 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let exp_name = unsafe { format_js_val(vmctx, arg1) };
 			match rt.instance_export_memory(inst_id, &exp_name) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_instance_export_table" => {
@@ -1110,7 +1392,10 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let exp_name = unsafe { format_js_val(vmctx, arg1) };
 			match rt.instance_export_table(inst_id, &exp_name) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_instance_export_global" => {
@@ -1118,7 +1403,10 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let exp_name = unsafe { format_js_val(vmctx, arg1) };
 			match rt.instance_export_global(inst_id, &exp_name) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
-				Err(e) => Some(unsafe { raise_wasm_error(vmctx, "TypeError", &e) }),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
 			}
 		}
 		"__wasm_call_export" => {
@@ -1129,9 +1417,8 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			};
 			let elems = parse_json_array_elements(&raw).unwrap_or_default();
 			if elems.len() < 2 {
-				return Some(unsafe {
-					raise_wasm_error(vmctx, "TypeError", "__wasm_call_export requires [instId, name, ...]")
-				});
+				rt.set_last_error("TypeError", "__wasm_call_export requires [instId, name, ...]");
+				return Some(VAL_UNDEF);
 			}
 			let inst_id = elems[0].trim().parse::<usize>().unwrap_or(0);
 			let exp_name = unquote_json(&elems[1]);
@@ -1139,7 +1426,14 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			match unsafe { rt.call_export(vmctx, inst_id, &exp_name, fn_args) } {
 				Ok(Some(v)) => Some(f64::to_bits(v) as i64),
 				Ok(None) => Some(VAL_UNDEF),
-				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
+				Err((err_name, msg)) => {
+					if err_name == "TerminationError" {
+						Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) })
+					} else {
+						rt.set_last_error(&err_name, &msg);
+						Some(VAL_UNDEF)
+					}
+				}
 			}
 		}
 		_ => None,

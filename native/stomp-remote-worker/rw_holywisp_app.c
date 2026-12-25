@@ -1,6 +1,6 @@
 #include "holywisp/app.h"
 #include "rw_fetch.h"
-#include "rw_v8.h"
+#include "rw_session.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -77,7 +77,7 @@ typedef struct rw_hw_state {
 typedef struct rw_hw_conn_ctx {
 	rw_hw_state *state;
 	rw_session_entry *session;
-	rw_v8_session *v8;
+	rw_session *v8;
 
 	/* Guards conn pointer and send/close invocations so HW_APP_WS_CLOSE can
 	 * clear conn synchronously before the host frees hw_app_ws_conn. */
@@ -389,7 +389,7 @@ static void extract_query_param_raw(const char *query, const char *key, char *ou
 	}
 }
 
-static void run_bootstrap_if_set(rw_v8_session *v8) {
+static void run_bootstrap_if_set(rw_session *v8) {
 	if (!v8) return;
 	const char *bootstrap = getenv("RW_BOOTSTRAP");
 	if (!bootstrap || !*bootstrap) return;
@@ -404,7 +404,7 @@ static void run_bootstrap_if_set(rw_v8_session *v8) {
 			size_t rd = fread(code, 1, (size_t)fsz, fp);
 			code[rd] = '\0';
 			char err[512];
-			if (rw_v8_eval_script(v8, code, bootstrap, err, sizeof(err)) != 0) {
+			if (rw_eval_script(v8, code, bootstrap, err, sizeof(err)) != 0) {
 				fprintf(stderr, "[rw-hw] bootstrap error: %s\n", err);
 			}
 			free(code);
@@ -1026,7 +1026,7 @@ static int process_worker_message(rw_hw_conn_ctx *ctx, const uint8_t *data, size
 		if (opcode == WIRE_OP_DISPOSE) {
 			if (ctx->v8) {
 				int ignored = 0;
-				rw_v8_dispatch_binary(ctx->v8, data, len, &ignored);
+				rw_dispatch_binary(ctx->v8, data, len, &ignored);
 			}
 			ctx_request_close(ctx, 1000, "disposed");
 			return 1;
@@ -1035,7 +1035,7 @@ static int process_worker_message(rw_hw_conn_ctx *ctx, const uint8_t *data, size
 
 	int handled = 0;
 	if (ctx->v8) {
-		rw_v8_dispatch_binary(ctx->v8, data, len, &handled);
+		rw_dispatch_binary(ctx->v8, data, len, &handled);
 		if (handled) return 0;
 	}
 
@@ -1088,7 +1088,7 @@ static void *session_worker_thread(void *arg) {
 	rw_hw_state *st = ctx->state;
 
 	if (ctx->session && ctx->session->store) {
-		ctx->v8 = rw_v8_session_create(ctx->session->store, v8_send_cb, v8_log_cb, ctx);
+		ctx->v8 = rw_session_create(ctx->session->store, v8_send_cb, v8_log_cb, ctx);
 		run_bootstrap_if_set(ctx->v8);
 	}
 
@@ -1122,7 +1122,7 @@ static void *session_worker_thread(void *arg) {
 	}
 
 	if (ctx->v8) {
-		rw_v8_session_destroy(ctx->v8);
+		rw_session_destroy(ctx->v8);
 		ctx->v8 = NULL;
 	}
 	session_release(st, ctx->session);
@@ -1193,9 +1193,9 @@ static void *rw_hw_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	}
 	configure_asset_dirs(host, st);
 
-	if (rw_v8_init() != 0) {
+	if (rw_init() != 0) {
 		free(st);
-		if (err && err_cap > 0) snprintf(err, err_cap, "rw_v8_init failed");
+		if (err && err_cap > 0) snprintf(err, err_cap, "rw_init failed");
 		return NULL;
 	}
 
@@ -1467,7 +1467,7 @@ static void rw_hw_destroy(void *state) {
 	pthread_cond_destroy(&st->workers_cv);
 	pthread_mutex_destroy(&st->mu);
 	free(st);
-	rw_v8_shutdown();
+	rw_shutdown();
 }
 
 static const hw_app_module K_STOMP_RW_MOD = {

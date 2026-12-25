@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "rw_v8.h"
+#include "rw_session.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,10 +21,10 @@ typedef struct rw_render_ctx rw_render_ctx;
 
 rw_render_ctx *rw_render_create(uint32_t width,
                                 uint32_t height,
-                                rw_v8_send_fn send_fn,
+                                rw_send_fn send_fn,
                                 void *user_data);
 void rw_render_destroy(rw_render_ctx *ctx);
-void rw_render_set_send(rw_render_ctx *ctx, rw_v8_send_fn send_fn, void *user_data);
+void rw_render_set_send(rw_render_ctx *ctx, rw_send_fn send_fn, void *user_data);
 void rw_render_set_codec(rw_render_ctx *ctx, rw_render_codec codec);
 void rw_render_set_video_options(rw_render_ctx *ctx, uint32_t fps, uint32_t target_bitrate);
 void rw_render_request_keyframe(rw_render_ctx *ctx);

@@ -2107,6 +2107,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			inline_params: HashMap::new(),
 			block_depth: 0,
 			loops: Vec::new(),
+			pending_labels: Vec::new(),
 			try_stack: Vec::new(),
 			opt_short_target: None,
 			l_coro_frame: Some(l_frame),

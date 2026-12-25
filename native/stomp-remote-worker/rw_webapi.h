@@ -106,6 +106,162 @@ int64_t rw_webapi_ric_next_timeout_ms(const rw_webapi_state *st, int64_t now_ms)
 /* Counter diagnostics for host hook verification. */
 void rw_webapi_log_stats(const rw_webapi_state *st);
 
+/* ---- Native Base64 (btoa/atob), UTF-8 TextEncoder/TextDecoder, ScopedCSS ---- */
+
+/* Encode UTF-8 string containing Latin-1 code points (U+0000..U+00FF) to Base64.
+ * Returns 0 on success, -1 on invalid code point (>0xFF) or OOM. */
+int rw_webapi_btoa(const char *latin1_utf8, size_t len, char **out_b64, size_t *out_len);
+
+/* Decode ASCII Base64 (ignoring ASCII whitespace, optional padding) to UTF-8
+ * encoding of Latin-1 bytes (0x00..0xFF). Returns 0 on success, -1 on invalid input. */
+int rw_webapi_atob(const char *b64, size_t len, char **out_utf8, size_t *out_len);
+
+/* Copy/normalize UTF-8 string to raw UTF-8 byte buffer (U+FFFD on invalid bytes). */
+int rw_webapi_text_encode(const char *utf8, size_t len, uint8_t **out_bytes, size_t *out_len);
+
+/* Decode UTF-8 byte buffer to valid UTF-8 string.
+ * flags: bit 0 = ignoreBOM, bit 1 = fatal (return -1 on invalid sequence). */
+int rw_webapi_text_decode(const uint8_t *bytes, size_t len, int flags, char **out_utf8, size_t *out_len);
+
+/* Native ScopedCSS (sr_style.c) parser hook: parse CSS stylesheet and write
+ * {"rules":N,"bytes":M} JSON into out_json. */
+int rw_webapi_css_parse_stats(const char *css, size_t len, char *out_json, size_t out_cap);
+
+/* Optional native compartment lowerer hook registration. */
+extern int32_t rw_lower_compartment_script_c(const uint8_t *src,
+                                             size_t src_len,
+                                             uint32_t flags,
+                                             uint8_t **out_ptr,
+                                             size_t *out_len);
+extern void rw_lower_free_buf(uint8_t *ptr, size_t len);
+
+/* Native Rust VDOM core & scoped CSS C ABI symbols (js2wasm_runner). */
+extern int32_t rw_vdom_tokenize_html_c(const uint8_t *ptr,
+                                       size_t len,
+                                       uint8_t **out_ptr,
+                                       size_t *out_len);
+extern int32_t rw_vdom_lz4_compress_c(const uint8_t *ptr,
+                                      size_t len,
+                                      uint8_t **out_ptr,
+                                      size_t *out_len);
+extern int32_t rw_vdom_lz4_decompress_c(const uint8_t *ptr,
+                                        size_t len,
+                                        size_t max_out,
+                                        uint8_t **out_ptr,
+                                        size_t *out_len);
+extern int32_t rw_scoped_css_scope_c(const uint8_t *req_ptr,
+                                     size_t req_len,
+                                     uint8_t **out_ptr,
+                                     size_t *out_len);
+extern int32_t rw_scoped_css_eval_media_c(const uint8_t *query_ptr,
+                                          size_t query_len,
+                                          double width,
+                                          double height,
+                                          double dpr,
+                                          int32_t dark_mode,
+                                          int32_t reduced_motion,
+                                          int32_t pointer_coarse,
+                                          int32_t hover_none);
+extern int32_t rw_codec_seal_c(const uint8_t *in_ptr,
+                               size_t in_len,
+                               uint32_t at,
+                               uint32_t a,
+                               uint32_t b,
+                               uint8_t **out_ptr,
+                               size_t *out_len);
+extern int32_t rw_codec_open_c(const uint8_t *in_ptr,
+                               size_t in_len,
+                               uint32_t at,
+                               uint32_t a,
+                               uint32_t b,
+                               uint8_t **out_ptr,
+                               size_t *out_len);
+extern int32_t rw_brotli_decompress_c(const uint8_t *in_ptr,
+                                      size_t in_len,
+                                      size_t max_out,
+                                      uint8_t **out_ptr,
+                                      size_t *out_len);
+extern void rw_native_free_buf(uint8_t *ptr, size_t len);
+
+/* Pure-C11 RFC 4122 v4 UUID generator via getrandom() / /dev/urandom.
+ * Writes 36 lowercase hex/hyphen chars + NUL into out[37].
+ * Returns 0 on success, -1 on error. */
+int rw_webapi_random_uuid(char out[37]);
+
+/* Pure-C11 HTML5 entity decoder (decimal, hex, and named entities) to valid UTF-8.
+ * Emits U+FFFD for invalid surrogates (0xD800..0xDFFF), zero, or > 0x10FFFF.
+ * Caller frees *out with free(). Returns 0 on success, -1 on error/OOM. */
+int rw_webapi_html_decode_entities(const char *in,
+                                   size_t in_len,
+                                   char **out,
+                                   size_t *out_len);
+
+/* Pure-C11 STomp WireProtocol v1 frame pack/unpack.
+ * Header (12 bytes): magic 0x53 0x57 ('SW'), version 1, flags (bit 2 = LZ4),
+ * opcode, reserved (0), seq (u16 LE), raw_len (u32 LE).
+ * Uses rw_vdom_lz4_compress_c / rw_vdom_lz4_decompress_c when LZ4 flag is set.
+ * Caller frees *out_frame / *out_payload with free().
+ * Returns 0 on success, -1 on error. */
+#define RW_WIRE_MAGIC_0 0x53
+#define RW_WIRE_MAGIC_1 0x57
+#define RW_WIRE_VERSION 1
+#define RW_WIRE_HEADER_BYTES 12
+#define RW_WIRE_FLAG_LZ4 (1u << 2)
+
+int rw_webapi_wire_frame_pack(uint8_t opcode,
+                              uint16_t seq,
+                              uint8_t flags,
+                              const uint8_t *payload,
+                              size_t payload_len,
+                              int compress,
+                              uint8_t **out_frame,
+                              size_t *out_len);
+int rw_webapi_wire_frame_unpack(const uint8_t *frame,
+                                size_t frame_len,
+                                uint8_t *out_opcode,
+                                uint16_t *out_seq,
+                                uint8_t *out_flags,
+                                uint8_t **out_payload,
+                                size_t *out_payload_len);
+
+/* Pure-C11 RFC 3986 URI codec.
+ * component != 0: encodeURIComponent / decodeURIComponent
+ * component == 0: encodeURI / decodeURI (preserves ;/?:@&=+$,#)
+ * Returns 0 on success, -1 on malformed escape/UTF-8 or OOM. */
+int rw_webapi_uri_encode(const char *src,
+                         size_t len,
+                         int component,
+                         char **out_str,
+                         size_t *out_len);
+int rw_webapi_uri_decode(const char *src,
+                         size_t len,
+                         int component,
+                         char **out_str,
+                         size_t *out_len);
+
+/* Pure-C11 WHATWG URL parser/resolver.
+ * Returns 0 on success and writes JSON object
+ * {href,origin,protocol,username,password,host,hostname,port,pathname,search,hash}
+ * into *out_json (caller frees with free()). Returns -1 on invalid URL or OOM. */
+int rw_webapi_url_parse(const char *input,
+                        size_t input_len,
+                        const char *base,
+                        size_t base_len,
+                        char **out_json,
+                        size_t *out_len);
+
+typedef int (*rw_compartment_lower_fn)(const char *src,
+                                       size_t src_len,
+                                       const char *url,
+                                       char **out_js,
+                                       size_t *out_len);
+void rw_webapi_set_compartment_lowerer(rw_compartment_lower_fn fn);
+int rw_webapi_compartment_lower(const char *src,
+                                size_t src_len,
+                                const char *url,
+                                char **out_js,
+                                size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

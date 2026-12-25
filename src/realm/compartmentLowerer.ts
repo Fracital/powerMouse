@@ -235,6 +235,21 @@ export function initCompartmentLowererWasm(
 						: input,
 				);
 	wasmModule = mod;
+	const hostLower = (
+		globalThis as unknown as {
+			__rw_lower_compartment_wasm?: (
+				modId: number,
+				code: string,
+				allowSloppy: number,
+			) => unknown;
+		}
+	).__rw_lower_compartment_wasm;
+	const modId = (mod as unknown as { __wasm_mod_id?: unknown }).__wasm_mod_id;
+	if (typeof hostLower === 'function' && typeof modId === 'number') {
+		wasmInitAttempted = true;
+		void hydratePersistentLowerCache();
+		return;
+	}
 	const inst = new WebAssembly.Instance(mod, {});
 	wasmExports = inst.exports as unknown as LowererWasmExports;
 	wasmInitAttempted = true;
@@ -1566,6 +1581,51 @@ export function lowerCompartmentScript(
 		}
 		return result;
 	};
+
+	const hostLower = (
+		globalThis as unknown as {
+			__rw_lower_compartment_wasm?: (
+				modId: number,
+				code: string,
+				allowSloppy: number,
+			) => unknown;
+		}
+	).__rw_lower_compartment_wasm;
+	if (wasmModule !== null && typeof hostLower === 'function') {
+		const modId = (wasmModule as unknown as { __wasm_mod_id?: unknown })
+			.__wasm_mod_id;
+		if (typeof modId === 'number') {
+			const res = hostLower(modId, code, allowSloppy ? 1 : 0);
+			if (typeof res === 'string') {
+				if (res.startsWith('0:')) {
+					return finish({ code: res.slice(2), prelowered: true });
+				}
+				if (res.startsWith('1:')) {
+					return finish({
+						code,
+						prelowered: false,
+						reason: res.slice(2),
+					});
+				}
+			}
+		}
+	}
+
+	const nativeLower = (
+		globalThis as unknown as {
+			__rw_compartment_lower?: (src: string, url?: string) => unknown;
+		}
+	).__rw_compartment_lower;
+	if (!allowSloppy && typeof nativeLower === 'function') {
+		try {
+			const res = nativeLower(code, '');
+			if (typeof res === 'string') {
+				return finish({ code: res, prelowered: true });
+			}
+		} catch {
+			// Fall back to WASM/TS lowerer.
+		}
+	}
 
 	const wasm = getLowererWasmExports();
 	if (wasm !== null) {

@@ -19,3 +19,11 @@ test/out/
 __pycache__/
 
 native/stomp-desktop/target/
+
+# the native remote worker's build output (native/stomp-remote-worker/Makefile)
+native/stomp-remote-worker/*.o
+native/stomp-remote-worker/libhw_stomp_rw.so
+native/stomp-remote-worker/stomp-remote-worker
+native/stomp-remote-worker/stomp-remote-worker-v8
+native/stomp-remote-worker/rw_gl_test
+native/stomp-webview/stomp-webview

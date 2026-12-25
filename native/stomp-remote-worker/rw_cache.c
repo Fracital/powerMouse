@@ -18,7 +18,14 @@
 #include <unistd.h>
 
 #define RW_CACHE_MAGIC                0x52574331U /* "RWC1" */
-#define RW_CACHE_VERSION              1U
+/*
+ * Bumped to 2 when the fetch layer began correcting Content-Encoding and
+ * Content-Length on the decoded body: an entry written before that stores
+ * the origin's compressed length beside the decoded bytes, and a browser
+ * reads only the first few kilobytes of the file. Version 1 entries are
+ * refused, so they are refetched.
+ */
+#define RW_CACHE_VERSION              2U
 #define RW_CACHE_DEFAULT_MAX_BYTES    (512ULL * 1024ULL * 1024ULL) /* 512 MiB */
 #define RW_CACHE_DEFAULT_MAX_ENTRY    (64ULL * 1024ULL * 1024ULL)  /* 64 MiB */
 #define RW_CACHE_IMMUTABLE_TTL        31536000LL                   /* 1 year */

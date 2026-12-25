@@ -126,8 +126,25 @@ export function initVdomCoreWasm(
 	}
 }
 
+interface NativeVdomCoreGlobals {
+	__rw_vdom_tokenize_html?: (html: string) => Uint8Array | null;
+	__rw_vdom_lz4_compress?: (input: Uint8Array) => Uint8Array | null;
+	__rw_vdom_lz4_decompress?: (
+		input: Uint8Array,
+		maxOutputBytes?: number,
+	) => Uint8Array | null;
+}
+
+function getNativeVdomCore(): NativeVdomCoreGlobals {
+	return globalThis as unknown as NativeVdomCoreGlobals;
+}
+
 export function isVdomCoreWasmReady(): boolean {
-	return wasmExports !== null;
+	const native = getNativeVdomCore();
+	return (
+		wasmExports !== null ||
+		typeof native.__rw_vdom_tokenize_html === 'function'
+	);
 }
 
 export function getVdomCoreWasmModule(): WebAssembly.Module | null {
@@ -255,6 +272,11 @@ function copyOut(ex: VdomCoreWasmExports): Uint8Array {
 
 /** Compresses `input` into a raw LZ4 block using `vdomCore.wasm`, or returns null if unavailable. */
 export function lz4CompressWasm(input: Uint8Array): Uint8Array | null {
+	const nativeFn = getNativeVdomCore().__rw_vdom_lz4_compress;
+	if (typeof nativeFn === 'function') {
+		const res = nativeFn(input);
+		if (res instanceof Uint8Array) return res;
+	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
 	const len = input.byteLength;
@@ -277,6 +299,11 @@ export function lz4DecompressWasm(
 	input: Uint8Array,
 	maxOutputBytes = 32 * 1024 * 1024,
 ): Uint8Array | null {
+	const nativeFn = getNativeVdomCore().__rw_vdom_lz4_decompress;
+	if (typeof nativeFn === 'function') {
+		const res = nativeFn(input, maxOutputBytes);
+		if (res instanceof Uint8Array) return res;
+	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
 	const len = input.byteLength;
@@ -299,6 +326,11 @@ export function lz4DecompressWasm(
  * Returns null if `vdomCore.wasm` is not ready.
  */
 export function tokenizeHtmlWasm(html: string): Uint8Array | null {
+	const nativeFn = getNativeVdomCore().__rw_vdom_tokenize_html;
+	if (typeof nativeFn === 'function') {
+		const res = nativeFn(html);
+		if (res instanceof Uint8Array) return res;
+	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
 	const bytes = textEncoder.encode(html);

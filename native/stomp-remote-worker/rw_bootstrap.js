@@ -6,6 +6,669 @@
 	g.window = undefined;
 	g.document = undefined;
 
+	/* ---- Builtin Error constructors on globalThis (for realm/proxy lookups) ---- */
+	if (g.Error === undefined) g.Error = Error;
+	if (g.TypeError === undefined) g.TypeError = TypeError;
+	if (g.RangeError === undefined) g.RangeError = RangeError;
+	if (g.SyntaxError === undefined) g.SyntaxError = SyntaxError;
+	if (g.ReferenceError === undefined) g.ReferenceError = ReferenceError;
+	if (g.EvalError === undefined) g.EvalError = EvalError;
+	if (g.URIError === undefined) g.URIError = URIError;
+	if (g.AggregateError === undefined) g.AggregateError = AggregateError;
+
+	/* ---- Builtin TypedArray / core constructors on globalThis (for core-js globalThis[name] lookups) ---- */
+	if (g.ArrayBuffer === undefined) g.ArrayBuffer = ArrayBuffer;
+	if (g.DataView === undefined) g.DataView = DataView;
+	if (g.Int8Array === undefined) g.Int8Array = Int8Array;
+	if (g.Uint8Array === undefined) g.Uint8Array = Uint8Array;
+	if (g.Uint8ClampedArray === undefined) g.Uint8ClampedArray = Uint8ClampedArray;
+	if (g.Int16Array === undefined) g.Int16Array = Int16Array;
+	if (g.Uint16Array === undefined) g.Uint16Array = Uint16Array;
+	if (g.Int32Array === undefined) g.Int32Array = Int32Array;
+	if (g.Uint32Array === undefined) g.Uint32Array = Uint32Array;
+	if (g.Float32Array === undefined) g.Float32Array = Float32Array;
+	if (g.Float64Array === undefined) g.Float64Array = Float64Array;
+	if (g.Object === undefined) g.Object = Object;
+	if (g.Array === undefined) g.Array = Array;
+	if (g.String === undefined) g.String = String;
+	if (g.Number === undefined) g.Number = Number;
+	if (g.Boolean === undefined) g.Boolean = Boolean;
+	if (g.Function === undefined) g.Function = Function;
+	if (g.RegExp === undefined) g.RegExp = RegExp;
+	if (g.Date === undefined) g.Date = Date;
+	if (g.Map === undefined) g.Map = Map;
+	if (g.Set === undefined) g.Set = Set;
+	if (g.Promise === undefined) g.Promise = Promise;
+	if (g.Symbol === undefined) g.Symbol = Symbol;
+
+	/* ---- Function.prototype.{call,apply,bind} as real property values ---- */
+	if (typeof Function !== 'undefined' && Function.prototype) {
+		const fp = Function.prototype;
+		if (typeof fp.call !== 'function') {
+			fp.call = function (thisArg, ...args) {
+				return this.apply(thisArg, args);
+			};
+		}
+		if (typeof fp.apply !== 'function') {
+			fp.apply = function (thisArg, args) {
+				const a = args || [];
+				return this.apply(thisArg, a);
+			};
+		}
+		if (typeof fp.bind !== 'function') {
+			fp.bind = function (thisArg, ...boundArgs) {
+				const fn = this;
+				const bound = function (...callArgs) {
+					const allArgs = boundArgs.concat(callArgs);
+					if (this instanceof bound) {
+						return Reflect.construct(fn, allArgs, fn);
+					}
+					return fn.apply(thisArg, allArgs);
+				};
+				return bound;
+			};
+		}
+	}
+
+	/* ---- Array/String/Object/RegExp prototype methods as real property values ---- */
+	if (typeof Array !== 'undefined' && Array.prototype) {
+		const ap = Array.prototype;
+		if (typeof ap.concat !== 'function') {
+			ap.concat = function (...args) {
+				const out = [];
+				for (let i = 0; i < this.length; i++) out.push(this[i]);
+				for (let i = 0; i < args.length; i++) {
+					const a = args[i];
+					if (Array.isArray(a)) {
+						for (let j = 0; j < a.length; j++) out.push(a[j]);
+					} else {
+						out.push(a);
+					}
+				}
+				return out;
+			};
+		}
+		if (typeof ap.splice !== 'function') {
+			ap.splice = function (...args) {
+				if (args.length === 0) return [];
+				if (args.length === 1) return this.splice(args[0]);
+				if (args.length === 2) return this.splice(args[0], args[1]);
+				const start = args[0];
+				const del = args[1];
+				const removed = this.splice(start, del);
+				const len = this.length;
+				const idx = start < 0 ? Math.max(len + start, 0) : Math.min(start, len);
+				const ins = args.length - 2;
+				for (let i = len - 1; i >= idx; i--) this[i + ins] = this[i];
+				for (let i = 0; i < ins; i++) this[idx + i] = args[i + 2];
+				return removed;
+			};
+		}
+		if (typeof ap.push !== 'function') {
+			ap.push = function (...args) {
+				let n = this.length >>> 0;
+				for (let i = 0; i < args.length; i++) this[n++] = args[i];
+				this.length = n;
+				return n;
+			};
+		}
+		if (typeof ap.forEach !== 'function') {
+			ap.forEach = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				for (let i = 0; i < len; i++) {
+					if (i in this) fn.call(thisArg, this[i], i, this);
+				}
+			};
+		}
+		if (typeof ap.map !== 'function') {
+			ap.map = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				const out = new Array(len);
+				for (let i = 0; i < len; i++) {
+					if (i in this) out[i] = fn.call(thisArg, this[i], i, this);
+				}
+				return out;
+			};
+		}
+		if (typeof ap.filter !== 'function') {
+			ap.filter = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				const out = [];
+				let k = 0;
+				for (let i = 0; i < len; i++) {
+					if (i in this) {
+						const v = this[i];
+						if (fn.call(thisArg, v, i, this)) out[k++] = v;
+					}
+				}
+				out.length = k;
+				return out;
+			};
+		}
+		if (typeof ap.reduce !== 'function') {
+			ap.reduce = function (fn, init) {
+				const len = this.length >>> 0;
+				let i = 0;
+				let acc;
+				if (arguments.length >= 2) {
+					acc = init;
+				} else {
+					while (i < len && !(i in this)) i++;
+					if (i >= len) throw new TypeError('Reduce of empty array with no initial value');
+					acc = this[i++];
+				}
+				for (; i < len; i++) {
+					if (i in this) acc = fn(acc, this[i], i, this);
+				}
+				return acc;
+			};
+		}
+		if (typeof ap.reduceRight !== 'function') {
+			ap.reduceRight = function (fn, init) {
+				const len = this.length >>> 0;
+				let i = len - 1;
+				let acc;
+				if (arguments.length >= 2) {
+					acc = init;
+				} else {
+					while (i >= 0 && !(i in this)) i--;
+					if (i < 0) throw new TypeError('Reduce of empty array with no initial value');
+					acc = this[i--];
+				}
+				for (; i >= 0; i--) {
+					if (i in this) acc = fn(acc, this[i], i, this);
+				}
+				return acc;
+			};
+		}
+		if (typeof ap.find !== 'function') {
+			ap.find = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				for (let i = 0; i < len; i++) {
+					const v = this[i];
+					if (fn.call(thisArg, v, i, this)) return v;
+				}
+				return undefined;
+			};
+		}
+		if (typeof ap.findIndex !== 'function') {
+			ap.findIndex = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				for (let i = 0; i < len; i++) {
+					if (fn.call(thisArg, this[i], i, this)) return i;
+				}
+				return -1;
+			};
+		}
+		if (typeof ap.some !== 'function') {
+			ap.some = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				for (let i = 0; i < len; i++) {
+					if (i in this && fn.call(thisArg, this[i], i, this)) return true;
+				}
+				return false;
+			};
+		}
+		if (typeof ap.every !== 'function') {
+			ap.every = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				for (let i = 0; i < len; i++) {
+					if (i in this && !fn.call(thisArg, this[i], i, this)) return false;
+				}
+				return true;
+			};
+		}
+		if (typeof ap.includes !== 'function') {
+			ap.includes = function (val, from) {
+				const len = this.length >>> 0;
+				let i = from ? Math.trunc(from) : 0;
+				if (i < 0) i = Math.max(len + i, 0);
+				for (; i < len; i++) {
+					const v = this[i];
+					if (v === val || (v !== v && val !== val)) return true;
+				}
+				return false;
+			};
+		}
+		if (typeof ap.indexOf !== 'function') {
+			ap.indexOf = function (val, from) {
+				const len = this.length >>> 0;
+				let i = from ? Math.trunc(from) : 0;
+				if (i < 0) i = Math.max(len + i, 0);
+				for (; i < len; i++) {
+					if (i in this && this[i] === val) return i;
+				}
+				return -1;
+			};
+		}
+		if (typeof ap.lastIndexOf !== 'function') {
+			ap.lastIndexOf = function (val, from) {
+				const len = this.length >>> 0;
+				if (len === 0) return -1;
+				let i = arguments.length >= 2 ? Math.trunc(from) : len - 1;
+				if (i >= len) i = len - 1;
+				else if (i < 0) i = len + i;
+				for (; i >= 0; i--) {
+					if (i in this && this[i] === val) return i;
+				}
+				return -1;
+			};
+		}
+		if (typeof ap.join !== 'function') {
+			ap.join = function (sep) {
+				const len = this.length >>> 0;
+				const s = sep === undefined ? ',' : String(sep);
+				let out = '';
+				for (let i = 0; i < len; i++) {
+					if (i > 0) out += s;
+					const v = this[i];
+					if (v !== null && v !== undefined) out += String(v);
+				}
+				return out;
+			};
+		}
+		if (typeof ap.slice !== 'function') {
+			ap.slice = function (start, end) {
+				const len = this.length >>> 0;
+				let s = start === undefined ? 0 : Math.trunc(start);
+				if (s < 0) s = Math.max(len + s, 0);
+				else if (s > len) s = len;
+				let e = end === undefined ? len : Math.trunc(end);
+				if (e < 0) e = Math.max(len + e, 0);
+				else if (e > len) e = len;
+				const out = [];
+				let k = 0;
+				for (let i = s; i < e; i++) {
+					if (i in this) out[k] = this[i];
+					k++;
+				}
+				out.length = k;
+				return out;
+			};
+		}
+		if (typeof ap.pop !== 'function') {
+			ap.pop = function () {
+				const len = this.length >>> 0;
+				if (len === 0) {
+					this.length = 0;
+					return undefined;
+				}
+				const idx = len - 1;
+				const val = this[idx];
+				delete this[idx];
+				this.length = idx;
+				return val;
+			};
+		}
+		if (typeof ap.shift !== 'function') {
+			ap.shift = function () {
+				const len = this.length >>> 0;
+				if (len === 0) {
+					this.length = 0;
+					return undefined;
+				}
+				const first = this[0];
+				for (let i = 1; i < len; i++) {
+					if (i in this) this[i - 1] = this[i];
+					else delete this[i - 1];
+				}
+				delete this[len - 1];
+				this.length = len - 1;
+				return first;
+			};
+		}
+		if (typeof ap.unshift !== 'function') {
+			ap.unshift = function (...args) {
+				const len = this.length >>> 0;
+				const n = args.length;
+				for (let i = len - 1; i >= 0; i--) {
+					if (i in this) this[i + n] = this[i];
+					else delete this[i + n];
+				}
+				for (let i = 0; i < n; i++) this[i] = args[i];
+				this.length = len + n;
+				return len + n;
+			};
+		}
+		if (typeof ap.reverse !== 'function') {
+			ap.reverse = function () {
+				const len = this.length >>> 0;
+				let l = 0;
+				let r = len - 1;
+				while (l < r) {
+					const hasL = l in this;
+					const hasR = r in this;
+					const vl = this[l];
+					const vr = this[r];
+					if (hasR) this[l] = vr;
+					else delete this[l];
+					if (hasL) this[r] = vl;
+					else delete this[r];
+					l++;
+					r--;
+				}
+				return this;
+			};
+		}
+		if (typeof ap.sort !== 'function') {
+			ap.sort = function (cmp) {
+				const len = this.length >>> 0;
+				const cmpFn =
+					typeof cmp === 'function'
+						? cmp
+						: (a, b) => {
+								const sa = String(a);
+								const sb = String(b);
+								return sa < sb ? -1 : sa > sb ? 1 : 0;
+							};
+				for (let i = 1; i < len; i++) {
+					const cur = this[i];
+					let j = i - 1;
+					while (j >= 0 && cmpFn(this[j], cur) > 0) {
+						this[j + 1] = this[j];
+						j--;
+					}
+					this[j + 1] = cur;
+				}
+				return this;
+			};
+		}
+		if (typeof ap.fill !== 'function') {
+			ap.fill = function (val, start, end) {
+				const len = this.length >>> 0;
+				let s = start === undefined ? 0 : Math.trunc(start);
+				if (s < 0) s = Math.max(len + s, 0);
+				else if (s > len) s = len;
+				let e = end === undefined ? len : Math.trunc(end);
+				if (e < 0) e = Math.max(len + e, 0);
+				else if (e > len) e = len;
+				for (let i = s; i < e; i++) this[i] = val;
+				return this;
+			};
+		}
+		if (typeof ap.flat !== 'function') {
+			ap.flat = function (depth) {
+				const d = depth === undefined ? 1 : Math.trunc(depth);
+				const out = [];
+				let k = 0;
+				const flatten = (arr, rem) => {
+					const len = arr.length >>> 0;
+					for (let i = 0; i < len; i++) {
+						if (!(i in arr)) continue;
+						const v = arr[i];
+						if (rem > 0 && Array.isArray(v)) flatten(v, rem - 1);
+						else out[k++] = v;
+					}
+				};
+				flatten(this, d);
+				out.length = k;
+				return out;
+			};
+		}
+		if (typeof ap.flatMap !== 'function') {
+			ap.flatMap = function (fn, thisArg) {
+				const len = this.length >>> 0;
+				const out = [];
+				let k = 0;
+				for (let i = 0; i < len; i++) {
+					if (!(i in this)) continue;
+					const v = fn.call(thisArg, this[i], i, this);
+					if (Array.isArray(v)) {
+						const vlen = v.length >>> 0;
+						for (let j = 0; j < vlen; j++) {
+							if (j in v) out[k++] = v[j];
+						}
+					} else {
+						out[k++] = v;
+					}
+				}
+				out.length = k;
+				return out;
+			};
+		}
+		if (typeof ap.at !== 'function') {
+			ap.at = function (idx) {
+				const len = this.length >>> 0;
+				let i = idx ? Math.trunc(idx) : 0;
+				if (i < 0) i = len + i;
+				return i < 0 || i >= len ? undefined : this[i];
+			};
+		}
+		if (typeof ap.entries !== 'function') {
+			ap.entries = function () {
+				const self = this;
+				let i = 0;
+				return {
+					next() {
+						const len = self.length >>> 0;
+						if (i < len) return { value: [i, self[i++]], done: false };
+						return { value: undefined, done: true };
+					},
+					[Symbol.iterator]() {
+						return this;
+					},
+				};
+			};
+		}
+		if (typeof ap.keys !== 'function') {
+			ap.keys = function () {
+				const self = this;
+				let i = 0;
+				return {
+					next() {
+						const len = self.length >>> 0;
+						if (i < len) return { value: i++, done: false };
+						return { value: undefined, done: true };
+					},
+					[Symbol.iterator]() {
+						return this;
+					},
+				};
+			};
+		}
+		if (typeof ap.values !== 'function') {
+			ap.values = function () {
+				const self = this;
+				let i = 0;
+				return {
+					next() {
+						const len = self.length >>> 0;
+						if (i < len) return { value: self[i++], done: false };
+						return { value: undefined, done: true };
+					},
+					[Symbol.iterator]() {
+						return this;
+					},
+				};
+			};
+		}
+	}
+	if (typeof Promise !== 'undefined' && Promise.prototype) {
+		// js2wasm fast-paths direct `.then`/`.catch`/`.finally` method calls on HEAP_TAG_PROMISE
+		// (compiler.rs:15421), so defining them on Promise.prototype lets `typeof p.then === 'function'`
+		// and `Promise.prototype.then.call(p, ...)` work without recursion.
+		const pp = Promise.prototype;
+		if (typeof pp.then !== 'function') {
+			pp.then = function (onFulfilled, onRejected) {
+				return this.then(onFulfilled, onRejected);
+			};
+		}
+		if (typeof pp.catch !== 'function') {
+			pp.catch = function (onRejected) {
+				return this.catch(onRejected);
+			};
+		}
+		if (typeof pp.finally !== 'function') {
+			pp.finally = function (onFinally) {
+				return this.finally(onFinally);
+			};
+		}
+	}
+	if (typeof String !== 'undefined' && String.prototype) {
+		const stp = String.prototype;
+		if (typeof stp.replace !== 'function') {
+			stp.replace = function (search, repl) {
+				return String(this).replace(search, repl);
+			};
+		}
+		if (typeof stp.slice !== 'function') {
+			stp.slice = function (start, end) {
+				return String(this).slice(start, end);
+			};
+		}
+		if (typeof stp.split !== 'function') {
+			stp.split = function (sep, limit) {
+				return String(this).split(sep, limit);
+			};
+		}
+		if (typeof stp.indexOf !== 'function') {
+			stp.indexOf = function (sub, pos) {
+				return String(this).indexOf(sub, pos);
+			};
+		}
+		if (typeof stp.charCodeAt !== 'function') {
+			stp.charCodeAt = function (idx) {
+				return String(this).charCodeAt(idx);
+			};
+		}
+		if (typeof stp.toLowerCase !== 'function') {
+			stp.toLowerCase = function () {
+				return String(this).toLowerCase();
+			};
+		}
+		if (typeof stp.toUpperCase !== 'function') {
+			stp.toUpperCase = function () {
+				return String(this).toUpperCase();
+			};
+		}
+		if (typeof stp.trim !== 'function') {
+			stp.trim = function () {
+				return String(this).trim();
+			};
+		}
+		if (typeof stp.trimStart !== 'function') {
+			stp.trimStart = function () {
+				return String(this).trimStart();
+			};
+		}
+		if (typeof stp.trimEnd !== 'function') {
+			stp.trimEnd = function () {
+				return String(this).trimEnd();
+			};
+		}
+		if (typeof stp.startsWith !== 'function') {
+			stp.startsWith = function (search, pos) {
+				return String(this).startsWith(search, pos);
+			};
+		}
+		if (typeof stp.endsWith !== 'function') {
+			stp.endsWith = function (search, end) {
+				return String(this).endsWith(search, end);
+			};
+		}
+		if (typeof stp.includes !== 'function') {
+			stp.includes = function (search, pos) {
+				return String(this).includes(search, pos);
+			};
+		}
+		if (typeof stp.lastIndexOf !== 'function') {
+			stp.lastIndexOf = function (search, pos) {
+				return String(this).lastIndexOf(search, pos);
+			};
+		}
+		if (typeof stp.substring !== 'function') {
+			stp.substring = function (start, end) {
+				return String(this).substring(start, end);
+			};
+		}
+		if (typeof stp.substr !== 'function') {
+			stp.substr = function (start, len) {
+				return String(this).substr(start, len);
+			};
+		}
+		if (typeof stp.replaceAll !== 'function') {
+			stp.replaceAll = function (search, repl) {
+				return String(this).replaceAll(search, repl);
+			};
+		}
+		if (typeof stp.match !== 'function') {
+			stp.match = function (re) {
+				return String(this).match(re);
+			};
+		}
+		if (typeof stp.search !== 'function') {
+			stp.search = function (re) {
+				return String(this).search(re);
+			};
+		}
+		if (typeof stp.charAt !== 'function') {
+			stp.charAt = function (idx) {
+				return String(this).charAt(idx);
+			};
+		}
+		if (typeof stp.codePointAt !== 'function') {
+			stp.codePointAt = function (idx) {
+				return String(this).codePointAt(idx);
+			};
+		}
+		if (typeof stp.padStart !== 'function') {
+			stp.padStart = function (len, fill) {
+				return String(this).padStart(len, fill);
+			};
+		}
+		if (typeof stp.padEnd !== 'function') {
+			stp.padEnd = function (len, fill) {
+				return String(this).padEnd(len, fill);
+			};
+		}
+		if (typeof stp.repeat !== 'function') {
+			stp.repeat = function (count) {
+				return String(this).repeat(count);
+			};
+		}
+		if (typeof stp.concat !== 'function') {
+			stp.concat = function (...args) {
+				let out = String(this);
+				for (let i = 0; i < args.length; i++) out += String(args[i]);
+				return out;
+			};
+		}
+		if (typeof stp.at !== 'function') {
+			stp.at = function (idx) {
+				return String(this).at(idx);
+			};
+		}
+	}
+	if (typeof Object !== 'undefined' && Object.prototype) {
+		const op = Object.prototype;
+		if (typeof op.isPrototypeOf !== 'function') {
+			op.isPrototypeOf = function (v) {
+				if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+					return false;
+				}
+				let p = Object.getPrototypeOf(v);
+				while (p !== null && p !== undefined) {
+					if (p === this) return true;
+					p = Object.getPrototypeOf(p);
+				}
+				return false;
+			};
+		}
+	}
+	if (typeof RegExp !== 'undefined' && RegExp.prototype) {
+		const rp = RegExp.prototype;
+		if (typeof rp.exec !== 'function') {
+			rp.exec = function (str) {
+				return this.exec(str);
+			};
+		}
+		if (typeof rp.test !== 'function') {
+			rp.test = function (str) {
+				return this.test(str);
+			};
+		}
+	}
+
 	/* ---- Worker global scope identity so vdomWorker.js auto-attaches ---- */
 	class WorkerGlobalScope {}
 	class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
@@ -53,6 +716,19 @@
 			return new Promise((resolve) => resolve(fn(...args)));
 		};
 	}
+	if (typeof Object.getOwnPropertyDescriptors !== 'function') {
+		Object.getOwnPropertyDescriptors = function (obj) {
+			const out = {};
+			if (obj === null || obj === undefined) return out;
+			const names = Object.getOwnPropertyNames(obj);
+			for (let i = 0; i < names.length; i++) {
+				const k = names[i];
+				const d = Object.getOwnPropertyDescriptor(obj, k);
+				if (d !== undefined) out[k] = d;
+			}
+			return out;
+		};
+	}
 	if (typeof Object.groupBy !== 'function') {
 		Object.groupBy = function (items, cb) {
 			const out = Object.create(null);
@@ -80,6 +756,122 @@
 			}
 			return out;
 		};
+	}
+	/* ---- Sync globalThis.Symbol well-known keys with js2wasm bare Symbol.* ---- */
+	if (typeof g.Symbol !== 'function') {
+		let symSeq = 0;
+		g.Symbol = function Symbol(desc) {
+			return `@@sym_${desc === undefined ? '' : String(desc)}_${++symSeq}`;
+		};
+	}
+	// Bare Symbol.iterator / asyncIterator / hasInstance compile to "@@*" in js2wasm;
+	// compartment-lowered scripts read __g.Symbol.iterator, so align them unconditionally.
+	g.Symbol.iterator = Symbol.iterator;
+	g.Symbol.asyncIterator = Symbol.asyncIterator;
+	g.Symbol.hasInstance = Symbol.hasInstance;
+	if (!g.Symbol.toStringTag) g.Symbol.toStringTag = '@@toStringTag';
+	if (!g.Symbol.toPrimitive) g.Symbol.toPrimitive = '@@toPrimitive';
+	if (!g.Symbol.species) g.Symbol.species = '@@species';
+	if (!g.Symbol.isConcatSpreadable) g.Symbol.isConcatSpreadable = '@@isConcatSpreadable';
+	if (!g.Symbol.unscopables) g.Symbol.unscopables = '@@unscopables';
+	if (!g.Symbol.match) g.Symbol.match = '@@match';
+	if (!g.Symbol.replace) g.Symbol.replace = '@@replace';
+	if (!g.Symbol.search) g.Symbol.search = '@@search';
+	if (!g.Symbol.split) g.Symbol.split = '@@split';
+
+	/* ---- Standard [Symbol.iterator] polyfills for js2wasm ---- */
+	function makeArrayIterator(arr) {
+		let idx = 0;
+		let closed = false;
+		return {
+			next() {
+				if (closed || idx >= arr.length) {
+					closed = true;
+					return { value: undefined, done: true };
+				}
+				const value = arr[idx++];
+				return { value, done: false };
+			},
+			return() {
+				closed = true;
+				return { value: undefined, done: true };
+			},
+			[Symbol.iterator]() {
+				return this;
+			},
+		};
+	}
+	if (typeof Array.prototype[Symbol.iterator] !== 'function') {
+		Array.prototype[Symbol.iterator] = function () {
+			return makeArrayIterator(this);
+		};
+	}
+	if (typeof Array.prototype.values !== 'function') {
+		Array.prototype.values = Array.prototype[Symbol.iterator];
+	}
+	if (typeof String.prototype[Symbol.iterator] !== 'function') {
+		String.prototype[Symbol.iterator] = function () {
+			const s = String(this);
+			let idx = 0;
+			let closed = false;
+			return {
+				next() {
+					if (closed || idx >= s.length) {
+						closed = true;
+						return { value: undefined, done: true };
+					}
+					const c1 = s.charCodeAt(idx);
+					let end = idx + 1;
+					if (c1 >= 0xd800 && c1 <= 0xdbff && idx + 1 < s.length) {
+						const c2 = s.charCodeAt(idx + 1);
+						if (c2 >= 0xdc00 && c2 <= 0xdfff) end = idx + 2;
+					}
+					const value = s.slice(idx, end);
+					idx = end;
+					return { value, done: false };
+				},
+				return() {
+					closed = true;
+					return { value: undefined, done: true };
+				},
+				[Symbol.iterator]() {
+					return this;
+				},
+			};
+		};
+	}
+	if (typeof Map.prototype[Symbol.iterator] !== 'function') {
+		Map.prototype[Symbol.iterator] = function () {
+			const pairs = [];
+			this.forEach((v, k) => pairs.push([k, v]));
+			return makeArrayIterator(pairs);
+		};
+	}
+	if (typeof Set.prototype[Symbol.iterator] !== 'function') {
+		Set.prototype[Symbol.iterator] = function () {
+			const vals = [];
+			this.forEach((v) => vals.push(v));
+			return makeArrayIterator(vals);
+		};
+	}
+	for (const Ctor of [
+		typeof Int8Array === 'function' ? Int8Array : null,
+		typeof Uint8Array === 'function' ? Uint8Array : null,
+		typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null,
+		typeof Int16Array === 'function' ? Int16Array : null,
+		typeof Uint16Array === 'function' ? Uint16Array : null,
+		typeof Int32Array === 'function' ? Int32Array : null,
+		typeof Uint32Array === 'function' ? Uint32Array : null,
+		typeof Float32Array === 'function' ? Float32Array : null,
+		typeof Float64Array === 'function' ? Float64Array : null,
+		typeof BigInt64Array === 'function' ? BigInt64Array : null,
+		typeof BigUint64Array === 'function' ? BigUint64Array : null,
+	]) {
+		if (Ctor && Ctor.prototype && typeof Ctor.prototype[Symbol.iterator] !== 'function') {
+			Ctor.prototype[Symbol.iterator] = function () {
+				return makeArrayIterator(this);
+			};
+		}
 	}
 	if (typeof RegExp.escape !== 'function') {
 		RegExp.escape = function (s) {
@@ -168,21 +960,44 @@
 	/* ---- Timers ---- */
 	let nextTimerId = 1;
 	const timerCbs = new Map();
+	g.__rw_active_timer_info = '';
 	g.__rw_on_timer = (id) => {
 		const entry = timerCbs.get(id);
 		if (!entry) return;
-		if (!entry.repeat) timerCbs.delete(id);
+		if (!entry.repeat) {
+			timerCbs.delete(id);
+		} else {
+			__rw_set_timer(id, entry.ms, true);
+		}
+		const t0 = __rw_now_ms();
+		const fnName = entry.fn && entry.fn.name ? entry.fn.name : '';
+		g.__rw_active_timer_info = 'id=' + id + ' ms=' + entry.ms + ' name=' + fnName + ' argc=' + entry.args.length + ' fn=' + String(entry.fn).slice(0, 180);
 		try {
 			entry.fn(...entry.args);
 		} catch (err) {
-			__rw_log(3, `[timer] ${err && err.stack ? err.stack : err}`);
+			const dtErr = __rw_now_ms() - t0;
+			const errText =
+				err && err.stack
+					? err.stack
+					: err && (err.name || err.message)
+						? (err.name || 'Error') + ': ' + (err.message || '')
+						: String(err);
+			__rw_log(
+				3,
+				`[timer] ${g.__rw_active_timer_info} dt=${dtErr}ms err=${errText}`,
+			);
+		}
+		const dt = __rw_now_ms() - t0;
+		if (dt > 1000) {
+			__rw_log(2, `[timer-slow] ${g.__rw_active_timer_info} took ${dt}ms`);
 		}
 	};
 	g.setTimeout = (fn, delay = 0, ...args) => {
 		const id = nextTimerId++;
+		const ms = Math.max(0, Number(delay) || 0);
 		const cb = typeof fn === 'function' ? fn : () => {};
-		timerCbs.set(id, { fn: cb, args, repeat: false });
-		__rw_set_timer(id, Math.max(0, Number(delay) || 0), false);
+		timerCbs.set(id, { fn: cb, args, repeat: false, ms: 0 });
+		__rw_set_timer(id, ms, false);
 		return id;
 	};
 	g.clearTimeout = (id) => {
@@ -193,7 +1008,7 @@
 		const id = nextTimerId++;
 		const cb = typeof fn === 'function' ? fn : () => {};
 		const ms = Math.max(1, Number(delay) || 1);
-		timerCbs.set(id, { fn: cb, args, repeat: true });
+		timerCbs.set(id, { fn: cb, args, repeat: true, ms });
 		__rw_set_timer(id, ms, true);
 		return id;
 	};
@@ -263,6 +1078,12 @@
 			return arr;
 		},
 		randomUUID() {
+			if (typeof g.__rw_call_n === 'function') {
+				try {
+					const fast = g.__rw_call_n('__rw_random_uuid', []);
+					if (typeof fast === 'string' && fast.length === 36) return fast;
+				} catch {}
+			}
 			const b = new Uint8Array(16);
 			fillRandomBytes(b);
 			b[6] = (b[6] & 0x0f) | 0x40;
@@ -272,11 +1093,18 @@
 		},
 	};
 
-	/* ---- Base64 ---- */
+	/* ---- Base64 (native C11 rw_webapi.c hook with JS fallback) ---- */
 	const B64 =
 		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const hasNativeB64 = typeof g.__rw_call_n === 'function';
 	g.btoa = (str) => {
 		const s = String(str);
+		if (hasNativeB64) {
+			try {
+				const fast = g.__rw_call_n('__rw_btoa', [s]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+		}
 		let out = '';
 		for (let i = 0; i < s.length; i += 3) {
 			const a = s.charCodeAt(i);
@@ -290,13 +1118,20 @@
 		return out;
 	};
 	g.atob = (str) => {
-		const s = String(str).replace(/[\t\n\f\r ]+/g, '');
+		const s = String(str);
+		if (hasNativeB64) {
+			try {
+				const fast = g.__rw_call_n('__rw_atob', [s]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+		}
+		const clean = s.replace(/[\t\n\f\r ]+/g, '');
 		let out = '';
-		for (let i = 0; i < s.length; i += 4) {
-			const a = B64.indexOf(s[i]);
-			const b = B64.indexOf(s[i + 1]);
-			const c = s[i + 2] === '=' ? -1 : B64.indexOf(s[i + 2]);
-			const d = s[i + 3] === '=' ? -1 : B64.indexOf(s[i + 3]);
+		for (let i = 0; i < clean.length; i += 4) {
+			const a = B64.indexOf(clean[i]);
+			const b = B64.indexOf(clean[i + 1]);
+			const c = clean[i + 2] === '=' ? -1 : B64.indexOf(clean[i + 2]);
+			const d = clean[i + 3] === '=' ? -1 : B64.indexOf(clean[i + 3]);
 			const n =
 				(a << 18) | (b << 12) | ((c > 0 ? c : 0) << 6) | (d > 0 ? d : 0);
 			out += String.fromCharCode((n >> 16) & 255);
@@ -305,6 +1140,110 @@
 		}
 		return out;
 	};
+	/* Expose native ScopedCSS (sr_style.c) & compartmentLowerer hooks when host provides __rw_call_n. */
+	if (typeof g.__rw_call_n === 'function') {
+		g.__rw_css_parse_stats = (css) => {
+			try {
+				return g.__rw_call_n('__rw_css_parse_stats', [String(css ?? '')]);
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_compartment_lower = (src, url) => {
+			try {
+				return g.__rw_call_n('__rw_compartment_lower', [
+					String(src ?? ''),
+					String(url ?? ''),
+				]);
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_vdom_tokenize_html = (html) => {
+			try {
+				const arr = g.__rw_call_n('__rw_vdom_tokenize_html', [
+					String(html ?? ''),
+				]);
+				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_vdom_lz4_compress = (input) => {
+			try {
+				const bytes =
+					input instanceof Uint8Array
+						? Array.from(input)
+						: Array.isArray(input)
+							? input
+							: null;
+				if (!bytes) return null;
+				const arr = g.__rw_call_n('__rw_vdom_lz4_compress', [bytes]);
+				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_vdom_lz4_decompress = (input, maxOutputBytes) => {
+			try {
+				const bytes =
+					input instanceof Uint8Array
+						? Array.from(input)
+						: Array.isArray(input)
+							? input
+							: null;
+				if (!bytes) return null;
+				const maxOut =
+					typeof maxOutputBytes === 'number' && maxOutputBytes >= 0
+						? maxOutputBytes
+						: 32 * 1024 * 1024;
+				const arr = g.__rw_call_n('__rw_vdom_lz4_decompress', [bytes, maxOut]);
+				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_scoped_css_scope = (req) => {
+			try {
+				const bytes =
+					req instanceof Uint8Array
+						? Array.from(req)
+						: Array.isArray(req)
+							? req
+							: null;
+				if (!bytes) return null;
+				const arr = g.__rw_call_n('__rw_scoped_css_scope', [bytes]);
+				return Array.isArray(arr) ? new Uint8Array(arr) : null;
+			} catch {
+				return null;
+			}
+		};
+		g.__rw_scoped_css_eval_media = (
+			query,
+			width,
+			height,
+			dpr,
+			darkMode,
+			reducedMotion,
+			pointerCoarse,
+			hoverNone,
+		) => {
+			try {
+				return g.__rw_call_n('__rw_scoped_css_eval_media', [
+					String(query ?? ''),
+					Number(width ?? 1280),
+					Number(height ?? 720),
+					Number(dpr ?? 1),
+					darkMode ? 1 : 0,
+					reducedMotion ? 1 : 0,
+					pointerCoarse ? 1 : 0,
+					hoverNone ? 1 : 0,
+				]);
+			} catch {
+				return null;
+			}
+		};
+	}
 
 	/* ---- UTF-8 TextEncoder / TextDecoder ---- */
 	g.TextEncoder = class TextEncoder {
@@ -418,6 +1357,12 @@
 		}
 		return null;
 	}
+	let hasNativeUtf8Decode = false;
+	try {
+		hasNativeUtf8Decode = __rw_utf8_decode(new Uint8Array(0), 0) === '';
+	} catch {
+		hasNativeUtf8Decode = false;
+	}
 	g.TextDecoder = class TextDecoder {
 		constructor(label, options) {
 			const rawLabel = label === undefined ? 'utf-8' : label;
@@ -466,6 +1411,16 @@
 				let s = '';
 				for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
 				return s;
+			}
+			if (hasNativeUtf8Decode) {
+				const flags = (this.ignoreBOM ? 1 : 0) | (this.fatal ? 2 : 0);
+				const fast = __rw_utf8_decode(u8, flags);
+				if (fast === null) {
+					throw new TypeError(
+						'The encoded data was not valid for encoding utf-8',
+					);
+				}
+				if (typeof fast === 'string') return fast;
 			}
 			let out = '';
 			let i = 0;
@@ -556,8 +1511,22 @@
 	if (typeof g.DOMException !== 'function') {
 		g.DOMException = class DOMException extends Error {
 			constructor(message = '', name = 'Error') {
-				super(message);
-				this.name = name;
+				const msg = message === undefined ? '' : String(message);
+				super(msg);
+				this.name = name === undefined ? 'Error' : String(name);
+				if (this.message === undefined) this.message = msg;
+				if (!('stack' in this)) {
+					try {
+						const _e = new Error(msg);
+						_e.name = 'DOMException';
+						this.stack =
+							typeof _e.stack === 'string'
+								? _e.stack
+								: 'DOMException: ' + msg;
+					} catch (_err) {
+						this.stack = 'DOMException: ' + msg;
+					}
+				}
 			}
 		};
 	}
@@ -590,6 +1559,56 @@
 					reason ?? new DOMException('Aborted', 'AbortError');
 				for (const fn of this.signal._ls.slice()) fn({ type: 'abort' });
 			}
+		};
+	}
+
+	/* ---- Expose URI and global numeric helpers on globalThis for interp.rs and dynamic reads ---- */
+	if (typeof g.Proxy !== 'function') {
+		g.Proxy = function (target, handler) {
+			return new Proxy(target, handler);
+		};
+		g.Proxy.revocable = function (target, handler) {
+			return { proxy: new Proxy(target, handler), revoke: function () {} };
+		};
+	}
+	if (typeof g.encodeURI !== 'function') {
+		g.encodeURI = function (str) {
+			return encodeURI(str);
+		};
+	}
+	if (typeof g.decodeURI !== 'function') {
+		g.decodeURI = function (str) {
+			return decodeURI(str);
+		};
+	}
+	if (typeof g.encodeURIComponent !== 'function') {
+		g.encodeURIComponent = function (str) {
+			return encodeURIComponent(str);
+		};
+	}
+	if (typeof g.decodeURIComponent !== 'function') {
+		g.decodeURIComponent = function (str) {
+			return decodeURIComponent(str);
+		};
+	}
+	if (typeof g.isNaN !== 'function') {
+		g.isNaN = function (v) {
+			return isNaN(v);
+		};
+	}
+	if (typeof g.isFinite !== 'function') {
+		g.isFinite = function (v) {
+			return isFinite(v);
+		};
+	}
+	if (typeof g.parseInt !== 'function') {
+		g.parseInt = function (s, r) {
+			return r === undefined ? parseInt(s) : parseInt(s, r);
+		};
+	}
+	if (typeof g.parseFloat !== 'function') {
+		g.parseFloat = function (s) {
+			return parseFloat(s);
 		};
 	}
 
@@ -645,6 +1664,46 @@
 				for (let j = 0; j < encB.length; j++) bytes.push(encB[j]);
 			}
 			return new g.TextDecoder('utf-8').decode(new Uint8Array(bytes));
+		};
+	}
+
+	/* ---- Native C11 RFC 3986 URI codec fast paths with JS fallback ---- */
+	if (typeof g.__rw_call_n === 'function') {
+		const prevEncComp = g.encodeURIComponent;
+		const prevDecComp = g.decodeURIComponent;
+		const prevEncURI = g.encodeURI;
+		const prevDecURI = g.decodeURI;
+		g.encodeURIComponent = function encodeURIComponent(str) {
+			const s = String(str);
+			try {
+				const fast = g.__rw_call_n('__rw_uri_encode', [s, 1]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+			return prevEncComp(s);
+		};
+		g.decodeURIComponent = function decodeURIComponent(str) {
+			const s = String(str);
+			try {
+				const fast = g.__rw_call_n('__rw_uri_decode', [s, 1]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+			return prevDecComp(s);
+		};
+		g.encodeURI = function encodeURI(str) {
+			const s = String(str);
+			try {
+				const fast = g.__rw_call_n('__rw_uri_encode', [s, 0]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+			return prevEncURI(s);
+		};
+		g.decodeURI = function decodeURI(str) {
+			const s = String(str);
+			try {
+				const fast = g.__rw_call_n('__rw_uri_decode', [s, 0]);
+				if (typeof fast === 'string') return fast;
+			} catch {}
+			return prevDecURI(s);
 		};
 	}
 
@@ -816,6 +1875,35 @@
 			this._parse(input, base);
 		}
 		_parse(input, base) {
+			if (typeof g.__rw_call_n === 'function') {
+				try {
+					const baseStr =
+						base === undefined
+							? ''
+							: base instanceof URL
+								? base.href
+								: String(base);
+					const parsed = g.__rw_call_n(
+						'__rw_url_parse',
+						base === undefined ? [String(input)] : [String(input), baseStr],
+					);
+					if (parsed && typeof parsed === 'object' && typeof parsed.href === 'string') {
+						this.protocol = parsed.protocol;
+						this.username = parsed.username;
+						this.password = parsed.password;
+						this.hostname = parsed.hostname;
+						this.port = parsed.port;
+						this.host = parsed.host;
+						this.pathname = parsed.pathname || '/';
+						this._search = parsed.search || '';
+						this.hash = parsed.hash || '';
+						this.origin = parsed.origin;
+						this.searchParams = new URLSearchParams(this._search);
+						this.searchParams._url = this;
+						return;
+					}
+				} catch {}
+			}
 			let s = String(input).trim();
 			const mAbs = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(\/\/)?/);
 			let proto,
@@ -1046,7 +2134,7 @@
 	const dec = new TextDecoder();
 	const enc = new TextEncoder();
 	let activeUserAgent =
-		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 	let activeOriginUrl = '';
 
 	class Response {
@@ -1075,38 +2163,91 @@
 						? Object.entries(opts.headers)
 						: [];
 			this.headers = new Headers(this._rawHeaders);
-			this._body =
-				body instanceof Uint8Array
-					? body
-					: Array.isArray(body)
-						? new Uint8Array(body)
-						: body instanceof ArrayBuffer
+			this._bodyId =
+				typeof opts._bodyId === 'number' && opts._bodyId > 0 ? opts._bodyId : 0;
+			this._bodyRaw =
+				this._bodyId > 0
+					? null
+					: body instanceof Uint8Array
+						? body
+						: Array.isArray(body)
 							? new Uint8Array(body)
-							: ArrayBuffer.isView(body)
-								? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-								: isArrayLikeByteView(body)
-									? toArrayLikeU8(body)
-									: typeof g.Blob === 'function' && body instanceof g.Blob
-										? body._u8.slice()
-										: body === null || body === undefined
-											? new Uint8Array(0)
-											: enc.encode(String(body));
+							: body instanceof ArrayBuffer
+								? new Uint8Array(body)
+								: ArrayBuffer.isView(body)
+									? new Uint8Array(
+											body.buffer,
+											body.byteOffset,
+											body.byteLength,
+										)
+									: isArrayLikeByteView(body)
+										? toArrayLikeU8(body)
+										: typeof g.Blob === 'function' && body instanceof g.Blob
+											? body._u8.slice()
+											: body === null || body === undefined
+												? new Uint8Array(0)
+												: enc.encode(String(body));
+		}
+		get _body() {
+			if (this._bodyId > 0) {
+				const id = this._bodyId;
+				this._bodyId = 0;
+				const u8 = __rw_take_staged_bytes(id);
+				this._bodyRaw = u8 || new Uint8Array(0);
+			}
+			return this._bodyRaw;
+		}
+		set _body(val) {
+			this._bodyId = 0;
+			this._bodyRaw = val;
 		}
 		_consumeBody() {
 			if (this._bodyUsed) {
 				throw new TypeError('Body has already been consumed.');
 			}
 			this._bodyUsed = true;
-			return this._body;
+			if (this._bodyId > 0) {
+				const id = this._bodyId;
+				this._bodyId = 0;
+				const u8 = __rw_take_staged_bytes(id);
+				return u8 || new Uint8Array(0);
+			}
+			return this._bodyRaw;
+		}
+		_consumeArrayBuffer() {
+			if (this._bodyUsed) {
+				throw new TypeError('Body has already been consumed.');
+			}
+			this._bodyUsed = true;
+			if (this._bodyId > 0) {
+				const id = this._bodyId;
+				this._bodyId = 0;
+				const u8 = __rw_take_staged_bytes(id);
+				return u8 ? u8.buffer : new ArrayBuffer(0);
+			}
+			return this._bodyRaw.slice().buffer;
+		}
+		_consumeText() {
+			if (this._bodyUsed) {
+				throw new TypeError('Body has already been consumed.');
+			}
+			this._bodyUsed = true;
+			if (this._bodyId > 0) {
+				const id = this._bodyId;
+				this._bodyId = 0;
+				const txt = __rw_take_staged_text(id);
+				return typeof txt === 'string' ? txt : '';
+			}
+			return dec.decode(this._bodyRaw);
 		}
 		async arrayBuffer() {
-			return this._consumeBody().slice().buffer;
+			return this._consumeArrayBuffer();
 		}
 		async text() {
-			return dec.decode(this._consumeBody());
+			return this._consumeText();
 		}
 		async json() {
-			return JSON.parse(dec.decode(this._consumeBody()));
+			return JSON.parse(this._consumeText());
 		}
 		clone() {
 			if (this._bodyUsed) {
@@ -1114,7 +2255,17 @@
 					'Cannot clone a Response whose body has already been used.',
 				);
 			}
-			return new Response(this._body.slice(), {
+			if (this._bodyId > 0) {
+				const clonedId = __rw_clone_staged_bytes(this._bodyId);
+				return new Response(null, {
+					status: this.status,
+					statusText: this.statusText,
+					url: this.url,
+					headers: this._rawHeaders,
+					_bodyId: clonedId,
+				});
+			}
+			return new Response(this._bodyRaw.slice(), {
 				status: this.status,
 				statusText: this.statusText,
 				url: this.url,
@@ -1399,14 +2550,33 @@
 	const pendingFetches = new Map();
 	g.__rw_on_fetch_done = (reqId, res) => {
 		const p = pendingFetches.get(reqId);
-		if (!p) return;
+		const bodyId =
+			res && typeof res.bodyId === 'number' && res.bodyId > 0 ? res.bodyId : 0;
+		if (!p) {
+			if (bodyId > 0) __rw_drop_staged_bytes(bodyId);
+			return;
+		}
 		pendingFetches.delete(reqId);
 		if (!res || !res.ok) {
+			if (bodyId > 0) __rw_drop_staged_bytes(bodyId);
 			p.reject(new TypeError(res?.error || 'Network fetch failed'));
 			return;
 		}
 		const finalUrl = res.url || p.url;
-		const body = stripYouTubePlayerAds(res.body, finalUrl);
+		if (bodyId > 0 && !(adblockActive && isYouTubePlayerUrl(finalUrl))) {
+			const resp = new Response(null, {
+				status: res.status || 200,
+				statusText: res.statusText || '',
+				url: finalUrl,
+				headers: res.headers || [],
+				_bodyId: bodyId,
+			});
+			persistResponseCookies(finalUrl, resp);
+			p.resolve(resp);
+			return;
+		}
+		const rawBody = bodyId > 0 ? __rw_take_staged_text(bodyId) : res.body;
+		const body = stripYouTubePlayerAds(rawBody, finalUrl);
 		const resp = new Response(body, {
 			status: res.status || 200,
 			statusText: res.statusText || '',
@@ -1715,20 +2885,102 @@
 		return buf;
 	}
 
+	function lz4DecompressBlock(src, rawLen) {
+		const dst = new Uint8Array(rawLen >>> 0);
+		let s = 0;
+		let d = 0;
+		const srcEnd = src.length;
+		while (s < srcEnd) {
+			const token = src[s++];
+			let litLen = token >>> 4;
+			if (litLen === 15) {
+				let extra = 255;
+				while (extra === 255 && s < srcEnd) {
+					extra = src[s++];
+					litLen += extra;
+				}
+			}
+			if (s + litLen > srcEnd || d + litLen > dst.length) return null;
+			dst.set(src.subarray(s, s + litLen), d);
+			s += litLen;
+			d += litLen;
+			if (s >= srcEnd) break;
+			if (s + 2 > srcEnd) return null;
+			const offset = src[s] | (src[s + 1] << 8);
+			s += 2;
+			if (offset === 0 || offset > d) return null;
+			let matchLen = (token & 0x0f) + 4;
+			if ((token & 0x0f) === 15) {
+				let extra = 255;
+				while (extra === 255 && s < srcEnd) {
+					extra = src[s++];
+					matchLen += extra;
+				}
+			}
+			if (d + matchLen > dst.length) return null;
+			for (let i = 0; i < matchLen; i++) {
+				dst[d] = dst[d - offset];
+				d++;
+			}
+		}
+		return d === dst.length ? dst : null;
+	}
+
+	function dumpStorageOrigin(origin, isSess) {
+		try {
+			if (typeof __rw_storage_keys === 'function') {
+				const rawKeys = __rw_storage_keys(origin, isSess);
+				const keys =
+					typeof rawKeys === 'string'
+						? JSON.parse(rawKeys)
+						: Array.isArray(rawKeys)
+							? rawKeys
+							: [];
+				if (!Array.isArray(keys) || keys.length === 0) return undefined;
+				const out = {};
+				for (let i = 0; i < keys.length; i++) {
+					const k = String(keys[i]);
+					const v = __rw_storage_get(origin, k, isSess);
+					if (typeof v === 'string') out[k] = v;
+				}
+				return Object.keys(out).length > 0 ? out : undefined;
+			}
+			const raw = __rw_storage_get(origin, isSess);
+			if (raw) {
+				const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+				if (parsed && typeof parsed === 'object') return parsed;
+			}
+		} catch {
+			// Ignore storage dump error.
+		}
+		return undefined;
+	}
+
 	function decodeWire(u8) {
 		if (!u8 || u8.length < 12) return null;
 		if (isArrayLikeByteView(u8) && !(u8.buffer instanceof ArrayBuffer)) {
 			u8 = toArrayLikeU8(u8);
 		}
 		if (u8[0] !== WIRE_MAGIC_0 || u8[1] !== WIRE_MAGIC_1) return null;
-		const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+		let dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
 		const flags = u8[3];
 		const opcode = u8[4];
 		const seq = dv.getUint16(6, true);
 		const rawLen = dv.getUint32(8, true);
-		if (flags & WIRE_FLAG_LZ4)
-			return { opcode, seq, flags, payload: undefined };
 		let payload = undefined;
+		if (flags & WIRE_FLAG_LZ4) {
+			if (rawLen === 0) return { opcode, seq, flags, payload };
+			const inflated = lz4DecompressBlock(u8.subarray(12), rawLen);
+			if (!inflated) return { opcode, seq, flags, payload: undefined };
+			dv = new DataView(
+				inflated.buffer,
+				inflated.byteOffset,
+				inflated.byteLength,
+			);
+			const st = { o: 0 };
+			payload = decodeVal(inflated, dv, st, []);
+			return { opcode, seq, flags, payload };
+		}
 		if (rawLen > 0 && 12 + rawLen <= u8.length) {
 			const st = { o: 12 };
 			payload = decodeVal(u8, dv, st, []);
@@ -1749,34 +3001,60 @@
 			if (isArrayLikeByteView(src)) {
 				return toArrayLikeU8(src);
 			}
+			if (src && typeof src === 'object' && src.buffer instanceof ArrayBuffer) {
+				return new Uint8Array(
+					src.buffer,
+					src.byteOffset || 0,
+					typeof src.byteLength === 'number'
+						? src.byteLength
+						: src.buffer.byteLength,
+				);
+			}
 			throw new TypeError(
-				'WebAssembly argument must be a BufferSource (ArrayBuffer or TypedArray)',
+				`WebAssembly argument must be a BufferSource (ArrayBuffer or TypedArray, got typeof=${typeof src})`,
 			);
 		};
-		const assertWasmResponse = async (source) => {
-			const res = await source;
-			if (!res || typeof res.arrayBuffer !== 'function') {
-				throw new TypeError(
-					'Failed to execute WebAssembly streaming: invalid Response source',
-				);
-			}
-			if (typeof res.ok === 'boolean' && !res.ok) {
-				throw new TypeError(`HTTP error! status: ${res.status}`);
-			}
-			const ct =
-				res.headers && typeof res.headers.get === 'function'
-					? String(res.headers.get('content-type') || '')
-					: '';
-			const mime = ct.split(';')[0].trim().toLowerCase();
-			if (mime && mime !== 'application/wasm') {
-				throw new TypeError(
-					`Incorrect response MIME type. Expected 'application/wasm', got '${mime}'.`,
-				);
-			}
-			const r =
-				typeof res.clone === 'function' && !res.bodyUsed ? res.clone() : res;
-			return toWasmBytes(await r.arrayBuffer());
+		const assertWasmResponse = (source) =>
+			Promise.resolve(source)
+				.then((res) => {
+					if (!res || typeof res.arrayBuffer !== 'function') {
+						throw new TypeError(
+							'Failed to execute WebAssembly streaming: invalid Response source',
+						);
+					}
+					if (typeof res.ok === 'boolean' && !res.ok) {
+						throw new TypeError(`HTTP error! status: ${res.status}`);
+					}
+					const ct =
+						res.headers && typeof res.headers.get === 'function'
+							? String(res.headers.get('content-type') || '')
+							: '';
+					const mime = ct.split(';')[0].trim().toLowerCase();
+					if (mime && mime !== 'application/wasm') {
+						throw new TypeError(
+							`Incorrect response MIME type. Expected 'application/wasm', got '${mime}'.`,
+						);
+					}
+					const r =
+						typeof res.clone === 'function' && !res.bodyUsed
+							? res.clone()
+							: res;
+					return r.arrayBuffer();
+				})
+				.then((buf) => toWasmBytes(buf));
+		WA.Module = function Module(bytes) {
+			return new NativeModule(toWasmBytes(bytes));
 		};
+		WA.Module.prototype = NativeModule.prototype;
+		if (typeof NativeModule.exports === 'function') {
+			WA.Module.exports = NativeModule.exports;
+		}
+		if (typeof NativeModule.imports === 'function') {
+			WA.Module.imports = NativeModule.imports;
+		}
+		if (typeof NativeModule.customSections === 'function') {
+			WA.Module.customSections = NativeModule.customSections;
+		}
 		WA.compile = (bytes) => {
 			try {
 				return Promise.resolve(new NativeModule(toWasmBytes(bytes)));
@@ -1786,7 +3064,10 @@
 		};
 		WA.instantiate = (bufferOrModule, importObject) => {
 			try {
-				if (bufferOrModule instanceof NativeModule) {
+				if (
+					bufferOrModule instanceof NativeModule ||
+					bufferOrModule instanceof WA.Module
+				) {
 					return Promise.resolve(
 						new NativeInstance(bufferOrModule, importObject),
 					);
@@ -1798,16 +3079,14 @@
 				return Promise.reject(err);
 			}
 		};
-		WA.compileStreaming = async (source) => {
-			const bytes = await assertWasmResponse(source);
-			return new NativeModule(bytes);
-		};
-		WA.instantiateStreaming = async (source, importObject) => {
-			const bytes = await assertWasmResponse(source);
-			const mod = new NativeModule(bytes);
-			const inst = new NativeInstance(mod, importObject);
-			return { module: mod, instance: inst };
-		};
+		WA.compileStreaming = (source) =>
+			assertWasmResponse(source).then((bytes) => new NativeModule(bytes));
+		WA.instantiateStreaming = (source, importObject) =>
+			assertWasmResponse(source).then((bytes) => {
+				const mod = new NativeModule(bytes);
+				const inst = new NativeInstance(mod, importObject);
+				return { module: mod, instance: inst };
+			});
 	}
 
 	/* ---- Worker messaging bridge ---- */
@@ -1852,7 +3131,7 @@
 		return out;
 	}
 
-	async function handleServerFetchResource(p, binary) {
+	function handleServerFetchResource(p, binary) {
 		const requestId = Number(p.requestId);
 		const targetUrl = String(p.url || '');
 		const tabId = String(p.tabId || activeTabId || 'default');
@@ -1864,57 +3143,67 @@
 				ports: [],
 			});
 		};
-		try {
-			const res = await g.fetch(targetUrl, {
-				method: p.method || 'GET',
-				headers: p.headers || undefined,
-				body: p.body,
-			});
-			if (binary) {
-				const body = new Uint8Array(await res.arrayBuffer());
-				if (/\/assets\/web\.|\.wasm($|\?)/i.test(targetUrl) || !res.ok) {
-					__rw_log(
-						res.ok ? 1 : 2,
-						`[fetch-bin] ${res.status} ${body.byteLength}B ${targetUrl}`,
-					);
+		g.fetch(targetUrl, {
+			method: p.method || 'GET',
+			headers: p.headers || undefined,
+			body: p.body,
+		})
+			.then((res) => {
+				if (binary) {
+					return res.arrayBuffer().then((buf) => {
+						const body = new Uint8Array(buf);
+						if (/\/assets\/web\.|\.wasm($|\?)/i.test(targetUrl) || !res.ok) {
+							__rw_log(
+								res.ok ? 1 : 2,
+								`[fetch-bin] ${res.status} ${body.byteLength}B ${targetUrl}`,
+							);
+						}
+						return {
+							type: 'FETCH_BINARY_RESOURCE_RESULT',
+							kind: 'FETCH_BINARY_RESOURCE_RESULT',
+							ok: true,
+							status: res.status || 200,
+							statusText: res.statusText || 'OK',
+							url: res.url || targetUrl,
+							headers: headersObjFromResponse(res),
+							body,
+						};
+					});
 				}
-				deliver({
-					type: 'FETCH_BINARY_RESOURCE_RESULT',
-					kind: 'FETCH_BINARY_RESOURCE_RESULT',
-					ok: true,
-					status: res.status || 200,
-					statusText: res.statusText || 'OK',
-					url: res.url || targetUrl,
-					headers: headersObjFromResponse(res),
-					body,
-				});
-			} else {
 				if (!res.ok) {
 					__rw_log(2, `[fetch-err] HTTP ${res.status} ${targetUrl}`);
 					throw new Error(`HTTP ${res.status} for ${targetUrl}`);
 				}
-				const text = await res.text();
-				if (/\/assets\/web\.|\/api\//i.test(targetUrl)) {
-					__rw_log(1, `[fetch-ok] ${res.status} ${text.length}ch ${targetUrl}`);
-				}
-				deliver({
-					type: 'FETCH_RESOURCE_RESULT',
-					kind: 'FETCH_RESOURCE_RESULT',
-					ok: true,
-					status: res.status || 200,
-					finalUrl: res.url || targetUrl,
-					text,
+				return res.text().then((text) => {
+					return {
+						type: 'FETCH_RESOURCE_RESULT',
+						kind: 'FETCH_RESOURCE_RESULT',
+						ok: true,
+						status: res.status || 200,
+						finalUrl: res.url || targetUrl,
+						text,
+					};
 				});
-			}
-		} catch (err) {
-			__rw_log(3, `[fetch-fail] ${targetUrl}: ${err?.message || err}`);
-			deliver({
-				type: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
-				kind: binary ? 'FETCH_BINARY_RESOURCE_RESULT' : 'FETCH_RESOURCE_RESULT',
-				ok: false,
-				error: String(err?.message || err),
+			})
+			.then(
+				(result) => result,
+				(err) => {
+					__rw_log(3, `[fetch-fail] ${targetUrl}: ${err?.message || err}`);
+					return {
+						type: binary
+							? 'FETCH_BINARY_RESOURCE_RESULT'
+							: 'FETCH_RESOURCE_RESULT',
+						kind: binary
+							? 'FETCH_BINARY_RESOURCE_RESULT'
+							: 'FETCH_RESOURCE_RESULT',
+						ok: false,
+						error: String(err?.message || err),
+					};
+				},
+			)
+			.then((result) => {
+				deliver(result);
 			});
-		}
 	}
 
 	function handleOutboundCustom(p) {
@@ -1964,12 +3253,7 @@
 		if (msg instanceof ArrayBuffer) {
 			const u8 = new Uint8Array(msg);
 			const f = decodeWire(u8);
-			if (
-				f &&
-				f.opcode === WIRE_OP_CUSTOM &&
-				f.payload &&
-				!(f.flags & WIRE_FLAG_LZ4)
-			) {
+			if (f && f.opcode === WIRE_OP_CUSTOM && f.payload) {
 				if (handleOutboundCustom(f.payload)) return;
 			}
 			__rw_send_binary(u8);
@@ -1980,12 +3264,7 @@
 				? new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength)
 				: toArrayLikeU8(msg);
 			const f = decodeWire(u8);
-			if (
-				f &&
-				f.opcode === WIRE_OP_CUSTOM &&
-				f.payload &&
-				!(f.flags & WIRE_FLAG_LZ4)
-			) {
+			if (f && f.opcode === WIRE_OP_CUSTOM && f.payload) {
 				if (handleOutboundCustom(f.payload)) return;
 			}
 			__rw_send_binary(u8);
@@ -2175,13 +3454,7 @@
 			try {
 				const origin = new URL(finalUrl).origin;
 				if (origin && origin !== 'null') {
-					const raw = __rw_storage_get(origin, false);
-					if (raw) {
-						const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-						if (parsed && typeof parsed === 'object') {
-							initialLocalStorage = parsed;
-						}
-					}
+					initialLocalStorage = dumpStorageOrigin(origin, false);
 				}
 			} catch {
 				// Ignore storage seed error.
@@ -2274,6 +3547,9 @@
 	}
 
 	g.__rw_on_binary = (u8) => {
+		if (typeof u8 === 'number' && u8 > 0) {
+			u8 = __rw_take_staged_bytes(u8) || new Uint8Array(0);
+		}
 		bootWasmModules();
 		const frame = decodeWire(u8);
 		if (frame) {
@@ -2310,18 +3586,15 @@
 					try {
 						const origin = new URL(activeOriginUrl).origin;
 						if (origin && origin !== 'null') {
-							const raw = __rw_storage_get(origin, false);
-							if (raw) {
-								const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-								if (parsed && typeof parsed === 'object') {
-									seeded.initialLocalStorage = {
-										...(p.initialLocalStorage &&
-										typeof p.initialLocalStorage === 'object'
-											? p.initialLocalStorage
-											: {}),
-										...parsed,
-									};
-								}
+							const parsed = dumpStorageOrigin(origin, false);
+							if (parsed && typeof parsed === 'object') {
+								seeded.initialLocalStorage = {
+									...(p.initialLocalStorage &&
+									typeof p.initialLocalStorage === 'object'
+										? p.initialLocalStorage
+										: {}),
+									...parsed,
+								};
 							}
 						}
 					} catch {

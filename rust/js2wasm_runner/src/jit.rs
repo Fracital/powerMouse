@@ -4,6 +4,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
 	AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value, types,
 };
+use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -15,9 +16,13 @@ use crate::runtime::{
 	OFF_TRAPPED, TRAP_TERMINATED, VmContext, host_global_call, host_global_get, host_global_set,
 	host_log, host_throw_error, host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el,
 	host_vdom_get_attr, host_vdom_get_by_id, host_vdom_get_text, host_vdom_set_attr,
-	host_vdom_set_text, rt_memory_grow, rt_trap,
+	host_vdom_set_text, rt_interp_closure, rt_lazy_compile, rt_memory_grow, rt_note_trap_frame,
+	rt_trap, rt_trap_oob,
 };
 use crate::wasm::{Cursor, FuncType, ValType, WasmModule};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicPtr, AtomicU32};
+use std::sync::{Arc, Mutex};
 
 pub struct ExecOutput {
 	pub exit_code: i32,
@@ -78,9 +83,77 @@ struct ControlFrame {
 	end_reachable: bool,
 }
 
+pub struct LazyCache {
+	pub ptrs: HashMap<usize, *const u8>,
+	pub jits: Vec<JITModule>,
+	pub jump_tables: HashMap<usize, Arc<crate::interp::JumpTable>>,
+}
+
+// SAFETY: JITModule code pages are immutable RX memory kept alive for the lifetime of LazyCache.
+unsafe impl Send for LazyCache {}
+unsafe impl Sync for LazyCache {}
+
+impl Drop for LazyCache {
+	fn drop(&mut self) {
+		for m in self.jits.drain(..) {
+			unsafe {
+				m.free_memory();
+			}
+		}
+	}
+}
+
+pub struct LazyModule {
+	pub wasm: Arc<WasmModule>,
+	/// Indexed by `local_idx`: non-null for eagerly compiled functions, null for lazy.
+	pub eager_ptrs: Vec<*const u8>,
+	/// Lock-free table of eager or lazily compiled native pointers indexed by `local_idx`.
+	pub direct_ptrs: Vec<AtomicPtr<u8>>,
+	/// Direct-call (`0x10`) invocation counters indexed by `local_idx`.
+	pub direct_counts: Vec<AtomicU32>,
+	/// Total direct-call tier-up compilations performed for this module.
+	pub direct_jit_compiled: AtomicU32,
+	pub script_url: String,
+	pub cache: Mutex<LazyCache>,
+}
+
+impl LazyModule {
+	pub fn new(wasm: Arc<WasmModule>, eager_ptrs: Vec<*const u8>) -> Self {
+		let direct_ptrs = eager_ptrs
+			.iter()
+			.map(|&p| AtomicPtr::new(p as *mut u8))
+			.collect();
+		let direct_counts = (0..eager_ptrs.len()).map(|_| AtomicU32::new(0)).collect();
+		Self {
+			wasm,
+			eager_ptrs,
+			direct_ptrs,
+			direct_counts,
+			direct_jit_compiled: AtomicU32::new(0),
+			script_url: String::new(),
+			cache: Mutex::new(LazyCache {
+				ptrs: HashMap::new(),
+				jits: Vec::new(),
+				jump_tables: HashMap::new(),
+			}),
+		}
+	}
+
+	pub fn with_script_url(mut self, url: String) -> Self {
+		self.script_url = url;
+		self
+	}
+}
+
+// SAFETY: eager_ptrs point into CompiledModule::jit (kept alive by SharedCompiledModule).
+unsafe impl Send for LazyModule {}
+unsafe impl Sync for LazyModule {}
+
 pub struct CompiledModule {
 	pub jit: JITModule,
-	pub func_ids: Vec<FuncId>,
+	pub func_ids: Vec<Option<FuncId>>,
+	pub eager_ptrs: Vec<*const u8>,
+	pub lazy_module: Option<Arc<LazyModule>>,
 	pub main_ptr: *const u8,
 	pub invoke_val_ptr: Option<*const u8>,
 	pub invoke_val_n_ptr: Option<*const u8>,
@@ -88,6 +161,193 @@ pub struct CompiledModule {
 	pub promise_take_unhandled_ptr: Option<*const u8>,
 	pub promise_get_state_ptr: Option<*const u8>,
 	pub promise_get_value_ptr: Option<*const u8>,
+}
+
+// Keep vdomWorker.js (1.35 MB) in a single eager JITModule; interpret massive bundles
+// (> 12,000 funcs such as Discord's 73,457-func web.*.js) to prevent mmap arena bloat.
+const LAZY_JIT_THRESHOLD_FUNCS: usize = 12000;
+const OPT_NONE_ALWAYS_THRESHOLD_FUNCS: usize = 256;
+// Dynamic/non-prewarmed chunks above this size skip OptLevel::Speed so Cranelift
+// does not spend ~100ms+ optimizing emitted runtime helpers per tiny chunk.
+const OPT_NONE_FAST_COMPILE_THRESHOLD_FUNCS: usize = 32;
+
+fn build_opt_none_jit_builder() -> Result<JITBuilder, String> {
+	let mut flag_builder = settings::builder();
+	flag_builder
+		.set("opt_level", "none")
+		.map_err(|e| format!("set opt_level=none failed: {e}"))?;
+	let isa_builder = cranelift_native::builder()
+		.map_err(|e| format!("cranelift_native::builder failed: {e}"))?;
+	let isa = isa_builder
+		.finish(settings::Flags::new(flag_builder))
+		.map_err(|e| format!("isa finish failed: {e}"))?;
+	Ok(JITBuilder::with_isa(
+		isa,
+		cranelift_module::default_libcall_names(),
+	))
+}
+
+fn register_common_symbols(builder: &mut JITBuilder) {
+	builder.symbol("__rt_memory_grow", rt_memory_grow as *const u8);
+	builder.symbol("__rt_trap", rt_trap as *const u8);
+	builder.symbol("__rt_trap_oob", rt_trap_oob as *const u8);
+	builder.symbol("__rt_note_trap_frame", rt_note_trap_frame as *const u8);
+	builder.symbol("__rt_lazy_compile", rt_lazy_compile as *const u8);
+	builder.symbol("__rt_interp_closure", rt_interp_closure as *const u8);
+
+	builder.symbol("env::vdom_get_by_id", host_vdom_get_by_id as *const u8);
+	builder.symbol("env::vdom_create_el", host_vdom_create_el as *const u8);
+	builder.symbol("env::vdom_append_child", host_vdom_append_child as *const u8);
+	builder.symbol("env::vdom_set_text", host_vdom_set_text as *const u8);
+	builder.symbol("env::vdom_get_text", host_vdom_get_text as *const u8);
+	builder.symbol("env::vdom_set_attr", host_vdom_set_attr as *const u8);
+	builder.symbol("env::vdom_get_attr", host_vdom_get_attr as *const u8);
+	builder.symbol("env::vdom_add_listener", host_vdom_add_listener as *const u8);
+	builder.symbol("env::global_get", host_global_get as *const u8);
+	builder.symbol("env::global_set", host_global_set as *const u8);
+	builder.symbol("env::global_call", host_global_call as *const u8);
+	builder.symbol("env::throw_error", host_throw_error as *const u8);
+	builder.symbol("env::log", host_log as *const u8);
+}
+
+fn declare_rt_helpers(
+	jit: &mut JITModule,
+) -> Result<(FuncId, FuncId, FuncId, FuncId, FuncId, FuncId), String> {
+	let ptr_ty = jit.target_config().pointer_type();
+	let rt_grow_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.returns.push(AbiParam::new(types::I32));
+		jit.declare_function("__rt_memory_grow", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_memory_grow: {e}"))?
+	};
+	let rt_trap_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		jit.declare_function("__rt_trap", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_trap: {e}"))?
+	};
+	let rt_trap_oob_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.params.push(AbiParam::new(types::I32));
+		jit.declare_function("__rt_trap_oob", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_trap_oob: {e}"))?
+	};
+	let rt_lazy_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.returns.push(AbiParam::new(ptr_ty));
+		jit.declare_function("__rt_lazy_compile", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_lazy_compile: {e}"))?
+	};
+	let rt_interp_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.params.push(AbiParam::new(types::I32));
+		for _ in 0..6 {
+			sig.params.push(AbiParam::new(types::I64));
+		}
+		sig.returns.push(AbiParam::new(types::I64));
+		jit.declare_function("__rt_interp_closure", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_interp_closure: {e}"))?
+	};
+	let rt_note_trap_id = {
+		let mut sig = jit.make_signature();
+		sig.params.push(AbiParam::new(ptr_ty));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.params.push(AbiParam::new(types::I32));
+		sig.params.push(AbiParam::new(types::I32));
+		jit.declare_function("__rt_note_trap_frame", Linkage::Import, &sig)
+			.map_err(|e| format!("declare __rt_note_trap_frame: {e}"))?
+	};
+	Ok((
+		rt_grow_id,
+		rt_trap_id,
+		rt_trap_oob_id,
+		rt_lazy_id,
+		rt_interp_id,
+		rt_note_trap_id,
+	))
+}
+
+fn scan_direct_calls(code: &[u8]) -> Vec<usize> {
+	let mut out = Vec::new();
+	let mut cur = Cursor::new(code);
+	while !cur.is_eof() {
+		let Ok(op) = cur.read_u8() else {
+			break;
+		};
+		match op {
+			0x02 | 0x03 | 0x04 => {
+				let _ = cur.read_u8();
+			}
+			0x10 => {
+				if let Ok(idx) = cur.read_uleb128_u32() {
+					out.push(idx as usize);
+				}
+			}
+			_ => {
+				if skip_immediates(op, &mut cur).is_err() {
+					break;
+				}
+			}
+		}
+	}
+	out
+}
+
+fn compute_eager_locals(wasm: &WasmModule) -> Vec<bool> {
+	let n_imports = wasm.imports.len();
+	let n_bodies = wasm.bodies.len();
+	let mut in_table = vec![false; n_bodies];
+	for elem in &wasm.elements {
+		for &fidx in &elem.func_indices {
+			let idx = fidx as usize;
+			if idx >= n_imports && idx - n_imports < n_bodies {
+				in_table[idx - n_imports] = true;
+			}
+		}
+	}
+	let mut eager = vec![false; n_bodies];
+	let mut queue = VecDeque::new();
+	for exp in &wasm.exports {
+		if exp.kind == 0 {
+			let idx = exp.index as usize;
+			if idx >= n_imports && idx - n_imports < n_bodies {
+				let l = idx - n_imports;
+				if !eager[l] {
+					eager[l] = true;
+					queue.push_back(l);
+				}
+			}
+		}
+	}
+	for (l, &is_tbl) in in_table.iter().enumerate() {
+		if !is_tbl && !eager[l] {
+			eager[l] = true;
+			queue.push_back(l);
+		}
+	}
+	while let Some(l) = queue.pop_front() {
+		for fidx in scan_direct_calls(&wasm.bodies[l].code) {
+			if fidx >= n_imports && fidx - n_imports < n_bodies {
+				let target = fidx - n_imports;
+				if !eager[target] {
+					eager[target] = true;
+					queue.push_back(target);
+				}
+			}
+		}
+	}
+	eager
 }
 
 /// Lower a parsed `WasmModule` to native machine code via `cranelift-jit`.
@@ -109,53 +369,45 @@ pub fn compile_into_jit_with_trap(
 	wasm: &WasmModule,
 	trap: Option<&AtomicI32>,
 ) -> Result<CompiledModule, String> {
-	let mut builder = JITBuilder::new(cranelift_module::default_libcall_names())
-		.map_err(|e| format!("JITBuilder::new failed: {e}"))?;
+	compile_into_jit_with_opts(wasm, trap, false)
+}
 
-	// Register runtime helpers
-	builder.symbol("__rt_memory_grow", rt_memory_grow as *const u8);
-	builder.symbol("__rt_trap", rt_trap as *const u8);
+/// Lower a parsed `WasmModule` to native machine code via `cranelift-jit` with
+/// explicit fast-compile control. When `fast_compile` is true and the module
+/// has more than `OPT_NONE_FAST_COMPILE_THRESHOLD_FUNCS` bodies (32), Cranelift
+/// uses `opt_level=none` instead of `OptLevel::Speed` to cut per-chunk compile
+/// latency on uncached/dynamic scripts.
+pub fn compile_into_jit_with_opts(
+	wasm: &WasmModule,
+	trap: Option<&AtomicI32>,
+	fast_compile: bool,
+) -> Result<CompiledModule, String> {
+	let use_lazy = wasm.bodies.len() > LAZY_JIT_THRESHOLD_FUNCS;
+	let eager_flags: Vec<bool> = if use_lazy {
+		compute_eager_locals(wasm)
+	} else {
+		vec![true; wasm.bodies.len()]
+	};
 
-	// Register `env.*` host imports (each vdom_* dispatches via Js2wasmHostBindings)
-	builder.symbol("env::vdom_get_by_id", host_vdom_get_by_id as *const u8);
-	builder.symbol("env::vdom_create_el", host_vdom_create_el as *const u8);
-	builder.symbol("env::vdom_append_child", host_vdom_append_child as *const u8);
-	builder.symbol("env::vdom_set_text", host_vdom_set_text as *const u8);
-	builder.symbol("env::vdom_get_text", host_vdom_get_text as *const u8);
-	builder.symbol("env::vdom_set_attr", host_vdom_set_attr as *const u8);
-	builder.symbol("env::vdom_get_attr", host_vdom_get_attr as *const u8);
-	builder.symbol("env::vdom_add_listener", host_vdom_add_listener as *const u8);
-	builder.symbol("env::global_get", host_global_get as *const u8);
-	builder.symbol("env::global_set", host_global_set as *const u8);
-	builder.symbol("env::global_call", host_global_call as *const u8);
-	builder.symbol("env::throw_error", host_throw_error as *const u8);
-	builder.symbol("env::log", host_log as *const u8);
+	let use_opt_none = wasm.bodies.len() > OPT_NONE_ALWAYS_THRESHOLD_FUNCS
+		|| (fast_compile && wasm.bodies.len() > OPT_NONE_FAST_COMPILE_THRESHOLD_FUNCS);
+	let mut builder = if use_opt_none {
+		build_opt_none_jit_builder()?
+	} else {
+		JITBuilder::new(cranelift_module::default_libcall_names())
+			.map_err(|e| format!("JITBuilder::new failed: {e}"))?
+	};
+	register_common_symbols(&mut builder);
 
 	let mut jit = JITModule::new(builder);
-	let ptr_ty = jit.target_config().pointer_type();
+	let (rt_grow_id, rt_trap_id, rt_trap_oob_id, rt_lazy_id, rt_interp_id, rt_note_trap_id) =
+		declare_rt_helpers(&mut jit)?;
 
-	// Declare runtime helper functions
-	let rt_grow_id = {
-		let mut sig = jit.make_signature();
-		sig.params.push(AbiParam::new(ptr_ty));
-		sig.params.push(AbiParam::new(types::I32));
-		sig.returns.push(AbiParam::new(types::I32));
-		jit.declare_function("__rt_memory_grow", Linkage::Import, &sig)
-			.map_err(|e| format!("declare __rt_memory_grow: {e}"))?
-	};
-	let rt_trap_id = {
-		let mut sig = jit.make_signature();
-		sig.params.push(AbiParam::new(ptr_ty));
-		sig.params.push(AbiParam::new(types::I32));
-		jit.declare_function("__rt_trap", Linkage::Import, &sig)
-			.map_err(|e| format!("declare __rt_trap: {e}"))?
-	};
+	let n_imports = wasm.imports.len();
+	let total_funcs = n_imports + wasm.bodies.len();
+	let mut func_ids: Vec<Option<FuncId>> = vec![None; total_funcs];
 
-	// Declare all WASM functions (imports first, then defined functions)
-	let total_funcs = wasm.imports.len() + wasm.bodies.len();
-	let mut func_ids: Vec<FuncId> = Vec::with_capacity(total_funcs);
-
-	for imp in &wasm.imports {
+	for (i, imp) in wasm.imports.iter().enumerate() {
 		let ft = wasm
 			.types
 			.get(imp.type_idx as usize)
@@ -165,10 +417,13 @@ pub fn compile_into_jit_with_trap(
 		let id = jit
 			.declare_function(&sym, Linkage::Import, &sig)
 			.map_err(|e| format!("declare import {sym}: {e}"))?;
-		func_ids.push(id);
+		func_ids[i] = Some(id);
 	}
 
 	for (i, &type_idx) in wasm.func_type_indices.iter().enumerate() {
+		if !eager_flags[i] {
+			continue;
+		}
 		let ft = wasm
 			.types
 			.get(type_idx as usize)
@@ -178,14 +433,16 @@ pub fn compile_into_jit_with_trap(
 		let id = jit
 			.declare_function(&sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare {sym}: {e}"))?;
-		func_ids.push(id);
+		func_ids[n_imports + i] = Some(id);
 	}
 
-	// Translate and define every WASM function body
 	let mut ctx = jit.make_context();
 	let mut fb_ctx = FunctionBuilderContext::new();
 
 	for (local_idx, body) in wasm.bodies.iter().enumerate() {
+		if !eager_flags[local_idx] {
+			continue;
+		}
 		if let Some(flag) = trap
 			&& flag.load(Ordering::Acquire) != 0
 		{
@@ -200,7 +457,7 @@ pub fn compile_into_jit_with_trap(
 			}
 			return Err("compilation aborted by trap flag".to_owned());
 		}
-		let func_idx = wasm.imports.len() + local_idx;
+		let func_idx = n_imports + local_idx;
 		let ft = wasm.func_type(func_idx as u32)?;
 		ctx.func.signature = build_signature(&jit, ft);
 
@@ -212,12 +469,18 @@ pub fn compile_into_jit_with_trap(
 			&func_ids,
 			rt_grow_id,
 			rt_trap_id,
+			rt_trap_oob_id,
+			rt_lazy_id,
+			rt_interp_id,
+			rt_note_trap_id,
+			local_idx as u32,
 			ft,
 			body,
 		)
 		.map_err(|e| format!("translate wasm_fn_{local_idx} (func {func_idx}): {e}"))?;
 
-		jit.define_function(func_ids[func_idx], &mut ctx)
+		let fid = func_ids[func_idx].ok_or_else(|| format!("missing FuncId for wasm_fn_{local_idx}"))?;
+		jit.define_function(fid, &mut ctx)
 			.map_err(|e| format!("define wasm_fn_{local_idx}: {e:?}"))?;
 		jit.clear_context(&mut ctx);
 	}
@@ -234,32 +497,39 @@ pub fn compile_into_jit_with_trap(
 	jit.finalize_definitions()
 		.map_err(|e| format!("finalize_definitions: {e}"))?;
 
-	let main_idx = wasm
-		.export_func("__vdom_main")
+	let mut eager_ptrs: Vec<*const u8> = vec![std::ptr::null(); wasm.bodies.len()];
+	for (i, ptr_slot) in eager_ptrs.iter_mut().enumerate() {
+		if let Some(fid) = func_ids[n_imports + i] {
+			*ptr_slot = jit.get_finalized_function(fid);
+		}
+	}
+
+	let get_export_ptr = |name: &str| -> Option<*const u8> {
+		wasm.export_func(name)
+			.and_then(|idx| func_ids.get(idx as usize).copied().flatten())
+			.map(|fid| jit.get_finalized_function(fid))
+	};
+
+	let main_ptr = get_export_ptr("__vdom_main")
 		.ok_or_else(|| "wasm module missing __vdom_main export".to_owned())?;
-	let main_ptr = jit.get_finalized_function(func_ids[main_idx as usize]);
-	let invoke_val_ptr = wasm
-		.export_func("__vdom_invoke_val")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
-	let invoke_val_n_ptr = wasm
-		.export_func("__vdom_invoke_val_n")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
-	let promise_drain_ptr = wasm
-		.export_func("__promise_drain")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
-	let promise_take_unhandled_ptr = wasm
-		.export_func("__promise_take_unhandled")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
-	let promise_get_state_ptr = wasm
-		.export_func("__promise_get_state")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
-	let promise_get_value_ptr = wasm
-		.export_func("__promise_get_value")
-		.map(|idx| jit.get_finalized_function(func_ids[idx as usize]));
+	let invoke_val_ptr = get_export_ptr("__vdom_invoke_val");
+	let invoke_val_n_ptr = get_export_ptr("__vdom_invoke_val_n");
+	let promise_drain_ptr = get_export_ptr("__promise_drain");
+	let promise_take_unhandled_ptr = get_export_ptr("__promise_take_unhandled");
+	let promise_get_state_ptr = get_export_ptr("__promise_get_state");
+	let promise_get_value_ptr = get_export_ptr("__promise_get_value");
+
+	let lazy_module = if use_lazy {
+		Some(Arc::new(LazyModule::new(Arc::new(wasm.clone()), eager_ptrs.clone())))
+	} else {
+		None
+	};
 
 	Ok(CompiledModule {
 		jit,
 		func_ids,
+		eager_ptrs,
+		lazy_module,
 		main_ptr,
 		invoke_val_ptr,
 		invoke_val_n_ptr,
@@ -268,6 +538,172 @@ pub fn compile_into_jit_with_trap(
 		promise_get_state_ptr,
 		promise_get_value_ptr,
 	})
+}
+
+/// Compile a single lazy function (and any rare direct-called lazy callees) into a
+/// small `opt_level=none` `JITModule` owned by `lazy.cache`.
+pub fn compile_single_lazy_func(lazy: &LazyModule, root_local_idx: usize) -> Result<*const u8, String> {
+	compile_single_lazy_func_bounded(lazy, root_local_idx, usize::MAX)
+}
+
+/// Same as `compile_single_lazy_func`, but aborts before Cranelift codegen if
+/// the transitive uncompiled callee closure exceeds `max_funcs`.
+pub fn compile_single_lazy_func_bounded(
+	lazy: &LazyModule,
+	root_local_idx: usize,
+	max_funcs: usize,
+) -> Result<*const u8, String> {
+	{
+		let guard = lazy.cache.lock().map_err(|_| "lazy cache lock poisoned".to_owned())?;
+		if let Some(&ptr) = guard.ptrs.get(&root_local_idx) {
+			return Ok(ptr);
+		}
+	}
+	let wasm = &lazy.wasm;
+	let n_imports = wasm.imports.len();
+	let n_bodies = wasm.bodies.len();
+	if root_local_idx >= n_bodies {
+		return Err(format!("lazy local_idx {root_local_idx} out of range ({n_bodies})"));
+	}
+	if !lazy.eager_ptrs[root_local_idx].is_null() {
+		return Ok(lazy.eager_ptrs[root_local_idx]);
+	}
+
+	let mut to_compile: Vec<usize> = Vec::new();
+	let mut needed_set: HashSet<usize> = HashSet::new();
+	let mut queue: VecDeque<usize> = VecDeque::new();
+	needed_set.insert(root_local_idx);
+	queue.push_back(root_local_idx);
+	let mut needed_eager: HashSet<usize> = HashSet::new();
+	let cached_snapshot: HashMap<usize, *const u8> = {
+		let guard = lazy.cache.lock().map_err(|_| "lazy cache lock poisoned".to_owned())?;
+		guard.ptrs.clone()
+	};
+	while let Some(l) = queue.pop_front() {
+		to_compile.push(l);
+		if to_compile.len() > max_funcs {
+			return Err("lazy tier-up callee limit exceeded".to_owned());
+		}
+		for fidx in scan_direct_calls(&wasm.bodies[l].code) {
+			if fidx < n_imports {
+				continue;
+			}
+			let target = fidx - n_imports;
+			if target >= n_bodies {
+				continue;
+			}
+			if !lazy.eager_ptrs[target].is_null() || cached_snapshot.contains_key(&target) {
+				needed_eager.insert(target);
+			} else if needed_set.insert(target) {
+				queue.push_back(target);
+			}
+		}
+	}
+
+	let mut builder = build_opt_none_jit_builder()?;
+	register_common_symbols(&mut builder);
+	for &ei in &needed_eager {
+		let sym = format!("wasm_fn_{ei}");
+		let ptr = if !lazy.eager_ptrs[ei].is_null() {
+			lazy.eager_ptrs[ei]
+		} else {
+			cached_snapshot[&ei]
+		};
+		builder.symbol(&sym, ptr);
+	}
+
+	let mut jit = JITModule::new(builder);
+	let (rt_grow_id, rt_trap_id, rt_trap_oob_id, rt_lazy_id, rt_interp_id, rt_note_trap_id) =
+		declare_rt_helpers(&mut jit)?;
+
+	let mut func_ids: Vec<Option<FuncId>> = vec![None; n_imports + n_bodies];
+	for (i, imp) in wasm.imports.iter().enumerate() {
+		let ft = wasm
+			.types
+			.get(imp.type_idx as usize)
+			.ok_or_else(|| format!("import {}::{} bad type idx {}", imp.module, imp.name, imp.type_idx))?;
+		let sig = build_signature(&jit, ft);
+		let sym = format!("{}::{}", imp.module, imp.name);
+		let id = jit
+			.declare_function(&sym, Linkage::Import, &sig)
+			.map_err(|e| format!("declare import {sym}: {e}"))?;
+		func_ids[i] = Some(id);
+	}
+	for &ei in &needed_eager {
+		let type_idx = wasm.func_type_indices[ei];
+		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("eager func {ei} bad type"))?;
+		let sig = build_signature(&jit, ft);
+		let sym = format!("wasm_fn_{ei}");
+		let id = jit
+			.declare_function(&sym, Linkage::Import, &sig)
+			.map_err(|e| format!("declare eager {sym}: {e}"))?;
+		func_ids[n_imports + ei] = Some(id);
+	}
+	for &l in &to_compile {
+		let type_idx = wasm.func_type_indices[l];
+		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("lazy func {l} bad type"))?;
+		let sig = build_signature(&jit, ft);
+		let sym = format!("wasm_fn_{l}");
+		let id = jit
+			.declare_function(&sym, Linkage::Local, &sig)
+			.map_err(|e| format!("declare lazy {sym}: {e}"))?;
+		func_ids[n_imports + l] = Some(id);
+	}
+
+	let mut ctx = jit.make_context();
+	let mut fb_ctx = FunctionBuilderContext::new();
+	for &l in &to_compile {
+		let func_idx = n_imports + l;
+		let ft = wasm.func_type(func_idx as u32)?;
+		ctx.func.signature = build_signature(&jit, ft);
+		translate_function(
+			&mut jit,
+			&mut ctx,
+			&mut fb_ctx,
+			wasm,
+			&func_ids,
+			rt_grow_id,
+			rt_trap_id,
+			rt_trap_oob_id,
+			rt_lazy_id,
+			rt_interp_id,
+			rt_note_trap_id,
+			l as u32,
+			ft,
+			&wasm.bodies[l],
+		)
+		.map_err(|e| format!("lazy translate wasm_fn_{l}: {e}"))?;
+		let fid = func_ids[func_idx].ok_or_else(|| format!("missing lazy FuncId {l}"))?;
+		jit.define_function(fid, &mut ctx)
+			.map_err(|e| format!("lazy define wasm_fn_{l}: {e:?}"))?;
+		jit.clear_context(&mut ctx);
+	}
+	jit.finalize_definitions()
+		.map_err(|e| format!("lazy finalize_definitions: {e}"))?;
+
+	let mut resolved_root = std::ptr::null();
+	let mut guard = lazy.cache.lock().map_err(|_| "lazy cache lock poisoned".to_owned())?;
+	if let Some(&existing) = guard.ptrs.get(&root_local_idx) {
+		drop(guard);
+		unsafe {
+			jit.free_memory();
+		}
+		return Ok(existing);
+	}
+	for &l in &to_compile {
+		if let Some(fid) = func_ids[n_imports + l] {
+			let ptr = jit.get_finalized_function(fid);
+			guard.ptrs.insert(l, ptr);
+			if let Some(slot) = lazy.direct_ptrs.get(l) {
+				slot.store(ptr as *mut u8, Ordering::Release);
+			}
+			if l == root_local_idx {
+				resolved_root = ptr;
+			}
+		}
+	}
+	guard.jits.push(jit);
+	Ok(resolved_root)
 }
 
 /// Compile and execute a parsed `WasmModule` via `cranelift-jit`, invoking `__vdom_main`.
@@ -302,11 +738,17 @@ pub fn jit_execute(wasm: &WasmModule) -> Result<ExecOutput, String> {
 			if slot >= host.table_backing.len() {
 				host.table_backing.resize(slot + 1, std::ptr::null());
 			}
-			let fid = *compiled
+			let fid_opt = *compiled
 				.func_ids
 				.get(fidx as usize)
 				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			if let Some(fid) = fid_opt {
+				host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			} else if let Some(ref lazy_mod) = compiled.lazy_module {
+				let local_idx = (fidx as usize) - wasm.imports.len();
+				host.lazy_slots
+					.insert(slot as u32, (lazy_mod.clone(), local_idx));
+			}
 		}
 	}
 
@@ -358,15 +800,24 @@ fn translate_function(
 	ctx: &mut cranelift_codegen::Context,
 	fb_ctx: &mut FunctionBuilderContext,
 	wasm: &WasmModule,
-	func_ids: &[FuncId],
+	func_ids: &[Option<FuncId>],
 	rt_grow_id: FuncId,
 	rt_trap_id: FuncId,
+	rt_trap_oob_id: FuncId,
+	rt_lazy_id: FuncId,
+	rt_interp_id: FuncId,
+	rt_note_trap_id: FuncId,
+	local_idx: u32,
 	ft: &FuncType,
 	body: &crate::wasm::FuncBody,
 ) -> Result<(), String> {
 	let ptr_ty = jit.target_config().pointer_type();
 	let rt_grow_ref = jit.declare_func_in_func(rt_grow_id, &mut ctx.func);
 	let rt_trap_ref = jit.declare_func_in_func(rt_trap_id, &mut ctx.func);
+	let rt_trap_oob_ref = jit.declare_func_in_func(rt_trap_oob_id, &mut ctx.func);
+	let rt_lazy_ref = jit.declare_func_in_func(rt_lazy_id, &mut ctx.func);
+	let rt_interp_ref = jit.declare_func_in_func(rt_interp_id, &mut ctx.func);
+	let rt_note_trap_ref = jit.declare_func_in_func(rt_note_trap_id, &mut ctx.func);
 
 	// Pre-declare FuncRefs lazily as needed
 	let mut func_refs: Vec<Option<cranelift_codegen::ir::FuncRef>> = vec![None; func_ids.len()];
@@ -441,7 +892,7 @@ fn translate_function(
 	                     addr_i32: Value,
 	                     offset: u32,
 	                     access_bytes: u32,
-	                     rt_trap_ref: cranelift_codegen::ir::FuncRef,
+	                     _rt_trap_ref: cranelift_codegen::ir::FuncRef,
 	                     trap_exit_block: Block|
 	 -> Value {
 		let addr64 = fb.ins().uextend(ptr_ty, addr_i32);
@@ -457,8 +908,9 @@ fn translate_function(
 		fb.ins().brif(oob, trap_blk, &[], ok_blk, &[]);
 
 		fb.switch_to_block(trap_blk);
-		let code = fb.ins().iconst(types::I32, 2);
-		fb.ins().call(rt_trap_ref, &[vmctx_val, code]);
+		let sz_val = fb.ins().iconst(types::I32, access_bytes as i64);
+		let fn_val = fb.ins().iconst(types::I32, local_idx as i64);
+		fb.ins().call(rt_trap_oob_ref, &[vmctx_val, eff, sz_val, fn_val]);
 		fb.ins().jump(trap_exit_block, &[]);
 
 		fb.switch_to_block(ok_blk);
@@ -712,7 +1164,9 @@ fn translate_function(
 				let fref = if let Some(r) = func_refs[fidx] {
 					r
 				} else {
-					let r = jit.declare_func_in_func(func_ids[fidx], fb.func);
+					let fid = func_ids[fidx]
+						.ok_or_else(|| format!("direct call to uncompiled lazy func {fidx}"))?;
+					let r = jit.declare_func_in_func(fid, fb.func);
 					func_refs[fidx] = Some(r);
 					r
 				};
@@ -763,18 +1217,81 @@ fn translate_function(
 				let byte_off = fb.ins().imul_imm_s(idx64, 8);
 				let slot_addr = fb.ins().iadd(table_ptr, byte_off);
 				let callee_ptr = fb.ins().load(ptr_ty, MemFlagsData::trusted(), slot_addr, 0);
+				let is_closure_sig = callee_ft.params.as_slice()
+					== [
+						ValType::I32,
+						ValType::I32,
+						ValType::I64,
+						ValType::I64,
+						ValType::I64,
+						ValType::I64,
+						ValType::I64,
+						ValType::I64,
+					]
+					&& callee_ft.results.as_slice() == [ValType::I64];
+				let is_null = fb.ins().icmp_imm_s(IntCC::Equal, callee_ptr, 0);
+				let results: Vec<Value> = if is_closure_sig {
+					// Zero-alloc path: interpret lazy JS closures without spawning JITModule arenas.
+					let interp_blk = fb.create_block();
+					let native_blk = fb.create_block();
+					let merge_blk = fb.create_block();
+					fb.append_block_param(merge_blk, types::I64);
+					fb.ins().brif(is_null, interp_blk, &[], native_blk, &[]);
 
-				let sig_ref = if let Some(sr) = sig_refs[type_idx] {
-					sr
+					fb.switch_to_block(interp_blk);
+					let mut iargs = Vec::with_capacity(10);
+					iargs.push(vmctx_val);
+					iargs.push(elem_idx);
+					iargs.extend_from_slice(&call_args[1..]);
+					let iinst = fb.ins().call(rt_interp_ref, &iargs);
+					let ires = fb.inst_results(iinst)[0];
+					emit_trap_check(&mut fb, vmctx_val, trap_exit_block);
+					fb.ins().jump(merge_blk, &[BlockArg::Value(ires)]);
+
+					fb.switch_to_block(native_blk);
+					let sig_ref = if let Some(sr) = sig_refs[type_idx] {
+						sr
+					} else {
+						let sig = build_signature(jit, callee_ft);
+						let sr = fb.import_signature(sig);
+						sig_refs[type_idx] = Some(sr);
+						sr
+					};
+					let ninst = fb.ins().call_indirect(sig_ref, callee_ptr, &call_args);
+					let nres = fb.inst_results(ninst)[0];
+					emit_trap_check(&mut fb, vmctx_val, trap_exit_block);
+					fb.ins().jump(merge_blk, &[BlockArg::Value(nres)]);
+
+					fb.switch_to_block(merge_blk);
+					vec![fb.block_params(merge_blk)[0]]
 				} else {
-					let sig = build_signature(jit, callee_ft);
-					let sr = fb.import_signature(sig);
-					sig_refs[type_idx] = Some(sr);
-					sr
+					let lazy_blk = fb.create_block();
+					let call_blk = fb.create_block();
+					fb.append_block_param(call_blk, ptr_ty);
+					fb.ins()
+						.brif(is_null, lazy_blk, &[], call_blk, &[BlockArg::Value(callee_ptr)]);
+
+					fb.switch_to_block(lazy_blk);
+					let lazy_inst = fb.ins().call(rt_lazy_ref, &[vmctx_val, elem_idx]);
+					let resolved_ptr = fb.inst_results(lazy_inst)[0];
+					emit_trap_check(&mut fb, vmctx_val, trap_exit_block);
+					fb.ins().jump(call_blk, &[BlockArg::Value(resolved_ptr)]);
+
+					fb.switch_to_block(call_blk);
+					let final_callee = fb.block_params(call_blk)[0];
+					let sig_ref = if let Some(sr) = sig_refs[type_idx] {
+						sr
+					} else {
+						let sig = build_signature(jit, callee_ft);
+						let sr = fb.import_signature(sig);
+						sig_refs[type_idx] = Some(sr);
+						sr
+					};
+					let inst = fb.ins().call_indirect(sig_ref, final_callee, &call_args);
+					let r: Vec<Value> = fb.inst_results(inst).to_vec();
+					emit_trap_check(&mut fb, vmctx_val, trap_exit_block);
+					r
 				};
-				let inst = fb.ins().call_indirect(sig_ref, callee_ptr, &call_args);
-				let results: Vec<Value> = fb.inst_results(inst).to_vec();
-				emit_trap_check(&mut fb, vmctx_val, trap_exit_block);
 				stack.extend(results);
 			}
 			0x1a => {
@@ -1260,8 +1777,12 @@ fn translate_function(
 		}
 	}
 
-	// Emit trap_exit_block body: return dummy zero(s)
+	// Emit trap_exit_block body: record unwind frame and return dummy zero(s)
 	fb.switch_to_block(trap_exit_block);
+	let is_interp_val = fb.ins().iconst(types::I32, 0);
+	let trap_fn_val = fb.ins().iconst(types::I32, local_idx as i64);
+	let trap_mb_val = fb.ins().iconst(types::I32, wasm.bodies.len() as i64);
+	fb.ins().call(rt_note_trap_ref, &[vmctx_val, is_interp_val, trap_fn_val, trap_mb_val]);
 	let trap_rets: Vec<Value> = ret_types.iter().map(|&ty| zero_val(&mut fb, ty)).collect();
 	fb.ins().return_(&trap_rets);
 

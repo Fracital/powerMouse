@@ -1628,7 +1628,11 @@
 				this._started = true;
 				const q = this._queue.splice(0);
 				for (const ev of q) {
-					g.queueMicrotask(() => this._deliver(ev));
+					const schedule =
+						typeof g.setTimeout === 'function'
+							? (fn) => g.setTimeout(fn, 0)
+							: g.queueMicrotask;
+					schedule(() => this._deliver(ev));
 				}
 			}
 			close() {
@@ -1649,7 +1653,11 @@
 					target._queue.push(ev);
 					return;
 				}
-				g.queueMicrotask(() => target._deliver(ev));
+				const schedule =
+					typeof g.setTimeout === 'function'
+						? (fn) => g.setTimeout(fn, 0)
+						: g.queueMicrotask;
+				schedule(() => target._deliver(ev));
 			}
 		}
 		g.MessagePort = MessagePort;
@@ -3533,6 +3541,426 @@
 					'Atomics.notify requires a SharedArrayBuffer (Wasmtime threads are disabled).',
 				);
 			},
+		};
+	}
+
+	/* ---- WeakRef / FinalizationRegistry (js2wasm compatibility) ---- */
+	if (typeof g.WeakRef !== 'function') {
+		class WeakRef {
+			constructor(target) {
+				if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
+					throw new TypeError('Invalid value used as weak target');
+				}
+				this._target = target;
+			}
+			deref() {
+				return this._target;
+			}
+		}
+		g.WeakRef = WeakRef;
+	}
+	if (typeof g.FinalizationRegistry !== 'function') {
+		class FinalizationRegistry {
+			constructor(cleanupCallback) {
+				if (typeof cleanupCallback !== 'function') {
+					throw new TypeError('FinalizationRegistry callback must be a function');
+				}
+				this._cb = cleanupCallback;
+			}
+			register() {}
+			unregister() {
+				return false;
+			}
+		}
+		g.FinalizationRegistry = FinalizationRegistry;
+	}
+
+	/* ---- legacy escape / unescape ---- */
+	if (typeof g.escape !== 'function') {
+		g.escape = (str) => {
+			const s = String(str);
+			let out = '';
+			for (let i = 0; i < s.length; i++) {
+				const c = s.charCodeAt(i);
+				if (
+					(c >= 0x30 && c <= 0x39) ||
+					(c >= 0x41 && c <= 0x5a) ||
+					(c >= 0x61 && c <= 0x7a) ||
+					c === 0x2a ||
+					c === 0x2b ||
+					c === 0x2d ||
+					c === 0x2e ||
+					c === 0x2f ||
+					c === 0x40 ||
+					c === 0x5f
+				) {
+					out += s[i];
+				} else if (c < 0x100) {
+					out += '%' + c.toString(16).toUpperCase().padStart(2, '0');
+				} else {
+					out += '%u' + c.toString(16).toUpperCase().padStart(4, '0');
+				}
+			}
+			return out;
+		};
+	}
+	if (typeof g.unescape !== 'function') {
+		g.unescape = (str) =>
+			String(str)
+				.replace(/%u([0-9a-fA-F]{4})/g, (_, h) =>
+					String.fromCharCode(parseInt(h, 16)),
+				)
+				.replace(/%([0-9a-fA-F]{2})/g, (_, h) =>
+					String.fromCharCode(parseInt(h, 16)),
+				);
+	}
+
+	/* ---- Intl baseline polyfill (en-US / UTC) ---- */
+	if (typeof g.Intl !== 'object' || g.Intl === null) {
+		const normLocale = (loc) => {
+			if (Array.isArray(loc)) loc = loc[0];
+			if (loc && typeof loc === 'object' && typeof loc.baseName === 'string') {
+				return loc.baseName || 'en-US';
+			}
+			if (typeof loc === 'string' && loc.trim()) return loc.trim();
+			return 'en-US';
+		};
+		const getCanonicalLocales = (locales) => {
+			if (locales === undefined) return [];
+			const list = Array.isArray(locales) ? locales : [locales];
+			return list
+				.filter((l) => typeof l === 'string' || (l && typeof l === 'object'))
+				.map((l) => normLocale(l));
+		};
+		const supportedValuesOf = (key) => {
+			switch (String(key)) {
+				case 'calendar':
+					return ['gregory'];
+				case 'collation':
+					return ['default'];
+				case 'currency':
+					return ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD'];
+				case 'numberingSystem':
+					return ['latn'];
+				case 'timeZone':
+					return ['UTC'];
+				case 'unit':
+					return ['second', 'minute', 'hour', 'day', 'week', 'month', 'year'];
+				default:
+					throw new RangeError('Invalid key: ' + key);
+			}
+		};
+		const supportedLocalesOf = (locales) => getCanonicalLocales(locales);
+		const MONTHS = [
+			'January', 'February', 'March', 'April', 'May', 'June',
+			'July', 'August', 'September', 'October', 'November', 'December',
+		];
+		const DAYS = [
+			'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+		];
+
+		class Locale {
+			constructor(tag, opts = {}) {
+				const s = normLocale(tag);
+				const parts = s.split('-');
+				this.baseName = s;
+				this.language = opts.language || parts[0] || 'en';
+				this.region = opts.region || (parts[1] && parts[1].length === 2 ? parts[1].toUpperCase() : undefined);
+				this.script = opts.script || (parts[1] && parts[1].length === 4 ? parts[1] : undefined);
+				this.calendar = opts.calendar || 'gregory';
+				this.numberingSystem = opts.numberingSystem || 'latn';
+			}
+			toString() {
+				return this.baseName;
+			}
+			maximize() {
+				return this;
+			}
+			minimize() {
+				return this;
+			}
+		}
+
+		class DateTimeFormat {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({}, options);
+				if (!this._opts.timeZone) this._opts.timeZone = 'UTC';
+				if (!this._opts.calendar) this._opts.calendar = 'gregory';
+				if (!this._opts.numberingSystem) this._opts.numberingSystem = 'latn';
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale }, this._opts);
+			}
+			formatToParts(value) {
+				const d = value === undefined ? new Date() : value instanceof Date ? value : new Date(value);
+				if (Number.isNaN(d.getTime())) {
+					throw new RangeError('Invalid time value');
+				}
+				const y = String(d.getUTCFullYear());
+				const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+				const day = String(d.getUTCDate()).padStart(2, '0');
+				const hh = String(d.getUTCHours()).padStart(2, '0');
+				const mm = String(d.getUTCMinutes()).padStart(2, '0');
+				const ss = String(d.getUTCSeconds()).padStart(2, '0');
+				return [
+					{ type: 'month', value: m },
+					{ type: 'literal', value: '/' },
+					{ type: 'day', value: day },
+					{ type: 'literal', value: '/' },
+					{ type: 'year', value: y },
+					{ type: 'literal', value: ', ' },
+					{ type: 'hour', value: hh },
+					{ type: 'literal', value: ':' },
+					{ type: 'minute', value: mm },
+					{ type: 'literal', value: ':' },
+					{ type: 'second', value: ss },
+				];
+			}
+			format(value) {
+				const d = value === undefined ? new Date() : value instanceof Date ? value : new Date(value);
+				if (Number.isNaN(d.getTime())) return 'Invalid Date';
+				const o = this._opts;
+				if (o.month === 'long') {
+					return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+				}
+				if (o.weekday === 'long') {
+					return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+				}
+				if (o.hour !== undefined || o.timeStyle !== undefined) {
+					if (o.dateStyle !== undefined || o.year !== undefined || o.month !== undefined) {
+						return this.formatToParts(d).map((p) => p.value).join('');
+					}
+					return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+				}
+				return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
+			}
+			formatRange(start, end) {
+				return `${this.format(start)} - ${this.format(end)}`;
+			}
+			formatRangeToParts(start, end) {
+				return [
+					...this.formatToParts(start),
+					{ type: 'literal', value: ' - ' },
+					...this.formatToParts(end),
+				];
+			}
+		}
+		DateTimeFormat.supportedLocalesOf = supportedLocalesOf;
+
+		class NumberFormat {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ style: 'decimal', useGrouping: true }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale, numberingSystem: 'latn' }, this._opts);
+			}
+			format(value) {
+				const n = Number(value);
+				if (!Number.isFinite(n)) return String(n);
+				const o = this._opts;
+				const minF = o.minimumFractionDigits ?? (o.style === 'currency' ? 2 : 0);
+				const maxF = o.maximumFractionDigits ?? (o.style === 'currency' ? 2 : Math.max(3, minF));
+				if (o.style === 'percent') {
+					return `${(n * 100).toFixed(Math.min(maxF, 2))}%`;
+				}
+				let s = n.toFixed(maxF);
+				if (maxF > minF) {
+					s = s.replace(/\.?0+$/, (m) => {
+						const dot = s.indexOf('.');
+						if (dot < 0) return '';
+						const frac = s.slice(dot + 1);
+						const trimmed = frac.replace(/0+$/, '');
+						return trimmed.length >= minF ? (trimmed ? '.' + trimmed : '') : '.' + frac.slice(0, minF);
+					});
+				}
+				if (o.useGrouping !== false) {
+					const parts = s.split('.');
+					parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+					s = parts.join('.');
+				}
+				if (o.style === 'currency') {
+					const sym = o.currency === 'EUR' ? '€' : o.currency === 'GBP' ? '£' : o.currency === 'JPY' ? '¥' : '$';
+					return n < 0 ? `-${sym}${s.slice(1)}` : `${sym}${s}`;
+				}
+				return s;
+			}
+			formatToParts(value) {
+				return [{ type: 'integer', value: this.format(value) }];
+			}
+			formatRange(a, b) {
+				return `${this.format(a)}-${this.format(b)}`;
+			}
+		}
+		NumberFormat.supportedLocalesOf = supportedLocalesOf;
+
+		class PluralRules {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ type: 'cardinal' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign(
+					{
+						locale: this._locale,
+						pluralCategories: this._opts.type === 'ordinal' ? ['one', 'two', 'few', 'other'] : ['one', 'other'],
+					},
+					this._opts,
+				);
+			}
+			select(value) {
+				const n = Number(value);
+				if (this._opts.type === 'ordinal') {
+					const mod10 = Math.abs(n) % 10;
+					const mod100 = Math.abs(n) % 100;
+					if (mod10 === 1 && mod100 !== 11) return 'one';
+					if (mod10 === 2 && mod100 !== 12) return 'two';
+					if (mod10 === 3 && mod100 !== 13) return 'few';
+					return 'other';
+				}
+				return n === 1 ? 'one' : 'other';
+			}
+		}
+		PluralRules.supportedLocalesOf = supportedLocalesOf;
+
+		class RelativeTimeFormat {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ style: 'long', numeric: 'always' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale, numberingSystem: 'latn' }, this._opts);
+			}
+			format(value, unit) {
+				const n = Number(value);
+				const u = String(unit).replace(/s$/, '');
+				const abs = Math.abs(n);
+				const plural = abs === 1 ? u : u + 's';
+				if (n === 0 && this._opts.numeric === 'auto') {
+					if (u === 'day') return 'today';
+					return `this ${u}`;
+				}
+				if (n < 0) return `${abs} ${plural} ago`;
+				return `in ${abs} ${plural}`;
+			}
+			formatToParts(value, unit) {
+				return [{ type: 'literal', value: this.format(value, unit) }];
+			}
+		}
+		RelativeTimeFormat.supportedLocalesOf = supportedLocalesOf;
+
+		class ListFormat {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ type: 'conjunction', style: 'long' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale }, this._opts);
+			}
+			format(list) {
+				const items = Array.from(list || [], (x) => String(x));
+				if (items.length <= 1) return items[0] || '';
+				const conj = this._opts.type === 'disjunction' ? 'or' : 'and';
+				if (items.length === 2) return `${items[0]} ${conj} ${items[1]}`;
+				return `${items.slice(0, -1).join(', ')}, ${conj} ${items[items.length - 1]}`;
+			}
+			formatToParts(list) {
+				return [{ type: 'element', value: this.format(list) }];
+			}
+		}
+		ListFormat.supportedLocalesOf = supportedLocalesOf;
+
+		class Collator {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ usage: 'sort', sensitivity: 'variant' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale, collation: 'default' }, this._opts);
+			}
+			compare(a, b) {
+				const sa = String(a);
+				const sb = String(b);
+				if (this._opts.sensitivity === 'base' || this._opts.sensitivity === 'accent') {
+					const la = sa.toLowerCase();
+					const lb = sb.toLowerCase();
+					return la < lb ? -1 : la > lb ? 1 : 0;
+				}
+				return sa < sb ? -1 : sa > sb ? 1 : 0;
+			}
+		}
+		Collator.supportedLocalesOf = supportedLocalesOf;
+
+		class DisplayNames {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ style: 'long', type: 'language' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale }, this._opts);
+			}
+			of(code) {
+				return String(code);
+			}
+		}
+		DisplayNames.supportedLocalesOf = supportedLocalesOf;
+
+		class Segmenter {
+			constructor(locales, options = {}) {
+				this._locale = normLocale(locales);
+				this._opts = Object.assign({ granularity: 'grapheme' }, options);
+			}
+			resolvedOptions() {
+				return Object.assign({ locale: this._locale }, this._opts);
+			}
+			segment(input) {
+				const s = String(input);
+				const gran = this._opts.granularity;
+				const parts = [];
+				if (gran === 'word') {
+					const re = /(\w+|\s+|[^\w\s]+)/g;
+					let m;
+					while ((m = re.exec(s)) !== null) {
+						parts.push({
+							segment: m[0],
+							index: m.index,
+							input: s,
+							isWordLike: /^\w+$/.test(m[0]),
+						});
+					}
+				} else if (gran === 'sentence') {
+					parts.push({ segment: s, index: 0, input: s });
+				} else {
+					for (let i = 0; i < s.length; i++) {
+						parts.push({ segment: s[i], index: i, input: s });
+					}
+				}
+				return {
+					containing(idx) {
+						const n = Number(idx) || 0;
+						return parts.find((p) => n >= p.index && n < p.index + p.segment.length);
+					},
+					[Symbol.iterator]() {
+						return parts[Symbol.iterator]();
+					},
+				};
+			}
+		}
+		Segmenter.supportedLocalesOf = supportedLocalesOf;
+
+		g.Intl = {
+			Locale,
+			DateTimeFormat,
+			NumberFormat,
+			PluralRules,
+			RelativeTimeFormat,
+			ListFormat,
+			Collator,
+			DisplayNames,
+			Segmenter,
+			getCanonicalLocales,
+			supportedValuesOf,
 		};
 	}
 })();

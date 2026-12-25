@@ -1284,6 +1284,7 @@ function installGuestStackSanitizer(
 		if (origDesc && !origDesc.configurable) return;
 		const origGet = origDesc?.get;
 		const origSet = origDesc?.set;
+		const origVal = origDesc && 'value' in origDesc ? origDesc.value : undefined;
 		try {
 			Object.defineProperty(err, 'stack', {
 				configurable: true,
@@ -1292,7 +1293,11 @@ function installGuestStackSanitizer(
 					if (customStacks.has(err)) {
 						return customStacks.get(err);
 					}
-					const raw = origGet ? origGet.call(err) : '';
+					const raw = origGet
+						? origGet.call(err)
+						: origVal !== undefined
+							? origVal
+							: '';
 					return typeof raw === 'string'
 						? sanitizeGuestStackTrace(raw, getPageUrl)
 						: raw;
@@ -8196,6 +8201,7 @@ export function installWorkerDomGlobals(
 	let lastObserverPollViewportW = -1;
 	let lastObserverPollViewportH = -1;
 	let observerPollQueued = false;
+	let idleZeroRechecks = 0;
 
 	const pollLayoutObservers = (force = false): void => {
 		observerPollQueued = false;
@@ -8223,13 +8229,19 @@ export function installWorkerDomGlobals(
 			viewportWidth !== lastObserverPollViewportW ||
 			viewportHeight !== lastObserverPollViewportH;
 		if (!layoutOrViewportChanged) {
-			for (const obs of Array.from(activeResizeObservers)) {
-				if (obs._hasZeroSizedTargets()) {
-					obs._checkChanges(true);
+			// Bound idle zero-sized target re-checks so genuinely 0x0 targets
+			// (e.g. hidden canvases) do not allocate rects/entries on every tick.
+			if (idleZeroRechecks < 3) {
+				idleZeroRechecks++;
+				for (const obs of Array.from(activeResizeObservers)) {
+					if (obs._hasZeroSizedTargets()) {
+						obs._checkChanges(true);
+					}
 				}
 			}
 			return;
 		}
+		idleZeroRechecks = 0;
 		lastObserverPollVersion = layoutVer;
 		lastObserverPollViewportW = viewportWidth;
 		lastObserverPollViewportH = viewportHeight;
@@ -12261,7 +12273,9 @@ export function installWorkerDomGlobals(
 				}
 				const id = nativeSetTimeout(() => {
 					ownedTimers.delete(id);
-					if (!disposed) runCallback(() => fn(...args));
+					if (!disposed) {
+						runCallback(() => fn(...args));
+					}
 				}, delay);
 				ownedTimers.add(id);
 				return id;

@@ -7214,6 +7214,17 @@ export class VdomWorkerRuntime {
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			consoleHook: (level, args) => {
+				if (level === 'error' || level === 'warn') {
+					const fn =
+						level === 'error'
+							? globalThis.console?.error
+							: globalThis.console?.warn;
+					if (typeof fn === 'function') {
+						fn.call(globalThis.console, `[guest:${level}]`, ...args);
+					}
+				}
+			},
 			onLocalStorageChange: (key, _oldVal, newVal) =>
 				this.handleGuestLocalStorageChange(initOrigin, key, newVal),
 		});
@@ -7456,6 +7467,17 @@ export class VdomWorkerRuntime {
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			consoleHook: (level, args) => {
+				if (level === 'error' || level === 'warn') {
+					const fn =
+						level === 'error'
+							? globalThis.console?.error
+							: globalThis.console?.warn;
+					if (typeof fn === 'function') {
+						fn.call(globalThis.console, `[guest:${level}]`, ...args);
+					}
+				}
+			},
 			onLocalStorageChange: (key, _oldVal, newVal) =>
 				this.handleGuestLocalStorageChange(loadOrigin, key, newVal),
 		});
@@ -7468,6 +7490,23 @@ export class VdomWorkerRuntime {
 		}
 		this.offloadedFromRemote = Boolean(msg.offloadedFromRemote);
 		this.bindRealmDomBridge();
+		{
+			const rG = this.realm.globalThis as Record<string, unknown>;
+			if (
+				typeof rG.setImmediate !== 'function' &&
+				typeof rG.setTimeout === 'function' &&
+				typeof rG.clearTimeout === 'function'
+			) {
+				const st = rG.setTimeout as (
+					fn: (...a: unknown[]) => unknown,
+					ms: number,
+					...a: unknown[]
+				) => number;
+				const ct = rG.clearTimeout as (id: number) => void;
+				rG.setImmediate = (fn: (...a: unknown[]) => unknown, ...a: unknown[]) => st(fn, 0, ...a);
+				rG.clearImmediate = (id: number) => ct(id);
+			}
+		}
 		try {
 			this.loadHtmlInternal(msg.html);
 		} catch (err) {
@@ -9057,7 +9096,16 @@ export class VdomWorkerRuntime {
 		const isLightDom = linkEl.getRootNode() === this.doc;
 		const mediaKey = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
 		const dedupKey = `${resolvedUrl}\0${mediaKey}`;
-		if (isLightDom && this.loadedLinkKeys.has(dedupKey)) return null;
+		if (isLightDom && this.loadedLinkKeys.has(dedupKey)) {
+			// Webpack mini-css-extract-plugin awaits link onload even for deduped links.
+			queueMicrotask(() => {
+				if (this.disposed || generation !== this.loadGeneration) return;
+				linkEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+			});
+			return null;
+		}
 		if (isLightDom) this.loadedLinkKeys.add(dedupKey);
 
 		return this.preloadResource(resolvedUrl, 'stylesheet', 'normal', true).then(
@@ -9077,7 +9125,12 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				const rawCssText = res.code;
-				if (!rawCssText.trim()) return;
+				if (!rawCssText.trim()) {
+					linkEl.dispatchEvent(
+						new VirtualEvent('load', { bubbles: false, cancelable: false }),
+					);
+					return;
+				}
 				const importedCss = rawCssText.includes('@import')
 					? await this.resolveCssImports(
 							rawCssText,

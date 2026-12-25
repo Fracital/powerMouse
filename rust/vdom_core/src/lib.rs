@@ -10,15 +10,20 @@
 pub mod html;
 pub mod lz4;
 
+#[cfg(target_arch = "wasm32")]
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 
+#[cfg(target_arch = "wasm32")]
 const MAX_RETAINED_OUT_CAP: usize = 256 * 1024;
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
 	static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc(len: usize) -> *mut u8 {
 	if len == 0 {
@@ -30,6 +35,7 @@ pub unsafe extern "C" fn alloc(len: usize) -> *mut u8 {
 	unsafe { std_alloc(layout) }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 	if len == 0 || ptr.is_null() {
@@ -40,17 +46,20 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 	}
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_ptr() -> *const u8 {
 	OUT_BUF.with(|b| b.borrow().as_ptr())
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_len() -> usize {
 	OUT_BUF.with(|b| b.borrow().len())
 }
 
 /// Clears `OUT_BUF` and releases its backing allocation if capacity exceeded 256 KB.
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn clear_out() {
 	OUT_BUF.with(|b| {
@@ -65,6 +74,7 @@ pub extern "C" fn clear_out() {
 
 /// Compresses `ptr..ptr+len` as a raw LZ4 block into `OUT_BUF`.
 /// Returns `0` on success.
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lz4_compress(ptr: *const u8, len: usize) -> i32 {
 	let src = if len == 0 || ptr.is_null() {
@@ -79,6 +89,7 @@ pub unsafe extern "C" fn lz4_compress(ptr: *const u8, len: usize) -> i32 {
 
 /// Decompresses raw LZ4 block `ptr..ptr+len` into `OUT_BUF` up to `max_output_bytes`.
 /// Returns `0` on success, `-1` on malformed input or overflow.
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lz4_decompress(
 	ptr: *const u8,
@@ -104,6 +115,7 @@ pub unsafe extern "C" fn lz4_decompress(
 
 /// Tokenizes UTF-8 HTML at `ptr..ptr+len` into `OUT_BUF` using the flat binary format.
 /// Returns `0` on success, `-1` on invalid UTF-8.
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokenize_html(ptr: *const u8, len: usize) -> i32 {
 	let bytes = if len == 0 || ptr.is_null() {
@@ -292,6 +304,7 @@ mod tests {
 		assert_eq!(9 + text_len, buf.len());
 	}
 
+	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
 		let big = vec![0x41u8; 300 * 1024];

@@ -9,7 +9,9 @@
 
 pub mod lower;
 
+#[cfg(target_arch = "wasm32")]
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 
 pub use lower::{LowerResult, lower_compartment_script};
@@ -17,10 +19,12 @@ pub use lower::{LowerResult, lower_compartment_script};
 /// Bit 0 of `flags`: allow sloppy mode (do not inject `'use strict';`).
 pub const FLAG_ALLOW_SLOPPY: u32 = 1 << 0;
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
 	static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alloc(len: usize) -> *mut u8 {
 	if len == 0 {
@@ -32,6 +36,7 @@ pub unsafe extern "C" fn alloc(len: usize) -> *mut u8 {
 	unsafe { std_alloc(layout) }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 	if len == 0 || ptr.is_null() {
@@ -42,16 +47,19 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 	}
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_ptr() -> *const u8 {
 	OUT_BUF.with(|buf| buf.borrow().as_ptr())
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_len() -> usize {
 	OUT_BUF.with(|buf| buf.borrow().len())
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn clear_out() {
 	OUT_BUF.with(|buf| {
@@ -70,6 +78,7 @@ pub extern "C" fn clear_out() {
 /// - `0`: `prelowered = true`; lowered UTF-8 JS is in `out_ptr()..out_ptr()+out_len()`.
 /// - `1`: `prelowered = false`; bailout reason UTF-8 string is in `out_ptr()..out_ptr()+out_len()`.
 /// - `-1`: invalid UTF-8 input.
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lower(ptr: *const u8, len: usize, flags: u32) -> i32 {
 	let bytes = if len == 0 || ptr.is_null() {

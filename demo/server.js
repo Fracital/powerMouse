@@ -1417,36 +1417,10 @@ if (dev) {
 	);
 }
 
-let remoteWorkerWss = null;
-try {
-	const { attachRemoteWorkerServer } =
-		await import('../dist/remote-worker-server.mjs');
-	if (typeof attachRemoteWorkerServer === 'function') {
-		process.on('uncaughtException', (err) => {
-			console.error('[remote-worker] uncaughtException:', err);
-		});
-		process.on('unhandledRejection', (err) => {
-			console.error('[remote-worker] unhandledRejection:', err);
-		});
-		const { WebSocketServer } = await import('ws');
-		remoteWorkerWss = new WebSocketServer({ noServer: true });
-		const remoteStore = attachRemoteWorkerServer(remoteWorkerWss);
-		app.get('/_rw/health', (_req, res) =>
-			res.json({ ok: true, sessions: remoteStore.size }),
-		);
-	}
-} catch {
-	// Remote worker server bundle is not built yet; /_rw upgrades stay disabled.
-}
-
 const server = createServer(app);
 
 server.on('upgrade', (req, socket, head) => {
 	if (wisp && req.url.startsWith('/wisp/')) wisp.route(req, socket, head);
-	else if (remoteWorkerWss && req.url.startsWith('/_rw'))
-		remoteWorkerWss.handleUpgrade(req, socket, head, (ws) =>
-			remoteWorkerWss.emit('connection', ws, req),
-		);
 	else if (devSockets && req.url === '/__dev')
 		devSockets.handleUpgrade(req, socket, head, (ws) =>
 			devSockets.emit('connection', ws, req),

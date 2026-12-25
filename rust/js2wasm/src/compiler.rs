@@ -124,6 +124,8 @@ pub(crate) const HDR_CTOR_SET: i32 = 120;
 #[allow(dead_code)]
 pub(crate) const HDR_BUILTINS_TABLE: i32 = 124;
 const HDR_OBJ_MATH: i32 = 896;
+pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
+const HDR_FREE_HEAD_HUGE: i32 = 984;
 
 // Builtin prototype slots inside HDR_BUILTINS_TABLE (slots 0..=17 are used by stdlib.rs).
 const PROTO_SLOT_OBJECT: i32 = 18;
@@ -150,8 +152,8 @@ const ARENA_SLAB_BYTES: i32 = 32768;
 const SHADOW_STACK_BASE: i32 = 128;
 const SHADOW_STACK_MAX: i32 = 48;
 const SCRATCH_BUF_OFFSET: i32 = 512;
-const STR_BUILDER_CAP_OUT: i32 = 636;
-const STR_CONCAT_SCRATCH_OFFSET: i32 = 640;
+pub(crate) const STR_BUILDER_CAP_OUT: i32 = 636;
+pub(crate) const STR_CONCAT_SCRATCH_OFFSET: i32 = 640;
 const STR_CONCAT_MAX_PARTS: usize = 64;
 const STATIC_DATA_START: u32 = 1024;
 
@@ -708,13 +710,16 @@ struct FunctionPlan {
 	is_arrow: bool,
 	has_complex_params: bool,
 	rest_param: Option<String>,
+	uses_arguments: bool,
 	super_slot: Option<String>,
 	is_static_method: bool,
+	self_name: Option<String>,
 }
 
 struct LoopContext {
 	break_depth: u32,
 	continue_depth: u32,
+	labels: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -755,6 +760,7 @@ struct EmitCtx {
 	inline_params: HashMap<String, (ExprRepr, u32)>,
 	block_depth: u32,
 	loops: Vec<LoopContext>,
+	pending_labels: Vec<String>,
 	try_stack: Vec<TryFrame>,
 	opt_short_target: Option<u32>,
 	l_coro_frame: Option<u32>,
@@ -797,7 +803,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	pub(crate) fn_str_eq: u32,
 	pub(crate) fn_str_concat: u32,
 	fn_str_concat_n: u32,
-	fn_str_builder_append: u32,
+	pub(crate) fn_str_builder_append: u32,
 	pub(crate) fn_f64_to_str: u32,
 	pub(crate) fn_to_str: u32,
 	pub(crate) fn_to_f64: u32,
@@ -833,6 +839,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_loose_eq: u32,
 	fn_obj_delete: u32,
 	fn_obj_has_own: u32,
+	fn_obj_in: u32,
 	fn_ensure_builtins_table: u32,
 	fn_ensure_builtin_proto: u32,
 	fn_proto_slot_for_val: u32,
@@ -860,6 +867,9 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_str_slice_u16: u32,
 	fn_str_index_of_u16: u32,
 	fn_str_last_index_of_u16: u32,
+	pub(crate) fn_str_hash: u32,
+	pub(crate) fn_obj_rehash: u32,
+	pub(crate) fn_obj_find_slot: u32,
 	pub(crate) stdlib: StdlibIds,
 	async_gen: async_gen::AsyncGenIds,
 
@@ -984,6 +994,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			fn_loose_eq: 0,
 			fn_obj_delete: 0,
 			fn_obj_has_own: 0,
+			fn_obj_in: 0,
 			fn_ensure_builtins_table: 0,
 			fn_ensure_builtin_proto: 0,
 			fn_proto_slot_for_val: 0,
@@ -1011,6 +1022,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			fn_str_slice_u16: 0,
 			fn_str_index_of_u16: 0,
 			fn_str_last_index_of_u16: 0,
+			fn_str_hash: 0,
+			fn_obj_rehash: 0,
+			fn_obj_find_slot: 0,
 			stdlib: StdlibIds::default(),
 			async_gen: async_gen::AsyncGenIds::default(),
 			fn_closure_sig_type_idx: 0,
@@ -1186,8 +1200,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			is_arrow: false,
 			has_complex_params: false,
 			rest_param: None,
+			uses_arguments: false,
 			super_slot: None,
 			is_static_method: false,
+			self_name: None,
 		});
 		self.fn_bodies_ast.push(body_ref);
 		self.fn_params_ast.push(None);
@@ -1373,15 +1389,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::ParenthesizedExpression(p) => Self::expr_has_closure(&p.expression),
 			Expression::CallExpression(c) => {
 				Self::expr_has_closure(&c.callee)
-					|| c.arguments
-						.iter()
-						.any(|a| a.as_expression().is_some_and(Self::expr_has_closure))
+					|| c.arguments.iter().any(|a| match a {
+						Argument::SpreadElement(sp) => Self::expr_has_closure(&sp.argument),
+						other => other.as_expression().is_some_and(Self::expr_has_closure),
+					})
 			}
 			Expression::NewExpression(n) => {
 				Self::expr_has_closure(&n.callee)
-					|| n.arguments
-						.iter()
-						.any(|a| a.as_expression().is_some_and(Self::expr_has_closure))
+					|| n.arguments.iter().any(|a| match a {
+						Argument::SpreadElement(sp) => Self::expr_has_closure(&sp.argument),
+						other => other.as_expression().is_some_and(Self::expr_has_closure),
+					})
 			}
 			Expression::AssignmentExpression(a) => Self::expr_has_closure(&a.right),
 			Expression::BinaryExpression(b) => {
@@ -1396,10 +1414,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					|| Self::expr_has_closure(&c.consequent)
 					|| Self::expr_has_closure(&c.alternate)
 			}
-			Expression::ArrayExpression(a) => a
-				.elements
-				.iter()
-				.any(|e| e.as_expression().is_some_and(Self::expr_has_closure)),
+			Expression::ArrayExpression(a) => a.elements.iter().any(|e| match e {
+				ArrayExpressionElement::SpreadElement(sp) => Self::expr_has_closure(&sp.argument),
+				other => other.as_expression().is_some_and(Self::expr_has_closure),
+			}),
 			Expression::ObjectExpression(o) => o.properties.iter().any(|p| match p {
 				ObjectPropertyKind::ObjectProperty(prop) => Self::expr_has_closure(&prop.value),
 				ObjectPropertyKind::SpreadProperty(sp) => Self::expr_has_closure(&sp.argument),
@@ -1413,10 +1431,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::ChainExpression(c) => match &c.expression {
 				ChainElement::CallExpression(call) => {
 					Self::expr_has_closure(&call.callee)
-						|| call
-							.arguments
-							.iter()
-							.any(|a| a.as_expression().is_some_and(Self::expr_has_closure))
+						|| call.arguments.iter().any(|a| match a {
+							Argument::SpreadElement(sp) => Self::expr_has_closure(&sp.argument),
+							other => other.as_expression().is_some_and(Self::expr_has_closure),
+						})
 				}
 				ChainElement::TSNonNullExpression(ne) => Self::expr_has_closure(&ne.expression),
 				_ => false,
@@ -1466,11 +1484,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.collect_expr(init, plan_idx, None);
 			}
 		}
-		self.cur_collect_lex = prev_lex;
 		if let Some(rest) = Self::extract_rest_param(params) {
 			self.ensure_slot(plan_idx, &rest);
 			self.plans[plan_idx].rest_param = Some(rest);
 		}
+		self.cur_collect_lex = prev_lex;
 	}
 
 	fn collect_stmts(&mut self, stmts: &'a [Statement<'a>], plan_idx: usize) {
@@ -1569,7 +1587,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.collect_class(cls, plan_idx);
 			}
 			Statement::BlockStatement(block) => {
+				let mut direct_lex = Vec::new();
+				for s in &block.body {
+					match s {
+						Statement::VariableDeclaration(decl) if decl.kind.is_lexical() => {
+							for d in &decl.declarations {
+								Self::collect_binding_names(&d.id, &mut direct_lex);
+							}
+						}
+						Statement::ClassDeclaration(cls) => {
+							if let Some(id) = &cls.id {
+								direct_lex.push(id.name.as_str().to_owned());
+							}
+						}
+						_ => {}
+					}
+				}
+				let mut shadow_names = Vec::new();
+				for name in direct_lex {
+					if self.plans[plan_idx].slots.contains_key(&name)
+						|| self.resolve_lex_only(self.cur_collect_lex, &name).is_some()
+					{
+						if !shadow_names.contains(&name) {
+							shadow_names.push(name);
+						}
+					}
+				}
+				let prev_lex = self.cur_collect_lex;
+				if !shadow_names.is_empty() {
+					let s_id = self.alloc_lex_scope(&[], &shadow_names);
+					self.loop_span_to_lex
+						.insert((block.span.start, block.span.end), s_id);
+					self.cur_collect_lex = Some(s_id);
+				}
 				self.collect_stmts(&block.body, plan_idx);
+				self.cur_collect_lex = prev_lex;
 			}
 			Statement::IfStatement(if_s) => {
 				self.collect_expr(&if_s.test, plan_idx, None);
@@ -1651,12 +1703,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Statement::TryStatement(tr) => {
 				self.collect_stmts(&tr.block.body, plan_idx);
 				if let Some(h) = &tr.handler {
-					if let Some(p) = &h.param
-						&& let BindingPattern::BindingIdentifier(id) = &p.pattern
-					{
-						self.ensure_slot(plan_idx, id.name.as_str());
+					let mut head_names = Vec::new();
+					if let Some(p) = &h.param {
+						Self::collect_binding_names(&p.pattern, &mut head_names);
+					}
+					let prev_lex = self.cur_collect_lex;
+					if !head_names.is_empty() {
+						let s_id = self.alloc_lex_scope(&head_names, &[]);
+						self.loop_span_to_lex
+							.insert((h.span.start, h.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
 					}
 					self.collect_stmts(&h.body.body, plan_idx);
+					self.cur_collect_lex = prev_lex;
 				}
 				if let Some(f) = &tr.finalizer {
 					self.collect_stmts(&f.body, plan_idx);
@@ -1825,12 +1884,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.bind_rest_param(child, &func.params);
 				self.plans[child].is_async = func.r#async;
 				self.plans[child].is_generator = func.generator;
-				if let Some(name) = explicit {
-					self.ensure_slot(child, name);
-				}
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
 				let prev_lex = self.cur_collect_lex.take();
+				if let Some(name) = explicit
+					&& !self.plans[child].params.iter().any(|p| p == name)
+				{
+					self.ensure_slot(child, name);
+					self.plans[child].self_name = Some(name.to_owned());
+				}
 				self.collect_stmts(body_stmts, child);
 				self.cur_collect_lex = prev_lex;
 			}
@@ -1864,16 +1926,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::CallExpression(call) => {
 				self.collect_expr(&call.callee, plan_idx, None);
 				for arg in &call.arguments {
-					if let Some(e) = arg.as_expression() {
-						self.collect_expr(e, plan_idx, None);
+					match arg {
+						Argument::SpreadElement(sp) => {
+							self.collect_expr(&sp.argument, plan_idx, None);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								self.collect_expr(e, plan_idx, None);
+							}
+						}
 					}
 				}
 			}
 			Expression::NewExpression(new_e) => {
 				self.collect_expr(&new_e.callee, plan_idx, None);
 				for arg in &new_e.arguments {
-					if let Some(e) = arg.as_expression() {
-						self.collect_expr(e, plan_idx, None);
+					match arg {
+						Argument::SpreadElement(sp) => {
+							self.collect_expr(&sp.argument, plan_idx, None);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								self.collect_expr(e, plan_idx, None);
+							}
+						}
 					}
 				}
 			}
@@ -1946,8 +2022,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::ArrayExpression(arr) => {
 				for el in &arr.elements {
-					if let Some(e) = el.as_expression() {
-						self.collect_expr(e, plan_idx, None);
+					match el {
+						ArrayExpressionElement::SpreadElement(sp) => {
+							self.collect_expr(&sp.argument, plan_idx, None);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								self.collect_expr(e, plan_idx, None);
+							}
+						}
 					}
 				}
 			}
@@ -1985,6 +2068,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							self.collect_expr(e, plan_idx, None);
 						}
 					}
+				}
+			}
+			Expression::Identifier(id) if id.name.as_str() == "arguments" => {
+				let mut cur = Some(plan_idx);
+				while let Some(p) = cur {
+					if !self.plans[p].is_arrow && self.plans[p].parent.is_some() {
+						if !self.plans[p].params.iter().any(|x| x == "arguments") {
+							self.plans[p].uses_arguments = true;
+							self.ensure_slot(p, "arguments");
+							if p != plan_idx {
+								self.plans[p]
+									.captured_by_child
+									.insert("arguments".to_owned());
+							}
+						}
+						break;
+					}
+					cur = self.plans[p].parent;
 				}
 			}
 			Expression::ThisExpression(_) | Expression::Super(_) => {
@@ -2361,8 +2462,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if let Some(rest) = &self.plans[plan_idx].rest_param {
 				excluded.insert(rest.clone());
 			}
+			if self.plans[plan_idx].uses_arguments {
+				excluded.insert("arguments".to_owned());
+			}
 			for (h, _) in &self.plans[plan_idx].hoisted_fns {
 				excluded.insert(h.clone());
+			}
+			if let Some(self_name) = &self.plans[plan_idx].self_name {
+				excluded.insert(self_name.clone());
 			}
 
 			#[derive(Default)]
@@ -2465,6 +2572,121 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				None
 			}
 
+			fn mark_binding_unknown<'a>(
+				pat: &'a BindingPattern<'a>,
+				info: &mut HashMap<String, VarWriteInfo<'a>>,
+			) {
+				match pat {
+					BindingPattern::BindingIdentifier(id) => {
+						let e = info.entry(id.name.as_str().to_owned()).or_default();
+						e.decl_count += 1;
+						e.has_uninit_decl = true;
+					}
+					BindingPattern::AssignmentPattern(ap) => {
+						mark_binding_unknown(&ap.left, info);
+						visit_expr(&ap.right, info);
+					}
+					BindingPattern::ArrayPattern(ap) => {
+						for el in ap.elements.iter().flatten() {
+							mark_binding_unknown(el, info);
+						}
+						if let Some(rest) = &ap.rest {
+							mark_binding_unknown(&rest.argument, info);
+						}
+					}
+					BindingPattern::ObjectPattern(op) => {
+						for prop in &op.properties {
+							if prop.computed
+								&& let Some(k) = prop.key.as_expression()
+							{
+								visit_expr(k, info);
+							}
+							mark_binding_unknown(&prop.value, info);
+						}
+						if let Some(rest) = &op.rest {
+							mark_binding_unknown(&rest.argument, info);
+						}
+					}
+				}
+			}
+
+			fn mark_assign_target_unknown<'a>(
+				target: &'a AssignmentTarget<'a>,
+				info: &mut HashMap<String, VarWriteInfo<'a>>,
+			) {
+				match target {
+					AssignmentTarget::AssignmentTargetIdentifier(id) => {
+						info.entry(id.name.as_str().to_owned())
+							.or_default()
+							.has_uninit_decl = true;
+					}
+					AssignmentTarget::StaticMemberExpression(me) => {
+						visit_expr(&me.object, info);
+					}
+					AssignmentTarget::ComputedMemberExpression(me) => {
+						visit_expr(&me.object, info);
+						visit_expr(&me.expression, info);
+					}
+					AssignmentTarget::PrivateFieldExpression(pe) => {
+						visit_expr(&pe.object, info);
+					}
+					AssignmentTarget::TSAsExpression(e) => visit_expr(&e.expression, info),
+					AssignmentTarget::TSSatisfiesExpression(e) => visit_expr(&e.expression, info),
+					AssignmentTarget::TSNonNullExpression(e) => visit_expr(&e.expression, info),
+					AssignmentTarget::TSTypeAssertion(e) => visit_expr(&e.expression, info),
+					AssignmentTarget::ArrayAssignmentTarget(arr) => {
+						for el in arr.elements.iter().flatten() {
+							mark_assign_target_maybe_default_unknown(el, info);
+						}
+						if let Some(rest) = &arr.rest {
+							mark_assign_target_unknown(&rest.target, info);
+						}
+					}
+					AssignmentTarget::ObjectAssignmentTarget(obj) => {
+						for prop in &obj.properties {
+							match prop {
+								AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+									info.entry(p.binding.name.as_str().to_owned())
+										.or_default()
+										.has_uninit_decl = true;
+									if let Some(init) = &p.init {
+										visit_expr(init, info);
+									}
+								}
+								AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+									if p.computed
+										&& let Some(k) = p.name.as_expression()
+									{
+										visit_expr(k, info);
+									}
+									mark_assign_target_maybe_default_unknown(&p.binding, info);
+								}
+							}
+						}
+						if let Some(rest) = &obj.rest {
+							mark_assign_target_unknown(&rest.target, info);
+						}
+					}
+				}
+			}
+
+			fn mark_assign_target_maybe_default_unknown<'a>(
+				target: &'a AssignmentTargetMaybeDefault<'a>,
+				info: &mut HashMap<String, VarWriteInfo<'a>>,
+			) {
+				match target {
+					AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(wd) => {
+						mark_assign_target_unknown(&wd.binding, info);
+						visit_expr(&wd.init, info);
+					}
+					other => {
+						if let Some(at) = other.as_assignment_target() {
+							mark_assign_target_unknown(at, info);
+						}
+					}
+				}
+			}
+
 			fn visit_stmt<'a>(stmt: &'a Statement<'a>, info: &mut HashMap<String, VarWriteInfo<'a>>) {
 				match stmt {
 					Statement::VariableDeclaration(decl) => {
@@ -2478,9 +2700,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								} else {
 									e.has_uninit_decl = true;
 								}
-							} else if let Some(init) = &d.init {
-								visit_expr(init, info);
+							} else {
+								mark_binding_unknown(&d.id, info);
+								if let Some(init) = &d.init {
+									visit_expr(init, info);
+								}
 							}
+						}
+					}
+					Statement::ClassDeclaration(c) => {
+						if let Some(id) = &c.id {
+							let e = info.entry(id.name.as_str().to_owned()).or_default();
+							e.decl_count += 1;
+							e.has_uninit_decl = true;
+						}
+					}
+					Statement::FunctionDeclaration(f) => {
+						if let Some(id) = &f.id {
+							let e = info.entry(id.name.as_str().to_owned()).or_default();
+							e.decl_count += 1;
+							e.has_uninit_decl = true;
 						}
 					}
 					Statement::BlockStatement(b) => visit_stmts(&b.body, info),
@@ -2516,6 +2755,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 												} else {
 													e.has_uninit_decl = true;
 												}
+											} else {
+												mark_binding_unknown(&d.id, info);
+												if let Some(init_e) = &d.init {
+													visit_expr(init_e, info);
+												}
 											}
 										}
 									}
@@ -2549,12 +2793,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Statement::ForOfStatement(fo) => {
 						if let ForStatementLeft::VariableDeclaration(decl) = &fo.left {
 							for d in &decl.declarations {
-								if let BindingPattern::BindingIdentifier(id) = &d.id {
-									let e = info.entry(id.name.as_str().to_owned()).or_default();
-									e.decl_count += 1;
-									e.has_uninit_decl = true;
+								mark_binding_unknown(&d.id, info);
+								if let Some(init) = &d.init {
+									visit_expr(init, info);
 								}
 							}
+						} else if let Some(at) = fo.left.as_assignment_target() {
+							mark_assign_target_unknown(at, info);
 						}
 						visit_expr(&fo.right, info);
 						visit_stmt(&fo.body, info);
@@ -2562,12 +2807,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Statement::ForInStatement(fi) => {
 						if let ForStatementLeft::VariableDeclaration(decl) = &fi.left {
 							for d in &decl.declarations {
-								if let BindingPattern::BindingIdentifier(id) = &d.id {
-									let e = info.entry(id.name.as_str().to_owned()).or_default();
-									e.decl_count += 1;
-									e.has_uninit_decl = true;
+								mark_binding_unknown(&d.id, info);
+								if let Some(init) = &d.init {
+									visit_expr(init, info);
 								}
 							}
+						} else if let Some(at) = fi.left.as_assignment_target() {
+							mark_assign_target_unknown(at, info);
 						}
 						visit_expr(&fi.right, info);
 						visit_stmt(&fi.body, info);
@@ -2575,12 +2821,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Statement::TryStatement(tr) => {
 						visit_stmts(&tr.block.body, info);
 						if let Some(h) = &tr.handler {
-							if let Some(p) = &h.param
-								&& let BindingPattern::BindingIdentifier(id) = &p.pattern
-							{
-								let e = info.entry(id.name.as_str().to_owned()).or_default();
-								e.decl_count += 1;
-								e.has_uninit_decl = true;
+							if let Some(p) = &h.param {
+								mark_binding_unknown(&p.pattern, info);
 							}
 							visit_stmts(&h.body.body, info);
 						}
@@ -2616,14 +2858,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									e.compounds.push((a.operator, &a.right));
 								}
 							}
-							AssignmentTarget::StaticMemberExpression(me) => {
-								visit_expr(&me.object, info);
+							other => {
+								mark_assign_target_unknown(other, info);
 							}
-							AssignmentTarget::ComputedMemberExpression(me) => {
-								visit_expr(&me.object, info);
-								visit_expr(&me.expression, info);
-							}
-							_ => {}
 						}
 						visit_expr(&a.right, info);
 					}
@@ -2657,16 +2894,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Expression::CallExpression(c) => {
 						visit_expr(&c.callee, info);
 						for arg in &c.arguments {
-							if let Some(e) = arg.as_expression() {
-								visit_expr(e, info);
+							match arg {
+								Argument::SpreadElement(sp) => visit_expr(&sp.argument, info),
+								other => {
+									if let Some(e) = other.as_expression() {
+										visit_expr(e, info);
+									}
+								}
 							}
 						}
 					}
 					Expression::NewExpression(n) => {
 						visit_expr(&n.callee, info);
 						for arg in &n.arguments {
-							if let Some(e) = arg.as_expression() {
-								visit_expr(e, info);
+							match arg {
+								Argument::SpreadElement(sp) => visit_expr(&sp.argument, info),
+								other => {
+									if let Some(e) = other.as_expression() {
+										visit_expr(e, info);
+									}
+								}
 							}
 						}
 					}
@@ -2689,8 +2936,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					Expression::ArrayExpression(a) => {
 						for el in &a.elements {
-							if let Some(e) = el.as_expression() {
-								visit_expr(e, info);
+							match el {
+								ArrayExpressionElement::SpreadElement(sp) => {
+									visit_expr(&sp.argument, info);
+								}
+								other => {
+									if let Some(e) = other.as_expression() {
+										visit_expr(e, info);
+									}
+								}
 							}
 						}
 					}
@@ -2702,6 +2956,46 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Expression::TemplateLiteral(t) => {
 						for e in &t.expressions {
 							visit_expr(e, info);
+						}
+					}
+					Expression::TaggedTemplateExpression(t) => {
+						visit_expr(&t.tag, info);
+						for e in &t.quasi.expressions {
+							visit_expr(e, info);
+						}
+					}
+					Expression::ChainExpression(c) => match &c.expression {
+						ChainElement::CallExpression(ce) => {
+							visit_expr(&ce.callee, info);
+							for arg in &ce.arguments {
+								match arg {
+									Argument::SpreadElement(sp) => visit_expr(&sp.argument, info),
+									other => {
+										if let Some(e) = other.as_expression() {
+											visit_expr(e, info);
+										}
+									}
+								}
+							}
+						}
+						ChainElement::StaticMemberExpression(me) => visit_expr(&me.object, info),
+						ChainElement::ComputedMemberExpression(me) => {
+							visit_expr(&me.object, info);
+							visit_expr(&me.expression, info);
+						}
+						ChainElement::PrivateFieldExpression(pe) => visit_expr(&pe.object, info),
+						ChainElement::TSNonNullExpression(ne) => visit_expr(&ne.expression, info),
+					},
+					Expression::AwaitExpression(a) => visit_expr(&a.argument, info),
+					Expression::YieldExpression(y) => {
+						if let Some(arg) = &y.argument {
+							visit_expr(arg, info);
+						}
+					}
+					Expression::ImportExpression(im) => {
+						visit_expr(&im.source, info);
+						if let Some(opts) = &im.options {
+							visit_expr(opts, info);
 						}
 					}
 					_ => {}
@@ -2838,6 +3132,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					|| self.plans[child_idx].is_generator
 					|| self.plans[child_idx].has_complex_params
 					|| self.plans[child_idx].rest_param.is_some()
+					|| self.plans[child_idx].uses_arguments
+					|| self.plans[child_idx].self_name.is_some()
 					|| self.plans[child_idx].params.len() > MAX_CLOSURE_ARGS
 				{
 					continue;
@@ -3152,16 +3448,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::CallExpression(c) => {
 				Self::collect_direct_ident_refs_expr(&c.callee, out);
 				for arg in &c.arguments {
-					if let Some(e) = arg.as_expression() {
-						Self::collect_direct_ident_refs_expr(e, out);
+					match arg {
+						Argument::SpreadElement(sp) => {
+							Self::collect_direct_ident_refs_expr(&sp.argument, out);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								Self::collect_direct_ident_refs_expr(e, out);
+							}
+						}
 					}
 				}
 			}
 			Expression::NewExpression(n) => {
 				Self::collect_direct_ident_refs_expr(&n.callee, out);
 				for arg in &n.arguments {
-					if let Some(e) = arg.as_expression() {
-						Self::collect_direct_ident_refs_expr(e, out);
+					match arg {
+						Argument::SpreadElement(sp) => {
+							Self::collect_direct_ident_refs_expr(&sp.argument, out);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								Self::collect_direct_ident_refs_expr(e, out);
+							}
+						}
 					}
 				}
 			}
@@ -3186,8 +3496,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::ArrayExpression(a) => {
 				for el in &a.elements {
-					if let Some(e) = el.as_expression() {
-						Self::collect_direct_ident_refs_expr(e, out);
+					match el {
+						ArrayExpressionElement::SpreadElement(sp) => {
+							Self::collect_direct_ident_refs_expr(&sp.argument, out);
+						}
+						other => {
+							if let Some(e) = other.as_expression() {
+								Self::collect_direct_ident_refs_expr(e, out);
+							}
+						}
 					}
 				}
 			}
@@ -3310,16 +3627,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_set(l_total);
 
-			// Large free-list first-fit scan (bounded to 16 nodes)
+			// Large/huge free-list first-fit scan (bounded to 64 nodes)
+			// Blocks with total >= 4096 go in HDR_FREE_HEAD_HUGE so small strings/objects
+			// never bury reusable regex/buffer slabs (l_bt=24KB, l_undo=32KB, l_code=3-48KB).
+			let l_bin_hdr = cb.add_local(T_I32);
+			let l_rem_bin = cb.add_local(T_I32);
 			cb.local_get(l_req)
 				.i32_const(64)
 				.op(OP_I32_GT_U)
 				.if_(T_VOID);
-			cb.i32_const(HDR_FREE_HEAD_LARGE).i32_load(0).local_set(l_cur);
+			cb.local_get(l_total)
+				.i32_const(4096)
+				.op(OP_I32_GE_U)
+				.if_(T_I32);
+			cb.i32_const(HDR_FREE_HEAD_HUGE);
+			cb.else_();
+			cb.i32_const(HDR_FREE_HEAD_LARGE);
+			cb.end();
+			cb.local_tee(l_bin_hdr).i32_load(0).local_set(l_cur);
 			cb.i32_const(0).local_set(l_steps);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_cur).op(OP_I32_EQZ).br_if(1);
-			cb.local_get(l_steps).i32_const(16).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_steps).i32_const(64).op(OP_I32_GE_U).br_if(1);
 			cb.local_get(l_cur)
 				.i32_const(8)
 				.op(OP_I32_SUB)
@@ -3327,11 +3656,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(0)
 				.local_tee(l_blk_total);
 			cb.local_get(l_total).op(OP_I32_GE_U).if_(T_VOID);
-			// Unlink l_cur from doubly-linked HDR_FREE_HEAD_LARGE
+			// Unlink l_cur from doubly-linked bin list
 			cb.local_get(l_cur).i32_load(0).local_set(l_next);
 			cb.local_get(l_cur).i32_load(4).local_set(l_prev);
 			cb.local_get(l_prev).op(OP_I32_EQZ).if_(T_VOID);
-			cb.i32_const(HDR_FREE_HEAD_LARGE)
+			cb.local_get(l_bin_hdr)
 				.local_get(l_next)
 				.i32_store(0);
 			cb.else_();
@@ -3341,7 +3670,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_next).local_get(l_prev).i32_store(4);
 			cb.end();
 
-			// Split block if remainder >= 96 bytes (so remainder stays in large bin)
+			// Split block if remainder >= 96 bytes (so remainder stays in large/huge bin)
 			cb.local_get(l_blk_total)
 				.local_get(l_total)
 				.op(OP_I32_SUB)
@@ -3362,18 +3691,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_SUB)
 				.local_get(l_rem)
 				.i32_store(0);
-			// Push remainder onto HDR_FREE_HEAD_LARGE
+			// Push remainder onto appropriate bin (huge if >= 4096, else large)
 			cb.local_get(l_rem_hdr)
 				.i32_const(8)
 				.op(OP_I32_ADD)
 				.local_set(l_ptr);
-			cb.i32_const(HDR_FREE_HEAD_LARGE).i32_load(0).local_set(l_next);
+			cb.local_get(l_rem)
+				.i32_const(4096)
+				.op(OP_I32_GE_U)
+				.if_(T_I32);
+			cb.i32_const(HDR_FREE_HEAD_HUGE);
+			cb.else_();
+			cb.i32_const(HDR_FREE_HEAD_LARGE);
+			cb.end();
+			cb.local_tee(l_rem_bin).i32_load(0).local_set(l_next);
 			cb.local_get(l_ptr).local_get(l_next).i32_store(0);
 			cb.local_get(l_ptr).i32_const(0).i32_store(4);
 			cb.local_get(l_next).i32_const(0).op(OP_I32_NE).if_(T_VOID);
 			cb.local_get(l_next).local_get(l_ptr).i32_store(4);
 			cb.end();
-			cb.i32_const(HDR_FREE_HEAD_LARGE)
+			cb.local_get(l_rem_bin)
 				.local_get(l_ptr)
 				.i32_store(0);
 			cb.end();
@@ -3541,7 +3878,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cb.end();
 			}
 
-			// Forward coalescing with next physical block if it is a free large block
+			// Forward coalescing with next physical block if it is a free large/huge block
+			let l_coal_bin = cb.add_local(T_I32);
+			let l_push_bin = cb.add_local(T_I32);
 			cb.local_get(l_hdr)
 				.local_get(l_total)
 				.op(OP_I32_ADD)
@@ -3561,7 +3900,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(80)
 				.op(OP_I32_GT_U)
 				.if_(T_VOID);
-			// Unlink next_ptr from HDR_FREE_HEAD_LARGE
+			// Unlink next_ptr from huge or large free list
+			cb.local_get(l_next_sf)
+				.i32_const(4096)
+				.op(OP_I32_GE_U)
+				.if_(T_I32);
+			cb.i32_const(HDR_FREE_HEAD_HUGE);
+			cb.else_();
+			cb.i32_const(HDR_FREE_HEAD_LARGE);
+			cb.end();
+			cb.local_set(l_coal_bin);
 			cb.local_get(l_next_hdr)
 				.i32_const(8)
 				.op(OP_I32_ADD)
@@ -3569,7 +3917,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_load(0).local_set(l_nn);
 			cb.local_get(l_next_ptr).i32_load(4).local_set(l_np);
 			cb.local_get(l_np).op(OP_I32_EQZ).if_(T_VOID);
-			cb.i32_const(HDR_FREE_HEAD_LARGE)
+			cb.local_get(l_coal_bin)
 				.local_get(l_nn)
 				.i32_store(0);
 			cb.else_();
@@ -3596,14 +3944,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 
-			// Push onto HDR_FREE_HEAD_LARGE
-			cb.i32_const(HDR_FREE_HEAD_LARGE).i32_load(0).local_set(l_head);
+			// Push onto huge (>= 4096) or large free list
+			cb.local_get(l_total)
+				.i32_const(4096)
+				.op(OP_I32_GE_U)
+				.if_(T_I32);
+			cb.i32_const(HDR_FREE_HEAD_HUGE);
+			cb.else_();
+			cb.i32_const(HDR_FREE_HEAD_LARGE);
+			cb.end();
+			cb.local_tee(l_push_bin).i32_load(0).local_set(l_head);
 			cb.local_get(p_ptr).local_get(l_head).i32_store(0);
 			cb.local_get(p_ptr).i32_const(0).i32_store(4);
 			cb.local_get(l_head).i32_const(0).op(OP_I32_NE).if_(T_VOID);
 			cb.local_get(l_head).local_get(p_ptr).i32_store(4);
 			cb.end();
-			cb.i32_const(HDR_FREE_HEAD_LARGE)
+			cb.local_get(l_push_bin)
 				.local_get(p_ptr)
 				.i32_store(0);
 			self.add_func(t, cb.encode_body());
@@ -4562,6 +4918,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.stdlib.fn_sym_to_str)
 				.op(OP_RETURN);
 			cb.end();
+			// Call custom own/prototype `toString()` on plain objects when present.
+			{
+				let str_to_string = self.intern_string("toString");
+				let l_ts = cb.add_local(T_I64);
+				let l_prev_this = cb.add_local(T_I64);
+				let l_ts_res = cb.add_local(T_I64);
+				cb.local_get(p_v)
+					.i32_const(str_to_string as i32)
+					.call(self.fn_obj_get)
+					.local_tee(l_ts)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_CLOSURE)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_prev_this);
+				cb.i32_const(HDR_THIS_VAL).local_get(p_v).i64_store(0);
+				cb.local_get(l_ts)
+					.i32_const(0)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.call(self.fn_call_closure)
+					.local_set(l_ts_res);
+				cb.i32_const(HDR_THIS_VAL)
+					.local_get(l_prev_this)
+					.i64_store(0);
+				cb.local_get(l_ts_res)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_STR)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.local_get(l_ts_res).op(OP_I32_WRAP_I64).op(OP_RETURN);
+				cb.end();
+				cb.end();
+			}
 			cb.i32_const(self.str_object as i32).op(OP_RETURN);
 			cb.end();
 
@@ -4991,7 +5385,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(4).local_set(p_cap);
 			cb.end();
 
-			cb.i32_const(16).call(self.fn_alloc).local_set(l_obj);
+			cb.i32_const(24).call(self.fn_alloc).local_set(l_obj);
 			cb.local_get(p_cap)
 				.i32_const(16)
 				.op(OP_I32_MUL)
@@ -5002,6 +5396,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_obj).i32_const(0).i32_store(4);
 			cb.local_get(l_obj).local_get(p_cap).i32_store(8);
 			cb.local_get(l_obj).local_get(l_entries).i32_store(12);
+			cb.local_get(l_obj).i32_const(0).i32_store(16);
+			cb.local_get(l_obj).i32_const(0).i32_store(20);
 
 			cb.local_get(l_obj).box_tag_from_payload(TAG_HI_OBJ);
 			self.add_func(t, cb.encode_body());
@@ -5152,6 +5548,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(20)
 				.box_tag_from_payload(TAG_HI_STR)
 				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			// Regular Array: optional backing HEAP_TAG_OBJ at offset 16 (own properties like webpackChunk.push)
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
 			cb.end();
 			cb.end();
 			cb.end();
@@ -5461,27 +5868,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(0).local_set(l_hops);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_ptr).i32_load(4).local_set(l_count);
 			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
-			cb.i32_const(0).local_set(l_idx);
-			cb.block(T_VOID).loop_(T_VOID);
-			cb.local_get(l_idx)
-				.local_get(l_count)
-				.op(OP_I32_GE_U)
-				.br_if(1);
+			cb.local_get(l_ptr)
+				.local_get(p_key)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_entries)
 				.local_get(l_idx)
-				.i32_const(16)
-				.op(OP_I32_MUL)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(0)
-				.local_get(p_key)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr)
-				.i32_load(4)
+			cb.i32_load(4)
 				.i32_const(1)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -5528,19 +5928,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_entry_ptr)
-				.i32_load(0)
+			cb.local_get(l_ptr)
 				.i32_const(self.str_proto as i32)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i64_load(8).local_set(l_proto_val);
-			cb.end();
-			cb.local_get(l_idx)
-				.i32_const(1)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
-				.local_set(l_idx);
-			cb.br(0);
-			cb.end().end();
+				.i64_load(8)
+				.local_set(l_proto_val);
+			cb.end();
 			cb.local_get(l_proto_val)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
@@ -5708,7 +6108,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(0)
 				.local_tee(l_bproto);
 			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_FUNCTION)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(PROTO_SLOT_FUNCTION)
+				.call(self.fn_ensure_builtin_proto)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_bproto);
+			cb.else_();
 			cb.local_get(l_obj_proto_ptr).local_set(l_bproto);
+			cb.end();
 			cb.end();
 			// Restore original l_tag/l_ptr lookup semantics for builtin fallback on closures with props.
 			cb.local_get(p_obj).extract_tag_hi().local_set(l_tag);
@@ -5733,24 +6143,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(0).local_set(l_hops);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_ptr).i32_load(4).local_set(l_count);
 			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
-			cb.i32_const(0).local_set(l_idx);
-			cb.block(T_VOID).loop_(T_VOID);
-			cb.local_get(l_idx).local_get(l_count).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ptr)
+				.local_get(p_key)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_entries)
 				.local_get(l_idx)
-				.i32_const(16)
-				.op(OP_I32_MUL)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(0)
-				.local_get(p_key)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr)
-				.i32_load(4)
+			cb.i32_load(4)
 				.i32_const(1)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -5797,16 +6203,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_entry_ptr)
-				.i32_load(0)
+			cb.local_get(l_ptr)
 				.i32_const(self.str_proto as i32)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i64_load(8).local_set(l_proto_val);
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(8)
+				.local_set(l_proto_val);
 			cb.end();
-			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
-			cb.br(0);
-			cb.end().end();
 			cb.local_get(l_proto_val)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
@@ -5972,7 +6381,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_entries).call(self.fn_free);
 			cb.local_get(l_new_items).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
@@ -6003,8 +6411,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_ptr).local_get(l_new_len).i32_store(4);
 			cb.end();
-			cb.end();
 			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			// Regular Array: lazily attach a backing HEAP_TAG_OBJ at offset 16 for own properties
+			// (e.g. webpack 5's `webpackChunkdiscord_app.push = f.bind(...)`).
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_aprops = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_aprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_aprops);
+			cb.local_get(l_ptr).local_get(l_aprops).i32_store(16);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_aprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.else_();
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
 			cb.end();
 
 			// Object (route HEAP_TAG_PROXY writes through handler.set; leave other internal tags untouched)
@@ -6074,23 +6504,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
 			cb.i32_const(0).local_set(l_found_own);
 
-			cb.i32_const(0).local_set(l_idx);
-			cb.block(T_VOID).loop_(T_VOID);
-			cb.local_get(l_idx)
-				.local_get(l_count)
-				.op(OP_I32_GE_U)
-				.br_if(1);
+			cb.local_get(l_ptr)
+				.local_get(p_key)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_entries)
 				.local_get(l_idx)
-				.i32_const(16)
-				.op(OP_I32_MUL)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(0)
-				.local_get(p_key)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i32_load(4).local_tee(l_flags);
+			cb.i32_load(4).local_tee(l_flags);
 			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_entry_ptr)
 				.i32_load(8)
@@ -6149,19 +6574,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_entry_ptr)
-				.i32_load(0)
+			cb.local_get(l_ptr)
 				.i32_const(self.str_proto as i32)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i64_load(8).local_set(l_proto_val);
-			cb.end();
-			cb.local_get(l_idx)
-				.i32_const(1)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
-				.local_set(l_idx);
-			cb.br(0);
-			cb.end().end();
+				.i64_load(8)
+				.local_set(l_proto_val);
+			cb.end();
 
 			// Walk prototype chain for inherited setters / getter-only accessors.
 			cb.local_get(l_found_own).op(OP_I32_EQZ).if_(T_VOID);
@@ -6180,23 +6605,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(HEAP_TAG_OBJ)
 				.op(OP_I32_NE)
 				.br_if(1);
-			cb.local_get(l_walk_ptr).i32_load(4).local_set(l_wcnt);
 			cb.local_get(l_walk_ptr).i32_load(12).local_set(l_wentries);
 			cb.i64_const(VAL_UNDEF).local_set(l_proto_val);
-			cb.i32_const(0).local_set(l_widx);
-			cb.block(T_VOID).loop_(T_VOID);
-			cb.local_get(l_widx).local_get(l_wcnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_walk_ptr)
+				.local_get(p_key)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_widx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(l_wentries)
 				.local_get(l_widx)
-				.i32_const(16)
-				.op(OP_I32_MUL)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(0)
-				.local_get(p_key)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i32_load(4).local_tee(l_flags);
+			cb.i32_load(4).local_tee(l_flags);
 			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_entry_ptr)
 				.i32_load(8)
@@ -6224,18 +6646,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
 			// Data property on prototype shadows further chain; write own property.
-			cb.br(4);
+			cb.br(2);
 			cb.end();
-			cb.local_get(l_entry_ptr)
-				.i32_load(0)
+			cb.local_get(l_walk_ptr)
 				.i32_const(self.str_proto as i32)
-				.call(self.fn_str_eq)
-				.if_(T_VOID);
-			cb.local_get(l_entry_ptr).i64_load(8).local_set(l_proto_val);
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_widx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_wentries)
+				.local_get(l_widx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(8)
+				.local_set(l_proto_val);
 			cb.end();
-			cb.local_get(l_widx).i32_const(1).op(OP_I32_ADD).local_set(l_widx);
-			cb.br(0);
-			cb.end().end();
 			cb.local_get(l_hops).i32_const(1).op(OP_I32_ADD).local_set(l_hops);
 			cb.br(0);
 			cb.end().end();
@@ -6305,7 +6730,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_entries).call(self.fn_free);
 			cb.local_get(l_new_entries).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
@@ -6325,6 +6749,67 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(1)
 				.op(OP_I32_ADD)
 				.i32_store(4);
+			// Maintain lazy O(1) hash table when object reaches >= 16 properties.
+			let l_new_cnt_h = cb.add_local(T_I32);
+			let l_ht_cap_h = cb.add_local(T_I32);
+			let l_ht_ptr_h = cb.add_local(T_I32);
+			let l_ht_mask_h = cb.add_local(T_I32);
+			let l_ht_slot_h = cb.add_local(T_I32);
+			cb.local_get(l_count).i32_const(1).op(OP_I32_ADD).local_set(l_new_cnt_h);
+			cb.local_get(l_ptr).i32_load(16).local_set(l_ht_cap_h);
+			cb.local_get(l_ptr).i32_load(20).local_set(l_ht_ptr_h);
+			cb.local_get(l_ht_cap_h).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_new_cnt_h).i32_const(16).op(OP_I32_GE_U).if_(T_VOID);
+			cb.local_get(l_ptr).i32_const(64).call(self.fn_obj_rehash);
+			cb.end();
+			cb.else_();
+			cb.local_get(l_new_cnt_h)
+				.i32_const(1)
+				.op(OP_I32_SHL)
+				.local_get(l_ht_cap_h)
+				.op(OP_I32_GE_U)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.local_get(l_ht_cap_h)
+				.i32_const(1)
+				.op(OP_I32_SHL)
+				.call(self.fn_obj_rehash);
+			cb.else_();
+			cb.local_get(l_ht_cap_h)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.local_set(l_ht_mask_h);
+			cb.local_get(p_key)
+				.call(self.fn_str_hash)
+				.local_get(l_ht_mask_h)
+				.op(OP_I32_AND)
+				.local_set(l_ht_slot_h);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_ht_ptr_h)
+				.local_get(l_ht_slot_h)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i32_load(0)
+				.op(OP_I32_EQZ)
+				.br_if(1);
+			cb.local_get(l_ht_slot_h)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_ht_mask_h)
+				.op(OP_I32_AND)
+				.local_set(l_ht_slot_h);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_ht_ptr_h)
+				.local_get(l_ht_slot_h)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_get(l_new_cnt_h)
+				.i32_store(0);
+			cb.end();
+			cb.end();
 			cb.i32_const(HDR_GLOBAL_OBJ).i32_load(0).local_set(l_hdr_glob_s);
 			cb.local_get(p_obj)
 				.extract_tag_hi()
@@ -6370,7 +6855,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(4).local_set(p_cap);
 			cb.end();
 
-			cb.i32_const(16).call(self.fn_alloc).local_set(l_arr);
+			cb.i32_const(24).call(self.fn_alloc).local_set(l_arr);
 			cb.local_get(p_cap)
 				.i32_const(8)
 				.op(OP_I32_MUL)
@@ -6381,6 +6866,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_arr).i32_const(0).i32_store(4);
 			cb.local_get(l_arr).local_get(p_cap).i32_store(8);
 			cb.local_get(l_arr).local_get(l_items).i32_store(12);
+			cb.local_get(l_arr).i32_const(0).i32_store(16);
 
 			cb.local_get(l_arr).box_tag_from_payload(TAG_HI_ARR);
 			self.add_func(t, cb.encode_body());
@@ -6452,7 +6938,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_items).call(self.fn_free);
 			cb.local_get(l_new_items).local_set(l_items);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_items).i32_store(12);
@@ -6494,6 +6979,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.local_get(l_tag)
 				.i32_const(TAG_HI_DOM)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
 				.if_(T_VOID);
@@ -6787,6 +7276,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_DOM)
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
@@ -6851,7 +7344,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_items).call(self.fn_free);
 			cb.local_get(l_new_items).local_set(l_items);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_items).i32_store(12);
@@ -8727,13 +9219,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_this)
 				.i64_store(16 + slot * 8);
 		}
+		if let Some(self_name) = self.plans[plan_idx].self_name.clone()
+			&& let Some(&slot) = self.plans[plan_idx].slots.get(&self_name)
+		{
+			let table_idx = self.plans[plan_idx].table_idx;
+			cb.local_get(l_env)
+				.i32_const(table_idx as i32)
+				.local_get(0)
+				.call(self.fn_new_closure)
+				.i64_store(16 + slot * 8);
+		}
+
+		// Capture overflow args (> MAX_CLOSURE_ARGS) immediately on entry before any body runs.
+		let needs_ovf = self.plans[plan_idx].params.len() > MAX_CLOSURE_ARGS
+			|| self.plans[plan_idx].rest_param.is_some()
+			|| self.plans[plan_idx].uses_arguments
+			|| self.plans[plan_idx].has_complex_params;
+		let l_ovf_ptr: Option<u32> = if needs_ovf {
+			let l_ovf = cb.add_local(T_I32);
+			cb.i32_const(0).local_set(l_ovf);
+			cb.local_get(1)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_ovf);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			cb.end();
+			Some(l_ovf)
+		} else {
+			None
+		};
 
 		// Bind incoming parameters (complex defaults/destructured patterns run below once ctx is ready)
 		if !self.plans[plan_idx].has_complex_params {
 			let param_slots: Vec<(u32, u32)> = self.plans[plan_idx]
 				.params
 				.iter()
-				.take(MAX_CLOSURE_ARGS)
 				.enumerate()
 				.filter_map(|(i, p)| {
 					self.plans[plan_idx]
@@ -8743,14 +9264,34 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				})
 				.collect();
 			for (i, slot) in param_slots {
-				cb.local_get(1)
-					.i32_const(i as i32)
-					.op(OP_I32_GT_U)
-					.if_(T_VOID);
-				cb.local_get(l_env)
-					.local_get(2 + i)
-					.i64_store(16 + slot * 8);
-				cb.end();
+				if (i as usize) < MAX_CLOSURE_ARGS {
+					cb.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_VOID);
+					cb.local_get(l_env)
+						.local_get(2 + i)
+						.i64_store(16 + slot * 8);
+					cb.end();
+				} else if let Some(l_ovf) = l_ovf_ptr {
+					cb.local_get(l_ovf)
+						.i32_const(0)
+						.op(OP_I32_NE)
+						.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.op(OP_I32_AND)
+						.if_(T_VOID);
+					cb.local_get(l_env)
+						.local_get(l_ovf)
+						.box_tag_from_payload(TAG_HI_ARR)
+						.i32_const((i as usize - MAX_CLOSURE_ARGS) as i32)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get)
+						.i64_store(16 + slot * 8);
+					cb.end();
+				}
 			}
 		}
 		if let Some(rest_name) = self.plans[plan_idx].rest_param.clone()
@@ -8773,9 +9314,76 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_DROP);
 				cb.end();
 			}
+			if let Some(l_ovf) = l_ovf_ptr {
+				let l_oi = cb.add_local(T_I32);
+				let l_olen = cb.add_local(T_I32);
+				let ovf_start = start.saturating_sub(MAX_CLOSURE_ARGS) as i32;
+				cb.local_get(l_ovf).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+				cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+				cb.i32_const(ovf_start).local_set(l_oi);
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_rest)
+					.local_get(l_ovf)
+					.box_tag_from_payload(TAG_HI_ARR)
+					.local_get(l_oi)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+				cb.br(0);
+				cb.end().end();
+				cb.end();
+			}
 			cb.local_get(l_env)
 				.local_get(l_rest)
 				.i64_store(16 + rest_slot * 8);
+		}
+		if self.plans[plan_idx].uses_arguments
+			&& let Some(&args_slot) = self.plans[plan_idx].slots.get("arguments")
+		{
+			let l_args = cb.add_local(T_I64);
+			cb.i32_const(MAX_CLOSURE_ARGS as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_args);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				cb.local_get(l_args)
+					.local_get(2 + i as u32)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.end();
+			}
+			if let Some(l_ovf) = l_ovf_ptr {
+				let l_oi = cb.add_local(T_I32);
+				let l_olen = cb.add_local(T_I32);
+				cb.local_get(l_ovf).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+				cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+				cb.i32_const(0).local_set(l_oi);
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_args)
+					.local_get(l_ovf)
+					.box_tag_from_payload(TAG_HI_ARR)
+					.local_get(l_oi)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+				cb.br(0);
+				cb.end().end();
+				cb.end();
+			}
+			cb.local_get(l_env)
+				.local_get(l_args)
+				.i64_store(16 + args_slot * 8);
 		}
 
 		// Hoist nested FunctionDeclarations
@@ -8844,6 +9452,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			inline_params: HashMap::new(),
 			block_depth: 0,
 			loops: Vec::new(),
+			pending_labels: Vec::new(),
 			try_stack: Vec::new(),
 			opt_short_target: None,
 			l_coro_frame: None,
@@ -8855,17 +9464,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			&& let Some(params) = self.fn_params_ast[plan_idx]
 		{
 			let l_arg = ctx.cb.add_local(T_I64);
-			for (i, item) in params.items.iter().take(MAX_CLOSURE_ARGS).enumerate() {
-				ctx.cb
-					.local_get(1)
-					.i32_const(i as i32)
-					.op(OP_I32_GT_U)
-					.if_(T_I64);
-				ctx.cb.local_get(2 + i as u32);
-				ctx.cb.else_();
-				ctx.cb.i64_const(VAL_UNDEF);
-				ctx.cb.end();
-				ctx.cb.local_set(l_arg);
+			for (i, item) in params.items.iter().enumerate() {
+				if i < MAX_CLOSURE_ARGS {
+					ctx.cb
+						.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_I64);
+					ctx.cb.local_get(2 + i as u32);
+					ctx.cb.else_();
+					ctx.cb.i64_const(VAL_UNDEF);
+					ctx.cb.end();
+					ctx.cb.local_set(l_arg);
+				} else if let Some(l_ovf) = l_ovf_ptr {
+					ctx.cb
+						.local_get(l_ovf)
+						.i32_const(0)
+						.op(OP_I32_NE)
+						.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.op(OP_I32_AND)
+						.if_(T_I64);
+					ctx.cb
+						.local_get(l_ovf)
+						.box_tag_from_payload(TAG_HI_ARR)
+						.i32_const((i - MAX_CLOSURE_ARGS) as i32)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get);
+					ctx.cb.else_();
+					ctx.cb.i64_const(VAL_UNDEF);
+					ctx.cb.end();
+					ctx.cb.local_set(l_arg);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF).local_set(l_arg);
+				}
 				if let Some(init) = &item.initializer {
 					ctx.cb
 						.local_get(l_arg)
@@ -9219,6 +9853,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.emit_binding_pattern_from_local(&ap.left, l_val, ctx)
 			}
 			BindingPattern::ObjectPattern(op) => {
+				let mut excluded_keys: Vec<Result<u32, u32>> = Vec::new();
 				for prop in &op.properties {
 					let l_prop = ctx.cb.add_local(T_I64);
 					if prop.computed {
@@ -9231,6 +9866,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.local_get(l_key)
 								.call(self.fn_obj_get)
 								.local_set(l_prop);
+							if op.rest.is_some() {
+								excluded_keys.push(Err(l_key));
+							}
 						} else {
 							ctx.cb.i64_const(VAL_UNDEF).local_set(l_prop);
 						}
@@ -9249,8 +9887,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.i32_const(key_ptr as i32)
 							.call(self.fn_obj_get)
 							.local_set(l_prop);
+						if op.rest.is_some() {
+							excluded_keys.push(Ok(key_ptr));
+						}
 					}
 					self.emit_binding_pattern_from_local(&prop.value, l_prop, ctx)?;
+				}
+				if let Some(rest) = &op.rest {
+					let l_rest = ctx.cb.add_local(T_I64);
+					ctx.cb
+						.i32_const(4)
+						.call(self.fn_new_obj)
+						.local_tee(l_rest)
+						.local_get(val_local)
+						.call(self.stdlib.fn_obj_assign_one);
+					for ex in excluded_keys {
+						ctx.cb.local_get(l_rest);
+						match ex {
+							Ok(key_ptr) => {
+								ctx.cb.i32_const(key_ptr as i32);
+							}
+							Err(l_key) => {
+								ctx.cb.local_get(l_key);
+							}
+						}
+						ctx.cb.call(self.fn_obj_delete).op(OP_DROP);
+					}
+					self.emit_binding_pattern_from_local(&rest.argument, l_rest, ctx)?;
 				}
 				Ok(())
 			}
@@ -9267,6 +9930,47 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.call(self.fn_arr_get)
 						.local_set(l_el);
 					self.emit_binding_pattern_from_local(el, l_el, ctx)?;
+				}
+				if let Some(rest) = &ap.rest {
+					let l_rest = ctx.cb.add_local(T_I64);
+					ctx.cb.i32_const(4).call(self.fn_new_arr).local_set(l_rest);
+					ctx.cb
+						.local_get(val_local)
+						.extract_tag_hi()
+						.i32_const(TAG_HI_ARR)
+						.op(OP_I32_EQ)
+						.if_(T_VOID);
+					let l_len = ctx.cb.add_local(T_I32);
+					let l_i = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(val_local)
+						.op(OP_I32_WRAP_I64)
+						.i32_load(4)
+						.local_set(l_len);
+					ctx.cb.i32_const(ap.elements.len() as i32).local_set(l_i);
+					ctx.cb.block(T_VOID).loop_(T_VOID);
+					ctx.cb
+						.local_get(l_i)
+						.local_get(l_len)
+						.op(OP_I32_GE_U)
+						.br_if(1);
+					ctx.cb
+						.local_get(l_rest)
+						.local_get(val_local)
+						.local_get(l_i)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get)
+						.call(self.fn_arr_push)
+						.op(OP_DROP);
+					ctx.cb
+						.local_get(l_i)
+						.i32_const(1)
+						.op(OP_I32_ADD)
+						.local_set(l_i);
+					ctx.cb.br(0).end().end();
+					ctx.cb.end();
+					self.emit_binding_pattern_from_local(&rest.argument, l_rest, ctx)?;
 				}
 				Ok(())
 			}
@@ -9531,6 +10235,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		Ok(())
 	}
 
+	/// Check `HDR_EXC_ACTIVE` and unwind immediately when set (void stack effect).
+	pub(super) fn emit_check_exc_void(&mut self, ctx: &mut EmitCtx) {
+		ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		ctx.block_depth += 1;
+		self.emit_exc_unwind(ctx);
+		ctx.block_depth -= 1;
+		ctx.cb.end();
+	}
+
+	/// Check `HDR_EXC_ACTIVE` after an `i64`-returning call and unwind immediately when set.
+	pub(super) fn emit_check_exc_i64(&mut self, ctx: &mut EmitCtx) {
+		let l_ret = ctx.cb.add_local(T_I64);
+		ctx.cb.local_set(l_ret);
+		self.emit_check_exc_void(ctx);
+		ctx.cb.local_get(l_ret);
+	}
+
 	/// Unwind the active exception at `HDR_EXC_ACTIVE`/`HDR_EXC_VAL`/`HDR_EXC_LOC`.
 	/// Branches to the innermost in-function `try` target when present; otherwise
 	/// returns cleanly to a caller with an active `try` (`HDR_EXC_DEPTH > 0`) or
@@ -9634,9 +10355,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 			Statement::BlockStatement(block) => {
+				let blk_lex = self
+					.loop_span_to_lex
+					.get(&(block.span.start, block.span.end))
+					.copied();
+				let prev_lex = ctx.cur_lex_scope;
+				let prev_env = ctx.l_env;
+				if let Some(s_id) = blk_lex {
+					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+					let l_blk_env = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(prev_env)
+						.i32_const(slot_count)
+						.call(self.fn_new_env)
+						.local_set(l_blk_env);
+					ctx.cur_lex_scope = Some(s_id);
+					ctx.l_env = l_blk_env;
+				}
 				for s in &block.body {
 					self.emit_stmt(s, ctx)?;
 				}
+				ctx.cur_lex_scope = prev_lex;
+				ctx.l_env = prev_env;
 				Ok(())
 			}
 			Statement::VariableDeclaration(decl) => self.emit_var_decl(decl, ctx),
@@ -9739,6 +10479,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 
 				self.emit_expr_bool(&w.test, ctx)?;
@@ -9747,6 +10488,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.br_if(ctx.block_depth - break_depth - 1);
 
 				self.emit_stmt(&w.body, ctx)?;
+				self.emit_check_exc_void(ctx);
 				ctx.cb.br(ctx.block_depth - continue_depth - 1);
 
 				ctx.loops.pop();
@@ -9805,8 +10547,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&f.body, ctx)?;
+				self.emit_check_exc_void(ctx);
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
@@ -9841,12 +10585,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.l_env = prev_env;
 				Ok(())
 			}
-			Statement::BreakStatement(_) => {
-				self.emit_loop_jump(false, ctx);
+			Statement::BreakStatement(bs) => {
+				self.emit_loop_jump(false, bs.label.as_ref().map(|l| l.name.as_str()), ctx);
 				Ok(())
 			}
-			Statement::ContinueStatement(_) => {
-				self.emit_loop_jump(true, ctx);
+			Statement::ContinueStatement(cs) => {
+				self.emit_loop_jump(true, cs.label.as_ref().map(|l| l.name.as_str()), ctx);
 				Ok(())
 			}
 			Statement::DoWhileStatement(dw) => {
@@ -9860,8 +10604,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&dw.body, ctx)?;
+				self.emit_check_exc_void(ctx);
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
@@ -9936,6 +10682,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&fo.body, ctx)?;
 				ctx.loops.pop();
@@ -10025,6 +10772,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				self.emit_stmt(&fi.body, ctx)?;
 				ctx.loops.pop();
@@ -10126,10 +10874,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i64_load(0)
 						.local_set(l_err);
 					ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
-					if let Some(p) = &h.param
-						&& let BindingPattern::BindingIdentifier(id) = &p.pattern
-					{
-						self.emit_store_var(id.name.as_str(), l_err, ctx);
+					let catch_lex = self
+						.loop_span_to_lex
+						.get(&(h.span.start, h.span.end))
+						.copied();
+					let prev_lex = ctx.cur_lex_scope;
+					let prev_env = ctx.l_env;
+					if let Some(s_id) = catch_lex {
+						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+						let l_catch_env = ctx.cb.add_local(T_I32);
+						ctx.cb
+							.local_get(prev_env)
+							.i32_const(slot_count)
+							.call(self.fn_new_env)
+							.local_set(l_catch_env);
+						ctx.cur_lex_scope = Some(s_id);
+						ctx.l_env = l_catch_env;
+					}
+					if let Some(p) = &h.param {
+						self.emit_binding_pattern_from_local(&p.pattern, l_err, ctx)?;
 					}
 					if has_fin {
 						let catch_end = ctx.block_depth;
@@ -10176,6 +10939,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.cb.end();
 						}
 					}
+					ctx.cur_lex_scope = prev_lex;
+					ctx.l_env = prev_env;
 					ctx.block_depth -= 1;
 					ctx.cb.end();
 				}
@@ -10252,13 +11017,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 						ctx.cb.local_get(l_act).i32_const(2).op(OP_I32_EQ).if_(T_VOID);
 						ctx.block_depth += 1;
-						self.emit_loop_jump(false, ctx);
+						self.emit_loop_jump(false, None, ctx);
 						ctx.block_depth -= 1;
 						ctx.cb.end();
 
 						ctx.cb.local_get(l_act).i32_const(3).op(OP_I32_EQ).if_(T_VOID);
 						ctx.block_depth += 1;
-						self.emit_loop_jump(true, ctx);
+						self.emit_loop_jump(true, None, ctx);
 						ctx.block_depth -= 1;
 						ctx.cb.end();
 					}
@@ -10284,6 +11049,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.push(LoopContext {
 					break_depth,
 					continue_depth: break_depth,
+					labels: std::mem::take(&mut ctx.pending_labels),
 				});
 				for case in &sw.cases {
 					if let Some(test) = &case.test {
@@ -10312,7 +11078,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.end();
 				Ok(())
 			}
-			Statement::LabeledStatement(ls) => self.emit_stmt(&ls.body, ctx),
+			Statement::LabeledStatement(ls) => {
+				let lbl = ls.label.name.as_str().to_owned();
+				if matches!(
+					&ls.body,
+					Statement::ForStatement(_)
+						| Statement::ForInStatement(_)
+						| Statement::ForOfStatement(_)
+						| Statement::WhileStatement(_)
+						| Statement::DoWhileStatement(_)
+						| Statement::SwitchStatement(_)
+				) {
+					let prev_len = ctx.pending_labels.len();
+					ctx.pending_labels.push(lbl);
+					let r = self.emit_stmt(&ls.body, ctx);
+					ctx.pending_labels.truncate(prev_len);
+					r
+				} else {
+					let break_depth = ctx.block_depth;
+					ctx.cb.block(T_VOID);
+					ctx.block_depth += 1;
+					let mut labels = std::mem::take(&mut ctx.pending_labels);
+					labels.push(lbl);
+					ctx.loops.push(LoopContext {
+						break_depth,
+						continue_depth: break_depth,
+						labels,
+					});
+					let r = self.emit_stmt(&ls.body, ctx);
+					ctx.loops.pop();
+					ctx.block_depth -= 1;
+					ctx.cb.end();
+					r
+				}
+			}
 			Statement::DebuggerStatement(_)
 			| Statement::ImportDeclaration(_)
 			| Statement::ExportNamedDeclaration(_)
@@ -11094,13 +11893,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									PropertyKey::StringLiteral(s) => {
 										s.value.as_str().unwrap_or_default().to_owned()
 									}
-									PropertyKey::NumericLiteral(n) => {
-										if let Some(raw) = &n.raw {
-											raw.as_str().to_owned()
-										} else {
-											n.value.to_string()
-										}
-									}
+									PropertyKey::NumericLiteral(n) => n.value.to_string(),
 									_ => String::new(),
 								};
 								let key_ptr = self.intern_string(&key_name);
@@ -12193,17 +12986,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(ExprRepr::BoxedI64)
 			}
 			BinaryOperator::In => {
-				// key in obj -> __obj_get(obj, __to_str(key)) !== undefined
+				// key in obj -> walk own + prototype chain without invoking getters
 				let l_key = ctx.cb.add_local(T_I32);
 				self.emit_expr_to_str_ptr(&bin.left, ctx)?;
 				ctx.cb.local_set(l_key);
 				self.emit_expr(&bin.right, ctx)?;
-				ctx.cb
-					.local_get(l_key)
-					.call(self.fn_obj_get)
-					.i64_const(VAL_UNDEF)
-					.op(OP_I64_EQ)
-					.op(OP_I32_EQZ);
+				ctx.cb.local_get(l_key).call(self.fn_obj_in);
 				Ok(ExprRepr::BoolI32)
 			}
 			BinaryOperator::Instanceof => {
@@ -12750,6 +13538,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.call(self.fn_new_closure)
 			.local_set(l_ctor);
 
+		// Set default ctor.name before static fields so an explicit `static name = ...` overrides it.
+		if let Some(id) = &cls.id {
+			let str_name_key = self.intern_string("name");
+			let str_cls_name = self.intern_string(id.name.as_str());
+			ctx.cb
+				.local_get(l_ctor)
+				.i32_const(str_name_key as i32)
+				.i32_const(str_cls_name as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+		}
+
 		// Create prototype object
 		let method_count = cls.body.body.len().max(4) as i32;
 		ctx.cb
@@ -12935,6 +13736,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				_ => {}
 			}
 		}
+
+		// Set proto.constructor = ctor
+		let str_ctor = self.intern_string("constructor");
+		ctx.cb
+			.local_get(l_proto)
+			.i32_const(str_ctor as i32)
+			.local_get(l_ctor)
+			.call(self.fn_obj_set)
+			.op(OP_DROP);
 
 		// Attach ctor.prototype = l_proto
 		ctx.cb
@@ -13123,6 +13933,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_pat)
 				.local_get(l_fl)
 				.call(self.stdlib.fn_re_construct);
+			self.emit_check_exc_i64(ctx);
 			return Ok(ExprRepr::BoxedI64);
 		}
 		if let Some("Date") = builtin_name {
@@ -13314,6 +14125,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+		self.emit_check_exc_void(ctx);
 
 		// If constructor returned an object/array/closure/dom/bigint/arraybuf/ta, return it; else l_inst
 		ctx.cb
@@ -13423,6 +14235,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure);
+		ctx.block_depth += 1;
+		self.emit_check_exc_i64(ctx);
+		ctx.block_depth -= 1;
 		ctx.cb.else_();
 		if arg_locals.len() > 2 {
 			// Pack 3+ arg host calls via "__rw_call_n" so IMP_GLOBAL_CALL keeps its
@@ -13863,6 +14678,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ctx.cb.call(self.fn_call_closure);
+				self.emit_check_exc_i64(ctx);
 				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
@@ -13916,6 +14732,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.i64_const(VAL_UNDEF);
 					}
 					ctx.cb.call(self.stdlib.fn_obj_keys);
+					self.emit_check_exc_i64(ctx);
 					return Ok(ExprRepr::BoxedI64);
 				}
 				if prop_name == "entries" {
@@ -13925,6 +14742,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.i64_const(VAL_UNDEF);
 					}
 					ctx.cb.call(self.stdlib.fn_obj_entries);
+					self.emit_check_exc_i64(ctx);
 					return Ok(ExprRepr::BoxedI64);
 				}
 				if prop_name == "assign" {
@@ -14096,6 +14914,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i64_const(VAL_UNDEF)
 					.i64_const(VAL_UNDEF)
 					.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
 			}
@@ -14169,6 +14990,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i64_const(VAL_UNDEF)
 					.i64_const(VAL_UNDEF)
 					.call(self.fn_call_closure);
+				ctx.block_depth += 2;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 2;
 				ctx.cb.end();
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
@@ -14728,6 +15552,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ctx.cb.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
 			}
@@ -14798,6 +15625,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i64_const(VAL_UNDEF)
 					.i64_const(VAL_UNDEF)
 					.call(self.fn_call_closure);
+				ctx.block_depth += 2;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 2;
 				ctx.cb.end();
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
@@ -14868,6 +15698,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i64_const(VAL_UNDEF)
 					.i64_const(VAL_UNDEF)
 					.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
 			}
@@ -14946,6 +15779,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i64_const(VAL_UNDEF)
 					.i64_const(VAL_UNDEF)
 					.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
 			}
@@ -14968,12 +15804,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_set(l_arg);
 					arg_locals.push(l_arg);
 				}
+				// Only take the native arr.push fast path when the array has no backing
+				// props object (offset 16 == 0); otherwise dispatch the own `.push` override
+				// (e.g. webpack 5's `webpackChunkdiscord_app.push = f.bind(...)`).
+				let l_fast_push = ctx.cb.add_local(T_I32);
+				ctx.cb.i32_const(0).local_set(l_fast_push);
 				ctx.cb
 					.local_get(l_arr)
 					.extract_tag_hi()
 					.i32_const(TAG_HI_ARR)
 					.op(OP_I32_EQ)
-					.if_(T_I64);
+					.if_(T_VOID);
+				let l_aptr = ctx.cb.add_local(T_I32);
+				ctx.cb
+					.local_get(l_arr)
+					.op(OP_I32_WRAP_I64)
+					.local_tee(l_aptr);
+				ctx.cb
+					.i32_load(0)
+					.i32_const(HEAP_TAG_ARR)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_aptr)
+					.i32_load(16)
+					.op(OP_I32_EQZ)
+					.local_set(l_fast_push);
+				ctx.cb.else_();
+				ctx.cb.i32_const(1).local_set(l_fast_push);
+				ctx.cb.end();
+				ctx.cb.end();
+				ctx.cb.local_get(l_fast_push).if_(T_I64);
 				if arg_locals.is_empty() {
 					ctx.cb
 						.local_get(l_arr)
@@ -15009,6 +15870,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ctx.cb.call(self.fn_call_closure);
+				ctx.block_depth += 1;
+				self.emit_check_exc_i64(ctx);
+				ctx.block_depth -= 1;
 				ctx.cb.end();
 				return Ok(ExprRepr::BoxedI64);
 			}
@@ -15027,6 +15891,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i32_const(self.str_empty as i32)
 					.box_tag_from_payload(TAG_HI_STR);
 			}
+			return Ok(ExprRepr::BoxedI64);
+		}
+
+		// RegExp(pat, flags) builtin call without `new`
+		if let Expression::Identifier(id) = &call.callee
+			&& id.name.as_str() == "RegExp"
+			&& self.resolve_var(ctx.plan_idx, "RegExp").is_none()
+		{
+			let l_pat = ctx.cb.add_local(T_I64);
+			let l_fl = ctx.cb.add_local(T_I64);
+			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+				self.emit_expr(a0, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l_pat);
+			if let Some(a1) = args.get(1).and_then(|a| a.as_expression()) {
+				self.emit_expr(a1, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l_fl);
+			ctx.cb
+				.local_get(l_pat)
+				.local_get(l_fl)
+				.call(self.stdlib.fn_re_construct);
+			self.emit_check_exc_i64(ctx);
 			return Ok(ExprRepr::BoxedI64);
 		}
 
@@ -15108,6 +15999,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 			ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+			self.emit_check_exc_void(ctx);
 			if self.ctor_has_super.contains(&ctx.plan_idx) {
 				self.emit_instance_field_inits(ctx.plan_idx, ctx)?;
 			}
@@ -15147,6 +16039,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ctx.cb.local_get(l_recv);
 			self.emit_expr(&me.expression, ctx)?;
 			ctx.cb.call(self.fn_arr_get).local_set(l_callee);
+			recv_local = Some(l_recv);
+		} else if let Expression::PrivateFieldExpression(pf) = &call.callee {
+			let l_recv = ctx.cb.add_local(T_I64);
+			self.emit_expr(&pf.object, ctx)?;
+			ctx.cb.local_set(l_recv);
+			let key_name = format!("#{}", pf.field.name.as_str());
+			let key_ptr = self.intern_string(&key_name);
+			ctx.cb
+				.local_get(l_recv)
+				.i32_const(key_ptr as i32)
+				.call(self.fn_obj_get)
+				.local_set(l_callee);
 			recv_local = Some(l_recv);
 		} else {
 			self.emit_expr(&call.callee, ctx)?;
@@ -15241,10 +16145,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_get(sl);
 			}
 			ctx.cb.call(self.fn_call_closure);
+			self.emit_check_exc_i64(ctx);
 			return Ok(ExprRepr::BoxedI64);
 		}
 
-		let argc = args.len().min(MAX_CLOSURE_ARGS);
+		let total_argc = args.len();
+		let argc = total_argc.min(MAX_CLOSURE_ARGS);
 		let mut arg_locals = Vec::with_capacity(argc);
 		for arg in args.iter().take(argc) {
 			let l_arg = ctx.cb.add_local(T_I64);
@@ -15256,17 +16162,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ctx.cb.local_set(l_arg);
 			arg_locals.push(l_arg);
 		}
-		for arg in args.iter().skip(argc) {
-			if let Some(e) = arg.as_expression() {
-				self.emit_expr(e, ctx)?;
-				ctx.cb.op(OP_DROP);
+		let l_saved_ovf: Option<u32> = if total_argc > MAX_CLOSURE_ARGS {
+			let l_ovf = ctx.cb.add_local(T_I64);
+			let l_prev = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.i32_const((total_argc - MAX_CLOSURE_ARGS) as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_ovf);
+			for arg in args.iter().skip(MAX_CLOSURE_ARGS) {
+				ctx.cb.local_get(l_ovf);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 			}
-		}
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.local_get(l_ovf)
+				.op(OP_I32_WRAP_I64)
+				.i32_store(0);
+			Some(l_prev)
+		} else {
+			None
+		};
 
 		if let Some(l_recv) = recv_local {
 			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
 		}
-		ctx.cb.local_get(l_callee).i32_const(argc as i32);
+		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
 			if i < argc {
 				ctx.cb.local_get(arg_locals[i]);
@@ -15275,6 +16201,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure);
+		if let Some(l_prev) = l_saved_ovf {
+			let l_res = ctx.cb.add_local(T_I64);
+			ctx.cb.local_set(l_res);
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
+			ctx.cb.local_get(l_res);
+		}
+		self.emit_check_exc_i64(ctx);
 		Ok(ExprRepr::BoxedI64)
 	}
 
@@ -15564,10 +16497,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		encode_section(&mut wasm_bytes, SEC_TABLE, &table_payload);
 
 		// Section 5: Memory (min 1 page = 64 KiB for small scripts, or enough pages
-		// to hold static data; grows on demand up to max 4096 pages = 256 MiB)
+		// to hold static data; grows on demand up to max 16384 pages = 1024 MiB)
 		let initial_heap_top = align8(self.static_cursor);
 		let initial_pages = std::cmp::max(1, initial_heap_top.div_ceil(65536));
-		let max_pages = std::cmp::max(4096, initial_pages);
+		let max_pages = std::cmp::max(16384, initial_pages);
 		let mut mem_payload = Vec::new();
 		push_uleb128(&mut mem_payload, 1);
 		mem_payload.push(0x01);

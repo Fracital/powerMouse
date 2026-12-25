@@ -204,6 +204,20 @@ pub struct HostState {
 	pub call_n_handler: Option<RwCallArgsFn>,
 	/// Optional fixed timezone offset override (minutes, UTC - local) for deterministic Date tests.
 	pub tz_offset_override_min: Option<i32>,
+	/// Host-side staged binary buffers (fetch bodies, binary wire frames) transferred
+	/// directly into WASM linear memory on demand without JSON byte-array marshaling.
+	pub staged_bodies: HashMap<u64, Vec<u8>>,
+	pub next_staged_body_id: u64,
+	/// Lazy JIT targets keyed by funcref table slot (`elem_idx`).
+	pub lazy_slots: HashMap<u32, (std::sync::Arc<crate::jit::LazyModule>, usize)>,
+	/// Call counts per lazy table slot for tiered interp->JIT promotion.
+	pub lazy_call_counts: HashMap<u32, u32>,
+	/// Number of lazy closures promoted to native JIT in this session.
+	pub lazy_jit_compiled: usize,
+	/// Number of lazy tier-up attempts skipped (cap or compile error).
+	pub lazy_jit_skips: usize,
+	/// Unwind trace captured on trap/watchdog abort (`(kind, local_idx, mod_bodies)`).
+	pub trap_trace: Vec<(&'static str, u32, u32)>,
 }
 
 impl HostState {
@@ -222,7 +236,25 @@ impl HostState {
 			bindings: Js2wasmHostBindings::default(),
 			call_n_handler: None,
 			tz_offset_override_min: None,
+			staged_bodies: HashMap::new(),
+			next_staged_body_id: 1,
+			lazy_slots: HashMap::new(),
+			lazy_call_counts: HashMap::new(),
+			lazy_jit_compiled: 0,
+			lazy_jit_skips: 0,
+			trap_trace: Vec::new(),
 		}
+	}
+
+	pub fn stage_bytes(&mut self, bytes: &[u8]) -> u64 {
+		let id = self.next_staged_body_id;
+		self.next_staged_body_id = self.next_staged_body_id.wrapping_add(1).max(1);
+		self.staged_bodies.insert(id, bytes.to_vec());
+		id
+	}
+
+	pub fn drop_staged_bytes(&mut self, id: u64) {
+		self.staged_bodies.remove(&id);
 	}
 
 	pub fn binding_user_data(&self) -> *mut c_void {
@@ -331,16 +363,73 @@ pub unsafe fn alloc_js_str(vmctx: *mut VmContext, s: &str) -> Option<i64> {
 	Some((((TAG_HI_STR as u64) << 32) | (aligned as u64)) as i64)
 }
 
+/// Bump-allocate a `Uint8Array` (`HEAP_TAG_TA` with `TA_KIND_U8 = 0`) backed by a
+/// freshly allocated `ArrayBuffer` (`HEAP_TAG_ARRAYBUF`) in linear memory.
+/// Uses `bytes.len() + 40` bytes instead of an 8x JSON number array.
+pub unsafe fn alloc_js_uint8array(vmctx: *mut VmContext, bytes: &[u8]) -> Option<i64> {
+	if vmctx.is_null() {
+		return None;
+	}
+	let byte_len = bytes.len();
+	let data_padded = (byte_len.checked_add(7)?) & !7;
+	// Layout: [ta: 24B][ab: 16B][data: data_padded]
+	let total = 24usize.checked_add(16)?.checked_add(data_padded)?;
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	if host.mem_backing.len() < 4 {
+		return None;
+	}
+	let mut hdr = [0u8; 4];
+	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
+	let aligned = (heap_ptr + 7) & !7;
+	let needed = aligned.checked_add(total)?;
+	if needed > host.mem_backing.len() {
+		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
+		if new_pages > ctx.mem_max_pages {
+			return None;
+		}
+		host.mem_backing
+			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
+		ctx.mem_pages = new_pages;
+		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
+		ctx.mem_len = host.mem_backing.len();
+	}
+	let ta_ptr = aligned;
+	let ab_ptr = ta_ptr + 24;
+	let data_ptr = ab_ptr + 16;
+
+	// HEAP_TAG_TA header (24B): [tag, kind=0(U8), ab_ptr, byte_off=0, byte_len, len]
+	host.mem_backing[ta_ptr..ta_ptr + 4].copy_from_slice(&HEAP_TAG_TA.to_le_bytes());
+	host.mem_backing[ta_ptr + 4..ta_ptr + 8].copy_from_slice(&0u32.to_le_bytes());
+	host.mem_backing[ta_ptr + 8..ta_ptr + 12].copy_from_slice(&(ab_ptr as u32).to_le_bytes());
+	host.mem_backing[ta_ptr + 12..ta_ptr + 16].copy_from_slice(&0u32.to_le_bytes());
+	host.mem_backing[ta_ptr + 16..ta_ptr + 20].copy_from_slice(&(byte_len as u32).to_le_bytes());
+	host.mem_backing[ta_ptr + 20..ta_ptr + 24].copy_from_slice(&(byte_len as u32).to_le_bytes());
+
+	// HEAP_TAG_ARRAYBUF header (16B): [tag, byte_len, data_ptr, 0]
+	host.mem_backing[ab_ptr..ab_ptr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
+	host.mem_backing[ab_ptr + 4..ab_ptr + 8].copy_from_slice(&(byte_len as u32).to_le_bytes());
+	host.mem_backing[ab_ptr + 8..ab_ptr + 12].copy_from_slice(&(data_ptr as u32).to_le_bytes());
+	host.mem_backing[ab_ptr + 12..ab_ptr + 16].copy_from_slice(&0u32.to_le_bytes());
+
+	if byte_len > 0 {
+		host.mem_backing[data_ptr..data_ptr + byte_len].copy_from_slice(bytes);
+	}
+	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	Some((((TAG_HI_TA as u64) << 32) | (ta_ptr as u64)) as i64)
+}
+
 /// Bump-allocate a JS array object (`HEAP_TAG_ARR = 5`) in linear memory.
 /// Layout matches `rust/js2wasm/src/compiler.rs`:
-/// `[0..4]=tag, [4..8]=len, [8..12]=cap, [12..16]=items_ptr`.
+/// `[0..4]=tag, [4..8]=len, [8..12]=cap, [12..16]=items_ptr, [16..20]=props_ptr`.
 pub unsafe fn alloc_js_arr(vmctx: *mut VmContext, items: &[i64]) -> Option<i64> {
 	if vmctx.is_null() {
 		return None;
 	}
 	let len = items.len();
 	let cap = len.max(4);
-	let hdr_bytes = 16usize;
+	let hdr_bytes = 24usize;
 	let data_bytes = cap.checked_mul(8)?;
 	let total = hdr_bytes.checked_add(data_bytes)?;
 	let ctx = unsafe { &mut *vmctx };
@@ -369,6 +458,7 @@ pub unsafe fn alloc_js_arr(vmctx: *mut VmContext, items: &[i64]) -> Option<i64> 
 	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(len as u32).to_le_bytes());
 	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
 	host.mem_backing[aligned + 12..aligned + 16].copy_from_slice(&(items_ptr as u32).to_le_bytes());
+	host.mem_backing[aligned + 16..aligned + 24].fill(0);
 	for (i, &val) in items.iter().enumerate() {
 		let off = items_ptr + i * 8;
 		host.mem_backing[off..off + 8].copy_from_slice(&val.to_le_bytes());
@@ -379,7 +469,7 @@ pub unsafe fn alloc_js_arr(vmctx: *mut VmContext, items: &[i64]) -> Option<i64> 
 
 /// Bump-allocate a JS object (`HEAP_TAG_OBJ = 4`) in linear memory.
 /// Layout matches `rust/js2wasm/src/compiler.rs`:
-/// Header `[0..4]=tag(4), [4..8]=count, [8..12]=cap, [12..16]=entries_ptr`.
+/// Header `[0..4]=tag(4), [4..8]=count, [8..12]=cap, [12..16]=entries_ptr, [16..20]=ht_cap(0), [20..24]=ht_ptr(0)`.
 /// Entry (16B): `[0..4]=key_str_ptr, [4..8]=flags(0), [8..16]=val(i64)`.
 pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> Option<i64> {
 	if vmctx.is_null() {
@@ -392,7 +482,7 @@ pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> 
 	}
 	let count = entries.len();
 	let cap = count.max(4);
-	let hdr_bytes = 16usize;
+	let hdr_bytes = 24usize;
 	let data_bytes = cap.checked_mul(16)?;
 	let total = hdr_bytes.checked_add(data_bytes)?;
 	let ctx = unsafe { &mut *vmctx };
@@ -422,6 +512,7 @@ pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> 
 	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
 	host.mem_backing[aligned + 12..aligned + 16]
 		.copy_from_slice(&(entries_ptr as u32).to_le_bytes());
+	host.mem_backing[aligned + 16..aligned + 24].copy_from_slice(&0u64.to_le_bytes());
 	for (i, (&k_ptr, (_, val))) in key_ptrs.iter().zip(entries.iter()).enumerate() {
 		let off = entries_ptr + i * 16;
 		host.mem_backing[off..off + 4].copy_from_slice(&k_ptr.to_le_bytes());
@@ -1009,6 +1100,139 @@ pub unsafe extern "C" fn rt_memory_grow(vmctx: *mut VmContext, delta: i32) -> i3
 	old_pages as i32
 }
 
+/// Promote a hot lazy table slot to native JIT once it crosses its call
+/// threshold, bounded by per-session and transitive-callee caps.
+pub unsafe fn try_tier_up_lazy_slot(
+	vmctx: *mut VmContext,
+	elem_idx: u32,
+	lazy_mod: &std::sync::Arc<crate::jit::LazyModule>,
+	local_idx: usize,
+) -> Option<*const u8> {
+	const MAX_TIERED_JIT_FUNCS_PER_SESSION: usize = 4096;
+	const MAX_TIERED_JIT_CALLEES: usize = 2048;
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	let has_eager_helpers = lazy_mod.eager_ptrs.first().is_some_and(|p| !p.is_null());
+	let tier_threshold: u32 = if has_eager_helpers { 16 } else { 8 };
+	let count = host.lazy_call_counts.entry(elem_idx).or_insert(0);
+	*count = count.saturating_add(1);
+	if *count != tier_threshold {
+		return None;
+	}
+	if host.lazy_jit_compiled >= MAX_TIERED_JIT_FUNCS_PER_SESSION {
+		host.lazy_jit_skips += 1;
+		return None;
+	}
+	let ptr = match crate::jit::compile_single_lazy_func_bounded(
+		lazy_mod,
+		local_idx,
+		MAX_TIERED_JIT_CALLEES,
+	) {
+		Ok(p) => p,
+		Err(_) => {
+			host.lazy_jit_skips += 1;
+			return None;
+		}
+	};
+	let slot = elem_idx as usize;
+	if slot < host.table_backing.len() {
+		host.table_backing[slot] = ptr;
+	}
+	host.lazy_slots.remove(&elem_idx);
+	host.lazy_call_counts.remove(&elem_idx);
+	host.lazy_jit_compiled += 1;
+	Some(ptr)
+}
+
+pub unsafe extern "C" fn rt_interp_closure(
+	vmctx: *mut VmContext,
+	elem_idx: u32,
+	p0: i32,
+	p1: i32,
+	p2: i64,
+	p3: i64,
+	p4: i64,
+	p5: i64,
+	p6: i64,
+	p7: i64,
+) -> i64 {
+	if vmctx.is_null() {
+		return VAL_UNDEF;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let Some((lazy_mod, local_idx)) = ({
+		let host = unsafe { &*ctx.host };
+		host.lazy_slots.get(&elem_idx).cloned()
+	}) else {
+		unsafe { rt_trap(vmctx, 3) };
+		return VAL_UNDEF;
+	};
+	if let Some(ptr) = unsafe { try_tier_up_lazy_slot(vmctx, elem_idx, &lazy_mod, local_idx) } {
+		let f: unsafe extern "C" fn(
+			*mut VmContext,
+			i32,
+			i32,
+			i64,
+			i64,
+			i64,
+			i64,
+			i64,
+			i64,
+		) -> i64 = unsafe { std::mem::transmute(ptr) };
+		return unsafe { f(vmctx, p0, p1, p2, p3, p4, p5, p6, p7) };
+	}
+	let args = [
+		crate::interp::Val::I32(p0),
+		crate::interp::Val::I32(p1),
+		crate::interp::Val::I64(p2),
+		crate::interp::Val::I64(p3),
+		crate::interp::Val::I64(p4),
+		crate::interp::Val::I64(p5),
+		crate::interp::Val::I64(p6),
+		crate::interp::Val::I64(p7),
+	];
+	unsafe { crate::interp::exec_closure(vmctx, &lazy_mod, local_idx, args) }
+}
+
+pub unsafe extern "C" fn rt_lazy_compile(vmctx: *mut VmContext, elem_idx: u32) -> *const u8 {
+	if vmctx.is_null() {
+		return std::ptr::null();
+	}
+	let ctx = unsafe { &mut *vmctx };
+	let host = unsafe { &mut *ctx.host };
+	let entry = host.lazy_slots.get(&elem_idx).cloned();
+	let Some((lazy_mod, local_idx)) = entry else {
+		ctx.trapped.store(3, Ordering::Release);
+		if host.error.is_none() {
+			host.error = Some(JsError {
+				name: "RuntimeError".to_owned(),
+				message: format!("invalid indirect call target (slot {elem_idx})"),
+				loc_idx: -1,
+			});
+		}
+		return std::ptr::null();
+	};
+	match crate::jit::compile_single_lazy_func(&lazy_mod, local_idx) {
+		Ok(ptr) => {
+			let slot = elem_idx as usize;
+			if slot < host.table_backing.len() {
+				host.table_backing[slot] = ptr;
+			}
+			host.lazy_slots.remove(&elem_idx);
+			ptr
+		}
+		Err(msg) => {
+			ctx.trapped.store(1, Ordering::Release);
+			host.error = Some(JsError {
+				name: "RuntimeError".to_owned(),
+				message: msg,
+				loc_idx: -1,
+			});
+			std::ptr::null()
+		}
+	}
+}
+
 pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 	if vmctx.is_null() {
 		return;
@@ -1019,16 +1243,58 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 	let host = unsafe { &mut *ctx.host };
 	if host.error.is_none() {
 		let (name, msg) = match trap_code {
-			1 => ("RuntimeError", "unreachable executed"),
-			2 => ("RuntimeError", "out of bounds memory access"),
-			3 => ("RuntimeError", "invalid indirect call target"),
-			4 => ("RuntimeError", "integer divide by zero"),
-			TRAP_TERMINATED => ("TerminationError", "execution terminated"),
-			_ => ("RuntimeError", "wasm trap"),
+			1 => ("RuntimeError".to_owned(), "unreachable executed".to_owned()),
+			2 => (
+				"RuntimeError".to_owned(),
+				format!(
+					"out of bounds memory access (jit mem_len=0x{:x} pages={}/{})",
+					ctx.mem_len, ctx.mem_pages, ctx.mem_max_pages
+				),
+			),
+			3 => ("RuntimeError".to_owned(), "invalid indirect call target".to_owned()),
+			4 => ("RuntimeError".to_owned(), "integer divide by zero".to_owned()),
+			TRAP_TERMINATED => ("TerminationError".to_owned(), "execution terminated".to_owned()),
+			_ => ("RuntimeError".to_owned(), "wasm trap".to_owned()),
 		};
 		host.error = Some(JsError {
-			name: name.to_owned(),
-			message: msg.to_owned(),
+			name,
+			message: msg,
+			loc_idx: -1,
+		});
+	}
+}
+
+/// Record an unwinding frame during trap/watchdog termination (zero normal-path cost).
+pub unsafe extern "C" fn rt_note_trap_frame(
+	vmctx: *mut VmContext,
+	is_interp: i32,
+	local_idx: u32,
+	mod_bodies: u32,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let host = unsafe { &mut *(*vmctx).host };
+	if host.trap_trace.len() < 24 {
+		let kind = if is_interp != 0 { "interp" } else { "jit" };
+		host.trap_trace.push((kind, local_idx, mod_bodies));
+	}
+}
+
+pub unsafe extern "C" fn rt_trap_oob(vmctx: *mut VmContext, addr: usize, size: u32, func_idx: u32) {
+	if vmctx.is_null() {
+		return;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	ctx.trapped.store(2, Ordering::Release);
+	let host = unsafe { &mut *ctx.host };
+	if host.error.is_none() {
+		host.error = Some(JsError {
+			name: "RuntimeError".to_owned(),
+			message: format!(
+				"out of bounds memory access (jit func={func_idx} addr=0x{addr:x} size={size} mem_len=0x{:x} pages={}/{})",
+				ctx.mem_len, ctx.mem_pages, ctx.mem_max_pages
+			),
 			loc_idx: -1,
 		});
 	}
@@ -1664,6 +1930,94 @@ pub unsafe extern "C" fn host_global_call(
 				host_tz_offset_min(ms)
 			};
 			f64::to_bits(min as f64) as i64
+		}
+		"__rw_take_staged_text" => {
+			let id = f64::from_bits(arg0 as u64) as u64;
+			let bytes_opt = {
+				let host = unsafe { &mut *(*vmctx).host };
+				host.staged_bodies.remove(&id)
+			};
+			let Some(bytes) = bytes_opt else {
+				return VAL_UNDEF;
+			};
+			let slice = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+				&bytes[3..]
+			} else {
+				bytes.as_slice()
+			};
+			let text = String::from_utf8_lossy(slice);
+			unsafe { alloc_js_str(vmctx, &text) }.unwrap_or(VAL_UNDEF)
+		}
+		"__rw_take_staged_bytes" => {
+			let id = f64::from_bits(arg0 as u64) as u64;
+			let bytes_opt = {
+				let host = unsafe { &mut *(*vmctx).host };
+				host.staged_bodies.remove(&id)
+			};
+			let Some(bytes) = bytes_opt else {
+				return VAL_UNDEF;
+			};
+			unsafe { alloc_js_uint8array(vmctx, &bytes) }.unwrap_or(VAL_UNDEF)
+		}
+		"__rw_clone_staged_bytes" => {
+			let id = f64::from_bits(arg0 as u64) as u64;
+			let host = unsafe { &mut *(*vmctx).host };
+			if let Some(cloned) = host.staged_bodies.get(&id).cloned() {
+				let new_id = host.next_staged_body_id;
+				host.next_staged_body_id = host.next_staged_body_id.wrapping_add(1).max(1);
+				host.staged_bodies.insert(new_id, cloned);
+				f64::to_bits(new_id as f64) as i64
+			} else {
+				f64::to_bits(0.0) as i64
+			}
+		}
+		"__rw_drop_staged_bytes" => {
+			let id = f64::from_bits(arg0 as u64) as u64;
+			let host = unsafe { &mut *(*vmctx).host };
+			host.staged_bodies.remove(&id);
+			VAL_UNDEF
+		}
+		"__rw_utf8_decode" => {
+			let bits = arg0 as u64;
+			let hi = (bits >> 32) as u32;
+			let lo = (bits & 0xffff_ffff) as u32;
+			if hi == TAG_HI_STR {
+				return arg0;
+			}
+			let flags = if arg1 != VAL_UNDEF {
+				f64::from_bits(arg1 as u64) as u32
+			} else {
+				0
+			};
+			let ignore_bom = (flags & 1) != 0;
+			let fatal = (flags & 2) != 0;
+			let raw_bytes: Option<Vec<u8>> = match hi {
+				TAG_HI_TA => unsafe { read_typed_array_slice(vmctx, lo as usize) }.map(<[u8]>::to_vec),
+				TAG_HI_ARRAYBUF => unsafe { read_arraybuf_slice(vmctx, lo as usize) }.map(<[u8]>::to_vec),
+				_ => None,
+			};
+			let Some(bytes) = raw_bytes else {
+				return VAL_UNDEF;
+			};
+			let slice = if !ignore_bom
+				&& bytes.len() >= 3
+				&& bytes[0] == 0xef
+				&& bytes[1] == 0xbb
+				&& bytes[2] == 0xbf
+			{
+				&bytes[3..]
+			} else {
+				bytes.as_slice()
+			};
+			if fatal {
+				match std::str::from_utf8(slice) {
+					Ok(s) => unsafe { alloc_js_str(vmctx, s) }.unwrap_or(VAL_UNDEF),
+					Err(_) => VAL_NULL,
+				}
+			} else {
+				let s = String::from_utf8_lossy(slice);
+				unsafe { alloc_js_str(vmctx, &s) }.unwrap_or(VAL_UNDEF)
+			}
 		}
 		"__rw_now_ms" => {
 			if let Some(cb) = unsafe { (*(*vmctx).host).bindings.rw_now_ms } {

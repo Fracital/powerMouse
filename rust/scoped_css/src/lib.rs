@@ -13,18 +13,23 @@ pub mod rewrite;
 pub mod scoper;
 pub mod scanner;
 
+#[cfg(target_arch = "wasm32")]
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
 use std::slice;
 
 use crate::media::MediaEnv;
 use crate::scoper::{ScopeConfig, ScopeOutput, scope_css_core};
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
     static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
     if len == 0 {
@@ -36,6 +41,7 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
     unsafe { std_alloc(layout) }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
@@ -46,11 +52,13 @@ pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_ptr() -> *const u8 {
     OUT_BUF.with(|buf| buf.borrow().as_ptr())
 }
 
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn out_len() -> usize {
     OUT_BUF.with(|buf| buf.borrow().len())
@@ -221,18 +229,25 @@ fn encode_output(result: &ScopeOutput, out: &mut Vec<u8>) {
     }
 }
 
+pub fn scope_css_binary(req: &[u8]) -> Option<Vec<u8>> {
+    let result = decode_and_scope(req)?;
+    let mut out = Vec::new();
+    encode_output(&result, &mut out);
+    Some(out)
+}
+
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn scope_css(req_ptr: *const u8, req_len: usize) -> i32 {
     if req_ptr.is_null() || req_len == 0 {
         return 1;
     }
     let req = unsafe { slice::from_raw_parts(req_ptr, req_len) };
-    let Some(result) = decode_and_scope(req) else {
+    let Some(encoded) = scope_css_binary(req) else {
         return 2;
     };
     OUT_BUF.with(|buf| {
-        let mut out = buf.borrow_mut();
-        encode_output(&result, &mut out);
+        *buf.borrow_mut() = encoded;
     });
     0
 }

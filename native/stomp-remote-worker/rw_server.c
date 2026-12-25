@@ -1,5 +1,5 @@
 #include "rw_fetch.h"
-#include "rw_v8.h"
+#include "rw_session.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -123,7 +123,7 @@ typedef struct rw_ws_conn {
 	int fd;
 	pthread_mutex_t send_mu;
 	rw_session_entry *session;
-	rw_v8_session *v8;
+	rw_session *v8;
 	int should_close;
 } rw_ws_conn;
 
@@ -248,7 +248,7 @@ static void session_release(rw_session_entry *e) {
 	pthread_mutex_unlock(&g_sessions_mu);
 }
 
-static void run_bootstrap_if_set(rw_v8_session *v8) {
+static void run_bootstrap_if_set(rw_session *v8) {
 	if (!v8) return;
 	const char *bootstrap = getenv("RW_BOOTSTRAP");
 	if (!bootstrap || !*bootstrap) return;
@@ -263,7 +263,7 @@ static void run_bootstrap_if_set(rw_v8_session *v8) {
 			size_t rd = fread(code, 1, (size_t)fsz, fp);
 			code[rd] = '\0';
 			char err[512];
-			if (rw_v8_eval_script(v8, code, bootstrap, err, sizeof(err)) != 0) {
+			if (rw_eval_script(v8, code, bootstrap, err, sizeof(err)) != 0) {
 				fprintf(stderr, "[rw-server] bootstrap error: %s\n", err);
 			}
 			free(code);
@@ -901,7 +901,7 @@ static void handle_binary_message(rw_ws_conn *conn, const uint8_t *data, size_t 
 		if (opcode == 0x11) { /* WIRE_OP_DISPOSE */
 			if (conn->v8) {
 				int ignored = 0;
-				rw_v8_dispatch_binary(conn->v8, data, len, &ignored);
+				rw_dispatch_binary(conn->v8, data, len, &ignored);
 			}
 			uint8_t close_body[2] = {0x03, 0xe8};
 			ws_send_frame(conn, 0x08, close_body, 2);
@@ -912,7 +912,7 @@ static void handle_binary_message(rw_ws_conn *conn, const uint8_t *data, size_t 
 
 	int handled = 0;
 	if (conn->v8) {
-		rw_v8_dispatch_binary(conn->v8, data, len, &handled);
+		rw_dispatch_binary(conn->v8, data, len, &handled);
 		if (handled) return;
 	}
 
@@ -1259,11 +1259,11 @@ static void *conn_thread(void *arg) {
 		conn.session = session_acquire(session_id);
 
 		if (conn.session) {
-			conn.v8 = rw_v8_session_create(conn.session->store, v8_send_cb, v8_log_cb, &conn);
+			conn.v8 = rw_session_create(conn.session->store, v8_send_cb, v8_log_cb, &conn);
 			run_bootstrap_if_set(conn.v8);
 			run_ws_loop(&conn);
 			if (conn.v8) {
-				rw_v8_session_destroy(conn.v8);
+				rw_session_destroy(conn.v8);
 				conn.v8 = NULL;
 			}
 			session_release(conn.session);
@@ -1300,7 +1300,7 @@ int main(void) {
 	int port = (port_env && *port_env) ? atoi(port_env) : 8091;
 	if (port <= 0 || port > 65535) port = 8091;
 
-	if (rw_v8_init() != 0) {
+	if (rw_init() != 0) {
 		fprintf(stderr, "[rw-server] failed to initialize V8 platform\n");
 		return 1;
 	}
@@ -1315,7 +1315,7 @@ int main(void) {
 	snprintf(port_str, sizeof(port_str), "%d", port);
 	if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
 		fprintf(stderr, "[rw-server] getaddrinfo failed for %s:%d\n", host, port);
-		rw_v8_shutdown();
+		rw_shutdown();
 		return 1;
 	}
 
@@ -1323,7 +1323,7 @@ int main(void) {
 	if (lfd < 0) {
 		perror("socket");
 		freeaddrinfo(res);
-		rw_v8_shutdown();
+		rw_shutdown();
 		return 1;
 	}
 
@@ -1334,7 +1334,7 @@ int main(void) {
 		perror("bind");
 		close(lfd);
 		freeaddrinfo(res);
-		rw_v8_shutdown();
+		rw_shutdown();
 		return 1;
 	}
 	freeaddrinfo(res);
@@ -1342,7 +1342,7 @@ int main(void) {
 	if (listen(lfd, 128) < 0) {
 		perror("listen");
 		close(lfd);
-		rw_v8_shutdown();
+		rw_shutdown();
 		return 1;
 	}
 
@@ -1382,6 +1382,6 @@ int main(void) {
 	g_listen_fd = -1;
 	shutdown_and_drain_conns(10000);
 	sessions_destroy_all();
-	rw_v8_shutdown();
+	rw_shutdown();
 	return 0;
 }
