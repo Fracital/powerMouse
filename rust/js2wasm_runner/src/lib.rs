@@ -5997,4 +5997,55 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|200|true|201|42"]);
 	}
+
+	#[test]
+	fn proxy_apply_construct_and_typeof_function() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function origFetch(url, opts) {
+					return { ok: true, status: 200, url: url + ":" + (opts && opts.m) };
+				}
+				const pFetch = new Proxy(origFetch, {
+					apply(target, thisArg, args) {
+						return target.apply(thisArg, [args[0] + "/proxied", args[1]]);
+					}
+				});
+				const pPass = new Proxy(origFetch, {});
+				class Resp {
+					constructor(body, init) {
+						this.body = body;
+						this.status = init && init.status;
+					}
+				}
+				const PResp = new Proxy(Resp, {
+					construct(target, args) {
+						return new target(args[0] + "!", { status: (args[1] && args[1].status) || 201 });
+					}
+				});
+				const PRespPass = new Proxy(Resp, {});
+				const r1 = pFetch("https://reddit.com", { m: "GET" });
+				const r2 = pPass("https://reddit.com", { m: "HEAD" });
+				const r3 = new PResp("ok", { status: 202 });
+				const r4 = new PRespPass("raw", { status: 204 });
+				console.log([
+					typeof pFetch,
+					typeof PResp,
+					typeof new Proxy({}, {}),
+					r1.url,
+					r2.url,
+					r3.body + ":" + r3.status,
+					r4.body + ":" + r4.status,
+				].join("|"));
+				"#,
+				"proxy_apply_construct.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["function|function|object|https://reddit.com/proxied:GET|https://reddit.com:HEAD|ok!:202|raw:204"]
+		);
+	}
 }
