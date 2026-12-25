@@ -1284,7 +1284,8 @@ function installGuestStackSanitizer(
 		if (origDesc && !origDesc.configurable) return;
 		const origGet = origDesc?.get;
 		const origSet = origDesc?.set;
-		const origVal = origDesc && 'value' in origDesc ? origDesc.value : undefined;
+		const origVal =
+			origDesc && 'value' in origDesc ? origDesc.value : undefined;
 		try {
 			Object.defineProperty(err, 'stack', {
 				configurable: true,
@@ -9149,6 +9150,34 @@ export function installWorkerDomGlobals(
 
 	// --- DOM node & element constructor hierarchy ---
 	class BridgeWindow extends VirtualEventTarget {
+		override addEventListener(
+			...args: Parameters<VirtualEventTarget['addEventListener']>
+		): void {
+			const recv =
+				this === undefined || this === null || (this as unknown) === globalThis
+					? windowEvents
+					: this;
+			VirtualEventTarget.prototype.addEventListener.apply(recv, args);
+		}
+
+		override removeEventListener(
+			...args: Parameters<VirtualEventTarget['removeEventListener']>
+		): void {
+			const recv =
+				this === undefined || this === null || (this as unknown) === globalThis
+					? windowEvents
+					: this;
+			VirtualEventTarget.prototype.removeEventListener.apply(recv, args);
+		}
+
+		override dispatchEvent(event: VirtualEvent): boolean {
+			const recv =
+				this === undefined || this === null || (this as unknown) === globalThis
+					? windowEvents
+					: this;
+			return VirtualEventTarget.prototype.dispatchEvent.call(recv, event);
+		}
+
 		static [Symbol.hasInstance](instance: unknown): boolean {
 			if (this === BridgeWindow) {
 				return (
