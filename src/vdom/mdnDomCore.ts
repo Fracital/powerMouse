@@ -538,12 +538,12 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 
 	private _syncFromElement(): void {
 		if (!this._element) return;
-		const attrMap =
-			(
-				this._element as VirtualElement & {
-					_attrMap?: ReadonlyMap<string, string>;
-				}
-			)._attrMap ?? this._element.attributes;
+		const el = this._element as VirtualElement & {
+			_attrMap?: ReadonlyMap<string, string>;
+			attrs?: ReadonlyMap<string, string>;
+		};
+		const attrMap = el._attrMap ?? el.attrs;
+		if (!attrMap) return;
 		const liveKeys = new Set<string>();
 		for (const [k, v] of attrMap) {
 			liveKeys.add(k);
