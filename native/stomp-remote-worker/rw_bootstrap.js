@@ -25,7 +25,8 @@
 	if (g.DataView === undefined) g.DataView = DataView;
 	if (g.Int8Array === undefined) g.Int8Array = Int8Array;
 	if (g.Uint8Array === undefined) g.Uint8Array = Uint8Array;
-	if (g.Uint8ClampedArray === undefined) g.Uint8ClampedArray = Uint8ClampedArray;
+	if (g.Uint8ClampedArray === undefined)
+		g.Uint8ClampedArray = Uint8ClampedArray;
 	if (g.Int16Array === undefined) g.Int16Array = Int16Array;
 	if (g.Uint16Array === undefined) g.Uint16Array = Uint16Array;
 	if (g.Int32Array === undefined) g.Int32Array = Int32Array;
@@ -158,7 +159,8 @@
 					acc = init;
 				} else {
 					while (i < len && !(i in this)) i++;
-					if (i >= len) throw new TypeError('Reduce of empty array with no initial value');
+					if (i >= len)
+						throw new TypeError('Reduce of empty array with no initial value');
 					acc = this[i++];
 				}
 				for (; i < len; i++) {
@@ -176,7 +178,8 @@
 					acc = init;
 				} else {
 					while (i >= 0 && !(i in this)) i--;
-					if (i < 0) throw new TypeError('Reduce of empty array with no initial value');
+					if (i < 0)
+						throw new TypeError('Reduce of empty array with no initial value');
 					acc = this[i--];
 				}
 				for (; i >= 0; i--) {
@@ -518,47 +521,111 @@
 		const def0 = (name, fn) => {
 			if (typeof dp[name] !== 'function') dp[name] = fn;
 		};
-		def0('getFullYear', function () { return this.getFullYear(); });
-		def0('getMonth', function () { return this.getMonth(); });
-		def0('getDate', function () { return this.getDate(); });
-		def0('getDay', function () { return this.getDay(); });
-		def0('getHours', function () { return this.getHours(); });
-		def0('getMinutes', function () { return this.getMinutes(); });
-		def0('getSeconds', function () { return this.getSeconds(); });
-		def0('getMilliseconds', function () { return this.getMilliseconds(); });
-		def0('getTime', function () { return this.getTime(); });
-		def0('getTimezoneOffset', function () { return this.getTimezoneOffset(); });
-		def0('valueOf', function () { return this.valueOf(); });
-		def0('toISOString', function () { return this.toISOString(); });
-		def0('toUTCString', function () { return this.toUTCString(); });
-		def0('toDateString', function () { return this.toDateString(); });
-		def0('toTimeString', function () { return this.toTimeString(); });
-		def0('toString', function () { return this.toString(); });
-		def0('toJSON', function () { return this.toJSON(); });
-		def0('getUTCFullYear', function () { return this.getUTCFullYear(); });
-		def0('getUTCMonth', function () { return this.getUTCMonth(); });
-		def0('getUTCDate', function () { return this.getUTCDate(); });
-		def0('getUTCDay', function () { return this.getUTCDay(); });
-		def0('getUTCHours', function () { return this.getUTCHours(); });
-		def0('getUTCMinutes', function () { return this.getUTCMinutes(); });
-		def0('getUTCSeconds', function () { return this.getUTCSeconds(); });
-		def0('getUTCMilliseconds', function () { return this.getUTCMilliseconds(); });
-		def0('setTime', function (v) { return this.setTime(v); });
-		def0('setDate', function (a) { return this.setDate(a); });
-		def0('setMilliseconds', function (a) { return this.setMilliseconds(a); });
-		def0('setUTCDate', function (a) { return this.setUTCDate(a); });
-		def0('setUTCMilliseconds', function (a) { return this.setUTCMilliseconds(a); });
+		def0('getFullYear', function () {
+			return this.getFullYear();
+		});
+		def0('getMonth', function () {
+			return this.getMonth();
+		});
+		def0('getDate', function () {
+			return this.getDate();
+		});
+		def0('getDay', function () {
+			return this.getDay();
+		});
+		def0('getHours', function () {
+			return this.getHours();
+		});
+		def0('getMinutes', function () {
+			return this.getMinutes();
+		});
+		def0('getSeconds', function () {
+			return this.getSeconds();
+		});
+		def0('getMilliseconds', function () {
+			return this.getMilliseconds();
+		});
+		def0('getTime', function () {
+			return this.getTime();
+		});
+		def0('getTimezoneOffset', function () {
+			return this.getTimezoneOffset();
+		});
+		def0('valueOf', function () {
+			return this.valueOf();
+		});
+		def0('toISOString', function () {
+			return this.toISOString();
+		});
+		def0('toUTCString', function () {
+			return this.toUTCString();
+		});
+		def0('toDateString', function () {
+			return this.toDateString();
+		});
+		def0('toTimeString', function () {
+			return this.toTimeString();
+		});
+		def0('toString', function () {
+			return this.toString();
+		});
+		def0('toJSON', function () {
+			return this.toJSON();
+		});
+		def0('getUTCFullYear', function () {
+			return this.getUTCFullYear();
+		});
+		def0('getUTCMonth', function () {
+			return this.getUTCMonth();
+		});
+		def0('getUTCDate', function () {
+			return this.getUTCDate();
+		});
+		def0('getUTCDay', function () {
+			return this.getUTCDay();
+		});
+		def0('getUTCHours', function () {
+			return this.getUTCHours();
+		});
+		def0('getUTCMinutes', function () {
+			return this.getUTCMinutes();
+		});
+		def0('getUTCSeconds', function () {
+			return this.getUTCSeconds();
+		});
+		def0('getUTCMilliseconds', function () {
+			return this.getUTCMilliseconds();
+		});
+		def0('setTime', function (v) {
+			return this.setTime(v);
+		});
+		def0('setDate', function (a) {
+			return this.setDate(a);
+		});
+		def0('setMilliseconds', function (a) {
+			return this.setMilliseconds(a);
+		});
+		def0('setUTCDate', function (a) {
+			return this.setUTCDate(a);
+		});
+		def0('setUTCMilliseconds', function (a) {
+			return this.setUTCMilliseconds(a);
+		});
 		def0('setMonth', function (a, b) {
 			return arguments.length < 2 ? this.setMonth(a) : this.setMonth(a, b);
 		});
 		def0('setUTCMonth', function (a, b) {
-			return arguments.length < 2 ? this.setUTCMonth(a) : this.setUTCMonth(a, b);
+			return arguments.length < 2
+				? this.setUTCMonth(a)
+				: this.setUTCMonth(a, b);
 		});
 		def0('setSeconds', function (a, b) {
 			return arguments.length < 2 ? this.setSeconds(a) : this.setSeconds(a, b);
 		});
 		def0('setUTCSeconds', function (a, b) {
-			return arguments.length < 2 ? this.setUTCSeconds(a) : this.setUTCSeconds(a, b);
+			return arguments.length < 2
+				? this.setUTCSeconds(a)
+				: this.setUTCSeconds(a, b);
 		});
 		def0('setFullYear', function (a, b, c) {
 			if (arguments.length === 1) return this.setFullYear(a);
@@ -890,7 +957,8 @@
 	if (!g.Symbol.toStringTag) g.Symbol.toStringTag = '@@toStringTag';
 	if (!g.Symbol.toPrimitive) g.Symbol.toPrimitive = '@@toPrimitive';
 	if (!g.Symbol.species) g.Symbol.species = '@@species';
-	if (!g.Symbol.isConcatSpreadable) g.Symbol.isConcatSpreadable = '@@isConcatSpreadable';
+	if (!g.Symbol.isConcatSpreadable)
+		g.Symbol.isConcatSpreadable = '@@isConcatSpreadable';
 	if (!g.Symbol.unscopables) g.Symbol.unscopables = '@@unscopables';
 	if (!g.Symbol.match) g.Symbol.match = '@@match';
 	if (!g.Symbol.replace) g.Symbol.replace = '@@replace';
@@ -985,7 +1053,11 @@
 		typeof BigInt64Array === 'function' ? BigInt64Array : null,
 		typeof BigUint64Array === 'function' ? BigUint64Array : null,
 	]) {
-		if (Ctor && Ctor.prototype && typeof Ctor.prototype[Symbol.iterator] !== 'function') {
+		if (
+			Ctor &&
+			Ctor.prototype &&
+			typeof Ctor.prototype[Symbol.iterator] !== 'function'
+		) {
 			Ctor.prototype[Symbol.iterator] = function () {
 				return makeArrayIterator(this);
 			};
@@ -1339,7 +1411,9 @@
 	let hasNativeUtf8Encode = false;
 	try {
 		const probe = __rw_utf8_encode('a');
-		hasNativeUtf8Encode = Boolean(probe && probe.length === 1 && probe[0] === 97);
+		hasNativeUtf8Encode = Boolean(
+			probe && probe.length === 1 && probe[0] === 97,
+		);
 	} catch {
 		hasNativeUtf8Encode = false;
 	}
@@ -1571,9 +1645,7 @@
 				const end = u8.length - ((u8.length - i) & 1);
 				let out16 = '';
 				for (; i < end; i += 2) {
-					const cu = isLE
-						? u8[i] | (u8[i + 1] << 8)
-						: (u8[i] << 8) | u8[i + 1];
+					const cu = isLE ? u8[i] | (u8[i + 1] << 8) : (u8[i] << 8) | u8[i + 1];
 					out16 += String.fromCharCode(cu);
 				}
 				if (i < u8.length) {
@@ -1694,9 +1766,7 @@
 						const _e = new Error(msg);
 						_e.name = 'DOMException';
 						this.stack =
-							typeof _e.stack === 'string'
-								? _e.stack
-								: 'DOMException: ' + msg;
+							typeof _e.stack === 'string' ? _e.stack : 'DOMException: ' + msg;
 					} catch (_err) {
 						this.stack = 'DOMException: ' + msg;
 					}
@@ -2065,7 +2135,11 @@
 						'__rw_url_parse',
 						base === undefined ? [String(input)] : [String(input), baseStr],
 					);
-					if (parsed && typeof parsed === 'object' && typeof parsed.href === 'string') {
+					if (
+						parsed &&
+						typeof parsed === 'object' &&
+						typeof parsed.href === 'string'
+					) {
 						this.protocol = parsed.protocol;
 						this.username = parsed.username;
 						this.password = parsed.password;
@@ -2257,7 +2331,15 @@
 					this.append(pair[0], pair[1]);
 				}
 			} else if (init && typeof init === 'object') {
-				for (const [k, v] of Object.entries(init)) this.set(k, v);
+				if (typeof init.forEach === 'function') {
+					init.forEach((v, k) => {
+						this.append(k, v);
+					});
+				} else if (typeof init.entries === 'function') {
+					for (const [k, v] of init.entries()) this.append(k, v);
+				} else {
+					for (const [k, v] of Object.entries(init)) this.set(k, v);
+				}
 			}
 		}
 		get(k) {
@@ -2812,7 +2894,9 @@
 		}
 		if (!st.started) {
 			if (rc === -2) {
-				st.reject(new g.DOMException('The operation was aborted.', 'AbortError'));
+				st.reject(
+					new g.DOMException('The operation was aborted.', 'AbortError'),
+				);
 			} else {
 				st.reject(new TypeError(errMsg || 'Network stream failed'));
 			}
@@ -2951,6 +3035,9 @@
 				hdrs.set('content-type', body.type);
 			}
 			return body._u8 ? body._u8.slice() : new Uint8Array(0);
+		}
+		if (!hdrs.has('content-type')) {
+			hdrs.set('content-type', 'text/plain;charset=UTF-8');
 		}
 		return enc.encode(String(body));
 	}

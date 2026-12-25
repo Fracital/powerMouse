@@ -1514,6 +1514,7 @@ int rw_fetch(rw_session_store *store,
 		int has_accept = 0;
 		int has_accept_lang = 0;
 		int has_expect = 0;
+		int has_content_type = 0;
 		int has_sec_ch_ua = 0;
 		int has_sec_ch_ua_mobile = 0;
 		int has_sec_ch_ua_platform = 0;
@@ -1547,6 +1548,8 @@ int rw_fetch(rw_session_store *store,
 				has_accept_lang = 1;
 			} else if (strcasecmp(hn, "expect") == 0) {
 				has_expect = 1;
+			} else if (strcasecmp(hn, "content-type") == 0) {
+				has_content_type = 1;
 			} else if (strcasecmp(hn, "sec-ch-ua") == 0) {
 				has_sec_ch_ua = 1;
 			} else if (strcasecmp(hn, "sec-ch-ua-mobile") == 0) {
@@ -1609,6 +1612,12 @@ int rw_fetch(rw_session_store *store,
 		}
 		/* Suppress libcurl's Expect: 100-continue unless caller sent Expect. */
 		if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+		/* Suppress libcurl's implicit Content-Type: application/x-www-form-urlencoded
+		 * when CURLOPT_POSTFIELDS is used without an explicit caller Content-Type
+		 * (e.g. binary Uint8Array / ArrayBuffer POSTs like AWS WAF mp_verify). */
+		if (!has_content_type && cur_body && cur_body_len > 0) {
+			slist = curl_slist_append(slist, "Content-Type:");
+		}
 
 		/* Attach conditional validators on hop 0 when revalidating a stale cache entry. */
 		if (hop == 0 && has_reval) {
@@ -1881,7 +1890,7 @@ int rw_fetch_stream(rw_session_store *store,
 	char *merged_cookie = rw_session_store_build_cookie_header(store, url, caller_cookie);
 
 	struct curl_slist *slist = NULL;
-	int has_ua = 0, has_accept = 0, has_accept_lang = 0, has_expect = 0;
+	int has_ua = 0, has_accept = 0, has_accept_lang = 0, has_expect = 0, has_content_type = 0;
 	for (size_t i = 0; i < req_header_count; i++) {
 		const char *hn = req_headers[i].name;
 		const char *hv = req_headers[i].value ? req_headers[i].value : "";
@@ -1891,6 +1900,7 @@ int rw_fetch_stream(rw_session_store *store,
 		else if (strcasecmp(hn, "accept") == 0) has_accept = 1;
 		else if (strcasecmp(hn, "accept-language") == 0) has_accept_lang = 1;
 		else if (strcasecmp(hn, "expect") == 0) has_expect = 1;
+		else if (strcasecmp(hn, "content-type") == 0) has_content_type = 1;
 		slist = rw_append_hdr(slist, hn, hv);
 	}
 	slist = rw_append_cookie_header(slist, merged_cookie);
@@ -1899,6 +1909,9 @@ int rw_fetch_stream(rw_session_store *store,
 	if (!has_accept) slist = rw_append_hdr(slist, "Accept", RW_DEFAULT_ACCEPT_ANY);
 	if (!has_accept_lang) slist = rw_append_hdr(slist, "Accept-Language", RW_DEFAULT_ACCEPT_LANG);
 	if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+	if (!has_content_type && req_body && req_body_len > 0) {
+		slist = curl_slist_append(slist, "Content-Type:");
+	}
 
 	rw_fetch_result hdr_res;
 	memset(&hdr_res, 0, sizeof(hdr_res));
