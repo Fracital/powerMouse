@@ -1488,6 +1488,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_pos).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(0).local_set(l_pos);
 			cb.end();
+			cb.local_get(0)
+				.local_get(l_pos)
+				.call(self.fn_str_u16_to_byte)
+				.local_set(l_pos);
 			cb.end();
 			cb.local_get(l_pos)
 				.local_get(l_slen)
@@ -1545,9 +1549,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_end).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(0).local_set(l_end);
 			cb.end();
-			cb.local_get(l_end).local_get(l_len).op(OP_I32_GT_S).if_(T_VOID);
-			cb.local_get(l_len).local_set(l_end);
-			cb.end();
+			cb.local_get(0)
+				.local_get(l_end)
+				.call(self.fn_str_u16_to_byte)
+				.local_set(l_end);
 			cb.end();
 			cb.local_get(l_slen).local_get(l_end).op(OP_I32_GT_S).if_(T_VOID);
 			cb.i32_const(0).op(OP_RETURN);
@@ -6952,6 +6957,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 
 		// 55. __arr_join(arrVal: i64, sepVal: i64) -> i32
+		// O(n) two-pass single-buffer join (avoids O(n^2) fn_str_concat churn).
 		{
 			let t = self.add_type(&[T_I64, T_I64], &[T_I32]);
 			let mut cb = CodeBuilder::new(2);
@@ -6959,33 +6965,65 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_len = cb.add_local(T_I32);
 			let l_items = cb.add_local(T_I32);
 			let l_sep = cb.add_local(T_I32);
+			let l_sep_len = cb.add_local(T_I32);
+			let l_strs = cb.add_local(T_I32);
+			let l_total = cb.add_local(T_I32);
 			let l_out = cb.add_local(T_I32);
+			let l_pos = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
+			let l_j = cb.add_local(T_I32);
 			let l_el = cb.add_local(T_I64);
 			let l_et = cb.add_local(T_I32);
+			let l_sp = cb.add_local(T_I32);
+			let l_slen = cb.add_local(T_I32);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_len);
+			cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(self.str_empty as i32).op(OP_RETURN);
+			cb.end();
 			cb.local_get(l_ptr).i32_load(12).local_set(l_items);
+			cb.local_get(l_len).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_items)
+				.i64_load(0)
+				.local_tee(l_el)
+				.extract_tag_hi()
+				.local_set(l_et);
+			cb.local_get(l_et)
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_EQ)
+				.local_get(l_et)
+				.i32_const(TAG_HI_NULL)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(self.str_empty as i32).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_el).call(self.fn_to_str).op(OP_RETURN);
+			cb.end();
 			cb.local_get(1).i64_const(VAL_UNDEF).op(OP_I64_EQ).if_(T_I32);
 			cb.i32_const(self.stdlib.str_comma as i32);
 			cb.else_();
 			cb.local_get(1).call(self.fn_to_str);
 			cb.end();
-			cb.local_set(l_sep);
-			cb.i32_const(self.str_empty as i32).local_set(l_out);
+			cb.local_tee(l_sep).i32_load(4).local_set(l_sep_len);
+			cb.local_get(l_len)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.call(self.fn_alloc)
+				.local_set(l_strs);
+			cb.local_get(l_len)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.local_get(l_sep_len)
+				.op(OP_I32_MUL)
+				.local_set(l_total);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_i).if_(T_VOID);
-			cb.local_get(l_out)
-				.local_get(l_sep)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.end();
 			cb.local_get(l_items)
 				.local_get(l_i)
-				.i32_const(8)
-				.op(OP_I32_MUL)
+				.i32_const(3)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.i64_load(0)
 				.local_tee(l_el)
@@ -6999,15 +7037,109 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_NE)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
-			cb.local_get(l_out)
-				.local_get(l_el)
-				.call(self.fn_to_str)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+			cb.local_get(l_el).call(self.fn_to_str).local_set(l_sp);
+			cb.local_get(l_strs)
+				.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_get(l_sp)
+				.i32_store(0);
+			cb.local_get(l_total)
+				.local_get(l_sp)
+				.i32_load(4)
+				.op(OP_I32_ADD)
+				.local_set(l_total);
+			cb.else_();
+			cb.local_get(l_strs)
+				.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i32_const(0)
+				.i32_store(0);
 			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
+			cb.local_get(l_total).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_strs).call(self.fn_free);
+			cb.i32_const(self.str_empty as i32).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_total)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.call(self.fn_alloc)
+				.local_tee(l_out);
+			cb.i32_const(HEAP_TAG_STR).i32_store(0);
+			cb.local_get(l_out).local_get(l_total).i32_store(4);
+			cb.i32_const(0).local_set(l_pos);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_i)
+				.i32_const(0)
+				.op(OP_I32_GT_U)
+				.local_get(l_sep_len)
+				.i32_const(0)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(0).local_set(l_j);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_j).local_get(l_sep_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_pos)
+				.op(OP_I32_ADD)
+				.local_get(l_j)
+				.op(OP_I32_ADD)
+				.local_get(l_sep)
+				.local_get(l_j)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_j);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_pos)
+				.local_get(l_sep_len)
+				.op(OP_I32_ADD)
+				.local_set(l_pos);
+			cb.end();
+			cb.local_get(l_strs)
+				.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i32_load(0)
+				.local_tee(l_sp);
+			cb.if_(T_VOID);
+			cb.local_get(l_sp).i32_load(4).local_set(l_slen);
+			cb.i32_const(0).local_set(l_j);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_j).local_get(l_slen).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_pos)
+				.op(OP_I32_ADD)
+				.local_get(l_j)
+				.op(OP_I32_ADD)
+				.local_get(l_sp)
+				.local_get(l_j)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_j);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_pos)
+				.local_get(l_slen)
+				.op(OP_I32_ADD)
+				.local_set(l_pos);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_strs).call(self.fn_free);
 			cb.local_get(l_out);
 			check_fn!(fn_arr_join, t, cb);
 		}
@@ -14094,7 +14226,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(1)
 			.call(c.fn_to_str)
 			.local_get(2)
-			.call(c.stdlib.fn_str_index_of)
+			.call(c.fn_str_index_of_u16)
 			.i32_const(0)
 			.op(OP_I32_GE_S);
 		check_fn!(fn_str_includes, t, cb);

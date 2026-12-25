@@ -867,10 +867,10 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_str_char_code_at_fast: u32,
 	fn_str_at_fast: u32,
 	fn_str_u16_len: u32,
-	fn_str_u16_to_byte: u32,
+	pub(crate) fn_str_u16_to_byte: u32,
 	fn_str_byte_to_u16: u32,
 	fn_str_slice_u16: u32,
-	fn_str_index_of_u16: u32,
+	pub(crate) fn_str_index_of_u16: u32,
 	fn_str_last_index_of_u16: u32,
 	pub(crate) fn_str_hash: u32,
 	pub(crate) fn_obj_rehash: u32,
@@ -16629,7 +16629,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				"getFloat64" => Some(TA_KIND_F64),
 				_ => None,
 			};
-			if let Some(kind) = dv_get_kind {
+			if let Some(kind) = dv_get_kind
+				&& args.len() <= 2
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_dv = ctx.cb.add_local(T_I64);
 				let l_a0 = ctx.cb.add_local(T_I64);
 				let l_a1 = ctx.cb.add_local(T_I64);
@@ -16701,7 +16704,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				"setFloat64" => Some(TA_KIND_F64),
 				_ => None,
 			};
-			if let Some(kind) = dv_set_kind {
+			if let Some(kind) = dv_set_kind
+				&& args.len() <= 3
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_dv = ctx.cb.add_local(T_I64);
 				let l_a0 = ctx.cb.add_local(T_I64);
 				let l_a1 = ctx.cb.add_local(T_I64);

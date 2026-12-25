@@ -6087,4 +6087,43 @@ mod tests {
 			vec!["true|true|true|true|el:fxqueue=animFn|true"]
 		);
 	}
+
+	#[test]
+	fn utf16_string_search_and_linear_array_join() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const s = "αβγmeta!";
+				const parts = [];
+				for (let i = 0; i < 4000; i++) parts.push("x");
+				const big = parts.join("");
+				const custom = {
+					getUint8(a, b, c) { return `${a}:${b}:${c}`; },
+					setUint8(a, b, c, d) { return `${a}:${b}:${c}:${d}`; },
+				};
+				console.log([
+					s.startsWith("meta", 3),
+					s.startsWith("meta", 4),
+					s.endsWith("meta", 7),
+					s.endsWith("meta", 6),
+					s.includes("meta", 3),
+					s.includes("meta", 4),
+					[].join(","),
+					[null].join(","),
+					["a", null, undefined, "b"].join("-"),
+					big.length,
+					custom.getUint8(1, 2, 3),
+					custom.setUint8(1, 2, 3, 4),
+				].join("|"));
+				"#,
+				"utf16_and_join.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|false|true|false|true|false|||a---b|4000|1:2:3|1:2:3:4"]
+		);
+	}
 }
