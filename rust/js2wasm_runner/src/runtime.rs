@@ -218,6 +218,8 @@ pub struct HostState {
 	pub lazy_jit_skips: usize,
 	/// Unwind trace captured on trap/watchdog abort (`(kind, local_idx, mod_bodies)`).
 	pub trap_trace: Vec<(&'static str, u32, u32)>,
+	/// Bitmask of logged linear-memory growth milestones / OOM diagnostics.
+	pub mem_warn_mask: u8,
 }
 
 impl HostState {
@@ -243,6 +245,7 @@ impl HostState {
 			lazy_jit_compiled: 0,
 			lazy_jit_skips: 0,
 			trap_trace: Vec::new(),
+			mem_warn_mask: 0,
 		}
 	}
 
@@ -1084,16 +1087,73 @@ pub(crate) unsafe fn decode_binary_arg(vmctx: *const VmContext, raw: i64) -> Vec
 // Runtime helper callbacks registered with Cranelift JIT
 // ---------------------------------------------------------------------------
 
+unsafe fn format_js_stack_compact(vmctx: *mut VmContext, max_frames: usize) -> String {
+	let sess = crate::wasm_engine::active_session_ptr();
+	let depth = unsafe { read_mem_u32(vmctx, 16) }.unwrap_or(0) as usize;
+	if depth == 0 {
+		return "<empty>".to_owned();
+	}
+	let count = depth.min(max_frames);
+	let mut parts = Vec::with_capacity(count);
+	for i in 0..count {
+		let logical = depth - 1 - i;
+		let slot = logical % 48;
+		let tidx = unsafe { read_mem_u32(vmctx, 128 + slot * 8) }.unwrap_or(0);
+		if !sess.is_null() {
+			if let Some(desc) = unsafe { (*sess).describe_table_idx(tidx) } {
+				parts.push(desc);
+				continue;
+			}
+		}
+		parts.push(format!("fn#{tidx}"));
+	}
+	parts.join(" <- ")
+}
+
+unsafe fn log_mem_event(
+	vmctx: *mut VmContext,
+	bit: u8,
+	tag: &str,
+	old_pages: u32,
+	delta: i32,
+	new_pages: u32,
+	max_pages: u32,
+) {
+	let host = unsafe { &mut *(*vmctx).host };
+	if (host.mem_warn_mask & bit) != 0 {
+		return;
+	}
+	host.mem_warn_mask |= bit;
+	let heap_ptr = unsafe { read_mem_u32(vmctx, HDR_HEAP_PTR) }.unwrap_or(0);
+	let stack = unsafe { format_js_stack_compact(vmctx, 10) };
+	let msg = format!(
+		"[rw-mem] {tag} old_pages={old_pages} ({}MB) delta={delta} new_pages={new_pages} ({}MB) max_pages={max_pages} ({}MB) heap_ptr=0x{heap_ptr:x} stack={stack}",
+		old_pages / 16,
+		new_pages / 16,
+		max_pages / 16,
+	);
+	if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+		let ud = host.binding_user_data();
+		unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+	}
+}
+
 pub unsafe extern "C" fn rt_memory_grow(vmctx: *mut VmContext, delta: i32) -> i32 {
 	if vmctx.is_null() || delta < 0 {
+		if !vmctx.is_null() {
+			let ctx = unsafe { &*vmctx };
+			unsafe { log_mem_event(vmctx, 0x08, "OOM-neg", ctx.mem_pages, delta, 0, ctx.mem_max_pages) };
+		}
 		return -1;
 	}
 	let ctx = unsafe { &mut *vmctx };
 	let old_pages = ctx.mem_pages;
 	let Some(new_pages) = old_pages.checked_add(delta as u32) else {
+		unsafe { log_mem_event(vmctx, 0x08, "OOM-ovf", old_pages, delta, u32::MAX, ctx.mem_max_pages) };
 		return -1;
 	};
 	if new_pages > ctx.mem_max_pages {
+		unsafe { log_mem_event(vmctx, 0x08, "OOM-cap", old_pages, delta, new_pages, ctx.mem_max_pages) };
 		return -1;
 	}
 	let host = unsafe { &mut *ctx.host };
@@ -1102,6 +1162,13 @@ pub unsafe extern "C" fn rt_memory_grow(vmctx: *mut VmContext, delta: i32) -> i3
 	ctx.mem_pages = new_pages;
 	ctx.mem_ptr = host.mem_backing.as_mut_ptr();
 	ctx.mem_len = host.mem_backing.len();
+	if new_pages >= 16384 {
+		unsafe { log_mem_event(vmctx, 0x04, "1024MB", old_pages, delta, new_pages, ctx.mem_max_pages) };
+	} else if new_pages >= 8192 {
+		unsafe { log_mem_event(vmctx, 0x02, "512MB", old_pages, delta, new_pages, ctx.mem_max_pages) };
+	} else if new_pages >= 4096 {
+		unsafe { log_mem_event(vmctx, 0x01, "256MB", old_pages, delta, new_pages, ctx.mem_max_pages) };
+	}
 	old_pages as i32
 }
 

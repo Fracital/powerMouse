@@ -16490,7 +16490,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_get(l_wobj)
 						.i32_const(eval_key as i32)
 						.call(self.fn_obj_get)
-						.local_set(l_eval_fn);
+						.local_tee(l_eval_fn);
+					ctx.cb
+						.extract_tag_hi()
+						.i32_const(TAG_HI_CLOSURE)
+						.op(OP_I32_EQ)
+						.if_(T_VOID);
 					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_wobj).i64_store(0);
 					ctx.cb
 						.local_get(l_eval_fn)
@@ -16503,10 +16508,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i64_const(VAL_UNDEF)
 						.call(self.fn_call_closure)
 						.local_set(l_res);
-					ctx.block_depth += 1;
+					ctx.block_depth += 2;
 					self.emit_check_exc_void(ctx);
-					ctx.block_depth -= 1;
-					ctx.cb.br(1);
+					ctx.block_depth -= 2;
+					ctx.cb.br(2);
+					ctx.cb.end();
 					ctx.cb.end();
 				}
 			}

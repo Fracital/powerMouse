@@ -1437,6 +1437,19 @@
 		) {
 			return 'windows-1252';
 		}
+		if (
+			norm === 'utf-16le' ||
+			norm === 'utf-16' ||
+			norm === 'ucs-2' ||
+			norm === 'unicode' ||
+			norm === 'csunicode' ||
+			norm === 'iso-10646-ucs-2'
+		) {
+			return 'utf-16le';
+		}
+		if (norm === 'utf-16be') {
+			return 'utf-16be';
+		}
 		return null;
 	}
 	let hasNativeUtf8Decode = false;
@@ -1493,6 +1506,31 @@
 				let s = '';
 				for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
 				return s;
+			}
+			if (this.encoding === 'utf-16le' || this.encoding === 'utf-16be') {
+				const isLE = this.encoding === 'utf-16le';
+				let i = 0;
+				if (!this.ignoreBOM && u8.length >= 2) {
+					if (isLE && u8[0] === 0xff && u8[1] === 0xfe) i = 2;
+					else if (!isLE && u8[0] === 0xfe && u8[1] === 0xff) i = 2;
+				}
+				const end = u8.length - ((u8.length - i) & 1);
+				let out16 = '';
+				for (; i < end; i += 2) {
+					const cu = isLE
+						? u8[i] | (u8[i + 1] << 8)
+						: (u8[i] << 8) | u8[i + 1];
+					out16 += String.fromCharCode(cu);
+				}
+				if (i < u8.length) {
+					if (this.fatal) {
+						throw new TypeError(
+							`The encoded data was not valid for encoding ${this.encoding}`,
+						);
+					}
+					out16 += '\ufffd';
+				}
+				return out16;
 			}
 			if (hasNativeUtf8Decode) {
 				const flags = (this.ignoreBOM ? 1 : 0) | (this.fatal ? 2 : 0);
