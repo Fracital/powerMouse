@@ -3789,8 +3789,13 @@ static void *run_cache_prewarm(void *arg) {
 			        warmed, labels[i], (long long)bms);
 			fflush(stderr);
 		} else {
-			fprintf(stderr, "[rw-server] module cache warm FAILED: %s rc=%d (%lld ms)\n",
-			        labels[i], rc, (long long)bms);
+			uint8_t *eptr = NULL;
+			size_t elen = 0;
+			js2wasm_session_take_error(s, &eptr, &elen);
+			fprintf(stderr, "[rw-server] module cache warm FAILED: %s rc=%d (%lld ms): %.*s\n",
+			        labels[i], rc, (long long)bms,
+			        (int)(elen < 512 ? elen : 512), eptr ? (const char *)eptr : "");
+			if (eptr && elen > 0) js2wasm_session_free(eptr, elen);
 			fflush(stderr);
 			break;
 		}
