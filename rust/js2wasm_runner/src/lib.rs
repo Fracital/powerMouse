@@ -1211,6 +1211,17 @@ impl Js2wasmSession {
 		Ok((main_ptr, interp_main))
 	}
 
+	/// Compile a dynamic `eval(src)` body (optionally wrapped in `with (__rw_with_0__)`)
+	/// into a callable closure in this session's shared heap/table.
+	pub(crate) fn eval_compile_with(&mut self, src: &str, has_with: bool) -> Result<i64, String> {
+		if has_with {
+			let wrapped = format!("with (__rw_with_0__) {{\n{src}\n}}");
+			self.eval_new_function(&["__rw_with_0__".to_owned(), wrapped])
+		} else {
+			self.eval_new_function(&[src.to_owned()])
+		}
+	}
+
 	/// Compile a dynamic `new Function(...args)` closure inside this session's
 	/// shared heap/table without disturbing the caller's global env or `this`.
 	pub(crate) fn eval_new_function(&mut self, args: &[String]) -> Result<i64, String> {
@@ -5498,6 +5509,39 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["RangeError:Maximum call stack size exceeded|5050|RangeError|5050"]
+		);
+	}
+
+	#[test]
+	fn direct_eval_inside_with_binds_vars_and_assignments_on_proxy() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const env = { x: 1 };
+				const proxy = new Proxy(env, {
+					has(t, k) { return k !== "eval"; },
+					get(t, k) { if (k === "__stomp_eval_src__") return t.__src; return t[k]; },
+					set(t, k, v) { t[k] = v; return true; }
+				});
+				const run = new Function("__scope__", "with (__scope__) { return eval(__stomp_eval_src__); }");
+				env.__src = "var foo, bar; !function(g){ foo = 123; bar = 456; g.fromThis = x + 41; }(this);";
+				run.call(env, proxy);
+				console.log([
+					env.foo,
+					env.bar,
+					env.fromThis,
+					typeof globalThis.foo,
+					typeof globalThis.bar,
+				].join("|"));
+				"#,
+				"direct_eval_with_proxy.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["123|456|42|undefined|undefined"]
 		);
 	}
 }

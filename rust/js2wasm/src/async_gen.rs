@@ -2098,6 +2098,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			l_this,
 			l_arena_mark: None,
 			cur_lex_scope: None,
+			with_slots: self.plans[plan_idx].with_slots.clone(),
 			l_tmp_i32,
 			l_tmp_i64_a,
 			l_tmp_i64_b,

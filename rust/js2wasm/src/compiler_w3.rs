@@ -1020,6 +1020,49 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_depth = cb.add_local(T_I32);
 			let l_slot = cb.add_local(T_I32);
 			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			// Proxy: dispatch `key in proxy` through handler.has(target, key), else recurse on target.
+			cb.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
+			let l_ptr = cb.add_local(T_I32);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_ptarget = cb.add_local(T_I64);
+			let l_phandler = cb.add_local(T_I64);
+			let l_ptrap = cb.add_local(T_I64);
+			let k_has = self.intern_string("has");
+			cb.local_get(l_ptr).i64_load(4).local_set(l_ptarget);
+			cb.local_get(l_ptr).i64_load(12).local_set(l_phandler);
+			cb.local_get(l_phandler)
+				.i32_const(k_has as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_ptrap)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_phandler).i64_store(0);
+			cb.local_get(l_ptrap)
+				.i32_const(2)
+				.local_get(l_ptarget)
+				.local_get(1)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.call(self.fn_is_truthy)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptarget)
+				.local_get(1)
+				.call(self.fn_obj_in)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
 			// DOM/TypedArray/ArrayBuffer hosts expose virtual properties via fn_obj_get.
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_DOM)

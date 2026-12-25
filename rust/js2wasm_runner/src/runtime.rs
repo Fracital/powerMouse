@@ -1917,6 +1917,27 @@ pub unsafe extern "C" fn host_global_call(
 				}
 			}
 		}
+		"__rw_compile_eval_with" => {
+			let src = unsafe { format_js_val(vmctx, arg0) };
+			let has_with = arg1 != 0;
+			let sess = crate::wasm_engine::active_session_ptr();
+			if sess.is_null() {
+				return VAL_UNDEF;
+			}
+			match unsafe { (*sess).eval_compile_with(&src, has_with) } {
+				Ok(val) => val,
+				Err(err) => {
+					let msg = format!("[rw-eval-with] {err}");
+					let host = unsafe { &mut *(*vmctx).host };
+					if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
+						let ud = host.binding_user_data();
+						unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+					}
+					host.logs.push(msg);
+					VAL_UNDEF
+				}
+			}
+		}
 		"__rw_call_n" => {
 			let target_name = unsafe { format_js_val(vmctx, arg0) };
 			let args_json = unsafe { encode_val_json(vmctx, arg1) };

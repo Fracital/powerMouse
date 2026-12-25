@@ -716,6 +716,7 @@ struct FunctionPlan {
 	super_slot: Option<String>,
 	is_static_method: bool,
 	self_name: Option<String>,
+	with_slots: Vec<(usize, String)>,
 }
 
 struct LoopContext {
@@ -753,6 +754,7 @@ struct EmitCtx {
 	l_this: u32,
 	l_arena_mark: Option<u32>,
 	cur_lex_scope: Option<usize>,
+	with_slots: Vec<(usize, String)>,
 	l_tmp_i32: u32,
 	l_tmp_i64_a: u32,
 	l_tmp_i64_b: u32,
@@ -917,6 +919,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	lex_scopes: Vec<LexScope>,
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
 	cur_collect_lex: Option<usize>,
+	cur_collect_with: Vec<(usize, String)>,
 	fn_bodies_ast: Vec<FnBodyRef<'a>>,
 	fn_params_ast: Vec<Option<&'a FormalParameters<'a>>>,
 	fn_span_to_plan: HashMap<(u32, u32), usize>,
@@ -1068,6 +1071,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			lex_scopes: Vec::new(),
 			loop_span_to_lex: HashMap::new(),
 			cur_collect_lex: None,
+			cur_collect_with: Vec::new(),
 			fn_bodies_ast: Vec::new(),
 			fn_params_ast: Vec::new(),
 			fn_span_to_plan: HashMap::new(),
@@ -1209,6 +1213,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			super_slot: None,
 			is_static_method: false,
 			self_name: None,
+			with_slots: self.cur_collect_with.clone(),
 		});
 		self.fn_bodies_ast.push(body_ref);
 		self.fn_params_ast.push(None);
@@ -1811,7 +1816,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Statement::WithStatement(w) => {
 				self.collect_expr(&w.object, plan_idx, None);
+				let wname = format!("\x01with_{}", w.span.start);
+				self.ensure_slot(plan_idx, &wname);
+				self.plans[plan_idx]
+					.captured_by_child
+					.insert(wname.clone());
+				self.cur_collect_with.push((plan_idx, wname));
 				self.collect_stmt(&w.body, plan_idx);
+				self.cur_collect_with.pop();
 			}
 			Statement::ExportDefaultDeclaration(ex) => match &ex.declaration {
 				ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
@@ -2305,7 +2317,35 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.map(|(depth, slot)| (depth + extra, slot))
 	}
 
+	fn active_with_slots(&self, name: &str, ctx: &EmitCtx) -> Vec<String> {
+		if ctx.with_slots.is_empty() || name.starts_with('\x01') {
+			return Vec::new();
+		}
+		if self.resolve_lex_only(ctx.cur_lex_scope, name).is_some() {
+			return Vec::new();
+		}
+		let owner = self.resolve_var_owner(ctx.plan_idx, name);
+		let mut allowed_plans = Vec::new();
+		let mut cur = Some(ctx.plan_idx);
+		while let Some(p) = cur {
+			allowed_plans.push(p);
+			if Some(p) == owner {
+				break;
+			}
+			cur = self.plans[p].parent;
+		}
+		ctx.with_slots
+			.iter()
+			.rev()
+			.filter(|(wp, _)| allowed_plans.contains(wp))
+			.map(|(_, s)| s.clone())
+			.collect()
+	}
+
 	fn get_promoted_local(&self, ctx: &EmitCtx, name: &str) -> Option<(PromotedSlotKind, u32)> {
+		if !self.active_with_slots(name, ctx).is_empty() {
+			return None;
+		}
 		if self.resolve_lex_only(ctx.cur_lex_scope, name).is_some() {
 			return None;
 		}
@@ -9555,6 +9595,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			l_this,
 			l_arena_mark,
 			cur_lex_scope: None,
+			with_slots: self.plans[plan_idx].with_slots.clone(),
 			l_tmp_i32,
 			l_tmp_i64_a,
 			l_tmp_i64_b,
@@ -9772,6 +9813,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_load_var(&mut self, name: &str, ctx: &mut EmitCtx) {
+		let withs = self.active_with_slots(name, ctx);
+		if !withs.is_empty() {
+			let key_ptr = self.intern_string(name);
+			let l_wobj = ctx.cb.add_local(T_I64);
+			let l_res = ctx.cb.add_local(T_I64);
+			ctx.cb.block(T_VOID);
+			ctx.block_depth += 1;
+			for wname in &withs {
+				if let Some((depth, slot)) =
+					self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, wname)
+				{
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.i64_load(16 + slot * 8).local_tee(l_wobj);
+					ctx.cb.i32_const(key_ptr as i32).call(self.fn_obj_in).if_(T_VOID);
+					ctx.cb
+						.local_get(l_wobj)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_res);
+					ctx.cb.br(1);
+					ctx.cb.end();
+				}
+			}
+			self.emit_load_var_no_with(name, ctx);
+			ctx.cb.local_set(l_res);
+			ctx.block_depth -= 1;
+			ctx.cb.end();
+			ctx.cb.local_get(l_res);
+			return;
+		}
+		self.emit_load_var_no_with(name, ctx);
+	}
+
+	fn emit_load_var_no_with(&mut self, name: &str, ctx: &mut EmitCtx) {
 		if let Some((depth, slot)) = self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, name) {
 			Self::emit_env_ptr(depth, ctx);
 			ctx.cb.i64_load(16 + slot * 8);
@@ -9890,6 +9965,38 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_store_var(&mut self, name: &str, value_local: u32, ctx: &mut EmitCtx) {
+		let withs = self.active_with_slots(name, ctx);
+		if !withs.is_empty() {
+			let key_ptr = self.intern_string(name);
+			let l_wobj = ctx.cb.add_local(T_I64);
+			ctx.cb.block(T_VOID);
+			ctx.block_depth += 1;
+			for wname in &withs {
+				if let Some((depth, slot)) =
+					self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, wname)
+				{
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.i64_load(16 + slot * 8).local_tee(l_wobj);
+					ctx.cb.i32_const(key_ptr as i32).call(self.fn_obj_in).if_(T_VOID);
+					ctx.cb
+						.local_get(l_wobj)
+						.i32_const(key_ptr as i32)
+						.local_get(value_local)
+						.call(self.fn_obj_set)
+						.op(OP_DROP);
+					ctx.cb.br(1);
+					ctx.cb.end();
+				}
+			}
+			self.emit_store_var_no_with(name, value_local, ctx);
+			ctx.block_depth -= 1;
+			ctx.cb.end();
+			return;
+		}
+		self.emit_store_var_no_with(name, value_local, ctx);
+	}
+
+	fn emit_store_var_no_with(&mut self, name: &str, value_local: u32, ctx: &mut EmitCtx) {
 		if let Some((depth, slot)) = self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, name) {
 			Self::emit_env_ptr(depth, ctx);
 			ctx.cb.local_get(value_local).i64_store(16 + slot * 8);
@@ -9908,6 +10015,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_load_var_repr(&mut self, name: &str, ctx: &mut EmitCtx) -> ExprRepr {
+		if !self.active_with_slots(name, ctx).is_empty() {
+			self.emit_load_var(name, ctx);
+			return ExprRepr::BoxedI64;
+		}
 		if let Some(&(repr, local_idx)) = ctx.inline_params.get(name) {
 			ctx.cb.local_get(local_idx);
 			return repr;
@@ -11229,9 +11340,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			| Statement::ExportNamedDeclaration(_)
 			| Statement::ExportAllDeclaration(_) => Ok(()),
 			Statement::WithStatement(w) => {
-				self.emit_expr_repr(&w.object, ctx)?;
-				ctx.cb.op(OP_DROP);
-				self.emit_stmt(&w.body, ctx)
+				let l_wobj = ctx.cb.add_local(T_I64);
+				self.emit_expr(&w.object, ctx)?;
+				ctx.cb.local_set(l_wobj);
+				let wname = format!("\x01with_{}", w.span.start);
+				if let Some((depth, slot)) =
+					self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, &wname)
+				{
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.local_get(l_wobj).i64_store(16 + slot * 8);
+				}
+				ctx.with_slots.push((ctx.plan_idx, wname));
+				let res = self.emit_stmt(&w.body, ctx);
+				ctx.with_slots.pop();
+				res
 			}
 			Statement::ExportDefaultDeclaration(ex) => {
 				match &ex.declaration {
@@ -16301,9 +16423,140 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			return Ok(ExprRepr::BoxedI64);
 		}
 
-		// Direct bridged global function call (identifier not in lexical scope)
+		// Direct `eval(src)` call (with or without enclosing `with (__scope__)`)
+		if let Expression::Identifier(id) = &call.callee
+			&& id.name.as_str() == "eval"
+			&& self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, "eval").is_none()
+		{
+			let l_arg0 = ctx.cb.add_local(T_I64);
+			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
+				self.emit_expr(a0, ctx)?;
+			} else {
+				ctx.cb.i64_const(VAL_UNDEF);
+			}
+			ctx.cb.local_set(l_arg0);
+			for extra in args.iter().skip(1) {
+				if let Some(e) = extra.as_expression() {
+					self.emit_expr(e, ctx)?;
+					ctx.cb.op(OP_DROP);
+				}
+			}
+			let withs = self.active_with_slots("eval", ctx);
+			let l_res = ctx.cb.add_local(T_I64);
+			let l_eval_fn = ctx.cb.add_local(T_I64);
+			let eval_key = self.intern_string("eval");
+			let host_name = self.intern_string("__rw_compile_eval_with");
+
+			ctx.cb.block(T_VOID);
+			ctx.block_depth += 1;
+			// If an enclosing `with` object actually owns `eval`, call `withObj.eval(arg0)`.
+			for wname in &withs {
+				if let Some((depth, slot)) =
+					self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, wname)
+				{
+					let l_wobj = ctx.cb.add_local(T_I64);
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.i64_load(16 + slot * 8).local_tee(l_wobj);
+					ctx.cb.i32_const(eval_key as i32).call(self.fn_obj_in).if_(T_VOID);
+					ctx.cb
+						.local_get(l_wobj)
+						.i32_const(eval_key as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_eval_fn);
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_wobj).i64_store(0);
+					ctx.cb
+						.local_get(l_eval_fn)
+						.i32_const(if args.is_empty() { 0 } else { 1 })
+						.local_get(l_arg0)
+						.i64_const(VAL_UNDEF)
+						.i64_const(VAL_UNDEF)
+						.i64_const(VAL_UNDEF)
+						.i64_const(VAL_UNDEF)
+						.i64_const(VAL_UNDEF)
+						.call(self.fn_call_closure)
+						.local_set(l_res);
+					ctx.block_depth += 1;
+					self.emit_check_exc_void(ctx);
+					ctx.block_depth -= 1;
+					ctx.cb.br(1);
+					ctx.cb.end();
+				}
+			}
+			// Non-string argument to eval(x) returns x unchanged per spec.
+			ctx.cb
+				.local_get(l_arg0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			ctx.cb.local_get(l_arg0).local_set(l_res);
+			ctx.cb.br(1);
+			ctx.cb.end();
+
+			// Compile eval body (wrapped in `with (__rw_with_0__)` if inside `with`).
+			let inner_with = withs.first().and_then(|wname| {
+				self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, wname)
+			});
+			ctx.cb
+				.i32_const((host_name + 8) as i32)
+				.i32_const("__rw_compile_eval_with".len() as i32)
+				.local_get(l_arg0)
+				.i64_const(if inner_with.is_some() { 1 } else { 0 })
+				.call(IMP_GLOBAL_CALL)
+				.local_tee(l_eval_fn);
+			ctx.cb
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			ctx.cb
+				.i32_const(HDR_THIS_VAL)
+				.local_get(ctx.l_this)
+				.i64_store(0);
+			if let Some((depth, slot)) = inner_with {
+				let l_wobj = ctx.cb.add_local(T_I64);
+				Self::emit_env_ptr(depth, ctx);
+				ctx.cb.i64_load(16 + slot * 8).local_set(l_wobj);
+				ctx.cb
+					.local_get(l_eval_fn)
+					.i32_const(1)
+					.local_get(l_wobj)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.call(self.fn_call_closure)
+					.local_set(l_res);
+			} else {
+				ctx.cb
+					.local_get(l_eval_fn)
+					.i32_const(0)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.call(self.fn_call_closure)
+					.local_set(l_res);
+			}
+			ctx.block_depth += 1;
+			self.emit_check_exc_void(ctx);
+			ctx.block_depth -= 1;
+			ctx.cb.else_();
+			ctx.cb.i64_const(VAL_UNDEF).local_set(l_res);
+			ctx.cb.end();
+			ctx.block_depth -= 1;
+			ctx.cb.end();
+			ctx.cb.local_get(l_res);
+			return Ok(ExprRepr::BoxedI64);
+		}
+
+		// Direct bridged global function call (identifier not in lexical scope or active `with`)
 		if let Expression::Identifier(id) = &call.callee
 			&& self.resolve_var(ctx.plan_idx, id.name.as_str()).is_none()
+			&& self.active_with_slots(id.name.as_str(), ctx).is_empty()
 		{
 			if let Some(repr) = self.emit_w3_global_call_dispatch(id.name.as_str(), args, ctx)? {
 				return Ok(repr);
