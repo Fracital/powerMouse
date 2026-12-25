@@ -3492,6 +3492,10 @@ export function createRealmBackend(
 	const withScopeProxy: Record<string, unknown> = new Proxy(backing, {
 		has(_target, prop) {
 			if (prop === Symbol.unscopables) return false;
+			if (prop === 'eval' && enteringCompartment) {
+				enteringCompartment = false;
+				return false;
+			}
 			return true;
 		},
 		get(target, prop) {
