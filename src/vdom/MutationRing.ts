@@ -142,7 +142,18 @@ export function coalesceMutationBatch(
 	commands: readonly MutationCommand[],
 ): MutationCommand[] {
 	const len = commands.length;
-	if (len <= 1) return commands as MutationCommand[];
+	if (len === 0) return commands as MutationCommand[];
+	if (len === 1) {
+		const only = commands[0];
+		if (
+			(only.op === MUTATION_OP.SET_ATTR ||
+				only.op === MUTATION_OP.REMOVE_ATTR) &&
+			(typeof only.name !== 'string' || !only.name.trim())
+		) {
+			return [];
+		}
+		return commands as MutationCommand[];
+	}
 
 	try {
 		if (len > coalesceSkipScratch.length) {
@@ -158,6 +169,11 @@ export function coalesceMutationBatch(
 			switch (cmd.op) {
 				case MUTATION_OP.SET_ATTR:
 				case MUTATION_OP.REMOVE_ATTR: {
+					if (typeof cmd.name !== 'string' || !cmd.name.trim()) {
+						coalesceSkipScratch[i] = 1;
+						dropped++;
+						break;
+					}
 					if (
 						trackCoalesceKeyedOp(
 							commands,
@@ -761,6 +777,12 @@ export class MutationRing {
 	}
 
 	push(cmd: MutationCommand): boolean {
+		if (
+			(cmd.op === MUTATION_OP.SET_ATTR || cmd.op === MUTATION_OP.REMOVE_ATTR) &&
+			(typeof cmd.name !== 'string' || !cmd.name.trim())
+		) {
+			return true;
+		}
 		if (this.mode === 'transfer') {
 			this.fallbackCommands.push(cmd);
 			this.fallbackBytes += 4 + estimateCommandPayloadBytes(cmd);

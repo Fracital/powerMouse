@@ -4693,6 +4693,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	setAttribute(name: string, value: string): void {
+		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
 		const next = String(value);
 		const prev = this.attrs.has(key) ? this.attrs.get(key)! : null;
@@ -4795,6 +4796,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	removeAttribute(name: string): void {
+		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
 		if (!this.attrs.has(key)) return;
 		const prev = this.attrs.get(key)!;
