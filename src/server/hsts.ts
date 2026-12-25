@@ -237,22 +237,25 @@ function load(): Promise<void> {
 }
 
 /** write (or, with null, drop) one host, where it is kept */
-async function write(key: string, value: HstsHost | null): Promise<void> {
+function write(key: string, value: HstsHost | null): Promise<void> {
 	if (value) setHost(key, value);
 	else hosts.delete(key);
-	try {
-		if (remote) {
-			if (value) await remote.put(HSTS_STORE, value, key);
-			else await remote.delete(HSTS_STORE, key);
-			return;
+	const persist = (async () => {
+		try {
+			if (remote) {
+				if (value) await remote.put(HSTS_STORE, value, key);
+				else await remote.delete(HSTS_STORE, key);
+				return;
+			}
+			const db = await openStore();
+			if (!db) return;
+			if (value) await db.put(HSTS_STORE, value, key);
+			else await db.delete(HSTS_STORE, key);
+		} catch (error) {
+			// kept for this worker's life only
 		}
-		const db = await openStore();
-		if (!db) return;
-		if (value) await db.put(HSTS_STORE, value, key);
-		else await db.delete(HSTS_STORE, key);
-	} catch (error) {
-		// kept for this worker's life only
-	}
+	})();
+	return persist;
 }
 
 /** the entry kept for a host in a partition, unexpired */

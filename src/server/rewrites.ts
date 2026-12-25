@@ -16,8 +16,8 @@ import {
 	type OpenerFacts,
 } from '../coop';
 import {
-	browserHeaders,
 	browserPolicy as browserContentPolicy,
+	browserHeaders,
 	parsePolicies,
 	policyMark,
 	policyNonce,
@@ -4993,7 +4993,11 @@ function genericForward(
 		// (filterHeaders)
 		if (fromOrigin) {
 			const hstsHeader = response.headers.get('strict-transport-security');
-			if (hstsHeader) await noteHsts(networkPartition, url.url, hstsHeader);
+			if (hstsHeader) {
+				// noteHsts updates the in-memory HSTS map synchronously; persist
+				// to IndexedDB / RemoteJar off the response TTFB critical path.
+				void noteHsts(networkPartition, url.url, hstsHeader).catch(() => {});
+			}
 		}
 		// what this site's renderer has from here on, fresh or not
 		if (memoryKey !== null && response.status === 200 && !cleared) {

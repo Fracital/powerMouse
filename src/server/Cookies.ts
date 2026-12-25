@@ -762,9 +762,87 @@ export default class Cookies {
 	#turns = new Map<string, Turns>();
 	/** the asynchronous script writes the worker heard of and has not done */
 	#heard = new Set<Promise<void>>();
+	/** domain-keyed in-memory read cache (invalidated on every local/remote write) */
+	#domainCache = new Map<string, JarCookie[]>();
+	#domainCachePending = new Map<string, Promise<JarCookie[]>>();
+	/** monotonic generation per domain to discard stale in-flight cache fills */
+	#domainCacheGen = new Map<string, number>();
+	#globalCacheGen = 0;
+	static readonly #MAX_CACHED_DOMAINS = 512;
 	constructor(db: JarDB, publicSuffix: PublicSuffix) {
 		this.db = db;
 		this.#publicSuffix = publicSuffix;
+	}
+	/** invalidate cached domain reads after a local or cross-slot jar change */
+	invalidateCache(domain: string): void {
+		if (!domain) {
+			this.#globalCacheGen++;
+			this.#domainCache.clear();
+			this.#domainCachePending.clear();
+			this.#domainCacheGen.clear();
+			return;
+		}
+		const drop = (d: string) => {
+			this.#domainCache.delete(d);
+			this.#domainCachePending.delete(d);
+			this.#domainCacheGen.set(d, (this.#domainCacheGen.get(d) ?? 0) + 1);
+		};
+		drop(domain);
+		// A clear/clearSite on `domain` can also affect subdomains or parent
+		// domain cookies covering `domain`, so drop any overlapping cached keys.
+		const suffix = `.${domain}`;
+		for (const cached of Array.from(this.#domainCache.keys())) {
+			if (
+				cached !== domain &&
+				(cached.endsWith(suffix) || domain.endsWith(`.${cached}`))
+			) {
+				drop(cached);
+			}
+		}
+		for (const pending of Array.from(this.#domainCachePending.keys())) {
+			if (
+				pending !== domain &&
+				(pending.endsWith(suffix) || domain.endsWith(`.${pending}`))
+			) {
+				drop(pending);
+			}
+		}
+	}
+	#getDomainCookies(domain: string): Promise<JarCookie[]> {
+		const cached = this.#domainCache.get(domain);
+		if (cached !== undefined) return Promise.resolve(cached);
+		const inflight = this.#domainCachePending.get(domain);
+		if (inflight !== undefined) return inflight;
+		const gGen = this.#globalCacheGen;
+		const dGen = this.#domainCacheGen.get(domain) ?? 0;
+		const req = (
+			this.db.getAllFromIndex(STORE, 'domain', domain) as Promise<JarCookie[]>
+		).then(
+			(list) => {
+				if (this.#domainCachePending.get(domain) === req) {
+					this.#domainCachePending.delete(domain);
+				}
+				if (
+					gGen === this.#globalCacheGen &&
+					dGen === (this.#domainCacheGen.get(domain) ?? 0)
+				) {
+					if (this.#domainCache.size >= Cookies.#MAX_CACHED_DOMAINS) {
+						const oldest = this.#domainCache.keys().next().value;
+						if (oldest !== undefined) this.#domainCache.delete(oldest);
+					}
+					this.#domainCache.set(domain, list);
+				}
+				return list;
+			},
+			(err) => {
+				if (this.#domainCachePending.get(domain) === req) {
+					this.#domainCachePending.delete(domain);
+				}
+				throw err;
+			},
+		);
+		this.#domainCachePending.set(domain, req);
+		return req;
 	}
 	/**
 	 * A document.cookie write the synchronous bridge could not carry (its
@@ -866,16 +944,14 @@ export default class Cookies {
 		const result = new BrowserCookieArray();
 
 		const groups = await Promise.all(
-			candidateDomains(url.hostname).map(
-				(domain) =>
-					this.db.getAllFromIndex(STORE, 'domain', domain) as Promise<
-						JarCookie[]
-					>,
+			candidateDomains(url.hostname).map((domain) =>
+				this.#getDomainCookies(domain),
 			),
 		);
 		for (const cookies of groups)
 			for (const cookie of cookies) {
 				if (expired(cookie, now)) {
+					this.invalidateCache(cookie.domain);
 					this.db.delete(STORE, cookie.id);
 				} else if (cookieMatches(cookie, url, context)) {
 					result.push(cookie);
@@ -919,12 +995,14 @@ export default class Cookies {
 	async clear(origin?: string): Promise<void> {
 		if (!origin) {
 			await this.db.clear(STORE);
+			this.invalidateCache('');
 			this.onChange?.('');
 			return;
 		}
 		const host = new URL(origin).hostname;
 		for (const cookie of (await this.db.getAll(STORE)) as JarCookie[])
 			if (coversHost(cookie, host)) await this.db.delete(STORE, cookie.id);
+		this.invalidateCache(host);
 		this.onChange?.(host);
 	}
 	/**
@@ -947,7 +1025,10 @@ export default class Cookies {
 			await this.db.delete(STORE, cookie.id);
 			changed = true;
 		}
-		if (changed) this.onChange?.(site);
+		if (changed) {
+			this.invalidateCache(site);
+			this.onChange?.(site);
+		}
 	}
 	/** apply a Cookie Store API write of a document at `url` (in `partitionKey`'s partition) */
 	async store(
@@ -1043,6 +1124,7 @@ export default class Cookies {
 		if (expired(cookie, now)) {
 			// Max-Age=0 or a past Expires: the site is deleting it
 			await this.db.delete(STORE, cookie.id);
+			this.invalidateCache(cookie.domain);
 			this.onChange?.(cookie.domain, receipt);
 			return null;
 		}
@@ -1056,6 +1138,7 @@ export default class Cookies {
 		}
 		await this.db.put(STORE, cookie);
 		await this.#enforceDomainLimit(cookie.domain, cookie.id, now);
+		this.invalidateCache(cookie.domain);
 		this.onChange?.(cookie.domain, receipt);
 		return cookie;
 	}
@@ -1399,7 +1482,10 @@ export async function openCookies(
 			heard(domain, receipt);
 			remote.changed(domain);
 		};
-		remote.onChanged = heard;
+		remote.onChanged = (domain) => {
+			cookies.invalidateCache(domain);
+			heard(domain);
+		};
 		return cookies;
 	}
 	const db = await openJarDB();
