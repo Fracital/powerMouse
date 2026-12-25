@@ -243,6 +243,7 @@ pub fn jit_execute_with_callbacks(
 		mem_len,
 		table_ptr,
 		host: host_ptr,
+		call_depth: 0,
 	};
 
 	let main_idx = wasm

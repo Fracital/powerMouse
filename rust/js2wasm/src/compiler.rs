@@ -1435,6 +1435,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}),
 			Expression::SequenceExpression(s) => s.expressions.iter().any(Self::expr_has_closure),
 			Expression::StaticMemberExpression(m) => Self::expr_has_closure(&m.object),
+			Expression::PrivateFieldExpression(m) => Self::expr_has_closure(&m.object),
 			Expression::ComputedMemberExpression(m) => {
 				Self::expr_has_closure(&m.object) || Self::expr_has_closure(&m.expression)
 			}
@@ -2009,6 +2010,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					AssignmentTarget::StaticMemberExpression(me) => {
 						self.collect_expr(&me.object, plan_idx, None);
 					}
+					AssignmentTarget::PrivateFieldExpression(pe) => {
+						self.collect_expr(&pe.object, plan_idx, None);
+					}
 					AssignmentTarget::ComputedMemberExpression(me) => {
 						self.collect_expr(&me.object, plan_idx, None);
 						self.collect_expr(&me.expression, plan_idx, None);
@@ -2024,6 +2028,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				SimpleAssignmentTarget::StaticMemberExpression(me) => {
 					self.collect_expr(&me.object, plan_idx, None);
 				}
+				SimpleAssignmentTarget::PrivateFieldExpression(pe) => {
+					self.collect_expr(&pe.object, plan_idx, None);
+				}
 				SimpleAssignmentTarget::ComputedMemberExpression(me) => {
 					self.collect_expr(&me.object, plan_idx, None);
 					self.collect_expr(&me.expression, plan_idx, None);
@@ -2037,6 +2044,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::StaticMemberExpression(me) => {
 				self.collect_expr(&me.object, plan_idx, None);
+			}
+			Expression::PrivateFieldExpression(pe) => {
+				self.collect_expr(&pe.object, plan_idx, None);
 			}
 			Expression::ComputedMemberExpression(me) => {
 				self.collect_expr(&me.object, plan_idx, None);
@@ -2952,6 +2962,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						SimpleAssignmentTarget::StaticMemberExpression(me) => {
 							visit_expr(&me.object, info);
 						}
+						SimpleAssignmentTarget::PrivateFieldExpression(pe) => {
+							visit_expr(&pe.object, info);
+						}
 						SimpleAssignmentTarget::ComputedMemberExpression(me) => {
 							visit_expr(&me.object, info);
 							visit_expr(&me.expression, info);
@@ -2999,6 +3012,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						}
 					}
 					Expression::StaticMemberExpression(me) => visit_expr(&me.object, info),
+					Expression::PrivateFieldExpression(pe) => visit_expr(&pe.object, info),
 					Expression::ComputedMemberExpression(me) => {
 						visit_expr(&me.object, info);
 						visit_expr(&me.expression, info);
@@ -3489,6 +3503,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					AssignmentTarget::StaticMemberExpression(me) => {
 						Self::collect_direct_ident_refs_expr(&me.object, out);
 					}
+					AssignmentTarget::PrivateFieldExpression(pe) => {
+						Self::collect_direct_ident_refs_expr(&pe.object, out);
+					}
 					AssignmentTarget::ComputedMemberExpression(me) => {
 						Self::collect_direct_ident_refs_expr(&me.object, out);
 						Self::collect_direct_ident_refs_expr(&me.expression, out);
@@ -3503,6 +3520,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				SimpleAssignmentTarget::StaticMemberExpression(me) => {
 					Self::collect_direct_ident_refs_expr(&me.object, out);
+				}
+				SimpleAssignmentTarget::PrivateFieldExpression(pe) => {
+					Self::collect_direct_ident_refs_expr(&pe.object, out);
 				}
 				SimpleAssignmentTarget::ComputedMemberExpression(me) => {
 					Self::collect_direct_ident_refs_expr(&me.object, out);
@@ -3558,6 +3578,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::StaticMemberExpression(me) => {
 				Self::collect_direct_ident_refs_expr(&me.object, out);
+			}
+			Expression::PrivateFieldExpression(pe) => {
+				Self::collect_direct_ident_refs_expr(&pe.object, out);
 			}
 			Expression::ComputedMemberExpression(me) => {
 				Self::collect_direct_ident_refs_expr(&me.object, out);
@@ -11965,8 +11988,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let await_name = self.intern_string("__rw_coro_await_promise");
 				let l_val = ctx.cb.add_local(T_I64);
 				let l_ptr = ctx.cb.add_local(T_I32);
+				let l_tag = ctx.cb.add_local(T_I32);
 				self.emit_expr(&aw.argument, ctx)?;
 				ctx.cb.local_set(l_val);
+				// Normalize Proxy-wrapped Promises and arbitrary thenables (objects/functions
+				// that are not already a native HEAP_TAG_PROMISE) via Promise.resolve so
+				// `await proxyPromise` and `await thenable` suspend and unwrap properly.
+				ctx.cb.local_get(l_val).extract_tag_hi().local_set(l_tag);
+				ctx.cb
+					.local_get(l_tag)
+					.i32_const(TAG_HI_OBJ)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_val)
+					.op(OP_I32_WRAP_I64)
+					.i32_load(0)
+					.i32_const(HEAP_TAG_PROMISE)
+					.op(OP_I32_NE)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_val)
+					.call(self.stdlib.fn_promise_resolve)
+					.local_set(l_val);
+				ctx.cb.end();
+				ctx.cb.else_();
+				ctx.cb
+					.local_get(l_tag)
+					.i32_const(TAG_HI_CLOSURE)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_val)
+					.call(self.stdlib.fn_promise_resolve)
+					.local_set(l_val);
+				ctx.cb.end();
+				ctx.cb.end();
 				ctx.cb
 					.local_get(l_val)
 					.extract_tag_hi()

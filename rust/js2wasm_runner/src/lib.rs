@@ -5910,4 +5910,91 @@ mod tests {
 			vec!["color,WebkitTransform|a,b|color,WebkitTransform|a,b|0"]
 		);
 	}
+
+	#[test]
+	fn arrow_captures_this_and_outer_for_private_field_and_method() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const queue = [];
+				function sched(cb) { queue.push(cb); return queue.length; }
+				class Env {
+					#rafs = new Map();
+					#handle = null;
+					#nextId = 1;
+					#ticks = 0;
+					#flush(ts, fromNative) {
+						if (fromNative) this.#handle = null;
+						const batch = Array.from(this.#rafs.values());
+						this.#rafs.clear();
+						for (let i = 0; i < batch.length; i++) batch[i](ts);
+					}
+					#schedule() {
+						if (this.#rafs.size === 0 || this.#handle !== null) return;
+						this.#handle = sched((ts) => this.#flush(ts, true));
+					}
+					requestAnimationFrame(cb) {
+						const id = this.#nextId++;
+						this.#rafs.set(id, cb);
+						this.#schedule();
+						return id;
+					}
+					bumpFromArrow() {
+						const inc = () => { this.#ticks++; };
+						inc();
+						inc();
+						return this.#ticks;
+					}
+				}
+				const env = new Env();
+				let count = 0;
+				function tick(ts) {
+					count++;
+					if (count < 4) env.requestAnimationFrame(tick);
+				}
+				env.requestAnimationFrame(tick);
+				while (queue.length) {
+					const fn = queue.shift();
+					fn(100);
+				}
+				console.log(count + "|" + env.bumpFromArrow());
+				"#,
+				"arrow_private_field.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["4|2"]);
+	}
+
+	#[test]
+	fn await_unwraps_proxy_promise_and_thenable() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function wrapPromise(p) {
+					return new Proxy(p, {
+						get(t, prop) {
+							const v = Reflect.get(t, prop, t);
+							return typeof v === "function" ? v.bind(t) : v;
+						}
+					});
+				}
+				const thenable = {
+					then(resolve) { resolve({ ok: true, status: 201 }); }
+				};
+				(async () => {
+					const r1 = await wrapPromise(Promise.resolve({ ok: true, status: 200 }));
+					const r2 = await thenable;
+					const r3 = await { plain: 42 };
+					console.log([r1.ok, r1.status, r2.ok, r2.status, r3.plain].join("|"));
+				})();
+				"#,
+				"await_proxy_promise.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|200|true|201|42"]);
+	}
 }
