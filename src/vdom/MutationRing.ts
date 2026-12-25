@@ -237,7 +237,7 @@ export function coalesceMutationBatch(
 }
 
 function ensureBatchScratch(need: number, copyLen: number): void {
-	if (need <= batchScratch.length) return;
+	if (!Number.isFinite(need) || need <= batchScratch.length) return;
 	let next = batchScratch.length * 2;
 	while (next < need) next *= 2;
 	const grown = new Uint8Array(next);
@@ -254,7 +254,7 @@ function shrinkBatchScratch(): void {
 }
 
 function ensureSabDrainScratch(need: number): void {
-	if (need <= sabDrainScratch.length) return;
+	if (!Number.isFinite(need) || need <= sabDrainScratch.length) return;
 	let next = sabDrainScratch.length * 2;
 	while (next < need) next *= 2;
 	sabDrainScratch = new Uint8Array(next);
@@ -357,13 +357,19 @@ function decodeUtf8Slice(
 }
 
 function writeBatchStr(pos: number, str: string): number {
-	const len = str.length;
+	const s =
+		typeof str === 'string'
+			? str
+			: str === null || str === undefined
+				? ''
+				: String(str);
+	const len = s.length;
 	if (len <= SHORT_ASCII_MAX) {
 		ensureBatchScratch(pos + 4 + len, pos);
 		const start = pos + 4;
 		let i = 0;
 		for (; i < len; i++) {
-			const c = str.charCodeAt(i);
+			const c = s.charCodeAt(i);
 			if (c > 0x7f) break;
 			batchScratch[start + i] = c;
 		}
@@ -375,7 +381,7 @@ function writeBatchStr(pos: number, str: string): number {
 	if (!sharedEncoder) sharedEncoder = new TextEncoder();
 	const maxBytes = len * 3;
 	ensureBatchScratch(pos + 4 + maxBytes, pos);
-	const res = sharedEncoder.encodeInto(str, batchScratch.subarray(pos + 4));
+	const res = sharedEncoder.encodeInto(s, batchScratch.subarray(pos + 4));
 	const byteLen = res.written ?? 0;
 	writeU32LE(batchScratch, pos, byteLen);
 	return pos + 4 + byteLen;
