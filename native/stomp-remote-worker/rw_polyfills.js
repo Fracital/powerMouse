@@ -249,6 +249,95 @@
 		g.removeEventListener = (type, listener, opts) =>
 			globalEvTarget.removeEventListener(type, listener, opts);
 		g.dispatchEvent = (ev) => globalEvTarget.dispatchEvent(ev);
+
+		/* Upgrade AbortSignal to inherit EventTarget, support onabort, { once },
+		 * handleEvent, and dispatch real Event('abort') with ev.target === signal. */
+		if (
+			typeof g.AbortSignal === 'function' &&
+			typeof g.AbortController === 'function'
+		) {
+			const asp = g.AbortSignal.prototype;
+			Object.setPrototypeOf(asp, g.EventTarget.prototype);
+			const ensureEvMap = (sig) => {
+				if (!sig._ev) sig._ev = new Map();
+				return sig;
+			};
+			asp.addEventListener = function (type, listener, options) {
+				ensureEvMap(this);
+				return g.EventTarget.prototype.addEventListener.call(
+					this,
+					type,
+					listener,
+					options,
+				);
+			};
+			asp.removeEventListener = function (type, listener, options) {
+				if (!this._ev) return;
+				return g.EventTarget.prototype.removeEventListener.call(
+					this,
+					type,
+					listener,
+					options,
+				);
+			};
+			asp.dispatchEvent = function (ev) {
+				ensureEvMap(this);
+				return g.EventTarget.prototype.dispatchEvent.call(this, ev);
+			};
+			if (!Object.getOwnPropertyDescriptor(asp, 'onabort')) {
+				Object.defineProperty(asp, 'onabort', {
+					configurable: true,
+					enumerable: true,
+					get() {
+						return this._onabort ?? null;
+					},
+					set(fn) {
+						this._onabort = typeof fn === 'function' ? fn : null;
+					},
+				});
+			}
+			const acp = g.AbortController.prototype;
+			acp.abort = function (reason) {
+				const sig = this.signal;
+				if (!sig || sig.aborted) return;
+				sig.aborted = true;
+				sig.reason =
+					reason !== undefined
+						? reason
+						: new g.DOMException('The operation was aborted.', 'AbortError');
+				const ev = new g.Event('abort');
+				ev.target = sig;
+				ev.currentTarget = sig;
+				if (typeof sig._onabort === 'function') {
+					try {
+						sig._onabort.call(sig, ev);
+					} catch {
+						// Ignore listener error.
+					}
+				}
+				if (sig._ev) {
+					try {
+						g.EventTarget.prototype.dispatchEvent.call(sig, ev);
+					} catch {
+						// Ignore listener error.
+					}
+				}
+				if (Array.isArray(sig._ls) && sig._ls.length > 0) {
+					const ls = sig._ls.slice();
+					sig._ls.length = 0;
+					for (const fn of ls) {
+						try {
+							if (typeof fn === 'function') fn.call(sig, ev);
+							else if (fn && typeof fn.handleEvent === 'function') {
+								fn.handleEvent(ev);
+							}
+						} catch {
+							// Ignore listener error.
+						}
+					}
+				}
+			};
+		}
 	}
 
 	/* ---- Extra Event subclasses ---- */
@@ -939,6 +1028,52 @@
 				return bytes.slice();
 			};
 		}
+		if (typeof rp.formData !== 'function') {
+			rp.formData = async function () {
+				const rawCt = String(this.headers?.get?.('content-type') || '');
+				const ct = rawCt.toLowerCase();
+				const text = await this.text();
+				const fd = new g.FormData();
+				if (
+					ct.includes('application/x-www-form-urlencoded') ||
+					!ct.includes('multipart/form-data')
+				) {
+					for (const [k, v] of new g.URLSearchParams(text)) {
+						fd.append(k, v);
+					}
+					return fd;
+				}
+				const m = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(rawCt);
+				if (!m) {
+					throw new TypeError('Missing multipart boundary in Content-Type');
+				}
+				const delim = `--${m[1] || m[2]}`;
+				const parts = text.split(delim).slice(1);
+				for (const rawPart of parts) {
+					if (rawPart.startsWith('--')) break;
+					const sep = rawPart.indexOf('\r\n\r\n');
+					if (sep < 0) continue;
+					const hdr = rawPart.slice(0, sep);
+					let body = rawPart.slice(sep + 4);
+					if (body.endsWith('\r\n')) body = body.slice(0, -2);
+					const nm = /name="([^"]+)"/i.exec(hdr);
+					if (!nm) continue;
+					const fn = /filename="([^"]*)"/i.exec(hdr);
+					if (fn) {
+						const pt = /content-type:\s*([^\r\n]+)/i.exec(hdr);
+						fd.append(
+							nm[1],
+							new g.File([body], fn[1], {
+								type: pt ? pt[1].trim() : 'application/octet-stream',
+							}),
+						);
+					} else {
+						fd.append(nm[1], body);
+					}
+				}
+				return fd;
+			};
+		}
 		if (!Object.getOwnPropertyDescriptor(rp, 'body')) {
 			Object.defineProperty(rp, 'body', {
 				configurable: true,
@@ -1002,6 +1137,15 @@
 						this.body.byteLength,
 					).slice().buffer;
 				}
+				if (typeof g.Blob === 'function' && this.body instanceof g.Blob) {
+					return this.body.arrayBuffer();
+				}
+				if (
+					typeof g.URLSearchParams === 'function' &&
+					this.body instanceof g.URLSearchParams
+				) {
+					return enc.encode(this.body.toString()).buffer;
+				}
 				if (isArrayLikeByteView(this.body)) {
 					return toU8(this.body).buffer;
 				}
@@ -1029,6 +1173,9 @@
 					type: this.headers.get('content-type') || '',
 				});
 			};
+		}
+		if (typeof qp.formData !== 'function' && typeof g.Response === 'function') {
+			qp.formData = g.Response.prototype.formData;
 		}
 	}
 
@@ -1188,7 +1335,8 @@
 							);
 							const bx = u8ToArr(b64UrlToU8(keyData.x));
 							const by = u8ToArr(b64UrlToU8(keyData.y));
-							const hasD = typeof keyData.d === 'string' && keyData.d.length > 0;
+							const hasD =
+								typeof keyData.d === 'string' && keyData.d.length > 0;
 							const bd = hasD ? u8ToArr(b64UrlToU8(keyData.d)) : null;
 							const der = __rw_crypto_jwk_import('EC', crv, bx, by, bd);
 							if (!der) {
@@ -1208,7 +1356,8 @@
 						) {
 							const bn = u8ToArr(b64UrlToU8(keyData.n));
 							const be = u8ToArr(b64UrlToU8(keyData.e));
-							const hasD = typeof keyData.d === 'string' && keyData.d.length > 0;
+							const hasD =
+								typeof keyData.d === 'string' && keyData.d.length > 0;
 							const der = hasD
 								? __rw_crypto_jwk_import(
 										'RSA',
@@ -1477,7 +1626,9 @@
 								'NotSupportedError',
 							);
 						}
-						const hash = normHashName(key && key.algorithm && key.algorithm.hash);
+						const hash = normHashName(
+							key && key.algorithm && key.algorithm.hash,
+						);
 						const label =
 							algorithm && algorithm.label
 								? toU8(algorithm.label)
@@ -1551,7 +1702,9 @@
 								'NotSupportedError',
 							);
 						}
-						const hash = normHashName(key && key.algorithm && key.algorithm.hash);
+						const hash = normHashName(
+							key && key.algorithm && key.algorithm.hash,
+						);
 						const label =
 							algorithm && algorithm.label
 								? toU8(algorithm.label)
@@ -1591,7 +1744,8 @@
 						typeof __rw_crypto_sign === 'function'
 					) {
 						const hash = normHashName(
-							(algorithm && algorithm.hash) || (key.algorithm && key.algorithm.hash),
+							(algorithm && algorithm.hash) ||
+								(key.algorithm && key.algorithm.hash),
 						);
 						const saltLen =
 							algName === 'RSA-PSS' &&
@@ -1640,7 +1794,8 @@
 						typeof __rw_crypto_verify === 'function'
 					) {
 						const hash = normHashName(
-							(algorithm && algorithm.hash) || (key.algorithm && key.algorithm.hash),
+							(algorithm && algorithm.hash) ||
+								(key.algorithm && key.algorithm.hash),
 						);
 						const saltLen =
 							algName === 'RSA-PSS' &&
@@ -1746,22 +1901,10 @@
 					);
 				});
 			}
-			deriveKey(
-				algorithm,
-				baseKey,
-				derivedKeyType,
-				extractable,
-				keyUsages,
-			) {
+			deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
 				const bitsLen = Number(derivedKeyType.length) || 256;
 				return this.deriveBits(algorithm, baseKey, bitsLen).then((bits) =>
-					this.importKey(
-						'raw',
-						bits,
-						derivedKeyType,
-						extractable,
-						keyUsages,
-					),
+					this.importKey('raw', bits, derivedKeyType, extractable, keyUsages),
 				);
 			}
 		}
@@ -3930,7 +4073,10 @@
 	if (typeof g.WeakRef !== 'function') {
 		class WeakRef {
 			constructor(target) {
-				if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
+				if (
+					target === null ||
+					(typeof target !== 'object' && typeof target !== 'function')
+				) {
 					throw new TypeError('Invalid value used as weak target');
 				}
 				this._target = target;
@@ -3945,7 +4091,9 @@
 		class FinalizationRegistry {
 			constructor(cleanupCallback) {
 				if (typeof cleanupCallback !== 'function') {
-					throw new TypeError('FinalizationRegistry callback must be a function');
+					throw new TypeError(
+						'FinalizationRegistry callback must be a function',
+					);
 				}
 				this._cb = cleanupCallback;
 			}
@@ -4034,11 +4182,27 @@
 		};
 		const supportedLocalesOf = (locales) => getCanonicalLocales(locales);
 		const MONTHS = [
-			'January', 'February', 'March', 'April', 'May', 'June',
-			'July', 'August', 'September', 'October', 'November', 'December',
+			'January',
+			'February',
+			'March',
+			'April',
+			'May',
+			'June',
+			'July',
+			'August',
+			'September',
+			'October',
+			'November',
+			'December',
 		];
 		const DAYS = [
-			'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+			'Sunday',
+			'Monday',
+			'Tuesday',
+			'Wednesday',
+			'Thursday',
+			'Friday',
+			'Saturday',
 		];
 
 		class Locale {
@@ -4047,8 +4211,14 @@
 				const parts = s.split('-');
 				this.baseName = s;
 				this.language = opts.language || parts[0] || 'en';
-				this.region = opts.region || (parts[1] && parts[1].length === 2 ? parts[1].toUpperCase() : undefined);
-				this.script = opts.script || (parts[1] && parts[1].length === 4 ? parts[1] : undefined);
+				this.region =
+					opts.region ||
+					(parts[1] && parts[1].length === 2
+						? parts[1].toUpperCase()
+						: undefined);
+				this.script =
+					opts.script ||
+					(parts[1] && parts[1].length === 4 ? parts[1] : undefined);
 				this.calendar = opts.calendar || 'gregory';
 				this.numberingSystem = opts.numberingSystem || 'latn';
 			}
@@ -4075,7 +4245,12 @@
 				return Object.assign({ locale: this._locale }, this._opts);
 			}
 			formatToParts(value) {
-				const d = value === undefined ? new Date() : value instanceof Date ? value : new Date(value);
+				const d =
+					value === undefined
+						? new Date()
+						: value instanceof Date
+							? value
+							: new Date(value);
 				if (Number.isNaN(d.getTime())) {
 					throw new RangeError('Invalid time value');
 				}
@@ -4100,7 +4275,12 @@
 				];
 			}
 			format(value) {
-				const d = value === undefined ? new Date() : value instanceof Date ? value : new Date(value);
+				const d =
+					value === undefined
+						? new Date()
+						: value instanceof Date
+							? value
+							: new Date(value);
 				if (Number.isNaN(d.getTime())) return 'Invalid Date';
 				const o = this._opts;
 				if (o.month === 'long') {
@@ -4110,8 +4290,14 @@
 					return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
 				}
 				if (o.hour !== undefined || o.timeStyle !== undefined) {
-					if (o.dateStyle !== undefined || o.year !== undefined || o.month !== undefined) {
-						return this.formatToParts(d).map((p) => p.value).join('');
+					if (
+						o.dateStyle !== undefined ||
+						o.year !== undefined ||
+						o.month !== undefined
+					) {
+						return this.formatToParts(d)
+							.map((p) => p.value)
+							.join('');
 					}
 					return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 				}
@@ -4133,43 +4319,114 @@
 		class NumberFormat {
 			constructor(locales, options = {}) {
 				this._locale = normLocale(locales);
-				this._opts = Object.assign({ style: 'decimal', useGrouping: true }, options);
+				this._opts = Object.assign(
+					{ style: 'decimal', useGrouping: true },
+					options,
+				);
 			}
 			resolvedOptions() {
-				return Object.assign({ locale: this._locale, numberingSystem: 'latn' }, this._opts);
+				return Object.assign(
+					{ locale: this._locale, numberingSystem: 'latn' },
+					this._opts,
+				);
+			}
+			_currencySymbol() {
+				const c = this._opts.currency;
+				if (!c) return '$';
+				if (c === 'USD') return '$';
+				if (c === 'EUR') return '€';
+				if (c === 'GBP') return '£';
+				if (c === 'JPY') return '¥';
+				return `${c} `;
+			}
+			_formatCore(value) {
+				const n = Number(value);
+				if (!Number.isFinite(n)) {
+					return {
+						parts: [
+							{ type: Number.isNaN(n) ? 'nan' : 'infinity', value: String(n) },
+						],
+					};
+				}
+				const o = this._opts;
+				const neg = n < 0 || Object.is(n, -0);
+				let abs = Math.abs(n);
+				let compactSuffix = '';
+				if (o.notation === 'compact') {
+					if (abs >= 1e12) {
+						abs /= 1e12;
+						compactSuffix = 'T';
+					} else if (abs >= 1e9) {
+						abs /= 1e9;
+						compactSuffix = 'B';
+					} else if (abs >= 1e6) {
+						abs /= 1e6;
+						compactSuffix = 'M';
+					} else if (abs >= 1e3) {
+						abs /= 1e3;
+						compactSuffix = 'K';
+					}
+				}
+				if (o.style === 'percent') {
+					abs *= 100;
+				}
+				const minF =
+					o.minimumFractionDigits ?? (o.style === 'currency' ? 2 : 0);
+				const maxF =
+					o.maximumFractionDigits ??
+					(o.notation === 'compact'
+						? Math.max(1, minF)
+						: o.style === 'currency'
+							? 2
+							: o.style === 'percent'
+								? Math.max(0, minF)
+								: Math.max(3, minF));
+				let s = abs.toFixed(maxF);
+				if (maxF > minF) {
+					const dot = s.indexOf('.');
+					if (dot >= 0) {
+						const intP = s.slice(0, dot);
+						const fracP = s.slice(dot + 1).replace(/0+$/, '');
+						const keep =
+							fracP.length >= minF ? fracP : s.slice(dot + 1, dot + 1 + minF);
+						s = keep ? `${intP}.${keep}` : intP;
+					}
+				}
+				const [intRaw, fracRaw] = s.split('.');
+				const parts = [];
+				if (neg) parts.push({ type: 'minusSign', value: '-' });
+				if (o.style === 'currency') {
+					parts.push({ type: 'currency', value: this._currencySymbol() });
+				}
+				if (o.useGrouping !== false && intRaw.length > 3) {
+					const first = intRaw.length % 3 || 3;
+					parts.push({ type: 'integer', value: intRaw.slice(0, first) });
+					for (let k = first; k < intRaw.length; k += 3) {
+						parts.push({ type: 'group', value: ',' });
+						parts.push({ type: 'integer', value: intRaw.slice(k, k + 3) });
+					}
+				} else {
+					parts.push({ type: 'integer', value: intRaw });
+				}
+				if (fracRaw !== undefined && fracRaw.length > 0) {
+					parts.push({ type: 'decimal', value: '.' });
+					parts.push({ type: 'fraction', value: fracRaw });
+				}
+				if (compactSuffix) {
+					parts.push({ type: 'compact', value: compactSuffix });
+				}
+				if (o.style === 'percent') {
+					parts.push({ type: 'percentSign', value: '%' });
+				}
+				return { parts };
 			}
 			format(value) {
-				const n = Number(value);
-				if (!Number.isFinite(n)) return String(n);
-				const o = this._opts;
-				const minF = o.minimumFractionDigits ?? (o.style === 'currency' ? 2 : 0);
-				const maxF = o.maximumFractionDigits ?? (o.style === 'currency' ? 2 : Math.max(3, minF));
-				if (o.style === 'percent') {
-					return `${(n * 100).toFixed(Math.min(maxF, 2))}%`;
-				}
-				let s = n.toFixed(maxF);
-				if (maxF > minF) {
-					s = s.replace(/\.?0+$/, (m) => {
-						const dot = s.indexOf('.');
-						if (dot < 0) return '';
-						const frac = s.slice(dot + 1);
-						const trimmed = frac.replace(/0+$/, '');
-						return trimmed.length >= minF ? (trimmed ? '.' + trimmed : '') : '.' + frac.slice(0, minF);
-					});
-				}
-				if (o.useGrouping !== false) {
-					const parts = s.split('.');
-					parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-					s = parts.join('.');
-				}
-				if (o.style === 'currency') {
-					const sym = o.currency === 'EUR' ? '€' : o.currency === 'GBP' ? '£' : o.currency === 'JPY' ? '¥' : '$';
-					return n < 0 ? `-${sym}${s.slice(1)}` : `${sym}${s}`;
-				}
-				return s;
+				return this._formatCore(value)
+					.parts.map((p) => p.value)
+					.join('');
 			}
 			formatToParts(value) {
-				return [{ type: 'integer', value: this.format(value) }];
+				return this._formatCore(value).parts;
 			}
 			formatRange(a, b) {
 				return `${this.format(a)}-${this.format(b)}`;
@@ -4186,7 +4443,10 @@
 				return Object.assign(
 					{
 						locale: this._locale,
-						pluralCategories: this._opts.type === 'ordinal' ? ['one', 'two', 'few', 'other'] : ['one', 'other'],
+						pluralCategories:
+							this._opts.type === 'ordinal'
+								? ['one', 'two', 'few', 'other']
+								: ['one', 'other'],
 					},
 					this._opts,
 				);
@@ -4209,10 +4469,16 @@
 		class RelativeTimeFormat {
 			constructor(locales, options = {}) {
 				this._locale = normLocale(locales);
-				this._opts = Object.assign({ style: 'long', numeric: 'always' }, options);
+				this._opts = Object.assign(
+					{ style: 'long', numeric: 'always' },
+					options,
+				);
 			}
 			resolvedOptions() {
-				return Object.assign({ locale: this._locale, numberingSystem: 'latn' }, this._opts);
+				return Object.assign(
+					{ locale: this._locale, numberingSystem: 'latn' },
+					this._opts,
+				);
 			}
 			format(value, unit) {
 				const n = Number(value);
@@ -4235,7 +4501,10 @@
 		class ListFormat {
 			constructor(locales, options = {}) {
 				this._locale = normLocale(locales);
-				this._opts = Object.assign({ type: 'conjunction', style: 'long' }, options);
+				this._opts = Object.assign(
+					{ type: 'conjunction', style: 'long' },
+					options,
+				);
 			}
 			resolvedOptions() {
 				return Object.assign({ locale: this._locale }, this._opts);
@@ -4256,15 +4525,24 @@
 		class Collator {
 			constructor(locales, options = {}) {
 				this._locale = normLocale(locales);
-				this._opts = Object.assign({ usage: 'sort', sensitivity: 'variant' }, options);
+				this._opts = Object.assign(
+					{ usage: 'sort', sensitivity: 'variant' },
+					options,
+				);
 			}
 			resolvedOptions() {
-				return Object.assign({ locale: this._locale, collation: 'default' }, this._opts);
+				return Object.assign(
+					{ locale: this._locale, collation: 'default' },
+					this._opts,
+				);
 			}
 			compare(a, b) {
 				const sa = String(a);
 				const sb = String(b);
-				if (this._opts.sensitivity === 'base' || this._opts.sensitivity === 'accent') {
+				if (
+					this._opts.sensitivity === 'base' ||
+					this._opts.sensitivity === 'accent'
+				) {
 					const la = sa.toLowerCase();
 					const lb = sb.toLowerCase();
 					return la < lb ? -1 : la > lb ? 1 : 0;
@@ -4277,7 +4555,10 @@
 		class DisplayNames {
 			constructor(locales, options = {}) {
 				this._locale = normLocale(locales);
-				this._opts = Object.assign({ style: 'long', type: 'language' }, options);
+				this._opts = Object.assign(
+					{ style: 'long', type: 'language' },
+					options,
+				);
 			}
 			resolvedOptions() {
 				return Object.assign({ locale: this._locale }, this._opts);
@@ -4314,14 +4595,37 @@
 				} else if (gran === 'sentence') {
 					parts.push({ segment: s, index: 0, input: s });
 				} else {
-					for (let i = 0; i < s.length; i++) {
-						parts.push({ segment: s[i], index: i, input: s });
+					let idx = 0;
+					let cur = '';
+					let curStart = 0;
+					let joinNext = false;
+					for (const ch of s) {
+						const cp = ch.codePointAt(0);
+						const isJoiner = cp === 0x200d;
+						const isModifier =
+							cp === 0xfe0e ||
+							cp === 0xfe0f ||
+							(cp >= 0x1f3fb && cp <= 0x1f3ff) ||
+							(cp >= 0x0300 && cp <= 0x036f);
+						if (cur && (joinNext || isJoiner || isModifier)) {
+							cur += ch;
+							joinNext = isJoiner;
+						} else {
+							if (cur) parts.push({ segment: cur, index: curStart, input: s });
+							cur = ch;
+							curStart = idx;
+							joinNext = isJoiner;
+						}
+						idx += ch.length;
 					}
+					if (cur) parts.push({ segment: cur, index: curStart, input: s });
 				}
 				return {
 					containing(idx) {
 						const n = Number(idx) || 0;
-						return parts.find((p) => n >= p.index && n < p.index + p.segment.length);
+						return parts.find(
+							(p) => n >= p.index && n < p.index + p.segment.length,
+						);
 					},
 					[Symbol.iterator]() {
 						return parts[Symbol.iterator]();
@@ -4343,6 +4647,154 @@
 			Segmenter,
 			getCanonicalLocales,
 			supportedValuesOf,
+		};
+	}
+
+	/* ---- Constructible URLPattern (WhatWG URLPattern API) ---- */
+	if (typeof g.URLPattern !== 'function') {
+		const compilePart = (pat, isPath) => {
+			if (!pat || pat === '*') {
+				return { re: /^(.*)$/, names: ['0'] };
+			}
+			const names = [];
+			let reStr = '^';
+			let i = 0;
+			let anonIdx = 0;
+			while (i < pat.length) {
+				const ch = pat[i];
+				if (ch === ':') {
+					let j = i + 1;
+					while (j < pat.length && /[A-Za-z0-9_$]/.test(pat[j])) j++;
+					const name = pat.slice(i + 1, j);
+					let customRe = isPath ? '[^/]+' : '[^.]+';
+					if (pat[j] === '(') {
+						let depth = 1;
+						let k = j + 1;
+						while (k < pat.length && depth > 0) {
+							if (pat[k] === '(') depth++;
+							else if (pat[k] === ')') depth--;
+							k++;
+						}
+						customRe = pat.slice(j + 1, k - 1);
+						j = k;
+					}
+					let quant = '';
+					if (pat[j] === '?' || pat[j] === '+' || pat[j] === '*') {
+						quant = pat[j++];
+					}
+					names.push(name || String(anonIdx++));
+					reStr += `(${customRe})${quant}`;
+					i = j;
+				} else if (ch === '*') {
+					names.push(String(anonIdx++));
+					reStr += '(.*)';
+					i++;
+				} else {
+					reStr += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+					i++;
+				}
+			}
+			reStr += '$';
+			return { re: new RegExp(reStr), names };
+		};
+		const matchPart = (compiled, val) => {
+			const m = compiled.re.exec(val);
+			if (!m) return null;
+			const groups = {};
+			for (let k = 0; k < compiled.names.length; k++) {
+				groups[compiled.names[k]] = m[k + 1];
+			}
+			return { input: val, groups };
+		};
+		const PARTS = [
+			'protocol',
+			'username',
+			'password',
+			'hostname',
+			'port',
+			'pathname',
+			'search',
+			'hash',
+		];
+		g.URLPattern = class URLPattern {
+			constructor(input = {}, baseURL) {
+				let init = {};
+				if (typeof input === 'string') {
+					const u = baseURL ? new g.URL(input, baseURL) : new g.URL(input);
+					init = {
+						protocol: u.protocol.replace(/:$/, ''),
+						username: u.username,
+						password: u.password,
+						hostname: u.hostname,
+						port: u.port,
+						pathname: u.pathname,
+						search: u.search.replace(/^\?/, ''),
+						hash: u.hash.replace(/^#/, ''),
+					};
+				} else if (input && typeof input === 'object') {
+					const b =
+						input.baseURL || baseURL
+							? new g.URL(String(input.baseURL || baseURL))
+							: null;
+					init = {
+						protocol:
+							input.protocol ?? (b ? b.protocol.replace(/:$/, '') : '*'),
+						username: input.username ?? '*',
+						password: input.password ?? '*',
+						hostname: input.hostname ?? (b ? b.hostname : '*'),
+						port: input.port ?? (b ? b.port : '*'),
+						pathname: input.pathname ?? '*',
+						search: input.search ?? '*',
+						hash: input.hash ?? '*',
+					};
+				}
+				this._compiled = {};
+				for (const p of PARTS) {
+					const val = String(init[p] ?? '*');
+					this[p] = val;
+					this._compiled[p] = compilePart(val, p === 'pathname');
+				}
+			}
+			exec(input, baseURL) {
+				const inputs = baseURL !== undefined ? [input, baseURL] : [input];
+				let vals;
+				if (typeof input === 'string') {
+					const u = baseURL ? new g.URL(input, baseURL) : new g.URL(input);
+					vals = {
+						protocol: u.protocol.replace(/:$/, ''),
+						username: u.username,
+						password: u.password,
+						hostname: u.hostname,
+						port: u.port,
+						pathname: u.pathname,
+						search: u.search.replace(/^\?/, ''),
+						hash: u.hash.replace(/^#/, ''),
+					};
+				} else if (input && typeof input === 'object') {
+					vals = {
+						protocol: String(input.protocol ?? '').replace(/:$/, ''),
+						username: String(input.username ?? ''),
+						password: String(input.password ?? ''),
+						hostname: String(input.hostname ?? ''),
+						port: String(input.port ?? ''),
+						pathname: String(input.pathname ?? ''),
+						search: String(input.search ?? '').replace(/^\?/, ''),
+						hash: String(input.hash ?? '').replace(/^#/, ''),
+					};
+				} else {
+					return null;
+				}
+				const out = { inputs };
+				for (const p of PARTS) {
+					const res = matchPart(this._compiled[p], vals[p]);
+					if (!res) return null;
+					out[p] = res;
+				}
+				return out;
+			}
+			test(input, baseURL) {
+				return this.exec(input, baseURL) !== null;
+			}
 		};
 	}
 })();
