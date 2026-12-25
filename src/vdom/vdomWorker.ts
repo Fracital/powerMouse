@@ -1611,12 +1611,16 @@ function transformEsmToAsyncBody(
 	let braceDepth = 0;
 	let tempCounter = 0;
 	const templateBraceStack: number[] = [];
-	// Native RegExp structural scanner: jumps directly between string/comment/
-	// template/brace delimiters and `import`/`export` keywords instead of
-	// iterating char-by-char across multi-megabyte bundles.
-	const scanRe = nestedOnly
-		? /[/"'`{}]|\bimport\b/g
-		: /[/"'`{}]|\b(?:import|export)\b/g;
+	// Rolling native `indexOf` structural scanner: jumps directly between
+	// `/`, `"`, `'`, `` ` ``, `{`, `}`, `import`, and `export` in O(tokens)
+	// with 100% UTF-16 code-unit fidelity (avoids RegExp UTF-8 byte-index drift
+	// on non-ASCII bundles and skips millions of charCodeAt iterations).
+	let nextSlash = code.indexOf('/');
+	let nextDQuote = code.indexOf('"');
+	let nextSQuote = code.indexOf("'");
+	let nextTick = code.indexOf('`');
+	let nextLBrace = code.indexOf('{');
+	let nextRBrace = code.indexOf('}');
 
 	const emitReplacement = (
 		replaceStart: number,
@@ -1643,12 +1647,24 @@ function transformEsmToAsyncBody(
 		if (nextImport === -1 && nextExport === -1) {
 			break;
 		}
-		scanRe.lastIndex = i;
-		const m = scanRe.exec(code);
-		if (!m) {
-			break;
-		}
-		i = m.index;
+		if (nextSlash !== -1 && i > nextSlash) nextSlash = code.indexOf('/', i);
+		if (nextDQuote !== -1 && i > nextDQuote) nextDQuote = code.indexOf('"', i);
+		if (nextSQuote !== -1 && i > nextSQuote) nextSQuote = code.indexOf("'", i);
+		if (nextTick !== -1 && i > nextTick) nextTick = code.indexOf('`', i);
+		if (nextLBrace !== -1 && i > nextLBrace) nextLBrace = code.indexOf('{', i);
+		if (nextRBrace !== -1 && i > nextRBrace) nextRBrace = code.indexOf('}', i);
+
+		let nextPos = len;
+		if (nextImport !== -1 && nextImport < nextPos) nextPos = nextImport;
+		if (nextExport !== -1 && nextExport < nextPos) nextPos = nextExport;
+		if (nextSlash !== -1 && nextSlash < nextPos) nextPos = nextSlash;
+		if (nextDQuote !== -1 && nextDQuote < nextPos) nextPos = nextDQuote;
+		if (nextSQuote !== -1 && nextSQuote < nextPos) nextPos = nextSQuote;
+		if (nextTick !== -1 && nextTick < nextPos) nextPos = nextTick;
+		if (nextLBrace !== -1 && nextLBrace < nextPos) nextPos = nextLBrace;
+		if (nextRBrace !== -1 && nextRBrace < nextPos) nextPos = nextRBrace;
+		if (nextPos >= len) break;
+		i = nextPos;
 		const c = code.charCodeAt(i);
 
 		// Skip line / block comments and regex literals.
@@ -1716,11 +1732,10 @@ function transformEsmToAsyncBody(
 		}
 
 		// Keyword match (`import` or `export`): verify full JS identifier
-		// boundaries (RegExp `\b` does not treat `$` or non-ASCII as word chars)
-		// and ensure it is not a member property access (`obj.import`).
+		// boundaries and ensure it is not a member property access (`obj.import`).
 		const wordStart = i;
-		const wordLen = m[0].length;
-		i += wordLen;
+		const wordLen = 6;
+		i += 6;
 		if (
 			(wordStart > 0 && isIdentPartCode(code.charCodeAt(wordStart - 1))) ||
 			(i < len && isIdentPartCode(code.charCodeAt(i)))
@@ -2079,7 +2094,12 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	const len = code.length;
 	let i = 0;
 	let braceDepth = 0;
-	const scanRe = /[/"'`{}]|\b(?:import|export)\b/g;
+	let nextSlash = code.indexOf('/');
+	let nextDQuote = code.indexOf('"');
+	let nextSQuote = code.indexOf("'");
+	let nextTick = code.indexOf('`');
+	let nextLBrace = code.indexOf('{');
+	let nextRBrace = code.indexOf('}');
 
 	while (i < len) {
 		if (nextImport !== -1 && i > nextImport) {
@@ -2091,12 +2111,24 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		if (nextImport === -1 && nextExport === -1) {
 			return false;
 		}
-		scanRe.lastIndex = i;
-		const m = scanRe.exec(code);
-		if (!m) {
-			return false;
-		}
-		i = m.index;
+		if (nextSlash !== -1 && i > nextSlash) nextSlash = code.indexOf('/', i);
+		if (nextDQuote !== -1 && i > nextDQuote) nextDQuote = code.indexOf('"', i);
+		if (nextSQuote !== -1 && i > nextSQuote) nextSQuote = code.indexOf("'", i);
+		if (nextTick !== -1 && i > nextTick) nextTick = code.indexOf('`', i);
+		if (nextLBrace !== -1 && i > nextLBrace) nextLBrace = code.indexOf('{', i);
+		if (nextRBrace !== -1 && i > nextRBrace) nextRBrace = code.indexOf('}', i);
+
+		let nextPos = len;
+		if (nextImport !== -1 && nextImport < nextPos) nextPos = nextImport;
+		if (nextExport !== -1 && nextExport < nextPos) nextPos = nextExport;
+		if (nextSlash !== -1 && nextSlash < nextPos) nextPos = nextSlash;
+		if (nextDQuote !== -1 && nextDQuote < nextPos) nextPos = nextDQuote;
+		if (nextSQuote !== -1 && nextSQuote < nextPos) nextPos = nextSQuote;
+		if (nextTick !== -1 && nextTick < nextPos) nextPos = nextTick;
+		if (nextLBrace !== -1 && nextLBrace < nextPos) nextPos = nextLBrace;
+		if (nextRBrace !== -1 && nextRBrace < nextPos) nextPos = nextRBrace;
+		if (nextPos >= len) return false;
+		i = nextPos;
 		const c = code.charCodeAt(i);
 		if (c === 47 /* '/' */) {
 			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
@@ -2139,8 +2171,7 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 			continue;
 		}
 		const wStart = i;
-		const wordLen = m[0].length;
-		i += wordLen;
+		i += 6;
 		if (
 			braceDepth !== 0 ||
 			(wStart > 0 && isIdentPartCode(code.charCodeAt(wStart - 1))) ||
