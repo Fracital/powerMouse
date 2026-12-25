@@ -215,7 +215,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		match expr {
 			Expression::StaticMemberExpression(me) => {
 				let prop_name = me.property.name.as_str();
-				if self.is_global_container(&me.object, ctx.plan_idx) {
+				if self.is_global_container(&me.object, ctx) {
 					self.emit_global_get_by_name(prop_name, ctx);
 					return Ok(());
 				}
@@ -273,7 +273,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		match &c.callee {
 			Expression::StaticMemberExpression(me) => {
 				let prop_name = me.property.name.as_str();
-				if self.is_global_container(&me.object, ctx.plan_idx) {
+				if self.is_global_container(&me.object, ctx) {
 					self.emit_global_get_by_name(prop_name, ctx);
 					ctx.cb.local_set(l_callee);
 				} else {
@@ -570,7 +570,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ChainElement::CallExpression(c) => self.emit_chain_call(c, ctx),
 			ChainElement::StaticMemberExpression(me) => {
 				let prop_name = me.property.name.as_str();
-				if self.is_global_container(&me.object, ctx.plan_idx) {
+				if self.is_global_container(&me.object, ctx) {
 					self.emit_global_get_by_name(prop_name, ctx);
 					return Ok(());
 				}

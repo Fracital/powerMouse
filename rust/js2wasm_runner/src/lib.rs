@@ -5581,4 +5581,42 @@ mod tests {
 			"2 MB __rw_utf8_encode took too long: {elapsed:?}"
 		);
 	}
+
+	#[test]
+	fn loop_let_shadowing_preserves_outer_param_and_with_window_document() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function load(items, { prefix: t = "" } = {}) {
+					const m = new Map();
+					for (let t of items) m.set(t.id, t);
+					let sum = 0;
+					for (let t = 0; t < 3; t++) sum += t;
+					const obj = { a: 1, b: 2 };
+					let keys = 0;
+					for (let t in obj) keys++;
+					return [t, m.size, sum, keys].join(":");
+				}
+				const r1 = load([{ id: "a" }, { id: "b" }], { prefix: "en-US/" });
+
+				const doc = { tag: "virt-doc" };
+				const env = { window: null, navigator: { ua: "x" }, document: doc };
+				env.window = env;
+				const proxy = new Proxy(env, {
+					has(t, k) { return k !== "eval"; },
+					get(t, k) { if (k === "__src") return t.__src; return t[k]; },
+					set(t, k, v) { t[k] = v; return true; }
+				});
+				const run = new Function("__scope__", "with (__scope__) { return eval(__src); }");
+				env.__src = 'var isBrowser = !("undefined" == typeof window || "undefined" == typeof navigator || !window.document);';
+				run.call(env, proxy);
+				console.log([r1, env.isBrowser].join("|"));
+				"#,
+				"loop_shadow_and_with_window.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["en-US/:2:3:2|true"]);
+	}
 }

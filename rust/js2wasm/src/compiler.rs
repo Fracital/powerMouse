@@ -1661,7 +1661,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fo.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
-				if Self::stmt_has_closure(&fo.body)
+				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+					self.plans[plan_idx].slots.contains_key(n)
+						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
+				});
+				if (Self::stmt_has_closure(&fo.body) || shadows_outer)
 					&& (!head_names.is_empty() || !body_names.is_empty())
 				{
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
@@ -1692,7 +1696,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fi.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
-				if Self::stmt_has_closure(&fi.body)
+				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+					self.plans[plan_idx].slots.contains_key(n)
+						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
+				});
+				if (Self::stmt_has_closure(&fi.body) || shadows_outer)
 					&& (!head_names.is_empty() || !body_names.is_empty())
 				{
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
@@ -1765,7 +1773,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				} || f.test.as_ref().is_some_and(Self::expr_has_closure)
 					|| f.update.as_ref().is_some_and(Self::expr_has_closure)
 					|| Self::stmt_has_closure(&f.body);
-				if loop_has_fn && (!head_names.is_empty() || !body_names.is_empty()) {
+				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+					self.plans[plan_idx].slots.contains_key(n)
+						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
+				});
+				if (loop_has_fn || shadows_outer)
+					&& (!head_names.is_empty() || !body_names.is_empty())
+				{
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
 					self.loop_span_to_lex
 						.insert((f.span.start, f.span.end), s_id);
@@ -10419,7 +10433,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if let BindingPattern::BindingIdentifier(id) = &d.id {
 				let name = id.name.as_str();
 				if self.resolve_lex_only(ctx.cur_lex_scope, name).is_none() {
-					if self.is_global_container(init, ctx.plan_idx) {
+					if self.is_global_container(init, ctx) {
 						self.global_aliases.insert((ctx.plan_idx, name.to_owned()));
 					} else {
 						self.global_aliases.remove(&(ctx.plan_idx, name.to_owned()));
@@ -11383,17 +11397,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
-	fn is_global_container(&self, expr: &Expression<'_>, plan_idx: usize) -> bool {
+	fn is_global_container(&self, expr: &Expression<'_>, ctx: &EmitCtx) -> bool {
+		if !ctx.with_slots.is_empty() {
+			return false;
+		}
 		match expr {
-			Expression::ParenthesizedExpression(p) => self.is_global_container(&p.expression, plan_idx),
+			Expression::ParenthesizedExpression(p) => self.is_global_container(&p.expression, ctx),
 			Expression::Identifier(id) => {
 				let name = id.name.as_str();
 				if matches!(name, "window" | "globalThis" | "self")
-					&& self.resolve_var(plan_idx, name).is_none()
+					&& self.resolve_var(ctx.plan_idx, name).is_none()
 				{
 					return true;
 				}
-				if let Some(owner) = self.resolve_var_owner(plan_idx, name) {
+				if let Some(owner) = self.resolve_var_owner(ctx.plan_idx, name) {
 					return self.global_aliases.contains(&(owner, name.to_owned()));
 				}
 				false
@@ -12370,7 +12387,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.call(self.fn_super_get);
 					return Ok(ExprRepr::BoxedI64);
 				}
-				if self.is_global_container(&me.object, ctx.plan_idx) {
+				if self.is_global_container(&me.object, ctx) {
 					self.emit_global_get_by_name(prop_name, ctx);
 					return Ok(ExprRepr::BoxedI64);
 				}
@@ -12594,7 +12611,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.call(self.fn_super_set);
 							return Ok(ExprRepr::BoxedI64);
 						}
-				if self.is_global_container(&me.object, ctx.plan_idx) {
+				if self.is_global_container(&me.object, ctx) {
 							if op == AssignmentOperator::Assign {
 								self.emit_expr(&assign.right, ctx)?;
 							} else {
@@ -13350,7 +13367,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let builtin_ta_kind = match &bin.right {
 					Expression::Identifier(id) => Self::ta_kind_from_name(id.name.as_str()),
 					Expression::StaticMemberExpression(me)
-						if self.is_global_container(&me.object, ctx.plan_idx) =>
+						if self.is_global_container(&me.object, ctx) =>
 					{
 						Self::ta_kind_from_name(me.property.name.as_str())
 					}
@@ -13362,7 +13379,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				) || matches!(
 					&bin.right,
 					Expression::StaticMemberExpression(me)
-						if self.is_global_container(&me.object, ctx.plan_idx)
+						if self.is_global_container(&me.object, ctx)
 							&& me.property.name.as_str() == "ArrayBuffer"
 				);
 				if is_ab_ctor {
@@ -14171,7 +14188,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::Identifier(id) if self.resolve_var(ctx.plan_idx, id.name.as_str()).is_none() => {
 				Some(id.name.as_str())
 			}
-			Expression::StaticMemberExpression(me) if self.is_global_container(&me.object, ctx.plan_idx) => {
+			Expression::StaticMemberExpression(me) if self.is_global_container(&me.object, ctx) => {
 				Some(me.property.name.as_str())
 			}
 			_ => None,
@@ -14774,7 +14791,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 
 			// window.fn(...) / globalThis.fn(...)
-			if self.is_global_container(obj_node, ctx.plan_idx) {
+			if self.is_global_container(obj_node, ctx) {
 				self.emit_global_call_by_name(prop_name, args, ctx)?;
 				return Ok(ExprRepr::BoxedI64);
 			}
