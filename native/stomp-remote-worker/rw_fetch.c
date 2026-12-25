@@ -1048,6 +1048,19 @@ static int rw_url_is_https(const char *url) {
 	return url && strncasecmp(url, "https://", 8) == 0;
 }
 
+static int rw_url_prefers_http11(const char *url) {
+	char host[256];
+	int port = 0;
+	if (rw_parse_host_port(url, host, sizeof(host), &port) != 0) return 0;
+	for (size_t i = 0; host[i]; i++) {
+		if (host[i] >= 'A' && host[i] <= 'Z') {
+			host[i] = (char)(host[i] - 'A' + 'a');
+		}
+	}
+	return rw_domain_matches(host, "reddit.com", 0) ||
+	       rw_domain_matches(host, "redd.it", 0);
+}
+
 static int rw_ext_eq(const char *ext, size_t len, const char *lit) {
 	size_t llen = strlen(lit);
 	return len == llen && strncasecmp(ext, lit, len) == 0;
@@ -1224,7 +1237,6 @@ int rw_fetch(rw_session_store *store,
 	rw_buf_acc body_acc = {0};
 	rw_hdr_acc hdr_acc = {.res = out, .store = store, .url = cur_url, .location = NULL, .cap = 0};
 
-	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -1379,6 +1391,10 @@ int rw_fetch(rw_session_store *store,
 		body_acc.len = 0;
 		if (body_acc.data) body_acc.data[0] = '\0';
 
+		curl_easy_setopt(curl, CURLOPT_HTTP_VERSION,
+		                 rw_url_prefers_http11(cur_url)
+		                     ? (long)CURL_HTTP_VERSION_1_1
+		                     : (long)CURL_HTTP_VERSION_2_0);
 		curl_easy_setopt(curl, CURLOPT_URL, cur_url);
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
