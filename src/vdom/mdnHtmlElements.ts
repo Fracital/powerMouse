@@ -928,6 +928,7 @@ function createElementStyleSheet(
 			}
 		},
 	};
+	Object.setPrototypeOf(sheet, VirtualCSSStyleSheet.prototype);
 	return sheet;
 }
 

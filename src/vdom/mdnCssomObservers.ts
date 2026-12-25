@@ -581,9 +581,17 @@ function parseSingleRule(
 	sheet: VirtualCSSStyleSheet | null,
 	parentRule: VirtualCSSRule | null,
 ): VirtualCSSRule {
-	const ast = parseStylesheet(String(ruleText));
+	const raw = String(ruleText);
+	const ast = parseStylesheet(raw);
 	if (ast.length === 0) {
-		throw new SyntaxError(`Failed to parse CSS rule: ${ruleText}`);
+		const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+		if (stripped.length === 0) {
+			const emptyRule = new VirtualCSSStyleRule('', '');
+			emptyRule.parentStyleSheet = sheet;
+			emptyRule.parentRule = parentRule;
+			return emptyRule;
+		}
+		throw new SyntaxError(`Failed to parse CSS rule: ${raw}`);
 	}
 	return astNodeToVirtualRule(ast[0], sheet, parentRule);
 }

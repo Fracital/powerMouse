@@ -1129,6 +1129,9 @@
 				`[timer] ${formatActiveTimerInfo()} dt=${dtErr}ms err=${errText}`,
 			);
 		}
+		if (entry.repeat && timerCbs.has(id)) {
+			__rw_set_timer(id, entry.ms, true);
+		}
 		const dt = __rw_now_ms() - t0;
 		if (dt > 1000) {
 			__rw_log(2, `[timer-slow] ${formatActiveTimerInfo()} took ${dt}ms`);
