@@ -779,7 +779,12 @@ impl Js2wasmSession {
 		name: &str,
 		args_json: &str,
 	) -> Result<String, String> {
-		self.call_global(name, args_json)
+		let res = self.call_global_no_drain(name, args_json);
+		if res.is_err() {
+			self.vmctx.trapped.store(0, Ordering::Release);
+			self.host.error = None;
+		}
+		res
 	}
 
 	pub fn set_bindings(&mut self, bindings: Js2wasmHostBindings) {

@@ -122,25 +122,17 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			}
 		}
 	}
-	globalThis.__wasm_dispatch_import = function(cbId, ptypes, rtype, a0, a1, a2, a3, a4, a5, a6, a7) {
+	globalThis.__wasm_dispatch_import = function(cbId, ptypes, rtype, argsJson) {
+		syncWasmMemories();
 		const fn = __wasm_imp_list[cbId];
-		const raw = [a0, a1, a2, a3, a4, a5, a6, a7];
+		const raw = argsJson ? JSON.parse(argsJson) : [];
 		const n = ptypes ? ptypes.length : 0;
 		for (let i = 0; i < n; i = i + 1) {
 			if (ptypes.charAt(i) === "e") {
 				raw[i] = __wasm_ext_unbox(raw[i]);
 			}
 		}
-		let res;
-		if (n === 0) res = fn();
-		else if (n === 1) res = fn(raw[0]);
-		else if (n === 2) res = fn(raw[0], raw[1]);
-		else if (n === 3) res = fn(raw[0], raw[1], raw[2]);
-		else if (n === 4) res = fn(raw[0], raw[1], raw[2], raw[3]);
-		else if (n === 5) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4]);
-		else if (n === 6) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]);
-		else if (n === 7) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]);
-		else res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
+		const res = fn.apply(undefined, raw);
 		if (rtype === "e") return __wasm_ext_box(res);
 		return res;
 	};
@@ -289,12 +281,48 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		this.get = function(idx) {
 			const h = __wasm_table_get(tblId, idx);
 			if (h < 0) throwLastWasmError();
-			return isExt ? __wasm_ext_unbox(h) : null;
+			if (isExt) return __wasm_ext_unbox(h);
+			if (!h) return null;
+			return makeTableFunc(tblId, idx);
 		};
 		this.set = function(idx, val) {
 			const h = isExt ? __wasm_ext_box(val) : 0;
 			__wasm_table_set(tblId, JSON.stringify([idx, h]));
 			throwLastWasmError();
+		};
+	}
+
+	function unpackWasmReturn(raw, retTypes) {
+		if (!retTypes || retTypes.length === 0) return undefined;
+		if (retTypes.length === 1) {
+			return retTypes.charAt(0) === "e" ? __wasm_ext_unbox(raw) : raw;
+		}
+		const arr = typeof raw === "string" ? JSON.parse(raw) : [];
+		const out = [];
+		for (let i = 0; i < retTypes.length; i = i + 1) {
+			const v = i < arr.length ? arr[i] : undefined;
+			out.push(retTypes.charAt(i) === "e" ? __wasm_ext_unbox(v) : v);
+		}
+		return out;
+	}
+
+	function makeTableFunc(tblId, idx) {
+		return function(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
+			const sig = __wasm_table_func_sig(tblId, idx);
+			if (sig === undefined) throwLastWasmError();
+			const sep = sig.indexOf("\t");
+			const ptypes = sep >= 0 ? sig.slice(0, sep) : "";
+			const rtypes = sep >= 0 ? sig.slice(sep + 1) : "";
+			const raw = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9];
+			const args = [tblId, idx];
+			for (let i = 0; i < ptypes.length; i = i + 1) {
+				const v = i < raw.length ? raw[i] : undefined;
+				args.push(ptypes.charAt(i) === "e" ? __wasm_ext_box(v) : v);
+			}
+			const r = __wasm_table_call(JSON.stringify(args));
+			throwLastWasmError();
+			syncWasmMemories();
+			return unpackWasmReturn(r, rtypes);
 		};
 	}
 
@@ -334,13 +362,13 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 
 	function makeExportFn(instId, name, paramTypes, retType) {
 		const ptypes = paramTypes || "";
+		const rtypes = retType || "";
 		const arity = ptypes.length;
-		const retExt = retType === "e";
 		function invoke(payload) {
 			const r = __wasm_call_export(payload);
 			throwLastWasmError();
 			syncWasmMemories();
-			return retExt ? __wasm_ext_unbox(r) : r;
+			return unpackWasmReturn(r, rtypes);
 		}
 		if (arity === 0) {
 			return function() { return invoke(JSON.stringify([instId, name])); };
@@ -718,11 +746,7 @@ impl WasmRuntime {
 			match exp.ty() {
 				ExternType::Func(ft) => {
 					let ptypes: String = ft.params().map(|vt| val_type_code(&vt)).collect();
-					let rtype: String = ft
-						.results()
-						.next()
-						.map(|vt| val_type_code(&vt).to_string())
-						.unwrap_or_default();
+					let rtype: String = ft.results().map(|vt| val_type_code(&vt)).collect();
 					lines.push(format!("{}\tfunction\t{ptypes}\t{rtype}", exp.name()));
 				}
 				ExternType::Memory(_) => lines.push(format!("{}\tmemory\t\t", exp.name())),
@@ -834,9 +858,65 @@ impl WasmRuntime {
 		let mut scope = RootScope::new(&mut self.store);
 		match tbl.get(&mut scope, index) {
 			Some(Ref::Extern(opt)) => Ok(extern_handle_from_ref(&scope, &opt)),
+			Some(Ref::Func(Some(_))) => Ok(1),
 			Some(_) => Ok(0),
 			None => Err(format!("table index {index} out of bounds")),
 		}
+	}
+
+	pub fn table_func_sig(&mut self, table_id: usize, index: u64) -> Result<String, String> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
+			.ok_or("invalid table id")?;
+		let mut scope = RootScope::new(&mut self.store);
+		match tbl.get(&mut scope, index) {
+			Some(Ref::Func(Some(func))) => {
+				let ft = func.ty(&scope);
+				let ptypes: String = ft.params().map(|vt| val_type_code(&vt)).collect();
+				let rtypes: String = ft.results().map(|vt| val_type_code(&vt)).collect();
+				Ok(format!("{ptypes}\t{rtypes}"))
+			}
+			Some(_) => Err(format!("table entry {index} is not a function")),
+			None => Err(format!("table index {index} out of bounds")),
+		}
+	}
+
+	pub unsafe fn call_table_func(
+		&mut self,
+		vmctx: *mut VmContext,
+		table_id: usize,
+		index: u64,
+		arg_elems: &[String],
+	) -> Result<WasmCallResult, (String, String)> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Table id".to_owned())
+			})?)
+			.ok_or_else(|| {
+				("TypeError".to_owned(), "invalid WebAssembly.Table id".to_owned())
+			})?;
+		let func = {
+			let mut scope = RootScope::new(&mut self.store);
+			match tbl.get(&mut scope, index) {
+				Some(Ref::Func(Some(f))) => f,
+				Some(_) => {
+					return Err((
+						"TypeError".to_owned(),
+						format!("table entry {index} is not a function"),
+					));
+				}
+				None => {
+					return Err((
+						"RangeError".to_owned(),
+						format!("table index {index} out of bounds"),
+					));
+				}
+			}
+		};
+		let label = format!("table={table_id} idx={index}");
+		unsafe { self.call_func_inner(vmctx, 0, func, &label, arg_elems) }
 	}
 
 	pub fn table_set(&mut self, table_id: usize, index: u64, handle: u32) -> Result<(), String> {
@@ -948,24 +1028,50 @@ impl WasmRuntime {
 								"no active Js2wasmSession for Wasm host import",
 							));
 						}
-						let mut arg_strs = Vec::with_capacity(params.len() + 3);
-						arg_strs.push(cb_id.to_string());
-						arg_strs.push(format!("\"{param_types_str}\""));
-						arg_strs.push(format!("\"{ret_type_str}\""));
+						let vmctx = unsafe { (*sess_ptr).vmctx_mut_ptr() };
+						// Sync Wasmtime linear memory -> JS ArrayBuffer shadows before calling into JS,
+						// so host imports reading memory (e.g. wasm-bindgen TextDecoder / Headers / Request)
+						// see up-to-date bytes written during the active Wasm call.
+						unsafe {
+							let rt = (*sess_ptr).wasm_runtime_mut();
+							sync_wasm_to_js_buffers_with_ctx(
+								vmctx,
+								&rt.memories,
+								&rt.memory_buffers,
+								&caller,
+							);
+						}
+						let mut param_strs = Vec::with_capacity(params.len());
 						for p in params {
 							match p {
 								Val::ExternRef(opt) => {
-									arg_strs.push(extern_handle_from_ref(&caller, opt).to_string());
+									param_strs.push(extern_handle_from_ref(&caller, opt).to_string());
 								}
-								_ => arg_strs.push(wasm_val_to_json(p)),
+								_ => param_strs.push(wasm_val_to_json(p)),
 							}
 						}
-						let args_json = format!("[{}]", arg_strs.join(","));
-						let ret_json = unsafe {
+						let params_json_str = format!("[{}]", param_strs.join(","));
+						let escaped_params = quote_json_string(&params_json_str);
+						let args_json = format!(
+							"[{cb_id},\"{param_types_str}\",\"{ret_type_str}\",{escaped_params}]"
+						);
+						let call_res = unsafe {
 							(*sess_ptr)
 								.invoke_global_closure_for_wasm("__wasm_dispatch_import", &args_json)
+						};
+						// Sync JS ArrayBuffer shadows -> Wasmtime linear memory after returning from JS,
+						// so writes to retptr / buffers (e.g. __wbindgen_string_get, getRandomValues)
+						// are immediately visible to the resuming Wasm function.
+						unsafe {
+							let rt = (*sess_ptr).wasm_runtime_mut();
+							sync_js_buffers_to_wasm_with_ctx(
+								vmctx,
+								&rt.memories,
+								&rt.memory_buffers,
+								&mut caller,
+							);
 						}
-						.map_err(wasmtime::Error::msg)?;
+						let ret_json = call_res.map_err(wasmtime::Error::msg)?;
 						if !results.is_empty() && !result_types.is_empty() {
 							results[0] =
 								json_to_wasm_val_in_store(&mut caller, &ret_json, &result_types[0])
@@ -1169,7 +1275,7 @@ impl WasmRuntime {
 		inst_id: usize,
 		export_name: &str,
 		arg_elems: &[String],
-	) -> Result<Option<f64>, (String, String)> {
+	) -> Result<WasmCallResult, (String, String)> {
 		let inst = *self
 			.instances
 			.get(inst_id.checked_sub(1).ok_or_else(|| {
@@ -1186,7 +1292,18 @@ impl WasmRuntime {
 					format!("export '{export_name}' is not a function"),
 				)
 			})?;
+		let label = format!("inst={inst_id} export={export_name}");
+		unsafe { self.call_func_inner(vmctx, inst_id, func, &label, arg_elems) }
+	}
 
+	unsafe fn call_func_inner(
+		&mut self,
+		vmctx: *mut VmContext,
+		inst_id: usize,
+		func: Func,
+		label: &str,
+		arg_elems: &[String],
+	) -> Result<WasmCallResult, (String, String)> {
 		let ft = func.ty(&self.store);
 
 		// Refuel on top-level calls so multi-module workloads (vdomCore, scopedCss,
@@ -1199,7 +1316,7 @@ impl WasmRuntime {
 
 		unsafe { self.sync_js_buffers_to_wasm(vmctx, inst_id) };
 
-		let call_out: Result<Option<f64>, wasmtime::Error> = {
+		let call_out: Result<WasmCallResult, wasmtime::Error> = {
 			let mut scope = RootScope::new(&mut self.store);
 			let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
 			for (idx, vt) in ft.params().enumerate() {
@@ -1210,10 +1327,24 @@ impl WasmRuntime {
 			}
 			let mut results: Vec<Val> = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
 			func.call(&mut scope, &params, &mut results).map(|()| {
-				results.first().map(|v| match v {
-					Val::ExternRef(opt) => extern_handle_from_ref(&scope, opt) as f64,
-					other => wasm_val_to_f64(other),
-				})
+				if results.is_empty() {
+					WasmCallResult::Void
+				} else if results.len() == 1 {
+					let n = match &results[0] {
+						Val::ExternRef(opt) => extern_handle_from_ref(&scope, opt) as f64,
+						other => wasm_val_to_f64(other),
+					};
+					WasmCallResult::Single(n)
+				} else {
+					let items: Vec<String> = results
+						.iter()
+						.map(|v| match v {
+							Val::ExternRef(opt) => extern_handle_from_ref(&scope, opt).to_string(),
+							other => wasm_val_to_json(other),
+						})
+						.collect();
+					WasmCallResult::MultiJson(format!("[{}]", items.join(",")))
+				}
 			})
 		};
 
@@ -1227,23 +1358,20 @@ impl WasmRuntime {
 					let (name, msg) = match trap {
 						Trap::OutOfFuel => (
 							"RuntimeError".to_owned(),
-							format!("wasm trap: all fuel consumed by WebAssembly (inst={inst_id} export={export_name})"),
+							format!("wasm trap: all fuel consumed by WebAssembly ({label})"),
 						),
 						Trap::Interrupt => (
 							"TerminationError".to_owned(),
-							format!("wasm trap: execution interrupted by epoch deadline (inst={inst_id} export={export_name})"),
+							format!("wasm trap: execution interrupted by epoch deadline ({label})"),
 						),
 						other => (
 							"RuntimeError".to_owned(),
-							format!("wasm trap: {other} (inst={inst_id} export={export_name})"),
+							format!("wasm trap: {other} ({label})"),
 						),
 					};
 					return Err((name, msg));
 				}
-				Err((
-					"RuntimeError".to_owned(),
-					format!("{err} (inst={inst_id} export={export_name})"),
-				))
+				Err(("RuntimeError".to_owned(), format!("{err} ({label})")))
 			}
 		}
 	}
@@ -1513,6 +1641,47 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 				}
 			}
 		}
+		"__wasm_table_func_sig" => {
+			let tbl_id = f64::from_bits(arg0 as u64) as usize;
+			let idx = f64::from_bits(arg1 as u64) as u64;
+			match rt.table_func_sig(tbl_id, idx) {
+				Ok(sig) => Some(unsafe { alloc_js_str(vmctx, &sig) }.unwrap_or(VAL_UNDEF)),
+				Err(e) => {
+					rt.set_last_error("TypeError", &e);
+					Some(VAL_UNDEF)
+				}
+			}
+		}
+		"__wasm_table_call" => {
+			let raw = if ((arg0 as u64) >> 32) as u32 == TAG_HI_STR {
+				unsafe { format_js_val(vmctx, arg0) }
+			} else {
+				unsafe { encode_val_json(vmctx, arg0) }
+			};
+			let elems = parse_json_array_elements(&raw).unwrap_or_default();
+			if elems.len() < 2 {
+				rt.set_last_error("TypeError", "__wasm_table_call requires [tblId, idx, ...]");
+				return Some(VAL_UNDEF);
+			}
+			let tbl_id = elems[0].trim().parse::<usize>().unwrap_or(0);
+			let idx = elems[1].trim().parse::<u64>().unwrap_or(0);
+			let fn_args = &elems[2..];
+			match unsafe { rt.call_table_func(vmctx, tbl_id, idx, fn_args) } {
+				Ok(WasmCallResult::Void) => Some(VAL_UNDEF),
+				Ok(WasmCallResult::Single(v)) => Some(f64::to_bits(v) as i64),
+				Ok(WasmCallResult::MultiJson(json)) => {
+					Some(unsafe { alloc_js_str(vmctx, &json) }.unwrap_or(VAL_UNDEF))
+				}
+				Err((err_name, msg)) => {
+					if err_name == "TerminationError" {
+						Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) })
+					} else {
+						rt.set_last_error(&err_name, &msg);
+						Some(VAL_UNDEF)
+					}
+				}
+			}
+		}
 		"__wasm_table_set" => {
 			let tbl_id = f64::from_bits(arg0 as u64) as usize;
 			let raw = unsafe { format_js_val(vmctx, arg1) };
@@ -1621,8 +1790,11 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let exp_name = unquote_json(&elems[1]);
 			let fn_args = &elems[2..];
 			match unsafe { rt.call_export(vmctx, inst_id, &exp_name, fn_args) } {
-				Ok(Some(v)) => Some(f64::to_bits(v) as i64),
-				Ok(None) => Some(VAL_UNDEF),
+				Ok(WasmCallResult::Void) => Some(VAL_UNDEF),
+				Ok(WasmCallResult::Single(v)) => Some(f64::to_bits(v) as i64),
+				Ok(WasmCallResult::MultiJson(json)) => {
+					Some(unsafe { alloc_js_str(vmctx, &json) }.unwrap_or(VAL_UNDEF))
+				}
 				Err((err_name, msg)) => {
 					if err_name == "TerminationError" {
 						Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) })
@@ -1665,8 +1837,11 @@ pub(crate) unsafe fn maybe_handle_wasm_call_n(
 			let exp_name = unquote_json(&args[1]);
 			let fn_args = &args[2..];
 			match unsafe { rt.call_export(vmctx, inst_id, &exp_name, fn_args) } {
-				Ok(Some(v)) => Some(f64::to_bits(v) as i64),
-				Ok(None) => Some(VAL_UNDEF),
+				Ok(WasmCallResult::Void) => Some(VAL_UNDEF),
+				Ok(WasmCallResult::Single(v)) => Some(f64::to_bits(v) as i64),
+				Ok(WasmCallResult::MultiJson(json)) => {
+					Some(unsafe { alloc_js_str(vmctx, &json) }.unwrap_or(VAL_UNDEF))
+				}
 				Err((err_name, msg)) => Some(unsafe { raise_wasm_error(vmctx, &err_name, &msg) }),
 			}
 		}
@@ -1696,6 +1871,81 @@ pub(crate) unsafe fn maybe_handle_wasm_call_n(
 // ---------------------------------------------------------------------------
 // Helpers: ArrayBuffer allocation in js2wasm linear memory & Val conversion
 // ---------------------------------------------------------------------------
+
+pub enum WasmCallResult {
+	Void,
+	Single(f64),
+	MultiJson(String),
+}
+
+unsafe fn sync_wasm_to_js_buffers_with_ctx(
+	vmctx: *mut VmContext,
+	memories: &[Memory],
+	memory_buffers: &HashMap<usize, (usize, usize)>,
+	store: impl AsContext,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let ctx = unsafe { &mut *vmctx };
+	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
+		let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
+			continue;
+		};
+		let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
+			continue;
+		};
+		if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+			let wasm_slice = mem.data(&store);
+			let n = ab_len.min(wasm_slice.len());
+			let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
+			js_slice.copy_from_slice(&wasm_slice[..n]);
+		}
+	}
+}
+
+unsafe fn sync_js_buffers_to_wasm_with_ctx(
+	vmctx: *mut VmContext,
+	memories: &[Memory],
+	memory_buffers: &HashMap<usize, (usize, usize)>,
+	mut store: impl AsContextMut,
+) {
+	if vmctx.is_null() {
+		return;
+	}
+	let ctx = unsafe { &*vmctx };
+	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
+		let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
+			continue;
+		};
+		let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
+			continue;
+		};
+		if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+			let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
+			let wasm_slice = mem.data_mut(&mut store);
+			let n = js_slice.len().min(wasm_slice.len());
+			wasm_slice[..n].copy_from_slice(&js_slice[..n]);
+		}
+	}
+}
+
+fn quote_json_string(s: &str) -> String {
+	let mut out = String::with_capacity(s.len() + 2);
+	out.push('"');
+	for ch in s.chars() {
+		match ch {
+			'"' => out.push_str("\\\""),
+			'\\' => out.push_str("\\\\"),
+			'\n' => out.push_str("\\n"),
+			'\r' => out.push_str("\\r"),
+			'\t' => out.push_str("\\t"),
+			c => out.push(c),
+		}
+	}
+	out.push('"');
+	out
+}
 
 unsafe fn read_ab_data_ptr(ctx: &VmContext, ab_addr: usize) -> Option<usize> {
 	if ab_addr.checked_add(12)? > ctx.mem_len {
@@ -2303,6 +2553,144 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["4|8|true|true|true|true|true|log:42|84|1|3|true"]
+		);
+	}
+
+	#[test]
+	fn wasm_guest_host_import_memory_writeback_five_args_multivalue_and_funcref_table() {
+		// Hand-crafted wasm-bindgen-style module exercising all 4 Discord fixes:
+		// (module
+		//   (type $t_write (func (param i32 externref)))              ;; 0: host writes (ptr,len) at retptr
+		//   (type $t_five  (func (param i32 i32 i32 i32 i32) (result i32))) ;; 1: 5-arg host import
+		//   (type $t_mv    (func (param externref) (result i32 i32 i32)))   ;; 2: multi-value export
+		//   (type $t_dtor  (func (param i32 i32) (result i32)))             ;; 3: funcref table entry
+		//   (import "env" "write_retptr" (func $write_retptr (type 0)))
+		//   (import "env" "sum5"         (func $sum5         (type 1)))
+		//   (memory (export "memory") 1)
+		//   (table (export "__wbindgen_export_5") 2 funcref)
+		//   (elem (i32.const 1) func 3)
+		//   (func (export "run_mv") (type 2) (param externref) (result i32 i32 i32)
+		//     ;; Write magic byte 0x5A at addr 16 before calling host so host can read it back
+		//     i32.const 16 i32.const 90 i32.store8
+		//     ;; Call host write_retptr(32, local.get 0) which writes i32(ptr=128) at 32 and i32(len=7) at 36
+		//     i32.const 32 local.get 0 call 0
+		//     ;; Read back ptr, len written by host into linear memory, plus 5-arg sum5(1,2,3,4,5)
+		//     i32.const 32 i32.load
+		//     i32.const 36 i32.load
+		//     i32.const 1 i32.const 2 i32.const 3 i32.const 4 i32.const 5 call 1)
+		//   (func $dtor (type 3) (param i32 i32) (result i32)
+		//     local.get 0 local.get 1 i32.add))
+		let mut bytes: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		let push_sec = |buf: &mut Vec<u8>, id: u8, payload: &[u8]| {
+			buf.push(id);
+			buf.push(payload.len() as u8);
+			buf.extend_from_slice(payload);
+		};
+		// Type section (id 1): 4 types
+		push_sec(
+			&mut bytes,
+			1,
+			&[
+				0x04,
+				0x60, 0x02, 0x7f, 0x6f, 0x00,
+				0x60, 0x05, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+				0x60, 0x01, 0x6f, 0x03, 0x7f, 0x7f, 0x7f,
+				0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+			],
+		);
+		// Import section (id 2): env.write_retptr (type 0), env.sum5 (type 1)
+		push_sec(
+			&mut bytes,
+			2,
+			&[
+				0x02,
+				0x03, b'e', b'n', b'v', 0x0c, b'w', b'r', b'i', b't', b'e', b'_', b'r', b'e', b't', b'p', b't', b'r', 0x00, 0x00,
+				0x03, b'e', b'n', b'v', 0x04, b's', b'u', b'm', b'5', 0x00, 0x01,
+			],
+		);
+		// Function section (id 3): func 2 -> type 2, func 3 -> type 3
+		push_sec(&mut bytes, 3, &[0x02, 0x02, 0x03]);
+		// Table section (id 4): 1 funcref table, initial=2
+		push_sec(&mut bytes, 4, &[0x01, 0x70, 0x00, 0x02]);
+		// Memory section (id 5): 1 memory, initial=1
+		push_sec(&mut bytes, 5, &[0x01, 0x00, 0x01]);
+		// Export section (id 7): memory, __wbindgen_export_5, run_mv
+		push_sec(
+			&mut bytes,
+			7,
+			&[
+				0x03,
+				0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+				0x13, b'_', b'_', b'w', b'b', b'i', b'n', b'd', b'g', b'e', b'n', b'_', b'e', b'x', b'p', b'o', b'r', b't', b'_', b'5', 0x01, 0x00,
+				0x06, b'r', b'u', b'n', b'_', b'm', b'v', 0x00, 0x02,
+			],
+		);
+		// Element section (id 9): table 0 offset 1 -> func 3
+		push_sec(&mut bytes, 9, &[0x01, 0x00, 0x41, 0x01, 0x0b, 0x01, 0x03]);
+		// Code section (id 10): 2 bodies
+		let run_mv_body: Vec<u8> = vec![
+			0x00, // 0 locals
+			0x41, 0x10, 0x41, 0x2a, 0x3a, 0x00, 0x00, // i32.const 16; i32.const 42; i32.store8
+			0x41, 0x20, 0x20, 0x00, 0x10, 0x00, // i32.const 32; local.get 0; call 0
+			0x41, 0x20, 0x28, 0x02, 0x00, // i32.const 32; i32.load
+			0x41, 0x24, 0x28, 0x02, 0x00, // i32.const 36; i32.load
+			0x41, 0x01, 0x41, 0x02, 0x41, 0x03, 0x41, 0x04, 0x41, 0x05, 0x10, 0x01, // sum5(1..5)
+			0x0b,
+		];
+		let dtor_body: Vec<u8> = vec![0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b];
+		let mut code_sec = vec![0x02];
+		code_sec.push(run_mv_body.len() as u8);
+		code_sec.extend_from_slice(&run_mv_body);
+		code_sec.push(dtor_body.len() as u8);
+		code_sec.extend_from_slice(&dtor_body);
+		push_sec(&mut bytes, 10, &code_sec);
+
+		let js = format!(
+			r#"
+			let instRef = null;
+			let sawByte16 = -1;
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod, {{
+				env: {{
+					write_retptr: function(retptr, strVal) {{
+						const u8 = new Uint8Array(instRef.exports.memory.buffer);
+						sawByte16 = u8[16];
+						const dv = new DataView(instRef.exports.memory.buffer);
+						dv.setInt32(retptr + 0, 128, true);
+						dv.setInt32(retptr + 4, strVal.length, true);
+					}},
+					sum5: function(a, b, c, d, e) {{
+						return a + b + c + d + e;
+					}}
+				}}
+			}});
+			instRef = inst;
+			const mv = inst.exports.run_mv("discord");
+			const nullSlot = inst.exports.__wbindgen_export_5.get(0);
+			const dtorFn = inst.exports.__wbindgen_export_5.get(1);
+			const dtorRes = dtorFn(100, 23);
+			console.log([
+				sawByte16,
+				Array.isArray(mv),
+				mv[0],
+				mv[1],
+				mv[2],
+				nullSlot === null,
+				typeof dtorFn,
+				dtorRes
+			].join("|"));
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(&js, "wasm_host_mem_mv_funcref.js")
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["42|true|128|7|15|true|function|123"]
 		);
 	}
 }
