@@ -1391,10 +1391,15 @@ int rw_fetch(rw_session_store *store,
 		body_acc.len = 0;
 		if (body_acc.data) body_acc.data[0] = '\0';
 
+		int is_reddit_compat = rw_url_prefers_http11(cur_url);
 		curl_easy_setopt(curl, CURLOPT_HTTP_VERSION,
-		                 rw_url_prefers_http11(cur_url)
+		                 is_reddit_compat
 		                     ? (long)CURL_HTTP_VERSION_1_1
 		                     : (long)CURL_HTTP_VERSION_2_0);
+		curl_easy_setopt(curl, CURLOPT_SSLVERSION,
+		                 is_reddit_compat
+		                     ? (long)(CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2)
+		                     : (long)CURL_SSLVERSION_DEFAULT);
 		curl_easy_setopt(curl, CURLOPT_URL, cur_url);
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
