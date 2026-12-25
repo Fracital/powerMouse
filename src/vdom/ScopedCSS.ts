@@ -5257,6 +5257,19 @@ export class ScopedStyleEngine {
 		this.sheetGeneration++;
 	}
 
+	private ensureSheetScoped(entry: SheetEntry): ScopedCSSResult {
+		if (entry.scoped !== null) return entry.scoped;
+		const scoped = scopeCSS(entry.rawCss, {
+			instanceId: this.instanceId,
+			baseUrl: entry.options.baseUrl,
+			resolveUrl: entry.options.resolveUrl,
+			namespaceCustomProps: entry.options.namespaceCustomProps,
+			scopeViewportUnits: entry.options.scopeViewportUnits,
+		});
+		entry.scoped = scoped;
+		return scoped;
+	}
+
 	private ensureSheetCompiled(entry: SheetEntry): {
 		scoped: ScopedCSSResult;
 		rules: CompiledRule[];
@@ -5269,13 +5282,7 @@ export class ScopedStyleEngine {
 				index: entry.index,
 			};
 		}
-		const scoped = scopeCSS(entry.rawCss, {
-			instanceId: this.instanceId,
-			baseUrl: entry.options.baseUrl,
-			resolveUrl: entry.options.resolveUrl,
-			namespaceCustomProps: entry.options.namespaceCustomProps,
-			scopeViewportUnits: entry.options.scopeViewportUnits,
-		});
+		const scoped = this.ensureSheetScoped(entry);
 
 		const compiled: CompiledRule[] = [];
 		const pushRule = (
@@ -5451,7 +5458,7 @@ export class ScopedStyleEngine {
 		this.sheets.set(sheetId, entry);
 		this.hasUncompiledSheets = true;
 		this.sheetGeneration++;
-		const getScoped = () => this.ensureSheetCompiled(entry).scoped;
+		const getScoped = () => this.ensureSheetScoped(entry);
 		return {
 			sheetId,
 			get scoped(): ScopedCSSResult {
@@ -5477,7 +5484,7 @@ export class ScopedStyleEngine {
 	getScopedStyleTexts(): string[] {
 		const out: string[] = [];
 		for (const entry of this.sheets.values()) {
-			out.push(this.ensureSheetCompiled(entry).scoped.css);
+			out.push(this.ensureSheetScoped(entry).css);
 		}
 		return out;
 	}
