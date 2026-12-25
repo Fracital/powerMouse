@@ -620,7 +620,7 @@ export class VirtualEventTarget {
 			list = [];
 			listenersMap.set(type, list);
 		}
-		let dedup = LISTENER_DEDUP_INDEX.get(list);
+		const dedup = LISTENER_DEDUP_INDEX.get(list);
 		if (dedup) {
 			const bucket = capture ? dedup.cap : dedup.bub;
 			if (bucket.has(listener)) return;
