@@ -1719,6 +1719,30 @@ function notifyObservers(
 	}
 }
 
+function isVirtualDocumentFragmentLike(node: VirtualNode): boolean {
+	return (
+		node instanceof VirtualDocumentFragment ||
+		(node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
+			!(node instanceof VirtualShadowRoot))
+	);
+}
+
+function getOwningDocumentSafe(node: VirtualNode): VirtualDocument | null {
+	if (typeof node._getOwningDocument === 'function') {
+		return node._getOwningDocument();
+	}
+	return node._ownerDocument ?? null;
+}
+
+function isAncestorOf(ancestor: VirtualNode, descendant: VirtualNode): boolean {
+	let cur: VirtualNode | null = descendant;
+	while (cur) {
+		if (cur === ancestor) return true;
+		cur = cur._parentNode;
+	}
+	return false;
+}
+
 export abstract class VirtualNode extends VirtualEventTarget {
 	readonly nodeId: number;
 	abstract readonly nodeType: number;
@@ -1911,7 +1935,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	private assertSameDocument(child: VirtualNode): void {
 		const myDoc = this._getOwningDocument();
-		const childDoc = child._getOwningDocument();
+		const childDoc = getOwningDocumentSafe(child);
 		if (myDoc && childDoc && myDoc !== childDoc) {
 			let rootA: VirtualDocument | null = myDoc;
 			while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
@@ -1923,7 +1947,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				!rootB.url ||
 				rootB.url === 'about:blank';
 			if (sameOrigin) {
-				if (!(child instanceof VirtualDocumentFragment)) {
+				if (!isVirtualDocumentFragmentLike(child)) {
 					myDoc.adoptNode(child);
 				}
 			} else {
@@ -1951,13 +1975,13 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				'HierarchyRequestError',
 			);
 		}
-		if (child === this || child.contains(this)) {
+		if (child === this || isAncestorOf(child, this)) {
 			throw new Error('HierarchyRequestError: cannot insert an ancestor node');
 		}
 	}
 
 	appendChild<T extends VirtualNode>(node: T): T {
-		return this.insertBefore(node, null);
+		return this._insertBeforeInternal(node, null);
 	}
 
 	private _reindexChildren(startIdx: number): void {
@@ -1967,6 +1991,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	insertBefore<T extends VirtualNode>(
+		node: T,
+		referenceNode: VirtualNode | null | undefined = null,
+	): T {
+		return this._insertBeforeInternal(node, referenceNode);
+	}
+
+	/** @internal */
+	_insertBeforeInternal<T extends VirtualNode>(
 		node: T,
 		referenceNode: VirtualNode | null | undefined = null,
 	): T {
@@ -1987,13 +2019,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 		}
 
-		if (node instanceof VirtualDocumentFragment) {
-			const moving = node._childNodes.slice();
+		if (isVirtualDocumentFragmentLike(node)) {
+			const fragChildren = Array.isArray(node._childNodes)
+				? node._childNodes
+				: [];
+			const moving = fragChildren.slice();
 			if (moving.length === 0) return node;
 			const prevSibling = refIndex > 0 ? this._childNodes[refIndex - 1] : null;
 			const nextSibling = referenceNode;
 
-			node._childNodes.length = 0;
+			fragChildren.length = 0;
 			for (let i = 0; i < moving.length; i++) {
 				const child = moving[i];
 				child._parentNode = null;
@@ -7172,9 +7207,9 @@ export class VirtualDocument extends VirtualNode {
 			);
 		}
 		return this._withDeferredUpgrades(() => {
-			if (node instanceof VirtualDocumentFragment) {
+			if (isVirtualDocumentFragmentLike(node)) {
 				const frag = this.createDocumentFragment();
-				if (deep) {
+				if (deep && Array.isArray(node._childNodes)) {
 					for (const child of node._childNodes) {
 						frag.appendChild(this.importNode(child, true));
 					}
