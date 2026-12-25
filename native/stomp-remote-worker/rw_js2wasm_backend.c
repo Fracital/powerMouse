@@ -1116,7 +1116,7 @@ static void task_free(rw_task *t) {
 	free(t);
 }
 
-#define K_MAX_CONCURRENT_FETCHES 12
+#define K_MAX_CONCURRENT_FETCHES 48
 #define K_MAX_QUEUED_FETCHES 1024
 #define K_MAX_ACTIVE_STREAMS 16
 
@@ -2199,6 +2199,7 @@ static bool enqueue_async_fetch(rw_session *sess,
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_attr_setstacksize(&attr, 256 * 1024);
 	if (pthread_create(&th, &attr, fetch_worker_thread, fa) != 0) {
 		pthread_attr_destroy(&attr);
 		atomic_fetch_sub(&sess->inflight_fetches, 1);
@@ -2369,6 +2370,7 @@ static bool enqueue_stream_fetch(rw_session *sess,
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_attr_setstacksize(&attr, 256 * 1024);
 	if (pthread_create(&th, &attr, stream_worker_thread, sa) != 0) {
 		pthread_attr_destroy(&attr);
 		pthread_mutex_lock(&sess->fetch_mu);
