@@ -1917,6 +1917,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.as_ref()
 					.map(|b| b.statements.as_slice())
 					.unwrap_or(&[]);
+				let prev_lex = self.cur_collect_lex;
+				if let Some(name) = explicit {
+					let scope_id = self.alloc_lex_scope(&[], &[name.to_owned()]);
+					self.loop_span_to_lex
+						.insert((func.span.start, func.span.end), scope_id);
+					self.cur_collect_lex = Some(scope_id);
+				}
 				let child = self.plan_function(
 					func.span,
 					FnBodyRef::Stmts(body_stmts),
@@ -1930,13 +1937,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.plans[child].is_generator = func.generator;
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
-				let prev_lex = self.cur_collect_lex.take();
-				if let Some(name) = explicit
-					&& !self.plans[child].params.iter().any(|p| p == name)
-				{
-					self.ensure_slot(child, name);
-					self.plans[child].self_name = Some(name.to_owned());
-				}
+				self.cur_collect_lex = None;
 				self.collect_stmts(body_stmts, child);
 				self.cur_collect_lex = prev_lex;
 			}
@@ -7516,10 +7517,46 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_ARR)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			// Route non-numeric string keys (e.g. arr["foo"] = v) through fn_obj_set
+			// instead of truncating NaN to index 0 and corrupting arr[0]!
+			// Numeric string keys (e.g. arr["0"] = v) still fall through to indexed storage.
+			cb.local_get(p_idx)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_kptr = cb.add_local(T_I32);
+			let l_klen = cb.add_local(T_I32);
+			let l_kb0 = cb.add_local(T_I32);
+			cb.local_get(p_idx).op(OP_I32_WRAP_I64).local_tee(l_kptr);
+			cb.i32_load(4).local_set(l_klen);
+			cb.local_get(l_klen).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(l_kptr)
+				.local_get(p_val)
+				.call(self.fn_obj_set)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_kptr).i32_load8_u(8).local_set(l_kb0);
+			cb.local_get(l_kb0)
+				.i32_const(48)
+				.op(OP_I32_LT_U)
+				.local_get(l_kb0)
+				.i32_const(57)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(l_kptr)
+				.local_get(p_val)
+				.call(self.fn_obj_set)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_set(l_ptr);
 			cb.local_get(p_idx)
 				.call(self.fn_to_f64)
-				.op(OP_I32_TRUNC_F64_S)
+				.call(self.fn_f64_to_i32)
 				.local_set(l_idx);
 			cb.local_get(l_idx).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 			cb.local_get(p_val).op(OP_RETURN);
@@ -12548,10 +12585,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(&child_idx) = self.fn_span_to_plan.get(&(func.span.start, func.span.end))
 				{
 					let table_idx = self.plans[child_idx].table_idx;
-					ctx.cb
-						.i32_const(table_idx as i32)
-						.local_get(ctx.l_env)
-						.call(self.fn_new_closure);
+					if let Some(&s_id) = self.loop_span_to_lex.get(&(func.span.start, func.span.end))
+					{
+						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
+						let l_fn_env = ctx.cb.add_local(T_I32);
+						let l_fn = ctx.cb.add_local(T_I64);
+						ctx.cb
+							.local_get(ctx.l_env)
+							.i32_const(slot_count)
+							.call(self.fn_new_env)
+							.local_set(l_fn_env);
+						ctx.cb
+							.i32_const(table_idx as i32)
+							.local_get(l_fn_env)
+							.call(self.fn_new_closure)
+							.local_tee(l_fn);
+						ctx.cb.local_get(l_fn_env).local_get(l_fn).i64_store(16);
+					} else {
+						ctx.cb
+							.i32_const(table_idx as i32)
+							.local_get(ctx.l_env)
+							.call(self.fn_new_closure);
+					}
 				} else {
 					ctx.cb.i64_const(VAL_UNDEF);
 				}

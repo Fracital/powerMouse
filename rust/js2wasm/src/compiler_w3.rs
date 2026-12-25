@@ -521,7 +521,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if c.optional {
 			self.emit_opt_nullish_branch(l_callee, ctx);
 		}
-		let argc = c.arguments.len().min(MAX_CLOSURE_ARGS);
+		let total_argc = c.arguments.len();
+		let argc = total_argc.min(MAX_CLOSURE_ARGS);
 		let mut arg_locals = Vec::with_capacity(argc);
 		for arg in c.arguments.iter().take(argc) {
 			let l_arg = ctx.cb.add_local(T_I64);
@@ -533,16 +534,38 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			ctx.cb.local_set(l_arg);
 			arg_locals.push(l_arg);
 		}
-		for arg in c.arguments.iter().skip(argc) {
-			if let Some(e) = arg.as_expression() {
-				self.emit_expr(e, ctx)?;
-				ctx.cb.op(OP_DROP);
+		let l_saved_ovf: Option<u32> = if total_argc > MAX_CLOSURE_ARGS {
+			let l_ovf = ctx.cb.add_local(T_I64);
+			let l_prev = ctx.cb.add_local(T_I32);
+			ctx.cb
+				.i32_const((total_argc - MAX_CLOSURE_ARGS) as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_ovf);
+			for arg in c.arguments.iter().skip(MAX_CLOSURE_ARGS) {
+				ctx.cb.local_get(l_ovf);
+				if let Some(e) = arg.as_expression() {
+					self.emit_expr(e, ctx)?;
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
+				ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 			}
-		}
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.local_get(l_ovf)
+				.op(OP_I32_WRAP_I64)
+				.i32_store(0);
+			Some(l_prev)
+		} else {
+			None
+		};
 		if let Some(l_recv) = recv_local {
 			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+		} else {
+			ctx.cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
 		}
-		ctx.cb.local_get(l_callee).i32_const(argc as i32);
+		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
 			if i < argc {
 				ctx.cb.local_get(arg_locals[i]);
@@ -551,6 +574,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		ctx.cb.call(self.fn_call_closure);
+		if let Some(l_prev) = l_saved_ovf {
+			let l_res = ctx.cb.add_local(T_I64);
+			ctx.cb.local_set(l_res);
+			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
+			ctx.cb.local_get(l_res);
+		}
 		self.emit_check_exc_i64(ctx);
 		Ok(())
 	}

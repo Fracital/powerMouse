@@ -6126,4 +6126,66 @@ mod tests {
 			vec!["true|false|true|false|true|false|||a---b|4000|1:2:3|1:2:3:4"]
 		);
 	}
+
+	#[test]
+	fn optional_call_passes_more_than_six_arguments() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const fn = (a, b, c, d, e, f, g, h) => `${a},${b},${c},${d},${e},${f},${g},${h}`;
+				const r1 = fn?.(1, 2, 3, 4, 5, 6, 7, 8);
+				const obj = { m: fn };
+				const r2 = obj?.m(10, 20, 30, 40, 50, 60, 70, 80);
+				console.log(`${r1}|${r2}`);
+				"#,
+				"optional_call_overflow_args.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["1,2,3,4,5,6,7,8|10,20,30,40,50,60,70,80"]
+		);
+	}
+
+	#[test]
+	fn named_function_expression_preserves_self_identity_for_instanceof() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const e = "outer";
+				const Ctor = function e() {
+					if (!(this instanceof e)) throw new TypeError("Cannot call a class as a function");
+					this.same = e === Ctor;
+					this.ok = true;
+				};
+				const inst = new Ctor();
+				console.log(`${inst.ok}|${inst.same}|${inst instanceof Ctor}|${e}`);
+				"#,
+				"named_fn_expr_instanceof.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|outer"]);
+	}
+
+	#[test]
+	fn array_string_property_set_does_not_overwrite_index_zero() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const a = [10, 20];
+				a["foo"] = 99;
+				a["0"] = 11;
+				console.log(`${a[0]}|${a[1]}|${a.foo}|${a.length}`);
+				"#,
+				"arr_str_prop_set.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["11|20|99|2"]);
+	}
 }
