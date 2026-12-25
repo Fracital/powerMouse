@@ -282,9 +282,11 @@ pub fn clear_module_cache() {
 	}
 }
 
-/// Dynamic chunks with at most this many WASM bodies skip Cranelift JIT
-/// compilation completely and run through the bytecode interpreter.
-const INTERP_ONLY_MAX_FUNCS: usize = 2048;
+/// Dynamic guest scripts skip ahead-of-time Cranelift JIT compilation
+/// regardless of function count and run through the bytecode interpreter with
+/// bounded lazy tier-up for hot small functions. Hot runtime bundles
+/// (`rw_bootstrap.js`, `rw_polyfills.js`, `vdomWorker.js`) keep
+/// `fast_compile = false` and stay Cranelift-JIT-compiled.
 
 fn is_hot_runtime_bundle(script_url: &str) -> bool {
 	let base = script_url.rsplit('/').next().unwrap_or(script_url);
@@ -339,7 +341,7 @@ fn compile_shared_module(
 	}
 
 	let n_imports = module.imports.len();
-	if fast_compile && module.bodies.len() <= INTERP_ONLY_MAX_FUNCS {
+	if fast_compile {
 		let main_fidx = module
 			.export_func("__vdom_main")
 			.ok_or_else(|| "wasm module missing __vdom_main export".to_owned())? as usize;
