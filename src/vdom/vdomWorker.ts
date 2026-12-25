@@ -1293,7 +1293,7 @@ function transformEsmToAsyncBody(
 ): string {
 	const len = code.length;
 	// Fast path: if the source contains neither `import` nor `export` anywhere,
-	// no ESM rewriting is possible — return it untouched in O(n) native indexOf.
+	// no ESM rewriting is possible; return it untouched in O(n) native indexOf.
 	if (code.indexOf('import') === -1 && code.indexOf('export') === -1) {
 		return code;
 	}
