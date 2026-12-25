@@ -1478,11 +1478,14 @@ function findDeclarationEnd(src: string, start: number): number {
 function transformEsmToAsyncBody(
 	code: string,
 	collectedSpecifiers?: Set<string>,
+	nestedOnly = false,
 ): string {
 	const len = code.length;
-	// Fast path: if the source contains neither `import` nor `export` anywhere,
-	// no ESM rewriting is possible; return it untouched in O(n) native indexOf.
-	if (code.indexOf('import') === -1 && code.indexOf('export') === -1) {
+	// Fast path: if the source contains no relevant ESM keyword anywhere,
+	// return it untouched in O(n) native indexOf.
+	let nextImport = code.indexOf('import');
+	let nextExport = nestedOnly ? -1 : code.indexOf('export');
+	if (nextImport === -1 && nextExport === -1) {
 		return code;
 	}
 	const chunks: string[] = [];
@@ -1509,6 +1512,16 @@ function transformEsmToAsyncBody(
 	};
 
 	while (i < len) {
+		// Early exit once no remaining `import` or `export` substring exists.
+		if (nextImport !== -1 && i > nextImport) {
+			nextImport = code.indexOf('import', i);
+		}
+		if (nextExport !== -1 && i > nextExport) {
+			nextExport = code.indexOf('export', i);
+		}
+		if (nextImport === -1 && nextExport === -1) {
+			break;
+		}
 		const c = code.charCodeAt(i);
 
 		// Skip line / block comments and regex literals.
@@ -1622,11 +1635,31 @@ function transformEsmToAsyncBody(
 			continue;
 		}
 
-		// Identifier / keyword handling.
-		if (isIdentStartCode(c)) {
+		// Identifier / keyword handling (inline ASCII fast-path to avoid millions of calls).
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			c === 95 ||
+			c === 36 ||
+			c > 127
+		) {
 			const wordStart = i;
 			i++;
-			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
+			while (i < len) {
+				const ic = code.charCodeAt(i);
+				if (
+					(ic >= 97 && ic <= 122) ||
+					(ic >= 65 && ic <= 90) ||
+					(ic >= 48 && ic <= 57) ||
+					ic === 95 ||
+					ic === 36 ||
+					ic > 127
+				) {
+					i++;
+				} else {
+					break;
+				}
+			}
 			const wordLen = i - wordStart;
 
 			if (
@@ -1723,6 +1756,7 @@ function transformEsmToAsyncBody(
 			}
 
 			if (
+				!nestedOnly &&
 				wordLen === 6 &&
 				c === 101 /* 'e' */ &&
 				prevNonWsCode !== 46 /* '.' */ &&
@@ -1761,6 +1795,8 @@ function transformEsmToAsyncBody(
 							if (fnEnd !== -1) {
 								const transformedFn = transformEsmToAsyncBody(
 									code.slice(afterDef, fnEnd),
+									undefined,
+									true,
 								);
 								let stmtEnd = skipWsAndComments(code, fnEnd);
 								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
@@ -1788,6 +1824,8 @@ function transformEsmToAsyncBody(
 							if (clsEnd !== -1) {
 								const transformedCls = transformEsmToAsyncBody(
 									code.slice(afterDef, clsEnd),
+									undefined,
+									true,
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
 								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
@@ -1820,6 +1858,8 @@ function transformEsmToAsyncBody(
 							if (clsEnd !== -1) {
 								const transformedCls = transformEsmToAsyncBody(
 									code.slice(afterDef, clsEnd),
+									undefined,
+									true,
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
 								if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
@@ -1946,6 +1986,8 @@ function transformEsmToAsyncBody(
 						if (clsEnd !== -1) {
 							const transformedCls = transformEsmToAsyncBody(
 								code.slice(afterWs, clsEnd),
+								undefined,
+								true,
 							);
 							let stmtEnd = skipWsAndComments(code, clsEnd);
 							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
@@ -1977,7 +2019,10 @@ function transformEsmToAsyncBody(
 					const declEnd = findDeclarationEnd(code, afterWs);
 					const declBody = code.slice(afterWs, declEnd);
 					const names = extractDeclaredNamesFromVarDecl(declBody);
-					const transformedDecl = transformEsmToAsyncBody(declBody);
+					const transformedDecl =
+						declBody.indexOf('import') === -1
+							? declBody
+							: transformEsmToAsyncBody(declBody, undefined, true);
 					const needsSemi = !transformedDecl.trimEnd().endsWith(';');
 					const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
 					emitReplacement(
@@ -2010,7 +2055,9 @@ function transformEsmToAsyncBody(
 }
 
 function hasTopLevelEsmSyntax(code: string): boolean {
-	if (code.indexOf('import') === -1 && code.indexOf('export') === -1) {
+	let nextImport = code.indexOf('import');
+	let nextExport = code.indexOf('export');
+	if (nextImport === -1 && nextExport === -1) {
 		return false;
 	}
 	const len = code.length;
@@ -2020,6 +2067,15 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	let prevWordIsRegexKw = false;
 
 	while (i < len) {
+		if (nextImport !== -1 && i > nextImport) {
+			nextImport = code.indexOf('import', i);
+		}
+		if (nextExport !== -1 && i > nextExport) {
+			nextExport = code.indexOf('export', i);
+		}
+		if (nextImport === -1 && nextExport === -1) {
+			return false;
+		}
 		const c = code.charCodeAt(i);
 		if (c === 47 /* '/' */) {
 			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;

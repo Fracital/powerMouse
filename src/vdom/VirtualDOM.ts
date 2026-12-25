@@ -183,32 +183,77 @@ export function formatGuestCallSites(
 	return sanitizeGuestStackTrace(lines.join('\n'), getPageUrl);
 }
 
+const HAS_V8_CAPTURE_STACK_TRACE =
+	typeof (Error as unknown as { captureStackTrace?: unknown })
+		.captureStackTrace === 'function';
+
+let activeStackSanitizerDepth = 0;
+let activeStackPageUrlProvider: (() => string) | undefined;
+let prevHostPrepareStackDesc: PropertyDescriptor | undefined;
+let hostPrepareStackInstalled = false;
+
+const sharedScopedPrepareStackTrace = (
+	err: Error,
+	sites: CallSiteLike[],
+): string => formatGuestCallSites(err, sites, activeStackPageUrlProvider);
+
 /** @internal */
 export function withScopedStackSanitizer<T>(
 	fn: () => T,
 	getPageUrl?: () => string,
 ): T {
+	// Fast path for non-V8 runtimes (e.g. js2wasm) where Error.prepareStackTrace
+	// is never invoked by the engine: avoid per-call Object.defineProperty and
+	// closure allocations on the bump heap, sanitizing only if fn() throws.
+	if (!HAS_V8_CAPTURE_STACK_TRACE) {
+		try {
+			return fn();
+		} catch (err) {
+			if (err instanceof Error) {
+				try {
+					const sanitized = sanitizeGuestStackTrace(
+						String(err.stack ?? ''),
+						getPageUrl,
+					);
+					Object.defineProperty(err, 'stack', {
+						value: sanitized,
+						writable: true,
+						enumerable: false,
+						configurable: true,
+					});
+				} catch {
+					// Ignore non-configurable stack properties.
+				}
+			}
+			throw err;
+		}
+	}
+
 	const ErrorObj = Error as unknown as {
 		prepareStackTrace?: (err: Error, sites: CallSiteLike[]) => unknown;
 	};
-	const prevDesc = Object.getOwnPropertyDescriptor(
-		ErrorObj,
-		'prepareStackTrace',
-	);
-	const scopedPrepare = (err: Error, sites: CallSiteLike[]): string =>
-		formatGuestCallSites(err, sites, getPageUrl);
-	let installed = false;
-	try {
-		Object.defineProperty(ErrorObj, 'prepareStackTrace', {
-			value: scopedPrepare,
-			writable: true,
-			enumerable: false,
-			configurable: true,
-		});
-		installed = true;
-	} catch {
-		// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+	const prevProvider = activeStackPageUrlProvider;
+	activeStackPageUrlProvider = getPageUrl;
+	if (activeStackSanitizerDepth === 0) {
+		prevHostPrepareStackDesc = Object.getOwnPropertyDescriptor(
+			ErrorObj,
+			'prepareStackTrace',
+		);
+		hostPrepareStackInstalled = false;
+		try {
+			Object.defineProperty(ErrorObj, 'prepareStackTrace', {
+				value: sharedScopedPrepareStackTrace,
+				writable: true,
+				enumerable: false,
+				configurable: true,
+			});
+			hostPrepareStackInstalled = true;
+		} catch {
+			// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+		}
 	}
+	activeStackSanitizerDepth++;
+
 	let thrownValue: unknown;
 	let didThrow = false;
 	try {
@@ -233,12 +278,25 @@ export function withScopedStackSanitizer<T>(
 				// Ignore non-configurable stack properties.
 			}
 		}
-		if (installed && ErrorObj.prepareStackTrace === scopedPrepare) {
-			if (prevDesc) {
-				Object.defineProperty(ErrorObj, 'prepareStackTrace', prevDesc);
-			} else {
-				delete ErrorObj.prepareStackTrace;
+		activeStackSanitizerDepth--;
+		activeStackPageUrlProvider = prevProvider;
+		if (activeStackSanitizerDepth === 0) {
+			if (
+				hostPrepareStackInstalled &&
+				ErrorObj.prepareStackTrace === sharedScopedPrepareStackTrace
+			) {
+				if (prevHostPrepareStackDesc) {
+					Object.defineProperty(
+						ErrorObj,
+						'prepareStackTrace',
+						prevHostPrepareStackDesc,
+					);
+				} else {
+					delete ErrorObj.prepareStackTrace;
+				}
 			}
+			hostPrepareStackInstalled = false;
+			prevHostPrepareStackDesc = undefined;
 		}
 	}
 	throw thrownValue;
@@ -782,7 +840,9 @@ export class VirtualEventTarget {
 		event._currentTargetRaw = this;
 		assignEventField(event, 'currentTarget', currentTarget);
 		assignEventField(event, 'eventPhase', phase);
-		const getPageUrl = () => this.resolveStackUrl();
+		const getPageUrl = HAS_V8_CAPTURE_STACK_TRACE
+			? () => this.resolveStackUrl()
+			: undefined;
 
 		for (let i = 0; i < snapshot.length; i++) {
 			if (event._immediatePropagationStopped) break;
@@ -795,26 +855,55 @@ export class VirtualEventTarget {
 				this.removeEventListener(event.type, entry.listener, entry.capture);
 			}
 			try {
-				withScopedStackSanitizer(() => {
-					if (typeof entry.listener === 'function') {
-						entry.listener.call(currentTarget, event);
-					} else {
-						entry.listener.handleEvent(event);
-					}
-				}, getPageUrl);
+				if (HAS_V8_CAPTURE_STACK_TRACE) {
+					withScopedStackSanitizer(() => {
+						if (typeof entry.listener === 'function') {
+							entry.listener.call(currentTarget, event);
+						} else {
+							entry.listener.handleEvent(event);
+						}
+					}, getPageUrl);
+				} else if (typeof entry.listener === 'function') {
+					entry.listener.call(currentTarget, event);
+				} else {
+					entry.listener.handleEvent(event);
+				}
 			} catch (err) {
+				if (!HAS_V8_CAPTURE_STACK_TRACE && err instanceof Error) {
+					try {
+						const sanitized = sanitizeGuestStackTrace(
+							String(err.stack ?? ''),
+							() => this.resolveStackUrl(),
+						);
+						Object.defineProperty(err, 'stack', {
+							value: sanitized,
+							writable: true,
+							enumerable: false,
+							configurable: true,
+						});
+					} catch {
+						// Ignore non-configurable stack properties.
+					}
+				}
 				reportListenerError(event.type, err);
 			}
 		}
 
 		if (inlineHandler && !event._immediatePropagationStopped) {
 			try {
-				withScopedStackSanitizer(() => {
+				if (HAS_V8_CAPTURE_STACK_TRACE) {
+					withScopedStackSanitizer(() => {
+						const result = inlineHandler.call(currentTarget, event);
+						if (result === false && event.type !== 'error') {
+							event.preventDefault();
+						}
+					}, getPageUrl);
+				} else {
 					const result = inlineHandler.call(currentTarget, event);
 					if (result === false && event.type !== 'error') {
 						event.preventDefault();
 					}
-				}, getPageUrl);
+				}
 			} catch (err) {
 				reportListenerError(event.type, err);
 			}
@@ -824,6 +913,14 @@ export class VirtualEventTarget {
 	dispatchEvent(event: VirtualEvent): boolean {
 		const self = resolveEventTarget(this);
 		if (!self) return true;
+		// Per W3C DOM spec §2.9, re-dispatching an event that is already being
+		// dispatched throws InvalidStateError (prevents infinite recursion).
+		if (event.eventPhase !== EVENT_PHASE.NONE) {
+			throw new DOMException(
+				"Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.",
+				'InvalidStateError',
+			);
+		}
 		if (
 			event.type === 'pointerlockchange' ||
 			event.type === 'fullscreenchange'
