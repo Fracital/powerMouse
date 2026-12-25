@@ -127,6 +127,7 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 		const WS = options.WebSocketImpl ?? WebSocket;
 		this.ws = new WS(this.url);
 		this.ws.binaryType = 'arraybuffer';
+		const openState = typeof WS.OPEN === 'number' ? WS.OPEN : 1;
 		this.ws.addEventListener('open', () => {
 			if (this.closed) {
 				try {
@@ -136,12 +137,15 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 				}
 				return;
 			}
-			while (this.pending.length > 0 && this.ws.readyState === WS.OPEN) {
+			while (this.pending.length > 0 && this.ws.readyState === openState) {
 				const frame = this.pending.shift()!;
 				try {
 					this.ws.send(frame as ArrayBufferLike | ArrayBufferView | string);
 				} catch {
-					break;
+					if (this.ws.readyState !== openState) {
+						this.emitClosedError('Remote worker WebSocket send failed');
+						break;
+					}
 				}
 			}
 		});
@@ -181,27 +185,43 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 				}
 			}
 		});
-		this.ws.addEventListener('close', () => {
-			if (this.closed) return;
-			this.closed = true;
-			this.pending.length = 0;
-			const ev =
-				typeof Event === 'function'
-					? new Event('error')
-					: ({ type: 'error' } as Event);
+		this.ws.addEventListener('close', (closeEv: Event) => {
+			const c = closeEv as CloseEvent;
+			const code = typeof c?.code === 'number' ? c.code : undefined;
+			const reason = typeof c?.reason === 'string' && c.reason ? c.reason : '';
+			const detail =
+				code !== undefined
+					? `Remote worker WebSocket closed (code ${code}${reason ? `: ${reason}` : ''})`
+					: 'Remote worker WebSocket closed';
+			this.emitClosedError(detail);
+		});
+	}
+
+	private emitClosedError(message: string): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.pending.length = 0;
+		const ev =
+			typeof Event === 'function'
+				? new Event('error')
+				: ({ type: 'error' } as Event);
+		try {
+			(ev as Event & { message?: string }).message = message;
+		} catch {
+			// ignore readonly event property
+		}
+		try {
+			this.onerror?.(ev);
+		} catch {
+			// isolate listener error
+		}
+		for (const listener of this.errorListeners) {
 			try {
-				this.onerror?.(ev);
+				listener(ev);
 			} catch {
 				// isolate listener error
 			}
-			for (const listener of this.errorListeners) {
-				try {
-					listener(ev);
-				} catch {
-					// isolate listener error
-				}
-			}
-		});
+		}
 	}
 
 	postMessage(message: unknown, _transfer?: Transferable[]): void {
@@ -251,29 +271,23 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 			try {
 				this.ws.send(payload as ArrayBufferLike | ArrayBufferView | string);
 			} catch {
-				// ignore send failure on closing socket
-			}
-		} else if (this.ws.readyState === 0 /* CONNECTING */) {
-			this.pending.push(payload);
-		} else {
-			this.closed = true;
-			this.pending.length = 0;
-			const ev =
-				typeof Event === 'function'
-					? new Event('error')
-					: ({ type: 'error' } as Event);
-			try {
-				this.onerror?.(ev);
-			} catch {
-				// isolate listener error
-			}
-			for (const listener of this.errorListeners) {
-				try {
-					listener(ev);
-				} catch {
-					// isolate listener error
+				if (this.ws.readyState !== 1 /* OPEN */) {
+					this.emitClosedError('Remote worker WebSocket send failed');
 				}
 			}
+		} else if (this.ws.readyState === 0 /* CONNECTING */) {
+			// Copy ArrayBufferView payloads queued before open so later mutation or
+			// detachment of the caller's scratch buffer cannot corrupt queued frames.
+			const queued = ArrayBuffer.isView(payload)
+				? new Uint8Array(
+						payload.buffer,
+						payload.byteOffset,
+						payload.byteLength,
+					).slice()
+				: payload;
+			this.pending.push(queued);
+		} else {
+			this.emitClosedError('Remote worker WebSocket is not open');
 		}
 	}
 

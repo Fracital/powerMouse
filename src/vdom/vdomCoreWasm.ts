@@ -127,16 +127,28 @@ export function initVdomCoreWasm(
 }
 
 interface NativeVdomCoreGlobals {
-	__rw_vdom_tokenize_html?: (html: string) => Uint8Array | null;
-	__rw_vdom_lz4_compress?: (input: Uint8Array) => Uint8Array | null;
+	__rw_vdom_tokenize_html?: (html: string) => unknown;
+	__rw_vdom_lz4_compress?: (input: Uint8Array) => unknown;
 	__rw_vdom_lz4_decompress?: (
 		input: Uint8Array,
 		maxOutputBytes?: number,
-	) => Uint8Array | null;
+	) => unknown;
 }
 
 function getNativeVdomCore(): NativeVdomCoreGlobals {
 	return globalThis as unknown as NativeVdomCoreGlobals;
+}
+
+function normalizeNativeBytes(res: unknown): Uint8Array | null {
+	if (res instanceof Uint8Array) return res;
+	if (res instanceof ArrayBuffer) return new Uint8Array(res);
+	if (ArrayBuffer.isView(res)) {
+		return new Uint8Array(res.buffer, res.byteOffset, res.byteLength);
+	}
+	if (Array.isArray(res)) {
+		return Uint8Array.from(res);
+	}
+	return null;
 }
 
 export function isVdomCoreWasmReady(): boolean {
@@ -274,8 +286,12 @@ function copyOut(ex: VdomCoreWasmExports): Uint8Array {
 export function lz4CompressWasm(input: Uint8Array): Uint8Array | null {
 	const nativeFn = getNativeVdomCore().__rw_vdom_lz4_compress;
 	if (typeof nativeFn === 'function') {
-		const res = nativeFn(input);
-		if (res instanceof Uint8Array) return res;
+		try {
+			const res = normalizeNativeBytes(nativeFn(input));
+			if (res) return res;
+		} catch {
+			// Fall back to WASM module.
+		}
 	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
@@ -301,8 +317,12 @@ export function lz4DecompressWasm(
 ): Uint8Array | null {
 	const nativeFn = getNativeVdomCore().__rw_vdom_lz4_decompress;
 	if (typeof nativeFn === 'function') {
-		const res = nativeFn(input, maxOutputBytes);
-		if (res instanceof Uint8Array) return res;
+		try {
+			const res = normalizeNativeBytes(nativeFn(input, maxOutputBytes));
+			if (res) return res;
+		} catch {
+			// Fall back to WASM module.
+		}
 	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
@@ -328,8 +348,12 @@ export function lz4DecompressWasm(
 export function tokenizeHtmlWasm(html: string): Uint8Array | null {
 	const nativeFn = getNativeVdomCore().__rw_vdom_tokenize_html;
 	if (typeof nativeFn === 'function') {
-		const res = nativeFn(html);
-		if (res instanceof Uint8Array) return res;
+		try {
+			const res = normalizeNativeBytes(nativeFn(html));
+			if (res) return res;
+		} catch {
+			// Fall back to WASM module.
+		}
 	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;

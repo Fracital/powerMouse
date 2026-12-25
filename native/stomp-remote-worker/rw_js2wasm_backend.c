@@ -38,7 +38,8 @@ static const char *kGlShim =
     "(function(g){"
     "for(const name of ["
     "\"__rw_gl_create_ctx\",\"__rw_gl_resize\",\"__rw_gl_destroy_ctx\","
-    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\""
+    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\","
+    "\"__rw_crypto_rsa_keygen\",\"__rw_crypto_rsa_oaep_encrypt\",\"__rw_crypto_rsa_oaep_decrypt\""
     "]){"
     "const fn=function(...args){return __rw_call_n(name,args);};"
     "g[name]=fn;"
@@ -1284,9 +1285,9 @@ static bool sess_eval_file(rw_session *sess, const char *path, const char *label
 	return ok;
 }
 
-static void sess_call_global(rw_session *sess, const char *name, const char *arg_json, size_t arg_len, const char *ctx_label) {
+static bool sess_call_global(rw_session *sess, const char *name, const char *arg_json, size_t arg_len, const char *ctx_label) {
 	Js2wasmSession *s = atomic_load(&sess->js_sess);
-	if (!s || !name) return;
+	if (!s || !name) return false;
 	uint8_t *out_ptr = NULL;
 	size_t out_len = 0;
 	int32_t rc = js2wasm_session_call_global(
@@ -1312,7 +1313,9 @@ static void sess_call_global(rw_session *sess, const char *name, const char *arg
 		}
 		free(err);
 		sess_log(sess, 3, msg);
+		return false;
 	}
+	return true;
 }
 
 static void sess_pump_coros(rw_session *sess, Js2wasmSession *s) {
@@ -2060,14 +2063,8 @@ static int32_t b_rw_set_timer(void *ud,
 	return 0;
 }
 
-static int32_t b_rw_clear_timer(void *ud,
-                                const uint8_t *a0, size_t a0_len,
-                                const uint8_t *a1, size_t a1_len,
-                                uint8_t **out_json, size_t *out_len) {
-	(void)a1; (void)a1_len; (void)out_json; (void)out_len;
-	rw_session *sess = (rw_session *)ud;
-	if (!sess) return -1;
-	int64_t id = arg_to_i64(a0, a0_len, 0);
+static void sess_clear_timer(rw_session *sess, int64_t id) {
+	if (!sess) return;
 	pthread_mutex_lock(&sess->mu);
 	for (size_t i = 0; i < sess->timer_count;) {
 		if (sess->timers[i].id == id) {
@@ -2077,6 +2074,17 @@ static int32_t b_rw_clear_timer(void *ud,
 		}
 	}
 	pthread_mutex_unlock(&sess->mu);
+}
+
+static int32_t b_rw_clear_timer(void *ud,
+                                const uint8_t *a0, size_t a0_len,
+                                const uint8_t *a1, size_t a1_len,
+                                uint8_t **out_json, size_t *out_len) {
+	(void)a1; (void)a1_len; (void)out_json; (void)out_len;
+	rw_session *sess = (rw_session *)ud;
+	if (!sess) return -1;
+	int64_t id = arg_to_i64(a0, a0_len, 0);
+	sess_clear_timer(sess, id);
 	return 0;
 }
 
@@ -3462,21 +3470,36 @@ static void sess_run_timer(rw_session *sess, int64_t id) {
 
 	char idbuf[32];
 	int n = snprintf(idbuf, sizeof(idbuf), "%lld", (long long)id);
-	sess_call_global(sess, "__rw_on_timer", idbuf, n > 0 ? (size_t)n : 0, "on_timer");
+	bool ok = sess_call_global(sess, "__rw_on_timer", idbuf, n > 0 ? (size_t)n : 0, "on_timer");
 
 	atomic_store(&sess->active_timer_deadline_ms, 0);
-	if (atomic_exchange(&sess->watchdog_tripped, false)) {
+	bool watchdog_hit = atomic_exchange(&sess->watchdog_tripped, false);
+	if (watchdog_hit || !ok) {
+		sess_clear_timer(sess, id);
+		char dmsg[128];
+		snprintf(dmsg, sizeof(dmsg),
+		         "[timer-disarm] clearing trapping timer id=%lld watchdog=%d",
+		         (long long)id, watchdog_hit ? 1 : 0);
+		sess_log(sess, 3, dmsg);
 		Js2wasmSession *s = atomic_load(&sess->js_sess);
 		if (s) {
 			js2wasm_session_clear_trap(s);
-			static const char kInfo[] =
-			    "try{if(globalThis.__rw_active_timer_info)"
-			    "__rw_log(3,'[rw-watchdog] runaway timer info: '+String(globalThis.__rw_active_timer_info));"
-			    "}catch(_){}";
-			js2wasm_session_eval(s, (const uint8_t *)kInfo, sizeof(kInfo) - 1,
-			                     (const uint8_t *)"__rw_watchdog_info.js",
-			                     sizeof("__rw_watchdog_info.js") - 1);
-			sess_drain_logs(sess);
+			char info_js[320];
+			const char *tag = watchdog_hit ? "[rw-watchdog] runaway timer info: "
+			                               : "[timer-trap] trapping timer info: ";
+			int in = snprintf(
+			    info_js, sizeof(info_js),
+			    "try{if(globalThis.__rw_disarm_timer)globalThis.__rw_disarm_timer(%lld);"
+			    "if(globalThis.__rw_active_timer_info)"
+			    "__rw_log(3,'%s'+String(globalThis.__rw_active_timer_info));"
+			    "}catch(_){}",
+			    (long long)id, tag);
+			if (in > 0 && (size_t)in < sizeof(info_js)) {
+				js2wasm_session_eval(s, (const uint8_t *)info_js, (size_t)in,
+				                     (const uint8_t *)"__rw_watchdog_info.js",
+				                     sizeof("__rw_watchdog_info.js") - 1);
+				sess_drain_logs(sess);
+			}
 		}
 	}
 	Js2wasmSession *s = atomic_load(&sess->js_sess);

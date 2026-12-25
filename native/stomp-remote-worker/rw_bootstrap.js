@@ -961,13 +961,14 @@
 	let nextTimerId = 1;
 	const timerCbs = new Map();
 	g.__rw_active_timer_info = '';
+	g.__rw_disarm_timer = (id) => {
+		timerCbs.delete(id);
+	};
 	g.__rw_on_timer = (id) => {
 		const entry = timerCbs.get(id);
 		if (!entry) return;
 		if (!entry.repeat) {
 			timerCbs.delete(id);
-		} else {
-			__rw_set_timer(id, entry.ms, true);
 		}
 		const t0 = __rw_now_ms();
 		const fnName = entry.fn && entry.fn.name ? entry.fn.name : '';
@@ -986,6 +987,9 @@
 				3,
 				`[timer] ${g.__rw_active_timer_info} dt=${dtErr}ms err=${errText}`,
 			);
+		}
+		if (entry.repeat && timerCbs.has(id)) {
+			__rw_set_timer(id, entry.ms, true);
 		}
 		const dt = __rw_now_ms() - t0;
 		if (dt > 1000) {
@@ -1679,7 +1683,8 @@
 				const fast = g.__rw_call_n('__rw_uri_encode', [s, 1]);
 				if (typeof fast === 'string') return fast;
 			} catch {}
-			return prevEncComp(s);
+			if (typeof prevEncComp === 'function') return prevEncComp(s);
+			return s;
 		};
 		g.decodeURIComponent = function decodeURIComponent(str) {
 			const s = String(str);
@@ -1687,7 +1692,8 @@
 				const fast = g.__rw_call_n('__rw_uri_decode', [s, 1]);
 				if (typeof fast === 'string') return fast;
 			} catch {}
-			return prevDecComp(s);
+			if (typeof prevDecComp === 'function') return prevDecComp(s);
+			throw new URIError('URI malformed');
 		};
 		g.encodeURI = function encodeURI(str) {
 			const s = String(str);
@@ -1695,7 +1701,8 @@
 				const fast = g.__rw_call_n('__rw_uri_encode', [s, 0]);
 				if (typeof fast === 'string') return fast;
 			} catch {}
-			return prevEncURI(s);
+			if (typeof prevEncURI === 'function') return prevEncURI(s);
+			return s;
 		};
 		g.decodeURI = function decodeURI(str) {
 			const s = String(str);
@@ -1703,7 +1710,8 @@
 				const fast = g.__rw_call_n('__rw_uri_decode', [s, 0]);
 				if (typeof fast === 'string') return fast;
 			} catch {}
-			return prevDecURI(s);
+			if (typeof prevDecURI === 'function') return prevDecURI(s);
+			throw new URIError('URI malformed');
 		};
 	}
 

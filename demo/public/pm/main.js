@@ -6141,10 +6141,18 @@ async function switchWorkerMode(enable) {
 		setStatus(
 			next ? 'Switching to Workers mode…' : 'Switching to Iframe mode…',
 		);
+		clearHotPrerenders();
 
 		// Tear down all open tabs (Iframe Frames and ShadowFrames), detaching
 		// listeners, clearing iframe src, and removing DOM hosts.
 		for (const tab of [...tabs]) {
+			try {
+				stopGoing(tab);
+				tab.loading = false;
+			} catch {}
+			try {
+				tab.frame?.stop?.();
+			} catch {}
 			try {
 				window.__pmAds?.clearFrameSlots?.(tab.frame);
 			} catch {}
@@ -6438,6 +6446,13 @@ async function switchRemoteMode(enable) {
 		);
 		clearHotPrerenders();
 		for (const tab of [...tabs]) {
+			try {
+				stopGoing(tab);
+				tab.loading = false;
+			} catch {}
+			try {
+				tab.frame?.stop?.();
+			} catch {}
 			try {
 				window.__pmAds?.clearFrameSlots?.(tab.frame);
 			} catch {}

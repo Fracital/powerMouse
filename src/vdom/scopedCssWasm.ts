@@ -113,10 +113,22 @@ export function setScopedCssWasmEnabled(enabled: boolean): void {
 	wasmDisabled = !enabled;
 }
 
-function getNativeScopedCssScope(): ((req: Uint8Array) => Uint8Array | null) | null {
+function normalizeNativeBytes(res: unknown): Uint8Array | null {
+	if (res instanceof Uint8Array) return res;
+	if (res instanceof ArrayBuffer) return new Uint8Array(res);
+	if (ArrayBuffer.isView(res)) {
+		return new Uint8Array(res.buffer, res.byteOffset, res.byteLength);
+	}
+	if (Array.isArray(res)) {
+		return Uint8Array.from(res);
+	}
+	return null;
+}
+
+function getNativeScopedCssScope(): ((req: Uint8Array) => unknown) | null {
 	const fn = (
 		globalThis as unknown as {
-			__rw_scoped_css_scope?: (req: Uint8Array) => Uint8Array | null;
+			__rw_scoped_css_scope?: (req: Uint8Array) => unknown;
 		}
 	).__rw_scoped_css_scope;
 	return typeof fn === 'function' ? fn : null;
@@ -578,13 +590,15 @@ export function scopeCssWithWasm(
 	let memBytes: Uint8Array;
 	let outView: DataView;
 	if (nativeScope) {
-		let nativeOut: Uint8Array | null;
+		let nativeOut: Uint8Array | null = null;
 		try {
-			nativeOut = nativeScope(buf.subarray(0, totalLen));
+			nativeOut = normalizeNativeBytes(nativeScope(buf.subarray(0, totalLen)));
+		} catch {
+			return null;
 		} finally {
 			maybeShrinkScratch();
 		}
-		if (!(nativeOut instanceof Uint8Array)) return null;
+		if (!nativeOut || nativeOut.byteLength < 4) return null;
 		memBytes = nativeOut;
 		outView = new DataView(
 			nativeOut.buffer,
@@ -616,56 +630,69 @@ export function scopeCssWithWasm(
 		memBytes = new Uint8Array(wasmEx.memory.buffer, oPtr, oLen);
 		outView = new DataView(wasmEx.memory.buffer, oPtr, oLen);
 	}
+	const totalOutBytes = outView.byteLength;
+	if (totalOutBytes < 4) return null;
 	let rpos = 0;
 
 	const outFlags = outView.getUint32(rpos, true);
 	rpos += 4;
 	const hasMediaRules = (outFlags & 1) !== 0;
 
-	const readSlice = (): Uint8Array => {
+	const readSlice = (): Uint8Array | null => {
+		if (rpos + 4 > totalOutBytes) return null;
 		const n = outView.getUint32(rpos, true);
 		rpos += 4;
+		if (rpos + n > totalOutBytes) return null;
 		const s = memBytes.subarray(rpos, rpos + n);
 		rpos += n;
 		return s;
 	};
-	const readStr = (): string => {
+	const readStr = (): string | null => {
 		const s = readSlice();
+		if (!s) return null;
 		return s.byteLength > 0 ? textDecoder.decode(s) : '';
 	};
 
 	const outCssBytes = readSlice();
 	const outFontFacesBytes = readSlice();
 	const outPropsBytes = readSlice();
+	if (!outCssBytes || !outFontFacesBytes || !outPropsBytes) return null;
 
 	const resolver = options.resolveUrl ?? defaultResolveUrl;
 	const fontResolver = options.resolveFontUrl ?? resolver;
 
+	if (rpos + 4 > totalOutBytes) return null;
 	const importsCount = outView.getUint32(rpos, true);
 	rpos += 4;
 	const imports: string[] = [];
 	for (let i = 0; i < importsCount; i++) {
 		const rawUrl = readStr();
+		if (rawUrl === null) return null;
 		const resolved = resolver(rawUrl, options.baseUrl);
 		if (!isUnsafeCssUrl(resolved)) imports.push(resolved);
 	}
 
+	if (rpos + 4 > totalOutBytes) return null;
 	const newKfCount = outView.getUint32(rpos, true);
 	rpos += 4;
 	for (let i = 0; i < newKfCount; i++) {
 		const k = readStr();
 		const v = readStr();
+		if (k === null || v === null) return null;
 		keyframes.set(k, v);
 	}
 
+	if (rpos + 4 > totalOutBytes) return null;
 	const newFontsCount = outView.getUint32(rpos, true);
 	rpos += 4;
 	for (let i = 0; i < newFontsCount; i++) {
 		const k = readStr();
 		const v = readStr();
+		if (k === null || v === null) return null;
 		fonts.set(k, v);
 	}
 
+	if (rpos + 4 > totalOutBytes) return null;
 	const patchCount = outView.getUint32(rpos, true);
 	rpos += 4;
 
@@ -687,6 +714,7 @@ export function scopeCssWithWasm(
 		const fontPatches: UrlPatch[] = [];
 		const propPatches: UrlPatch[] = [];
 		for (let i = 0; i < patchCount; i++) {
+			if (rpos + 10 > totalOutBytes) return null;
 			const target = memBytes[rpos++];
 			const isFont = memBytes[rpos++];
 			const byteOffset = outView.getUint32(rpos, true);
@@ -694,6 +722,7 @@ export function scopeCssWithWasm(
 			const byteLen = outView.getUint32(rpos, true);
 			rpos += 4;
 			const rawUrl = readStr();
+			if (rawUrl === null) return null;
 			const patch: UrlPatch = { target, isFont, byteOffset, byteLen, rawUrl };
 			if (target === 0) cssPatches.push(patch);
 			else if (target === 1) fontPatches.push(patch);

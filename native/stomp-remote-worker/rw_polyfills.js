@@ -1226,6 +1226,12 @@
 					if (!pubExpNum) pubExpNum = 65537;
 					const hashName = normHashName(algorithm && algorithm.hash);
 					const pair = __rw_crypto_rsa_keygen(modulusLength, pubExpNum);
+					if (!pair || !pair.spki || !pair.pkcs8) {
+						throw new g.DOMException(
+							`RSA key generation failed for ${algName}`,
+							'OperationError',
+						);
+					}
 					const algObj = {
 						name: algName,
 						modulusLength,
@@ -1284,10 +1290,16 @@
 							: new Uint8Array(0);
 					const out = __rw_crypto_rsa_oaep_encrypt(
 						hash,
-						key._raw,
-						toU8(data),
-						label,
+						Array.from(key._raw),
+						Array.from(toU8(data)),
+						Array.from(label),
 					);
+					if (!out) {
+						throw new g.DOMException(
+							'RSA-OAEP encrypt failed',
+							'OperationError',
+						);
+					}
 					return toU8(out).slice().buffer;
 				}
 				throw new g.DOMException(
@@ -1311,10 +1323,16 @@
 							: new Uint8Array(0);
 					const out = __rw_crypto_rsa_oaep_decrypt(
 						hash,
-						key._raw,
-						toU8(data),
-						label,
+						Array.from(key._raw),
+						Array.from(toU8(data)),
+						Array.from(label),
 					);
+					if (!out) {
+						throw new g.DOMException(
+							'RSA-OAEP decrypt failed',
+							'OperationError',
+						);
+					}
 					return toU8(out).slice().buffer;
 				}
 				throw new g.DOMException(
