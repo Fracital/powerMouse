@@ -2058,6 +2058,8 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _nativeOffscreen: OffscreenCanvas | null = null;
 	private _nativeCtx: unknown = null;
 	private _isWorkerNativeOffscreen = false;
+	private _preserveDrawingBuffer = false;
+	private _presentInFlight = false;
 	private _presentDirty = false;
 	private _presentMicrotaskQueued = false;
 	private _presentCancelRegistered = false;
@@ -2072,6 +2074,8 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 
 	releaseNativeContext(): void {
 		this._presentDirty = false;
+		this._presentInFlight = false;
+		this._preserveDrawingBuffer = false;
 		this._presentMicrotaskQueued = false;
 		this._presentRafCancel?.();
 		this._presentRafId = null;
@@ -2182,19 +2186,52 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return;
 		}
 		const offscreen = this._nativeOffscreen;
-		if (
-			!offscreen ||
-			typeof offscreen.transferToImageBitmap !== 'function' ||
-			offscreen.width <= 0 ||
-			offscreen.height <= 0
-		) {
+		if (!offscreen || offscreen.width <= 0 || offscreen.height <= 0) {
+			return;
+		}
+		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
+		const useNonDestructiveSnapshot = !isWebGL || this._preserveDrawingBuffer;
+		if (useNonDestructiveSnapshot) {
+			if (this._presentInFlight) return;
+			if (typeof globalThis.createImageBitmap !== 'function') return;
+			this._presentDirty = false;
+			if (isWebGL && this._nativeCtx) {
+				touchNativeWebGLContext(this._nativeCtx);
+			}
+			this._presentInFlight = true;
+			void globalThis.createImageBitmap(offscreen).then(
+				(bitmap) => {
+					this._presentInFlight = false;
+					if (bitmap) {
+						if (
+							currentEntry.isDisposed() ||
+							!this._isWorkerNativeOffscreen ||
+							this._nativeOffscreen !== offscreen
+						) {
+							try {
+								bitmap.close?.();
+							} catch {
+								// Ignore close errors on disposed bitmap.
+							}
+							return;
+						}
+						presenterBridge.presentBitmap?.(rawNodeId, bitmap);
+					}
+					if (this._presentDirty && this._isWorkerNativeOffscreen) {
+						this._scheduleBitmapPresent();
+					}
+				},
+				() => {
+					this._presentInFlight = false;
+				},
+			);
+			return;
+		}
+		if (typeof offscreen.transferToImageBitmap !== 'function') {
 			return;
 		}
 		this._presentDirty = false;
-		if (
-			this._nativeCtx &&
-			(this._ctxType === 'webgl' || this._ctxType === 'webgl2')
-		) {
+		if (this._nativeCtx && isWebGL) {
 			touchNativeWebGLContext(this._nativeCtx);
 		}
 		try {
@@ -2266,6 +2303,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			this._presentCancelRegistered = true;
 			const cancelFn = () => {
 				this._presentDirty = false;
+				this._presentInFlight = false;
 				this._presentMicrotaskQueued = false;
 				this._presentRafCancel?.();
 				this._presentRafId = null;
@@ -2509,6 +2547,30 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 							this._nativeOffscreen = workerOffscreen;
 							this._nativeCtx = nativeCtx;
 							this._isWorkerNativeOffscreen = true;
+							const requestedPreserve = Boolean(
+								(glOptions as { preserveDrawingBuffer?: unknown } | undefined)
+									?.preserveDrawingBuffer,
+							);
+							const actualPreserve =
+								(normalizedType === 'webgl' || normalizedType === 'webgl2') &&
+								typeof (
+									nativeCtx as {
+										getContextAttributes?: () => {
+											preserveDrawingBuffer?: boolean;
+										} | null;
+									}
+								).getContextAttributes === 'function'
+									? Boolean(
+											(
+												nativeCtx as {
+													getContextAttributes: () => {
+														preserveDrawingBuffer?: boolean;
+													} | null;
+												}
+											).getContextAttributes()?.preserveDrawingBuffer,
+										)
+									: false;
+							this._preserveDrawingBuffer = requestedPreserve || actualPreserve;
 							this._registerForDocLookup();
 							const hostEl = canvasHostElementMap.get(this);
 							if (hostEl) {
@@ -3406,6 +3468,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 	readonly _sbId: number;
 	private _updating = false;
 	private _localUpdateStartPending = 0;
+	private _quotaExceededMessage: string | null = null;
 	private _mimeType: string;
 	private _ranges: Array<[number, number]> = [];
 	private _totalBytes = 0;
@@ -3518,7 +3581,15 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 						break;
 					case 'error':
 						this._updating = false;
-						this._emit('error');
+						if (ev.errorName === 'QuotaExceededError') {
+							this._quotaExceededMessage =
+								typeof ev.message === 'string' && ev.message
+									? ev.message
+									: 'The SourceBuffer is full, and cannot free space to append additional buffers.';
+							this._emit('updateend');
+						} else {
+							this._emit('error');
+						}
 						break;
 					case 'abort':
 						this._updating = false;
@@ -3563,6 +3634,11 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 				'InvalidStateError',
 			);
 		}
+		if (this._quotaExceededMessage !== null) {
+			const msg = this._quotaExceededMessage;
+			this._quotaExceededMessage = null;
+			throw new VirtualDOMException(msg, 'QuotaExceededError');
+		}
 		if (this._bridge) {
 			const copy =
 				data instanceof ArrayBuffer
@@ -3602,6 +3678,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 	}
 
 	abort(): void {
+		this._quotaExceededMessage = null;
 		if (this._bridge) {
 			this._bridge.sendMediaCommand({
 				type: 'ms_abort',
@@ -3623,6 +3700,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 				'InvalidStateError',
 			);
 		}
+		this._quotaExceededMessage = null;
 		if (start < 0 || end <= start || !Number.isFinite(start)) {
 			throw new TypeError('Invalid remove range.');
 		}
@@ -3715,7 +3793,7 @@ installIdlEventHandler(VirtualSourceBufferList.prototype, 'addsourcebuffer');
 installIdlEventHandler(VirtualSourceBufferList.prototype, 'removesourcebuffer');
 
 const MSE_CONTAINER_MIME_RE =
-	/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|flac|wav)$/i;
+	/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|flac|wav|mp2t)$/i;
 const MSE_VIDEO_CODECS_MP4_RE =
 	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|mp4v\.[0-9A-Za-z.]+)$/i;
 const MSE_AUDIO_CODECS_MP4_RE = /^(mp4a(?:\.[0-9a-f]+)*|aac|opus|flac|mp3)$/i;
@@ -3832,53 +3910,56 @@ function isSupportedMseMime(mimeType: string): boolean {
 	}
 
 	const rawParams = trimmed.slice(semiIdx + 1).trim();
-	if (!rawParams) return false;
 
 	let sawCodecs = false;
 	const parsedCodecs: string[] = [];
-	const parts = rawParams.split(';');
-	for (const part of parts) {
-		const eqIdx = part.indexOf('=');
-		if (eqIdx === -1) return false;
-		const key = part.slice(0, eqIdx).trim().toLowerCase();
-		let val = part.slice(eqIdx + 1).trim();
-		if (
-			(val.startsWith('"') && val.endsWith('"')) ||
-			(val.startsWith("'") && val.endsWith("'"))
-		) {
-			val = val.slice(1, -1).trim();
-		}
-		if (key !== 'codecs') continue;
-		sawCodecs = true;
-		if (!val) return false;
-		const codecs = val.split(',').map((c) => c.trim());
-		if (codecs.some((c) => !c)) return false;
-		for (const codec of codecs) {
-			parsedCodecs.push(codec);
-			if (subtype === 'mp4') {
-				const ok =
-					kind === 'video'
-						? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
-							MSE_AUDIO_CODECS_MP4_RE.test(codec)
-						: MSE_AUDIO_CODECS_MP4_RE.test(codec);
-				if (!ok) return false;
-			} else if (subtype === 'webm') {
-				const ok =
-					kind === 'video'
-						? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
-							MSE_AUDIO_CODECS_WEBM_RE.test(codec)
-						: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
-				if (!ok) return false;
-			} else if (subtype === 'ogg') {
-				const ok =
-					kind === 'video'
-						? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
-							MSE_AUDIO_CODECS_OGG_RE.test(codec)
-						: MSE_AUDIO_CODECS_OGG_RE.test(codec);
-				if (!ok) return false;
-			} else {
-				if (kind !== 'audio' || !MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)) {
-					return false;
+	if (rawParams) {
+		const parts = rawParams.split(';');
+		for (const rawPart of parts) {
+			const part = rawPart.trim();
+			if (!part) continue;
+			const eqIdx = part.indexOf('=');
+			if (eqIdx === -1) return false;
+			const key = part.slice(0, eqIdx).trim().toLowerCase();
+			let val = part.slice(eqIdx + 1).trim();
+			if (
+				(val.startsWith('"') && val.endsWith('"')) ||
+				(val.startsWith("'") && val.endsWith("'"))
+			) {
+				val = val.slice(1, -1).trim();
+			}
+			if (key !== 'codecs') continue;
+			sawCodecs = true;
+			if (!val) return false;
+			const codecs = val.split(',').map((c) => c.trim());
+			if (codecs.some((c) => !c)) return false;
+			for (const codec of codecs) {
+				parsedCodecs.push(codec);
+				if (subtype === 'mp4' || subtype === 'mp2t') {
+					const ok =
+						kind === 'video'
+							? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
+								MSE_AUDIO_CODECS_MP4_RE.test(codec)
+							: MSE_AUDIO_CODECS_MP4_RE.test(codec);
+					if (!ok) return false;
+				} else if (subtype === 'webm') {
+					const ok =
+						kind === 'video'
+							? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
+								MSE_AUDIO_CODECS_WEBM_RE.test(codec)
+							: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
+					if (!ok) return false;
+				} else if (subtype === 'ogg') {
+					const ok =
+						kind === 'video'
+							? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
+								MSE_AUDIO_CODECS_OGG_RE.test(codec)
+							: MSE_AUDIO_CODECS_OGG_RE.test(codec);
+					if (!ok) return false;
+				} else {
+					if (kind !== 'audio' || !MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)) {
+						return false;
+					}
 				}
 			}
 		}

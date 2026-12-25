@@ -3538,7 +3538,18 @@ export function installWorkerBrowserParityApis(
 				enumerable: true,
 				configurable: true,
 			},
-			reportError: methodDesc('reportError', () => {}, 1),
+			reportError: methodDesc(
+				'reportError',
+				(err: unknown) => {
+					const c = (
+						globalThis as {
+							console?: { error?: (...a: unknown[]) => void };
+						}
+					).console;
+					c?.error?.(err);
+				},
+				1,
+			),
 			captureEvents: methodDesc('captureEvents', () => {}, 0),
 			releaseEvents: methodDesc('releaseEvents', () => {}, 0),
 			find: methodDesc('find', () => false, 0),

@@ -6500,6 +6500,11 @@ export class ViewportHost {
 							!compactLower.startsWith('data:') &&
 							!compactLower.startsWith('#')
 						) {
+							const isStreamingMediaSrc =
+								attrLower === 'src' &&
+								(tagForSrc === 'video' ||
+									tagForSrc === 'audio' ||
+									tagForSrc === 'source');
 							if (isInertNode) {
 								const absOrRaw = this.resolveUrl
 									? this.resolveUrl(outValue, this.baseUrl)
@@ -6518,6 +6523,16 @@ export class ViewportHost {
 									return;
 								}
 								outValue = absOrRaw;
+							} else if (isStreamingMediaSrc && this.resolveUrl) {
+								const resolved = this.resolveUrl(outValue, this.baseUrl);
+								if (
+									!resolved ||
+									resolved === 'about:invalid' ||
+									!isSafeUrlAttrValue(resolved)
+								) {
+									return;
+								}
+								outValue = resolved;
 							} else if (this.loadAssetBlobUrl) {
 								const absUrl = this.resolveAbsUrl(outValue);
 								if (!isSafeUrlAttrValue(absUrl) || absUrl === 'about:invalid') {
@@ -10545,6 +10560,19 @@ export class ViewportHost {
 		}
 	}
 
+	private static extractErrorName(err: unknown): string {
+		if (err instanceof Error && err.name) return err.name;
+		if (
+			err &&
+			typeof err === 'object' &&
+			typeof (err as { name?: unknown }).name === 'string' &&
+			(err as { name: string }).name
+		) {
+			return (err as { name: string }).name;
+		}
+		return 'Error';
+	}
+
 	private attachSourceBufferNow(
 		msId: number,
 		sbId: number,
@@ -10562,6 +10590,7 @@ export class ViewportHost {
 				msId,
 				sbId,
 				type: 'error',
+				errorName: ViewportHost.extractErrorName(err),
 				message: err instanceof Error ? err.message : String(err),
 				buffered: [],
 			});
@@ -10624,6 +10653,7 @@ export class ViewportHost {
 					msId: entry.msId,
 					sbId: entry.sbId,
 					type: 'error',
+					errorName: ViewportHost.extractErrorName(err),
 					message: err instanceof Error ? err.message : String(err),
 					buffered: this.extractBufferedRanges(entry.sb),
 				});
@@ -10776,6 +10806,7 @@ export class ViewportHost {
 							msId: entry.msId,
 							sbId: entry.sbId,
 							type: 'error',
+							errorName: ViewportHost.extractErrorName(err),
 							message: err instanceof Error ? err.message : String(err),
 							buffered: this.extractBufferedRanges(entry.sb),
 						});
@@ -10814,6 +10845,7 @@ export class ViewportHost {
 							msId: entry.msId,
 							sbId: entry.sbId,
 							type: 'error',
+							errorName: ViewportHost.extractErrorName(err),
 							message: err instanceof Error ? err.message : String(err),
 							buffered: this.extractBufferedRanges(entry.sb),
 						});
@@ -11287,7 +11319,17 @@ export class ViewportHost {
 								!compactLower.startsWith('data:') &&
 								!compactLower.startsWith('#')
 							) {
-								if (this.loadAssetBlobUrl) {
+								if (this.resolveUrl) {
+									const next = this.resolveUrl(rawSrc, this.baseUrl);
+									if (
+										!next ||
+										next === 'about:invalid' ||
+										!isSafeUrlAttrValue(next)
+									) {
+										return;
+									}
+									resolvedSrc = next;
+								} else if (this.loadAssetBlobUrl) {
 									const absUrl = this.resolveAbsUrl(rawSrc);
 									if (
 										!isSafeUrlAttrValue(absUrl) ||
@@ -11328,10 +11370,6 @@ export class ViewportHost {
 									} else {
 										resolvedSrc = absUrl;
 									}
-								} else if (this.resolveUrl) {
-									const next = this.resolveUrl(rawSrc, this.baseUrl);
-									if (!isSafeUrlAttrValue(next)) return;
-									resolvedSrc = next;
 								} else {
 									const absUrl = this.resolveAbsUrl(rawSrc);
 									if (

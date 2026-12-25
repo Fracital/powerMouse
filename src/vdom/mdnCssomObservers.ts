@@ -401,7 +401,9 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 	constructor(selectorText = '', styleText = '') {
 		super();
 		this.selectorText = selectorText.trim();
-		this.style = new VirtualCSSStyleDeclaration(this, styleText);
+		this.style = new VirtualCSSStyleDeclaration(this, styleText, () => {
+			this.parentStyleSheet?._notifyMutated?.();
+		});
 	}
 
 	get cssText(): string {
@@ -627,6 +629,10 @@ export class VirtualCSSStyleSheet {
 		} else {
 			this.media = new VirtualMediaList(options.media ?? '');
 		}
+	}
+
+	_notifyMutated(): void {
+		this._rawCssText = null;
 	}
 
 	get rules(): VirtualCSSRule[] {
