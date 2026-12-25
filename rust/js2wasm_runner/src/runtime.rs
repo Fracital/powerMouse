@@ -1975,14 +1975,8 @@ pub unsafe extern "C" fn host_global_call(
 			match unsafe { (*sess).eval_new_function(&str_args) } {
 				Ok(val) => val,
 				Err(err) => {
-					let msg = format!("[rw-new-function] {err}");
-					let host = unsafe { &mut *(*vmctx).host };
-					if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
-						let ud = host.binding_user_data();
-						unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
-					}
-					host.logs.push(msg);
-					VAL_UNDEF
+					let msg = err.strip_prefix("SyntaxError: ").unwrap_or(&err);
+					unsafe { alloc_js_str(vmctx, msg) }.unwrap_or(VAL_UNDEF)
 				}
 			}
 		}

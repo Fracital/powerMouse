@@ -4444,11 +4444,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_DROP);
 				cb.end();
 			}
+			let l_ret = cb.add_local(T_I64);
 			cb.i32_const((fn_name_ptr + 8) as i32)
 				.i32_const("__rw_new_function".len() as i32)
 				.local_get(l_arr)
 				.i64_const(VAL_UNDEF)
-				.call(IMP_GLOBAL_CALL);
+				.call(IMP_GLOBAL_CALL)
+				.local_set(l_ret);
+			cb.local_get(l_ret)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_ret)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL)
+				.i32_const(BUILTIN_SLOT_SYNTAX_ERROR)
+				.local_get(l_ret)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.i64_store(0);
+			cb.i32_const(HDR_EXC_LOC).i32_const(0).i32_store(0);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ret);
 			push_w(self, cb);
 		}
 		// CW_CTOR_ARRAYBUF (32)
@@ -4889,6 +4911,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(l_arr)
 					.i64_const(VAL_UNDEF)
 					.call(IMP_GLOBAL_CALL);
+				self.emit_check_new_function_exc(ctx);
 				Ok(Some(ExprRepr::BoxedI64))
 			}
 			"Number" => {

@@ -6048,4 +6048,43 @@ mod tests {
 			vec!["function|function|object|https://reddit.com/proxied:GET|https://reddit.com:HEAD|ok!:202|raw:204"]
 		);
 	}
+
+	#[test]
+	fn promise_instanceof_and_three_arg_set_method() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const p1 = Promise.resolve(1);
+				const p2 = (async () => 2)();
+				const store = {
+					set(owner, key, val) {
+						return owner + ":" + key + "=" + val;
+					}
+				};
+				const res = store.set("el", "fxqueue", "animFn");
+				let importMetaErr = "none";
+				try {
+					new Function("return import.meta.url");
+				} catch (e) {
+					importMetaErr = (e && e.name) || String(e);
+				}
+				console.log([
+					p1 instanceof Promise,
+					p2 instanceof Promise,
+					Object.getPrototypeOf(p1) === Promise.prototype,
+					Object.getPrototypeOf(p2) === Promise.prototype,
+					res,
+					importMetaErr.indexOf("SyntaxError") >= 0 || importMetaErr.indexOf("import.meta") >= 0,
+				].join("|"));
+				"#,
+				"promise_instanceof_and_set.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|true|true|el:fxqueue=animFn|true"]
+		);
+	}
 }

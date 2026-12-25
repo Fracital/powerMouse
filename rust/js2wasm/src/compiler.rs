@@ -5955,7 +5955,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_new_closure)
 				.op(OP_RETURN);
 			cb.end();
-			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 			// Proxy: route property reads through handler.get (and __proto__ through handler.getPrototypeOf)
 			cb.local_get(l_htag)
@@ -10783,6 +10782,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx.cb.local_get(l_ret);
 	}
 
+	/// Check if `__rw_new_function` returned an error string (`TAG_HI_STR`) or
+	/// `VAL_UNDEF`; if so, construct a `SyntaxError` and unwind.
+	pub(super) fn emit_check_new_function_exc(&mut self, ctx: &mut EmitCtx) {
+		let l_ret = ctx.cb.add_local(T_I64);
+		ctx.cb.local_set(l_ret);
+		ctx.cb
+			.local_get(l_ret)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_STR as i32)
+			.op(OP_I32_EQ)
+			.local_get(l_ret)
+			.i64_const(VAL_UNDEF)
+			.op(OP_I64_EQ)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		ctx.block_depth += 1;
+		ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+		ctx.cb
+			.i32_const(HDR_EXC_VAL)
+			.i32_const(BUILTIN_SLOT_SYNTAX_ERROR)
+			.local_get(l_ret)
+			.i64_const(VAL_UNDEF)
+			.call(self.stdlib.fn_new_error)
+			.i64_store(0);
+		ctx.cb.i32_const(HDR_EXC_LOC).i32_const(0).i32_store(0);
+		self.emit_exc_unwind(ctx);
+		ctx.block_depth -= 1;
+		ctx.cb.end();
+		ctx.cb.local_get(l_ret);
+	}
+
 	/// Unwind the active exception at `HDR_EXC_ACTIVE`/`HDR_EXC_VAL`/`HDR_EXC_LOC`.
 	/// Branches to the innermost in-function `try` target when present; otherwise
 	/// returns cleanly to a caller with an active `try` (`HDR_EXC_DEPTH > 0`) or
@@ -12245,7 +12275,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Ok(ExprRepr::BoxedI64)
 				}
 			}
-			Expression::ImportMeta(_) | Expression::NewTarget(_) => {
+			Expression::ImportMeta(_) => {
+				return Err("SyntaxError: Cannot use 'import.meta' outside a module".to_owned());
+			}
+			Expression::NewTarget(_) => {
 				ctx.cb.i64_const(VAL_UNDEF);
 				Ok(ExprRepr::BoxedI64)
 			}
@@ -14599,6 +14632,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_arr)
 				.i64_const(VAL_UNDEF)
 				.call(IMP_GLOBAL_CALL);
+			self.emit_check_new_function_exc(ctx);
 			return Ok(ExprRepr::BoxedI64);
 		}
 		if let Some("ArrayBuffer") = builtin_name {
@@ -15795,7 +15829,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 
 			// TypedArray / ArrayBuffer / Array: .subarray(begin, end)
-			if prop_name == "subarray" {
+			if prop_name == "subarray"
+				&& args.len() <= 2
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_recv = ctx.cb.add_local(T_I64);
 				let l_b = ctx.cb.add_local(T_I64);
 				let l_e = ctx.cb.add_local(T_I64);
@@ -15862,7 +15899,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 
 			// TypedArray / ArrayBuffer / Array: .slice(begin, end)
-			if prop_name == "slice" {
+			if prop_name == "slice"
+				&& args.len() <= 2
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_recv = ctx.cb.add_local(T_I64);
 				let l_b = ctx.cb.add_local(T_I64);
 				let l_e = ctx.cb.add_local(T_I64);
@@ -16500,7 +16540,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 
 			// TypedArray.prototype.set(source, offset) vs Map.prototype.set(k, v)
-			if prop_name == "set" && !args.is_empty() {
+			if prop_name == "set"
+				&& !args.is_empty()
+				&& args.len() <= 2
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_recv = ctx.cb.add_local(T_I64);
 				let l_a0 = ctx.cb.add_local(T_I64);
 				let l_a1 = ctx.cb.add_local(T_I64);
