@@ -1587,6 +1587,8 @@ function findDeclarationEnd(src: string, start: number): number {
 	return len;
 }
 
+const ESM_SCAN_WINDOW = 16384;
+
 /**
  * Transforms ES module syntax (`import`, `export`, `import.meta`, dynamic
  * `import()`) into an async function body that uses injected `exports`,
@@ -1600,27 +1602,48 @@ function transformEsmToAsyncBody(
 	const len = code.length;
 	// Fast path: if the source contains no relevant ESM keyword anywhere,
 	// return it untouched in O(n) native indexOf.
-	let nextImport = code.indexOf('import');
-	let nextExport = nestedOnly ? -1 : code.indexOf('export');
-	if (nextImport === -1 && nextExport === -1) {
+	const firstImport = code.indexOf('import');
+	const firstExport = nestedOnly ? -1 : code.indexOf('export');
+	if (firstImport === -1 && firstExport === -1) {
 		return code;
 	}
+	const lastImport = firstImport === -1 ? -1 : code.lastIndexOf('import');
+	const lastExport = firstExport === -1 ? -1 : code.lastIndexOf('export');
+	const lastKeyword = Math.max(lastImport, lastExport);
 	const chunks: string[] = [];
 	let flushStart = 0;
 	let i = 0;
 	let braceDepth = 0;
 	let tempCounter = 0;
 	const templateBraceStack: number[] = [];
-	// Rolling native `indexOf` structural scanner: jumps directly between
-	// `/`, `"`, `'`, `` ` ``, `{`, `}`, `import`, and `export` in O(tokens)
-	// with 100% UTF-16 code-unit fidelity (avoids RegExp UTF-8 byte-index drift
-	// on non-ASCII bundles and skips millions of charCodeAt iterations).
-	let nextSlash = code.indexOf('/');
-	let nextDQuote = code.indexOf('"');
-	let nextSQuote = code.indexOf("'");
-	let nextTick = code.indexOf('`');
-	let nextLBrace = code.indexOf('{');
-	let nextRBrace = code.indexOf('}');
+	// Windowed structural scanner: searches bounded 16 KB slices so engines
+	// with a single-slot UTF-8/UTF-16 string cursor never thrash back to byte 0
+	// on megabyte non-ASCII bundles (e.g. Excalidraw 2 MB, X.com 1.2 MB).
+	let winStart = -1;
+	let winStr = '';
+	let winEnd = 0;
+	let nextSlash = -1;
+	let nextDQuote = -1;
+	let nextSQuote = -1;
+	let nextTick = -1;
+	let nextLBrace = -1;
+	let nextRBrace = -1;
+	let winImport = -1;
+	let winExport = -1;
+
+	const loadWindow = (start: number): void => {
+		winStart = start;
+		winEnd = Math.min(len, start + ESM_SCAN_WINDOW);
+		winStr = code.slice(winStart, winEnd);
+		nextSlash = winStr.indexOf('/');
+		nextDQuote = winStr.indexOf('"');
+		nextSQuote = winStr.indexOf("'");
+		nextTick = winStr.indexOf('`');
+		nextLBrace = winStr.indexOf('{');
+		nextRBrace = winStr.indexOf('}');
+		winImport = winStr.indexOf('import');
+		winExport = nestedOnly ? -1 : winStr.indexOf('export');
+	};
 
 	const emitReplacement = (
 		replaceStart: number,
@@ -1636,36 +1659,52 @@ function transformEsmToAsyncBody(
 		flushStart = nextIndex;
 	};
 
-	while (i < len) {
-		// Early exit once no remaining `import` or `export` substring exists.
-		if (nextImport !== -1 && i > nextImport) {
-			nextImport = code.indexOf('import', i);
+	while (i <= lastKeyword) {
+		if (winStart === -1 || i < winStart || i >= winEnd - 5) {
+			loadWindow(i);
 		}
-		if (nextExport !== -1 && i > nextExport) {
-			nextExport = code.indexOf('export', i);
+		const rel = i - winStart;
+		if (nextSlash !== -1 && rel > nextSlash) {
+			nextSlash = winStr.indexOf('/', rel);
 		}
-		if (nextImport === -1 && nextExport === -1) {
-			break;
+		if (nextDQuote !== -1 && rel > nextDQuote) {
+			nextDQuote = winStr.indexOf('"', rel);
 		}
-		if (nextSlash !== -1 && i > nextSlash) nextSlash = code.indexOf('/', i);
-		if (nextDQuote !== -1 && i > nextDQuote) nextDQuote = code.indexOf('"', i);
-		if (nextSQuote !== -1 && i > nextSQuote) nextSQuote = code.indexOf("'", i);
-		if (nextTick !== -1 && i > nextTick) nextTick = code.indexOf('`', i);
-		if (nextLBrace !== -1 && i > nextLBrace) nextLBrace = code.indexOf('{', i);
-		if (nextRBrace !== -1 && i > nextRBrace) nextRBrace = code.indexOf('}', i);
+		if (nextSQuote !== -1 && rel > nextSQuote) {
+			nextSQuote = winStr.indexOf("'", rel);
+		}
+		if (nextTick !== -1 && rel > nextTick) {
+			nextTick = winStr.indexOf('`', rel);
+		}
+		if (nextLBrace !== -1 && rel > nextLBrace) {
+			nextLBrace = winStr.indexOf('{', rel);
+		}
+		if (nextRBrace !== -1 && rel > nextRBrace) {
+			nextRBrace = winStr.indexOf('}', rel);
+		}
+		if (winImport !== -1 && rel > winImport) {
+			winImport = winStr.indexOf('import', rel);
+		}
+		if (winExport !== -1 && rel > winExport) {
+			winExport = winStr.indexOf('export', rel);
+		}
 
-		let nextPos = len;
-		if (nextImport !== -1 && nextImport < nextPos) nextPos = nextImport;
-		if (nextExport !== -1 && nextExport < nextPos) nextPos = nextExport;
-		if (nextSlash !== -1 && nextSlash < nextPos) nextPos = nextSlash;
-		if (nextDQuote !== -1 && nextDQuote < nextPos) nextPos = nextDQuote;
-		if (nextSQuote !== -1 && nextSQuote < nextPos) nextPos = nextSQuote;
-		if (nextTick !== -1 && nextTick < nextPos) nextPos = nextTick;
-		if (nextLBrace !== -1 && nextLBrace < nextPos) nextPos = nextLBrace;
-		if (nextRBrace !== -1 && nextRBrace < nextPos) nextPos = nextRBrace;
-		if (nextPos >= len) break;
-		i = nextPos;
-		const c = code.charCodeAt(i);
+		let nextRel = winStr.length;
+		if (winImport !== -1 && winImport < nextRel) nextRel = winImport;
+		if (winExport !== -1 && winExport < nextRel) nextRel = winExport;
+		if (nextSlash !== -1 && nextSlash < nextRel) nextRel = nextSlash;
+		if (nextDQuote !== -1 && nextDQuote < nextRel) nextRel = nextDQuote;
+		if (nextSQuote !== -1 && nextSQuote < nextRel) nextRel = nextSQuote;
+		if (nextTick !== -1 && nextTick < nextRel) nextRel = nextTick;
+		if (nextLBrace !== -1 && nextLBrace < nextRel) nextRel = nextLBrace;
+		if (nextRBrace !== -1 && nextRBrace < nextRel) nextRel = nextRBrace;
+		if (nextRel >= winStr.length) {
+			if (winEnd >= len) break;
+			i = winEnd - 5;
+			continue;
+		}
+		i = winStart + nextRel;
+		const c = winStr.charCodeAt(nextRel);
 
 		// Skip line / block comments and regex literals.
 		if (c === 47 /* '/' */) {
@@ -2086,50 +2125,89 @@ function transformEsmToAsyncBody(
 }
 
 function hasTopLevelEsmSyntax(code: string): boolean {
-	let nextImport = code.indexOf('import');
-	let nextExport = code.indexOf('export');
-	if (nextImport === -1 && nextExport === -1) {
+	const firstImport = code.indexOf('import');
+	const firstExport = code.indexOf('export');
+	if (firstImport === -1 && firstExport === -1) {
 		return false;
 	}
+	const lastImport = firstImport === -1 ? -1 : code.lastIndexOf('import');
+	const lastExport = firstExport === -1 ? -1 : code.lastIndexOf('export');
+	const lastKeyword = Math.max(lastImport, lastExport);
 	const len = code.length;
 	let i = 0;
 	let braceDepth = 0;
-	let nextSlash = code.indexOf('/');
-	let nextDQuote = code.indexOf('"');
-	let nextSQuote = code.indexOf("'");
-	let nextTick = code.indexOf('`');
-	let nextLBrace = code.indexOf('{');
-	let nextRBrace = code.indexOf('}');
+	let winStart = -1;
+	let winStr = '';
+	let winEnd = 0;
+	let nextSlash = -1;
+	let nextDQuote = -1;
+	let nextSQuote = -1;
+	let nextTick = -1;
+	let nextLBrace = -1;
+	let nextRBrace = -1;
+	let winImport = -1;
+	let winExport = -1;
 
-	while (i < len) {
-		if (nextImport !== -1 && i > nextImport) {
-			nextImport = code.indexOf('import', i);
-		}
-		if (nextExport !== -1 && i > nextExport) {
-			nextExport = code.indexOf('export', i);
-		}
-		if (nextImport === -1 && nextExport === -1) {
-			return false;
-		}
-		if (nextSlash !== -1 && i > nextSlash) nextSlash = code.indexOf('/', i);
-		if (nextDQuote !== -1 && i > nextDQuote) nextDQuote = code.indexOf('"', i);
-		if (nextSQuote !== -1 && i > nextSQuote) nextSQuote = code.indexOf("'", i);
-		if (nextTick !== -1 && i > nextTick) nextTick = code.indexOf('`', i);
-		if (nextLBrace !== -1 && i > nextLBrace) nextLBrace = code.indexOf('{', i);
-		if (nextRBrace !== -1 && i > nextRBrace) nextRBrace = code.indexOf('}', i);
+	const loadWindow = (start: number): void => {
+		winStart = start;
+		winEnd = Math.min(len, start + ESM_SCAN_WINDOW);
+		winStr = code.slice(winStart, winEnd);
+		nextSlash = winStr.indexOf('/');
+		nextDQuote = winStr.indexOf('"');
+		nextSQuote = winStr.indexOf("'");
+		nextTick = winStr.indexOf('`');
+		nextLBrace = winStr.indexOf('{');
+		nextRBrace = winStr.indexOf('}');
+		winImport = winStr.indexOf('import');
+		winExport = winStr.indexOf('export');
+	};
 
-		let nextPos = len;
-		if (nextImport !== -1 && nextImport < nextPos) nextPos = nextImport;
-		if (nextExport !== -1 && nextExport < nextPos) nextPos = nextExport;
-		if (nextSlash !== -1 && nextSlash < nextPos) nextPos = nextSlash;
-		if (nextDQuote !== -1 && nextDQuote < nextPos) nextPos = nextDQuote;
-		if (nextSQuote !== -1 && nextSQuote < nextPos) nextPos = nextSQuote;
-		if (nextTick !== -1 && nextTick < nextPos) nextPos = nextTick;
-		if (nextLBrace !== -1 && nextLBrace < nextPos) nextPos = nextLBrace;
-		if (nextRBrace !== -1 && nextRBrace < nextPos) nextPos = nextRBrace;
-		if (nextPos >= len) return false;
-		i = nextPos;
-		const c = code.charCodeAt(i);
+	while (i <= lastKeyword) {
+		if (winStart === -1 || i < winStart || i >= winEnd - 5) {
+			loadWindow(i);
+		}
+		const rel = i - winStart;
+		if (nextSlash !== -1 && rel > nextSlash) {
+			nextSlash = winStr.indexOf('/', rel);
+		}
+		if (nextDQuote !== -1 && rel > nextDQuote) {
+			nextDQuote = winStr.indexOf('"', rel);
+		}
+		if (nextSQuote !== -1 && rel > nextSQuote) {
+			nextSQuote = winStr.indexOf("'", rel);
+		}
+		if (nextTick !== -1 && rel > nextTick) {
+			nextTick = winStr.indexOf('`', rel);
+		}
+		if (nextLBrace !== -1 && rel > nextLBrace) {
+			nextLBrace = winStr.indexOf('{', rel);
+		}
+		if (nextRBrace !== -1 && rel > nextRBrace) {
+			nextRBrace = winStr.indexOf('}', rel);
+		}
+		if (winImport !== -1 && rel > winImport) {
+			winImport = winStr.indexOf('import', rel);
+		}
+		if (winExport !== -1 && rel > winExport) {
+			winExport = winStr.indexOf('export', rel);
+		}
+
+		let nextRel = winStr.length;
+		if (winImport !== -1 && winImport < nextRel) nextRel = winImport;
+		if (winExport !== -1 && winExport < nextRel) nextRel = winExport;
+		if (nextSlash !== -1 && nextSlash < nextRel) nextRel = nextSlash;
+		if (nextDQuote !== -1 && nextDQuote < nextRel) nextRel = nextDQuote;
+		if (nextSQuote !== -1 && nextSQuote < nextRel) nextRel = nextSQuote;
+		if (nextTick !== -1 && nextTick < nextRel) nextRel = nextTick;
+		if (nextLBrace !== -1 && nextLBrace < nextRel) nextRel = nextLBrace;
+		if (nextRBrace !== -1 && nextRBrace < nextRel) nextRel = nextRBrace;
+		if (nextRel >= winStr.length) {
+			if (winEnd >= len) return false;
+			i = winEnd - 5;
+			continue;
+		}
+		i = winStart + nextRel;
+		const c = winStr.charCodeAt(nextRel);
 		if (c === 47 /* '/' */) {
 			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
 			if (c1 === 47 /* '/' */) {
