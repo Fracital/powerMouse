@@ -20,9 +20,9 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use wasmtime::{
-	Config, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Memory, MemoryType,
-	Module, Mutability, OptLevel, Ref, Store, StoreLimits, StoreLimitsBuilder, Table, TableType,
-	Trap, Val, ValType,
+	AsContext, AsContextMut, Config, Engine, Extern, ExternRef, ExternType, Func, Global, GlobalType,
+	Instance, Memory, MemoryType, Module, Mutability, OptLevel, Ref, RefType, RootScope, Rooted,
+	Store, StoreLimits, StoreLimitsBuilder, Table, TableType, Trap, Val, ValType,
 };
 
 use crate::Js2wasmSession;
@@ -97,6 +97,20 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 	}
 
 	const __wasm_imp_list = [null];
+	const __wasm_ext_list = [null, undefined, true, false];
+	function __wasm_ext_box(v) {
+		if (v === null) return 0;
+		if (v === undefined) return 1;
+		if (v === true) return 2;
+		if (v === false) return 3;
+		const id = __wasm_ext_list.length;
+		__wasm_ext_list.push(v);
+		return id;
+	}
+	function __wasm_ext_unbox(id) {
+		if (!id || id < 0 || id >= __wasm_ext_list.length) return null;
+		return __wasm_ext_list[id];
+	}
 	const __wasm_mem_objs = [];
 	function syncWasmMemories() {
 		for (let i = 0; i < __wasm_mem_objs.length; i = i + 1) {
@@ -108,9 +122,27 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			}
 		}
 	}
-	globalThis.__wasm_dispatch_import = function(cbId, a0, a1, a2, a3, a4) {
+	globalThis.__wasm_dispatch_import = function(cbId, ptypes, rtype, a0, a1, a2, a3, a4, a5, a6, a7) {
 		const fn = __wasm_imp_list[cbId];
-		return fn(a0, a1, a2, a3, a4);
+		const raw = [a0, a1, a2, a3, a4, a5, a6, a7];
+		const n = ptypes ? ptypes.length : 0;
+		for (let i = 0; i < n; i = i + 1) {
+			if (ptypes.charAt(i) === "e") {
+				raw[i] = __wasm_ext_unbox(raw[i]);
+			}
+		}
+		let res;
+		if (n === 0) res = fn();
+		else if (n === 1) res = fn(raw[0]);
+		else if (n === 2) res = fn(raw[0], raw[1]);
+		else if (n === 3) res = fn(raw[0], raw[1], raw[2]);
+		else if (n === 4) res = fn(raw[0], raw[1], raw[2], raw[3]);
+		else if (n === 5) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4]);
+		else if (n === 6) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]);
+		else if (n === 7) res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]);
+		else res = fn(raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
+		if (rtype === "e") return __wasm_ext_box(res);
+		return res;
 	};
 	globalThis.__rw_lower_compartment_wasm = function(modId, code, allowSloppy) {
 		return __wasm_lower_compartment(modId * 2 + (allowSloppy ? 1 : 0), code);
@@ -160,10 +192,13 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			const line = lines[i];
 			if (!line) continue;
 			const parts = line.split("\t");
+			const ptypes = parts[2] || "";
 			out.push({
 				name: parts[0],
 				kind: parts[1],
-				params: Number(parts[2])
+				params: ptypes.length,
+				paramTypes: ptypes,
+				retType: parts[3] || ""
 			});
 		}
 		return out;
@@ -225,31 +260,41 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		};
 	}
 
-	function WasmTable(descOrId, isExisting) {
+	function WasmTable(descOrId, isExisting, elemKind) {
 		let tblId = 0;
+		let isExt = false;
 		if (isExisting === true) {
 			tblId = descOrId;
+			isExt = elemKind === "e";
 		} else {
+			const elem = descOrId && descOrId.element ? String(descOrId.element) : "funcref";
+			isExt = elem === "externref";
 			const initLen = descOrId && typeof descOrId.initial === "number" ? descOrId.initial : 0;
 			const hasMax = descOrId && typeof descOrId.maximum === "number";
 			const maxLen = hasMax ? descOrId.maximum : -1;
-			tblId = __wasm_table_new(initLen, maxLen);
+			tblId = __wasm_table_new(JSON.stringify([elem, initLen, maxLen]));
 			if (tblId < 0) throwLastWasmError();
 		}
 		this.__wasm_table_id = tblId;
+		this.__wasm_table_is_extern = isExt;
 		this.length = __wasm_table_size(tblId);
 		const selfTbl = this;
-		this.grow = function(delta) {
-			const prev = __wasm_table_grow(tblId, delta);
+		this.grow = function(delta, initVal) {
+			const initHandle = isExt ? __wasm_ext_box(initVal) : 0;
+			const prev = __wasm_table_grow(tblId, JSON.stringify([delta, initHandle]));
 			if (prev < 0) throwLastWasmError();
 			selfTbl.length = __wasm_table_size(tblId);
 			return prev;
 		};
 		this.get = function(idx) {
-			return __wasm_table_get(tblId, idx);
+			const h = __wasm_table_get(tblId, idx);
+			if (h < 0) throwLastWasmError();
+			return isExt ? __wasm_ext_unbox(h) : null;
 		};
 		this.set = function(idx, val) {
-			__wasm_table_set(tblId, idx, val);
+			const h = isExt ? __wasm_ext_box(val) : 0;
+			__wasm_table_set(tblId, JSON.stringify([idx, h]));
+			throwLastWasmError();
 		};
 	}
 
@@ -287,30 +332,27 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		return [];
 	};
 
-	function makeExportFn(instId, name, arity) {
+	function makeExportFn(instId, name, paramTypes, retType) {
+		const ptypes = paramTypes || "";
+		const arity = ptypes.length;
+		const retExt = retType === "e";
 		function invoke(payload) {
 			const r = __wasm_call_export(payload);
 			throwLastWasmError();
 			syncWasmMemories();
-			return r;
+			return retExt ? __wasm_ext_unbox(r) : r;
 		}
 		if (arity === 0) {
 			return function() { return invoke(JSON.stringify([instId, name])); };
 		}
-		if (arity === 1) {
-			return function(a0) { return invoke(JSON.stringify([instId, name, a0])); };
-		}
-		if (arity === 2) {
-			return function(a0, a1) { return invoke(JSON.stringify([instId, name, a0, a1])); };
-		}
-		if (arity === 3) {
-			return function(a0, a1, a2) { return invoke(JSON.stringify([instId, name, a0, a1, a2])); };
-		}
-		if (arity === 4) {
-			return function(a0, a1, a2, a3) { return invoke(JSON.stringify([instId, name, a0, a1, a2, a3])); };
-		}
-		return function(a0, a1, a2, a3, a4, a5) {
-			return invoke(JSON.stringify([instId, name, a0, a1, a2, a3, a4, a5]));
+		return function(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
+			const raw = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9];
+			const args = [instId, name];
+			for (let i = 0; i < arity; i = i + 1) {
+				const v = i < raw.length ? raw[i] : undefined;
+				args.push(ptypes.charAt(i) === "e" ? __wasm_ext_box(v) : v);
+			}
+			return invoke(JSON.stringify(args));
 		};
 	}
 
@@ -358,13 +400,13 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		for (let i = 0; i < exps.length; i = i + 1) {
 			const ex = exps[i];
 			if (ex.kind === "function") {
-				exportObj[ex.name] = makeExportFn(instId, ex.name, ex.params);
+				exportObj[ex.name] = makeExportFn(instId, ex.name, ex.paramTypes, ex.retType);
 			} else if (ex.kind === "memory") {
 				const memId = __wasm_instance_export_memory(instId, ex.name);
 				exportObj[ex.name] = new WasmMemory(memId, true);
 			} else if (ex.kind === "table") {
 				const tblId = __wasm_instance_export_table(instId, ex.name);
-				exportObj[ex.name] = new WasmTable(tblId, true);
+				exportObj[ex.name] = new WasmTable(tblId, true, ex.paramTypes);
 			} else if (ex.kind === "global") {
 				const glbId = __wasm_instance_export_global(instId, ex.name);
 				exportObj[ex.name] = new WasmGlobal(glbId, "__existing__");
@@ -665,7 +707,7 @@ impl WasmRuntime {
 		result
 	}
 
-	/// Return tab-separated lines `name\tkind\tparams` for a compiled module's exports.
+	/// Return tab-separated lines `name\tkind\tparamTypes\tretType` for a compiled module's exports.
 	pub fn module_exports_tsv(&self, mod_id: usize) -> Result<String, String> {
 		let module = self
 			.modules
@@ -673,14 +715,28 @@ impl WasmRuntime {
 			.ok_or("invalid module id")?;
 		let mut lines = Vec::new();
 		for exp in module.exports() {
-			let (kind, params) = match exp.ty() {
-				ExternType::Func(ft) => ("function", ft.params().len()),
-				ExternType::Memory(_) => ("memory", 0),
-				ExternType::Table(_) => ("table", 0),
-				ExternType::Global(_) => ("global", 0),
-				ExternType::Tag(_) => ("tag", 0),
-			};
-			lines.push(format!("{}\t{kind}\t{params}", exp.name()));
+			match exp.ty() {
+				ExternType::Func(ft) => {
+					let ptypes: String = ft.params().map(|vt| val_type_code(&vt)).collect();
+					let rtype: String = ft
+						.results()
+						.next()
+						.map(|vt| val_type_code(&vt).to_string())
+						.unwrap_or_default();
+					lines.push(format!("{}\tfunction\t{ptypes}\t{rtype}", exp.name()));
+				}
+				ExternType::Memory(_) => lines.push(format!("{}\tmemory\t\t", exp.name())),
+				ExternType::Table(tt) => {
+					let elem = if tt.element().heap_type().is_extern() {
+						"e"
+					} else {
+						"u"
+					};
+					lines.push(format!("{}\ttable\t{elem}\t", exp.name()));
+				}
+				ExternType::Global(_) => lines.push(format!("{}\tglobal\t\t", exp.name())),
+				ExternType::Tag(_) => lines.push(format!("{}\ttag\t\t", exp.name())),
+			}
 		}
 		Ok(lines.join("\n"))
 	}
@@ -722,11 +778,20 @@ impl WasmRuntime {
 		mem.grow(&mut self.store, delta).map_err(|e| format!("{e}"))
 	}
 
-	/// Allocate a standalone `WebAssembly.Table` (funcref) subject to `StoreLimits`.
-	pub fn table_new(&mut self, initial: u32, maximum: Option<u32>) -> Result<usize, String> {
-		let ty =
-			TableType::new(wasmtime::RefType::FUNCREF, initial, maximum).map_err(|e| format!("{e}"))?;
-		let tbl = Table::new(&mut self.store, ty, Ref::Func(None)).map_err(|e| format!("{e}"))?;
+	/// Allocate a standalone `WebAssembly.Table` (`funcref` or `externref`) subject to `StoreLimits`.
+	pub fn table_new(
+		&mut self,
+		element: &str,
+		initial: u32,
+		maximum: Option<u32>,
+	) -> Result<usize, String> {
+		let (ref_ty, init_val) = match element {
+			"externref" => (RefType::EXTERNREF, Ref::Extern(None)),
+			"anyfunc" | "funcref" => (RefType::FUNCREF, Ref::Func(None)),
+			other => return Err(format!("unsupported table element type '{other}'")),
+		};
+		let ty = TableType::new(ref_ty, initial, maximum).map_err(|e| format!("{e}"))?;
+		let tbl = Table::new(&mut self.store, ty, init_val).map_err(|e| format!("{e}"))?;
 		self.tables.push(tbl);
 		Ok(self.tables.len())
 	}
@@ -739,13 +804,54 @@ impl WasmRuntime {
 		Ok(tbl.size(&self.store))
 	}
 
-	pub fn table_grow(&mut self, table_id: usize, delta: u64) -> Result<u64, String> {
+	pub fn table_grow(
+		&mut self,
+		table_id: usize,
+		delta: u64,
+		init_handle: Option<u32>,
+	) -> Result<u64, String> {
 		let tbl = *self
 			.tables
 			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
 			.ok_or("invalid table id")?;
-		tbl.grow(&mut self.store, delta, Ref::Func(None))
+		let is_extern = tbl.ty(&self.store).element().heap_type().is_extern();
+		let mut scope = RootScope::new(&mut self.store);
+		let init_ref = if is_extern {
+			let h = init_handle.unwrap_or(1);
+			Ref::Extern(make_extern_ref(&mut scope, h)?)
+		} else {
+			Ref::Func(None)
+		};
+		tbl.grow(&mut scope, delta, init_ref)
 			.map_err(|e| format!("{e}"))
+	}
+
+	pub fn table_get(&mut self, table_id: usize, index: u64) -> Result<u32, String> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
+			.ok_or("invalid table id")?;
+		let mut scope = RootScope::new(&mut self.store);
+		match tbl.get(&mut scope, index) {
+			Some(Ref::Extern(opt)) => Ok(extern_handle_from_ref(&scope, &opt)),
+			Some(_) => Ok(0),
+			None => Err(format!("table index {index} out of bounds")),
+		}
+	}
+
+	pub fn table_set(&mut self, table_id: usize, index: u64, handle: u32) -> Result<(), String> {
+		let tbl = *self
+			.tables
+			.get(table_id.checked_sub(1).ok_or("invalid table id")?)
+			.ok_or("invalid table id")?;
+		let is_extern = tbl.ty(&self.store).element().heap_type().is_extern();
+		let mut scope = RootScope::new(&mut self.store);
+		let val = if is_extern {
+			Ref::Extern(make_extern_ref(&mut scope, handle)?)
+		} else {
+			Ref::Func(None)
+		};
+		tbl.set(&mut scope, index, val).map_err(|e| format!("{e}"))
 	}
 
 	/// Allocate a standalone `WebAssembly.Global`.
@@ -828,18 +934,31 @@ impl WasmRuntime {
 						));
 					}
 					let cb_id = *id_or_val as u64;
+					let param_types_str: String = ft.params().map(|vt| val_type_code(&vt)).collect();
+					let ret_type_str: String = ft
+						.results()
+						.next()
+						.map(|vt| val_type_code(&vt).to_string())
+						.unwrap_or_default();
 					let result_types: Vec<ValType> = ft.results().collect();
-					let func = Func::new(&mut self.store, ft, move |_caller, params, results| {
+					let func = Func::new(&mut self.store, ft, move |mut caller, params, results| {
 						let sess_ptr = ACTIVE_WASM_SESSION.get();
 						if sess_ptr.is_null() {
 							return Err(wasmtime::Error::msg(
 								"no active Js2wasmSession for Wasm host import",
 							));
 						}
-						let mut arg_strs = Vec::with_capacity(params.len() + 1);
+						let mut arg_strs = Vec::with_capacity(params.len() + 3);
 						arg_strs.push(cb_id.to_string());
+						arg_strs.push(format!("\"{param_types_str}\""));
+						arg_strs.push(format!("\"{ret_type_str}\""));
 						for p in params {
-							arg_strs.push(wasm_val_to_json(p));
+							match p {
+								Val::ExternRef(opt) => {
+									arg_strs.push(extern_handle_from_ref(&caller, opt).to_string());
+								}
+								_ => arg_strs.push(wasm_val_to_json(p)),
+							}
 						}
 						let args_json = format!("[{}]", arg_strs.join(","));
 						let ret_json = unsafe {
@@ -848,7 +967,9 @@ impl WasmRuntime {
 						}
 						.map_err(wasmtime::Error::msg)?;
 						if !results.is_empty() && !result_types.is_empty() {
-							results[0] = json_to_wasm_val(&ret_json, &result_types[0]);
+							results[0] =
+								json_to_wasm_val_in_store(&mut caller, &ret_json, &result_types[0])
+									.map_err(wasmtime::Error::msg)?;
 						}
 						Ok(())
 					});
@@ -1067,12 +1188,6 @@ impl WasmRuntime {
 			})?;
 
 		let ft = func.ty(&self.store);
-		let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
-		for (idx, vt) in ft.params().enumerate() {
-			let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
-			params.push(json_to_wasm_val(raw, &vt));
-		}
-		let mut results: Vec<Val> = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
 
 		// Refuel on top-level calls so multi-module workloads (vdomCore, scopedCss,
 		// lowerer) do not exhaust a one-shot session counter; nested re-entrant calls
@@ -1084,36 +1199,53 @@ impl WasmRuntime {
 
 		unsafe { self.sync_js_buffers_to_wasm(vmctx, inst_id) };
 
-		let call_res = func.call(&mut self.store, &params, &mut results);
+		let call_out: Result<Option<f64>, wasmtime::Error> = {
+			let mut scope = RootScope::new(&mut self.store);
+			let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
+			for (idx, vt) in ft.params().enumerate() {
+				let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
+				let v = json_to_wasm_val_in_store(&mut scope, raw, &vt)
+					.map_err(|e| ("RuntimeError".to_owned(), e))?;
+				params.push(v);
+			}
+			let mut results: Vec<Val> = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
+			func.call(&mut scope, &params, &mut results).map(|()| {
+				results.first().map(|v| match v {
+					Val::ExternRef(opt) => extern_handle_from_ref(&scope, opt) as f64,
+					other => wasm_val_to_f64(other),
+				})
+			})
+		};
 
 		unsafe { self.sync_wasm_to_js_buffers(vmctx, inst_id) };
 		self.call_depth -= 1;
 
-		if let Err(err) = call_res {
-			if let Some(trap) = err.downcast_ref::<Trap>() {
-				let (name, msg) = match trap {
-					Trap::OutOfFuel => (
-						"RuntimeError".to_owned(),
-						format!("wasm trap: all fuel consumed by WebAssembly (inst={inst_id} export={export_name})"),
-					),
-					Trap::Interrupt => (
-						"TerminationError".to_owned(),
-						format!("wasm trap: execution interrupted by epoch deadline (inst={inst_id} export={export_name})"),
-					),
-					other => (
-						"RuntimeError".to_owned(),
-						format!("wasm trap: {other} (inst={inst_id} export={export_name})"),
-					),
-				};
-				return Err((name, msg));
+		match call_out {
+			Ok(v) => Ok(v),
+			Err(err) => {
+				if let Some(trap) = err.downcast_ref::<Trap>() {
+					let (name, msg) = match trap {
+						Trap::OutOfFuel => (
+							"RuntimeError".to_owned(),
+							format!("wasm trap: all fuel consumed by WebAssembly (inst={inst_id} export={export_name})"),
+						),
+						Trap::Interrupt => (
+							"TerminationError".to_owned(),
+							format!("wasm trap: execution interrupted by epoch deadline (inst={inst_id} export={export_name})"),
+						),
+						other => (
+							"RuntimeError".to_owned(),
+							format!("wasm trap: {other} (inst={inst_id} export={export_name})"),
+						),
+					};
+					return Err((name, msg));
+				}
+				Err((
+					"RuntimeError".to_owned(),
+					format!("{err} (inst={inst_id} export={export_name})"),
+				))
 			}
-			return Err((
-				"RuntimeError".to_owned(),
-				format!("{err} (inst={inst_id} export={export_name})"),
-			));
 		}
-
-		Ok(results.first().map(wasm_val_to_f64))
 	}
 }
 
@@ -1296,14 +1428,38 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			Some(f64::to_bits(sz as f64) as i64)
 		}
 		"__wasm_table_new" => {
-			let init_len = f64::from_bits(arg0 as u64) as u32;
-			let max_raw = f64::from_bits(arg1 as u64);
-			let max_len = if max_raw >= 0.0 && max_raw.is_finite() {
-				Some(max_raw as u32)
+			let (elem, init_len, max_len) = if ((arg0 as u64) >> 32) as u32 == TAG_HI_STR {
+				let raw = unsafe { format_js_val(vmctx, arg0) };
+				let elems = parse_json_array_elements(&raw).unwrap_or_default();
+				let e = elems
+					.first()
+					.map(|s| unquote_json(s))
+					.unwrap_or_else(|| "funcref".to_owned());
+				let init = elems
+					.get(1)
+					.and_then(|s| s.trim().parse::<f64>().ok())
+					.unwrap_or(0.0) as u32;
+				let max_raw = elems
+					.get(2)
+					.and_then(|s| s.trim().parse::<f64>().ok())
+					.unwrap_or(-1.0);
+				let max = if max_raw >= 0.0 && max_raw.is_finite() {
+					Some(max_raw as u32)
+				} else {
+					None
+				};
+				(e, init, max)
 			} else {
-				None
+				let init = f64::from_bits(arg0 as u64) as u32;
+				let max_raw = f64::from_bits(arg1 as u64);
+				let max = if max_raw >= 0.0 && max_raw.is_finite() {
+					Some(max_raw as u32)
+				} else {
+					None
+				};
+				("funcref".to_owned(), init, max)
 			};
-			match rt.table_new(init_len, max_len) {
+			match rt.table_new(&elem, init_len, max_len) {
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
 				Err(e) => {
 					rt.set_last_error("RangeError", &e);
@@ -1323,8 +1479,22 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 		}
 		"__wasm_table_grow" => {
 			let tbl_id = f64::from_bits(arg0 as u64) as usize;
-			let delta = f64::from_bits(arg1 as u64) as u64;
-			match rt.table_grow(tbl_id, delta) {
+			let (delta, init_handle) = if ((arg1 as u64) >> 32) as u32 == TAG_HI_STR {
+				let raw = unsafe { format_js_val(vmctx, arg1) };
+				let elems = parse_json_array_elements(&raw).unwrap_or_default();
+				let d = elems
+					.first()
+					.and_then(|s| s.trim().parse::<f64>().ok())
+					.unwrap_or(0.0) as u64;
+				let h = elems
+					.get(1)
+					.and_then(|s| s.trim().parse::<f64>().ok())
+					.map(|v| v as u32);
+				(d, h)
+			} else {
+				(f64::from_bits(arg1 as u64) as u64, None)
+			};
+			match rt.table_grow(tbl_id, delta, init_handle) {
 				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
 				Err(e) => {
 					rt.set_last_error("RangeError", &e);
@@ -1332,7 +1502,34 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 				}
 			}
 		}
-		"__wasm_table_get" | "__wasm_table_set" => Some(VAL_UNDEF),
+		"__wasm_table_get" => {
+			let tbl_id = f64::from_bits(arg0 as u64) as usize;
+			let idx = f64::from_bits(arg1 as u64) as u64;
+			match rt.table_get(tbl_id, idx) {
+				Ok(handle) => Some(f64::to_bits(handle as f64) as i64),
+				Err(e) => {
+					rt.set_last_error("RangeError", &e);
+					Some(f64::to_bits(-1.0) as i64)
+				}
+			}
+		}
+		"__wasm_table_set" => {
+			let tbl_id = f64::from_bits(arg0 as u64) as usize;
+			let raw = unsafe { format_js_val(vmctx, arg1) };
+			let elems = parse_json_array_elements(&raw).unwrap_or_default();
+			let idx = elems
+				.first()
+				.and_then(|s| s.trim().parse::<f64>().ok())
+				.unwrap_or(0.0) as u64;
+			let handle = elems
+				.get(1)
+				.and_then(|s| s.trim().parse::<f64>().ok())
+				.unwrap_or(0.0) as u32;
+			if let Err(e) = rt.table_set(tbl_id, idx, handle) {
+				rt.set_last_error("RangeError", &e);
+			}
+			Some(VAL_UNDEF)
+		}
 		"__wasm_global_new" => {
 			let raw = unsafe { format_js_val(vmctx, arg0) };
 			let elems = parse_json_array_elements(&raw).unwrap_or_default();
@@ -1573,12 +1770,52 @@ fn unquote_json(s: &str) -> String {
 	}
 }
 
+fn val_type_code(vt: &ValType) -> char {
+	match vt {
+		ValType::I32 => 'i',
+		ValType::I64 => 'j',
+		ValType::F32 => 'f',
+		ValType::F64 => 'd',
+		ValType::Ref(rt) if rt.heap_type().is_extern() => 'e',
+		ValType::Ref(rt) if rt.heap_type().is_func() => 'u',
+		_ => 'i',
+	}
+}
+
+fn extern_handle_from_ref(store: impl AsContext, r: &Option<Rooted<ExternRef>>) -> u32 {
+	match r {
+		None => 0,
+		Some(ext) => ext
+			.data(store.as_context())
+			.ok()
+			.flatten()
+			.and_then(|any| any.downcast_ref::<u32>().copied())
+			.unwrap_or(0),
+	}
+}
+
+fn make_extern_ref(
+	store: impl AsContextMut,
+	handle: u32,
+) -> Result<Option<Rooted<ExternRef>>, String> {
+	if handle == 0 {
+		Ok(None)
+	} else {
+		ExternRef::new(store, handle)
+			.map(Some)
+			.map_err(|e| format!("{e}"))
+	}
+}
+
 fn zero_wasm_val(vt: &ValType) -> Val {
 	match vt {
 		ValType::I32 => Val::I32(0),
 		ValType::I64 => Val::I64(0),
 		ValType::F32 => Val::F32(0),
 		ValType::F64 => Val::F64(0),
+		ValType::Ref(rt) if rt.heap_type().is_extern() => Val::ExternRef(None),
+		ValType::Ref(rt) if rt.heap_type().is_func() => Val::FuncRef(None),
+		ValType::Ref(_) => Val::AnyRef(None),
 		_ => Val::I32(0),
 	}
 }
@@ -1589,13 +1826,35 @@ fn f64_to_wasm_val(v: f64, vt: &ValType) -> Val {
 		ValType::I64 => Val::I64(v as i64),
 		ValType::F32 => Val::F32((v as f32).to_bits()),
 		ValType::F64 => Val::F64(v.to_bits()),
+		ValType::Ref(rt) if rt.heap_type().is_extern() => Val::ExternRef(None),
+		ValType::Ref(rt) if rt.heap_type().is_func() => Val::FuncRef(None),
+		ValType::Ref(_) => Val::AnyRef(None),
 		_ => Val::I32(v as i32),
 	}
 }
 
-fn json_to_wasm_val(raw: &str, vt: &ValType) -> Val {
-	let n = raw.trim().parse::<f64>().unwrap_or(0.0);
-	f64_to_wasm_val(n, vt)
+fn json_to_wasm_val_in_store(
+	store: impl AsContextMut,
+	raw: &str,
+	vt: &ValType,
+) -> Result<Val, String> {
+	let trimmed = raw.trim();
+	match vt {
+		ValType::Ref(rt) if rt.heap_type().is_extern() => {
+			let handle = trimmed.parse::<f64>().unwrap_or(0.0) as u32;
+			Ok(Val::ExternRef(make_extern_ref(store, handle)?))
+		}
+		ValType::Ref(rt) if rt.heap_type().is_func() => Ok(Val::FuncRef(None)),
+		ValType::Ref(_) => Ok(Val::AnyRef(None)),
+		_ => {
+			let n = match trimmed {
+				"true" => 1.0,
+				"false" => 0.0,
+				other => other.parse::<f64>().unwrap_or(0.0),
+			};
+			Ok(f64_to_wasm_val(n, vt))
+		}
+	}
 }
 
 fn wasm_val_to_f64(v: &Val) -> f64 {
@@ -1942,6 +2201,108 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["65536|131072|65544|173|42|99|true|true"]
+		);
+	}
+
+	#[test]
+	fn wasm_guest_externref_table_and_callback_roundtrip() {
+		// Hand-crafted wasm-bindgen-style reference-types module:
+		// (module
+		//   (type $t0 (func (param externref i32) (result externref)))
+		//   (type $t1 (func (param externref) (result externref)))
+		//   (import "env" "invoke_cb" (func $invoke_cb (type $t0)))
+		//   (table (export "__wbindgen_export_0") 4 externref)
+		//   (func (export "installLogCallback") (type $t1) (param externref) (result externref)
+		//     i32.const 4 local.get 0 table.set 0
+		//     i32.const 4 table.get 0 i32.const 42 call 0))
+		let bytes: Vec<u8> = vec![
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+			// Type section (id 1): 2 types
+			0x01, 0x0c, 0x02,
+			0x60, 0x02, 0x6f, 0x7f, 0x01, 0x6f,
+			0x60, 0x01, 0x6f, 0x01, 0x6f,
+			// Import section (id 2): env.invoke_cb -> func type 0
+			0x02, 0x11, 0x01,
+			0x03, b'e', b'n', b'v',
+			0x09, b'i', b'n', b'v', b'o', b'k', b'e', b'_', b'c', b'b',
+			0x00, 0x00,
+			// Function section (id 3): 1 func of type 1
+			0x03, 0x02, 0x01, 0x01,
+			// Table section (id 4): 1 table, externref (0x6f), min=4
+			0x04, 0x04, 0x01, 0x6f, 0x00, 0x04,
+			// Export section (id 7): __wbindgen_export_0 (table 0), installLogCallback (func 1)
+			0x07, 0x2c, 0x02,
+			0x13, b'_', b'_', b'w', b'b', b'i', b'n', b'd', b'g', b'e', b'n', b'_', b'e', b'x', b'p', b'o', b'r', b't', b'_', b'0', 0x01, 0x00,
+			0x12, b'i', b'n', b's', b't', b'a', b'l', b'l', b'L', b'o', b'g', b'C', b'a', b'l', b'l', b'b', b'a', b'c', b'k', 0x00, 0x01,
+			// Code section (id 10): 1 body (16 bytes)
+			0x0a, 0x12, 0x01,
+			0x10, 0x00,
+			0x41, 0x04,
+			0x20, 0x00,
+			0x26, 0x00,
+			0x41, 0x04,
+			0x25, 0x00,
+			0x41, 0x2a,
+			0x10, 0x00,
+			0x0b,
+		];
+
+		let js = format!(
+			r#"
+			const mod = new WebAssembly.Module({u8_lit});
+			const inst = new WebAssembly.Instance(mod, {{
+				env: {{
+					invoke_cb: function(cb, n) {{
+						return {{ msg: cb(n), doubled: n * 2 }};
+					}}
+				}}
+			}});
+			const tbl = inst.exports.__wbindgen_export_0;
+			const offset = tbl.grow(4);
+			tbl.set(offset + 0, undefined);
+			tbl.set(offset + 1, null);
+			tbl.set(offset + 2, true);
+			tbl.set(offset + 3, false);
+			const initUndef = tbl.get(offset + 0) === undefined;
+			const initNull = tbl.get(offset + 1) === null;
+			const initTrue = tbl.get(offset + 2) === true;
+			const initFalse = tbl.get(offset + 3) === false;
+
+			const cbFn = function(x) {{
+				return "log:" + x;
+			}};
+			const res = inst.exports.installLogCallback(cbFn);
+			const storedCbMatches = tbl.get(4) === cbFn;
+
+			const standalone = new WebAssembly.Table({{ element: "externref", initial: 1 }});
+			const prevLen = standalone.grow(2);
+			const marker = {{ tag: "ok" }};
+			standalone.set(1, marker);
+
+			console.log([
+				offset,
+				tbl.length,
+				initUndef,
+				initNull,
+				initTrue,
+				initFalse,
+				storedCbMatches,
+				res.msg,
+				res.doubled,
+				prevLen,
+				standalone.length,
+				standalone.get(1) === marker
+			].join("|"));
+			"#,
+			u8_lit = bytes_to_js_u8_literal(&bytes)
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "externref_roundtrip.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["4|8|true|true|true|true|true|log:42|84|1|3|true"]
 		);
 	}
 }
