@@ -266,6 +266,9 @@ impl HostState {
 	}
 }
 
+pub const TRAP_STACK_OVERFLOW: i32 = 5;
+pub const MAX_JIT_CALL_DEPTH: u32 = 2048;
+
 /// Fixed-layout context struct passed as hidden arg 0 to every JITted WASM function.
 #[repr(C)]
 pub struct VmContext {
@@ -273,6 +276,7 @@ pub struct VmContext {
 	pub mem_pages: u32,
 	pub mem_max_pages: u32,
 	pub table_len: u32,
+	pub call_depth: u32,
 	pub mem_ptr: *mut u8,
 	pub mem_len: usize,
 	pub table_ptr: *const *const u8,
@@ -282,6 +286,7 @@ pub struct VmContext {
 pub const OFF_TRAPPED: i32 = offset_of!(VmContext, trapped) as i32;
 pub const OFF_MEM_PAGES: i32 = offset_of!(VmContext, mem_pages) as i32;
 pub const OFF_TABLE_LEN: i32 = offset_of!(VmContext, table_len) as i32;
+pub const OFF_CALL_DEPTH: i32 = offset_of!(VmContext, call_depth) as i32;
 pub const OFF_MEM_PTR: i32 = offset_of!(VmContext, mem_ptr) as i32;
 pub const OFF_MEM_LEN: i32 = offset_of!(VmContext, mem_len) as i32;
 pub const OFF_TABLE_PTR: i32 = offset_of!(VmContext, table_ptr) as i32;
@@ -1253,6 +1258,10 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 			),
 			3 => ("RuntimeError".to_owned(), "invalid indirect call target".to_owned()),
 			4 => ("RuntimeError".to_owned(), "integer divide by zero".to_owned()),
+			TRAP_STACK_OVERFLOW => (
+				"RangeError".to_owned(),
+				"Maximum call stack size exceeded".to_owned(),
+			),
 			TRAP_TERMINATED => ("TerminationError".to_owned(), "execution terminated".to_owned()),
 			_ => ("RuntimeError".to_owned(), "wasm trap".to_owned()),
 		};

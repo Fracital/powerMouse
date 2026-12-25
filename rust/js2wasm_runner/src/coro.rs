@@ -617,7 +617,8 @@ impl TrapHandle {
 /// `HDR_EXC_*` (96..120), and `SHADOW_STACK` (128..512). Shared heap/allocator,
 /// global object, constructor cache, and Promise queues are NOT saved so all
 /// coroutines observe the same realm state.
-const SAVED_EXEC_SLOT_BYTES: usize = 4 + 8 + 24 + 384;
+const SAVED_EXEC_SLOT_BYTES: usize = 4 + 8 + 24 + 384 + 4;
+const SAVED_CALL_DEPTH_OFF: usize = 4 + 8 + 24 + 384;
 const SAVED_EXEC_RANGES: [(usize, usize, usize); 4] = [
 	(16, 4, 0),    // HDR_STACK_DEPTH
 	(24, 8, 4),    // HDR_THIS_VAL
@@ -630,6 +631,8 @@ unsafe fn snapshot_exec_slots(vmctx: *const VmContext, out: &mut [u8; SAVED_EXEC
 		return;
 	}
 	let ctx = unsafe { &*vmctx };
+	out[SAVED_CALL_DEPTH_OFF..SAVED_CALL_DEPTH_OFF + 4]
+		.copy_from_slice(&ctx.call_depth.to_le_bytes());
 	if ctx.mem_ptr.is_null() || ctx.mem_len < 512 {
 		return;
 	}
@@ -648,7 +651,10 @@ unsafe fn restore_exec_slots(vmctx: *mut VmContext, src: &[u8; SAVED_EXEC_SLOT_B
 	if vmctx.is_null() {
 		return;
 	}
-	let ctx = unsafe { &*vmctx };
+	let ctx = unsafe { &mut *vmctx };
+	let mut depth_bytes = [0u8; 4];
+	depth_bytes.copy_from_slice(&src[SAVED_CALL_DEPTH_OFF..SAVED_CALL_DEPTH_OFF + 4]);
+	ctx.call_depth = u32::from_le_bytes(depth_bytes);
 	if ctx.mem_ptr.is_null() || ctx.mem_len < 512 {
 		return;
 	}
@@ -1048,6 +1054,7 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 		mem_pages: initial_pages,
 		mem_max_pages: max_pages,
 		table_len,
+		call_depth: 0,
 		mem_ptr,
 		mem_len,
 		table_ptr,

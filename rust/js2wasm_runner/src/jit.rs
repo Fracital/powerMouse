@@ -12,12 +12,12 @@ use cranelift_module::{FuncId, Linkage, Module};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::runtime::{
-	HostState, JsError, OFF_MEM_LEN, OFF_MEM_PAGES, OFF_MEM_PTR, OFF_TABLE_LEN, OFF_TABLE_PTR,
-	OFF_TRAPPED, TRAP_TERMINATED, VmContext, host_global_call, host_global_get, host_global_set,
-	host_log, host_throw_error, host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el,
-	host_vdom_get_attr, host_vdom_get_by_id, host_vdom_get_text, host_vdom_set_attr,
-	host_vdom_set_text, rt_interp_closure, rt_lazy_compile, rt_memory_grow, rt_note_trap_frame,
-	rt_trap, rt_trap_oob,
+	HostState, JsError, MAX_JIT_CALL_DEPTH, OFF_CALL_DEPTH, OFF_MEM_LEN, OFF_MEM_PAGES,
+	OFF_MEM_PTR, OFF_TABLE_LEN, OFF_TABLE_PTR, OFF_TRAPPED, TRAP_STACK_OVERFLOW, TRAP_TERMINATED,
+	VmContext, host_global_call, host_global_get, host_global_set, host_log, host_throw_error,
+	host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el, host_vdom_get_attr,
+	host_vdom_get_by_id, host_vdom_get_text, host_vdom_set_attr, host_vdom_set_text,
+	rt_interp_closure, rt_lazy_compile, rt_memory_grow, rt_note_trap_frame, rt_trap, rt_trap_oob,
 };
 use crate::wasm::{Cursor, FuncType, ValType, WasmModule};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -763,6 +763,7 @@ pub fn jit_execute(wasm: &WasmModule) -> Result<ExecOutput, String> {
 		mem_pages: initial_pages,
 		mem_max_pages: max_pages,
 		table_len,
+		call_depth: 0,
 		mem_ptr,
 		mem_len,
 		table_ptr,
@@ -851,6 +852,37 @@ fn translate_function(
 	// Shared trap exit block: returns dummy zeros immediately when vmctx.trapped != 0
 	let trap_exit_block = fb.create_block();
 	let ret_types: Vec<Type> = ft.results.iter().map(|&r| cl_type(r)).collect();
+
+	// Native stack-overflow guard: cap JIT recursion depth before touching the guard page.
+	let cur_depth = fb
+		.ins()
+		.load(types::I32, MemFlagsData::new(), vmctx_val, OFF_CALL_DEPTH);
+	let next_depth = fb.ins().iadd_imm_s(cur_depth, 1);
+	fb.ins()
+		.store(MemFlagsData::new(), next_depth, vmctx_val, OFF_CALL_DEPTH);
+	let too_deep =
+		fb.ins()
+			.icmp_imm_u(IntCC::UnsignedGreaterThan, next_depth, MAX_JIT_CALL_DEPTH as i64);
+	let depth_trap_blk = fb.create_block();
+	let depth_ok_blk = fb.create_block();
+	fb.ins()
+		.brif(too_deep, depth_trap_blk, &[], depth_ok_blk, &[]);
+	fb.switch_to_block(depth_trap_blk);
+	let so_code = fb.ins().iconst(types::I32, TRAP_STACK_OVERFLOW as i64);
+	fb.ins().call(rt_trap_ref, &[vmctx_val, so_code]);
+	fb.ins().jump(trap_exit_block, &[]);
+	fb.switch_to_block(depth_ok_blk);
+
+	let emit_dec_call_depth = |fb: &mut FunctionBuilder<'_>, vmctx_val: Value| {
+		let d = fb
+			.ins()
+			.load(types::I32, MemFlagsData::new(), vmctx_val, OFF_CALL_DEPTH);
+		let nz = fb.ins().icmp_imm_u(IntCC::NotEqual, d, 0);
+		let dm1 = fb.ins().iadd_imm_s(d, -1);
+		let clamped = fb.ins().select(nz, dm1, d);
+		fb.ins()
+			.store(MemFlagsData::new(), clamped, vmctx_val, OFF_CALL_DEPTH);
+	};
 
 	// Function-level control frame
 	let fn_end_block = fb.create_block();
@@ -1063,6 +1095,7 @@ fn translate_function(
 					fb.switch_to_block(frame.end_block);
 					if any_end {
 						let ret_vals: Vec<Value> = fb.block_params(frame.end_block).to_vec();
+						emit_dec_call_depth(&mut fb, vmctx_val);
 						fb.ins().return_(&ret_vals);
 					} else {
 						fb.ins().trap(TrapCode::unwrap_user(1));
@@ -1145,6 +1178,7 @@ fn translate_function(
 				if fn_res_ty.is_some() {
 					ret_vals.push(stack.pop().ok_or("return: missing value")?);
 				}
+				emit_dec_call_depth(&mut fb, vmctx_val);
 				fb.ins().return_(&ret_vals);
 				reachable = false;
 			}
@@ -1779,6 +1813,7 @@ fn translate_function(
 
 	// Emit trap_exit_block body: record unwind frame and return dummy zero(s)
 	fb.switch_to_block(trap_exit_block);
+	emit_dec_call_depth(&mut fb, vmctx_val);
 	let is_interp_val = fb.ins().iconst(types::I32, 0);
 	let trap_fn_val = fb.ins().iconst(types::I32, local_idx as i64);
 	let trap_mb_val = fb.ins().iconst(types::I32, wasm.bodies.len() as i64);

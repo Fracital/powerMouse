@@ -151,6 +151,8 @@ const ALLOC_MAGIC: i32 = 0x5a4c_3100_u32 as i32;
 const ARENA_SLAB_BYTES: i32 = 32768;
 const SHADOW_STACK_BASE: i32 = 128;
 const SHADOW_STACK_MAX: i32 = 48;
+const MAX_JS_CALL_DEPTH: i32 = 512;
+const MSG_STACK_OVERFLOW: &str = "Maximum call stack size exceeded";
 const SCRATCH_BUF_OFFSET: i32 = 512;
 pub(crate) const STR_BUILDER_CAP_OUT: i32 = 636;
 pub(crate) const STR_CONCAT_SCRATCH_OFFSET: i32 = 640;
@@ -9034,6 +9036,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		// 20. __push_frame(fnTableIdx: i32, locIdx: i32) -> void
 		{
+			let str_so = self.intern_string(MSG_STACK_OVERFLOW);
 			let t = self.add_type(&[T_I32, T_I32], &[]);
 			let mut cb = CodeBuilder::new(2);
 			let l_depth = cb.add_local(T_I32);
@@ -9053,11 +9056,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_tee(l_addr);
 			cb.local_get(0).i32_store(0);
 			cb.local_get(l_addr).local_get(1).i32_store(4);
+			cb.end();
 			cb.i32_const(HDR_STACK_DEPTH)
 				.local_get(l_depth)
 				.i32_const(1)
 				.op(OP_I32_ADD)
 				.i32_store(0);
+			cb.local_get(l_depth)
+				.i32_const(MAX_JS_CALL_DEPTH)
+				.op(OP_I32_GE_U)
+				.if_(T_VOID);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL)
+				.i32_const(BUILTIN_SLOT_RANGE_ERROR)
+				.i32_const(str_so as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.i64_store(0);
+			cb.i32_const(HDR_EXC_LOC).local_get(1).i32_store(0);
 			cb.end();
 			self.add_func(t, cb.encode_body());
 		}
@@ -9071,7 +9088,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(HDR_STACK_DEPTH)
 				.i32_load(0)
 				.local_tee(l_depth);
-			cb.i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+			cb.i32_const(0)
+				.op(OP_I32_GT_U)
+				.local_get(l_depth)
+				.i32_const(SHADOW_STACK_MAX)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
 			cb.i32_const(SHADOW_STACK_BASE)
 				.local_get(l_depth)
 				.i32_const(1)
@@ -9244,10 +9267,29 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let slot_count = self.plans[plan_idx].slots.len() as i32;
 		let is_top_level = self.plans[plan_idx].is_top_level;
 
-		// Push shadow stack frame
+		// Push shadow stack frame and unwind immediately on JS call-stack overflow
+		let str_so = self.intern_string(MSG_STACK_OVERFLOW);
 		cb.i32_const(table_idx as i32)
 			.i32_const(entry_loc_idx as i32)
 			.call(self.fn_push_frame);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.i32_const(HDR_EXC_DEPTH).i32_load(0).if_(T_VOID);
+		cb.call(self.fn_pop_frame);
+		cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+		cb.else_();
+		cb.i32_const(HDR_EXC_ACTIVE).i32_const(0).i32_store(0);
+		cb.call(self.fn_pop_frame);
+		cb.i32_const(self.stdlib.str_err_range as i32 + 8)
+			.i32_const(self.stdlib.str_err_range as i32)
+			.i32_load(4)
+			.i32_const(str_so as i32 + 8)
+			.i32_const(str_so as i32)
+			.i32_load(4)
+			.i32_const(entry_loc_idx as i32)
+			.call(IMP_THROW_ERROR);
+		cb.op(OP_UNREACHABLE);
+		cb.end();
+		cb.end();
 
 		// Conservative escape check: leaf non-top-level functions with no nested
 		// closures allocate their ENV frame in the function-scoped stack arena.

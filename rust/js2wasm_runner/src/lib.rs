@@ -711,6 +711,7 @@ impl Js2wasmSession {
 			mem_pages: initial_pages,
 			mem_max_pages: max_pages,
 			table_len,
+			call_depth: 0,
 			mem_ptr,
 			mem_len,
 			table_ptr,
@@ -1003,6 +1004,7 @@ impl Js2wasmSession {
 
 	pub(crate) fn clear_run_state(&mut self) {
 		self.vmctx.trapped.store(0, Ordering::Release);
+		self.vmctx.call_depth = 0;
 		self.host.error = None;
 	}
 
@@ -1316,6 +1318,7 @@ impl Js2wasmSession {
 		// Clear trap before compiling so a concurrent terminate() during JIT
 		// compilation is not overwritten before the script enters its loop.
 		self.vmctx.trapped.store(0, Ordering::Release);
+		self.vmctx.call_depth = 0;
 		self.host.error = None;
 		let has_runtime_exports = self.modules.iter().any(|m| m.invoke_val_n_ptr.is_some());
 		let fast_compile = has_runtime_exports && !is_hot_runtime_bundle(script_url);
@@ -1973,6 +1976,7 @@ pub extern "C" fn js2wasm_session_clear_trap(sess: *mut Js2wasmSession) {
 		s.host.trap_trace.clear();
 	}
 	s.vmctx.trapped.store(0, Ordering::Release);
+	s.vmctx.call_depth = 0;
 	s.wasm_runtime.reset_epoch_deadline();
 	if s.host
 		.error
@@ -5458,6 +5462,42 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["true|true|true|true|true|true|true"]
+		);
+	}
+
+	#[test]
+	fn stack_overflow_throws_catchable_range_error_and_recovers() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				let caught1 = "";
+				try {
+					(function f() { return f(); })();
+				} catch (e) {
+					caught1 = e.name + ":" + e.message;
+				}
+				function sumDown(n) {
+					if (n <= 0) return 0;
+					return n + sumDown(n - 1);
+				}
+				const sumOk = sumDown(100);
+				let caught2 = "";
+				try {
+					(function g() { return g(); })();
+				} catch (e) {
+					caught2 = e.name;
+				}
+				const sumOk2 = sumDown(100);
+				console.log([caught1, sumOk, caught2, sumOk2].join("|"));
+				"#,
+				"stack_overflow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["RangeError:Maximum call stack size exceeded|5050|RangeError|5050"]
 		);
 	}
 }
