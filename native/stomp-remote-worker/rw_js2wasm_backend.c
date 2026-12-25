@@ -34,12 +34,22 @@ __attribute__((weak)) int rw_render_set_canvas_pixels(rw_render_ctx *ctx,
  * `typeof g.__rw_gl_* === "function"` in rw_gl_polyfill.js succeeds.
  * Shared between run_loop() and run_cache_prewarm() so MODULE_CACHE
  * keys (data_base, table_base) match across prewarm and real sessions. */
+static const char *kCryptoShim =
+    "(function(g){"
+    "for(const name of ["
+    "\"__rw_crypto_rsa_keygen\",\"__rw_crypto_rsa_oaep_encrypt\",\"__rw_crypto_rsa_oaep_decrypt\""
+    "]){"
+    "const fn=function(...args){return __rw_call_n(name,args);};"
+    "g[name]=fn;"
+    "}"
+    "})(globalThis);";
+static const char *kCryptoShimUrl = "__rw_crypto_bindings.js";
+
 static const char *kGlShim =
     "(function(g){"
     "for(const name of ["
     "\"__rw_gl_create_ctx\",\"__rw_gl_resize\",\"__rw_gl_destroy_ctx\","
-    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\","
-    "\"__rw_crypto_rsa_keygen\",\"__rw_crypto_rsa_oaep_encrypt\",\"__rw_crypto_rsa_oaep_decrypt\""
+    "\"__rw_gl_exec_batch\",\"__rw_gl_query\",\"__rw_gl_present\",\"__rw_gl_readback\""
     "]){"
     "const fn=function(...args){return __rw_call_n(name,args);};"
     "g[name]=fn;"
@@ -3682,10 +3692,15 @@ static void *sess_run_loop(void *arg) {
 	    "vdomWorker.js",
 	};
 	for (int i = 0; i < 4 && !atomic_load(&sess->stop); i++) {
-		if (i == 2 && sess->gl_mgr) {
+		if (i == 2) {
 			js2wasm_session_eval(local_js,
-			                     (const uint8_t *)kGlShim, strlen(kGlShim),
-			                     (const uint8_t *)kGlShimUrl, strlen(kGlShimUrl));
+			                     (const uint8_t *)kCryptoShim, strlen(kCryptoShim),
+			                     (const uint8_t *)kCryptoShimUrl, strlen(kCryptoShimUrl));
+			if (sess->gl_mgr) {
+				js2wasm_session_eval(local_js,
+				                     (const uint8_t *)kGlShim, strlen(kGlShim),
+				                     (const uint8_t *)kGlShimUrl, strlen(kGlShimUrl));
+			}
 		}
 		char *p = path_join(i == 3 ? sess->dist_dir : sess->native_dir, boot_labels[i]);
 		if (p) {
@@ -3882,10 +3897,15 @@ static void *run_cache_prewarm(void *arg) {
 	};
 	int warmed = 0;
 	for (int i = 0; i < 4; i++) {
-		if (i == 2 && has_gl) {
+		if (i == 2) {
 			js2wasm_session_eval(s,
-			                     (const uint8_t *)kGlShim, strlen(kGlShim),
-			                     (const uint8_t *)kGlShimUrl, strlen(kGlShimUrl));
+			                     (const uint8_t *)kCryptoShim, strlen(kCryptoShim),
+			                     (const uint8_t *)kCryptoShimUrl, strlen(kCryptoShimUrl));
+			if (has_gl) {
+				js2wasm_session_eval(s,
+				                     (const uint8_t *)kGlShim, strlen(kGlShim),
+				                     (const uint8_t *)kGlShimUrl, strlen(kGlShimUrl));
+			}
 		}
 		char *p = path_join(i == 3 ? dist_dir : native_dir, labels[i]);
 		if (!p) continue;

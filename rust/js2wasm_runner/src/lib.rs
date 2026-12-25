@@ -5273,4 +5273,31 @@ mod tests {
 			vec!["base-el|array-selector|42|fn-tag"]
 		);
 	}
+
+	#[test]
+	fn regexp_validate_syntax_handles_unicode_negated_dash_and_lazy_braces() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const ok = [
+					new RegExp(/[!-#%-\*,-/:;\?@\[-\]_\{\}\xA1\u055A-\u055F\u066A-\u066D]/).test("!"),
+					new RegExp("[^-0-9a-z]").test("!"),
+					new RegExp("[\t-\r\\x00-\\x1f\\u0080-\\u00ff]").test("\n"),
+					new RegExp("a{1,3}?").test("aa"),
+				];
+				let bad = false;
+				try {
+					new RegExp("[z-a]");
+				} catch (e) {
+					bad = e && e.name === "SyntaxError";
+				}
+				console.log([...ok, bad].join("|"));
+				"#,
+				"re_validate_syntax.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+	}
 }

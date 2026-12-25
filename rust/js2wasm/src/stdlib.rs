@@ -17601,6 +17601,21 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 			.local_get(l_next).i32_const(b'W' as i32).op(OP_I32_EQ).op(OP_I32_OR)
 			.local_get(l_next).i32_const(b's' as i32).op(OP_I32_EQ).op(OP_I32_OR)
 			.local_get(l_next).i32_const(b'S' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'p' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'P' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'u' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'x' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'c' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b't' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'n' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'r' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'f' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'v' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'b' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'0' as i32).op(OP_I32_GE_U)
+			.local_get(l_next).i32_const(b'7' as i32).op(OP_I32_LE_U)
+			.op(OP_I32_AND)
+			.op(OP_I32_OR)
 			.if_(T_VOID);
 		cb.i32_const(0).local_set(l_has_prev);
 		cb.else_();
@@ -17641,17 +17656,51 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(0).local_get(l_i).op(OP_I32_ADD).i32_load8_u(10).local_set(l_next);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		// Skip range comparison for multi-char/control/class escapes like \u, \x, \t, \r, \d.
+		cb.local_get(l_next)
+			.i32_const(b'd' as i32).op(OP_I32_EQ)
+			.local_get(l_next).i32_const(b'D' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'w' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'W' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b's' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'S' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'p' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'P' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'u' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'x' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'c' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b't' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'n' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'r' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'f' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'v' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'b' as i32).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_next).i32_const(b'0' as i32).op(OP_I32_GE_U)
+			.local_get(l_next).i32_const(b'7' as i32).op(OP_I32_LE_U)
+			.op(OP_I32_AND)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.i32_const(0).local_set(l_has_prev);
+		cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
+		cb.br(5);
 		cb.end();
+		cb.end();
+		cb.local_get(l_next).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
 		cb.local_get(l_prev).local_get(l_next).op(OP_I32_GT_U).if_(T_VOID);
 		cb.i32_const(1).op(OP_RETURN);
+		cb.end();
 		cb.end();
 		cb.i32_const(0).local_set(l_has_prev);
 		cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
 		cb.br(4);
 		cb.end();
 		cb.end();
+		cb.local_get(l_ch).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
 		cb.i32_const(1).local_set(l_has_prev);
 		cb.local_get(l_ch).local_set(l_prev);
+		cb.else_();
+		cb.i32_const(0).local_set(l_has_prev);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(1);
@@ -17662,6 +17711,11 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(1).local_set(l_in_cls);
 		cb.i32_const(0).local_set(l_has_prev);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		// Skip leading `^` in negated character class so `[^-0-9]` never treats `^` as a range start.
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+		cb.local_get(0).local_get(l_i).op(OP_I32_ADD).i32_load8_u(8).i32_const(b'^' as i32).op(OP_I32_EQ).if_(T_VOID);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.end().end();
 		cb.br(1);
 		cb.end();
 
@@ -17769,6 +17823,11 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 		cb.end().end();
 		cb.i32_const(0).local_set(l_can_q);
 		cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		// Consume optional lazy `?` after `{m}` / `{m,n}` quantifier.
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+		cb.local_get(0).local_get(l_i).op(OP_I32_ADD).i32_load8_u(8).i32_const(b'?' as i32).op(OP_I32_EQ).if_(T_VOID);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.end().end();
 		cb.br(4);
 		cb.end().end().end();
 		cb.i32_const(1).local_set(l_can_q);
