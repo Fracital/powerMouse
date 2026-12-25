@@ -5544,4 +5544,36 @@ mod tests {
 			vec!["123|456|42|undefined|undefined"]
 		);
 	}
+
+	#[test]
+	fn native_utf8_encode_handles_2mb_and_lone_surrogates() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let t0 = std::time::Instant::now();
+		let rc = sess
+			.eval(
+				r#"
+				const big = "abcdefgh".repeat(262144); // 2 MB ASCII
+				const u8 = __rw_utf8_encode(big);
+				const mixed = __rw_utf8_encode("hi\u00e9\u2603\ud83d\ude00");
+				const lone = __rw_utf8_encode("a\ud83ab");
+				const empty = __rw_utf8_encode("");
+				console.log([
+					u8.length === 2097152,
+					u8[0] === 97 && u8[2097151] === 104,
+					mixed.length === 11,
+					lone.length === 5 && lone[0] === 97 && lone[1] === 0xef && lone[2] === 0xbf && lone[3] === 0xbd && lone[4] === 98,
+					empty.length === 0,
+				].join("|"));
+				"#,
+				"native_utf8_encode.js",
+			)
+			.expect("eval");
+		let elapsed = t0.elapsed();
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|true|true"]);
+		assert!(
+			elapsed.as_millis() < 2000,
+			"2 MB __rw_utf8_encode took too long: {elapsed:?}"
+		);
+	}
 }

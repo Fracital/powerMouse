@@ -1961,6 +1961,46 @@ pub unsafe extern "C" fn host_global_call(
 			};
 			f64::to_bits(min as f64) as i64
 		}
+		"__rw_utf8_encode" => {
+			let bits = arg0 as u64;
+			let hi = (bits >> 32) as u32;
+			if hi == TAG_HI_STR {
+				let lo = (bits & 0xffff_ffff) as usize;
+				let byte_len = unsafe { read_mem_u32(vmctx, lo + 4) }.unwrap_or(0) as usize;
+				let raw_bytes: Vec<u8> = unsafe {
+					let ctx = &*vmctx;
+					if lo.checked_add(8).and_then(|s| s.checked_add(byte_len)).is_some_and(|e| e <= ctx.mem_len) {
+						std::slice::from_raw_parts(ctx.mem_ptr.add(lo + 8), byte_len).to_vec()
+					} else {
+						Vec::new()
+					}
+				};
+				let out_bytes = if std::str::from_utf8(&raw_bytes).is_ok() {
+					raw_bytes
+				} else {
+					let mut clean = Vec::with_capacity(raw_bytes.len());
+					let mut i = 0;
+					while i < raw_bytes.len() {
+						if i + 2 < raw_bytes.len()
+							&& raw_bytes[i] == 0xed
+							&& (raw_bytes[i + 1] & 0xe0) == 0xa0
+							&& (raw_bytes[i + 2] & 0xc0) == 0x80
+						{
+							clean.extend_from_slice(&[0xef, 0xbf, 0xbd]);
+							i += 3;
+						} else {
+							clean.push(raw_bytes[i]);
+							i += 1;
+						}
+					}
+					clean
+				};
+				unsafe { alloc_js_uint8array(vmctx, &out_bytes) }.unwrap_or(VAL_UNDEF)
+			} else {
+				let s = unsafe { format_js_val(vmctx, arg0) };
+				unsafe { alloc_js_uint8array(vmctx, s.as_bytes()) }.unwrap_or(VAL_UNDEF)
+			}
+		}
 		"__rw_take_staged_text" => {
 			let id = f64::from_bits(arg0 as u64) as u64;
 			let bytes_opt = {

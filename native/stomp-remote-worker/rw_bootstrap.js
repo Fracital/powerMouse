@@ -1282,9 +1282,20 @@
 	}
 
 	/* ---- UTF-8 TextEncoder / TextDecoder ---- */
+	let hasNativeUtf8Encode = false;
+	try {
+		const probe = __rw_utf8_encode('a');
+		hasNativeUtf8Encode = Boolean(probe && probe.length === 1 && probe[0] === 97);
+	} catch {
+		hasNativeUtf8Encode = false;
+	}
 	function encodeUtf8(s) {
 		const len = s.length;
 		if (len === 0) return new Uint8Array(0);
+		if (hasNativeUtf8Encode) {
+			const fast = __rw_utf8_encode(s);
+			if (fast) return fast;
+		}
 		let out = new Uint8Array(len);
 		let i = 0;
 		for (; i < len; i++) {
