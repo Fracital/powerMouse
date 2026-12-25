@@ -546,9 +546,7 @@ interface DeferredScriptEntry {
 	codePromise: Promise<string>;
 }
 
-function isIdentStart(ch: string): boolean {
-	if (!ch) return false;
-	const c = ch.charCodeAt(0);
+function isIdentStartCode(c: number): boolean {
 	return (
 		(c >= 65 && c <= 90) ||
 		(c >= 97 && c <= 122) ||
@@ -558,26 +556,45 @@ function isIdentStart(ch: string): boolean {
 	);
 }
 
+function isIdentPartCode(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 36 ||
+		c > 0x7f
+	);
+}
+
+function isIdentStart(ch: string): boolean {
+	if (!ch) return false;
+	return isIdentStartCode(ch.charCodeAt(0));
+}
+
 function isIdentPart(ch: string): boolean {
 	if (!ch) return false;
-	const c = ch.charCodeAt(0);
-	return isIdentStart(ch) || (c >= 48 && c <= 57);
+	return isIdentPartCode(ch.charCodeAt(0));
 }
 
 function skipWsAndComments(src: string, pos: number): number {
 	const len = src.length;
 	let i = pos;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+		const c = src.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 13 || c === 10) {
 			i++;
-		} else if (ch === '/' && src[i + 1] === '/') {
-			i += 2;
-			while (i < len && src[i] !== '\n') i++;
-		} else if (ch === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			if (i < len) i += 2;
+		} else if (c === 47 /* '/' */ && i + 1 < len) {
+			const c1 = src.charCodeAt(i + 1);
+			if (c1 === 47 /* '/' */) {
+				const nl = src.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
+			} else if (c1 === 42 /* '*' */) {
+				const end = src.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+			} else {
+				break;
+			}
 		} else {
 			break;
 		}
@@ -587,18 +604,21 @@ function skipWsAndComments(src: string, pos: number): number {
 
 function readStringLiteralEnd(src: string, start: number): number {
 	const quote = src[start];
+	const len = src.length;
 	let i = start + 1;
-	while (i < src.length) {
-		if (src[i] === '\\') {
-			i += 2;
-			continue;
+	while (i < len) {
+		const qIdx = src.indexOf(quote, i);
+		if (qIdx === -1) return len;
+		let bs = 0;
+		let j = qIdx - 1;
+		while (j >= i && src.charCodeAt(j) === 92) {
+			bs++;
+			j--;
 		}
-		if (src[i] === quote) {
-			return i + 1;
-		}
-		i++;
+		if ((bs & 1) === 0) return qIdx + 1;
+		i = qIdx + 1;
 	}
-	return src.length;
+	return len;
 }
 
 const REGEX_PRECEDING_KEYWORDS = new Set([
@@ -631,33 +651,28 @@ function readRegexLiteralEnd(src: string, start: number): number {
 	let i = start + 1;
 	let inClass = false;
 	while (i < len) {
-		const ch = src[i];
-		if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') {
+		const c = src.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) {
 			return -1;
 		}
-		if (ch === '\\') {
+		if (c === 92 /* '\\' */) {
 			i++;
 			if (i >= len) return -1;
-			const next = src[i];
-			if (
-				next === '\n' ||
-				next === '\r' ||
-				next === '\u2028' ||
-				next === '\u2029'
-			) {
+			const next = src.charCodeAt(i);
+			if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029) {
 				return -1;
 			}
 			i++;
 			continue;
 		}
 		if (inClass) {
-			if (ch === ']') inClass = false;
+			if (c === 93 /* ']' */) inClass = false;
 		} else {
-			if (ch === '[') {
+			if (c === 91 /* '[' */) {
 				inClass = true;
-			} else if (ch === '/') {
+			} else if (c === 47 /* '/' */) {
 				i++;
-				while (i < len && isIdentPart(src[i])) i++;
+				while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
 				return i;
 			}
 		}
@@ -1277,7 +1292,13 @@ function transformEsmToAsyncBody(
 	collectedSpecifiers?: Set<string>,
 ): string {
 	const len = code.length;
-	let out = '';
+	// Fast path: if the source contains neither `import` nor `export` anywhere,
+	// no ESM rewriting is possible — return it untouched in O(n) native indexOf.
+	if (code.indexOf('import') === -1 && code.indexOf('export') === -1) {
+		return code;
+	}
+	const chunks: string[] = [];
+	let flushStart = 0;
 	let i = 0;
 	let braceDepth = 0;
 	let tempCounter = 0;
@@ -1285,64 +1306,71 @@ function transformEsmToAsyncBody(
 	let prevWord = '';
 	const templateBraceStack: number[] = [];
 
-	while (i < len) {
-		const ch = code[i];
-
-		// Skip line comments.
-		if (ch === '/' && code[i + 1] === '/') {
-			const start = i;
-			i += 2;
-			while (i < len && code[i] !== '\n') i++;
-			out += code.slice(start, i);
-			continue;
+	const emitReplacement = (
+		replaceStart: number,
+		replacement: string,
+		nextIndex: number,
+	): void => {
+		if (replaceStart > flushStart) {
+			chunks.push(code.slice(flushStart, replaceStart));
 		}
-		// Skip block comments.
-		if (ch === '/' && code[i + 1] === '*') {
-			const start = i;
-			i += 2;
-			while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			out += code.slice(start, i);
+		if (replacement.length > 0) {
+			chunks.push(replacement);
+		}
+		flushStart = nextIndex;
+	};
+
+	while (i < len) {
+		const c = code.charCodeAt(i);
+
+		// Skip line / block comments and regex literals.
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42 /* '*' */) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegex(prevNonWsChar, prevWord)) {
+				const reEnd = readRegexLiteralEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsChar = '/';
+					prevWord = '';
+					continue;
+				}
+			}
+			prevNonWsChar = '/';
+			prevWord = '';
+			i++;
 			continue;
 		}
 		// Skip single/double quoted strings.
-		if (ch === "'" || ch === '"') {
-			const end = readStringLiteralEnd(code, i);
-			out += code.slice(i, end);
-			i = end;
-			prevNonWsChar = ch;
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = readStringLiteralEnd(code, i);
+			prevNonWsChar = c === 39 ? "'" : '"';
 			prevWord = '';
 			continue;
 		}
-		// Skip regex literals so braces, quotes, and keywords inside them do not
-		// corrupt statement scanning.
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(code, i);
-			if (reEnd !== -1) {
-				out += code.slice(i, reEnd);
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
-				continue;
-			}
-		}
 		// Handle template literals while still allowing import.meta inside ${...}.
-		if (ch === '`') {
-			out += '`';
+		if (c === 96 /* '`' */) {
 			i++;
 			while (i < len) {
-				if (code[i] === '\\') {
-					out += code.slice(i, i + 2);
+				const tc = code.charCodeAt(i);
+				if (tc === 92 /* '\\' */) {
 					i += 2;
 					continue;
 				}
-				if (code[i] === '`') {
-					out += '`';
+				if (tc === 96 /* '`' */) {
 					i++;
 					break;
 				}
-				if (code[i] === '$' && code[i + 1] === '{') {
-					out += '${';
+				if (tc === 36 /* '$' */ && i + 1 < len && code.charCodeAt(i + 1) === 123 /* '{' */) {
 					i += 2;
 					braceDepth++;
 					templateBraceStack.push(braceDepth);
@@ -1350,7 +1378,6 @@ function transformEsmToAsyncBody(
 					prevWord = '';
 					break;
 				}
-				out += code[i];
 				i++;
 			}
 			if (prevNonWsChar !== '{') {
@@ -1360,45 +1387,40 @@ function transformEsmToAsyncBody(
 			continue;
 		}
 
-		if (ch === '{') {
+		if (c === 123 /* '{' */) {
 			braceDepth++;
-			out += ch;
 			i++;
-			prevNonWsChar = ch;
+			prevNonWsChar = '{';
 			prevWord = '';
 			continue;
 		}
-		if (ch === '}') {
+		if (c === 125 /* '}' */) {
 			if (
 				templateBraceStack.length > 0 &&
 				templateBraceStack[templateBraceStack.length - 1] === braceDepth
 			) {
 				templateBraceStack.pop();
 				braceDepth--;
-				out += '}';
 				i++;
 				let reenteredExpr = false;
 				// Resume scanning the rest of the template literal.
 				while (i < len) {
-					if (code[i] === '\\') {
-						out += code.slice(i, i + 2);
+					const tc = code.charCodeAt(i);
+					if (tc === 92 /* '\\' */) {
 						i += 2;
 						continue;
 					}
-					if (code[i] === '`') {
-						out += '`';
+					if (tc === 96 /* '`' */) {
 						i++;
 						break;
 					}
-					if (code[i] === '$' && code[i + 1] === '{') {
-						out += '${';
+					if (tc === 36 /* '$' */ && i + 1 < len && code.charCodeAt(i + 1) === 123 /* '{' */) {
 						i += 2;
 						braceDepth++;
 						templateBraceStack.push(braceDepth);
 						reenteredExpr = true;
 						break;
 					}
-					out += code[i];
 					i++;
 				}
 				prevNonWsChar = reenteredExpr ? '{' : '`';
@@ -1406,21 +1428,36 @@ function transformEsmToAsyncBody(
 				continue;
 			}
 			braceDepth = Math.max(0, braceDepth - 1);
-			out += ch;
 			i++;
-			prevNonWsChar = ch;
+			prevNonWsChar = '}';
 			prevWord = '';
 			continue;
 		}
 
 		// Identifier / keyword handling.
-		if (isIdentStart(ch)) {
+		if (isIdentStartCode(c)) {
 			const wordStart = i;
 			i++;
-			while (i < len && isIdentPart(code[i])) i++;
-			const word = code.slice(wordStart, i);
+			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
+			const wordLen = i - wordStart;
+			const word =
+				wordLen <= 10 &&
+				(wordLen === 6 ||
+					c === 105 /* 'i' */ ||
+					c === 101 /* 'e' */ ||
+					c === 114 /* 'r' */ ||
+					c === 116 /* 't' */ ||
+					c === 121 /* 'y' */ ||
+					c === 100 /* 'd' */ ||
+					c === 118 /* 'v' */ ||
+					c === 110 /* 'n' */ ||
+					c === 111 /* 'o' */ ||
+					c === 97 /* 'a' */ ||
+					c === 99 /* 'c' */)
+					? code.slice(wordStart, i)
+					: '';
 
-			if (word === 'import' && prevNonWsChar !== '.') {
+			if (wordLen === 6 && word === 'import' && prevNonWsChar !== '.') {
 				const afterWs = skipWsAndComments(code, i);
 				// import.meta -> __importMeta
 				if (code[afterWs] === '.') {
@@ -1429,7 +1466,7 @@ function transformEsmToAsyncBody(
 						code.startsWith('meta', afterDot) &&
 						!isIdentPart(code[afterDot + 4] ?? '')
 					) {
-						out += '__importMeta';
+						emitReplacement(wordStart, '__importMeta', afterDot + 4);
 						i = afterDot + 4;
 						prevNonWsChar = 'a';
 						prevWord = '__importMeta';
@@ -1438,7 +1475,7 @@ function transformEsmToAsyncBody(
 				}
 				// Dynamic import(...) -> __import(...)
 				if (code[afterWs] === '(' && !isMethodDefinitionParen(code, afterWs)) {
-					out += '__import';
+					emitReplacement(wordStart, '__import', i);
 					prevNonWsChar = 't';
 					prevWord = '__import';
 					continue;
@@ -1466,7 +1503,7 @@ function transformEsmToAsyncBody(
 						}
 						let stmtEnd = skipImportAttributes(code, strEnd);
 						if (code[stmtEnd] === ';') stmtEnd++;
-						out += `await __import(${specLit});`;
+						emitReplacement(wordStart, `await __import(${specLit});`, stmtEnd);
 						i = stmtEnd;
 						prevNonWsChar = ';';
 						prevWord = '';
@@ -1492,7 +1529,11 @@ function transformEsmToAsyncBody(
 							}
 						}
 						const tmp = `__stomp_m${tempCounter++}`;
-						out += rewriteImportClause(clause, specLit, tmp);
+						emitReplacement(
+							wordStart,
+							rewriteImportClause(clause, specLit, tmp),
+							fromMatch.end,
+						);
 						i = fromMatch.end;
 						prevNonWsChar = ';';
 						prevWord = '';
@@ -1501,28 +1542,36 @@ function transformEsmToAsyncBody(
 				}
 			}
 
-			if (word === 'export' && prevNonWsChar !== '.' && braceDepth === 0) {
+			if (
+				wordLen === 6 &&
+				word === 'export' &&
+				prevNonWsChar !== '.' &&
+				braceDepth === 0
+			) {
 				const afterWs = skipWsAndComments(code, i);
-				const rest = code.slice(afterWs);
+				const restHead = code.slice(afterWs, afterWs + 96);
 
 				// export default ...
-				if (rest.startsWith('default') && !isIdentPart(rest[7] ?? '')) {
+				if (
+					restHead.startsWith('default') &&
+					!isIdentPart(restHead[7] ?? '')
+				) {
 					const afterDef = skipWsAndComments(code, afterWs + 7);
-					const defRest = code.slice(afterDef);
+					const defHead = code.slice(afterDef, afterDef + 96);
 					const namedFnMatch =
 						/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
-							defRest,
+							defHead,
 						);
 					if (namedFnMatch) {
 						const fnName = namedFnMatch[2];
-						out += `exports.default = ${fnName}; `;
+						emitReplacement(wordStart, `exports.default = ${fnName}; `, afterDef);
 						i = afterDef;
 						prevNonWsChar = ';';
 						prevWord = '';
 						continue;
 					}
 					const anonFnMatch = /^(async\s+)?function(?:\s*\*)?\s*\(/.exec(
-						defRest,
+						defHead,
 					);
 					if (anonFnMatch) {
 						const openBrace = findAnonFunctionBodyOpenBrace(code, afterDef);
@@ -1534,7 +1583,11 @@ function transformEsmToAsyncBody(
 								);
 								let stmtEnd = skipWsAndComments(code, fnEnd);
 								if (code[stmtEnd] === ';') stmtEnd++;
-								out += `exports.default = ${transformedFn};`;
+								emitReplacement(
+									wordStart,
+									`exports.default = ${transformedFn};`,
+									stmtEnd,
+								);
 								i = stmtEnd;
 								prevNonWsChar = ';';
 								prevWord = '';
@@ -1542,7 +1595,7 @@ function transformEsmToAsyncBody(
 							}
 						}
 					}
-					const namedClassMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defRest);
+					const namedClassMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defHead);
 					if (namedClassMatch) {
 						const clsName = namedClassMatch[1];
 						const openBrace = findClassBodyOpenBrace(
@@ -1557,20 +1610,28 @@ function transformEsmToAsyncBody(
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
 								if (code[stmtEnd] === ';') stmtEnd++;
-								out += `${transformedCls} exports.default = ${clsName};`;
+								emitReplacement(
+									wordStart,
+									`${transformedCls} exports.default = ${clsName};`,
+									stmtEnd,
+								);
 								i = stmtEnd;
 								prevNonWsChar = ';';
 								prevWord = '';
 								continue;
 							}
 						}
-						out += `const ${clsName} = exports.default = `;
+						emitReplacement(
+							wordStart,
+							`const ${clsName} = exports.default = `,
+							afterDef,
+						);
 						i = afterDef;
 						prevNonWsChar = '=';
 						prevWord = '';
 						continue;
 					}
-					const anonClassMatch = /^class(?=\s|\{)/.exec(defRest);
+					const anonClassMatch = /^class(?=\s|\{)/.exec(defHead);
 					if (anonClassMatch) {
 						const openBrace = findClassBodyOpenBrace(code, afterDef + 5);
 						if (openBrace !== -1) {
@@ -1581,7 +1642,11 @@ function transformEsmToAsyncBody(
 								);
 								let stmtEnd = skipWsAndComments(code, clsEnd);
 								if (code[stmtEnd] === ';') stmtEnd++;
-								out += `exports.default = ${transformedCls};`;
+								emitReplacement(
+									wordStart,
+									`exports.default = ${transformedCls};`,
+									stmtEnd,
+								);
 								i = stmtEnd;
 								prevNonWsChar = ';';
 								prevWord = '';
@@ -1589,7 +1654,7 @@ function transformEsmToAsyncBody(
 							}
 						}
 					}
-					out += 'exports.default = ';
+					emitReplacement(wordStart, 'exports.default = ', afterDef);
 					i = afterDef;
 					prevNonWsChar = '=';
 					prevWord = '';
@@ -1603,13 +1668,15 @@ function transformEsmToAsyncBody(
 						const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
 						const asMatch =
 							/^as(?:\s+([A-Za-z_$][\w$]*)|\s*(['"][^'"]*['"]))$/.exec(between);
+						let rep: string;
 						if (asMatch) {
 							const nsKey = asMatch[1] ?? asMatch[2];
-							out += `${formatPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
+							rep = `${formatPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
 						} else {
 							const tmp = `__stomp_re${tempCounter++}`;
-							out += `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+							rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
 						}
+						emitReplacement(wordStart, rep, starFrom.end);
 						i = starFrom.end;
 						prevNonWsChar = ';';
 						prevWord = '';
@@ -1641,7 +1708,11 @@ function transformEsmToAsyncBody(
 											`${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`,
 									)
 									.join(' ');
-								out += `{ const ${tmp} = await __import(${specLit}); ${assigns} }`;
+								emitReplacement(
+									wordStart,
+									`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
+									stmtEnd,
+								);
 								i = stmtEnd;
 								prevNonWsChar = ';';
 								prevWord = '';
@@ -1656,7 +1727,7 @@ function transformEsmToAsyncBody(
 									`${formatPropAccess('exports', p.local)} = ${p.imported};`,
 							)
 							.join(' ');
-						out += assigns;
+						emitReplacement(wordStart, assigns, stmtEnd);
 						i = stmtEnd;
 						prevNonWsChar = ';';
 						prevWord = '';
@@ -1667,11 +1738,11 @@ function transformEsmToAsyncBody(
 				// export [async] function[*] name(...)
 				const fnMatch =
 					/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
-						rest,
+						restHead,
 					);
 				if (fnMatch) {
 					const fnName = fnMatch[2];
-					out += `exports.${fnName} = ${fnName}; `;
+					emitReplacement(wordStart, `exports.${fnName} = ${fnName}; `, afterWs);
 					i = afterWs;
 					prevNonWsChar = ';';
 					prevWord = '';
@@ -1679,7 +1750,7 @@ function transformEsmToAsyncBody(
 				}
 
 				// export class Name ...
-				const classMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(rest);
+				const classMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(restHead);
 				if (classMatch) {
 					const clsName = classMatch[1];
 					const openBrace = findClassBodyOpenBrace(
@@ -1694,14 +1765,22 @@ function transformEsmToAsyncBody(
 							);
 							let stmtEnd = skipWsAndComments(code, clsEnd);
 							if (code[stmtEnd] === ';') stmtEnd++;
-							out += `${transformedCls} exports.${clsName} = ${clsName};`;
+							emitReplacement(
+								wordStart,
+								`${transformedCls} exports.${clsName} = ${clsName};`,
+								stmtEnd,
+							);
 							i = stmtEnd;
 							prevNonWsChar = ';';
 							prevWord = '';
 							continue;
 						}
 					}
-					out += `const ${clsName} = exports.${clsName} = `;
+					emitReplacement(
+						wordStart,
+						`const ${clsName} = exports.${clsName} = `,
+						afterWs,
+					);
 					i = afterWs;
 					prevNonWsChar = '=';
 					prevWord = '';
@@ -1709,7 +1788,7 @@ function transformEsmToAsyncBody(
 				}
 
 				// export const|let|var ...
-				const varMatch = /^(const|let|var)\b/.exec(rest);
+				const varMatch = /^(const|let|var)\b/.exec(restHead);
 				if (varMatch) {
 					const declEnd = findDeclarationEnd(code, afterWs);
 					const declBody = code.slice(afterWs, declEnd);
@@ -1717,7 +1796,11 @@ function transformEsmToAsyncBody(
 					const transformedDecl = transformEsmToAsyncBody(declBody);
 					const needsSemi = !transformedDecl.trimEnd().endsWith(';');
 					const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
-					out += `${transformedDecl}${needsSemi ? ';' : ''} ${assigns}`;
+					emitReplacement(
+						wordStart,
+						`${transformedDecl}${needsSemi ? ';' : ''} ${assigns}`,
+						declEnd,
+					);
 					i = declEnd;
 					prevNonWsChar = ';';
 					prevWord = '';
@@ -1725,24 +1808,27 @@ function transformEsmToAsyncBody(
 				}
 			}
 
-			out += word;
-			prevNonWsChar = word[word.length - 1];
+			prevNonWsChar = code[i - 1];
 			prevWord = word;
 			continue;
 		}
 
-		out += ch;
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsChar = code[i];
 			prevWord = '';
 		}
 		i++;
 	}
 
-	return out;
+	if (chunks.length === 0) return code;
+	if (flushStart < len) chunks.push(code.slice(flushStart));
+	return chunks.join('');
 }
 
 function hasTopLevelEsmSyntax(code: string): boolean {
+	if (code.indexOf('import') === -1 && code.indexOf('export') === -1) {
+		return false;
+	}
 	const len = code.length;
 	let i = 0;
 	let braceDepth = 0;
@@ -1750,59 +1836,81 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	let prevWord = '';
 
 	while (i < len) {
-		const ch = code[i];
-		if (ch === '/' && code[i + 1] === '/') {
-			i += 2;
-			while (i < len && code[i] !== '\n') i++;
+		const c = code.charCodeAt(i);
+		if (c === 47 /* '/' */) {
+			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
+			if (c1 === 47 /* '/' */) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42 /* '*' */) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegex(prevNonWsChar, prevWord)) {
+				const reEnd = readRegexLiteralEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsChar = '/';
+					prevWord = '';
+					continue;
+				}
+			}
+			prevNonWsChar = '/';
+			prevWord = '';
+			i++;
 			continue;
 		}
-		if (ch === '/' && code[i + 1] === '*') {
-			i += 2;
-			while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++;
-			if (i < len) i += 2;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			i = readStringLiteralEnd(code, i);
-			prevNonWsChar = ch;
+			prevNonWsChar = c === 39 ? "'" : '"';
 			prevWord = '';
 			continue;
 		}
-		if (ch === '`') {
+		if (c === 96 /* '`' */) {
 			i = readTemplateLiteralEnd(code, i);
 			prevNonWsChar = '`';
 			prevWord = '';
 			continue;
 		}
-		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
-			const reEnd = readRegexLiteralEnd(code, i);
-			if (reEnd !== -1) {
-				i = reEnd;
-				prevNonWsChar = '/';
-				prevWord = '';
-				continue;
-			}
-		}
-		if (ch === '{') {
+		if (c === 123 /* '{' */) {
 			braceDepth++;
 			i++;
-			prevNonWsChar = ch;
+			prevNonWsChar = '{';
 			prevWord = '';
 			continue;
 		}
-		if (ch === '}') {
+		if (c === 125 /* '}' */) {
 			braceDepth = Math.max(0, braceDepth - 1);
 			i++;
-			prevNonWsChar = ch;
+			prevNonWsChar = '}';
 			prevWord = '';
 			continue;
 		}
-		if (isIdentStart(ch)) {
+		if (isIdentStartCode(c)) {
 			const wStart = i;
 			i++;
-			while (i < len && isIdentPart(code[i])) i++;
-			const word = code.slice(wStart, i);
-			if (braceDepth === 0 && prevNonWsChar !== '.') {
+			while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
+			const wordLen = i - wStart;
+			const word =
+				wordLen <= 10 &&
+				(wordLen === 6 ||
+					c === 105 /* 'i' */ ||
+					c === 101 /* 'e' */ ||
+					c === 114 /* 'r' */ ||
+					c === 116 /* 't' */ ||
+					c === 121 /* 'y' */ ||
+					c === 100 /* 'd' */ ||
+					c === 118 /* 'v' */ ||
+					c === 110 /* 'n' */ ||
+					c === 111 /* 'o' */ ||
+					c === 97 /* 'a' */ ||
+					c === 99 /* 'c' */)
+					? code.slice(wStart, i)
+					: '';
+			if (wordLen === 6 && braceDepth === 0 && prevNonWsChar !== '.') {
 				if (word === 'import') {
 					const afterWs = skipWsAndComments(code, i);
 					const nextCh = code[afterWs];
@@ -1816,7 +1924,7 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 					}
 				} else if (word === 'export') {
 					const afterWs = skipWsAndComments(code, i);
-					const rest = code.slice(afterWs);
+					const rest = code.slice(afterWs, afterWs + 32);
 					if (
 						code[afterWs] === '{' ||
 						code[afterWs] === '*' ||
@@ -1829,11 +1937,11 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 				}
 			}
 			prevWord = word;
-			prevNonWsChar = word[word.length - 1];
+			prevNonWsChar = code[i - 1];
 			continue;
 		}
-		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
-			prevNonWsChar = ch;
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsChar = code[i];
 			prevWord = '';
 		}
 		i++;
