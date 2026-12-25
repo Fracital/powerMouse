@@ -1187,6 +1187,179 @@ static char *rw_resolve_redirect_url(const char *base_url, const char *location)
 	return out;
 }
 
+/* ---- Direct-dial proxy bypass list (warp_bypass) ----
+ * Loads host patterns from STOMP_REMOTE_BYPASS_FILE (default:
+ * /etc/abulxt/edge-router.json "warp_bypass" array or newline text file) plus
+ * optional comma-separated STOMP_REMOTE_DIRECT_BYPASS overrides. Hosts that
+ * edge-router.py dials direct anyway skip the local Python SOCKS5 hop and dial
+ * directly over g_curlm HTTP/2 (saving 15-121ms TTFB and ~5x throughput). */
+typedef struct rw_bypass_list {
+	char **exact;
+	size_t exact_len;
+	size_t exact_cap;
+	char **suffix; /* stored with leading '.' e.g. ".youtube.com" */
+	size_t suffix_len;
+	size_t suffix_cap;
+	int disabled;
+} rw_bypass_list;
+
+static pthread_once_t g_bypass_once = PTHREAD_ONCE_INIT;
+static rw_bypass_list g_bypass = {0};
+
+static void rw_bypass_add_pattern(rw_bypass_list *bl, const char *raw, size_t n) {
+	while (n > 0 && isspace((unsigned char)raw[0])) { raw++; n--; }
+	while (n > 0 && (isspace((unsigned char)raw[n - 1]) || raw[n - 1] == '.')) n--;
+	if (n == 0 || n >= 256) return;
+	char buf[260];
+	for (size_t i = 0; i < n; i++) buf[i] = (char)tolower((unsigned char)raw[i]);
+	buf[n] = '\0';
+	const char *p = buf;
+	if (p[0] == '*' && p[1] == '.') p += 1; /* "*.foo" -> ".foo" */
+	if (strchr(p, '*') != NULL) return;
+	if (p[0] == '.') {
+		if (p[1] == '\0') return;
+		if (bl->suffix_len == bl->suffix_cap) {
+			size_t ncap = bl->suffix_cap ? bl->suffix_cap * 2 : 64;
+			char **nv = (char **)realloc(bl->suffix, ncap * sizeof(*nv));
+			if (!nv) return;
+			bl->suffix = nv;
+			bl->suffix_cap = ncap;
+		}
+		char *copy = rw_strdup(p);
+		if (copy) bl->suffix[bl->suffix_len++] = copy;
+	} else {
+		if (bl->exact_len == bl->exact_cap) {
+			size_t ncap = bl->exact_cap ? bl->exact_cap * 2 : 64;
+			char **nv = (char **)realloc(bl->exact, ncap * sizeof(*nv));
+			if (!nv) return;
+			bl->exact = nv;
+			bl->exact_cap = ncap;
+		}
+		char *copy = rw_strdup(p);
+		if (copy) bl->exact[bl->exact_len++] = copy;
+	}
+}
+
+static void rw_bypass_load_file(rw_bypass_list *bl, const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return;
+	if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return; }
+	long sz = ftell(f);
+	if (sz <= 0 || sz > 2 * 1024 * 1024) { fclose(f); return; }
+	rewind(f);
+	char *data = (char *)malloc((size_t)sz + 1);
+	if (!data) { fclose(f); return; }
+	size_t rd = fread(data, 1, (size_t)sz, f);
+	fclose(f);
+	data[rd] = '\0';
+
+	const char *wb = strstr(data, "\"warp_bypass\"");
+	if (wb) {
+		const char *lb = strchr(wb, '[');
+		if (lb) {
+			const char *p = lb + 1;
+			while (*p && *p != ']') {
+				if (*p == '"') {
+					const char *s = ++p;
+					while (*p && *p != '"' && *p != '\n') {
+						if (*p == '\\' && p[1]) p += 2;
+						else p++;
+					}
+					if (*p == '"') {
+						rw_bypass_add_pattern(bl, s, (size_t)(p - s));
+						p++;
+					}
+				} else {
+					p++;
+				}
+			}
+		}
+	} else {
+		/* Plain newline-separated host/wildcard list. */
+		const char *p = data;
+		while (*p) {
+			const char *nl = strchr(p, '\n');
+			size_t len = nl ? (size_t)(nl - p) : strlen(p);
+			if (len > 0 && p[0] != '#') rw_bypass_add_pattern(bl, p, len);
+			if (!nl) break;
+			p = nl + 1;
+		}
+	}
+	free(data);
+}
+
+static void rw_bypass_init_once(void) {
+	const char *disable = getenv("STOMP_REMOTE_NO_BYPASS");
+	if (disable && (*disable == '1' || *disable == 't' || *disable == 'T')) {
+		g_bypass.disabled = 1;
+		return;
+	}
+	const char *file = getenv("STOMP_REMOTE_BYPASS_FILE");
+	if (file && *file) {
+		rw_bypass_load_file(&g_bypass, file);
+	} else {
+		rw_bypass_load_file(&g_bypass, "/etc/abulxt/edge-router.json");
+	}
+	const char *extra = getenv("STOMP_REMOTE_DIRECT_BYPASS");
+	if (extra && *extra) {
+		const char *p = extra;
+		while (*p) {
+			const char *comma = strchr(p, ',');
+			size_t len = comma ? (size_t)(comma - p) : strlen(p);
+			rw_bypass_add_pattern(&g_bypass, p, len);
+			if (!comma) break;
+			p = comma + 1;
+		}
+	}
+}
+
+static int rw_host_is_ip_literal(const char *host) {
+	if (!host || !*host) return 0;
+	if (host[0] == '[' || strchr(host, ':') != NULL) return 1;
+	int dots = 0;
+	for (const char *p = host; *p; p++) {
+		if (*p == '.') dots++;
+		else if (!isdigit((unsigned char)*p)) return 0;
+	}
+	return dots == 3;
+}
+
+static int rw_url_bypasses_proxy(const char *url) {
+	pthread_once(&g_bypass_once, rw_bypass_init_once);
+	if (g_bypass.disabled || (g_bypass.exact_len == 0 && g_bypass.suffix_len == 0)) {
+		return 0;
+	}
+	char *scheme = NULL, *host = NULL, *path = NULL;
+	if (rw_parse_url_parts(url, &scheme, &host, &path) != 0) return 0;
+	free(scheme);
+	free(path);
+	if (!host || !*host || rw_host_is_ip_literal(host)) {
+		free(host);
+		return 0;
+	}
+	size_t hlen = strlen(host);
+	while (hlen > 0 && host[hlen - 1] == '.') host[--hlen] = '\0';
+	int matched = 0;
+	for (size_t i = 0; i < g_bypass.exact_len; i++) {
+		if (strcmp(host, g_bypass.exact[i]) == 0) {
+			matched = 1;
+			break;
+		}
+	}
+	if (!matched) {
+		for (size_t i = 0; i < g_bypass.suffix_len; i++) {
+			size_t slen = strlen(g_bypass.suffix[i]);
+			if (hlen > slen &&
+			    strcmp(host + (hlen - slen), g_bypass.suffix[i]) == 0) {
+				matched = 1;
+				break;
+			}
+		}
+	}
+	free(host);
+	return matched;
+}
+
 static int rw_is_redirect_status(long status) {
 	return status == 301 || status == 302 || status == 303 ||
 	       status == 307 || status == 308;
@@ -1666,7 +1839,7 @@ int rw_fetch(rw_session_store *store,
 
 		const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
 		int used_proxy = 0;
-		if (!resolve_list && proxy_url && *proxy_url) {
+		if (!resolve_list && proxy_url && *proxy_url && !rw_url_bypasses_proxy(cur_url)) {
 			long long down_until = atomic_load(&g_proxy_down_until_ms);
 			if (rw_now_ms() >= down_until) {
 				curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
@@ -1942,6 +2115,7 @@ int rw_fetch_stream(rw_session_store *store,
 
 	const char *proxy_url = getenv("STOMP_REMOTE_PROXY");
 	if (!resolve_list && proxy_url && *proxy_url &&
+	    !rw_url_bypasses_proxy(url) &&
 	    rw_now_ms() >= atomic_load(&g_proxy_down_until_ms)) {
 		curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url);
 	} else {
