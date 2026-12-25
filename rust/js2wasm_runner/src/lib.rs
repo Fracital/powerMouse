@@ -6347,4 +6347,47 @@ mod tests {
 			vec!["true|true|A|function () { [native code] }|function C() { [native code] }"]
 		);
 	}
+
+	#[test]
+	fn regexp_exec_uses_utf16_index_and_last_index() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const re = /\b(?:import|export)\b/g;
+				const code = 'const e = "\u{1F525}"; const u = import.meta.url; export const x = 1;';
+				const m1 = re.exec(code);
+				const li1 = re.lastIndex;
+				const m2 = re.exec(code);
+				const li2 = re.lastIndex;
+				const sIdx = code.search(/import/);
+				const sub = code.substring(m1.index, li1);
+				console.log(`${m1[0]}@${m1.index}:${code.slice(m1.index, li1)}|${m2[0]}@${m2.index}:${code.slice(m2.index, li2)}|${sIdx}:${sub}`);
+				"#,
+				"regexp_exec_utf16.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["import@26:import|export@43:export|26:import"]
+		);
+	}
+
+	#[test]
+	fn first_class_string_from_char_code_works_for_stylis() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const v = String.fromCharCode;
+				const applied = String.fromCharCode.apply(null, [115, 116, 121, 108, 105, 115, 33, 49]);
+				console.log(`${typeof v}|${v(46) + v(97) + v(98)}|${v(65, 66, 67)}|${applied}`);
+				"#,
+				"first_class_from_char_code.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["function|.ab|ABC|stylis!1"]);
+	}
 }

@@ -11696,12 +11696,18 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(0).local_set(l_start);
 		cb.end();
 		cb.local_get(l_start)
-			.local_get(l_str_len)
+			.local_get(l_str)
+			.call(c.fn_str_u16_len)
 			.op(OP_I32_GT_U)
 			.if_(T_VOID);
 		cb.local_get(0).i32_const(0).i32_store(28);
 		cb.i64_const(VAL_NULL).op(OP_RETURN);
-		cb.end().end();
+		cb.end();
+		cb.local_get(l_str)
+			.local_get(l_start)
+			.call(c.fn_str_u16_to_byte)
+			.local_set(l_start);
+		cb.end();
 
 		cb.local_get(l_pat)
 			.i32_const(8)
@@ -11773,8 +11779,10 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 
 		cb.local_get(l_stateful).if_(T_VOID);
 		cb.local_get(0)
+			.local_get(l_str)
 			.local_get(l_caps)
 			.i32_load(4)
+			.call(c.fn_str_byte_to_u16)
 			.i32_store(28);
 		cb.end();
 
@@ -11789,8 +11797,10 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_arr).local_get(l_groups).i32_store(8);
 		cb.local_get(l_arr).local_get(l_items).i32_store(12);
 		cb.local_get(l_arr)
+			.local_get(l_str)
 			.local_get(l_caps)
 			.i32_load(0)
+			.call(c.fn_str_byte_to_u16)
 			.i32_store(16);
 		cb.local_get(l_arr).local_get(l_str).i32_store(20);
 		cb.i32_const(0).local_set(l_i);
@@ -14928,7 +14938,11 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.local_set(l_ok);
 		cb.i32_const(-1).local_set(l_idx);
 		cb.local_get(l_ok).if_(T_VOID);
-		cb.local_get(l_caps).i32_load(0).local_set(l_idx);
+		cb.local_get(0)
+			.local_get(l_caps)
+			.i32_load(0)
+			.call(c.fn_str_byte_to_u16)
+			.local_set(l_idx);
 		cb.end();
 		cb.local_get(l_caps).call(c.fn_free);
 		cb.local_get(l_st).i32_load(8).call(c.fn_free);
@@ -14945,7 +14959,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		let l_s = cb.add_local(T_I32);
 		let l_e = cb.add_local(T_I32);
 		let l_tmp = cb.add_local(T_I32);
-		cb.local_get(0).i32_load(4).local_set(l_len);
+		cb.local_get(0).call(c.fn_str_u16_len).local_set(l_len);
 		cb.i32_const(0).local_set(l_s);
 		cb.local_get(1)
 			.extract_tag_hi()
@@ -14979,6 +14993,14 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_e).local_set(l_s);
 		cb.local_get(l_tmp).local_set(l_e);
 		cb.end();
+		cb.local_get(0)
+			.local_get(l_s)
+			.call(c.fn_str_u16_to_byte)
+			.local_set(l_s);
+		cb.local_get(0)
+			.local_get(l_e)
+			.call(c.fn_str_u16_to_byte)
+			.local_set(l_e);
 		cb.local_get(0)
 			.i32_const(8)
 			.op(OP_I32_ADD)
