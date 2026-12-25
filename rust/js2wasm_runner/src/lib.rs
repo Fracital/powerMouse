@@ -5644,4 +5644,27 @@ mod tests {
 			vec!["[guest],a,b,c|T:[guest],a,b,c|p,q"]
 		);
 	}
+
+	#[test]
+	fn for_loop_test_sees_outer_var_when_body_shadows_it() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function collect(e) {
+					const out = [];
+					for (let i = 0; i < e.length; i++) {
+						const e = out.length + 10;
+						out.push(e);
+					}
+					return out.join(",") + "|" + e.length;
+				}
+				console.log(collect(["a", "b", "c"]));
+				"#,
+				"for_body_shadow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["10,11,12|3"]);
+	}
 }

@@ -1661,14 +1661,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fo.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
-				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+				let has_closure = Self::stmt_has_closure(&fo.body);
+				let head_shadows_outer = head_names.iter().any(|n| {
 					self.plans[plan_idx].slots.contains_key(n)
 						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
 				});
-				if (Self::stmt_has_closure(&fo.body) || shadows_outer)
-					&& (!head_names.is_empty() || !body_names.is_empty())
-				{
+				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
+					self.loop_span_to_lex
+						.insert((fo.span.start, fo.span.end), s_id);
+					self.cur_collect_lex = Some(s_id);
+				} else if head_shadows_outer && !head_names.is_empty() {
+					let s_id = self.alloc_lex_scope(&head_names, &[]);
 					self.loop_span_to_lex
 						.insert((fo.span.start, fo.span.end), s_id);
 					self.cur_collect_lex = Some(s_id);
@@ -1696,14 +1700,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fi.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
-				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+				let has_closure = Self::stmt_has_closure(&fi.body);
+				let head_shadows_outer = head_names.iter().any(|n| {
 					self.plans[plan_idx].slots.contains_key(n)
 						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
 				});
-				if (Self::stmt_has_closure(&fi.body) || shadows_outer)
-					&& (!head_names.is_empty() || !body_names.is_empty())
-				{
+				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
+					self.loop_span_to_lex
+						.insert((fi.span.start, fi.span.end), s_id);
+					self.cur_collect_lex = Some(s_id);
+				} else if head_shadows_outer && !head_names.is_empty() {
+					let s_id = self.alloc_lex_scope(&head_names, &[]);
 					self.loop_span_to_lex
 						.insert((fi.span.start, fi.span.end), s_id);
 					self.cur_collect_lex = Some(s_id);
@@ -1773,14 +1781,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				} || f.test.as_ref().is_some_and(Self::expr_has_closure)
 					|| f.update.as_ref().is_some_and(Self::expr_has_closure)
 					|| Self::stmt_has_closure(&f.body);
-				let shadows_outer = head_names.iter().chain(body_names.iter()).any(|n| {
+				let head_shadows_outer = head_names.iter().any(|n| {
 					self.plans[plan_idx].slots.contains_key(n)
 						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
 				});
-				if (loop_has_fn || shadows_outer)
-					&& (!head_names.is_empty() || !body_names.is_empty())
-				{
+				if loop_has_fn && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
+					self.loop_span_to_lex
+						.insert((f.span.start, f.span.end), s_id);
+					self.cur_collect_lex = Some(s_id);
+				} else if head_shadows_outer && !head_names.is_empty() {
+					let s_id = self.alloc_lex_scope(&head_names, &[]);
 					self.loop_span_to_lex
 						.insert((f.span.start, f.span.end), s_id);
 					self.cur_collect_lex = Some(s_id);
