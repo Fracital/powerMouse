@@ -6121,7 +6121,7 @@ export function installWorkerDomGlobals(
 			const targetHead = doc.head ?? doc.documentElement ?? doc;
 			if (headChild) {
 				if (targetHead instanceof VirtualElement) {
-					for (const [k, v] of headChild.attributes) {
+					for (const [k, v] of headChild._attrMap) {
 						targetHead.setAttribute(k, v);
 					}
 				}
@@ -6133,7 +6133,7 @@ export function installWorkerDomGlobals(
 			const targetBody = doc.body ?? doc.documentElement ?? doc;
 			if (bodyChild) {
 				if (targetBody instanceof VirtualElement) {
-					for (const [k, v] of bodyChild.attributes) {
+					for (const [k, v] of bodyChild._attrMap) {
 						targetBody.setAttribute(k, v);
 					}
 				}

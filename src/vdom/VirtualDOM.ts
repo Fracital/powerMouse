@@ -6657,7 +6657,15 @@ export class VirtualDocument extends VirtualNode {
 	url: string;
 	origin: string;
 	readyState: 'loading' | 'interactive' | 'complete' = 'complete';
-	adoptedStyleSheets: unknown[] = [];
+	private _adoptedStyleSheets: unknown[] = [];
+
+	get adoptedStyleSheets(): unknown[] {
+		return this._adoptedStyleSheets;
+	}
+
+	set adoptedStyleSheets(value: unknown[]) {
+		this._adoptedStyleSheets = value;
+	}
 
 	private nextNodeId = 1;
 	private _timeline: VirtualDocumentTimeline | null = null;
@@ -9257,7 +9265,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 	let seenBodyContent = false;
 	for (const child of moving) {
 		if (child instanceof VirtualElement && child.localName === 'head') {
-			for (const [k, v] of child.attributes) {
+			for (const [k, v] of child._attrMap) {
 				head.setAttribute(k, v);
 			}
 			for (const hc of child.childNodes.slice()) {
@@ -9265,7 +9273,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 			}
 		} else if (child instanceof VirtualElement && child.localName === 'body') {
 			seenBodyContent = true;
-			for (const [k, v] of child.attributes) {
+			for (const [k, v] of child._attrMap) {
 				body.setAttribute(k, v);
 			}
 			for (const bc of child.childNodes.slice()) {

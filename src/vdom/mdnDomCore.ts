@@ -541,6 +541,27 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 				}
 				return Reflect.has(target, prop);
 			},
+			ownKeys(target) {
+				const len = target.length;
+				const keys: (string | symbol)[] = [];
+				for (let i = 0; i < len; i++) keys.push(String(i));
+				return keys;
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					const item = target.item(idx);
+					if (item !== null) {
+						return {
+							value: item,
+							writable: false,
+							enumerable: true,
+							configurable: true,
+						};
+					}
+				}
+				return Reflect.getOwnPropertyDescriptor(target, prop);
+			},
 		});
 	}
 
