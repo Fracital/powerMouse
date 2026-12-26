@@ -3714,7 +3714,8 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const colorScheme = options.colorScheme ?? 'light';
 	return [
 		`:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }`,
-		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; isolation: isolate; container-type: size; }`,
+		`.${rootClass}-container { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; overflow: visible; container-type: size; }`,
+		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; isolation: isolate; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
 		`.${htmlClass}[data-vdom-bg-propagated], .${bodyClass}[data-vdom-bg-propagated] { background: none !important; }`,

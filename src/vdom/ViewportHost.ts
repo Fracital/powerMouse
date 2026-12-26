@@ -2303,9 +2303,26 @@ export class ViewportHost {
 		// Always attach a closed shadow root to guarantee DOM and CSS encapsulation.
 		this.shadowRoot = hostElement.attachShadow({ mode: 'closed' });
 
+		// Mount a non-scrolling container-query wrapper inside :host so
+		// container-type: size (needed for cqw/cqh/cqmin/cqmax viewport units)
+		// anchors position: fixed descendants to the viewport frame instead of
+		// trapping them inside the scrolling rootEl.
+		const containerEl = this.hostDoc.createElement('div');
+		setElementClassName(containerEl, `${this.rootClass}-container`);
+		containerEl.style.setProperty('display', 'block');
+		containerEl.style.setProperty('position', 'relative');
+		containerEl.style.setProperty('width', '100%');
+		containerEl.style.setProperty('height', '100%');
+		containerEl.style.setProperty('margin', '0');
+		containerEl.style.setProperty('padding', '0');
+		containerEl.style.setProperty('border', '0');
+		containerEl.style.setProperty('box-sizing', 'border-box');
+		containerEl.style.setProperty('overflow', 'visible');
+		containerEl.style.setProperty('container-type', 'size');
+		this.shadowRoot.appendChild(containerEl);
+
 		// Mount isolated inner container with root CSS reset, explicit 100%
-		// viewport sizing (preventing 0px collapse under container-type: size),
-		// scrolling, and containment.
+		// viewport sizing, and scrolling.
 		this.rootEl = this.hostDoc.createElement('div');
 		setElementClassName(this.rootEl, this.rootClass);
 		this.rootEl.style.setProperty('display', 'block');
@@ -2321,10 +2338,9 @@ export class ViewportHost {
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.rootEl.style.setProperty('isolation', 'isolate');
-		this.rootEl.style.setProperty('container-type', 'size');
 		this.rootEl.style.setProperty('outline', 'none');
 		this.rootEl.setAttribute('tabindex', '-1');
-		this.shadowRoot.appendChild(this.rootEl);
+		containerEl.appendChild(this.rootEl);
 
 		// Map virtual document root (nodeId 0) to rootEl.
 		this.setNode(0, this.rootEl, false);
