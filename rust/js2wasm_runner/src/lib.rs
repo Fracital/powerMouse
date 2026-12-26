@@ -7662,4 +7662,73 @@ mod tests {
 			vec!["1||object|3|div|div|div|div|0,1,2|true|true|false|false|42|2a|42|0|true|constructor,m|a|a|a|{\"a\":1}|true"]
 		);
 	}
+
+	#[test]
+	fn reflect_construct_sets_new_target_super_and_bound_ctor() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Direct Reflect.construct(Base, [], Sub) -> new.target === Sub & instanceof Sub
+				class Base {
+					constructor(v) {
+						this.nt = new.target;
+						this.v = v;
+					}
+				}
+				class Sub extends Base {
+					constructor(v) {
+						super(v);
+						this.sub = true;
+					}
+				}
+				const x = Reflect.construct(Base, [7], Sub);
+
+				// 2. Custom element upgrade pattern: Reflect.construct(Sub, [], Sub) with Babel _classCallCheck
+				function _classCallCheck(inst, Ctor) {
+					if (!(inst instanceof Ctor)) throw new TypeError("Cannot call a class as a function");
+				}
+				class BridgeEl {
+					constructor() {
+						this.bridgeNt = new.target;
+					}
+				}
+				class MyEl extends BridgeEl {
+					constructor() {
+						super();
+						_classCallCheck(this, MyEl);
+						this.upgraded = true;
+					}
+				}
+				const el = Reflect.construct(MyEl, [], MyEl);
+
+				// 3. Bound constructor with Reflect.construct
+				function Pair(a, b) {
+					this.sum = a + b;
+					this.nt = new.target;
+				}
+				const BoundPair = Pair.bind({ ignored: true }, 10);
+				const p = Reflect.construct(BoundPair, [32]);
+
+				console.log([
+					x.nt === Sub,
+					x instanceof Sub,
+					x.v,
+					el.bridgeNt === MyEl,
+					el instanceof MyEl,
+					el.upgraded,
+					p.sum,
+					p instanceof Pair,
+					p.nt === BoundPair
+				].join("|"));
+				"#,
+				"reflect_construct.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|7|true|true|true|42|true|true"]
+		);
+	}
 }

@@ -7537,9 +7537,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let l_nt = emit_arg(self, 2, ctx)?;
 					let l_inst = ctx.cb.add_local(T_I64);
 					let l_proto = ctx.cb.add_local(T_I64);
+					let l_super = ctx.cb.add_local(T_I64);
 					let l_ret = ctx.cb.add_local(T_I64);
 					let l_arr = ctx.cb.add_local(T_I64);
 					let l_len = ctx.cb.add_local(T_I32);
+					let l_proto_ctor = ctx.cb.add_local(T_I64);
+					let l_t_unwrapped = ctx.cb.add_local(T_I64);
+					let l_bhops = ctx.cb.add_local(T_I32);
+					let l_bcptr = ctx.cb.add_local(T_I32);
+					let l_prev_new_flag = ctx.cb.add_local(T_I32);
+					let l_prev_new_target = ctx.cb.add_local(T_I64);
+					let l_prev_this = ctx.cb.add_local(T_I64);
 					let mut slots = [0u32; MAX_CLOSURE_ARGS];
 					for slot in &mut slots {
 						let l = ctx.cb.add_local(T_I64);
@@ -7553,11 +7561,78 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.if_(T_VOID);
 					ctx.cb.local_get(l_t).local_set(l_nt);
 					ctx.cb.end();
+
+					// Unwrap HEAP_TAG_BOUND_CLOSURE on l_t so bound constructors keep `this = l_inst`
+					// (via HDR_NEW_FLAG = 1) and wire `__super__` from the target constructor.
+					ctx.cb.local_get(l_t).local_set(l_t_unwrapped);
+					ctx.cb.i32_const(0).local_set(l_bhops);
+					ctx.cb.block(T_VOID).loop_(T_VOID);
+					ctx.cb.local_get(l_bhops).i32_const(16).op(OP_I32_GE_U).br_if(1);
+					ctx.cb
+						.local_get(l_t_unwrapped)
+						.extract_tag_hi()
+						.i32_const(TAG_HI_CLOSURE)
+						.op(OP_I32_NE)
+						.br_if(1);
+					ctx.cb
+						.local_get(l_t_unwrapped)
+						.op(OP_I32_WRAP_I64)
+						.local_tee(l_bcptr)
+						.i32_load(0)
+						.i32_const(HEAP_TAG_BOUND_CLOSURE)
+						.op(OP_I32_NE)
+						.br_if(1);
+					ctx.cb
+						.local_get(l_bcptr)
+						.i32_load(8)
+						.i64_load(0)
+						.local_set(l_t_unwrapped);
+					ctx.cb
+						.local_get(l_bhops)
+						.i32_const(1)
+						.op(OP_I32_ADD)
+						.local_set(l_bhops);
+					ctx.cb.br(0);
+					ctx.cb.end().end();
+
+					// Unwrap HEAP_TAG_BOUND_CLOSURE on l_nt for prototype lookup.
+					ctx.cb.local_get(l_nt).local_set(l_proto_ctor);
+					let l_nhops = ctx.cb.add_local(T_I32);
+					ctx.cb.i32_const(0).local_set(l_nhops);
+					ctx.cb.block(T_VOID).loop_(T_VOID);
+					ctx.cb.local_get(l_nhops).i32_const(16).op(OP_I32_GE_U).br_if(1);
+					ctx.cb
+						.local_get(l_proto_ctor)
+						.extract_tag_hi()
+						.i32_const(TAG_HI_CLOSURE)
+						.op(OP_I32_NE)
+						.br_if(1);
+					ctx.cb
+						.local_get(l_proto_ctor)
+						.op(OP_I32_WRAP_I64)
+						.local_tee(l_bcptr)
+						.i32_load(0)
+						.i32_const(HEAP_TAG_BOUND_CLOSURE)
+						.op(OP_I32_NE)
+						.br_if(1);
+					ctx.cb
+						.local_get(l_bcptr)
+						.i32_load(8)
+						.i64_load(0)
+						.local_set(l_proto_ctor);
+					ctx.cb
+						.local_get(l_nhops)
+						.i32_const(1)
+						.op(OP_I32_ADD)
+						.local_set(l_nhops);
+					ctx.cb.br(0);
+					ctx.cb.end().end();
+
 					ctx.cb.i32_const(4).call(self.fn_new_obj).local_set(l_inst);
 					let key_proto = self.intern_string("prototype");
 					let key_dunder_proto = self.intern_string("__proto__");
 					ctx.cb
-						.local_get(l_nt)
+						.local_get(l_proto_ctor)
 						.i32_const(key_proto as i32)
 						.call(self.fn_obj_get)
 						.local_tee(l_proto)
@@ -7572,6 +7647,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.call(self.fn_obj_set)
 						.op(OP_DROP);
 					ctx.cb.end();
+
+					ctx.cb
+						.local_get(l_t_unwrapped)
+						.i32_const(self.str_super as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_super);
+					ctx.cb
+						.local_get(l_super)
+						.i64_const(VAL_UNDEF)
+						.op(OP_I64_EQ)
+						.op(OP_I32_EQZ)
+						.if_(T_VOID);
+					ctx.cb
+						.local_get(l_inst)
+						.i32_const(self.str_super as i32)
+						.local_get(l_super)
+						.call(self.fn_obj_set)
+						.op(OP_DROP);
+					ctx.cb.end();
+
 					ctx.cb.i32_const(0).local_set(l_len);
 					ctx.cb
 						.local_get(l_args)
@@ -7608,6 +7703,31 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.end();
 					}
 					ctx.cb.end();
+
+					// Save/set/restore HDR_NEW_FLAG, HDR_NEW_TARGET, and HDR_THIS_VAL around
+					// constructor call so `new.target`, `super()`, and bound ctors work properly.
+					ctx.cb
+						.i32_const(HDR_NEW_FLAG)
+						.i32_load(0)
+						.local_set(l_prev_new_flag);
+					ctx.cb
+						.i32_const(HDR_NEW_TARGET)
+						.i64_load(0)
+						.local_set(l_prev_new_target);
+					ctx.cb
+						.i32_const(HDR_THIS_VAL)
+						.i64_load(0)
+						.local_set(l_prev_this);
+					ctx.cb
+						.i32_const(HDR_NEW_FLAG)
+						.local_get(l_bhops)
+						.i32_const(0)
+						.op(OP_I32_NE)
+						.i32_store(0);
+					ctx.cb
+						.i32_const(HDR_NEW_TARGET)
+						.local_get(l_nt)
+						.i64_store(0);
 					ctx.cb
 						.i32_const(HDR_THIS_VAL)
 						.local_get(l_inst)
@@ -7617,27 +7737,29 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.local_get(sl);
 					}
 					ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+					ctx.cb
+						.i32_const(HDR_NEW_FLAG)
+						.local_get(l_prev_new_flag)
+						.i32_store(0);
+					ctx.cb
+						.i32_const(HDR_NEW_TARGET)
+						.local_get(l_prev_new_target)
+						.i64_store(0);
+					ctx.cb
+						.i32_const(HDR_THIS_VAL)
+						.local_get(l_prev_this)
+						.i64_store(0);
 					self.emit_check_exc_void(ctx);
 					ctx.cb
 						.local_get(l_ret)
 						.extract_tag_hi()
 						.i32_const(TAG_HI_OBJ)
-						.op(OP_I32_EQ)
-						.local_get(l_ret)
-						.extract_tag_hi()
-						.i32_const(TAG_HI_ARR)
-						.op(OP_I32_EQ)
-						.op(OP_I32_OR)
-						.local_get(l_ret)
-						.extract_tag_hi()
-						.i32_const(TAG_HI_CLOSURE)
-						.op(OP_I32_EQ)
-						.op(OP_I32_OR)
+						.op(OP_I32_GE_U)
 						.local_get(l_ret)
 						.extract_tag_hi()
 						.i32_const(TAG_HI_TA)
-						.op(OP_I32_EQ)
-						.op(OP_I32_OR)
+						.op(OP_I32_LE_U)
+						.op(OP_I32_AND)
 						.if_(T_I64);
 					ctx.cb.local_get(l_ret);
 					ctx.cb.else_();
