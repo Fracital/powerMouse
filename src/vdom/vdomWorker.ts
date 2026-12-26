@@ -11826,16 +11826,17 @@ export class VdomWorkerRuntime {
 		const root = this.doc?.getNodeById(nodeId);
 		if (!(root instanceof VirtualElement)) return;
 		const queue: VirtualElement[] = [root];
+		let head = 0;
 		let marked = 1;
-		while (queue.length > 0 && marked < maxNodes) {
-			const cur = queue.shift()!;
-			const children = cur.children;
-			for (let i = 0; i < children.length && marked < maxNodes; i++) {
-				const child = children[i];
+		while (head < queue.length && marked < maxNodes) {
+			const cur = queue[head++];
+			const childNodes = cur._childNodes;
+			for (let i = 0; i < childNodes.length && marked < maxNodes; i++) {
+				const child = childNodes[i];
 				if (child instanceof VirtualElement && child.nodeId > 0) {
 					mark(child.nodeId);
 					marked++;
-					if (child.children.length > 0) {
+					if (child._childNodes.length > 0) {
 						queue.push(child);
 					}
 				}

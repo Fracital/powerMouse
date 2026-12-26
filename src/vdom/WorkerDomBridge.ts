@@ -161,56 +161,65 @@ import { installWorkerPlatformApis } from './WorkerPlatformApis';
 
 const COLLECTION_ITEM_WRAPPED = Symbol('stompCollectionItemWrapped');
 
+const COLLECTION_ITEM_FN = markNative(
+	function item(this: unknown[], index: number): unknown {
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this.length) {
+			return null;
+		}
+		return this[idx] ?? null;
+	},
+	'item',
+	1,
+);
+
+const COLLECTION_NAMED_ITEM_FN = markNative(
+	function namedItem(this: unknown[], name: string): unknown {
+		const key = String(name ?? '');
+		if (!key) return null;
+		for (let i = 0; i < this.length; i++) {
+			const entry = this[i] as
+				| { getAttribute?: (attr: string) => string | null }
+				| undefined;
+			if (
+				entry &&
+				typeof entry.getAttribute === 'function' &&
+				(entry.getAttribute('id') === key ||
+					entry.getAttribute('name') === key)
+			) {
+				return this[i];
+			}
+		}
+		return null;
+	},
+	'namedItem',
+	1,
+);
+
+const COLLECTION_ITEM_DESC: PropertyDescriptor = {
+	value: COLLECTION_ITEM_FN,
+	writable: true,
+	enumerable: false,
+	configurable: true,
+};
+
+const COLLECTION_NAMED_ITEM_DESC: PropertyDescriptor = {
+	value: COLLECTION_NAMED_ITEM_FN,
+	writable: true,
+	enumerable: false,
+	configurable: true,
+};
+
 function attachCollectionItemMethods<T>(list: T[], withNamedItem = false): T[] {
 	if (!Array.isArray(list)) return list;
 	if (typeof (list as { item?: unknown }).item !== 'function') {
-		Object.defineProperty(list, 'item', {
-			value: markNative(
-				function item(this: T[], index: number): T | null {
-					const idx = Math.trunc(Number(index));
-					if (!Number.isFinite(idx) || idx < 0 || idx >= this.length) {
-						return null;
-					}
-					return this[idx] ?? null;
-				},
-				'item',
-				1,
-			),
-			writable: true,
-			enumerable: false,
-			configurable: true,
-		});
+		Object.defineProperty(list, 'item', COLLECTION_ITEM_DESC);
 	}
 	if (
 		withNamedItem &&
 		typeof (list as { namedItem?: unknown }).namedItem !== 'function'
 	) {
-		Object.defineProperty(list, 'namedItem', {
-			value: markNative(
-				function namedItem(this: T[], name: string): T | null {
-					const key = String(name ?? '');
-					if (!key) return null;
-					for (let i = 0; i < this.length; i++) {
-						const entry = this[i] as
-							{ getAttribute?: (attr: string) => string | null } | undefined;
-						if (
-							entry &&
-							typeof entry.getAttribute === 'function' &&
-							(entry.getAttribute('id') === key ||
-								entry.getAttribute('name') === key)
-						) {
-							return this[i];
-						}
-					}
-					return null;
-				},
-				'namedItem',
-				1,
-			),
-			writable: true,
-			enumerable: false,
-			configurable: true,
-		});
+		Object.defineProperty(list, 'namedItem', COLLECTION_NAMED_ITEM_DESC);
 	}
 	return list;
 }

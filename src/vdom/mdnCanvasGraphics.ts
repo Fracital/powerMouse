@@ -1892,51 +1892,257 @@ function parseAlphaChannel(raw: string): number {
 	return clampUnit(parseFloat(s));
 }
 
+const COLOR_CACHE_MAX = 512;
+const COLOR_PARSE_CACHE = new Map<string, RGBA | null>();
+let fastColorPos = 0;
+
+function isAsciiSpace(code: number): boolean {
+	return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
+function hexDigit(code: number): number {
+	if (code >= 48 && code <= 57) return code - 48;
+	const lower = code | 32;
+	if (lower >= 97 && lower <= 102) return lower - 87;
+	return -1;
+}
+
+function parseFastUnsignedNumber(input: string, end: number): number {
+	let pos = fastColorPos;
+	while (pos < end && isAsciiSpace(input.charCodeAt(pos))) pos++;
+	let hasDigit = false;
+	let value = 0;
+	while (pos < end) {
+		const c = input.charCodeAt(pos);
+		if (c >= 48 && c <= 57) {
+			hasDigit = true;
+			value = value * 10 + (c - 48);
+			pos++;
+		} else {
+			break;
+		}
+	}
+	if (pos < end && input.charCodeAt(pos) === 46) {
+		pos++;
+		let fracNum = 0;
+		let fracScale = 1;
+		while (pos < end) {
+			const c = input.charCodeAt(pos);
+			if (c >= 48 && c <= 57) {
+				hasDigit = true;
+				fracNum = fracNum * 10 + (c - 48);
+				fracScale *= 10;
+				if (fracScale > 1e15) return Number.NaN;
+				pos++;
+			} else {
+				break;
+			}
+		}
+		if (fracScale > 1) {
+			value += fracNum / fracScale;
+		}
+	}
+	if (!hasDigit) return Number.NaN;
+	while (pos < end && isAsciiSpace(input.charCodeAt(pos))) pos++;
+	fastColorPos = pos;
+	return value;
+}
+
+function parseCssColorFast(input: string): RGBA | undefined {
+	const len = input.length;
+	let start = 0;
+	let end = len;
+	while (start < end && isAsciiSpace(input.charCodeAt(start))) start++;
+	while (end > start && isAsciiSpace(input.charCodeAt(end - 1))) end--;
+	const span = end - start;
+	if (span === 0) return undefined;
+
+	const first = input.charCodeAt(start);
+	if (first === 35) {
+		const hexLen = span - 1;
+		if (hexLen === 3) {
+			const h0 = hexDigit(input.charCodeAt(start + 1));
+			const h1 = hexDigit(input.charCodeAt(start + 2));
+			const h2 = hexDigit(input.charCodeAt(start + 3));
+			if (h0 < 0 || h1 < 0 || h2 < 0) return undefined;
+			return { r: h0 * 17, g: h1 * 17, b: h2 * 17, a: 1 };
+		}
+		if (hexLen === 4) {
+			const h0 = hexDigit(input.charCodeAt(start + 1));
+			const h1 = hexDigit(input.charCodeAt(start + 2));
+			const h2 = hexDigit(input.charCodeAt(start + 3));
+			const h3 = hexDigit(input.charCodeAt(start + 4));
+			if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) return undefined;
+			return { r: h0 * 17, g: h1 * 17, b: h2 * 17, a: (h3 * 17) / 255 };
+		}
+		if (hexLen === 6) {
+			const h0 = hexDigit(input.charCodeAt(start + 1));
+			const h1 = hexDigit(input.charCodeAt(start + 2));
+			const h2 = hexDigit(input.charCodeAt(start + 3));
+			const h3 = hexDigit(input.charCodeAt(start + 4));
+			const h4 = hexDigit(input.charCodeAt(start + 5));
+			const h5 = hexDigit(input.charCodeAt(start + 6));
+			if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0 || h5 < 0) {
+				return undefined;
+			}
+			return {
+				r: (h0 << 4) | h1,
+				g: (h2 << 4) | h3,
+				b: (h4 << 4) | h5,
+				a: 1,
+			};
+		}
+		if (hexLen === 8) {
+			const h0 = hexDigit(input.charCodeAt(start + 1));
+			const h1 = hexDigit(input.charCodeAt(start + 2));
+			const h2 = hexDigit(input.charCodeAt(start + 3));
+			const h3 = hexDigit(input.charCodeAt(start + 4));
+			const h4 = hexDigit(input.charCodeAt(start + 5));
+			const h5 = hexDigit(input.charCodeAt(start + 6));
+			const h6 = hexDigit(input.charCodeAt(start + 7));
+			const h7 = hexDigit(input.charCodeAt(start + 8));
+			if (
+				h0 < 0 ||
+				h1 < 0 ||
+				h2 < 0 ||
+				h3 < 0 ||
+				h4 < 0 ||
+				h5 < 0 ||
+				h6 < 0 ||
+				h7 < 0
+			) {
+				return undefined;
+			}
+			return {
+				r: (h0 << 4) | h1,
+				g: (h2 << 4) | h3,
+				b: (h4 << 4) | h5,
+				a: ((h6 << 4) | h7) / 255,
+			};
+		}
+		return undefined;
+	}
+
+	if (
+		span >= 10 &&
+		(first | 32) === 114 &&
+		(input.charCodeAt(start + 1) | 32) === 103 &&
+		(input.charCodeAt(start + 2) | 32) === 98
+	) {
+		let pos = start + 3;
+		if ((input.charCodeAt(pos) | 32) === 97) pos++;
+		if (pos >= end || input.charCodeAt(pos) !== 40) return undefined;
+		pos++;
+		fastColorPos = pos;
+		const r = parseFastUnsignedNumber(input, end);
+		if (
+			Number.isNaN(r) ||
+			fastColorPos >= end ||
+			input.charCodeAt(fastColorPos) !== 44
+		) {
+			return undefined;
+		}
+		fastColorPos++;
+		const g = parseFastUnsignedNumber(input, end);
+		if (
+			Number.isNaN(g) ||
+			fastColorPos >= end ||
+			input.charCodeAt(fastColorPos) !== 44
+		) {
+			return undefined;
+		}
+		fastColorPos++;
+		const b = parseFastUnsignedNumber(input, end);
+		if (Number.isNaN(b) || fastColorPos >= end) return undefined;
+		let a = 1;
+		if (input.charCodeAt(fastColorPos) === 44) {
+			fastColorPos++;
+			a = parseFastUnsignedNumber(input, end);
+			if (Number.isNaN(a) || fastColorPos >= end) return undefined;
+		}
+		if (input.charCodeAt(fastColorPos) !== 41 || fastColorPos + 1 !== end) {
+			return undefined;
+		}
+		return {
+			r: clampByte(r),
+			g: clampByte(g),
+			b: clampByte(b),
+			a: clampUnit(a),
+		};
+	}
+
+	return undefined;
+}
+
+function cacheCssColor(input: string, result: RGBA | null): RGBA | null {
+	if (input.length <= 64) {
+		if (COLOR_PARSE_CACHE.size >= COLOR_CACHE_MAX) {
+			const oldest = COLOR_PARSE_CACHE.keys().next().value;
+			if (oldest !== undefined) COLOR_PARSE_CACHE.delete(oldest);
+		}
+		COLOR_PARSE_CACHE.set(input, result);
+	}
+	return result;
+}
+
 export function parseCssColor(input: string): RGBA | null {
+	const cached = COLOR_PARSE_CACHE.get(input);
+	if (cached !== undefined) return cached;
+
+	const fast = parseCssColorFast(input);
+	if (fast !== undefined) {
+		return cacheCssColor(input, fast);
+	}
+
 	const s = input.trim().toLowerCase();
-	if (!s) return null;
+	if (!s) return cacheCssColor(input, null);
 
 	const named = NAMED_COLORS[s];
 	if (named) {
-		return { r: named[0], g: named[1], b: named[2], a: named[3] };
+		return cacheCssColor(input, {
+			r: named[0],
+			g: named[1],
+			b: named[2],
+			a: named[3],
+		});
 	}
 
 	if (s[0] === '#') {
 		const hex = s.slice(1);
-		if (!/^[0-9a-f]+$/.test(hex)) return null;
+		if (!/^[0-9a-f]+$/.test(hex)) return cacheCssColor(input, null);
 		if (hex.length === 3) {
-			return {
+			return cacheCssColor(input, {
 				r: parseInt(hex[0] + hex[0], 16),
 				g: parseInt(hex[1] + hex[1], 16),
 				b: parseInt(hex[2] + hex[2], 16),
 				a: 1,
-			};
+			});
 		}
 		if (hex.length === 4) {
-			return {
+			return cacheCssColor(input, {
 				r: parseInt(hex[0] + hex[0], 16),
 				g: parseInt(hex[1] + hex[1], 16),
 				b: parseInt(hex[2] + hex[2], 16),
 				a: parseInt(hex[3] + hex[3], 16) / 255,
-			};
+			});
 		}
 		if (hex.length === 6) {
-			return {
+			return cacheCssColor(input, {
 				r: parseInt(hex.slice(0, 2), 16),
 				g: parseInt(hex.slice(2, 4), 16),
 				b: parseInt(hex.slice(4, 6), 16),
 				a: 1,
-			};
+			});
 		}
 		if (hex.length === 8) {
-			return {
+			return cacheCssColor(input, {
 				r: parseInt(hex.slice(0, 2), 16),
 				g: parseInt(hex.slice(2, 4), 16),
 				b: parseInt(hex.slice(4, 6), 16),
 				a: parseInt(hex.slice(6, 8), 16) / 255,
-			};
+			});
 		}
-		return null;
+		return cacheCssColor(input, null);
 	}
 
 	const rgbMatch = /^rgba?\(([^)]+)\)$/.exec(s);
@@ -1945,7 +2151,9 @@ export function parseCssColor(input: string): RGBA | null {
 		const parts = body.includes(',')
 			? body.split(',')
 			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
-		if (parts.length !== 3 && parts.length !== 4) return null;
+		if (parts.length !== 3 && parts.length !== 4) {
+			return cacheCssColor(input, null);
+		}
 		const r = parseColorChannel(parts[0]);
 		const g = parseColorChannel(parts[1]);
 		const b = parseColorChannel(parts[2]);
@@ -1956,9 +2164,9 @@ export function parseCssColor(input: string): RGBA | null {
 			Number.isNaN(b) ||
 			Number.isNaN(a)
 		) {
-			return null;
+			return cacheCssColor(input, null);
 		}
-		return { r, g, b, a };
+		return cacheCssColor(input, { r, g, b, a });
 	}
 
 	const hslMatch = /^hsla?\(([^)]+)\)$/.exec(s);
@@ -1967,7 +2175,9 @@ export function parseCssColor(input: string): RGBA | null {
 		const parts = body.includes(',')
 			? body.split(',')
 			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
-		if (parts.length !== 3 && parts.length !== 4) return null;
+		if (parts.length !== 3 && parts.length !== 4) {
+			return cacheCssColor(input, null);
+		}
 		const h = parseFloat(parts[0]);
 		const sat = clampUnit(parseFloat(parts[1]) / 100);
 		const lit = clampUnit(parseFloat(parts[2]) / 100);
@@ -1978,13 +2188,13 @@ export function parseCssColor(input: string): RGBA | null {
 			Number.isNaN(lit) ||
 			Number.isNaN(a)
 		) {
-			return null;
+			return cacheCssColor(input, null);
 		}
 		const [r, g, b] = hslToRgb(h, sat, lit);
-		return { r, g, b, a };
+		return cacheCssColor(input, { r, g, b, a });
 	}
 
-	return null;
+	return cacheCssColor(input, null);
 }
 
 function serializeColor(c: RGBA): string {
@@ -2210,8 +2420,10 @@ function parseFontSize(font: string): number {
 interface Context2DState {
 	matrix: Float64Array; // 2D affine [a, b, c, d, e, f]
 	fillStyle: VirtualCanvasStyle;
+	fillStyleRaw: string | null;
 	fillColor: RGBA;
 	strokeStyle: VirtualCanvasStyle;
+	strokeStyleRaw: string | null;
 	strokeColor: RGBA;
 	lineWidth: number;
 	lineCap: VirtualCanvasLineCap;
@@ -2247,8 +2459,10 @@ function createDefaultState(): Context2DState {
 	return {
 		matrix: new Float64Array([1, 0, 0, 1, 0, 0]),
 		fillStyle: '#000000',
+		fillStyleRaw: '#000000',
 		fillColor: { r: 0, g: 0, b: 0, a: 1 },
 		strokeStyle: '#000000',
+		strokeStyleRaw: '#000000',
 		strokeColor: { r: 0, g: 0, b: 0, a: 1 },
 		lineWidth: 1,
 		lineCap: 'butt',
@@ -2338,11 +2552,14 @@ export class VirtualCanvasRenderingContext2D {
 			value instanceof VirtualCanvasPattern
 		) {
 			this._state.fillStyle = value;
+			this._state.fillStyleRaw = null;
 			return;
 		}
 		if (typeof value === 'string') {
+			if (value === this._state.fillStyleRaw) return;
 			const parsed = parseCssColor(value);
 			if (parsed) {
+				this._state.fillStyleRaw = value;
 				this._state.fillColor = parsed;
 				this._state.fillStyle = serializeColor(parsed);
 			}
@@ -2359,11 +2576,14 @@ export class VirtualCanvasRenderingContext2D {
 			value instanceof VirtualCanvasPattern
 		) {
 			this._state.strokeStyle = value;
+			this._state.strokeStyleRaw = null;
 			return;
 		}
 		if (typeof value === 'string') {
+			if (value === this._state.strokeStyleRaw) return;
 			const parsed = parseCssColor(value);
 			if (parsed) {
+				this._state.strokeStyleRaw = value;
 				this._state.strokeColor = parsed;
 				this._state.strokeStyle = serializeColor(parsed);
 			}
