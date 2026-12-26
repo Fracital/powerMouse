@@ -4659,6 +4659,7 @@ interface CachedStyleNode {
 	chainVer: number;
 	own: Map<string, string>;
 	parent: CachedStyleNode | null;
+	baseParent: CachedStyleNode | null;
 	baseMatched?: MatchedRule[];
 	baseHasImportant?: boolean;
 	inlineNormal?: CSSDeclaration[] | null;
@@ -5726,84 +5727,110 @@ export class ScopedStyleEngine {
 
 	private computeStyleNode(element: VirtualElement): CachedStyleNode {
 		this.ensureAllSheetsCompiled();
-		const parentEl = element.parentElement;
-		const parentNode = parentEl ? this.computeStyleNode(parentEl) : null;
+		// Build the ancestor chain iteratively so deep trees never recurse and
+		// any unexpected parent cycle terminates cleanly.
+		const chain: VirtualElement[] = [];
+		let cur: VirtualElement | null = element;
+		let visited: Set<VirtualElement> | null = null;
+		while (cur) {
+			if (visited) {
+				if (visited.has(cur)) break;
+				visited.add(cur);
+			} else if (chain.length > 128) {
+				visited = new Set(chain);
+				if (visited.has(cur)) break;
+				visited.add(cur);
+			}
+			chain.push(cur);
+			cur = cur.parentElement;
+		}
+
 		const sheetGen = this.sheetGeneration;
-		const selfVer = element._ownStyleVer;
-		const parentChildVer = parentEl ? parentEl._childListVer : 0;
-		const ancestorsVer = parentNode ? parentNode.chainVer : 0;
+		const hasAnyHasRules = this.totalHasRules > 0;
+		let parentEl: VirtualElement | null = null;
+		let parentBase: CachedStyleNode | null = null;
+		let parentEffective: CachedStyleNode | null = null;
 
-		const cached = this.styleCache.get(element);
-		if (
-			cached &&
-			cached.sheetGen === sheetGen &&
-			cached.selfVer === selfVer &&
-			cached.parentChildVer === parentChildVer &&
-			cached.ancestorsVer === ancestorsVer &&
-			cached.parent === parentNode
-		) {
-			if (this.totalHasRules === 0) {
-				return cached;
-			}
-			const hasMatched = this.matchHasRulesOnly(element);
-			if (!hasMatched) {
-				return cached;
-			}
-			// Overlay relational :has() matches onto cached base without re-running
-			// non-:has() rule matching or mutating the cached base map.
-			return {
-				...cached,
-				own: overlayHasMatchedOwn(element.localName, cached, hasMatched),
-			};
-		}
+		for (let i = chain.length - 1; i >= 0; i--) {
+			const el = chain[i];
+			const selfVer = el._ownStyleVer;
+			const parentChildVer = parentEl ? parentEl._childListVer : 0;
+			const ancestorsVer: number = parentBase ? parentBase.chainVer : 0;
 
-		const baseMatched = this.matchRulesInternal(element, false);
-		const { inlineNormal, inlineImportant } = parseInlineStyleDecls(element);
-		const { own, hasImportant } = applyCascadeRulesToMap(
-			element.localName,
-			baseMatched,
-			inlineNormal,
-			inlineImportant,
-		);
-		// Mix ancestor version + own version into a single 32-bit chain token.
-		const chainVer =
-			(((ancestorsVer * 31 + selfVer) | 0) * 31 + parentChildVer + 1) | 0;
-		const nextNode: CachedStyleNode =
-			this.totalHasRules > 0
-				? {
-						sheetGen,
-						selfVer,
-						parentChildVer,
-						ancestorsVer,
-						chainVer,
-						own,
-						parent: parentNode,
-						baseMatched,
-						baseHasImportant: hasImportant,
-						inlineNormal,
-						inlineImportant,
-					}
-				: {
-						sheetGen,
-						selfVer,
-						parentChildVer,
-						ancestorsVer,
-						chainVer,
-						own,
-						parent: parentNode,
+			// Cache identity depends on parentBase (stable cached node), never on
+			// an ancestor's transient :has() overlay object, so a :has() match on
+			// an ancestor never forces full cascade recomputation on descendants.
+			let baseNode = this.styleCache.get(el);
+			if (
+				!baseNode ||
+				baseNode.sheetGen !== sheetGen ||
+				baseNode.selfVer !== selfVer ||
+				baseNode.parentChildVer !== parentChildVer ||
+				baseNode.ancestorsVer !== ancestorsVer ||
+				baseNode.baseParent !== parentBase
+			) {
+				const baseMatched = this.matchRulesInternal(el, false);
+				const { inlineNormal, inlineImportant } = parseInlineStyleDecls(el);
+				const { own, hasImportant } = applyCascadeRulesToMap(
+					el.localName,
+					baseMatched,
+					inlineNormal,
+					inlineImportant,
+				);
+				// Mix ancestor version + own version into a single 32-bit chain token.
+				const chainVer =
+					(((ancestorsVer * 31 + selfVer) | 0) * 31 + parentChildVer + 1) | 0;
+				baseNode = hasAnyHasRules
+					? {
+							sheetGen,
+							selfVer,
+							parentChildVer,
+							ancestorsVer,
+							chainVer,
+							own,
+							parent: parentBase,
+							baseParent: parentBase,
+							baseMatched,
+							baseHasImportant: hasImportant,
+							inlineNormal,
+							inlineImportant,
+						}
+					: {
+							sheetGen,
+							selfVer,
+							parentChildVer,
+							ancestorsVer,
+							chainVer,
+							own,
+							parent: parentBase,
+							baseParent: parentBase,
+						};
+				this.styleCache.set(el, baseNode);
+			}
+
+			let effectiveNode = baseNode;
+			if (hasAnyHasRules) {
+				const hasMatched = this.matchHasRulesOnly(el);
+				if (hasMatched) {
+					effectiveNode = {
+						...baseNode,
+						parent: parentEffective,
+						own: overlayHasMatchedOwn(el.localName, baseNode, hasMatched),
 					};
-		this.styleCache.set(element, nextNode);
-
-		if (this.totalHasRules > 0) {
-			const hasMatched = this.matchHasRulesOnly(element);
-			if (hasMatched) {
-				return {
-					...nextNode,
-					own: overlayHasMatchedOwn(element.localName, nextNode, hasMatched),
-				};
+				} else if (parentEffective !== baseNode.parent) {
+					effectiveNode = {
+						...baseNode,
+						parent: parentEffective,
+					};
+				}
 			}
+
+			parentEl = el;
+			parentBase = baseNode;
+			parentEffective = effectiveNode;
 		}
-		return nextNode;
+
+		return parentEffective!;
 	}
 
 	getComputedStyle(element: VirtualElement): ComputedStyleResult {

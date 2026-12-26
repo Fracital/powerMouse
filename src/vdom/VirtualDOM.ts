@@ -4294,7 +4294,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	private _liveScrollTopDirty = false;
 	private _liveScrollLeftDirty = false;
 	private _scrollEventQueued = false;
-	private _animations: VirtualAnimation[] = [];
+	private _animations: VirtualAnimation[] | null = null;
 	/** @internal */
 	_inlineGeom: InlineGeometryState | null = null;
 
@@ -6067,12 +6067,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		) {
 			anim.id = options.id;
 		}
+		if (!this._animations) this._animations = [];
 		this._animations.push(anim);
 		return anim;
 	}
 
 	getAnimations(options?: { subtree?: boolean }): VirtualAnimation[] {
-		const out = this._animations.filter((a) => a.playState !== 'idle');
+		const out = this._animations
+			? this._animations.filter((a) => a.playState !== 'idle')
+			: [];
 		if (options?.subtree) {
 			for (const child of this.childNodes) {
 				if (child instanceof VirtualElement) {
@@ -8197,7 +8200,15 @@ function isSimpleIdentChar(c: number): boolean {
 	);
 }
 
+const simpleSelectorOut: { kind: 1 | 2 | 3; value: string } = {
+	kind: 1,
+	value: '',
+};
+const queryScratchStack: VirtualElement[] = [];
+let queryScratchInUse = false;
+
 // Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased).
+// Callers must read kind and value before invoking classifySimpleSelector again.
 function classifySimpleSelector(
 	selector: string,
 ): { kind: 1 | 2 | 3; value: string } | null {
@@ -8211,7 +8222,9 @@ function classifySimpleSelector(
 		for (let i = 2; i < len; i++) {
 			if (!isSimpleIdentChar(selector.charCodeAt(i))) return null;
 		}
-		return { kind: first === 35 ? 1 : 2, value: selector.slice(1) };
+		simpleSelectorOut.kind = first === 35 ? 1 : 2;
+		simpleSelectorOut.value = selector.slice(1);
+		return simpleSelectorOut;
 	}
 	if ((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) {
 		let hasUpper = first >= 65 && first <= 90;
@@ -8223,7 +8236,9 @@ function classifySimpleSelector(
 				return null;
 			}
 		}
-		return { kind: 3, value: hasUpper ? selector.toLowerCase() : selector };
+		simpleSelectorOut.kind = 3;
+		simpleSelectorOut.value = hasUpper ? selector.toLowerCase() : selector;
+		return simpleSelectorOut;
 	}
 	return null;
 }
@@ -8234,15 +8249,16 @@ function querySelectorIn(
 ): VirtualElement | null {
 	const simple = classifySimpleSelector(selector);
 	if (simple !== null) {
-		if (simple.kind === 1) {
-			const id = simple.value;
+		const kind = simple.kind;
+		const val = simple.value;
+		if (kind === 1) {
 			if (root instanceof VirtualDocument) {
-				const list = root._getIdMatches(id);
+				const list = root._getIdMatches(val);
 				return list && list.length > 0 ? list[0] : null;
 			}
 			const doc = root.ownerDocument;
 			if (doc && root._isInLightDocument()) {
-				const list = doc._getIdMatches(id);
+				const list = doc._getIdMatches(val);
 				if (!list || list.length === 0) return null;
 				for (let i = 0; i < list.length; i++) {
 					const el = list[i];
@@ -8251,24 +8267,63 @@ function querySelectorIn(
 				return null;
 			}
 		}
-		const stack: VirtualElement[] = [];
 		const kids = root._childNodes;
+		if (kids.length === 0) return null;
+		const useScratch = !queryScratchInUse;
+		const stack = useScratch ? queryScratchStack : [];
+		if (useScratch) queryScratchInUse = true;
+		try {
+			for (let i = kids.length - 1; i >= 0; i--) {
+				const c = kids[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+					stack.push(c as VirtualElement);
+			}
+			while (stack.length > 0) {
+				const el = stack.pop()!;
+				if (
+					(kind === 1 && el.id === val) ||
+					(kind === 2 && el.hasClass(val)) ||
+					(kind === 3 && el.localName === val)
+				) {
+					return el;
+				}
+				const children = el._childNodes;
+				for (let i = children.length - 1; i >= 0; i--) {
+					const c = children[i];
+					if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						stack.push(c as VirtualElement);
+					}
+				}
+			}
+			return null;
+		} finally {
+			if (useScratch) {
+				stack.length = 0;
+				queryScratchInUse = false;
+			}
+		}
+	}
+	const parsed = parseSelectorList(selector);
+	const kids = root._childNodes;
+	if (kids.length === 0) return null;
+	const scopeRoot: SelectorElement | null =
+		root instanceof VirtualElement
+			? root
+			: root instanceof VirtualDocument
+				? root.documentElement
+				: null;
+	const useScratch = !queryScratchInUse;
+	const stack = useScratch ? queryScratchStack : [];
+	if (useScratch) queryScratchInUse = true;
+	try {
 		for (let i = kids.length - 1; i >= 0; i--) {
 			const c = kids[i];
 			if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
 				stack.push(c as VirtualElement);
 		}
-		const kind = simple.kind;
-		const val = simple.value;
 		while (stack.length > 0) {
 			const el = stack.pop()!;
-			if (
-				(kind === 1 && el.id === val) ||
-				(kind === 2 && el.hasClass(val)) ||
-				(kind === 3 && el.localName === val)
-			) {
-				return el;
-			}
+			if (matchesParsedList(el, parsed, scopeRoot)) return el;
 			const children = el._childNodes;
 			for (let i = children.length - 1; i >= 0; i--) {
 				const c = children[i];
@@ -8278,32 +8333,12 @@ function querySelectorIn(
 			}
 		}
 		return null;
-	}
-	const parsed = parseSelectorList(selector);
-	const scopeRoot: SelectorElement | null =
-		root instanceof VirtualElement
-			? root
-			: root instanceof VirtualDocument
-				? root.documentElement
-				: null;
-	const stack: VirtualElement[] = [];
-	const kids = root._childNodes;
-	for (let i = kids.length - 1; i >= 0; i--) {
-		const c = kids[i];
-		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c as VirtualElement);
-	}
-	while (stack.length > 0) {
-		const el = stack.pop()!;
-		if (matchesParsedList(el, parsed, scopeRoot)) return el;
-		const children = el._childNodes;
-		for (let i = children.length - 1; i >= 0; i--) {
-			const c = children[i];
-			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-				stack.push(c as VirtualElement);
-			}
+	} finally {
+		if (useScratch) {
+			stack.length = 0;
+			queryScratchInUse = false;
 		}
 	}
-	return null;
 }
 
 function querySelectorAllIn(
@@ -8312,15 +8347,16 @@ function querySelectorAllIn(
 ): VirtualElement[] {
 	const simple = classifySimpleSelector(selector);
 	if (simple !== null) {
-		if (simple.kind === 1) {
-			const id = simple.value;
+		const kind = simple.kind;
+		const val = simple.value;
+		if (kind === 1) {
 			if (root instanceof VirtualDocument) {
-				const list = root._getIdMatches(id);
+				const list = root._getIdMatches(val);
 				return list && list.length > 0 ? list.slice() : [];
 			}
 			const doc = root.ownerDocument;
 			if (doc && root._isInLightDocument()) {
-				const list = doc._getIdMatches(id);
+				const list = doc._getIdMatches(val);
 				if (!list || list.length === 0) return [];
 				const out: VirtualElement[] = [];
 				for (let i = 0; i < list.length; i++) {
@@ -8330,32 +8366,72 @@ function querySelectorAllIn(
 				return out;
 			}
 		} else if (root instanceof VirtualDocument) {
-			if (simple.kind === 2) {
-				return getElementsByClassNameIn(root, simple.value);
+			if (kind === 2) {
+				return getElementsByClassNameIn(root, val);
 			}
-			if (simple.kind === 3) {
-				return getElementsByTagNameIn(root, simple.value);
+			if (kind === 3) {
+				return getElementsByTagNameIn(root, val);
 			}
 		}
-		const out: VirtualElement[] = [];
-		const stack: VirtualElement[] = [];
 		const kids = root._childNodes;
+		if (kids.length === 0) return [];
+		const out: VirtualElement[] = [];
+		const useScratch = !queryScratchInUse;
+		const stack = useScratch ? queryScratchStack : [];
+		if (useScratch) queryScratchInUse = true;
+		try {
+			for (let i = kids.length - 1; i >= 0; i--) {
+				const c = kids[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+					stack.push(c as VirtualElement);
+			}
+			while (stack.length > 0) {
+				const el = stack.pop()!;
+				if (
+					(kind === 1 && el.id === val) ||
+					(kind === 2 && el.hasClass(val)) ||
+					(kind === 3 && el.localName === val)
+				) {
+					out.push(el);
+				}
+				const children = el._childNodes;
+				for (let i = children.length - 1; i >= 0; i--) {
+					const c = children[i];
+					if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						stack.push(c as VirtualElement);
+					}
+				}
+			}
+			return out;
+		} finally {
+			if (useScratch) {
+				stack.length = 0;
+				queryScratchInUse = false;
+			}
+		}
+	}
+	const parsed = parseSelectorList(selector);
+	const kids = root._childNodes;
+	if (kids.length === 0) return [];
+	const scopeRoot: SelectorElement | null =
+		root instanceof VirtualElement
+			? root
+			: root instanceof VirtualDocument
+				? root.documentElement
+				: null;
+	const out: VirtualElement[] = [];
+	const useScratch = !queryScratchInUse;
+	const stack = useScratch ? queryScratchStack : [];
+	if (useScratch) queryScratchInUse = true;
+	try {
 		for (let i = kids.length - 1; i >= 0; i--) {
 			const c = kids[i];
 			if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
 				stack.push(c as VirtualElement);
 		}
-		const kind = simple.kind;
-		const val = simple.value;
 		while (stack.length > 0) {
 			const el = stack.pop()!;
-			if (
-				(kind === 1 && el.id === val) ||
-				(kind === 2 && el.hasClass(val)) ||
-				(kind === 3 && el.localName === val)
-			) {
-				out.push(el);
-			}
+			if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
 			const children = el._childNodes;
 			for (let i = children.length - 1; i >= 0; i--) {
 				const c = children[i];
@@ -8365,33 +8441,12 @@ function querySelectorAllIn(
 			}
 		}
 		return out;
-	}
-	const parsed = parseSelectorList(selector);
-	const scopeRoot: SelectorElement | null =
-		root instanceof VirtualElement
-			? root
-			: root instanceof VirtualDocument
-				? root.documentElement
-				: null;
-	const out: VirtualElement[] = [];
-	const stack: VirtualElement[] = [];
-	const kids = root._childNodes;
-	for (let i = kids.length - 1; i >= 0; i--) {
-		const c = kids[i];
-		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c as VirtualElement);
-	}
-	while (stack.length > 0) {
-		const el = stack.pop()!;
-		if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
-		const children = el._childNodes;
-		for (let i = children.length - 1; i >= 0; i--) {
-			const c = children[i];
-			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-				stack.push(c as VirtualElement);
-			}
+	} finally {
+		if (useScratch) {
+			stack.length = 0;
+			queryScratchInUse = false;
 		}
 	}
-	return out;
 }
 
 function getElementsByClassNameIn(
@@ -8711,41 +8766,41 @@ const NAMED_ENTITIES: Record<string, string> = {
 	OElig: '\u0152',
 };
 
+const HTML_ENTITY_RE =
+	/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]*));/g;
+
+function decodeEntityMatch(
+	full: string,
+	hex: string | undefined,
+	dec: string | undefined,
+	named: string | undefined,
+): string {
+	if (hex) {
+		const cp = Number.parseInt(hex, 16);
+		if (!Number.isFinite(cp)) return full;
+		if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+			return '\uFFFD';
+		}
+		return String.fromCodePoint(cp);
+	}
+	if (dec) {
+		const cp = Number.parseInt(dec, 10);
+		if (!Number.isFinite(cp)) return full;
+		if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+			return '\uFFFD';
+		}
+		return String.fromCodePoint(cp);
+	}
+	if (named && Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
+		return NAMED_ENTITIES[named];
+	}
+	return full;
+}
+
 function decodeEntities(text: string): string {
-	if (!text.includes('&')) return text;
-	return text.replace(
-		/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]*));/g,
-		(
-			full,
-			hex: string | undefined,
-			dec: string | undefined,
-			named: string | undefined,
-		) => {
-			if (hex) {
-				const cp = Number.parseInt(hex, 16);
-				if (!Number.isFinite(cp)) return full;
-				if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-					return '\uFFFD';
-				}
-				return String.fromCodePoint(cp);
-			}
-			if (dec) {
-				const cp = Number.parseInt(dec, 10);
-				if (!Number.isFinite(cp)) return full;
-				if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-					return '\uFFFD';
-				}
-				return String.fromCodePoint(cp);
-			}
-			if (
-				named &&
-				Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)
-			) {
-				return NAMED_ENTITIES[named];
-			}
-			return full;
-		},
-	);
+	const ampIdx = text.indexOf('&');
+	if (ampIdx < 0 || text.indexOf(';', ampIdx + 1) < 0) return text;
+	return text.replace(HTML_ENTITY_RE, decodeEntityMatch);
 }
 
 const ESCAPE_TEXT_RE = /[&<>]/;
