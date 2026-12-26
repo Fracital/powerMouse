@@ -2077,6 +2077,8 @@ function viewIsMethodDefinitionParen(
 	let i = openParenIdx + 1;
 	let ci = i < len ? chunkIndexAt(view, i, hint) : 0;
 	let depth = 1;
+	let braceDepth = 0;
+	const templateBraceStack: number[] = [];
 	let prevNonWsCode = 40; /* '(' */
 	let prevWordIsRegexKw = false;
 	while (i < len) {
@@ -2117,7 +2119,13 @@ function viewIsMethodDefinitionParen(
 		if (c === 96 /* '`' */) {
 			const seg = viewScanTemplateLiteralSegment(view, i + 1, ci);
 			i = seg.end;
-			prevNonWsCode = 96;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				templateBraceStack.push(braceDepth);
+				prevNonWsCode = 123; /* '{' */
+			} else {
+				prevNonWsCode = 96;
+			}
 			prevWordIsRegexKw = false;
 			continue;
 		}
@@ -2141,7 +2149,29 @@ function viewIsMethodDefinitionParen(
 			prevNonWsCode = viewCharCodeAt(view, i - 1, ci);
 			continue;
 		}
-		if (c === 40 /* '(' */) {
+		if (c === 123 /* '{' */) {
+			braceDepth++;
+		} else if (c === 125 /* '}' */) {
+			if (
+				templateBraceStack.length > 0 &&
+				templateBraceStack[templateBraceStack.length - 1] === braceDepth
+			) {
+				templateBraceStack.pop();
+				braceDepth--;
+				const seg = viewScanTemplateLiteralSegment(view, i + 1, ci);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					templateBraceStack.push(braceDepth);
+					prevNonWsCode = 123; /* '{' */
+				} else {
+					prevNonWsCode = 96;
+				}
+				prevWordIsRegexKw = false;
+				continue;
+			}
+			if (braceDepth > 0) braceDepth--;
+		} else if (c === 40 /* '(' */) {
 			depth++;
 		} else if (c === 41 /* ')' */) {
 			depth--;

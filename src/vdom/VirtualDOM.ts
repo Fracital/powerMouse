@@ -8920,11 +8920,17 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 	let seenBodyContent = false;
 	for (const child of moving) {
 		if (child instanceof VirtualElement && child.localName === 'head') {
+			for (const [k, v] of child.attributes) {
+				head.setAttribute(k, v);
+			}
 			for (const hc of child.childNodes.slice()) {
 				head.appendChild(hc);
 			}
 		} else if (child instanceof VirtualElement && child.localName === 'body') {
 			seenBodyContent = true;
+			for (const [k, v] of child.attributes) {
+				body.setAttribute(k, v);
+			}
 			for (const bc of child.childNodes.slice()) {
 				body.appendChild(bc);
 			}

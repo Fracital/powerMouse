@@ -6090,6 +6090,11 @@ export function installWorkerDomGlobals(
 			const headChild = htmlChild.querySelector('head');
 			const targetHead = doc.head ?? doc.documentElement ?? doc;
 			if (headChild) {
+				if (targetHead instanceof VirtualElement) {
+					for (const [k, v] of headChild.attributes) {
+						targetHead.setAttribute(k, v);
+					}
+				}
 				while (headChild.firstChild) {
 					targetHead.appendChild(headChild.firstChild);
 				}
@@ -6097,6 +6102,11 @@ export function installWorkerDomGlobals(
 			const bodyChild = htmlChild.querySelector('body');
 			const targetBody = doc.body ?? doc.documentElement ?? doc;
 			if (bodyChild) {
+				if (targetBody instanceof VirtualElement) {
+					for (const [k, v] of bodyChild.attributes) {
+						targetBody.setAttribute(k, v);
+					}
+				}
 				while (bodyChild.firstChild) {
 					targetBody.appendChild(bodyChild.firstChild);
 				}
