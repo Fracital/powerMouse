@@ -3124,13 +3124,78 @@ export class VirtualCanvasRenderingContext2D {
 	// -- Rectangles --
 
 	clearRect(x: number, y: number, w: number, h: number): void {
-		if (w === 0 || h === 0) return;
+		if (
+			w === 0 ||
+			h === 0 ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h)
+		) {
+			return;
+		}
+		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+		if (cw <= 0 || ch <= 0) return;
+
+		const m = this._state.matrix;
+		if (m[1] === 0 && m[2] === 0) {
+			const x0 = x * m[0] + m[4];
+			const y0 = y * m[3] + m[5];
+			const x1 = (x + w) * m[0] + m[4];
+			const y1 = (y + h) * m[3] + m[5];
+			const left = x0 < x1 ? x0 : x1;
+			const right = x0 < x1 ? x1 : x0;
+			const top = y0 < y1 ? y0 : y1;
+			const bottom = y0 < y1 ? y1 : y0;
+			const xStart = Math.max(0, Math.ceil(left - 0.5));
+			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			const yStart = Math.max(0, Math.ceil(top - 0.5));
+			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			if (xStart > xEnd || yStart > yEnd) return;
+
+			const buf = this.canvas.getPixelBuffer();
+			const clipMask = this._state.clipMask;
+			if (!clipMask) {
+				if (
+					xStart === 0 &&
+					xEnd === cw - 1 &&
+					yStart === 0 &&
+					yEnd === ch - 1
+				) {
+					buf.fill(0);
+					return;
+				}
+				const rowStartOff = xStart * 4;
+				const rowEndOff = (xEnd + 1) * 4;
+				const stride = cw * 4;
+				for (let py = yStart; py <= yEnd; py++) {
+					const rowBase = py * stride;
+					buf.fill(0, rowBase + rowStartOff, rowBase + rowEndOff);
+				}
+				return;
+			}
+			for (let py = yStart; py <= yEnd; py++) {
+				const row = py * cw;
+				for (let px = xStart; px <= xEnd; px++) {
+					const pIdx = row + px;
+					if (clipMask[pIdx] === 0) continue;
+					const bIdx = pIdx * 4;
+					buf[bIdx] = 0;
+					buf[bIdx + 1] = 0;
+					buf[bIdx + 2] = 0;
+					buf[bIdx + 3] = 0;
+				}
+			}
+			return;
+		}
+
+		const buf = this.canvas.getPixelBuffer();
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
 		const transformed = new VirtualPath2D();
 		transformed.addPath(p, this._ctmMatrix());
 		this._rasterizeFillSubpaths(transformed.getSubpaths(), 'nonzero', (idx) => {
-			const buf = this.canvas.getPixelBuffer();
 			buf[idx] = 0;
 			buf[idx + 1] = 0;
 			buf[idx + 2] = 0;
@@ -3139,7 +3204,79 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	fillRect(x: number, y: number, w: number, h: number): void {
-		if (w === 0 || h === 0) return;
+		if (
+			w === 0 ||
+			h === 0 ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h)
+		) {
+			return;
+		}
+		const m = this._state.matrix;
+		if (
+			m[1] === 0 &&
+			m[2] === 0 &&
+			typeof this._state.fillStyle === 'string' &&
+			this._state.globalCompositeOperation === 'source-over'
+		) {
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			if (cw <= 0 || ch <= 0) return;
+			const x0 = x * m[0] + m[4];
+			const y0 = y * m[3] + m[5];
+			const x1 = (x + w) * m[0] + m[4];
+			const y1 = (y + h) * m[3] + m[5];
+			const left = x0 < x1 ? x0 : x1;
+			const right = x0 < x1 ? x1 : x0;
+			const top = y0 < y1 ? y0 : y1;
+			const bottom = y0 < y1 ? y1 : y0;
+			const xStart = Math.max(0, Math.ceil(left - 0.5));
+			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			const yStart = Math.max(0, Math.ceil(top - 0.5));
+			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			if (xStart > xEnd || yStart > yEnd) return;
+
+			const fc = this._state.fillColor;
+			const srcA = clampUnit(fc.a * this._state.globalAlpha);
+			if (srcA === 0) return;
+			const sr = fc.r;
+			const sg = fc.g;
+			const sb = fc.b;
+			const saByte = clampByte(srcA * 255);
+			const buf = this.canvas.getPixelBuffer();
+			const clipMask = this._state.clipMask;
+			const invSrcA = 1 - srcA;
+			for (let py = yStart; py <= yEnd; py++) {
+				const row = py * cw;
+				for (let px = xStart; px <= xEnd; px++) {
+					const pIdx = row + px;
+					if (clipMask && clipMask[pIdx] === 0) continue;
+					const idx = pIdx * 4;
+					if (srcA === 1 || buf[idx + 3] === 0) {
+						buf[idx] = sr;
+						buf[idx + 1] = sg;
+						buf[idx + 2] = sb;
+						buf[idx + 3] = saByte;
+					} else {
+						const dstA = buf[idx + 3] / 255;
+						const outA = srcA + dstA * invSrcA;
+						const invOutA = 1 / outA;
+						const dstW = dstA * invSrcA;
+						buf[idx] = clampByte((sr * srcA + buf[idx] * dstW) * invOutA);
+						buf[idx + 1] = clampByte(
+							(sg * srcA + buf[idx + 1] * dstW) * invOutA,
+						);
+						buf[idx + 2] = clampByte(
+							(sb * srcA + buf[idx + 2] * dstW) * invOutA,
+						);
+						buf[idx + 3] = clampByte(outA * 255);
+					}
+				}
+			}
+			return;
+		}
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
 		this.fill(p);
@@ -3850,64 +3987,85 @@ export class VirtualCanvasRenderingContext2D {
 		const h = this.canvas.height;
 		if (w <= 0 || h <= 0) return;
 
-		interface Edge {
-			x0: number;
-			y0: number;
-			x1: number;
-			y1: number;
-			dir: number;
-		}
-
-		const edges: Edge[] = [];
+		const edgeX0: number[] = [];
+		const edgeY0: number[] = [];
+		const edgeY1: number[] = [];
+		const edgeSlope: number[] = [];
+		const edgeDir: number[] = [];
 		let minY = h;
 		let maxY = -1;
 
-		for (const sp of subpaths) {
-			const pts = sp.points;
-			if (pts.length < 2) continue;
-			for (let i = 0; i < pts.length; i++) {
+		for (let s = 0; s < subpaths.length; s++) {
+			const pts = subpaths[s].points;
+			const len = pts.length;
+			if (len < 2) continue;
+			for (let i = 0; i < len; i++) {
 				const a = pts[i];
-				const b = pts[(i + 1) % pts.length];
+				const b = pts[(i + 1) % len];
 				if (a.y === b.y) continue;
 				const dir = b.y > a.y ? 1 : -1;
 				const y0 = dir === 1 ? a.y : b.y;
 				const x0 = dir === 1 ? a.x : b.x;
 				const y1 = dir === 1 ? b.y : a.y;
 				const x1 = dir === 1 ? b.x : a.x;
-				edges.push({ x0, y0, x1, y1, dir });
+				if (y1 <= 0 || y0 >= h) continue;
+				edgeX0.push(x0);
+				edgeY0.push(y0);
+				edgeY1.push(y1);
+				edgeSlope.push((x1 - x0) / (y1 - y0));
+				edgeDir.push(dir);
 				if (y0 < minY) minY = y0;
 				if (y1 > maxY) maxY = y1;
 			}
 		}
 
-		if (edges.length === 0) return;
+		const edgeCount = edgeX0.length;
+		if (edgeCount === 0) return;
 		const yStart = Math.max(0, Math.floor(minY));
 		const yEnd = Math.min(h - 1, Math.ceil(maxY));
 		const clipMask = ignoreClip ? null : this._state.clipMask;
+		const isEvenOdd = rule === 'evenodd';
+		const crossX: number[] = [];
+		const crossDir: number[] = [];
 
 		for (let y = yStart; y <= yEnd; y++) {
 			const sy = y + 0.5;
-			const crossings: Array<{ x: number; dir: number }> = [];
-			for (const e of edges) {
-				if (sy >= e.y0 && sy < e.y1) {
-					const t = (sy - e.y0) / (e.y1 - e.y0);
-					crossings.push({ x: e.x0 + t * (e.x1 - e.x0), dir: e.dir });
+			crossX.length = 0;
+			crossDir.length = 0;
+			for (let e = 0; e < edgeCount; e++) {
+				const ey0 = edgeY0[e];
+				if (sy >= ey0 && sy < edgeY1[e]) {
+					crossX.push(edgeX0[e] + (sy - ey0) * edgeSlope[e]);
+					crossDir.push(edgeDir[e]);
 				}
 			}
-			if (crossings.length === 0) continue;
-			crossings.sort((a, b) => a.x - b.x);
+			const cLen = crossX.length;
+			if (cLen < 2) continue;
+			for (let i = 1; i < cLen; i++) {
+				const kx = crossX[i];
+				const kd = crossDir[i];
+				let j = i - 1;
+				while (j >= 0 && crossX[j] > kx) {
+					crossX[j + 1] = crossX[j];
+					crossDir[j + 1] = crossDir[j];
+					j--;
+				}
+				crossX[j + 1] = kx;
+				crossDir[j + 1] = kd;
+			}
 
 			let winding = 0;
 			let parity = 0;
-			for (let i = 0; i < crossings.length - 1; i++) {
-				winding += crossings[i].dir;
+			const rowBase = y * w;
+			for (let i = 0; i < cLen - 1; i++) {
+				winding += crossDir[i];
 				parity ^= 1;
-				const inside = rule === 'evenodd' ? parity === 1 : winding !== 0;
+				const inside = isEvenOdd ? parity === 1 : winding !== 0;
 				if (!inside) continue;
-				const xStart = Math.max(0, Math.ceil(crossings[i].x - 0.5));
-				const xEnd = Math.min(w - 1, Math.floor(crossings[i + 1].x - 0.5));
+				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
 				for (let x = xStart; x <= xEnd; x++) {
-					const pIdx = y * w + x;
+					const pIdx = rowBase + x;
 					if (clipMask && clipMask[pIdx] === 0) continue;
 					plot(pIdx * 4, x, y);
 				}
