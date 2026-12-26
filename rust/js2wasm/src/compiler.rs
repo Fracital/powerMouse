@@ -1487,7 +1487,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let rest = params.rest.as_ref()?;
 		match &rest.rest.argument {
 			BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
-			_ => None,
+			_ => Some("\x01rest_pat".to_owned()),
 		}
 	}
 
@@ -1505,9 +1505,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.collect_expr(init, plan_idx, None);
 			}
 		}
-		if let Some(rest) = Self::extract_rest_param(params) {
-			self.ensure_slot(plan_idx, &rest);
-			self.plans[plan_idx].rest_param = Some(rest);
+		if let Some(rest_node) = &params.rest {
+			if !matches!(&rest_node.rest.argument, BindingPattern::BindingIdentifier(_)) {
+				self.plans[plan_idx].has_complex_params = true;
+				self.collect_binding_pattern(&rest_node.rest.argument, plan_idx, false);
+			}
+			if let Some(rest) = Self::extract_rest_param(params) {
+				self.ensure_slot(plan_idx, &rest);
+				self.plans[plan_idx].rest_param = Some(rest);
+			}
 		}
 		self.cur_collect_lex = prev_lex;
 	}
@@ -10724,6 +10730,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				self.emit_binding_pattern_from_local(&item.pattern, l_arg, &mut ctx)?;
 			}
+			if let Some(rest_node) = &params.rest
+				&& !matches!(&rest_node.rest.argument, BindingPattern::BindingIdentifier(_))
+				&& let Some(rest_name) = self.plans[plan_idx].rest_param.clone()
+				&& let Some(&rest_slot) = self.plans[plan_idx].slots.get(&rest_name)
+			{
+				ctx.cb
+					.local_get(ctx.l_env)
+					.i64_load(16 + rest_slot * 8)
+					.local_set(l_arg);
+				self.emit_binding_pattern_from_local(&rest_node.rest.argument, l_arg, &mut ctx)?;
+			}
 		}
 
 		let body_ref = self.fn_bodies_ast[plan_idx];
@@ -16594,6 +16611,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			// console.log(...args)
 			if matches!(obj_node, Expression::Identifier(id) if id.name.as_str() == "console")
 				&& prop_name == "log"
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 			{
 				if args.is_empty() {
 					ctx.cb
@@ -16640,7 +16658,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 
 			// Math.*
-			if matches!(obj_node, Expression::Identifier(id) if id.name.as_str() == "Math") {
+			if matches!(obj_node, Expression::Identifier(id) if id.name.as_str() == "Math")
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				if matches!(prop_name, "floor" | "ceil" | "abs" | "sqrt") && !args.is_empty() {
 					if let Some(a0) = args[0].as_expression() {
 						self.emit_expr_f64(a0, ctx)?;
@@ -16915,6 +16935,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			// String.fromCharCode(...codes)
 			if matches!(obj_node, Expression::Identifier(id) if id.name.as_str() == "String")
 				&& prop_name == "fromCharCode"
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 			{
 				if args.is_empty() {
 					ctx.cb
@@ -17069,6 +17090,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			// ArrayBuffer.isView(x)
 			if matches!(obj_node, Expression::Identifier(id) if id.name.as_str() == "ArrayBuffer")
 				&& prop_name == "isView"
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 			{
 				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 					self.emit_expr(a0, ctx)?;
@@ -17259,7 +17281,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					| "setHours" | "setMinutes" | "setSeconds" | "setMilliseconds"
 					| "setUTCFullYear" | "setUTCMonth" | "setUTCDate"
 					| "setUTCHours" | "setUTCMinutes" | "setUTCSeconds" | "setUTCMilliseconds"
-			) {
+			) && !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			{
 				let l_recv = ctx.cb.add_local(T_I64);
 				self.emit_expr(obj_node, ctx)?;
 				ctx.cb.local_set(l_recv);

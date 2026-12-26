@@ -7453,4 +7453,41 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["a=1,b=2 | 0:0,1:10,2:20"]);
 	}
+
+	#[test]
+	fn spread_member_calls_and_destructured_rest_params() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Chroma.js 2.6.0 pattern (elastic.co / opentelemetry.io):
+				// obj.test(...args) must NOT hit the non-spread fast path and pass undefined.
+				const obj = { test: (a, ...b) => `${a}:${b.join(",")}` };
+				const args = ['#F1F4FA', 1, 2];
+				const r1 = obj.test(...args);
+				const r2 = Math.max(...[3, 9, 4]);
+				const r3 = String.fromCharCode(...[65, 66, 67]);
+
+				// 2. Twilio / Segment / CNCF TrustArc wrapper pattern:
+				// (...[e]) => destructured rest parameter must bind local `e`, not outer `e`.
+				const e = { wrong: true };
+				const f = (...[e]) => e.getCategories();
+				const r4 = f({ getCategories: () => 42 });
+
+				// 3. Async function with destructured rest parameter + leading param.
+				globalThis.asyncRes = 0;
+				const af = async (prefix, ...[{ x, y }]) => prefix + x + y;
+				af(10, { x: 20, y: 30 }).then(v => { globalThis.asyncRes = v; });
+
+				console.log([r1, r2, r3, r4].join("|"));
+				"#,
+				"spread_and_rest_destructure.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let _ = sess.drain_promises();
+		let rc2 = sess.eval("console.log(globalThis.asyncRes);", "check_async.js").expect("eval2");
+		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["#F1F4FA:1,2|9|ABC|42", "60"]);
+	}
 }

@@ -7539,6 +7539,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			&& id.name.as_str() == "Math"
 			&& self.resolve_var(ctx.plan_idx, "Math").is_none()
 			&& MATH_METHODS.contains(&prop_name)
+			&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 		{
 			if prop_name == "min" || prop_name == "max" {
 				let is_min = prop_name == "min";

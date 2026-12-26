@@ -1967,7 +1967,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if let Some(rest_name) = self.plans[plan_idx].rest_param.clone()
 			&& let Some(&rest_slot) = self.plans[plan_idx].slots.get(&rest_name)
 		{
-			let start = self.plans[plan_idx].params.len();
+			let start = self.fn_params_ast[plan_idx]
+				.map(|p| p.items.len())
+				.unwrap_or(self.plans[plan_idx].params.len());
 			let l_rest = cb.add_local(T_I64);
 			let cap = MAX_CLOSURE_ARGS.saturating_sub(start).max(1) as i32;
 			cb.i32_const(cap).call(self.fn_new_arr).local_set(l_rest);
@@ -2093,6 +2095,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_set(l_arg);
 				}
 				self.emit_binding_pattern_from_local(&item.pattern, l_arg, &mut ctx)?;
+			}
+			if let Some(rest_node) = &params.rest
+				&& !matches!(&rest_node.rest.argument, BindingPattern::BindingIdentifier(_))
+				&& let Some(rest_name) = self.plans[plan_idx].rest_param.clone()
+				&& let Some(&rest_slot) = self.plans[plan_idx].slots.get(&rest_name)
+			{
+				ctx.cb
+					.local_get(ctx.l_env)
+					.i64_load(16 + rest_slot * 8)
+					.local_set(l_arg);
+				self.emit_binding_pattern_from_local(&rest_node.rest.argument, l_arg, &mut ctx)?;
 			}
 			cb = ctx.cb;
 		}
