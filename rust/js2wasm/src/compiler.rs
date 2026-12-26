@@ -1137,6 +1137,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.intern_bytes(s.as_bytes())
 	}
 
+	fn alloc_static_i64_slot(&mut self) -> u32 {
+		let ptr = self.static_cursor;
+		self.static_bytes.extend_from_slice(&0u64.to_le_bytes());
+		self.static_cursor += 8;
+		ptr
+	}
+
 	fn record_location(&mut self, plan_idx: usize, span: Span) -> u32 {
 		let table_idx = self.plans[plan_idx].table_idx;
 		let (line, col) = self.line_index.line_col(span.start);
@@ -13001,6 +13008,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let qlen = tt.quasi.quasis.len();
 				let l_cooked = ctx.cb.add_local(T_I64);
 				let l_raw = ctx.cb.add_local(T_I64);
+				let slot_ptr = self.alloc_static_i64_slot();
+				ctx.cb
+					.i32_const(slot_ptr as i32)
+					.i64_load(0)
+					.local_tee(l_cooked)
+					.i64_const(0)
+					.op(OP_I64_EQ)
+					.if_(T_VOID);
 				ctx.cb
 					.i32_const(qlen.max(1) as i32)
 					.call(self.fn_new_arr)
@@ -13036,6 +13051,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(l_raw)
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
+				ctx.cb
+					.i32_const(slot_ptr as i32)
+					.local_get(l_cooked)
+					.i64_store(0);
+				ctx.cb.end();
 
 				let total_argc = 1 + tt.quasi.expressions.len();
 				let argc = total_argc.min(MAX_CLOSURE_ARGS);

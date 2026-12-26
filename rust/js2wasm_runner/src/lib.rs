@@ -7078,4 +7078,56 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|undefined|true|true|Object,Array,Number,Set"]);
 	}
+
+	#[test]
+	fn array_delete_negated_empty_char_class_and_tagged_template_cache() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Desmos _paq: delete arr[i] clears slot without shrinking length
+				const paq = [['setTrackerUrl', '/analytics/js/'], ['trackPageView']];
+				delete paq[""];
+				const keptAfterEmpty = Array.isArray(paq[0]);
+				delete paq[0];
+				const deleted0 = paq[0] === undefined && paq.length === 2 && Array.isArray(paq[1]);
+
+				// 2. Coinbase: [^] matches any single char including \n, never empty string; [] matches nothing
+				const cbRe = /(?:(?:[^][^{}#']*))/;
+				const emptyMatch = cbRe.test("");
+				const nlMatch = cbRe.exec("\nabc")[0];
+				const emptyCls = /[]/.test("a");
+
+				// 3. Lit / lit-html: TaggedTemplateExpression caches template array per call site
+				const tag = (strings) => strings;
+				function makeTpl() { return tag`hello ${1} world`; }
+				const t1 = makeTpl();
+				const t2 = makeTpl();
+				const tplSame = t1 === t2 && t1.raw === t2.raw && Object.prototype.hasOwnProperty.call(t1, "raw");
+
+				// 4. Bluesky module 517: forward-declared const getter capture
+				const mod517 = (function() {
+					const e = {};
+					Object.defineProperty(e, "GROWTHBOOK_API_HOST", { get: () => I });
+					const l = "https://events.bsky.app";
+					const I = `${l}/gb`;
+					return e.GROWTHBOOK_API_HOST;
+				})();
+
+				// 5. Spotify tiny-inflate bit reader pattern
+				const st = { source: new Uint8Array([0x05, 0x00, 0xfa, 0xff]), sourceIndex: 0, tag: 0, bitcount: 0 };
+				const b0 = (st.bitcount-- || (st.tag = st.source[st.sourceIndex++], st.bitcount = 7), st.tag & 1);
+				const nlen = 65535 & ~(256 * st.source[3] + st.source[2]);
+
+				console.log(`${keptAfterEmpty}|${deleted0}|${emptyMatch}|${nlMatch === "\nabc"}|${emptyCls}|${tplSame}|${mod517}|${b0}|${st.bitcount}|${nlen}`);
+				"#,
+				"array_delete_regex_tpl.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|false|true|false|true|https://events.bsky.app/gb|1|7|5"]
+		);
+	}
 }

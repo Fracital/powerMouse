@@ -4136,22 +4136,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.end();
 			cb.end();
-			cb.local_get(l_i)
-				.i32_const(1)
-				.op(OP_I32_ADD)
-				.local_get(2)
-				.op(OP_I32_LT_U)
-				.if_(T_VOID);
-			cb.local_get(0)
-				.local_get(l_i)
-				.op(OP_I32_ADD)
-				.i32_load8_u(1)
-				.i32_const(b']' as i32)
-				.op(OP_I32_EQ)
-				.if_(T_VOID);
-			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
-			cb.end();
-			cb.end();
 			cb.else_();
 			cb.local_get(l_b)
 				.i32_const(b'(' as i32)
@@ -4186,17 +4170,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.i32_load8_u(0)
 				.i32_const(b'^' as i32)
-				.op(OP_I32_EQ)
-				.if_(T_VOID);
-			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
-			cb.end();
-			cb.end();
-			cb.local_get(l_i).local_get(2).op(OP_I32_LT_U).if_(T_VOID);
-			cb.local_get(0)
-				.local_get(l_i)
-				.op(OP_I32_ADD)
-				.i32_load8_u(0)
-				.i32_const(b']' as i32)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
@@ -5104,22 +5077,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.i32_load8_u(1)
 				.i32_const(b'^' as i32)
-				.op(OP_I32_EQ)
-				.if_(T_VOID);
-			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
-			cb.end();
-			cb.end();
-			cb.local_get(l_i)
-				.i32_const(1)
-				.op(OP_I32_ADD)
-				.local_get(2)
-				.op(OP_I32_LT_U)
-				.if_(T_VOID);
-			cb.local_get(l_pat)
-				.local_get(l_i)
-				.op(OP_I32_ADD)
-				.i32_load8_u(1)
-				.i32_const(b']' as i32)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);

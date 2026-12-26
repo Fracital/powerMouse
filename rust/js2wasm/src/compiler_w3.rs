@@ -958,6 +958,86 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_j = cb.add_local(T_I32);
 			let l_dst = cb.add_local(T_I32);
 			let l_src = cb.add_local(T_I32);
+			let l_idx_f = cb.add_local(T_F64);
+			let l_idx_i = cb.add_local(T_I32);
+			let l_slen = cb.add_local(T_I32);
+			let l_ch0 = cb.add_local(T_I32);
+			// Handle delete arr[idx] (and expando property delete on HEAP_TAG_ARR)
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			cb.local_get(1).i32_load(4).local_tee(l_slen);
+			cb.i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+			cb.local_get(1).i32_load8_u(8).local_tee(l_ch0);
+			cb.i32_const(b'0' as i32)
+				.op(OP_I32_GE_U)
+				.local_get(l_ch0)
+				.i32_const(b'9' as i32)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.local_get(l_slen)
+				.i32_const(1)
+				.op(OP_I32_EQ)
+				.local_get(l_ch0)
+				.i32_const(b'0' as i32)
+				.op(OP_I32_NE)
+				.op(OP_I32_OR)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_to_f64)
+				.local_tee(l_idx_f);
+			cb.local_get(l_idx_f).op(OP_F64_EQ).if_(T_VOID);
+			cb.local_get(l_idx_f)
+				.call(self.fn_f64_to_i32)
+				.local_tee(l_idx_i);
+			cb.i32_const(0)
+				.op(OP_I32_GE_S)
+				.local_get(l_idx_i)
+				.local_get(l_ptr)
+				.i32_load(4)
+				.op(OP_I32_LT_S)
+				.op(OP_I32_AND)
+				.local_get(l_idx_i)
+				.op(OP_F64_CONVERT_I32_S)
+				.local_get(l_idx_f)
+				.op(OP_F64_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(l_idx_i)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_const(VAL_UNDEF)
+				.i64_store(0);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			// Delete from optional array expando bag at offset 16 if present
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(1)
+				.call(self.fn_obj_delete)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
 			cb.local_get(0)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
