@@ -7130,4 +7130,32 @@ mod tests {
 			vec!["true|true|false|true|false|true|https://events.bsky.app/gb|1|7|5"]
 		);
 	}
+
+	#[test]
+	fn array_string_index_lookup_returns_element() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// Next.js / React 19 Flight path traversal: arr["1"] where key comes from path.split(":")
+				const tree = { children: [{ props: { id: "a" } }, { props: { id: "b" } }] };
+				const path = "children:1:props:id".split(":");
+				let cur = tree;
+				for (const seg of path) {
+					if (!Object.prototype.hasOwnProperty.call(cur, seg)) throw new Error("missing " + seg);
+					cur = cur[seg];
+				}
+				const arr = [10, 20, 30];
+				const r0 = arr["0"];
+				const r1 = Reflect.get(arr, "1");
+				const rOob = arr["5"];
+				const rNonCanon = arr["01"];
+				console.log(`${cur}|${r0}|${r1}|${rOob}|${rNonCanon}`);
+				"#,
+				"array_string_index_lookup.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["b|10|20|undefined|undefined"]);
+	}
 }

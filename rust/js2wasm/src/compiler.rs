@@ -5784,11 +5784,84 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 
-			// Array: .length, .byteLength, .byteOffset, .buffer, .slice, .subarray
+			// Array: .length, .byteLength, .byteOffset, .buffer, numeric index string, .slice, .subarray
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_ARR)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			// Canonical numeric index string (e.g. arr["0"], arr["1"] in React Flight / Reflect.get)
+			{
+				let l_klen = cb.add_local(T_I32);
+				let l_kb0 = cb.add_local(T_I32);
+				let l_idx_f = cb.add_local(T_F64);
+				let l_idx_i = cb.add_local(T_I32);
+				cb.local_get(p_key).i32_load(4).local_tee(l_klen);
+				cb.i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+				cb.local_get(p_key).i32_load8_u(8).local_tee(l_kb0);
+				cb.i32_const(b'0' as i32)
+					.op(OP_I32_GE_U)
+					.local_get(l_kb0)
+					.i32_const(b'9' as i32)
+					.op(OP_I32_LE_U)
+					.op(OP_I32_AND)
+					.local_get(l_klen)
+					.i32_const(1)
+					.op(OP_I32_EQ)
+					.local_get(l_kb0)
+					.i32_const(b'0' as i32)
+					.op(OP_I32_NE)
+					.op(OP_I32_OR)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
+				cb.local_get(p_key)
+					.box_tag_from_payload(TAG_HI_STR)
+					.call(self.fn_to_f64)
+					.local_tee(l_idx_f);
+				cb.local_get(l_idx_f).op(OP_F64_EQ).if_(T_VOID);
+				cb.local_get(l_idx_f)
+					.call(self.fn_f64_to_i32)
+					.local_tee(l_idx_i);
+				cb.i32_const(0)
+					.op(OP_I32_GE_S)
+					.local_get(l_idx_i)
+					.op(OP_F64_CONVERT_I32_S)
+					.local_get(l_idx_f)
+					.op(OP_F64_EQ)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
+				cb.local_get(l_idx_i)
+					.local_get(l_ptr)
+					.i32_load(4)
+					.op(OP_I32_LT_S)
+					.if_(T_VOID);
+				cb.local_get(l_idx_i)
+					.local_get(l_ptr)
+					.i32_load(8)
+					.op(OP_I32_LT_S)
+					.if_(T_VOID);
+				cb.local_get(l_ptr)
+					.i32_load(12)
+					.local_get(l_idx_i)
+					.i32_const(3)
+					.op(OP_I32_SHL)
+					.op(OP_I32_ADD)
+					.i64_load(0)
+					.op(OP_RETURN);
+				cb.end();
+				cb.end();
+				// If sparse (>= cap), fall through to expando bag lookup below.
+				cb.local_get(l_idx_i)
+					.local_get(l_ptr)
+					.i32_load(8)
+					.op(OP_I32_LT_S)
+					.if_(T_VOID);
+				cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+				cb.end();
+				cb.end();
+				cb.end();
+				cb.end();
+				cb.end();
+			}
 			cb.local_get(p_key)
 				.i32_const(self.str_length as i32)
 				.call(self.fn_str_eq)
