@@ -5396,6 +5396,297 @@ function resolveFontSizePxAtNode(
 
 const MAX_COMPILED_SINGLE_SHEET_BYTES = 256 * 1024;
 const MAX_COMPILED_TOTAL_SHEET_BYTES = 1024 * 1024;
+const MAX_FAST_CUSTOM_PROP_MATCHES = 256;
+const MAX_FAST_CUSTOM_PROP_DECLS = 4096;
+const MAX_FAST_CUSTOM_PROP_BLOCK_BYTES = 128 * 1024;
+const MAX_FAST_CUSTOM_PROP_SELECTOR_SCAN = 512;
+const ROOT_CUSTOM_PROP_TARGETS = [':root', 'html', 'body'] as const;
+
+function isAsciiWs(ch: number): boolean {
+	return ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12;
+}
+
+function skipWsAndCommentsForward(
+	css: string,
+	pos: number,
+	limit: number,
+): number {
+	let i = pos;
+	while (i < limit) {
+		const ch = css.charCodeAt(i);
+		if (isAsciiWs(ch)) {
+			i++;
+			continue;
+		}
+		if (ch === 47 && i + 1 < limit && css.charCodeAt(i + 1) === 42) {
+			const end = css.indexOf('*/', i + 2);
+			if (end < 0 || end + 2 > limit) return limit;
+			i = end + 2;
+			continue;
+		}
+		break;
+	}
+	return i;
+}
+
+function isStandaloneTargetBefore(css: string, matchStart: number): boolean {
+	let i = matchStart - 1;
+	while (i >= 0) {
+		const ch = css.charCodeAt(i);
+		if (isAsciiWs(ch)) {
+			i--;
+			continue;
+		}
+		if (ch === 47 && i > 0 && css.charCodeAt(i - 1) === 42) {
+			const start = css.lastIndexOf('/*', i - 2);
+			if (start < 0) return true;
+			i = start - 1;
+			continue;
+		}
+		return ch === 44 || ch === 123 || ch === 125 || ch === 59;
+	}
+	return true;
+}
+
+function findTargetBlockOpenBrace(css: string, afterIdx: number): number {
+	const len = css.length;
+	const limit = Math.min(len, afterIdx + MAX_FAST_CUSTOM_PROP_SELECTOR_SCAN);
+	let i = skipWsAndCommentsForward(css, afterIdx, limit);
+	if (i >= limit) return -1;
+	const first = css.charCodeAt(i);
+	if (first === 123) return i;
+	if (first !== 44) return -1;
+	i++;
+	while (i < limit) {
+		const ch = css.charCodeAt(i);
+		if (ch === 123) return i;
+		if (ch === 125 || ch === 59) return -1;
+		if (ch === 47 && i + 1 < limit && css.charCodeAt(i + 1) === 42) {
+			const end = css.indexOf('*/', i + 2);
+			if (end < 0 || end + 2 > limit) return -1;
+			i = end + 2;
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			i++;
+			while (i < limit) {
+				const q = css.charCodeAt(i);
+				if (q === 92) {
+					i += 2;
+					continue;
+				}
+				if (q === ch) {
+					i++;
+					break;
+				}
+				i++;
+			}
+			continue;
+		}
+		i++;
+	}
+	return -1;
+}
+
+function parseCustomPropDeclaration(
+	raw: string,
+	out: CSSDeclaration[],
+): void {
+	const len = raw.length;
+	const start = skipWsAndCommentsForward(raw, 0, len);
+	if (
+		start + 2 >= len ||
+		raw.charCodeAt(start) !== 45 ||
+		raw.charCodeAt(start + 1) !== 45
+	) {
+		return;
+	}
+	const colon = raw.indexOf(':', start + 2);
+	if (colon < 0) return;
+	const property = raw.slice(start, colon).trim();
+	if (property.length <= 2) return;
+	let value = raw.slice(colon + 1);
+	if (value.includes('/*')) {
+		let stripped = '';
+		let pos = 0;
+		while (pos < value.length) {
+			const cStart = value.indexOf('/*', pos);
+			if (cStart < 0) {
+				stripped += value.slice(pos);
+				break;
+			}
+			stripped += value.slice(pos, cStart);
+			const cEnd = value.indexOf('*/', cStart + 2);
+			if (cEnd < 0) break;
+			pos = cEnd + 2;
+		}
+		value = stripped;
+	}
+	value = value.trim();
+	let important = false;
+	if (value.length >= 10) {
+		const lowerTail = value.slice(-10).toLowerCase();
+		if (lowerTail === '!important') {
+			important = true;
+			value = value.slice(0, -10).trim();
+		} else {
+			const bang = value.lastIndexOf('!');
+			if (bang >= 0) {
+				const afterBang = value.slice(bang + 1).trim().toLowerCase();
+				if (afterBang === 'important') {
+					important = true;
+					value = value.slice(0, bang).trim();
+				}
+			}
+		}
+	}
+	out.push({ property, value, important });
+}
+
+function extractCustomPropsFromBlock(
+	css: string,
+	openBrace: number,
+	maxDecls: number,
+): CSSDeclaration[] {
+	const blockStart = openBrace + 1;
+	const limit = Math.min(css.length, blockStart + MAX_FAST_CUSTOM_PROP_BLOCK_BYTES);
+	const firstDash = css.indexOf('--', blockStart);
+	if (firstDash < 0 || firstDash >= limit) return [];
+	const declarations: CSSDeclaration[] = [];
+	let i = blockStart;
+	let declStart = blockStart;
+	let braceDepth = 0;
+	let parenDepth = 0;
+	let quote = 0;
+
+	while (i < limit && declarations.length < maxDecls) {
+		const ch = css.charCodeAt(i);
+		if (quote !== 0) {
+			if (ch === 92) {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (ch === 47 && i + 1 < limit && css.charCodeAt(i + 1) === 42) {
+			const end = css.indexOf('*/', i + 2);
+			if (end < 0 || end + 2 > limit) break;
+			i = end + 2;
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			quote = ch;
+			i++;
+			continue;
+		}
+		if (ch === 40) {
+			parenDepth++;
+			i++;
+			continue;
+		}
+		if (ch === 41) {
+			if (parenDepth > 0) parenDepth--;
+			i++;
+			continue;
+		}
+		if (ch === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (ch === 125) {
+			if (braceDepth === 0) {
+				if (i > declStart) {
+					parseCustomPropDeclaration(css.slice(declStart, i), declarations);
+				}
+				break;
+			}
+			braceDepth--;
+			i++;
+			if (braceDepth === 0) declStart = i;
+			continue;
+		}
+		if (ch === 59 && braceDepth === 0 && parenDepth === 0) {
+			if (i > declStart) {
+				parseCustomPropDeclaration(css.slice(declStart, i), declarations);
+			}
+			declStart = i + 1;
+		}
+		i++;
+	}
+	return declarations;
+}
+
+function extractRootCustomPropRules(
+	css: string,
+	sheetId: number,
+	nextOrder: () => number,
+): CompiledRule[] {
+	const blockMasks = new Map<number, number>();
+	for (let t = 0; t < ROOT_CUSTOM_PROP_TARGETS.length; t++) {
+		const target = ROOT_CUSTOM_PROP_TARGETS[t];
+		const bit = 1 << t;
+		let pos = 0;
+		let matches = 0;
+		while (matches < MAX_FAST_CUSTOM_PROP_MATCHES) {
+			const idx = css.indexOf(target, pos);
+			if (idx < 0) break;
+			pos = idx + target.length;
+			if (!isStandaloneTargetBefore(css, idx)) continue;
+			const openBrace = findTargetBlockOpenBrace(css, pos);
+			if (openBrace < 0) continue;
+			const prev = blockMasks.get(openBrace) ?? 0;
+			if (prev === 0 && blockMasks.size >= MAX_FAST_CUSTOM_PROP_MATCHES) {
+				break;
+			}
+			blockMasks.set(openBrace, prev | bit);
+			matches++;
+		}
+	}
+	if (blockMasks.size === 0) return [];
+
+	const openBraces = Array.from(blockMasks.keys()).sort((a, b) => a - b);
+	const compiled: CompiledRule[] = [];
+	let totalDecls = 0;
+	for (let i = 0; i < openBraces.length; i++) {
+		if (totalDecls >= MAX_FAST_CUSTOM_PROP_DECLS) break;
+		const openBrace = openBraces[i];
+		const declarations = extractCustomPropsFromBlock(
+			css,
+			openBrace,
+			MAX_FAST_CUSTOM_PROP_DECLS - totalDecls,
+		);
+		if (declarations.length === 0) continue;
+		const mask = blockMasks.get(openBrace)!;
+		const selectors: string[] = [];
+		for (let t = 0; t < ROOT_CUSTOM_PROP_TARGETS.length; t++) {
+			if ((mask & (1 << t)) !== 0) {
+				selectors.push(ROOT_CUSTOM_PROP_TARGETS[t]);
+			}
+		}
+		const selectorText = selectors.join(', ');
+		let parsedSelectors: ComplexSelector[];
+		try {
+			parsedSelectors = parseSelectorList(selectorText);
+		} catch {
+			continue;
+		}
+		compiled.push({
+			sheetId,
+			order: nextOrder(),
+			media: null,
+			layerOrder: Number.POSITIVE_INFINITY,
+			selectorText,
+			parsedSelectors,
+			declarations,
+			hasRelational: false,
+		});
+		totalDecls += declarations.length;
+	}
+	return compiled;
+}
 
 export class ScopedStyleEngine {
 	readonly instanceId: string;
@@ -5467,13 +5758,19 @@ export class ScopedStyleEngine {
 		}
 		/* Skip pure-JS AST compilation (and scoping when not needed for rule matching)
 		 * on huge stylesheets (e.g. YouTube 3.19 MB CSS) so getComputedStyle never
-		 * stalls js2wasm; ShadowFrame still scopes the sheet on demand via getScopedSheetCss. */
+		 * stalls js2wasm; ShadowFrame still scopes the sheet on demand via getScopedSheetCss.
+		 * Still run a bounded linear scan for custom properties on :root/html/body so
+		 * theme/version checks (e.g. Cloudscape --awsui-version-info-*) keep working. */
 		if (
 			entry.rawCss.length > MAX_COMPILED_SINGLE_SHEET_BYTES ||
 			this.compiledRuleBytes + entry.rawCss.length >
 				MAX_COMPILED_TOTAL_SHEET_BYTES
 		) {
-			entry.rules = [];
+			entry.rules = extractRootCustomPropRules(
+				entry.rawCss,
+				entry.sheetId,
+				() => this.nextOrder++,
+			);
 			entry.index = indexCompiledRules(entry.rules);
 			return entry.index;
 		}
