@@ -2909,20 +2909,21 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	contains(token: string): boolean {
-		return this.getTokens().includes(token);
+		return this.getTokens().includes(String(token));
 	}
 
 	add(...tokens: string[]): void {
 		const current = this.getTokens();
 		let changed = false;
 		for (const token of tokens) {
-			if (!token || /\s/.test(token)) {
+			const str = String(token);
+			if (!str || /\s/.test(str)) {
 				throw new Error(
-					`InvalidCharacterError: invalid class token '${token}'`,
+					`InvalidCharacterError: invalid class token '${str}'`,
 				);
 			}
-			if (!current.includes(token)) {
-				current.push(token);
+			if (!current.includes(str)) {
+				current.push(str);
 				changed = true;
 			}
 		}
@@ -2931,33 +2932,37 @@ export class VirtualTokenList implements Iterable<string> {
 
 	remove(...tokens: string[]): void {
 		const current = this.getTokens();
-		const next = current.filter((t) => !tokens.includes(t));
+		const coerced = tokens.map((token) => String(token));
+		const next = current.filter((t) => !coerced.includes(t));
 		if (next.length !== current.length) this.setTokens(next);
 	}
 
 	toggle(token: string, force?: boolean): boolean {
-		const has = this.contains(token);
+		const str = String(token);
+		const has = this.contains(str);
 		if (force === true) {
-			if (!has) this.add(token);
+			if (!has) this.add(str);
 			return true;
 		}
 		if (force === false) {
-			if (has) this.remove(token);
+			if (has) this.remove(str);
 			return false;
 		}
 		if (has) {
-			this.remove(token);
+			this.remove(str);
 			return false;
 		}
-		this.add(token);
+		this.add(str);
 		return true;
 	}
 
 	replace(oldToken: string, newToken: string): boolean {
+		const oldStr = String(oldToken);
+		const newStr = String(newToken);
 		const current = this.getTokens();
-		const idx = current.indexOf(oldToken);
+		const idx = current.indexOf(oldStr);
 		if (idx < 0) return false;
-		current[idx] = newToken;
+		current[idx] = newStr;
 		this.setTokens(Array.from(new Set(current)));
 		return true;
 	}
