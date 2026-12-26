@@ -28,8 +28,8 @@ use wasmtime::{
 use crate::Js2wasmSession;
 use crate::runtime::{
 	HDR_HEAP_PTR, HEAP_TAG_ARRAYBUF, JsError, STATIC_DATA_START, TAG_HI_ARRAYBUF, TAG_HI_STR,
-	TRAP_TERMINATED, VAL_FALSE, VAL_TRUE, VAL_UNDEF, VmContext, WASM_PAGE_SIZE, alloc_js_str,
-	decode_binary_arg, decode_json_to_val, encode_val_json, format_js_val,
+	TRAP_TERMINATED, VAL_FALSE, VAL_NULL, VAL_TRUE, VAL_UNDEF, VmContext, WASM_PAGE_SIZE,
+	alloc_js_str, decode_binary_arg, decode_json_to_val, encode_val_json, format_js_val,
 	parse_json_array_elements,
 };
 
@@ -137,7 +137,13 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 		return res;
 	};
 	globalThis.__rw_lower_compartment_wasm = function(modId, code, allowSloppy) {
-		return __wasm_lower_compartment(modId * 2 + (allowSloppy ? 1 : 0), code);
+		const res = __wasm_lower_compartment(modId * 2 + (allowSloppy ? 1 : 0), code);
+		if (res === null) {
+			const err = __wasm_take_error();
+			const tab = err.indexOf("\t");
+			return { bailed: true, reason: tab >= 0 ? err.slice(tab + 1) : err };
+		}
+		return res;
 	};
 
 	function makePromise(ok, val) {
@@ -615,7 +621,7 @@ impl WasmRuntime {
 		mod_id: usize,
 		src: &[u8],
 		flags: u32,
-	) -> Result<String, String> {
+	) -> Result<(i32, String), String> {
 		let module = self
 			.modules
 			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
@@ -713,10 +719,8 @@ impl WasmRuntime {
 						let _ = clr.call(&mut store, ());
 					}
 				}
-				if status == 0 {
-					Ok(format!("0:{out_text}"))
-				} else if status == 1 {
-					Ok(format!("1:{out_text}"))
+				if status == 0 || status == 1 {
+					Ok((status, out_text))
 				} else {
 					Err(format!("lowerer returned unexpected status {status}"))
 				}
@@ -1484,9 +1488,15 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let mod_id = packed >> 1;
 			let flags = (packed & 1) as u32;
 			let src = unsafe { format_js_val(vmctx, arg1) };
-			match rt.lower_compartment(mod_id, src.as_bytes(), flags) {
-				Ok(res) => Some(unsafe { alloc_js_str(vmctx, &res) }.unwrap_or(VAL_UNDEF)),
-				Err(_) => Some(VAL_UNDEF),
+			let lowered = rt.lower_compartment(mod_id, src.as_bytes(), flags);
+			drop(src);
+			match lowered {
+				Ok((0, code)) => Some(unsafe { alloc_js_str(vmctx, &code) }.unwrap_or(VAL_UNDEF)),
+				Ok((1, reason)) => {
+					rt.set_last_error("LowerBailout", &reason);
+					Some(VAL_NULL)
+				}
+				Ok(_) | Err(_) => Some(VAL_UNDEF),
 			}
 		}
 		"__wasm_module_exports" => {

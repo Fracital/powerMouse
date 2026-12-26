@@ -2618,7 +2618,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_map_val);
 
 			cb.local_get(0)
-				.call(self.stdlib.fn_to_iter_array)
+				.call(self.async_gen.fn_to_iter_array_ext)
 				.local_tee(l_src_val);
 			cb.extract_tag_hi()
 				.i32_const(TAG_HI_ARR)
@@ -8541,7 +8541,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_target_ptr);
 			cb.box_tag_from_payload(TAG_HI_OBJ).local_set(l_target_val);
 			cb.local_get(0)
-				.call(self.stdlib.fn_to_iter_array)
+				.call(self.async_gen.fn_to_iter_array_ext)
 				.local_tee(l_src);
 			cb.extract_tag_hi()
 				.i32_const(TAG_HI_ARR)
@@ -8638,7 +8638,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_target_ptr);
 			cb.box_tag_from_payload(TAG_HI_OBJ).local_set(l_target_val);
 			cb.local_get(0)
-				.call(self.stdlib.fn_to_iter_array)
+				.call(self.async_gen.fn_to_iter_array_ext)
 				.local_tee(l_src);
 			cb.extract_tag_hi()
 				.i32_const(TAG_HI_ARR)
@@ -8734,7 +8734,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_target_ptr);
 			cb.box_tag_from_payload(TAG_HI_OBJ).local_set(l_target_val);
 			cb.local_get(0)
-				.call(self.stdlib.fn_to_iter_array)
+				.call(self.async_gen.fn_to_iter_array_ext)
 				.local_tee(l_src);
 			cb.extract_tag_hi()
 				.i32_const(TAG_HI_ARR)
@@ -8799,7 +8799,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.call(self.stdlib.fn_promise_alloc).local_tee(l_target_ptr);
 			cb.box_tag_from_payload(TAG_HI_OBJ).local_set(l_target_val);
 			cb.local_get(0)
-				.call(self.stdlib.fn_to_iter_array)
+				.call(self.async_gen.fn_to_iter_array_ext)
 				.local_tee(l_src);
 			cb.extract_tag_hi()
 				.i32_const(TAG_HI_ARR)
@@ -10136,7 +10136,7 @@ fn emit_w2_set_helpers(c: &mut Compiler<'_, '_>) {
 
 		// Array / Map / Set / Iterator
 		cb.local_get(0)
-			.call(c.stdlib.fn_to_iter_array)
+			.call(c.async_gen.fn_to_iter_array_ext)
 			.local_tee(l_src_val);
 		cb.extract_tag_hi()
 			.i32_const(TAG_HI_ARR)
@@ -10432,7 +10432,7 @@ fn emit_w2_error_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_EQ)
 			.if_(T_VOID);
 		cb.local_get(1)
-			.call(c.stdlib.fn_to_iter_array)
+			.call(c.async_gen.fn_to_iter_array_ext)
 			.local_tee(l_errs);
 		cb.extract_tag_hi()
 			.i32_const(TAG_HI_ARR)
@@ -14995,7 +14995,7 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 
 		// Built-in Array / Map / Set / HEAP_TAG_ITER
 		cb.local_get(0)
-			.call(c.stdlib.fn_to_iter_array)
+			.call(c.async_gen.fn_to_iter_array_ext)
 			.local_tee(l_src);
 		cb.extract_tag_hi().i32_const(TAG_HI_ARR).op(OP_I32_EQ).if_(T_VOID);
 		cb.local_get(l_src).op(OP_I32_WRAP_I64).local_tee(l_ptr).i32_load(4).local_set(l_len);

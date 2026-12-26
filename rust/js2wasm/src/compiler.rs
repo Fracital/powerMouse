@@ -898,7 +898,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	pub(crate) fn_obj_rehash: u32,
 	pub(crate) fn_obj_find_slot: u32,
 	pub(crate) stdlib: StdlibIds,
-	async_gen: async_gen::AsyncGenIds,
+	pub(crate) async_gen: async_gen::AsyncGenIds,
 
 	pub(crate) fn_closure_sig_type_idx: u32,
 

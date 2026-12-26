@@ -8035,4 +8035,107 @@ mod tests {
 			vec!["0:0:0:0:0|1:1:1:1:1|6:6:6:6:6|7:7:7:7:7|31:31:31:31:31|100:100:100:100:100"]
 		);
 	}
+
+	#[test]
+	fn custom_symbol_iterator_map_set_promise_and_zustand_shallow() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// Plain-JS-object [Symbol.iterator] polyfill matching rw_bootstrap.js:446-460
+				Array.prototype.entries = function () {
+					const self = this;
+					let i = 0;
+					return {
+						next() {
+							const len = self.length >>> 0;
+							if (i < len) return { value: [i, self[i++]], done: false };
+							return { value: undefined, done: true };
+						},
+						[Symbol.iterator]() {
+							return this;
+						},
+					};
+				};
+
+				// 1. new Map([true, undefined].entries())
+				const m = new Map([true, undefined].entries());
+				const mEntries = [];
+				for (const [k, v] of m) {
+					mEntries.push(String(k) + "=" + String(v));
+				}
+
+				// 2. Zustand-style shallow(a, b)
+				const shallowEntries = (e, t) => {
+					const r = e instanceof Map ? e : new Map(e.entries());
+					const n = t instanceof Map ? t : new Map(t.entries());
+					if (r.size !== n.size) return false;
+					for (const [k, v] of r) {
+						if (!n.has(k) || !Object.is(v, n.get(k))) return false;
+					}
+					return true;
+				};
+				const sDiff = shallowEntries([true, undefined], [false, undefined]);
+				const sSame = shallowEntries([false, undefined], [false, undefined]);
+
+				// 3. Custom iterable helper
+				function makeCustomIterable(items) {
+					return {
+						[Symbol.iterator]() {
+							let i = 0;
+							return {
+								next() {
+									if (i < items.length) return { value: items[i++], done: false };
+									return { value: undefined, done: true };
+								},
+								[Symbol.iterator]() {
+									return this;
+								},
+							};
+						},
+					};
+				}
+
+				// new Set(customIterable)
+				const s = new Set(makeCustomIterable(["a", "b", "a", "c"]));
+				const setSummary = s.size + ":" + s.has("a") + "," + s.has("b") + "," + s.has("c") + "," + s.has("d");
+
+				// new AggregateError(customIterable, "boom")
+				const agg = new AggregateError(makeCustomIterable(["e1", "e2"]), "boom");
+				const aggSummary = agg.errors.length + ":" + agg.errors.join(",");
+
+				// Promise.all / race / allSettled / any with customIterable
+				const pOut = [];
+				Promise.all(makeCustomIterable([Promise.resolve(10), 20]))
+					.then(vals => pOut.push("all=" + vals.join(",")));
+				Promise.race(makeCustomIterable([Promise.resolve("win"), Promise.resolve("lose")]))
+					.then(v => pOut.push("race=" + v));
+				Promise.allSettled(makeCustomIterable([Promise.resolve(7), Promise.reject("no")]))
+					.then(rs => pOut.push("settled=" + rs.map(r => r.status + ":" + (r.status === "fulfilled" ? r.value : r.reason)).join(",")));
+				Promise.any(makeCustomIterable([Promise.reject("r1"), Promise.resolve("ok")]))
+					.then(v => pOut.push("any=" + v));
+
+				globalThis.dumpCustomIter = () => {
+					console.log([
+						"map=" + m.size + ":" + mEntries.join(","),
+						"shallow=" + sDiff + "," + sSame,
+						"set=" + setSummary,
+						"agg=" + aggSummary,
+						pOut.join(";"),
+					].join("|"));
+				};
+				"#,
+				"custom_iter_ext.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let rc2 = sess.eval("dumpCustomIter();", "dump.js").expect("dump");
+		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				"map=2:0=true,1=undefined|shallow=false,true|set=3:true,true,true,false|agg=2:e1,e2|all=10,20;race=win;settled=fulfilled:7,rejected:no;any=ok"
+			]
+		);
+	}
 }

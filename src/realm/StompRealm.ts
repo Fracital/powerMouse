@@ -1191,8 +1191,18 @@ function hasUseStrictDirective(source: string): boolean {
 	return false;
 }
 
+const BUMP_HEAP_SOURCE_URL_MAX_CHARS = 256 * 1024;
+
 function appendSourceUrl(code: string, filename?: string): string {
 	if (!filename) return code;
+	if (
+		code.length > BUMP_HEAP_SOURCE_URL_MAX_CHARS &&
+		typeof (
+			globalThis as unknown as { __rw_lower_compartment_wasm?: unknown }
+		).__rw_lower_compartment_wasm === 'function'
+	) {
+		return code;
+	}
 	if (code.indexOf('sourceURL=') !== -1 && /\/\/[#@]\s*sourceURL=/.test(code)) {
 		return code;
 	}
@@ -3571,7 +3581,7 @@ export function createRealmBackend(
 		}
 	}
 	const resolveCompartmentThis = (v: unknown): unknown =>
-		v === globalThis ? compartmentGlobal : v;
+		v === undefined || v === null || v === globalThis ? compartmentGlobal : v;
 
 	const useDirectGlobal = initialSandbox === undefined;
 	if (useDirectGlobal) {

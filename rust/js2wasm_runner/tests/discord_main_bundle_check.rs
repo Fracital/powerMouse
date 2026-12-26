@@ -92,11 +92,13 @@ fn discord_main_bundle_lowerer_wasm() {
 			var srcText = __rw_take_staged_text(srcId);
 			var mod = new WebAssembly.Module(wasmBytes);
 			var res = globalThis.__rw_lower_compartment_wasm(mod.__wasm_mod_id, srcText, 1);
-			if (typeof res !== "string") return "ERR:host_lower_returned_" + typeof res;
-			var colon = res.indexOf(":");
-			var status = colon > 0 ? res.slice(0, colon) : "?";
-			var outLen = colon >= 0 ? res.length - colon - 1 : res.length;
-			return "OK:status=" + status + ":inLen=" + srcText.length + ":outLen=" + outLen;
+			if (typeof res === "string") {
+				return "OK:status=0:inLen=" + srcText.length + ":outLen=" + res.length;
+			}
+			if (res && typeof res === "object" && res.bailed === true) {
+				return "OK:status=1:inLen=" + srcText.length + ":reason=" + String(res.reason || "");
+			}
+			return "ERR:host_lower_returned_" + typeof res;
 		};
 	"#;
 	assert_eq!(

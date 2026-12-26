@@ -4869,6 +4869,7 @@ static void *sess_run_loop(void *arg) {
 
 	while (!atomic_load(&sess->stop)) {
 		rw_task *task = NULL;
+		size_t tasks_ran = 0;
 		int64_t *due_timers = NULL;
 		size_t due_count = 0, due_cap = 0;
 
@@ -4926,33 +4927,55 @@ static void *sess_run_loop(void *arg) {
 			if (!sess->qhead) sess->qtail = NULL;
 			task->next = NULL;
 		}
-		if (sess->timer_count > 0) {
-			int64_t now = monotonic_ms();
-			for (size_t i = 0; i < sess->timer_count;) {
-				if (sess->timers[i].due_ms <= now) {
-					if (due_count == due_cap) {
-						size_t ncap = due_cap ? due_cap * 2 : 8;
-						int64_t *nd = (int64_t *)realloc(due_timers, ncap * sizeof(*nd));
-						if (nd) { due_timers = nd; due_cap = ncap; }
-					}
-					if (due_count < due_cap) due_timers[due_count++] = sess->timers[i].id;
-					if (sess->timers[i].repeat) {
-						sess->timers[i].due_ms = now + sess->timers[i].interval_ms;
-						i++;
-					} else {
-						sess->timers[i] = sess->timers[--sess->timer_count];
-					}
-				} else {
-					i++;
-				}
-			}
-		}
 		pthread_mutex_unlock(&sess->mu);
 
-		if (task && !atomic_load(&sess->stop)) {
+		/* Drain ready queued tasks (especially completed TASK_FETCH_DONE
+		 * responses) before collecting overdue due_timers so a long JS turn
+		 * does not starve network completions behind timeout timers, while
+		 * bounding the batch per tick so timers cannot be starved either. */
+		static const size_t kMaxTasksPerTick = 64;
+		while (task && !atomic_load(&sess->stop)) {
 			sess_run_task(sess, task);
+			task_free(task);
+			task = NULL;
+			tasks_ran++;
+			if (tasks_ran >= kMaxTasksPerTick) break;
+			pthread_mutex_lock(&sess->mu);
+			if (sess->qhead) {
+				task = sess->qhead;
+				sess->qhead = task->next;
+				if (!sess->qhead) sess->qtail = NULL;
+				task->next = NULL;
+			}
+			pthread_mutex_unlock(&sess->mu);
 		}
 		task_free(task);
+
+		if (!atomic_load(&sess->stop)) {
+			pthread_mutex_lock(&sess->mu);
+			if (!atomic_load(&sess->stop) && sess->timer_count > 0) {
+				int64_t now = monotonic_ms();
+				for (size_t i = 0; i < sess->timer_count;) {
+					if (sess->timers[i].due_ms <= now) {
+						if (due_count == due_cap) {
+							size_t ncap = due_cap ? due_cap * 2 : 8;
+							int64_t *nd = (int64_t *)realloc(due_timers, ncap * sizeof(*nd));
+							if (nd) { due_timers = nd; due_cap = ncap; }
+						}
+						if (due_count < due_cap) due_timers[due_count++] = sess->timers[i].id;
+						if (sess->timers[i].repeat) {
+							sess->timers[i].due_ms = now + sess->timers[i].interval_ms;
+							i++;
+						} else {
+							sess->timers[i] = sess->timers[--sess->timer_count];
+						}
+					} else {
+						i++;
+					}
+				}
+			}
+			pthread_mutex_unlock(&sess->mu);
+		}
 
 		for (size_t i = 0; i < due_count && !atomic_load(&sess->stop); i++) {
 			sess_run_timer(sess, due_timers[i]);
@@ -4978,7 +5001,7 @@ static void *sess_run_loop(void *arg) {
 				rw_buf_append_cstr(&rb, "]]");
 				sess_call_global(sess, "__rw_on_raf", (const char *)rb.data, rb.len, "on_raf");
 				rw_buf_free(&rb);
-			} else if (!task && due_count == 0) {
+			} else if (tasks_ran == 0 && due_count == 0) {
 				int64_t ric_id = 0;
 				int did_timeout = 0;
 				if (rw_webapi_ric_take_idle(sess->webapi, now, &ric_id, &did_timeout) == 1) {

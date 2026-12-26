@@ -10199,6 +10199,7 @@ export class VdomWorkerRuntime {
 			}
 		}
 
+		let workSinceYieldMs = 0;
 		for (let i = startIndex; i < scripts.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
@@ -10257,24 +10258,47 @@ export class VdomWorkerRuntime {
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
 				}
+				const runStartMs = Date.now();
 				this.runScriptElement(scriptEl, code, resolvedUrl);
+				workSinceYieldMs += Date.now() - runStartMs;
 				this.releaseConsumedPreload(resolvedUrl, 'script');
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
 				this.scheduleMutationFlush();
 				this.releaseConsumedPreload(resolvedUrl, 'script');
+				// Yield to the macrotask loop after heavy cached external scripts so
+				// completed <script async> / fetch responses can execute promptly
+				// while preserving strict sequential blocking-script order.
+				if (
+					workSinceYieldMs >= 50 &&
+					(i + 1 < scripts.length || deferredQueue.length > 0)
+				) {
+					await new Promise<void>((resolve) => {
+						setTimeout(resolve, 0);
+					});
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					workSinceYieldMs = 0;
+				}
 				continue;
 			}
 
 			const inlineCode = scriptEl.textContent;
 			this.executedScripts.add(scriptEl);
 			if (inlineCode.trim().length > 0) {
+				const runStartMs = Date.now();
 				this.runScriptElement(
 					scriptEl,
 					inlineCode,
 					`${this.url}#inline-script`,
 				);
+				workSinceYieldMs += Date.now() - runStartMs;
 				this.scheduleMutationFlush();
 			}
 		}

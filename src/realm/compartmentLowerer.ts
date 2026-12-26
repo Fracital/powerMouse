@@ -1619,16 +1619,33 @@ export function lowerCompartmentScript(
 		if (typeof modId === 'number') {
 			const res = hostLower(modId, code, allowSloppy ? 1 : 0);
 			if (typeof res === 'string') {
-				if (res.startsWith('0:')) {
-					return finish({ code: res.slice(2), prelowered: true });
-				}
-				if (res.startsWith('1:')) {
+				if (
+					res.length >= 2 &&
+					res.charCodeAt(1) === 58 &&
+					(res.charCodeAt(0) === 48 || res.charCodeAt(0) === 49)
+				) {
+					if (res.charCodeAt(0) === 48) {
+						return finish({ code: res.slice(2), prelowered: true });
+					}
 					return finish({
 						code,
 						prelowered: false,
 						reason: res.slice(2),
 					});
 				}
+				return finish({ code: res, prelowered: true });
+			}
+			if (
+				res !== null &&
+				typeof res === 'object' &&
+				(res as { bailed?: unknown }).bailed === true
+			) {
+				const reason = (res as { reason?: unknown }).reason;
+				return finish({
+					code,
+					prelowered: false,
+					reason: typeof reason === 'string' ? reason : '',
+				});
 			}
 		}
 	}

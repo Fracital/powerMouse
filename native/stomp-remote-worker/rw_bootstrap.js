@@ -2862,23 +2862,40 @@
 	}
 	function isYouTubePlayerUrl(urlStr) {
 		try {
-			const parsed = new URL(urlStr);
-			return (
-				isYouTubeHost(parsed.hostname) &&
-				(parsed.pathname.startsWith('/youtubei/v1/player') ||
-					parsed.pathname.startsWith('/youtubei/v1/next'))
-			);
+			const parsed = new g.URL(urlStr, activeOriginUrl || undefined);
+			if (!isYouTubeHost(parsed.hostname)) return false;
+			if (
+				parsed.pathname.startsWith('/youtubei/v1/player') ||
+				parsed.pathname.startsWith('/youtubei/v1/next') ||
+				parsed.pathname.startsWith('/get_video_info')
+			) {
+				return true;
+			}
+			if (
+				parsed.pathname === '/watch' &&
+				parsed.searchParams.get('pbj') === '1'
+			) {
+				return true;
+			}
+			return false;
 		} catch {
 			return false;
 		}
 	}
 	function stripAdFieldsFromObject(obj) {
-		if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+		if (!obj || typeof obj !== 'object') return false;
 		let changed = false;
+		if (Array.isArray(obj)) {
+			for (let i = 0; i < obj.length; i++) {
+				if (stripAdFieldsFromObject(obj[i])) changed = true;
+			}
+			return changed;
+		}
 		for (const key of [
 			'adPlacements',
 			'playerAds',
 			'adSlots',
+			'adBreakParams',
 			'adBreakHeartbeatParams',
 		]) {
 			if (key in obj) {
@@ -2888,10 +2905,20 @@
 		}
 		if (
 			obj.playerResponse &&
-			typeof obj.playerResponse === 'object' &&
-			!Array.isArray(obj.playerResponse)
+			typeof obj.playerResponse === 'object'
 		) {
 			if (stripAdFieldsFromObject(obj.playerResponse)) {
+				changed = true;
+			}
+		}
+		if (
+			obj.response &&
+			typeof obj.response === 'object' &&
+			!Array.isArray(obj.response) &&
+			obj.response.playerResponse &&
+			typeof obj.response.playerResponse === 'object'
+		) {
+			if (stripAdFieldsFromObject(obj.response.playerResponse)) {
 				changed = true;
 			}
 		}
@@ -2900,7 +2927,7 @@
 	function stripYouTubeHtmlPlayerAds(html, urlStr) {
 		if (!adblockActive || !html || typeof html !== 'string') return html;
 		try {
-			const parsed = new URL(urlStr);
+			const parsed = new g.URL(urlStr, activeOriginUrl || undefined);
 			if (!isYouTubeHost(parsed.hostname)) return html;
 		} catch {
 			return html;
