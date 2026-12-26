@@ -17,8 +17,8 @@ export interface CompartmentLowerResult {
 const CLASSIC_TRAILER = '\n;undefined;';
 
 const LOWER_CACHE_MAX_ENTRIES = 256;
-const LOWER_CACHE_MAX_BYTES = 6 * 1024 * 1024;
-const LOWER_CACHE_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+const LOWER_CACHE_MAX_BYTES = 512 * 1024;
+const LOWER_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const LOWER_CACHE_STORE = 'stomp-lowerer-cache-v1';
 const LOWER_CACHE_ORIGIN = 'https://lowerer-cache.invalid/v1/';
 const LOWER_CACHE_PERSIST_MAX_ENTRIES = 128;

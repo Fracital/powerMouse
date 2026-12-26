@@ -10258,6 +10258,7 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				this.runScriptElement(scriptEl, code, resolvedUrl);
+				this.releaseConsumedPreload(resolvedUrl, 'script');
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
@@ -10572,6 +10573,7 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				this.runScriptElement(scriptEl, code, resolvedUrl);
+				this.releaseConsumedPreload(resolvedUrl, 'script');
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
