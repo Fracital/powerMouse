@@ -8607,4 +8607,51 @@ mod tests {
 			vec!["3|3|10|20|30|8|8|1,2,3,4,5,6,7,8|first|true|second|false|first|true|first|second|updated|true|false:true"]
 		);
 	}
+
+	#[test]
+	fn regexp_bounded_quantifier_skip_tail() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. YouTube trusted-URL regex ({1,63} bounded quantifier backtracking)
+				const ytRe = /^https?:\/\/(([A-Za-z0-9-]{1,63}\.)*(googlevideo\.com|youtube\.com)[.]?(:[0-9]+)?\/)/;
+				const ytGood1 = ytRe.test("https://rr1---sn-p5qs7nd7.googlevideo.com/videoplayback?expire=1798338492");
+				const ytGood2 = ytRe.test("https://www.youtube.com/videoplayback?expire=1");
+				const ytBad = ytRe.test("https://evil.example/videoplayback");
+
+				// 2. Greedy bounded quantifier backtracking & boundaries
+				const greedyRe = /^[a-z]{2,4}c$/;
+				const g1 = greedyRe.test("aac");
+				const g2 = greedyRe.test("aaac");
+				const g3 = greedyRe.test("aaaac");
+				const g4 = greedyRe.test("ac");
+				const g5 = greedyRe.test("aaaaac");
+
+				// 3. Lazy bounded quantifier minimal match & lazy backtracking
+				const lazyMin = "abcde".match(/^[a-z]{1,5}?/)[0];
+				const lazyBack = "aaac".match(/^[a-z]{1,5}?c/)[0];
+
+				// 4. Edge cases: max == min ({3,3}) and max == min + 1 ({2,3} and ?)
+				const eqRe = /^[a-z]{3,3}$/;
+				const eqOk = eqRe.test("abc") && !eqRe.test("ab") && !eqRe.test("abcd");
+				const plus1Re = /^[a-z]{2,3}c$/;
+				const p1Ok = plus1Re.test("aac") && plus1Re.test("aaac") && !plus1Re.test("ac") && !plus1Re.test("aaaac");
+
+				console.log([
+					ytGood1, ytGood2, ytBad,
+					g1, g2, g3, g4, g5,
+					lazyMin, lazyBack,
+					eqOk, p1Ok,
+				].join("|"));
+				"#,
+				"regexp_bounded_quantifier_skip_tail.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|false|true|true|true|false|false|a|aaac|true|true"]
+		);
+	}
 }

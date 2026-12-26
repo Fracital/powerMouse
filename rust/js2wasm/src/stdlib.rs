@@ -4840,6 +4840,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_body_pc = cb.add_local(T_I32);
 			let l_end_pc = cb.add_local(T_I32);
 			let l_patch = cb.add_local(T_I32);
+			let l_split_head = cb.add_local(T_I32);
+			let l_next_split = cb.add_local(T_I32);
 			cb.local_get(0).i32_load(0).local_set(l_pat);
 			cb.i32_const(16).call(self.fn_alloc).local_set(l_qbuf);
 			cb.local_get(1).local_set(l_pos);
@@ -4977,7 +4979,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_patch).local_get(l_end_pc).i32_store(8);
 			cb.end();
 			cb.else_();
-			// Optional tail (max - min copies of atom?)
+			// Optional tail (max - min copies of atom?): chain all RE_OP_SPLIT
+			// skip branches so skipping copy k jumps past the entire tail
+			// (avoiding exponential C(max-min, k) backtracking).
+			cb.i32_const(-1).local_set(l_split_head);
 			cb.local_get(l_min).local_set(l_k);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_k).local_get(l_max).op(OP_I32_GE_S).br_if(1);
@@ -4992,12 +4997,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_split_pc);
 			cb.local_get(0).i32_load(12).local_set(l_body_pc);
 			cb.local_get(0)
-				.local_get(l_pos)
-				.local_get(l_atom_end)
-				.local_get(l_g)
-				.call(self.stdlib.fn_re_compile_atom);
-			cb.local_get(0).i32_load(12).local_set(l_end_pc);
-			cb.local_get(0)
 				.i32_load(8)
 				.local_get(l_split_pc)
 				.i32_const(12)
@@ -5005,13 +5004,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_set(l_patch);
 			cb.local_get(l_lazy).if_(T_VOID);
-			cb.local_get(l_patch).local_get(l_end_pc).i32_store(4);
+			cb.local_get(l_patch).local_get(l_split_head).i32_store(4);
 			cb.local_get(l_patch).local_get(l_body_pc).i32_store(8);
 			cb.else_();
 			cb.local_get(l_patch).local_get(l_body_pc).i32_store(4);
+			cb.local_get(l_patch).local_get(l_split_head).i32_store(8);
+			cb.end();
+			cb.local_get(l_split_pc).local_set(l_split_head);
+			cb.local_get(0)
+				.local_get(l_pos)
+				.local_get(l_atom_end)
+				.local_get(l_g)
+				.call(self.stdlib.fn_re_compile_atom);
+			cb.local_get(l_k).i32_const(1).op(OP_I32_ADD).local_set(l_k);
+			cb.br(0);
+			cb.end().end();
+
+			// Patch every chained RE_OP_SPLIT skip branch to the end of the tail.
+			cb.local_get(0).i32_load(12).local_set(l_end_pc);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_split_head).i32_const(0).op(OP_I32_LT_S).br_if(1);
+			cb.local_get(0)
+				.i32_load(8)
+				.local_get(l_split_head)
+				.i32_const(12)
+				.op(OP_I32_MUL)
+				.op(OP_I32_ADD)
+				.local_set(l_patch);
+			cb.local_get(l_lazy).if_(T_VOID);
+			cb.local_get(l_patch).i32_load(4).local_set(l_next_split);
+			cb.local_get(l_patch).local_get(l_end_pc).i32_store(4);
+			cb.else_();
+			cb.local_get(l_patch).i32_load(8).local_set(l_next_split);
 			cb.local_get(l_patch).local_get(l_end_pc).i32_store(8);
 			cb.end();
-			cb.local_get(l_k).i32_const(1).op(OP_I32_ADD).local_set(l_k);
+			cb.local_get(l_next_split).local_set(l_split_head);
 			cb.br(0);
 			cb.end().end();
 			cb.end();

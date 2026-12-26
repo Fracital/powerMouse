@@ -46,6 +46,76 @@
 	if (g.Promise === undefined) g.Promise = Promise;
 	if (g.Symbol === undefined) g.Symbol = Symbol;
 
+	/* ---- Builtin constructor .name and .prototype.constructor ---- */
+	const _builtinCtors = [
+		['ArrayBuffer', ArrayBuffer],
+		['DataView', DataView],
+		['Int8Array', Int8Array],
+		['Uint8Array', Uint8Array],
+		['Uint8ClampedArray', Uint8ClampedArray],
+		['Int16Array', Int16Array],
+		['Uint16Array', Uint16Array],
+		['Int32Array', Int32Array],
+		['Uint32Array', Uint32Array],
+		['Float32Array', Float32Array],
+		['Float64Array', Float64Array],
+		['Object', Object],
+		['Array', Array],
+		['String', String],
+		['Number', Number],
+		['Boolean', Boolean],
+		['Function', Function],
+		['RegExp', RegExp],
+		['Date', Date],
+		['Map', Map],
+		['Set', Set],
+		['Promise', Promise],
+		['Symbol', Symbol],
+	];
+	for (let _ci = 0; _ci < _builtinCtors.length; _ci++) {
+		const _cname = _builtinCtors[_ci][0];
+		const _ctor = _builtinCtors[_ci][1];
+		if (typeof _ctor !== 'function') continue;
+		if (_ctor.name !== _cname) {
+			try {
+				Object.defineProperty(_ctor, 'name', {
+					value: _cname,
+					writable: false,
+					enumerable: false,
+					configurable: true,
+				});
+			} catch {
+				// Ignore non-configurable name in native engines.
+			}
+			if (_ctor.name !== _cname) {
+				try {
+					_ctor.name = _cname;
+				} catch {
+					// Ignore read-only name in native engines.
+				}
+			}
+		}
+		if (_ctor.prototype && _ctor.prototype.constructor !== _ctor) {
+			try {
+				Object.defineProperty(_ctor.prototype, 'constructor', {
+					value: _ctor,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			} catch {
+				// Ignore non-configurable prototype.constructor in native engines.
+			}
+			if (_ctor.prototype.constructor !== _ctor) {
+				try {
+					_ctor.prototype.constructor = _ctor;
+				} catch {
+					// Ignore read-only prototype.constructor in native engines.
+				}
+			}
+		}
+	}
+
 	/* ---- Function.prototype.{call,apply,bind} as real property values ---- */
 	if (typeof Function !== 'undefined' && Function.prototype) {
 		const fp = Function.prototype;
