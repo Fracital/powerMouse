@@ -1660,6 +1660,33 @@ export function hideTopAutoPopover(doc: VirtualDocument): boolean {
 	return true;
 }
 
+function getStyleObserverMode(target: VirtualNode): 0 | 1 | 2 {
+	const owningDoc =
+		target instanceof VirtualDocument ? target : target._ownerDocument;
+	if (!owningDoc || owningDoc.isDisposed || owningDoc._activeObserverCount <= 0) {
+		return 0;
+	}
+	let current: VirtualNode | null = target;
+	let isSubtree = false;
+	let mode: 0 | 1 | 2 = 0;
+	while (current) {
+		const regs = current._observers;
+		if (regs && regs.length > 0) {
+			for (let i = 0; i < regs.length; i++) {
+				const reg = regs[i];
+				if (isSubtree && !reg.options.subtree) continue;
+				if (!reg.options.attributes) continue;
+				if (reg.filterSet && !reg.filterSet.has('style')) continue;
+				if (reg.options.attributeOldValue) return 2;
+				mode = 1;
+			}
+		}
+		current = current.parentNode;
+		isSubtree = true;
+	}
+	return mode;
+}
+
 function notifyObservers(
 	target: VirtualNode,
 	record: VirtualMutationRecord,
@@ -3557,14 +3584,35 @@ export class VirtualStyleDeclaration {
 	private props = new Map<string, StylePropertyEntry>();
 	private syncing = false;
 	private cachedCssText: string | null = null;
+	private _attrDirty = false;
+	private _dirtyObserverNotified = false;
 
 	constructor(private readonly element: VirtualElement) {}
+
+	/** @internal */
+	_hasDirtyAttribute(): boolean {
+		return this._attrDirty;
+	}
+
+	/** @internal */
+	_isSyncingQuietObserver(): boolean {
+		return this.syncing && this._dirtyObserverNotified;
+	}
+
+	/** @internal */
+	_flushToAttribute(): void {
+		if (!this._attrDirty) return;
+		this._attrDirty = false;
+		this.syncToAttribute();
+	}
 
 	/** @internal */
 	_syncFromAttribute(raw: string | null): void {
 		if (this.syncing) return;
 		this.props.clear();
 		this.cachedCssText = null;
+		this._attrDirty = false;
+		this._dirtyObserverNotified = false;
 		if (!raw) {
 			this.cachedCssText = '';
 			this.element._syncInlineGeometryFromStyleMap(this.props);
@@ -3588,7 +3636,31 @@ export class VirtualStyleDeclaration {
 		this.element._syncInlineGeometryFromStyleMap(this.props);
 	}
 
+	private markAttributeDirty(): void {
+		this._attrDirty = true;
+		this.element._ownStyleVer++;
+		const obsMode = getStyleObserverMode(this.element);
+		if (obsMode === 2) {
+			this._attrDirty = false;
+			this.syncToAttribute();
+		} else if (obsMode === 1) {
+			this._dirtyObserverNotified = true;
+			notifyObservers(this.element, {
+				type: 'attributes',
+				target: this.element,
+				addedNodes: [],
+				removedNodes: [],
+				previousSibling: null,
+				nextSibling: null,
+				attributeName: 'style',
+				attributeNamespace: null,
+				oldValue: null,
+			});
+		}
+	}
+
 	private syncToAttribute(): void {
+		this._attrDirty = false;
 		this.syncing = true;
 		try {
 			const text = this.cssText;
@@ -3599,6 +3671,7 @@ export class VirtualStyleDeclaration {
 			}
 		} finally {
 			this.syncing = false;
+			this._dirtyObserverNotified = false;
 		}
 	}
 
@@ -3621,14 +3694,14 @@ export class VirtualStyleDeclaration {
 			this.cachedCssText = '';
 			return '';
 		}
-		let out = '';
+		const parts: string[] = new Array(this.props.size);
+		let i = 0;
 		for (const [k, entry] of this.props) {
-			if (out) out += ' ';
-			out += k;
-			out += ': ';
-			out += entry.value;
-			out += entry.important ? ' !important;' : ';';
+			parts[i++] = entry.important
+				? `${k}: ${entry.value} !important;`
+				: `${k}: ${entry.value};`;
 		}
+		const out = parts.join(' ');
 		this.cachedCssText = out;
 		return out;
 	}
@@ -3669,7 +3742,7 @@ export class VirtualStyleDeclaration {
 			name: prop,
 			value: important ? `${val} !important` : val,
 		});
-		this.syncToAttribute();
+		this.markAttributeDirty();
 	}
 
 	getPropertyValue(name: string): string {
@@ -3694,7 +3767,7 @@ export class VirtualStyleDeclaration {
 				name: prop,
 				value: '',
 			});
-			this.syncToAttribute();
+			this.markAttributeDirty();
 		}
 		return prev;
 	}
@@ -4915,10 +4988,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get _attrMap(): ReadonlyMap<string, string> {
+		if (this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		return this.attrs;
 	}
 
 	get attributes(): ReadonlyMap<string, string> {
+		if (this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		return this.attrs;
 	}
 
@@ -4941,15 +5020,26 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	getAttribute(name: string): string | null {
-		const val = this.attrs.get(name.toLowerCase());
+		const key = name.toLowerCase();
+		if (key === 'style' && this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
+		const val = this.attrs.get(key);
 		return val === undefined ? null : val;
 	}
 
 	hasAttribute(name: string): boolean {
-		return this.attrs.has(name.toLowerCase());
+		const key = name.toLowerCase();
+		if (key === 'style' && this._style?._hasDirtyAttribute()) {
+			return this._style.length > 0;
+		}
+		return this.attrs.has(key);
 	}
 
 	getAttributeNames(): string[] {
+		if (this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		return Array.from(this.attrs.keys());
 	}
 
@@ -4968,6 +5058,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	_setAttributeInternal(name: string, value: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
+		if (key === 'style' && this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		const next = String(value);
 		const prev = this.attrs.has(key) ? this.attrs.get(key)! : null;
 		if (prev === next) {
@@ -5054,7 +5147,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.ownerDocument?._onAdSlotCandidate?.(this);
 		}
 
-		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+		if (
+			this.ownerDocument &&
+			this.ownerDocument._activeObserverCount > 0 &&
+			!(key === 'style' && this._style?._isSyncingQuietObserver())
+		) {
 			notifyObservers(this, {
 				type: 'attributes',
 				target: this,
@@ -5071,6 +5168,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	removeAttribute(name: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
+		if (key === 'style' && this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		if (!this.attrs.has(key)) return;
 		const prev = this.attrs.get(key)!;
 		if (key === 'popover' && this._popoverOpen) {
@@ -5137,7 +5237,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		this.ownerDocument?._onAttributeChanged(this, key, prev, null);
 
-		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+		if (
+			this.ownerDocument &&
+			this.ownerDocument._activeObserverCount > 0 &&
+			!(key === 'style' && this._style?._isSyncingQuietObserver())
+		) {
 			notifyObservers(this, {
 				type: 'attributes',
 				target: this,
@@ -6173,6 +6277,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			ns && ns !== 'http://www.w3.org/1999/xhtml'
 				? ownerDoc.createElementNS(ns, this.localName)
 				: ownerDoc.createElement(this.localName);
+		if (this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
 		for (const [k, v] of this.attrs) {
 			clone._setAttributeInternal(k, v);
 		}
