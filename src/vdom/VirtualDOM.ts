@@ -1856,8 +1856,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	/** @internal */
 	_getOwningDocument(): VirtualDocument {
-		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) {
-			return this as unknown as VirtualDocument;
+		if (this instanceof VirtualDocument) {
+			return this;
 		}
 		return this._ownerDocument!;
 	}

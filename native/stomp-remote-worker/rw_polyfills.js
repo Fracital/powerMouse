@@ -1164,7 +1164,18 @@
 		}
 		if (typeof qp.json !== 'function') {
 			qp.json = async function () {
-				return JSON.parse(await this.text());
+				const text = await this.text();
+				try {
+					return JSON.parse(text);
+				} catch (err) {
+					const msg = err && err.message ? err.message : String(err);
+					const url = this.url || '';
+					const status = this.status !== undefined ? this.status : '';
+					const snippet = String(text).slice(0, 64);
+					throw new SyntaxError(
+						`${msg} (url=${url} status=${status} body=${JSON.stringify(snippet)})`,
+					);
+				}
 			};
 		}
 		if (typeof qp.blob !== 'function') {

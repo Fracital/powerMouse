@@ -2546,7 +2546,16 @@
 			return this._consumeText();
 		}
 		async json() {
-			return JSON.parse(this._consumeText());
+			const text = this._consumeText();
+			try {
+				return JSON.parse(text);
+			} catch (err) {
+				const msg = err && err.message ? err.message : String(err);
+				const snippet = String(text).slice(0, 64);
+				throw new SyntaxError(
+					`${msg} (url=${this.url || ''} status=${this.status} body=${JSON.stringify(snippet)})`,
+				);
+			}
 		}
 		async blob() {
 			const bytes = this._consumeBody();

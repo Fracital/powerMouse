@@ -43,7 +43,9 @@ let cachedDocHandlerDescs: PropertyDescriptorMap | null = null;
 const cachedTagDescs = new Map<string, PropertyDescriptorMap>();
 
 function isPrototypeReceiver(self: object): boolean {
-	return Object.prototype.hasOwnProperty.call(self, 'constructor');
+	if (!Object.prototype.hasOwnProperty.call(self, 'constructor')) return false;
+	const ctor = (self as { constructor?: unknown }).constructor;
+	return typeof ctor === 'function' && ctor.prototype === self;
 }
 
 function applyMissingDescriptors(
