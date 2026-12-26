@@ -2159,6 +2159,7 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 			'locks',
 			'storage',
 			'login',
+			'keyboard',
 		];
 		for (const k of navKeys) {
 			defineSafePropAccessor(p, k, () =>
@@ -2331,6 +2332,79 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 			() => ({
 				setStatus: markNative(() => Promise.resolve(), 'setStatus', 1),
 				[Symbol.toStringTag]: 'NavigatorLogin',
+			}),
+			true,
+		);
+		const usQwertyLayout: readonly (readonly [string, string])[] = [
+			['Backquote', '`'],
+			['Digit1', '1'],
+			['Digit2', '2'],
+			['Digit3', '3'],
+			['Digit4', '4'],
+			['Digit5', '5'],
+			['Digit6', '6'],
+			['Digit7', '7'],
+			['Digit8', '8'],
+			['Digit9', '9'],
+			['Digit0', '0'],
+			['Minus', '-'],
+			['Equal', '='],
+			['KeyQ', 'q'],
+			['KeyW', 'w'],
+			['KeyE', 'e'],
+			['KeyR', 'r'],
+			['KeyT', 't'],
+			['KeyY', 'y'],
+			['KeyU', 'u'],
+			['KeyI', 'i'],
+			['KeyO', 'o'],
+			['KeyP', 'p'],
+			['BracketLeft', '['],
+			['BracketRight', ']'],
+			['Backslash', '\\'],
+			['KeyA', 'a'],
+			['KeyS', 's'],
+			['KeyD', 'd'],
+			['KeyF', 'f'],
+			['KeyG', 'g'],
+			['KeyH', 'h'],
+			['KeyJ', 'j'],
+			['KeyK', 'k'],
+			['KeyL', 'l'],
+			['Semicolon', ';'],
+			['Quote', "'"],
+			['KeyZ', 'z'],
+			['KeyX', 'x'],
+			['KeyC', 'c'],
+			['KeyV', 'v'],
+			['KeyB', 'b'],
+			['KeyN', 'n'],
+			['KeyM', 'm'],
+			['Comma', ','],
+			['Period', '.'],
+			['Slash', '/'],
+		];
+		defineLazyProperty(
+			navInstance,
+			'keyboard',
+			() => ({
+				getLayoutMap: markNative(
+					() => {
+						const layout = new Map<string, string>(usQwertyLayout);
+						Object.defineProperty(layout, Symbol.toStringTag, {
+							value: 'KeyboardLayoutMap',
+							writable: false,
+							enumerable: false,
+							configurable: true,
+						});
+						return Promise.resolve(layout);
+					},
+					'getLayoutMap',
+					0,
+				),
+				lock: markNative(() => Promise.resolve(), 'lock', 0),
+				unlock: markNative(() => {}, 'unlock', 0),
+				[Symbol.toStringTag]: 'Keyboard',
 			}),
 			true,
 		);
