@@ -6744,9 +6744,13 @@ mod tests {
 		let rc = sess
 			.eval(
 				r##"
-				// 1. Spotify: named capture groups (?<r>...) and match.groups
+				// 1. Spotify: named capture groups (?<r>...) and match.groups, plus normal capture groups & .match/.matchAll
 				const m = /^#?(?<r>[a-f\d]{2})(?<g>[a-f\d]{2})(?<b>[a-f\d]{2})$/i.exec("#535353");
-				const reOk = m !== null && m[1] === "53" && m.groups.r === "53" && m.groups.g === "53" && m.groups.b === "53";
+				const m2 = /^([a-zA-Z][a-zA-Z\d+\-.]*):(\/\/)?/.exec("about:blank");
+				const m3 = "about:blank".match(/^([a-zA-Z][a-zA-Z\d+\-.]*):/);
+				const reOk = m !== null && m[1] === "53" && m.groups.r === "53" && m.groups.g === "53" && m.groups.b === "53"
+					&& m2 !== null && m2[1] === "about" && m2[2] === undefined && m2.groups === undefined
+					&& m3 !== null && m3[1] === "about" && m3.groups === undefined;
 
 				// 2. Spotify: named FunctionExpression self_name not shadowed by outer with(Proxy)
 				const runWith = new Function("__scope__", `

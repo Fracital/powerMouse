@@ -4416,8 +4416,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load8_u(0)
 				.local_set(l_b);
 
-			// Group (...), (?:...), (?=...), or (?!...)
+			// Group (...), (?:...), (?=...), (?!...), or (?<name>...)
 			cb.local_get(l_b).i32_const(b'(' as i32).op(OP_I32_EQ).if_(T_VOID);
+			let l_body_start = cb.add_local(T_I32);
+			let l_scan = cb.add_local(T_I32);
+			let l_nstart = cb.add_local(T_I32);
+			let l_nend = cb.add_local(T_I32);
+			let l_gnames = cb.add_local(T_I32);
+			cb.local_get(1).i32_const(1).op(OP_I32_ADD).local_set(l_body_start);
+			cb.i32_const(0).local_set(l_nstart);
+			cb.i32_const(0).local_set(l_nend);
 			cb.local_get(1)
 				.i32_const(2)
 				.op(OP_I32_ADD)
@@ -4492,14 +4500,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_store(8);
 			cb.op(OP_RETURN).end();
 			// Named capturing group (?<name>...)
-			let l_body_start = cb.add_local(T_I32);
-			let l_scan = cb.add_local(T_I32);
-			let l_nstart = cb.add_local(T_I32);
-			let l_nend = cb.add_local(T_I32);
-			let l_gnames = cb.add_local(T_I32);
-			cb.local_get(1).i32_const(1).op(OP_I32_ADD).local_set(l_body_start);
-			cb.i32_const(0).local_set(l_nstart);
-			cb.i32_const(0).local_set(l_nend);
 			cb.local_get(l_la_b2)
 				.i32_const(b'<' as i32)
 				.op(OP_I32_EQ)
@@ -5987,11 +5987,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_ok).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_caps).call(self.fn_free);
 			cb.local_get(l_st).i32_load(8).call(self.fn_free);
+			cb.local_get(l_st).i32_load(28).if_(T_VOID);
+			cb.local_get(l_st).i32_load(28).call(self.fn_free);
+			cb.end();
 			cb.local_get(l_st).call(self.fn_free);
 			cb.i64_const(VAL_NULL).op(OP_RETURN);
 			cb.end();
 
-			cb.i32_const(24).call(self.fn_alloc).local_set(l_arr_ptr);
+			cb.i32_const(32).call(self.fn_alloc).local_set(l_arr_ptr);
 			cb.local_get(l_groups)
 				.i32_const(8)
 				.op(OP_I32_MUL)
@@ -6006,6 +6009,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(0)
 				.i32_store(16);
 			cb.local_get(l_arr_ptr).local_get(0).i32_store(20);
+			cb.local_get(l_arr_ptr).i64_const(VAL_UNDEF).i64_store(24);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_groups).op(OP_I32_GE_U).br_if(1);
@@ -6062,6 +6066,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			cb.local_get(l_caps).call(self.fn_free);
 			cb.local_get(l_st).i32_load(8).call(self.fn_free);
+			cb.local_get(l_st).i32_load(28).if_(T_VOID);
+			cb.local_get(l_st).i32_load(28).call(self.fn_free);
+			cb.end();
 			cb.local_get(l_st).call(self.fn_free);
 			cb.local_get(l_arr_ptr).box_tag_from_payload(TAG_HI_ARR);
 			check_fn!(fn_str_match, t, cb);
@@ -12052,6 +12059,9 @@ fn emit_w2_regexp_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(l_caps).call(c.fn_free);
 		cb.local_get(l_st).i32_load(8).call(c.fn_free);
+		cb.local_get(l_st).i32_load(28).if_(T_VOID);
+		cb.local_get(l_st).i32_load(28).call(c.fn_free);
+		cb.end();
 		cb.local_get(l_st).call(c.fn_free);
 		cb.i64_const(VAL_NULL).op(OP_RETURN);
 		cb.end();
@@ -15532,7 +15542,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.call(c.stdlib.fn_re_vm_search)
 			.op(OP_I32_EQZ)
 			.br_if(1);
-		cb.i32_const(24).call(c.fn_alloc).local_set(l_m);
+		cb.i32_const(32).call(c.fn_alloc).local_set(l_m);
 		cb.local_get(l_groups)
 			.i32_const(3)
 			.op(OP_I32_SHL)
@@ -15544,6 +15554,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_m).local_get(l_items).i32_store(12);
 		cb.local_get(l_m).local_get(l_caps).i32_load(0).i32_store(16);
 		cb.local_get(l_m).local_get(0).i32_store(20);
+		cb.local_get(l_m).i64_const(VAL_UNDEF).i64_store(24);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_groups).op(OP_I32_GE_U).br_if(1);
@@ -15613,6 +15624,9 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end().end();
 		cb.local_get(l_caps).call(c.fn_free);
 		cb.local_get(l_st).i32_load(8).call(c.fn_free);
+		cb.local_get(l_st).i32_load(28).if_(T_VOID);
+		cb.local_get(l_st).i32_load(28).call(c.fn_free);
+		cb.end();
 		cb.local_get(l_st).call(c.fn_free);
 		cb.local_get(l_arr).call(c.stdlib.fn_new_iter);
 		check_fn!(fn_str_match_all, t, cb);
