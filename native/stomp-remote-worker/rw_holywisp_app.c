@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 #define RW_MAX_WS_PAYLOAD       (32 * 1024 * 1024)
-#define RW_MAX_QUEUE_MSGS       256
+#define RW_MAX_QUEUE_MSGS       2048
 #define RW_MAX_QUEUE_BYTES      (64 * 1024 * 1024)
 #define RW_SESSION_IDLE_TTL_SEC 300
 #define RW_REAP_INTERVAL_SEC    10

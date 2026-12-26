@@ -876,13 +876,21 @@ function scanTemplateLiteralSegment(
 	const len = src.length;
 	let i = start;
 	while (i < len) {
-		const nextTick = src.indexOf('`', i);
-		const nextExpr = src.indexOf('${', i);
+		const sliceEnd = Math.min(len, i + ESM_SCAN_WINDOW);
+		const win = src.slice(i, sliceEnd);
+		const nextTick = win.indexOf('`');
+		const nextExpr = win.indexOf('${');
 		if (nextTick === -1 && nextExpr === -1) {
-			return { end: len, enteredExpr: false };
+			if (sliceEnd >= len) {
+				return { end: len, enteredExpr: false };
+			}
+			// Overlap by 1 char so a `${` straddling a window boundary is found.
+			i = sliceEnd - 1;
+			continue;
 		}
 		const isExpr = nextExpr !== -1 && (nextTick === -1 || nextExpr < nextTick);
-		const pos = isExpr ? nextExpr : nextTick;
+		const rel = isExpr ? nextExpr : nextTick;
+		const pos = i + rel;
 		let bs = 0;
 		while (pos - 1 - bs >= start && src.charCodeAt(pos - 1 - bs) === 92) {
 			bs++;

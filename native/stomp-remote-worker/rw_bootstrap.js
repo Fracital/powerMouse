@@ -2430,28 +2430,45 @@
 			this.headers = new Headers(this._rawHeaders);
 			this._bodyId =
 				typeof opts._bodyId === 'number' && opts._bodyId > 0 ? opts._bodyId : 0;
-			this._bodyRaw =
-				this._bodyId > 0
-					? null
-					: body instanceof Uint8Array
-						? body
-						: Array.isArray(body)
-							? new Uint8Array(body)
-							: body instanceof ArrayBuffer
-								? new Uint8Array(body)
-								: ArrayBuffer.isView(body)
-									? new Uint8Array(
-											body.buffer,
-											body.byteOffset,
-											body.byteLength,
-										)
-									: isArrayLikeByteView(body)
-										? toArrayLikeU8(body)
-										: typeof g.Blob === 'function' && body instanceof g.Blob
-											? body._u8.slice()
-											: body === null || body === undefined
-												? new Uint8Array(0)
-												: enc.encode(String(body));
+			if (this._bodyId > 0) {
+				this._bodyRaw = null;
+			} else if (body instanceof Uint8Array) {
+				this._bodyRaw = body;
+			} else if (Array.isArray(body)) {
+				this._bodyRaw = new Uint8Array(body);
+			} else if (body instanceof ArrayBuffer) {
+				this._bodyRaw = new Uint8Array(body);
+			} else if (ArrayBuffer.isView(body)) {
+				this._bodyRaw = new Uint8Array(
+					body.buffer,
+					body.byteOffset,
+					body.byteLength,
+				);
+			} else if (isArrayLikeByteView(body)) {
+				this._bodyRaw = toArrayLikeU8(body);
+			} else if (
+				typeof g.FormData === 'function' &&
+				body instanceof g.FormData
+			) {
+				this._bodyRaw = serializeFetchBody(body, this.headers);
+			} else if (
+				typeof g.URLSearchParams === 'function' &&
+				body instanceof g.URLSearchParams
+			) {
+				this._bodyRaw = serializeFetchBody(body, this.headers);
+			} else if (typeof g.Blob === 'function' && body instanceof g.Blob) {
+				if (!this.headers.has('content-type') && body.type) {
+					this.headers.set('content-type', body.type);
+				}
+				this._bodyRaw = body._u8 ? body._u8.slice() : new Uint8Array(0);
+			} else if (body === null || body === undefined) {
+				this._bodyRaw = new Uint8Array(0);
+			} else {
+				if (!this.headers.has('content-type')) {
+					this.headers.set('content-type', 'text/plain;charset=UTF-8');
+				}
+				this._bodyRaw = enc.encode(String(body));
+			}
 		}
 		get bodyUsed() {
 			return this._bodyUsed;
