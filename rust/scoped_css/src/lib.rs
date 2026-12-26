@@ -604,4 +604,66 @@ mod tests {
         assert!(decoded.css.contains(":host-context(div:where(.vdom-html)[dark])"));
         assert!(decoded.css.contains(".p3 { opacity: 1; }"));
     }
+
+    #[test]
+    fn root_font_size_math_expr_and_media_ch_unit() {
+        // 1. --vdom-rem resolution inside CSS math expressions (crystal-lang.org clamp(90%, ...))
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("clamp(90%, min(1.4cqw, 2.3cqh), 120%)"),
+            Some("clamp(14.4px, min(1.4cqw, 2.3cqh), 19.2px)".to_string())
+        );
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("calc(1.2rem + 0.5cqw)"),
+            Some("calc(19.2px + 0.5cqw)".to_string())
+        );
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("clamp(0.875em, 1vw, 1.25rem)"),
+            Some("clamp(14px, 1vw, 20px)".to_string())
+        );
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("max(100%, 16px)"),
+            Some("max(16px, 16px)".to_string())
+        );
+        let mut crystal_cfg = default_cfg();
+        crystal_cfg.scope_viewport_units = true;
+        let crystal_out = scope_css_core(
+            "@layer defaults { :root { font-size: 1.4em; font-size: clamp(90%, min(1.4vw, 2.3vh), 120%); } }",
+            crystal_cfg,
+        );
+        assert!(
+            crystal_out
+                .css
+                .contains("--vdom-rem: clamp(14.4px, min(1.4cqw, 2.3cqh), 19.2px);"),
+            "got: {}",
+            crystal_out.css
+        );
+
+        // 2. `ch` unit in @media length evaluation (80ch == 640px at 8px/ch)
+        let narrow_env = MediaEnv {
+            width: 600.0,
+            height: 800.0,
+            dpr: 1.0,
+            is_dark: false,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            prefers_contrast: 0,
+            prefers_reduced_transparency: false,
+            inverted_colors: false,
+            color_gamut: 1,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        };
+        let wide_env = MediaEnv {
+            width: 641.0,
+            ..narrow_env
+        };
+        assert!(media::evaluate_media_query("(max-width: 80ch)", &narrow_env));
+        assert!(!media::evaluate_media_query("(max-width: 80ch)", &wide_env));
+        assert!(media::evaluate_media_query("(min-width: calc(70ch + 40px))", &narrow_env));
+        assert!(!media::evaluate_media_query("(min-width: calc(80ch + 1px))", &narrow_env));
+        assert!(media::evaluate_media_query("(min-width: calc(80ch + 1px))", &wide_env));
+    }
 }

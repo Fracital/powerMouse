@@ -5086,6 +5086,14 @@ export function installWorkerDomGlobals(
 					inferredContentType = normalized.contentType;
 				} else if (
 					inputReq &&
+					init?.body === undefined &&
+					inputReq.bodyUsed === true
+				) {
+					throw new TypeError(
+						'Cannot construct a Request with a Request object that has already been used.',
+					);
+				} else if (
+					inputReq &&
 					upperMethod !== 'GET' &&
 					upperMethod !== 'HEAD' &&
 					inputReq.bodyUsed !== true &&

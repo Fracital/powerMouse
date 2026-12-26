@@ -1191,7 +1191,7 @@ function hasUseStrictDirective(source: string): boolean {
 	return false;
 }
 
-const BUMP_HEAP_SOURCE_URL_MAX_CHARS = 256 * 1024;
+const BUMP_HEAP_SOURCE_URL_MAX_CHARS = 4096;
 
 function appendSourceUrl(code: string, filename?: string): string {
 	if (!filename) return code;
@@ -1653,11 +1653,7 @@ function classifyIdentBufFlags(len: number): number {
 }
 
 function joinChunks(chunks: string[]): string {
-	let acc = '';
-	for (let k = 0; k < chunks.length; k++) {
-		acc += chunks[k];
-	}
-	return acc;
+	return chunks.join('');
 }
 
 function wordEquals(

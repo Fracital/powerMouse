@@ -8347,4 +8347,90 @@ mod tests {
 			vec!["yt:ev:x,2,true|1|0:0,1:1,6:6,7:7,15:15,40:40|8|1,2,3,4,5,6,7,8"]
 		);
 	}
+
+	#[test]
+	fn switch_non_final_default_and_promise_expando_props() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function reactSwitch(tag) {
+					switch (tag) {
+						case 0:
+							return "fn";
+						case 12:
+						default:
+							return "default";
+						case 31:
+						case 19:
+							return "list";
+						case 13:
+							return "suspense";
+						case 22:
+							return "offscreen";
+					}
+				}
+				function fallthroughDefault(x) {
+					const out = [];
+					switch (x) {
+						case 1:
+							out.push("1");
+							break;
+						default:
+							out.push("def");
+						case 2:
+							out.push("2");
+							break;
+						case 3:
+							out.push("3");
+					}
+					return out.join(",");
+				}
+				const order = [];
+				function sideEffects(x) {
+					switch (x) {
+						case (order.push("a"), 1):
+							return "A";
+						default:
+							return "D";
+						case (order.push("b"), 2):
+							return "B";
+						case (order.push("c"), 3):
+							return "C";
+					}
+				}
+				const seRes = sideEffects(2);
+
+				const p = Promise.resolve(99);
+				p.status = "fulfilled";
+				p.value = 99;
+				const hasBefore = Object.prototype.hasOwnProperty.call(p, "status");
+				const readOk = p.status === "fulfilled" && p.value === 99;
+				delete p.status;
+				const hasAfter = Object.prototype.hasOwnProperty.call(p, "status");
+
+				console.log([
+					reactSwitch(0),
+					reactSwitch(12),
+					reactSwitch(99),
+					reactSwitch(31),
+					reactSwitch(19),
+					reactSwitch(13),
+					reactSwitch(22),
+					fallthroughDefault(1),
+					fallthroughDefault(2),
+					fallthroughDefault(9),
+					seRes + ":" + order.join(""),
+					hasBefore + "," + readOk + "," + hasAfter + "," + (p.status === undefined),
+				].join("|"));
+				"#,
+				"switch_default_promise_expando.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["fn|default|default|list|list|suspense|offscreen|1|2|def,2|B:ab|true,true,false,true"]
+		);
+	}
 }

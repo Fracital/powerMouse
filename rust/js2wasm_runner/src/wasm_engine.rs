@@ -519,8 +519,10 @@ impl WasmRuntime {
 		config.consume_fuel(true);
 		// 2. Epoch interruption (wired to Js2wasmSession::terminate() / TerminateHandle).
 		config.epoch_interruption(true);
-		// 3. Cranelift JIT with speed optimization (W^X enforced by Wasmtime allocator).
-		config.cranelift_opt_level(OptLevel::Speed);
+		// 3. Cranelift JIT with OptLevel::None + parallel compilation for fast
+		//    compilation of large guest Wasm modules (W^X enforced by Wasmtime allocator).
+		config.cranelift_opt_level(OptLevel::None);
+		config.parallel_compilation(true);
 		// 4. Web Wasm proposal baseline; shared memory/threads disabled by omitting the `threads` crate feature.
 		config.wasm_simd(true);
 		config.wasm_bulk_memory(true);

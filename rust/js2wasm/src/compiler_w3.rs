@@ -1049,6 +1049,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(0)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(32).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(1)
+				.call(self.fn_obj_delete)
+				.op(OP_RETURN);
+			cb.end();
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -1162,6 +1177,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(1)
 				.call(self.fn_obj_has_own)
 				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(32).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.local_get(1)
+				.call(self.fn_obj_find_slot)
+				.i32_const(0)
+				.op(OP_I32_GE_S)
+				.op(OP_RETURN);
+			cb.end();
+			cb.i32_const(0).op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)

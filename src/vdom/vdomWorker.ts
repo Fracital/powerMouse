@@ -363,6 +363,134 @@ export interface VdomWorkerRuntimeOptions {
 	onGuestRaf?: (tabId: string) => void;
 }
 
+function isAsciiOrUnicodeWhitespace(code: number): boolean {
+	return (
+		code === 0x20 ||
+		code === 0x09 ||
+		code === 0x0a ||
+		code === 0x0d ||
+		code === 0x0c ||
+		code === 0x0b ||
+		code === 0xa0 ||
+		code === 0xfeff ||
+		(code >= 0x2000 && code <= 0x200a) ||
+		code === 0x1680 ||
+		code === 0x2028 ||
+		code === 0x2029 ||
+		code === 0x202f ||
+		code === 0x205f ||
+		code === 0x3000
+	);
+}
+
+function hasNonWhitespace(s: string): boolean {
+	const len = s.length;
+	for (let i = 0; i < len; i++) {
+		if (!isAsciiOrUnicodeWhitespace(s.charCodeAt(i))) return true;
+	}
+	return false;
+}
+
+/**
+ * Computes the exact same FNV-1a 64-bit hash as
+ * `fnv1a64UrlHash(inlineCode.replace(/\r\n/g, '\n').trim())` without allocating
+ * intermediate normalized/trimmed copies of multi-MB inline scripts.
+ */
+function fnv1a64NormalizedInlineHash(inlineCode: string): bigint {
+	const len = inlineCode.length;
+	let start = 0;
+	while (
+		start < len &&
+		isAsciiOrUnicodeWhitespace(inlineCode.charCodeAt(start))
+	) {
+		start++;
+	}
+	let end = len;
+	while (
+		end > start &&
+		isAsciiOrUnicodeWhitespace(inlineCode.charCodeAt(end - 1))
+	) {
+		end--;
+	}
+	// Fast path when already trimmed and free of CRLF: delegate directly.
+	if (start === 0 && end === len && inlineCode.indexOf('\r\n') === -1) {
+		return fnv1a64UrlHash(inlineCode);
+	}
+	let h0 = 0x2325;
+	let h1 = 0x8422;
+	let h2 = 0x9ce4;
+	let h3 = 0xcbf2;
+	for (let i = start; i < end; i++) {
+		let code = inlineCode.charCodeAt(i);
+		// Normalize `\r\n` -> `\n` by skipping `\r` immediately before `\n`.
+		if (code === 13 && i + 1 < end && inlineCode.charCodeAt(i + 1) === 10) {
+			continue;
+		}
+		if (code < 0x80) {
+			h0 ^= code;
+			const t0 = h0 * 0x01b3;
+			const t1 = h1 * 0x01b3 + (t0 >>> 16);
+			const t2 = h2 * 0x01b3 + (t1 >>> 16) + ((h0 & 0xff) << 8);
+			const t3 = h3 * 0x01b3 + (t2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+			h0 = t0 & 0xffff;
+			h1 = t1 & 0xffff;
+			h2 = t2 & 0xffff;
+			h3 = t3 & 0xffff;
+			continue;
+		}
+		let bLen: number;
+		let b0: number;
+		let b1: number;
+		let b2 = 0;
+		let b3 = 0;
+		if (code < 0x800) {
+			bLen = 2;
+			b0 = 0xc0 | (code >> 6);
+			b1 = 0x80 | (code & 0x3f);
+		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+			const next = inlineCode.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+				i += 1;
+				bLen = 4;
+				b0 = 0xf0 | (code >> 18);
+				b1 = 0x80 | ((code >> 12) & 0x3f);
+				b2 = 0x80 | ((code >> 6) & 0x3f);
+				b3 = 0x80 | (code & 0x3f);
+			} else {
+				bLen = 3;
+				b0 = 0xef;
+				b1 = 0xbf;
+				b2 = 0xbd;
+			}
+		} else if (code >= 0xd800 && code <= 0xdfff) {
+			bLen = 3;
+			b0 = 0xef;
+			b1 = 0xbf;
+			b2 = 0xbd;
+		} else {
+			bLen = 3;
+			b0 = 0xe0 | (code >> 12);
+			b1 = 0x80 | ((code >> 6) & 0x3f);
+			b2 = 0x80 | (code & 0x3f);
+		}
+		for (let k = 0; k < bLen; k++) {
+			h0 ^= k === 0 ? b0 : k === 1 ? b1 : k === 2 ? b2 : b3;
+			const t0 = h0 * 0x01b3;
+			const t1 = h1 * 0x01b3 + (t0 >>> 16);
+			const t2 = h2 * 0x01b3 + (t1 >>> 16) + ((h0 & 0xff) << 8);
+			const t3 = h3 * 0x01b3 + (t2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+			h0 = t0 & 0xffff;
+			h1 = t1 & 0xffff;
+			h2 = t2 & 0xffff;
+			h3 = t3 & 0xffff;
+		}
+	}
+	const lo = ((h1 << 16) | h0) >>> 0;
+	const hi = ((h3 << 16) | h2) >>> 0;
+	return (BigInt(hi) << 32n) | BigInt(lo);
+}
+
 /**
  * Deterministic script identity key shared between server-side SSR execution
  * and client-side resumable hydration so already-executed boot scripts are
@@ -382,8 +510,7 @@ export function computeSsrScriptKey(
 			return `url:${trimmedSrc}`;
 		}
 	}
-	const normalized = inlineCode.replace(/\r\n/g, '\n').trim();
-	return `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
+	return `inline:${fnv1a64NormalizedInlineHash(inlineCode).toString(16)}`;
 }
 
 interface PendingResourceFetch {
@@ -1520,11 +1647,7 @@ function buildChunkedSource(src: string): EsmChunkedSource {
 	return { len, chunks, starts, isSingle: false };
 }
 
-function chunkIndexAt(
-	view: EsmChunkedSource,
-	pos: number,
-	hint = 0,
-): number {
+function chunkIndexAt(view: EsmChunkedSource, pos: number, hint = 0): number {
 	if (view.isSingle) return 0;
 	const starts = view.starts;
 	const count = starts.length;
@@ -1554,11 +1677,7 @@ function chunkIndexAt(
 	return lo;
 }
 
-function viewCharCodeAt(
-	view: EsmChunkedSource,
-	pos: number,
-	hint = 0,
-): number {
+function viewCharCodeAt(view: EsmChunkedSource, pos: number, hint = 0): number {
 	if (pos < 0 || pos >= view.len) return 0;
 	const ci = chunkIndexAt(view, pos, hint);
 	return view.chunks[ci].charCodeAt(pos - view.starts[ci]);
@@ -1654,7 +1773,8 @@ function viewIndexOf(
 			const tailStart = Math.max(rel, ch.length - overlap);
 			const nextChunk = view.chunks[ci + 1];
 			const bridge =
-				ch.slice(tailStart) + nextChunk.slice(0, Math.min(overlap, nextChunk.length));
+				ch.slice(tailStart) +
+				nextChunk.slice(0, Math.min(overlap, nextChunk.length));
 			const bIdx = bridge.indexOf(needle);
 			if (bIdx !== -1) return cs + tailStart + bIdx;
 		}
@@ -1684,7 +1804,11 @@ function viewLastIndexOfInLine(
 		if (overlap > 0 && ci > 0) {
 			const prevChunk = view.chunks[ci - 1];
 			const prevTailStart = Math.max(0, prevChunk.length - overlap);
-			const headEnd = Math.min(ch.length, Math.max(0, fromPos - cs + 1), overlap);
+			const headEnd = Math.min(
+				ch.length,
+				Math.max(0, fromPos - cs + 1),
+				overlap,
+			);
 			const bridge = prevChunk.slice(prevTailStart) + ch.slice(0, headEnd);
 			const bIdx = bridge.lastIndexOf(needle);
 			if (bIdx !== -1) return view.starts[ci - 1] + prevTailStart + bIdx;
@@ -1737,7 +1861,9 @@ function viewIsWordAt(
 	for (let k = 0; k < wlen; k++) {
 		const pos = start + k;
 		ci = chunkIndexAt(view, pos, ci);
-		if (view.chunks[ci].charCodeAt(pos - view.starts[ci]) !== word.charCodeAt(k)) {
+		if (
+			view.chunks[ci].charCodeAt(pos - view.starts[ci]) !== word.charCodeAt(k)
+		) {
 			return false;
 		}
 	}
@@ -1821,7 +1947,9 @@ function viewCanSlashStartRegexAt(
 		while (wStart > 0) {
 			const prev = wStart - 1;
 			wci = chunkIndexAt(view, prev, wci);
-			if (!isIdentPartCode(view.chunks[wci].charCodeAt(prev - view.starts[wci]))) {
+			if (
+				!isIdentPartCode(view.chunks[wci].charCodeAt(prev - view.starts[wci]))
+			) {
 				break;
 			}
 			wStart = prev;
@@ -1962,7 +2090,9 @@ function viewReadRegexLiteralEnd(
 				i++;
 				while (i < len) {
 					ci = chunkIndexAt(view, i, ci);
-					if (!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))) {
+					if (
+						!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))
+					) {
 						break;
 					}
 					i++;
@@ -2444,16 +2574,13 @@ function transformEsmToAsyncBody(
 					const c = viewCharCodeAt(view, i, winChunkIdx);
 					const wordStart = i;
 					i += 6;
-					if (
-						!(
-							(wordStart > 0 &&
-								isIdentPartCode(
-									viewCharCodeAt(view, wordStart - 1, winChunkIdx),
-								)) ||
-							(i < len &&
-								isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
-						)
-					) {
+					if (!(
+						(wordStart > 0 &&
+							isIdentPartCode(
+								viewCharCodeAt(view, wordStart - 1, winChunkIdx),
+							)) ||
+						(i < len && isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
+					)) {
 						const prevIdx = viewPrevNonWsIndexBefore(
 							view,
 							wordStart,
@@ -2835,16 +2962,10 @@ function transformEsmToAsyncBody(
 						winChunkIdx,
 					);
 					const pairs = parseImportExportSpecifiers(listText);
-					const afterClose = viewSkipWsAndComments(
-						view,
-						closeEnd,
-						winChunkIdx,
-					);
+					const afterClose = viewSkipWsAndComments(view, closeEnd, winChunkIdx);
 					if (
 						viewIsWordAt(view, afterClose, 'from', winChunkIdx) &&
-						!isIdentPartCode(
-							viewCharCodeAt(view, afterClose + 4, winChunkIdx),
-						)
+						!isIdentPartCode(viewCharCodeAt(view, afterClose + 4, winChunkIdx))
 					) {
 						const afterFrom = viewSkipWsAndComments(
 							view,
@@ -2860,9 +2981,7 @@ function transformEsmToAsyncBody(
 							);
 							const specLit = viewSlice(view, afterFrom, strEnd, winChunkIdx);
 							let stmtEnd = viewSkipImportAttributes(view, strEnd, winChunkIdx);
-							if (
-								viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */
-							) {
+							if (viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */) {
 								stmtEnd++;
 							}
 							const tmp = `__stomp_re${tempCounter++}`;
@@ -7838,13 +7957,13 @@ export class VdomWorkerRuntime {
 	): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
 		const css = this.extractConstructedSheetCss(sheet);
-		const trimmed = css.trim();
+		const hasCss = hasNonWhitespace(css);
 		let bindings = this.adoptedSheetBindings.get(sheet);
 
 		// Remove bindings for roots that no longer adopt this sheet (or if empty).
 		if (bindings) {
 			for (const [srId, entry] of Array.from(bindings.entries())) {
-				if (!activeTargets.has(srId) || !trimmed) {
+				if (!activeTargets.has(srId) || !hasCss) {
 					if (srId === 0) {
 						this.styleEngine.removeStylesheet(entry.sheetId);
 					}
@@ -7856,12 +7975,12 @@ export class VdomWorkerRuntime {
 					bindings.delete(srId);
 				}
 			}
-			if (bindings.size === 0 && !trimmed) {
+			if (bindings.size === 0 && !hasCss) {
 				this.adoptedSheetBindings.delete(sheet);
 				return;
 			}
 		}
-		if (!trimmed) return;
+		if (!hasCss) return;
 
 		if (!bindings) {
 			bindings = new Map();
@@ -10131,7 +10250,7 @@ export class VdomWorkerRuntime {
 					!res.ok ||
 					this.disposed ||
 					generation !== this.loadGeneration ||
-					!res.code.trim()
+					!hasNonWhitespace(res.code)
 				) {
 					return '';
 				}
@@ -10159,15 +10278,19 @@ export class VdomWorkerRuntime {
 				return wrapped;
 			}),
 		);
-		let out = '';
+		const parts: string[] = [];
 		let cursor = 0;
 		for (let i = 0; i < matches.length; i++) {
-			out += cssText.slice(cursor, matches[i].start);
-			out += fetched[i];
+			if (matches[i].start > cursor) {
+				parts.push(cssText.slice(cursor, matches[i].start));
+			}
+			if (fetched[i]) parts.push(fetched[i]);
 			cursor = matches[i].end;
 		}
-		out += cssText.slice(cursor);
-		return out;
+		if (cursor < cssText.length) {
+			parts.push(cssText.slice(cursor));
+		}
+		return parts.join('');
 	}
 
 	private queueAsyncModuleScript(
@@ -10350,7 +10473,7 @@ export class VdomWorkerRuntime {
 
 			const inlineCode = scriptEl.textContent;
 			this.executedScripts.add(scriptEl);
-			if (inlineCode.trim().length > 0) {
+			if (hasNonWhitespace(inlineCode)) {
 				const runStartMs = Date.now();
 				this.runScriptElement(
 					scriptEl,
@@ -10594,7 +10717,7 @@ export class VdomWorkerRuntime {
 		const typeAttr = scriptEl.getAttribute('type');
 
 		if (isImportMapScriptType(typeAttr)) {
-			if (scriptEl.textContent.trim()) {
+			if (hasNonWhitespace(scriptEl.textContent)) {
 				this.parseImportMapElement(scriptEl);
 			}
 			return;
@@ -10602,8 +10725,7 @@ export class VdomWorkerRuntime {
 
 		if (isModuleScriptType(typeAttr)) {
 			const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
-			const inlineCode = scriptEl.textContent;
-			if (!srcAttr && !inlineCode.trim()) return;
+			if (!srcAttr && !hasNonWhitespace(scriptEl.textContent)) return;
 			this.executedScripts.add(scriptEl);
 			this.dynamicScripts.add(scriptEl);
 			this.launchAsyncModuleScript(scriptEl, srcAttr, this.loadGeneration);
@@ -10614,8 +10736,8 @@ export class VdomWorkerRuntime {
 		if (scriptEl.hasAttribute('nomodule')) return;
 
 		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
-		const inlineCode = scriptEl.textContent;
-		if (!srcAttr && !inlineCode.trim()) return;
+		const inlineCode = srcAttr ? '' : scriptEl.textContent;
+		if (!srcAttr && !hasNonWhitespace(inlineCode)) return;
 
 		this.executedScripts.add(scriptEl);
 		this.dynamicScripts.add(scriptEl);
@@ -10763,7 +10885,7 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				const rawCssText = res.code;
-				if (!rawCssText.trim()) {
+				if (!hasNonWhitespace(rawCssText)) {
 					releaseReserved();
 					linkEl.dispatchEvent(
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
@@ -12304,7 +12426,11 @@ export class VdomWorkerRuntime {
 								stack.push(cur.childNodes[i]);
 							}
 							if (cur instanceof VirtualElement && cur._vdomShadowRoot) {
-								for (let i = 0; i < cur._vdomShadowRoot.childNodes.length; i++) {
+								for (
+									let i = 0;
+									i < cur._vdomShadowRoot.childNodes.length;
+									i++
+								) {
 									stack.push(cur._vdomShadowRoot.childNodes[i]);
 								}
 							}
@@ -12551,11 +12677,12 @@ export class VdomWorkerRuntime {
 			ancestor = ancestor.parentNode;
 		}
 		const rawCss = inert ? '' : styleEl.textContent;
-		const css = rawCss.trim()
+		const hasRawCss = hasNonWhitespace(rawCss);
+		const css = hasRawCss
 			? wrapCssWithMedia(rawCss, styleEl.getAttribute('media') ?? '')
 			: rawCss;
 		const prevSheetId = this.styleSheetIds.get(styleEl.nodeId);
-		if (!css.trim()) {
+		if (!hasRawCss || !hasNonWhitespace(css)) {
 			if (prevSheetId !== undefined) {
 				if (prevSheetId < 0x40000000) {
 					this.styleEngine.removeStylesheet(prevSheetId);

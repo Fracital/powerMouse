@@ -7874,18 +7874,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}};
 		}
 
-		// __promise_alloc() -> i32 (ptr to 32B pending HEAP_TAG_PROMISE)
+		// __promise_alloc() -> i32 (ptr to 40B pending HEAP_TAG_PROMISE; offset 32 = lazy expando HEAP_TAG_OBJ ptr)
 		{
 			let t = self.add_type(&[], &[T_I32]);
 			let mut cb = CodeBuilder::new(0);
 			let l_ptr = cb.add_local(T_I32);
-			cb.i32_const(32).call(self.fn_alloc).local_tee(l_ptr);
+			cb.i32_const(40).call(self.fn_alloc).local_tee(l_ptr);
 			cb.i32_const(HEAP_TAG_PROMISE).i32_store(0);
 			cb.local_get(l_ptr).i32_const(0).i32_store(4);
 			cb.local_get(l_ptr).i32_const(0).i32_store(8);
 			cb.local_get(l_ptr).i32_const(0).i32_store(12);
 			cb.local_get(l_ptr).i64_const(VAL_UNDEF).i64_store(16);
 			cb.local_get(l_ptr).i64_const(0).i64_store(24);
+			cb.local_get(l_ptr).i64_const(0).i64_store(32);
 			cb.local_get(l_ptr);
 			check_fn!(fn_promise_alloc, t, cb);
 		}

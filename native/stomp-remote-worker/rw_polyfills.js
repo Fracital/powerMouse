@@ -1129,7 +1129,11 @@
 		const qp = g.Request.prototype;
 		if (typeof qp.arrayBuffer !== 'function') {
 			qp.arrayBuffer = async function () {
+				if (this.bodyUsed) {
+					throw new TypeError('Body has already been consumed.');
+				}
 				if (this.body == null) return new ArrayBuffer(0);
+				this._bodyUsed = true;
 				if (this.body instanceof Uint8Array) return this.body.slice().buffer;
 				if (this.body instanceof ArrayBuffer) return this.body.slice(0);
 				if (ArrayBuffer.isView(this.body)) {
@@ -1147,6 +1151,36 @@
 					this.body instanceof g.URLSearchParams
 				) {
 					return enc.encode(this.body.toString()).buffer;
+				}
+				if (typeof this.body.getReader === 'function') {
+					const reader = this.body.getReader();
+					const chunks = [];
+					let total = 0;
+					for (;;) {
+						const step = await reader.read();
+						if (step.done) break;
+						const v = step.value;
+						if (v == null) continue;
+						const u8 =
+							v instanceof Uint8Array
+								? v
+								: v instanceof ArrayBuffer
+									? new Uint8Array(v)
+									: ArrayBuffer.isView(v)
+										? new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
+										: typeof v === 'string'
+											? enc.encode(v)
+											: toU8(v);
+						chunks.push(u8);
+						total += u8.byteLength;
+					}
+					const out = new Uint8Array(total);
+					let off = 0;
+					for (const c of chunks) {
+						out.set(c, off);
+						off += c.byteLength;
+					}
+					return out.buffer;
 				}
 				if (isArrayLikeByteView(this.body)) {
 					return toU8(this.body).buffer;

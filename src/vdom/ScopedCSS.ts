@@ -982,11 +982,26 @@ const SAFE_CSS_DATA_RE =
 	/^data:(?:,|(?:image\/(?:png|jpeg|jpg|gif|webp|bmp|ico|x-icon|avif|svg\+xml)|font\/[a-z0-9.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|woff|opentype)))[;,])/i;
 
 function stripAsciiControlAndSpace(input: string): string {
-	let out = '';
-	for (let i = 0; i < input.length; i++) {
-		if (input.charCodeAt(i) > 0x20) out += input[i];
+	const len = input.length;
+	let firstControl = -1;
+	for (let i = 0; i < len; i++) {
+		if (input.charCodeAt(i) <= 0x20) {
+			firstControl = i;
+			break;
+		}
 	}
-	return out;
+	if (firstControl === -1) return input;
+	const parts: string[] =
+		firstControl > 0 ? [input.slice(0, firstControl)] : [];
+	let start = firstControl + 1;
+	for (let i = start; i < len; i++) {
+		if (input.charCodeAt(i) <= 0x20) {
+			if (i > start) parts.push(input.slice(start, i));
+			start = i + 1;
+		}
+	}
+	if (start < len) parts.push(input.slice(start));
+	return parts.join('');
 }
 
 function isUnsafeCssUrl(rawUrl: string): boolean {
@@ -2629,6 +2644,132 @@ function formatPxNumber(px: number): string {
 	return `${rounded}px`;
 }
 
+function resolveRootRelativeUnitsInMathExpr(value: string): string {
+	const len = value.length;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let i = 0;
+	let quote = 0;
+
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+
+		const isDigit = c >= 48 && c <= 57;
+		const isLeadingDot =
+			c === 46 &&
+			i + 1 < len &&
+			value.charCodeAt(i + 1) >= 48 &&
+			value.charCodeAt(i + 1) <= 57;
+		if (isDigit || isLeadingDot) {
+			const prevCode = i > 0 ? value.charCodeAt(i - 1) : 0;
+			const partOfIdent =
+				isAlnumOrUnderscoreCode(prevCode) ||
+				(prevCode === 45 && i > 1 && isIdentCharCode(value.charCodeAt(i - 2)));
+			if (!partOfIdent) {
+				let j = i;
+				if (isDigit) {
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
+					if (
+						j + 1 < len &&
+						value.charCodeAt(j) === 46 &&
+						value.charCodeAt(j + 1) >= 48 &&
+						value.charCodeAt(j + 1) <= 57
+					) {
+						j++;
+						while (j < len) {
+							const dc = value.charCodeAt(j);
+							if (dc < 48 || dc > 57) break;
+							j++;
+						}
+					}
+				} else {
+					j++;
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
+				}
+				// Optional scientific notation exponent.
+				if (j < len && (value.charCodeAt(j) | 32) === 101) {
+					let k = j + 1;
+					if (
+						k < len &&
+						(value.charCodeAt(k) === 43 || value.charCodeAt(k) === 45)
+					) {
+						k++;
+					}
+					if (
+						k < len &&
+						value.charCodeAt(k) >= 48 &&
+						value.charCodeAt(k) <= 57
+					) {
+						while (k < len) {
+							const dc = value.charCodeAt(k);
+							if (dc < 48 || dc > 57) break;
+							k++;
+						}
+						j = k;
+					}
+				}
+				const unitStart = j;
+				if (j < len && value.charCodeAt(j) === 37) {
+					const num = Number.parseFloat(value.slice(i, unitStart));
+					if (Number.isFinite(num)) {
+						parts.push(
+							value.slice(lastCopy, i),
+							formatPxNumber((num / 100) * 16),
+						);
+						lastCopy = j + 1;
+					}
+					i = j + 1;
+					continue;
+				}
+				while (j < len && isAsciiAlphaCode(value.charCodeAt(j))) j++;
+				if (
+					j > unitStart &&
+					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
+				) {
+					const unit = value.slice(unitStart, j).toLowerCase();
+					if (unit === 'em' || unit === 'rem') {
+						const num = Number.parseFloat(value.slice(i, unitStart));
+						if (Number.isFinite(num)) {
+							parts.push(value.slice(lastCopy, i), formatPxNumber(num * 16));
+							lastCopy = j;
+						}
+					}
+				}
+				i = j;
+				continue;
+			}
+		}
+
+		i++;
+	}
+
+	if (parts.length === 0) return value;
+	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	return parts.join('');
+}
+
 /**
  * Resolves a root (`html` / `:root`) `font-size` CSS value to a value suitable
  * for `--vdom-rem`, avoiding cyclic `var(--vdom-rem)` references and
@@ -2661,7 +2802,18 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 		}
 		return null;
 	}
-	// If the root font-size uses `rem` inside calc()/clamp()/etc., resolve `rem`
+	// Resolve `%`, `em`, and `rem` inside CSS math expressions (`calc`/`min`/`max`/`clamp`)
+	// against the 16px initial root font size so `--vdom-rem` stays a concrete length
+	// when substituted into non-font-size properties (e.g. margin/padding/outline).
+	if (
+		lower.startsWith('calc(') ||
+		lower.startsWith('min(') ||
+		lower.startsWith('max(') ||
+		lower.startsWith('clamp(')
+	) {
+		return resolveRootRelativeUnitsInMathExpr(trimmed);
+	}
+	// If the root font-size uses `rem` inside another expression, resolve `rem`
 	// against 16px so `--vdom-rem` never references itself cyclically.
 	if (REM_UNIT_HINT_RE.test(trimmed)) {
 		return scopeRemUnitsInValue(trimmed, '16px');
@@ -3344,7 +3496,7 @@ export function scopeCSS(
 		emitRootRemInline = false,
 		outRootRemDecls?: string[],
 	): string {
-		let declStr = '';
+		const parts: string[] = [];
 		for (let di = 0; di < decls.length; di++) {
 			const d = decls[di];
 			const prop = d.property;
@@ -3428,19 +3580,24 @@ export function scopeCSS(
 			) {
 				value = rewriteFontFamilyValue(value, fonts);
 			}
-			if (di > 0) declStr += ' ';
-			declStr += d.important
-				? `${property}: ${value} !important;`
-				: `${property}: ${value};`;
+			parts.push(
+				d.important
+					? `${property}: ${value} !important;`
+					: `${property}: ${value};`,
+			);
 			if (rootRemDecl) {
 				if (emitRootRemInline) {
-					declStr += ` ${rootRemDecl}`;
+					parts.push(rootRemDecl);
 				} else if (outRootRemDecls) {
 					outRootRemDecls.push(rootRemDecl);
 				}
 			}
 		}
-		return declStr;
+		return parts.length === 0
+			? ''
+			: parts.length === 1
+				? parts[0]
+				: parts.join(' ');
 	}
 
 	// Second pass: rewrite selectors, URLs, animation names, and font families.
@@ -3983,6 +4140,7 @@ function parseCalcExpr(input: string): number | null {
 		let factor: number;
 		if (unit === '' || unit === 'px') factor = 1;
 		else if (unit === 'em' || unit === 'rem' || unit === 'pc') factor = 16;
+		else if (unit === 'ch') factor = 8;
 		else if (unit === 'pt') factor = 96 / 72;
 		else if (unit === 'in') factor = 96;
 		else if (unit === 'cm') factor = 96 / 2.54;
@@ -4010,13 +4168,14 @@ function parseMediaLengthPx(raw: string): number | null {
 	) {
 		return parseCalcExpr(s);
 	}
-	const m = /^(-?\d+(?:\.\d+)?|\.\d+)(px|em|rem|pt|in|cm|mm|pc)?$/i.exec(s);
+	const m = /^(-?\d+(?:\.\d+)?|\.\d+)(px|em|rem|ch|pt|in|cm|mm|pc)?$/i.exec(s);
 	if (!m) return null;
 	const num = Number.parseFloat(m[1]);
 	if (!Number.isFinite(num)) return null;
 	const unit = (m[2] ?? 'px').toLowerCase();
 	if (unit === 'px') return num;
 	if (unit === 'em' || unit === 'rem') return num * 16;
+	if (unit === 'ch') return num * 8;
 	if (unit === 'pt') return (num * 96) / 72;
 	if (unit === 'pc') return num * 16;
 	if (unit === 'in') return num * 96;
@@ -4377,8 +4536,9 @@ function evaluateMediaCondition(
 	}
 
 	if (trimmed === 'all') return true;
-	if (trimmed === 'screen') return env.mediaType === 'screen';
-	if (trimmed === 'print') return env.mediaType === 'print';
+	const mediaType = env.mediaType ?? 'screen';
+	if (trimmed === 'screen') return mediaType === 'screen';
+	if (trimmed === 'print') return mediaType === 'print';
 	if (
 		trimmed === 'speech' ||
 		trimmed === 'tty' ||
@@ -4610,15 +4770,18 @@ function replaceAmpersand(
 	selector: string,
 	replacement: string,
 ): { text: string; replaced: boolean } {
-	let out = '';
+	if (selector.indexOf('&') === -1) {
+		return { text: selector, replaced: false };
+	}
+	const parts: string[] = [];
+	let last = 0;
 	let quote = 0;
 	let replaced = false;
 	for (let i = 0; i < selector.length; i++) {
 		const c = selector.charCodeAt(i);
 		if (quote !== 0) {
-			out += selector[i];
 			if (c === 92 && i + 1 < selector.length) {
-				out += selector[++i];
+				i++;
 				continue;
 			}
 			if (c === quote) quote = 0;
@@ -4626,17 +4789,18 @@ function replaceAmpersand(
 		}
 		if (c === 34 || c === 39) {
 			quote = c;
-			out += selector[i];
 			continue;
 		}
 		if (c === 38) {
-			out += replacement;
+			if (i > last) parts.push(selector.slice(last, i));
+			parts.push(replacement);
+			last = i + 1;
 			replaced = true;
-			continue;
 		}
-		out += selector[i];
 	}
-	return { text: out, replaced };
+	if (!replaced) return { text: selector, replaced: false };
+	if (last < selector.length) parts.push(selector.slice(last));
+	return { text: parts.join(''), replaced: true };
 }
 
 function resolveNestedSelector(
@@ -5525,10 +5689,7 @@ function findTargetBlockOpenBrace(css: string, afterIdx: number): number {
 	return -1;
 }
 
-function parseCustomPropDeclaration(
-	raw: string,
-	out: CSSDeclaration[],
-): void {
+function parseCustomPropDeclaration(raw: string, out: CSSDeclaration[]): void {
 	const len = raw.length;
 	const start = skipWsAndCommentsForward(raw, 0, len);
 	if (
@@ -5569,7 +5730,10 @@ function parseCustomPropDeclaration(
 		} else {
 			const bang = value.lastIndexOf('!');
 			if (bang >= 0) {
-				const afterBang = value.slice(bang + 1).trim().toLowerCase();
+				const afterBang = value
+					.slice(bang + 1)
+					.trim()
+					.toLowerCase();
 				if (afterBang === 'important') {
 					important = true;
 					value = value.slice(0, bang).trim();
@@ -5586,7 +5750,10 @@ function extractCustomPropsFromBlock(
 	maxDecls: number,
 ): CSSDeclaration[] {
 	const blockStart = openBrace + 1;
-	const limit = Math.min(css.length, blockStart + MAX_FAST_CUSTOM_PROP_BLOCK_BYTES);
+	const limit = Math.min(
+		css.length,
+		blockStart + MAX_FAST_CUSTOM_PROP_BLOCK_BYTES,
+	);
 	const firstDash = css.indexOf('--', blockStart);
 	if (firstDash < 0 || firstDash >= limit) return [];
 	const declarations: CSSDeclaration[] = [];
@@ -6037,7 +6204,8 @@ export class ScopedStyleEngine {
 						const childNested: CSSRuleNode[] = [];
 						const closeIdx = parseStyleBody(clean, j, childDecls, childNested);
 						pos = closeIdx + 1;
-						const scopeSel = extractScopeRootSelector(prelude) ?? parentSelector;
+						const scopeSel =
+							extractScopeRootSelector(prelude) ?? parentSelector;
 						if (scopeSel && childDecls.length > 0) {
 							pushRule(scopeSel, childDecls, media, layerRank);
 						}
@@ -6176,7 +6344,10 @@ export class ScopedStyleEngine {
 						while (dStart < dEnd && isCssSpaceCode(clean.charCodeAt(dStart))) {
 							dStart++;
 						}
-						while (dEnd > dStart && isCssSpaceCode(clean.charCodeAt(dEnd - 1))) {
+						while (
+							dEnd > dStart &&
+							isCssSpaceCode(clean.charCodeAt(dEnd - 1))
+						) {
 							dEnd--;
 						}
 						if (dEnd > dStart) {
@@ -6184,14 +6355,7 @@ export class ScopedStyleEngine {
 							const effectiveSel = parentSelector
 								? resolveNestedSelector(parentSelector, rawSel, parentIsScope)
 								: rawSel;
-							pushLazyRule(
-								effectiveSel,
-								clean,
-								dStart,
-								dEnd,
-								media,
-								layerRank,
-							);
+							pushLazyRule(effectiveSel, clean, dStart, dEnd, media, layerRank);
 						}
 						continue;
 					}

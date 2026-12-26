@@ -6303,11 +6303,29 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.else_();
-			// Promise: expose .then / .catch / .finally closures so Reflect.get / Proxy-wrapped Promises work
+			// Promise: check optional expando properties object at offset 32 (e.g. React 18/19
+			// Suspense `thenable.status` / `thenable.value` / `thenable.reason`), then expose
+			// .then / .catch / .finally closures so Reflect.get / Proxy-wrapped Promises work.
 			cb.local_get(l_htag)
 				.i32_const(HEAP_TAG_PROMISE)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			let l_pr_exp = cb.add_local(T_I32);
+			let l_pr_val = cb.add_local(T_I64);
+			cb.local_get(l_ptr).i32_load(32).local_tee(l_pr_exp);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_pr_exp)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(p_key)
+				.call(self.fn_obj_get)
+				.local_tee(l_pr_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(l_pr_val).op(OP_RETURN);
+			cb.end();
+			cb.end();
 			let k_pthen = self.intern_string("then");
 			let k_pcatch = self.intern_string("catch");
 			let k_pfinally = self.intern_string("finally");
@@ -7305,6 +7323,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.op(OP_DROP);
 			cb.end();
 			cb.local_get(l_re_props).local_set(l_ptr);
+			cb.end();
+			// Promise: lazy expando HEAP_TAG_OBJ at offset 32 (e.g. React 18/19 Suspense `thenable.status` / `thenable.value`).
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROMISE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let l_pr_props = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(32).local_tee(l_pr_props);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_pr_props);
+			cb.local_get(l_ptr).local_get(l_pr_props).i32_store(32);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_pr_props).local_set(l_ptr);
 			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)
@@ -12857,6 +12893,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_set(l_disc);
 				ctx.cb.i32_const(0).local_set(l_matched);
 
+				let non_final_default = sw
+					.cases
+					.iter()
+					.position(|c| c.test.is_none())
+					.filter(|&idx| idx + 1 < sw.cases.len());
+
 				let break_depth = ctx.block_depth;
 				ctx.cb.block(T_VOID);
 				ctx.block_depth += 1;
@@ -12865,27 +12907,75 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					continue_depth: None,
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
-				for case in &sw.cases {
-					if let Some(test) = &case.test {
-						ctx.cb.local_get(l_matched).op(OP_I32_EQZ).if_(T_VOID);
-						ctx.block_depth += 1;
-						ctx.cb.local_get(l_disc);
-						self.emit_expr(test, ctx)?;
-						ctx.cb.call(self.fn_strict_eq).if_(T_VOID);
+				if let Some(def_idx) = non_final_default {
+					// ES §14.12.4: when `default:` precedes one or more `case` clauses
+					// (e.g. React 19 `commitMutationEffectsOnFiber` with `case 12: default: ... case 13:`),
+					// all `case` tests must be evaluated in source order before falling back to `default:`.
+					let l_target = ctx.cb.add_local(T_I32);
+					ctx.cb.i32_const(-1).local_set(l_target);
+					for (idx, case) in sw.cases.iter().enumerate() {
+						if let Some(test) = &case.test {
+							ctx.cb
+								.local_get(l_target)
+								.i32_const(0)
+								.op(OP_I32_LT_S)
+								.if_(T_VOID);
+							ctx.block_depth += 1;
+							ctx.cb.local_get(l_disc);
+							self.emit_expr(test, ctx)?;
+							ctx.cb.call(self.fn_strict_eq).if_(T_VOID);
+							ctx.cb.i32_const(idx as i32).local_set(l_target);
+							ctx.cb.end();
+							ctx.block_depth -= 1;
+							ctx.cb.end();
+						}
+					}
+					ctx.cb
+						.local_get(l_target)
+						.i32_const(0)
+						.op(OP_I32_LT_S)
+						.if_(T_VOID);
+					ctx.cb.i32_const(def_idx as i32).local_set(l_target);
+					ctx.cb.end();
+					for (idx, case) in sw.cases.iter().enumerate() {
+						ctx.cb
+							.local_get(l_target)
+							.i32_const(idx as i32)
+							.op(OP_I32_EQ)
+							.if_(T_VOID);
 						ctx.cb.i32_const(1).local_set(l_matched);
 						ctx.cb.end();
+						ctx.cb.local_get(l_matched).if_(T_VOID);
+						ctx.block_depth += 1;
+						for s in &case.consequent {
+							self.emit_stmt(s, ctx)?;
+						}
 						ctx.block_depth -= 1;
 						ctx.cb.end();
-					} else {
-						ctx.cb.i32_const(1).local_set(l_matched);
 					}
-					ctx.cb.local_get(l_matched).if_(T_VOID);
-					ctx.block_depth += 1;
-					for s in &case.consequent {
-						self.emit_stmt(s, ctx)?;
+				} else {
+					for case in &sw.cases {
+						if let Some(test) = &case.test {
+							ctx.cb.local_get(l_matched).op(OP_I32_EQZ).if_(T_VOID);
+							ctx.block_depth += 1;
+							ctx.cb.local_get(l_disc);
+							self.emit_expr(test, ctx)?;
+							ctx.cb.call(self.fn_strict_eq).if_(T_VOID);
+							ctx.cb.i32_const(1).local_set(l_matched);
+							ctx.cb.end();
+							ctx.block_depth -= 1;
+							ctx.cb.end();
+						} else {
+							ctx.cb.i32_const(1).local_set(l_matched);
+						}
+						ctx.cb.local_get(l_matched).if_(T_VOID);
+						ctx.block_depth += 1;
+						for s in &case.consequent {
+							self.emit_stmt(s, ctx)?;
+						}
+						ctx.block_depth -= 1;
+						ctx.cb.end();
 					}
-					ctx.block_depth -= 1;
-					ctx.cb.end();
 				}
 				ctx.loops.pop();
 				ctx.block_depth -= 1;

@@ -1674,7 +1674,11 @@ export function hideTopAutoPopover(doc: VirtualDocument): boolean {
 function getStyleObserverMode(target: VirtualNode): 0 | 1 | 2 {
 	const owningDoc =
 		target instanceof VirtualDocument ? target : target._ownerDocument;
-	if (!owningDoc || owningDoc.isDisposed || owningDoc._activeObserverCount <= 0) {
+	if (
+		!owningDoc ||
+		owningDoc.isDisposed ||
+		owningDoc._activeObserverCount <= 0
+	) {
 		return 0;
 	}
 	let current: VirtualNode | null = target;
@@ -8333,16 +8337,45 @@ function parseOrigin(url: string): string {
 	}
 }
 
-function collectText(node: VirtualNode): string {
-	let out = '';
-	for (const child of node.childNodes) {
+function hasNonWhitespaceText(s: string): boolean {
+	const len = s.length;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c > 0x20 && c !== 0xa0 && c !== 0xfeff) return true;
+		if (c < 0x09 || (c > 0x0d && c < 0x20)) return true;
+	}
+	return false;
+}
+
+function collectTextParts(node: VirtualNode, parts: string[]): void {
+	const kids = node._childNodes;
+	for (let i = 0; i < kids.length; i++) {
+		const child = kids[i];
 		if (child instanceof VirtualText) {
-			out += child.data;
+			if (child.data.length > 0) parts.push(child.data);
 		} else if (child instanceof VirtualElement) {
-			out += collectText(child);
+			collectTextParts(child, parts);
 		}
 	}
-	return out;
+}
+
+function collectText(node: VirtualNode): string {
+	const kids = node._childNodes;
+	const len = kids.length;
+	if (len === 0) return '';
+	if (len === 1) {
+		const only = kids[0];
+		if (only instanceof VirtualText) return only.data;
+		if (only instanceof VirtualElement) return collectText(only);
+		return '';
+	}
+	const parts: string[] = [];
+	collectTextParts(node, parts);
+	return parts.length === 0
+		? ''
+		: parts.length === 1
+			? parts[0]
+			: parts.join('');
 }
 
 function replaceWithText(node: VirtualNode, value: string): void {
@@ -9374,7 +9407,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 				head.appendChild(extra);
 			} else if (
 				extra instanceof VirtualElement ||
-				(extra instanceof VirtualText && extra.data.trim().length > 0)
+				(extra instanceof VirtualText && hasNonWhitespaceText(extra.data))
 			) {
 				seenBodyContent = true;
 				body.appendChild(extra);
@@ -9388,7 +9421,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 				body.appendChild(trailing);
 			} else if (
 				trailing instanceof VirtualText &&
-				trailing.data.trim().length > 0
+				hasNonWhitespaceText(trailing.data)
 			) {
 				body.appendChild(trailing);
 			}
@@ -9430,7 +9463,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 		} else {
 			if (
 				child instanceof VirtualElement ||
-				(child instanceof VirtualText && child.data.trim().length > 0)
+				(child instanceof VirtualText && hasNonWhitespaceText(child.data))
 			) {
 				seenBodyContent = true;
 			}
@@ -10294,9 +10327,8 @@ function compileInlineEventHandler(
 	// `<script onload="window.deepPreloaderOnLoad()">`). Compile directly via
 	// `fnCtor('event', source)` so compartmentLowerer pre-lowers it cleanly.
 	if (
-		typeof (
-			globalThis as unknown as { __rw_lower_compartment_wasm?: unknown }
-		).__rw_lower_compartment_wasm === 'function'
+		typeof (globalThis as unknown as { __rw_lower_compartment_wasm?: unknown })
+			.__rw_lower_compartment_wasm === 'function'
 	) {
 		try {
 			return fnCtor('event', source) as (event: VirtualEvent) => unknown;

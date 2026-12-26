@@ -4590,7 +4590,7 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 		char fetch_url[160];
 		snprintf(fetch_url, sizeof(fetch_url), "%s", fu);
 		rw_fetch_result_free(&t->fetch_res);
-		static const int64_t kFetchWatchdogTimeoutMs = 15000;
+		static const int64_t kFetchWatchdogTimeoutMs = 45000;
 		int64_t start_ms = monotonic_ms();
 		pthread_mutex_lock(&sess->coro_mu);
 		if (!atomic_load(&sess->stop)) {

@@ -2611,7 +2611,13 @@
 					"Failed to construct 'Request': 1 argument required.",
 				);
 			}
+			this._bodyUsed = false;
 			if (input instanceof Request) {
+				if (input.bodyUsed && init.body === undefined) {
+					throw new TypeError(
+						'Cannot construct a Request with a Request object that has already been used.',
+					);
+				}
 				this.url = input.url;
 				this.method = init.method
 					? String(init.method).toUpperCase()
@@ -2635,7 +2641,15 @@
 			this.redirect = init.redirect || 'follow';
 			this.signal = init.signal || null;
 		}
+		get bodyUsed() {
+			return Boolean(this._bodyUsed);
+		}
 		clone() {
+			if (this.bodyUsed) {
+				throw new TypeError(
+					"Failed to execute 'clone' on 'Request': Request body is already used",
+				);
+			}
 			return new Request(this);
 		}
 	}
@@ -4263,8 +4277,67 @@
 				body: p.body,
 			});
 			if (myGen !== navGen) return;
+			const decodeHtmlResponse = async (response) => {
+				try {
+					const ab = await response.arrayBuffer();
+					if (!ab || !ab.byteLength) return '';
+					const bytes = new Uint8Array(ab);
+					let enc = '';
+					if (
+						bytes.length >= 3 &&
+						bytes[0] === 0xef &&
+						bytes[1] === 0xbb &&
+						bytes[2] === 0xbf
+					) {
+						enc = 'utf-8';
+					} else if (
+						bytes.length >= 2 &&
+						bytes[0] === 0xff &&
+						bytes[1] === 0xfe
+					) {
+						enc = 'utf-16le';
+					} else if (
+						bytes.length >= 2 &&
+						bytes[0] === 0xfe &&
+						bytes[1] === 0xff
+					) {
+						enc = 'utf-16be';
+					}
+					if (!enc) {
+						const ct =
+							response.headers && typeof response.headers.get === 'function'
+								? response.headers.get('content-type') || ''
+								: '';
+						const mCt = /charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i.exec(ct);
+						if (mCt) enc = mCt[1].toLowerCase();
+					}
+					if (!enc) {
+						const headLen = Math.min(bytes.length, 1024);
+						let head = '';
+						for (let i = 0; i < headLen; i++) {
+							const b = bytes[i];
+							head += b < 128 ? String.fromCharCode(b) : ' ';
+						}
+						const mMeta =
+							/<meta\b[^>]*\bcharset\s*=\s*["']?([a-zA-Z0-9._-]+)/i.exec(
+								head,
+							) ||
+							/<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i.exec(
+								head,
+							);
+						if (mMeta) enc = mMeta[1].toLowerCase();
+					}
+					if (!enc || enc === 'utf8') enc = 'utf-8';
+					if (enc === 'utf-8') {
+						return new g.TextDecoder('utf-8').decode(bytes);
+					}
+					return new g.TextDecoder(enc).decode(bytes);
+				} catch {
+					return response.text();
+				}
+			};
 			let finalUrl = res.url || targetUrl;
-			let rawHtml = await res.text();
+			let rawHtml = await decodeHtmlResponse(res);
 			for (let hop = 0; hop < MAX_META_REFRESH; hop++) {
 				if (myGen !== navGen) return;
 				const refresh = extractMetaRefresh(rawHtml);
@@ -4302,7 +4375,7 @@
 				});
 				if (myGen !== navGen) return;
 				finalUrl = res.url || nextUrl;
-				rawHtml = await res.text();
+				rawHtml = await decodeHtmlResponse(res);
 			}
 			activeOriginUrl = finalUrl;
 			const strippedHtml = adblockActive

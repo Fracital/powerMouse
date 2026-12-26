@@ -1835,6 +1835,91 @@ fn parse_signed_number_prefix(s: &str) -> Option<(f64, &str)> {
     Some((num, &s[i..]))
 }
 
+fn resolve_root_relative_units_in_math_expr(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+
+        let is_digit = c.is_ascii_digit();
+        let is_leading_dot = c == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit();
+        if is_digit || is_leading_dot {
+            let prev_code = if i > 0 { bytes[i - 1] } else { 0 };
+            let part_of_ident = is_alnum_or_underscore(prev_code)
+                || (prev_code == b'-' && i > 1 && is_ident_char(bytes[i - 2]));
+            if !part_of_ident {
+                let mut j = scan_css_number(bytes, i, is_digit);
+                let unit_start = j;
+                if j < len && bytes[j] == b'%' {
+                    if let Ok(num) = value[i..unit_start].parse::<f64>() {
+                        if num.is_finite() {
+                            if out.is_empty() {
+                                out.reserve(len + 16);
+                            }
+                            out.push_str(&value[last_copy..i]);
+                            out.push_str(&format_px_number((num / 100.0) * 16.0));
+                            last_copy = j + 1;
+                        }
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                while j < len && is_ascii_alpha(bytes[j]) {
+                    j += 1;
+                }
+                if j > unit_start && (j >= len || !is_ident_char(bytes[j])) {
+                    let unit = &value[unit_start..j];
+                    if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") {
+                        if let Ok(num) = value[i..unit_start].parse::<f64>() {
+                            if num.is_finite() {
+                                if out.is_empty() {
+                                    out.reserve(len + 16);
+                                }
+                                out.push_str(&value[last_copy..i]);
+                                out.push_str(&format_px_number(num * 16.0));
+                                last_copy = j;
+                            }
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return value.to_string();
+    }
+    if last_copy < len {
+        out.push_str(&value[last_copy..]);
+    }
+    out
+}
+
 pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
     let trimmed = trim_css(raw_value);
     if trimmed.is_empty() {
@@ -1862,6 +1947,13 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
                 None
             };
         }
+    }
+    if lower.starts_with("calc(")
+        || lower.starts_with("min(")
+        || lower.starts_with("max(")
+        || lower.starts_with("clamp(")
+    {
+        return Some(resolve_root_relative_units_in_math_expr(trimmed));
     }
     if has_rem_hint(trimmed.as_bytes()) {
         return Some(scope_rem_units_in_value(trimmed, "16px").into_owned());

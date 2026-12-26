@@ -289,6 +289,7 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
             let factor = match unit {
                 "" | "px" => 1.0,
                 "em" | "rem" | "pc" => 16.0,
+                "ch" => 8.0,
                 "pt" => 96.0 / 72.0,
                 "in" => 96.0,
                 "cm" => 96.0 / 2.54,
@@ -331,6 +332,7 @@ fn parse_media_length_px(raw: &str) -> Option<f64> {
     match unit {
         "" | "px" => Some(num),
         "em" | "rem" | "pc" => Some(num * 16.0),
+        "ch" => Some(num * 8.0),
         "pt" => Some((num * 96.0) / 72.0),
         "in" => Some(num * 96.0),
         "cm" => Some((num * 96.0) / 2.54),
