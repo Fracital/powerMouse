@@ -261,7 +261,15 @@ export class VirtualDOMRect extends VirtualDOMRectReadOnly {
 
 function parseArrayIndex(prop: string | symbol): number {
 	if (typeof prop !== 'string') return -1;
-	if (!/^(0|[1-9]\d*)$/.test(prop)) return -1;
+	const len = prop.length;
+	if (len === 0) return -1;
+	const first = prop.charCodeAt(0);
+	if (first === 48) return len === 1 ? 0 : -1;
+	if (first < 49 || first > 57) return -1;
+	for (let i = 1; i < len; i++) {
+		const code = prop.charCodeAt(i);
+		if (code < 48 || code > 57) return -1;
+	}
 	const n = Number(prop);
 	return Number.isSafeInteger(n) ? n : -1;
 }
@@ -544,19 +552,21 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 		};
 		const attrMap = el._attrMap ?? el.attrs;
 		if (!attrMap) return;
-		const liveKeys = new Set<string>();
-		for (const [k, v] of attrMap) {
-			liveKeys.add(k);
-			const existing = this._attrs.get(k);
-			if (!existing) {
-				this._attrs.set(k, new VirtualAttr(k, v, this._element));
+		if (attrMap.size === 0 && this._attrs.size === 0) return;
+		if (this._attrs.size > 0) {
+			for (const key of this._attrs.keys()) {
+				if (!attrMap.has(key)) {
+					const removed = this._attrs.get(key)!;
+					removed.ownerElement = null;
+					this._attrs.delete(key);
+				}
 			}
 		}
-		for (const key of this._attrs.keys()) {
-			if (!liveKeys.has(key)) {
-				const removed = this._attrs.get(key)!;
-				removed.ownerElement = null;
-				this._attrs.delete(key);
+		if (this._attrs.size !== attrMap.size) {
+			for (const [k, v] of attrMap) {
+				if (!this._attrs.has(k)) {
+					this._attrs.set(k, new VirtualAttr(k, v, this._element));
+				}
 			}
 		}
 	}

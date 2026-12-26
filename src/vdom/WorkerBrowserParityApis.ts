@@ -1474,11 +1474,74 @@ function installElementProtoParity(
 			return false;
 		},
 	);
-	defineNativeMethod(elProto, 'getAttributeNode', () => null);
-	defineNativeMethod(elProto, 'getAttributeNodeNS', () => null);
+	defineNativeMethod(elProto, 'getAttributeNode', function getAttributeNode(
+		this: {
+			attributes?: {
+				getNamedItem?: (name: string) => unknown;
+			};
+		},
+		name: string,
+	) {
+		if (!this.attributes || typeof this.attributes.getNamedItem !== 'function') {
+			return null;
+		}
+		return this.attributes.getNamedItem(String(name)) ?? null;
+	});
+	defineNativeMethod(
+		elProto,
+		'getAttributeNodeNS',
+		function getAttributeNodeNS(
+			this: {
+				attributes?: {
+					getNamedItemNS?: (ns: string | null, localName: string) => unknown;
+				};
+			},
+			namespace: string | null,
+			localName: string,
+		) {
+			if (
+				!this.attributes ||
+				typeof this.attributes.getNamedItemNS !== 'function'
+			) {
+				return null;
+			}
+			return (
+				this.attributes.getNamedItemNS(namespace ?? null, String(localName)) ??
+				null
+			);
+		},
+	);
 	defineNativeMethod(elProto, 'setAttributeNode', () => null);
 	defineNativeMethod(elProto, 'setAttributeNodeNS', () => null);
-	defineNativeMethod(elProto, 'removeAttributeNode', () => null);
+	defineNativeMethod(
+		elProto,
+		'removeAttributeNode',
+		function removeAttributeNode(
+			this: {
+				attributes?: {
+					removeNamedItem?: (name: string) => unknown;
+				};
+				removeAttribute?: (name: string) => void;
+			},
+			attr: { name?: unknown; ownerElement?: unknown } | null,
+		) {
+			if (!attr || typeof attr !== 'object' || typeof attr.name !== 'string') {
+				throw new TypeError(
+					"Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.",
+				);
+			}
+			if (
+				this.attributes &&
+				typeof this.attributes.removeNamedItem === 'function'
+			) {
+				return this.attributes.removeNamedItem(attr.name);
+			}
+			if (typeof this.removeAttribute === 'function') {
+				this.removeAttribute(attr.name);
+			}
+			return attr;
+		},
+	);
 	defineNativeMethod(
 		elProto,
 		'getClientRects',
