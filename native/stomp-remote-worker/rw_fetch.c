@@ -15,10 +15,21 @@
 
 static _Atomic long long g_proxy_down_until_ms = 0;
 
-/* Shared libcurl DNS + SSL session + connection pool across all rw_fetch handles. */
+/* Shared libcurl DNS cache across all rw_fetch handles.
+ * Do NOT share CURL_LOCK_DATA_SSL_SESSION across g_curlm (curl_multi_perform)
+ * and concurrent rw_fetch_stream (curl_easy_perform) threads: OpenSSL 3
+ * SSL_SESSION/SSL_CTX lifetimes across independent multi/easy handles race and
+ * corrupt the heap (free(): invalid pointer in SSL_CTX_free/X509_STORE_free).
+ * Handles inside g_curlm already share g_curlm's single-threaded TLS session
+ * cache, DNS cache, and HTTP/2 connection pool natively. */
 static pthread_once_t g_curl_share_once = PTHREAD_ONCE_INIT;
 static CURLSH *g_curl_share = NULL;
 static pthread_mutex_t g_curl_share_locks[CURL_LOCK_DATA_LAST];
+
+__attribute__((constructor))
+static void rw_curl_global_init_ctor(void) {
+	curl_global_init(CURL_GLOBAL_DEFAULT);
+}
 
 static void rw_curl_share_lock_cb(CURL *handle,
                                   curl_lock_data data,
@@ -27,7 +38,7 @@ static void rw_curl_share_lock_cb(CURL *handle,
 	(void)handle;
 	(void)access;
 	(void)userptr;
-	if (data >= 0 && data < CURL_LOCK_DATA_LAST) {
+	if ((int)data >= 0 && data < CURL_LOCK_DATA_LAST) {
 		pthread_mutex_lock(&g_curl_share_locks[data]);
 	}
 }
@@ -37,7 +48,7 @@ static void rw_curl_share_unlock_cb(CURL *handle,
                                     void *userptr) {
 	(void)handle;
 	(void)userptr;
-	if (data >= 0 && data < CURL_LOCK_DATA_LAST) {
+	if ((int)data >= 0 && data < CURL_LOCK_DATA_LAST) {
 		pthread_mutex_unlock(&g_curl_share_locks[data]);
 	}
 }
@@ -52,7 +63,6 @@ static void rw_curl_share_init_once(void) {
 	curl_share_setopt(sh, CURLSHOPT_LOCKFUNC, rw_curl_share_lock_cb);
 	curl_share_setopt(sh, CURLSHOPT_UNLOCKFUNC, rw_curl_share_unlock_cb);
 	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
-	curl_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 	g_curl_share = sh;
 }
 
@@ -132,6 +142,23 @@ static void *rw_multi_thread_fn(void *arg) {
 		int numfds = 0;
 		curl_multi_poll(g_curlm, NULL, 0, 500, &numfds);
 	}
+
+	/* Drain any pending jobs so callers never hang on shutdown. */
+	pthread_mutex_lock(&g_multi_mu);
+	rw_multi_job *pending = g_multi_head;
+	g_multi_head = NULL;
+	g_multi_tail = NULL;
+	pthread_mutex_unlock(&g_multi_mu);
+	while (pending) {
+		rw_multi_job *next = pending->next;
+		pending->next = NULL;
+		pthread_mutex_lock(&pending->mu);
+		pending->rc = CURLE_ABORTED_BY_CALLBACK;
+		pending->done = 1;
+		pthread_cond_signal(&pending->cv);
+		pthread_mutex_unlock(&pending->mu);
+		pending = next;
+	}
 	return NULL;
 }
 
@@ -166,7 +193,7 @@ static void rw_multi_shutdown_dtor(void) {
 
 static CURLcode rw_multi_perform(CURL *easy) {
 	pthread_once(&g_multi_once, rw_multi_init_once);
-	if (!g_multi_ready || !g_curlm) {
+	if (!g_multi_ready || !g_curlm || atomic_load(&g_multi_stop)) {
 		return curl_easy_perform(easy);
 	}
 	rw_multi_job job;
@@ -179,6 +206,13 @@ static CURLcode rw_multi_perform(CURL *easy) {
 	curl_easy_setopt(easy, CURLOPT_PRIVATE, &job);
 
 	pthread_mutex_lock(&g_multi_mu);
+	if (atomic_load(&g_multi_stop)) {
+		pthread_mutex_unlock(&g_multi_mu);
+		curl_easy_setopt(easy, CURLOPT_PRIVATE, NULL);
+		pthread_cond_destroy(&job.cv);
+		pthread_mutex_destroy(&job.mu);
+		return curl_easy_perform(easy);
+	}
 	if (g_multi_tail) {
 		g_multi_tail->next = &job;
 		g_multi_tail = &job;
