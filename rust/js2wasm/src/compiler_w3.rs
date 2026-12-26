@@ -1147,6 +1147,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			// Proxy: forward hasOwnProperty through to [[ProxyTarget]] (MobX `C(proxy, z)` check!).
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i64_load(4)
+				.local_get(1)
+				.call(self.fn_obj_has_own)
+				.op(OP_RETURN);
+			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_OBJ)

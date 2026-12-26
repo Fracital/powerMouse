@@ -7523,4 +7523,60 @@ mod tests {
 			vec!["undefined|undefined|undefined|r|99|undefined|10"]
 		);
 	}
+
+	#[test]
+	fn class_static_block_sees_prototype_and_proxy_has_own_property_unwraps_target() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. ICANN Angular pattern: static {} runs with this.prototype and prototype.constructor already set
+				let protoKeys = [];
+				let ctorMatches = false;
+				class Base {
+					baseMethod() { return 1; }
+				}
+				class A extends Base {
+					m() { return 2; }
+					static {
+						protoKeys = Object.getOwnPropertyNames(this.prototype).sort();
+						ctorMatches = this.prototype.constructor === this;
+					}
+				}
+
+				// 2. Caniuse MobX pattern: Object.prototype.hasOwnProperty.call(proxy, sym) must unwrap [[ProxyTarget]]
+				// so Ir(proxy) does not re-wrap proxy with `this.target_ = proxy` and cause infinite Proxy.get recursion!
+				const sym = Symbol("mobx administration");
+				const target = {};
+				const adm = {
+					target_: target,
+					get_(k) { return this.target_[k]; }
+				};
+				Object.defineProperty(target, sym, { value: adm, configurable: true, writable: true });
+				const proxy = new Proxy(target, {
+					get(e, t) { return e[sym].get_(t); }
+				});
+				const hasOwnOnProxy = Object.prototype.hasOwnProperty.call(proxy, sym);
+				const hasOwnMissing = Object.prototype.hasOwnProperty.call(proxy, "missing");
+				// Simulate Ir(proxy): must see sym as own property and NOT overwrite target_ with proxy
+				function Ir(e) {
+					if (Object.prototype.hasOwnProperty.call(e, sym)) return e;
+					Object.defineProperty(e, sym, { value: { target_: e, get_(k) { return this.target_[k]; } } });
+					return e;
+				}
+				target.baselineDataLoaded = false;
+				const checked = Ir(proxy);
+				const readVal = checked.baselineDataLoaded;
+
+				console.log([protoKeys.join(","), ctorMatches, hasOwnOnProxy, hasOwnMissing, readVal].join("|"));
+				"#,
+				"static_block_and_mobx_proxy.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["constructor,m|true|true|false|false"]
+		);
+	}
 }

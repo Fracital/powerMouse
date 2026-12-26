@@ -15440,6 +15440,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.call(self.fn_new_obj)
 			.local_set(l_proto);
 
+		// Set proto.constructor = ctor and ctor.prototype = l_proto BEFORE running
+		// static fields / ClassElement::StaticBlock so `this.prototype` is defined inside `static {}`.
+		let str_ctor = self.intern_string("constructor");
+		ctx.cb
+			.local_get(l_proto)
+			.i32_const(str_ctor as i32)
+			.local_get(l_ctor)
+			.call(self.fn_obj_set)
+			.op(OP_DROP);
+		ctx.cb
+			.local_get(l_ctor)
+			.i32_const(self.str_prototype as i32)
+			.local_get(l_proto)
+			.call(self.fn_obj_set)
+			.op(OP_DROP);
+
 		// Handle `extends SuperClass`
 		if let Some(l_super) = l_super {
 			// Store ctor.__super__ = super_cls
@@ -15603,30 +15619,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ClassElement::StaticBlock(sb) => {
+					let l_saved_this = ctx.cb.add_local(T_I64);
+					ctx.cb.local_get(ctx.l_this).local_set(l_saved_this);
+					ctx.cb.local_get(l_ctor).local_set(ctx.l_this);
 					for s in &sb.body {
 						self.emit_stmt(s, ctx)?;
 					}
+					ctx.cb.local_get(l_saved_this).local_set(ctx.l_this);
 				}
 				_ => {}
 			}
 		}
-
-		// Set proto.constructor = ctor
-		let str_ctor = self.intern_string("constructor");
-		ctx.cb
-			.local_get(l_proto)
-			.i32_const(str_ctor as i32)
-			.local_get(l_ctor)
-			.call(self.fn_obj_set)
-			.op(OP_DROP);
-
-		// Attach ctor.prototype = l_proto
-		ctx.cb
-			.local_get(l_ctor)
-			.i32_const(self.str_prototype as i32)
-			.local_get(l_proto)
-			.call(self.fn_obj_set)
-			.op(OP_DROP);
 
 		ctx.cur_lex_scope = prev_lex;
 		ctx.l_env = prev_env;
