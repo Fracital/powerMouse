@@ -2317,7 +2317,7 @@ export class ViewportHost {
 		containerEl.style.setProperty('padding', '0');
 		containerEl.style.setProperty('border', '0');
 		containerEl.style.setProperty('box-sizing', 'border-box');
-		containerEl.style.setProperty('overflow', 'visible');
+		containerEl.style.setProperty('overflow', 'clip');
 		containerEl.style.setProperty('container-type', 'size');
 		this.shadowRoot.appendChild(containerEl);
 
@@ -3795,7 +3795,7 @@ export class ViewportHost {
 		try {
 			if (focused) {
 				if (typeof node.focus === 'function') {
-					node.focus({ preventScroll: false });
+					node.focus({ preventScroll: true });
 				}
 			} else if (typeof node.blur === 'function') {
 				node.blur();
