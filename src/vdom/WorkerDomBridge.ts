@@ -1603,14 +1603,22 @@ function parseUrlSafe(raw: string, base?: string): URL {
 }
 
 function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
-	const obj = computed.toObject();
-	const keys = Object.keys(obj);
+	let obj: Record<string, string> | null = null;
+	let keys: string[] | null = null;
+	const ensure = (): { obj: Record<string, string>; keys: string[] } => {
+		if (obj === null || keys === null) {
+			obj = computed.toObject();
+			keys = Object.keys(obj);
+		}
+		return { obj, keys };
+	};
 	const base: Record<string, unknown> = {
 		get length() {
-			return keys.length;
+			return ensure().keys.length;
 		},
 		get cssText() {
-			return keys.map((k) => `${k}: ${obj[k]};`).join(' ');
+			const { obj: o, keys: k } = ensure();
+			return k.map((key) => `${key}: ${o[key]};`).join(' ');
 		},
 		getPropertyValue(property: string): string {
 			return computed.getPropertyValue(String(property));
@@ -1619,7 +1627,7 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 			return '';
 		},
 		item(index: number): string {
-			return keys[index] ?? '';
+			return ensure().keys[index] ?? '';
 		},
 		setProperty(): void {
 			throw createBridgeDOMException(
@@ -1634,18 +1642,25 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 			);
 		},
 		[Symbol.iterator](): IterableIterator<string> {
-			return keys[Symbol.iterator]();
+			return ensure().keys[Symbol.iterator]();
 		},
 	};
 	markNativeObject(base, 'CSSStyleDeclaration');
 
 	return new Proxy(base, {
+		ownKeys(t) {
+			ensure();
+			return Reflect.ownKeys(t);
+		},
 		has(t, prop) {
 			if (prop in t) return true;
 			if (typeof prop === 'string') {
-				const idx = Number(prop);
-				if (Number.isInteger(idx) && idx >= 0 && idx < keys.length) {
-					return true;
+				const first = prop.charCodeAt(0);
+				if (first >= 48 && first <= 57) {
+					const idx = Number(prop);
+					if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+						return idx < ensure().keys.length;
+					}
 				}
 				return isKnownCssStyleProperty(prop);
 			}
@@ -1656,9 +1671,15 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 				return Reflect.get(t, prop, receiver);
 			}
 			if (typeof prop === 'string') {
-				const idx = Number(prop);
-				if (Number.isInteger(idx) && idx >= 0 && idx < keys.length) {
-					return keys[idx];
+				const first = prop.charCodeAt(0);
+				if (first >= 48 && first <= 57) {
+					const idx = Number(prop);
+					if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+						const k = ensure().keys;
+						if (idx < k.length) {
+							return k[idx];
+						}
+					}
 				}
 				return computed.getPropertyValue(camelToKebab(prop));
 			}

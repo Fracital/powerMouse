@@ -4434,13 +4434,17 @@ function hasVarFunction(value: string): boolean {
 	return value.length >= 6 && /var\(/i.test(value);
 }
 
+const MAX_VAR_EXPAND_LEN = 16384;
+
 function resolveVarFunctions(
 	value: string,
 	props: { get(key: string): string | undefined },
 	depth = 0,
+	visited?: Set<string>,
 ): string {
 	if (depth > 8 || !hasVarFunction(value)) return value;
 	const parts: string[] = [];
+	let outLen = 0;
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -4500,14 +4504,38 @@ function resolveVarFunctions(
 				if (varName.startsWith('--') && varName.length > 2) {
 					const fallback =
 						commaIdx >= 0 ? value.slice(commaIdx + 1, j).trim() : undefined;
-					const resolved = props.get(varName);
+					const inCycle = visited !== undefined && visited.has(varName);
+					const resolved = inCycle ? undefined : props.get(varName);
 					let replacement = '';
 					if (resolved !== undefined) {
-						replacement = resolveVarFunctions(resolved, props, depth + 1);
+						const nextVisited = visited ?? new Set<string>();
+						nextVisited.add(varName);
+						replacement = resolveVarFunctions(
+							resolved,
+							props,
+							depth + 1,
+							nextVisited,
+						);
+						nextVisited.delete(varName);
 					} else if (fallback !== undefined) {
-						replacement = resolveVarFunctions(fallback, props, depth + 1);
+						replacement = resolveVarFunctions(
+							fallback,
+							props,
+							depth + 1,
+							visited,
+						);
 					}
-					parts.push(value.slice(lastCopy, i), replacement);
+					const prefix = value.slice(lastCopy, i);
+					outLen += prefix.length + replacement.length;
+					if (outLen > MAX_VAR_EXPAND_LEN) {
+						const remain = Math.max(
+							0,
+							MAX_VAR_EXPAND_LEN - (outLen - replacement.length),
+						);
+						parts.push(prefix, replacement.slice(0, remain));
+						return parts.join('');
+					}
+					parts.push(prefix, replacement);
 					lastCopy = j + 1;
 					i = j + 1;
 					continue;
@@ -4517,7 +4545,14 @@ function resolveVarFunctions(
 		i++;
 	}
 	if (parts.length === 0) return value;
-	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	if (lastCopy < len) {
+		const tail = value.slice(lastCopy);
+		if (outLen + tail.length > MAX_VAR_EXPAND_LEN) {
+			parts.push(tail.slice(0, Math.max(0, MAX_VAR_EXPAND_LEN - outLen)));
+		} else {
+			parts.push(tail);
+		}
+	}
 	return parts.join('');
 }
 

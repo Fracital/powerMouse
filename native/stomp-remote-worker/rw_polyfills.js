@@ -4256,7 +4256,10 @@
 				const d =
 					value === undefined
 						? new Date()
-						: value instanceof Date
+						: value instanceof Date ||
+							  (value !== null &&
+									typeof value === 'object' &&
+									typeof value.getTime === 'function')
 							? value
 							: new Date(value);
 				if (Number.isNaN(d.getTime())) {
@@ -4286,7 +4289,10 @@
 				const d =
 					value === undefined
 						? new Date()
-						: value instanceof Date
+						: value instanceof Date ||
+							  (value !== null &&
+									typeof value === 'object' &&
+									typeof value.getTime === 'function')
 							? value
 							: new Date(value);
 				if (Number.isNaN(d.getTime())) return 'Invalid Date';

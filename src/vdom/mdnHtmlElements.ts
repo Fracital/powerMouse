@@ -1118,10 +1118,12 @@ export class VirtualHTMLElement extends VirtualElement {
 		try {
 			const win = doc?._windowObject as {
 				getComputedStyle?: (target: VirtualElement) => {
+					getPropertyValue?: (name: string) => string;
 					position?: string;
 				} | null;
 			} | null;
-			const computedPos = win?.getComputedStyle?.(el)?.position;
+			const cs = win?.getComputedStyle?.(el);
+			const computedPos = cs?.getPropertyValue?.('position') ?? cs?.position;
 			if (typeof computedPos === 'string') {
 				pos = computedPos.trim().toLowerCase();
 			}
