@@ -3144,6 +3144,7 @@ export class VirtualCanvasRenderingContext2D {
 			const y0 = y * m[3] + m[5];
 			const x1 = (x + w) * m[0] + m[4];
 			const y1 = (y + h) * m[3] + m[5];
+			if (x0 === x1 || y0 === y1) return;
 			const left = x0 < x1 ? x0 : x1;
 			const right = x0 < x1 ? x1 : x0;
 			const top = y0 < y1 ? y0 : y1;
@@ -3228,6 +3229,7 @@ export class VirtualCanvasRenderingContext2D {
 			const y0 = y * m[3] + m[5];
 			const x1 = (x + w) * m[0] + m[4];
 			const y1 = (y + h) * m[3] + m[5];
+			if (x0 === x1 || y0 === y1) return;
 			const left = x0 < x1 ? x0 : x1;
 			const right = x0 < x1 ? x1 : x0;
 			const top = y0 < y1 ? y0 : y1;
