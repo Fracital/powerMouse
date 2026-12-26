@@ -4705,6 +4705,7 @@ function ensureMediaProtoHooksInstalled(): void {
 const MAX_CANVAS_FRAME_PIXELS = 4096 * 4096;
 const canvasBridgeMap = new WeakMap<object, CanvasBridgeEntry>();
 const canvasFlushPending = new WeakSet<object>();
+const canvasFlushBuffers = new WeakMap<object, Uint8Array>();
 let canvasProtoHooksInstalled = false;
 
 function scheduleCanvasFrameFlush(
@@ -4747,9 +4748,20 @@ function scheduleCanvasFrameFlush(
 		const expectedBytes = cw * ch * 4;
 		const pixels = canvas.getPixelBuffer();
 		if (!pixels || pixels.byteLength < expectedBytes) return;
-		const copy = new Uint8Array(expectedBytes);
-		copy.set(pixels.subarray(0, expectedBytes));
+		let copy = canvasFlushBuffers.get(canvas);
+		if (!copy || copy.byteLength !== expectedBytes) {
+			copy = new Uint8Array(expectedBytes);
+			canvasFlushBuffers.set(canvas, copy);
+		}
+		copy.set(
+			pixels.byteLength === expectedBytes
+				? pixels
+				: pixels.subarray(0, expectedBytes),
+		);
 		bridge.sendCanvasFrame(nId, cw, ch, copy);
+		if (copy.byteLength === 0) {
+			canvasFlushBuffers.delete(canvas);
+		}
 	});
 }
 
