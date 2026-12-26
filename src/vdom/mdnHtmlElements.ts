@@ -3974,6 +3974,63 @@ const PLAYABLE_AUDIO_MIMES = new Set([
 	'audio/flac',
 ]);
 
+const PLAYABLE_VIDEO_CODECS_MP4_RE =
+	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|mp4v\.[0-9A-Za-z.]+)$/i;
+const PLAYABLE_AUDIO_CODECS_MP4_RE =
+	/^(mp4a(?:\.[0-9a-f]+)*|aac|opus|flac|mp3)$/i;
+const PLAYABLE_VIDEO_CODECS_WEBM_RE =
+	/^(vp8(?:\.[0-9]+)*|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*)$/i;
+const PLAYABLE_AUDIO_CODECS_WEBM_RE = /^(opus|vorbis)$/i;
+const PLAYABLE_VIDEO_CODECS_OGG_RE = /^(theora|vp8)$/i;
+const PLAYABLE_AUDIO_CODECS_OGG_RE = /^(vorbis|opus|flac)$/i;
+const PLAYABLE_AUDIO_CODECS_WAV_RE = /^(1|3|pcm)$/i;
+const PLAYABLE_AUDIO_CODECS_MPEG_RE = /^(mp3|mpeg|mp4a\.(?:69|6b|40\.34))$/i;
+const PLAYABLE_AUDIO_CODECS_AAC_RE = /^(aac|mp4a(?:\.[0-9a-f]+)*)$/i;
+const PLAYABLE_AUDIO_CODECS_FLAC_RE = /^flac$/i;
+
+function isSupportedMediaCodec(essence: string, codec: string): boolean {
+	if (essence === 'video/mp4') {
+		return (
+			PLAYABLE_VIDEO_CODECS_MP4_RE.test(codec) ||
+			PLAYABLE_AUDIO_CODECS_MP4_RE.test(codec)
+		);
+	}
+	if (essence === 'audio/mp4') {
+		return PLAYABLE_AUDIO_CODECS_MP4_RE.test(codec);
+	}
+	if (essence === 'video/webm') {
+		return (
+			PLAYABLE_VIDEO_CODECS_WEBM_RE.test(codec) ||
+			PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec)
+		);
+	}
+	if (essence === 'audio/webm') {
+		return PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec);
+	}
+	if (essence === 'video/ogg') {
+		return (
+			PLAYABLE_VIDEO_CODECS_OGG_RE.test(codec) ||
+			PLAYABLE_AUDIO_CODECS_OGG_RE.test(codec)
+		);
+	}
+	if (essence === 'audio/ogg') {
+		return PLAYABLE_AUDIO_CODECS_OGG_RE.test(codec);
+	}
+	if (essence === 'audio/wav' || essence === 'audio/wave') {
+		return PLAYABLE_AUDIO_CODECS_WAV_RE.test(codec);
+	}
+	if (essence === 'audio/mpeg' || essence === 'audio/mp3') {
+		return PLAYABLE_AUDIO_CODECS_MPEG_RE.test(codec);
+	}
+	if (essence === 'audio/aac') {
+		return PLAYABLE_AUDIO_CODECS_AAC_RE.test(codec);
+	}
+	if (essence === 'audio/flac') {
+		return PLAYABLE_AUDIO_CODECS_FLAC_RE.test(codec);
+	}
+	return false;
+}
+
 export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 	static readonly NETWORK_EMPTY = 0;
 	static readonly NETWORK_IDLE = 1;
@@ -4199,15 +4256,54 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 	}
 
 	canPlayType(type: string): '' | 'maybe' | 'probably' {
-		const raw = String(type).trim().toLowerCase();
+		const raw = String(type ?? '').trim();
 		if (!raw) return '';
-		const [essence, ...params] = raw.split(';').map((s) => s.trim());
+		const semiIdx = raw.indexOf(';');
+		const essence = (semiIdx === -1 ? raw : raw.slice(0, semiIdx))
+			.trim()
+			.toLowerCase();
 		const isSupported =
 			PLAYABLE_AUDIO_MIMES.has(essence) ||
 			(this.localName !== 'audio' && PLAYABLE_VIDEO_MIMES.has(essence));
 		if (!isSupported) return '';
-		const hasCodecs = params.some((p) => p.startsWith('codecs='));
-		if (hasCodecs || essence === 'audio/mpeg' || essence === 'audio/wav') {
+		let hasCodecs = false;
+		if (semiIdx !== -1) {
+			const rawParams = raw.slice(semiIdx + 1).trim();
+			if (rawParams) {
+				for (const rawPart of rawParams.split(';')) {
+					const part = rawPart.trim();
+					if (!part) continue;
+					const eqIdx = part.indexOf('=');
+					if (eqIdx === -1) return '';
+					const key = part.slice(0, eqIdx).trim().toLowerCase();
+					let val = part.slice(eqIdx + 1).trim();
+					if (
+						(val.startsWith('"') && val.endsWith('"')) ||
+						(val.startsWith("'") && val.endsWith("'"))
+					) {
+						val = val.slice(1, -1).trim();
+					}
+					if (key !== 'codecs') continue;
+					hasCodecs = true;
+					if (!val) return '';
+					const codecs = val.split(',').map((c) => c.trim());
+					if (codecs.some((c) => !c)) return '';
+					for (const codec of codecs) {
+						if (!isSupportedMediaCodec(essence, codec)) {
+							return '';
+						}
+					}
+				}
+			}
+		}
+		if (
+			hasCodecs ||
+			essence === 'audio/mpeg' ||
+			essence === 'audio/mp3' ||
+			essence === 'audio/wav' ||
+			essence === 'audio/wave' ||
+			essence === 'audio/flac'
+		) {
 			return 'probably';
 		}
 		return 'maybe';

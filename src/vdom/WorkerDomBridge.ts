@@ -8628,11 +8628,16 @@ export function installWorkerDomGlobals(
 			observer: BridgeResizeObserver,
 		) => void;
 		private readonly targets = new Set<VirtualElement>();
+		private readonly targetBoxes = new WeakMap<VirtualElement, string>();
 		private readonly lastSizes = new WeakMap<
 			VirtualElement,
 			{ w: number; h: number }
 		>();
 		private readonly zeroSizedTargets = new Set<VirtualElement>();
+		private readonly pendingInitialTimers = new Map<
+			VirtualElement,
+			ReturnType<typeof setTimeout>
+		>();
 
 		constructor(
 			callback: (
@@ -8650,26 +8655,74 @@ export function installWorkerDomGlobals(
 			el: VirtualElement,
 			rect: VirtualDOMRect,
 		): BridgeResizeObserverEntry {
-			const box = Object.freeze({
-				inlineSize: rect.width,
-				blockSize: rect.height,
+			const clientW = el.clientWidth;
+			const clientH = el.clientHeight;
+			const contentW = clientW > 0 ? clientW : rect.width;
+			const contentH = clientH > 0 ? clientH : rect.height;
+			const borderW = rect.width > 0 ? rect.width : contentW;
+			const borderH = rect.height > 0 ? rect.height : contentH;
+			const contentRect: VirtualDOMRect =
+				contentW === rect.width && contentH === rect.height
+					? rect
+					: Object.freeze({
+							x: rect.x,
+							y: rect.y,
+							width: contentW,
+							height: contentH,
+							top: rect.top,
+							left: rect.left,
+							right: rect.left + contentW,
+							bottom: rect.top + contentH,
+						});
+			const borderBox = Object.freeze({
+				inlineSize: borderW,
+				blockSize: borderH,
+			});
+			const contentBox = Object.freeze({
+				inlineSize: contentW,
+				blockSize: contentH,
 			});
 			const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1;
 			const devicePixelBox = Object.freeze({
-				inlineSize: Math.round(rect.width * dpr),
-				blockSize: Math.round(rect.height * dpr),
+				inlineSize: Math.round(contentW * dpr),
+				blockSize: Math.round(contentH * dpr),
 			});
 			return new BridgeResizeObserverEntry({
 				target: el,
-				contentRect: rect,
-				borderBoxSize: Object.freeze([box]),
-				contentBoxSize: Object.freeze([box]),
+				contentRect,
+				borderBoxSize: Object.freeze([borderBox]),
+				contentBoxSize: Object.freeze([contentBox]),
 				devicePixelContentBoxSize: Object.freeze([devicePixelBox]),
 			});
 		}
 
-		observe(el: VirtualElement): void {
+		private getObservedSize(
+			el: VirtualElement,
+			entry: BridgeResizeObserverEntry,
+		): { w: number; h: number } {
+			const boxType = this.targetBoxes.get(el) ?? 'content-box';
+			if (boxType === 'border-box') {
+				const b = entry.borderBoxSize[0];
+				return { w: b.inlineSize, h: b.blockSize };
+			}
+			if (boxType === 'device-pixel-content-box') {
+				const d = entry.devicePixelContentBoxSize[0];
+				return { w: d.inlineSize, h: d.blockSize };
+			}
+			const c = entry.contentBoxSize[0];
+			return { w: c.inlineSize, h: c.blockSize };
+		}
+
+		observe(el: VirtualElement, observeOptions?: { box?: string }): void {
 			if (!el || !(el instanceof VirtualElement)) return;
+			const rawBox = observeOptions?.box;
+			const boxType =
+				rawBox === 'border-box' ||
+				rawBox === 'device-pixel-content-box' ||
+				rawBox === 'content-box'
+					? rawBox
+					: 'content-box';
+			this.targetBoxes.set(el, boxType);
 			const isNew = !this.targets.has(el);
 			this.targets.add(el);
 			if (isNew && el.nodeId > 0) {
@@ -8681,21 +8734,39 @@ export function installWorkerDomGlobals(
 			}
 			activeResizeObservers.add(this);
 			ensureObserverPollTimer();
-			queueMicrotask(() => {
+			const existingTimer = this.pendingInitialTimers.get(el);
+			if (existingTimer !== undefined) {
+				clearTimeout(existingTimer);
+				this.pendingInitialTimers.delete(el);
+			}
+			// Schedule initial delivery in a macrotask so host LAYOUT_SYNC can
+			// populate real geometry before callbacks initialize canvases.
+			const timer = setTimeout(() => {
+				this.pendingInitialTimers.delete(el);
 				if (disposed || !this.targets.has(el)) return;
 				const rect = el.getBoundingClientRect();
-				this.lastSizes.set(el, { w: rect.width, h: rect.height });
-				if (rect.width === 0 || rect.height === 0) {
+				const entry = this.makeEntry(el, rect);
+				const size = this.getObservedSize(el, entry);
+				const prev = this.lastSizes.get(el);
+				if (prev && prev.w === size.w && prev.h === size.h) return;
+				this.lastSizes.set(el, size);
+				if (size.w === 0 || size.h === 0) {
 					this.zeroSizedTargets.add(el);
 				} else {
 					this.zeroSizedTargets.delete(el);
 				}
 				try {
-					this.callback([this.makeEntry(el, rect)], this);
+					this.callback([entry], this);
 				} catch {
 					// Isolate ResizeObserver callback errors.
 				}
-			});
+			}, 0);
+			if (
+				typeof (timer as unknown as { unref?: () => void }).unref === 'function'
+			) {
+				(timer as unknown as { unref: () => void }).unref();
+			}
+			this.pendingInitialTimers.set(el, timer);
 		}
 
 		_hasZeroSizedTargets(): boolean {
@@ -8722,7 +8793,9 @@ export function installWorkerDomGlobals(
 					continue;
 				}
 				const rect = el.getBoundingClientRect();
-				const isZero = rect.width === 0 || rect.height === 0;
+				const entry = this.makeEntry(el, rect);
+				const size = this.getObservedSize(el, entry);
+				const isZero = size.w === 0 || size.h === 0;
 				const wasZero = this.zeroSizedTargets.has(el);
 				const prev = this.lastSizes.get(el);
 				if (isZero) {
@@ -8732,12 +8805,12 @@ export function installWorkerDomGlobals(
 				}
 				if (
 					!prev ||
-					prev.w !== rect.width ||
-					prev.h !== rect.height ||
+					prev.w !== size.w ||
+					prev.h !== size.h ||
 					(wasZero && !isZero)
 				) {
-					this.lastSizes.set(el, { w: rect.width, h: rect.height });
-					changed.push(this.makeEntry(el, rect));
+					this.lastSizes.set(el, size);
+					changed.push(entry);
 				}
 			}
 			if (changed.length > 0) {
@@ -8750,6 +8823,11 @@ export function installWorkerDomGlobals(
 		}
 
 		unobserve(el: VirtualElement): void {
+			const timer = this.pendingInitialTimers.get(el);
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				this.pendingInitialTimers.delete(el);
+			}
 			if (this.targets.delete(el) && el.nodeId > 0) {
 				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
 				if (prev <= 1) {
@@ -8759,6 +8837,7 @@ export function installWorkerDomGlobals(
 					observedResizeNodeCounts.set(el.nodeId, prev - 1);
 				}
 			}
+			this.targetBoxes.delete(el);
 			this.lastSizes.delete(el);
 			this.zeroSizedTargets.delete(el);
 			if (this.targets.size === 0) {
@@ -8768,6 +8847,10 @@ export function installWorkerDomGlobals(
 		}
 
 		disconnect(): void {
+			for (const timer of this.pendingInitialTimers.values()) {
+				clearTimeout(timer);
+			}
+			this.pendingInitialTimers.clear();
 			for (const el of this.targets) {
 				if (el.nodeId > 0) {
 					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
@@ -8812,10 +8895,69 @@ export function installWorkerDomGlobals(
 		return false;
 	};
 
+	interface BridgeMarginSpec {
+		value: number;
+		unit: 'px' | '%';
+	}
+
+	const parseBridgeRootMargin = (
+		raw = '0px',
+	): [
+		BridgeMarginSpec,
+		BridgeMarginSpec,
+		BridgeMarginSpec,
+		BridgeMarginSpec,
+	] => {
+		const trimmed = String(raw).trim();
+		const tokens = (trimmed || '0px').split(/\s+/).filter(Boolean);
+		if (tokens.length === 0 || tokens.length > 4) {
+			throw createBridgeDOMException(
+				"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
+				'SyntaxError',
+			);
+		}
+		const parsed: BridgeMarginSpec[] = tokens.map((tok) => {
+			const m = tok.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/);
+			if (!m) {
+				throw createBridgeDOMException(
+					"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
+					'SyntaxError',
+				);
+			}
+			const num = Number(m[1]);
+			return { value: num === 0 ? 0 : num, unit: m[2] as 'px' | '%' };
+		});
+		if (parsed.length === 1) {
+			return [parsed[0], parsed[0], parsed[0], parsed[0]];
+		}
+		if (parsed.length === 2) {
+			return [parsed[0], parsed[1], parsed[0], parsed[1]];
+		}
+		if (parsed.length === 3) {
+			return [parsed[0], parsed[1], parsed[2], parsed[1]];
+		}
+		return [parsed[0], parsed[1], parsed[2], parsed[3]];
+	};
+
+	const formatBridgeRootMargin = (
+		margins: [
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+		],
+	): string => margins.map((m) => `${m.value}${m.unit}`).join(' ');
+
 	class BridgeIntersectionObserver {
 		readonly root: VirtualElement | VirtualDocument | null;
 		readonly rootMargin: string;
 		readonly thresholds: readonly number[];
+		private readonly _margins: [
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+			BridgeMarginSpec,
+		];
 		private readonly callback: (
 			entries: IntersectionObserverEntryLike[],
 			observer: BridgeIntersectionObserver,
@@ -8836,6 +8978,7 @@ export function installWorkerDomGlobals(
 		>();
 		private readonly pendingInitialTargets = new Set<VirtualElement>();
 		private initialDeliverTimer: ReturnType<typeof setTimeout> | null = null;
+		private pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 		private pending: IntersectionObserverEntryLike[] = [];
 		private rootObserved = false;
 
@@ -8853,7 +8996,8 @@ export function installWorkerDomGlobals(
 			}
 			this.callback = callback;
 			this.root = init.root ?? null;
-			this.rootMargin = init.rootMargin ?? '0px 0px 0px 0px';
+			this._margins = parseBridgeRootMargin(init.rootMargin ?? '0px');
+			this.rootMargin = formatBridgeRootMargin(this._margins);
 			const rawThreshold = init.threshold ?? 0;
 			const normalizedThresholds = (
 				Array.isArray(rawThreshold) ? rawThreshold : [rawThreshold]
@@ -8900,34 +9044,29 @@ export function installWorkerDomGlobals(
 						? this.root.getBoundingClientRect()
 						: makeViewportRect(viewportWidth, viewportHeight);
 				rootBounds = baseRootBounds;
-				const rawMargin = (this.rootMargin || '').trim();
+				const [topSpec, rightSpec, bottomSpec, leftSpec] = this._margins;
 				if (
-					rawMargin &&
-					rawMargin !== '0px 0px 0px 0px' &&
-					rawMargin !== '0px'
+					topSpec.value !== 0 ||
+					rightSpec.value !== 0 ||
+					bottomSpec.value !== 0 ||
+					leftSpec.value !== 0
 				) {
-					const parts = rawMargin.split(/\s+/).filter(Boolean);
-					const resolveMargin = (tok: string, refSize: number): number => {
-						if (tok.endsWith('%')) {
-							const pct = Number.parseFloat(tok.slice(0, -1));
-							return Number.isFinite(pct) ? (pct / 100) * refSize : 0;
-						}
-						const px = Number.parseFloat(tok);
-						return Number.isFinite(px) ? px : 0;
-					};
-					const mTop = resolveMargin(parts[0] ?? '0px', baseRootBounds.height);
-					const mRight = resolveMargin(
-						parts[1] ?? parts[0] ?? '0px',
-						baseRootBounds.width,
-					);
-					const mBottom = resolveMargin(
-						parts[2] ?? parts[0] ?? '0px',
-						baseRootBounds.height,
-					);
-					const mLeft = resolveMargin(
-						parts[3] ?? parts[1] ?? parts[0] ?? '0px',
-						baseRootBounds.width,
-					);
+					const mTop =
+						topSpec.unit === '%'
+							? (topSpec.value / 100) * baseRootBounds.height
+							: topSpec.value;
+					const mRight =
+						rightSpec.unit === '%'
+							? (rightSpec.value / 100) * baseRootBounds.width
+							: rightSpec.value;
+					const mBottom =
+						bottomSpec.unit === '%'
+							? (bottomSpec.value / 100) * baseRootBounds.height
+							: bottomSpec.value;
+					const mLeft =
+						leftSpec.unit === '%'
+							? (leftSpec.value / 100) * baseRootBounds.width
+							: leftSpec.value;
 					const left = baseRootBounds.left - mLeft;
 					const top = baseRootBounds.top - mTop;
 					const right = baseRootBounds.right + mRight;
@@ -9030,6 +9169,39 @@ export function installWorkerDomGlobals(
 			}
 		}
 
+		private enqueuePending(entries: IntersectionObserverEntryLike[]): void {
+			if (entries.length === 0) return;
+			for (let i = 0; i < entries.length; i++) {
+				this.pending.push(entries[i]);
+			}
+			if (this.pendingFlushTimer === null) {
+				this.pendingFlushTimer = setTimeout(() => {
+					this.flushPending();
+				}, 0);
+				if (
+					typeof (this.pendingFlushTimer as unknown as { unref?: () => void })
+						.unref === 'function'
+				) {
+					(this.pendingFlushTimer as unknown as { unref: () => void }).unref();
+				}
+			}
+		}
+
+		private flushPending(): void {
+			if (this.pendingFlushTimer !== null) {
+				clearTimeout(this.pendingFlushTimer);
+				this.pendingFlushTimer = null;
+			}
+			if (disposed || this.pending.length === 0) return;
+			const batch = this.pending;
+			this.pending = [];
+			try {
+				this.callback(batch, this);
+			} catch {
+				// Isolate IntersectionObserver callback errors.
+			}
+		}
+
 		private deliverInitialFallback(el: VirtualElement): void {
 			if (disposed || !this.targets.has(el) || this.lastStates.has(el)) return;
 			const geomNow = doc._readGeometry(el.nodeId);
@@ -9043,11 +9215,8 @@ export function installWorkerDomGlobals(
 				measured: measuredNow,
 				areaZero,
 			});
-			try {
-				this.callback([entry], this);
-			} catch {
-				// Isolate IntersectionObserver callback errors.
-			}
+			this.pending.push(entry);
+			this.flushPending();
 		}
 
 		private flushInitialDeliveries(): void {
@@ -9100,11 +9269,10 @@ export function installWorkerDomGlobals(
 				delivered.push(entry);
 			}
 			if (delivered.length > 0) {
-				try {
-					this.callback(delivered, this);
-				} catch {
-					// Isolate IntersectionObserver callback errors.
+				for (let i = 0; i < delivered.length; i++) {
+					this.pending.push(delivered[i]);
 				}
+				this.flushPending();
 			}
 		}
 
@@ -9209,11 +9377,7 @@ export function installWorkerDomGlobals(
 				}
 			}
 			if (changed.length > 0) {
-				try {
-					this.callback(changed, this);
-				} catch {
-					// Isolate IntersectionObserver callback errors.
-				}
+				this.enqueuePending(changed);
 			}
 		}
 
@@ -9252,6 +9416,10 @@ export function installWorkerDomGlobals(
 				clearTimeout(this.initialDeliverTimer);
 				this.initialDeliverTimer = null;
 			}
+			if (this.pendingFlushTimer !== null) {
+				clearTimeout(this.pendingFlushTimer);
+				this.pendingFlushTimer = null;
+			}
 			this.pendingInitialTargets.clear();
 			for (const timer of this.pendingInitialTimers.values()) {
 				clearTimeout(timer);
@@ -9276,6 +9444,10 @@ export function installWorkerDomGlobals(
 		}
 
 		takeRecords(): IntersectionObserverEntryLike[] {
+			if (this.pendingFlushTimer !== null) {
+				clearTimeout(this.pendingFlushTimer);
+				this.pendingFlushTimer = null;
+			}
 			const out = this.pending;
 			this.pending = [];
 			return out;
