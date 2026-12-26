@@ -8651,7 +8651,27 @@ export class VdomWorkerRuntime {
 							? globalThis.console?.error
 							: globalThis.console?.warn;
 					if (typeof fn === 'function') {
-						fn.call(globalThis.console, `[guest:${level}]`, ...args);
+						const formatted =
+							args.length === 0
+								? ['<empty>']
+								: args.map((a) => {
+										if (a && typeof a === 'object') {
+											const err = a as { stack?: unknown; message?: unknown };
+											if (typeof err.stack === 'string' && err.stack) {
+												return err.stack;
+											}
+											if (typeof err.message === 'string' && err.message) {
+												return err.message;
+											}
+											try {
+												return JSON.stringify(a);
+											} catch {
+												return String(a);
+											}
+										}
+										return a;
+									});
+						fn.call(globalThis.console, `[guest:${level}]`, ...formatted);
 					}
 				}
 			},
@@ -8905,7 +8925,27 @@ export class VdomWorkerRuntime {
 							? globalThis.console?.error
 							: globalThis.console?.warn;
 					if (typeof fn === 'function') {
-						fn.call(globalThis.console, `[guest:${level}]`, ...args);
+						const formatted =
+							args.length === 0
+								? ['<empty>']
+								: args.map((a) => {
+										if (a && typeof a === 'object') {
+											const err = a as { stack?: unknown; message?: unknown };
+											if (typeof err.stack === 'string' && err.stack) {
+												return err.stack;
+											}
+											if (typeof err.message === 'string' && err.message) {
+												return err.message;
+											}
+											try {
+												return JSON.stringify(a);
+											} catch {
+												return String(a);
+											}
+										}
+										return a;
+									});
+						fn.call(globalThis.console, `[guest:${level}]`, ...formatted);
 					}
 				}
 			},
