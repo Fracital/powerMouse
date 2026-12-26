@@ -484,6 +484,34 @@ export class RealmEnvironment {
 	readonly #onCSPViolation?: (event: CSPViolationEvent) => void;
 
 	#disposed = false;
+	#loggedTimerErrors = 0;
+
+	#reportTimerError(kind: string, err: unknown): void {
+		if (this.#loggedTimerErrors >= 20) return;
+		this.#loggedTimerErrors++;
+		try {
+			const fn = globalThis.console?.error;
+			if (typeof fn !== 'function') return;
+			let msg: string;
+			if (err && typeof err === 'object') {
+				const e = err as { stack?: unknown; message?: unknown };
+				msg =
+					typeof e.stack === 'string' && e.stack
+						? e.stack
+						: typeof e.message === 'string' && e.message
+							? e.message
+							: String(err);
+			} else {
+				msg = String(err);
+			}
+			fn.call(
+				globalThis.console,
+				`[realm:${kind}] ${msg.slice(0, 512)}`,
+			);
+		} catch {
+			// Never let diagnostic logging disrupt timer isolation.
+		}
+	}
 	#nextTimerId = 1;
 	#nextRafId = 1;
 	#nextRequestSeq = 1;
@@ -792,8 +820,8 @@ export class RealmEnvironment {
 			if (this.#disposed) return;
 			try {
 				callback(...args);
-			} catch {
-				// Isolate guest timer exceptions from the host event loop.
+			} catch (err) {
+				this.#reportTimerError('setTimeout', err);
 			}
 		}, delay);
 		this.#timers.set(id, { kind: 'timeout', handle });
@@ -828,8 +856,8 @@ export class RealmEnvironment {
 			}
 			try {
 				callback(...args);
-			} catch {
-				// Isolate guest interval exceptions from the host event loop.
+			} catch (err) {
+				this.#reportTimerError('setInterval', err);
 			}
 		}, delay);
 		this.#timers.set(id, { kind: 'interval', handle });
@@ -846,8 +874,8 @@ export class RealmEnvironment {
 			if (this.#disposed) return;
 			try {
 				callback();
-			} catch {
-				// Isolate guest microtask exceptions from host event loop.
+			} catch (err) {
+				this.#reportTimerError('queueMicrotask', err);
 			}
 		});
 	}
