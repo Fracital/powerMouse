@@ -2538,6 +2538,7 @@ export class ShadowFrame {
 			this.originValue,
 		);
 		this.hasLoadedHtml = true;
+		this.remoteWorkerDirty = true;
 		this.sendToWorker(WIRE_OP.CUSTOM, {
 			kind: 'REMOTE_NAVIGATE',
 			type: 'REMOTE_NAVIGATE',
@@ -3287,6 +3288,7 @@ export class ShadowFrame {
 			if (
 				this.migratedToBrowser ||
 				this.remoteWorkerDirty ||
+				this.hasLoadedHtml ||
 				(this.worker instanceof RemoteWorkerClient && !this.worker.isAlive)
 			) {
 				this.resetMigrationToRemote({ sendDispose: true });

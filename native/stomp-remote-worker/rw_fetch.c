@@ -1313,15 +1313,43 @@ static void rw_bypass_init_once(void) {
 	}
 }
 
+static int rw_host_is_ipv6_literal(const char *host) {
+	if (!host || !*host) return 0;
+	return host[0] == '[' || strchr(host, ':') != NULL;
+}
+
 static int rw_host_is_ip_literal(const char *host) {
 	if (!host || !*host) return 0;
-	if (host[0] == '[' || strchr(host, ':') != NULL) return 1;
+	if (rw_host_is_ipv6_literal(host)) return 1;
 	int dots = 0;
 	for (const char *p = host; *p; p++) {
 		if (*p == '.') dots++;
 		else if (!isdigit((unsigned char)*p)) return 0;
 	}
 	return dots == 3;
+}
+
+/* Prefer IPv4 on direct-dialed hosts (e.g. warp_bypass hosts like google.com)
+ * so datacenter IPv6 /64 egress does not trigger Google /sorry blocks. */
+static long rw_ipresolve_for_url(const char *url) {
+	const char *env = getenv("STOMP_REMOTE_IPRESOLVE");
+	if (env && *env) {
+		if (strcasecmp(env, "any") == 0 || strcasecmp(env, "whatever") == 0) {
+			return (long)CURL_IPRESOLVE_WHATEVER;
+		}
+		if (strcasecmp(env, "6") == 0 || strcasecmp(env, "v6") == 0) {
+			return (long)CURL_IPRESOLVE_V6;
+		}
+	}
+	char *scheme = NULL, *host = NULL, *path = NULL;
+	if (rw_parse_url_parts(url, &scheme, &host, &path) == 0) {
+		int is_v6 = rw_host_is_ipv6_literal(host);
+		free(scheme);
+		free(host);
+		free(path);
+		if (is_v6) return (long)CURL_IPRESOLVE_WHATEVER;
+	}
+	return (long)CURL_IPRESOLVE_V4;
 }
 
 static int rw_url_bypasses_proxy(const char *url) {
@@ -1837,6 +1865,7 @@ int rw_fetch(rw_session_store *store,
 		                     ? (long)(CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2)
 		                     : (long)CURL_SSLVERSION_DEFAULT);
 		curl_easy_setopt(curl, CURLOPT_URL, cur_url);
+		curl_easy_setopt(curl, CURLOPT_IPRESOLVE, rw_ipresolve_for_url(cur_url));
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
 
@@ -2119,6 +2148,7 @@ int rw_fetch_stream(rw_session_store *store,
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
 	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
 	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_IPRESOLVE, rw_ipresolve_for_url(url));
 	curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rw_write_header_cb);
