@@ -15539,65 +15539,32 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.emit_store_var(id.name.as_str(), l_ctor, ctx);
 		}
 
-		// Attach methods & fields
+		// Pass 1 (ECMA-262 ClassDefinitionEvaluation): install all non-constructor
+		// prototype and static methods/getters/setters BEFORE running any static field
+		// initializers or `static {}` blocks (e.g. TS 5 decorator lowering where
+		// `static { ... }` precedes `render()`).
 		for elem in &cls.body.body {
-			match elem {
-				ClassElement::MethodDefinition(m) => {
-					if m.kind == MethodDefinitionKind::Constructor {
-						continue;
-					}
-					let Some(&m_plan_idx) = self
-						.fn_span_to_plan
-						.get(&(m.value.span.start, m.value.span.end))
-					else {
-						continue;
-					};
-					let m_table_idx = self.plans[m_plan_idx].table_idx;
-					let m_js_len = self.plans[m_plan_idx].js_length;
-					let target_local = if m.r#static { l_ctor } else { l_proto };
-					if m.computed {
-						if let Some(k_expr) = m.key.as_expression() {
-							let l_key = ctx.cb.add_local(T_I32);
-							self.emit_expr_to_str_ptr(k_expr, ctx)?;
-							ctx.cb.local_set(l_key);
-							ctx.cb
-								.local_get(target_local)
-								.local_get(l_key)
-								.i32_const(m_table_idx as i32)
-								.local_get(ctx.l_env)
-								.call(self.fn_new_closure);
-							if m_js_len > 0 {
-								let l_mfn = ctx.cb.add_local(T_I64);
-								ctx.cb
-									.local_tee(l_mfn)
-									.op(OP_I32_WRAP_I64)
-									.i32_const(m_js_len as i32)
-									.i32_store(16);
-								ctx.cb.local_get(l_mfn);
-							}
-							if m.kind == MethodDefinitionKind::Get {
-								ctx.cb.i32_const(0).call(self.fn_obj_set_accessor);
-							} else if m.kind == MethodDefinitionKind::Set {
-								ctx.cb.i32_const(1).call(self.fn_obj_set_accessor);
-							} else {
-								ctx.cb.call(self.fn_obj_set);
-							}
-							ctx.cb.op(OP_DROP);
-						}
-					} else {
-						let key_name: String = match &m.key {
-							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-							PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
-							PropertyKey::StringLiteral(s) => {
-								s.value.as_str().unwrap_or_default().to_owned()
-							}
-							PropertyKey::NumericLiteral(n) => n.value.to_string(),
-							_ => String::new(),
-						};
-						let key_ptr = self.intern_string(&key_name);
+			if let ClassElement::MethodDefinition(m) = elem {
+				if m.kind == MethodDefinitionKind::Constructor {
+					continue;
+				}
+				let Some(&m_plan_idx) = self
+					.fn_span_to_plan
+					.get(&(m.value.span.start, m.value.span.end))
+				else {
+					continue;
+				};
+				let m_table_idx = self.plans[m_plan_idx].table_idx;
+				let m_js_len = self.plans[m_plan_idx].js_length;
+				let target_local = if m.r#static { l_ctor } else { l_proto };
+				if m.computed {
+					if let Some(k_expr) = m.key.as_expression() {
+						let l_key = ctx.cb.add_local(T_I32);
+						self.emit_expr_to_str_ptr(k_expr, ctx)?;
+						ctx.cb.local_set(l_key);
 						ctx.cb
 							.local_get(target_local)
-							.i32_const(key_ptr as i32)
+							.local_get(l_key)
 							.i32_const(m_table_idx as i32)
 							.local_get(ctx.l_env)
 							.call(self.fn_new_closure);
@@ -15619,7 +15586,47 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						}
 						ctx.cb.op(OP_DROP);
 					}
+				} else {
+					let key_name: String = match &m.key {
+						PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+						PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
+						PropertyKey::StringLiteral(s) => {
+							s.value.as_str().unwrap_or_default().to_owned()
+						}
+						PropertyKey::NumericLiteral(n) => n.value.to_string(),
+						_ => String::new(),
+					};
+					let key_ptr = self.intern_string(&key_name);
+					ctx.cb
+						.local_get(target_local)
+						.i32_const(key_ptr as i32)
+						.i32_const(m_table_idx as i32)
+						.local_get(ctx.l_env)
+						.call(self.fn_new_closure);
+					if m_js_len > 0 {
+						let l_mfn = ctx.cb.add_local(T_I64);
+						ctx.cb
+							.local_tee(l_mfn)
+							.op(OP_I32_WRAP_I64)
+							.i32_const(m_js_len as i32)
+							.i32_store(16);
+						ctx.cb.local_get(l_mfn);
+					}
+					if m.kind == MethodDefinitionKind::Get {
+						ctx.cb.i32_const(0).call(self.fn_obj_set_accessor);
+					} else if m.kind == MethodDefinitionKind::Set {
+						ctx.cb.i32_const(1).call(self.fn_obj_set_accessor);
+					} else {
+						ctx.cb.call(self.fn_obj_set);
+					}
+					ctx.cb.op(OP_DROP);
 				}
+			}
+		}
+
+		// Pass 2: evaluate static fields and static {} blocks in source order.
+		for elem in &cls.body.body {
+			match elem {
 				ClassElement::PropertyDefinition(p) => {
 					// Instance field initializers run per-instance in the constructor,
 					// never on the shared prototype object.

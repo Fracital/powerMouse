@@ -7731,4 +7731,36 @@ mod tests {
 			vec!["true|true|7|true|true|true|42|true|true"]
 		);
 	}
+
+	#[test]
+	fn class_static_block_before_method_sees_prototype_methods() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// OWID mobx-react observer decorator pattern: static {} runs BEFORE render() in source order
+				let okRender = false;
+				let okStatic = false;
+				let order = [];
+				const C = class {
+					static {
+						okRender = typeof this.prototype.render === "function";
+						okStatic = typeof this.helper === "function" && this.helper() === 99;
+						order.push("static1");
+					}
+					static field = (order.push("field"), 42);
+					render() { return 1; }
+					static helper() { return 99; }
+				};
+				console.log([okRender, okStatic, C.field, new C().render(), order.join(",")].join("|"));
+				"#,
+				"class_static_before_method.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|42|1|static1,field"]
+		);
+	}
 }
