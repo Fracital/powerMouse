@@ -1737,20 +1737,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fo.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
+				let coro_flattened = (self.plans[plan_idx].is_async
+					|| self.plans[plan_idx].is_generator)
+					&& async_gen::stmt_has_suspend(stmt);
 				let has_closure = Self::stmt_has_closure(&fo.body);
 				let head_shadows_outer = head_names
 					.iter()
 					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
-				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
-					let s_id = self.alloc_lex_scope(&head_names, &body_names);
-					self.loop_span_to_lex
-						.insert((fo.span.start, fo.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
-				} else if head_shadows_outer && !head_names.is_empty() {
-					let s_id = self.alloc_lex_scope(&head_names, &[]);
-					self.loop_span_to_lex
-						.insert((fo.span.start, fo.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
+				if !coro_flattened {
+					if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
+						let s_id = self.alloc_lex_scope(&head_names, &body_names);
+						self.loop_span_to_lex
+							.insert((fo.span.start, fo.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					} else if head_shadows_outer && !head_names.is_empty() {
+						let s_id = self.alloc_lex_scope(&head_names, &[]);
+						self.loop_span_to_lex
+							.insert((fo.span.start, fo.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					}
 				}
 				if let ForStatementLeft::VariableDeclaration(decl) = &fo.left {
 					for d in &decl.declarations {
@@ -1775,20 +1780,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let mut body_names = Vec::new();
 				Self::collect_loop_lex_names(&fi.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
+				let coro_flattened = (self.plans[plan_idx].is_async
+					|| self.plans[plan_idx].is_generator)
+					&& async_gen::stmt_has_suspend(stmt);
 				let has_closure = Self::stmt_has_closure(&fi.body);
 				let head_shadows_outer = head_names
 					.iter()
 					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
-				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
-					let s_id = self.alloc_lex_scope(&head_names, &body_names);
-					self.loop_span_to_lex
-						.insert((fi.span.start, fi.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
-				} else if head_shadows_outer && !head_names.is_empty() {
-					let s_id = self.alloc_lex_scope(&head_names, &[]);
-					self.loop_span_to_lex
-						.insert((fi.span.start, fi.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
+				if !coro_flattened {
+					if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
+						let s_id = self.alloc_lex_scope(&head_names, &body_names);
+						self.loop_span_to_lex
+							.insert((fi.span.start, fi.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					} else if head_shadows_outer && !head_names.is_empty() {
+						let s_id = self.alloc_lex_scope(&head_names, &[]);
+						self.loop_span_to_lex
+							.insert((fi.span.start, fi.span.end), s_id);
+						self.cur_collect_lex = Some(s_id);
+					}
 				}
 				if let ForStatementLeft::VariableDeclaration(decl) = &fi.left {
 					for d in &decl.declarations {
@@ -1897,13 +1907,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				} || f.test.as_ref().is_some_and(Self::expr_has_closure)
 					|| f.update.as_ref().is_some_and(Self::expr_has_closure)
 					|| Self::stmt_has_closure(&f.body);
+				let coro_flattened = (self.plans[plan_idx].is_async
+					|| self.plans[plan_idx].is_generator)
+					&& async_gen::stmt_has_suspend(stmt);
 				let head_shadows_outer = head_names
 					.iter()
 					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
 				let body_shadows_outer = body_names
 					.iter()
 					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
-				if (loop_has_fn || head_shadows_outer) && !head_names.is_empty() {
+				if !coro_flattened && (loop_has_fn || head_shadows_outer) && !head_names.is_empty()
+				{
 					let s_id = self.alloc_lex_scope(&head_names, &[]);
 					self.loop_span_to_lex
 						.insert((f.span.start, f.span.end), s_id);
@@ -1944,7 +1958,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.collect_expr(update, plan_idx, None);
 				}
 				let head_lex = self.cur_collect_lex;
-				if (loop_has_fn || body_shadows_outer) && !body_names.is_empty() {
+				if !coro_flattened && (loop_has_fn || body_shadows_outer) && !body_names.is_empty()
+				{
 					let b_id = self.alloc_lex_scope(&[], &body_names);
 					self.for_body_span_to_lex
 						.insert((f.span.start, f.span.end), b_id);

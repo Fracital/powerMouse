@@ -5058,11 +5058,31 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// CW_OBJ_IS_FROZEN (12)
 		{
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
-			cb.local_get(2)
-				.extract_tag_hi()
-				.i32_const(TAG_HI_OBJ)
+			let l_tag = cb.add_local(T_I32);
+			cb.local_get(2).extract_tag_hi().local_tee(l_tag);
+			cb.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_GE_U)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_BIGINT)
 				.op(OP_I32_NE)
-				.box_tag_from_payload(TAG_HI_BOOL);
+				.op(OP_I32_AND)
+				.if_(T_I32);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.local_get(2)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ);
+			cb.else_().i32_const(0).end();
+			cb.else_().i32_const(1).end();
+			cb.box_tag_from_payload(TAG_HI_BOOL);
 			push_w(self, cb);
 		}
 		// CW_OBJ_FROM_ENTRIES (13)
@@ -7405,11 +7425,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				"isFrozen" | "isSealed" => {
 					let l_a = emit_arg(self, 0, ctx)?;
+					let l_tag = ctx.cb.add_local(T_I32);
+					ctx.cb.local_get(l_a).extract_tag_hi().local_tee(l_tag);
+					ctx.cb
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_GE_U)
+						.local_get(l_tag)
+						.i32_const(TAG_HI_TA)
+						.op(OP_I32_LE_U)
+						.op(OP_I32_AND)
+						.local_get(l_tag)
+						.i32_const(TAG_HI_BIGINT)
+						.op(OP_I32_NE)
+						.op(OP_I32_AND)
+						.if_(T_I32);
+					ctx.cb
+						.local_get(l_tag)
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_EQ)
+						.if_(T_I32);
 					ctx.cb
 						.local_get(l_a)
-						.extract_tag_hi()
-						.i32_const(TAG_HI_OBJ)
-						.op(OP_I32_NE);
+						.op(OP_I32_WRAP_I64)
+						.i32_load(0)
+						.i32_const(HEAP_TAG_SYMBOL)
+						.op(OP_I32_EQ);
+					ctx.cb.else_().i32_const(0).end();
+					ctx.cb.else_().i32_const(1).end();
 					return Ok(Some(ExprRepr::BoolI32));
 				}
 				"isExtensible" => {

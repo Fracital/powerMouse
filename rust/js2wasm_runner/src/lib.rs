@@ -8138,4 +8138,104 @@ mod tests {
 			]
 		);
 	}
+
+	#[test]
+	fn object_is_frozen_and_is_sealed_tag_checks() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const cases = [
+					["arr", []],
+					["obj", {}],
+					["fn", function () {}],
+					["ta", new Uint8Array(1)],
+					["num", 42],
+					["str", "x"],
+					["null", null],
+					["undef", undefined],
+					["sym", Symbol()],
+					["bi", 1n],
+				];
+				const isFrozenFn = Object.isFrozen;
+				const isSealedFn = Object.isSealed;
+				const isExtFn = Object.isExtensible;
+				const inlineOut = [];
+				const closureOut = [];
+				for (const [label, v] of cases) {
+					const f1 = Object.isFrozen(v);
+					const s1 = Object.isSealed(v);
+					const e1 = Object.isExtensible(v);
+					const f2 = isFrozenFn(v);
+					const s2 = isSealedFn(v);
+					const e2 = isExtFn(v);
+					if (f1 !== !e1 || s1 !== !e1 || f2 !== !e2 || s2 !== !e2 || f1 !== f2 || s1 !== s2) {
+						throw new Error("mismatch for " + label + ": " + [f1, s1, e1, f2, s2, e2].join(","));
+					}
+					inlineOut.push(label + "=" + f1 + "/" + s1);
+					closureOut.push(label + "=" + f2 + "/" + s2);
+				}
+				console.log(inlineOut.join(","));
+				console.log(closureOut.join(","));
+				"#,
+				"object_is_frozen_sealed.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let expected = "arr=false/false,obj=false/false,fn=false/false,ta=false/false,num=true/true,str=true/true,null=true/true,undef=true/true,sym=true/true,bi=true/true";
+		assert_eq!(sess.take_logs(), vec![expected, expected]);
+	}
+
+	#[test]
+	fn async_for_let_shadows_outer_async_function() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				async function p(e) {
+					for (let p = 0;; p++) {
+						try {
+							return await e(p);
+						} catch (s) {
+							if (p >= 1) throw s;
+						}
+					}
+				}
+				async function q(items) {
+					let sum = 0;
+					for (let q of items) {
+						sum += await Promise.resolve(q);
+					}
+					return sum;
+				}
+				const out = [];
+				const p1 = p(async (attempt) => {
+					if (attempt === 0) throw new Error("retry");
+					return "ok1:" + attempt;
+				});
+				out.push("after1=" + typeof p);
+				const p2 = p(async (attempt) => "ok2:" + attempt);
+				out.push("after2=" + typeof p);
+				const q1 = q([10, 20]);
+				out.push("afterQ1=" + typeof q);
+				const q2 = q([3, 4]);
+				out.push("afterQ2=" + typeof q);
+				Promise.all([p1, p2, q1, q2]).then((vals) => {
+					out.push("vals=" + vals.join(","));
+				});
+				globalThis.dumpShadow = () => {
+					console.log(out.join("|"));
+				};
+				"#,
+				"async_for_let_shadow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let rc2 = sess.eval("dumpShadow();", "dump.js").expect("dump");
+		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["after1=function|after2=function|afterQ1=function|afterQ2=function|vals=ok1:1,ok2:0,30,7"]
+		);
+	}
 }
