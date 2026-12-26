@@ -18638,6 +18638,47 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 }
 
+/// Wrap an `eval(src)` body so its completion value (last expression statement)
+/// is returned from the enclosing wrapper function.
+pub fn wrap_eval_body(src: &str, has_with: bool) -> String {
+	let alloc = Allocator::default();
+	let ret = Parser::new(&alloc, src, SourceType::script()).parse();
+	let mut body = src.to_owned();
+	if ret.diagnostics.is_empty() {
+		let mut last_expr_span: Option<(usize, usize)> = None;
+		for stmt in &ret.program.body {
+			match stmt {
+				Statement::ExpressionStatement(es) => {
+					last_expr_span = Some((es.span.start as usize, es.span.end as usize));
+				}
+				Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => {}
+				_ => {
+					last_expr_span = None;
+				}
+			}
+		}
+		if let Some((start, end)) = last_expr_span
+			&& start <= end
+			&& end <= src.len()
+		{
+			let mut out = String::with_capacity(src.len() + 20);
+			out.push_str(&src[..start]);
+			out.push_str("return (");
+			let expr_slice = src[start..end].trim_end();
+			let expr_no_semi = expr_slice.strip_suffix(';').unwrap_or(expr_slice);
+			out.push_str(expr_no_semi);
+			out.push_str(");");
+			out.push_str(&src[end..]);
+			body = out;
+		}
+	}
+	if has_with {
+		format!("with (__rw_with_0__) {{\n{body}\n}}")
+	} else {
+		body
+	}
+}
+
 pub fn compile_js_to_wasm(source: &str, script_url: &str) -> Result<CompileOutput, String> {
 	compile_js_to_wasm_with_bases(source, script_url, STATIC_DATA_START, 0)
 }

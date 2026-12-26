@@ -1241,11 +1241,11 @@ impl Js2wasmSession {
 	/// Compile a dynamic `eval(src)` body (optionally wrapped in `with (__rw_with_0__)`)
 	/// into a callable closure in this session's shared heap/table.
 	pub(crate) fn eval_compile_with(&mut self, src: &str, has_with: bool) -> Result<i64, String> {
+		let wrapped = js2wasm::wrap_eval_body(src, has_with);
 		if has_with {
-			let wrapped = format!("with (__rw_with_0__) {{\n{src}\n}}");
 			self.eval_new_function(&["__rw_with_0__".to_owned(), wrapped])
 		} else {
-			self.eval_new_function(&[src.to_owned()])
+			self.eval_new_function(&[wrapped])
 		}
 	}
 
@@ -7023,5 +7023,25 @@ mod tests {
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|7|TypeError"]);
+	}
+
+	#[test]
+	fn eval_inside_with_returns_completion_value() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const env = { x: 41 };
+				const p = new Proxy(env, { has: () => true, get: (t, k) => t[k] });
+				const r1 = (function() { with (p) { return eval("x + 1"); } })();
+				const fn = (function() { with (p) { return eval("(function(a) { return a + x; })"); } })();
+				const r2 = typeof fn === "function" ? fn(9) : -1;
+				console.log(`${r1}|${r2}`);
+				"#,
+				"eval_with_completion.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["42|50"]);
 	}
 }

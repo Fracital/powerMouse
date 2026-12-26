@@ -19,6 +19,7 @@ pub use compiler::{
 	COMPILER_HEAP_TAG_ARR, COMPILER_HEAP_TAG_ARRAYBUF, COMPILER_HEAP_TAG_TA, COMPILER_TAG_HI_ARR,
 	COMPILER_TAG_HI_ARRAYBUF, COMPILER_TAG_HI_TA, CompileOutput, DebugFunctionInfo, DebugLocation,
 	compile_js_to_wasm, compile_js_to_wasm_with_bases, compile_js_to_wasm_with_bases_and_cancel,
+	wrap_eval_body,
 };
 pub use scope_lift::{LiftResult, lift_scopes_for_suspend};
 
