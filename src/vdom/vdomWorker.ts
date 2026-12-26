@@ -12,6 +12,7 @@ import {
 	initCompartmentLowererWasm,
 	isCompartmentLowererWasmReady,
 } from '../realm/compartmentLowerer';
+import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import {
 	buildSsrNodeMap,
@@ -4494,6 +4495,11 @@ export class VdomWorkerRuntime {
 	} = {};
 
 	private realm: StompRealm | null = null;
+	private lastRealmError: {
+		realmId: string;
+		message: string;
+		stack?: string;
+	} | null = null;
 	private domBridge: WorkerDomBridgeHandle | null = null;
 	private windowObject: unknown = null;
 	private windowDispatchEvent: ((event: VirtualEvent) => boolean) | null = null;
@@ -7429,6 +7435,7 @@ export class VdomWorkerRuntime {
 						id: `${this.tabId}:iframe-realm:${++this.childRealmSeq}`,
 						origin: resolvedOrigin,
 						allowSloppyScripts: true,
+						debugHook: (event) => this.recordRealmDebugEvent(event),
 						onLocalStorageChange: (key, _oldVal, newVal) =>
 							this.handleGuestLocalStorageChange(resolvedOrigin, key, newVal),
 					});
@@ -8616,6 +8623,7 @@ export class VdomWorkerRuntime {
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			debugHook: (event) => this.recordRealmDebugEvent(event),
 			consoleHook: (level, args) => {
 				if (level === 'error' || level === 'warn') {
 					const fn =
@@ -8869,6 +8877,7 @@ export class VdomWorkerRuntime {
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			debugHook: (event) => this.recordRealmDebugEvent(event),
 			consoleHook: (level, args) => {
 				if (level === 'error' || level === 'warn') {
 					const fn =
@@ -9808,15 +9817,40 @@ export class VdomWorkerRuntime {
 		this.fireDocumentReadyEvents(generation);
 	}
 
+	private recordRealmDebugEvent(event: MembraneDebugEvent): void {
+		if (event.direction !== 'realm-to-host') return;
+		this.lastRealmError = {
+			realmId: event.realmId,
+			message: event.message,
+			...(event.stack ? { stack: event.stack } : {}),
+		};
+	}
+
 	private reportGuestScriptError(err: unknown, filename?: string): void {
 		const message =
 			err instanceof Error ? err.message : String(err ?? 'Script error');
 		const resolvedFilename = filename ?? this.url;
+		const lastErr = this.lastRealmError;
+		this.lastRealmError = null;
+		const guestStack =
+			lastErr?.stack &&
+			(message.includes(lastErr.message) ||
+				message.startsWith('Cross-realm error:'))
+				? lastErr.stack
+				: undefined;
 		if (typeof console !== 'undefined' && typeof console.error === 'function') {
-			console.error(
-				`[vdomWorker] guest script error (${resolvedFilename}):`,
-				err,
-			);
+			if (guestStack) {
+				console.error(
+					`[vdomWorker] guest script error (${resolvedFilename}):`,
+					err,
+					`\n--- guest stack (${lastErr?.realmId ?? 'realm'}) ---\n${guestStack}`,
+				);
+			} else {
+				console.error(
+					`[vdomWorker] guest script error (${resolvedFilename}):`,
+					err,
+				);
+			}
 		}
 		if (!this.disposed && this.windowDispatchEvent) {
 			const errorEvent = new VirtualEvent('error', {

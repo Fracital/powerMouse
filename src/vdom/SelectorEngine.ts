@@ -58,6 +58,7 @@ export type PseudoSelector =
 	| { kind: 'not'; selectors: ComplexSelector[] }
 	| { kind: 'is'; selectors: ComplexSelector[] }
 	| { kind: 'where'; selectors: ComplexSelector[] }
+	| { kind: 'has'; selectors: ComplexSelector[] }
 	| { kind: 'unknown'; name: string };
 
 export interface CompoundSelector {
@@ -398,8 +399,10 @@ class SelectorParser {
 					throw new SyntaxError('Selector nesting depth exceeded');
 				}
 				if (name === 'has') {
-					parseSelectorListInternal(arg, this.depth + 1, true);
-					return { kind: 'unknown', name };
+					return {
+						kind: 'has',
+						selectors: parseSelectorListInternal(arg, this.depth + 1, true),
+					};
 				}
 				return {
 					kind: name,
@@ -518,10 +521,7 @@ class SelectorParser {
 			const combinatorsLeftToRight: Combinator[] = [];
 
 			const startCh = this.peek();
-			if (
-				this.allowRelative &&
-				(startCh === '>' || startCh === '+' || startCh === '~')
-			) {
+			if (this.allowRelative) {
 				compoundsLeftToRight.push({
 					universal: false,
 					tag: null,
@@ -530,9 +530,13 @@ class SelectorParser {
 					attrs: [],
 					pseudos: [{ kind: 'scope' }],
 				});
-				combinatorsLeftToRight.push(startCh);
-				this.pos++;
-				this.skipWs();
+				if (startCh === '>' || startCh === '+' || startCh === '~') {
+					combinatorsLeftToRight.push(startCh);
+					this.pos++;
+					this.skipWs();
+				} else {
+					combinatorsLeftToRight.push(' ');
+				}
 			}
 			compoundsLeftToRight.push(this.readCompound());
 
@@ -690,11 +694,15 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 				// :where() always contributes zero specificity per CSS Selectors Level 4.
 				continue;
 			}
-			if (pseudo.kind === 'not' || pseudo.kind === 'is') {
+			if (pseudo.kind === 'not' || pseudo.kind === 'is' || pseudo.kind === 'has') {
 				const sub = maxSpecificity(pseudo.selectors);
 				a += sub[0];
 				b += sub[1];
 				c += sub[2];
+				if (pseudo.kind === 'has' && sub[1] > 0) {
+					// Relative selectors inside :has() include a synthetic leading :scope anchor.
+					b -= 1;
+				}
 			} else if (pseudo.kind === 'unknown' && pseudo.name.startsWith('::')) {
 				c += 1;
 			} else {
@@ -945,6 +953,126 @@ function isEmptyElement(el: SelectorElement): boolean {
 	return true;
 }
 
+function someDescendant(
+	root: SelectorElement,
+	predicate: (el: SelectorElement) => boolean,
+): boolean {
+	const stack: SelectorElement[] = [];
+	const children = root.childNodes;
+	for (let i = children.length - 1; i >= 0; i--) {
+		const child = children[i];
+		if (child.nodeType === 1) {
+			stack.push(child as unknown as SelectorElement);
+		}
+	}
+	while (stack.length > 0) {
+		const cur = stack.pop()!;
+		if (predicate(cur)) return true;
+		const curChildren = cur.childNodes;
+		for (let i = curChildren.length - 1; i >= 0; i--) {
+			const child = curChildren[i];
+			if (child.nodeType === 1) {
+				stack.push(child as unknown as SelectorElement);
+			}
+		}
+	}
+	return false;
+}
+
+function hasDeeperCombinator(relSel: ComplexSelector): boolean {
+	const limit = relSel.combinators.length - 1;
+	for (let i = 0; i < limit; i++) {
+		const c = relSel.combinators[i];
+		if (c === ' ' || c === '>') return true;
+	}
+	return false;
+}
+
+function matchRelativeHas(
+	el: SelectorElement,
+	relSel: ComplexSelector,
+): boolean {
+	const len = relSel.compounds.length;
+	const leading = len >= 2 ? relSel.combinators[len - 2] : ' ';
+
+	if (len === 2) {
+		const target = relSel.compounds[0];
+		switch (leading) {
+			case '>': {
+				const children = el.childNodes;
+				for (let i = 0; i < children.length; i++) {
+					const child = children[i];
+					if (
+						child.nodeType === 1 &&
+						matchCompound(child as unknown as SelectorElement, target, el)
+					) {
+						return true;
+					}
+				}
+				return false;
+			}
+			case '+': {
+				const next = el.nextElementSibling;
+				return next !== null && matchCompound(next, target, el);
+			}
+			case '~': {
+				let next = el.nextElementSibling;
+				while (next) {
+					if (matchCompound(next, target, el)) return true;
+					next = next.nextElementSibling;
+				}
+				return false;
+			}
+			default:
+				return someDescendant(el, (desc) => matchCompound(desc, target, el));
+		}
+	}
+
+	switch (leading) {
+		case '>': {
+			if (hasDeeperCombinator(relSel)) {
+				return someDescendant(el, (desc) => matchesComplex(desc, relSel, el));
+			}
+			const children = el.childNodes;
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i];
+				if (
+					child.nodeType === 1 &&
+					matchesComplex(child as unknown as SelectorElement, relSel, el)
+				) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case '+':
+		case '~': {
+			const needsDesc = hasDeeperCombinator(relSel);
+			let next = el.nextElementSibling;
+			while (next) {
+				if (matchesComplex(next, relSel, el)) return true;
+				if (
+					needsDesc &&
+					someDescendant(next, (desc) => matchesComplex(desc, relSel, el))
+				) {
+					return true;
+				}
+				next = next.nextElementSibling;
+			}
+			return false;
+		}
+		default:
+			return someDescendant(el, (desc) => matchesComplex(desc, relSel, el));
+	}
+}
+
+function matchHas(el: SelectorElement, selectors: ComplexSelector[]): boolean {
+	for (let i = 0; i < selectors.length; i++) {
+		if (matchRelativeHas(el, selectors[i])) return true;
+	}
+	return false;
+}
+
 function matchPseudo(
 	el: SelectorElement,
 	pseudo: PseudoSelector,
@@ -1084,6 +1212,8 @@ function matchPseudo(
 		case 'is':
 		case 'where':
 			return matchesParsedList(el, pseudo.selectors, scopeRoot);
+		case 'has':
+			return matchHas(el, pseudo.selectors);
 		case 'unknown':
 			return false;
 	}

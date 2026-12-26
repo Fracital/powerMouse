@@ -256,6 +256,117 @@ describe('SelectorEngine', () => {
 		assert.deepEqual(computeSpecificity(':is(div, #app.shell)'), [1, 1, 0]);
 		assert.deepEqual(computeSpecificity('ul > li.item:not(#x)'), [1, 1, 2]);
 	});
+
+	test('matches :has() with descendant, >, +, ~ relative selectors, :not(:has()), and specificity', () => {
+		const doc = parseHTMLDocument(`
+			<div id="outer" class="wrap">
+				<section id="card-with-img" class="card">
+					<header class="head"><span class="icon">!</span></header>
+					<div class="body"><img class="hero" alt="x"></div>
+				</section>
+				<section id="card-plain" class="card">
+					<p class="text">Plain</p>
+				</section>
+				<section id="card-badge" class="card">
+					<span class="badge">New</span>
+				</section>
+				<ul id="sib-list">
+					<li id="s1" class="a">One</li>
+					<li id="s2" class="b"><em class="deep">Two</em></li>
+					<li id="s3" class="c">Three</li>
+				</ul>
+			</div>
+		`);
+
+		// Descendant :has()
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(img)').map((e) => e.id),
+			['card-with-img'],
+		);
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(.icon)').map((e) => e.id),
+			['card-with-img'],
+		);
+		// Implicit descendant must not walk above the candidate element.
+		assert.equal(doc.querySelector('#card-plain:has(.wrap .text)'), null);
+		assert.equal(doc.querySelector('#card-plain:has(section .text)'), null);
+		assert.equal(doc.querySelector('#card-with-img:has(.body img)')?.id, 'card-with-img');
+
+		// Leading child combinator :has(> ...)
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(> .badge)').map((e) => e.id),
+			['card-badge'],
+		);
+		assert.equal(doc.querySelector('.card:has(> .icon)'), null);
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(> .head .icon)').map((e) => e.id),
+			['card-with-img'],
+		);
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(> .head > .icon)').map((e) => e.id),
+			['card-with-img'],
+		);
+		assert.deepEqual(
+			doc.querySelectorAll('.card:has(> .head + .body)').map((e) => e.id),
+			['card-with-img'],
+		);
+
+		// Leading next-sibling combinator :has(+ ...)
+		assert.deepEqual(
+			doc.querySelectorAll('#sib-list > li:has(+ .b)').map((e) => e.id),
+			['s1'],
+		);
+		assert.equal(doc.querySelector('#s1:has(+ .c)'), null);
+		assert.deepEqual(
+			doc.querySelectorAll('#sib-list > li:has(+ .b .deep)').map((e) => e.id),
+			['s1'],
+		);
+
+		// Leading subsequent-sibling combinator :has(~ ...)
+		assert.deepEqual(
+			doc.querySelectorAll('#sib-list > li:has(~ .c)').map((e) => e.id),
+			['s1', 's2'],
+		);
+		assert.equal(doc.querySelector('#s3:has(~ .c)'), null);
+		assert.deepEqual(
+			doc.querySelectorAll('#sib-list > li:has(~ .b .deep)').map((e) => e.id),
+			['s1'],
+		);
+
+		// :not(:has(...))
+		assert.deepEqual(
+			doc.querySelectorAll('.card:not(:has(.badge))').map((e) => e.id),
+			['card-with-img', 'card-plain'],
+		);
+		assert.deepEqual(
+			doc.querySelectorAll('.card:not(:has(> .badge, img))').map((e) => e.id),
+			['card-plain'],
+		);
+
+		// Specificity excludes synthetic leading :scope anchor.
+		assert.deepEqual(computeSpecificity(':has(.badge)'), [0, 1, 0]);
+		assert.deepEqual(computeSpecificity(':has(> #x)'), [1, 0, 0]);
+		assert.deepEqual(computeSpecificity(':has(+ li)'), [0, 0, 1]);
+		assert.deepEqual(computeSpecificity('.card:has(> .a, #b)'), [1, 1, 0]);
+
+		// Nesting depth cap throws SyntaxError.
+		const deep = `${':has('.repeat(40)}div${')'.repeat(40)}`;
+		assert.throws(() => doc.querySelector(deep), SyntaxError);
+	});
+
+	test('handles valid attribute selectors and rejects unclosed brackets', () => {
+		const doc = parseHTMLDocument(
+			'<a id="toggle" data-bs-toggle="collapse" href="#panel">Toggle</a>',
+		);
+		assert.equal(
+			doc.querySelector('a[data-bs-toggle="collapse"]')?.id,
+			'toggle',
+		);
+		assert.throws(
+			() => doc.querySelector('a[data-bs-toggle="collapse"'),
+			SyntaxError,
+		);
+	});
 });
 
 describe('VirtualDOM', () => {

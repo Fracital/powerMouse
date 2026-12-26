@@ -8820,41 +8820,122 @@ const NAMED_ENTITIES: Record<string, string> = {
 	OElig: '\u0152',
 };
 
-const HTML_ENTITY_RE =
-	/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]*));/g;
-
-function decodeEntityMatch(
-	full: string,
-	hex: string | undefined,
-	dec: string | undefined,
-	named: string | undefined,
-): string {
-	if (hex) {
-		const cp = Number.parseInt(hex, 16);
-		if (!Number.isFinite(cp)) return full;
-		if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-			return '\uFFFD';
-		}
-		return String.fromCodePoint(cp);
+function decodeCodePoint(cp: number): string {
+	if (!Number.isFinite(cp)) return '';
+	if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+		return '\uFFFD';
 	}
-	if (dec) {
-		const cp = Number.parseInt(dec, 10);
-		if (!Number.isFinite(cp)) return full;
-		if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-			return '\uFFFD';
-		}
-		return String.fromCodePoint(cp);
-	}
-	if (named && Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
-		return NAMED_ENTITIES[named];
-	}
-	return full;
+	return String.fromCodePoint(cp);
 }
 
+/**
+ * Single-pass O(N) HTML entity decoder. Avoids `String.prototype.replace`
+ * with a global regex + callback, which triggers quadratic bump-heap
+ * concatenation inside js2wasm on large entity-heavy attributes (e.g.
+ * huggingface.co/papers/trending SvelteKit `data-props` JSON).
+ */
 function decodeEntities(text: string): string {
-	const ampIdx = text.indexOf('&');
-	if (ampIdx < 0 || text.indexOf(';', ampIdx + 1) < 0) return text;
-	return text.replace(HTML_ENTITY_RE, decodeEntityMatch);
+	const len = text.length;
+	let amp = text.indexOf('&');
+	if (amp < 0 || text.indexOf(';', amp + 1) < 0) return text;
+	let parts: string[] | null = null;
+	let last = 0;
+	while (amp >= 0 && amp + 2 < len) {
+		const c1 = text.charCodeAt(amp + 1);
+		let i = amp + 1;
+		let decoded: string | null = null;
+		let nextAmp = -1;
+		if (c1 === 35 /* # */) {
+			const c2 = text.charCodeAt(amp + 2);
+			if (c2 === 120 /* x */ || c2 === 88 /* X */) {
+				i = amp + 3;
+				if (i < len) {
+					while (i < len) {
+						const ch = text.charCodeAt(i);
+						if (ch === 59 /* ; */) break;
+						if (ch === 38 /* & */) {
+							nextAmp = i;
+							break;
+						}
+						if (
+							!(
+								(ch >= 48 && ch <= 57) ||
+								(ch >= 65 && ch <= 70) ||
+								(ch >= 97 && ch <= 102)
+							)
+						) {
+							break;
+						}
+						i++;
+					}
+					if (i > amp + 3 && i < len && text.charCodeAt(i) === 59) {
+						const cp = Number.parseInt(text.slice(amp + 3, i), 16);
+						const s = decodeCodePoint(cp);
+						if (s) decoded = s;
+					}
+				}
+			} else {
+				i = amp + 2;
+				while (i < len) {
+					const ch = text.charCodeAt(i);
+					if (ch === 59 /* ; */) break;
+					if (ch === 38 /* & */) {
+						nextAmp = i;
+						break;
+					}
+					if (ch < 48 || ch > 57) break;
+					i++;
+				}
+				if (i > amp + 2 && i < len && text.charCodeAt(i) === 59) {
+					const cp = Number.parseInt(text.slice(amp + 2, i), 10);
+					const s = decodeCodePoint(cp);
+					if (s) decoded = s;
+				}
+			}
+		} else if ((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122)) {
+			i = amp + 2;
+			while (i < len) {
+				const ch = text.charCodeAt(i);
+				if (ch === 59 /* ; */) break;
+				if (ch === 38 /* & */) {
+					nextAmp = i;
+					break;
+				}
+				if (
+					!(
+						(ch >= 48 && ch <= 57) ||
+						(ch >= 65 && ch <= 90) ||
+						(ch >= 97 && ch <= 122)
+					)
+				) {
+					break;
+				}
+				i++;
+			}
+			if (i < len && text.charCodeAt(i) === 59) {
+				const named = text.slice(amp + 1, i);
+				if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
+					decoded = NAMED_ENTITIES[named];
+				}
+			}
+		} else if (c1 === 38 /* & */) {
+			nextAmp = amp + 1;
+		}
+		if (decoded !== null) {
+			if (parts === null) parts = [];
+			if (amp > last) parts.push(text.slice(last, amp));
+			parts.push(decoded);
+			last = i + 1;
+			amp = text.indexOf('&', last);
+		} else if (nextAmp >= 0) {
+			amp = nextAmp;
+		} else {
+			amp = text.indexOf('&', i > amp + 1 ? i : amp + 1);
+		}
+	}
+	if (parts === null) return text;
+	if (last < len) parts.push(text.slice(last));
+	return parts.join('');
 }
 
 const ESCAPE_TEXT_RE = /[&<>]/;
