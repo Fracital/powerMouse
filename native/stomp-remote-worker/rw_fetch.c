@@ -1714,8 +1714,10 @@ int rw_fetch(rw_session_store *store,
 
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+	int is_nav_fetch = 0;
+	int64_t fetch_start_ms = rw_now_ms();
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, rw_write_body_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_acc);
@@ -1788,6 +1790,7 @@ int rw_fetch(rw_session_store *store,
 			           (strcasecmp(hn, "sec-fetch-dest") == 0 &&
 			            strcasecmp(hv, "document") == 0)) {
 				is_navigate = 1;
+				is_nav_fetch = 1;
 			}
 			size_t line_len = strlen(hn) + 2 + strlen(hv) + 1;
 			char *line = (char *)malloc(line_len);
@@ -2010,6 +2013,12 @@ int rw_fetch(rw_session_store *store,
 	free(cur_method);
 
 	if (rc != CURLE_OK) {
+		if (is_nav_fetch || rc == CURLE_OPERATION_TIMEDOUT) {
+			fprintf(stderr, "[rw-fetch] error%s %s %s rc=%d (%s) elapsed=%lldms\n",
+			        is_nav_fetch ? " nav" : "",
+			        method, cur_url, (int)rc, curl_easy_strerror(rc),
+			        (long long)(rw_now_ms() - fetch_start_ms));
+		}
 		if (has_reval) rw_cache_reval_free(&reval_entry);
 		out->error = rw_strdup(curl_easy_strerror(rc));
 		free(cur_url);
@@ -2019,6 +2028,13 @@ int rw_fetch(rw_session_store *store,
 	}
 
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &out->status);
+	if (is_nav_fetch) {
+		int64_t elapsed_ms = rw_now_ms() - fetch_start_ms;
+		if (out->status >= 400 || elapsed_ms >= 5000LL) {
+			fprintf(stderr, "[rw-fetch] nav %s %s status=%ld elapsed=%lldms\n",
+			        method, cur_url, out->status, (long long)elapsed_ms);
+		}
+	}
 	out->final_url = cur_url;
 	out->body = body_acc.data;
 	out->body_len = body_acc.len;

@@ -3239,7 +3239,15 @@
 		if (!hdrs.has('accept')) {
 			hdrs.set('accept', '*/*');
 		}
-		if (activeOriginUrl && /^https?:\/\//i.test(activeOriginUrl)) {
+		const secFetchMode = String(hdrs.get('sec-fetch-mode') || '').toLowerCase();
+		const secFetchSite = String(hdrs.get('sec-fetch-site') || '').toLowerCase();
+		const isInitialNavigate =
+			secFetchMode === 'navigate' && secFetchSite === 'none';
+		if (
+			!isInitialNavigate &&
+			activeOriginUrl &&
+			/^https?:\/\//i.test(activeOriginUrl)
+		) {
 			try {
 				const pageUrl = new g.URL(activeOriginUrl);
 				let reqUrl = null;
@@ -4042,11 +4050,92 @@
 			g.__rw_state.onViewportChange(vp);
 		}
 	}
+	function parseMetaRefreshContent(value) {
+		const len = value.length;
+		const isWs = (c) =>
+			c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+		let i = 0;
+		while (i < len && isWs(value.charCodeAt(i))) i++;
+		const timeStart = i;
+		while (i < len) {
+			const c = value.charCodeAt(i);
+			if (c === 59 || c === 44 || isWs(c)) break;
+			i++;
+		}
+		const timeStr = value.slice(timeStart, i);
+		const delay = parseInt(timeStr, 10);
+		if (!Number.isFinite(delay) || delay < 0) return null;
+		while (i < len && isWs(value.charCodeAt(i))) i++;
+		if (i >= len) return null;
+		const sep = value.charCodeAt(i);
+		if (sep === 59 || sep === 44) i++;
+		while (i < len && isWs(value.charCodeAt(i))) i++;
+		if (i >= len) return null;
+		if (
+			i + 3 <= len &&
+			(value.charCodeAt(i) | 32) === 117 &&
+			(value.charCodeAt(i + 1) | 32) === 114 &&
+			(value.charCodeAt(i + 2) | 32) === 108
+		) {
+			let j = i + 3;
+			while (j < len && isWs(value.charCodeAt(j))) j++;
+			if (j < len && value.charCodeAt(j) === 61) {
+				i = j + 1;
+				while (i < len && isWs(value.charCodeAt(i))) i++;
+			}
+		}
+		let start = i;
+		let end = len;
+		if (start < end) {
+			const q = value.charCodeAt(start);
+			if (q === 34 || q === 39) {
+				start++;
+				const close = value.indexOf(q === 34 ? '"' : "'", start);
+				if (close !== -1) end = close;
+			}
+		}
+		while (start < end && value.charCodeAt(start) <= 0x20) start++;
+		while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+		if (start === end) return null;
+		return {
+			delay,
+			url: value.slice(start, end).replace(/&amp;/gi, '&'),
+		};
+	}
+
+	function extractMetaRefresh(html) {
+		if (typeof html !== 'string' || !html) return null;
+		const headEnd = html.search(/<\/head\s*>/i);
+		const slice = (headEnd !== -1 ? html.slice(0, headEnd) : html.slice(0, 32768))
+			.replace(/<!--[\s\S]*?-->/g, '')
+			.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '');
+		const metaRe = /<meta\b[^>]*>/gi;
+		const httpEquivRe =
+			/\bhttp-equiv\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+		const contentRe =
+			/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+		let m;
+		while ((m = metaRe.exec(slice)) !== null) {
+			const tag = m[0];
+			const eqMatch = httpEquivRe.exec(tag);
+			if (!eqMatch) continue;
+			const eqVal = (eqMatch[1] ?? eqMatch[2] ?? eqMatch[3] ?? '')
+				.trim()
+				.toLowerCase();
+			if (eqVal !== 'refresh') continue;
+			const ctMatch = contentRe.exec(tag);
+			if (!ctMatch) continue;
+			const ctVal = ctMatch[1] ?? ctMatch[2] ?? ctMatch[3] ?? '';
+			const parsed = parseMetaRefreshContent(ctVal);
+			if (parsed) return parsed;
+		}
+		return null;
+	}
+
 	async function handleRemoteNavigate(p) {
 		const tabId = String(p.tabId || activeTabId || 'default');
 		activeTabId = tabId;
 		const targetUrl = String(p.url || '');
-		activeOriginUrl = targetUrl;
 		if (typeof p.adblockEnabled === 'boolean') {
 			adblockActive = p.adblockEnabled;
 		} else if (
@@ -4123,15 +4212,55 @@
 					// Ignore cookie lookup error.
 				}
 			}
-			const res = await g.fetch(targetUrl, {
+			const MAX_META_REFRESH = 5;
+			let res = await g.fetch(targetUrl, {
 				method: navMethod,
 				headers: reqHeaders,
 				body: p.body,
 			});
 			if (myGen !== navGen) return;
-			const finalUrl = res.url || targetUrl;
+			let finalUrl = res.url || targetUrl;
+			let rawHtml = await res.text();
+			for (let hop = 0; hop < MAX_META_REFRESH; hop++) {
+				if (myGen !== navGen) return;
+				const refresh = extractMetaRefresh(rawHtml);
+				if (!refresh || refresh.delay !== 0 || !refresh.url) break;
+				let nextUrl;
+				try {
+					const parsed = new URL(refresh.url, finalUrl);
+					if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+						break;
+					}
+					nextUrl = parsed.href;
+				} catch {
+					break;
+				}
+				if (nextUrl === finalUrl) break;
+				const redirHeaders = new Headers({
+					accept:
+						'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+					'accept-language': 'en-US,en;q=0.9',
+					'sec-fetch-dest': 'document',
+					'sec-fetch-mode': 'navigate',
+					'sec-fetch-site': 'none',
+					'upgrade-insecure-requests': '1',
+					priority: 'u=0, i',
+				});
+				try {
+					const ck = __rw_cookie_get(nextUrl);
+					if (ck) redirHeaders.set('cookie', ck);
+				} catch {
+					// Ignore cookie lookup error.
+				}
+				res = await g.fetch(nextUrl, {
+					method: 'GET',
+					headers: redirHeaders,
+				});
+				if (myGen !== navGen) return;
+				finalUrl = res.url || nextUrl;
+				rawHtml = await res.text();
+			}
 			activeOriginUrl = finalUrl;
-			const rawHtml = await res.text();
 			const strippedHtml = adblockActive
 				? stripYouTubeHtmlPlayerAds(rawHtml, finalUrl)
 				: rawHtml;

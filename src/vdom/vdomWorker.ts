@@ -4515,6 +4515,7 @@ export class VdomWorkerRuntime {
 	}> = [];
 	private isParsingHtml = false;
 	private loadGeneration = 0;
+	private metaRefreshCount = 0;
 	private initialLayoutSynced = false;
 	private scriptsRanBeforeInitialLayout = false;
 	private readonly currentScriptStack: VirtualElement[] = [];
@@ -6547,6 +6548,95 @@ export class VdomWorkerRuntime {
 			},
 			'STOMP_NAVIGATE',
 		);
+	}
+
+	private findZeroDelayMetaRefresh(): string | null {
+		if (!this.doc) return null;
+		const baseUrl =
+			this.doc.baseURI && this.doc.baseURI !== 'about:blank'
+				? this.doc.baseURI
+				: this.url;
+		const metas = this.doc.getElementsByTagName('meta');
+		const isWs = (c: number) =>
+			c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+		for (let i = 0; i < metas.length; i++) {
+			const meta = metas[i];
+			const eq = (meta.getAttribute('http-equiv') ?? '').trim().toLowerCase();
+			if (eq !== 'refresh') continue;
+			let p: { tagName?: string; parentNode?: unknown } | null =
+				meta.parentNode as { tagName?: string; parentNode?: unknown } | null;
+			let inNoscript = false;
+			while (p) {
+				if (
+					typeof p.tagName === 'string' &&
+					p.tagName.toLowerCase() === 'noscript'
+				) {
+					inNoscript = true;
+					break;
+				}
+				p = p.parentNode as {
+					tagName?: string;
+					parentNode?: unknown;
+				} | null;
+			}
+			if (inNoscript) continue;
+			const value = meta.getAttribute('content') ?? '';
+			const len = value.length;
+			let idx = 0;
+			while (idx < len && isWs(value.charCodeAt(idx))) idx++;
+			const timeStart = idx;
+			while (idx < len) {
+				const c = value.charCodeAt(idx);
+				if (c === 59 || c === 44 || isWs(c)) break;
+				idx++;
+			}
+			const delay = parseInt(value.slice(timeStart, idx), 10);
+			if (delay !== 0) continue;
+			while (idx < len && isWs(value.charCodeAt(idx))) idx++;
+			if (idx >= len) continue;
+			const sep = value.charCodeAt(idx);
+			if (sep === 59 || sep === 44) idx++;
+			while (idx < len && isWs(value.charCodeAt(idx))) idx++;
+			if (idx >= len) continue;
+			if (
+				idx + 3 <= len &&
+				(value.charCodeAt(idx) | 32) === 117 &&
+				(value.charCodeAt(idx + 1) | 32) === 114 &&
+				(value.charCodeAt(idx + 2) | 32) === 108
+			) {
+				let j = idx + 3;
+				while (j < len && isWs(value.charCodeAt(j))) j++;
+				if (j < len && value.charCodeAt(j) === 61) {
+					idx = j + 1;
+					while (idx < len && isWs(value.charCodeAt(idx))) idx++;
+				}
+			}
+			let start = idx;
+			let end = len;
+			if (start < end) {
+				const q = value.charCodeAt(start);
+				if (q === 34 || q === 39) {
+					start++;
+					const close = value.indexOf(q === 34 ? '"' : "'", start);
+					if (close !== -1) end = close;
+				}
+			}
+			while (start < end && value.charCodeAt(start) <= 0x20) start++;
+			while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+			if (start === end) continue;
+			const rawTarget = value.slice(start, end);
+			try {
+				const resolved = new URL(rawTarget, baseUrl);
+				if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+					continue;
+				}
+				if (resolved.href === this.url) continue;
+				return resolved.href;
+			} catch {
+				continue;
+			}
+		}
+		return null;
 	}
 
 	private emitPageMeta(): void {
@@ -9005,6 +9095,13 @@ export class VdomWorkerRuntime {
 			this.emitTitleChange(this.doc.title);
 		}
 		this.emitPageMeta();
+		const metaRefreshTarget = this.findZeroDelayMetaRefresh();
+		if (metaRefreshTarget && this.metaRefreshCount < 5) {
+			this.metaRefreshCount++;
+			this.emitNavigate(metaRefreshTarget, { method: 'GET' });
+			return;
+		}
+		this.metaRefreshCount = 0;
 
 		// Preload scanner pass: kick off parallel fetches for <link rel="stylesheet">,
 		// <link rel="preload" as="script"|"style">, <link rel="modulepreload">, and
