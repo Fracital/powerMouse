@@ -19244,6 +19244,199 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_len).op(OP_I32_GE_U).if_(T_VOID);
 		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
+		// Helper: when `l_i` points at escape specifier `l_next` inside `[...]`, advance `l_i`
+		// over multi-byte escape payloads (`\xXX`, `\uXXXX`, `\u{...}`, `\p{...}`, `\P{...}`, `\cX`)
+		// so trailing payload bytes (like `'0'` in `[\u0000- ]`) are not misread as literal range starts.
+		let emit_is_hex = |cb: &mut CodeBuilder, l_b: u32| {
+			cb.local_get(l_b)
+				.i32_const(b'0' as i32)
+				.op(OP_I32_GE_U)
+				.local_get(l_b)
+				.i32_const(b'9' as i32)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.local_get(l_b)
+				.i32_const(b'a' as i32)
+				.op(OP_I32_GE_U)
+				.local_get(l_b)
+				.i32_const(b'f' as i32)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.local_get(l_b)
+				.i32_const(b'A' as i32)
+				.op(OP_I32_GE_U)
+				.local_get(l_b)
+				.i32_const(b'F' as i32)
+				.op(OP_I32_LE_U)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR);
+		};
+		let l_esc_k = cb.add_local(T_I32);
+		let l_esc_b = cb.add_local(T_I32);
+		let emit_skip_cls_escape_payload = |cb: &mut CodeBuilder| {
+			// \xXX
+			cb.local_get(l_next)
+				.i32_const(b'x' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.local_set(l_esc_b);
+			emit_is_hex(cb, l_esc_b);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(10)
+				.local_set(l_esc_b);
+			emit_is_hex(cb, l_esc_b);
+			cb.op(OP_I32_AND).if_(T_VOID);
+			cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
+			cb.end();
+			cb.end();
+			cb.end();
+			// \u{...} or \uXXXX
+			cb.local_get(l_next)
+				.i32_const(b'u' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.i32_const(b'{' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_set(l_esc_k);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_esc_k)
+				.local_get(l_len)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(0)
+				.local_get(l_esc_k)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(b'}' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_esc_k).local_set(l_i);
+			cb.br(2);
+			cb.end();
+			cb.local_get(l_esc_k)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_esc_k);
+			cb.br(0);
+			cb.end().end();
+			cb.else_();
+			cb.local_get(l_i)
+				.i32_const(4)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			for off in 9u32..=12u32 {
+				cb.local_get(0)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(off)
+					.local_set(l_esc_b);
+				emit_is_hex(cb, l_esc_b);
+				if off > 9 {
+					cb.op(OP_I32_AND);
+				}
+			}
+			cb.if_(T_VOID);
+			cb.local_get(l_i).i32_const(4).op(OP_I32_ADD).local_set(l_i);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			// \p{...} / \P{...}
+			cb.local_get(l_next)
+				.i32_const(b'p' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_next)
+				.i32_const(b'P' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.i32_const(b'{' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_set(l_esc_k);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_esc_k)
+				.local_get(l_len)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(0)
+				.local_get(l_esc_k)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(b'}' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_esc_k).local_set(l_i);
+			cb.br(2);
+			cb.end();
+			cb.local_get(l_esc_k)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_esc_k);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.end();
+			// \cX
+			cb.local_get(l_next)
+				.i32_const(b'c' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.end();
+			cb.end();
+		};
+
 		cb.local_get(l_in_cls).if_(T_VOID);
 		cb.local_get(0).local_get(l_i).op(OP_I32_ADD).i32_load8_u(8).local_set(l_next);
 		cb.local_get(l_next)
@@ -19270,6 +19463,7 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_OR)
 			.if_(T_VOID);
 		cb.i32_const(0).local_set(l_has_prev);
+		emit_skip_cls_escape_payload(&mut cb);
 		cb.else_();
 		cb.i32_const(1).local_set(l_has_prev);
 		cb.local_get(l_next).local_set(l_prev);
@@ -19333,7 +19527,10 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_OR)
 			.if_(T_VOID);
 		cb.i32_const(0).local_set(l_has_prev);
-		cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
+		// Advance l_i to point at l_next, skip its payload, then advance past l_next.
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		emit_skip_cls_escape_payload(&mut cb);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(6);
 		cb.end();
 		cb.end();

@@ -7763,4 +7763,44 @@ mod tests {
 			vec!["true|true|42|1|static1,field"]
 		);
 	}
+
+	#[test]
+	fn regex_char_class_hex_unicode_escape_ranges() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// CookieYes banner.js (roadmap.sh): [\u0000- ] / [\x00- ] / [\u0009-!] / [\u{0}- ]
+				const r1 = new RegExp('[\\u0000- ]');
+				const r2 = new RegExp('[\\x00- ]');
+				const r3 = new RegExp('[\\u0009-!]');
+				const r4 = new RegExp('[\\u{0}- ]', 'u');
+				const r5 = new RegExp('[\\u0000- \\u007f"\'<>`]', 'g');
+				const r6 = new RegExp('j[\\u0000- ]*a[\\u0000- ]*v[\\u0000- ]*a:', 'i');
+				// Invalid reversed literal range must still throw SyntaxError
+				let badThrew = false;
+				try {
+					new RegExp('[z-a]');
+				} catch (e) {
+					badThrew = e instanceof SyntaxError;
+				}
+				console.log([
+					r1.test(' '),
+					r2.test(' '),
+					r3.test('!'),
+					r4 instanceof RegExp,
+					r5.test('<'),
+					r6.test('j a v a:'),
+					badThrew
+				].join('|'));
+				"#,
+				"regex_hex_escape_ranges.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|true|true|true|true|true"]
+		);
+	}
 }
