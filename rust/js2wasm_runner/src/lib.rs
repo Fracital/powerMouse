@@ -7579,4 +7579,87 @@ mod tests {
 			vec!["constructor,m|true|true|false|false"]
 		);
 	}
+
+	#[test]
+	fn boxed_primitives_class_decl_static_block_and_symbol_key_enumeration() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. jQuery 1.8.2 Sizzle bh(a,b) repro: new String(x) via dynamic callee q = String
+				var q = String, h = "div", W_TAG = /^([-\w*]+)/, iters = 0, tok = null;
+				while (h) {
+					if (++iters > 5) throw new Error("Sizzle loop");
+					var d = W_TAG.exec(h);
+					if (d) {
+						tok = new q(d.shift());
+						h = h.slice(tok.length);
+					}
+					if (!tok) break;
+				}
+				const s = new String("div");
+				const sKeys = Object.keys(s).join(",");
+				const bT = new Boolean(true);
+				const bF = new Boolean(false);
+				const n42 = new Number(42);
+				const n0 = new Number();
+
+				// 2. ICANN Angular pattern: ClassDeclaration outer binding `Sub` visible inside `static {}`
+				let subCtorOk = false;
+				let subProtoKeys = "";
+				class Base2 {}
+				class Sub2 extends Base2 {
+					m() {}
+					static {
+						subCtorOk = Sub2.prototype.constructor === Sub2;
+						subProtoKeys = Object.getOwnPropertyNames(Sub2.prototype).sort().join(",");
+					}
+				}
+
+				// 3. Caniuse MobX makeAutoObservable pattern: Object.getOwnPropertyNames / Reflect.ownKeys / Object.keys
+				// must NEVER return stringified "Symbol(...)" keys (which caused MobX to overwrite target[z] with Ur(z).get!)
+				const z = Symbol("mobx administration");
+				const target = { a: 1 };
+				Object.defineProperty(target, z, { value: { ok: true }, enumerable: false, configurable: true, writable: true });
+				const ownNames = Object.getOwnPropertyNames(target).join(",");
+				const reflKeys = Reflect.ownKeys(target).join(",");
+				const objKeys = Object.keys(target).join(",");
+				const jsonStr = JSON.stringify(target);
+
+				console.log([
+					iters,
+					h,
+					typeof tok,
+					tok.length,
+					tok[0] + tok[1] + tok[2],
+					tok.toString(),
+					tok.valueOf(),
+					"" + tok,
+					sKeys,
+					bT.valueOf(),
+					bT.toString(),
+					bF.valueOf(),
+					bF.toString(),
+					n42.valueOf(),
+					n42.toString(16),
+					+n42,
+					n0.valueOf(),
+					subCtorOk,
+					subProtoKeys,
+					ownNames,
+					reflKeys,
+					objKeys,
+					jsonStr,
+					target[z].ok
+				].join("|"));
+				"#,
+				"boxed_prim_static_sym.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["1||object|3|div|div|div|div|0,1,2|true|true|false|false|42|2a|42|0|true|constructor,m|a|a|a|{\"a\":1}|true"]
+		);
+	}
 }

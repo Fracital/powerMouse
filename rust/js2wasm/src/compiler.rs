@@ -5425,6 +5425,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 
+			// Boxed primitive wrappers (new Number / new Boolean / new String):
+			// unwrap internal "\x01prim" slot when present on plain objects.
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			let str_prim_k = self.intern_string("\x01prim");
+			let l_prim = cb.add_local(T_I64);
+			cb.local_get(p_v)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_v)
+				.i32_const(str_prim_k as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_prim)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_prim).call(self.fn_to_f64).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+
 			cb.f64_const(f64::NAN);
 			self.add_func(t, cb.encode_body());
 		}
@@ -11887,7 +11914,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		match stmt {
 			Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => Ok(()),
 			Statement::ClassDeclaration(cls) => {
-				self.emit_class(cls, ctx)?;
+				self.emit_class(cls, true, ctx)?;
 				if let Some(id) = &cls.id {
 					ctx.cb.local_set(ctx.l_tmp_i64_a);
 					self.emit_store_var(id.name.as_str(), ctx.l_tmp_i64_a, ctx);
@@ -12762,7 +12789,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				match &ex.declaration {
 					ExportDefaultDeclarationKind::FunctionDeclaration(_) => {}
 					ExportDefaultDeclarationKind::ClassDeclaration(cls) => {
-						self.emit_class(cls, ctx)?;
+						self.emit_class(cls, true, ctx)?;
 						if let Some(id) = &cls.id {
 							ctx.cb.local_set(ctx.l_tmp_i64_a);
 							self.emit_store_var(id.name.as_str(), ctx.l_tmp_i64_a, ctx);
@@ -13502,7 +13529,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(ExprRepr::BoxedI64)
 			}
 			Expression::ClassExpression(cls) => {
-				self.emit_class(cls, ctx)?;
+				self.emit_class(cls, false, ctx)?;
 				Ok(ExprRepr::BoxedI64)
 			}
 			Expression::NewExpression(new_e) => self.emit_new_expr(new_e, ctx),
@@ -15349,7 +15376,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		Ok(())
 	}
 
-	fn emit_class(&mut self, cls: &'a Class<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
+	fn emit_class(
+		&mut self,
+		cls: &'a Class<'a>,
+		bind_outer: bool,
+		ctx: &mut EmitCtx,
+	) -> Result<(), String> {
 		// 1. Find constructor FunctionPlan (explicit or synthesized at cls.span)
 		let mut ctor_plan_idx = self.fn_span_to_plan.get(&(cls.span.start, cls.span.end)).copied();
 		for elem in &cls.body.body {
@@ -15495,6 +15527,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
 			ctx.cb.end();
+		}
+
+		// For ClassDeclaration / export default class, bind the outer identifier
+		// before evaluating static fields and static {} blocks so `static { S({ type: C }) }`
+		// observes `C` (and `C.prototype`) rather than `undefined`.
+		if bind_outer
+			&& cls_lex.is_none()
+			&& let Some(id) = &cls.id
+		{
+			self.emit_store_var(id.name.as_str(), l_ctor, ctx);
 		}
 
 		// Attach methods & fields

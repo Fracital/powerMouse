@@ -1082,6 +1082,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(str_super_k)
 				.call(self.fn_str_eq)
 				.op(OP_I32_EQZ)
+				.op(OP_I32_AND);
+			Self::emit_is_hidden_or_sym_key(&mut cb, l_kptr);
+			cb.op(OP_I32_EQZ)
 				.op(OP_I32_AND)
 				.local_get(l_ep)
 				.i32_load(4)
@@ -1219,6 +1222,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(str_super_k)
 				.call(self.fn_str_eq)
 				.op(OP_I32_EQZ)
+				.op(OP_I32_AND);
+			Self::emit_is_hidden_or_sym_key(&mut cb, l_kptr);
+			cb.op(OP_I32_EQZ)
 				.op(OP_I32_AND)
 				.local_get(l_ep)
 				.i32_load(4)
@@ -7177,8 +7183,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(str_super_k)
 				.call(self.fn_str_eq)
 				.op(OP_I32_EQZ)
-				.op(OP_I32_AND)
-				.if_(T_VOID);
+				.op(OP_I32_AND);
+			Self::emit_is_hidden_or_sym_key(&mut cb, l_kptr);
+			cb.op(OP_I32_EQZ).op(OP_I32_AND).if_(T_VOID);
 			cb.local_get(0)
 				.local_get(l_kptr)
 				.call(self.fn_obj_get)
@@ -9646,7 +9653,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 		// 35: Number(a0?)
 		{
+			let str_prim = self.intern_string("\x01prim");
 			let mut cb = CodeBuilder::new(8);
+			let l_nval = cb.add_local(T_I64);
 			cb.local_get(1).op(OP_I32_EQZ).if_(T_I64);
 			cb.f64_const(0.0).op(OP_I64_REINTERPRET_F64);
 			cb.else_();
@@ -9654,6 +9663,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_to_f64)
 				.op(OP_I64_REINTERPRET_F64);
 			cb.end();
+			cb.local_set(l_nval);
+			cb.i32_const(crate::compiler::HDR_NEW_TARGET)
+				.i64_load(0)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			let l_inst = cb.add_local(T_I64);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_tee(l_inst);
+			cb.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_inst)
+				.i32_const(str_prim as i32)
+				.local_get(l_nval)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_inst).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.local_get(l_nval);
 			out.push(self.add_func(sig, cb.encode_body()));
 		}
 		// 36: Date constructor(a0..a5)
