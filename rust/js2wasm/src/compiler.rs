@@ -11945,13 +11945,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.copied();
 				let prev_lex = ctx.cur_lex_scope;
 				let prev_env = ctx.l_env;
+				let l_blk_mark = if blk_lex.is_some() && ctx.l_arena_mark.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				if let Some(s_id) = blk_lex {
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_blk_env = ctx.cb.add_local(T_I32);
+					let env_fn = if l_blk_mark.is_some() {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(prev_env)
 						.i32_const(slot_count)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_blk_env);
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_blk_env;
@@ -11961,6 +11973,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
+				if let Some(m) = l_blk_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 				Ok(())
 			}
 			Statement::VariableDeclaration(decl) => self.emit_var_decl(decl, ctx),
@@ -12099,13 +12114,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.copied();
 				let prev_lex = ctx.cur_lex_scope;
 				let prev_env = ctx.l_env;
+				let use_arena = ctx.l_arena_mark.is_some();
+				let l_loop_mark = if use_arena && (loop_lex.is_some() || body_lex.is_some()) {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				let head_slots: Vec<u32> = if let Some(s_id) = loop_lex {
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_iter_env = ctx.cb.add_local(T_I32);
+					let env_fn = if use_arena {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(prev_env)
 						.i32_const(slot_count)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_iter_env);
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_iter_env;
@@ -12150,13 +12178,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				});
 				let head_lex_ctx = ctx.cur_lex_scope;
 				let head_env_ctx = ctx.l_env;
+				let l_body_mark = if use_arena && body_lex.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				if let Some(b_id) = body_lex {
 					let b_slots = self.lex_scopes[b_id].slots.len() as i32;
 					let l_body_env = ctx.cb.add_local(T_I32);
+					let env_fn = if use_arena {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(head_env_ctx)
 						.i32_const(b_slots)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_body_env);
 					ctx.cur_lex_scope = Some(b_id);
 					ctx.l_env = l_body_env;
@@ -12169,7 +12209,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth -= 1;
 				ctx.cb.end();
 
-				if let Some(s_id) = loop_lex {
+				if let Some(m) = l_body_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
+
+				if let Some(s_id) = loop_lex
+					&& !use_arena
+				{
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_next_env = ctx.cb.add_local(T_I32);
 					ctx.cb
@@ -12197,6 +12243,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.end().end();
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
+				if let Some(m) = l_loop_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 				Ok(())
 			}
 			Statement::BreakStatement(bs) => {
@@ -12249,6 +12298,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_set(l_len);
 				ctx.cb.i32_const(0).local_set(l_idx);
 
+				let use_arena = ctx.l_arena_mark.is_some();
+				let l_loop_mark = if use_arena && loop_lex.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				let break_depth = ctx.block_depth;
 				let loop_depth = ctx.block_depth + 1;
 				let continue_depth = ctx.block_depth + 2;
@@ -12261,13 +12318,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_GE_S)
 					.br_if(ctx.block_depth - break_depth - 1);
 
+				let l_iter_mark = if use_arena && loop_lex.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				if let Some(s_id) = loop_lex {
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_iter_env = ctx.cb.add_local(T_I32);
+					let env_fn = if use_arena {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(prev_env)
 						.i32_const(slot_count)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_iter_env);
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_iter_env;
@@ -12305,6 +12374,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
+				if let Some(m) = l_iter_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 
 				ctx.cb
 					.local_get(l_idx)
@@ -12314,6 +12386,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.br(ctx.block_depth - loop_depth - 1);
 				ctx.block_depth -= 2;
 				ctx.cb.end().end();
+				if let Some(m) = l_loop_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 				Ok(())
 			}
 			Statement::ForInStatement(fi) => {
@@ -12356,6 +12431,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_set(l_cnt);
 				ctx.cb.i32_const(0).local_set(l_idx);
 
+				let use_arena = ctx.l_arena_mark.is_some();
+				let l_loop_mark = if use_arena && loop_lex.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				let break_depth = ctx.block_depth;
 				let loop_depth = ctx.block_depth + 1;
 				let continue_depth = ctx.block_depth + 2;
@@ -12367,13 +12450,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_GE_U)
 					.br_if(ctx.block_depth - break_depth - 1);
 
+				let l_iter_mark = if use_arena && loop_lex.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				if let Some(s_id) = loop_lex {
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_iter_env = ctx.cb.add_local(T_I32);
+					let env_fn = if use_arena {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(prev_env)
 						.i32_const(slot_count)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_iter_env);
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_iter_env;
@@ -12411,6 +12506,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
+				if let Some(m) = l_iter_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 
 				ctx.cb
 					.local_get(l_idx)
@@ -12420,6 +12518,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.br(ctx.block_depth - loop_depth - 1);
 				ctx.block_depth -= 2;
 				ctx.cb.end().end();
+				if let Some(m) = l_loop_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 				ctx.block_depth -= 1;
 				ctx.cb.end();
 				Ok(())
@@ -12468,6 +12569,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i32_const(1)
 					.op(OP_I32_ADD)
 					.i32_store(0);
+				let try_blk_lex = self
+					.loop_span_to_lex
+					.get(&(tr.block.span.start, tr.block.span.end))
+					.copied();
+				let l_try_mark = if try_blk_lex.is_some() && ctx.l_arena_mark.is_some() {
+					let m = ctx.cb.add_local(T_I32);
+					ctx.cb.call(self.fn_stack_mark).local_set(m);
+					Some(m)
+				} else {
+					None
+				};
 				ctx.cb.block(T_VOID);
 				ctx.block_depth += 1;
 				ctx.try_stack.push(TryFrame {
@@ -12477,19 +12589,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					l_pending_ret,
 					loop_len_at_entry,
 				});
-				let try_blk_lex = self
-					.loop_span_to_lex
-					.get(&(tr.block.span.start, tr.block.span.end))
-					.copied();
 				let prev_try_lex = ctx.cur_lex_scope;
 				let prev_try_env = ctx.l_env;
 				if let Some(s_id) = try_blk_lex {
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_try_env = ctx.cb.add_local(T_I32);
+					let env_fn = if l_try_mark.is_some() {
+						self.fn_new_env_arena
+					} else {
+						self.fn_new_env
+					};
 					ctx.cb
 						.local_get(prev_try_env)
 						.i32_const(slot_count)
-						.call(self.fn_new_env)
+						.call(env_fn)
 						.local_set(l_try_env);
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_try_env;
@@ -12506,6 +12619,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.try_stack.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
+				if let Some(m) = l_try_mark {
+					ctx.cb.local_get(m).call(self.fn_stack_reset);
+				}
 				ctx.cb
 					.i32_const(HDR_EXC_DEPTH)
 					.i32_const(HDR_EXC_DEPTH)
@@ -12529,13 +12645,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.copied();
 					let prev_lex = ctx.cur_lex_scope;
 					let prev_env = ctx.l_env;
+					let l_catch_mark = if catch_lex.is_some() && ctx.l_arena_mark.is_some() {
+						let m = ctx.cb.add_local(T_I32);
+						ctx.cb.call(self.fn_stack_mark).local_set(m);
+						Some(m)
+					} else {
+						None
+					};
 					if let Some(s_id) = catch_lex {
 						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 						let l_catch_env = ctx.cb.add_local(T_I32);
+						let env_fn = if l_catch_mark.is_some() {
+							self.fn_new_env_arena
+						} else {
+							self.fn_new_env
+						};
 						ctx.cb
 							.local_get(prev_env)
 							.i32_const(slot_count)
-							.call(self.fn_new_env)
+							.call(env_fn)
 							.local_set(l_catch_env);
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_catch_env;
@@ -12590,6 +12718,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					ctx.cur_lex_scope = prev_lex;
 					ctx.l_env = prev_env;
+					if let Some(m) = l_catch_mark {
+						ctx.cb.local_get(m).call(self.fn_stack_reset);
+					}
 					ctx.block_depth -= 1;
 					ctx.cb.end();
 				}
@@ -12626,13 +12757,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.copied();
 					let prev_fin_lex = ctx.cur_lex_scope;
 					let prev_fin_env = ctx.l_env;
+					let l_fin_mark = if fin_blk_lex.is_some() && ctx.l_arena_mark.is_some() {
+						let m = ctx.cb.add_local(T_I32);
+						ctx.cb.call(self.fn_stack_mark).local_set(m);
+						Some(m)
+					} else {
+						None
+					};
 					if let Some(s_id) = fin_blk_lex {
 						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 						let l_fin_env = ctx.cb.add_local(T_I32);
+						let env_fn = if l_fin_mark.is_some() {
+							self.fn_new_env_arena
+						} else {
+							self.fn_new_env
+						};
 						ctx.cb
 							.local_get(prev_fin_env)
 							.i32_const(slot_count)
-							.call(self.fn_new_env)
+							.call(env_fn)
 							.local_set(l_fin_env);
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_fin_env;
@@ -12649,6 +12792,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					ctx.cur_lex_scope = prev_fin_lex;
 					ctx.l_env = prev_fin_env;
+					if let Some(m) = l_fin_mark {
+						ctx.cb.local_get(m).call(self.fn_stack_reset);
+					}
 					ctx.cb
 						.i32_const(HDR_EXC_ACTIVE)
 						.i32_load(0)

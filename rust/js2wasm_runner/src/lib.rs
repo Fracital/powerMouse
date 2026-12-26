@@ -8238,4 +8238,113 @@ mod tests {
 			vec!["after1=function|after2=function|afterQ1=function|afterQ2=function|vals=ok1:1,ok2:0,30,7"]
 		);
 	}
+
+	#[test]
+	fn super_method_spread_and_overflow_args() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. YouTube M3.publish exact pattern:
+				//    for (b = [b]; b.length;) c = super.publish(a, ...b.shift())
+				class BasePub {
+					constructor(tag) {
+						this.tag = tag;
+						this.received = [];
+					}
+					publish(a, ...rest) {
+						this.received.push([this.tag, a, ...rest]);
+						return this.tag + ":" + a + ":" + rest.join(",");
+					}
+				}
+				class SubPub extends BasePub {
+					constructor(tag) {
+						super(tag);
+						this.iters = 0;
+					}
+					publish(a, ...b) {
+						let c;
+						for (b = [b]; b.length;) {
+							this.iters++;
+							if (this.iters > 5) throw new Error("infinite loop in super.publish");
+							c = super.publish(a, ...b.shift());
+						}
+						return c;
+					}
+				}
+				const pub = new SubPub("yt");
+				const pubRet = pub.publish("ev", "x", 2, true);
+				if (pub.iters !== 1) throw new Error("expected 1 iter, got " + pub.iters);
+				if (pubRet !== "yt:ev:x,2,true") throw new Error("bad pubRet=" + pubRet);
+				if (pub.received.length !== 1 || pub.received[0].join("|") !== "yt|ev|x|2|true") {
+					throw new Error("bad received=" + JSON.stringify(pub.received));
+				}
+
+				// 2. super.method(a, ...rest) for total lengths 0, 1, 6, 7, 15, 40
+				//    plus non-Array iterable spread (Set) and non-spread overflow (8 args)
+				class BaseMethod {
+					constructor(id) {
+						this.id = id;
+					}
+					method(...args) {
+						return { self: this.id, args };
+					}
+				}
+				class SubMethod extends BaseMethod {
+					callSpreadZero(empty) {
+						return super.method(...empty);
+					}
+					callSpread(a, rest) {
+						return super.method(a, ...rest);
+					}
+					callNonSpread8() {
+						return super.method(1, 2, 3, 4, 5, 6, 7, 8);
+					}
+				}
+				const sm = new SubMethod("inst");
+				const lens = [0, 1, 6, 7, 15, 40];
+				const summary = [];
+				for (const n of lens) {
+					let res;
+					if (n === 0) {
+						res = sm.callSpreadZero([]);
+					} else {
+						const rest = Array.from({ length: n - 1 }, (_, i) => i + 1);
+						res = sm.callSpread(0, rest);
+					}
+					if (res.self !== "inst") throw new Error("lost this for n=" + n);
+					if (res.args.length !== n) {
+						throw new Error("len mismatch for n=" + n + ": got " + res.args.length);
+					}
+					for (let i = 0; i < n; i++) {
+						if (res.args[i] !== i) {
+							throw new Error("arg mismatch for n=" + n + " at " + i + ": " + res.args[i]);
+						}
+					}
+					summary.push(n + ":" + res.args.length);
+				}
+
+				// General iterable spread via fn_to_iter_array_ext (Set)
+				const setRes = sm.callSpread(0, new Set([1, 2, 3, 4, 5, 6, 7]));
+				if (setRes.self !== "inst" || setRes.args.join(",") !== "0,1,2,3,4,5,6,7") {
+					throw new Error("set spread failed: " + JSON.stringify(setRes));
+				}
+
+				// Non-spread overflow: super.method(1,2,3,4,5,6,7,8)
+				const ovfRes = sm.callNonSpread8();
+				if (ovfRes.self !== "inst" || ovfRes.args.join(",") !== "1,2,3,4,5,6,7,8") {
+					throw new Error("non-spread 8 failed: " + JSON.stringify(ovfRes));
+				}
+
+				console.log(pubRet + "|" + pub.iters + "|" + summary.join(",") + "|" + setRes.args.length + "|" + ovfRes.args.join(","));
+				"#,
+				"super_method_spread.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["yt:ev:x,2,true|1|0:0,1:1,6:6,7:7,15:15,40:40|8|1,2,3,4,5,6,7,8"]
+		);
+	}
 }
