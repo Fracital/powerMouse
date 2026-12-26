@@ -6596,9 +6596,20 @@ async function switchRemoteMode(enable) {
 		}
 
 		REMOTE_MODE = next;
-		try {
-			UI_STORAGE.setItem(REMOTE_MODE_KEY, next ? '1' : '0');
-		} catch {}
+		const persisted = safeStorageSet(
+			UI_STORAGE,
+			REMOTE_MODE_KEY,
+			next ? '1' : '0',
+		);
+		if (persisted && !OFFLINE) {
+			setStatus(
+				next
+					? 'Reloading into Remote mode...'
+					: 'Reloading out of Remote mode...',
+			);
+			location.reload();
+			return;
+		}
 		ISOLATED =
 			!JUST_CALL &&
 			REMOTE_ISOLATION &&
