@@ -605,19 +605,32 @@ export default class AccessModule extends Module<Client> {
 				}
 			return isWindowObject(value);
 		};
+		// Plain objects (`Object.prototype` as direct prototype) can never be a
+		// same-origin Window (`Window.prototype`), cross-origin WindowProxy
+		// (`null` per HTML CrossOriginGetPrototypeOf), Document, or DOM node.
+		// Checked before the cross-realm C++ `lenient` getter in hot loops.
+		const ObjectPrototype = Object.prototype;
+		const isPlainObject = (target: object): boolean => {
+			try {
+				return Reflect.getPrototypeOf(target) === ObjectPrototype;
+			} catch {
+				return false;
+			}
+		};
 		/**
 		 * Whether `target`, the receiver of a computed access, is no window
 		 * (so it is no window `live` knows, and nothing restrictForeign
-		 * changes): a function, an array, a typed array are none (a window
-		 * is an object, not callable, and no array), anything else by the
-		 * brand check
+		 * changes): a function, an array, a typed array, or a plain object are
+		 * none (a window is an object, not callable, and no array), anything
+		 * else by the brand check
 		 */
 		const noWindow = (target: object): boolean => {
 			if (
 				target === seenReceiver ||
 				target === seenReceiverBefore ||
 				typeof target === 'function' ||
-				indexed(target)
+				indexed(target) ||
+				isPlainObject(target)
 			)
 				return true;
 			if (!brandless(target)) return false;
@@ -630,7 +643,8 @@ export default class AccessModule extends Module<Client> {
 		 * Whether `got`, the value of a computed read, is handed to the page
 		 * as it is by `get` past its names (restrictForeign changes only a
 		 * window): anything that is no object is (a function, an array, a
-		 * typed array as well), anything else by the brand check
+		 * typed array, or a plain object as well), anything else by the brand
+		 * check
 		 */
 		const plain = (got: unknown): boolean => {
 			if (
@@ -639,7 +653,8 @@ export default class AccessModule extends Module<Client> {
 				got === seenValue ||
 				got === seenValueBefore ||
 				indexed(got) ||
-				!moduleClient.restrictForeign
+				!moduleClient.restrictForeign ||
+				isPlainObject(got)
 			)
 				return true;
 			if (brandless(got)) {

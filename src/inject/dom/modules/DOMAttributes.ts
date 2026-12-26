@@ -557,23 +557,28 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 
 		// inline event handler attributes are scripts too: `onclick="top.x()"`
 		// would reach the real top. Every `on*` the platform knows about, from
-		// the prototypes that carry them; one hook watches them all
-		const handlerNames = new Set<string>();
+		// the prototypes that carry them; collected once on top and shared with
+		// child frames so each iframe skips scanning 7 DOM prototypes at boot
 		const g = realm;
-		const eachOwner = (owners: object[]) => {
-			for (const owner of owners)
-				for (const name of Object.getOwnPropertyNames(owner))
-					if (/^on[a-z]+$/.test(name)) handlerNames.add(name);
-		};
-		eachOwner([
-			g,
-			g.Document.prototype,
-			g.HTMLElement.prototype,
-			g.SVGElement.prototype,
-			g.Element.prototype,
-			g.HTMLMediaElement.prototype,
-			g.HTMLBodyElement.prototype,
-		]);
+		const setHas = Set.prototype.has;
+		const handlerNames = moduleClient.handlerNames(() => {
+			const built = new Set<string>();
+			const eachOwner = (owners: object[]) => {
+				for (const owner of owners)
+					for (const name of Object.getOwnPropertyNames(owner))
+						if (/^on[a-z]+$/.test(name)) built.add(name);
+			};
+			eachOwner([
+				g,
+				g.Document.prototype,
+				g.HTMLElement.prototype,
+				g.SVGElement.prototype,
+				g.Element.prototype,
+				g.HTMLMediaElement.prototype,
+				g.HTMLBodyElement.prototype,
+			]);
+			return built;
+		});
 		// An interface may carry handlers of its own (an SVG animation's
 		// onbegin, onend and onrepeat, a video's picture-in-picture ones, the
 		// permission elements'), and a name the hooks did not know ran its
@@ -587,7 +592,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		const createElementNS = g.Document.prototype.createElementNS;
 		const ownHandlers = new LazyMap<string, boolean>();
 		const isHandler = (element: Element, name: string): boolean => {
-			if (handlerNames.has(name)) return true;
+			if (Reflect.apply(setHas, handlerNames, [name])) return true;
 			const namespace = element.namespaceURI;
 			const localName = element.localName;
 			if (localName.includes('-')) return false;

@@ -1098,6 +1098,25 @@ export default class DocumentClient extends Client {
 		data: unknown,
 		transfer?: unknown,
 	) => void;
+	/**
+	 * Inline event handler attribute names (`on*`) collected once on the top
+	 * document's pristine prototypes and reused by its frames so each iframe
+	 * skips scanning 7 DOM prototypes at boot.
+	 * @internal
+	 */
+	sharedHandlerNames: Set<string> | null = null;
+	/** returns the top document's cached `on*` handler set, or builds and caches it */
+	handlerNames(build: () => Set<string>): Set<string> {
+		const top = this.#topClient();
+		if (top !== this)
+			try {
+				const shared = top.sharedHandlerNames;
+				if (shared) return shared;
+			} catch (error) {
+				// cross-origin or detached top
+			}
+		return (this.sharedHandlerNames ??= build());
+	}
 	/** the client of the proxied top this document is under (topClientOf) */
 	#topClient(): DocumentClient {
 		return topClientOf(this, this.names.client);

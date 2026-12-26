@@ -3852,22 +3852,58 @@ export class StompController extends EventTarget {
 						),
 					);
 					if (!response.ok) throw new Error(`HTTP ${response.status}`);
-					const bytes = await response.arrayBuffer();
+					const canStream =
+						typeof WebAssembly === 'object' &&
+						typeof WebAssembly.compileStreaming === 'function' &&
+						typeof response.clone === 'function';
 					if (name === 'blocker') {
-						if (!this.#blockerHeld)
-							void compileModule(bytes).then(
-								(module) => {
-									this.#blockerHeld = module;
-									this.#rewriteWorkers?.warmBlocker(module);
-								},
-								() => {},
-							);
-					} else if (compile) {
-						compiled[name] = await compileModule(bytes);
+						if (!this.#blockerHeld && canStream) {
+							const streamCopy = response.clone();
+							const bytesPromise = response.arrayBuffer();
+							void WebAssembly.compileStreaming(streamCopy)
+								.catch(() => bytesPromise.then((b) => compileModule(b)))
+								.then(
+									(module) => {
+										this.#blockerHeld = module;
+										this.#rewriteWorkers?.warmBlocker(module);
+									},
+									() => {},
+								);
+							loaded[name] = await bytesPromise;
+						} else {
+							const bytes = await response.arrayBuffer();
+							if (!this.#blockerHeld)
+								void compileModule(bytes).then(
+									(module) => {
+										this.#blockerHeld = module;
+										this.#rewriteWorkers?.warmBlocker(module);
+									},
+									() => {},
+								);
+							loaded[name] = bytes;
+						}
+					} else if (compile && canStream) {
+						const streamCopy = response.clone();
+						const bytesPromise = response.arrayBuffer();
+						const [module, bytes] = await Promise.all([
+							WebAssembly.compileStreaming(streamCopy).catch(() =>
+								bytesPromise.then((b) => compileModule(b)),
+							),
+							bytesPromise,
+						]);
+						compiled[name] = module;
 						if (name === 'core')
 							publishCore(this.config.names?.client, compiled[name]);
+						loaded[name] = bytes;
+					} else {
+						const bytes = await response.arrayBuffer();
+						if (compile) {
+							compiled[name] = await compileModule(bytes);
+							if (name === 'core')
+								publishCore(this.config.names?.client, compiled[name]);
+						}
+						loaded[name] = bytes;
 					}
-					loaded[name] = bytes;
 				} catch (error) {
 					if (this.#closed) return;
 					this.#moduleFailures[name] = error;
