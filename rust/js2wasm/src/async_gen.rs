@@ -265,6 +265,7 @@ struct BasicBlock<'a> {
 	term: Terminator<'a>,
 	catch_target: Option<StateId>,
 	finally_target: Option<StateId>,
+	coro_renames: Vec<(String, String)>,
 }
 
 enum StateOp<'a> {
@@ -386,7 +387,7 @@ struct CfgTryTargets {
 	finally_bb: Option<StateId>,
 }
 
-struct CfgBuilder<'a> {
+struct CfgBuilder<'a, 'b> {
 	blocks: Vec<BasicBlock<'a>>,
 	cur_bb: StateId,
 	temp_count: u32,
@@ -394,10 +395,16 @@ struct CfgBuilder<'a> {
 	is_generator: bool,
 	loops: Vec<CfgLoopTargets>,
 	trys: Vec<CfgTryTargets>,
+	coro_loop_renames: &'b HashMap<(u32, u32), Vec<(String, String)>>,
+	active_renames: Vec<(String, String)>,
 }
 
-impl<'a> CfgBuilder<'a> {
-	fn new(is_async: bool, is_generator: bool) -> Self {
+impl<'a, 'b> CfgBuilder<'a, 'b> {
+	fn new(
+		is_async: bool,
+		is_generator: bool,
+		coro_loop_renames: &'b HashMap<(u32, u32), Vec<(String, String)>>,
+	) -> Self {
 		let mut b = Self {
 			blocks: Vec::new(),
 			cur_bb: 0,
@@ -406,9 +413,23 @@ impl<'a> CfgBuilder<'a> {
 			is_generator,
 			loops: Vec::new(),
 			trys: Vec::new(),
+			coro_loop_renames,
+			active_renames: Vec::new(),
 		};
 		b.cur_bb = b.new_block();
 		b
+	}
+
+	fn push_loop_renames(&mut self, span: (u32, u32)) -> usize {
+		let prev_len = self.active_renames.len();
+		if let Some(renames) = self.coro_loop_renames.get(&span) {
+			self.active_renames.extend(renames.iter().cloned());
+		}
+		prev_len
+	}
+
+	fn pop_loop_renames(&mut self, prev_len: usize) {
+		self.active_renames.truncate(prev_len);
 	}
 
 	fn active_catch(&self) -> Option<StateId> {
@@ -426,6 +447,7 @@ impl<'a> CfgBuilder<'a> {
 			term: Terminator::Return(None),
 			catch_target: self.active_catch(),
 			finally_target: self.active_finally(),
+			coro_renames: self.active_renames.clone(),
 		});
 		id
 	}
@@ -448,6 +470,7 @@ impl<'a> CfgBuilder<'a> {
 		self.cur_bb = bb;
 		self.blocks[bb as usize].catch_target = self.active_catch();
 		self.blocks[bb as usize].finally_target = self.active_finally();
+		self.blocks[bb as usize].coro_renames = self.active_renames.clone();
 	}
 
 	fn lower_stmts(&mut self, stmts: &'a [Statement<'a>]) {
@@ -585,6 +608,18 @@ impl<'a> CfgBuilder<'a> {
 				self.switch_to(after_bb);
 			}
 			Statement::ForStatement(f) => {
+				let prev_renames_len = if self
+					.coro_loop_renames
+					.contains_key(&(f.span.start, f.span.end))
+				{
+					let init_bb = self.new_block();
+					self.set_term(Terminator::Jump(init_bb));
+					let prev = self.push_loop_renames((f.span.start, f.span.end));
+					self.switch_to(init_bb);
+					Some(prev)
+				} else {
+					None
+				};
 				if let Some(init) = &f.init {
 					match init {
 						ForStatementInit::VariableDeclaration(v) => {
@@ -639,6 +674,9 @@ impl<'a> CfgBuilder<'a> {
 				}
 				self.set_term(Terminator::Jump(test_bb));
 
+				if let Some(prev) = prev_renames_len {
+					self.pop_loop_renames(prev);
+				}
 				self.switch_to(after_bb);
 			}
 			Statement::ForOfStatement(fo) => {
@@ -685,6 +723,7 @@ impl<'a> CfgBuilder<'a> {
 					more_bb: body_bb,
 				});
 
+				let prev_renames_len = self.push_loop_renames((fo.span.start, fo.span.end));
 				self.switch_to(body_bb);
 				self.push_op(StateOp::GetPropValue {
 					obj_temp: res_t,
@@ -701,6 +740,7 @@ impl<'a> CfgBuilder<'a> {
 				self.lower_stmt(&fo.body);
 				self.loops.pop();
 				self.set_term(Terminator::Jump(head_bb));
+				self.pop_loop_renames(prev_renames_len);
 
 				self.switch_to(after_bb);
 			}
@@ -1821,7 +1861,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let body_ref = self.fn_bodies_ast[plan_idx];
 
 		// 1. Build flat CFG of BasicBlocks
-		let mut cfg = CfgBuilder::new(is_async, is_generator);
+		let coro_loop_renames = self.coro_loop_renames.clone();
+		let mut cfg = CfgBuilder::new(is_async, is_generator, &coro_loop_renames);
 		match body_ref {
 			FnBodyRef::Expr(expr) => {
 				let v = cfg.lower_expr_to_temp(expr);
@@ -2042,6 +2083,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				l_coro_frame: None,
 				coro_exit: None,
 				temp_overrides: HashMap::new(),
+				coro_renames: Vec::new(),
 			};
 			let l_arg = ctx.cb.add_local(T_I64);
 			for (i, item) in params.items.iter().enumerate() {
@@ -2233,7 +2275,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	fn emit_coro_step_fn(
 		&mut self,
 		plan_idx: usize,
-		cfg: &CfgBuilder<'a>,
+		cfg: &CfgBuilder<'a, '_>,
 	) -> Result<Vec<u8>, String> {
 		let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
 		let l_frame: u32 = 0; // param 0 is frame_ptr
@@ -2292,6 +2334,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			l_coro_frame: Some(l_frame),
 			coro_exit: None,
 			temp_overrides: HashMap::new(),
+			coro_renames: Vec::new(),
 		};
 
 		// Outer dispatch loop:
@@ -2325,6 +2368,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			ctx.block_depth += 1;
+			ctx.coro_renames = bb.coro_renames.clone();
 
 			for op in &bb.ops {
 				self.emit_state_op(

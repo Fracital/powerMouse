@@ -130,6 +130,10 @@ const HDR_OBJ_MATH: i32 = 896;
 pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
 pub(crate) const HDR_NEW_FLAG: i32 = 980;
 const HDR_FREE_HEAD_HUGE: i32 = 984;
+/// First walkable heap block (initial heap top, written once by the header segment).
+#[allow(dead_code)]
+pub(crate) const HDR_HEAP_BASE: i32 = 1008;
+// Block size-word flag bits: bit0 INUSE, bit1 GC mark, bit2 GC pinned (sizes are 8-aligned).
 pub(crate) const HDR_NEW_TARGET: i32 = 992;
 // 1000..1003: HDR_REGEXP_LAST_MATCH (used by stdlib.rs for legacy RegExp.$1..$9)
 // 1004..1007: HDR_RE_TEST_CAPS (scratch captures buffer reused by stdlib.rs fn_re_test)
@@ -730,6 +734,7 @@ struct FunctionPlan {
 	is_static_method: bool,
 	self_name: Option<String>,
 	with_slots: Vec<(usize, String)>,
+	parent_coro_renames: Vec<(String, String)>,
 }
 
 struct LoopContext {
@@ -795,6 +800,7 @@ struct EmitCtx {
 	l_coro_frame: Option<u32>,
 	coro_exit: Option<CoroSyncExit>,
 	temp_overrides: HashMap<(u32, u32), u32>,
+	coro_renames: Vec<(String, String)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -945,6 +951,9 @@ pub(crate) struct Compiler<'s, 'a> {
 	lex_scopes: Vec<LexScope>,
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
 	for_body_span_to_lex: HashMap<(u32, u32), usize>,
+	pub(super) coro_loop_renames: HashMap<(u32, u32), Vec<(String, String)>>,
+	cur_coro_renames: Vec<(usize, String, String)>,
+	next_coro_rename_id: u32,
 	cur_collect_lex: Option<usize>,
 	cur_collect_with: Vec<(usize, String)>,
 	fn_bodies_ast: Vec<FnBodyRef<'a>>,
@@ -1098,6 +1107,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			lex_scopes: Vec::new(),
 			loop_span_to_lex: HashMap::new(),
 			for_body_span_to_lex: HashMap::new(),
+			coro_loop_renames: HashMap::new(),
+			cur_coro_renames: Vec::new(),
+			next_coro_rename_id: 0,
 			cur_collect_lex: None,
 			cur_collect_with: Vec::new(),
 			fn_bodies_ast: Vec::new(),
@@ -1222,6 +1234,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		} else {
 			None
 		};
+		let parent_coro_renames = if let Some(p) = parent {
+			self.cur_coro_renames
+				.iter()
+				.filter(|(owner, _, _)| *owner == p)
+				.map(|(_, orig, hidden)| (orig.clone(), hidden.clone()))
+				.collect()
+		} else {
+			Vec::new()
+		};
 		let is_strict = parent.is_some_and(|p| self.plans[p].is_strict);
 		self.plans.push(FunctionPlan {
 			table_idx,
@@ -1252,6 +1273,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			is_static_method: false,
 			self_name: None,
 			with_slots: self.cur_collect_with.clone(),
+			parent_coro_renames,
 		});
 		self.fn_bodies_ast.push(body_ref);
 		self.fn_params_ast.push(None);
@@ -1269,6 +1291,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let idx = slots.len() as u32;
 		slots.insert(name.to_owned(), idx);
 		idx
+	}
+
+	fn alloc_coro_loop_renames(
+		&mut self,
+		plan_idx: usize,
+		span: Span,
+		head_names: &[String],
+	) -> usize {
+		let prev_len = self.cur_coro_renames.len();
+		let mut renames: Vec<(String, String)> = Vec::new();
+		for name in head_names {
+			if renames.iter().any(|(orig, _)| orig == name) {
+				continue;
+			}
+			let shadows_local = self.plans[plan_idx].slots.contains_key(name)
+				|| self
+					.cur_coro_renames
+					.iter()
+					.any(|(p, orig, _)| *p == plan_idx && orig == name);
+			if shadows_local {
+				let id = self.next_coro_rename_id;
+				self.next_coro_rename_id += 1;
+				let hidden = format!("\x01c{}_{}", id, name);
+				self.ensure_slot(plan_idx, &hidden);
+				renames.push((name.clone(), hidden.clone()));
+				self.cur_coro_renames
+					.push((plan_idx, name.clone(), hidden));
+			}
+		}
+		if !renames.is_empty() {
+			self.coro_loop_renames
+				.insert((span.start, span.end), renames);
+		}
+		prev_len
 	}
 
 	fn alloc_lex_scope(&mut self, head_names: &[String], body_names: &[String]) -> usize {
@@ -1464,6 +1520,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				_ => false,
 			},
 			Expression::TemplateLiteral(t) => t.expressions.iter().any(Self::expr_has_closure),
+			Expression::TaggedTemplateExpression(t) => {
+				Self::expr_has_closure(&t.tag)
+					|| t.quasi.expressions.iter().any(Self::expr_has_closure)
+			}
 			_ => false,
 		}
 	}
@@ -1588,7 +1648,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.resolve_lex_only(self.cur_collect_lex, id.name.as_str())
 						.is_none()
 				{
-					self.ensure_slot(plan_idx, id.name.as_str());
+					let slot_name = if is_lexical
+						&& let Some((_, _, hidden)) = self
+							.cur_coro_renames
+							.iter()
+							.rev()
+							.find(|(p, orig, _)| *p == plan_idx && orig == id.name.as_str())
+					{
+						hidden.clone()
+					} else {
+						id.name.as_str().to_owned()
+					};
+					self.ensure_slot(plan_idx, &slot_name);
 				}
 			}
 			BindingPattern::ObjectPattern(op) => {
@@ -1760,12 +1831,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.cur_collect_lex = Some(s_id);
 					}
 				}
+				let prev_coro_renames = if coro_flattened && !head_names.is_empty() {
+					Some(self.alloc_coro_loop_renames(plan_idx, fo.span, &head_names))
+				} else {
+					None
+				};
 				if let ForStatementLeft::VariableDeclaration(decl) = &fo.left {
 					for d in &decl.declarations {
 						self.collect_binding_pattern(&d.id, plan_idx, decl.kind.is_lexical());
 					}
 				}
 				self.collect_stmt(&fo.body, plan_idx);
+				if let Some(prev_len) = prev_coro_renames {
+					self.cur_coro_renames.truncate(prev_len);
+				}
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::ForInStatement(fi) => {
@@ -1926,6 +2005,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.insert((f.span.start, f.span.end), s_id);
 					self.cur_collect_lex = Some(s_id);
 				}
+				let prev_coro_renames = if coro_flattened && !head_names.is_empty() {
+					Some(self.alloc_coro_loop_renames(plan_idx, f.span, &head_names))
+				} else {
+					None
+				};
 				if let Some(init) = &f.init {
 					match init {
 						ForStatementInit::VariableDeclaration(decl) => {
@@ -1940,7 +2024,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 											.resolve_lex_only(self.cur_collect_lex, name)
 											.is_none())
 								{
-									self.ensure_slot(plan_idx, name);
+									let is_coro_renamed = decl.kind.is_lexical()
+										&& self
+											.cur_coro_renames
+											.iter()
+											.any(|(p, orig, _)| *p == plan_idx && orig == name);
+									if !is_coro_renamed {
+										self.ensure_slot(plan_idx, name);
+									}
 								}
 								if let Some(expr) = &d.init {
 									self.collect_expr(expr, plan_idx, var_name);
@@ -1969,6 +2060,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.cur_collect_lex = Some(b_id);
 				}
 				self.collect_stmt(&f.body, plan_idx);
+				if let Some(prev_len) = prev_coro_renames {
+					self.cur_coro_renames.truncate(prev_len);
+				}
 				self.cur_collect_lex = head_lex;
 				self.cur_collect_lex = prev_lex;
 			}
@@ -2252,6 +2346,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.collect_expr(e, plan_idx, None);
 				}
 			}
+			Expression::TaggedTemplateExpression(tt) => {
+				self.collect_expr(&tt.tag, plan_idx, None);
+				for e in &tt.quasi.expressions {
+					self.collect_expr(e, plan_idx, None);
+				}
+			}
 			Expression::ClassExpression(cls) => {
 				self.collect_class(cls, plan_idx, true);
 			}
@@ -2495,10 +2595,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn resolve_var(&self, plan_idx: usize, name: &str) -> Option<(u32, u32)> {
+		self.resolve_var_with_renames(plan_idx, name, &[])
+	}
+
+	fn resolve_var_with_renames(
+		&self,
+		plan_idx: usize,
+		name: &str,
+		coro_renames: &[(String, String)],
+	) -> Option<(u32, u32)> {
 		let mut cur = Some(plan_idx);
 		let mut depth = 0u32;
+		let mut active_renames: &[(String, String)] = coro_renames;
 		while let Some(idx) = cur {
-			if let Some(&slot) = self.plans[idx].slots.get(name) {
+			let lookup_name = active_renames
+				.iter()
+				.rev()
+				.find(|(orig, _)| orig == name)
+				.map(|(_, hidden)| hidden.as_str())
+				.unwrap_or(name);
+			if let Some(&slot) = self.plans[idx].slots.get(lookup_name) {
 				return Some((depth, slot));
 			}
 			depth += 1;
@@ -2510,6 +2626,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				depth += 1;
 				lex = self.lex_scopes[s_id].parent_lex;
 			}
+			active_renames = &self.plans[idx].parent_coro_renames;
 			cur = self.plans[idx].parent;
 		}
 		None
@@ -2521,11 +2638,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		cur_lex: Option<usize>,
 		name: &str,
 	) -> Option<(u32, u32)> {
+		self.resolve_var_in_ctx_renames(plan_idx, cur_lex, name, &[])
+	}
+
+	fn resolve_var_in_ctx_renames(
+		&self,
+		plan_idx: usize,
+		cur_lex: Option<usize>,
+		name: &str,
+		coro_renames: &[(String, String)],
+	) -> Option<(u32, u32)> {
 		if let Some(hit) = self.resolve_lex_only(cur_lex, name) {
 			return Some(hit);
 		}
 		let extra = self.lex_chain_depth(cur_lex);
-		self.resolve_var(plan_idx, name)
+		self.resolve_var_with_renames(plan_idx, name, coro_renames)
 			.map(|(depth, slot)| (depth + extra, slot))
 	}
 
@@ -3812,6 +3939,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					Self::collect_direct_ident_refs_expr(e, out);
 				}
 			}
+			Expression::TaggedTemplateExpression(tt) => {
+				Self::collect_direct_ident_refs_expr(&tt.tag, out);
+				for e in &tt.quasi.expressions {
+					Self::collect_direct_ident_refs_expr(e, out);
+				}
+			}
 			Expression::AwaitExpression(aw) => {
 				Self::collect_direct_ident_refs_expr(&aw.argument, out);
 			}
@@ -4127,7 +4260,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			cb.local_get(l_size_flags)
-				.i32_const(-2)
+				.i32_const(-8)
 				.op(OP_I32_AND)
 				.local_tee(l_total);
 			cb.i32_const(16).op(OP_I32_SUB).local_set(l_payload);
@@ -4277,7 +4410,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(8)
 				.op(OP_I32_SUB)
 				.i32_load(0)
-				.i32_const(-2)
+				.i32_const(-8)
 				.op(OP_I32_AND)
 				.i32_const(16)
 				.op(OP_I32_SUB)
@@ -10840,6 +10973,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			l_coro_frame: None,
 			coro_exit: None,
 			temp_overrides: HashMap::new(),
+			coro_renames: Vec::new(),
 		};
 
 		// Bind default and destructured parameters in order so later defaults see earlier bindings.
@@ -11145,7 +11279,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_load_var_no_with(&mut self, name: &str, ctx: &mut EmitCtx) {
-		if let Some((depth, slot)) = self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, name) {
+		if let Some((depth, slot)) = self.resolve_var_in_ctx_renames(
+			ctx.plan_idx,
+			ctx.cur_lex_scope,
+			name,
+			&ctx.coro_renames,
+		) {
 			Self::emit_env_ptr(depth, ctx);
 			ctx.cb.i64_load(16 + slot * 8);
 			return;
@@ -11308,7 +11447,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_store_var_no_with(&mut self, name: &str, value_local: u32, ctx: &mut EmitCtx) {
-		if let Some((depth, slot)) = self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, name) {
+		if let Some((depth, slot)) = self.resolve_var_in_ctx_renames(
+			ctx.plan_idx,
+			ctx.cur_lex_scope,
+			name,
+			&ctx.coro_renames,
+		) {
 			Self::emit_env_ptr(depth, ctx);
 			ctx.cb.local_get(value_local).i64_store(16 + slot * 8);
 			// Top-level script bindings outside loops are published immediately to
@@ -19692,12 +19836,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		encode_section(&mut wasm_bytes, SEC_CODE, &code_payload);
 
 		// Section 11: Data
-		let mut header_bytes = Vec::with_capacity(20);
-		header_bytes.extend_from_slice(&initial_heap_top.to_le_bytes());
-		header_bytes.extend_from_slice(&0u32.to_le_bytes());
-		header_bytes.extend_from_slice(&0u32.to_le_bytes());
-		header_bytes.extend_from_slice(&0u32.to_le_bytes());
-		header_bytes.extend_from_slice(&0u32.to_le_bytes());
+		let mut header_bytes = vec![0u8; HDR_HEAP_BASE as usize + 4];
+		header_bytes[0..4].copy_from_slice(&initial_heap_top.to_le_bytes());
+		header_bytes[HDR_HEAP_BASE as usize..HDR_HEAP_BASE as usize + 4]
+			.copy_from_slice(&initial_heap_top.to_le_bytes());
 
 		let mut data_payload = Vec::new();
 		push_uleb128(&mut data_payload, 2);

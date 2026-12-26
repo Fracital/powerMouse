@@ -8,6 +8,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod coro;
+pub mod gc;
 pub mod interp;
 pub mod jit;
 pub mod runtime;
@@ -8240,6 +8241,86 @@ mod tests {
 	}
 
 	#[test]
+	fn tagged_template_nested_closures() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const tag = (s, ...v) => v;
+				const r = tag`a${() => tag`b${() => 42}`}c`;
+				console.log("res=" + (r[0]()[0]() === 42) + ":" + r[0]()[0]());
+				const outer = 10;
+				const mk = (x) => tag`x${() => tag`y${() => outer + x}`}`;
+				console.log("cap=" + mk(32)[0]()[0]());
+				"#,
+				"tagged_template_closures.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["res=true:42", "cap=42"]);
+	}
+
+	#[test]
+	fn async_for_let_shadows_outer_local() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const out = [];
+				const f1 = async () => {
+					let e = false;
+					for (let e of [() => Promise.resolve(true)]) {
+						if (!await e()) return 'FAIL';
+					}
+					return e;
+				};
+				const f2 = async (e) => {
+					for (let e of [1, 2]) {
+						await Promise.resolve(e);
+					}
+					return e;
+				};
+				const f3 = async () => {
+					let e = "outer";
+					let seen = [];
+					for (let e = 0; e < 2; e++) {
+						const cap = () => e;
+						await Promise.resolve();
+						seen.push(cap());
+					}
+					return e + ":" + seen.join(",");
+				};
+				const f4 = async () => {
+					let e = "root";
+					let trace = [];
+					for (let e of ["a", "b"]) {
+						for (let e of [1, 2]) {
+							trace.push(await Promise.resolve(e));
+						}
+						trace.push(await Promise.resolve(e));
+					}
+					return e + "|" + trace.join(",");
+				};
+				Promise.all([f1(), f2("param"), f3(), f4()]).then((vals) => {
+					out.push(vals.map((v) => typeof v + ":" + String(v)).join(" | "));
+				});
+				globalThis.dumpShadowLocal = () => {
+					console.log(out.join("\n"));
+				};
+				"#,
+				"async_for_let_shadow_local.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		let rc2 = sess.eval("dumpShadowLocal();", "dump.js").expect("dump");
+		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["boolean:false | string:param | string:outer:0,1 | string:root|1,2,a,1,2,b"]
+		);
+	}
+
+	#[test]
 	fn super_method_spread_and_overflow_args() {
 		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
 		let rc = sess
@@ -8652,6 +8733,204 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["true|true|false|true|true|true|false|false|a|aaac|true|true"]
+		);
+	}
+
+	#[test]
+	fn object_freeze_seal_prevent_extensions_per_object_flags() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function state(x) {
+					return [
+						Object.isExtensible(x),
+						Object.isSealed(x),
+						Object.isFrozen(x),
+					].join(",");
+				}
+				const oFresh = { a: 1 };
+				const oPrevEmpty = Object.preventExtensions({});
+				const oPrevNonEmpty = Object.preventExtensions({ a: 1 });
+				const oSealEmpty = Object.seal({});
+				const oSealNonEmpty = Object.seal({ a: 1 });
+				const oFrozen = Object.freeze({ a: 1 });
+				const oChild = Object.create(oFrozen);
+
+				// Indirect closure calls must match inline behavior
+				const fnFreeze = Object.freeze;
+				const fnSeal = Object.seal;
+				const fnPrev = Object.preventExtensions;
+				const fnIsF = Object.isFrozen;
+				const fnIsS = Object.isSealed;
+				const fnIsE = Object.isExtensible;
+				const oIndSeal = fnSeal({ x: 2 });
+				const oIndPrev = fnPrev({ x: 3 });
+				const oIndFreeze = fnFreeze({ x: 4 });
+
+				// Array, function, TypedArray per-object flags
+				const arr = Object.freeze([1, 2]);
+				const fn = Object.freeze(function () {});
+				const ta = Object.freeze(new Uint8Array(1));
+
+				// Hidden flag must not leak into enumeration or JSON
+				const keys = Object.keys(oFrozen).join(",");
+				const ownNames = Object.getOwnPropertyNames(oFrozen).join(",");
+				const ownSyms = Object.getOwnPropertySymbols(oFrozen).length;
+				const json = JSON.stringify(oFrozen);
+
+				// Reflect.isExtensible / Reflect.preventExtensions + Proxy traps
+				let trapLog = [];
+				const pt = { k: 1 };
+				const p = new Proxy(pt, {
+					isExtensible(t) {
+						trapLog.push("isExt");
+						return Reflect.isExtensible(t);
+					},
+					preventExtensions(t) {
+						trapLog.push("prevExt");
+						return Reflect.preventExtensions(t);
+					},
+				});
+				const pExtBefore = Reflect.isExtensible(p);
+				const pPrevOk = Reflect.preventExtensions(p);
+				const pExtAfter = Object.isExtensible(p);
+
+				console.log([
+					state(oFresh),
+					state(oPrevEmpty),
+					state(oPrevNonEmpty),
+					state(oSealEmpty),
+					state(oSealNonEmpty),
+					state(oFrozen),
+					state(oChild),
+					[fnIsE(oIndSeal), fnIsS(oIndSeal), fnIsF(oIndSeal)].join(","),
+					[fnIsE(oIndPrev), fnIsS(oIndPrev), fnIsF(oIndPrev)].join(","),
+					[fnIsE(oIndFreeze), fnIsS(oIndFreeze), fnIsF(oIndFreeze)].join(","),
+					state(arr),
+					state(fn),
+					state(ta),
+					keys + "/" + ownNames + "/" + ownSyms + "/" + json,
+					[pExtBefore, pPrevOk, pExtAfter, trapLog.join(",")].join(":"),
+				].join("|"));
+				"#,
+				"object_freeze_seal_prevent_extensions.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				"true,false,false|false,true,true|false,false,false|false,true,true|false,true,false|false,true,true|true,false,false|false,true,false|false,false,false|false,true,true|false,true,true|false,true,true|false,true,true|a/a/0/{\"a\":1}|true:true:false:isExt,prevExt,isExt"
+			]
+		);
+	}
+
+	#[test]
+	fn proxy_traps_and_reflect_parity() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const log = [];
+				// 1. deleteProperty trap + passthrough delete
+				const delTarget = { a: 1, b: 2 };
+				const delProxy = new Proxy(delTarget, {
+					deleteProperty(t, k) {
+						log.push("del:" + k);
+						if (k === "a") return false;
+						return Reflect.deleteProperty(t, k);
+					},
+				});
+				const d1 = delete delProxy.a;
+				const d2 = Reflect.deleteProperty(delProxy, "b");
+				const delPassTarget = { x: 10 };
+				const delPass = new Proxy(delPassTarget, {});
+				const d3 = delete delPass.x;
+
+				// 2. Reflect.has invokes Proxy has trap AND walks prototype chain
+				const hasProxy = new Proxy({ k: 1 }, {
+					has(t, k) {
+						log.push("has:" + k);
+						return k === "virtual" || Reflect.has(t, k);
+					},
+				});
+				const h1 = Reflect.has(hasProxy, "virtual");
+				const h2 = Reflect.has(hasProxy, "missing");
+				const protoObj = Object.create({ inherited: 123 });
+				const h3 = Reflect.has(protoObj, "inherited");
+
+				// 3. Reflect.apply (including >6 args and Proxy apply trap)
+				function sum8(a, b, c, d, e, f, g, h) {
+					return this.base + a + b + c + d + e + f + g + h;
+				}
+				const sumProxy = new Proxy(sum8, {
+					apply(t, thisArg, args) {
+						log.push("apply:" + args.length);
+						return Reflect.apply(t, thisArg, args);
+					},
+				});
+				const s1 = Reflect.apply(sumProxy, { base: 100 }, [1, 2, 3, 4, 5, 6, 7, 8]);
+
+				// 4. Reflect.construct invokes Proxy construct trap
+				class Box {
+					constructor(v) { this.v = v; }
+				}
+				const BoxProxy = new Proxy(Box, {
+					construct(t, args, nt) {
+						log.push("ctor:" + args[0]);
+						return Reflect.construct(t, [args[0] * 10], nt);
+					},
+				});
+				const b1 = Reflect.construct(BoxProxy, [7]);
+
+				// 5. defineProperty + setPrototypeOf traps
+				const dpTarget = {};
+				const dpProxy = new Proxy(dpTarget, {
+					defineProperty(t, k, d) {
+						log.push("def:" + k);
+						return Reflect.defineProperty(t, k, d);
+					},
+					setPrototypeOf(t, p) {
+						log.push("setProto");
+						return Reflect.setPrototypeOf(t, p);
+					},
+				});
+				Object.defineProperty(dpProxy, "p", { value: 99, enumerable: true });
+				const customProto = { tag: "P" };
+				Reflect.setPrototypeOf(dpProxy, customProto);
+
+				// 6. Object.values(proxy) and Object.getOwnPropertyNames(passthroughProxy) with non-enum
+				const vProxy = new Proxy({ a: 1, b: 2 }, {
+					ownKeys() { return ["b", "a"]; },
+					get(t, k) { return t[k] * 10; },
+				});
+				const vals = Object.values(vProxy).join(",");
+				const nonEnumTarget = { vis: 1 };
+				Object.defineProperty(nonEnumTarget, "hid", { value: 2, enumerable: false });
+				const nonEnumProxy = new Proxy(nonEnumTarget, {});
+				const ownNames = Object.getOwnPropertyNames(nonEnumProxy).join(",");
+
+				console.log([
+					[d1, d2, "a" in delTarget, "b" in delTarget, d3, "x" in delPassTarget].join(","),
+					[h1, h2, h3].join(","),
+					s1,
+					b1.v,
+					dpTarget.p + ":" + Object.getPrototypeOf(dpTarget).tag,
+					vals,
+					ownNames,
+					log.join(","),
+				].join("|"));
+				"#,
+				"proxy_traps_and_reflect_parity.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				"false,true,true,false,true,false|true,false,true|136|70|99:P|20,10|vis,hid|del:a,del:b,has:virtual,has:missing,apply:8,ctor:7,def:p,setProto"
+			]
 		);
 	}
 }

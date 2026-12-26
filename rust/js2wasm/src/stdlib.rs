@@ -7405,7 +7405,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				CW_OBJ_CREATE, CW_OBJ_DEFINE_PROP, CW_OBJ_FREEZE, CW_OBJ_FROM_ENTRIES,
 				CW_OBJ_GET_OWN_DESC, CW_OBJ_GET_OWN_NAMES, CW_OBJ_GET_OWN_SYMBOLS,
 				CW_OBJ_GET_PROTO, CW_OBJ_HAS_OWN, CW_OBJ_IS, CW_OBJ_IS_EXTENSIBLE,
-				CW_OBJ_IS_FROZEN, CW_OBJ_SET_PROTO, CW_OBJ_VALUES,
+				CW_OBJ_IS_FROZEN, CW_OBJ_IS_SEALED, CW_OBJ_PREVENT_EXT, CW_OBJ_SEAL,
+				CW_OBJ_SET_PROTO, CW_OBJ_VALUES,
 			};
 			let cw_methods: Vec<(u32, u32)> = [
 				("is", CW_OBJ_IS),
@@ -7418,10 +7419,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				("getPrototypeOf", CW_OBJ_GET_PROTO),
 				("setPrototypeOf", CW_OBJ_SET_PROTO),
 				("freeze", CW_OBJ_FREEZE),
-				("seal", CW_OBJ_FREEZE),
-				("preventExtensions", CW_OBJ_FREEZE),
+				("seal", CW_OBJ_SEAL),
+				("preventExtensions", CW_OBJ_PREVENT_EXT),
 				("isFrozen", CW_OBJ_IS_FROZEN),
-				("isSealed", CW_OBJ_IS_FROZEN),
+				("isSealed", CW_OBJ_IS_SEALED),
 				("isExtensible", CW_OBJ_IS_EXTENSIBLE),
 				("fromEntries", CW_OBJ_FROM_ENTRIES),
 				("hasOwn", CW_OBJ_HAS_OWN),

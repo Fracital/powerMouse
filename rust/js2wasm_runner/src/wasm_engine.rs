@@ -27,7 +27,8 @@ use wasmtime::{
 
 use crate::Js2wasmSession;
 use crate::runtime::{
-	HDR_HEAP_PTR, HEAP_TAG_ARRAYBUF, JsError, STATIC_DATA_START, TAG_HI_ARRAYBUF, TAG_HI_STR,
+	HEAP_TAG_ARRAYBUF, JsError, TAG_HI_ARRAYBUF, TAG_HI_STR,
+	host_bump_block,
 	TRAP_TERMINATED, VAL_FALSE, VAL_NULL, VAL_TRUE, VAL_UNDEF, VmContext, WASM_PAGE_SIZE,
 	alloc_js_str, decode_binary_arg, decode_json_to_val, encode_val_json, format_js_val,
 	parse_json_array_elements,
@@ -1978,41 +1979,15 @@ unsafe fn read_ab_data_ptr(ctx: &VmContext, ab_addr: usize) -> Option<usize> {
 
 /// Bump-allocate a `HEAP_TAG_ARRAYBUF` header (`[tag=7, byte_len, data_ptr]`) plus
 /// backing byte payload in `js2wasm` linear memory.
-unsafe fn alloc_js_arraybuf(vmctx: *mut VmContext, bytes: &[u8]) -> Option<(i64, usize)> {
-	if vmctx.is_null() {
-		return None;
-	}
-	let ctx = unsafe { &mut *vmctx };
-	let host = unsafe { &mut *ctx.host };
-	if host.mem_backing.len() < 4 {
-		return None;
-	}
-	let mut hdr = [0u8; 4];
-	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
-	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
-	let ab_addr = (heap_ptr + 7) & !7;
-	let data_ptr = ab_addr.checked_add(16)?;
-	let end = data_ptr.checked_add(bytes.len())?;
-	let aligned_end = (end + 7) & !7;
-	if aligned_end > host.mem_backing.len() {
-		let new_pages = aligned_end.div_ceil(WASM_PAGE_SIZE) as u32;
-		if new_pages > ctx.mem_max_pages {
-			ctx.mem_max_pages = new_pages;
-		}
-		host.mem_backing
-			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
-		ctx.mem_pages = new_pages;
-		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
-		ctx.mem_len = host.mem_backing.len();
-	}
-	host.mem_backing[ab_addr..ab_addr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
-	host.mem_backing[ab_addr + 4..ab_addr + 8]
-		.copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-	host.mem_backing[ab_addr + 8..ab_addr + 12]
-		.copy_from_slice(&(data_ptr as u32).to_le_bytes());
-	host.mem_backing[data_ptr..data_ptr + bytes.len()].copy_from_slice(bytes);
-	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]
-		.copy_from_slice(&(aligned_end as u32).to_le_bytes());
+pub(crate) unsafe fn alloc_js_arraybuf(vmctx: *mut VmContext, bytes: &[u8]) -> Option<(i64, usize)> {
+	let data_ptr = unsafe { host_bump_block(vmctx, bytes.len(), true) }?;
+	let ab_addr = unsafe { host_bump_block(vmctx, 16, true) }?;
+	let host = unsafe { &mut *(*vmctx).host };
+	let m = &mut host.mem_backing;
+	m[ab_addr..ab_addr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
+	m[ab_addr + 4..ab_addr + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+	m[ab_addr + 8..ab_addr + 12].copy_from_slice(&(data_ptr as u32).to_le_bytes());
+	m[data_ptr..data_ptr + bytes.len()].copy_from_slice(bytes);
 	let tagged = (((TAG_HI_ARRAYBUF as u64) << 32) | (ab_addr as u64)) as i64;
 	Some((tagged, ab_addr))
 }

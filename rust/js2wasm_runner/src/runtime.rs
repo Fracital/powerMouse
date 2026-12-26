@@ -223,6 +223,8 @@ pub struct HostState {
 	/// Set once linear memory hits `OOM-cap`/`OOM-ovf` so dead sessions stop
 	/// pumping further coroutine / timer / fetch / promise turns.
 	pub oom_poisoned: bool,
+	/// Host-held values the collector must treat as roots (pinned via `pin_gc_root`).
+	pub gc_roots: Vec<i64>,
 }
 
 impl HostState {
@@ -250,6 +252,22 @@ impl HostState {
 			trap_trace: Vec::new(),
 			mem_warn_mask: 0,
 			oom_poisoned: false,
+			gc_roots: Vec::new(),
+		}
+	}
+
+	/// Keep `val` alive across collections until `unpin_gc_root` (counted per pin).
+	pub fn pin_gc_root(&mut self, val: i64) {
+		self.gc_roots.push(val);
+	}
+
+	/// Drop one pin of `val`; returns whether it was pinned.
+	pub fn unpin_gc_root(&mut self, val: i64) -> bool {
+		if let Some(i) = self.gc_roots.iter().rposition(|&v| v == val) {
+			self.gc_roots.swap_remove(i);
+			true
+		} else {
+			false
 		}
 	}
 
@@ -340,27 +358,45 @@ unsafe fn read_mem_u64(vmctx: *const VmContext, addr: usize) -> Option<u64> {
 	Some(u64::from_le_bytes(buf))
 }
 
-/// Bump-allocate a JS string object in linear memory using `HDR_HEAP_PTR`.
-pub unsafe fn alloc_js_str(vmctx: *mut VmContext, s: &str) -> Option<i64> {
+/// Heap block framing shared with `__alloc` in `rust/js2wasm/src/compiler.rs`:
+/// `[size|INUSE @ -8][ALLOC_MAGIC @ -4][payload...][size|INUSE @ end-8]`.
+pub const ALLOC_MAGIC: u32 = 0x5a4c_3100;
+pub const HDR_HEAP_BASE: usize = 1008;
+pub const BLK_INUSE: u32 = 1;
+pub const BLK_MARK: u32 = 2;
+pub const BLK_PINNED: u32 = 4;
+pub const BLK_FLAG_MASK: u32 = 7;
+
+/// Bump-allocate one fully framed heap block (header, magic, footer) from
+/// `HDR_HEAP_PTR` and return the payload address (8-aligned, zero-filled).
+/// `grow_max` lets the memory cap rise to fit (ArrayBuffer payloads).
+pub unsafe fn host_bump_block(
+	vmctx: *mut VmContext,
+	payload_len: usize,
+	grow_max: bool,
+) -> Option<usize> {
 	if vmctx.is_null() {
 		return None;
 	}
-	let bytes = s.as_bytes();
-	let total = (8 + bytes.len() + 7) & !7;
+	let payload = (payload_len.checked_add(7)? & !7).max(16);
+	let total = payload.checked_add(16)?;
 	let ctx = unsafe { &mut *vmctx };
 	let host = unsafe { &mut *ctx.host };
 	if host.mem_backing.len() < 4 {
 		return None;
 	}
-	let mut hdr = [0u8; 4];
-	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
-	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
-	let aligned = (heap_ptr + 7) & !7;
-	let needed = aligned.checked_add(total)?;
+	let mut hp = [0u8; 4];
+	hp.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
+	let heap_ptr = (u32::from_le_bytes(hp) as usize).max(STATIC_DATA_START as usize);
+	let hdr = (heap_ptr + 7) & !7;
+	let needed = hdr.checked_add(total)?;
 	if needed > host.mem_backing.len() {
 		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
 		if new_pages > ctx.mem_max_pages {
-			return None;
+			if !grow_max {
+				return None;
+			}
+			ctx.mem_max_pages = new_pages;
 		}
 		host.mem_backing
 			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
@@ -368,127 +404,79 @@ pub unsafe fn alloc_js_str(vmctx: *mut VmContext, s: &str) -> Option<i64> {
 		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
 		ctx.mem_len = host.mem_backing.len();
 	}
-	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_STR.to_le_bytes());
-	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-	host.mem_backing[aligned + 8..aligned + 8 + bytes.len()].copy_from_slice(bytes);
-	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
-	Some((((TAG_HI_STR as u64) << 32) | (aligned as u64)) as i64)
+	let word = (total as u32) | BLK_INUSE;
+	let m = &mut host.mem_backing;
+	m[hdr..hdr + 4].copy_from_slice(&word.to_le_bytes());
+	m[hdr + 4..hdr + 8].copy_from_slice(&ALLOC_MAGIC.to_le_bytes());
+	m[hdr + 8..hdr + 8 + payload].fill(0);
+	m[needed - 8..needed - 4].copy_from_slice(&word.to_le_bytes());
+	m[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	Some(hdr + 8)
 }
 
-/// Bump-allocate a `Uint8Array` (`HEAP_TAG_TA` with `TA_KIND_U8 = 0`) backed by a
-/// freshly allocated `ArrayBuffer` (`HEAP_TAG_ARRAYBUF`) in linear memory.
-/// Uses `bytes.len() + 40` bytes instead of an 8x JSON number array.
+unsafe fn host_mem<'a>(vmctx: *mut VmContext) -> &'a mut Vec<u8> {
+	unsafe { &mut (*(*vmctx).host).mem_backing }
+}
+
+fn put_u32(m: &mut [u8], at: usize, v: u32) {
+	m[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Allocate a JS string object (`[tag, len, bytes...]`) as a framed heap block.
+pub unsafe fn alloc_js_str(vmctx: *mut VmContext, s: &str) -> Option<i64> {
+	let bytes = s.as_bytes();
+	let at = unsafe { host_bump_block(vmctx, 8usize.checked_add(bytes.len())?, false) }?;
+	let m = unsafe { host_mem(vmctx) };
+	put_u32(m, at, HEAP_TAG_STR);
+	put_u32(m, at + 4, bytes.len() as u32);
+	m[at + 8..at + 8 + bytes.len()].copy_from_slice(bytes);
+	Some((((TAG_HI_STR as u64) << 32) | (at as u64)) as i64)
+}
+
+/// Allocate a `Uint8Array` (`HEAP_TAG_TA`, kind U8) over a fresh `ArrayBuffer`
+/// (`HEAP_TAG_ARRAYBUF`) and byte payload: three framed blocks.
 pub unsafe fn alloc_js_uint8array(vmctx: *mut VmContext, bytes: &[u8]) -> Option<i64> {
-	if vmctx.is_null() {
-		return None;
-	}
 	let byte_len = bytes.len();
-	let data_padded = (byte_len.checked_add(7)?) & !7;
-	// Layout: [ta: 32B][ab: 16B][data: data_padded]
-	let total = 32usize.checked_add(16)?.checked_add(data_padded)?;
-	let ctx = unsafe { &mut *vmctx };
-	let host = unsafe { &mut *ctx.host };
-	if host.mem_backing.len() < 4 {
-		return None;
-	}
-	let mut hdr = [0u8; 4];
-	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
-	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
-	let aligned = (heap_ptr + 7) & !7;
-	let needed = aligned.checked_add(total)?;
-	if needed > host.mem_backing.len() {
-		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
-		if new_pages > ctx.mem_max_pages {
-			return None;
-		}
-		host.mem_backing
-			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
-		ctx.mem_pages = new_pages;
-		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
-		ctx.mem_len = host.mem_backing.len();
-	}
-	let ta_ptr = aligned;
-	let ab_ptr = ta_ptr + 32;
-	let data_ptr = ab_ptr + 16;
-
-	// HEAP_TAG_TA header (28B + 4B pad): [tag, kind=0(U8), ab_ptr, byte_off=0, byte_len, len, props_obj_ptr=0]
-	host.mem_backing[ta_ptr..ta_ptr + 4].copy_from_slice(&HEAP_TAG_TA.to_le_bytes());
-	host.mem_backing[ta_ptr + 4..ta_ptr + 8].copy_from_slice(&0u32.to_le_bytes());
-	host.mem_backing[ta_ptr + 8..ta_ptr + 12].copy_from_slice(&(ab_ptr as u32).to_le_bytes());
-	host.mem_backing[ta_ptr + 12..ta_ptr + 16].copy_from_slice(&0u32.to_le_bytes());
-	host.mem_backing[ta_ptr + 16..ta_ptr + 20].copy_from_slice(&(byte_len as u32).to_le_bytes());
-	host.mem_backing[ta_ptr + 20..ta_ptr + 24].copy_from_slice(&(byte_len as u32).to_le_bytes());
-	host.mem_backing[ta_ptr + 24..ta_ptr + 28].copy_from_slice(&0u32.to_le_bytes());
-	host.mem_backing[ta_ptr + 28..ta_ptr + 32].copy_from_slice(&0u32.to_le_bytes());
-
-	// HEAP_TAG_ARRAYBUF header (16B): [tag, byte_len, data_ptr, 0]
-	host.mem_backing[ab_ptr..ab_ptr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
-	host.mem_backing[ab_ptr + 4..ab_ptr + 8].copy_from_slice(&(byte_len as u32).to_le_bytes());
-	host.mem_backing[ab_ptr + 8..ab_ptr + 12].copy_from_slice(&(data_ptr as u32).to_le_bytes());
-	host.mem_backing[ab_ptr + 12..ab_ptr + 16].copy_from_slice(&0u32.to_le_bytes());
-
-	if byte_len > 0 {
-		host.mem_backing[data_ptr..data_ptr + byte_len].copy_from_slice(bytes);
-	}
-	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
+	let data_ptr = unsafe { host_bump_block(vmctx, byte_len, false) }?;
+	let ab_ptr = unsafe { host_bump_block(vmctx, 16, false) }?;
+	let ta_ptr = unsafe { host_bump_block(vmctx, 32, false) }?;
+	let m = unsafe { host_mem(vmctx) };
+	// [tag, kind=0(U8), ab_ptr, byte_off=0, byte_len, len, props_obj_ptr=0, pad]
+	put_u32(m, ta_ptr, HEAP_TAG_TA);
+	put_u32(m, ta_ptr + 8, ab_ptr as u32);
+	put_u32(m, ta_ptr + 16, byte_len as u32);
+	put_u32(m, ta_ptr + 20, byte_len as u32);
+	// [tag, byte_len, data_ptr, 0]
+	put_u32(m, ab_ptr, HEAP_TAG_ARRAYBUF);
+	put_u32(m, ab_ptr + 4, byte_len as u32);
+	put_u32(m, ab_ptr + 8, data_ptr as u32);
+	m[data_ptr..data_ptr + byte_len].copy_from_slice(bytes);
 	Some((((TAG_HI_TA as u64) << 32) | (ta_ptr as u64)) as i64)
 }
 
-/// Bump-allocate a JS array object (`HEAP_TAG_ARR = 5`) in linear memory.
-/// Layout matches `rust/js2wasm/src/compiler.rs`:
-/// `[0..4]=tag, [4..8]=len, [8..12]=cap, [12..16]=items_ptr, [16..20]=props_ptr`.
+/// Allocate a JS array object (`HEAP_TAG_ARR = 5`): header block + items block.
+/// Layout: `[0..4]=tag, [4..8]=len, [8..12]=cap, [12..16]=items_ptr, [16..24]=props`.
 pub unsafe fn alloc_js_arr(vmctx: *mut VmContext, items: &[i64]) -> Option<i64> {
-	if vmctx.is_null() {
-		return None;
-	}
 	let len = items.len();
 	let cap = len.max(4);
-	let hdr_bytes = 24usize;
-	let data_bytes = cap.checked_mul(8)?;
-	let total = hdr_bytes.checked_add(data_bytes)?;
-	let ctx = unsafe { &mut *vmctx };
-	let host = unsafe { &mut *ctx.host };
-	if host.mem_backing.len() < 4 {
-		return None;
-	}
-	let mut hdr = [0u8; 4];
-	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
-	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
-	let aligned = (heap_ptr + 7) & !7;
-	let needed = aligned.checked_add(total)?;
-	if needed > host.mem_backing.len() {
-		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
-		if new_pages > ctx.mem_max_pages {
-			return None;
-		}
-		host.mem_backing
-			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
-		ctx.mem_pages = new_pages;
-		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
-		ctx.mem_len = host.mem_backing.len();
-	}
-	let items_ptr = aligned + hdr_bytes;
-	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_ARR.to_le_bytes());
-	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(len as u32).to_le_bytes());
-	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
-	host.mem_backing[aligned + 12..aligned + 16].copy_from_slice(&(items_ptr as u32).to_le_bytes());
-	host.mem_backing[aligned + 16..aligned + 24].fill(0);
+	let items_ptr = unsafe { host_bump_block(vmctx, cap.checked_mul(8)?, false) }?;
+	let at = unsafe { host_bump_block(vmctx, 24, false) }?;
+	let m = unsafe { host_mem(vmctx) };
+	put_u32(m, at, HEAP_TAG_ARR);
+	put_u32(m, at + 4, len as u32);
+	put_u32(m, at + 8, cap as u32);
+	put_u32(m, at + 12, items_ptr as u32);
 	for (i, &val) in items.iter().enumerate() {
 		let off = items_ptr + i * 8;
-		host.mem_backing[off..off + 8].copy_from_slice(&val.to_le_bytes());
+		m[off..off + 8].copy_from_slice(&val.to_le_bytes());
 	}
-	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
-	Some((((TAG_HI_ARR as u64) << 32) | (aligned as u64)) as i64)
+	Some((((TAG_HI_ARR as u64) << 32) | (at as u64)) as i64)
 }
 
-/// Bump-allocate a JS object (`HEAP_TAG_OBJ = 4`) in linear memory.
-/// Layout matches `rust/js2wasm/src/compiler.rs`:
-/// Header `[0..4]=tag(4), [4..8]=count, [8..12]=cap, [12..16]=entries_ptr, [16..20]=ht_cap(0), [20..24]=ht_ptr(0)`.
+/// Allocate a JS object (`HEAP_TAG_OBJ = 4`): header block + entries block.
+/// Header `[0..4]=tag(4), [4..8]=count, [8..12]=cap, [12..16]=entries_ptr, [16..24]=ht(0)`.
 /// Entry (16B): `[0..4]=key_str_ptr, [4..8]=flags(0), [8..16]=val(i64)`.
 pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> Option<i64> {
-	if vmctx.is_null() {
-		return None;
-	}
 	let mut key_ptrs = Vec::with_capacity(entries.len());
 	for (k, _) in entries {
 		let k_val = unsafe { alloc_js_str(vmctx, k) }?;
@@ -496,45 +484,19 @@ pub unsafe fn alloc_js_obj(vmctx: *mut VmContext, entries: &[(String, i64)]) -> 
 	}
 	let count = entries.len();
 	let cap = count.max(4);
-	let hdr_bytes = 24usize;
-	let data_bytes = cap.checked_mul(16)?;
-	let total = hdr_bytes.checked_add(data_bytes)?;
-	let ctx = unsafe { &mut *vmctx };
-	let host = unsafe { &mut *ctx.host };
-	if host.mem_backing.len() < 4 {
-		return None;
-	}
-	let mut hdr = [0u8; 4];
-	hdr.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);
-	let heap_ptr = (u32::from_le_bytes(hdr) as usize).max(STATIC_DATA_START as usize);
-	let aligned = (heap_ptr + 7) & !7;
-	let needed = aligned.checked_add(total)?;
-	if needed > host.mem_backing.len() {
-		let new_pages = needed.div_ceil(WASM_PAGE_SIZE) as u32;
-		if new_pages > ctx.mem_max_pages {
-			return None;
-		}
-		host.mem_backing
-			.resize((new_pages as usize) * WASM_PAGE_SIZE, 0);
-		ctx.mem_pages = new_pages;
-		ctx.mem_ptr = host.mem_backing.as_mut_ptr();
-		ctx.mem_len = host.mem_backing.len();
-	}
-	let entries_ptr = aligned + hdr_bytes;
-	host.mem_backing[aligned..aligned + 4].copy_from_slice(&HEAP_TAG_OBJ.to_le_bytes());
-	host.mem_backing[aligned + 4..aligned + 8].copy_from_slice(&(count as u32).to_le_bytes());
-	host.mem_backing[aligned + 8..aligned + 12].copy_from_slice(&(cap as u32).to_le_bytes());
-	host.mem_backing[aligned + 12..aligned + 16]
-		.copy_from_slice(&(entries_ptr as u32).to_le_bytes());
-	host.mem_backing[aligned + 16..aligned + 24].copy_from_slice(&0u64.to_le_bytes());
+	let entries_ptr = unsafe { host_bump_block(vmctx, cap.checked_mul(16)?, false) }?;
+	let at = unsafe { host_bump_block(vmctx, 24, false) }?;
+	let m = unsafe { host_mem(vmctx) };
+	put_u32(m, at, HEAP_TAG_OBJ);
+	put_u32(m, at + 4, count as u32);
+	put_u32(m, at + 8, cap as u32);
+	put_u32(m, at + 12, entries_ptr as u32);
 	for (i, (&k_ptr, (_, val))) in key_ptrs.iter().zip(entries.iter()).enumerate() {
 		let off = entries_ptr + i * 16;
-		host.mem_backing[off..off + 4].copy_from_slice(&k_ptr.to_le_bytes());
-		host.mem_backing[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
-		host.mem_backing[off + 8..off + 16].copy_from_slice(&val.to_le_bytes());
+		put_u32(m, off, k_ptr);
+		m[off + 8..off + 16].copy_from_slice(&val.to_le_bytes());
 	}
-	host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4].copy_from_slice(&(needed as u32).to_le_bytes());
-	Some((((TAG_HI_OBJ as u64) << 32) | (aligned as u64)) as i64)
+	Some((((TAG_HI_OBJ as u64) << 32) | (at as u64)) as i64)
 }
 
 /// Split a JSON object string `{...}` into decoded key strings and raw JSON value slices.
