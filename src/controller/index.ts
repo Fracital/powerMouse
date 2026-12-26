@@ -5452,9 +5452,8 @@ export class StompController extends EventTarget {
 			if (!host) return true;
 			const shields = this.#shields;
 			if (!shields) return true;
-			const state = shields.get(host) as
-				{ down?: boolean; blocker?: boolean } | undefined;
-			if (state?.down === true || state?.blocker === false) return false;
+			const state = shields.get(host);
+			if (state?.enabled === false || state?.mode === 'allow') return false;
 		} catch {
 			// Invalid URL; keep default blocker behavior.
 		}
@@ -8787,11 +8786,11 @@ export class StompController extends EventTarget {
 							return null;
 						}
 						const blocker = this.#peekReadyShadowBlocker();
-						if (!blocker) return null;
+						if (!blocker) return {};
 						try {
 							return await blocker.cosmetic(pageUrl, (s) => s);
 						} catch {
-							return null;
+							return {};
 						}
 					},
 			onUrlChange: (nextUrl, meta) => {

@@ -1324,6 +1324,8 @@ export class ShadowFrame {
 	private readonly getAdblockPage?: (
 		url: string,
 	) => Promise<{ hide?: string[]; script?: string } | null>;
+	private lastAdblockEnabled = false;
+	private lastAdblockScript: string | undefined;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
 	private readonly onCookieChange?: (
 		cookie: string,
@@ -2546,6 +2548,10 @@ export class ShadowFrame {
 			url: nextUrl,
 			initialCookies: this.currentCookies,
 			...(initialLocalStorage ? { initialLocalStorage } : {}),
+			adblockEnabled: this.lastAdblockEnabled,
+			...(this.lastAdblockScript
+				? { adblockScript: this.lastAdblockScript }
+				: {}),
 		});
 
 		const endMs =
@@ -3354,6 +3360,8 @@ export class ShadowFrame {
 			}
 			this.ensureRemoteWorker();
 			this.remoteWorkerDirty = true;
+			this.lastAdblockEnabled = adblockEnabled;
+			this.lastAdblockScript = adblockScript;
 			this.sendToWorker(WIRE_OP.CUSTOM, {
 				kind: 'REMOTE_NAVIGATE',
 				type: 'REMOTE_NAVIGATE',
