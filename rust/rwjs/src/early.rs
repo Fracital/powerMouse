@@ -150,11 +150,11 @@ fn hash(name: &str) -> u32 {
 }
 
 impl<'a> Table<'a> {
-	fn new() -> Self {
+	fn with_capacity(slots_cap: usize, names_cap: usize) -> Self {
 		Self {
 			ascii: [0; 128],
-			slots: vec![0; 64],
-			names: Vec::new(),
+			slots: vec![0; slots_cap],
+			names: Vec::with_capacity(names_cap),
 			used: 0,
 		}
 	}
@@ -553,6 +553,8 @@ impl<'a, 's> Checker<'a, 's> {
 	/// simple one (names alone)
 	/// a checker for `source` (the text `program` was parsed from)
 	pub(crate) fn new(source: &'s str, mode: Mode) -> Self {
+		let large = source.len() >= 4096;
+		let (slots_cap, cap) = if large { (512, 512) } else { (64, 0) };
 		Self {
 			source: source.as_bytes(),
 			mode,
@@ -575,13 +577,13 @@ impl<'a, 's> Checker<'a, 's> {
 				breakables: 0,
 			},
 			labels: Vec::new(),
-			scopes: Vec::new(),
-			names: Vec::new(),
+			scopes: Vec::with_capacity(if large { 32 } else { 8 }),
+			names: Vec::with_capacity(cap),
 			hoisted: Vec::new(),
-			nodes: Vec::new(),
+			nodes: Vec::with_capacity(cap),
 			free: 0,
-			table: Table::new(),
-			heads: Vec::new(),
+			table: Table::with_capacity(slots_cap, if large { 256 } else { 0 }),
+			heads: Vec::with_capacity(if large { 256 } else { 0 }),
 			duplicate_param: false,
 			default_export: false,
 			exports: Vec::new(),

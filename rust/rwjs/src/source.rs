@@ -428,7 +428,11 @@ impl Utf16Offsets {
 
 	/// the UTF-16 offset of byte offset `byte` (a character boundary, as
 	/// every span boundary is)
+	#[inline]
 	pub fn convert(&self, byte: u32) -> u32 {
+		if self.wide.is_empty() {
+			return byte;
+		}
 		// the last wide character starting at or before `byte`
 		let i = self.wide.partition_point(|w| w.byte <= byte);
 		if i == 0 {

@@ -196,6 +196,9 @@ fn apply_with(
 	fill: &mut dyn FnMut(&mut String),
 ) -> Result<String, EditError> {
 	let edits = checked(source, range, edits)?;
+	if edits.is_empty() {
+		return Ok(source[range.start as usize..range.end as usize].to_owned());
+	}
 	let mut writer = Writer {
 		out: String::with_capacity(output_len(range, &edits, fill_len)),
 		fill,
@@ -216,24 +219,43 @@ pub fn apply_mapped(
 ) -> Result<(String, Positions), EditError> {
 	let range = Span::new(0, source.len() as u32);
 	let edits = checked(source, range, edits)?;
-	let mut mapper = Mapper {
+	let base_len = output_len(range, &edits, 0);
+	let mut mw = MappedWriter {
+		out: String::with_capacity(base_len),
+		fill_offsets: Vec::new(),
 		utf16,
-		out: 0,
+		last_byte: 0,
+		last_utf16: 0,
+		out_utf16: 0,
 		anchor: 0,
 		ended: 0,
 		pending: None,
-		positions: Positions::default(),
+		positions: Positions {
+			runs: String::with_capacity(edits.len().saturating_mul(6)),
+			fill: None,
+		},
 	};
-	emit(source, range, &edits, &mut mapper);
-	mapper.flush();
-	let positions = mapper.positions;
-	let mut write_fill = |out: &mut String| fill(out, &positions);
-	let mut writer = Writer {
-		out: String::with_capacity(output_len(range, &edits, fill_len(&positions))),
-		fill: &mut write_fill,
-	};
-	emit(source, range, &edits, &mut writer);
-	Ok((writer.out, positions))
+	emit(source, range, &edits, &mut mw);
+	mw.flush();
+	let MappedWriter {
+		out,
+		fill_offsets,
+		positions,
+		..
+	} = mw;
+	if fill_offsets.is_empty() {
+		return Ok((out, positions));
+	}
+	let fill_est = fill_len(&positions);
+	let mut final_out = String::with_capacity(out.len() + fill_est.saturating_mul(fill_offsets.len()));
+	let mut prev = 0;
+	for at in fill_offsets {
+		final_out.push_str(&out[prev..at]);
+		fill(&mut final_out, &positions);
+		prev = at;
+	}
+	final_out.push_str(&out[prev..]);
+	Ok((final_out, positions))
 }
 
 /// `edits` in the order they are written, once they are known to be in
@@ -243,19 +265,25 @@ fn checked(source: &str, range: Span, mut edits: Vec<Edit>) -> Result<Vec<Edit>,
 	if range.end < range.start || range.end as usize > source.len() {
 		return Err(EditError::OutOfBounds(range));
 	}
+	if edits.is_empty() {
+		return Ok(edits);
+	}
 	for edit in &edits {
 		let span = edit.span;
 		if span.end < span.start || span.end > len || span.start < range.start {
 			return Err(EditError::OutOfBounds(span));
 		}
-		for at in [span.start, span.end] {
-			if !source.is_char_boundary(at as usize) {
-				return Err(EditError::NotCharBoundary(at));
-			}
+		if !source.is_char_boundary(span.start as usize) {
+			return Err(EditError::NotCharBoundary(span.start));
+		}
+		if span.end != span.start && !source.is_char_boundary(span.end as usize) {
+			return Err(EditError::NotCharBoundary(span.end));
 		}
 	}
-	edits.sort_by(order);
-	check_nesting(&edits)?;
+	if edits.len() > 1 {
+		edits.sort_by(order);
+		check_nesting(&edits)?;
+	}
 	Ok(edits)
 }
 
@@ -316,11 +344,17 @@ impl Sink for Writer<'_> {
 
 /// The splice, in order, of the part `range` of `source` with `edits`
 /// (sorted and nested, [`checked`]) into `sink`
-fn emit(source: &str, range: Span, edits: &[Edit], sink: &mut dyn Sink) {
+fn emit<S: Sink>(source: &str, range: Span, edits: &[Edit], sink: &mut S) {
 	let len = range.end;
 	let mut cursor = range.start;
+	if edits.is_empty() {
+		if len > cursor {
+			sink.copy(source, cursor, len);
+		}
+		return;
+	}
 	// the wraps whose `after` is still to be written, innermost last
-	let mut open: Vec<(u32, &[Piece])> = Vec::new();
+	let mut open: Vec<(u32, &[Piece])> = Vec::with_capacity(16);
 	for edit in edits {
 		let start = edit.span.start;
 		// wraps that end where this edit starts are closed first, unless it
@@ -353,9 +387,9 @@ fn emit(source: &str, range: Span, edits: &[Edit], sink: &mut dyn Sink) {
 /// close every open wrap that ends before `at`, and those ending at `at`
 /// too when `inclusive` (not when the edit starting at `at` is an insertion,
 /// which belongs inside a wrap that ends there)
-fn close_through(
+fn close_through<S: Sink>(
 	source: &str,
-	sink: &mut dyn Sink,
+	sink: &mut S,
 	cursor: &mut u32,
 	open: &mut Vec<(u32, &[Piece])>,
 	at: u32,
@@ -375,7 +409,7 @@ fn close_through(
 	}
 }
 
-fn write(source: &str, sink: &mut dyn Sink, pieces: &[Piece]) {
+fn write<S: Sink>(source: &str, sink: &mut S, pieces: &[Piece]) {
 	for piece in pieces {
 		match piece {
 			Piece::Text(text) => sink.text(text),
@@ -408,15 +442,23 @@ const VLQ: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 /// `value` as base64 VLQ digits, five bits each, least first, every digit
 /// but the last with its sixth bit set
+#[inline]
 pub fn push_vlq(out: &mut String, mut value: u64) {
+	let mut buf = [0u8; 13];
+	let mut n = 0;
 	loop {
 		let digit = (value & 31) as usize;
 		value >>= 5;
 		if value == 0 {
-			out.push(VLQ[digit] as char);
-			return;
+			buf[n] = VLQ[digit];
+			n += 1;
+			break;
 		}
-		out.push(VLQ[digit | 32] as char);
+		buf[n] = VLQ[digit | 32];
+		n += 1;
+	}
+	if let Ok(s) = std::str::from_utf8(&buf[..n]) {
+		out.push_str(s);
 	}
 }
 
@@ -434,11 +476,16 @@ struct Run {
 	text: bool,
 }
 
-/// the sink that maps the output ([`Positions`])
-struct Mapper<'u> {
+/// the single-pass sink that writes the output and maps it ([`Positions`])
+struct MappedWriter<'u> {
+	out: String,
+	fill_offsets: Vec<usize>,
 	utf16: &'u dyn Fn(u32) -> u32,
+	/// cached last byte->UTF-16 lookup (consecutive copy + at share the same offset)
+	last_byte: u32,
+	last_utf16: u32,
 	/// the output's length so far, in UTF-16 units
-	out: u32,
+	out_utf16: u32,
 	/// where the last copy ended in the source (text after it stands there)
 	anchor: u32,
 	/// where the last stretch encoded ended in the source
@@ -448,7 +495,18 @@ struct Mapper<'u> {
 	positions: Positions,
 }
 
-impl Mapper<'_> {
+impl MappedWriter<'_> {
+	#[inline]
+	fn to_utf16(&mut self, byte: u32) -> u32 {
+		if byte == self.last_byte {
+			return self.last_utf16;
+		}
+		let u = (self.utf16)(byte);
+		self.last_byte = byte;
+		self.last_utf16 = u;
+		u
+	}
+	#[inline]
 	fn run(&mut self, run: Run) {
 		if let Some(pending) = &mut self.pending {
 			// a copy that goes on where the last ended, or text at the same
@@ -474,45 +532,53 @@ impl Mapper<'_> {
 	}
 }
 
-impl Sink for Mapper<'_> {
+impl Sink for MappedWriter<'_> {
+	#[inline]
 	fn at(&mut self, at: u32) {
-		self.anchor = (self.utf16)(at);
+		self.anchor = self.to_utf16(at);
 	}
-	fn copy(&mut self, _: &str, start: u32, end: u32) {
+	#[inline]
+	fn copy(&mut self, source: &str, start: u32, end: u32) {
 		if start == end {
 			return;
 		}
-		let (start, end) = ((self.utf16)(start), (self.utf16)(end));
+		self.out.push_str(&source[start as usize..end as usize]);
+		let s = self.to_utf16(start);
+		let e = self.to_utf16(end);
 		self.run(Run {
-			src: start,
-			len: end - start,
+			src: s,
+			len: e - s,
 			text: false,
 		});
-		self.out += end - start;
-		self.anchor = end;
+		self.out_utf16 += e - s;
+		self.anchor = e;
 	}
+	#[inline]
 	fn text(&mut self, text: &str) {
-		let len = (if text.is_ascii() { text.len() } else { text.encode_utf16().count() }) as u32;
-		if len == 0 {
+		if text.is_empty() {
 			return;
 		}
+		self.out.push_str(text);
+		let len = (if text.is_ascii() { text.len() } else { text.encode_utf16().count() }) as u32;
 		self.run(Run {
 			src: self.anchor,
 			len,
 			text: true,
 		});
-		self.out += len;
+		self.out_utf16 += len;
 	}
+	#[inline]
 	fn fill(&mut self) {
 		self.flush();
-		self.positions.fill = Some((self.out, self.anchor));
+		self.positions.fill = Some((self.out_utf16, self.anchor));
+		self.fill_offsets.push(self.out.len());
 	}
 }
 
 /// every pair of spans nests or is disjoint, and nothing is inside a replace
 fn check_nesting(edits: &[Edit]) -> Result<(), EditError> {
 	// the enclosing spans, innermost last, with whether each is a replace
-	let mut stack: Vec<(Span, bool)> = Vec::new();
+	let mut stack: Vec<(Span, bool)> = Vec::with_capacity(16);
 	for edit in edits {
 		let span = edit.span;
 		while let Some(&(outer, _)) = stack.last() {

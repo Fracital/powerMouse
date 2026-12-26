@@ -267,14 +267,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		mode: Mode,
 		allocator: &'c Allocator,
 	) -> Self {
+		let mut parents = Vec::with_capacity(64);
+		parents.push(false);
 		Self {
 			src,
 			options,
-			shapes: Shapes { config: options.config },
+			shapes: Shapes::new(options.config),
 			offsets,
 			route,
-			edits: Vec::new(),
-			parents: vec![false],
+			edits: Vec::with_capacity((src.len() / 64).min(65536)),
+			parents,
 			rewriting: true,
 			functions: 0,
 			cx: Cx::default(),
@@ -294,7 +296,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			allocator,
 			bad_pattern: false,
 			rebound: std::collections::HashMap::new(),
-			own_arguments: Vec::new(),
+			own_arguments: Vec::with_capacity(16),
 			require_shadowed: 0,
 		}
 	}
@@ -363,7 +365,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			// opens the statement any more (open_paren)
 			self.headed.set(Some(at));
 		}
-		format!("{}{}.{name}(", if glued { " " } else { "" }, self.api())
+		let api = self.api();
+		let mut out = String::with_capacity(usize::from(glued) + api.len() + 2 + name.len());
+		if glued {
+			out.push(' ');
+		}
+		out.push_str(api);
+		out.push('.');
+		out.push_str(name);
+		out.push('(');
+		out
 	}
 
 	/// an opening parenthesis ahead of a replacement at `at`: behind a `;`
@@ -492,15 +503,34 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// token of its own: a space where it would run into a word of the page's
 	/// text before or after it (minified `for(const{a}of b)` has none between
 	/// its pattern and `of`, and the pattern's stand-in ends in a name)
-	fn spaced(&self, start: u32, with: String, end: u32) -> String {
-		let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || c == '\\' || c as u32 > 0x7f;
-		let ahead = with.chars().next().is_some_and(word) && self.src[..start as usize].chars().next_back().is_some_and(word);
-		let behind = with.chars().next_back().is_some_and(word) && self.src[end as usize..].chars().next().is_some_and(word);
+	fn spaced(&self, start: u32, mut with: String, end: u32) -> String {
+		let wb = with.as_bytes();
+		if wb.is_empty() {
+			return with;
+		}
+		let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'\\' || b >= 0x80;
+		let src = self.src.as_bytes();
+		let ahead = word(wb[0]) && start > 0 && word(src[start as usize - 1]);
+		let behind = word(wb[wb.len() - 1]) && (end as usize) < src.len() && word(src[end as usize]);
 		match (ahead, behind) {
 			(false, false) => with,
-			(true, false) => format!(" {with}"),
-			(false, true) => format!("{with} "),
-			(true, true) => format!(" {with} "),
+			(false, true) => {
+				with.push(' ');
+				with
+			}
+			(true, false) => {
+				let mut out = String::with_capacity(with.len() + 1);
+				out.push(' ');
+				out.push_str(&with);
+				out
+			}
+			(true, true) => {
+				let mut out = String::with_capacity(with.len() + 2);
+				out.push(' ');
+				out.push_str(&with);
+				out.push(' ');
+				out
+			}
 		}
 	}
 
@@ -729,7 +759,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		if !self.options.config.passes.globals {
 			return;
 		}
-		if self.options.config.routes(name) {
+		if self.shapes.routes(name) {
 			self.paren(id.span, cx);
 			let head = self.head(id.span.start, "get");
 			if self.options.config.passes.safe_globals {
@@ -852,12 +882,12 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// it read, or arrows that read and write it
 	fn super_key<'b>(&self, m: Mem<'b, 'a>) -> SuperKey<'b, 'a> {
 		match m {
-			Mem::Static(s) if self.options.config.routes(s.property.name.as_str()) => {
+			Mem::Static(s) if self.shapes.routes(s.property.name.as_str()) => {
 				SuperKey::Named(s.property.name.as_str())
 			}
 			Mem::Computed(c) => match unparen(&c.expression) {
 				Expression::StringLiteral(s) => match s.value.as_str() {
-					Some(key) if self.options.config.routes(key) => SuperKey::Named(key),
+					Some(key) if self.shapes.routes(key) => SuperKey::Named(key),
 					_ => SuperKey::Leave,
 				},
 				key if is_literal(key) => SuperKey::Leave,
@@ -1056,20 +1086,21 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				return;
 			}
 		}
-		let args_pure = pure_arguments(&c.arguments);
 		match Mem::of(callee) {
 			Some(m) if !m.is_private() && !m.on_super() => {
 				let routed = self.shapes.routes_member(m, true);
-				let chained = m.optional() || in_optional_chain(m.object());
 				if !routed && self.shapes.prints_helper(m.object()) {
 					// a call V8 would name with a helper's call in its
 					// message when it fails: the call is the access API's
-					if !chained && !c.optional && args_pure {
+					let chained = m.optional() || in_optional_chain(m.object());
+					if !chained && !c.optional && pure_arguments(&c.arguments) {
 						return self.call2(c, m, 0, true);
 					}
 					return self.method(c, m, chained, cx);
 				}
 				if routed {
+					let chained = m.optional() || in_optional_chain(m.object());
+					let args_pure = pure_arguments(&c.arguments);
 					let key_pure = match m {
 						Mem::Computed(m) => pure(&m.expression),
 						_ => true,
@@ -1336,7 +1367,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			AssignmentTarget::AssignmentTargetIdentifier(id) => {
 				let name = id.name.as_str();
 				self.early.assigned(name);
-				if !self.options.config.routes(name) {
+				if !self.shapes.routes(name) {
 					return self.under(true, |walker| walker.visit_expression(&a.right));
 				}
 				if reads_first(a) {
@@ -1465,7 +1496,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
 				let name = id.name.as_str();
 				self.early.assigned(name);
-				if !self.options.config.routes(name) {
+				if !self.shapes.routes(name) {
 					return;
 				}
 				let head = self.set1_head(u.span.start, name, self.slice(id.span), self.setter(write));
@@ -1503,7 +1534,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				// itself: `[eval] = [saved]`)
 				if self.options.config.passes.globals
 					&& (id.name == "location" || id.name == "eval")
-					&& self.options.config.routes(id.name.as_str())
+					&& self.shapes.routes(id.name.as_str())
 				{
 					let text = self.ref1(id.span.start, id.name.as_str(), self.slice(id.span));
 					self.replace(id.span.start, id.span.end, text);
@@ -1527,7 +1558,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					&& matches!(m, Mem::Computed(c) if !is_literal(unparen(&c.expression)));
 				let routed_key = self.options.config.passes.globals
 					&& m.literal_key()
-						.is_some_and(|k| (k == "location" || k == "eval") && self.options.config.routes(k));
+						.is_some_and(|k| (k == "location" || k == "eval") && self.shapes.routes(k));
 				if computed || routed_key {
 					self.member_ref(m);
 				} else {
@@ -1566,7 +1597,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// assignment routes like `location = v`
 	fn var_location(&mut self, decl: &VariableDeclaration<'a>, place: VarPlace) {
 		let mut sites = Vec::new();
-		if self.options.config.passes.globals && self.options.config.routes("location") {
+		if self.options.config.passes.globals && self.shapes.routes("location") {
 			for declarator in &decl.declarations {
 				if declarator.init.is_some() || place == VarPlace::Loop {
 					bindings_named(&declarator.id, "location", false, &mut sites);
@@ -1771,6 +1802,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			let mut rests = Vec::new();
 			let spec = self.binding_spec(target, &mut rests);
 			let mentioned = |e: &Expression, names: &[&str]| !names.is_empty() && mentions_expression(e, names);
+			if spec.is_none() && (names.is_empty() || !mentions_param(param, &names)) {
+				self.visit_formal_parameter(param);
+				continue;
+			}
 			let temp = format!("{access}a{index}");
 			let span = target.span();
 			let page = self.slice(span);
@@ -1784,10 +1819,6 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.cx = Cx::default();
 					self.under(false, |walker| walker.visit_expression(default));
 				}
-				continue;
-			}
-			if spec.is_none() && (names.is_empty() || !mentions_param(param, &names)) {
-				self.visit_formal_parameter(param);
 				continue;
 			}
 			bound_names(target, &mut names);
@@ -2281,7 +2312,7 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 									self.replace(id.span.start, id.span.end, format!("{api}.require"));
 								} else if self.options.config.passes.globals
 									&& self.options.config.passes.safe_globals
-									&& self.options.config.routes(name)
+									&& self.shapes.routes(name)
 								{
 									let head = self.head(id.span.start, "get");
 									self.replace(
@@ -2462,7 +2493,7 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 			if let Expression::Identifier(id) = &it.value {
 				let name = id.name.as_str();
 				self.early.reference(name);
-				if self.options.config.routes(name) {
+				if self.shapes.routes(name) {
 					let api = self.api();
 					self.wrap(
 						id.span,
@@ -3068,7 +3099,7 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		if self.rewriting
 			&& self.options.config.passes.globals
 			&& (name == "location" || name == "eval")
-			&& self.options.config.routes(name)
+			&& self.shapes.routes(name)
 		{
 			// `({ location } = o)`: written out, with the reference
 			let text = format!("{name}: {}", self.ref1(0, name, self.slice(it.binding.span)));

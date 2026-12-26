@@ -727,24 +727,24 @@ pub(crate) mod tests {
 	fn identifier_reads() {
 		assert_eq!(plain("x = location;"), "x = 0..$s$j.get(location, \"location\");");
 		assert_eq!(plain("({ top })"), "({ top: 0..$s$j.get(top, \"top\") })");
-		assert_eq!(plain("typeof top; a.top;"), "typeof top; 0..$s$j.get2(a, \"top\", \"(a.top)\");");
+		assert_eq!(plain("typeof top; a.top;"), "typeof top; 0..$s$j.get2(a, \"top\");");
 		assert_eq!(plain("return[location]"), "return[0..$s$j.get(location, \"location\")]");
 	}
 
 	#[test]
 	fn member_reads() {
-		assert_eq!(plain("x = o[k];"), "x = 0..$s$j.get2(o, k, \"(o[k])\");");
-		assert_eq!(plain("return o[k];"), "return 0..$s$j.get2(o, k, \"o[k]\");");
+		assert_eq!(plain("x = o[k];"), "x = 0..$s$j.get2(o, k);");
+		assert_eq!(plain("return o[k];"), "return 0..$s$j.get2(o, k);");
 		assert_eq!(
 			plain("f(location.href)"),
 			"f(0..$s$j.get(location, \"location\").href)"
 		);
 		assert_eq!(
 			plain("x = a[b][c]"),
-			"x = 0..$s$j.get2(0..$s$j.get2(a, b, \"(a[b])\"), c, \"(a[b][c])\")"
+			"x = 0..$s$j.get2(0..$s$j.get2(a, b), c)"
 		);
-		assert_eq!(plain("return\"abc\"[i]"), "return 0..$s$j.get2(\"abc\", i, \"\\\"abc\\\"[i]\")");
-		assert_eq!(plain("x = o['a'] + o[0]"), "x = o['a'] + 0..$s$j.get2(o, 0, \"(o[0])\")");
+		assert_eq!(plain("return\"abc\"[i]"), "return 0..$s$j.get2(\"abc\", i)");
+		assert_eq!(plain("x = o['a'] + o[0]"), "x = o['a'] + 0..$s$j.get2(o, 0)");
 	}
 
 	#[test]
@@ -752,29 +752,29 @@ pub(crate) mod tests {
 		// a function's own arguments object, read by a computed key
 		assert_eq!(
 			plain("function f() { return arguments[i]; }"),
-			"function f() { return 0..$s$j.arg(arguments, i, \"arguments[i]\"); }"
+			"function f() { return 0..$s$j.arg(arguments, i); }"
 		);
 		assert_eq!(
 			plain("function f() { return () => arguments[0]; }"),
-			"function f() { return () => 0..$s$j.arg(arguments, 0, \"(arguments[0])\"); }"
+			"function f() { return () => 0..$s$j.arg(arguments, 0); }"
 		);
 		// none of a script's top, an initializer's, or one that may be rebound
-		assert_eq!(plain("x = arguments[i];"), "x = 0..$s$j.get2(arguments, i, \"(arguments[i])\");");
+		assert_eq!(plain("x = arguments[i];"), "x = 0..$s$j.get2(arguments, i);");
 		assert_eq!(
 			plain("function f(arguments) { return arguments[i]; }"),
-			"function f(arguments) { return 0..$s$j.get2(arguments, i, \"arguments[i]\"); }"
+			"function f(arguments) { return 0..$s$j.get2(arguments, i); }"
 		);
 		assert_eq!(
 			plain("function f() { with (o) return arguments[i]; }"),
-			"function f() { with (o) return 0..$s$j.get2(arguments, i, \"arguments[i]\"); }"
+			"function f() { with (o) return 0..$s$j.get2(arguments, i); }"
 		);
 		assert_eq!(
 			plain("function f() { return arguments?.[i]; }"),
-			"function f() { return 0..$s$j.get2(arguments, i, \"(arguments?.[i])\", true); }"
+			"function f() { return 0..$s$j.get2(arguments, i, true); }"
 		);
 		assert_eq!(
 			plain("function f() { return arguments.top; }"),
-			"function f() { return 0..$s$j.get2(arguments, \"top\", \"arguments.top\"); }"
+			"function f() { return 0..$s$j.get2(arguments, \"top\"); }"
 		);
 	}
 
@@ -789,7 +789,7 @@ pub(crate) mod tests {
 		// its argument is rewritten as it was
 		assert_eq!(
 			plain("x = { ...top, ...o[k] }"),
-			"x = { ...0..$s$j.spread(0..$s$j.get(top, \"top\")), ...0..$s$j.spread(0..$s$j.get2(o, k, \"o[k]\")) }"
+			"x = { ...0..$s$j.spread(0..$s$j.get(top, \"top\")), ...0..$s$j.spread(0..$s$j.get2(o, k)) }"
 		);
 		// what is no window for certain is left as it is
 		assert_eq!(
@@ -826,11 +826,11 @@ pub(crate) mod tests {
 
 	#[test]
 	fn optional_chains() {
-		assert_eq!(plain("x = a?.[k]"), "x = 0..$s$j.get2(a, k, \"(a?.[k])\", true)");
+		assert_eq!(plain("x = a?.[k]"), "x = 0..$s$j.get2(a, k, true)");
 		assert_eq!(plain("x = a?.[k].x"), "x = 0..$s$j.lazy(a)?.(k).x");
 		assert_eq!(
 			plain("x = a?.b[k].x"),
-			"x = 0..$s$j.get2(a?.b, k, \"(a?.b[k])\", true)?.x"
+			"x = 0..$s$j.get2(a?.b, k, true)?.x"
 		);
 		assert_eq!(plain("x = a?.b[k()]"), "x = 0..$s$j.lazy(a?.b)?.(k())");
 	}
@@ -862,8 +862,8 @@ pub(crate) mod tests {
 			plain("w.postMessage.call(v, m)"),
 			"0..$s$j.call3(w, \"postMessage\", \"call\", [v, m], \"w.postMessage.call(0, 0)\")"
 		);
-		assert!(plain("x = w.postMessage").starts_with("x = 0..$s$j.get2(w, \"postMessage\", "));
-		assert!(plain("f(w['postMessage'])").starts_with("f(0..$s$j.get2(w, 'postMessage', "));
+		assert_eq!(plain("x = w.postMessage"), "x = 0..$s$j.get2(w, \"postMessage\")");
+		assert_eq!(plain("f(w['postMessage'])"), "f(0..$s$j.get2(w, 'postMessage'))");
 		for kept in [
 			"w.postMessage = f",
 			"w.postMessage++",
@@ -899,11 +899,11 @@ pub(crate) mod tests {
 	fn index_writes() {
 		assert_eq!(
 			plain("s[0] = o"),
-			"0..$s$j.set2(s, 0, (t$t, t$p, t$v) => t$t[t$p] = t$v, o, \"(s[0] = o)\")"
+			"0..$s$j.set2(s, 0, (t$t, t$p, t$v) => t$t[t$p] = t$v, o)"
 		);
 		assert_eq!(
 			plain("s.options['1'] = (o)"),
-			"0..$s$j.set2(s.options, '1', (t$t, t$p, t$v) => t$t[t$p] = t$v, (o), \"(s.options['1'] = (o))\")"
+			"0..$s$j.set2(s.options, '1', (t$t, t$p, t$v) => t$t[t$p] = t$v, (o))"
 		);
 		// a value made where it is written is no node
 		for kept in [
@@ -927,19 +927,19 @@ pub(crate) mod tests {
 	fn writes() {
 		assert_eq!(
 			plain("location = u"),
-			"0..$s$j.set1(location, \"location\", (t$t, t$p, t$v) => t$t[t$p] = t$v, t$v => location = t$v, u, \"(location = u)\")"
+			"0..$s$j.set1(location, \"location\", (t$t, t$p, t$v) => t$t[t$p] = t$v, t$v => location = t$v, u)"
 		);
 		assert_eq!(
 			plain("o[k] += v"),
-			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p] += t$v, v, \"(o[k] += v)\")"
+			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p] += t$v, v)"
 		);
 		assert_eq!(
 			plain("o[k]++"),
-			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p]++, undefined, \"(o[k]++)\")"
+			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p]++, undefined)"
 		);
 		assert_eq!(
 			plain("o[k]++\n(f)()"),
-			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p]++, undefined, \"(o[k]++)\");\n(f)()"
+			"0..$s$j.set2(o, k, (t$t, t$p, t$v) => t$t[t$p]++, undefined);\n(f)()"
 		);
 		assert_eq!(
 			plain("[location] = a"),
@@ -978,7 +978,7 @@ pub(crate) mod tests {
 		);
 		assert_eq!(
 			plain("var location = u;"),
-			"{var $s$jl0 = u;0..$s$j.set1(location, \"location\", (t$t, t$p, t$v) => t$t[t$p] = t$v, t$v => location = t$v, $s$jl0, \"(location=$s$jl0)\");}"
+			"{var $s$jl0 = u;0..$s$j.set1(location, \"location\", (t$t, t$p, t$v) => t$t[t$p] = t$v, t$v => location = t$v, $s$jl0);}"
 		);
 	}
 
@@ -988,7 +988,7 @@ pub(crate) mod tests {
 		// parentheses
 		assert_eq!(
 			plain("o[k].m(f()).v = 1"),
-			"(0..$s$j.method(0..$s$j.get2(o, k, \"(o[k])\"), false, false, \"o[k].m(0)\")?.(\"m\")?.(f())).v = 1"
+			"(0..$s$j.method(0..$s$j.get2(o, k), false, false, \"o[k].m(0)\")?.(\"m\")?.(f())).v = 1"
 		);
 		// a post's method read for `.call` or `.apply` is a read of it, made
 		// where the page wrote it
@@ -998,7 +998,7 @@ pub(crate) mod tests {
 		);
 		assert_eq!(
 			plain("x.postMessage.apply(w, [1], g())"),
-			"0..$s$j.method(0..$s$j.get2(x, \"postMessage\", \"(x.postMessage)\"), false, false, \"x.postMessage.apply(0, 0, 0)\")?.(\"apply\")?.(w, [1], g())"
+			"0..$s$j.method(0..$s$j.get2(x, \"postMessage\"), false, false, \"x.postMessage.apply(0, 0, 0)\")?.(\"apply\")?.(w, [1], g())"
 		);
 		// super's members
 		assert_eq!(plain("o = { m() { super.top } }"), "o = { m() { 0..$s$j.get(super.top, \"top\") } }");
@@ -1152,7 +1152,7 @@ pub(crate) mod tests {
 		assert_eq!(plain("(o[k])(a.b)"), "0..$s$j.fn2(o, k, \"o[k](0)\")(a.b)");
 		assert_eq!(
 			plain("new o[k](f())"),
-			"0..$s$j.fnew(0..$s$j.get2(o, k, \"(o[k])\"), [f()], \"new (o[k])(0)\")"
+			"0..$s$j.fnew(0..$s$j.get2(o, k), [f()], \"new (o[k])(0)\")"
 		);
 		assert_eq!(
 			plain("w.postMessage(f())"),

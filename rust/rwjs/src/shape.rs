@@ -368,11 +368,58 @@ pub struct Unsupported;
 
 pub struct Shapes<'c> {
 	pub config: &'c Config,
+	routed_first: u128,
+	routed_lens: u64,
+	routed_non_ascii: bool,
+	routed_empty: bool,
 }
 
-impl Shapes<'_> {
+impl<'c> Shapes<'c> {
+	pub fn new(config: &'c Config) -> Self {
+		let mut routed_first = 0u128;
+		let mut routed_lens = 0u64;
+		let mut routed_non_ascii = false;
+		for name in &config.routed {
+			if let Some(&b0) = name.as_bytes().first() {
+				if b0 < 128 {
+					routed_first |= 1u128 << b0;
+				} else {
+					routed_non_ascii = true;
+				}
+				routed_lens |= 1u64 << name.len().min(63);
+			}
+		}
+		Self {
+			config,
+			routed_first,
+			routed_lens,
+			routed_non_ascii,
+			routed_empty: config.routed.is_empty(),
+		}
+	}
+
+	#[inline]
+	pub fn routes(&self, name: &str) -> bool {
+		if self.routed_empty || name.is_empty() {
+			return false;
+		}
+		let b0 = name.as_bytes()[0];
+		if b0 < 128 {
+			if (self.routed_first & (1u128 << b0)) == 0 {
+				return false;
+			}
+		} else if !self.routed_non_ascii {
+			return false;
+		}
+		if (self.routed_lens & (1u64 << name.len().min(63))) == 0 {
+			return false;
+		}
+		self.config.routes(name)
+	}
+
+	#[inline]
 	fn routed(&self, name: &str) -> bool {
-		self.config.passes.globals && self.config.routes(name)
+		self.config.passes.globals && self.routes(name)
 	}
 
 	/// a key an object pattern reads through the access API: an
