@@ -517,16 +517,36 @@ function isImportMapScriptType(typeAttr: string | null): boolean {
 }
 
 function isRawJsonObjectPayload(code: string): boolean {
-	const trimmed = code.replace(/^\uFEFF/, '').trim();
+	let start = 0;
+	let end = code.length - 1;
+	if (start <= end && code.charCodeAt(start) === 0xfeff) start++;
+	while (start <= end) {
+		const c = code.charCodeAt(start);
+		if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d && c !== 0x0c) {
+			break;
+		}
+		start++;
+	}
+	while (end >= start) {
+		const c = code.charCodeAt(end);
+		if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d && c !== 0x0c) {
+			break;
+		}
+		end--;
+	}
 	if (
-		trimmed.length < 2 ||
-		trimmed[0] !== '{' ||
-		trimmed[trimmed.length - 1] !== '}'
+		end - start < 1 ||
+		code.charCodeAt(start) !== 0x7b ||
+		code.charCodeAt(end) !== 0x7d
 	) {
 		return false;
 	}
 	try {
-		const parsed = JSON.parse(trimmed);
+		const slice =
+			start === 0 && end === code.length - 1
+				? code
+				: code.slice(start, end + 1);
+		const parsed = JSON.parse(slice);
 		return (
 			parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
 		);
@@ -10203,13 +10223,13 @@ export class VdomWorkerRuntime {
 	): void {
 		if (!this.doc || !this.realm || !this.domBridge) return;
 		if (!isExecutableScriptType(scriptEl.getAttribute('type'))) return;
-		if (isRawJsonObjectPayload(code)) return;
+		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+		if (!srcAttr && isRawJsonObjectPayload(code)) return;
 		if (this.ssrDeadlineMs > 0 && Date.now() > this.ssrDeadlineMs) {
 			this.ssrBudgetExceeded = true;
 			this.onSsrBudgetExceeded?.();
 			return;
 		}
-		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
 		const scriptKey = computeSsrScriptKey(
 			srcAttr,
 			srcAttr ? '' : code,
