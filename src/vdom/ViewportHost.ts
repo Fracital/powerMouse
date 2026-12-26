@@ -2320,7 +2320,6 @@ export class ViewportHost {
 		this.rootOverflowX = this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
-		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
 		this.rootEl.style.setProperty('outline', 'none');
