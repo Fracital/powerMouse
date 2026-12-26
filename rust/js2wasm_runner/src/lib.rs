@@ -7490,4 +7490,37 @@ mod tests {
 		assert_eq!(rc2, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["#F1F4FA:1,2|9|ABC|42", "60"]);
 	}
+
+	#[test]
+	fn string_and_typed_array_symbol_and_nan_keys_do_not_coerce_to_zero() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// HashiCorp / Joi pattern: "required"[Symbol.for("@hapi/joi/schema")] must be undefined, not "r"
+				const sym = Symbol.for("@hapi/joi/schema");
+				const s = "required";
+				const sSym = s[sym];
+				const sNan = s[NaN];
+				const sFrac = s[1.5];
+				const sZero = s[0];
+
+				// TypedArray Symbol & NaN keys must not trap in i32.trunc_f64_s(NaN)
+				const ta = new Uint8Array([10, 20, 30]);
+				ta[sym] = 99;
+				const taSym = ta[sym];
+				const taNan = ta[NaN];
+				const taZero = ta[0];
+
+				console.log([String(sSym), String(sNan), String(sFrac), sZero, taSym, String(taNan), taZero].join("|"));
+				"#,
+				"str_ta_sym_nan_keys.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["undefined|undefined|undefined|r|99|undefined|10"]
+		);
+	}
 }

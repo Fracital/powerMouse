@@ -7795,11 +7795,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
+			// Route Symbol keys (e.g. "required"[Symbol.for("@hapi/joi/schema")]) through
+			// fn_obj_get instead of fn_to_f64(sym) -> NaN -> index 0 ("r")!
 			cb.local_get(p_idx)
-				.call(self.fn_to_f64)
-				.call(self.fn_f64_to_i32)
-				.local_tee(l_idx);
-			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_idx)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
+			// Guard against NaN / non-integer / out-of-range keys coercing to index 0.
+			let l_sf = cb.add_local(T_F64);
+			cb.local_get(p_idx).call(self.fn_to_f64).local_tee(l_sf);
+			cb.local_get(l_sf).op(OP_F64_NE).if_(T_VOID);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_sf).call(self.fn_f64_to_i32).local_tee(l_idx);
+			cb.i32_const(0)
+				.op(OP_I32_GE_S)
+				.local_get(l_idx)
+				.op(OP_F64_CONVERT_I32_S)
+				.local_get(l_sf)
+				.op(OP_F64_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
 			cb.local_get(p_target)
 				.op(OP_I32_WRAP_I64)
 				.local_get(p_idx)
@@ -7898,14 +7928,37 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
+			// Route Symbol keys through fn_obj_get instead of trapping in i32.trunc_f64_s(NaN)!
+			cb.local_get(p_idx)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_idx)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.call(self.fn_obj_get)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
 			let l_tkind = cb.add_local(T_I32);
 			let l_tbase = cb.add_local(T_I32);
 			let l_taddr = cb.add_local(T_I32);
+			let l_tf = cb.add_local(T_F64);
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_tkind);
-			cb.local_get(p_idx)
-				.call(self.fn_to_f64)
-				.op(OP_I32_TRUNC_F64_S)
+			cb.local_get(p_idx).call(self.fn_to_f64).local_tee(l_tf);
+			cb.local_get(l_tf).op(OP_F64_NE).if_(T_VOID);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tf)
+				.call(self.fn_f64_to_i32)
 				.local_set(l_idx);
 			cb.local_get(l_idx)
 				.i32_const(0)
@@ -8317,15 +8370,50 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_TA)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(p_idx)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.op(OP_I32_WRAP_I64)
+				.local_get(p_val)
+				.call(self.fn_obj_set)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_idx)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_idx)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_target)
+				.local_get(p_idx)
+				.call(self.fn_to_str)
+				.local_get(p_val)
+				.call(self.fn_obj_set)
+				.op(OP_RETURN);
+			cb.end();
+			cb.end();
 			let l_tkind = cb.add_local(T_I32);
 			let l_tbase = cb.add_local(T_I32);
 			let l_taddr = cb.add_local(T_I32);
 			let l_iv = cb.add_local(T_I32);
+			let l_tf = cb.add_local(T_F64);
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_tkind);
-			cb.local_get(p_idx)
-				.call(self.fn_to_f64)
-				.op(OP_I32_TRUNC_F64_S)
+			cb.local_get(p_idx).call(self.fn_to_f64).local_tee(l_tf);
+			cb.local_get(l_tf).op(OP_F64_NE).if_(T_VOID);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tf)
+				.call(self.fn_f64_to_i32)
 				.local_set(l_idx);
 			cb.local_get(l_idx)
 				.i32_const(0)
