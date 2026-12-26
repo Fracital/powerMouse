@@ -1078,8 +1078,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_idx_f)
 				.op(OP_F64_EQ)
 				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			// Regular Array optional expando bag at offset 16 (e.g. Lit tagged template `strings.raw`)
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.local_get(1)
+				.call(self.fn_obj_find_slot)
+				.i32_const(0)
+				.op(OP_I32_GE_S)
 				.op(OP_RETURN);
 			cb.end();
+			cb.end();
+			cb.i32_const(0).op(OP_RETURN);
 			cb.end();
 			cb.i32_const(0);
 			check_fn!(fn_obj_has_own, t, cb);
@@ -1387,17 +1406,31 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_FUNCTION)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			let str_name_k = self.intern_string("name");
+			let str_to_str_name = self.intern_string("toString");
 			for (k, off) in [
 				(str_fn_call, CW_FN_PROTO_CALL),
 				(str_fn_apply, CW_FN_PROTO_APPLY),
 				(str_fn_bind, CW_FN_PROTO_BIND),
 				(str_to_str, CW_FN_PROTO_TO_STR),
 			] {
-				cb.local_get(l_obj)
-					.i32_const(k as i32)
-					.i32_const((self.compiler_table_base + off) as i32)
+				let l_m = cb.add_local(T_I64);
+				cb.i32_const((self.compiler_table_base + off) as i32)
 					.i32_const(0)
 					.call(self.fn_new_closure)
+					.local_tee(l_m);
+				if off == CW_FN_PROTO_TO_STR {
+					cb.i32_const(str_name_k as i32)
+						.i32_const(str_to_str_name as i32)
+						.box_tag_from_payload(TAG_HI_STR)
+						.call(self.fn_obj_set)
+						.op(OP_DROP);
+				} else {
+					cb.op(OP_DROP);
+				}
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.local_get(l_m)
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
@@ -5275,13 +5308,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let str_fn_sfx = self.intern_string("() { [native code] }");
 			let str_name_k = self.intern_string("name");
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_nv = cb.add_local(T_I64);
 			let l_name = cb.add_local(T_I32);
 			cb.i32_const(HDR_THIS_VAL)
 				.i64_load(0)
 				.i32_const(str_name_k as i32)
 				.call(self.fn_obj_get)
-				.call(self.fn_to_str)
-				.local_set(l_name);
+				.local_tee(l_nv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const(self.str_empty as i32);
+			cb.else_();
+			cb.local_get(l_nv).call(self.fn_to_str);
+			cb.end();
+			cb.local_set(l_name);
 			cb.i32_const(str_fn_pfx as i32)
 				.local_get(l_name)
 				.call(self.fn_str_concat)
@@ -5976,6 +6018,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(al[1])
 					.local_get(al[2])
 					.call(self.stdlib.fn_json_stringify_full);
+				self.emit_check_exc_i64(ctx);
 				return Ok(Some(ExprRepr::BoxedI64));
 			}
 			if prop_name == "parse" {
@@ -5997,6 +6040,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(l_a0)
 					.local_get(l_a1)
 					.call(self.stdlib.fn_json_parse);
+				self.emit_check_exc_i64(ctx);
 				return Ok(Some(ExprRepr::BoxedI64));
 			}
 		}

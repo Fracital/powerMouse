@@ -6700,4 +6700,71 @@ mod tests {
 			vec![r#"true|numeric,ok|a\nb3c|early,late,early_err,re:boom"#]
 		);
 	}
+
+	#[test]
+	fn array_expando_has_own_json_parse_exc_and_native_fn_to_str() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Reddit Lit: Array.isArray(strings) && strings.hasOwnProperty("raw")
+				let litOk = false;
+				function tag(strings) {
+					litOk = Array.isArray(strings) && Object.prototype.hasOwnProperty.call(strings, "raw");
+				}
+				tag`hello ${1}`;
+
+				// 2. Instagram: JSON.parse throws catchable SyntaxError instead of returning undefined
+				let parseErr = "none";
+				try {
+					JSON.parse("{bad");
+				} catch (e) {
+					parseErr = e.name;
+				}
+				const jpStr = JSON.parse.toString();
+				const toStrStr = JSON.parse.toString.toString();
+
+				// 3. BBC core-js: String(Promise) contains "native code"
+				const promStr = String(Promise);
+				console.log(`${litOk}|${parseErr}|${jpStr}|${toStrStr}|${promStr}`);
+				"#,
+				"lit_has_own_json_parse_fn_str.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|SyntaxError|function parse() { [native code] }|function toString() { [native code] }|function Promise() { [native code] }"]
+		);
+	}
+
+	#[test]
+	fn regex_named_capture_groups_and_self_name_under_with() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r##"
+				// 1. Spotify: named capture groups (?<r>...) and match.groups
+				const m = /^#?(?<r>[a-f\d]{2})(?<g>[a-f\d]{2})(?<b>[a-f\d]{2})$/i.exec("#535353");
+				const reOk = m !== null && m[1] === "53" && m.groups.r === "53" && m.groups.g === "53" && m.groups.b === "53";
+
+				// 2. Spotify: named FunctionExpression self_name not shadowed by outer with(Proxy)
+				const runWith = new Function("__scope__", `
+					with (__scope__) {
+						return (function() {
+							var r = function e() { this.res = typeof e + ":" + (this instanceof e); };
+							return new r().res;
+						})();
+					}
+				`);
+				const p = new Proxy({ e: "WRONG" }, { has: () => true, get: (t, k) => t[k] });
+				const selfRes = runWith(p);
+				console.log(`${reOk}|${selfRes}`);
+				"##,
+				"regex_named_groups_and_with_self_name.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|function:true"]);
+	}
 }

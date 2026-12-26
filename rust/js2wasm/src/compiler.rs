@@ -2471,12 +2471,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if self.resolve_lex_only(ctx.cur_lex_scope, name).is_some() {
 			return Vec::new();
 		}
-		let owner = self.resolve_var_owner(ctx.plan_idx, name);
+		// Walk lexical/function environments from ctx.plan_idx outward; stop as soon as
+		// either a function's own slots OR a function's enclosing_lex (named FunctionExpression,
+		// named ClassExpression, or block LexScope) binds `name`.
 		let mut allowed_plans = Vec::new();
 		let mut cur = Some(ctx.plan_idx);
 		while let Some(p) = cur {
 			allowed_plans.push(p);
-			if Some(p) == owner {
+			if self.plans[p].slots.contains_key(name)
+				|| self.resolve_lex_only(self.plans[p].parent_lex, name).is_some()
+			{
 				break;
 			}
 			cur = self.plans[p].parent;
@@ -5190,7 +5194,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_CLOSURE)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			cb.i32_const(self.str_function as i32).op(OP_RETURN);
+			let str_fn_pfx = self.intern_string("function ");
+			let str_fn_sfx = self.intern_string("() { [native code] }");
+			let str_name_k = self.intern_string("name");
+			let l_fn_nv = cb.add_local(T_I64);
+			let l_fn_np = cb.add_local(T_I32);
+			cb.local_get(p_v)
+				.i32_const(str_name_k as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_fn_nv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const(self.str_empty as i32);
+			cb.else_();
+			cb.local_get(l_fn_nv).call(self.fn_to_str);
+			cb.end();
+			cb.local_set(l_fn_np);
+			cb.i32_const(str_fn_pfx as i32)
+				.local_get(l_fn_np)
+				.call(self.fn_str_concat)
+				.i32_const(str_fn_sfx as i32)
+				.call(self.fn_str_concat)
+				.op(OP_RETURN);
 			cb.end();
 
 			cb.local_get(l_tag)
@@ -5747,12 +5774,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(l_ptr).call(self.fn_arr_to_ab).op(OP_RETURN);
 			cb.end();
-			// Regex match array metadata (.index, .input)
+			// Regex match array metadata (.index, .input, .groups)
 			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_MATCH_ARR)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			let str_groups = self.intern_string("groups");
 			cb.local_get(p_key)
 				.i32_const(self.stdlib.str_index as i32)
 				.call(self.fn_str_eq)
@@ -5771,6 +5799,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(20)
 				.box_tag_from_payload(TAG_HI_STR)
 				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(str_groups as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i64_load(24).op(OP_RETURN);
 			cb.end();
 			cb.end();
 			// Regular Array: optional backing HEAP_TAG_OBJ at offset 16 (own properties like webpackChunk.push)
