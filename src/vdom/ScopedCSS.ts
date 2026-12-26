@@ -4678,12 +4678,20 @@ export interface ComputedStyleResult {
 	toObject(): Record<string, string>;
 }
 
+interface HasRuleIndex {
+	byId: Map<string, CompiledRule[]>;
+	byClass: Map<string, CompiledRule[]>;
+	byTag: Map<string, CompiledRule[]>;
+	universal: CompiledRule[];
+}
+
 interface SheetRuleIndex {
 	byId: Map<string, CompiledRule[]>;
 	byClass: Map<string, CompiledRule[]>;
 	byTag: Map<string, CompiledRule[]>;
 	universal: CompiledRule[];
 	hasRules: CompiledRule[];
+	hasIndex: HasRuleIndex | null;
 }
 
 interface CachedStyleNode {
@@ -4936,7 +4944,45 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 		}
 	}
 
-	return { byId, byClass, byTag, universal, hasRules };
+	let hasIndex: HasRuleIndex | null = null;
+	if (hasRules.length > 0) {
+		const hasById = new Map<string, CompiledRule[]>();
+		const hasByClass = new Map<string, CompiledRule[]>();
+		const hasByTag = new Map<string, CompiledRule[]>();
+		const hasUniversal: CompiledRule[] = [];
+		for (let r = 0; r < hasRules.length; r++) {
+			const rule = hasRules[r];
+			let addedUniversal = false;
+			for (let s = 0; s < rule.parsedSelectors.length; s++) {
+				const subject = rule.parsedSelectors[s].compounds[0];
+				if (!subject) {
+					if (!addedUniversal) {
+						hasUniversal.push(rule);
+						addedUniversal = true;
+					}
+					continue;
+				}
+				if (subject.ids.length > 0) {
+					pushBucket(hasById, subject.ids[0], rule);
+				} else if (subject.classes.length > 0) {
+					pushBucket(hasByClass, subject.classes[0], rule);
+				} else if (subject.tag) {
+					pushBucket(hasByTag, subject.tag, rule);
+				} else if (!addedUniversal) {
+					hasUniversal.push(rule);
+					addedUniversal = true;
+				}
+			}
+		}
+		hasIndex = {
+			byId: hasById,
+			byClass: hasByClass,
+			byTag: hasByTag,
+			universal: hasUniversal,
+		};
+	}
+
+	return { byId, byClass, byTag, universal, hasRules, hasIndex };
 }
 
 interface SheetEntry {
@@ -5361,6 +5407,7 @@ export class ScopedStyleEngine {
 	private hasUncompiledSheets = false;
 	private compiledRuleBytes = 0;
 	private totalHasRules = 0;
+	private readonly hasRuleSheets: SheetEntry[] = [];
 	private readonly layerOrder = new Map<string, number>();
 	private readonly mediaEvalCache = new Map<string, boolean>();
 	private readonly styleCache = new WeakMap<VirtualElement, CachedStyleNode>();
@@ -5414,15 +5461,9 @@ export class ScopedStyleEngine {
 		return false;
 	}
 
-	private ensureSheetCompiled(entry: SheetEntry): {
-		rules: CompiledRule[];
-		index: SheetRuleIndex;
-	} {
-		if (entry.rules !== null && entry.index !== null) {
-			return {
-				rules: entry.rules,
-				index: entry.index,
-			};
+	private ensureSheetCompiled(entry: SheetEntry): SheetRuleIndex {
+		if (entry.index !== null) {
+			return entry.index;
 		}
 		/* Skip pure-JS AST compilation (and scoping when not needed for rule matching)
 		 * on huge stylesheets (e.g. YouTube 3.19 MB CSS) so getComputedStyle never
@@ -5434,7 +5475,7 @@ export class ScopedStyleEngine {
 		) {
 			entry.rules = [];
 			entry.index = indexCompiledRules(entry.rules);
-			return { rules: entry.rules, index: entry.index };
+			return entry.index;
 		}
 		const scoped = this.ensureSheetScoped(entry);
 
@@ -5574,12 +5615,15 @@ export class ScopedStyleEngine {
 		);
 
 		const index = indexCompiledRules(compiled);
-		this.totalHasRules += index.hasRules.length;
+		if (index.hasRules.length > 0) {
+			this.totalHasRules += index.hasRules.length;
+			this.hasRuleSheets.push(entry);
+		}
 		this.compiledRuleBytes += entry.rawCss.length;
 		entry.scoped = scoped;
 		entry.rules = compiled;
 		entry.index = index;
-		return { rules: compiled, index };
+		return index;
 	}
 
 	private ensureAllSheetsCompiled(): void {
@@ -5625,11 +5669,13 @@ export class ScopedStyleEngine {
 	removeStylesheet(sheetId: number): boolean {
 		const existing = this.sheets.get(sheetId);
 		if (!existing) return false;
-		if (existing.index !== null) {
+		if (existing.index !== null && existing.index.hasRules.length > 0) {
 			this.totalHasRules = Math.max(
 				0,
 				this.totalHasRules - existing.index.hasRules.length,
 			);
+			const pos = this.hasRuleSheets.indexOf(existing);
+			if (pos !== -1) this.hasRuleSheets.splice(pos, 1);
 		}
 		this.sheets.delete(sheetId);
 		this.sheetGeneration++;
@@ -5698,7 +5744,7 @@ export class ScopedStyleEngine {
 		};
 
 		for (const entry of this.sheets.values()) {
-			const idx = this.ensureSheetCompiled(entry).index;
+			const idx = this.ensureSheetCompiled(entry);
 			if (elId) checkBucket(idx.byId.get(elId));
 			if (classList) {
 				for (let c = 0; c < classList.length; c++) {
@@ -5723,11 +5769,34 @@ export class ScopedStyleEngine {
 
 	private matchHasRulesOnly(element: VirtualElement): MatchedRule[] | null {
 		if (this.totalHasRules === 0) return null;
+		const sheets = this.hasRuleSheets;
+		if (sheets.length === 0) return null;
+
+		const elId = element.id;
+		const elTag = element.localName;
+		let classList: string[] | null | undefined;
 		let matched: MatchedRule[] | null = null;
-		for (const entry of this.sheets.values()) {
-			const bucket = this.ensureSheetCompiled(entry).index.hasRules;
+		let firstMultiRule: CompiledRule | null = null;
+		let seenMulti: Set<CompiledRule> | null = null;
+
+		const checkBucket = (bucket: CompiledRule[] | undefined): void => {
+			if (!bucket) return;
 			for (let i = 0; i < bucket.length; i++) {
 				const rule = bucket[i];
+				if (rule.parsedSelectors.length > 1) {
+					if (seenMulti) {
+						if (seenMulti.has(rule)) continue;
+						seenMulti.add(rule);
+					} else if (firstMultiRule === null) {
+						firstMultiRule = rule;
+					} else if (firstMultiRule === rule) {
+						continue;
+					} else {
+						seenMulti = new Set<CompiledRule>();
+						seenMulti.add(firstMultiRule);
+						seenMulti.add(rule);
+					}
+				}
 				if (rule.media && !this.evaluateMediaCached(rule.media)) {
 					continue;
 				}
@@ -5753,11 +5822,38 @@ export class ScopedStyleEngine {
 					});
 				}
 			}
+		};
+
+		for (let i = 0; i < sheets.length; i++) {
+			const hasIdx = sheets[i].index!.hasIndex;
+			if (!hasIdx) continue;
+			if (elId && hasIdx.byId.size > 0) {
+				checkBucket(hasIdx.byId.get(elId));
+			}
+			if (hasIdx.byClass.size > 0) {
+				if (classList === undefined) {
+					const rawClass = element.getAttribute('class');
+					classList = rawClass ? rawClass.trim().split(/\s+/) : null;
+				}
+				if (classList) {
+					for (let c = 0; c < classList.length; c++) {
+						const cls = classList[c];
+						if (cls) checkBucket(hasIdx.byClass.get(cls));
+					}
+				}
+			}
+			if (elTag && hasIdx.byTag.size > 0) {
+				checkBucket(hasIdx.byTag.get(elTag));
+			}
+			if (hasIdx.universal.length > 0) {
+				checkBucket(hasIdx.universal);
+			}
 		}
-		if (matched && matched.length > 1) {
-			matched.sort(compareMatchedRules);
+		const out = matched as MatchedRule[] | null;
+		if (out && out.length > 1) {
+			out.sort(compareMatchedRules);
 		}
-		return matched;
+		return out;
 	}
 
 	private computeStyleNode(element: VirtualElement): CachedStyleNode {
@@ -6309,6 +6405,7 @@ export class ScopedStyleEngine {
 		this.mediaEvalCache.clear();
 		this.hasUncompiledSheets = false;
 		this.totalHasRules = 0;
+		this.hasRuleSheets.length = 0;
 		this.sheetGeneration++;
 	}
 }

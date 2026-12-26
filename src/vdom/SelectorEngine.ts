@@ -953,30 +953,54 @@ function isEmptyElement(el: SelectorElement): boolean {
 	return true;
 }
 
+// Reusable watermarked DFS stack for :has() traversal (reentrant across nested :has()).
+const hasDfsStack: SelectorElement[] = [];
+let hasDfsTop = 0;
+
 function someDescendant(
 	root: SelectorElement,
-	predicate: (el: SelectorElement) => boolean,
+	target: CompoundSelector | null,
+	relSel: ComplexSelector | null,
+	scopeRoot: SelectorElement,
 ): boolean {
-	const stack: SelectorElement[] = [];
+	const base = hasDfsTop;
+	let sp = base;
 	const children = root.childNodes;
 	for (let i = children.length - 1; i >= 0; i--) {
 		const child = children[i];
 		if (child.nodeType === 1) {
-			stack.push(child as unknown as SelectorElement);
+			hasDfsStack[sp++] = child as unknown as SelectorElement;
 		}
 	}
-	while (stack.length > 0) {
-		const cur = stack.pop()!;
-		if (predicate(cur)) return true;
-		const curChildren = cur.childNodes;
-		for (let i = curChildren.length - 1; i >= 0; i--) {
-			const child = curChildren[i];
-			if (child.nodeType === 1) {
-				stack.push(child as unknown as SelectorElement);
+	hasDfsTop = sp;
+	try {
+		while (sp > base) {
+			const cur = hasDfsStack[--sp];
+			hasDfsStack[sp] = undefined as unknown as SelectorElement;
+			hasDfsTop = sp;
+			if (
+				target !== null
+					? matchCompound(cur, target, scopeRoot)
+					: matchesComplex(cur, relSel!, scopeRoot)
+			) {
+				return true;
 			}
+			const curChildren = cur.childNodes;
+			for (let i = curChildren.length - 1; i >= 0; i--) {
+				const child = curChildren[i];
+				if (child.nodeType === 1) {
+					hasDfsStack[sp++] = child as unknown as SelectorElement;
+				}
+			}
+			hasDfsTop = sp;
 		}
+		return false;
+	} finally {
+		for (let i = base; i < sp; i++) {
+			hasDfsStack[i] = undefined as unknown as SelectorElement;
+		}
+		hasDfsTop = base;
 	}
-	return false;
 }
 
 function hasDeeperCombinator(relSel: ComplexSelector): boolean {
@@ -1024,14 +1048,14 @@ function matchRelativeHas(
 				return false;
 			}
 			default:
-				return someDescendant(el, (desc) => matchCompound(desc, target, el));
+				return someDescendant(el, target, null, el);
 		}
 	}
 
 	switch (leading) {
 		case '>': {
 			if (hasDeeperCombinator(relSel)) {
-				return someDescendant(el, (desc) => matchesComplex(desc, relSel, el));
+				return someDescendant(el, null, relSel, el);
 			}
 			const children = el.childNodes;
 			for (let i = 0; i < children.length; i++) {
@@ -1051,10 +1075,7 @@ function matchRelativeHas(
 			let next = el.nextElementSibling;
 			while (next) {
 				if (matchesComplex(next, relSel, el)) return true;
-				if (
-					needsDesc &&
-					someDescendant(next, (desc) => matchesComplex(desc, relSel, el))
-				) {
+				if (needsDesc && someDescendant(next, null, relSel, el)) {
 					return true;
 				}
 				next = next.nextElementSibling;
@@ -1062,7 +1083,7 @@ function matchRelativeHas(
 			return false;
 		}
 		default:
-			return someDescendant(el, (desc) => matchesComplex(desc, relSel, el));
+			return someDescendant(el, null, relSel, el);
 	}
 }
 
