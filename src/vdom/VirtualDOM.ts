@@ -4264,6 +4264,43 @@ export class VirtualSVGAnimatedString {
 	}
 }
 
+const XML_ATTR_NAME_RE =
+	// eslint-disable-next-line no-misleading-character-class
+	/^[A-Za-z_:\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
+
+function isValidAttrName(name: string): boolean {
+	const len = name.length;
+	if (len === 0) return false;
+	const c0 = name.charCodeAt(0);
+	if (
+		!(
+			(c0 >= 97 && c0 <= 122) ||
+			(c0 >= 65 && c0 <= 90) ||
+			c0 === 95 ||
+			c0 === 58
+		)
+	) {
+		return c0 >= 0x80 && XML_ATTR_NAME_RE.test(name);
+	}
+	for (let i = 1; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 45 ||
+			c === 95 ||
+			c === 58 ||
+			c === 46
+		) {
+			continue;
+		}
+		if (c >= 0x80) return XML_ATTR_NAME_RE.test(name);
+		return false;
+	}
+	return true;
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	readonly nodeType = NODE_TYPE.ELEMENT_NODE;
 	readonly localName: string;
@@ -4892,6 +4929,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	setAttribute(name: string, value: string): void {
+		if (typeof name !== 'string') return;
+		if (!isValidAttrName(name)) {
+			throw createDOMException(
+				`Failed to execute 'setAttribute' on 'Element': '${name}' is not a valid attribute name.`,
+				'InvalidCharacterError',
+			);
+		}
+		this._setAttributeInternal(name, value);
+	}
+
+	/** @internal */
+	_setAttributeInternal(name: string, value: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
 		const next = String(value);
@@ -6100,7 +6149,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				? ownerDoc.createElementNS(ns, this.localName)
 				: ownerDoc.createElement(this.localName);
 		for (const [k, v] of this.attrs) {
-			clone.setAttribute(k, v);
+			clone._setAttributeInternal(k, v);
 		}
 		clone._liveValue = this._liveValue;
 		clone._liveValueDirty = this._liveValueDirty;
@@ -7280,7 +7329,7 @@ export class VirtualDocument extends VirtualNode {
 					? this.createElementNS(ns, node.localName)
 					: this.createElement(node.localName);
 			for (const [k, v] of node._attrMap) {
-				clone.setAttribute(k, v);
+				clone._setAttributeInternal(k, v);
 			}
 			if (deep) {
 				if (node._shadowRoot?.clonable) {
@@ -9172,7 +9221,7 @@ function parseHTMLTokensInto(
 				while (tok.nextAttr()) {
 					const attrName = tok.attrKey;
 					if (attrName) {
-						el.setAttribute(attrName, decodeEntities(tok.attrVal));
+						el._setAttributeInternal(attrName, decodeEntities(tok.attrVal));
 					}
 				}
 				// Declarative Shadow DOM: <template shadowrootmode="open|closed">
@@ -9505,7 +9554,7 @@ function parseHTMLInto(
 						attrValue = decodeEntities(html.slice(valStart, p));
 					}
 				}
-				el.setAttribute(attrName, attrValue);
+				el._setAttributeInternal(attrName, attrValue);
 			}
 
 			pos = p;

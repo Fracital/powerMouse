@@ -865,6 +865,43 @@ const INERT_TAGS = new Set([
 	'set',
 ]);
 
+const HOST_XML_ATTR_NAME_RE =
+	// eslint-disable-next-line no-misleading-character-class
+	/^[A-Za-z_:\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
+
+function isValidHostAttrName(name: string): boolean {
+	const len = name.length;
+	if (len === 0) return false;
+	const c0 = name.charCodeAt(0);
+	if (
+		!(
+			(c0 >= 97 && c0 <= 122) ||
+			(c0 >= 65 && c0 <= 90) ||
+			c0 === 95 ||
+			c0 === 58
+		)
+	) {
+		return c0 >= 0x80 && HOST_XML_ATTR_NAME_RE.test(name);
+	}
+	for (let i = 1; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 45 ||
+			c === 95 ||
+			c === 58 ||
+			c === 46
+		) {
+			continue;
+		}
+		if (c >= 0x80) return HOST_XML_ATTR_NAME_RE.test(name);
+		return false;
+	}
+	return true;
+}
+
 const SAFE_ATTRS = new Set([
 	'class',
 	'id',
@@ -6280,6 +6317,7 @@ export class ViewportHost {
 				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				const rawName = cmd.name;
 				if (rawName === this.nodeIdAttr) return;
+				if (!isValidHostAttrName(rawName)) return;
 				if (rawName === 'class') {
 					this.applyClassAttr(cmd.nodeId, node, cmd.value);
 					this.maybeQueueMediaAncestorsForAttr(node, 'class');
@@ -6792,6 +6830,7 @@ export class ViewportHost {
 				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				const rawName = cmd.name;
 				if (rawName === this.nodeIdAttr) return;
+				if (!isValidHostAttrName(rawName)) return;
 				if (rawName === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
 					this.maybeQueueMediaAncestorsForAttr(node, 'class');
