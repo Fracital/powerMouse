@@ -832,132 +832,6 @@ function canPrecedeRegexCode(
 	}
 }
 
-function isWordAt(src: string, start: number, word: string): boolean {
-	const wlen = word.length;
-	for (let k = 0; k < wlen; k++) {
-		if (src.charCodeAt(start + k) !== word.charCodeAt(k)) return false;
-	}
-	return true;
-}
-
-/**
- * Scans backward from `pos - 1` skipping ASCII whitespace, `//` line comments,
- * and block comments to find the index of the immediately preceding
- * significant character.
- */
-function prevNonWsIndexBefore(src: string, pos: number): number {
-	let p = pos - 1;
-	while (p >= 0) {
-		const c = src.charCodeAt(p);
-		if (c === 32 || c === 9) {
-			p--;
-			continue;
-		}
-		if (c === 10 || c === 13) {
-			p--;
-			// Check whether the line immediately above ends with a `//` comment
-			// (outside string/template quotes).
-			const lineStart = src.lastIndexOf('\n', p) + 1;
-			let sl = src.indexOf('//', lineStart);
-			while (sl !== -1 && sl <= p) {
-				let inQuote = 0;
-				let escaped = false;
-				for (let k = lineStart; k < sl; k++) {
-					const qc = src.charCodeAt(k);
-					if (escaped) {
-						escaped = false;
-						continue;
-					}
-					if (qc === 92 /* '\\' */) {
-						escaped = true;
-						continue;
-					}
-					if (inQuote === 0) {
-						if (qc === 39 || qc === 34 || qc === 96) inQuote = qc;
-					} else if (qc === inQuote) {
-						inQuote = 0;
-					}
-				}
-				if (inQuote === 0) {
-					p = sl - 1;
-					break;
-				}
-				sl = src.indexOf('//', sl + 2);
-			}
-			continue;
-		}
-		if (c === 47 /* '/' */ && p > 0 && src.charCodeAt(p - 1) === 42 /* '*' */) {
-			const open = src.lastIndexOf('/*', p - 2);
-			if (open === -1) return -1;
-			p = open - 1;
-			continue;
-		}
-		return p;
-	}
-	return -1;
-}
-
-/**
- * Lazily determines whether a `/` at `slashIdx` can begin a regex literal by
- * inspecting only the immediately preceding token, avoiding per-identifier
- * bookkeeping across megabyte bundles.
- */
-function canSlashStartRegexAt(src: string, slashIdx: number): boolean {
-	const p = prevNonWsIndexBefore(src, slashIdx);
-	if (p < 0) return true;
-	const pc = src.charCodeAt(p);
-	if (isIdentPartCode(pc)) {
-		let wStart = p;
-		while (wStart > 0 && isIdentPartCode(src.charCodeAt(wStart - 1))) {
-			wStart--;
-		}
-		return isRegexPrecedingKeywordAt(src, wStart, p - wStart + 1);
-	}
-	return canPrecedeRegexCode(pc, false);
-}
-
-/**
- * Fast native `indexOf`-based template literal segment scanner starting at
- * `start` (immediately after an opening backtick or closing `}`).
- * Returns the next index after `` ` `` or `${`, and whether `${` was entered.
- */
-function scanTemplateLiteralSegment(
-	src: string,
-	start: number,
-): { end: number; enteredExpr: boolean } {
-	const len = src.length;
-	let i = start;
-	while (i < len) {
-		const sliceEnd = Math.min(len, i + ESM_SCAN_WINDOW);
-		const win = src.slice(i, sliceEnd);
-		const nextTick = win.indexOf('`');
-		const nextExpr = win.indexOf('${');
-		if (nextTick === -1 && nextExpr === -1) {
-			if (sliceEnd >= len) {
-				return { end: len, enteredExpr: false };
-			}
-			// Overlap by 1 char so a `${` straddling a window boundary is found.
-			i = sliceEnd - 1;
-			continue;
-		}
-		const isExpr = nextExpr !== -1 && (nextTick === -1 || nextExpr < nextTick);
-		const rel = isExpr ? nextExpr : nextTick;
-		const pos = i + rel;
-		let bs = 0;
-		while (pos - 1 - bs >= start && src.charCodeAt(pos - 1 - bs) === 92) {
-			bs++;
-		}
-		if ((bs & 1) === 1) {
-			i = pos + 1;
-			continue;
-		}
-		return isExpr
-			? { end: pos + 2, enteredExpr: true }
-			: { end: pos + 1, enteredExpr: false };
-	}
-	return { end: len, enteredExpr: false };
-}
-
 function readRegexLiteralEnd(src: string, start: number): number {
 	const len = src.length;
 	let i = start + 1;
@@ -1232,79 +1106,6 @@ function findAnonFunctionBodyOpenBrace(src: string, start: number): number {
 		i++;
 	}
 	return -1;
-}
-
-function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
-	const len = src.length;
-	if (src.charCodeAt(openParenIdx) !== 40 /* '(' */) return false;
-	let i = openParenIdx + 1;
-	let depth = 1;
-	let prevNonWsCode = 40; /* '(' */
-	let prevWordIsRegexKw = false;
-	while (i < len) {
-		const c = src.charCodeAt(i);
-		if (c === 47 /* '/' */) {
-			const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0;
-			if (c1 === 47 /* '/' */) {
-				const nl = src.indexOf('\n', i + 2);
-				i = nl === -1 ? len : nl;
-				continue;
-			}
-			if (c1 === 42 /* '*' */) {
-				const end = src.indexOf('*/', i + 2);
-				i = end === -1 ? len : end + 2;
-				continue;
-			}
-			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
-				const reEnd = readRegexLiteralEnd(src, i);
-				if (reEnd !== -1) {
-					i = reEnd;
-					prevNonWsCode = 47;
-					prevWordIsRegexKw = false;
-					continue;
-				}
-			}
-			prevNonWsCode = 47;
-			prevWordIsRegexKw = false;
-			i++;
-			continue;
-		}
-		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
-			i = readStringLiteralEnd(src, i);
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
-			continue;
-		}
-		if (c === 96 /* '`' */) {
-			i = readTemplateLiteralEnd(src, i);
-			prevNonWsCode = 96;
-			prevWordIsRegexKw = false;
-			continue;
-		}
-		if (isIdentStartCode(c)) {
-			const wStart = i;
-			i++;
-			while (i < len && isIdentPartCode(src.charCodeAt(i))) i++;
-			prevWordIsRegexKw = isRegexPrecedingKeywordAt(src, wStart, i - wStart);
-			prevNonWsCode = src.charCodeAt(i - 1);
-			continue;
-		}
-		if (c === 40 /* '(' */) {
-			depth++;
-		} else if (c === 41 /* ')' */) {
-			depth--;
-			if (depth === 0) {
-				const afterClose = skipWsAndComments(src, i + 1);
-				return src.charCodeAt(afterClose) === 123; /* '{' */
-			}
-		}
-		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
-			prevNonWsCode = c;
-			prevWordIsRegexKw = false;
-		}
-		i++;
-	}
-	return false;
 }
 
 function skipImportAttributes(src: string, pos: number): number {
@@ -1647,7 +1448,804 @@ function findDeclarationEnd(src: string, start: number): number {
 	return len;
 }
 
-const ESM_SCAN_WINDOW = 16384;
+const ESM_SCAN_WINDOW = 4096;
+
+/**
+ * Splits a large source string into bounded chunks (<= ESM_SCAN_WINDOW) via
+ * binary halving so engines with a single-slot forward-only UTF-8/UTF-16
+ * cursor never rescan from byte 0 on megabyte non-ASCII bundles.
+ */
+interface EsmChunkedSource {
+	readonly len: number;
+	readonly chunks: string[];
+	readonly starts: number[];
+	readonly isSingle: boolean;
+}
+
+function buildChunkedSource(src: string): EsmChunkedSource {
+	const len = src.length;
+	if (len <= ESM_SCAN_WINDOW) {
+		return { len, chunks: [src], starts: [0], isSingle: true };
+	}
+	const chunks: string[] = [];
+	const starts: number[] = [];
+	const splitRec = (s: string, base: number): void => {
+		const slen = s.length;
+		if (slen <= ESM_SCAN_WINDOW) {
+			starts.push(base);
+			chunks.push(s);
+			return;
+		}
+		let mid = slen >>> 1;
+		// Avoid splitting a UTF-16 surrogate pair.
+		const mc = s.charCodeAt(mid);
+		if (mc >= 0xdc00 && mc <= 0xdfff && mid + 1 < slen) {
+			mid++;
+		}
+		// Prefer splitting between tokens so `import`/`export` rarely straddle chunks.
+		let snap = mid;
+		const limit = Math.min(slen - 1, mid + 64);
+		while (snap < limit && isIdentPartCode(s.charCodeAt(snap))) {
+			snap++;
+		}
+		if (snap < limit) {
+			mid = snap;
+		}
+		splitRec(s.slice(0, mid), base);
+		splitRec(s.slice(mid), base + mid);
+	};
+	splitRec(src, 0);
+	return { len, chunks, starts, isSingle: false };
+}
+
+function chunkIndexAt(
+	view: EsmChunkedSource,
+	pos: number,
+	hint = 0,
+): number {
+	if (view.isSingle) return 0;
+	const starts = view.starts;
+	const count = starts.length;
+	if (pos <= 0) return 0;
+	if (pos >= view.len) return count - 1;
+	if (hint >= 0 && hint < count) {
+		const s = starts[hint];
+		const e = hint + 1 < count ? starts[hint + 1] : view.len;
+		if (pos >= s && pos < e) return hint;
+		if (hint + 1 < count) {
+			const s2 = starts[hint + 1];
+			const e2 = hint + 2 < count ? starts[hint + 2] : view.len;
+			if (pos >= s2 && pos < e2) return hint + 1;
+		}
+		if (hint > 0) {
+			const s0 = starts[hint - 1];
+			if (pos >= s0 && pos < s) return hint - 1;
+		}
+	}
+	let lo = 0;
+	let hi = count - 1;
+	while (lo < hi) {
+		const m = (lo + hi + 1) >>> 1;
+		if (starts[m] <= pos) lo = m;
+		else hi = m - 1;
+	}
+	return lo;
+}
+
+function viewCharCodeAt(
+	view: EsmChunkedSource,
+	pos: number,
+	hint = 0,
+): number {
+	if (pos < 0 || pos >= view.len) return 0;
+	const ci = chunkIndexAt(view, pos, hint);
+	return view.chunks[ci].charCodeAt(pos - view.starts[ci]);
+}
+
+function viewSlice(
+	view: EsmChunkedSource,
+	start: number,
+	end: number,
+	hint = 0,
+): string {
+	const s = start < 0 ? 0 : start;
+	const e = end > view.len ? view.len : end;
+	if (e <= s) return '';
+	if (view.isSingle) return view.chunks[0].slice(s, e);
+	const ciStart = chunkIndexAt(view, s, hint);
+	const csStart = view.starts[ciStart];
+	const chStart = view.chunks[ciStart];
+	if (e <= csStart + chStart.length) {
+		return chStart.slice(s - csStart, e - csStart);
+	}
+	const parts: string[] = [chStart.slice(s - csStart)];
+	let ci = ciStart + 1;
+	while (ci < view.chunks.length) {
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		if (e <= cs + ch.length) {
+			parts.push(ch.slice(0, e - cs));
+			break;
+		}
+		parts.push(ch);
+		ci++;
+	}
+	return parts.join('');
+}
+
+function viewAppendSlice(
+	out: string[],
+	view: EsmChunkedSource,
+	start: number,
+	end: number,
+	hint = 0,
+): void {
+	const s = start < 0 ? 0 : start;
+	const e = end > view.len ? view.len : end;
+	if (e <= s) return;
+	if (view.isSingle) {
+		out.push(view.chunks[0].slice(s, e));
+		return;
+	}
+	const ciStart = chunkIndexAt(view, s, hint);
+	const csStart = view.starts[ciStart];
+	const chStart = view.chunks[ciStart];
+	if (e <= csStart + chStart.length) {
+		out.push(chStart.slice(s - csStart, e - csStart));
+		return;
+	}
+	out.push(chStart.slice(s - csStart));
+	let ci = ciStart + 1;
+	while (ci < view.chunks.length) {
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		if (e <= cs + ch.length) {
+			out.push(ch.slice(0, e - cs));
+			break;
+		}
+		out.push(ch);
+		ci++;
+	}
+}
+
+function viewIndexOf(
+	view: EsmChunkedSource,
+	needle: string,
+	from: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	if (from >= len) return -1;
+	const start = from < 0 ? 0 : from;
+	if (view.isSingle) return view.chunks[0].indexOf(needle, start);
+	const nlen = needle.length;
+	const overlap = nlen > 1 ? nlen - 1 : 0;
+	let ci = chunkIndexAt(view, start, hint);
+	const count = view.chunks.length;
+	while (ci < count) {
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		const rel = start > cs ? start - cs : 0;
+		const idx = ch.indexOf(needle, rel);
+		if (idx !== -1) return cs + idx;
+		if (overlap > 0 && ci + 1 < count) {
+			const tailStart = Math.max(rel, ch.length - overlap);
+			const nextChunk = view.chunks[ci + 1];
+			const bridge =
+				ch.slice(tailStart) + nextChunk.slice(0, Math.min(overlap, nextChunk.length));
+			const bIdx = bridge.indexOf(needle);
+			if (bIdx !== -1) return cs + tailStart + bIdx;
+		}
+		ci++;
+	}
+	return -1;
+}
+
+function viewLastIndexOfInLine(
+	view: EsmChunkedSource,
+	needle: string,
+	fromPos: number,
+	hint = 0,
+): number {
+	if (fromPos < 0) return -1;
+	const nlen = needle.length;
+	const overlap = nlen > 1 ? nlen - 1 : 0;
+	let ci = chunkIndexAt(view, fromPos, hint);
+	while (ci >= 0) {
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		const relEnd = Math.min(ch.length - 1, fromPos - cs);
+		if (relEnd >= 0) {
+			const idx = ch.lastIndexOf(needle, relEnd);
+			if (idx !== -1) return cs + idx;
+		}
+		if (overlap > 0 && ci > 0) {
+			const prevChunk = view.chunks[ci - 1];
+			const prevTailStart = Math.max(0, prevChunk.length - overlap);
+			const headEnd = Math.min(ch.length, Math.max(0, fromPos - cs + 1), overlap);
+			const bridge = prevChunk.slice(prevTailStart) + ch.slice(0, headEnd);
+			const bIdx = bridge.lastIndexOf(needle);
+			if (bIdx !== -1) return view.starts[ci - 1] + prevTailStart + bIdx;
+		}
+		ci--;
+	}
+	return -1;
+}
+
+function viewSkipWsAndComments(
+	view: EsmChunkedSource,
+	pos: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	let i = pos;
+	let ci = chunkIndexAt(view, i, hint);
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 32 || c === 9 || c === 13 || c === 10) {
+			i++;
+		} else if (c === 47 /* '/' */ && i + 1 < len) {
+			const c1 = viewCharCodeAt(view, i + 1, ci);
+			if (c1 === 47 /* '/' */) {
+				const nl = viewIndexOf(view, '\n', i + 2, ci);
+				i = nl === -1 ? len : nl;
+			} else if (c1 === 42 /* '*' */) {
+				const end = viewIndexOf(view, '*/', i + 2, ci);
+				i = end === -1 ? len : end + 2;
+			} else {
+				break;
+			}
+		} else {
+			break;
+		}
+	}
+	return i;
+}
+
+function viewIsWordAt(
+	view: EsmChunkedSource,
+	start: number,
+	word: string,
+	hint = 0,
+): boolean {
+	const wlen = word.length;
+	if (start + wlen > view.len) return false;
+	let ci = chunkIndexAt(view, start, hint);
+	for (let k = 0; k < wlen; k++) {
+		const pos = start + k;
+		ci = chunkIndexAt(view, pos, ci);
+		if (view.chunks[ci].charCodeAt(pos - view.starts[ci]) !== word.charCodeAt(k)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function viewPrevNonWsIndexBefore(
+	view: EsmChunkedSource,
+	pos: number,
+	hint = 0,
+): number {
+	let p = pos - 1;
+	let ci = p >= 0 ? chunkIndexAt(view, p, hint) : 0;
+	while (p >= 0) {
+		ci = chunkIndexAt(view, p, ci);
+		const c = view.chunks[ci].charCodeAt(p - view.starts[ci]);
+		if (c === 32 || c === 9) {
+			p--;
+			continue;
+		}
+		if (c === 10 || c === 13) {
+			p--;
+			const lineStart = viewLastIndexOfInLine(view, '\n', p, ci) + 1;
+			let sl = viewIndexOf(view, '//', lineStart, ci);
+			while (sl !== -1 && sl <= p) {
+				let inQuote = 0;
+				let escaped = false;
+				let kci = chunkIndexAt(view, lineStart, ci);
+				for (let k = lineStart; k < sl; k++) {
+					kci = chunkIndexAt(view, k, kci);
+					const qc = view.chunks[kci].charCodeAt(k - view.starts[kci]);
+					if (escaped) {
+						escaped = false;
+						continue;
+					}
+					if (qc === 92 /* '\\' */) {
+						escaped = true;
+						continue;
+					}
+					if (inQuote === 0) {
+						if (qc === 39 || qc === 34 || qc === 96) inQuote = qc;
+					} else if (qc === inQuote) {
+						inQuote = 0;
+					}
+				}
+				if (inQuote === 0) {
+					p = sl - 1;
+					break;
+				}
+				sl = viewIndexOf(view, '//', sl + 2, ci);
+			}
+			continue;
+		}
+		if (
+			c === 47 /* '/' */ &&
+			p > 0 &&
+			viewCharCodeAt(view, p - 1, ci) === 42 /* '*' */
+		) {
+			const open = viewLastIndexOfInLine(view, '/*', p - 2, ci);
+			if (open === -1) return -1;
+			p = open - 1;
+			continue;
+		}
+		return p;
+	}
+	return -1;
+}
+
+function viewCanSlashStartRegexAt(
+	view: EsmChunkedSource,
+	slashIdx: number,
+	hint = 0,
+): boolean {
+	const p = viewPrevNonWsIndexBefore(view, slashIdx, hint);
+	if (p < 0) return true;
+	const ci = chunkIndexAt(view, p, hint);
+	const pc = view.chunks[ci].charCodeAt(p - view.starts[ci]);
+	if (isIdentPartCode(pc)) {
+		let wStart = p;
+		let wci = ci;
+		while (wStart > 0) {
+			const prev = wStart - 1;
+			wci = chunkIndexAt(view, prev, wci);
+			if (!isIdentPartCode(view.chunks[wci].charCodeAt(prev - view.starts[wci]))) {
+				break;
+			}
+			wStart = prev;
+		}
+		const wlen = p - wStart + 1;
+		if (wlen > 10) return false;
+		const word = viewSlice(view, wStart, p + 1, wci);
+		return isRegexPrecedingKeywordAt(word, 0, wlen);
+	}
+	return canPrecedeRegexCode(pc, false);
+}
+
+function viewReadStringLiteralEnd(
+	view: EsmChunkedSource,
+	start: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	let ci = chunkIndexAt(view, start, hint);
+	const quote = view.chunks[ci][start - view.starts[ci]];
+	let pos = start + 1;
+	let trailingBs = 0;
+	while (pos < len) {
+		ci = chunkIndexAt(view, pos, ci);
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		const relStart = pos - cs;
+		let rel = relStart;
+		const wlen = ch.length;
+		while (rel < wlen) {
+			const qIdx = ch.indexOf(quote, rel);
+			if (qIdx === -1) break;
+			let bs = 0;
+			let j = qIdx - 1;
+			while (j >= rel && ch.charCodeAt(j) === 92) {
+				bs++;
+				j--;
+			}
+			if (j < 0) bs += trailingBs;
+			if ((bs & 1) === 0) return cs + qIdx + 1;
+			rel = qIdx + 1;
+			trailingBs = 0;
+		}
+		let tailBs = 0;
+		for (let j = wlen - 1; j >= relStart && ch.charCodeAt(j) === 92; j--) {
+			tailBs++;
+		}
+		trailingBs = tailBs === wlen - relStart ? trailingBs + tailBs : tailBs;
+		pos = cs + wlen;
+	}
+	return len;
+}
+
+function viewScanTemplateLiteralSegment(
+	view: EsmChunkedSource,
+	start: number,
+	hint = 0,
+): { end: number; enteredExpr: boolean } {
+	const len = view.len;
+	let i = start;
+	let ci = chunkIndexAt(view, i, hint);
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const cs = view.starts[ci];
+		const ch = view.chunks[ci];
+		const relStart = i - cs;
+		const nextTick = ch.indexOf('`', relStart);
+		let nextExpr = ch.indexOf('${', relStart);
+		// Check `${` straddling chunk boundary if not found earlier in this chunk.
+		if (
+			nextExpr === -1 &&
+			ch.length > 0 &&
+			ch.charCodeAt(ch.length - 1) === 36 /* '$' */ &&
+			ci + 1 < view.chunks.length &&
+			view.chunks[ci + 1].charCodeAt(0) === 123 /* '{' */ &&
+			ch.length - 1 >= relStart
+		) {
+			nextExpr = ch.length - 1;
+		}
+		if (nextTick === -1 && nextExpr === -1) {
+			i = cs + ch.length;
+			continue;
+		}
+		const isExpr = nextExpr !== -1 && (nextTick === -1 || nextExpr < nextTick);
+		const rel = isExpr ? nextExpr : nextTick;
+		const pos = cs + rel;
+		let bs = 0;
+		let bci = ci;
+		while (pos - 1 - bs >= start) {
+			const bp = pos - 1 - bs;
+			bci = chunkIndexAt(view, bp, bci);
+			if (view.chunks[bci].charCodeAt(bp - view.starts[bci]) !== 92) break;
+			bs++;
+		}
+		if ((bs & 1) === 1) {
+			i = pos + 1;
+			continue;
+		}
+		return isExpr
+			? { end: pos + 2, enteredExpr: true }
+			: { end: pos + 1, enteredExpr: false };
+	}
+	return { end: len, enteredExpr: false };
+}
+
+function viewReadRegexLiteralEnd(
+	view: EsmChunkedSource,
+	start: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	let i = start + 1;
+	let ci = i < len ? chunkIndexAt(view, i, hint) : 0;
+	let inClass = false;
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) {
+			return -1;
+		}
+		if (c === 92 /* '\\' */) {
+			i++;
+			if (i >= len) return -1;
+			ci = chunkIndexAt(view, i, ci);
+			const next = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+			if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029) {
+				return -1;
+			}
+			i++;
+			continue;
+		}
+		if (inClass) {
+			if (c === 93 /* ']' */) inClass = false;
+		} else {
+			if (c === 91 /* '[' */) {
+				inClass = true;
+			} else if (c === 47 /* '/' */) {
+				i++;
+				while (i < len) {
+					ci = chunkIndexAt(view, i, ci);
+					if (!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))) {
+						break;
+					}
+					i++;
+				}
+				return i;
+			}
+		}
+		i++;
+	}
+	return -1;
+}
+
+function viewSkipImportAttributes(
+	view: EsmChunkedSource,
+	pos: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	const afterSpec = viewSkipWsAndComments(view, pos, hint);
+	const isWith =
+		viewIsWordAt(view, afterSpec, 'with', hint) &&
+		!isIdentPartCode(viewCharCodeAt(view, afterSpec + 4, hint));
+	const isAssert =
+		!isWith &&
+		viewIsWordAt(view, afterSpec, 'assert', hint) &&
+		!isIdentPartCode(viewCharCodeAt(view, afterSpec + 6, hint));
+	if (!isWith && !isAssert) return afterSpec;
+	const afterKw = viewSkipWsAndComments(
+		view,
+		afterSpec + (isWith ? 4 : 6),
+		hint,
+	);
+	if (viewCharCodeAt(view, afterKw, hint) !== 123 /* '{' */) return afterSpec;
+	let i = afterKw + 1;
+	let depth = 1;
+	let ci = chunkIndexAt(view, i, hint);
+	while (i < len && depth > 0) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 39 || c === 34) {
+			i = viewReadStringLiteralEnd(view, i, ci);
+			continue;
+		}
+		if (c === 47 /* '/' */) {
+			const c1 = viewCharCodeAt(view, i + 1, ci);
+			if (c1 === 47) {
+				const nl = viewIndexOf(view, '\n', i + 2, ci);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = viewIndexOf(view, '*/', i + 2, ci);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+		}
+		if (c === 123) depth++;
+		else if (c === 125) depth--;
+		i++;
+	}
+	return viewSkipWsAndComments(view, i, ci);
+}
+
+function viewFindImportFromClause(
+	view: EsmChunkedSource,
+	start: number,
+	hint = 0,
+): { fromStart: number; specLiteral: string; end: number } | null {
+	const len = view.len;
+	let i = start;
+	let brace = 0;
+	let ci = i < len ? chunkIndexAt(view, i, hint) : 0;
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 39 || c === 34) {
+			i = viewReadStringLiteralEnd(view, i, ci);
+			continue;
+		}
+		if (c === 47 /* '/' */) {
+			const c1 = viewCharCodeAt(view, i + 1, ci);
+			if (c1 === 47) {
+				const nl = viewIndexOf(view, '\n', i + 2, ci);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = viewIndexOf(view, '*/', i + 2, ci);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+		}
+		if (c === 123 /* '{' */) brace++;
+		else if (c === 125 /* '}' */) brace = Math.max(0, brace - 1);
+		else if (c === 59 /* ';' */ && brace === 0) return null;
+		else if (brace === 0 && isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len) {
+				ci = chunkIndexAt(view, i, ci);
+				if (!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))) {
+					break;
+				}
+				i++;
+			}
+			if (i - wStart === 4 && viewIsWordAt(view, wStart, 'from', ci)) {
+				const specStart = viewSkipWsAndComments(view, i, ci);
+				const sc = viewCharCodeAt(view, specStart, ci);
+				if (sc === 39 || sc === 34) {
+					const specEnd = viewReadStringLiteralEnd(view, specStart, ci);
+					let end = viewSkipImportAttributes(view, specEnd, ci);
+					if (viewCharCodeAt(view, end, ci) === 59 /* ';' */) end++;
+					return {
+						fromStart: wStart,
+						specLiteral: viewSlice(view, specStart, specEnd, ci),
+						end,
+					};
+				}
+			}
+			continue;
+		}
+		i++;
+	}
+	return null;
+}
+
+function viewIsMethodDefinitionParen(
+	view: EsmChunkedSource,
+	openParenIdx: number,
+	hint = 0,
+): boolean {
+	const len = view.len;
+	if (viewCharCodeAt(view, openParenIdx, hint) !== 40 /* '(' */) return false;
+	let i = openParenIdx + 1;
+	let ci = i < len ? chunkIndexAt(view, i, hint) : 0;
+	let depth = 1;
+	let prevNonWsCode = 40; /* '(' */
+	let prevWordIsRegexKw = false;
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 47 /* '/' */) {
+			const c1 = viewCharCodeAt(view, i + 1, ci);
+			if (c1 === 47 /* '/' */) {
+				const nl = viewIndexOf(view, '\n', i + 2, ci);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42 /* '*' */) {
+				const end = viewIndexOf(view, '*/', i + 2, ci);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = viewReadRegexLiteralEnd(view, i, ci);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
+			i++;
+			continue;
+		}
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			i = viewReadStringLiteralEnd(view, i, ci);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			const seg = viewScanTemplateLiteralSegment(view, i + 1, ci);
+			i = seg.end;
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len) {
+				ci = chunkIndexAt(view, i, ci);
+				if (!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))) {
+					break;
+				}
+				i++;
+			}
+			const wlen = i - wStart;
+			if (wlen <= 10) {
+				const word = viewSlice(view, wStart, i, ci);
+				prevWordIsRegexKw = isRegexPrecedingKeywordAt(word, 0, wlen);
+			} else {
+				prevWordIsRegexKw = false;
+			}
+			prevNonWsCode = viewCharCodeAt(view, i - 1, ci);
+			continue;
+		}
+		if (c === 40 /* '(' */) {
+			depth++;
+		} else if (c === 41 /* ')' */) {
+			depth--;
+			if (depth === 0) {
+				const afterClose = viewSkipWsAndComments(view, i + 1, ci);
+				return viewCharCodeAt(view, afterClose, ci) === 123; /* '{' */
+			}
+		}
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+		}
+		i++;
+	}
+	return false;
+}
+
+function viewFindBracedBlockEnd(
+	view: EsmChunkedSource,
+	openBraceIdx: number,
+	hint = 0,
+): number {
+	const len = view.len;
+	let i = openBraceIdx;
+	let ci = i < len ? chunkIndexAt(view, i, hint) : 0;
+	let depth = 0;
+	let prevNonWsCode = 0;
+	let prevWordIsRegexKw = false;
+	while (i < len) {
+		ci = chunkIndexAt(view, i, ci);
+		const c = view.chunks[ci].charCodeAt(i - view.starts[ci]);
+		if (c === 47 /* '/' */) {
+			const c1 = viewCharCodeAt(view, i + 1, ci);
+			if (c1 === 47) {
+				const nl = viewIndexOf(view, '\n', i + 2, ci);
+				i = nl === -1 ? len : nl;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = viewIndexOf(view, '*/', i + 2, ci);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canPrecedeRegexCode(prevNonWsCode, prevWordIsRegexKw)) {
+				const reEnd = viewReadRegexLiteralEnd(view, i, ci);
+				if (reEnd !== -1) {
+					i = reEnd;
+					prevNonWsCode = 47;
+					prevWordIsRegexKw = false;
+					continue;
+				}
+			}
+			prevNonWsCode = 47;
+			prevWordIsRegexKw = false;
+			i++;
+			continue;
+		}
+		if (c === 39 || c === 34) {
+			i = viewReadStringLiteralEnd(view, i, ci);
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (c === 96) {
+			const seg = viewScanTemplateLiteralSegment(view, i + 1, ci);
+			i = seg.end;
+			prevNonWsCode = 96;
+			prevWordIsRegexKw = false;
+			continue;
+		}
+		if (isIdentStartCode(c)) {
+			const wStart = i;
+			i++;
+			while (i < len) {
+				ci = chunkIndexAt(view, i, ci);
+				if (!isIdentPartCode(view.chunks[ci].charCodeAt(i - view.starts[ci]))) {
+					break;
+				}
+				i++;
+			}
+			const wlen = i - wStart;
+			if (wlen <= 10) {
+				const word = viewSlice(view, wStart, i, ci);
+				prevWordIsRegexKw = isRegexPrecedingKeywordAt(word, 0, wlen);
+			} else {
+				prevWordIsRegexKw = false;
+			}
+			prevNonWsCode = viewCharCodeAt(view, i - 1, ci);
+			continue;
+		}
+		if (c === 123 /* '{' */) {
+			depth++;
+		} else if (c === 125 /* '}' */) {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+		if (c !== 32 && c !== 9 && c !== 13 && c !== 10) {
+			prevNonWsCode = c;
+			prevWordIsRegexKw = false;
+		}
+		i++;
+	}
+	return -1;
+}
 
 /**
  * Transforms ES module syntax (`import`, `export`, `import.meta`, dynamic
@@ -1670,15 +2268,18 @@ function transformEsmToAsyncBody(
 	const lastImport = firstImport === -1 ? -1 : code.lastIndexOf('import');
 	const lastExport = firstExport === -1 ? -1 : code.lastIndexOf('export');
 	const lastKeyword = Math.max(lastImport, lastExport);
+	const view = buildChunkedSource(code);
+	const chunkCount = view.chunks.length;
 	const chunks: string[] = [];
 	let flushStart = 0;
 	let i = 0;
 	let braceDepth = 0;
 	let tempCounter = 0;
 	const templateBraceStack: number[] = [];
-	// Windowed structural scanner: searches bounded 16 KB slices so engines
-	// with a single-slot UTF-8/UTF-16 string cursor never thrash back to byte 0
-	// on megabyte non-ASCII bundles (e.g. Excalidraw 2 MB, X.com 1.2 MB).
+	// Chunk-backed structural scanner: each chunk is <= 16 KB (and mostly pure
+	// ASCII), so engines with a single-slot UTF-8/UTF-16 string cursor never
+	// thrash back to byte 0 on megabyte non-ASCII bundles.
+	let winChunkIdx = -1;
 	let winStart = -1;
 	let winStr = '';
 	let winEnd = 0;
@@ -1691,10 +2292,11 @@ function transformEsmToAsyncBody(
 	let winImport = -1;
 	let winExport = -1;
 
-	const loadWindow = (start: number): void => {
-		winStart = start;
-		winEnd = Math.min(len, start + ESM_SCAN_WINDOW);
-		winStr = code.slice(winStart, winEnd);
+	const loadChunk = (ci: number): void => {
+		winChunkIdx = ci;
+		winStart = view.starts[ci];
+		winStr = view.chunks[ci];
+		winEnd = winStart + winStr.length;
 		nextSlash = winStr.indexOf('/');
 		nextDQuote = winStr.indexOf('"');
 		nextSQuote = winStr.indexOf("'");
@@ -1711,7 +2313,7 @@ function transformEsmToAsyncBody(
 		nextIndex: number,
 	): void => {
 		if (replaceStart > flushStart) {
-			chunks.push(code.slice(flushStart, replaceStart));
+			viewAppendSlice(chunks, view, flushStart, replaceStart, winChunkIdx);
 		}
 		if (replacement.length > 0) {
 			chunks.push(replacement);
@@ -1720,8 +2322,8 @@ function transformEsmToAsyncBody(
 	};
 
 	while (i <= lastKeyword) {
-		if (winStart === -1 || i < winStart || i >= winEnd - 5) {
-			loadWindow(i);
+		if (winChunkIdx === -1 || i < winStart || i >= winEnd) {
+			loadChunk(chunkIndexAt(view, i, winChunkIdx));
 		}
 		const rel = i - winStart;
 		if (nextSlash !== -1 && rel > nextSlash) {
@@ -1759,8 +2361,86 @@ function transformEsmToAsyncBody(
 		if (nextLBrace !== -1 && nextLBrace < nextRel) nextRel = nextLBrace;
 		if (nextRBrace !== -1 && nextRBrace < nextRel) nextRel = nextRBrace;
 		if (nextRel >= winStr.length) {
-			if (winEnd >= len) break;
-			i = winEnd - 5;
+			if (winChunkIdx + 1 >= chunkCount) break;
+			// Handle rare `import`/`export` straddling a chunk boundary.
+			const nextChunk = view.chunks[winChunkIdx + 1];
+			if (
+				winStr.length > 0 &&
+				nextChunk.length > 0 &&
+				isIdentPartCode(winStr.charCodeAt(winStr.length - 1)) &&
+				isIdentPartCode(nextChunk.charCodeAt(0))
+			) {
+				const bStart = Math.max(winStart, winEnd - 5);
+				const bEnd = Math.min(len, winEnd + 5);
+				const bridge = viewSlice(view, bStart, bEnd, winChunkIdx);
+				const bi = bridge.indexOf('import');
+				const be = nestedOnly ? -1 : bridge.indexOf('export');
+				let hit = -1;
+				if (bi !== -1 && bStart + bi >= i && bStart + bi < winEnd) {
+					hit = bStart + bi;
+				}
+				if (
+					be !== -1 &&
+					bStart + be >= i &&
+					bStart + be < winEnd &&
+					(hit === -1 || bStart + be < hit)
+				) {
+					hit = bStart + be;
+				}
+				if (hit !== -1) {
+					i = hit;
+					const c = viewCharCodeAt(view, i, winChunkIdx);
+					const wordStart = i;
+					i += 6;
+					if (
+						!(
+							(wordStart > 0 &&
+								isIdentPartCode(
+									viewCharCodeAt(view, wordStart - 1, winChunkIdx),
+								)) ||
+							(i < len &&
+								isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
+						)
+					) {
+						const prevIdx = viewPrevNonWsIndexBefore(
+							view,
+							wordStart,
+							winChunkIdx,
+						);
+						const prevNonWsCode =
+							prevIdx >= 0 ? viewCharCodeAt(view, prevIdx, winChunkIdx) : 0;
+						if (c === 105 /* 'i' */ && prevNonWsCode !== 46 /* '.' */) {
+							const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+							if (viewCharCodeAt(view, afterWs, winChunkIdx) === 46) {
+								const afterDot = viewSkipWsAndComments(
+									view,
+									afterWs + 1,
+									winChunkIdx,
+								);
+								if (
+									viewIsWordAt(view, afterDot, 'meta', winChunkIdx) &&
+									!isIdentPartCode(
+										viewCharCodeAt(view, afterDot + 4, winChunkIdx),
+									)
+								) {
+									emitReplacement(wordStart, '__importMeta', afterDot + 4);
+									i = afterDot + 4;
+									continue;
+								}
+							}
+							if (
+								viewCharCodeAt(view, afterWs, winChunkIdx) === 40 &&
+								!viewIsMethodDefinitionParen(view, afterWs, winChunkIdx)
+							) {
+								emitReplacement(wordStart, '__import', i);
+								continue;
+							}
+						}
+					}
+					continue;
+				}
+			}
+			i = winEnd;
 			continue;
 		}
 		i = winStart + nextRel;
@@ -1772,14 +2452,14 @@ function transformEsmToAsyncBody(
 				nextRel + 1 < winStr.length
 					? winStr.charCodeAt(nextRel + 1)
 					: i + 1 < len
-						? code.charCodeAt(i + 1)
+						? viewCharCodeAt(view, i + 1, winChunkIdx)
 						: 0;
 			if (c1 === 47 /* '/' */) {
 				const nlRel = winStr.indexOf('\n', nextRel + 2);
 				if (nlRel !== -1) {
 					i = winStart + nlRel + 1;
 				} else {
-					const nl = indexOfWindowed(code, '\n', winEnd);
+					const nl = viewIndexOf(view, '\n', winEnd, winChunkIdx);
 					i = nl === -1 ? len : nl + 1;
 				}
 				continue;
@@ -1789,17 +2469,18 @@ function transformEsmToAsyncBody(
 				if (endRel !== -1) {
 					i = winStart + endRel + 2;
 				} else {
-					const end = indexOfWindowed(
-						code,
+					const end = viewIndexOf(
+						view,
 						'*/',
 						winEnd > i + 2 ? winEnd - 1 : i + 2,
+						winChunkIdx,
 					);
 					i = end === -1 ? len : end + 2;
 				}
 				continue;
 			}
-			if (canSlashStartRegexAt(code, i)) {
-				const reEnd = readRegexLiteralEnd(code, i);
+			if (viewCanSlashStartRegexAt(view, i, winChunkIdx)) {
+				const reEnd = viewReadRegexLiteralEnd(view, i, winChunkIdx);
 				if (reEnd !== -1) {
 					i = reEnd;
 					continue;
@@ -1811,12 +2492,15 @@ function transformEsmToAsyncBody(
 		// Skip single/double quoted strings.
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			const endRel = readStringLiteralEndInWindow(winStr, nextRel);
-			i = endRel !== -1 ? winStart + endRel : readStringLiteralEnd(code, i);
+			i =
+				endRel !== -1
+					? winStart + endRel
+					: viewReadStringLiteralEnd(view, i, winChunkIdx);
 			continue;
 		}
 		// Handle template literals while still allowing import.meta inside ${...}.
 		if (c === 96 /* '`' */) {
-			const seg = scanTemplateLiteralSegment(code, i + 1);
+			const seg = viewScanTemplateLiteralSegment(view, i + 1, winChunkIdx);
 			i = seg.end;
 			if (seg.enteredExpr) {
 				braceDepth++;
@@ -1837,7 +2521,7 @@ function transformEsmToAsyncBody(
 			) {
 				templateBraceStack.pop();
 				braceDepth--;
-				const seg = scanTemplateLiteralSegment(code, i + 1);
+				const seg = viewScanTemplateLiteralSegment(view, i + 1, winChunkIdx);
 				i = seg.end;
 				if (seg.enteredExpr) {
 					braceDepth++;
@@ -1856,26 +2540,28 @@ function transformEsmToAsyncBody(
 		const wordLen = 6;
 		i += 6;
 		if (
-			(wordStart > 0 && isIdentPartCode(code.charCodeAt(wordStart - 1))) ||
-			(i < len && isIdentPartCode(code.charCodeAt(i)))
+			(wordStart > 0 &&
+				isIdentPartCode(viewCharCodeAt(view, wordStart - 1, winChunkIdx))) ||
+			(i < len && isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
 		) {
 			continue;
 		}
-		const prevIdx = prevNonWsIndexBefore(code, wordStart);
-		const prevNonWsCode = prevIdx >= 0 ? code.charCodeAt(prevIdx) : 0;
+		const prevIdx = viewPrevNonWsIndexBefore(view, wordStart, winChunkIdx);
+		const prevNonWsCode =
+			prevIdx >= 0 ? viewCharCodeAt(view, prevIdx, winChunkIdx) : 0;
 
 		if (
 			wordLen === 6 &&
 			c === 105 /* 'i' */ &&
 			prevNonWsCode !== 46 /* '.' */
 		) {
-			const afterWs = skipWsAndComments(code, i);
+			const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
 			// import.meta -> __importMeta
-			if (code.charCodeAt(afterWs) === 46 /* '.' */) {
-				const afterDot = skipWsAndComments(code, afterWs + 1);
+			if (viewCharCodeAt(view, afterWs, winChunkIdx) === 46 /* '.' */) {
+				const afterDot = viewSkipWsAndComments(view, afterWs + 1, winChunkIdx);
 				if (
-					isWordAt(code, afterDot, 'meta') &&
-					!isIdentPart(code[afterDot + 4] ?? '')
+					viewIsWordAt(view, afterDot, 'meta', winChunkIdx) &&
+					!isIdentPartCode(viewCharCodeAt(view, afterDot + 4, winChunkIdx))
 				) {
 					emitReplacement(wordStart, '__importMeta', afterDot + 4);
 					i = afterDot + 4;
@@ -1884,19 +2570,19 @@ function transformEsmToAsyncBody(
 			}
 			// Dynamic import(...) -> __import(...)
 			if (
-				code.charCodeAt(afterWs) === 40 /* '(' */ &&
-				!isMethodDefinitionParen(code, afterWs)
+				viewCharCodeAt(view, afterWs, winChunkIdx) === 40 /* '(' */ &&
+				!viewIsMethodDefinitionParen(view, afterWs, winChunkIdx)
 			) {
 				emitReplacement(wordStart, '__import', i);
 				continue;
 			}
 			// Static top-level import statement.
 			if (braceDepth === 0) {
-				const nextCh = code[afterWs];
+				const nextCode = viewCharCodeAt(view, afterWs, winChunkIdx);
 				// Side-effect import: import 'spec';
-				if (nextCh === "'" || nextCh === '"') {
-					const strEnd = readStringLiteralEnd(code, afterWs);
-					const specLit = code.slice(afterWs, strEnd);
+				if (nextCode === 39 || nextCode === 34) {
+					const strEnd = viewReadStringLiteralEnd(view, afterWs, winChunkIdx);
+					const specLit = viewSlice(view, afterWs, strEnd, winChunkIdx);
 					if (collectedSpecifiers) {
 						try {
 							const parsed = JSON.parse(
@@ -1911,16 +2597,23 @@ function transformEsmToAsyncBody(
 							// Ignore dynamic or unusual escapes.
 						}
 					}
-					let stmtEnd = skipImportAttributes(code, strEnd);
-					if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+					let stmtEnd = viewSkipImportAttributes(view, strEnd, winChunkIdx);
+					if (viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */) {
+						stmtEnd++;
+					}
 					emitReplacement(wordStart, `await __import(${specLit});`, stmtEnd);
 					i = stmtEnd;
 					continue;
 				}
 				// Find the `from 'spec'` clause.
-				const fromMatch = findImportFromClause(code, afterWs);
+				const fromMatch = viewFindImportFromClause(view, afterWs, winChunkIdx);
 				if (fromMatch) {
-					const clause = code.slice(afterWs, fromMatch.fromStart).trim();
+					const clause = viewSlice(
+						view,
+						afterWs,
+						fromMatch.fromStart,
+						winChunkIdx,
+					).trim();
 					const specLit = fromMatch.specLiteral;
 					if (collectedSpecifiers) {
 						try {
@@ -1954,10 +2647,10 @@ function transformEsmToAsyncBody(
 			c === 101 /* 'e' */ &&
 			prevNonWsCode !== 46 /* '.' */ &&
 			braceDepth === 0 &&
-			isWordAt(code, wordStart, 'export')
+			viewIsWordAt(view, wordStart, 'export', winChunkIdx)
 		) {
-			const afterWs = skipWsAndComments(code, i);
-			const restHead = code.slice(afterWs, afterWs + 96);
+			const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+			const restHead = viewSlice(view, afterWs, afterWs + 96, winChunkIdx);
 
 			// export default ...
 			if (restHead.startsWith('default') && !isIdentPart(restHead[7] ?? '')) {
@@ -2080,25 +2773,46 @@ function transformEsmToAsyncBody(
 			}
 
 			// export { ... } [from 'spec'];
-			if (code.charCodeAt(afterWs) === 123 /* '{' */) {
-				const closeEnd = findBracedBlockEnd(code, afterWs);
+			if (viewCharCodeAt(view, afterWs, winChunkIdx) === 123 /* '{' */) {
+				const closeEnd = viewFindBracedBlockEnd(view, afterWs, winChunkIdx);
 				if (closeEnd !== -1) {
-					const listText = code.slice(afterWs + 1, closeEnd - 1);
+					const listText = viewSlice(
+						view,
+						afterWs + 1,
+						closeEnd - 1,
+						winChunkIdx,
+					);
 					const pairs = parseImportExportSpecifiers(listText);
-					const afterClose = skipWsAndComments(code, closeEnd);
+					const afterClose = viewSkipWsAndComments(
+						view,
+						closeEnd,
+						winChunkIdx,
+					);
 					if (
-						isWordAt(code, afterClose, 'from') &&
-						!isIdentPart(code[afterClose + 4] ?? '')
+						viewIsWordAt(view, afterClose, 'from', winChunkIdx) &&
+						!isIdentPartCode(
+							viewCharCodeAt(view, afterClose + 4, winChunkIdx),
+						)
 					) {
-						const afterFrom = skipWsAndComments(code, afterClose + 4);
-						if (
-							code.charCodeAt(afterFrom) === 39 ||
-							code.charCodeAt(afterFrom) === 34
-						) {
-							const strEnd = readStringLiteralEnd(code, afterFrom);
-							const specLit = code.slice(afterFrom, strEnd);
-							let stmtEnd = skipImportAttributes(code, strEnd);
-							if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+						const afterFrom = viewSkipWsAndComments(
+							view,
+							afterClose + 4,
+							winChunkIdx,
+						);
+						const afterFromCode = viewCharCodeAt(view, afterFrom, winChunkIdx);
+						if (afterFromCode === 39 || afterFromCode === 34) {
+							const strEnd = viewReadStringLiteralEnd(
+								view,
+								afterFrom,
+								winChunkIdx,
+							);
+							const specLit = viewSlice(view, afterFrom, strEnd, winChunkIdx);
+							let stmtEnd = viewSkipImportAttributes(view, strEnd, winChunkIdx);
+							if (
+								viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */
+							) {
+								stmtEnd++;
+							}
 							const tmp = `__stomp_re${tempCounter++}`;
 							const assigns = pairs
 								.map(
@@ -2116,7 +2830,9 @@ function transformEsmToAsyncBody(
 						}
 					}
 					let stmtEnd = afterClose;
-					if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+					if (viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */) {
+						stmtEnd++;
+					}
 					const assigns = pairs
 						.map(
 							(p) => `${formatPropAccess('exports', p.local)} = ${p.imported};`,
@@ -2200,7 +2916,9 @@ function transformEsmToAsyncBody(
 	}
 
 	if (chunks.length === 0) return code;
-	if (flushStart < len) chunks.push(code.slice(flushStart));
+	if (flushStart < len) {
+		viewAppendSlice(chunks, view, flushStart, len, winChunkIdx);
+	}
 	return chunks.join('');
 }
 
@@ -2214,8 +2932,11 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	const lastExport = firstExport === -1 ? -1 : code.lastIndexOf('export');
 	const lastKeyword = Math.max(lastImport, lastExport);
 	const len = code.length;
+	const view = buildChunkedSource(code);
+	const chunkCount = view.chunks.length;
 	let i = 0;
 	let braceDepth = 0;
+	let winChunkIdx = -1;
 	let winStart = -1;
 	let winStr = '';
 	let winEnd = 0;
@@ -2228,10 +2949,11 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	let winImport = -1;
 	let winExport = -1;
 
-	const loadWindow = (start: number): void => {
-		winStart = start;
-		winEnd = Math.min(len, start + ESM_SCAN_WINDOW);
-		winStr = code.slice(winStart, winEnd);
+	const loadChunk = (ci: number): void => {
+		winChunkIdx = ci;
+		winStart = view.starts[ci];
+		winStr = view.chunks[ci];
+		winEnd = winStart + winStr.length;
 		nextSlash = winStr.indexOf('/');
 		nextDQuote = winStr.indexOf('"');
 		nextSQuote = winStr.indexOf("'");
@@ -2243,8 +2965,8 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	};
 
 	while (i <= lastKeyword) {
-		if (winStart === -1 || i < winStart || i >= winEnd - 5) {
-			loadWindow(i);
+		if (winChunkIdx === -1 || i < winStart || i >= winEnd) {
+			loadChunk(chunkIndexAt(view, i, winChunkIdx));
 		}
 		const rel = i - winStart;
 		if (nextSlash !== -1 && rel > nextSlash) {
@@ -2282,8 +3004,8 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		if (nextLBrace !== -1 && nextLBrace < nextRel) nextRel = nextLBrace;
 		if (nextRBrace !== -1 && nextRBrace < nextRel) nextRel = nextRBrace;
 		if (nextRel >= winStr.length) {
-			if (winEnd >= len) return false;
-			i = winEnd - 5;
+			if (winChunkIdx + 1 >= chunkCount) return false;
+			i = winEnd;
 			continue;
 		}
 		i = winStart + nextRel;
@@ -2293,14 +3015,14 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 				nextRel + 1 < winStr.length
 					? winStr.charCodeAt(nextRel + 1)
 					: i + 1 < len
-						? code.charCodeAt(i + 1)
+						? viewCharCodeAt(view, i + 1, winChunkIdx)
 						: 0;
 			if (c1 === 47 /* '/' */) {
 				const nlRel = winStr.indexOf('\n', nextRel + 2);
 				if (nlRel !== -1) {
 					i = winStart + nlRel + 1;
 				} else {
-					const nl = indexOfWindowed(code, '\n', winEnd);
+					const nl = viewIndexOf(view, '\n', winEnd, winChunkIdx);
 					i = nl === -1 ? len : nl + 1;
 				}
 				continue;
@@ -2310,17 +3032,18 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 				if (endRel !== -1) {
 					i = winStart + endRel + 2;
 				} else {
-					const end = indexOfWindowed(
-						code,
+					const end = viewIndexOf(
+						view,
 						'*/',
 						winEnd > i + 2 ? winEnd - 1 : i + 2,
+						winChunkIdx,
 					);
 					i = end === -1 ? len : end + 2;
 				}
 				continue;
 			}
-			if (canSlashStartRegexAt(code, i)) {
-				const reEnd = readRegexLiteralEnd(code, i);
+			if (viewCanSlashStartRegexAt(view, i, winChunkIdx)) {
+				const reEnd = viewReadRegexLiteralEnd(view, i, winChunkIdx);
 				if (reEnd !== -1) {
 					i = reEnd;
 					continue;
@@ -2331,11 +3054,15 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		}
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
 			const endRel = readStringLiteralEndInWindow(winStr, nextRel);
-			i = endRel !== -1 ? winStart + endRel : readStringLiteralEnd(code, i);
+			i =
+				endRel !== -1
+					? winStart + endRel
+					: viewReadStringLiteralEnd(view, i, winChunkIdx);
 			continue;
 		}
 		if (c === 96 /* '`' */) {
-			i = readTemplateLiteralEnd(code, i);
+			const seg = viewScanTemplateLiteralSegment(view, i + 1, winChunkIdx);
+			i = seg.end;
 			continue;
 		}
 		if (c === 123 /* '{' */) {
@@ -2352,32 +3079,38 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		i += 6;
 		if (
 			braceDepth !== 0 ||
-			(wStart > 0 && isIdentPartCode(code.charCodeAt(wStart - 1))) ||
-			(i < len && isIdentPartCode(code.charCodeAt(i)))
+			(wStart > 0 &&
+				isIdentPartCode(viewCharCodeAt(view, wStart - 1, winChunkIdx))) ||
+			(i < len && isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
 		) {
 			continue;
 		}
-		const prevIdx = prevNonWsIndexBefore(code, wStart);
-		if (prevIdx >= 0 && code.charCodeAt(prevIdx) === 46 /* '.' */) {
+		const prevIdx = viewPrevNonWsIndexBefore(view, wStart, winChunkIdx);
+		if (
+			prevIdx >= 0 &&
+			viewCharCodeAt(view, prevIdx, winChunkIdx) === 46 /* '.' */
+		) {
 			continue;
 		}
 		if (c === 105 /* 'i' */) {
-			const afterWs = skipWsAndComments(code, i);
-			const nextCode = afterWs < len ? code.charCodeAt(afterWs) : 0;
+			const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+			const nextCode =
+				afterWs < len ? viewCharCodeAt(view, afterWs, winChunkIdx) : 0;
 			if (nextCode === 39 || nextCode === 34) return true;
 			if (
 				nextCode !== 46 &&
 				nextCode !== 40 &&
-				findImportFromClause(code, afterWs) !== null
+				viewFindImportFromClause(view, afterWs, winChunkIdx) !== null
 			) {
 				return true;
 			}
 		} else if (c === 101 /* 'e' */) {
-			const afterWs = skipWsAndComments(code, i);
-			const rest = code.slice(afterWs, afterWs + 32);
+			const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+			const rest = viewSlice(view, afterWs, afterWs + 32, winChunkIdx);
+			const firstCode = viewCharCodeAt(view, afterWs, winChunkIdx);
 			if (
-				code.charCodeAt(afterWs) === 123 ||
-				code.charCodeAt(afterWs) === 42 ||
+				firstCode === 123 ||
+				firstCode === 42 ||
 				/^(?:default|const|let|var|class|function|async\s+function)\b/.test(
 					rest,
 				)
