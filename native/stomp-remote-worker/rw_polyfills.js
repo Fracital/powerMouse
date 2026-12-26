@@ -1171,10 +1171,7 @@
 					const msg = err && err.message ? err.message : String(err);
 					const url = this.url || '';
 					const status = this.status !== undefined ? this.status : '';
-					const snippet = String(text).slice(0, 64);
-					throw new SyntaxError(
-						`${msg} (url=${url} status=${status} body=${JSON.stringify(snippet)})`,
-					);
+					throw new SyntaxError(`${msg} (url=${url} status=${status})`);
 				}
 			};
 		}

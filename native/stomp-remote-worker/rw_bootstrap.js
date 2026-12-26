@@ -2551,9 +2551,8 @@
 				return JSON.parse(text);
 			} catch (err) {
 				const msg = err && err.message ? err.message : String(err);
-				const snippet = String(text).slice(0, 64);
 				throw new SyntaxError(
-					`${msg} (url=${this.url || ''} status=${this.status} body=${JSON.stringify(snippet)})`,
+					`${msg} (url=${this.url || ''} status=${this.status})`,
 				);
 			}
 		}
@@ -2817,6 +2816,13 @@
 	}
 	function isYouTubeHost(hostname) {
 		return /(^|\.)youtube\.com$/i.test(hostname);
+	}
+	function isYouTubeUrl(urlStr) {
+		try {
+			return isYouTubeHost(new g.URL(urlStr).hostname);
+		} catch {
+			return false;
+		}
 	}
 	function isBlockedAdUrl(urlStr) {
 		try {
@@ -4130,7 +4136,7 @@
 				? stripYouTubeHtmlPlayerAds(rawHtml, finalUrl)
 				: rawHtml;
 			const html =
-				adblockActive && adblockScript
+				adblockActive && adblockScript && !isYouTubeUrl(finalUrl)
 					? injectAdblockScript(strippedHtml, adblockScript)
 					: strippedHtml;
 			if (myGen !== navGen) return;
