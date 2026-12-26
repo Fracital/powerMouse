@@ -1420,53 +1420,21 @@ const sharedScannerDecoder =
 interface CodeUnitView {
 	codes: Uint8Array | Uint16Array;
 	utf8: Uint8Array | null;
-	u16ToByte: Int32Array | null;
 }
 
 function toCodeUnitView(s: string): CodeUnitView {
-	const n = s.length;
-	if (sharedScannerEncoder !== null) {
+	// All JS syntax tokens scanned by transformClassicCompartmentScript are ASCII
+	// (< 0x80) and UTF-8 guarantees no multi-byte lead/continuation byte collides
+	// with ASCII, so scanning the raw UTF-8 Uint8Array from TextEncoder skips the
+	// O(N) JS UTF-8->UTF-16 decode loop and Uint16Array+Int32Array allocations.
+	if (sharedScannerEncoder !== null && sharedScannerDecoder !== null) {
 		const u8 = sharedScannerEncoder.encode(s);
-		if (u8.length === n) {
-			return { codes: u8, utf8: null, u16ToByte: null };
-		}
-		const out = new Uint16Array(n);
-		const map = new Int32Array(n + 1);
-		const blen = u8.length;
-		let bi = 0;
-		let oi = 0;
-		while (bi < blen) {
-			const bStart = bi;
-			const b0 = u8[bi++];
-			if (b0 < 0x80) {
-				map[oi] = bStart;
-				out[oi++] = b0;
-			} else if ((b0 & 0xe0) === 0xc0) {
-				map[oi] = bStart;
-				out[oi++] = ((b0 & 0x1f) << 6) | (u8[bi++] & 0x3f);
-			} else if ((b0 & 0xf0) === 0xe0) {
-				map[oi] = bStart;
-				out[oi++] =
-					((b0 & 0x0f) << 12) | ((u8[bi++] & 0x3f) << 6) | (u8[bi++] & 0x3f);
-			} else {
-				const cp =
-					(((b0 & 0x07) << 18) |
-						((u8[bi++] & 0x3f) << 12) |
-						((u8[bi++] & 0x3f) << 6) |
-						(u8[bi++] & 0x3f)) -
-					0x10000;
-				map[oi] = bStart;
-				out[oi++] = 0xd800 | (cp >> 10);
-				map[oi] = bStart;
-				out[oi++] = 0xdc00 | (cp & 0x3ff);
-			}
-		}
-		map[oi] = blen;
-		return { codes: out, utf8: u8, u16ToByte: map };
+		return { codes: u8, utf8: u8.length === s.length ? null : u8 };
 	}
+	const n = s.length;
 	const out = new Uint16Array(n);
 	for (let k = 0; k < n; k++) out[k] = s.charCodeAt(k);
-	return { codes: out, utf8: null, u16ToByte: null };
+	return { codes: out, utf8: null };
 }
 
 function sliceCodeUnitView(
@@ -1475,16 +1443,42 @@ function sliceCodeUnitView(
 	start: number,
 	end: number,
 ): string {
-	if (
-		view.utf8 !== null &&
-		view.u16ToByte !== null &&
-		sharedScannerDecoder !== null
-	) {
-		return sharedScannerDecoder.decode(
-			view.utf8.subarray(view.u16ToByte[start], view.u16ToByte[end]),
-		);
+	if (view.utf8 !== null && sharedScannerDecoder !== null) {
+		return sharedScannerDecoder.decode(view.utf8.subarray(start, end));
 	}
 	return s.slice(start, end);
+}
+
+function codesEqualsAscii(
+	codes: Uint8Array | Uint16Array,
+	pos: number,
+	word: string,
+): boolean {
+	const wlen = word.length;
+	if (pos + wlen > codes.length) return false;
+	for (let k = 0; k < wlen; k++) {
+		if (codes[pos + k] !== word.charCodeAt(k)) return false;
+	}
+	return true;
+}
+
+function hasAsciiWordThis(
+	codes: Uint8Array | Uint16Array,
+	start: number,
+	end: number,
+): boolean {
+	const limit = end - 3;
+	for (let k = start; k < limit; k++) {
+		if (
+			codes[k] === 116 &&
+			codes[k + 1] === 104 &&
+			codes[k + 2] === 105 &&
+			codes[k + 3] === 115
+		) {
+			return true;
+		}
+	}
+	return false;
 }
 
 function scanIdent(
@@ -1668,9 +1662,9 @@ function transformClassicCompartmentScript(
 		return code;
 	}
 
-	const n = body.length;
 	const bodyView = toCodeUnitView(body);
 	const codes = bodyView.codes;
+	const n = codes.length;
 	let i = 0;
 	let braceDepth = 0;
 	let parenDepth = 0;
@@ -1959,9 +1953,9 @@ function transformClassicCompartmentScript(
 
 	const rewriteSloppyThisInSource = (src: string): string => {
 		if (!rewriteSloppyThis || !/\bthis\b/.test(src)) return src;
-		const len = src.length;
 		const srcView = toCodeUnitView(src);
 		const srcCodes = srcView.codes;
+		const len = srcCodes.length;
 		let pos = 0;
 		let prev = TOK_REGEX_PRECEDER;
 		const out: string[] = [];
@@ -2050,8 +2044,7 @@ function transformClassicCompartmentScript(
 					q++;
 				}
 				if (hasInterp) {
-					const thisIdx = src.indexOf('this', pos);
-					if (thisIdx !== -1 && thisIdx < q) {
+					if (hasAsciiWordThis(srcCodes, pos, q)) {
 						let cur = pos + 1;
 						while (cur < q) {
 							const cc = srcCodes[cur];
@@ -2073,10 +2066,13 @@ function transformClassicCompartmentScript(
 									else if (ec === 125) d--;
 									if (d > 0) ep++;
 								}
-								const exprSlice = src.slice(exprStart, ep);
+								const exprSlice = sliceCodeUnitView(src, srcView, exprStart, ep);
 								const innerRewritten = rewriteSloppyThisInSource(exprSlice);
 								if (innerRewritten !== exprSlice) {
-									out.push(src.slice(last, exprStart), innerRewritten);
+									out.push(
+										sliceCodeUnitView(src, srcView, last, exprStart),
+										innerRewritten,
+									);
 									last = ep;
 								}
 								cur = ep + 1;
@@ -2179,7 +2175,7 @@ function transformClassicCompartmentScript(
 		if (p >= n || !isIdentStartCode(codes[p])) return -1;
 		let fnEnd = p + 1;
 		while (fnEnd < n && isIdentCharCode(codes[fnEnd])) fnEnd++;
-		const fnName = body.slice(p, fnEnd);
+		const fnName = sliceCodeUnitView(body, bodyView, p, fnEnd);
 		const parenStart = skipWsAndComments(fnEnd);
 		const parenEnd = skipBalancedGroup(parenStart, 40, 41);
 		if (parenEnd === -1) return -1;
@@ -2187,7 +2183,7 @@ function transformClassicCompartmentScript(
 		const braceEnd = skipBalancedGroup(braceStart, 123, 125);
 		if (braceEnd === -1) return -1;
 		const declText = rewriteSloppyThisInSource(
-			body.slice(declStart, braceEnd + 1),
+			sliceCodeUnitView(body, bodyView, declStart, braceEnd + 1),
 		);
 		hoistedFunctionDecls.push(`globalThis.${fnName}=${declText};`);
 		edits.push({ start: declStart, end: braceEnd + 1, text: ';' });
@@ -2199,7 +2195,7 @@ function transformClassicCompartmentScript(
 		if (namePos >= n || !isIdentStartCode(codes[namePos])) return -1;
 		const nameEnd = scanIdent(codes, namePos, n, codes[namePos]);
 		let localPrevFlags = classifyIdentBufFlags(nameEnd - namePos);
-		const clsName = body.slice(namePos, nameEnd);
+		const clsName = sliceCodeUnitView(body, bodyView, namePos, nameEnd);
 		let p = skipWsAndComments(nameEnd);
 		let pDepth = 0;
 		let bDepth = 0;
@@ -2427,7 +2423,7 @@ function transformClassicCompartmentScript(
 					if (
 						!wsSawNewline &&
 						afterAsyncPos + 8 <= n &&
-						wordEquals(body, afterAsyncPos, afterAsyncPos + 8, 'function')
+						codesEqualsAscii(codes, afterAsyncPos, 'function')
 					) {
 						const afterFn = afterAsyncPos + 8;
 						if (afterFn >= n || !isIdentCharCode(codes[afterFn])) {
@@ -2551,7 +2547,7 @@ function transformClassicCompartmentScript(
 								p++;
 							}
 						} else {
-							const ident = body.slice(idStart, idEnd);
+							const ident = sliceCodeUnitView(body, bodyView, idStart, idEnd);
 							pendingVarEdits.push({
 								start: idStart,
 								end: idEnd,
@@ -2576,7 +2572,9 @@ function transformClassicCompartmentScript(
 					if (namePos < n && isIdentStartCode(codes[namePos])) {
 						let nameEnd = namePos + 1;
 						while (nameEnd < n && isIdentCharCode(codes[nameEnd])) nameEnd++;
-						lexicalSyncNames.push(body.slice(namePos, nameEnd));
+						lexicalSyncNames.push(
+							sliceCodeUnitView(body, bodyView, namePos, nameEnd),
+						);
 					}
 				}
 			}
@@ -2693,8 +2691,8 @@ function transformClassicCompartmentScript(
 			if (edit.text.length > 0) chunks.push(edit.text);
 			cursor = edit.end;
 		}
-		if (cursor < body.length) {
-			chunks.push(sliceCodeUnitView(body, bodyView, cursor, body.length));
+		if (cursor < n) {
+			chunks.push(sliceCodeUnitView(body, bodyView, cursor, n));
 		}
 		rewritten = joinChunks(chunks);
 	}

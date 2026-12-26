@@ -577,6 +577,22 @@ function isIdentPart(ch: string): boolean {
 	return isIdentPartCode(ch.charCodeAt(0));
 }
 
+function indexOfWindowed(src: string, needle: string, from: number): number {
+	const len = src.length;
+	if (from >= len) return -1;
+	const overlap = needle.length > 1 ? needle.length - 1 : 0;
+	let pos = from;
+	let step = 256;
+	while (pos < len) {
+		const end = pos + step < len ? pos + step + overlap : len;
+		const idx = src.slice(pos, end).indexOf(needle);
+		if (idx !== -1) return pos + idx;
+		pos += step;
+		step = ESM_SCAN_WINDOW;
+	}
+	return -1;
+}
+
 function skipWsAndComments(src: string, pos: number): number {
 	const len = src.length;
 	let i = pos;
@@ -587,10 +603,10 @@ function skipWsAndComments(src: string, pos: number): number {
 		} else if (c === 47 /* '/' */ && i + 1 < len) {
 			const c1 = src.charCodeAt(i + 1);
 			if (c1 === 47 /* '/' */) {
-				const nl = src.indexOf('\n', i + 2);
+				const nl = indexOfWindowed(src, '\n', i + 2);
 				i = nl === -1 ? len : nl;
 			} else if (c1 === 42 /* '*' */) {
-				const end = src.indexOf('*/', i + 2);
+				const end = indexOfWindowed(src, '*/', i + 2);
 				i = end === -1 ? len : end + 2;
 			} else {
 				break;
@@ -602,21 +618,57 @@ function skipWsAndComments(src: string, pos: number): number {
 	return i;
 }
 
-function readStringLiteralEnd(src: string, start: number): number {
-	const quote = src[start];
-	const len = src.length;
-	let i = start + 1;
-	while (i < len) {
-		const qIdx = src.indexOf(quote, i);
-		if (qIdx === -1) return len;
+function readStringLiteralEndInWindow(win: string, startRel: number): number {
+	const quote = win[startRel];
+	const wlen = win.length;
+	let i = startRel + 1;
+	while (i < wlen) {
+		const qIdx = win.indexOf(quote, i);
+		if (qIdx === -1) return -1;
 		let bs = 0;
 		let j = qIdx - 1;
-		while (j >= i && src.charCodeAt(j) === 92) {
+		while (j >= i && win.charCodeAt(j) === 92) {
 			bs++;
 			j--;
 		}
 		if ((bs & 1) === 0) return qIdx + 1;
 		i = qIdx + 1;
+	}
+	return -1;
+}
+
+function readStringLiteralEnd(src: string, start: number): number {
+	const quote = src[start];
+	const len = src.length;
+	let pos = start + 1;
+	let step = 256;
+	let trailingBs = 0;
+	while (pos < len) {
+		const end = pos + step < len ? pos + step : len;
+		const win = src.slice(pos, end);
+		const wlen = win.length;
+		let rel = 0;
+		while (rel < wlen) {
+			const qIdx = win.indexOf(quote, rel);
+			if (qIdx === -1) break;
+			let bs = 0;
+			let j = qIdx - 1;
+			while (j >= rel && win.charCodeAt(j) === 92) {
+				bs++;
+				j--;
+			}
+			if (j < 0) bs += trailingBs;
+			if ((bs & 1) === 0) return pos + qIdx + 1;
+			rel = qIdx + 1;
+			trailingBs = 0;
+		}
+		let tailBs = 0;
+		for (let j = wlen - 1; j >= 0 && win.charCodeAt(j) === 92; j--) {
+			tailBs++;
+		}
+		trailingBs = tailBs === wlen ? trailingBs + tailBs : tailBs;
+		pos = end;
+		step = ESM_SCAN_WINDOW;
 	}
 	return len;
 }
@@ -1716,15 +1768,34 @@ function transformEsmToAsyncBody(
 
 		// Skip line / block comments and regex literals.
 		if (c === 47 /* '/' */) {
-			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
+			const c1 =
+				nextRel + 1 < winStr.length
+					? winStr.charCodeAt(nextRel + 1)
+					: i + 1 < len
+						? code.charCodeAt(i + 1)
+						: 0;
 			if (c1 === 47 /* '/' */) {
-				const nl = code.indexOf('\n', i + 2);
-				i = nl === -1 ? len : nl + 1;
+				const nlRel = winStr.indexOf('\n', nextRel + 2);
+				if (nlRel !== -1) {
+					i = winStart + nlRel + 1;
+				} else {
+					const nl = indexOfWindowed(code, '\n', winEnd);
+					i = nl === -1 ? len : nl + 1;
+				}
 				continue;
 			}
 			if (c1 === 42 /* '*' */) {
-				const end = code.indexOf('*/', i + 2);
-				i = end === -1 ? len : end + 2;
+				const endRel = winStr.indexOf('*/', nextRel + 2);
+				if (endRel !== -1) {
+					i = winStart + endRel + 2;
+				} else {
+					const end = indexOfWindowed(
+						code,
+						'*/',
+						winEnd > i + 2 ? winEnd - 1 : i + 2,
+					);
+					i = end === -1 ? len : end + 2;
+				}
 				continue;
 			}
 			if (canSlashStartRegexAt(code, i)) {
@@ -1739,7 +1810,8 @@ function transformEsmToAsyncBody(
 		}
 		// Skip single/double quoted strings.
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
-			i = readStringLiteralEnd(code, i);
+			const endRel = readStringLiteralEndInWindow(winStr, nextRel);
+			i = endRel !== -1 ? winStart + endRel : readStringLiteralEnd(code, i);
 			continue;
 		}
 		// Handle template literals while still allowing import.meta inside ${...}.
@@ -2217,15 +2289,34 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 		i = winStart + nextRel;
 		const c = winStr.charCodeAt(nextRel);
 		if (c === 47 /* '/' */) {
-			const c1 = i + 1 < len ? code.charCodeAt(i + 1) : 0;
+			const c1 =
+				nextRel + 1 < winStr.length
+					? winStr.charCodeAt(nextRel + 1)
+					: i + 1 < len
+						? code.charCodeAt(i + 1)
+						: 0;
 			if (c1 === 47 /* '/' */) {
-				const nl = code.indexOf('\n', i + 2);
-				i = nl === -1 ? len : nl + 1;
+				const nlRel = winStr.indexOf('\n', nextRel + 2);
+				if (nlRel !== -1) {
+					i = winStart + nlRel + 1;
+				} else {
+					const nl = indexOfWindowed(code, '\n', winEnd);
+					i = nl === -1 ? len : nl + 1;
+				}
 				continue;
 			}
 			if (c1 === 42 /* '*' */) {
-				const end = code.indexOf('*/', i + 2);
-				i = end === -1 ? len : end + 2;
+				const endRel = winStr.indexOf('*/', nextRel + 2);
+				if (endRel !== -1) {
+					i = winStart + endRel + 2;
+				} else {
+					const end = indexOfWindowed(
+						code,
+						'*/',
+						winEnd > i + 2 ? winEnd - 1 : i + 2,
+					);
+					i = end === -1 ? len : end + 2;
+				}
 				continue;
 			}
 			if (canSlashStartRegexAt(code, i)) {
@@ -2239,7 +2330,8 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 			continue;
 		}
 		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
-			i = readStringLiteralEnd(code, i);
+			const endRel = readStringLiteralEndInWindow(winStr, nextRel);
+			i = endRel !== -1 ? winStart + endRel : readStringLiteralEnd(code, i);
 			continue;
 		}
 		if (c === 96 /* '`' */) {
