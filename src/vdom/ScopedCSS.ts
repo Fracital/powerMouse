@@ -515,18 +515,33 @@ function pushDeclaration(
 
 	if (pEnd <= pStart) return;
 
-	const propRaw = raw.slice(pStart, pEnd);
 	const isCustomProp =
-		propRaw.charCodeAt(0) === 45 && propRaw.charCodeAt(1) === 45;
+		pEnd - pStart >= 2 &&
+		raw.charCodeAt(pStart) === 45 &&
+		raw.charCodeAt(pStart + 1) === 45;
 	if (vEnd <= vStart) {
 		// Preserve whitespace-only custom properties (e.g. LightningCSS
 		// `--lightningcss-light: ;` / Tailwind `--tw-empty: ;` toggles).
 		if (!isCustomProp) return;
-		out.push({ property: propRaw, value: ' ', important: false });
+		out.push({
+			property: raw.slice(pStart, pEnd),
+			value: ' ',
+			important: false,
+		});
 		return;
 	}
 
-	const property = isCustomProp ? propRaw : propRaw.toLowerCase();
+	const propRaw = raw.slice(pStart, pEnd);
+	let property = propRaw;
+	if (!isCustomProp) {
+		for (let k = 0; k < propRaw.length; k++) {
+			const ch = propRaw.charCodeAt(k);
+			if (ch >= 65 && ch <= 90) {
+				property = propRaw.toLowerCase();
+				break;
+			}
+		}
+	}
 
 	let important = false;
 	if (
@@ -775,18 +790,21 @@ export function parseDeclarations(raw: string): CSSDeclaration[] {
 	return parseDeclarationsRange(raw, 0, raw.length);
 }
 
-function findMatchingBrace(input: string, openIdx: number): number {
+function findMatchingBrace(
+	input: string,
+	openIdx: number,
+	limit = input.length,
+): number {
 	let depth = 1;
 	let quote = 0;
-	const len = input.length;
-	for (let i = openIdx + 1; i < len; i++) {
+	for (let i = openIdx + 1; i < limit; i++) {
 		const c = input.charCodeAt(i);
 		if (quote !== 0) {
 			if (c === 92) i++;
 			else if (c === quote) quote = 0;
 			continue;
 		}
-		if (c === 92 && i + 1 < len) {
+		if (c === 92 && i + 1 < limit) {
 			i++;
 			continue;
 		}
@@ -797,7 +815,7 @@ function findMatchingBrace(input: string, openIdx: number): number {
 			if (depth === 0) return i;
 		}
 	}
-	return len;
+	return limit;
 }
 
 function parseStylesheetClean(clean: string): CSSRuleNode[] {
@@ -4670,8 +4688,26 @@ interface CompiledRule {
 	layerOrder: number;
 	selectorText: string;
 	parsedSelectors: ComplexSelector[];
-	declarations: CSSDeclaration[];
+	declarations: CSSDeclaration[] | null;
+	declSource?: string;
+	declStart?: number;
+	declEnd?: number;
 	hasRelational: boolean;
+}
+
+function getCompiledRuleDeclarations(rule: CompiledRule): CSSDeclaration[] {
+	if (rule.declarations !== null) return rule.declarations;
+	const decls =
+		rule.declSource !== undefined &&
+		rule.declStart !== undefined &&
+		rule.declEnd !== undefined
+			? parseDeclarationsRange(rule.declSource, rule.declStart, rule.declEnd)
+			: [];
+	rule.declarations = decls;
+	rule.declSource = undefined;
+	rule.declStart = undefined;
+	rule.declEnd = undefined;
+	return decls;
 }
 
 export interface ComputedStyleResult {
@@ -5767,15 +5803,15 @@ export class ScopedStyleEngine {
 			this.compiledRuleBytes + entry.rawCss.length >
 				MAX_COMPILED_TOTAL_SHEET_BYTES
 		) {
-			entry.rules = extractRootCustomPropRules(
+			const rootRules = extractRootCustomPropRules(
 				entry.rawCss,
 				entry.sheetId,
 				() => this.nextOrder++,
 			);
-			entry.index = indexCompiledRules(entry.rules);
+			entry.rules = null;
+			entry.index = indexCompiledRules(rootRules);
 			return entry.index;
 		}
-		const scoped = this.ensureSheetScoped(entry);
 
 		const compiled: CompiledRule[] = [];
 		const pushRule = (
@@ -5799,6 +5835,35 @@ export class ScopedStyleEngine {
 				selectorText,
 				parsedSelectors,
 				declarations,
+				hasRelational: selectorText.includes(':has('),
+			});
+		};
+		const pushLazyRule = (
+			selectorText: string,
+			declSource: string,
+			declStart: number,
+			declEnd: number,
+			media: string | null,
+			layerOrder: number,
+		): void => {
+			if (declEnd <= declStart) return;
+			let parsedSelectors: ComplexSelector[];
+			try {
+				parsedSelectors = parseSelectorList(selectorText);
+			} catch {
+				return;
+			}
+			compiled.push({
+				sheetId: entry.sheetId,
+				order: this.nextOrder++,
+				media,
+				layerOrder,
+				selectorText,
+				parsedSelectors,
+				declarations: null,
+				declSource,
+				declStart,
+				declEnd,
 				hasRelational: selectorText.includes(':has('),
 			});
 		};
@@ -5903,8 +5968,271 @@ export class ScopedStyleEngine {
 				}
 			}
 		};
-		compileList(
-			scoped.rules,
+
+		/* Compile directly from entry.rawCss in a single pass instead of calling
+		 * ensureSheetScoped() (which runs scopedCss.wasm, populates scopeCssCache,
+		 * and permanently retains a full CSSRuleNode[] AST on entry.scoped.rules). */
+		const clean = decodeCssEscapes(stripComments(entry.rawCss), false);
+		const compileRange = (
+			rangeStart: number,
+			rangeEnd: number,
+			media: string | null,
+			layerRank: number,
+			layerPrefix: string | null,
+			parentSelector: string | null,
+			parentIsScope: boolean,
+		): void => {
+			let pos = rangeStart;
+			while (pos < rangeEnd) {
+				while (pos < rangeEnd && isCssSpaceCode(clean.charCodeAt(pos))) pos++;
+				if (pos >= rangeEnd) break;
+
+				if (clean.charCodeAt(pos) === 64) {
+					let i = pos + 1;
+					while (i < rangeEnd && isIdentCharCode(clean.charCodeAt(i))) i++;
+					const name = clean.slice(pos + 1, i).toLowerCase();
+					let quote = 0;
+					let j = i;
+					while (j < rangeEnd) {
+						const c = clean.charCodeAt(j);
+						if (quote !== 0) {
+							if (c === 92) j++;
+							else if (c === quote) quote = 0;
+							j++;
+							continue;
+						}
+						if (c === 92 && j + 1 < rangeEnd) {
+							j += 2;
+							continue;
+						}
+						if (c === 34 || c === 39) {
+							quote = c;
+						} else if (c === 59 || c === 123) {
+							break;
+						}
+						j++;
+					}
+
+					if (j >= rangeEnd || clean.charCodeAt(j) === 59) {
+						if (name === 'layer') {
+							const prelude = clean.slice(i, j).trim();
+							if (prelude) {
+								for (const raw of splitTopLevelByComma(prelude)) {
+									const trimmed = raw.trim();
+									if (!trimmed) continue;
+									const fullName = layerPrefix
+										? `${layerPrefix}.${trimmed}`
+										: trimmed;
+									this.registerLayer(fullName);
+								}
+							}
+						}
+						pos = j + 1;
+						continue;
+					}
+
+					if (name === 'scope') {
+						const prelude = clean.slice(i, j).trim();
+						const childDecls: CSSDeclaration[] = [];
+						const childNested: CSSRuleNode[] = [];
+						const closeIdx = parseStyleBody(clean, j, childDecls, childNested);
+						pos = closeIdx + 1;
+						const scopeSel = extractScopeRootSelector(prelude) ?? parentSelector;
+						if (scopeSel && childDecls.length > 0) {
+							pushRule(scopeSel, childDecls, media, layerRank);
+						}
+						if (childNested.length > 0) {
+							compileList(
+								childNested,
+								media,
+								layerRank,
+								layerPrefix,
+								scopeSel,
+								true,
+							);
+						}
+						continue;
+					}
+
+					const closeIdx = findMatchingBrace(clean, j, rangeEnd);
+					pos = closeIdx + 1;
+
+					if (name === 'media') {
+						const prelude = clean.slice(i, j).trim();
+						const nextMedia = media ? `${media} and ${prelude}` : prelude;
+						compileRange(
+							j + 1,
+							closeIdx,
+							nextMedia,
+							layerRank,
+							layerPrefix,
+							parentSelector,
+							parentIsScope,
+						);
+					} else if (name === 'layer') {
+						const rawName = clean.slice(i, j).trim();
+						let nextPrefix = layerPrefix;
+						let nextRank: number;
+						if (rawName) {
+							const fullName = layerPrefix
+								? `${layerPrefix}.${rawName}`
+								: rawName;
+							nextPrefix = fullName;
+							nextRank = this.registerLayer(fullName);
+						} else {
+							nextRank = this.registerLayer('');
+						}
+						compileRange(
+							j + 1,
+							closeIdx,
+							media,
+							nextRank,
+							nextPrefix,
+							parentSelector,
+							parentIsScope,
+						);
+					} else if (
+						name === 'supports' ||
+						name === 'container' ||
+						name === 'starting-style'
+					) {
+						compileRange(
+							j + 1,
+							closeIdx,
+							media,
+							layerRank,
+							layerPrefix,
+							parentSelector,
+							parentIsScope,
+						);
+					}
+					// @keyframes, @font-face, @page, @property, and other non-style
+					// at-rules are skipped without slicing or parsing declarations.
+					continue;
+				}
+
+				// Standard style rule: selector { declarations }
+				let j = pos;
+				let quote = 0;
+				while (j < rangeEnd) {
+					const c = clean.charCodeAt(j);
+					if (quote !== 0) {
+						if (c === 92) j++;
+						else if (c === quote) quote = 0;
+						j++;
+						continue;
+					}
+					if (c === 92 && j + 1 < rangeEnd) {
+						j += 2;
+						continue;
+					}
+					if (c === 34 || c === 39) quote = c;
+					else if (c === 123) break;
+					j++;
+				}
+				if (j >= rangeEnd) break;
+
+				const selStart = pos;
+				let selEnd = j;
+				while (
+					selEnd > selStart &&
+					isCssSpaceCode(clean.charCodeAt(selEnd - 1))
+				) {
+					selEnd--;
+				}
+
+				if (selEnd > selStart) {
+					// Fast path for flat style rules (no nested `{` inside body):
+					// defer declaration parsing until a selector actually matches.
+					let closeIdx = -1;
+					let hasNested = false;
+					let bQuote = 0;
+					for (let k = j + 1; k < rangeEnd; k++) {
+						const ch = clean.charCodeAt(k);
+						if (bQuote !== 0) {
+							if (ch === 92) k++;
+							else if (ch === bQuote) bQuote = 0;
+							continue;
+						}
+						if (ch === 92 && k + 1 < rangeEnd) {
+							k++;
+							continue;
+						}
+						if (ch === 34 || ch === 39) bQuote = ch;
+						else if (ch === 123) {
+							hasNested = true;
+							break;
+						} else if (ch === 125) {
+							closeIdx = k;
+							break;
+						}
+					}
+
+					if (!hasNested) {
+						const bodyEnd = closeIdx >= 0 ? closeIdx : rangeEnd;
+						pos = bodyEnd + 1;
+						let dStart = j + 1;
+						let dEnd = bodyEnd;
+						while (dStart < dEnd && isCssSpaceCode(clean.charCodeAt(dStart))) {
+							dStart++;
+						}
+						while (dEnd > dStart && isCssSpaceCode(clean.charCodeAt(dEnd - 1))) {
+							dEnd--;
+						}
+						if (dEnd > dStart) {
+							const rawSel = clean.slice(selStart, selEnd);
+							const effectiveSel = parentSelector
+								? resolveNestedSelector(parentSelector, rawSel, parentIsScope)
+								: rawSel;
+							pushLazyRule(
+								effectiveSel,
+								clean,
+								dStart,
+								dEnd,
+								media,
+								layerRank,
+							);
+						}
+						continue;
+					}
+
+					const declarations: CSSDeclaration[] = [];
+					const nestedRules: CSSRuleNode[] = [];
+					const nestedCloseIdx = parseStyleBody(
+						clean,
+						j,
+						declarations,
+						nestedRules,
+					);
+					pos = nestedCloseIdx + 1;
+					if (declarations.length > 0 || nestedRules.length > 0) {
+						const rawSel = clean.slice(selStart, selEnd);
+						const effectiveSel = parentSelector
+							? resolveNestedSelector(parentSelector, rawSel, parentIsScope)
+							: rawSel;
+						if (declarations.length > 0) {
+							pushRule(effectiveSel, declarations, media, layerRank);
+						}
+						if (nestedRules.length > 0) {
+							compileList(
+								nestedRules,
+								media,
+								layerRank,
+								layerPrefix,
+								effectiveSel,
+								false,
+							);
+						}
+					}
+				} else {
+					pos = findMatchingBrace(clean, j, rangeEnd) + 1;
+				}
+			}
+		};
+
+		compileRange(
+			0,
+			clean.length,
 			null,
 			Number.POSITIVE_INFINITY,
 			null,
@@ -5918,8 +6246,7 @@ export class ScopedStyleEngine {
 			this.hasRuleSheets.push(entry);
 		}
 		this.compiledRuleBytes += entry.rawCss.length;
-		entry.scoped = scoped;
-		entry.rules = compiled;
+		entry.rules = null;
 		entry.index = index;
 		return index;
 	}
@@ -6081,14 +6408,17 @@ export class ScopedStyleEngine {
 					}
 				}
 				if (bestSpec) {
-					matched.push({
-						sheetId: rule.sheetId,
-						selectorText: rule.selectorText,
-						specificity: bestSpec,
-						order: rule.order,
-						layerOrder: rule.layerOrder,
-						declarations: rule.declarations,
-					});
+					const declarations = getCompiledRuleDeclarations(rule);
+					if (declarations.length > 0) {
+						matched.push({
+							sheetId: rule.sheetId,
+							selectorText: rule.selectorText,
+							specificity: bestSpec,
+							order: rule.order,
+							layerOrder: rule.layerOrder,
+							declarations,
+						});
+					}
 				}
 			}
 		};
@@ -6161,15 +6491,18 @@ export class ScopedStyleEngine {
 					}
 				}
 				if (bestSpec) {
-					if (!matched) matched = [];
-					matched.push({
-						sheetId: rule.sheetId,
-						selectorText: rule.selectorText,
-						specificity: bestSpec,
-						order: rule.order,
-						layerOrder: rule.layerOrder,
-						declarations: rule.declarations,
-					});
+					const declarations = getCompiledRuleDeclarations(rule);
+					if (declarations.length > 0) {
+						if (!matched) matched = [];
+						matched.push({
+							sheetId: rule.sheetId,
+							selectorText: rule.selectorText,
+							specificity: bestSpec,
+							order: rule.order,
+							layerOrder: rule.layerOrder,
+							declarations,
+						});
+					}
 				}
 			}
 		};
