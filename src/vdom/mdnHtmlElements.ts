@@ -847,8 +847,22 @@ function createElementStyleSheet(
 		disabled: owner.disabled,
 	});
 	let syncedText: string | null = null;
-	const syncFromElement = (): void => {
+	let syncPending = false;
+	const flushSyncToElement = (): void => {
+		syncPending = false;
 		if (!syncToTextContent) return;
+		const cur = owner.textContent ?? '';
+		if (syncedText !== null && cur !== syncedText) {
+			cssSheet.replaceSync(cur);
+			syncedText = cur;
+			return;
+		}
+		const next = cssSheet.cssRules.map((r) => r.cssText).join('\n');
+		syncedText = next;
+		owner.textContent = next;
+	};
+	const syncFromElement = (): void => {
+		if (!syncToTextContent || syncPending) return;
 		const cur = owner.textContent ?? '';
 		if (cur !== syncedText) {
 			cssSheet.replaceSync(cur);
@@ -856,10 +870,13 @@ function createElementStyleSheet(
 		}
 	};
 	const syncToElement = (): void => {
-		if (!syncToTextContent) return;
-		const next = cssSheet.cssRules.map((r) => r.cssText).join('\n');
-		syncedText = next;
-		owner.textContent = next;
+		if (!syncToTextContent || syncPending) return;
+		syncPending = true;
+		if (typeof queueMicrotask === 'function') {
+			queueMicrotask(flushSyncToElement);
+		} else {
+			Promise.resolve().then(flushSyncToElement);
+		}
 	};
 	const sheet: VirtualStyleSheet = {
 		type: 'text/css',
