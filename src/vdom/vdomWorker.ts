@@ -8651,27 +8651,36 @@ export class VdomWorkerRuntime {
 							? globalThis.console?.error
 							: globalThis.console?.warn;
 					if (typeof fn === 'function') {
-						const formatted =
-							args.length === 0
-								? ['<empty>']
-								: args.map((a) => {
-										if (a && typeof a === 'object') {
-											const err = a as { stack?: unknown; message?: unknown };
-											if (typeof err.stack === 'string' && err.stack) {
-												return err.stack;
-											}
-											if (typeof err.message === 'string' && err.message) {
-												return err.message;
-											}
-											try {
-												return JSON.stringify(a);
-											} catch {
-												return String(a);
-											}
-										}
-										return a;
-									});
-						fn.call(globalThis.console, `[guest:${level}]`, ...formatted);
+						const parts: string[] = [];
+						for (let i = 0; i < args.length && i < 8; i++) {
+							const a = args[i];
+							let s: string;
+							try {
+								if (typeof a === 'string') {
+									s = a;
+								} else if (a && typeof a === 'object') {
+									const err = a as { stack?: unknown; message?: unknown };
+									if (typeof err.stack === 'string' && err.stack) {
+										s = err.stack;
+									} else if (typeof err.message === 'string' && err.message) {
+										s = err.message;
+									} else {
+										s = String(a);
+									}
+								} else {
+									s = String(a);
+								}
+							} catch {
+								s = '<unformattable>';
+							}
+							if (s.length > 512) s = s.slice(0, 512);
+							parts.push(s);
+						}
+						const joined = parts.join(' ').trim() || '<empty>';
+						fn.call(
+							globalThis.console,
+							`[guest:${level}] ${joined.slice(0, 1500)}`,
+						);
 					}
 				}
 			},
@@ -8925,27 +8934,36 @@ export class VdomWorkerRuntime {
 							? globalThis.console?.error
 							: globalThis.console?.warn;
 					if (typeof fn === 'function') {
-						const formatted =
-							args.length === 0
-								? ['<empty>']
-								: args.map((a) => {
-										if (a && typeof a === 'object') {
-											const err = a as { stack?: unknown; message?: unknown };
-											if (typeof err.stack === 'string' && err.stack) {
-												return err.stack;
-											}
-											if (typeof err.message === 'string' && err.message) {
-												return err.message;
-											}
-											try {
-												return JSON.stringify(a);
-											} catch {
-												return String(a);
-											}
-										}
-										return a;
-									});
-						fn.call(globalThis.console, `[guest:${level}]`, ...formatted);
+						const parts: string[] = [];
+						for (let i = 0; i < args.length && i < 8; i++) {
+							const a = args[i];
+							let s: string;
+							try {
+								if (typeof a === 'string') {
+									s = a;
+								} else if (a && typeof a === 'object') {
+									const err = a as { stack?: unknown; message?: unknown };
+									if (typeof err.stack === 'string' && err.stack) {
+										s = err.stack;
+									} else if (typeof err.message === 'string' && err.message) {
+										s = err.message;
+									} else {
+										s = String(a);
+									}
+								} else {
+									s = String(a);
+								}
+							} catch {
+								s = '<unformattable>';
+							}
+							if (s.length > 512) s = s.slice(0, 512);
+							parts.push(s);
+						}
+						const joined = parts.join(' ').trim() || '<empty>';
+						fn.call(
+							globalThis.console,
+							`[guest:${level}] ${joined.slice(0, 1500)}`,
+						);
 					}
 				}
 			},
