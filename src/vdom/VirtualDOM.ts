@@ -40,6 +40,17 @@ export interface VirtualEventInit {
 	composed?: boolean;
 }
 
+const USE_NATIVE_WEAK_REF = (() => {
+	try {
+		return (
+			typeof WeakRef === 'function' &&
+			Function.prototype.toString.call(WeakRef).includes('[native code]')
+		);
+	} catch {
+		return false;
+	}
+})();
+
 export interface VirtualCustomEventInit<T = unknown> extends VirtualEventInit {
 	detail?: T;
 }
@@ -7090,7 +7101,7 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private registerDetachedNode(node: VirtualNode): void {
-		if (typeof WeakRef === 'function') {
+		if (USE_NATIVE_WEAK_REF) {
 			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
 			this.detachedRegistry?.register(node, node.nodeId, node);
 		} else {
@@ -7099,9 +7110,12 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private promoteNodeToConnected(node: VirtualNode): void {
-		this.detachedNodesById.delete(node.nodeId);
-		this.detachedStrongFallback.delete(node.nodeId);
-		this.detachedRegistry?.unregister(node);
+		if (USE_NATIVE_WEAK_REF) {
+			this.detachedNodesById.delete(node.nodeId);
+			this.detachedRegistry?.unregister(node);
+		} else {
+			this.detachedStrongFallback.delete(node.nodeId);
+		}
 		this.nodesById.set(node.nodeId, node);
 	}
 
