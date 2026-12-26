@@ -7976,4 +7976,63 @@ mod tests {
 			vec!["1|object|data-locale|en|data-locale=en|data-locale|true|42"]
 		);
 	}
+
+	#[test]
+	fn spread_call_overflow_args_push_splice_call_super() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function check(name, arr, expectedLen) {
+					if (arr.length !== expectedLen) {
+						throw new Error(name + " len=" + arr.length + " expected=" + expectedLen);
+					}
+					for (let i = 0; i < expectedLen; i++) {
+						if (arr[i] !== i) {
+							throw new Error(name + " [" + i + "]=" + arr[i]);
+						}
+					}
+				}
+				class Base {
+					constructor(...args) {
+						this.args = args;
+					}
+				}
+				class Sub extends Base {
+					constructor(m) {
+						super(...m);
+					}
+				}
+				function collect(...args) {
+					return args;
+				}
+				const lens = [0, 1, 6, 7, 31, 100];
+				const out = [];
+				for (const n of lens) {
+					const m = Array.from({ length: n }, (_, i) => i);
+					const a = [];
+					a.push(...m);
+					check("push(" + n + ")", a, n);
+					const b = [];
+					b.splice(0, 0, ...m);
+					check("splice(" + n + ")", b, n);
+					const c = collect(...m);
+					check("call(" + n + ")", c, n);
+					const d = collect.call(null, ...m);
+					check("fn.call(" + n + ")", d, n);
+					const e = new Sub(m).args;
+					check("super(" + n + ")", e, n);
+					out.push(a.length + ":" + b.length + ":" + c.length + ":" + d.length + ":" + e.length);
+				}
+				console.log(out.join("|"));
+				"#,
+				"spread_overflow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["0:0:0:0:0|1:1:1:1:1|6:6:6:6:6|7:7:7:7:7|31:31:31:31:31|100:100:100:100:100"]
+		);
+	}
 }

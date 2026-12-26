@@ -18492,18 +18492,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 					}
 				}
+				let l_prev_ovf = ctx.cb.add_local(T_I32);
+				let l_ovf = ctx.cb.add_local(T_I64);
+				let l_oi = ctx.cb.add_local(T_I32);
 				ctx.cb
 					.local_get(l_sarr)
 					.op(OP_I32_WRAP_I64)
 					.i32_load(4)
 					.local_set(l_argc);
-				ctx.cb
-					.local_get(l_argc)
-					.i32_const(MAX_CLOSURE_ARGS as i32)
-					.op(OP_I32_GT_U)
-					.if_(T_VOID);
-				ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_argc);
-				ctx.cb.end();
 				for (i, &sl) in slots.iter().enumerate() {
 					ctx.cb
 						.local_get(l_argc)
@@ -18519,6 +18515,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_set(sl);
 					ctx.cb.end();
 				}
+				ctx.cb
+					.i32_const(HDR_OVERFLOW_ARGS)
+					.i32_load(0)
+					.local_set(l_prev_ovf);
+				ctx.cb
+					.local_get(l_argc)
+					.i32_const(MAX_CLOSURE_ARGS as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_argc)
+					.i32_const(MAX_CLOSURE_ARGS as i32)
+					.op(OP_I32_SUB)
+					.call(self.fn_new_arr)
+					.local_set(l_ovf);
+				ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_oi);
+				ctx.cb.block(T_VOID).loop_(T_VOID);
+				ctx.cb.local_get(l_oi).local_get(l_argc).op(OP_I32_GE_U).br_if(1);
+				ctx.cb
+					.local_get(l_ovf)
+					.local_get(l_sarr)
+					.local_get(l_oi)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				ctx.cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+				ctx.cb.br(0);
+				ctx.cb.end().end();
+				ctx.cb
+					.i32_const(HDR_OVERFLOW_ARGS)
+					.local_get(l_ovf)
+					.op(OP_I32_WRAP_I64)
+					.i32_store(0);
+				ctx.cb.end();
 				let l_prev_nt = ctx.cb.add_local(T_I64);
 				ctx.cb.i32_const(HDR_NEW_TARGET).i64_load(0).local_set(l_prev_nt);
 				if let Some((depth, nt_slot)) = self.resolve_var(ctx.plan_idx, "\x01new_target") {
@@ -18532,6 +18564,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_get(sl);
 				}
 				ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+				ctx.cb
+					.i32_const(HDR_OVERFLOW_ARGS)
+					.local_get(l_prev_ovf)
+					.i32_store(0);
 				ctx.cb
 					.i32_const(HDR_NEW_TARGET)
 					.local_get(l_prev_nt)
@@ -18855,18 +18891,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 				}
 			}
+			let l_prev_ovf = ctx.cb.add_local(T_I32);
+			let l_ovf = ctx.cb.add_local(T_I64);
+			let l_oi = ctx.cb.add_local(T_I32);
+			let l_sres = ctx.cb.add_local(T_I64);
 			ctx.cb
 				.local_get(l_sarr)
 				.op(OP_I32_WRAP_I64)
 				.i32_load(4)
 				.local_set(l_argc);
-			ctx.cb
-				.local_get(l_argc)
-				.i32_const(MAX_CLOSURE_ARGS as i32)
-				.op(OP_I32_GT_U)
-				.if_(T_VOID);
-			ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_argc);
-			ctx.cb.end();
 			for (i, &sl) in slots.iter().enumerate() {
 				ctx.cb
 					.local_get(l_argc)
@@ -18882,6 +18915,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_set(sl);
 				ctx.cb.end();
 			}
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.i32_load(0)
+				.local_set(l_prev_ovf);
+			ctx.cb
+				.local_get(l_argc)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			ctx.cb
+				.local_get(l_argc)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_SUB)
+				.call(self.fn_new_arr)
+				.local_set(l_ovf);
+			ctx.cb.i32_const(MAX_CLOSURE_ARGS as i32).local_set(l_oi);
+			ctx.cb.block(T_VOID).loop_(T_VOID);
+			ctx.cb.local_get(l_oi).local_get(l_argc).op(OP_I32_GE_U).br_if(1);
+			ctx.cb
+				.local_get(l_ovf)
+				.local_get(l_sarr)
+				.local_get(l_oi)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.call(self.fn_arr_push)
+				.op(OP_DROP);
+			ctx.cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+			ctx.cb.br(0);
+			ctx.cb.end().end();
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.local_get(l_ovf)
+				.op(OP_I32_WRAP_I64)
+				.i32_store(0);
+			ctx.cb.end();
 			if let Some(l_recv) = recv_local {
 				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
 			} else {
@@ -18894,7 +18963,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			for sl in slots {
 				ctx.cb.local_get(sl);
 			}
-			ctx.cb.call(self.fn_call_closure);
+			ctx.cb.call(self.fn_call_closure).local_set(l_sres);
+			ctx.cb
+				.i32_const(HDR_OVERFLOW_ARGS)
+				.local_get(l_prev_ovf)
+				.i32_store(0);
+			ctx.cb.local_get(l_sres);
 			self.emit_check_exc_i64(ctx);
 			return Ok(ExprRepr::BoxedI64);
 		}
