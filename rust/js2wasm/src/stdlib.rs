@@ -7157,6 +7157,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
+			let str_name_k = self.intern_string("name");
+			let str_obj_name = self.intern_string("Object");
+			cb.local_get(l_val)
+				.i32_const(str_name_k as i32)
+				.i32_const(str_obj_name as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			cb.i32_const(HDR_CTOR_OBJECT).local_get(l_ptr).i32_store(0);
 			cb.end();
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
@@ -7195,6 +7203,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
+			let str_name_k = self.intern_string("name");
+			let str_arr_name = self.intern_string("Array");
+			cb.local_get(l_val)
+				.i32_const(str_name_k as i32)
+				.i32_const(str_arr_name as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			cb.i32_const(HDR_CTOR_ARRAY).local_get(l_ptr).i32_store(0);
 			cb.end();
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
@@ -7247,6 +7263,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
+			let str_name_k = self.intern_string("name");
+			let str_num_name = self.intern_string("Number");
+			cb.local_get(l_val)
+				.i32_const(str_name_k as i32)
+				.i32_const(str_num_name as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			cb.i32_const(HDR_CTOR_NUMBER).local_get(l_ptr).i32_store(0);
 			cb.end();
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);
@@ -9914,13 +9938,23 @@ fn emit_w2_set_helpers(c: &mut Compiler<'_, '_>) {
 		let t = c.add_type(&[], &[T_I64]);
 		let mut cb = CodeBuilder::new(0);
 		let l_ptr = cb.add_local(T_I32);
+		let str_name_k = c.intern_string("name");
+		let str_set_name = c.intern_string("Set");
+		let l_val = cb.add_local(T_I64);
 		cb.i32_const(HDR_CTOR_SET).i32_load(0).local_tee(l_ptr);
 		cb.op(OP_I32_EQZ).if_(T_VOID);
 		cb.i32_const((c.stdlib_table_base + STDLIB_WRAP_SET_CTOR) as i32)
 			.i32_const(0)
 			.call(c.fn_new_closure)
+			.local_tee(l_val)
 			.op(OP_I32_WRAP_I64)
 			.local_set(l_ptr);
+		cb.local_get(l_val)
+			.i32_const(str_name_k as i32)
+			.i32_const(str_set_name as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.call(c.fn_obj_set)
+			.op(OP_DROP);
 		cb.i32_const(HDR_CTOR_SET).local_get(l_ptr).i32_store(0);
 		cb.end();
 		cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);

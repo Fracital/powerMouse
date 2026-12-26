@@ -1377,6 +1377,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_ptr);
 			cb.local_get(l_addr).local_get(l_ptr).i32_store(0);
 			// Link non-Object builtin prototypes to Object.prototype.
+			let str_ctor_k = self.intern_string("constructor");
 			cb.local_get(0)
 				.i32_const(PROTO_SLOT_OBJECT)
 				.op(OP_I32_NE)
@@ -1388,6 +1389,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
 			cb.else_();
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.call(self.stdlib.fn_get_ctor_object)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			for (k, off) in [
 				(str_has_own, CW_OBJ_PROTO_HAS_OWN),
 				(str_to_str, CW_OBJ_PROTO_TO_STR),
@@ -1408,6 +1414,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_ARRAY)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.call(self.stdlib.fn_get_ctor_array)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			for (k, off) in arr_methods {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)
@@ -1438,6 +1449,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_NUMBER)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.call(self.stdlib.fn_get_ctor_number)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			for (k, off) in num_methods {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)
@@ -1522,6 +1538,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_MAP)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.call(self.stdlib.fn_get_ctor_map)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			for (k, off) in map_methods {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)
@@ -1543,6 +1564,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_SET)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.call(self.stdlib.fn_get_ctor_set)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			for (k, off) in set_methods {
 				cb.local_get(l_obj)
 					.i32_const(k as i32)

@@ -716,6 +716,7 @@ struct FunctionPlan {
 	is_generator: bool,
 	is_default_derived_ctor: bool,
 	is_arrow: bool,
+	is_strict: bool,
 	has_complex_params: bool,
 	rest_param: Option<String>,
 	uses_arguments: bool,
@@ -1206,6 +1207,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		} else {
 			None
 		};
+		let is_strict = parent.is_some_and(|p| self.plans[p].is_strict);
 		self.plans.push(FunctionPlan {
 			table_idx,
 			name,
@@ -1227,6 +1229,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			is_generator: false,
 			is_default_derived_ctor: false,
 			is_arrow: false,
+			is_strict,
 			has_complex_params: false,
 			rest_param: None,
 			uses_arguments: false,
@@ -1632,6 +1635,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.bind_rest_param(child, &func.params);
 				self.plans[child].is_async = func.r#async;
 				self.plans[child].is_generator = func.generator;
+				if func
+					.body
+					.as_ref()
+					.is_some_and(|b| b.directives.iter().any(|d| d.directive.as_str() == "use strict"))
+				{
+					self.plans[child].is_strict = true;
+				}
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
 				if fn_name != "<anonymous>" {
@@ -2025,6 +2035,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.bind_rest_param(child, &func.params);
 				self.plans[child].is_async = func.r#async;
 				self.plans[child].is_generator = func.generator;
+				if func
+					.body
+					.as_ref()
+					.is_some_and(|b| b.directives.iter().any(|d| d.directive.as_str() == "use strict"))
+				{
+					self.plans[child].is_strict = true;
+				}
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
 				self.cur_collect_lex = None;
@@ -2332,6 +2349,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.bind_rest_param(child, &func.params);
 					if is_ctor {
 						ctor_plan_idx = Some(child);
+						if cls.heritage.is_some() {
+							self.ensure_slot(child, "\x01new_target");
+						}
 					}
 					self.plans[child].is_async = func.r#async;
 					self.plans[child].is_generator = func.generator;
@@ -2376,6 +2396,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					false,
 				);
 				self.plans[child].is_default_derived_ctor = cls.heritage.is_some();
+				if cls.heritage.is_some() {
+					self.ensure_slot(child, "\x01new_target");
+				}
 				self.plans[child].super_slot = super_slot_name.clone();
 				self.fn_span_to_plan
 					.insert((cls.span.start, cls.span.end), child);
@@ -6529,6 +6552,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(PROTO_SLOT_SYMBOL)
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_OBJECT)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_MAP)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_SET)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
 				.if_(T_VOID);
 			cb.local_get(l_bslot)
 				.call(self.fn_ensure_builtin_proto)
@@ -10063,6 +10098,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		cb.i32_const(HDR_THIS_VAL)
 			.i64_const(VAL_UNDEF)
 			.i64_store(0);
+		// Sloppy-mode `this` coercion: non-arrow, non-strict functions coerce
+		// `undefined`/`null` `this` to `globalThis` (fixes `(function(){var window=this})()`).
+		if !self.plans[plan_idx].is_arrow && !self.plans[plan_idx].is_strict {
+			cb.local_get(l_this)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.local_get(l_this)
+				.i64_const(VAL_NULL)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.call(self.fn_global_obj).local_set(l_this);
+			cb.end();
+		}
 
 		let table_idx = self.plans[plan_idx].table_idx;
 		let entry_loc_idx = self.plans[plan_idx].entry_loc_idx;
@@ -10497,6 +10546,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_const(HDR_THIS_VAL)
 						.local_get(ctx.l_this)
 						.i64_store(0);
+					let l_prev_nt = ctx.cb.add_local(T_I64);
+					ctx.cb.i32_const(HDR_NEW_TARGET).i64_load(0).local_set(l_prev_nt);
+					if let Some(&nt_slot) = self.plans[plan_idx].slots.get("\x01new_target") {
+						ctx.cb
+							.i32_const(HDR_NEW_TARGET)
+							.local_get(ctx.l_env)
+							.i64_load(16 + nt_slot * 8)
+							.i64_store(0);
+					}
 					let l_super_ret = ctx.cb.add_local(T_I64);
 					let l_super_tag = ctx.cb.add_local(T_I32);
 					ctx.cb
@@ -10510,6 +10568,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_get(7)
 						.call(self.fn_call_closure)
 						.local_set(l_super_ret);
+					ctx.cb
+						.i32_const(HDR_NEW_TARGET)
+						.local_get(l_prev_nt)
+						.i64_store(0);
 					self.emit_check_exc_void(&mut ctx);
 					ctx.cb
 						.local_get(l_super_ret)
@@ -17814,12 +17876,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_set(sl);
 					ctx.cb.end();
 				}
+				let l_prev_nt = ctx.cb.add_local(T_I64);
+				ctx.cb.i32_const(HDR_NEW_TARGET).i64_load(0).local_set(l_prev_nt);
+				if let Some((depth, nt_slot)) = self.resolve_var(ctx.plan_idx, "\x01new_target") {
+					ctx.cb.i32_const(HDR_NEW_TARGET);
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.i64_load(16 + nt_slot * 8).i64_store(0);
+				}
 				ctx.cb.i32_const(HDR_THIS_VAL).local_get(ctx.l_this).i64_store(0);
 				ctx.cb.local_get(l_super).local_get(l_argc);
 				for sl in slots {
 					ctx.cb.local_get(sl);
 				}
 				ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+				ctx.cb
+					.i32_const(HDR_NEW_TARGET)
+					.local_get(l_prev_nt)
+					.i64_store(0);
 			} else {
 				let argc = args.len().min(MAX_CLOSURE_ARGS);
 				let mut arg_locals = Vec::with_capacity(argc);
@@ -17833,6 +17906,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_set(l_arg);
 					arg_locals.push(l_arg);
 				}
+				let l_prev_nt = ctx.cb.add_local(T_I64);
+				ctx.cb.i32_const(HDR_NEW_TARGET).i64_load(0).local_set(l_prev_nt);
+				if let Some((depth, nt_slot)) = self.resolve_var(ctx.plan_idx, "\x01new_target") {
+					ctx.cb.i32_const(HDR_NEW_TARGET);
+					Self::emit_env_ptr(depth, ctx);
+					ctx.cb.i64_load(16 + nt_slot * 8).i64_store(0);
+				}
 				ctx.cb.i32_const(HDR_THIS_VAL).local_get(ctx.l_this).i64_store(0);
 				ctx.cb.local_get(l_super).i32_const(argc as i32);
 				for i in 0..MAX_CLOSURE_ARGS {
@@ -17843,6 +17923,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ctx.cb.call(self.fn_call_closure).local_set(l_ret);
+				ctx.cb
+					.i32_const(HDR_NEW_TARGET)
+					.local_get(l_prev_nt)
+					.i64_store(0);
 			}
 			self.emit_check_exc_void(ctx);
 			let l_ret_tag = ctx.cb.add_local(T_I32);
@@ -18306,6 +18390,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Vec::new(),
 			true,
 		);
+		if program
+			.directives
+			.iter()
+			.any(|d| d.directive.as_str() == "use strict")
+		{
+			self.plans[top_plan].is_strict = true;
+		}
 		self.collect_stmts(&program.body, top_plan);
 		self.analyze_inlineable_functions();
 		self.analyze_slot_promotions();

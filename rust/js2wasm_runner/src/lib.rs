@@ -6413,6 +6413,7 @@ mod tests {
 				});
 				const win = {
 					addEventListener(type) {
+						"use strict";
 						return `${type}:${this === undefined ? "undef" : this.tag}`;
 					}
 				};
@@ -7043,5 +7044,38 @@ mod tests {
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["42|50"]);
+	}
+
+	#[test]
+	fn sloppy_function_coerces_undefined_this_to_global_this_while_strict_keeps_undefined() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// YouTube Watch player base.js pattern: (function(g){ var window = this; })({})
+				const sloppy = (function() { return this === globalThis; })();
+				const sloppyNull = (function() { return this === globalThis; }).call(null);
+				const strict = (function() { "use strict"; return typeof this; })();
+				// Canva: derived class default & explicit super() forwards new.target
+				class Base {
+					constructor() {
+						this.nt = new.target;
+					}
+				}
+				class DefaultSub extends Base {}
+				class ExplicitSub extends Base {
+					constructor() { super(); }
+				}
+				const dSub = new DefaultSub();
+				const eSub = new ExplicitSub();
+				// OSM/MapLibre: builtin ctor .name
+				const names = [({}).constructor.name, [].constructor.name, (1).constructor.name, new Set().constructor.name].join(",");
+				console.log(`${sloppy}|${sloppyNull}|${strict}|${dSub.nt === DefaultSub}|${eSub.nt === ExplicitSub}|${names}`);
+				"#,
+				"sloppy_this_coercion.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|undefined|true|true|Object,Array,Number,Set"]);
 	}
 }
