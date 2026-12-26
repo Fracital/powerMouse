@@ -822,7 +822,9 @@
 						chunks.push(toU8(chunk).slice());
 					},
 					flush(ctrl) {
-						const compressed = __rw_zlib(false, format, concatU8(chunks));
+						const compressed = toU8(
+							__rw_zlib(false, format, concatU8(chunks)),
+						);
 						if (compressed.byteLength > 0) ctrl.enqueue(compressed);
 					},
 				});
@@ -847,7 +849,7 @@
 						chunks.push(toU8(chunk).slice());
 					},
 					flush(ctrl) {
-						const out = __rw_zlib(true, format, concatU8(chunks));
+						const out = toU8(__rw_zlib(true, format, concatU8(chunks)));
 						if (out.byteLength > 0) ctrl.enqueue(out);
 					},
 				});

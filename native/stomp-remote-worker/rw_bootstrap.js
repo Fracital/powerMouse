@@ -798,17 +798,22 @@
 	if (typeof Object !== 'undefined' && Object.prototype) {
 		const op = Object.prototype;
 		if (typeof op.isPrototypeOf !== 'function') {
-			op.isPrototypeOf = function (v) {
-				if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+			Object.defineProperty(op, 'isPrototypeOf', {
+				value: function (v) {
+					if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+						return false;
+					}
+					let p = Object.getPrototypeOf(v);
+					while (p !== null && p !== undefined) {
+						if (p === this) return true;
+						p = Object.getPrototypeOf(p);
+					}
 					return false;
-				}
-				let p = Object.getPrototypeOf(v);
-				while (p !== null && p !== undefined) {
-					if (p === this) return true;
-					p = Object.getPrototypeOf(p);
-				}
-				return false;
-			};
+				},
+				writable: true,
+				enumerable: false,
+				configurable: true,
+			});
 		}
 	}
 	if (typeof RegExp !== 'undefined' && RegExp.prototype) {
