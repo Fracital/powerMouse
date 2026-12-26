@@ -3556,6 +3556,7 @@ function parseAttrDimension(
 export class VirtualStyleDeclaration {
 	private props = new Map<string, StylePropertyEntry>();
 	private syncing = false;
+	private cachedCssText: string | null = null;
 
 	constructor(private readonly element: VirtualElement) {}
 
@@ -3563,7 +3564,9 @@ export class VirtualStyleDeclaration {
 	_syncFromAttribute(raw: string | null): void {
 		if (this.syncing) return;
 		this.props.clear();
+		this.cachedCssText = null;
 		if (!raw) {
+			this.cachedCssText = '';
 			this.element._syncInlineGeometryFromStyleMap(this.props);
 			return;
 		}
@@ -3576,7 +3579,7 @@ export class VirtualStyleDeclaration {
 			let val = part.slice(colon + 1).trim();
 			if (!name || !val) continue;
 			let important = false;
-			if (/!\s*important$/i.test(val)) {
+			if (val.includes('!') && /!\s*important$/i.test(val)) {
 				important = true;
 				val = val.replace(/!\s*important$/i, '').trim();
 			}
@@ -3613,11 +3616,21 @@ export class VirtualStyleDeclaration {
 	}
 
 	get cssText(): string {
-		const out: string[] = [];
-		for (const [k, entry] of this.props) {
-			out.push(`${k}: ${entry.value}${entry.important ? ' !important' : ''};`);
+		if (this.cachedCssText !== null) return this.cachedCssText;
+		if (this.props.size === 0) {
+			this.cachedCssText = '';
+			return '';
 		}
-		return out.join(' ');
+		let out = '';
+		for (const [k, entry] of this.props) {
+			if (out) out += ' ';
+			out += k;
+			out += ': ';
+			out += entry.value;
+			out += entry.important ? ' !important;' : ';';
+		}
+		this.cachedCssText = out;
+		return out;
 	}
 
 	set cssText(text: string) {
@@ -3633,12 +3646,22 @@ export class VirtualStyleDeclaration {
 			return;
 		}
 		let val = trimmed;
-		let important = priority.toLowerCase() === 'important';
-		if (/!\s*important$/i.test(val)) {
+		let important = priority !== '' && priority.toLowerCase() === 'important';
+		if (val.includes('!') && /!\s*important$/i.test(val)) {
 			important = true;
 			val = val.replace(/!\s*important$/i, '').trim();
 		}
-		this.props.set(prop, { value: val, important });
+		const prev = this.props.get(prop);
+		if (prev !== undefined) {
+			if (prev.value === val && prev.important === important) {
+				return;
+			}
+			prev.value = val;
+			prev.important = important;
+		} else {
+			this.props.set(prop, { value: val, important });
+		}
+		this.cachedCssText = null;
 		this.element._onInlineStylePropChange(prop, val);
 		this.element.ownerDocument?._emitMutation({
 			kind: 'setStyle',
@@ -3663,6 +3686,7 @@ export class VirtualStyleDeclaration {
 		const prop = name.startsWith('--') ? name : name.toLowerCase();
 		const prev = this.props.get(prop)?.value ?? '';
 		if (this.props.delete(prop)) {
+			this.cachedCssText = null;
 			this.element._onInlineStylePropChange(prop, '');
 			this.element.ownerDocument?._emitMutation({
 				kind: 'setStyle',
