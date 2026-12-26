@@ -17455,14 +17455,19 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 			cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
 		};
 
-		// Optional -MM(-DD)?
+		// Optional [-/]MM([-/]DD)? (1- or 2-digit M/D when separated by '/')
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
 		cb.local_get(l_s)
 			.local_get(l_i)
 			.op(OP_I32_ADD)
 			.i32_load8_u(8)
-			.i32_const(b'-' as i32)
+			.local_tee(l_ch);
+		cb.i32_const(b'-' as i32)
 			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(b'/' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
 			.if_(T_VOID);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		parse_2d(&mut cb, l_m);
@@ -17481,8 +17486,13 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_i)
 			.op(OP_I32_ADD)
 			.i32_load8_u(8)
-			.i32_const(b'-' as i32)
+			.local_tee(l_ch);
+		cb.i32_const(b'-' as i32)
 			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(b'/' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
 			.if_(T_VOID);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		parse_2d(&mut cb, l_d);
@@ -17497,12 +17507,16 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 		cb.f64_const(f64::NAN).op(OP_RETURN);
 		cb.end().end().end().end().end();
 
-		// Optional [T ]HH:mm(:ss(.sss)?)?(Z|[+-]HH:?MM)?
+		// Optional [Tt ]HH:mm(:ss(.sss)?)?(Z|z| UTC| GMT|[+-]HH:?MM)?
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
 		cb.local_get(l_s).local_get(l_i).op(OP_I32_ADD).i32_load8_u(8).local_set(l_ch);
 		cb.local_get(l_ch)
 			.i32_const(b'T' as i32)
 			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(b't' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
 			.local_get(l_ch)
 			.i32_const(b' ' as i32)
 			.op(OP_I32_EQ)
@@ -17572,13 +17586,84 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 		cb.br(0);
 		cb.end().end().end().end().end().end();
 
-		// Timezone offset
+		// Timezone offset: Z / z / " UTC" / " GMT" / [+-]HH:?MM
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+		// Skip optional single space before timezone suffix (e.g. "2026-12-25 12:00:00 UTC")
+		cb.local_get(l_s)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(8)
+			.i32_const(b' ' as i32)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.end();
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
 		cb.local_get(l_s).local_get(l_i).op(OP_I32_ADD).i32_load8_u(8).local_set(l_ch);
-		cb.local_get(l_ch).i32_const(b'Z' as i32).op(OP_I32_EQ).if_(T_VOID);
+		cb.local_get(l_ch)
+			.i32_const(b'Z' as i32)
+			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(b'z' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
 		cb.i32_const(1).local_set(l_has_tz);
 		cb.i32_const(0).local_set(l_tz_min);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		// Allow optional trailing " UTC" / " GMT" after Z (e.g. Date.prototype.toString() round-trip)
+		cb.local_get(l_i)
+			.i32_const(4)
+			.op(OP_I32_ADD)
+			.local_get(l_len)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_s)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(8)
+			.i32_const(b' ' as i32)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_s)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(9)
+			.i32_const(0x20)
+			.op(OP_I32_OR)
+			.local_tee(l_ch);
+		cb.i32_const(b'u' as i32)
+			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(b'g' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.local_get(l_i).i32_const(4).op(OP_I32_ADD).local_set(l_i);
+		cb.end().end().end();
+		cb.else_();
+		// Accept trailing "UTC" or "GMT" (case-insensitive)
+		cb.local_get(l_i)
+			.i32_const(3)
+			.op(OP_I32_ADD)
+			.local_get(l_len)
+			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(0x20)
+			.op(OP_I32_OR)
+			.i32_const(b'u' as i32)
+			.op(OP_I32_EQ)
+			.local_get(l_ch)
+			.i32_const(0x20)
+			.op(OP_I32_OR)
+			.i32_const(b'g' as i32)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.op(OP_I32_AND)
+			.if_(T_VOID);
+		cb.i32_const(1).local_set(l_has_tz);
+		cb.i32_const(0).local_set(l_tz_min);
+		cb.local_get(l_i).i32_const(3).op(OP_I32_ADD).local_set(l_i);
 		cb.else_();
 		cb.local_get(l_ch)
 			.i32_const(b'+' as i32)
@@ -17611,7 +17696,7 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 			.local_set(l_tz_min);
 		cb.local_get(l_tz_neg).if_(T_VOID);
 		cb.i32_const(0).local_get(l_tz_min).op(OP_I32_SUB).local_set(l_tz_min);
-		cb.end().end().end().end().end().end();
+		cb.end().end().end().end().end().end().end().end();
 
 		// Reject trailing characters
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_NE).if_(T_VOID);

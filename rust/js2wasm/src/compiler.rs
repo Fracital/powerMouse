@@ -2169,22 +2169,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::ObjectExpression(obj) => {
 				for prop_kind in &obj.properties {
-					if let ObjectPropertyKind::ObjectProperty(prop) = prop_kind {
-						if prop.computed
-							&& let Some(k_expr) = prop.key.as_expression()
-						{
-							self.collect_expr(k_expr, plan_idx, None);
-						}
-						let prop_name = if !prop.computed {
-							if let PropertyKey::StaticIdentifier(id) = &prop.key {
-								Some(id.name.as_str())
+					match prop_kind {
+						ObjectPropertyKind::ObjectProperty(prop) => {
+							if prop.computed
+								&& let Some(k_expr) = prop.key.as_expression()
+							{
+								self.collect_expr(k_expr, plan_idx, None);
+							}
+							let prop_name = if !prop.computed {
+								if let PropertyKey::StaticIdentifier(id) = &prop.key {
+									Some(id.name.as_str())
+								} else {
+									None
+								}
 							} else {
 								None
-							}
-						} else {
-							None
-						};
-						self.collect_expr(&prop.value, plan_idx, prop_name);
+							};
+							self.collect_expr(&prop.value, plan_idx, prop_name);
+						}
+						ObjectPropertyKind::SpreadProperty(sp) => {
+							self.collect_expr(&sp.argument, plan_idx, None);
+						}
 					}
 				}
 			}
@@ -3159,13 +3164,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					Expression::ObjectExpression(o) => {
 						for p in &o.properties {
-							if let ObjectPropertyKind::ObjectProperty(prop) = p {
-								if prop.computed
-									&& let Some(k) = prop.key.as_expression()
-								{
-									visit_expr(k, info);
+							match p {
+								ObjectPropertyKind::ObjectProperty(prop) => {
+									if prop.computed
+										&& let Some(k) = prop.key.as_expression()
+									{
+										visit_expr(k, info);
+									}
+									visit_expr(&prop.value, info);
 								}
-								visit_expr(&prop.value, info);
+								ObjectPropertyKind::SpreadProperty(sp) => {
+									visit_expr(&sp.argument, info);
+								}
 							}
 						}
 					}
@@ -3728,13 +3738,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::ObjectExpression(o) => {
 				for p in &o.properties {
-					if let ObjectPropertyKind::ObjectProperty(prop) = p {
-						if prop.computed
-							&& let Some(k) = prop.key.as_expression()
-						{
-							Self::collect_direct_ident_refs_expr(k, out);
+					match p {
+						ObjectPropertyKind::ObjectProperty(prop) => {
+							if prop.computed
+								&& let Some(k) = prop.key.as_expression()
+							{
+								Self::collect_direct_ident_refs_expr(k, out);
+							}
+							Self::collect_direct_ident_refs_expr(&prop.value, out);
 						}
-						Self::collect_direct_ident_refs_expr(&prop.value, out);
+						ObjectPropertyKind::SpreadProperty(sp) => {
+							Self::collect_direct_ident_refs_expr(&sp.argument, out);
+						}
 					}
 				}
 			}
@@ -5793,10 +5808,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			{
 				let l_klen = cb.add_local(T_I32);
 				let l_kb0 = cb.add_local(T_I32);
-				let l_idx_f = cb.add_local(T_F64);
+				let l_ki = cb.add_local(T_I32);
+				let l_kch = cb.add_local(T_I32);
+				let l_all_dig = cb.add_local(T_I32);
 				let l_idx_i = cb.add_local(T_I32);
 				cb.local_get(p_key).i32_load(4).local_tee(l_klen);
-				cb.i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
+				cb.i32_const(0)
+					.op(OP_I32_GT_U)
+					.local_get(l_klen)
+					.i32_const(10)
+					.op(OP_I32_LE_U)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
 				cb.local_get(p_key).i32_load8_u(8).local_tee(l_kb0);
 				cb.i32_const(b'0' as i32)
 					.op(OP_I32_GE_U)
@@ -5813,20 +5836,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_OR)
 					.op(OP_I32_AND)
 					.if_(T_VOID);
+				cb.i32_const(1).local_set(l_all_dig);
+				cb.i32_const(0).local_set(l_idx_i);
+				cb.i32_const(0).local_set(l_ki);
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_ki).local_get(l_klen).op(OP_I32_GE_U).br_if(1);
 				cb.local_get(p_key)
-					.box_tag_from_payload(TAG_HI_STR)
-					.call(self.fn_to_f64)
-					.local_tee(l_idx_f);
-				cb.local_get(l_idx_f).op(OP_F64_EQ).if_(T_VOID);
-				cb.local_get(l_idx_f)
-					.call(self.fn_f64_to_i32)
-					.local_tee(l_idx_i);
-				cb.i32_const(0)
-					.op(OP_I32_GE_S)
+					.local_get(l_ki)
+					.op(OP_I32_ADD)
+					.i32_load8_u(8)
+					.local_tee(l_kch);
+				cb.i32_const(b'0' as i32)
+					.op(OP_I32_LT_U)
+					.local_get(l_kch)
+					.i32_const(b'9' as i32)
+					.op(OP_I32_GT_U)
+					.op(OP_I32_OR)
+					.if_(T_VOID);
+				cb.i32_const(0).local_set(l_all_dig);
+				cb.br(2);
+				cb.end();
+				cb.local_get(l_idx_i)
+					.i32_const(10)
+					.op(OP_I32_MUL)
+					.local_get(l_kch)
+					.i32_const(b'0' as i32)
+					.op(OP_I32_SUB)
+					.op(OP_I32_ADD)
+					.local_set(l_idx_i);
+				cb.local_get(l_ki).i32_const(1).op(OP_I32_ADD).local_set(l_ki);
+				cb.br(0);
+				cb.end().end();
+				cb.local_get(l_all_dig)
 					.local_get(l_idx_i)
-					.op(OP_F64_CONVERT_I32_S)
-					.local_get(l_idx_f)
-					.op(OP_F64_EQ)
+					.i32_const(0)
+					.op(OP_I32_GE_S)
 					.op(OP_I32_AND)
 					.if_(T_VOID);
 				cb.local_get(l_idx_i)
@@ -5856,7 +5900,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_LT_S)
 					.if_(T_VOID);
 				cb.i64_const(VAL_UNDEF).op(OP_RETURN);
-				cb.end();
 				cb.end();
 				cb.end();
 				cb.end();
@@ -11131,13 +11174,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 			BindingPattern::ArrayPattern(ap) => {
+				// Materialize non-Array iterables (Map.prototype.entries(), Set, generators, etc.)
+				let l_arr = ctx.cb.add_local(T_I64);
+				ctx.cb.local_get(val_local).local_set(l_arr);
+				ctx.cb
+					.local_get(l_arr)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_ARR)
+					.op(OP_I32_NE)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_arr)
+					.call(self.async_gen.fn_to_iter_array_ext)
+					.local_set(l_arr);
+				ctx.cb.end();
 				for (i, el_opt) in ap.elements.iter().enumerate() {
 					let Some(el) = el_opt else {
 						continue;
 					};
 					let l_el = ctx.cb.add_local(T_I64);
 					ctx.cb
-						.local_get(val_local)
+						.local_get(l_arr)
 						.f64_const(i as f64)
 						.op(OP_I64_REINTERPRET_F64)
 						.call(self.fn_arr_get)
@@ -11148,7 +11205,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let l_rest = ctx.cb.add_local(T_I64);
 					ctx.cb.i32_const(4).call(self.fn_new_arr).local_set(l_rest);
 					ctx.cb
-						.local_get(val_local)
+						.local_get(l_arr)
 						.extract_tag_hi()
 						.i32_const(TAG_HI_ARR)
 						.op(OP_I32_EQ)
@@ -11156,7 +11213,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let l_len = ctx.cb.add_local(T_I32);
 					let l_i = ctx.cb.add_local(T_I32);
 					ctx.cb
-						.local_get(val_local)
+						.local_get(l_arr)
 						.op(OP_I32_WRAP_I64)
 						.i32_load(4)
 						.local_set(l_len);
@@ -11169,7 +11226,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.br_if(1);
 					ctx.cb
 						.local_get(l_rest)
-						.local_get(val_local)
+						.local_get(l_arr)
 						.local_get(l_i)
 						.op(OP_F64_CONVERT_I32_U)
 						.op(OP_I64_REINTERPRET_F64)
@@ -11260,13 +11317,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.emit_assign_target_from_local(&def.binding, l_val, ctx)
 			}
 			AssignmentTargetMaybeDefault::ArrayAssignmentTarget(arr_t) => {
+				let l_arr = ctx.cb.add_local(T_I64);
+				ctx.cb.local_get(val_local).local_set(l_arr);
+				ctx.cb
+					.local_get(l_arr)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_ARR)
+					.op(OP_I32_NE)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_arr)
+					.call(self.async_gen.fn_to_iter_array_ext)
+					.local_set(l_arr);
+				ctx.cb.end();
 				for (i, el_opt) in arr_t.elements.iter().enumerate() {
 					let Some(el) = el_opt else {
 						continue;
 					};
 					let l_el = ctx.cb.add_local(T_I64);
 					ctx.cb
-						.local_get(val_local)
+						.local_get(l_arr)
 						.f64_const(i as f64)
 						.op(OP_I64_REINTERPRET_F64)
 						.call(self.fn_arr_get)
@@ -11367,13 +11437,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 			AssignmentTarget::ArrayAssignmentTarget(arr_t) => {
+				let l_arr = ctx.cb.add_local(T_I64);
+				ctx.cb.local_get(val_local).local_set(l_arr);
+				ctx.cb
+					.local_get(l_arr)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_ARR)
+					.op(OP_I32_NE)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_arr)
+					.call(self.async_gen.fn_to_iter_array_ext)
+					.local_set(l_arr);
+				ctx.cb.end();
 				for (i, el_opt) in arr_t.elements.iter().enumerate() {
 					let Some(el) = el_opt else {
 						continue;
 					};
 					let l_el = ctx.cb.add_local(T_I64);
 					ctx.cb
-						.local_get(val_local)
+						.local_get(l_arr)
 						.f64_const(i as f64)
 						.op(OP_I64_REINTERPRET_F64)
 						.call(self.fn_arr_get)
@@ -13845,15 +13928,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					AssignmentTarget::ArrayAssignmentTarget(arr_t) => {
 						let l_rhs = ctx.cb.add_local(T_I64);
+						let l_arr = ctx.cb.add_local(T_I64);
 						self.emit_expr(&assign.right, ctx)?;
-						ctx.cb.local_set(l_rhs);
+						ctx.cb.local_tee(l_rhs).local_set(l_arr);
+						ctx.cb
+							.local_get(l_arr)
+							.extract_tag_hi()
+							.i32_const(TAG_HI_ARR)
+							.op(OP_I32_NE)
+							.if_(T_VOID);
+						ctx.cb
+							.local_get(l_arr)
+							.call(self.async_gen.fn_to_iter_array_ext)
+							.local_set(l_arr);
+						ctx.cb.end();
 						for (i, el_opt) in arr_t.elements.iter().enumerate() {
 							let Some(el) = el_opt else {
 								continue;
 							};
 							let l_el = ctx.cb.add_local(T_I64);
 							ctx.cb
-								.local_get(l_rhs)
+								.local_get(l_arr)
 								.f64_const(i as f64)
 								.op(OP_I64_REINTERPRET_F64)
 								.call(self.fn_arr_get)

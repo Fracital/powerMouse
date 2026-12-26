@@ -1299,7 +1299,14 @@ impl Js2wasmSession {
 			sess.vmctx.trapped.store(saved_trapped, Ordering::Release);
 		};
 
-		let (main_ptr, interp_main) = match self.compile_and_link_with_opts(&src, "new-Function", true) {
+		let script_label = body
+			.rsplit_once("//# sourceURL=")
+			.or_else(|| body.rsplit_once("//@ sourceURL="))
+			.and_then(|(_, rest)| rest.lines().next())
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+			.unwrap_or("new-Function");
+		let (main_ptr, interp_main) = match self.compile_and_link_with_opts(&src, script_label, true) {
 			Ok(p) => p,
 			Err(e) => {
 				restore(self);
@@ -7150,12 +7157,67 @@ mod tests {
 				const r1 = Reflect.get(arr, "1");
 				const rOob = arr["5"];
 				const rNonCanon = arr["01"];
-				console.log(`${cur}|${r0}|${r1}|${rOob}|${rNonCanon}`);
+				const rTrailWs = arr["1 "];
+				console.log(`${cur}|${r0}|${r1}|${rOob}|${rNonCanon}|${rTrailWs}`);
 				"#,
 				"array_string_index_lookup.js",
 			)
 			.expect("eval");
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
-		assert_eq!(sess.take_logs(), vec!["b|10|20|undefined|undefined"]);
+		assert_eq!(sess.take_logs(), vec!["b|10|20|undefined|undefined|undefined"]);
+	}
+
+	#[test]
+	fn date_parse_accepts_utc_gmt_lowercase_t_z_and_slash_dates() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const d1 = new Date("2026-12-25T12:30:00Z");
+				const d2 = new Date(d1.toString());
+				const d3 = new Date("2026-12-25t12:30:00z");
+				const d4 = new Date("2026-12-25 12:30:00 GMT");
+				const d5 = new Date("2026/12/25");
+				const bad = new Date("2026-12-25 garbage");
+				console.log(`${d2.getTime() === d1.getTime()}|${d3.getTime() === d1.getTime()}|${d4.getTime() === d1.getTime()}|${d5.getUTCFullYear()}-${d5.getUTCMonth() + 1}-${d5.getUTCDate()}|${Number.isNaN(bad.getTime())}`);
+				"#,
+				"date_parse_variants.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true|2026-12-25|true"]);
+	}
+
+	#[test]
+	fn object_spread_collects_nested_closures_and_array_destructure_materializes_iterables() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. 8+ sites (tailwindcss.com, clerk.com, etc.): closure inside { ...expr }
+				let factor = 10;
+				const t = [1, 2];
+				const o = { ...t.map(x => x * factor) };
+				const f = { ...t.filter(x => x > 1) };
+				let seen = 0;
+				({ ...t.forEach(x => { seen += x; }) });
+
+				// 2. 5+ sites (nextjs.org, vercel.com, supabase.com): array destructuring of Map.entries() / Set
+				const m = new Map([[99, 3], [100, 4]]);
+				const [[k0, v0], [k1, v1]] = m.entries();
+				let s0, s1;
+				[s0, s1] = new Set(["a", "b"]);
+				const [first, ...rest] = new Set([7, 8, 9]);
+
+				console.log(`${o[0]},${o[1]}|${f[0]}|${seen}|${k0}:${v0},${k1}:${v1}|${s0},${s1}|${first}:${rest.join(",")}`);
+				"#,
+				"spread_closure_and_iter_destructure.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["10,20|2|3|99:3,100:4|a,b|7:8,9"]
+		);
 	}
 }
