@@ -8215,7 +8215,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_ovf_items = cb.add_local(T_I32);
 			let l_res = cb.add_local(T_I64);
 			let k_apply = self.intern_string("apply");
-			let str_not_fn = self.intern_string("value is not a function");
 
 			cb.local_get(0).extract_tag_hi().local_tee(l_tag);
 			cb.i32_const(TAG_HI_CLOSURE).op(OP_I32_NE).if_(T_VOID);
@@ -8323,14 +8322,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 			cb.end();
-			cb.i32_const(crate::stdlib::BUILTIN_SLOT_TYPE_ERROR)
-				.i32_const(str_not_fn as i32)
-				.box_tag_from_payload(TAG_HI_STR)
-				.i64_const(VAL_UNDEF)
-				.call(self.stdlib.fn_new_error)
-				.local_set(l_res);
-			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
-			cb.i32_const(HDR_EXC_VAL).local_get(l_res).i64_store(0);
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 

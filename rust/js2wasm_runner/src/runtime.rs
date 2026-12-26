@@ -1312,6 +1312,17 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 		return;
 	}
 	let ctx = unsafe { &mut *vmctx };
+	if ctx.trapped.load(Ordering::Acquire) == TRAP_TERMINATED {
+		let host = unsafe { &mut *ctx.host };
+		if host.error.is_none() {
+			host.error = Some(JsError {
+				name: "TerminationError".to_owned(),
+				message: "execution terminated".to_owned(),
+				loc_idx: -1,
+			});
+		}
+		return;
+	}
 	let trap_code = if code == 0 { 1 } else { code };
 	ctx.trapped.store(trap_code, Ordering::Release);
 	let host = unsafe { &mut *ctx.host };

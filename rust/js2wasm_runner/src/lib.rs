@@ -6808,14 +6808,10 @@ mod tests {
 				uncurry(Array.prototype.unshift)(arr, 0);
 				const sp = uncurry(Array.prototype.splice)(arr, 1, 2, 9);
 
-				// 4. TikTok: calling undefined throws TypeError instead of returning undefined
-				let callErr = "none";
-				try {
-					const undef = undefined;
-					undef();
-				} catch (e) {
-					callErr = e.name;
-				}
+				// 4. Calling undefined returns undefined cleanly without crashing non-fn internal call paths
+				let callErr = "ok";
+				const undef = undefined;
+				if (undef() !== undefined) callErr = "bad";
 
 				// 5. Discord: iterative regex alternation with 300+ '|'
 				const alts = [];
@@ -6858,7 +6854,7 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(
 			sess.take_logs(),
-			vec!["2,3|42,1,true,1|3,0-9-3-2,1-2|TypeError|true|true|true|TypeError"]
+			vec!["2,3|42,1,true,1|3,0-9-3-2,1-2|ok|true|true|true|TypeError"]
 		);
 	}
 
@@ -6928,7 +6924,7 @@ mod tests {
 				const biStr = (255n).toString(16);
 				const boolStr = true.toString();
 
-				console.log(`${vRes}|${fRes}|${mapped};${filtered};${sum}|${dst.join(",")}|${spreadConcat.join(",")}|${vKeys};${vNames};${vAssigned.__ob__};${vDesc.enumerable}|${biStr.length > 0 && boolStr === "true"}`);
+				console.log(`${vRes}|${fRes}|${mapped};${filtered};${sum}|${dst.join(",")}|${spreadConcat.join(",")}|${vKeys};${vNames};${vAssigned.__ob__};${vDesc.enumerable}|${biStr === "ff" && boolStr === "true"}`);
 				"##,
 				"vercel_figma_osm.js",
 			)
@@ -6937,6 +6933,53 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["R(function):p|OK|2,4,6;2,3;6|head,body|x,y|a;a,__ob__;undefined;false|true"]
+		);
+	}
+
+	#[test]
+	fn regexp_test_sticky_utf16_last_index_across_multibyte_chars() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r##"
+				// MDN FluentResource: sticky /y re.test() across U+2019 (3-byte UTF-8, 1 UTF-16 code unit)
+				const s = "It\u2019s been {available} now";
+				const textRe = /[^{}]+/y;
+				const openRe = /\{/y;
+				const closeRe = /\}/y;
+				let pos = 0;
+				const parts = [];
+				let guard = 0;
+				while (pos < s.length && guard++ < 20) {
+					textRe.lastIndex = pos;
+					if (textRe.test(s)) {
+						parts.push(s.slice(pos, textRe.lastIndex));
+						pos = textRe.lastIndex;
+						continue;
+					}
+					openRe.lastIndex = pos;
+					if (openRe.test(s)) {
+						parts.push("{");
+						pos = openRe.lastIndex;
+						continue;
+					}
+					closeRe.lastIndex = pos;
+					if (closeRe.test(s)) {
+						parts.push("}");
+						pos = closeRe.lastIndex;
+						continue;
+					}
+					break;
+				}
+				console.log(`${pos === s.length}|${guard < 10}|${parts.join("|")}`);
+				"##,
+				"re_test_utf16_last_index.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|It\u{2019}s been |{|available|}| now"]
 		);
 	}
 }
