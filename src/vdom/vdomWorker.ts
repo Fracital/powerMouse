@@ -4614,6 +4614,10 @@ export class VdomWorkerRuntime {
 		VirtualElement,
 		PreloadedBlockingScript
 	>();
+	private readonly pendingAsyncScriptLaunchers = new Map<
+		VirtualElement,
+		() => void
+	>();
 	private readonly preloadedResources = new Map<
 		string,
 		{
@@ -8814,6 +8818,7 @@ export class VdomWorkerRuntime {
 			VirtualElement,
 			PreloadedBlockingScript
 		>();
+		this.pendingAsyncScriptLaunchers.clear();
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
@@ -9405,7 +9410,7 @@ export class VdomWorkerRuntime {
 		// callbacks like DuckDuckGo's DeepPreloaderV2) always run first.
 		const deferredQueue: DeferredScriptEntry[] = [];
 		const blockingScripts: VirtualElement[] = [];
-		const asyncLaunchers = new Map<VirtualElement, () => void>();
+		this.pendingAsyncScriptLaunchers.clear();
 
 		for (let i = 0; i < scripts.length; i++) {
 			const scriptEl = scripts[i];
@@ -9439,13 +9444,7 @@ export class VdomWorkerRuntime {
 				const isAsync = scriptEl.hasAttribute('async');
 				if (isAsync) {
 					this.executedScripts.add(scriptEl);
-					if (srcAttr) {
-						const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-						void this.preloadResource(resolvedUrl, 'script');
-					}
-					asyncLaunchers.set(scriptEl, () => {
-						this.launchAsyncModuleScript(scriptEl, srcAttr, generation);
-					});
+					this.queueAsyncModuleScript(scriptEl, srcAttr, generation);
 					blockingScripts.push(scriptEl);
 				} else if (srcAttr) {
 					this.executedScripts.add(scriptEl);
@@ -9483,41 +9482,7 @@ export class VdomWorkerRuntime {
 			if (srcAttr && scriptEl.hasAttribute('async')) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				let settledRes: PreloadedScriptResult | null = null;
-				let armed = false;
-				const runAsync = (res: PreloadedScriptResult): void => {
-					if (
-						this.disposed ||
-						generation !== this.loadGeneration ||
-						!this.doc
-					) {
-						return;
-					}
-					if (!res.ok) {
-						scriptEl.dispatchEvent(
-							new VirtualEvent('error', { bubbles: false, cancelable: false }),
-						);
-						return;
-					}
-					this.runScriptElement(scriptEl, res.code, resolvedUrl);
-					this.releaseConsumedPreload(resolvedUrl, 'script');
-					scriptEl.dispatchEvent(
-						new VirtualEvent('load', { bubbles: false, cancelable: false }),
-					);
-					this.flushMutationsOrSheets();
-				};
-				void this.preloadResource(resolvedUrl, 'script').then((res) => {
-					settledRes = res;
-					if (armed) {
-						runAsync(res);
-					}
-				});
-				asyncLaunchers.set(scriptEl, () => {
-					armed = true;
-					if (settledRes !== null) {
-						runAsync(settledRes);
-					}
-				});
+				this.queueAsyncClassicScript(scriptEl, resolvedUrl, generation);
 				blockingScripts.push(scriptEl);
 				continue;
 			}
@@ -9568,7 +9533,6 @@ export class VdomWorkerRuntime {
 			0,
 			generation,
 			deferredQueue,
-			asyncLaunchers,
 		);
 	}
 
@@ -10206,12 +10170,72 @@ export class VdomWorkerRuntime {
 		return out;
 	}
 
+	private queueAsyncModuleScript(
+		scriptEl: VirtualElement,
+		srcAttr: string,
+		generation: number,
+	): void {
+		if (srcAttr) {
+			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+			void this.preloadResource(resolvedUrl, 'script');
+		}
+		this.pendingAsyncScriptLaunchers.set(scriptEl, () => {
+			this.launchAsyncModuleScript(scriptEl, srcAttr, generation);
+		});
+	}
+
+	private queueAsyncClassicScript(
+		scriptEl: VirtualElement,
+		resolvedUrl: string,
+		generation: number,
+	): void {
+		let settledRes: PreloadedScriptResult | null = null;
+		let armed = false;
+		const runAsync = (res: PreloadedScriptResult): void => {
+			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+				return;
+			}
+			if (!res.ok) {
+				scriptEl.dispatchEvent(
+					new VirtualEvent('error', { bubbles: false, cancelable: false }),
+				);
+				return;
+			}
+			this.runScriptElement(scriptEl, res.code, resolvedUrl);
+			this.releaseConsumedPreload(resolvedUrl, 'script');
+			scriptEl.dispatchEvent(
+				new VirtualEvent('load', { bubbles: false, cancelable: false }),
+			);
+			this.flushMutationsOrSheets();
+		};
+		void this.preloadResource(resolvedUrl, 'script').then((res) => {
+			settledRes = res;
+			if (armed) {
+				runAsync(res);
+			}
+		});
+		this.pendingAsyncScriptLaunchers.set(scriptEl, () => {
+			armed = true;
+			if (settledRes !== null) {
+				runAsync(settledRes);
+			}
+		});
+	}
+
+	private launchPendingAsyncScript(scriptEl: VirtualElement): number {
+		const launch = this.pendingAsyncScriptLaunchers.get(scriptEl);
+		if (!launch) return 0;
+		this.pendingAsyncScriptLaunchers.delete(scriptEl);
+		const runStartMs = Date.now();
+		launch();
+		return Date.now() - runStartMs;
+	}
+
 	private async executeParsedScripts(
 		scripts: VirtualElement[],
 		startIndex: number,
 		generation: number,
 		deferredQueue: DeferredScriptEntry[],
-		asyncLaunchers?: Map<VirtualElement, () => void>,
 	): Promise<void> {
 		// Preload any remaining external blocking scripts in parallel while preserving
 		// strict document execution order below.
@@ -10236,12 +10260,8 @@ export class VdomWorkerRuntime {
 				return;
 			}
 			const scriptEl = scripts[i];
-			const launchAsync = asyncLaunchers?.get(scriptEl);
-			if (launchAsync) {
-				asyncLaunchers!.delete(scriptEl);
-				const runStartMs = Date.now();
-				launchAsync();
-				workSinceYieldMs += Date.now() - runStartMs;
+			if (this.pendingAsyncScriptLaunchers.has(scriptEl)) {
+				workSinceYieldMs += this.launchPendingAsyncScript(scriptEl);
 				continue;
 			}
 			if (this.executedScripts.has(scriptEl)) continue;
@@ -12678,6 +12698,7 @@ export class VdomWorkerRuntime {
 			VirtualElement,
 			PreloadedBlockingScript
 		>();
+		this.pendingAsyncScriptLaunchers.clear();
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
