@@ -26,9 +26,12 @@ static pthread_once_t g_curl_share_once = PTHREAD_ONCE_INIT;
 static CURLSH *g_curl_share = NULL;
 static pthread_mutex_t g_curl_share_locks[CURL_LOCK_DATA_LAST];
 
+static _Atomic int g_curl_global_init_rc = -1;
+
 __attribute__((constructor))
 static void rw_curl_global_init_ctor(void) {
-	curl_global_init(CURL_GLOBAL_DEFAULT);
+	CURLcode rc = curl_global_init(CURL_GLOBAL_DEFAULT);
+	atomic_store(&g_curl_global_init_rc, (int)rc);
 }
 
 static void rw_curl_share_lock_cb(CURL *handle,
@@ -54,7 +57,7 @@ static void rw_curl_share_unlock_cb(CURL *handle,
 }
 
 static void rw_curl_share_init_once(void) {
-	curl_global_init(CURL_GLOBAL_DEFAULT);
+	if (atomic_load(&g_curl_global_init_rc) != CURLE_OK) return;
 	for (int i = 0; i < CURL_LOCK_DATA_LAST; i++) {
 		pthread_mutex_init(&g_curl_share_locks[i], NULL);
 	}
@@ -81,6 +84,8 @@ typedef struct rw_multi_job {
 	pthread_mutex_t mu;
 	pthread_cond_t cv;
 	struct rw_multi_job *next;
+	struct rw_multi_job *active_prev;
+	struct rw_multi_job *active_next;
 } rw_multi_job;
 
 static pthread_once_t g_multi_once = PTHREAD_ONCE_INIT;
@@ -94,6 +99,8 @@ static _Atomic int g_multi_stop = 0;
 
 static void *rw_multi_thread_fn(void *arg) {
 	(void)arg;
+	rw_multi_job *active_head = NULL;
+
 	while (!atomic_load(&g_multi_stop)) {
 		rw_multi_job *batch = NULL;
 		pthread_mutex_lock(&g_multi_mu);
@@ -107,11 +114,17 @@ static void *rw_multi_thread_fn(void *arg) {
 			batch->next = NULL;
 			CURLMcode mc = curl_multi_add_handle(g_curlm, batch->easy);
 			if (mc != CURLM_OK) {
+				curl_easy_setopt(batch->easy, CURLOPT_PRIVATE, NULL);
 				pthread_mutex_lock(&batch->mu);
 				batch->rc = CURLE_FAILED_INIT;
 				batch->done = 1;
 				pthread_cond_signal(&batch->cv);
 				pthread_mutex_unlock(&batch->mu);
+			} else {
+				batch->active_prev = NULL;
+				batch->active_next = active_head;
+				if (active_head) active_head->active_prev = batch;
+				active_head = batch;
 			}
 			batch = next;
 		}
@@ -128,7 +141,13 @@ static void *rw_multi_thread_fn(void *arg) {
 				rw_multi_job *job = NULL;
 				curl_easy_getinfo(e, CURLINFO_PRIVATE, &job);
 				curl_multi_remove_handle(g_curlm, e);
+				curl_easy_setopt(e, CURLOPT_PRIVATE, NULL);
 				if (job) {
+					if (job->active_prev) job->active_prev->active_next = job->active_next;
+					else if (active_head == job) active_head = job->active_next;
+					if (job->active_next) job->active_next->active_prev = job->active_prev;
+					job->active_prev = NULL;
+					job->active_next = NULL;
 					pthread_mutex_lock(&job->mu);
 					job->rc = res;
 					job->done = 1;
@@ -143,6 +162,26 @@ static void *rw_multi_thread_fn(void *arg) {
 		curl_multi_poll(g_curlm, NULL, 0, 500, &numfds);
 	}
 
+	/* Drain any active transfers still registered on g_curlm. */
+	while (active_head) {
+		rw_multi_job *act = active_head;
+		active_head = act->active_next;
+		if (active_head) active_head->active_prev = NULL;
+		act->active_prev = NULL;
+		act->active_next = NULL;
+		CURL *e = act->easy;
+		rw_multi_job *job = NULL;
+		curl_easy_getinfo(e, CURLINFO_PRIVATE, &job);
+		curl_multi_remove_handle(g_curlm, e);
+		curl_easy_setopt(e, CURLOPT_PRIVATE, NULL);
+		if (!job) job = act;
+		pthread_mutex_lock(&job->mu);
+		job->rc = CURLE_ABORTED_BY_CALLBACK;
+		job->done = 1;
+		pthread_cond_signal(&job->cv);
+		pthread_mutex_unlock(&job->mu);
+	}
+
 	/* Drain any pending jobs so callers never hang on shutdown. */
 	pthread_mutex_lock(&g_multi_mu);
 	rw_multi_job *pending = g_multi_head;
@@ -152,6 +191,7 @@ static void *rw_multi_thread_fn(void *arg) {
 	while (pending) {
 		rw_multi_job *next = pending->next;
 		pending->next = NULL;
+		curl_easy_setopt(pending->easy, CURLOPT_PRIVATE, NULL);
 		pthread_mutex_lock(&pending->mu);
 		pending->rc = CURLE_ABORTED_BY_CALLBACK;
 		pending->done = 1;
@@ -163,9 +203,18 @@ static void *rw_multi_thread_fn(void *arg) {
 }
 
 static void rw_multi_init_once(void) {
+	if (atomic_load(&g_curl_global_init_rc) != CURLE_OK) return;
 	(void)rw_get_curl_share();
+	pthread_mutex_lock(&g_multi_mu);
+	if (atomic_load(&g_multi_stop)) {
+		pthread_mutex_unlock(&g_multi_mu);
+		return;
+	}
 	CURLM *m = curl_multi_init();
-	if (!m) return;
+	if (!m) {
+		pthread_mutex_unlock(&g_multi_mu);
+		return;
+	}
 	curl_multi_setopt(m, CURLMOPT_PIPELINING, (long)CURLPIPE_MULTIPLEX);
 	curl_multi_setopt(m, CURLMOPT_MAX_HOST_CONNECTIONS, 6L);
 	curl_multi_setopt(m, CURLMOPT_MAX_TOTAL_CONNECTIONS, 128L);
@@ -178,22 +227,35 @@ static void rw_multi_init_once(void) {
 		curl_multi_cleanup(g_curlm);
 		g_curlm = NULL;
 	}
+	pthread_mutex_unlock(&g_multi_mu);
 }
 
 __attribute__((destructor))
 static void rw_multi_shutdown_dtor(void) {
-	if (!g_multi_ready || !g_curlm) return;
+	pthread_mutex_lock(&g_multi_mu);
 	atomic_store(&g_multi_stop, 1);
-	curl_multi_wakeup(g_curlm);
-	pthread_join(g_multi_tid, NULL);
-	curl_multi_cleanup(g_curlm);
-	g_curlm = NULL;
+	if (!g_multi_ready || !g_curlm) {
+		pthread_mutex_unlock(&g_multi_mu);
+		return;
+	}
+	CURLM *m = g_curlm;
+	pthread_t tid = g_multi_tid;
 	g_multi_ready = 0;
+	pthread_mutex_unlock(&g_multi_mu);
+
+	curl_multi_wakeup(m);
+	pthread_join(tid, NULL);
+
+	pthread_mutex_lock(&g_multi_mu);
+	g_curlm = NULL;
+	pthread_mutex_unlock(&g_multi_mu);
+
+	curl_multi_cleanup(m);
 }
 
 static CURLcode rw_multi_perform(CURL *easy) {
 	pthread_once(&g_multi_once, rw_multi_init_once);
-	if (!g_multi_ready || !g_curlm || atomic_load(&g_multi_stop)) {
+	if (atomic_load(&g_multi_stop)) {
 		return curl_easy_perform(easy);
 	}
 	rw_multi_job job;
@@ -206,7 +268,7 @@ static CURLcode rw_multi_perform(CURL *easy) {
 	curl_easy_setopt(easy, CURLOPT_PRIVATE, &job);
 
 	pthread_mutex_lock(&g_multi_mu);
-	if (atomic_load(&g_multi_stop)) {
+	if (!g_multi_ready || !g_curlm || atomic_load(&g_multi_stop)) {
 		pthread_mutex_unlock(&g_multi_mu);
 		curl_easy_setopt(easy, CURLOPT_PRIVATE, NULL);
 		pthread_cond_destroy(&job.cv);
@@ -220,8 +282,8 @@ static CURLcode rw_multi_perform(CURL *easy) {
 		g_multi_head = &job;
 		g_multi_tail = &job;
 	}
-	pthread_mutex_unlock(&g_multi_mu);
 	curl_multi_wakeup(g_curlm);
+	pthread_mutex_unlock(&g_multi_mu);
 
 	pthread_mutex_lock(&job.mu);
 	while (!job.done) {
@@ -1709,6 +1771,11 @@ int rw_fetch(rw_session_store *store,
 		}
 	}
 
+	if (atomic_load(&g_curl_global_init_rc) != CURLE_OK) {
+		if (has_reval) rw_cache_reval_free(&reval_entry);
+		out->error = rw_strdup("curl_global_init failed");
+		return -1;
+	}
 	CURL *curl = curl_easy_init();
 	if (!curl) {
 		if (has_reval) rw_cache_reval_free(&reval_entry);
@@ -2165,6 +2232,10 @@ int rw_fetch_stream(rw_session_store *store,
 	}
 	if (!method || !*method) method = "GET";
 
+	if (atomic_load(&g_curl_global_init_rc) != CURLE_OK) {
+		if (err_out) *err_out = rw_strdup("curl_global_init failed");
+		return -1;
+	}
 	CURL *curl = curl_easy_init();
 	if (!curl) {
 		if (err_out) *err_out = rw_strdup("curl_easy_init failed");
