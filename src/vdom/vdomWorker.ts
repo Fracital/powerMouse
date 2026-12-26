@@ -9816,6 +9816,12 @@ export class VdomWorkerRuntime {
 			this.flushMutations();
 		} catch (err) {
 			this.reportGuestScriptError(err, moduleUrl);
+			if (scriptEl.hasAttribute('src')) {
+				scriptEl.dispatchEvent(
+					new VirtualEvent('error', { bubbles: false, cancelable: false }),
+				);
+			}
+			this.flushMutations();
 		}
 	}
 
@@ -9831,6 +9837,7 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				if (!res.ok) {
+					console.warn(`[vdom] module script load failed: ${resolvedUrl}`);
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
@@ -9870,6 +9877,7 @@ export class VdomWorkerRuntime {
 			const entry = queue[i];
 			const code = codes[i];
 			if (code === '__STOMP_LOAD_ERROR__') {
+				console.warn(`[vdom] deferred script load failed: ${entry.url}`);
 				entry.el.dispatchEvent(
 					new VirtualEvent('error', { bubbles: false, cancelable: false }),
 				);
