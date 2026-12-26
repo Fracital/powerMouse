@@ -5963,6 +5963,58 @@ export class ScopedStyleEngine {
 		};
 	}
 
+	reserveStylesheet(): number {
+		const sheetId = this.nextSheetId++;
+		const entry: SheetEntry = {
+			sheetId,
+			rawCss: '',
+			options: {},
+			scoped: null,
+			rules: null,
+			index: null,
+		};
+		this.sheets.set(sheetId, entry);
+		return sheetId;
+	}
+
+	updateStylesheet(
+		sheetId: number,
+		css: string,
+		options: {
+			baseUrl?: string;
+			resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+			namespaceCustomProps?: boolean;
+			scopeViewportUnits?: boolean;
+		} = {},
+	): { sheetId: number; scoped: ScopedCSSResult } {
+		const existing = this.sheets.get(sheetId);
+		if (existing) {
+			if (existing.index !== null && existing.index.hasRules.length > 0) {
+				this.totalHasRules = Math.max(
+					0,
+					this.totalHasRules - existing.index.hasRules.length,
+				);
+				const pos = this.hasRuleSheets.indexOf(existing);
+				if (pos !== -1) this.hasRuleSheets.splice(pos, 1);
+			}
+			existing.rawCss = css;
+			existing.options = options;
+			existing.scoped = null;
+			existing.rules = null;
+			existing.index = null;
+			this.hasUncompiledSheets = true;
+			this.sheetGeneration++;
+			const getScoped = () => this.ensureSheetScoped(existing);
+			return {
+				sheetId,
+				get scoped(): ScopedCSSResult {
+					return getScoped();
+				},
+			};
+		}
+		return this.addStylesheet(css, options);
+	}
+
 	removeStylesheet(sheetId: number): boolean {
 		const existing = this.sheets.get(sheetId);
 		if (!existing) return false;

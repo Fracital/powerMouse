@@ -7825,8 +7825,17 @@ export class ViewportHost {
 					sheet.replaceSync(css);
 				}
 			}
+			const orderedIds = Array.from(this.sheets.keys()).sort((a, b) => {
+				if (a === b) return 0;
+				// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
+				if (a === 0) return -1;
+				if (b === 0) return 1;
+				if (a < 0 && b >= 0) return 1;
+				if (b < 0 && a >= 0) return -1;
+				return a - b;
+			});
 			const constructed: CSSStyleSheet[] = [];
-			for (const id of this.sheets.keys()) {
+			for (const id of orderedIds) {
 				const sheet = this.constructedSheets.get(id);
 				if (sheet) constructed.push(sheet);
 			}

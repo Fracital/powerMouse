@@ -10554,6 +10554,21 @@ export class VdomWorkerRuntime {
 		}
 		if (isLightDom) this.loadedLinkKeys.add(dedupKey);
 
+		const rootNodeAtCall = linkEl.getRootNode();
+		const isShadowSheetAtCall =
+			rootNodeAtCall instanceof VirtualShadowRoot && rootNodeAtCall.nodeId > 0;
+		// Reserve the sheetId synchronously in DOM order so async network
+		// completion order never inverts stylesheet cascade precedence
+		// (e.g. python.org mq.css vs style.css, docs.openssl.org extra.css vs palette.css).
+		const reservedSheetId = isShadowSheetAtCall
+			? -1
+			: this.styleEngine.reserveStylesheet();
+		const releaseReserved = () => {
+			if (reservedSheetId > 0 && this.styleEngine) {
+				this.styleEngine.removeStylesheet(reservedSheetId);
+			}
+		};
+
 		return this.preloadResource(resolvedUrl, 'stylesheet', 'normal', true).then(
 			async (res) => {
 				if (
@@ -10562,9 +10577,11 @@ export class VdomWorkerRuntime {
 					!this.styleEngine ||
 					!this.mutationRing
 				) {
+					releaseReserved();
 					return;
 				}
 				if (!res.ok) {
+					releaseReserved();
 					linkEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
@@ -10572,6 +10589,7 @@ export class VdomWorkerRuntime {
 				}
 				const rawCssText = res.code;
 				if (!rawCssText.trim()) {
+					releaseReserved();
 					linkEl.dispatchEvent(
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
 					);
@@ -10596,6 +10614,7 @@ export class VdomWorkerRuntime {
 					!this.styleEngine ||
 					!this.mutationRing
 				) {
+					releaseReserved();
 					return;
 				}
 				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
@@ -10616,9 +10635,20 @@ export class VdomWorkerRuntime {
 				let srPrefix = '';
 				if (isShadowSheet) {
 					// ShadowRoot stylesheets must not pollute light-DOM styleEngine.
+					releaseReserved();
 					sheetId = this.nextShadowSheetId++;
 					this.ensureShadowRootEmitted(rootNode);
 					srPrefix = `/*@vdom-sr:${rootNode.nodeId}*/\n`;
+				} else if (reservedSheetId > 0) {
+					sheetId = this.styleEngine.updateStylesheet(
+						reservedSheetId,
+						cssText,
+						{
+							baseUrl: resolvedUrl,
+							namespaceCustomProps: true,
+							scopeViewportUnits: true,
+						},
+					).sheetId;
 				} else {
 					sheetId = this.styleEngine.addStylesheet(cssText, {
 						baseUrl: resolvedUrl,
@@ -10640,6 +10670,7 @@ export class VdomWorkerRuntime {
 				);
 			},
 			() => {
+				releaseReserved();
 				if (this.disposed || generation !== this.loadGeneration) return;
 				linkEl.dispatchEvent(
 					new VirtualEvent('error', { bubbles: false, cancelable: false }),
