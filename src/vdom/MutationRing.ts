@@ -56,6 +56,13 @@ const DEFAULT_SAB_DRAIN_SCRATCH_BYTES = 4096;
 const DEFAULT_COALESCE_SKIP_BYTES = 1024;
 const MAX_RETAINED_SCRATCH_BYTES = 256 * 1024;
 
+function isBumpHeapRuntime(): boolean {
+	return (
+		typeof (globalThis as unknown as { __rw_lower_compartment_wasm?: unknown })
+			.__rw_lower_compartment_wasm === 'function'
+	);
+}
+
 let sharedEncoder: TextEncoder | null = null;
 let sharedDecoder: TextDecoder | null = null;
 const shortAsciiScratchA = new Uint8Array(SHORT_ASCII_MAX);
@@ -246,7 +253,10 @@ export function coalesceMutationBatch(
 		return out;
 	} finally {
 		resetCoalesceMaps();
-		if (coalesceSkipScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+		if (
+			!isBumpHeapRuntime() &&
+			coalesceSkipScratch.length > MAX_RETAINED_SCRATCH_BYTES
+		) {
 			coalesceSkipScratch = new Uint8Array(DEFAULT_COALESCE_SKIP_BYTES);
 		}
 	}
@@ -264,7 +274,10 @@ function ensureBatchScratch(need: number, copyLen: number): void {
 }
 
 function shrinkBatchScratch(): void {
-	if (batchScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+	if (
+		!isBumpHeapRuntime() &&
+		batchScratch.length > MAX_RETAINED_SCRATCH_BYTES
+	) {
 		batchScratch = new Uint8Array(DEFAULT_BATCH_SCRATCH_BYTES);
 	}
 }
@@ -277,7 +290,10 @@ function ensureSabDrainScratch(need: number): void {
 }
 
 function shrinkSabDrainScratch(): void {
-	if (sabDrainScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+	if (
+		!isBumpHeapRuntime() &&
+		sabDrainScratch.length > MAX_RETAINED_SCRATCH_BYTES
+	) {
 		sabDrainScratch = new Uint8Array(DEFAULT_SAB_DRAIN_SCRATCH_BYTES);
 	}
 }
@@ -372,13 +388,134 @@ function decodeUtf8Slice(
 	return sharedDecoder.decode(bytes.subarray(start, start + len));
 }
 
+function normalizeBatchStr(str: unknown): string {
+	return typeof str === 'string'
+		? str
+		: str === null || str === undefined
+			? ''
+			: String(str);
+}
+
+function utf8ByteLength(s: string): number {
+	const len = s.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c <= 0x7f) {
+			bytes += 1;
+		} else if (c <= 0x7ff) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			if (i + 1 < len) {
+				const c2 = s.charCodeAt(i + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
+function measureBatchCommandBytes(cmd: MutationCommand): number {
+	switch (cmd.op) {
+		case MUTATION_OP.CREATE_EL:
+			return 9 + utf8ByteLength(normalizeBatchStr(cmd.tagName));
+		case MUTATION_OP.CREATE_TEXT:
+		case MUTATION_OP.SET_TEXT:
+			return 9 + utf8ByteLength(normalizeBatchStr(cmd.text));
+		case MUTATION_OP.SET_ATTR:
+		case MUTATION_OP.SET_STYLE:
+			return (
+				13 +
+				utf8ByteLength(normalizeBatchStr(cmd.name)) +
+				utf8ByteLength(normalizeBatchStr(cmd.value))
+			);
+		case MUTATION_OP.REMOVE_ATTR:
+			return 9 + utf8ByteLength(normalizeBatchStr(cmd.name));
+		case MUTATION_OP.APPEND:
+		case MUTATION_OP.REMOVE:
+			return 9;
+		case MUTATION_OP.INSERT_BEFORE:
+			return 13;
+		case MUTATION_OP.SET_SHEET:
+			return 9 + utf8ByteLength(normalizeBatchStr(cmd.cssText));
+	}
+}
+
+function writeStrInto(buf: Uint8Array, pos: number, str: unknown): number {
+	const s = normalizeBatchStr(str);
+	const len = s.length;
+	const start = pos + 4;
+	let i = 0;
+	for (; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c > 0x7f) break;
+		buf[start + i] = c;
+	}
+	if (i === len) {
+		writeU32LE(buf, pos, len);
+		return start + len;
+	}
+	if (!sharedEncoder) sharedEncoder = new TextEncoder();
+	const res = sharedEncoder.encodeInto(s, buf.subarray(start));
+	const byteLen = res.written ?? 0;
+	writeU32LE(buf, pos, byteLen);
+	return start + byteLen;
+}
+
+function writeBatchCommandInto(
+	buf: Uint8Array,
+	pos: number,
+	cmd: MutationCommand,
+): number {
+	switch (cmd.op) {
+		case MUTATION_OP.CREATE_EL:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.nodeId);
+			return writeStrInto(buf, pos + 5, cmd.tagName);
+		case MUTATION_OP.CREATE_TEXT:
+		case MUTATION_OP.SET_TEXT:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.nodeId);
+			return writeStrInto(buf, pos + 5, cmd.text);
+		case MUTATION_OP.SET_ATTR:
+		case MUTATION_OP.SET_STYLE: {
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.nodeId);
+			const next = writeStrInto(buf, pos + 5, cmd.name);
+			return writeStrInto(buf, next, cmd.value);
+		}
+		case MUTATION_OP.REMOVE_ATTR:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.nodeId);
+			return writeStrInto(buf, pos + 5, cmd.name);
+		case MUTATION_OP.APPEND:
+		case MUTATION_OP.REMOVE:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.parentId);
+			writeU32LE(buf, pos + 5, cmd.childId);
+			return pos + 9;
+		case MUTATION_OP.INSERT_BEFORE:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.parentId);
+			writeU32LE(buf, pos + 5, cmd.childId);
+			writeU32LE(buf, pos + 9, cmd.refId);
+			return pos + 13;
+		case MUTATION_OP.SET_SHEET:
+			buf[pos] = cmd.op;
+			writeU32LE(buf, pos + 1, cmd.sheetId);
+			return writeStrInto(buf, pos + 5, cmd.cssText);
+	}
+}
+
 function writeBatchStr(pos: number, str: string): number {
-	const s =
-		typeof str === 'string'
-			? str
-			: str === null || str === undefined
-				? ''
-				: String(str);
+	const s = normalizeBatchStr(str);
 	const len = s.length;
 	if (len <= SHORT_ASCII_MAX) {
 		ensureBatchScratch(pos + 4 + len, pos);
@@ -394,9 +531,17 @@ function writeBatchStr(pos: number, str: string): number {
 			return start + len;
 		}
 	}
+	const exactBytes = utf8ByteLength(s);
+	ensureBatchScratch(pos + 4 + exactBytes, pos);
+	if (exactBytes === len) {
+		const start = pos + 4;
+		for (let i = 0; i < len; i++) {
+			batchScratch[start + i] = s.charCodeAt(i);
+		}
+		writeU32LE(batchScratch, pos, len);
+		return start + len;
+	}
 	if (!sharedEncoder) sharedEncoder = new TextEncoder();
-	const maxBytes = len * 3;
-	ensureBatchScratch(pos + 4 + maxBytes, pos);
 	const res = sharedEncoder.encodeInto(s, batchScratch.subarray(pos + 4));
 	const byteLen = res.written ?? 0;
 	writeU32LE(batchScratch, pos, byteLen);
@@ -648,26 +793,32 @@ export function decodeMutationCommand(payload: Uint8Array): MutationCommand {
 	return decodeMutationAt(payload, 0, payload.byteLength);
 }
 
+function encodeMutationBatchIntoBuffer(
+	commands: readonly MutationCommand[],
+	prefixBytes: number,
+): Uint8Array {
+	const coalesced = coalesceMutationBatch(commands);
+	const count = coalesced.length;
+	let totalBytes = prefixBytes + 4;
+	for (let i = 0; i < count; i++) {
+		totalBytes += 4 + measureBatchCommandBytes(coalesced[i]);
+	}
+	const out = new Uint8Array(totalBytes);
+	writeU32LE(out, prefixBytes, count);
+	let pos = prefixBytes + 4;
+	for (let i = 0; i < count; i++) {
+		const lenPos = pos;
+		const cmdStart = pos + 4;
+		pos = writeBatchCommandInto(out, cmdStart, coalesced[i]);
+		writeU32LE(out, lenPos, pos - cmdStart);
+	}
+	return out;
+}
+
 export function encodeMutationBatch(
 	commands: readonly MutationCommand[],
 ): ArrayBuffer {
-	const coalesced = coalesceMutationBatch(commands);
-	const count = coalesced.length;
-	try {
-		ensureBatchScratch(4, 0);
-		writeU32LE(batchScratch, 0, count);
-		let pos = 4;
-		for (let i = 0; i < count; i++) {
-			ensureBatchScratch(pos + 4, pos);
-			const lenPos = pos;
-			const cmdStart = pos + 4;
-			pos = writeBatchCommand(cmdStart, coalesced[i]);
-			writeU32LE(batchScratch, lenPos, pos - cmdStart);
-		}
-		return batchScratch.buffer.slice(0, pos);
-	} finally {
-		shrinkBatchScratch();
-	}
+	return encodeMutationBatchIntoBuffer(commands, 0).buffer as ArrayBuffer;
 }
 
 export function decodeMutationBatch(
@@ -928,6 +1079,26 @@ export class MutationRing {
 		const cmds = this.drain();
 		if (cmds.length === 0) return null;
 		return encodeMutationBatch(cmds);
+	}
+
+	/**
+	 * Packs pending mutations directly after `prefixBytes` reserved header bytes
+	 * so WireProtocol can write its 12-byte frame header in-place without a
+	 * second full-batch copy when uncompressed.
+	 */
+	flushTransferablePrefixed(prefixBytes: number): Uint8Array | null {
+		let cmds: MutationCommand[];
+		if (this.mode === 'transfer') {
+			if (this.fallbackCommands.length === 0) return null;
+			cmds = this.fallbackCommands;
+			this.fallbackCommands = [];
+			this.fallbackBytes = 0;
+		} else {
+			cmds = this.drain();
+			if (cmds.length === 0) return null;
+		}
+		const buf = encodeMutationBatchIntoBuffer(cmds, prefixBytes);
+		return prefixBytes > 0 ? buf.subarray(prefixBytes) : buf;
 	}
 }
 

@@ -79,6 +79,7 @@ import {
 	SYNC_LAYOUT_IDX_LEN,
 	SYNC_LAYOUT_IDX_STATE,
 	SYNC_LAYOUT_STATE,
+	WIRE_HEADER_BYTES,
 	WIRE_OP,
 	type WireEncodeOptions,
 	type WireMessageTarget,
@@ -9398,8 +9399,13 @@ export class VdomWorkerRuntime {
 
 		// Collect deferred classic and module scripts and start their fetches in
 		// parallel while blocking/inline classic scripts execute in document order.
+		// Parser-inserted <script async> elements also preload eagerly, but their
+		// execution is gated until executeParsedScripts reaches their document-order
+		// position so earlier blocking scripts (e.g. inline definitions of onload
+		// callbacks like DuckDuckGo's DeepPreloaderV2) always run first.
 		const deferredQueue: DeferredScriptEntry[] = [];
 		const blockingScripts: VirtualElement[] = [];
+		const asyncLaunchers = new Map<VirtualElement, () => void>();
 
 		for (let i = 0; i < scripts.length; i++) {
 			const scriptEl = scripts[i];
@@ -9433,7 +9439,14 @@ export class VdomWorkerRuntime {
 				const isAsync = scriptEl.hasAttribute('async');
 				if (isAsync) {
 					this.executedScripts.add(scriptEl);
-					this.launchAsyncModuleScript(scriptEl, srcAttr, generation);
+					if (srcAttr) {
+						const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+						void this.preloadResource(resolvedUrl, 'script');
+					}
+					asyncLaunchers.set(scriptEl, () => {
+						this.launchAsyncModuleScript(scriptEl, srcAttr, generation);
+					});
+					blockingScripts.push(scriptEl);
 				} else if (srcAttr) {
 					this.executedScripts.add(scriptEl);
 					const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
@@ -9470,7 +9483,9 @@ export class VdomWorkerRuntime {
 			if (srcAttr && scriptEl.hasAttribute('async')) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				void this.preloadResource(resolvedUrl, 'script').then((res) => {
+				let settledRes: PreloadedScriptResult | null = null;
+				let armed = false;
+				const runAsync = (res: PreloadedScriptResult): void => {
 					if (
 						this.disposed ||
 						generation !== this.loadGeneration ||
@@ -9485,11 +9500,25 @@ export class VdomWorkerRuntime {
 						return;
 					}
 					this.runScriptElement(scriptEl, res.code, resolvedUrl);
+					this.releaseConsumedPreload(resolvedUrl, 'script');
 					scriptEl.dispatchEvent(
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
 					);
 					this.flushMutationsOrSheets();
+				};
+				void this.preloadResource(resolvedUrl, 'script').then((res) => {
+					settledRes = res;
+					if (armed) {
+						runAsync(res);
+					}
 				});
+				asyncLaunchers.set(scriptEl, () => {
+					armed = true;
+					if (settledRes !== null) {
+						runAsync(settledRes);
+					}
+				});
+				blockingScripts.push(scriptEl);
 				continue;
 			}
 
@@ -9539,6 +9568,7 @@ export class VdomWorkerRuntime {
 			0,
 			generation,
 			deferredQueue,
+			asyncLaunchers,
 		);
 	}
 
@@ -10181,6 +10211,7 @@ export class VdomWorkerRuntime {
 		startIndex: number,
 		generation: number,
 		deferredQueue: DeferredScriptEntry[],
+		asyncLaunchers?: Map<VirtualElement, () => void>,
 	): Promise<void> {
 		// Preload any remaining external blocking scripts in parallel while preserving
 		// strict document execution order below.
@@ -10205,6 +10236,14 @@ export class VdomWorkerRuntime {
 				return;
 			}
 			const scriptEl = scripts[i];
+			const launchAsync = asyncLaunchers?.get(scriptEl);
+			if (launchAsync) {
+				asyncLaunchers!.delete(scriptEl);
+				const runStartMs = Date.now();
+				launchAsync();
+				workSinceYieldMs += Date.now() - runStartMs;
+				continue;
+			}
 			if (this.executedScripts.has(scriptEl)) continue;
 			if (!isExecutableScriptType(scriptEl.getAttribute('type'))) continue;
 			if (scriptEl.hasAttribute('nomodule')) continue;
@@ -11884,13 +11923,26 @@ export class VdomWorkerRuntime {
 			return count;
 		}
 
-		const buffer = this.mutationRing.flushTransferable();
-		if (!buffer) {
-			this.drainPendingAdSlots();
-			return 0;
+		if (this.useWireProtocol) {
+			const payload =
+				this.mutationRing.flushTransferablePrefixed(WIRE_HEADER_BYTES);
+			if (!payload) {
+				this.drainPendingAdSlots();
+				return 0;
+			}
+			// Pass raw Uint8Array with 12-byte reserved header so WireProtocol skips
+			// TLV, LZ4-compresses directly, or writes the frame header in-place.
+			this.send(WIRE_OP.MUTATIONS, payload, 'STOMP_MUTATIONS', {
+				inPlaceHeader: true,
+			});
+		} else {
+			const buffer = this.mutationRing.flushTransferable();
+			if (!buffer) {
+				this.drainPendingAdSlots();
+				return 0;
+			}
+			this.send(WIRE_OP.MUTATIONS, new Uint8Array(buffer), 'STOMP_MUTATIONS');
 		}
-		// Pass raw Uint8Array so WireProtocol skips TLV and LZ4-compresses directly.
-		this.send(WIRE_OP.MUTATIONS, new Uint8Array(buffer), 'STOMP_MUTATIONS');
 		this.doc?._markPendingRemovedDestroyedOnHost();
 		this.drainPendingAdSlots();
 		return count;

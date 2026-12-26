@@ -405,8 +405,44 @@ function ensureScratch(needed: number): Uint8Array {
 	return reqScratch;
 }
 
+function isBumpHeapRuntime(): boolean {
+	return (
+		typeof (globalThis as unknown as { __rw_lower_compartment_wasm?: unknown })
+			.__rw_lower_compartment_wasm === 'function'
+	);
+}
+
+function utf8ByteLength(s: string): number {
+	const len = s.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c <= 0x7f) {
+			bytes += 1;
+		} else if (c <= 0x7ff) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			if (i + 1 < len) {
+				const c2 = s.charCodeAt(i + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 function maybeShrinkScratch(): void {
-	if (reqScratch.byteLength > MAX_RETAINED_SCRATCH_BYTES) {
+	if (
+		!isBumpHeapRuntime() &&
+		reqScratch.byteLength > MAX_RETAINED_SCRATCH_BYTES
+	) {
 		reqScratch = new Uint8Array(DEFAULT_SCRATCH_BYTES);
 	}
 }
@@ -492,7 +528,7 @@ export function scopeCssWithWasm(
 	const prefixBytes = textEncoder.encode(prefix);
 	const htmlBytes = textEncoder.encode(htmlClass);
 	const bodyBytes = textEncoder.encode(bodyClass);
-	const cssBytes = textEncoder.encode(css);
+	const cssByteLen = utf8ByteLength(css);
 
 	const kfPairs: [Uint8Array, Uint8Array][] = [];
 	let mapBytesLen = 0;
@@ -527,7 +563,7 @@ export function scopeCssWithWasm(
 		4 + // font count
 		mapBytesLen +
 		4 +
-		cssBytes.byteLength;
+		cssByteLen;
 
 	const buf = ensureScratch(totalLen);
 	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
@@ -585,7 +621,16 @@ export function scopeCssWithWasm(
 		writeBytesField(fontPairs[i][1]);
 	}
 
-	writeBytesField(cssBytes);
+	view.setUint32(pos, cssByteLen, true);
+	pos += 4;
+	if (cssByteLen === css.length) {
+		for (let i = 0; i < cssByteLen; i++) {
+			buf[pos + i] = css.charCodeAt(i);
+		}
+	} else if (cssByteLen > 0) {
+		textEncoder.encodeInto(css, buf.subarray(pos, pos + cssByteLen));
+	}
+	pos += cssByteLen;
 
 	let memBytes: Uint8Array;
 	let outView: DataView;

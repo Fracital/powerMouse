@@ -3125,7 +3125,9 @@ export function createRealmBackend(
 		filename?: string,
 	): ((scope: Record<string, unknown>) => unknown) => {
 		const payload = appendSourceUrl(
-			forceStrict ? `'use strict';\n${transformed}` : transformed,
+			forceStrict && !hasUseStrictDirective(transformed)
+				? `'use strict';\n${transformed}`
+				: transformed,
 			filename,
 		);
 		return function runWithScope(
@@ -3350,12 +3352,14 @@ export function createRealmBackend(
 	const compartmentFunction = function Function(...fnArgs: unknown[]): unknown {
 		const body = fnArgs.length > 0 ? String(fnArgs[fnArgs.length - 1]) : '';
 		const params =
-			fnArgs.length > 1
-				? fnArgs
-						.slice(0, -1)
-						.map((p) => String(p))
-						.join(', ')
-				: '';
+			fnArgs.length === 2
+				? String(fnArgs[0])
+				: fnArgs.length > 2
+					? fnArgs
+							.slice(0, -1)
+							.map((p) => String(p))
+							.join(', ')
+					: '';
 
 		if (prelowerCompartment) {
 			const totalLen = params.length + body.length;

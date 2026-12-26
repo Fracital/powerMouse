@@ -106,6 +106,12 @@ export interface WireEncodeOptions {
 	 * Defaults to `true` for `MUTATIONS` frames >= 256 bytes, `false` otherwise.
 	 */
 	compress?: boolean;
+	/**
+	 * When `true` for `WIRE_OP.MUTATIONS` with an uncompressed `Uint8Array`
+	 * payload whose `byteOffset === WIRE_HEADER_BYTES` and covers the rest of
+	 * its `ArrayBuffer`, write the 12-byte wire header in-place to avoid copying.
+	 */
+	inPlaceHeader?: boolean;
 }
 
 export interface WireFrame<T = unknown> {
@@ -179,8 +185,41 @@ function ensureScratch(need: number): void {
 	scratchView = new DataView(scratchBuf.buffer);
 }
 
+function isBumpHeapRuntime(): boolean {
+	return (
+		typeof (globalThis as unknown as { __rw_lower_compartment_wasm?: unknown })
+			.__rw_lower_compartment_wasm === 'function'
+	);
+}
+
+function utf8ByteLength(s: string): number {
+	const len = s.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c <= 0x7f) {
+			bytes += 1;
+		} else if (c <= 0x7ff) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			if (i + 1 < len) {
+				const c2 = s.charCodeAt(i + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 function shrinkScratch(): void {
-	if (scratchBuf.length > MAX_RETAINED_SCRATCH_BYTES) {
+	if (!isBumpHeapRuntime() && scratchBuf.length > MAX_RETAINED_SCRATCH_BYTES) {
 		scratchBuf = new Uint8Array(DEFAULT_SCRATCH_BYTES);
 		scratchView = new DataView(scratchBuf.buffer);
 	}
@@ -252,9 +291,17 @@ function writeStringInterned(s: string): void {
 			return;
 		}
 	}
-	const encoded = textEncoder.encode(s);
-	writeVarUint(encoded.length);
-	writeBytesRaw(encoded);
+	const byteLen = utf8ByteLength(s);
+	writeVarUint(byteLen);
+	ensureScratch(wPos + byteLen);
+	if (byteLen === len) {
+		for (let i = 0; i < len; i++) {
+			scratchBuf[wPos + i] = s.charCodeAt(i);
+		}
+	} else {
+		textEncoder.encodeInto(s, scratchBuf.subarray(wPos, wPos + byteLen));
+	}
+	wPos += byteLen;
 }
 
 function writeValue(val: unknown, depth = 0): void {
@@ -604,6 +651,28 @@ export function encodeWireFrame(
 				body = compressed;
 				outFlags |= WIRE_FLAG_LZ4;
 			}
+		}
+		if (
+			opts.inPlaceHeader === true &&
+			body === payload &&
+			payload.byteOffset === WIRE_HEADER_BYTES &&
+			payload.byteOffset + payload.byteLength === payload.buffer.byteLength &&
+			payload.buffer instanceof ArrayBuffer
+		) {
+			const header = new Uint8Array(payload.buffer, 0, WIRE_HEADER_BYTES);
+			header[0] = WIRE_MAGIC_0;
+			header[1] = WIRE_MAGIC_1;
+			header[2] = WIRE_VERSION;
+			header[3] = outFlags;
+			header[4] = opcode;
+			header[5] = 0;
+			header[6] = seq & 0xff;
+			header[7] = (seq >>> 8) & 0xff;
+			header[8] = rawLen & 0xff;
+			header[9] = (rawLen >>> 8) & 0xff;
+			header[10] = (rawLen >>> 16) & 0xff;
+			header[11] = (rawLen >>> 24) & 0xff;
+			return payload.buffer;
 		}
 		const frame = new Uint8Array(WIRE_HEADER_BYTES + body.byteLength);
 		frame[0] = WIRE_MAGIC_0;

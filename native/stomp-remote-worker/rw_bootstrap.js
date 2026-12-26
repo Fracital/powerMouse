@@ -931,6 +931,18 @@
 			return out;
 		};
 	}
+	// Work around js2wasm CW_OBJ_IS_FROZEN checking tag_hi != TAG_HI_OBJ,
+	// which wrongly marks arrays/functions/typed arrays as frozen/sealed.
+	if (typeof Object.isFrozen === 'function' && Object.isFrozen([])) {
+		Object.isFrozen = function isFrozen(v) {
+			return !Object.isExtensible(v);
+		};
+	}
+	if (typeof Object.isSealed === 'function' && Object.isSealed([])) {
+		Object.isSealed = function isSealed(v) {
+			return !Object.isExtensible(v);
+		};
+	}
 	if (typeof Map.groupBy !== 'function') {
 		Map.groupBy = function (items, cb) {
 			const out = new Map();

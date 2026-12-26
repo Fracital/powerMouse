@@ -10288,6 +10288,22 @@ function compileInlineEventHandler(
 	const win = element.ownerDocument?._windowObject as
 		{ Function?: FunctionConstructor } | null | undefined;
 	const fnCtor = typeof win?.Function === 'function' ? win.Function : Function;
+	// On js2wasm, wrapping inline handlers in nested `with (__stompDoc) { with (this) }`
+	// forces StompRealm's compartmentLowerer to bail out into `with (__scope__)` +
+	// nested `with`, where js2wasm silently drops the body (breaking e.g.
+	// `<script onload="window.deepPreloaderOnLoad()">`). Compile directly via
+	// `fnCtor('event', source)` so compartmentLowerer pre-lowers it cleanly.
+	if (
+		typeof (
+			globalThis as unknown as { __rw_lower_compartment_wasm?: unknown }
+		).__rw_lower_compartment_wasm === 'function'
+	) {
+		try {
+			return fnCtor('event', source) as (event: VirtualEvent) => unknown;
+		} catch {
+			return null;
+		}
+	}
 	const scopedBody =
 		'var __stompDoc = this && this.ownerDocument; ' +
 		'var __stompForm = this && this.form; ' +
