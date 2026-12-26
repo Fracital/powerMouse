@@ -7813,6 +7813,17 @@ mod tests {
 				const r4 = new RegExp('[\\u{0}- ]', 'u');
 				const r5 = new RegExp('[\\u0000- \\u007f"\'<>`]', 'g');
 				const r6 = new RegExp('j[\\u0000- ]*a[\\u0000- ]*v[\\u0000- ]*a:', 'i');
+				const rFull = new RegExp([
+					'<(?:script|iframe|object|embed|base|meta|link|noscript|template|math)\\b',
+					'[\\s/"\']on[a-z]+\\s*=',
+					'&#',
+					'&colon;',
+					'&tab;',
+					'&newline;',
+					'j[\\u0000- ]*a[\\u0000- ]*v[\\u0000- ]*a[\\u0000- ]*s[\\u0000- ]*c[\\u0000- ]*r[\\u0000- ]*i[\\u0000- ]*p[\\u0000- ]*t[\\u0000- ]*:',
+					'v[\\u0000- ]*b[\\u0000- ]*s[\\u0000- ]*c[\\u0000- ]*r[\\u0000- ]*i[\\u0000- ]*p[\\u0000- ]*t[\\u0000- ]*:',
+					'd[\\u0000- ]*a[\\u0000- ]*t[\\u0000- ]*a[\\u0000- ]*:(?!image/)'
+				].join('|'), 'i');
 				// Invalid reversed literal range must still throw SyntaxError
 				let badThrew = false;
 				try {
@@ -7827,6 +7838,8 @@ mod tests {
 					r4 instanceof RegExp,
 					r5.test('<'),
 					r6.test('j a v a:'),
+					rFull.test('<script>'),
+					rFull.test('j a v a s c r i p t :'),
 					badThrew
 				].join('|'));
 				"#,
@@ -7836,7 +7849,7 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(
 			sess.take_logs(),
-			vec!["true|true|true|true|true|true|true"]
+			vec!["true|true|true|true|true|true|true|true|true"]
 		);
 	}
 
