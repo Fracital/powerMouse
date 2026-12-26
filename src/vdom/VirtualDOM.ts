@@ -9180,40 +9180,56 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 		}
 	}
 
+	const headTags = new Set(['title', 'meta', 'link', 'style', 'base']);
+
 	if (htmlEl) {
 		const fragChildren = frag.childNodes.slice();
 		const htmlIdx = fragChildren.indexOf(htmlEl);
 		doc.appendChild(htmlEl);
-		if (!doc.head) {
-			const head = doc.createElement('head');
+		const hadHead = !!doc.head;
+		const hadBody = !!doc.body;
+		const head = doc.head ?? doc.createElement('head');
+		if (!hadHead) {
 			htmlEl.insertBefore(head, htmlEl.firstChild);
 		}
-		if (!doc.body) {
-			const body = doc.createElement('body');
+		const body = doc.body ?? doc.createElement('body');
+		if (!hadBody) {
 			htmlEl.appendChild(body);
 		}
-		const body = doc.body!;
-		// HTML5 §13.2.6.4.19 ("after body") & §13.2.6.4.22 ("after after body"):
-		// streaming SSR chunks (e.g. Reddit <template for="..."> and
-		// <suspense-replace>) frequently arrive after </body> and </html>;
-		// foster/reprocess trailing elements and non-whitespace text into <body>.
+		// HTML5 §13.2.6.4.4 / §13.2.6.4.6 / §13.2.6.4.19 / §13.2.6.4.22:
+		// when <head> or <body> is omitted (e.g. openbsd.org/faq/), partition
+		// direct children of <html> so leading metadata tags move into <head>
+		// and content from the first non-head node onward moves into <body>.
+		// Also foster trailing streaming SSR chunks after </body> and </html>
+		// (e.g. Reddit <template for="..."> and <suspense-replace>) into <body>.
 		const htmlChildren = htmlEl.childNodes.slice();
-		const bodyIdx = htmlChildren.indexOf(body);
-		if (bodyIdx >= 0) {
-			for (let i = bodyIdx + 1; i < htmlChildren.length; i++) {
-				const extra = htmlChildren[i];
-				if (
-					extra instanceof VirtualElement &&
-					extra.localName !== 'head' &&
-					extra.localName !== 'body'
-				) {
-					body.appendChild(extra);
-				} else if (
-					extra instanceof VirtualText &&
-					extra.data.trim().length > 0
-				) {
-					body.appendChild(extra);
-				}
+		let seenBodyContent = false;
+		for (const extra of htmlChildren) {
+			if (extra === head) continue;
+			if (extra === body) {
+				seenBodyContent = true;
+				continue;
+			}
+			if (
+				extra instanceof VirtualElement &&
+				(extra.localName === 'head' || extra.localName === 'body')
+			) {
+				continue;
+			}
+			if (
+				!seenBodyContent &&
+				extra instanceof VirtualElement &&
+				headTags.has(extra.localName)
+			) {
+				head.appendChild(extra);
+			} else if (
+				extra instanceof VirtualElement ||
+				(extra instanceof VirtualText && extra.data.trim().length > 0)
+			) {
+				seenBodyContent = true;
+				body.appendChild(extra);
+			} else if (seenBodyContent && !hadBody) {
+				body.appendChild(extra);
 			}
 		}
 		for (let i = htmlIdx + 1; i < fragChildren.length; i++) {
@@ -9237,7 +9253,6 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 	htmlEl.appendChild(body);
 	doc.appendChild(htmlEl);
 
-	const headTags = new Set(['title', 'meta', 'link', 'style', 'base']);
 	const moving = frag.childNodes.slice();
 	let seenBodyContent = false;
 	for (const child of moving) {
