@@ -10661,7 +10661,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	fn emit_load_builtin_or_global(&mut self, name: &str, ctx: &mut EmitCtx) {
 		match name {
 			"document" => {
+				self.emit_global_get_by_name(name, ctx);
+				ctx.cb.local_tee(ctx.l_tmp_i64_a);
+				ctx.cb
+					.i64_const(VAL_UNDEF)
+					.op(OP_I64_EQ)
+					.if_(T_I64);
 				ctx.cb.i64_const(VAL_DOM_DOC);
+				ctx.cb.else_();
+				ctx.cb.local_get(ctx.l_tmp_i64_a);
+				ctx.cb.end();
 			}
 			"undefined" => {
 				ctx.cb.i64_const(VAL_UNDEF);

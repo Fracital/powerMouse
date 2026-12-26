@@ -6982,4 +6982,21 @@ mod tests {
 			vec!["true|true|It\u{2019}s been |{|available|}| now"]
 		);
 	}
+
+	#[test]
+	fn bare_document_resolves_global_this_document_before_val_dom_doc() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const myDoc = { nodeType: 9, addEventListener() { return "ok"; } };
+				globalThis.document = myDoc;
+				console.log(`${document === myDoc}|${typeof document.addEventListener}|${document.addEventListener()}`);
+				"#,
+				"bare_document_global.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|function|ok"]);
+	}
 }
