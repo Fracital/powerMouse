@@ -522,6 +522,8 @@ pub(crate) struct StdlibIds {
 	pub(crate) fn_uri_decode: u32,
 	pub(crate) fn_num_to_exponential: u32,
 	pub(crate) fn_str_concat_arr: u32,
+	pub(crate) fn_to_prop_key: u32,
+	pub(crate) fn_is_array: u32,
 }
 
 pub(crate) fn parse_regexp_flags(flags: &str) -> i32 {
@@ -883,6 +885,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		alloc_fn!(fn_uri_decode);
 		alloc_fn!(fn_num_to_exponential);
 		alloc_fn!(fn_str_concat_arr);
+		alloc_fn!(fn_to_prop_key);
+		alloc_fn!(fn_is_array);
 	}
 
 	pub(crate) fn emit_stdlib_helpers(&mut self) {
@@ -9184,9 +9188,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			let mut cb = CodeBuilder::new(8);
 			cb.local_get(2)
-				.extract_tag_hi()
-				.i32_const(TAG_HI_ARR)
-				.op(OP_I32_EQ)
+				.call(self.stdlib.fn_is_array)
 				.box_tag_from_payload(TAG_HI_BOOL);
 			out.push(self.add_func(sig, cb.encode_body()));
 		}
@@ -20818,6 +20820,77 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_strs).call(c.fn_free);
 		cb.local_get(l_out);
 		check_fn!(fn_str_concat_arr, t, cb);
+	}
+
+	// fn_to_prop_key(val: i64) -> i32
+	// For HEAP_TAG_SYMBOL, format unique hidden key "\x01S" + id (symPtr + 4) so distinct
+	// Symbol() instances never collide as property keys; otherwise delegate to fn_to_str.
+	{
+		let str_sym_key_prefix = c.intern_string("\x01S");
+		let t = c.add_type(&[T_I64], &[T_I32]);
+		let mut cb = CodeBuilder::new(1);
+		let l_ptr = cb.add_local(T_I32);
+		cb.local_get(0)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(0)
+			.op(OP_I32_WRAP_I64)
+			.local_tee(l_ptr)
+			.i32_load(0)
+			.i32_const(HEAP_TAG_SYMBOL)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.i32_const(str_sym_key_prefix as i32)
+			.local_get(l_ptr)
+			.i32_load(4)
+			.op_f64_convert_i32_s()
+			.call(c.fn_f64_to_str)
+			.call(c.fn_str_concat)
+			.op(OP_RETURN);
+		cb.end();
+		cb.end();
+		cb.local_get(0).call(c.fn_to_str);
+		check_fn!(fn_to_prop_key, t, cb);
+	}
+
+	// fn_is_array(val: i64) -> i32 (unwraps HEAP_TAG_PROXY chain up to 16 hops)
+	{
+		let t = c.add_type(&[T_I64], &[T_I32]);
+		let mut cb = CodeBuilder::new(1);
+		let l_cur = cb.add_local(T_I64);
+		let l_hops = cb.add_local(T_I32);
+		cb.local_get(0).local_set(l_cur);
+		cb.i32_const(0).local_set(l_hops);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_hops).i32_const(16).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_cur)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_NE)
+			.br_if(1);
+		cb.local_get(l_cur)
+			.op(OP_I32_WRAP_I64)
+			.i32_load(0)
+			.i32_const(HEAP_TAG_PROXY)
+			.op(OP_I32_NE)
+			.br_if(1);
+		cb.local_get(l_cur)
+			.op(OP_I32_WRAP_I64)
+			.i64_load(4)
+			.local_set(l_cur);
+		cb.local_get(l_hops)
+			.i32_const(1)
+			.op(OP_I32_ADD)
+			.local_set(l_hops);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_cur)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_EQ);
+		check_fn!(fn_is_array, t, cb);
 	}
 }
 

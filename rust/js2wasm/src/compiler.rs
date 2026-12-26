@@ -159,7 +159,10 @@ const ALLOC_MAGIC: i32 = 0x5a4c_3100_u32 as i32;
 const ARENA_SLAB_BYTES: i32 = 32768;
 const SHADOW_STACK_BASE: i32 = 128;
 const SHADOW_STACK_MAX: i32 = 48;
-const MAX_JS_CALL_DEPTH: i32 = 512;
+// Each JS closure call consumes up to 2 WASM frames (fn_call_closure -> callee),
+// so keep MAX_JS_CALL_DEPTH safely below MAX_JIT_CALL_DEPTH / 2 (2048 / 2 = 1024)
+// to ensure stack overflows throw a catchable JS RangeError before hitting TRAP_STACK_OVERFLOW.
+const MAX_JS_CALL_DEPTH: i32 = 960;
 const MSG_STACK_OVERFLOW: &str = "Maximum call stack size exceeded";
 const SCRATCH_BUF_OFFSET: i32 = 512;
 pub(crate) const STR_BUILDER_CAP_OUT: i32 = 636;
@@ -7852,7 +7855,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -7888,7 +7891,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -7947,7 +7950,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -7984,7 +7987,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.else_();
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -8020,7 +8023,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -8210,7 +8213,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.call(self.fn_obj_get)
 				.op(OP_RETURN);
 			cb.end();
@@ -8250,7 +8253,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.local_get(p_val)
 				.call(self.fn_obj_set)
 				.op(OP_RETURN);
@@ -8310,7 +8313,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.local_get(p_val)
 				.call(self.fn_obj_set)
 				.op(OP_RETURN);
@@ -8329,7 +8332,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_idx).i32_const(1_048_576).op(OP_I32_GE_S).if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.local_get(p_val)
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
@@ -8473,7 +8476,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.local_get(p_target)
 				.local_get(p_idx)
-				.call(self.fn_to_str)
+				.call(self.stdlib.fn_to_prop_key)
 				.local_get(p_val)
 				.call(self.fn_obj_set)
 				.op(OP_RETURN);
@@ -11390,7 +11393,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if prop.computed {
 						if let Some(k) = prop.key.as_expression() {
 							let l_key = ctx.cb.add_local(T_I32);
-							self.emit_expr_to_str_ptr(k, ctx)?;
+							self.emit_expr_to_prop_key_ptr(k, ctx)?;
 							ctx.cb.local_set(l_key);
 							ctx.cb
 								.local_get(val_local)
@@ -13341,6 +13344,53 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		Ok(())
 	}
 
+	fn emit_expr_to_prop_key_ptr(
+		&mut self,
+		expr: &'a Expression<'a>,
+		ctx: &mut EmitCtx,
+	) -> Result<(), String> {
+		match expr {
+			Expression::ParenthesizedExpression(p) => {
+				return self.emit_expr_to_prop_key_ptr(&p.expression, ctx);
+			}
+			Expression::StringLiteral(s) => {
+				let ptr = self.intern_bytes(s.value.as_bytes());
+				ctx.cb.i32_const(ptr as i32);
+				return Ok(());
+			}
+			Expression::Identifier(id) => {
+				if let Some((PromotedSlotKind::StringBuilder, local_idx)) =
+					self.get_promoted_local(ctx, id.name.as_str())
+				{
+					ctx.cb.local_get(local_idx);
+					return Ok(());
+				}
+			}
+			_ => {}
+		}
+		let r = self.emit_expr_repr(expr, ctx)?;
+		match r {
+			ExprRepr::UnboxedF64 => {
+				ctx.cb.call(self.fn_f64_to_str);
+			}
+			ExprRepr::UnboxedI32 => {
+				ctx.cb.op(OP_F64_CONVERT_I32_S).call(self.fn_f64_to_str);
+			}
+			ExprRepr::BoolI32 => {
+				ctx.cb
+					.local_set(ctx.l_tmp_i32)
+					.i32_const(self.str_true as i32)
+					.i32_const(self.str_false as i32)
+					.local_get(ctx.l_tmp_i32)
+					.op(OP_SELECT);
+			}
+			ExprRepr::BoxedI64 => {
+				ctx.cb.call(self.stdlib.fn_to_prop_key);
+			}
+		}
+		Ok(())
+	}
+
 	/// Coalesce adjacent string literals and emit all parts as i32 string pointers
 	/// into STR_CONCAT_SCRATCH_OFFSET[0..count], returning `count`.
 	fn emit_coalesced_str_parts(
@@ -13643,7 +13693,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.local_tee(l_recv);
 						self.emit_expr(&m.expression, ctx)?;
 						ctx.cb
-							.call(self.fn_to_str)
+							.call(self.stdlib.fn_to_prop_key)
 							.call(self.fn_obj_get)
 							.local_set(l_callee);
 						Some(l_recv)
@@ -13975,7 +14025,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								if let Some(k_expr) = prop.key.as_expression() {
 									ctx.cb.local_get(l_obj);
 									self.emit_expr(k_expr, ctx)?;
-									ctx.cb.call(self.fn_to_str);
+									ctx.cb.call(self.stdlib.fn_to_prop_key);
 									self.emit_expr(&prop.value, ctx)?;
 									match prop.kind {
 										PropertyKind::Get => {
@@ -14486,7 +14536,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									if p.computed {
 										if let Some(k) = p.name.as_expression() {
 											let l_key = ctx.cb.add_local(T_I32);
-											self.emit_expr_to_str_ptr(k, ctx)?;
+											self.emit_expr_to_prop_key_ptr(k, ctx)?;
 											ctx.cb.local_set(l_key);
 											ctx.cb
 												.local_get(l_rhs)
@@ -14721,7 +14771,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							let l_obj = ctx.cb.add_local(T_I64);
 							self.emit_expr(&me.object, ctx)?;
 							ctx.cb.local_set(l_obj);
-							self.emit_expr_to_str_ptr(&me.expression, ctx)?;
+							self.emit_expr_to_prop_key_ptr(&me.expression, ctx)?;
 							let l_key = ctx.cb.add_local(T_I32);
 							ctx.cb.local_set(l_key);
 							ctx.cb
@@ -15103,7 +15153,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			BinaryOperator::In => {
 				// key in obj -> walk own + prototype chain without invoking getters
 				let l_key = ctx.cb.add_local(T_I32);
-				self.emit_expr_to_str_ptr(&bin.left, ctx)?;
+				self.emit_expr_to_prop_key_ptr(&bin.left, ctx)?;
 				ctx.cb.local_set(l_key);
 				self.emit_expr(&bin.right, ctx)?;
 				ctx.cb.local_get(l_key).call(self.fn_obj_in);
@@ -15474,7 +15524,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb
 					.local_get(ctx.l_tmp_i64_b)
 					.local_get(ctx.l_tmp_i64_a)
-					.call(self.fn_to_str)
+					.call(self.stdlib.fn_to_prop_key)
 					.call(self.fn_obj_get)
 					.i64_const(VAL_UNDEF)
 					.op(OP_I64_EQ)
@@ -15594,7 +15644,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if p.computed {
 				if let Some(k_expr) = p.key.as_expression() {
 					let l_key = ctx.cb.add_local(T_I32);
-					self.emit_expr_to_str_ptr(k_expr, ctx)?;
+					self.emit_expr_to_prop_key_ptr(k_expr, ctx)?;
 					ctx.cb.local_set(l_key);
 					ctx.cb.local_get(ctx.l_this).local_get(l_key);
 					if let Some(v) = &p.value {
@@ -15811,7 +15861,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if m.computed {
 					if let Some(k_expr) = m.key.as_expression() {
 						let l_key = ctx.cb.add_local(T_I32);
-						self.emit_expr_to_str_ptr(k_expr, ctx)?;
+						self.emit_expr_to_prop_key_ptr(k_expr, ctx)?;
 						ctx.cb.local_set(l_key);
 						ctx.cb
 							.local_get(target_local)
@@ -15888,7 +15938,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if p.computed {
 						if let Some(k_expr) = p.key.as_expression() {
 							let l_key = ctx.cb.add_local(T_I32);
-							self.emit_expr_to_str_ptr(k_expr, ctx)?;
+							self.emit_expr_to_prop_key_ptr(k_expr, ctx)?;
 							ctx.cb.local_set(l_key);
 							ctx.cb.local_get(target_local).local_get(l_key);
 							if let Some(v) = &p.value {
@@ -17413,10 +17463,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			{
 				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 					self.emit_expr(a0, ctx)?;
-					ctx.cb
-						.extract_tag_hi()
-						.i32_const(TAG_HI_ARR)
-						.op(OP_I32_EQ);
+					ctx.cb.call(self.stdlib.fn_is_array);
 				} else {
 					ctx.cb.i32_const(0);
 				}

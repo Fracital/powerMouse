@@ -8433,4 +8433,178 @@ mod tests {
 			vec!["fn|default|default|list|list|suspense|offscreen|1|2|def,2|B:ab|true,true,false,true"]
 		);
 	}
+
+	#[test]
+	fn js_call_depth_and_overflow() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function recurse(n) {
+					if (n <= 0) return 0;
+					return 1 + recurse(n - 1);
+				}
+				const ok600 = recurse(600);
+				let overflowMsg = "";
+				try {
+					recurse(1100);
+				} catch (e) {
+					overflowMsg = e.name + ": " + e.message;
+				}
+				console.log(ok600 + "|" + overflowMsg);
+				"#,
+				"js_call_depth_and_overflow.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["600|RangeError: Maximum call stack size exceeded"]
+		);
+	}
+
+	#[test]
+	fn array_is_array_unwraps_proxy() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const pArr = new Proxy([], {});
+				const pNestedArr = new Proxy(pArr, {});
+				const pObj = new Proxy({}, {});
+				const fnIsArray = Array.isArray;
+				const mapped = [pArr, pNestedArr, pObj, [], {}].map(Array.isArray);
+				console.log([
+					Array.isArray(pArr),
+					Array.isArray(pNestedArr),
+					Array.isArray(pObj),
+					fnIsArray(pArr),
+					fnIsArray(pNestedArr),
+					fnIsArray(pObj),
+					mapped.join(","),
+				].join("|"));
+				"#,
+				"array_is_array_proxy.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|false|true|true|false|true,true,false,true,false"]
+		);
+	}
+
+	#[test]
+	fn symbol_unique_property_keys() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const s1 = Symbol();
+				const s2 = Symbol();
+				const sDesc1 = Symbol("prop");
+				const sDesc2 = Symbol("prop");
+				const obj = { [s1]: "v1", [s2]: "v2", [sDesc1]: "d1" };
+				obj[sDesc2] = "d2";
+
+				const arr = [10, 20];
+				arr[s1] = "a1";
+				arr[s2] = "a2";
+
+				const g1 = Symbol.for("a");
+				const g2 = Symbol.for("a");
+				obj[g1] = "globalA";
+
+				const inBefore = (s1 in obj) && (s2 in obj);
+				delete obj[s1];
+				const inAfter = !(s1 in obj) && (s2 in obj);
+
+				console.log([
+					obj[s2],
+					obj[sDesc1],
+					obj[sDesc2],
+					arr[s1],
+					arr[s2],
+					arr[0],
+					String(s1),
+					String(sDesc1),
+					g1 === g2,
+					obj[g2],
+					inBefore,
+					inAfter,
+					Object.keys(obj).length,
+				].join("|"));
+				"#,
+				"symbol_unique_prop_keys.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["v2|d1|d2|a1|a2|10|Symbol()|Symbol(prop)|true|globalA|true|true|0"]
+		);
+	}
+
+	#[test]
+	fn array_like_push_and_symbol_descriptors() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. Array.prototype.push.apply and .call (>6 args) on plain array-like object
+				const a1 = { length: 0 };
+				const r1 = Array.prototype.push.apply(a1, [10, 20, 30]);
+				const a2 = { length: 0 };
+				const r2 = Array.prototype.push.call(a2, 1, 2, 3, 4, 5, 6, 7, 8);
+				const a2Vals = [];
+				for (let i = 0; i < a2.length; i++) a2Vals.push(a2[i]);
+
+				// 2. Object.defineProperty / getOwnPropertyDescriptor / Reflect / hasOwn with distinct anonymous Symbol() keys
+				const sym1 = Symbol();
+				const sym2 = Symbol();
+				const obj = {};
+				Object.defineProperty(obj, sym1, { value: "first", enumerable: true });
+				Object.defineProperty(obj, sym2, { value: "second", enumerable: false });
+				const d1 = Object.getOwnPropertyDescriptor(obj, sym1);
+				const d2 = Object.getOwnPropertyDescriptor(obj, sym2);
+				const rd1 = Reflect.getOwnPropertyDescriptor(obj, sym1);
+				const has1 = Object.hasOwn(obj, sym1) && obj.hasOwnProperty(sym2) && Reflect.has(obj, sym1);
+				const get1 = Reflect.get(obj, sym1);
+				const get2 = Reflect.get(obj, sym2);
+				Reflect.set(obj, sym2, "updated");
+				const get2After = obj[sym2];
+				const del1 = Reflect.deleteProperty(obj, sym1);
+				const hasAfterDel = Object.hasOwn(obj, sym1) + ":" + Object.hasOwn(obj, sym2);
+
+				console.log([
+					r1,
+					a1.length,
+					a1[0],
+					a1[1],
+					a1[2],
+					r2,
+					a2.length,
+					a2Vals.join(","),
+					d1 && d1.value,
+					d1 && d1.enumerable,
+					d2 && d2.value,
+					d2 && d2.enumerable,
+					rd1 && rd1.value,
+					has1,
+					get1,
+					get2,
+					get2After,
+					del1,
+					hasAfterDel,
+				].join("|"));
+				"#,
+				"array_like_push_and_symbol_descriptors.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["3|3|10|20|30|8|8|1,2,3,4,5,6,7,8|first|true|second|false|first|true|first|second|updated|true|false:true"]
+		);
+	}
 }
