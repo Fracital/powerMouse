@@ -12033,14 +12033,14 @@ export class VdomWorkerRuntime {
 						const stack: VirtualNode[] = [...removedNode.childNodes];
 						if (
 							removedNode instanceof VirtualElement &&
-							removedNode._shadowRoot
+							removedNode._vdomShadowRoot
 						) {
 							for (
 								let i = 0;
-								i < removedNode._shadowRoot.childNodes.length;
+								i < removedNode._vdomShadowRoot.childNodes.length;
 								i++
 							) {
-								stack.push(removedNode._shadowRoot.childNodes[i]);
+								stack.push(removedNode._vdomShadowRoot.childNodes[i]);
 							}
 						}
 						while (stack.length > 0) {
@@ -12049,9 +12049,9 @@ export class VdomWorkerRuntime {
 							for (let i = 0; i < cur.childNodes.length; i++) {
 								stack.push(cur.childNodes[i]);
 							}
-							if (cur instanceof VirtualElement && cur._shadowRoot) {
-								for (let i = 0; i < cur._shadowRoot.childNodes.length; i++) {
-									stack.push(cur._shadowRoot.childNodes[i]);
+							if (cur instanceof VirtualElement && cur._vdomShadowRoot) {
+								for (let i = 0; i < cur._vdomShadowRoot.childNodes.length; i++) {
+									stack.push(cur._vdomShadowRoot.childNodes[i]);
 								}
 							}
 						}
@@ -12193,11 +12193,11 @@ export class VdomWorkerRuntime {
 					this.emitPageMeta();
 				}
 			}
-			if (node._shadowRoot) {
-				this.ensureShadowRootEmitted(node._shadowRoot);
+			if (node._vdomShadowRoot) {
+				this.ensureShadowRootEmitted(node._vdomShadowRoot);
 				if (!skipDescendants) {
-					for (let i = 0; i < node._shadowRoot.childNodes.length; i++) {
-						this.walkInsertedSubtree(node._shadowRoot.childNodes[i]);
+					for (let i = 0; i < node._vdomShadowRoot.childNodes.length; i++) {
+						this.walkInsertedSubtree(node._vdomShadowRoot.childNodes[i]);
 					}
 				}
 			}

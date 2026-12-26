@@ -184,6 +184,7 @@ class SelectorParser {
 	constructor(
 		private readonly input: string,
 		private readonly depth = 0,
+		private readonly allowRelative = false,
 	) {
 		this.len = input.length;
 	}
@@ -397,7 +398,7 @@ class SelectorParser {
 					throw new SyntaxError('Selector nesting depth exceeded');
 				}
 				if (name === 'has') {
-					parseSelectorListInternal(arg, this.depth + 1);
+					parseSelectorListInternal(arg, this.depth + 1, true);
 					return { kind: 'unknown', name };
 				}
 				return {
@@ -516,6 +517,23 @@ class SelectorParser {
 			const compoundsLeftToRight: CompoundSelector[] = [];
 			const combinatorsLeftToRight: Combinator[] = [];
 
+			const startCh = this.peek();
+			if (
+				this.allowRelative &&
+				(startCh === '>' || startCh === '+' || startCh === '~')
+			) {
+				compoundsLeftToRight.push({
+					universal: false,
+					tag: null,
+					ids: [],
+					classes: [],
+					attrs: [],
+					pseudos: [{ kind: 'scope' }],
+				});
+				combinatorsLeftToRight.push(startCh);
+				this.pos++;
+				this.skipWs();
+			}
 			compoundsLeftToRight.push(this.readCompound());
 
 			while (this.pos < this.len) {
@@ -609,6 +627,7 @@ export function matchesNth(index1Based: number, expr: NthExpr): boolean {
 function parseSelectorListInternal(
 	selector: string,
 	depth: number,
+	allowRelative = false,
 ): ComplexSelector[] {
 	if (depth > MAX_SELECTOR_NESTING_DEPTH) {
 		throw new SyntaxError('Selector nesting depth exceeded');
@@ -626,7 +645,7 @@ function parseSelectorListInternal(
 		}
 	}
 
-	const parsed = new SelectorParser(key, depth).parseList();
+	const parsed = new SelectorParser(key, depth, allowRelative).parseList();
 	if (depth === 0 && selectorCache) {
 		if (selectorCache.size >= MAX_CACHE_SIZE) {
 			const firstKey = selectorCache.keys().next().value;

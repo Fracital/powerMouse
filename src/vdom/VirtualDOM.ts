@@ -983,8 +983,8 @@ export class VirtualEventTarget {
 				return node.host;
 			}
 			const parent = node._parentNode;
-			if (parent instanceof VirtualElement && parent._shadowRoot !== null) {
-				const slot = findAssignedSlotForSlottable(parent._shadowRoot, node);
+			if (parent instanceof VirtualElement && parent._vdomShadowRoot !== null) {
+				const slot = findAssignedSlotForSlottable(parent._vdomShadowRoot, node);
 				if (slot) return slot;
 			}
 			return parent;
@@ -2105,7 +2105,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				doc._runSubtreeConnectedCallbacks(connectQueue);
 			}
 
-			if (this instanceof VirtualElement && this._shadowRoot) {
+			if (this instanceof VirtualElement && this._vdomShadowRoot) {
 				for (const child of moving) {
 					const sn =
 						child instanceof VirtualElement
@@ -2113,7 +2113,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 							: child.nodeType === NODE_TYPE.TEXT_NODE
 								? ''
 								: null;
-					if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+					if (sn !== null) notifyShadowSlotsForName(this._vdomShadowRoot, sn);
 				}
 			}
 			if (doc._inHtmlParseDepth === 0) {
@@ -2213,14 +2213,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			doc._runSubtreeConnectedCallbacks(connectQueue);
 		}
 
-		if (this instanceof VirtualElement && this._shadowRoot) {
+		if (this instanceof VirtualElement && this._vdomShadowRoot) {
 			const sn =
 				node instanceof VirtualElement
 					? (node.getAttribute('slot') ?? '')
 					: node.nodeType === NODE_TYPE.TEXT_NODE
 						? ''
 						: null;
-			if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+			if (sn !== null) notifyShadowSlotsForName(this._vdomShadowRoot, sn);
 		}
 		if (
 			node instanceof VirtualElement &&
@@ -2306,14 +2306,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			});
 		}
 
-		if (this instanceof VirtualElement && this._shadowRoot) {
+		if (this instanceof VirtualElement && this._vdomShadowRoot) {
 			const sn =
 				child instanceof VirtualElement
 					? (child.getAttribute('slot') ?? '')
 					: child.nodeType === NODE_TYPE.TEXT_NODE
 						? ''
 						: null;
-			if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+			if (sn !== null) notifyShadowSlotsForName(this._vdomShadowRoot, sn);
 		}
 		if (
 			this instanceof VirtualElement &&
@@ -2496,7 +2496,7 @@ export class VirtualText extends VirtualNode {
 	get assignedSlot(): VirtualElement | null {
 		const parent = this._parentNode;
 		if (!(parent instanceof VirtualElement)) return null;
-		const sr = parent._shadowRoot;
+		const sr = parent._vdomShadowRoot;
 		if (!sr || sr.mode !== 'open') return null;
 		return findAssignedSlotForSlottable(sr, this);
 	}
@@ -4316,7 +4316,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare readonly content: VirtualDocumentFragment | undefined;
 
 	/** @internal */
-	_shadowRoot: VirtualShadowRoot | null = null;
+	_vdomShadowRoot: VirtualShadowRoot | null = null;
 	/** @internal */
 	_isCustomElementDefined = false;
 	private readonly attrs = new Map<string, string>();
@@ -4365,8 +4365,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get shadowRoot(): VirtualShadowRoot | null {
-		return this._shadowRoot && this._shadowRoot.mode === 'open'
-			? this._shadowRoot
+		return this._vdomShadowRoot && this._vdomShadowRoot.mode === 'open'
+			? this._vdomShadowRoot
 			: null;
 	}
 
@@ -4381,7 +4381,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	get assignedSlot(): VirtualElement | null {
 		const parent = this._parentNode;
 		if (!(parent instanceof VirtualElement)) return null;
-		const sr = parent._shadowRoot;
+		const sr = parent._vdomShadowRoot;
 		if (!sr || sr.mode !== 'open') return null;
 		return findAssignedSlotForSlottable(sr, this);
 	}
@@ -4392,17 +4392,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				"Failed to execute 'attachShadow': The provided mode is not 'open' or 'closed'.",
 			);
 		}
-		if (this._shadowRoot !== null) {
+		if (this._vdomShadowRoot !== null) {
 			// Per HTML Living Standard (Declarative Shadow DOM hydration): calling
 			// attachShadow() on a host with a declarative shadow root of matching
 			// mode clears its children, marks it non-declarative, and returns it.
 			if (
-				this._shadowRoot._declarative &&
-				this._shadowRoot.mode === init.mode
+				this._vdomShadowRoot._declarative &&
+				this._vdomShadowRoot.mode === init.mode
 			) {
-				this._shadowRoot._removeAllChildren();
-				this._shadowRoot._declarative = false;
-				return this._shadowRoot;
+				this._vdomShadowRoot._removeAllChildren();
+				this._vdomShadowRoot._declarative = false;
+				return this._vdomShadowRoot;
 			}
 			throw createDOMException(
 				"Failed to execute 'attachShadow': Shadow root cannot be created on a host which already hosts a shadow tree.",
@@ -4410,7 +4410,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			);
 		}
 		const sr = this.ownerDocument!._createShadowRoot(this, init);
-		this._shadowRoot = sr;
+		this._vdomShadowRoot = sr;
 		return sr;
 	}
 
@@ -5015,12 +5015,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (
 			key === 'slot' &&
 			this._parentNode instanceof VirtualElement &&
-			this._parentNode._shadowRoot
+			this._parentNode._vdomShadowRoot
 		) {
 			if (prev !== null) {
-				notifyShadowSlotsForName(this._parentNode._shadowRoot, prev);
+				notifyShadowSlotsForName(this._parentNode._vdomShadowRoot, prev);
 			}
-			notifyShadowSlotsForName(this._parentNode._shadowRoot, next);
+			notifyShadowSlotsForName(this._parentNode._vdomShadowRoot, next);
 		}
 		if (key === 'name' && this.localName === 'slot') {
 			const root = this.getRootNode();
@@ -5103,10 +5103,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (
 			key === 'slot' &&
 			this._parentNode instanceof VirtualElement &&
-			this._parentNode._shadowRoot
+			this._parentNode._vdomShadowRoot
 		) {
-			notifyShadowSlotsForName(this._parentNode._shadowRoot, prev);
-			notifyShadowSlotsForName(this._parentNode._shadowRoot, '');
+			notifyShadowSlotsForName(this._parentNode._vdomShadowRoot, prev);
+			notifyShadowSlotsForName(this._parentNode._vdomShadowRoot, '');
 		}
 		if (key === 'name' && this.localName === 'slot') {
 			const root = this.getRootNode();
@@ -6164,16 +6164,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		clone._liveSelectedDirty = this._liveSelectedDirty;
 		clone._liveSelectedIndexExplicit = this._liveSelectedIndexExplicit;
 		if (deep) {
-			if (this._shadowRoot?.clonable) {
+			if (this._vdomShadowRoot?.clonable) {
 				const clonedSr = clone.attachShadow({
-					mode: this._shadowRoot.mode,
-					delegatesFocus: this._shadowRoot.delegatesFocus,
-					slotAssignment: this._shadowRoot.slotAssignment,
+					mode: this._vdomShadowRoot.mode,
+					delegatesFocus: this._vdomShadowRoot.delegatesFocus,
+					slotAssignment: this._vdomShadowRoot.slotAssignment,
 					clonable: true,
-					serializable: this._shadowRoot.serializable,
-					_declarative: this._shadowRoot._declarative,
+					serializable: this._vdomShadowRoot.serializable,
+					_declarative: this._vdomShadowRoot._declarative,
 				});
-				const srKids = this._shadowRoot._childNodes;
+				const srKids = this._vdomShadowRoot._childNodes;
 				for (let i = 0; i < srKids.length; i++) {
 					clonedSr._insertBeforeInternal(
 						srKids[i]._cloneNodeInternal(true),
@@ -7337,16 +7337,16 @@ export class VirtualDocument extends VirtualNode {
 				clone._setAttributeInternal(k, v);
 			}
 			if (deep) {
-				if (node._shadowRoot?.clonable) {
+				if (node._vdomShadowRoot?.clonable) {
 					const clonedSr = clone.attachShadow({
-						mode: node._shadowRoot.mode,
-						delegatesFocus: node._shadowRoot.delegatesFocus,
-						slotAssignment: node._shadowRoot.slotAssignment,
+						mode: node._vdomShadowRoot.mode,
+						delegatesFocus: node._vdomShadowRoot.delegatesFocus,
+						slotAssignment: node._vdomShadowRoot.slotAssignment,
 						clonable: true,
-						serializable: node._shadowRoot.serializable,
-						_declarative: node._shadowRoot._declarative,
+						serializable: node._vdomShadowRoot.serializable,
+						_declarative: node._vdomShadowRoot._declarative,
 					});
-					const srKids = node._shadowRoot._childNodes;
+					const srKids = node._vdomShadowRoot._childNodes;
 					for (let i = 0; i < srKids.length; i++) {
 						clonedSr._insertBeforeInternal(
 							this._importNodeInternal(srKids[i], true),
@@ -7506,16 +7506,16 @@ export class VirtualDocument extends VirtualNode {
 							}
 							if (
 								inertNode instanceof VirtualElement &&
-								inertNode._shadowRoot
+								inertNode._vdomShadowRoot
 							) {
-								adoptInert(inertNode._shadowRoot);
+								adoptInert(inertNode._vdomShadowRoot);
 							}
 						};
 						adoptInert(n.content);
 					}
 				}
-				if (n._shadowRoot) {
-					adoptSubtree(n._shadowRoot);
+				if (n._vdomShadowRoot) {
+					adoptSubtree(n._vdomShadowRoot);
 				}
 			}
 		};
@@ -7878,28 +7878,28 @@ export class VirtualDocument extends VirtualNode {
 				}
 			}
 		}
-		if (node instanceof VirtualElement && node._shadowRoot) {
-			this.pendingRemovedFromHost.delete(node._shadowRoot);
-			this._shadowRoots.add(node._shadowRoot);
-			this.promoteNodeToConnected(node._shadowRoot);
-			const srRecreate = node._shadowRoot._needsHostRecreate || recreate;
+		if (node instanceof VirtualElement && node._vdomShadowRoot) {
+			this.pendingRemovedFromHost.delete(node._vdomShadowRoot);
+			this._shadowRoots.add(node._vdomShadowRoot);
+			this.promoteNodeToConnected(node._vdomShadowRoot);
+			const srRecreate = node._vdomShadowRoot._needsHostRecreate || recreate;
 			if (srRecreate) {
-				node._shadowRoot._needsHostRecreate = false;
+				node._vdomShadowRoot._needsHostRecreate = false;
 				this._emitMutation({
 					kind: 'createElement',
-					nodeId: node._shadowRoot.nodeId,
+					nodeId: node._vdomShadowRoot.nodeId,
 					tagName: '#shadow-root',
 				});
 				this._emitMutation({
 					kind: 'append',
 					parentId: node.nodeId,
-					childId: node._shadowRoot.nodeId,
+					childId: node._vdomShadowRoot.nodeId,
 				});
-				node._shadowRoot._hostChildSynced = true;
+				node._vdomShadowRoot._hostChildSynced = true;
 			}
 			const initialShadowChildren =
-				node._shadowRoot._childNodes.length > 0
-					? node._shadowRoot._childNodes.slice()
+				node._vdomShadowRoot._childNodes.length > 0
+					? node._vdomShadowRoot._childNodes.slice()
 					: null;
 			if (initialShadowChildren) {
 				for (const shadowChild of initialShadowChildren) {
@@ -7911,7 +7911,7 @@ export class VirtualDocument extends VirtualNode {
 					if (shadowChildNeedsAppend) {
 						this._emitMutation({
 							kind: 'append',
-							parentId: node._shadowRoot.nodeId,
+							parentId: node._vdomShadowRoot.nodeId,
 							childId: shadowChild.nodeId,
 						});
 						shadowChild._hostChildSynced = true;
@@ -7919,10 +7919,10 @@ export class VirtualDocument extends VirtualNode {
 				}
 			}
 			if (
-				(srRecreate || node._shadowRoot.adoptedStyleSheets.length > 0) &&
+				(srRecreate || node._vdomShadowRoot.adoptedStyleSheets.length > 0) &&
 				!this.disposed
 			) {
-				docReconnectHooks.get(this)?.onShadowSheetReconnect?.(node._shadowRoot);
+				docReconnectHooks.get(this)?.onShadowSheetReconnect?.(node._vdomShadowRoot);
 			}
 		}
 	}
@@ -7960,11 +7960,11 @@ export class VirtualDocument extends VirtualNode {
 		for (const child of node._childNodes) {
 			this._onSubtreeDisconnected(child);
 		}
-		if (node instanceof VirtualElement && node._shadowRoot) {
-			this._shadowRoots.delete(node._shadowRoot);
-			this.demoteNodeToDetached(node._shadowRoot);
-			this.pendingRemovedFromHost.add(node._shadowRoot);
-			for (const shadowChild of node._shadowRoot._childNodes) {
+		if (node instanceof VirtualElement && node._vdomShadowRoot) {
+			this._shadowRoots.delete(node._vdomShadowRoot);
+			this.demoteNodeToDetached(node._vdomShadowRoot);
+			this.pendingRemovedFromHost.add(node._vdomShadowRoot);
+			for (const shadowChild of node._vdomShadowRoot._childNodes) {
 				this._onSubtreeDisconnected(shadowChild);
 			}
 		}
@@ -9245,7 +9245,7 @@ function parseHTMLTokensInto(
 					if (
 						(srMode === 'open' || srMode === 'closed') &&
 						dsdHost !== null &&
-						dsdHost._shadowRoot === null
+						dsdHost._vdomShadowRoot === null
 					) {
 						const sr = dsdHost.attachShadow({
 							mode: srMode,
@@ -9579,7 +9579,7 @@ function parseHTMLInto(
 				if (
 					(srMode === 'open' || srMode === 'closed') &&
 					dsdHost !== null &&
-					dsdHost._shadowRoot === null
+					dsdHost._vdomShadowRoot === null
 				) {
 					const sr = dsdHost.attachShadow({
 						mode: srMode,

@@ -790,8 +790,8 @@ export function suspendHeap(
 		if (node.nodeId > 0) {
 			collectListenersFrom(node, node.nodeId);
 		}
-		if (node instanceof VirtualElement && node._shadowRoot) {
-			walkDom(node._shadowRoot);
+		if (node instanceof VirtualElement && node._vdomShadowRoot) {
+			walkDom(node._vdomShadowRoot);
 		}
 		const children = node.childNodes;
 		for (let i = 0; i < children.length; i++) {
@@ -909,8 +909,8 @@ export function stampSsrNodeIds(doc: VirtualDocument): number {
 				node.setAttribute(SSR_NODE_ID_ATTR, String(node.nodeId));
 				count += 1;
 			}
-			if (node._shadowRoot) {
-				walk(node._shadowRoot);
+			if (node._vdomShadowRoot) {
+				walk(node._vdomShadowRoot);
 			}
 		}
 		const children = node.childNodes;
@@ -942,8 +942,8 @@ export function buildSsrNodeMap(
 				}
 				node.removeAttribute(SSR_NODE_ID_ATTR);
 			}
-			if (node._shadowRoot) {
-				walk(node._shadowRoot);
+			if (node._vdomShadowRoot) {
+				walk(node._vdomShadowRoot);
 			}
 		}
 		const children = node.childNodes;

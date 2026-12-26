@@ -3193,7 +3193,7 @@ class BridgeElementInternals {
 	}
 
 	get shadowRoot(): VirtualShadowRoot | null {
-		return this._host._shadowRoot;
+		return this._host._vdomShadowRoot;
 	}
 
 	get form(): VirtualElement | null {
@@ -5308,7 +5308,7 @@ export function installWorkerDomGlobals(
 	const indexPendingSubtree = (root: VirtualNode): void => {
 		if (root instanceof VirtualElement) {
 			trackPendingCustomElement(root);
-			const sr = root._shadowRoot;
+			const sr = root._vdomShadowRoot;
 			if (sr) {
 				const sc = sr._childNodes;
 				for (let i = 0; i < sc.length; i++) {
@@ -5333,8 +5333,8 @@ export function installWorkerDomGlobals(
 			if (!onlyTag || root.localName === onlyTag) {
 				upgradeElement(root, true);
 			}
-			if (root._shadowRoot && root._shadowRoot._childNodes.length > 0) {
-				const shadowChildren = root._shadowRoot._childNodes.slice();
+			if (root._vdomShadowRoot && root._vdomShadowRoot._childNodes.length > 0) {
+				const shadowChildren = root._vdomShadowRoot._childNodes.slice();
 				for (let i = 0; i < shadowChildren.length; i++) {
 					upgradeTree(shadowChildren[i], onlyTag);
 				}
@@ -5400,8 +5400,8 @@ export function installWorkerDomGlobals(
 				if (node.localName === 'iframe' && node.isConnected) {
 					connected.push(node);
 				}
-				if (node._shadowRoot) {
-					visit(node._shadowRoot);
+				if (node._vdomShadowRoot) {
+					visit(node._vdomShadowRoot);
 				}
 			}
 			const children = node._childNodes;
@@ -14085,8 +14085,8 @@ export function installWorkerDomGlobals(
 			if (node.localName === 'template' && node.content) {
 				enhanceBuiltInTree(node.content);
 			}
-			if (node._shadowRoot) {
-				enhanceBuiltInTree(node._shadowRoot);
+			if (node._vdomShadowRoot) {
+				enhanceBuiltInTree(node._vdomShadowRoot);
 			}
 		}
 		for (let i = 0; i < node.childNodes.length; i++) {
