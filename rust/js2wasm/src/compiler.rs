@@ -127,7 +127,7 @@ pub(crate) const HDR_CTOR_SET: i32 = 120;
 pub(crate) const HDR_BUILTINS_TABLE: i32 = 124;
 const HDR_OBJ_MATH: i32 = 896;
 pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
-pub(crate) const HDR_NEW_FLAG: i32 = 904;
+pub(crate) const HDR_NEW_FLAG: i32 = 980;
 const HDR_FREE_HEAD_HUGE: i32 = 984;
 
 // Builtin prototype slots inside HDR_BUILTINS_TABLE (slots 0..=17 are used by stdlib.rs).
@@ -1313,32 +1313,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 			Statement::BlockStatement(b) => {
-				for s in &b.body {
-					Self::collect_loop_lex_names(s, out);
-				}
-			}
-			Statement::IfStatement(if_s) => {
-				Self::collect_loop_lex_names(&if_s.consequent, out);
-				if let Some(alt) = &if_s.alternate {
-					Self::collect_loop_lex_names(alt, out);
-				}
-			}
-			Statement::SwitchStatement(sw) => {
-				for c in &sw.cases {
-					for s in &c.consequent {
-						Self::collect_loop_lex_names(s, out);
-					}
-				}
-			}
-			Statement::TryStatement(tr) => {
-				for s in &tr.block.body {
-					Self::collect_loop_lex_names(s, out);
-				}
-				if let Some(f) = &tr.finalizer {
-					for s in &f.body {
-						Self::collect_loop_lex_names(s, out);
-					}
-				}
+				out.extend(Self::collect_direct_lex_names(&b.body));
 			}
 			Statement::LabeledStatement(ls) => {
 				Self::collect_loop_lex_names(&ls.body, out);
@@ -1680,9 +1655,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let prev_lex = self.cur_collect_lex;
 				if !is_async_or_gen {
 					let direct_lex = Self::collect_direct_lex_names(&block.body);
+					let in_loop_with_closure =
+						self.cur_collect_lex.is_some() && block.body.iter().any(Self::stmt_has_closure);
 					let mut shadow_names = Vec::new();
 					for name in direct_lex {
-						if self.name_exists_in_outer_scope(plan_idx, &name) {
+						if in_loop_with_closure || self.name_exists_in_outer_scope(plan_idx, &name) {
 							if !shadow_names.contains(&name) {
 								shadow_names.push(name);
 							}
@@ -5627,6 +5604,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let p_cap = 0;
 			let l_obj = cb.add_local(T_I32);
 			let l_entries = cb.add_local(T_I32);
+			let l_ht = cb.add_local(T_I32);
+			let l_need = cb.add_local(T_I32);
 
 			cb.local_get(p_cap).i32_const(4).op(OP_I32_LT_S).if_(T_VOID);
 			cb.i32_const(4).local_set(p_cap);
@@ -5648,6 +5627,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_obj).local_get(l_entries).i32_store(12);
 			cb.local_get(l_obj).i32_const(0).i32_store(16);
 			cb.local_get(l_obj).i32_const(0).i32_store(20);
+
+			// Pre-size hash table for large object literals (cap >= 32) to avoid
+			// repeated rehash cascades during bulk property initialization.
+			cb.local_get(p_cap).i32_const(32).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(p_cap).i32_const(1).op(OP_I32_SHL).local_set(l_need);
+			cb.i32_const(64).local_set(l_ht);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_ht).local_get(l_need).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ht).i32_const(16_777_216).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ht).i32_const(1).op(OP_I32_SHL).local_set(l_ht);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_obj).local_get(l_ht).call(self.fn_obj_rehash);
+			cb.end();
 
 			cb.local_get(l_obj).box_tag_from_payload(TAG_HI_OBJ);
 			self.add_func(t, cb.encode_body());
@@ -8212,6 +8205,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_ovf_items = cb.add_local(T_I32);
 			let l_res = cb.add_local(T_I64);
 			let k_apply = self.intern_string("apply");
+			let str_not_fn = self.intern_string("value is not a function");
 
 			cb.local_get(0).extract_tag_hi().local_tee(l_tag);
 			cb.i32_const(TAG_HI_CLOSURE).op(OP_I32_NE).if_(T_VOID);
@@ -8319,6 +8313,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 			cb.end();
+			cb.i32_const(crate::stdlib::BUILTIN_SLOT_TYPE_ERROR)
+				.i32_const(str_not_fn as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_res);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_res).i64_store(0);
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 

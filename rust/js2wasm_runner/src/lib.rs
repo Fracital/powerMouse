@@ -6771,4 +6771,87 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|function:true"]);
 	}
+
+	#[test]
+	fn hdr_new_flag_map_set_array_proto_call_typeerror_regex_alt_bt_loop_lex_and_circular_json() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r##"
+				// 1. HDR_NEW_FLAG vs HDR_CCA0_PTR (Cloudflare / Bluesky / YouTube)
+				const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+				const pop = uncurry(Array.prototype.pop);
+				"abc".charCodeAt(0);
+				const p1 = pop([2]);
+				const p2 = pop([3]);
+
+				// 2. Map.prototype & Set.prototype first-class methods + size getter
+				const m = new Map();
+				uncurry(Map.prototype.set)(m, "k", 42);
+				const mGet = uncurry(Map.prototype.get)(m, "k");
+				const mSize = uncurry(Object.getOwnPropertyDescriptor(Map.prototype, "size").get)(m);
+				const st = new Set();
+				uncurry(Set.prototype.add)(st, "v");
+				const sHas = uncurry(Set.prototype.has)(st, "v");
+				const sSize = uncurry(Object.getOwnPropertyDescriptor(Set.prototype, "size").get)(st);
+
+				// 3. Array.prototype methods (findLastIndex, splice, unshift, every, some)
+				const arr = [1, 2, 3, 2];
+				const fli = uncurry(Array.prototype.findLastIndex)(arr, x => x === 2);
+				uncurry(Array.prototype.unshift)(arr, 0);
+				const sp = uncurry(Array.prototype.splice)(arr, 1, 2, 9);
+
+				// 4. TikTok: calling undefined throws TypeError instead of returning undefined
+				let callErr = "none";
+				try {
+					const undef = undefined;
+					undef();
+				} catch (e) {
+					callErr = e.name;
+				}
+
+				// 5. Discord: iterative regex alternation with 300+ '|'
+				const alts = [];
+				for (let i = 0; i < 300; i++) alts.push("k" + i);
+				const altRe = new RegExp("^(" + alts.join("|") + ")$");
+				const altOk = altRe.test("k299") && !altRe.test("k300");
+
+				// 6. Desmos: long regex > 2048 backtrack frames
+				const longRe = /^[a-z\|\-]+(?: [a-z\|\-]+)*$/i;
+				const longStr = Array(80).fill("opaaaaa|mq-narration-op-abcdef").join(" ");
+				const longOk = longRe.test(longStr);
+
+				// 7. Canva: const inside if-block inside loop does not shadow outer s in sibling stmt
+				const s = { O: { a: (x) => x > 0 } };
+				let canvaOk = false;
+				for (var o = 0; o < 1; o++) {
+					let n = [5];
+					if (Object.keys(s.O).every(k => s.O[k](n[0]))) canvaOk = true;
+					if (true) {
+						const s = 123;
+						if (s !== 123) canvaOk = false;
+					}
+				}
+
+				// 8. AccuWeather: circular JSON.stringify throws TypeError instead of OOM
+				const circ = { a: 1 };
+				circ.self = circ;
+				let circErr = "none";
+				try {
+					JSON.stringify(circ);
+				} catch (e) {
+					circErr = e.name;
+				}
+
+				console.log(`${p1},${p2}|${mGet},${mSize},${sHas},${sSize}|${fli},${arr.join("-")},${sp.join("-")}|${callErr}|${altOk}|${longOk}|${canvaOk}|${circErr}`);
+				"##,
+				"mega_batch_fixes.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["2,3|42,1,true,1|3,0-9-3-2,1-2|TypeError|true|true|true|TypeError"]
+		);
+	}
 }

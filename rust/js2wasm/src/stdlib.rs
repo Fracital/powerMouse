@@ -51,7 +51,7 @@ const RE_OP_BACKREF: i32 = 10;
 
 const RE_MAX_GROUPS: i32 = 32;
 const RE_MAX_QUANT: i32 = 64;
-const RE_BT_CAP: i32 = 2048;
+const RE_BT_CAP: i32 = 32768;
 const RE_UNDO_CAP: i32 = 4096;
 const RE_MAX_STEPS: i32 = 200_000;
 const JSON_MAX_DEPTH: i32 = 32;
@@ -5020,6 +5020,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let t = self.add_type(&[T_I32, T_I32, T_I32], &[]);
 			let mut cb = CodeBuilder::new(3);
 			let l_pat = cb.add_local(T_I32);
+			let l_start = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
 			let l_depth = cb.add_local(T_I32);
 			let l_in_cls = cb.add_local(T_I32);
@@ -5030,8 +5031,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_jmp_pc = cb.add_local(T_I32);
 			let l_rhs_pc = cb.add_local(T_I32);
 			let l_patch = cb.add_local(T_I32);
+			let l_jmp_head = cb.add_local(T_I32);
+			let l_end_pc = cb.add_local(T_I32);
+			let l_next_jmp = cb.add_local(T_I32);
 			cb.local_get(0).i32_load(0).local_set(l_pat);
-			cb.local_get(1).local_set(l_i);
+			cb.local_get(1).local_set(l_start);
+			cb.i32_const(-1).local_set(l_jmp_head);
+
+			// Iterative alternation loop: O(1) call stack even for 1000+ '|' alternatives.
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_start).local_set(l_i);
 			cb.i32_const(0).local_set(l_depth);
 			cb.i32_const(0).local_set(l_in_cls);
 			cb.i32_const(-1).local_set(l_bar);
@@ -5130,10 +5139,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			cb.local_get(l_bar).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 			cb.local_get(0)
-				.local_get(1)
+				.local_get(l_start)
 				.local_get(2)
 				.call(self.stdlib.fn_re_compile_seq);
-			cb.op(OP_RETURN).end();
+			// 0=if, 1=outer loop, 2=outer block
+			cb.br(2);
+			cb.end();
 
 			cb.local_get(0)
 				.i32_const(RE_OP_SPLIT)
@@ -5143,22 +5154,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_split_pc);
 			cb.local_get(0).i32_load(12).local_set(l_lhs_pc);
 			cb.local_get(0)
-				.local_get(1)
+				.local_get(l_start)
 				.local_get(l_bar)
 				.call(self.stdlib.fn_re_compile_seq);
 			cb.local_get(0)
 				.i32_const(RE_OP_JMP)
-				.i32_const(0)
+				.local_get(l_jmp_head)
 				.i32_const(0)
 				.call(self.stdlib.fn_re_emit)
 				.local_set(l_jmp_pc);
+			cb.local_get(l_jmp_pc).local_set(l_jmp_head);
 			cb.local_get(0).i32_load(12).local_set(l_rhs_pc);
-			cb.local_get(0)
-				.local_get(l_bar)
-				.i32_const(1)
-				.op(OP_I32_ADD)
-				.local_get(2)
-				.call(self.stdlib.fn_re_compile_alt);
 			cb.local_get(0)
 				.i32_load(8)
 				.local_get(l_split_pc)
@@ -5168,15 +5174,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_patch);
 			cb.local_get(l_patch).local_get(l_lhs_pc).i32_store(4);
 			cb.local_get(l_patch).local_get(l_rhs_pc).i32_store(8);
+			cb.local_get(l_bar).i32_const(1).op(OP_I32_ADD).local_set(l_start);
+			cb.br(0);
+			cb.end().end();
+
+			// Patch every chained RE_OP_JMP to the end of the alternation.
+			cb.local_get(0).i32_load(12).local_set(l_end_pc);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_jmp_head).i32_const(0).op(OP_I32_LT_S).br_if(1);
 			cb.local_get(0)
 				.i32_load(8)
-				.local_get(l_jmp_pc)
+				.local_get(l_jmp_head)
 				.i32_const(12)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.local_get(0)
-				.i32_load(12)
-				.i32_store(4);
+				.local_set(l_patch);
+			cb.local_get(l_patch).i32_load(4).local_set(l_next_jmp);
+			cb.local_get(l_patch).local_get(l_end_pc).i32_store(4);
+			cb.local_get(l_next_jmp).local_set(l_jmp_head);
+			cb.br(0);
+			cb.end().end();
 			check_fn!(fn_re_compile_alt, t, cb);
 		}
 	}
@@ -6688,6 +6705,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		// 48. __json_stringify_rec(val: i64, depth: i32) -> i32
 		{
+			let str_err_circ = self.intern_string("Converting circular structure to JSON");
+			let seen_buf_addr = (self.intern_string(&"\0".repeat(136)) + 8) as i32;
 			let t = self.add_type(&[T_I64, T_I32], &[T_I32]);
 			let mut cb = CodeBuilder::new(2);
 			let l_tag = cb.add_local(T_I32);
@@ -6706,6 +6725,48 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(0).extract_tag_hi().local_set(l_tag);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			// Circular reference check for Array / Object
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(1).op(OP_I32_GE_U).br_if(1);
+			cb.i32_const(seen_buf_addr)
+				.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i32_load(0)
+				.local_get(l_ptr)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+				.i32_const(str_err_circ as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_ev);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_ev).i64_store(0);
+			cb.i32_const(self.str_null as i32).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.i32_const(seen_buf_addr)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_get(l_ptr)
+				.i32_store(0);
+			cb.end();
 
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_UNDEF)
@@ -11469,6 +11530,51 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_set(l_inner);
 		cb.end();
 
+		// Circular reference check for Array / Object (prevents O(b^depth) OOM)
+		let str_err_circ = c.intern_string("Converting circular structure to JSON");
+		let seen_buf_addr = (c.intern_string(&"\0".repeat(136)) + 8) as i32;
+		cb.local_get(l_tag)
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_EQ)
+			.local_get(l_tag)
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.i32_const(0).local_set(l_j);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_j).local_get(3).op(OP_I32_GE_U).br_if(1);
+		cb.i32_const(seen_buf_addr)
+			.local_get(l_j)
+			.i32_const(2)
+			.op(OP_I32_SHL)
+			.op(OP_I32_ADD)
+			.i32_load(0)
+			.local_get(l_ptr)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+			.i32_const(str_err_circ as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.i64_const(VAL_UNDEF)
+			.call(c.stdlib.fn_new_error)
+			.local_set(l_ev);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+		cb.i32_const(HDR_EXC_VAL).local_get(l_ev).i64_store(0);
+		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_j);
+		cb.br(0);
+		cb.end().end();
+		cb.i32_const(seen_buf_addr)
+			.local_get(3)
+			.i32_const(2)
+			.op(OP_I32_SHL)
+			.op(OP_I32_ADD)
+			.local_get(l_ptr)
+			.i32_store(0);
+		cb.end();
+
 		// Array
 		cb.local_get(l_tag).i32_const(TAG_HI_ARR).op(OP_I32_EQ).if_(T_VOID);
 		cb.local_get(l_ptr).i32_load(4).local_set(l_len);
@@ -11515,6 +11621,9 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(6)
 			.call(c.stdlib.fn_json_stringify_ex)
 			.local_tee(l_child_str);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
 		cb.op(OP_I32_EQZ).if_(T_VOID);
 		cb.i32_const(c.str_null as i32).local_set(l_child_str);
 		cb.end();
@@ -11621,6 +11730,9 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(6)
 			.call(c.stdlib.fn_json_stringify_ex)
 			.local_tee(l_child_str);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
 		cb.if_(T_VOID);
 		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
 		cb.local_get(l_out)
@@ -11691,6 +11803,9 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(6)
 			.call(c.stdlib.fn_json_stringify_ex)
 			.local_tee(l_child_str);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
 		cb.if_(T_VOID);
 		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
 		cb.local_get(l_out)

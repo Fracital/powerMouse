@@ -70,6 +70,39 @@ const CW_STR_FROM_CODE_POINT: u32 = CW_ARR_CONCAT + 15;
 const CW_SYM_PROTO_DESC: u32 = CW_ARR_CONCAT + 16;
 const CW_ARR_PUSH: u32 = CW_ARR_CONCAT + 17;
 const CW_STR_RAW: u32 = CW_ARR_CONCAT + 18;
+const CW_ARR_EVERY: u32 = CW_ARR_CONCAT + 19;
+const CW_ARR_SOME: u32 = CW_ARR_CONCAT + 20;
+const CW_ARR_FIND: u32 = CW_ARR_CONCAT + 21;
+const CW_ARR_FIND_INDEX: u32 = CW_ARR_CONCAT + 22;
+const CW_ARR_FIND_LAST: u32 = CW_ARR_CONCAT + 23;
+const CW_ARR_FIND_LAST_INDEX: u32 = CW_ARR_CONCAT + 24;
+const CW_ARR_REDUCE_RIGHT: u32 = CW_ARR_CONCAT + 25;
+const CW_ARR_LAST_INDEX_OF: u32 = CW_ARR_CONCAT + 26;
+const CW_ARR_FILL: u32 = CW_ARR_CONCAT + 27;
+const CW_ARR_FLAT: u32 = CW_ARR_CONCAT + 28;
+const CW_ARR_FLAT_MAP: u32 = CW_ARR_CONCAT + 29;
+const CW_ARR_SORT: u32 = CW_ARR_CONCAT + 30;
+const CW_ARR_SPLICE: u32 = CW_ARR_CONCAT + 31;
+const CW_ARR_UNSHIFT: u32 = CW_ARR_CONCAT + 32;
+const CW_MAP_GET: u32 = CW_ARR_CONCAT + 33;
+const CW_MAP_SET: u32 = CW_ARR_CONCAT + 34;
+const CW_MAP_HAS: u32 = CW_ARR_CONCAT + 35;
+const CW_MAP_DELETE: u32 = CW_ARR_CONCAT + 36;
+const CW_MAP_CLEAR: u32 = CW_ARR_CONCAT + 37;
+const CW_MAP_ENTRIES: u32 = CW_ARR_CONCAT + 38;
+const CW_MAP_KEYS: u32 = CW_ARR_CONCAT + 39;
+const CW_MAP_VALUES: u32 = CW_ARR_CONCAT + 40;
+const CW_MAP_FOREACH: u32 = CW_ARR_CONCAT + 41;
+const CW_MAP_SIZE: u32 = CW_ARR_CONCAT + 42;
+const CW_SET_ADD: u32 = CW_ARR_CONCAT + 43;
+const CW_SET_HAS: u32 = CW_ARR_CONCAT + 44;
+const CW_SET_DELETE: u32 = CW_ARR_CONCAT + 45;
+const CW_SET_CLEAR: u32 = CW_ARR_CONCAT + 46;
+const CW_SET_ENTRIES: u32 = CW_ARR_CONCAT + 47;
+const CW_SET_KEYS: u32 = CW_ARR_CONCAT + 48;
+const CW_SET_VALUES: u32 = CW_ARR_CONCAT + 49;
+const CW_SET_FOREACH: u32 = CW_ARR_CONCAT + 50;
+const CW_SET_SIZE: u32 = CW_ARR_CONCAT + 51;
 
 const MATH_METHODS: &[&str] = &[
 	"abs", "floor", "ceil", "trunc", "sqrt", "sign", "clz32", "imul", "fround", "min", "max",
@@ -1287,8 +1320,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(self.intern_string("pop"), CW_ARR_POP),
 				(self.intern_string("push"), CW_ARR_PUSH),
 				(self.intern_string("shift"), CW_ARR_SHIFT),
+				(self.intern_string("unshift"), CW_ARR_UNSHIFT),
 				(self.intern_string("reverse"), CW_ARR_REVERSE),
 				(self.intern_string("concat"), CW_ARR_CONCAT),
+				(self.intern_string("every"), CW_ARR_EVERY),
+				(self.intern_string("some"), CW_ARR_SOME),
+				(self.intern_string("find"), CW_ARR_FIND),
+				(self.intern_string("findIndex"), CW_ARR_FIND_INDEX),
+				(self.intern_string("findLast"), CW_ARR_FIND_LAST),
+				(self.intern_string("findLastIndex"), CW_ARR_FIND_LAST_INDEX),
+				(self.intern_string("reduceRight"), CW_ARR_REDUCE_RIGHT),
+				(self.intern_string("lastIndexOf"), CW_ARR_LAST_INDEX_OF),
+				(self.intern_string("fill"), CW_ARR_FILL),
+				(self.intern_string("flat"), CW_ARR_FLAT),
+				(self.intern_string("flatMap"), CW_ARR_FLAT_MAP),
+				(self.intern_string("sort"), CW_ARR_SORT),
+				(self.intern_string("splice"), CW_ARR_SPLICE),
 			];
 			let str_methods: Vec<(u32, u32)> = vec![
 				(self.intern_string("charAt"), CW_STR_CHAR_AT),
@@ -1443,6 +1490,71 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_obj)
 				.i32_const(str_sym_desc as i32)
 				.i32_const((self.compiler_table_base + CW_SYM_PROTO_DESC) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.i32_const(0)
+				.call(self.fn_obj_set_accessor);
+			cb.end();
+			// Populate Map.prototype and Set.prototype with first-class methods + size getter.
+			let map_methods: Vec<(u32, u32)> = vec![
+				(self.intern_string("get"), CW_MAP_GET),
+				(self.intern_string("set"), CW_MAP_SET),
+				(self.intern_string("has"), CW_MAP_HAS),
+				(self.intern_string("delete"), CW_MAP_DELETE),
+				(self.intern_string("clear"), CW_MAP_CLEAR),
+				(self.intern_string("entries"), CW_MAP_ENTRIES),
+				(self.intern_string("keys"), CW_MAP_KEYS),
+				(self.intern_string("values"), CW_MAP_VALUES),
+				(self.intern_string("forEach"), CW_MAP_FOREACH),
+			];
+			let set_methods: Vec<(u32, u32)> = vec![
+				(self.intern_string("add"), CW_SET_ADD),
+				(self.intern_string("has"), CW_SET_HAS),
+				(self.intern_string("delete"), CW_SET_DELETE),
+				(self.intern_string("clear"), CW_SET_CLEAR),
+				(self.intern_string("entries"), CW_SET_ENTRIES),
+				(self.intern_string("keys"), CW_SET_KEYS),
+				(self.intern_string("values"), CW_SET_VALUES),
+				(self.intern_string("forEach"), CW_SET_FOREACH),
+			];
+			let str_size_k = self.intern_string("size");
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_MAP)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			for (k, off) in map_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.local_get(l_obj)
+				.i32_const(str_size_k as i32)
+				.i32_const((self.compiler_table_base + CW_MAP_SIZE) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.i32_const(0)
+				.call(self.fn_obj_set_accessor);
+			cb.end();
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_SET)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			for (k, off) in set_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
+			cb.local_get(l_obj)
+				.i32_const(str_size_k as i32)
+				.i32_const((self.compiler_table_base + CW_SET_SIZE) as i32)
 				.i32_const(0)
 				.call(self.fn_new_closure)
 				.i32_const(0)
@@ -5593,6 +5705,433 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_subs)
 				.call(self.stdlib.fn_str_raw)
 				.box_tag_from_payload(TAG_HI_STR);
+			push_w(self, cb);
+		}
+		// CW_ARR_EVERY
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_every)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_ARR_SOME
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_some)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_ARR_FIND
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_find);
+			push_w(self, cb);
+		}
+		// CW_ARR_FIND_INDEX
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_find_index)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_ARR_FIND_LAST
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_find_last);
+			push_w(self, cb);
+		}
+		// CW_ARR_FIND_LAST_INDEX
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_find_last_index)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_ARR_REDUCE_RIGHT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_GE_U)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_reduce_right);
+			push_w(self, cb);
+		}
+		// CW_ARR_LAST_INDEX_OF
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_GE_U)
+				.call(self.stdlib.fn_arr_last_index_of)
+				.op(OP_F64_CONVERT_I32_S)
+				.op(OP_I64_REINTERPRET_F64);
+			push_w(self, cb);
+		}
+		// CW_ARR_FILL
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.local_get(4)
+				.call(self.stdlib.fn_arr_fill);
+			push_w(self, cb);
+		}
+		// CW_ARR_FLAT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_arr_flat);
+			push_w(self, cb);
+		}
+		// CW_ARR_FLAT_MAP
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_arr_flat_map);
+			push_w(self, cb);
+		}
+		// CW_ARR_SORT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_arr_sort);
+			push_w(self, cb);
+		}
+		// CW_ARR_SPLICE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_ins = cb.add_local(T_I64);
+			let l_ovf = cb.add_local(T_I32);
+			let l_olen = cb.add_local(T_I32);
+			let l_oitems = cb.add_local(T_I32);
+			let l_oi = cb.add_local(T_I32);
+			cb.i32_const(4).call(self.fn_new_arr).local_set(l_ins);
+			for i in 2..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const((i + 1) as i32)
+					.op(OP_I32_GE_U)
+					.if_(T_VOID);
+				cb.local_get(l_ins)
+					.local_get((2 + i) as u32)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.end();
+			}
+			cb.local_get(1)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_tee(l_ovf);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+			cb.local_get(l_ovf).i32_load(12).local_set(l_oitems);
+			cb.i32_const(0).local_set(l_oi);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ins)
+				.local_get(l_oitems)
+				.local_get(l_oi)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(0)
+				.call(self.fn_arr_push)
+				.op(OP_DROP);
+			cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_GE_U)
+				.local_get(l_ins)
+				.call(self.stdlib.fn_arr_splice);
+			push_w(self, cb);
+		}
+		// CW_ARR_UNSHIFT
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_this = cb.add_local(T_I64);
+			let l_ovf = cb.add_local(T_I32);
+			let l_olen = cb.add_local(T_I32);
+			let l_oitems = cb.add_local(T_I32);
+			let l_oi = cb.add_local(T_I32);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_this);
+			cb.local_get(1)
+				.i32_const(MAX_CLOSURE_ARGS as i32)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_tee(l_ovf);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+			cb.local_get(l_ovf).i32_load(12).local_set(l_oitems);
+			cb.local_get(l_olen).local_set(l_oi);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_oi).op(OP_I32_EQZ).br_if(1);
+			cb.local_get(l_oi).i32_const(1).op(OP_I32_SUB).local_set(l_oi);
+			cb.local_get(l_this)
+				.local_get(l_oitems)
+				.local_get(l_oi)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(0)
+				.call(self.stdlib.fn_arr_unshift_one)
+				.op(OP_DROP);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
+			for i in (0..MAX_CLOSURE_ARGS).rev() {
+				cb.local_get(1)
+					.i32_const((i + 1) as i32)
+					.op(OP_I32_GE_U)
+					.if_(T_VOID);
+				cb.local_get(l_this)
+					.local_get((2 + i) as u32)
+					.call(self.stdlib.fn_arr_unshift_one)
+					.op(OP_DROP);
+				cb.end();
+			}
+			cb.local_get(l_this)
+				.i32_const(self.str_length as i32)
+				.call(self.fn_obj_get);
+			push_w(self, cb);
+		}
+		// CW_MAP_GET
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_map_get);
+			push_w(self, cb);
+		}
+		// CW_MAP_SET
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_this = cb.add_local(T_I64);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_tee(l_this)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_map_set)
+				.op(OP_DROP);
+			cb.local_get(l_this);
+			push_w(self, cb);
+		}
+		// CW_MAP_HAS
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_map_has)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_MAP_DELETE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_map_delete)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_MAP_CLEAR
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_map_clear);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_MAP_ENTRIES
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_map_entries_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_MAP_KEYS
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_map_keys_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_MAP_VALUES
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_map_values_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_MAP_FOREACH
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_map_foreach);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_MAP_SIZE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let str_size = self.intern_string("size");
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.i32_const(str_size as i32)
+				.call(self.fn_obj_get);
+			push_w(self, cb);
+		}
+		// CW_SET_ADD
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_set_add);
+			push_w(self, cb);
+		}
+		// CW_SET_HAS
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_set_has)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_SET_DELETE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.call(self.stdlib.fn_set_delete)
+				.box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_SET_CLEAR
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_set_clear);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_SET_ENTRIES
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_set_entries_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_SET_KEYS
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_set_keys_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_SET_VALUES
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.call(self.stdlib.fn_set_values_arr)
+				.call(self.stdlib.fn_new_iter);
+			push_w(self, cb);
+		}
+		// CW_SET_FOREACH
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.stdlib.fn_set_foreach);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_SET_SIZE
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let str_size = self.intern_string("size");
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.i32_const(str_size as i32)
+				.call(self.fn_obj_get);
 			push_w(self, cb);
 		}
 		out
