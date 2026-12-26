@@ -941,6 +941,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	plans: Vec<FunctionPlan>,
 	lex_scopes: Vec<LexScope>,
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
+	for_body_span_to_lex: HashMap<(u32, u32), usize>,
 	cur_collect_lex: Option<usize>,
 	cur_collect_with: Vec<(usize, String)>,
 	fn_bodies_ast: Vec<FnBodyRef<'a>>,
@@ -1093,6 +1094,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			plans: Vec::new(),
 			lex_scopes: Vec::new(),
 			loop_span_to_lex: HashMap::new(),
+			for_body_span_to_lex: HashMap::new(),
 			cur_collect_lex: None,
 			cur_collect_with: Vec::new(),
 			fn_bodies_ast: Vec::new(),
@@ -1892,12 +1894,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let head_shadows_outer = head_names
 					.iter()
 					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
-				if loop_has_fn && (!head_names.is_empty() || !body_names.is_empty()) {
-					let s_id = self.alloc_lex_scope(&head_names, &body_names);
-					self.loop_span_to_lex
-						.insert((f.span.start, f.span.end), s_id);
-					self.cur_collect_lex = Some(s_id);
-				} else if head_shadows_outer && !head_names.is_empty() {
+				let body_shadows_outer = body_names
+					.iter()
+					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
+				if (loop_has_fn || head_shadows_outer) && !head_names.is_empty() {
 					let s_id = self.alloc_lex_scope(&head_names, &[]);
 					self.loop_span_to_lex
 						.insert((f.span.start, f.span.end), s_id);
@@ -1937,7 +1937,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(update) = &f.update {
 					self.collect_expr(update, plan_idx, None);
 				}
+				let head_lex = self.cur_collect_lex;
+				if (loop_has_fn || body_shadows_outer) && !body_names.is_empty() {
+					let b_id = self.alloc_lex_scope(&[], &body_names);
+					self.for_body_span_to_lex
+						.insert((f.span.start, f.span.end), b_id);
+					self.cur_collect_lex = Some(b_id);
+				}
 				self.collect_stmt(&f.body, plan_idx);
+				self.cur_collect_lex = head_lex;
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::ReturnStatement(r) => {
@@ -11938,6 +11946,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Statement::ForStatement(f) => {
 				let loop_lex = self.loop_span_to_lex.get(&(f.span.start, f.span.end)).copied();
+				let body_lex = self
+					.for_body_span_to_lex
+					.get(&(f.span.start, f.span.end))
+					.copied();
 				let prev_lex = ctx.cur_lex_scope;
 				let prev_env = ctx.l_env;
 				let head_slots: Vec<u32> = if let Some(s_id) = loop_lex {
@@ -11989,7 +12001,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					continue_depth: Some(continue_depth),
 					labels: std::mem::take(&mut ctx.pending_labels),
 				});
+				let head_lex_ctx = ctx.cur_lex_scope;
+				let head_env_ctx = ctx.l_env;
+				if let Some(b_id) = body_lex {
+					let b_slots = self.lex_scopes[b_id].slots.len() as i32;
+					let l_body_env = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.local_get(head_env_ctx)
+						.i32_const(b_slots)
+						.call(self.fn_new_env)
+						.local_set(l_body_env);
+					ctx.cur_lex_scope = Some(b_id);
+					ctx.l_env = l_body_env;
+				}
 				self.emit_stmt(&f.body, ctx)?;
+				ctx.cur_lex_scope = head_lex_ctx;
+				ctx.l_env = head_env_ctx;
 				self.emit_check_exc_void(ctx);
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
@@ -17745,58 +17772,75 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.else_();
 				}
 				let key_ptr = self.intern_string(prop_name);
-				let l_fn = ctx.cb.add_local(T_I64);
-				let l_fn_tag = ctx.cb.add_local(T_I32);
-				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
-				ctx.cb
-					.local_get(l_recv)
-					.i32_const(key_ptr as i32)
-					.call(self.fn_obj_get)
-					.local_tee(l_fn)
-					.extract_tag_hi()
-					.local_set(l_fn_tag);
-				ctx.cb
-					.local_get(l_fn_tag)
-					.i32_const(TAG_HI_CLOSURE)
-					.op(OP_I32_EQ)
-					.if_(T_I32);
-				ctx.cb.i32_const(1);
-				ctx.cb.else_();
-				ctx.cb
-					.local_get(l_fn_tag)
-					.i32_const(TAG_HI_OBJ)
-					.op(OP_I32_EQ)
-					.if_(T_I32);
-				ctx.cb
-					.local_get(l_fn)
-					.op(OP_I32_WRAP_I64)
-					.i32_load(0)
-					.i32_const(HEAP_TAG_PROXY)
-					.op(OP_I32_EQ);
-				ctx.cb.else_().i32_const(0).end();
-				ctx.cb.end();
-				ctx.cb.if_(T_I64);
-				ctx.cb.local_get(l_fn).i32_const(argc as i32);
-				for i in 0..MAX_CLOSURE_ARGS {
-					if i < argc {
-						ctx.cb.local_get(arg_locals[i]);
-					} else {
-						ctx.cb.i64_const(VAL_UNDEF);
+				if prop_name == "getTime" {
+					let l_fn = ctx.cb.add_local(T_I64);
+					let l_fn_tag = ctx.cb.add_local(T_I32);
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+					ctx.cb
+						.local_get(l_recv)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_tee(l_fn)
+						.extract_tag_hi()
+						.local_set(l_fn_tag);
+					ctx.cb
+						.local_get(l_fn_tag)
+						.i32_const(TAG_HI_CLOSURE)
+						.op(OP_I32_EQ)
+						.if_(T_I32);
+					ctx.cb.i32_const(1);
+					ctx.cb.else_();
+					ctx.cb
+						.local_get(l_fn_tag)
+						.i32_const(TAG_HI_OBJ)
+						.op(OP_I32_EQ)
+						.if_(T_I32);
+					ctx.cb
+						.local_get(l_fn)
+						.op(OP_I32_WRAP_I64)
+						.i32_load(0)
+						.i32_const(HEAP_TAG_PROXY)
+						.op(OP_I32_EQ);
+					ctx.cb.else_().i32_const(0).end();
+					ctx.cb.end();
+					ctx.cb.if_(T_I64);
+					ctx.cb.local_get(l_fn).i32_const(argc as i32);
+					for i in 0..MAX_CLOSURE_ARGS {
+						if i < argc {
+							ctx.cb.local_get(arg_locals[i]);
+						} else {
+							ctx.cb.i64_const(VAL_UNDEF);
+						}
 					}
+					ctx.cb.call(self.fn_call_closure);
+					ctx.cb.else_();
+					ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+					ctx.cb
+						.i32_const(HDR_EXC_VAL)
+						.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+						.i32_const(self.stdlib.str_err_not_fn as i32)
+						.box_tag_from_payload(TAG_HI_STR)
+						.i64_const(VAL_UNDEF)
+						.call(self.stdlib.fn_new_error)
+						.i64_store(0);
+					ctx.cb.i64_const(VAL_UNDEF);
+					ctx.cb.end();
+				} else {
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+					ctx.cb
+						.local_get(l_recv)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.i32_const(argc as i32);
+					for i in 0..MAX_CLOSURE_ARGS {
+						if i < argc {
+							ctx.cb.local_get(arg_locals[i]);
+						} else {
+							ctx.cb.i64_const(VAL_UNDEF);
+						}
+					}
+					ctx.cb.call(self.fn_call_closure);
 				}
-				ctx.cb.call(self.fn_call_closure);
-				ctx.cb.else_();
-				ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
-				ctx.cb
-					.i32_const(HDR_EXC_VAL)
-					.i32_const(BUILTIN_SLOT_TYPE_ERROR)
-					.i32_const(self.stdlib.str_err_not_fn as i32)
-					.box_tag_from_payload(TAG_HI_STR)
-					.i64_const(VAL_UNDEF)
-					.call(self.stdlib.fn_new_error)
-					.i64_store(0);
-				ctx.cb.i64_const(VAL_UNDEF);
-				ctx.cb.end();
 				ctx.block_depth += 1;
 				self.emit_check_exc_i64(ctx);
 				ctx.block_depth -= 1;

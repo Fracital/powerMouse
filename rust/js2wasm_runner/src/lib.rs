@@ -7418,4 +7418,39 @@ mod tests {
 			vec!["TypeError|777|7500|x\"y&z|a[lt]b|1000|end||#5865f2|1|true|true|a:1,b:2|cdef|abc|x😀|true"]
 		);
 	}
+
+	#[test]
+	fn for_statement_separates_head_and_body_lexical_scopes() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. LaunchDarkly cloneExcluding pattern (confluent.io):
+				// f.init has a closure capturing parameter `e` while f.body declares `const e = n.pop()`.
+				function cloneExcluding(e) {
+					const n = [];
+					const out = [];
+					for (n.push(...Object.keys(e).map(k => ({ k, s: e }))); n.length; ) {
+						const e = n.pop();
+						out.push(e.k + "=" + e.s[e.k]);
+					}
+					return out.sort().join(",");
+				}
+
+				// 2. Per-iteration closure capture in both head (`let i`) and body (`const v`) still works.
+				const fns = [];
+				for (let i = 0; i < 3; i++) {
+					const v = i * 10;
+					fns.push(() => i + ":" + v);
+				}
+				const capRes = fns.map(fn => fn()).join(",");
+
+				console.log(cloneExcluding({ a: 1, b: 2 }) + " | " + capRes);
+				"#,
+				"for_stmt_lex_scope.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["a=1,b=2 | 0:0,1:10,2:20"]);
+	}
 }
