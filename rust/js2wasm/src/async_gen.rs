@@ -1841,7 +1841,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			is_async,
 			is_generator,
 			cfg.temp_count,
-		);
+		)?;
 
 		// 3. Emit step function body (at step_table_idx)
 		let step_body = self.emit_coro_step_fn(plan_idx, &cfg)?;
@@ -1856,7 +1856,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		is_async: bool,
 		is_generator: bool,
 		temp_count: u32,
-	) -> Vec<u8> {
+	) -> Result<Vec<u8>, String> {
 		let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
 		let l_env = cb.add_local(T_I32);
 		let l_this = cb.add_local(T_I64);
@@ -1869,6 +1869,32 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		cb.i32_const(HDR_THIS_VAL)
 			.i64_const(VAL_UNDEF)
 			.i64_store(0);
+		if !self.plans[plan_idx].is_arrow && !self.plans[plan_idx].is_strict {
+			cb.local_get(l_this)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.local_get(l_this)
+				.i64_const(VAL_NULL)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.call(self.fn_global_obj).local_set(l_this);
+			cb.end();
+		}
+
+		// Capture overflow args pointer if this function has > MAX_CLOSURE_ARGS params or rest
+		let needs_ovf = self.plans[plan_idx].params.len() > MAX_CLOSURE_ARGS
+			|| self.plans[plan_idx].rest_param.is_some()
+			|| self.plans[plan_idx].has_complex_params;
+		let l_ovf_ptr: Option<u32> = if needs_ovf {
+			let l_ovf = cb.add_local(T_I32);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_ovf);
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			Some(l_ovf)
+		} else {
+			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
+			None
+		};
 
 		let slot_count = self.plans[plan_idx].slots.len() as i32;
 		let is_top_level = self.plans[plan_idx].is_top_level;
@@ -1900,7 +1926,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let param_slots: Vec<(u32, u32)> = self.plans[plan_idx]
 			.params
 			.iter()
-			.take(MAX_CLOSURE_ARGS)
 			.enumerate()
 			.filter_map(|(i, p)| {
 				self.plans[plan_idx]
@@ -1910,14 +1935,34 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			})
 			.collect();
 		for (i, slot) in param_slots {
-			cb.local_get(1)
-				.i32_const(i as i32)
-				.op(OP_I32_GT_U)
-				.if_(T_VOID);
-			cb.local_get(l_env)
-				.local_get(2 + i)
-				.i64_store(16 + slot * 8);
-			cb.end();
+			if (i as usize) < MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				cb.local_get(l_env)
+					.local_get(2 + i)
+					.i64_store(16 + slot * 8);
+				cb.end();
+			} else if let Some(l_ovf) = l_ovf_ptr {
+				cb.local_get(l_ovf)
+					.i32_const(0)
+					.op(OP_I32_NE)
+					.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.op(OP_I32_AND)
+					.if_(T_VOID);
+				cb.local_get(l_env)
+					.local_get(l_ovf)
+					.box_tag_from_payload(TAG_HI_ARR)
+					.i32_const((i as usize - MAX_CLOSURE_ARGS) as i32)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.i64_store(16 + slot * 8);
+				cb.end();
+			}
 		}
 		if let Some(rest_name) = self.plans[plan_idx].rest_param.clone()
 			&& let Some(&rest_slot) = self.plans[plan_idx].slots.get(&rest_name)
@@ -1937,9 +1982,119 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_DROP);
 				cb.end();
 			}
+			if let Some(l_ovf) = l_ovf_ptr {
+				cb.local_get(l_ovf).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+				let l_olen = cb.add_local(T_I32);
+				let l_oi = cb.add_local(T_I32);
+				cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
+				let ovf_start = start.saturating_sub(MAX_CLOSURE_ARGS) as i32;
+				cb.i32_const(ovf_start).local_set(l_oi);
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_rest)
+					.local_get(l_ovf)
+					.box_tag_from_payload(TAG_HI_ARR)
+					.local_get(l_oi)
+					.op(OP_F64_CONVERT_I32_U)
+					.op(OP_I64_REINTERPRET_F64)
+					.call(self.fn_arr_get)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
+				cb.br(0).end().end();
+				cb.end();
+			}
 			cb.local_get(l_env)
 				.local_get(l_rest)
 				.i64_store(16 + rest_slot * 8);
+		}
+
+		// Bind default and destructured parameters (mirrors compile_function_plan)
+		if self.plans[plan_idx].has_complex_params
+			&& let Some(params) = self.fn_params_ast[plan_idx]
+		{
+			let l_tmp_i32 = cb.add_local(T_I32);
+			let l_tmp_i64_a = cb.add_local(T_I64);
+			let l_tmp_i64_b = cb.add_local(T_I64);
+			let l_tmp_f64 = cb.add_local(T_F64);
+			let mut ctx = EmitCtx {
+				cb,
+				plan_idx,
+				l_env,
+				l_this,
+				l_arena_mark: None,
+				cur_lex_scope: None,
+				with_slots: self.plans[plan_idx].with_slots.clone(),
+				l_tmp_i32,
+				l_tmp_i64_a,
+				l_tmp_i64_b,
+				l_tmp_f64,
+				promoted_locals: HashMap::new(),
+				str_builder_caps: HashMap::new(),
+				inline_params: HashMap::new(),
+				block_depth: 0,
+				loops: Vec::new(),
+				pending_labels: Vec::new(),
+				try_stack: Vec::new(),
+				opt_short_target: None,
+				l_coro_frame: None,
+				coro_exit: None,
+				temp_overrides: HashMap::new(),
+			};
+			let l_arg = ctx.cb.add_local(T_I64);
+			for (i, item) in params.items.iter().enumerate() {
+				if i < MAX_CLOSURE_ARGS {
+					ctx.cb
+						.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.if_(T_I64);
+					ctx.cb.local_get(2 + i as u32);
+					ctx.cb.else_();
+					ctx.cb.i64_const(VAL_UNDEF);
+					ctx.cb.end();
+					ctx.cb.local_set(l_arg);
+				} else if let Some(l_ovf) = l_ovf_ptr {
+					ctx.cb
+						.local_get(l_ovf)
+						.i32_const(0)
+						.op(OP_I32_NE)
+						.local_get(1)
+						.i32_const(i as i32)
+						.op(OP_I32_GT_U)
+						.op(OP_I32_AND)
+						.if_(T_I64);
+					ctx.cb
+						.local_get(l_ovf)
+						.box_tag_from_payload(TAG_HI_ARR)
+						.i32_const((i - MAX_CLOSURE_ARGS) as i32)
+						.op(OP_F64_CONVERT_I32_U)
+						.op(OP_I64_REINTERPRET_F64)
+						.call(self.fn_arr_get);
+					ctx.cb.else_();
+					ctx.cb.i64_const(VAL_UNDEF);
+					ctx.cb.end();
+					ctx.cb.local_set(l_arg);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF).local_set(l_arg);
+				}
+				if let Some(init) = &item.initializer {
+					ctx.cb
+						.local_get(l_arg)
+						.i64_const(VAL_UNDEF)
+						.op(OP_I64_EQ)
+						.if_(T_I64);
+					ctx.block_depth += 1;
+					self.emit_expr(init, &mut ctx)?;
+					ctx.cb.else_();
+					ctx.cb.local_get(l_arg);
+					ctx.block_depth -= 1;
+					ctx.cb.end();
+					ctx.cb.local_set(l_arg);
+				}
+				self.emit_binding_pattern_from_local(&item.pattern, l_arg, &mut ctx)?;
+			}
+			cb = ctx.cb;
 		}
 
 		// Hoist nested FunctionDeclarations
@@ -2059,7 +2214,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.async_gen.fn_async_gen_make_obj);
 		}
 
-		cb.encode_body()
+		Ok(cb.encode_body())
 	}
 
 	fn emit_coro_step_fn(

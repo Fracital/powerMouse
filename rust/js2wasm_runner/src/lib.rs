@@ -7220,4 +7220,39 @@ mod tests {
 			vec!["10,20|2|3|99:3,100:4|a,b|7:8,9"]
 		);
 	}
+
+	#[test]
+	fn async_and_generator_bind_destructured_and_default_params() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// bun.sh / bsky.app / scientificamerican.com: async/gen complex params
+				async function p({ page: f, App: N, routes: M, redirects: O = [42] }) {
+					return `${typeof f}|${typeof N}|${M.length}|${O[0]}`;
+				}
+				const arrowAsync = async ([a, b = 9], { x = 7 } = {}) => `${a},${b},${x}`;
+				function* gen({ a, b = 5 }) {
+					yield a + b;
+				}
+				const ovf = [10, 20]["4294967296"];
+				const badTz = Number.isNaN(new Date("2026-12-25 12:30:00 UXX").getTime());
+				let out = "";
+				p({ page: {}, App: function(){}, routes: [1, 2] }).then(r1 => {
+					arrowAsync([3]).then(r2 => {
+						const g = gen({ a: 4 }).next().value;
+						out = `${r1}::${r2}::${g}::${ovf}::${badTz}`;
+						console.log(out);
+					});
+				});
+				"#,
+				"async_gen_complex_params.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["object|function|2|42::3,9,7::9::undefined::true"]
+		);
+	}
 }

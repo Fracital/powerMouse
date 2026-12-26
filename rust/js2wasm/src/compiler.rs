@@ -5811,6 +5811,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let l_ki = cb.add_local(T_I32);
 				let l_kch = cb.add_local(T_I32);
 				let l_all_dig = cb.add_local(T_I32);
+				let l_idx_u = cb.add_local(T_I64);
 				let l_idx_i = cb.add_local(T_I32);
 				cb.local_get(p_key).i32_load(4).local_tee(l_klen);
 				cb.i32_const(0)
@@ -5837,7 +5838,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_AND)
 					.if_(T_VOID);
 				cb.i32_const(1).local_set(l_all_dig);
-				cb.i32_const(0).local_set(l_idx_i);
+				cb.i64_const(0).local_set(l_idx_u);
 				cb.i32_const(0).local_set(l_ki);
 				cb.block(T_VOID).loop_(T_VOID);
 				cb.local_get(l_ki).local_get(l_klen).op(OP_I32_GE_U).br_if(1);
@@ -5856,23 +5857,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cb.i32_const(0).local_set(l_all_dig);
 				cb.br(2);
 				cb.end();
-				cb.local_get(l_idx_i)
-					.i32_const(10)
-					.op(OP_I32_MUL)
+				cb.local_get(l_idx_u)
+					.i64_const(10)
+					.op(OP_I64_MUL)
 					.local_get(l_kch)
 					.i32_const(b'0' as i32)
 					.op(OP_I32_SUB)
-					.op(OP_I32_ADD)
-					.local_set(l_idx_i);
+					.op(OP_I64_EXTEND_I32_U)
+					.op(OP_I64_ADD)
+					.local_set(l_idx_u);
 				cb.local_get(l_ki).i32_const(1).op(OP_I32_ADD).local_set(l_ki);
 				cb.br(0);
 				cb.end().end();
 				cb.local_get(l_all_dig)
-					.local_get(l_idx_i)
-					.i32_const(0)
-					.op(OP_I32_GE_S)
+					.local_get(l_idx_u)
+					.i64_const(0x7fff_ffff)
+					.op(0x58) // i64.le_u
 					.op(OP_I32_AND)
 					.if_(T_VOID);
+				cb.local_get(l_idx_u)
+					.op(OP_I32_WRAP_I64)
+					.local_set(l_idx_i);
 				cb.local_get(l_idx_i)
 					.local_get(l_ptr)
 					.i32_load(4)
