@@ -7900,4 +7900,80 @@ mod tests {
 		assert_eq!(sess.step_coros(), 0);
 		assert_eq!(sess.next_coro_wait_ms(), None);
 	}
+
+	#[test]
+	fn proxy_get_own_prop_desc_and_named_node_map_repro() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function parseArrayIndex(prop) {
+					if (typeof prop !== 'string' || prop.length === 0) return -1;
+					const n = Number(prop);
+					if (Number.isInteger(n) && n >= 0 && String(n) === prop) return n;
+					return -1;
+				}
+				class FakeNamedNodeMap {
+					constructor(list) {
+						this._list = list;
+						return new Proxy(this, {
+							get(target, prop, receiver) {
+								const idx = parseArrayIndex(prop);
+								if (idx >= 0) return target.item(idx) ?? undefined;
+								if (typeof prop === 'string' && !(prop in target)) {
+									const named = target.getNamedItem(prop);
+									if (named !== null) return named;
+								}
+								return Reflect.get(target, prop, receiver);
+							},
+							getOwnPropertyDescriptor(target, prop) {
+								const idx = parseArrayIndex(prop);
+								if (idx >= 0) {
+									const item = target.item(idx);
+									if (item !== null) {
+										return { value: item, writable: false, enumerable: true, configurable: true };
+									}
+								}
+								return Reflect.getOwnPropertyDescriptor(target, prop);
+							}
+						});
+					}
+					get length() { return this._list.length; }
+					item(i) { return i >= 0 && i < this._list.length ? this._list[i] : null; }
+					getNamedItem(name) {
+						for (const a of this._list) if (a.name === name) return a;
+						return null;
+					}
+				}
+				const s = new FakeNamedNodeMap([{ name: 'data-locale', value: 'en' }]);
+				const found = [];
+				for (let i = s.length; i--; ) {
+					if (s[i]) found.push(s[i].name + '=' + s[i].value);
+				}
+				const d0 = Object.getOwnPropertyDescriptor(s, '0');
+				const rd0 = Reflect.getOwnPropertyDescriptor(s, '0');
+				// Proxy without getOwnPropertyDescriptor trap must delegate to target
+				const plainTarget = { x: 42 };
+				const passthrough = new Proxy(plainTarget, {});
+				const dp = Object.getOwnPropertyDescriptor(passthrough, 'x');
+				console.log([
+					s.length,
+					typeof s[0],
+					s[0].name,
+					s[0].value,
+					found.join(','),
+					d0 && d0.value && d0.value.name,
+					rd0 && rd0.enumerable,
+					dp && dp.value
+				].join('|'));
+				"#,
+				"proxy_gopd_nnm.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["1|object|data-locale|en|data-locale=en|data-locale|true|42"]
+		);
+	}
 }
