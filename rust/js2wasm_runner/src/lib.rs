@@ -72,6 +72,33 @@ pub fn run_js(source: &str, script_url: &str) -> Result<RunResult, String> {
 	})
 }
 
+/// Extract a valid `//# sourceURL=` / `//@ sourceURL=` comment line from a JS body.
+/// Only matches standalone comment lines (never string literals like lodash `_.template`),
+/// and rejects empty, overlong (>512), or whitespace/quote/control-bearing values.
+fn extract_source_url(body: &str) -> Option<&str> {
+	for line in body.lines().rev() {
+		let trimmed = line.trim_start_matches([' ', '\t']);
+		let Some(rest) = trimmed
+			.strip_prefix("//# sourceURL=")
+			.or_else(|| trimmed.strip_prefix("//@ sourceURL="))
+		else {
+			continue;
+		};
+		let val = rest.trim();
+		if val.is_empty() || val.len() > 512 {
+			continue;
+		}
+		if val
+			.chars()
+			.any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '`'))
+		{
+			continue;
+		}
+		return Some(val);
+	}
+	None
+}
+
 // ---------------------------------------------------------------------------
 // Process-wide cross-session Cranelift module cache
 // ---------------------------------------------------------------------------
@@ -826,7 +853,7 @@ impl Js2wasmSession {
 	/// Drain the guest Promise microtask FIFO queue. Returns the number of jobs run.
 	/// Wakes any coroutines awaiting a Promise when at least one reaction ran.
 	pub fn drain_promises(&mut self) -> i32 {
-		if self.vmctx.trapped.load(Ordering::Acquire) != 0 {
+		if self.host.oom_poisoned || self.vmctx.trapped.load(Ordering::Acquire) != 0 {
 			return 0;
 		}
 		let Some(drain_ptr) = self.modules.iter().rev().find_map(|m| m.promise_drain_ptr) else {
@@ -858,7 +885,7 @@ impl Js2wasmSession {
 
 	/// Pop the next unhandled rejected Promise reason, formatted as a UTF-8 string.
 	pub fn take_unhandled_rejection(&mut self) -> Option<String> {
-		if self.vmctx.trapped.load(Ordering::Acquire) != 0 {
+		if self.host.oom_poisoned || self.vmctx.trapped.load(Ordering::Acquire) != 0 {
 			return None;
 		}
 		let take_ptr = self
@@ -975,8 +1002,16 @@ impl Js2wasmSession {
 		unsafe { val_fn(&mut *self.vmctx, raw_promise) }
 	}
 
+	/// Return true once linear memory has hit OOM-cap/overflow and the session is halted.
+	pub fn is_oom_poisoned(&self) -> bool {
+		self.host.oom_poisoned
+	}
+
 	/// Return milliseconds until the next sleeping coroutine timer fires, or `None`.
 	pub fn next_coro_wait_ms(&self) -> Option<u64> {
+		if self.host.oom_poisoned {
+			return None;
+		}
 		if self.scheduler.ready_count() > 0 {
 			return Some(0);
 		}
@@ -996,6 +1031,10 @@ impl Js2wasmSession {
 
 	/// Step all currently ready coroutines attached to this session.
 	pub fn step_coros(&mut self) -> usize {
+		if self.host.oom_poisoned {
+			let _ = std::mem::take(&mut self.scheduler);
+			return 0;
+		}
 		let self_ptr: *mut Js2wasmSession = self;
 		let mut sched = std::mem::take(&mut self.scheduler);
 		let steps = sched.run_until_idle_with_session(self_ptr);
@@ -1299,13 +1338,7 @@ impl Js2wasmSession {
 			sess.vmctx.trapped.store(saved_trapped, Ordering::Release);
 		};
 
-		let script_label = body
-			.rsplit_once("//# sourceURL=")
-			.or_else(|| body.rsplit_once("//@ sourceURL="))
-			.and_then(|(_, rest)| rest.lines().next())
-			.map(str::trim)
-			.filter(|s| !s.is_empty())
-			.unwrap_or("new-Function");
+		let script_label = extract_source_url(&body).unwrap_or("new-Function");
 		let (main_ptr, interp_main) = match self.compile_and_link_with_opts(&src, script_label, true) {
 			Ok(p) => p,
 			Err(e) => {
@@ -1431,6 +1464,9 @@ impl Js2wasmSession {
 		name: &str,
 		args_json: &str,
 	) -> Result<String, String> {
+		if self.host.oom_poisoned {
+			return Ok("undefined".to_owned());
+		}
 		self.last_error_utf8.clear();
 		self.host.trap_trace.clear();
 		let Some(&raw_val) = self.host.globals.get(name) else {
@@ -7802,5 +7838,53 @@ mod tests {
 			sess.take_logs(),
 			vec!["true|true|true|true|true|true|true"]
 		);
+	}
+
+	#[test]
+	fn source_url_extraction_ignores_string_literals_and_oom_poison_halts_session() {
+		// 1. Valid trailing sourceURL comment line
+		assert_eq!(
+			extract_source_url("return 1;\n//# sourceURL=https://example.com/app.js\n"),
+			Some("https://example.com/app.js")
+		);
+		assert_eq!(
+			extract_source_url("  //@ sourceURL=chunk-1.js  \r\n"),
+			Some("chunk-1.js")
+		);
+		// 2. Lodash _.template string literal containing "//# sourceURL=" must NOT match
+		let lodash_like = "var source = sourceURL ? '//# sourceURL=' + sourceURL + '\\n' : ''; return source;";
+		assert_eq!(extract_source_url(lodash_like), None);
+		// 3. Overlong (>512) or whitespace/quote-bearing values must be rejected
+		let long_url = format!("//# sourceURL={}", "a".repeat(513));
+		assert_eq!(extract_source_url(&long_url), None);
+		assert_eq!(extract_source_url("//# sourceURL=foo bar.js"), None);
+		assert_eq!(extract_source_url("//# sourceURL=\"quoted.js\""), None);
+
+		// 4. OOM-cap poisons session so subsequent call_global / drain_promises / step_coros halt silently
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				globalThis.__hits = 0;
+				globalThis.__on_tick = function() { globalThis.__hits++; return globalThis.__hits; };
+				"#,
+				"oom_poison_test.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.call_global("__on_tick", "[]").unwrap(), "1");
+		assert!(!sess.is_oom_poisoned());
+		// Trigger rt_memory_grow past mem_max_pages directly
+		let max_pages = sess.vmctx.mem_max_pages;
+		let grown = unsafe {
+			runtime::rt_memory_grow(sess.vmctx_mut_ptr(), (max_pages + 1) as i32)
+		};
+		assert_eq!(grown, -1);
+		assert!(sess.is_oom_poisoned());
+		// Further calls / pumps must halt immediately without running guest JS
+		assert_eq!(sess.call_global("__on_tick", "[]").unwrap(), "undefined");
+		assert_eq!(sess.drain_promises(), 0);
+		assert_eq!(sess.step_coros(), 0);
+		assert_eq!(sess.next_coro_wait_ms(), None);
 	}
 }

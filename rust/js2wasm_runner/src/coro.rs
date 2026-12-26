@@ -1111,6 +1111,9 @@ unsafe fn run_js_on_session_coro(
 	src: &str,
 	url: &str,
 ) -> Result<String, String> {
+	if unsafe { (*sess).is_oom_poisoned() } {
+		return Ok(String::new());
+	}
 	let main_ptr = unsafe { (*sess).compile_and_link(src, url)? };
 	let vmctx_ptr = unsafe { (*sess).vmctx_mut_ptr() };
 	unsafe {

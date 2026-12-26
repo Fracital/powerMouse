@@ -220,6 +220,9 @@ pub struct HostState {
 	pub trap_trace: Vec<(&'static str, u32, u32)>,
 	/// Bitmask of logged linear-memory growth milestones / OOM diagnostics.
 	pub mem_warn_mask: u8,
+	/// Set once linear memory hits `OOM-cap`/`OOM-ovf` so dead sessions stop
+	/// pumping further coroutine / timer / fetch / promise turns.
+	pub oom_poisoned: bool,
 }
 
 impl HostState {
@@ -246,6 +249,7 @@ impl HostState {
 			lazy_jit_skips: 0,
 			trap_trace: Vec::new(),
 			mem_warn_mask: 0,
+			oom_poisoned: false,
 		}
 	}
 
@@ -1122,6 +1126,9 @@ unsafe fn log_mem_event(
 	max_pages: u32,
 ) {
 	let host = unsafe { &mut *(*vmctx).host };
+	if bit == 0x08 {
+		host.oom_poisoned = true;
+	}
 	if (host.mem_warn_mask & bit) != 0 {
 		return;
 	}
