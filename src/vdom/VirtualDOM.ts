@@ -2918,9 +2918,7 @@ export class VirtualTokenList implements Iterable<string> {
 		for (const token of tokens) {
 			const str = String(token);
 			if (!str || /\s/.test(str)) {
-				throw new Error(
-					`InvalidCharacterError: invalid class token '${str}'`,
-				);
+				throw new Error(`InvalidCharacterError: invalid class token '${str}'`);
 			}
 			if (!current.includes(str)) {
 				current.push(str);
@@ -4277,14 +4275,12 @@ function isValidAttrName(name: string): boolean {
 	const len = name.length;
 	if (len === 0) return false;
 	const c0 = name.charCodeAt(0);
-	if (
-		!(
-			(c0 >= 97 && c0 <= 122) ||
-			(c0 >= 65 && c0 <= 90) ||
-			c0 === 95 ||
-			c0 === 58
-		)
-	) {
+	if (!(
+		(c0 >= 97 && c0 <= 122) ||
+		(c0 >= 65 && c0 <= 90) ||
+		c0 === 95 ||
+		c0 === 58
+	)) {
 		return c0 >= 0x80 && XML_ATTR_NAME_RE.test(name);
 	}
 	for (let i = 1; i < len; i++) {
@@ -7922,7 +7918,9 @@ export class VirtualDocument extends VirtualNode {
 				(srRecreate || node._vdomShadowRoot.adoptedStyleSheets.length > 0) &&
 				!this.disposed
 			) {
-				docReconnectHooks.get(this)?.onShadowSheetReconnect?.(node._vdomShadowRoot);
+				docReconnectHooks
+					.get(this)
+					?.onShadowSheetReconnect?.(node._vdomShadowRoot);
 			}
 		}
 	}
@@ -8830,112 +8828,92 @@ function decodeCodePoint(cp: number): string {
 
 /**
  * Single-pass O(N) HTML entity decoder. Avoids `String.prototype.replace`
- * with a global regex + callback, which triggers quadratic bump-heap
- * concatenation inside js2wasm on large entity-heavy attributes (e.g.
- * huggingface.co/papers/trending SvelteKit `data-props` JSON).
+ * with a global regex + callback (quadratic bump-heap concat in js2wasm)
+ * and avoids backward `slice()` indices into `text` (which reset js2wasm's
+ * forward-only UTF-8 cursor to byte 0 on non-ASCII attributes).
  */
 function decodeEntities(text: string): string {
-	const len = text.length;
-	let amp = text.indexOf('&');
-	if (amp < 0 || text.indexOf(';', amp + 1) < 0) return text;
-	let parts: string[] | null = null;
-	let last = 0;
-	while (amp >= 0 && amp + 2 < len) {
-		const c1 = text.charCodeAt(amp + 1);
-		let i = amp + 1;
+	const firstAmp = text.indexOf('&');
+	if (firstAmp < 0 || text.indexOf(';', firstAmp + 1) < 0) return text;
+	const segments = text.split('&');
+	let out: string[] | null = null;
+	for (let k = 1; k < segments.length; k++) {
+		const seg = segments[k];
+		const segLen = seg.length;
+		let i = 0;
 		let decoded: string | null = null;
-		let nextAmp = -1;
-		if (c1 === 35 /* # */) {
-			const c2 = text.charCodeAt(amp + 2);
-			if (c2 === 120 /* x */ || c2 === 88 /* X */) {
-				i = amp + 3;
-				if (i < len) {
-					while (i < len) {
-						const ch = text.charCodeAt(i);
+		if (segLen >= 2) {
+			const c0 = seg.charCodeAt(0);
+			if (c0 === 35 /* # */) {
+				const c1 = seg.charCodeAt(1);
+				if (c1 === 120 /* x */ || c1 === 88 /* X */) {
+					let cp = 0;
+					i = 2;
+					while (i < segLen) {
+						const ch = seg.charCodeAt(i);
 						if (ch === 59 /* ; */) break;
-						if (ch === 38 /* & */) {
-							nextAmp = i;
-							break;
-						}
-						if (
-							!(
-								(ch >= 48 && ch <= 57) ||
-								(ch >= 65 && ch <= 70) ||
-								(ch >= 97 && ch <= 102)
-							)
-						) {
-							break;
-						}
+						let d: number;
+						if (ch >= 48 && ch <= 57) d = ch - 48;
+						else if (ch >= 65 && ch <= 70) d = ch - 55;
+						else if (ch >= 97 && ch <= 102) d = ch - 87;
+						else break;
+						if (cp <= 0x10ffff) cp = cp * 16 + d;
 						i++;
 					}
-					if (i > amp + 3 && i < len && text.charCodeAt(i) === 59) {
-						const cp = Number.parseInt(text.slice(amp + 3, i), 16);
+					if (i > 2 && i < segLen && seg.charCodeAt(i) === 59) {
+						const s = decodeCodePoint(cp);
+						if (s) decoded = s;
+					}
+				} else {
+					let cp = 0;
+					i = 1;
+					while (i < segLen) {
+						const ch = seg.charCodeAt(i);
+						if (ch === 59 /* ; */) break;
+						if (ch < 48 || ch > 57) break;
+						if (cp <= 0x10ffff) cp = cp * 10 + (ch - 48);
+						i++;
+					}
+					if (i > 1 && i < segLen && seg.charCodeAt(i) === 59) {
 						const s = decodeCodePoint(cp);
 						if (s) decoded = s;
 					}
 				}
-			} else {
-				i = amp + 2;
-				while (i < len) {
-					const ch = text.charCodeAt(i);
+			} else if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
+				i = 1;
+				while (i < segLen) {
+					const ch = seg.charCodeAt(i);
 					if (ch === 59 /* ; */) break;
-					if (ch === 38 /* & */) {
-						nextAmp = i;
-						break;
-					}
-					if (ch < 48 || ch > 57) break;
-					i++;
-				}
-				if (i > amp + 2 && i < len && text.charCodeAt(i) === 59) {
-					const cp = Number.parseInt(text.slice(amp + 2, i), 10);
-					const s = decodeCodePoint(cp);
-					if (s) decoded = s;
-				}
-			}
-		} else if ((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122)) {
-			i = amp + 2;
-			while (i < len) {
-				const ch = text.charCodeAt(i);
-				if (ch === 59 /* ; */) break;
-				if (ch === 38 /* & */) {
-					nextAmp = i;
-					break;
-				}
-				if (
-					!(
+					if (!(
 						(ch >= 48 && ch <= 57) ||
 						(ch >= 65 && ch <= 90) ||
 						(ch >= 97 && ch <= 122)
-					)
-				) {
-					break;
+					)) {
+						break;
+					}
+					i++;
 				}
-				i++;
-			}
-			if (i < len && text.charCodeAt(i) === 59) {
-				const named = text.slice(amp + 1, i);
-				if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
-					decoded = NAMED_ENTITIES[named];
+				if (i < segLen && seg.charCodeAt(i) === 59) {
+					const named = seg.slice(0, i);
+					if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
+						decoded = NAMED_ENTITIES[named];
+					}
 				}
 			}
-		} else if (c1 === 38 /* & */) {
-			nextAmp = amp + 1;
 		}
 		if (decoded !== null) {
-			if (parts === null) parts = [];
-			if (amp > last) parts.push(text.slice(last, amp));
-			parts.push(decoded);
-			last = i + 1;
-			amp = text.indexOf('&', last);
-		} else if (nextAmp >= 0) {
-			amp = nextAmp;
-		} else {
-			amp = text.indexOf('&', i > amp + 1 ? i : amp + 1);
+			if (out === null) {
+				out = [segments[0]];
+				for (let j = 1; j < k; j++) out.push('&', segments[j]);
+			}
+			out.push(decoded);
+			if (i + 1 < segLen) out.push(seg.slice(i + 1));
+		} else if (out !== null) {
+			out.push('&', seg);
 		}
 	}
-	if (parts === null) return text;
-	if (last < len) parts.push(text.slice(last));
-	return parts.join('');
+	if (out === null) return text;
+	return out.join('');
 }
 
 const ESCAPE_TEXT_RE = /[&<>]/;
