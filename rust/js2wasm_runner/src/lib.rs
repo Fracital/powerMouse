@@ -7297,4 +7297,49 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|true|true"]);
 	}
+
+	#[test]
+	fn regexp_legacy_static_captures_and_context_properties() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				const before = [RegExp.$1, RegExp.lastMatch, RegExp.input].join(",");
+				const ua = "Mozilla/5.0 Chrome/136.0.0.0 Safari/537.36";
+				ua.match(new RegExp("Chrome.([0-9.]+)", "i"));
+				const chromeVer = parseFloat(RegExp.$1);
+				const fullv = RegExp.$1;
+				const lm = RegExp.lastMatch;
+				const amp = RegExp["$&"];
+				const inp = RegExp.input === ua && RegExp["$_"] === ua;
+				const left = RegExp.leftContext;
+				const right = RegExp.rightContext;
+
+				// Failed match must preserve previous RegExp.$1
+				/NO_SUCH_TOKEN/.test("abc");
+				const afterFail = RegExp.$1;
+
+				// Multiple captures, optional unmatched group, lastParen, and lookahead
+				/(a)(b)?(c)(?=d)/.exec("xxacdyy");
+				const multi = [RegExp.$1, RegExp.$2, RegExp.$3, RegExp.$4, RegExp.lastParen, RegExp["$+"], RegExp["$`"], RegExp["$'"]].join("|");
+
+				// String.prototype.replace and search also update RegExp.$1
+				"foo-42-bar".replace(/-(\d+)-/, "X");
+				const fromReplace = RegExp.$1;
+				"ver=99".search(/=(\d+)/);
+				const fromSearch = RegExp.$1;
+
+				console.log([before, chromeVer, fullv, lm, amp, inp, left, right, afterFail, multi, fromReplace, fromSearch].join(" :: "));
+				"#,
+				"regexp_legacy_statics.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec![
+				",, :: 136 :: 136.0.0.0 :: Chrome/136.0.0.0 :: Chrome/136.0.0.0 :: true :: Mozilla/5.0  ::  Safari/537.36 :: 136.0.0.0 :: a||c||c|c|xx|dyy :: 42 :: 99"
+			]
+		);
+	}
 }

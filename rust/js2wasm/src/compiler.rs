@@ -130,6 +130,7 @@ pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
 pub(crate) const HDR_NEW_FLAG: i32 = 980;
 const HDR_FREE_HEAD_HUGE: i32 = 984;
 pub(crate) const HDR_NEW_TARGET: i32 = 992;
+// 1000..1003: HDR_REGEXP_LAST_MATCH (used by stdlib.rs for legacy RegExp.$1..$9)
 
 // Builtin prototype slots inside HDR_BUILTINS_TABLE (slots 0..=17 are used by stdlib.rs).
 const PROTO_SLOT_OBJECT: i32 = 18;
@@ -6501,6 +6502,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_bslot = cb.add_local(T_I32);
 			let l_bproto = cb.add_local(T_I32);
 			let l_obj_proto_ptr = cb.add_local(T_I32);
+			let l_re_stat = cb.add_local(T_I64);
+			// Legacy static RegExp.$1..$9, input/$_, lastMatch/$&, lastParen/$+, leftContext/$`, rightContext/$'.
+			cb.local_get(p_obj)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.i32_const(HDR_BUILTINS_TABLE)
+				.i32_load(0)
+				.local_tee(l_btbl)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(p_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_get(l_btbl)
+				.i32_load((BUILTIN_SLOT_REGEXP * 4) as u32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_key)
+				.call(self.stdlib.fn_re_get_static)
+				.local_tee(l_re_stat);
+			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_re_stat).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
 			// Lazy .prototype attachment on builtin ctor closures (Object/Array/Number/Map/Set/Promise/RegExp/Date).
 			// Check p_obj's original tag because l_tag was rewritten to TAG_HI_OBJ when offset 12 is non-null.
 			cb.local_get(p_obj)
