@@ -201,6 +201,61 @@ function hashContentFast(input: string): string {
 		.padStart(8, '0')}`;
 }
 
+/**
+ * Zero-allocation O(1)-bounded hash over `a + '\0' + b` for cache keys
+ * where collisions are checked via exact string equality on both parts.
+ */
+function hashContentPairFast(a: string, b: string): string {
+	const aLen = a.length;
+	const bLen = b.length;
+	const len = aLen + 1 + bLen;
+	let h1 = 0x811c9dc5;
+	let h2 = 0x050c5d1f;
+	if (len <= FAST_HASH_THRESHOLD) {
+		for (let i = 0; i < aLen; i++) {
+			const ch = a.charCodeAt(i);
+			h1 ^= ch & 0xff;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= (ch >>> 8) ^ (i & 0xff);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+		h1 = Math.imul(h1 ^ 0, 0x01000193);
+		h2 = Math.imul(h2 ^ (aLen & 0xff), 0x01000193);
+		const bOff = aLen + 1;
+		for (let i = 0; i < bLen; i++) {
+			const ch = b.charCodeAt(i);
+			h1 ^= ch & 0xff;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= (ch >>> 8) ^ ((bOff + i) & 0xff);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+	} else {
+		h1 ^= len;
+		h2 ^= len >>> 16;
+		const maxStart = len - FAST_HASH_WINDOW_LEN;
+		const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
+		for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
+			const start = w === FAST_HASH_WINDOWS - 1 ? maxStart : w * step;
+			const end = start + FAST_HASH_WINDOW_LEN;
+			for (let i = start; i < end; i++) {
+				const ch =
+					i < aLen
+						? a.charCodeAt(i)
+						: i === aLen
+							? 0
+							: b.charCodeAt(i - aLen - 1);
+				h1 ^= ch & 0xff;
+				h1 = Math.imul(h1, 0x01000193);
+				h2 ^= (ch >>> 8) ^ (i & 0xff);
+				h2 = Math.imul(h2, 0x01000193);
+			}
+		}
+	}
+	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+		.toString(16)
+		.padStart(8, '0')}`;
+}
+
 export type StorageEventDispatcher = (
 	key: string | null,
 	oldValue: string | null,
@@ -2066,7 +2121,12 @@ function transformClassicCompartmentScript(
 									else if (ec === 125) d--;
 									if (d > 0) ep++;
 								}
-								const exprSlice = sliceCodeUnitView(src, srcView, exprStart, ep);
+								const exprSlice = sliceCodeUnitView(
+									src,
+									srcView,
+									exprStart,
+									ep,
+								);
 								const innerRewritten = rewriteSloppyThisInSource(exprSlice);
 								if (innerRewritten !== exprSlice) {
 									out.push(
@@ -3144,7 +3204,8 @@ export function createRealmBackend(
 		);
 
 	const COMPARTMENT_FN_CACHE_MAX = 128;
-	const COMPARTMENT_FN_CACHE_MAX_BYTES = 512 * 1024;
+	const COMPARTMENT_FN_CACHE_MAX_BYTES = 256 * 1024;
+	const COMPARTMENT_FN_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 	type PreloweredFnFactory = (
 		env: Record<string, unknown>,
 		normThis: (v: unknown) => unknown,
@@ -3160,8 +3221,10 @@ export function createRealmBackend(
 		readonly sloppy: boolean;
 		readonly strictBody: boolean;
 		readonly needsThisWrapper: boolean;
+		readonly bytes: number;
 	}
 	const compartmentFnCache = new Map<string, CompartmentFnCacheEntry>();
+	let compartmentFnCacheBytes = 0;
 
 	const runCompartmentWithProxy = (
 		code: string,
@@ -3289,7 +3352,7 @@ export function createRealmBackend(
 			const cacheable = totalLen <= COMPARTMENT_FN_CACHE_MAX_BYTES;
 			let cacheKey = '';
 			if (cacheable) {
-				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContentFast(`${params}\0${body}`)}`;
+				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContentPairFast(params, body)}`;
 				const cached = compartmentFnCache.get(cacheKey);
 				if (cached && cached.params === params && cached.body === body) {
 					compartmentFnCache.delete(cacheKey);
@@ -3332,14 +3395,31 @@ export function createRealmBackend(
 				const refsThis = body.includes('this') || params.includes('this');
 				const needsThisWrapper = bodyIsStrict ? refsThis : !sloppy && refsThis;
 				if (cacheable) {
-					if (
-						compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX &&
-						!compartmentFnCache.has(cacheKey)
-					) {
-						const oldest = compartmentFnCache.keys().next().value;
-						if (oldest !== undefined) compartmentFnCache.delete(oldest);
+					const prev = compartmentFnCache.get(cacheKey);
+					if (prev) {
+						compartmentFnCacheBytes = Math.max(
+							0,
+							compartmentFnCacheBytes - prev.bytes,
+						);
+						compartmentFnCache.delete(cacheKey);
 					}
-					compartmentFnCache.delete(cacheKey);
+					while (
+						compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX ||
+						(compartmentFnCache.size > 0 &&
+							compartmentFnCacheBytes + totalLen >
+								COMPARTMENT_FN_CACHE_MAX_TOTAL_BYTES)
+					) {
+						const oldestKey = compartmentFnCache.keys().next().value;
+						if (oldestKey === undefined) break;
+						const oldest = compartmentFnCache.get(oldestKey);
+						compartmentFnCache.delete(oldestKey);
+						if (oldest) {
+							compartmentFnCacheBytes = Math.max(
+								0,
+								compartmentFnCacheBytes - oldest.bytes,
+							);
+						}
+					}
 					compartmentFnCache.set(cacheKey, {
 						params,
 						body,
@@ -3347,7 +3427,9 @@ export function createRealmBackend(
 						sloppy,
 						strictBody: bodyIsStrict,
 						needsThisWrapper,
+						bytes: totalLen,
 					});
+					compartmentFnCacheBytes += totalLen;
 				}
 				const compiled = runWithSanitizer(() =>
 					factory.call(
@@ -3866,6 +3948,7 @@ export function createRealmBackend(
 		dispose() {
 			getCompartmentStackSanitizers().delete(compartmentGlobal);
 			compartmentFnCache.clear();
+			compartmentFnCacheBytes = 0;
 			try {
 				if (Function.prototype.toString !== ORIGINAL_FUNCTION_TO_STRING) {
 					Function.prototype.toString = ORIGINAL_FUNCTION_TO_STRING;
@@ -4411,8 +4494,12 @@ export class StompRealm {
 			prelowered: boolean;
 			reexports?: ParsedReexport[];
 			compiled?: unknown;
+			bytes: number;
 		}
 	>();
+	#compileCacheBytes = 0;
+	static readonly #COMPILE_CACHE_MAX_ENTRY_BYTES = 256 * 1024;
+	static readonly #COMPILE_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 	// L1 direct-string fast-path cache for short scripts (<= 4 KiB): skips
 	// hashContent() and wrapper object allocation on repeat evaluate() calls.
 	readonly #l1EvalCache = new Map<string, unknown>();
@@ -4750,6 +4837,7 @@ export class StompRealm {
 		this.#membrane.dispose();
 		this.environment.dispose();
 		this.#compileCache.clear();
+		this.#compileCacheBytes = 0;
 		this.#l1EvalCache.clear();
 		this.#moduleCache.clear();
 		this.#backend.dispose();
@@ -4786,15 +4874,21 @@ export class StompRealm {
 		reexports?: ParsedReexport[];
 		compiled?: unknown;
 	} {
-		const cacheKey = `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContentFast(sourceText)}`;
-		const cached = this.#compileCache.get(cacheKey);
-		if (
-			cached !== undefined &&
-			cached.sourceText.length === sourceText.length &&
-			cached.sourceText === sourceText
-		) {
-			this.#cacheHits++;
-			return cached;
+		const cacheLookupEligible =
+			sourceText.length <= StompRealm.#COMPILE_CACHE_MAX_ENTRY_BYTES;
+		const cacheKey = cacheLookupEligible
+			? `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContentFast(sourceText)}`
+			: '';
+		if (cacheLookupEligible) {
+			const cached = this.#compileCache.get(cacheKey);
+			if (
+				cached !== undefined &&
+				cached.sourceText.length === sourceText.length &&
+				cached.sourceText === sourceText
+			) {
+				this.#cacheHits++;
+				return cached;
+			}
 		}
 		this.#cacheMisses++;
 
@@ -4816,25 +4910,53 @@ export class StompRealm {
 			}
 		}
 
-		if (this.#compileCache.size >= this.#maxCacheEntries) {
-			const oldest = this.#compileCache.keys().next().value;
-			if (oldest !== undefined) {
-				this.#compileCache.delete(oldest);
-			}
-		}
+		const entryBytes = sourceText.length + prepared.length;
 		const entry: {
 			sourceText: string;
 			code: string;
 			prelowered: boolean;
 			reexports?: ParsedReexport[];
 			compiled?: unknown;
+			bytes: number;
 		} = {
 			sourceText,
 			code: prepared,
 			prelowered,
 			...(reexports ? { reexports } : {}),
+			bytes: entryBytes,
 		};
-		this.#compileCache.set(cacheKey, entry);
+		if (
+			cacheLookupEligible &&
+			entryBytes <= StompRealm.#COMPILE_CACHE_MAX_ENTRY_BYTES
+		) {
+			const prev = this.#compileCache.get(cacheKey);
+			if (prev) {
+				this.#compileCacheBytes = Math.max(
+					0,
+					this.#compileCacheBytes - prev.bytes,
+				);
+				this.#compileCache.delete(cacheKey);
+			}
+			while (
+				this.#compileCache.size >= this.#maxCacheEntries ||
+				(this.#compileCache.size > 0 &&
+					this.#compileCacheBytes + entryBytes >
+						StompRealm.#COMPILE_CACHE_MAX_TOTAL_BYTES)
+			) {
+				const oldestKey = this.#compileCache.keys().next().value;
+				if (oldestKey === undefined) break;
+				const oldest = this.#compileCache.get(oldestKey);
+				this.#compileCache.delete(oldestKey);
+				if (oldest) {
+					this.#compileCacheBytes = Math.max(
+						0,
+						this.#compileCacheBytes - oldest.bytes,
+					);
+				}
+			}
+			this.#compileCache.set(cacheKey, entry);
+			this.#compileCacheBytes += entryBytes;
+		}
 		return entry;
 	}
 
