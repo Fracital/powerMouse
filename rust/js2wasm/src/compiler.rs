@@ -1519,12 +1519,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	fn name_exists_in_outer_scope(&self, plan_idx: usize, name: &str) -> bool {
 		if self.plans[plan_idx].slots.contains_key(name)
 			|| self.resolve_lex_only(self.cur_collect_lex, name).is_some()
+			|| self
+				.resolve_lex_only(self.plans[plan_idx].parent_lex, name)
+				.is_some()
 		{
 			return true;
 		}
 		let mut cur = self.plans[plan_idx].parent;
 		while let Some(p) = cur {
-			if self.plans[p].slots.contains_key(name) {
+			if self.plans[p].slots.contains_key(name)
+				|| self.resolve_lex_only(self.plans[p].parent_lex, name).is_some()
+			{
 				return true;
 			}
 			cur = self.plans[p].parent;
@@ -1704,10 +1709,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Self::collect_loop_lex_names(&fo.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
 				let has_closure = Self::stmt_has_closure(&fo.body);
-				let head_shadows_outer = head_names.iter().any(|n| {
-					self.plans[plan_idx].slots.contains_key(n)
-						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
-				});
+				let head_shadows_outer = head_names
+					.iter()
+					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
 				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
 					self.loop_span_to_lex
@@ -1743,10 +1747,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Self::collect_loop_lex_names(&fi.body, &mut body_names);
 				let prev_lex = self.cur_collect_lex;
 				let has_closure = Self::stmt_has_closure(&fi.body);
-				let head_shadows_outer = head_names.iter().any(|n| {
-					self.plans[plan_idx].slots.contains_key(n)
-						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
-				});
+				let head_shadows_outer = head_names
+					.iter()
+					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
 				if has_closure && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
 					self.loop_span_to_lex
@@ -1865,10 +1868,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				} || f.test.as_ref().is_some_and(Self::expr_has_closure)
 					|| f.update.as_ref().is_some_and(Self::expr_has_closure)
 					|| Self::stmt_has_closure(&f.body);
-				let head_shadows_outer = head_names.iter().any(|n| {
-					self.plans[plan_idx].slots.contains_key(n)
-						|| self.resolve_lex_only(self.cur_collect_lex, n).is_some()
-				});
+				let head_shadows_outer = head_names
+					.iter()
+					.any(|n| self.name_exists_in_outer_scope(plan_idx, n));
 				if loop_has_fn && (!head_names.is_empty() || !body_names.is_empty()) {
 					let s_id = self.alloc_lex_scope(&head_names, &body_names);
 					self.loop_span_to_lex
@@ -6230,6 +6232,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
 			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
 				.i32_const(1)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -6248,6 +6252,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_entry_ptr)
 				.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
 				.i32_const(2)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -6605,6 +6611,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
 			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
 				.i32_const(1)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -6623,6 +6631,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_entry_ptr)
 				.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
 				.i32_const(2)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
@@ -7056,7 +7066,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(4).local_tee(l_flags);
+			cb.i32_load(4).i32_const(3).op(OP_I32_AND).local_tee(l_flags);
 			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_entry_ptr)
 				.i32_load(8)
@@ -7159,7 +7169,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
-			cb.i32_load(4).local_tee(l_flags);
+			cb.i32_load(4).i32_const(3).op(OP_I32_AND).local_tee(l_flags);
 			cb.i32_const(2).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_entry_ptr)
 				.i32_load(8)

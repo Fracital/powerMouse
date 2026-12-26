@@ -906,6 +906,13 @@ impl Js2wasmSession {
 					let entry_off = (entries as usize).saturating_add(i.saturating_mul(16));
 					let Some(k_ptr) = read_u32(entry_off) else { break };
 					let Some(k) = read_str(k_ptr as usize) else { continue };
+					let flags = read_u32(entry_off + 4).unwrap_or(0) & 3;
+					if flags != 0 {
+						if keys.len() < 8 {
+							keys.push(k);
+						}
+						continue;
+					}
 					let val = read_u64(entry_off + 8).unwrap_or(runtime::VAL_UNDEF as u64) as i64;
 					match k.as_str() {
 						"name" => err_name = Some(unsafe { runtime::format_js_val(&*self.vmctx, val) }),
@@ -6852,6 +6859,84 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["2,3|42,1,true,1|3,0-9-3-2,1-2|TypeError|true|true|true|TypeError"]
+		);
+	}
+
+	#[test]
+	fn vercel_figma_for_outer_shadow_proxy_arr_cb_apply_arraylike_and_concat_spread() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r##"
+				// 1. Vercel: named FunctionExpression self_name + for..in let a
+				const walk = (function a(node) {
+					let out = node.v;
+					if (node.c) {
+						for (let a in node.c) {
+							out += ":" + a + "=" + walk(node.c[a]);
+						}
+					}
+					return out;
+				});
+				const walk2 = (function a(node) {
+					let out = node.v;
+					if (node.c) {
+						out += "(" + typeof a + ")";
+						for (let a in node.c) {
+							out += ":" + a;
+						}
+					}
+					return out;
+				});
+				const vRes = walk2({ v: "R", c: { p: { v: "P" } } });
+
+				// 2. Figma Zod: outer module let a + for..of let a
+				let a = { string: "string" };
+				function parseStr(v) {
+					if (typeof v !== a.string) return "BAD:" + a;
+					for (let a of [1, 2]) {
+						if (a < 0) return "NEG";
+					}
+					return "OK";
+				}
+				const fRes = parseStr("hello");
+
+				// 3. Callable Proxy in Array.prototype.map/filter/forEach
+				const pFn = new Proxy(x => x * 2, {});
+				const pPred = new Proxy(x => x > 1, {});
+				let sum = 0;
+				const pEach = new Proxy(x => { sum += x; }, {});
+				const mapped = [1, 2, 3].map(pFn).join(",");
+				const filtered = [1, 2, 3].filter(pPred).join(",");
+				[1, 2, 3].forEach(pEach);
+
+				// 4. OpenStreetMap: Function.prototype.apply on array-like object + [].concat(...arr)
+				const dst = [];
+				const arrayLike = { 0: "head", 1: "body", length: 2 };
+				Array.prototype.push.apply(dst, arrayLike);
+				const spreadConcat = [].concat(...["x", "y"]);
+
+				// 5. MyAnimeList / Vue 2: enumerable: false excluded from Object.keys/entries/values/assign/for..in, kept in getOwnPropertyNames
+				const vObj = { a: 1 };
+				Object.defineProperty(vObj, "__ob__", { value: 42, enumerable: false });
+				const vKeys = Object.keys(vObj).join(",");
+				const vNames = Object.getOwnPropertyNames(vObj).join(",");
+				const vAssigned = Object.assign({}, vObj);
+				const vDesc = Object.getOwnPropertyDescriptor(vObj, "__ob__");
+
+				// 6. BigInt.prototype.toString(16) and Boolean.prototype.toString() (vdomWorker Zy)
+				const biStr = (255n).toString(16);
+				const boolStr = true.toString();
+
+				console.log(`${vRes}|${fRes}|${mapped};${filtered};${sum}|${dst.join(",")}|${spreadConcat.join(",")}|${vKeys};${vNames};${vAssigned.__ob__};${vDesc.enumerable}|${biStr.length > 0 && boolStr === "true"}`);
+				"##,
+				"vercel_figma_osm.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["R(function):p|OK|2,4,6;2,3;6|head,body|x,y|a;a,__ob__;undefined;false|true"]
 		);
 	}
 }
