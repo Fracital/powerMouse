@@ -339,6 +339,54 @@ describe('VirtualCanvasRenderingContext2D rasterization', () => {
 		assert.deepEqual(pixelAt(ctx, 28, 20), [255, 0, 255, 255]);
 	});
 
+	test('Path2D self-addPath terminates and fill/clip avoid cloning under CTM', () => {
+		const self = new VirtualPath2D();
+		self.rect(1, 1, 4, 4);
+		const before = self.getSubpaths().length;
+		self.addPath(self, new VirtualDOMMatrix().translate(10, 0));
+		assert.equal(self.getSubpaths().length, before * 2);
+
+		const canvas = new VirtualHTMLCanvasElement(30, 30);
+		const ctx = canvas.getContext('2d');
+		const origPoints = self.getSubpaths()[0].points.map((pt) => ({ ...pt }));
+
+		// Non-identity CTM fill(path) and clip(path) must transform without calling addPath or mutating path.
+		const origAddPath = VirtualPath2D.prototype.addPath;
+		let addPathCalls = 0;
+		VirtualPath2D.prototype.addPath = function (...args) {
+			addPathCalls++;
+			return origAddPath.apply(this, args);
+		};
+		try {
+			ctx.save();
+			ctx.translate(2, 3);
+			ctx.scale(2, 2);
+			ctx.fillStyle = '#00ff00';
+			ctx.fill(self);
+			// First rect (1..5, 1..5) scaled by 2 and translated by (2, 3) -> (4..12, 5..13).
+			assert.deepEqual(pixelAt(ctx, 6, 7), [0, 255, 0, 255]);
+			assert.deepEqual(pixelAt(ctx, 2, 2), [0, 0, 0, 0]);
+			// Second rect (11..15, 1..5) -> (24..32, 5..13).
+			assert.deepEqual(pixelAt(ctx, 26, 7), [0, 255, 0, 255]);
+
+			ctx.clip(self);
+			ctx.fillStyle = '#ff0000';
+			ctx.fillRect(0, 0, 30, 30);
+			assert.deepEqual(pixelAt(ctx, 6, 7), [255, 0, 0, 255]);
+			assert.deepEqual(pixelAt(ctx, 18, 7), [0, 0, 0, 0]);
+			ctx.restore();
+
+			// Identity CTM fill(path) also avoids addPath.
+			ctx.fillStyle = '#0000ff';
+			ctx.fill(self);
+			assert.deepEqual(pixelAt(ctx, 2, 2), [0, 0, 255, 255]);
+			assert.equal(addPathCalls, 0);
+		} finally {
+			VirtualPath2D.prototype.addPath = origAddPath;
+		}
+		assert.deepEqual(self.getSubpaths()[0].points, origPoints);
+	});
+
 	test('measureText, fillText, strokeText, and linearGradient', () => {
 		const canvas = new VirtualHTMLCanvasElement(60, 24);
 		const ctx = canvas.getContext('2d');

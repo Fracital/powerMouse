@@ -1281,6 +1281,17 @@ function appendEllipsePoints(
 	}
 }
 
+function isIdentity2D(m: ArrayLike<number>): boolean {
+	return (
+		m[0] === 1 &&
+		m[1] === 0 &&
+		m[2] === 0 &&
+		m[3] === 1 &&
+		m[4] === 0 &&
+		m[5] === 0
+	);
+}
+
 export class VirtualPath2D {
 	private _subpaths: Subpath[] = [];
 
@@ -1315,14 +1326,41 @@ export class VirtualPath2D {
 				? transform
 				: new VirtualDOMMatrixReadOnly(transform)
 			: null;
-		for (const sp of path._subpaths) {
-			const pts: Point2D[] = sp.points.map((pt) => {
-				if (!m) return { x: pt.x, y: pt.y };
-				return {
-					x: pt.x * m.a + pt.y * m.c + m.e,
-					y: pt.x * m.b + pt.y * m.d + m.f,
-				};
-			});
+		const isId =
+			!m ||
+			(m.a === 1 &&
+				m.b === 0 &&
+				m.c === 0 &&
+				m.d === 1 &&
+				m.e === 0 &&
+				m.f === 0);
+		// Snapshot length so self-addition (p.addPath(p)) cannot loop forever.
+		const spCount = path._subpaths.length;
+		for (let s = 0; s < spCount; s++) {
+			const sp = path._subpaths[s];
+			const srcPts = sp.points;
+			const ptCount = srcPts.length;
+			const pts = new Array<Point2D>(ptCount);
+			if (isId) {
+				for (let i = 0; i < ptCount; i++) {
+					const pt = srcPts[i];
+					pts[i] = { x: pt.x, y: pt.y };
+				}
+			} else {
+				const a = m.a;
+				const b = m.b;
+				const c = m.c;
+				const d = m.d;
+				const e = m.e;
+				const f = m.f;
+				for (let i = 0; i < ptCount; i++) {
+					const pt = srcPts[i];
+					pts[i] = {
+						x: pt.x * a + pt.y * c + e,
+						y: pt.x * b + pt.y * d + f,
+					};
+				}
+			}
 			this._subpaths.push({ points: pts, closed: sp.closed });
 		}
 	}
@@ -3194,14 +3232,18 @@ export class VirtualCanvasRenderingContext2D {
 		const buf = this.canvas.getPixelBuffer();
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
-		const transformed = new VirtualPath2D();
-		transformed.addPath(p, this._ctmMatrix());
-		this._rasterizeFillSubpaths(transformed.getSubpaths(), 'nonzero', (idx) => {
-			buf[idx] = 0;
-			buf[idx + 1] = 0;
-			buf[idx + 2] = 0;
-			buf[idx + 3] = 0;
-		});
+		this._rasterizeFillSubpaths(
+			p.getSubpaths(),
+			'nonzero',
+			(idx) => {
+				buf[idx] = 0;
+				buf[idx + 1] = 0;
+				buf[idx + 2] = 0;
+				buf[idx + 3] = 0;
+			},
+			false,
+			isIdentity2D(m) ? null : m,
+		);
 	}
 
 	fillRect(x: number, y: number, w: number, h: number): void {
@@ -3295,9 +3337,32 @@ export class VirtualCanvasRenderingContext2D {
 
 	private _resolveSubpaths(path?: VirtualPath2D): Subpath[] {
 		if (!path) return this._path.getSubpaths();
-		const transformed = new VirtualPath2D();
-		transformed.addPath(path, this._ctmMatrix());
-		return transformed.getSubpaths();
+		const srcSubpaths = path.getSubpaths();
+		const m = this._state.matrix;
+		if (isIdentity2D(m)) return srcSubpaths;
+		const a = m[0];
+		const b = m[1];
+		const c = m[2];
+		const d = m[3];
+		const e = m[4];
+		const f = m[5];
+		const spCount = srcSubpaths.length;
+		const out = new Array<Subpath>(spCount);
+		for (let s = 0; s < spCount; s++) {
+			const sp = srcSubpaths[s];
+			const srcPts = sp.points;
+			const ptCount = srcPts.length;
+			const pts = new Array<Point2D>(ptCount);
+			for (let i = 0; i < ptCount; i++) {
+				const pt = srcPts[i];
+				pts[i] = {
+					x: pt.x * a + pt.y * c + e,
+					y: pt.x * b + pt.y * d + f,
+				};
+			}
+			out[s] = { points: pts, closed: sp.closed };
+		}
+		return out;
 	}
 
 	fill(
@@ -3313,16 +3378,24 @@ export class VirtualCanvasRenderingContext2D {
 			rule = 'evenodd';
 		}
 
-		const subpaths = this._resolveSubpaths(path);
-		this._rasterizeFillSubpaths(subpaths, rule, (idx, px, py) => {
-			const c = this._sampleStyle(
-				this._state.fillStyle,
-				this._state.fillColor,
-				px,
-				py,
-			);
-			this._blendPixel(idx, c.r, c.g, c.b, c.a * this._state.globalAlpha);
-		});
+		const subpaths = path ? path.getSubpaths() : this._path.getSubpaths();
+		const transform =
+			path && !isIdentity2D(this._state.matrix) ? this._state.matrix : null;
+		this._rasterizeFillSubpaths(
+			subpaths,
+			rule,
+			(idx, px, py) => {
+				const c = this._sampleStyle(
+					this._state.fillStyle,
+					this._state.fillColor,
+					px,
+					py,
+				);
+				this._blendPixel(idx, c.r, c.g, c.b, c.a * this._state.globalAlpha);
+			},
+			false,
+			transform,
+		);
 	}
 
 	stroke(path?: VirtualPath2D): void {
@@ -3365,7 +3438,9 @@ export class VirtualCanvasRenderingContext2D {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
 		const nextMask = new Uint8Array(w * h);
-		const subpaths = this._resolveSubpaths(path);
+		const subpaths = path ? path.getSubpaths() : this._path.getSubpaths();
+		const transform =
+			path && !isIdentity2D(this._state.matrix) ? this._state.matrix : null;
 		this._rasterizeFillSubpaths(
 			subpaths,
 			rule,
@@ -3373,6 +3448,7 @@ export class VirtualCanvasRenderingContext2D {
 				nextMask[py * w + px] = 1;
 			},
 			true,
+			transform,
 		);
 		if (this._state.clipMask) {
 			const prev = this._state.clipMask;
@@ -3984,6 +4060,7 @@ export class VirtualCanvasRenderingContext2D {
 		rule: VirtualCanvasFillRule,
 		plot: (idx: number, px: number, py: number) => void,
 		ignoreClip = false,
+		transform: Float64Array | null = null,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -3997,6 +4074,13 @@ export class VirtualCanvasRenderingContext2D {
 		let minY = h;
 		let maxY = -1;
 
+		const ma = transform ? transform[0] : 1;
+		const mb = transform ? transform[1] : 0;
+		const mc = transform ? transform[2] : 0;
+		const md = transform ? transform[3] : 1;
+		const me = transform ? transform[4] : 0;
+		const mf = transform ? transform[5] : 0;
+
 		for (let s = 0; s < subpaths.length; s++) {
 			const pts = subpaths[s].points;
 			const len = pts.length;
@@ -4004,12 +4088,16 @@ export class VirtualCanvasRenderingContext2D {
 			for (let i = 0; i < len; i++) {
 				const a = pts[i];
 				const b = pts[(i + 1) % len];
-				if (a.y === b.y) continue;
-				const dir = b.y > a.y ? 1 : -1;
-				const y0 = dir === 1 ? a.y : b.y;
-				const x0 = dir === 1 ? a.x : b.x;
-				const y1 = dir === 1 ? b.y : a.y;
-				const x1 = dir === 1 ? b.x : a.x;
+				const ax = transform ? a.x * ma + a.y * mc + me : a.x;
+				const ay = transform ? a.x * mb + a.y * md + mf : a.y;
+				const bx = transform ? b.x * ma + b.y * mc + me : b.x;
+				const by = transform ? b.x * mb + b.y * md + mf : b.y;
+				if (ay === by) continue;
+				const dir = by > ay ? 1 : -1;
+				const y0 = dir === 1 ? ay : by;
+				const x0 = dir === 1 ? ax : bx;
+				const y1 = dir === 1 ? by : ay;
+				const x1 = dir === 1 ? bx : ax;
 				if (y1 <= 0 || y0 >= h) continue;
 				edgeX0.push(x0);
 				edgeY0.push(y0);
