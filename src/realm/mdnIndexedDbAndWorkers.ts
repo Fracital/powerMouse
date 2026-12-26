@@ -4909,7 +4909,7 @@ export class VirtualWorker extends VirtualEventTarget {
 				);
 
 				this.#deliverToRealm = deliver;
-				realm.evaluate(source);
+				realm.evaluate(`${source}\n;undefined;`);
 				this.#flushPending();
 			})
 			.catch((err) => {
@@ -5781,7 +5781,7 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 					'(portId, serialized) => globalThis.__stomp_sw_api__.deliver(portId, serialized)',
 				) as (portId: number, serialized: string) => void;
 
-				realm.evaluate(source);
+				realm.evaluate(`${source}\n;undefined;`);
 
 				instance.connectHandlers.push((workerPort: VirtualMessagePort) => {
 					const portId = nextPortId++;

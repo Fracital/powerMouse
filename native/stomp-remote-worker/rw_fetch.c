@@ -1785,10 +1785,16 @@ int rw_fetch(rw_session_store *store,
 		}
 		/* Suppress libcurl's Expect: 100-continue unless caller sent Expect. */
 		if (!has_expect) slist = curl_slist_append(slist, "Expect:");
+		int is_empty_body_method =
+		    (!cur_body || cur_body_len == 0) &&
+		    (strcasecmp(cur_method, "POST") == 0 ||
+		     strcasecmp(cur_method, "PUT") == 0 ||
+		     strcasecmp(cur_method, "PATCH") == 0);
 		/* Suppress libcurl's implicit Content-Type: application/x-www-form-urlencoded
 		 * when CURLOPT_POSTFIELDS is used without an explicit caller Content-Type
-		 * (e.g. binary Uint8Array / ArrayBuffer POSTs like AWS WAF mp_verify). */
-		if (!has_content_type && cur_body && cur_body_len > 0) {
+		 * (e.g. binary Uint8Array / ArrayBuffer POSTs like AWS WAF mp_verify, or
+		 * empty POST/PUT/PATCH requests that only need Content-Length: 0). */
+		if (!has_content_type && ((cur_body && cur_body_len > 0) || is_empty_body_method)) {
 			slist = curl_slist_append(slist, "Content-Type:");
 		}
 
@@ -1856,6 +1862,14 @@ int rw_fetch(rw_session_store *store,
 			curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, cur_body);
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)cur_body_len);
+		} else if (is_empty_body_method) {
+			/* Send Content-Length: 0 for bodyless POST/PUT/PATCH (RFC 9110);
+			 * IIS/Bing return 411 Length Required without it. */
+			curl_easy_setopt(curl, CURLOPT_HTTPGET, 0L);
+			curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)0);
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, cur_method);
 		} else if (strcasecmp(cur_method, "HEAD") == 0) {
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, NULL);
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
@@ -2082,7 +2096,12 @@ int rw_fetch_stream(rw_session_store *store,
 	if (!has_accept) slist = rw_append_hdr(slist, "Accept", RW_DEFAULT_ACCEPT_ANY);
 	if (!has_accept_lang) slist = rw_append_hdr(slist, "Accept-Language", RW_DEFAULT_ACCEPT_LANG);
 	if (!has_expect) slist = curl_slist_append(slist, "Expect:");
-	if (!has_content_type && req_body && req_body_len > 0) {
+	int is_empty_body_method =
+	    (!req_body || req_body_len == 0) &&
+	    (strcasecmp(method, "POST") == 0 ||
+	     strcasecmp(method, "PUT") == 0 ||
+	     strcasecmp(method, "PATCH") == 0);
+	if (!has_content_type && ((req_body && req_body_len > 0) || is_empty_body_method)) {
 		slist = curl_slist_append(slist, "Content-Type:");
 	}
 
@@ -2125,6 +2144,10 @@ int rw_fetch_stream(rw_session_store *store,
 	if (req_body && req_body_len > 0) {
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_body);
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req_body_len);
+	} else if (is_empty_body_method) {
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)0);
+		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
 	}
 
 	CURLcode rc = curl_easy_perform(curl);

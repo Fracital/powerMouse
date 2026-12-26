@@ -2169,7 +2169,10 @@ export class ShadowFrame {
 				}
 			},
 		);
-		this.workerReady = false;
+		// Dedicated RemoteWorkerClient sockets never carry stale frames from another
+		// tab (unlike pooled local Web Workers), so match childWorkerReady and do not
+		// drop early WIRE_OP.MUTATIONS frames while waiting for WIRE_OP.READY.
+		this.workerReady = worker instanceof RemoteWorkerClient;
 		const listener = (ev: PoolWorkerMessageEvent) => {
 			const raw = ev.data;
 			if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
