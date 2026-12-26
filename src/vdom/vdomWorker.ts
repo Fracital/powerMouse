@@ -4592,6 +4592,7 @@ export class VdomWorkerRuntime {
 	private executedScripts = new WeakSet<VirtualElement>();
 	private dynamicScripts = new WeakSet<VirtualElement>();
 	private dynamicLinks = new WeakSet<VirtualElement>();
+	private deferredBatchScripts: VirtualElement[] = [];
 	private rawInitialHtml = '';
 	private offloadedFromRemote = false;
 	private offloadedAtMs = 0;
@@ -8697,6 +8698,7 @@ export class VdomWorkerRuntime {
 		this.bindRealmDomBridge();
 
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.doc._onInsertBatchDone = () => this.drainDeferredBatchScripts();
 		this.wireDocumentHostHooks(this.doc);
 		this.doc._onFocusChange = (nodeId, focused) => {
 			if (this.disposed) return;
@@ -8795,6 +8797,7 @@ export class VdomWorkerRuntime {
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
+		this.deferredBatchScripts = [];
 		this.rawInitialHtml = '';
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();
@@ -8884,6 +8887,7 @@ export class VdomWorkerRuntime {
 		this.doc.dispose();
 		this.doc = new VirtualDocument({ url: this.url });
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.doc._onInsertBatchDone = () => this.drainDeferredBatchScripts();
 		this.wireDocumentHostHooks(this.doc);
 		this.doc._onFocusChange = (nodeId, focused) => {
 			if (this.disposed) return;
@@ -12259,6 +12263,22 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private queueOrExecuteDynamicScript(scriptEl: VirtualElement): void {
+		if (this.doc && this.doc._insertBatchDepth > 0) {
+			this.deferredBatchScripts.push(scriptEl);
+			return;
+		}
+		this.maybeExecuteDynamicScript(scriptEl);
+	}
+
+	private drainDeferredBatchScripts(): void {
+		if (this.deferredBatchScripts.length === 0) return;
+		const scripts = this.deferredBatchScripts.splice(0);
+		for (let i = 0; i < scripts.length; i++) {
+			this.maybeExecuteDynamicScript(scripts[i]);
+		}
+	}
+
 	private inspectInsertedNode(parentId: number, childId: number): void {
 		if (!this.doc) return;
 		const parent = this.doc.getNodeById(parentId);
@@ -12268,7 +12288,7 @@ export class VdomWorkerRuntime {
 			if (parent.localName === 'style') {
 				this.syncStyleElement(parent);
 			} else if (!this.isParsingHtml && parent.localName === 'script') {
-				this.maybeExecuteDynamicScript(parent);
+				this.queueOrExecuteDynamicScript(parent);
 			}
 		}
 		if (!child) return;
@@ -12337,7 +12357,7 @@ export class VdomWorkerRuntime {
 				this.syncStyleElement(node);
 			} else if (!this.isParsingHtml) {
 				if (node.localName === 'script') {
-					this.maybeExecuteDynamicScript(node);
+					this.queueOrExecuteDynamicScript(node);
 				} else if (node.localName === 'link') {
 					this.dynamicLinks.add(node);
 					this.maybeLoadStylesheetLink(node, this.loadGeneration);
@@ -12567,6 +12587,7 @@ export class VdomWorkerRuntime {
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.dynamicScripts = new WeakSet<VirtualElement>();
 		this.dynamicLinks = new WeakSet<VirtualElement>();
+		this.deferredBatchScripts = [];
 		this.rawInitialHtml = '';
 		this.executedScriptKeys.clear();
 		this.skipScriptKeys.clear();

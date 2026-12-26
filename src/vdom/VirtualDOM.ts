@@ -2111,23 +2111,31 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				// layout-triggered flushMutations() inside connectedCallback
 				// never sees the node still detached on ViewportHost.
 				const connectQueue: VirtualElement[] = [];
-				for (const child of moving) {
-					doc._prepareSubtreeConnected(child, connectQueue);
-					if (referenceNode) {
-						doc._emitMutation({
-							kind: 'insertBefore',
-							parentId: this.nodeId,
-							childId: child.nodeId,
-							refId: referenceNode.nodeId,
-						});
-					} else {
-						doc._emitMutation({
-							kind: 'append',
-							parentId: this.nodeId,
-							childId: child.nodeId,
-						});
+				doc._insertBatchDepth++;
+				try {
+					for (const child of moving) {
+						doc._prepareSubtreeConnected(child, connectQueue);
+						if (referenceNode) {
+							doc._emitMutation({
+								kind: 'insertBefore',
+								parentId: this.nodeId,
+								childId: child.nodeId,
+								refId: referenceNode.nodeId,
+							});
+						} else {
+							doc._emitMutation({
+								kind: 'append',
+								parentId: this.nodeId,
+								childId: child.nodeId,
+							});
+						}
+						child._hostChildSynced = true;
 					}
-					child._hostChildSynced = true;
+				} finally {
+					doc._insertBatchDepth--;
+					if (doc._insertBatchDepth === 0 && doc._onInsertBatchDone) {
+						doc._onInsertBatchDone();
+					}
 				}
 				doc._runSubtreeConnectedCallbacks(connectQueue);
 			}
@@ -6859,6 +6867,10 @@ export class VirtualDocument extends VirtualNode {
 	_inertTemplateDepth = 0;
 	/** @internal Depth counter > 0 while inside `parseHTMLInto` / `parseHTMLTokensInto`. */
 	_inHtmlParseDepth = 0;
+	/** @internal Depth counter > 0 while emitting attach mutations for a node/fragment insert batch. */
+	_insertBatchDepth = 0;
+	/** @internal Callback invoked once the outermost insert batch finishes emitting attach mutations. */
+	_onInsertBatchDone: (() => void) | null = null;
 	/** @internal Suppresses `createText` mutations (e.g. for inert `<script>` bodies). */
 	_suppressTextMutations = false;
 	private _templateContentsOwnerDoc: VirtualDocument | null = null;
@@ -8119,6 +8131,7 @@ export class VirtualDocument extends VirtualNode {
 		this.customElementHooks = null;
 		this._onElementCreated = null;
 		this._onParsedElementsReady = null;
+		this._onInsertBatchDone = null;
 		this._onInertDocumentCreated = null;
 		if (this._templateContentsOwnerDoc) {
 			this._templateContentsOwnerDoc.dispose();
