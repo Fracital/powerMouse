@@ -7342,4 +7342,80 @@ mod tests {
 			]
 		);
 	}
+
+	#[test]
+	fn method_fastpath_fallback_throws_typeerror_on_non_callable_and_regex_ops_stay_linear() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				// 1. osano.js pattern: calling Date.prototype.getTime() on a number throws TypeError
+				let caught = "";
+				try {
+					(12345).getTime();
+				} catch (e) {
+					caught = e.name;
+				}
+				// Custom object with callable getTime still works
+				const custom = { getTime() { return 777; } };
+				const customRes = custom.getTime();
+
+				// 2. O(N) String.prototype.replace with regex + callback and cached bytecode
+				const re = /&([a-z]+);/g;
+				const big = "x&quot;y&amp;z".repeat(1500);
+				const out1 = big.replace(re, (_, name) => name === "quot" ? '"' : "&");
+				const out2 = "a&lt;b".replace(re, "[$1]");
+
+				// 3. Tight RegExp.prototype.test loop reuses scratch l_caps without breaking RegExp.$1
+				const pre = /^data-purecounter-(.+)$/;
+				let hits = 0;
+				for (let i = 0; i < 2000; i++) {
+					if (pre.test(i % 2 === 0 ? "data-purecounter-end" : "class")) hits++;
+				}
+				const lastCap = RegExp.$1;
+
+				// 4. RegExp.lastParen is empty when highest-numbered group did not participate
+				/(a)(b)?/.exec("a");
+				const lpUnmatched = RegExp.lastParen;
+
+				// 5. Inline fn.bind() sets HEAP_TAG_BOUND_CLOSURE so `new (fn.bind(...))()` unwraps [[BoundTargetFunction]]
+				function C(x) { this.x = x; }
+				C.prototype.tag = 1;
+				const b = new (C.bind(null, '#5865f2'))();
+
+				// 6. Google xjs pattern: Symbol key on Array uses expando, does NOT clobber/read a[0]
+				const sym = Symbol.for("jas");
+				const arr = [1, 2, 3];
+				arr[sym] = 64;
+				const arrOk = arr[0] === 1 && arr[sym] === 64;
+
+				// 7. Kaggle Babel spread pattern: Map.prototype.entries()[Symbol.iterator] returns self
+				const m = new Map([["a", 1], ["b", 2]]);
+				const it = m.entries();
+				const hasSymIter = typeof it[Symbol.iterator] === "function" && it[Symbol.iterator]() === it;
+				const spreadPairs = [...it].map(([k, v]) => `${k}:${v}`).join(",");
+
+				// 8. Backward UTF-8 cursor walk in fn_str_u16_to_byte (non-ASCII + surrogate pair)
+				const s = "é" + "x".repeat(200) + "😀" + "abcdef";
+				const endSlice = s.slice(205, 209);
+				const backSlice1 = s.slice(203, 206);
+				const backSlice2 = s.slice(200, 203);
+
+				// 9. Spread arguments in `new C(...args)` (chroma.js 2.6.0 pattern)
+				class SC { constructor(...a) { this.a = a; } }
+				const sargs = ['#F1F4FA', 2, 3, 4, 5, 6, 7];
+				const sc = new SC(...sargs);
+				const scOk = sc.a.length === 7 && sc.a[0] === '#F1F4FA' && sc.a[6] === 7;
+
+				console.log([caught, customRes, out1.length, out1.slice(0, 5), out2, hits, lastCap, lpUnmatched, b.x, b.tag, arrOk, hasSymIter, spreadPairs, endSlice, backSlice1, backSlice2, scOk].join("|"));
+				"#,
+				"osano_and_linear_regex.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["TypeError|777|7500|x\"y&z|a[lt]b|1000|end||#5865f2|1|true|true|a:1,b:2|cdef|abc|x😀|true"]
+		);
+	}
 }

@@ -3886,19 +3886,64 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_blen)
 				.op(OP_I32_EQ)
 				.op(OP_I32_AND)
-				.i32_const(HDR_CUR_UI)
-				.i32_load(0)
-				.local_get(1)
-				.op(OP_I32_LE_S)
-				.op(OP_I32_AND)
 				.i32_const(HDR_CUR_BI)
 				.i32_load(0)
 				.local_get(l_blen)
 				.op(OP_I32_LE_U)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
+			cb.i32_const(HDR_CUR_UI)
+				.i32_load(0)
+				.local_get(1)
+				.op(OP_I32_LE_S)
+				.if_(T_VOID);
 			cb.i32_const(HDR_CUR_BI).i32_load(0).local_set(l_bi);
 			cb.i32_const(HDR_CUR_UI).i32_load(0).local_set(l_ui);
+			cb.else_();
+			// Walk backward from cursor when closer to cursor than to byte 0.
+			cb.i32_const(HDR_CUR_UI)
+				.i32_load(0)
+				.local_get(1)
+				.op(OP_I32_SUB)
+				.local_get(1)
+				.op(OP_I32_LT_S)
+				.if_(T_VOID);
+			cb.i32_const(HDR_CUR_BI).i32_load(0).local_set(l_bi);
+			cb.i32_const(HDR_CUR_UI).i32_load(0).local_set(l_ui);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_ui).local_get(1).op(OP_I32_LE_S).br_if(1);
+			cb.local_get(l_bi).op(OP_I32_EQZ).br_if(1);
+			// Step back over any UTF-8 continuation bytes (10xxxxxx) to the leading byte.
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_bi).i32_const(1).op(OP_I32_SUB).local_set(l_bi);
+			cb.local_get(0)
+				.local_get(l_bi)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_tee(l_b0);
+			cb.i32_const(0xc0)
+				.op(OP_I32_AND)
+				.i32_const(0x80)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_bi).op(OP_I32_EQZ).br_if(1);
+			cb.br(0);
+			cb.end().end();
+			// 4-byte UTF-8 sequences (11110xxx) occupy 2 UTF-16 code units.
+			cb.local_get(l_b0)
+				.i32_const(0xf8)
+				.op(OP_I32_AND)
+				.i32_const(0xf0)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ui).i32_const(2).op(OP_I32_SUB).local_set(l_ui);
+			cb.else_();
+			cb.local_get(l_ui).i32_const(1).op(OP_I32_SUB).local_set(l_ui);
+			cb.end();
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
 			cb.end();
 
 			cb.block(T_VOID).loop_(T_VOID);
@@ -7779,10 +7824,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_get(el)
 						.i64_store((24 + i * 8) as u32);
 				}
+				let l_bclos = ctx.cb.add_local(T_I64);
 				ctx.cb
 					.i32_const(bound_table_idx as i32)
 					.local_get(l_benv)
-					.call(self.fn_new_closure);
+					.call(self.fn_new_closure)
+					.local_tee(l_bclos)
+					.op(OP_I32_WRAP_I64)
+					.i32_const(HEAP_TAG_BOUND_CLOSURE)
+					.i32_store(0);
+				ctx.cb.local_get(l_bclos);
 			} else {
 				ctx.cb
 					.i32_const(HDR_THIS_VAL)
