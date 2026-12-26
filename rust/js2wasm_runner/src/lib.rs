@@ -6999,4 +6999,29 @@ mod tests {
 		assert_eq!(rc, 0, "err={:?}", sess.take_error());
 		assert_eq!(sess.take_logs(), vec!["true|function|ok"]);
 	}
+
+	#[test]
+	fn new_target_resolves_constructor_on_new_and_undefined_on_plain_call() {
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess
+			.eval(
+				r#"
+				function inner() { return typeof new.target; }
+				function Ctor(x) {
+					if (new.target == null) throw new TypeError("Class constructor cannot be invoked without 'new'");
+					const arrowNt = () => new.target === Ctor;
+					this.ok = new.target === Ctor && arrowNt() && inner() === "undefined";
+					this.x = x;
+				}
+				const inst = new Ctor(7);
+				let plainErr = "none";
+				try { Ctor(8); } catch (e) { plainErr = e.name; }
+				console.log(`${inst.ok}|${inst.x}|${plainErr}`);
+				"#,
+				"new_target.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|7|TypeError"]);
+	}
 }

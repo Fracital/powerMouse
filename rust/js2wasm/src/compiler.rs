@@ -129,6 +129,7 @@ const HDR_OBJ_MATH: i32 = 896;
 pub(crate) const HDR_OVERFLOW_ARGS: i32 = 900;
 pub(crate) const HDR_NEW_FLAG: i32 = 980;
 const HDR_FREE_HEAD_HUGE: i32 = 984;
+pub(crate) const HDR_NEW_TARGET: i32 = 992;
 
 // Builtin prototype slots inside HDR_BUILTINS_TABLE (slots 0..=17 are used by stdlib.rs).
 const PROTO_SLOT_OBJECT: i32 = 18;
@@ -2244,6 +2245,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						}
 						cur = self.plans[p].parent;
 					}
+				}
+			}
+			Expression::NewTarget(_) => {
+				let mut cur = Some(plan_idx);
+				while let Some(p) = cur {
+					if !self.plans[p].is_arrow || self.plans[p].parent.is_none() {
+						self.ensure_slot(p, "\x01new_target");
+						if p != plan_idx {
+							self.plans[p]
+								.captured_by_child
+								.insert("\x01new_target".to_owned());
+						}
+						break;
+					}
+					cur = self.plans[p].parent;
 				}
 			}
 			_ => {}
@@ -10117,6 +10133,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_this)
 				.i64_store(16 + slot * 8);
 		}
+		if !self.plans[plan_idx].is_arrow {
+			if let Some(&slot) = self.plans[plan_idx].slots.get("\x01new_target") {
+				let l_nt = cb.add_local(T_I64);
+				cb.i32_const(HDR_NEW_TARGET).i64_load(0).local_tee(l_nt);
+				cb.op(OP_I64_EQZ).if_(T_VOID);
+				cb.i64_const(VAL_UNDEF).local_set(l_nt);
+				cb.end();
+				cb.local_get(l_env)
+					.local_get(l_nt)
+					.i64_store(16 + slot * 8);
+			}
+			// Always clear HDR_NEW_TARGET on non-arrow entry so nested plain calls see undefined.
+			cb.i32_const(HDR_NEW_TARGET)
+				.i64_const(VAL_UNDEF)
+				.i64_store(0);
+		}
 		if let Some(self_name) = self.plans[plan_idx].self_name.clone()
 			&& let Some(&slot) = self.plans[plan_idx].slots.get(&self_name)
 		{
@@ -12844,7 +12876,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				return Err("SyntaxError: Cannot use 'import.meta' outside a module".to_owned());
 			}
 			Expression::NewTarget(_) => {
-				ctx.cb.i64_const(VAL_UNDEF);
+				if let Some((depth, slot)) = self.resolve_var(ctx.plan_idx, "\x01new_target") {
+					ctx.cb.local_get(ctx.l_env);
+					for _ in 0..depth {
+						ctx.cb.i32_load(4);
+					}
+					ctx.cb.i64_load(16 + slot * 8);
+				} else {
+					ctx.cb.i64_const(VAL_UNDEF);
+				}
 				Ok(ExprRepr::BoxedI64)
 			}
 			Expression::ImportExpression(imp) => {
@@ -15754,16 +15794,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			None
 		};
 		let l_prev_new_flag = ctx.cb.add_local(T_I32);
+		let l_prev_new_target = ctx.cb.add_local(T_I64);
 		ctx.cb
 			.i32_const(HDR_NEW_FLAG)
 			.i32_load(0)
 			.local_set(l_prev_new_flag);
+		ctx.cb
+			.i32_const(HDR_NEW_TARGET)
+			.i64_load(0)
+			.local_set(l_prev_new_target);
 		ctx.cb
 			.i32_const(HDR_NEW_FLAG)
 			.local_get(l_bhops)
 			.i32_const(0)
 			.op(OP_I32_NE)
 			.i32_store(0);
+		ctx.cb
+			.i32_const(HDR_NEW_TARGET)
+			.local_get(l_callee)
+			.i64_store(0);
 		ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_inst).i64_store(0);
 		ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 		for i in 0..MAX_CLOSURE_ARGS {
@@ -15778,6 +15827,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.i32_const(HDR_NEW_FLAG)
 			.local_get(l_prev_new_flag)
 			.i32_store(0);
+		ctx.cb
+			.i32_const(HDR_NEW_TARGET)
+			.local_get(l_prev_new_target)
+			.i64_store(0);
 		if let Some(l_prev) = l_prev_ovf {
 			ctx.cb.i32_const(HDR_OVERFLOW_ARGS).local_get(l_prev).i32_store(0);
 		}
