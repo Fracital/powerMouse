@@ -2177,7 +2177,7 @@
 				this._closed = true;
 				this._queue.length = 0;
 			}
-			postMessage(data) {
+			postMessage(data, transfer) {
 				if (arguments.length < 1) {
 					throw new TypeError(
 						"Failed to execute 'postMessage' on 'MessagePort': 1 argument required.",
@@ -2186,7 +2186,45 @@
 				if (this._closed || !this._other || this._other._closed) return;
 				const target = this._other;
 				const cloned = g.structuredClone(data);
-				const ev = new g.MessageEvent('message', { data: cloned });
+				const rawTransfer = Array.isArray(transfer)
+					? transfer
+					: transfer !== null &&
+						  typeof transfer === 'object' &&
+						  Array.isArray(transfer.transfer)
+						? transfer.transfer
+						: null;
+				const ports = [];
+				if (rawTransfer) {
+					for (let i = 0; i < rawTransfer.length; i++) {
+						const item = rawTransfer[i];
+						if (
+							item !== null &&
+							typeof item === 'object' &&
+							(item instanceof MessagePort ||
+								(typeof item.postMessage === 'function' &&
+									(typeof item.start === 'function' ||
+										typeof item.close === 'function' ||
+										'onmessage' in item)))
+						) {
+							ports.push(item);
+						}
+					}
+				}
+				let ev;
+				try {
+					ev = new g.MessageEvent('message', { data: cloned, ports });
+				} catch {
+					ev = new g.MessageEvent('message', { data: cloned });
+					try {
+						Object.defineProperty(ev, 'ports', {
+							value: ports,
+							configurable: true,
+							enumerable: true,
+						});
+					} catch {
+						ev.ports = ports;
+					}
+				}
 				if (!target._started) {
 					target._queue.push(ev);
 					return;

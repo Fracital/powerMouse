@@ -338,6 +338,8 @@ export function webGL2OffsetView(
 const WEBGL2_OFFSET_OVERLOADS: ReadonlyArray<
 	readonly [string, number, number, number]
 > = [
+	['bufferData', 1, 3, 4],
+	['bufferSubData', 2, 3, 4],
 	['readPixels', 6, 7, -1],
 	['texImage2D', 8, 9, -1],
 	['texSubImage2D', 8, 9, -1],
@@ -430,6 +432,16 @@ export function installWebGL2OffsetOverloads(proto: object): void {
 }
 
 installWebGL2OffsetOverloads(VirtualWebGL2RenderingContext.prototype);
+
+const hostWebGL2Ctor: unknown = (globalThis as Record<string, unknown>)
+	.HostWebGL2RenderingContext;
+if (
+	typeof hostWebGL2Ctor === 'function' &&
+	hostWebGL2Ctor.prototype &&
+	typeof hostWebGL2Ctor.prototype === 'object'
+) {
+	installWebGL2OffsetOverloads(hostWebGL2Ctor.prototype as object);
+}
 
 // The worker's own WebGL context classes, taken before any guest global
 // replaces them: a context made on a native OffscreenCanvas is one of these.

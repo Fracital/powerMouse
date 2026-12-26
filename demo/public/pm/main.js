@@ -6953,16 +6953,65 @@ function getWispTransport() {
 }
 
 function headerOf(res, nameLower) {
-	const h = res?.headers;
-	if (!h) return null;
-	if (Array.isArray(h)) {
-		for (let i = 0; i < h.length; i++) {
-			if (String(h[i][0]).toLowerCase() === nameLower) return h[i][1];
+	const lookup = (h) => {
+		if (!h) return null;
+		if (typeof h.get === 'function') {
+			const v = h.get(nameLower);
+			return Array.isArray(v) ? v[0] : v;
+		}
+		if (Array.isArray(h)) {
+			for (let i = 0; i < h.length; i++) {
+				if (String(h[i][0]).toLowerCase() === nameLower) {
+					const v = h[i][1];
+					return Array.isArray(v) ? v[0] : v;
+				}
+			}
+			return null;
+		}
+		for (const k of Object.keys(h)) {
+			if (k.toLowerCase() === nameLower) {
+				const v = h[k];
+				return Array.isArray(v) ? v[0] : v;
+			}
 		}
 		return null;
+	};
+	return lookup(res?.headers) || lookup(res?.rawHeaders) || null;
+}
+
+function sniffImageMime(bytes) {
+	if (!bytes || bytes.length < 4) return null;
+	if (
+		bytes[0] === 0x89 &&
+		bytes[1] === 0x50 &&
+		bytes[2] === 0x4e &&
+		bytes[3] === 0x47
+	) {
+		return 'image/png';
 	}
-	for (const k of Object.keys(h)) {
-		if (k.toLowerCase() === nameLower) return h[k];
+	if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+		return 'image/jpeg';
+	}
+	if (
+		bytes[0] === 0x47 &&
+		bytes[1] === 0x49 &&
+		bytes[2] === 0x46 &&
+		bytes[3] === 0x38
+	) {
+		return 'image/gif';
+	}
+	if (
+		bytes.length >= 12 &&
+		bytes[0] === 0x52 &&
+		bytes[1] === 0x49 &&
+		bytes[2] === 0x46 &&
+		bytes[3] === 0x46 &&
+		bytes[8] === 0x57 &&
+		bytes[9] === 0x45 &&
+		bytes[10] === 0x42 &&
+		bytes[11] === 0x50
+	) {
+		return 'image/webp';
 	}
 	return null;
 }
@@ -7036,10 +7085,21 @@ function loadWispAvatar(avatarUrl) {
 	}
 	const task = wispFetchBytes(avatarUrl, { accept: 'image/*' })
 		.then((res) => {
-			if (!res || !/^image\//i.test(res.type)) return null;
-			return URL.createObjectURL(new Blob([res.bytes], { type: res.type }));
+			if (!res || !res.bytes?.byteLength) return null;
+			const mime =
+				res.type && /^image\//i.test(res.type)
+					? res.type
+					: sniffImageMime(res.bytes);
+			if (!mime) return null;
+			return URL.createObjectURL(new Blob([res.bytes], { type: mime }));
 		})
-		.catch(() => null);
+		.catch(() => null)
+		.then((url) => {
+			if (!url && wispAvatarCache.get(avatarUrl) === task) {
+				wispAvatarCache.delete(avatarUrl);
+			}
+			return url;
+		});
 	wispAvatarCache.set(avatarUrl, task);
 	while (wispAvatarCache.size > MAX_WISP_AVATARS) {
 		const oldestKey = wispAvatarCache.keys().next().value;
@@ -7221,6 +7281,22 @@ function repoLinks(data) {
 function renderCommits(data) {
 	const list = $('commitList');
 	repoLinks(data);
+	const knownAuthorAvatars = new Map();
+	for (const commit of data.commits) {
+		if (commit.author && commit.avatar && !knownAuthorAvatars.has(commit.author)) {
+			knownAuthorAvatars.set(commit.author, commit.avatar);
+		}
+	}
+	for (const el of list.children) {
+		const img = el.querySelector('img.commitAvatar');
+		const meta = el.querySelector('.commitMeta');
+		if (img && img.src && meta) {
+			const name = meta.firstChild?.nodeValue?.replace(/,\s*$/, '')?.trim();
+			if (name && !knownAuthorAvatars.has(name)) {
+				knownAuthorAvatars.set(name, img.getAttribute('src') || img.src);
+			}
+		}
+	}
 	const shown = new Map(
 		[...list.children].map((item) => [item.dataset.sha, item]),
 	);
@@ -7228,7 +7304,11 @@ function renderCommits(data) {
 	if (!live) {
 		const fragment = document.createDocumentFragment();
 		for (const commit of data.commits) {
-			const item = commitRow(commit);
+			const rowData =
+				!commit.avatar && knownAuthorAvatars.has(commit.author)
+					? { ...commit, avatar: knownAuthorAvatars.get(commit.author) }
+					: commit;
+			const item = commitRow(rowData);
 			markDeployed(item, commit);
 			fragment.append(item);
 		}
@@ -7237,18 +7317,34 @@ function renderCommits(data) {
 		data.commits.forEach((commit, index) => {
 			let item = shown.get(commit.sha);
 			shown.delete(commit.sha);
+			const fallbackAvatar =
+				commit.avatar || knownAuthorAvatars.get(commit.author) || null;
 			if (!item) {
-				item = commitRow(commit);
+				const rowData =
+					!commit.avatar && fallbackAvatar
+						? { ...commit, avatar: fallbackAvatar }
+						: commit;
+				item = commitRow(rowData);
 				item.classList.add('arrived');
 				item.addEventListener(
 					'animationend',
 					() => item.classList.remove('arrived'),
 					{ once: true },
 				);
-			} else if (commit.avatarUrl) {
+			} else if (commit.avatarUrl || fallbackAvatar) {
 				const placeholder = item.querySelector('span.commitAvatar');
-				if (placeholder)
-					applyWispAvatar(placeholder, commit.avatarUrl, commit.avatar || null);
+				if (placeholder) {
+					if (commit.avatarUrl)
+						applyWispAvatar(placeholder, commit.avatarUrl, fallbackAvatar);
+					else if (fallbackAvatar) {
+						const img = element('img', 'commitAvatar');
+						img.alt = '';
+						img.width = 24;
+						img.height = 24;
+						img.src = fallbackAvatar;
+						placeholder.replaceWith(img);
+					}
+				}
 			}
 			markDeployed(item, commit);
 			if (list.children[index] !== item)

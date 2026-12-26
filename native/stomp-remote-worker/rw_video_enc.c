@@ -945,45 +945,140 @@ cleanup_bufs:
 
 #ifdef RW_HAS_AVCODEC
 
+static void rw_rgba_to_i420_bt709(const uint8_t *rgba,
+                                  uint32_t rgba_stride,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  uint8_t *y_plane,
+                                  uint32_t y_stride,
+                                  uint8_t *u_plane,
+                                  uint32_t u_stride,
+                                  uint8_t *v_plane,
+                                  uint32_t v_stride) {
+	for (uint32_t y = 0; y < height; y++) {
+		const uint8_t *row = rgba + (size_t)y * rgba_stride;
+		uint8_t *ydst = y_plane + (size_t)y * y_stride;
+		for (uint32_t x = 0; x < width; x++) {
+			int r = row[x * 4 + 0];
+			int g = row[x * 4 + 1];
+			int b = row[x * 4 + 2];
+			int luma = ((47 * r + 157 * g + 16 * b + 128) >> 8) + 16;
+			ydst[x] = clamp_u8(luma);
+		}
+	}
+
+	uint32_t half_h = height / 2;
+	uint32_t half_w = width / 2;
+	for (uint32_t y = 0; y < half_h; y++) {
+		const uint8_t *row0 = rgba + (size_t)(y * 2) * rgba_stride;
+		const uint8_t *row1 = rgba + (size_t)(y * 2 + 1) * rgba_stride;
+		uint8_t *udst = u_plane + (size_t)y * u_stride;
+		uint8_t *vdst = v_plane + (size_t)y * v_stride;
+		for (uint32_t x = 0; x < half_w; x++) {
+			uint32_t i0 = (x * 2) * 4;
+			uint32_t i1 = (x * 2 + 1) * 4;
+			int r = (row0[i0 + 0] + row0[i1 + 0] + row1[i0 + 0] + row1[i1 + 0] + 2) >> 2;
+			int g = (row0[i0 + 1] + row0[i1 + 1] + row1[i0 + 1] + row1[i1 + 1] + 2) >> 2;
+			int b = (row0[i0 + 2] + row0[i1 + 2] + row1[i0 + 2] + row1[i1 + 2] + 2) >> 2;
+			int cb = ((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128;
+			int cr = ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128;
+			udst[x] = clamp_u8(cb);
+			vdst[x] = clamp_u8(cr);
+		}
+	}
+}
+
+static enum AVPixelFormat select_avcodec_pix_fmt(const AVCodec *codec) {
+	const enum AVPixelFormat *fmts = NULL;
+	int num_fmts = 0;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
+	if (avcodec_get_supported_config(NULL,
+	                                 codec,
+	                                 AV_CODEC_CONFIG_PIX_FORMAT,
+	                                 0,
+	                                 (const void **)&fmts,
+	                                 &num_fmts) < 0) {
+		fmts = NULL;
+		num_fmts = 0;
+	}
+#else
+	fmts = codec->pix_fmts;
+	if (fmts) {
+		while (fmts[num_fmts] != AV_PIX_FMT_NONE) num_fmts++;
+	}
+#endif
+	bool has_nv12 = false;
+	bool has_yuv420p = false;
+	if (fmts) {
+		for (int i = 0; i < num_fmts; i++) {
+			if (fmts[i] == AV_PIX_FMT_NV12) has_nv12 = true;
+			if (fmts[i] == AV_PIX_FMT_YUV420P) has_yuv420p = true;
+		}
+	}
+	if (has_nv12) return AV_PIX_FMT_NV12;
+	if (has_yuv420p) return AV_PIX_FMT_YUV420P;
+	return AV_PIX_FMT_YUV420P;
+}
+
+static AVCodecContext *avcodec_x264_open_ctx(const rw_video_enc *enc,
+                                             const AVCodec *codec,
+                                             enum AVPixelFormat pix_fmt) {
+	AVCodecContext *ctx = avcodec_alloc_context3(codec);
+	if (!ctx) return NULL;
+
+	ctx->width = (int)enc->width;
+	ctx->height = (int)enc->height;
+	ctx->pix_fmt = pix_fmt;
+	ctx->time_base = (AVRational){1, (int)enc->fps};
+	ctx->framerate = (AVRational){(int)enc->fps, 1};
+	ctx->bit_rate = (int64_t)enc->target_bitrate;
+	ctx->rc_max_rate = (int64_t)enc->target_bitrate;
+	int vbv = (int)(enc->target_bitrate / (enc->fps ? enc->fps : 30));
+	if (vbv < 65536) vbv = 65536;
+	ctx->rc_buffer_size = vbv;
+	ctx->max_b_frames = 0;
+	ctx->gop_size = 0x3fffffff; /* infinite GOP, IDR on demand */
+	ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+	ctx->color_primaries = AVCOL_PRI_BT709;
+	ctx->color_trc = AVCOL_TRC_BT709;
+	ctx->colorspace = AVCOL_SPC_BT709;
+	ctx->color_range = AVCOL_RANGE_MPEG;
+	ctx->thread_count = 2;
+	ctx->thread_type = FF_THREAD_SLICE;
+
+	(void)av_opt_set(ctx->priv_data, "preset", "ultrafast", 0);
+	(void)av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+	(void)av_opt_set(ctx->priv_data, "profile", "baseline", 0);
+	(void)av_opt_set(ctx->priv_data,
+	                 "x264-params",
+	                 "repeat-headers=1:annexb=1:bframes=0:sliced-threads=1",
+	                 0);
+
+	if (avcodec_open2(ctx, codec, NULL) < 0) {
+		avcodec_free_context(&ctx);
+		return NULL;
+	}
+	return ctx;
+}
+
 static int avcodec_x264_init(rw_video_enc *enc) {
 	const AVCodec *codec = avcodec_find_encoder_by_name("libx264");
 	if (!codec) codec = avcodec_find_encoder(AV_CODEC_ID_H264);
 	if (!codec) return -1;
 
-	enc->av_ctx = avcodec_alloc_context3(codec);
+	enum AVPixelFormat pix_fmt = select_avcodec_pix_fmt(codec);
+	enc->av_ctx = avcodec_x264_open_ctx(enc, codec, pix_fmt);
+	if (!enc->av_ctx && pix_fmt != AV_PIX_FMT_YUV420P) {
+		pix_fmt = AV_PIX_FMT_YUV420P;
+		enc->av_ctx = avcodec_x264_open_ctx(enc, codec, pix_fmt);
+	}
 	if (!enc->av_ctx) return -1;
-
-	enc->av_ctx->width = (int)enc->width;
-	enc->av_ctx->height = (int)enc->height;
-	enc->av_ctx->pix_fmt = AV_PIX_FMT_NV12;
-	enc->av_ctx->time_base = (AVRational){1, (int)enc->fps};
-	enc->av_ctx->framerate = (AVRational){(int)enc->fps, 1};
-	enc->av_ctx->bit_rate = (int64_t)enc->target_bitrate;
-	enc->av_ctx->rc_max_rate = (int64_t)enc->target_bitrate;
-	int vbv = (int)(enc->target_bitrate / (enc->fps ? enc->fps : 30));
-	if (vbv < 65536) vbv = 65536;
-	enc->av_ctx->rc_buffer_size = vbv;
-	enc->av_ctx->max_b_frames = 0;
-	enc->av_ctx->gop_size = 0x3fffffff; /* infinite GOP, IDR on demand */
-	enc->av_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-	enc->av_ctx->color_primaries = AVCOL_PRI_BT709;
-	enc->av_ctx->color_trc = AVCOL_TRC_BT709;
-	enc->av_ctx->colorspace = AVCOL_SPC_BT709;
-	enc->av_ctx->color_range = AVCOL_RANGE_MPEG;
-	enc->av_ctx->thread_count = 1;
-
-	(void)av_opt_set(enc->av_ctx->priv_data, "preset", "ultrafast", 0);
-	(void)av_opt_set(enc->av_ctx->priv_data, "tune", "zerolatency", 0);
-	(void)av_opt_set(enc->av_ctx->priv_data, "profile", "baseline", 0);
-	(void)av_opt_set(enc->av_ctx->priv_data, "x264-params", "repeat-headers=1:annexb=1:bframes=0", 0);
-
-	if (avcodec_open2(enc->av_ctx, codec, NULL) < 0) goto fail;
 
 	enc->av_frame = av_frame_alloc();
 	enc->av_pkt = av_packet_alloc();
 	if (!enc->av_frame || !enc->av_pkt) goto fail;
 
-	enc->av_frame->format = AV_PIX_FMT_NV12;
+	enc->av_frame->format = pix_fmt;
 	enc->av_frame->width = (int)enc->width;
 	enc->av_frame->height = (int)enc->height;
 	if (av_frame_get_buffer(enc->av_frame, 32) < 0) goto fail;
@@ -1006,14 +1101,27 @@ static int avcodec_x264_encode_rgba(rw_video_enc *enc,
                                     size_t *out_len,
                                     bool *out_is_keyframe) {
 	if (av_frame_make_writable(enc->av_frame) < 0) return -1;
-	rw_rgba_to_nv12_bt709(rgba,
-	                      stride,
-	                      enc->width,
-	                      enc->height,
-	                      enc->av_frame->data[0],
-	                      (uint32_t)enc->av_frame->linesize[0],
-	                      enc->av_frame->data[1],
-	                      (uint32_t)enc->av_frame->linesize[1]);
+	if (enc->av_frame->format == AV_PIX_FMT_YUV420P) {
+		rw_rgba_to_i420_bt709(rgba,
+		                      stride,
+		                      enc->width,
+		                      enc->height,
+		                      enc->av_frame->data[0],
+		                      (uint32_t)enc->av_frame->linesize[0],
+		                      enc->av_frame->data[1],
+		                      (uint32_t)enc->av_frame->linesize[1],
+		                      enc->av_frame->data[2],
+		                      (uint32_t)enc->av_frame->linesize[2]);
+	} else {
+		rw_rgba_to_nv12_bt709(rgba,
+		                      stride,
+		                      enc->width,
+		                      enc->height,
+		                      enc->av_frame->data[0],
+		                      (uint32_t)enc->av_frame->linesize[0],
+		                      enc->av_frame->data[1],
+		                      (uint32_t)enc->av_frame->linesize[1]);
+	}
 
 	bool is_idr = force_idr || enc->need_idr || enc->frame_num == 0;
 	if (is_idr) enc->need_idr = false;

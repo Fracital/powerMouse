@@ -7118,6 +7118,39 @@ export class VdomWorkerRuntime {
 					}
 					return;
 				}
+				if (
+					this.useWireProtocol &&
+					bitmap &&
+					typeof bitmap === 'object' &&
+					'_rgba' in bitmap
+				) {
+					const hostBitmap = bitmap as unknown as {
+						width: number;
+						height: number;
+						_rgba?: Uint8Array | null;
+						close?: () => void;
+					};
+					const rgba = hostBitmap._rgba;
+					if (
+						rgba instanceof Uint8Array &&
+						rgba.byteLength > 0 &&
+						hostBitmap.width > 0 &&
+						hostBitmap.height > 0
+					) {
+						mediaBridge.sendCanvasFrame?.(
+							nodeId,
+							hostBitmap.width,
+							hostBitmap.height,
+							rgba,
+						);
+					}
+					try {
+						hostBitmap.close?.();
+					} catch {
+						// Ignore closed bitmap errors.
+					}
+					return;
+				}
 				this.flushMutations();
 				this.wireTarget.postMessage(
 					{
