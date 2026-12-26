@@ -8850,21 +8850,133 @@ function decodeCodePoint(cp: number): string {
 	return String.fromCodePoint(cp);
 }
 
+// Legacy HTML5 named character references allowed without a trailing ';'
+// (WHATWG §13.2.5.73). In attribute values they are only decoded when not
+// followed by '=' or an ASCII alphanumeric character.
+const LEGACY_NAMED_ENTITIES: ReadonlySet<string> = new Set([
+	'AElig',
+	'AMP',
+	'Aacute',
+	'Acirc',
+	'Agrave',
+	'Aring',
+	'Atilde',
+	'Auml',
+	'COPY',
+	'Ccedil',
+	'ETH',
+	'Eacute',
+	'Ecirc',
+	'Egrave',
+	'Euml',
+	'GT',
+	'Iacute',
+	'Icirc',
+	'Igrave',
+	'Iuml',
+	'LT',
+	'Ntilde',
+	'Oacute',
+	'Ocirc',
+	'Ograve',
+	'Oslash',
+	'Otilde',
+	'Ouml',
+	'QUOT',
+	'REG',
+	'THORN',
+	'Uacute',
+	'Ucirc',
+	'Ugrave',
+	'Uuml',
+	'Yacute',
+	'aacute',
+	'acirc',
+	'acute',
+	'aelig',
+	'agrave',
+	'amp',
+	'aring',
+	'atilde',
+	'auml',
+	'brvbar',
+	'ccedil',
+	'cedil',
+	'cent',
+	'copy',
+	'curren',
+	'deg',
+	'divide',
+	'eacute',
+	'ecirc',
+	'egrave',
+	'eth',
+	'euml',
+	'frac12',
+	'frac14',
+	'frac34',
+	'gt',
+	'iacute',
+	'icirc',
+	'iexcl',
+	'igrave',
+	'iquest',
+	'iuml',
+	'laquo',
+	'lt',
+	'macr',
+	'micro',
+	'middot',
+	'nbsp',
+	'not',
+	'ntilde',
+	'oacute',
+	'ocirc',
+	'ograve',
+	'ordf',
+	'ordm',
+	'oslash',
+	'otilde',
+	'ouml',
+	'para',
+	'plusmn',
+	'pound',
+	'quot',
+	'raquo',
+	'reg',
+	'sect',
+	'shy',
+	'sup1',
+	'sup2',
+	'sup3',
+	'szlig',
+	'thorn',
+	'times',
+	'uacute',
+	'ucirc',
+	'ugrave',
+	'uml',
+	'uuml',
+	'yacute',
+	'yen',
+	'yuml',
+]);
+
 /**
  * Single-pass O(N) HTML entity decoder. Avoids `String.prototype.replace`
  * with a global regex + callback (quadratic bump-heap concat in js2wasm)
  * and avoids backward `slice()` indices into `text` (which reset js2wasm's
  * forward-only UTF-8 cursor to byte 0 on non-ASCII attributes).
  */
-function decodeEntities(text: string): string {
-	const firstAmp = text.indexOf('&');
-	if (firstAmp < 0 || text.indexOf(';', firstAmp + 1) < 0) return text;
+function decodeEntities(text: string, isAttr = false): string {
+	if (text.indexOf('&') < 0) return text;
 	const segments = text.split('&');
 	let out: string[] | null = null;
 	for (let k = 1; k < segments.length; k++) {
 		const seg = segments[k];
 		const segLen = seg.length;
-		let i = 0;
+		let i: number;
+		let consumeEnd = 0;
 		let decoded: string | null = null;
 		if (segLen >= 2) {
 			const c0 = seg.charCodeAt(0);
@@ -8886,7 +8998,10 @@ function decodeEntities(text: string): string {
 					}
 					if (i > 2 && i < segLen && seg.charCodeAt(i) === 59) {
 						const s = decodeCodePoint(cp);
-						if (s) decoded = s;
+						if (s) {
+							decoded = s;
+							consumeEnd = i + 1;
+						}
 					}
 				} else {
 					let cp = 0;
@@ -8900,7 +9015,10 @@ function decodeEntities(text: string): string {
 					}
 					if (i > 1 && i < segLen && seg.charCodeAt(i) === 59) {
 						const s = decodeCodePoint(cp);
-						if (s) decoded = s;
+						if (s) {
+							decoded = s;
+							consumeEnd = i + 1;
+						}
 					}
 				}
 			} else if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
@@ -8917,10 +9035,22 @@ function decodeEntities(text: string): string {
 					}
 					i++;
 				}
+				const named = seg.slice(0, i);
 				if (i < segLen && seg.charCodeAt(i) === 59) {
-					const named = seg.slice(0, i);
 					if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
 						decoded = NAMED_ENTITIES[named];
+						consumeEnd = i + 1;
+					}
+				} else if (
+					LEGACY_NAMED_ENTITIES.has(named) &&
+					Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)
+				) {
+					// In attribute values, HTML5 forbids decoding a legacy
+					// semicolon-less entity followed by '=' or [0-9A-Za-z].
+					const nextCh = i < segLen ? seg.charCodeAt(i) : -1;
+					if (!isAttr || nextCh !== 61 /* = */) {
+						decoded = NAMED_ENTITIES[named];
+						consumeEnd = i;
 					}
 				}
 			}
@@ -8931,7 +9061,7 @@ function decodeEntities(text: string): string {
 				for (let j = 1; j < k; j++) out.push('&', segments[j]);
 			}
 			out.push(decoded);
-			if (i + 1 < segLen) out.push(seg.slice(i + 1));
+			if (consumeEnd < segLen) out.push(seg.slice(consumeEnd));
 		} else if (out !== null) {
 			out.push('&', seg);
 		}
@@ -9309,7 +9439,10 @@ function parseHTMLTokensInto(
 				while (tok.nextAttr()) {
 					const attrName = tok.attrKey;
 					if (attrName) {
-						el._setAttributeInternal(attrName, decodeEntities(tok.attrVal));
+						el._setAttributeInternal(
+							attrName,
+							decodeEntities(tok.attrVal, true),
+						);
 					}
 				}
 				// Declarative Shadow DOM: <template shadowrootmode="open|closed">
@@ -9626,10 +9759,10 @@ function parseHTMLInto(
 						const valStart = p;
 						const endQ = html.indexOf(q, p);
 						if (endQ < 0) {
-							attrValue = decodeEntities(html.slice(valStart));
+							attrValue = decodeEntities(html.slice(valStart), true);
 							p = len;
 						} else {
-							attrValue = decodeEntities(html.slice(valStart, endQ));
+							attrValue = decodeEntities(html.slice(valStart, endQ), true);
 							p = endQ + 1;
 						}
 					} else {
@@ -9639,7 +9772,7 @@ function parseHTMLInto(
 							if (isAsciiSpace(vc) || vc === 62) break;
 							p++;
 						}
-						attrValue = decodeEntities(html.slice(valStart, p));
+						attrValue = decodeEntities(html.slice(valStart, p), true);
 					}
 				}
 				el._setAttributeInternal(attrName, attrValue);
