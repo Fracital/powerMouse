@@ -639,7 +639,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.intern_string("toFixed() digits argument must be between 0 and 100");
 		self.stdlib.str_range_radix =
 			self.intern_string("toString() radix argument must be between 2 and 36");
-		self.stdlib.str_now_host = self.intern_string("__rw_now_ms");
+		self.stdlib.str_now_host = self.intern_string("__rw_date_now_ms");
 		self.stdlib.str_tz_host = self.intern_string("__rw_tz_offset_min");
 		self.stdlib.str_now = self.intern_string("now");
 		self.stdlib.str_utc = self.intern_string("UTC");
@@ -16948,7 +16948,7 @@ fn op_trunc_u64(cb: &mut CodeBuilder, dst: u32) {
 /// Wave 2 item 3: Date runtime with Howard Hinnant Gregorian calendar math,
 /// ISO 8601 parsing (date-only=UTC, date-time without offset=local),
 /// 6-digit signed years, Date.UTC 0..99 -> 1900..1999, and host clock/tz hooks
-/// via IMP_GLOBAL_CALL ("__rw_now_ms", "__rw_tz_offset_min").
+/// via IMP_GLOBAL_CALL ("__rw_date_now_ms", "__rw_tz_offset_min").
 /// (MDN: Global_Objects/Date).
 #[inline(never)]
 fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
@@ -16966,7 +16966,7 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 		let l_res = cb.add_local(T_I64);
 		let l_tag = cb.add_local(T_I32);
 		cb.i32_const((c.stdlib.str_now_host + 8) as i32)
-			.i32_const("__rw_now_ms".len() as i32)
+			.i32_const("__rw_date_now_ms".len() as i32)
 			.i64_const(VAL_UNDEF)
 			.i64_const(VAL_UNDEF)
 			.call(IMP_GLOBAL_CALL_IDX)

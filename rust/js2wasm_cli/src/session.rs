@@ -828,7 +828,7 @@ unsafe extern "C" fn cb_global_call(
 	) {
 		return f64::to_bits(v) as i64;
 	}
-	if name == "__rw_now_ms" {
+	if name == "__rw_now_ms" || name == "__rw_date_now_ms" {
 		let ms = std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|d| d.as_secs_f64() * 1000.0)

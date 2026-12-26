@@ -2190,6 +2190,13 @@ pub unsafe extern "C" fn host_global_call(
 				unsafe { alloc_js_str(vmctx, &s) }.unwrap_or(VAL_UNDEF)
 			}
 		}
+		"__rw_date_now_ms" => {
+			let ms = std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.map(|d| d.as_secs_f64() * 1000.0)
+				.unwrap_or(0.0);
+			f64::to_bits(ms) as i64
+		}
 		"__rw_now_ms" => {
 			if let Some(cb) = unsafe { (*(*vmctx).host).bindings.rw_now_ms } {
 				return unsafe { invoke_rw_slot(vmctx, cb, arg0, arg1) };

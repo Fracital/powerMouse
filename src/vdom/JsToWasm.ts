@@ -612,6 +612,9 @@ export function createVirtualDomWasmHost(
 							const num = dv.getFloat64(0, true);
 							return boxJsValToWasm(String(num), boundExports);
 						}
+						if (name === '__rw_date_now_ms') {
+							return boxJsValToWasm(Date.now(), boundExports);
+						}
 						if (name === '__rw_now_ms') {
 							if (typeof globals.__rw_now_ms === 'function') {
 								const res = (globals.__rw_now_ms as () => unknown)();

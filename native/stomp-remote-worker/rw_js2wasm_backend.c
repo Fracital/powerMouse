@@ -2647,6 +2647,20 @@ static int32_t b_rw_now_ms(void *ud,
 	return 0;
 }
 
+static int32_t b_rw_date_now_ms(void *ud,
+                                const uint8_t *a0, size_t a0_len,
+                                const uint8_t *a1, size_t a1_len,
+                                uint8_t **out_json, size_t *out_len) {
+	(void)ud; (void)a0; (void)a0_len; (void)a1; (void)a1_len;
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	double ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+	char buf[64];
+	int n = snprintf(buf, sizeof(buf), "%.3f", ms);
+	if (n > 0) write_json_out(buf, (size_t)n, out_json, out_len);
+	return 0;
+}
+
 static int32_t b_rw_set_timer(void *ud,
                               const uint8_t *a0, size_t a0_len,
                               const uint8_t *a1, size_t a1_len,
@@ -4253,6 +4267,8 @@ static int32_t b_rw_call_args(void *ud,
 		}
 		rc = run_zlib(decompress, wbits, in.data, in.len, out_json, out_len);
 		rw_buf_free(&in);
+	} else if (name_eq(name_ptr, name_len, "__rw_date_now_ms")) {
+		rc = b_rw_date_now_ms(ud, ARG(0).ptr, ARG(0).len, ARG(1).ptr, ARG(1).len, out_json, out_len);
 	} else if (name_eq(name_ptr, name_len, "__rw_now_ms")) {
 		rc = b_rw_now_ms(ud, ARG(0).ptr, ARG(0).len, ARG(1).ptr, ARG(1).len, out_json, out_len);
 	} else if (name_eq(name_ptr, name_len, "__rw_clear_timer")) {

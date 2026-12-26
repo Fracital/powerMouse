@@ -7255,4 +7255,46 @@ mod tests {
 			vec!["object|function|2|42::3,9,7::9::undefined::true"]
 		);
 	}
+
+	#[test]
+	fn date_now_returns_wall_clock_epoch_even_when_rw_now_ms_is_monotonic() {
+		unsafe extern "C" {
+			fn malloc(size: usize) -> *mut std::ffi::c_void;
+		}
+		unsafe extern "C" fn fake_monotonic_now(
+			_ud: *mut std::ffi::c_void,
+			_a0: *const u8,
+			_a0_len: usize,
+			_a1: *const u8,
+			_a1_len: usize,
+			out_json: *mut *mut u8,
+			out_len: *mut usize,
+		) -> i32 {
+			let s = b"42.5";
+			let buf = unsafe { malloc(s.len()) as *mut u8 };
+			unsafe {
+				std::ptr::copy_nonoverlapping(s.as_ptr(), buf, s.len());
+				*out_json = buf;
+				*out_len = s.len();
+			}
+			0
+		}
+		let mut bindings = Js2wasmHostBindings::default();
+		bindings.rw_now_ms = Some(fake_monotonic_now);
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		sess.set_bindings(bindings);
+		let rc = sess
+			.eval(
+				r#"
+				const perfNow = __rw_now_ms();
+				const wallNow = Date.now();
+				const dNow = new Date().getUTCFullYear();
+				console.log(`${perfNow === 42.5}|${wallNow > 1700000000000}|${dNow >= 2024}`);
+				"#,
+				"date_now_epoch.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(sess.take_logs(), vec!["true|true|true"]);
+	}
 }
