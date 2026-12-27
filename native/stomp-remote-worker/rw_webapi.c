@@ -4,6 +4,9 @@
 #include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -660,6 +663,9 @@ static void *worker_thread_main(void *arg) {
 
 	w->sess = NULL;
 	js2wasm_session_destroy(s);
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
 	return NULL;
 }
 

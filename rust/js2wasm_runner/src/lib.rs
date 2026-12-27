@@ -30,7 +30,7 @@ pub use wasm_engine::{
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use js2wasm::{
@@ -223,13 +223,17 @@ enum FlightState {
 struct ModuleFlight {
 	state: Mutex<FlightState>,
 	cv: Condvar,
+	pinned: AtomicBool,
+	last_used_seq: AtomicU64,
 }
 
 impl ModuleFlight {
-	fn new() -> Self {
+	fn new(pinned: bool) -> Self {
 		Self {
 			state: Mutex::new(FlightState::Compiling),
 			cv: Condvar::new(),
+			pinned: AtomicBool::new(pinned),
+			last_used_seq: AtomicU64::new(MODULE_CACHE_SEQ.fetch_add(1, Ordering::Relaxed)),
 		}
 	}
 }
@@ -285,9 +289,13 @@ impl Drop for FlightGuard {
 	}
 }
 
+const MODULE_CACHE_MAX_ENTRIES: usize = 32;
+const MODULE_CACHE_MAX_SINGLE_SRC_BYTES: usize = 4 * 1024 * 1024;
+
 static MODULE_CACHE: OnceLock<Mutex<HashMap<ModuleCacheKey, Arc<ModuleFlight>>>> = OnceLock::new();
 static MODULE_CACHE_HITS: AtomicUsize = AtomicUsize::new(0);
 static MODULE_CACHE_MISSES: AtomicUsize = AtomicUsize::new(0);
+static MODULE_CACHE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn module_cache() -> &'static Mutex<HashMap<ModuleCacheKey, Arc<ModuleFlight>>> {
 	MODULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -534,6 +542,7 @@ fn get_or_compile_shared(
 	table_base: u32,
 	trap: Option<&AtomicI32>,
 	fast_compile: bool,
+	pin_entry: bool,
 ) -> Result<(Arc<SharedCompiledModule>, bool), String> {
 	let key = ModuleCacheKey {
 		layout_fingerprint: engine_layout_fingerprint(),
@@ -544,10 +553,24 @@ fn get_or_compile_shared(
 		src_hash: fnv1a_64(source.as_bytes()),
 	};
 
+	// Bypass the global cache for oversized bundles so one-off large scripts never
+	// pin megabytes of executable JIT pages in memory.
+	if !pin_entry && source.len() > MODULE_CACHE_MAX_SINGLE_SRC_BYTES {
+		let shared = compile_shared_module(
+			source,
+			script_url,
+			static_data_base,
+			table_base,
+			trap,
+			fast_compile,
+		)?;
+		return Ok((shared, false));
+	}
+
 	// Avoid pinning hundreds of tiny dynamic `new Function` chunks forever in the global cache.
-	if source.len() < 16_384 {
+	if !pin_entry && source.len() < 16_384 {
 		let cur_len = module_cache().lock().map(|m| m.len()).unwrap_or(0);
-		if cur_len >= 64 {
+		if cur_len >= MODULE_CACHE_MAX_ENTRIES {
 			let shared = compile_shared_module(
 				source,
 				script_url,
@@ -572,9 +595,47 @@ fn get_or_compile_shared(
 				.lock()
 				.map_err(|_| "module cache mutex poisoned".to_owned())?;
 			if let Some(existing) = map.get(&key) {
+				if pin_entry {
+					existing.pinned.store(true, Ordering::Relaxed);
+				}
+				existing
+					.last_used_seq
+					.store(MODULE_CACHE_SEQ.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
 				(existing.clone(), false)
 			} else {
-				let f = Arc::new(ModuleFlight::new());
+				// Evict oldest unpinned Ready entries when at capacity so repeated
+				// sessions cannot accumulate anonymous r-xp JIT mappings forever.
+				while map.len() >= MODULE_CACHE_MAX_ENTRIES {
+					let victim = map
+						.iter()
+						.filter(|(_, f)| {
+							!f.pinned.load(Ordering::Relaxed)
+								&& f.state
+									.try_lock()
+									.map(|st| matches!(&*st, FlightState::Ready(_)))
+									.unwrap_or(false)
+						})
+						.min_by_key(|(_, f)| f.last_used_seq.load(Ordering::Relaxed))
+						.map(|(k, _)| k.clone());
+					if let Some(k) = victim {
+						map.remove(&k);
+					} else {
+						break;
+					}
+				}
+				if !pin_entry && map.len() >= MODULE_CACHE_MAX_ENTRIES {
+					drop(map);
+					let shared = compile_shared_module(
+						source,
+						script_url,
+						static_data_base,
+						table_base,
+						trap,
+						fast_compile,
+					)?;
+					return Ok((shared, false));
+				}
+				let f = Arc::new(ModuleFlight::new(pin_entry));
 				map.insert(key.clone(), f.clone());
 				(f, true)
 			}
@@ -623,6 +684,10 @@ fn get_or_compile_shared(
 			match &*st {
 				FlightState::Ready(shared) => {
 					MODULE_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+					flight.last_used_seq.store(
+						MODULE_CACHE_SEQ.fetch_add(1, Ordering::Relaxed),
+						Ordering::Relaxed,
+					);
 					if debug_cache {
 						eprintln!(
 							"[modcache] {} url={} src_len={} hash=0x{:016x} data_base=0x{:x} table_base=0x{:x} layout_fp=0x{:016x}",
@@ -667,7 +732,7 @@ pub fn warm_module_cache(
 	table_base: u32,
 ) -> Result<bool, String> {
 	let (_, was_hit) =
-		get_or_compile_shared(source, script_url, static_data_base, table_base, None, false)?;
+		get_or_compile_shared(source, script_url, static_data_base, table_base, None, false, true)?;
 	Ok(!was_hit)
 }
 
@@ -1192,6 +1257,7 @@ impl Js2wasmSession {
 			table_base,
 			Some(&self.vmctx.trapped),
 			fast_compile,
+			false,
 		)
 		.map_err(|e| {
 			if e == COMPILE_TERMINATED_MSG {
@@ -3383,6 +3449,39 @@ mod tests {
 			"[cache proof] first session compile={first_ms:.2} ms, cached session link={second_ms:.2} ms (state isolated: s1=42, s2=10, layout_fp=0x{:016x})",
 			engine_layout_fingerprint()
 		);
+	}
+
+	#[test]
+	fn module_cache_evicts_oldest_unpinned_and_preserves_pinned() {
+		clear_module_cache();
+		let pinned_src = format!(
+			"function pinnedFn() {{ return 7; }}\n// {}\n",
+			"p".repeat(17_000)
+		);
+		let pinned_url = "pinned_bootstrap_evict_test.js";
+		assert!(warm_module_cache(&pinned_src, pinned_url, STATIC_DATA_START, 0).unwrap());
+
+		for i in 0..(MODULE_CACHE_MAX_ENTRIES + 8) {
+			let src = format!(
+				"function dyn_{i}() {{ return {i}; }}\n// {}\n",
+				"x".repeat(17_000)
+			);
+			let url = format!("dyn_evict_test_{i}.js");
+			let (_, _) =
+				get_or_compile_shared(&src, &url, STATIC_DATA_START, 0, None, true, false)
+					.expect("compile dyn module");
+		}
+
+		let (_, _, entries) = module_cache_stats();
+		assert!(
+			entries <= MODULE_CACHE_MAX_ENTRIES,
+			"expected cache entries <= {MODULE_CACHE_MAX_ENTRIES}, got {entries}"
+		);
+
+		let (_, was_hit) =
+			get_or_compile_shared(&pinned_src, pinned_url, STATIC_DATA_START, 0, None, false, false)
+				.expect("pinned lookup");
+		assert!(was_hit, "pinned warmed entry must survive LRU eviction");
 	}
 
 	#[test]
