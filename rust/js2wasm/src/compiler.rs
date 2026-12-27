@@ -952,7 +952,6 @@ pub(crate) struct Compiler<'s, 'a> {
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
 	for_body_span_to_lex: HashMap<(u32, u32), usize>,
 	pub(super) coro_loop_renames: HashMap<(u32, u32), Vec<(String, String)>>,
-	pub(super) coro_rename_owner: HashMap<(u32, u32), usize>,
 	cur_coro_renames: Vec<(usize, String, String)>,
 	next_coro_rename_id: u32,
 	cur_collect_lex: Option<usize>,
@@ -1109,7 +1108,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			loop_span_to_lex: HashMap::new(),
 			for_body_span_to_lex: HashMap::new(),
 			coro_loop_renames: HashMap::new(),
-			coro_rename_owner: HashMap::new(),
 			cur_coro_renames: Vec::new(),
 			next_coro_rename_id: 0,
 			cur_collect_lex: None,
@@ -1323,33 +1321,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		if !renames.is_empty() {
-			self.coro_rename_owner.insert((span.start, span.end), plan_idx);
-			self.coro_loop_renames
-				.insert((span.start, span.end), renames);
-		}
-		prev_len
-	}
-
-	/// Block-scoped `let`/`const`/`class` names of a block inside an async or
-	/// generator function get a hidden slot of their own: the coroutine keeps
-	/// every local in one flat slot table, so an inner `let n` would otherwise
-	/// share the slot of (or hide) an outer `n`.
-	fn alloc_coro_block_renames(&mut self, plan_idx: usize, span: Span, names: &[String]) -> usize {
-		let prev_len = self.cur_coro_renames.len();
-		let mut renames: Vec<(String, String)> = Vec::new();
-		for name in names {
-			if renames.iter().any(|(orig, _)| orig == name) {
-				continue;
-			}
-			let id = self.next_coro_rename_id;
-			self.next_coro_rename_id += 1;
-			let hidden = format!("\x01c{}_{}", id, name);
-			self.ensure_slot(plan_idx, &hidden);
-			renames.push((name.clone(), hidden.clone()));
-			self.cur_coro_renames.push((plan_idx, name.clone(), hidden));
-		}
-		if !renames.is_empty() {
-			self.coro_rename_owner.insert((span.start, span.end), plan_idx);
 			self.coro_loop_renames
 				.insert((span.start, span.end), renames);
 		}
@@ -1811,16 +1782,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.cur_collect_lex = Some(s_id);
 					}
 				}
-				let prev_cr = if is_async_or_gen {
-					let names = Self::collect_direct_lex_names(&block.body);
-					Some(self.alloc_coro_block_renames(plan_idx, block.span, &names))
-				} else {
-					None
-				};
 				self.collect_stmts(&block.body, plan_idx);
-				if let Some(l) = prev_cr {
-					self.cur_coro_renames.truncate(l);
-				}
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::IfStatement(if_s) => {
@@ -1958,16 +1920,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.cur_collect_lex = Some(s_id);
 					}
 				}
-				let prev_cr = if is_async_or_gen {
-					let names = Self::collect_direct_lex_names(&tr.block.body);
-					Some(self.alloc_coro_block_renames(plan_idx, tr.block.span, &names))
-				} else {
-					None
-				};
 				self.collect_stmts(&tr.block.body, plan_idx);
-				if let Some(l) = prev_cr {
-					self.cur_coro_renames.truncate(l);
-				}
 				self.cur_collect_lex = prev_try_lex;
 				if let Some(h) = &tr.handler {
 					let mut head_names = Vec::new();
@@ -1986,16 +1939,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					} else if let Some(p) = &h.param {
 						self.collect_binding_pattern(&p.pattern, plan_idx, false);
 					}
-					let prev_cr = if is_async_or_gen {
-						let names = Self::collect_direct_lex_names(&h.body.body);
-						Some(self.alloc_coro_block_renames(plan_idx, h.body.span, &names))
-					} else {
-						None
-					};
 					self.collect_stmts(&h.body.body, plan_idx);
-					if let Some(l) = prev_cr {
-						self.cur_coro_renames.truncate(l);
-					}
 					self.cur_collect_lex = prev_lex;
 				}
 				if let Some(f) = &tr.finalizer {
@@ -2009,38 +1953,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							self.cur_collect_lex = Some(s_id);
 						}
 					}
-					let prev_cr = if is_async_or_gen {
-						let names = Self::collect_direct_lex_names(&f.body);
-						Some(self.alloc_coro_block_renames(plan_idx, f.span, &names))
-					} else {
-						None
-					};
 					self.collect_stmts(&f.body, plan_idx);
-					if let Some(l) = prev_cr {
-						self.cur_coro_renames.truncate(l);
-					}
 					self.cur_collect_lex = prev_fin_lex;
 				}
 			}
 			Statement::SwitchStatement(sw) => {
 				self.collect_expr(&sw.discriminant, plan_idx, None);
-				let prev_cr = if self.plans[plan_idx].is_async || self.plans[plan_idx].is_generator {
-					let mut names = Vec::new();
-					for c in &sw.cases {
-						names.extend(Self::collect_direct_lex_names(&c.consequent));
-					}
-					Some(self.alloc_coro_block_renames(plan_idx, sw.span, &names))
-				} else {
-					None
-				};
 				for c in &sw.cases {
 					if let Some(t) = &c.test {
 						self.collect_expr(t, plan_idx, None);
 					}
 					self.collect_stmts(&c.consequent, plan_idx);
-				}
-				if let Some(l) = prev_cr {
-					self.cur_coro_renames.truncate(l);
 				}
 			}
 			Statement::LabeledStatement(ls) => {
@@ -12272,17 +12195,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
-	fn push_emit_renames(&self, ctx: &mut EmitCtx, span: Span) -> usize {
-		let prev = ctx.coro_renames.len();
-		let key = (span.start, span.end);
-		if self.coro_rename_owner.get(&key) == Some(&ctx.plan_idx) {
-			if let Some(r) = self.coro_loop_renames.get(&key) {
-				ctx.coro_renames.extend(r.iter().cloned());
-			}
-		}
-		prev
-	}
-
 	fn emit_stmt(&mut self, stmt: &'a Statement<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
 		match stmt {
 			Statement::EmptyStatement(_) => Ok(()),
@@ -12330,14 +12242,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_blk_env;
 				}
-				let rn_prev = self.push_emit_renames(ctx, block.span);
 				self.emit_block_hoisted_fns(&block.body, ctx);
 				for s in &block.body {
 					if !matches!(s, Statement::FunctionDeclaration(_)) {
 						self.emit_stmt(s, ctx)?;
 					}
 				}
-				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
 				if let Some(m) = l_blk_mark {
@@ -12974,7 +12884,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_try_env;
 				}
-				let rn_prev = self.push_emit_renames(ctx, tr.block.span);
 				self.emit_block_hoisted_fns(&tr.block.body, ctx);
 				for s in &tr.block.body {
 					if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -12986,7 +12895,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_load(0)
 						.br_if(ctx.block_depth - try_target - 1);
 				}
-				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_try_lex;
 				ctx.l_env = prev_try_env;
 				ctx.try_stack.pop();
@@ -13062,7 +12970,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							l_pending_ret,
 							loop_len_at_entry,
 						});
-						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13074,7 +12981,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.i32_load(0)
 								.br_if(ctx.block_depth - catch_end - 1);
 						}
-						ctx.coro_renames.truncate(rn_prev);
 						ctx.try_stack.pop();
 						ctx.block_depth -= 1;
 						ctx.cb.end();
@@ -13086,7 +12992,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.op(OP_I32_SUB)
 							.i32_store(0);
 					} else {
-						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13099,7 +13004,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.block_depth -= 1;
 							ctx.cb.end();
 						}
-						ctx.coro_renames.truncate(rn_prev);
 					}
 					ctx.cur_lex_scope = prev_lex;
 					ctx.l_env = prev_env;
@@ -13165,7 +13069,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_fin_env;
 					}
-					let rn_prev = self.push_emit_renames(ctx, f.span);
 					self.emit_block_hoisted_fns(&f.body, ctx);
 					for s in &f.body {
 						if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13180,7 +13083,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.br_if(ctx.block_depth - od - 1);
 						}
 					}
-					ctx.coro_renames.truncate(rn_prev);
 					ctx.cur_lex_scope = prev_fin_lex;
 					ctx.l_env = prev_fin_env;
 					if let Some(m) = l_fin_mark {
@@ -13247,7 +13149,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.emit_expr(&sw.discriminant, ctx)?;
 				ctx.cb.local_set(l_disc);
 				ctx.cb.i32_const(0).local_set(l_matched);
-				let sw_rn_prev = self.push_emit_renames(ctx, sw.span);
 
 				let non_final_default = sw
 					.cases
@@ -13336,7 +13237,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
-				ctx.coro_renames.truncate(sw_rn_prev);
 				Ok(())
 			}
 			Statement::LabeledStatement(ls) => {

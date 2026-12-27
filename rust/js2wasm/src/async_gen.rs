@@ -432,28 +432,6 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		self.active_renames.truncate(prev_len);
 	}
 
-	/// Starts a block whose statements see the renames of `span`'s scope.
-	fn enter_scope(&mut self, span: oxc::span::Span) -> Option<usize> {
-		let key = (span.start, span.end);
-		if !self.coro_loop_renames.contains_key(&key) {
-			return None;
-		}
-		let bb = self.new_block();
-		self.set_term(Terminator::Jump(bb));
-		let prev = self.push_loop_renames(key);
-		self.switch_to(bb);
-		Some(prev)
-	}
-
-	fn exit_scope(&mut self, prev: Option<usize>) {
-		if let Some(prev) = prev {
-			self.pop_loop_renames(prev);
-			let bb = self.new_block();
-			self.set_term(Terminator::Jump(bb));
-			self.switch_to(bb);
-		}
-	}
-
 	fn active_catch(&self) -> Option<StateId> {
 		self.trys.iter().rev().find_map(|t| t.catch_bb)
 	}
@@ -537,9 +515,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 					return;
 				}
 				Statement::BlockStatement(b) if !self.loops.is_empty() || !self.trys.is_empty() => {
-					let prev = self.enter_scope(b.span);
 					self.lower_stmts(&b.body);
-					self.exit_scope(prev);
 					return;
 				}
 				Statement::IfStatement(i) if !self.loops.is_empty() || !self.trys.is_empty() => {
@@ -555,11 +531,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		}
 
 		match stmt {
-			Statement::BlockStatement(b) => {
-				let prev = self.enter_scope(b.span);
-				self.lower_stmts(&b.body);
-				self.exit_scope(prev);
-			}
+			Statement::BlockStatement(b) => self.lower_stmts(&b.body),
 			Statement::ExpressionStatement(e) => {
 				self.lower_expr_discard(&e.expression);
 			}
@@ -789,9 +761,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 					finally_bb,
 				});
 				self.switch_to(try_bb);
-				let prev_sc = self.enter_scope(tr.block.span);
 				self.lower_stmts(&tr.block.body);
-				self.exit_scope(prev_sc);
 				let try_normal_target = finally_bb.unwrap_or(after_bb);
 				self.set_term(Terminator::Jump(try_normal_target));
 				self.trys.pop();
@@ -811,9 +781,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 						self.push_op(StateOp::BindCatchParam(
 							handler.param.as_ref().map(|p| &p.pattern),
 						));
-						let prev_sc = self.enter_scope(handler.body.span);
 						self.lower_stmts(&handler.body.body);
-						self.exit_scope(prev_sc);
 					}
 					self.set_term(Terminator::Jump(finally_bb.unwrap_or(after_bb)));
 					if finally_bb.is_some() {
@@ -824,9 +792,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 				// Lower finally block (if any)
 				if let (Some(fin), Some(f_bb)) = (&tr.finalizer, finally_bb) {
 					self.switch_to(f_bb);
-					let prev_sc = self.enter_scope(fin.span);
 					self.lower_stmts(&fin.body);
-					self.exit_scope(prev_sc);
 					self.set_term(Terminator::FinallyExit {
 						normal_bb: after_bb,
 						outer_catch,
@@ -888,18 +854,12 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 						.map(|l| l.continue_bb)
 						.unwrap_or(after_bb),
 				});
-				let sw_renames = self.coro_loop_renames.get(&(sw.span.start, sw.span.end)).cloned();
-				let sw_prev = self.active_renames.len();
-				if let Some(r) = sw_renames {
-					self.active_renames.extend(r);
-				}
 				for (i, c) in sw.cases.iter().enumerate() {
 					self.switch_to(case_bbs[i]);
 					self.lower_stmts(&c.consequent);
 					let fallthrough = case_bbs.get(i + 1).copied().unwrap_or(after_bb);
 					self.set_term(Terminator::Jump(fallthrough));
 				}
-				self.pop_loop_renames(sw_prev);
 				self.loops.pop();
 				self.switch_to(after_bb);
 			}
@@ -1901,12 +1861,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let body_ref = self.fn_bodies_ast[plan_idx];
 
 		// 1. Build flat CFG of BasicBlocks
-		let coro_loop_renames: HashMap<(u32, u32), Vec<(String, String)>> = self
-			.coro_loop_renames
-			.iter()
-			.filter(|(k, _)| self.coro_rename_owner.get(*k).is_none_or(|o| *o == plan_idx))
-			.map(|(k, v)| (*k, v.clone()))
-			.collect();
+		let coro_loop_renames = self.coro_loop_renames.clone();
 		let mut cfg = CfgBuilder::new(is_async, is_generator, &coro_loop_renames);
 		match body_ref {
 			FnBodyRef::Expr(expr) => {
