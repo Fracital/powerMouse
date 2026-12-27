@@ -924,9 +924,15 @@ export class VirtualEventTarget {
 	dispatchEvent(event: VirtualEvent): boolean {
 		const self = resolveEventTarget(this);
 		if (!self) return true;
+		if (!event || typeof event !== 'object') {
+			throw new TypeError(
+				"Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.",
+			);
+		}
 		// Per W3C DOM spec §2.9, re-dispatching an event that is already being
 		// dispatched throws InvalidStateError (prevents infinite recursion).
-		if (event.eventPhase !== EVENT_PHASE.NONE) {
+		const currentPhase = event.eventPhase;
+		if (currentPhase !== undefined && currentPhase !== EVENT_PHASE.NONE) {
 			throw new DOMException(
 				"Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.",
 				'InvalidStateError',
@@ -1051,51 +1057,53 @@ export class VirtualEventTarget {
 			}
 		}
 
-		// Capture phase: outermost ancestor down to immediate parent.
-		for (let i = dispatchPath.length - 1; i >= 1; i--) {
-			if (event._propagationStopped) break;
-			assignEventField(
-				event,
-				'target',
-				retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
-			);
-			dispatchPath[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
-		}
-
-		// Target phase.
-		if (!event._propagationStopped) {
-			assignEventField(event, 'target', dispatchPath[0]);
-			self._invokeListeners(event, EVENT_PHASE.AT_TARGET);
-		}
-
-		// Bubble phase: immediate parent up to outermost ancestor.
-		if (event.bubbles && !event._propagationStopped) {
-			for (let i = 1; i < dispatchPath.length; i++) {
+		try {
+			// Capture phase: outermost ancestor down to immediate parent.
+			for (let i = dispatchPath.length - 1; i >= 1; i--) {
 				if (event._propagationStopped) break;
 				assignEventField(
 					event,
 					'target',
 					retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
 				);
-				dispatchPath[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
+				dispatchPath[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
 			}
-		}
 
-		let finalTarget = retargetForCurrentTarget(
-			dispatchPath[0],
-			dispatchPath[dispatchPath.length - 1],
-		);
-		if (
-			finalTarget instanceof VirtualDocument &&
-			finalTarget._exposedDocument
-		) {
-			finalTarget = finalTarget._exposedDocument as VirtualEventTarget;
+			// Target phase.
+			if (!event._propagationStopped) {
+				assignEventField(event, 'target', dispatchPath[0]);
+				self._invokeListeners(event, EVENT_PHASE.AT_TARGET);
+			}
+
+			// Bubble phase: immediate parent up to outermost ancestor.
+			if (event.bubbles && !event._propagationStopped) {
+				for (let i = 1; i < dispatchPath.length; i++) {
+					if (event._propagationStopped) break;
+					assignEventField(
+						event,
+						'target',
+						retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
+					);
+					dispatchPath[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
+				}
+			}
+		} finally {
+			let finalTarget = retargetForCurrentTarget(
+				dispatchPath[0],
+				dispatchPath[dispatchPath.length - 1],
+			);
+			if (
+				finalTarget instanceof VirtualDocument &&
+				finalTarget._exposedDocument
+			) {
+				finalTarget = finalTarget._exposedDocument as VirtualEventTarget;
+			}
+			assignEventField(event, 'target', finalTarget);
+			event._path = [];
+			event._currentTargetRaw = null;
+			assignEventField(event, 'currentTarget', null);
+			assignEventField(event, 'eventPhase', EVENT_PHASE.NONE);
 		}
-		assignEventField(event, 'target', finalTarget);
-		event._path = [];
-		event._currentTargetRaw = null;
-		assignEventField(event, 'currentTarget', null);
-		assignEventField(event, 'eventPhase', EVENT_PHASE.NONE);
 		if (!event.defaultPrevented && dispatchPath[0] instanceof VirtualNode) {
 			dispatchPath[0]._onDefaultEventAction(event);
 		}

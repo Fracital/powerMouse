@@ -592,4 +592,55 @@ describe('VDOM ShadowFrame browser parity (dist/vdom.mjs)', () => {
 			frame.dispose();
 		}
 	});
+
+	test('window.event is [Replaceable] and dispatchEvent enforces re-entrancy and TypeError checks', async () => {
+		const { frame } = createTestFrame('replaceable-window-event');
+		try {
+			const raw = await frame.eval(`
+				var beforeEventType = typeof window.event;
+				var seen = [];
+				var reentrantErr = null;
+				window.addEventListener('focus-visible-polyfill-ready', function (ev) {
+					seen.push(ev.type + ':' + ev.eventPhase);
+					try {
+						window.dispatchEvent(ev);
+					} catch (e) {
+						reentrantErr = e.name + ':' + e.message;
+					}
+				});
+				var event;
+				event = new CustomEvent('focus-visible-polyfill-ready');
+				var dispatched = window.dispatchEvent(event);
+				var afterPhase = event.eventPhase;
+				var undefErr = null;
+				try {
+					window.dispatchEvent(undefined);
+				} catch (e) {
+					undefErr = e.name + ':' + e.message;
+				}
+				JSON.stringify({
+					beforeEventType: beforeEventType,
+					eventType: event && event.type,
+					dispatched: dispatched,
+					seen: seen,
+					reentrantErr: reentrantErr,
+					afterPhase: afterPhase,
+					undefErr: undefErr,
+				});
+			`);
+			const r = JSON.parse(raw);
+			assert.equal(r.beforeEventType, 'undefined');
+			assert.equal(r.eventType, 'focus-visible-polyfill-ready');
+			assert.equal(r.dispatched, true);
+			assert.deepEqual(r.seen, ['focus-visible-polyfill-ready:2']);
+			assert.match(
+				r.reentrantErr,
+				/InvalidStateError:.*already being dispatched/,
+			);
+			assert.equal(r.afterPhase, 0);
+			assert.match(r.undefErr, /TypeError:.*not of type 'Event'/);
+		} finally {
+			frame.dispose();
+		}
+	});
 });

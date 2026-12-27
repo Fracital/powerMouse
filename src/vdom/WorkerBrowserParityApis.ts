@@ -1479,19 +1479,26 @@ function installElementProtoParity(
 			return false;
 		},
 	);
-	defineNativeMethod(elProto, 'getAttributeNode', function getAttributeNode(
-		this: {
-			attributes?: {
-				getNamedItem?: (name: string) => unknown;
-			};
+	defineNativeMethod(
+		elProto,
+		'getAttributeNode',
+		function getAttributeNode(
+			this: {
+				attributes?: {
+					getNamedItem?: (name: string) => unknown;
+				};
+			},
+			name: string,
+		) {
+			if (
+				!this.attributes ||
+				typeof this.attributes.getNamedItem !== 'function'
+			) {
+				return null;
+			}
+			return this.attributes.getNamedItem(String(name)) ?? null;
 		},
-		name: string,
-	) {
-		if (!this.attributes || typeof this.attributes.getNamedItem !== 'function') {
-			return null;
-		}
-		return this.attributes.getNamedItem(String(name)) ?? null;
-	});
+	);
 	defineNativeMethod(
 		elProto,
 		'getAttributeNodeNS',
@@ -3678,7 +3685,22 @@ export function installWorkerBrowserParityApis(
 	if (!cachedWinStaticDescs) {
 		const d: PropertyDescriptorMap = {
 			event: {
+				// WebIDL [Replaceable] attribute: top-level `var event = new CustomEvent(...)`
+				// (e.g. WICG focus-visible.js) must shadow the accessor with an own data property.
 				get: markNative(() => undefined, 'get event', 0),
+				set: markNative(
+					function setEvent(this: unknown, value: unknown): void {
+						if (!this || typeof this !== 'object') return;
+						Object.defineProperty(this, 'event', {
+							value,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						});
+					},
+					'set event',
+					1,
+				),
 				enumerable: true,
 				configurable: true,
 			},
