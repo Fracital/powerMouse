@@ -695,6 +695,60 @@ mod tests {
 	}
 
 	#[test]
+	fn gc_async_turns_collect_after_coroutines_settle() {
+		let mut s = session();
+		s.gc.threshold = 64 * 1024;
+		s.eval(
+			r#"
+			globalThis.keep = [];
+			globalThis.turn = async function (n) {
+				let last;
+				for (let i = 0; i < 50; i++) {
+					await null;
+					last = { i, s: 'v' + n + ':' + i, a: [i, { z: i }] };
+				}
+				if (keep.length < 4) keep.push(last);
+				return n;
+			};
+			"#,
+			"async_gc.js",
+		)
+		.unwrap();
+		for round in 0..60 {
+			s.call_global_coro("turn", &format!("[{round}]"));
+			for _ in 0..200 {
+				s.step_coros();
+				if s.scheduler.active_count() == 0 {
+					break;
+				}
+			}
+			assert_eq!(s.scheduler.active_count(), 0, "round {round} settled");
+			s.drain_promises();
+		}
+		assert!(s.gc_runs() > 0, "no collection ran after coroutines settled");
+		validate_heap(&s.host.mem_backing).unwrap();
+		let st = s.gc_collect().unwrap();
+		// Everything the settled turns allocated is garbage: the survivors are the few
+		// objects `keep` holds, so live bytes stay tiny while GC reclaims the rest.
+		assert!(st.live_bytes < 8 * 1024, "{st:?}");
+		if !s.gc.stress {
+			assert!(st.freed_bytes > 8 * st.live_bytes, "{st:?}");
+		}
+		assert!(s.gc_runs() >= 4 || s.gc.stress, "policy GC ran only {} times", s.gc_runs());
+		// Collections between async turns must not wedge the session: more turns still run.
+		s.call_global_coro("turn", "[1000]");
+		for _ in 0..200 {
+			s.step_coros();
+			if s.scheduler.active_count() == 0 {
+				break;
+			}
+		}
+		assert_eq!(s.scheduler.active_count(), 0);
+		s.drain_promises();
+		validate_heap(&s.host.mem_backing).unwrap();
+	}
+
+	#[test]
 	fn gc_roots_pin_survives_collection() {
 		let mut s = session();
 		let vm: *mut crate::VmContext = &mut *s.vmctx;

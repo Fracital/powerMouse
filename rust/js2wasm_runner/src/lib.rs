@@ -758,8 +758,8 @@ pub struct Js2wasmSession {
 /// Default heap growth (bytes of `HDR_HEAP_PTR`) between automatic collections.
 const GC_DEFAULT_THRESHOLD: usize = 16 << 20;
 
-/// When the collector runs: between turns, never inside wasm, never with coroutines
-/// (their native stacks hold live values the collector cannot see).
+/// When the collector runs: between turns, never inside wasm, never while a coroutine
+/// is live (their native stacks hold values the collector cannot see).
 #[derive(Debug, Clone)]
 pub struct GcPolicy {
 	/// `JS2WASM_GC=0` turns automatic collection off.
@@ -893,7 +893,7 @@ impl Js2wasmSession {
 	/// Collect when the policy says so (see `GcPolicy`); called at turn boundaries.
 	fn maybe_gc(&mut self) {
 		if !self.gc.enabled
-			|| self.gc.coros_spawned
+			|| self.scheduler.active_count() != 0
 			|| self.host.oom_poisoned
 			|| self.vmctx.call_depth != 0
 			|| self.vmctx.trapped.load(Ordering::Acquire) != 0
@@ -905,8 +905,18 @@ impl Js2wasmSession {
 		if !self.gc.stress && heap_end < self.gc.last_heap.saturating_add(self.gc.threshold) {
 			return;
 		}
-		if let Err(e) = self.gc_collect() {
-			self.record_coro_error(&format!("gc: {e}"));
+		match self.gc_collect() {
+			Ok(st) => {
+				if st.freed_bytes >= 4 << 20
+					|| std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false)
+				{
+					eprintln!(
+						"[gc] freed={}B live={}B heap={}B",
+						st.freed_bytes, st.live_bytes, st.heap_end_after
+					);
+				}
+			}
+			Err(e) => self.record_coro_error(&format!("gc: {e}")),
 		}
 	}
 

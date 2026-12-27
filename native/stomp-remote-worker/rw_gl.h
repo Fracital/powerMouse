@@ -90,6 +90,11 @@ typedef enum rw_gl_cmd_op {
 	RW_GL_OP_UNIFORM_FV              = 0x48,
 	RW_GL_OP_UNIFORM_IV              = 0x49,
 	RW_GL_OP_UNIFORM_MATRIX_FV       = 0x4A,
+	RW_GL_OP_UNIFORM_1UI             = 0x4B,
+	RW_GL_OP_UNIFORM_2UI             = 0x4C,
+	RW_GL_OP_UNIFORM_3UI             = 0x4D,
+	RW_GL_OP_UNIFORM_4UI             = 0x4E,
+	RW_GL_OP_UNIFORM_UIV             = 0x4F,
 
 	/* Vertex Arrays & Attributes */
 	RW_GL_OP_CREATE_VAO              = 0x50,
@@ -131,12 +136,20 @@ typedef enum rw_gl_cmd_op {
 	RW_GL_OP_FRAMEBUFFER_RENDERBUFFER = 0x78,
 	RW_GL_OP_DRAW_BUFFERS            = 0x79,
 	RW_GL_OP_BLIT_FRAMEBUFFER        = 0x7A,
+	RW_GL_OP_READ_BUFFER             = 0x7B,
+	RW_GL_OP_RENDERBUFFER_STORAGE_MULTISAMPLE = 0x7C,
+	RW_GL_OP_FRAMEBUFFER_TEXTURE_LAYER = 0x7D,
 
-	/* Draw calls */
+	/* Draw calls & WebGL2 buffer clears */
 	RW_GL_OP_DRAW_ARRAYS             = 0x80,
 	RW_GL_OP_DRAW_ELEMENTS           = 0x81,
 	RW_GL_OP_DRAW_ARRAYS_INSTANCED   = 0x82,
 	RW_GL_OP_DRAW_ELEMENTS_INSTANCED = 0x83,
+	RW_GL_OP_DRAW_RANGE_ELEMENTS     = 0x84,
+	RW_GL_OP_CLEAR_BUFFER_FV         = 0x85,
+	RW_GL_OP_CLEAR_BUFFER_IV         = 0x86,
+	RW_GL_OP_CLEAR_BUFFER_UIV        = 0x87,
+	RW_GL_OP_CLEAR_BUFFER_FI         = 0x88,
 } rw_gl_cmd_op;
 
 /* Synchronous query opcodes for rw_gl_query(). */

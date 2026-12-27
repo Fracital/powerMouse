@@ -81,6 +81,11 @@
 		UNIFORM_FV: 0x48,
 		UNIFORM_IV: 0x49,
 		UNIFORM_MATRIX_FV: 0x4a,
+		UNIFORM_1UI: 0x4b,
+		UNIFORM_2UI: 0x4c,
+		UNIFORM_3UI: 0x4d,
+		UNIFORM_4UI: 0x4e,
+		UNIFORM_UIV: 0x4f,
 
 		CREATE_VAO: 0x50,
 		DELETE_VAO: 0x51,
@@ -119,11 +124,19 @@
 		FRAMEBUFFER_RENDERBUFFER: 0x78,
 		DRAW_BUFFERS: 0x79,
 		BLIT_FRAMEBUFFER: 0x7a,
+		READ_BUFFER: 0x7b,
+		RENDERBUFFER_STORAGE_MULTISAMPLE: 0x7c,
+		FRAMEBUFFER_TEXTURE_LAYER: 0x7d,
 
 		DRAW_ARRAYS: 0x80,
 		DRAW_ELEMENTS: 0x81,
 		DRAW_ARRAYS_INSTANCED: 0x82,
 		DRAW_ELEMENTS_INSTANCED: 0x83,
+		DRAW_RANGE_ELEMENTS: 0x84,
+		CLEAR_BUFFER_FV: 0x85,
+		CLEAR_BUFFER_IV: 0x86,
+		CLEAR_BUFFER_UIV: 0x87,
+		CLEAR_BUFFER_FI: 0x88,
 	};
 
 	const QOP = {
@@ -290,22 +303,53 @@
 		UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
 		UNPACK_COLORSPACE_CONVERSION_WEBGL: 0x9243,
 		/* WebGL2 constants */
+		COLOR: 0x1800,
+		DEPTH: 0x1801,
+		STENCIL: 0x1802,
 		READ_FRAMEBUFFER: 0x8ca8,
 		DRAW_FRAMEBUFFER: 0x8ca9,
+		DRAW_FRAMEBUFFER_BINDING: 0x8ca6,
+		READ_FRAMEBUFFER_BINDING: 0x8caa,
 		UNIFORM_BUFFER: 0x8a11,
 		RGBA8: 0x8058,
 		RGB8: 0x8051,
 		R8: 0x8229,
 		RG8: 0x822b,
+		R16F: 0x822d,
+		R32F: 0x822e,
+		RG16F: 0x822f,
+		RG32F: 0x8230,
+		RGB16F: 0x881b,
+		RGB32F: 0x8815,
 		RGBA16F: 0x881a,
 		RGBA32F: 0x8814,
+		R11F_G11F_B10F: 0x8c3a,
+		DEPTH_COMPONENT24: 0x81a6,
+		DEPTH_COMPONENT32F: 0x8cac,
 		DEPTH24_STENCIL8: 0x88f0,
+		DEPTH32F_STENCIL8: 0x8cad,
+		UNSIGNED_INT_24_8: 0x84fa,
 		HALF_FLOAT: 0x140b,
 		RED: 0x1903,
 		RG: 0x8227,
+		RED_INTEGER: 0x8d94,
+		RG_INTEGER: 0x8228,
+		RGB_INTEGER: 0x8d98,
+		RGBA_INTEGER: 0x8d99,
 		TEXTURE_3D: 0x806f,
 		TEXTURE_2D_ARRAY: 0x8c1a,
 		TEXTURE_WRAP_R: 0x8072,
+		COLOR_ATTACHMENT1: 0x8ce1,
+		COLOR_ATTACHMENT2: 0x8ce2,
+		COLOR_ATTACHMENT3: 0x8ce3,
+		COLOR_ATTACHMENT4: 0x8ce4,
+		COLOR_ATTACHMENT5: 0x8ce5,
+		COLOR_ATTACHMENT6: 0x8ce6,
+		COLOR_ATTACHMENT7: 0x8ce7,
+		MAX_DRAW_BUFFERS: 0x8824,
+		MAX_COLOR_ATTACHMENTS: 0x8cdf,
+		MAX_SAMPLES: 0x8d57,
+		VERTEX_ARRAY_BINDING: 0x85b5,
 		INVALID_INDEX: 0xffffffff,
 	};
 
@@ -458,6 +502,8 @@
 			this._nextId = 1;
 			this._presentQueued = false;
 			this._lost = false;
+			this._extensions = Object.create(null);
+			this._supportedExtensions = null;
 
 			let flags = 0;
 			if (this._options.alpha !== false) flags |= 1;
@@ -1274,11 +1320,30 @@
 			);
 		}
 		getSupportedExtensions() {
-			return this._query(QOP.GET_SUPPORTED_EXTENSIONS, {}) || [];
+			if (!this._supportedExtensions) {
+				const raw = this._query(QOP.GET_SUPPORTED_EXTENSIONS, {});
+				this._supportedExtensions = Array.isArray(raw) ? raw : [];
+			}
+			return this._supportedExtensions.slice();
 		}
 		getExtension(name) {
-			if (name === 'WEBGL_lose_context') {
-				return {
+			if (typeof name !== 'string' || name.length === 0) return null;
+			const key = name.toLowerCase();
+			if (key in this._extensions) return this._extensions[key];
+
+			const supported = this.getSupportedExtensions();
+			let canonical = null;
+			for (let i = 0; i < supported.length; i++) {
+				if (String(supported[i]).toLowerCase() === key) {
+					canonical = supported[i];
+					break;
+				}
+			}
+			if (!canonical) return null;
+
+			let ext = null;
+			if (canonical === 'WEBGL_lose_context') {
+				ext = {
 					loseContext: () => {
 						this._lost = true;
 					},
@@ -1286,8 +1351,88 @@
 						this._lost = false;
 					},
 				};
+			} else if (canonical === 'WEBGL_debug_renderer_info') {
+				ext = {
+					UNMASKED_VENDOR_WEBGL: 0x9245,
+					UNMASKED_RENDERER_WEBGL: 0x9246,
+				};
+			} else if (canonical === 'OES_vertex_array_object') {
+				ext = {
+					VERTEX_ARRAY_BINDING_OES: 0x85b5,
+					createVertexArrayOES: () => {
+						const id = this._nextId++;
+						this._cmd.u8(OP.CREATE_VAO);
+						this._cmd.u32(id);
+						return new WebGLHandle(id, 'vao');
+					},
+					deleteVertexArrayOES: (v) => {
+						const id = this._idOf(v);
+						if (id) {
+							this._cmd.u8(OP.DELETE_VAO);
+							this._cmd.u32(id);
+							v._deleted = true;
+						}
+					},
+					isVertexArrayOES: (v) =>
+						Boolean(v && v._kind === 'vao' && v._id > 0 && !v._deleted),
+					bindVertexArrayOES: (v) => {
+						this._cmd.u8(OP.BIND_VAO);
+						this._cmd.u32(this._idOf(v));
+					},
+				};
+			} else if (canonical === 'ANGLE_instanced_arrays') {
+				ext = {
+					VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 0x88fe,
+					drawArraysInstancedANGLE: (mode, first, count, primcount) => {
+						const c = this._cmd;
+						c.u8(OP.DRAW_ARRAYS_INSTANCED);
+						c.u32(mode);
+						c.i32(first);
+						c.i32(count);
+						c.i32(primcount);
+						this._schedulePresent();
+					},
+					drawElementsInstancedANGLE: (
+						mode,
+						count,
+						type,
+						offset,
+						primcount,
+					) => {
+						const c = this._cmd;
+						c.u8(OP.DRAW_ELEMENTS_INSTANCED);
+						c.u32(mode);
+						c.i32(count);
+						c.u32(type);
+						c.u32(offset >>> 0);
+						c.i32(primcount);
+						this._schedulePresent();
+					},
+					vertexAttribDivisorANGLE: (index, divisor) => {
+						this._cmd.u8(OP.VERTEX_ATTRIB_DIVISOR);
+						this._cmd.u32(index);
+						this._cmd.u32(divisor);
+					},
+				};
+			} else if (canonical === 'EXT_texture_filter_anisotropic') {
+				ext = {
+					TEXTURE_MAX_ANISOTROPY_EXT: 0x84fe,
+					MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84ff,
+				};
+			} else if (canonical === 'WEBGL_depth_texture') {
+				ext = {
+					UNSIGNED_INT_24_8_WEBGL: 0x84fa,
+				};
+			} else if (
+				canonical === 'OES_texture_float' ||
+				canonical === 'OES_texture_float_linear' ||
+				canonical === 'EXT_color_buffer_float'
+			) {
+				ext = {};
 			}
-			return null;
+
+			if (ext) this._extensions[key] = ext;
+			return ext;
 		}
 		getActiveAttrib(p, idx) {
 			return this._query(QOP.GET_ACTIVE_ATTRIB, {
@@ -1307,7 +1452,7 @@
 				pname: pname >>> 0,
 			});
 		}
-		readPixels(x, y, w, h, fmt, type, dst) {
+		readPixels(x, y, w, h, fmt, type, dst, dstOffset) {
 			const res = this._query(QOP.READ_PIXELS, {
 				x: x | 0,
 				y: y | 0,
@@ -1319,11 +1464,17 @@
 			if (res && res.data && dst) {
 				const bytes = decodeBase64(res.data);
 				const out = toUint8View(dst);
-				if (out)
-					out.set(
-						bytes.subarray(0, Math.min(bytes.byteLength, out.byteLength)),
-						0,
-					);
+				if (out) {
+					const bpe = dst.BYTES_PER_ELEMENT || 1;
+					const byteOff = dstOffset ? (dstOffset >>> 0) * bpe : 0;
+					if (byteOff < out.byteLength) {
+						const avail = out.byteLength - byteOff;
+						out.set(
+							bytes.subarray(0, Math.min(bytes.byteLength, avail)),
+							byteOff,
+						);
+					}
+				}
 			}
 		}
 		getContextAttributes() {
@@ -1490,6 +1641,148 @@
 			c.i32(dy1);
 			c.u32(mask);
 			c.u32(filter);
+		}
+		readBuffer(src) {
+			this._cmd.u8(OP.READ_BUFFER);
+			this._cmd.u32(src >>> 0);
+		}
+		renderbufferStorageMultisample(target, samples, ifmt, w, h) {
+			const c = this._cmd;
+			c.u8(OP.RENDERBUFFER_STORAGE_MULTISAMPLE);
+			c.u32(target);
+			c.i32(samples);
+			c.u32(ifmt);
+			c.i32(w);
+			c.i32(h);
+		}
+		framebufferTextureLayer(target, att, tex, level, layer) {
+			const c = this._cmd;
+			c.u8(OP.FRAMEBUFFER_TEXTURE_LAYER);
+			c.u32(target);
+			c.u32(att);
+			c.u32(this._idOf(tex));
+			c.i32(level);
+			c.i32(layer);
+		}
+		drawRangeElements(mode, start, end, count, type, offset) {
+			const c = this._cmd;
+			c.u8(OP.DRAW_RANGE_ELEMENTS);
+			c.u32(mode);
+			c.u32(start >>> 0);
+			c.u32(end >>> 0);
+			c.i32(count);
+			c.u32(type);
+			c.u32(offset >>> 0);
+			this._schedulePresent();
+		}
+		clearBufferfv(buffer, drawbuffer, values, srcOffset) {
+			if (!values) return;
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const count = buffer === 0x1800 ? 4 : 1;
+			const c = this._cmd;
+			c.u8(OP.CLEAR_BUFFER_FV);
+			c.u32(buffer >>> 0);
+			c.i32(drawbuffer);
+			c.u8(count);
+			for (let i = 0; i < count; i++) c.f32(values[off + i]);
+			this._schedulePresent();
+		}
+		clearBufferiv(buffer, drawbuffer, values, srcOffset) {
+			if (!values) return;
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const count = buffer === 0x1800 ? 4 : 1;
+			const c = this._cmd;
+			c.u8(OP.CLEAR_BUFFER_IV);
+			c.u32(buffer >>> 0);
+			c.i32(drawbuffer);
+			c.u8(count);
+			for (let i = 0; i < count; i++) c.i32(values[off + i]);
+			this._schedulePresent();
+		}
+		clearBufferuiv(buffer, drawbuffer, values, srcOffset) {
+			if (!values) return;
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const count = buffer === 0x1800 ? 4 : 1;
+			const c = this._cmd;
+			c.u8(OP.CLEAR_BUFFER_UIV);
+			c.u32(buffer >>> 0);
+			c.i32(drawbuffer);
+			c.u8(count);
+			for (let i = 0; i < count; i++) c.u32(values[off + i]);
+			this._schedulePresent();
+		}
+		clearBufferfi(buffer, drawbuffer, depth, stencil) {
+			const c = this._cmd;
+			c.u8(OP.CLEAR_BUFFER_FI);
+			c.u32(buffer >>> 0);
+			c.i32(drawbuffer);
+			c.f32(depth);
+			c.i32(stencil);
+			this._schedulePresent();
+		}
+		uniform1ui(loc, v0) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_1UI);
+			this._cmd.i32(l);
+			this._cmd.u32(v0);
+		}
+		uniform2ui(loc, v0, v1) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_2UI);
+			this._cmd.i32(l);
+			this._cmd.u32(v0);
+			this._cmd.u32(v1);
+		}
+		uniform3ui(loc, v0, v1, v2) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_3UI);
+			this._cmd.i32(l);
+			this._cmd.u32(v0);
+			this._cmd.u32(v1);
+			this._cmd.u32(v2);
+		}
+		uniform4ui(loc, v0, v1, v2, v3) {
+			const l = this._locOf(loc);
+			if (l < 0) return;
+			this._cmd.u8(OP.UNIFORM_4UI);
+			this._cmd.i32(l);
+			this._cmd.u32(v0);
+			this._cmd.u32(v1);
+			this._cmd.u32(v2);
+			this._cmd.u32(v3);
+		}
+		_uniformUiv(loc, comp, vals, srcOffset, srcLength) {
+			const l = this._locOf(loc);
+			if (l < 0 || !vals) return;
+			let u32 = vals instanceof Uint32Array ? vals : new Uint32Array(vals);
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const len = srcLength ? srcLength >>> 0 : Math.max(0, u32.length - off);
+			if (off > 0 || len < u32.length) {
+				u32 = u32.subarray(off, Math.min(u32.length, off + len));
+			}
+			const count = Math.floor(u32.length / comp);
+			if (count <= 0) return;
+			const c = this._cmd;
+			c.u8(OP.UNIFORM_UIV);
+			c.i32(l);
+			c.u8(comp);
+			c.u32(count);
+			c.bytes(new Uint8Array(u32.buffer, u32.byteOffset, count * comp * 4));
+		}
+		uniform1uiv(l, v, o, n) {
+			this._uniformUiv(l, 1, v, o, n);
+		}
+		uniform2uiv(l, v, o, n) {
+			this._uniformUiv(l, 2, v, o, n);
+		}
+		uniform3uiv(l, v, o, n) {
+			this._uniformUiv(l, 3, v, o, n);
+		}
+		uniform4uiv(l, v, o, n) {
+			this._uniformUiv(l, 4, v, o, n);
 		}
 	}
 

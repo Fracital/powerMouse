@@ -1264,6 +1264,21 @@ impl CoroScheduler {
 		self.completions.clone()
 	}
 
+	/// Number of coroutines still live (Ready, Running or Suspended).
+	/// Finished-but-unreaped ones (Done/Error/Killed) hold no native stack
+	/// values, so they do not count.
+	pub fn active_count(&self) -> usize {
+		self.coroutines
+			.values()
+			.filter(|c| {
+				matches!(
+					c.inner.status,
+					CoroStatus::Ready | CoroStatus::Running | CoroStatus::Suspended
+				)
+			})
+			.count()
+	}
+
 	/// Create a coroutine from an arbitrary Rust closure with its own native
 	/// stack and guard page. Enqueues it on the ready queue.
 	pub fn coro_create<F>(&mut self, f: F) -> Result<CoroId, String>

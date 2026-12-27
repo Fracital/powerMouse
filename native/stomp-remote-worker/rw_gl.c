@@ -97,6 +97,26 @@ int rw_gl_readback(rw_gl_mgr *mgr, int32_t ctx_id, uint8_t **out_rgba, int *out_
 #define GL_DEPTH_STENCIL_WEBGL 0x84F9
 #endif
 
+#ifndef GL_UNMASKED_VENDOR_WEBGL
+#define GL_UNMASKED_VENDOR_WEBGL 0x9245
+#endif
+
+#ifndef GL_UNMASKED_RENDERER_WEBGL
+#define GL_UNMASKED_RENDERER_WEBGL 0x9246
+#endif
+
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+
+#ifndef GL_HALF_FLOAT_OES
+#define GL_HALF_FLOAT_OES 0x8D61
+#endif
+
 #define RW_GL_MAX_CTXS 64
 #define RW_GL_MAX_DIM  8192
 
@@ -1081,6 +1101,48 @@ int rw_gl_exec_batch(rw_gl_mgr *mgr, int32_t ctx_id, const uint8_t *cmd_buf, siz
 			free(tmp);
 			break;
 		}
+		case RW_GL_OP_UNIFORM_1UI: {
+			int32_t loc; uint32_t v0;
+			if (rd_i32(&r, &loc) || rd_u32(&r, &v0)) { rc = -1; break; }
+			glUniform1ui(loc, v0);
+			break;
+		}
+		case RW_GL_OP_UNIFORM_2UI: {
+			int32_t loc; uint32_t v0, v1;
+			if (rd_i32(&r, &loc) || rd_u32(&r, &v0) || rd_u32(&r, &v1)) { rc = -1; break; }
+			glUniform2ui(loc, v0, v1);
+			break;
+		}
+		case RW_GL_OP_UNIFORM_3UI: {
+			int32_t loc; uint32_t v0, v1, v2;
+			if (rd_i32(&r, &loc) || rd_u32(&r, &v0) || rd_u32(&r, &v1) || rd_u32(&r, &v2)) { rc = -1; break; }
+			glUniform3ui(loc, v0, v1, v2);
+			break;
+		}
+		case RW_GL_OP_UNIFORM_4UI: {
+			int32_t loc; uint32_t v0, v1, v2, v3;
+			if (rd_i32(&r, &loc) || rd_u32(&r, &v0) || rd_u32(&r, &v1) ||
+			    rd_u32(&r, &v2) || rd_u32(&r, &v3)) { rc = -1; break; }
+			glUniform4ui(loc, v0, v1, v2, v3);
+			break;
+		}
+		case RW_GL_OP_UNIFORM_UIV: {
+			int32_t loc; uint8_t comp; uint32_t count;
+			if (rd_i32(&r, &loc) || rd_u8(&r, &comp) || rd_u32(&r, &count)) { rc = -1; break; }
+			if (comp < 1 || comp > 4 || count > 65536u) { rc = -1; break; }
+			size_t bytes = (size_t)comp * (size_t)count * sizeof(uint32_t);
+			const uint8_t *raw = NULL;
+			if (rd_bytes(&r, bytes, &raw) != 0) { rc = -1; break; }
+			uint32_t *tmp = (uint32_t *)malloc(bytes);
+			if (!tmp) { rc = -1; break; }
+			memcpy(tmp, raw, bytes);
+			if (comp == 1) glUniform1uiv(loc, (GLsizei)count, tmp);
+			else if (comp == 2) glUniform2uiv(loc, (GLsizei)count, tmp);
+			else if (comp == 3) glUniform3uiv(loc, (GLsizei)count, tmp);
+			else glUniform4uiv(loc, (GLsizei)count, tmp);
+			free(tmp);
+			break;
+		}
 
 		/* ---- Vertex Arrays & Attributes ---- */
 		case RW_GL_OP_CREATE_VAO: {
@@ -1354,8 +1416,31 @@ int rw_gl_exec_batch(rw_gl_mgr *mgr, int32_t ctx_id, const uint8_t *cmd_buf, siz
 			glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
 			break;
 		}
+		case RW_GL_OP_READ_BUFFER: {
+			uint32_t src;
+			if (rd_u32(&r, &src)) { rc = -1; break; }
+			/* Map GL_BACK (0x0405) on default FBO to GL_COLOR_ATTACHMENT0. */
+			if (src == 0x0405u && ctx->bound_read_fbo == ctx->fbo) src = GL_COLOR_ATTACHMENT0;
+			glReadBuffer(src);
+			break;
+		}
+		case RW_GL_OP_RENDERBUFFER_STORAGE_MULTISAMPLE: {
+			uint32_t target, ifmt; int32_t samples, w, h;
+			if (rd_u32(&r, &target) || rd_i32(&r, &samples) || rd_u32(&r, &ifmt) ||
+			    rd_i32(&r, &w) || rd_i32(&r, &h)) { rc = -1; break; }
+			if (ifmt == GL_DEPTH_STENCIL_WEBGL) ifmt = GL_DEPTH24_STENCIL8;
+			glRenderbufferStorageMultisample(target, samples, ifmt, w, h);
+			break;
+		}
+		case RW_GL_OP_FRAMEBUFFER_TEXTURE_LAYER: {
+			uint32_t target, att, tid; int32_t level, layer;
+			if (rd_u32(&r, &target) || rd_u32(&r, &att) || rd_u32(&r, &tid) ||
+			    rd_i32(&r, &level) || rd_i32(&r, &layer)) { rc = -1; break; }
+			glFramebufferTextureLayer(target, att, htbl_get(&ctx->textures, tid), level, layer);
+			break;
+		}
 
-		/* ---- Draw calls ---- */
+		/* ---- Draw calls & WebGL2 buffer clears ---- */
 		case RW_GL_OP_DRAW_ARRAYS: {
 			uint32_t mode; int32_t first, count;
 			if (rd_u32(&r, &mode) || rd_i32(&r, &first) || rd_i32(&r, &count)) { rc = -1; break; }
@@ -1379,6 +1464,57 @@ int rw_gl_exec_batch(rw_gl_mgr *mgr, int32_t ctx_id, const uint8_t *cmd_buf, siz
 			if (rd_u32(&r, &mode) || rd_i32(&r, &count) || rd_u32(&r, &type) ||
 			    rd_u32(&r, &offset) || rd_i32(&r, &inst)) { rc = -1; break; }
 			glDrawElementsInstanced(mode, count, type, (const void *)(uintptr_t)offset, inst);
+			break;
+		}
+		case RW_GL_OP_DRAW_RANGE_ELEMENTS: {
+			uint32_t mode, start, end, type, offset; int32_t count;
+			if (rd_u32(&r, &mode) || rd_u32(&r, &start) || rd_u32(&r, &end) ||
+			    rd_i32(&r, &count) || rd_u32(&r, &type) || rd_u32(&r, &offset)) { rc = -1; break; }
+			glDrawRangeElements(mode, start, end, count, type, (const void *)(uintptr_t)offset);
+			break;
+		}
+		case RW_GL_OP_CLEAR_BUFFER_FV: {
+			uint32_t buffer; int32_t drawbuffer; uint8_t count;
+			if (rd_u32(&r, &buffer) || rd_i32(&r, &drawbuffer) || rd_u8(&r, &count)) { rc = -1; break; }
+			if (count != 1 && count != 4) { rc = -1; break; }
+			GLfloat v[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			for (uint8_t i = 0; i < count; i++) {
+				if (rd_f32(&r, &v[i])) { rc = -1; break; }
+			}
+			if (rc == 0) glClearBufferfv(buffer, drawbuffer, v);
+			break;
+		}
+		case RW_GL_OP_CLEAR_BUFFER_IV: {
+			uint32_t buffer; int32_t drawbuffer; uint8_t count;
+			if (rd_u32(&r, &buffer) || rd_i32(&r, &drawbuffer) || rd_u8(&r, &count)) { rc = -1; break; }
+			if (count != 1 && count != 4) { rc = -1; break; }
+			GLint v[4] = { 0, 0, 0, 0 };
+			for (uint8_t i = 0; i < count; i++) {
+				int32_t val = 0;
+				if (rd_i32(&r, &val)) { rc = -1; break; }
+				v[i] = val;
+			}
+			if (rc == 0) glClearBufferiv(buffer, drawbuffer, v);
+			break;
+		}
+		case RW_GL_OP_CLEAR_BUFFER_UIV: {
+			uint32_t buffer; int32_t drawbuffer; uint8_t count;
+			if (rd_u32(&r, &buffer) || rd_i32(&r, &drawbuffer) || rd_u8(&r, &count)) { rc = -1; break; }
+			if (count != 1 && count != 4) { rc = -1; break; }
+			GLuint v[4] = { 0, 0, 0, 0 };
+			for (uint8_t i = 0; i < count; i++) {
+				uint32_t val = 0;
+				if (rd_u32(&r, &val)) { rc = -1; break; }
+				v[i] = val;
+			}
+			if (rc == 0) glClearBufferuiv(buffer, drawbuffer, v);
+			break;
+		}
+		case RW_GL_OP_CLEAR_BUFFER_FI: {
+			uint32_t buffer; int32_t drawbuffer, stencil; float depth;
+			if (rd_u32(&r, &buffer) || rd_i32(&r, &drawbuffer) ||
+			    rd_f32(&r, &depth) || rd_i32(&r, &stencil)) { rc = -1; break; }
+			glClearBufferfi(buffer, drawbuffer, depth, stencil);
 			break;
 		}
 
@@ -1530,6 +1666,102 @@ static int set_json_out(const char *s, char **out_json, size_t *out_len) {
 	return 0;
 }
 
+static size_t rw_gl_pixel_bytes(GLenum format, GLenum type) {
+	/* Packed pixel types encode an entire pixel per element. */
+	switch (type) {
+	case GL_UNSIGNED_SHORT_5_6_5:
+	case GL_UNSIGNED_SHORT_4_4_4_4:
+	case GL_UNSIGNED_SHORT_5_5_5_1:
+		return 2;
+	case GL_UNSIGNED_INT_2_10_10_10_REV:
+	case GL_UNSIGNED_INT_10F_11F_11F_REV:
+	case GL_UNSIGNED_INT_5_9_9_9_REV:
+	case GL_UNSIGNED_INT_24_8:
+		return 4;
+	case GL_FLOAT_32_UNSIGNED_INT_24_8_REV:
+		return 8;
+	default:
+		break;
+	}
+
+	size_t comps = 0;
+	switch (format) {
+	case GL_RED:
+	case GL_RED_INTEGER:
+	case GL_ALPHA:
+	case GL_LUMINANCE:
+	case GL_DEPTH_COMPONENT:
+		comps = 1;
+		break;
+	case GL_RG:
+	case GL_RG_INTEGER:
+	case GL_LUMINANCE_ALPHA:
+		comps = 2;
+		break;
+	case GL_RGB:
+	case GL_RGB_INTEGER:
+		comps = 3;
+		break;
+	case GL_RGBA:
+	case GL_RGBA_INTEGER:
+		comps = 4;
+		break;
+	default:
+		return 0;
+	}
+
+	size_t bpc = 0;
+	switch (type) {
+	case GL_UNSIGNED_BYTE:
+	case GL_BYTE:
+		bpc = 1;
+		break;
+	case GL_UNSIGNED_SHORT:
+	case GL_SHORT:
+	case GL_HALF_FLOAT:
+	case GL_HALF_FLOAT_OES:
+		bpc = 2;
+		break;
+	case GL_UNSIGNED_INT:
+	case GL_INT:
+	case GL_FLOAT:
+		bpc = 4;
+		break;
+	default:
+		return 0;
+	}
+
+	return comps * bpc;
+}
+
+static int has_gles_ext(const char *needle) {
+	GLint num = 0;
+	glGetIntegerv(GL_NUM_EXTENSIONS, &num);
+	for (GLint i = 0; i < num; i++) {
+		const char *ext = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+		if (ext && strcmp(ext, needle) == 0) return 1;
+	}
+	return 0;
+}
+
+static int json_arr_push_str(char **arr, size_t *cap, size_t *w, const char *s) {
+	size_t elen = 0;
+	char *esc = json_escape_string(s, &elen);
+	if (!esc) return -1;
+	if (*w + elen + 4 >= *cap) {
+		size_t ncap = (*cap + elen + 64) * 2;
+		char *na = (char *)realloc(*arr, ncap);
+		if (!na) { free(esc); return -1; }
+		*arr = na;
+		*cap = ncap;
+	}
+	if (*w > 1) (*arr)[(*w)++] = ',';
+	memcpy(*arr + *w, esc, elen);
+	*w += elen;
+	free(esc);
+	return 0;
+}
+
 /* ---- Synchronous query API ---- */
 
 int rw_gl_query(rw_gl_mgr *mgr,
@@ -1572,13 +1804,23 @@ int rw_gl_query(rw_gl_mgr *mgr,
 		if (json_get_int(args_str, args_len, "pname", &pname_i) != 0) { rc = -1; break; }
 		GLenum pname = (GLenum)pname_i;
 		if (pname == GL_VENDOR || pname == GL_RENDERER ||
-		    pname == GL_VERSION || pname == GL_SHADING_LANGUAGE_VERSION) {
-			const char *s = (const char *)glGetString(pname);
+		    pname == GL_VERSION || pname == GL_SHADING_LANGUAGE_VERSION ||
+		    pname == GL_UNMASKED_VENDOR_WEBGL || pname == GL_UNMASKED_RENDERER_WEBGL) {
+			GLenum query_enum = pname;
+			if (pname == GL_UNMASKED_VENDOR_WEBGL) query_enum = GL_VENDOR;
+			else if (pname == GL_UNMASKED_RENDERER_WEBGL) query_enum = GL_RENDERER;
+			const char *s = (const char *)glGetString(query_enum);
 			size_t elen = 0;
 			char *esc = json_escape_string(s ? s : "", &elen);
 			if (!esc) { rc = -1; break; }
 			if (out_json) *out_json = esc; else free(esc);
 			if (out_len) *out_len = elen;
+		} else if (pname == GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT) {
+			GLfloat v = 1.0f;
+			glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &v);
+			if (v < 1.0f) v = 1.0f;
+			snprintf(buf, sizeof(buf), "%.6g", v);
+			rc = set_json_out(buf, out_json, out_len);
 		} else if (pname == GL_VIEWPORT || pname == GL_SCISSOR_BOX) {
 			GLint v[4] = {0, 0, 0, 0};
 			glGetIntegerv(pname, v);
@@ -1721,29 +1963,44 @@ int rw_gl_query(rw_gl_mgr *mgr,
 		break;
 	}
 	case RW_GL_Q_GET_SUPPORTED_EXTENSIONS: {
-		GLint num = 0;
-		glGetIntegerv(GL_NUM_EXTENSIONS, &num);
-		size_t cap = 1024;
+		size_t cap = 512;
 		char *arr = (char *)malloc(cap);
 		if (!arr) { rc = -1; break; }
 		size_t w = 0;
 		arr[w++] = '[';
-		for (GLint i = 0; i < num; i++) {
-			const char *ext = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
-			if (!ext) continue;
-			size_t elen = 0;
-			char *esc = json_escape_string(ext, &elen);
-			if (!esc) continue;
-			if (w + elen + 4 >= cap) {
-				cap = (cap + elen + 64) * 2;
-				char *na = (char *)realloc(arr, cap);
-				if (!na) { free(esc); free(arr); rc = -1; break; }
-				arr = na;
+
+		const char *exts[16];
+		size_t nexts = 0;
+		exts[nexts++] = "WEBGL_debug_renderer_info";
+		exts[nexts++] = "WEBGL_lose_context";
+
+		if (has_gles_ext("GL_EXT_texture_filter_anisotropic")) {
+			exts[nexts++] = "EXT_texture_filter_anisotropic";
+		}
+		if (has_gles_ext("GL_OES_texture_float_linear")) {
+			exts[nexts++] = "OES_texture_float_linear";
+		}
+		if (ctx->version >= 2) {
+			if (has_gles_ext("GL_EXT_color_buffer_float")) {
+				exts[nexts++] = "EXT_color_buffer_float";
 			}
-			if (w > 1) arr[w++] = ',';
-			memcpy(arr + w, esc, elen);
-			w += elen;
-			free(esc);
+		} else {
+			/* WebGL1 extensions backed by GLES3 core or GLES extensions. */
+			exts[nexts++] = "OES_vertex_array_object";
+			exts[nexts++] = "ANGLE_instanced_arrays";
+			exts[nexts++] = "OES_texture_float";
+			exts[nexts++] = "WEBGL_depth_texture";
+			if (has_gles_ext("GL_EXT_color_buffer_float")) {
+				exts[nexts++] = "EXT_color_buffer_float";
+			}
+		}
+
+		for (size_t i = 0; i < nexts; i++) {
+			if (json_arr_push_str(&arr, &cap, &w, exts[i]) != 0) {
+				free(arr);
+				rc = -1;
+				break;
+			}
 		}
 		if (rc == 0) {
 			arr[w++] = ']';
@@ -1762,7 +2019,9 @@ int rw_gl_query(rw_gl_mgr *mgr,
 		    w <= 0 || h <= 0 || w > RW_GL_MAX_DIM || h > RW_GL_MAX_DIM) { rc = -1; break; }
 		json_get_int(args_str, args_len, "format", &fmt);
 		json_get_int(args_str, args_len, "type", &type);
-		size_t bytes = (size_t)w * (size_t)h * 4;
+		size_t bpp = rw_gl_pixel_bytes((GLenum)fmt, (GLenum)type);
+		if (bpp == 0) { rc = -1; break; }
+		size_t bytes = (size_t)w * (size_t)h * bpp;
 		uint8_t *px = (uint8_t *)malloc(bytes);
 		if (!px) { rc = -1; break; }
 		GLint prev_pack = 4;
