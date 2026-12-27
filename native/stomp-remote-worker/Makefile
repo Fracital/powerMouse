@@ -93,10 +93,10 @@ rw_js2wasm_backend.o: rw_js2wasm_backend.c rw_session.h rw_fetch.h rw_render.h r
 # First-party holyWisp hw_app_module v1 shared library (`use stomp_rw;`).
 hw-app: $(HW_SO)
 
-# Edge-compatible build without libva/libavcodec/libEGL/libGLESv2.
+# Edge-compatible build without libva (uses Mesa llvmpipe GLES + software libx264).
 hw-app-edge:
 	$(MAKE) clean-hw-pic
-	$(MAKE) HAS_VAAPI=0 HAS_AVCODEC=0 HAS_GLES=0 hw-app
+	$(MAKE) HAS_VAAPI=0 HAS_AVCODEC=1 HAS_GLES=1 hw-app
 
 clean-hw-pic:
 	rm -f $(HW_OBJS) $(HW_SO)

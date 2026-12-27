@@ -4,12 +4,34 @@
 //! (`runtime::host_bump_block`), is framed `[size|flags @ 0][ALLOC_MAGIC @ 4][payload][size|flags @ end-8]`
 //! with `size` a multiple of 8 and flags in bits 0..=2 (INUSE, MARK, PINNED). The heap
 //! between `HDR_HEAP_BASE` and `HDR_HEAP_PTR` is therefore walkable block by block.
-//! Nothing here frees or moves anything and no collection is triggered.
+//!
+//! `gc_collect` is a stop-the-world, non-moving mark-sweep over that heap. Marking is
+//! conservative about *what a word is* (every 4-byte word of a reachable block, of the
+//! linear-memory header and of the static data is a candidate pointer; it counts only if it
+//! is the exact payload address of an in-use block) and precise about *roots*. A wrong
+//! guess can only keep a dead block alive, never free a live one. The one precision gain
+//! is that a NaN-boxed string/bigint value (`hi` word `TAG_HI_STR`/`TAG_HI_BIGINT`) marks its
+//! target without scanning it, since those hold no pointers. Block-first-word tags are never
+//! trusted: an array's items block can begin with any value's low word.
+//!
+//! Sweep walks the heap linearly, frees every unmarked/unpinned block, coalesces adjacent
+//! free blocks (larger than the exact small bins; see `gc_collect`), rebuilds the `HDR_FREE_HEAD_*` bins from scratch (same shapes `__alloc` /
+//! `__free` in compiler.rs expect) and gives a free tail back to `HDR_HEAP_PTR`.
 
 use crate::runtime::{
 	ALLOC_MAGIC, BLK_FLAG_MASK, BLK_INUSE, BLK_MARK, BLK_PINNED, HDR_HEAP_BASE, HDR_HEAP_PTR,
-	STATIC_DATA_START,
+	STATIC_DATA_START, TAG_HI_BIGINT, TAG_HI_STR,
 };
+
+const HDR_ARENA_END: usize = 36;
+const HDR_ARENA_PTR: usize = 32;
+const HDR_FREE_HEAD_16: usize = 40;
+const HDR_FREE_HEAD_32: usize = 44;
+const HDR_FREE_HEAD_64: usize = 48;
+const HDR_FREE_HEAD_LARGE: usize = 52;
+const HDR_FREE_HEAD_HUGE: usize = 984;
+/// Linear-memory header ends here; static data starts at `STATIC_DATA_START`.
+const HDR_END: usize = 1024;
 
 /// Smallest legal block: 8 header + 16 minimum payload + 8 footer.
 pub const MIN_BLOCK: usize = 32;
@@ -107,6 +129,310 @@ pub fn validate_heap(mem: &[u8]) -> Result<HeapStats, String> {
 	walk_heap(mem, |_, _, _| {})
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GcStats {
+	pub live_blocks: usize,
+	pub live_bytes: usize,
+	pub freed_blocks: usize,
+	pub freed_bytes: usize,
+	pub heap_end_before: usize,
+	pub heap_end_after: usize,
+}
+
+fn put32(mem: &mut [u8], at: usize, v: u32) {
+	mem[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+struct Marker<'a> {
+	mem: &'a mut [u8],
+	base: usize,
+	end: usize,
+	/// Header address of every block, ascending.
+	starts: Vec<usize>,
+	work: Vec<usize>,
+}
+
+impl Marker<'_> {
+	fn block_index(&self, hdr: usize) -> Option<usize> {
+		self.starts.binary_search(&hdr).ok()
+	}
+
+	/// Mark the in-use block whose payload address is `p`. `scan == false` marks it
+	/// without queueing its words (strings, bigints, the arena slab).
+	fn mark_ptr(&mut self, p: usize, scan: bool) {
+		if p % 8 != 0 || p < self.base + 8 || p >= self.end {
+			return;
+		}
+		let hdr = p - 8;
+		if self.block_index(hdr).is_none() {
+			return;
+		}
+		let Some(word) = rd32(self.mem, hdr) else { return };
+		if word & BLK_INUSE == 0 || word & BLK_MARK != 0 {
+			return;
+		}
+		put32(self.mem, hdr, word | BLK_MARK);
+		if scan {
+			self.work.push(hdr);
+		}
+	}
+
+	fn mark_value(&mut self, lo: u32, hi: u32) {
+		self.mark_ptr(lo as usize, hi != TAG_HI_STR && hi != TAG_HI_BIGINT);
+	}
+
+	/// Scan 4-byte words in `[from, to)` as candidate (lo, next-word-hi) pairs.
+	fn scan_range(&mut self, from: usize, to: usize, skip: &[(usize, usize)]) {
+		let mut o = from & !3;
+		while o + 4 <= to {
+			if skip.iter().any(|&(a, b)| o >= a && o < b) {
+				o += 4;
+				continue;
+			}
+			let lo = rd32(self.mem, o).unwrap_or(0);
+			if lo as usize >= self.base + 8 {
+				let hi = rd32(self.mem, o + 4).unwrap_or(0);
+				self.mark_value(lo, hi);
+			}
+			o += 4;
+		}
+	}
+
+	fn drain(&mut self) {
+		while let Some(hdr) = self.work.pop() {
+			let size = (rd32(self.mem, hdr).unwrap_or(0) & !BLK_FLAG_MASK) as usize;
+			self.scan_range(hdr + 8, hdr + size - 8, &[]);
+		}
+	}
+}
+
+/// Link the free block at `hdr` (size `total`) into the bin `__alloc` will look in.
+fn bin_insert(mem: &mut [u8], hdr: usize, total: usize) {
+	let payload = hdr + 8;
+	let rd = |mem: &[u8], at| rd32(mem, at).unwrap_or(0);
+	match total {
+		32 | 48 | 80 => {
+			let head = match total {
+				32 => HDR_FREE_HEAD_16,
+				48 => HDR_FREE_HEAD_32,
+				_ => HDR_FREE_HEAD_64,
+			};
+			let old = rd(mem, head);
+			put32(mem, payload, old);
+			put32(mem, head, payload as u32);
+		}
+		t if t > 80 => {
+			let head = if t >= 4096 { HDR_FREE_HEAD_HUGE } else { HDR_FREE_HEAD_LARGE };
+			let old = rd(mem, head);
+			put32(mem, payload, old);
+			put32(mem, payload + 4, 0);
+			if old != 0 {
+				put32(mem, old as usize + 4, payload as u32);
+			}
+			put32(mem, head, payload as u32);
+		}
+		// 40/56/64/72: no bin serves them; they stay free and merge on the next cycle.
+		_ => {}
+	}
+}
+
+/// Take a block of `payload` bytes (already in `__alloc`'s buckets: 16/32/64 or a multiple
+/// of 8 above) off the free lists the way `__alloc` would: the exact small bin, or a
+/// first-fit (64 nodes) in the large/huge list with the same split rule. Returns the
+/// zeroed payload address, or `None` when the caller must bump the heap.
+pub fn free_list_alloc(mem: &mut [u8], payload: usize) -> Option<usize> {
+	let rd = |mem: &[u8], at: usize| rd32(mem, at).map(|v| v as usize);
+	if payload <= 64 {
+		let head = match payload {
+			16 => HDR_FREE_HEAD_16,
+			32 => HDR_FREE_HEAD_32,
+			64 => HDR_FREE_HEAD_64,
+			_ => return None,
+		};
+		let p = rd(mem, head)?;
+		if p == 0 {
+			return None;
+		}
+		let next = rd(mem, p)?;
+		let total = payload + 16;
+		let word = (total as u32) | BLK_INUSE;
+		put32(mem, head, next as u32);
+		put32(mem, p - 8, word);
+		put32(mem, p - 8 + total - 8, word);
+		mem[p..p + payload].fill(0);
+		return Some(p);
+	}
+	let total = payload + 16;
+	let head = if total >= 4096 { HDR_FREE_HEAD_HUGE } else { HDR_FREE_HEAD_LARGE };
+	let mut cur = rd(mem, head)?;
+	for _ in 0..64 {
+		if cur == 0 {
+			return None;
+		}
+		let blk = rd(mem, cur - 8)? & !(BLK_FLAG_MASK as usize);
+		if blk >= total {
+			let (next, prev) = (rd(mem, cur)?, rd(mem, cur + 4)?);
+			if prev == 0 {
+				put32(mem, head, next as u32);
+			} else {
+				put32(mem, prev, next as u32);
+			}
+			if next != 0 {
+				put32(mem, next + 4, prev as u32);
+			}
+			let hdr = cur - 8;
+			let mut taken = blk;
+			if blk - total >= 96 {
+				taken = total;
+				let rem = blk - total;
+				let rem_hdr = hdr + total;
+				put32(mem, rem_hdr, rem as u32);
+				put32(mem, rem_hdr + 4, ALLOC_MAGIC);
+				put32(mem, rem_hdr + rem - 8, rem as u32);
+				bin_insert(mem, rem_hdr, rem);
+			}
+			let word = (taken as u32) | BLK_INUSE;
+			put32(mem, hdr, word);
+			put32(mem, hdr + taken - 8, word);
+			mem[cur..hdr + taken - 8].fill(0);
+			return Some(cur);
+		}
+		cur = rd(mem, cur)?;
+	}
+	None
+}
+
+/// Stop-the-world mark-sweep of the heap in `mem`. `extra_roots` are host-held NaN-boxed
+/// values (`HostState.globals`, `gc_roots`, ...). On `Err` (malformed heap) nothing was
+/// modified.
+pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String> {
+	let mut blocks: Vec<(usize, usize, u32)> = Vec::new();
+	let pre = walk_heap(mem, |p, sz, fl| blocks.push((p, sz, fl)))?;
+	let (base, end) = (pre.heap_base, pre.heap_end);
+
+	let mut m = Marker {
+		mem: &mut *mem,
+		base,
+		end,
+		starts: blocks.iter().map(|b| b.0).collect(),
+		work: Vec::new(),
+	};
+
+	// Roots: pinned blocks, header, static data, host values.
+	for &(hdr, _, fl) in &blocks {
+		if fl & BLK_INUSE != 0 && fl & BLK_PINNED != 0 && fl & BLK_MARK == 0 {
+			m.mark_ptr(hdr + 8, true);
+		}
+	}
+	// Arena slab: pinned, never scanned (nothing lives in it between turns).
+	let arena_end = rd32(m.mem, HDR_ARENA_END).unwrap_or(0) as usize;
+	if arena_end > base + 8 && arena_end <= end {
+		let i = m.starts.partition_point(|&h| h < arena_end).saturating_sub(1);
+		let hdr = m.starts[i];
+		m.mark_ptr(hdr + 8, false);
+	}
+	m.scan_range(
+		4,
+		HDR_END,
+		&[
+			(HDR_ARENA_PTR, HDR_FREE_HEAD_LARGE + 4),
+			(HDR_FREE_HEAD_HUGE, HDR_FREE_HEAD_HUGE + 4),
+			(HDR_HEAP_BASE, HDR_HEAP_BASE + 4),
+		],
+	);
+	if base > STATIC_DATA_START as usize {
+		m.scan_range(STATIC_DATA_START as usize, base, &[]);
+	}
+	for &v in extra_roots {
+		m.mark_value(v as u32, ((v as u64) >> 32) as u32);
+	}
+	m.drain();
+	drop(m);
+
+	// Sweep.
+	for h in [
+		HDR_FREE_HEAD_16,
+		HDR_FREE_HEAD_32,
+		HDR_FREE_HEAD_64,
+		HDR_FREE_HEAD_LARGE,
+		HDR_FREE_HEAD_HUGE,
+	] {
+		put32(mem, h, 0);
+	}
+	let mut st = GcStats {
+		heap_end_before: end,
+		..Default::default()
+	};
+	let mut run: Option<(usize, usize)> = None; // (start, total)
+	let flush = |mem: &mut [u8], run: &mut Option<(usize, usize)>| {
+		if let Some((hdr, total)) = run.take() {
+			let w = total as u32;
+			put32(mem, hdr, w);
+			put32(mem, hdr + 4, ALLOC_MAGIC);
+			put32(mem, hdr + total - 8, w);
+			let fill = if cfg!(debug_assertions) { 0xDD } else { 0 };
+			mem[hdr + 8..hdr + total - 8].fill(fill);
+			bin_insert(mem, hdr, total);
+		}
+	};
+	// `__alloc` serves a request of up to 64 payload bytes only from the exact 16/32/64
+	// bins (blocks of 32/48/80 bytes) and never splits a larger free block for it, so a
+	// dead small block must stay a block of its own size or its space is unusable until
+	// the bump pointer reaches it. Only larger blocks coalesce; a free tail is returned
+	// to the bump pointer whatever its blocks were.
+	let is_live = |mem: &[u8], hdr: usize| {
+		let fl = rd32(mem, hdr).unwrap_or(0) & BLK_FLAG_MASK;
+		fl & BLK_INUSE != 0 && fl & (BLK_MARK | BLK_PINNED) != 0
+	};
+	let tail_from = blocks
+		.iter()
+		.rposition(|&(hdr, _, _)| is_live(mem, hdr))
+		.map_or(0, |i| i + 1);
+	for (i, &(hdr, size, fl0)) in blocks.iter().enumerate() {
+		if i < tail_from && is_live(mem, hdr) {
+			flush(mem, &mut run);
+			let fl = rd32(mem, hdr).unwrap_or(0) & BLK_FLAG_MASK;
+			put32(mem, hdr, (size as u32) | (fl & !BLK_MARK));
+			st.live_blocks += 1;
+			st.live_bytes += size;
+			continue;
+		}
+		if fl0 & BLK_INUSE != 0 {
+			st.freed_blocks += 1;
+			st.freed_bytes += size;
+		}
+		if i >= tail_from {
+			continue;
+		}
+		if matches!(size, 32 | 48 | 80) {
+			flush(mem, &mut run);
+			run = Some((hdr, size));
+			flush(mem, &mut run);
+		} else {
+			// A run stays under 4096 bytes: `__alloc` looks for a block under 4096 only in
+			// the large list and for one of 4096 or more only in the huge list.
+			if run.is_some_and(|(_, t)| t + size >= 4096) {
+				flush(mem, &mut run);
+			}
+			run = match run {
+				Some((s, t)) => Some((s, t + size)),
+				None => Some((hdr, size)),
+			};
+		}
+	}
+	flush(mem, &mut run);
+	let mut new_end = end;
+	if tail_from < blocks.len() {
+		// Free tail: hand it back to the bump pointer, zeroed like fresh memory.
+		let hdr = blocks[tail_from].0;
+		mem[hdr..end].fill(0);
+		new_end = hdr;
+		put32(mem, HDR_HEAP_PTR, hdr as u32);
+	}
+	st.heap_end_after = new_end;
+	Ok(st)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -198,5 +524,229 @@ mod tests {
 		assert!(s.host.unpin_gc_root(5));
 		assert!(s.host.unpin_gc_root(5));
 		assert!(!s.host.unpin_gc_root(5));
+	}
+
+	/// One of each heap shape, kept only through `globalThis`, with garbage of each kind
+	/// allocated around it: Obj, Arr, Str, Closure, Env, Map, Set, Promise, RegExp,
+	/// ArrayBuffer, TypedArray, Proxy.
+	const SHAPES_JS: &str = r#"
+		function junk(n) {
+			let last;
+			for (let i = 0; i < n; i++) {
+				last = { j: i, s: 'junk' + i, a: [i, i + 1, { d: i }], m: new Map([[i, 'v' + i]]), f: () => i };
+			}
+			return last.j;
+		}
+		junk(300);
+		function mkCounter() { let n = 10; return () => ++n; }
+		globalThis.keepObj = { a: 1, b: 'two', nested: { c: [1, 2, { d: 'deep' }] } };
+		globalThis.keepArr = [1, 'x' + 5, [2, 3], { k: 'v' }];
+		globalThis.keepStr = 'long-string-'.repeat(40) + 'end';
+		globalThis.keepEnv = mkCounter();
+		globalThis.keepClosure = (x) => x + keepObj.a + keepArr.length;
+		globalThis.keepMap = new Map([['k1', { v: 1 }], ['k2', [2, 3]]]);
+		globalThis.keepSet = new Set(['s1', { o: 2 }, [3]]);
+		globalThis.keepProm = Promise.resolve({ p: 'resolved' }).then((v) => ({ then: v.p }));
+		globalThis.keepRe = /(a+)(b)?/;
+		globalThis.keepBuf = new ArrayBuffer(64);
+		new Uint8Array(keepBuf)[7] = 77;
+		globalThis.keepTA = new Uint8Array(keepBuf, 4, 8);
+		globalThis.keepF64 = new Float64Array([1.5, 2.5, 3.5]);
+		globalThis.keepProxy = new Proxy({ target: 'tv' }, { get(t, k) { return k in t ? t[k] : 'trapped:' + String(k); } });
+		junk(300);
+		globalThis.check = function () {
+			junk(50);
+			const re = keepRe.exec('xaab');
+			const out = [
+				keepObj.nested.c[2].d,
+				keepArr[2][1] + keepArr[3].k + keepArr[1],
+				keepStr.length + keepStr.slice(-3),
+				keepEnv() + keepEnv(),
+				keepClosure(1),
+				keepMap.get('k1').v + keepMap.get('k2')[1],
+				keepSet.has('s1') + ':' + keepSet.size,
+				re[1] + re.index,
+				keepBuf.byteLength + ':' + new Uint8Array(keepBuf)[7] + ':' + keepTA[3] + ':' + keepTA.length,
+				keepF64[2],
+				keepProxy.target + keepProxy.zzz,
+			];
+			return out.join('|');
+		};
+		"#;
+
+	/// `check()` results of a session that never collects (the engine's own arithmetic/regexp
+	/// quirks are part of the expectation, so GC runs are compared with it, not a literal).
+	fn reference_checks(n: usize) -> Vec<String> {
+		let mut r = session();
+		r.gc.enabled = false;
+		r.eval(SHAPES_JS, "gc_ref.js").expect("eval");
+		r.drain_promises();
+		(0..n).map(|_| shapes_check(&mut r)).collect()
+	}
+
+	fn shapes_check(s: &mut Js2wasmSession) -> String {
+		let r = s.call_global("check", "[]").expect("check");
+		r.trim().trim_matches('"').to_owned()
+	}
+
+	#[test]
+	fn gc_collect_keeps_every_heap_shape() {
+		let mut s = session();
+		s.eval(SHAPES_JS, "gc_shapes.js").expect("eval");
+		s.drain_promises();
+		let before = validate_heap(&s.host.mem_backing).unwrap();
+		let st = s.gc_collect().expect("collect");
+		let after = validate_heap(&s.host.mem_backing).expect("heap walkable after gc");
+		assert!(st.freed_blocks > 500, "{st:?}");
+		assert!(after.in_use_bytes < before.in_use_bytes / 2, "{before:?} {after:?}");
+		assert_eq!(after.marked_blocks, 0, "marks cleared");
+		// Run the live graph, allocate over the freed space, collect again, run again.
+		let want = reference_checks(2);
+		assert!(want[0].starts_with("deep|"), "{want:?}");
+		assert_eq!(shapes_check(&mut s), want[0], "after 1st gc");
+		for _ in 0..3 {
+			s.eval("junk(200);", "gc_more.js").unwrap();
+			s.gc_collect().unwrap();
+			validate_heap(&s.host.mem_backing).unwrap();
+		}
+		assert_eq!(shapes_check(&mut s), want[1], "after more gcs");
+	}
+
+	#[test]
+	fn gc_collect_free_lists_rebuilt_and_reused() {
+		let mut s = session();
+		s.eval("globalThis.keep = {a: [1,2,3]};", "k.js").unwrap();
+		s.eval(
+			"for (let i = 0; i < 2000; i++) { globalThis.t = {i, s: 'x' + i, a: [i]}; }",
+			"g.js",
+		)
+		.unwrap();
+		let hp = |s: &Js2wasmSession| rd32(&s.host.mem_backing, HDR_HEAP_PTR).unwrap() as usize;
+		let peak = hp(&s);
+		let st = s.gc_collect().unwrap();
+		assert!(st.heap_end_after <= peak);
+		validate_heap(&s.host.mem_backing).unwrap();
+		// Every free block the walker sees is on exactly one list or is an unlisted odd size.
+		let mem = &s.host.mem_backing;
+		let mut listed = 0usize;
+		for head in [40, 44, 48, 52, 984] {
+			let mut p = rd32(mem, head).unwrap() as usize;
+			let mut guard = 0;
+			while p != 0 {
+				let sz = rd32(mem, p - 8).unwrap();
+				assert_eq!(sz & 7, 0, "list node {p} is free");
+				listed += 1;
+				p = rd32(mem, p).unwrap() as usize;
+				guard += 1;
+				assert!(guard < 1_000_000);
+			}
+		}
+		let free_blocks = validate_heap(mem).unwrap().free_blocks;
+		assert!(listed <= free_blocks);
+		// New allocations reuse it instead of growing.
+		let after_gc = hp(&s);
+		s.eval(
+			"for (let i = 0; i < 200; i++) { globalThis.t2 = {i, a: [i, i]}; }",
+			"h.js",
+		)
+		.unwrap();
+		validate_heap(&s.host.mem_backing).unwrap();
+		assert!(hp(&s) <= after_gc + 64 * 1024, "grew {} -> {}", after_gc, hp(&s));
+	}
+
+	#[test]
+	fn gc_heap_ptr_plateaus_over_100k_allocations() {
+		let mut s = session();
+		s.eval(
+			r#"
+			globalThis.live = { n: 0, keep: [] };
+			globalThis.churn = function () {
+				let last;
+				for (let i = 0; i < 100; i++) {
+					last = { i, s: 'v' + i, a: [i, i * 2, { z: i }] };
+				}
+				live.n++;
+				if (live.keep.length < 8) live.keep.push(last);
+				return live.n;
+			};
+			"#,
+			"plateau.js",
+		)
+		.unwrap();
+		let mut ends = Vec::new();
+		// 1000 turns x 100 iterations x 4 allocations each > 100k objects.
+		for turn in 0..1000 {
+			s.call_global("churn", "[]").unwrap();
+			if turn % 25 == 24 {
+				let st = s.gc_collect().unwrap();
+				ends.push(st.heap_end_after);
+			}
+		}
+		validate_heap(&s.host.mem_backing).unwrap();
+		assert_eq!(ends.len(), 40);
+		// The end after a collection depends on whether a live block sits at the heap top,
+		// so compare the peaks: the second half must not rise above the first.
+		let early = *ends[..10].iter().max().unwrap();
+		let late = *ends[10..].iter().max().unwrap();
+		assert!(late <= early + 4096, "heap_ptr kept growing: {ends:?}");
+		assert!(ends.iter().all(|&e| e < 2 << 20), "{ends:?}");
+		let r = s.call_global("churn", "[]").unwrap();
+		assert!(r.contains("1001"), "{r}");
+	}
+
+	#[test]
+	fn gc_roots_pin_survives_collection() {
+		let mut s = session();
+		let vm: *mut crate::VmContext = &mut *s.vmctx;
+		let (a, b) = unsafe {
+			let st = alloc_js_str(vm, "host pinned string").unwrap();
+			let arr = alloc_js_arr(vm, &[st, VAL_UNDEF]).unwrap();
+			let obj = alloc_js_obj(vm, &[("k".into(), arr)]).unwrap();
+			let dead = alloc_js_arr(vm, &[VAL_UNDEF; 3]).unwrap();
+			let _ = dead;
+			(obj, alloc_js_str(vm, "unpinned").unwrap())
+		};
+		s.host.pin_gc_root(a);
+		let st = s.gc_collect().unwrap();
+		assert!(st.freed_blocks >= 3, "{st:?}");
+		let inuse = |s: &Js2wasmSession, v: i64| {
+			let hdr = (v as u32 as usize) - 8;
+			rd32(&s.host.mem_backing, hdr).unwrap() & BLK_INUSE != 0
+				&& rd32(&s.host.mem_backing, hdr + 4) == Some(ALLOC_MAGIC)
+		};
+		assert!(inuse(&s, a));
+		let arr_ptr = rd32(&s.host.mem_backing, a as u32 as usize + 12).unwrap();
+		let _ = (arr_ptr, b);
+		s.host.unpin_gc_root(a);
+		let st2 = s.gc_collect().unwrap();
+		assert!(st2.freed_blocks >= 3, "{st2:?}");
+		validate_heap(&s.host.mem_backing).unwrap();
+	}
+
+	#[test]
+	fn gc_collect_rejects_corrupt_heap_without_touching_it() {
+		let mut s = session();
+		s.eval("globalThis.o = {a: 1};", "c.js").unwrap();
+		let st = validate_heap(&s.host.mem_backing).unwrap();
+		s.host.mem_backing[st.heap_base + 4] ^= 0xff;
+		let snap = s.host.mem_backing.clone();
+		assert!(s.gc_collect().is_err());
+		assert_eq!(snap, s.host.mem_backing);
+	}
+
+	#[test]
+	fn gc_stress_policy_collects_every_drain() {
+		let mut s = session();
+		s.gc.stress = true;
+		s.eval(SHAPES_JS, "gc_stress.js").unwrap();
+		let runs0 = s.gc_runs();
+		assert!(runs0 >= 1, "eval's drain collected");
+		assert_eq!(shapes_check(&mut s), reference_checks(1)[0]);
+		assert!(s.gc_runs() > runs0);
+		let mut off = session();
+		off.gc.enabled = false;
+		off.gc.stress = true;
+		off.eval("globalThis.x = {a: 1};", "off.js").unwrap();
+		assert_eq!(off.gc_runs(), 0);
 	}
 }

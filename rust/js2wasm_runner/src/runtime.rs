@@ -367,8 +367,8 @@ pub const BLK_MARK: u32 = 2;
 pub const BLK_PINNED: u32 = 4;
 pub const BLK_FLAG_MASK: u32 = 7;
 
-/// Bump-allocate one fully framed heap block (header, magic, footer) from
-/// `HDR_HEAP_PTR` and return the payload address (8-aligned, zero-filled).
+/// Allocate one fully framed heap block (header, magic, footer), from the free lists
+/// when one fits, else bumped from `HDR_HEAP_PTR`, and return the payload address (8-aligned, zero-filled).
 /// `grow_max` lets the memory cap rise to fit (ArrayBuffer payloads).
 pub unsafe fn host_bump_block(
 	vmctx: *mut VmContext,
@@ -378,12 +378,22 @@ pub unsafe fn host_bump_block(
 	if vmctx.is_null() {
 		return None;
 	}
-	let payload = (payload_len.checked_add(7)? & !7).max(16);
+	// Same size buckets as `__alloc`, so a block this makes is a block its bin takes back.
+	let payload = match (payload_len.checked_add(7)? & !7).max(16) {
+		p if p <= 16 => 16,
+		p if p <= 32 => 32,
+		p if p <= 64 => 64,
+		p => p,
+	};
 	let total = payload.checked_add(16)?;
 	let ctx = unsafe { &mut *vmctx };
 	let host = unsafe { &mut *ctx.host };
 	if host.mem_backing.len() < 4 {
 		return None;
+	}
+	// Reuse a block the collector (or `__free`) put on a free list before growing the heap.
+	if let Some(p) = crate::gc::free_list_alloc(&mut host.mem_backing, payload) {
+		return Some(p);
 	}
 	let mut hp = [0u8; 4];
 	hp.copy_from_slice(&host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]);

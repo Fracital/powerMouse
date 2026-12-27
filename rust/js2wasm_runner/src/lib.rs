@@ -752,6 +752,43 @@ pub struct Js2wasmSession {
 	wasm_installed: bool,
 	eval_count: usize,
 	last_error_utf8: Vec<u8>,
+	gc: GcPolicy,
+}
+
+/// Default heap growth (bytes of `HDR_HEAP_PTR`) between automatic collections.
+const GC_DEFAULT_THRESHOLD: usize = 16 << 20;
+
+/// When the collector runs: between turns, never inside wasm, never with coroutines
+/// (their native stacks hold live values the collector cannot see).
+#[derive(Debug, Clone)]
+pub struct GcPolicy {
+	/// `JS2WASM_GC=0` turns automatic collection off.
+	pub enabled: bool,
+	/// `JS2WASM_GC_STRESS=1` collects after every turn.
+	pub stress: bool,
+	pub threshold: usize,
+	/// `HDR_HEAP_PTR` after the last collection (or session start).
+	pub last_heap: usize,
+	/// A coroutine was ever created on this session's scheduler.
+	pub coros_spawned: bool,
+	pub runs: u32,
+}
+
+impl GcPolicy {
+	fn from_env() -> Self {
+		let on = |k: &str| std::env::var(k).map(|v| v == "1").unwrap_or(false);
+		Self {
+			enabled: std::env::var("JS2WASM_GC").map(|v| v != "0").unwrap_or(true),
+			stress: on("JS2WASM_GC_STRESS"),
+			threshold: std::env::var("JS2WASM_GC_THRESHOLD")
+				.ok()
+				.and_then(|v| v.parse().ok())
+				.unwrap_or(GC_DEFAULT_THRESHOLD),
+			last_heap: 0,
+			coros_spawned: false,
+			runs: 0,
+		}
+	}
 }
 
 /// Thread-safe handle for aborting an in-flight `Js2wasmSession::eval` loop
@@ -828,6 +865,48 @@ impl Js2wasmSession {
 			wasm_installed: false,
 			eval_count: 0,
 			last_error_utf8: Vec::new(),
+			gc: GcPolicy::from_env(),
+		}
+	}
+
+	/// Collect the guest heap now. Roots: the linear-memory header, static data,
+	/// `HostState.globals` and `HostState.gc_roots`. Call only between turns.
+	pub fn gc_collect(&mut self) -> Result<gc::GcStats, String> {
+		let roots: Vec<i64> = self
+			.host
+			.globals
+			.values()
+			.chain(self.host.gc_roots.iter())
+			.copied()
+			.collect();
+		let st = gc::gc_collect(&mut self.host.mem_backing, &roots)?;
+		self.gc.last_heap = st.heap_end_after;
+		self.gc.runs += 1;
+		Ok(st)
+	}
+
+	/// Number of collections this session has run.
+	pub fn gc_runs(&self) -> u32 {
+		self.gc.runs
+	}
+
+	/// Collect when the policy says so (see `GcPolicy`); called at turn boundaries.
+	fn maybe_gc(&mut self) {
+		if !self.gc.enabled
+			|| self.gc.coros_spawned
+			|| self.host.oom_poisoned
+			|| self.vmctx.call_depth != 0
+			|| self.vmctx.trapped.load(Ordering::Acquire) != 0
+			|| coro::coro_current().is_some()
+		{
+			return;
+		}
+		let Ok((_, heap_end)) = gc::heap_bounds(&self.host.mem_backing) else { return };
+		if !self.gc.stress && heap_end < self.gc.last_heap.saturating_add(self.gc.threshold) {
+			return;
+		}
+		if let Err(e) = self.gc_collect() {
+			self.record_coro_error(&format!("gc: {e}"));
 		}
 	}
 
@@ -898,6 +977,7 @@ impl Js2wasmSession {
 	/// Spawn a JS coroutine attached to this session (shares bindings, memory,
 	/// `VmContext`, globals, and funcref table).
 	pub fn spawn_coro_js(&mut self, src: &str, url: &str) -> CoroId {
+		self.gc.coros_spawned = true;
 		self.scheduler.coro_create_js(src, url)
 	}
 
@@ -913,12 +993,19 @@ impl Js2wasmSession {
 	/// Spawn an auto-reaped coroutine that invokes a global JS function inside
 	/// this session (sharing bindings, memory, `VmContext`, and Promise queues).
 	pub fn call_global_coro(&mut self, name: &str, args_json: &str) -> CoroId {
+		self.gc.coros_spawned = true;
 		self.scheduler.coro_create_call_global(name, args_json)
 	}
 
 	/// Drain the guest Promise microtask FIFO queue. Returns the number of jobs run.
 	/// Wakes any coroutines awaiting a Promise when at least one reaction ran.
 	pub fn drain_promises(&mut self) -> i32 {
+		let ran = self.drain_promises_inner();
+		self.maybe_gc();
+		ran
+	}
+
+	fn drain_promises_inner(&mut self) -> i32 {
 		if self.host.oom_poisoned || self.vmctx.trapped.load(Ordering::Acquire) != 0 {
 			return 0;
 		}
@@ -1243,10 +1330,12 @@ impl Js2wasmSession {
 		script_url: &str,
 		fast_compile: bool,
 	) -> Result<(*const u8, Option<(Arc<jit::LazyModule>, usize)>), String> {
+		// Later scripts' static data goes in the heap, behind an 8-byte block header and
+		// inside a pinned block (below), so the heap stays walkable for the collector.
 		let static_data_base = if self.eval_count == 0 {
 			STATIC_DATA_START
 		} else {
-			self.current_heap_ptr()
+			self.current_heap_ptr() + 8
 		};
 		let table_base = self.host.table_backing.len() as u32;
 
@@ -1294,7 +1383,27 @@ impl Js2wasmSession {
 			self.host.mem_backing[start..end].copy_from_slice(&seg.bytes);
 		}
 		if self.eval_count > 0 {
-			let next_heap = shared.initial_heap_top.max(self.current_heap_ptr());
+			// Frame the static data just copied as a pinned in-use block at the old heap top.
+			let hdr = self.current_heap_ptr() as usize;
+			let data_end = shared
+				.data_segments
+				.iter()
+				.filter(|s| s.offset != 0)
+				.map(|s| s.offset + s.bytes.len())
+				.max()
+				.unwrap_or(hdr + 8)
+				.max(shared.initial_heap_top as usize);
+			let payload = ((data_end.saturating_sub(hdr + 8) + 7) & !7).max(16);
+			let total = payload + 16;
+			self.ensure_memory_bytes(hdr + total)?;
+			let m = &mut self.host.mem_backing;
+			let word = (total as u32) | runtime::BLK_INUSE | runtime::BLK_PINNED;
+			m[hdr..hdr + 4].copy_from_slice(&word.to_le_bytes());
+			m[hdr + 4..hdr + 8].copy_from_slice(&runtime::ALLOC_MAGIC.to_le_bytes());
+			let foot = (total as u32) | runtime::BLK_INUSE;
+			m[hdr + total - 8..hdr + total - 4].copy_from_slice(&foot.to_le_bytes());
+			m[hdr + total - 4..hdr + total].fill(0);
+			let next_heap = (hdr + total) as u32;
 			self.host.mem_backing[HDR_HEAP_PTR..HDR_HEAP_PTR + 4]
 				.copy_from_slice(&next_heap.to_le_bytes());
 		}

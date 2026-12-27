@@ -4008,7 +4008,11 @@ export class ViewportHost {
 						this.dirtyLayoutNodeIds.add(cid);
 					}
 					const resumeMedia = this.collectPlayingMediaToResume(child);
-					parent.appendChild(child);
+					try {
+						parent.appendChild(child);
+					} catch {
+						/* cycle: drop only this move */
+					}
 					this.resumePlayingMedia(resumeMedia);
 					this.queueMediaAncestorsPriority(child);
 				}
@@ -4037,7 +4041,19 @@ export class ViewportHost {
 					}
 				}
 				if (appended > 0) {
-					parent.appendChild(frag);
+					try {
+						parent.appendChild(frag);
+					} catch {
+						// Cycle from earlier moves in this batch: append per child.
+						for (const ch of appendedChildren) {
+							if (!this.canInsertChild(parent, ch)) continue;
+							try {
+								parent.appendChild(ch);
+							} catch {
+								/* skip */
+							}
+						}
+					}
 					if (resumeMediaList.length > 0) {
 						this.resumePlayingMedia(resumeMediaList);
 					}
