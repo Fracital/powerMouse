@@ -454,33 +454,6 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		}
 	}
 
-	/// A statement compiled whole: every scope inside it that has renames
-	/// (outermost first) is active for the op.
-	fn push_sync(&mut self, op: StateOp<'a>, span: oxc::span::Span) {
-		let mut inner: Vec<((u32, u32), &Vec<(String, String)>)> = self
-			.coro_loop_renames
-			.iter()
-			.filter(|(k, _)| k.0 >= span.start && k.1 <= span.end)
-			.map(|(k, v)| (*k, v))
-			.collect();
-		if inner.is_empty() {
-			self.push_op(op);
-			return;
-		}
-		inner.sort_by(|a, b| a.0 .0.cmp(&b.0 .0).then(b.0 .1.cmp(&a.0 .1)));
-		let extra: Vec<(String, String)> = inner.iter().flat_map(|(_, v)| v.iter().cloned()).collect();
-		let bb = self.new_block();
-		self.set_term(Terminator::Jump(bb));
-		let prev = self.active_renames.len();
-		self.active_renames.extend(extra);
-		self.switch_to(bb);
-		self.push_op(op);
-		self.pop_loop_renames(prev);
-		let after = self.new_block();
-		self.set_term(Terminator::Jump(after));
-		self.switch_to(after);
-	}
-
 	fn active_catch(&self) -> Option<StateId> {
 		self.trys.iter().rev().find_map(|t| t.catch_bb)
 	}
@@ -575,7 +548,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 					return;
 				}
 				_ => {
-					self.push_sync(StateOp::SyncStmt(stmt), stmt.span());
+					self.push_op(StateOp::SyncStmt(stmt));
 					return;
 				}
 			}
@@ -833,7 +806,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 					}
 					self.switch_to(c_bb);
 					if !stmts_have_suspend(&handler.body.body) {
-						self.push_sync(StateOp::ExecSyncCatch(handler), handler.span);
+						self.push_op(StateOp::ExecSyncCatch(handler));
 					} else {
 						self.push_op(StateOp::BindCatchParam(
 							handler.param.as_ref().map(|p| &p.pattern),
@@ -931,7 +904,7 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 				self.switch_to(after_bb);
 			}
 			Statement::LabeledStatement(ls) => self.lower_stmt(&ls.body),
-			_ => self.push_sync(StateOp::SyncStmt(stmt), stmt.span()),
+			_ => self.push_op(StateOp::SyncStmt(stmt)),
 		}
 	}
 

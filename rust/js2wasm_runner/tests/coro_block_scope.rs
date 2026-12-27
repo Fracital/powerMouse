@@ -100,3 +100,67 @@ fn switch_and_closure_in_block() {
 	"#);
 	assert_eq!(logs, vec!["clk1"]);
 }
+
+#[test]
+fn sync_if_condition_reads_outer() {
+	let logs = run(r#"
+		async function f(x) {
+			let out = [];
+			if (x) { let x = 'inner'; out.push(x); }
+			out.push(x);
+			await 0;
+			return out.join(",");
+		}
+		f('outer').then(v => console.log(v));
+	"#);
+	assert_eq!(logs, vec!["inner,outer"]);
+}
+
+#[test]
+fn sync_else_reads_outer() {
+	let logs = run(r#"
+		async function f(cond) {
+			let a = 'outer';
+			let out = [];
+			if (cond) { let a = 1; out.push(a); } else { out.push(a); }
+			out.push(a);
+			await 0;
+			return out.join(",");
+		}
+		f(false).then(v => console.log(v));
+		f(true).then(v => console.log(v));
+	"#);
+	assert_eq!(logs, vec!["outer,outer", "1,outer"]);
+}
+
+#[test]
+fn sync_try_catch_reads_outer() {
+	let logs = run(r#"
+		async function f() {
+			let x = 'outer';
+			let out = [];
+			try { let x = 1; out.push(x); throw 0; } catch { out.push(x); }
+			out.push(x);
+			await 0;
+			return out.join(",");
+		}
+		f().then(v => console.log(v));
+	"#);
+	assert_eq!(logs, vec!["1,outer,outer"]);
+}
+
+#[test]
+fn sync_sibling_blocks_then_outer() {
+	let logs = run(r#"
+		async function f() {
+			let x = 'outer';
+			let out = [];
+			{ let x = 1; out.push(x); } { let x = 2; out.push(x); }
+			out.push(x);
+			await 0;
+			return out.join(",");
+		}
+		f().then(v => console.log(v));
+	"#);
+	assert_eq!(logs, vec!["1,2,outer"]);
+}

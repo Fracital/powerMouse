@@ -12272,6 +12272,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
+	fn push_emit_renames(&self, ctx: &mut EmitCtx, span: Span) -> usize {
+		let prev = ctx.coro_renames.len();
+		let key = (span.start, span.end);
+		if self.coro_rename_owner.get(&key) == Some(&ctx.plan_idx) {
+			if let Some(r) = self.coro_loop_renames.get(&key) {
+				ctx.coro_renames.extend(r.iter().cloned());
+			}
+		}
+		prev
+	}
+
 	fn emit_stmt(&mut self, stmt: &'a Statement<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
 		match stmt {
 			Statement::EmptyStatement(_) => Ok(()),
@@ -12319,12 +12330,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_blk_env;
 				}
+				let rn_prev = self.push_emit_renames(ctx, block.span);
 				self.emit_block_hoisted_fns(&block.body, ctx);
 				for s in &block.body {
 					if !matches!(s, Statement::FunctionDeclaration(_)) {
 						self.emit_stmt(s, ctx)?;
 					}
 				}
+				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
 				if let Some(m) = l_blk_mark {
@@ -12961,6 +12974,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_try_env;
 				}
+				let rn_prev = self.push_emit_renames(ctx, tr.block.span);
 				self.emit_block_hoisted_fns(&tr.block.body, ctx);
 				for s in &tr.block.body {
 					if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -12972,6 +12986,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_load(0)
 						.br_if(ctx.block_depth - try_target - 1);
 				}
+				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_try_lex;
 				ctx.l_env = prev_try_env;
 				ctx.try_stack.pop();
@@ -13047,6 +13062,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							l_pending_ret,
 							loop_len_at_entry,
 						});
+						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13058,6 +13074,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.i32_load(0)
 								.br_if(ctx.block_depth - catch_end - 1);
 						}
+						ctx.coro_renames.truncate(rn_prev);
 						ctx.try_stack.pop();
 						ctx.block_depth -= 1;
 						ctx.cb.end();
@@ -13069,6 +13086,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.op(OP_I32_SUB)
 							.i32_store(0);
 					} else {
+						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13081,6 +13099,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.block_depth -= 1;
 							ctx.cb.end();
 						}
+						ctx.coro_renames.truncate(rn_prev);
 					}
 					ctx.cur_lex_scope = prev_lex;
 					ctx.l_env = prev_env;
@@ -13146,6 +13165,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_fin_env;
 					}
+					let rn_prev = self.push_emit_renames(ctx, f.span);
 					self.emit_block_hoisted_fns(&f.body, ctx);
 					for s in &f.body {
 						if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13160,6 +13180,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.br_if(ctx.block_depth - od - 1);
 						}
 					}
+					ctx.coro_renames.truncate(rn_prev);
 					ctx.cur_lex_scope = prev_fin_lex;
 					ctx.l_env = prev_fin_env;
 					if let Some(m) = l_fin_mark {
@@ -13226,6 +13247,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.emit_expr(&sw.discriminant, ctx)?;
 				ctx.cb.local_set(l_disc);
 				ctx.cb.i32_const(0).local_set(l_matched);
+				let sw_rn_prev = self.push_emit_renames(ctx, sw.span);
 
 				let non_final_default = sw
 					.cases
@@ -13314,6 +13336,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
+				ctx.coro_renames.truncate(sw_rn_prev);
 				Ok(())
 			}
 			Statement::LabeledStatement(ls) => {
