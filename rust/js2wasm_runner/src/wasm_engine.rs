@@ -615,6 +615,8 @@ pub struct WasmRuntime {
 	/// Maps 1-based `inst_id` -> list of 1-based `mem_id`s owned/imported by that instance.
 	instance_memories: HashMap<usize, Vec<usize>>,
 	tables: Vec<Table>,
+	/// Maps 1-based `table_id` -> 1-based owning `inst_id`, or `0` if shared across multiple instances.
+	table_owners: HashMap<usize, usize>,
 	globals: Vec<Global>,
 	call_depth: u32,
 	last_error: Option<(String, String)>,
@@ -671,6 +673,7 @@ impl WasmRuntime {
 			memory_buffers: HashMap::new(),
 			instance_memories: HashMap::new(),
 			tables: Vec::new(),
+			table_owners: HashMap::new(),
 			globals: Vec::new(),
 			call_depth: 0,
 			last_error: None,
@@ -1077,7 +1080,8 @@ impl WasmRuntime {
 			}
 		};
 		let label = format!("table={table_id} idx={index}");
-		unsafe { self.call_func_inner(vmctx, 0, func, &label, arg_elems) }
+		let inst_id = self.table_owners.get(&table_id).copied().unwrap_or(0);
+		unsafe { self.call_func_inner(vmctx, inst_id, func, &label, arg_elems) }
 	}
 
 	pub fn table_set(&mut self, table_id: usize, index: u64, handle: u32) -> Result<(), String> {
@@ -1143,6 +1147,8 @@ impl WasmRuntime {
 		// Parse import spec array: [[mod, name, kind, id], ...]
 		let mut import_map: HashMap<(String, String), (String, f64)> = HashMap::new();
 		let mut imported_mem_ids: Vec<usize> = Vec::new();
+		let mut imported_table_ids: Vec<usize> = Vec::new();
+		let next_inst_id = self.instances.len() + 1;
 		if let Some(entries) = parse_json_array_elements(import_spec_json) {
 			for entry in entries {
 				if let Some(fields) = parse_json_array_elements(&entry)
@@ -1199,6 +1205,8 @@ impl WasmRuntime {
 								vmctx,
 								&rt.memories,
 								&rt.memory_buffers,
+								&rt.instance_memories,
+								next_inst_id,
 								&caller,
 							);
 						}
@@ -1229,6 +1237,8 @@ impl WasmRuntime {
 								vmctx,
 								&rt.memories,
 								&rt.memory_buffers,
+								&rt.instance_memories,
+								next_inst_id,
 								&mut caller,
 							);
 						}
@@ -1265,6 +1275,7 @@ impl WasmRuntime {
 						.ok_or_else(|| {
 							("LinkError".to_owned(), "invalid table import id".to_owned())
 						})?;
+					imported_table_ids.push(tbl_id);
 					externs.push(Extern::Table(tbl));
 				}
 				ExternType::Global(gt) => {
@@ -1295,20 +1306,37 @@ impl WasmRuntime {
 			}
 		}
 
-		let instance = Instance::new(&mut self.store, &module, &externs).map_err(|e| {
-			let msg = format!("{e}");
-			let err_name = if msg.contains("memory") || msg.contains("limit") || msg.contains("exceed")
-			{
-				"RangeError"
-			} else {
-				"LinkError"
-			};
-			(err_name.to_owned(), msg)
-		})?;
+		// Pre-register imported memories before Instance::new so a Wasm `start`
+		// function calling a host import only syncs this instance's memories.
+		self.instance_memories.insert(next_inst_id, imported_mem_ids);
+		let instance = match Instance::new(&mut self.store, &module, &externs) {
+			Ok(inst) => inst,
+			Err(e) => {
+				self.instance_memories.remove(&next_inst_id);
+				let msg = format!("{e}");
+				let err_name = if msg.contains("memory") || msg.contains("limit") || msg.contains("exceed")
+				{
+					"RangeError"
+				} else {
+					"LinkError"
+				};
+				return Err((err_name.to_owned(), msg));
+			}
+		};
 		self.instances.push(instance);
 		let inst_id = self.instances.len();
-		if !imported_mem_ids.is_empty() {
-			self.instance_memories.insert(inst_id, imported_mem_ids);
+		debug_assert_eq!(inst_id, next_inst_id);
+		for tbl_id in imported_table_ids {
+			match self.table_owners.entry(tbl_id) {
+				std::collections::hash_map::Entry::Vacant(e) => {
+					e.insert(inst_id);
+				}
+				std::collections::hash_map::Entry::Occupied(mut e) => {
+					if *e.get() != inst_id {
+						*e.get_mut() = 0;
+					}
+				}
+			}
 		}
 		Ok(inst_id)
 	}
@@ -1341,7 +1369,9 @@ impl WasmRuntime {
 			.get_table(&mut self.store, name)
 			.ok_or_else(|| format!("table export '{name}' not found"))?;
 		self.tables.push(tbl);
-		Ok(self.tables.len())
+		let table_id = self.tables.len();
+		self.table_owners.insert(table_id, inst_id);
+		Ok(table_id)
 	}
 
 	/// Register an instance's exported global and return its 1-based `global_id`.
@@ -1359,63 +1389,29 @@ impl WasmRuntime {
 
 	/// Sync JS `ArrayBuffer` shadows for `inst_id` into Wasmtime linear memory before a Wasm call.
 	unsafe fn sync_js_buffers_to_wasm(&mut self, vmctx: *mut VmContext, inst_id: usize) {
-		if vmctx.is_null() {
-			return;
-		}
-		let ctx = unsafe { &*vmctx };
-		let scoped = self.instance_memories.get(&inst_id);
-		let mem_ids: Vec<usize> = match scoped {
-			Some(list) if !list.is_empty() => list.clone(),
-			_ => self.memory_buffers.keys().copied().collect(),
-		};
-		for mem_id in mem_ids {
-			let Some(&(ab_addr, ab_len)) = self.memory_buffers.get(&mem_id) else {
-				continue;
-			};
-			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
-				continue;
-			};
-			let data_ptr = unsafe { read_ab_data_ptr(ctx, ab_addr) };
-			let Some(data_ptr) = data_ptr else {
-				continue;
-			};
-			if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-				let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
-				let wasm_slice = mem.data_mut(&mut self.store);
-				let n = js_slice.len().min(wasm_slice.len());
-				wasm_slice[..n].copy_from_slice(&js_slice[..n]);
-			}
+		unsafe {
+			sync_js_buffers_to_wasm_with_ctx(
+				vmctx,
+				&self.memories,
+				&self.memory_buffers,
+				&self.instance_memories,
+				inst_id,
+				&mut self.store,
+			);
 		}
 	}
 
 	/// Sync Wasmtime linear memory for `inst_id` back into JS `ArrayBuffer` shadows after a Wasm call.
 	unsafe fn sync_wasm_to_js_buffers(&mut self, vmctx: *mut VmContext, inst_id: usize) {
-		if vmctx.is_null() {
-			return;
-		}
-		let ctx = unsafe { &mut *vmctx };
-		let scoped = self.instance_memories.get(&inst_id);
-		let mem_ids: Vec<usize> = match scoped {
-			Some(list) if !list.is_empty() => list.clone(),
-			_ => self.memory_buffers.keys().copied().collect(),
-		};
-		for mem_id in mem_ids {
-			let Some(&(ab_addr, ab_len)) = self.memory_buffers.get(&mem_id) else {
-				continue;
-			};
-			let Some(&mem) = self.memories.get(mem_id.saturating_sub(1)) else {
-				continue;
-			};
-			let data_ptr = unsafe { read_ab_data_ptr(ctx, ab_addr) };
-			let Some(data_ptr) = data_ptr else {
-				continue;
-			};
-			if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-				let wasm_slice = mem.data(&self.store);
-				let n = ab_len.min(wasm_slice.len());
-				let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
-				js_slice.copy_from_slice(&wasm_slice[..n]);
-			}
+		unsafe {
+			sync_wasm_to_js_buffers_with_ctx(
+				vmctx,
+				&self.memories,
+				&self.memory_buffers,
+				&self.instance_memories,
+				inst_id,
+				&self.store,
+			);
 		}
 	}
 
@@ -2045,28 +2041,77 @@ pub enum WasmCallResult {
 	MultiJson(String),
 }
 
+unsafe fn copy_wasm_mem_to_js(
+	ctx: &mut VmContext,
+	memories: &[Memory],
+	mem_id: usize,
+	ab_addr: usize,
+	ab_len: usize,
+	store: impl AsContext,
+) {
+	let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
+		return;
+	};
+	let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
+		return;
+	};
+	if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+		let wasm_slice = mem.data(&store);
+		let n = ab_len.min(wasm_slice.len());
+		let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
+		js_slice.copy_from_slice(&wasm_slice[..n]);
+	}
+}
+
+unsafe fn copy_js_mem_to_wasm(
+	ctx: &VmContext,
+	memories: &[Memory],
+	mem_id: usize,
+	ab_addr: usize,
+	ab_len: usize,
+	mut store: impl AsContextMut,
+) {
+	let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
+		return;
+	};
+	let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
+		return;
+	};
+	if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
+		let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
+		let wasm_slice = mem.data_mut(&mut store);
+		let n = js_slice.len().min(wasm_slice.len());
+		wasm_slice[..n].copy_from_slice(&js_slice[..n]);
+	}
+}
+
 unsafe fn sync_wasm_to_js_buffers_with_ctx(
 	vmctx: *mut VmContext,
 	memories: &[Memory],
 	memory_buffers: &HashMap<usize, (usize, usize)>,
+	instance_memories: &HashMap<usize, Vec<usize>>,
+	inst_id: usize,
 	store: impl AsContext,
 ) {
 	if vmctx.is_null() {
 		return;
 	}
 	let ctx = unsafe { &mut *vmctx };
+	if inst_id != 0
+		&& let Some(scoped) = instance_memories.get(&inst_id)
+	{
+		for &mem_id in scoped {
+			if let Some(&(ab_addr, ab_len)) = memory_buffers.get(&mem_id) {
+				unsafe {
+					copy_wasm_mem_to_js(ctx, memories, mem_id, ab_addr, ab_len, &store);
+				}
+			}
+		}
+		return;
+	}
 	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
-		let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
-			continue;
-		};
-		let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
-			continue;
-		};
-		if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-			let wasm_slice = mem.data(&store);
-			let n = ab_len.min(wasm_slice.len());
-			let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
-			js_slice.copy_from_slice(&wasm_slice[..n]);
+		unsafe {
+			copy_wasm_mem_to_js(ctx, memories, mem_id, ab_addr, ab_len, &store);
 		}
 	}
 }
@@ -2075,24 +2120,29 @@ unsafe fn sync_js_buffers_to_wasm_with_ctx(
 	vmctx: *mut VmContext,
 	memories: &[Memory],
 	memory_buffers: &HashMap<usize, (usize, usize)>,
+	instance_memories: &HashMap<usize, Vec<usize>>,
+	inst_id: usize,
 	mut store: impl AsContextMut,
 ) {
 	if vmctx.is_null() {
 		return;
 	}
 	let ctx = unsafe { &*vmctx };
+	if inst_id != 0
+		&& let Some(scoped) = instance_memories.get(&inst_id)
+	{
+		for &mem_id in scoped {
+			if let Some(&(ab_addr, ab_len)) = memory_buffers.get(&mem_id) {
+				unsafe {
+					copy_js_mem_to_wasm(ctx, memories, mem_id, ab_addr, ab_len, &mut store);
+				}
+			}
+		}
+		return;
+	}
 	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
-		let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
-			continue;
-		};
-		let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
-			continue;
-		};
-		if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-			let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
-			let wasm_slice = mem.data_mut(&mut store);
-			let n = js_slice.len().min(wasm_slice.len());
-			wasm_slice[..n].copy_from_slice(&js_slice[..n]);
+		unsafe {
+			copy_js_mem_to_wasm(ctx, memories, mem_id, ab_addr, ab_len, &mut store);
 		}
 	}
 }
@@ -2893,5 +2943,123 @@ mod tests {
 		assert_eq!(lru.get(&k_big), None);
 		assert_eq!(lru.get(&k1), Some("one"));
 		assert_eq!(lru.get(&k3), Some("three"));
+	}
+
+	#[test]
+	fn wasm_sync_scoped_to_calling_instance_for_imports_and_table_calls() {
+		let push_sec = |buf: &mut Vec<u8>, id: u8, payload: &[u8]| {
+			buf.push(id);
+			buf.push(payload.len() as u8);
+			buf.extend_from_slice(payload);
+		};
+
+		// Module A:
+		// (module
+		//   (type (func))                          ;; 0: host import ping()
+		//   (type (func (param i32) (result i32))) ;; 1: store arg to memA[0], call ping(), load memA[1]
+		//   (import "env" "ping" (func (type 0)))
+		//   (table (export "tbl") 1 funcref)
+		//   (memory (export "memory") 1)
+		//   (elem (i32.const 0) func 1)
+		//   (func (export "run") (type 1) (param i32) (result i32)
+		//     i32.const 0 local.get 0 i32.store8
+		//     call 0
+		//     i32.const 1 i32.load8_u))
+		let mut mod_a: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		push_sec(&mut mod_a, 1, &[0x02, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f]);
+		push_sec(&mut mod_a, 2, &[0x01, 0x03, b'e', b'n', b'v', 0x04, b'p', b'i', b'n', b'g', 0x00, 0x00]);
+		push_sec(&mut mod_a, 3, &[0x01, 0x01]);
+		push_sec(&mut mod_a, 4, &[0x01, 0x70, 0x00, 0x01]);
+		push_sec(&mut mod_a, 5, &[0x01, 0x00, 0x01]);
+		push_sec(
+			&mut mod_a,
+			7,
+			&[
+				0x03,
+				0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+				0x03, b't', b'b', b'l', 0x01, 0x00,
+				0x03, b'r', b'u', b'n', 0x00, 0x01,
+			],
+		);
+		push_sec(&mut mod_a, 9, &[0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x01]);
+		let run_body: Vec<u8> = vec![
+			0x00,
+			0x41, 0x00, 0x20, 0x00, 0x3a, 0x00, 0x00, // mem[0] = param0
+			0x10, 0x00, // call env.ping
+			0x41, 0x01, 0x2d, 0x00, 0x00, // return mem[1]
+			0x0b,
+		];
+		let mut code_a = vec![0x01, run_body.len() as u8];
+		code_a.extend_from_slice(&run_body);
+		push_sec(&mut mod_a, 10, &code_a);
+
+		// Module B:
+		// (module
+		//   (type (func (param i32)))
+		//   (memory (export "memory") 1)
+		//   (func (export "store0") (type 0) (param i32)
+		//     i32.const 0 local.get 0 i32.store8))
+		let mut mod_b: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		push_sec(&mut mod_b, 1, &[0x01, 0x60, 0x01, 0x7f, 0x00]);
+		push_sec(&mut mod_b, 3, &[0x01, 0x00]);
+		push_sec(&mut mod_b, 5, &[0x01, 0x00, 0x01]);
+		push_sec(
+			&mut mod_b,
+			7,
+			&[
+				0x02,
+				0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+				0x06, b's', b't', b'o', b'r', b'e', b'0', 0x00, 0x00,
+			],
+		);
+		let store0_body: Vec<u8> = vec![0x00, 0x41, 0x00, 0x20, 0x00, 0x3a, 0x00, 0x00, 0x0b];
+		let mut code_b = vec![0x01, store0_body.len() as u8];
+		code_b.extend_from_slice(&store0_body);
+		push_sec(&mut mod_b, 10, &code_b);
+
+		let js = format!(
+			r#"
+			let memA = null;
+			let memB = null;
+			const observed = [];
+			const instB = new WebAssembly.Instance(new WebAssembly.Module({mod_b_lit}));
+			memB = new Uint8Array(instB.exports.memory.buffer);
+			// Write 0x11 into Wasm memory B, then diverge JS shadow B to 0x22.
+			instB.exports.store0(0x11);
+			memB[0] = 0x22;
+
+			const instA = new WebAssembly.Instance(new WebAssembly.Module({mod_a_lit}), {{
+				env: {{
+					ping: function() {{
+						observed.push(memA[0] + ":" + memB[0]);
+						memA[1] = memA[0] + 1;
+					}}
+				}}
+			}});
+			memA = new Uint8Array(instA.exports.memory.buffer);
+
+			const r1 = instA.exports.run(0x33);
+			const tblFn = instA.exports.tbl.get(0);
+			const r2 = tblFn(0x55);
+			console.log([r1, r2, memB[0], observed.join(",")].join("|"));
+			"#,
+			mod_a_lit = bytes_to_js_u8_literal(&mod_a),
+			mod_b_lit = bytes_to_js_u8_literal(&mod_b),
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "wasm_sync_scoped.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["52|86|34|51:34,85:34"],
+			"instance A host import and table call must sync A without clobbering B"
+		);
+
+		// Verify Wasmtime linear memory B was never overwritten with JS shadow 0x22.
+		let rt = sess.wasm_runtime_mut();
+		assert_eq!(rt.memories[0].data(&rt.store)[0], 0x11);
+		assert_eq!(rt.memories[1].data(&rt.store)[0], 0x55);
+		assert_eq!(rt.memories[1].data(&rt.store)[1], 0x56);
 	}
 }
