@@ -3840,6 +3840,21 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		const name = tag.slice(8, -1);
 		return Object.prototype.hasOwnProperty.call(TYPED_CTORS, name) ? name : 'Uint8Array';
 	}
+	function isPortLikeValue(v, tag) {
+		if (tag === '[object MessagePort]') return true;
+		if (typeof MessagePort === 'function' && v instanceof MessagePort) {
+			return true;
+		}
+		if (
+			typeof v.postMessage === 'function' &&
+			typeof v.start === 'function' &&
+			typeof v.addEventListener === 'function' &&
+			typeof v.close === 'function'
+		) {
+			return true;
+		}
+		return false;
+	}
 	function isExternalHandleValue(v, tag) {
 		if (
 			tag === '[object WebAssembly.Module]' ||
@@ -3864,15 +3879,7 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		) {
 			return true;
 		}
-		if (typeof MessagePort === 'function' && v instanceof MessagePort) {
-			return true;
-		}
-		if (
-			typeof v.postMessage === 'function' &&
-			typeof v.start === 'function' &&
-			typeof v.addEventListener === 'function' &&
-			typeof v.close === 'function'
-		) {
+		if (isPortLikeValue(v, tag)) {
 			return true;
 		}
 		return false;
@@ -3894,11 +3901,19 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (typeof v !== 'object') return ['u'];
 			const existing = seen.get(v);
 			if (existing !== undefined) return ['$', existing];
+			const tag = Object.prototype.toString.call(v);
+			if (
+				externalTable &&
+				typeof externalTable.registerPort === 'function' &&
+				isPortLikeValue(v, tag)
+			) {
+				const portId = externalTable.registerPort(v);
+				if (typeof portId === 'number') return ['p', portId];
+			}
 			if (externalTable && typeof externalTable.getId === 'function') {
 				const knownId = externalTable.getId(v);
 				if (knownId !== undefined) return ['x', knownId];
 			}
-			const tag = Object.prototype.toString.call(v);
 			if (
 				externalTable &&
 				typeof externalTable.register === 'function' &&
@@ -3979,6 +3994,12 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (!Array.isArray(ref)) return ref;
 			const kind = ref[0];
 			if (kind === 'u') return undefined;
+			if (kind === 'p') {
+				if (externalTable && typeof externalTable.resolvePort === 'function') {
+					return externalTable.resolvePort(ref[1]);
+				}
+				return undefined;
+			}
 			if (kind === 'x') {
 				if (externalTable && typeof externalTable.resolve === 'function') {
 					return externalTable.resolve(ref[1]);
@@ -4041,6 +4062,1206 @@ interface ExternalHandleTable {
 	getId?: (value: unknown) => number | undefined;
 	register?: (value: unknown) => number;
 	resolve?: (id: number) => unknown;
+	registerPort?: (value: unknown) => number | undefined;
+	resolvePort?: (id: number) => unknown;
+}
+
+interface HostPortLike {
+	postMessage(data: unknown, transfer?: unknown): void;
+	start(): void;
+	close(): void;
+	addEventListener(type: string, listener: (ev: unknown) => void): void;
+	removeEventListener(type: string, listener: (ev: unknown) => void): void;
+}
+
+function isHostPortLike(value: unknown): value is HostPortLike {
+	if (value === null || typeof value !== 'object') return false;
+	const candidate = value as Record<string, unknown>;
+	return (
+		value instanceof VirtualMessagePort ||
+		(typeof MessagePort === 'function' && value instanceof MessagePort) ||
+		(typeof candidate.postMessage === 'function' &&
+			typeof candidate.start === 'function' &&
+			typeof candidate.close === 'function' &&
+			typeof candidate.addEventListener === 'function' &&
+			typeof candidate.removeEventListener === 'function')
+	);
+}
+
+function extractTransferHostPorts(transferOrOptions: unknown): HostPortLike[] {
+	const raw = Array.isArray(transferOrOptions)
+		? transferOrOptions
+		: transferOrOptions !== null &&
+			  typeof transferOrOptions === 'object' &&
+			  Array.isArray((transferOrOptions as { transfer?: unknown }).transfer)
+			? (transferOrOptions as { transfer: readonly unknown[] }).transfer
+			: [];
+	const ports: HostPortLike[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const item = raw[i];
+		if (isHostPortLike(item)) {
+			ports.push(item);
+		}
+	}
+	return ports;
+}
+
+// ---------------------------------------------------------------------------
+// Classic dynamic import() rewriter & ESM-to-async-body transformer for
+// VirtualWorker realms (mirrors vdomWorker.ts's __stompDynImport__ pattern).
+// ---------------------------------------------------------------------------
+
+const WORKER_REGEX_PRECEDING_KEYWORDS = new Set([
+	'return',
+	'throw',
+	'case',
+	'delete',
+	'void',
+	'typeof',
+	'yield',
+	'await',
+	'in',
+	'instanceof',
+	'of',
+	'new',
+	'else',
+	'do',
+]);
+
+function isWorkerIdentPart(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 36
+	);
+}
+
+function isWorkerWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+function skipWorkerWsAndComments(code: string, pos: number): number {
+	const len = code.length;
+	let i = pos;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (isWorkerWs(c)) {
+			i++;
+			continue;
+		}
+		if (c === 47 /* '/' */ && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47 /* '/' */) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42 /* '*' */) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+		}
+		break;
+	}
+	return i;
+}
+
+function prevWorkerNonWsIndexBefore(code: string, pos: number): number {
+	let i = pos - 1;
+	while (i >= 0) {
+		const c = code.charCodeAt(i);
+		if (isWorkerWs(c)) {
+			i--;
+			continue;
+		}
+		if (
+			c === 47 /* '/' */ &&
+			i > 0 &&
+			code.charCodeAt(i - 1) === 42 /* '*' */
+		) {
+			const start = code.lastIndexOf('/*', i - 2);
+			if (start !== -1) {
+				i = start - 1;
+				continue;
+			}
+		}
+		return i;
+	}
+	return -1;
+}
+
+function canWorkerSlashStartRegexAt(code: string, slashIdx: number): boolean {
+	const prevIdx = prevWorkerNonWsIndexBefore(code, slashIdx);
+	if (prevIdx < 0) return true;
+	const ch = code.charCodeAt(prevIdx);
+	if (
+		ch === 40 || // (
+		ch === 91 || // [
+		ch === 123 || // {
+		ch === 44 || // ,
+		ch === 59 || // ;
+		ch === 58 || // :
+		ch === 63 || // ?
+		ch === 33 || // !
+		ch === 61 || // =
+		ch === 38 || // &
+		ch === 124 || // |
+		ch === 94 || // ^
+		ch === 126 || // ~
+		ch === 43 || // +
+		ch === 45 || // -
+		ch === 42 || // *
+		ch === 47 || // /
+		ch === 37 || // %
+		ch === 60 || // <
+		ch === 62 // >
+	) {
+		return true;
+	}
+	if (isWorkerIdentPart(ch)) {
+		let start = prevIdx;
+		while (start > 0 && isWorkerIdentPart(code.charCodeAt(start - 1))) {
+			start--;
+		}
+		const word = code.slice(start, prevIdx + 1);
+		return WORKER_REGEX_PRECEDING_KEYWORDS.has(word);
+	}
+	return false;
+}
+
+function readWorkerStringEnd(code: string, start: number): number {
+	const quote = code.charCodeAt(start);
+	const len = code.length;
+	let i = start + 1;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 92 /* '\\' */) {
+			i += 2;
+			continue;
+		}
+		if (c === quote) return i + 1;
+		i++;
+	}
+	return len;
+}
+
+function readWorkerRegexEnd(code: string, start: number): number {
+	const len = code.length;
+	let i = start + 1;
+	let inClass = false;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 92 /* '\\' */) {
+			i += 2;
+			continue;
+		}
+		if (c === 10 || c === 13) return -1;
+		if (c === 91 /* '[' */) {
+			inClass = true;
+		} else if (c === 93 /* ']' */) {
+			inClass = false;
+		} else if (c === 47 /* '/' */ && !inClass) {
+			i++;
+			while (i < len && isWorkerIdentPart(code.charCodeAt(i))) i++;
+			return i;
+		}
+		i++;
+	}
+	return -1;
+}
+
+function scanWorkerTemplateSegment(
+	code: string,
+	start: number,
+): { end: number; enteredExpr: boolean } {
+	const len = code.length;
+	let i = start;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 92 /* '\\' */) {
+			i += 2;
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			return { end: i + 1, enteredExpr: false };
+		}
+		if (c === 36 /* '$' */ && i + 1 < len && code.charCodeAt(i + 1) === 123) {
+			return { end: i + 2, enteredExpr: true };
+		}
+		i++;
+	}
+	return { end: len, enteredExpr: false };
+}
+
+function findWorkerMatchingDelimiter(
+	code: string,
+	openPos: number,
+	openChar: number,
+	closeChar: number,
+): number {
+	const len = code.length;
+	let depth = 0;
+	let i = openPos;
+	const tplStack: number[] = [];
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			const seg = scanWorkerTemplateSegment(code, i + 1);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				if (openChar === 123) depth++;
+				tplStack.push(depth);
+			}
+			continue;
+		}
+		if (c === 47 /* '/' */ && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canWorkerSlashStartRegexAt(code, i)) {
+				const reEnd = readWorkerRegexEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					continue;
+				}
+			}
+		}
+		if (c === 125 /* '}' */ && tplStack.length > 0) {
+			if (openChar !== 123 || tplStack[tplStack.length - 1] === depth) {
+				tplStack.pop();
+				if (openChar === 123) depth--;
+				const seg = scanWorkerTemplateSegment(code, i + 1);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					if (openChar === 123) depth++;
+					tplStack.push(depth);
+				}
+				continue;
+			}
+		}
+		if (c === openChar) {
+			depth++;
+		} else if (c === closeChar) {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+		i++;
+	}
+	return -1;
+}
+
+function isWorkerMethodDefinitionParen(
+	code: string,
+	parenPos: number,
+): boolean {
+	const closeEnd = findWorkerMatchingDelimiter(code, parenPos, 40, 41);
+	if (closeEnd === -1) return false;
+	const afterClose = skipWorkerWsAndComments(code, closeEnd);
+	return afterClose < code.length && code.charCodeAt(afterClose) === 123;
+}
+
+function formatWorkerPropAccess(obj: string, prop: string): string {
+	const trimmed = prop.trim();
+	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+		return `${obj}.${trimmed}`;
+	}
+	return `${obj}[${trimmed}]`;
+}
+
+function parseWorkerImportExportSpecifiers(
+	listText: string,
+): Array<{ imported: string; local: string }> {
+	const pairs: Array<{ imported: string; local: string }> = [];
+	const parts = listText.split(',');
+	for (const raw of parts) {
+		const item = raw.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').trim();
+		if (!item) continue;
+		const asMatch =
+			/^(['"][^'"]*['"]|[A-Za-z_$][\w$]*)\s+as\s+(['"][^'"]*['"]|[A-Za-z_$][\w$]*)$/.exec(
+				item,
+			);
+		if (asMatch) {
+			pairs.push({ imported: asMatch[1]!, local: asMatch[2]! });
+		} else {
+			pairs.push({ imported: item, local: item });
+		}
+	}
+	return pairs;
+}
+
+function skipWorkerImportAttributes(code: string, pos: number): number {
+	const next = skipWorkerWsAndComments(code, pos);
+	if (
+		(code.startsWith('with', next) &&
+			!isWorkerIdentPart(code.charCodeAt(next + 4) || 0)) ||
+		(code.startsWith('assert', next) &&
+			!isWorkerIdentPart(code.charCodeAt(next + 6) || 0))
+	) {
+		const kwLen = code.startsWith('with', next) ? 4 : 6;
+		const bracePos = skipWorkerWsAndComments(code, next + kwLen);
+		if (code.charCodeAt(bracePos) === 123) {
+			const end = findWorkerMatchingDelimiter(code, bracePos, 123, 125);
+			if (end !== -1) return skipWorkerWsAndComments(code, end);
+		}
+	}
+	return next;
+}
+
+function findWorkerImportFromClause(
+	code: string,
+	start: number,
+): { fromStart: number; specLiteral: string; end: number } | null {
+	const len = code.length;
+	let i = start;
+	let braceDepth = 0;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 47 && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+		}
+		if (c === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (c === 125) {
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			continue;
+		}
+		if (
+			braceDepth === 0 &&
+			c === 102 /* 'f' */ &&
+			code.startsWith('from', i) &&
+			(i === start || !isWorkerIdentPart(code.charCodeAt(i - 1))) &&
+			!isWorkerIdentPart(code.charCodeAt(i + 4) || 0)
+		) {
+			const afterFrom = skipWorkerWsAndComments(code, i + 4);
+			const q = code.charCodeAt(afterFrom);
+			if (q === 39 || q === 34) {
+				const strEnd = readWorkerStringEnd(code, afterFrom);
+				const specLiteral = code.slice(afterFrom, strEnd);
+				let stmtEnd = skipWorkerImportAttributes(code, strEnd);
+				if (code.charCodeAt(stmtEnd) === 59 /* ';' */) stmtEnd++;
+				return { fromStart: i, specLiteral, end: stmtEnd };
+			}
+		}
+		if (braceDepth === 0 && c === 59 /* ';' */) {
+			return null;
+		}
+		i++;
+	}
+	return null;
+}
+
+function rewriteWorkerImportClause(
+	clause: string,
+	specLiteral: string,
+	tmp: string,
+): string {
+	const trimmed = clause.trim();
+	const bindings: string[] = [];
+	const starOnly = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(trimmed);
+	if (starOnly) {
+		return `const ${starOnly[1]} = await __import(${specLiteral});`;
+	}
+	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+		return `const ${trimmed} = (await __import(${specLiteral})).default;`;
+	}
+	let rest = trimmed;
+	const defPrefix = /^([A-Za-z_$][\w$]*)\s*,\s*([\s\S]+)$/.exec(rest);
+	if (defPrefix) {
+		bindings.push(`${defPrefix[1]} = ${tmp}.default`);
+		rest = defPrefix[2]!.trim();
+	}
+	const starRest = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(rest);
+	if (starRest) {
+		bindings.push(`${starRest[1]} = ${tmp}`);
+	} else if (rest.startsWith('{') && rest.endsWith('}')) {
+		const pairs = parseWorkerImportExportSpecifiers(rest.slice(1, -1));
+		for (const p of pairs) {
+			bindings.push(`${p.local} = ${formatWorkerPropAccess(tmp, p.imported)}`);
+		}
+	}
+	if (bindings.length === 0) {
+		return `await __import(${specLiteral});`;
+	}
+	return `const ${tmp} = await __import(${specLiteral}); const ${bindings.join(', ')};`;
+}
+
+function findWorkerClassBodyOpenBrace(code: string, start: number): number {
+	const len = code.length;
+	let i = start;
+	let parenDepth = 0;
+	let bracketDepth = 0;
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 47 && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+		}
+		if (c === 40) parenDepth++;
+		else if (c === 41) parenDepth = Math.max(0, parenDepth - 1);
+		else if (c === 91) bracketDepth++;
+		else if (c === 93) bracketDepth = Math.max(0, bracketDepth - 1);
+		else if (c === 123 && parenDepth === 0 && bracketDepth === 0) return i;
+		i++;
+	}
+	return -1;
+}
+
+function findWorkerVarDeclEnd(code: string, start: number): number {
+	const len = code.length;
+	let i = start;
+	let parenDepth = 0;
+	let braceDepth = 0;
+	let bracketDepth = 0;
+	const tplStack: number[] = [];
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 96) {
+			const seg = scanWorkerTemplateSegment(code, i + 1);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				tplStack.push(braceDepth);
+			}
+			continue;
+		}
+		if (c === 47 && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canWorkerSlashStartRegexAt(code, i)) {
+				const reEnd = readWorkerRegexEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					continue;
+				}
+			}
+		}
+		if (c === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (c === 125) {
+			if (tplStack.length > 0 && tplStack[tplStack.length - 1] === braceDepth) {
+				tplStack.pop();
+				braceDepth--;
+				const seg = scanWorkerTemplateSegment(code, i + 1);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					tplStack.push(braceDepth);
+				}
+				continue;
+			}
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			continue;
+		}
+		if (c === 40) parenDepth++;
+		else if (c === 41) parenDepth = Math.max(0, parenDepth - 1);
+		else if (c === 91) bracketDepth++;
+		else if (c === 93) bracketDepth = Math.max(0, bracketDepth - 1);
+		else if (parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+			if (c === 59 /* ';' */) return i + 1;
+			if (c === 10 || c === 13) {
+				const prev = prevWorkerNonWsIndexBefore(code, i);
+				const prevChar = prev >= 0 ? code.charCodeAt(prev) : 0;
+				const next = skipWorkerWsAndComments(code, i + 1);
+				const nextChar = next < len ? code.charCodeAt(next) : 0;
+				if (
+					prevChar !== 44 && // ,
+					prevChar !== 61 && // =
+					prevChar !== 43 && // +
+					prevChar !== 45 && // -
+					prevChar !== 42 && // *
+					prevChar !== 47 && // /
+					prevChar !== 63 && // ?
+					prevChar !== 58 && // :
+					prevChar !== 38 && // &
+					prevChar !== 124 && // |
+					prevChar !== 46 && // .
+					nextChar !== 46 && // .
+					nextChar !== 63 && // ?
+					nextChar !== 58 && // :
+					nextChar !== 44 // ,
+				) {
+					return i;
+				}
+			}
+		}
+		i++;
+	}
+	return len;
+}
+
+function extractWorkerPatternNames(pattern: string, out: string[]): void {
+	const trimmed = pattern.trim();
+	if (!trimmed) return;
+	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+		out.push(trimmed);
+		return;
+	}
+	const isObj = trimmed.startsWith('{') && trimmed.endsWith('}');
+	const isArr = trimmed.startsWith('[') && trimmed.endsWith(']');
+	if (!isObj && !isArr) return;
+	const inner = trimmed.slice(1, -1);
+	let depth = 0;
+	let start = 0;
+	const parts: string[] = [];
+	for (let i = 0; i < inner.length; i++) {
+		const c = inner.charCodeAt(i);
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(inner, i) - 1;
+			continue;
+		}
+		if (c === 123 || c === 91 || c === 40) depth++;
+		else if (c === 125 || c === 93 || c === 41) depth = Math.max(0, depth - 1);
+		else if (c === 44 && depth === 0) {
+			parts.push(inner.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(inner.slice(start));
+	for (const part of parts) {
+		let seg = part.trim();
+		if (!seg) continue;
+		if (seg.startsWith('...')) seg = seg.slice(3).trim();
+		// Strip default value (`= ...`) at depth 0.
+		let eqPos = -1;
+		let d = 0;
+		for (let i = 0; i < seg.length; i++) {
+			const c = seg.charCodeAt(i);
+			if (c === 39 || c === 34) {
+				i = readWorkerStringEnd(seg, i) - 1;
+				continue;
+			}
+			if (c === 123 || c === 91 || c === 40) d++;
+			else if (c === 125 || c === 93 || c === 41) d = Math.max(0, d - 1);
+			else if (c === 61 && d === 0) {
+				eqPos = i;
+				break;
+			}
+		}
+		if (eqPos !== -1) seg = seg.slice(0, eqPos).trim();
+		if (isObj) {
+			let colonPos = -1;
+			let cd = 0;
+			for (let i = 0; i < seg.length; i++) {
+				const c = seg.charCodeAt(i);
+				if (c === 39 || c === 34) {
+					i = readWorkerStringEnd(seg, i) - 1;
+					continue;
+				}
+				if (c === 123 || c === 91 || c === 40) cd++;
+				else if (c === 125 || c === 93 || c === 41) cd = Math.max(0, cd - 1);
+				else if (c === 58 && cd === 0) {
+					colonPos = i;
+					break;
+				}
+			}
+			if (colonPos !== -1) seg = seg.slice(colonPos + 1).trim();
+		}
+		extractWorkerPatternNames(seg, out);
+	}
+}
+
+function extractWorkerVarDeclNames(
+	code: string,
+	start: number,
+	end: number,
+): string[] {
+	const names: string[] = [];
+	let i = start;
+	while (i < end) {
+		i = skipWorkerWsAndComments(code, i);
+		if (i >= end) break;
+		const c = code.charCodeAt(i);
+		let patEnd = i;
+		if (c === 123 || c === 91) {
+			const matched = findWorkerMatchingDelimiter(
+				code,
+				i,
+				c,
+				c === 123 ? 125 : 93,
+			);
+			patEnd = matched === -1 ? end : Math.min(matched, end);
+		} else {
+			while (patEnd < end && isWorkerIdentPart(code.charCodeAt(patEnd))) {
+				patEnd++;
+			}
+		}
+		if (patEnd > i) {
+			extractWorkerPatternNames(code.slice(i, patEnd), names);
+		}
+		// Advance to next top-level `,` or end of declaration.
+		let j = patEnd;
+		let paren = 0;
+		let brace = 0;
+		let bracket = 0;
+		while (j < end) {
+			const ch = code.charCodeAt(j);
+			if (ch === 39 || ch === 34) {
+				j = readWorkerStringEnd(code, j);
+				continue;
+			}
+			if (ch === 96) {
+				const seg = scanWorkerTemplateSegment(code, j + 1);
+				j = seg.end;
+				continue;
+			}
+			if (ch === 40) paren++;
+			else if (ch === 41) paren = Math.max(0, paren - 1);
+			else if (ch === 123) brace++;
+			else if (ch === 125) brace = Math.max(0, brace - 1);
+			else if (ch === 91) bracket++;
+			else if (ch === 93) bracket = Math.max(0, bracket - 1);
+			else if (ch === 44 && paren === 0 && brace === 0 && bracket === 0) {
+				j++;
+				break;
+			}
+			j++;
+		}
+		i = j;
+	}
+	return names;
+}
+
+/**
+ * Rewrites classic dynamic `import(...)` expressions to invoke `importCallee(...)`,
+ * skipping strings, comments, regexes, template literal text (while rewriting
+ * inside `${...}`), member accesses (`obj.import(...)`), and method definitions.
+ */
+export function rewriteWorkerClassicDynamicImports(
+	code: string,
+	importCallee: string,
+): string {
+	if (!code || !code.includes('import')) return code;
+	const len = code.length;
+	const chunks: string[] = [];
+	let flushStart = 0;
+	let i = 0;
+	let braceDepth = 0;
+	const tplStack: number[] = [];
+
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 47 /* '/' */ && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canWorkerSlashStartRegexAt(code, i)) {
+				const reEnd = readWorkerRegexEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					continue;
+				}
+			}
+			i++;
+			continue;
+		}
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 96 /* '`' */) {
+			const seg = scanWorkerTemplateSegment(code, i + 1);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				tplStack.push(braceDepth);
+			}
+			continue;
+		}
+		if (c === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (c === 125) {
+			if (tplStack.length > 0 && tplStack[tplStack.length - 1] === braceDepth) {
+				tplStack.pop();
+				braceDepth--;
+				const seg = scanWorkerTemplateSegment(code, i + 1);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					tplStack.push(braceDepth);
+				}
+				continue;
+			}
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			continue;
+		}
+		if (
+			c === 105 /* 'i' */ &&
+			code.startsWith('import', i) &&
+			(i === 0 || !isWorkerIdentPart(code.charCodeAt(i - 1))) &&
+			!isWorkerIdentPart(code.charCodeAt(i + 6) || 0)
+		) {
+			const wordStart = i;
+			i += 6;
+			const prevIdx = prevWorkerNonWsIndexBefore(code, wordStart);
+			const prevCode = prevIdx >= 0 ? code.charCodeAt(prevIdx) : 0;
+			if (prevCode !== 46 /* '.' */) {
+				const afterWs = skipWorkerWsAndComments(code, i);
+				if (
+					code.charCodeAt(afterWs) === 40 /* '(' */ &&
+					!isWorkerMethodDefinitionParen(code, afterWs)
+				) {
+					if (wordStart > flushStart) {
+						chunks.push(code.slice(flushStart, wordStart));
+					}
+					chunks.push(importCallee);
+					flushStart = i;
+				}
+			}
+			continue;
+		}
+		i++;
+	}
+
+	if (chunks.length === 0) return code;
+	if (flushStart < len) chunks.push(code.slice(flushStart));
+	return chunks.join('');
+}
+
+/**
+ * Transforms ES module syntax (`import`, `export`, `import.meta`, dynamic
+ * `import()`) into an async function body using injected `exports`,
+ * `__import(spec)`, and `__importMeta`.
+ */
+export function transformWorkerEsmToAsyncBody(
+	code: string,
+	nestedOnly = false,
+): string {
+	if (!code) return code;
+	if (!code.includes('import') && (nestedOnly || !code.includes('export'))) {
+		return code;
+	}
+	const len = code.length;
+	const chunks: string[] = [];
+	let flushStart = 0;
+	let i = 0;
+	let braceDepth = 0;
+	let tempCounter = 0;
+	const tplStack: number[] = [];
+
+	const emit = (replaceStart: number, replacement: string, nextIdx: number) => {
+		if (replaceStart > flushStart) {
+			chunks.push(code.slice(flushStart, replaceStart));
+		}
+		if (replacement.length > 0) chunks.push(replacement);
+		flushStart = nextIdx;
+	};
+
+	while (i < len) {
+		const c = code.charCodeAt(i);
+		if (c === 47 && i + 1 < len) {
+			const c1 = code.charCodeAt(i + 1);
+			if (c1 === 47) {
+				const nl = code.indexOf('\n', i + 2);
+				i = nl === -1 ? len : nl + 1;
+				continue;
+			}
+			if (c1 === 42) {
+				const end = code.indexOf('*/', i + 2);
+				i = end === -1 ? len : end + 2;
+				continue;
+			}
+			if (canWorkerSlashStartRegexAt(code, i)) {
+				const reEnd = readWorkerRegexEnd(code, i);
+				if (reEnd !== -1) {
+					i = reEnd;
+					continue;
+				}
+			}
+			i++;
+			continue;
+		}
+		if (c === 39 || c === 34) {
+			i = readWorkerStringEnd(code, i);
+			continue;
+		}
+		if (c === 96) {
+			const seg = scanWorkerTemplateSegment(code, i + 1);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				tplStack.push(braceDepth);
+			}
+			continue;
+		}
+		if (c === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (c === 125) {
+			if (tplStack.length > 0 && tplStack[tplStack.length - 1] === braceDepth) {
+				tplStack.pop();
+				braceDepth--;
+				const seg = scanWorkerTemplateSegment(code, i + 1);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					tplStack.push(braceDepth);
+				}
+				continue;
+			}
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			continue;
+		}
+
+		// `import`
+		if (
+			c === 105 /* 'i' */ &&
+			code.startsWith('import', i) &&
+			(i === 0 || !isWorkerIdentPart(code.charCodeAt(i - 1))) &&
+			!isWorkerIdentPart(code.charCodeAt(i + 6) || 0)
+		) {
+			const wordStart = i;
+			i += 6;
+			const prevIdx = prevWorkerNonWsIndexBefore(code, wordStart);
+			const prevCode = prevIdx >= 0 ? code.charCodeAt(prevIdx) : 0;
+			if (prevCode === 46 /* '.' */) continue;
+
+			const afterWs = skipWorkerWsAndComments(code, i);
+			// import.meta -> __importMeta
+			if (code.charCodeAt(afterWs) === 46 /* '.' */) {
+				const afterDot = skipWorkerWsAndComments(code, afterWs + 1);
+				if (
+					code.startsWith('meta', afterDot) &&
+					!isWorkerIdentPart(code.charCodeAt(afterDot + 4) || 0)
+				) {
+					emit(wordStart, '__importMeta', afterDot + 4);
+					i = afterDot + 4;
+					continue;
+				}
+			}
+			// Dynamic import(...) -> __import(...)
+			if (
+				code.charCodeAt(afterWs) === 40 /* '(' */ &&
+				!isWorkerMethodDefinitionParen(code, afterWs)
+			) {
+				emit(wordStart, '__import', i);
+				continue;
+			}
+			// Static top-level import
+			if (!nestedOnly && braceDepth === 0) {
+				const nextCode = code.charCodeAt(afterWs);
+				if (nextCode === 39 || nextCode === 34) {
+					const strEnd = readWorkerStringEnd(code, afterWs);
+					const specLit = code.slice(afterWs, strEnd);
+					let stmtEnd = skipWorkerImportAttributes(code, strEnd);
+					if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
+					emit(wordStart, `await __import(${specLit});`, stmtEnd);
+					i = stmtEnd;
+					continue;
+				}
+				const fromMatch = findWorkerImportFromClause(code, afterWs);
+				if (fromMatch) {
+					const clause = code.slice(afterWs, fromMatch.fromStart).trim();
+					const tmp = `__stomp_m${tempCounter++}`;
+					emit(
+						wordStart,
+						rewriteWorkerImportClause(clause, fromMatch.specLiteral, tmp),
+						fromMatch.end,
+					);
+					i = fromMatch.end;
+					continue;
+				}
+			}
+			continue;
+		}
+
+		// `export`
+		if (
+			!nestedOnly &&
+			braceDepth === 0 &&
+			c === 101 /* 'e' */ &&
+			code.startsWith('export', i) &&
+			(i === 0 || !isWorkerIdentPart(code.charCodeAt(i - 1))) &&
+			!isWorkerIdentPart(code.charCodeAt(i + 6) || 0)
+		) {
+			const wordStart = i;
+			i += 6;
+			const prevIdx = prevWorkerNonWsIndexBefore(code, wordStart);
+			const prevCode = prevIdx >= 0 ? code.charCodeAt(prevIdx) : 0;
+			if (prevCode === 46 /* '.' */) continue;
+
+			const afterWs = skipWorkerWsAndComments(code, i);
+			const restHead = code.slice(afterWs, afterWs + 96);
+
+			// export default ...
+			if (
+				restHead.startsWith('default') &&
+				!isWorkerIdentPart(restHead.charCodeAt(7) || 0)
+			) {
+				const afterDef = skipWorkerWsAndComments(code, afterWs + 7);
+				const defHead = code.slice(afterDef, afterDef + 96);
+				const namedFn =
+					/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
+						defHead,
+					);
+				if (namedFn) {
+					emit(wordStart, `exports.default = ${namedFn[2]}; `, afterDef);
+					i = afterDef;
+					continue;
+				}
+				const namedClass = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defHead);
+				if (namedClass) {
+					const openBrace = findWorkerClassBodyOpenBrace(
+						code,
+						afterDef + namedClass[0].length,
+					);
+					if (openBrace !== -1) {
+						const clsEnd = findWorkerMatchingDelimiter(
+							code,
+							openBrace,
+							123,
+							125,
+						);
+						if (clsEnd !== -1) {
+							const transformedCls = transformWorkerEsmToAsyncBody(
+								code.slice(afterDef, clsEnd),
+								true,
+							);
+							let stmtEnd = skipWorkerWsAndComments(code, clsEnd);
+							if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
+							emit(
+								wordStart,
+								`${transformedCls} exports.default = ${namedClass[1]};`,
+								stmtEnd,
+							);
+							i = stmtEnd;
+							continue;
+						}
+					}
+					emit(
+						wordStart,
+						`const ${namedClass[1]} = exports.default = `,
+						afterDef,
+					);
+					i = afterDef;
+					continue;
+				}
+				emit(wordStart, 'exports.default = ', afterDef);
+				i = afterDef;
+				continue;
+			}
+
+			// export * [as ns] from 'spec';
+			if (code.charCodeAt(afterWs) === 42 /* '*' */) {
+				const starFrom = findWorkerImportFromClause(code, afterWs + 1);
+				if (starFrom) {
+					const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
+					const asMatch =
+						/^as(?:\s+([A-Za-z_$][\w$]*)|\s*(['"][^'"]*['"]))$/.exec(between);
+					let rep: string;
+					if (asMatch) {
+						const nsKey = asMatch[1] ?? asMatch[2]!;
+						rep = `${formatWorkerPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
+					} else {
+						const tmp = `__stomp_re${tempCounter++}`;
+						rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+					}
+					emit(wordStart, rep, starFrom.end);
+					i = starFrom.end;
+					continue;
+				}
+			}
+
+			// export { ... } [from 'spec'];
+			if (code.charCodeAt(afterWs) === 123 /* '{' */) {
+				const closeEnd = findWorkerMatchingDelimiter(code, afterWs, 123, 125);
+				if (closeEnd !== -1) {
+					const listText = code.slice(afterWs + 1, closeEnd - 1);
+					const pairs = parseWorkerImportExportSpecifiers(listText);
+					const afterClose = skipWorkerWsAndComments(code, closeEnd);
+					if (
+						code.startsWith('from', afterClose) &&
+						!isWorkerIdentPart(code.charCodeAt(afterClose + 4) || 0)
+					) {
+						const afterFrom = skipWorkerWsAndComments(code, afterClose + 4);
+						const q = code.charCodeAt(afterFrom);
+						if (q === 39 || q === 34) {
+							const strEnd = readWorkerStringEnd(code, afterFrom);
+							const specLit = code.slice(afterFrom, strEnd);
+							let stmtEnd = skipWorkerImportAttributes(code, strEnd);
+							if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
+							const tmp = `__stomp_re${tempCounter++}`;
+							const assigns = pairs
+								.map(
+									(p) =>
+										`${formatWorkerPropAccess('exports', p.local)} = ${formatWorkerPropAccess(tmp, p.imported)};`,
+								)
+								.join(' ');
+							emit(
+								wordStart,
+								`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
+								stmtEnd,
+							);
+							i = stmtEnd;
+							continue;
+						}
+					}
+					let stmtEnd = afterClose;
+					if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
+					const assigns = pairs
+						.map(
+							(p) =>
+								`${formatWorkerPropAccess('exports', p.local)} = ${p.imported};`,
+						)
+						.join(' ');
+					emit(wordStart, assigns, stmtEnd);
+					i = stmtEnd;
+					continue;
+				}
+			}
+
+			// export [async] function[*] name(...)
+			const fnMatch =
+				/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
+					restHead,
+				);
+			if (fnMatch) {
+				emit(wordStart, `exports.${fnMatch[2]} = ${fnMatch[2]}; `, afterWs);
+				i = afterWs;
+				continue;
+			}
+
+			// export class Name ...
+			const clsMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(restHead);
+			if (clsMatch) {
+				const openBrace = findWorkerClassBodyOpenBrace(
+					code,
+					afterWs + clsMatch[0].length,
+				);
+				if (openBrace !== -1) {
+					const clsEnd = findWorkerMatchingDelimiter(code, openBrace, 123, 125);
+					if (clsEnd !== -1) {
+						const transformedCls = transformWorkerEsmToAsyncBody(
+							code.slice(afterWs, clsEnd),
+							true,
+						);
+						let stmtEnd = skipWorkerWsAndComments(code, clsEnd);
+						if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
+						emit(
+							wordStart,
+							`${transformedCls} exports.${clsMatch[1]} = ${clsMatch[1]};`,
+							stmtEnd,
+						);
+						i = stmtEnd;
+						continue;
+					}
+				}
+				emit(
+					wordStart,
+					`const ${clsMatch[1]} = exports.${clsMatch[1]} = `,
+					afterWs,
+				);
+				i = afterWs;
+				continue;
+			}
+
+			// export const|let|var ...
+			const varMatch = /^(const|let|var)\b/.exec(restHead);
+			if (varMatch) {
+				const declEnd = findWorkerVarDeclEnd(code, afterWs);
+				const kwLen = (/^(?:const|let|var)(?=\s|[{[])\s*/.exec(restHead) ?? [
+					'',
+				])[0].length;
+				const names = extractWorkerVarDeclNames(code, afterWs + kwLen, declEnd);
+				const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
+				const declBody = transformWorkerEsmToAsyncBody(
+					code.slice(afterWs, declEnd),
+					true,
+				);
+				const needsSemi = !declBody.trimEnd().endsWith(';');
+				emit(
+					wordStart,
+					`${declBody}${needsSemi ? ';' : ''} ${assigns}`,
+					declEnd,
+				);
+				i = declEnd;
+				continue;
+			}
+			continue;
+		}
+		i++;
+	}
+
+	if (chunks.length === 0) return code;
+	if (flushStart < len) chunks.push(code.slice(flushStart));
+	return chunks.join('');
 }
 
 const HOST_STRUCTURED_CODEC = new Function(
@@ -4103,6 +5324,8 @@ function installStandardWorkerBuiltins(realm: StompRealm): void {
 const WORKER_REALM_BOOTSTRAP = `
 (function initWorkerRealm(
 	onPostMessage,
+	onPortPostMessage,
+	onPortClose,
 	onClose,
 	onError,
 	workerName,
@@ -4123,6 +5346,146 @@ const WORKER_REALM_BOOTSTRAP = `
 	const listeners = new Map();
 	const externalById = new Map();
 	const externalToId = new WeakMap();
+	const portStates = new WeakMap();
+	const bridgedPortsById = new Map();
+	let nextWorkerPortId = -1;
+
+	function flushPortQueue(port) {
+		const state = portStates.get(port);
+		if (!state || state.closed || !state.started || state.flushing) return;
+		state.flushing = true;
+		const pump = () => {
+			if (state.closed || !state.started) {
+				state.flushing = false;
+				return;
+			}
+			const next = state.queue.shift();
+			if (!next) {
+				state.flushing = false;
+				return;
+			}
+			const ev = {
+				type: 'message',
+				data: next.data,
+				isTrusted: true,
+				origin: '',
+				source: null,
+				lastEventId: '',
+				ports: next.ports,
+				target: port,
+				currentTarget: port,
+			};
+			if (typeof state.onmessage === 'function') {
+				try {
+					state.onmessage.call(port, ev);
+				} catch (err) {
+					onError(err instanceof Error ? err.message : String(err));
+				}
+			}
+			const list = state.listeners.get('message');
+			if (list) {
+				for (const entry of list.slice()) {
+					if (entry.once) {
+						const idx = list.indexOf(entry);
+						if (idx !== -1) list.splice(idx, 1);
+					}
+					try {
+						entry.fn.call(port, ev);
+					} catch (err) {
+						onError(err instanceof Error ? err.message : String(err));
+					}
+				}
+			}
+			if (state.queue.length > 0) {
+				queueMicrotask(pump);
+			} else {
+				state.flushing = false;
+			}
+		};
+		queueMicrotask(pump);
+	}
+
+	function extractTransferPorts(transferOrOptions) {
+		const raw = Array.isArray(transferOrOptions)
+			? transferOrOptions
+			: transferOrOptions &&
+				  typeof transferOrOptions === 'object' &&
+				  transferOrOptions.transfer &&
+				  typeof transferOrOptions.transfer[Symbol.iterator] === 'function'
+				? transferOrOptions.transfer
+				: transferOrOptions &&
+					  typeof transferOrOptions[Symbol.iterator] === 'function'
+					? transferOrOptions
+					: null;
+		const ports = [];
+		if (raw) {
+			for (const item of raw) {
+				if (item && portStates.has(item)) {
+					ports.push(item);
+				}
+			}
+		}
+		return ports;
+	}
+
+	function resolveBridgedPort(portId) {
+		let port = bridgedPortsById.get(portId);
+		if (!port) {
+			port = makePort();
+			portStates.get(port).bridgeId = portId;
+			bridgedPortsById.set(portId, port);
+		}
+		return port;
+	}
+
+	function bridgeOutgoingPort(port) {
+		const state = portStates.get(port);
+		if (!state) return undefined;
+		if (state.transferredBridgeId !== undefined) {
+			return state.transferredBridgeId;
+		}
+		if (state.bridgeId !== undefined) {
+			const id = state.bridgeId;
+			state.transferredBridgeId = id;
+			state.closed = true;
+			state.queue.length = 0;
+			state.bridgeId = undefined;
+			bridgedPortsById.delete(id);
+			return id;
+		}
+		const id = nextWorkerPortId--;
+		const peer = state.peer;
+		const queued = state.queue.splice(0);
+		state.transferredBridgeId = id;
+		state.closed = true;
+		state.peer = null;
+		if (peer) {
+			const peerState = portStates.get(peer);
+			if (peerState && !peerState.closed) {
+				peerState.peer = null;
+				peerState.bridgeId = id;
+				bridgedPortsById.set(id, peer);
+			}
+		}
+		if (queued.length > 0) {
+			queueMicrotask(() => {
+				for (const item of queued) {
+					const childIds = [];
+					for (const p of item.ports) {
+						const cid = bridgeOutgoingPort(p);
+						if (typeof cid === 'number') childIds.push(cid);
+					}
+					onPortPostMessage(
+						id,
+						msgCodec.encode(item.data, realmExternalTable),
+						childIds.length > 0 ? JSON.stringify(childIds) : '',
+					);
+				}
+			});
+		}
+		return id;
+	}
+
 	const realmExternalTable = {
 		getId(value) {
 			return externalToId.get(value);
@@ -4136,6 +5499,12 @@ const WORKER_REALM_BOOTSTRAP = `
 			}
 			return handle;
 		},
+		registerPort(value) {
+			return bridgeOutgoingPort(value);
+		},
+		resolvePort(id) {
+			return resolveBridgedPort(id);
+		},
 	};
 	self.name = workerName;
 	self.origin = workerOrigin;
@@ -4147,8 +5516,15 @@ const WORKER_REALM_BOOTSTRAP = `
 	self.onmessage = null;
 	self.onerror = null;
 	self.onmessageerror = null;
-	self.postMessage = function postMessage(data) {
-		onPostMessage(msgCodec.encode(data, realmExternalTable));
+	self.postMessage = function postMessage(data, transferOrOptions) {
+		const transferPorts = extractTransferPorts(transferOrOptions);
+		const portIds = [];
+		for (const p of transferPorts) {
+			const id = bridgeOutgoingPort(p);
+			if (typeof id === 'number') portIds.push(id);
+		}
+		const serialized = msgCodec.encode(data, realmExternalTable);
+		onPostMessage(serialized, portIds.length > 0 ? JSON.stringify(portIds) : '');
 	};
 	self.close = function close() {
 		onClose();
@@ -4176,16 +5552,21 @@ const WORKER_REALM_BOOTSTRAP = `
 			throw err;
 		}
 	};
-	self.addEventListener = function addEventListener(type, fn) {
+	self.addEventListener = function addEventListener(type, fn, options) {
 		if (typeof fn !== 'function') return;
 		const list = listeners.get(type) || [];
-		if (!list.includes(fn)) list.push(fn);
+		if (!list.some((e) => e.fn === fn)) {
+			list.push({
+				fn,
+				once: Boolean(options && typeof options === 'object' && options.once),
+			});
+		}
 		listeners.set(type, list);
 	};
 	self.removeEventListener = function removeEventListener(type, fn) {
 		const list = listeners.get(type);
 		if (!list) return;
-		const idx = list.indexOf(fn);
+		const idx = list.findIndex((e) => e.fn === fn);
 		if (idx !== -1) list.splice(idx, 1);
 	};
 	function WorkerGlobalScope() {}
@@ -4287,174 +5668,146 @@ const WORKER_REALM_BOOTSTRAP = `
 	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
 	self.atob = function atob(s) { return hostAtob(String(s)); };
 	self.btoa = function btoa(s) { return hostBtoa(String(s)); };
-	if (typeof self.MessagePort !== 'function' || typeof self.MessageChannel !== 'function') {
-		const portStates = new WeakMap();
-		function flushPortQueue(port) {
-			const state = portStates.get(port);
-			if (!state || state.closed || !state.started || state.flushing) return;
-			state.flushing = true;
-			const pump = () => {
-				if (state.closed || !state.started) {
-					state.flushing = false;
-					return;
-				}
-				const next = state.queue.shift();
-				if (!next) {
-					state.flushing = false;
-					return;
-				}
-				const ev = {
-					type: 'message',
-					data: next.data,
-					isTrusted: true,
-					origin: '',
-					source: null,
-					lastEventId: '',
-					ports: next.ports,
-					target: port,
-					currentTarget: port,
-				};
-				if (typeof state.onmessage === 'function') {
-					try {
-						state.onmessage.call(port, ev);
-					} catch (err) {
-						onError(err instanceof Error ? err.message : String(err));
-					}
-				}
-				const list = state.listeners.get('message');
-				if (list) {
-					for (const fn of list.slice()) {
-						try {
-							fn.call(port, ev);
-						} catch (err) {
-							onError(err instanceof Error ? err.message : String(err));
-						}
-					}
-				}
-				if (state.queue.length > 0) {
-					queueMicrotask(pump);
-				} else {
-					state.flushing = false;
-				}
-			};
-			queueMicrotask(pump);
-		}
-		function MessagePort() {
-			throw new TypeError('Illegal constructor');
-		}
-		MessagePort.prototype.start = function start() {
-			const state = portStates.get(this);
-			if (!state || state.closed) return;
-			state.started = true;
-			flushPortQueue(this);
-		};
-		MessagePort.prototype.close = function close() {
-			const state = portStates.get(this);
-			if (!state) return;
-			state.closed = true;
-			state.queue.length = 0;
-			state.peer = null;
-		};
-		MessagePort.prototype.postMessage = function postMessage(data, transfer) {
-			const state = portStates.get(this);
-			if (!state || state.closed || !state.peer) return;
-			const peer = state.peer;
-			const peerState = portStates.get(peer);
-			if (!peerState || peerState.closed) return;
-			const ports = [];
-			if (transfer && typeof transfer[Symbol.iterator] === 'function') {
-				for (const item of transfer) {
-					if (item && portStates.has(item)) {
-						ports.push(item);
-					}
-				}
-			}
-			peerState.queue.push({ data, ports });
-			flushPortQueue(peer);
-		};
-		MessagePort.prototype.addEventListener = function addEventListener(type, fn) {
-			const state = portStates.get(this);
-			if (!state || typeof fn !== 'function') return;
-			const list = state.listeners.get(type) || [];
-			if (!list.includes(fn)) list.push(fn);
-			state.listeners.set(type, list);
-		};
-		MessagePort.prototype.removeEventListener = function removeEventListener(type, fn) {
-			const state = portStates.get(this);
-			if (!state) return;
-			const list = state.listeners.get(type);
-			if (!list) return;
-			const idx = list.indexOf(fn);
-			if (idx !== -1) list.splice(idx, 1);
-		};
-		MessagePort.prototype.dispatchEvent = function dispatchEvent(ev) {
-			const state = portStates.get(this);
-			if (!state || !ev || typeof ev.type !== 'string') return false;
-			const handler = state['on' + ev.type];
-			if (typeof handler === 'function') handler.call(this, ev);
-			const list = state.listeners.get(ev.type);
-			if (list) {
-				for (const fn of list.slice()) {
-					fn.call(this, ev);
-				}
-			}
-			return true;
-		};
-		Object.defineProperty(MessagePort.prototype, 'onmessage', {
-			enumerable: true,
-			configurable: true,
-			get() {
-				const state = portStates.get(this);
-				return state ? state.onmessage : null;
-			},
-			set(fn) {
-				const state = portStates.get(this);
-				if (!state) return;
-				state.onmessage = typeof fn === 'function' ? fn : null;
-				if (state.onmessage) {
-					state.started = true;
-					flushPortQueue(this);
-				}
-			},
-		});
-		Object.defineProperty(MessagePort.prototype, 'onmessageerror', {
-			enumerable: true,
-			configurable: true,
-			get() {
-				const state = portStates.get(this);
-				return state ? state.onmessageerror : null;
-			},
-			set(fn) {
-				const state = portStates.get(this);
-				if (!state) return;
-				state.onmessageerror = typeof fn === 'function' ? fn : null;
-			},
-		});
-		function makePort() {
-			const p = Object.create(MessagePort.prototype);
-			portStates.set(p, {
-				peer: null,
-				queue: [],
-				started: false,
-				closed: false,
-				flushing: false,
-				onmessage: null,
-				onmessageerror: null,
-				listeners: new Map(),
-			});
-			return p;
-		}
-		function MessageChannel() {
-			const p1 = makePort();
-			const p2 = makePort();
-			portStates.get(p1).peer = p2;
-			portStates.get(p2).peer = p1;
-			this.port1 = p1;
-			this.port2 = p2;
-		}
-		self.MessagePort = MessagePort;
-		self.MessageChannel = MessageChannel;
+	function MessagePort() {
+		throw new TypeError('Illegal constructor');
 	}
+	MessagePort.prototype.start = function start() {
+		const state = portStates.get(this);
+		if (!state || state.closed) return;
+		state.started = true;
+		flushPortQueue(this);
+	};
+	MessagePort.prototype.close = function close() {
+		const state = portStates.get(this);
+		if (!state) return;
+		const bid = state.bridgeId;
+		state.closed = true;
+		state.queue.length = 0;
+		state.peer = null;
+		state.bridgeId = undefined;
+		if (bid !== undefined) {
+			bridgedPortsById.delete(bid);
+			onPortClose(bid);
+		}
+	};
+	MessagePort.prototype.postMessage = function postMessage(data, transferOrOptions) {
+		const state = portStates.get(this);
+		if (!state || state.closed) return;
+		const ports = extractTransferPorts(transferOrOptions);
+		if (state.bridgeId !== undefined) {
+			const portIds = [];
+			for (const p of ports) {
+				const id = bridgeOutgoingPort(p);
+				if (typeof id === 'number') portIds.push(id);
+			}
+			const serialized = msgCodec.encode(data, realmExternalTable);
+			onPortPostMessage(
+				state.bridgeId,
+				serialized,
+				portIds.length > 0 ? JSON.stringify(portIds) : '',
+			);
+			return;
+		}
+		if (!state.peer) return;
+		const peer = state.peer;
+		const peerState = portStates.get(peer);
+		if (!peerState || peerState.closed) return;
+		peerState.queue.push({ data, ports });
+		flushPortQueue(peer);
+	};
+	MessagePort.prototype.addEventListener = function addEventListener(type, fn, options) {
+		const state = portStates.get(this);
+		if (!state || typeof fn !== 'function') return;
+		const list = state.listeners.get(type) || [];
+		if (!list.some((e) => e.fn === fn)) {
+			list.push({
+				fn,
+				once: Boolean(options && typeof options === 'object' && options.once),
+			});
+		}
+		state.listeners.set(type, list);
+	};
+	MessagePort.prototype.removeEventListener = function removeEventListener(type, fn) {
+		const state = portStates.get(this);
+		if (!state) return;
+		const list = state.listeners.get(type);
+		if (!list) return;
+		const idx = list.findIndex((e) => e.fn === fn);
+		if (idx !== -1) list.splice(idx, 1);
+	};
+	MessagePort.prototype.dispatchEvent = function dispatchEvent(ev) {
+		const state = portStates.get(this);
+		if (!state || !ev || typeof ev.type !== 'string') return false;
+		const handler = state['on' + ev.type];
+		if (typeof handler === 'function') handler.call(this, ev);
+		const list = state.listeners.get(ev.type);
+		if (list) {
+			for (const entry of list.slice()) {
+				if (entry.once) {
+					const idx = list.indexOf(entry);
+					if (idx !== -1) list.splice(idx, 1);
+				}
+				entry.fn.call(this, ev);
+			}
+		}
+		return true;
+	};
+	Object.defineProperty(MessagePort.prototype, 'onmessage', {
+		enumerable: true,
+		configurable: true,
+		get() {
+			const state = portStates.get(this);
+			return state ? state.onmessage : null;
+		},
+		set(fn) {
+			const state = portStates.get(this);
+			if (!state) return;
+			state.onmessage = typeof fn === 'function' ? fn : null;
+			if (state.onmessage) {
+				state.started = true;
+				flushPortQueue(this);
+			}
+		},
+	});
+	Object.defineProperty(MessagePort.prototype, 'onmessageerror', {
+		enumerable: true,
+		configurable: true,
+		get() {
+			const state = portStates.get(this);
+			return state ? state.onmessageerror : null;
+		},
+		set(fn) {
+			const state = portStates.get(this);
+			if (!state) return;
+			state.onmessageerror = typeof fn === 'function' ? fn : null;
+		},
+	});
+	function makePort() {
+		const p = Object.create(MessagePort.prototype);
+		portStates.set(p, {
+			peer: null,
+			bridgeId: undefined,
+			transferredBridgeId: undefined,
+			queue: [],
+			started: false,
+			closed: false,
+			flushing: false,
+			onmessage: null,
+			onmessageerror: null,
+			listeners: new Map(),
+		});
+		return p;
+	}
+	function MessageChannel() {
+		const p1 = makePort();
+		const p2 = makePort();
+		portStates.get(p1).peer = p2;
+		portStates.get(p2).peer = p1;
+		this.port1 = p1;
+		this.port2 = p2;
+	}
+	self.MessagePort = MessagePort;
+	self.MessageChannel = MessageChannel;
 	self.crypto = {
 		getRandomValues: function getRandomValues(arr) {
 			if (!arr || typeof arr.byteLength !== 'number') {
@@ -4468,9 +5821,41 @@ const WORKER_REALM_BOOTSTRAP = `
 			return arr;
 		},
 	};
-	return function deliverMessage(serialized) {
+	return function deliver(kind, portId, serialized, transferPortIdsJson) {
 		try {
+			if (kind === 2) {
+				const port = bridgedPortsById.get(portId);
+				if (port) {
+					const st = portStates.get(port);
+					if (st) {
+						st.closed = true;
+						st.queue.length = 0;
+						st.bridgeId = undefined;
+					}
+					bridgedPortsById.delete(portId);
+				}
+				return;
+			}
 			const data = msgCodec.decode(serialized, realmExternalTable);
+			const ports = [];
+			if (typeof transferPortIdsJson === 'string' && transferPortIdsJson.length > 0) {
+				const ids = JSON.parse(transferPortIdsJson);
+				if (Array.isArray(ids)) {
+					for (let i = 0; i < ids.length; i++) {
+						if (typeof ids[i] === 'number') {
+							ports.push(resolveBridgedPort(ids[i]));
+						}
+					}
+				}
+			}
+			if (kind === 1) {
+				const port = resolveBridgedPort(portId);
+				const st = portStates.get(port);
+				if (!st || st.closed) return;
+				st.queue.push({ data, ports });
+				flushPortQueue(port);
+				return;
+			}
 			const ev = {
 				type: 'message',
 				data,
@@ -4478,15 +5863,19 @@ const WORKER_REALM_BOOTSTRAP = `
 				origin: '',
 				source: null,
 				lastEventId: '',
-				ports: [],
+				ports,
 			};
 			if (typeof self.onmessage === 'function') {
 				self.onmessage(ev);
 			}
 			const list = listeners.get('message');
 			if (list) {
-				for (const fn of list.slice()) {
-					fn(ev);
+				for (const entry of list.slice()) {
+					if (entry.once) {
+						const idx = list.indexOf(entry);
+						if (idx !== -1) list.splice(idx, 1);
+					}
+					entry.fn(ev);
 				}
 			}
 		} catch (err) {
@@ -4506,12 +5895,27 @@ export class VirtualWorker extends VirtualEventTarget {
 
 	#terminated = false;
 	#ready = false;
-	#pendingMessages: unknown[] = [];
+	#pendingMessages: Array<{ data: unknown; ports: HostPortLike[] }> = [];
 	#realm: StompRealm | null = null;
-	#deliverToRealm: ((serialized: string) => void) | null = null;
+	#deliverToRealm:
+		| ((
+				kind: number,
+				portId: number,
+				serialized: string,
+				transferPortIdsJson: string,
+		  ) => void)
+		| null = null;
 	#externalHandles = new Map<number, unknown>();
 	#externalHandleIds = new WeakMap<object, number>();
 	#nextExternalHandleId = 1;
+	#nextBridgePortId = 1;
+	#bridgedHostPorts = new Map<number, HostPortLike>();
+	#hostPortListeners = new Map<number, (ev: unknown) => void>();
+	#hostPortToId = new WeakMap<object, number>();
+	#exposedHostPorts = new Map<number, VirtualMessagePort>();
+	#moduleCache = new Map<string, Record<string, unknown>>();
+	#modulePending = new Map<string, Promise<Record<string, unknown>>>();
+	#workerOptions: VirtualWorkerOptions | undefined = undefined;
 	#externalTable: ExternalHandleTable = {
 		getId: (value: unknown) =>
 			value && typeof value === 'object'
@@ -4531,6 +5935,9 @@ export class VirtualWorker extends VirtualEventTarget {
 			return id;
 		},
 		resolve: (id: number) => this.#externalHandles.get(id),
+		registerPort: (value: unknown) =>
+			isHostPortLike(value) ? this.#bridgeHostPort(value) : undefined,
+		resolvePort: (id: number) => this.#resolveIncomingPort(id),
 	};
 	#executorHandler: ((data: unknown) => void) | null = null;
 	#executorHandle: VirtualWorkerExecutorHandle | null = null;
@@ -4561,6 +5968,7 @@ export class VirtualWorker extends VirtualEventTarget {
 			);
 		}
 		this.scriptURL = resolved.href;
+		this.#workerOptions = options;
 		if (resolved.protocol === 'blob:' && options?.resolveBlobUrl) {
 			this.#pinnedBlob = options.resolveBlobUrl(this.scriptURL);
 		}
@@ -4576,14 +5984,15 @@ export class VirtualWorker extends VirtualEventTarget {
 		return this.#terminated;
 	}
 
-	postMessage(data: unknown, _transfer?: unknown): void {
+	postMessage(data: unknown, transfer?: unknown): void {
 		if (this.#terminated) return;
 		const cloned = cloneValue(data);
+		const ports = extractTransferHostPorts(transfer);
 		if (!this.#ready) {
-			this.#pendingMessages.push(cloned);
+			this.#pendingMessages.push({ data: cloned, ports });
 			return;
 		}
-		this.#deliver(cloned);
+		this.#deliver(cloned, ports);
 	}
 
 	terminate(): void {
@@ -4592,6 +6001,21 @@ export class VirtualWorker extends VirtualEventTarget {
 		this.#pendingMessages = [];
 		this.#deliverToRealm = null;
 		this.#externalHandles.clear();
+		for (const [portId, port] of this.#bridgedHostPorts.entries()) {
+			const listener = this.#hostPortListeners.get(portId);
+			if (listener) {
+				try {
+					port.removeEventListener('message', listener);
+				} catch {
+					// Ignore port cleanup errors during worker termination.
+				}
+			}
+		}
+		this.#bridgedHostPorts.clear();
+		this.#hostPortListeners.clear();
+		this.#exposedHostPorts.clear();
+		this.#moduleCache.clear();
+		this.#modulePending.clear();
 		this.#executorHandler = null;
 		this.#pinnedBlob = undefined;
 		for (const t of this.#timers.values()) clearTimeout(t);
@@ -4614,14 +6038,146 @@ export class VirtualWorker extends VirtualEventTarget {
 		}
 	}
 
-	#deliver(data: unknown): void {
+	#bridgeHostPort(port: HostPortLike): number {
+		const existing = this.#hostPortToId.get(port);
+		if (existing !== undefined && this.#bridgedHostPorts.has(existing)) {
+			return existing;
+		}
+		const id = this.#nextBridgePortId++;
+		this.#bridgedHostPorts.set(id, port);
+		this.#hostPortToId.set(port, id);
+		const onMessage = (ev: unknown) => {
+			if (this.#terminated || !this.#deliverToRealm) return;
+			const msgEv = ev as { data?: unknown; ports?: readonly unknown[] };
+			const childIds: number[] = [];
+			if (Array.isArray(msgEv?.ports)) {
+				for (const child of msgEv.ports) {
+					if (isHostPortLike(child)) {
+						childIds.push(this.#bridgeHostPort(child));
+					}
+				}
+			}
+			try {
+				const serialized = HOST_STRUCTURED_CODEC.encode(
+					msgEv?.data,
+					this.#externalTable,
+				);
+				this.#deliverToRealm(
+					1,
+					id,
+					serialized,
+					childIds.length > 0 ? JSON.stringify(childIds) : '',
+				);
+			} catch (err) {
+				this.#emitError(err);
+			}
+		};
+		this.#hostPortListeners.set(id, onMessage);
+		port.addEventListener('message', onMessage);
+		port.start();
+		return id;
+	}
+
+	#resolveIncomingPort(
+		id: number,
+	): VirtualMessagePort | HostPortLike | undefined {
+		const existingExposed = this.#exposedHostPorts.get(id);
+		if (existingExposed) return existingExposed;
+		if (id > 0) {
+			const hostPort = this.#bridgedHostPorts.get(id);
+			if (hostPort) {
+				const listener = this.#hostPortListeners.get(id);
+				if (listener) {
+					try {
+						hostPort.removeEventListener('message', listener);
+					} catch {
+						// Ignore listener removal errors.
+					}
+					this.#hostPortListeners.delete(id);
+				}
+				this.#bridgedHostPorts.delete(id);
+				return hostPort;
+			}
+		}
+		const { port1: exposed, port2: bridgeEnd } = createVirtualMessageChannel();
+		this.#exposedHostPorts.set(id, exposed);
+		this.#bridgedHostPorts.set(id, bridgeEnd);
+		this.#hostPortToId.set(bridgeEnd, id);
+		const onMessage = (ev: unknown) => {
+			if (this.#terminated || !this.#deliverToRealm) return;
+			const msgEv = ev as { data?: unknown; ports?: readonly unknown[] };
+			const childIds: number[] = [];
+			if (Array.isArray(msgEv?.ports)) {
+				for (const child of msgEv.ports) {
+					if (isHostPortLike(child)) {
+						childIds.push(this.#bridgeHostPort(child));
+					}
+				}
+			}
+			try {
+				const serialized = HOST_STRUCTURED_CODEC.encode(
+					msgEv?.data,
+					this.#externalTable,
+				);
+				this.#deliverToRealm(
+					1,
+					id,
+					serialized,
+					childIds.length > 0 ? JSON.stringify(childIds) : '',
+				);
+			} catch (err) {
+				this.#emitError(err);
+			}
+		};
+		this.#hostPortListeners.set(id, onMessage);
+		bridgeEnd.addEventListener('message', onMessage);
+		bridgeEnd.start();
+		return exposed;
+	}
+
+	#resolveIncomingPortIds(transferPortIdsJson: string): VirtualMessagePort[] {
+		const ports: VirtualMessagePort[] = [];
+		if (
+			typeof transferPortIdsJson !== 'string' ||
+			transferPortIdsJson.length === 0
+		) {
+			return ports;
+		}
+		try {
+			const ids = JSON.parse(transferPortIdsJson);
+			if (Array.isArray(ids)) {
+				for (const id of ids) {
+					if (typeof id === 'number') {
+						const port = this.#resolveIncomingPort(id);
+						if (port) ports.push(port as VirtualMessagePort);
+					}
+				}
+			}
+		} catch {
+			// Ignore malformed transfer id list.
+		}
+		return ports;
+	}
+
+	#deliver(data: unknown, ports: HostPortLike[] = []): void {
 		if (this.#terminated) return;
 		queueMicrotask(() => {
 			if (this.#terminated) return;
 			if (this.#deliverToRealm) {
 				try {
+					const portIds: number[] = [];
+					for (const port of ports) {
+						portIds.push(this.#bridgeHostPort(port));
+					}
+					const serialized = HOST_STRUCTURED_CODEC.encode(
+						data,
+						this.#externalTable,
+					);
 					this.#deliverToRealm(
-						HOST_STRUCTURED_CODEC.encode(data, this.#externalTable),
+						0,
+						0,
+						serialized,
+						portIds.length > 0 ? JSON.stringify(portIds) : '',
 					);
 				} catch (err) {
 					this.#emitError(err);
@@ -4642,7 +6198,141 @@ export class VirtualWorker extends VirtualEventTarget {
 		this.#ready = true;
 		const queued = this.#pendingMessages.splice(0);
 		for (const msg of queued) {
-			this.#deliver(msg);
+			this.#deliver(msg.data, msg.ports);
+		}
+	}
+
+	async #loadModuleSource(resolvedUrl: string): Promise<string> {
+		const options = this.#workerOptions;
+		if (resolvedUrl.startsWith('blob:') && options?.resolveBlobUrl) {
+			const blob = options.resolveBlobUrl(resolvedUrl);
+			if (blob) return await blob.text();
+		}
+		if (typeof options?.scriptLoader === 'function') {
+			return await options.scriptLoader(resolvedUrl);
+		}
+		const fetchFn = options?.fetchFn ?? options?.realmOptions?.network?.fetch;
+		if (typeof fetchFn === 'function') {
+			const res = await fetchFn(resolvedUrl);
+			if (!res.ok) {
+				throw new TypeError(
+					`Failed to fetch dynamically imported module: ${resolvedUrl} (HTTP ${res.status})`,
+				);
+			}
+			return await res.text();
+		}
+		throw new TypeError(
+			`Failed to fetch dynamically imported module: ${resolvedUrl}`,
+		);
+	}
+
+	async #loadAndEvaluateModule(
+		specifier: string,
+		referrerUrl: string,
+		ancestors: Set<string>,
+	): Promise<Record<string, unknown>> {
+		if (this.#terminated || !this.#realm) {
+			return {};
+		}
+		const resolvedUrl = new URL(specifier, referrerUrl || this.scriptURL).href;
+		if (ancestors.has(resolvedUrl)) {
+			return this.#moduleCache.get(resolvedUrl) ?? {};
+		}
+		const pending = this.#modulePending.get(resolvedUrl);
+		if (pending) return pending;
+		const cached = this.#moduleCache.get(resolvedUrl);
+		if (cached) return cached;
+
+		const exportsObj: Record<string, unknown> = {};
+		Object.defineProperty(exportsObj, Symbol.toStringTag, {
+			value: 'Module',
+			configurable: true,
+		});
+		this.#moduleCache.set(resolvedUrl, exportsObj);
+
+		const runPromise = (async (): Promise<Record<string, unknown>> => {
+			try {
+				const source = await this.#loadModuleSource(resolvedUrl);
+				if (this.#terminated || !this.#realm) {
+					return exportsObj;
+				}
+				const nextAncestors = new Set(ancestors);
+				nextAncestors.add(resolvedUrl);
+				await this.#evaluateModuleSource(
+					source,
+					resolvedUrl,
+					exportsObj,
+					nextAncestors,
+				);
+				return exportsObj;
+			} catch (err) {
+				this.#moduleCache.delete(resolvedUrl);
+				throw err;
+			}
+		})();
+
+		this.#modulePending.set(resolvedUrl, runPromise);
+		try {
+			return await runPromise;
+		} finally {
+			this.#modulePending.delete(resolvedUrl);
+		}
+	}
+
+	async #evaluateModuleSource(
+		source: string,
+		moduleUrl: string,
+		exportsObj: Record<string, unknown>,
+		ancestors: Set<string>,
+	): Promise<void> {
+		if (this.#terminated || !this.#realm) return;
+		const transformed = transformWorkerEsmToAsyncBody(source);
+		let modPromise: Promise<void> | null = null;
+		const ctxKey = '__stompModCtx__';
+
+		this.#realm.installGlobals((g) => {
+			Object.defineProperty(g, ctxKey, {
+				value: {
+					exports: exportsObj,
+					importFn: (spec: unknown) =>
+						this.#loadAndEvaluateModule(String(spec), moduleUrl, ancestors),
+					importMeta: {
+						url: moduleUrl,
+						resolve: (spec: unknown) => new URL(String(spec), moduleUrl).href,
+					},
+					setPromise: (p: Promise<void>) => {
+						modPromise = p;
+					},
+				},
+				writable: true,
+				configurable: true,
+				enumerable: false,
+			});
+		});
+
+		const wrapper = `(function(__ctx){
+	delete globalThis.${ctxKey};
+	__ctx.setPromise((async function(exports, __import, __importMeta) {
+		'use strict';
+		${transformed}
+	})(__ctx.exports, __ctx.importFn, __ctx.importMeta));
+})(globalThis.${ctxKey});\nundefined;`;
+
+		try {
+			this.#realm.evaluate(wrapper);
+		} finally {
+			if (this.#realm && !this.#terminated) {
+				try {
+					this.#realm.installGlobals((g) => {
+						delete g[ctxKey];
+					});
+				} catch {
+					// Ignore cleanup if realm was disposed during evaluation.
+				}
+			}
+		}
+		if (modPromise) {
+			await modPromise;
 		}
 	}
 
@@ -4741,9 +6431,28 @@ export class VirtualWorker extends VirtualEventTarget {
 				});
 				this.#realm = realm;
 				installStandardWorkerBuiltins(realm);
+				realm.installGlobals((g) => {
+					Object.defineProperty(g, '__stompDynImport__', {
+						value: (referrerUrl: string) => (spec: unknown) =>
+							this.#loadAndEvaluateModule(
+								String(spec),
+								referrerUrl || this.scriptURL,
+								new Set<string>(),
+							),
+						writable: true,
+						configurable: true,
+						enumerable: false,
+					});
+				});
 
 				const initFn = realm.evaluate(WORKER_REALM_BOOTSTRAP) as (
-					onPost: (serialized: string) => void,
+					onPost: (serialized: string, transferPortIdsJson: string) => void,
+					onPortPost: (
+						portId: number,
+						serialized: string,
+						transferPortIdsJson: string,
+					) => void,
+					onPortClose: (portId: number) => void,
 					onClose: () => void,
 					onError: (msg: string) => void,
 					name: string,
@@ -4759,7 +6468,12 @@ export class VirtualWorker extends VirtualEventTarget {
 					hostAtob: (s: string) => string,
 					hostBtoa: (s: string) => string,
 					hostImportScripts: (urlsJson: string) => string,
-				) => (serialized: string) => void;
+				) => (
+					kind: number,
+					portId: number,
+					serialized: string,
+					transferPortIdsJson: string,
+				) => void;
 
 				let navJson = '{}';
 				if (options?.navigatorSnapshot) {
@@ -4775,7 +6489,7 @@ export class VirtualWorker extends VirtualEventTarget {
 						? performance.now()
 						: Date.now();
 				const deliver = initFn(
-					(serialized: string) => {
+					(serialized: string, transferPortIdsJson: string) => {
 						if (this.#terminated) return;
 						let parsed: unknown;
 						try {
@@ -4786,6 +6500,7 @@ export class VirtualWorker extends VirtualEventTarget {
 						} catch {
 							parsed = serialized;
 						}
+						const ports = this.#resolveIncomingPortIds(transferPortIdsJson);
 						queueMicrotask(() => {
 							if (this.#terminated) return;
 							this.dispatchEvent(
@@ -4793,9 +6508,49 @@ export class VirtualWorker extends VirtualEventTarget {
 									data: parsed,
 									origin: '',
 									source: null,
+									ports,
 								}),
 							);
 						});
+					},
+					(portId: number, serialized: string, transferPortIdsJson: string) => {
+						if (this.#terminated) return;
+						const hostPort = this.#bridgedHostPorts.get(portId);
+						if (!hostPort) return;
+						let parsed: unknown;
+						try {
+							parsed = HOST_STRUCTURED_CODEC.decode(
+								serialized,
+								this.#externalTable,
+							);
+						} catch {
+							parsed = serialized;
+						}
+						const ports = this.#resolveIncomingPortIds(transferPortIdsJson);
+						try {
+							hostPort.postMessage(parsed, ports);
+						} catch (err) {
+							this.#emitError(err);
+						}
+					},
+					(portId: number) => {
+						const hostPort = this.#bridgedHostPorts.get(portId);
+						if (!hostPort) return;
+						const listener = this.#hostPortListeners.get(portId);
+						if (listener) {
+							try {
+								hostPort.removeEventListener('message', listener);
+							} catch {
+								// Ignore listener removal errors.
+							}
+							this.#hostPortListeners.delete(portId);
+						}
+						this.#bridgedHostPorts.delete(portId);
+						try {
+							hostPort.close();
+						} catch {
+							// Ignore port close errors.
+						}
 					},
 					() => {
 						this.terminate();
@@ -4930,16 +6685,48 @@ export class VirtualWorker extends VirtualEventTarget {
 								return `${name}:Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${resolvedUrl}' failed to load (${msg}).`;
 							}
 						}
-						for (const chunk of sources) {
+						for (let idx = 0; idx < sources.length; idx++) {
 							if (this.#terminated || !this.#realm) break;
-							this.#realm.evaluate(`${chunk}\n;undefined;`);
+							const chunkUrl = resolvedUrls[idx] ?? this.scriptURL;
+							const chunk = sources[idx]!;
+							const rewrittenChunk = chunk.includes('import')
+								? rewriteWorkerClassicDynamicImports(
+										chunk,
+										`globalThis.__stompDynImport__(${JSON.stringify(chunkUrl)})`,
+									)
+								: chunk;
+							this.#realm.evaluate(`${rewrittenChunk}\n;undefined;`);
 						}
 						return '';
 					},
 				);
 
 				this.#deliverToRealm = deliver;
-				realm.evaluate(`${source}\n;undefined;`);
+				if (options?.type === 'module') {
+					const entryExports: Record<string, unknown> = {};
+					Object.defineProperty(entryExports, Symbol.toStringTag, {
+						value: 'Module',
+						configurable: true,
+					});
+					this.#moduleCache.set(this.scriptURL, entryExports);
+					return this.#evaluateModuleSource(
+						source,
+						this.scriptURL,
+						entryExports,
+						new Set([this.scriptURL]),
+					).then(() => {
+						if (!this.#terminated) {
+							this.#flushPending();
+						}
+					});
+				}
+				const rewrittenSource = source.includes('import')
+					? rewriteWorkerClassicDynamicImports(
+							source,
+							`globalThis.__stompDynImport__(${JSON.stringify(this.scriptURL)})`,
+						)
+					: source;
+				realm.evaluate(`${rewrittenSource}\n;undefined;`);
 				this.#flushPending();
 			})
 			.catch((err) => {

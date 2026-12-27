@@ -883,4 +883,259 @@ describe('Worker & SharedWorker isolation', () => {
 			registry.terminateAll();
 		}
 	});
+
+	test('VirtualWorker supports classic dynamic import(), ESM modules, import.meta.url, importScripts dynamic import, and module workers', async () => {
+		const modules = new Map([
+			[
+				'https://krunk.io/vendor/rt/tw.js',
+				`
+				const fakeObj = { import(x) { return 'obj:' + x; } };
+				class Helper { import(x) { return 'cls:' + x; } }
+				const strCheck = "import('https://krunk.io/never.mjs')";
+				const reCheck = /import\\('never'\\)/.test("import('never')");
+				self.addEventListener('message', async (ev) => {
+					if (ev.data && ev.data.cmd === 'boot') {
+						const hw = await import("https://krunk.io/vendor/rt/hw.mjs");
+						const helperVal = new Helper().import('ok');
+						self.postMessage({
+							ok: true,
+							answer: hw.compute(21),
+							def: hw.default(),
+							metaUrl: hw.metaUrl,
+							reexported: hw.fromSub(5),
+							starExport: hw.starVal,
+							clsCheck: helperVal,
+							objCheck: fakeObj.import('ok'),
+							strCheck,
+							reCheck,
+						});
+					} else if (ev.data && ev.data.cmd === 'fromChunk') {
+						importScripts('./chunk.js');
+						const lazy = await self.loadLazy();
+						self.postMessage({ lazy: lazy.value });
+					}
+				});
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/hw.mjs',
+				`
+				import subDef, { double, starVal } from './sub.mjs';
+				export * from './star.mjs';
+				export { double as fromSub } from './sub.mjs';
+				export const metaUrl = import.meta.url;
+				export function compute(n) { return double(n) + subDef; }
+				export default function getTag() { return 'hw-default'; }
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/sub.mjs',
+				`
+				export default 0;
+				export const double = (n) => n * 2;
+				export const starVal = 7;
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/star.mjs',
+				`
+				export const starVal = 'from-star';
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/chunk.js',
+				`
+				self.loadLazy = () => import('./lazy.mjs');
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/lazy.mjs',
+				`
+				export const value = 'lazy-loaded';
+				`,
+			],
+			[
+				'https://krunk.io/vendor/rt/mod-entry.mjs',
+				`
+				import { double } from './sub.mjs';
+				self.onmessage = (ev) => {
+					self.postMessage({ doubled: double(ev.data), url: import.meta.url });
+				};
+				`,
+			],
+		]);
+
+		const worker = new mod.VirtualWorker('https://krunk.io/vendor/rt/tw.js', {
+			origin: 'https://krunk.io',
+			scriptLoader: async (url) => {
+				const src = modules.get(url);
+				if (src === undefined) throw new Error(`404: ${url}`);
+				return src;
+			},
+			syncScriptLoader: (url) => {
+				const src = modules.get(url);
+				if (src === undefined) throw new Error(`404: ${url}`);
+				return src;
+			},
+		});
+		try {
+			const bootRes = await new Promise((resolveMsg, rejectMsg) => {
+				worker.addEventListener('error', (ev) =>
+					rejectMsg(new Error(ev.message)),
+				);
+				worker.addEventListener('message', (ev) => resolveMsg(ev.data), {
+					once: true,
+				});
+				worker.postMessage({ cmd: 'boot' });
+			});
+			assert.deepEqual(bootRes, {
+				ok: true,
+				answer: 42,
+				def: 'hw-default',
+				metaUrl: 'https://krunk.io/vendor/rt/hw.mjs',
+				reexported: 10,
+				starExport: 'from-star',
+				clsCheck: 'cls:ok',
+				objCheck: 'obj:ok',
+				strCheck: "import('https://krunk.io/never.mjs')",
+				reCheck: true,
+			});
+
+			const chunkRes = await new Promise((resolveMsg, rejectMsg) => {
+				worker.addEventListener('error', (ev) =>
+					rejectMsg(new Error(ev.message)),
+				);
+				worker.addEventListener('message', (ev) => resolveMsg(ev.data), {
+					once: true,
+				});
+				worker.postMessage({ cmd: 'fromChunk' });
+			});
+			assert.deepEqual(chunkRes, { lazy: 'lazy-loaded' });
+		} finally {
+			worker.terminate();
+		}
+
+		// Also verify type: 'module' entry worker.
+		const modWorker = new mod.VirtualWorker(
+			'https://krunk.io/vendor/rt/mod-entry.mjs',
+			{
+				origin: 'https://krunk.io',
+				type: 'module',
+				scriptLoader: async (url) => {
+					const src = modules.get(url);
+					if (src === undefined) throw new Error(`404: ${url}`);
+					return src;
+				},
+			},
+		);
+		try {
+			const res = await new Promise((resolveMsg, rejectMsg) => {
+				modWorker.onerror = (ev) => rejectMsg(new Error(ev.message));
+				modWorker.onmessage = (ev) => resolveMsg(ev.data);
+				modWorker.postMessage(15);
+			});
+			assert.deepEqual(res, {
+				doubled: 30,
+				url: 'https://krunk.io/vendor/rt/mod-entry.mjs',
+			});
+		} finally {
+			modWorker.terminate();
+		}
+	});
+
+	test('VirtualWorker bridges transferred VirtualMessagePorts bidirectionally (host->worker, worker->host, early queue, nested transfer)', async () => {
+		const worker = new mod.VirtualWorker('https://krunk.io/vendor/rt/tw.js', {
+			origin: 'https://krunk.io',
+			scriptSource: `
+				self.addEventListener('message', (ev) => {
+					if (ev.data && ev.data.cmd === 'serve') {
+						const port = ev.ports[0];
+						const sameRef = port === ev.data.port;
+						const isPort = port instanceof self.MessagePort;
+						port.onmessage = (pe) => {
+							if (pe.data && pe.data.cmd === 'nested') {
+								const child = pe.ports[0];
+								child.onmessage = (ce) => {
+									child.postMessage({ echo: ce.data, via: 'nested' });
+								};
+								port.postMessage({ nestedReady: true });
+								return;
+							}
+							port.postMessage({
+								reply: pe.data,
+								sameRef,
+								isPort,
+							});
+						};
+					} else if (ev.data && ev.data.cmd === 'createChannel') {
+						const ch = new self.MessageChannel();
+						ch.port1.onmessage = (ce) => {
+							ch.port1.postMessage({ fromWorkerPort: ce.data * 3 });
+						};
+						self.postMessage({ created: true, port: ch.port2 }, [ch.port2]);
+					}
+				});
+			`,
+		});
+		try {
+			// Host -> Worker transfer with early queued message on port1 before worker loads.
+			const mc = mod.createVirtualMessageChannel();
+			mc.port1.postMessage('early-hello');
+			worker.postMessage({ cmd: 'serve', port: mc.port2 }, [mc.port2]);
+
+			const firstReply = await new Promise((resolveMsg, rejectMsg) => {
+				worker.addEventListener('error', (ev) =>
+					rejectMsg(new Error(ev.message)),
+				);
+				mc.port1.onmessage = (ev) => resolveMsg(ev.data);
+			});
+			assert.deepEqual(firstReply, {
+				reply: 'early-hello',
+				sameRef: true,
+				isPort: true,
+			});
+
+			// Subsequent message over the live bridged port.
+			const secondReply = await new Promise((resolveMsg) => {
+				mc.port1.onmessage = (ev) => resolveMsg(ev.data);
+				mc.port1.postMessage({ ping: 99, bytes: new Uint8Array([4, 5, 6]) });
+			});
+			assert.equal(secondReply.reply.ping, 99);
+			assert.deepEqual(Array.from(secondReply.reply.bytes), [4, 5, 6]);
+
+			// Nested MessagePort transfer over the already-bridged port.
+			const nested = mod.createVirtualMessageChannel();
+			const nestedReady = new Promise((resolveMsg) => {
+				mc.port1.onmessage = (ev) => resolveMsg(ev.data);
+			});
+			mc.port1.postMessage({ cmd: 'nested' }, [nested.port2]);
+			assert.deepEqual(await nestedReady, { nestedReady: true });
+
+			const nestedEcho = await new Promise((resolveMsg) => {
+				nested.port1.onmessage = (ev) => resolveMsg(ev.data);
+				nested.port1.postMessage('deep-ping');
+			});
+			assert.deepEqual(nestedEcho, { echo: 'deep-ping', via: 'nested' });
+
+			// Worker -> Host MessagePort transfer.
+			const createdEv = await new Promise((resolveMsg) => {
+				worker.addEventListener('message', (ev) => resolveMsg(ev), {
+					once: true,
+				});
+				worker.postMessage({ cmd: 'createChannel' });
+			});
+			assert.equal(createdEv.data.created, true);
+			assert.equal(createdEv.ports.length, 1);
+			assert.equal(createdEv.ports[0], createdEv.data.port);
+			assert.equal(createdEv.ports[0] instanceof mod.VirtualMessagePort, true);
+
+			const workerPortReply = await new Promise((resolveMsg) => {
+				createdEv.ports[0].onmessage = (ev) => resolveMsg(ev.data);
+				createdEv.ports[0].postMessage(7);
+			});
+			assert.deepEqual(workerPortReply, { fromWorkerPort: 21 });
+		} finally {
+			worker.terminate();
+		}
+	});
 });
