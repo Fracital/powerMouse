@@ -110,6 +110,7 @@ const CW_NUM_VALUE_OF: u32 = CW_ARR_CONCAT + 55;
 pub(crate) const CW_OBJ_SEAL: u32 = CW_NUM_VALUE_OF + 1;
 pub(crate) const CW_OBJ_PREVENT_EXT: u32 = CW_NUM_VALUE_OF + 2;
 pub(crate) const CW_OBJ_IS_SEALED: u32 = CW_NUM_VALUE_OF + 3;
+const CW_FN_PROTO_HAS_INSTANCE: u32 = CW_NUM_VALUE_OF + 4;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum IntegrityMode {
@@ -1873,6 +1874,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				(str_fn_apply, CW_FN_PROTO_APPLY),
 				(str_fn_bind, CW_FN_PROTO_BIND),
 				(str_to_str, CW_FN_PROTO_TO_STR),
+				(self.str_has_instance, CW_FN_PROTO_HAS_INSTANCE),
 			] {
 				let l_m = cb.add_local(T_I64);
 				cb.i32_const((self.compiler_table_base + off) as i32)
@@ -7707,6 +7709,48 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.box_tag_from_payload(TAG_HI_BOOL);
 			push_w(self, cb);
 		}
+		// CW_FN_PROTO_HAS_INSTANCE (Function.prototype[@@hasInstance], OrdinaryHasInstance)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_target = cb.add_local(T_I64);
+			let l_cur = cb.add_local(T_I64);
+			let l_hops = cb.add_local(T_I32);
+			let l_res = cb.add_local(T_I32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.i32_const(self.str_prototype as i32)
+				.call(self.fn_obj_get)
+				.local_set(l_target);
+			cb.local_get(l_target)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(2).local_set(l_cur);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_hops).i32_const(32).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_cur)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_cur)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_NE)
+				.br_if(1);
+			cb.local_get(l_cur)
+				.local_get(l_target)
+				.op(OP_I64_EQ)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_res);
+			cb.br(2);
+			cb.end();
+			cb.local_get(l_hops).i32_const(1).op(OP_I32_ADD).local_set(l_hops);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.local_get(l_res).box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
 		out
 	}
 
@@ -7744,6 +7788,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						let l_si = ctx.cb.add_local(T_I32);
 						self.emit_expr(&sp.argument, ctx)?;
 						ctx.cb.local_set(l_sp);
+						self.emit_spread_normalize(ctx, l_sp);
 						ctx.cb
 							.local_get(l_sp)
 							.extract_tag_hi()
@@ -8114,17 +8159,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if let Argument::SpreadElement(sp) = arg {
 						self.emit_expr(&sp.argument, ctx)?;
 						ctx.cb.local_set(l_sp);
-						ctx.cb
-							.local_get(l_sp)
-							.extract_tag_hi()
-							.i32_const(TAG_HI_ARR)
-							.op(OP_I32_NE)
-							.if_(T_VOID);
-						ctx.cb
-							.local_get(l_sp)
-							.call(self.async_gen.fn_to_iter_array_ext)
-							.local_set(l_sp);
-						ctx.cb.end();
+						self.emit_spread_normalize(ctx, l_sp);
 						ctx.cb
 							.local_get(l_sp)
 							.extract_tag_hi()
@@ -9411,6 +9446,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						let l_sp = ctx.cb.add_local(T_I64);
 						self.emit_expr(&sp.argument, ctx)?;
 						ctx.cb.local_set(l_sp);
+						self.emit_spread_normalize(ctx, l_sp);
 						ctx.cb
 							.local_get(l_sp)
 							.extract_tag_hi()

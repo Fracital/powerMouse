@@ -5405,6 +5405,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			let str_fn_pfx = self.intern_string("function ");
+			{
+				let str_to_string = self.intern_string("toString");
+				let l_cts = cb.add_local(T_I64);
+				let l_cprev = cb.add_local(T_I64);
+				let l_cres = cb.add_local(T_I64);
+				cb.local_get(p_v)
+					.i32_const(str_to_string as i32)
+					.call(self.fn_obj_get)
+					.local_tee(l_cts)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_CLOSURE)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_cprev);
+				cb.i32_const(HDR_THIS_VAL).local_get(p_v).i64_store(0);
+				cb.local_get(l_cts)
+					.i32_const(0)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_UNDEF)
+					.call(self.fn_call_closure)
+					.local_set(l_cres);
+				cb.i32_const(HDR_THIS_VAL).local_get(l_cprev).i64_store(0);
+				cb.local_get(l_cres)
+					.extract_tag_hi()
+					.i32_const(TAG_HI_STR)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.local_get(l_cres).op(OP_I32_WRAP_I64).op(OP_RETURN);
+				cb.end();
+				cb.end();
+			}
 			let str_fn_sfx = self.intern_string("() { [native code] }");
 			let str_name_k = self.intern_string("name");
 			let l_fn_nv = cb.add_local(T_I64);
@@ -15523,6 +15558,56 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
+	/// Spread operand normalisation: leave an Array (TAG_HI_ARR) in `l_sp`, materialising
+	/// any other iterable (typed arrays, Map/Set, generators, array-likes) into one.
+	pub(crate) fn emit_spread_normalize(&mut self, ctx: &mut EmitCtx, l_sp: u32) {
+		let l_tmp = ctx.cb.add_local(T_I64);
+		let l_len = ctx.cb.add_local(T_I32);
+		let l_idx = ctx.cb.add_local(T_I32);
+		ctx.cb
+			.local_get(l_sp)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_NE)
+			.if_(T_VOID);
+		ctx.cb
+			.local_get(l_sp)
+			.call(self.async_gen.fn_to_iter_array_ext)
+			.local_set(l_sp);
+		ctx.cb
+			.local_get(l_sp)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_ARR)
+			.op(OP_I32_NE)
+			.if_(T_VOID);
+		ctx.cb.i32_const(8).call(self.fn_new_arr).local_set(l_tmp);
+		ctx.cb
+			.local_get(l_sp)
+			.i32_const(self.str_length as i32)
+			.call(self.fn_obj_get)
+			.call(self.fn_to_f64)
+			.call(self.fn_f64_to_i32)
+			.local_set(l_len);
+		ctx.cb.i32_const(0).local_set(l_idx);
+		ctx.cb.block(T_VOID).loop_(T_VOID);
+		ctx.cb.local_get(l_idx).local_get(l_len).op(OP_I32_GE_S).br_if(1);
+		ctx.cb
+			.local_get(l_tmp)
+			.local_get(l_sp)
+			.local_get(l_idx)
+			.op(OP_F64_CONVERT_I32_S)
+			.op(OP_I64_REINTERPRET_F64)
+			.call(self.fn_arr_get)
+			.call(self.fn_arr_push)
+			.op(OP_DROP);
+		ctx.cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
+		ctx.cb.br(0);
+		ctx.cb.end().end();
+		ctx.cb.local_get(l_tmp).local_set(l_sp);
+		ctx.cb.end();
+		ctx.cb.end();
+	}
+
 	fn emit_binary_op(&mut self, op: BinaryOperator, ctx: &mut EmitCtx) -> Result<(), String> {
 		match op {
 			BinaryOperator::Addition => {
@@ -16434,6 +16519,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let l_si = ctx.cb.add_local(T_I32);
 					self.emit_expr(&sp.argument, ctx)?;
 					ctx.cb.local_set(l_sp);
+					self.emit_spread_normalize(ctx, l_sp);
 					ctx.cb
 						.local_get(l_sp)
 						.extract_tag_hi()
@@ -16767,17 +16853,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Argument::SpreadElement(sp) = arg {
 					self.emit_expr(&sp.argument, ctx)?;
 					ctx.cb.local_set(l_sp);
-					ctx.cb
-						.local_get(l_sp)
-						.extract_tag_hi()
-						.i32_const(TAG_HI_ARR)
-						.op(OP_I32_NE)
-						.if_(T_VOID);
-					ctx.cb
-						.local_get(l_sp)
-						.call(self.async_gen.fn_to_iter_array_ext)
-						.local_set(l_sp);
-					ctx.cb.end();
+					self.emit_spread_normalize(ctx, l_sp);
 					ctx.cb
 						.local_get(l_sp)
 						.extract_tag_hi()
@@ -19155,6 +19231,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						let l_sp = ctx.cb.add_local(T_I64);
 						self.emit_expr(&sp.argument, ctx)?;
 						ctx.cb.local_set(l_sp);
+						self.emit_spread_normalize(ctx, l_sp);
 						ctx.cb
 							.local_get(l_sp)
 							.extract_tag_hi()
@@ -19554,6 +19631,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let l_sp = ctx.cb.add_local(T_I64);
 					self.emit_expr(&sp.argument, ctx)?;
 					ctx.cb.local_set(l_sp);
+					self.emit_spread_normalize(ctx, l_sp);
 					ctx.cb
 						.local_get(l_sp)
 						.extract_tag_hi()

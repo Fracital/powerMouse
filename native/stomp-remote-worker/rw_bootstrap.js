@@ -622,7 +622,7 @@
 			return this.getTimezoneOffset();
 		});
 		def0('valueOf', function () {
-			return this.valueOf();
+			return this.getTime();
 		});
 		def0('toISOString', function () {
 			return this.toISOString();
@@ -634,10 +634,31 @@
 			return this.toDateString();
 		});
 		def0('toTimeString', function () {
-			return this.toTimeString();
+			const t = this.getTime();
+			if (t !== t) return 'Invalid Date';
+			const p2 = (n) => (n < 10 ? '0' + n : '' + n);
+			const off = -this.getTimezoneOffset();
+			const sign = off >= 0 ? '+' : '-';
+			const absOff = Math.abs(off);
+			const offH = p2(Math.floor(absOff / 60));
+			const offM = p2(absOff % 60);
+			return (
+				p2(this.getHours()) +
+				':' +
+				p2(this.getMinutes()) +
+				':' +
+				p2(this.getSeconds()) +
+				' GMT' +
+				sign +
+				offH +
+				offM +
+				(off === 0 ? ' (Coordinated Universal Time)' : '')
+			);
 		});
 		def0('toString', function () {
-			return this.toString();
+			const t = this.getTime();
+			if (t !== t) return 'Invalid Date';
+			return this.toDateString() + ' ' + this.toTimeString();
 		});
 		def0('toJSON', function () {
 			return this.toJSON();

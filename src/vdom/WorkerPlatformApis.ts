@@ -1240,10 +1240,12 @@ export function discoverClassicWorkerImportScripts(
 	let directMatch: RegExpExecArray | null;
 	while ((directMatch = directRe.exec(source)) !== null) {
 		const argsSrc = directMatch[1] ?? '';
-		const strRe = /(["'])([^"'\\]+)\1/g;
+		const strRe = /(["'`])([^"'`\\]+)\1/g;
 		let strMatch: RegExpExecArray | null;
 		while ((strMatch = strRe.exec(argsSrc)) !== null) {
-			if (strMatch[2]) addUrl(strMatch[2], scriptUrl);
+			if (strMatch[2] && !strMatch[2].includes('${')) {
+				addUrl(strMatch[2], scriptUrl);
+			}
 		}
 	}
 
@@ -2702,49 +2704,88 @@ export function installWorkerPlatformApis(
 					}
 					const baseSyncScriptLoader =
 						workerOptions?.syncScriptLoader ?? options.syncScriptLoader;
+					const resolveBlob =
+						workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl;
 					let effectiveScriptLoader = baseScriptLoader;
 					let effectiveSyncScriptLoader = baseSyncScriptLoader;
-					const isHttpClassic =
+					let effectiveResolveBlobUrl = resolveBlob;
+					const isClassicWithoutSyncLoader =
 						workerOptions?.type !== 'module' &&
 						!workerOptions?.scriptSource &&
 						typeof baseScriptLoader === 'function' &&
 						typeof baseSyncScriptLoader !== 'function';
-					if (isHttpClassic) {
-						let isHttpUrl: boolean;
+					if (isClassicWithoutSyncLoader) {
+						let parsedUrl: URL | null = null;
 						try {
-							const parsed = new URL(urlStr, getCurrentUrl());
-							isHttpUrl =
-								parsed.protocol === 'http:' || parsed.protocol === 'https:';
+							parsedUrl = new URL(urlStr, getCurrentUrl());
 						} catch {
-							isHttpUrl = false;
+							parsedUrl = null;
 						}
-						if (isHttpUrl) {
+						const isHttpUrl =
+							parsedUrl !== null &&
+							(parsedUrl.protocol === 'http:' ||
+								parsedUrl.protocol === 'https:');
+						const pinnedBlob =
+							parsedUrl !== null && parsedUrl.protocol === 'blob:'
+								? resolveBlob?.(parsedUrl.href)
+								: undefined;
+						if (isHttpUrl || pinnedBlob) {
 							const prefetchedChunks = new Map<string, string>();
+							const blobEntryHref = pinnedBlob ? parsedUrl!.href : null;
+							// When we pin the blob here, omit resolveBlobUrl from super()
+							// so VirtualWorker loads through effectiveScriptLoader and
+							// prefetches any statically referenced importScripts() URLs.
+							if (pinnedBlob) {
+								effectiveResolveBlobUrl = undefined;
+							}
 							effectiveScriptLoader = async (
 								targetUrl: string,
 							): Promise<string> => {
-								const source = await baseScriptLoader(targetUrl);
+								const source =
+									pinnedBlob && targetUrl === blobEntryHref
+										? await pinnedBlob.text()
+										: await baseScriptLoader(targetUrl);
 								if (
 									typeof source === 'string' &&
 									source.includes('importScripts')
 								) {
-									const chunkUrls = discoverClassicWorkerImportScripts(
+									const seen = new Set<string>([targetUrl]);
+									let frontier = discoverClassicWorkerImportScripts(
 										source,
 										targetUrl,
-									);
-									if (chunkUrls.length > 0) {
+									).filter((u) => !seen.has(u));
+									while (
+										frontier.length > 0 &&
+										prefetchedChunks.size < MAX_PREFETCHED_IMPORT_SCRIPTS
+									) {
+										const remaining =
+											MAX_PREFETCHED_IMPORT_SCRIPTS - prefetchedChunks.size;
+										const batch = frontier.slice(0, remaining);
+										for (const u of batch) seen.add(u);
+										const nextFrontier: string[] = [];
 										await Promise.all(
-											chunkUrls.map(async (chunkUrl) => {
+											batch.map(async (chunkUrl) => {
 												try {
 													const chunkSource = await baseScriptLoader(chunkUrl);
 													if (typeof chunkSource === 'string') {
 														prefetchedChunks.set(chunkUrl, chunkSource);
+														if (chunkSource.includes('importScripts')) {
+															for (const nested of discoverClassicWorkerImportScripts(
+																chunkSource,
+																chunkUrl,
+															)) {
+																if (!seen.has(nested)) {
+																	nextFrontier.push(nested);
+																}
+															}
+														}
 													}
 												} catch {
 													// Best-effort prefetch; missing chunk throws NetworkError if actually imported.
 												}
 											}),
 										);
+										frontier = nextFrontier;
 									}
 								}
 								return source;
@@ -2765,8 +2806,7 @@ export function installWorkerPlatformApis(
 						origin: workerOptions?.origin ?? origin,
 						scriptLoader: effectiveScriptLoader,
 						syncScriptLoader: effectiveSyncScriptLoader,
-						resolveBlobUrl:
-							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl,
+						resolveBlobUrl: effectiveResolveBlobUrl,
 						navigatorSnapshot:
 							workerOptions?.navigatorSnapshot ??
 							options.getNavigatorSnapshot?.(),
