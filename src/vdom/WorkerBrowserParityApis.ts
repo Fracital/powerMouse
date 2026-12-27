@@ -42,7 +42,8 @@ let cachedHtmlDescs: PropertyDescriptorMap | null = null;
 let cachedDocHandlerDescs: PropertyDescriptorMap | null = null;
 const cachedTagDescs = new Map<string, PropertyDescriptorMap>();
 
-function isPrototypeReceiver(self: object): boolean {
+function isPrototypeReceiver(self: unknown): boolean {
+	if (!self || typeof self !== 'object') return false;
 	if (!Object.prototype.hasOwnProperty.call(self, 'constructor')) return false;
 	const ctor = (self as { constructor?: unknown }).constructor;
 	return typeof ctor === 'function' && ctor.prototype === self;
@@ -310,16 +311,20 @@ function createSafePropAccessorDesc(
 	key: string,
 	fallback: unknown | ((self: object) => unknown),
 ): PropertyDescriptor {
-	const get = markNative(function propGet(this: object): unknown {
-		if (isPrototypeReceiver(this)) {
-			throw new TypeError('Illegal invocation');
+	const get = markNative(function propGet(this: unknown): unknown {
+		// Prototype and detached receivers return undefined rather than throwing
+		// Illegal invocation so frameworks or polyfills enumerating DOM prototypes
+		// (e.g. Vue on Document.prototype.implementation) do not crash, while
+		// still avoiding leaking live instance state onto the prototype.
+		if (!this || typeof this !== 'object' || isPrototypeReceiver(this)) {
+			return undefined;
 		}
 		return typeof fallback === 'function'
 			? (fallback as (self: object) => unknown)(this)
 			: fallback;
 	});
-	const set = markNative(function propSet(this: object, value: unknown): void {
-		if (isPrototypeReceiver(this)) {
+	const set = markNative(function propSet(this: unknown, value: unknown): void {
+		if (!this || typeof this !== 'object' || isPrototypeReceiver(this)) {
 			throw new TypeError('Illegal invocation');
 		}
 		// Supports constructors that assign `this[key] = ...` via [[Set]].
