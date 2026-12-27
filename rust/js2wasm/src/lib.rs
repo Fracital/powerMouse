@@ -717,4 +717,19 @@ mod tests {
 		// Nested Inner (scope 2) must have its own scoped key for #inner.
 		assert!(has_bytes(b"\x01#2#inner"), "expected Inner scoped key \\x01#2#inner");
 	}
+
+	#[test]
+	fn compile_empty_message_error_includes_format_stack_hook() {
+		let src = "function guard() { throw new TypeError(); }\nfunction entry() { return guard(); }\nentry();\n";
+		let out = compile_js_to_wasm(src, "guard.js").expect("compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(
+			out.wasm_binary
+				.windows(b"__rw_format_stack".len())
+				.any(|w| w == b"__rw_format_stack"),
+			"expected __rw_format_stack in compiled binary"
+		);
+		assert_eq!(out.functions[1].name, "guard");
+		assert_eq!(out.functions[2].name, "entry");
+	}
 }

@@ -10545,10 +10545,7 @@ fn emit_w2_error_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 
 		cb.local_get(l_msg).i32_load(4).op(OP_I32_EQZ).if_(T_VOID);
-		cb.local_get(l_name)
-			.i32_const(c.stdlib.str_err_stack_tail as i32)
-			.call(c.fn_str_concat)
-			.local_set(l_stack);
+		cb.local_get(l_name).local_set(l_stack);
 		cb.else_();
 		cb.local_get(l_name)
 			.i32_const(c.stdlib.str_err_colon_sp as i32)
@@ -10556,6 +10553,10 @@ fn emit_w2_error_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_msg)
 			.call(c.fn_str_concat)
 			.local_set(l_stack);
+		cb.end();
+
+		// Format call-stack frames for both empty-message and non-empty-message errors
+		// so bare `throw new TypeError()` still exposes the exact throw site.
 		let fmt_stack_ptr = c.intern_string("__rw_format_stack");
 		let l_frames = cb.add_local(T_I64);
 		cb.i32_const((fmt_stack_ptr + 8) as i32)
@@ -10578,7 +10579,6 @@ fn emit_w2_error_helpers(c: &mut Compiler<'_, '_>) {
 			.i32_const(c.stdlib.str_err_stack_tail as i32)
 			.call(c.fn_str_concat)
 			.local_set(l_stack);
-		cb.end();
 		cb.end();
 
 		cb.i32_const(4).call(c.fn_new_obj).local_tee(l_obj);
