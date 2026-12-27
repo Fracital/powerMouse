@@ -5736,8 +5736,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 		// CW_OBJ_PROTO_VALUE_OF (2)
 		{
+			let str_prim_k = self.intern_string("\x01prim");
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
-			cb.i32_const(HDR_THIS_VAL).i64_load(0);
+			let l_this = cb.add_local(T_I64);
+			let l_prim = cb.add_local(T_I64);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_tee(l_this);
+			cb.extract_tag_hi().i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_this).op(OP_I32_WRAP_I64).i32_load(0).i32_const(HEAP_TAG_OBJ).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_this).i32_const(str_prim_k as i32).call(self.fn_obj_get).local_tee(l_prim);
+			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_prim).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.local_get(l_this);
 			push_w(self, cb);
 		}
 		// CW_OBJ_IS (3)
@@ -7800,7 +7812,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.if_(T_I64);
 					ctx.cb.i32_const(4).call(self.fn_new_obj);
 					ctx.cb.else_();
+					let str_prim = self.intern_string("\x01prim");
+					let l_box = ctx.cb.add_local(T_I64);
+					ctx.cb.local_get(l_tag).i32_const(TAG_HI_UNDEF).op(OP_I32_LT_U)
+					.local_get(l_tag).i32_const(TAG_HI_BOOL).op(OP_I32_EQ).op(OP_I32_OR)
+					.local_get(l_tag).i32_const(TAG_HI_STR).op(OP_I32_EQ).op(OP_I32_OR)
+					.local_get(l_tag).i32_const(TAG_HI_BIGINT).op(OP_I32_EQ).op(OP_I32_OR)
+					.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_I32)
+					.local_get(l_v).op(OP_I32_WRAP_I64).i32_load(0).i32_const(HEAP_TAG_SYMBOL).op(OP_I32_EQ)
+					.else_().i32_const(0).end()
+					.op(OP_I32_OR)
+					.if_(T_I64);
+					ctx.cb.i32_const(4).call(self.fn_new_obj).local_set(l_box);
+					ctx.cb.local_get(l_box).i32_const(str_prim as i32).local_get(l_v).call(self.fn_obj_set).op(OP_DROP);
+					ctx.cb.local_get(l_box);
+					ctx.cb.else_();
 					ctx.cb.local_get(l_v);
+					ctx.cb.end();
 					ctx.cb.end();
 				} else {
 					ctx.cb.i32_const(4).call(self.fn_new_obj);

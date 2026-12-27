@@ -5584,6 +5584,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
+			cb.local_get(p_v)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_DATE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_v)
+				.op(OP_I32_WRAP_I64)
+				.i64_load(16)
+				.op(OP_F64_REINTERPRET_I64)
+				.op(OP_RETURN);
+			cb.end();
 			let str_prim_k = self.intern_string("\x01prim");
 			let l_prim = cb.add_local(T_I64);
 			cb.local_get(p_v)

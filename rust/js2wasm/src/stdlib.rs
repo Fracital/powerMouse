@@ -9832,6 +9832,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			cb.i32_const(4).call(self.fn_new_obj).op(OP_RETURN);
 			cb.end();
+			let str_prim = self.intern_string("\x01prim");
+			let l_box = cb.add_local(T_I64);
+			cb.local_get(l_tag).i32_const(TAG_HI_UNDEF).op(OP_I32_LT_U)
+			.local_get(l_tag).i32_const(TAG_HI_BOOL).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_tag).i32_const(TAG_HI_STR).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_tag).i32_const(TAG_HI_BIGINT).op(OP_I32_EQ).op(OP_I32_OR)
+			.local_get(l_tag).i32_const(TAG_HI_OBJ).op(OP_I32_EQ).if_(T_I32)
+			.local_get(2).op(OP_I32_WRAP_I64).i32_load(0).i32_const(HEAP_TAG_SYMBOL).op(OP_I32_EQ)
+			.else_().i32_const(0).end()
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+			cb.i32_const(4).call(self.fn_new_obj).local_set(l_box);
+			cb.local_get(l_box).i32_const(str_prim as i32).local_get(2).call(self.fn_obj_set).op(OP_DROP);
+			cb.local_get(l_box).op(OP_RETURN);
+			cb.end();
 			cb.local_get(2);
 			out.push(self.add_func(sig, cb.encode_body()));
 		}
