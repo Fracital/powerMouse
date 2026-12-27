@@ -273,17 +273,19 @@ export function relayPlan(
 	wisp: string,
 	options: WispWebTransportOptions,
 ): RelayPlan {
+	const url = new URL(wisp);
+	const secure = url.protocol === 'wss:';
+	if (secure || url.protocol === 'ws:') {
+		url.protocol = secure ? 'https:' : 'http:';
+	}
 	if (options.discovery) {
-		const discovery = new URL(options.discovery, wisp).href;
+		const discovery = new URL(options.discovery, url).href;
 		return { key: discovery, discovery };
 	}
 	if (options.url) {
-		const direct = new URL(options.url, wisp).href;
+		const direct = new URL(options.url, url).href;
 		return { key: direct, direct };
 	}
-	const url = new URL(wisp);
-	const secure = url.protocol === 'wss:';
-	url.protocol = secure ? 'https:' : 'http:';
 	const discovery = new URL('/webtransport.json', url).href;
 	return {
 		key: `wisp ${wisp}`,

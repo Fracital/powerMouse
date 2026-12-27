@@ -450,6 +450,14 @@ export interface ControllerInit {
 	/** Alias for `serviceWorker: false` (direct-transport only, zero SW). */
 	directOnly?: boolean;
 	/**
+	 * True when ShadowFrames execute on a remote worker (`remoteWorkerUrl`)
+	 * where adblocking runs server-side: skips browser-side
+	 * `adblock-snapshot.dat.gz` / `adblock-resources.json` / filter-list
+	 * fetches while keeping adblock/shields state for `REMOTE_NAVIGATE` and
+	 * for switching back to local mode.
+	 */
+	remoteMode?: boolean;
+	/**
 	 * The transport proxied traffic goes through. A TransportDescriptor
 	 * (`{ module, options }`) is imported and constructed in a dedicated
 	 * Worker the controller starts from `transportWorker.js` in `directory`
@@ -1751,6 +1759,10 @@ export class StompController extends EventTarget {
 	/** lazy in-window blocker engine for directOnly (Worker) mode */
 	#directBlocker: Blocker | null = null;
 	#shadowBlockerWarmTimer: ReturnType<typeof setTimeout> | null = null;
+	/** true when host explicitly runs in Remote worker mode (server-side adblock) */
+	#remoteMode = false;
+	/** active non-remote ShadowFrames that rely on browser-side adblock */
+	#localShadowFrames = 0;
 	#shadowCacheManifest = new ClientCacheManifest(2048);
 	#shadowManifestReady: Promise<void> | null = null;
 	#hotWebSockets = new Map<
@@ -2046,6 +2058,7 @@ export class StompController extends EventTarget {
 			init.serviceworker === false ||
 			init.serviceworker === null;
 		this.directOnly = directOnly;
+		this.#remoteMode = init.remoteMode === true;
 		this.useNativeBridge = Boolean(init.useNativeBridge);
 		const hostsInput = init.localHosts ?? init.hosts;
 		if (hostsInput instanceof UnifiedHostsTable) {
@@ -5405,15 +5418,49 @@ export class StompController extends EventTarget {
 			this.#closed ||
 			!this.#adblock ||
 			!this.config.directory ||
-			this.#shadowBlockerWarmTimer !== null
+			this.#shadowBlockerWarmTimer !== null ||
+			(this.directOnly && this.#remoteMode && this.#localShadowFrames === 0)
 		) {
 			return;
 		}
 		if (this.directOnly ? this.#directBlocker : this.#shadowBlocker) return;
 		this.#shadowBlockerWarmTimer = setTimeout(() => {
 			this.#shadowBlockerWarmTimer = null;
-			if (!this.#closed) this.#getShadowBlocker();
+			if (
+				!this.#closed &&
+				!(this.directOnly && this.#remoteMode && this.#localShadowFrames === 0)
+			) {
+				this.#getShadowBlocker();
+			}
 		}, 3000);
+	}
+	/**
+	 * Toggle Remote worker mode on a live controller. When enabled (and no
+	 * local ShadowFrames are active), cancels any pending browser-side adblock
+	 * warmup so `stomp-remote-worker` handles adblocking server-side without
+	 * fetching browser-side snapshots or filter lists. When disabled, local
+	 * ShadowFrames resume browser-side adblock warmup automatically.
+	 */
+	setRemoteMode(enabled: boolean): void {
+		const next = Boolean(enabled);
+		if (this.#remoteMode === next) return;
+		this.#remoteMode = next;
+		if (next) {
+			if (
+				this.directOnly &&
+				this.#localShadowFrames === 0 &&
+				this.#shadowBlockerWarmTimer !== null
+			) {
+				clearTimeout(this.#shadowBlockerWarmTimer);
+				this.#shadowBlockerWarmTimer = null;
+			}
+		} else if (
+			this.directOnly &&
+			this.#adblock &&
+			this.#localShadowFrames > 0
+		) {
+			this.#scheduleShadowBlockerWarmup();
+		}
 	}
 	#peekReadyShadowBlocker(): BlockerLike | null {
 		if (!this.#adblock || !this.config.directory) return null;
@@ -5531,7 +5578,9 @@ export class StompController extends EventTarget {
 			this.#adblockBase = next;
 			this.config.adblock = true;
 			if (this.#directBlocker) void this.#directBlocker.reconfigure(next);
-			else this.#getShadowBlocker();
+			else if (!this.#remoteMode && this.#localShadowFrames > 0) {
+				this.#getShadowBlocker();
+			}
 			return { applied: 'live' };
 		}
 		if (adblock === false) {
@@ -7843,9 +7892,6 @@ export class StompController extends EventTarget {
 	prewarmShadowPool(count = 1): number {
 		void this.#openShadowDiskCache();
 		void prewarmVdomWasmModules(this.config.scope);
-		if (this.directOnly && this.#adblock) {
-			this.#scheduleShadowBlockerWarmup();
-		}
 		if (!this.#shadowPool) {
 			const useRealWorker = typeof Worker === 'function';
 			let workerUrl: string | undefined;
@@ -7902,6 +7948,25 @@ export class StompController extends EventTarget {
 			void this.#warmCodec();
 		}
 
+		const isRemoteFrame =
+			typeof options.remoteWorkerUrl === 'string' &&
+			options.remoteWorkerUrl.trim().length > 0;
+		let localFrameDisposed = false;
+		if (isRemoteFrame) {
+			if (
+				this.directOnly &&
+				this.#localShadowFrames === 0 &&
+				this.#shadowBlockerWarmTimer !== null
+			) {
+				clearTimeout(this.#shadowBlockerWarmTimer);
+				this.#shadowBlockerWarmTimer = null;
+			}
+		} else {
+			this.#localShadowFrames += 1;
+			if (this.directOnly && this.#adblock && !this.#remoteMode) {
+				this.#scheduleShadowBlockerWarmup();
+			}
+		}
 		let currentPageUrl = options.url ?? 'about:blank';
 		let lastCommittedPageUrl = options.url ?? 'about:blank';
 		let shadowRef: ShadowFrame | null = null;
@@ -8785,6 +8850,7 @@ export class StompController extends EventTarget {
 						) {
 							return null;
 						}
+						if (isRemoteFrame) return {};
 						const blocker = this.#peekReadyShadowBlocker();
 						if (!blocker) return {};
 						try {
@@ -8798,7 +8864,7 @@ export class StompController extends EventTarget {
 				if (adSession?.active) {
 					adSession.recordPageNavigation(nextUrl);
 				}
-				if (!isAdIsolation) {
+				if (!isAdIsolation && !isRemoteFrame) {
 					const seq = ++cosmeticSeq;
 					const applyCosmeticCss = (css: string): void => {
 						(
@@ -8849,6 +8915,10 @@ export class StompController extends EventTarget {
 				options.onWillNavigate?.(nextUrl, userInitiated);
 			},
 			onDispose: () => {
+				if (!isRemoteFrame && !localFrameDisposed) {
+					localFrameDisposed = true;
+					this.#localShadowFrames = Math.max(0, this.#localShadowFrames - 1);
+				}
 				closeTransparentTransport();
 				const idx = this.#shadowFrames.indexOf(shadow);
 				if (idx !== -1) {
