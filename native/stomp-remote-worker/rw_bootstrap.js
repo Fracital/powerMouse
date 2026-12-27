@@ -11,40 +11,47 @@
 	 * high-frequency hooks (__rw_compartment_lower, __rw_scoped_css_scope,
 	 * __rw_vdom_*, __rw_url_parse) avoid JSON round-trip allocations in js2wasm's
 	 * non-GC linear heap. */
-	if (g.Error === undefined) g.Error = Error;
-	if (g.TypeError === undefined) g.TypeError = TypeError;
-	if (g.RangeError === undefined) g.RangeError = RangeError;
-	if (g.SyntaxError === undefined) g.SyntaxError = SyntaxError;
-	if (g.ReferenceError === undefined) g.ReferenceError = ReferenceError;
-	if (g.EvalError === undefined) g.EvalError = EvalError;
-	if (g.URIError === undefined) g.URIError = URIError;
-	if (g.AggregateError === undefined) g.AggregateError = AggregateError;
+	const _hasOwn = Object.prototype.hasOwnProperty;
+	const _ensureGlobal = (name, val) => {
+		// Use hasOwnProperty instead of `g[name] === undefined` because js2wasm
+		// compiles `g.<Builtin>` on `globalThis` aliases to the builtin getter
+		// (never undefined), skipping the write and leaving `globalThis.<Builtin>`
+		// missing for non-alias lookups like `(g => g.Symbol)(globalThis)`.
+		if (!_hasOwn.call(g, name)) g[name] = val;
+	};
+	_ensureGlobal('Error', Error);
+	_ensureGlobal('TypeError', TypeError);
+	_ensureGlobal('RangeError', RangeError);
+	_ensureGlobal('SyntaxError', SyntaxError);
+	_ensureGlobal('ReferenceError', ReferenceError);
+	_ensureGlobal('EvalError', EvalError);
+	_ensureGlobal('URIError', URIError);
+	_ensureGlobal('AggregateError', AggregateError);
 
 	/* ---- Builtin TypedArray / core constructors on globalThis (for core-js globalThis[name] lookups) ---- */
-	if (g.ArrayBuffer === undefined) g.ArrayBuffer = ArrayBuffer;
-	if (g.DataView === undefined) g.DataView = DataView;
-	if (g.Int8Array === undefined) g.Int8Array = Int8Array;
-	if (g.Uint8Array === undefined) g.Uint8Array = Uint8Array;
-	if (g.Uint8ClampedArray === undefined)
-		g.Uint8ClampedArray = Uint8ClampedArray;
-	if (g.Int16Array === undefined) g.Int16Array = Int16Array;
-	if (g.Uint16Array === undefined) g.Uint16Array = Uint16Array;
-	if (g.Int32Array === undefined) g.Int32Array = Int32Array;
-	if (g.Uint32Array === undefined) g.Uint32Array = Uint32Array;
-	if (g.Float32Array === undefined) g.Float32Array = Float32Array;
-	if (g.Float64Array === undefined) g.Float64Array = Float64Array;
-	if (g.Object === undefined) g.Object = Object;
-	if (g.Array === undefined) g.Array = Array;
-	if (g.String === undefined) g.String = String;
-	if (g.Number === undefined) g.Number = Number;
-	if (g.Boolean === undefined) g.Boolean = Boolean;
-	if (g.Function === undefined) g.Function = Function;
-	if (g.RegExp === undefined) g.RegExp = RegExp;
-	if (g.Date === undefined) g.Date = Date;
-	if (g.Map === undefined) g.Map = Map;
-	if (g.Set === undefined) g.Set = Set;
-	if (g.Promise === undefined) g.Promise = Promise;
-	if (g.Symbol === undefined) g.Symbol = Symbol;
+	_ensureGlobal('ArrayBuffer', ArrayBuffer);
+	_ensureGlobal('DataView', DataView);
+	_ensureGlobal('Int8Array', Int8Array);
+	_ensureGlobal('Uint8Array', Uint8Array);
+	_ensureGlobal('Uint8ClampedArray', Uint8ClampedArray);
+	_ensureGlobal('Int16Array', Int16Array);
+	_ensureGlobal('Uint16Array', Uint16Array);
+	_ensureGlobal('Int32Array', Int32Array);
+	_ensureGlobal('Uint32Array', Uint32Array);
+	_ensureGlobal('Float32Array', Float32Array);
+	_ensureGlobal('Float64Array', Float64Array);
+	_ensureGlobal('Object', Object);
+	_ensureGlobal('Array', Array);
+	_ensureGlobal('String', String);
+	_ensureGlobal('Number', Number);
+	_ensureGlobal('Boolean', Boolean);
+	_ensureGlobal('Function', Function);
+	_ensureGlobal('RegExp', RegExp);
+	_ensureGlobal('Date', Date);
+	_ensureGlobal('Map', Map);
+	_ensureGlobal('Set', Set);
+	_ensureGlobal('Promise', Promise);
+	_ensureGlobal('Symbol', Symbol);
 
 	/* ---- Builtin constructor .name and .prototype.constructor ---- */
 	const _builtinCtors = [
