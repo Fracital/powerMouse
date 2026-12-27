@@ -1,6 +1,7 @@
 #include "rw_gl.h"
 
 #include <GLES3/gl3.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -396,6 +397,51 @@ int main(void) {
 
 	cb_free(&cb);
 	rw_gl_mgr_destroy(mgr);
+
+	/* ---- Test 5: Concurrent sessions sharing EGLDisplay (regression for EGL_BAD_DISPLAY 0x3008) ---- */
+	{
+		rw_gl_mgr *m1 = rw_gl_mgr_create();
+		rw_gl_mgr *m2 = rw_gl_mgr_create();
+		if (!m1 || !m2) {
+			fprintf(stderr, "FAIL: test5 mgr create\n");
+			return 1;
+		}
+		int32_t c1 = rw_gl_create_ctx(m1, 2, 64, 64, RW_GL_FLAG_ALPHA);
+		int32_t c2 = rw_gl_create_ctx(m2, 2, 64, 64, RW_GL_FLAG_ALPHA);
+		if (c1 <= 0 || c2 <= 0) {
+			fprintf(stderr, "FAIL: test5 ctx create (c1=%d c2=%d)\n", c1, c2);
+			return 1;
+		}
+		/* Destroying session 1 must not terminate the shared EGLDisplay for session 2. */
+		rw_gl_mgr_destroy(m1);
+
+		cmd_builder cb2;
+		cb_init(&cb2);
+		cb_u8(&cb2, RW_GL_OP_CLEAR_COLOR); cb_f32(&cb2, 0.0f); cb_f32(&cb2, 1.0f); cb_f32(&cb2, 0.0f); cb_f32(&cb2, 1.0f);
+		cb_u8(&cb2, RW_GL_OP_CLEAR); cb_u32(&cb2, GL_COLOR_BUFFER_BIT);
+		if (rw_gl_exec_batch(m2, c2, cb2.buf, cb2.len) != 0) {
+			fprintf(stderr, "FAIL: test5 exec_batch on m2 after m1 destroy failed\n");
+			cb_free(&cb2);
+			rw_gl_mgr_destroy(m2);
+			return 1;
+		}
+		uint8_t *px = NULL;
+		int pw = 0, ph = 0;
+		if (rw_gl_readback(m2, c2, &px, &pw, &ph) != 0 || !px || pw != 64 || ph != 64 ||
+		    px[0] != 0 || px[1] != 255 || px[2] != 0 || px[3] != 255) {
+			fprintf(stderr, "FAIL: test5 readback mismatch\n");
+			free(px);
+			cb_free(&cb2);
+			rw_gl_mgr_destroy(m2);
+			return 1;
+		}
+		printf("TEST5_MULTI_SESSION_SURVIVES_DESTROY: pixel=(%u,%u,%u,%u)\n",
+		       px[0], px[1], px[2], px[3]);
+		free(px);
+		cb_free(&cb2);
+		rw_gl_mgr_destroy(m2);
+	}
+
 	printf("ALL_TESTS_PASSED\n");
 	return 0;
 }

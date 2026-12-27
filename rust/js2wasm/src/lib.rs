@@ -648,4 +648,73 @@ mod tests {
 		let out = compile_js_to_wasm(src, "stdlib_test.js").expect("stdlib compile succeeded");
 		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 	}
+
+	#[test]
+	fn compile_private_fields_scoped_per_class_inheritance_and_closures() {
+		let src = r#"
+			class Base {
+				#e = [1, 2];
+				static #s = "base";
+				#m() { return this.#e.length; }
+				get #g() { return this.#e[0]; }
+				set #g(v) { this.#e[0] = v; }
+				baseCheck(o) { return #e in o; }
+				baseRead() { return this.#m() + this.#g + Base.#s.length; }
+				baseSetter(v) { this.#g = v; }
+				baseClosure() { return () => this.#e; }
+				baseOpt() { return this?.#e; }
+			}
+			class Sub extends Base {
+				#e = false;
+				static #s = "sub";
+				#m() { return this.#e ? 10 : 20; }
+				get #g() { return this.#e; }
+				set #g(v) { this.#e = v; }
+				constructor() {
+					super();
+				}
+				subCheck(o) { return #e in o; }
+				subRead() { return this.#m() + (this.#g ? 1 : 0) + Sub.#s.length; }
+				subSetter(v) { this.#g = v; }
+				subClosure() {
+					const selfRef = this;
+					return () => selfRef.#e;
+				}
+				async subAsync() { return this.#e; }
+				subNested() {
+					const outer = this;
+					class Inner {
+						#inner = 99;
+						readBoth() { return [outer.#e, this.#inner]; }
+					}
+					return new Inner().readBoth();
+				}
+				subOptCall() { return this?.#m(); }
+			}
+			const b = new Base();
+			const s = new Sub();
+			const r1 = s.baseRead();
+			const r2 = s.subRead();
+			const okBase = s.baseCheck(s);
+			const okSubOnBase = s.subCheck(b);
+			const okSubOnSub = s.subCheck(s);
+		"#;
+		let out = compile_js_to_wasm(src, "priv_scope_test.js")
+			.expect("per-class private field compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		let has_bytes = |needle: &[u8]| {
+			out.wasm_binary.windows(needle.len()).any(|w| w == needle)
+		};
+		// Base (scope 0) and Sub (scope 1) must have distinct scoped keys for #e, #m, #g, #s.
+		assert!(has_bytes(b"\x01#0#e"), "expected Base scoped key \\x01#0#e");
+		assert!(has_bytes(b"\x01#1#e"), "expected Sub scoped key \\x01#1#e");
+		assert!(has_bytes(b"\x01#0#m"), "expected Base scoped key \\x01#0#m");
+		assert!(has_bytes(b"\x01#1#m"), "expected Sub scoped key \\x01#1#m");
+		assert!(has_bytes(b"\x01#0#g"), "expected Base scoped key \\x01#0#g");
+		assert!(has_bytes(b"\x01#1#g"), "expected Sub scoped key \\x01#1#g");
+		assert!(has_bytes(b"\x01#0#s"), "expected Base scoped key \\x01#0#s");
+		assert!(has_bytes(b"\x01#1#s"), "expected Sub scoped key \\x01#1#s");
+		// Nested Inner (scope 2) must have its own scoped key for #inner.
+		assert!(has_bytes(b"\x01#2#inner"), "expected Inner scoped key \\x01#2#inner");
+	}
 }

@@ -199,6 +199,18 @@ struct rw_gl_mgr {
 	rw_gl_ctx ctxs[RW_GL_MAX_CTXS];
 };
 
+/* Process-wide singleton EGL display for EGL_PLATFORM_SURFACELESS_MESA.
+ * Mesa returns the same EGLDisplay handle across all sessions in the process;
+ * calling eglTerminate() in one session's rw_gl_mgr_destroy() invalidates the
+ * display for all concurrent sessions (causing EGL_BAD_DISPLAY / 0x3008 in
+ * eglMakeCurrent). Initialize once and keep alive for the process lifetime. */
+static pthread_mutex_t g_egl_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_egl_inited = 0;
+static int g_egl_failed = 0;
+static int g_egl_is_software = 0;
+static EGLDisplay g_egl_dpy = EGL_NO_DISPLAY;
+static EGLConfig g_egl_cfg = NULL;
+
 /* ---- Safe little-endian binary reader ---- */
 typedef struct rw_bin_reader {
 	const uint8_t *p;
@@ -255,7 +267,7 @@ static int rd_bytes(rw_bin_reader *r, size_t n, const uint8_t **out) {
 
 /* ---- Lazy EGL initialization ---- */
 
-static int try_init_egl_display(rw_gl_mgr *mgr) {
+static int try_init_egl_display_global(void) {
 	EGLDisplay dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
 	                                       EGL_DEFAULT_DISPLAY, NULL);
 	if (dpy == EGL_NO_DISPLAY) {
@@ -309,9 +321,9 @@ static int try_init_egl_display(rw_gl_mgr *mgr) {
 		}
 	}
 
-	mgr->dpy = dpy;
-	mgr->cfg = cfg;
-	mgr->egl_inited = 1;
+	g_egl_dpy = dpy;
+	g_egl_cfg = cfg;
+	g_egl_inited = 1;
 	fprintf(stderr, "[rw-gl] EGL %d.%d initialized (%s)\n",
 	        major, minor, eglQueryString(dpy, EGL_VENDOR));
 	return 0;
@@ -321,23 +333,38 @@ static int ensure_egl(rw_gl_mgr *mgr) {
 	if (mgr->egl_inited) return 0;
 	if (mgr->egl_failed) return -1;
 
-	if (try_init_egl_display(mgr) == 0) {
-		const char *sw = getenv("LIBGL_ALWAYS_SOFTWARE");
-		mgr->is_software = (sw && strcmp(sw, "1") == 0) ? 1 : 0;
-		return 0;
+	pthread_mutex_lock(&g_egl_mu);
+	if (!g_egl_inited && !g_egl_failed) {
+		if (try_init_egl_display_global() == 0) {
+			const char *sw = getenv("LIBGL_ALWAYS_SOFTWARE");
+			g_egl_is_software = (sw && strcmp(sw, "1") == 0) ? 1 : 0;
+		} else {
+			/* Fall back to Mesa llvmpipe if hardware DRM is unavailable. */
+			fprintf(stderr, "[rw-gl] retrying EGL with LIBGL_ALWAYS_SOFTWARE=1 (llvmpipe fallback)\n");
+			setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+			if (try_init_egl_display_global() == 0) {
+				g_egl_is_software = 1;
+			} else {
+				g_egl_failed = 1;
+				fprintf(stderr, "[rw-gl] EGL initialization failed on both hardware and software paths\n");
+			}
+		}
 	}
-
-	/* Fall back to Mesa llvmpipe if hardware DRM is unavailable. */
-	fprintf(stderr, "[rw-gl] retrying EGL with LIBGL_ALWAYS_SOFTWARE=1 (llvmpipe fallback)\n");
-	setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
-	if (try_init_egl_display(mgr) == 0) {
-		mgr->is_software = 1;
-		return 0;
+	int ok = g_egl_inited;
+	if (ok) {
+		mgr->dpy = g_egl_dpy;
+		mgr->cfg = g_egl_cfg;
+		mgr->is_software = g_egl_is_software;
+		mgr->egl_inited = 1;
+	} else {
+		mgr->egl_failed = 1;
 	}
+	pthread_mutex_unlock(&g_egl_mu);
+	if (!ok) return -1;
 
-	mgr->egl_failed = 1;
-	fprintf(stderr, "[rw-gl] EGL initialization failed on both hardware and software paths\n");
-	return -1;
+	/* eglBindAPI is per-thread state in EGL; bind OpenGL ES on this session thread. */
+	eglBindAPI(EGL_OPENGL_ES_API);
+	return 0;
 }
 
 static rw_gl_ctx *find_ctx(rw_gl_mgr *mgr, int32_t ctx_id) {
@@ -478,11 +505,9 @@ void rw_gl_mgr_destroy(rw_gl_mgr *mgr) {
 	for (int i = 0; i < RW_GL_MAX_CTXS; i++) {
 		if (mgr->ctxs[i].in_use) destroy_ctx_locked(mgr, &mgr->ctxs[i]);
 	}
-	if (mgr->egl_inited && mgr->dpy != EGL_NO_DISPLAY) {
-		eglTerminate(mgr->dpy);
-		mgr->dpy = EGL_NO_DISPLAY;
-		mgr->egl_inited = 0;
-	}
+	/* Do not call eglTerminate() on the shared process-wide EGLDisplay. */
+	mgr->dpy = EGL_NO_DISPLAY;
+	mgr->egl_inited = 0;
 	pthread_mutex_unlock(&mgr->mu);
 	pthread_mutex_destroy(&mgr->mu);
 	free(mgr);

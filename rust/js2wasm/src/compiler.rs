@@ -708,6 +708,11 @@ struct LexScope {
 	head_slots: Vec<u32>,
 }
 
+struct PrivateScope {
+	parent: Option<usize>,
+	names: HashSet<String>,
+}
+
 struct FunctionPlan {
 	table_idx: u32,
 	name: String,
@@ -717,6 +722,7 @@ struct FunctionPlan {
 	source_slice: String,
 	parent: Option<usize>,
 	parent_lex: Option<usize>,
+	private_scope: Option<usize>,
 	params: Vec<String>,
 	js_length: u32,
 	is_top_level: bool,
@@ -787,6 +793,7 @@ struct EmitCtx {
 	l_this: u32,
 	l_arena_mark: Option<u32>,
 	cur_lex_scope: Option<usize>,
+	cur_priv_scope: Option<usize>,
 	with_slots: Vec<(usize, String)>,
 	l_tmp_i32: u32,
 	l_tmp_i64_a: u32,
@@ -847,7 +854,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	pub(crate) fn_to_str: u32,
 	pub(crate) fn_to_f64: u32,
 	pub(crate) fn_f64_to_i32: u32,
-	fn_is_truthy: u32,
+	pub(crate) fn_is_truthy: u32,
 	fn_add: u32,
 	fn_strict_eq: u32,
 	pub(crate) fn_new_obj: u32,
@@ -886,7 +893,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_get_obj_math: u32,
 	fn_obj_values: u32,
 	fn_obj_define_prop: u32,
-	fn_obj_get_own_prop_desc: u32,
+	pub(crate) fn_obj_get_own_prop_desc: u32,
 	fn_obj_create: u32,
 	fn_obj_get_proto: u32,
 	fn_obj_set_proto: u32,
@@ -952,6 +959,9 @@ pub(crate) struct Compiler<'s, 'a> {
 
 	plans: Vec<FunctionPlan>,
 	lex_scopes: Vec<LexScope>,
+	private_scopes: Vec<PrivateScope>,
+	class_span_to_priv_scope: HashMap<(u32, u32), usize>,
+	cur_collect_priv_scope: Option<usize>,
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
 	for_body_span_to_lex: HashMap<(u32, u32), usize>,
 	pub(super) coro_loop_renames: HashMap<(u32, u32), Vec<(String, String)>>,
@@ -1109,6 +1119,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			str_subarray: 0,
 			plans: Vec::new(),
 			lex_scopes: Vec::new(),
+			private_scopes: Vec::new(),
+			class_span_to_priv_scope: HashMap::new(),
+			cur_collect_priv_scope: None,
 			loop_span_to_lex: HashMap::new(),
 			for_body_span_to_lex: HashMap::new(),
 			coro_loop_renames: HashMap::new(),
@@ -1258,6 +1271,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			source_slice,
 			parent,
 			parent_lex,
+			private_scope: self.cur_collect_priv_scope,
 			js_length: params.len() as u32,
 			params,
 			is_top_level,
@@ -2554,6 +2568,45 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.insert((cls.span.start, cls.span.end), s_id);
 			self.cur_collect_lex = Some(s_id);
 		}
+		// Allocate a dedicated per-class private scope after evaluating `extends`
+		// so subclass and superclass private identifiers (e.g. both minified to `#e`)
+		// never collide, while nested classes and closures resolve lexically.
+		let mut priv_names = HashSet::new();
+		for elem in &cls.body.body {
+			match elem {
+				ClassElement::MethodDefinition(m) => {
+					if !m.computed
+						&& let PropertyKey::PrivateIdentifier(id) = &m.key
+					{
+						priv_names.insert(id.name.as_str().to_owned());
+					}
+				}
+				ClassElement::PropertyDefinition(p) => {
+					if !p.computed
+						&& let PropertyKey::PrivateIdentifier(id) = &p.key
+					{
+						priv_names.insert(id.name.as_str().to_owned());
+					}
+				}
+				ClassElement::AccessorProperty(a) => {
+					if !a.computed
+						&& let PropertyKey::PrivateIdentifier(id) = &a.key
+					{
+						priv_names.insert(id.name.as_str().to_owned());
+					}
+				}
+				_ => {}
+			}
+		}
+		let priv_scope_id = self.private_scopes.len();
+		self.private_scopes.push(PrivateScope {
+			parent: self.cur_collect_priv_scope,
+			names: priv_names,
+		});
+		self.class_span_to_priv_scope
+			.insert((cls.span.start, cls.span.end), priv_scope_id);
+		let prev_priv_scope = self.cur_collect_priv_scope;
+		self.cur_collect_priv_scope = Some(priv_scope_id);
 		let mut ctor_plan_idx: Option<usize> = None;
 		let mut inst_fields: Vec<&'a PropertyDefinition<'a>> = Vec::new();
 		for elem in &cls.body.body {
@@ -2666,7 +2719,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.cur_collect_lex = prev_lex;
 			self.ctor_inst_fields.insert(ctor_plan, inst_fields);
 		}
+		self.cur_collect_priv_scope = prev_priv_scope;
 		self.cur_collect_lex = prev_lex_for_cls;
+	}
+
+	pub(super) fn resolve_private_key(&self, name: &str, mut scope: Option<usize>) -> String {
+		while let Some(s_id) = scope {
+			let ps = &self.private_scopes[s_id];
+			if ps.names.contains(name) {
+				return format!("\x01#{}#{}", s_id, name);
+			}
+			scope = ps.parent;
+		}
+		format!("\x01#{}", name)
 	}
 
 	fn resolve_lex_only(&self, mut cur_lex: Option<usize>, name: &str) -> Option<(u32, u32)> {
@@ -6694,7 +6759,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(3)
 				.local_get(l_ptarget)
 				.local_get(p_key)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.local_get(p_obj)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
@@ -7554,7 +7619,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(4)
 				.local_get(l_ptarget)
 				.local_get(p_key)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.local_get(p_val)
 				.local_get(p_obj)
 				.i64_const(VAL_UNDEF)
@@ -11270,6 +11335,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			l_this,
 			l_arena_mark,
 			cur_lex_scope: None,
+			cur_priv_scope: self.plans[plan_idx].private_scope,
 			with_slots: self.plans[plan_idx].with_slots.clone(),
 			l_tmp_i32,
 			l_tmp_i64_a,
@@ -12025,7 +12091,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let l_obj = ctx.cb.add_local(T_I64);
 				self.emit_expr(&pf.object, ctx)?;
 				ctx.cb.local_set(l_obj);
-				let key_name = format!("#{}", pf.field.name.as_str());
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 				let key_ptr = self.intern_string(&key_name);
 				ctx.cb
 					.local_get(l_obj)
@@ -14204,14 +14270,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::PrivateInExpression(pi) => {
 				self.emit_expr(&pi.right, ctx)?;
-				let key_name = format!("#{}", pi.left.name.as_str());
+				let key_name = self.resolve_private_key(pi.left.name.as_str(), ctx.cur_priv_scope);
 				let key_ptr = self.intern_string(&key_name);
-				ctx.cb
-					.i32_const(key_ptr as i32)
-					.call(self.fn_obj_get)
-					.i64_const(VAL_UNDEF)
-					.op(OP_I64_EQ)
-					.op(OP_I32_EQZ);
+				ctx.cb.i32_const(key_ptr as i32).call(self.fn_obj_in);
 				Ok(ExprRepr::BoolI32)
 			}
 			Expression::TaggedTemplateExpression(tt) => {
@@ -14222,6 +14283,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.emit_expr(&m.object, ctx)?;
 						ctx.cb.local_tee(l_recv);
 						let key_ptr = self.intern_string(m.property.name.as_str());
+						ctx.cb
+							.i32_const(key_ptr as i32)
+							.call(self.fn_obj_get)
+							.local_set(l_callee);
+						Some(l_recv)
+					}
+					Expression::PrivateFieldExpression(pf) => {
+						let l_recv = ctx.cb.add_local(T_I64);
+						self.emit_expr(&pf.object, ctx)?;
+						ctx.cb.local_tee(l_recv);
+						let key_name =
+							self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
+						let key_ptr = self.intern_string(&key_name);
 						ctx.cb
 							.i32_const(key_ptr as i32)
 							.call(self.fn_obj_get)
@@ -14742,7 +14816,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::PrivateFieldExpression(pf) => {
 				self.emit_expr(&pf.object, ctx)?;
-				let key_name = format!("#{}", pf.field.name.as_str());
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 				let key_ptr = self.intern_string(&key_name);
 				ctx.cb.i32_const(key_ptr as i32).call(self.fn_obj_get);
 				Ok(ExprRepr::BoxedI64)
@@ -15005,7 +15079,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						let l_obj = ctx.cb.add_local(T_I64);
 						self.emit_expr(&pf.object, ctx)?;
 						ctx.cb.local_set(l_obj);
-						let key_name = format!("#{}", pf.field.name.as_str());
+						let key_name =
+							self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 						let key_ptr = self.intern_string(&key_name);
 						ctx.cb.local_get(l_obj).i32_const(key_ptr as i32);
 						if op == AssignmentOperator::Assign {
@@ -15253,7 +15328,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						let l_obj = ctx.cb.add_local(T_I64);
 						self.emit_expr(&pf.object, ctx)?;
 						ctx.cb.local_set(l_obj);
-						let key_name = format!("#{}", pf.field.name.as_str());
+						let key_name =
+							self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 						let key_ptr = self.intern_string(&key_name);
 						ctx.cb
 							.local_get(l_obj)
@@ -16289,7 +16365,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let l_obj = ctx.cb.add_local(T_I64);
 				self.emit_expr(&pf.object, ctx)?;
 				ctx.cb.local_set(l_obj);
-				let key_name = format!("#{}", pf.field.name.as_str());
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 				let key_ptr = self.intern_string(&key_name);
 				ctx.cb
 					.local_get(l_obj)
@@ -16427,7 +16503,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			} else {
 				let key_name: String = match &p.key {
 					PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-					PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
+					PropertyKey::PrivateIdentifier(id) => {
+						self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+					}
 					PropertyKey::StringLiteral(s) => {
 						s.value.as_str().unwrap_or_default().to_owned()
 					}
@@ -16497,6 +16575,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			.copied();
 		let prev_lex = ctx.cur_lex_scope;
 		let prev_env = ctx.l_env;
+		let prev_priv_scope = ctx.cur_priv_scope;
+		if let Some(&priv_id) = self
+			.class_span_to_priv_scope
+			.get(&(cls.span.start, cls.span.end))
+		{
+			ctx.cur_priv_scope = Some(priv_id);
+		}
 		if let Some(s_id) = cls_lex {
 			let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 			let l_cls_env = ctx.cb.add_local(T_I32);
@@ -16660,7 +16745,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				} else {
 					let key_name: String = match &m.key {
 						PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-						PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
+						PropertyKey::PrivateIdentifier(id) => {
+							self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+						}
 						PropertyKey::StringLiteral(s) => {
 							s.value.as_str().unwrap_or_default().to_owned()
 						}
@@ -16721,7 +16808,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					} else {
 						let key_name: String = match &p.key {
 							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-							PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
+							PropertyKey::PrivateIdentifier(id) => {
+								self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+							}
 							PropertyKey::StringLiteral(s) => {
 								s.value.as_str().unwrap_or_default().to_owned()
 							}
@@ -16751,6 +16840,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 
+		ctx.cur_priv_scope = prev_priv_scope;
 		ctx.cur_lex_scope = prev_lex;
 		ctx.l_env = prev_env;
 
@@ -19885,7 +19975,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_recv = ctx.cb.add_local(T_I64);
 			self.emit_expr(&pf.object, ctx)?;
 			ctx.cb.local_set(l_recv);
-			let key_name = format!("#{}", pf.field.name.as_str());
+			let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
 			let key_ptr = self.intern_string(&key_name);
 			ctx.cb
 				.local_get(l_recv)

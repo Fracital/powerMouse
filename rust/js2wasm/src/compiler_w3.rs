@@ -323,6 +323,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.call(self.fn_arr_get);
 				Ok(())
 			}
+			Expression::PrivateFieldExpression(pf) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&pf.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if pf.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
+				let key_ptr = self.intern_string(&key_name);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get);
+				Ok(())
+			}
 			Expression::CallExpression(c) => {
 				self.emit_chain_call(c, ctx)?;
 				Ok(())
@@ -340,6 +355,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			) && !matches!(
 				&c.callee,
 				Expression::ComputedMemberExpression(me) if me.optional || Self::expr_has_optional_base(&me.object)
+			) && !matches!(
+				&c.callee,
+				Expression::PrivateFieldExpression(pf) if pf.optional || Self::expr_has_optional_base(&pf.object)
 			) && !matches!(&c.callee, Expression::CallExpression(inner) if inner.optional || Self::expr_has_optional_base(&inner.callee))
 		{
 			self.emit_call_repr(c, ctx)?;
@@ -396,6 +414,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_get(l_recv);
 				self.emit_expr(&me.expression, ctx)?;
 				ctx.cb.call(self.fn_arr_get).local_set(l_callee);
+				recv_local = Some(l_recv);
+			}
+			Expression::PrivateFieldExpression(pf) => {
+				let l_recv = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&pf.object, ctx)?;
+				ctx.cb.local_set(l_recv);
+				if pf.optional {
+					self.emit_opt_nullish_branch(l_recv, ctx);
+				}
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
+				let key_ptr = self.intern_string(&key_name);
+				ctx.cb
+					.local_get(l_recv)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get)
+					.local_set(l_callee);
 				recv_local = Some(l_recv);
 			}
 			other => {
@@ -824,6 +858,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		match expr {
 			Expression::StaticMemberExpression(me) => me.optional || Self::expr_has_optional_base(&me.object),
 			Expression::ComputedMemberExpression(me) => me.optional || Self::expr_has_optional_base(&me.object),
+			Expression::PrivateFieldExpression(pf) => pf.optional || Self::expr_has_optional_base(&pf.object),
 			Expression::CallExpression(c) => c.optional || Self::expr_has_optional_base(&c.callee),
 			Expression::ParenthesizedExpression(p) => Self::expr_has_optional_base(&p.expression),
 			_ => false,
@@ -862,6 +897,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_get(l_obj);
 				self.emit_expr(&me.expression, ctx)?;
 				ctx.cb.call(self.fn_arr_get);
+				Ok(())
+			}
+			ChainElement::PrivateFieldExpression(pf) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_chain_subexpr(&pf.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				if pf.optional {
+					self.emit_opt_nullish_branch(l_obj, ctx);
+				}
+				let key_name = self.resolve_private_key(pf.field.name.as_str(), ctx.cur_priv_scope);
+				let key_ptr = self.intern_string(&key_name);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get);
 				Ok(())
 			}
 			_ => {
@@ -1243,7 +1293,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(2)
 				.local_get(l_ptarget)
 				.local_get(1)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
@@ -1378,14 +1428,51 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(TAG_HI_OBJ)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			// Proxy: forward hasOwnProperty through to [[ProxyTarget]] (MobX `C(proxy, z)` check!).
+			// Proxy: honor handler.getOwnPropertyDescriptor(target, key) !== undefined per ES spec
+			// (Immer drafts); otherwise forward to [[ProxyTarget]] (MobX `C(proxy, z)` check).
 			cb.local_get(l_ptr)
 				.i32_load(0)
 				.i32_const(HEAP_TAG_PROXY)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			cb.local_get(l_ptr)
-				.i64_load(4)
+			let k_gopd_own = self.intern_string("getOwnPropertyDescriptor");
+			let l_ptarget = cb.add_local(T_I64);
+			let l_phandler = cb.add_local(T_I64);
+			let l_ptrap = cb.add_local(T_I64);
+			let l_prev_this = cb.add_local(T_I64);
+			let l_ores = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i64_load(4).local_set(l_ptarget);
+			cb.local_get(l_ptr).i64_load(12).local_set(l_phandler);
+			cb.local_get(l_phandler)
+				.i32_const(k_gopd_own as i32)
+				.call(self.fn_obj_get)
+				.local_tee(l_ptrap)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_prev_this);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_phandler).i64_store(0);
+			cb.local_get(l_ptrap)
+				.i32_const(2)
+				.local_get(l_ptarget)
+				.local_get(1)
+				.call(self.stdlib.fn_prop_key_to_val)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.local_set(l_ores);
+			cb.i32_const(HDR_THIS_VAL)
+				.local_get(l_prev_this)
+				.i64_store(0);
+			cb.local_get(l_ores).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptarget)
 				.local_get(1)
 				.call(self.fn_obj_has_own)
 				.op(OP_RETURN);
@@ -1549,7 +1636,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(2)
 				.local_get(l_ptarget)
 				.local_get(1)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
@@ -2437,7 +2524,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(3)
 				.local_get(l_ptarget)
 				.local_get(l_kptr)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.local_get(2)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
@@ -2723,7 +2810,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(2)
 				.local_get(l_ptarget)
 				.local_get(l_kptr)
-				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.stdlib.fn_prop_key_to_val)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
