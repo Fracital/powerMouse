@@ -1161,13 +1161,58 @@
 		typeof BigInt64Array === 'function' ? BigInt64Array : null,
 		typeof BigUint64Array === 'function' ? BigUint64Array : null,
 	]) {
+		if (!Ctor) continue;
 		if (
-			Ctor &&
 			Ctor.prototype &&
 			typeof Ctor.prototype[Symbol.iterator] !== 'function'
 		) {
 			Ctor.prototype[Symbol.iterator] = function () {
 				return makeArrayIterator(this);
+			};
+		}
+		if (typeof Ctor.from !== 'function') {
+			Ctor.from = function (source, mapFn, thisArg) {
+				if (source == null) {
+					throw new TypeError('Cannot convert undefined or null to object');
+				}
+				const Target = typeof this === 'function' ? this : Ctor;
+				const hasMap = mapFn !== undefined;
+				if (hasMap && typeof mapFn !== 'function') {
+					throw new TypeError(`${mapFn} is not a function`);
+				}
+				let items;
+				if (typeof source[Symbol.iterator] === 'function') {
+					items = [];
+					for (const v of source) {
+						items.push(v);
+					}
+				} else if (typeof source === 'string') {
+					items = [];
+					for (let i = 0; i < source.length; i++) {
+						items.push(source[i]);
+					}
+				} else {
+					const len = Math.max(0, Math.floor(Number(source.length) || 0));
+					items = new Array(len);
+					for (let i = 0; i < len; i++) {
+						items[i] = source[i];
+					}
+				}
+				const out = new Target(items.length);
+				for (let i = 0; i < items.length; i++) {
+					out[i] = hasMap ? mapFn.call(thisArg, items[i], i) : items[i];
+				}
+				return out;
+			};
+		}
+		if (typeof Ctor.of !== 'function') {
+			Ctor.of = function (...items) {
+				const Target = typeof this === 'function' ? this : Ctor;
+				const out = new Target(items.length);
+				for (let i = 0; i < items.length; i++) {
+					out[i] = items[i];
+				}
+				return out;
 			};
 		}
 	}

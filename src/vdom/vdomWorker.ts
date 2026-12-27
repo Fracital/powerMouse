@@ -10086,6 +10086,7 @@ export class VdomWorkerRuntime {
 		// scheduled by an early runtime chunk (e.g. Next.js/Turbopack) cannot
 		// hydrate before later deferred page/manifest chunks have registered.
 		const codes = await Promise.all(queue.map((entry) => entry.codePromise));
+		let workSinceYieldMs = 0;
 		for (let i = 0; i < queue.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
@@ -10107,13 +10108,26 @@ export class VdomWorkerRuntime {
 					generation,
 				);
 			} else {
+				const runStartMs = Date.now();
 				this.runScriptElement(entry.el, code, entry.url);
+				workSinceYieldMs += Date.now() - runStartMs;
 				entry.el.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
 				this.scheduleMutationFlush();
 			}
 			this.releaseConsumedPreload(entry.url, 'script');
+			// Yield to the macrotask loop after 50ms of deferred script work so
+			// timers, WebSockets, and async fetches are not starved by large bundles.
+			if (workSinceYieldMs >= 50 && i + 1 < queue.length) {
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, 0);
+				});
+				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					return;
+				}
+				workSinceYieldMs = 0;
+			}
 		}
 
 		this.fireDocumentReadyEvents(generation);
