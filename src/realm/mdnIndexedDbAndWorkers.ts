@@ -232,9 +232,26 @@ interface StoredListener {
 	once: boolean;
 }
 
-export class VirtualEventTarget {
-	readonly #listeners = new Map<string, StoredListener[]>();
+// Stored in a WeakMap instead of a `#listeners` private field so minified
+// subclasses (`VirtualWorker`, `VirtualMessagePort`, `VirtualIDBRequest`, etc.)
+// cannot collide on `#e` in engines that key private fields by literal `#name`.
+const VIRTUAL_EVENT_LISTENERS = new WeakMap<
+	VirtualEventTarget,
+	Map<string, StoredListener[]>
+>();
 
+function getVirtualEventListeners(
+	target: VirtualEventTarget,
+): Map<string, StoredListener[]> {
+	let map = VIRTUAL_EVENT_LISTENERS.get(target);
+	if (!map) {
+		map = new Map<string, StoredListener[]>();
+		VIRTUAL_EVENT_LISTENERS.set(target, map);
+	}
+	return map;
+}
+
+export class VirtualEventTarget {
 	addEventListener(
 		type: string,
 		listener: VirtualEventListener | null,
@@ -242,14 +259,15 @@ export class VirtualEventTarget {
 	): void {
 		if (!listener) return;
 		const key = String(type);
-		const list = this.#listeners.get(key) ?? [];
+		const listeners = getVirtualEventListeners(this);
+		const list = listeners.get(key) ?? [];
 		if (list.some((item) => item.listener === listener)) return;
 		const once =
 			typeof options === 'object' && options !== null
 				? Boolean(options.once)
 				: false;
 		list.push({ listener, once });
-		this.#listeners.set(key, list);
+		listeners.set(key, list);
 	}
 
 	removeEventListener(
@@ -258,13 +276,15 @@ export class VirtualEventTarget {
 	): void {
 		if (!listener) return;
 		const key = String(type);
-		const list = this.#listeners.get(key);
+		const listeners = VIRTUAL_EVENT_LISTENERS.get(this);
+		if (!listeners) return;
+		const list = listeners.get(key);
 		if (!list) return;
 		const next = list.filter((item) => item.listener !== listener);
 		if (next.length === 0) {
-			this.#listeners.delete(key);
+			listeners.delete(key);
 		} else {
-			this.#listeners.set(key, next);
+			listeners.set(key, next);
 		}
 	}
 
@@ -278,7 +298,7 @@ export class VirtualEventTarget {
 			(propHandler as (ev: VirtualEvent) => void).call(this, event);
 		}
 
-		const list = this.#listeners.get(event.type);
+		const list = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
 		if (list && list.length > 0) {
 			const snapshot = list.slice();
 			for (const entry of snapshot) {
@@ -4048,6 +4068,16 @@ function installStandardWorkerBuiltins(realm: StompRealm): void {
 		'ReadableStream',
 		'WritableStream',
 		'TransformStream',
+		'WebSocket',
+		'WebAssembly',
+		'structuredClone',
+		'Event',
+		'EventTarget',
+		'MessageEvent',
+		'ErrorEvent',
+		'CloseEvent',
+		'CustomEvent',
+		'console',
 	];
 	realm.installGlobals((g) => {
 		for (const name of names) {
