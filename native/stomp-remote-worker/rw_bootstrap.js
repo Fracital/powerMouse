@@ -1153,19 +1153,40 @@
 	 * views such as SYSCALLS.writeStat in ___syscall_fstat64). Placed before
 	 * the TypedArray loop below so both inherit [Symbol.iterator], .from, .of. */
 	if (typeof g.BigInt === 'undefined') {
-		g.BigInt = function BigInt(v) {
-			if (typeof v === 'boolean') return v ? 1 : 0;
+		/* js2wasm compiles bare BigInt(...) calls to native TAG_HI_BIGINT
+		 * (compiler.rs:19158) even though globalThis.BigInt is unbound.
+		 * Name this wrapper BigIntCtor so it does not shadow bare BigInt. */
+		const hasNativeBareBigInt = (() => {
+			try {
+				return typeof BigInt(0) === 'bigint';
+			} catch {
+				return false;
+			}
+		})();
+		const BigIntCtor = function BigIntCtor(v) {
+			if (typeof v === 'bigint') return v;
+			if (typeof v === 'boolean') {
+				return hasNativeBareBigInt ? BigInt(v ? 1 : 0) : v ? 1 : 0;
+			}
 			if (typeof v === 'number') {
 				if (!Number.isFinite(v)) {
 					throw new RangeError(
 						`The number ${v} cannot be converted to a BigInt because it is not an integer`,
 					);
 				}
-				return Math.trunc(v);
+				return hasNativeBareBigInt ? BigInt(Math.trunc(v)) : Math.trunc(v);
 			}
+			if (hasNativeBareBigInt) return BigInt(v);
 			const n = Number(v);
 			return Number.isFinite(n) ? Math.trunc(n) : 0;
 		};
+		try {
+			Object.defineProperty(BigIntCtor, 'name', {
+				value: 'BigInt',
+				configurable: true,
+			});
+		} catch {}
+		g.BigInt = BigIntCtor;
 		g.BigInt.asIntN = function asIntN(bits, v) {
 			const n = Number(v);
 			if (bits === 32) return n | 0;
@@ -1183,9 +1204,9 @@
 	) {
 		const useBigInt =
 			typeof g.BigInt === 'function' && typeof g.BigInt(0) === 'bigint';
-		const BI_32 = useBigInt ? g.BigInt(32) : null;
-		const BI_MASK32 = useBigInt ? g.BigInt(4294967295) : null;
-		const BI_2P32 = useBigInt ? g.BigInt(4294967296) : null;
+		const BI_32 = useBigInt ? g.BigInt(32) : 32;
+		const BI_MASK32 = useBigInt ? g.BigInt(4294967295) : 0xffffffff;
+		const BI_2P32 = useBigInt ? g.BigInt(4294967296) : 4294967296;
 		const parseArrayIndex = (prop) => {
 			if (typeof prop !== 'string' || prop.length === 0) return -1;
 			const c0 = prop.charCodeAt(0);
