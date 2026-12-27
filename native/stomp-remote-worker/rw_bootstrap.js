@@ -898,7 +898,10 @@
 		if (typeof op.isPrototypeOf !== 'function') {
 			Object.defineProperty(op, 'isPrototypeOf', {
 				value: function (v) {
-					if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+					if (
+						v === null ||
+						(typeof v !== 'object' && typeof v !== 'function')
+					) {
 						return false;
 					}
 					let p = Object.getPrototypeOf(v);
@@ -1079,6 +1082,40 @@
 	if (!g.Symbol.replace) g.Symbol.replace = '@@replace';
 	if (!g.Symbol.search) g.Symbol.search = '@@search';
 	if (!g.Symbol.split) g.Symbol.split = '@@split';
+
+	// js2wasm's Object(sym) returns a plain object `{ "\x01prim": sym }` with
+	// Object.prototype instead of Symbol.prototype, making
+	// `Object(Symbol("symbol detection")) instanceof Symbol` evaluate to false.
+	// That causes core-js `symbol-constructor-detection` (NATIVE_SYMBOL) to fail
+	// and replace globalThis.Symbol / Symbol.for mid-load, breaking
+	// `Symbol.for("react.forward_ref")` equality between React and react-is.
+	if (
+		typeof g.Symbol === 'function' &&
+		!(Object(g.Symbol('symbol detection')) instanceof g.Symbol)
+	) {
+		try {
+			Object.defineProperty(g.Symbol, Symbol.hasInstance, {
+				value: function (inst) {
+					if (inst && typeof inst === 'object') {
+						if (typeof inst['\x01prim'] === 'symbol') return true;
+						if (
+							this &&
+							this.prototype &&
+							Object.prototype.isPrototypeOf.call(this.prototype, inst)
+						) {
+							return true;
+						}
+					}
+					return false;
+				},
+				writable: false,
+				enumerable: false,
+				configurable: true,
+			});
+		} catch {
+			// Native V8/Node already returns true for Object(sym) instanceof Symbol.
+		}
+	}
 
 	/* ---- Standard [Symbol.iterator] polyfills for js2wasm ---- */
 	function makeArrayIterator(arr) {
@@ -3345,10 +3382,7 @@
 				changed = true;
 			}
 		}
-		if (
-			obj.playerResponse &&
-			typeof obj.playerResponse === 'object'
-		) {
+		if (obj.playerResponse && typeof obj.playerResponse === 'object') {
 			if (stripAdFieldsFromObject(obj.playerResponse)) {
 				changed = true;
 			}
@@ -4526,8 +4560,7 @@
 	}
 	function parseMetaRefreshContent(value) {
 		const len = value.length;
-		const isWs = (c) =>
-			c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+		const isWs = (c) => c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 		let i = 0;
 		while (i < len && isWs(value.charCodeAt(i))) i++;
 		const timeStart = i;
@@ -4580,14 +4613,15 @@
 	function extractMetaRefresh(html) {
 		if (typeof html !== 'string' || !html) return null;
 		const headEnd = html.search(/<\/head\s*>/i);
-		const slice = (headEnd !== -1 ? html.slice(0, headEnd) : html.slice(0, 32768))
+		const slice = (
+			headEnd !== -1 ? html.slice(0, headEnd) : html.slice(0, 32768)
+		)
 			.replace(/<!--[\s\S]*?-->/g, '')
 			.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '');
 		const metaRe = /<meta\b[^>]*>/gi;
 		const httpEquivRe =
 			/\bhttp-equiv\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
-		const contentRe =
-			/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+		const contentRe = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 		let m;
 		while ((m = metaRe.exec(slice)) !== null) {
 			const tag = m[0];
