@@ -952,6 +952,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	loop_span_to_lex: HashMap<(u32, u32), usize>,
 	for_body_span_to_lex: HashMap<(u32, u32), usize>,
 	pub(super) coro_loop_renames: HashMap<(u32, u32), Vec<(String, String)>>,
+	pub(super) coro_rename_owner: HashMap<(u32, u32), usize>,
 	cur_coro_renames: Vec<(usize, String, String)>,
 	next_coro_rename_id: u32,
 	cur_collect_lex: Option<usize>,
@@ -1108,6 +1109,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			loop_span_to_lex: HashMap::new(),
 			for_body_span_to_lex: HashMap::new(),
 			coro_loop_renames: HashMap::new(),
+			coro_rename_owner: HashMap::new(),
 			cur_coro_renames: Vec::new(),
 			next_coro_rename_id: 0,
 			cur_collect_lex: None,
@@ -1321,6 +1323,35 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 		}
 		if !renames.is_empty() {
+			self.coro_rename_owner.insert((span.start, span.end), plan_idx);
+			self.coro_loop_renames
+				.insert((span.start, span.end), renames);
+		}
+		prev_len
+	}
+
+	/// Block-scoped `let`/`const`/`class` names of a block inside an async or
+	/// generator function get a hidden slot of their own: the coroutine keeps
+	/// every local in one flat slot table, so an inner `let n` would otherwise
+	/// share the slot of (or hide) an outer `n`.
+	fn alloc_coro_block_renames(&mut self, plan_idx: usize, span: Span, names: &[String]) -> usize {
+		let prev_len = self.cur_coro_renames.len();
+		let mut renames: Vec<(String, String)> = Vec::new();
+		for name in names {
+			if renames.iter().any(|(orig, _)| orig == name)
+				|| self.resolve_lex_only(self.cur_collect_lex, name).is_some()
+			{
+				continue;
+			}
+			let id = self.next_coro_rename_id;
+			self.next_coro_rename_id += 1;
+			let hidden = format!("\x01c{}_{}", id, name);
+			self.ensure_slot(plan_idx, &hidden);
+			renames.push((name.clone(), hidden.clone()));
+			self.cur_coro_renames.push((plan_idx, name.clone(), hidden));
+		}
+		if !renames.is_empty() {
+			self.coro_rename_owner.insert((span.start, span.end), plan_idx);
 			self.coro_loop_renames
 				.insert((span.start, span.end), renames);
 		}
@@ -1755,7 +1786,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.resolve_lex_only(self.cur_collect_lex, id.name.as_str())
 						.is_none()
 				{
-					self.ensure_slot(plan_idx, id.name.as_str());
+					let slot_name = if let Some((_, _, hidden)) = self
+						.cur_coro_renames
+						.iter()
+						.rev()
+						.find(|(p, orig, _)| *p == plan_idx && orig == id.name.as_str())
+					{
+						hidden.clone()
+					} else {
+						id.name.as_str().to_owned()
+					};
+					self.ensure_slot(plan_idx, &slot_name);
 				}
 				self.collect_class(cls, plan_idx, false);
 			}
@@ -1782,7 +1823,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.cur_collect_lex = Some(s_id);
 					}
 				}
+				let prev_cr = if is_async_or_gen {
+					let names = Self::collect_direct_lex_names(&block.body);
+					Some(self.alloc_coro_block_renames(plan_idx, block.span, &names))
+				} else {
+					None
+				};
 				self.collect_stmts(&block.body, plan_idx);
+				if let Some(l) = prev_cr {
+					self.cur_coro_renames.truncate(l);
+				}
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::IfStatement(if_s) => {
@@ -1920,7 +1970,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						self.cur_collect_lex = Some(s_id);
 					}
 				}
+				let prev_cr = if is_async_or_gen {
+					let names = Self::collect_direct_lex_names(&tr.block.body);
+					Some(self.alloc_coro_block_renames(plan_idx, tr.block.span, &names))
+				} else {
+					None
+				};
 				self.collect_stmts(&tr.block.body, plan_idx);
+				if let Some(l) = prev_cr {
+					self.cur_coro_renames.truncate(l);
+				}
 				self.cur_collect_lex = prev_try_lex;
 				if let Some(h) = &tr.handler {
 					let mut head_names = Vec::new();
@@ -1928,7 +1987,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						Self::collect_binding_names(&p.pattern, &mut head_names);
 					}
 					let prev_lex = self.cur_collect_lex;
-					if !is_async_or_gen || !async_gen::stmts_have_suspend(&h.body.body) {
+					let prev_cr = if !is_async_or_gen || !async_gen::stmts_have_suspend(&h.body.body)
+					{
 						let body_lex = Self::collect_direct_lex_names(&h.body.body);
 						if !head_names.is_empty() || !body_lex.is_empty() {
 							let s_id = self.alloc_lex_scope(&head_names, &body_lex);
@@ -1936,10 +1996,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.insert((h.span.start, h.span.end), s_id);
 							self.cur_collect_lex = Some(s_id);
 						}
-					} else if let Some(p) = &h.param {
-						self.collect_binding_pattern(&p.pattern, plan_idx, false);
-					}
+						None
+					} else {
+						let mut names = head_names;
+						names.extend(Self::collect_direct_lex_names(&h.body.body));
+						let cr = self.alloc_coro_block_renames(plan_idx, h.body.span, &names);
+						if let Some(p) = &h.param {
+							self.collect_binding_pattern(&p.pattern, plan_idx, true);
+						}
+						Some(cr)
+					};
 					self.collect_stmts(&h.body.body, plan_idx);
+					if let Some(l) = prev_cr {
+						self.cur_coro_renames.truncate(l);
+					}
 					self.cur_collect_lex = prev_lex;
 				}
 				if let Some(f) = &tr.finalizer {
@@ -1953,17 +2023,38 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							self.cur_collect_lex = Some(s_id);
 						}
 					}
+					let prev_cr = if is_async_or_gen {
+						let names = Self::collect_direct_lex_names(&f.body);
+						Some(self.alloc_coro_block_renames(plan_idx, f.span, &names))
+					} else {
+						None
+					};
 					self.collect_stmts(&f.body, plan_idx);
+					if let Some(l) = prev_cr {
+						self.cur_coro_renames.truncate(l);
+					}
 					self.cur_collect_lex = prev_fin_lex;
 				}
 			}
 			Statement::SwitchStatement(sw) => {
 				self.collect_expr(&sw.discriminant, plan_idx, None);
+				let prev_cr = if self.plans[plan_idx].is_async || self.plans[plan_idx].is_generator {
+					let mut names = Vec::new();
+					for c in &sw.cases {
+						names.extend(Self::collect_direct_lex_names(&c.consequent));
+					}
+					Some(self.alloc_coro_block_renames(plan_idx, sw.span, &names))
+				} else {
+					None
+				};
 				for c in &sw.cases {
 					if let Some(t) = &c.test {
 						self.collect_expr(t, plan_idx, None);
 					}
 					self.collect_stmts(&c.consequent, plan_idx);
+				}
+				if let Some(l) = prev_cr {
+					self.cur_coro_renames.truncate(l);
 				}
 			}
 			Statement::LabeledStatement(ls) => {
@@ -2656,6 +2747,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let extra = self.lex_chain_depth(cur_lex);
 		self.resolve_var_with_renames(plan_idx, name, coro_renames)
 			.map(|(depth, slot)| (depth + extra, slot))
+	}
+
+	fn resolve_var_ctx(&self, ctx: &EmitCtx, name: &str) -> Option<(u32, u32)> {
+		self.resolve_var_in_ctx_renames(ctx.plan_idx, ctx.cur_lex_scope, name, &ctx.coro_renames)
 	}
 
 	fn active_with_slots(&self, name: &str, ctx: &EmitCtx) -> Vec<String> {
@@ -12195,6 +12290,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 	}
 
+	fn push_emit_renames(&self, ctx: &mut EmitCtx, span: Span) -> usize {
+		let prev = ctx.coro_renames.len();
+		let key = (span.start, span.end);
+		if self.coro_rename_owner.get(&key) == Some(&ctx.plan_idx) {
+			if let Some(r) = self.coro_loop_renames.get(&key) {
+				ctx.coro_renames.extend(r.iter().cloned());
+			}
+		}
+		prev
+	}
+
 	fn emit_stmt(&mut self, stmt: &'a Statement<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
 		match stmt {
 			Statement::EmptyStatement(_) => Ok(()),
@@ -12242,12 +12348,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_blk_env;
 				}
+				let rn_prev = self.push_emit_renames(ctx, block.span);
 				self.emit_block_hoisted_fns(&block.body, ctx);
 				for s in &block.body {
 					if !matches!(s, Statement::FunctionDeclaration(_)) {
 						self.emit_stmt(s, ctx)?;
 					}
 				}
+				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
 				if let Some(m) = l_blk_mark {
@@ -12302,7 +12410,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						"AggregateError" => Some(BUILTIN_SLOT_AGG_ERROR),
 						_ => None,
 					}
-					&& self.resolve_var(ctx.plan_idx, id.name.as_str()).is_none()
+					&& self.resolve_var_ctx(ctx, id.name.as_str()).is_none()
 				{
 					let l_a0 = ctx.cb.add_local(T_I64);
 					let l_a1 = ctx.cb.add_local(T_I64);
@@ -12884,6 +12992,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_try_env;
 				}
+				let rn_prev = self.push_emit_renames(ctx, tr.block.span);
 				self.emit_block_hoisted_fns(&tr.block.body, ctx);
 				for s in &tr.block.body {
 					if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -12895,6 +13004,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.i32_load(0)
 						.br_if(ctx.block_depth - try_target - 1);
 				}
+				ctx.coro_renames.truncate(rn_prev);
 				ctx.cur_lex_scope = prev_try_lex;
 				ctx.l_env = prev_try_env;
 				ctx.try_stack.pop();
@@ -12970,6 +13080,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							l_pending_ret,
 							loop_len_at_entry,
 						});
+						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -12981,6 +13092,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.i32_load(0)
 								.br_if(ctx.block_depth - catch_end - 1);
 						}
+						ctx.coro_renames.truncate(rn_prev);
 						ctx.try_stack.pop();
 						ctx.block_depth -= 1;
 						ctx.cb.end();
@@ -12992,6 +13104,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.op(OP_I32_SUB)
 							.i32_store(0);
 					} else {
+						let rn_prev = self.push_emit_renames(ctx, h.body.span);
 						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
 							if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13004,6 +13117,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.block_depth -= 1;
 							ctx.cb.end();
 						}
+						ctx.coro_renames.truncate(rn_prev);
 					}
 					ctx.cur_lex_scope = prev_lex;
 					ctx.l_env = prev_env;
@@ -13069,6 +13183,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_fin_env;
 					}
+					let rn_prev = self.push_emit_renames(ctx, f.span);
 					self.emit_block_hoisted_fns(&f.body, ctx);
 					for s in &f.body {
 						if matches!(s, Statement::FunctionDeclaration(_)) {
@@ -13083,6 +13198,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.br_if(ctx.block_depth - od - 1);
 						}
 					}
+					ctx.coro_renames.truncate(rn_prev);
 					ctx.cur_lex_scope = prev_fin_lex;
 					ctx.l_env = prev_fin_env;
 					if let Some(m) = l_fin_mark {
@@ -13149,6 +13265,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.emit_expr(&sw.discriminant, ctx)?;
 				ctx.cb.local_set(l_disc);
 				ctx.cb.i32_const(0).local_set(l_matched);
+				let sw_rn_prev = self.push_emit_renames(ctx, sw.span);
 
 				let non_final_default = sw
 					.cases
@@ -13237,6 +13354,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.loops.pop();
 				ctx.block_depth -= 1;
 				ctx.cb.end();
+				ctx.coro_renames.truncate(sw_rn_prev);
 				Ok(())
 			}
 			Statement::LabeledStatement(ls) => {
@@ -13330,7 +13448,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::Identifier(id) => {
 				let name = id.name.as_str();
 				if matches!(name, "window" | "globalThis" | "self")
-					&& self.resolve_var(ctx.plan_idx, name).is_none()
+					&& self.resolve_var_ctx(ctx, name).is_none()
 				{
 					return true;
 				}
@@ -16494,7 +16612,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	) -> Result<ExprRepr, String> {
 		// Direct builtin constructors: ArrayBuffer, TypedArrays, DataView, Array
 		let builtin_name: Option<&str> = match &new_e.callee {
-			Expression::Identifier(id) if self.resolve_var(ctx.plan_idx, id.name.as_str()).is_none() => {
+			Expression::Identifier(id) if self.resolve_var_ctx(ctx, id.name.as_str()).is_none() => {
 				Some(id.name.as_str())
 			}
 			Expression::StaticMemberExpression(me) if self.is_global_container(&me.object, ctx) => {
@@ -17887,7 +18005,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			// Object.keys / Object.entries / Object.assign
 			if let Expression::Identifier(id) = obj_node
 				&& id.name.as_str() == "Object"
-				&& self.resolve_var(ctx.plan_idx, "Object").is_none()
+				&& self.resolve_var_ctx(ctx, "Object").is_none()
 			{
 				if prop_name == "keys" {
 					if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
@@ -17933,7 +18051,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if let Expression::Identifier(id) = obj_node
 				&& id.name.as_str() == "Array"
 				&& prop_name == "isArray"
-				&& self.resolve_var(ctx.plan_idx, "Array").is_none()
+				&& self.resolve_var_ctx(ctx, "Array").is_none()
 			{
 				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 					self.emit_expr(a0, ctx)?;
@@ -17948,7 +18066,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if let Expression::Identifier(id) = obj_node
 				&& id.name.as_str() == "Number"
 				&& prop_name == "isInteger"
-				&& self.resolve_var(ctx.plan_idx, "Number").is_none()
+				&& self.resolve_var_ctx(ctx, "Number").is_none()
 			{
 				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 					self.emit_expr(a0, ctx)?;
@@ -17963,7 +18081,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if let Expression::Identifier(id) = obj_node
 				&& id.name.as_str() == "JSON"
 				&& prop_name == "stringify"
-				&& self.resolve_var(ctx.plan_idx, "JSON").is_none()
+				&& self.resolve_var_ctx(ctx, "JSON").is_none()
 			{
 				if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 					self.emit_expr(a0, ctx)?;
@@ -17977,7 +18095,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			// Promise static methods
 			if let Expression::Identifier(id) = obj_node
 				&& id.name.as_str() == "Promise"
-				&& self.resolve_var(ctx.plan_idx, "Promise").is_none()
+				&& self.resolve_var_ctx(ctx, "Promise").is_none()
 			{
 				let target_fn = match prop_name {
 					"resolve" => Some(self.stdlib.fn_promise_resolve),
@@ -19115,7 +19233,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// String(x) builtin call
 		if let Expression::Identifier(id) = &call.callee
 			&& id.name.as_str() == "String"
-			&& self.resolve_var(ctx.plan_idx, "String").is_none()
+			&& self.resolve_var_ctx(ctx, "String").is_none()
 		{
 			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
 				self.emit_expr_to_str_ptr(a0, ctx)?;
@@ -19131,7 +19249,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// RegExp(pat, flags) builtin call without `new`
 		if let Expression::Identifier(id) = &call.callee
 			&& id.name.as_str() == "RegExp"
-			&& self.resolve_var(ctx.plan_idx, "RegExp").is_none()
+			&& self.resolve_var_ctx(ctx, "RegExp").is_none()
 		{
 			let l_pat = ctx.cb.add_local(T_I64);
 			let l_fl = ctx.cb.add_local(T_I64);
@@ -19159,7 +19277,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if let Expression::Identifier(id) = &call.callee
 			&& id.name.as_str() == "BigInt"
 			&& !args.is_empty()
-			&& self.resolve_var(ctx.plan_idx, "BigInt").is_none()
+			&& self.resolve_var_ctx(ctx, "BigInt").is_none()
 		{
 			if let Some(a0) = args[0].as_expression() {
 				let r = self.emit_expr_repr(a0, ctx)?;
@@ -19427,7 +19545,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// Direct `eval(src)` call (with or without enclosing `with (__scope__)`)
 		if let Expression::Identifier(id) = &call.callee
 			&& id.name.as_str() == "eval"
-			&& self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, "eval").is_none()
+			&& self.resolve_var_ctx(ctx, "eval").is_none()
 		{
 			let l_arg0 = ctx.cb.add_local(T_I64);
 			if let Some(a0) = args.first().and_then(|a| a.as_expression()) {
@@ -19562,7 +19680,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 		// Direct bridged global function call (identifier not in lexical scope or active `with`)
 		if let Expression::Identifier(id) = &call.callee
-			&& self.resolve_var(ctx.plan_idx, id.name.as_str()).is_none()
+			&& self.resolve_var_ctx(ctx, id.name.as_str()).is_none()
 			&& self.active_with_slots(id.name.as_str(), ctx).is_empty()
 		{
 			if let Some(repr) = self.emit_w3_global_call_dispatch(id.name.as_str(), args, ctx)? {
