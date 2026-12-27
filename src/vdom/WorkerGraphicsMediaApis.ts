@@ -463,7 +463,8 @@ function isInstanceOfCtor(value: unknown, ctor: unknown): boolean {
  * `instanceof` for the guest's WebGLRenderingContext and
  * WebGL2RenderingContext. A browser's WebGL2 context is not a
  * WebGLRenderingContext (they are sibling interfaces), but
- * VirtualWebGL2RenderingContext extends the WebGL1 class, and a native
+ * VirtualWebGL2RenderingContext (and the remote-worker polyfill's
+ * HostWebGL2RenderingContext) extends the WebGL1 class, and a native
  * context from an OffscreenCanvas is an instance of neither virtual class.
  * Emscripten's GL.createContext keeps a context only when
  * `("webgl" == type) == (ctx instanceof WebGLRenderingContext)`, so either
@@ -477,7 +478,12 @@ export function isWebGLContextOf(value: unknown, version: 1 | 2): boolean {
 			isInstanceOfCtor(value, nativeWebGL2Ctor)
 		);
 	}
-	if (isInstanceOfCtor(value, VirtualWebGL2RenderingContext)) return false;
+	if (
+		isInstanceOfCtor(value, VirtualWebGL2RenderingContext) ||
+		isInstanceOfCtor(value, nativeWebGL2Ctor)
+	) {
+		return false;
+	}
 	return (
 		isInstanceOfCtor(value, VirtualWebGLRenderingContext) ||
 		isInstanceOfCtor(value, nativeWebGLCtor)
@@ -2611,8 +2617,16 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 							return nativeCtx as unknown as AnyCanvasContext;
 						}
 					}
-				} catch {
+				} catch (err) {
 					// Fall back to virtual context if Worker-native OffscreenCanvas fails.
+					if (!warnedWorkerNativeOffscreenError) {
+						warnedWorkerNativeOffscreenError = true;
+						console.warn(
+							'[vdom] worker-native OffscreenCanvas.getContext failed:',
+							normalizedType,
+							err,
+						);
+					}
 				}
 			}
 		}
@@ -4190,6 +4204,7 @@ interface SyncedMediaState {
 	volume: number;
 	playbackRate: number;
 	buffered: Array<[number, number]>;
+	error: { code: number; message: string } | null;
 	suppressPlay: boolean;
 	suppressPause: boolean;
 	suppressVolumeChange: boolean;
@@ -4313,6 +4328,7 @@ function ensureSyncedMediaState(el: VirtualHTMLMediaElement): SyncedMediaState {
 			volume: 1,
 			playbackRate: 1,
 			buffered: [],
+			error: null,
 			suppressPlay: false,
 			suppressPause: false,
 			suppressVolumeChange: false,
@@ -4353,6 +4369,7 @@ function ensureMediaProtoHooksInstalled(): void {
 	const rateDesc = Object.getOwnPropertyDescriptor(proto, 'playbackRate')!;
 	const readyDesc = Object.getOwnPropertyDescriptor(proto, 'readyState')!;
 	const netDesc = Object.getOwnPropertyDescriptor(proto, 'networkState')!;
+	const errDesc = Object.getOwnPropertyDescriptor(proto, 'error')!;
 	const loopDesc = Object.getOwnPropertyDescriptor(proto, 'loop')!;
 	const ctrlDesc = Object.getOwnPropertyDescriptor(proto, 'controls')!;
 	const autoDesc = Object.getOwnPropertyDescriptor(proto, 'autoplay')!;
@@ -4385,6 +4402,7 @@ function ensureMediaProtoHooksInstalled(): void {
 			state.ended = false;
 			state.readyState = 0;
 			state.buffered = [];
+			state.error = null;
 		}
 		if (ms) {
 			session.bridge.sendMediaCommand({
@@ -4419,6 +4437,7 @@ function ensureMediaProtoHooksInstalled(): void {
 				state.ended = false;
 				state.readyState = 0;
 				state.buffered = [];
+				state.error = null;
 			}
 			if (value instanceof VirtualMediaSource) {
 				session.bridge.sendMediaCommand({
@@ -4515,6 +4534,7 @@ function ensureMediaProtoHooksInstalled(): void {
 			state.ended = false;
 			state.currentTime = 0;
 			state.readyState = 0;
+			state.error = null;
 			session.bridge.sendMediaCommand({
 				type: 'media_load',
 				nodeId: this.nodeId,
@@ -4695,6 +4715,16 @@ function ensureMediaProtoHooksInstalled(): void {
 			return createTimeRanges(state ? state.buffered : []);
 		},
 	});
+	Object.defineProperty(proto, 'error', {
+		configurable: true,
+		enumerable: errDesc.enumerable ?? false,
+		get(
+			this: VirtualHTMLMediaElement,
+		): { code: number; message: string } | null {
+			const state = syncedMediaStateByEl.get(this);
+			return state ? state.error : errDesc.get!.call(this);
+		},
+	});
 
 	Object.defineProperty(videoProto, 'videoWidth', {
 		configurable: true,
@@ -4715,6 +4745,7 @@ function ensureMediaProtoHooksInstalled(): void {
 }
 
 const MAX_CANVAS_FRAME_PIXELS = 4096 * 4096;
+let warnedWorkerNativeOffscreenError = false;
 const canvasBridgeMap = new WeakMap<object, CanvasBridgeEntry>();
 const canvasFlushPending = new WeakSet<object>();
 const canvasFlushBuffers = new WeakMap<object, Uint8Array>();
@@ -6368,6 +6399,20 @@ export function installWorkerGraphicsMediaApis(
 					state.buffered = (incoming.buffered as Array<[number, number]>).map(
 						([s, e]) => [Number(s), Number(e)],
 					);
+				}
+				if ('error' in incoming) {
+					if (incoming.error && typeof incoming.error === 'object') {
+						const rawErr = incoming.error as {
+							code?: unknown;
+							message?: unknown;
+						};
+						state.error = {
+							code: Number(rawErr.code) || 0,
+							message: String(rawErr.message ?? ''),
+						};
+					} else {
+						state.error = null;
+					}
 				}
 			}
 			const evType = String(ev.type ?? '');

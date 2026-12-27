@@ -10436,6 +10436,7 @@ export class ViewportHost {
 			volume?: number;
 			playbackRate?: number;
 			buffered?: TimeRanges;
+			error?: { code?: number; message?: string } | null;
 		};
 		if (typeof mediaEl.addEventListener !== 'function') return;
 
@@ -10576,6 +10577,12 @@ export class ViewportHost {
 								? mediaEl.playbackRate
 								: 1,
 						buffered: this.extractBufferedRanges(mediaEl),
+						error: mediaEl.error
+							? {
+									code: Number(mediaEl.error.code) || 0,
+									message: String(mediaEl.error.message ?? ''),
+								}
+							: null,
 					},
 				});
 			};

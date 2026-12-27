@@ -4237,6 +4237,10 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 		return false;
 	}
 
+	get error(): { code: number; message: string } | null {
+		return null;
+	}
+
 	play(): Promise<void> {
 		if (this._paused) {
 			this._paused = false;

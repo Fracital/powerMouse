@@ -417,8 +417,9 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 
 	insertRule(rule: string, index = 0): number {
 		if (index < 0 || index > this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+				'IndexSizeError',
 			);
 		}
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
@@ -428,8 +429,9 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 
 	deleteRule(index: number): void {
 		if (index < 0 || index >= this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+				'IndexSizeError',
 			);
 		}
 		const [removed] = this.cssRules.splice(index, 1);
@@ -469,8 +471,9 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 
 	insertRule(rule: string, index = 0): number {
 		if (index < 0 || index > this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+				'IndexSizeError',
 			);
 		}
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
@@ -480,8 +483,9 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 
 	deleteRule(index: number): void {
 		if (index < 0 || index >= this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+				'IndexSizeError',
 			);
 		}
 		const [removed] = this.cssRules.splice(index, 1);
@@ -593,7 +597,7 @@ function parseSingleRule(
 			emptyRule.parentRule = parentRule;
 			return emptyRule;
 		}
-		throw new SyntaxError(`Failed to parse CSS rule: ${raw}`);
+		throw new DOMException(`Failed to parse CSS rule: ${raw}`, 'SyntaxError');
 	}
 	return astNodeToVirtualRule(ast[0], sheet, parentRule);
 }
@@ -641,8 +645,9 @@ export class VirtualCSSStyleSheet {
 
 	insertRule(rule: string, index = 0): number {
 		if (index < 0 || index > this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+				'IndexSizeError',
 			);
 		}
 		const parsed = parseSingleRule(rule, this, null);
@@ -653,8 +658,9 @@ export class VirtualCSSStyleSheet {
 
 	deleteRule(index: number): void {
 		if (index < 0 || index >= this.cssRules.length) {
-			throw new RangeError(
+			throw new DOMException(
 				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+				'IndexSizeError',
 			);
 		}
 		const [removed] = this.cssRules.splice(index, 1);
