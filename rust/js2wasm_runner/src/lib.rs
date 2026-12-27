@@ -769,6 +769,8 @@ pub struct GcPolicy {
 	pub threshold: usize,
 	/// `HDR_HEAP_PTR` after the last collection (or session start).
 	pub last_heap: usize,
+	/// Bytes on the free lists right after the last collection (room below the heap end).
+	pub free_after: usize,
 	/// A coroutine was ever created on this session's scheduler.
 	pub coros_spawned: bool,
 	pub runs: u32,
@@ -785,6 +787,7 @@ impl GcPolicy {
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(GC_DEFAULT_THRESHOLD),
 			last_heap: 0,
+			free_after: 0,
 			coros_spawned: false,
 			runs: 0,
 		}
@@ -881,6 +884,7 @@ impl Js2wasmSession {
 			.collect();
 		let st = gc::gc_collect(&mut self.host.mem_backing, &roots)?;
 		self.gc.last_heap = st.heap_end_after;
+		self.gc.free_after = gc::free_list_bytes(&self.host.mem_backing);
 		self.gc.runs += 1;
 		Ok(st)
 	}
@@ -902,7 +906,15 @@ impl Js2wasmSession {
 			return;
 		}
 		let Ok((_, heap_end)) = gc::heap_bounds(&self.host.mem_backing) else { return };
-		if !self.gc.stress && heap_end < self.gc.last_heap.saturating_add(self.gc.threshold) {
+		// The allocator fills the holes a collection left before it bumps the heap end, and
+		// live blocks sit at the top, so waiting for the end to grow by a threshold raises it
+		// by that much every cycle. With a threshold of holes to fill, collect instead when
+		// three quarters of them are used up, before the end moves.
+		let holes = self.gc.free_after >= self.gc.threshold;
+		let grown = heap_end >= self.gc.last_heap.saturating_add(self.gc.threshold);
+		let used_up = holes
+			&& gc::free_list_bytes(&self.host.mem_backing).saturating_mul(4) < self.gc.free_after;
+		if !self.gc.stress && !grown && !used_up {
 			return;
 		}
 		match self.gc_collect() {

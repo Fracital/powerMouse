@@ -1738,10 +1738,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.insert((func.span.start, func.span.end), child);
 				if fn_name != "<anonymous>" {
 					self.ensure_slot(plan_idx, fn_name);
-					let table_idx = self.plans[child].table_idx;
-					self.plans[plan_idx]
-						.hoisted_fns
-						.push((fn_name.to_owned(), table_idx));
+					if self.cur_collect_lex.is_none() {
+						let table_idx = self.plans[child].table_idx;
+						self.plans[plan_idx]
+							.hoisted_fns
+							.push((fn_name.to_owned(), table_idx));
+					}
 				}
 				let prev_lex = self.cur_collect_lex.take();
 				self.collect_stmts(body_stmts, child);
@@ -12108,9 +12110,51 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		ctx.cb.end();
 	}
 
+	fn emit_lex_fn_decl(&mut self, func: &'a Function<'a>, ctx: &mut EmitCtx) {
+		let Some(&child_idx) = self.fn_span_to_plan.get(&(func.span.start, func.span.end)) else {
+			return;
+		};
+		if self.plans[child_idx].parent_lex.is_none() {
+			return;
+		}
+		let Some(id) = &func.id else {
+			return;
+		};
+		let table_idx = self.plans[child_idx].table_idx;
+		let fn_js_len = self.plans[child_idx].js_length;
+		ctx.cb
+			.i32_const(table_idx as i32)
+			.local_get(ctx.l_env)
+			.call(self.fn_new_closure)
+			.local_set(ctx.l_tmp_i64_a);
+		if fn_js_len > 0 {
+			ctx.cb
+				.local_get(ctx.l_tmp_i64_a)
+				.op(OP_I32_WRAP_I64)
+				.i32_const(fn_js_len as i32)
+				.i32_store(16);
+		}
+		self.emit_store_var_no_with(id.name.as_str(), ctx.l_tmp_i64_a, ctx);
+	}
+
+	fn emit_block_hoisted_fns(&mut self, stmts: &'a [Statement<'a>], ctx: &mut EmitCtx) {
+		if ctx.cur_lex_scope.is_none() {
+			return;
+		}
+		for s in stmts {
+			if let Statement::FunctionDeclaration(func) = s {
+				self.emit_lex_fn_decl(func, ctx);
+			}
+		}
+	}
+
 	fn emit_stmt(&mut self, stmt: &'a Statement<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
 		match stmt {
-			Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => Ok(()),
+			Statement::EmptyStatement(_) => Ok(()),
+			Statement::FunctionDeclaration(func) => {
+				self.emit_lex_fn_decl(func, ctx);
+				Ok(())
+			}
 			Statement::ClassDeclaration(cls) => {
 				self.emit_class(cls, true, ctx)?;
 				if let Some(id) = &cls.id {
@@ -12151,8 +12195,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_blk_env;
 				}
+				self.emit_block_hoisted_fns(&block.body, ctx);
 				for s in &block.body {
-					self.emit_stmt(s, ctx)?;
+					if !matches!(s, Statement::FunctionDeclaration(_)) {
+						self.emit_stmt(s, ctx)?;
+					}
 				}
 				ctx.cur_lex_scope = prev_lex;
 				ctx.l_env = prev_env;
@@ -12790,7 +12837,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cur_lex_scope = Some(s_id);
 					ctx.l_env = l_try_env;
 				}
+				self.emit_block_hoisted_fns(&tr.block.body, ctx);
 				for s in &tr.block.body {
+					if matches!(s, Statement::FunctionDeclaration(_)) {
+						continue;
+					}
 					self.emit_stmt(s, ctx)?;
 					ctx.cb
 						.i32_const(HDR_EXC_ACTIVE)
@@ -12872,7 +12923,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							l_pending_ret,
 							loop_len_at_entry,
 						});
+						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
+							if matches!(s, Statement::FunctionDeclaration(_)) {
+								continue;
+							}
 							self.emit_stmt(s, ctx)?;
 							ctx.cb
 								.i32_const(HDR_EXC_ACTIVE)
@@ -12890,7 +12945,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.op(OP_I32_SUB)
 							.i32_store(0);
 					} else {
+						self.emit_block_hoisted_fns(&h.body.body, ctx);
 						for s in &h.body.body {
+							if matches!(s, Statement::FunctionDeclaration(_)) {
+								continue;
+							}
 							self.emit_stmt(s, ctx)?;
 							ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 							ctx.block_depth += 1;
@@ -12963,7 +13022,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cur_lex_scope = Some(s_id);
 						ctx.l_env = l_fin_env;
 					}
+					self.emit_block_hoisted_fns(&f.body, ctx);
 					for s in &f.body {
+						if matches!(s, Statement::FunctionDeclaration(_)) {
+							continue;
+						}
 						self.emit_stmt(s, ctx)?;
 						if let Some(outer) = ctx.try_stack.last() {
 							let od = outer.unwind_depth;
@@ -14352,6 +14415,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::AssignmentExpression(assign) => {
 				let op = assign.operator;
+				if matches!(
+					op,
+					AssignmentOperator::LogicalNullish
+						| AssignmentOperator::LogicalAnd
+						| AssignmentOperator::LogicalOr
+				) {
+					if let Some(r) = self.emit_logical_assign(assign, ctx)? {
+						return Ok(r);
+					}
+				}
 				match &assign.left {
 					AssignmentTarget::AssignmentTargetIdentifier(id) => {
 						let name = id.name.as_str();
@@ -15685,6 +15758,175 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 		}
+	}
+
+	/// Opens the branch of a logical assignment that performs the store:
+	/// leaves an `if (result i64)` open whose then-arm runs when `cur` takes it.
+	fn emit_logical_assign_test(&mut self, op: AssignmentOperator, cur: u32, ctx: &mut EmitCtx) {
+		match op {
+			AssignmentOperator::LogicalNullish => {
+				ctx.cb
+					.local_get(cur)
+					.i64_const(VAL_UNDEF)
+					.op(OP_I64_EQ)
+					.local_get(cur)
+					.i64_const(VAL_NULL)
+					.op(OP_I64_EQ)
+					.op(OP_I32_OR);
+			}
+			AssignmentOperator::LogicalAnd => {
+				ctx.cb.local_get(cur).call(self.fn_is_truthy);
+			}
+			_ => {
+				ctx.cb.local_get(cur).call(self.fn_is_truthy).op(OP_I32_EQZ);
+			}
+		}
+		ctx.cb.if_(T_I64);
+	}
+
+	/// `a ??= b`, `a &&= b`, `a ||= b`: reads the target once, evaluates the
+	/// right side and stores only when the operator takes it. Returns None for
+	/// a target it does not handle.
+	fn emit_logical_assign(
+		&mut self,
+		assign: &'a AssignmentExpression<'a>,
+		ctx: &mut EmitCtx,
+	) -> Result<Option<ExprRepr>, String> {
+		let op = assign.operator;
+		let l_cur = ctx.cb.add_local(T_I64);
+		let l_rhs = ctx.cb.add_local(T_I64);
+		match &assign.left {
+			AssignmentTarget::AssignmentTargetIdentifier(id) => {
+				let name = id.name.as_str();
+				if self.get_promoted_local(ctx, name).is_some() {
+					return Ok(None);
+				}
+				self.emit_load_var(name, ctx);
+				ctx.cb.local_set(l_cur);
+				self.emit_logical_assign_test(op, l_cur, ctx);
+				self.emit_expr(&assign.right, ctx)?;
+				ctx.cb.local_set(l_rhs);
+				self.emit_store_var(name, l_rhs, ctx);
+				ctx.cb.local_get(l_rhs);
+			}
+			AssignmentTarget::StaticMemberExpression(me) => {
+				let prop_name = me.property.name.as_str();
+				let key_ptr = self.intern_string(prop_name);
+				if matches!(&me.object, Expression::Super(_)) {
+					let l_super = ctx.cb.add_local(T_I64);
+					if let Some((depth, slot, is_static)) =
+						self.resolve_super_slot_in_ctx(ctx.plan_idx, ctx.cur_lex_scope)
+					{
+						Self::emit_env_ptr(depth, ctx);
+						ctx.cb.i64_load(16 + slot * 8);
+						if !is_static {
+							ctx.cb
+								.i32_const(self.str_prototype as i32)
+								.call(self.fn_obj_get);
+						}
+					} else {
+						ctx.cb
+							.local_get(ctx.l_this)
+							.i32_const(self.str_super as i32)
+							.call(self.fn_obj_get)
+							.i32_const(self.str_prototype as i32)
+							.call(self.fn_obj_get);
+					}
+					ctx.cb.local_set(l_super);
+					ctx.cb
+						.local_get(l_super)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_cur);
+					self.emit_logical_assign_test(op, l_cur, ctx);
+					self.emit_expr(&assign.right, ctx)?;
+					ctx.cb.local_set(l_rhs);
+					ctx.cb
+						.local_get(ctx.l_this)
+						.local_get(l_super)
+						.i32_const(key_ptr as i32)
+						.local_get(l_rhs)
+						.call(self.fn_super_set)
+						.op(OP_DROP);
+					ctx.cb.local_get(l_rhs);
+				} else if self.is_global_container(&me.object, ctx) {
+					self.emit_global_get_by_name(prop_name, ctx);
+					ctx.cb.local_set(l_cur);
+					self.emit_logical_assign_test(op, l_cur, ctx);
+					self.emit_expr(&assign.right, ctx)?;
+					ctx.cb.local_set(l_rhs);
+					self.emit_global_set_by_name(prop_name, l_rhs, ctx);
+					ctx.cb.local_get(l_rhs);
+				} else {
+					let l_obj = ctx.cb.add_local(T_I64);
+					self.emit_expr(&me.object, ctx)?;
+					ctx.cb.local_set(l_obj);
+					ctx.cb
+						.local_get(l_obj)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_cur);
+					self.emit_logical_assign_test(op, l_cur, ctx);
+					self.emit_expr(&assign.right, ctx)?;
+					ctx.cb.local_set(l_rhs);
+					ctx.cb
+						.local_get(l_obj)
+						.i32_const(key_ptr as i32)
+						.local_get(l_rhs)
+						.call(self.fn_obj_set)
+						.op(OP_DROP);
+					ctx.cb.local_get(l_rhs);
+				}
+			}
+			AssignmentTarget::ComputedMemberExpression(me) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				let l_key = ctx.cb.add_local(T_I64);
+				self.emit_expr(&me.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				self.emit_expr(&me.expression, ctx)?;
+				ctx.cb.local_set(l_key);
+				ctx.cb
+					.local_get(l_obj)
+					.local_get(l_key)
+					.call(self.fn_arr_get)
+					.local_set(l_cur);
+				self.emit_logical_assign_test(op, l_cur, ctx);
+				self.emit_expr(&assign.right, ctx)?;
+				ctx.cb.local_set(l_rhs);
+				ctx.cb
+					.local_get(l_obj)
+					.local_get(l_key)
+					.local_get(l_rhs)
+					.call(self.fn_arr_set)
+					.op(OP_DROP);
+				ctx.cb.local_get(l_rhs);
+			}
+			AssignmentTarget::PrivateFieldExpression(pf) => {
+				let l_obj = ctx.cb.add_local(T_I64);
+				self.emit_expr(&pf.object, ctx)?;
+				ctx.cb.local_set(l_obj);
+				let key_name = format!("#{}", pf.field.name.as_str());
+				let key_ptr = self.intern_string(&key_name);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.call(self.fn_obj_get)
+					.local_set(l_cur);
+				self.emit_logical_assign_test(op, l_cur, ctx);
+				self.emit_expr(&assign.right, ctx)?;
+				ctx.cb.local_set(l_rhs);
+				ctx.cb
+					.local_get(l_obj)
+					.i32_const(key_ptr as i32)
+					.local_get(l_rhs)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+				ctx.cb.local_get(l_rhs);
+			}
+			_ => return Ok(None),
+		}
+		ctx.cb.else_().local_get(l_cur).end();
+		Ok(Some(ExprRepr::BoxedI64))
 	}
 
 	fn emit_compound_op(

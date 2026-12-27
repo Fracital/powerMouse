@@ -16,8 +16,10 @@
 //!   `wasm_reference_types`, and `wasm_multi_value`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use wasmtime::{
 	AsContext, AsContextMut, Config, Engine, Extern, ExternRef, ExternType, Func, Global, GlobalType,
@@ -48,6 +50,112 @@ pub const DEFAULT_WASM_MAX_TABLES: usize = 16;
 pub const DEFAULT_WASM_MAX_MEMORIES: usize = 8;
 /// Default per-session epoch deadline (1 tick; `session.terminate()` bumps epoch by 1).
 pub const DEFAULT_WASM_EPOCH_DEADLINE: u64 = 1;
+
+/// Per-session compiled `wasmtime::Module` LRU cache bounds.
+const SESSION_MODULE_CACHE_MAX_ENTRIES: usize = 16;
+const SESSION_MODULE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Process-wide serialized `.cwasm` artifact LRU cache bounds.
+const GLOBAL_CWASM_CACHE_MAX_ENTRIES: usize = 16;
+const GLOBAL_CWASM_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+
+/// Per-process collision-resistant cache key for guest WebAssembly modules.
+/// Keyed by exact byte length plus two independent OS-seeded SipHash-1-3 hashes
+/// so untrusted guests cannot craft cross-session cache collisions.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct WasmCacheKey {
+	len: usize,
+	h1: u64,
+	h2: u64,
+}
+
+impl WasmCacheKey {
+	fn from_bytes(bytes: &[u8]) -> Self {
+		static STATE_1: OnceLock<RandomState> = OnceLock::new();
+		static STATE_2: OnceLock<RandomState> = OnceLock::new();
+		let mut hasher1 = STATE_1.get_or_init(RandomState::new).build_hasher();
+		hasher1.write(bytes);
+		let mut hasher2 = STATE_2.get_or_init(RandomState::new).build_hasher();
+		hasher2.write(bytes);
+		Self {
+			len: bytes.len(),
+			h1: hasher1.finish(),
+			h2: hasher2.finish(),
+		}
+	}
+}
+
+struct BoundedLru<V> {
+	entries: HashMap<WasmCacheKey, (V, usize)>,
+	order: VecDeque<WasmCacheKey>,
+	total_bytes: usize,
+	max_entries: usize,
+	max_bytes: usize,
+}
+
+impl<V: Clone> BoundedLru<V> {
+	fn new(max_entries: usize, max_bytes: usize) -> Self {
+		Self {
+			entries: HashMap::new(),
+			order: VecDeque::new(),
+			total_bytes: 0,
+			max_entries,
+			max_bytes,
+		}
+	}
+
+	fn touch(&mut self, key: &WasmCacheKey) {
+		if let Some(pos) = self.order.iter().position(|k| k == key) {
+			self.order.remove(pos);
+		}
+		self.order.push_back(*key);
+	}
+
+	fn get(&mut self, key: &WasmCacheKey) -> Option<V> {
+		let val = self.entries.get(key).map(|(v, _)| v.clone())?;
+		self.touch(key);
+		Some(val)
+	}
+
+	fn remove(&mut self, key: &WasmCacheKey) {
+		if let Some((_, size)) = self.entries.remove(key) {
+			self.total_bytes = self.total_bytes.saturating_sub(size);
+			if let Some(pos) = self.order.iter().position(|k| k == key) {
+				self.order.remove(pos);
+			}
+		}
+	}
+
+	fn insert(&mut self, key: WasmCacheKey, value: V, byte_size: usize) {
+		if self.max_entries == 0 || byte_size > self.max_bytes {
+			return;
+		}
+		self.remove(&key);
+		while !self.entries.is_empty()
+			&& (self.entries.len() >= self.max_entries
+				|| self.total_bytes.saturating_add(byte_size) > self.max_bytes)
+		{
+			let Some(oldest) = self.order.pop_front() else {
+				break;
+			};
+			if let Some((_, sz)) = self.entries.remove(&oldest) {
+				self.total_bytes = self.total_bytes.saturating_sub(sz);
+			}
+		}
+		self.total_bytes = self.total_bytes.saturating_add(byte_size);
+		self.entries.insert(key, (value, byte_size));
+		self.order.push_back(key);
+	}
+}
+
+fn global_cwasm_cache() -> &'static Mutex<BoundedLru<Arc<[u8]>>> {
+	static CACHE: OnceLock<Mutex<BoundedLru<Arc<[u8]>>>> = OnceLock::new();
+	CACHE.get_or_init(|| {
+		Mutex::new(BoundedLru::new(
+			GLOBAL_CWASM_CACHE_MAX_ENTRIES,
+			GLOBAL_CWASM_CACHE_MAX_BYTES,
+		))
+	})
+}
 
 /// Per-session resource and execution limits for guest WebAssembly execution.
 #[derive(Debug, Clone)]
@@ -498,6 +606,7 @@ pub struct WasmRuntime {
 	store: Store<WasmStoreData>,
 	limits: WasmLimits,
 	modules: Vec<Module>,
+	module_cache: BoundedLru<Module>,
 	instances: Vec<Instance>,
 	memories: Vec<Memory>,
 	/// Maps 1-based `mem_id` -> `(js_arraybuf_addr, byte_len)` in `js2wasm` linear
@@ -553,6 +662,10 @@ impl WasmRuntime {
 			store,
 			limits,
 			modules: Vec::new(),
+			module_cache: BoundedLru::new(
+				SESSION_MODULE_CACHE_MAX_ENTRIES,
+				SESSION_MODULE_CACHE_MAX_BYTES,
+			),
 			instances: Vec::new(),
 			memories: Vec::new(),
 			memory_buffers: HashMap::new(),
@@ -609,8 +722,49 @@ impl WasmRuntime {
 	}
 
 	/// Compile raw `.wasm` bytes via Wasmtime/Cranelift and return a 1-based module id.
+	///
+	/// Checks a bounded per-session `Module` LRU cache first, then a bounded
+	/// process-wide serialized-artifact (`.cwasm`) LRU cache that deserializes
+	/// into this session's own `Engine` (preserving per-session epoch/fuel/store
+	/// isolation), and falls back to `Module::new`.
 	pub fn compile(&mut self, bytes: &[u8]) -> Result<usize, String> {
+		let key = WasmCacheKey::from_bytes(bytes);
+		if let Some(cached) = self.module_cache.get(&key) {
+			self.modules.push(cached);
+			return Ok(self.modules.len());
+		}
+
+		let cached_cwasm = global_cwasm_cache()
+			.lock()
+			.ok()
+			.and_then(|mut cache| cache.get(&key));
+		if let Some(cwasm) = cached_cwasm {
+			// SAFETY: `cwasm` bytes originate exclusively from `Module::serialize()`
+			// in this process and are immutable inside `Arc<[u8]>`.
+			match unsafe { Module::deserialize(&self.engine, &cwasm) } {
+				Ok(module) => {
+					self.module_cache.insert(key, module.clone(), bytes.len());
+					self.modules.push(module);
+					return Ok(self.modules.len());
+				}
+				Err(_) => {
+					if let Ok(mut cache) = global_cwasm_cache().lock() {
+						cache.remove(&key);
+					}
+				}
+			}
+		}
+
 		let module = Module::new(&self.engine, bytes).map_err(|e| format!("{e:#}"))?;
+		if let Ok(cwasm) = module.serialize() {
+			let cwasm_len = cwasm.len();
+			if cwasm_len <= GLOBAL_CWASM_CACHE_MAX_BYTES
+				&& let Ok(mut cache) = global_cwasm_cache().lock()
+			{
+				cache.insert(key, Arc::from(cwasm), cwasm_len);
+			}
+		}
+		self.module_cache.insert(key, module.clone(), bytes.len());
 		self.modules.push(module);
 		Ok(self.modules.len())
 	}
@@ -2679,5 +2833,65 @@ mod tests {
 			sess.take_logs(),
 			vec!["42|true|128|7|15|true|function|123"]
 		);
+	}
+
+	#[test]
+	fn wasm_compile_cache_hit_same_session_and_cross_session() {
+		let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/codec.wasm");
+		let bytes = std::fs::read(&path).expect("read dist/codec.wasm");
+
+		let mut rt_a = WasmRuntime::new(WasmLimits::default()).expect("rt_a");
+		let id1 = rt_a.compile(&bytes).expect("first compile");
+		let id2 = rt_a
+			.compile(&bytes)
+			.expect("second compile (session cache hit)");
+		assert_eq!(id1, 1);
+		assert_eq!(id2, 2);
+
+		let mut rt_b = WasmRuntime::new(WasmLimits::default()).expect("rt_b");
+		let id_b = rt_b
+			.compile(&bytes)
+			.expect("cross-session compile (cwasm cache hit)");
+		assert_eq!(id_b, 1);
+
+		// Confirm exports match and per-session Engine isolation holds.
+		assert_eq!(
+			rt_a.module_exports_tsv(id1).unwrap(),
+			rt_b.module_exports_tsv(id_b).unwrap()
+		);
+		let inst_b = rt_b.instantiate(id_b, "[]").expect("instantiate in rt_b");
+		rt_a.increment_epoch();
+		let res_b = unsafe { rt_b.call_export(std::ptr::null_mut(), inst_b, "i", &[]) };
+		assert!(
+			res_b.is_ok(),
+			"bumping rt_a epoch must not interrupt rt_b: {:?}",
+			res_b.err()
+		);
+	}
+
+	#[test]
+	fn wasm_bounded_lru_evicts_by_entries_and_bytes() {
+		let k1 = WasmCacheKey::from_bytes(b"mod-1");
+		let k2 = WasmCacheKey::from_bytes(b"mod-2");
+		let k3 = WasmCacheKey::from_bytes(b"mod-3");
+		let k_big = WasmCacheKey::from_bytes(b"mod-big");
+
+		let mut lru: BoundedLru<&'static str> = BoundedLru::new(2, 100);
+		lru.insert(k1, "one", 40);
+		lru.insert(k2, "two", 40);
+		// Touch k1 so k2 becomes least-recently-used.
+		assert_eq!(lru.get(&k1), Some("one"));
+		// Inserting k3 (40 B) exceeds both entry count (2) and byte cap (100) -> evicts k2.
+		lru.insert(k3, "three", 40);
+		assert_eq!(lru.get(&k2), None);
+		assert_eq!(lru.get(&k1), Some("one"));
+		assert_eq!(lru.get(&k3), Some("three"));
+		assert_eq!(lru.total_bytes, 80);
+
+		// Oversized entry is skipped without evicting live entries.
+		lru.insert(k_big, "huge", 101);
+		assert_eq!(lru.get(&k_big), None);
+		assert_eq!(lru.get(&k1), Some("one"));
+		assert_eq!(lru.get(&k3), Some("three"));
 	}
 }

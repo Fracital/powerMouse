@@ -72,6 +72,10 @@ typedef struct rw_hw_state {
 	char native_dir[512];
 	char dist_dir[512];
 	int shutting_down;
+	/* Live connections (linked under mu) and the lifetime count: 1 for the
+	 * module instance + 1 per rw_hw_conn_ctx. Atomic: the last drop frees mu. */
+	struct rw_hw_conn_ctx *conns;
+	int refs;
 } rw_hw_state;
 
 typedef struct rw_hw_conn_ctx {
@@ -93,7 +97,48 @@ typedef struct rw_hw_conn_ctx {
 	size_t q_bytes;
 	int closing;
 	int refs;
+
+	/* Linked in state->conns under state->mu. */
+	struct rw_hw_conn_ctx *conn_next;
+	struct rw_hw_conn_ctx *conn_prev;
+	int linked;
 } rw_hw_conn_ctx;
+
+/* Provided by rw_js2wasm_backend.c; thread-safe, does not destroy sess. */
+extern void rw_session_abort(rw_session *sess);
+
+static void free_session_list(rw_session_entry *list);
+
+static void rw_hw_state_unref(rw_hw_state *st) {
+	if (!st) return;
+	if (__atomic_sub_fetch(&st->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+	/* Last reference: no worker or connection can touch st any more. */
+	rw_session_entry *rest = st->sessions;
+	st->sessions = NULL;
+	st->session_count = 0;
+	free_session_list(rest);
+	pthread_cond_destroy(&st->workers_cv);
+	pthread_mutex_destroy(&st->mu);
+	free(st);
+}
+
+/* Must be called with st->mu held. */
+static void conn_link_locked(rw_hw_state *st, rw_hw_conn_ctx *ctx) {
+	ctx->conn_prev = NULL;
+	ctx->conn_next = st->conns;
+	if (st->conns) st->conns->conn_prev = ctx;
+	st->conns = ctx;
+	ctx->linked = 1;
+}
+
+static void conn_unlink_locked(rw_hw_state *st, rw_hw_conn_ctx *ctx) {
+	if (!ctx->linked) return;
+	if (ctx->conn_prev) ctx->conn_prev->conn_next = ctx->conn_next;
+	else st->conns = ctx->conn_next;
+	if (ctx->conn_next) ctx->conn_next->conn_prev = ctx->conn_prev;
+	ctx->conn_next = ctx->conn_prev = NULL;
+	ctx->linked = 0;
+}
 
 static char *rw_sdup(const char *s) {
 	if (!s) return NULL;
@@ -232,7 +277,9 @@ static void ctx_unref(rw_hw_conn_ctx *ctx) {
 	pthread_cond_destroy(&ctx->cv);
 	pthread_mutex_destroy(&ctx->mu);
 	pthread_mutex_destroy(&ctx->send_mu);
+	rw_hw_state *owner = ctx->state;
 	free(ctx);
+	rw_hw_state_unref(owner);
 }
 
 static int ctx_send_binary(rw_hw_conn_ctx *ctx, const uint8_t *data, size_t len) {
@@ -1088,8 +1135,12 @@ static void *session_worker_thread(void *arg) {
 	rw_hw_state *st = ctx->state;
 
 	if (ctx->session && ctx->session->store) {
-		ctx->v8 = rw_session_create(ctx->session->store, v8_send_cb, v8_log_cb, ctx);
-		run_bootstrap_if_set(ctx->v8);
+		rw_session *v8 = rw_session_create(ctx->session->store, v8_send_cb, v8_log_cb, ctx);
+		pthread_mutex_lock(&ctx->mu);
+		ctx->v8 = v8;
+		int was_closing = ctx->closing;
+		pthread_mutex_unlock(&ctx->mu);
+		if (v8 && !was_closing) run_bootstrap_if_set(v8);
 	}
 
 	for (;;) {
@@ -1121,18 +1172,23 @@ static void *session_worker_thread(void *arg) {
 		}
 	}
 
-	if (ctx->v8) {
-		rw_session_destroy(ctx->v8);
-		ctx->v8 = NULL;
-	}
+	/* Detach v8 under ctx->mu so rw_hw_destroy's abort never sees it freed. */
+	pthread_mutex_lock(&ctx->mu);
+	ctx->closing = 1;
+	rw_session *v8 = ctx->v8;
+	ctx->v8 = NULL;
+	pthread_mutex_unlock(&ctx->mu);
+	if (v8) rw_session_destroy(v8);
 	session_release(st, ctx->session);
 	ctx->session = NULL;
-	ctx_unref(ctx);
 
+	/* ctx still holds its st reference until ctx_unref frees it. */
 	pthread_mutex_lock(&st->mu);
+	conn_unlink_locked(st, ctx);
 	if (st->live_workers > 0) st->live_workers--;
 	if (st->live_workers == 0) pthread_cond_broadcast(&st->workers_cv);
 	pthread_mutex_unlock(&st->mu);
+	ctx_unref(ctx);
 	return NULL;
 }
 
@@ -1201,6 +1257,7 @@ static void *rw_hw_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 
 	pthread_mutex_init(&st->mu, NULL);
 	pthread_cond_init(&st->workers_cv, NULL);
+	st->refs = 1;
 	st->start_time = time(NULL);
 	st->max_conns = 48;
 	st->max_queue_msgs = RW_MAX_QUEUE_MSGS;
@@ -1294,6 +1351,7 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 				return 1;
 			}
 			ctx->state = st;
+			__atomic_add_fetch(&st->refs, 1, __ATOMIC_ACQ_REL);
 			ctx->conn = conn;
 			ctx->refs = 2;
 			pthread_mutex_init(&ctx->send_mu, NULL);
@@ -1309,12 +1367,26 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 				pthread_mutex_lock(&st->mu);
 				if (st->active_conns > 0) st->active_conns--;
 				pthread_mutex_unlock(&st->mu);
+				rw_hw_state_unref(st);
 				if (conn->close) conn->close(conn, 1013, "at capacity");
 				return 1;
 			}
 
 			pthread_mutex_lock(&st->mu);
+			if (st->shutting_down) {
+				if (st->active_conns > 0) st->active_conns--;
+				pthread_mutex_unlock(&st->mu);
+				session_release(st, ctx->session);
+				pthread_cond_destroy(&ctx->cv);
+				pthread_mutex_destroy(&ctx->mu);
+				pthread_mutex_destroy(&ctx->send_mu);
+				free(ctx);
+				rw_hw_state_unref(st);
+				if (conn->close) conn->close(conn, 1001, "reloading");
+				return 1;
+			}
 			st->live_workers++;
+			conn_link_locked(st, ctx);
 			pthread_mutex_unlock(&st->mu);
 
 			pthread_t tid;
@@ -1324,6 +1396,7 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 			if (pthread_create(&tid, &attr, session_worker_thread, ctx) != 0) {
 				pthread_attr_destroy(&attr);
 				pthread_mutex_lock(&st->mu);
+				conn_unlink_locked(st, ctx);
 				if (st->live_workers > 0) st->live_workers--;
 				if (st->live_workers == 0) pthread_cond_broadcast(&st->workers_cv);
 				if (st->active_conns > 0) st->active_conns--;
@@ -1333,6 +1406,7 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 				pthread_mutex_destroy(&ctx->mu);
 				pthread_mutex_destroy(&ctx->send_mu);
 				free(ctx);
+				rw_hw_state_unref(st);
 				if (conn->close) conn->close(conn, 1013, "at capacity");
 				return 1;
 			}
@@ -1440,8 +1514,39 @@ static void rw_hw_destroy(void *state) {
 	rw_hw_state *st = (rw_hw_state *)state;
 	if (!st) return;
 
+	/* Collect the live connections (each with a ref) so they can be closed and
+	 * their v8 aborted without st->mu held: conn->close may re-enter
+	 * HW_APP_WS_CLOSE, which takes st->mu. A linked ctx still has its worker's
+	 * ref, so it cannot be freed while st->mu is held here. */
 	pthread_mutex_lock(&st->mu);
 	st->shutting_down = 1;
+	size_t n = 0;
+	for (rw_hw_conn_ctx *c = st->conns; c; c = c->conn_next) n++;
+	rw_hw_conn_ctx **list = n ? (rw_hw_conn_ctx **)malloc(n * sizeof(*list)) : NULL;
+	size_t k = 0;
+	if (list) {
+		for (rw_hw_conn_ctx *c = st->conns; c && k < n; c = c->conn_next) {
+			pthread_mutex_lock(&c->mu);
+			c->refs++;
+			pthread_mutex_unlock(&c->mu);
+			list[k++] = c;
+		}
+	}
+	pthread_mutex_unlock(&st->mu);
+
+	for (size_t i = 0; i < k; i++) {
+		rw_hw_conn_ctx *c = list[i];
+		pthread_mutex_lock(&c->mu);
+		c->closing = 1;
+		pthread_cond_signal(&c->cv);
+		if (c->v8) rw_session_abort(c->v8);
+		pthread_mutex_unlock(&c->mu);
+		ctx_request_close(c, 1001, "reloading");
+		ctx_unref(c);
+	}
+	free(list);
+
+	pthread_mutex_lock(&st->mu);
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME, &ts);
 	ts.tv_sec += RW_DRAIN_MS / 1000;
@@ -1455,18 +1560,13 @@ static void rw_hw_destroy(void *state) {
 			break;
 		}
 	}
-	rw_session_entry *all = unlink_idle_sessions_locked(st, time(NULL), 1);
-	if (!all) {
-		all = st->sessions;
-		st->sessions = NULL;
-		st->session_count = 0;
-	}
+	rw_session_entry *idle = unlink_idle_sessions_locked(st, time(NULL), 1);
 	pthread_mutex_unlock(&st->mu);
 
-	free_session_list(all);
-	pthread_cond_destroy(&st->workers_cv);
-	pthread_mutex_destroy(&st->mu);
-	free(st);
+	free_session_list(idle);
+	/* Frees st (and any session still in use by a late worker's ctx) only once
+	 * the last worker/connection has dropped its reference. */
+	rw_hw_state_unref(st);
 	rw_shutdown();
 }
 

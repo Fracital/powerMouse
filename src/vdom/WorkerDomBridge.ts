@@ -7085,11 +7085,22 @@ export function installWorkerDomGlobals(
 			})
 		: null;
 
+	const docStyleSheetsCache = new WeakMap<
+		VirtualDocument,
+		{ version: number; sheets: VirtualStyleSheet[] }
+	>();
 	const collectDocumentStyleSheets = (
 		rootDoc: VirtualDocument = doc,
 	): VirtualStyleSheet[] => {
+		const version = rootDoc._layoutMutationVersion;
+		const cached = docStyleSheetsCache.get(rootDoc);
+		if (cached && cached.version === version) {
+			return cached.sheets;
+		}
 		const sheets: VirtualStyleSheet[] = [];
-		const visit = (node: VirtualNode): void => {
+		const stack: VirtualNode[] = [rootDoc];
+		while (stack.length > 0) {
+			const node = stack.pop()!;
 			if (node instanceof VirtualElement) {
 				const tag = node.localName;
 				if (tag === 'style' || tag === 'link') {
@@ -7098,11 +7109,12 @@ export function installWorkerDomGlobals(
 					if (s) sheets.push(s);
 				}
 			}
-			for (let i = 0; i < node.childNodes.length; i++) {
-				visit(node.childNodes[i]);
+			const children = node.childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				stack.push(children[i]);
 			}
-		};
-		visit(rootDoc);
+		}
+		docStyleSheetsCache.set(rootDoc, { version, sheets });
 		return sheets;
 	};
 	const styleSheetList = new BridgeStyleSheetList(() =>
@@ -14136,11 +14148,13 @@ export function installWorkerDomGlobals(
 			}
 		};
 		if (!Object.getOwnPropertyDescriptor(subDoc, 'styleSheets')) {
+			const subStyleSheetList = new BridgeStyleSheetList(() =>
+				collectDocumentStyleSheets(subDoc),
+			);
 			Object.defineProperty(subDoc, 'styleSheets', {
 				configurable: true,
 				enumerable: true,
-				get: () =>
-					new BridgeStyleSheetList(() => collectDocumentStyleSheets(subDoc)),
+				get: () => subStyleSheetList,
 			});
 		}
 		enhanceBuiltInTree(subDoc);

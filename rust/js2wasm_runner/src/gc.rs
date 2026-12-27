@@ -302,6 +302,30 @@ pub fn free_list_alloc(mem: &mut [u8], payload: usize) -> Option<usize> {
 	None
 }
 
+/// Bytes in the free blocks on the five free lists. A list walk stops at 8192 blocks
+/// (a list that long counts as ample room), and a damaged list ends the walk.
+pub fn free_list_bytes(mem: &[u8]) -> usize {
+	let mut sum = 0usize;
+	for head in [
+		HDR_FREE_HEAD_16,
+		HDR_FREE_HEAD_32,
+		HDR_FREE_HEAD_64,
+		HDR_FREE_HEAD_LARGE,
+		HDR_FREE_HEAD_HUGE,
+	] {
+		let mut cur = rd32(mem, head).unwrap_or(0) as usize;
+		for _ in 0..8192 {
+			if cur < 8 {
+				break;
+			}
+			let Some(w) = rd32(mem, cur - 8) else { break };
+			sum += (w & !BLK_FLAG_MASK) as usize;
+			cur = rd32(mem, cur).unwrap_or(0) as usize;
+		}
+	}
+	sum
+}
+
 /// Stop-the-world mark-sweep of the heap in `mem`. `extra_roots` are host-held NaN-boxed
 /// values (`HostState.globals`, `gc_roots`, ...). On `Err` (malformed heap) nothing was
 /// modified.
@@ -714,6 +738,7 @@ mod tests {
 			"async_gc.js",
 		)
 		.unwrap();
+		let mut ends = Vec::new();
 		for round in 0..60 {
 			s.call_global_coro("turn", &format!("[{round}]"));
 			for _ in 0..200 {
@@ -724,9 +749,30 @@ mod tests {
 			}
 			assert_eq!(s.scheduler.active_count(), 0, "round {round} settled");
 			s.drain_promises();
+			ends.push(rd32(&s.host.mem_backing, HDR_HEAP_PTR).unwrap() as usize);
+		}
+		// The heap end plateaus: collections fill the holes below it before it moves, so the
+		// last two thirds of the rounds do not end above the first third by more than a step.
+		let early = *ends[..20].iter().max().unwrap();
+		let late = *ends[20..].iter().max().unwrap();
+		if !s.gc.stress {
+			assert!(late <= early + 64 * 1024, "heap_end kept ratcheting: {ends:?}");
 		}
 		assert!(s.gc_runs() > 0, "no collection ran after coroutines settled");
 		validate_heap(&s.host.mem_backing).unwrap();
+		// One more turn with the policy off, so the explicit collection below has garbage
+		// to reclaim even when a policy collection ran just before it.
+		let policy = s.gc.enabled;
+		s.gc.enabled = false;
+		s.call_global_coro("turn", "[999]");
+		for _ in 0..200 {
+			s.step_coros();
+			if s.scheduler.active_count() == 0 {
+				break;
+			}
+		}
+		s.drain_promises();
+		s.gc.enabled = policy;
 		let st = s.gc_collect().unwrap();
 		// Everything the settled turns allocated is garbage: the survivors are the few
 		// objects `keep` holds, so live bytes stay tiny while GC reclaims the rest.

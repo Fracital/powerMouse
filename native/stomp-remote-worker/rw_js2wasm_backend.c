@@ -1191,6 +1191,7 @@ struct rw_session {
 	pending_fetch *pf_tail;
 	size_t pf_count;
 	_Atomic int inflight_fetches;
+	_Atomic int refcount;
 	active_stream *streams;
 	size_t stream_count;
 
@@ -1654,8 +1655,10 @@ static void *watchdog_thread_fn(void *arg) {
 				    atomic_load(&s->active_timer_deadline_ms) > 0) {
 					char msg[256];
 					snprintf(msg, sizeof(msg),
-					         "[rw-watchdog] aborting runaway timer id=%lld after %lldms",
-					         (long long)tid, (long long)(now - started));
+					         "[rw-watchdog] aborting runaway %s id=%lld after %lldms",
+					         tid < 0 ? "fetch" : "timer",
+					         (long long)(tid < 0 ? -tid : tid),
+					         (long long)(now - started));
 					sess_log(s, 3, msg);
 					Js2wasmSession *js = atomic_load(&s->js_sess);
 					if (js) js2wasm_session_terminate(js);
@@ -2084,6 +2087,12 @@ typedef struct fetch_worker_arg {
 	pending_fetch *pf;
 } fetch_worker_arg;
 
+static inline void rw_session_retain(rw_session *sess) {
+	if (sess) atomic_fetch_add_explicit(&sess->refcount, 1, memory_order_relaxed);
+}
+
+static void rw_session_release(rw_session *sess);
+
 static void *fetch_worker_thread(void *arg) {
 	fetch_worker_arg *fa = (fetch_worker_arg *)arg;
 	rw_session *sess = fa->sess;
@@ -2102,13 +2111,17 @@ static void *fetch_worker_thread(void *arg) {
 		                  req_hdrs, req_hdr_count, cur->body, cur->body_len, &res);
 		free_fetch_headers(req_hdrs, req_hdr_count);
 
-		rw_task *t = (rw_task *)calloc(1, sizeof(*t));
-		if (t) {
-			t->kind = TASK_FETCH_DONE;
-			t->req_id = cur->req_id;
-			t->fetch_rc = rc;
-			t->fetch_res = res;
-			sess_enqueue(sess, t);
+		if (!atomic_load(&sess->stop)) {
+			rw_task *t = (rw_task *)calloc(1, sizeof(*t));
+			if (t) {
+				t->kind = TASK_FETCH_DONE;
+				t->req_id = cur->req_id;
+				t->fetch_rc = rc;
+				t->fetch_res = res;
+				sess_enqueue(sess, t);
+			} else {
+				rw_fetch_result_free(&res);
+			}
 		} else {
 			rw_fetch_result_free(&res);
 		}
@@ -2116,8 +2129,9 @@ static void *fetch_worker_thread(void *arg) {
 
 		pthread_mutex_lock(&sess->fetch_mu);
 		if (atomic_load(&sess->stop) || !sess->pf_head) {
-			atomic_fetch_sub(&sess->inflight_fetches, 1);
 			pthread_mutex_unlock(&sess->fetch_mu);
+			atomic_fetch_sub(&sess->inflight_fetches, 1);
+			rw_session_release(sess);
 			return NULL;
 		}
 		cur = sess->pf_head;
@@ -2185,11 +2199,13 @@ static bool enqueue_async_fetch(rw_session *sess,
 		return true;
 	}
 	atomic_fetch_add(&sess->inflight_fetches, 1);
+	rw_session_retain(sess);
 	pthread_mutex_unlock(&sess->fetch_mu);
 
 	fetch_worker_arg *fa = (fetch_worker_arg *)malloc(sizeof(*fa));
 	if (!fa) {
 		atomic_fetch_sub(&sess->inflight_fetches, 1);
+		rw_session_release(sess);
 		pending_fetch_free(pf);
 		return false;
 	}
@@ -2203,6 +2219,7 @@ static bool enqueue_async_fetch(rw_session *sess,
 	if (pthread_create(&th, &attr, fetch_worker_thread, fa) != 0) {
 		pthread_attr_destroy(&attr);
 		atomic_fetch_sub(&sess->inflight_fetches, 1);
+		rw_session_release(sess);
 		free(fa);
 		pending_fetch_free(pf);
 		return false;
@@ -2312,12 +2329,13 @@ static void *stream_worker_thread(void *arg) {
 		}
 		pp = &(*pp)->next;
 	}
-	atomic_fetch_sub(&sess->inflight_fetches, 1);
 	pthread_mutex_unlock(&sess->fetch_mu);
+	atomic_fetch_sub(&sess->inflight_fetches, 1);
 
 	pending_fetch_free(pf);
 	free(slot);
 	free(sa);
+	rw_session_release(sess);
 	return NULL;
 }
 
@@ -2353,6 +2371,7 @@ static bool enqueue_stream_fetch(rw_session *sess,
 	sess->streams = slot;
 	sess->stream_count++;
 	atomic_fetch_add(&sess->inflight_fetches, 1);
+	rw_session_retain(sess);
 	pthread_mutex_unlock(&sess->fetch_mu);
 
 	pf->req_id = req_id;
@@ -2383,8 +2402,9 @@ static bool enqueue_stream_fetch(rw_session *sess,
 			}
 			pp = &(*pp)->next;
 		}
-		atomic_fetch_sub(&sess->inflight_fetches, 1);
 		pthread_mutex_unlock(&sess->fetch_mu);
+		atomic_fetch_sub(&sess->inflight_fetches, 1);
+		rw_session_release(sess);
 		pending_fetch_free(pf);
 		free(slot);
 		free(sa);
@@ -5160,8 +5180,13 @@ static int rw_native_compartment_lower(const char *src,
 	return 0;
 }
 
+static int g_rw_init_refs = 0; /* guarded by g_warm_mu */
+
 int rw_init(void) {
 	rw_webapi_set_compartment_lowerer(rw_native_compartment_lower);
+	pthread_mutex_lock(&g_warm_mu);
+	g_rw_init_refs++;
+	pthread_mutex_unlock(&g_warm_mu);
 	bool expected = false;
 	if (atomic_compare_exchange_strong(&g_warm_started, &expected, true)) {
 		const char *skip = getenv("STOMP_RW_NO_PREWARM");
@@ -5177,6 +5202,14 @@ int rw_init(void) {
 }
 
 void rw_shutdown(void) {
+	/* Only the last module instance tears the shared warm session and
+	 * watchdog down: on SIGHUP the new instance inits before the old one is
+	 * destroyed. */
+	pthread_mutex_lock(&g_warm_mu);
+	if (g_rw_init_refs > 0) g_rw_init_refs--;
+	int last = g_rw_init_refs == 0;
+	pthread_mutex_unlock(&g_warm_mu);
+	if (!last) return;
 	Js2wasmSession *ws = atomic_load(&g_warm_sess);
 	if (ws) js2wasm_session_terminate(ws);
 	watchdog_shutdown();
@@ -5190,6 +5223,33 @@ void rw_shutdown(void) {
 	}
 	pthread_mutex_unlock(&g_warm_mu);
 	if (join) pthread_join(th, NULL);
+}
+
+static void rw_session_release(rw_session *sess) {
+	if (!sess) return;
+	if (atomic_fetch_sub_explicit(&sess->refcount, 1, memory_order_acq_rel) != 1) return;
+
+	rw_task *t = sess->qhead;
+	sess->qhead = NULL;
+	sess->qtail = NULL;
+	while (t) {
+		rw_task *nx = t->next;
+		task_free(t);
+		t = nx;
+	}
+
+	vdom_nodes_free(sess);
+	free(sess->timers);
+	free(sess->native_dir);
+	free(sess->dist_dir);
+
+	pthread_mutex_destroy(&sess->cb_mu);
+	pthread_mutex_destroy(&sess->mu);
+	pthread_cond_destroy(&sess->cv);
+	pthread_mutex_destroy(&sess->fetch_mu);
+	pthread_mutex_destroy(&sess->vdom_mu);
+	pthread_mutex_destroy(&sess->coro_mu);
+	free(sess);
 }
 
 rw_session *rw_session_create(rw_session_store *store,
@@ -5206,6 +5266,7 @@ rw_session *rw_session_create(rw_session_store *store,
 	sess->render_target_fps = 30;
 	sess->render_target_bitrate = 2000000;
 	atomic_init(&sess->wire_seq, 1);
+	atomic_init(&sess->refcount, 1);
 	sess->native_dir = resolve_native_dir();
 	sess->dist_dir = resolve_dist_dir(sess->native_dir);
 
@@ -5223,6 +5284,25 @@ rw_session *rw_session_create(rw_session_store *store,
 	return sess;
 }
 
+/* Thread-safe: stops a running session without destroying it. The owner
+ * still calls rw_session_destroy afterwards. */
+void rw_session_abort(rw_session *sess) {
+	if (!sess) return;
+	atomic_store(&sess->stop, true);
+	pthread_mutex_lock(&sess->fetch_mu);
+	for (active_stream *cur = sess->streams; cur; cur = cur->next) {
+		cur->abort_flag = 1;
+	}
+	pthread_mutex_unlock(&sess->fetch_mu);
+	pthread_mutex_lock(&sess->coro_mu);
+	Js2wasmSession *js = atomic_load(&sess->js_sess);
+	if (js) js2wasm_session_terminate(js);
+	pthread_mutex_unlock(&sess->coro_mu);
+	pthread_mutex_lock(&sess->mu);
+	pthread_cond_broadcast(&sess->cv);
+	pthread_mutex_unlock(&sess->mu);
+}
+
 void rw_session_destroy(rw_session *sess) {
 	if (!sess) return;
 	pthread_mutex_lock(&sess->cb_mu);
@@ -5232,6 +5312,7 @@ void rw_session_destroy(rw_session *sess) {
 	pthread_mutex_unlock(&sess->cb_mu);
 
 	atomic_store(&sess->stop, true);
+	watchdog_unregister(sess);
 
 	pthread_mutex_lock(&sess->fetch_mu);
 	for (active_stream *cur = sess->streams; cur; cur = cur->next) {
@@ -5264,18 +5345,7 @@ void rw_session_destroy(rw_session *sess) {
 		nanosleep(&ts, NULL);
 	}
 
-	vdom_nodes_free(sess);
-	free(sess->timers);
-	free(sess->native_dir);
-	free(sess->dist_dir);
-
-	pthread_mutex_destroy(&sess->cb_mu);
-	pthread_mutex_destroy(&sess->mu);
-	pthread_cond_destroy(&sess->cv);
-	pthread_mutex_destroy(&sess->fetch_mu);
-	pthread_mutex_destroy(&sess->vdom_mu);
-	pthread_mutex_destroy(&sess->coro_mu);
-	free(sess);
+	rw_session_release(sess);
 }
 
 void rw_session_set_callbacks(rw_session *sess,
