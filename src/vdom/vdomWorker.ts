@@ -3336,6 +3336,278 @@ function transformEsmToAsyncBody(
 	return chunks.join('');
 }
 
+/**
+ * Rewrites dynamic `import(...)` expressions in classic scripts to invoke
+ * `importCallee(...)`, leaving strings, comments, regexes, template literal text,
+ * `import.meta`, member accesses (`obj.import(...)`), and method definitions
+ * untouched.
+ */
+function rewriteClassicDynamicImports(
+	code: string,
+	importCallee: string,
+): string {
+	const firstImport = code.indexOf('import');
+	if (firstImport === -1) {
+		return code;
+	}
+	const lastImport = code.lastIndexOf('import');
+	const len = code.length;
+	const view = buildChunkedSource(code);
+	const chunkCount = view.chunks.length;
+	const chunks: string[] = [];
+	let flushStart = 0;
+	let i = 0;
+	let braceDepth = 0;
+	const templateBraceStack: number[] = [];
+	let winChunkIdx = -1;
+	let winStart = -1;
+	let winStr = '';
+	let winEnd = 0;
+	let nextSlash = -1;
+	let nextDQuote = -1;
+	let nextSQuote = -1;
+	let nextTick = -1;
+	let nextLBrace = -1;
+	let nextRBrace = -1;
+	let winImport = -1;
+
+	const loadChunk = (ci: number): void => {
+		winChunkIdx = ci;
+		winStart = view.starts[ci];
+		winStr = view.chunks[ci];
+		winEnd = winStart + winStr.length;
+		nextSlash = winStr.indexOf('/');
+		nextDQuote = winStr.indexOf('"');
+		nextSQuote = winStr.indexOf("'");
+		nextTick = winStr.indexOf('`');
+		nextLBrace = winStr.indexOf('{');
+		nextRBrace = winStr.indexOf('}');
+		winImport = winStr.indexOf('import');
+	};
+
+	const emitReplacement = (
+		replaceStart: number,
+		replacement: string,
+		nextIndex: number,
+	): void => {
+		if (replaceStart > flushStart) {
+			viewAppendSlice(chunks, view, flushStart, replaceStart, winChunkIdx);
+		}
+		if (replacement.length > 0) {
+			chunks.push(replacement);
+		}
+		flushStart = nextIndex;
+	};
+
+	while (i <= lastImport) {
+		if (winChunkIdx === -1 || i < winStart || i >= winEnd) {
+			loadChunk(chunkIndexAt(view, i, winChunkIdx));
+		}
+		const rel = i - winStart;
+		if (nextSlash !== -1 && rel > nextSlash) {
+			nextSlash = winStr.indexOf('/', rel);
+		}
+		if (nextDQuote !== -1 && rel > nextDQuote) {
+			nextDQuote = winStr.indexOf('"', rel);
+		}
+		if (nextSQuote !== -1 && rel > nextSQuote) {
+			nextSQuote = winStr.indexOf("'", rel);
+		}
+		if (nextTick !== -1 && rel > nextTick) {
+			nextTick = winStr.indexOf('`', rel);
+		}
+		if (nextLBrace !== -1 && rel > nextLBrace) {
+			nextLBrace = winStr.indexOf('{', rel);
+		}
+		if (nextRBrace !== -1 && rel > nextRBrace) {
+			nextRBrace = winStr.indexOf('}', rel);
+		}
+		if (winImport !== -1 && rel > winImport) {
+			winImport = winStr.indexOf('import', rel);
+		}
+
+		let nextRel = winStr.length;
+		if (winImport !== -1 && winImport < nextRel) nextRel = winImport;
+		if (nextSlash !== -1 && nextSlash < nextRel) nextRel = nextSlash;
+		if (nextDQuote !== -1 && nextDQuote < nextRel) nextRel = nextDQuote;
+		if (nextSQuote !== -1 && nextSQuote < nextRel) nextRel = nextSQuote;
+		if (nextTick !== -1 && nextTick < nextRel) nextRel = nextTick;
+		if (nextLBrace !== -1 && nextLBrace < nextRel) nextRel = nextLBrace;
+		if (nextRBrace !== -1 && nextRBrace < nextRel) nextRel = nextRBrace;
+
+		if (nextRel >= winStr.length) {
+			if (winChunkIdx + 1 >= chunkCount) break;
+			// Handle rare `import` straddling a chunk boundary.
+			const nextChunk = view.chunks[winChunkIdx + 1];
+			if (
+				winStr.length > 0 &&
+				nextChunk.length > 0 &&
+				isIdentPartCode(winStr.charCodeAt(winStr.length - 1)) &&
+				isIdentPartCode(nextChunk.charCodeAt(0))
+			) {
+				const bStart = Math.max(winStart, winEnd - 5);
+				const bEnd = Math.min(len, winEnd + 5);
+				const bridge = viewSlice(view, bStart, bEnd, winChunkIdx);
+				const bi = bridge.indexOf('import');
+				if (bi !== -1 && bStart + bi >= i && bStart + bi < winEnd) {
+					const wordStart = bStart + bi;
+					i = wordStart + 6;
+					if (!(
+						(wordStart > 0 &&
+							isIdentPartCode(
+								viewCharCodeAt(view, wordStart - 1, winChunkIdx),
+							)) ||
+						(i < len && isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
+					)) {
+						const prevIdx = viewPrevNonWsIndexBefore(
+							view,
+							wordStart,
+							winChunkIdx,
+						);
+						const prevNonWsCode =
+							prevIdx >= 0 ? viewCharCodeAt(view, prevIdx, winChunkIdx) : 0;
+						if (prevNonWsCode !== 46 /* '.' */) {
+							const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+							if (
+								viewCharCodeAt(view, afterWs, winChunkIdx) === 40 /* '(' */ &&
+								!viewIsMethodDefinitionParen(view, afterWs, winChunkIdx)
+							) {
+								emitReplacement(wordStart, importCallee, i);
+							}
+						}
+					}
+					continue;
+				}
+			}
+			i = winEnd;
+			continue;
+		}
+
+		i = winStart + nextRel;
+		const c = winStr.charCodeAt(nextRel);
+
+		// Skip line / block comments and regex literals.
+		if (c === 47 /* '/' */) {
+			const c1 =
+				nextRel + 1 < winStr.length
+					? winStr.charCodeAt(nextRel + 1)
+					: i + 1 < len
+						? viewCharCodeAt(view, i + 1, winChunkIdx)
+						: 0;
+			if (c1 === 47 /* '/' */) {
+				const nlRel = winStr.indexOf('\n', nextRel + 2);
+				if (nlRel !== -1) {
+					i = winStart + nlRel + 1;
+				} else {
+					const nl = viewIndexOf(view, '\n', winEnd, winChunkIdx);
+					i = nl === -1 ? len : nl + 1;
+				}
+				continue;
+			}
+			if (c1 === 42 /* '*' */) {
+				const endRel = winStr.indexOf('*/', nextRel + 2);
+				if (endRel !== -1) {
+					i = winStart + endRel + 2;
+				} else {
+					const end = viewIndexOf(
+						view,
+						'*/',
+						winEnd > i + 2 ? winEnd - 1 : i + 2,
+						winChunkIdx,
+					);
+					i = end === -1 ? len : end + 2;
+				}
+				continue;
+			}
+			if (viewCanSlashStartRegexAt(view, i, winChunkIdx)) {
+				const reEnd = viewReadRegexLiteralEnd(view, i, winChunkIdx);
+				if (reEnd !== -1) {
+					i = reEnd;
+					continue;
+				}
+			}
+			i++;
+			continue;
+		}
+		// Skip single/double quoted strings.
+		if (c === 39 /* "'" */ || c === 34 /* '"' */) {
+			const endRel = readStringLiteralEndInWindow(winStr, nextRel);
+			i =
+				endRel !== -1
+					? winStart + endRel
+					: viewReadStringLiteralEnd(view, i, winChunkIdx);
+			continue;
+		}
+		// Skip template literal text while still rewriting dynamic import() inside ${...}.
+		if (c === 96 /* '`' */) {
+			const seg = viewScanTemplateLiteralSegment(view, i + 1, winChunkIdx);
+			i = seg.end;
+			if (seg.enteredExpr) {
+				braceDepth++;
+				templateBraceStack.push(braceDepth);
+			}
+			continue;
+		}
+
+		if (c === 123 /* '{' */) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (c === 125 /* '}' */) {
+			if (
+				templateBraceStack.length > 0 &&
+				templateBraceStack[templateBraceStack.length - 1] === braceDepth
+			) {
+				templateBraceStack.pop();
+				braceDepth--;
+				const seg = viewScanTemplateLiteralSegment(view, i + 1, winChunkIdx);
+				i = seg.end;
+				if (seg.enteredExpr) {
+					braceDepth++;
+					templateBraceStack.push(braceDepth);
+				}
+				continue;
+			}
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			continue;
+		}
+
+		// Keyword match (`import`): verify full JS identifier boundaries, not a
+		// member property access (`obj.import`), and followed by `(` (not a
+		// method definition).
+		const wordStart = i;
+		i += 6;
+		if (
+			(wordStart > 0 &&
+				isIdentPartCode(viewCharCodeAt(view, wordStart - 1, winChunkIdx))) ||
+			(i < len && isIdentPartCode(viewCharCodeAt(view, i, winChunkIdx)))
+		) {
+			continue;
+		}
+		const prevIdx = viewPrevNonWsIndexBefore(view, wordStart, winChunkIdx);
+		const prevNonWsCode =
+			prevIdx >= 0 ? viewCharCodeAt(view, prevIdx, winChunkIdx) : 0;
+		if (prevNonWsCode === 46 /* '.' */) {
+			continue;
+		}
+		const afterWs = viewSkipWsAndComments(view, i, winChunkIdx);
+		if (
+			viewCharCodeAt(view, afterWs, winChunkIdx) === 40 /* '(' */ &&
+			!viewIsMethodDefinitionParen(view, afterWs, winChunkIdx)
+		) {
+			emitReplacement(wordStart, importCallee, i);
+		}
+	}
+
+	if (chunks.length === 0) return code;
+	if (flushStart < len) {
+		viewAppendSlice(chunks, view, flushStart, len, winChunkIdx);
+	}
+	return chunks.join('');
+}
+
 function hasTopLevelEsmSyntax(code: string): boolean {
 	const firstImport = code.indexOf('import');
 	const firstExport = code.indexOf('export');
@@ -7900,6 +8172,22 @@ export class VdomWorkerRuntime {
 		});
 
 		this.realm.installGlobals((g) => {
+			const realmGeneration = this.loadGeneration;
+			Object.defineProperty(g, '__stompDynImport__', {
+				value: (referrerUrl: string) => (spec: unknown) =>
+					this.loadAndEvaluateModule(
+						String(spec),
+						referrerUrl ||
+							(this.doc?.baseURI && this.doc.baseURI !== 'about:blank'
+								? this.doc.baseURI
+								: this.url),
+						realmGeneration,
+						new Set<string>(),
+					),
+				writable: true,
+				configurable: true,
+				enumerable: false,
+			});
 			this.windowObject = this.domBridge?.windowProxy ?? g;
 			if (typeof g.dispatchEvent === 'function') {
 				const dispatchTarget = this.windowObject ?? g;
@@ -10811,7 +11099,18 @@ export class VdomWorkerRuntime {
 				return;
 			}
 		}
-		let execCode = code;
+		const docBaseUrl =
+			this.doc.baseURI && this.doc.baseURI !== 'about:blank'
+				? this.doc.baseURI
+				: this.url;
+		const scriptBaseUrl = srcAttr ? filename : docBaseUrl;
+		const classicCode = code.includes('import')
+			? rewriteClassicDynamicImports(
+					code,
+					`globalThis.__stompDynImport__(${JSON.stringify(scriptBaseUrl)})`,
+				)
+			: code;
+		let execCode = classicCode;
 		let usedLiftedCode = false;
 		if (this.ssrSuspendMode) {
 			try {
@@ -10819,14 +11118,14 @@ export class VdomWorkerRuntime {
 					this.realm.globalThis as Record<string, unknown>,
 					(c) => this.realm?.evaluate(`${c}\n;undefined;`),
 				);
-				const lifted = liftScopesForSuspend(code, scriptKey);
+				const lifted = liftScopesForSuspend(classicCode, scriptKey);
 				if (lifted.lifted) {
 					execCode = lifted.code;
 					usedLiftedCode = true;
 				}
 			} catch {
 				// Fall back to original source when js2wasm.wasm is unavailable.
-				execCode = code;
+				execCode = classicCode;
 			}
 		}
 		if (!this.initialLayoutSynced) {
@@ -10851,7 +11150,7 @@ export class VdomWorkerRuntime {
 					/SyntaxError|Unexpected/i.test(message))
 			) {
 				try {
-					this.realm.evaluate(`${code}\n;undefined;`);
+					this.realm.evaluate(`${classicCode}\n;undefined;`);
 					this.executedScriptKeys.add(scriptKey);
 				} catch (retryErr) {
 					const retryMessage =
