@@ -2559,6 +2559,24 @@ export class VirtualText extends VirtualNode {
 		return findAssignedSlotForSlottable(sr, this);
 	}
 
+	get previousElementSibling(): VirtualElement | null {
+		let cur = this._prevSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._prevSibling;
+		}
+		return null;
+	}
+
+	get nextElementSibling(): VirtualElement | null {
+		let cur = this._nextSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._nextSibling;
+		}
+		return null;
+	}
+
 	/** @internal */
 	override _getTextContent(): string {
 		return this._data;
@@ -2628,6 +2646,24 @@ export class VirtualComment extends VirtualNode {
 				oldValue: old,
 			});
 		}
+	}
+
+	get previousElementSibling(): VirtualElement | null {
+		let cur = this._prevSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._prevSibling;
+		}
+		return null;
+	}
+
+	get nextElementSibling(): VirtualElement | null {
+		let cur = this._nextSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._nextSibling;
+		}
+		return null;
 	}
 
 	/** @internal */
