@@ -849,4 +849,60 @@ mod tests {
 		off.eval("globalThis.x = {a: 1};", "off.js").unwrap();
 		assert_eq!(off.gc_runs(), 0);
 	}
+
+	#[test]
+	fn symbol_key_map_does_not_corrupt_symbol_prototype_heap_block() {
+		// Order 1: initialize Symbol.prototype first, then insert >16 Symbol keys
+		// (triggers fn_map_rehash on BUILTIN_SLOT_SYMBOL_KEY_MAP, which previously
+		// collided with PROTO_SLOT_SYMBOL=58 and overwrote Symbol.prototype's 48B footer).
+		let mut s1 = session();
+		let rc1 = s1
+			.eval(
+				r#"
+				const sp = Symbol.prototype;
+				const o = {};
+				const syms = [];
+				for (let i = 0; i < 32; i++) {
+					const k = Symbol("k" + i);
+					syms.push(k);
+					o[k] = i;
+				}
+				const protoOk = Object.getPrototypeOf(syms[0]) === sp;
+				const descOk = typeof sp.toString === "function" && o[syms[31]] === 31;
+				console.log(protoOk + "|" + descOk);
+				"#,
+				"sym_proto_first.js",
+			)
+			.unwrap();
+		assert_eq!(rc1, 0, "error: {:?}", s1.take_error());
+		assert_eq!(s1.take_logs(), vec!["true|true"]);
+		validate_heap(&s1.host.mem_backing).unwrap();
+		s1.gc_collect().unwrap();
+
+		// Order 2: insert >16 Symbol keys first, then access Symbol.prototype properties
+		// (previously fn_obj_find_slot read HEAP_TAG_MAP's entries pointer as ht_ptr and trapped OOB).
+		let mut s2 = session();
+		let rc2 = s2
+			.eval(
+				r#"
+				const o = {};
+				const syms = [];
+				for (let i = 0; i < 32; i++) {
+					const k = Symbol("m" + i);
+					syms.push(k);
+					o[k] = i * 2;
+				}
+				const sp = Symbol.prototype;
+				sp.customProp = "ok";
+				const ok = syms[0].customProp === "ok" && o[syms[31]] === 62;
+				console.log(String(ok));
+				"#,
+				"sym_keys_first.js",
+			)
+			.unwrap();
+		assert_eq!(rc2, 0, "error: {:?}", s2.take_error());
+		assert_eq!(s2.take_logs(), vec!["true"]);
+		validate_heap(&s2.host.mem_backing).unwrap();
+		s2.gc_collect().unwrap();
+	}
 }

@@ -86,7 +86,13 @@ const BUILTIN_SLOT_SYMBOL_CTOR: i32 = 54;
 const BUILTIN_SLOT_SYMBOL_COUNTER: i32 = 55;
 const BUILTIN_SLOT_SYMBOL_REG_MAP: i32 = 56;
 const BUILTIN_SLOT_SYMBOL_REV_MAP: i32 = 57;
-const BUILTIN_SLOT_SYMBOL_KEY_MAP: i32 = 58;
+// Slot 58 is compiler::PROTO_SLOT_SYMBOL; keep BUILTIN_SLOT_SYMBOL_KEY_MAP distinct
+// so fn_map_set / fn_map_rehash never overwrite Symbol.prototype's 48B object block.
+const BUILTIN_SLOT_SYMBOL_KEY_MAP: i32 = 59;
+const _: () = assert!(
+	BUILTIN_SLOT_SYMBOL_KEY_MAP != crate::compiler::PROTO_SLOT_SYMBOL
+		&& BUILTIN_SLOT_SYMBOL_KEY_MAP < 64
+);
 
 // IMP_GLOBAL_CALL index matching compiler.rs:254
 const IMP_GLOBAL_CALL_IDX: u32 = 10;
