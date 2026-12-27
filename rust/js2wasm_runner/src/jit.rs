@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use crate::runtime::{
 	HostState, JsError, MAX_JIT_CALL_DEPTH, OFF_CALL_DEPTH, OFF_MEM_LEN, OFF_MEM_PAGES,
 	OFF_MEM_PTR, OFF_TABLE_LEN, OFF_TABLE_PTR, OFF_TRAPPED, TRAP_STACK_OVERFLOW, TRAP_TERMINATED,
-	VmContext, host_global_call, host_global_get, host_global_set, host_log, host_throw_error,
+	VmContext, host_ext_ab_copy_to_js, host_ext_ab_read, host_ext_ab_write, host_global_call,
+	host_global_get, host_global_set, host_log, host_throw_error,
 	host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el, host_vdom_get_attr,
 	host_vdom_get_by_id, host_vdom_get_text, host_vdom_set_attr, host_vdom_set_text,
 	rt_interp_closure, rt_lazy_compile, rt_memory_grow, rt_note_trap_frame, rt_trap, rt_trap_oob,
@@ -208,6 +209,9 @@ fn register_common_symbols(builder: &mut JITBuilder) {
 	builder.symbol("env::global_call", host_global_call as *const u8);
 	builder.symbol("env::throw_error", host_throw_error as *const u8);
 	builder.symbol("env::log", host_log as *const u8);
+	builder.symbol("env::ext_ab_read", host_ext_ab_read as *const u8);
+	builder.symbol("env::ext_ab_write", host_ext_ab_write as *const u8);
+	builder.symbol("env::ext_ab_copy_to_js", host_ext_ab_copy_to_js as *const u8);
 }
 
 fn declare_rt_helpers(

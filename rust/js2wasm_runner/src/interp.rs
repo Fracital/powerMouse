@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 
 use crate::jit::LazyModule;
 use crate::runtime::{
-	JsError, VmContext, host_global_call, host_global_get, host_global_set, host_log,
+	JsError, VmContext, host_ext_ab_copy_to_js, host_ext_ab_read, host_ext_ab_write,
+	host_global_call, host_global_get, host_global_set, host_log,
 	host_throw_error, host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el,
 	host_vdom_get_attr, host_vdom_get_by_id, host_vdom_get_text, host_vdom_set_attr,
 	host_vdom_set_text, rt_memory_grow, rt_note_trap_frame, rt_trap,
@@ -426,6 +427,40 @@ unsafe fn call_env_import(
 		"vdom_add_listener" => {
 			unsafe {
 				host_vdom_add_listener(
+					vmctx,
+					args[0].as_i32(),
+					args[1].as_i32(),
+					args[2].as_i32(),
+					args[3].as_i32(),
+				)
+			};
+			None
+		}
+		"ext_ab_read" => Some(Val::I64(unsafe {
+			host_ext_ab_read(
+				vmctx,
+				args[0].as_i32(),
+				args[1].as_i32(),
+				args[2].as_i32(),
+				args[3].as_i32(),
+			)
+		})),
+		"ext_ab_write" => {
+			unsafe {
+				host_ext_ab_write(
+					vmctx,
+					args[0].as_i32(),
+					args[1].as_i32(),
+					args[2].as_i32(),
+					args[3].as_i32(),
+					args[4].as_i64(),
+				)
+			};
+			None
+		}
+		"ext_ab_copy_to_js" => {
+			unsafe {
+				host_ext_ab_copy_to_js(
 					vmctx,
 					args[0].as_i32(),
 					args[1].as_i32(),

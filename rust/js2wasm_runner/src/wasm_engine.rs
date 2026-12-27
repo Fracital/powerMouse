@@ -623,8 +623,11 @@ pub struct WasmRuntime {
 	module_cache: BoundedLru<Module>,
 	instances: Vec<Instance>,
 	memories: Vec<Memory>,
-	/// Maps 1-based `mem_id` -> `(js_arraybuf_addr, byte_len)` in `js2wasm` linear
-	/// memory so `new Uint8Array(mem.buffer)` stays synchronized across Wasm calls.
+	/// Cached `(data_ptr, byte_len)` for each 1-based `mem_id` (index `mem_id - 1`),
+	/// refreshed in O(1) via `mem.data_ptr(&store)` / `mem.data_size(&store)` so JS
+	/// `TypedArray`/`DataView` reads and writes operate directly on Wasmtime linear memory.
+	ext_mem_views: Vec<(*mut u8, usize)>,
+	/// Maps 1-based `mem_id` -> `(js_arraybuf_addr, byte_len)` for detaching old headers on grow.
 	memory_buffers: HashMap<usize, (usize, usize)>,
 	/// Maps 1-based `inst_id` -> list of 1-based `mem_id`s owned/imported by that instance.
 	instance_memories: HashMap<usize, Vec<usize>>,
@@ -684,6 +687,7 @@ impl WasmRuntime {
 			),
 			instances: Vec::new(),
 			memories: Vec::new(),
+			ext_mem_views: Vec::new(),
 			memory_buffers: HashMap::new(),
 			instance_memories: HashMap::new(),
 			tables: Vec::new(),
@@ -963,21 +967,35 @@ impl WasmRuntime {
 		Ok(lines.join("\n"))
 	}
 
+	/// Return the cached `(data_ptr, byte_len)` view for 1-based `mem_id`.
+	#[inline]
+	pub(crate) fn ext_mem_view(&self, mem_id: usize) -> Option<(*mut u8, usize)> {
+		self.ext_mem_views.get(mem_id.checked_sub(1)?).copied()
+	}
+
 	/// Allocate a standalone `WebAssembly.Memory` subject to this session's `StoreLimits`.
 	pub fn memory_new(&mut self, initial: u32, maximum: Option<u32>) -> Result<usize, String> {
 		let ty = MemoryType::new(initial, maximum).map_err(|e| format!("{e}"))?;
 		let mem = Memory::new(&mut self.store, ty).map_err(|e| format!("{e}"))?;
+		let ptr = mem.data_ptr(&self.store);
+		let len = mem.data_size(&self.store);
 		self.memories.push(mem);
+		self.ext_mem_views.push((ptr, len));
 		Ok(self.memories.len())
 	}
 
 	/// Grow a `WebAssembly.Memory` by `delta` pages, subject to `StoreLimits`.
 	pub fn memory_grow(&mut self, mem_id: usize, delta: u64) -> Result<u64, String> {
-		let mem = *self
-			.memories
-			.get(mem_id.checked_sub(1).ok_or("invalid memory id")?)
-			.ok_or("invalid memory id")?;
-		mem.grow(&mut self.store, delta).map_err(|e| format!("{e}"))
+		let idx = mem_id.checked_sub(1).ok_or("invalid memory id")?;
+		let mem = *self.memories.get(idx).ok_or("invalid memory id")?;
+		let prev = mem.grow(&mut self.store, delta).map_err(|e| format!("{e}"))?;
+		let ptr = mem.data_ptr(&self.store);
+		let len = mem.data_size(&self.store);
+		if self.ext_mem_views.len() <= idx {
+			self.ext_mem_views.resize(self.memories.len(), (std::ptr::null_mut(), 0));
+		}
+		self.ext_mem_views[idx] = (ptr, len);
+		Ok(prev)
 	}
 
 	/// Allocate a standalone `WebAssembly.Table` (`funcref` or `externref`) subject to `StoreLimits`.
@@ -1210,15 +1228,15 @@ impl WasmRuntime {
 							));
 						}
 						let vmctx = unsafe { (*sess_ptr).vmctx_mut_ptr() };
-						// Sync Wasmtime linear memory -> JS ArrayBuffer shadows before calling into JS,
-						// so host imports reading memory (e.g. wasm-bindgen TextDecoder / Headers / Request)
-						// see up-to-date bytes written during the active Wasm call.
+						// O(1) refresh of cached Wasmtime linear memory pointers/lengths before
+						// entering JS host imports (handles any in-Wasm `memory.grow` without copying).
 						unsafe {
 							let rt = (*sess_ptr).wasm_runtime_mut();
-							sync_wasm_to_js_buffers_with_ctx(
+							refresh_ext_mem_views_with_ctx(
 								vmctx,
 								&rt.memories,
-								&rt.memory_buffers,
+								&mut rt.ext_mem_views,
+								&mut rt.memory_buffers,
 								&rt.instance_memories,
 								next_inst_id,
 								&caller,
@@ -1242,20 +1260,6 @@ impl WasmRuntime {
 							(*sess_ptr)
 								.invoke_global_closure_for_wasm("__wasm_dispatch_import", &args_json)
 						};
-						// Sync JS ArrayBuffer shadows -> Wasmtime linear memory after returning from JS,
-						// so writes to retptr / buffers (e.g. __wbindgen_string_get, getRandomValues)
-						// are immediately visible to the resuming Wasm function.
-						unsafe {
-							let rt = (*sess_ptr).wasm_runtime_mut();
-							sync_js_buffers_to_wasm_with_ctx(
-								vmctx,
-								&rt.memories,
-								&rt.memory_buffers,
-								&rt.instance_memories,
-								next_inst_id,
-								&mut caller,
-							);
-						}
 						let ret_json = call_res.map_err(wasmtime::Error::msg)?;
 						if !results.is_empty() && !result_types.is_empty() {
 							results[0] =
@@ -1364,7 +1368,10 @@ impl WasmRuntime {
 		let mem = inst
 			.get_memory(&mut self.store, name)
 			.ok_or_else(|| format!("memory export '{name}' not found"))?;
+		let ptr = mem.data_ptr(&self.store);
+		let len = mem.data_size(&self.store);
 		self.memories.push(mem);
+		self.ext_mem_views.push((ptr, len));
 		let mem_id = self.memories.len();
 		let entry = self.instance_memories.entry(inst_id).or_default();
 		if !entry.contains(&mem_id) {
@@ -1401,27 +1408,14 @@ impl WasmRuntime {
 		Ok(self.globals.len())
 	}
 
-	/// Sync JS `ArrayBuffer` shadows for `inst_id` into Wasmtime linear memory before a Wasm call.
-	unsafe fn sync_js_buffers_to_wasm(&mut self, vmctx: *mut VmContext, inst_id: usize) {
+	/// O(1) refresh of cached Wasmtime linear memory pointers/lengths after a Wasm call.
+	unsafe fn refresh_ext_mem_views(&mut self, vmctx: *mut VmContext, inst_id: usize) {
 		unsafe {
-			sync_js_buffers_to_wasm_with_ctx(
+			refresh_ext_mem_views_with_ctx(
 				vmctx,
 				&self.memories,
-				&self.memory_buffers,
-				&self.instance_memories,
-				inst_id,
-				&mut self.store,
-			);
-		}
-	}
-
-	/// Sync Wasmtime linear memory for `inst_id` back into JS `ArrayBuffer` shadows after a Wasm call.
-	unsafe fn sync_wasm_to_js_buffers(&mut self, vmctx: *mut VmContext, inst_id: usize) {
-		unsafe {
-			sync_wasm_to_js_buffers_with_ctx(
-				vmctx,
-				&self.memories,
-				&self.memory_buffers,
+				&mut self.ext_mem_views,
+				&mut self.memory_buffers,
 				&self.instance_memories,
 				inst_id,
 				&self.store,
@@ -1429,12 +1423,22 @@ impl WasmRuntime {
 		}
 	}
 
-	/// Allocate (or refresh) a JS `ArrayBuffer` mirroring `mem_id`'s Wasmtime memory.
+	/// Allocate a zero-copy 16-byte external-backed JS `ArrayBuffer` header
+	/// (`[tag=7, byte_len, data_ptr=0, ext_mem_id=mem_id]`) for `mem_id`,
+	/// detaching any previous `ArrayBuffer` header for the same memory.
 	unsafe fn allocate_memory_buffer(&mut self, vmctx: *mut VmContext, mem_id: usize) -> Option<i64> {
-		let mem = *self.memories.get(mem_id.checked_sub(1)?)?;
-		let bytes = mem.data(&self.store);
-		let byte_len = bytes.len();
-		let (tagged_val, ab_addr) = unsafe { alloc_js_arraybuf(vmctx, bytes) }?;
+		let idx = mem_id.checked_sub(1)?;
+		let mem = *self.memories.get(idx)?;
+		if let Some((old_ab_addr, _)) = self.memory_buffers.remove(&mem_id) {
+			unsafe { detach_js_arraybuf(vmctx, old_ab_addr) };
+		}
+		let ptr = mem.data_ptr(&self.store);
+		let byte_len = mem.data_size(&self.store);
+		if self.ext_mem_views.len() <= idx {
+			self.ext_mem_views.resize(self.memories.len(), (std::ptr::null_mut(), 0));
+		}
+		self.ext_mem_views[idx] = (ptr, byte_len);
+		let (tagged_val, ab_addr) = unsafe { alloc_ext_js_arraybuf(vmctx, byte_len, mem_id) }?;
 		self.memory_buffers.insert(mem_id, (ab_addr, byte_len));
 		Some(tagged_val)
 	}
@@ -1485,8 +1489,6 @@ impl WasmRuntime {
 		}
 		self.call_depth += 1;
 
-		unsafe { self.sync_js_buffers_to_wasm(vmctx, inst_id) };
-
 		let call_out: Result<WasmCallResult, wasmtime::Error> = {
 			let mut scope = RootScope::new(&mut self.store);
 			let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
@@ -1519,7 +1521,7 @@ impl WasmRuntime {
 			})
 		};
 
-		unsafe { self.sync_wasm_to_js_buffers(vmctx, inst_id) };
+		unsafe { self.refresh_ext_mem_views(vmctx, inst_id) };
 		self.call_depth -= 1;
 
 		match call_out {
@@ -1706,7 +1708,12 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 			let mem_id = f64::from_bits(arg0 as u64) as usize;
 			let delta = f64::from_bits(arg1 as u64) as u64;
 			match rt.memory_grow(mem_id, delta) {
-				Ok(prev) => Some(f64::to_bits(prev as f64) as i64),
+				Ok(prev) => {
+					if let Some((old_ab_addr, _)) = rt.memory_buffers.remove(&mem_id) {
+						unsafe { detach_js_arraybuf(vmctx, old_ab_addr) };
+					}
+					Some(f64::to_bits(prev as f64) as i64)
+				}
 				Err(e) => {
 					rt.set_last_error("RangeError", &e);
 					Some(f64::to_bits(-1.0) as i64)
@@ -2055,110 +2062,88 @@ pub enum WasmCallResult {
 	MultiJson(String),
 }
 
-unsafe fn copy_wasm_mem_to_js(
-	ctx: &mut VmContext,
-	memories: &[Memory],
-	mem_id: usize,
-	ab_addr: usize,
-	ab_len: usize,
-	store: impl AsContext,
-) {
-	let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
-		return;
-	};
-	let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
-		return;
-	};
-	if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-		let wasm_slice = mem.data(&store);
-		let n = ab_len.min(wasm_slice.len());
-		let js_slice = unsafe { std::slice::from_raw_parts_mut(ctx.mem_ptr.add(data_ptr), n) };
-		js_slice.copy_from_slice(&wasm_slice[..n]);
-	}
-}
-
-unsafe fn copy_js_mem_to_wasm(
-	ctx: &VmContext,
-	memories: &[Memory],
-	mem_id: usize,
-	ab_addr: usize,
-	ab_len: usize,
-	mut store: impl AsContextMut,
-) {
-	let Some(&mem) = memories.get(mem_id.saturating_sub(1)) else {
-		return;
-	};
-	let Some(data_ptr) = (unsafe { read_ab_data_ptr(ctx, ab_addr) }) else {
-		return;
-	};
-	if data_ptr.checked_add(ab_len).is_some_and(|e| e <= ctx.mem_len) {
-		let js_slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(data_ptr), ab_len) };
-		let wasm_slice = mem.data_mut(&mut store);
-		let n = js_slice.len().min(wasm_slice.len());
-		wasm_slice[..n].copy_from_slice(&js_slice[..n]);
-	}
-}
-
-unsafe fn sync_wasm_to_js_buffers_with_ctx(
+/// O(1) refresh of cached `(data_ptr, byte_len)` views for Wasmtime memories.
+/// Detaches any existing JS `ArrayBuffer` header whose `byte_len` changed due to an
+/// in-Wasm `memory.grow`.
+unsafe fn refresh_ext_mem_views_with_ctx(
 	vmctx: *mut VmContext,
 	memories: &[Memory],
-	memory_buffers: &HashMap<usize, (usize, usize)>,
+	ext_mem_views: &mut Vec<(*mut u8, usize)>,
+	memory_buffers: &mut HashMap<usize, (usize, usize)>,
 	instance_memories: &HashMap<usize, Vec<usize>>,
 	inst_id: usize,
 	store: impl AsContext,
 ) {
-	if vmctx.is_null() {
-		return;
+	if ext_mem_views.len() < memories.len() {
+		ext_mem_views.resize(memories.len(), (std::ptr::null_mut(), 0));
 	}
-	let ctx = unsafe { &mut *vmctx };
+	let refresh_one = |mem_id: usize,
+	                   ext_mem_views: &mut Vec<(*mut u8, usize)>,
+	                   memory_buffers: &mut HashMap<usize, (usize, usize)>| {
+		let Some(idx) = mem_id.checked_sub(1) else {
+			return;
+		};
+		let Some(&mem) = memories.get(idx) else {
+			return;
+		};
+		let ptr = mem.data_ptr(&store);
+		let new_len = mem.data_size(&store);
+		ext_mem_views[idx] = (ptr, new_len);
+		if let Some(&(ab_addr, ab_len)) = memory_buffers.get(&mem_id)
+			&& ab_len != new_len
+		{
+			memory_buffers.remove(&mem_id);
+			unsafe { detach_js_arraybuf(vmctx, ab_addr) };
+		}
+	};
 	if inst_id != 0
 		&& let Some(scoped) = instance_memories.get(&inst_id)
 	{
 		for &mem_id in scoped {
-			if let Some(&(ab_addr, ab_len)) = memory_buffers.get(&mem_id) {
-				unsafe {
-					copy_wasm_mem_to_js(ctx, memories, mem_id, ab_addr, ab_len, &store);
-				}
-			}
+			refresh_one(mem_id, ext_mem_views, memory_buffers);
 		}
 		return;
 	}
-	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
-		unsafe {
-			copy_wasm_mem_to_js(ctx, memories, mem_id, ab_addr, ab_len, &store);
-		}
+	for mem_id in 1..=memories.len() {
+		refresh_one(mem_id, ext_mem_views, memory_buffers);
 	}
 }
 
-unsafe fn sync_js_buffers_to_wasm_with_ctx(
-	vmctx: *mut VmContext,
-	memories: &[Memory],
-	memory_buffers: &HashMap<usize, (usize, usize)>,
-	instance_memories: &HashMap<usize, Vec<usize>>,
-	inst_id: usize,
-	mut store: impl AsContextMut,
-) {
+/// Detach an existing external-backed `HEAP_TAG_ARRAYBUF` header in-place by zeroing
+/// `byte_len` (+4) and `ext_mem_id` (+12).
+unsafe fn detach_js_arraybuf(vmctx: *mut VmContext, ab_addr: usize) {
 	if vmctx.is_null() {
 		return;
 	}
-	let ctx = unsafe { &*vmctx };
-	if inst_id != 0
-		&& let Some(scoped) = instance_memories.get(&inst_id)
-	{
-		for &mem_id in scoped {
-			if let Some(&(ab_addr, ab_len)) = memory_buffers.get(&mem_id) {
-				unsafe {
-					copy_js_mem_to_wasm(ctx, memories, mem_id, ab_addr, ab_len, &mut store);
-				}
-			}
-		}
+	let host = unsafe { &mut *(*vmctx).host };
+	let m = &mut host.mem_backing;
+	if ab_addr.checked_add(16).is_none_or(|e| e > m.len()) {
 		return;
 	}
-	for (&mem_id, &(ab_addr, ab_len)) in memory_buffers {
-		unsafe {
-			copy_js_mem_to_wasm(ctx, memories, mem_id, ab_addr, ab_len, &mut store);
-		}
+	let tag = u32::from_le_bytes([m[ab_addr], m[ab_addr + 1], m[ab_addr + 2], m[ab_addr + 3]]);
+	if tag != HEAP_TAG_ARRAYBUF {
+		return;
 	}
+	m[ab_addr + 4..ab_addr + 8].copy_from_slice(&0u32.to_le_bytes());
+	m[ab_addr + 12..ab_addr + 16].copy_from_slice(&0u32.to_le_bytes());
+}
+
+/// Allocate a 16-byte external-backed `HEAP_TAG_ARRAYBUF` header
+/// (`[tag=7, byte_len, data_ptr=0, ext_mem_id=mem_id]`) with zero byte-payload allocation.
+unsafe fn alloc_ext_js_arraybuf(
+	vmctx: *mut VmContext,
+	byte_len: usize,
+	mem_id: usize,
+) -> Option<(i64, usize)> {
+	let ab_addr = unsafe { host_bump_block(vmctx, 16, true) }?;
+	let host = unsafe { &mut *(*vmctx).host };
+	let m = &mut host.mem_backing;
+	m[ab_addr..ab_addr + 4].copy_from_slice(&HEAP_TAG_ARRAYBUF.to_le_bytes());
+	m[ab_addr + 4..ab_addr + 8].copy_from_slice(&(byte_len as u32).to_le_bytes());
+	m[ab_addr + 8..ab_addr + 12].copy_from_slice(&0u32.to_le_bytes());
+	m[ab_addr + 12..ab_addr + 16].copy_from_slice(&(mem_id as u32).to_le_bytes());
+	let tagged = (((TAG_HI_ARRAYBUF as u64) << 32) | (ab_addr as u64)) as i64;
+	Some((tagged, ab_addr))
 }
 
 fn quote_json_string(s: &str) -> String {
@@ -2178,25 +2163,9 @@ fn quote_json_string(s: &str) -> String {
 	out
 }
 
-unsafe fn read_ab_data_ptr(ctx: &VmContext, ab_addr: usize) -> Option<usize> {
-	if ab_addr.checked_add(12)? > ctx.mem_len {
-		return None;
-	}
-	let mut buf = [0u8; 4];
-	unsafe {
-		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(ab_addr), buf.as_mut_ptr(), 4);
-	}
-	if u32::from_le_bytes(buf) != HEAP_TAG_ARRAYBUF {
-		return None;
-	}
-	unsafe {
-		std::ptr::copy_nonoverlapping(ctx.mem_ptr.add(ab_addr + 8), buf.as_mut_ptr(), 4);
-	}
-	Some(u32::from_le_bytes(buf) as usize)
-}
-
 /// Bump-allocate a `HEAP_TAG_ARRAYBUF` header (`[tag=7, byte_len, data_ptr]`) plus
 /// backing byte payload in `js2wasm` linear memory.
+#[allow(dead_code)]
 pub(crate) unsafe fn alloc_js_arraybuf(vmctx: *mut VmContext, bytes: &[u8]) -> Option<(i64, usize)> {
 	let data_ptr = unsafe { host_bump_block(vmctx, bytes.len(), true) }?;
 	let ab_addr = unsafe { host_bump_block(vmctx, 16, true) }?;
@@ -3070,9 +3039,10 @@ mod tests {
 			"instance A host import and table call must sync A without clobbering B"
 		);
 
-		// Verify Wasmtime linear memory B was never overwritten with JS shadow 0x22.
+		// With zero-copy external-backed ArrayBuffers, JS writes to memB[0] = 0x22
+		// land directly in Wasmtime linear memory B without waiting for an instB sync.
 		let rt = sess.wasm_runtime_mut();
-		assert_eq!(rt.memories[0].data(&rt.store)[0], 0x11);
+		assert_eq!(rt.memories[0].data(&rt.store)[0], 0x22);
 		assert_eq!(rt.memories[1].data(&rt.store)[0], 0x55);
 		assert_eq!(rt.memories[1].data(&rt.store)[1], 0x56);
 	}
@@ -3193,6 +3163,142 @@ mod tests {
 			sess.take_logs(),
 			vec!["true|BindingError|kaboom|true|inner|42"],
 			"uncaught host-import throw must unwind Wasm immediately and preserve the original exception, while inner try/catch still works"
+		);
+	}
+
+	#[test]
+	fn wasm_ext_ab_zerocopy_read_write_slice_dataview_grow_detach() {
+		fn push_sec(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+			out.push(id);
+			out.push(payload.len() as u8);
+			out.extend_from_slice(payload);
+		}
+		// Build a minimal Wasm module with:
+		//   (memory (export "memory") 1 4)
+		//   (func (export "read_i32") (param i32) (result i32) (i32.load (local.get 0)))
+		//   (func (export "write_i32") (param i32 i32) (i32.store (local.get 0) (local.get 1)))
+		//   (func (export "grow_in_wasm") (param i32) (result i32) (memory.grow (local.get 0)))
+		let mut wasm: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		// Type section: 0: (i32)->(i32), 1: (i32,i32)->()
+		push_sec(
+			&mut wasm,
+			1,
+			&[0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00],
+		);
+		// Function section: 3 functions -> types [0, 1, 0]
+		push_sec(&mut wasm, 3, &[0x03, 0x00, 0x01, 0x00]);
+		// Memory section: 1 memory, min 1, max 4
+		push_sec(&mut wasm, 5, &[0x01, 0x01, 0x01, 0x04]);
+		// Export section: memory, read_i32, write_i32, grow_in_wasm
+		push_sec(
+			&mut wasm,
+			7,
+			&[
+				0x04,
+				0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+				0x08, b'r', b'e', b'a', b'd', b'_', b'i', b'3', b'2', 0x00, 0x00,
+				0x09, b'w', b'r', b'i', b't', b'e', b'_', b'i', b'3', b'2', 0x00, 0x01,
+				0x0c, b'g', b'r', b'o', b'w', b'_', b'i', b'n', b'_', b'w', b'a', b's', b'm', 0x00, 0x02,
+			],
+		);
+		// Code section
+		// read_i32: local.get 0, i32.load align=2 offset=0, end
+		let body_read: Vec<u8> = vec![0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x0b];
+		// write_i32: local.get 0, local.get 1, i32.store align=2 offset=0, end
+		let body_write: Vec<u8> = vec![0x00, 0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, 0x0b];
+		// grow_in_wasm: local.get 0, memory.grow 0, end
+		let body_grow: Vec<u8> = vec![0x00, 0x20, 0x00, 0x40, 0x00, 0x0b];
+		let mut code = vec![0x03];
+		for b in [&body_read, &body_write, &body_grow] {
+			code.push(b.len() as u8);
+			code.extend_from_slice(b);
+		}
+		push_sec(&mut wasm, 10, &code);
+
+		let js = format!(
+			r#"
+			const inst = new WebAssembly.Instance(new WebAssembly.Module({wasm_lit}), {{}});
+			const mem = inst.exports.memory;
+			const ab0 = mem.buffer;
+			const u8 = new Uint8Array(ab0);
+			const i32 = new Int32Array(ab0);
+			const f32 = new Float32Array(ab0);
+			const f64 = new Float64Array(ab0);
+			const u8c = new Uint8ClampedArray(ab0);
+			const dv = new DataView(ab0);
+
+			// 1. JS write -> Wasm read (zero-copy)
+			i32[0] = 0x12345678;
+			const wasmRead1 = inst.exports.read_i32(0);
+
+			// 2. Wasm write -> JS read (zero-copy)
+			inst.exports.write_i32(4, 0x0badf00d);
+			const jsReadI32 = i32[1];
+
+			// 3. Float32 / Float64 / Uint8Clamped / fill / copyWithin
+			f32[4] = 1.5;
+			f64[3] = 3.25;
+			u8c[32] = 300;
+			u8c[33] = 2.5;
+			u8c[34] = 3.5;
+			const f32Read = f32[4];
+			const f64Read = f64[3];
+			const u8cOk = u8c[32] === 255 && u8c[33] === 2 && u8c[34] === 4;
+			const fillView = new Uint8Array(ab0, 40, 4);
+			fillView.fill(0xab);
+
+			// 4. DataView big-endian and little-endian unaligned read/write
+			dv.setUint32(49, 0xdeadbeef, false);
+			const dvBe = dv.getUint32(49, false);
+			const dvLe = dv.getUint32(49, true);
+			dv.setFloat64(57, -12.5, false);
+			const dvF64 = dv.getFloat64(57, false);
+
+			// 5. ArrayBuffer.prototype.slice & TypedArray.prototype.slice (ext_ab_copy_to_js)
+			const abSlice = new Uint8Array(ab0.slice(40, 44));
+			const taSlice = u8.slice(0, 4);
+
+			// 6. JS memory.grow detaches old buffer and preserves bytes in new buffer
+			const prev1 = mem.grow(1);
+			const detachedLen1 = ab0.byteLength;
+			const detachedRead = u8[0];
+			u8[0] = 0xff; // must be a no-op on detached buffer
+			const ab1 = mem.buffer;
+			const i32AfterGrow1 = new Int32Array(ab1);
+			const preservedAfterJsGrow = i32AfterGrow1[0];
+			i32AfterGrow1[16384] = 777; // write into newly grown page 1
+			const wasmReadPage1 = inst.exports.read_i32(65536);
+
+			// 7. In-Wasm memory.grow detaches ab1 and exposes page 2
+			const prev2 = inst.exports.grow_in_wasm(1);
+			const detachedLen2 = ab1.byteLength;
+			const ab2 = mem.buffer;
+			const i32AfterGrow2 = new Int32Array(ab2);
+			const preservedPage1 = i32AfterGrow2[16384];
+
+			console.log([
+				wasmRead1 === 0x12345678,
+				jsReadI32 === 0x0badf00d,
+				f32Read === 1.5,
+				f64Read === 3.25,
+				u8cOk,
+				abSlice.length === 4 && abSlice[0] === 0xab && abSlice[3] === 0xab,
+				taSlice.length === 4 && taSlice[0] === 0x78 && taSlice[3] === 0x12,
+				dvBe === 0xdeadbeef && dvLe === 0xefbeadde && dvF64 === -12.5,
+				prev1 === 1 && detachedLen1 === 0 && detachedRead === undefined,
+				preservedAfterJsGrow === 0x12345678 && wasmReadPage1 === 777,
+				prev2 === 2 && detachedLen2 === 0 && ab2.byteLength === 196608 && preservedPage1 === 777
+			].join("|"));
+			"#,
+			wasm_lit = bytes_to_js_u8_literal(&wasm),
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "wasm_ext_ab_zerocopy.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|true|true|true|true|true|true|true|true|true|true"]
 		);
 	}
 }

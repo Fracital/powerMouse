@@ -986,7 +986,18 @@ unsafe fn read_arraybuf_slice<'a>(vmctx: *const VmContext, addr: usize) -> Optio
 		return None;
 	}
 	let byte_len = unsafe { read_mem_u32(vmctx, addr + 4) }? as usize;
+	let ext_id = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0);
+	if ext_id != 0 {
+		let (ptr, view_len) = ext_mem_view_for_id(ext_id as i32)?;
+		if ptr.is_null() || byte_len > view_len {
+			return None;
+		}
+		return Some(unsafe { std::slice::from_raw_parts(ptr, byte_len) });
+	}
 	let data_ptr = unsafe { read_mem_u32(vmctx, addr + 8) }? as usize;
+	if data_ptr == 0 {
+		return if byte_len == 0 { Some(&[]) } else { None };
+	}
 	let ctx = unsafe { &*vmctx };
 	let end = data_ptr.checked_add(byte_len)?;
 	if end > ctx.mem_len {
@@ -2422,4 +2433,268 @@ pub unsafe extern "C" fn host_vdom_add_listener(
 	};
 	let ev = unsafe { read_mem_slice(vmctx, ev_ptr, ev_len) };
 	unsafe { cb(host.binding_user_data(), node_id, ev.as_ptr(), ev.len(), cb_idx) };
+}
+
+#[inline]
+fn ext_mem_view_for_id(mem_id: i32) -> Option<(*mut u8, usize)> {
+	if mem_id <= 0 {
+		return None;
+	}
+	let sess_ptr = crate::wasm_engine::active_session_ptr();
+	if sess_ptr.is_null() {
+		return None;
+	}
+	let rt = unsafe { (*sess_ptr).wasm_runtime_mut() };
+	rt.ext_mem_view(mem_id as usize)
+}
+
+#[inline]
+fn ecma_to_i32(f: f64) -> i32 {
+	if !f.is_finite() || f == 0.0 {
+		return 0;
+	}
+	let t = f.trunc().rem_euclid(4_294_967_296.0);
+	(t as u32) as i32
+}
+
+#[inline]
+fn ecma_clamp_u8_even(f: f64) -> u8 {
+	if f.is_nan() || f <= 0.0 {
+		return 0;
+	}
+	if f >= 255.0 {
+		return 255;
+	}
+	f.round_ties_even() as u8
+}
+
+/// Zero-copy read from an external-backed `ArrayBuffer` (Wasmtime linear memory).
+pub unsafe extern "C" fn host_ext_ab_read(
+	_vmctx: *mut VmContext,
+	mem_id: i32,
+	byte_off: i32,
+	kind: i32,
+	le: i32,
+) -> i64 {
+	let nan_bits = f64::NAN.to_bits() as i64;
+	if byte_off < 0 {
+		return nan_bits;
+	}
+	let Some((ptr, view_len)) = ext_mem_view_for_id(mem_id) else {
+		return nan_bits;
+	};
+	if ptr.is_null() {
+		return nan_bits;
+	}
+	let off = byte_off as usize;
+	match kind {
+		// U8 (0) / U8C (8)
+		0 | 8 => {
+			if off.checked_add(1).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let b = unsafe { *ptr.add(off) };
+			(b as f64).to_bits() as i64
+		}
+		// I8 (1)
+		1 => {
+			if off.checked_add(1).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let b = unsafe { *ptr.add(off) } as i8;
+			(b as f64).to_bits() as i64
+		}
+		// U16 (2)
+		2 => {
+			if off.checked_add(2).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u16) };
+			let v = if le != 0 {
+				u16::from_le(raw)
+			} else {
+				u16::from_be(raw)
+			};
+			(v as f64).to_bits() as i64
+		}
+		// I16 (3)
+		3 => {
+			if off.checked_add(2).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u16) };
+			let v = if le != 0 {
+				u16::from_le(raw)
+			} else {
+				u16::from_be(raw)
+			} as i16;
+			(v as f64).to_bits() as i64
+		}
+		// U32 (4)
+		4 => {
+			if off.checked_add(4).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u32) };
+			let v = if le != 0 {
+				u32::from_le(raw)
+			} else {
+				u32::from_be(raw)
+			};
+			(v as f64).to_bits() as i64
+		}
+		// I32 (5)
+		5 => {
+			if off.checked_add(4).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u32) };
+			let v = if le != 0 {
+				u32::from_le(raw)
+			} else {
+				u32::from_be(raw)
+			} as i32;
+			(v as f64).to_bits() as i64
+		}
+		// F32 (6)
+		6 => {
+			if off.checked_add(4).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u32) };
+			let bits = if le != 0 {
+				u32::from_le(raw)
+			} else {
+				u32::from_be(raw)
+			};
+			let f = f32::from_bits(bits) as f64;
+			if f.is_nan() {
+				nan_bits
+			} else {
+				f.to_bits() as i64
+			}
+		}
+		// F64 (7)
+		7 => {
+			if off.checked_add(8).is_none_or(|e| e > view_len) {
+				return nan_bits;
+			}
+			let raw = unsafe { std::ptr::read_unaligned(ptr.add(off) as *const u64) };
+			let bits = if le != 0 {
+				u64::from_le(raw)
+			} else {
+				u64::from_be(raw)
+			};
+			let f = f64::from_bits(bits);
+			if f.is_nan() {
+				nan_bits
+			} else {
+				f.to_bits() as i64
+			}
+		}
+		_ => nan_bits,
+	}
+}
+
+/// Zero-copy write into an external-backed `ArrayBuffer` (Wasmtime linear memory).
+/// `val` is an `f64` bit pattern already coerced via `fn_to_f64`.
+pub unsafe extern "C" fn host_ext_ab_write(
+	_vmctx: *mut VmContext,
+	mem_id: i32,
+	byte_off: i32,
+	kind: i32,
+	le: i32,
+	val: i64,
+) {
+	if byte_off < 0 {
+		return;
+	}
+	let Some((ptr, view_len)) = ext_mem_view_for_id(mem_id) else {
+		return;
+	};
+	if ptr.is_null() {
+		return;
+	}
+	let off = byte_off as usize;
+	let f = f64::from_bits(val as u64);
+	match kind {
+		// U8 (0) / I8 (1)
+		0 | 1 => {
+			if off.checked_add(1).is_some_and(|e| e <= view_len) {
+				unsafe { *ptr.add(off) = ecma_to_i32(f) as u8 };
+			}
+		}
+		// U8C (8)
+		8 => {
+			if off.checked_add(1).is_some_and(|e| e <= view_len) {
+				unsafe { *ptr.add(off) = ecma_clamp_u8_even(f) };
+			}
+		}
+		// U16 (2) / I16 (3)
+		2 | 3 => {
+			if off.checked_add(2).is_some_and(|e| e <= view_len) {
+				let v = ecma_to_i32(f) as u16;
+				let raw = if le != 0 { v.to_le() } else { v.to_be() };
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u16, raw) };
+			}
+		}
+		// U32 (4) / I32 (5)
+		4 | 5 => {
+			if off.checked_add(4).is_some_and(|e| e <= view_len) {
+				let v = ecma_to_i32(f) as u32;
+				let raw = if le != 0 { v.to_le() } else { v.to_be() };
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u32, raw) };
+			}
+		}
+		// F32 (6)
+		6 => {
+			if off.checked_add(4).is_some_and(|e| e <= view_len) {
+				let v = (f as f32).to_bits();
+				let raw = if le != 0 { v.to_le() } else { v.to_be() };
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u32, raw) };
+			}
+		}
+		// F64 (7)
+		7 => {
+			if off.checked_add(8).is_some_and(|e| e <= view_len) {
+				let v = f.to_bits();
+				let raw = if le != 0 { v.to_le() } else { v.to_be() };
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u64, raw) };
+			}
+		}
+		_ => {}
+	}
+}
+
+/// Bulk copy bytes from an external-backed `ArrayBuffer` into `js2wasm` linear memory
+/// (used by `ArrayBuffer.prototype.slice` and `TypedArray.prototype.slice`).
+pub unsafe extern "C" fn host_ext_ab_copy_to_js(
+	vmctx: *mut VmContext,
+	mem_id: i32,
+	src_off: i32,
+	dst_js_ptr: i32,
+	len: i32,
+) {
+	if vmctx.is_null() || src_off < 0 || dst_js_ptr < 0 || len <= 0 {
+		return;
+	}
+	let Some((src_ptr, view_len)) = ext_mem_view_for_id(mem_id) else {
+		return;
+	};
+	if src_ptr.is_null() {
+		return;
+	}
+	let soff = src_off as usize;
+	let doff = dst_js_ptr as usize;
+	let n = len as usize;
+	let ctx = unsafe { &*vmctx };
+	if soff.checked_add(n).is_none_or(|e| e > view_len) {
+		return;
+	}
+	if doff.checked_add(n).is_none_or(|e| e > ctx.mem_len) {
+		return;
+	}
+	unsafe {
+		std::ptr::copy_nonoverlapping(src_ptr.add(soff), ctx.mem_ptr.add(doff), n);
+	}
 }

@@ -318,7 +318,10 @@ const IMP_GLOBAL_SET: u32 = 9;
 const IMP_GLOBAL_CALL: u32 = 10;
 const IMP_THROW_ERROR: u32 = 11;
 const IMP_LOG: u32 = 12;
-const IMPORT_COUNT: u32 = 13;
+pub(crate) const IMP_EXT_AB_READ: u32 = 13;
+pub(crate) const IMP_EXT_AB_WRITE: u32 = 14;
+pub(crate) const IMP_EXT_AB_COPY_TO_JS: u32 = 15;
+const IMPORT_COUNT: u32 = 16;
 
 // ---------------------------------------------------------------------------
 // Public Output Types
@@ -8309,6 +8312,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_tbase = cb.add_local(T_I32);
 			let l_taddr = cb.add_local(T_I32);
 			let l_tf = cb.add_local(T_F64);
+			let l_tab = cb.add_local(T_I32);
+			let l_text_id = cb.add_local(T_I32);
+			let l_tshift = cb.add_local(T_I32);
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_tkind);
 			cb.local_get(p_idx).call(self.fn_to_f64).local_tee(l_tf);
@@ -8331,9 +8337,55 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_LT_S)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
+			// External-backed ArrayBuffer (offset +12 != 0): zero-copy direct read.
+			cb.local_get(l_ptr).i32_load(8).local_tee(l_tab);
+			cb.i32_load(12).local_tee(l_text_id);
+			cb.if_(T_VOID);
+			cb.i32_const(0).local_set(l_tshift);
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_U16)
+				.op(OP_I32_GE_S)
+				.local_get(l_tkind)
+				.i32_const(TA_KIND_I16)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_U32)
+				.op(OP_I32_GE_S)
+				.local_get(l_tkind)
+				.i32_const(TA_KIND_F32)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(2).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_F64)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(3).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_text_id)
+				.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(l_idx)
+				.local_get(l_tshift)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_get(l_tkind)
+				.i32_const(1)
+				.call(IMP_EXT_AB_READ)
+				.op(OP_RETURN);
+			cb.end();
+			// Detached ArrayBuffer (ext_id == 0 && data_ptr == 0)
+			cb.local_get(l_tab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
 			// base = ab.data_ptr + ta.byte_offset
-			cb.local_get(l_ptr)
-				.i32_load(8)
+			cb.local_get(l_tab)
 				.i32_load(8)
 				.local_get(l_ptr)
 				.i32_load(12)
@@ -8764,6 +8816,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_taddr = cb.add_local(T_I32);
 			let l_iv = cb.add_local(T_I32);
 			let l_tf = cb.add_local(T_F64);
+			let l_tab = cb.add_local(T_I32);
+			let l_text_id = cb.add_local(T_I32);
+			let l_tshift = cb.add_local(T_I32);
 			cb.local_get(p_target).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(4).local_set(l_tkind);
 			cb.local_get(p_idx).call(self.fn_to_f64).local_tee(l_tf);
@@ -8786,8 +8841,57 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_LT_S)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
-			cb.local_get(l_ptr)
-				.i32_load(8)
+			// External-backed ArrayBuffer (offset +12 != 0): zero-copy direct write.
+			cb.local_get(l_ptr).i32_load(8).local_tee(l_tab);
+			cb.i32_load(12).local_tee(l_text_id);
+			cb.if_(T_VOID);
+			cb.i32_const(0).local_set(l_tshift);
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_U16)
+				.op(OP_I32_GE_S)
+				.local_get(l_tkind)
+				.i32_const(TA_KIND_I16)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_U32)
+				.op(OP_I32_GE_S)
+				.local_get(l_tkind)
+				.i32_const(TA_KIND_F32)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(2).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_tkind)
+				.i32_const(TA_KIND_F64)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(3).local_set(l_tshift);
+			cb.end();
+			cb.local_get(l_text_id)
+				.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(l_idx)
+				.local_get(l_tshift)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_get(l_tkind)
+				.i32_const(1)
+				.local_get(p_val)
+				.call(self.fn_to_f64)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(IMP_EXT_AB_WRITE);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			// Detached ArrayBuffer (ext_id == 0 && data_ptr == 0): no-op
+			cb.local_get(l_tab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(p_val).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tab)
 				.i32_load(8)
 				.local_get(l_ptr)
 				.i32_load(12)
@@ -9813,6 +9917,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 
+			let l_src_ab = cb.add_local(T_I32);
+			let l_ext_id = cb.add_local(T_I32);
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_ARRAYBUF)
 				.op(OP_I32_EQ)
@@ -9820,18 +9926,34 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(TA_KIND_U8).local_set(l_kind);
 			cb.i32_const(0).local_set(l_shift);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ext_id);
+			cb.if_(T_VOID);
+			cb.i32_const(0).local_set(l_src_data);
+			cb.else_();
 			cb.local_get(l_ptr).i32_load(8).local_set(l_src_data);
+			cb.end();
 			cb.else_();
 			cb.local_get(l_ptr).i32_load(4).local_set(l_kind);
 			emit_kind_shift(&mut cb, l_kind, l_shift);
+			cb.local_get(l_ptr).i32_load(8).local_tee(l_src_ab);
+			cb.i32_load(12).local_tee(l_ext_id);
+			cb.if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(20).local_set(l_len);
-			cb.local_get(l_ptr)
-				.i32_load(8)
+			cb.local_get(l_ptr).i32_load(12).local_set(l_src_data);
+			cb.else_();
+			cb.local_get(l_src_ab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(0).local_set(l_len);
+			cb.i32_const(0).local_set(l_src_data);
+			cb.else_();
+			cb.local_get(l_ptr).i32_load(20).local_set(l_len);
+			cb.local_get(l_src_ab)
 				.i32_load(8)
 				.local_get(l_ptr)
 				.i32_load(12)
 				.op(OP_I32_ADD)
 				.local_set(l_src_data);
+			cb.end();
+			cb.end();
 			cb.end();
 
 			// Clamp begin/end
@@ -9897,6 +10019,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_set(l_src_data);
 
+			cb.local_get(l_ext_id).if_(T_VOID);
+			cb.local_get(l_ext_id)
+				.local_get(l_src_data)
+				.local_get(l_dst_data)
+				.local_get(l_new_bl)
+				.call(IMP_EXT_AB_COPY_TO_JS);
+			cb.else_();
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_new_bl).op(OP_I32_GE_U).br_if(1);
@@ -9911,6 +10040,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
+			cb.end();
 
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_ARRAYBUF)
@@ -10020,6 +10150,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_v32 = cb.add_local(T_I32);
 			let l_v64 = cb.add_local(T_I64);
 			let l_b = cb.add_local(T_I32);
+			let l_ab = cb.add_local(T_I32);
+			let l_ext_id = cb.add_local(T_I32);
 
 			cb.local_get(p_dv)
 				.extract_tag_hi()
@@ -10030,7 +10162,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			cb.local_get(p_dv).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-			cb.i32_load(8)
+			cb.i32_load(8).local_tee(l_ab);
+			cb.i32_load(12).local_tee(l_ext_id);
+			cb.if_(T_VOID);
+			cb.local_get(l_ext_id)
+				.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(p_off)
+				.op(OP_I32_ADD)
+				.local_get(p_kind)
+				.local_get(p_le)
+				.call(IMP_EXT_AB_READ)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.f64_const(f64::NAN).op(OP_I64_REINTERPRET_F64).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ab)
 				.i32_load(8)
 				.local_get(l_ptr)
 				.i32_load(12)
@@ -10214,6 +10362,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_v64 = cb.add_local(T_I64);
 			let l_b = cb.add_local(T_I32);
 			let _l_exp = cb.add_local(T_I32);
+			let l_ab = cb.add_local(T_I32);
+			let l_ext_id = cb.add_local(T_I32);
 
 			cb.local_get(p_dv)
 				.extract_tag_hi()
@@ -10224,7 +10374,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			cb.local_get(p_dv).op(OP_I32_WRAP_I64).local_tee(l_ptr);
-			cb.i32_load(8)
+			cb.i32_load(8).local_tee(l_ab);
+			cb.i32_load(12).local_tee(l_ext_id);
+			cb.if_(T_VOID);
+			cb.local_get(l_ext_id)
+				.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(p_off)
+				.op(OP_I32_ADD)
+				.local_get(p_kind)
+				.local_get(p_le)
+				.local_get(p_val)
+				.call(self.fn_to_f64)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(IMP_EXT_AB_WRITE);
+			cb.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ab)
 				.i32_load(8)
 				.local_get(l_ptr)
 				.i32_load(12)
@@ -19984,6 +20153,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let t_global_call = self.add_type(&[T_I32, T_I32, T_I64, T_I64], &[T_I64]);
 		let t_throw_error = self.add_type(&[T_I32, T_I32, T_I32, T_I32, T_I32], &[]);
 		let t_log = self.add_type(&[T_I32, T_I32], &[]);
+		let t_ext_ab_read = self.add_type(&[T_I32, T_I32, T_I32, T_I32], &[T_I64]);
+		let t_ext_ab_write = self.add_type(&[T_I32, T_I32, T_I32, T_I32, T_I64], &[]);
+		let t_ext_ab_copy_to_js = self.add_type(&[T_I32, T_I32, T_I32, T_I32], &[]);
 
 		self.fn_closure_sig_type_idx = self.add_type(
 			&[T_I32, T_I32, T_I64, T_I64, T_I64, T_I64, T_I64, T_I64],
@@ -20181,7 +20353,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		encode_section(&mut wasm_bytes, SEC_TYPE, &type_payload);
 
 		// Section 2: Import
-		let imports: [(&str, &str, u32); 13] = [
+		let imports: [(&str, &str, u32); 16] = [
 			("env", "vdom_get_by_id", t_vdom_get_by_id),
 			("env", "vdom_create_el", t_vdom_create_el),
 			("env", "vdom_append_child", t_vdom_append_child),
@@ -20195,6 +20367,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			("env", "global_call", t_global_call),
 			("env", "throw_error", t_throw_error),
 			("env", "log", t_log),
+			("env", "ext_ab_read", t_ext_ab_read),
+			("env", "ext_ab_write", t_ext_ab_write),
+			("env", "ext_ab_copy_to_js", t_ext_ab_copy_to_js),
 		];
 		let mut import_payload = Vec::new();
 		push_uleb128(&mut import_payload, imports.len() as u32);

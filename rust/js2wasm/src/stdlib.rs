@@ -18,7 +18,8 @@ use crate::compiler::{
 	CodeBuilder, Compiler, HDR_CTOR_ARRAY, HDR_CTOR_MAP, HDR_CTOR_NUMBER, HDR_CTOR_OBJECT,
 	HDR_CTOR_PROMISE, HDR_EXC_ACTIVE, HDR_EXC_DEPTH, HDR_EXC_VAL, HDR_OBJ_JSON,
 	HDR_PROMISE_JOB_HEAD, HDR_PROMISE_JOB_TAIL, HDR_PROMISE_UNHANDLED_HEAD, HDR_THIS_VAL, HEAP_TAG_ITER, HEAP_TAG_MAP, HEAP_TAG_MATCH_ARR,
-	HEAP_TAG_OBJ, HEAP_TAG_PROMISE, HEAP_TAG_PROXY, HEAP_TAG_REGEXP, HEAP_TAG_STR, OP_DROP, OP_F64_CONVERT_I32_U,
+	HEAP_TAG_OBJ, HEAP_TAG_PROMISE, HEAP_TAG_PROXY, HEAP_TAG_REGEXP, HEAP_TAG_STR,
+	IMP_EXT_AB_WRITE, OP_DROP, OP_F64_CONVERT_I32_U,
 	OP_F64_EQ, OP_F64_NE, OP_F64_REINTERPRET_I64, OP_F64_SUB, OP_F64_TRUNC, OP_I32_ADD,
 	OP_I32_AND, OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U,
 	OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL, OP_I32_NE, OP_I32_OR,
@@ -18688,15 +18689,61 @@ fn emit_w2_ta_ext_helpers(c: &mut Compiler<'_, '_>) {
 		let l_kind = cb.add_local(T_I32);
 		let l_data = cb.add_local(T_I32);
 		let l_f = cb.add_local(T_F64);
+		let l_ab = cb.add_local(T_I32);
+		let l_ext_id = cb.add_local(T_I32);
+		let l_shift = cb.add_local(T_I32);
 		cb.local_get(0).i32_load(4).local_set(l_kind);
-		cb.local_get(0)
-			.i32_load(8)
+		cb.local_get(2).call(c.fn_to_f64).local_set(l_f);
+		cb.local_get(0).i32_load(8).local_tee(l_ab);
+		cb.i32_load(12).local_tee(l_ext_id);
+		cb.if_(T_VOID);
+		cb.i32_const(0).local_set(l_shift);
+		cb.local_get(l_kind)
+			.i32_const(2)
+			.op(OP_I32_GE_S)
+			.local_get(l_kind)
+			.i32_const(3)
+			.op(OP_I32_LE_S)
+			.op(OP_I32_AND)
+			.if_(T_VOID);
+		cb.i32_const(1).local_set(l_shift);
+		cb.end();
+		cb.local_get(l_kind)
+			.i32_const(4)
+			.op(OP_I32_GE_S)
+			.local_get(l_kind)
+			.i32_const(6)
+			.op(OP_I32_LE_S)
+			.op(OP_I32_AND)
+			.if_(T_VOID);
+		cb.i32_const(2).local_set(l_shift);
+		cb.end();
+		cb.local_get(l_kind).i32_const(7).op(OP_I32_EQ).if_(T_VOID);
+		cb.i32_const(3).local_set(l_shift);
+		cb.end();
+		cb.local_get(l_ext_id)
+			.local_get(0)
+			.i32_load(12)
+			.local_get(1)
+			.local_get(l_shift)
+			.op(OP_I32_SHL)
+			.op(OP_I32_ADD)
+			.local_get(l_kind)
+			.i32_const(1)
+			.local_get(l_f)
+			.op(OP_I64_REINTERPRET_F64)
+			.call(IMP_EXT_AB_WRITE);
+		cb.op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_ab).i32_load(8).op(OP_I32_EQZ).if_(T_VOID);
+		cb.op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_ab)
 			.i32_load(8)
 			.local_get(0)
 			.i32_load(12)
 			.op(OP_I32_ADD)
 			.local_set(l_data);
-		cb.local_get(2).call(c.fn_to_f64).local_set(l_f);
 		cb.local_get(l_kind).i32_const(0).op(OP_I32_EQ)
 			.local_get(l_kind).i32_const(1).op(OP_I32_EQ).op(OP_I32_OR).if_(T_VOID);
 		cb.local_get(l_data)
