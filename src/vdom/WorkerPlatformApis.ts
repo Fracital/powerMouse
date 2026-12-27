@@ -2715,7 +2715,7 @@ export function installWorkerPlatformApis(
 						typeof baseScriptLoader === 'function' &&
 						typeof baseSyncScriptLoader !== 'function';
 					if (isClassicWithoutSyncLoader) {
-						let parsedUrl: URL | null = null;
+						let parsedUrl: URL | null;
 						try {
 							parsedUrl = new URL(urlStr, getCurrentUrl());
 						} catch {
