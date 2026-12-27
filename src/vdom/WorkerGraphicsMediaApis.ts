@@ -631,6 +631,40 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 	return '';
 }
 
+function readNativeOffscreenPixelBuffer(
+	offscreen: OffscreenCanvas,
+): Uint8ClampedArray | null {
+	const w = Math.max(0, Math.trunc(Number(offscreen.width) || 0));
+	const h = Math.max(0, Math.trunc(Number(offscreen.height) || 0));
+	if (w === 0 || h === 0) return null;
+	if (typeof offscreen.transferToImageBitmap !== 'function') return null;
+	try {
+		const bitmap = offscreen.transferToImageBitmap() as unknown as {
+			width?: number;
+			height?: number;
+			_rgba?: Uint8Array | null;
+			close?: () => void;
+		} | null;
+		if (!bitmap) return null;
+		try {
+			const rgba = bitmap._rgba;
+			const expected = w * h * 4;
+			if (rgba instanceof Uint8Array && rgba.byteLength >= expected) {
+				return new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, expected);
+			}
+		} finally {
+			try {
+				bitmap.close?.();
+			} catch {
+				// Ignore close errors on already-closed bitmaps.
+			}
+		}
+	} catch {
+		// Fall back to virtual pixel buffer if readback fails.
+	}
+	return null;
+}
+
 function readNativeOffscreenPixelsToDataUrl(
 	offscreen: OffscreenCanvas,
 	nativeCtx: unknown,
@@ -2741,6 +2775,19 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		return VirtualHTMLCanvasElement.prototype.convertToBlob.call(this, options);
 	}
 
+	override getPixelBuffer(): Uint8ClampedArray {
+		if (this._nativeOffscreen) {
+			// Read back host-backed WebGL/WebGL2 OffscreenCanvas pixels so 2D
+			// ctx.drawImage(glCanvas, ...) composites rendered frames instead of
+			// an all-zero virtual backing buffer (e.g. Rive image meshes on vite.dev).
+			const nativePixels = readNativeOffscreenPixelBuffer(
+				this._nativeOffscreen,
+			);
+			if (nativePixels) return nativePixels;
+		}
+		return VirtualHTMLCanvasElement.prototype.getPixelBuffer.call(this);
+	}
+
 	override transferToImageBitmap(): VirtualImageBitmap {
 		if (
 			this._nativeOffscreen &&
@@ -3168,6 +3215,12 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	}
 
 	override getPixelBuffer(): Uint8ClampedArray {
+		if (this._nativeOffscreen && !this._usedVirtualFallback) {
+			const nativePixels = readNativeOffscreenPixelBuffer(
+				this._nativeOffscreen,
+			);
+			if (nativePixels) return nativePixels;
+		}
 		return VirtualOffscreenCanvas.prototype.getPixelBuffer.call(this);
 	}
 
@@ -4832,13 +4885,41 @@ function ensureCanvasProtoHooksInstalled(): void {
 					...args: unknown[]
 				): unknown {
 					const source = args[0];
+					let drawArgs = args;
 					if (
 						source &&
 						typeof source === 'object' &&
 						typeof (source as { getPixelBuffer?: unknown }).getPixelBuffer !==
 							'function'
 					) {
+						const hostBmp = source as {
+							width?: unknown;
+							height?: unknown;
+							_rgba?: unknown;
+						};
 						if (
+							hostBmp._rgba instanceof Uint8Array &&
+							typeof hostBmp.width === 'number' &&
+							typeof hostBmp.height === 'number' &&
+							hostBmp.width > 0 &&
+							hostBmp.height > 0 &&
+							hostBmp._rgba.byteLength >= hostBmp.width * hostBmp.height * 4
+						) {
+							const rgba = hostBmp._rgba;
+							const bw = Math.trunc(hostBmp.width);
+							const bh = Math.trunc(hostBmp.height);
+							const clamped = new Uint8ClampedArray(
+								rgba.buffer,
+								rgba.byteOffset,
+								bw * bh * 4,
+							);
+							drawArgs = args.slice();
+							drawArgs[0] = {
+								width: bw,
+								height: bh,
+								getPixelBuffer: () => clamped,
+							};
+						} else if (
 							source instanceof VirtualHTMLImageElement ||
 							source instanceof WorkerHTMLCanvasElement ||
 							source instanceof WorkerOffscreenCanvas ||
@@ -4848,7 +4929,7 @@ function ensureCanvasProtoHooksInstalled(): void {
 							return undefined;
 						}
 					}
-					const res = orig.apply(this, args);
+					const res = orig.apply(this, drawArgs);
 					const canvas = canvasHostToBackingMap.get(this.canvas) ?? this.canvas;
 					const entry = canvasBridgeMap.get(canvas);
 					if (entry && !entry.isDisposed()) {
