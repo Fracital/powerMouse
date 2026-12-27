@@ -27,6 +27,8 @@ export default class TransportWorker {
 	#rpc: RpcHelper<WorkerToController, WorkerBound>;
 	/** rejects when the worker script could not start (a 404, a parse error) */
 	#failed: Promise<never>;
+	/** set by terminate() so expected RPC aborts during teardown do not log errors */
+	#terminated = false;
 	constructor(
 		url: URL,
 		decorate: DecorateHandshake,
@@ -118,7 +120,12 @@ export default class TransportWorker {
 	}
 	/** hand the worker a port to serve the transport on (the other end holds a RemoteTransport) */
 	servePort(port: MessagePort) {
+		if (this.#terminated) {
+			port.close();
+			return;
+		}
 		this.#rpc.call('serve', port, [port]).catch((error) => {
+			if (this.#terminated) return;
 			console.error(
 				'Stomp: the transport worker could not serve a port',
 				error,
@@ -131,9 +138,15 @@ export default class TransportWorker {
 	 * answers there)
 	 */
 	serveDecorated(port: MessagePort, decorate: MessagePort) {
+		if (this.#terminated) {
+			port.close();
+			decorate.close();
+			return;
+		}
 		this.#rpc
 			.call('serveDecorated', { port, decorate }, [port, decorate])
 			.catch((error) => {
+				if (this.#terminated) return;
 				console.error(
 					'Stomp: the transport worker could not serve a port',
 					error,
@@ -142,7 +155,12 @@ export default class TransportWorker {
 	}
 	/** the site pool: hand the worker a slot's worker's cookie jar port (jarServer.ts) */
 	serveJar(port: MessagePort) {
+		if (this.#terminated) {
+			port.close();
+			return;
+		}
 		this.#rpc.call('serveJar', port, [port]).catch((error) => {
+			if (this.#terminated) return;
 			console.error('Stomp: the transport worker could not serve a jar', error);
 		});
 	}
@@ -174,6 +192,7 @@ export default class TransportWorker {
 		return channel.port1;
 	}
 	terminate() {
+		this.#terminated = true;
 		this.#rpc.abort('Transport worker terminated');
 		this.#worker.terminate();
 	}

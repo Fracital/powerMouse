@@ -3549,11 +3549,31 @@ self.addEventListener('install', () => {
 // rewriter can change without the commit changing, so the generation could
 // not be trusted): the cache falls back to the build in its key and is
 // dropped on every activation, as it was before.
+const claimClients = (): Promise<void> => {
+	const sw = self.serviceWorker;
+	if (sw && sw.state !== 'activating' && sw.state !== 'activated')
+		return Promise.resolve();
+	if (self.registration?.active && sw && self.registration.active !== sw)
+		return Promise.resolve();
+	return self.clients.claim().catch((error) => {
+		// Unregistering (e.g. switching to Workers/Remote mode) or a newer
+		// worker superseding this one mid-activate makes claim() reject with
+		// InvalidStateError; ignore that benign race so activate still settles.
+		if (
+			error &&
+			typeof error === 'object' &&
+			(error as { name?: string }).name === 'InvalidStateError'
+		)
+			return;
+		throw error;
+	});
+};
+
 self.addEventListener('activate', (event: ExtendableEvent) => {
 	reviveFrom = Date.now();
 	event.waitUntil(
 		Promise.all([
-			self.clients.claim(),
+			claimClients(),
 			REWRITE_GENERATION
 				? new RewriteCache().adopt(REWRITE_GENERATION)
 				: new RewriteCache().clear(),

@@ -3656,7 +3656,10 @@ export class StompController extends EventTarget {
 	/** (re)register with the service worker once the transport is hosted */
 	#handshake() {
 		this.#hostReady.then(
-			() => this.#handshakeNow(),
+			() => {
+				if (this.#closed) return;
+				this.#handshakeNow();
+			},
 			() => {
 				// the controller could not start (the constructor said why)
 			},
@@ -4098,6 +4101,7 @@ export class StompController extends EventTarget {
 	 * takes it says so (hello), and the channel is this one from then on.
 	 */
 	#handshakeNow(standby = false) {
+		if (this.#closed) return;
 		this.#dropStandby(!standby);
 		if (!standby) this.#retire();
 
@@ -4956,7 +4960,15 @@ export class StompController extends EventTarget {
 		decorate: DecorateHandshake,
 		admit: AdmitSession,
 	): void {
+		if (this.#closed) {
+			port.close();
+			return;
+		}
 		const serveNow = () => {
+			if (this.#closed) {
+				port.close();
+				return;
+			}
 			const worker = this.#worker;
 			if (worker && 'serveDecorated' in worker) {
 				const asked = new MessageChannel();
