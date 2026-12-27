@@ -330,6 +330,17 @@ fn is_hot_runtime_bundle(script_url: &str) -> bool {
 	matches!(base, "rw_bootstrap.js" | "rw_polyfills.js" | "vdomWorker.js")
 }
 
+/// Pin all boot runtime bundles (including `rw_gl_polyfill.js`, which stays
+/// `fast_compile = true`) in `MODULE_CACHE` so heavy guest pages cannot LRU-
+/// evict them and trigger 30s+ cold recompiles on subsequent sessions.
+fn is_pinned_runtime_bundle(script_url: &str) -> bool {
+	let base = script_url.rsplit('/').next().unwrap_or(script_url);
+	matches!(
+		base,
+		"rw_bootstrap.js" | "rw_polyfills.js" | "rw_gl_polyfill.js" | "vdomWorker.js"
+	)
+}
+
 fn compile_shared_module(
 	source: &str,
 	script_url: &str,
@@ -1385,7 +1396,7 @@ impl Js2wasmSession {
 			table_base,
 			Some(&self.vmctx.trapped),
 			fast_compile,
-			false,
+			is_pinned_runtime_bundle(script_url),
 		)
 		.map_err(|e| {
 			if e == COMPILE_TERMINATED_MSG {
