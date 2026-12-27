@@ -22,12 +22,7 @@ fn build_harness(src: &str, name: &str) -> InterpHarness {
 	let compiled = compile_into_jit(&wasm).expect("compile jit");
 
 	let n_imports = wasm.imports.len();
-	let mut eager_ptrs = vec![std::ptr::null(); wasm.bodies.len()];
-	for (i, slot) in eager_ptrs.iter_mut().enumerate() {
-		if let Some(fid) = compiled.func_ids[n_imports + i] {
-			*slot = compiled.jit.get_finalized_function(fid);
-		}
-	}
+	let eager_ptrs = compiled.eager_ptrs.clone();
 	let mut table_backing = vec![std::ptr::null(); wasm.table_min as usize];
 	let lazy = Arc::new(LazyModule::new(Arc::new(wasm.clone()), eager_ptrs));
 
@@ -104,12 +99,7 @@ fn interp_executes_js_closures_loops_floats_and_objects() {
 	// Build a LazyModule pointing at the eagerly compiled helpers (0..imports+helpers),
 	// and execute JS func 0 (top-level script) directly through the interpreter!
 	let n_imports = wasm.imports.len();
-	let mut eager_ptrs = vec![std::ptr::null(); wasm.bodies.len()];
-	for (i, slot) in eager_ptrs.iter_mut().enumerate() {
-		if let Some(fid) = compiled.func_ids[n_imports + i] {
-			*slot = compiled.jit.get_finalized_function(fid);
-		}
-	}
+	let eager_ptrs = compiled.eager_ptrs.clone();
 	// Mark all element-table user functions null so `call_indirect` routes through interp.
 	let mut table_backing = vec![std::ptr::null(); wasm.table_min as usize];
 	let lazy = Arc::new(LazyModule::new(Arc::new(wasm.clone()), eager_ptrs));

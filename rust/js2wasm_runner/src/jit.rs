@@ -1,15 +1,22 @@
 //! Cranelift JIT compiler and executor for MVP WebAssembly modules emitted by `js2wasm`.
 
+use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-	AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value, types,
+	AbiParam, Block, BlockArg, ExtFuncData, ExternalName, InstBuilder, MemFlagsData, Signature,
+	TrapCode, Type, UserExternalName, Value, types,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_jit::{
+	BranchProtection, JITBuilder, JITMemoryKind, JITMemoryProvider, JITModule,
+	SystemMemoryProvider,
+};
+use cranelift_module::{
+	FuncId, Linkage, Module, ModuleDeclarations, ModuleReloc, ModuleResult,
+};
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use crate::runtime::{
 	HostState, JsError, MAX_JIT_CALL_DEPTH, OFF_CALL_DEPTH, OFF_MEM_LEN, OFF_MEM_PAGES,
@@ -51,10 +58,10 @@ fn zero_val(fb: &mut FunctionBuilder<'_>, ty: Type) -> Value {
 	}
 }
 
-fn build_signature(module: &JITModule, ft: &FuncType) -> Signature {
-	let mut sig = module.make_signature();
+fn build_signature_with_isa(isa: &dyn cranelift_codegen::isa::TargetIsa, ft: &FuncType) -> Signature {
+	let mut sig = Signature::new(isa.default_call_conv());
 	// Hidden arg 0: vmctx pointer
-	let ptr_ty = module.target_config().pointer_type();
+	let ptr_ty = isa.pointer_type();
 	sig.params.push(AbiParam::new(ptr_ty));
 	for &p in &ft.params {
 		sig.params.push(AbiParam::new(cl_type(p)));
@@ -63,6 +70,30 @@ fn build_signature(module: &JITModule, ft: &FuncType) -> Signature {
 		sig.returns.push(AbiParam::new(cl_type(r)));
 	}
 	sig
+}
+
+fn build_signature(module: &JITModule, ft: &FuncType) -> Signature {
+	build_signature_with_isa(module.isa(), ft)
+}
+
+fn declare_func_in_func_ro(
+	decls: &ModuleDeclarations,
+	func_id: FuncId,
+	func: &mut cranelift_codegen::ir::Function,
+) -> cranelift_codegen::ir::FuncRef {
+	let decl = decls.get_function_decl(func_id);
+	let signature = func.import_signature(decl.signature.clone());
+	let user_name_ref = func.declare_imported_user_function(UserExternalName {
+		namespace: 0,
+		index: func_id.as_u32(),
+	});
+	let colocated = decl.linkage.is_final();
+	func.import_function(ExtFuncData {
+		name: ExternalName::user(user_name_ref),
+		signature,
+		colocated,
+		patchable: false,
+	})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,19 +115,77 @@ struct ControlFrame {
 	end_reachable: bool,
 }
 
+/// Owned handle to finalized JIT code/data pages. Decouples executable page
+/// lifetime from `JITModule` so Cranelift's `CompiledBlob` relocations,
+/// `ModuleDeclarations`, `code_ranges`, and `OwnedTargetIsa` are freed right
+/// after `finalize_definitions()`.
+pub struct SharedJitMemory(Arc<Mutex<SystemMemoryProvider>>);
+
+impl SharedJitMemory {
+	fn new() -> Self {
+		Self(Arc::new(Mutex::new(SystemMemoryProvider::new())))
+	}
+
+	fn handle(&self) -> Box<dyn JITMemoryProvider + Send> {
+		Box::new(SharedJitMemoryHandle(self.0.clone()))
+	}
+
+	/// Unmap all executable/data pages owned by this memory provider.
+	///
+	/// # Safety
+	/// Callers must ensure no code pointers into this memory can be called again.
+	pub unsafe fn free_memory(self) {
+		if let Ok(mut guard) = self.0.lock() {
+			unsafe {
+				guard.free_memory();
+			}
+		}
+	}
+}
+
+struct SharedJitMemoryHandle(Arc<Mutex<SystemMemoryProvider>>);
+
+impl JITMemoryProvider for SharedJitMemoryHandle {
+	fn allocate(&mut self, size: usize, align: u64, kind: JITMemoryKind) -> std::io::Result<*mut u8> {
+		self.0
+			.lock()
+			.map_err(|_| std::io::Error::other("jit memory mutex poisoned"))?
+			.allocate(size, align, kind)
+	}
+
+	unsafe fn free_memory(&mut self) {
+		if let Ok(mut guard) = self.0.lock() {
+			unsafe {
+				guard.free_memory();
+			}
+		}
+	}
+
+	fn finalize(&mut self, branch_protection: BranchProtection) -> ModuleResult<()> {
+		self.0
+			.lock()
+			.map_err(|_| {
+				cranelift_module::ModuleError::Allocation {
+					err: std::io::Error::other("jit memory mutex poisoned"),
+				}
+			})?
+			.finalize(branch_protection)
+	}
+}
+
 pub struct LazyCache {
 	pub ptrs: HashMap<usize, *const u8>,
-	pub jits: Vec<JITModule>,
+	pub memories: Vec<SharedJitMemory>,
 	pub jump_tables: HashMap<usize, Arc<crate::interp::JumpTable>>,
 }
 
-// SAFETY: JITModule code pages are immutable RX memory kept alive for the lifetime of LazyCache.
+// SAFETY: SharedJitMemory code pages are immutable RX memory kept alive for the lifetime of LazyCache.
 unsafe impl Send for LazyCache {}
 unsafe impl Sync for LazyCache {}
 
 impl Drop for LazyCache {
 	fn drop(&mut self) {
-		for m in self.jits.drain(..) {
+		for m in self.memories.drain(..) {
 			unsafe {
 				m.free_memory();
 			}
@@ -134,7 +223,7 @@ impl LazyModule {
 			script_url: String::new(),
 			cache: Mutex::new(LazyCache {
 				ptrs: HashMap::new(),
-				jits: Vec::new(),
+				memories: Vec::new(),
 				jump_tables: HashMap::new(),
 			}),
 		}
@@ -151,7 +240,7 @@ unsafe impl Send for LazyModule {}
 unsafe impl Sync for LazyModule {}
 
 pub struct CompiledModule {
-	pub jit: JITModule,
+	memory: SharedJitMemory,
 	pub func_ids: Vec<Option<FuncId>>,
 	pub eager_ptrs: Vec<*const u8>,
 	pub lazy_module: Option<Arc<LazyModule>>,
@@ -164,6 +253,27 @@ pub struct CompiledModule {
 	pub promise_get_value_ptr: Option<*const u8>,
 }
 
+impl CompiledModule {
+	/// Return the finalized native pointer for a defined function index, if eager-compiled.
+	pub fn func_ptr(&self, fidx: usize, n_imports: usize) -> Option<*const u8> {
+		if fidx < n_imports {
+			return None;
+		}
+		let ptr = *self.eager_ptrs.get(fidx - n_imports)?;
+		if ptr.is_null() { None } else { Some(ptr) }
+	}
+
+	/// Free all executable pages owned by this module.
+	///
+	/// # Safety
+	/// Callers must ensure no function pointers from this module can be called again.
+	pub unsafe fn free_memory(self) {
+		unsafe {
+			self.memory.free_memory();
+		}
+	}
+}
+
 // Keep vdomWorker.js (1.35 MB) in a single eager JITModule; interpret massive bundles
 // (> 12,000 funcs such as Discord's 73,457-func web.*.js) to prevent mmap arena bloat.
 const LAZY_JIT_THRESHOLD_FUNCS: usize = 12000;
@@ -171,12 +281,25 @@ const OPT_NONE_ALWAYS_THRESHOLD_FUNCS: usize = 256;
 // Dynamic/non-prewarmed chunks above this size skip OptLevel::Speed so Cranelift
 // does not spend ~100ms+ optimizing emitted runtime helpers per tiny chunk.
 const OPT_NONE_FAST_COMPILE_THRESHOLD_FUNCS: usize = 32;
+// Minimum eager function count to fan out Cranelift compilation across worker threads.
+const PARALLEL_JIT_MIN_FUNCS: usize = 128;
+// Cap parallel JIT workers to bound concurrent Cranelift Context scratch memory
+// and glibc per-thread malloc arenas.
+const PARALLEL_JIT_MAX_THREADS: usize = 4;
+// Drop and recreate Cranelift Context/FunctionBuilderContext after compiling a
+// body larger than this so transient scratch buffers do not stay pinned in RSS.
+const RESET_CTX_BODY_BYTES: usize = 32 * 1024;
 
 fn build_opt_none_jit_builder() -> Result<JITBuilder, String> {
 	let mut flag_builder = settings::builder();
 	flag_builder
 		.set("opt_level", "none")
 		.map_err(|e| format!("set opt_level=none failed: {e}"))?;
+	if !cfg!(debug_assertions) {
+		flag_builder
+			.set("enable_verifier", "false")
+			.map_err(|e| format!("set enable_verifier=false failed: {e}"))?;
+	}
 	let isa_builder = cranelift_native::builder()
 		.map_err(|e| format!("cranelift_native::builder failed: {e}"))?;
 	let isa = isa_builder
@@ -186,6 +309,19 @@ fn build_opt_none_jit_builder() -> Result<JITBuilder, String> {
 		isa,
 		cranelift_module::default_libcall_names(),
 	))
+}
+
+fn build_speed_jit_builder() -> Result<JITBuilder, String> {
+	if !cfg!(debug_assertions) {
+		JITBuilder::with_flags(
+			&[("enable_verifier", "false")],
+			cranelift_module::default_libcall_names(),
+		)
+		.map_err(|e| format!("JITBuilder::with_flags failed: {e}"))
+	} else {
+		JITBuilder::new(cranelift_module::default_libcall_names())
+			.map_err(|e| format!("JITBuilder::new failed: {e}"))
+	}
 }
 
 fn register_common_symbols(builder: &mut JITBuilder) {
@@ -398,10 +534,11 @@ pub fn compile_into_jit_with_opts(
 	let mut builder = if use_opt_none {
 		build_opt_none_jit_builder()?
 	} else {
-		JITBuilder::new(cranelift_module::default_libcall_names())
-			.map_err(|e| format!("JITBuilder::new failed: {e}"))?
+		build_speed_jit_builder()?
 	};
 	register_common_symbols(&mut builder);
+	let shared_mem = SharedJitMemory::new();
+	builder.memory_provider(shared_mem.handle());
 
 	let mut jit = JITModule::new(builder);
 	let (rt_grow_id, rt_trap_id, rt_trap_oob_id, rt_lazy_id, rt_interp_id, rt_note_trap_id) =
@@ -424,6 +561,7 @@ pub fn compile_into_jit_with_opts(
 		func_ids[i] = Some(id);
 	}
 
+	let mut eager_locals: Vec<usize> = Vec::with_capacity(wasm.bodies.len());
 	for (i, &type_idx) in wasm.func_type_indices.iter().enumerate() {
 		if !eager_flags[i] {
 			continue;
@@ -438,68 +576,230 @@ pub fn compile_into_jit_with_opts(
 			.declare_function(&sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare {sym}: {e}"))?;
 		func_ids[n_imports + i] = Some(id);
+		eager_locals.push(i);
 	}
 
-	let mut ctx = jit.make_context();
-	let mut fb_ctx = FunctionBuilderContext::new();
+	let num_threads = if eager_locals.len() >= PARALLEL_JIT_MIN_FUNCS {
+		std::thread::available_parallelism()
+			.map(|n| n.get())
+			.unwrap_or(1)
+			.clamp(1, PARALLEL_JIT_MAX_THREADS)
+	} else {
+		1
+	};
 
-	for (local_idx, body) in wasm.bodies.iter().enumerate() {
-		if !eager_flags[local_idx] {
-			continue;
-		}
-		if let Some(flag) = trap
-			&& flag.load(Ordering::Acquire) != 0
-		{
-			if flag.load(Ordering::Acquire) == TRAP_TERMINATED {
-				unsafe {
-					jit.free_memory();
+	if num_threads > 1 {
+		// Longest Processing Time first so large bodies (e.g. 257 KB fn291) start
+		// immediately instead of straggling at the tail of the parallel phase.
+		eager_locals.sort_by(|&a, &b| wasm.bodies[b].code.len().cmp(&wasm.bodies[a].code.len()));
+
+		let isa = jit.isa();
+		let decls = jit.declarations();
+		let next_idx = AtomicUsize::new(0);
+		let func_ids_ref = &func_ids;
+		let eager_ref = &eager_locals;
+		let min_fn_align = (isa.function_alignment().minimum as u64).max(isa.symbol_alignment());
+
+		let compiled_chunks: Result<Vec<Vec<(FuncId, u64, Vec<u8>, Vec<ModuleReloc>)>>, String> =
+			std::thread::scope(|scope| {
+				let mut handles = Vec::with_capacity(num_threads);
+				for _ in 0..num_threads {
+					handles.push(scope.spawn(
+						|| -> Result<Vec<(FuncId, u64, Vec<u8>, Vec<ModuleReloc>)>, String> {
+							let mut ctx = cranelift_codegen::Context::new();
+							let mut fb_ctx = FunctionBuilderContext::new();
+							let mut ctrl_plane = ControlPlane::default();
+							let mut out = Vec::new();
+							loop {
+								if let Some(flag) = trap
+									&& flag.load(Ordering::Acquire) != 0
+								{
+									if flag.load(Ordering::Acquire) == TRAP_TERMINATED {
+										return Err(COMPILE_TERMINATED_MSG.to_owned());
+									}
+									return Err("compilation aborted by trap flag".to_owned());
+								}
+								let work_i = next_idx.fetch_add(1, Ordering::Relaxed);
+								if work_i >= eager_ref.len() {
+									break;
+								}
+								let local_idx = eager_ref[work_i];
+								let body = &wasm.bodies[local_idx];
+								let func_idx = n_imports + local_idx;
+								let ft = wasm.func_type(func_idx as u32)?;
+								let fid = func_ids_ref[func_idx].ok_or_else(|| {
+									format!("missing FuncId for wasm_fn_{local_idx}")
+								})?;
+								ctx.func.signature = build_signature_with_isa(isa, ft);
+
+								translate_function(
+									isa,
+									decls,
+									&mut ctx,
+									&mut fb_ctx,
+									wasm,
+									func_ids_ref,
+									rt_grow_id,
+									rt_trap_id,
+									rt_trap_oob_id,
+									rt_lazy_id,
+									rt_interp_id,
+									rt_note_trap_id,
+									local_idx as u32,
+									ft,
+									body,
+								)
+								.map_err(|e| {
+									format!("translate wasm_fn_{local_idx} (func {func_idx}): {e}")
+								})?;
+
+								let align = {
+									let res = ctx
+										.compile(isa, &mut ctrl_plane)
+										.map_err(|e| format!("compile wasm_fn_{local_idx}: {e:?}"))?;
+									(res.buffer.min_alignment as u64).max(min_fn_align)
+								};
+								let compiled = ctx.compiled_code().ok_or_else(|| {
+									format!("missing compiled_code for wasm_fn_{local_idx}")
+								})?;
+								let relocs: Vec<ModuleReloc> = compiled
+									.buffer
+									.relocs()
+									.iter()
+									.map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, fid))
+									.collect();
+								let bytes = compiled.code_buffer().to_vec();
+								out.push((fid, align, bytes, relocs));
+
+								if body.code.len() > RESET_CTX_BODY_BYTES {
+									ctx = cranelift_codegen::Context::new();
+									fb_ctx = FunctionBuilderContext::new();
+								} else {
+									ctx.clear();
+								}
+							}
+							Ok(out)
+						},
+					));
 				}
-				return Err(COMPILE_TERMINATED_MSG.to_owned());
+				let mut all = Vec::with_capacity(num_threads);
+				let mut first_err: Option<String> = None;
+				for h in handles {
+					match h.join() {
+						Ok(Ok(chunk)) => all.push(chunk),
+						Ok(Err(e)) => {
+							if first_err.is_none() {
+								first_err = Some(e);
+							}
+						}
+						Err(_) => {
+							if first_err.is_none() {
+								first_err = Some("parallel JIT worker thread panicked".to_owned());
+							}
+						}
+					}
+				}
+				if let Some(e) = first_err {
+					Err(e)
+				} else {
+					Ok(all)
+				}
+			});
+
+		let chunks = match compiled_chunks {
+			Ok(c) => c,
+			Err(e) => {
+				drop(jit);
+				unsafe {
+					shared_mem.free_memory();
+				}
+				return Err(e);
 			}
-			unsafe {
-				jit.free_memory();
+		};
+
+		for chunk in chunks {
+			for (fid, align, bytes, relocs) in chunk {
+				if let Err(e) = jit.define_function_bytes(fid, align, &bytes, &relocs) {
+					drop(jit);
+					unsafe {
+						shared_mem.free_memory();
+					}
+					return Err(format!("define_function_bytes {fid}: {e:?}"));
+				}
 			}
-			return Err("compilation aborted by trap flag".to_owned());
 		}
-		let func_idx = n_imports + local_idx;
-		let ft = wasm.func_type(func_idx as u32)?;
-		ctx.func.signature = build_signature(&jit, ft);
+	} else {
+		let mut ctx = jit.make_context();
+		let mut fb_ctx = FunctionBuilderContext::new();
 
-		translate_function(
-			&mut jit,
-			&mut ctx,
-			&mut fb_ctx,
-			wasm,
-			&func_ids,
-			rt_grow_id,
-			rt_trap_id,
-			rt_trap_oob_id,
-			rt_lazy_id,
-			rt_interp_id,
-			rt_note_trap_id,
-			local_idx as u32,
-			ft,
-			body,
-		)
-		.map_err(|e| format!("translate wasm_fn_{local_idx} (func {func_idx}): {e}"))?;
+		for &local_idx in &eager_locals {
+			if let Some(flag) = trap
+				&& flag.load(Ordering::Acquire) != 0
+			{
+				let msg = if flag.load(Ordering::Acquire) == TRAP_TERMINATED {
+					COMPILE_TERMINATED_MSG.to_owned()
+				} else {
+					"compilation aborted by trap flag".to_owned()
+				};
+				drop(jit);
+				unsafe {
+					shared_mem.free_memory();
+				}
+				return Err(msg);
+			}
+			let body = &wasm.bodies[local_idx];
+			let func_idx = n_imports + local_idx;
+			let ft = wasm.func_type(func_idx as u32)?;
+			ctx.func.signature = build_signature(&jit, ft);
 
-		let fid = func_ids[func_idx].ok_or_else(|| format!("missing FuncId for wasm_fn_{local_idx}"))?;
-		jit.define_function(fid, &mut ctx)
-			.map_err(|e| format!("define wasm_fn_{local_idx}: {e:?}"))?;
-		jit.clear_context(&mut ctx);
+			translate_function(
+				jit.isa(),
+				jit.declarations(),
+				&mut ctx,
+				&mut fb_ctx,
+				wasm,
+				&func_ids,
+				rt_grow_id,
+				rt_trap_id,
+				rt_trap_oob_id,
+				rt_lazy_id,
+				rt_interp_id,
+				rt_note_trap_id,
+				local_idx as u32,
+				ft,
+				body,
+			)
+			.map_err(|e| format!("translate wasm_fn_{local_idx} (func {func_idx}): {e}"))?;
+
+			let fid = func_ids[func_idx].ok_or_else(|| format!("missing FuncId for wasm_fn_{local_idx}"))?;
+			jit.define_function(fid, &mut ctx)
+				.map_err(|e| format!("define wasm_fn_{local_idx}: {e:?}"))?;
+			if body.code.len() > RESET_CTX_BODY_BYTES {
+				ctx = jit.make_context();
+				fb_ctx = FunctionBuilderContext::new();
+			} else {
+				jit.clear_context(&mut ctx);
+			}
+		}
 	}
 
 	if let Some(flag) = trap
 		&& flag.load(Ordering::Acquire) != 0
 	{
+		drop(jit);
 		unsafe {
-			jit.free_memory();
+			shared_mem.free_memory();
 		}
 		return Err(COMPILE_TERMINATED_MSG.to_owned());
 	}
 
-	jit.finalize_definitions()
-		.map_err(|e| format!("finalize_definitions: {e}"))?;
+	if let Err(e) = jit.finalize_definitions() {
+		drop(jit);
+		unsafe {
+			shared_mem.free_memory();
+		}
+		return Err(format!("finalize_definitions: {e}"));
+	}
 
 	let mut eager_ptrs: Vec<*const u8> = vec![std::ptr::null(); wasm.bodies.len()];
 	for (i, ptr_slot) in eager_ptrs.iter_mut().enumerate() {
@@ -523,6 +823,10 @@ pub fn compile_into_jit_with_opts(
 	let promise_get_state_ptr = get_export_ptr("__promise_get_state");
 	let promise_get_value_ptr = get_export_ptr("__promise_get_value");
 
+	// Drop JITModule now that all code pages are finalized and pointers extracted,
+	// releasing CompiledBlob relocs, ModuleDeclarations, code_ranges, and TargetIsa.
+	drop(jit);
+
 	let lazy_module = if use_lazy {
 		Some(Arc::new(LazyModule::new(Arc::new(wasm.clone()), eager_ptrs.clone())))
 	} else {
@@ -530,7 +834,7 @@ pub fn compile_into_jit_with_opts(
 	};
 
 	Ok(CompiledModule {
-		jit,
+		memory: shared_mem,
 		func_ids,
 		eager_ptrs,
 		lazy_module,
@@ -615,6 +919,8 @@ pub fn compile_single_lazy_func_bounded(
 		};
 		builder.symbol(&sym, ptr);
 	}
+	let shared_mem = SharedJitMemory::new();
+	builder.memory_provider(shared_mem.handle());
 
 	let mut jit = JITModule::new(builder);
 	let (rt_grow_id, rt_trap_id, rt_trap_oob_id, rt_lazy_id, rt_interp_id, rt_note_trap_id) =
@@ -661,7 +967,8 @@ pub fn compile_single_lazy_func_bounded(
 		let ft = wasm.func_type(func_idx as u32)?;
 		ctx.func.signature = build_signature(&jit, ft);
 		translate_function(
-			&mut jit,
+			jit.isa(),
+			jit.declarations(),
 			&mut ctx,
 			&mut fb_ctx,
 			wasm,
@@ -689,8 +996,9 @@ pub fn compile_single_lazy_func_bounded(
 	let mut guard = lazy.cache.lock().map_err(|_| "lazy cache lock poisoned".to_owned())?;
 	if let Some(&existing) = guard.ptrs.get(&root_local_idx) {
 		drop(guard);
+		drop(jit);
 		unsafe {
-			jit.free_memory();
+			shared_mem.free_memory();
 		}
 		return Ok(existing);
 	}
@@ -706,7 +1014,8 @@ pub fn compile_single_lazy_func_bounded(
 			}
 		}
 	}
-	guard.jits.push(jit);
+	drop(jit);
+	guard.memories.push(shared_mem);
 	Ok(resolved_root)
 }
 
@@ -742,12 +1051,8 @@ pub fn jit_execute(wasm: &WasmModule) -> Result<ExecOutput, String> {
 			if slot >= host.table_backing.len() {
 				host.table_backing.resize(slot + 1, std::ptr::null());
 			}
-			let fid_opt = *compiled
-				.func_ids
-				.get(fidx as usize)
-				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			if let Some(fid) = fid_opt {
-				host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			if let Some(ptr) = compiled.func_ptr(fidx as usize, wasm.imports.len()) {
+				host.table_backing[slot] = ptr;
 			} else if let Some(ref lazy_mod) = compiled.lazy_module {
 				let local_idx = (fidx as usize) - wasm.imports.len();
 				host.lazy_slots
@@ -788,7 +1093,7 @@ pub fn jit_execute(wasm: &WasmModule) -> Result<ExecOutput, String> {
 
 	// Explicitly drop JIT executable memory after execution completes
 	unsafe {
-		compiled.jit.free_memory();
+		compiled.free_memory();
 	}
 
 	Ok(ExecOutput {
@@ -801,7 +1106,8 @@ pub fn jit_execute(wasm: &WasmModule) -> Result<ExecOutput, String> {
 
 #[allow(clippy::too_many_arguments)]
 fn translate_function(
-	jit: &mut JITModule,
+	isa: &dyn cranelift_codegen::isa::TargetIsa,
+	decls: &ModuleDeclarations,
 	ctx: &mut cranelift_codegen::Context,
 	fb_ctx: &mut FunctionBuilderContext,
 	wasm: &WasmModule,
@@ -816,13 +1122,13 @@ fn translate_function(
 	ft: &FuncType,
 	body: &crate::wasm::FuncBody,
 ) -> Result<(), String> {
-	let ptr_ty = jit.target_config().pointer_type();
-	let rt_grow_ref = jit.declare_func_in_func(rt_grow_id, &mut ctx.func);
-	let rt_trap_ref = jit.declare_func_in_func(rt_trap_id, &mut ctx.func);
-	let rt_trap_oob_ref = jit.declare_func_in_func(rt_trap_oob_id, &mut ctx.func);
-	let rt_lazy_ref = jit.declare_func_in_func(rt_lazy_id, &mut ctx.func);
-	let rt_interp_ref = jit.declare_func_in_func(rt_interp_id, &mut ctx.func);
-	let rt_note_trap_ref = jit.declare_func_in_func(rt_note_trap_id, &mut ctx.func);
+	let ptr_ty = isa.pointer_type();
+	let rt_grow_ref = declare_func_in_func_ro(decls, rt_grow_id, &mut ctx.func);
+	let rt_trap_ref = declare_func_in_func_ro(decls, rt_trap_id, &mut ctx.func);
+	let rt_trap_oob_ref = declare_func_in_func_ro(decls, rt_trap_oob_id, &mut ctx.func);
+	let rt_lazy_ref = declare_func_in_func_ro(decls, rt_lazy_id, &mut ctx.func);
+	let rt_interp_ref = declare_func_in_func_ro(decls, rt_interp_id, &mut ctx.func);
+	let rt_note_trap_ref = declare_func_in_func_ro(decls, rt_note_trap_id, &mut ctx.func);
 
 	// Pre-declare FuncRefs lazily as needed
 	let mut func_refs: Vec<Option<cranelift_codegen::ir::FuncRef>> = vec![None; func_ids.len()];
@@ -1204,7 +1510,7 @@ fn translate_function(
 				} else {
 					let fid = func_ids[fidx]
 						.ok_or_else(|| format!("direct call to uncompiled lazy func {fidx}"))?;
-					let r = jit.declare_func_in_func(fid, fb.func);
+					let r = declare_func_in_func_ro(decls, fid, fb.func);
 					func_refs[fidx] = Some(r);
 					r
 				};
@@ -1290,7 +1596,7 @@ fn translate_function(
 					let sig_ref = if let Some(sr) = sig_refs[type_idx] {
 						sr
 					} else {
-						let sig = build_signature(jit, callee_ft);
+						let sig = build_signature_with_isa(isa, callee_ft);
 						let sr = fb.import_signature(sig);
 						sig_refs[type_idx] = Some(sr);
 						sr
@@ -1320,7 +1626,7 @@ fn translate_function(
 					let sig_ref = if let Some(sr) = sig_refs[type_idx] {
 						sr
 					} else {
-						let sig = build_signature(jit, callee_ft);
+						let sig = build_signature_with_isa(isa, callee_ft);
 						let sr = fb.import_signature(sig);
 						sig_refs[type_idx] = Some(sr);
 						sr
@@ -1826,7 +2132,7 @@ fn translate_function(
 	fb.ins().return_(&trap_rets);
 
 	fb.seal_all_blocks();
-	fb.finalize(jit.target_config());
+	fb.finalize(isa.frontend_config());
 	Ok(())
 }
 

@@ -1029,12 +1029,8 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 			if slot >= host.table_backing.len() {
 				host.table_backing.resize(slot + 1, std::ptr::null());
 			}
-			let fid_opt = *compiled
-				.func_ids
-				.get(fidx as usize)
-				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			if let Some(fid) = fid_opt {
-				host.table_backing[slot] = compiled.jit.get_finalized_function(fid);
+			if let Some(ptr) = compiled.func_ptr(fidx as usize, module.imports.len()) {
+				host.table_backing[slot] = ptr;
 			} else if let Some(ref lazy_mod) = compiled.lazy_module {
 				let local_idx = (fidx as usize) - module.imports.len();
 				host.lazy_slots
@@ -1091,7 +1087,7 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 		}
 	}
 
-	unsafe { compiled.jit.free_memory() };
+	unsafe { compiled.free_memory() };
 
 	if exit_code == TRAP_TERMINATED {
 		return Err("terminated".to_owned());

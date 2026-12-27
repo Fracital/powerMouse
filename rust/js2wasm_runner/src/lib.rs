@@ -148,7 +148,7 @@ impl Drop for SharedCompiledModule {
 	fn drop(&mut self) {
 		if let Some(m) = self.compiled.take() {
 			unsafe {
-				m.jit.free_memory();
+				m.free_memory();
 			}
 		}
 	}
@@ -458,12 +458,8 @@ fn compile_shared_module(
 	for elem in &module.elements {
 		for (i, &fidx) in elem.func_indices.iter().enumerate() {
 			let slot = elem.offset as usize + i;
-			let fid_opt = *compiled
-				.func_ids
-				.get(fidx as usize)
-				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
-			if let Some(fid) = fid_opt {
-				table_entries.push((slot, compiled.jit.get_finalized_function(fid)));
+			if let Some(ptr) = compiled.func_ptr(fidx as usize, n_imports) {
+				table_entries.push((slot, ptr));
 			} else if compiled.lazy_module.is_some() && (fidx as usize) >= n_imports {
 				lazy_table_entries.push((slot, (fidx as usize) - n_imports));
 			} else {
