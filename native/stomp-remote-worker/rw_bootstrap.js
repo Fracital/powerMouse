@@ -1148,6 +1148,258 @@
 			return makeArrayIterator(vals);
 		};
 	}
+	/* Polyfill BigInt and DataView-backed BigInt64Array / BigUint64Array when
+	 * absent (js2wasm omits them, which breaks Emscripten HEAP64 / HEAPU64
+	 * views such as SYSCALLS.writeStat in ___syscall_fstat64). Placed before
+	 * the TypedArray loop below so both inherit [Symbol.iterator], .from, .of. */
+	if (typeof g.BigInt === 'undefined') {
+		g.BigInt = function BigInt(v) {
+			if (typeof v === 'boolean') return v ? 1 : 0;
+			if (typeof v === 'number') {
+				if (!Number.isFinite(v)) {
+					throw new RangeError(
+						`The number ${v} cannot be converted to a BigInt because it is not an integer`,
+					);
+				}
+				return Math.trunc(v);
+			}
+			const n = Number(v);
+			return Number.isFinite(n) ? Math.trunc(n) : 0;
+		};
+		g.BigInt.asIntN = function asIntN(bits, v) {
+			const n = Number(v);
+			if (bits === 32) return n | 0;
+			return Math.trunc(n);
+		};
+		g.BigInt.asUintN = function asUintN(bits, v) {
+			const n = Number(v);
+			if (bits === 32) return n >>> 0;
+			return Math.trunc(n);
+		};
+	}
+	if (
+		typeof g.BigInt64Array !== 'function' ||
+		typeof g.BigUint64Array !== 'function'
+	) {
+		const useBigInt =
+			typeof g.BigInt === 'function' && typeof g.BigInt(0) === 'bigint';
+		const BI_32 = useBigInt ? g.BigInt(32) : null;
+		const BI_MASK32 = useBigInt ? g.BigInt(4294967295) : null;
+		const BI_2P32 = useBigInt ? g.BigInt(4294967296) : null;
+		const parseArrayIndex = (prop) => {
+			if (typeof prop !== 'string' || prop.length === 0) return -1;
+			const c0 = prop.charCodeAt(0);
+			if (c0 < 48 || c0 > 57) return -1;
+			const n = Number(prop);
+			if (!Number.isInteger(n) || n < 0 || String(n) !== prop) return -1;
+			return n;
+		};
+		const write64 = (view, off, val) => {
+			let lo = 0;
+			let hi = 0;
+			if (typeof val === 'bigint') {
+				lo = Number(val & BI_MASK32);
+				hi = Number((val >> BI_32) & BI_MASK32);
+			} else {
+				const n = Number(val);
+				if (Number.isFinite(n)) {
+					const t = Math.trunc(n);
+					const h = Math.floor(t / 4294967296);
+					lo = (t - h * 4294967296) >>> 0;
+					hi = h >>> 0;
+				}
+			}
+			view.setUint32(off, lo, true);
+			view.setUint32(off + 4, hi, true);
+		};
+		const makeBigIntTypedArray = (name, signed) => {
+			const read64 = (view, off) => {
+				const lo = view.getUint32(off, true);
+				const hi = signed
+					? view.getInt32(off + 4, true)
+					: view.getUint32(off + 4, true);
+				if (useBigInt) {
+					return g.BigInt(hi) * BI_2P32 + g.BigInt(lo);
+				}
+				return hi * 4294967296 + lo;
+			};
+			function BigIntTypedArray(arg0, byteOffset, length) {
+				if (!(this instanceof BigIntTypedArray)) {
+					throw new TypeError(`Constructor ${name} requires 'new'`);
+				}
+				let buf;
+				let off = 0;
+				let len = 0;
+				let initSrc = null;
+				const isBuf =
+					arg0 instanceof ArrayBuffer ||
+					(typeof SharedArrayBuffer === 'function' &&
+						arg0 instanceof SharedArrayBuffer);
+				if (isBuf) {
+					buf = arg0;
+					off =
+						byteOffset === undefined ? 0 : Math.floor(Number(byteOffset) || 0);
+					if (off < 0 || off > buf.byteLength || off % 8 !== 0) {
+						throw new RangeError(
+							`start offset of ${name} should be a multiple of 8`,
+						);
+					}
+					if (length === undefined) {
+						if ((buf.byteLength - off) % 8 !== 0) {
+							throw new RangeError(
+								`byte length of ${name} should be a multiple of 8`,
+							);
+						}
+						len = (buf.byteLength - off) / 8;
+					} else {
+						len = Math.floor(Number(length) || 0);
+						if (len < 0 || off + len * 8 > buf.byteLength) {
+							throw new RangeError(`Invalid typed array length: ${length}`);
+						}
+					}
+				} else if (arg0 != null && typeof arg0 === 'object') {
+					if (typeof arg0.length === 'number') {
+						initSrc = arg0;
+						len = Math.max(0, Math.floor(arg0.length || 0));
+					} else if (typeof arg0[Symbol.iterator] === 'function') {
+						initSrc = [];
+						for (const v of arg0) initSrc.push(v);
+						len = initSrc.length;
+					}
+					buf = new ArrayBuffer(len * 8);
+				} else {
+					len = Math.max(0, Math.floor(Number(arg0) || 0));
+					buf = new ArrayBuffer(len * 8);
+				}
+				const byteLen = len * 8;
+				const view = new DataView(buf, off, byteLen);
+				if (initSrc !== null) {
+					for (let i = 0; i < len; i++) {
+						write64(view, i * 8, initSrc[i]);
+					}
+				}
+				this.buffer = buf;
+				this.byteOffset = off;
+				this.byteLength = byteLen;
+				this.length = len;
+				return new Proxy(this, {
+					get(target, prop, receiver) {
+						const idx = parseArrayIndex(prop);
+						if (idx !== -1) {
+							if (idx >= len) return undefined;
+							return read64(view, idx * 8);
+						}
+						return Reflect.get(target, prop, receiver);
+					},
+					set(target, prop, value) {
+						const idx = parseArrayIndex(prop);
+						if (idx !== -1) {
+							if (idx < len) {
+								write64(view, idx * 8, value);
+							}
+							return true;
+						}
+						target[prop] = value;
+						return true;
+					},
+					has(target, prop) {
+						const idx = parseArrayIndex(prop);
+						if (idx !== -1) return idx < len;
+						return prop in target;
+					},
+				});
+			}
+			BigIntTypedArray.BYTES_PER_ELEMENT = 8;
+			BigIntTypedArray.prototype.BYTES_PER_ELEMENT = 8;
+			if (typeof Symbol === 'function' && Symbol.toStringTag) {
+				BigIntTypedArray.prototype[Symbol.toStringTag] = name;
+			}
+			BigIntTypedArray.prototype.subarray = function subarray(begin, end) {
+				const len = this.length;
+				let start = begin === undefined ? 0 : Math.trunc(Number(begin) || 0);
+				let finish = end === undefined ? len : Math.trunc(Number(end) || 0);
+				if (start < 0) start = Math.max(len + start, 0);
+				else start = Math.min(start, len);
+				if (finish < 0) finish = Math.max(len + finish, 0);
+				else finish = Math.min(finish, len);
+				const newLen = Math.max(finish - start, 0);
+				return new BigIntTypedArray(
+					this.buffer,
+					this.byteOffset + start * 8,
+					newLen,
+				);
+			};
+			BigIntTypedArray.prototype.slice = function slice(begin, end) {
+				const sub = this.subarray(begin, end);
+				const out = new BigIntTypedArray(sub.length);
+				out.set(sub, 0);
+				return out;
+			};
+			BigIntTypedArray.prototype.set = function set(src, offset) {
+				const off = offset === undefined ? 0 : Math.floor(Number(offset) || 0);
+				if (off < 0) {
+					throw new RangeError('offset is out of bounds');
+				}
+				const srcLen = src
+					? Math.max(0, Math.floor(Number(src.length) || 0))
+					: 0;
+				if (off + srcLen > this.length) {
+					throw new RangeError('offset is out of bounds');
+				}
+				if (src && src.buffer === this.buffer && src.BYTES_PER_ELEMENT === 8) {
+					new Uint8Array(
+						this.buffer,
+						this.byteOffset + off * 8,
+						srcLen * 8,
+					).set(new Uint8Array(src.buffer, src.byteOffset, srcLen * 8));
+					return;
+				}
+				for (let i = 0; i < srcLen; i++) {
+					this[off + i] = src[i];
+				}
+			};
+			BigIntTypedArray.prototype.fill = function fill(value, start, end) {
+				const len = this.length;
+				let s = start === undefined ? 0 : Math.trunc(Number(start) || 0);
+				let e = end === undefined ? len : Math.trunc(Number(end) || 0);
+				if (s < 0) s = Math.max(len + s, 0);
+				else s = Math.min(s, len);
+				if (e < 0) e = Math.max(len + e, 0);
+				else e = Math.min(e, len);
+				for (let i = s; i < e; i++) {
+					this[i] = value;
+				}
+				return this;
+			};
+			try {
+				Object.defineProperty(BigIntTypedArray, 'name', {
+					value: name,
+					writable: false,
+					enumerable: false,
+					configurable: true,
+				});
+			} catch {}
+			return BigIntTypedArray;
+		};
+		if (typeof g.BigInt64Array !== 'function') {
+			g.BigInt64Array = makeBigIntTypedArray('BigInt64Array', true);
+		}
+		if (typeof g.BigUint64Array !== 'function') {
+			g.BigUint64Array = makeBigIntTypedArray('BigUint64Array', false);
+		}
+		if (typeof ArrayBuffer.isView === 'function') {
+			const origIsView = ArrayBuffer.isView;
+			ArrayBuffer.isView = function isView(arg) {
+				if (origIsView.call(ArrayBuffer, arg)) return true;
+				return (
+					(typeof g.BigInt64Array === 'function' &&
+						arg instanceof g.BigInt64Array) ||
+					(typeof g.BigUint64Array === 'function' &&
+						arg instanceof g.BigUint64Array)
+				);
+			};
+		}
+	}
 	for (const Ctor of [
 		typeof Int8Array === 'function' ? Int8Array : null,
 		typeof Uint8Array === 'function' ? Uint8Array : null,
