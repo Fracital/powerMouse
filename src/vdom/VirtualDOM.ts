@@ -5791,6 +5791,132 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return false;
 	}
 
+	/**
+	 * Estimate viewport fill for shallow flex-grow / full-viewport root layout
+	 * containers (e.g. map or app shells like `<body class="h-100 d-flex">` ->
+	 * `<div id="content" class="d-flex flex-grow-1">` -> `<div id="map" class="flex-grow-1">`)
+	 * before host LAYOUT_SYNC arrives so scripts that size on DOMContentLoaded
+	 * (such as Leaflet fitBounds) do not compute zoom 0 from a 0x0 box.
+	 */
+	private _isViewportFillFlexContainer(): boolean {
+		const tag = this.localName;
+		if (
+			tag !== 'div' &&
+			tag !== 'main' &&
+			tag !== 'section' &&
+			tag !== 'article' &&
+			tag !== 'aside' &&
+			tag !== 'figure'
+		) {
+			return false;
+		}
+		const hiddenRe = /(?:^|\s)(?:d-none|hidden)(?=\s|$)/;
+		const flexContainerRe =
+			/(?:^|\s)(?:d-flex|flex|d-inline-flex|inline-flex)(?=\s|$)/;
+		const flexGrowRe =
+			/(?:^|\s)(?:flex-grow-1|flex-fill|flex-1|grow|flex-grow)(?=\s|$)/;
+		const fullHeightRe =
+			/(?:^|\s)(?:h-100|h-full|h-screen|vh-100|min-vh-100|min-h-screen)(?=\s|$)/;
+		const fullWidthRe = /(?:^|\s)(?:w-100|w-full|w-screen|vw-100)(?=\s|$)/;
+		const viewportHeightRe =
+			/(?:^|\s)(?:h-screen|vh-100|min-vh-100|min-h-screen)(?=\s|$)/;
+
+		const hasCls = (el: VirtualElement, re: RegExp): boolean => {
+			const cls = el.getAttribute('class');
+			return cls !== null && cls.length > 0 && re.test(cls);
+		};
+		const isInlineFlex = (el: VirtualElement): boolean => {
+			const d = el.style.getPropertyValue('display').trim().toLowerCase();
+			return d === 'flex' || d === 'inline-flex';
+		};
+		const isInlineFlexGrow = (el: VirtualElement): boolean => {
+			const fg = el.style.getPropertyValue('flex-grow').trim();
+			if (fg && Number.parseFloat(fg) > 0) return true;
+			const fl = el.style.getPropertyValue('flex').trim();
+			if (fl && Number.parseFloat(fl) > 0) return true;
+			return false;
+		};
+		const isInlineFullH = (el: VirtualElement): boolean => {
+			const h = el.style.getPropertyValue('height').trim().toLowerCase();
+			const mh = el.style.getPropertyValue('min-height').trim().toLowerCase();
+			return (
+				h === '100%' ||
+				h === '100vh' ||
+				h === '100dvh' ||
+				mh === '100%' ||
+				mh === '100vh' ||
+				mh === '100dvh'
+			);
+		};
+		const isInlineFullW = (el: VirtualElement): boolean => {
+			const w = el.style.getPropertyValue('width').trim().toLowerCase();
+			return w === '100%' || w === '100vw' || w === '100dvw';
+		};
+		const isInlineViewportH = (el: VirtualElement): boolean => {
+			const h = el.style.getPropertyValue('height').trim().toLowerCase();
+			const mh = el.style.getPropertyValue('min-height').trim().toLowerCase();
+			return (
+				h === '100vh' || h === '100dvh' || mh === '100vh' || mh === '100dvh'
+			);
+		};
+
+		if (hasCls(this, hiddenRe)) return false;
+
+		const selfFlexGrow = hasCls(this, flexGrowRe) || isInlineFlexGrow(this);
+		const selfFullBox =
+			(hasCls(this, fullHeightRe) || isInlineFullH(this)) &&
+			(hasCls(this, fullWidthRe) || isInlineFullW(this));
+		if (!selfFlexGrow && !selfFullBox) return false;
+
+		const parent = this.parentElement;
+		if (!parent) return false;
+		if (selfFlexGrow && !selfFullBox) {
+			if (!hasCls(parent, flexContainerRe) && !isInlineFlex(parent)) {
+				return false;
+			}
+		}
+
+		const selfHasViewportH =
+			hasCls(this, viewportHeightRe) || isInlineViewportH(this);
+
+		let cur: VirtualElement | null = parent;
+		for (let depth = 0; cur && depth < 4; depth++) {
+			if (hasCls(cur, hiddenRe)) return false;
+			if (cur.localName === 'body') {
+				if (selfHasViewportH) return true;
+				if (
+					hasCls(cur, flexContainerRe) ||
+					hasCls(cur, fullHeightRe) ||
+					isInlineFlex(cur) ||
+					isInlineFullH(cur)
+				) {
+					return true;
+				}
+				const html = cur.parentElement;
+				if (
+					html &&
+					html.localName === 'html' &&
+					(hasCls(html, fullHeightRe) || isInlineFullH(html))
+				) {
+					return true;
+				}
+				return false;
+			}
+			if (
+				!hasCls(cur, flexContainerRe) &&
+				!hasCls(cur, flexGrowRe) &&
+				!hasCls(cur, fullHeightRe) &&
+				!isInlineFlex(cur) &&
+				!isInlineFlexGrow(cur) &&
+				!isInlineFullH(cur)
+			) {
+				return false;
+			}
+			cur = cur.parentElement;
+		}
+		return false;
+	}
+
 	/** @internal */
 	_applySameTickGeometry(
 		base: VirtualGeometryMetrics | null,
@@ -5990,7 +6116,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (!hasExplicit) {
 			if (
 				this.isConnected &&
-				(this.localName === 'html' || this.localName === 'body')
+				(this.localName === 'html' ||
+					this.localName === 'body' ||
+					this._isViewportFillFlexContainer())
 			) {
 				const frameViewport = this._readFrameElementViewportGeometry();
 				if (frameViewport) {

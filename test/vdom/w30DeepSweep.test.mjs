@@ -258,3 +258,79 @@ describe('Wave 30 createUnhandledRejectionReporter cross-realm Error & undefined
 		assert.match(calls[1][0], /unhandledrejection \(2\/20\): Error: boom$/);
 	});
 });
+
+describe('Flex-grow root container viewport geometry fallback (openstreetmap.org #map)', () => {
+	test('reports viewport dimensions for shallow flex-grow containers before LAYOUT_SYNC, then adopts host layout', async () => {
+		const html = `<!doctype html><html class="h-100"><body class="map-layout h-100 d-flex flex-column overflow-hidden">
+			<div id="content" class="d-flex flex-column flex-md-row flex-grow-1 overflow-hidden">
+				<div id="sidebar" class="bg-body flex-shrink-0"></div>
+				<div id="map" class="bg-body-secondary flex-grow-1 z-0"></div>
+				<div id="hidden-map" class="flex-grow-1 d-none"></div>
+			</div>
+			<script>
+				window.__boot = {};
+				window.__resizes = 0;
+				document.addEventListener('DOMContentLoaded', function () {
+					var map = document.getElementById('map');
+					var sidebar = document.getElementById('sidebar');
+					var hidden = document.getElementById('hidden-map');
+					window.__boot = {
+						mapW: map.clientWidth,
+						mapH: map.clientHeight,
+						sidebarW: sidebar.clientWidth,
+						hiddenW: hidden.clientWidth,
+					};
+				});
+				window.addEventListener('resize', function () {
+					window.__resizes++;
+					var map = document.getElementById('map');
+					window.__afterResize = { w: map.clientWidth, h: map.clientHeight };
+				});
+			</script>
+		</body></html>`;
+
+		const { runtime, evalCode } = createTestRuntime(
+			html,
+			'https://www.openstreetmap.org/',
+		);
+		try {
+			await flushMicrotasks();
+			const mapEl = runtime.doc.getElementById('map');
+			assert.ok(mapEl, '#map element should exist');
+
+			const boot = JSON.parse(await evalCode('JSON.stringify(window.__boot)'));
+			assert.equal(boot.mapW, 1280);
+			assert.equal(boot.mapH, 720);
+			assert.equal(boot.sidebarW, 0);
+			assert.equal(boot.hiddenW, 0);
+
+			runtime.handleMessage({
+				type: 'LAYOUT_SYNC',
+				entries: [
+					{
+						nodeId: mapEl.nodeId,
+						x: 350,
+						y: 55,
+						width: 930,
+						height: 665,
+						clientWidth: 930,
+						clientHeight: 665,
+					},
+				],
+			});
+			await flushMicrotasks();
+
+			const after = JSON.parse(
+				await evalCode(
+					'JSON.stringify({ resizes: window.__resizes, afterResize: window.__afterResize })',
+				),
+			);
+			assert.deepEqual(after, {
+				resizes: 1,
+				afterResize: { w: 930, h: 665 },
+			});
+		} finally {
+			runtime.dispose();
+		}
+	});
+});
