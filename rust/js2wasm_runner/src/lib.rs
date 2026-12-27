@@ -976,7 +976,28 @@ impl Js2wasmSession {
 		name: &str,
 		args_json: &str,
 	) -> Result<String, String> {
+		// Isolate JS exceptions thrown inside a Wasm host import from any outer JS
+		// `try/catch` (`HDR_EXC_DEPTH` at linear-memory offset 116): if depth > 0,
+		// `emit_exc_unwind` skips `IMP_THROW_ERROR` and returns `VAL_UNDEF`, which
+		// would let Wasmtime resume with a corrupted return value instead of unwinding.
+		const HDR_EXC_DEPTH_OFF: usize = 116;
+		self.sync_vmctx_ptrs();
+		let saved_exc_depth = if self.vmctx.mem_len >= HDR_EXC_DEPTH_OFF + 4 {
+			let ptr = unsafe { self.vmctx.mem_ptr.add(HDR_EXC_DEPTH_OFF) as *mut u32 };
+			let prev = unsafe { std::ptr::read_unaligned(ptr) };
+			unsafe { std::ptr::write_unaligned(ptr, 0) };
+			Some(prev)
+		} else {
+			None
+		};
 		let res = self.call_global_no_drain(name, args_json);
+		if let Some(prev) = saved_exc_depth {
+			self.sync_vmctx_ptrs();
+			if self.vmctx.mem_len >= HDR_EXC_DEPTH_OFF + 4 {
+				let ptr = unsafe { self.vmctx.mem_ptr.add(HDR_EXC_DEPTH_OFF) as *mut u32 };
+				unsafe { std::ptr::write_unaligned(ptr, prev) };
+			}
+		}
 		if res.is_err() {
 			self.vmctx.trapped.store(0, Ordering::Release);
 			self.host.error = None;

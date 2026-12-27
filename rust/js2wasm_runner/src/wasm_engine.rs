@@ -231,6 +231,8 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			}
 		}
 	}
+	let __wasm_has_pending_exc = false;
+	let __wasm_pending_exc = undefined;
 	globalThis.__wasm_dispatch_import = function(cbId, ptypes, rtype, argsJson) {
 		syncWasmMemories();
 		const fn = __wasm_imp_list[cbId];
@@ -241,9 +243,15 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 				raw[i] = __wasm_ext_unbox(raw[i]);
 			}
 		}
-		const res = fn.apply(undefined, raw);
-		if (rtype === "e") return __wasm_ext_box(res);
-		return res;
+		try {
+			const res = fn.apply(undefined, raw);
+			if (rtype === "e") return __wasm_ext_box(res);
+			return res;
+		} catch (e) {
+			__wasm_pending_exc = e;
+			__wasm_has_pending_exc = true;
+			throw e;
+		}
 	};
 	globalThis.__rw_lower_compartment_wasm = function(modId, code, allowSloppy) {
 		const res = __wasm_lower_compartment(modId * 2 + (allowSloppy ? 1 : 0), code);
@@ -330,6 +338,12 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 
 	function throwLastWasmError() {
 		const raw = __wasm_take_error();
+		if (__wasm_has_pending_exc) {
+			const exc = __wasm_pending_exc;
+			__wasm_pending_exc = undefined;
+			__wasm_has_pending_exc = false;
+			throw exc;
+		}
 		if (!raw) return;
 		const sep = raw.indexOf("\t");
 		const kind = sep >= 0 ? raw.slice(0, sep) : "RuntimeError";
@@ -3061,5 +3075,124 @@ mod tests {
 		assert_eq!(rt.memories[0].data(&rt.store)[0], 0x11);
 		assert_eq!(rt.memories[1].data(&rt.store)[0], 0x55);
 		assert_eq!(rt.memories[1].data(&rt.store)[1], 0x56);
+	}
+
+	#[test]
+	fn wasm_host_import_throw_unwinds_inside_outer_try_catch() {
+		let push_sec = |buf: &mut Vec<u8>, id: u8, payload: &[u8]| {
+			buf.push(id);
+			buf.push(payload.len() as u8);
+			buf.extend_from_slice(payload);
+		};
+
+		// (module
+		//   (type (func))                   ;; 0: () -> ()
+		//   (type (func (result i32)))      ;; 1: () -> i32
+		//   (import "env" "boom" (func (type 0)))
+		//   (import "env" "safe" (func (type 1)))
+		//   (table (export "tbl") 1 funcref)
+		//   (elem (i32.const 0) func 2)
+		//   (func (export "run") (type 0)   ;; func 2: call boom, then infinite loop if it did not unwind
+		//     call 0
+		//     (loop br 0))
+		//   (func (export "safe") (type 1)  ;; func 3: call safe + 10
+		//     call 1
+		//     i32.const 10
+		//     i32.add))
+		let mut wasm: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		push_sec(&mut wasm, 1, &[0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f]);
+		push_sec(
+			&mut wasm,
+			2,
+			&[
+				0x02,
+				0x03, b'e', b'n', b'v', 0x04, b'b', b'o', b'o', b'm', 0x00, 0x00,
+				0x03, b'e', b'n', b'v', 0x04, b's', b'a', b'f', b'e', 0x00, 0x01,
+			],
+		);
+		push_sec(&mut wasm, 3, &[0x02, 0x00, 0x01]);
+		push_sec(&mut wasm, 4, &[0x01, 0x70, 0x00, 0x01]);
+		push_sec(
+			&mut wasm,
+			7,
+			&[
+				0x03,
+				0x03, b'r', b'u', b'n', 0x00, 0x02,
+				0x04, b's', b'a', b'f', b'e', 0x00, 0x03,
+				0x03, b't', b'b', b'l', 0x01, 0x00,
+			],
+		);
+		push_sec(&mut wasm, 9, &[0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x02]);
+		let run_body: Vec<u8> = vec![0x00, 0x10, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b];
+		let safe_body: Vec<u8> = vec![0x00, 0x10, 0x01, 0x41, 0x0a, 0x6a, 0x0b];
+		let mut code = vec![0x02, run_body.len() as u8];
+		code.extend_from_slice(&run_body);
+		code.push(safe_body.len() as u8);
+		code.extend_from_slice(&safe_body);
+		push_sec(&mut wasm, 10, &code);
+
+		let js = format!(
+			r#"
+			const sentinel = new Error("kaboom");
+			sentinel.name = "BindingError";
+			let innerCaught = "";
+			const inst = new WebAssembly.Instance(new WebAssembly.Module({wasm_lit}), {{
+				env: {{
+					boom: function() {{
+						throw sentinel;
+					}},
+					safe: function() {{
+						try {{
+							throw new Error("inner");
+						}} catch (e) {{
+							innerCaught = e.message;
+							return 32;
+						}}
+					}}
+				}}
+			}});
+
+			let caughtExport = null;
+			try {{
+				inst.exports.run();
+			}} catch (e) {{
+				caughtExport = e;
+			}}
+
+			let caughtTable = null;
+			try {{
+				const tblFn = inst.exports.tbl.get(0);
+				tblFn();
+			}} catch (e) {{
+				caughtTable = e;
+			}}
+
+			let safeRes = -1;
+			try {{
+				safeRes = inst.exports.safe();
+			}} catch (e) {{
+				safeRes = -2;
+			}}
+
+			console.log([
+				caughtExport === sentinel,
+				caughtExport && caughtExport.name,
+				caughtExport && caughtExport.message,
+				caughtTable === sentinel,
+				innerCaught,
+				safeRes
+			].join("|"));
+			"#,
+			wasm_lit = bytes_to_js_u8_literal(&wasm),
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "wasm_host_throw.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["true|BindingError|kaboom|true|inner|42"],
+			"uncaught host-import throw must unwind Wasm immediately and preserve the original exception, while inner try/catch still works"
+		);
 	}
 }
