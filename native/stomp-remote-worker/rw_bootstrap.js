@@ -2997,23 +2997,23 @@
 						typeof parsed.href === 'string'
 					) {
 						const asciiHostname = toAsciiDomain(parsed.hostname || '');
-						this.protocol = parsed.protocol;
-						this.username = parsed.username;
-						this.password = parsed.password;
-						this.hostname = asciiHostname;
-						this.port = parsed.port;
-						this.host = parsed.port
+						this._protocol = parsed.protocol;
+						this._username = parsed.username;
+						this._password = parsed.password;
+						this._hostname = asciiHostname;
+						this._port = parsed.port;
+						this._host = parsed.port
 							? `${asciiHostname}:${parsed.port}`
 							: asciiHostname;
 						this._pathname = parsed.pathname || '/';
 						this._search = parsed.search || '';
 						this._hash = encodeUrlFragment(parsed.hash || '');
-						this.origin =
+						this._origin =
 							parsed.origin && parsed.origin !== 'null'
-								? `${this.protocol}//${this.host}`
+								? `${this._protocol}//${this._host}`
 								: 'null';
-						this.searchParams = new URLSearchParams(this._search);
-						this.searchParams._url = this;
+						this._searchParams = new URLSearchParams(this._search);
+						this._searchParams._url = this;
 						return;
 					}
 				} catch {}
@@ -3123,18 +3123,115 @@
 				if (DEFAULT_PORTS[proto] === port) port = '';
 			}
 			hostname = toAsciiDomain(hostname);
-			this.protocol = proto;
-			this.username = username;
-			this.password = password;
-			this.hostname = hostname;
-			this.port = port;
-			this.host = port ? `${hostname}:${port}` : hostname;
+			this._protocol = proto;
+			this._username = username;
+			this._password = password;
+			this._hostname = hostname;
+			this._port = port;
+			this._host = port ? `${hostname}:${port}` : hostname;
 			this._pathname = pathname || '/';
 			this._search = search;
 			this._hash = encodeUrlFragment(hash);
-			this.origin = isSpecial ? `${proto}//${this.host}` : 'null';
-			this.searchParams = new URLSearchParams(search);
-			this.searchParams._url = this;
+			this._origin = isSpecial ? `${proto}//${this._host}` : 'null';
+			this._searchParams = new URLSearchParams(search);
+			this._searchParams._url = this;
+		}
+		get protocol() {
+			return this._protocol;
+		}
+		set protocol(val) {
+			const s = String(val ?? '').trim();
+			if (!s) return;
+			const p = s.endsWith(':') ? s.toLowerCase() : `${s.toLowerCase()}:`;
+			if (!/^[a-z][a-z0-9+.-]*:$/.test(p)) return;
+			this._protocol = p;
+			if (DEFAULT_PORTS[p] === this._port) this._port = '';
+			this._host = this._port
+				? `${this._hostname}:${this._port}`
+				: this._hostname;
+			const isSpecial =
+				p === 'http:' || p === 'https:' || p === 'ws:' || p === 'wss:';
+			this._origin = isSpecial ? `${p}//${this._host}` : 'null';
+		}
+		get username() {
+			return this._username;
+		}
+		set username(val) {
+			this._username = String(val ?? '');
+		}
+		get password() {
+			return this._password;
+		}
+		set password(val) {
+			this._password = String(val ?? '');
+		}
+		get hostname() {
+			return this._hostname;
+		}
+		set hostname(val) {
+			const h = toAsciiDomain(
+				String(val ?? '')
+					.trim()
+					.toLowerCase(),
+			);
+			if (!h) return;
+			this._hostname = h;
+			this._host = this._port ? `${h}:${this._port}` : h;
+			if (this._origin !== 'null') {
+				this._origin = `${this._protocol}//${this._host}`;
+			}
+		}
+		get port() {
+			return this._port;
+		}
+		set port(val) {
+			const s = String(val ?? '').trim();
+			if (!s) {
+				this._port = '';
+			} else if (/^\d+$/.test(s) && Number(s) <= 65535) {
+				this._port = DEFAULT_PORTS[this._protocol] === s ? '' : s;
+			} else {
+				return;
+			}
+			this._host = this._port
+				? `${this._hostname}:${this._port}`
+				: this._hostname;
+			if (this._origin !== 'null') {
+				this._origin = `${this._protocol}//${this._host}`;
+			}
+		}
+		get host() {
+			return this._host;
+		}
+		set host(val) {
+			const s = String(val ?? '').trim();
+			if (!s) return;
+			let hostname = s;
+			let port = this._port;
+			if (s.startsWith('[')) {
+				const rb = s.indexOf(']');
+				if (rb < 0) return;
+				hostname = s.slice(0, rb + 1).toLowerCase();
+				if (s[rb + 1] === ':') port = s.slice(rb + 2);
+			} else {
+				const pIdx = s.indexOf(':');
+				hostname = (pIdx >= 0 ? s.slice(0, pIdx) : s).toLowerCase();
+				if (pIdx >= 0) port = s.slice(pIdx + 1);
+			}
+			if (port && (!/^\d+$/.test(port) || Number(port) > 65535)) return;
+			if (port && DEFAULT_PORTS[this._protocol] === port) port = '';
+			this._hostname = toAsciiDomain(hostname);
+			this._port = port;
+			this._host = port ? `${this._hostname}:${port}` : this._hostname;
+			if (this._origin !== 'null') {
+				this._origin = `${this._protocol}//${this._host}`;
+			}
+		}
+		get origin() {
+			return this._origin;
+		}
+		get searchParams() {
+			return this._searchParams;
 		}
 		get pathname() {
 			return this._pathname;
