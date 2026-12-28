@@ -708,6 +708,7 @@ struct CoroInner {
 	logs: Vec<String>,
 	trap: TrapHandle,
 	scheduler_ptr: *mut CoroScheduler,
+	stack_top: usize,
 }
 
 thread_local! {
@@ -762,6 +763,19 @@ pub fn coro_current() -> Option<CoroId> {
 			None
 		} else {
 			Some(unsafe { (*p).id })
+		}
+	})
+}
+
+/// Top (highest address) of the active coroutine's stack, if executing inside one.
+pub(crate) fn active_coro_stack_top() -> Option<usize> {
+	ACTIVE_CORO.with(|c| {
+		let p = c.get();
+		if p.is_null() {
+			None
+		} else {
+			let top = unsafe { (*p).stack_top };
+			if top == 0 { None } else { Some(top) }
 		}
 	})
 }
@@ -1304,6 +1318,7 @@ impl CoroScheduler {
 			logs: Vec::new(),
 			trap: TrapHandle::new(),
 			scheduler_ptr: sched_ptr,
+			stack_top: stack.usable_top as usize,
 		});
 
 		let inner_ptr: *mut CoroInner = &mut *inner;

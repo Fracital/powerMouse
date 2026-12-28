@@ -1185,6 +1185,81 @@ unsafe fn log_mem_event(
 	}
 }
 
+thread_local! {
+	static ENTRY_STACK_TOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct EntryStackGuard(usize);
+
+impl EntryStackGuard {
+	#[inline(never)]
+	pub(crate) fn enter() -> Self {
+		let anchor: usize = 0;
+		let top = &anchor as *const usize as usize;
+		let prev = ENTRY_STACK_TOP.with(|c| {
+			let p = c.get();
+			if p == 0 {
+				c.set(top);
+			}
+			p
+		});
+		Self(prev)
+	}
+}
+
+impl Drop for EntryStackGuard {
+	fn drop(&mut self) {
+		ENTRY_STACK_TOP.with(|c| c.set(self.0));
+	}
+}
+
+fn active_stack_top() -> Option<usize> {
+	if let Some(top) = crate::coro::active_coro_stack_top() {
+		return Some(top);
+	}
+	let top = ENTRY_STACK_TOP.with(|c| c.get());
+	if top != 0 { Some(top) } else { None }
+}
+
+/// Save callee-saved registers onto the active stack and run a
+/// conservative mid-turn GC over `[sp..stack_top)`.
+#[inline(never)]
+unsafe fn gc_with_saved_regs(mem: &mut [u8], extra_roots: &[i64], stack_top: usize) -> usize {
+	let mut saved_regs: [u64; 6] = [0; 6];
+	#[cfg(all(target_arch = "x86_64", unix))]
+	unsafe {
+		core::arch::asm!(
+			"mov [{p}], rbx",
+			"mov [{p} + 8], rbp",
+			"mov [{p} + 16], r12",
+			"mov [{p} + 24], r13",
+			"mov [{p} + 32], r14",
+			"mov [{p} + 40], r15",
+			p = in(reg) saved_regs.as_mut_ptr(),
+			options(nostack, preserves_flags),
+		);
+	}
+	let saved_regs = std::hint::black_box(saved_regs);
+	let sp = &saved_regs as *const [u64; 6] as usize;
+	if sp >= stack_top || stack_top - sp > 2 * 1024 * 1024 {
+		return 0;
+	}
+	let stack_len = stack_top - sp;
+	let stack_bytes = unsafe { std::slice::from_raw_parts(sp as *const u8, stack_len) };
+	match crate::gc::gc_collect_with_stack(mem, extra_roots, stack_bytes) {
+		Ok(st) => {
+			if std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false) {
+				eprintln!(
+					"[gc-mid] freed={}B live={}B heap={}B stack={}B",
+					st.freed_bytes, st.live_bytes, st.heap_end_after, stack_len
+				);
+			}
+			st.freed_bytes
+		}
+		Err(_) => 0,
+	}
+}
+
 pub unsafe extern "C" fn rt_memory_grow(vmctx: *mut VmContext, delta: i32) -> i32 {
 	if vmctx.is_null() || delta < 0 {
 		if !vmctx.is_null() {
@@ -2235,6 +2310,36 @@ pub unsafe extern "C" fn host_global_call(
 				let s = String::from_utf8_lossy(slice);
 				unsafe { alloc_js_str(vmctx, &s) }.unwrap_or(VAL_UNDEF)
 			}
+		}
+		"__rw_gc_if_needed" => {
+			let threshold_mb = if arg0 != VAL_UNDEF {
+				let v = f64::from_bits(arg0 as u64);
+				if v.is_finite() && v > 0.0 { v } else { 144.0 }
+			} else {
+				144.0
+			};
+			let threshold_bytes = (threshold_mb * 1024.0 * 1024.0) as usize;
+			let Some(stack_top) = active_stack_top() else {
+				return f64::to_bits(0.0) as i64;
+			};
+			let host = unsafe { &mut *(*vmctx).host };
+			if host.oom_poisoned {
+				return f64::to_bits(0.0) as i64;
+			}
+			let Ok((_, heap_end)) = crate::gc::heap_bounds(&host.mem_backing) else {
+				return f64::to_bits(0.0) as i64;
+			};
+			if heap_end < threshold_bytes {
+				return f64::to_bits(0.0) as i64;
+			}
+			let roots: Vec<i64> = host
+				.globals
+				.values()
+				.chain(host.gc_roots.iter())
+				.copied()
+				.collect();
+			let freed = unsafe { gc_with_saved_regs(&mut host.mem_backing, &roots, stack_top) };
+			f64::to_bits(freed as f64) as i64
 		}
 		"__rw_date_now_ms" => {
 			let ms = std::time::SystemTime::now()

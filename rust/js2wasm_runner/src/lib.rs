@@ -932,20 +932,34 @@ impl Js2wasmSession {
 		}
 		match self.gc_collect() {
 			Ok(st) => {
-				if st.freed_bytes >= 4 << 20
-					|| std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false)
-				{
-					eprintln!(
-						"[gc] freed={}B live={}B heap={}B hist=[<=80:{}({}B), <=512:{}({}B), <4K:{}({}B), <=64K:{}({}B), >64K:{}({}B)]",
-						st.freed_bytes,
-						st.live_bytes,
-						st.heap_end_after,
-						st.freed_hist_cnt[0], st.freed_hist_bytes[0],
-						st.freed_hist_cnt[1], st.freed_hist_bytes[1],
-						st.freed_hist_cnt[2], st.freed_hist_bytes[2],
-						st.freed_hist_cnt[3], st.freed_hist_bytes[3],
-						st.freed_hist_cnt[4], st.freed_hist_bytes[4],
-					);
+				let gc_log = std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false);
+				if st.freed_bytes >= 4 << 20 || gc_log {
+					if gc_log {
+						eprintln!(
+							"[gc] freed={}B live={}B heap={}B hist=[<=80:{}({}B), <=512:{}({}B), <4K:{}({}B), <=64K:{}({}B), >64K:{}({}B)] tags={}",
+							st.freed_bytes,
+							st.live_bytes,
+							st.heap_end_after,
+							st.freed_hist_cnt[0], st.freed_hist_bytes[0],
+							st.freed_hist_cnt[1], st.freed_hist_bytes[1],
+							st.freed_hist_cnt[2], st.freed_hist_bytes[2],
+							st.freed_hist_cnt[3], st.freed_hist_bytes[3],
+							st.freed_hist_cnt[4], st.freed_hist_bytes[4],
+							st.freed_small_tags_bytes.iter().enumerate().filter(|&(_, &b)| b > 0).map(|(t, &b)| format!("{t}:{}({}B)", st.freed_small_tags_cnt[t], b)).collect::<Vec<_>>().join(","),
+						);
+					} else {
+						eprintln!(
+							"[gc] freed={}B live={}B heap={}B hist=[<=80:{}({}B), <=512:{}({}B), <4K:{}({}B), <=64K:{}({}B), >64K:{}({}B)]",
+							st.freed_bytes,
+							st.live_bytes,
+							st.heap_end_after,
+							st.freed_hist_cnt[0], st.freed_hist_bytes[0],
+							st.freed_hist_cnt[1], st.freed_hist_bytes[1],
+							st.freed_hist_cnt[2], st.freed_hist_bytes[2],
+							st.freed_hist_cnt[3], st.freed_hist_bytes[3],
+							st.freed_hist_cnt[4], st.freed_hist_bytes[4],
+						);
+					}
 				}
 			}
 			Err(e) => self.record_coro_error(&format!("gc: {e}")),
@@ -1732,6 +1746,7 @@ impl Js2wasmSession {
 		};
 
 		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let _stack_guard = runtime::EntryStackGuard::enter();
 		if !main_ptr.is_null() {
 			let main_fn: unsafe extern "C" fn(*mut VmContext) = unsafe { std::mem::transmute(main_ptr) };
 			unsafe {

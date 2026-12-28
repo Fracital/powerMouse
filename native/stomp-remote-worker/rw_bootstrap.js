@@ -1896,6 +1896,7 @@
 	g.__rw_disarm_timer = (id) => {
 		timerCbs.delete(id);
 	};
+	g.__rw_gc_if_needed = (mb) => __rw_gc_if_needed(mb);
 	g.__rw_on_timer = (id) => {
 		const entry = timerCbs.get(id);
 		if (!entry) return;

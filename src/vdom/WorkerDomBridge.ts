@@ -6110,10 +6110,23 @@ export function installWorkerDomGlobals(
 			const pending = pendingCustomElementsByTag.get(lower);
 			if (pending && pending.size > 0) {
 				pendingCustomElementsByTag.delete(lower);
-				for (const el of Array.from(pending)) {
+				const gcHint = (
+					globalThis as unknown as {
+						__rw_gc_if_needed?: (mb: number) => number;
+					}
+				).__rw_gc_if_needed;
+				const list = Array.from(pending);
+				for (let i = 0; i < list.length; i++) {
+					const el = list[i];
 					if (el.isConnected && !upgradedElements.has(el)) {
 						upgradeElement(el, true);
 					}
+					if ((i & 31) === 31 && typeof gcHint === 'function') {
+						gcHint(144);
+					}
+				}
+				if (list.length >= 16 && typeof gcHint === 'function') {
+					gcHint(144);
 				}
 			}
 			const waiters = customElementWaiters.get(lower);

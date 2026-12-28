@@ -145,6 +145,8 @@ pub struct GcStats {
 	pub freed_bytes: usize,
 	pub freed_hist_cnt: [usize; 5],
 	pub freed_hist_bytes: [usize; 5],
+	pub freed_small_tags_cnt: [usize; 24],
+	pub freed_small_tags_bytes: [usize; 24],
 	pub heap_end_before: usize,
 	pub heap_end_after: usize,
 }
@@ -350,6 +352,16 @@ pub fn free_list_bytes(mem: &[u8]) -> usize {
 /// values (`HostState.globals`, `gc_roots`, ...). On `Err` (malformed heap) nothing was
 /// modified.
 pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String> {
+	gc_collect_with_stack(mem, extra_roots, &[])
+}
+
+/// Like `gc_collect`, but also conservatively scans `stack_bytes` (aligned 32-bit words
+/// from an active coroutine/native stack) and scans the active arena slab when non-empty.
+pub fn gc_collect_with_stack(
+	mem: &mut [u8],
+	extra_roots: &[i64],
+	stack_bytes: &[u8],
+) -> Result<GcStats, String> {
 	let mut blocks: Vec<(usize, usize, u32)> = Vec::new();
 	let pre = walk_heap(mem, |p, sz, fl| blocks.push((p, sz, fl)))?;
 	let (base, end) = (pre.heap_base, pre.heap_end);
@@ -368,12 +380,13 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 			m.mark_ptr(hdr + 8, true);
 		}
 	}
-	// Arena slab: pinned, never scanned (nothing lives in it between turns).
+	// Arena slab: pinned; scan its contents during mid-turn GC so live arena
+	// lexical envs retain all heap blocks they reference.
 	let arena_end = rd32(m.mem, HDR_ARENA_END).unwrap_or(0) as usize;
 	if arena_end > base + 8 && arena_end <= end {
 		let i = m.starts.partition_point(|&h| h < arena_end).saturating_sub(1);
 		let hdr = m.starts[i];
-		m.mark_ptr(hdr + 8, false);
+		m.mark_ptr(hdr + 8, !stack_bytes.is_empty());
 	}
 	m.scan_range(
 		4,
@@ -389,6 +402,14 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 	}
 	for &v in extra_roots {
 		m.mark_value(v as u32, ((v as u64) >> 32) as u32);
+	}
+	if !stack_bytes.is_empty() {
+		for chunk in stack_bytes.chunks_exact(4) {
+			let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+			if w >= base + 8 && w < end {
+				m.mark_ptr(w, true);
+			}
+		}
 	}
 	m.drain();
 	drop(m);
@@ -455,6 +476,12 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 			};
 			st.freed_hist_cnt[bi] += 1;
 			st.freed_hist_bytes[bi] += size;
+			if bi <= 1 && hdr + 12 <= mem.len() {
+				let tag = u32::from_le_bytes(mem[hdr + 8..hdr + 12].try_into().unwrap_or([0; 4])) as usize;
+				let ti = if tag < 23 { tag } else { 23 };
+				st.freed_small_tags_cnt[ti] += 1;
+				st.freed_small_tags_bytes[ti] += size;
+			}
 		}
 		if i >= tail_from {
 			continue;
