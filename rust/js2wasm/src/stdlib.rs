@@ -2699,17 +2699,39 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_mask = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
 			let l_slot = cb.add_local(T_I32);
+			let l_old_cap = cb.add_local(T_I32);
+			let l_old_ht = cb.add_local(T_I32);
 			cb.i32_const(32).local_set(l_cap);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_cap).local_get(1).op(OP_I32_GE_U).br_if(1);
 			cb.local_get(l_cap).i32_const(1).op(OP_I32_SHL).local_set(l_cap);
 			cb.br(0);
 			cb.end().end();
+			// Reuse existing hash table buffer when it already fits l_cap; otherwise
+			// free the old table after allocating the new one so repeated deletes
+			// on large Maps (e.g. rottentomatoes.com nodesById) do not leak 512 KiB/op.
+			cb.local_get(0).i32_load(28).local_set(l_old_cap);
+			cb.local_get(0).i32_load(32).local_set(l_old_ht);
+			cb.local_get(l_old_ht)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.local_get(l_old_cap)
+				.local_get(l_cap)
+				.op(OP_I32_GE_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_old_ht).local_set(l_ht);
+			cb.local_get(l_old_cap).local_set(l_cap);
+			cb.else_();
 			cb.local_get(l_cap)
 				.i32_const(2)
 				.op(OP_I32_SHL)
 				.call(self.fn_alloc)
 				.local_set(l_ht);
+			cb.local_get(l_old_ht).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_old_ht).call(self.fn_free);
+			cb.end();
+			cb.end();
 			// Zero-fill hash table because fn_alloc does not zero memory.
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
@@ -3335,8 +3357,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(1)
 				.op(OP_I32_SUB)
 				.i32_store(16);
-			cb.local_get(l_ptr).i32_const(0).i32_store(28);
-			cb.local_get(l_ptr).i32_const(0).i32_store(32);
+			// Rebuild existing hash table in place when present so __map_delete
+			// neither discards nor leaks the table buffer.
+			cb.local_get(l_ptr).i32_load(32).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr)
+				.local_get(l_ptr)
+				.i32_load(28)
+				.call(self.stdlib.fn_map_rehash);
+			cb.end();
 			// Keep active forEach cursors aligned after compacting shifted entries.
 			cb.local_get(l_ptr).i32_load(36).local_set(l_cur);
 			cb.block(T_VOID).loop_(T_VOID);

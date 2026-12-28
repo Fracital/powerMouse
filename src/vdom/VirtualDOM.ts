@@ -8837,7 +8837,8 @@ function querySelectorIn(
 	root: VirtualNode,
 	selector: string,
 ): VirtualElement | null {
-	const simple = classifySimpleSelector(selector);
+	const sel = String(selector);
+	const simple = classifySimpleSelector(sel);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -8893,7 +8894,7 @@ function querySelectorIn(
 			}
 		}
 	}
-	const parsed = parseSelectorList(selector);
+	const parsed = parseSelectorList(sel);
 	const kids = root._childNodes;
 	if (kids.length === 0) return null;
 	const scopeRoot: SelectorElement | null =
@@ -8935,7 +8936,8 @@ function querySelectorAllIn(
 	root: VirtualNode,
 	selector: string,
 ): VirtualElement[] {
-	const simple = classifySimpleSelector(selector);
+	const sel = String(selector);
+	const simple = classifySimpleSelector(sel);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -9000,7 +9002,7 @@ function querySelectorAllIn(
 			}
 		}
 	}
-	const parsed = parseSelectorList(selector);
+	const parsed = parseSelectorList(sel);
 	const kids = root._childNodes;
 	if (kids.length === 0) return [];
 	const scopeRoot: SelectorElement | null =
