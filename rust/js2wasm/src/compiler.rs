@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use oxc::allocator::Allocator;
 use oxc::ast::ast::*;
-use oxc::parser::{ParseOptions, Parser};
+use oxc::parser::{ParseOptions, Parser, ParserReturn};
 use oxc::span::{GetSpan, SourceType, Span};
 
 use crate::json::push_json_str;
@@ -18705,6 +18705,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	) -> Result<ExprRepr, String> {
 		let args = &call.arguments;
 
+		// Annex B call-expression assignment target sentinel:
+		// `f() = x`, `f() += x`, `f()++`, `--f()`, `for (f() in/of o)` compile
+		// cleanly and throw ReferenceError at runtime when reached after
+		// evaluating `f()`.
+		if let Expression::Identifier(id) = &call.callee
+			&& id.name.as_str() == ANNEX_B_REF_ERR_SENTINEL
+			&& args.len() == 1
+			&& let Some(arg_expr) = args[0].as_expression()
+		{
+			self.emit_expr(arg_expr, ctx)?;
+			ctx.cb.op(OP_DROP);
+			let msg_ptr = self.intern_string("Invalid left-hand side in assignment");
+			ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			ctx.cb
+				.i32_const(HDR_EXC_VAL)
+				.i32_const(BUILTIN_SLOT_REFERENCE_ERROR)
+				.i32_const(msg_ptr as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.i64_store(0);
+			ctx.cb.i32_const(HDR_EXC_LOC).i32_const(0).i32_store(0);
+			self.emit_exc_unwind(ctx);
+			ctx.cb.i64_const(VAL_UNDEF);
+			return Ok(ExprRepr::BoxedI64);
+		}
+
 		// Step 7: Small-function inlining for non-recursive single-return leaf helpers
 		if ctx.inline_params.is_empty()
 			&& ctx.cur_lex_scope.is_none()
@@ -21546,12 +21573,166 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 }
 
+const ANNEX_B_REF_ERR_SENTINEL: &str = "__js2wasm_annex_b_ref_err__";
+
+fn skip_js_trivia(bytes: &[u8], mut at: usize) -> usize {
+	loop {
+		while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+			at += 1;
+		}
+		if bytes[at..].starts_with(b"//") {
+			while at < bytes.len() && bytes[at] != b'\n' && bytes[at] != b'\r' {
+				at += 1;
+			}
+		} else if bytes[at..].starts_with(b"/*") {
+			match bytes[at + 2..].windows(2).position(|pair| pair == b"*/") {
+				Some(found) => at += 2 + found + 2,
+				None => return bytes.len(),
+			}
+		} else {
+			return at;
+		}
+	}
+}
+
+/// Rewrite one Annex B call-expression assignment/update/for-in/of target at
+/// `start..end` into valid JS that evaluates the call first and then invokes
+/// `ANNEX_B_REF_ERR_SENTINEL()` to throw `ReferenceError` at runtime when
+/// reached (matching V8 web compatibility, cf. `rust/rwjs/src/rewrite.rs`).
+fn rewrite_annex_b_call_target(
+	allocator: &Allocator,
+	text: &str,
+	start: usize,
+	end: usize,
+) -> Option<String> {
+	let call = text.get(start..end)?;
+	let alone = Parser::new(allocator, call, SourceType::cjs()).parse();
+	if alone.fatal_error || !alone.diagnostics.is_empty() || !alone.program.directives.is_empty() {
+		return None;
+	}
+	let [Statement::ExpressionStatement(statement)] = alone.program.body.as_slice() else {
+		return None;
+	};
+	let Expression::CallExpression(found) = &statement.expression else {
+		return None;
+	};
+	if found.optional || matches!(found.callee, Expression::Super(_)) {
+		return None;
+	}
+	let bytes = text.as_bytes();
+	let mut opened = 0usize;
+	let mut before_pos = text[..start].trim_end().len();
+	while before_pos > 0 && bytes[before_pos - 1] == b'(' {
+		opened += 1;
+		before_pos = text[..before_pos - 1].trim_end().len();
+	}
+	let mut after = skip_js_trivia(bytes, end);
+	let mut closed = 0usize;
+	while closed < opened && bytes.get(after) == Some(&b')') {
+		closed += 1;
+		after = skip_js_trivia(bytes, after + 1);
+	}
+	// Outer span of the (possibly parenthesized) call target: `outer_start..outer_end`.
+	let mut outer_start = start;
+	let mut scan = start;
+	for _ in 0..closed {
+		let trimmed = text[..scan].trim_end().len();
+		if trimmed == 0 || bytes[trimmed - 1] != b'(' {
+			return None;
+		}
+		outer_start = trimmed - 1;
+		scan = outer_start;
+	}
+	let rest = &text[after..];
+	let valid_annex_b = if rest.starts_with("++") || rest.starts_with("--") {
+		true
+	} else if let Some(operator) = [
+		"=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
+	]
+	.iter()
+	.filter(|operator| rest.starts_with(**operator))
+	.max_by_key(|operator| operator.len())
+	{
+		// `==`, `=>`, and logical assignment (`&&=`, `||=`, `??=`) are not valid Annex B targets.
+		!rest[operator.len()..].starts_with(['=', '>'])
+	} else if (rest.starts_with("in") || rest.starts_with("of"))
+		&& !rest[2..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+	{
+		if rest.starts_with("of")
+			&& call.starts_with("let")
+			&& !call[3..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+		{
+			false
+		} else {
+			let head = text[..outer_start].trim_end();
+			head.strip_suffix('(').is_some_and(|h| {
+				let h = h.trim_end();
+				h.ends_with("for")
+					&& !h[..h.len() - 3]
+						.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+			})
+		}
+	} else {
+		let before_trim = text[..outer_start].trim_end();
+		before_trim.ends_with("++") || before_trim.ends_with("--")
+	};
+	if !valid_annex_b {
+		return None;
+	}
+	// Replace `call` with `__js2wasm_annex_b_ref_err__(call)._` — a valid
+	// MemberExpression AssignmentTarget with identical precedence and ASI.
+	let mut out = String::with_capacity(text.len() + ANNEX_B_REF_ERR_SENTINEL.len() + 4);
+	out.push_str(&text[..start]);
+	out.push_str(ANNEX_B_REF_ERR_SENTINEL);
+	out.push('(');
+	out.push_str(call);
+	out.push_str(")._");
+	out.push_str(&text[end..]);
+	Some(out)
+}
+
+fn parse_with_annex_b<'a>(
+	allocator: &'a Allocator,
+	source: &'a str,
+	source_type: SourceType,
+	options: &ParseOptions,
+) -> (&'a str, ParserReturn<'a>) {
+	let mut text = source;
+	for _ in 0..64 {
+		let parsed = Parser::new(allocator, text, source_type)
+			.with_options(options.clone())
+			.parse();
+		if parsed.diagnostics.is_empty() {
+			return (text, parsed);
+		}
+		let Some(span) = parsed
+			.diagnostics
+			.iter()
+			.find(|d| d.message == "Cannot assign to this expression")
+			.and_then(|d| d.labels.first())
+			.map(|label| label.span())
+		else {
+			return (text, parsed);
+		};
+		let Some(copy) =
+			rewrite_annex_b_call_target(allocator, text, span.start as usize, span.end as usize)
+		else {
+			return (text, parsed);
+		};
+		text = allocator.alloc_str(&copy);
+	}
+	let parsed = Parser::new(allocator, text, source_type)
+		.with_options(options.clone())
+		.parse();
+	(text, parsed)
+}
+
 /// Wrap an `eval(src)` body so its completion value (last expression statement)
 /// is returned from the enclosing wrapper function.
 pub fn wrap_eval_body(src: &str, has_with: bool) -> String {
 	let alloc = Allocator::default();
-	let ret = Parser::new(&alloc, src, SourceType::script()).parse();
-	let mut body = src.to_owned();
+	let (parsed_src, ret) = parse_with_annex_b(&alloc, src, SourceType::script(), &ParseOptions::default());
+	let mut body = parsed_src.to_owned();
 	if ret.diagnostics.is_empty() {
 		let mut last_expr_span: Option<(usize, usize)> = None;
 		for stmt in &ret.program.body {
@@ -21567,16 +21748,16 @@ pub fn wrap_eval_body(src: &str, has_with: bool) -> String {
 		}
 		if let Some((start, end)) = last_expr_span
 			&& start <= end
-			&& end <= src.len()
+			&& end <= parsed_src.len()
 		{
-			let mut out = String::with_capacity(src.len() + 20);
-			out.push_str(&src[..start]);
+			let mut out = String::with_capacity(parsed_src.len() + 20);
+			out.push_str(&parsed_src[..start]);
 			out.push_str("return (");
-			let expr_slice = src[start..end].trim_end();
+			let expr_slice = parsed_src[start..end].trim_end();
 			let expr_no_semi = expr_slice.strip_suffix(';').unwrap_or(expr_slice);
 			out.push_str(expr_no_semi);
 			out.push_str(");");
-			out.push_str(&src[end..]);
+			out.push_str(&parsed_src[end..]);
 			body = out;
 		}
 	}
@@ -21613,30 +21794,25 @@ pub fn compile_js_to_wasm_with_bases_and_cancel(
 		return Err("JsToWasm: compilation cancelled".to_owned());
 	}
 	let allocator = Allocator::default();
-	let ret = Parser::new(&allocator, source, SourceType::script())
-		.with_options(ParseOptions {
-			preserve_parens: false,
-			..ParseOptions::default()
-		})
-		.parse();
+	let parse_opts = ParseOptions {
+		preserve_parens: false,
+		..ParseOptions::default()
+	};
+	let (script_src, ret) = parse_with_annex_b(&allocator, source, SourceType::script(), &parse_opts);
 
 	if !ret.diagnostics.is_empty() {
 		// Retry as ESM if script parse failed (e.g. module syntax)
-		let ret_mjs = Parser::new(&allocator, source, SourceType::mjs())
-			.with_options(ParseOptions {
-				preserve_parens: false,
-				..ParseOptions::default()
-			})
-			.parse();
+		let (mjs_src, ret_mjs) =
+			parse_with_annex_b(&allocator, source, SourceType::mjs(), &parse_opts);
 		if !ret_mjs.diagnostics.is_empty() {
 			return Err(ret.diagnostics[0].to_string());
 		}
-		let mut compiler = Compiler::new(source, script_url, static_data_base, table_base);
+		let mut compiler = Compiler::new(mjs_src, script_url, static_data_base, table_base);
 		compiler.cancel_flag = cancel_flag.map(|f| f as *const AtomicI32);
 		return compiler.compile_program(&ret_mjs.program);
 	}
 
-	let mut compiler = Compiler::new(source, script_url, static_data_base, table_base);
+	let mut compiler = Compiler::new(script_src, script_url, static_data_base, table_base);
 	compiler.cancel_flag = cancel_flag.map(|f| f as *const AtomicI32);
 	compiler.compile_program(&ret.program)
 }
