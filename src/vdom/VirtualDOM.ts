@@ -1927,6 +1927,11 @@ function isAncestorOf(ancestor: VirtualNode, descendant: VirtualNode): boolean {
 	return false;
 }
 
+const EMPTY_CHILD_NODES: VirtualNode[] = Object.freeze(
+	[],
+) as unknown as VirtualNode[];
+const EMPTY_ATTRS_MAP: ReadonlyMap<string, string> = new Map();
+
 export abstract class VirtualNode extends VirtualEventTarget {
 	readonly nodeId: number;
 	abstract readonly nodeType: number;
@@ -1937,7 +1942,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	/** @internal */
 	declare _parentNode: VirtualNode | null;
 	/** @internal */
-	readonly _childNodes: VirtualNode[] = [];
+	declare _childNodes: VirtualNode[];
 
 	/** @internal */
 	declare _observers: ObserverRegistration[] | null;
@@ -1975,6 +1980,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	get childNodes(): VirtualNode[] {
+		return this._childNodes;
+	}
+
+	/** @internal */
+	_ensureChildNodes(): VirtualNode[] {
+		if (this._childNodes === EMPTY_CHILD_NODES) {
+			this._childNodes = [];
+		}
 		return this._childNodes;
 	}
 
@@ -2238,20 +2251,21 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			if (prevSibling) prevSibling._nextSibling = moving[0];
 			if (nextSibling) nextSibling._prevSibling = moving[moving.length - 1];
 			const wasEmpty = this._childNodes.length === 0;
-			if (refIndex === this._childNodes.length) {
+			const children = this._ensureChildNodes();
+			if (refIndex === children.length) {
 				for (let i = 0; i < moving.length; i++) {
 					const child = moving[i];
 					child._childIndex = refIndex + i;
-					this._childNodes.push(child);
+					children.push(child);
 				}
 			} else {
-				const tail = this._childNodes.slice(refIndex);
-				this._childNodes.length = refIndex;
+				const tail = children.slice(refIndex);
+				children.length = refIndex;
 				for (let i = 0; i < moving.length; i++) {
-					this._childNodes.push(moving[i]);
+					children.push(moving[i]);
 				}
 				for (let i = 0; i < tail.length; i++) {
-					this._childNodes.push(tail[i]);
+					children.push(tail[i]);
 				}
 				this._reindexChildren(refIndex);
 			}
@@ -2366,11 +2380,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (prevSibling) prevSibling._nextSibling = node;
 		if (nextSibling) nextSibling._prevSibling = node;
 		const wasEmpty = this._childNodes.length === 0;
-		if (refIndex === this._childNodes.length) {
+		const children = this._ensureChildNodes();
+		if (refIndex === children.length) {
 			node._childIndex = refIndex;
-			this._childNodes.push(node);
+			children.push(node);
 		} else {
-			this._childNodes.splice(refIndex, 0, node);
+			children.splice(refIndex, 0, node);
 			this._reindexChildren(refIndex);
 		}
 		this._childListVer++;
@@ -2465,7 +2480,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const wasConnected = this.isConnected;
 		const doc = this._getOwningDocument();
 
-		this._childNodes.splice(idx, 1);
+		if (this._childNodes.length <= 1) {
+			this._childNodes = EMPTY_CHILD_NODES;
+		} else {
+			this._childNodes.splice(idx, 1);
+		}
 		if (prevSibling) prevSibling._nextSibling = nextSibling;
 		if (nextSibling) nextSibling._prevSibling = prevSibling;
 		child._prevSibling = null;
@@ -4654,7 +4673,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare _vdomShadowRoot: VirtualShadowRoot | null;
 	/** @internal */
 	declare _isCustomElementDefined: boolean;
-	private readonly attrs = new Map<string, string>();
+	declare private attrs: Map<string, string> | null;
 	declare private _classList: VirtualTokenList | null;
 	declare private _svgClassName: VirtualSVGAnimatedString | null;
 	declare private _style: VirtualStyleDeclaration | null;
@@ -4822,7 +4841,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get id(): string {
-		return this.attrs.get('id') ?? '';
+		return this.attrs?.get('id') ?? '';
 	}
 
 	set id(value: string) {
@@ -4837,7 +4856,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 			return this._svgClassName;
 		}
-		return this.attrs.get('class') ?? '';
+		return this.attrs?.get('class') ?? '';
 	}
 
 	set className(value: any) {
@@ -5216,7 +5235,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	get style(): VirtualStyleDeclaration {
 		if (!this._style) {
 			this._style = createStyleProxy(this);
-			const raw = this.attrs.get('style');
+			const raw = this.attrs?.get('style');
 			if (raw) this._style._syncFromAttribute(raw);
 		}
 		return this._style;
@@ -5236,18 +5255,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		return this.attrs;
+		return this.attrs ?? EMPTY_ATTRS_MAP;
 	}
 
 	get attributes(): ReadonlyMap<string, string> {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		return this.attrs;
+		return this.attrs ?? EMPTY_ATTRS_MAP;
 	}
 
 	hasClass(token: string): boolean {
-		const raw = this.attrs.get('class');
+		const raw = this.attrs?.get('class');
 		if (!raw || !token) return false;
 		const tLen = token.length;
 		const rLen = raw.length;
@@ -5274,7 +5293,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		const val = this.attrs.get(key);
+		const val = this.attrs?.get(key);
 		return val === undefined ? null : val;
 	}
 
@@ -5288,14 +5307,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			return this._style.length > 0;
 		}
-		return this.attrs.has(key);
+		return this.attrs ? this.attrs.has(key) : false;
 	}
 
 	getAttributeNames(): string[] {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		return Array.from(this.attrs.keys());
+		return this.attrs ? Array.from(this.attrs.keys()) : [];
 	}
 
 	setAttribute(name: string, value: string): void {
@@ -5317,7 +5336,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._style._flushToAttribute();
 		}
 		const next = String(value);
-		const prev = this.attrs.has(key) ? this.attrs.get(key)! : null;
+		const prev = this.attrs && this.attrs.has(key) ? this.attrs.get(key)! : null;
 		if (prev === next) {
 			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
@@ -5335,7 +5354,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return;
 		}
 
-		this.attrs.set(key, next);
+		let attrs = this.attrs;
+		if (!attrs) {
+			attrs = new Map();
+			this.attrs = attrs;
+		}
+		attrs.set(key, next);
 		this._ownStyleVer++;
 		if (this._parentNode && this._nextSibling) {
 			this._parentNode._childListVer++;
@@ -5431,7 +5455,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		if (!this.attrs.has(key)) return;
+		if (!this.attrs || !this.attrs.has(key)) return;
 		const prev = this.attrs.get(key)!;
 		if (key === 'popover' && this._popoverOpen) {
 			this._forceHidePopover(true);
@@ -6731,8 +6755,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		for (const [k, v] of this.attrs) {
-			clone._setAttributeInternal(k, v);
+		if (this.attrs) {
+			for (const [k, v] of this.attrs) {
+				clone._setAttributeInternal(k, v);
+			}
 		}
 		clone._liveValue = this._liveValue;
 		clone._liveValueDirty = this._liveValueDirty;
@@ -7046,7 +7072,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				if (el._style) {
 					return el._style.getPropertyValue(prop).trim().toLowerCase();
 				}
-				const raw = el.attrs.get('style');
+				const raw = el.attrs?.get('style');
 				if (!raw) return '';
 				const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
 				const m = re.exec(raw);
@@ -7207,6 +7233,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 Object.assign(VirtualNode.prototype, {
 	_parentNode: null,
+	_childNodes: EMPTY_CHILD_NODES,
 	_observers: null,
 	_prevSibling: null,
 	_nextSibling: null,
@@ -7221,6 +7248,7 @@ Object.assign(VirtualElement.prototype, {
 	nodeType: NODE_TYPE.ELEMENT_NODE,
 	_vdomShadowRoot: null,
 	_isCustomElementDefined: false,
+	attrs: null,
 	_classList: null,
 	_svgClassName: null,
 	_style: null,
@@ -8687,7 +8715,7 @@ export class VirtualDocument extends VirtualNode {
 			child._nextSibling = null;
 			child._childIndex = -1;
 		}
-		this._childNodes.length = 0;
+		this._childNodes = EMPTY_CHILD_NODES;
 		this.idIndex.clear();
 		this._bumpSelectorCache();
 		this.nodesById.clear();
@@ -8866,7 +8894,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 			});
 		}
 	}
-	node._childNodes.length = 0;
+	node._childNodes = EMPTY_CHILD_NODES;
 	if (removed.length > 0) doc._bumpSelectorCache();
 
 	const textStr = String(value);
@@ -8875,7 +8903,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		const textNode = doc.createTextNode(textStr);
 		textNode._parentNode = node;
 		textNode._childIndex = 0;
-		node._childNodes.push(textNode);
+		node._childNodes = [textNode];
 		added.push(textNode);
 		if (wasConnected) {
 			doc._emitMutation({
