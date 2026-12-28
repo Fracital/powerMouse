@@ -433,11 +433,8 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 			run = Some((hdr, size));
 			flush(mem, &mut run);
 		} else {
-			// A run stays under 4096 bytes: `__alloc` looks for a block under 4096 only in
-			// the large list and for one of 4096 or more only in the huge list.
-			if run.is_some_and(|(_, t)| t + size >= 4096) {
-				flush(mem, &mut run);
-			}
+			// Coalesce adjacent non-small free blocks without capping at 4096 so
+			// `HDR_FREE_HEAD_HUGE` stays fed and large allocations stop bumping `HDR_HEAP_PTR`.
 			run = match run {
 				Some((s, t)) => Some((s, t + size)),
 				None => Some((hdr, size)),
