@@ -1929,7 +1929,7 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
     if let Some(kw) = root_font_size_keyword(&lower) {
         return Some(kw.to_string());
     }
-    if matches!(lower.as_str(), "inherit" | "smaller" | "larger") {
+    if matches!(lower.as_str(), "inherit" | "smaller" | "larger") || lower.contains("var(") {
         return None;
     }
     if let Some((num, unit)) = parse_signed_number_prefix(trimmed) {

@@ -2783,7 +2783,12 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 	if (lower in ROOT_FONT_SIZE_KEYWORDS) {
 		return ROOT_FONT_SIZE_KEYWORDS[lower];
 	}
-	if (lower === 'inherit' || lower === 'smaller' || lower === 'larger') {
+	if (
+		lower === 'inherit' ||
+		lower === 'smaller' ||
+		lower === 'larger' ||
+		lower.includes('var(')
+	) {
 		return null;
 	}
 	const pctMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/.exec(trimmed);
