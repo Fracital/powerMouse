@@ -5229,6 +5229,7 @@ export function installWorkerDomGlobals(
 		Array<(ctor: CustomElementConstructorLike) => void>
 	>();
 	const upgradedElements = new WeakSet<VirtualElement>();
+	const connectedCustomElements = new WeakSet<VirtualElement>();
 	const pendingCustomElementStack: VirtualElement[] = [];
 
 	type CustomElementInstance = VirtualElement & {
@@ -5284,12 +5285,11 @@ export function installWorkerDomGlobals(
 					}
 				}
 			}
-			if (
-				invokeConnected &&
-				el.isConnected &&
-				typeof customEl.connectedCallback === 'function'
-			) {
-				customEl.connectedCallback.call(el);
+			if (invokeConnected && el.isConnected && !connectedCustomElements.has(el)) {
+				connectedCustomElements.add(el);
+				if (typeof customEl.connectedCallback === 'function') {
+					customEl.connectedCallback.call(el);
+				}
 			}
 		} catch (err) {
 			if (customElementUpgradeErrorCount < 10) {
@@ -5931,6 +5931,8 @@ export function installWorkerDomGlobals(
 				}
 				return;
 			}
+			if (connectedCustomElements.has(el)) return;
+			connectedCustomElements.add(el);
 			const cb = (el as CustomElementInstance).connectedCallback;
 			if (typeof cb === 'function') {
 				cb.call(el);
@@ -5951,6 +5953,8 @@ export function installWorkerDomGlobals(
 				}
 				return;
 			}
+			if (!connectedCustomElements.has(el)) return;
+			connectedCustomElements.delete(el);
 			const cb = (el as CustomElementInstance).disconnectedCallback;
 			if (typeof cb === 'function') {
 				cb.call(el);
