@@ -386,27 +386,34 @@ const SHORT_ASCII_MAX = 48;
 function decodeTokenSlice(buf: Uint8Array, start: number, len: number): string {
 	if (len === 0) return '';
 	if (len <= SHORT_ASCII_MAX) {
-		let out = '';
-		let i = 0;
-		const end4 = len & ~3;
-		for (; i < end4; i += 4) {
-			const b0 = buf[start + i];
-			const b1 = buf[start + i + 1];
-			const b2 = buf[start + i + 2];
-			const b3 = buf[start + i + 3];
-			if ((b0 | b1 | b2 | b3) > 0x7f) {
+		for (let i = 0; i < len; i++) {
+			if (buf[start + i] > 0x7f) {
 				return textDecoder.decode(buf.subarray(start, start + len));
 			}
-			out += String.fromCharCode(b0, b1, b2, b3);
 		}
-		for (; i < len; i++) {
-			const b = buf[start + i];
-			if (b > 0x7f) {
-				return textDecoder.decode(buf.subarray(start, start + len));
+		if (len <= 16) {
+			switch (len) {
+				case 1:
+					return String.fromCharCode(buf[start]);
+				case 2:
+					return String.fromCharCode(buf[start], buf[start + 1]);
+				case 3:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+					);
+				case 4:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+						buf[start + 3],
+					);
+				default:
+					return textDecoder.decode(buf.subarray(start, start + len));
 			}
-			out += String.fromCharCode(b);
 		}
-		return out;
 	}
 	return textDecoder.decode(buf.subarray(start, start + len));
 }

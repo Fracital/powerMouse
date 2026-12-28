@@ -3816,6 +3816,16 @@ interface InlineGeometryState {
 	lastVisibleGeom?: VirtualGeometryMetrics;
 }
 
+function stripCssImportant(val: string): { value: string; important: boolean } {
+	const bang = val.lastIndexOf('!');
+	if (bang < 0) return { value: val, important: false };
+	const after = val.slice(bang + 1).trim();
+	if (after.length !== 9 || after.toLowerCase() !== 'important') {
+		return { value: val, important: false };
+	}
+	return { value: val.slice(0, bang).trim(), important: true };
+}
+
 function parseCssLengthPx(
 	raw: string | null | undefined,
 	nonNegative = false,
@@ -3824,9 +3834,31 @@ function parseCssLengthPx(
 	const trimmed = raw.trim().toLowerCase();
 	if (!trimmed) return undefined;
 	if (trimmed === '0') return 0;
-	const match = /^(-?\d+(?:\.\d+)?)(?:px)?$/.exec(trimmed);
-	if (!match) return undefined;
-	const num = Number(match[1]);
+	let end = trimmed.length;
+	if (end >= 2 && trimmed.charCodeAt(end - 2) === 112 && trimmed.charCodeAt(end - 1) === 120) {
+		end -= 2;
+		if (end === 0) return undefined;
+	}
+	let i = 0;
+	if (trimmed.charCodeAt(0) === 45) {
+		i = 1;
+		if (end === 1) return undefined;
+	}
+	let digits = 0;
+	let seenDot = false;
+	for (; i < end; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			digits++;
+		} else if (c === 46 && !seenDot && digits > 0) {
+			seenDot = true;
+			digits = 0;
+		} else {
+			return undefined;
+		}
+	}
+	if (digits === 0) return undefined;
+	const num = Number(end === trimmed.length ? trimmed : trimmed.slice(0, end));
 	if (!Number.isFinite(num)) return undefined;
 	return nonNegative ? Math.max(0, num) : num;
 }
@@ -3889,9 +3921,10 @@ export class VirtualStyleDeclaration {
 			let val = part.slice(colon + 1).trim();
 			if (!name || !val) continue;
 			let important = false;
-			if (val.includes('!') && /!\s*important$/i.test(val)) {
-				important = true;
-				val = val.replace(/!\s*important$/i, '').trim();
+			if (val.includes('!')) {
+				const parsed = stripCssImportant(val);
+				important = parsed.important;
+				val = parsed.value;
 			}
 			this.props.set(name, { value: val, important });
 		}
@@ -3982,9 +4015,12 @@ export class VirtualStyleDeclaration {
 		}
 		let val = trimmed;
 		let important = priority !== '' && priority.toLowerCase() === 'important';
-		if (val.includes('!') && /!\s*important$/i.test(val)) {
-			important = true;
-			val = val.replace(/!\s*important$/i, '').trim();
+		if (val.includes('!')) {
+			const parsed = stripCssImportant(val);
+			if (parsed.important) {
+				important = true;
+				val = parsed.value;
+			}
 		}
 		const prev = this.props.get(prop);
 		if (prev !== undefined) {
@@ -5924,20 +5960,56 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 			return;
 		}
-		const temp = new Map<string, StylePropertyEntry>();
+		let rawW: string | undefined;
+		let rawH: string | undefined;
+		let rawL: string | undefined;
+		let rawT: string | undefined;
+		let rawDisplay: string | undefined;
 		for (const part of splitCssDeclarations(raw)) {
 			const colon = part.indexOf(':');
 			if (colon < 0) continue;
 			const rawName = part.slice(0, colon).trim();
-			const name = rawName.startsWith('--') ? rawName : rawName.toLowerCase();
-			let val = part.slice(colon + 1).trim();
-			if (!name || !val) continue;
-			if (/!\s*important$/i.test(val)) {
-				val = val.replace(/!\s*important$/i, '').trim();
+			if (rawName.length === 0 || rawName.startsWith('--')) continue;
+			const name = rawName.toLowerCase();
+			if (
+				name !== 'width' &&
+				name !== 'height' &&
+				name !== 'left' &&
+				name !== 'top' &&
+				name !== 'display'
+			) {
+				continue;
 			}
-			temp.set(name, { value: val, important: false });
+			let val = part.slice(colon + 1).trim();
+			if (!val) continue;
+			if (val.includes('!')) {
+				val = stripCssImportant(val).value;
+			}
+			if (name === 'width') rawW = val;
+			else if (name === 'height') rawH = val;
+			else if (name === 'left') rawL = val;
+			else if (name === 'top') rawT = val;
+			else rawDisplay = val;
 		}
-		this._syncInlineGeometryFromStyleMap(temp);
+		const g = (this._inlineGeom ??= {});
+		const nextW = parseCssLengthPx(rawW, true);
+		const nextH = parseCssLengthPx(rawH, true);
+		const nextL = parseCssLengthPx(rawL, false);
+		const nextT = parseCssLengthPx(rawT, false);
+		const nextDisplayNone =
+			rawDisplay !== undefined && rawDisplay.trim().toLowerCase() === 'none';
+		if (nextW !== g.width) g.pendingWidth = true;
+		if (nextH !== g.height) g.pendingHeight = true;
+		if (nextL !== g.left) g.pendingLeft = true;
+		if (nextT !== g.top) g.pendingTop = true;
+		g.width = nextW;
+		g.height = nextH;
+		g.left = nextL;
+		g.top = nextT;
+		if (g.displayNone && !nextDisplayNone) {
+			g.pendingDisplayShow = true;
+		}
+		g.displayNone = nextDisplayNone;
 	}
 
 	/** @internal */
@@ -10282,6 +10354,7 @@ function parseHTMLInto(
 ): void {
 	html = String(html ?? '');
 	const len = html.length;
+	if (len === 0) return;
 	if (
 		len >= WASM_TOKENIZE_MIN_CHARS &&
 		contextNamespace !== SVG_NS &&
