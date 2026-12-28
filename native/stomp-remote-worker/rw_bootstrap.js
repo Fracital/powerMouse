@@ -3438,7 +3438,10 @@
 			this.mode = init.mode || 'cors';
 			this.credentials = init.credentials || 'same-origin';
 			this.redirect = init.redirect || 'follow';
-			this.signal = init.signal || null;
+			this._signal = init.signal || null;
+		}
+		get signal() {
+			return this._signal;
 		}
 		get bodyUsed() {
 			return Boolean(this._bodyUsed);
