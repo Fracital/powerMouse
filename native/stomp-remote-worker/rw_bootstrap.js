@@ -1726,15 +1726,70 @@
 	}
 
 	/* ---- Console ---- */
+	// Avoid JSON.stringify here: ES ToJSON invokes GetV(val, "toJSON"), which trips
+	// strict Proxy validator traps on objects passed to console.* (e.g. Prebid).
+	const safeFormatArg = (v, depth, seen) => {
+		if (v === null) return 'null';
+		const t = typeof v;
+		if (t === 'string') return depth === 0 ? v : JSON.stringify(v);
+		if (t === 'number' || t === 'boolean' || t === 'bigint' || t === 'symbol') {
+			return String(v);
+		}
+		if (t === 'undefined') return 'undefined';
+		if (t === 'function') return `[Function: ${v.name || 'anonymous'}]`;
+		if (v instanceof Error) return v.stack || `${v.name}: ${v.message}`;
+		if (depth >= 4) return Array.isArray(v) ? '[Array]' : '[Object]';
+		if (seen.has(v)) return '[Circular]';
+		seen.add(v);
+		try {
+			if (Array.isArray(v)) {
+				const max = 64;
+				const parts = [];
+				for (let i = 0; i < v.length && i < max; i++) {
+					try {
+						parts.push(safeFormatArg(v[i], depth + 1, seen));
+					} catch {
+						parts.push('[Unreadable]');
+					}
+				}
+				if (v.length > max) parts.push(`... +${v.length - max} more`);
+				return `[${parts.join(',')}]`;
+			}
+			let keys;
+			try {
+				keys = Object.keys(v);
+			} catch {
+				return String(v);
+			}
+			const max = 32;
+			const parts = [];
+			for (let i = 0; i < keys.length && i < max; i++) {
+				const k = keys[i];
+				let val;
+				try {
+					val = safeFormatArg(v[k], depth + 1, seen);
+				} catch {
+					val = '[Unreadable]';
+				}
+				parts.push(`${JSON.stringify(k)}:${val}`);
+			}
+			if (keys.length > max) parts.push(`"...":+${keys.length - max} more`);
+			return `{${parts.join(',')}}`;
+		} finally {
+			seen.delete(v);
+		}
+	};
 	const fmt = (args) =>
 		args
 			.map((a) => {
-				if (typeof a === 'string') return a;
-				if (a instanceof Error) return a.stack || `${a.name}: ${a.message}`;
 				try {
-					return JSON.stringify(a);
+					return safeFormatArg(a, 0, new WeakSet());
 				} catch {
-					return String(a);
+					try {
+						return String(a);
+					} catch {
+						return '[Unserializable]';
+					}
 				}
 			})
 			.join(' ');
