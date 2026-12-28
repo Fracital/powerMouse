@@ -7748,11 +7748,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_flags).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_flags)
+				.i32_const(1)
+				.op(OP_I32_EQ)
+				.local_get(l_entry_ptr)
+				.i32_load(4)
+				.i32_const(8)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_entry_ptr).local_get(p_val).i64_store(8);
-			cb.local_get(l_entry_ptr).i32_const(0).i32_store(4);
+			// Preserve non-enumerable (bit 2 = 4) and other upper flags; clear only accessor bits (0..1).
+			cb.local_get(l_entry_ptr)
+				.local_get(l_entry_ptr)
+				.i32_load(4)
+				.i32_const(!3i32)
+				.op(OP_I32_AND)
+				.i32_store(4);
 			cb.i32_const(1).local_set(l_found_own);
 			cb.i32_const(HDR_GLOBAL_OBJ).i32_load(0).local_set(l_hdr_glob_s);
 			cb.local_get(p_obj)
@@ -7851,7 +7865,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_flags).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(l_flags)
+				.i32_const(1)
+				.op(OP_I32_EQ)
+				.local_get(l_entry_ptr)
+				.i32_load(4)
+				.i32_const(8)
+				.op(OP_I32_AND)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
 			cb.local_get(p_val).op(OP_RETURN);
 			cb.end();
 			// Data property on prototype shadows further chain; write own property.
@@ -7951,7 +7973,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_tee(l_entry_ptr);
 			cb.local_get(p_key).i32_store(0);
-			cb.local_get(l_entry_ptr).i32_const(0).i32_store(4);
+			// Function .prototype is non-enumerable (ENTRY_FLAG_NON_ENUM = 4) per ECMA-262.
+			cb.local_get(l_entry_ptr);
+			cb.local_get(p_obj)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.local_get(p_key)
+				.i32_const(self.str_prototype as i32)
+				.call(self.fn_str_eq)
+				.op(OP_I32_AND)
+				.if_(T_I32);
+			cb.i32_const(4);
+			cb.else_();
+			cb.i32_const(0);
+			cb.end();
+			cb.i32_store(4);
 			cb.local_get(l_entry_ptr).local_get(p_val).i64_store(8);
 			cb.local_get(l_ptr)
 				.local_get(l_count)

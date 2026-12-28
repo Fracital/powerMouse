@@ -2476,6 +2476,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let str_set = self.intern_string("set");
 			let str_value = self.intern_string("value");
 			let str_enumerable = self.intern_string("enumerable");
+			let str_writable = self.intern_string("writable");
 			let t = self.add_type(&[T_I64, T_I64, T_I64], &[T_I64]);
 			let mut cb = CodeBuilder::new(3);
 			let l_kptr = cb.add_local(T_I32);
@@ -2486,6 +2487,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_has_enum = cb.add_local(T_I32);
 			let l_set_non_enum = cb.add_local(T_I32);
 			let l_clear_non_enum = cb.add_local(T_I32);
+			let l_set_non_writ = cb.add_local(T_I32);
+			let l_clear_non_writ = cb.add_local(T_I32);
 			let l_optr = cb.add_local(T_I32);
 			let l_eidx = cb.add_local(T_I32);
 			let l_eptr = cb.add_local(T_I32);
@@ -2543,6 +2546,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.i32_const(0).local_set(l_has_acc);
+			// Materialize lazy fn.prototype before checking existence so
+			// Object.defineProperty(fn, "prototype", { writable: false }) preserves it.
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_kptr)
+				.i32_const(self.str_prototype as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.i32_const(self.str_prototype as i32)
+				.call(self.fn_obj_get)
+				.op(OP_DROP);
+			cb.end();
+			cb.end();
 			cb.local_get(0)
 				.local_get(l_kptr)
 				.call(self.fn_obj_has_own)
@@ -2608,9 +2628,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.end();
-			// Update ENTRY_FLAG_NON_ENUM (bit 2 = 4) on HEAP_TAG_OBJ entry flags (+4).
+			// Update ENTRY_FLAG_NON_ENUM (bit 2 = 4) and ENTRY_FLAG_NON_WRITABLE (bit 3 = 8) on HEAP_TAG_OBJ entry flags (+4).
 			cb.i32_const(0).local_set(l_set_non_enum);
 			cb.i32_const(0).local_set(l_clear_non_enum);
+			cb.i32_const(0).local_set(l_set_non_writ);
+			cb.i32_const(0).local_set(l_clear_non_writ);
 			cb.local_get(2)
 				.i32_const(str_enumerable as i32)
 				.call(self.fn_obj_has_own)
@@ -2630,8 +2652,32 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(1).local_set(l_set_non_enum);
 			cb.end();
 			cb.end();
+			cb.local_get(l_has_acc).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(2)
+				.i32_const(str_writable as i32)
+				.call(self.fn_obj_has_own)
+				.if_(T_VOID);
+			cb.local_get(2)
+				.i32_const(str_writable as i32)
+				.call(self.fn_obj_get)
+				.call(self.stdlib.fn_is_truthy)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_clear_non_writ);
+			cb.else_();
+			cb.i32_const(1).local_set(l_set_non_writ);
+			cb.end();
+			cb.else_();
+			cb.local_get(l_existed).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(1).local_set(l_set_non_writ);
+			cb.end();
+			cb.end();
+			cb.end();
 			cb.local_get(l_set_non_enum)
 				.local_get(l_clear_non_enum)
+				.op(OP_I32_OR)
+				.local_get(l_set_non_writ)
+				.op(OP_I32_OR)
+				.local_get(l_clear_non_writ)
 				.op(OP_I32_OR)
 				.if_(T_VOID);
 			cb.i32_const(0).local_set(l_optr);
@@ -2675,11 +2721,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(4)
 				.op(OP_I32_OR)
 				.i32_store(4);
-			cb.else_();
+			cb.end();
+			cb.local_get(l_clear_non_enum).if_(T_VOID);
 			cb.local_get(l_eptr)
 				.local_get(l_eptr)
 				.i32_load(4)
 				.i32_const(!4i32)
+				.op(OP_I32_AND)
+				.i32_store(4);
+			cb.end();
+			cb.local_get(l_set_non_writ).if_(T_VOID);
+			cb.local_get(l_eptr)
+				.local_get(l_eptr)
+				.i32_load(4)
+				.i32_const(8)
+				.op(OP_I32_OR)
+				.i32_store(4);
+			cb.end();
+			cb.local_get(l_clear_non_writ).if_(T_VOID);
+			cb.local_get(l_eptr)
+				.local_get(l_eptr)
+				.i32_load(4)
+				.i32_const(!8i32)
 				.op(OP_I32_AND)
 				.i32_store(4);
 			cb.end();
@@ -2897,7 +2960,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_DROP);
 			cb.local_get(l_desc)
 				.i32_const(str_writable as i32)
-				.i64_const(VAL_TRUE)
+				.local_get(l_e)
+				.i32_load(4)
+				.i32_const(8)
+				.op(OP_I32_AND)
+				.op(OP_I32_EQZ)
+				.box_tag_from_payload(TAG_HI_BOOL)
 				.call(self.fn_obj_set)
 				.op(OP_DROP);
 			cb.end();
@@ -3522,7 +3590,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(1)
 				.call(self.fn_str_eq)
 				.if_(T_VOID);
-			cb.local_get(l_entry).i32_const(0).i32_store(4);
+			cb.local_get(l_entry)
+				.local_get(l_entry)
+				.i32_load(4)
+				.i32_const(!3i32)
+				.op(OP_I32_AND)
+				.i32_store(4);
 			cb.local_get(l_entry).local_get(2).i64_store(8);
 			cb.local_get(2).op(OP_RETURN);
 			cb.end();
