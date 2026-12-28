@@ -16,13 +16,15 @@ export interface CompartmentLowerResult {
 
 const CLASSIC_TRAILER = '\n;undefined;';
 
-const LOWER_CACHE_MAX_ENTRIES = 256;
-const LOWER_CACHE_MAX_BYTES = 512 * 1024;
-const LOWER_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+const LOWER_CACHE_MAX_ENTRIES = 512;
+const LOWER_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const LOWER_CACHE_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const LOWER_CACHE_STORE = 'stomp-lowerer-cache-v1';
 const LOWER_CACHE_ORIGIN = 'https://lowerer-cache.invalid/v1/';
-const LOWER_CACHE_PERSIST_MAX_ENTRIES = 128;
+const LOWER_CACHE_PERSIST_MAX_ENTRIES = 512;
 const LOWER_CACHE_PERSIST_MIN_CHARS = 4096;
+const LOWER_CACHE_HYDRATE_BATCH = 16;
+const LOWER_CACHE_RETAIN_SOURCE_MAX = 64 * 1024;
 const MAX_RETAINED_LOWERER_WASM_BYTES = 64 * 1024 * 1024;
 
 interface LowerCacheEntry {
@@ -91,37 +93,51 @@ export function hydratePersistentLowerCache(): Promise<void> {
 			const cache = await caches.open(LOWER_CACHE_STORE);
 			const keys = await cache.keys();
 			const limit = Math.min(keys.length, LOWER_CACHE_PERSIST_MAX_ENTRIES);
-			for (let i = 0; i < limit; i++) {
+			for (let start = 0; start < limit; start += LOWER_CACHE_HYDRATE_BATCH) {
 				if (
 					lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
 					lowerCacheBytes >= LOWER_CACHE_MAX_TOTAL_BYTES
 				) {
 					break;
 				}
-				const req = keys[i];
-				if (!req.url.startsWith(LOWER_CACHE_ORIGIN)) continue;
-				const cacheKey = decodeURIComponent(
-					req.url.slice(LOWER_CACHE_ORIGIN.length),
+				const end = Math.min(start + LOWER_CACHE_HYDRATE_BATCH, limit);
+				const batch = await Promise.all(
+					keys.slice(start, end).map(async (req) => {
+						if (!req.url.startsWith(LOWER_CACHE_ORIGIN)) return null;
+						const cacheKey = decodeURIComponent(
+							req.url.slice(LOWER_CACHE_ORIGIN.length),
+						);
+						if (!cacheKey || lowerCache.has(cacheKey)) return null;
+						const res = await cache.match(req);
+						if (!res) return null;
+						const loweredCode = await res.text();
+						return { cacheKey, loweredCode };
+					}),
 				);
-				if (!cacheKey || lowerCache.has(cacheKey)) continue;
-				const res = await cache.match(req);
-				if (!res) continue;
-				const loweredCode = await res.text();
-				const entryBytes = loweredCode.length;
-				if (
-					entryBytes === 0 ||
-					entryBytes > LOWER_CACHE_MAX_BYTES ||
-					lowerCacheBytes + entryBytes > LOWER_CACHE_MAX_TOTAL_BYTES
-				) {
-					continue;
+				for (const item of batch) {
+					if (!item) continue;
+					if (
+						lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
+						lowerCacheBytes >= LOWER_CACHE_MAX_TOTAL_BYTES
+					) {
+						break;
+					}
+					const entryBytes = item.loweredCode.length;
+					if (
+						entryBytes === 0 ||
+						entryBytes > LOWER_CACHE_MAX_BYTES ||
+						lowerCacheBytes + entryBytes > LOWER_CACHE_MAX_TOTAL_BYTES ||
+						lowerCache.has(item.cacheKey)
+					) {
+						continue;
+					}
+					lowerCache.set(item.cacheKey, {
+						source: null,
+						result: { code: item.loweredCode, prelowered: true },
+						bytes: entryBytes,
+					});
+					lowerCacheBytes += entryBytes;
 				}
-				if (lowerCache.has(cacheKey)) continue;
-				lowerCache.set(cacheKey, {
-					source: null,
-					result: { code: loweredCode, prelowered: true },
-					bytes: entryBytes,
-				});
-				lowerCacheBytes += entryBytes;
 			}
 		} catch {
 			// Ignore Cache API errors (restricted context, quota, or opaque origin).
@@ -1574,7 +1590,10 @@ export function lowerCompartmentScript(
 
 	const finish = (result: CompartmentLowerResult): CompartmentLowerResult => {
 		if (cacheable) {
-			const entryBytes = code.length + result.code.length;
+			const retainedSource =
+				code.length <= LOWER_CACHE_RETAIN_SOURCE_MAX ? code : null;
+			const entryBytes =
+				(retainedSource ? retainedSource.length : 0) + result.code.length;
 			const prev = lowerCache.get(cacheKey);
 			if (prev) {
 				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
@@ -1594,7 +1613,11 @@ export function lowerCompartmentScript(
 				}
 			}
 			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {
-				lowerCache.set(cacheKey, { source: code, result, bytes: entryBytes });
+				lowerCache.set(cacheKey, {
+					source: retainedSource,
+					result,
+					bytes: entryBytes,
+				});
 				lowerCacheBytes += entryBytes;
 			}
 			if (result.prelowered) {
