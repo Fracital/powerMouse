@@ -72,6 +72,7 @@ import {
 	VirtualHTMLImageElement,
 	VirtualHTMLInputElement,
 	VirtualHTMLLinkElement,
+	VirtualHTMLMetaElement,
 	VirtualHTMLOptionElement,
 	VirtualHTMLScriptElement,
 	VirtualHTMLSelectElement,
@@ -3417,6 +3418,7 @@ function getSharedVdomPrototypes(): object[] {
 		VirtualHTMLImageElement.prototype,
 		VirtualHTMLInputElement.prototype,
 		VirtualHTMLLinkElement.prototype,
+		VirtualHTMLMetaElement.prototype,
 		VirtualHTMLOptionElement.prototype,
 		VirtualHTMLScriptElement.prototype,
 		VirtualHTMLSelectElement.prototype,
@@ -10750,6 +10752,10 @@ export function installWorkerDomGlobals(
 		BridgeHTMLStyleElement.prototype,
 	);
 	const BridgeHTMLMetaElement = makeTagElementCtor('meta');
+	copyProtoDescriptors(
+		VirtualHTMLMetaElement.prototype,
+		BridgeHTMLMetaElement.prototype,
+	);
 	const BridgeHTMLTitleElement = makeTagElementCtor('title');
 	const BridgeHTMLSelectElement = makeTagElementCtor('select');
 	copyProtoDescriptors(

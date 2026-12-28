@@ -5040,6 +5040,54 @@ export const SVG_TAGS = new Set([
 	'foreignobject',
 ]);
 
+export class VirtualHTMLMetaElement extends VirtualHTMLElement {
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(v: string) {
+		this.setAttribute('name', String(v));
+	}
+
+	get httpEquiv(): string {
+		return this.getAttribute('http-equiv') ?? '';
+	}
+
+	set httpEquiv(v: string) {
+		this.setAttribute('http-equiv', String(v));
+	}
+
+	get media(): string {
+		return this.getAttribute('media') ?? '';
+	}
+
+	set media(v: string) {
+		this.setAttribute('media', String(v));
+	}
+
+	get scheme(): string {
+		return this.getAttribute('scheme') ?? '';
+	}
+
+	set scheme(v: string) {
+		this.setAttribute('scheme', String(v));
+	}
+}
+
+// VirtualElement declares a readonly `content: VirtualDocumentFragment | undefined`
+// field for <template>, so defining `content` on the prototype avoids TS2416/TS2611
+// while still exposing the reflected string getter/setter on HTMLMetaElement.prototype.
+Object.defineProperty(VirtualHTMLMetaElement.prototype, 'content', {
+	configurable: true,
+	enumerable: true,
+	get(this: VirtualHTMLMetaElement): string {
+		return this.getAttribute('content') ?? '';
+	},
+	set(this: VirtualHTMLMetaElement, v: string): void {
+		this.setAttribute('content', String(v));
+	},
+});
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -5063,6 +5111,8 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLScriptElement(doc, id, lower);
 		case 'link':
 			return new VirtualHTMLLinkElement(doc, id, lower);
+		case 'meta':
+			return new VirtualHTMLMetaElement(doc, id, lower);
 		case 'style':
 			return new VirtualHTMLStyleElement(doc, id, lower);
 		case 'template':
