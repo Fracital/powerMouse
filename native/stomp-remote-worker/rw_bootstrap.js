@@ -2387,7 +2387,6 @@
 				}
 				if (typeof fast === 'string') return fast;
 			}
-			let out = '';
 			let i = 0;
 			if (
 				!this.ignoreBOM &&
@@ -2404,71 +2403,90 @@
 						'The encoded data was not valid for encoding utf-8',
 					);
 				}
-				return '\ufffd';
+				return 0xfffd;
+			};
+			// Batch code units into chunks so js2wasm does not allocate an
+			// intermediate string per byte on large HTML/SVG tokens.
+			const CHUNK = 1024;
+			const codes = [];
+			let parts = null;
+			const flushCodes = () => {
+				if (codes.length === 0) return;
+				const s = String.fromCharCode.apply(null, codes);
+				codes.length = 0;
+				if (parts === null) {
+					parts = [s];
+				} else {
+					parts.push(s);
+				}
 			};
 			while (i < u8.length) {
 				const b0 = u8[i++];
 				if (b0 < 0x80) {
-					out += String.fromCharCode(b0);
+					codes.push(b0);
 				} else if (b0 >= 0xc2 && b0 <= 0xdf) {
 					if (i >= u8.length || (u8[i] & 0xc0) !== 0x80) {
-						out += fail();
-						continue;
+						codes.push(fail());
+					} else {
+						const b1 = u8[i++];
+						codes.push(((b0 & 0x1f) << 6) | (b1 & 0x3f));
 					}
-					const b1 = u8[i++];
-					out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
 				} else if (b0 >= 0xe0 && b0 <= 0xef) {
 					if (i + 1 >= u8.length) {
-						out += fail();
-						continue;
+						codes.push(fail());
+					} else {
+						const b1 = u8[i];
+						const b2 = u8[i + 1];
+						const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
+						const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
+						if (b1 < minB1 || b1 > maxB1 || (b2 & 0xc0) !== 0x80) {
+							codes.push(fail());
+						} else {
+							i += 2;
+							codes.push(
+								((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
+							);
+						}
 					}
-					const b1 = u8[i];
-					const b2 = u8[i + 1];
-					const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
-					const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
-					if (b1 < minB1 || b1 > maxB1 || (b2 & 0xc0) !== 0x80) {
-						out += fail();
-						continue;
-					}
-					i += 2;
-					out += String.fromCharCode(
-						((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
-					);
 				} else if (b0 >= 0xf0 && b0 <= 0xf4) {
 					if (i + 2 >= u8.length) {
-						out += fail();
-						continue;
+						codes.push(fail());
+					} else {
+						const b1 = u8[i];
+						const b2 = u8[i + 1];
+						const b3 = u8[i + 2];
+						const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
+						const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
+						if (
+							b1 < minB1 ||
+							b1 > maxB1 ||
+							(b2 & 0xc0) !== 0x80 ||
+							(b3 & 0xc0) !== 0x80
+						) {
+							codes.push(fail());
+						} else {
+							i += 3;
+							const cp =
+								((b0 & 0x07) << 18) |
+								((b1 & 0x3f) << 12) |
+								((b2 & 0x3f) << 6) |
+								(b3 & 0x3f);
+							const off = cp - 0x10000;
+							codes.push(0xd800 + (off >> 10), 0xdc00 + (off & 0x3ff));
+						}
 					}
-					const b1 = u8[i];
-					const b2 = u8[i + 1];
-					const b3 = u8[i + 2];
-					const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
-					const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
-					if (
-						b1 < minB1 ||
-						b1 > maxB1 ||
-						(b2 & 0xc0) !== 0x80 ||
-						(b3 & 0xc0) !== 0x80
-					) {
-						out += fail();
-						continue;
-					}
-					i += 3;
-					const cp =
-						((b0 & 0x07) << 18) |
-						((b1 & 0x3f) << 12) |
-						((b2 & 0x3f) << 6) |
-						(b3 & 0x3f);
-					const off = cp - 0x10000;
-					out += String.fromCharCode(
-						0xd800 + (off >> 10),
-						0xdc00 + (off & 0x3ff),
-					);
 				} else {
-					out += fail();
+					codes.push(fail());
+				}
+				if (codes.length >= CHUNK) {
+					flushCodes();
 				}
 			}
-			return out;
+			if (parts === null) {
+				return codes.length === 0 ? '' : String.fromCharCode.apply(null, codes);
+			}
+			flushCodes();
+			return parts.join('');
 		}
 	};
 

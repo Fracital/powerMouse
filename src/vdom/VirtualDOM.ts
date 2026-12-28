@@ -9022,21 +9022,26 @@ function isSimpleIdentChar(c: number): boolean {
 	);
 }
 
-const simpleSelectorOut: { kind: 1 | 2 | 3; value: string } = {
+const simpleSelectorOut: { kind: 1 | 2 | 3 | 4; value: string } = {
 	kind: 1,
 	value: '',
 };
 const queryScratchStack: VirtualElement[] = [];
 let queryScratchInUse = false;
 
-// Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased).
+// Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased), 4 = '*'.
 // Callers must read kind and value before invoking classifySimpleSelector again.
 function classifySimpleSelector(
 	selector: string,
-): { kind: 1 | 2 | 3; value: string } | null {
+): { kind: 1 | 2 | 3 | 4; value: string } | null {
 	const len = selector.length;
 	if (len === 0) return null;
 	const first = selector.charCodeAt(0);
+	if (len === 1 && first === 42) {
+		simpleSelectorOut.kind = 4;
+		simpleSelectorOut.value = '*';
+		return simpleSelectorOut;
+	}
 	if (first === 35 || first === 46) {
 		if (len < 2) return null;
 		const c1 = selector.charCodeAt(1);
@@ -9104,6 +9109,7 @@ function querySelectorIn(
 			while (stack.length > 0) {
 				const el = stack.pop()!;
 				if (
+					kind === 4 ||
 					(kind === 1 && el.id === val) ||
 					(kind === 2 && el.hasClass(val)) ||
 					(kind === 3 && el.localName === val)
@@ -9212,6 +9218,7 @@ function querySelectorAllIn(
 			while (stack.length > 0) {
 				const el = stack.pop()!;
 				if (
+					kind === 4 ||
 					(kind === 1 && el.id === val) ||
 					(kind === 2 && el.hasClass(val)) ||
 					(kind === 3 && el.localName === val)
@@ -10076,7 +10083,10 @@ function isAttrNameStop(c: number): boolean {
 	return isAsciiSpace(c) || c === 61 || c === 47 || c === 62;
 }
 
-const WASM_TOKENIZE_MIN_CHARS = 4096;
+// In js2wasm, 4-8 KB innerHTML SVGs incur ~3.5x higher allocation overhead via
+// JSON + base64 + Uint8Array + TextDecoder than the pure-JS html.slice() parser.
+// Reserve the WASM tokenizer for >= 64 KB documents.
+const WASM_TOKENIZE_MIN_CHARS = 65536;
 
 function findRawTextEnd(html: string, start: number, tagLower: string): number {
 	const len = html.length;
