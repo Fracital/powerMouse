@@ -3073,7 +3073,53 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 }
 
 export class VirtualTokenList implements Iterable<string> {
-	constructor(private readonly element: VirtualElement) {}
+	[index: number]: string;
+
+	constructor(private readonly element: VirtualElement) {
+		// Wrap in a Proxy so indexed access (`el.classList[0]`) matches DOMTokenList.
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					const tokens = target.getTokens();
+					return idx < tokens.length ? tokens[idx] : undefined;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					return idx < target.getTokens().length;
+				}
+				return Reflect.has(target, prop);
+			},
+			ownKeys(target) {
+				const keys = Reflect.ownKeys(target);
+				const len = target.getTokens().length;
+				for (let i = 0; i < len; i++) {
+					const k = String(i);
+					if (!keys.includes(k)) keys.push(k);
+				}
+				return keys;
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					const tokens = target.getTokens();
+					if (idx < tokens.length) {
+						return {
+							value: tokens[idx],
+							writable: false,
+							enumerable: true,
+							configurable: true,
+						};
+					}
+					return undefined;
+				}
+				return Reflect.getOwnPropertyDescriptor(target, prop);
+			},
+		});
+	}
 
 	private getTokens(): string[] {
 		const raw = this.element.getAttribute('class');
