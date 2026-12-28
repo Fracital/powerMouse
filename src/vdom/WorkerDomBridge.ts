@@ -12617,6 +12617,10 @@ export function installWorkerDomGlobals(
 				}
 			}
 
+			override get signal(): AbortSignal {
+				return super.signal;
+			}
+
 			override clone(): Request {
 				const cloned = super.clone();
 				Object.setPrototypeOf(cloned, BridgeRequest.prototype);
