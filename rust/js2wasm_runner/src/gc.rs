@@ -249,55 +249,65 @@ pub fn free_list_alloc(mem: &mut [u8], payload: usize) -> Option<usize> {
 			64 => HDR_FREE_HEAD_64,
 			_ => return None,
 		};
-		let p = rd(mem, head)?;
-		if p == 0 {
-			return None;
+		if let Some(p) = rd(mem, head)
+			&& p != 0
+		{
+			let next = rd(mem, p)?;
+			let total = payload + 16;
+			let word = (total as u32) | BLK_INUSE;
+			put32(mem, head, next as u32);
+			put32(mem, p - 8, word);
+			put32(mem, p - 8 + total - 8, word);
+			mem[p..p + payload].fill(0);
+			return Some(p);
 		}
-		let next = rd(mem, p)?;
-		let total = payload + 16;
-		let word = (total as u32) | BLK_INUSE;
-		put32(mem, head, next as u32);
-		put32(mem, p - 8, word);
-		put32(mem, p - 8 + total - 8, word);
-		mem[p..p + payload].fill(0);
-		return Some(p);
+		// Small bin empty: fall through to split from LARGE/HUGE instead of bumping.
 	}
 	let total = payload + 16;
-	let head = if total >= 4096 { HDR_FREE_HEAD_HUGE } else { HDR_FREE_HEAD_LARGE };
-	let mut cur = rd(mem, head)?;
-	for _ in 0..64 {
-		if cur == 0 {
-			return None;
+	let bins: &[usize] = if total >= 4096 {
+		&[HDR_FREE_HEAD_HUGE]
+	} else {
+		&[HDR_FREE_HEAD_LARGE, HDR_FREE_HEAD_HUGE]
+	};
+	for &head in bins {
+		let mut cur = match rd(mem, head) {
+			Some(v) => v,
+			None => return None,
+		};
+		for _ in 0..64 {
+			if cur == 0 {
+				break;
+			}
+			let blk = rd(mem, cur - 8)? & !(BLK_FLAG_MASK as usize);
+			if blk >= total {
+				let (next, prev) = (rd(mem, cur)?, rd(mem, cur + 4)?);
+				if prev == 0 {
+					put32(mem, head, next as u32);
+				} else {
+					put32(mem, prev, next as u32);
+				}
+				if next != 0 {
+					put32(mem, next + 4, prev as u32);
+				}
+				let hdr = cur - 8;
+				let mut taken = blk;
+				if blk - total >= 96 {
+					taken = total;
+					let rem = blk - total;
+					let rem_hdr = hdr + total;
+					put32(mem, rem_hdr, rem as u32);
+					put32(mem, rem_hdr + 4, ALLOC_MAGIC);
+					put32(mem, rem_hdr + rem - 8, rem as u32);
+					bin_insert(mem, rem_hdr, rem);
+				}
+				let word = (taken as u32) | BLK_INUSE;
+				put32(mem, hdr, word);
+				put32(mem, hdr + taken - 8, word);
+				mem[cur..hdr + taken - 8].fill(0);
+				return Some(cur);
+			}
+			cur = rd(mem, cur)?;
 		}
-		let blk = rd(mem, cur - 8)? & !(BLK_FLAG_MASK as usize);
-		if blk >= total {
-			let (next, prev) = (rd(mem, cur)?, rd(mem, cur + 4)?);
-			if prev == 0 {
-				put32(mem, head, next as u32);
-			} else {
-				put32(mem, prev, next as u32);
-			}
-			if next != 0 {
-				put32(mem, next + 4, prev as u32);
-			}
-			let hdr = cur - 8;
-			let mut taken = blk;
-			if blk - total >= 96 {
-				taken = total;
-				let rem = blk - total;
-				let rem_hdr = hdr + total;
-				put32(mem, rem_hdr, rem as u32);
-				put32(mem, rem_hdr + 4, ALLOC_MAGIC);
-				put32(mem, rem_hdr + rem - 8, rem as u32);
-				bin_insert(mem, rem_hdr, rem);
-			}
-			let word = (taken as u32) | BLK_INUSE;
-			put32(mem, hdr, word);
-			put32(mem, hdr + taken - 8, word);
-			mem[cur..hdr + taken - 8].fill(0);
-			return Some(cur);
-		}
-		cur = rd(mem, cur)?;
 	}
 	None
 }

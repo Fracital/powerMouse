@@ -4376,18 +4376,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_set(l_total);
 
-			// Large/huge free-list first-fit scan (bounded to 64 nodes)
-			// Blocks with total >= 4096 go in HDR_FREE_HEAD_HUGE so small strings/objects
-			// never bury reusable regex/buffer slabs (l_bt=24KB, l_undo=32KB, l_code=3-48KB).
+			// Large/huge free-list first-fit scan (bounded to 64 nodes per bin).
+			// Small-bin misses and LARGE misses fall back to HDR_FREE_HEAD_HUGE so
+			// coalesced free runs are reused instead of ratcheting HDR_HEAP_PTR.
 			let l_bin_hdr = cb.add_local(T_I32);
 			let l_rem_bin = cb.add_local(T_I32);
-			cb.local_get(l_req)
-				.i32_const(64)
-				.op(OP_I32_GT_U)
-				.if_(T_VOID);
+			let l_attempt = cb.add_local(T_I32);
+			cb.i32_const(0).local_set(l_attempt);
+			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_total)
 				.i32_const(4096)
 				.op(OP_I32_GE_U)
+				.local_get(l_attempt)
+				.i32_const(0)
+				.op(OP_I32_NE)
+				.op(OP_I32_OR)
 				.if_(T_I32);
 			cb.i32_const(HDR_FREE_HEAD_HUGE);
 			cb.else_();
@@ -4488,7 +4491,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_steps);
 			cb.br(0);
 			cb.end().end();
+			// If we scanned LARGE and missed, fall back to HUGE once.
+			cb.local_get(l_bin_hdr)
+				.i32_const(HDR_FREE_HEAD_LARGE)
+				.op(OP_I32_EQ)
+				.local_get(l_attempt)
+				.op(OP_I32_EQZ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_attempt);
+			cb.br(1);
 			cb.end();
+			cb.end().end();
 
 			// Bump fallback from HDR_HEAP_PTR
 			cb.i32_const(HDR_HEAP_PTR).i32_load(0).local_tee(l_hdr);
