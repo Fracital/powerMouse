@@ -1396,53 +1396,76 @@ function extractBindingNamesFromPattern(pattern: string): string[] {
 	return names;
 }
 
-const ESM_SCAN_WINDOW = 4096;
+export const ESM_SCAN_WINDOW = 4096;
 
 /**
- * Splits a large source string into bounded chunks (<= ESM_SCAN_WINDOW) via
- * binary halving so engines with a single-slot forward-only UTF-8/UTF-16
- * cursor never rescan from byte 0 on megabyte non-ASCII bundles.
+ * Splits a large source string into bounded chunks (<= ESM_SCAN_WINDOW) in a
+ * single forward linear pass so engines with a single-slot forward-only
+ * UTF-8/UTF-16 cursor never rescan from byte 0 and never copy the full string
+ * across O(log N) recursion levels.
  */
-interface EsmChunkedSource {
+export interface EsmChunkedSource {
 	readonly len: number;
 	readonly chunks: string[];
 	readonly starts: number[];
 	readonly isSingle: boolean;
 }
 
-function buildChunkedSource(src: string): EsmChunkedSource {
+export function buildChunkedSource(src: string): EsmChunkedSource {
 	const len = src.length;
 	if (len <= ESM_SCAN_WINDOW) {
 		return { len, chunks: [src], starts: [0], isSingle: true };
 	}
 	const chunks: string[] = [];
 	const starts: number[] = [];
-	const splitRec = (s: string, base: number): void => {
-		const slen = s.length;
-		if (slen <= ESM_SCAN_WINDOW) {
-			starts.push(base);
-			chunks.push(s);
-			return;
+	for (let pos = 0; pos < len;) {
+		let end = pos + ESM_SCAN_WINDOW;
+		if (end >= len) {
+			starts.push(pos);
+			chunks.push(src.slice(pos, len));
+			break;
 		}
-		let mid = slen >>> 1;
+		// Prefer splitting after a newline or semicolon within a small backward
+		// window so chunks stay <= ESM_SCAN_WINDOW and rarely split statements.
+		const minEnd = pos + Math.max(1, ESM_SCAN_WINDOW - 128);
+		let snapped = false;
+		for (let k = end; k > minEnd; k--) {
+			const c = src.charCodeAt(k - 1);
+			if (c === 10 || c === 59) {
+				end = k;
+				snapped = true;
+				break;
+			}
+		}
+		// Otherwise prefer splitting between tokens so `import`/`export` rarely
+		// straddle chunks.
+		if (
+			!snapped &&
+			isIdentPartCode(src.charCodeAt(end)) &&
+			isIdentPartCode(src.charCodeAt(end - 1))
+		) {
+			let snap = end;
+			const identMin = pos + Math.max(1, ESM_SCAN_WINDOW - 64);
+			while (snap > identMin && isIdentPartCode(src.charCodeAt(snap - 1))) {
+				snap--;
+			}
+			if (snap > identMin) {
+				end = snap;
+			}
+		}
 		// Avoid splitting a UTF-16 surrogate pair.
-		const mc = s.charCodeAt(mid);
-		if (mc >= 0xdc00 && mc <= 0xdfff && mid + 1 < slen) {
-			mid++;
+		const mc = src.charCodeAt(end);
+		if (mc >= 0xdc00 && mc <= 0xdfff) {
+			if (end - 1 > pos) {
+				end--;
+			} else if (end + 1 < len) {
+				end++;
+			}
 		}
-		// Prefer splitting between tokens so `import`/`export` rarely straddle chunks.
-		let snap = mid;
-		const limit = Math.min(slen - 1, mid + 64);
-		while (snap < limit && isIdentPartCode(s.charCodeAt(snap))) {
-			snap++;
-		}
-		if (snap < limit) {
-			mid = snap;
-		}
-		splitRec(s.slice(0, mid), base);
-		splitRec(s.slice(mid), base + mid);
-	};
-	splitRec(src, 0);
+		starts.push(pos);
+		chunks.push(src.slice(pos, end));
+		pos = end;
+	}
 	return { len, chunks, starts, isSingle: false };
 }
 
