@@ -4313,111 +4313,431 @@
 			}
 		}
 
-		class DateTimeFormat {
-			constructor(locales, options = {}) {
-				this._locale = normLocale(locales);
-				this._opts = Object.assign({}, options);
-				if (!this._opts.timeZone) this._opts.timeZone = 'UTC';
-				if (!this._opts.calendar) this._opts.calendar = 'gregory';
-				if (!this._opts.numberingSystem) this._opts.numberingSystem = 'latn';
-			}
-			resolvedOptions() {
-				return Object.assign({ locale: this._locale }, this._opts);
-			}
-			_timeZoneLabel() {
-				const tzn = this._opts.timeZoneName;
-				if (!tzn) return '';
-				if (tzn === 'shortOffset') return 'GMT';
-				if (tzn === 'longOffset') return 'GMT+00:00';
-				if (tzn === 'long' || tzn === 'longGeneric') {
-					return 'Coordinated Universal Time';
+		const VALID_DATE_TIME_STYLES = new Set(['full', 'long', 'medium', 'short']);
+		const VALID_HOUR_CYCLES = new Set(['h11', 'h12', 'h23', 'h24']);
+		const VALID_TZ_NAMES = new Set([
+			'short',
+			'long',
+			'shortOffset',
+			'longOffset',
+			'shortGeneric',
+			'longGeneric',
+		]);
+		const DTF_COMPONENT_KEYS = [
+			'weekday',
+			'era',
+			'year',
+			'month',
+			'day',
+			'dayPeriod',
+			'hour',
+			'minute',
+			'second',
+			'fractionalSecondDigits',
+			'timeZoneName',
+		];
+		const dtfToDate = (value, allowUndefined) => {
+			if (value === undefined) {
+				if (!allowUndefined) {
+					throw new TypeError('startDate and endDate must not be undefined');
 				}
-				return 'UTC';
+				return new Date();
 			}
-			formatToParts(value) {
-				const d =
-					value === undefined
-						? new Date()
-						: value instanceof Date ||
-							  (value !== null &&
-									typeof value === 'object' &&
-									typeof value.getTime === 'function')
-							? value
-							: new Date(value);
-				if (Number.isNaN(d.getTime())) {
-					throw new RangeError('Invalid time value');
+			const d =
+				value instanceof Date ||
+				(value !== null &&
+					typeof value === 'object' &&
+					typeof value.getTime === 'function')
+					? value
+					: new Date(Number(value));
+			if (Number.isNaN(d.getTime())) {
+				throw new RangeError('Invalid time value');
+			}
+			return d;
+		};
+
+		function DateTimeFormat(locales, options) {
+			if (!(this instanceof DateTimeFormat)) {
+				return new DateTimeFormat(locales, options);
+			}
+			if (options === null) {
+				throw new TypeError('Cannot convert undefined or null to object');
+			}
+			const rawOpts = options === undefined ? {} : Object(options);
+			const locale = normLocale(locales);
+			const opts = {
+				calendar:
+					rawOpts.calendar !== undefined ? String(rawOpts.calendar) : 'gregory',
+				numberingSystem:
+					rawOpts.numberingSystem !== undefined
+						? String(rawOpts.numberingSystem)
+						: 'latn',
+				timeZone:
+					rawOpts.timeZone !== undefined ? String(rawOpts.timeZone) : 'UTC',
+			};
+
+			let hasComponent = false;
+			let hasDateTimeField = false;
+			for (const k of DTF_COMPONENT_KEYS) {
+				if (rawOpts[k] !== undefined) {
+					if (k === 'timeZoneName') {
+						const v = String(rawOpts[k]);
+						if (!VALID_TZ_NAMES.has(v)) {
+							throw new RangeError(
+								`Value ${v} out of range for Intl.DateTimeFormat options property timeZoneName`,
+							);
+						}
+						opts[k] = v;
+					} else if (k === 'fractionalSecondDigits') {
+						const n = Number(rawOpts[k]);
+						if (!Number.isInteger(n) || n < 1 || n > 3) {
+							throw new RangeError(
+								`Value ${rawOpts[k]} out of range for Intl.DateTimeFormat options property fractionalSecondDigits`,
+							);
+						}
+						opts[k] = n;
+						hasDateTimeField = true;
+					} else {
+						opts[k] = String(rawOpts[k]);
+						if (k !== 'era') hasDateTimeField = true;
+					}
+					hasComponent = true;
 				}
-				const y = String(d.getUTCFullYear());
-				const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-				const day = String(d.getUTCDate()).padStart(2, '0');
-				const hh = String(d.getUTCHours()).padStart(2, '0');
-				const mm = String(d.getUTCMinutes()).padStart(2, '0');
-				const ss = String(d.getUTCSeconds()).padStart(2, '0');
-				const parts = [
-					{ type: 'month', value: m },
-					{ type: 'literal', value: '/' },
-					{ type: 'day', value: day },
-					{ type: 'literal', value: '/' },
-					{ type: 'year', value: y },
-					{ type: 'literal', value: ', ' },
-					{ type: 'hour', value: hh },
-					{ type: 'literal', value: ':' },
-					{ type: 'minute', value: mm },
-					{ type: 'literal', value: ':' },
-					{ type: 'second', value: ss },
-				];
-				if (this._opts.timeZoneName) {
-					parts.push(
-						{ type: 'literal', value: ' ' },
-						{ type: 'timeZoneName', value: this._timeZoneLabel() },
+			}
+
+			if (rawOpts.dateStyle !== undefined) {
+				const ds = String(rawOpts.dateStyle);
+				if (!VALID_DATE_TIME_STYLES.has(ds)) {
+					throw new RangeError(
+						`Value ${ds} out of range for Intl.DateTimeFormat options property dateStyle`,
 					);
 				}
-				return parts;
+				opts.dateStyle = ds;
 			}
-			format(value) {
-				const d =
-					value === undefined
-						? new Date()
-						: value instanceof Date ||
-							  (value !== null &&
-									typeof value === 'object' &&
-									typeof value.getTime === 'function')
-							? value
-							: new Date(value);
-				if (Number.isNaN(d.getTime())) return 'Invalid Date';
-				const o = this._opts;
-				const tzSuffix = o.timeZoneName ? ` ${this._timeZoneLabel()}` : '';
-				if (o.month === 'long') {
-					return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}${tzSuffix}`;
+			if (rawOpts.timeStyle !== undefined) {
+				const ts = String(rawOpts.timeStyle);
+				if (!VALID_DATE_TIME_STYLES.has(ts)) {
+					throw new RangeError(
+						`Value ${ts} out of range for Intl.DateTimeFormat options property timeStyle`,
+					);
 				}
-				if (o.weekday === 'long') {
-					return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}${tzSuffix}`;
-				}
-				if (o.hour !== undefined || o.timeStyle !== undefined) {
-					if (
-						o.dateStyle !== undefined ||
-						o.year !== undefined ||
-						o.month !== undefined
-					) {
-						return this.formatToParts(d)
-							.map((p) => p.value)
-							.join('');
+				opts.timeStyle = ts;
+			}
+			if (
+				(opts.dateStyle !== undefined || opts.timeStyle !== undefined) &&
+				hasComponent
+			) {
+				throw new TypeError(
+					"Invalid option : can't set option dateStyle/timeStyle with other date/time component options",
+				);
+			}
+
+			let hourCycle;
+			let hour12;
+			if (rawOpts.hour12 !== undefined) {
+				hour12 = Boolean(rawOpts.hour12);
+				if (rawOpts.hourCycle !== undefined) {
+					const hc = String(rawOpts.hourCycle);
+					if (!VALID_HOUR_CYCLES.has(hc)) {
+						throw new RangeError(
+							`Value ${hc} out of range for Intl.DateTimeFormat options property hourCycle`,
+						);
 					}
-					return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}${tzSuffix}`;
 				}
-				return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}${tzSuffix}`;
+				hourCycle = hour12 ? 'h12' : 'h23';
+			} else if (rawOpts.hourCycle !== undefined) {
+				const hc = String(rawOpts.hourCycle);
+				if (!VALID_HOUR_CYCLES.has(hc)) {
+					throw new RangeError(
+						`Value ${hc} out of range for Intl.DateTimeFormat options property hourCycle`,
+					);
+				}
+				hourCycle = hc;
+				hour12 = hc === 'h11' || hc === 'h12';
+			} else if (opts.hour !== undefined || opts.timeStyle !== undefined) {
+				const hcMatch = /-u-(?:[a-z0-9]+-)*hc-(h11|h12|h23|h24)\b/i.exec(
+					locale,
+				);
+				hourCycle = hcMatch ? hcMatch[1].toLowerCase() : 'h12';
+				hour12 = hourCycle === 'h11' || hourCycle === 'h12';
 			}
-			formatRange(start, end) {
-				return `${this.format(start)} - ${this.format(end)}`;
+			if (hourCycle !== undefined) {
+				opts.hourCycle = hourCycle;
+				opts.hour12 = hour12;
 			}
-			formatRangeToParts(start, end) {
-				return [
-					...this.formatToParts(start),
-					{ type: 'literal', value: ' - ' },
-					...this.formatToParts(end),
-				];
+
+			if (
+				!hasDateTimeField &&
+				opts.dateStyle === undefined &&
+				opts.timeStyle === undefined
+			) {
+				opts.year = 'numeric';
+				opts.month = 'numeric';
+				opts.day = 'numeric';
 			}
+
+			this._locale = locale;
+			this._opts = opts;
+			this._boundFormat = null;
 		}
+		DateTimeFormat.prototype.resolvedOptions = function resolvedOptions() {
+			return Object.assign({ locale: this._locale }, this._opts);
+		};
+		DateTimeFormat.prototype._timeZoneLabel = function _timeZoneLabel(tzn) {
+			if (!tzn) return '';
+			if (tzn === 'shortOffset') return 'GMT';
+			if (tzn === 'longOffset') return 'GMT+00:00';
+			if (tzn === 'long' || tzn === 'longGeneric') {
+				return 'Coordinated Universal Time';
+			}
+			return 'UTC';
+		};
+		DateTimeFormat.prototype.formatToParts = function formatToParts(value) {
+			const d = dtfToDate(value, true);
+			const o = this._opts;
+			const parts = [];
+			const hasDate =
+				o.dateStyle !== undefined ||
+				o.weekday !== undefined ||
+				o.era !== undefined ||
+				o.year !== undefined ||
+				o.month !== undefined ||
+				o.day !== undefined;
+			const hasTime =
+				o.timeStyle !== undefined ||
+				o.hour !== undefined ||
+				o.minute !== undefined ||
+				o.second !== undefined ||
+				o.fractionalSecondDigits !== undefined ||
+				o.dayPeriod !== undefined;
+
+			if (hasDate) {
+				const yearFull = String(d.getUTCFullYear());
+				const yearShort = yearFull.slice(-2);
+				const monthIdx = d.getUTCMonth();
+				const dayNum = d.getUTCDate();
+				const dayIdx = d.getUTCDay();
+				const useNamedDate =
+					o.dateStyle === 'full' ||
+					o.dateStyle === 'long' ||
+					o.dateStyle === 'medium' ||
+					o.month === 'long' ||
+					o.month === 'short' ||
+					o.month === 'narrow' ||
+					o.weekday !== undefined;
+
+				if (useNamedDate) {
+					if (o.dateStyle === 'full' || o.weekday !== undefined) {
+						const wd =
+							o.weekday === 'short'
+								? DAYS[dayIdx].slice(0, 3)
+								: o.weekday === 'narrow'
+									? DAYS[dayIdx].slice(0, 1)
+									: DAYS[dayIdx];
+						parts.push({ type: 'weekday', value: wd });
+						if (
+							o.dateStyle !== undefined ||
+							o.month !== undefined ||
+							o.day !== undefined ||
+							o.year !== undefined
+						) {
+							parts.push({ type: 'literal', value: ', ' });
+						}
+					}
+					if (o.dateStyle !== undefined || o.month !== undefined) {
+						const mVal =
+							o.dateStyle === 'medium' || o.month === 'short'
+								? MONTHS[monthIdx].slice(0, 3)
+								: o.month === 'narrow'
+									? MONTHS[monthIdx].slice(0, 1)
+									: o.month === '2-digit'
+										? String(monthIdx + 1).padStart(2, '0')
+										: o.month === 'numeric'
+											? String(monthIdx + 1)
+											: MONTHS[monthIdx];
+						parts.push({ type: 'month', value: mVal });
+					}
+					if (o.dateStyle !== undefined || o.day !== undefined) {
+						if (parts.length && parts[parts.length - 1].type !== 'literal') {
+							parts.push({ type: 'literal', value: ' ' });
+						}
+						const dVal =
+							o.day === '2-digit'
+								? String(dayNum).padStart(2, '0')
+								: String(dayNum);
+						parts.push({ type: 'day', value: dVal });
+					}
+					if (o.dateStyle !== undefined || o.year !== undefined) {
+						if (parts.length && parts[parts.length - 1].type !== 'literal') {
+							parts.push({ type: 'literal', value: ', ' });
+						}
+						const yVal = o.year === '2-digit' ? yearShort : yearFull;
+						parts.push({ type: 'year', value: yVal });
+					}
+				} else {
+					const mVal =
+						o.month === '2-digit'
+							? String(monthIdx + 1).padStart(2, '0')
+							: String(monthIdx + 1);
+					const dVal =
+						o.day === '2-digit'
+							? String(dayNum).padStart(2, '0')
+							: String(dayNum);
+					const yVal =
+						o.dateStyle === 'short' || o.year === '2-digit'
+							? yearShort
+							: yearFull;
+					const dateItems = [];
+					if (o.dateStyle !== undefined || o.month !== undefined) {
+						dateItems.push({ type: 'month', value: mVal });
+					}
+					if (o.dateStyle !== undefined || o.day !== undefined) {
+						dateItems.push({ type: 'day', value: dVal });
+					}
+					if (o.dateStyle !== undefined || o.year !== undefined) {
+						dateItems.push({ type: 'year', value: yVal });
+					}
+					for (let i = 0; i < dateItems.length; i++) {
+						if (i > 0) parts.push({ type: 'literal', value: '/' });
+						parts.push(dateItems[i]);
+					}
+				}
+				if (o.era !== undefined) {
+					const eraVal =
+						d.getUTCFullYear() <= 0
+							? o.era === 'long'
+								? 'Before Christ'
+								: 'BC'
+							: o.era === 'long'
+								? 'Anno Domini'
+								: 'AD';
+					if (parts.length) parts.push({ type: 'literal', value: ' ' });
+					parts.push({ type: 'era', value: eraVal });
+				}
+			}
+
+			if (hasTime) {
+				if (parts.length) parts.push({ type: 'literal', value: ', ' });
+				const rawH = d.getUTCHours();
+				const hc = o.hourCycle || (o.hour12 === false ? 'h23' : 'h12');
+				const is12 = hc === 'h11' || hc === 'h12';
+				let dispH = rawH;
+				if (hc === 'h12') {
+					dispH = rawH % 12 || 12;
+				} else if (hc === 'h11') {
+					dispH = rawH % 12;
+				} else if (hc === 'h24') {
+					dispH = rawH === 0 ? 24 : rawH;
+				}
+				const wantHour = o.timeStyle !== undefined || o.hour !== undefined;
+				const wantMin = o.timeStyle !== undefined || o.minute !== undefined;
+				const wantSec =
+					o.timeStyle === 'full' ||
+					o.timeStyle === 'long' ||
+					o.timeStyle === 'medium' ||
+					o.second !== undefined;
+				if (wantHour) {
+					const hStr =
+						o.hour === '2-digit' || (!is12 && o.hour !== 'numeric')
+							? String(dispH).padStart(2, '0')
+							: !is12
+								? String(dispH).padStart(2, '0')
+								: String(dispH);
+					parts.push({ type: 'hour', value: hStr });
+				}
+				if (wantMin) {
+					if (wantHour) parts.push({ type: 'literal', value: ':' });
+					parts.push({
+						type: 'minute',
+						value: String(d.getUTCMinutes()).padStart(2, '0'),
+					});
+				}
+				if (wantSec) {
+					if (wantHour || wantMin) parts.push({ type: 'literal', value: ':' });
+					parts.push({
+						type: 'second',
+						value: String(d.getUTCSeconds()).padStart(2, '0'),
+					});
+				}
+				if (o.fractionalSecondDigits !== undefined) {
+					parts.push({ type: 'literal', value: '.' });
+					parts.push({
+						type: 'fractionalSecond',
+						value: String(d.getUTCMilliseconds())
+							.padStart(3, '0')
+							.slice(0, o.fractionalSecondDigits),
+					});
+				}
+				if ((is12 && wantHour) || o.dayPeriod !== undefined) {
+					parts.push({ type: 'literal', value: ' ' });
+					parts.push({ type: 'dayPeriod', value: rawH < 12 ? 'AM' : 'PM' });
+				}
+			}
+
+			const effectiveTzn =
+				o.timeZoneName ||
+				(o.timeStyle === 'full'
+					? 'long'
+					: o.timeStyle === 'long'
+						? 'short'
+						: undefined);
+			if (effectiveTzn) {
+				if (parts.length) parts.push({ type: 'literal', value: ' ' });
+				parts.push({
+					type: 'timeZoneName',
+					value: this._timeZoneLabel(effectiveTzn),
+				});
+			}
+			return parts;
+		};
+		const dtfFormatImpl = function format(value) {
+			return this.formatToParts(value)
+				.map((p) => p.value)
+				.join('');
+		};
+		Object.defineProperty(DateTimeFormat.prototype, 'format', {
+			configurable: true,
+			enumerable: false,
+			get() {
+				if (this === DateTimeFormat.prototype) return dtfFormatImpl;
+				if (!(this instanceof DateTimeFormat)) {
+					throw new TypeError(
+						'Method Intl.DateTimeFormat.prototype.format called on incompatible receiver',
+					);
+				}
+				if (!this._boundFormat) {
+					this._boundFormat = (value) => dtfFormatImpl.call(this, value);
+				}
+				return this._boundFormat;
+			},
+		});
+		DateTimeFormat.prototype.formatRangeToParts = function formatRangeToParts(
+			start,
+			end,
+		) {
+			const s = dtfToDate(start, false);
+			const e = dtfToDate(end, false);
+			const startParts = this.formatToParts(s).map((p) =>
+				Object.assign({ source: 'startRange' }, p),
+			);
+			const endParts = this.formatToParts(e).map((p) =>
+				Object.assign({ source: 'endRange' }, p),
+			);
+			return [
+				...startParts,
+				{ type: 'literal', value: ' - ', source: 'shared' },
+				...endParts,
+			];
+		};
+		DateTimeFormat.prototype.formatRange = function formatRange(start, end) {
+			return this.formatRangeToParts(start, end)
+				.map((p) => p.value)
+				.join('');
+		};
+		Object.defineProperty(DateTimeFormat.prototype, Symbol.toStringTag, {
+			configurable: true,
+			value: 'Intl.DateTimeFormat',
+		});
 		DateTimeFormat.supportedLocalesOf = supportedLocalesOf;
 
 		class NumberFormat {
