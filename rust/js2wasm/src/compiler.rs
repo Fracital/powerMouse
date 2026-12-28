@@ -9903,16 +9903,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 			cb.end();
-			// Throw TypeError when calling a non-callable value (e.g. `null[0]()`, BotD errorTrace).
-			let msg_not_fn = self.intern_string("Value is not a function");
-			cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
-				.i32_const(msg_not_fn as i32)
-				.box_tag_from_payload(TAG_HI_STR)
-				.i64_const(VAL_UNDEF)
-				.call(self.stdlib.fn_new_error)
-				.local_set(l_res);
-			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
-			cb.i32_const(HDR_EXC_VAL).local_get(l_res).i64_store(0);
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 
@@ -19498,7 +19488,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					| "catch" | "finally"
 					| "exec" | "add"
 					| "getTime" | "getTimezoneOffset" | "toISOString" | "toJSON"
-					| "toDateString" | "toUTCString" | "setTime"
+					| "toDateString" | "toUTCString" | "toGMTString" | "setTime"
+					| "getYear" | "setYear"
 					| "getFullYear" | "getMonth" | "getDate" | "getDay"
 					| "getHours" | "getMinutes" | "getSeconds" | "getMilliseconds"
 					| "getUTCFullYear" | "getUTCMonth" | "getUTCDate" | "getUTCDay"
@@ -19808,7 +19799,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					prop_name,
 					"getTime"
 						| "getTimezoneOffset" | "toISOString" | "toJSON"
-						| "toDateString" | "toUTCString" | "setTime"
+						| "toDateString" | "toUTCString" | "toGMTString" | "setTime"
+						| "getYear" | "setYear"
 						| "getFullYear" | "getMonth" | "getDate" | "getDay"
 						| "getHours" | "getMinutes" | "getSeconds" | "getMilliseconds"
 						| "getUTCFullYear" | "getUTCMonth" | "getUTCDate" | "getUTCDay"
@@ -19869,12 +19861,84 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.call(self.stdlib.fn_date_to_date_string)
 								.box_tag_from_payload(TAG_HI_STR);
 						}
-						"toUTCString" => {
+						"toUTCString" | "toGMTString" => {
 							ctx.cb
 								.local_get(l_recv)
 								.op(OP_I32_WRAP_I64)
 								.call(self.stdlib.fn_date_to_utc_string)
 								.box_tag_from_payload(TAG_HI_STR);
+						}
+						"getYear" => {
+							ctx.cb
+								.local_get(l_recv)
+								.op(OP_I32_WRAP_I64)
+								.i32_const(0)
+								.i32_const(0)
+								.call(self.stdlib.fn_date_get_part)
+								.f64_const(1900.0)
+								.op(OP_F64_SUB)
+								.op(OP_I64_REINTERPRET_F64);
+						}
+						"setYear" => {
+							let l_ptr = ctx.cb.add_local(T_I32);
+							let l_y = ctx.cb.add_local(T_F64);
+							let l_t = ctx.cb.add_local(T_F64);
+							let l_ms = ctx.cb.add_local(T_F64);
+							ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64).local_set(l_ptr);
+							emit_a(&mut ctx.cb, l_a0);
+							ctx.cb.call(self.fn_to_f64).local_set(l_y);
+							ctx.cb.local_get(l_y).local_get(l_y).op(OP_F64_NE).if_(T_I64);
+							ctx.cb
+								.local_get(l_ptr)
+								.f64_const(f64::NAN)
+								.op(OP_I64_REINTERPRET_F64)
+								.i64_store(16);
+							ctx.cb.f64_const(f64::NAN).op(OP_I64_REINTERPRET_F64);
+							ctx.cb.else_();
+							ctx.cb
+								.local_get(l_y)
+								.op(OP_F64_TRUNC)
+								.local_tee(l_t)
+								.f64_const(0.0)
+								.op(OP_F64_GE)
+								.local_get(l_t)
+								.f64_const(99.0)
+								.op(OP_F64_LE)
+								.op(OP_I32_AND)
+								.if_(T_VOID);
+							ctx.cb
+								.local_get(l_t)
+								.f64_const(1900.0)
+								.op(OP_F64_ADD)
+								.local_set(l_y);
+							ctx.cb.end();
+							ctx.cb
+								.local_get(l_ptr)
+								.i64_load(16)
+								.op(OP_F64_REINTERPRET_I64)
+								.local_tee(l_ms)
+								.local_get(l_ms)
+								.op(OP_F64_NE)
+								.if_(T_VOID);
+							ctx.cb
+								.local_get(l_ptr)
+								.f64_const(0.0)
+								.op(OP_I64_REINTERPRET_F64)
+								.i64_store(16);
+							ctx.cb.end();
+							ctx.cb
+								.local_get(l_ptr)
+								.i32_const(1)
+								.i32_const(0)
+								.local_get(l_y)
+								.op(OP_I64_REINTERPRET_F64)
+								.i64_const(VAL_UNDEF)
+								.i64_const(VAL_UNDEF)
+								.i64_const(VAL_UNDEF)
+								.i32_const(0)
+								.call(self.stdlib.fn_date_set_part)
+								.op(OP_I64_REINTERPRET_F64);
+							ctx.cb.end();
 						}
 						"setTime" => {
 							ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
