@@ -936,8 +936,15 @@ impl Js2wasmSession {
 					|| std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false)
 				{
 					eprintln!(
-						"[gc] freed={}B live={}B heap={}B",
-						st.freed_bytes, st.live_bytes, st.heap_end_after
+						"[gc] freed={}B live={}B heap={}B hist=[<=80:{}({}B), <=512:{}({}B), <4K:{}({}B), <=64K:{}({}B), >64K:{}({}B)]",
+						st.freed_bytes,
+						st.live_bytes,
+						st.heap_end_after,
+						st.freed_hist_cnt[0], st.freed_hist_bytes[0],
+						st.freed_hist_cnt[1], st.freed_hist_bytes[1],
+						st.freed_hist_cnt[2], st.freed_hist_bytes[2],
+						st.freed_hist_cnt[3], st.freed_hist_bytes[3],
+						st.freed_hist_cnt[4], st.freed_hist_bytes[4],
 					);
 				}
 			}

@@ -2229,6 +2229,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			let l_pat = cb.add_local(T_I32);
 			let l_flags = cb.add_local(T_I32);
+			let l_re_ptr = cb.add_local(T_I32);
 			let l_st = cb.add_local(T_I32);
 			let l_caps = cb.add_local(T_I32);
 			let l_groups = cb.add_local(T_I32);
@@ -2238,8 +2239,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_g = cb.add_local(T_I32);
 			let l_gc = cb.add_local(T_I32);
 			let l_ge = cb.add_local(T_I32);
-			cb.local_get(1).op(OP_I32_WRAP_I64).i32_load(16).local_set(l_pat);
-			cb.local_get(1).op(OP_I32_WRAP_I64).i32_load(24).local_set(l_flags);
+			cb.local_get(1).op(OP_I32_WRAP_I64).local_tee(l_re_ptr);
+			cb.i32_load(16).local_set(l_pat);
+			cb.local_get(l_re_ptr).i32_load(24).local_set(l_flags);
+			// Cache compiled regex bytecode on HEAP_TAG_REGEXP offset +4.
+			cb.local_get(l_re_ptr).i32_load(4).local_tee(l_st);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_pat)
 				.i32_const(8)
 				.op(OP_I32_ADD)
@@ -2247,7 +2252,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(4)
 				.local_get(l_flags)
 				.call(self.stdlib.fn_re_compile_buf)
-				.local_set(l_st);
+				.local_tee(l_st);
+			cb.local_get(l_re_ptr).local_get(l_st).i32_store(4);
+			cb.end();
 			cb.local_get(l_st).i32_load(20).local_set(l_groups);
 			cb.local_get(l_groups).i32_const(RE_MAX_GROUPS).op(OP_I32_GT_S).if_(T_VOID);
 			cb.i32_const(RE_MAX_GROUPS).local_set(l_groups);
@@ -2373,8 +2380,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.br(0);
 			cb.end().end();
 			cb.local_get(l_caps).call(self.fn_free);
-			cb.local_get(l_st).i32_load(8).call(self.fn_free);
-			cb.local_get(l_st).call(self.fn_free);
 			cb.local_get(l_count).local_get(l_lim).op(OP_I32_LT_U).if_(T_VOID);
 			cb.local_get(l_arr)
 				.local_get(0)
@@ -5987,6 +5992,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_br_e = cb.add_local(T_I32);
 			let l_br_len = cb.add_local(T_I32);
 			let l_br_j = cb.add_local(T_I32);
+			let l_bt_cap = cb.add_local(T_I32);
+			let l_undo_cap = cb.add_local(T_I32);
 
 			cb.local_get(5).i32_const(RE_FLAG_I).op(OP_I32_AND).local_set(l_icase);
 			cb.local_get(5).i32_const(RE_FLAG_M).op(OP_I32_AND).local_set(l_ml);
@@ -6011,7 +6018,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			// Reuse a single GC-rooted scratch buffer (l_bt + l_undo = 425,984 B)
 			// for non-recursive start_pc == 0 calls to avoid 426 KiB/position churn.
+			// Use a compact sub-scratch (7,168 B) for recursive lookahead calls.
 			cb.local_get(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(RE_BT_CAP).local_set(l_bt_cap);
+			cb.i32_const(RE_UNDO_CAP).local_set(l_undo_cap);
 			cb.i32_const(HDR_RE_VM_SCRATCH).i32_load(0).local_tee(l_bt);
 			cb.op(OP_I32_EQZ).if_(T_VOID);
 			cb.i32_const(RE_VM_SCRATCH_BYTES).call(self.fn_alloc).local_tee(l_bt);
@@ -6022,8 +6032,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_ADD)
 				.local_set(l_undo);
 			cb.else_();
-			cb.i32_const(RE_BT_CAP * 12).call(self.fn_alloc).local_set(l_bt);
-			cb.i32_const(RE_UNDO_CAP * 8).call(self.fn_alloc).local_set(l_undo);
+			cb.i32_const(512).local_set(l_bt_cap);
+			cb.i32_const(128).local_set(l_undo_cap);
+			cb.i32_const(512 * 12).call(self.fn_alloc).local_set(l_bt);
+			cb.i32_const(128 * 8).call(self.fn_alloc).local_set(l_undo);
 			cb.end();
 			cb.i32_const(0).local_set(l_bt_top);
 			cb.i32_const(0).local_set(l_undo_top);
@@ -6065,7 +6077,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			cb.local_get(l_op).i32_const(RE_OP_SPLIT).op(OP_I32_EQ).if_(T_VOID);
-			cb.local_get(l_bt_top).i32_const(RE_BT_CAP).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_bt_top).local_get(l_bt_cap).op(OP_I32_LT_U).if_(T_VOID);
 			cb.local_get(l_bt)
 				.local_get(l_bt_top)
 				.i32_const(12)
@@ -6136,7 +6148,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			cb.local_get(l_op).i32_const(RE_OP_SAVE).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_a).local_get(7).op(OP_I32_LT_U).if_(T_VOID);
-			cb.local_get(l_undo_top).i32_const(RE_UNDO_CAP).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_undo_top).local_get(l_undo_cap).op(OP_I32_LT_U).if_(T_VOID);
 			cb.local_get(l_undo)
 				.local_get(l_undo_top)
 				.i32_const(8)
@@ -6493,12 +6505,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_st = cb.add_local(T_I32);
 			let l_code = cb.add_local(T_I32);
 			cb.i32_const(32).call(self.fn_alloc).local_set(l_st);
-			cb.i32_const(256 * 12).call(self.fn_alloc).local_set(l_code);
+			cb.i32_const(32 * 12).call(self.fn_alloc).local_set(l_code);
 			cb.local_get(l_st).local_get(0).i32_store(0);
 			cb.local_get(l_st).local_get(1).i32_store(4);
 			cb.local_get(l_st).local_get(l_code).i32_store(8);
 			cb.local_get(l_st).i32_const(0).i32_store(12);
-			cb.local_get(l_st).i32_const(256).i32_store(16);
+			cb.local_get(l_st).i32_const(32).i32_store(16);
 			cb.local_get(l_st).i32_const(1).i32_store(20);
 			cb.local_get(l_st).local_get(2).i32_store(24);
 			cb.local_get(l_st).i32_const(0).i32_store(28);
@@ -16965,6 +16977,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		let l_caps = cb.add_local(T_I32);
 		let l_ok = cb.add_local(T_I32);
 		let l_idx = cb.add_local(T_I32);
+		let l_is_re = cb.add_local(T_I32);
 		cb.local_get(1)
 			.extract_tag_hi()
 			.i32_const(TAG_HI_OBJ)
@@ -16976,7 +16989,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.i32_const(HEAP_TAG_REGEXP)
 			.op(OP_I32_EQ);
 		cb.else_().i32_const(0).end();
-		cb.if_(T_I32);
+		cb.local_tee(l_is_re).if_(T_I32);
 		cb.local_get(1).op(OP_I32_WRAP_I64);
 		cb.else_();
 		cb.local_get(1)
@@ -16986,6 +16999,21 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_tee(l_re).i32_load(16).local_set(l_pat);
 		cb.local_get(l_re).i32_load(24).local_set(l_flags);
+		// Cache compiled regex bytecode on HEAP_TAG_REGEXP offset +4 when reusing an existing RegExp.
+		cb.local_get(l_is_re).if_(T_VOID);
+		cb.local_get(l_re).i32_load(4).local_tee(l_st);
+		cb.op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(l_pat)
+			.i32_const(8)
+			.op(OP_I32_ADD)
+			.local_get(l_pat)
+			.i32_load(4)
+			.local_get(l_flags)
+			.call(c.stdlib.fn_re_compile_buf)
+			.local_tee(l_st);
+		cb.local_get(l_re).local_get(l_st).i32_store(4);
+		cb.end();
+		cb.else_();
 		cb.local_get(l_pat)
 			.i32_const(8)
 			.op(OP_I32_ADD)
@@ -16994,6 +17022,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_flags)
 			.call(c.stdlib.fn_re_compile_buf)
 			.local_set(l_st);
+		cb.end();
 		cb.i32_const(RE_MAX_GROUPS * 8).call(c.fn_alloc).local_set(l_caps);
 		cb.local_get(l_st)
 			.i32_load(8)
@@ -17020,8 +17049,13 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.local_set(l_idx);
 		cb.end();
 		cb.local_get(l_caps).call(c.fn_free);
+		cb.local_get(l_is_re).op(OP_I32_EQZ).if_(T_VOID);
 		cb.local_get(l_st).i32_load(8).call(c.fn_free);
+		cb.local_get(l_st).i32_load(28).if_(T_VOID);
+		cb.local_get(l_st).i32_load(28).call(c.fn_free);
+		cb.end();
 		cb.local_get(l_st).call(c.fn_free);
+		cb.end();
 		cb.local_get(l_idx);
 		check_fn!(fn_str_search, t, cb);
 	}
@@ -17199,6 +17233,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		let l_cs = cb.add_local(T_I32);
 		let l_ce = cb.add_local(T_I32);
 		let l_err = cb.add_local(T_I64);
+		let l_is_re = cb.add_local(T_I32);
 
 		cb.local_get(1)
 			.extract_tag_hi()
@@ -17211,7 +17246,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.i32_const(HEAP_TAG_REGEXP)
 			.op(OP_I32_EQ);
 		cb.else_().i32_const(0).end();
-		cb.if_(T_VOID);
+		cb.local_tee(l_is_re).if_(T_VOID);
 		cb.local_get(1).op(OP_I32_WRAP_I64).local_tee(l_re);
 		cb.i32_load(24).local_tee(l_flags);
 		cb.i32_const(RE_FLAG_G).op(OP_I32_AND).op(OP_I32_EQZ).if_(T_VOID);
@@ -17238,6 +17273,21 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 
 		cb.local_get(l_re).i32_load(16).local_set(l_pat);
 		cb.local_get(0).i32_load(4).local_set(l_s_len);
+		// Cache compiled regex bytecode on HEAP_TAG_REGEXP offset +4 when reusing an existing RegExp.
+		cb.local_get(l_is_re).if_(T_VOID);
+		cb.local_get(l_re).i32_load(4).local_tee(l_st);
+		cb.op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(l_pat)
+			.i32_const(8)
+			.op(OP_I32_ADD)
+			.local_get(l_pat)
+			.i32_load(4)
+			.local_get(l_flags)
+			.call(c.stdlib.fn_re_compile_buf)
+			.local_tee(l_st);
+		cb.local_get(l_re).local_get(l_st).i32_store(4);
+		cb.end();
+		cb.else_();
 		cb.local_get(l_pat)
 			.i32_const(8)
 			.op(OP_I32_ADD)
@@ -17246,6 +17296,7 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_flags)
 			.call(c.stdlib.fn_re_compile_buf)
 			.local_set(l_st);
+		cb.end();
 		cb.local_get(l_st).i32_load(20).local_set(l_groups);
 		cb.local_get(l_groups).i32_const(RE_MAX_GROUPS).op(OP_I32_GT_S).if_(T_VOID);
 		cb.i32_const(RE_MAX_GROUPS).local_set(l_groups);
@@ -17355,11 +17406,13 @@ fn emit_w2_string_ext_helpers(c: &mut Compiler<'_, '_>) {
 		cb.br(0);
 		cb.end().end();
 		cb.local_get(l_caps).call(c.fn_free);
+		cb.local_get(l_is_re).op(OP_I32_EQZ).if_(T_VOID);
 		cb.local_get(l_st).i32_load(8).call(c.fn_free);
 		cb.local_get(l_st).i32_load(28).if_(T_VOID);
 		cb.local_get(l_st).i32_load(28).call(c.fn_free);
 		cb.end();
 		cb.local_get(l_st).call(c.fn_free);
+		cb.end();
 		cb.local_get(l_arr).call(c.stdlib.fn_new_iter);
 		check_fn!(fn_str_match_all, t, cb);
 	}

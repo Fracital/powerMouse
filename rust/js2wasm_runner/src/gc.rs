@@ -143,6 +143,8 @@ pub struct GcStats {
 	pub live_bytes: usize,
 	pub freed_blocks: usize,
 	pub freed_bytes: usize,
+	pub freed_hist_cnt: [usize; 5],
+	pub freed_hist_bytes: [usize; 5],
 	pub heap_end_before: usize,
 	pub heap_end_after: usize,
 }
@@ -440,6 +442,19 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 		if fl0 & BLK_INUSE != 0 {
 			st.freed_blocks += 1;
 			st.freed_bytes += size;
+			let bi = if size <= 80 {
+				0
+			} else if size <= 512 {
+				1
+			} else if size < 4096 {
+				2
+			} else if size <= 65536 {
+				3
+			} else {
+				4
+			};
+			st.freed_hist_cnt[bi] += 1;
+			st.freed_hist_bytes[bi] += size;
 		}
 		if i >= tail_from {
 			continue;
