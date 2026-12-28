@@ -9696,6 +9696,42 @@ function findRawTextEnd(html: string, start: number, tagLower: string): number {
 	return len;
 }
 
+function findOpenHtmlElement(
+	stack: VirtualNode[],
+	container: VirtualNode,
+): VirtualElement | null {
+	for (let i = stack.length - 1; i >= 0; i--) {
+		const node = stack[i];
+		if (
+			node instanceof VirtualShadowRoot ||
+			(node instanceof VirtualElement && node.localName === 'template')
+		) {
+			return null;
+		}
+		if (
+			node instanceof VirtualElement &&
+			node.localName === 'html' &&
+			node.namespaceURI === HTML_NS
+		) {
+			return node;
+		}
+	}
+	if (stack.length === 1 && !(container instanceof VirtualElement)) {
+		const children = container._childNodes;
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i];
+			if (
+				child instanceof VirtualElement &&
+				child.localName === 'html' &&
+				child.namespaceURI === HTML_NS
+			) {
+				return child;
+			}
+		}
+	}
+	return null;
+}
+
 function parseHTMLTokensInto(
 	tokenBuf: Uint8Array,
 	container: VirtualNode,
@@ -9800,6 +9836,24 @@ function parseHTMLTokensInto(
 						? current.namespaceURI === SVG_NS &&
 							current.localName !== 'foreignobject'
 						: current === container && contextNamespace === SVG_NS);
+				// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
+				// any missing attributes onto the existing open <html> element instead
+				// of nesting a second <html> child.
+				if (tagName === 'html' && !inSvg) {
+					const existingHtml = findOpenHtmlElement(stack, container);
+					if (existingHtml) {
+						while (tok.nextAttr()) {
+							const attrName = tok.attrKey;
+							if (attrName && !existingHtml.hasAttribute(attrName)) {
+								existingHtml._setAttributeInternal(
+									attrName,
+									decodeEntities(tok.attrVal, true),
+								);
+							}
+						}
+						return;
+					}
+				}
 				const elDoc =
 					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
 				const el = elDoc._createElementTrusted(
@@ -10090,7 +10144,16 @@ function parseHTMLInto(
 					: current === container && contextNamespace === SVG_NS);
 			const elDoc =
 				templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
-			const el = elDoc._createElementTrusted(tagName, inSvg ? SVG_NS : HTML_NS);
+			// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
+			// any missing attributes onto the existing open <html> element instead
+			// of nesting a second <html> child.
+			const existingHtml =
+				tagName === 'html' && !inSvg
+					? findOpenHtmlElement(stack, container)
+					: null;
+			const el =
+				existingHtml ??
+				elDoc._createElementTrusted(tagName, inSvg ? SVG_NS : HTML_NS);
 			let selfClosing = false;
 
 			while (p < len) {
@@ -10145,10 +10208,15 @@ function parseHTMLInto(
 						attrValue = decodeEntities(html.slice(valStart, p), true);
 					}
 				}
-				el._setAttributeInternal(attrName, attrValue);
+				if (!existingHtml || !existingHtml.hasAttribute(attrName)) {
+					el._setAttributeInternal(attrName, attrValue);
+				}
 			}
 
 			pos = p;
+			if (existingHtml) {
+				continue;
+			}
 			// Declarative Shadow DOM: <template shadowrootmode="open|closed">
 			if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
 				const srMode = (el.getAttribute('shadowrootmode') ?? '')

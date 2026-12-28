@@ -1670,12 +1670,113 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		false
 	}
 
+	fn collect_hoisted_var_names_stmts(stmts: &[Statement<'_>], out: &mut Vec<String>) {
+		for stmt in stmts {
+			Self::collect_hoisted_var_names_stmt(stmt, out);
+		}
+	}
+
+	fn collect_hoisted_var_names_stmt(stmt: &Statement<'_>, out: &mut Vec<String>) {
+		match stmt {
+			Statement::VariableDeclaration(decl) if !decl.kind.is_lexical() => {
+				for d in &decl.declarations {
+					Self::collect_binding_names(&d.id, out);
+				}
+			}
+			Statement::BlockStatement(b) => {
+				Self::collect_hoisted_var_names_stmts(&b.body, out);
+			}
+			Statement::IfStatement(if_s) => {
+				Self::collect_hoisted_var_names_stmt(&if_s.consequent, out);
+				if let Some(alt) = &if_s.alternate {
+					Self::collect_hoisted_var_names_stmt(alt, out);
+				}
+			}
+			Statement::WhileStatement(w) => {
+				Self::collect_hoisted_var_names_stmt(&w.body, out);
+			}
+			Statement::DoWhileStatement(dw) => {
+				Self::collect_hoisted_var_names_stmt(&dw.body, out);
+			}
+			Statement::ForStatement(f) => {
+				if let Some(ForStatementInit::VariableDeclaration(decl)) = &f.init
+					&& !decl.kind.is_lexical()
+				{
+					for d in &decl.declarations {
+						Self::collect_binding_names(&d.id, out);
+					}
+				}
+				Self::collect_hoisted_var_names_stmt(&f.body, out);
+			}
+			Statement::ForInStatement(fi) => {
+				if let ForStatementLeft::VariableDeclaration(decl) = &fi.left
+					&& !decl.kind.is_lexical()
+				{
+					for d in &decl.declarations {
+						Self::collect_binding_names(&d.id, out);
+					}
+				}
+				Self::collect_hoisted_var_names_stmt(&fi.body, out);
+			}
+			Statement::ForOfStatement(fo) => {
+				if let ForStatementLeft::VariableDeclaration(decl) = &fo.left
+					&& !decl.kind.is_lexical()
+				{
+					for d in &decl.declarations {
+						Self::collect_binding_names(&d.id, out);
+					}
+				}
+				Self::collect_hoisted_var_names_stmt(&fo.body, out);
+			}
+			Statement::TryStatement(tr) => {
+				Self::collect_hoisted_var_names_stmts(&tr.block.body, out);
+				if let Some(h) = &tr.handler {
+					Self::collect_hoisted_var_names_stmts(&h.body.body, out);
+				}
+				if let Some(f) = &tr.finalizer {
+					Self::collect_hoisted_var_names_stmts(&f.body, out);
+				}
+			}
+			Statement::SwitchStatement(sw) => {
+				for c in &sw.cases {
+					Self::collect_hoisted_var_names_stmts(&c.consequent, out);
+				}
+			}
+			Statement::LabeledStatement(ls) => {
+				Self::collect_hoisted_var_names_stmt(&ls.body, out);
+			}
+			Statement::WithStatement(w) => {
+				Self::collect_hoisted_var_names_stmt(&w.body, out);
+			}
+			_ => {}
+		}
+	}
+
+	fn collect_fn_stmts(&mut self, stmts: &'a [Statement<'a>], plan_idx: usize) {
+		let mut hoisted_vars = Vec::new();
+		Self::collect_hoisted_var_names_stmts(stmts, &mut hoisted_vars);
+		for name in hoisted_vars {
+			self.ensure_slot(plan_idx, &name);
+		}
+		self.collect_stmts(stmts, plan_idx);
+	}
+
 	fn collect_stmts(&mut self, stmts: &'a [Statement<'a>], plan_idx: usize) {
 		for stmt in stmts {
 			if let Statement::FunctionDeclaration(func) = stmt
 				&& let Some(id) = &func.id
 			{
 				self.ensure_slot(plan_idx, id.name.as_str());
+			}
+		}
+		for name in Self::collect_direct_lex_names(stmts) {
+			if self.resolve_lex_only(self.cur_collect_lex, &name).is_none()
+				&& !self
+					.cur_coro_renames
+					.iter()
+					.any(|(p, orig, _)| *p == plan_idx && orig == &name)
+			{
+				self.ensure_slot(plan_idx, &name);
 			}
 		}
 		for stmt in stmts {
@@ -1794,7 +1895,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				let prev_lex = self.cur_collect_lex.take();
-				self.collect_stmts(body_stmts, child);
+				self.collect_fn_stmts(body_stmts, child);
 				self.cur_collect_lex = prev_lex;
 			}
 			Statement::ClassDeclaration(cls) => {
@@ -2225,7 +2326,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.fn_span_to_plan
 						.insert((func.span.start, func.span.end), child);
 					let prev_lex = self.cur_collect_lex.take();
-					self.collect_stmts(body_stmts, child);
+					self.collect_fn_stmts(body_stmts, child);
 					self.cur_collect_lex = prev_lex;
 				}
 				ExportDefaultDeclarationKind::ClassDeclaration(cls) => {
@@ -2291,7 +2392,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
 				self.cur_collect_lex = None;
-				self.collect_stmts(body_stmts, child);
+				self.collect_fn_stmts(body_stmts, child);
 				self.cur_collect_lex = prev_lex;
 			}
 			Expression::ArrowFunctionExpression(arrow) => {
@@ -2317,7 +2418,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let prev_lex = self.cur_collect_lex.take();
 				match body_ref {
 					FnBodyRef::Expr(e) => self.collect_expr(e, child, None),
-					FnBodyRef::Stmts(s) => self.collect_stmts(s, child),
+					FnBodyRef::Stmts(s) => self.collect_fn_stmts(s, child),
 				}
 				self.cur_collect_lex = prev_lex;
 			}
@@ -2656,7 +2757,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					self.fn_span_to_plan
 						.insert((func.span.start, func.span.end), child);
 					let prev_lex = self.cur_collect_lex.take();
-					self.collect_stmts(body_stmts, child);
+					self.collect_fn_stmts(body_stmts, child);
 					self.cur_collect_lex = prev_lex;
 				}
 				ClassElement::PropertyDefinition(p) => {
@@ -2674,7 +2775,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ClassElement::StaticBlock(sb) => {
-					self.collect_stmts(&sb.body, plan_idx);
+					self.collect_fn_stmts(&sb.body, plan_idx);
 				}
 				_ => {}
 			}
@@ -20475,7 +20576,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			self.plans[top_plan].is_strict = true;
 		}
-		self.collect_stmts(&program.body, top_plan);
+		self.collect_fn_stmts(&program.body, top_plan);
 		self.analyze_inlineable_functions();
 		self.analyze_slot_promotions();
 

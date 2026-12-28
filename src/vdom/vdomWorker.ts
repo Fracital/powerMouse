@@ -5175,6 +5175,7 @@ export class VdomWorkerRuntime {
 		className: string;
 	}> = [];
 	private isParsingHtml = false;
+	private readonly removedDuringHtmlParse = new Set<number>();
 	private loadGeneration = 0;
 	private metaRefreshCount = 0;
 	private initialLayoutSynced = false;
@@ -9837,10 +9838,12 @@ export class VdomWorkerRuntime {
 
 		this.rawInitialHtml = html;
 		this.isParsingHtml = true;
+		this.removedDuringHtmlParse.clear();
 		try {
 			this.doc.parseHTML(html);
 		} finally {
 			this.isParsingHtml = false;
+			this.removedDuringHtmlParse.clear();
 		}
 		const heapResumable = Boolean(
 			this.pendingSsrState && hasResumableHeapState(this.pendingSsrState.heap),
@@ -12996,6 +12999,9 @@ export class VdomWorkerRuntime {
 				break;
 			}
 			case 'remove': {
+				if (this.isParsingHtml) {
+					this.removedDuringHtmlParse.add(ev.childId);
+				}
 				this.pushMutation({
 					op: MUTATION_OP.REMOVE,
 					parentId: ev.parentId,
@@ -13154,8 +13160,19 @@ export class VdomWorkerRuntime {
 		if (!child) return;
 
 		// During parseHTML, _connectSubtreeNodes emits append post-order for every
-		// descendant, so recursing here re-walks subtrees O(N * depth).
-		this.walkInsertedSubtree(child, this.isParsingHtml);
+		// descendant, so recursing here re-walks subtrees O(N * depth). However,
+		// when a subtree is reparented during parseHTML (e.g. parseHTMLDocumentInto
+		// moving nodes into <head>/<body>), 'remove' cleared descendant
+		// styleSheetIds/iframes and _connectSubtreeNodes does not re-emit
+		// descendant appends, so we must walk its descendants to re-sync them.
+		const reparentedDuringParse =
+			this.isParsingHtml &&
+			this.removedDuringHtmlParse.size > 0 &&
+			this.removedDuringHtmlParse.delete(childId);
+		this.walkInsertedSubtree(
+			child,
+			this.isParsingHtml && !reparentedDuringParse,
+		);
 	}
 
 	private ensureShadowRootEmitted(sr: VirtualShadowRoot): void {
