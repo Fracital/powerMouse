@@ -3786,6 +3786,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_next = cb.add_local(T_I32);
 			let l_h0 = cb.add_local(T_I32);
 			let l_h1 = cb.add_local(T_I32);
+			let l_h2 = cb.add_local(T_I32);
+			let l_h3 = cb.add_local(T_I32);
 			cb.local_get(1).i32_const(1).op(OP_I32_ADD).local_get(2).op(OP_I32_GE_U).if_(T_VOID);
 			cb.i64_const(92u64 << 32)
 				.local_get(2)
@@ -3847,7 +3849,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 
-			// \uHHHH (low byte preserved when > 0xff, exact for <= 0xff)
+			// \uHHHH (preserve full 16-bit code unit so > 0xff never aliases ASCII/Latin-1 bytes)
 			cb.local_get(l_c)
 				.i32_const(b'u' as i32)
 				.op(OP_I32_EQ)
@@ -3858,8 +3860,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_LE_U)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
-			emit_hex_nibble(&mut cb, 0, 1, 4, l_h0);
-			emit_hex_nibble(&mut cb, 0, 1, 5, l_h1);
+			emit_hex_nibble(&mut cb, 0, 1, 2, l_h0);
+			emit_hex_nibble(&mut cb, 0, 1, 3, l_h1);
+			emit_hex_nibble(&mut cb, 0, 1, 4, l_h2);
+			emit_hex_nibble(&mut cb, 0, 1, 5, l_h3);
 			cb.local_get(l_h0)
 				.i32_const(0)
 				.op(OP_I32_GE_S)
@@ -3867,11 +3871,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(0)
 				.op(OP_I32_GE_S)
 				.op(OP_I32_AND)
+				.local_get(l_h2)
+				.i32_const(0)
+				.op(OP_I32_GE_S)
+				.op(OP_I32_AND)
+				.local_get(l_h3)
+				.i32_const(0)
+				.op(OP_I32_GE_S)
+				.op(OP_I32_AND)
 				.if_(T_VOID);
 			cb.local_get(l_h0)
-				.i32_const(4)
+				.i32_const(12)
 				.op(OP_I32_SHL)
 				.local_get(l_h1)
+				.i32_const(8)
+				.op(OP_I32_SHL)
+				.op(OP_I32_OR)
+				.local_get(l_h2)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_OR)
+				.local_get(l_h3)
 				.op(OP_I32_OR)
 				.local_set(l_val);
 			cb.local_get(1).i32_const(6).op(OP_I32_ADD).local_set(l_next);
