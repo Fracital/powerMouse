@@ -5916,6 +5916,176 @@ export class ScopedStyleEngine {
 		}
 	>();
 	private readonly sheets = new Map<number, SheetEntry>();
+	private customPropScanCacheGen = -1;
+	private readonly customPropScanCache = new Map<string, CompiledRule[]>();
+
+	private scanUncompiledCustomPropRules(prop: string): CompiledRule[] {
+		if (this.customPropScanCacheGen !== this.sheetGeneration) {
+			this.customPropScanCache.clear();
+			this.customPropScanCacheGen = this.sheetGeneration;
+		}
+		const cached = this.customPropScanCache.get(prop);
+		if (cached !== undefined) return cached;
+		const rules: CompiledRule[] = [];
+		const propLen = prop.length;
+		for (const entry of this.sheets.values()) {
+			if (entry.index === null) this.ensureSheetCompiled(entry);
+			if (entry.rules !== null) continue;
+			const css = entry.rawCss;
+			let pos = 0;
+			let matches = 0;
+			while (matches < MAX_FAST_CUSTOM_PROP_MATCHES) {
+				const idx = css.indexOf(prop, pos);
+				if (idx < 0) break;
+				pos = idx + propLen;
+				const prevCh = idx > 0 ? css.charCodeAt(idx - 1) : 0;
+				if (
+					prevCh !== 123 && // {
+					prevCh !== 59 && // ;
+					prevCh !== 32 &&
+					prevCh !== 9 &&
+					prevCh !== 10 &&
+					prevCh !== 13 &&
+					prevCh !== 47 // /
+				) {
+					continue;
+				}
+				let colon = pos;
+				while (
+					colon < css.length &&
+					(css.charCodeAt(colon) === 32 ||
+						css.charCodeAt(colon) === 9 ||
+						css.charCodeAt(colon) === 10 ||
+						css.charCodeAt(colon) === 13)
+				) {
+					colon++;
+				}
+				if (colon >= css.length || css.charCodeAt(colon) !== 58) continue;
+				const valStart = colon + 1;
+				let valEnd = valStart;
+				let depth = 0;
+				let quote = 0;
+				while (valEnd < css.length) {
+					const ch = css.charCodeAt(valEnd);
+					if (quote !== 0) {
+						if (ch === 92 && valEnd + 1 < css.length) {
+							valEnd += 2;
+							continue;
+						}
+						if (ch === quote) quote = 0;
+						valEnd++;
+						continue;
+					}
+					if (ch === 34 || ch === 39) {
+						quote = ch;
+						valEnd++;
+						continue;
+					}
+					if (ch === 40) depth++;
+					else if (ch === 41 && depth > 0) depth--;
+					else if (depth === 0 && (ch === 59 || ch === 125)) break;
+					valEnd++;
+				}
+				const rawVal = css.slice(valStart, valEnd).trim();
+				if (!rawVal) continue;
+				const isImportant = /!\s*important$/i.test(rawVal);
+				const value = isImportant
+					? rawVal.replace(/!\s*important$/i, '').trim()
+					: rawVal;
+				if (!value) continue;
+				// Walk backwards to the enclosing '{' and its selector preamble.
+				let openBrace = -1;
+				let bDepth = 0;
+				for (let j = idx - 1; j >= 0; j--) {
+					const ch = css.charCodeAt(j);
+					if (ch === 125) bDepth++;
+					else if (ch === 123) {
+						if (bDepth === 0) {
+							openBrace = j;
+							break;
+						}
+						bDepth--;
+					}
+				}
+				if (openBrace < 0) continue;
+				let selStart = openBrace;
+				for (let j = openBrace - 1; j >= 0; j--) {
+					const ch = css.charCodeAt(j);
+					if (ch === 125 || ch === 123 || ch === 59) {
+						selStart = j + 1;
+						break;
+					}
+					if (j === 0) selStart = 0;
+				}
+				const selectorText = css
+					.slice(selStart, openBrace)
+					.replace(/\/\*[\s\S]*?\*\//g, '')
+					.trim();
+				if (!selectorText || selectorText.startsWith('@')) continue;
+				let parsedSelectors: ComplexSelector[];
+				try {
+					parsedSelectors = parseSelectorList(selectorText);
+				} catch {
+					continue;
+				}
+				rules.push({
+					sheetId: entry.sheetId,
+					order: entry.sheetId * 1_000_000 + openBrace,
+					media: null,
+					layerOrder: Number.POSITIVE_INFINITY,
+					selectorText,
+					parsedSelectors,
+					declarations: [{ property: prop, value, important: isImportant }],
+					hasRelational: false,
+				});
+				matches++;
+			}
+		}
+		this.customPropScanCache.set(prop, rules);
+		return rules;
+	}
+
+	private resolveUncompiledCustomProp(
+		el: VirtualElement,
+		prop: string,
+	): string | undefined {
+		const rules = this.scanUncompiledCustomPropRules(prop);
+		if (rules.length === 0) return undefined;
+		let cur: VirtualElement | null = el;
+		while (cur) {
+			let bestVal: string | undefined;
+			let bestImportant = false;
+			let bestSpec: Specificity = [0, 0, 0];
+			let bestOrder = -1;
+			for (let i = 0; i < rules.length; i++) {
+				const rule = rules[i];
+				const decls = getCompiledRuleDeclarations(rule);
+				if (decls.length === 0) continue;
+				const decl = decls[0];
+				for (let s = 0; s < rule.parsedSelectors.length; s++) {
+					const sel = rule.parsedSelectors[s];
+					if (!matchesComplex(cur, sel)) continue;
+					const spec = complexSpecificity(sel);
+					if (
+						bestVal === undefined ||
+						(decl.important && !bestImportant) ||
+						(decl.important === bestImportant &&
+							(compareSpecificity(spec, bestSpec) > 0 ||
+								(compareSpecificity(spec, bestSpec) === 0 &&
+									rule.order >= bestOrder)))
+					) {
+						bestVal = decl.value;
+						bestImportant = decl.important;
+						bestSpec = spec;
+						bestOrder = rule.order;
+					}
+				}
+			}
+			if (bestVal !== undefined) return bestVal;
+			cur = cur.parentElement;
+		}
+		return undefined;
+	}
 
 	private registerLayer(name: string): number {
 		if (!name) {
@@ -7211,6 +7381,8 @@ export class ScopedStyleEngine {
 			return formatComputedPx(Math.max(0, borderBox - trim));
 		};
 
+		const resolveUncompiled = (prop: string) =>
+			this.resolveUncompiledCustomProp(element, prop);
 		return {
 			getPropertyValue(property: string): string {
 				const key = property.startsWith('--')
@@ -7222,7 +7394,10 @@ export class ScopedStyleEngine {
 				if (key === 'line-height') {
 					return computeLineHeight();
 				}
-				const raw = lookupRaw(key);
+				let raw = lookupRaw(key);
+				if (raw === undefined && key.startsWith('--')) {
+					raw = resolveUncompiled(key);
+				}
 				if (raw === undefined) {
 					if (key === 'display') return getDefaultDisplay(element.localName);
 					if (key === 'width' || key === 'height') {
