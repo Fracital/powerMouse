@@ -1097,6 +1097,7 @@ impl Js2wasmSession {
 		let drain_fn: unsafe extern "C" fn(*mut VmContext) -> i32 =
 			unsafe { std::mem::transmute(drain_ptr) };
 		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let _stack_guard = runtime::EntryStackGuard::enter();
 		let ran = unsafe { drain_fn(&mut *self.vmctx) };
 		drop(_wasm_guard);
 		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
@@ -1835,6 +1836,7 @@ impl Js2wasmSession {
 		}
 
 		let _wasm_guard = wasm_engine::ActiveWasmSessionGuard::enter(self as *mut Js2wasmSession);
+		let _stack_guard = runtime::EntryStackGuard::enter();
 		let ret_val = if let Some(ptr_n) = invoke_n_ptr {
 			let mut vals = [runtime::VAL_UNDEF; 6];
 			let argc = if let Some(elems) = parse_json_array_elements(args_json) {

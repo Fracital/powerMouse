@@ -1256,7 +1256,12 @@ unsafe fn gc_with_saved_regs(mem: &mut [u8], extra_roots: &[i64], stack_top: usi
 			}
 			st.freed_bytes
 		}
-		Err(_) => 0,
+		Err(e) => {
+			if std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false) {
+				eprintln!("[gc-mid-err] {e}");
+			}
+			0
+		}
 	}
 }
 
