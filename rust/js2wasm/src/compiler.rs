@@ -133,6 +133,10 @@ const HDR_FREE_HEAD_HUGE: i32 = 984;
 /// First walkable heap block (initial heap top, written once by the header segment).
 #[allow(dead_code)]
 pub(crate) const HDR_HEAP_BASE: i32 = 1008;
+// Sole-owned growable string pointer slots (bit 0 = in-flight LHS of `+=`).
+const HDR_STR_OWN_0: i32 = 1012;
+const HDR_STR_OWN_1: i32 = 1016;
+const HDR_STR_OWN_2: i32 = 1020;
 // Block size-word flag bits: bit0 INUSE, bit1 GC mark, bit2 GC pinned (sizes are 8-aligned).
 pub(crate) const HDR_NEW_TARGET: i32 = 992;
 // 1000..1003: HDR_REGEXP_LAST_MATCH (used by stdlib.rs for legacy RegExp.$1..$9)
@@ -850,12 +854,16 @@ pub(crate) struct Compiler<'s, 'a> {
 	pub(crate) fn_str_concat: u32,
 	fn_str_concat_n: u32,
 	pub(crate) fn_str_builder_append: u32,
+	fn_str_disown: u32,
+	fn_str_own_take: u32,
+	fn_str_concat_owned: u32,
 	pub(crate) fn_f64_to_str: u32,
 	pub(crate) fn_to_str: u32,
 	pub(crate) fn_to_f64: u32,
 	pub(crate) fn_f64_to_i32: u32,
 	pub(crate) fn_is_truthy: u32,
 	fn_add: u32,
+	fn_add_owned: u32,
 	fn_strict_eq: u32,
 	pub(crate) fn_new_obj: u32,
 	pub(crate) fn_obj_get: u32,
@@ -1014,12 +1022,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			fn_str_concat: 0,
 			fn_str_concat_n: 0,
 			fn_str_builder_append: 0,
+			fn_str_disown: 0,
+			fn_str_own_take: 0,
+			fn_str_concat_owned: 0,
 			fn_f64_to_str: 0,
 			fn_to_str: 0,
 			fn_to_f64: 0,
 			fn_f64_to_i32: 0,
 			fn_is_truthy: 0,
 			fn_add: 0,
+			fn_add_owned: 0,
 			fn_strict_eq: 0,
 			fn_new_obj: 0,
 			fn_obj_get: 0,
@@ -4541,6 +4553,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				cb.i32_const(cache_hdr).i32_const(0).i32_store(0);
 				cb.end();
 			}
+			for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+				cb.i32_const(own_hdr)
+					.i32_load(0)
+					.i32_const(-2)
+					.op(OP_I32_AND)
+					.local_get(p_ptr)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(own_hdr).i32_const(0).i32_store(0);
+				cb.end();
+			}
 
 			// Mark header & footer free
 			cb.local_get(l_hdr).local_get(l_total).i32_store(0);
@@ -5245,6 +5268,364 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(p_buf).local_get(l_new_len).i32_store(4);
 			cb.i32_const(STR_BUILDER_CAP_OUT).local_get(p_cap).i32_store(0);
 			cb.local_get(p_buf);
+			self.add_func(t, cb.encode_body());
+		}
+
+		// 5d. __str_disown(val: i64) -> i64
+		// Removes `val`'s string pointer from HDR_STR_OWN_* on any escaping variable read
+		// so aliased strings are never mutated in place.
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let p_val = 0;
+			let l_ptr = cb.add_local(T_I32);
+
+			cb.local_get(p_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_val)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_ptr);
+			for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+				cb.i32_const(own_hdr)
+					.i32_load(0)
+					.i32_const(-2)
+					.op(OP_I32_AND)
+					.local_get(l_ptr)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(own_hdr).i32_const(0).i32_store(0);
+				cb.end();
+			}
+			cb.end();
+
+			cb.local_get(p_val);
+			self.add_func(t, cb.encode_body());
+		}
+
+		// 5e. __str_own_take(val: i64) -> i64
+		// Marks an owned string pointer as in-flight (bit 0) for LHS of statement-level
+		// `H += rhs` / `H = H + rhs`. If already in-flight (re-entrant append), disowns it.
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let p_val = 0;
+			let l_ptr = cb.add_local(T_I32);
+			let l_cur = cb.add_local(T_I32);
+
+			cb.local_get(p_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(p_val)
+				.op(OP_I32_WRAP_I64)
+				.local_set(l_ptr);
+			for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+				cb.i32_const(own_hdr).i32_load(0).local_tee(l_cur);
+				cb.local_get(l_ptr).op(OP_I32_EQ).if_(T_VOID);
+				cb.i32_const(own_hdr)
+					.local_get(l_ptr)
+					.i32_const(1)
+					.op(OP_I32_OR)
+					.i32_store(0);
+				cb.else_();
+				cb.local_get(l_cur)
+					.local_get(l_ptr)
+					.i32_const(1)
+					.op(OP_I32_OR)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(own_hdr).i32_const(0).i32_store(0);
+				cb.end();
+				cb.end();
+			}
+			cb.end();
+
+			cb.local_get(p_val);
+			self.add_func(t, cb.encode_body());
+		}
+
+		// 5f. __str_concat_owned(p1: i32, p2: i32) -> i32
+		// Amortized 2x-capacity append for sole-owned strings in statement-level `H += rhs`.
+		// Mutates `p1` in place (or grows 2x and frees `p1`) only if `p1 | 1` is still in
+		// HDR_STR_OWN_* and `p1 != p2`; otherwise allocates a fresh growable buffer.
+		{
+			let t = self.add_type(&[T_I32, T_I32], &[T_I32]);
+			let mut cb = CodeBuilder::new(2);
+			let p1 = 0;
+			let p2 = 1;
+			let l_len1 = cb.add_local(T_I32);
+			let l_len2 = cb.add_local(T_I32);
+			let l_total = cb.add_local(T_I32);
+			let l_out = cb.add_local(T_I32);
+			let l_idx = cb.add_local(T_I32);
+			let l_slot = cb.add_local(T_I32);
+			let l_cap = cb.add_local(T_I32);
+			let l_new_cap = cb.add_local(T_I32);
+			let l_p1_mark = cb.add_local(T_I32);
+
+			cb.local_get(p1).i32_load(4).local_set(l_len1);
+			cb.local_get(p2).i32_load(4).local_set(l_len2);
+			cb.local_get(l_len1)
+				.local_get(l_len2)
+				.op(OP_I32_ADD)
+				.local_set(l_total);
+
+			cb.i32_const(0).local_set(l_slot);
+			cb.local_get(p1).local_get(p2).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(p1)
+				.i32_const(1)
+				.op(OP_I32_OR)
+				.local_set(l_p1_mark);
+			for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+				cb.i32_const(own_hdr)
+					.i32_load(0)
+					.local_get(l_p1_mark)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(own_hdr).local_set(l_slot);
+				cb.end();
+			}
+			cb.end();
+
+			cb.local_get(l_slot).i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			// Fast path: appending empty string
+			cb.local_get(l_len2).op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_slot).local_get(p1).i32_store(0);
+			cb.local_get(p1).op(OP_RETURN);
+			cb.end();
+
+			// Block payload capacity minus 8-byte string header = (*(p1 - 8) & -8) - 24
+			cb.local_get(p1)
+				.i32_const(8)
+				.op(OP_I32_SUB)
+				.i32_load(0)
+				.i32_const(-8)
+				.op(OP_I32_AND)
+				.i32_const(24)
+				.op(OP_I32_SUB)
+				.local_set(l_cap);
+
+			cb.local_get(l_total)
+				.local_get(l_cap)
+				.op(OP_I32_LE_U)
+				.if_(T_VOID);
+			// Fits in place: invalidate cached UTF-16 length/cursor for p1
+			for cache_hdr in [904i32, 920, 936, 948, 964] {
+				cb.i32_const(cache_hdr)
+					.i32_load(0)
+					.local_get(p1)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				cb.i32_const(cache_hdr).i32_const(0).i32_store(0);
+				cb.end();
+			}
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx)
+				.local_get(l_len2)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(p1)
+				.local_get(l_len1)
+				.op(OP_I32_ADD)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.local_get(p2)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(p1).local_get(l_total).i32_store(4);
+			cb.local_get(l_slot).local_get(p1).i32_store(0);
+			cb.local_get(p1).op(OP_RETURN);
+			cb.end();
+
+			// Grow 2x and free old sole-owned buffer
+			cb.local_get(l_cap)
+				.i32_const(1)
+				.op(OP_I32_SHL)
+				.local_set(l_new_cap);
+			cb.local_get(l_new_cap)
+				.i32_const(256)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.i32_const(256).local_set(l_new_cap);
+			cb.end();
+			cb.local_get(l_new_cap)
+				.local_get(l_total)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(l_total).local_set(l_new_cap);
+			cb.end();
+
+			cb.local_get(l_new_cap)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.call(self.fn_alloc)
+				.local_tee(l_out);
+			cb.i32_const(HEAP_TAG_STR).i32_store(0);
+			cb.local_get(l_out).local_get(l_total).i32_store(4);
+
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx)
+				.local_get(l_len1)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.local_get(p1)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx)
+				.local_get(l_len2)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_len1)
+				.op(OP_I32_ADD)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.local_get(p2)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+
+			cb.local_get(p1).call(self.fn_free);
+			cb.local_get(l_slot).local_get(l_out).i32_store(0);
+			cb.local_get(l_out).op(OP_RETURN);
+			cb.end();
+
+			// Not owned (static literal, aliased, or self-append): allocate fresh growable buffer
+			cb.local_get(l_total)
+				.i32_const(56)
+				.op(OP_I32_LE_U)
+				.if_(T_VOID);
+			cb.i32_const(56).local_set(l_new_cap);
+			cb.else_();
+			cb.local_get(l_total)
+				.i32_const(1)
+				.op(OP_I32_SHL)
+				.local_set(l_new_cap);
+			cb.local_get(l_new_cap)
+				.i32_const(256)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.i32_const(256).local_set(l_new_cap);
+			cb.end();
+			cb.local_get(l_new_cap)
+				.local_get(l_total)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(l_total).local_set(l_new_cap);
+			cb.end();
+			cb.end();
+
+			cb.local_get(l_new_cap)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.call(self.fn_alloc)
+				.local_tee(l_out);
+			cb.i32_const(HEAP_TAG_STR).i32_store(0);
+			cb.local_get(l_out).local_get(l_total).i32_store(4);
+
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx)
+				.local_get(l_len1)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.local_get(p1)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+
+			cb.i32_const(0).local_set(l_idx);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_idx)
+				.local_get(l_len2)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(l_out)
+				.local_get(l_len1)
+				.op(OP_I32_ADD)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.local_get(p2)
+				.local_get(l_idx)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_store8(8);
+			cb.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_idx);
+			cb.br(0);
+			cb.end().end();
+
+			// Register l_out in an open ownership slot (or rotate LRU)
+			cb.i32_const(HDR_STR_OWN_0).i32_load(0).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(HDR_STR_OWN_0).local_get(l_out).i32_store(0);
+			cb.else_();
+			cb.i32_const(HDR_STR_OWN_1).i32_load(0).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(HDR_STR_OWN_1).local_get(l_out).i32_store(0);
+			cb.else_();
+			cb.i32_const(HDR_STR_OWN_2).i32_load(0).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(HDR_STR_OWN_2).local_get(l_out).i32_store(0);
+			cb.else_();
+			cb.i32_const(HDR_STR_OWN_2)
+				.i32_const(HDR_STR_OWN_1)
+				.i32_load(0)
+				.i32_store(0);
+			cb.i32_const(HDR_STR_OWN_1)
+				.i32_const(HDR_STR_OWN_0)
+				.i32_load(0)
+				.i32_store(0);
+			cb.i32_const(HDR_STR_OWN_0).local_get(l_out).i32_store(0);
+			cb.end();
+			cb.end();
+			cb.end();
+
+			cb.local_get(l_out);
 			self.add_func(t, cb.encode_body());
 		}
 
@@ -6092,6 +6473,39 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_to_f64)
 				.op(OP_F64_ADD)
 				.op(OP_I64_REINTERPRET_F64);
+			self.add_func(t, cb.encode_body());
+		}
+
+		// 10b. __add_owned(a: i64, b: i64) -> i64
+		// Like __add, but routes string concatenation through __str_concat_owned.
+		{
+			let t = self.add_type(&[T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			let p_a = 0;
+			let p_b = 1;
+
+			cb.local_get(p_a)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.local_get(p_b)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.local_get(p_a)
+				.call(self.fn_to_str)
+				.local_get(p_b)
+				.call(self.fn_to_str)
+				.call(self.fn_str_concat_owned)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+
+			cb.local_get(p_a)
+				.local_get(p_b)
+				.call(self.fn_add);
 			self.add_func(t, cb.encode_body());
 		}
 
@@ -11790,6 +12204,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						}
 						self.emit_global_set_by_name(&name, ctx.l_tmp_i64_a, &mut ctx);
 					}
+					// Clear sole-owned string slots before flushing top-level env to globals.
+					for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+						ctx.cb.i32_const(own_hdr).i32_const(0).i32_store(0);
+					}
 					// Also flush any non-promoted top-level env slots modified inside loops
 					let mut env_slots: Vec<(String, u32)> = self.plans[plan_idx]
 						.slots
@@ -11891,7 +12309,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			&ctx.coro_renames,
 		) {
 			Self::emit_env_ptr(depth, ctx);
-			ctx.cb.i64_load(16 + slot * 8);
+			ctx.cb.i64_load(16 + slot * 8).call(self.fn_str_disown);
 			return;
 		}
 		self.emit_load_builtin_or_global(name, ctx);
@@ -12876,9 +13294,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Statement::VariableDeclaration(decl) => self.emit_var_decl(decl, ctx),
 			Statement::ExpressionStatement(es) => {
-				self.emit_expr_repr(&es.expression, ctx)?;
-				ctx.cb.op(OP_DROP);
-				Ok(())
+				self.emit_discarded_expr(&es.expression, ctx)
 			}
 			Statement::ReturnStatement(ret) => {
 				if let Some(arg) = &ret.argument {
@@ -13112,6 +13528,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if let Some(s_id) = loop_lex
 					&& !use_arena
 				{
+					// Copying per-iteration env slots aliases any string in those slots.
+					for own_hdr in [HDR_STR_OWN_0, HDR_STR_OWN_1, HDR_STR_OWN_2] {
+						ctx.cb.i32_const(own_hdr).i32_const(0).i32_store(0);
+					}
 					let slot_count = self.lex_scopes[s_id].slots.len() as i32;
 					let l_next_env = ctx.cb.add_local(T_I32);
 					ctx.cb
@@ -13130,8 +13550,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 
 				if let Some(update) = &f.update {
-					self.emit_expr_repr(update, ctx)?;
-					ctx.cb.op(OP_DROP);
+					self.emit_discarded_expr(update, ctx)?;
 				}
 				ctx.cb.br(ctx.block_depth - loop_depth - 1);
 
@@ -15749,11 +16168,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			Expression::SequenceExpression(seq) => {
 				let mut last_repr = ExprRepr::BoxedI64;
 				for (i, e) in seq.expressions.iter().enumerate() {
-					let r = self.emit_expr_repr(e, ctx)?;
 					if i + 1 < seq.expressions.len() {
-						ctx.cb.op(OP_DROP);
+						self.emit_discarded_expr(e, ctx)?;
 					} else {
-						last_repr = r;
+						last_repr = self.emit_expr_repr(e, ctx)?;
 					}
 				}
 				Ok(last_repr)
@@ -15763,6 +16181,75 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				"JsToWasm: unsupported expression node at offset {}",
 				expr.span().start
 			)),
+		}
+	}
+
+	/// Emit an expression whose result is discarded. Routes statement-level
+	/// `H += rhs` / `H = H + rhs` on non-promoted env-slot variables through
+	/// `__str_own_take` + `__add_owned` so repeated string appends amortize in O(N).
+	fn emit_discarded_expr(
+		&mut self,
+		expr: &'a Expression<'a>,
+		ctx: &mut EmitCtx,
+	) -> Result<(), String> {
+		match expr {
+			Expression::ParenthesizedExpression(p) => self.emit_discarded_expr(&p.expression, ctx),
+			Expression::SequenceExpression(seq) => {
+				for e in &seq.expressions {
+					self.emit_discarded_expr(e, ctx)?;
+				}
+				Ok(())
+			}
+			Expression::AssignmentExpression(assign) => {
+				if let AssignmentTarget::AssignmentTargetIdentifier(id) = &assign.left {
+					let name = id.name.as_str();
+					let rhs = match assign.operator {
+						AssignmentOperator::Addition => Some(&assign.right),
+						AssignmentOperator::Assign => {
+							if let Expression::BinaryExpression(b) = &assign.right
+								&& b.operator == BinaryOperator::Addition
+								&& matches!(&b.left, Expression::Identifier(lid) if lid.name.as_str() == name)
+							{
+								Some(&b.right)
+							} else {
+								None
+							}
+						}
+						_ => None,
+					};
+					if let Some(rhs_expr) = rhs
+						&& self.get_promoted_local(ctx, name).is_none()
+						&& self.active_with_slots(name, ctx).is_empty()
+						&& let Some((depth, slot)) = self.resolve_var_in_ctx_renames(
+							ctx.plan_idx,
+							ctx.cur_lex_scope,
+							name,
+							&ctx.coro_renames,
+						) && !(depth == 0
+							&& ctx.cur_lex_scope.is_none()
+							&& self.plans[ctx.plan_idx].is_top_level
+							&& ctx.loops.is_empty())
+					{
+						Self::emit_env_ptr(depth, ctx);
+						ctx.cb.i64_load(16 + slot * 8).call(self.fn_str_own_take);
+						self.emit_expr(rhs_expr, ctx)?;
+						ctx.cb.call(self.fn_add_owned).local_set(ctx.l_tmp_i64_a);
+						Self::emit_env_ptr(depth, ctx);
+						ctx.cb
+							.local_get(ctx.l_tmp_i64_a)
+							.i64_store(16 + slot * 8);
+						return Ok(());
+					}
+				}
+				self.emit_expr_repr(expr, ctx)?;
+				ctx.cb.op(OP_DROP);
+				Ok(())
+			}
+			_ => {
+				self.emit_expr_repr(expr, ctx)?;
+				ctx.cb.op(OP_DROP);
+				Ok(())
+			}
 		}
 	}
 
@@ -20608,6 +21095,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		next_idx += 1;
 		self.fn_str_builder_append = next_idx;
 		next_idx += 1;
+		self.fn_str_disown = next_idx;
+		next_idx += 1;
+		self.fn_str_own_take = next_idx;
+		next_idx += 1;
+		self.fn_str_concat_owned = next_idx;
+		next_idx += 1;
 		self.fn_f64_to_str = next_idx;
 		next_idx += 1;
 		self.fn_to_str = next_idx;
@@ -20619,6 +21112,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.fn_is_truthy = next_idx;
 		next_idx += 1;
 		self.fn_add = next_idx;
+		next_idx += 1;
+		self.fn_add_owned = next_idx;
 		next_idx += 1;
 		self.fn_strict_eq = next_idx;
 		next_idx += 1;
