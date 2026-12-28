@@ -4958,10 +4958,13 @@
 		return out;
 	}
 
+	const activeServerStreams = new Map();
+
 	function handleServerFetchResource(p, binary) {
 		const requestId = Number(p.requestId);
 		const targetUrl = String(p.url || '');
 		const tabId = String(p.tabId || activeTabId || 'default');
+		const wantsStream = binary && p.stream === true;
 		const deliver = (data) => {
 			if (typeof g.onmessage !== 'function') return;
 			const payload = { ...data, tabId, requestId };
@@ -4970,6 +4973,85 @@
 				ports: [],
 			});
 		};
+		if (wantsStream) {
+			const ac =
+				typeof g.AbortController === 'function'
+					? new g.AbortController()
+					: null;
+			if (ac) activeServerStreams.set(requestId, ac);
+			g.fetch(targetUrl, {
+				method: p.method || 'GET',
+				headers: p.headers || undefined,
+				body: p.body,
+				signal: ac ? ac.signal : undefined,
+				_stream: true,
+			})
+				.then((res) => {
+					const hdrs = headersObjFromResponse(res);
+					if (res.body && typeof res.body.getReader === 'function') {
+						deliver({
+							type: 'FETCH_STREAM_START',
+							kind: 'FETCH_STREAM_START',
+							status: res.status || 200,
+							statusText: res.statusText || 'OK',
+							url: res.url || targetUrl,
+							headers: hdrs,
+						});
+						const reader = res.body.getReader();
+						const pump = () =>
+							reader.read().then((step) => {
+								if (step.done) {
+									activeServerStreams.delete(requestId);
+									deliver({
+										type: 'FETCH_STREAM_END',
+										kind: 'FETCH_STREAM_END',
+									});
+									return;
+								}
+								if (step.value && step.value.byteLength > 0) {
+									deliver({
+										type: 'FETCH_STREAM_CHUNK',
+										kind: 'FETCH_STREAM_CHUNK',
+										chunk: step.value,
+									});
+								}
+								return pump();
+							});
+						return pump().catch((err) => {
+							activeServerStreams.delete(requestId);
+							deliver({
+								type: 'FETCH_STREAM_ERROR',
+								kind: 'FETCH_STREAM_ERROR',
+								error: String(err?.message || err),
+							});
+						});
+					}
+					return res.arrayBuffer().then((buf) => {
+						activeServerStreams.delete(requestId);
+						deliver({
+							type: 'FETCH_BINARY_RESOURCE_RESULT',
+							kind: 'FETCH_BINARY_RESOURCE_RESULT',
+							ok: true,
+							status: res.status || 200,
+							statusText: res.statusText || 'OK',
+							url: res.url || targetUrl,
+							headers: hdrs,
+							body: new Uint8Array(buf),
+						});
+					});
+				})
+				.catch((err) => {
+					activeServerStreams.delete(requestId);
+					__rw_log(3, `[fetch-stream-fail] ${targetUrl}: ${err?.message || err}`);
+					deliver({
+						type: 'FETCH_BINARY_RESOURCE_RESULT',
+						kind: 'FETCH_BINARY_RESOURCE_RESULT',
+						ok: false,
+						error: String(err?.message || err),
+					});
+				});
+			return;
+		}
 		g.fetch(targetUrl, {
 			method: p.method || 'GET',
 			headers: p.headers || undefined,
@@ -5041,6 +5123,19 @@
 		}
 		if (kind === 'FETCH_BINARY_RESOURCE') {
 			void handleServerFetchResource(p, true);
+			return true; // handled on server; do not forward to browser
+		}
+		if (kind === 'FETCH_STREAM_ABORT') {
+			const reqId = Number(p.requestId);
+			const ac = activeServerStreams.get(reqId);
+			if (ac) {
+				activeServerStreams.delete(reqId);
+				try {
+					ac.abort();
+				} catch {
+					// Ignore abort errors on already-settled stream.
+				}
+			}
 			return true; // handled on server; do not forward to browser
 		}
 		if (kind === 'COOKIE_CHANGE') {
