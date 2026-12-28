@@ -520,52 +520,88 @@
 				return i < 0 || i >= len ? undefined : this[i];
 			};
 		}
+		const arrayEntriesIterProto = {
+			next() {
+				if (this._closed) return { value: undefined, done: true };
+				const arr = this._arr;
+				const len = arr.length >>> 0;
+				if (this._idx < len) {
+					const i = this._idx++;
+					return { value: [i, arr[i]], done: false };
+				}
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			return() {
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			[Symbol.iterator]() {
+				return this;
+			},
+		};
+		const arrayKeysIterProto = {
+			next() {
+				if (this._closed) return { value: undefined, done: true };
+				const len = this._arr.length >>> 0;
+				if (this._idx < len) {
+					return { value: this._idx++, done: false };
+				}
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			return() {
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			[Symbol.iterator]() {
+				return this;
+			},
+		};
+		const arrayValuesIterProto = {
+			next() {
+				if (this._closed) return { value: undefined, done: true };
+				const arr = this._arr;
+				const len = arr.length >>> 0;
+				if (this._idx < len) {
+					return { value: arr[this._idx++], done: false };
+				}
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			return() {
+				this._closed = true;
+				return { value: undefined, done: true };
+			},
+			[Symbol.iterator]() {
+				return this;
+			},
+		};
 		if (typeof ap.entries !== 'function') {
 			ap.entries = function () {
-				const self = this;
-				let i = 0;
-				return {
-					next() {
-						const len = self.length >>> 0;
-						if (i < len) return { value: [i, self[i++]], done: false };
-						return { value: undefined, done: true };
-					},
-					[Symbol.iterator]() {
-						return this;
-					},
-				};
+				const it = Object.create(arrayEntriesIterProto);
+				it._arr = this;
+				it._idx = 0;
+				it._closed = false;
+				return it;
 			};
 		}
 		if (typeof ap.keys !== 'function') {
 			ap.keys = function () {
-				const self = this;
-				let i = 0;
-				return {
-					next() {
-						const len = self.length >>> 0;
-						if (i < len) return { value: i++, done: false };
-						return { value: undefined, done: true };
-					},
-					[Symbol.iterator]() {
-						return this;
-					},
-				};
+				const it = Object.create(arrayKeysIterProto);
+				it._arr = this;
+				it._idx = 0;
+				it._closed = false;
+				return it;
 			};
 		}
 		if (typeof ap.values !== 'function') {
 			ap.values = function () {
-				const self = this;
-				let i = 0;
-				return {
-					next() {
-						const len = self.length >>> 0;
-						if (i < len) return { value: self[i++], done: false };
-						return { value: undefined, done: true };
-					},
-					[Symbol.iterator]() {
-						return this;
-					},
-				};
+				const it = Object.create(arrayValuesIterProto);
+				it._arr = this;
+				it._idx = 0;
+				it._closed = false;
+				return it;
 			};
 		}
 	}
@@ -1128,26 +1164,29 @@
 	}
 
 	/* ---- Standard [Symbol.iterator] polyfills for js2wasm ---- */
-	function makeArrayIterator(arr) {
-		let idx = 0;
-		let closed = false;
-		return {
-			next() {
-				if (closed || idx >= arr.length) {
-					closed = true;
-					return { value: undefined, done: true };
-				}
-				const value = arr[idx++];
-				return { value, done: false };
-			},
-			return() {
-				closed = true;
+	const arrayIteratorProto = {
+		next() {
+			if (this._closed || this._idx >= this._arr.length) {
+				this._closed = true;
 				return { value: undefined, done: true };
-			},
-			[Symbol.iterator]() {
-				return this;
-			},
-		};
+			}
+			const value = this._arr[this._idx++];
+			return { value, done: false };
+		},
+		return() {
+			this._closed = true;
+			return { value: undefined, done: true };
+		},
+		[Symbol.iterator]() {
+			return this;
+		},
+	};
+	function makeArrayIterator(arr) {
+		const it = Object.create(arrayIteratorProto);
+		it._arr = arr;
+		it._idx = 0;
+		it._closed = false;
+		return it;
 	}
 	if (typeof Array.prototype[Symbol.iterator] !== 'function') {
 		Array.prototype[Symbol.iterator] = function () {
@@ -1157,35 +1196,38 @@
 	if (typeof Array.prototype.values !== 'function') {
 		Array.prototype.values = Array.prototype[Symbol.iterator];
 	}
+	const stringIteratorProto = {
+		next() {
+			const s = this._str;
+			if (this._closed || this._idx >= s.length) {
+				this._closed = true;
+				return { value: undefined, done: true };
+			}
+			const c1 = s.charCodeAt(this._idx);
+			let end = this._idx + 1;
+			if (c1 >= 0xd800 && c1 <= 0xdbff && this._idx + 1 < s.length) {
+				const c2 = s.charCodeAt(this._idx + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) end = this._idx + 2;
+			}
+			const value = s.slice(this._idx, end);
+			this._idx = end;
+			return { value, done: false };
+		},
+		return() {
+			this._closed = true;
+			return { value: undefined, done: true };
+		},
+		[Symbol.iterator]() {
+			return this;
+		},
+	};
 	if (typeof String.prototype[Symbol.iterator] !== 'function') {
 		String.prototype[Symbol.iterator] = function () {
-			const s = String(this);
-			let idx = 0;
-			let closed = false;
-			return {
-				next() {
-					if (closed || idx >= s.length) {
-						closed = true;
-						return { value: undefined, done: true };
-					}
-					const c1 = s.charCodeAt(idx);
-					let end = idx + 1;
-					if (c1 >= 0xd800 && c1 <= 0xdbff && idx + 1 < s.length) {
-						const c2 = s.charCodeAt(idx + 1);
-						if (c2 >= 0xdc00 && c2 <= 0xdfff) end = idx + 2;
-					}
-					const value = s.slice(idx, end);
-					idx = end;
-					return { value, done: false };
-				},
-				return() {
-					closed = true;
-					return { value: undefined, done: true };
-				},
-				[Symbol.iterator]() {
-					return this;
-				},
-			};
+			const it = Object.create(stringIteratorProto);
+			it._str = String(this);
+			it._idx = 0;
+			it._closed = false;
+			return it;
 		};
 	}
 	if (typeof Map.prototype[Symbol.iterator] !== 'function') {
