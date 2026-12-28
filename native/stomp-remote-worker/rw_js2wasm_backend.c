@@ -167,6 +167,7 @@ extern uint64_t js2wasm_session_stage_bytes(Js2wasmSession *sess,
                                             size_t len);
 extern void js2wasm_session_drop_staged_bytes(Js2wasmSession *sess, uint64_t id);
 extern size_t js2wasm_session_memory_bytes(Js2wasmSession *sess);
+extern int32_t js2wasm_session_is_oom_poisoned(const Js2wasmSession *sess);
 extern void js2wasm_session_terminate(Js2wasmSession *sess);
 extern void js2wasm_session_clear_trap(Js2wasmSession *sess);
 extern void js2wasm_session_destroy(Js2wasmSession *sess);
@@ -4637,6 +4638,7 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 			sess_log(sess, 3, wmsg);
 			Js2wasmSession *s = atomic_load(&sess->js_sess);
 			if (s) {
+				if (body_id != 0) js2wasm_session_drop_staged_bytes(s, body_id);
 				js2wasm_session_clear_trap(s);
 				sess_drain_logs(sess);
 			}
@@ -4676,7 +4678,9 @@ static void sess_run_task(rw_session *sess, rw_task *t) {
 			int n = snprintf(arg, sizeof(arg), "[%lld,%llu]",
 			                 (long long)t->req_id, (unsigned long long)chunk_id);
 			if (n > 0) {
-				sess_call_global(sess, "__rw_on_fetch_stream_chunk", arg, (size_t)n, "on_fetch_stream_chunk");
+				if (!sess_call_global(sess, "__rw_on_fetch_stream_chunk", arg, (size_t)n, "on_fetch_stream_chunk")) {
+					js2wasm_session_drop_staged_bytes(s, chunk_id);
+				}
 			}
 		}
 	} else if (t->kind == TASK_FETCH_STREAM_END) {
@@ -5034,6 +5038,13 @@ static void *sess_run_loop(void *arg) {
 		}
 		Js2wasmSession *s = atomic_load(&sess->js_sess);
 		if (s && !atomic_load(&sess->stop)) sess_pump_coros(sess, s);
+		if (s && js2wasm_session_is_oom_poisoned(s)) {
+			/* Dead OOM-poisoned sessions cannot run further JS; exit loop so
+			 * js2wasm_session_destroy and malloc_trim reclaim backing memory immediately. */
+			sess_log(sess, 3, "[rw-mem] session OOM-poisoned; exiting run loop");
+			atomic_store(&sess->stop, true);
+			break;
+		}
 		if (!atomic_load(&sess->stop)) sess_flush_render_if_dirty(sess);
 	}
 

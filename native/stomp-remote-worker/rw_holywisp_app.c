@@ -16,6 +16,7 @@
 #define RW_MAX_QUEUE_MSGS       2048
 #define RW_MAX_QUEUE_BYTES      (64 * 1024 * 1024)
 #define RW_SESSION_IDLE_TTL_SEC 300
+#define RW_MAX_SESSIONS         256
 #define RW_REAP_INTERVAL_SEC    10
 #define RW_DRAIN_MS             5000
 #define RW_MAX_URL_LEN          16384
@@ -61,6 +62,7 @@ typedef struct rw_hw_state {
 	pthread_cond_t workers_cv;
 	rw_session_entry *sessions;
 	size_t session_count;
+	size_t max_sessions;
 	size_t active_conns;
 	size_t live_workers;
 	size_t max_conns;
@@ -396,10 +398,45 @@ static rw_session_entry *session_acquire(rw_hw_state *st, const char *id) {
 			return cur;
 		}
 	}
+	rw_session_entry *evicted = NULL;
+	size_t evicted_count = 0;
+	while (st->max_sessions > 0 && st->session_count >= st->max_sessions) {
+		rw_session_entry **oldest_pp = NULL;
+		time_t oldest_ts = 0;
+		for (rw_session_entry **pp = &st->sessions; *pp; pp = &(*pp)->next) {
+			if ((*pp)->active_conns == 0 && (!oldest_pp || (*pp)->last_active < oldest_ts)) {
+				oldest_pp = pp;
+				oldest_ts = (*pp)->last_active;
+			}
+		}
+		if (!oldest_pp) break;
+		rw_session_entry *victim = *oldest_pp;
+		*oldest_pp = victim->next;
+		victim->next = evicted;
+		evicted = victim;
+		if (st->session_count > 0) st->session_count--;
+		evicted_count++;
+	}
+	if (evicted_count > 0) {
+		fprintf(stderr, "[rw-hw] evicted %zu idle session(s) at session_count=%zu cap=%zu\n",
+		        evicted_count, st->session_count, st->max_sessions);
+	}
+	if (st->max_sessions > 0 && st->session_count >= st->max_sessions) {
+		size_t cur_sessions = st->session_count;
+		size_t cap_sessions = st->max_sessions;
+		pthread_mutex_unlock(&st->mu);
+		fprintf(stderr, "[rw-hw] session table full (sessions=%zu cap=%zu, all active)\n",
+		        cur_sessions, cap_sessions);
+		free_session_list(evicted);
+		rw_session_store_free(store);
+		free(e);
+		return NULL;
+	}
 	e->next = st->sessions;
 	st->sessions = e;
 	st->session_count++;
 	pthread_mutex_unlock(&st->mu);
+	free_session_list(evicted);
 	return e;
 }
 
@@ -1260,12 +1297,15 @@ static void *rw_hw_init(const hw_app_host_ctx *host, char *err, size_t err_cap) 
 	st->refs = 1;
 	st->start_time = time(NULL);
 	st->max_conns = 48;
+	st->max_sessions = RW_MAX_SESSIONS;
 	st->max_queue_msgs = RW_MAX_QUEUE_MSGS;
 	st->max_queue_bytes = RW_MAX_QUEUE_BYTES;
 	st->session_ttl_sec = RW_SESSION_IDLE_TTL_SEC;
 
 	const char *mc_env = getenv("STOMP_RW_MAX_CONNECTIONS");
 	if (mc_env && *mc_env && atoi(mc_env) > 0) st->max_conns = (size_t)atoi(mc_env);
+	const char *ms_env = getenv("STOMP_RW_MAX_SESSIONS");
+	if (ms_env && *ms_env && atoi(ms_env) > 0) st->max_sessions = (size_t)atoi(ms_env);
 	const char *qm_env = getenv("STOMP_RW_MAX_QUEUE_MSGS");
 	if (qm_env && *qm_env && atoi(qm_env) > 0) st->max_queue_msgs = (size_t)atoi(qm_env);
 	const char *qb_env = getenv("STOMP_RW_MAX_QUEUE_BYTES");
@@ -1330,8 +1370,13 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 	switch (frame->opcode) {
 		case HW_APP_WS_OPEN: {
 			pthread_mutex_lock(&st->mu);
-			if (st->shutting_down || st->active_conns >= st->max_conns) {
+			if (st->shutting_down || st->active_conns >= st->max_conns || st->live_workers >= st->max_conns) {
+				size_t cur_active = st->active_conns;
+				size_t cur_workers = st->live_workers;
+				size_t cap = st->max_conns;
 				pthread_mutex_unlock(&st->mu);
+				fprintf(stderr, "[rw-hw] rejecting WS open at capacity (active=%zu live_workers=%zu max=%zu)\n",
+				        cur_active, cur_workers, cap);
 				if (conn->close) conn->close(conn, 1013, "at capacity");
 				return 1;
 			}
@@ -1488,11 +1533,13 @@ static int rw_hw_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame 
 			if (!ctx) return 1;
 
 			/* Clear conn under send_mu before returning so the worker thread
-			 * cannot dereference conn after the host tears it down. */
+			 * cannot dereference conn after the host tears it down, and abort
+			 * any in-flight JS/WASM execution so backing memory frees promptly. */
 			pthread_mutex_lock(&ctx->send_mu);
 			ctx->conn = NULL;
 			pthread_mutex_lock(&ctx->mu);
 			ctx->closing = 1;
+			if (ctx->v8) rw_session_abort(ctx->v8);
 			pthread_cond_signal(&ctx->cv);
 			pthread_mutex_unlock(&ctx->mu);
 			pthread_mutex_unlock(&ctx->send_mu);

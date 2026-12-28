@@ -1051,7 +1051,11 @@ impl Js2wasmSession {
 	/// Wakes any coroutines awaiting a Promise when at least one reaction ran.
 	pub fn drain_promises(&mut self) -> i32 {
 		let ran = self.drain_promises_inner();
-		self.maybe_gc();
+		if self.host.oom_poisoned {
+			self.release_oom_backing();
+		} else {
+			self.maybe_gc();
+		}
 		ran
 	}
 
@@ -1210,6 +1214,70 @@ impl Js2wasmSession {
 		self.host.oom_poisoned
 	}
 
+	/// Release the linear-memory backing and host buffers once a session is
+	/// OOM-poisoned and no guest frame is on the call stack, so dead sessions
+	/// do not pin up to `STOMP_RW_MAX_WASM_MB` of anonymous heap.
+	pub fn release_oom_backing(&mut self) {
+		if !self.host.oom_poisoned || self.vmctx.call_depth != 0 {
+			return;
+		}
+		if self.host.mem_backing.is_empty()
+			&& self.host.staged_bodies.is_empty()
+			&& self.host.binary_frames.is_empty()
+			&& self.modules.is_empty()
+		{
+			return;
+		}
+		let freed_mem = self.host.mem_backing.len();
+		let freed_staged_cnt = self.host.staged_bodies.len();
+		let freed_staged_bytes = self.host.staged_bodies_bytes;
+		let freed_frames = self.host.binary_frames.len();
+		let freed_mods = self.modules.len();
+
+		self.host.mem_backing = Vec::new();
+		self.host.staged_bodies.clear();
+		self.host.staged_bodies.shrink_to_fit();
+		self.host.staged_bodies_bytes = 0;
+		self.host.binary_frames.clear();
+		self.host.binary_frames.shrink_to_fit();
+		self.host.logs.clear();
+		self.host.logs.shrink_to_fit();
+		self.host.lazy_slots.clear();
+		self.host.lazy_slots.shrink_to_fit();
+		self.host.lazy_call_counts.clear();
+		self.host.lazy_call_counts.shrink_to_fit();
+		self.host.table_backing.clear();
+		self.host.table_backing.shrink_to_fit();
+		self.host.globals.clear();
+		self.host.globals.shrink_to_fit();
+		self.host.gc_roots.clear();
+		self.host.gc_roots.shrink_to_fit();
+		self.modules.clear();
+		self.modules.shrink_to_fit();
+		let _ = std::mem::take(&mut self.scheduler);
+
+		self.vmctx.mem_ptr = std::ptr::null_mut();
+		self.vmctx.mem_len = 0;
+		self.vmctx.mem_pages = 0;
+		self.vmctx.table_ptr = std::ptr::null();
+		self.vmctx.table_len = 0;
+
+		let msg = format!(
+			"[rw-mem] OOM-release freed_mem={}MB staged={} ({}B) frames={} mods={}",
+			freed_mem / (1024 * 1024),
+			freed_staged_cnt,
+			freed_staged_bytes,
+			freed_frames,
+			freed_mods,
+		);
+		if let Some(cb) = self.host.bindings.rw_log.or(self.host.log_cb) {
+			let ud = self.host.binding_user_data();
+			unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+		} else {
+			eprintln!("{msg}");
+		}
+	}
+
 	/// Return milliseconds until the next sleeping coroutine timer fires, or `None`.
 	pub fn next_coro_wait_ms(&self) -> Option<u64> {
 		if self.host.oom_poisoned {
@@ -1229,19 +1297,22 @@ impl Js2wasmSession {
 			let ud = self.host.binding_user_data();
 			unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
 		}
-		self.host.logs.push(msg.to_owned());
+		self.host.push_log_if_unhooked(msg.to_owned());
 	}
 
 	/// Step all currently ready coroutines attached to this session.
 	pub fn step_coros(&mut self) -> usize {
 		if self.host.oom_poisoned {
-			let _ = std::mem::take(&mut self.scheduler);
+			self.release_oom_backing();
 			return 0;
 		}
 		let self_ptr: *mut Js2wasmSession = self;
 		let mut sched = std::mem::take(&mut self.scheduler);
 		let steps = sched.run_until_idle_with_session(self_ptr);
 		self.scheduler = sched;
+		if self.host.oom_poisoned {
+			self.release_oom_backing();
+		}
 		steps
 	}
 
@@ -1617,6 +1688,10 @@ impl Js2wasmSession {
 	}
 
 	fn eval_raw(&mut self, source: &str, script_url: &str) -> Result<i32, String> {
+		if self.host.oom_poisoned {
+			self.release_oom_backing();
+			return Ok(0);
+		}
 		self.last_error_utf8.clear();
 		self.host.trap_trace.clear();
 		// Clear trap before compiling so a concurrent terminate() during JIT
@@ -1663,6 +1738,9 @@ impl Js2wasmSession {
 		if let Some(err) = &self.host.error {
 			self.last_error_utf8 = format!("{}: {}", err.name, err.message).into_bytes();
 		}
+		if self.host.oom_poisoned {
+			self.release_oom_backing();
+		}
 		Ok(trapped)
 	}
 
@@ -1681,6 +1759,9 @@ impl Js2wasmSession {
 		if res.is_ok() && coro::coro_current().is_none() {
 			self.drain_promises();
 			self.scheduler.wake_promise_waiters();
+		}
+		if self.host.oom_poisoned {
+			self.release_oom_backing();
 		}
 		res
 	}
@@ -2127,6 +2208,19 @@ pub unsafe extern "C" fn js2wasm_session_memory_bytes(sess: *mut Js2wasmSession)
 		return 0;
 	}
 	unsafe { (*sess).memory_bytes() }
+}
+
+/// Return 1 if `sess` hit the WASM linear memory OOM cap and is permanently halted, 0 otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js2wasm_session_is_oom_poisoned(sess: *const Js2wasmSession) -> i32 {
+	if sess.is_null() {
+		return 0;
+	}
+	if unsafe { (*sess).is_oom_poisoned() } {
+		1
+	} else {
+		0
+	}
 }
 
 /// Spawn an auto-reaped coroutine to call a global JS function on `sess`.
@@ -9190,5 +9284,77 @@ mod tests {
 				"false,true,true,false,true,false|true,false,true|136|70|99:P|20,10|vis,hid|del:a,del:b,has:virtual,has:missing,apply:8,ctor:7,def:p,setProto"
 			]
 		);
+	}
+
+	#[test]
+	fn stomp_rw_memory_bounds_stay_flat() {
+		use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+
+		struct CbCounters {
+			sent_frames: AtomicUsize,
+			sent_bytes: AtomicUsize,
+			log_lines: AtomicUsize,
+		}
+		unsafe extern "C" fn test_send_cb(ud: *mut c_void, _ptr: *const u8, len: usize) {
+			let c = unsafe { &*(ud as *const CbCounters) };
+			c.sent_frames.fetch_add(1, AOrd::Relaxed);
+			c.sent_bytes.fetch_add(len, AOrd::Relaxed);
+		}
+		unsafe extern "C" fn test_log_cb(ud: *mut c_void, _level: i32, _ptr: *const u8, _len: usize) {
+			let c = unsafe { &*(ud as *const CbCounters) };
+			c.log_lines.fetch_add(1, AOrd::Relaxed);
+		}
+
+		// 1. Live-callback session sending binary frames and logs must retain 0 frames and 0 logs.
+		let counters = Box::new(CbCounters {
+			sent_frames: AtomicUsize::new(0),
+			sent_bytes: AtomicUsize::new(0),
+			log_lines: AtomicUsize::new(0),
+		});
+		let ud = &*counters as *const CbCounters as *mut c_void;
+		let mut sess = Js2wasmSession::new(Some(test_send_cb), Some(test_log_cb), ud);
+		let rc = sess
+			.eval(
+				r#"
+				const payload = new Uint8Array(1024);
+				for (let i = 0; i < 200; i++) {
+					__rw_send_binary(payload);
+					__rw_log(0, "msg-" + i);
+				}
+				"#,
+				"flat_stream_test.js",
+			)
+			.expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(counters.sent_frames.load(AOrd::Relaxed), 200);
+		assert_eq!(counters.sent_bytes.load(AOrd::Relaxed), 200 * 1024);
+		assert!(counters.log_lines.load(AOrd::Relaxed) >= 200);
+		assert_eq!(sess.host.binary_frames.len(), 0, "binary_frames must not retain frames when send_cb is set");
+		assert_eq!(sess.host.logs.len(), 0, "logs must not retain lines when log_cb is set");
+
+		// 2. Staged bodies must stay bounded (<= 256 entries, <= 64 MiB) under repeated unconsumed staging.
+		let chunk = vec![0xABu8; 512 * 1024];
+		for _ in 0..300 {
+			let _ = sess.stage_bytes(&chunk);
+		}
+		assert!(sess.host.staged_bodies.len() <= 256);
+		assert!(sess.host.staged_bodies_bytes <= 64 * 1024 * 1024);
+
+		// 3. OOM-cap must release mem_backing and staged buffers at the turn boundary.
+		let grown_ok = unsafe { runtime::rt_memory_grow(sess.vmctx_mut_ptr(), 128) };
+		assert!(grown_ok >= 0);
+		assert!(sess.memory_bytes() >= 128 * runtime::WASM_PAGE_SIZE);
+		let max_pages = sess.vmctx.mem_max_pages;
+		let grown_oom = unsafe { runtime::rt_memory_grow(sess.vmctx_mut_ptr(), (max_pages + 1) as i32) };
+		assert_eq!(grown_oom, -1);
+		assert!(sess.is_oom_poisoned());
+		assert_eq!(unsafe { js2wasm_session_is_oom_poisoned(&sess as *const Js2wasmSession) }, 1);
+		// Turn boundary releases the entire backing buffer.
+		assert_eq!(sess.step_coros(), 0);
+		assert_eq!(sess.memory_bytes(), 0, "OOM-poisoned session must release mem_backing");
+		assert_eq!(sess.host.mem_backing.capacity(), 0);
+		assert!(sess.host.staged_bodies.is_empty());
+		assert_eq!(sess.host.staged_bodies_bytes, 0);
+		assert!(sess.modules.is_empty());
 	}
 }

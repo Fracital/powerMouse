@@ -207,6 +207,7 @@ pub struct HostState {
 	/// Host-side staged binary buffers (fetch bodies, binary wire frames) transferred
 	/// directly into WASM linear memory on demand without JSON byte-array marshaling.
 	pub staged_bodies: HashMap<u64, Vec<u8>>,
+	pub staged_bodies_bytes: usize,
 	pub next_staged_body_id: u64,
 	/// Lazy JIT targets keyed by funcref table slot (`elem_idx`).
 	pub lazy_slots: HashMap<u32, (std::sync::Arc<crate::jit::LazyModule>, usize)>,
@@ -244,6 +245,7 @@ impl HostState {
 			call_n_handler: None,
 			tz_offset_override_min: None,
 			staged_bodies: HashMap::new(),
+			staged_bodies_bytes: 0,
 			next_staged_body_id: 1,
 			lazy_slots: HashMap::new(),
 			lazy_call_counts: HashMap::new(),
@@ -271,15 +273,68 @@ impl HostState {
 		}
 	}
 
+	/// Push a log entry into `self.logs` only when no live log callback is
+	/// installed, preventing unbounded retention on long-lived streaming sessions
+	/// that never drain `host.logs`.
+	pub fn push_log_if_unhooked(&mut self, msg: String) {
+		if self.bindings.rw_log.is_none() && self.log_cb.is_none() {
+			self.logs.push(msg);
+		}
+	}
+
 	pub fn stage_bytes(&mut self, bytes: &[u8]) -> u64 {
+		// Cap staged buffers per session so unconsumed fetch bodies or frames
+		// after JS traps/OOM cannot accumulate unbounded host heap.
+		const STAGED_BODIES_MAX_ENTRIES: usize = 256;
+		const STAGED_BODIES_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+		let incoming = bytes.len();
+		let mut evicted_count: usize = 0;
+		let mut evicted_bytes: usize = 0;
+		while !self.staged_bodies.is_empty()
+			&& (self.staged_bodies.len() >= STAGED_BODIES_MAX_ENTRIES
+				|| self.staged_bodies_bytes.saturating_add(incoming) > STAGED_BODIES_MAX_BYTES)
+		{
+			let Some(&oldest_id) = self.staged_bodies.keys().min() else {
+				break;
+			};
+			if let Some(removed) = self.staged_bodies.remove(&oldest_id) {
+				let rlen = removed.len();
+				self.staged_bodies_bytes = self.staged_bodies_bytes.saturating_sub(rlen);
+				evicted_count += 1;
+				evicted_bytes = evicted_bytes.saturating_add(rlen);
+			}
+		}
+		if evicted_count > 0 {
+			let msg = format!(
+				"[rw-mem] staged_bodies evicted={evicted_count} freed={evicted_bytes}B remaining={} bytes={}",
+				self.staged_bodies.len(),
+				self.staged_bodies_bytes,
+			);
+			if let Some(cb) = self.bindings.rw_log.or(self.log_cb) {
+				let ud = self.binding_user_data();
+				unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
+			} else {
+				eprintln!("{msg}");
+			}
+		}
 		let id = self.next_staged_body_id;
 		self.next_staged_body_id = self.next_staged_body_id.wrapping_add(1).max(1);
 		self.staged_bodies.insert(id, bytes.to_vec());
+		self.staged_bodies_bytes = self.staged_bodies_bytes.saturating_add(incoming);
 		id
 	}
 
+	pub fn take_staged_bytes(&mut self, id: u64) -> Option<Vec<u8>> {
+		let removed = self.staged_bodies.remove(&id)?;
+		self.staged_bodies_bytes = self.staged_bodies_bytes.saturating_sub(removed.len());
+		Some(removed)
+	}
+
 	pub fn drop_staged_bytes(&mut self, id: u64) {
-		self.staged_bodies.remove(&id);
+		if let Some(removed) = self.staged_bodies.remove(&id) {
+			self.staged_bodies_bytes = self.staged_bodies_bytes.saturating_sub(removed.len());
+		}
 	}
 
 	pub fn binding_user_data(&self) -> *mut c_void {
@@ -1394,7 +1449,7 @@ pub unsafe extern "C" fn host_log(vmctx: *mut VmContext, ptr: i32, len: i32) {
 		unsafe { cb(ud, 0, s.as_ptr(), s.len()) };
 	}
 	crate::coro::record_active_coro_log(&s);
-	host.logs.push(s);
+	host.push_log_if_unhooked(s);
 }
 
 pub unsafe extern "C" fn host_throw_error(
@@ -1652,7 +1707,7 @@ pub unsafe fn host_global_call_n(
 				unsafe { cb(ud, level, body.as_ptr(), body.len()) };
 			}
 			crate::coro::record_active_coro_log(&formatted);
-			host.logs.push(formatted);
+			host.push_log_if_unhooked(formatted);
 			VAL_UNDEF
 		}
 		"__rw_send_binary" => {
@@ -1663,8 +1718,10 @@ pub unsafe fn host_global_call_n(
 			if let Some(cb) = host.bindings.rw_send_binary.or(host.send_cb) {
 				let ud = host.binding_user_data();
 				unsafe { cb(ud, bytes.as_ptr(), bytes.len()) };
+			} else {
+				// Buffer frames only when no live send callback is installed (unit tests).
+				host.binary_frames.push(bytes);
 			}
-			host.binary_frames.push(bytes);
 			f64::to_bits(len) as i64
 		}
 		_ => {
@@ -1997,7 +2054,7 @@ pub unsafe extern "C" fn host_global_call(
 						let ud = host.binding_user_data();
 						unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
 					}
-					host.logs.push(msg);
+					host.push_log_if_unhooked(msg);
 					VAL_UNDEF
 				}
 			}
@@ -2096,7 +2153,7 @@ pub unsafe extern "C" fn host_global_call(
 			let id = f64::from_bits(arg0 as u64) as u64;
 			let bytes_opt = {
 				let host = unsafe { &mut *(*vmctx).host };
-				host.staged_bodies.remove(&id)
+				host.take_staged_bytes(id)
 			};
 			let Some(bytes) = bytes_opt else {
 				return VAL_UNDEF;
@@ -2113,7 +2170,7 @@ pub unsafe extern "C" fn host_global_call(
 			let id = f64::from_bits(arg0 as u64) as u64;
 			let bytes_opt = {
 				let host = unsafe { &mut *(*vmctx).host };
-				host.staged_bodies.remove(&id)
+				host.take_staged_bytes(id)
 			};
 			let Some(bytes) = bytes_opt else {
 				return VAL_UNDEF;
@@ -2124,9 +2181,7 @@ pub unsafe extern "C" fn host_global_call(
 			let id = f64::from_bits(arg0 as u64) as u64;
 			let host = unsafe { &mut *(*vmctx).host };
 			if let Some(cloned) = host.staged_bodies.get(&id).cloned() {
-				let new_id = host.next_staged_body_id;
-				host.next_staged_body_id = host.next_staged_body_id.wrapping_add(1).max(1);
-				host.staged_bodies.insert(new_id, cloned);
+				let new_id = host.stage_bytes(&cloned);
 				f64::to_bits(new_id as f64) as i64
 			} else {
 				f64::to_bits(0.0) as i64
@@ -2135,7 +2190,7 @@ pub unsafe extern "C" fn host_global_call(
 		"__rw_drop_staged_bytes" => {
 			let id = f64::from_bits(arg0 as u64) as u64;
 			let host = unsafe { &mut *(*vmctx).host };
-			host.staged_bodies.remove(&id);
+			host.drop_staged_bytes(id);
 			VAL_UNDEF
 		}
 		"__rw_utf8_decode" => {
@@ -2214,7 +2269,7 @@ pub unsafe extern "C" fn host_global_call(
 				unsafe { cb(ud, level, body.as_ptr(), body.len()) };
 			}
 			crate::coro::record_active_coro_log(&formatted);
-			host.logs.push(formatted);
+			host.push_log_if_unhooked(formatted);
 			VAL_UNDEF
 		}
 		"__rw_send_binary" => {
@@ -2224,8 +2279,10 @@ pub unsafe extern "C" fn host_global_call(
 			if let Some(cb) = host.bindings.rw_send_binary.or(host.send_cb) {
 				let ud = host.binding_user_data();
 				unsafe { cb(ud, bytes.as_ptr(), bytes.len()) };
+			} else {
+				// Buffer frames only when no live send callback is installed (unit tests).
+				host.binary_frames.push(bytes);
 			}
-			host.binary_frames.push(bytes);
 			f64::to_bits(len) as i64
 		}
 		_ => {
