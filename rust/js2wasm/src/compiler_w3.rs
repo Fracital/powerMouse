@@ -10146,7 +10146,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		);
 		if !is_w2_method
 			|| args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
-			|| (matches!(prop_name, "splice" | "unshift") && args.len() > MAX_CLOSURE_ARGS)
+			|| (prop_name != "concat" && args.len() > MAX_CLOSURE_ARGS)
 		{
 			return Ok(None);
 		}
@@ -11092,7 +11092,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(HDR_THIS_VAL)
 				.local_get(l_recv)
 				.i64_store(0);
-			ctx.cb.local_get(l_fn).i32_const(argc as i32);
+			let l_saved_ovf: Option<u32> = if let Some(l_ex) = l_concat_extra {
+				let l_prev = ctx.cb.add_local(T_I32);
+				ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+				ctx.cb
+					.i32_const(HDR_OVERFLOW_ARGS)
+					.local_get(l_ex)
+					.op(OP_I32_WRAP_I64)
+					.i32_store(0);
+				Some(l_prev)
+			} else {
+				None
+			};
+			ctx.cb.local_get(l_fn).i32_const(args.len() as i32);
 			for i in 0..MAX_CLOSURE_ARGS {
 				if i < argc {
 					ctx.cb.local_get(arg_locals[i]);
@@ -11101,6 +11113,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 			ctx.cb.call(self.fn_call_closure);
+			if let Some(l_prev) = l_saved_ovf {
+				let l_fb_res = ctx.cb.add_local(T_I64);
+				ctx.cb.local_set(l_fb_res);
+				ctx.cb
+					.i32_const(HDR_OVERFLOW_ARGS)
+					.local_get(l_prev)
+					.i32_store(0);
+				ctx.cb.local_get(l_fb_res);
+			}
 			ctx.block_depth += branch_depth as u32;
 			self.emit_check_exc_i64(ctx);
 			ctx.block_depth -= branch_depth as u32;

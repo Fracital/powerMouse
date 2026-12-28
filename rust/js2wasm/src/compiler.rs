@@ -18175,7 +18175,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					| "createElement" | "appendChild"
 					| "addEventListener" | "setAttribute"
 					| "getAttribute"
-			) && !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			) && args.len() <= MAX_CLOSURE_ARGS
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 				&& ((matches!(prop_name, "addEventListener" | "setAttribute") && args.len() >= 2)
 					|| (!matches!(prop_name, "addEventListener" | "setAttribute")
 						&& !args.is_empty()))
@@ -18741,7 +18742,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					| "setHours" | "setMinutes" | "setSeconds" | "setMilliseconds"
 					| "setUTCFullYear" | "setUTCMonth" | "setUTCDate"
 					| "setUTCHours" | "setUTCMinutes" | "setUTCSeconds" | "setUTCMilliseconds"
-			) && !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			) && args.len() <= MAX_CLOSURE_ARGS
+				&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 			{
 				let l_recv = ctx.cb.add_local(T_I64);
 				self.emit_expr(obj_node, ctx)?;
@@ -19642,8 +19644,33 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_get)
 					.local_set(l_callee);
 				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_arr).i64_store(0);
-				let argc = arg_locals.len().min(MAX_CLOSURE_ARGS);
-				ctx.cb.local_get(l_callee).i32_const(argc as i32);
+				let total_argc = arg_locals.len();
+				let argc = total_argc.min(MAX_CLOSURE_ARGS);
+				let l_saved_ovf: Option<u32> = if total_argc > MAX_CLOSURE_ARGS {
+					let l_ovf = ctx.cb.add_local(T_I64);
+					let l_prev = ctx.cb.add_local(T_I32);
+					ctx.cb
+						.i32_const((total_argc - MAX_CLOSURE_ARGS) as i32)
+						.call(self.fn_new_arr)
+						.local_set(l_ovf);
+					for &l_a in &arg_locals[MAX_CLOSURE_ARGS..] {
+						ctx.cb
+							.local_get(l_ovf)
+							.local_get(l_a)
+							.call(self.fn_arr_push)
+							.op(OP_DROP);
+					}
+					ctx.cb.i32_const(HDR_OVERFLOW_ARGS).i32_load(0).local_set(l_prev);
+					ctx.cb
+						.i32_const(HDR_OVERFLOW_ARGS)
+						.local_get(l_ovf)
+						.op(OP_I32_WRAP_I64)
+						.i32_store(0);
+					Some(l_prev)
+				} else {
+					None
+				};
+				ctx.cb.local_get(l_callee).i32_const(total_argc as i32);
 				for i in 0..MAX_CLOSURE_ARGS {
 					if i < argc {
 						ctx.cb.local_get(arg_locals[i]);
@@ -19652,6 +19679,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 				}
 				ctx.cb.call(self.fn_call_closure);
+				if let Some(l_prev) = l_saved_ovf {
+					let l_push_res = ctx.cb.add_local(T_I64);
+					ctx.cb.local_set(l_push_res);
+					ctx.cb
+						.i32_const(HDR_OVERFLOW_ARGS)
+						.local_get(l_prev)
+						.i32_store(0);
+					ctx.cb.local_get(l_push_res);
+				}
 				ctx.block_depth += 1;
 				self.emit_check_exc_i64(ctx);
 				ctx.block_depth -= 1;
