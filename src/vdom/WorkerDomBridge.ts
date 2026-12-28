@@ -6112,9 +6112,9 @@ export function installWorkerDomGlobals(
 				pendingCustomElementsByTag.delete(lower);
 				const gcHint = (
 					globalThis as unknown as {
-						__rw_gc_if_needed?: (mb: number) => number;
+						__rw_request_gc?: (mb: number) => number;
 					}
-				).__rw_gc_if_needed;
+				).__rw_request_gc;
 				const list = Array.from(pending);
 				for (let i = 0; i < list.length; i++) {
 					const el = list[i];
