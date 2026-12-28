@@ -431,6 +431,109 @@
 		return null;
 	}
 
+	function toUint8Slice(src, srcOffset, srcLength) {
+		const u8 = toUint8View(src);
+		if (!u8) return null;
+		const bpe = src && src.BYTES_PER_ELEMENT ? src.BYTES_PER_ELEMENT : 1;
+		const byteOff = srcOffset ? (srcOffset >>> 0) * bpe : 0;
+		if (byteOff >= u8.byteLength) return u8.subarray(u8.byteLength);
+		const avail = u8.byteLength - byteOff;
+		const byteLen = srcLength
+			? Math.min(avail, (srcLength >>> 0) * bpe)
+			: avail;
+		if (byteOff === 0 && byteLen === u8.byteLength) return u8;
+		return u8.subarray(byteOff, byteOff + byteLen);
+	}
+
+	function texBytesPerPixel(fmt, type) {
+		switch (type) {
+			case 0x8033: /* UNSIGNED_SHORT_4_4_4_4 */
+			case 0x8034: /* UNSIGNED_SHORT_5_5_5_1 */
+			case 0x8363 /* UNSIGNED_SHORT_5_6_5 */:
+				return 2;
+			case 0x8368: /* UNSIGNED_INT_2_10_10_10_REV */
+			case 0x8c3b: /* UNSIGNED_INT_10F_11F_11F_REV */
+			case 0x8c3e: /* UNSIGNED_INT_5_9_9_9_REV */
+			case 0x84fa /* UNSIGNED_INT_24_8 */:
+				return 4;
+			case 0x8dad /* FLOAT_32_UNSIGNED_INT_24_8_REV */:
+				return 8;
+		}
+		let bpc = 0;
+		switch (type) {
+			case 0x1400: /* BYTE */
+			case 0x1401 /* UNSIGNED_BYTE */:
+				bpc = 1;
+				break;
+			case 0x1402: /* SHORT */
+			case 0x1403: /* UNSIGNED_SHORT */
+			case 0x140b: /* HALF_FLOAT */
+			case 0x8d61 /* HALF_FLOAT_OES */:
+				bpc = 2;
+				break;
+			case 0x1404: /* INT */
+			case 0x1405: /* UNSIGNED_INT */
+			case 0x1406 /* FLOAT */:
+				bpc = 4;
+				break;
+			default:
+				return 0;
+		}
+		let comps = 0;
+		switch (fmt) {
+			case 0x1902: /* DEPTH_COMPONENT */
+			case 0x1903: /* RED */
+			case 0x1906: /* ALPHA */
+			case 0x1909: /* LUMINANCE */
+			case 0x8d94 /* RED_INTEGER */:
+				comps = 1;
+				break;
+			case 0x190a: /* LUMINANCE_ALPHA */
+			case 0x8227: /* RG */
+			case 0x8228 /* RG_INTEGER */:
+				comps = 2;
+				break;
+			case 0x1907: /* RGB */
+			case 0x8d98: /* RGB_INTEGER */
+			case 0x8c40 /* SRGB */:
+				comps = 3;
+				break;
+			case 0x1908: /* RGBA */
+			case 0x8d99: /* RGBA_INTEGER */
+			case 0x8c42 /* SRGB_ALPHA */:
+				comps = 4;
+				break;
+			default:
+				return 0;
+		}
+		return bpc * comps;
+	}
+
+	function texByteLength(
+		w,
+		h,
+		fmt,
+		type,
+		align,
+		rowLength,
+		skipRows,
+		skipPixels,
+	) {
+		const width = w | 0;
+		const height = h | 0;
+		if (width <= 0 || height <= 0) return 0;
+		const bpp = texBytesPerPixel(fmt >>> 0, type >>> 0);
+		if (bpp <= 0) return -1;
+		const a =
+			align === 1 || align === 2 || align === 4 || align === 8 ? align : 4;
+		const rowPixels = rowLength > 0 ? rowLength : width;
+		const rawStride = rowPixels * bpp;
+		const stride = (rawStride + a - 1) & ~(a - 1);
+		const sr = skipRows > 0 ? skipRows : 0;
+		const sp = skipPixels > 0 ? skipPixels : 0;
+		return stride * (sr + height - 1) + (sp + width) * bpp;
+	}
+
 	function hasHostGlBindings() {
 		return (
 			typeof g.__rw_gl_create_ctx === 'function' &&
@@ -504,6 +607,10 @@
 			this._lost = false;
 			this._extensions = Object.create(null);
 			this._supportedExtensions = null;
+			this._unpackAlignment = 4;
+			this._unpackRowLength = 0;
+			this._unpackSkipRows = 0;
+			this._unpackSkipPixels = 0;
 
 			let flags = 0;
 			if (this._options.alpha !== false) flags |= 1;
@@ -747,10 +854,20 @@
 			c.u32(m);
 		}
 		pixelStorei(pname, param) {
+			const v = param ? (typeof param === 'boolean' ? 1 : param | 0) : 0;
+			if (pname === 0x0cf5 && (v === 1 || v === 2 || v === 4 || v === 8)) {
+				this._unpackAlignment = v;
+			} else if (pname === 0x0cf2 && v >= 0) {
+				this._unpackRowLength = v;
+			} else if (pname === 0x0cf3 && v >= 0) {
+				this._unpackSkipRows = v;
+			} else if (pname === 0x0cf4 && v >= 0) {
+				this._unpackSkipPixels = v;
+			}
 			const c = this._cmd;
 			c.u8(OP.PIXEL_STOREI);
 			c.u32(pname);
-			c.i32(param ? (typeof param === 'boolean' ? 1 : param) : 0);
+			c.i32(v);
 		}
 		lineWidth(w) {
 			const c = this._cmd;
@@ -791,7 +908,7 @@
 			this._cmd.u32(target);
 			this._cmd.u32(this._idOf(b));
 		}
-		bufferData(target, dataOrSize, usage) {
+		bufferData(target, dataOrSize, usage, srcOffset, srcLength) {
 			const c = this._cmd;
 			if (typeof dataOrSize === 'number') {
 				c.u8(OP.BUFFER_DATA);
@@ -800,7 +917,7 @@
 				c.u32(dataOrSize >>> 0);
 				c.u8(0);
 			} else {
-				const u8 = toUint8View(dataOrSize);
+				const u8 = toUint8Slice(dataOrSize, srcOffset, srcLength);
 				const len = u8 ? u8.byteLength : 0;
 				c.u8(OP.BUFFER_DATA);
 				c.u32(target);
@@ -810,8 +927,8 @@
 				if (u8) c.bytes(u8);
 			}
 		}
-		bufferSubData(target, offset, data) {
-			const u8 = toUint8View(data);
+		bufferSubData(target, offset, data, srcOffset, srcLength) {
+			const u8 = toUint8Slice(data, srcOffset, srcLength);
 			if (!u8) return;
 			const c = this._cmd;
 			c.u8(OP.BUFFER_SUB_DATA);
@@ -966,11 +1083,17 @@
 			this._cmd.f32(v2);
 			this._cmd.f32(v3);
 		}
-		_uniformFv(loc, comp, vals) {
+		_uniformFv(loc, comp, vals, srcOffset, srcLength) {
 			const l = this._locOf(loc);
 			if (l < 0 || !vals) return;
-			const f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
+			let f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const len = srcLength ? srcLength >>> 0 : Math.max(0, f32.length - off);
+			if (off > 0 || len < f32.length) {
+				f32 = f32.subarray(off, Math.min(f32.length, off + len));
+			}
 			const count = Math.floor(f32.length / comp);
+			if (count <= 0) return;
 			const c = this._cmd;
 			c.u8(OP.UNIFORM_FV);
 			c.i32(l);
@@ -978,11 +1101,17 @@
 			c.u32(count);
 			c.bytes(new Uint8Array(f32.buffer, f32.byteOffset, count * comp * 4));
 		}
-		_uniformIv(loc, comp, vals) {
+		_uniformIv(loc, comp, vals, srcOffset, srcLength) {
 			const l = this._locOf(loc);
 			if (l < 0 || !vals) return;
-			const i32 = vals instanceof Int32Array ? vals : new Int32Array(vals);
+			let i32 = vals instanceof Int32Array ? vals : new Int32Array(vals);
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const len = srcLength ? srcLength >>> 0 : Math.max(0, i32.length - off);
+			if (off > 0 || len < i32.length) {
+				i32 = i32.subarray(off, Math.min(i32.length, off + len));
+			}
 			const count = Math.floor(i32.length / comp);
+			if (count <= 0) return;
 			const c = this._cmd;
 			c.u8(OP.UNIFORM_IV);
 			c.i32(l);
@@ -990,11 +1119,17 @@
 			c.u32(count);
 			c.bytes(new Uint8Array(i32.buffer, i32.byteOffset, count * comp * 4));
 		}
-		_uniformMat(loc, dim, transpose, vals) {
+		_uniformMat(loc, dim, transpose, vals, srcOffset, srcLength) {
 			const l = this._locOf(loc);
 			if (l < 0 || !vals) return;
-			const f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
+			let f32 = vals instanceof Float32Array ? vals : new Float32Array(vals);
+			const off = srcOffset ? srcOffset >>> 0 : 0;
+			const len = srcLength ? srcLength >>> 0 : Math.max(0, f32.length - off);
+			if (off > 0 || len < f32.length) {
+				f32 = f32.subarray(off, Math.min(f32.length, off + len));
+			}
 			const count = Math.floor(f32.length / (dim * dim));
+			if (count <= 0) return;
 			const c = this._cmd;
 			c.u8(OP.UNIFORM_MATRIX_FV);
 			c.i32(l);
@@ -1005,38 +1140,38 @@
 				new Uint8Array(f32.buffer, f32.byteOffset, count * dim * dim * 4),
 			);
 		}
-		uniform1fv(l, v) {
-			this._uniformFv(l, 1, v);
+		uniform1fv(l, v, o, n) {
+			this._uniformFv(l, 1, v, o, n);
 		}
-		uniform2fv(l, v) {
-			this._uniformFv(l, 2, v);
+		uniform2fv(l, v, o, n) {
+			this._uniformFv(l, 2, v, o, n);
 		}
-		uniform3fv(l, v) {
-			this._uniformFv(l, 3, v);
+		uniform3fv(l, v, o, n) {
+			this._uniformFv(l, 3, v, o, n);
 		}
-		uniform4fv(l, v) {
-			this._uniformFv(l, 4, v);
+		uniform4fv(l, v, o, n) {
+			this._uniformFv(l, 4, v, o, n);
 		}
-		uniform1iv(l, v) {
-			this._uniformIv(l, 1, v);
+		uniform1iv(l, v, o, n) {
+			this._uniformIv(l, 1, v, o, n);
 		}
-		uniform2iv(l, v) {
-			this._uniformIv(l, 2, v);
+		uniform2iv(l, v, o, n) {
+			this._uniformIv(l, 2, v, o, n);
 		}
-		uniform3iv(l, v) {
-			this._uniformIv(l, 3, v);
+		uniform3iv(l, v, o, n) {
+			this._uniformIv(l, 3, v, o, n);
 		}
-		uniform4iv(l, v) {
-			this._uniformIv(l, 4, v);
+		uniform4iv(l, v, o, n) {
+			this._uniformIv(l, 4, v, o, n);
 		}
-		uniformMatrix2fv(l, t, v) {
-			this._uniformMat(l, 2, t, v);
+		uniformMatrix2fv(l, t, v, o, n) {
+			this._uniformMat(l, 2, t, v, o, n);
 		}
-		uniformMatrix3fv(l, t, v) {
-			this._uniformMat(l, 3, t, v);
+		uniformMatrix3fv(l, t, v, o, n) {
+			this._uniformMat(l, 3, t, v, o, n);
 		}
-		uniformMatrix4fv(l, t, v) {
-			this._uniformMat(l, 4, t, v);
+		uniformMatrix4fv(l, t, v, o, n) {
+			this._uniformMat(l, 4, t, v, o, n);
 		}
 
 		/* Attributes */
@@ -1100,8 +1235,27 @@
 			this._cmd.u32(target);
 			this._cmd.u32(this._idOf(t));
 		}
-		texImage2D(target, level, ifmt, a3, a4, a5, a6, a7, a8) {
+		_sliceTexPixels(pixels, w, h, fmt, type, srcOffset) {
+			let u8 = toUint8Slice(pixels, srcOffset, 0);
+			if (!u8) return null;
+			const req = texByteLength(
+				w,
+				h,
+				fmt,
+				type,
+				this._unpackAlignment,
+				this._unpackRowLength,
+				this._unpackSkipRows,
+				this._unpackSkipPixels,
+			);
+			if (req >= 0 && u8.byteLength > req) {
+				u8 = u8.subarray(0, req);
+			}
+			return u8;
+		}
+		texImage2D(target, level, ifmt, a3, a4, a5, a6, a7, a8, a9) {
 			let w, h, border, fmt, type, pixels;
+			let srcOffset = 0;
 			if (arguments.length >= 9) {
 				w = a3;
 				h = a4;
@@ -1109,6 +1263,7 @@
 				fmt = a6;
 				type = a7;
 				pixels = a8;
+				if (arguments.length >= 10 && a9) srcOffset = a9 >>> 0;
 			} else {
 				fmt = a3;
 				type = a4;
@@ -1118,7 +1273,7 @@
 				border = 0;
 				pixels = src && (src.data || src._rgba) ? src.data || src._rgba : null;
 			}
-			const u8 = toUint8View(pixels);
+			const u8 = this._sliceTexPixels(pixels, w, h, fmt, type, srcOffset);
 			const len = u8 ? u8.byteLength : 0;
 			const c = this._cmd;
 			c.u8(OP.TEX_IMAGE_2D);
@@ -1134,14 +1289,16 @@
 			c.u8(u8 ? 1 : 0);
 			if (u8) c.bytes(u8);
 		}
-		texSubImage2D(target, level, xoff, yoff, a4, a5, a6, a7, a8) {
+		texSubImage2D(target, level, xoff, yoff, a4, a5, a6, a7, a8, a9) {
 			let w, h, fmt, type, pixels;
+			let srcOffset = 0;
 			if (arguments.length >= 9) {
 				w = a4;
 				h = a5;
 				fmt = a6;
 				type = a7;
 				pixels = a8;
+				if (arguments.length >= 10 && a9) srcOffset = a9 >>> 0;
 			} else {
 				fmt = a4;
 				type = a5;
@@ -1150,7 +1307,7 @@
 				h = src ? src.height || 0 : 0;
 				pixels = src && (src.data || src._rgba) ? src.data || src._rgba : null;
 			}
-			const u8 = toUint8View(pixels);
+			const u8 = this._sliceTexPixels(pixels, w, h, fmt, type, srcOffset);
 			if (!u8) return;
 			const c = this._cmd;
 			c.u8(OP.TEX_SUB_IMAGE_2D);
