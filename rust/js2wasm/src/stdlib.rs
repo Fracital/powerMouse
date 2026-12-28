@@ -3213,6 +3213,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_mask = cb.add_local(T_I32);
 			let l_slot = cb.add_local(T_I32);
 			let l_idx1 = cb.add_local(T_I32);
+			let l_cur = cb.add_local(T_I32);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
 			cb.i32_load(16).local_set(l_len);
 			cb.local_get(l_ptr).i32_load(24).local_set(l_entries);
@@ -3298,6 +3299,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_store(16);
 			cb.local_get(l_ptr).i32_const(0).i32_store(28);
 			cb.local_get(l_ptr).i32_const(0).i32_store(32);
+			// Keep active forEach cursors aligned after compacting shifted entries.
+			cb.local_get(l_ptr).i32_load(36).local_set(l_cur);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_cur).op(OP_I32_EQZ).br_if(1);
+			cb.local_get(l_idx1)
+				.local_get(l_cur)
+				.i32_load(0)
+				.op(OP_I32_LE_U)
+				.if_(T_VOID);
+			cb.local_get(l_cur)
+				.local_get(l_cur)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+			cb.end();
+			cb.local_get(l_cur).i32_load(4).local_set(l_cur);
+			cb.br(0);
+			cb.end().end();
 			cb.i32_const(1).op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_slot)
@@ -3366,6 +3386,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(1)
 				.op(OP_I32_SUB)
 				.i32_store(16);
+			// Keep active forEach cursors aligned after compacting shifted entries.
+			cb.local_get(l_ptr).i32_load(36).local_set(l_cur);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_cur).op(OP_I32_EQZ).br_if(1);
+			cb.local_get(l_i)
+				.local_get(l_cur)
+				.i32_load(0)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(l_cur)
+				.local_get(l_cur)
+				.i32_load(0)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.i32_store(0);
+			cb.end();
+			cb.local_get(l_cur).i32_load(4).local_set(l_cur);
+			cb.br(0);
+			cb.end().end();
 			cb.i32_const(1).op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
@@ -3379,9 +3418,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			let t = self.add_type(&[T_I64], &[]);
 			let mut cb = CodeBuilder::new(1);
-			cb.local_get(0).op(OP_I32_WRAP_I64).i32_const(0).i32_store(16);
-			cb.local_get(0).op(OP_I32_WRAP_I64).i32_const(0).i32_store(28);
-			cb.local_get(0).op(OP_I32_WRAP_I64).i32_const(0).i32_store(32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cur = cb.add_local(T_I32);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.i32_const(0).i32_store(16);
+			cb.local_get(l_ptr).i32_const(0).i32_store(28);
+			cb.local_get(l_ptr).i32_const(0).i32_store(32);
+			cb.local_get(l_ptr).i32_load(36).local_set(l_cur);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_cur).op(OP_I32_EQZ).br_if(1);
+			cb.local_get(l_cur).i32_const(0).i32_store(0);
+			cb.local_get(l_cur).i32_load(4).local_set(l_cur);
+			cb.br(0);
+			cb.end().end();
 			check_fn!(fn_map_clear, t, cb);
 		}
 
@@ -3499,38 +3548,46 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			let t = self.add_type(&[T_I64, T_I64, T_I64], &[]);
 			let mut cb = CodeBuilder::new(3);
-			let l_snap = cb.add_local(T_I32);
-			let l_len = cb.add_local(T_I32);
-			let l_items = cb.add_local(T_I32);
-			let l_pair = cb.add_local(T_I32);
-			let l_i = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_cur = cb.add_local(T_I32);
+			let l_idx = cb.add_local(T_I32);
+			let l_ep = cb.add_local(T_I32);
+			let l_key = cb.add_local(T_I64);
+			let l_val = cb.add_local(T_I64);
 			let l_saved_this = cb.add_local(T_I64);
-			cb.local_get(0)
-				.call(self.stdlib.fn_map_entries_arr)
-				.op(OP_I32_WRAP_I64)
-				.local_tee(l_snap);
-			cb.i32_load(4).local_set(l_len);
-			cb.local_get(l_snap).i32_load(12).local_set(l_items);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
+			// Push live cursor { next_idx: i32 @ 0, prev: i32 @ 4 } onto map_ptr[36]
+			// so mutations (add/set/delete/clear/rehash) stay ECMA-262 compliant.
+			cb.i32_const(8).call(self.fn_alloc).local_set(l_cur);
+			cb.local_get(l_cur).i32_const(0).i32_store(0);
+			cb.local_get(l_cur)
+				.local_get(l_ptr)
+				.i32_load(36)
+				.i32_store(4);
+			cb.local_get(l_ptr).local_get(l_cur).i32_store(36);
 			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
-			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
-			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_items)
-				.local_get(l_i)
-				.i32_const(8)
-				.op(OP_I32_MUL)
+			cb.local_get(l_cur).i32_load(0).local_tee(l_idx);
+			cb.local_get(l_ptr).i32_load(16).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_ptr)
+				.i32_load(24)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
-				.i64_load(0)
-				.op(OP_I32_WRAP_I64)
-				.i32_load(12)
-				.local_set(l_pair);
+				.local_tee(l_ep);
+			cb.i64_load(0).local_set(l_key);
+			cb.local_get(l_ep).i64_load(8).local_set(l_val);
+			cb.local_get(l_cur)
+				.local_get(l_idx)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.i32_store(0);
 			cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
 			cb.local_get(1)
 				.i32_const(3)
-				.local_get(l_pair)
-				.i64_load(8)
-				.local_get(l_pair)
-				.i64_load(0)
+				.local_get(l_val)
+				.local_get(l_key)
 				.local_get(0)
 				.i64_const(VAL_UNDEF)
 				.i64_const(VAL_UNDEF)
@@ -3539,9 +3596,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_DROP);
 			cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
 			cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).br_if(1);
-			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
+			// Pop cursor on both normal completion and exception exit.
+			cb.local_get(l_ptr)
+				.local_get(l_cur)
+				.i32_load(4)
+				.i32_store(36);
 			check_fn!(fn_map_foreach, t, cb);
 		}
 
