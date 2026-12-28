@@ -1998,7 +1998,9 @@
 				new HostImageBitmap(source.width, source.height, data),
 			);
 		}
-		return Promise.resolve(new HostImageBitmap(1, 1, new Uint8Array(4)));
+		return Promise.reject(
+			new TypeError('createImageBitmap: unsupported source type'),
+		);
 	}
 
 	/* ---- OffscreenCanvas ---- */

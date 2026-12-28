@@ -10531,9 +10531,15 @@ export function installWorkerDomGlobals(
 			let width = 0;
 			let height = 0;
 			const isSvg = contentType.toLowerCase().includes('svg');
+			const sniffed = bytes ? sniffImageDimensions(bytes, contentType) : null;
+			if (sniffed) {
+				width = sniffed.width;
+				height = sniffed.height;
+			}
 
 			if (
 				!isSvg &&
+				(width === 0 || height === 0) &&
 				typeof globalThis.createImageBitmap === 'function' &&
 				(blobObj || (bytes && typeof Blob === 'function'))
 			) {
@@ -10567,11 +10573,7 @@ export function installWorkerDomGlobals(
 			}
 
 			if (width === 0 || height === 0) {
-				const sniffed = bytes ? sniffImageDimensions(bytes, contentType) : null;
-				if (sniffed) {
-					width = sniffed.width;
-					height = sniffed.height;
-				} else if (
+				if (
 					typeof globalThis.createImageBitmap !== 'function' &&
 					bytes &&
 					bytes.byteLength > 0 &&
