@@ -2115,18 +2115,28 @@ export function installWorkerPlatformApis(
 							})
 						: '';
 					const unhandledRejectionShim = `(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();\n`;
+					// vdomWorker cannot forward a native MediaSourceHandle from a nested worker
+					// onto the host <video>, so advertise MSE-in-Workers as unavailable here so
+					// players (e.g. Twitch Amazon IVS) fall back to the bridged main-thread MediaSource.
+					const disableWorkerMseShim = `(function(){try{if(typeof self!=='undefined'){if(self.MediaSource&&self.MediaSource.canConstructInDedicatedWorker){try{Object.defineProperty(self.MediaSource,'canConstructInDedicatedWorker',{value:false,configurable:true,writable:true});}catch(_){}}if(self.MediaSource&&self.MediaSource.canConstructInDedicatedWorker){try{Object.defineProperty(self,'MediaSourceHandle',{value:undefined,configurable:true,writable:true});}catch(_){}}}}catch(_){}})();\n`;
 					const workerBlob =
 						workerOptions?.type === 'module'
-							? fetchShim
-								? new Blob([fetchShim, blob], {
+							? new Blob(
+									[
+										fetchShim
+											? disableWorkerMseShim + fetchShim
+											: disableWorkerMseShim,
+										blob,
+									],
+									{
 										type: blob.type || 'text/javascript',
-									})
-								: blob
+									},
+								)
 							: new Blob(
 									[
 										fetchShim
-											? unhandledRejectionShim + fetchShim
-											: unhandledRejectionShim,
+											? unhandledRejectionShim + disableWorkerMseShim + fetchShim
+											: unhandledRejectionShim + disableWorkerMseShim,
 										blob,
 									],
 									{ type: blob.type || 'text/javascript' },
