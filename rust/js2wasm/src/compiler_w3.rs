@@ -22,7 +22,7 @@ pub(crate) const CW_OBJ_FREEZE: u32 = 11;
 pub(crate) const CW_OBJ_IS_FROZEN: u32 = 12;
 pub(crate) const CW_OBJ_FROM_ENTRIES: u32 = 13;
 pub(crate) const CW_OBJ_HAS_OWN: u32 = 14;
-const CW_ARR_SLICE: u32 = 15;
+pub(crate) const CW_ARR_SLICE: u32 = 15;
 const CW_ARR_MAP: u32 = 16;
 const CW_ARR_FILTER: u32 = 17;
 const CW_ARR_FOREACH: u32 = 18;
@@ -111,6 +111,8 @@ pub(crate) const CW_OBJ_SEAL: u32 = CW_NUM_VALUE_OF + 1;
 pub(crate) const CW_OBJ_PREVENT_EXT: u32 = CW_NUM_VALUE_OF + 2;
 pub(crate) const CW_OBJ_IS_SEALED: u32 = CW_NUM_VALUE_OF + 3;
 const CW_FN_PROTO_HAS_INSTANCE: u32 = CW_NUM_VALUE_OF + 4;
+pub(crate) const CW_TA_SET: u32 = CW_FN_PROTO_HAS_INSTANCE + 1;
+pub(crate) const CW_TA_SUBARRAY: u32 = CW_FN_PROTO_HAS_INSTANCE + 2;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum IntegrityMode {
@@ -2071,6 +2073,30 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.fn_new_closure)
 				.i32_const(0)
 				.call(self.fn_obj_set_accessor);
+			cb.end();
+			// Populate TypedArray prototypes (PROTO_SLOT_TA_BASE..=+8; excludes DataView at +9).
+			let ta_methods: Vec<(u32, u32)> = vec![
+				(self.intern_string("set"), CW_TA_SET),
+				(self.str_slice, CW_ARR_SLICE),
+				(self.str_subarray, CW_TA_SUBARRAY),
+			];
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_TA_BASE)
+				.op(OP_I32_GE_S)
+				.local_get(0)
+				.i32_const(PROTO_SLOT_TA_BASE + TA_KIND_U8C)
+				.op(OP_I32_LE_S)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			for (k, off) in ta_methods {
+				cb.local_get(l_obj)
+					.i32_const(k as i32)
+					.i32_const((self.compiler_table_base + off) as i32)
+					.i32_const(0)
+					.call(self.fn_new_closure)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
+			}
 			cb.end();
 			cb.end();
 			cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
@@ -7909,6 +7935,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end().end();
 			cb.end();
 			cb.local_get(l_res).box_tag_from_payload(TAG_HI_BOOL);
+			push_w(self, cb);
+		}
+		// CW_TA_SET (TypedArray.prototype.set)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_ta_set);
+			cb.i64_const(VAL_UNDEF);
+			push_w(self, cb);
+		}
+		// CW_TA_SUBARRAY (TypedArray.prototype.subarray)
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.i32_const(HDR_THIS_VAL)
+				.i64_load(0)
+				.local_get(2)
+				.local_get(3)
+				.call(self.fn_ta_subarray);
 			push_w(self, cb);
 		}
 		out

@@ -6481,18 +6481,40 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.f64_const(1.0).op(OP_I64_REINTERPRET_F64).op(OP_RETURN);
 			cb.end();
-			cb.local_get(p_key)
-				.i32_const(self.str_slice as i32)
-				.call(self.fn_str_eq)
-				.local_get(p_key)
-				.i32_const(self.str_subarray as i32)
-				.call(self.fn_str_eq)
-				.op(OP_I32_OR)
+			// TypedArray dynamic/first-class methods: .set, .slice, .subarray
+			cb.local_get(l_ptr)
+				.i32_load(4)
+				.i32_const(TA_KIND_DATAVIEW)
+				.op(OP_I32_NE)
 				.if_(T_VOID);
-			cb.i32_const(0)
+			let str_set = self.intern_string("set");
+			cb.local_get(p_key)
+				.i32_const(str_set as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.compiler_table_base + compiler_w3::CW_TA_SET) as i32)
 				.i32_const(0)
 				.call(self.fn_new_closure)
 				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(self.str_slice as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.compiler_table_base + compiler_w3::CW_ARR_SLICE) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(p_key)
+				.i32_const(self.str_subarray as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const((self.compiler_table_base + compiler_w3::CW_TA_SUBARRAY) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.op(OP_RETURN);
+			cb.end();
 			cb.end();
 			// Optional backing HEAP_TAG_OBJ at offset 24 for custom __proto__ / expando props.
 			cb.local_get(l_ptr).i32_load(24).local_tee(l_ptr);
