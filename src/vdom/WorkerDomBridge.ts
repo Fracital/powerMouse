@@ -180,13 +180,11 @@ const COLLECTION_NAMED_ITEM_FN = markNative(
 		if (!key) return null;
 		for (let i = 0; i < this.length; i++) {
 			const entry = this[i] as
-				| { getAttribute?: (attr: string) => string | null }
-				| undefined;
+				{ getAttribute?: (attr: string) => string | null } | undefined;
 			if (
 				entry &&
 				typeof entry.getAttribute === 'function' &&
-				(entry.getAttribute('id') === key ||
-					entry.getAttribute('name') === key)
+				(entry.getAttribute('id') === key || entry.getAttribute('name') === key)
 			) {
 				return this[i];
 			}
@@ -1128,14 +1126,20 @@ function wrapErrorProtoStack(
 					return customStacks.get(this);
 				}
 				const raw = origGet ? origGet.call(this) : '';
-				return typeof raw === 'string'
-					? sanitizeGuestStackTrace(raw, getPageUrl)
-					: raw;
+				const result =
+					typeof raw === 'string'
+						? sanitizeGuestStackTrace(raw, getPageUrl)
+						: raw;
+				if (this && typeof this === 'object' && this !== errorProto) {
+					customStacks.set(this, result);
+				}
+				return result;
 			},
 			set(this: unknown, value: unknown) {
 				if (origSet) {
 					origSet.call(this, value);
-				} else if (this && typeof this === 'object') {
+				}
+				if (this && typeof this === 'object') {
 					customStacks.set(this, value);
 				}
 			},
@@ -1309,9 +1313,12 @@ function installGuestStackSanitizer(
 						: origVal !== undefined
 							? origVal
 							: '';
-					return typeof raw === 'string'
-						? sanitizeGuestStackTrace(raw, getPageUrl)
-						: raw;
+					const result =
+						typeof raw === 'string'
+							? sanitizeGuestStackTrace(raw, getPageUrl)
+							: raw;
+					customStacks.set(err, result);
+					return result;
 				},
 				set(value: unknown) {
 					if (origSet) {

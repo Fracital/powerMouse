@@ -126,16 +126,86 @@ function unwrapEvalWrapper(line: string): string {
 	return prefix + rest;
 }
 
+const STOMP_EVAL_RE = /stomp-(?:shadow|realm)[^:\s)]*:eval\.js/g;
+const VM_LOCATION_RE = /\bVM\d+(?=[:)\s]|$)/g;
+const BRACKET_EVAL_RE = /(^|[\s(])\[eval\](?=[:)\s]|$)/g;
+const PAREN_EVAL_RE = /(\()eval(?=[:)])/g;
+const AT_EVAL_COLON_RE = /^(\s*at\s+)eval(?=:)/;
+const AT_EVAL_PAREN_RE = /^(\s*at\s+)eval\s+\(([^)]+)\)$/;
+
+const MAX_STACK_RAW_CHARS = 65536;
+const MAX_STACK_LINES = 200;
+const MAX_STACK_LINE_CHARS = 2048;
+const MAX_STACK_CACHE_ENTRIES = 32;
+const MAX_STACK_CACHE_KEY_CHARS = 8192;
+
+let cachedStackPageUrl = '';
+const sanitizedStackCache = new Map<string, string>();
+
+function isStackFrameLine(line: string): boolean {
+	const len = line.length;
+	let i = 0;
+	while (i < len && line.charCodeAt(i) <= 32) i++;
+	if (i + 3 > len) return false;
+	return (
+		line.charCodeAt(i) === 97 &&
+		line.charCodeAt(i + 1) === 116 &&
+		line.charCodeAt(i + 2) <= 32
+	);
+}
+
+function replaceLiteral(
+	str: string,
+	needle: string,
+	replacement: string,
+): string {
+	let idx = str.indexOf(needle);
+	if (idx < 0) return str;
+	let out = '';
+	let pos = 0;
+	const needleLen = needle.length;
+	while (idx >= 0) {
+		out += str.slice(pos, idx) + replacement;
+		pos = idx + needleLen;
+		idx = str.indexOf(needle, pos);
+	}
+	return pos < str.length ? out + str.slice(pos) : out;
+}
+
 function remapGuestLocation(line: string, pageUrl: string): string {
-	let out = line
-		.replace(/<anonymous>/g, pageUrl)
-		.replace(/stomp-(?:shadow|realm)[^:\s)]*:eval\.js/g, pageUrl)
-		.replace(/stomp-realm\.js/g, pageUrl)
-		.replace(/\bVM\d+(?=[:)\s]|$)/g, pageUrl)
-		.replace(/(^|[\s(])\[eval\](?=[:)\s]|$)/g, `$1${pageUrl}`)
-		.replace(/(\()eval(?=[:)])/g, `$1${pageUrl}`)
-		.replace(/^(\s*at\s+)eval(?=:)/, `$1${pageUrl}`);
-	out = out.replace(/^(\s*at\s+)eval\s+\(([^)]+)\)$/, '$1$2');
+	let out = line;
+	if (out.indexOf('<anonymous>') >= 0) {
+		out = replaceLiteral(out, '<anonymous>', pageUrl);
+	}
+	if (out.indexOf('stomp-') >= 0) {
+		if (out.indexOf(':eval.js') >= 0) {
+			STOMP_EVAL_RE.lastIndex = 0;
+			out = out.replace(STOMP_EVAL_RE, pageUrl);
+		}
+		if (out.indexOf('stomp-realm.js') >= 0) {
+			out = replaceLiteral(out, 'stomp-realm.js', pageUrl);
+		}
+	}
+	if (out.indexOf('VM') >= 0) {
+		VM_LOCATION_RE.lastIndex = 0;
+		out = out.replace(VM_LOCATION_RE, pageUrl);
+	}
+	if (out.indexOf('eval') >= 0) {
+		if (out.indexOf('[eval]') >= 0) {
+			BRACKET_EVAL_RE.lastIndex = 0;
+			out = out.replace(BRACKET_EVAL_RE, `$1${pageUrl}`);
+		}
+		if (out.indexOf('(eval') >= 0) {
+			PAREN_EVAL_RE.lastIndex = 0;
+			out = out.replace(PAREN_EVAL_RE, `$1${pageUrl}`);
+		}
+		if (out.indexOf('eval:') >= 0) {
+			out = out.replace(AT_EVAL_COLON_RE, `$1${pageUrl}`);
+		}
+		if (out.indexOf('(') >= 0) {
+			out = out.replace(AT_EVAL_PAREN_RE, '$1$2');
+		}
+	}
 	return out;
 }
 
@@ -146,30 +216,58 @@ export function sanitizeGuestStackTrace(
 ): string {
 	if (!rawStack) return '';
 	const pageUrl = getPageUrl?.() || 'about:blank';
-	const lines = String(rawStack).split('\n');
+	const raw = typeof rawStack === 'string' ? rawStack : String(rawStack);
+	if (raw.length <= MAX_STACK_CACHE_KEY_CHARS) {
+		if (pageUrl !== cachedStackPageUrl) {
+			sanitizedStackCache.clear();
+			cachedStackPageUrl = pageUrl;
+		} else {
+			const cached = sanitizedStackCache.get(raw);
+			if (cached !== undefined) return cached;
+		}
+	}
+
+	const limit =
+		raw.length > MAX_STACK_RAW_CHARS ? MAX_STACK_RAW_CHARS : raw.length;
 	const out: string[] = [];
 	let seenFrame = false;
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		const isFrame = /^\s*at\s+/.test(line);
+	let pos = 0;
+	let lineCount = 0;
+	while (pos <= limit && lineCount < MAX_STACK_LINES) {
+		const nl = raw.indexOf('\n', pos);
+		const end = nl < 0 || nl > limit ? limit : nl;
+		const line =
+			end - pos > MAX_STACK_LINE_CHARS
+				? raw.slice(pos, pos + MAX_STACK_LINE_CHARS)
+				: raw.slice(pos, end);
+		lineCount++;
+		const isFrame = isStackFrameLine(line);
 		if (!isFrame && !seenFrame) {
 			out.push(line);
-			continue;
-		}
-		seenFrame = true;
-		if (!isFrame) {
-			if (!INTERNAL_STACK_PATTERN.test(line)) {
-				out.push(line);
+		} else {
+			seenFrame = true;
+			if (!isFrame) {
+				if (!INTERNAL_STACK_PATTERN.test(line)) {
+					out.push(line);
+				}
+			} else {
+				const unwrapped = unwrapEvalWrapper(line);
+				if (!INTERNAL_STACK_PATTERN.test(unwrapped)) {
+					out.push(remapGuestLocation(unwrapped, pageUrl));
+				}
 			}
-			continue;
 		}
-		const unwrapped = unwrapEvalWrapper(line);
-		if (INTERNAL_STACK_PATTERN.test(unwrapped)) {
-			continue;
-		}
-		out.push(remapGuestLocation(unwrapped, pageUrl));
+		if (nl < 0 || nl >= limit) break;
+		pos = nl + 1;
 	}
-	return out.join('\n');
+	const result = out.join('\n');
+	if (raw.length <= MAX_STACK_CACHE_KEY_CHARS) {
+		if (sanitizedStackCache.size >= MAX_STACK_CACHE_ENTRIES) {
+			sanitizedStackCache.clear();
+		}
+		sanitizedStackCache.set(raw, result);
+	}
+	return result;
 }
 
 /** @internal */
