@@ -1666,6 +1666,8 @@ const DOM_SHIM_JS: &str = r##"(function() {
     let matches = false;
     if (l.includes('prefers-color-scheme')) {
       matches = l.includes(E.colorScheme === 'dark' ? 'dark' : 'light');
+    } else if (l.includes('prefers-reduced-motion')) {
+      matches = l.includes('no-preference');
     } else {
       const minW = /min-width\s*:\s*(\d+)px/.exec(l);
       const maxW = /max-width\s*:\s*(\d+)px/.exec(l);
@@ -1775,6 +1777,12 @@ const DOM_SHIM_JS: &str = r##"(function() {
   globalThis.outerHeight = E.height;
   globalThis.devicePixelRatio = E.dpr;
   globalThis.matchMedia = matchMedia;
+  if (!globalThis.CSS) {
+    globalThis.CSS = {
+      supports() { return true; },
+      escape(s) { return String(s); },
+    };
+  }
   globalThis.performance = {
     timeOrigin: E.nowMs,
     now() { return Date.now() - startTime; },
@@ -2738,5 +2746,22 @@ mod tests {
                 "SPA root mount on #{root_id} must not be resummable\ngot: {st}"
             );
         }
+    }
+
+    #[test]
+    fn css_global_and_prefers_reduced_motion_match_media() {
+        let html = r#"<!doctype html><html><head><script>
+            window.__CHECK = {
+                supports: !!(window.CSS && CSS.supports("color", "var(--fake-var)") === true),
+                escaped: CSS.escape("a.b"),
+                noPref: matchMedia("(prefers-reduced-motion: no-preference)").matches === true,
+                reduce: matchMedia("(prefers-reduced-motion: reduce)").matches === false,
+            };
+        </script></head><body></body></html>"#;
+        let st = state_str(&run_tier1(html));
+        assert!(st.contains("\"supports\":true"), "got: {st}");
+        assert!(st.contains("\"escaped\":\"a.b\""), "got: {st}");
+        assert!(st.contains("\"noPref\":true"), "got: {st}");
+        assert!(st.contains("\"reduce\":true"), "got: {st}");
     }
 }
