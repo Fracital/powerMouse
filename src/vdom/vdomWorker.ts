@@ -9876,6 +9876,9 @@ export class VdomWorkerRuntime {
 			this.pendingSsrState = null;
 			this.applyHydrationState(toHydrate);
 		}
+		if (this.doc.documentElement?.hasAttribute('data-stomp-ssr')) {
+			this.doc.documentElement.removeAttribute('data-stomp-ssr');
+		}
 		// Remove stale server-injected dynamic <script>/<link> chunk tags when
 		// booting a clean non-resumable heap (otherwise Rspack/Webpack finds the
 		// existing nodes and waits forever for onload events that never fire).

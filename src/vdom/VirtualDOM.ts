@@ -9147,7 +9147,16 @@ const VOID_ELEMENTS = new Set([
 	'wbr',
 ]);
 
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title']);
+const RAW_TEXT_ELEMENTS = new Set([
+	'script',
+	'style',
+	'textarea',
+	'title',
+	'noscript',
+	'noembed',
+	'noframes',
+	'xmp',
+]);
 const RAWTEXT_INNER_HTML_TAGS = new Set([
 	'SCRIPT',
 	'STYLE',
@@ -9727,6 +9736,18 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 			) {
 				seenBodyContent = true;
 				body.appendChild(extra);
+			} else if (
+				extra instanceof VirtualText &&
+				!hasNonWhitespaceText(extra.data)
+			) {
+				// HTML5 §13.2.6.4.3 / §13.2.6.4.19: drop inter-element whitespace before
+				// <body> so `html.firstChild` is `<head>`, and foster trailing whitespace
+				// after `</body>` into `<body>` (prevents React #418 args[]=HTML).
+				if (seenBodyContent) {
+					body.appendChild(extra);
+				} else if (extra.parentNode === htmlEl) {
+					htmlEl.removeChild(extra);
+				}
 			} else if (seenBodyContent && !hadBody) {
 				body.appendChild(extra);
 			}
