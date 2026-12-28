@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TYPES = fileURLToPath(new URL('../dist/types', import.meta.url));
+const SRC = fileURLToPath(new URL('../src', import.meta.url));
 // `from './x'`, `export * from './x'` and `import('./x')`
 const SPECIFIER = /(\bfrom\s*|\bimport\(\s*)(['"])(\.\.?\/[^'"]*)\2/g;
 
@@ -34,8 +35,15 @@ for (const file of declarations(TYPES)) {
 		else if (existsSync(join(base, 'index.d.ts')))
 			resolved = `${specifier.replace(/\/$/, '')}/index.js`;
 		else {
-			problems.push(`${file}: no declaration for '${specifier}'`);
-			return match;
+			const relFromTypes = base.slice(TYPES.length + 1);
+			const srcDecl = join(SRC, `${relFromTypes}.d.ts`);
+			if (existsSync(srcDecl)) {
+				writeFileSync(`${base}.d.ts`, readFileSync(srcDecl));
+				resolved = `${specifier}.js`;
+			} else {
+				problems.push(`${file}: no declaration for '${specifier}'`);
+				return match;
+			}
 		}
 		fixed++;
 		return `${head}${quote}${resolved}${quote}`;
