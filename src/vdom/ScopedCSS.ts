@@ -7166,12 +7166,222 @@ export class ScopedStyleEngine {
 			return trimmed;
 		};
 
+		const serializeComputedTransform = (rawValue: string): string => {
+			const trimmed = rawValue.trim();
+			if (!trimmed) return 'none';
+			const lower = trimmed.toLowerCase();
+			if (lower === 'none' || lower === 'initial' || lower === 'unset') {
+				return 'none';
+			}
+			// Fast path when already a serialized matrix()/matrix3d().
+			if (
+				(lower.startsWith('matrix(') || lower.startsWith('matrix3d(')) &&
+				lower.endsWith(')') &&
+				lower.indexOf('(', lower.indexOf('(') + 1) < 0
+			) {
+				return trimmed;
+			}
+			const { rootPx, selfPx } = ensureFontSizes();
+			const geom = element.isConnected
+				? element.ownerDocument?._readGeometry(element.nodeId)
+				: null;
+			const w =
+				geom && typeof geom.width === 'number' && Number.isFinite(geom.width)
+					? geom.width
+					: 0;
+			const h =
+				geom && typeof geom.height === 'number' && Number.isFinite(geom.height)
+					? geom.height
+					: 0;
+			const fmtNum = (n: number): string => {
+				if (!Number.isFinite(n) || Math.abs(n) < 1e-9) return '0';
+				return String(Math.round(n * 1e6) / 1e6);
+			};
+			const parseLen = (tok: string, pctBase: number): number => {
+				const t = tok.trim().toLowerCase();
+				if (!t || t === '0') return 0;
+				const num = parseComputedLengthPx(t, {
+					rootPx,
+					emPx: selfPx,
+					pctBasePx: pctBase,
+					vwPx,
+					vhPx,
+				});
+				if (num !== null && Number.isFinite(num)) return num;
+				const f = Number.parseFloat(t);
+				return Number.isFinite(f) ? f : 0;
+			};
+			const parseAngle = (tok: string): number => {
+				const t = tok.trim().toLowerCase();
+				const n = Number.parseFloat(t);
+				if (!Number.isFinite(n)) return 0;
+				if (t.endsWith('grad')) return (n * Math.PI) / 200;
+				if (t.endsWith('turn')) return n * Math.PI * 2;
+				if (t.endsWith('rad')) return n;
+				return (n * Math.PI) / 180;
+			};
+			const parseNum = (tok: string, fallback: number): number => {
+				const n = Number.parseFloat(tok.trim());
+				return Number.isFinite(n) ? n : fallback;
+			};
+			const mul4 = (a: number[], b: number[]): number[] => {
+				const out = new Array<number>(16).fill(0);
+				for (let col = 0; col < 4; col++) {
+					for (let row = 0; row < 4; row++) {
+						out[col * 4 + row] =
+							a[0 * 4 + row] * b[col * 4 + 0] +
+							a[1 * 4 + row] * b[col * 4 + 1] +
+							a[2 * 4 + row] * b[col * 4 + 2] +
+							a[3 * 4 + row] * b[col * 4 + 3];
+					}
+				}
+				return out;
+			};
+			// Column-major 4x4 identity matrix.
+			let m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+			let pos = 0;
+			let applied = 0;
+			while (pos < trimmed.length) {
+				while (pos < trimmed.length && /\s/.test(trimmed[pos])) pos++;
+				if (pos >= trimmed.length) break;
+				const open = trimmed.indexOf('(', pos);
+				if (open < 0) return 'none';
+				const name = trimmed.slice(pos, open).trim().toLowerCase();
+				let depth = 1;
+				let close = open + 1;
+				while (close < trimmed.length && depth > 0) {
+					const ch = trimmed.charCodeAt(close);
+					if (ch === 40) depth++;
+					else if (ch === 41) depth--;
+					close++;
+				}
+				if (depth !== 0) return 'none';
+				const argStr = trimmed.slice(open + 1, close - 1).trim();
+				pos = close;
+				const args: string[] = [];
+				let aDepth = 0;
+				let aStart = 0;
+				for (let i = 0; i < argStr.length; i++) {
+					const ch = argStr.charCodeAt(i);
+					if (ch === 40) aDepth++;
+					else if (ch === 41 && aDepth > 0) aDepth--;
+					else if (ch === 44 && aDepth === 0) {
+						args.push(argStr.slice(aStart, i).trim());
+						aStart = i + 1;
+					}
+				}
+				const tail = argStr.slice(aStart).trim();
+				if (tail) args.push(tail);
+				if (args.length === 0) continue;
+
+				let next: number[];
+				if (name === 'translate') {
+					const tx = parseLen(args[0], w);
+					const ty = args.length > 1 ? parseLen(args[1], h) : 0;
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1];
+				} else if (name === 'translatex') {
+					const tx = parseLen(args[0], w);
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, 0, 0, 1];
+				} else if (name === 'translatey') {
+					const ty = parseLen(args[0], h);
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, ty, 0, 1];
+				} else if (name === 'translatez') {
+					const tz = parseLen(args[0], 0);
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, tz, 1];
+				} else if (name === 'translate3d') {
+					const tx = parseLen(args[0], w);
+					const ty = args.length > 1 ? parseLen(args[1], h) : 0;
+					const tz = args.length > 2 ? parseLen(args[2], 0) : 0;
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1];
+				} else if (name === 'scale') {
+					const sx = parseNum(args[0], 1);
+					const sy = args.length > 1 ? parseNum(args[1], sx) : sx;
+					next = [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'scalex') {
+					const sx = parseNum(args[0], 1);
+					next = [sx, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'scaley') {
+					const sy = parseNum(args[0], 1);
+					next = [1, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'scalez') {
+					const sz = parseNum(args[0], 1);
+					next = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1];
+				} else if (name === 'scale3d') {
+					const sx = parseNum(args[0], 1);
+					const sy = args.length > 1 ? parseNum(args[1], 1) : 1;
+					const sz = args.length > 2 ? parseNum(args[2], 1) : 1;
+					next = [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1];
+				} else if (name === 'rotate' || name === 'rotatez') {
+					const a = parseAngle(args[0]);
+					const c = Math.cos(a);
+					const s = Math.sin(a);
+					next = [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'skew') {
+					const tx = Math.tan(parseAngle(args[0]));
+					const ty = args.length > 1 ? Math.tan(parseAngle(args[1])) : 0;
+					next = [1, ty, 0, 0, tx, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'skewx') {
+					const tx = Math.tan(parseAngle(args[0]));
+					next = [1, 0, 0, 0, tx, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'skewy') {
+					const ty = Math.tan(parseAngle(args[0]));
+					next = [1, ty, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+				} else if (name === 'matrix' && args.length === 6) {
+					const v = args.map((x) => parseNum(x, 0));
+					next = [
+						v[0],
+						v[1],
+						0,
+						0,
+						v[2],
+						v[3],
+						0,
+						0,
+						0,
+						0,
+						1,
+						0,
+						v[4],
+						v[5],
+						0,
+						1,
+					];
+				} else if (name === 'matrix3d' && args.length === 16) {
+					next = args.map((x) => parseNum(x, 0));
+				} else {
+					// Unsupported transform function (e.g. rotate3d/perspective): serialize safe 2D matrix so matrix() callers do not throw.
+					continue;
+				}
+				m = mul4(m, next);
+				applied++;
+			}
+			if (applied === 0) return 'none';
+			const is3d =
+				Math.abs(m[2]) > 1e-9 ||
+				Math.abs(m[3]) > 1e-9 ||
+				Math.abs(m[6]) > 1e-9 ||
+				Math.abs(m[7]) > 1e-9 ||
+				Math.abs(m[8]) > 1e-9 ||
+				Math.abs(m[9]) > 1e-9 ||
+				Math.abs(m[10] - 1) > 1e-9 ||
+				Math.abs(m[11]) > 1e-9 ||
+				Math.abs(m[14]) > 1e-9 ||
+				Math.abs(m[15] - 1) > 1e-9;
+			if (is3d) {
+				return `matrix3d(${m.map(fmtNum).join(', ')})`;
+			}
+			return `matrix(${fmtNum(m[0])}, ${fmtNum(m[1])}, ${fmtNum(m[4])}, ${fmtNum(m[5])}, ${fmtNum(m[12])}, ${fmtNum(m[13])})`;
+		};
+
 		const resolveComputedProperty = (key: string, value: string): string => {
 			if (key === 'font-size') {
 				return formatComputedPx(ensureFontSizes().selfPx);
 			}
 			if (key === 'line-height') {
 				return computeLineHeight();
+			}
+			if (key === 'transform') {
+				return serializeComputedTransform(value);
 			}
 			if (COMPUTED_LENGTH_PROPERTIES.has(key)) {
 				const trimmed = value.trim();
