@@ -12845,52 +12845,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 			AssignmentTargetMaybeDefault::ObjectAssignmentTarget(obj_t) => {
-				for prop in &obj_t.properties {
-					match prop {
-						AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-							let name = p.binding.name.as_str();
-							let key_ptr = self.intern_string(name);
-							let l_val = ctx.cb.add_local(T_I64);
-							ctx.cb
-								.local_get(val_local)
-								.i32_const(key_ptr as i32)
-								.call(self.fn_obj_get)
-								.local_set(l_val);
-							if let Some(init) = &p.init {
-								ctx.cb
-									.local_get(l_val)
-									.i64_const(VAL_UNDEF)
-									.op(OP_I64_EQ)
-									.if_(T_VOID);
-								ctx.block_depth += 1;
-								self.emit_expr(init, ctx)?;
-								ctx.cb.local_set(l_val);
-								ctx.block_depth -= 1;
-								ctx.cb.end();
-							}
-							self.emit_store_var(name, l_val, ctx);
-						}
-						AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-							let l_val = ctx.cb.add_local(T_I64);
-							let key_name: String = match &p.name {
-								PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-								PropertyKey::StringLiteral(s) => {
-									s.value.as_str().unwrap_or_default().to_owned()
-								}
-								PropertyKey::NumericLiteral(n) => n.value.to_string(),
-								_ => String::new(),
-							};
-							let key_ptr = self.intern_string(&key_name);
-							ctx.cb
-								.local_get(val_local)
-								.i32_const(key_ptr as i32)
-								.call(self.fn_obj_get)
-								.local_set(l_val);
-							self.emit_assign_target_maybe_default(&p.binding, l_val, ctx)?;
-						}
-					}
-				}
-				Ok(())
+				self.emit_object_assign_target(obj_t, val_local, ctx)
 			}
 			_ => Ok(()),
 		}
@@ -12965,72 +12920,112 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(())
 			}
 			AssignmentTarget::ObjectAssignmentTarget(obj_t) => {
-				for prop in &obj_t.properties {
-					match prop {
-						AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-							let name = p.binding.name.as_str();
-							let key_ptr = self.intern_string(name);
-							let l_val = ctx.cb.add_local(T_I64);
-							ctx.cb
-								.local_get(val_local)
-								.i32_const(key_ptr as i32)
-								.call(self.fn_obj_get)
-								.local_set(l_val);
-							if let Some(init) = &p.init {
-								ctx.cb
-									.local_get(l_val)
-									.i64_const(VAL_UNDEF)
-									.op(OP_I64_EQ)
-									.if_(T_VOID);
-								ctx.block_depth += 1;
-								self.emit_expr(init, ctx)?;
-								ctx.cb.local_set(l_val);
-								ctx.block_depth -= 1;
-								ctx.cb.end();
-							}
-							self.emit_store_var(name, l_val, ctx);
-						}
-						AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-							let l_val = ctx.cb.add_local(T_I64);
-							if p.computed {
-								if let Some(k) = p.name.as_expression() {
-									let l_key = ctx.cb.add_local(T_I32);
-									self.emit_expr_to_prop_key_ptr(k, ctx)?;
-									ctx.cb.local_set(l_key);
-									ctx.cb
-										.local_get(val_local)
-										.local_get(l_key)
-										.call(self.fn_obj_get)
-										.local_set(l_val);
-								} else {
-									ctx.cb.i64_const(VAL_UNDEF).local_set(l_val);
-								}
-							} else {
-								let key_name: String = match &p.name {
-									PropertyKey::StaticIdentifier(id) => {
-										id.name.as_str().to_owned()
-									}
-									PropertyKey::StringLiteral(s) => {
-										s.value.as_str().unwrap_or_default().to_owned()
-									}
-									PropertyKey::NumericLiteral(n) => n.value.to_string(),
-									_ => String::new(),
-								};
-								let key_ptr = self.intern_string(&key_name);
-								ctx.cb
-									.local_get(val_local)
-									.i32_const(key_ptr as i32)
-									.call(self.fn_obj_get)
-									.local_set(l_val);
-							}
-							self.emit_assign_target_maybe_default(&p.binding, l_val, ctx)?;
-						}
-					}
-				}
-				Ok(())
+				self.emit_object_assign_target(obj_t, val_local, ctx)
 			}
 			_ => Ok(()),
 		}
+	}
+
+	fn emit_object_assign_target(
+		&mut self,
+		obj_t: &'a ObjectAssignmentTarget<'a>,
+		val_local: u32,
+		ctx: &mut EmitCtx,
+	) -> Result<(), String> {
+		let track_rest = obj_t.rest.is_some();
+		let mut excluded_keys: Vec<Result<u32, u32>> = Vec::new();
+		for prop in &obj_t.properties {
+			match prop {
+				AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+					let name = p.binding.name.as_str();
+					let key_ptr = self.intern_string(name);
+					if track_rest {
+						excluded_keys.push(Ok(key_ptr));
+					}
+					let l_val = ctx.cb.add_local(T_I64);
+					ctx.cb
+						.local_get(val_local)
+						.i32_const(key_ptr as i32)
+						.call(self.fn_obj_get)
+						.local_set(l_val);
+					if let Some(init) = &p.init {
+						ctx.cb
+							.local_get(l_val)
+							.i64_const(VAL_UNDEF)
+							.op(OP_I64_EQ)
+							.if_(T_VOID);
+						ctx.block_depth += 1;
+						self.emit_expr(init, ctx)?;
+						ctx.cb.local_set(l_val);
+						ctx.block_depth -= 1;
+						ctx.cb.end();
+					}
+					self.emit_store_var(name, l_val, ctx);
+				}
+				AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+					let l_val = ctx.cb.add_local(T_I64);
+					if p.computed {
+						if let Some(k) = p.name.as_expression() {
+							let l_key = ctx.cb.add_local(T_I32);
+							self.emit_expr_to_prop_key_ptr(k, ctx)?;
+							ctx.cb.local_set(l_key);
+							if track_rest {
+								excluded_keys.push(Err(l_key));
+							}
+							ctx.cb
+								.local_get(val_local)
+								.local_get(l_key)
+								.call(self.fn_obj_get)
+								.local_set(l_val);
+						} else {
+							ctx.cb.i64_const(VAL_UNDEF).local_set(l_val);
+						}
+					} else {
+						let key_name: String = match &p.name {
+							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+							PropertyKey::StringLiteral(s) => {
+								s.value.as_str().unwrap_or_default().to_owned()
+							}
+							PropertyKey::NumericLiteral(n) => n.value.to_string(),
+							_ => String::new(),
+						};
+						let key_ptr = self.intern_string(&key_name);
+						if track_rest {
+							excluded_keys.push(Ok(key_ptr));
+						}
+						ctx.cb
+							.local_get(val_local)
+							.i32_const(key_ptr as i32)
+							.call(self.fn_obj_get)
+							.local_set(l_val);
+					}
+					self.emit_assign_target_maybe_default(&p.binding, l_val, ctx)?;
+				}
+			}
+		}
+		if let Some(rest) = &obj_t.rest {
+			let l_rest = ctx.cb.add_local(T_I64);
+			ctx.cb
+				.i32_const(4)
+				.call(self.fn_new_obj)
+				.local_tee(l_rest)
+				.local_get(val_local)
+				.call(self.stdlib.fn_obj_assign_one);
+			for ex in excluded_keys {
+				ctx.cb.local_get(l_rest);
+				match ex {
+					Ok(key_ptr) => {
+						ctx.cb.i32_const(key_ptr as i32);
+					}
+					Err(l_key) => {
+						ctx.cb.local_get(l_key);
+					}
+				}
+				ctx.cb.call(self.fn_obj_delete).op(OP_DROP);
+			}
+			self.emit_assign_target_from_local(&rest.target, l_rest, ctx)?;
+		}
+		Ok(())
 	}
 
 	fn emit_var_decl(&mut self, decl: &'a VariableDeclaration<'a>, ctx: &mut EmitCtx) -> Result<(), String> {
@@ -15877,72 +15872,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.local_get(l_rhs);
 						Ok(ExprRepr::BoxedI64)
 					}
-					AssignmentTarget::ObjectAssignmentTarget(obj_t) => {
+					AssignmentTarget::ObjectAssignmentTarget(_) => {
 						let l_rhs = ctx.cb.add_local(T_I64);
 						self.emit_expr(&assign.right, ctx)?;
 						ctx.cb.local_set(l_rhs);
-						for prop in &obj_t.properties {
-							match prop {
-								AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-									let name = p.binding.name.as_str();
-									let key_ptr = self.intern_string(name);
-									let l_val = ctx.cb.add_local(T_I64);
-									ctx.cb
-										.local_get(l_rhs)
-										.i32_const(key_ptr as i32)
-										.call(self.fn_obj_get)
-										.local_set(l_val);
-									if let Some(init) = &p.init {
-										ctx.cb
-											.local_get(l_val)
-											.i64_const(VAL_UNDEF)
-											.op(OP_I64_EQ)
-											.if_(T_VOID);
-										ctx.block_depth += 1;
-										self.emit_expr(init, ctx)?;
-										ctx.cb.local_set(l_val);
-										ctx.block_depth -= 1;
-										ctx.cb.end();
-									}
-									self.emit_store_var(name, l_val, ctx);
-								}
-								AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-									let l_val = ctx.cb.add_local(T_I64);
-									if p.computed {
-										if let Some(k) = p.name.as_expression() {
-											let l_key = ctx.cb.add_local(T_I32);
-											self.emit_expr_to_prop_key_ptr(k, ctx)?;
-											ctx.cb.local_set(l_key);
-											ctx.cb
-												.local_get(l_rhs)
-												.local_get(l_key)
-												.call(self.fn_obj_get)
-												.local_set(l_val);
-										} else {
-											ctx.cb.i64_const(VAL_UNDEF).local_set(l_val);
-										}
-									} else {
-										let key_name: String = match &p.name {
-											PropertyKey::StaticIdentifier(id) => {
-												id.name.as_str().to_owned()
-											}
-											PropertyKey::StringLiteral(s) => {
-												s.value.as_str().unwrap_or_default().to_owned()
-											}
-											PropertyKey::NumericLiteral(n) => n.value.to_string(),
-											_ => String::new(),
-										};
-										let key_ptr = self.intern_string(&key_name);
-										ctx.cb
-											.local_get(l_rhs)
-											.i32_const(key_ptr as i32)
-											.call(self.fn_obj_get)
-											.local_set(l_val);
-									}
-									self.emit_assign_target_maybe_default(&p.binding, l_val, ctx)?;
-								}
-							}
-						}
+						self.emit_assign_target_from_local(&assign.left, l_rhs, ctx)?;
 						ctx.cb.local_get(l_rhs);
 						Ok(ExprRepr::BoxedI64)
 					}
