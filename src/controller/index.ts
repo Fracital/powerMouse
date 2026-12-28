@@ -8923,7 +8923,9 @@ export class StompController extends EventTarget {
 									try {
 										const u = new URL(nextUrl);
 										pagePath = u.pathname + u.search;
-									} catch {}
+									} catch {
+										// Invalid URL leaves pagePath empty for :matches-path().
+									}
 									(
 										shadowRef as {
 											setCosmeticProcedural?: (
