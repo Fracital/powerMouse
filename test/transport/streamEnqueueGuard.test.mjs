@@ -78,6 +78,7 @@ test('wispWebTransport.wispSocketPipe ignores onmessage after read.cancel() befo
 		onerror = null;
 		closed = false;
 		constructor() {
+			// eslint-disable-next-line @typescript-eslint/no-this-alias -- capture constructed mock socket for test assertions
 			activeSocket = this;
 			queueMicrotask(() => {
 				this.onmessage?.({ data: new Uint8Array([0x03, 0, 0, 0, 0]).buffer });
