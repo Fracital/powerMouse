@@ -137,12 +137,23 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 					start: (controller) => {
 						push = controller;
 					},
+					cancel: () => {
+						readEnded = true;
+						maybeClosePort();
+					},
 				});
 				port.onmessage = ({ data }: MessageEvent<ArrayBuffer | string>) => {
 					if (readEnded) return;
 					if (data instanceof ArrayBuffer) {
 						lastRead = performance.now();
-						push.enqueue(new Uint8Array(data));
+						const chunk = new Uint8Array(data);
+						try {
+							push.enqueue(chunk);
+						} catch (error) {
+							if (!(error instanceof TypeError)) throw error;
+							readEnded = true;
+							maybeClosePort();
+						}
 					} else if (data === END) {
 						readEnded = true;
 						try {

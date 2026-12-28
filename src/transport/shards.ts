@@ -297,6 +297,7 @@ export function rawOverPort(
 		post({ type: 'data', chunks }, chunks),
 	);
 	let reading!: ReadableStreamDefaultController<Uint8Array>;
+	let readClosed = false;
 	const finish = () => {
 		if (ended) return;
 		ended = true;
@@ -314,14 +315,24 @@ export function rawOverPort(
 			reading = controller;
 		},
 		cancel(why) {
+			readClosed = true;
 			post({ type: 'cancel', reason: String(why) });
 		},
 	});
 	port.onmessage = ({ data }: MessageEvent<RawFromShard>) => {
 		if (data.type === 'data') {
+			if (readClosed) return;
 			const { chunks } = data;
-			for (let i = 0; i < chunks.length; i++)
-				reading.enqueue(new Uint8Array(chunks[i]));
+			for (let i = 0; i < chunks.length; i++) {
+				const chunk = new Uint8Array(chunks[i]);
+				try {
+					reading.enqueue(chunk);
+				} catch (error) {
+					if (!(error instanceof TypeError)) throw error;
+					readClosed = true;
+					break;
+				}
+			}
 		} else if (data.type === 'sent') {
 			const waiting = sending.get(data.id);
 			if (waiting) {
@@ -332,17 +343,23 @@ export function rawOverPort(
 		} else if (data.type === 'end') {
 			reason = data.closeReason;
 			finish();
-			try {
-				reading.close();
-			} catch {
-				// cancelled
+			if (!readClosed) {
+				readClosed = true;
+				try {
+					reading.close();
+				} catch {
+					// cancelled
+				}
 			}
 		} else if (data.type === 'error') {
 			finish();
-			try {
-				reading.error(new Error(data.error));
-			} catch {
-				// cancelled
+			if (!readClosed) {
+				readClosed = true;
+				try {
+					reading.error(new Error(data.error));
+				} catch {
+					// cancelled
+				}
 			}
 		}
 	};

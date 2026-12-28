@@ -1110,6 +1110,7 @@ export default class Http3Transport implements ProxyTransport {
 		// read, a write, a transform and their promises: a QUIC response is
 		// about 800 datagrams a MB
 		const source = channel.read.getReader();
+		let watchClosed = false;
 		const watch = {
 			readable: new ReadableStream<Uint8Array>(
 				{
@@ -1119,12 +1120,25 @@ export default class Http3Transport implements ProxyTransport {
 							next = await source.read();
 						} catch (error) {
 							readEnded();
-							controller.error(error);
+							if (!watchClosed) {
+								watchClosed = true;
+								try {
+									controller.error(error);
+								} catch (err) {
+									if (!(err instanceof TypeError)) throw err;
+								}
+							}
 							return;
 						}
+						if (watchClosed) return;
 						if (next.done) {
 							readEnded();
-							controller.close();
+							watchClosed = true;
+							try {
+								controller.close();
+							} catch (err) {
+								if (!(err instanceof TypeError)) throw err;
+							}
 							return;
 						}
 						if (!received) {
@@ -1132,9 +1146,17 @@ export default class Http3Transport implements ProxyTransport {
 							this.#carried(relay);
 						}
 						heard();
-						controller.enqueue(next.value);
+						try {
+							controller.enqueue(next.value);
+						} catch (err) {
+							if (!(err instanceof TypeError)) throw err;
+							watchClosed = true;
+						}
 					},
-					cancel: (reason) => source.cancel(reason),
+					cancel: (reason) => {
+						watchClosed = true;
+						return source.cancel(reason);
+					},
 				},
 				// one datagram read ahead, as the pipe read: the channel's end
 				// and its first datagram are seen while stomp-h3 is not reading

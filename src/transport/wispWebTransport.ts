@@ -1392,8 +1392,14 @@ function pipeOf(
 			// SharedWorker sessions do not grow laneOf unboundedly.
 			laneOf.delete(id);
 		}
+		try {
+			reading.enqueue(packet.buffer);
+		} catch (error) {
+			if (!(error instanceof TypeError)) throw error;
+			end();
+			return;
+		}
 		stats.received++;
-		reading.enqueue(packet.buffer);
 		got();
 	};
 
@@ -1586,6 +1592,7 @@ function socketCarrier(
 		}
 		socket.binaryType = 'arraybuffer';
 		let reading: ReadableStreamDefaultController<ArrayBuffer>;
+		let readClosed = false;
 		let spoke = false;
 		let ended = false;
 		let endedBy: () => void;
@@ -1621,12 +1628,20 @@ function socketCarrier(
 				reading = controller;
 			},
 			cancel() {
+				readClosed = true;
 				close();
 			},
 		});
 		socket.onmessage = (event) => {
-			if (ended || !(event.data instanceof ArrayBuffer)) return;
-			reading.enqueue(event.data);
+			if (ended || readClosed || !(event.data instanceof ArrayBuffer)) return;
+			try {
+				reading.enqueue(event.data);
+			} catch (error) {
+				if (!(error instanceof TypeError)) throw error;
+				readClosed = true;
+				close();
+				return;
+			}
 			if (spoke) return;
 			spoke = true;
 			clearTimeout(timer);
