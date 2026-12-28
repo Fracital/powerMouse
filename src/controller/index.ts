@@ -1289,6 +1289,11 @@ export const REGISTER_WAIT_MS = 30000;
 const earlyFetches = new Map<string, Promise<Response>>();
 /** the transport worker scripts register() started, and whether one failed to */
 const earlyWorkers = new Map<string, { worker: Worker; failed: boolean }>();
+/** the rewrite worker scripts register() pre-started, keyed by script URL */
+const earlyRewriteWorkers = new Map<
+	string,
+	{ worker: Worker; failed: boolean }[]
+>();
 const EARLY_KEEP_MS = 30000;
 /** `url` fetched, or the early fetch of it register() made */
 function bootFetch(url: URL): Promise<Response> {
@@ -1309,6 +1314,24 @@ function bootWorker(url: URL): Worker | undefined {
 	earlyWorkers.delete(url.href);
 	if (!early.failed) return early.worker;
 	early.worker.terminate();
+}
+/**
+ * Claim up to `want` healthy pre-started rewrite workers for `url`, and
+ * immediately terminate any failed or surplus workers.
+ */
+function bootRewriteWorkers(url: URL, want: number): Worker[] {
+	const entries = earlyRewriteWorkers.get(url.href);
+	if (!entries) return [];
+	earlyRewriteWorkers.delete(url.href);
+	const out: Worker[] = [];
+	for (const entry of entries) {
+		if (!entry.failed && out.length < want) {
+			out.push(entry.worker);
+		} else {
+			entry.worker.terminate();
+		}
+	}
+	return out;
 }
 /** begin what a controller's start in `scope` waits for (see earlyFetches) */
 function bootEarly(scope: URL, assets: Assets | undefined, profile = '') {
@@ -1344,12 +1367,45 @@ function bootEarly(scope: URL, assets: Assets | undefined, profile = '') {
 	} catch (error) {
 		// the start makes its own, and says why it cannot
 	}
+	const rewriteUrl = new URL(assetFile(assets, 'rewriteWorker'), scope).href;
+	const rewriteCount = capRewriteWorkers(defaultRewriteWorkers());
+	const preRewrite: { worker: Worker; failed: boolean }[] = [];
+	if (rewriteCount > 0) {
+		for (let i = 0; i < rewriteCount; i++) {
+			try {
+				const started = { worker: new Worker(rewriteUrl), failed: false };
+				started.worker.addEventListener('error', () => (started.failed = true));
+				preRewrite.push(started);
+			} catch {
+				// controller constructor will spawn its own and warn
+				break;
+			}
+		}
+		if (preRewrite.length) {
+			const existing = earlyRewriteWorkers.get(rewriteUrl);
+			if (existing) existing.push(...preRewrite);
+			else earlyRewriteWorkers.set(rewriteUrl, [...preRewrite]);
+		}
+	}
 	setTimeout(() => {
 		for (const [url, early] of fetches)
 			if (earlyFetches.get(url) === early) earlyFetches.delete(url);
 		if (worker && earlyWorkers.get(url) === worker) {
 			earlyWorkers.delete(url);
 			worker.worker.terminate();
+		}
+		if (preRewrite.length) {
+			const entries = earlyRewriteWorkers.get(rewriteUrl);
+			if (entries) {
+				const preSet = new Set(preRewrite);
+				const remaining = entries.filter((entry) => {
+					if (!preSet.has(entry)) return true;
+					entry.worker.terminate();
+					return false;
+				});
+				if (remaining.length) earlyRewriteWorkers.set(rewriteUrl, remaining);
+				else earlyRewriteWorkers.delete(rewriteUrl);
+			}
 		}
 	}, EARLY_KEEP_MS);
 }
@@ -2454,11 +2510,20 @@ export class StompController extends EventTarget {
 			return;
 		}
 
+		const rewriteUrl = new URL(
+			assetFile(this.config.assets, 'rewriteWorker'),
+			this.directory,
+		);
+		const earlyRewrite = bootRewriteWorkers(
+			rewriteUrl,
+			init.agent ? 0 : rewriteWorkers,
+		);
 		if (init.agent) this.#rewriteWorkers = init.agent.pool;
 		else if (rewriteWorkers > 0)
 			this.#rewriteWorkers = new RewriteWorkers(
-				new URL(assetFile(this.config.assets, 'rewriteWorker'), this.directory),
+				rewriteUrl,
 				rewriteWorkers,
+				earlyRewrite,
 			);
 		// the rewriter is the wasm core, always: the controller compiles it
 		// once and hands it to the rewrite workers (compiled) and the service

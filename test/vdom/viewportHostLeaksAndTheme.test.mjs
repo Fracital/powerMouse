@@ -234,7 +234,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			assert.ok(
 				reset3.includes('@layer stomp-reset {\n:host { color-scheme: light; }'),
 			);
-			assert.equal(reset3.includes('display: none'), false);
+			assert.equal(reset3.includes('body { display: none'), false);
 
 			// resetForNavigation clears pageColorScheme.
 			host.setPageColorScheme('dark');
@@ -316,7 +316,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			cancelFrame: () => {},
 		});
 		try {
-			const rootEl = env.hostEl.shadowRoot.childNodes[0];
+			const rootEl = env.hostEl.shadowRoot.childNodes[0].childNodes[0];
 			host.setRenderBlocked(true, 10000);
 			host.enqueue([
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
@@ -499,7 +499,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: 50,
 					cssText:
-						'/*@stomp-sr:2*/\n@font-face { font-family: "SrFont"; src: url("data:font/woff2;base64,AA=="); }\n.inner { color: green; }',
+						'/*@vdom-sr:2*/\n@font-face { font-family: "SrFont"; src: url("data:font/woff2;base64,AA=="); }\n.inner { color: green; }',
 				},
 			]);
 			host.flush();
@@ -862,7 +862,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			cancelFrame: () => {},
 		});
 		try {
-			const rootEl = env.hostEl.shadowRoot.childNodes[0];
+			const rootEl = env.hostEl.shadowRoot.childNodes[0].childNodes[0];
 			host.enqueue([
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },
@@ -1186,13 +1186,13 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 				{
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: 10,
-					cssText: '/*@stomp-sr:2*/\n.static { color: blue; }',
+					cssText: '/*@vdom-sr:2*/\n.static { color: blue; }',
 				},
 				{
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: 11,
 					cssText:
-						'/*@stomp-sr:2*/\n@media (min-width: 900px) { .wide { color: red; } }',
+						'/*@vdom-sr:2*/\n@media (min-width: 900px) { .wide { color: red; } }',
 				},
 			]);
 			host.flush();

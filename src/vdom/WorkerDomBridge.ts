@@ -9731,7 +9731,14 @@ export function installWorkerDomGlobals(
 		}
 		return undefined;
 	};
-	if (typeof Proxy === 'function') {
+	const nodeProc = (
+		globalThis as { process?: { versions?: { node?: string } } }
+	).process;
+	const isNodeRuntime =
+		typeof nodeProc === 'object' &&
+		nodeProc !== null &&
+		typeof nodeProc.versions?.node === 'string';
+	if (typeof Proxy === 'function' && !isNodeRuntime) {
 		Object.setPrototypeOf(
 			BridgeWindow.prototype,
 			new Proxy(windowPropertiesBase, {
@@ -9767,6 +9774,10 @@ export function installWorkerDomGlobals(
 				},
 			}),
 		);
+	} else {
+		// V8 node:vm zeroes context intrinsics (JSON, Object, Array) when a
+		// contextified sandbox inherits from a Proxy prototype.
+		Object.setPrototypeOf(BridgeWindow.prototype, windowPropertiesBase);
 	}
 
 	class BridgeHTMLDocument extends VirtualDocument {

@@ -36,14 +36,18 @@ export default class RewriteWorkers {
 	#workers: Worker[] = [];
 	/** the wasm modules each worker said it holds (src/wasm/thread.ts) */
 	#held = new Map<Worker, string[]>();
-	constructor(url: URL, size: number) {
+	constructor(url: URL, size: number, prestarted: Worker[] = []) {
 		for (let i = 0; i < size; i++) {
 			let worker: Worker;
-			try {
-				worker = new Worker(url);
-			} catch (error) {
-				console.warn('Stomp: a rewrite worker could not start', error);
-				break;
+			if (i < prestarted.length) {
+				worker = prestarted[i];
+			} else {
+				try {
+					worker = new Worker(url);
+				} catch (error) {
+					console.warn('Stomp: a rewrite worker could not start', error);
+					break;
+				}
 			}
 			worker.onerror = () => this.#dropWorker(worker);
 			worker.onmessageerror = () => this.#dropWorker(worker);
@@ -53,6 +57,9 @@ export default class RewriteWorkers {
 					this.#held.set(worker, held);
 			};
 			this.#workers.push(worker);
+		}
+		for (let i = size; i < prestarted.length; i++) {
+			prestarted[i].terminate();
 		}
 	}
 	#dropWorker(worker: Worker) {

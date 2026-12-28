@@ -353,7 +353,7 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		);
 		assert.ok(
 			reset.includes(
-				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
+				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }',
 			),
 		);
 		assert.ok(
@@ -383,7 +383,7 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 				op: MUTATION_OP.SET_SHEET,
 				sheetId: 1,
 				cssText:
-					'/*@stomp-base:https://r.bing.com/rp/main.css*/' +
+					'/*@vdom-base:https://r.bing.com/rp/main.css*/' +
 					'@font-face { font-family: "BingIcons"; src: url("./icons.woff2") format("woff2"); }' +
 					'.bg { background: url("../img/hero.jpg"); font-family: "BingIcons"; }',
 			},
@@ -540,7 +540,7 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 			assert.equal(call.tag, expected);
 		}
 
-		const rootEl = env.shadowRoot.children[0];
+		const rootEl = env.shadowRoot.children[0].children[0];
 		const svgEl = rootEl.children[0];
 		const useEl = svgEl.children[svgEl.children.length - 2];
 		const imgEl = svgEl.children[svgEl.children.length - 1];
@@ -623,7 +623,7 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 		]);
 		host.flush();
 
-		const rootEl = env.shadowRoot.children[0];
+		const rootEl = env.shadowRoot.children[0].children[0];
 		const formEl = rootEl.children[0];
 		const submitBtnEl = formEl.children[0];
 		const submitSpanEl = submitBtnEl.children[0];
