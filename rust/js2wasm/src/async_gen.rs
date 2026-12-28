@@ -504,8 +504,17 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 	}
 
 	fn lower_stmts(&mut self, stmts: &'a [Statement<'a>]) {
+		if !self.active_renames.is_empty() {
+			for stmt in stmts {
+				if matches!(stmt, Statement::FunctionDeclaration(_)) {
+					self.push_op(StateOp::SyncStmt(stmt));
+				}
+			}
+		}
 		for stmt in stmts {
-			self.lower_stmt(stmt);
+			if !matches!(stmt, Statement::FunctionDeclaration(_)) {
+				self.lower_stmt(stmt);
+			}
 		}
 	}
 

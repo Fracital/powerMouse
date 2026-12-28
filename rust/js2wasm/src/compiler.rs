@@ -1656,6 +1656,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						out.push(id.name.as_str().to_owned());
 					}
 				}
+				Statement::FunctionDeclaration(func) => {
+					if let Some(id) = &func.id {
+						out.push(id.name.as_str().to_owned());
+					}
+				}
 				_ => {}
 			}
 		}
@@ -1775,13 +1780,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn collect_stmts(&mut self, stmts: &'a [Statement<'a>], plan_idx: usize) {
-		for stmt in stmts {
-			if let Statement::FunctionDeclaration(func) = stmt
-				&& let Some(id) = &func.id
-			{
-				self.ensure_slot(plan_idx, id.name.as_str());
-			}
-		}
 		for name in Self::collect_direct_lex_names(stmts) {
 			if self.resolve_lex_only(self.cur_collect_lex, &name).is_none()
 				&& !self
@@ -1899,8 +1897,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				self.fn_span_to_plan
 					.insert((func.span.start, func.span.end), child);
 				if fn_name != "<anonymous>" {
-					self.ensure_slot(plan_idx, fn_name);
-					if self.cur_collect_lex.is_none() {
+					let in_lex = self
+						.resolve_lex_only(self.cur_collect_lex, fn_name)
+						.is_some();
+					let is_coro_renamed = self
+						.cur_coro_renames
+						.iter()
+						.any(|(p, orig, _)| *p == plan_idx && orig == fn_name);
+					if !in_lex && !is_coro_renamed {
+						self.ensure_slot(plan_idx, fn_name);
+					}
+					if self.cur_collect_lex.is_none() && !is_coro_renamed {
 						let table_idx = self.plans[child].table_idx;
 						self.plans[plan_idx]
 							.hoisted_fns
@@ -1939,9 +1946,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let direct_lex = Self::collect_direct_lex_names(&block.body);
 					let in_loop_with_closure =
 						self.cur_collect_lex.is_some() && block.body.iter().any(Self::stmt_has_closure);
+					let strict_fn_names: Vec<&str> = if self.plans[plan_idx].is_strict {
+						block
+							.body
+							.iter()
+							.filter_map(|s| match s {
+								Statement::FunctionDeclaration(f) => {
+									f.id.as_ref().map(|id| id.name.as_str())
+								}
+								_ => None,
+							})
+							.collect()
+					} else {
+						Vec::new()
+					};
 					let mut shadow_names = Vec::new();
 					for name in direct_lex {
-						if in_loop_with_closure || self.name_exists_in_outer_scope(plan_idx, &name) {
+						if in_loop_with_closure
+							|| strict_fn_names.contains(&name.as_str())
+							|| self.name_exists_in_outer_scope(plan_idx, &name)
+						{
 							if !shadow_names.contains(&name) {
 								shadow_names.push(name);
 							}
@@ -2086,9 +2110,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let prev_try_lex = self.cur_collect_lex;
 				if !is_async_or_gen {
 					let try_lex = Self::collect_direct_lex_names(&tr.block.body);
+					let strict_fn_names: Vec<&str> = if self.plans[plan_idx].is_strict {
+						tr.block
+							.body
+							.iter()
+							.filter_map(|s| match s {
+								Statement::FunctionDeclaration(f) => {
+									f.id.as_ref().map(|id| id.name.as_str())
+								}
+								_ => None,
+							})
+							.collect()
+					} else {
+						Vec::new()
+					};
 					let mut try_shadows = Vec::new();
 					for name in try_lex {
-						if self.name_exists_in_outer_scope(plan_idx, &name)
+						if (strict_fn_names.contains(&name.as_str())
+							|| self.name_exists_in_outer_scope(plan_idx, &name))
 							&& !try_shadows.contains(&name)
 						{
 							try_shadows.push(name);
@@ -13196,12 +13235,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let Some(&child_idx) = self.fn_span_to_plan.get(&(func.span.start, func.span.end)) else {
 			return;
 		};
-		if self.plans[child_idx].parent_lex.is_none() {
-			return;
-		}
 		let Some(id) = &func.id else {
 			return;
 		};
+		let is_coro_renamed = ctx
+			.coro_renames
+			.iter()
+			.any(|(orig, _)| orig == id.name.as_str());
+		if self.plans[child_idx].parent_lex.is_none() && !is_coro_renamed {
+			return;
+		}
 		let table_idx = self.plans[child_idx].table_idx;
 		let fn_js_len = self.plans[child_idx].js_length;
 		ctx.cb
@@ -13220,7 +13263,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn emit_block_hoisted_fns(&mut self, stmts: &'a [Statement<'a>], ctx: &mut EmitCtx) {
-		if ctx.cur_lex_scope.is_none() {
+		if ctx.cur_lex_scope.is_none() && ctx.coro_renames.is_empty() {
 			return;
 		}
 		for s in stmts {
