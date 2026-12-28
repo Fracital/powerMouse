@@ -8400,6 +8400,9 @@ export class VirtualDocument extends VirtualNode {
 			if (!node.isConnected) {
 				node._needsHostRecreate = true;
 				node._hostChildSynced = false;
+				// Release replaced/removed subtrees from the strong fallback map once
+				// flushed so repeated innerHTML updates do not pin old SVG trees forever.
+				this.detachedStrongFallback.delete(node.nodeId);
 			}
 		}
 		this.pendingRemovedFromHost.clear();
@@ -8495,10 +8498,9 @@ export class VirtualDocument extends VirtualNode {
 			// runs in tree order (matching HTML Custom Elements spec & Lit context).
 			connectQueue.push(node);
 		}
-		const initialChildren =
-			node._childNodes.length > 0 ? node._childNodes.slice() : null;
-		if (initialChildren) {
-			for (const child of initialChildren) {
+		if (node._childNodes.length > 0) {
+			for (let i = 0; i < node._childNodes.length; i++) {
+				const child = node._childNodes[i]!;
 				const childNeedsAppend =
 					recreate || child._needsHostRecreate || !child._hostChildSynced;
 				this._connectSubtreeNodes(child, connectQueue);

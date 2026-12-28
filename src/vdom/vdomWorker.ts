@@ -12859,7 +12859,9 @@ export class VdomWorkerRuntime {
 			this.deferredMutationCmd = null;
 			if (this.mutationRing.push(prev)) {
 				this.pendingMutationCount++;
-				if (!this.isParsingHtml && !this.flushScheduled) {
+				if (this.pendingMutationCount >= 4096) {
+					this.flushMutations();
+				} else if (!this.isParsingHtml && !this.flushScheduled) {
 					this.scheduleMutationFlush();
 				}
 			}
@@ -12874,9 +12876,10 @@ export class VdomWorkerRuntime {
 		if (this.mutationRing.push(cmd)) {
 			this.pendingMutationCount++;
 			if (
-				cmd.op === MUTATION_OP.SET_SHEET &&
-				typeof cmd.cssText === 'string' &&
-				cmd.cssText.length >= 131_072
+				(cmd.op === MUTATION_OP.SET_SHEET &&
+					typeof cmd.cssText === 'string' &&
+					cmd.cssText.length >= 131_072) ||
+				this.pendingMutationCount >= 4096
 			) {
 				this.flushMutations();
 				return;
