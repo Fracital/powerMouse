@@ -10628,6 +10628,7 @@ export class VdomWorkerRuntime {
 		// hydrate before later deferred page/manifest chunks have registered.
 		const codes = await Promise.all(queue.map((entry) => entry.codePromise));
 		let workSinceYieldMs = 0;
+		let workSinceMacroYieldMs = 0;
 		for (let i = 0; i < queue.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
@@ -10652,6 +10653,7 @@ export class VdomWorkerRuntime {
 				const runStartMs = Date.now();
 				this.runScriptElement(entry.el, code, entry.url);
 				workSinceYieldMs += Date.now() - runStartMs;
+				workSinceMacroYieldMs += Date.now() - runStartMs;
 				entry.el.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
@@ -10661,7 +10663,16 @@ export class VdomWorkerRuntime {
 			// Yield a microtask after 50ms of deferred script work so resolved
 			// async continuations and mutation flushes drain without yielding
 			// behind guest setTimeout(0) loops that can starve deferred scripts.
-			if (workSinceYieldMs >= 50 && i + 1 < queue.length) {
+			if (workSinceMacroYieldMs >= 400 && i + 1 < queue.length) {
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, 0);
+				});
+				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					return;
+				}
+				workSinceYieldMs = 0;
+				workSinceMacroYieldMs = 0;
+			} else if (workSinceYieldMs >= 50 && i + 1 < queue.length) {
 				await Promise.resolve();
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
@@ -11044,6 +11055,7 @@ export class VdomWorkerRuntime {
 		}
 
 		let workSinceYieldMs = 0;
+		let workSinceMacroYieldMs = 0;
 		for (let i = startIndex; i < scripts.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
@@ -11109,6 +11121,7 @@ export class VdomWorkerRuntime {
 				const runStartMs = Date.now();
 				this.runScriptElement(scriptEl, code, resolvedUrl);
 				workSinceYieldMs += Date.now() - runStartMs;
+				workSinceMacroYieldMs += Date.now() - runStartMs;
 				this.releaseConsumedPreload(resolvedUrl, 'script');
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
@@ -11121,6 +11134,22 @@ export class VdomWorkerRuntime {
 				// starve parser-blocking scripts for many seconds) while
 				// preserving strict sequential blocking-script order.
 				if (
+					workSinceMacroYieldMs >= 400 &&
+					(i + 1 < scripts.length || deferredQueue.length > 0)
+				) {
+					await new Promise<void>((resolve) => {
+						setTimeout(resolve, 0);
+					});
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					workSinceYieldMs = 0;
+					workSinceMacroYieldMs = 0;
+				} else if (
 					workSinceYieldMs >= 50 &&
 					(i + 1 < scripts.length || deferredQueue.length > 0)
 				) {
@@ -11147,6 +11176,7 @@ export class VdomWorkerRuntime {
 					`${this.url}#inline-script`,
 				);
 				workSinceYieldMs += Date.now() - runStartMs;
+				workSinceMacroYieldMs += Date.now() - runStartMs;
 				this.scheduleMutationFlush();
 			}
 		}
