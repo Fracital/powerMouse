@@ -43,7 +43,7 @@ interface Member {
 
 /** how long the blocker's engine may take in a worker before the service worker compiles it itself */
 const ENGINE_BUILD_WAIT_MS = 60_000;
-const INLINE_FALLBACK_MAX_BYTES = 16 * 1024;
+const INLINE_FALLBACK_MAX_BYTES = 64 * 1024;
 const APART_SOURCE: ScriptSource = { apart: true };
 const HANDLER_SOURCE: ScriptSource = { apart: true, text: null };
 const ignore = () => {};

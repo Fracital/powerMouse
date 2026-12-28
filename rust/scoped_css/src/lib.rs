@@ -666,4 +666,34 @@ mod tests {
         assert!(!media::evaluate_media_query("(min-width: calc(80ch + 1px))", &narrow_env));
         assert!(media::evaluate_media_query("(min-width: calc(80ch + 1px))", &wide_env));
     }
+
+    #[test]
+    fn var_root_font_size_and_logical_viewport_units() {
+        // IMDb regression: `:root { --ipt-font-root-size: 100%; font-size: var(--ipt-font-root-size); }`
+        // must not emit `var(...)` into `--vdom-rem` (which resolves as 100% of container width/height).
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("var(--ipt-font-root-size)"),
+            None
+        );
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("calc(1 * var(--ipt-font-root-size))"),
+            None
+        );
+        assert_eq!(
+            rewrite::resolve_root_font_size_for_rem("100%"),
+            Some("16px".to_string())
+        );
+
+        let mut cfg = default_cfg();
+        cfg.scope_viewport_units = true;
+        let out = scope_css_core(
+            ":root { --ipt-font-root-size: 100%; font-size: var(--ipt-font-root-size); } .box { inline-size: 50vi; max-inline-size: 80dvi; block-size: 40vb; min-block-size: 20dvb; }",
+            cfg,
+        );
+        assert!(!out.css.contains("--vdom-rem:"), "got: {}", out.css);
+        assert!(out.css.contains("inline-size: 50cqi"), "got: {}", out.css);
+        assert!(out.css.contains("max-inline-size: 80cqi"), "got: {}", out.css);
+        assert!(out.css.contains("block-size: 40cqb"), "got: {}", out.css);
+        assert!(out.css.contains("min-block-size: 20cqb"), "got: {}", out.css);
+    }
 }

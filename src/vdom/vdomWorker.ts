@@ -9,8 +9,10 @@
 import { fnv1a64UrlHash } from '../edgeBundleHash';
 import type { StateHydratePayload } from '../edgeBundleWire';
 import {
+	hydratePersistentLowerCache,
 	initCompartmentLowererWasm,
 	isCompartmentLowererWasmReady,
+	lowerCompartmentScript,
 } from '../realm/compartmentLowerer';
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
@@ -10652,7 +10654,40 @@ export class VdomWorkerRuntime {
 		// before executing the queue in document order so a macrotask/MessageChannel
 		// scheduled by an early runtime chunk (e.g. Next.js/Turbopack) cannot
 		// hydrate before later deferred page/manifest chunks have registered.
-		const codes = await Promise.all(queue.map((entry) => entry.codePromise));
+		// Overlap compartment lowering with slower network fetches as each chunk lands.
+		await hydratePersistentLowerCache();
+		const codes = await Promise.all(
+			queue.map(async (entry) => {
+				const code = await entry.codePromise;
+				if (
+					code !== '__STOMP_LOAD_ERROR__' &&
+					entry.kind !== 'module' &&
+					!this.disposed &&
+					generation === this.loadGeneration &&
+					this.doc &&
+					code.length <= 4 * 1024 * 1024
+				) {
+					try {
+						const srcAttr = entry.el.getAttribute('src');
+						const docBaseUrl =
+							this.doc.baseURI && this.doc.baseURI !== 'about:blank'
+								? this.doc.baseURI
+								: this.url;
+						const scriptBaseUrl = srcAttr ? entry.url : docBaseUrl;
+						const classicCode = code.includes('import')
+							? rewriteClassicDynamicImports(
+									code,
+									`globalThis.__stompDynImport__(${JSON.stringify(scriptBaseUrl)})`,
+								)
+							: code;
+						lowerCompartmentScript(classicCode, { allowSloppy: true });
+					} catch {
+						// Ignore speculative lowering errors; execution path handles diagnostics.
+					}
+				}
+				return code;
+			}),
+		);
 		let workSinceYieldMs = 0;
 		let workSinceMacroYieldMs = 0;
 		for (let i = 0; i < queue.length; i++) {

@@ -1487,6 +1487,18 @@ fn map_viewport_unit(unit: &str) -> Option<&'static str> {
         || unit.eq_ignore_ascii_case("lvmax")
     {
         Some("cqmax")
+    } else if unit.eq_ignore_ascii_case("vi")
+        || unit.eq_ignore_ascii_case("svi")
+        || unit.eq_ignore_ascii_case("lvi")
+        || unit.eq_ignore_ascii_case("dvi")
+    {
+        Some("cqi")
+    } else if unit.eq_ignore_ascii_case("vb")
+        || unit.eq_ignore_ascii_case("svb")
+        || unit.eq_ignore_ascii_case("lvb")
+        || unit.eq_ignore_ascii_case("dvb")
+    {
+        Some("cqb")
     } else {
         None
     }
@@ -1498,7 +1510,7 @@ fn has_viewport_unit_hint(bytes: &[u8]) -> bool {
     while i + 1 < bytes.len() {
         if (bytes[i] | 32) == b'v' {
             let next = bytes[i + 1] | 32;
-            if next == b'w' || next == b'h' || next == b'm' {
+            if next == b'w' || next == b'h' || next == b'm' || next == b'i' || next == b'b' {
                 return true;
             }
         }

@@ -7970,9 +7970,9 @@ export function registerRewrites(
 	// only when the response may be kept at all (the HTTP cache's rules)
 	// a script is rewritten by one of the controller's rewrite workers when
 	// one is live and answers in time, here otherwise: the same output
-	// small scripts (<= 16 KB, matching RewritePool's inline threshold) take
-	// under a millisecond in WASM, so they skip waiting on cold-booting workers
-	const POOL_WAIT_MIN_BYTES = 16 * 1024;
+	// small scripts (<= 64 KB, matching RewritePool's inline threshold) take
+	// under a few milliseconds in WASM, so they skip waiting on cold-booting workers
+	const POOL_WAIT_MIN_BYTES = 64 * 1024;
 	const rewriteScript = async (
 		text: string,
 		url: StompURL,

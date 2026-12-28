@@ -1918,6 +1918,14 @@ const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
 		svmax: 'cqmax',
 		lvmin: 'cqmin',
 		lvmax: 'cqmax',
+		vi: 'cqi',
+		svi: 'cqi',
+		lvi: 'cqi',
+		dvi: 'cqi',
+		vb: 'cqb',
+		svb: 'cqb',
+		lvb: 'cqb',
+		dvb: 'cqb',
 	},
 );
 
