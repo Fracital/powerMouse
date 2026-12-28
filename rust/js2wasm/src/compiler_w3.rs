@@ -7079,29 +7079,38 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.box_tag_from_payload(TAG_HI_STR);
 			push_w(self, cb);
 		}
-		// CW_STR_FROM_CHAR_CODE (first-class String.fromCharCode / String.fromCodePoint)
+		// CW_STR_FROM_CHAR_CODE (first-class String.fromCharCode)
+		// Allocates one HEAP_TAG_STR buffer up front (max 3 UTF-8 bytes per code unit)
+		// and encodes all inline + overflow args in a single pass, avoiding O(N^2) concat.
 		{
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
-			let l_acc = cb.add_local(T_I32);
+			let l_out = cb.add_local(T_I32);
+			let l_pos = cb.add_local(T_I32);
+			let l_code = cb.add_local(T_I32);
 			let l_ovf = cb.add_local(T_I32);
 			let l_olen = cb.add_local(T_I32);
 			let l_oitems = cb.add_local(T_I32);
 			let l_oi = cb.add_local(T_I32);
-			cb.i32_const(self.str_empty as i32).local_set(l_acc);
-			for i in 0..MAX_CLOSURE_ARGS {
-				cb.local_get(1)
-					.i32_const((i + 1) as i32)
-					.op(OP_I32_GE_U)
-					.if_(T_VOID);
-				cb.local_get(l_acc)
-					.local_get((2 + i) as u32)
-					.call(self.fn_to_f64)
-					.call(self.fn_f64_to_i32)
-					.call(self.fn_str_from_char_code)
-					.call(self.fn_str_concat)
-					.local_set(l_acc);
-				cb.end();
-			}
+			let l_total = cb.add_local(T_I32);
+
+			// Fast path: 0 args -> ""
+			cb.local_get(1).i32_const(0).op(OP_I32_EQ).if_(T_VOID);
+			cb.i32_const(self.str_empty as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+
+			// Fast path: 1 arg -> static 0..=255 table / single-char helper
+			cb.local_get(1).i32_const(1).op(OP_I32_EQ).if_(T_VOID);
+			cb.local_get(2)
+				.call(self.fn_to_f64)
+				.call(self.fn_f64_to_i32)
+				.call(self.fn_str_from_char_code)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+
+			// Capture and clear HDR_OVERFLOW_ARGS before any fn_to_f64 call can re-enter.
 			cb.local_get(1)
 				.i32_const(MAX_CLOSURE_ARGS as i32)
 				.op(OP_I32_GT_U)
@@ -7111,11 +7120,112 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(HDR_OVERFLOW_ARGS).i32_const(0).i32_store(0);
 			cb.local_get(l_ovf).i32_load(4).local_set(l_olen);
 			cb.local_get(l_ovf).i32_load(12).local_set(l_oitems);
+			cb.end();
+			cb.i32_const(MAX_CLOSURE_ARGS as i32)
+				.local_get(l_olen)
+				.op(OP_I32_ADD)
+				.local_set(l_total);
+			cb.else_();
+			cb.local_get(1).local_set(l_total);
+			cb.end();
+
+			// Single allocation: 8-byte header + at most 3 UTF-8 bytes per UTF-16 code unit.
+			cb.local_get(l_total)
+				.i32_const(1)
+				.op(OP_I32_SHL)
+				.local_get(l_total)
+				.op(OP_I32_ADD)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.call(self.fn_alloc)
+				.local_tee(l_out);
+			cb.i32_const(HEAP_TAG_STR).i32_store(0);
+			cb.i32_const(0).local_set(l_pos);
+
+			let emit_encode_code = |cb: &mut CodeBuilder| {
+				cb.local_get(l_code).i32_const(0x80).op(OP_I32_LT_U).if_(T_VOID);
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.local_get(l_code)
+					.i32_store8(8);
+				cb.local_get(l_pos).i32_const(1).op(OP_I32_ADD).local_set(l_pos);
+				cb.else_();
+				cb.local_get(l_code).i32_const(0x800).op(OP_I32_LT_U).if_(T_VOID);
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.i32_const(0xc0)
+					.local_get(l_code)
+					.i32_const(6)
+					.op(OP_I32_SHR_U)
+					.op(OP_I32_OR)
+					.i32_store8(8);
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.i32_const(0x80)
+					.local_get(l_code)
+					.i32_const(0x3f)
+					.op(OP_I32_AND)
+					.op(OP_I32_OR)
+					.i32_store8(9);
+				cb.local_get(l_pos).i32_const(2).op(OP_I32_ADD).local_set(l_pos);
+				cb.else_();
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.i32_const(0xe0)
+					.local_get(l_code)
+					.i32_const(12)
+					.op(OP_I32_SHR_U)
+					.op(OP_I32_OR)
+					.i32_store8(8);
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.i32_const(0x80)
+					.local_get(l_code)
+					.i32_const(6)
+					.op(OP_I32_SHR_U)
+					.i32_const(0x3f)
+					.op(OP_I32_AND)
+					.op(OP_I32_OR)
+					.i32_store8(9);
+				cb.local_get(l_out)
+					.local_get(l_pos)
+					.op(OP_I32_ADD)
+					.i32_const(0x80)
+					.local_get(l_code)
+					.i32_const(0x3f)
+					.op(OP_I32_AND)
+					.op(OP_I32_OR)
+					.i32_store8(10);
+				cb.local_get(l_pos).i32_const(3).op(OP_I32_ADD).local_set(l_pos);
+				cb.end();
+				cb.end();
+			};
+
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const((i + 1) as i32)
+					.op(OP_I32_GE_U)
+					.if_(T_VOID);
+				cb.local_get((2 + i) as u32)
+					.call(self.fn_to_f64)
+					.call(self.fn_f64_to_i32)
+					.i32_const(0xffff)
+					.op(OP_I32_AND)
+					.local_set(l_code);
+				emit_encode_code(&mut cb);
+				cb.end();
+			}
+
+			cb.local_get(l_olen).i32_const(0).op(OP_I32_GT_U).if_(T_VOID);
 			cb.i32_const(0).local_set(l_oi);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_oi).local_get(l_olen).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(l_acc)
-				.local_get(l_oitems)
+			cb.local_get(l_oitems)
 				.local_get(l_oi)
 				.i32_const(3)
 				.op(OP_I32_SHL)
@@ -7123,15 +7233,17 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i64_load(0)
 				.call(self.fn_to_f64)
 				.call(self.fn_f64_to_i32)
-				.call(self.fn_str_from_char_code)
-				.call(self.fn_str_concat)
-				.local_set(l_acc);
+				.i32_const(0xffff)
+				.op(OP_I32_AND)
+				.local_set(l_code);
+			emit_encode_code(&mut cb);
 			cb.local_get(l_oi).i32_const(1).op(OP_I32_ADD).local_set(l_oi);
 			cb.br(0);
 			cb.end().end();
 			cb.end();
-			cb.end();
-			cb.local_get(l_acc).box_tag_from_payload(TAG_HI_STR);
+
+			cb.local_get(l_out).local_get(l_pos).i32_store(4);
+			cb.local_get(l_out).box_tag_from_payload(TAG_HI_STR);
 			push_w(self, cb);
 		}
 		// CW_STR_FROM_CODE_POINT (first-class String.fromCodePoint with astral > 0xFFFF support)
