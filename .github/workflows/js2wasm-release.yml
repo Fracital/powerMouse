@@ -72,7 +72,7 @@ jobs:
             platform_key: linux-arm64
             ext: ''
           - target: x86_64-apple-darwin
-            os: macos-15-intel
+            os: macos-15
             platform_key: darwin-x64
             ext: ''
           - target: aarch64-apple-darwin
@@ -101,7 +101,15 @@ jobs:
         env:
           VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          got="$("rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}" --version | tr -d '\r')"
+          bin="rust/js2wasm_cli/target/${{ matrix.target }}/release/js2wasm${{ matrix.ext }}"
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            if [ ! -f /Library/Apple/usr/share/rosetta/rosetta ]; then
+              softwareupdate --install-rosetta --agree-to-license
+            fi
+            got="$(arch -x86_64 "$bin" --version | tr -d '\r')"
+          else
+            got="$("$bin" --version | tr -d '\r')"
+          fi
           expected="v${VERSION}"
           if [ "$got" != "$expected" ]; then
             echo "::error::binary reported '$got', expected '$expected'"
