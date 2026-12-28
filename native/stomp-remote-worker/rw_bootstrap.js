@@ -632,7 +632,7 @@
 		// and `Date.prototype.getTime.call(d)` work without recursion.
 		const dp = Date.prototype;
 		const def0 = (name, fn) => {
-			if (typeof dp[name] !== 'function') dp[name] = fn;
+			if (!Object.prototype.hasOwnProperty.call(dp, name)) dp[name] = fn;
 		};
 		def0('getFullYear', function () {
 			return this.getFullYear();
