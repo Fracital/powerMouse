@@ -3012,8 +3012,11 @@
 							parsed.origin && parsed.origin !== 'null'
 								? `${this._protocol}//${this._host}`
 								: 'null';
-						this._searchParams = new URLSearchParams(this._search);
-						this._searchParams._url = this;
+						if (this._searchParams) {
+							this._searchParams._parseString(this._search);
+						} else {
+							this._searchParams = null;
+						}
 						return;
 					}
 				} catch {}
@@ -3133,8 +3136,11 @@
 			this._search = search;
 			this._hash = encodeUrlFragment(hash);
 			this._origin = isSpecial ? `${proto}//${this._host}` : 'null';
-			this._searchParams = new URLSearchParams(search);
-			this._searchParams._url = this;
+			if (this._searchParams) {
+				this._searchParams._parseString(this._search);
+			} else {
+				this._searchParams = null;
+			}
 		}
 		get protocol() {
 			return this._protocol;
@@ -3231,6 +3237,10 @@
 			return this._origin;
 		}
 		get searchParams() {
+			if (!this._searchParams) {
+				this._searchParams = new URLSearchParams(this._search);
+				this._searchParams._url = this;
+			}
 			return this._searchParams;
 		}
 		get pathname() {
@@ -3261,7 +3271,9 @@
 		set search(val) {
 			const s = String(val ?? '');
 			this._search = s ? (s.startsWith('?') ? s : `?${s}`) : '';
-			this.searchParams._parseString(this._search);
+			if (this._searchParams) {
+				this._searchParams._parseString(this._search);
+			}
 		}
 		get href() {
 			if (this.origin === 'null')
