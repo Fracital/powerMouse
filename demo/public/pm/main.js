@@ -368,13 +368,11 @@ let WORKER_MODE = (() => {
 	} catch {}
 	return CFG.renderMode === 'shadow';
 })();
-let REMOTE_MODE = (() => {
-	try {
-		return UI_STORAGE.getItem(REMOTE_MODE_KEY) === '1';
-	} catch {}
-	return false;
-})();
-const isRemoteEngine = () => REMOTE_MODE;
+let REMOTE_MODE = false;
+try {
+	UI_STORAGE.removeItem(REMOTE_MODE_KEY);
+} catch {}
+const isRemoteEngine = () => false;
 const isShadowEngine = () => WORKER_MODE || REMOTE_MODE;
 // Experimental server-side state resuming (PB_FLAG.SSR), separate from fast
 // /_pb network asset bundling. Stored via the same settings store as renderMode.
@@ -6451,8 +6449,17 @@ if (workerModeToggle) {
 	});
 }
 let remoteModeSwitching = false;
-async function switchRemoteMode(enable) {
-	const next = !!enable;
+async function switchRemoteMode() {
+	REMOTE_MODE = false;
+	try {
+		UI_STORAGE.removeItem(REMOTE_MODE_KEY);
+	} catch {}
+	if (remoteModeToggle) {
+		remoteModeToggle.checked = false;
+		remoteModeToggle.disabled = true;
+	}
+	return;
+	const next = false;
 	if (
 		remoteModeSwitching ||
 		workerModeSwitching ||
