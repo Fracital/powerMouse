@@ -6576,6 +6576,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I64_REINTERPRET_F64)
 				.op(OP_RETURN);
 			cb.end();
+			// Check optional expando properties object at offset 12 (e.g. sqlite-wasm `xArg.FuncPtrAdapter`).
+			let l_ms_exp = cb.add_local(T_I32);
+			let l_ms_val = cb.add_local(T_I64);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ms_exp);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ms_exp)
+				.box_tag_from_payload(TAG_HI_OBJ)
+				.local_get(p_key)
+				.call(self.fn_obj_get)
+				.local_tee(l_ms_val)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(l_ms_val).op(OP_RETURN);
+			cb.end();
+			cb.end();
 			cb.else_();
 			cb.local_get(l_htag)
 				.i32_const(HEAP_TAG_ITER)
@@ -7711,6 +7728,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.op(OP_DROP);
 			cb.end();
 			cb.local_get(l_pr_props).local_set(l_ptr);
+			cb.end();
+			// Map / Set: lazy expando HEAP_TAG_OBJ at unused offset 12 (zeroed by fn_map_new / fn_set_new).
+			let l_ms_tag = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(0).local_tee(l_ms_tag);
+			cb.i32_const(HEAP_TAG_MAP)
+				.op(OP_I32_EQ)
+				.local_get(l_ms_tag)
+				.i32_const(HEAP_TAG_SET)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			let l_ms_props = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(12).local_tee(l_ms_props);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ms_props);
+			cb.local_get(l_ptr).local_get(l_ms_props).i32_store(12);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_ms_props).local_set(l_ptr);
 			cb.end();
 			cb.local_get(l_ptr)
 				.i32_load(0)
