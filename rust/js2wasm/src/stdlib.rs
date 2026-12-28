@@ -425,6 +425,7 @@ pub(crate) struct StdlibIds {
 	pub(crate) fn_jp_parse_val: u32,
 	pub(crate) fn_jp_revive: u32,
 	pub(crate) fn_json_parse: u32,
+	pub(crate) fn_js_buf_push_str: u32,
 	pub(crate) fn_json_stringify_ex: u32,
 	pub(crate) fn_json_stringify_full: u32,
 	pub(crate) fn_re_exec: u32,
@@ -795,6 +796,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		alloc_fn!(fn_jp_parse_val);
 		alloc_fn!(fn_jp_revive);
 		alloc_fn!(fn_json_parse);
+		alloc_fn!(fn_js_buf_push_str);
 		alloc_fn!(fn_json_stringify_ex);
 		alloc_fn!(fn_json_stringify_full);
 		alloc_fn!(fn_re_exec);
@@ -7058,75 +7060,89 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}};
 		}
 
-		// 47. __json_quote_str(strPtr: i32) -> i32
+		// 47. __json_quote_str(buf: i32, strPtr: i32) -> ()
+		// Writes JSON-escaped quoted string directly into the growable byte buffer.
 		{
-			let t = self.add_type(&[T_I32], &[T_I32]);
-			let mut cb = CodeBuilder::new(1);
+			let t = self.add_type(&[T_I32, T_I32], &[]);
+			let mut cb = CodeBuilder::new(2);
 			let l_len = cb.add_local(T_I32);
-			let l_out = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
-			let l_start = cb.add_local(T_I32);
 			let l_c = cb.add_local(T_I32);
-			let l_esc = cb.add_local(T_I32);
-			let l_hex = cb.add_local(T_I32);
-			cb.local_get(0).i32_load(4).local_set(l_len);
-			cb.i32_const(self.stdlib.str_quote as i32).local_set(l_out);
+			cb.local_get(1).i32_load(4).local_set(l_len);
+			cb.local_get(0).i32_const(34).call(self.stdlib.fn_jp_buf_push);
 			cb.i32_const(0).local_set(l_i);
-			cb.i32_const(0).local_set(l_start);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-			cb.local_get(0)
+			cb.local_get(1)
 				.local_get(l_i)
 				.op(OP_I32_ADD)
 				.i32_load8_u(8)
 				.local_set(l_c);
-			cb.i32_const(0).local_set(l_esc);
 			cb.local_get(l_c).i32_const(34).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_quote as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0).i32_const(34).call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(92).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_bs as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(8).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_b as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b'b' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(12).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_f as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b'f' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(10).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_n as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b'n' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(13).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_r as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b'r' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(9).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_esc_t as i32).local_set(l_esc);
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b't' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.else_();
 			cb.local_get(l_c).i32_const(0x20).op(OP_I32_LT_U).if_(T_VOID);
-			cb.i32_const(14).call(self.fn_alloc).local_tee(l_hex);
-			cb.i32_const(HEAP_TAG_STR).i32_store(0);
-			cb.local_get(l_hex).i32_const(6).i32_store(4);
-			cb.local_get(l_hex).i32_const(92).i32_store8(8);
-			cb.local_get(l_hex).i32_const(b'u' as i32).i32_store8(9);
-			cb.local_get(l_hex).i32_const(48).i32_store8(10);
-			cb.local_get(l_hex).i32_const(48).i32_store8(11);
-			cb.local_get(l_hex)
+			cb.local_get(0).i32_const(92).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
+				.i32_const(b'u' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0).i32_const(48).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0).i32_const(48).call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
 				.i32_const(self.stdlib.str_hex_digits as i32)
 				.local_get(l_c)
 				.i32_const(4)
 				.op(OP_I32_SHR_U)
 				.op(OP_I32_ADD)
 				.i32_load8_u(8)
-				.i32_store8(12);
-			cb.local_get(l_hex)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
 				.i32_const(self.stdlib.str_hex_digits as i32)
 				.local_get(l_c)
 				.i32_const(0x0f)
 				.op(OP_I32_AND)
 				.op(OP_I32_ADD)
 				.i32_load8_u(8)
-				.i32_store8(13);
-			cb.local_get(l_hex).local_set(l_esc);
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.else_();
+			cb.local_get(0)
+				.local_get(l_c)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.end();
 			cb.end();
 			cb.end();
@@ -7134,72 +7150,35 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 			cb.end();
-			cb.end();
-
-			cb.local_get(l_esc).if_(T_VOID);
-			cb.local_get(l_i).local_get(l_start).op(OP_I32_GT_U).if_(T_VOID);
-			cb.local_get(l_out)
-				.local_get(0)
-				.i32_const(8)
-				.op(OP_I32_ADD)
-				.local_get(l_start)
-				.op(OP_I32_ADD)
-				.local_get(l_i)
-				.local_get(l_start)
-				.op(OP_I32_SUB)
-				.call(self.stdlib.fn_str_substr_raw)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.end();
-			cb.local_get(l_out)
-				.local_get(l_esc)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_start);
 			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-
-			cb.local_get(l_len).local_get(l_start).op(OP_I32_GT_U).if_(T_VOID);
-			cb.local_get(l_out)
-				.local_get(0)
-				.i32_const(8)
-				.op(OP_I32_ADD)
-				.local_get(l_start)
-				.op(OP_I32_ADD)
-				.local_get(l_len)
-				.local_get(l_start)
-				.op(OP_I32_SUB)
-				.call(self.stdlib.fn_str_substr_raw)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.end();
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_quote as i32)
-				.call(self.fn_str_concat);
+			cb.local_get(0).i32_const(34).call(self.stdlib.fn_jp_buf_push);
 			check_fn!(fn_json_quote_str, t, cb);
 		}
 
-		// 48. __json_stringify_rec(val: i64, depth: i32) -> i32
+		// 48. __json_stringify_rec(val: i64, depth: i32, buf: i32) -> ()
+		// Writes serialized JSON directly into the shared growable byte buffer (O(N)).
 		{
 			let str_err_circ = self.intern_string("Converting circular structure to JSON");
 			let seen_buf_addr = (self.intern_string(&"\0".repeat(136)) + 8) as i32;
-			let t = self.add_type(&[T_I64, T_I32], &[T_I32]);
-			let mut cb = CodeBuilder::new(2);
+			let t = self.add_type(&[T_I64, T_I32, T_I32], &[]);
+			let mut cb = CodeBuilder::new(3);
 			let l_tag = cb.add_local(T_I32);
 			let l_ptr = cb.add_local(T_I32);
 			let l_len = cb.add_local(T_I32);
 			let l_items = cb.add_local(T_I32);
-			let l_out = cb.add_local(T_I32);
 			let l_i = cb.add_local(T_I32);
 			let l_first = cb.add_local(T_I32);
-			let l_ep = cb.add_local(T_I32);
 			let l_ev = cb.add_local(T_I64);
 			let l_et = cb.add_local(T_I32);
 			let l_f = cb.add_local(T_F64);
 			cb.local_get(1).i32_const(JSON_MAX_DEPTH).op(OP_I32_GT_S).if_(T_VOID);
-			cb.i32_const(self.str_null as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.str_null as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(0).extract_tag_hi().local_set(l_tag);
 			cb.local_get(0).op(OP_I32_WRAP_I64).local_set(l_ptr);
@@ -7232,7 +7211,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_ev);
 			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
 			cb.i32_const(HDR_EXC_VAL).local_get(l_ev).i64_store(0);
-			cb.i32_const(self.str_null as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.str_null as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
@@ -7258,22 +7240,32 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
 				.if_(T_VOID);
-			cb.i32_const(self.str_null as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.str_null as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_tag).i32_const(TAG_HI_BOOL).op(OP_I32_EQ).if_(T_VOID);
-			cb.i32_const(self.str_true as i32)
+			cb.local_get(2)
+				.i32_const(self.str_true as i32)
 				.i32_const(self.str_false as i32)
 				.local_get(l_ptr)
 				.op(OP_SELECT)
-				.op(OP_RETURN);
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_tag).i32_const(TAG_HI_STR).op(OP_I32_EQ).if_(T_VOID);
-			cb.local_get(l_ptr)
-				.call(self.stdlib.fn_json_quote_str)
-				.op(OP_RETURN);
+			cb.local_get(2)
+				.local_get(l_ptr)
+				.call(self.stdlib.fn_json_quote_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_tag).i32_const(TAG_HI_BIGINT).op(OP_I32_EQ).if_(T_VOID);
-			cb.local_get(0).call(self.fn_to_str).op(OP_RETURN);
+			cb.local_get(2)
+				.local_get(0)
+				.call(self.fn_to_str)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_ARRAYBUF)
@@ -7283,25 +7275,28 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.op(OP_I32_OR)
 				.if_(T_VOID);
-			cb.i32_const(self.stdlib.str_empty_obj as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.stdlib.str_empty_obj as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 
 			// Array
 			cb.local_get(l_tag).i32_const(TAG_HI_ARR).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
 			cb.local_get(l_ptr).i32_load(12).local_set(l_items);
-			cb.i32_const(self.stdlib.str_lbracket as i32).local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b'[' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
 			cb.local_get(l_i).if_(T_VOID);
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_comma as i32)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b',' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.end();
-			cb.local_get(l_out)
-				.local_get(l_items)
+			cb.local_get(l_items)
 				.local_get(l_i)
 				.i32_const(8)
 				.op(OP_I32_MUL)
@@ -7310,16 +7305,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(1)
 				.i32_const(1)
 				.op(OP_I32_ADD)
-				.call(self.stdlib.fn_json_stringify_rec)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+				.local_get(2)
+				.call(self.stdlib.fn_json_stringify_rec);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_rbracket as i32)
-				.call(self.fn_str_concat)
-				.op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(b']' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.op(OP_RETURN);
 			cb.end();
 
 			// Object (Map/RegExp/Iter serialize as "{}")
@@ -7329,13 +7323,18 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(HEAP_TAG_OBJ)
 				.op(OP_I32_NE)
 				.if_(T_VOID);
-			cb.i32_const(self.stdlib.str_empty_obj as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.stdlib.str_empty_obj as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
 			let str_proto_k = self.intern_string("__proto__") as i32;
 			let str_super_k = self.intern_string("__super__") as i32;
 			let l_kptr = cb.add_local(T_I32);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_len);
-			cb.i32_const(self.stdlib.str_lbrace as i32).local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b'{' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.i32_const(1).local_set(l_first);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
@@ -7372,69 +7371,63 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_AND)
 				.if_(T_VOID);
 			cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_comma as i32)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b',' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.end();
 			cb.i32_const(0).local_set(l_first);
-			cb.local_get(l_out)
+			cb.local_get(2)
 				.local_get(l_kptr)
-				.call(self.stdlib.fn_json_quote_str)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_colon as i32)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.local_get(l_out)
-				.local_get(l_ev)
+				.call(self.stdlib.fn_json_quote_str);
+			cb.local_get(2)
+				.i32_const(b':' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(l_ev)
 				.local_get(1)
 				.i32_const(1)
 				.op(OP_I32_ADD)
-				.call(self.stdlib.fn_json_stringify_rec)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+				.local_get(2)
+				.call(self.stdlib.fn_json_stringify_rec);
 			cb.end();
 			cb.end();
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_rbrace as i32)
-				.call(self.fn_str_concat)
-				.op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(b'}' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.op(OP_RETURN);
 			cb.end();
 
 			// TypedArray -> {"0":v0,"1":v1,...}
 			cb.local_get(l_tag).i32_const(TAG_HI_TA).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(20).local_set(l_len);
 			cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
-			cb.i32_const(self.stdlib.str_empty_obj as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.stdlib.str_empty_obj as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
-			cb.i32_const(self.stdlib.str_lbrace as i32).local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b'{' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.i32_const(0).local_set(l_i);
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
 			cb.local_get(l_i).if_(T_VOID);
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_comma as i32)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+			cb.local_get(2)
+				.i32_const(b',' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
 			cb.end();
-			cb.local_get(l_out)
+			cb.local_get(2)
 				.local_get(l_i)
 				.op(OP_F64_CONVERT_I32_U)
 				.call(self.fn_f64_to_str)
-				.call(self.stdlib.fn_json_quote_str)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_colon as i32)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
-			cb.local_get(l_out)
-				.local_get(0)
+				.call(self.stdlib.fn_json_quote_str);
+			cb.local_get(2)
+				.i32_const(b':' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.local_get(0)
 				.local_get(l_i)
 				.op(OP_F64_CONVERT_I32_U)
 				.op(OP_I64_REINTERPRET_F64)
@@ -7442,16 +7435,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(1)
 				.i32_const(1)
 				.op(OP_I32_ADD)
-				.call(self.stdlib.fn_json_stringify_rec)
-				.call(self.fn_str_concat)
-				.local_set(l_out);
+				.local_get(2)
+				.call(self.stdlib.fn_json_stringify_rec);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_out)
-				.i32_const(self.stdlib.str_rbrace as i32)
-				.call(self.fn_str_concat)
-				.op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(b'}' as i32)
+				.call(self.stdlib.fn_jp_buf_push);
+			cb.op(OP_RETURN);
 			cb.end();
 
 			// Number
@@ -7466,9 +7458,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_F64_NE)
 				.op(OP_I32_OR)
 				.if_(T_VOID);
-			cb.i32_const(self.str_null as i32).op(OP_RETURN);
+			cb.local_get(2)
+				.i32_const(self.str_null as i32)
+				.call(self.stdlib.fn_js_buf_push_str);
+			cb.op(OP_RETURN);
 			cb.end();
-			cb.local_get(l_f).call(self.fn_f64_to_str);
+			cb.local_get(2)
+				.local_get(l_f)
+				.call(self.fn_f64_to_str)
+				.call(self.stdlib.fn_js_buf_push_str);
 			check_fn!(fn_json_stringify_rec, t, cb);
 		}
 
@@ -11946,11 +11944,94 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		}};
 	}
 
-	// fn_json_stringify_ex(holder: i64, keyPtr: i32, val: i64, depth: i32,
-	//                      repKind: i32, repVal: i64, spacePtr: i32) -> i32 (0 = omitted)
+	// fn_js_buf_push_str(buf: i32, strPtr: i32) -> ()
+	// Appends raw UTF-8 bytes of heap string strPtr into dynamic byte buffer buf (+0 ptr, +4 len, +8 cap).
 	{
-		let t = c.add_type(&[T_I64, T_I32, T_I64, T_I32, T_I32, T_I64, T_I32], &[T_I32]);
-		let mut cb = CodeBuilder::new(7);
+		let t = c.add_type(&[T_I32, T_I32], &[]);
+		let mut cb = CodeBuilder::new(2);
+		let l_slen = cb.add_local(T_I32);
+		let l_ptr = cb.add_local(T_I32);
+		let l_len = cb.add_local(T_I32);
+		let l_cap = cb.add_local(T_I32);
+		let l_need = cb.add_local(T_I32);
+		let l_new_ptr = cb.add_local(T_I32);
+		let l_i = cb.add_local(T_I32);
+		let l_dst = cb.add_local(T_I32);
+
+		cb.local_get(1).i32_load(4).local_tee(l_slen);
+		cb.op(OP_I32_EQZ).if_(T_VOID);
+		cb.op(OP_RETURN);
+		cb.end();
+
+		cb.local_get(0).i32_load(0).local_set(l_ptr);
+		cb.local_get(0).i32_load(4).local_set(l_len);
+		cb.local_get(0).i32_load(8).local_set(l_cap);
+		cb.local_get(l_len)
+			.local_get(l_slen)
+			.op(OP_I32_ADD)
+			.local_tee(l_need);
+		cb.local_get(l_cap).op(OP_I32_GT_U).if_(T_VOID);
+		cb.local_get(l_cap).i32_const(32).op(OP_I32_LT_U).if_(T_VOID);
+		cb.i32_const(32).local_set(l_cap);
+		cb.end();
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_cap).local_get(l_need).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_cap).i32_const(1).op(OP_I32_SHL).local_set(l_cap);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_cap).call(c.fn_alloc).local_set(l_new_ptr);
+		cb.i32_const(0).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_new_ptr)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.local_get(l_ptr)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(0)
+			.i32_store8(0);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_ptr).if_(T_VOID);
+		cb.local_get(l_ptr).call(c.fn_free);
+		cb.end();
+		cb.local_get(l_new_ptr).local_set(l_ptr);
+		cb.local_get(0).local_get(l_ptr).i32_store(0);
+		cb.local_get(0).local_get(l_cap).i32_store(8);
+		cb.end();
+
+		cb.local_get(l_ptr)
+			.local_get(l_len)
+			.op(OP_I32_ADD)
+			.local_set(l_dst);
+		cb.i32_const(0).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).local_get(l_slen).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_dst)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.local_get(1)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(8)
+			.i32_store8(0);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(0).local_get(l_need).i32_store(4);
+		check_fn!(fn_js_buf_push_str, t, cb);
+	}
+
+	// fn_json_stringify_ex(holder: i64, keyPtr: i32, val: i64, depth: i32,
+	//                      repKind: i32, repVal: i64, spacePtr: i32, buf: i32) -> i32 (1 = wrote, 0 = omitted/exc)
+	{
+		let t = c.add_type(
+			&[T_I64, T_I32, T_I64, T_I32, T_I32, T_I64, T_I32, T_I32],
+			&[T_I32],
+		);
+		let mut cb = CodeBuilder::new(8);
 		let l_val = cb.add_local(T_I64);
 		let l_tag = cb.add_local(T_I32);
 		let l_ptr = cb.add_local(T_I32);
@@ -11960,20 +12041,43 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		let l_ep = cb.add_local(T_I32);
 		let l_to_json = cb.add_local(T_I64);
 		let l_saved_this = cb.add_local(T_I64);
-		let l_out = cb.add_local(T_I32);
 		let l_first = cb.add_local(T_I32);
-		let l_indent = cb.add_local(T_I32);
-		let l_inner = cb.add_local(T_I32);
 		let l_has_sp = cb.add_local(T_I32);
 		let l_ev = cb.add_local(T_I64);
 		let l_kptr = cb.add_local(T_I32);
-		let l_child_str = cb.add_local(T_I32);
+		let l_wrote = cb.add_local(T_I32);
 		let l_f = cb.add_local(T_F64);
 		let l_j = cb.add_local(T_I32);
 		let l_found = cb.add_local(T_I32);
+		let l_mark = cb.add_local(T_I32);
+		let l_sp_i = cb.add_local(T_I32);
+
+		let emit_indent = |cb: &mut CodeBuilder, extra: i32, fn_push: u32, fn_push_str: u32| {
+			cb.local_get(7).i32_const(10).call(fn_push);
+			cb.i32_const(0).local_set(l_sp_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_sp_i)
+				.local_get(3)
+				.i32_const(extra)
+				.op(OP_I32_ADD)
+				.op(OP_I32_GE_U)
+				.br_if(1);
+			cb.local_get(7).local_get(6).call(fn_push_str);
+			cb.local_get(l_sp_i)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.local_set(l_sp_i);
+			cb.br(0);
+			cb.end().end();
+		};
+		let fn_push = c.stdlib.fn_jp_buf_push;
+		let fn_push_str = c.stdlib.fn_js_buf_push_str;
 
 		cb.local_get(3).i32_const(JSON_MAX_DEPTH).op(OP_I32_GT_S).if_(T_VOID);
-		cb.i32_const(c.str_null as i32).op(OP_RETURN);
+		cb.local_get(7)
+			.i32_const(c.str_null as i32)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 
 		cb.local_get(2).local_set(l_val);
@@ -12043,22 +12147,32 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(0).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_tag).i32_const(TAG_HI_NULL).op(OP_I32_EQ).if_(T_VOID);
-		cb.i32_const(c.str_null as i32).op(OP_RETURN);
+		cb.local_get(7)
+			.i32_const(c.str_null as i32)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_tag).i32_const(TAG_HI_BOOL).op(OP_I32_EQ).if_(T_VOID);
-		cb.i32_const(c.str_true as i32)
+		cb.local_get(7)
+			.i32_const(c.str_true as i32)
 			.i32_const(c.str_false as i32)
 			.local_get(l_ptr)
 			.op(OP_SELECT)
-			.op(OP_RETURN);
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_tag).i32_const(TAG_HI_STR).op(OP_I32_EQ).if_(T_VOID);
-		cb.local_get(l_ptr)
-			.call(c.stdlib.fn_json_quote_str)
-			.op(OP_RETURN);
+		cb.local_get(7)
+			.local_get(l_ptr)
+			.call(c.stdlib.fn_json_quote_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_tag).i32_const(TAG_HI_BIGINT).op(OP_I32_EQ).if_(T_VOID);
-		cb.local_get(l_val).call(c.fn_to_str).op(OP_RETURN);
+		cb.local_get(7)
+			.local_get(l_val)
+			.call(c.fn_to_str)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_tag)
 			.i32_const(TAG_HI_ARRAYBUF)
@@ -12068,30 +12182,13 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_EQ)
 			.op(OP_I32_OR)
 			.if_(T_VOID);
-		cb.i32_const(c.stdlib.str_empty_obj as i32).op(OP_RETURN);
+		cb.local_get(7)
+			.i32_const(c.stdlib.str_empty_obj as i32)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 
-		// Precompute indent strings if spacePtr is non-empty
 		cb.local_get(6).i32_load(4).i32_const(0).op(OP_I32_GT_U).local_set(l_has_sp);
-		cb.i32_const(c.str_empty as i32).local_set(l_indent);
-		cb.i32_const(c.str_empty as i32).local_set(l_inner);
-		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.i32_const(c.stdlib.str_nl as i32).local_set(l_indent);
-		cb.i32_const(0).local_set(l_i);
-		cb.block(T_VOID).loop_(T_VOID);
-		cb.local_get(l_i).local_get(3).op(OP_I32_GE_U).br_if(1);
-		cb.local_get(l_indent)
-			.local_get(6)
-			.call(c.fn_str_concat)
-			.local_set(l_indent);
-		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
-		cb.br(0);
-		cb.end().end();
-		cb.local_get(l_indent)
-			.local_get(6)
-			.call(c.fn_str_concat)
-			.local_set(l_inner);
-		cb.end();
 
 		// Circular reference check for Array / Object (prevents O(b^depth) OOM)
 		let str_err_circ = c.intern_string("Converting circular structure to JSON");
@@ -12143,70 +12240,72 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_ptr).i32_load(4).local_set(l_len);
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
-		cb.i32_const(c.stdlib.str_lbracket as i32)
-			.i32_const(c.stdlib.str_rbracket as i32)
-			.call(c.fn_str_concat)
-			.op(OP_RETURN);
+		cb.local_get(7).i32_const(b'[' as i32).call(fn_push);
+		cb.local_get(7).i32_const(b']' as i32).call(fn_push);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
-		cb.i32_const(c.stdlib.str_lbracket as i32).local_set(l_out);
+		cb.local_get(7).i32_const(b'[' as i32).call(fn_push);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
 		cb.local_get(l_i).if_(T_VOID);
-		cb.local_get(l_out)
-			.i32_const(c.stdlib.str_comma as i32)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
+		cb.local_get(7).i32_const(b',' as i32).call(fn_push);
 		cb.end();
 		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.local_get(l_out)
-			.local_get(l_inner)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
+		emit_indent(&mut cb, 1, fn_push, fn_push_str);
 		cb.end();
-		cb.local_get(l_i)
-			.op(OP_F64_CONVERT_I32_U)
-			.call(c.fn_f64_to_str)
-			.local_set(l_kptr);
-		cb.local_get(l_val)
-			.local_get(l_kptr)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_set(l_ev);
+		// Avoid allocating index string when neither replacer nor toJSON can observe it
+		cb.local_get(4)
+			.i32_const(1)
+			.op(OP_I32_EQ)
+			.local_get(l_ev)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_EQ)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.local_get(l_i)
+			.op(OP_F64_CONVERT_I32_U)
+			.call(c.fn_f64_to_str)
+			.local_set(l_kptr);
+		cb.else_();
+		cb.i32_const(c.str_empty as i32).local_set(l_kptr);
+		cb.end();
+		cb.local_get(l_val)
+			.local_get(l_kptr)
+			.local_get(l_ev)
 			.local_get(3)
 			.i32_const(1)
 			.op(OP_I32_ADD)
 			.local_get(4)
 			.local_get(5)
 			.local_get(6)
+			.local_get(7)
 			.call(c.stdlib.fn_json_stringify_ex)
-			.local_tee(l_child_str);
+			.local_set(l_wrote);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i32_const(0).op(OP_RETURN);
 		cb.end();
-		cb.op(OP_I32_EQZ).if_(T_VOID);
-		cb.i32_const(c.str_null as i32).local_set(l_child_str);
+		cb.local_get(l_wrote).op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(7)
+			.i32_const(c.str_null as i32)
+			.call(fn_push_str);
 		cb.end();
-		cb.local_get(l_out)
-			.local_get(l_child_str)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
 		cb.end().end();
 		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.local_get(l_out)
-			.local_get(l_indent)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
+		emit_indent(&mut cb, 0, fn_push, fn_push_str);
 		cb.end();
-		cb.local_get(l_out)
-			.i32_const(c.stdlib.str_rbracket as i32)
-			.call(c.fn_str_concat)
-			.op(OP_RETURN);
+		cb.local_get(7).i32_const(b']' as i32).call(fn_push);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 
 		// Object (HEAP_TAG_OBJ and HEAP_TAG_PROXY; other sub-tags serialize as "{}")
@@ -12221,7 +12320,10 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_NE)
 			.op(OP_I32_AND)
 			.if_(T_VOID);
-		cb.i32_const(c.stdlib.str_empty_obj as i32).op(OP_RETURN);
+		cb.local_get(7)
+			.i32_const(c.stdlib.str_empty_obj as i32)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 		cb.local_get(l_ht)
 			.i32_const(HEAP_TAG_OBJ)
@@ -12233,7 +12335,7 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(0).local_set(l_len);
 		cb.i32_const(0).local_set(l_items);
 		cb.end();
-		cb.i32_const(c.stdlib.str_lbrace as i32).local_set(l_out);
+		cb.local_get(7).i32_const(b'{' as i32).call(fn_push);
 		cb.i32_const(1).local_set(l_first);
 
 		// Whitelist array mode (repKind == 2)
@@ -12282,6 +12384,20 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.br(0);
 		cb.end().end();
 		cb.local_get(l_found).if_(T_VOID);
+		cb.local_get(7).i32_load(4).local_set(l_mark);
+		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(7).i32_const(b',' as i32).call(fn_push);
+		cb.end();
+		cb.local_get(l_has_sp).if_(T_VOID);
+		emit_indent(&mut cb, 1, fn_push, fn_push_str);
+		cb.end();
+		cb.local_get(7)
+			.local_get(l_kptr)
+			.call(c.stdlib.fn_json_quote_str);
+		cb.local_get(7).i32_const(b':' as i32).call(fn_push);
+		cb.local_get(l_has_sp).if_(T_VOID);
+		cb.local_get(7).i32_const(b' ' as i32).call(fn_push);
+		cb.end();
 		cb.local_get(l_val)
 			.local_get(l_kptr)
 			.local_get(l_ev)
@@ -12291,38 +12407,19 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(4)
 			.local_get(5)
 			.local_get(6)
+			.local_get(7)
 			.call(c.stdlib.fn_json_stringify_ex)
-			.local_tee(l_child_str);
+			.local_set(l_wrote);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i32_const(0).op(OP_RETURN);
 		cb.end();
-		cb.if_(T_VOID);
-		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
-		cb.local_get(l_out)
-			.i32_const(c.stdlib.str_comma as i32)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
-		cb.end();
+		cb.local_get(l_wrote).if_(T_VOID);
 		cb.i32_const(0).local_set(l_first);
-		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.local_get(l_out)
-			.local_get(l_inner)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
+		cb.else_();
+		// Property omitted: roll back cursor to before key prefix
+		cb.local_get(7).local_get(l_mark).i32_store(4);
 		cb.end();
-		cb.local_get(l_out)
-			.local_get(l_kptr)
-			.call(c.stdlib.fn_json_quote_str)
-			.call(c.fn_str_concat)
-			.i32_const(c.stdlib.str_colon_sp as i32)
-			.i32_const(c.stdlib.str_colon as i32)
-			.local_get(l_has_sp)
-			.op(OP_SELECT)
-			.call(c.fn_str_concat)
-			.local_get(l_child_str)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
-		cb.end().end();
+		cb.end();
 		cb.local_get(l_j).i32_const(1).op(OP_I32_ADD).local_set(l_j);
 		cb.br(0);
 		cb.end().end();
@@ -12355,73 +12452,69 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_set(l_kptr);
 		cb.local_get(l_val)
 			.local_get(l_kptr)
-			.local_get(l_val)
-			.local_get(l_kptr)
 			.call(c.fn_obj_get)
+			.local_set(l_ev);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
+		cb.local_get(7).i32_load(4).local_set(l_mark);
+		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(7).i32_const(b',' as i32).call(fn_push);
+		cb.end();
+		cb.local_get(l_has_sp).if_(T_VOID);
+		emit_indent(&mut cb, 1, fn_push, fn_push_str);
+		cb.end();
+		cb.local_get(7)
+			.local_get(l_kptr)
+			.call(c.stdlib.fn_json_quote_str);
+		cb.local_get(7).i32_const(b':' as i32).call(fn_push);
+		cb.local_get(l_has_sp).if_(T_VOID);
+		cb.local_get(7).i32_const(b' ' as i32).call(fn_push);
+		cb.end();
+		cb.local_get(l_val)
+			.local_get(l_kptr)
+			.local_get(l_ev)
 			.local_get(3)
 			.i32_const(1)
 			.op(OP_I32_ADD)
 			.local_get(4)
 			.local_get(5)
 			.local_get(6)
+			.local_get(7)
 			.call(c.stdlib.fn_json_stringify_ex)
-			.local_tee(l_child_str);
+			.local_set(l_wrote);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i32_const(0).op(OP_RETURN);
 		cb.end();
-		cb.if_(T_VOID);
-		cb.local_get(l_first).op(OP_I32_EQZ).if_(T_VOID);
-		cb.local_get(l_out)
-			.i32_const(c.stdlib.str_comma as i32)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
-		cb.end();
+		cb.local_get(l_wrote).if_(T_VOID);
 		cb.i32_const(0).local_set(l_first);
-		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.local_get(l_out)
-			.local_get(l_inner)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
-		cb.end();
-		cb.local_get(l_out)
-			.local_get(l_kptr)
-			.call(c.stdlib.fn_json_quote_str)
-			.call(c.fn_str_concat)
-			.i32_const(c.stdlib.str_colon_sp as i32)
-			.i32_const(c.stdlib.str_colon as i32)
-			.local_get(l_has_sp)
-			.op(OP_SELECT)
-			.call(c.fn_str_concat)
-			.local_get(l_child_str)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
+		cb.else_();
+		// Property omitted: roll back cursor to before key prefix
+		cb.local_get(7).local_get(l_mark).i32_store(4);
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
 		cb.end().end();
 		cb.end();
 
-		cb.local_get(l_first).if_(T_VOID);
-		cb.i32_const(c.stdlib.str_empty_obj as i32).op(OP_RETURN);
+		cb.local_get(l_first)
+			.op(OP_I32_EQZ)
+			.local_get(l_has_sp)
+			.op(OP_I32_AND)
+			.if_(T_VOID);
+		emit_indent(&mut cb, 0, fn_push, fn_push_str);
 		cb.end();
-		cb.local_get(l_has_sp).if_(T_VOID);
-		cb.local_get(l_out)
-			.local_get(l_indent)
-			.call(c.fn_str_concat)
-			.local_set(l_out);
-		cb.end();
-		cb.local_get(l_out)
-			.i32_const(c.stdlib.str_rbrace as i32)
-			.call(c.fn_str_concat)
-			.op(OP_RETURN);
+		cb.local_get(7).i32_const(b'}' as i32).call(fn_push);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 
 		// TypedArray -> {"0":v0,...}
 		cb.local_get(l_tag).i32_const(TAG_HI_TA).op(OP_I32_EQ).if_(T_VOID);
 		cb.local_get(l_val)
 			.local_get(3)
-			.call(c.stdlib.fn_json_stringify_rec)
-			.op(OP_RETURN);
+			.local_get(7)
+			.call(c.stdlib.fn_json_stringify_rec);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
 
 		// Number
@@ -12436,9 +12529,16 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_F64_NE)
 			.op(OP_I32_OR)
 			.if_(T_VOID);
-		cb.i32_const(c.str_null as i32).op(OP_RETURN);
+		cb.local_get(7)
+			.i32_const(c.str_null as i32)
+			.call(fn_push_str);
+		cb.i32_const(1).op(OP_RETURN);
 		cb.end();
-		cb.local_get(l_f).call(c.fn_f64_to_str);
+		cb.local_get(7)
+			.local_get(l_f)
+			.call(c.fn_f64_to_str)
+			.call(fn_push_str);
+		cb.i32_const(1);
 		check_fn!(fn_json_stringify_ex, t, cb);
 	}
 
@@ -12592,6 +12692,15 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_wl).local_set(l_rep_val);
 		cb.end().end();
 
+		let l_buf = cb.add_local(T_I32);
+		let l_out_ptr = cb.add_local(T_I32);
+		let l_out_len = cb.add_local(T_I32);
+		cb.i32_const(16).call(c.fn_alloc).local_tee(l_buf);
+		cb.i32_const(256).call(c.fn_alloc).i32_store(0);
+		cb.local_get(l_buf).i32_const(0).i32_store(4);
+		cb.local_get(l_buf).i32_const(256).i32_store(8);
+		cb.local_get(l_buf).i32_const(0).i32_store(12);
+
 		cb.i32_const(1).call(c.fn_new_obj).local_tee(l_holder);
 		cb.i32_const(c.str_empty as i32)
 			.local_get(0)
@@ -12604,11 +12713,39 @@ fn emit_w2_stringify_ex_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_rep_kind)
 			.local_get(l_rep_val)
 			.local_get(l_sp)
+			.local_get(l_buf)
 			.call(c.stdlib.fn_json_stringify_ex)
-			.local_tee(l_res);
-		cb.op(OP_I32_EQZ).if_(T_I64);
+			.local_set(l_res);
+		cb.local_get(l_buf).i32_load(0).local_set(l_out_ptr);
+		cb.local_get(l_buf).i32_load(4).local_set(l_out_len);
+		cb.local_get(l_res).op(OP_I32_EQZ).if_(T_I64);
+		cb.local_get(l_out_ptr).call(c.fn_free);
+		cb.local_get(l_buf).call(c.fn_free);
 		cb.i64_const(VAL_UNDEF);
 		cb.else_();
+		cb.local_get(l_out_len)
+			.i32_const(8)
+			.op(OP_I32_ADD)
+			.call(c.fn_alloc)
+			.local_tee(l_res);
+		cb.i32_const(HEAP_TAG_STR).i32_store(0);
+		cb.local_get(l_res).local_get(l_out_len).i32_store(4);
+		cb.i32_const(0).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).local_get(l_out_len).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_res)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.local_get(l_out_ptr)
+			.local_get(l_i)
+			.op(OP_I32_ADD)
+			.i32_load8_u(0)
+			.i32_store8(8);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_out_ptr).call(c.fn_free);
+		cb.local_get(l_buf).call(c.fn_free);
 		cb.local_get(l_res).box_tag_from_payload(TAG_HI_STR);
 		cb.end();
 		check_fn!(fn_json_stringify_full, t, cb);
