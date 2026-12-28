@@ -3973,6 +3973,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_packed = cb.add_local(T_I64);
 			let l_ch_alt = cb.add_local(T_I32);
 			let l_is_short = cb.add_local(T_I32);
+			let l_pstart = cb.add_local(T_I32);
+			let l_pend = cb.add_local(T_I32);
+			let l_plen = cb.add_local(T_I32);
+			let l_pinv = cb.add_local(T_I32);
+			let l_pmatch = cb.add_local(T_I32);
 			cb.local_get(2).i32_const(30).op(OP_I32_SHR_U).local_set(l_neg);
 			cb.local_get(1).local_set(l_pos);
 			cb.local_get(1)
@@ -4064,6 +4069,64 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_pos).i32_const(2).op(OP_I32_ADD).local_set(l_pos);
 			cb.i32_const(1).local_set(l_is_short);
+			cb.else_();
+			// Unicode property escape \p{...} / \P{...}
+			cb.local_get(l_b)
+				.i32_const(b'p' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_b)
+				.i32_const(b'P' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_pos)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_end)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(l_pos)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'{' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_pos).i32_const(3).op(OP_I32_ADD).local_set(l_pstart);
+			cb.local_get(l_pstart).local_set(l_pend);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_pend).local_get(l_end).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_pend)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'}' as i32)
+				.op(OP_I32_EQ)
+				.br_if(1);
+			cb.local_get(l_pend).i32_const(1).op(OP_I32_ADD).local_set(l_pend);
+			cb.br(0);
+			cb.end().end();
+			cb.local_get(l_pend).local_get(l_end).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_b)
+				.i32_const(b'P' as i32)
+				.op(OP_I32_EQ)
+				.local_set(l_pinv);
+			cb.local_get(l_pend)
+				.local_get(l_pstart)
+				.op(OP_I32_SUB)
+				.local_set(l_plen);
+			cb.i32_const(0).local_set(l_pmatch);
+			emit_unicode_prop_match(&mut cb, 0, l_pstart, l_plen, 3, l_pmatch);
+			cb.local_get(l_pmatch).local_get(l_pinv).op(OP_I32_XOR).if_(T_VOID);
+			cb.i32_const(1).local_set(l_hit);
+			cb.end();
+			cb.local_get(l_pend).i32_const(1).op(OP_I32_ADD).local_set(l_pos);
+			cb.i32_const(1).local_set(l_is_short);
+			cb.end();
+			cb.end();
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.local_get(l_is_short).op(OP_I32_EQZ).if_(T_VOID);
@@ -4363,6 +4426,54 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			// Escape sequence
 			cb.local_get(l_b).i32_const(b'\\' as i32).op(OP_I32_EQ).if_(T_VOID);
+			// Unicode property escape \p{...} / \P{...}
+			cb.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(2)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.local_get(1)
+				.i32_const(1)
+				.op(OP_I32_ADD)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.local_set(l_b);
+			cb.local_get(l_b)
+				.i32_const(b'p' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_b)
+				.i32_const(b'P' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(0)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'{' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(1).i32_const(3).op(OP_I32_ADD).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(2).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(0)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'}' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.end();
 			cb.local_get(0)
 				.local_get(1)
 				.local_get(2)
@@ -4901,6 +5012,49 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.call(self.stdlib.fn_re_emit)
 				.op(OP_DROP);
 			cb.op(OP_RETURN).end();
+			// Standalone Unicode property escape \p{...} / \P{...}: reuse RE_OP_CLASS
+			cb.local_get(l_b)
+				.i32_const(b'p' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_b)
+				.i32_const(b'P' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(1)
+				.i32_const(3)
+				.op(OP_I32_ADD)
+				.local_get(2)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(l_pat)
+				.local_get(1)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'{' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_pat)
+				.local_get(2)
+				.i32_const(1)
+				.op(OP_I32_SUB)
+				.op(OP_I32_ADD)
+				.i32_load8_u(0)
+				.i32_const(b'}' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.i32_const(RE_OP_CLASS)
+				.local_get(1)
+				.local_get(2)
+				.local_get(1)
+				.op(OP_I32_SUB)
+				.call(self.stdlib.fn_re_emit)
+				.op(OP_DROP);
+			cb.op(OP_RETURN).end();
+			cb.end();
 			cb.local_get(l_b).i32_const(b'b' as i32).op(OP_I32_EQ).if_(T_VOID);
 			cb.local_get(0)
 				.i32_const(RE_OP_ANCHOR)
@@ -10178,6 +10332,279 @@ fn emit_is_space(cb: &mut CodeBuilder, l_ch: u32) {
 		.i32_const(13)
 		.op(OP_I32_EQ)
 		.op(OP_I32_OR);
+}
+
+fn emit_bytes_eq(cb: &mut CodeBuilder, l_base: u32, l_start: u32, l_len: u32, lit: &[u8]) {
+	cb.local_get(l_len)
+		.i32_const(lit.len() as i32)
+		.op(OP_I32_EQ)
+		.if_(T_I32);
+	if lit.is_empty() {
+		cb.i32_const(1);
+	} else {
+		for (i, &b) in lit.iter().enumerate() {
+			cb.local_get(l_base)
+				.local_get(l_start)
+				.op(OP_I32_ADD)
+				.i32_load8_u(i as u32)
+				.i32_const(b as i32)
+				.op(OP_I32_EQ);
+			if i > 0 {
+				cb.op(OP_I32_AND);
+			}
+		}
+	}
+	cb.else_().i32_const(0).end();
+}
+
+fn emit_bytes_eq_any(cb: &mut CodeBuilder, l_base: u32, l_start: u32, l_len: u32, lits: &[&[u8]]) {
+	for (i, lit) in lits.iter().enumerate() {
+		emit_bytes_eq(cb, l_base, l_start, l_len, lit);
+		if i > 0 {
+			cb.op(OP_I32_OR);
+		}
+	}
+}
+
+fn emit_strip_prefix(cb: &mut CodeBuilder, l_base: u32, l_start: u32, l_len: u32, prefix: &[u8]) {
+	cb.local_get(l_len)
+		.i32_const(prefix.len() as i32)
+		.op(OP_I32_GE_U)
+		.if_(T_VOID);
+	for (i, &b) in prefix.iter().enumerate() {
+		cb.local_get(l_base)
+			.local_get(l_start)
+			.op(OP_I32_ADD)
+			.i32_load8_u(i as u32)
+			.i32_const(b as i32)
+			.op(OP_I32_EQ);
+		if i > 0 {
+			cb.op(OP_I32_AND);
+		}
+	}
+	cb.if_(T_VOID);
+	cb.local_get(l_start)
+		.i32_const(prefix.len() as i32)
+		.op(OP_I32_ADD)
+		.local_set(l_start);
+	cb.local_get(l_len)
+		.i32_const(prefix.len() as i32)
+		.op(OP_I32_SUB)
+		.local_set(l_len);
+	cb.end();
+	cb.end();
+}
+
+fn emit_unicode_prop_match(
+	cb: &mut CodeBuilder,
+	l_base: u32,
+	l_pstart: u32,
+	l_plen: u32,
+	l_ch: u32,
+	l_pmatch: u32,
+) {
+	// Strip optional General_Category=/gc=/Script=/sc=/Script_Extensions=/scx= prefix.
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"General_Category=");
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"gc=");
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"Script_Extensions=");
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"scx=");
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"Script=");
+	emit_strip_prefix(cb, l_base, l_pstart, l_plen, b"sc=");
+
+	// ID_Start / IDS / L / Letter / Latin / Alphabetic / Alpha: [A-Za-z] or >= 0x80
+	emit_bytes_eq_any(
+		cb,
+		l_base,
+		l_pstart,
+		l_plen,
+		&[
+			b"ID_Start",
+			b"IDS",
+			b"L",
+			b"Letter",
+			b"Latin",
+			b"Alphabetic",
+			b"Alpha",
+		],
+	);
+	cb.if_(T_VOID);
+	cb.local_get(l_ch)
+		.i32_const(65)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(90)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.local_get(l_ch)
+		.i32_const(97)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(122)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_get(l_ch)
+		.i32_const(0x80)
+		.op(OP_I32_GE_U)
+		.op(OP_I32_OR)
+		.local_set(l_pmatch);
+	cb.else_();
+
+	// ID_Continue / IDC: [A-Za-z0-9_] or >= 0x80
+	emit_bytes_eq_any(cb, l_base, l_pstart, l_plen, &[b"ID_Continue", b"IDC"]);
+	cb.if_(T_VOID);
+	emit_is_word(cb, l_ch);
+	cb.local_get(l_ch)
+		.i32_const(0x80)
+		.op(OP_I32_GE_U)
+		.op(OP_I32_OR)
+		.local_set(l_pmatch);
+	cb.else_();
+
+	// Lu / Uppercase_Letter: [A-Z]
+	emit_bytes_eq_any(cb, l_base, l_pstart, l_plen, &[b"Lu", b"Uppercase_Letter"]);
+	cb.if_(T_VOID);
+	cb.local_get(l_ch)
+		.i32_const(65)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(90)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.local_set(l_pmatch);
+	cb.else_();
+
+	// Ll / Lowercase_Letter: [a-z]
+	emit_bytes_eq_any(cb, l_base, l_pstart, l_plen, &[b"Ll", b"Lowercase_Letter"]);
+	cb.if_(T_VOID);
+	cb.local_get(l_ch)
+		.i32_const(97)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(122)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.local_set(l_pmatch);
+	cb.else_();
+
+	// N / Number / Nd / Decimal_Number: [0-9]
+	emit_bytes_eq_any(
+		cb,
+		l_base,
+		l_pstart,
+		l_plen,
+		&[b"N", b"Number", b"Nd", b"Decimal_Number"],
+	);
+	cb.if_(T_VOID);
+	emit_is_digit(cb, l_ch);
+	cb.local_set(l_pmatch);
+	cb.else_();
+
+	// P / Punctuation: ASCII punctuation !-/ :-@ [-` {-~
+	emit_bytes_eq_any(cb, l_base, l_pstart, l_plen, &[b"P", b"Punctuation"]);
+	cb.if_(T_VOID);
+	cb.local_get(l_ch)
+		.i32_const(33)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(47)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.local_get(l_ch)
+		.i32_const(58)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(64)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_get(l_ch)
+		.i32_const(91)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(96)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_get(l_ch)
+		.i32_const(123)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(126)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_set(l_pmatch);
+	cb.else_();
+
+	// S / Symbol: $+<=>^`|~
+	emit_bytes_eq_any(cb, l_base, l_pstart, l_plen, &[b"S", b"Symbol"]);
+	cb.if_(T_VOID);
+	for (i, &sym) in b"$+<=>^`|~".iter().enumerate() {
+		cb.local_get(l_ch).i32_const(sym as i32).op(OP_I32_EQ);
+		if i > 0 {
+			cb.op(OP_I32_OR);
+		}
+	}
+	cb.local_set(l_pmatch);
+	cb.else_();
+
+	// Z / Separator / White_Space / Space / WSpace: ASCII whitespace
+	emit_bytes_eq_any(
+		cb,
+		l_base,
+		l_pstart,
+		l_plen,
+		&[b"Z", b"Separator", b"White_Space", b"Space", b"WSpace"],
+	);
+	cb.if_(T_VOID);
+	emit_is_space(cb, l_ch);
+	cb.local_set(l_pmatch);
+	cb.else_();
+
+	// ASCII: ch <= 0x7f
+	emit_bytes_eq(cb, l_base, l_pstart, l_plen, b"ASCII");
+	cb.if_(T_VOID);
+	cb.local_get(l_ch).i32_const(0x7f).op(OP_I32_LE_U).local_set(l_pmatch);
+	cb.else_();
+
+	// ASCII_Hex_Digit / AHex / Hex_Digit / Hex: [0-9A-Fa-f]
+	emit_bytes_eq_any(
+		cb,
+		l_base,
+		l_pstart,
+		l_plen,
+		&[b"ASCII_Hex_Digit", b"AHex", b"Hex_Digit", b"Hex"],
+	);
+	cb.if_(T_VOID);
+	emit_is_digit(cb, l_ch);
+	cb.local_get(l_ch)
+		.i32_const(65)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(70)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_get(l_ch)
+		.i32_const(97)
+		.op(OP_I32_GE_U)
+		.local_get(l_ch)
+		.i32_const(102)
+		.op(OP_I32_LE_U)
+		.op(OP_I32_AND)
+		.op(OP_I32_OR)
+		.local_set(l_pmatch);
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
+	cb.end();
 }
 
 fn emit_hex_nibble(cb: &mut CodeBuilder, p_base: u32, p_pos: u32, off: i32, dst: u32) {
