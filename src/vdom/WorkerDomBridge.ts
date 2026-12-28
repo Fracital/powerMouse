@@ -209,18 +209,44 @@ const COLLECTION_NAMED_ITEM_DESC: PropertyDescriptor = {
 	configurable: true,
 };
 
+const EMPTY_COLLECTION: unknown[] = (() => {
+	const arr: unknown[] = [];
+	Object.defineProperty(arr, 'item', COLLECTION_ITEM_DESC);
+	return Object.freeze(arr) as unknown as unknown[];
+})();
+
+const EMPTY_NAMED_COLLECTION: unknown[] = (() => {
+	const arr: unknown[] = [];
+	Object.defineProperty(arr, 'item', COLLECTION_ITEM_DESC);
+	Object.defineProperty(arr, 'namedItem', COLLECTION_NAMED_ITEM_DESC);
+	return Object.freeze(arr) as unknown as unknown[];
+})();
+
 function attachCollectionItemMethods<T>(list: T[], withNamedItem = false): T[] {
 	if (!Array.isArray(list)) return list;
-	if (typeof (list as { item?: unknown }).item !== 'function') {
-		Object.defineProperty(list, 'item', COLLECTION_ITEM_DESC);
-	}
-	if (
+	const needsItem = typeof (list as { item?: unknown }).item !== 'function';
+	const needsNamedItem =
 		withNamedItem &&
-		typeof (list as { namedItem?: unknown }).namedItem !== 'function'
-	) {
-		Object.defineProperty(list, 'namedItem', COLLECTION_NAMED_ITEM_DESC);
+		typeof (list as { namedItem?: unknown }).namedItem !== 'function';
+	if (!needsItem && !needsNamedItem) return list;
+	let target = list;
+	if (!Object.isExtensible(list)) {
+		// Childless VirtualNode.childNodes returns the shared frozen EMPTY_CHILD_NODES;
+		// return a pre-bound frozen empty collection instead of mutating it in place.
+		if (list.length === 0) {
+			return (
+				withNamedItem ? EMPTY_NAMED_COLLECTION : EMPTY_COLLECTION
+			) as T[];
+		}
+		target = list.slice();
 	}
-	return list;
+	if (needsItem) {
+		Object.defineProperty(target, 'item', COLLECTION_ITEM_DESC);
+	}
+	if (needsNamedItem) {
+		Object.defineProperty(target, 'namedItem', COLLECTION_NAMED_ITEM_DESC);
+	}
+	return target;
 }
 
 function wrapCollectionGetter(

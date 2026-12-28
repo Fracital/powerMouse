@@ -169,6 +169,72 @@ test('VdomWorkerRuntime emits MIGRATE_TO_REMOTE when offloaded rAF loop goes idl
 	}
 });
 
+test('VdomWorkerRuntime INIT succeeds and childless childNodes exposes item() without throwing', async () => {
+	const vdom = await import('../../dist/vdom.mjs');
+	const messages = [];
+	const rt = new vdom.VdomWorkerRuntime((frame) => {
+		if (frame && typeof frame === 'object' && frame.byteLength) {
+			messages.push(wire.decodeWireFrame(frame));
+		}
+	});
+	try {
+		rt.handleMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.INIT, {
+				tabId: 'childnodes-empty-1',
+				origin: 'https://example.test',
+				viewport: { width: 1280, height: 720, dpr: 1 },
+			}),
+		);
+		rt.handleMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.LOAD_HTML, {
+				tabId: 'childnodes-empty-1',
+				url: 'https://example.test/empty',
+				html: '<!doctype html><html><body><div id="leaf"></div></body></html>',
+			}),
+		);
+		rt.handleMessage(
+			wire.encodeWireFrame(wire.WIRE_OP.EVAL, {
+				tabId: 'childnodes-empty-1',
+				requestId: 'leaf-childnodes',
+				code: `(() => {
+					const el = document.getElementById('leaf');
+					const list = el.childNodes;
+					const kids = el.children;
+					return (
+						list.length +
+						'|' +
+						typeof list.item +
+						'|' +
+						list.item(0) +
+						'|' +
+						kids.length +
+						'|' +
+						typeof kids.namedItem +
+						'|' +
+						kids.namedItem('missing')
+					);
+				})()`,
+			}),
+		);
+		const errors = messages.filter((m) => m.opcode === wire.WIRE_OP.ERROR);
+		assert.deepEqual(
+			errors,
+			[],
+			'expected no WIRE_OP.ERROR during INIT/LOAD_HTML/EVAL',
+		);
+		const evalRes = messages.find(
+			(m) =>
+				m.opcode === wire.WIRE_OP.EVAL_RESULT &&
+				m.payload?.requestId === 'leaf-childnodes',
+		);
+		assert.ok(evalRes, 'expected EVAL_RESULT for leaf-childnodes');
+		assert.equal(evalRes.payload.ok, true);
+		assert.equal(evalRes.payload.value, '0|function|null|0|function|null');
+	} finally {
+		rt.dispose();
+	}
+});
+
 test('WorkerPool.evictDeadSlot clears tab record so re-acquire succeeds', async () => {
 	const vdom = await import('../../dist/vdom.mjs');
 	const makeWorker = () => ({
