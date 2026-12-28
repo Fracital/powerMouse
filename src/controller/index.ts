@@ -8916,16 +8916,25 @@ export class StompController extends EventTarget {
 						} else {
 							const pending = this.#getShadowBlocker();
 							if (pending) {
-								void Promise.resolve(pending)
-									.then((ready) => {
+								const waitFn = (
+									pending as {
+										settled?: (build?: boolean, ms?: number) => Promise<boolean>;
+									}
+								).settled;
+								const waitPromise =
+									typeof waitFn === 'function'
+										? waitFn.call(pending, true, 10000)
+										: Promise.resolve(pending.ready);
+								void waitPromise
+									.then((isReady) => {
 										if (
-											!ready ||
+											!isReady ||
 											seq !== cosmeticSeq ||
 											currentPageUrl !== nextUrl
 										) {
 											return;
 										}
-										applyFromBlocker(ready);
+										applyFromBlocker(pending);
 									})
 									.catch(() => {});
 							}
