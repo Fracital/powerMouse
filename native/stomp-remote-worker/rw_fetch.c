@@ -357,12 +357,116 @@ static int rw_parse_host_port(const char *url, char *host, size_t host_cap, int 
 	return 0;
 }
 
+typedef struct rw_internal_route {
+	char pattern[256];
+	int match_port;
+	char target_host[128];
+} rw_internal_route;
+
+#define RW_MAX_INTERNAL_ROUTES 64
+static rw_internal_route g_internal_routes[RW_MAX_INTERNAL_ROUTES];
+static size_t g_internal_route_count = 0;
+static int g_internal_routes_loaded = 0;
+
+static void rw_load_internal_routes_locked(void) {
+	if (g_internal_routes_loaded) return;
+	g_internal_routes_loaded = 1;
+	const char *conf = getenv("STOMP_REMOTE_HOLYWISP_CONF");
+	if (!conf || !*conf) conf = "/etc/abulxt/holywisp.conf";
+	FILE *fp = fopen(conf, "r");
+	if (!fp) return;
+	char line[512];
+	while (fgets(line, sizeof(line), fp) && g_internal_route_count < RW_MAX_INTERNAL_ROUTES) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (strncmp(p, "internal-route", 14) != 0) continue;
+		p += 14;
+		while (*p == ' ' || *p == '\t') p++;
+		if (*p != '=') continue;
+		p++;
+		while (*p == ' ' || *p == '\t') p++;
+		char *arrow = strstr(p, "->");
+		if (!arrow) continue;
+		char *lhs_end = arrow;
+		while (lhs_end > p && (lhs_end[-1] == ' ' || lhs_end[-1] == '\t')) lhs_end--;
+		size_t lhs_len = (size_t)(lhs_end - p);
+		if (lhs_len == 0 || lhs_len >= 256) continue;
+		char lhs[256];
+		memcpy(lhs, p, lhs_len);
+		lhs[lhs_len] = '\0';
+
+		char *rhs = arrow + 2;
+		while (*rhs == ' ' || *rhs == '\t') rhs++;
+		char *rhs_end = rhs + strlen(rhs);
+		while (rhs_end > rhs && (rhs_end[-1] == ' ' || rhs_end[-1] == '\t' || rhs_end[-1] == '\r' || rhs_end[-1] == '\n')) rhs_end--;
+		size_t rhs_len = (size_t)(rhs_end - rhs);
+		if (rhs_len == 0 || rhs_len >= 128) continue;
+		char rhs_buf[128];
+		memcpy(rhs_buf, rhs, rhs_len);
+		rhs_buf[rhs_len] = '\0';
+
+		int match_port = 0;
+		char *lcol = strrchr(lhs, ':');
+		if (lcol && lcol[1] != '\0') {
+			match_port = atoi(lcol + 1);
+			*lcol = '\0';
+		}
+		char *rcol = strrchr(rhs_buf, ':');
+		if (rcol) *rcol = '\0';
+		if (!lhs[0] || !rhs_buf[0]) continue;
+
+		rw_internal_route *rt = &g_internal_routes[g_internal_route_count++];
+		snprintf(rt->pattern, sizeof(rt->pattern), "%s", lhs);
+		rt->match_port = match_port;
+		snprintf(rt->target_host, sizeof(rt->target_host), "%s", rhs_buf);
+	}
+	fclose(fp);
+}
+
+static int rw_match_internal_route(const char *host, int port, char *target_out, size_t target_cap) {
+	int found = 0;
+	size_t host_len = strlen(host);
+	pthread_mutex_lock(&g_hairpin_mu);
+	rw_load_internal_routes_locked();
+	for (size_t i = 0; i < g_internal_route_count; i++) {
+		const rw_internal_route *rt = &g_internal_routes[i];
+		if (rt->match_port != 0 && rt->match_port != port) continue;
+		int match = 0;
+		if (rt->pattern[0] == '*' && rt->pattern[1] == '.') {
+			const char *suffix = rt->pattern + 1; /* includes leading '.' */
+			size_t slen = strlen(suffix);
+			if (host_len > slen && strcasecmp(host + host_len - slen, suffix) == 0) {
+				match = 1;
+			}
+		} else if (strcasecmp(host, rt->pattern) == 0) {
+			match = 1;
+		}
+		if (match) {
+			snprintf(target_out, target_cap, "%s", rt->target_host);
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_hairpin_mu);
+	return found;
+}
+
 static struct curl_slist *rw_build_hairpin_resolve(const char *url) {
-	const char *hp_env = getenv("STOMP_REMOTE_HAIRPIN_IP");
-	if (!hp_env || !*hp_env) return NULL;
 	char host[256];
 	int port = 443;
 	if (rw_parse_host_port(url, host, sizeof(host), &port) != 0) return NULL;
+
+	/* Honor holyWisp internal-route entries (for example roblox.in.net -> 127.0.0.1)
+	 * so Remote mode can reach local-only edge sites without public DNS. */
+	char target_ip[128];
+	if (rw_match_internal_route(host, port, target_ip, sizeof(target_ip))) {
+		char entry[400];
+		snprintf(entry, sizeof(entry), "%s:%d:%s", host, port, target_ip);
+		return curl_slist_append(NULL, entry);
+	}
+
+	const char *hp_env = getenv("STOMP_REMOTE_HAIRPIN_IP");
+	if (!hp_env || !*hp_env) return NULL;
 
 	long long now = rw_now_ms();
 	int cached_hit = 0;

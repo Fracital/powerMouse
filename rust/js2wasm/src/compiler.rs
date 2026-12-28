@@ -164,6 +164,8 @@ const CTOR_SLOT_FUNCTION: i32 = 42;
 const CTOR_SLOT_ARRAYBUF: i32 = 43;
 const CTOR_SLOT_TA_BASE: i32 = 44; // 44..=53
 pub(crate) const PROTO_SLOT_SYMBOL: i32 = 58;
+const PROTO_SLOT_ASYNC_FUNCTION: i32 = 59;
+const CTOR_SLOT_ASYNC_FUNCTION: i32 = 60;
 const ALLOC_MAGIC: i32 = 0x5a4c_3100_u32 as i32;
 const ARENA_SLAB_BYTES: i32 = 32768;
 const SHADOW_STACK_BASE: i32 = 128;
@@ -8178,9 +8180,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
+			let l_old_items = cb.add_local(T_I32);
+			cb.local_get(l_entries).local_set(l_old_items);
 			cb.local_get(l_new_items).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
+			cb.local_get(l_old_items).if_(T_VOID);
+			cb.local_get(l_old_items).call(self.fn_free);
+			cb.end();
 			cb.end();
 			cb.local_get(l_new_len)
 				.local_get(l_old_len)
@@ -8627,9 +8634,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
+			let l_old_entries = cb.add_local(T_I32);
+			cb.local_get(l_entries).local_set(l_old_entries);
 			cb.local_get(l_new_entries).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
+			cb.local_get(l_old_entries).if_(T_VOID);
+			cb.local_get(l_old_entries).call(self.fn_free);
+			cb.end();
 			cb.end();
 
 			cb.local_get(l_entries)
@@ -8853,9 +8865,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
+			let l_old_items = cb.add_local(T_I32);
+			cb.local_get(l_items).local_set(l_old_items);
 			cb.local_get(l_new_items).local_set(l_items);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_items).i32_store(12);
+			cb.local_get(l_old_items).if_(T_VOID);
+			cb.local_get(l_old_items).call(self.fn_free);
+			cb.end();
 			cb.end();
 
 			cb.local_get(l_items)
@@ -11986,12 +12003,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			})
 			.collect();
 		for (fn_name, fn_table_idx, slot) in hoisted_slots {
-			let fn_js_len = self
+			let (fn_js_len, fn_is_async, fn_is_gen) = self
 				.plans
 				.iter()
 				.find(|p| p.table_idx == fn_table_idx)
-				.map(|p| p.js_length)
-				.unwrap_or(0);
+				.map(|p| (p.js_length, p.is_async, p.is_generator))
+				.unwrap_or((0, false, false));
 			cb.i32_const(fn_table_idx as i32)
 				.local_get(l_env)
 				.call(self.fn_new_closure)
@@ -12001,6 +12018,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_WRAP_I64)
 					.i32_const(fn_js_len as i32)
 					.i32_store(16);
+			}
+			if fn_is_async && !fn_is_gen {
+				cb.local_get(l_tmp_i64_a)
+					.i32_const(self.str_proto as i32)
+					.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+					.call(self.fn_ensure_builtin_proto)
+					.call(self.fn_obj_set)
+					.op(OP_DROP);
 			}
 			cb.local_get(l_env)
 				.local_get(l_tmp_i64_a)
@@ -13260,6 +13285,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 		let table_idx = self.plans[child_idx].table_idx;
 		let fn_js_len = self.plans[child_idx].js_length;
+		let fn_is_async = self.plans[child_idx].is_async && !self.plans[child_idx].is_generator;
 		ctx.cb
 			.i32_const(table_idx as i32)
 			.local_get(ctx.l_env)
@@ -13271,6 +13297,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_WRAP_I64)
 				.i32_const(fn_js_len as i32)
 				.i32_store(16);
+		}
+		if fn_is_async {
+			ctx.cb
+				.local_get(ctx.l_tmp_i64_a)
+				.i32_const(self.str_proto as i32)
+				.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+				.call(self.fn_ensure_builtin_proto)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 		}
 		self.emit_store_var_no_with(id.name.as_str(), ctx.l_tmp_i64_a, ctx);
 	}
@@ -15309,6 +15344,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				{
 					let table_idx = self.plans[child_idx].table_idx;
 					let fn_js_len = self.plans[child_idx].js_length;
+					let fn_is_async =
+						self.plans[child_idx].is_async && !self.plans[child_idx].is_generator;
 					if let Some(&s_id) = self.loop_span_to_lex.get(&(func.span.start, func.span.end))
 					{
 						let slot_count = self.lex_scopes[s_id].slots.len() as i32;
@@ -15331,19 +15368,41 @@ impl<'s, 'a> Compiler<'s, 'a> {
 								.i32_const(fn_js_len as i32)
 								.i32_store(16);
 						}
+						if fn_is_async {
+							ctx.cb
+								.local_get(l_fn)
+								.i32_const(self.str_proto as i32)
+								.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+								.call(self.fn_ensure_builtin_proto)
+								.call(self.fn_obj_set)
+								.op(OP_DROP);
+						}
 						ctx.cb.local_get(l_fn_env).local_get(l_fn).i64_store(16);
 					} else {
 						ctx.cb
 							.i32_const(table_idx as i32)
 							.local_get(ctx.l_env)
 							.call(self.fn_new_closure);
-						if fn_js_len > 0 {
+						if fn_js_len > 0 || fn_is_async {
 							let l_fn = ctx.cb.add_local(T_I64);
-							ctx.cb
-								.local_tee(l_fn)
-								.op(OP_I32_WRAP_I64)
-								.i32_const(fn_js_len as i32)
-								.i32_store(16);
+							ctx.cb.local_tee(l_fn);
+							if fn_js_len > 0 {
+								ctx.cb
+									.op(OP_I32_WRAP_I64)
+									.i32_const(fn_js_len as i32)
+									.i32_store(16);
+							} else {
+								ctx.cb.op(OP_DROP);
+							}
+							if fn_is_async {
+								ctx.cb
+									.local_get(l_fn)
+									.i32_const(self.str_proto as i32)
+									.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+									.call(self.fn_ensure_builtin_proto)
+									.call(self.fn_obj_set)
+									.op(OP_DROP);
+							}
 							ctx.cb.local_get(l_fn);
 						}
 					}
@@ -15359,17 +15418,32 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				{
 					let table_idx = self.plans[child_idx].table_idx;
 					let fn_js_len = self.plans[child_idx].js_length;
+					let fn_is_async =
+						self.plans[child_idx].is_async && !self.plans[child_idx].is_generator;
 					ctx.cb
 						.i32_const(table_idx as i32)
 						.local_get(ctx.l_env)
 						.call(self.fn_new_closure);
-					if fn_js_len > 0 {
+					if fn_js_len > 0 || fn_is_async {
 						let l_fn = ctx.cb.add_local(T_I64);
-						ctx.cb
-							.local_tee(l_fn)
-							.op(OP_I32_WRAP_I64)
-							.i32_const(fn_js_len as i32)
-							.i32_store(16);
+						ctx.cb.local_tee(l_fn);
+						if fn_js_len > 0 {
+							ctx.cb
+								.op(OP_I32_WRAP_I64)
+								.i32_const(fn_js_len as i32)
+								.i32_store(16);
+						} else {
+							ctx.cb.op(OP_DROP);
+						}
+						if fn_is_async {
+							ctx.cb
+								.local_get(l_fn)
+								.i32_const(self.str_proto as i32)
+								.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+								.call(self.fn_ensure_builtin_proto)
+								.call(self.fn_obj_set)
+								.op(OP_DROP);
+						}
 						ctx.cb.local_get(l_fn);
 					}
 				} else {

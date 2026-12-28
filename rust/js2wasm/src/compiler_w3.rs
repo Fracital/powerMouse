@@ -116,6 +116,7 @@ pub(crate) const CW_TA_SUBARRAY: u32 = CW_FN_PROTO_HAS_INSTANCE + 2;
 const CW_AB_IS_VIEW: u32 = CW_FN_PROTO_HAS_INSTANCE + 3;
 pub(crate) const CW_OBJ_DEFINE_PROPS: u32 = CW_FN_PROTO_HAS_INSTANCE + 4;
 pub(crate) const CW_OBJ_GET_OWN_DESCS: u32 = CW_FN_PROTO_HAS_INSTANCE + 5;
+const CW_CTOR_ASYNC_FUNCTION: u32 = CW_OBJ_GET_OWN_DESCS + 1;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum IntegrityMode {
@@ -2101,6 +2102,24 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(0)
 				.call(self.fn_obj_set_accessor);
 			cb.end();
+			// Link AsyncFunction.prototype -> Function.prototype and expose .constructor = AsyncFunction.
+			cb.local_get(0)
+				.i32_const(PROTO_SLOT_ASYNC_FUNCTION)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_obj)
+				.i32_const(self.str_proto as i32)
+				.i32_const(PROTO_SLOT_FUNCTION)
+				.call(self.fn_ensure_builtin_proto)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.local_get(l_obj)
+				.i32_const(str_ctor_k as i32)
+				.i32_const(CTOR_SLOT_ASYNC_FUNCTION)
+				.call(self.fn_get_extra_ctor)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.end();
 			// Populate TypedArray prototypes (PROTO_SLOT_TA_BASE..=+8; excludes DataView at +9).
 			let ta_methods: Vec<(u32, u32)> = vec![
 				(self.intern_string("set"), CW_TA_SET),
@@ -2232,13 +2251,26 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(0)
 				.local_tee(l_ptr);
 			cb.op(OP_I32_EQZ).if_(T_VOID);
-			// Map CTOR_SLOT_* (40..=53) to compiler wrapper table index and proto slot (20..=39).
+			// Map CTOR_SLOT_* (40..=53, 60) to compiler wrapper table index and proto slot.
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_ASYNC_FUNCTION)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const((self.compiler_table_base + CW_CTOR_ASYNC_FUNCTION) as i32);
+			cb.else_();
 			cb.i32_const((self.compiler_table_base + CW_CTOR_STRING) as i32)
 				.local_get(0)
 				.i32_const(CTOR_SLOT_STRING)
 				.op(OP_I32_SUB)
-				.op(OP_I32_ADD)
-				.local_set(l_wrap);
+				.op(OP_I32_ADD);
+			cb.end();
+			cb.local_set(l_wrap);
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_ASYNC_FUNCTION)
+				.op(OP_I32_EQ)
+				.if_(T_I32);
+			cb.i32_const(PROTO_SLOT_ASYNC_FUNCTION);
+			cb.else_();
 			cb.local_get(0)
 				.i32_const(CTOR_SLOT_ARRAYBUF)
 				.op(OP_I32_GE_S)
@@ -2262,6 +2294,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i32_const(PROTO_SLOT_BOOLEAN);
 			cb.else_();
 			cb.i32_const(PROTO_SLOT_FUNCTION);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();
@@ -5577,8 +5610,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
+			let l_old_ht = cb.add_local(T_I32);
+			cb.local_get(0).i32_load(20).local_set(l_old_ht);
 			cb.local_get(0).local_get(l_cap).i32_store(16);
 			cb.local_get(0).local_get(l_ht).i32_store(20);
+			cb.local_get(l_old_ht).if_(T_VOID);
+			cb.local_get(l_old_ht).call(self.fn_free);
+			cb.end();
 			check_fn!(fn_obj_rehash, t, cb);
 		}
 
@@ -8639,6 +8677,54 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		{
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
 			cb.local_get(2).call(self.fn_obj_get_own_prop_descs);
+			push_w(self, cb);
+		}
+		// CW_CTOR_ASYNC_FUNCTION
+		{
+			let fn_name_ptr = self.intern_string("__rw_new_async_function");
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_arr = cb.add_local(T_I64);
+			cb.i32_const(MAX_CLOSURE_ARGS as i32)
+				.call(self.fn_new_arr)
+				.local_set(l_arr);
+			for i in 0..MAX_CLOSURE_ARGS {
+				cb.local_get(1)
+					.i32_const(i as i32)
+					.op(OP_I32_GT_U)
+					.if_(T_VOID);
+				cb.local_get(l_arr)
+					.local_get(2 + i as u32)
+					.call(self.fn_arr_push)
+					.op(OP_DROP);
+				cb.end();
+			}
+			let l_ret = cb.add_local(T_I64);
+			cb.i32_const((fn_name_ptr + 8) as i32)
+				.i32_const("__rw_new_async_function".len() as i32)
+				.local_get(l_arr)
+				.i64_const(VAL_UNDEF)
+				.call(IMP_GLOBAL_CALL)
+				.local_set(l_ret);
+			cb.local_get(l_ret)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_STR as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_ret)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL)
+				.i32_const(BUILTIN_SLOT_SYNTAX_ERROR)
+				.local_get(l_ret)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.i64_store(0);
+			cb.i32_const(HDR_EXC_LOC).i32_const(0).i32_store(0);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ret);
 			push_w(self, cb);
 		}
 		out

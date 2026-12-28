@@ -68,6 +68,8 @@ pub(crate) const HDR_CTOR_SET: i32 = 120;
 pub(crate) const HDR_BUILTINS_TABLE: i32 = 124;
 const HDR_REGEXP_LAST_MATCH: i32 = 1000;
 const HDR_RE_TEST_CAPS: i32 = 1004;
+const HDR_RE_VM_SCRATCH: i32 = 988;
+const RE_VM_SCRATCH_BYTES: i32 = RE_BT_CAP * 12 + RE_UNDO_CAP * 8;
 
 // Builtins singleton table slots stored inside HDR_BUILTINS_TABLE (64 x i32 = 256B).
 // Slots 18..=53 are claimed by compiler.rs / compiler_w3.rs.
@@ -6002,8 +6004,22 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end().end();
 			cb.end();
 
+			// Reuse a single GC-rooted scratch buffer (l_bt + l_undo = 425,984 B)
+			// for non-recursive start_pc == 0 calls to avoid 426 KiB/position churn.
+			cb.local_get(8).op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(HDR_RE_VM_SCRATCH).i32_load(0).local_tee(l_bt);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(RE_VM_SCRATCH_BYTES).call(self.fn_alloc).local_tee(l_bt);
+			cb.i32_const(HDR_RE_VM_SCRATCH).local_get(l_bt).i32_store(0);
+			cb.end();
+			cb.local_get(l_bt)
+				.i32_const(RE_BT_CAP * 12)
+				.op(OP_I32_ADD)
+				.local_set(l_undo);
+			cb.else_();
 			cb.i32_const(RE_BT_CAP * 12).call(self.fn_alloc).local_set(l_bt);
 			cb.i32_const(RE_UNDO_CAP * 8).call(self.fn_alloc).local_set(l_undo);
+			cb.end();
 			cb.i32_const(0).local_set(l_bt_top);
 			cb.i32_const(0).local_set(l_undo_top);
 			cb.local_get(8).local_set(l_pc);
@@ -6031,8 +6047,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(7)
 				.call(self.stdlib.fn_re_record_last_match);
 			cb.end();
+			cb.local_get(8).if_(T_VOID);
 			cb.local_get(l_bt).call(self.fn_free);
 			cb.local_get(l_undo).call(self.fn_free);
+			cb.end();
 			cb.i32_const(1).op(OP_RETURN);
 			cb.end();
 
@@ -6397,8 +6415,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.br(0);
 			cb.end().end();
 
+			cb.local_get(8).if_(T_VOID);
 			cb.local_get(l_bt).call(self.fn_free);
 			cb.local_get(l_undo).call(self.fn_free);
+			cb.end();
 			cb.i32_const(0);
 			check_fn!(fn_re_vm_run, t, cb);
 		}
@@ -6646,9 +6666,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_ce = cb.add_local(T_I32);
 			let l_ok = cb.add_local(T_I32);
 			let l_cnt = cb.add_local(T_I32);
+			let l_re_ptr = cb.add_local(T_I32);
 
 			cb.i32_const(self.str_empty as i32).local_set(l_pat_str);
 			cb.i32_const(0).local_set(l_flags);
+			cb.i32_const(0).local_set(l_re_ptr);
 			cb.local_get(1)
 				.extract_tag_hi()
 				.i32_const(TAG_HI_OBJ)
@@ -6660,8 +6682,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(HEAP_TAG_REGEXP)
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
-			cb.local_get(1).op(OP_I32_WRAP_I64).i32_load(16).local_set(l_pat_str);
-			cb.local_get(1).op(OP_I32_WRAP_I64).i32_load(24).local_set(l_flags);
+			cb.local_get(1).op(OP_I32_WRAP_I64).local_tee(l_re_ptr);
+			cb.i32_load(16).local_set(l_pat_str);
+			cb.local_get(l_re_ptr).i32_load(24).local_set(l_flags);
 			cb.else_();
 			cb.local_get(1).call(self.fn_to_str).local_set(l_pat_str);
 			cb.end();
@@ -6676,6 +6699,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 
 			cb.local_get(0).i32_load(4).local_set(l_s_len);
+			cb.local_get(l_re_ptr).if_(T_VOID);
+			cb.local_get(l_re_ptr).i32_load(4).local_tee(l_st);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.local_get(l_pat_str)
+				.i32_const(8)
+				.op(OP_I32_ADD)
+				.local_get(l_pat_str)
+				.i32_load(4)
+				.local_get(l_flags)
+				.call(self.stdlib.fn_re_compile_buf)
+				.local_tee(l_st);
+			cb.local_get(l_re_ptr).local_get(l_st).i32_store(4);
+			cb.end();
+			cb.else_();
 			cb.local_get(l_pat_str)
 				.i32_const(8)
 				.op(OP_I32_ADD)
@@ -6684,6 +6721,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(l_flags)
 				.call(self.stdlib.fn_re_compile_buf)
 				.local_set(l_st);
+			cb.end();
 			cb.local_get(l_st).i32_load(20).local_set(l_groups);
 			cb.local_get(l_groups).i32_const(RE_MAX_GROUPS).op(OP_I32_GT_S).if_(T_VOID);
 			cb.i32_const(RE_MAX_GROUPS).local_set(l_groups);
@@ -6739,8 +6777,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.br(0);
 			cb.end().end();
 			cb.local_get(l_caps).call(self.fn_free);
+			cb.local_get(l_re_ptr).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_st).i32_load(8).call(self.fn_free);
+			cb.local_get(l_st).i32_load(28).if_(T_VOID);
+			cb.local_get(l_st).i32_load(28).call(self.fn_free);
+			cb.end();
 			cb.local_get(l_st).call(self.fn_free);
+			cb.end();
 			cb.local_get(l_cnt).op(OP_I32_EQZ).if_(T_I64);
 			cb.i64_const(VAL_NULL);
 			cb.else_();
@@ -6768,11 +6811,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_ok);
 			cb.local_get(l_ok).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_caps).call(self.fn_free);
+			cb.local_get(l_re_ptr).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_st).i32_load(8).call(self.fn_free);
 			cb.local_get(l_st).i32_load(28).if_(T_VOID);
 			cb.local_get(l_st).i32_load(28).call(self.fn_free);
 			cb.end();
 			cb.local_get(l_st).call(self.fn_free);
+			cb.end();
 			cb.i64_const(VAL_NULL).op(OP_RETURN);
 			cb.end();
 
@@ -6847,11 +6892,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end().end();
 
 			cb.local_get(l_caps).call(self.fn_free);
+			cb.local_get(l_re_ptr).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_st).i32_load(8).call(self.fn_free);
 			cb.local_get(l_st).i32_load(28).if_(T_VOID);
 			cb.local_get(l_st).i32_load(28).call(self.fn_free);
 			cb.end();
 			cb.local_get(l_st).call(self.fn_free);
+			cb.end();
 			cb.local_get(l_arr_ptr).box_tag_from_payload(TAG_HI_ARR);
 			check_fn!(fn_str_match, t, cb);
 		}

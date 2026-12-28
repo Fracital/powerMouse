@@ -2007,7 +2007,8 @@ pub unsafe extern "C" fn host_global_call(
 		return f64::to_bits(v) as i64;
 	}
 	match name.as_str() {
-		"__rw_new_function" => {
+		"__rw_new_function" | "__rw_new_async_function" => {
+			let is_async = name == "__rw_new_async_function";
 			let mut str_args = Vec::new();
 			let bits = arg0 as u64;
 			let hi = (bits >> 32) as u32;
@@ -2030,7 +2031,7 @@ pub unsafe extern "C" fn host_global_call(
 			if sess.is_null() {
 				return VAL_UNDEF;
 			}
-			match unsafe { (*sess).eval_new_function(&str_args) } {
+			match unsafe { (*sess).eval_new_function_async(&str_args, is_async) } {
 				Ok(val) => val,
 				Err(err) => {
 					let msg = err.strip_prefix("SyntaxError: ").unwrap_or(&err);

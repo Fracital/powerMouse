@@ -1674,18 +1674,24 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 		}
 		"__wasm_lower_compartment" => {
 			let packed = f64::from_bits(arg0 as u64) as usize;
-			let mod_id = packed >> 1;
 			let flags = (packed & 1) as u32;
 			let src = unsafe { format_js_val(vmctx, arg1) };
-			let lowered = rt.lower_compartment(mod_id, src.as_bytes(), flags);
+			let allow_sloppy = (flags & 1) != 0;
+			let lowered = lowerer::lower_compartment_script(&src, allow_sloppy);
 			drop(src);
 			match lowered {
-				Ok((0, code)) => Some(unsafe { alloc_js_str(vmctx, &code) }.unwrap_or(VAL_UNDEF)),
-				Ok((1, reason)) => {
-					rt.set_last_error("LowerBailout", &reason);
+				lowerer::LowerResult::Lowered(code) => {
+					if let Some(v) = unsafe { alloc_js_str(vmctx, &code) } {
+						Some(v)
+					} else {
+						rt.set_last_error("LowerOOM", "alloc_js_str failed");
+						Some(VAL_NULL)
+					}
+				}
+				lowerer::LowerResult::Bailout(reason) => {
+					rt.set_last_error("LowerBailout", reason);
 					Some(VAL_NULL)
 				}
-				Ok(_) | Err(_) => Some(VAL_UNDEF),
 			}
 		}
 		"__wasm_module_exports" => {

@@ -1588,6 +1588,14 @@ impl Js2wasmSession {
 	/// Compile a dynamic `new Function(...args)` closure inside this session's
 	/// shared heap/table without disturbing the caller's global env or `this`.
 	pub(crate) fn eval_new_function(&mut self, args: &[String]) -> Result<i64, String> {
+		self.eval_new_function_async(args, false)
+	}
+
+	pub(crate) fn eval_new_function_async(
+		&mut self,
+		args: &[String],
+		is_async: bool,
+	) -> Result<i64, String> {
 		let (params, body) = if args.is_empty() {
 			(String::new(), String::new())
 		} else {
@@ -1595,7 +1603,8 @@ impl Js2wasmSession {
 			let params = args[..args.len() - 1].join(", ");
 			(params, body)
 		};
-		let src = format!("globalThis.__rw_fn_ret = (function({params}) {{\n{body}\n}});");
+		let kw = if is_async { "async function" } else { "function" };
+		let src = format!("globalThis.__rw_fn_ret = ({kw}({params}) {{\n{body}\n}});");
 		let saved_global_env = {
 			let o = runtime::HDR_GLOBAL_ENV;
 			self.host.mem_backing.get(o..o + 4).map(|s| s.to_vec())
