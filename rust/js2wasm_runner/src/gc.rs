@@ -409,11 +409,9 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 			bin_insert(mem, hdr, total);
 		}
 	};
-	// `__alloc` serves a request of up to 64 payload bytes only from the exact 16/32/64
-	// bins (blocks of 32/48/80 bytes) and never splits a larger free block for it, so a
-	// dead small block must stay a block of its own size or its space is unusable until
-	// the bump pointer reaches it. Only larger blocks coalesce; a free tail is returned
-	// to the bump pointer whatever its blocks were.
+	// Coalesce all adjacent free blocks (including 32/48/80-byte small blocks) so dead
+	// runs merge into `LARGE`/`HUGE` blocks; `__alloc` and `free_list_alloc` already fall
+	// through to `LARGE`/`HUGE` and split blocks with remainder >= 96 for small requests.
 	let is_live = |mem: &[u8], hdr: usize| {
 		let fl = rd32(mem, hdr).unwrap_or(0) & BLK_FLAG_MASK;
 		fl & BLK_INUSE != 0 && fl & (BLK_MARK | BLK_PINNED) != 0
@@ -438,20 +436,31 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 		if i >= tail_from {
 			continue;
 		}
-		if matches!(size, 32 | 48 | 80) {
-			flush(mem, &mut run);
-			run = Some((hdr, size));
-			flush(mem, &mut run);
-		} else {
-			// Coalesce adjacent non-small free blocks without capping at 4096 so
-			// `HDR_FREE_HEAD_HUGE` stays fed and large allocations stop bumping `HDR_HEAP_PTR`.
-			run = match run {
-				Some((s, t)) => Some((s, t + size)),
-				None => Some((hdr, size)),
-			};
-		}
+		run = match run {
+			Some((s, t)) => Some((s, t + size)),
+			None => Some((hdr, size)),
+		};
 	}
 	flush(mem, &mut run);
+	// Sort `HDR_FREE_HEAD_HUGE` descending by size so multi-MB coalesced runs sit at
+	// the head within `__alloc`'s 64-node scan window.
+	let mut huge_blocks: Vec<(usize, usize)> = Vec::new();
+	let mut cur = rd32(mem, HDR_FREE_HEAD_HUGE).unwrap_or(0) as usize;
+	while cur != 0 {
+		let next = rd32(mem, cur + 8).unwrap_or(0) as usize;
+		let sz = (rd32(mem, cur).unwrap_or(0) & !BLK_FLAG_MASK) as usize;
+		huge_blocks.push((sz, cur));
+		cur = next;
+	}
+	if huge_blocks.len() > 1 {
+		huge_blocks.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+		let mut head = 0u32;
+		for &(_, hdr) in huge_blocks.iter().rev() {
+			put32(mem, hdr + 8, head);
+			head = hdr as u32;
+		}
+		put32(mem, HDR_FREE_HEAD_HUGE, head);
+	}
 	let mut new_end = end;
 	if tail_from < blocks.len() {
 		// Free tail: hand it back to the bump pointer, zeroed like fresh memory.

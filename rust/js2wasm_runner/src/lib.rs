@@ -918,7 +918,13 @@ impl Js2wasmSession {
 		// by that much every cycle. With a threshold of holes to fill, collect instead when
 		// three quarters of them are used up, before the end moves.
 		let holes = self.gc.free_after >= self.gc.threshold;
-		let grown = heap_end >= self.gc.last_heap.saturating_add(self.gc.threshold);
+		let cap_bytes = (self.vmctx.mem_max_pages as usize).saturating_mul(65536);
+		let eff_threshold = if cap_bytes > 0 && heap_end >= cap_bytes.saturating_mul(3) / 4 {
+			(self.gc.threshold / 4).max(2 << 20)
+		} else {
+			self.gc.threshold
+		};
+		let grown = heap_end >= self.gc.last_heap.saturating_add(eff_threshold);
 		let used_up = holes
 			&& gc::free_list_bytes(&self.host.mem_backing).saturating_mul(4) < self.gc.free_after;
 		if !self.gc.stress && !grown && !used_up {

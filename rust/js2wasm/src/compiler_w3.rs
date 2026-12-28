@@ -7356,12 +7356,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// CW_STR_CHAR_AT
 		{
 			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			let l_ch = cb.add_local(T_I64);
 			cb.i32_const(HDR_THIS_VAL)
 				.i64_load(0)
 				.call(self.fn_to_str)
 				.local_get(2)
-				.call(self.stdlib.fn_str_char_at)
+				.call(self.fn_str_at_fast)
+				.local_tee(l_ch)
+				.i64_const(VAL_UNDEF)
+				.op(OP_I64_EQ)
+				.if_(T_I64);
+			cb.i32_const(self.str_empty as i32)
 				.box_tag_from_payload(TAG_HI_STR);
+			cb.else_();
+			cb.local_get(l_ch);
+			cb.end();
 			push_w(self, cb);
 		}
 		// CW_STR_CHAR_CODE_AT
@@ -11284,11 +11293,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.box_tag_from_payload(TAG_HI_BOOL);
 				}
 				"charAt" => {
+					let l_ch = ctx.cb.add_local(T_I64);
 					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
 					ea(&mut ctx.cb, l_a0);
 					ctx.cb
-						.call(self.stdlib.fn_str_char_at)
+						.call(self.fn_str_at_fast)
+						.local_tee(l_ch)
+						.i64_const(VAL_UNDEF)
+						.op(OP_I64_EQ)
+						.if_(T_I64);
+					ctx.cb
+						.i32_const(self.str_empty as i32)
 						.box_tag_from_payload(TAG_HI_STR);
+					ctx.cb.else_();
+					ctx.cb.local_get(l_ch);
+					ctx.cb.end();
 				}
 				"codePointAt" => {
 					ctx.cb.local_get(l_recv).op(OP_I32_WRAP_I64);
