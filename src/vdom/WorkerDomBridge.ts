@@ -9676,6 +9676,60 @@ export function installWorkerDomGlobals(
 		}
 	}
 
+	// WHATWG HTML 7.2.2.3 named access on Window (WindowProperties) so scripts
+	// like lego.com's `window.__INITIAL_PROPS__` resolve light-DOM element ids
+	// without shadowing BridgeWindow/EventTarget/Object prototype members.
+	const windowPropertiesBase = Object.create(VirtualEventTarget.prototype);
+	const lookupWindowNamedProp = (prop: string): unknown => {
+		if (!prop || prop.startsWith('__vdom_') || prop.startsWith('__stomp_')) {
+			return undefined;
+		}
+		const matches = doc._getIdMatches(prop);
+		if (matches && matches.length > 0) {
+			return matches.length === 1
+				? matches[0]
+				: attachCollectionItemMethods(matches.slice(), true);
+		}
+		return undefined;
+	};
+	if (typeof Proxy === 'function') {
+		Object.setPrototypeOf(
+			BridgeWindow.prototype,
+			new Proxy(windowPropertiesBase, {
+				get(t, prop, receiver) {
+					if (typeof prop === 'string' && !(prop in t)) {
+						const named = lookupWindowNamedProp(prop);
+						if (named !== undefined) return named;
+					}
+					return Reflect.get(t, prop, receiver);
+				},
+				has(t, prop) {
+					if (Reflect.has(t, prop)) return true;
+					return (
+						typeof prop === 'string' &&
+						lookupWindowNamedProp(prop) !== undefined
+					);
+				},
+				getOwnPropertyDescriptor(t, prop) {
+					const own = Reflect.getOwnPropertyDescriptor(t, prop);
+					if (own) return own;
+					if (typeof prop === 'string' && !(prop in t)) {
+						const named = lookupWindowNamedProp(prop);
+						if (named !== undefined) {
+							return {
+								value: named,
+								writable: true,
+								enumerable: false,
+								configurable: true,
+							};
+						}
+					}
+					return undefined;
+				},
+			}),
+		);
+	}
+
 	class BridgeHTMLDocument extends VirtualDocument {
 		static override parseHTMLUnsafe(html: string): VirtualDocument {
 			const parsed = VirtualDocument.parseHTMLUnsafe(html);
