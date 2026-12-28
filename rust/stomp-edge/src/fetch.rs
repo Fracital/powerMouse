@@ -920,7 +920,7 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     if !has_ua {
         let _ = write!(
             out,
-            "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36\r\n"
+            "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36\r\n"
         );
     }
     let _ = write!(out, "Accept-Encoding: br, gzip, deflate, identity\r\n");

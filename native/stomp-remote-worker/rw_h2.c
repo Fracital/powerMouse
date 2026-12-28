@@ -1278,8 +1278,8 @@ void rw_h2_response_free(rw_h2_response *res) {
 void rw_chrome_profile_default(rw_chrome_profile *p) {
 	if (!p) return;
 	memset(p, 0, sizeof(*p));
-	p->major_version = "133";
-	p->full_version = "133.0.6943.127";
+	p->major_version = "140";
+	p->full_version = "140.0.0.0";
 	p->not_a_brand = "Not(A:Brand";
 	p->not_a_brand_ver = "99";
 	p->not_a_brand_full = "99.0.0.0";
@@ -1293,7 +1293,7 @@ void rw_chrome_profile_default(rw_chrome_profile *p) {
 	p->mobile = 0;
 	p->user_agent =
 		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-		"(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+		"(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 	p->accept_language = "en-US,en;q=0.9";
 	p->accept_encoding = "gzip, deflate, br, zstd";
 }
@@ -1332,8 +1332,8 @@ static int push_chrome_client_hints(hdr_list *l, const rw_chrome_profile *p, int
 	         "\"%s\";v=\"%s\", \"Chromium\";v=\"%s\", \"Google Chrome\";v=\"%s\"",
 	         p->not_a_brand ? p->not_a_brand : "Not(A:Brand",
 	         p->not_a_brand_ver ? p->not_a_brand_ver : "99",
-	         p->major_version ? p->major_version : "133",
-	         p->major_version ? p->major_version : "133");
+	         p->major_version ? p->major_version : "140",
+	         p->major_version ? p->major_version : "140");
 	if (hdr_list_push(l, "sec-ch-ua", buf) != 0) return -1;
 	if (hdr_list_push(l, "sec-ch-ua-mobile", p->mobile ? "?1" : "?0") != 0) return -1;
 	snprintf(buf, sizeof(buf), "\"%s\"", p->platform ? p->platform : "Linux");
@@ -1344,8 +1344,8 @@ static int push_chrome_client_hints(hdr_list *l, const rw_chrome_profile *p, int
 		         "\"%s\";v=\"%s\", \"Chromium\";v=\"%s\", \"Google Chrome\";v=\"%s\"",
 		         p->not_a_brand ? p->not_a_brand : "Not(A:Brand",
 		         p->not_a_brand_full ? p->not_a_brand_full : "99.0.0.0",
-		         p->full_version ? p->full_version : "133.0.6943.127",
-		         p->full_version ? p->full_version : "133.0.6943.127");
+		         p->full_version ? p->full_version : "140.0.0.0",
+		         p->full_version ? p->full_version : "140.0.0.0");
 		if (hdr_list_push(l, "sec-ch-ua-full-version-list", buf) != 0) return -1;
 		snprintf(buf, sizeof(buf), "\"%s\"", p->arch ? p->arch : "x86");
 		if (hdr_list_push(l, "sec-ch-ua-arch", buf) != 0) return -1;

@@ -219,7 +219,7 @@ static void *ws_reader_thread(void *arg) {
 	struct curl_slist *hdrs = NULL;
 	static const char *kDefaultWsUa =
 		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-		"(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+		"(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 	const char *ua = (e->user_agent && *e->user_agent) ? e->user_agent : kDefaultWsUa;
 	{
 		size_t ulen = strlen("User-Agent: ") + strlen(ua) + 1;

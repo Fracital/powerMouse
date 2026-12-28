@@ -1598,7 +1598,7 @@ static struct curl_slist *rw_append_cookie_header(struct curl_slist *slist,
  * User-Agent, Accept, or Client Hints are absent. */
 static const char *RW_DEFAULT_UA =
 	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-	"(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+	"(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 static const char *RW_DEFAULT_ACCEPT_DOC =
 	"text/html,application/xhtml+xml,application/xml;q=0.9,"
 	"image/avif,image/webp,image/apng,*/*;q=0.8";

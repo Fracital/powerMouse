@@ -1528,7 +1528,7 @@ fn dial_upstream_ws(
     let ua = user_agent
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        .unwrap_or("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
 
     let mut req = format!(
         "GET {path_and_query} HTTP/1.1\r\n\
