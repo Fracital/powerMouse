@@ -1284,13 +1284,29 @@
 		} catch {}
 		g.BigInt = BigIntCtor;
 		g.BigInt.asIntN = function asIntN(bits, v) {
+			const nb = Math.trunc(Number(bits));
+			if (hasNativeBareBigInt) {
+				const bi = typeof v === 'bigint' ? v : BigIntCtor(v);
+				if (!Number.isFinite(nb) || nb <= 0) return BigIntCtor(0);
+				const one = BigIntCtor(1);
+				const mod = one << BigIntCtor(nb);
+				const u = ((bi % mod) + mod) % mod;
+				return u >= mod >> one ? u - mod : u;
+			}
 			const n = Number(v);
-			if (bits === 32) return n | 0;
+			if (nb === 32) return n | 0;
 			return Math.trunc(n);
 		};
 		g.BigInt.asUintN = function asUintN(bits, v) {
+			const nb = Math.trunc(Number(bits));
+			if (hasNativeBareBigInt) {
+				const bi = typeof v === 'bigint' ? v : BigIntCtor(v);
+				if (!Number.isFinite(nb) || nb <= 0) return BigIntCtor(0);
+				const mod = BigIntCtor(1) << BigIntCtor(nb);
+				return ((bi % mod) + mod) % mod;
+			}
 			const n = Number(v);
-			if (bits === 32) return n >>> 0;
+			if (nb === 32) return n >>> 0;
 			return Math.trunc(n);
 		};
 	}
