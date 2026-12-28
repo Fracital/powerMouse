@@ -10477,10 +10477,46 @@ export class VdomWorkerRuntime {
 		}
 		this.currentScriptExecGen++;
 		this.domBridge?.setCurrentScript(null);
+
+		// ES modules are evaluated at most once per resolved URL in the document's
+		// module map (HTML spec). Duplicate <script type="module" src="..."> tags
+		// must reuse the pending/cached module instead of re-transforming and
+		// re-evaluating the same bundle.
+		const pending = srcAttr ? this.modulePending.get(moduleUrl) : undefined;
+		if (pending) {
+			try {
+				await pending;
+				this.executedScriptKeys.add(scriptKey);
+				if (scriptEl.hasAttribute('src')) {
+					scriptEl.dispatchEvent(
+						new VirtualEvent('load', { bubbles: false, cancelable: false }),
+					);
+				}
+			} catch (err) {
+				this.reportGuestScriptError(err, moduleUrl);
+				if (scriptEl.hasAttribute('src')) {
+					scriptEl.dispatchEvent(
+						new VirtualEvent('error', { bubbles: false, cancelable: false }),
+					);
+				}
+			}
+			this.flushMutations();
+			return;
+		}
+		if (srcAttr && this.moduleCache.has(moduleUrl)) {
+			this.executedScriptKeys.add(scriptKey);
+			if (scriptEl.hasAttribute('src')) {
+				scriptEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+			}
+			return;
+		}
+
 		const exportsObj: Record<string, unknown> = {};
 		this.moduleCache.set(moduleUrl, exportsObj);
 		const ancestors = new Set<string>([moduleUrl]);
-		try {
+		const runPromise = (async (): Promise<Record<string, unknown>> => {
 			await this.evaluateModuleSource(
 				code,
 				moduleUrl,
@@ -10488,6 +10524,13 @@ export class VdomWorkerRuntime {
 				generation,
 				ancestors,
 			);
+			return exportsObj;
+		})();
+		if (srcAttr) {
+			this.modulePending.set(moduleUrl, runPromise);
+		}
+		try {
+			await runPromise;
 			this.executedScriptKeys.add(scriptKey);
 			if (scriptEl.hasAttribute('src')) {
 				scriptEl.dispatchEvent(
@@ -10503,6 +10546,10 @@ export class VdomWorkerRuntime {
 				);
 			}
 			this.flushMutations();
+		} finally {
+			if (srcAttr) {
+				this.modulePending.delete(moduleUrl);
+			}
 		}
 	}
 
