@@ -3414,7 +3414,9 @@ export class ShadowFrame {
 							}
 						}
 					}
-					this.setCosmeticCss(rules.join('\n'));
+					if (rules.length > 0) {
+						this.setCosmeticCss(rules.join('\n'));
+					}
 					if (page.script) {
 						adblockScript = page.script;
 					}

@@ -3657,9 +3657,19 @@ export class ViewportHost {
 		this.revokedBlobUrls.clear();
 
 		this.pageColorScheme = null;
+		// Preserve cosmetic filter sheet across worker RESET so adblock hiding
+		// rules applied on navigation survive the initial DOM reset.
+		const cosmeticCss = this.sheets.get(COSMETIC_SHEET_ID);
+		const cosmeticRaw = this.rawSheets.get(COSMETIC_SHEET_ID);
 		this.sheets.clear();
 		this.sheets.set(0, this.buildResetSheetCss());
 		this.rawSheets.clear();
+		if (cosmeticCss !== undefined) {
+			this.sheets.set(COSMETIC_SHEET_ID, cosmeticCss);
+		}
+		if (cosmeticRaw !== undefined) {
+			this.rawSheets.set(COSMETIC_SHEET_ID, cosmeticRaw);
+		}
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
 		this.mediaDependentShadowSheets.clear();
@@ -3685,13 +3695,18 @@ export class ViewportHost {
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		const baseConstructed = this.constructedSheets.get(0);
+		const cosmeticConstructed = this.constructedSheets.get(COSMETIC_SHEET_ID);
 		this.constructedSheets.clear();
 		if (baseConstructed) {
 			this.constructedSheets.set(0, baseConstructed);
 		}
+		if (cosmeticConstructed) {
+			this.constructedSheets.set(COSMETIC_SHEET_ID, cosmeticConstructed);
+		}
 		const baseFallback = this.fallbackStyleNodes.get(0);
+		const cosmeticFallback = this.fallbackStyleNodes.get(COSMETIC_SHEET_ID);
 		for (const [sheetId, styleEl] of this.fallbackStyleNodes.entries()) {
-			if (sheetId !== 0 && styleEl.parentNode) {
+			if (sheetId !== 0 && sheetId !== COSMETIC_SHEET_ID && styleEl.parentNode) {
 				styleEl.parentNode.removeChild(styleEl);
 			}
 		}
@@ -3699,8 +3714,14 @@ export class ViewportHost {
 		if (baseFallback) {
 			this.fallbackStyleNodes.set(0, baseFallback);
 		}
+		if (cosmeticFallback) {
+			this.fallbackStyleNodes.set(COSMETIC_SHEET_ID, cosmeticFallback);
+		}
 		this.dirtySheetIds.clear();
 		this.dirtySheetIds.add(0);
+		if (cosmeticCss !== undefined) {
+			this.dirtySheetIds.add(COSMETIC_SHEET_ID);
+		}
 		this.sheetsDirty = false;
 		this.lastAdoptedSheets = null;
 		this.lastHostFontCss = '';
