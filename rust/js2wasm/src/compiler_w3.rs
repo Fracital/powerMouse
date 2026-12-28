@@ -8125,6 +8125,35 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_cur = cb.add_local(T_I64);
 			let l_hops = cb.add_local(T_I32);
 			let l_res = cb.add_local(T_I32);
+			let l_tag = cb.add_local(T_I32);
+			// OrdinaryHasInstance step 3: If Type(O) is not Object, return false.
+			cb.local_get(2).extract_tag_hi().local_tee(l_tag);
+			cb.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_LT_U)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.local_get(l_tag)
+				.i32_const(TAG_HI_BIGINT)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i64_const(VAL_FALSE).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(2)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_SYMBOL)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i64_const(VAL_FALSE).op(OP_RETURN);
+			cb.end();
+			cb.end();
 			cb.i32_const(HDR_THIS_VAL)
 				.i64_load(0)
 				.i32_const(self.str_prototype as i32)

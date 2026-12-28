@@ -16630,13 +16630,42 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_call_closure)
 					.call(self.fn_is_truthy);
 				ctx.cb.else_();
+				ctx.cb.i32_const(0).local_set(ctx.l_tmp_i32);
+				// OrdinaryHasInstance step 3: If Type(O) is not Object, return false.
+				let l_obj_tag = ctx.cb.add_local(T_I32);
+				ctx.cb.block(T_VOID);
+				ctx.cb.local_get(l_obj).extract_tag_hi().local_tee(l_obj_tag);
+				ctx.cb
+					.i32_const(TAG_HI_OBJ)
+					.op(OP_I32_LT_U)
+					.local_get(l_obj_tag)
+					.i32_const(TAG_HI_TA)
+					.op(OP_I32_GT_U)
+					.op(OP_I32_OR)
+					.local_get(l_obj_tag)
+					.i32_const(TAG_HI_BIGINT)
+					.op(OP_I32_EQ)
+					.op(OP_I32_OR)
+					.br_if(0);
+				ctx.cb
+					.local_get(l_obj_tag)
+					.i32_const(TAG_HI_OBJ)
+					.op(OP_I32_EQ)
+					.if_(T_VOID);
+				ctx.cb
+					.local_get(l_obj)
+					.op(OP_I32_WRAP_I64)
+					.i32_load(0)
+					.i32_const(HEAP_TAG_SYMBOL)
+					.op(OP_I32_EQ)
+					.br_if(1);
+				ctx.cb.end();
 				ctx.cb
 					.local_get(l_ctor)
 					.i32_const(self.str_prototype as i32)
 					.call(self.fn_obj_get)
 					.local_set(l_target_proto);
 
-				ctx.cb.i32_const(0).local_set(ctx.l_tmp_i32);
 				ctx.cb
 					.local_get(l_target_proto)
 					.extract_tag_hi()
@@ -16672,6 +16701,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_set(l_hops);
 				ctx.cb.br(0);
 				ctx.cb.end().end();
+				ctx.cb.end();
 				ctx.cb.end();
 				ctx.cb.local_get(ctx.l_tmp_i32);
 				ctx.cb.end();
