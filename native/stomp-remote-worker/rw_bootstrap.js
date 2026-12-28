@@ -2686,8 +2686,22 @@
 			}
 			this._syncUrl();
 		}
+		get size() {
+			return this._e.length;
+		}
 		entries() {
 			return this._e[Symbol.iterator]();
+		}
+		keys() {
+			return this._e.map((p) => p[0])[Symbol.iterator]();
+		}
+		values() {
+			return this._e.map((p) => p[1])[Symbol.iterator]();
+		}
+		sort() {
+			// WHATWG URL Standard requires stable sort by UTF-16 code unit order of name.
+			this._e.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+			this._syncUrl();
 		}
 		[Symbol.iterator]() {
 			return this._e[Symbol.iterator]();
