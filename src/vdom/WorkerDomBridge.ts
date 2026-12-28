@@ -5286,7 +5286,11 @@ export function installWorkerDomGlobals(
 					}
 				}
 			}
-			if (invokeConnected && el.isConnected && !connectedCustomElements.has(el)) {
+			if (
+				invokeConnected &&
+				el.isConnected &&
+				!connectedCustomElements.has(el)
+			) {
 				connectedCustomElements.add(el);
 				if (typeof customEl.connectedCallback === 'function') {
 					customEl.connectedCallback.call(el);
@@ -14308,6 +14312,21 @@ export function installWorkerDomGlobals(
 		screenObj,
 		performanceObj,
 	});
+	// Guest code sees `Document.prototype === BridgeHTMLDocument.prototype`.
+	// Mirror `VirtualDocument.prototype` own descriptors onto it so
+	// `Object.getOwnPropertyDescriptor(Document.prototype, 'currentScript')`
+	// (and cookie/URL/scripts/etc.) returns the real descriptor.
+	for (const key of Object.getOwnPropertyNames(VirtualDocument.prototype)) {
+		if (key === 'constructor') continue;
+		if (Object.getOwnPropertyDescriptor(BridgeHTMLDocument.prototype, key)) {
+			continue;
+		}
+		const desc = Object.getOwnPropertyDescriptor(
+			VirtualDocument.prototype,
+			key,
+		);
+		if (desc) Object.defineProperty(BridgeHTMLDocument.prototype, key, desc);
+	}
 	// Ensure HTMLElement.prototype on* IDL properties delegate to VirtualEventTarget's
 	// real inline/IDL event handler dispatch rather than parity no-op stubs.
 	installGlobalEventHandlerProperties(BridgeHTMLElement.prototype, true);
