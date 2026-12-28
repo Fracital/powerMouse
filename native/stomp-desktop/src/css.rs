@@ -1059,7 +1059,11 @@ fn push_decl(out: &mut Vec<Declaration>, raw: &str) {
 fn parse_media_query(cond: &str) -> MediaQuery {
     let lower = cond.to_ascii_lowercase();
     let mut mq = MediaQuery::default();
-    if lower.contains("print") || lower.contains("prefers-reduced-motion") || lower.contains("prefers-color-scheme: light") {
+    let compact = lower.replace(' ', "");
+    if lower.contains("print")
+        || compact.contains("prefers-reduced-motion:reduce")
+        || compact.contains("prefers-color-scheme:light")
+    {
         mq.unsupported = true;
         return mq;
     }
