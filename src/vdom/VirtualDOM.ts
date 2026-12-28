@@ -1935,26 +1935,26 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	/** @internal */
 	_ownerDocument: VirtualDocument | null;
 	/** @internal */
-	_parentNode: VirtualNode | null = null;
+	declare _parentNode: VirtualNode | null;
 	/** @internal */
 	readonly _childNodes: VirtualNode[] = [];
 
 	/** @internal */
-	_observers: ObserverRegistration[] | null = null;
+	declare _observers: ObserverRegistration[] | null;
 	/** @internal */
-	_prevSibling: VirtualNode | null = null;
+	declare _prevSibling: VirtualNode | null;
 	/** @internal */
-	_nextSibling: VirtualNode | null = null;
+	declare _nextSibling: VirtualNode | null;
 	/** @internal */
-	_childIndex = -1;
+	declare _childIndex: number;
 	/** @internal */
-	_ownStyleVer = 0;
+	declare _ownStyleVer: number;
 	/** @internal */
-	_childListVer = 0;
+	declare _childListVer: number;
 	/** @internal */
-	_needsHostRecreate = false;
+	declare _needsHostRecreate: boolean;
 	/** @internal True when this node is attached to its current parent on the host. */
-	_hostChildSynced = false;
+	declare _hostChildSynced: boolean;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -4643,38 +4643,37 @@ function isValidAttrName(name: string): boolean {
 }
 
 export class VirtualElement extends VirtualNode implements SelectorElement {
-	readonly nodeType = NODE_TYPE.ELEMENT_NODE;
+	declare readonly nodeType: number;
 	readonly localName: string;
 	readonly tagName: string;
-	readonly nodeName: string;
 	/** @internal */
 	_namespaceURI: string | null;
 	declare readonly content: VirtualDocumentFragment | undefined;
 
 	/** @internal */
-	_vdomShadowRoot: VirtualShadowRoot | null = null;
+	declare _vdomShadowRoot: VirtualShadowRoot | null;
 	/** @internal */
-	_isCustomElementDefined = false;
+	declare _isCustomElementDefined: boolean;
 	private readonly attrs = new Map<string, string>();
-	private _classList: VirtualTokenList | null = null;
-	private _svgClassName: VirtualSVGAnimatedString | null = null;
-	private _style: VirtualStyleDeclaration | null = null;
-	private _dataset: Record<string, string> | null = null;
-	private _liveValue = '';
-	private _liveValueDirty = false;
-	private _liveChecked = false;
-	private _liveCheckedDirty = false;
-	private _liveSelected = false;
-	private _liveSelectedDirty = false;
-	private _liveSelectedIndexExplicit = false;
-	private _liveScrollTop = 0;
-	private _liveScrollLeft = 0;
-	private _liveScrollTopDirty = false;
-	private _liveScrollLeftDirty = false;
-	private _scrollEventQueued = false;
-	private _animations: VirtualAnimation[] | null = null;
+	declare private _classList: VirtualTokenList | null;
+	declare private _svgClassName: VirtualSVGAnimatedString | null;
+	declare private _style: VirtualStyleDeclaration | null;
+	declare private _dataset: Record<string, string> | null;
+	declare private _liveValue: string;
+	declare private _liveValueDirty: boolean;
+	declare private _liveChecked: boolean;
+	declare private _liveCheckedDirty: boolean;
+	declare private _liveSelected: boolean;
+	declare private _liveSelectedDirty: boolean;
+	declare private _liveSelectedIndexExplicit: boolean;
+	declare private _liveScrollTop: number;
+	declare private _liveScrollLeft: number;
+	declare private _liveScrollTopDirty: boolean;
+	declare private _liveScrollLeftDirty: boolean;
+	declare private _scrollEventQueued: boolean;
+	declare private _animations: VirtualAnimation[] | null;
 	/** @internal */
-	_inlineGeom: InlineGeometryState | null = null;
+	declare _inlineGeom: InlineGeometryState | null;
 
 	constructor(
 		ownerDocument: VirtualDocument,
@@ -4687,13 +4686,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
 		this.localName = local.toLowerCase();
 		this.tagName = namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
-		this.nodeName = this.tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
 			(this as { content?: VirtualDocumentFragment }).content = ownerDocument
 				._getTemplateContentsOwnerDocument()
 				.createDocumentFragment();
 		}
+	}
+
+	get nodeName(): string {
+		return this.tagName;
 	}
 
 	get namespaceURI(): string | null {
@@ -7202,6 +7204,42 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 	}
 }
+
+Object.assign(VirtualNode.prototype, {
+	_parentNode: null,
+	_observers: null,
+	_prevSibling: null,
+	_nextSibling: null,
+	_childIndex: -1,
+	_ownStyleVer: 0,
+	_childListVer: 0,
+	_needsHostRecreate: false,
+	_hostChildSynced: false,
+});
+
+Object.assign(VirtualElement.prototype, {
+	nodeType: NODE_TYPE.ELEMENT_NODE,
+	_vdomShadowRoot: null,
+	_isCustomElementDefined: false,
+	_classList: null,
+	_svgClassName: null,
+	_style: null,
+	_dataset: null,
+	_liveValue: '',
+	_liveValueDirty: false,
+	_liveChecked: false,
+	_liveCheckedDirty: false,
+	_liveSelected: false,
+	_liveSelectedDirty: false,
+	_liveSelectedIndexExplicit: false,
+	_liveScrollTop: 0,
+	_liveScrollLeft: 0,
+	_liveScrollTopDirty: false,
+	_liveScrollLeftDirty: false,
+	_scrollEventQueued: false,
+	_animations: null,
+	_inlineGeom: null,
+});
 
 export interface VirtualDocumentOptions {
 	url?: string;
