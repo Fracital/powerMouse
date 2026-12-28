@@ -5390,13 +5390,44 @@ export function installWorkerDomGlobals(
 	};
 
 	// --- Child IFrame Contexts & Frame Window Accessors ---
+	const ALLOW_SAME_ORIGIN_RE = /(?:^|\s)allow-same-origin(?:\s|$)/i;
+	const iframePolicyCache = new WeakMap<
+		VirtualElement,
+		{
+			sandboxKey: string | null;
+			srcKey: string | null;
+			srcdocKey: string | null;
+			docUrl: string;
+			docOrigin: string;
+			policy: {
+				hasSrcdoc: boolean;
+				srcdoc: string;
+				rawSrc: string;
+				effectiveUrl: string;
+				effectiveOrigin: string;
+				sameOrigin: boolean;
+			};
+		}
+	>();
 	const computeIFramePolicy = (el: VirtualElement) => {
-		const hasSandbox = el.hasAttribute('sandbox');
-		const sandboxRaw = (el.getAttribute('sandbox') ?? '').toLowerCase();
-		const tokens = new Set(sandboxRaw.trim().split(/\s+/).filter(Boolean));
-		const allowSameOrigin = !hasSandbox || tokens.has('allow-same-origin');
-		const hasSrcdoc = el.hasAttribute('srcdoc');
-		const rawSrc = (el.getAttribute('src') ?? '').trim();
+		const sandboxKey = el.getAttribute('sandbox');
+		const srcKey = el.getAttribute('src');
+		const srcdocKey = el.getAttribute('srcdoc');
+		const cached = iframePolicyCache.get(el);
+		if (
+			cached &&
+			cached.sandboxKey === sandboxKey &&
+			cached.srcKey === srcKey &&
+			cached.srcdocKey === srcdocKey &&
+			cached.docUrl === currentUrl &&
+			cached.docOrigin === currentOrigin
+		) {
+			return cached.policy;
+		}
+		const allowSameOrigin =
+			sandboxKey === null || ALLOW_SAME_ORIGIN_RE.test(sandboxKey);
+		const hasSrcdoc = srcdocKey !== null;
+		const rawSrc = srcKey ? srcKey.trim() : '';
 		const rawSrcLower = rawSrc.toLowerCase();
 		const isBlankOrSrcdoc =
 			hasSrcdoc ||
@@ -5406,17 +5437,19 @@ export function installWorkerDomGlobals(
 			rawSrcLower.startsWith('about:blank?') ||
 			rawSrcLower === 'about:srcdoc' ||
 			rawSrcLower.startsWith('javascript:');
+		const parsed =
+			!hasSrcdoc && rawSrc ? parseUrlSafe(rawSrc, currentUrl) : null;
 		const effectiveUrl = hasSrcdoc
 			? 'about:srcdoc'
-			: rawSrc
-				? parseUrlSafe(rawSrc, currentUrl).href
+			: parsed
+				? parsed.href
 				: 'about:blank';
 		const effectiveOrigin = isBlankOrSrcdoc
 			? allowSameOrigin
 				? currentOrigin
 				: 'null'
 			: allowSameOrigin
-				? parseUrlSafe(effectiveUrl).origin || 'null'
+				? (parsed && parsed.origin) || 'null'
 				: 'null';
 		const sameOrigin =
 			allowSameOrigin &&
@@ -5424,14 +5457,23 @@ export function installWorkerDomGlobals(
 				(currentOrigin !== 'null' &&
 					effectiveOrigin !== 'null' &&
 					effectiveOrigin === currentOrigin));
-		return {
+		const policy = {
 			hasSrcdoc,
-			srcdoc: hasSrcdoc ? (el.getAttribute('srcdoc') ?? '') : '',
+			srcdoc: hasSrcdoc ? srcdocKey : '',
 			rawSrc,
 			effectiveUrl,
 			effectiveOrigin,
 			sameOrigin,
 		};
+		iframePolicyCache.set(el, {
+			sandboxKey,
+			srcKey,
+			srcdocKey,
+			docUrl: currentUrl,
+			docOrigin: currentOrigin,
+			policy,
+		});
+		return policy;
 	};
 
 	const getConnectedIframes = (): VirtualElement[] => {
