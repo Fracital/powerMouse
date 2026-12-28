@@ -1662,6 +1662,7 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 			return ensure().keys[Symbol.iterator]();
 		},
 	};
+	Object.setPrototypeOf(base, VirtualStyleDeclaration.prototype);
 	markNativeObject(base, 'CSSStyleDeclaration');
 
 	return new Proxy(base, {

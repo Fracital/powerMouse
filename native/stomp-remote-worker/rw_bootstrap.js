@@ -3690,6 +3690,15 @@
 	}
 	function isYouTubePlayerUrl(urlStr) {
 		try {
+			if (
+				typeof urlStr !== 'string' ||
+				(!urlStr.includes('/youtubei/v1/player') &&
+					!urlStr.includes('/youtubei/v1/next') &&
+					!urlStr.includes('/get_video_info') &&
+					!urlStr.includes('pbj=1'))
+			) {
+				return false;
+			}
 			const parsed = new g.URL(urlStr, activeOriginUrl || undefined);
 			if (!isYouTubeHost(parsed.hostname)) return false;
 			if (
