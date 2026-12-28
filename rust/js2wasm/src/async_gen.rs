@@ -2433,6 +2433,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.if_(T_VOID);
 			ctx.block_depth += 1;
 			ctx.coro_renames = bb.coro_renames.clone();
+			// Cover EvalExpr, pattern bindings, and BranchExpr so synchronous
+			// throws inside coroutine basic blocks dispatch to catch/finally
+			// instead of returning directly out of emit_coro_step_fn.
+			let prev_coro_exit = ctx.coro_exit;
+			ctx.coro_exit = Some(CoroSyncExit {
+				is_async: cfg.is_async,
+				is_generator: cfg.is_generator,
+				l_frame,
+				l_ret_val,
+				catch_target: bb.catch_target,
+				finally_target: bb.finally_target,
+				dispatch_depth,
+				exit_depth,
+			});
 
 			for op in &bb.ops {
 				self.emit_state_op(
@@ -2462,6 +2476,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				&mut ctx,
 			)?;
 
+			ctx.coro_exit = prev_coro_exit;
 			ctx.block_depth -= 1;
 			ctx.cb.end();
 		}
