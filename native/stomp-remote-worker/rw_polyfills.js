@@ -5581,6 +5581,95 @@
 		});
 	}
 
+	/* ---- Date.prototype.toLocale{,Date,Time}String via Intl.DateTimeFormat ---- */
+	if (
+		typeof g.Date === 'function' &&
+		g.Date.prototype &&
+		g.Intl &&
+		typeof g.Intl.DateTimeFormat === 'function'
+	) {
+		const dp = g.Date.prototype;
+		const toDateTimeOptions = (options, required, defaults) => {
+			if (options === null) {
+				throw new TypeError('Cannot convert undefined or null to object');
+			}
+			const opts =
+				options === undefined
+					? Object.create(null)
+					: Object.assign(Object.create(null), Object(options));
+			let needDefaults = true;
+			if (required === 'date' || required === 'any') {
+				if (
+					opts.weekday !== undefined ||
+					opts.year !== undefined ||
+					opts.month !== undefined ||
+					opts.day !== undefined
+				) {
+					needDefaults = false;
+				}
+			}
+			if (required === 'time' || required === 'any') {
+				if (
+					opts.dayPeriod !== undefined ||
+					opts.hour !== undefined ||
+					opts.minute !== undefined ||
+					opts.second !== undefined ||
+					opts.fractionalSecondDigits !== undefined
+				) {
+					needDefaults = false;
+				}
+			}
+			if (opts.dateStyle !== undefined || opts.timeStyle !== undefined) {
+				needDefaults = false;
+			}
+			if (required === 'date' && opts.timeStyle !== undefined) {
+				throw new TypeError(
+					"Invalid option : can't set option timeStyle for toLocaleDateString",
+				);
+			}
+			if (required === 'time' && opts.dateStyle !== undefined) {
+				throw new TypeError(
+					"Invalid option : can't set option dateStyle for toLocaleTimeString",
+				);
+			}
+			if (needDefaults) {
+				if (defaults === 'date' || defaults === 'all') {
+					opts.year = 'numeric';
+					opts.month = 'numeric';
+					opts.day = 'numeric';
+				}
+				if (defaults === 'time' || defaults === 'all') {
+					opts.hour = 'numeric';
+					opts.minute = 'numeric';
+					opts.second = 'numeric';
+				}
+			}
+			return opts;
+		};
+		const defineDateLocaleMethod = (name, required, defaults) => {
+			if (
+				Object.prototype.hasOwnProperty.call(dp, name) &&
+				typeof dp[name] === 'function'
+			) {
+				return;
+			}
+			Object.defineProperty(dp, name, {
+				configurable: true,
+				enumerable: false,
+				writable: true,
+				value: function (locales, options) {
+					const t = g.Date.prototype.getTime.call(this);
+					if (Number.isNaN(t)) return 'Invalid Date';
+					const opts = toDateTimeOptions(options, required, defaults);
+					return new g.Intl.DateTimeFormat(locales, opts).format(this);
+				},
+			});
+		};
+		defineDateLocaleMethod('toLocaleString', 'any', 'all');
+		defineDateLocaleMethod('toLocaleDateString', 'date', 'date');
+		defineDateLocaleMethod('toLocaleTimeString', 'time', 'time');
+	}
+
 	/* ---- Constructible URLPattern (WhatWG URLPattern API) ---- */
 	if (typeof g.URLPattern !== 'function') {
 		const compilePart = (pat, isPath) => {
