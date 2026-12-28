@@ -436,13 +436,15 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 	}
 
 	function makeTableFunc(tblId, idx) {
-		return function(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
+		const initSig = __wasm_table_func_sig(tblId, idx);
+		const initSep = initSig !== undefined ? initSig.indexOf("\t") : -1;
+		const initArity = initSig !== undefined ? (initSep >= 0 ? initSep : initSig.length) : 0;
+		const fn = function(...raw) {
 			const sig = __wasm_table_func_sig(tblId, idx);
 			if (sig === undefined) throwLastWasmError();
 			const sep = sig.indexOf("\t");
 			const ptypes = sep >= 0 ? sig.slice(0, sep) : "";
 			const rtypes = sep >= 0 ? sig.slice(sep + 1) : "";
-			const raw = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9];
 			const args = [tblId, idx];
 			for (let i = 0; i < ptypes.length; i = i + 1) {
 				const v = i < raw.length ? raw[i] : undefined;
@@ -453,6 +455,13 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			syncWasmMemories();
 			return unpackWasmReturn(r, rtypes);
 		};
+		Object.defineProperty(fn, "length", {
+			value: initArity,
+			writable: false,
+			enumerable: false,
+			configurable: true
+		});
+		return fn;
 	}
 
 	function WasmGlobal(descOrId, valOrExisting) {
@@ -499,18 +508,29 @@ if (typeof globalThis.WebAssembly !== "object" || !globalThis.WebAssembly) {
 			syncWasmMemories();
 			return unpackWasmReturn(r, rtypes);
 		}
-		if (arity === 0) {
-			return function() { return invoke(JSON.stringify([instId, name])); };
-		}
-		return function(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
-			const raw = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9];
-			const args = [instId, name];
-			for (let i = 0; i < arity; i = i + 1) {
-				const v = i < raw.length ? raw[i] : undefined;
-				args.push(ptypes.charAt(i) === "e" ? __wasm_ext_box(v) : v);
-			}
-			return invoke(JSON.stringify(args));
-		};
+		const fn = arity === 0
+			? function() { return invoke(JSON.stringify([instId, name])); }
+			: function(...raw) {
+				const args = [instId, name];
+				for (let i = 0; i < arity; i = i + 1) {
+					const v = i < raw.length ? raw[i] : undefined;
+					args.push(ptypes.charAt(i) === "e" ? __wasm_ext_box(v) : v);
+				}
+				return invoke(JSON.stringify(args));
+			};
+		Object.defineProperty(fn, "length", {
+			value: arity,
+			writable: false,
+			enumerable: false,
+			configurable: true
+		});
+		Object.defineProperty(fn, "name", {
+			value: name,
+			writable: false,
+			enumerable: false,
+			configurable: true
+		});
+		return fn;
 	}
 
 	function WasmInstance(mod, importObject) {
@@ -3299,6 +3319,105 @@ mod tests {
 		assert_eq!(
 			sess.take_logs(),
 			vec!["true|true|true|true|true|true|true|true|true|true|true"]
+		);
+	}
+
+	#[test]
+	fn wasm_export_and_table_fn_length_and_arity_above_ten() {
+		fn push_sec(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+			out.push(id);
+			out.push(payload.len() as u8);
+			out.extend_from_slice(payload);
+		}
+		// Module with 0-, 1-, 2-, 5-, and 12-arg functions exported directly and via a funcref table.
+		let mut wasm: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+		push_sec(
+			&mut wasm,
+			1,
+			&[
+				0x05,
+				// type 0: () -> i32
+				0x60, 0x00, 0x01, 0x7f,
+				// type 1: (i32) -> i32
+				0x60, 0x01, 0x7f, 0x01, 0x7f,
+				// type 2: (i32, i32) -> i32
+				0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+				// type 3: (i32 x 5) -> i32
+				0x60, 0x05, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+				// type 4: (i32 x 12) -> i32
+				0x60, 0x0c, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f,
+				0x01, 0x7f,
+			],
+		);
+		push_sec(&mut wasm, 3, &[0x05, 0x00, 0x01, 0x02, 0x03, 0x04]);
+		push_sec(&mut wasm, 4, &[0x01, 0x70, 0x00, 0x03]);
+		push_sec(
+			&mut wasm,
+			7,
+			&[
+				0x06,
+				0x02, b'f', b'0', 0x00, 0x00,
+				0x02, b'f', b'1', 0x00, 0x01,
+				0x02, b'f', b'2', 0x00, 0x02,
+				0x02, b'f', b'5', 0x00, 0x03,
+				0x03, b'f', b'1', b'2', 0x00, 0x04,
+				0x03, b't', b'b', b'l', 0x01, 0x00,
+			],
+		);
+		// Table slots: 0 -> f0, 1 -> f2, 2 -> f12
+		push_sec(&mut wasm, 9, &[0x01, 0x00, 0x41, 0x00, 0x0b, 0x03, 0x00, 0x02, 0x04]);
+
+		let body0: Vec<u8> = vec![0x00, 0x41, 0x07, 0x0b];
+		let body1: Vec<u8> = vec![0x00, 0x20, 0x00, 0x0b];
+		let body2: Vec<u8> = vec![0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b];
+		let body5: Vec<u8> = vec![
+			0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x20, 0x02, 0x6a, 0x20, 0x03, 0x6a, 0x20, 0x04,
+			0x6a, 0x0b,
+		];
+		let mut body12: Vec<u8> = vec![0x00, 0x20, 0x00];
+		for i in 1u8..12 {
+			body12.extend_from_slice(&[0x20, i, 0x6a]);
+		}
+		body12.push(0x0b);
+		let mut code = vec![0x05];
+		for b in [&body0, &body1, &body2, &body5, &body12] {
+			code.push(b.len() as u8);
+			code.extend_from_slice(b);
+		}
+		push_sec(&mut wasm, 10, &code);
+
+		let js = format!(
+			r#"
+			const inst = new WebAssembly.Instance(new WebAssembly.Module({wasm_lit}), {{}});
+			const ex = inst.exports;
+			const t0 = ex.tbl.get(0);
+			const t2 = ex.tbl.get(1);
+			const t12 = ex.tbl.get(2);
+			console.log([
+				ex.f0.length,
+				ex.f1.length,
+				ex.f2.length,
+				ex.f5.length,
+				ex.f12.length,
+				ex.f2.name,
+				ex.f2(10, 32),
+				ex.f12(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+				t0.length,
+				t2.length,
+				t12.length,
+				t2(20, 22),
+				t12(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+			].join("|"));
+			"#,
+			wasm_lit = bytes_to_js_u8_literal(&wasm),
+		);
+
+		let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+		let rc = sess.eval(&js, "wasm_fn_length.js").expect("eval");
+		assert_eq!(rc, 0, "err={:?}", sess.take_error());
+		assert_eq!(
+			sess.take_logs(),
+			vec!["0|1|2|5|12|f2|42|78|0|2|12|42|78"]
 		);
 	}
 }
