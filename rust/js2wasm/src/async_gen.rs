@@ -3072,10 +3072,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					&& let Some(d) = decl.declarations.first()
 				{
 					self.emit_binding_pattern_from_local(&d.id, l_elem, ctx)?;
-				} else if let Some(AssignmentTarget::AssignmentTargetIdentifier(id)) =
-					left.as_assignment_target()
-				{
-					self.emit_store_var(id.name.as_str(), l_elem, ctx);
+				} else if let Some(target) = left.as_assignment_target() {
+					self.emit_assign_target_from_local(target, l_elem, ctx)?;
 				}
 			}
 			StateOp::StrictEqTempExpr {
