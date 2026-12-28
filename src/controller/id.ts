@@ -45,7 +45,7 @@ const KEY = 'kept-tab-ids';
 /** at most this many ids are kept: one for each controller open at once */
 const KEPT_IDS = 16;
 /** how long a reloaded tab waits for its old document to let go of its id */
-const RELOAD_WAIT_MS = 1000;
+const RELOAD_WAIT_MS = 200;
 /** how long a claim waits its turn among the origin's tabs before it settles for an id of its own */
 const CLAIM_WAIT_MS = 3000;
 
@@ -421,6 +421,7 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 		new Promise<void>((release) => {
 			const done = () => {
 				globalThis.removeEventListener?.('pagehide', onPageHide);
+				globalThis.removeEventListener?.('beforeunload', done);
 				HELD.delete(id);
 				if (RELEASERS.get(id) === done) RELEASERS.delete(id);
 				release();
@@ -430,6 +431,7 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 			};
 			RELEASERS.set(id, done);
 			globalThis.addEventListener?.('pagehide', onPageHide, { passive: true });
+			globalThis.addEventListener?.('beforeunload', done, { passive: true });
 		});
 	return new Promise<boolean>((resolve) => {
 		const timeout = wait ? makeLockTimeout(wait) : null;

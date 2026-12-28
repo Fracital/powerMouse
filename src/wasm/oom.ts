@@ -177,8 +177,15 @@ export function capRewriteWorkers(
 			: typeof navigator === 'object' && navigator !== null
 				? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
 				: undefined;
-	if (typeof mem === 'number' && mem > 0 && mem <= 4) {
+	if (typeof mem === 'number' && mem > 0 && mem <= 2) {
 		return Math.min(1, count);
+	}
+	if (typeof mem === 'number' && mem > 0 && mem <= 4) {
+		const cores =
+			typeof navigator === 'object' && navigator !== null
+				? navigator.hardwareConcurrency
+				: undefined;
+		return Math.min(typeof cores === 'number' && cores >= 4 ? 2 : 1, count);
 	}
 	return Math.min(16, count);
 }
