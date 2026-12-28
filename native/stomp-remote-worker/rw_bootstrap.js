@@ -3907,6 +3907,12 @@
 			) {
 				return true;
 			}
+			if (
+				host === 'cdn.ziffstatic.com' &&
+				String(parsed.pathname || '').startsWith('/pg/')
+			) {
+				return true;
+			}
 			if (isYouTubeHost(host)) {
 				const path = String(parsed.pathname || '');
 				if (
