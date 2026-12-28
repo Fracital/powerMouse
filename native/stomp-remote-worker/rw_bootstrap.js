@@ -795,6 +795,16 @@
 				return String(this).toUpperCase();
 			};
 		}
+		if (typeof stp.toLocaleLowerCase !== 'function') {
+			stp.toLocaleLowerCase = function () {
+				return String(this).toLowerCase();
+			};
+		}
+		if (typeof stp.toLocaleUpperCase !== 'function') {
+			stp.toLocaleUpperCase = function () {
+				return String(this).toUpperCase();
+			};
+		}
 		if (typeof stp.trim !== 'function') {
 			stp.trim = function () {
 				return String(this).trim();
