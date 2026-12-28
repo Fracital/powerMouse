@@ -6388,7 +6388,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 						reachedRoot = false;
 						break;
 					}
-					const ag = this.ownerDocument?._readGeometry(anc.nodeId) ?? null;
+					const ag =
+						this.ownerDocument?._readMeasuredGeometry(anc.nodeId) ?? null;
 					if (typeof ag?.width === 'number' && ag.width > 0) {
 						fallbackW = ag.width;
 						break;
@@ -7669,6 +7670,11 @@ export class VirtualDocument extends VirtualNode {
 		if (node instanceof VirtualElement) {
 			node._clearPendingSameTickGeometry();
 		}
+	}
+
+	/** @internal Direct host-measured geometry read without `_applySameTickGeometry` recursion. */
+	_readMeasuredGeometry(nodeId: number): VirtualGeometryMetrics | null {
+		return this.geometryReader ? this.geometryReader(nodeId) : null;
 	}
 
 	/** @internal */
