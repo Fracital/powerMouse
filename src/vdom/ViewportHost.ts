@@ -2920,9 +2920,7 @@ export class ViewportHost {
 				Array.from(el.attributes, (a) => [a.name, a.value] as [string, string]),
 			computed: (el, pseudo, prop) => {
 				try {
-					return globalThis
-						.getComputedStyle(el, pseudo)
-						.getPropertyValue(prop);
+					return globalThis.getComputedStyle(el, pseudo).getPropertyValue(prop);
 				} catch {
 					return '';
 				}
@@ -3912,7 +3910,11 @@ export class ViewportHost {
 		const baseFallback = this.fallbackStyleNodes.get(0);
 		const cosmeticFallback = this.fallbackStyleNodes.get(COSMETIC_SHEET_ID);
 		for (const [sheetId, styleEl] of this.fallbackStyleNodes.entries()) {
-			if (sheetId !== 0 && sheetId !== COSMETIC_SHEET_ID && styleEl.parentNode) {
+			if (
+				sheetId !== 0 &&
+				sheetId !== COSMETIC_SHEET_ID &&
+				styleEl.parentNode
+			) {
 				styleEl.parentNode.removeChild(styleEl);
 			}
 		}
@@ -10633,20 +10635,25 @@ export class ViewportHost {
 		return true;
 	}
 
-	private extractBufferedRanges(
-		target: { buffered?: TimeRanges } | null | undefined,
+	private extractTimeRanges(
+		ranges: TimeRanges | null | undefined,
 	): Array<[number, number]> {
 		const out: Array<[number, number]> = [];
 		try {
-			const b = target?.buffered;
-			if (!b || typeof b.length !== 'number') return out;
-			for (let i = 0; i < b.length; i++) {
-				out.push([b.start(i), b.end(i)]);
+			if (!ranges || typeof ranges.length !== 'number') return out;
+			for (let i = 0; i < ranges.length; i++) {
+				out.push([ranges.start(i), ranges.end(i)]);
 			}
 		} catch {
 			// SourceBuffer or media element may not be ready yet.
 		}
 		return out;
+	}
+
+	private extractBufferedRanges(
+		target: { buffered?: TimeRanges } | null | undefined,
+	): Array<[number, number]> {
+		return this.extractTimeRanges(target?.buffered);
 	}
 
 	private requestPointerLockForNode(
@@ -10758,6 +10765,8 @@ export class ViewportHost {
 			volume?: number;
 			playbackRate?: number;
 			buffered?: TimeRanges;
+			played?: TimeRanges;
+			seekable?: TimeRanges;
 			error?: { code?: number; message?: string } | null;
 		};
 		if (typeof mediaEl.addEventListener !== 'function') return;
@@ -10899,6 +10908,8 @@ export class ViewportHost {
 								? mediaEl.playbackRate
 								: 1,
 						buffered: this.extractBufferedRanges(mediaEl),
+						played: this.extractTimeRanges(mediaEl.played),
+						seekable: this.extractTimeRanges(mediaEl.seekable),
 						error: mediaEl.error
 							? {
 									code: Number(mediaEl.error.code) || 0,

@@ -4074,7 +4074,10 @@ function isSupportedMseMime(mimeType: string): boolean {
 }
 
 export class VirtualMediaSource extends VirtualEventTarget {
-	static readonly canConstructInDedicatedWorker = true;
+	// VirtualMediaSource does not implement MediaSourceHandle or cross-worker
+	// srcObject handle forwarding; advertising true causes MSE-in-Workers players
+	// (e.g. Twitch Amazon IVS) to pick the unsupported mse-worker sink.
+	static readonly canConstructInDedicatedWorker = false;
 
 	static isTypeSupported(mimeType: string): boolean {
 		return isSupportedMseMime(mimeType);
@@ -4257,6 +4260,8 @@ interface SyncedMediaState {
 	volume: number;
 	playbackRate: number;
 	buffered: Array<[number, number]>;
+	played: Array<[number, number]>;
+	seekable: Array<[number, number]>;
 	error: { code: number; message: string } | null;
 	suppressPlay: boolean;
 	suppressPause: boolean;
@@ -4381,6 +4386,8 @@ function ensureSyncedMediaState(el: VirtualHTMLMediaElement): SyncedMediaState {
 			volume: 1,
 			playbackRate: 1,
 			buffered: [],
+			played: [],
+			seekable: [],
 			error: null,
 			suppressPlay: false,
 			suppressPause: false,
@@ -4455,6 +4462,8 @@ function ensureMediaProtoHooksInstalled(): void {
 			state.ended = false;
 			state.readyState = 0;
 			state.buffered = [];
+			state.played = [];
+			state.seekable = [];
 			state.error = null;
 		}
 		if (ms) {
@@ -4766,6 +4775,22 @@ function ensureMediaProtoHooksInstalled(): void {
 		get(this: VirtualHTMLMediaElement): VirtualTimeRanges {
 			const state = syncedMediaStateByEl.get(this);
 			return createTimeRanges(state ? state.buffered : []);
+		},
+	});
+	Object.defineProperty(proto, 'played', {
+		configurable: true,
+		enumerable: false,
+		get(this: VirtualHTMLMediaElement): VirtualTimeRanges {
+			const state = syncedMediaStateByEl.get(this);
+			return createTimeRanges(state ? state.played : []);
+		},
+	});
+	Object.defineProperty(proto, 'seekable', {
+		configurable: true,
+		enumerable: false,
+		get(this: VirtualHTMLMediaElement): VirtualTimeRanges {
+			const state = syncedMediaStateByEl.get(this);
+			return createTimeRanges(state ? state.seekable : []);
 		},
 	});
 	Object.defineProperty(proto, 'error', {
@@ -6478,6 +6503,16 @@ export function installWorkerGraphicsMediaApis(
 				}
 				if (Array.isArray(incoming.buffered)) {
 					state.buffered = (incoming.buffered as Array<[number, number]>).map(
+						([s, e]) => [Number(s), Number(e)],
+					);
+				}
+				if (Array.isArray(incoming.played)) {
+					state.played = (incoming.played as Array<[number, number]>).map(
+						([s, e]) => [Number(s), Number(e)],
+					);
+				}
+				if (Array.isArray(incoming.seekable)) {
+					state.seekable = (incoming.seekable as Array<[number, number]>).map(
 						([s, e]) => [Number(s), Number(e)],
 					);
 				}
