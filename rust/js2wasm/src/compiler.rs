@@ -6200,6 +6200,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_glob_val).op(OP_RETURN);
 			cb.end();
+			let str_array_buffer = self.intern_string("ArrayBuffer");
+			cb.local_get(p_key)
+				.i32_const(str_array_buffer as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(CTOR_SLOT_ARRAYBUF)
+				.call(self.fn_get_extra_ctor)
+				.op(OP_RETURN);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();
@@ -6853,6 +6862,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_glob_val).op(OP_RETURN);
 			cb.end();
+			let str_array_buffer = self.intern_string("ArrayBuffer");
+			cb.local_get(p_key)
+				.i32_const(str_array_buffer as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(CTOR_SLOT_ARRAYBUF)
+				.call(self.fn_get_extra_ctor)
+				.op(OP_RETURN);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();
@@ -7270,6 +7288,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_tee(l_glob_val);
 			cb.i64_const(VAL_UNDEF).op(OP_I64_EQ).op(OP_I32_EQZ).if_(T_VOID);
 			cb.local_get(l_glob_val).op(OP_RETURN);
+			cb.end();
+			let str_array_buffer = self.intern_string("ArrayBuffer");
+			cb.local_get(p_key)
+				.i32_const(str_array_buffer as i32)
+				.call(self.fn_str_eq)
+				.if_(T_VOID);
+			cb.i32_const(CTOR_SLOT_ARRAYBUF)
+				.call(self.fn_get_extra_ctor)
+				.op(OP_RETURN);
 			cb.end();
 			cb.end();
 			cb.end();

@@ -113,6 +113,7 @@ pub(crate) const CW_OBJ_IS_SEALED: u32 = CW_NUM_VALUE_OF + 3;
 const CW_FN_PROTO_HAS_INSTANCE: u32 = CW_NUM_VALUE_OF + 4;
 pub(crate) const CW_TA_SET: u32 = CW_FN_PROTO_HAS_INSTANCE + 1;
 pub(crate) const CW_TA_SUBARRAY: u32 = CW_FN_PROTO_HAS_INSTANCE + 2;
+const CW_AB_IS_VIEW: u32 = CW_FN_PROTO_HAS_INSTANCE + 3;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum IntegrityMode {
@@ -2270,6 +2271,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_obj_set)
 					.op(OP_DROP);
 			}
+			cb.end();
+			// Attach static isView method on ArrayBuffer constructor.
+			cb.local_get(0)
+				.i32_const(CTOR_SLOT_ARRAYBUF)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_val)
+				.i32_const(self.intern_string("isView") as i32)
+				.i32_const((self.compiler_table_base + CW_AB_IS_VIEW) as i32)
+				.i32_const(0)
+				.call(self.fn_new_closure)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
 			cb.end();
 			// Attach BYTES_PER_ELEMENT static property on TypedArray constructors.
 			cb.local_get(0)
@@ -7956,6 +7970,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_get(2)
 				.local_get(3)
 				.call(self.fn_ta_subarray);
+			push_w(self, cb);
+		}
+		// CW_AB_IS_VIEW (ArrayBuffer.isView(x))
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.box_tag_from_payload(TAG_HI_BOOL);
 			push_w(self, cb);
 		}
 		out
