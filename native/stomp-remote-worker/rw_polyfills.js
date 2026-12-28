@@ -4580,12 +4580,31 @@
 						parts.push({ type: 'year', value: yVal });
 					}
 				} else {
+					const locLower = String(this._locale || o.locale || '').toLowerCase();
+					const isYmdDash =
+						locLower === 'en-ca' ||
+						locLower.startsWith('en-ca-') ||
+						locLower === 'sv' ||
+						locLower.startsWith('sv-') ||
+						locLower === 'lt' ||
+						locLower.startsWith('lt-');
+					const isYmdSlash =
+						!isYmdDash &&
+						(locLower === 'ja' ||
+							locLower.startsWith('ja-') ||
+							locLower === 'zh' ||
+							locLower.startsWith('zh-') ||
+							locLower === 'ko' ||
+							locLower.startsWith('ko-') ||
+							locLower === 'en-za' ||
+							locLower.startsWith('en-za-'));
+					const pad2 = isYmdDash;
 					const mVal =
-						o.month === '2-digit'
+						pad2 || o.month === '2-digit'
 							? String(monthIdx + 1).padStart(2, '0')
 							: String(monthIdx + 1);
 					const dVal =
-						o.day === '2-digit'
+						pad2 || o.day === '2-digit'
 							? String(dayNum).padStart(2, '0')
 							: String(dayNum);
 					const yVal =
@@ -4593,17 +4612,30 @@
 							? yearShort
 							: yearFull;
 					const dateItems = [];
-					if (o.dateStyle !== undefined || o.month !== undefined) {
-						dateItems.push({ type: 'month', value: mVal });
+					if (isYmdDash || isYmdSlash) {
+						if (o.dateStyle !== undefined || o.year !== undefined) {
+							dateItems.push({ type: 'year', value: yVal });
+						}
+						if (o.dateStyle !== undefined || o.month !== undefined) {
+							dateItems.push({ type: 'month', value: mVal });
+						}
+						if (o.dateStyle !== undefined || o.day !== undefined) {
+							dateItems.push({ type: 'day', value: dVal });
+						}
+					} else {
+						if (o.dateStyle !== undefined || o.month !== undefined) {
+							dateItems.push({ type: 'month', value: mVal });
+						}
+						if (o.dateStyle !== undefined || o.day !== undefined) {
+							dateItems.push({ type: 'day', value: dVal });
+						}
+						if (o.dateStyle !== undefined || o.year !== undefined) {
+							dateItems.push({ type: 'year', value: yVal });
+						}
 					}
-					if (o.dateStyle !== undefined || o.day !== undefined) {
-						dateItems.push({ type: 'day', value: dVal });
-					}
-					if (o.dateStyle !== undefined || o.year !== undefined) {
-						dateItems.push({ type: 'year', value: yVal });
-					}
+					const dateSep = isYmdDash ? '-' : '/';
 					for (let i = 0; i < dateItems.length; i++) {
-						if (i > 0) parts.push({ type: 'literal', value: '/' });
+						if (i > 0) parts.push({ type: 'literal', value: dateSep });
 						parts.push(dateItems[i]);
 					}
 				}
