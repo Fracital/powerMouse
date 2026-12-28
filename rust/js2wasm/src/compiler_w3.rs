@@ -10144,7 +10144,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				| "forEach" | "indexOf"
 				| "lastIndexOf"
 		);
-		if !is_w2_method || args.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+		if !is_w2_method
+			|| args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+			|| (matches!(prop_name, "splice" | "unshift") && args.len() > MAX_CLOSURE_ARGS)
+		{
 			return Ok(None);
 		}
 		// Leave Map/Set forEach untouched by handing off when receiver could be Map/Set.
