@@ -1078,6 +1078,30 @@ export function registerCompartmentStackSanitizer(
 
 const PRELOWERED_COMPARTMENT_FNS = new WeakSet<object>();
 const PRELOWERED_COMPARTMENT_3ARG_FNS = new WeakSet<object>();
+const SHARED_PRELOWERED_FN_MAX_ENTRIES = 256;
+const SHARED_PRELOWERED_FN_MAX_BYTES = 32 * 1024 * 1024;
+const SHARED_PRELOWERED_FN_CACHE = new Map<
+	string,
+	{ fn: object; bytes: number }
+>();
+let sharedPreloweredFnBytes = 0;
+
+function sharedPreloweredFnKey(
+	sloppy: boolean,
+	filename: string | undefined,
+	loweredCode: string,
+): string {
+	const len = loweredCode.length;
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b1;
+	const step = Math.max(1, len >> 9);
+	for (let i = 0; i < len; i += step) {
+		const c = loweredCode.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 0x01000193);
+		h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+	}
+	return `${sloppy ? '1' : '0'}:${len}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}:${filename ?? ''}`;
+}
 
 const COMPARTMENT_FALLBACK_META = new WeakMap<
 	object,
@@ -3161,6 +3185,13 @@ export function createRealmBackend(
 		if (!prelowerCompartment) return null;
 		const lowered = lowerCompartmentScript(code, { allowSloppy: sloppy });
 		if (!lowered.prelowered) return null;
+		const key = sharedPreloweredFnKey(sloppy, filename, lowered.code);
+		const cached = SHARED_PRELOWERED_FN_CACHE.get(key);
+		if (cached !== undefined) {
+			SHARED_PRELOWERED_FN_CACHE.delete(key);
+			SHARED_PRELOWERED_FN_CACHE.set(key, cached);
+			return cached.fn;
+		}
 		try {
 			const fn = new Function(
 				'__vdom_env__',
@@ -3172,6 +3203,28 @@ export function createRealmBackend(
 				appendSourceUrl(lowered.code, filename),
 			);
 			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
+			const entryBytes = lowered.code.length;
+			if (entryBytes <= SHARED_PRELOWERED_FN_MAX_BYTES) {
+				while (
+					SHARED_PRELOWERED_FN_CACHE.size >= SHARED_PRELOWERED_FN_MAX_ENTRIES ||
+					(SHARED_PRELOWERED_FN_CACHE.size > 0 &&
+						sharedPreloweredFnBytes + entryBytes >
+							SHARED_PRELOWERED_FN_MAX_BYTES)
+				) {
+					const oldestKey = SHARED_PRELOWERED_FN_CACHE.keys().next().value;
+					if (oldestKey === undefined) break;
+					const oldest = SHARED_PRELOWERED_FN_CACHE.get(oldestKey);
+					SHARED_PRELOWERED_FN_CACHE.delete(oldestKey);
+					if (oldest) {
+						sharedPreloweredFnBytes = Math.max(
+							0,
+							sharedPreloweredFnBytes - oldest.bytes,
+						);
+					}
+				}
+				SHARED_PRELOWERED_FN_CACHE.set(key, { fn, bytes: entryBytes });
+				sharedPreloweredFnBytes += entryBytes;
+			}
 			return fn;
 		} catch (err) {
 			if (
