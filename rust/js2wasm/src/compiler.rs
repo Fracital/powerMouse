@@ -19320,11 +19320,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.fn_str_slice_u16);
 				ctx.cb.else_();
 				let key_ptr = self.intern_string("slice");
-				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+				let l_callee = ctx.cb.add_local(T_I64);
 				ctx.cb
 					.local_get(l_recv)
 					.i32_const(key_ptr as i32)
 					.call(self.fn_obj_get)
+					.local_set(l_callee);
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+				ctx.cb
+					.local_get(l_callee)
 					.i32_const(args.len().min(2) as i32)
 					.local_get(l_b)
 					.local_get(l_e)
@@ -19886,7 +19890,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if prop_name == "getTime" {
 					let l_fn = ctx.cb.add_local(T_I64);
 					let l_fn_tag = ctx.cb.add_local(T_I32);
-					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
 					ctx.cb
 						.local_get(l_recv)
 						.i32_const(key_ptr as i32)
@@ -19915,6 +19918,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.else_().i32_const(0).end();
 					ctx.cb.end();
 					ctx.cb.if_(T_I64);
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
 					ctx.cb.local_get(l_fn).i32_const(argc as i32);
 					for i in 0..MAX_CLOSURE_ARGS {
 						if i < argc {
@@ -19937,12 +19941,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.i64_const(VAL_UNDEF);
 					ctx.cb.end();
 				} else {
-					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+					let l_callee = ctx.cb.add_local(T_I64);
 					ctx.cb
 						.local_get(l_recv)
 						.i32_const(key_ptr as i32)
 						.call(self.fn_obj_get)
-						.i32_const(argc as i32);
+						.local_set(l_callee);
+					ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+					ctx.cb.local_get(l_callee).i32_const(argc as i32);
 					for i in 0..MAX_CLOSURE_ARGS {
 						if i < argc {
 							ctx.cb.local_get(arg_locals[i]);
@@ -20016,11 +20022,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.call(self.stdlib.fn_map_set);
 				ctx.cb.else_();
 				let key_ptr = self.intern_string("set");
-				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+				let l_callee = ctx.cb.add_local(T_I64);
 				ctx.cb
 					.local_get(l_recv)
 					.i32_const(key_ptr as i32)
 					.call(self.fn_obj_get)
+					.local_set(l_callee);
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_recv).i64_store(0);
+				ctx.cb
+					.local_get(l_callee)
 					.i32_const(args.len().min(2) as i32)
 					.local_get(l_a0)
 					.local_get(l_a1)

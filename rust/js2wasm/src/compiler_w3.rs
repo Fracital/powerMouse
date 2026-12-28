@@ -10086,12 +10086,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.block_depth -= 1;
 				ctx.cb.else_();
 				let key_ptr = self.intern_string("call");
-				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
 				ctx.cb
 					.local_get(l_fn)
 					.i32_const(key_ptr as i32)
 					.call(self.fn_obj_get)
 					.local_set(ctx.l_tmp_i64_a);
+				ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
 				ctx.cb.local_get(ctx.l_tmp_i64_a).local_get(l_total);
 				ctx.cb.local_get(l_this_arg);
 				for sl in slots.iter().take(MAX_CLOSURE_ARGS - 1) {
@@ -10351,11 +10351,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			ctx.cb.else_();
 			let key_ptr = self.intern_string(prop_name);
-			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
+			let l_callee = ctx.cb.add_local(T_I64);
 			ctx.cb
 				.local_get(l_fn)
 				.i32_const(key_ptr as i32)
 				.call(self.fn_obj_get)
+				.local_set(l_callee);
+			ctx.cb.i32_const(HDR_THIS_VAL).local_get(l_fn).i64_store(0);
+			ctx.cb
+				.local_get(l_callee)
 				.i32_const(args.len().min(MAX_CLOSURE_ARGS) as i32);
 			if !args.is_empty() {
 				ctx.cb.local_get(l_this_arg);
