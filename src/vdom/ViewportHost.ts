@@ -1599,6 +1599,8 @@ export function bridgeDocumentToRing(
 const MAX_NODE_ARRAY_LENGTH = 16384;
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
+const MAX_EAGER_LAYOUT_READS_NO_SAB = 512;
+const MAX_SHEETS_DIRTY_REQUEUE_NO_SAB = 1024;
 const MAX_OBSERVED_LAYOUT_READS_PER_FRAME = 64;
 const NON_LAYOUT_TAGS = new Set([
 	'base',
@@ -4472,6 +4474,17 @@ export class ViewportHost {
 			if (!this.renderBlocked) {
 				this.syncRootStyles();
 				if (this.geometryCache || this.onLayoutSync) {
+					if (hadSheetsDirty) {
+						this.markMediaAncestorsDirty();
+						if (!this.syncLayoutActive) {
+							let requeued = 0;
+							for (const nodeId of this.lastLayoutMetrics.keys()) {
+								if (requeued >= MAX_SHEETS_DIRTY_REQUEUE_NO_SAB) break;
+								this.dirtyLayoutNodeIds.add(nodeId);
+								requeued++;
+							}
+						}
+					}
 					const hasDirtyLayout =
 						this.dirtyLayoutNodeIds.size > 0 ||
 						this.removedLayoutNodeIds.size > 0;
@@ -4535,6 +4548,14 @@ export class ViewportHost {
 			) {
 				if (hadSheetsDirty) {
 					this.markMediaAncestorsDirty();
+					if (!this.syncLayoutActive) {
+						let requeued = 0;
+						for (const nodeId of this.lastLayoutMetrics.keys()) {
+							if (requeued >= MAX_SHEETS_DIRTY_REQUEUE_NO_SAB) break;
+							this.dirtyLayoutNodeIds.add(nodeId);
+							requeued++;
+						}
+					}
 				}
 				const hadDeferred = this.layoutSyncDeferred;
 				this.layoutSyncDeferred = false;
@@ -8552,7 +8573,10 @@ export class ViewportHost {
 					this.dirtyLayoutNodeIds.delete(nodeId);
 					continue;
 				}
-				if (count >= MAX_EAGER_LAYOUT_READS_WITH_SAB) break;
+				const maxEagerReads = this.syncLayoutActive
+					? MAX_EAGER_LAYOUT_READS_WITH_SAB
+					: MAX_EAGER_LAYOUT_READS_NO_SAB;
+				if (count >= maxEagerReads) break;
 				this.dirtyLayoutNodeIds.delete(nodeId);
 				if (measureId(nodeId)) {
 					count++;
