@@ -19,6 +19,30 @@ import {
 	VDOM_TOK_TEXT,
 } from './vdomCoreWasm';
 
+const BLOCK_GEOM_FALLBACK_TAGS = new Set([
+	'div',
+	'section',
+	'main',
+	'article',
+	'header',
+	'footer',
+	'nav',
+	'aside',
+	'ul',
+	'ol',
+	'li',
+	'form',
+	'figure',
+	'figcaption',
+	'p',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+]);
+
 export const NODE_TYPE = {
 	ELEMENT_NODE: 1,
 	TEXT_NODE: 3,
@@ -6341,6 +6365,68 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 						offsetLeft: 0,
 						scrollWidth: vw,
 						scrollHeight: vh,
+					};
+				}
+			}
+			// Fallback for newly inserted block containers (e.g. Slick carousel
+			// .slick-list on nasa.gov) measured synchronously before host layout
+			// sync when syncLayout is null.
+			if (
+				this.isConnected &&
+				BLOCK_GEOM_FALLBACK_TAGS.has(this.localName) &&
+				this.style.getPropertyValue('display') !== 'none' &&
+				this.style.getPropertyValue('display') !== 'inline'
+			) {
+				let anc: VirtualElement | null = this.parentElement;
+				let depth = 0;
+				let fallbackW = 0;
+				let reachedRoot = false;
+				while (anc && depth < 8) {
+					const disp = anc.style.getPropertyValue('display');
+					if (disp === 'none' || disp === 'inline') {
+						fallbackW = 0;
+						reachedRoot = false;
+						break;
+					}
+					const ag = this.ownerDocument?._readGeometry(anc.nodeId) ?? null;
+					if (typeof ag?.width === 'number' && ag.width > 0) {
+						fallbackW = ag.width;
+						break;
+					}
+					if (anc.localName === 'body' || anc.localName === 'html') {
+						reachedRoot = true;
+						break;
+					}
+					anc = anc.parentElement;
+					depth += 1;
+				}
+				if (fallbackW <= 0 && reachedRoot) {
+					const win = this.ownerDocument?._windowObject as
+						| { innerWidth?: number }
+						| null
+						| undefined;
+					if (typeof win?.innerWidth === 'number' && win.innerWidth > 0) {
+						fallbackW = win.innerWidth;
+					}
+				}
+				if (fallbackW > 0) {
+					return {
+						x: 0,
+						y: 0,
+						width: fallbackW,
+						height: 0,
+						top: 0,
+						left: 0,
+						right: fallbackW,
+						bottom: 0,
+						offsetWidth: fallbackW,
+						offsetHeight: 0,
+						clientWidth: fallbackW,
+						clientHeight: 0,
+						offsetTop: 0,
+						offsetLeft: 0,
+						scrollWidth: fallbackW,
+						scrollHeight: 0,
 					};
 				}
 			}
