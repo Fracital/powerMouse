@@ -10898,7 +10898,20 @@ export class VdomWorkerRuntime {
 			matches.map(async (entry) => {
 				if (visited.has(entry.url)) return '';
 				visited.add(entry.url);
-				const res = await this.preloadResource(entry.url, 'stylesheet');
+				const fetchImport = async (): Promise<PreloadedScriptResult> => {
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					try {
+						return await Promise.race([
+							this.preloadResource(entry.url, 'stylesheet'),
+							new Promise<PreloadedScriptResult>((resolve) => {
+								timer = setTimeout(() => resolve({ ok: false }), 2500);
+							}),
+						]);
+					} finally {
+						if (timer !== undefined) clearTimeout(timer);
+					}
+				};
+				const res = await fetchImport();
 				if (
 					!res.ok ||
 					this.disposed ||
@@ -11556,28 +11569,60 @@ export class VdomWorkerRuntime {
 					);
 					return;
 				}
-				const importedCss = rawCssText.includes('@import')
-					? await this.resolveCssImports(
-							rawCssText,
-							resolvedUrl,
-							generation,
-							new Set([resolvedUrl]),
-							0,
-						)
-					: rawCssText;
-				const cssText = wrapCssWithMedia(
-					importedCss,
-					linkEl.getAttribute('media') ?? '',
-				);
-				if (
-					this.disposed ||
-					generation !== this.loadGeneration ||
-					!this.styleEngine ||
-					!this.mutationRing
-				) {
-					releaseReserved();
-					return;
-				}
+				const mediaAttr = linkEl.getAttribute('media') ?? '';
+				const emitSheet = (
+					cssInput: string,
+					existingSheetId?: number,
+				): number => {
+					const cssText = wrapCssWithMedia(cssInput, mediaAttr);
+					const rootNode = linkEl.getRootNode();
+					const isShadowSheet =
+						rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0;
+					let sheetId: number;
+					let srPrefix = '';
+					if (isShadowSheet) {
+						// ShadowRoot stylesheets must not pollute light-DOM styleEngine.
+						if (existingSheetId === undefined) releaseReserved();
+						sheetId = existingSheetId ?? this.nextShadowSheetId++;
+						this.ensureShadowRootEmitted(rootNode);
+						srPrefix = `/*@vdom-sr:${rootNode.nodeId}*/\n`;
+					} else if (existingSheetId !== undefined && existingSheetId > 0) {
+						sheetId = this.styleEngine!.updateStylesheet(
+							existingSheetId,
+							cssText,
+							{
+								baseUrl: resolvedUrl,
+								namespaceCustomProps: true,
+								scopeViewportUnits: true,
+							},
+						).sheetId;
+					} else if (reservedSheetId > 0) {
+						sheetId = this.styleEngine!.updateStylesheet(
+							reservedSheetId,
+							cssText,
+							{
+								baseUrl: resolvedUrl,
+								namespaceCustomProps: true,
+								scopeViewportUnits: true,
+							},
+						).sheetId;
+					} else {
+						sheetId = this.styleEngine!.addStylesheet(cssText, {
+							baseUrl: resolvedUrl,
+							namespaceCustomProps: true,
+							scopeViewportUnits: true,
+						}).sheetId;
+					}
+					this.styleSheetIds.set(linkEl.nodeId, sheetId);
+					const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId,
+						cssText: `${srPrefix}/*@vdom-base:${safeBase}*/\n${cssText}`,
+					});
+					this.scheduleMutationFlush();
+					return sheetId;
+				};
 				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
 				if (prevSheetId !== undefined) {
 					if (prevSheetId < 0x40000000) {
@@ -11589,46 +11634,34 @@ export class VdomWorkerRuntime {
 						cssText: '',
 					});
 				}
-				const rootNode = linkEl.getRootNode();
-				const isShadowSheet =
-					rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0;
-				let sheetId: number;
-				let srPrefix = '';
-				if (isShadowSheet) {
-					// ShadowRoot stylesheets must not pollute light-DOM styleEngine.
-					releaseReserved();
-					sheetId = this.nextShadowSheetId++;
-					this.ensureShadowRootEmitted(rootNode);
-					srPrefix = `/*@vdom-sr:${rootNode.nodeId}*/\n`;
-				} else if (reservedSheetId > 0) {
-					sheetId = this.styleEngine.updateStylesheet(
-						reservedSheetId,
-						cssText,
-						{
-							baseUrl: resolvedUrl,
-							namespaceCustomProps: true,
-							scopeViewportUnits: true,
-						},
-					).sheetId;
-				} else {
-					sheetId = this.styleEngine.addStylesheet(cssText, {
-						baseUrl: resolvedUrl,
-						namespaceCustomProps: true,
-						scopeViewportUnits: true,
-					}).sheetId;
-				}
-				this.styleSheetIds.set(linkEl.nodeId, sheetId);
-				const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
-				this.pushMutation({
-					op: MUTATION_OP.SET_SHEET,
-					sheetId,
-					cssText: `${srPrefix}/*@vdom-base:${safeBase}*/\n${cssText}`,
-				});
-				this.scheduleMutationFlush();
+				const initialSheetId = emitSheet(rawCssText);
 				this.releaseConsumedPreload(resolvedUrl, 'stylesheet');
 				linkEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
+				// Resolve @import rules asynchronously after emitting the base sheet so
+				// slow or blocked @import targets (e.g. Typekit) never leave a page unstyled.
+				if (rawCssText.includes('@import')) {
+					void this.resolveCssImports(
+						rawCssText,
+						resolvedUrl,
+						generation,
+						new Set([resolvedUrl]),
+						0,
+					).then((importedCss) => {
+						if (
+							this.disposed ||
+							generation !== this.loadGeneration ||
+							!this.styleEngine ||
+							!this.mutationRing ||
+							importedCss === rawCssText ||
+							this.styleSheetIds.get(linkEl.nodeId) !== initialSheetId
+						) {
+							return;
+						}
+						emitSheet(importedCss, initialSheetId);
+					});
+				}
 			},
 			() => {
 				releaseReserved();
