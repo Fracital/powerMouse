@@ -7555,6 +7555,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_WRAP_I64)
 				.local_set(l_ptr);
 			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_NE)
+				.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_NE)
+				.op(OP_I32_AND)
+				.br_if(1);
 			cb.local_get(l_hops)
 				.i32_const(1)
 				.op(OP_I32_ADD)

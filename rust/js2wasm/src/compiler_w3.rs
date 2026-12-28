@@ -3840,7 +3840,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_idx).i32_const(1).op(OP_I32_ADD).local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			cb.local_get(l_entries).call(self.fn_free);
 			cb.local_get(l_new_entries).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
