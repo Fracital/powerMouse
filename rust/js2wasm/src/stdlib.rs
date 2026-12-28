@@ -27,7 +27,7 @@ use crate::compiler::{
 	OP_I64_EXTEND_I32_U, OP_I64_REINTERPRET_F64, OP_I64_SHR_U, OP_RETURN, OP_SELECT, T_F64,
 	T_I32, T_I64, T_VOID, TAG_HI_ARR, TAG_HI_ARRAYBUF, TAG_HI_BIGINT, TAG_HI_BOOL,
 	TAG_HI_CLOSURE, TAG_HI_DOM, TAG_HI_NULL, TAG_HI_OBJ, TAG_HI_STR, TAG_HI_TA, TAG_HI_UNDEF,
-	VAL_NULL, VAL_UNDEF,
+	VAL_HOLE, VAL_NULL, VAL_UNDEF,
 };
 
 // Regex flag bitmask stored on HEAP_TAG_REGEXP offset 24
@@ -1122,14 +1122,52 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_arr).op(OP_RETURN);
 			cb.end();
 
-			// Array or String -> ["0", "1", ...]
+			// Array -> ["0", "2", ...] skipping sparse holes (VAL_HOLE)
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_ARR)
 				.op(OP_I32_EQ)
-				.local_get(l_tag)
+				.if_(T_VOID);
+			let l_arr_cap = cb.add_local(T_I32);
+			let l_arr_items = cb.add_local(T_I32);
+			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
+			cb.local_get(l_ptr).i32_load(8).local_set(l_arr_cap);
+			cb.local_get(l_cnt)
+				.local_get(l_arr_cap)
+				.op(OP_I32_GT_U)
+				.if_(T_VOID);
+			cb.local_get(l_arr_cap).local_set(l_cnt);
+			cb.end();
+			cb.local_get(l_ptr).i32_load(12).local_set(l_arr_items);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_cnt).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_arr_items)
+				.local_get(l_i)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(0)
+				.i64_const(VAL_HOLE)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_arr)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.call(self.fn_f64_to_str)
+				.box_tag_from_payload(TAG_HI_STR)
+				.call(self.fn_arr_push)
+				.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+
+			// String -> ["0", "1", ...]
+			cb.local_get(l_tag)
 				.i32_const(TAG_HI_STR)
 				.op(OP_I32_EQ)
-				.op(OP_I32_OR)
 				.if_(T_VOID);
 			cb.local_get(l_ptr).i32_load(4).local_set(l_cnt);
 			cb.i32_const(0).local_set(l_i);
@@ -8214,13 +8252,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN).end();
 			cb.local_get(l_len).i32_const(1).op(OP_I32_SUB).local_set(l_len);
 			cb.local_get(l_ptr).local_get(l_len).i32_store(4);
+			let l_popped = cb.add_local(T_I64);
 			cb.local_get(l_ptr)
 				.i32_load(12)
 				.local_get(l_len)
 				.i32_const(8)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.i64_load(0);
+				.i64_load(0)
+				.local_tee(l_popped);
+			cb.i64_const(VAL_HOLE).op(OP_I64_EQ).if_(T_I64);
+			cb.i64_const(VAL_UNDEF);
+			cb.else_();
+			cb.local_get(l_popped);
+			cb.end();
 			check_fn!(fn_arr_pop, t, cb);
 		}
 
@@ -10269,7 +10314,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.block(T_VOID).loop_(T_VOID);
 			cb.local_get(l_i).local_get(l_n).op(OP_I32_GE_S).br_if(1);
 			cb.local_get(l_arr)
-				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_HOLE)
 				.call(self.fn_arr_push)
 				.op(OP_DROP);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
@@ -13897,18 +13942,27 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.local_get(l_len).call(c.fn_new_arr).local_set(l_out);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+		let l_el = cb.add_local(T_I64);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
-		cb.local_get(1)
-			.i32_const(3)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE).op(OP_I64_EQ).if_(T_VOID);
+		cb.local_get(l_out)
+			.i64_const(VAL_HOLE)
+			.call(c.fn_arr_push)
+			.op(OP_DROP);
+		cb.else_();
+		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
+		cb.local_get(1)
+			.i32_const(3)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -13926,6 +13980,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_res)
 			.call(c.fn_arr_push)
 			.op(OP_DROP);
+		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
 		cb.end().end();
@@ -13991,7 +14046,11 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
-			.local_set(l_el);
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
 		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
 		cb.local_get(1)
 			.i32_const(3)
@@ -14016,6 +14075,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.local_get(l_el)
 			.call(c.fn_arr_push)
 			.op(OP_DROP);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
@@ -14069,18 +14129,25 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+		let l_el = cb.add_local(T_I64);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
-		cb.local_get(1)
-			.i32_const(3)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
+		cb.local_get(1)
+			.i32_const(3)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -14091,7 +14158,10 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.call(c.fn_call_closure)
 			.op(OP_DROP);
 		cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
-		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).br_if(1);
+		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
+		cb.op(OP_RETURN);
+		cb.end();
+		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
 		cb.end().end();
@@ -14121,18 +14191,25 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+		let l_el = cb.add_local(T_I64);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
-		cb.local_get(1)
-			.i32_const(3)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
+		cb.local_get(1)
+			.i32_const(3)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -14151,6 +14228,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.op(OP_I32_EQZ)
 			.if_(T_VOID);
 		cb.i32_const(0).op(OP_RETURN);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
@@ -14182,18 +14260,25 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
+		let l_el = cb.add_local(T_I64);
 		cb.i32_const(0).local_set(l_i);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
-		cb.local_get(1)
-			.i32_const(3)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.i32_const(HDR_THIS_VAL).local_get(2).i64_store(0);
+		cb.local_get(1)
+			.i32_const(3)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -14211,6 +14296,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 			.call(c.stdlib.fn_is_truthy)
 			.if_(T_VOID);
 		cb.i32_const(1).op(OP_RETURN);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
@@ -14412,11 +14498,26 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
+		let l_el = cb.add_local(T_I64);
 		cb.local_get(2).if_(T_VOID);
 		cb.local_get(3).local_set(l_acc);
 		cb.i32_const(0).local_set(l_i);
 		cb.else_();
-		cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
+		cb.i32_const(0).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+		cb.local_get(l_items)
+			.local_get(l_i)
+			.i32_const(3)
+			.op(OP_I32_SHL)
+			.op(OP_I32_ADD)
+			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE).op(OP_I64_EQ).op(OP_I32_EQZ).br_if(1);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).if_(T_VOID);
 		cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
 			.i32_const(c.stdlib.str_reduce_empty as i32)
 			.box_tag_from_payload(TAG_HI_STR)
@@ -14427,22 +14528,28 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_EXC_VAL).local_get(l_err).i64_store(0);
 		cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 		cb.end();
-		cb.local_get(l_items).i64_load(0).local_set(l_acc);
-		cb.i32_const(1).local_set(l_i);
+		cb.local_get(l_el).local_set(l_acc);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.end();
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
-		cb.local_get(1)
-			.i32_const(4)
-			.local_get(l_acc)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
+		cb.local_get(1)
+			.i32_const(4)
+			.local_get(l_acc)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -14454,6 +14561,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 		cb.br(0);
@@ -14488,11 +14596,26 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_ptr).i32_load(8).local_set(l_len);
 		cb.end();
 		cb.local_get(l_ptr).i32_load(12).local_set(l_items);
+		let l_el = cb.add_local(T_I64);
 		cb.local_get(2).if_(T_VOID);
 		cb.local_get(3).local_set(l_acc);
 		cb.local_get(l_len).i32_const(1).op(OP_I32_SUB).local_set(l_i);
 		cb.else_();
-		cb.local_get(l_len).op(OP_I32_EQZ).if_(T_VOID);
+		cb.local_get(l_len).i32_const(1).op(OP_I32_SUB).local_set(l_i);
+		cb.block(T_VOID).loop_(T_VOID);
+		cb.local_get(l_i).i32_const(0).op(OP_I32_LT_S).br_if(1);
+		cb.local_get(l_items)
+			.local_get(l_i)
+			.i32_const(3)
+			.op(OP_I32_SHL)
+			.op(OP_I32_ADD)
+			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE).op(OP_I64_EQ).op(OP_I32_EQZ).br_if(1);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_SUB).local_set(l_i);
+		cb.br(0);
+		cb.end().end();
+		cb.local_get(l_i).i32_const(0).op(OP_I32_LT_S).if_(T_VOID);
 		cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
 			.i32_const(c.stdlib.str_reduce_empty as i32)
 			.box_tag_from_payload(TAG_HI_STR)
@@ -14503,30 +14626,28 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_EXC_VAL).local_get(l_err).i64_store(0);
 		cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 		cb.end();
-		cb.local_get(l_items)
-			.local_get(l_len)
-			.i32_const(1)
-			.op(OP_I32_SUB)
-			.i32_const(3)
-			.op(OP_I32_SHL)
-			.op(OP_I32_ADD)
-			.i64_load(0)
-			.local_set(l_acc);
-		cb.local_get(l_len).i32_const(2).op(OP_I32_SUB).local_set(l_i);
+		cb.local_get(l_el).local_set(l_acc);
+		cb.local_get(l_i).i32_const(1).op(OP_I32_SUB).local_set(l_i);
 		cb.end();
 		cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_saved_this);
 		cb.block(T_VOID).loop_(T_VOID);
 		cb.local_get(l_i).i32_const(0).op(OP_I32_LT_S).br_if(1);
-		cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
-		cb.local_get(1)
-			.i32_const(4)
-			.local_get(l_acc)
-			.local_get(l_items)
+		cb.local_get(l_items)
 			.local_get(l_i)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
 			.i64_load(0)
+			.local_tee(l_el);
+		cb.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.i32_const(HDR_THIS_VAL).i64_const(VAL_UNDEF).i64_store(0);
+		cb.local_get(1)
+			.i32_const(4)
+			.local_get(l_acc)
+			.local_get(l_el)
 			.local_get(l_i)
 			.op(OP_F64_CONVERT_I32_U)
 			.op(OP_I64_REINTERPRET_F64)
@@ -14538,6 +14659,7 @@ fn emit_w2_array_hof_helpers(c: &mut Compiler<'_, '_>) {
 		cb.i32_const(HDR_THIS_VAL).local_get(l_saved_this).i64_store(0);
 		cb.i32_const(HDR_EXC_ACTIVE).i32_load(0).if_(T_VOID);
 		cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+		cb.end();
 		cb.end();
 		cb.local_get(l_i).i32_const(1).op(OP_I32_SUB).local_set(l_i);
 		cb.br(0);
@@ -14731,13 +14853,20 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 			.if_(T_I64);
 		cb.i64_const(VAL_UNDEF);
 		cb.else_();
+		let l_av = cb.add_local(T_I64);
 		cb.local_get(l_ptr)
 			.i32_load(12)
 			.local_get(l_idx)
 			.i32_const(3)
 			.op(OP_I32_SHL)
 			.op(OP_I32_ADD)
-			.i64_load(0);
+			.i64_load(0)
+			.local_tee(l_av);
+		cb.i64_const(VAL_HOLE).op(OP_I64_EQ).if_(T_I64);
+		cb.i64_const(VAL_UNDEF);
+		cb.else_();
+		cb.local_get(l_av);
+		cb.end();
 		cb.end();
 		check_fn!(fn_arr_at, t, cb);
 	}
@@ -14785,7 +14914,14 @@ fn emit_w2_array_mut_helpers(c: &mut Compiler<'_, '_>) {
 			.i32_const(1)
 			.op(OP_I32_SUB)
 			.i32_store(4);
+		cb.local_get(l_first)
+			.i64_const(VAL_HOLE)
+			.op(OP_I64_EQ)
+			.if_(T_I64);
+		cb.i64_const(VAL_UNDEF);
+		cb.else_();
 		cb.local_get(l_first);
+		cb.end();
 		check_fn!(fn_arr_shift, t, cb);
 	}
 

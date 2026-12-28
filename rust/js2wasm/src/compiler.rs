@@ -48,6 +48,7 @@ pub(crate) const TAG_HI_ARRAYBUF: i32 = 0xfff8_000a_u32 as i32;
 pub(crate) const TAG_HI_TA: i32 = 0xfff8_000b_u32 as i32;
 
 pub(crate) const VAL_UNDEF: u64 = 0xfff8_0001_0000_0000;
+pub(crate) const VAL_HOLE: u64 = 0xfff8_0001_0000_0001;
 pub(crate) const VAL_NULL: u64 = 0xfff8_0002_0000_0000;
 #[allow(dead_code)]
 const VAL_FALSE: u64 = 0xfff8_0003_0000_0000;
@@ -6819,6 +6820,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.i32_load(8)
 					.op(OP_I32_LT_S)
 					.if_(T_VOID);
+				let l_av = cb.add_local(T_I64);
 				cb.local_get(l_ptr)
 					.i32_load(12)
 					.local_get(l_idx_i)
@@ -6826,7 +6828,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.op(OP_I32_SHL)
 					.op(OP_I32_ADD)
 					.i64_load(0)
-					.op(OP_RETURN);
+					.local_tee(l_av);
+				cb.i64_const(VAL_HOLE).op(OP_I64_EQ).if_(T_VOID);
+				cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+				cb.end();
+				cb.local_get(l_av).op(OP_RETURN);
 				cb.end();
 				cb.end();
 				// If sparse (>= cap), fall through to expando bag lookup below.
@@ -8134,7 +8140,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(8)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_HOLE)
 				.i64_store(0);
 			cb.local_get(l_idx)
 				.i32_const(1)
@@ -8961,6 +8967,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_load(8)
 				.op(OP_I32_LT_U)
 				.if_(T_VOID);
+			let l_av = cb.add_local(T_I64);
 			cb.local_get(l_ptr)
 				.i32_load(12)
 				.local_get(l_idx)
@@ -8968,7 +8975,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
 				.i64_load(0)
-				.op(OP_RETURN);
+				.local_tee(l_av);
+			cb.i64_const(VAL_HOLE).op(OP_I64_EQ).if_(T_VOID);
+			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_av).op(OP_RETURN);
 			cb.else_();
 			cb.local_get(p_target)
 				.local_get(p_idx)
@@ -9381,7 +9392,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(8)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_HOLE)
 				.i64_store(0);
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
@@ -9451,7 +9462,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.i32_const(8)
 				.op(OP_I32_MUL)
 				.op(OP_I32_ADD)
-				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_HOLE)
 				.i64_store(0);
 			cb.local_get(l_i)
 				.i32_const(1)
@@ -15420,7 +15431,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					if let Some(e) = el.as_expression() {
 						self.emit_expr(e, ctx)?;
 					} else {
-						ctx.cb.i64_const(VAL_UNDEF);
+						ctx.cb.i64_const(VAL_HOLE);
 					}
 					ctx.cb.call(self.fn_arr_push).op(OP_DROP);
 				}
@@ -16991,10 +17002,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(ctx.l_tmp_i64_b)
 					.local_get(ctx.l_tmp_i64_a)
 					.call(self.stdlib.fn_to_prop_key)
-					.call(self.fn_obj_get)
-					.i64_const(VAL_UNDEF)
-					.op(OP_I64_EQ)
-					.op(OP_I32_EQZ)
+					.call(self.fn_obj_in)
 					.box_tag_from_payload(TAG_HI_BOOL);
 				Ok(())
 			}
@@ -17963,7 +17971,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.local_get(l_i).local_get(l_n).op(OP_I32_GE_S).br_if(1);
 				ctx.cb
 					.local_get(l_arr)
-					.i64_const(VAL_UNDEF)
+					.i64_const(VAL_HOLE)
 					.call(self.fn_arr_push)
 					.op(OP_DROP);
 				ctx.cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);

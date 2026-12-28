@@ -1233,15 +1233,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_F64_EQ)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
+			cb.local_get(l_idx_i)
+				.local_get(l_ptr)
+				.i32_load(8)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
 			cb.local_get(l_ptr)
 				.i32_load(12)
 				.local_get(l_idx_i)
 				.i32_const(3)
 				.op(OP_I32_SHL)
 				.op(OP_I32_ADD)
-				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_HOLE)
 				.i64_store(0);
 			cb.i32_const(1).op(OP_RETURN);
+			cb.end();
 			cb.end();
 			cb.end();
 			cb.end();
@@ -1557,7 +1563,23 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_F64_EQ)
 				.op(OP_I32_AND)
 				.if_(T_VOID);
-			cb.i32_const(1).op(OP_RETURN);
+			cb.local_get(l_idx_i)
+				.local_get(l_ptr)
+				.i32_load(8)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(12)
+				.local_get(l_idx_i)
+				.i32_const(3)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.i64_load(0)
+				.i64_const(VAL_HOLE)
+				.op(OP_I64_EQ)
+				.op(OP_I32_EQZ)
+				.op(OP_RETURN);
+			cb.end();
 			cb.end();
 			cb.end();
 			// Regular Array optional expando bag at offset 16 (e.g. Lit tagged template `strings.raw`)
@@ -8424,7 +8446,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.local_get(l_i).local_get(l_n).op(OP_I32_GE_S).br_if(1);
 					ctx.cb
 						.local_get(l_arr)
-						.i64_const(VAL_UNDEF)
+						.i64_const(VAL_HOLE)
 						.call(self.fn_arr_push)
 						.op(OP_DROP);
 					ctx.cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
