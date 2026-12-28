@@ -319,6 +319,10 @@ function createSafePropAccessorDesc(
 		if (!this || typeof this !== 'object' || isPrototypeReceiver(this)) {
 			return undefined;
 		}
+		const own = Object.getOwnPropertyDescriptor(this, key);
+		if (own && 'value' in own) {
+			return own.value;
+		}
 		return typeof fallback === 'function'
 			? (fallback as (self: object) => unknown)(this)
 			: fallback;
