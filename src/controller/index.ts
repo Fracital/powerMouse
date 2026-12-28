@@ -8074,7 +8074,9 @@ export class StompController extends EventTarget {
 					(!reqInit?.userInitiated && prevCommittedUrl !== 'about:blank')
 						? prevCommittedUrl !== 'about:blank'
 							? prevCommittedUrl
-							: undefined
+							: currentPageUrl !== 'about:blank'
+								? currentPageUrl
+								: undefined
 						: undefined;
 				const res = await this.#shadowFetch(targetUrl, {
 					...reqInit,

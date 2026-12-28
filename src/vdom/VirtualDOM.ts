@@ -924,7 +924,7 @@ export class VirtualEventTarget {
 			return self._eventHandlers.get(key) ?? null;
 		}
 		if (self instanceof VirtualElement) {
-			const raw = self.getAttribute(`on${key}`);
+			const raw = self._getAttributeInternal(`on${key}`);
 			if (raw !== null) {
 				const compiled = compileInlineEventHandler(self, raw);
 				if (!self._eventHandlers) self._eventHandlers = new Map();
@@ -5239,6 +5239,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	getAttribute(name: string): string | null {
+		return this._getAttributeInternal(name);
+	}
+
+	/** @internal */
+	_getAttributeInternal(name: string): string | null {
 		const key = name.toLowerCase();
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
@@ -5248,6 +5253,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	hasAttribute(name: string): boolean {
+		return this._hasAttributeInternal(name);
+	}
+
+	/** @internal */
+	_hasAttributeInternal(name: string): boolean {
 		const key = name.toLowerCase();
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			return this._style.length > 0;
@@ -5385,6 +5395,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	removeAttribute(name: string): void {
+		this._removeAttributeInternal(name);
+	}
+
+	/** @internal */
+	_removeAttributeInternal(name: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
 		const key = name.toLowerCase();
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {

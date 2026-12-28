@@ -155,9 +155,9 @@ function setBooleanAttribute(
 	value: boolean,
 ): void {
 	if (value) {
-		el.setAttribute(name, '');
+		el._setAttributeInternal(name, '');
 	} else {
-		el.removeAttribute(name);
+		el._removeAttributeInternal(name);
 	}
 }
 
@@ -2910,24 +2910,24 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get src(): string {
-		const raw = this.getAttribute('src');
+		const raw = this._getAttributeInternal('src');
 		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
 	}
 
 	set src(value: string) {
-		this.setAttribute('src', String(value));
+		this._setAttributeInternal('src', String(value));
 	}
 
 	get type(): string {
-		return this.getAttribute('type') ?? '';
+		return this._getAttributeInternal('type') ?? '';
 	}
 
 	set type(value: string) {
-		this.setAttribute('type', String(value));
+		this._setAttributeInternal('type', String(value));
 	}
 
 	get noModule(): boolean {
-		return this.hasAttribute('nomodule');
+		return this._hasAttributeInternal('nomodule');
 	}
 
 	set noModule(value: boolean) {
@@ -2935,7 +2935,7 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get async(): boolean {
-		return this._forceAsync || this.hasAttribute('async');
+		return this._forceAsync || this._hasAttributeInternal('async');
 	}
 
 	set async(value: boolean) {
@@ -2944,7 +2944,7 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get defer(): boolean {
-		return this.hasAttribute('defer');
+		return this._hasAttributeInternal('defer');
 	}
 
 	set defer(value: boolean) {
@@ -2952,14 +2952,14 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get crossOrigin(): string | null {
-		return normalizeCrossOrigin(this.getAttribute('crossorigin'));
+		return normalizeCrossOrigin(this._getAttributeInternal('crossorigin'));
 	}
 
 	set crossOrigin(value: string | null) {
 		if (value === null) {
-			this.removeAttribute('crossorigin');
+			this._removeAttributeInternal('crossorigin');
 		} else {
-			this.setAttribute('crossorigin', String(value));
+			this._setAttributeInternal('crossorigin', String(value));
 		}
 	}
 
@@ -2972,15 +2972,15 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get integrity(): string {
-		return this.getAttribute('integrity') ?? '';
+		return this._getAttributeInternal('integrity') ?? '';
 	}
 
 	set integrity(value: string) {
-		this.setAttribute('integrity', String(value));
+		this._setAttributeInternal('integrity', String(value));
 	}
 
 	get referrerPolicy(): string {
-		return this.getAttribute('referrerpolicy') ?? '';
+		return this._getAttributeInternal('referrerpolicy') ?? '';
 	}
 
 	set referrerPolicy(value: string) {
@@ -3254,28 +3254,28 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	private _sandbox: VirtualAttributeTokenList | null = null;
 
 	get src(): string {
-		const raw = this.getAttribute('src');
+		const raw = this._getAttributeInternal('src');
 		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
 	}
 
 	set src(value: string) {
-		this.setAttribute('src', String(value));
+		this._setAttributeInternal('src', String(value));
 	}
 
 	get srcdoc(): string {
-		return this.getAttribute('srcdoc') ?? '';
+		return this._getAttributeInternal('srcdoc') ?? '';
 	}
 
 	set srcdoc(value: string) {
-		this.setAttribute('srcdoc', String(value));
+		this._setAttributeInternal('srcdoc', String(value));
 	}
 
 	get name(): string {
-		return this.getAttribute('name') ?? '';
+		return this._getAttributeInternal('name') ?? '';
 	}
 
 	set name(value: string) {
-		this.setAttribute('name', String(value));
+		this._setAttributeInternal('name', String(value));
 	}
 
 	get sandbox(): VirtualAttributeTokenList {
@@ -3290,48 +3290,50 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	}
 
 	set sandbox(value: string) {
-		this.setAttribute('sandbox', String(value));
+		this._setAttributeInternal('sandbox', String(value));
 	}
 
 	get allow(): string {
-		return this.getAttribute('allow') ?? '';
+		return this._getAttributeInternal('allow') ?? '';
 	}
 
 	set allow(value: string) {
-		this.setAttribute('allow', String(value));
+		this._setAttributeInternal('allow', String(value));
 	}
 
 	get width(): string {
-		return this.getAttribute('width') ?? '';
+		return this._getAttributeInternal('width') ?? '';
 	}
 
 	set width(value: string) {
-		this.setAttribute('width', String(value));
+		this._setAttributeInternal('width', String(value));
 	}
 
 	get height(): string {
-		return this.getAttribute('height') ?? '';
+		return this._getAttributeInternal('height') ?? '';
 	}
 
 	set height(value: string) {
-		this.setAttribute('height', String(value));
+		this._setAttributeInternal('height', String(value));
 	}
 
 	get loading(): string {
-		const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
+		const raw = (
+			this._getAttributeInternal('loading') ?? 'eager'
+		).toLowerCase();
 		return raw === 'lazy' ? 'lazy' : 'eager';
 	}
 
 	set loading(value: string) {
-		this.setAttribute('loading', String(value));
+		this._setAttributeInternal('loading', String(value));
 	}
 
 	get referrerPolicy(): string {
-		return this.getAttribute('referrerpolicy') ?? '';
+		return this._getAttributeInternal('referrerpolicy') ?? '';
 	}
 
 	set referrerPolicy(value: string) {
-		this.setAttribute('referrerpolicy', String(value));
+		this._setAttributeInternal('referrerpolicy', String(value));
 	}
 
 	get allowFullscreen(): boolean {
