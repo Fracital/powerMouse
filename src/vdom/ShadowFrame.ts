@@ -325,7 +325,15 @@ export interface ShadowFrameOptions {
 		hide?: string[];
 		procedural?: string[];
 		script?: string;
+		exceptions?: string[];
+		generichide?: boolean;
 	} | null>;
+	/** Optional adblock lookup returning generic cosmetic selectors for seen classes/IDs. */
+	getAdblockClassIds?: (
+		classes: string[],
+		ids: string[],
+		exceptions: string[],
+	) => Promise<string[]>;
 	/** Called when navigation or document loading begins/finishes. */
 	onLoadStateChange?: (loading: boolean) => void;
 	/** Called when `document.cookie` is mutated inside the virtual realm. */
@@ -1331,7 +1339,19 @@ export class ShadowFrame {
 		hide?: string[];
 		procedural?: string[];
 		script?: string;
+		exceptions?: string[];
+		generichide?: boolean;
 	} | null>;
+	private readonly getAdblockClassIds?: (
+		classes: string[],
+		ids: string[],
+		exceptions: string[],
+	) => Promise<string[]>;
+	private cosmeticBaseRules: string[] = [];
+	private cosmeticExceptions: string[] = [];
+	private cosmeticGenerichide = false;
+	private readonly cosmeticClassIdSelectors = new Set<string>();
+	private cosmeticNavSeq = 0;
 	private lastAdblockEnabled = false;
 	private lastAdblockScript: string | undefined;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
@@ -1512,6 +1532,7 @@ export class ShadowFrame {
 		this.onThemeColorChange = options.onThemeColorChange;
 		this.onUrlChange = options.onUrlChange;
 		this.getAdblockPage = options.getAdblockPage;
+		this.getAdblockClassIds = options.getAdblockClassIds;
 		this.onLoadStateChange = options.onLoadStateChange;
 		this.onCookieChange = options.onCookieChange;
 		this.onAdSlot = options.onAdSlot;
@@ -1607,6 +1628,38 @@ export class ShadowFrame {
 			onViewportResize: (width, height, dpr) => {
 				this.sendViewportResize(width, height, dpr);
 			},
+			onCosmeticClassIds: this.getAdblockClassIds
+				? (classes, ids) => {
+						if (
+							this.disposed ||
+							this.cosmeticGenerichide ||
+							!this.getAdblockClassIds
+						) {
+							return;
+						}
+						const seq = this.cosmeticNavSeq;
+						const exc = this.cosmeticExceptions;
+						void this.getAdblockClassIds(classes, ids, exc)
+							.then((selectors) => {
+								if (
+									this.disposed ||
+									seq !== this.cosmeticNavSeq ||
+									!selectors?.length
+								) {
+									return;
+								}
+								let added = false;
+								for (const sel of selectors) {
+									if (sel && !this.cosmeticClassIdSelectors.has(sel)) {
+										this.cosmeticClassIdSelectors.add(sel);
+										added = true;
+									}
+								}
+								if (added) this.rebuildCosmeticCss();
+							})
+							.catch(() => {});
+					}
+				: undefined,
 			onMediaEvent: (ev) => {
 				if (this.disposed) return;
 				this.sendToWorker(WIRE_OP.MEDIA_EVENT, ev);
@@ -3146,6 +3199,29 @@ export class ShadowFrame {
 		this.viewport.setCosmeticCss(css);
 	}
 
+	setCosmeticProcedural(rawFilters: string[], pagePath = ''): void {
+		if (this.disposed) return;
+		this.viewport.setCosmeticProcedural(rawFilters, pagePath);
+	}
+
+	private rebuildCosmeticCss(): void {
+		if (this.disposed) return;
+		const parts: string[] = [...this.cosmeticBaseRules];
+		for (const sel of this.cosmeticClassIdSelectors) {
+			parts.push(`${sel}{display:none!important}`);
+		}
+		this.viewport.setCosmeticCss(parts.join('\n'));
+	}
+
+	private pagePathOf(url: string): string {
+		try {
+			const u = new URL(url);
+			return u.pathname + u.search;
+		} catch {
+			return '';
+		}
+	}
+
 	private async applyAdblockForHtml(
 		html: string,
 		finalUrl: string,
@@ -3157,6 +3233,8 @@ export class ShadowFrame {
 			hide?: string[];
 			procedural?: string[];
 			script?: string;
+			exceptions?: string[];
+			generichide?: boolean;
 		} | null;
 		try {
 			page = await this.getAdblockPage(finalUrl);
@@ -3194,7 +3272,17 @@ export class ShadowFrame {
 				}
 			}
 		}
-		this.setCosmeticCss(rules.join('\n'));
+		this.cosmeticNavSeq += 1;
+		this.cosmeticBaseRules = rules;
+		this.cosmeticExceptions = page?.exceptions ?? [];
+		this.cosmeticGenerichide = Boolean(page?.generichide);
+		this.cosmeticClassIdSelectors.clear();
+		this.viewport.resetCosmeticClassIdState();
+		this.rebuildCosmeticCss();
+		this.setCosmeticProcedural(
+			page?.procedural ?? [],
+			this.pagePathOf(finalUrl),
+		);
 		if (page?.script) {
 			return injectAdblockScript(html, page.script);
 		}
@@ -3371,6 +3459,8 @@ export class ShadowFrame {
 					hide?: string[];
 					procedural?: string[];
 					script?: string;
+					exceptions?: string[];
+					generichide?: boolean;
 				} | null;
 				try {
 					page = await this.getAdblockPage(trimmed);
@@ -3414,14 +3504,31 @@ export class ShadowFrame {
 							}
 						}
 					}
+					this.cosmeticNavSeq += 1;
+					this.cosmeticBaseRules = rules;
+					this.cosmeticExceptions = page.exceptions ?? [];
+					this.cosmeticGenerichide = Boolean(page.generichide);
+					this.cosmeticClassIdSelectors.clear();
+					this.viewport.resetCosmeticClassIdState();
 					if (rules.length > 0) {
-						this.setCosmeticCss(rules.join('\n'));
+						this.rebuildCosmeticCss();
 					}
+					this.setCosmeticProcedural(
+						page.procedural ?? [],
+						this.pagePathOf(trimmed),
+					);
 					if (page.script) {
 						adblockScript = page.script;
 					}
 				} else {
+					this.cosmeticNavSeq += 1;
+					this.cosmeticBaseRules = [];
+					this.cosmeticExceptions = [];
+					this.cosmeticGenerichide = false;
+					this.cosmeticClassIdSelectors.clear();
+					this.viewport.resetCosmeticClassIdState();
 					this.setCosmeticCss('');
+					this.setCosmeticProcedural([]);
 				}
 			}
 			this.ensureRemoteWorker();

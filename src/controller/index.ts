@@ -8853,6 +8853,18 @@ export class StompController extends EventTarget {
 							return {};
 						}
 					},
+			getAdblockClassIds: isAdIsolation
+				? undefined
+				: async (classes: string[], ids: string[], exceptions: string[]) => {
+						if (!this.#adblock) return [];
+						const blocker = this.#peekReadyShadowBlocker();
+						if (!blocker) return [];
+						try {
+							return await blocker.classIds(classes, ids, exceptions);
+						} catch {
+							return [];
+						}
+					},
 			onUrlChange: (nextUrl, meta) => {
 				currentPageUrl = nextUrl;
 				if (adSession?.active) {
@@ -8907,6 +8919,19 @@ export class StompController extends EventTarget {
 										}
 									}
 									applyCosmeticCss(rules.join('\n'));
+									let pagePath = '';
+									try {
+										const u = new URL(nextUrl);
+										pagePath = u.pathname + u.search;
+									} catch {}
+									(
+										shadowRef as {
+											setCosmeticProcedural?: (
+												filters: string[],
+												path?: string,
+											) => void;
+										} | null
+									)?.setCosmeticProcedural?.(page?.procedural ?? [], pagePath);
 								})
 								.catch(() => {
 									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;

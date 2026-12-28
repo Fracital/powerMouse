@@ -5,6 +5,11 @@
 // module import.
 
 import {
+	compileFilter,
+	type CompiledFilter,
+	type Dom as ProceduralDom,
+} from '../blocker/procedural';
+import {
 	coalesceMutationBatch,
 	decodeMutationBatch,
 	LayoutGeometryCache,
@@ -319,6 +324,7 @@ export interface ViewportHostOptions {
 	geometryCache?: LayoutGeometryCache;
 	onLayoutSync?: (entries: LayoutSyncEntry[]) => void;
 	onViewportResize?: (width: number, height: number, dpr?: number) => void;
+	onCosmeticClassIds?: (classes: string[], ids: string[]) => void;
 	onEvent?: (event: ForwardedViewportEvent) => void;
 	onMediaEvent?: (event: Record<string, unknown>) => void;
 	onImageLoadState?: (state: ImageLoadStateEvent) => void;
@@ -1864,6 +1870,19 @@ export class ViewportHost {
 		height: number,
 		dpr?: number,
 	) => void;
+	private readonly onCosmeticClassIds?: (
+		classes: string[],
+		ids: string[],
+	) => void;
+	private readonly cosmeticSeenClasses = new Set<string>();
+	private readonly cosmeticSeenIds = new Set<string>();
+	private readonly cosmeticPendingClasses = new Set<string>();
+	private readonly cosmeticPendingIds = new Set<string>();
+	private cosmeticClassIdTimer: ReturnType<typeof setTimeout> | null = null;
+	private cosmeticProceduralFilters: CompiledFilter[] = [];
+	private cosmeticProceduralPath = '';
+	private cosmeticProceduralApplied = new WeakSet<Element>();
+	private cosmeticProceduralTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly onEvent?: (event: ForwardedViewportEvent) => void;
 	private readonly onMediaEvent?: (event: Record<string, unknown>) => void;
 	private readonly onImageLoadState?: (state: ImageLoadStateEvent) => void;
@@ -2226,6 +2245,7 @@ export class ViewportHost {
 		this.geometryCache = options.geometryCache;
 		this.onLayoutSync = options.onLayoutSync;
 		this.onViewportResize = options.onViewportResize;
+		this.onCosmeticClassIds = options.onCosmeticClassIds;
 		this.onEvent = options.onEvent;
 		this.onMediaEvent = options.onMediaEvent;
 		this.onImageLoadState = options.onImageLoadState;
@@ -2773,6 +2793,192 @@ export class ViewportHost {
 		this.dirtySheetIds.add(COSMETIC_SHEET_ID);
 		this.sheetsDirty = true;
 		this.scheduleFlush();
+	}
+
+	/** Installs compiled procedural cosmetic filters (e.g. `:has-text()`) run against the ShadowRoot. */
+	setCosmeticProcedural(rawFilters: string[], pagePath = ''): void {
+		if (this.disposed) return;
+		const compiled: CompiledFilter[] = [];
+		for (const raw of rawFilters) {
+			const f = compileFilter(raw);
+			if (!f || f.css !== undefined) continue;
+			compiled.push(f);
+		}
+		this.cosmeticProceduralFilters = compiled;
+		this.cosmeticProceduralPath = pagePath;
+		this.cosmeticProceduralApplied = new WeakSet<Element>();
+		if (compiled.length > 0) {
+			this.scheduleCosmeticProcedural();
+		} else if (this.cosmeticProceduralTimer !== null) {
+			clearTimeout(this.cosmeticProceduralTimer);
+			this.cosmeticProceduralTimer = null;
+		}
+	}
+
+	resetCosmeticClassIdState(): void {
+		this.cosmeticSeenClasses.clear();
+		this.cosmeticSeenIds.clear();
+		this.cosmeticPendingClasses.clear();
+		this.cosmeticPendingIds.clear();
+		if (this.cosmeticClassIdTimer !== null) {
+			clearTimeout(this.cosmeticClassIdTimer);
+			this.cosmeticClassIdTimer = null;
+		}
+	}
+
+	private recordCosmeticClasses(trimmed: string): void {
+		if (!this.onCosmeticClassIds || !trimmed) return;
+		let added = false;
+		let start = 0;
+		for (let i = 0; i <= trimmed.length; i++) {
+			if (i === trimmed.length || trimmed.charCodeAt(i) <= 32) {
+				if (i > start) {
+					const tok = trimmed.slice(start, i);
+					if (
+						tok !== this.rootClass &&
+						tok !== this.htmlClass &&
+						tok !== this.bodyClass &&
+						!this.cosmeticSeenClasses.has(tok)
+					) {
+						this.cosmeticSeenClasses.add(tok);
+						this.cosmeticPendingClasses.add(tok);
+						added = true;
+					}
+				}
+				start = i + 1;
+			}
+		}
+		if (added) this.scheduleCosmeticClassIdFlush();
+	}
+
+	private recordCosmeticId(rawId: string): void {
+		if (!this.onCosmeticClassIds || !rawId) return;
+		const id = rawId.trim();
+		if (!id || this.cosmeticSeenIds.has(id)) return;
+		this.cosmeticSeenIds.add(id);
+		this.cosmeticPendingIds.add(id);
+		this.scheduleCosmeticClassIdFlush();
+	}
+
+	private scheduleCosmeticClassIdFlush(): void {
+		if (this.cosmeticClassIdTimer !== null || !this.onCosmeticClassIds) return;
+		this.cosmeticClassIdTimer = setTimeout(() => {
+			this.cosmeticClassIdTimer = null;
+			if (this.disposed || !this.onCosmeticClassIds) return;
+			const classes = Array.from(this.cosmeticPendingClasses);
+			const ids = Array.from(this.cosmeticPendingIds);
+			this.cosmeticPendingClasses.clear();
+			this.cosmeticPendingIds.clear();
+			if (classes.length === 0 && ids.length === 0) return;
+			this.onCosmeticClassIds(classes, ids);
+		}, 40);
+	}
+
+	private scheduleCosmeticProcedural(): void {
+		if (
+			this.cosmeticProceduralTimer !== null ||
+			this.cosmeticProceduralFilters.length === 0
+		) {
+			return;
+		}
+		this.cosmeticProceduralTimer = setTimeout(() => {
+			this.cosmeticProceduralTimer = null;
+			this.runCosmeticProcedural();
+		}, 40);
+	}
+
+	private runCosmeticProcedural(): void {
+		if (this.disposed || this.cosmeticProceduralFilters.length === 0) return;
+		const root = this.rootEl as unknown as Document;
+		if (!root || typeof root.querySelectorAll !== 'function') return;
+		const dom: ProceduralDom = {
+			document: root,
+			path: this.cosmeticProceduralPath,
+			queryAll: (scope, sel) => {
+				try {
+					return Array.from(
+						(scope as ParentNode).querySelectorAll(sel),
+					) as Element[];
+				} catch {
+					return [];
+				}
+			},
+			parent: (el) => {
+				const p = el.parentElement;
+				return p === (this.rootEl as unknown) ? null : p;
+			},
+			closest: (el, sel) => {
+				try {
+					const m = el.closest(sel);
+					return m && (this.rootEl as unknown as Node).contains(m) ? m : null;
+				} catch {
+					return null;
+				}
+			},
+			text: (el) => el.textContent ?? '',
+			attributes: (el) =>
+				Array.from(el.attributes, (a) => [a.name, a.value] as [string, string]),
+			computed: (el, pseudo, prop) => {
+				try {
+					return globalThis
+						.getComputedStyle(el, pseudo)
+						.getPropertyValue(prop);
+				} catch {
+					return '';
+				}
+			},
+			xpath: () => [],
+			remove: (el) => {
+				el.parentNode?.removeChild(el);
+			},
+			removeAttribute: (el, name) => {
+				el.removeAttribute(name);
+			},
+			removeClass: (el, name) => {
+				el.classList.remove(name);
+			},
+			style: (el, decls) => {
+				const st = (el as HTMLElement).style;
+				if (!st) return;
+				for (const part of decls.split(';')) {
+					const colon = part.indexOf(':');
+					if (colon <= 0) continue;
+					const prop = part.slice(0, colon).trim();
+					let val = part.slice(colon + 1).trim();
+					let prio = '';
+					if (/!important\s*$/i.test(val)) {
+						val = val.replace(/!important\s*$/i, '').trim();
+						prio = 'important';
+					}
+					if (prop) st.setProperty(prop, val, prio);
+				}
+			},
+		};
+		for (const filter of this.cosmeticProceduralFilters) {
+			let matches: Element[];
+			try {
+				matches = filter.matches(dom);
+			} catch {
+				continue;
+			}
+			for (const el of matches) {
+				if (this.cosmeticProceduralApplied.has(el)) continue;
+				this.cosmeticProceduralApplied.add(el);
+				try {
+					if (filter.hides) {
+						(el as HTMLElement).style?.setProperty(
+							'display',
+							'none',
+							'important',
+						);
+					} else {
+						filter.act(el, dom);
+					}
+				} catch {
+					// Keep processing remaining procedural matches.
+				}
+			}
+		}
 	}
 
 	/** Marks whether an active SharedArrayBuffer layout bridge handles on-demand layout reads. */
@@ -4356,6 +4562,9 @@ export class ViewportHost {
 			);
 		}
 
+		if (this.cosmeticProceduralFilters.length > 0 && applied > 0) {
+			this.scheduleCosmeticProcedural();
+		}
 		if (this.childViewports.size > 0) {
 			for (const child of this.childViewports.values()) {
 				applied += child.flush();
@@ -6096,6 +6305,7 @@ export class ViewportHost {
 				: roleClass
 			: trimmed;
 		setElementClassName(node, nextClass, this.svgNodeIds.has(nodeId));
+		this.recordCosmeticClasses(trimmed);
 	}
 
 	private isPopupOrMenuElement(
@@ -6934,6 +7144,9 @@ export class ViewportHost {
 					this.setSvgHrefAttr(cmd.nodeId, node, attrLower, outValue);
 				} else {
 					node.setAttribute(outName, outValue);
+					if (attrLower === 'id') {
+						this.recordCosmeticId(outValue);
+					}
 				}
 				if (
 					attrLower === 'media' &&
