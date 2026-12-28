@@ -33,3 +33,33 @@ fn async_function_ctor_and_proto() {
 	assert!(logs.contains(&"sum:42".to_owned()), "logs={logs:?}");
 	assert!(logs.contains(&"xshow:false".to_owned()), "logs={logs:?}");
 }
+
+#[test]
+fn async_function_proto_and_symbol_key_map_do_not_collide() {
+	let mut sess = Js2wasmSession::new(None, None, std::ptr::null_mut());
+	let rc = sess
+		.eval(
+			r#"
+		var AF = Object.getPrototypeOf(async function () {}).constructor;
+		var o = {};
+		var syms = [];
+		for (var i = 0; i < 40; i++) {
+			var s = Symbol("k" + i);
+			syms.push(s);
+			o[s] = i;
+		}
+		var sum = 0;
+		for (var j = 0; j < syms.length; j++) sum += o[syms[j]];
+		var protoOk = Object.getPrototypeOf(async function () {}) === AF.prototype;
+		console.log("proto_ok:" + protoOk);
+		console.log("sym_sum:" + sum);
+	"#,
+			"slot59_collision.js",
+		)
+		.expect("eval");
+	assert_eq!(rc, 0, "error: {:?}", sess.take_error());
+	let logs = sess.take_logs();
+	assert!(logs.contains(&"proto_ok:true".to_owned()), "logs={logs:?}");
+	assert!(logs.contains(&"sym_sum:780".to_owned()), "logs={logs:?}");
+	sess.gc_collect().expect("gc_collect must see an uncorrupted heap");
+}

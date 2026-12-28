@@ -93,6 +93,11 @@ const BUILTIN_SLOT_SYMBOL_REV_MAP: i32 = 57;
 const BUILTIN_SLOT_SYMBOL_KEY_MAP: i32 = 59;
 const _: () = assert!(
 	BUILTIN_SLOT_SYMBOL_KEY_MAP != crate::compiler::PROTO_SLOT_SYMBOL
+		&& BUILTIN_SLOT_SYMBOL_KEY_MAP != crate::compiler::PROTO_SLOT_ASYNC_FUNCTION
+		&& BUILTIN_SLOT_SYMBOL_KEY_MAP != crate::compiler::CTOR_SLOT_ASYNC_FUNCTION
+		&& crate::compiler::PROTO_SLOT_ASYNC_FUNCTION != crate::compiler::PROTO_SLOT_SYMBOL
+		&& crate::compiler::CTOR_SLOT_ASYNC_FUNCTION != crate::compiler::PROTO_SLOT_SYMBOL
+		&& crate::compiler::CTOR_SLOT_ASYNC_FUNCTION < 64
 		&& BUILTIN_SLOT_SYMBOL_KEY_MAP < 64
 );
 
