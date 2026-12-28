@@ -2729,7 +2729,7 @@ export class ViewportHost {
 				: `\n.${this.rootClass} { color-scheme: light; background-color: #ffffff; color: CanvasText; }`;
 		css = css.replace(
 			'@layer stomp-reset {',
-			`@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }${rootCanvasRule}`,
+			`${rootCanvasRule.trimStart()}\n@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }`,
 		);
 		return css;
 	}
