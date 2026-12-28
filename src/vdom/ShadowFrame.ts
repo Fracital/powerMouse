@@ -321,7 +321,11 @@ export interface ShadowFrameOptions {
 	/** Optional adblock lookup returning cosmetic CSS selectors and pre-page scriptlets. */
 	getAdblockPage?: (
 		url: string,
-	) => Promise<{ hide?: string[]; script?: string } | null>;
+	) => Promise<{
+		hide?: string[];
+		procedural?: string[];
+		script?: string;
+	} | null>;
 	/** Called when navigation or document loading begins/finishes. */
 	onLoadStateChange?: (loading: boolean) => void;
 	/** Called when `document.cookie` is mutated inside the virtual realm. */
@@ -1323,7 +1327,11 @@ export class ShadowFrame {
 	) => void;
 	private readonly getAdblockPage?: (
 		url: string,
-	) => Promise<{ hide?: string[]; script?: string } | null>;
+	) => Promise<{
+		hide?: string[];
+		procedural?: string[];
+		script?: string;
+	} | null>;
 	private lastAdblockEnabled = false;
 	private lastAdblockScript: string | undefined;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
@@ -3145,7 +3153,11 @@ export class ShadowFrame {
 		navSignal: AbortSignal,
 	): Promise<string> {
 		if (!this.getAdblockPage || !/^https?:/i.test(finalUrl)) return html;
-		let page: { hide?: string[]; script?: string } | null;
+		let page: {
+			hide?: string[];
+			procedural?: string[];
+			script?: string;
+		} | null;
 		try {
 			page = await this.getAdblockPage(finalUrl);
 		} catch {
@@ -3154,10 +3166,35 @@ export class ShadowFrame {
 		if (this.disposed || navGen !== this.navGeneration || navSignal.aborted) {
 			return html;
 		}
-		const css = page?.hide?.length
-			? page.hide.map((sel) => `${sel}{display:none!important}`).join('\n')
-			: '';
-		this.setCosmeticCss(css);
+		const rules: string[] = [];
+		if (page?.hide?.length) {
+			for (const sel of page.hide) {
+				rules.push(`${sel}{display:none!important}`);
+			}
+		}
+		if (page?.procedural?.length) {
+			for (const raw of page.procedural) {
+				try {
+					const f = JSON.parse(raw) as {
+						selector?: { type?: string; arg?: string }[];
+						action?: { type?: string; arg?: string };
+					};
+					if (
+						f.action?.type === 'style' &&
+						f.action.arg &&
+						Array.isArray(f.selector) &&
+						f.selector.length === 1 &&
+						f.selector[0]?.type === 'css-selector' &&
+						f.selector[0].arg
+					) {
+						rules.push(`${f.selector[0].arg}{${f.action.arg}}`);
+					}
+				} catch {
+					// Skip malformed procedural JSON entries.
+				}
+			}
+		}
+		this.setCosmeticCss(rules.join('\n'));
 		if (page?.script) {
 			return injectAdblockScript(html, page.script);
 		}
@@ -3330,7 +3367,11 @@ export class ShadowFrame {
 			let adblockEnabled = false;
 			let adblockScript: string | undefined;
 			if (this.getAdblockPage && /^https?:/i.test(trimmed)) {
-				let page: { hide?: string[]; script?: string } | null;
+				let page: {
+					hide?: string[];
+					procedural?: string[];
+					script?: string;
+				} | null;
 				try {
 					page = await this.getAdblockPage(trimmed);
 				} catch {
@@ -3345,12 +3386,35 @@ export class ShadowFrame {
 				}
 				if (page) {
 					adblockEnabled = true;
-					const css = page.hide?.length
-						? page.hide
-								.map((sel) => `${sel}{display:none!important}`)
-								.join('\n')
-						: '';
-					this.setCosmeticCss(css);
+					const rules: string[] = [];
+					if (page.hide?.length) {
+						for (const sel of page.hide) {
+							rules.push(`${sel}{display:none!important}`);
+						}
+					}
+					if (page.procedural?.length) {
+						for (const raw of page.procedural) {
+							try {
+								const f = JSON.parse(raw) as {
+									selector?: { type?: string; arg?: string }[];
+									action?: { type?: string; arg?: string };
+								};
+								if (
+									f.action?.type === 'style' &&
+									f.action.arg &&
+									Array.isArray(f.selector) &&
+									f.selector.length === 1 &&
+									f.selector[0]?.type === 'css-selector' &&
+									f.selector[0].arg
+								) {
+									rules.push(`${f.selector[0].arg}{${f.action.arg}}`);
+								}
+							} catch {
+								// Skip malformed procedural JSON entries.
+							}
+						}
+					}
+					this.setCosmeticCss(rules.join('\n'));
 					if (page.script) {
 						adblockScript = page.script;
 					}

@@ -168,10 +168,14 @@ import type {
 import RemoteTransport from '../transport/RemoteTransport';
 import { connectionLost } from '../transport/RevivingTransport';
 import { RpcHelper } from '../transport/rpc';
-import serveTransport, { type DecorateHandshake } from '../transport/serveTransport';
+import serveTransport, {
+	type DecorateHandshake,
+} from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
 import StreamTransport from '../transport/StreamTransport';
-import TransparentHttpTransport, { AdSessionTracker } from '../transport/transparentHttp';
+import TransparentHttpTransport, {
+	AdSessionTracker,
+} from '../transport/transparentHttp';
 import {
 	transportLog,
 	watchTransportNotes,
@@ -5430,47 +5434,28 @@ export class StompController extends EventTarget {
 			this.#closed ||
 			!this.#adblock ||
 			!this.config.directory ||
-			this.#shadowBlockerWarmTimer !== null ||
-			(this.directOnly && this.#remoteMode && this.#localShadowFrames === 0)
+			this.#shadowBlockerWarmTimer !== null
 		) {
 			return;
 		}
 		if (this.directOnly ? this.#directBlocker : this.#shadowBlocker) return;
 		this.#shadowBlockerWarmTimer = setTimeout(() => {
 			this.#shadowBlockerWarmTimer = null;
-			if (
-				!this.#closed &&
-				!(this.directOnly && this.#remoteMode && this.#localShadowFrames === 0)
-			) {
+			if (!this.#closed && this.#adblock) {
 				this.#getShadowBlocker();
 			}
 		}, 3000);
 	}
 	/**
-	 * Toggle Remote worker mode on a live controller. When enabled (and no
-	 * local ShadowFrames are active), cancels any pending browser-side adblock
-	 * warmup so `stomp-remote-worker` handles adblocking server-side without
-	 * fetching browser-side snapshots or filter lists. When disabled, local
-	 * ShadowFrames resume browser-side adblock warmup automatically.
+	 * Toggle Remote worker mode on a live controller. Cosmetic filtering
+	 * (`setCosmeticCss`) continues using the deferred browser-side blocker
+	 * when `adblock` is enabled.
 	 */
 	setRemoteMode(enabled: boolean): void {
 		const next = Boolean(enabled);
 		if (this.#remoteMode === next) return;
 		this.#remoteMode = next;
-		if (next) {
-			if (
-				this.directOnly &&
-				this.#localShadowFrames === 0 &&
-				this.#shadowBlockerWarmTimer !== null
-			) {
-				clearTimeout(this.#shadowBlockerWarmTimer);
-				this.#shadowBlockerWarmTimer = null;
-			}
-		} else if (
-			this.directOnly &&
-			this.#adblock &&
-			this.#localShadowFrames > 0
-		) {
+		if (!next && this.directOnly && this.#adblock) {
 			this.#scheduleShadowBlockerWarmup();
 		}
 	}
@@ -8862,7 +8847,6 @@ export class StompController extends EventTarget {
 						) {
 							return null;
 						}
-						if (isRemoteFrame) return {};
 						const blocker = this.#peekReadyShadowBlocker();
 						if (!blocker) return {};
 						try {
@@ -8876,7 +8860,7 @@ export class StompController extends EventTarget {
 				if (adSession?.active) {
 					adSession.recordPageNavigation(nextUrl);
 				}
-				if (!isAdIsolation && !isRemoteFrame) {
+				if (!isAdIsolation) {
 					const seq = ++cosmeticSeq;
 					const applyCosmeticCss = (css: string): void => {
 						(
@@ -8890,23 +8874,65 @@ export class StompController extends EventTarget {
 						this.#shadowShieldsAllow(nextUrl)
 					) {
 						const blocker = this.#peekReadyShadowBlocker();
-						if (blocker) {
-							void Promise.resolve(blocker.cosmetic(nextUrl, (s) => s))
+						const applyFromBlocker = (
+							readyBlocker: NonNullable<typeof blocker>,
+						): void => {
+							void Promise.resolve(readyBlocker.cosmetic(nextUrl, (s) => s))
 								.then((page) => {
 									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;
-									const css = page?.hide?.length
-										? page.hide
-												.map((sel) => `${sel}{display:none!important}`)
-												.join('\n')
-										: '';
-									applyCosmeticCss(css);
+									const rules: string[] = [];
+									if (page?.hide?.length) {
+										for (const sel of page.hide) {
+											rules.push(`${sel}{display:none!important}`);
+										}
+									}
+									if (page?.procedural?.length) {
+										for (const raw of page.procedural) {
+											try {
+												const f = JSON.parse(raw) as {
+													selector?: { type?: string; arg?: string }[];
+													action?: { type?: string; arg?: string };
+												};
+												if (
+													f.action?.type === 'style' &&
+													f.action.arg &&
+													Array.isArray(f.selector) &&
+													f.selector.length === 1 &&
+													f.selector[0]?.type === 'css-selector' &&
+													f.selector[0].arg
+												) {
+													rules.push(`${f.selector[0].arg}{${f.action.arg}}`);
+												}
+											} catch {
+												// Skip malformed procedural JSON entries.
+											}
+										}
+									}
+									applyCosmeticCss(rules.join('\n'));
 								})
 								.catch(() => {
 									if (seq !== cosmeticSeq || currentPageUrl !== nextUrl) return;
 									applyCosmeticCss('');
 								});
+						};
+						if (blocker) {
+							applyFromBlocker(blocker);
 						} else {
-							applyCosmeticCss('');
+							const pending = this.#getShadowBlocker();
+							if (pending) {
+								void Promise.resolve(pending)
+									.then((ready) => {
+										if (
+											!ready ||
+											seq !== cosmeticSeq ||
+											currentPageUrl !== nextUrl
+										) {
+											return;
+										}
+										applyFromBlocker(ready);
+									})
+									.catch(() => {});
+							}
 						}
 					} else {
 						applyCosmeticCss('');
