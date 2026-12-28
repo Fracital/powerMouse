@@ -21009,6 +21009,27 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			let l_recv = ctx.cb.add_local(T_I64);
 			self.emit_expr(&me.object, ctx)?;
 			ctx.cb.local_set(l_recv);
+			let msg_null = self.intern_string("Cannot read properties of null");
+			let l_null_err = ctx.cb.add_local(T_I64);
+			ctx.cb
+				.local_get(l_recv)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_NULL as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			ctx.block_depth += 1;
+			ctx.cb
+				.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+				.i32_const(msg_null as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_null_err);
+			ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			ctx.cb.i32_const(HDR_EXC_VAL).local_get(l_null_err).i64_store(0);
+			self.emit_exc_unwind(ctx);
+			ctx.block_depth -= 1;
+			ctx.cb.end();
 			ctx.cb.local_get(l_recv);
 			self.emit_expr(&me.expression, ctx)?;
 			ctx.cb.call(self.fn_arr_get).local_set(l_callee);
