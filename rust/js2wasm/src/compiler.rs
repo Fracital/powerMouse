@@ -8180,14 +8180,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			let l_old_items = cb.add_local(T_I32);
-			cb.local_get(l_entries).local_set(l_old_items);
 			cb.local_get(l_new_items).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
-			cb.local_get(l_old_items).if_(T_VOID);
-			cb.local_get(l_old_items).call(self.fn_free);
-			cb.end();
 			cb.end();
 			cb.local_get(l_new_len)
 				.local_get(l_old_len)
@@ -8634,14 +8629,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			let l_old_entries = cb.add_local(T_I32);
-			cb.local_get(l_entries).local_set(l_old_entries);
 			cb.local_get(l_new_entries).local_set(l_entries);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_entries).i32_store(12);
-			cb.local_get(l_old_entries).if_(T_VOID);
-			cb.local_get(l_old_entries).call(self.fn_free);
-			cb.end();
 			cb.end();
 
 			cb.local_get(l_entries)
@@ -8865,14 +8855,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.local_set(l_idx);
 			cb.br(0);
 			cb.end().end();
-			let l_old_items = cb.add_local(T_I32);
-			cb.local_get(l_items).local_set(l_old_items);
 			cb.local_get(l_new_items).local_set(l_items);
 			cb.local_get(l_ptr).local_get(l_cap).i32_store(8);
 			cb.local_get(l_ptr).local_get(l_items).i32_store(12);
-			cb.local_get(l_old_items).if_(T_VOID);
-			cb.local_get(l_old_items).call(self.fn_free);
-			cb.end();
 			cb.end();
 
 			cb.local_get(l_items)

@@ -5610,13 +5610,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
 			cb.br(0);
 			cb.end().end();
-			let l_old_ht = cb.add_local(T_I32);
-			cb.local_get(0).i32_load(20).local_set(l_old_ht);
 			cb.local_get(0).local_get(l_cap).i32_store(16);
 			cb.local_get(0).local_get(l_ht).i32_store(20);
-			cb.local_get(l_old_ht).if_(T_VOID);
-			cb.local_get(l_old_ht).call(self.fn_free);
-			cb.end();
 			check_fn!(fn_obj_rehash, t, cb);
 		}
 
