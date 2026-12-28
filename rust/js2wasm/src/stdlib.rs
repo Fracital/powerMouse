@@ -20701,6 +20701,8 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 	// fn_get_ctor_symbol() -> i64
 	{
 		let str_ctor = c.intern_string("constructor");
+		let str_to_str_tag = c.intern_string("toStringTag");
+		let str_sym_to_str_tag_desc = c.intern_string("Symbol.toStringTag");
 		let t = c.add_type(&[], &[T_I64]);
 		let mut cb = CodeBuilder::new(0);
 		let l_slot = cb.add_local(T_I32);
@@ -20744,6 +20746,13 @@ fn emit_w3_stdlib_additions(c: &mut Compiler<'_, '_>) {
 				.call(c.fn_obj_set)
 				.op(OP_DROP);
 		}
+		cb.local_get(l_val)
+			.i32_const(str_to_str_tag as i32)
+			.i32_const(str_sym_to_str_tag_desc as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.call(c.stdlib.fn_sym_new)
+			.call(c.fn_obj_set)
+			.op(OP_DROP);
 		cb.local_get(l_slot).local_get(l_ptr).i32_store(0);
 		cb.end();
 		cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_CLOSURE);

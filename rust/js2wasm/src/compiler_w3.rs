@@ -5824,12 +5824,56 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		let s_f64 = self.intern_string("[object Float64Array]");
 		let s_u8c = self.intern_string("[object Uint8ClampedArray]");
 		let s_dv = self.intern_string("[object DataView]");
+		let s_prim_k = self.intern_string("\x01prim");
+		let s_to_str_tag = self.intern_string("toStringTag");
+		let s_obj_pfx = self.intern_string("[object ");
+		let s_rbrack = self.intern_string("]");
 		let l_tag = cb.add_local(T_I32);
 		let l_htag = cb.add_local(T_I32);
+		let l_prim = cb.add_local(T_I64);
+		let l_ptag = cb.add_local(T_I32);
+		let l_sym_tag = cb.add_local(T_I64);
+		let l_tag_val = cb.add_local(T_I64);
 		cb.local_get(l_v).extract_tag_hi().local_set(l_tag);
+		for (tag, sptr) in [(TAG_HI_UNDEF, s_undef), (TAG_HI_NULL, s_null)] {
+			cb.local_get(l_tag)
+				.i32_const(tag)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(sptr as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+		}
+		// ES2023 20.1.3.6: honor [Symbol.toStringTag] when it evaluates to a String.
+		cb.call(self.stdlib.fn_get_ctor_symbol)
+			.i32_const(s_to_str_tag as i32)
+			.call(self.fn_obj_get)
+			.local_tee(l_sym_tag)
+			.i64_const(VAL_UNDEF)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.local_get(l_v)
+			.local_get(l_sym_tag)
+			.call(self.stdlib.fn_to_prop_key)
+			.call(self.fn_obj_get)
+			.local_tee(l_tag_val)
+			.extract_tag_hi()
+			.i32_const(TAG_HI_STR)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.i32_const(s_obj_pfx as i32)
+			.local_get(l_tag_val)
+			.op(OP_I32_WRAP_I64)
+			.call(self.fn_str_concat)
+			.i32_const(s_rbrack as i32)
+			.call(self.fn_str_concat)
+			.box_tag_from_payload(TAG_HI_STR)
+			.op(OP_RETURN);
+		cb.end();
+		cb.end();
 		for (tag, sptr) in [
-			(TAG_HI_UNDEF, s_undef),
-			(TAG_HI_NULL, s_null),
 			(TAG_HI_BOOL, s_bool),
 			(TAG_HI_STR, s_str),
 			(TAG_HI_ARR, self.str_array),
@@ -5879,6 +5923,59 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 		}
+		// Unwrap boxed primitives ("\x01prim") on HEAP_TAG_OBJ (e.g. Object("http:"), new String, Object(42)).
+		cb.local_get(l_htag)
+			.i32_const(HEAP_TAG_OBJ)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_v)
+			.i32_const(s_prim_k as i32)
+			.call(self.fn_obj_get)
+			.local_tee(l_prim)
+			.i64_const(VAL_UNDEF)
+			.op(OP_I64_EQ)
+			.op(OP_I32_EQZ)
+			.if_(T_VOID);
+		cb.local_get(l_prim).extract_tag_hi().local_set(l_ptag);
+		for (tag, sptr) in [(TAG_HI_STR, s_str), (TAG_HI_BOOL, s_bool)] {
+			cb.local_get(l_ptag)
+				.i32_const(tag)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(sptr as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.op(OP_RETURN);
+			cb.end();
+		}
+		cb.local_get(l_ptag)
+			.i32_const(TAG_HI_UNDEF)
+			.op(OP_I32_LT_U)
+			.local_get(l_ptag)
+			.i32_const(TAG_HI_TA)
+			.op(OP_I32_GT_U)
+			.op(OP_I32_OR)
+			.if_(T_VOID);
+		cb.i32_const(s_num as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.op(OP_RETURN);
+		cb.end();
+		cb.local_get(l_ptag)
+			.i32_const(TAG_HI_OBJ)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.local_get(l_prim)
+			.op(OP_I32_WRAP_I64)
+			.i32_load(0)
+			.i32_const(HEAP_TAG_SYMBOL)
+			.op(OP_I32_EQ)
+			.if_(T_VOID);
+		cb.i32_const(s_sym as i32)
+			.box_tag_from_payload(TAG_HI_STR)
+			.op(OP_RETURN);
+		cb.end();
+		cb.end();
+		cb.end();
+		cb.end();
 		cb.end();
 		cb.local_get(l_tag)
 			.i32_const(TAG_HI_TA)
