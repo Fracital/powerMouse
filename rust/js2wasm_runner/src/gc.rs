@@ -443,23 +443,28 @@ pub fn gc_collect(mem: &mut [u8], extra_roots: &[i64]) -> Result<GcStats, String
 	}
 	flush(mem, &mut run);
 	// Sort `HDR_FREE_HEAD_HUGE` descending by size so multi-MB coalesced runs sit at
-	// the head within `__alloc`'s 64-node scan window.
+	// the head within `__alloc`'s 64-node scan window. List nodes store payload ptrs
+	// (`hdr + 8`): size is at `ptr - 8`, `next` at `ptr + 0`, `prev` at `ptr + 4`.
 	let mut huge_blocks: Vec<(usize, usize)> = Vec::new();
 	let mut cur = rd32(mem, HDR_FREE_HEAD_HUGE).unwrap_or(0) as usize;
 	while cur != 0 {
-		let next = rd32(mem, cur + 8).unwrap_or(0) as usize;
-		let sz = (rd32(mem, cur).unwrap_or(0) & !BLK_FLAG_MASK) as usize;
+		let next = rd32(mem, cur).unwrap_or(0) as usize;
+		let sz = (rd32(mem, cur - 8).unwrap_or(0) & !BLK_FLAG_MASK) as usize;
 		huge_blocks.push((sz, cur));
 		cur = next;
 	}
 	if huge_blocks.len() > 1 {
 		huge_blocks.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-		let mut head = 0u32;
-		for &(_, hdr) in huge_blocks.iter().rev() {
-			put32(mem, hdr + 8, head);
-			head = hdr as u32;
+		let mut next_ptr = 0u32;
+		for &(_, ptr) in huge_blocks.iter().rev() {
+			put32(mem, ptr, next_ptr);
+			put32(mem, ptr + 4, 0);
+			if next_ptr != 0 {
+				put32(mem, next_ptr as usize + 4, ptr as u32);
+			}
+			next_ptr = ptr as u32;
 		}
-		put32(mem, HDR_FREE_HEAD_HUGE, head);
+		put32(mem, HDR_FREE_HEAD_HUGE, next_ptr);
 	}
 	let mut new_end = end;
 	if tail_from < blocks.len() {
