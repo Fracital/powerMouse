@@ -797,6 +797,22 @@ export class ExtensionHub {
 		this.ready.catch(() => {});
 	}
 
+	#closed = false;
+
+	/** Stop listening for extension changes on teardown. */
+	close() {
+		this.#closed = true;
+		if (this.#changes) {
+			try {
+				this.#changes.onmessage = null;
+				this.#changes.close();
+			} catch {
+				// Ignore BroadcastChannel close errors during teardown.
+			}
+			this.#changes = null;
+		}
+	}
+
 	/** start listening (the controller is ready, its address known) */
 	start() {
 		if (this.#started) return this.ready;
@@ -808,7 +824,12 @@ export class ExtensionHub {
 				);
 				this.#changes.onmessage = (event) => {
 					const change = event.data as ExtensionsChange;
-					this.refresh().then(() => this.#host.notify(change));
+					this.refresh()
+						.then(() => {
+							if (this.#closed) return;
+							this.#host.notify(change);
+						})
+						.catch(() => {});
 				};
 			} catch {
 				this.#changes = null;
@@ -2822,10 +2843,12 @@ export class ExtensionHub {
 
 	place(client: string, tabId: number) {
 		const started = this.#started;
-		this.ready.then(() => {
-			if (started && this.#extensions.size)
-				this.command({ op: 'place', client, tabId }).catch(() => {});
-		});
+		this.ready
+			.then(() => {
+				if (started && !this.#closed && this.#extensions.size)
+					this.command({ op: 'place', client, tabId }).catch(() => {});
+			})
+			.catch(() => {});
 	}
 
 	/**
@@ -2834,10 +2857,12 @@ export class ExtensionHub {
 	 */
 	expect(url: string, tabId: number) {
 		const started = this.#started;
-		this.ready.then(() => {
-			if (started && this.#extensions.size)
-				this.command({ op: 'expect', url, tabId }).catch(() => {});
-		});
+		this.ready
+			.then(() => {
+				if (started && !this.#closed && this.#extensions.size)
+					this.command({ op: 'expect', url, tabId }).catch(() => {});
+			})
+			.catch(() => {});
 	}
 
 	async expectPopup(id: string, tabId: number | null, url: string) {

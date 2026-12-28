@@ -5056,6 +5056,7 @@ export class StompController extends EventTarget {
 		this.#closed = true;
 		this.isReady = false;
 		this.#abort.abort();
+		this.#extensionHub.close();
 		if (this.#clockTimer !== undefined) {
 			clearInterval(this.#clockTimer);
 			this.#clockTimer = undefined;
