@@ -4344,9 +4344,16 @@ function crc32(bytes: Uint8Array): number {
 function adler32(bytes: Uint8Array): number {
 	let a = 1;
 	let b = 0;
-	for (let i = 0; i < bytes.length; i++) {
-		a = (a + bytes[i]) % 65521;
-		b = (b + a) % 65521;
+	const len = bytes.length;
+	let i = 0;
+	while (i < len) {
+		const end = Math.min(i + 5552, len);
+		for (; i < end; i++) {
+			a += bytes[i];
+			b += a;
+		}
+		a %= 65521;
+		b %= 65521;
 	}
 	return ((b << 16) | a) >>> 0;
 }
@@ -4363,6 +4370,66 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
 	view.setUint32(8 + data.length, crc, false);
 	return chunk;
 }
+
+function reverseBits(code: number, bits: number): number {
+	let rev = 0;
+	for (let i = 0; i < bits; i++) {
+		rev = (rev << 1) | ((code >>> i) & 1);
+	}
+	return rev;
+}
+
+// RFC 1951 section 3.2.6 fixed Huffman tables (pre-reversed for LSB-first bit packing).
+const FIXED_LIT_CODE = new Uint16Array(288);
+const FIXED_LIT_BITS = new Uint8Array(288);
+for (let i = 0; i <= 143; i++) {
+	FIXED_LIT_CODE[i] = reverseBits(0x30 + i, 8);
+	FIXED_LIT_BITS[i] = 8;
+}
+for (let i = 144; i <= 255; i++) {
+	FIXED_LIT_CODE[i] = reverseBits(0x190 + (i - 144), 9);
+	FIXED_LIT_BITS[i] = 9;
+}
+for (let i = 256; i <= 279; i++) {
+	FIXED_LIT_CODE[i] = reverseBits(i - 256, 7);
+	FIXED_LIT_BITS[i] = 7;
+}
+for (let i = 280; i <= 287; i++) {
+	FIXED_LIT_CODE[i] = reverseBits(0xc0 + (i - 280), 8);
+	FIXED_LIT_BITS[i] = 8;
+}
+
+const FIXED_DIST_CODE = new Uint8Array(30);
+for (let i = 0; i < 30; i++) {
+	FIXED_DIST_CODE[i] = reverseBits(i, 5);
+}
+
+const LEN_BASE = [
+	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
+	83, 99, 115, 131, 163, 195, 227, 258,
+];
+const LEN_EXTRA = [
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+	5, 5, 0,
+];
+const LEN_SYM = new Uint16Array(259);
+const LEN_EXTRA_BITS = new Uint8Array(259);
+const LEN_EXTRA_VAL = new Uint8Array(259);
+for (let i = 0; i < LEN_BASE.length; i++) {
+	const base = LEN_BASE[i];
+	const extra = LEN_EXTRA[i];
+	const count = i === LEN_BASE.length - 1 ? 1 : 1 << extra;
+	for (let k = 0; k < count && base + k <= 258; k++) {
+		LEN_SYM[base + k] = 257 + i;
+		LEN_EXTRA_BITS[base + k] = extra;
+		LEN_EXTRA_VAL[base + k] = k;
+	}
+}
+
+const DIST_BASE = [
+	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+	1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
 
 function zlibStore(raw: Uint8Array): Uint8Array {
 	const maxBlock = 65535;
@@ -4398,6 +4465,151 @@ function zlibStore(raw: Uint8Array): Uint8Array {
 	return out;
 }
 
+function zlibDeflate(raw: Uint8Array): Uint8Array {
+	const len = raw.length;
+	if (len === 0) return zlibStore(raw);
+
+	const WINDOW_SIZE = 32768;
+	const WINDOW_MASK = WINDOW_SIZE - 1;
+	const HASH_SIZE = 32768;
+	const MAX_CHAIN = 8;
+
+	const head = new Int32Array(HASH_SIZE).fill(-1);
+	const prev = new Int32Array(WINDOW_SIZE).fill(-1);
+
+	let out = new Uint8Array(Math.max(256, Math.min(len + 64, (len >>> 2) + 64)));
+	let outPos = 0;
+	let bitBuf = 0;
+	let bitLen = 0;
+
+	const ensureCapacity = (need: number) => {
+		if (outPos + need <= out.length) return;
+		let nextCap = out.length * 2;
+		while (nextCap < outPos + need) nextCap *= 2;
+		const next = new Uint8Array(nextCap);
+		next.set(out.subarray(0, outPos));
+		out = next;
+	};
+
+	const writeBits = (val: number, bits: number) => {
+		bitBuf |= val << bitLen;
+		bitLen += bits;
+		if (bitLen >= 8) {
+			ensureCapacity(4);
+			while (bitLen >= 8) {
+				out[outPos++] = bitBuf & 0xff;
+				bitBuf >>>= 8;
+				bitLen -= 8;
+			}
+		}
+	};
+
+	// Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (no dict, FCHECK).
+	out[outPos++] = 0x78;
+	out[outPos++] = 0x01;
+
+	// Single final fixed-Huffman DEFLATE block: BFINAL=1, BTYPE=01.
+	writeBits(0b011, 3);
+
+	const hash3 = (p: number) =>
+		(((raw[p] << 16) | (raw[p + 1] << 8) | raw[p + 2]) * 2654435761) >>> 17;
+
+	let pos = 0;
+	while (pos < len) {
+		let bestLen = 0;
+		let bestDist = 0;
+
+		if (pos + 2 < len) {
+			const h = hash3(pos);
+			let cand = head[h];
+			prev[pos & WINDOW_MASK] = cand;
+			head[h] = pos;
+
+			const maxLen = Math.min(258, len - pos);
+			let steps = 0;
+			while (cand >= 0 && pos - cand <= WINDOW_SIZE && steps < MAX_CHAIN) {
+				steps++;
+				if (bestLen < 3 || raw[cand + bestLen] === raw[pos + bestLen]) {
+					let m = 0;
+					while (m < maxLen && raw[cand + m] === raw[pos + m]) {
+						m++;
+					}
+					if (m > bestLen) {
+						bestLen = m;
+						bestDist = pos - cand;
+						if (bestLen === maxLen) break;
+					}
+				}
+				const nextCand = prev[cand & WINDOW_MASK];
+				if (nextCand >= cand) break;
+				cand = nextCand;
+			}
+		}
+
+		if (bestLen >= 3) {
+			const lSym = LEN_SYM[bestLen];
+			writeBits(FIXED_LIT_CODE[lSym], FIXED_LIT_BITS[lSym]);
+			const lExtra = LEN_EXTRA_BITS[bestLen];
+			if (lExtra > 0) {
+				writeBits(LEN_EXTRA_VAL[bestLen], lExtra);
+			}
+
+			let dSym: number;
+			let dExtra: number;
+			if (bestDist <= 4) {
+				dSym = bestDist - 1;
+				dExtra = 0;
+			} else {
+				const d = bestDist - 1;
+				const msb = 31 - Math.clz32(d);
+				dExtra = msb - 1;
+				dSym = (dExtra + 1) * 2 + ((d >>> dExtra) & 1);
+			}
+			writeBits(FIXED_DIST_CODE[dSym], 5);
+			if (dExtra > 0) {
+				writeBits(bestDist - DIST_BASE[dSym], dExtra);
+			}
+
+			// Insert intermediate hash positions for short matches so nearby
+			// patterns are still found; skip on long runs for O(n) speed.
+			if (bestLen <= 16) {
+				const endInsert = Math.min(pos + bestLen, len - 2);
+				for (let p = pos + 1; p < endInsert; p++) {
+					const h = hash3(p);
+					prev[p & WINDOW_MASK] = head[h];
+					head[h] = p;
+				}
+			}
+			pos += bestLen;
+		} else {
+			const lit = raw[pos];
+			writeBits(FIXED_LIT_CODE[lit], FIXED_LIT_BITS[lit]);
+			pos++;
+		}
+	}
+
+	// End-of-block symbol (256).
+	writeBits(FIXED_LIT_CODE[256], FIXED_LIT_BITS[256]);
+	if (bitLen > 0) {
+		ensureCapacity(1);
+		out[outPos++] = bitBuf & 0xff;
+	}
+
+	// Fall back to stored blocks if incompressible data expanded past stored size.
+	const storedMax = 2 + len + Math.max(1, Math.ceil(len / 65535)) * 5 + 4;
+	if (outPos + 4 >= storedMax) {
+		return zlibStore(raw);
+	}
+
+	ensureCapacity(4);
+	const checksum = adler32(raw);
+	out[outPos++] = (checksum >>> 24) & 0xff;
+	out[outPos++] = (checksum >>> 16) & 0xff;
+	out[outPos++] = (checksum >>> 8) & 0xff;
+	out[outPos++] = checksum & 0xff;
+	return out.subarray(0, outPos);
+}
+
 export function encodeRgbaToPng(
 	width: number,
 	height: number,
@@ -4424,7 +4636,7 @@ export function encodeRgbaToPng(
 		const srcRow = y * rowBytes;
 		rawScanlines.set(rgba.subarray(srcRow, srcRow + rowBytes), dstRow + 1);
 	}
-	const idat = makePngChunk('IDAT', zlibStore(rawScanlines));
+	const idat = makePngChunk('IDAT', zlibDeflate(rawScanlines));
 	const iend = makePngChunk('IEND', new Uint8Array(0));
 
 	const png = new Uint8Array(
