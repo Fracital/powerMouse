@@ -822,9 +822,7 @@
 						chunks.push(toU8(chunk).slice());
 					},
 					flush(ctrl) {
-						const compressed = toU8(
-							__rw_zlib(false, format, concatU8(chunks)),
-						);
+						const compressed = toU8(__rw_zlib(false, format, concatU8(chunks)));
 						if (compressed.byteLength > 0) ctrl.enqueue(compressed);
 					},
 				});
@@ -4326,6 +4324,16 @@
 			resolvedOptions() {
 				return Object.assign({ locale: this._locale }, this._opts);
 			}
+			_timeZoneLabel() {
+				const tzn = this._opts.timeZoneName;
+				if (!tzn) return '';
+				if (tzn === 'shortOffset') return 'GMT';
+				if (tzn === 'longOffset') return 'GMT+00:00';
+				if (tzn === 'long' || tzn === 'longGeneric') {
+					return 'Coordinated Universal Time';
+				}
+				return 'UTC';
+			}
 			formatToParts(value) {
 				const d =
 					value === undefined
@@ -4345,7 +4353,7 @@
 				const hh = String(d.getUTCHours()).padStart(2, '0');
 				const mm = String(d.getUTCMinutes()).padStart(2, '0');
 				const ss = String(d.getUTCSeconds()).padStart(2, '0');
-				return [
+				const parts = [
 					{ type: 'month', value: m },
 					{ type: 'literal', value: '/' },
 					{ type: 'day', value: day },
@@ -4358,6 +4366,13 @@
 					{ type: 'literal', value: ':' },
 					{ type: 'second', value: ss },
 				];
+				if (this._opts.timeZoneName) {
+					parts.push(
+						{ type: 'literal', value: ' ' },
+						{ type: 'timeZoneName', value: this._timeZoneLabel() },
+					);
+				}
+				return parts;
 			}
 			format(value) {
 				const d =
@@ -4371,11 +4386,12 @@
 							: new Date(value);
 				if (Number.isNaN(d.getTime())) return 'Invalid Date';
 				const o = this._opts;
+				const tzSuffix = o.timeZoneName ? ` ${this._timeZoneLabel()}` : '';
 				if (o.month === 'long') {
-					return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+					return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}${tzSuffix}`;
 				}
 				if (o.weekday === 'long') {
-					return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+					return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}${tzSuffix}`;
 				}
 				if (o.hour !== undefined || o.timeStyle !== undefined) {
 					if (
@@ -4387,9 +4403,9 @@
 							.map((p) => p.value)
 							.join('');
 					}
-					return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+					return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}${tzSuffix}`;
 				}
-				return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
+				return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}${tzSuffix}`;
 			}
 			formatRange(start, end) {
 				return `${this.format(start)} - ${this.format(end)}`;
