@@ -1252,6 +1252,132 @@
 			return Math.trunc(n);
 		};
 	}
+	/* Polyfill DataView.prototype.{get,set}Big{Int,Uint}64 when absent
+	 * (js2wasm omits them, breaking @noble/hashes SHA-1/SHA-2 and other
+	 * 64-bit binary encoders). */
+	if (typeof DataView === 'function' && DataView.prototype) {
+		const dvProto = DataView.prototype;
+		const dvUseBigInt =
+			typeof g.BigInt === 'function' && typeof g.BigInt(0) === 'bigint';
+		const DV_BI_32 = dvUseBigInt ? g.BigInt(32) : 32;
+		const DV_BI_MASK32 = dvUseBigInt ? g.BigInt(4294967295) : 0xffffffff;
+		const DV_BI_2P32 = dvUseBigInt ? g.BigInt(4294967296) : 4294967296;
+		const dvToOffset = (dv, byteOffset) => {
+			if (
+				typeof dv !== 'object' ||
+				dv === null ||
+				typeof dv.byteLength !== 'number'
+			) {
+				throw new TypeError(
+					'Method DataView.prototype called on incompatible receiver',
+				);
+			}
+			const n = byteOffset === undefined ? 0 : Number(byteOffset);
+			const off = Number.isNaN(n) ? 0 : Math.trunc(n);
+			if (!Number.isFinite(off) || off < 0 || off + 8 > dv.byteLength) {
+				throw new RangeError('Offset is outside the bounds of the DataView');
+			}
+			return off === 0 ? 0 : off;
+		};
+		const dvToBigInt = (value) => {
+			if (typeof value === 'bigint') return value;
+			if (!dvUseBigInt) return value;
+			let v = value;
+			if (typeof v === 'object' && v !== null) {
+				if (typeof v.valueOf === 'function') v = v.valueOf();
+				if (
+					typeof v === 'object' &&
+					v !== null &&
+					typeof v.toString === 'function'
+				) {
+					v = v.toString();
+				}
+			}
+			if (typeof v === 'bigint') return v;
+			if (typeof v === 'boolean') return g.BigInt(v ? 1 : 0);
+			if (typeof v === 'string') return g.BigInt(v);
+			throw new TypeError(
+				`Cannot convert ${typeof v === 'symbol' ? 'a Symbol value' : String(v)} to a BigInt`,
+			);
+		};
+		const dvRead64 = (dv, byteOffset, littleEndian, signed) => {
+			const off = dvToOffset(dv, byteOffset);
+			const le = Boolean(littleEndian);
+			let hi;
+			let lo;
+			if (le) {
+				lo = dv.getUint32(off, true);
+				hi = signed ? dv.getInt32(off + 4, true) : dv.getUint32(off + 4, true);
+			} else {
+				hi = signed ? dv.getInt32(off, false) : dv.getUint32(off, false);
+				lo = dv.getUint32(off + 4, false);
+			}
+			if (dvUseBigInt) {
+				return g.BigInt(hi) * DV_BI_2P32 + g.BigInt(lo);
+			}
+			return hi * 4294967296 + lo;
+		};
+		const dvWrite64 = (dv, byteOffset, value, littleEndian) => {
+			const off = dvToOffset(dv, byteOffset);
+			const val = dvToBigInt(value);
+			const le = Boolean(littleEndian);
+			let lo = 0;
+			let hi = 0;
+			if (typeof val === 'bigint') {
+				lo = Number(val & DV_BI_MASK32);
+				hi = Number((val >> DV_BI_32) & DV_BI_MASK32);
+			} else {
+				const n = Number(val);
+				if (Number.isFinite(n)) {
+					const t = Math.trunc(n);
+					const h = Math.floor(t / 4294967296);
+					lo = (t - h * 4294967296) >>> 0;
+					hi = h >>> 0;
+				}
+			}
+			if (le) {
+				dv.setUint32(off, lo, true);
+				dv.setUint32(off + 4, hi, true);
+			} else {
+				dv.setUint32(off, hi, false);
+				dv.setUint32(off + 4, lo, false);
+			}
+		};
+		const defineDvMethod = (name, fn) => {
+			if (typeof dvProto[name] !== 'function') {
+				Object.defineProperty(dvProto, name, {
+					value: fn,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			}
+		};
+		defineDvMethod(
+			'getBigInt64',
+			function getBigInt64(byteOffset, littleEndian = false) {
+				return dvRead64(this, byteOffset, littleEndian, true);
+			},
+		);
+		defineDvMethod(
+			'getBigUint64',
+			function getBigUint64(byteOffset, littleEndian = false) {
+				return dvRead64(this, byteOffset, littleEndian, false);
+			},
+		);
+		defineDvMethod(
+			'setBigInt64',
+			function setBigInt64(byteOffset, value, littleEndian = false) {
+				dvWrite64(this, byteOffset, value, littleEndian);
+			},
+		);
+		defineDvMethod(
+			'setBigUint64',
+			function setBigUint64(byteOffset, value, littleEndian = false) {
+				dvWrite64(this, byteOffset, value, littleEndian);
+			},
+		);
+	}
 	if (
 		typeof g.BigInt64Array !== 'function' ||
 		typeof g.BigUint64Array !== 'function'
