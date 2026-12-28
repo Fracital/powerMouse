@@ -10655,12 +10655,11 @@ export class VdomWorkerRuntime {
 				this.scheduleMutationFlush();
 			}
 			this.releaseConsumedPreload(entry.url, 'script');
-			// Yield to the macrotask loop after 50ms of deferred script work so
-			// timers, WebSockets, and async fetches are not starved by large bundles.
+			// Yield a microtask after 50ms of deferred script work so resolved
+			// async continuations and mutation flushes drain without yielding
+			// behind guest setTimeout(0) loops that can starve deferred scripts.
 			if (workSinceYieldMs >= 50 && i + 1 < queue.length) {
-				await new Promise<void>((resolve) => {
-					setTimeout(resolve, 0);
-				});
+				await Promise.resolve();
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
 				}
@@ -11100,16 +11099,16 @@ export class VdomWorkerRuntime {
 				);
 				this.scheduleMutationFlush();
 				this.releaseConsumedPreload(resolvedUrl, 'script');
-				// Yield to the macrotask loop after heavy cached external scripts so
-				// completed <script async> / fetch responses can execute promptly
-				// while preserving strict sequential blocking-script order.
+				// Yield a microtask after heavy cached external scripts so
+				// completed <script async> / fetch continuations drain promptly
+				// without yielding behind guest setTimeout(0) loops (which can
+				// starve parser-blocking scripts for many seconds) while
+				// preserving strict sequential blocking-script order.
 				if (
 					workSinceYieldMs >= 50 &&
 					(i + 1 < scripts.length || deferredQueue.length > 0)
 				) {
-					await new Promise<void>((resolve) => {
-						setTimeout(resolve, 0);
-					});
+					await Promise.resolve();
 					if (
 						this.disposed ||
 						generation !== this.loadGeneration ||
