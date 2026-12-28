@@ -2800,29 +2800,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					.local_get(l_frame)
 					.i64_load(CORO_FRAME_HEADER_BYTES + val_temp * 8)
 					.local_set(l_val);
-				match target {
-					AssignmentTarget::AssignmentTargetIdentifier(id) => {
-						self.emit_store_var(id.name.as_str(), l_val, ctx);
-					}
-					AssignmentTarget::StaticMemberExpression(me) => {
-						let key_ptr = self.intern_string(me.property.name.as_str());
-						self.emit_expr(&me.object, ctx)?;
-						ctx.cb
-							.i32_const(key_ptr as i32)
-							.local_get(l_val)
-							.call(self.fn_obj_set)
-							.op(OP_DROP);
-					}
-					AssignmentTarget::ComputedMemberExpression(me) => {
-						self.emit_expr(&me.object, ctx)?;
-						self.emit_expr(&me.expression, ctx)?;
-						ctx.cb
-							.local_get(l_val)
-							.call(self.fn_arr_set)
-							.op(OP_DROP);
-					}
-					_ => {}
-				}
+				self.emit_assign_target_from_local(target, l_val, ctx)?;
 				self.emit_check_active_exc(
 					catch_target,
 					finally_target,

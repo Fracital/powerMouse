@@ -3341,6 +3341,77 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.end();
 
+			// Handle TAG_HI_TA expando bag (offset 24)
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(24)
+				.local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.local_get(l_ptr)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry_ptr);
+			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+
+			// Handle TAG_HI_ARR (HEAP_TAG_ARR) expando bag (offset 16)
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.local_get(l_ptr)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry_ptr);
+			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+
 			// Builtin prototype fallback; Object.prototype itself has prototype null.
 			cb.local_get(0)
 				.call(self.fn_proto_slot_for_val)
@@ -3581,6 +3652,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_cprops).local_set(l_ptr);
 			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(24).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(24);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(16);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
 			cb.end();
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_OBJ)
@@ -3848,6 +3957,44 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_cprops).local_set(l_ptr);
 			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(24).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(24);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_ARR)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(16).local_tee(l_cprops);
+			cb.op(OP_I32_EQZ).if_(T_VOID);
+			cb.i32_const(4)
+				.call(self.fn_new_obj)
+				.op(OP_I32_WRAP_I64)
+				.local_tee(l_cprops);
+			cb.local_get(l_ptr).local_get(l_cprops).i32_store(16);
+			cb.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_cprops).local_set(l_ptr);
+			cb.i32_const(TAG_HI_OBJ).local_set(l_tag);
+			cb.end();
 			cb.end();
 			cb.local_get(l_tag)
 				.i32_const(TAG_HI_OBJ)

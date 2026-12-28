@@ -18865,6 +18865,479 @@ fn emit_w2_date_helpers(c: &mut Compiler<'_, '_>) {
 		cb.local_get(l_len).i32_const(4).op(OP_I32_LT_U).if_(T_VOID);
 		cb.f64_const(f64::NAN).op(OP_RETURN);
 		cb.end();
+
+		// RFC 2822 / HTTP-date / Date.toString() fallback:
+		// triggers when the trimmed string starts with an ASCII letter
+		// (e.g. "Wed, 30 Dec 2026 18:00:00 GMT", "Dec 30, 2026 18:00:00 GMT")
+		// or 1-2 digits followed by a space (e.g. "30 Dec 2026 18:00:00 GMT").
+		{
+			let l_rfc = cb.add_local(T_I32);
+			let l_c0 = cb.add_local(T_I32);
+			let l_m_acc = cb.add_local(T_I32);
+			let l_c1 = cb.add_local(T_I32);
+			let l_c2 = cb.add_local(T_I32);
+
+			cb.local_get(l_s).i32_load8_u(8).local_set(l_c0);
+			// is_alpha(c0)
+			cb.local_get(l_c0)
+				.i32_const(0x20)
+				.op(OP_I32_OR)
+				.i32_const(b'a' as i32)
+				.op(OP_I32_SUB)
+				.i32_const(26)
+				.op(OP_I32_LT_U)
+				.local_set(l_rfc);
+			// || (is_digit(c0) && (s[1] == ' ' || s[2] == ' '))
+			emit_is_digit(&mut cb, l_c0);
+			cb.if_(T_VOID);
+			cb.local_get(l_s)
+				.i32_load8_u(9)
+				.i32_const(b' ' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_s)
+				.i32_load8_u(10)
+				.i32_const(b' ' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_rfc);
+			cb.end().end();
+
+			cb.local_get(l_rfc).if_(T_VOID);
+			// Wrap in a block so invalid syntax falls through to return NaN.
+			cb.block(T_VOID);
+
+			let skip_ws_comma = |cb: &mut CodeBuilder| {
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(8)
+					.local_tee(l_ch);
+				cb.i32_const(b' ' as i32)
+					.op(OP_I32_EQ)
+					.local_get(l_ch)
+					.i32_const(b',' as i32)
+					.op(OP_I32_EQ)
+					.op(OP_I32_OR)
+					.local_get(l_ch)
+					.i32_const(b'\t' as i32)
+					.op(OP_I32_EQ)
+					.op(OP_I32_OR)
+					.op(OP_I32_EQZ)
+					.br_if(1);
+				cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+				cb.br(0);
+				cb.end().end();
+			};
+
+			let read_uint = |cb: &mut CodeBuilder, dst: u32| {
+				cb.i32_const(0).local_set(dst);
+				cb.i32_const(0).local_set(l_k);
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(8)
+					.local_set(l_ch);
+				emit_is_digit(cb, l_ch);
+				cb.op(OP_I32_EQZ).br_if(1);
+				cb.local_get(dst)
+					.i32_const(10)
+					.op(OP_I32_MUL)
+					.local_get(l_ch)
+					.i32_const(48)
+					.op(OP_I32_SUB)
+					.op(OP_I32_ADD)
+					.local_set(dst);
+				cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+				cb.local_get(l_k).i32_const(1).op(OP_I32_ADD).local_set(l_k);
+				cb.br(0);
+				cb.end().end();
+			};
+
+			let skip_alpha = |cb: &mut CodeBuilder| {
+				cb.block(T_VOID).loop_(T_VOID);
+				cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(8)
+					.i32_const(0x20)
+					.op(OP_I32_OR)
+					.i32_const(b'a' as i32)
+					.op(OP_I32_SUB)
+					.i32_const(26)
+					.op(OP_I32_GE_U)
+					.br_if(1);
+				cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+				cb.br(0);
+				cb.end().end();
+			};
+
+			// Reads 3-letter month prefix (case-insensitive) into dst (1..12 or 0) and skips rest of word.
+			let read_month = |cb: &mut CodeBuilder, dst: u32| {
+				cb.i32_const(0).local_set(dst);
+				cb.local_get(l_i)
+					.i32_const(3)
+					.op(OP_I32_ADD)
+					.local_get(l_len)
+					.op(OP_I32_LE_U)
+					.if_(T_VOID);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(8)
+					.i32_const(0x20)
+					.op(OP_I32_OR)
+					.local_set(l_c0);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(9)
+					.i32_const(0x20)
+					.op(OP_I32_OR)
+					.local_set(l_c1);
+				cb.local_get(l_s)
+					.local_get(l_i)
+					.op(OP_I32_ADD)
+					.i32_load8_u(10)
+					.i32_const(0x20)
+					.op(OP_I32_OR)
+					.local_set(l_c2);
+				cb.local_get(l_c0)
+					.i32_const(16)
+					.op(OP_I32_SHL)
+					.local_get(l_c1)
+					.i32_const(8)
+					.op(OP_I32_SHL)
+					.op(OP_I32_OR)
+					.local_get(l_c2)
+					.op(OP_I32_OR)
+					.local_set(l_m_acc);
+				let months: [(&[u8; 3], i32); 12] = [
+					(b"jan", 1),
+					(b"feb", 2),
+					(b"mar", 3),
+					(b"apr", 4),
+					(b"may", 5),
+					(b"jun", 6),
+					(b"jul", 7),
+					(b"aug", 8),
+					(b"sep", 9),
+					(b"oct", 10),
+					(b"nov", 11),
+					(b"dec", 12),
+				];
+				for (pat, num) in months {
+					let code = ((pat[0] as i32) << 16) | ((pat[1] as i32) << 8) | (pat[2] as i32);
+					cb.local_get(l_m_acc)
+						.i32_const(code)
+						.op(OP_I32_EQ)
+						.if_(T_VOID);
+					cb.i32_const(num).local_set(dst);
+					cb.end();
+				}
+				cb.end();
+				skip_alpha(cb);
+			};
+
+			cb.i32_const(0).local_set(l_i);
+			cb.i32_const(0).local_set(l_y);
+			cb.i32_const(0).local_set(l_m);
+			cb.i32_const(0).local_set(l_d);
+			cb.i32_const(0).local_set(l_h);
+			cb.i32_const(0).local_set(l_mi);
+			cb.i32_const(0).local_set(l_sec);
+			cb.i32_const(0).local_set(l_tz_min);
+			cb.i32_const(0).local_set(l_has_tz);
+
+			cb.local_get(l_s)
+				.i32_load8_u(8)
+				.i32_const(0x20)
+				.op(OP_I32_OR)
+				.i32_const(b'a' as i32)
+				.op(OP_I32_SUB)
+				.i32_const(26)
+				.op(OP_I32_LT_U)
+				.if_(T_VOID);
+			// Starts with alpha: either Month name or Weekday name
+			read_month(&mut cb, l_m);
+			cb.local_get(l_m).i32_const(0).op(OP_I32_EQ).if_(T_VOID);
+			// Weekday skipped; now parse either "DD Mon YYYY" or "Mon DD YYYY"
+			skip_ws_comma(&mut cb);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_ch);
+			emit_is_digit(&mut cb, l_ch);
+			cb.if_(T_VOID);
+			read_uint(&mut cb, l_d);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(2);
+			skip_ws_comma(&mut cb);
+			read_month(&mut cb, l_m);
+			cb.local_get(l_m).op(OP_I32_EQZ).br_if(2);
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_y);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(2);
+			cb.else_();
+			read_month(&mut cb, l_m);
+			cb.local_get(l_m).op(OP_I32_EQZ).br_if(2);
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_d);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(2);
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_y);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(2);
+			cb.end();
+			cb.else_();
+			// "Mon DD[,] YYYY"
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_d);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(1);
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_y);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(1);
+			cb.end();
+			cb.else_();
+			// Starts with digit: "DD Mon YYYY"
+			read_uint(&mut cb, l_d);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(1);
+			skip_ws_comma(&mut cb);
+			read_month(&mut cb, l_m);
+			cb.local_get(l_m).op(OP_I32_EQZ).br_if(1);
+			skip_ws_comma(&mut cb);
+			read_uint(&mut cb, l_y);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(1);
+			cb.end();
+
+			// 2-digit year expansion & basic range checks
+			cb.local_get(l_y).i32_const(100).op(OP_I32_LT_S).if_(T_VOID);
+			cb.local_get(l_y).i32_const(50).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_y).i32_const(1900).op(OP_I32_ADD).local_set(l_y);
+			cb.else_();
+			cb.local_get(l_y).i32_const(2000).op(OP_I32_ADD).local_set(l_y);
+			cb.end().end();
+			cb.local_get(l_m)
+				.i32_const(1)
+				.op(OP_I32_LT_S)
+				.local_get(l_m)
+				.i32_const(12)
+				.op(OP_I32_GT_S)
+				.op(OP_I32_OR)
+				.local_get(l_d)
+				.i32_const(1)
+				.op(OP_I32_LT_S)
+				.op(OP_I32_OR)
+				.local_get(l_d)
+				.i32_const(31)
+				.op(OP_I32_GT_S)
+				.op(OP_I32_OR)
+				.br_if(0);
+
+			// Optional time HH:mm(:ss)?
+			skip_ws_comma(&mut cb);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_ch);
+			emit_is_digit(&mut cb, l_ch);
+			cb.if_(T_VOID);
+			read_uint(&mut cb, l_h);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(2);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(b':' as i32)
+				.op(OP_I32_NE)
+				.br_if(2);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			read_uint(&mut cb, l_mi);
+			cb.local_get(l_k).op(OP_I32_EQZ).br_if(2);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(b':' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			read_uint(&mut cb, l_sec);
+			cb.end().end();
+			cb.end().end();
+
+			// Optional timezone: GMT / UTC / Z / [+-]HH:?MM
+			skip_ws_comma(&mut cb);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(0x20)
+				.op(OP_I32_OR)
+				.local_set(l_c0);
+			cb.local_get(l_c0)
+				.i32_const(b'z' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_has_tz);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.else_();
+			cb.local_get(l_c0)
+				.i32_const(b'g' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_c0)
+				.i32_const(b'u' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_has_tz);
+			skip_alpha(&mut cb);
+			cb.end().end();
+
+			// Optional [+-]HH:?MM after GMT/UTC or standalone
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.local_set(l_ch);
+			cb.local_get(l_ch)
+				.i32_const(b'+' as i32)
+				.op(OP_I32_EQ)
+				.local_get(l_ch)
+				.i32_const(b'-' as i32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			cb.i32_const(1).local_set(l_has_tz);
+			cb.local_get(l_ch).i32_const(b'-' as i32).op(OP_I32_EQ).local_set(l_tz_neg);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LE_U)
+				.if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(48)
+				.op(OP_I32_SUB)
+				.i32_const(10)
+				.op(OP_I32_MUL)
+				.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.i32_const(48)
+				.op(OP_I32_SUB)
+				.op(OP_I32_ADD)
+				.local_set(l_tzh);
+			cb.local_get(l_i).i32_const(2).op(OP_I32_ADD).local_set(l_i);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_LT_U).if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(b':' as i32)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.end().end();
+			cb.i32_const(0).local_set(l_tzm);
+			cb.local_get(l_i)
+				.i32_const(2)
+				.op(OP_I32_ADD)
+				.local_get(l_len)
+				.op(OP_I32_LE_U)
+				.if_(T_VOID);
+			cb.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(8)
+				.i32_const(48)
+				.op(OP_I32_SUB)
+				.i32_const(10)
+				.op(OP_I32_MUL)
+				.local_get(l_s)
+				.local_get(l_i)
+				.op(OP_I32_ADD)
+				.i32_load8_u(9)
+				.i32_const(48)
+				.op(OP_I32_SUB)
+				.op(OP_I32_ADD)
+				.local_set(l_tzm);
+			cb.end();
+			cb.local_get(l_tzh)
+				.i32_const(60)
+				.op(OP_I32_MUL)
+				.local_get(l_tzm)
+				.op(OP_I32_ADD)
+				.local_set(l_tz_min);
+			cb.local_get(l_tz_neg).if_(T_VOID);
+			cb.i32_const(0).local_get(l_tz_min).op(OP_I32_SUB).local_set(l_tz_min);
+			cb.end().end().end().end().end();
+
+			cb.local_get(l_y)
+				.local_get(l_m)
+				.local_get(l_d)
+				.call(c.stdlib.fn_date_days_from_civil)
+				.local_set(l_days);
+			cb.local_get(l_days)
+				.op_f64_convert_i32_s()
+				.f64_const(86_400_000.0)
+				.op(OP_F64_MUL)
+				.local_get(l_h)
+				.op(OP_F64_CONVERT_I32_U)
+				.f64_const(3_600_000.0)
+				.op(OP_F64_MUL)
+				.op(OP_F64_ADD)
+				.local_get(l_mi)
+				.op(OP_F64_CONVERT_I32_U)
+				.f64_const(60_000.0)
+				.op(OP_F64_MUL)
+				.op(OP_F64_ADD)
+				.local_get(l_sec)
+				.op(OP_F64_CONVERT_I32_U)
+				.f64_const(1_000.0)
+				.op(OP_F64_MUL)
+				.op(OP_F64_ADD)
+				.local_set(l_ms);
+			cb.local_get(l_has_tz).if_(T_VOID);
+			cb.local_get(l_ms)
+				.local_get(l_tz_min)
+				.op_f64_convert_i32_s()
+				.f64_const(60_000.0)
+				.op(OP_F64_MUL)
+				.op(OP_F64_SUB)
+				.local_set(l_ms);
+			cb.else_();
+			cb.local_get(l_ms)
+				.local_get(l_ms)
+				.call(c.stdlib.fn_date_tz_offset)
+				.op_f64_convert_i32_s()
+				.f64_const(60_000.0)
+				.op(OP_F64_MUL)
+				.op(OP_F64_ADD)
+				.local_set(l_ms);
+			cb.end();
+			cb.local_get(l_ms)
+				.call(c.stdlib.fn_date_time_clip)
+				.op(OP_RETURN);
+			cb.end(); // block(T_VOID)
+			cb.f64_const(f64::NAN).op(OP_RETURN);
+			cb.end(); // if l_rfc
+		}
 		cb.local_get(l_s).i32_load8_u(8).local_tee(l_ch);
 		cb.i32_const(b'+' as i32)
 			.op(OP_I32_EQ)
