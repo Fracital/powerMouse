@@ -17814,7 +17814,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if let Some("Proxy") = builtin_name {
 			let l_target = ctx.cb.add_local(T_I64);
 			let l_handler = ctx.cb.add_local(T_I64);
+			let l_t_tag = ctx.cb.add_local(T_I32);
+			let l_h_tag = ctx.cb.add_local(T_I32);
 			let l_ptr = ctx.cb.add_local(T_I32);
+			let l_err = ctx.cb.add_local(T_I64);
+			let l_res = ctx.cb.add_local(T_I64);
 			if let Some(a0) = new_e.arguments.first().and_then(|a| a.as_expression()) {
 				self.emit_expr(a0, ctx)?;
 			} else {
@@ -17827,11 +17831,58 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				ctx.cb.i64_const(VAL_UNDEF);
 			}
 			ctx.cb.local_set(l_handler);
+			// ES ProxyCreate requires both target and handler to be Object values;
+			// wrapping primitives breaks try { new Proxy(v, h) } catch (TypeError) patterns.
+			ctx.cb.local_get(l_target).i64_const(32).op(OP_I64_SHR_U).op(OP_I32_WRAP_I64).local_set(l_t_tag);
+			ctx.cb.local_get(l_handler).i64_const(32).op(OP_I64_SHR_U).op(OP_I32_WRAP_I64).local_set(l_h_tag);
+			let str_proxy_err = self.intern_string("Cannot create proxy with a non-object as target or handler");
+			// Invalid iff tag < TAG_HI_OBJ || tag > TAG_HI_TA || tag == TAG_HI_BIGINT
+			ctx.cb
+				.local_get(l_t_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_LT_U)
+				.local_get(l_t_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.local_get(l_t_tag)
+				.i32_const(TAG_HI_BIGINT)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.local_get(l_h_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_LT_U)
+				.op(OP_I32_OR)
+				.local_get(l_h_tag)
+				.i32_const(TAG_HI_TA)
+				.op(OP_I32_GT_U)
+				.op(OP_I32_OR)
+				.local_get(l_h_tag)
+				.i32_const(TAG_HI_BIGINT)
+				.op(OP_I32_EQ)
+				.op(OP_I32_OR)
+				.if_(T_VOID);
+			ctx.block_depth += 1;
+			ctx.cb
+				.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+				.i32_const(str_proxy_err as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_err);
+			ctx.cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			ctx.cb.i32_const(HDR_EXC_VAL).local_get(l_err).i64_store(0);
+			self.emit_exc_unwind(ctx);
+			ctx.cb.i64_const(VAL_UNDEF).local_set(l_res);
+			ctx.cb.else_();
 			ctx.cb.i32_const(24).call(self.fn_alloc).local_tee(l_ptr);
 			ctx.cb.i32_const(HEAP_TAG_PROXY).i32_store(0);
 			ctx.cb.local_get(l_ptr).local_get(l_target).i64_store(4);
 			ctx.cb.local_get(l_ptr).local_get(l_handler).i64_store(12);
-			ctx.cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ);
+			ctx.cb.local_get(l_ptr).box_tag_from_payload(TAG_HI_OBJ).local_set(l_res);
+			ctx.cb.end();
+			ctx.block_depth -= 1;
+			ctx.cb.local_get(l_res);
 			return Ok(ExprRepr::BoxedI64);
 		}
 		if let Some("Map" | "WeakMap") = builtin_name {
