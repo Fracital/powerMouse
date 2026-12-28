@@ -3221,21 +3221,158 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 
 		// __obj_get_proto(obj: i64) -> i64
+		// Internal [[GetPrototypeOf]]: reads the own data "__proto__" slot or
+		// builtin prototype directly so user-defined Object.prototype.__proto__
+		// accessors (e.g. core-js es.object.proto on kickstarter.com) never recurse.
 		{
 			let t = self.add_type(&[T_I64], &[T_I64]);
 			let mut cb = CodeBuilder::new(1);
-			let l_p = cb.add_local(T_I64);
-			cb.local_get(0)
-				.i32_const(self.str_proto as i32)
+			let l_tag = cb.add_local(T_I32);
+			let l_ptr = cb.add_local(T_I32);
+			let l_entries = cb.add_local(T_I32);
+			let l_idx = cb.add_local(T_I32);
+			let l_entry_ptr = cb.add_local(T_I32);
+			let l_bslot = cb.add_local(T_I32);
+			let l_btbl = cb.add_local(T_I32);
+			let l_ptarget = cb.add_local(T_I64);
+			let l_phandler = cb.add_local(T_I64);
+			let l_ptrap = cb.add_local(T_I64);
+			let l_prev_this = cb.add_local(T_I64);
+			let k_get_proto = self.intern_string("getPrototypeOf");
+
+			cb.local_get(0).extract_tag_hi().local_set(l_tag);
+			// Handle HEAP_TAG_OBJ and HEAP_TAG_PROXY
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0).op(OP_I32_WRAP_I64).local_tee(l_ptr);
+			cb.i32_load(0)
+				.i32_const(HEAP_TAG_PROXY)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i64_load(4).local_set(l_ptarget);
+			cb.local_get(l_ptr).i64_load(12).local_set(l_phandler);
+			cb.local_get(l_phandler)
+				.i32_const(k_get_proto as i32)
 				.call(self.fn_obj_get)
-				.local_tee(l_p)
+				.local_tee(l_ptrap)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_THIS_VAL).i64_load(0).local_set(l_prev_this);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_phandler).i64_store(0);
+			cb.local_get(l_ptrap)
+				.i32_const(1)
+				.local_get(l_ptarget)
 				.i64_const(VAL_UNDEF)
-				.op(OP_I64_EQ)
-				.if_(T_I64);
-			cb.i64_const(VAL_NULL);
-			cb.else_();
-			cb.local_get(l_p);
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.i64_const(VAL_UNDEF)
+				.call(self.fn_call_closure)
+				.local_set(l_ptrap);
+			cb.i32_const(HDR_THIS_VAL).local_get(l_prev_this).i64_store(0);
+			cb.local_get(l_ptrap).op(OP_RETURN);
 			cb.end();
+			cb.local_get(l_ptarget)
+				.call(self.fn_obj_get_proto)
+				.op(OP_RETURN);
+			cb.end();
+			cb.local_get(l_ptr)
+				.i32_load(0)
+				.i32_const(HEAP_TAG_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.local_get(l_ptr)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry_ptr);
+			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+
+			// Handle HEAP_TAG_CLOSURE expando bag
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_CLOSURE)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(12)
+				.local_tee(l_ptr);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_ptr).i32_load(12).local_set(l_entries);
+			cb.local_get(l_ptr)
+				.i32_const(self.str_proto as i32)
+				.call(self.fn_obj_find_slot)
+				.local_tee(l_idx);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_entries)
+				.local_get(l_idx)
+				.i32_const(4)
+				.op(OP_I32_SHL)
+				.op(OP_I32_ADD)
+				.local_tee(l_entry_ptr);
+			cb.i32_load(4)
+				.i32_const(3)
+				.op(OP_I32_AND)
+				.op(OP_I32_EQZ)
+				.if_(T_VOID);
+			cb.local_get(l_entry_ptr).i64_load(8).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.end();
+
+			// Builtin prototype fallback; Object.prototype itself has prototype null.
+			cb.local_get(0)
+				.call(self.fn_proto_slot_for_val)
+				.local_tee(l_bslot);
+			cb.i32_const(0).op(OP_I32_GE_S).if_(T_VOID);
+			cb.local_get(l_bslot)
+				.i32_const(PROTO_SLOT_OBJECT)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.i32_const(HDR_BUILTINS_TABLE)
+				.i32_load(0)
+				.local_tee(l_btbl);
+			cb.i32_const(0).op(OP_I32_NE).if_(T_VOID);
+			cb.local_get(l_tag)
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.local_get(0)
+				.op(OP_I32_WRAP_I64)
+				.local_get(l_btbl)
+				.i32_load((PROTO_SLOT_OBJECT * 4) as u32)
+				.op(OP_I32_EQ)
+				.op(OP_I32_AND)
+				.if_(T_VOID);
+			cb.i64_const(VAL_NULL).op(OP_RETURN);
+			cb.end();
+			cb.end();
+			cb.end();
+			cb.local_get(l_bslot)
+				.call(self.fn_ensure_builtin_proto)
+				.op(OP_RETURN);
+			cb.end();
+			cb.i64_const(VAL_NULL);
 			check_fn!(fn_obj_get_proto, t, cb);
 		}
 
@@ -3294,7 +3431,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.local_get(0)
 				.i32_const(self.str_proto as i32)
 				.local_get(1)
-				.call(self.fn_obj_set)
+				.call(self.fn_obj_define_data)
 				.op(OP_DROP);
 			cb.local_get(0);
 			check_fn!(fn_obj_set_proto, t, cb);
