@@ -5230,6 +5230,7 @@ export function installWorkerDomGlobals(
 		Array<(ctor: CustomElementConstructorLike) => void>
 	>();
 	const upgradedElements = new WeakSet<VirtualElement>();
+	const upgradingElements = new WeakSet<VirtualElement>();
 	const connectedCustomElements = new WeakSet<VirtualElement>();
 	const pendingCustomElementStack: VirtualElement[] = [];
 
@@ -5245,10 +5246,16 @@ export function installWorkerDomGlobals(
 
 	let customElementUpgradeErrorCount = 0;
 	const upgradeElement = (el: VirtualElement, invokeConnected = true): void => {
-		if (upgradedElements.has(el)) return;
+		if (upgradedElements.has(el) || upgradingElements.has(el)) return;
 		const ctor = customElementDefs.get(el.localName);
 		if (!ctor) return;
-		upgradedElements.add(el);
+		// Snapshot attributes before Reflect.construct and defer adding to
+		// upgradedElements until construction finishes so attributeChangedCallback
+		// does not double-fire during _autoReflect/constructor execution (§4.13.4).
+		const observed = customElementObserved.get(el.localName);
+		const initialAttrs =
+			observed && observed.size > 0 ? Array.from(el._attrMap) : null;
+		upgradingElements.add(el);
 		try {
 			Object.setPrototypeOf(el, ctor.prototype);
 			pendingCustomElementStack.push(el);
@@ -5274,18 +5281,18 @@ export function installWorkerDomGlobals(
 			}
 			el.ownerDocument?._notifyCustomElementDefined(el);
 			const customEl = el as CustomElementInstance;
-			const observed = customElementObserved.get(el.localName);
 			if (
+				initialAttrs &&
 				observed &&
-				observed.size > 0 &&
 				typeof customEl.attributeChangedCallback === 'function'
 			) {
-				for (const [attrName, attrVal] of Array.from(el._attrMap)) {
+				for (const [attrName, attrVal] of initialAttrs) {
 					if (observed.has(attrName)) {
 						customEl.attributeChangedCallback.call(el, attrName, null, attrVal);
 					}
 				}
 			}
+			upgradedElements.add(el);
 			if (
 				invokeConnected &&
 				el.isConnected &&
@@ -5297,6 +5304,7 @@ export function installWorkerDomGlobals(
 				}
 			}
 		} catch (err) {
+			upgradedElements.add(el);
 			if (customElementUpgradeErrorCount < 10) {
 				customElementUpgradeErrorCount++;
 				console.warn(
@@ -5305,6 +5313,8 @@ export function installWorkerDomGlobals(
 					(err as Error | null)?.stack || '',
 				);
 			}
+		} finally {
+			upgradingElements.delete(el);
 		}
 	};
 
@@ -9844,7 +9854,9 @@ export function installWorkerDomGlobals(
 				} catch {
 					// Keep existing prototype if setPrototypeOf fails.
 				}
-				upgradedElements.add(pending);
+				if (!upgradingElements.has(pending)) {
+					upgradedElements.add(pending);
+				}
 				return pending as unknown as BridgeHTMLElement;
 			}
 			const targetDoc = ownerDocument ?? doc;
