@@ -12965,7 +12965,7 @@ export function installWorkerDomGlobals(
 		'clearTimeout',
 		markNative(
 			(id: ReturnType<typeof setTimeout>) => {
-				ownedTimers.delete(id);
+				if (!ownedTimers.delete(id)) return;
 				nativeClearTimeout(id);
 			},
 			'clearTimeout',
@@ -13006,7 +13006,7 @@ export function installWorkerDomGlobals(
 		'clearInterval',
 		markNative(
 			(id: ReturnType<typeof setInterval>) => {
-				ownedIntervals.delete(id);
+				if (!ownedIntervals.delete(id)) return;
 				nativeClearInterval(id);
 			},
 			'clearInterval',

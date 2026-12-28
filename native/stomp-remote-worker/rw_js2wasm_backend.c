@@ -4956,22 +4956,35 @@ static void *sess_run_loop(void *arg) {
 		/* Drain ready queued tasks (especially completed TASK_FETCH_DONE
 		 * responses) before collecting overdue due_timers so a long JS turn
 		 * does not starve network completions behind timeout timers, while
-		 * bounding the batch per tick so timers cannot be starved either. */
+		 * bounding both task count and wall-clock time per tick so overdue
+		 * timers (such as the 350ms RENDER_GATE timeout) are never starved. */
 		static const size_t kMaxTasksPerTick = 64;
+		static const int64_t kMaxTaskBatchMs = 50;
+		int64_t batch_start_ms = monotonic_ms();
 		while (task && !atomic_load(&sess->stop)) {
 			sess_run_task(sess, task);
 			task_free(task);
 			task = NULL;
 			tasks_ran++;
 			if (tasks_ran >= kMaxTasksPerTick) break;
+			int64_t now_batch = monotonic_ms();
+			if (now_batch - batch_start_ms >= kMaxTaskBatchMs) break;
+			int has_overdue_timer = 0;
 			pthread_mutex_lock(&sess->mu);
-			if (sess->qhead) {
+			for (size_t i = 0; i < sess->timer_count; i++) {
+				if (sess->timers[i].due_ms <= now_batch) {
+					has_overdue_timer = 1;
+					break;
+				}
+			}
+			if (!has_overdue_timer && sess->qhead) {
 				task = sess->qhead;
 				sess->qhead = task->next;
 				if (!sess->qhead) sess->qtail = NULL;
 				task->next = NULL;
 			}
 			pthread_mutex_unlock(&sess->mu);
+			if (has_overdue_timer) break;
 		}
 		task_free(task);
 
