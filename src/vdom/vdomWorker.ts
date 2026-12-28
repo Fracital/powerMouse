@@ -9959,8 +9959,11 @@ export class VdomWorkerRuntime {
 				return false;
 			}
 		};
-		const preloadHints: Array<{ url: string; kind: 'script' | 'stylesheet' }> =
-			[];
+		const preloadHints: Array<{
+			el: VirtualElement;
+			url: string;
+			kind: 'script' | 'stylesheet';
+		}> = [];
 		for (let i = 0; i < links.length; i++) {
 			const linkEl = links[i];
 			const sheetPromise = this.maybeLoadStylesheetLink(linkEl, generation);
@@ -9989,7 +9992,11 @@ export class VdomWorkerRuntime {
 				const href = (linkEl.getAttribute('href') ?? '').trim();
 				if (href) {
 					const resolvedUrl = resolveUrlAgainst(href, this.url);
-					preloadHints.push({ url: resolvedUrl, kind: preloadKind });
+					preloadHints.push({
+						el: linkEl,
+						url: resolvedUrl,
+						kind: preloadKind,
+					});
 				}
 			}
 		}
@@ -10233,9 +10240,28 @@ export class VdomWorkerRuntime {
 		// Queue speculative <link rel="preload"> / <link rel="modulepreload"> hints
 		// AFTER actual <script> elements so execution-ordered scripts are never
 		// starved behind reverse-ordered preload hints (e.g. Discord's 311 preloads).
+		// Dispatch load/error on completion so the standard async-CSS pattern
+		// (<link rel="preload" as="style" onload="this.onload=null;this.rel='stylesheet'">)
+		// promotes the preloaded sheet into a real stylesheet.
 		for (let i = 0; i < preloadHints.length; i++) {
 			const hint = preloadHints[i];
-			void this.preloadResource(hint.url, hint.kind, 'low', false);
+			void this.preloadResource(hint.url, hint.kind, 'low', false).then(
+				(res) => {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!hint.el.isConnected
+					) {
+						return;
+					}
+					hint.el.dispatchEvent(
+						new VirtualEvent(res.ok ? 'load' : 'error', {
+							bubbles: false,
+							cancelable: false,
+						}),
+					);
+				},
+			);
 		}
 
 		// Execute blocking/inline classic scripts in document order, then deferred
