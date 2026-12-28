@@ -1860,10 +1860,25 @@ function installDocumentProtoParity(
 ): void {
 	if (PATCHED_PROTOS.has(docProto)) return;
 	PATCHED_PROTOS.add(docProto);
+	// VirtualDocument.prototype is shared across pooled documents; resolve each
+	// receiver's own documentProxy via _exposedDocument instead of closing over
+	// the first WorkerDomBridge's ctx.documentProxy.
+	const resolveDocProxy = (
+		self: unknown,
+	): Record<string, unknown> | undefined => {
+		const exposed =
+			self && typeof self === 'object'
+				? (self as { _exposedDocument?: unknown })._exposedDocument
+				: undefined;
+		return exposed && typeof exposed === 'object'
+			? (exposed as Record<string, unknown>)
+			: ctx.documentProxy;
+	};
 	const proxyVal = <T>(key: string, fallback: T): ((self: object) => T) => {
-		return () => {
-			if (ctx.documentProxy && key in ctx.documentProxy) {
-				return ctx.documentProxy[key] as T;
+		return (self: object) => {
+			const docProxy = resolveDocProxy(self);
+			if (docProxy && key in docProxy) {
+				return docProxy[key] as T;
 			}
 			return fallback;
 		};
@@ -1894,7 +1909,7 @@ function installDocumentProtoParity(
 		['forms', proxyVal('forms', [])],
 		['scripts', proxyVal('scripts', [])],
 		['currentScript', proxyVal('currentScript', null)],
-		['defaultView', ctx.target],
+		['defaultView', proxyVal('defaultView', ctx.target)],
 		['designMode', 'off'],
 		['anchors', () => []],
 		['applets', () => []],
@@ -2008,7 +2023,7 @@ function installDocumentProtoParity(
 			docProto,
 			name,
 			function docMethod(this: unknown, ...args: unknown[]) {
-				const fn = ctx.documentProxy?.[name];
+				const fn = resolveDocProxy(this)?.[name];
 				if (typeof fn === 'function') {
 					return (fn as (...a: unknown[]) => unknown).apply(this, args);
 				}
