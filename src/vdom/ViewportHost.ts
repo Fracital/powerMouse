@@ -1597,6 +1597,25 @@ export function bridgeDocumentToRing(
 }
 
 const MAX_NODE_ARRAY_LENGTH = 16384;
+const SVG_CSS_VAR_ATTRS = new Set([
+	'fill',
+	'stroke',
+	'stop-color',
+	'flood-color',
+	'lighting-color',
+	'color',
+	'stroke-width',
+	'stroke-dasharray',
+	'stroke-dashoffset',
+	'stroke-opacity',
+	'fill-opacity',
+	'stop-opacity',
+	'flood-opacity',
+	'opacity',
+	'font-size',
+	'font-family',
+	'transform-origin',
+]);
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
 const MAX_EAGER_LAYOUT_READS_NO_SAB = 512;
@@ -6793,7 +6812,15 @@ export class ViewportHost {
 							typeof editable.selectionEnd === 'number'
 								? editable.selectionEnd
 								: null;
-						node.setAttribute(outName, cmd.value);
+						const safeOutValue =
+						this.namespaceCustomProps &&
+						this.svgNodeIds.has(cmd.nodeId) &&
+						SVG_CSS_VAR_ATTRS.has(attrLower) &&
+						cmd.value.indexOf('--') >= 0 &&
+						cmd.value.indexOf('(') >= 0
+							? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
+							: cmd.value;
+					node.setAttribute(outName, safeOutValue);
 						if (prevVal !== undefined && editable.value !== prevVal) {
 							try {
 								editable.value = prevVal;
@@ -6815,7 +6842,15 @@ export class ViewportHost {
 						}
 						return;
 					}
-					node.setAttribute(outName, cmd.value);
+					const safeOutValue =
+						this.namespaceCustomProps &&
+						this.svgNodeIds.has(cmd.nodeId) &&
+						SVG_CSS_VAR_ATTRS.has(attrLower) &&
+						cmd.value.indexOf('--') >= 0 &&
+						cmd.value.indexOf('(') >= 0
+							? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
+							: cmd.value;
+					node.setAttribute(outName, safeOutValue);
 					this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 					this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 					const isChildViewport = this.childViewports.has(cmd.nodeId);
@@ -7163,6 +7198,15 @@ export class ViewportHost {
 					outValue = resolvedSrcset;
 				}
 				if (outValue === 'about:invalid') return;
+				if (
+					this.namespaceCustomProps &&
+					this.svgNodeIds.has(cmd.nodeId) &&
+					SVG_CSS_VAR_ATTRS.has(attrLower) &&
+					outValue.indexOf('--') >= 0 &&
+					outValue.indexOf('(') >= 0
+				) {
+					outValue = namespaceCustomPropertiesInValue(outValue, this.cssPrefix);
+				}
 				if (isSvgHref) {
 					this.setSvgHrefAttr(cmd.nodeId, node, attrLower, outValue);
 				} else {
