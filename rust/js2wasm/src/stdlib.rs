@@ -7814,9 +7814,10 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// indirect lookups (e.g. lowerer-rewritten env.Object.freeze) resolve.
 		{
 			use crate::compiler::compiler_w3::{
-				CW_OBJ_CREATE, CW_OBJ_DEFINE_PROP, CW_OBJ_FREEZE, CW_OBJ_FROM_ENTRIES,
-				CW_OBJ_GET_OWN_DESC, CW_OBJ_GET_OWN_NAMES, CW_OBJ_GET_OWN_SYMBOLS,
-				CW_OBJ_GET_PROTO, CW_OBJ_HAS_OWN, CW_OBJ_IS, CW_OBJ_IS_EXTENSIBLE,
+				CW_OBJ_CREATE, CW_OBJ_DEFINE_PROP, CW_OBJ_DEFINE_PROPS, CW_OBJ_FREEZE,
+				CW_OBJ_FROM_ENTRIES, CW_OBJ_GET_OWN_DESC, CW_OBJ_GET_OWN_DESCS,
+				CW_OBJ_GET_OWN_NAMES, CW_OBJ_GET_OWN_SYMBOLS, CW_OBJ_GET_PROTO,
+				CW_OBJ_HAS_OWN, CW_OBJ_IS, CW_OBJ_IS_EXTENSIBLE,
 				CW_OBJ_IS_FROZEN, CW_OBJ_IS_SEALED, CW_OBJ_PREVENT_EXT, CW_OBJ_SEAL,
 				CW_OBJ_SET_PROTO, CW_OBJ_VALUES,
 			};
@@ -7826,7 +7827,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				("getOwnPropertyNames", CW_OBJ_GET_OWN_NAMES),
 				("getOwnPropertySymbols", CW_OBJ_GET_OWN_SYMBOLS),
 				("defineProperty", CW_OBJ_DEFINE_PROP),
+				("defineProperties", CW_OBJ_DEFINE_PROPS),
 				("getOwnPropertyDescriptor", CW_OBJ_GET_OWN_DESC),
+				("getOwnPropertyDescriptors", CW_OBJ_GET_OWN_DESCS),
 				("create", CW_OBJ_CREATE),
 				("getPrototypeOf", CW_OBJ_GET_PROTO),
 				("setPrototypeOf", CW_OBJ_SET_PROTO),

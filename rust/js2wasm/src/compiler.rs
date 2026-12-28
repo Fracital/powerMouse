@@ -902,7 +902,9 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_get_obj_math: u32,
 	fn_obj_values: u32,
 	fn_obj_define_prop: u32,
+	fn_obj_define_props: u32,
 	pub(crate) fn_obj_get_own_prop_desc: u32,
+	fn_obj_get_own_prop_descs: u32,
 	fn_obj_create: u32,
 	fn_obj_get_proto: u32,
 	fn_obj_set_proto: u32,
@@ -1070,7 +1072,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			fn_get_obj_math: 0,
 			fn_obj_values: 0,
 			fn_obj_define_prop: 0,
+			fn_obj_define_props: 0,
 			fn_obj_get_own_prop_desc: 0,
+			fn_obj_get_own_prop_descs: 0,
 			fn_obj_create: 0,
 			fn_obj_get_proto: 0,
 			fn_obj_set_proto: 0,
@@ -9899,6 +9903,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_RETURN);
 			cb.end();
 			cb.end();
+			// Throw TypeError when calling a non-callable value (e.g. `null[0]()`, BotD errorTrace).
+			let msg_not_fn = self.intern_string("Value is not a function");
+			cb.i32_const(BUILTIN_SLOT_TYPE_ERROR)
+				.i32_const(msg_not_fn as i32)
+				.box_tag_from_payload(TAG_HI_STR)
+				.i64_const(VAL_UNDEF)
+				.call(self.stdlib.fn_new_error)
+				.local_set(l_res);
+			cb.i32_const(HDR_EXC_ACTIVE).i32_const(1).i32_store(0);
+			cb.i32_const(HDR_EXC_VAL).local_get(l_res).i64_store(0);
 			cb.i64_const(VAL_UNDEF).op(OP_RETURN);
 			cb.end();
 

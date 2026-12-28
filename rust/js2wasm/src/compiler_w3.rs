@@ -114,6 +114,8 @@ const CW_FN_PROTO_HAS_INSTANCE: u32 = CW_NUM_VALUE_OF + 4;
 pub(crate) const CW_TA_SET: u32 = CW_FN_PROTO_HAS_INSTANCE + 1;
 pub(crate) const CW_TA_SUBARRAY: u32 = CW_FN_PROTO_HAS_INSTANCE + 2;
 const CW_AB_IS_VIEW: u32 = CW_FN_PROTO_HAS_INSTANCE + 3;
+pub(crate) const CW_OBJ_DEFINE_PROPS: u32 = CW_FN_PROTO_HAS_INSTANCE + 4;
+pub(crate) const CW_OBJ_GET_OWN_DESCS: u32 = CW_FN_PROTO_HAS_INSTANCE + 5;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum IntegrityMode {
@@ -944,6 +946,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		res!(fn_obj_define_prop);
 		res!(fn_obj_get_own_prop_desc);
 		res!(fn_obj_create);
+		res!(fn_obj_define_props);
+		res!(fn_obj_get_own_prop_descs);
 		res!(fn_obj_get_proto);
 		res!(fn_obj_set_proto);
 		res!(fn_obj_from_entries);
@@ -3117,6 +3121,103 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			cb.end();
 			cb.local_get(l_out);
 			check_fn!(fn_obj_create, t, cb);
+		}
+
+		// __obj_define_props(obj: i64, props: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64, T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(2);
+			let l_keys = cb.add_local(T_I64);
+			let l_len = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_k = cb.add_local(T_I64);
+			cb.local_get(1)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			cb.local_get(1)
+				.call(self.stdlib.fn_obj_keys)
+				.local_tee(l_keys)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.local_set(l_len);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_keys)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.local_set(l_k);
+			cb.local_get(0)
+				.local_get(l_k)
+				.local_get(1)
+				.local_get(l_k)
+				.call(self.stdlib.fn_to_prop_key)
+				.call(self.fn_obj_get)
+				.call(self.fn_obj_define_prop)
+				.op(OP_DROP);
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.local_get(0);
+			check_fn!(fn_obj_define_props, t, cb);
+		}
+
+		// __obj_get_own_prop_descs(obj: i64) -> i64
+		{
+			let t = self.add_type(&[T_I64], &[T_I64]);
+			let mut cb = CodeBuilder::new(1);
+			let l_out = cb.add_local(T_I64);
+			let l_keys = cb.add_local(T_I64);
+			let l_len = cb.add_local(T_I32);
+			let l_i = cb.add_local(T_I32);
+			let l_k = cb.add_local(T_I64);
+			let l_desc = cb.add_local(T_I64);
+			cb.i32_const(8).call(self.fn_new_obj).local_set(l_out);
+			cb.local_get(0)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_OBJ)
+				.op(OP_I32_EQ)
+				.if_(T_VOID);
+			self.emit_get_own_prop_names_body(&mut cb, 0);
+			cb.local_tee(l_keys)
+				.op(OP_I32_WRAP_I64)
+				.i32_load(4)
+				.local_set(l_len);
+			cb.i32_const(0).local_set(l_i);
+			cb.block(T_VOID).loop_(T_VOID);
+			cb.local_get(l_i).local_get(l_len).op(OP_I32_GE_U).br_if(1);
+			cb.local_get(l_keys)
+				.local_get(l_i)
+				.op(OP_F64_CONVERT_I32_U)
+				.op(OP_I64_REINTERPRET_F64)
+				.call(self.fn_arr_get)
+				.local_set(l_k);
+			cb.local_get(0)
+				.local_get(l_k)
+				.call(self.fn_obj_get_own_prop_desc)
+				.local_tee(l_desc)
+				.extract_tag_hi()
+				.i32_const(TAG_HI_UNDEF)
+				.op(OP_I32_NE)
+				.if_(T_VOID);
+			cb.local_get(l_out)
+				.local_get(l_k)
+				.call(self.stdlib.fn_to_prop_key)
+				.local_get(l_desc)
+				.call(self.fn_obj_set)
+				.op(OP_DROP);
+			cb.end();
+			cb.local_get(l_i).i32_const(1).op(OP_I32_ADD).local_set(l_i);
+			cb.br(0);
+			cb.end().end();
+			cb.end();
+			cb.local_get(l_out);
+			check_fn!(fn_obj_get_own_prop_descs, t, cb);
 		}
 
 		// __obj_get_proto(obj: i64) -> i64
@@ -8242,6 +8343,20 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.box_tag_from_payload(TAG_HI_BOOL);
 			push_w(self, cb);
 		}
+		// CW_OBJ_DEFINE_PROPS (Object.defineProperties(obj, props))
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2)
+				.local_get(3)
+				.call(self.fn_obj_define_props);
+			push_w(self, cb);
+		}
+		// CW_OBJ_GET_OWN_DESCS (Object.getOwnPropertyDescriptors(obj))
+		{
+			let mut cb = CodeBuilder::new((2 + MAX_CLOSURE_ARGS) as u32);
+			cb.local_get(2).call(self.fn_obj_get_own_prop_descs);
+			push_w(self, cb);
+		}
 		out
 	}
 
@@ -8926,6 +9041,15 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.call(self.fn_obj_define_prop);
 					return Ok(Some(ExprRepr::BoxedI64));
 				}
+				"defineProperties" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					let l_b = emit_arg(self, 1, ctx)?;
+					ctx.cb
+						.local_get(l_a)
+						.local_get(l_b)
+						.call(self.fn_obj_define_props);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
 				"getOwnPropertyDescriptor" => {
 					let l_a = emit_arg(self, 0, ctx)?;
 					let l_b = emit_arg(self, 1, ctx)?;
@@ -8933,6 +9057,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						.local_get(l_a)
 						.local_get(l_b)
 						.call(self.fn_obj_get_own_prop_desc);
+					return Ok(Some(ExprRepr::BoxedI64));
+				}
+				"getOwnPropertyDescriptors" => {
+					let l_a = emit_arg(self, 0, ctx)?;
+					ctx.cb.local_get(l_a).call(self.fn_obj_get_own_prop_descs);
 					return Ok(Some(ExprRepr::BoxedI64));
 				}
 				"create" => {
