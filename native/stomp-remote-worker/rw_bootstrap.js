@@ -2567,7 +2567,38 @@
 			return this._e[Symbol.iterator]();
 		}
 		forEach(fn, thisArg) {
-			for (const [k, v] of this._e) fn.call(thisArg, v, k, this);
+			let i = 0;
+			while (i < this._e.length) {
+				const prev = this._e;
+				const pair = prev[i];
+				fn.call(thisArg, pair[1], pair[0], this);
+				if (this._e === prev) {
+					i++;
+				} else {
+					const cur = this._e.indexOf(pair);
+					if (cur >= 0) {
+						i = cur + 1;
+					} else {
+						let next = -1;
+						for (let j = i + 1; j < prev.length; j++) {
+							const idx = this._e.indexOf(prev[j]);
+							if (idx >= 0) {
+								next = idx;
+								break;
+							}
+						}
+						if (next >= 0) {
+							i = next;
+						} else {
+							let kept = 0;
+							for (let j = 0; j < i; j++) {
+								if (this._e.indexOf(prev[j]) >= 0) kept++;
+							}
+							i = kept;
+						}
+					}
+				}
+			}
 		}
 		toString() {
 			return this._e
@@ -2595,6 +2626,156 @@
 		'ws:': '80',
 		'wss:': '443',
 	};
+	const HEX_UPPER = '0123456789ABCDEF';
+	function pctByte(b) {
+		return `%${HEX_UPPER[(b >> 4) & 0xf]}${HEX_UPPER[b & 0xf]}`;
+	}
+	// WHATWG fragment percent-encode set: C0 controls, space, ", <, >, `, and > U+007E.
+	function encodeFragmentBody(str) {
+		let out = '';
+		for (let i = 0; i < str.length; i++) {
+			let cp = str.charCodeAt(i);
+			if (cp <= 0x7f) {
+				if (
+					cp <= 0x20 ||
+					cp === 0x22 ||
+					cp === 0x3c ||
+					cp === 0x3e ||
+					cp === 0x60 ||
+					cp === 0x7f
+				) {
+					out += pctByte(cp);
+				} else {
+					out += str[i];
+				}
+				continue;
+			}
+			if (cp >= 0xd800 && cp <= 0xdbff) {
+				if (i + 1 < str.length) {
+					const lo = str.charCodeAt(i + 1);
+					if (lo >= 0xdc00 && lo <= 0xdfff) {
+						cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+						i++;
+					} else {
+						cp = 0xfffd;
+					}
+				} else {
+					cp = 0xfffd;
+				}
+			} else if (cp >= 0xdc00 && cp <= 0xdfff) {
+				cp = 0xfffd;
+			}
+			if (cp <= 0x7ff) {
+				out += pctByte(0xc0 | (cp >> 6));
+				out += pctByte(0x80 | (cp & 0x3f));
+			} else if (cp <= 0xffff) {
+				out += pctByte(0xe0 | (cp >> 12));
+				out += pctByte(0x80 | ((cp >> 6) & 0x3f));
+				out += pctByte(0x80 | (cp & 0x3f));
+			} else {
+				out += pctByte(0xf0 | (cp >> 18));
+				out += pctByte(0x80 | ((cp >> 12) & 0x3f));
+				out += pctByte(0x80 | ((cp >> 6) & 0x3f));
+				out += pctByte(0x80 | (cp & 0x3f));
+			}
+		}
+		return out;
+	}
+	function encodeUrlFragment(hash) {
+		if (!hash || hash === '#') return '';
+		const body = hash.startsWith('#') ? hash.slice(1) : hash;
+		return `#${encodeFragmentBody(body)}`;
+	}
+	// RFC 3492 Punycode encoder for non-ASCII domain labels.
+	function punycodeDigit(d) {
+		return d < 26 ? d + 97 : d + 22;
+	}
+	function punycodeAdapt(delta, numPoints, firstTime) {
+		delta = firstTime ? Math.floor(delta / 700) : delta >> 1;
+		delta += Math.floor(delta / numPoints);
+		let k = 0;
+		while (delta > 455) {
+			delta = Math.floor(delta / 35);
+			k += 36;
+		}
+		return k + Math.floor((36 * delta) / (delta + 38));
+	}
+	function punycodeEncode(input) {
+		const cps = [];
+		for (let i = 0; i < input.length; i++) {
+			let cp = input.charCodeAt(i);
+			if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.length) {
+				const lo = input.charCodeAt(i + 1);
+				if (lo >= 0xdc00 && lo <= 0xdfff) {
+					cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+					i++;
+				}
+			}
+			cps.push(cp);
+		}
+		let out = '';
+		for (let i = 0; i < cps.length; i++) {
+			if (cps[i] < 0x80) out += String.fromCharCode(cps[i]);
+		}
+		let h = out.length;
+		const b = h;
+		if (b > 0) out += '-';
+		let n = 128;
+		let delta = 0;
+		let bias = 72;
+		while (h < cps.length) {
+			let m = 0x110000;
+			for (let i = 0; i < cps.length; i++) {
+				if (cps[i] >= n && cps[i] < m) m = cps[i];
+			}
+			delta += (m - n) * (h + 1);
+			n = m;
+			for (let i = 0; i < cps.length; i++) {
+				const c = cps[i];
+				if (c < n) delta++;
+				if (c === n) {
+					let q = delta;
+					for (let k = 36; ; k += 36) {
+						const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+						if (q < t) break;
+						out += String.fromCharCode(punycodeDigit(t + ((q - t) % (36 - t))));
+						q = Math.floor((q - t) / (36 - t));
+					}
+					out += String.fromCharCode(punycodeDigit(q));
+					bias = punycodeAdapt(delta, h + 1, h === b);
+					delta = 0;
+					h++;
+				}
+			}
+			delta++;
+			n++;
+		}
+		return out;
+	}
+	function toAsciiDomain(hostname) {
+		if (!hostname || hostname.startsWith('[')) return hostname;
+		let hasNonAscii = false;
+		for (let i = 0; i < hostname.length; i++) {
+			if (hostname.charCodeAt(i) >= 0x80) {
+				hasNonAscii = true;
+				break;
+			}
+		}
+		if (!hasNonAscii) return hostname;
+		const labels = hostname.split(/[.\u3002\uff0e\uff61]/);
+		for (let i = 0; i < labels.length; i++) {
+			const lbl = labels[i].toLowerCase();
+			let nonAscii = false;
+			for (let j = 0; j < lbl.length; j++) {
+				if (lbl.charCodeAt(j) >= 0x80) {
+					nonAscii = true;
+					break;
+				}
+			}
+			labels[i] = nonAscii ? `xn--${punycodeEncode(lbl)}` : lbl;
+		}
+		return labels.join('.');
+	}
 	class URL {
 		constructor(input, base) {
 			if (arguments.length < 1) {
@@ -2620,16 +2801,22 @@
 						typeof parsed === 'object' &&
 						typeof parsed.href === 'string'
 					) {
+						const asciiHostname = toAsciiDomain(parsed.hostname || '');
 						this.protocol = parsed.protocol;
 						this.username = parsed.username;
 						this.password = parsed.password;
-						this.hostname = parsed.hostname;
+						this.hostname = asciiHostname;
 						this.port = parsed.port;
-						this.host = parsed.host;
-						this.pathname = parsed.pathname || '/';
+						this.host = parsed.port
+							? `${asciiHostname}:${parsed.port}`
+							: asciiHostname;
+						this._pathname = parsed.pathname || '/';
 						this._search = parsed.search || '';
-						this.hash = parsed.hash || '';
-						this.origin = parsed.origin;
+						this._hash = encodeUrlFragment(parsed.hash || '');
+						this.origin =
+							parsed.origin && parsed.origin !== 'null'
+								? `${this.protocol}//${this.host}`
+								: 'null';
 						this.searchParams = new URLSearchParams(this._search);
 						this.searchParams._url = this;
 						return;
@@ -2740,18 +2927,41 @@
 				}
 				if (DEFAULT_PORTS[proto] === port) port = '';
 			}
+			hostname = toAsciiDomain(hostname);
 			this.protocol = proto;
 			this.username = username;
 			this.password = password;
 			this.hostname = hostname;
 			this.port = port;
 			this.host = port ? `${hostname}:${port}` : hostname;
-			this.pathname = pathname || '/';
+			this._pathname = pathname || '/';
 			this._search = search;
-			this.hash = hash;
+			this._hash = encodeUrlFragment(hash);
 			this.origin = isSpecial ? `${proto}//${this.host}` : 'null';
 			this.searchParams = new URLSearchParams(search);
 			this.searchParams._url = this;
+		}
+		get pathname() {
+			return this._pathname;
+		}
+		set pathname(val) {
+			let s = String(val ?? '');
+			const isHierarchical =
+				this.origin !== 'null' ||
+				this.protocol === 'http:' ||
+				this.protocol === 'https:' ||
+				this.protocol === 'ws:' ||
+				this.protocol === 'wss:' ||
+				this.protocol === 'ftp:' ||
+				this.protocol === 'file:';
+			if (isHierarchical && !s.startsWith('/')) s = `/${s}`;
+			this._pathname = s;
+		}
+		get hash() {
+			return this._hash;
+		}
+		set hash(val) {
+			this._hash = encodeUrlFragment(String(val ?? ''));
 		}
 		get search() {
 			return this._search;
@@ -2763,11 +2973,11 @@
 		}
 		get href() {
 			if (this.origin === 'null')
-				return `${this.protocol}${this.pathname}${this._search}${this.hash}`;
+				return `${this.protocol}${this._pathname}${this._search}${this._hash}`;
 			const auth = this.username
 				? `${this.username}${this.password ? `:${this.password}` : ''}@`
 				: '';
-			return `${this.protocol}//${auth}${this.host}${this.pathname}${this._search}${this.hash}`;
+			return `${this.protocol}//${auth}${this.host}${this._pathname}${this._search}${this._hash}`;
 		}
 		set href(val) {
 			this._parse(val);
