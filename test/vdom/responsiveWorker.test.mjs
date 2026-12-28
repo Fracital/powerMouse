@@ -534,4 +534,148 @@ describe('Responsive images (srcset & <picture><source>)', () => {
 			viewport.dispose();
 		}
 	});
+
+	test('defers <source srcset> until batch media is applied, fetches matching source high-priority, and applies cached skipped srcset on resize', async () => {
+		const env = createMockHostEnvironment(1280, 800);
+		const fetches = [];
+		const blobMap = new Map([
+			[
+				'https://b.stripecdn.com/mkt-ssr-statics/assets/wave-fallback-desktop-1x.webp',
+				'blob:https://host.local/wave-desktop-1x',
+			],
+			[
+				'https://b.stripecdn.com/mkt-ssr-statics/assets/wave-fallback-tablet-1x.webp',
+				'blob:https://host.local/wave-tablet-1x',
+			],
+			[
+				'https://b.stripecdn.com/mkt-ssr-statics/assets/wave-fallback-mobile-1x.webp',
+				'blob:https://host.local/wave-mobile-1x',
+			],
+		]);
+
+		const viewport = new ViewportHost(env.hostEl, {
+			instanceId: 'srcset-before-media-test',
+			baseUrl: 'https://stripe.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async (absUrl, highPriority) => {
+				fetches.push({ absUrl, highPriority: Boolean(highPriority) });
+				return blobMap.get(absUrl) ?? null;
+			},
+		});
+
+		try {
+			viewport.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'picture' },
+				// srcset arrives BEFORE media (Stripe hero markup), with /./ in URLs.
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'source' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'srcset',
+					value:
+						'https://b.stripecdn.com/mkt-ssr-statics/assets/./wave-fallback-desktop-1x.webp 1x, https://b.stripecdn.com/mkt-ssr-statics/assets/./wave-fallback-desktop-2x.webp 2x',
+				},
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'media',
+					value: '(min-width: 1264px)',
+				},
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'source' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 3,
+					name: 'srcset',
+					value:
+						'https://b.stripecdn.com/mkt-ssr-statics/assets/./wave-fallback-mobile-1x.webp 1x',
+				},
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 3,
+					name: 'media',
+					value: '(max-width: 767px)',
+				},
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'img' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 4,
+					name: 'src',
+					value:
+						'https://b.stripecdn.com/mkt-ssr-statics/assets/./wave-fallback-desktop-1x.webp',
+				},
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 3 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 4 },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			]);
+			viewport.flush();
+			await flushMicrotasks(10);
+
+			const sources = findElementsByTag(env.shadowRoot, 'SOURCE');
+			const imgs = findElementsByTag(env.shadowRoot, 'IMG');
+			assert.equal(sources.length, 2);
+			assert.equal(imgs.length, 1);
+
+			// Non-matching mobile <source> must be skipped despite srcset arriving before media.
+			assert.equal(sources[0].getAttribute('media'), 'all');
+			assert.equal(
+				sources[0].getAttribute('srcset'),
+				'blob:https://host.local/wave-desktop-1x 1x',
+			);
+			assert.equal(sources[1].getAttribute('media'), 'not all');
+			assert.equal(sources[1].getAttribute('srcset'), null);
+			assert.equal(
+				imgs[0].getAttribute('src'),
+				'blob:https://host.local/wave-desktop-1x',
+			);
+			assert.deepEqual(fetches, [
+				{
+					absUrl:
+						'https://b.stripecdn.com/mkt-ssr-statics/assets/wave-fallback-desktop-1x.webp',
+					highPriority: true,
+				},
+			]);
+
+			// Resizing to mobile width flushes the previously skipped mobile <source> srcset.
+			viewport.setViewportSize(500, 700);
+			await flushMicrotasks(10);
+			assert.equal(sources[1].getAttribute('media'), 'all');
+			assert.equal(
+				sources[1].getAttribute('srcset'),
+				'blob:https://host.local/wave-mobile-1x 1x',
+			);
+
+			// A skipped <source> whose blob is already cached resolves synchronously when resized to match.
+			viewport.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 5, tagName: 'source' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 5,
+					name: 'srcset',
+					value:
+						'https://b.stripecdn.com/mkt-ssr-statics/assets/./wave-fallback-desktop-1x.webp 1x',
+				},
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 5,
+					name: 'media',
+					value: '(min-width: 1264px)',
+				},
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 5 },
+			]);
+			viewport.flush();
+			const cachedSource = viewport.getNode(5);
+			assert.equal(cachedSource.getAttribute('media'), 'not all');
+			assert.equal(cachedSource.getAttribute('srcset'), null);
+
+			viewport.setViewportSize(1280, 800);
+			assert.equal(cachedSource.getAttribute('media'), 'all');
+			assert.equal(
+				cachedSource.getAttribute('srcset'),
+				'blob:https://host.local/wave-desktop-1x 1x',
+			);
+		} finally {
+			viewport.dispose();
+		}
+	});
 });

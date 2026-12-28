@@ -873,14 +873,12 @@ function isValidHostAttrName(name: string): boolean {
 	const len = name.length;
 	if (len === 0) return false;
 	const c0 = name.charCodeAt(0);
-	if (
-		!(
-			(c0 >= 97 && c0 <= 122) ||
-			(c0 >= 65 && c0 <= 90) ||
-			c0 === 95 ||
-			c0 === 58
-		)
-	) {
+	if (!(
+		(c0 >= 97 && c0 <= 122) ||
+		(c0 >= 65 && c0 <= 90) ||
+		c0 === 95 ||
+		c0 === 58
+	)) {
 		return c0 >= 0x80 && HOST_XML_ATTR_NAME_RE.test(name);
 	}
 	for (let i = 1; i < len; i++) {
@@ -2184,6 +2182,16 @@ export class ViewportHost {
 		number,
 		{ attrName: string; rawValue: string }
 	>();
+	private inFlushBatch = false;
+	private readonly pendingSourceSrcsets = new Map<
+		number,
+		{
+			node: HostDOMElementLike;
+			attrLower: string;
+			outName: string;
+			rawValue: string;
+		}
+	>();
 	private lazyImgObserver: IntersectionObserver | null = null;
 	private readonly pendingLazyImages = new Map<
 		object,
@@ -2908,19 +2916,7 @@ export class ViewportHost {
 				const matches = evaluateMediaQuery(rawMedia, this.mediaEnv);
 				el.setAttribute('media', matches ? 'all' : 'not all');
 				if (matches) {
-					const skipped = this.skippedSourceSrcsets.get(nodeId);
-					if (skipped) {
-						this.skippedSourceSrcsets.delete(nodeId);
-						this.applySrcsetAttr(
-							nodeId,
-							el,
-							'source',
-							skipped.attrName.toLowerCase(),
-							skipped.attrName,
-							skipped.rawValue,
-							this.inertNodeIds.has(nodeId),
-						);
-					}
+					this.flushSkippedSourceSrcset(nodeId, el);
 				}
 			}
 		}
@@ -3670,6 +3666,7 @@ export class ViewportHost {
 		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
+		this.pendingSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.lastInteractedNodeId = null;
@@ -4193,15 +4190,20 @@ export class ViewportHost {
 			const coalesced = needsCoalesce ? coalesceMutationBatch(batch) : batch;
 			const coalescedLen = coalesced.length;
 
-			if (
-				coalescedLen >= 2 &&
-				typeof this.hostDoc.createDocumentFragment === 'function'
-			) {
-				this.applyBatchWithFragments(coalesced);
-			} else {
-				for (let i = 0; i < coalescedLen; i++) {
-					this.applyCommand(coalesced[i]);
+			this.inFlushBatch = true;
+			try {
+				if (
+					coalescedLen >= 2 &&
+					typeof this.hostDoc.createDocumentFragment === 'function'
+				) {
+					this.applyBatchWithFragments(coalesced);
+				} else {
+					for (let i = 0; i < coalescedLen; i++) {
+						this.applyCommand(coalesced[i]);
+					}
 				}
+			} finally {
+				this.inFlushBatch = false;
 			}
 
 			if (this.pendingRemovedNodes.size > 0) {
@@ -4211,6 +4213,10 @@ export class ViewportHost {
 					}
 				}
 				this.pendingRemovedNodes.clear();
+			}
+
+			if (this.pendingSourceSrcsets.size > 0) {
+				this.flushPendingSourceSrcsets();
 			}
 
 			if (
@@ -4589,6 +4595,7 @@ export class ViewportHost {
 		}
 		this.sourceMediaAttrs.delete(id);
 		this.skippedSourceSrcsets.delete(id);
+		this.pendingSourceSrcsets.delete(id);
 		this.nodes.delete(id);
 		this.recentUserValues.delete(id);
 		this.collapsedNodeIds.delete(id);
@@ -5196,6 +5203,53 @@ export class ViewportHost {
 		}
 	}
 
+	private flushPendingSourceSrcsets(): void {
+		const entries = Array.from(this.pendingSourceSrcsets.entries());
+		this.pendingSourceSrcsets.clear();
+		for (let i = 0; i < entries.length; i++) {
+			const [nodeId, entry] = entries[i];
+			if (this.disposed || this.getNode(nodeId) !== entry.node) continue;
+			const resolved = this.applySrcsetAttr(
+				nodeId,
+				entry.node,
+				'source',
+				entry.attrLower,
+				entry.outName,
+				entry.rawValue,
+				this.inertNodeIds.has(nodeId),
+			);
+			if (resolved !== null && resolved !== 'about:invalid') {
+				entry.node.setAttribute(entry.outName, resolved);
+				this.maybeQueueMediaAncestorsForAttr(entry.node, entry.attrLower);
+				this.maybeFlushPopupLayout(nodeId, entry.node, entry.attrLower);
+			}
+		}
+	}
+
+	private flushSkippedSourceSrcset(
+		nodeId: number,
+		el: HostDOMElementLike,
+	): void {
+		const skipped = this.skippedSourceSrcsets.get(nodeId);
+		if (!skipped) return;
+		this.skippedSourceSrcsets.delete(nodeId);
+		const attrLower = skipped.attrName.toLowerCase();
+		const resolved = this.applySrcsetAttr(
+			nodeId,
+			el,
+			'source',
+			attrLower,
+			skipped.attrName,
+			skipped.rawValue,
+			this.inertNodeIds.has(nodeId),
+		);
+		if (resolved !== null && resolved !== 'about:invalid') {
+			el.setAttribute(skipped.attrName, resolved);
+			this.maybeQueueMediaAncestorsForAttr(el, attrLower);
+			this.maybeFlushPopupLayout(nodeId, el, attrLower);
+		}
+	}
+
 	private applySrcsetAttr(
 		nodeId: number,
 		node: HostDOMElementLike,
@@ -5269,7 +5323,7 @@ export class ViewportHost {
 					return;
 				}
 				const isHighPrioritySrcset =
-					nodeTag === 'img' &&
+					(nodeTag === 'img' || nodeTag === 'source') &&
 					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy' &&
 					(this.inflightBlobFetches.size <
 						resolveMaxHighPriorityImageFetches() ||
@@ -6827,6 +6881,21 @@ export class ViewportHost {
 						}
 					}
 				} else if (attrLower === 'srcset' || attrLower === 'imagesrcset') {
+					if (nodeTag === 'source') {
+						this.skippedSourceSrcsets.delete(cmd.nodeId);
+						// Defer <source srcset> until the end of the flush batch so a
+						// sibling `media` attribute that appears after `srcset` in HTML
+						// is evaluated before deciding whether to fetch or skip.
+						if (this.inFlushBatch) {
+							this.pendingSourceSrcsets.set(cmd.nodeId, {
+								node,
+								attrLower,
+								outName,
+								rawValue: cmd.value,
+							});
+							return;
+						}
+					}
 					const resolvedSrcset = this.applySrcsetAttr(
 						cmd.nodeId,
 						node,
@@ -6844,6 +6913,14 @@ export class ViewportHost {
 					this.setSvgHrefAttr(cmd.nodeId, node, attrLower, outValue);
 				} else {
 					node.setAttribute(outName, outValue);
+				}
+				if (
+					attrLower === 'media' &&
+					nodeTag === 'source' &&
+					outValue !== 'not all' &&
+					!this.pendingSourceSrcsets.has(cmd.nodeId)
+				) {
+					this.flushSkippedSourceSrcset(cmd.nodeId, node);
 				}
 				this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 				this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
@@ -6889,6 +6966,10 @@ export class ViewportHost {
 					) {
 						this.bumpAttrGen(cmd.nodeId, attrLower);
 					}
+					if (attrLower === 'srcset' || attrLower === 'imagesrcset') {
+						this.pendingSourceSrcsets.delete(cmd.nodeId);
+						this.skippedSourceSrcsets.delete(cmd.nodeId);
+					}
 					if (attrLower === 'media') {
 						this.sourceMediaAttrs.delete(cmd.nodeId);
 					}
@@ -6917,6 +6998,13 @@ export class ViewportHost {
 						}
 					} else {
 						node.removeAttribute(outName);
+						if (
+							attrLower === 'media' &&
+							this.nodeTagNames.get(cmd.nodeId) === 'source' &&
+							!this.pendingSourceSrcsets.has(cmd.nodeId)
+						) {
+							this.flushSkippedSourceSrcset(cmd.nodeId, node);
+						}
 						this.maybeQueueMediaAncestorsForAttr(node, attrLower);
 						this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 						if (
@@ -13079,6 +13167,7 @@ export class ViewportHost {
 		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
+		this.pendingSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.viewportActive = false;
@@ -13131,6 +13220,7 @@ export class ViewportHost {
 		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
+		this.pendingSourceSrcsets.clear();
 		this.fallbackStyleNodes.clear();
 	}
 }
