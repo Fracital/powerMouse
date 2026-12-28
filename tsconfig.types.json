@@ -16,6 +16,7 @@
 		"./src/vdom/index.ts",
 		"./src/devtools/index.ts",
 		"./src/kernel/index.ts",
-		"./src/vault/index.ts"
+		"./src/vault/index.ts",
+		"./src/**/*.d.ts"
 	]
 }
