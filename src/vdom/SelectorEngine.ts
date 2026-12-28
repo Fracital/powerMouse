@@ -14,6 +14,10 @@ export interface SelectorElement {
 		readonly nodeType: number;
 		readonly data?: string;
 	}[];
+	readonly _childNodes?: readonly {
+		readonly nodeType: number;
+		readonly data?: string;
+	}[];
 	hasAttribute(name: string): boolean;
 	getAttribute(name: string): string | null;
 	hasClass(token: string): boolean;
@@ -965,7 +969,7 @@ function someDescendant(
 ): boolean {
 	const base = hasDfsTop;
 	let sp = base;
-	const children = root.childNodes;
+	const children = root._childNodes ?? root.childNodes;
 	for (let i = children.length - 1; i >= 0; i--) {
 		const child = children[i];
 		if (child.nodeType === 1) {
@@ -985,7 +989,7 @@ function someDescendant(
 			) {
 				return true;
 			}
-			const curChildren = cur.childNodes;
+			const curChildren = cur._childNodes ?? cur.childNodes;
 			for (let i = curChildren.length - 1; i >= 0; i--) {
 				const child = curChildren[i];
 				if (child.nodeType === 1) {
@@ -1023,7 +1027,7 @@ function matchRelativeHas(
 		const target = relSel.compounds[0];
 		switch (leading) {
 			case '>': {
-				const children = el.childNodes;
+				const children = el._childNodes ?? el.childNodes;
 				for (let i = 0; i < children.length; i++) {
 					const child = children[i];
 					if (
@@ -1057,7 +1061,7 @@ function matchRelativeHas(
 			if (hasDeeperCombinator(relSel)) {
 				return someDescendant(el, null, relSel, el);
 			}
-			const children = el.childNodes;
+			const children = el._childNodes ?? el.childNodes;
 			for (let i = 0; i < children.length; i++) {
 				const child = children[i];
 				if (

@@ -5906,6 +5906,15 @@ export class ScopedStyleEngine {
 	private readonly layerOrder = new Map<string, number>();
 	private readonly mediaEvalCache = new Map<string, boolean>();
 	private readonly styleCache = new WeakMap<VirtualElement, CachedStyleNode>();
+	private readonly hasRuleCache = new WeakMap<
+		VirtualElement,
+		{
+			domVer: number;
+			sheetGen: number;
+			activeEl: VirtualElement | null;
+			matched: MatchedRule[] | null;
+		}
+	>();
 	private readonly sheets = new Map<number, SheetEntry>();
 
 	private registerLayer(name: string): number {
@@ -6616,6 +6625,21 @@ export class ScopedStyleEngine {
 		const sheets = this.hasRuleSheets;
 		if (sheets.length === 0) return null;
 
+		const doc = element._ownerDocument;
+		const domVer = doc ? doc._layoutMutationVersion : -1;
+		const activeEl = doc ? doc._vdomActiveElement : null;
+		if (domVer >= 0) {
+			const cached = this.hasRuleCache.get(element);
+			if (
+				cached &&
+				cached.domVer === domVer &&
+				cached.sheetGen === this.sheetGeneration &&
+				cached.activeEl === activeEl
+			) {
+				return cached.matched;
+			}
+		}
+
 		const elId = element.id;
 		const elTag = element.localName;
 		let classList: string[] | null | undefined;
@@ -6699,6 +6723,14 @@ export class ScopedStyleEngine {
 		const out = matched as MatchedRule[] | null;
 		if (out && out.length > 1) {
 			out.sort(compareMatchedRules);
+		}
+		if (domVer >= 0) {
+			this.hasRuleCache.set(element, {
+				domVer,
+				sheetGen: this.sheetGeneration,
+				activeEl,
+				matched: out,
+			});
 		}
 		return out;
 	}
