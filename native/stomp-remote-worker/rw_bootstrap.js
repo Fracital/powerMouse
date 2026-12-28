@@ -3280,6 +3280,7 @@
 	const enc = new TextEncoder();
 	let activeUserAgent =
 		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+	let activeColorScheme = '';
 	let activeOriginUrl = '';
 
 	class Response {
@@ -3724,6 +3725,21 @@
 			return isYouTubeHost(new g.URL(urlStr).hostname);
 		} catch {
 			return false;
+		}
+	}
+	function maybeSeedYouTubeThemeCookie(urlStr) {
+		if (activeColorScheme !== 'dark' || !isYouTubeUrl(urlStr)) return;
+		try {
+			const ck = __rw_cookie_get(urlStr) || '';
+			if (/(?:^|;\s*)PREF=/.test(ck)) return;
+			// YouTube ignores Sec-CH-Prefers-Color-Scheme without PREF and triggers
+			// a client-side location.replace('/?themeRefresh=1') reload in dark mode.
+			__rw_cookie_set(
+				urlStr,
+				'PREF=f6=40000000; Domain=.youtube.com; Path=/; Secure',
+			);
+		} catch {
+			// Ignore cookie seed error.
 		}
 	}
 	function isBlockedAdUrl(urlStr) {
@@ -5139,6 +5155,7 @@
 			) {
 				reqHeaders.set('content-type', 'application/x-www-form-urlencoded');
 			}
+			maybeSeedYouTubeThemeCookie(targetUrl);
 			if (!reqHeaders.has('cookie')) {
 				try {
 					const ck = __rw_cookie_get(targetUrl);
@@ -5240,6 +5257,7 @@
 					'upgrade-insecure-requests': '1',
 					priority: 'u=0, i',
 				});
+				maybeSeedYouTubeThemeCookie(nextUrl);
 				try {
 					const ck = __rw_cookie_get(nextUrl);
 					if (ck) redirHeaders.set('cookie', ck);
@@ -5395,6 +5413,15 @@
 					p.hostEnv.userAgent
 				) {
 					activeUserAgent = p.hostEnv.userAgent;
+				}
+				if (p.colorScheme === 'dark' || p.colorScheme === 'light') {
+					activeColorScheme = p.colorScheme;
+				} else if (
+					p.hostEnv &&
+					(p.hostEnv.colorScheme === 'dark' ||
+						p.hostEnv.colorScheme === 'light')
+				) {
+					activeColorScheme = p.hostEnv.colorScheme;
 				}
 				const seeded = { ...p, useWireFetch: true };
 				if (activeOriginUrl) {
