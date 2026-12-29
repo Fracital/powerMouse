@@ -2000,6 +2000,40 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+#[inline]
+fn is_font_size_unit(u: &str) -> bool {
+    match u.len() {
+        1 => u == "%" || u.eq_ignore_ascii_case("q"),
+        2 => {
+            u.eq_ignore_ascii_case("px")
+                || u.eq_ignore_ascii_case("em")
+                || u.eq_ignore_ascii_case("pt")
+                || u.eq_ignore_ascii_case("pc")
+                || u.eq_ignore_ascii_case("in")
+                || u.eq_ignore_ascii_case("cm")
+                || u.eq_ignore_ascii_case("mm")
+                || u.eq_ignore_ascii_case("vw")
+                || u.eq_ignore_ascii_case("vh")
+        }
+        3 => {
+            u.eq_ignore_ascii_case("rem")
+                || u.eq_ignore_ascii_case("dvw")
+                || u.eq_ignore_ascii_case("dvh")
+                || u.eq_ignore_ascii_case("svw")
+                || u.eq_ignore_ascii_case("svh")
+                || u.eq_ignore_ascii_case("lvw")
+                || u.eq_ignore_ascii_case("lvh")
+                || u.eq_ignore_ascii_case("cqw")
+                || u.eq_ignore_ascii_case("cqh")
+                || u.eq_ignore_ascii_case("cqi")
+                || u.eq_ignore_ascii_case("cqb")
+        }
+        4 => u.eq_ignore_ascii_case("vmin") || u.eq_ignore_ascii_case("vmax"),
+        5 => u.eq_ignore_ascii_case("cqmin") || u.eq_ignore_ascii_case("cqmax"),
+        _ => false,
+    }
+}
+
 pub fn extract_font_size_from_shorthand(shorthand: &str) -> Option<&str> {
     for raw in shorthand.split_whitespace() {
         if raw.is_empty() {
@@ -2009,32 +2043,11 @@ pub fn extract_font_size_from_shorthand(shorthand: &str) -> Option<&str> {
             Some(idx) => &raw[..idx],
             None => raw,
         };
-        let lower = candidate.to_ascii_lowercase();
-        if root_font_size_keyword(&lower).is_some() {
+        if is_font_size_keyword(candidate) {
             return Some(candidate);
         }
         if let Some((_, unit)) = parse_signed_number_prefix(candidate) {
-            let u = unit.to_ascii_lowercase();
-            if matches!(
-                u.as_str(),
-                "%" | "px"
-                    | "em"
-                    | "rem"
-                    | "pt"
-                    | "pc"
-                    | "in"
-                    | "cm"
-                    | "mm"
-                    | "q"
-                    | "vw"
-                    | "vh"
-                    | "vmin"
-                    | "vmax"
-                    | "cqi"
-                    | "cqb"
-                    | "cqmin"
-                    | "cqmax"
-            ) {
+            if is_font_size_unit(unit) {
                 return Some(candidate);
             }
         }

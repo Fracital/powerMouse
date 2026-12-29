@@ -215,6 +215,42 @@ mod tests {
 		assert_eq!(read_u32(&abuf, 0), 8);
 		assert_eq!(abuf[4], html::TOK_COMMENT);
 		assert_eq!(read_u32(&abuf, 5), 0);
+
+		// Foreign-content CDATA inside <svg> preserves content including `>`.
+		let svg_cdata = "<svg><text><![CDATA[a > b]]></text></svg>";
+		let sbuf = html::tokenize_html(svg_cdata);
+		let mut p = 4usize;
+		let mut text_toks = Vec::new();
+		while p < sbuf.len() {
+			let kind = sbuf[p];
+			p += 1;
+			match kind {
+				html::TOK_START_TAG => {
+					let nl = read_u16(&sbuf, p) as usize;
+					p += 2 + nl + 1;
+					let ac = read_u16(&sbuf, p) as usize;
+					p += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&sbuf, p) as usize;
+						p += 2 + kl;
+						let vl = read_u32(&sbuf, p) as usize;
+						p += 4 + vl;
+					}
+				}
+				html::TOK_END_TAG => {
+					let nl = read_u16(&sbuf, p) as usize;
+					p += 2 + nl;
+				}
+				html::TOK_TEXT => {
+					let tl = read_u32(&sbuf, p) as usize;
+					p += 4;
+					text_toks.push(String::from_utf8(sbuf[p..p + tl].to_vec()).unwrap());
+					p += tl;
+				}
+				_ => panic!("unexpected kind {kind}"),
+			}
+		}
+		assert_eq!(text_toks, vec!["a > b"]);
 	}
 
 	#[test]

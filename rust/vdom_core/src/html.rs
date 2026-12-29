@@ -275,6 +275,26 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 			continue;
 		}
 
+		// Foreign-content CDATA section inside <svg>: <![CDATA[ ... ]]>
+		if i + 9 <= n
+			&& ns_scopes.last().copied() == Some(1)
+			&& bytes[i + 1] == b'!'
+			&& bytes[i + 2..i + 9] == *b"[CDATA["
+		{
+			flush_text(out, &mut token_count, text_start, i);
+			let content_start = i + 9;
+			if let Some(rel) = find_subslice(&bytes[content_start..], b"]]>") {
+				let content_end = content_start + rel;
+				flush_text(out, &mut token_count, content_start, content_end);
+				i = content_end + 3;
+			} else {
+				flush_text(out, &mut token_count, content_start, n);
+				i = n;
+			}
+			text_start = i;
+			continue;
+		}
+
 		// Other <!...> declarations: skip to '>'.
 		if i + 1 < n && bytes[i + 1] == b'!' {
 			flush_text(out, &mut token_count, text_start, i);

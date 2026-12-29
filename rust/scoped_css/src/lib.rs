@@ -791,4 +791,26 @@ mod tests {
             std::borrow::Cow::Borrowed(_)
         ));
     }
+
+    #[test]
+    fn root_font_shorthand_viewport_units_emit_vdom_rem() {
+        let mut cfg = default_cfg();
+        cfg.scope_viewport_units = true;
+        cfg.scope_rem_units = true;
+        let out = scope_css_core(
+            "html { font: 400 2vw/1.5 sans-serif; } .box { padding: 1.5rem; }",
+            cfg,
+        );
+        assert!(
+            out.css.contains("font: 400 2cqw/1.5 sans-serif;"),
+            "got: {}",
+            out.css
+        );
+        assert!(out.css.contains("--vdom-rem: 2cqw;"), "got: {}", out.css);
+        assert!(
+            out.css.contains("calc(1.5 * var(--vdom-rem, 16px))"),
+            "got: {}",
+            out.css
+        );
+    }
 }
