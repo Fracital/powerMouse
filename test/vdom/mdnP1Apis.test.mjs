@@ -154,8 +154,14 @@ describe('P1 CSSOM APIs', () => {
 		mediaRule.deleteRule(0);
 		assert.equal(mediaRule.cssRules.length, 1);
 
-		assert.throws(() => sheet.insertRule('.x {}', 99), RangeError);
-		assert.throws(() => sheet.deleteRule(99), RangeError);
+		assert.throws(
+			() => sheet.insertRule('.x {}', 99),
+			(err) => err instanceof DOMException && err.name === 'IndexSizeError',
+		);
+		assert.throws(
+			() => sheet.deleteRule(99),
+			(err) => err instanceof DOMException && err.name === 'IndexSizeError',
+		);
 
 		sheet.replaceSync('body { margin: 0; }');
 		assert.equal(sheet.cssRules.length, 1);

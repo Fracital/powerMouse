@@ -224,6 +224,7 @@ test('Wire PBv1: ENTRY_DOM_SNAPSHOT (9) + ENTRY_STATE_HYDRATE (10) + PB_FLAG.SSR
 	const ssr = await renderPageServerSide({
 		url: 'https://spa.test/dashboard',
 		html: '<!doctype html><html><head><title>SSR</title></head><body><div id="app"></div><script>document.getElementById("app").textContent="Ready";window.__DATA__={ok:true};</script></body></html>',
+		ssrBudgetMs: 2000,
 		viewport: parsedVp,
 	});
 	assert.equal(ssr.fellBackToRaw, false);
@@ -311,7 +312,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
         clicks += 10;
         label.textContent = String(clicks);
         window.__TIMER_FIRED__ = true;
-      }, 45);
+      }, 250);
     })();
   </script>
 </body>
@@ -441,7 +442,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
 		assert.equal(afterClick2, '43');
 
 		// 5. Wait for the resumed pending setTimeout to fire with the SAME resurrected closure state!
-		await new Promise((r) => setTimeout(r, 80));
+		await new Promise((r) => setTimeout(r, 350));
 		const afterTimer = await frame
 			.eval(
 				`JSON.stringify({

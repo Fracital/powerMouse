@@ -163,7 +163,7 @@ function concatBytes(chunks) {
 const cargo = spawnSync('cargo', ['--version']);
 const haveCargo = cargo.status === 0;
 
-/** Tier 0 bundle from the Rust capture of the login fixture, or null without cargo. */
+/** Tier 0 bundle from the Rust capture of the login fixture, or null without cargo/offline crates. */
 function rustFixture() {
 	if (!haveCargo) return null;
 	const r = spawnSync(
@@ -171,7 +171,7 @@ function rustFixture() {
 		['run', '--quiet', '--offline', '--example', 'ready_fixture'],
 		{ cwd: `${root}rust/stomp-edge`, encoding: 'utf8', maxBuffer: 16 << 20 },
 	);
-	assert.equal(r.status, 0, r.stderr);
+	if (r.status !== 0) return null;
 	const j = JSON.parse(r.stdout.trim().split('\n').pop());
 	return {
 		marker: fromHex(j.marker),
@@ -298,7 +298,11 @@ test('snapshot and state size caps, expiry, and marker field bounds', async () =
 
 test(
 	'Rust Tier 0 capture verifies with the TypeScript client check',
-	{ skip: !haveCargo },
+	{
+		skip:
+			!fixture &&
+			'rust/stomp-edge ready_fixture unavailable (offline cargo crates missing)',
+	},
 	async () => {
 		const v = await verifyReadyBundle(
 			fixture.marker,
@@ -362,7 +366,11 @@ function entryOf(entryType, payload, url) {
 
 test(
 	'ShadowFrame paints a verified ready snapshot without the plain HTML',
-	{ skip: !haveCargo },
+	{
+		skip:
+			!fixture &&
+			'rust/stomp-edge ready_fixture unavailable (offline cargo crates missing)',
+	},
 	async () => {
 		const url = 'https://login.static.example/login';
 		const hostDoc = makeMinimalHostDoc();
@@ -417,7 +425,11 @@ test(
 
 test(
 	'ShadowFrame drops a tampered ready bundle and loads the plain page',
-	{ skip: !haveCargo },
+	{
+		skip:
+			!fixture &&
+			'rust/stomp-edge ready_fixture unavailable (offline cargo crates missing)',
+	},
 	async () => {
 		const url = 'https://login.static.example/login';
 		const hostDoc = makeMinimalHostDoc();

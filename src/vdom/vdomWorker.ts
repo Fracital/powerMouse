@@ -5730,9 +5730,20 @@ export class VdomWorkerRuntime {
 		}
 
 		// 5. Perform 2-pass cyclic heap + AST-lifted closure + DOM listener + timer resurrection.
+		const hasPureDataHeap =
+			this.skipScriptKeys.size > 0 &&
+			Boolean(
+				rawHeap &&
+				typeof rawHeap === 'object' &&
+				rawHeap.version === 1 &&
+				Array.isArray(rawHeap.objects) &&
+				rawHeap.globals &&
+				typeof rawHeap.globals === 'object' &&
+				Object.keys(rawHeap.globals).length > 0,
+			);
 		let resumeResult: ResumeHeapResult | null = null;
 		if (
-			heapResumable &&
+			(heapResumable || hasPureDataHeap) &&
 			state.heap &&
 			typeof state.heap === 'object' &&
 			(state.heap as SerializedHeapSnapshot).version === 1

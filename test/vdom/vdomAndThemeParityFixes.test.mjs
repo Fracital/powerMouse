@@ -295,7 +295,7 @@ test('ViewportHost resolves ShadowRoot sheet blobs/fonts, allows safe data:image
 			op: MUTATION_OP.SET_SHEET,
 			sheetId: 1,
 			cssText: [
-				'/*@stomp-sr:11*/',
+				'/*@vdom-sr:11*/',
 				'@font-face { font-family: "RedditDisplay"; src: url("https://www.redditstatic.com/fonts/display.woff2") format("woff2"); }',
 				'.card { background-image: url("https://www.redditstatic.com/bg.png"); }',
 			].join('\n'),

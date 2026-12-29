@@ -24,10 +24,19 @@ import {
 	WIRE_OP,
 } from '../../dist/vdom.mjs';
 
-test('WireProtocol: default MUTATIONS uncompressed, opts.compress compresses MUTATIONS & TLV >= 4KB', () => {
+test('WireProtocol: MUTATIONS compresses >= 256B by default, compress: false skips, TLV compresses >= 4KB', () => {
 	const raw = new Uint8Array(1024);
 	for (let i = 0; i < raw.length; i++) raw[i] = i & 0xff;
-	const mutFrame = encodeWireFrame(WIRE_OP.MUTATIONS, raw, { seq: 9 });
+	const mutComp = encodeWireFrame(WIRE_OP.MUTATIONS, raw, { seq: 9 });
+	assert.ok(mutComp.byteLength < WIRE_HEADER_BYTES + raw.byteLength);
+	const mutCompDec = decodeWireFrame(mutComp);
+	assert.notEqual(mutCompDec.flags & WIRE_FLAG_LZ4, 0);
+	assert.deepEqual(Array.from(mutCompDec.payload), Array.from(raw));
+
+	const mutFrame = encodeWireFrame(WIRE_OP.MUTATIONS, raw, {
+		seq: 9,
+		compress: false,
+	});
 	assert.equal(mutFrame.byteLength, WIRE_HEADER_BYTES + raw.byteLength);
 	const mutDec = decodeWireFrame(mutFrame);
 	assert.equal(mutDec.flags & WIRE_FLAG_LZ4, 0);

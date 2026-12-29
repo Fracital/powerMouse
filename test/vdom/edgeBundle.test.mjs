@@ -418,7 +418,14 @@ test('EdgeBundleClient: streaming decode handles arbitrary chunk splits and popu
 	assert.equal(wispRes.trailer.totalEntries, 3);
 });
 
-test('EdgeBundleClient <-> Rust stomp_edge: bit-exact FNV-1a parity & full binary round-trip', async () => {
+test(
+	'EdgeBundleClient <-> Rust stomp_edge: bit-exact FNV-1a parity & full binary round-trip',
+	{
+		skip:
+			!existsSync(parityProbeBin) &&
+			`Compiled Rust parity probe not found at ${parityProbeBin}`,
+	},
+	async () => {
 	assert.equal(
 		existsSync(parityProbeBin),
 		true,

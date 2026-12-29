@@ -4501,6 +4501,10 @@ export class VirtualAnimation extends VirtualEventTarget {
 			typeof rawDuration === 'number' && Number.isFinite(rawDuration)
 				? Math.max(0, rawDuration)
 				: 0;
+		if (duration === 0) {
+			this.finish();
+			return;
+		}
 		this.playState = 'running';
 		this._finishTimer = setTimeout(
 			() => {
@@ -4509,7 +4513,7 @@ export class VirtualAnimation extends VirtualEventTarget {
 					this.finish();
 				}
 			},
-			duration === 0 ? 0 : Math.min(duration, 16),
+			Math.min(duration, 16),
 		);
 	}
 
