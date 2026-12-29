@@ -24,11 +24,12 @@ const LOWER_CACHE_ORIGIN = 'https://lowerer-cache.invalid/v1/';
 const LOWER_CACHE_PERSIST_MAX_ENTRIES = 512;
 const LOWER_CACHE_PERSIST_MIN_CHARS = 4096;
 const LOWER_CACHE_HYDRATE_BATCH = 64;
-const LOWER_CACHE_RETAIN_SOURCE_MAX = 64 * 1024;
+const LOWER_CACHE_PERSIST_HASH_HEADER = 'x-content-hash';
 const MAX_RETAINED_LOWERER_WASM_BYTES = 64 * 1024 * 1024;
 
 interface LowerCacheEntry {
 	readonly source: string | null;
+	readonly fullHash?: string;
 	readonly result: CompartmentLowerResult;
 	readonly bytes: number;
 }
@@ -56,38 +57,45 @@ const FAST_HASH_THRESHOLD = 512 * 1024;
 const FAST_HASH_WINDOWS = 64;
 const FAST_HASH_WINDOW_LEN = 128;
 
-function hashLowerSource(input: string): string {
+function hashLowerSourceFull(input: string): string {
 	const len = input.length;
 	let h1 = 0x811c9dc5 ^ len;
 	let h2 = 0x050c5d1f ^ (len >>> 16);
+	let i = 0;
+	for (; i + 3 < len; i += 4) {
+		const c0 = input.charCodeAt(i);
+		const c1 = input.charCodeAt(i + 1);
+		const c2 = input.charCodeAt(i + 2);
+		const c3 = input.charCodeAt(i + 3);
+		h1 = Math.imul(h1 ^ (c0 | (c1 << 16)), 0x01000193);
+		h2 = Math.imul(h2 ^ (c2 | (c3 << 16)), 0x85ebca6b);
+	}
+	for (; i < len; i++) {
+		const ch = input.charCodeAt(i);
+		h1 = Math.imul(h1 ^ ch, 0x01000193);
+		h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+	}
+	return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${len.toString(16)}`;
+}
+
+function hashLowerSource(input: string): string {
+	const len = input.length;
 	if (len <= FAST_HASH_THRESHOLD) {
-		let i = 0;
-		for (; i + 3 < len; i += 4) {
-			const c0 = input.charCodeAt(i);
-			const c1 = input.charCodeAt(i + 1);
-			const c2 = input.charCodeAt(i + 2);
-			const c3 = input.charCodeAt(i + 3);
-			h1 = Math.imul(h1 ^ (c0 | (c1 << 16)), 0x01000193);
-			h2 = Math.imul(h2 ^ (c2 | (c3 << 16)), 0x85ebca6b);
-		}
-		for (; i < len; i++) {
+		return hashLowerSourceFull(input);
+	}
+	let h1 = 0x811c9dc5 ^ len;
+	let h2 = 0x050c5d1f ^ (len >>> 16);
+	const maxStart = len - FAST_HASH_WINDOW_LEN;
+	const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
+	for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
+		const start = w === FAST_HASH_WINDOWS - 1 ? maxStart : w * step;
+		const end = start + FAST_HASH_WINDOW_LEN;
+		for (let i = start; i < end; i++) {
 			const ch = input.charCodeAt(i);
-			h1 = Math.imul(h1 ^ ch, 0x01000193);
-			h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
-		}
-	} else {
-		const maxStart = len - FAST_HASH_WINDOW_LEN;
-		const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
-		for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
-			const start = w === FAST_HASH_WINDOWS - 1 ? maxStart : w * step;
-			const end = start + FAST_HASH_WINDOW_LEN;
-			for (let i = start; i < end; i++) {
-				const ch = input.charCodeAt(i);
-				h1 ^= ch & 0xff;
-				h1 = Math.imul(h1, 0x01000193);
-				h2 ^= (ch >>> 8) ^ (i & 0xff);
-				h2 = Math.imul(h2, 0x01000193);
-			}
+			h1 ^= ch & 0xff;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= (ch >>> 8) ^ (i & 0xff);
+			h2 = Math.imul(h2, 0x01000193);
 		}
 	}
 	const head =
@@ -135,8 +143,10 @@ export function hydratePersistentLowerCache(): Promise<void> {
 						if (!cacheKey || lowerCache.has(cacheKey)) return null;
 						const res = await cache.match(req);
 						if (!res) return null;
+						const fullHash = res.headers.get(LOWER_CACHE_PERSIST_HASH_HEADER);
+						if (!fullHash) return null;
 						const loweredCode = await res.text();
-						return { cacheKey, loweredCode };
+						return { cacheKey, fullHash, loweredCode };
 					}),
 				);
 				for (const item of batch) {
@@ -158,6 +168,7 @@ export function hydratePersistentLowerCache(): Promise<void> {
 					}
 					lowerCache.set(item.cacheKey, {
 						source: null,
+						fullHash: item.fullHash,
 						result: { code: item.loweredCode, prelowered: true },
 						bytes: entryBytes,
 					});
@@ -171,7 +182,11 @@ export function hydratePersistentLowerCache(): Promise<void> {
 	return persistentCacheHydration;
 }
 
-function persistLoweredEntry(cacheKey: string, loweredCode: string): void {
+function persistLoweredEntry(
+	cacheKey: string,
+	fullHash: string,
+	loweredCode: string,
+): void {
 	if (
 		typeof caches === 'undefined' ||
 		loweredCode.length < LOWER_CACHE_PERSIST_MIN_CHARS ||
@@ -186,7 +201,10 @@ function persistLoweredEntry(cacheKey: string, loweredCode: string): void {
 				return c.put(
 					LOWER_CACHE_ORIGIN + encodeURIComponent(cacheKey),
 					new Response(loweredCode, {
-						headers: { 'content-type': 'text/plain; charset=utf-8' },
+						headers: {
+							'content-type': 'text/plain; charset=utf-8',
+							[LOWER_CACHE_PERSIST_HASH_HEADER]: fullHash,
+						},
 					}),
 				);
 			})
@@ -1645,7 +1663,10 @@ export function lowerCompartmentScript(
 		const cached = lowerCache.get(cacheKey);
 		if (
 			cached !== undefined &&
-			(cached.source === null || cached.source === code)
+			(cached.source !== null
+				? cached.source === code
+				: cached.fullHash !== undefined &&
+					cached.fullHash === hashLowerSourceFull(code))
 		) {
 			if (lastLowerCacheKey !== cacheKey) {
 				lowerCache.delete(cacheKey);
@@ -1658,10 +1679,7 @@ export function lowerCompartmentScript(
 
 	const finish = (result: CompartmentLowerResult): CompartmentLowerResult => {
 		if (cacheable) {
-			const retainedSource =
-				code.length <= LOWER_CACHE_RETAIN_SOURCE_MAX ? code : null;
-			const entryBytes =
-				(retainedSource ? retainedSource.length : 0) + result.code.length;
+			const entryBytes = code.length + result.code.length;
 			const prev = lowerCache.get(cacheKey);
 			if (prev) {
 				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
@@ -1684,7 +1702,7 @@ export function lowerCompartmentScript(
 			}
 			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {
 				lowerCache.set(cacheKey, {
-					source: retainedSource,
+					source: code,
 					result,
 					bytes: entryBytes,
 				});
@@ -1692,7 +1710,7 @@ export function lowerCompartmentScript(
 				lastLowerCacheKey = cacheKey;
 			}
 			if (result.prelowered) {
-				persistLoweredEntry(cacheKey, result.code);
+				persistLoweredEntry(cacheKey, hashLowerSourceFull(code), result.code);
 			}
 		}
 		return result;

@@ -814,4 +814,33 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		assert.equal(runLowered(loneHigh, {}, { env }).result, 1);
 		assert.equal(runLowered(loneLow, {}, { env }).result, 1);
 	});
+
+	test('LRU cache never collides on >512KB scripts differing only at offset 511', () => {
+		const env = Object.assign(Object.create(null), { Object, JSON });
+		env.globalThis = env;
+		env.self = env;
+		env.window = env;
+
+		const prefix = 'var x = ';
+		const pad = ' '.repeat(614_400);
+		const a = `${prefix}111;${pad.slice(0, 500)}/*a*/${pad.slice(505)}x;`;
+		const b = `${prefix}222;${pad.slice(0, 500)}/*b*/${pad.slice(505)}x;`;
+		assert.equal(a.length, b.length);
+		assert.ok(a.length > 512 * 1024);
+
+		// Also construct exact offset-511 diff where head/mid/tail/windows match.
+		const lead = `var r = 0;${' '.repeat(501)}`;
+		const tail = ' '.repeat(614_411 - lead.length - 4);
+		const s1 = `${lead}r=1;${tail}`;
+		const s2 = `${lead}r=2;${tail}`;
+		assert.equal(s1.length, 614_411);
+		assert.equal(s2.length, 614_411);
+
+		assert.equal(runLowered(s1, {}, { env }).result, 1);
+		assert.equal(runLowered(s2, {}, { env }).result, 2);
+		assert.equal(runLowered(s1, {}, { env }).result, 1);
+		assert.equal(runLowered(s2, {}, { env }).result, 2);
+		assert.equal(runLowered(a, {}, { env }).result, 111);
+		assert.equal(runLowered(b, {}, { env }).result, 222);
+	});
 });
