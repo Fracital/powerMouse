@@ -118,7 +118,12 @@ export function originalOf(
  * property, or anything css-tree can't parse) through the binary route.
  */
 export function rewriteCSSValueURLs(value: string, url: StompURL): string {
-	if (!value.includes('(')) return value;
+	if (
+		!value.includes('(') ||
+		(!value.includes('u') && !value.includes('U') && !value.includes('\\'))
+	) {
+		return value;
+	}
 	let base: string | undefined;
 	return value.replace(
 		RAW_URL,

@@ -649,6 +649,24 @@ export declare interface DataURI {
 	data: string;
 }
 
+let sharedDataEncoder: TextEncoder | null = null;
+let sharedDataDecoder: TextDecoder | null = null;
+
+const BASE64_CHUNK_SIZE = 4096;
+
+function bytesToBinaryString(bytes: Uint8Array): string {
+	const len = bytes.length;
+	if (len <= BASE64_CHUNK_SIZE) {
+		return String.fromCharCode(...bytes);
+	}
+	let out = '';
+	for (let i = 0; i < len; i += BASE64_CHUNK_SIZE) {
+		const end = i + BASE64_CHUNK_SIZE < len ? i + BASE64_CHUNK_SIZE : len;
+		out += String.fromCharCode(...bytes.subarray(i, end));
+	}
+	return out;
+}
+
 export function parseDataURI(pathname: string): DataURI {
 	const comma = pathname.indexOf(',');
 	const type = pathname.slice(0, comma);
@@ -662,7 +680,8 @@ export function parseDataURI(pathname: string): DataURI {
 		const binary = atob(data);
 		const bytes = new Uint8Array(binary.length);
 		for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-		data = new TextDecoder().decode(bytes);
+		if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
+		data = sharedDataDecoder.decode(bytes);
 	} else {
 		// RFC 2397 bodies are percent-encoded (Reddit ships scripts as
 		// data:text/javascript,%7B...); the parser needs the real text
@@ -681,13 +700,12 @@ export function parseDataURI(pathname: string): DataURI {
 }
 
 export function createDataURI(data: DataURI) {
-	return `data:${[data.mime, ...data.attributes].join(';')},${
-		data.attributes.includes('base64')
-			? btoa(
-					Array.from(new TextEncoder().encode(data.data), (byte) =>
-						String.fromCharCode(byte),
-					).join(''),
-				)
-			: encodeURIComponent(data.data)
-	}`;
+	const header = data.attributes.length
+		? `${data.mime};${data.attributes.join(';')}`
+		: data.mime;
+	if (data.attributes.includes('base64')) {
+		if (!sharedDataEncoder) sharedDataEncoder = new TextEncoder();
+		return `data:${header},${btoa(bytesToBinaryString(sharedDataEncoder.encode(data.data)))}`;
+	}
+	return `data:${header},${encodeURIComponent(data.data)}`;
 }
