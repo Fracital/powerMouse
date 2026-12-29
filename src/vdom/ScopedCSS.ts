@@ -3109,25 +3109,53 @@ function isRootSubjectSelector(
 		}
 	}
 	const subject = s.slice(lastCombinatorEnd);
-	const htmlIdx = subject.indexOf(htmlClassToken);
-	if (htmlIdx >= 0) {
-		const afterIdx = htmlIdx + htmlClassToken.length;
-		if (
-			afterIdx >= subject.length ||
-			!isIdentCharCode(subject.charCodeAt(afterIdx))
-		) {
-			return true;
+	const whereToken = `div:where(${htmlClassToken})`;
+	let parenDepth = 0;
+	let bracketDepth = 0;
+	let sq = 0;
+	for (let k = 0; k < subject.length; k++) {
+		const c = subject.charCodeAt(k);
+		if (sq !== 0) {
+			if (c === 92 && k + 1 < subject.length) k++;
+			else if (c === sq) sq = 0;
+			continue;
 		}
-	}
-	const hostIdx = subject.indexOf(':host');
-	if (hostIdx >= 0) {
-		const afterHost = hostIdx + 5;
-		if (
-			afterHost >= subject.length ||
-			!isIdentCharCode(subject.charCodeAt(afterHost))
-		) {
-			return true;
+		if (c === 92 && k + 1 < subject.length) {
+			k++;
+			continue;
 		}
+		if (c === 34 || c === 39) {
+			sq = c;
+			continue;
+		}
+		if (parenDepth === 0 && bracketDepth === 0) {
+			if (subject.startsWith(htmlClassToken, k)) {
+				const afterIdx = k + htmlClassToken.length;
+				if (
+					afterIdx >= subject.length ||
+					!isIdentCharCode(subject.charCodeAt(afterIdx))
+				) {
+					return true;
+				}
+			} else if (
+				subject.startsWith(whereToken, k) &&
+				(k === 0 || !isIdentCharCode(subject.charCodeAt(k - 1)))
+			) {
+				return true;
+			} else if (subject.startsWith(':host', k)) {
+				const afterHost = k + 5;
+				if (
+					afterHost >= subject.length ||
+					!isIdentCharCode(subject.charCodeAt(afterHost))
+				) {
+					return true;
+				}
+			}
+		}
+		if (c === 40) parenDepth++;
+		else if (c === 41 && parenDepth > 0) parenDepth--;
+		else if (c === 91) bracketDepth++;
+		else if (c === 93 && bracketDepth > 0) bracketDepth--;
 	}
 	return false;
 }

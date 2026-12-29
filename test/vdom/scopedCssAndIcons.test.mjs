@@ -973,4 +973,35 @@ describe('Dark mode, specificity preservation, WASM ABI parity, and lazy ScopedS
 		assert.equal(btnCs.getPropertyValue('display'), 'inline-flex');
 		assert.equal(btnCs.getPropertyValue('opacity'), '0.9');
 	});
+
+	test('isRootSubjectSelector ignores functional pseudo-classes and attribute strings (JS parity with scopedCss.wasm)', () => {
+		const css = [
+			':not(html) { font-size: 12px; }',
+			':not(:root) { font-size: 13px; }',
+			'div:has(:root) { font-size: 14px; }',
+			':is(html, body) { font-size: 15px; }',
+			'[data-cls=".vdom-html"] { font-size: 16px; }',
+			'html:not(.style-scope) { font-size: 10px; }',
+			':root.dark { font-size: 18px; }',
+		].join('\n');
+		const res = scopeCSS(css, {
+			instanceId: 'vp-root-subj',
+			scopeRemUnits: true,
+		});
+		assert.equal(
+			res.css.includes(':not(div:where(.vdom-html)) { font-size: 12px; }'),
+			true,
+		);
+		assert.equal(
+			res.css.includes(':not(.vdom-html) { font-size: 13px; }'),
+			true,
+		);
+		assert.equal(res.css.includes('--vdom-rem: 12px'), false);
+		assert.equal(res.css.includes('--vdom-rem: 13px'), false);
+		assert.equal(res.css.includes('--vdom-rem: 14px'), false);
+		assert.equal(res.css.includes('--vdom-rem: 15px'), false);
+		assert.equal(res.css.includes('--vdom-rem: 16px'), false);
+		assert.equal(res.css.includes('--vdom-rem: 10px;'), true);
+		assert.equal(res.css.includes('--vdom-rem: 18px;'), true);
+	});
 });
