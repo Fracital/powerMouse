@@ -359,7 +359,8 @@ describe('Live viewport resize propagation, matchMedia change events, and @media
 			);
 			assert.deepEqual(initialMatches, { desktop: true, band: true });
 
-			const rootEl = env.shadowRoot.children[0];
+			const containerEl = env.shadowRoot.children[0];
+			const rootEl = containerEl?.children[0];
 			assert.equal(rootEl.style.getPropertyValue('--vdom-vw'), '10.24px');
 			assert.equal(rootEl.style.getPropertyValue('--vdom-vh'), '7.68px');
 

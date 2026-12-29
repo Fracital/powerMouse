@@ -797,7 +797,8 @@ describe('ViewportHost', () => {
 		btn.addEventListener('click', () => {
 			virtualClickReceived = true;
 		});
-		const mountedRoot = env.shadowRoot.children[0];
+		const mountedContainer = env.shadowRoot.children[0];
+		const mountedRoot = mountedContainer.children[0];
 		const mountedBtn = mountedRoot.children[0];
 		env.shadowRoot.dispatchMockEvent('click', {
 			target: mountedBtn,

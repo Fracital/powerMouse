@@ -106,7 +106,10 @@ function mount(styles, extraOpts = {}) {
 		cancelFrame: (id) => clearTimeout(id),
 		...extraOpts,
 	});
-	const rootEl = container._shadow.childNodes.find((n) => n.tagName === 'DIV');
+	const containerEl = container._shadow.childNodes.find(
+		(n) => n.tagName === 'DIV',
+	);
+	const rootEl = containerEl?.childNodes[0];
 	const cmds = [
 		{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
 		{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },

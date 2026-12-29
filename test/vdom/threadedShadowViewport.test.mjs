@@ -395,20 +395,33 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 		onHostInteract: (ev) => hostInteractions.push(ev),
 	});
 
-	// ShadowRoot inner root must set explicit 100% sizing + overflow: auto + container-type: size
-	// so it never collapses to 0px height under contain: layout style paint.
+	// ShadowRoot mounts a non-scrolling container-query wrapper (.stomp-root-container)
+	// with container-type: size + overflow: clip around the scrolling .stomp-root
+	// (explicit 100% sizing + overflow: auto) so cqw/cqh units work without trapping
+	// position: fixed descendants inside the scroll container.
 	const shadowRoot = container._closedShadow;
-	const rootDiv = shadowRoot.childNodes.find((n) => n.tagName === 'DIV');
+	const containerDiv = shadowRoot.childNodes.find((n) => n.tagName === 'DIV');
+	assert.ok(containerDiv);
+	assert.equal(containerDiv.style.getPropertyValue('container-type'), 'size');
+	assert.equal(containerDiv.style.getPropertyValue('width'), '100%');
+	assert.equal(containerDiv.style.getPropertyValue('height'), '100%');
+	assert.equal(containerDiv.style.getPropertyValue('overflow'), 'clip');
+	assert.equal(containerDiv.style.getPropertyValue('box-sizing'), 'border-box');
+
+	const rootDiv = containerDiv.childNodes[0];
 	assert.ok(rootDiv);
-	assert.equal(rootDiv.style.getPropertyValue('container-type'), 'size');
 	assert.equal(rootDiv.style.getPropertyValue('width'), '100%');
 	assert.equal(rootDiv.style.getPropertyValue('height'), '100%');
 	assert.equal(rootDiv.style.getPropertyValue('overflow'), 'auto');
 	assert.equal(rootDiv.style.getPropertyValue('box-sizing'), 'border-box');
 
-	// Reset stylesheet must size :host and .stomp-root to 100% width/height too.
+	// Reset stylesheet must size :host, .stomp-root-container, and .stomp-root to 100% width/height too.
 	const resetSheet = host.appliedStyleSheetTexts[0] ?? '';
 	assert.match(resetSheet, /:host\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/);
+	assert.match(
+		resetSheet,
+		/\.stomp-root-container\s*\{[^}]*width:\s*100%[^}]*height:\s*100%[^}]*overflow:\s*clip[^}]*container-type:\s*size/,
+	);
 	assert.match(
 		resetSheet,
 		/\.stomp-root\s*\{[^}]*width:\s*100%[^}]*height:\s*100%[^}]*overflow:\s*auto/,

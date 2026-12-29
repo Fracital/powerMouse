@@ -143,7 +143,7 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 		assert.ok(reset.includes('@layer stomp-reset {'));
 		assert.ok(
 			reset.includes(
-				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
+				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }',
 			),
 		);
 		assert.ok(
@@ -619,7 +619,10 @@ describe('Krunk WASD PointerLock keyboard forwarding, @font-face hoisting, and p
 		]);
 		vp.flush();
 
-		const rootEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+		const containerEl = env.shadowRoot.children.find(
+			(el) => el.tagName === 'DIV',
+		);
+		const rootEl = containerEl?.children[0];
 		const canvasEl = rootEl?.children[0];
 		assert.equal(canvasEl?.tagName, 'CANVAS');
 

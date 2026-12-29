@@ -555,7 +555,7 @@ describe('Search, form submission, link navigation, stylesheet base URL, and blo
 		frame.dispose();
 	});
 
-	test('external <link rel="stylesheet"> prepends /*@stomp-base:...*/ before SET_SHEET', async () => {
+	test('external <link rel="stylesheet"> prepends /*@vdom-base:...*/ before SET_SHEET', async () => {
 		const sheetPayloads = [];
 		const runtime = new VdomWorkerRuntime(
 			(msg) => {
@@ -602,9 +602,9 @@ describe('Search, form submission, link navigation, stylesheet base URL, and blo
 		assert.equal(sheetPayloads.length, 1);
 		assert.ok(
 			sheetPayloads[0].startsWith(
-				'/*@stomp-base:https://r.bing.com/rp/main.css*/\n',
+				'/*@vdom-base:https://r.bing.com/rp/main.css*/\n',
 			),
-			`expected @stomp-base header, got: ${sheetPayloads[0]}`,
+			`expected @vdom-base header, got: ${sheetPayloads[0]}`,
 		);
 		assert.ok(sheetPayloads[0].includes('url(icons/search.svg)'));
 
@@ -888,7 +888,7 @@ describe('Search, form submission, link navigation, stylesheet base URL, and blo
 			hostDocument: hostDoc,
 			baseUrl: 'https://example.com/',
 		});
-		const rootEl = hostEl.shadowRoot.firstChild;
+		const rootEl = hostEl.shadowRoot.firstChild?.firstChild;
 
 		// Manual setRenderBlocked(true) hides rootEl and setRenderBlocked(false) reveals it.
 		viewport.setRenderBlocked(true, 500);
@@ -926,7 +926,7 @@ describe('Search, form submission, link navigation, stylesheet base URL, and blo
 			'https://example.com/',
 		);
 
-		const frameRoot = frameContainer.shadowRoot.firstChild;
+		const frameRoot = frameContainer.shadowRoot.firstChild?.firstChild;
 		assert.equal(frame.viewport.isRenderBlocked, true);
 		assert.equal(frameRoot.style.getPropertyValue('visibility'), 'hidden');
 

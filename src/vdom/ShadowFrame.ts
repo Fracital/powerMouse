@@ -6930,6 +6930,7 @@ export class ShadowFrame {
 						this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
 					}
 				} else if (customKind === 'AD_SLOT') {
+					this.viewport.flush();
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
 					this.setLoading(Boolean(frame.payload.loading));
