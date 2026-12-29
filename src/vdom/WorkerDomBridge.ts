@@ -10595,7 +10595,6 @@ export function installWorkerDomGlobals(
 
 			if (
 				!isSvg &&
-				(width === 0 || height === 0) &&
 				typeof globalThis.createImageBitmap === 'function' &&
 				(blobObj || (bytes && typeof Blob === 'function'))
 			) {
@@ -10621,8 +10620,10 @@ export function installWorkerDomGlobals(
 						return;
 					}
 					bitmap = decodedBitmap;
-					width = decodedBitmap.width;
-					height = decodedBitmap.height;
+					if (width === 0 || height === 0) {
+						width = decodedBitmap.width;
+						height = decodedBitmap.height;
+					}
 				} catch {
 					bitmap = null;
 				}

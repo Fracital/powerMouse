@@ -167,7 +167,7 @@ export function hashContent(input: string): string {
 		.padStart(8, '0')}`;
 }
 
-const FAST_HASH_THRESHOLD = 65536;
+const FAST_HASH_THRESHOLD = 512 * 1024;
 const FAST_HASH_WINDOWS = 64;
 const FAST_HASH_WINDOW_LEN = 128;
 
@@ -178,11 +178,30 @@ const FAST_HASH_WINDOW_LEN = 128;
  */
 function hashContentFast(input: string): string {
 	const len = input.length;
-	if (len <= FAST_HASH_THRESHOLD) {
+	if (len <= 65536) {
 		return hashContent(input);
 	}
 	let h1 = 0x811c9dc5 ^ len;
 	let h2 = 0x050c5d1f ^ (len >>> 16);
+	if (len <= FAST_HASH_THRESHOLD) {
+		let i = 0;
+		for (; i + 3 < len; i += 4) {
+			const c0 = input.charCodeAt(i);
+			const c1 = input.charCodeAt(i + 1);
+			const c2 = input.charCodeAt(i + 2);
+			const c3 = input.charCodeAt(i + 3);
+			h1 = Math.imul(h1 ^ (c0 | (c1 << 16)), 0x01000193);
+			h2 = Math.imul(h2 ^ (c2 | (c3 << 16)), 0x85ebca6b);
+		}
+		for (; i < len; i++) {
+			const ch = input.charCodeAt(i);
+			h1 = Math.imul(h1 ^ ch, 0x01000193);
+			h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+		}
+		return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+			.toString(16)
+			.padStart(8, '0')}`;
+	}
 	const maxStart = len - FAST_HASH_WINDOW_LEN;
 	const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
 	for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
@@ -1082,7 +1101,7 @@ const SHARED_PRELOWERED_FN_MAX_ENTRIES = 256;
 const SHARED_PRELOWERED_FN_MAX_BYTES = 32 * 1024 * 1024;
 const SHARED_PRELOWERED_FN_CACHE = new Map<
 	string,
-	{ fn: object; bytes: number }
+	{ fn: object; code: string; bytes: number }
 >();
 let sharedPreloweredFnBytes = 0;
 
@@ -1092,15 +1111,8 @@ function sharedPreloweredFnKey(
 	loweredCode: string,
 ): string {
 	const len = loweredCode.length;
-	let h1 = 0x811c9dc5;
-	let h2 = 0x9e3779b1;
-	const step = Math.max(1, len >> 9);
-	for (let i = 0; i < len; i += step) {
-		const c = loweredCode.charCodeAt(i);
-		h1 = Math.imul(h1 ^ c, 0x01000193);
-		h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
-	}
-	return `${sloppy ? '1' : '0'}:${len}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}:${filename ?? ''}`;
+	const hash = hashContentFast(loweredCode);
+	return `${sloppy ? '1' : '0'}:${len}:${hash}:${filename ?? ''}`;
 }
 
 const COMPARTMENT_FALLBACK_META = new WeakMap<
@@ -3187,7 +3199,7 @@ export function createRealmBackend(
 		if (!lowered.prelowered) return null;
 		const key = sharedPreloweredFnKey(sloppy, filename, lowered.code);
 		const cached = SHARED_PRELOWERED_FN_CACHE.get(key);
-		if (cached !== undefined) {
+		if (cached !== undefined && cached.code === lowered.code) {
 			SHARED_PRELOWERED_FN_CACHE.delete(key);
 			SHARED_PRELOWERED_FN_CACHE.set(key, cached);
 			return cached.fn;
@@ -3222,7 +3234,11 @@ export function createRealmBackend(
 						);
 					}
 				}
-				SHARED_PRELOWERED_FN_CACHE.set(key, { fn, bytes: entryBytes });
+				SHARED_PRELOWERED_FN_CACHE.set(key, {
+					fn,
+					code: lowered.code,
+					bytes: entryBytes,
+				});
 				sharedPreloweredFnBytes += entryBytes;
 			}
 			return fn;

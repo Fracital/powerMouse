@@ -232,7 +232,7 @@ describe('Wave 15 ViewportHost perf & timer leak fixes', () => {
 		};
 
 		try {
-			const rootEl = env.hostEl.shadowRoot.children[0];
+			const rootEl = env.hostEl.shadowRoot.children[0].children[0];
 			host.enqueue([
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },

@@ -37,25 +37,30 @@ const lowerCache = new Map<string, LowerCacheEntry>();
 let lowerCacheBytes = 0;
 let persistentCacheHydration: Promise<void> | null = null;
 
-const FAST_HASH_THRESHOLD = 65536;
+const FAST_HASH_THRESHOLD = 4 * 1024 * 1024;
 const FAST_HASH_WINDOWS = 64;
 const FAST_HASH_WINDOW_LEN = 128;
 
 function hashLowerSource(input: string): string {
-	let h1 = 0x811c9dc5;
-	let h2 = 0x050c5d1f;
 	const len = input.length;
+	let h1 = 0x811c9dc5 ^ len;
+	let h2 = 0x050c5d1f ^ (len >>> 16);
 	if (len <= FAST_HASH_THRESHOLD) {
-		for (let i = 0; i < len; i++) {
+		let i = 0;
+		for (; i + 3 < len; i += 4) {
+			const c0 = input.charCodeAt(i);
+			const c1 = input.charCodeAt(i + 1);
+			const c2 = input.charCodeAt(i + 2);
+			const c3 = input.charCodeAt(i + 3);
+			h1 = Math.imul(h1 ^ (c0 | (c1 << 16)), 0x01000193);
+			h2 = Math.imul(h2 ^ (c2 | (c3 << 16)), 0x85ebca6b);
+		}
+		for (; i < len; i++) {
 			const ch = input.charCodeAt(i);
-			h1 ^= ch & 0xff;
-			h1 = Math.imul(h1, 0x01000193);
-			h2 ^= (ch >>> 8) ^ (i & 0xff);
-			h2 = Math.imul(h2, 0x01000193);
+			h1 = Math.imul(h1 ^ ch, 0x01000193);
+			h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
 		}
 	} else {
-		h1 ^= len;
-		h2 ^= len >>> 16;
 		const maxStart = len - FAST_HASH_WINDOW_LEN;
 		const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
 		for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
