@@ -249,7 +249,7 @@ describe('filterHoistableFontFaces and ViewportHost font hoisting', () => {
 				op: MUTATION_OP.SET_SHEET,
 				sheetId: 1,
 				cssText: [
-					'/*@stomp-base:https://css.rbxcdn.com/Builder.css*/',
+					'/*@vdom-base:https://css.rbxcdn.com/Builder.css*/',
 					'@font-face { font-family: "Builder Sans"; src: url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff2?v=2") format("woff2"), url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff?v=legacy") format("woff"); font-weight: 100; }',
 					'@font-face { font-family: "Builder Sans Broken"; src: url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff?v=broken") format("woff"); font-weight: 300; }',
 					'@font-face { font-family: "RedditSans"; src: url("https://www.redditstatic.com/fonts/RedditSans.ttf?hash=abc") format("truetype"); }',
