@@ -25,13 +25,21 @@ export function patternToRegExp(pattern: string): RegExp | null {
 		if (parts && (parts[1] === '*' || SCHEMES.has(parts[1]))) {
 			const scheme = parts[1] === '*' ? 'https?|wss?' : escape(parts[1]);
 			const host = parts[2];
-			let hostRe: string;
-			if (host === '*') hostRe = '[^/]*';
-			else if (host.startsWith('*.'))
-				hostRe = `(?:[^/]*\\.)?${escape(host.slice(2))}(?::\\d+)?`;
+			let hostRe: string | null;
+			if (host === '') hostRe = parts[1] === 'file' ? '' : null;
+			else if (host === '*') hostRe = '[^/?#]*';
+			else if (host.startsWith('*.')) {
+				const domain = host.slice(2);
+				hostRe =
+					domain && !domain.includes('*')
+						? `(?:[^/?#]*\\.)?${escape(domain)}(?::\\d+)?`
+						: null;
+			} else if (host.includes('*')) hostRe = null;
 			else hostRe = `${escape(host)}(?::\\d+)?`;
-			const path = (parts[3] ?? '/').split('*').map(escape).join('.*');
-			result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
+			if (hostRe !== null) {
+				const path = (parts[3] ?? '/').split('*').map(escape).join('.*');
+				result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
+			}
 		}
 	}
 	if (compiled.size >= 4096) compiled.delete(compiled.keys().next().value!);
