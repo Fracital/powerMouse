@@ -22,6 +22,8 @@ before(async () => {
 					VirtualMessageChannel,
 				} from './src/vdom/WorkerPlatformApis.ts';
 				export {
+					parseCssColor,
+					VirtualCanvasGradient,
 					VirtualImageBitmap,
 					VirtualOffscreenCanvas,
 					VirtualPath2D,
@@ -355,6 +357,29 @@ describe('mdnCanvasGraphics Path2D SVG and composite blend modes', () => {
 		ctx.fillRect(0, 0, 4, 4);
 		const dpx = ctx.getImageData(0, 0, 1, 1).data;
 		assert.deepEqual([dpx[0], dpx[1], dpx[2], dpx[3]], [100, 50, 0, 255]);
+	});
+
+	test('parseCssColor handles turn/grad/rad hue units and conic gradient wraps negative startAngle', () => {
+		const turnCyan = mod.parseCssColor('hsl(0.5turn 100% 50%)');
+		assert.deepEqual(turnCyan, { r: 0, g: 255, b: 255, a: 1 });
+		const gradCyan = mod.parseCssColor('hsl(200grad 100% 50%)');
+		assert.deepEqual(gradCyan, { r: 0, g: 255, b: 255, a: 1 });
+		const radCyan = mod.parseCssColor(
+			'hsla(3.141592653589793rad, 100%, 50%, 0.5)',
+		);
+		assert.deepEqual(radCyan, { r: 0, g: 255, b: 255, a: 0.5 });
+
+		const conic = new mod.VirtualCanvasGradient('conic', [
+			-100 * Math.PI,
+			0,
+			0,
+		]);
+		conic.addColorStop(0, '#ff0000');
+		conic.addColorStop(1, '#0000ff');
+		const s = conic.sample(1, 0);
+		assert.deepEqual(s, { r: 255, g: 0, b: 0, a: 1 });
+		const sNeg = conic.sample(0, -1);
+		assert.ok(sNeg.r > 0 && sNeg.b > 0);
 	});
 });
 

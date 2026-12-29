@@ -2412,6 +2412,16 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 	];
 }
 
+function parseHueDegrees(raw: string): number {
+	const s = raw.trim().toLowerCase();
+	const val = parseFloat(s);
+	if (Number.isNaN(val)) return Number.NaN;
+	if (s.endsWith('turn')) return val * 360;
+	if (s.endsWith('grad')) return val * 0.9;
+	if (s.endsWith('rad')) return (val * 180) / Math.PI;
+	return val;
+}
+
 function parseColorChannel(raw: string): number {
 	const s = raw.trim();
 	if (s.endsWith('%')) {
@@ -2714,7 +2724,7 @@ export function parseCssColor(input: string): RGBA | null {
 		if (parts.length !== 3 && parts.length !== 4) {
 			return cacheCssColor(input, null);
 		}
-		const h = parseFloat(parts[0]);
+		const h = parseHueDegrees(parts[0]);
 		const sat = clampUnit(parseFloat(parts[1]) / 100);
 		const lit = clampUnit(parseFloat(parts[2]) / 100);
 		const a = parts.length === 4 ? parseAlphaChannel(parts[3]) : 1;
@@ -2783,9 +2793,9 @@ export class VirtualCanvasGradient {
 			void y0;
 		} else {
 			const [startAngle, cx, cy] = this.params;
-			let angle = Math.atan2(y - cy, x - cx) - startAngle;
-			while (angle < 0) angle += Math.PI * 2;
-			t = (angle % (Math.PI * 2)) / (Math.PI * 2);
+			const twoPi = Math.PI * 2;
+			const raw = (Math.atan2(y - cy, x - cx) - startAngle) % twoPi;
+			t = (raw < 0 ? raw + twoPi : raw) / twoPi;
 		}
 		t = clampUnit(t);
 
