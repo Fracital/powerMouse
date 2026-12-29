@@ -513,7 +513,7 @@ describe('Stomp CLI (app launch, run, bench, fetch, dev)', () => {
 		const dir = makeTempDir('stomp-cli-bench-');
 		const benchIO = createMemoryIO(dir);
 		const code = await runCli(
-			['bench', '--iterations=20', '--json'],
+			['bench', '--vm', '--iterations=20', '--json'],
 			benchIO.io,
 		);
 		assert.equal(code, 0, benchIO.stderr);
@@ -582,9 +582,9 @@ describe('Stomp CLI (app launch, run, bench, fetch, dev)', () => {
 		assert.equal(devCode, 0, devIO.stderr);
 		assert.ok(devIO.stdout.includes('[stomp hmr] reloaded app.js v1'));
 
-		// Bare `stomp` (no args) launches the app directly instead of a separate `desktop` subcommand.
+		// Passing `--engine rust` launches the Rust desktop app and reports missing binary cleanly.
 		const appIO = createMemoryIO(dir, { STOMP_NO_PKG_ROOT: '1' });
-		const appCode = await runCli([], appIO.io);
+		const appCode = await runCli(['--engine', 'rust'], appIO.io);
 		assert.equal(appCode, 1);
 		assert.ok(appIO.stderr.includes('native/stomp-desktop'));
 		assert.ok(appIO.stderr.includes('cargo build --release'));
@@ -594,7 +594,7 @@ describe('Stomp CLI (app launch, run, bench, fetch, dev)', () => {
 		const helpCode = await runCli(['--help'], helpIO.io);
 		assert.equal(helpCode, 0);
 		assert.equal(helpIO.stdout.includes('stomp desktop'), false);
-		assert.ok(helpIO.stdout.includes('stomp [url]'));
+		assert.ok(helpIO.stdout.includes('stomp open [url]'));
 
 		// Direct subprocess execution check on bundled CLI.
 		const versionOut = execFileSync(
