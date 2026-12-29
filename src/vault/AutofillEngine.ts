@@ -113,8 +113,10 @@ export function matchCredentialsForUrl(
 	const target = parseUrlSafe(targetUrl);
 	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
 
-	const targetHost = target.hostname.toLowerCase();
-	const blocked = new Set(neverSaveHosts.map((h) => h.trim().toLowerCase()));
+	const normalizeHost = (host: string): string =>
+		host.trim().toLowerCase().replace(/\.+$/, '');
+	const targetHost = normalizeHost(target.hostname);
+	const blocked = new Set(neverSaveHosts.map(normalizeHost));
 	if (blocked.has(targetHost)) return [];
 
 	const targetDomain = getRegistrableDomain(targetHost);
@@ -166,7 +168,7 @@ export function matchCredentialsForUrl(
 				continue;
 			}
 
-			const savedHost = saved.hostname.toLowerCase();
+			const savedHost = normalizeHost(saved.hostname);
 
 			if (matchType === UriMatchType.Host) {
 				if (savedHost === targetHost && saved.port === target.port) {

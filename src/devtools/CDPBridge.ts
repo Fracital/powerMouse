@@ -267,7 +267,11 @@ export class CDPBridge {
 		const store = this.getDomainStore(targetId);
 		const prev = store.get(name);
 		if (prev?.dispose) {
-			prev.dispose();
+			try {
+				prev.dispose();
+			} catch {
+				// Ignore teardown errors when replacing a domain handler.
+			}
 		}
 		const stored = normalizeDomain(domain);
 		store.set(name, stored);
@@ -368,11 +372,15 @@ export class CDPBridge {
 		if (!record) return false;
 		for (const sessionId of record.sessions) {
 			this.sessions.delete(sessionId);
-			this.emitEvent('Target.detachedFromTarget', {
-				sessionId,
-				targetId,
-			});
+			if (!this.disposed) {
+				this.emitEvent('Target.detachedFromTarget', {
+					sessionId,
+					targetId,
+				});
+			}
 		}
+		record.sessions.clear();
+		record.info.attached = false;
 		for (const domain of record.domains.values()) {
 			if (domain.dispose) {
 				try {
@@ -583,7 +591,7 @@ export class CDPBridge {
 				`Failed to parse JSON-RPC message: ${message}`,
 			);
 		}
-		if (!parsed || typeof parsed !== 'object') {
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
 			return this.makeErrorResponse(
 				0,
 				CDP_ERROR_CODES.INVALID_REQUEST,

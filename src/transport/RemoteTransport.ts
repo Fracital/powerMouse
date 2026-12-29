@@ -248,8 +248,10 @@ export default class RemoteTransport implements ProxyTransport {
 			this.sockets.delete(dropped);
 			closePort(port);
 			pending.length = 0;
+			const stalled = leaving.splice(leavingHead);
 			leaving.length = 0;
 			leavingHead = 0;
+			for (let i = 0; i < stalled.length; i++) stalled[i]?.();
 			return true;
 		};
 		/** the socket's last word to the page: the serving side's close, or that it went */

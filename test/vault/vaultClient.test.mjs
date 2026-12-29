@@ -725,12 +725,25 @@ describe('AutofillEngine (Origin / eTLD+1 URI Matching Security)', () => {
 			['2'],
 		);
 
-		// Never-save host list blocks matching
+		// Never-save host list blocks matching (including trailing-dot FQDN)
 		assert.deepEqual(
 			matchCredentialsForUrl('https://github.com/login', ciphers, [
 				'github.com',
 			]),
 			[],
+		);
+		assert.deepEqual(
+			matchCredentialsForUrl('https://github.com./login', ciphers, [
+				'github.com',
+			]),
+			[],
+		);
+		assert.deepEqual(
+			matchCredentialsForUrl(
+				'https://app.example.co.uk./settings',
+				ciphers,
+			).map((c) => c.id),
+			['2'],
 		);
 
 		// Non-HTTP(S) schemes never match

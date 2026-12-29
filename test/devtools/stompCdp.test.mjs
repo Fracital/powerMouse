@@ -991,4 +991,38 @@ describe('ServiceWorker and Extensions domains', () => {
 			devtools.CDP_ERROR_CODES.BRIDGE_DISPOSED,
 		);
 	});
+
+	test('isolates throwing domain dispose on replace, clears target sessions, and rejects array JSON-RPC frames', async () => {
+		const bridge = new devtools.CDPBridge();
+		try {
+			let oldDisposed = false;
+			bridge.registerDomain('Custom', {
+				methods: {
+					ping: () => ({ ok: 1 }),
+				},
+				dispose() {
+					oldDisposed = true;
+					throw new Error('old domain teardown boom');
+				},
+			});
+			bridge.registerDomain('Custom', {
+				ping: () => ({ ok: 2 }),
+			});
+			assert.equal(oldDisposed, true);
+			const res = await bridge.dispatch({ id: 1, method: 'Custom.ping' });
+			assert.equal(res.result.ok, 2);
+
+			const target = bridge.registerTarget({ type: 'page', title: 't' });
+			const sess = bridge.attachToTarget(target.targetId);
+			assert.equal(bridge.listSessions().length, 1);
+			bridge.unregisterTarget(target.targetId);
+			assert.equal(bridge.listSessions().length, 0);
+			assert.equal(bridge.detachFromTarget(sess.sessionId), false);
+
+			const arrRes = await bridge.handleRawMessage('[]');
+			assert.equal(arrRes.error.code, devtools.CDP_ERROR_CODES.INVALID_REQUEST);
+		} finally {
+			bridge.dispose();
+		}
+	});
 });
