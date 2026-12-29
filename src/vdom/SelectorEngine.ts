@@ -698,7 +698,11 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 				// :where() always contributes zero specificity per CSS Selectors Level 4.
 				continue;
 			}
-			if (pseudo.kind === 'not' || pseudo.kind === 'is' || pseudo.kind === 'has') {
+			if (
+				pseudo.kind === 'not' ||
+				pseudo.kind === 'is' ||
+				pseudo.kind === 'has'
+			) {
 				const sub = maxSpecificity(pseudo.selectors);
 				a += sub[0];
 				b += sub[1];
@@ -786,6 +790,8 @@ interface ParentSiblingCache {
 	rawIndices: number[];
 	firstOfType: Map<string, SelectorElement> | null;
 	lastOfType: Map<string, SelectorElement> | null;
+	typeCounts: Map<string, number> | null;
+	typeIndexMap: Map<SelectorElement, number> | null;
 }
 
 const SIBLING_CACHE_THRESHOLD = 16;
@@ -829,6 +835,8 @@ function buildParentSiblingCache(
 		rawIndices,
 		firstOfType: null,
 		lastOfType: null,
+		typeCounts: null,
+		typeIndexMap: null,
 	};
 }
 
@@ -875,15 +883,22 @@ function ensureTypeMaps(
 	if (cache.firstOfType !== null) return;
 	const firstOfType = new Map<string, SelectorElement>();
 	const lastOfType = new Map<string, SelectorElement>();
+	const typeCounts = new Map<string, number>();
+	const typeIndexMap = new Map<SelectorElement, number>();
 	const rawIndices = cache.rawIndices;
 	for (let i = 0; i < rawIndices.length; i++) {
 		const child = childNodes[rawIndices[i]] as unknown as SelectorElement;
 		const tag = child.localName;
 		if (!firstOfType.has(tag)) firstOfType.set(tag, child);
 		lastOfType.set(tag, child);
+		const nextCount = (typeCounts.get(tag) ?? 0) + 1;
+		typeCounts.set(tag, nextCount);
+		typeIndexMap.set(child, nextCount);
 	}
 	cache.firstOfType = firstOfType;
 	cache.lastOfType = lastOfType;
+	cache.typeCounts = typeCounts;
+	cache.typeIndexMap = typeIndexMap;
 }
 
 function elementIndexFromStart(el: SelectorElement): number {
@@ -917,6 +932,12 @@ function elementIndexFromEnd(el: SelectorElement): number {
 }
 
 function elementTypeIndexFromStart(el: SelectorElement): number {
+	const cache = getParentSiblingCache(el);
+	if (cache) {
+		ensureTypeMaps(cache, (el.parentNode as ParentNodeLike).childNodes!);
+		const idx = cache.typeIndexMap!.get(el);
+		if (idx !== undefined) return idx;
+	}
 	const tag = el.localName;
 	let idx = 1;
 	let prev = el.previousElementSibling;
@@ -928,6 +949,14 @@ function elementTypeIndexFromStart(el: SelectorElement): number {
 }
 
 function elementTypeIndexFromEnd(el: SelectorElement): number {
+	const cache = getParentSiblingCache(el);
+	if (cache) {
+		ensureTypeMaps(cache, (el.parentNode as ParentNodeLike).childNodes!);
+		const idx = cache.typeIndexMap!.get(el);
+		if (idx !== undefined) {
+			return cache.typeCounts!.get(el.localName)! - idx + 1;
+		}
+	}
 	const tag = el.localName;
 	let idx = 1;
 	let next = el.nextElementSibling;

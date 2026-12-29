@@ -294,11 +294,40 @@ describe('WorkerPool idle eviction and OOM integration', () => {
 });
 
 describe('Low-memory RewriteWorkers capping', () => {
-	test('caps RewriteWorkers to 1 on devices with <= 4 GB RAM', () => {
-		assert.equal(capRewriteWorkers(6, 4), 1);
-		assert.equal(capRewriteWorkers(4, 2), 1);
-		assert.equal(capRewriteWorkers(2, 0.5), 1);
-		assert.equal(capRewriteWorkers(0, 4), 0);
+	test('caps RewriteWorkers to 1 on <= 2 GB RAM and 2 (or 1 on < 4 cores) on <= 4 GB RAM', () => {
+		const nav = globalThis.navigator;
+		const origDesc =
+			nav && typeof nav === 'object'
+				? Object.getOwnPropertyDescriptor(nav, 'hardwareConcurrency')
+				: undefined;
+		try {
+			if (nav && typeof nav === 'object') {
+				Object.defineProperty(nav, 'hardwareConcurrency', {
+					configurable: true,
+					value: 4,
+				});
+				assert.equal(capRewriteWorkers(6, 4), 2);
+				assert.equal(capRewriteWorkers(1, 4), 1);
+				Object.defineProperty(nav, 'hardwareConcurrency', {
+					configurable: true,
+					value: 2,
+				});
+				assert.equal(capRewriteWorkers(6, 4), 1);
+			} else {
+				assert.equal(capRewriteWorkers(6, 4), 1);
+			}
+			assert.equal(capRewriteWorkers(4, 2), 1);
+			assert.equal(capRewriteWorkers(2, 0.5), 1);
+			assert.equal(capRewriteWorkers(0, 4), 0);
+		} finally {
+			if (nav && typeof nav === 'object') {
+				if (origDesc) {
+					Object.defineProperty(nav, 'hardwareConcurrency', origDesc);
+				} else {
+					delete nav.hardwareConcurrency;
+				}
+			}
+		}
 	});
 
 	test('preserves higher counts up to 16 on > 4 GB devices', () => {

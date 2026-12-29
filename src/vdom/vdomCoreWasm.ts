@@ -524,12 +524,13 @@ export interface VdomHtmlTokenCursor {
  * Iterates the flat binary token stream returned by `tokenizeHtmlWasm` using a
  * single reused cursor object (zero per-token JS object or attr-array allocation).
  */
-export function forEachVdomHtmlToken(
+const DATAVIEW_THRESHOLD_BYTES = 256;
+
+function forEachVdomHtmlTokenDirect(
 	buf: Uint8Array,
+	totalLen: number,
 	visitor: (cursor: VdomHtmlTokenCursor) => void,
 ): number {
-	const totalLen = buf.byteLength;
-	if (totalLen < 4) return 0;
 	const count = readU32LE(buf, 0);
 	let p = 4;
 	let outIdx = 0;
@@ -598,7 +599,6 @@ export function forEachVdomHtmlToken(
 			cursor.attrCount = attrCount;
 			attrRemaining = attrCount;
 			attrPos = p;
-			// Pre-compute next token offset so visitor need not consume all attrs.
 			let skip = p;
 			let ok = true;
 			for (let a = 0; a < attrCount; a++) {
@@ -632,6 +632,133 @@ export function forEachVdomHtmlToken(
 		} else if (kind === VDOM_TOK_TEXT || kind === VDOM_TOK_COMMENT) {
 			if (p + 4 > totalLen) break;
 			const textLen = readU32LE(buf, p);
+			p += 4;
+			if (p + textLen > totalLen) break;
+			sliceStart = p;
+			sliceLen = textLen;
+			p += textLen;
+		} else {
+			break;
+		}
+
+		visitor(cursor);
+		outIdx++;
+	}
+	return outIdx;
+}
+
+export function forEachVdomHtmlToken(
+	buf: Uint8Array,
+	visitor: (cursor: VdomHtmlTokenCursor) => void,
+): number {
+	const totalLen = buf.byteLength;
+	if (totalLen < 4) return 0;
+	if (totalLen < DATAVIEW_THRESHOLD_BYTES) {
+		return forEachVdomHtmlTokenDirect(buf, totalLen, visitor);
+	}
+	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
+	const count = view.getUint32(0, true);
+	let p = 4;
+	let outIdx = 0;
+	let sliceStart = 0;
+	let sliceLen = 0;
+	let attrRemaining = 0;
+	let attrPos = 0;
+
+	const cursor: VdomHtmlTokenCursor = {
+		kind: 0,
+		selfClosing: false,
+		attrCount: 0,
+		attrKey: '',
+		attrVal: '',
+		readName(): string {
+			return decodeTokenSlice(buf, sliceStart, sliceLen);
+		},
+		readText(): string {
+			return decodeTokenSlice(buf, sliceStart, sliceLen);
+		},
+		nextAttr(): boolean {
+			if (attrRemaining <= 0) return false;
+			if (attrPos + 2 > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			const kl = view.getUint16(attrPos, true);
+			attrPos += 2;
+			if (attrPos + kl + 4 > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			cursor.attrKey = decodeTokenSlice(buf, attrPos, kl);
+			attrPos += kl;
+			const vl = view.getUint32(attrPos, true);
+			attrPos += 4;
+			if (attrPos + vl > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			cursor.attrVal = decodeTokenSlice(buf, attrPos, vl);
+			attrPos += vl;
+			attrRemaining--;
+			return true;
+		},
+	};
+
+	while (p < totalLen && outIdx < count) {
+		const kind = buf[p++];
+		cursor.kind = kind;
+		cursor.selfClosing = false;
+		cursor.attrCount = 0;
+		attrRemaining = 0;
+
+		if (kind === VDOM_TOK_START_TAG) {
+			if (p + 2 > totalLen) break;
+			const nameLen = view.getUint16(p, true);
+			p += 2;
+			if (p + nameLen + 3 > totalLen) break;
+			sliceStart = p;
+			sliceLen = nameLen;
+			p += nameLen;
+			cursor.selfClosing = buf[p++] === 1;
+			const attrCount = view.getUint16(p, true);
+			p += 2;
+			cursor.attrCount = attrCount;
+			attrRemaining = attrCount;
+			attrPos = p;
+			// Pre-compute next token offset so visitor need not consume all attrs.
+			let skip = p;
+			let ok = true;
+			for (let a = 0; a < attrCount; a++) {
+				if (skip + 2 > totalLen) {
+					ok = false;
+					break;
+				}
+				const kl = view.getUint16(skip, true);
+				skip += 2 + kl;
+				if (skip + 4 > totalLen) {
+					ok = false;
+					break;
+				}
+				const vl = view.getUint32(skip, true);
+				skip += 4 + vl;
+				if (skip > totalLen) {
+					ok = false;
+					break;
+				}
+			}
+			if (!ok) break;
+			p = skip;
+		} else if (kind === VDOM_TOK_END_TAG || kind === VDOM_TOK_DOCTYPE) {
+			if (p + 2 > totalLen) break;
+			const nameLen = view.getUint16(p, true);
+			p += 2;
+			if (p + nameLen > totalLen) break;
+			sliceStart = p;
+			sliceLen = nameLen;
+			p += nameLen;
+		} else if (kind === VDOM_TOK_TEXT || kind === VDOM_TOK_COMMENT) {
+			if (p + 4 > totalLen) break;
+			const textLen = view.getUint32(p, true);
 			p += 4;
 			if (p + textLen > totalLen) break;
 			sliceStart = p;
