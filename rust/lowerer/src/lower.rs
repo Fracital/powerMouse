@@ -1505,7 +1505,20 @@ impl<'a> Visit<'a> for Analyzer<'a> {
 					if let Some(param) = &handler.param {
 						self.walk_binding_pattern(&param.pattern, catch_scope, BindingStorage::Local, None);
 					}
+					// Per ECMA-262 14.15.2, the catch block creates a child lexical
+					// environment so body `let`/`const`/`class`/`function` bindings do
+					// not shadow outer refs inside catch parameter expressions.
+					let split_body = handler
+						.param
+						.as_ref()
+						.is_some_and(|p| binding_pattern_has_expr(&p.pattern));
+					if split_body {
+						self.push_scope(ScopeKind::Block, None);
+					}
 					self.walk_statement_list(&handler.body.body, false);
+					if split_body {
+						self.pop_scope();
+					}
 					self.pop_scope();
 				}
 				if let Some(fin) = &t.finalizer {
@@ -2385,5 +2398,25 @@ mod tests {
 			panic!("expected lowered");
 		};
 		assert!(sibling.contains("function f(a = b, b = 1)"), "got: {sibling}");
+	}
+
+	#[test]
+	fn catch_param_expressions_do_not_see_catch_body_lexical_declarations() {
+		let cases = [
+			"try { throw {}; } catch ({ a = extX }) { let extX = 1; a; }\n;undefined;",
+			"try { throw {}; } catch ({ a = extX }) { const extX = 2; a; }\n;undefined;",
+			"try { throw {}; } catch ({ a = extX }) { class extX {} a; }\n;undefined;",
+			"try { throw {}; } catch ({ a = extX }) { function extX() {} a; }\n;undefined;",
+			"try { throw {}; } catch ({ [extX]: a }) { let extX = 3; a; }\n;undefined;",
+		];
+		for src in cases {
+			let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+				panic!("expected lowered for {src}");
+			};
+			assert!(
+				out.contains("('extX' in __vdom_lex__?__vdom_lex__:__vdom_env__).extX"),
+				"catch param expr must resolve extX against outer env for {src}; got: {out}"
+			);
+		}
 	}
 }

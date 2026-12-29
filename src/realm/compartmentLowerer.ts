@@ -3338,7 +3338,7 @@ export function lowerCompartmentScript(
 						parseBindingPattern(catchScope, 'local', catchScope);
 						if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
 					}
-					parseBlock(catchScope);
+					parseBlock(createScope('block', catchScope));
 				}
 				if (cur().kind === TokKind.Ident && cur().value === 'finally') {
 					pos++;

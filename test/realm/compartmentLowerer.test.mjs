@@ -892,4 +892,53 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			realm.dispose();
 		}
 	});
+
+	test('catch parameter expressions resolve against outer scope instead of catch block bindings or host globals', () => {
+		const env = Object.assign(Object.create(null), {
+			Object,
+			JSON,
+			extX: 99,
+			extKey: 'k',
+		});
+		env.globalThis = env;
+		env.self = env;
+		env.window = env;
+
+		const res = runLowered(
+			[
+				'const out = [];',
+				'try { throw {}; } catch ({ a = extX }) { let extX = 1; out.push(a); }',
+				'try { throw {}; } catch ({ a = extX }) { const extX = 2; out.push(a); }',
+				'try { throw {}; } catch ({ a = extX }) { class extX {} out.push(a); }',
+				'try { throw {}; } catch ({ a = extX }) { function extX() {} out.push(a); }',
+				'try { throw { k: 42 }; } catch ({ [extKey]: a }) { let extKey = "wrong"; out.push(a); }',
+				'JSON.stringify(out);',
+			].join('\n'),
+			{},
+			{ env },
+		).result;
+		assert.deepEqual(JSON.parse(res), [99, 99, 99, 99, 42]);
+
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: false,
+		});
+		try {
+			for (const decl of [
+				'let process = 1;',
+				'const process = 1;',
+				'class process {}',
+				'function process() {}',
+			]) {
+				assert.equal(
+					realm.evaluate(
+						`(function(){ try { throw {}; } catch ({ a = process }) { ${decl} return typeof a; } })()`,
+					),
+					'undefined',
+				);
+			}
+		} finally {
+			realm.dispose();
+		}
+	});
 });
