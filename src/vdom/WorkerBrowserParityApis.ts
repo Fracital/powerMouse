@@ -1397,11 +1397,46 @@ function installElementProtoParity(
 	for (const ariaProp of ELEMENT_ARIA_PROPS) {
 		const attr =
 			ariaProp === 'role' ? 'role' : `aria-${ariaProp.slice(4).toLowerCase()}`;
-		defineSafeComputedAccessor(elProto, ariaProp, (self) => {
-			const el = self as { getAttribute?: (k: string) => string | null };
-			return typeof el.getAttribute === 'function'
-				? el.getAttribute(attr)
-				: null;
+		if (Object.getOwnPropertyDescriptor(elProto, ariaProp)) continue;
+		const get = markNative(
+			function ariaGet(this: {
+				getAttribute?: (k: string) => string | null;
+			}): unknown {
+				if (!this || typeof this !== 'object' || isPrototypeReceiver(this)) {
+					return undefined;
+				}
+				return typeof this.getAttribute === 'function'
+					? (this.getAttribute(attr) ?? null)
+					: null;
+			},
+			`get ${ariaProp}`,
+			0,
+		);
+		const set = markNative(
+			function ariaSet(
+				this: {
+					setAttribute?: (k: string, v: string) => void;
+					removeAttribute?: (k: string) => void;
+				},
+				value: unknown,
+			): void {
+				if (!this || typeof this !== 'object' || isPrototypeReceiver(this)) {
+					throw new TypeError('Illegal invocation');
+				}
+				if (value === null || value === undefined) {
+					this.removeAttribute?.(attr);
+				} else {
+					this.setAttribute?.(attr, String(value));
+				}
+			},
+			`set ${ariaProp}`,
+			1,
+		);
+		defineIfMissing(elProto, ariaProp, {
+			get,
+			set,
+			enumerable: true,
+			configurable: true,
 		});
 	}
 	for (const ariaElProp of ELEMENT_ARIA_ELEMENT_PROPS) {
@@ -1878,13 +1913,26 @@ function installDocumentProtoParity(
 			? (exposed as Record<string, unknown>)
 			: ctx.documentProxy;
 	};
+	const activeProxyKeys = new WeakMap<object, Set<string>>();
 	const proxyVal = <T>(key: string, fallback: T): ((self: object) => T) => {
 		return (self: object) => {
 			const docProxy = resolveDocProxy(self);
-			if (docProxy && key in docProxy) {
-				return docProxy[key] as T;
+			if (!docProxy) return fallback;
+			let active = activeProxyKeys.get(docProxy);
+			if (active?.has(key)) return fallback;
+			if (!active) {
+				active = new Set<string>();
+				activeProxyKeys.set(docProxy, active);
 			}
-			return fallback;
+			active.add(key);
+			try {
+				if (key in docProxy) {
+					return docProxy[key] as T;
+				}
+				return fallback;
+			} finally {
+				active.delete(key);
+			}
 		};
 	};
 
@@ -2890,9 +2938,33 @@ function installSpecificElementProtos(
 			p,
 			getTagCachedDescs('HTMLScriptElement', () => {
 				const d: PropertyDescriptorMap = {
-					text: createSafePropAccessorDesc('text', (self: object) =>
-						String((self as { textContent?: string }).textContent ?? ''),
-					),
+					text: {
+						get: markNative(
+							function getScriptText(this: { textContent?: string }) {
+								if (isPrototypeReceiver(this)) {
+									throw new TypeError('Illegal invocation');
+								}
+								return String(this.textContent ?? '');
+							},
+							'get text',
+							0,
+						),
+						set: markNative(
+							function setScriptText(
+								this: { textContent?: string },
+								value: unknown,
+							) {
+								if (isPrototypeReceiver(this)) {
+									throw new TypeError('Illegal invocation');
+								}
+								this.textContent = String(value);
+							},
+							'set text',
+							1,
+						),
+						enumerable: true,
+						configurable: true,
+					},
 				};
 				for (const attr of [
 					'src',
@@ -3541,11 +3613,39 @@ export function installWorkerBrowserParityApis(
 			'srcElement',
 			(self) => (self as { target?: unknown }).target ?? null,
 		);
-		defineSafeComputedAccessor(
-			eventProto,
-			'returnValue',
-			(self) => !(self as { defaultPrevented?: boolean }).defaultPrevented,
-		);
+		if (!Object.getOwnPropertyDescriptor(eventProto, 'returnValue')) {
+			defineIfMissing(eventProto, 'returnValue', {
+				get: markNative(
+					function getReturnValue(this: { defaultPrevented?: boolean }) {
+						if (isPrototypeReceiver(this)) return undefined;
+						return !this.defaultPrevented;
+					},
+					'get returnValue',
+					0,
+				),
+				set: markNative(
+					function setReturnValue(
+						this: { preventDefault?: () => void },
+						value: unknown,
+					) {
+						if (
+							!this ||
+							typeof this !== 'object' ||
+							isPrototypeReceiver(this)
+						) {
+							throw new TypeError('Illegal invocation');
+						}
+						if (!value && typeof this.preventDefault === 'function') {
+							this.preventDefault();
+						}
+					},
+					'set returnValue',
+					1,
+				),
+				enumerable: true,
+				configurable: true,
+			});
+		}
 		defineNativeMethod(
 			eventProto,
 			'initEvent',

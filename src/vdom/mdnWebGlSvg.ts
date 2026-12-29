@@ -4247,6 +4247,37 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		}
 	}
 
+	override deleteBuffer(buffer: VirtualWebGLBuffer | null): void {
+		super.deleteBuffer(buffer);
+		if (!buffer || buffer._context !== this) return;
+		if (this._copyReadBuffer === buffer) this._copyReadBuffer = null;
+		if (this._copyWriteBuffer === buffer) this._copyWriteBuffer = null;
+		if (this._pixelPackBuffer === buffer) this._pixelPackBuffer = null;
+		if (this._pixelUnpackBuffer === buffer) this._pixelUnpackBuffer = null;
+		if (this._transformFeedbackBuffer === buffer) {
+			this._transformFeedbackBuffer = null;
+		}
+		if (this._uniformBuffer === buffer) this._uniformBuffer = null;
+		for (const [index, binding] of this._uniformBufferBindings) {
+			if (binding.buffer === buffer) {
+				this._uniformBufferBindings.set(index, {
+					buffer: null,
+					offset: 0,
+					size: 0,
+				});
+			}
+		}
+		for (const [index, binding] of this._transformFeedbackBufferBindings) {
+			if (binding.buffer === buffer) {
+				this._transformFeedbackBufferBindings.set(index, {
+					buffer: null,
+					offset: 0,
+					size: 0,
+				});
+			}
+		}
+	}
+
 	override bindBuffer(target: number, buffer: VirtualWebGLBuffer | null): void {
 		if (!this._isValidBufferTarget(target)) {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
@@ -4467,7 +4498,6 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		index: number,
 		buffer: VirtualWebGLBuffer | null,
 	): void {
-		this.bindBuffer(target, buffer);
 		const map =
 			target === GL2_CONSTANTS.UNIFORM_BUFFER
 				? this._uniformBufferBindings
@@ -4478,6 +4508,11 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
 			return;
 		}
+		if (index < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		this.bindBuffer(target, buffer);
 		map.set(index, {
 			buffer,
 			offset: 0,
@@ -4492,7 +4527,6 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		offset: number,
 		size: number,
 	): void {
-		this.bindBuffer(target, buffer);
 		const map =
 			target === GL2_CONSTANTS.UNIFORM_BUFFER
 				? this._uniformBufferBindings
@@ -4503,6 +4537,16 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
 			return;
 		}
+		if (
+			index < 0 ||
+			offset < 0 ||
+			size < 0 ||
+			(buffer !== null && size === 0)
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		this.bindBuffer(target, buffer);
 		map.set(index, { buffer, offset, size });
 	}
 
@@ -4712,6 +4756,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		width: number,
 		height: number,
 	): void {
+		if (levels <= 0 || width <= 0 || height <= 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
@@ -4744,6 +4792,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		height: number,
 		depth: number,
 	): void {
+		if (levels <= 0 || width <= 0 || height <= 0 || depth <= 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
@@ -4784,6 +4836,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		type: number,
 		source?: ArrayBufferView | null,
 	): void {
+		if (width < 0 || height < 0 || depth < 0 || level < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
@@ -5047,7 +5103,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		if (!program || program._context !== this || !program._linkStatus) {
 			return -1;
 		}
-		return program._fragDataLocations.get(name) ?? 0;
+		return program._fragDataLocations.get(name) ?? -1;
 	}
 
 	getUniformIndices(
@@ -5292,6 +5348,11 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		if (!query || query._context !== this || query._deleted) return;
 		query._deleted = true;
 		this._queries.delete(query);
+		for (const [target, active] of this._activeQueries) {
+			if (active === query) {
+				this._activeQueries.set(target, null);
+			}
+		}
 	}
 
 	isQuery(query: unknown): boolean {
@@ -6514,12 +6575,76 @@ function sampleEllipticalArc(
 }
 
 function parseSvgPathData(d: string): Subpath[] {
-	const tokens =
-		d.match(/[a-zA-Z]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? [];
 	const subpaths: Subpath[] = [];
 	let current: Subpath | null = null;
 
-	let idx = 0;
+	let pos = 0;
+	const len = d.length;
+	const skipSep = (): void => {
+		while (pos < len) {
+			const c = d.charCodeAt(pos);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 44) {
+				pos++;
+			} else {
+				break;
+			}
+		}
+	};
+	const isCmdChar = (c: number): boolean =>
+		(c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+	const readNum = (): number | null => {
+		skipSep();
+		if (pos >= len) return null;
+		const start = pos;
+		if (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45) {
+			pos++;
+			if (pos >= len) return null;
+		}
+		let c: number;
+		let hasDigits = false;
+		while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+			hasDigits = true;
+			pos++;
+		}
+		if (pos < len && d.charCodeAt(pos) === 46) {
+			pos++;
+			while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+				hasDigits = true;
+				pos++;
+			}
+		}
+		if (!hasDigits) {
+			pos = start;
+			return null;
+		}
+		if (pos < len && (d.charCodeAt(pos) === 101 || d.charCodeAt(pos) === 69)) {
+			const expStart = pos;
+			pos++;
+			if (pos < len && (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45)) {
+				pos++;
+			}
+			let hasExp = false;
+			while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+				hasExp = true;
+				pos++;
+			}
+			if (!hasExp) pos = expStart;
+		}
+		const n = Number(d.slice(start, pos));
+		return Number.isFinite(n) ? n : 0;
+	};
+	const readFlag = (): number | null => {
+		skipSep();
+		if (pos >= len) return null;
+		const c = d.charCodeAt(pos);
+		if (c === 48 || c === 49) {
+			pos++;
+			return c - 48;
+		}
+		return null;
+	};
+	const nextNum = (): number => readNum() ?? 0;
+
 	let cmd = '';
 	let curX = 0;
 	let curY = 0;
@@ -6529,13 +6654,11 @@ function parseSvgPathData(d: string): Subpath[] {
 	let lastCtrlY = 0;
 	let prevCmd = '';
 
-	const isNum = (): boolean =>
-		idx < tokens.length && !/^[a-zA-Z]$/.test(tokens[idx]);
-	const nextNum = (): number => Number(tokens[idx++] ?? 0);
-
-	while (idx < tokens.length) {
-		if (/^[a-zA-Z]$/.test(tokens[idx])) {
-			cmd = tokens[idx++];
+	while (pos < len) {
+		skipSep();
+		if (pos >= len) break;
+		if (isCmdChar(d.charCodeAt(pos))) {
+			cmd = d[pos++];
 		} else if (!cmd) {
 			break;
 		}
@@ -6545,7 +6668,12 @@ function parseSvgPathData(d: string): Subpath[] {
 
 		switch (upper) {
 			case 'M': {
-				const x = nextNum() + (rel ? curX : 0);
+				const rawX = readNum();
+				if (rawX === null) {
+					cmd = '';
+					break;
+				}
+				const x = rawX + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
 				curX = x;
 				curY = y;
@@ -6558,7 +6686,12 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'L': {
-				const x = nextNum() + (rel ? curX : 0);
+				const rawX = readNum();
+				if (rawX === null) {
+					cmd = '';
+					break;
+				}
+				const x = rawX + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
 				curX = x;
 				curY = y;
@@ -6571,7 +6704,12 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'H': {
-				const x = nextNum() + (rel ? curX : 0);
+				const rawX = readNum();
+				if (rawX === null) {
+					cmd = '';
+					break;
+				}
+				const x = rawX + (rel ? curX : 0);
 				curX = x;
 				if (!current) {
 					current = { points: [[0, curY]], closed: false };
@@ -6582,7 +6720,12 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'V': {
-				const y = nextNum() + (rel ? curY : 0);
+				const rawY = readNum();
+				if (rawY === null) {
+					cmd = '';
+					break;
+				}
+				const y = rawY + (rel ? curY : 0);
 				curY = y;
 				if (!current) {
 					current = { points: [[curX, 0]], closed: false };
@@ -6593,7 +6736,12 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'C': {
-				const x1 = nextNum() + (rel ? curX : 0);
+				const rawX1 = readNum();
+				if (rawX1 === null) {
+					cmd = '';
+					break;
+				}
+				const x1 = rawX1 + (rel ? curX : 0);
 				const y1 = nextNum() + (rel ? curY : 0);
 				const x2 = nextNum() + (rel ? curX : 0);
 				const y2 = nextNum() + (rel ? curY : 0);
@@ -6614,11 +6762,16 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'S': {
+				const rawX2 = readNum();
+				if (rawX2 === null) {
+					cmd = '';
+					break;
+				}
 				const x1 =
 					prevCmd === 'C' || prevCmd === 'S' ? 2 * curX - lastCtrlX : curX;
 				const y1 =
 					prevCmd === 'C' || prevCmd === 'S' ? 2 * curY - lastCtrlY : curY;
-				const x2 = nextNum() + (rel ? curX : 0);
+				const x2 = rawX2 + (rel ? curX : 0);
 				const y2 = nextNum() + (rel ? curY : 0);
 				const x = nextNum() + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
@@ -6637,7 +6790,12 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'Q': {
-				const x1 = nextNum() + (rel ? curX : 0);
+				const rawX1 = readNum();
+				if (rawX1 === null) {
+					cmd = '';
+					break;
+				}
+				const x1 = rawX1 + (rel ? curX : 0);
 				const y1 = nextNum() + (rel ? curY : 0);
 				const x = nextNum() + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
@@ -6654,11 +6812,16 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'T': {
+				const rawX = readNum();
+				if (rawX === null) {
+					cmd = '';
+					break;
+				}
 				const x1 =
 					prevCmd === 'Q' || prevCmd === 'T' ? 2 * curX - lastCtrlX : curX;
 				const y1 =
 					prevCmd === 'Q' || prevCmd === 'T' ? 2 * curY - lastCtrlY : curY;
-				const x = nextNum() + (rel ? curX : 0);
+				const x = rawX + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
 				if (!current) {
 					current = { points: [[curX, curY]], closed: false };
@@ -6673,11 +6836,15 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			case 'A': {
-				const rx = nextNum();
+				const rx = readNum();
+				if (rx === null) {
+					cmd = '';
+					break;
+				}
 				const ry = nextNum();
 				const rot = nextNum();
-				const largeArc = nextNum();
-				const sweep = nextNum();
+				const largeArc = readFlag() ?? 0;
+				const sweep = readFlag() ?? 0;
 				const x = nextNum() + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
 				if (!current) {
@@ -6716,8 +6883,7 @@ function parseSvgPathData(d: string): Subpath[] {
 				break;
 			}
 			default:
-				if (!isNum()) break;
-				idx++;
+				cmd = '';
 				break;
 		}
 	}

@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+let tempDir;
+let mod;
+
+before(async () => {
+	tempDir = mkdtempSync(join(tmpdir(), 'stomp-wave16-site-parity-'));
+	const outFile = join(tempDir, 'bundle.mjs');
+	const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+	await esbuild.build({
+		stdin: {
+			contents: `
+				export { installWorkerBrowserParityApis } from './src/vdom/WorkerBrowserParityApis.ts';
+				export {
+					installWorkerPlatformApis,
+					VirtualMessageChannel,
+				} from './src/vdom/WorkerPlatformApis.ts';
+				export {
+					VirtualOffscreenCanvas,
+					VirtualPath2D,
+				} from './src/vdom/mdnCanvasGraphics.ts';
+				export {
+					GL_CONSTANTS,
+					GL2_CONSTANTS,
+					VirtualSVGPathElement,
+					VirtualWebGL2RenderingContext,
+				} from './src/vdom/mdnWebGlSvg.ts';
+				export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
+			`,
+			resolveDir: repoRoot,
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		target: 'es2022',
+		outfile: outFile,
+		logLevel: 'silent',
+	});
+	mod = await import(pathToFileURL(outFile).href);
+});
+
+after(() => {
+	if (tempDir) {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
+
+describe('WorkerBrowserParityApis parity fixes', () => {
+	test('ARIA attributes, role, HTMLScriptElement.text, Event.returnValue, and proxyVal recursion guard', () => {
+		class MockNode {}
+		class MockElement extends MockNode {
+			constructor() {
+				super();
+				this._attrs = new Map();
+			}
+			getAttribute(name) {
+				return this._attrs.get(name) ?? null;
+			}
+			setAttribute(name, value) {
+				this._attrs.set(name, String(value));
+			}
+			removeAttribute(name) {
+				this._attrs.delete(name);
+			}
+		}
+		class MockHTMLElement extends MockElement {}
+		class MockHTMLScriptElement extends MockHTMLElement {
+			constructor() {
+				super();
+				this.textContent = '';
+			}
+		}
+		class MockDocument extends MockNode {}
+		class MockEvent {
+			constructor(type, init = {}) {
+				this.type = type;
+				this.cancelable = Boolean(init.cancelable);
+				this.defaultPrevented = false;
+			}
+			preventDefault() {
+				if (this.cancelable) this.defaultPrevented = true;
+			}
+		}
+
+		const doc = new MockDocument();
+		const docProxy = new Proxy(doc, {
+			has(target, prop) {
+				return prop in target;
+			},
+			get(target, prop, receiver) {
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+		const target = {
+			Node: MockNode,
+			Element: MockElement,
+			HTMLElement: MockHTMLElement,
+			HTMLScriptElement: MockHTMLScriptElement,
+			Document: MockDocument,
+			Event: MockEvent,
+			console,
+		};
+
+		mod.installWorkerBrowserParityApis({
+			target,
+			currentUrl: () => 'https://example.test/',
+			documentProxy: docProxy,
+			documentProto: MockDocument.prototype,
+			nodeProto: MockNode.prototype,
+			elementProto: MockElement.prototype,
+			htmlElementProto: MockHTMLElement.prototype,
+		});
+
+		const el = new MockElement();
+		el.ariaExpanded = 'true';
+		assert.equal(el.getAttribute('aria-expanded'), 'true');
+		assert.equal(el.ariaExpanded, 'true');
+		el.ariaExpanded = null;
+		assert.equal(el.getAttribute('aria-expanded'), null);
+		assert.equal(el.ariaExpanded, null);
+
+		el.role = 'button';
+		assert.equal(el.getAttribute('role'), 'button');
+		assert.equal(el.role, 'button');
+		el.role = undefined;
+		assert.equal(el.getAttribute('role'), null);
+
+		assert.equal(MockElement.prototype.ariaExpanded, undefined);
+		assert.throws(() => {
+			MockElement.prototype.ariaExpanded = 'true';
+		}, TypeError);
+
+		const script = new MockHTMLScriptElement();
+		script.text = 'window.__ok = 1;';
+		assert.equal(script.textContent, 'window.__ok = 1;');
+		assert.equal(script.text, 'window.__ok = 1;');
+
+		const ev = new MockEvent('click', { cancelable: true });
+		assert.equal(ev.returnValue, true);
+		ev.returnValue = true;
+		assert.equal(ev.defaultPrevented, false);
+		ev.returnValue = false;
+		assert.equal(ev.defaultPrevented, true);
+		assert.equal(ev.returnValue, false);
+
+		// Re-entrancy guard prevents infinite recursion when docProxy forwards to docProto.
+		assert.equal(doc.URL, 'https://example.test/');
+		assert.deepEqual(doc.styleSheets, []);
+	});
+});
+
+describe('WorkerPlatformApis NativeNestedWorkerWrapper bridge port cleanup', () => {
+	test('terminate closes bridged native MessagePorts and detaches virtual port listeners', () => {
+		const savedWorker = globalThis.Worker;
+		const savedWorkerGlobalScope = globalThis.WorkerGlobalScope;
+		const savedURL = globalThis.URL;
+
+		const createdPorts = [];
+		const posted = [];
+		const workers = [];
+
+		class MockWorkerGlobalScope {}
+		class MockNativeWorker {
+			constructor() {
+				this.onmessage = null;
+				this.onmessageerror = null;
+				this.onerror = null;
+				this.terminated = false;
+				workers.push(this);
+			}
+			postMessage(data, transfer) {
+				posted.push({ data, transfer });
+			}
+			terminate() {
+				this.terminated = true;
+			}
+		}
+
+		const origSelf = globalThis.self;
+		const origMessageChannel = globalThis.MessageChannel;
+		class MockMessagePort {
+			constructor() {
+				this.onmessage = null;
+				this.started = false;
+				this.closed = false;
+				this.posted = [];
+				createdPorts.push(this);
+			}
+			start() {
+				this.started = true;
+			}
+			close() {
+				this.closed = true;
+			}
+			postMessage(msg) {
+				this.posted.push(msg);
+			}
+		}
+		class MockMessageChannel {
+			constructor() {
+				this.port1 = new MockMessagePort();
+				this.port2 = new MockMessagePort();
+			}
+		}
+
+		globalThis.WorkerGlobalScope = MockWorkerGlobalScope;
+		globalThis.self = Object.create(MockWorkerGlobalScope.prototype);
+		globalThis.Worker = MockNativeWorker;
+		globalThis.MessageChannel = MockMessageChannel;
+		const origCreate = savedURL.createObjectURL;
+		const origRevoke = savedURL.revokeObjectURL;
+		savedURL.createObjectURL = () => 'blob:https://example.test/nested-out';
+		savedURL.revokeObjectURL = () => {};
+
+		const target = {};
+		const blob = new Blob(['// ok'], { type: 'text/javascript' });
+		const handle = mod.installWorkerPlatformApis(target, {
+			url: 'https://example.test/app.js',
+			origin: 'https://example.test',
+			resolveBlobUrl: (u) =>
+				u === 'blob:https://example.test/w.js' ? blob : undefined,
+		});
+
+		try {
+			const worker = new target.Worker('blob:https://example.test/w.js');
+			const vch = new mod.VirtualMessageChannel();
+			worker.postMessage({ port: vch.port2 }, [vch.port2]);
+
+			assert.equal(posted.length, 1);
+			assert.equal(createdPorts.length, 2);
+			const bridgeLocal = createdPorts[0];
+			assert.equal(bridgeLocal.closed, false);
+
+			worker.terminate();
+			assert.equal(workers[0].terminated, true);
+			assert.equal(bridgeLocal.closed, true);
+			assert.equal(bridgeLocal.onmessage, null);
+
+			// Sending after terminate must not forward into the closed native bridge port.
+			vch.port1.postMessage('after-terminate');
+			assert.equal(bridgeLocal.posted.length, 0);
+		} finally {
+			handle.dispose();
+			globalThis.Worker = savedWorker;
+			globalThis.WorkerGlobalScope = savedWorkerGlobalScope;
+			globalThis.self = origSelf;
+			globalThis.MessageChannel = origMessageChannel;
+			savedURL.createObjectURL = origCreate;
+			savedURL.revokeObjectURL = origRevoke;
+		}
+	});
+});
+
+describe('mdnCanvasGraphics Path2D SVG and composite blend modes', () => {
+	test('VirtualPath2D parses S/s, T/t, A/a, and compact concatenated arc flags', () => {
+		const smoothCubic = new mod.VirtualPath2D(
+			'M0 0 C10 20 30 20 40 0 S70 -20 80 0',
+		);
+		const scPts = smoothCubic.getSubpaths()[0].points;
+		const scEnd = scPts[scPts.length - 1];
+		assert.ok(Math.abs(scEnd.x - 80) < 1e-6);
+		assert.ok(Math.abs(scEnd.y - 0) < 1e-6);
+
+		const smoothQuad = new mod.VirtualPath2D('M0 0 Q10 20 20 0 T40 0');
+		const sqPts = smoothQuad.getSubpaths()[0].points;
+		const sqEnd = sqPts[sqPts.length - 1];
+		assert.ok(Math.abs(sqEnd.x - 40) < 1e-6);
+		assert.ok(Math.abs(sqEnd.y - 0) < 1e-6);
+
+		// Compact flags "01" immediately followed by "10" must parse as largeArc=0, sweep=1, x=10, y=10.
+		const compactArc = new mod.VirtualPath2D('M0 0 A10 10 0 0110 10 L25 10');
+		const arcPts = compactArc.getSubpaths()[0].points;
+		assert.ok(arcPts.length > 5);
+		const end = arcPts[arcPts.length - 1];
+		assert.equal(end.x, 25);
+		assert.equal(end.y, 10);
+		assert.ok(
+			arcPts.some(
+				(p) => Math.abs(p.x - 10) < 1e-3 && Math.abs(p.y - 10) < 1e-3,
+			),
+		);
+	});
+
+	test('globalCompositeOperation supports all 26 standard blend/composite modes', () => {
+		const canvas = new mod.VirtualOffscreenCanvas(4, 4);
+		const ctx = canvas.getContext('2d');
+		const allOps = [
+			'source-over',
+			'source-in',
+			'source-out',
+			'source-atop',
+			'destination-over',
+			'destination-in',
+			'destination-out',
+			'destination-atop',
+			'lighter',
+			'copy',
+			'xor',
+			'multiply',
+			'screen',
+			'overlay',
+			'darken',
+			'lighten',
+			'color-dodge',
+			'color-burn',
+			'hard-light',
+			'soft-light',
+			'difference',
+			'exclusion',
+			'hue',
+			'saturation',
+			'color',
+			'luminosity',
+		];
+		for (const op of allOps) {
+			ctx.globalCompositeOperation = op;
+			assert.equal(ctx.globalCompositeOperation, op);
+		}
+		ctx.globalCompositeOperation = 'not-a-valid-op';
+		assert.equal(ctx.globalCompositeOperation, 'luminosity');
+
+		// Spot-check difference: |rgb(200, 100, 50) - rgb(50, 150, 50)| = rgb(150, 50, 0).
+		ctx.globalCompositeOperation = 'source-over';
+		ctx.fillStyle = 'rgb(200, 100, 50)';
+		ctx.fillRect(0, 0, 4, 4);
+		ctx.globalCompositeOperation = 'difference';
+		ctx.fillStyle = 'rgb(50, 150, 50)';
+		ctx.fillRect(0, 0, 4, 4);
+		const px = ctx.getImageData(0, 0, 1, 1).data;
+		assert.deepEqual([px[0], px[1], px[2], px[3]], [150, 50, 0, 255]);
+
+		// Spot-check darken: min(rgb(150, 50, 0), rgb(100, 80, 20)) = rgb(100, 50, 0).
+		ctx.globalCompositeOperation = 'darken';
+		ctx.fillStyle = 'rgb(100, 80, 20)';
+		ctx.fillRect(0, 0, 4, 4);
+		const dpx = ctx.getImageData(0, 0, 1, 1).data;
+		assert.deepEqual([dpx[0], dpx[1], dpx[2], dpx[3]], [100, 50, 0, 255]);
+	});
+});
+
+describe('mdnWebGlSvg WebGL2 validation and SVG compact arc flags', () => {
+	test('WebGL2 deleteBuffer, bindBufferBase/Range, texStorage/3D, getFragDataLocation, deleteQuery', () => {
+		const GL = mod.GL_CONSTANTS;
+		const GL2 = mod.GL2_CONSTANTS;
+		const gl = new mod.VirtualWebGL2RenderingContext({ width: 8, height: 8 });
+
+		const arrBuf = gl.createBuffer();
+		gl.bindBuffer(GL.ARRAY_BUFFER, arrBuf);
+		gl.bindBufferBase(GL.ARRAY_BUFFER, 0, arrBuf);
+		assert.equal(gl.getError(), GL.INVALID_ENUM);
+		assert.equal(gl.getParameter(GL.ARRAY_BUFFER_BINDING), arrBuf);
+
+		const ubo = gl.createBuffer();
+		gl.bindBuffer(GL2.UNIFORM_BUFFER, ubo);
+		gl.bufferData(GL2.UNIFORM_BUFFER, 64, GL.STATIC_DRAW);
+		gl.bindBufferRange(GL2.UNIFORM_BUFFER, 2, ubo, 0, 0);
+		assert.equal(gl.getError(), GL.INVALID_VALUE);
+		gl.bindBufferRange(GL2.UNIFORM_BUFFER, 2, ubo, 0, 64);
+		assert.equal(gl.getIndexedParameter(GL2.UNIFORM_BUFFER_BINDING, 2), ubo);
+		gl.deleteBuffer(ubo);
+		assert.equal(gl.getParameter(GL2.UNIFORM_BUFFER_BINDING), null);
+		assert.equal(gl.getIndexedParameter(GL2.UNIFORM_BUFFER_BINDING, 2), null);
+
+		const tex = gl.createTexture();
+		gl.bindTexture(GL.TEXTURE_2D, tex);
+		gl.texStorage2D(GL.TEXTURE_2D, 1, GL2.RGBA8, -4, 4);
+		assert.equal(gl.getError(), GL.INVALID_VALUE);
+
+		const tex3d = gl.createTexture();
+		gl.bindTexture(GL2.TEXTURE_3D, tex3d);
+		gl.texStorage3D(GL2.TEXTURE_3D, 1, GL2.RGBA8, 4, 4, 0);
+		assert.equal(gl.getError(), GL.INVALID_VALUE);
+		gl.texImage3D(
+			GL2.TEXTURE_3D,
+			0,
+			GL2.RGBA8,
+			-1,
+			2,
+			2,
+			0,
+			GL.RGBA,
+			GL.UNSIGNED_BYTE,
+			null,
+		);
+		assert.equal(gl.getError(), GL.INVALID_VALUE);
+
+		const vs = gl.createShader(GL.VERTEX_SHADER);
+		gl.shaderSource(vs, 'void main() { gl_Position = vec4(0.0); }');
+		gl.compileShader(vs);
+		const fs = gl.createShader(GL.FRAGMENT_SHADER);
+		gl.shaderSource(fs, 'void main() { gl_FragColor = vec4(1.0); }');
+		gl.compileShader(fs);
+		const prog = gl.createProgram();
+		gl.attachShader(prog, vs);
+		gl.attachShader(prog, fs);
+		gl.linkProgram(prog);
+		assert.equal(gl.getFragDataLocation(prog, 'nonexistent'), -1);
+
+		const q = gl.createQuery();
+		gl.beginQuery(GL2.ANY_SAMPLES_PASSED, q);
+		assert.equal(gl.getQuery(GL2.ANY_SAMPLES_PASSED, GL2.CURRENT_QUERY), q);
+		gl.deleteQuery(q);
+		assert.equal(gl.getQuery(GL2.ANY_SAMPLES_PASSED, GL2.CURRENT_QUERY), null);
+	});
+
+	test('VirtualSVGPathElement parses compact concatenated arc flags accurately', () => {
+		const doc = new mod.VirtualDocument('https://example.test/');
+		const path = new mod.VirtualSVGPathElement(doc);
+		path.setAttribute('d', 'M0 0 a10 10 0 0120 0 L25 0');
+		const endPt = path.getPointAtLength(path.getTotalLength());
+		assert.ok(Math.abs(endPt.x - 25) < 1e-2);
+		assert.ok(Math.abs(endPt.y - 0) < 1e-2);
+		// Semicircle radius 10 has length ~31.42 plus 5-unit line => ~36.42.
+		const len = path.getTotalLength();
+		assert.ok(len > 33 && len < 40, `unexpected path length ${len}`);
+	});
+});

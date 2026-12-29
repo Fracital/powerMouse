@@ -1447,6 +1447,21 @@ export function installWorkerPlatformApis(
 			};
 
 			const transferredNativePorts = new WeakSet<MessagePort>();
+			const portBridgeCleanups = new WeakMap<
+				Map<VirtualMessagePort, MessagePort>,
+				Array<() => void>
+			>();
+			const trackBridgeCleanup = (
+				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
+				cleanup: () => void,
+			): void => {
+				let list = portBridgeCleanups.get(bridgedPorts);
+				if (!list) {
+					list = [];
+					portBridgeCleanups.set(bridgedPorts, list);
+				}
+				list.push(cleanup);
+			};
 
 			const markTransferredPorts = (transfers: Transferable[]): void => {
 				for (const item of transfers) {
@@ -1500,10 +1515,10 @@ export function installWorkerPlatformApis(
 					}
 				};
 				ch.port1.start();
-				vPort.addEventListener('message', (ev) => {
+				const onVirtualMessage = (ev: Event) => {
 					const transfers: Transferable[] = [];
 					const data = rewriteVirtualToNative(
-						ev.data,
+						(ev as MessageEvent).data,
 						bridgedPorts,
 						nativeToVirtualPorts,
 						transfers,
@@ -1527,8 +1542,22 @@ export function installWorkerPlatformApis(
 					} else {
 						ch.port1.postMessage(data);
 					}
-				});
+				};
+				vPort.addEventListener('message', onVirtualMessage);
 				vPort.start();
+				trackBridgeCleanup(bridgedPorts, () => {
+					try {
+						vPort.removeEventListener('message', onVirtualMessage);
+					} catch {
+						// Ignore listener removal errors during teardown.
+					}
+					try {
+						ch.port1.onmessage = null;
+						ch.port1.close();
+					} catch {
+						// Ignore port close errors during teardown.
+					}
+				});
 				return ch.port2;
 			};
 
@@ -1566,10 +1595,10 @@ export function installWorkerPlatformApis(
 					}
 				};
 				nPort.start();
-				port1.addEventListener('message', (ev) => {
+				const onVirtualMessage = (ev: Event) => {
 					const transfers: Transferable[] = [];
 					const data = rewriteVirtualToNative(
-						ev.data,
+						(ev as MessageEvent).data,
 						bridgedPorts,
 						nativeToVirtualPorts,
 						transfers,
@@ -1593,8 +1622,22 @@ export function installWorkerPlatformApis(
 					} else {
 						nPort.postMessage(data);
 					}
-				});
+				};
+				port1.addEventListener('message', onVirtualMessage);
 				port1.start();
+				trackBridgeCleanup(bridgedPorts, () => {
+					try {
+						port1.removeEventListener('message', onVirtualMessage);
+					} catch {
+						// Ignore listener removal errors during teardown.
+					}
+					try {
+						nPort.onmessage = null;
+						nPort.close();
+					} catch {
+						// Ignore port close errors during teardown.
+					}
+				});
 				return port2;
 			};
 
@@ -2547,6 +2590,13 @@ export function installWorkerPlatformApis(
 							// Ignore close errors during teardown.
 						}
 						this.fetchProxyPort = null;
+					}
+					const cleanups = portBridgeCleanups.get(this.bridgedPorts);
+					if (cleanups) {
+						portBridgeCleanups.delete(this.bridgedPorts);
+						for (const cleanup of cleanups) {
+							cleanup();
+						}
 					}
 					this.bridgedPorts.clear();
 					this.nativeToVirtualPorts.clear();

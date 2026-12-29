@@ -1700,110 +1700,372 @@ export class VirtualPath2D {
 	}
 
 	private _parseSvgPath(d: string): void {
-		const tokens = d.match(
-			/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g,
-		);
-		if (!tokens) return;
-		let i = 0;
+		let pos = 0;
+		const len = d.length;
+		const skipSep = (): void => {
+			while (pos < len) {
+				const c = d.charCodeAt(pos);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 44
+				) {
+					pos++;
+				} else {
+					break;
+				}
+			}
+		};
+		const isCmdChar = (c: number): boolean =>
+			(c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+		const readNum = (): number | null => {
+			skipSep();
+			if (pos >= len) return null;
+			const start = pos;
+			if (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45) {
+				pos++;
+				if (pos >= len) return null;
+			}
+			let c: number;
+			let hasDigits = false;
+			while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+				hasDigits = true;
+				pos++;
+			}
+			if (pos < len && d.charCodeAt(pos) === 46) {
+				pos++;
+				while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+					hasDigits = true;
+					pos++;
+				}
+			}
+			if (!hasDigits) {
+				pos = start;
+				return null;
+			}
+			if (
+				pos < len &&
+				(d.charCodeAt(pos) === 101 || d.charCodeAt(pos) === 69)
+			) {
+				const expStart = pos;
+				pos++;
+				if (
+					pos < len &&
+					(d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45)
+				) {
+					pos++;
+				}
+				let hasExp = false;
+				while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
+					hasExp = true;
+					pos++;
+				}
+				if (!hasExp) pos = expStart;
+			}
+			const n = Number(d.slice(start, pos));
+			return Number.isFinite(n) ? n : 0;
+		};
+		const readFlag = (): number | null => {
+			skipSep();
+			if (pos >= len) return null;
+			const c = d.charCodeAt(pos);
+			if (c === 48 || c === 49) {
+				pos++;
+				return c - 48;
+			}
+			return null;
+		};
+		const nextNum = (): number => readNum() ?? 0;
+
 		let cmd = '';
+		let prevCmd = '';
 		let cx = 0;
 		let cy = 0;
 		let startX = 0;
 		let startY = 0;
+		let lastCtrlX = 0;
+		let lastCtrlY = 0;
 
-		const nextNum = (): number => Number(tokens[i++]);
-		const hasNum = (): boolean =>
-			i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
-
-		while (i < tokens.length) {
-			if (/^[a-zA-Z]$/.test(tokens[i])) {
-				cmd = tokens[i++];
+		while (pos < len) {
+			skipSep();
+			if (pos >= len) break;
+			const ch = d.charCodeAt(pos);
+			if (isCmdChar(ch)) {
+				cmd = d[pos++];
+			} else if (!cmd) {
+				break;
 			}
 			switch (cmd) {
 				case 'M': {
-					cx = nextNum();
+					const x = readNum();
+					if (x === null) {
+						cmd = '';
+						break;
+					}
+					cx = x;
 					cy = nextNum();
 					startX = cx;
 					startY = cy;
 					this.moveTo(cx, cy);
+					prevCmd = 'M';
 					cmd = 'L';
 					break;
 				}
 				case 'm': {
-					cx += nextNum();
+					const dx = readNum();
+					if (dx === null) {
+						cmd = '';
+						break;
+					}
+					cx += dx;
 					cy += nextNum();
 					startX = cx;
 					startY = cy;
 					this.moveTo(cx, cy);
+					prevCmd = 'M';
 					cmd = 'l';
 					break;
 				}
 				case 'L': {
-					cx = nextNum();
+					const x = readNum();
+					if (x === null) {
+						cmd = '';
+						break;
+					}
+					cx = x;
 					cy = nextNum();
 					this.lineTo(cx, cy);
+					prevCmd = 'L';
 					break;
 				}
 				case 'l': {
-					cx += nextNum();
+					const dx = readNum();
+					if (dx === null) {
+						cmd = '';
+						break;
+					}
+					cx += dx;
 					cy += nextNum();
 					this.lineTo(cx, cy);
+					prevCmd = 'L';
 					break;
 				}
 				case 'H': {
-					cx = nextNum();
+					const x = readNum();
+					if (x === null) {
+						cmd = '';
+						break;
+					}
+					cx = x;
 					this.lineTo(cx, cy);
+					prevCmd = 'H';
 					break;
 				}
 				case 'h': {
-					cx += nextNum();
+					const dx = readNum();
+					if (dx === null) {
+						cmd = '';
+						break;
+					}
+					cx += dx;
 					this.lineTo(cx, cy);
+					prevCmd = 'H';
 					break;
 				}
 				case 'V': {
-					cy = nextNum();
+					const y = readNum();
+					if (y === null) {
+						cmd = '';
+						break;
+					}
+					cy = y;
 					this.lineTo(cx, cy);
+					prevCmd = 'V';
 					break;
 				}
 				case 'v': {
-					cy += nextNum();
+					const dy = readNum();
+					if (dy === null) {
+						cmd = '';
+						break;
+					}
+					cy += dy;
 					this.lineTo(cx, cy);
+					prevCmd = 'V';
 					break;
 				}
 				case 'C': {
-					const x1 = nextNum();
+					const x1 = readNum();
+					if (x1 === null) {
+						cmd = '';
+						break;
+					}
 					const y1 = nextNum();
 					const x2 = nextNum();
 					const y2 = nextNum();
 					cx = nextNum();
 					cy = nextNum();
 					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					lastCtrlX = x2;
+					lastCtrlY = y2;
+					prevCmd = 'C';
 					break;
 				}
 				case 'c': {
-					const x1 = cx + nextNum();
+					const dx1 = readNum();
+					if (dx1 === null) {
+						cmd = '';
+						break;
+					}
+					const x1 = cx + dx1;
 					const y1 = cy + nextNum();
 					const x2 = cx + nextNum();
 					const y2 = cy + nextNum();
 					cx += nextNum();
 					cy += nextNum();
 					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					lastCtrlX = x2;
+					lastCtrlY = y2;
+					prevCmd = 'C';
+					break;
+				}
+				case 'S': {
+					const x2 = readNum();
+					if (x2 === null) {
+						cmd = '';
+						break;
+					}
+					const x1 =
+						prevCmd === 'C' || prevCmd === 'S' ? 2 * cx - lastCtrlX : cx;
+					const y1 =
+						prevCmd === 'C' || prevCmd === 'S' ? 2 * cy - lastCtrlY : cy;
+					const y2 = nextNum();
+					cx = nextNum();
+					cy = nextNum();
+					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					lastCtrlX = x2;
+					lastCtrlY = y2;
+					prevCmd = 'S';
+					break;
+				}
+				case 's': {
+					const dx2 = readNum();
+					if (dx2 === null) {
+						cmd = '';
+						break;
+					}
+					const x1 =
+						prevCmd === 'C' || prevCmd === 'S' ? 2 * cx - lastCtrlX : cx;
+					const y1 =
+						prevCmd === 'C' || prevCmd === 'S' ? 2 * cy - lastCtrlY : cy;
+					const x2 = cx + dx2;
+					const y2 = cy + nextNum();
+					cx += nextNum();
+					cy += nextNum();
+					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					lastCtrlX = x2;
+					lastCtrlY = y2;
+					prevCmd = 'S';
 					break;
 				}
 				case 'Q': {
-					const x1 = nextNum();
+					const x1 = readNum();
+					if (x1 === null) {
+						cmd = '';
+						break;
+					}
 					const y1 = nextNum();
 					cx = nextNum();
 					cy = nextNum();
 					this.quadraticCurveTo(x1, y1, cx, cy);
+					lastCtrlX = x1;
+					lastCtrlY = y1;
+					prevCmd = 'Q';
 					break;
 				}
 				case 'q': {
-					const x1 = cx + nextNum();
+					const dx1 = readNum();
+					if (dx1 === null) {
+						cmd = '';
+						break;
+					}
+					const x1 = cx + dx1;
 					const y1 = cy + nextNum();
 					cx += nextNum();
 					cy += nextNum();
 					this.quadraticCurveTo(x1, y1, cx, cy);
+					lastCtrlX = x1;
+					lastCtrlY = y1;
+					prevCmd = 'Q';
+					break;
+				}
+				case 'T': {
+					const x = readNum();
+					if (x === null) {
+						cmd = '';
+						break;
+					}
+					const x1 =
+						prevCmd === 'Q' || prevCmd === 'T' ? 2 * cx - lastCtrlX : cx;
+					const y1 =
+						prevCmd === 'Q' || prevCmd === 'T' ? 2 * cy - lastCtrlY : cy;
+					cx = x;
+					cy = nextNum();
+					this.quadraticCurveTo(x1, y1, cx, cy);
+					lastCtrlX = x1;
+					lastCtrlY = y1;
+					prevCmd = 'T';
+					break;
+				}
+				case 't': {
+					const dx = readNum();
+					if (dx === null) {
+						cmd = '';
+						break;
+					}
+					const x1 =
+						prevCmd === 'Q' || prevCmd === 'T' ? 2 * cx - lastCtrlX : cx;
+					const y1 =
+						prevCmd === 'Q' || prevCmd === 'T' ? 2 * cy - lastCtrlY : cy;
+					cx += dx;
+					cy += nextNum();
+					this.quadraticCurveTo(x1, y1, cx, cy);
+					lastCtrlX = x1;
+					lastCtrlY = y1;
+					prevCmd = 'T';
+					break;
+				}
+				case 'A':
+				case 'a': {
+					const rxRaw = readNum();
+					if (rxRaw === null) {
+						cmd = '';
+						break;
+					}
+					const ryRaw = nextNum();
+					const xRotDeg = nextNum();
+					const largeArc = readFlag() ?? 0;
+					const sweep = readFlag() ?? 0;
+					const isRel = cmd === 'a';
+					const x2 = nextNum() + (isRel ? cx : 0);
+					const y2 = nextNum() + (isRel ? cy : 0);
+					this._appendSvgArc(
+						cx,
+						cy,
+						rxRaw,
+						ryRaw,
+						xRotDeg,
+						largeArc,
+						sweep,
+						x2,
+						y2,
+					);
+					cx = x2;
+					cy = y2;
+					prevCmd = 'A';
 					break;
 				}
 				case 'Z':
@@ -1811,15 +2073,97 @@ export class VirtualPath2D {
 					this.closePath();
 					cx = startX;
 					cy = startY;
+					prevCmd = 'Z';
 					cmd = '';
 					break;
 				}
 				default: {
-					if (hasNum()) i++;
+					cmd = '';
 					break;
 				}
 			}
 		}
+	}
+
+	private _appendSvgArc(
+		x1: number,
+		y1: number,
+		rxIn: number,
+		ryIn: number,
+		xAxisRotationDeg: number,
+		largeArcFlag: number,
+		sweepFlag: number,
+		x2: number,
+		y2: number,
+	): void {
+		if (x1 === x2 && y1 === y2) return;
+		let rx = Math.abs(rxIn);
+		let ry = Math.abs(ryIn);
+		if (rx === 0 || ry === 0) {
+			this.lineTo(x2, y2);
+			return;
+		}
+		const phi = (xAxisRotationDeg * Math.PI) / 180;
+		const cosPhi = Math.cos(phi);
+		const sinPhi = Math.sin(phi);
+		const dx2 = (x1 - x2) / 2;
+		const dy2 = (y1 - y2) / 2;
+		const x1p = cosPhi * dx2 + sinPhi * dy2;
+		const y1p = -sinPhi * dx2 + cosPhi * dy2;
+		const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+		if (lambda > 1) {
+			const scale = Math.sqrt(lambda);
+			rx *= scale;
+			ry *= scale;
+		}
+		const rx2 = rx * rx;
+		const ry2 = ry * ry;
+		const x1p2 = x1p * x1p;
+		const y1p2 = y1p * y1p;
+		const num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
+		const den = rx2 * y1p2 + ry2 * x1p2;
+		const coef =
+			(largeArcFlag === sweepFlag ? -1 : 1) *
+			Math.sqrt(den > 0 ? num / den : 0);
+		const cxp = coef * ((rx * y1p) / ry);
+		const cyp = coef * (-(ry * x1p) / rx);
+		const arcCx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+		const arcCy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+		const vecAngle = (
+			ux: number,
+			uy: number,
+			vx: number,
+			vy: number,
+		): number => {
+			const dot = ux * vx + uy * vy;
+			const l = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+			const cos = l > 0 ? Math.max(-1, Math.min(1, dot / l)) : 1;
+			const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+			return sign * Math.acos(cos);
+		};
+		const theta1 = vecAngle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+		let dTheta = vecAngle(
+			(x1p - cxp) / rx,
+			(y1p - cyp) / ry,
+			(-x1p - cxp) / rx,
+			(-y1p - cyp) / ry,
+		);
+		if (!sweepFlag && dTheta > 0) dTheta -= Math.PI * 2;
+		if (sweepFlag && dTheta < 0) dTheta += Math.PI * 2;
+		const sp = this._currentSubpath();
+		const target = sp ? sp.points : [{ x: x1, y: y1 }];
+		if (!sp) this._subpaths.push({ points: target, closed: false });
+		appendEllipsePoints(
+			target,
+			arcCx,
+			arcCy,
+			rx,
+			ry,
+			phi,
+			theta1,
+			theta1 + dTheta,
+			sweepFlag === 0,
+		);
 	}
 }
 
@@ -1888,6 +2232,160 @@ function clampByte(v: number): number {
 
 function clampUnit(v: number): number {
 	return Math.max(0, Math.min(1, v));
+}
+
+const VALID_COMPOSITE_OPS = new Set<string>([
+	'source-over',
+	'source-in',
+	'source-out',
+	'source-atop',
+	'destination-over',
+	'destination-in',
+	'destination-out',
+	'destination-atop',
+	'lighter',
+	'copy',
+	'xor',
+	'multiply',
+	'screen',
+	'overlay',
+	'darken',
+	'lighten',
+	'color-dodge',
+	'color-burn',
+	'hard-light',
+	'soft-light',
+	'difference',
+	'exclusion',
+	'hue',
+	'saturation',
+	'color',
+	'luminosity',
+]);
+
+function blendChannel(op: string, cb: number, cs: number): number {
+	switch (op) {
+		case 'darken':
+			return cb < cs ? cb : cs;
+		case 'lighten':
+			return cb > cs ? cb : cs;
+		case 'color-dodge':
+			if (cb === 0) return 0;
+			if (cs === 1) return 1;
+			return Math.min(1, cb / (1 - cs));
+		case 'color-burn':
+			if (cb === 1) return 1;
+			if (cs === 0) return 0;
+			return 1 - Math.min(1, (1 - cb) / cs);
+		case 'hard-light':
+			return cs <= 0.5 ? 2 * cb * cs : 1 - 2 * (1 - cb) * (1 - cs);
+		case 'overlay':
+			return cb <= 0.5 ? 2 * cb * cs : 1 - 2 * (1 - cb) * (1 - cs);
+		case 'soft-light': {
+			if (cs <= 0.5) return cb - (1 - 2 * cs) * cb * (1 - cb);
+			const d = cb <= 0.25 ? ((16 * cb - 12) * cb + 4) * cb : Math.sqrt(cb);
+			return cb + (2 * cs - 1) * (d - cb);
+		}
+		case 'difference':
+			return Math.abs(cb - cs);
+		case 'exclusion':
+			return cb + cs - 2 * cb * cs;
+		default:
+			return cs;
+	}
+}
+
+function rgbLum(r: number, g: number, b: number): number {
+	return 0.3 * r + 0.59 * g + 0.11 * b;
+}
+
+function rgbSat(r: number, g: number, b: number): number {
+	return Math.max(r, g, b) - Math.min(r, g, b);
+}
+
+function clipColor(r: number, g: number, b: number): [number, number, number] {
+	const l = rgbLum(r, g, b);
+	const n = Math.min(r, g, b);
+	const x = Math.max(r, g, b);
+	let cr = r;
+	let cg = g;
+	let cb = b;
+	if (n < 0) {
+		const denom = l - n;
+		cr = l + ((cr - l) * l) / denom;
+		cg = l + ((cg - l) * l) / denom;
+		cb = l + ((cb - l) * l) / denom;
+	}
+	if (x > 1) {
+		const denom = x - l;
+		cr = l + ((cr - l) * (1 - l)) / denom;
+		cg = l + ((cg - l) * (1 - l)) / denom;
+		cb = l + ((cb - l) * (1 - l)) / denom;
+	}
+	return [clampUnit(cr), clampUnit(cg), clampUnit(cb)];
+}
+
+function setLum(
+	r: number,
+	g: number,
+	b: number,
+	l: number,
+): [number, number, number] {
+	const d = l - rgbLum(r, g, b);
+	return clipColor(r + d, g + d, b + d);
+}
+
+function setSat(
+	r: number,
+	g: number,
+	b: number,
+	s: number,
+): [number, number, number] {
+	const arr: [number, number, number] = [r, g, b];
+	const idx: [number, number, number] = [0, 1, 2];
+	idx.sort((a, bIdx) => arr[a] - arr[bIdx]);
+	const lo = idx[0];
+	const mid = idx[1];
+	const hi = idx[2];
+	if (arr[hi] > arr[lo]) {
+		arr[mid] = ((arr[mid] - arr[lo]) * s) / (arr[hi] - arr[lo]);
+		arr[hi] = s;
+	} else {
+		arr[mid] = 0;
+		arr[hi] = 0;
+	}
+	arr[lo] = 0;
+	return arr;
+}
+
+function blendRgb(
+	op: string,
+	sr: number,
+	sg: number,
+	sb: number,
+	dr: number,
+	dg: number,
+	db: number,
+): [number, number, number] {
+	if (op === 'hue') {
+		const [r, g, b] = setSat(sr, sg, sb, rgbSat(dr, dg, db));
+		return setLum(r, g, b, rgbLum(dr, dg, db));
+	}
+	if (op === 'saturation') {
+		const [r, g, b] = setSat(dr, dg, db, rgbSat(sr, sg, sb));
+		return setLum(r, g, b, rgbLum(dr, dg, db));
+	}
+	if (op === 'color') {
+		return setLum(sr, sg, sb, rgbLum(dr, dg, db));
+	}
+	if (op === 'luminosity') {
+		return setLum(dr, dg, db, rgbLum(sr, sg, sb));
+	}
+	return [
+		blendChannel(op, dr, sr),
+		blendChannel(op, dg, sg),
+		blendChannel(op, db, sb),
+	];
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
@@ -2697,22 +3195,7 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	set globalCompositeOperation(value: string) {
-		const valid = new Set([
-			'source-over',
-			'source-in',
-			'source-out',
-			'source-atop',
-			'destination-over',
-			'destination-in',
-			'destination-out',
-			'destination-atop',
-			'lighter',
-			'copy',
-			'xor',
-			'multiply',
-			'screen',
-		]);
-		if (valid.has(value)) {
+		if (VALID_COMPOSITE_OPS.has(value)) {
 			this._state.globalCompositeOperation = value;
 		}
 	}
@@ -4034,6 +4517,49 @@ export class VirtualCanvasRenderingContext2D {
 						dstA * (1 - srcA) * db +
 						srcA * dstA * scB) /
 						outA,
+				);
+				buf[idx + 3] = clampByte(outA * 255);
+				return;
+			}
+			case 'overlay':
+			case 'darken':
+			case 'lighten':
+			case 'color-dodge':
+			case 'color-burn':
+			case 'hard-light':
+			case 'soft-light':
+			case 'difference':
+			case 'exclusion':
+			case 'hue':
+			case 'saturation':
+			case 'color':
+			case 'luminosity': {
+				const outA = srcA + dstA - srcA * dstA;
+				if (outA <= 0) {
+					buf[idx] = buf[idx + 1] = buf[idx + 2] = buf[idx + 3] = 0;
+					return;
+				}
+				const [br, bg, bb] = blendRgb(
+					op,
+					sr / 255,
+					sg / 255,
+					sb / 255,
+					dr / 255,
+					dg / 255,
+					db / 255,
+				);
+				const invOutA = 1 / outA;
+				const kSrc = srcA * (1 - dstA);
+				const kDst = dstA * (1 - srcA);
+				const kBoth = srcA * dstA;
+				buf[idx] = clampByte(
+					(kSrc * sr + kDst * dr + kBoth * br * 255) * invOutA,
+				);
+				buf[idx + 1] = clampByte(
+					(kSrc * sg + kDst * dg + kBoth * bg * 255) * invOutA,
+				);
+				buf[idx + 2] = clampByte(
+					(kSrc * sb + kDst * db + kBoth * bb * 255) * invOutA,
 				);
 				buf[idx + 3] = clampByte(outA * 255);
 				return;
