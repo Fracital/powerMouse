@@ -4,34 +4,82 @@
 
 const ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const ALPHABET_CODES = new Uint8Array(64);
 const VALUES = new Uint8Array(128);
-for (let i = 0; i < ALPHABET.length; i++) VALUES[ALPHABET.charCodeAt(i)] = i;
+for (let i = 0; i < ALPHABET.length; i++) {
+	const code = ALPHABET.charCodeAt(i);
+	ALPHABET_CODES[i] = code;
+	VALUES[code] = i;
+}
+
+let alphabetPairs: string[] | null = null;
+
+function getAlphabetPairs(): string[] {
+	if (alphabetPairs) return alphabetPairs;
+	const pairs = new Array<string>(4096);
+	for (let i = 0; i < 64; i++) {
+		const c0 = ALPHABET[i];
+		const base = i << 6;
+		for (let j = 0; j < 64; j++) {
+			pairs[base | j] = c0 + ALPHABET[j];
+		}
+	}
+	alphabetPairs = pairs;
+	return pairs;
+}
 
 export function encodeBase64(bytes: Uint8Array): string {
 	const len = bytes.length;
 	if (len === 0) return '';
 	const rem = len % 3;
 	const full = len - rem;
+	if (len <= 48) {
+		let result = '';
+		for (let i = 0; i < full; i += 3) {
+			const a = bytes[i];
+			const b = bytes[i + 1];
+			const c = bytes[i + 2];
+			result += String.fromCharCode(
+				ALPHABET_CODES[a >> 2],
+				ALPHABET_CODES[((a & 3) << 4) | (b >> 4)],
+				ALPHABET_CODES[((b & 15) << 2) | (c >> 6)],
+				ALPHABET_CODES[c & 63],
+			);
+		}
+		if (rem === 1) {
+			const a = bytes[full];
+			result += String.fromCharCode(
+				ALPHABET_CODES[a >> 2],
+				ALPHABET_CODES[(a & 3) << 4],
+				61,
+				61,
+			);
+		} else if (rem === 2) {
+			const a = bytes[full];
+			const b = bytes[full + 1];
+			result += String.fromCharCode(
+				ALPHABET_CODES[a >> 2],
+				ALPHABET_CODES[((a & 3) << 4) | (b >> 4)],
+				ALPHABET_CODES[(b & 15) << 2],
+				61,
+			);
+		}
+		return result;
+	}
+	const pairs = getAlphabetPairs();
 	let result = '';
 	for (let i = 0; i < full; i += 3) {
-		const a = bytes[i];
-		const b = bytes[i + 1];
-		const c = bytes[i + 2];
-		result +=
-			ALPHABET[a >> 2] +
-			ALPHABET[((a & 3) << 4) | (b >> 4)] +
-			ALPHABET[((b & 15) << 2) | (c >> 6)] +
-			ALPHABET[c & 63];
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		result += pairs[n >> 12] + pairs[n & 4095];
 	}
 	if (rem === 1) {
 		const a = bytes[full];
-		result += ALPHABET[a >> 2] + ALPHABET[(a & 3) << 4] + '==';
+		result += pairs[((a >> 2) << 6) | ((a & 3) << 4)] + '==';
 	} else if (rem === 2) {
 		const a = bytes[full];
 		const b = bytes[full + 1];
 		result +=
-			ALPHABET[a >> 2] +
-			ALPHABET[((a & 3) << 4) | (b >> 4)] +
+			pairs[((a >> 2) << 6) | ((a & 3) << 4) | (b >> 4)] +
 			ALPHABET[(b & 15) << 2] +
 			'=';
 	}

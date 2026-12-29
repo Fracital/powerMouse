@@ -206,5 +206,5 @@ export function rewriteLinkHeader(
 }
 
 export function isStandardHeader(header: string) {
-	return lowercaseStandardHeaderNames.includes(header.toLowerCase());
+	return standardHeaderMap.has(header.toLowerCase());
 }

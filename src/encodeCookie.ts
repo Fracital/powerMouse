@@ -6,6 +6,17 @@ const VALID_ASCII = new Uint8Array(128);
 for (let i = 0; i < validChars.length; i++)
 	VALID_ASCII[validChars.charCodeAt(i)] = 1;
 const HEX = '0123456789abcdef';
+const HEX_VAL = new Int8Array(128);
+HEX_VAL.fill(-1);
+for (let i = 0; i < 10; i++) HEX_VAL[48 + i] = i;
+for (let i = 0; i < 6; i++) {
+	HEX_VAL[65 + i] = 10 + i;
+	HEX_VAL[97 + i] = 10 + i;
+}
+
+function hexVal(code: number): number {
+	return code < 128 ? HEX_VAL[code] : -1;
+}
 
 export function validCookie(cookie: string): boolean {
 	for (let i = 0; i < cookie.length; i++) {
@@ -54,10 +65,30 @@ export function decodeCookie(cookie: string): string {
 	while (at !== -1) {
 		if (at > start) result += cookie.slice(start, at);
 		if (cookie.charCodeAt(at + 1) === 117) {
-			result += String.fromCharCode(parseInt(cookie.slice(at + 2, at + 6), 16));
+			const h0 =
+				at + 5 < cookie.length ? hexVal(cookie.charCodeAt(at + 2)) : -1;
+			const h1 =
+				at + 5 < cookie.length ? hexVal(cookie.charCodeAt(at + 3)) : -1;
+			const h2 =
+				at + 5 < cookie.length ? hexVal(cookie.charCodeAt(at + 4)) : -1;
+			const h3 =
+				at + 5 < cookie.length ? hexVal(cookie.charCodeAt(at + 5)) : -1;
+			const code =
+				h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0
+					? (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+					: parseInt(cookie.slice(at + 2, at + 6), 16);
+			result += String.fromCharCode(code);
 			start = at + 6;
 		} else {
-			result += String.fromCharCode(parseInt(cookie.slice(at + 1, at + 3), 16));
+			const h0 =
+				at + 2 < cookie.length ? hexVal(cookie.charCodeAt(at + 1)) : -1;
+			const h1 =
+				at + 2 < cookie.length ? hexVal(cookie.charCodeAt(at + 2)) : -1;
+			const code =
+				h0 >= 0 && h1 >= 0
+					? (h0 << 4) | h1
+					: parseInt(cookie.slice(at + 1, at + 3), 16);
+			result += String.fromCharCode(code);
 			start = at + 3;
 		}
 		at = cookie.indexOf('%', start);
