@@ -843,4 +843,53 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		assert.equal(runLowered(a, {}, { env }).result, 111);
 		assert.equal(runLowered(b, {}, { env }).result, 222);
 	});
+
+	test('parameter expressions resolve against outer scope instead of body var or host globals', () => {
+		const env = Object.assign(Object.create(null), {
+			Object,
+			JSON,
+			extX: 99,
+			extKey: 'k',
+		});
+		env.globalThis = env;
+		env.self = env;
+		env.window = env;
+
+		const res = runLowered(
+			[
+				'function f1(a = extX) { var extX = 1; return a; }',
+				'function f2(g = () => extX) { var extX = 2; return g(); }',
+				'function f3({ x = extX } = {}) { var extX = 3; return x; }',
+				'function f4({ [extKey]: x }) { var extKey = "wrong"; return x; }',
+				'const f5 = (a = extX) => { var extX = 5; return a; };',
+				'class C { m(a = extX) { var extX = 6; return a; } }',
+				'JSON.stringify([f1(), f2(), f3(), f4({ k: 42 }), f5(), new C().m()]);',
+			].join('\n'),
+			{},
+			{ env },
+		).result;
+		assert.deepEqual(JSON.parse(res), [99, 99, 99, 42, 99, 99]);
+
+		// Verify host global `process` cannot leak through a param default shadowed by body `var`.
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: false,
+		});
+		try {
+			assert.equal(
+				realm.evaluate(
+					'function leak(a = process) { var process = 1; return typeof a; } leak();',
+				),
+				'undefined',
+			);
+			assert.equal(
+				realm.evaluate(
+					'var outerVal = 77; function readOuter(g = () => outerVal) { var outerVal = 1; return g(); } readOuter();',
+				),
+				77,
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
 });

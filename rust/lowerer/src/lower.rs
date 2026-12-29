@@ -611,6 +611,42 @@ fn extract_all_member<'r, 'a>(
 	}
 }
 
+fn binding_pattern_has_expr(pattern: &BindingPattern<'_>) -> bool {
+	match pattern {
+		BindingPattern::BindingIdentifier(_) => false,
+		BindingPattern::AssignmentPattern(_) => true,
+		BindingPattern::ArrayPattern(arr) => {
+			arr.elements
+				.iter()
+				.any(|el| el.as_ref().is_some_and(binding_pattern_has_expr))
+				|| arr
+					.rest
+					.as_ref()
+					.is_some_and(|r| binding_pattern_has_expr(&r.argument))
+		}
+		BindingPattern::ObjectPattern(obj) => {
+			obj.properties
+				.iter()
+				.any(|p| p.computed || binding_pattern_has_expr(&p.value))
+				|| obj
+					.rest
+					.as_ref()
+					.is_some_and(|r| binding_pattern_has_expr(&r.argument))
+		}
+	}
+}
+
+fn params_have_expr(params: &FormalParameters<'_>) -> bool {
+	params
+		.items
+		.iter()
+		.any(|item| item.initializer.is_some() || binding_pattern_has_expr(&item.pattern))
+		|| params
+			.rest
+			.as_ref()
+			.is_some_and(|r| binding_pattern_has_expr(&r.rest.argument))
+}
+
 fn is_direct_eval_callee(expr: &Expression<'_>) -> bool {
 	matches!(unwrap_parens(expr), Expression::Identifier(id) if id.name.as_str() == "eval")
 }
@@ -1087,11 +1123,23 @@ impl<'a> Analyzer<'a> {
 		self.walk_formal_parameters(&func.params, fn_scope);
 
 		if let Some(body) = &func.body {
+			// Per ECMA-262, functions with parameter expressions (defaults or
+			// computed destructuring keys) have a separate body var scope so
+			// body `var` declarations do not shadow outer refs in parameters.
+			let split_body_scope = params_have_expr(&func.params);
+			let body_scope = if split_body_scope {
+				self.push_scope(ScopeKind::Function, None)
+			} else {
+				fn_scope
+			};
 			if has_use_strict_directive(&body.directives) {
-				self.scopes[fn_scope].is_strict = true;
-				self.scopes[fn_scope].is_this_strict = true;
+				self.scopes[body_scope].is_strict = true;
+				self.scopes[body_scope].is_this_strict = true;
 			}
 			self.walk_statement_list(&body.statements, false);
+			if split_body_scope {
+				self.pop_scope();
+			}
 		}
 		self.pop_scope();
 
@@ -1151,11 +1199,20 @@ impl<'a> Analyzer<'a> {
 					let method_scope = self.push_scope(ScopeKind::Method, None);
 					self.walk_formal_parameters(&m.value.params, method_scope);
 					if let Some(body) = &m.value.body {
+						let split_body_scope = params_have_expr(&m.value.params);
+						let body_scope = if split_body_scope {
+							self.push_scope(ScopeKind::Method, None)
+						} else {
+							method_scope
+						};
 						if has_use_strict_directive(&body.directives) {
-							self.scopes[method_scope].is_strict = true;
-							self.scopes[method_scope].is_this_strict = true;
+							self.scopes[body_scope].is_strict = true;
+							self.scopes[body_scope].is_this_strict = true;
 						}
 						self.walk_statement_list(&body.statements, false);
+						if split_body_scope {
+							self.pop_scope();
+						}
 					}
 					self.pop_scope();
 				}
@@ -1497,11 +1554,20 @@ impl<'a> Visit<'a> for Analyzer<'a> {
 				self.walk_formal_parameters(&arrow.params, arrow_scope);
 				match &arrow.body {
 					ArrowFunctionBody::FunctionBody(body) => {
+						let split_body_scope = params_have_expr(&arrow.params);
+						let body_scope = if split_body_scope {
+							self.push_scope(ScopeKind::Arrow, None)
+						} else {
+							arrow_scope
+						};
 						if has_use_strict_directive(&body.directives) {
-							self.scopes[arrow_scope].is_strict = true;
+							self.scopes[body_scope].is_strict = true;
 							// Note: arrow preserves parent's `is_this_strict`!
 						}
 						self.walk_statement_list(&body.statements, false);
+						if split_body_scope {
+							self.pop_scope();
+						}
 					}
 					_ => {
 						if let Some(expr) = arrow.body.as_expression() {
@@ -2286,5 +2352,38 @@ mod tests {
 		assert!(out.contains("(\"a\" in __vdom_env__||(__vdom_env__.a=void 0));"), "got: {out}");
 		assert!(out.contains("__vdom_env__.a = 1;"), "got: {out}");
 		assert!(out.contains("__vdom_env__.a + ('b' in __vdom_lex__?__vdom_lex__:__vdom_env__).b;"), "got: {out}");
+	}
+
+	#[test]
+	fn param_expressions_do_not_see_body_var_declarations() {
+		let cases = [
+			"function f(a = extX) { var extX = 1; return a; }\n;undefined;",
+			"function f(g = () => extX) { var extX = 2; return g(); }\n;undefined;",
+			"function f({ x = extX } = {}) { var extX = 3; return x; }\n;undefined;",
+			"function f({ [extX]: x }) { var extX = 4; return x; }\n;undefined;",
+			"const a = (x = extX) => { var extX = 5; return x; };\n;undefined;",
+			"class C { m(x = extX) { var extX = 6; return x; } }\n;undefined;",
+		];
+		for src in cases {
+			let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+				panic!("expected lowered for {src}");
+			};
+			assert!(
+				out.contains("('extX' in __vdom_lex__?__vdom_lex__:__vdom_env__).extX"),
+				"param expr must resolve extX against outer env for {src}; got: {out}"
+			);
+			assert!(
+				out.contains("var extX ="),
+				"body var extX must remain local for {src}; got: {out}"
+			);
+		}
+		// Self-referencing sibling param still resolves to parameter scope (local).
+		let LowerResult::Lowered(sibling) = lower_compartment_script(
+			"function f(a = b, b = 1) { return a + b; }\n;undefined;",
+			false,
+		) else {
+			panic!("expected lowered");
+		};
+		assert!(sibling.contains("function f(a = b, b = 1)"), "got: {sibling}");
 	}
 }

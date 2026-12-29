@@ -2112,9 +2112,9 @@ export function lowerCompartmentScript(
 	};
 
 	const parseMethodRest = (parentScope: Scope): void => {
-		const methodScope = createScope('method', parentScope);
-		parseParamList(methodScope);
-		parseFunctionBody(methodScope);
+		const paramScope = createScope('method', parentScope);
+		parseParamList(paramScope);
+		parseFunctionBody(createScope('method', paramScope));
 	};
 
 	const parseFunction = (
@@ -2154,7 +2154,9 @@ export function lowerCompartmentScript(
 
 		parseParamList(fnScope);
 		const bodyStartTok = cur();
-		parseFunctionBody(fnScope);
+		// Per ECMA-262, keep body `var` bindings separate from parameter scope so
+		// default initializers and computed destructuring keys resolve outer refs.
+		parseFunctionBody(createScope('function', fnScope));
 		const declEnd = tokens[Math.max(0, pos - 1)].end;
 
 		if (
@@ -2550,7 +2552,7 @@ export function lowerCompartmentScript(
 				parseParamList(arrowScope);
 				pos++; // '=>'
 				if (cur().kind === TokKind.Punct && cur().value === '{') {
-					parseFunctionBody(arrowScope);
+					parseFunctionBody(createScope('arrow', arrowScope));
 				} else {
 					parseAssignExpr(arrowScope);
 				}
@@ -2649,7 +2651,7 @@ export function lowerCompartmentScript(
 					parseParamList(arrowScope);
 					pos++; // '=>'
 					if (cur().kind === TokKind.Punct && cur().value === '{') {
-						parseFunctionBody(arrowScope);
+						parseFunctionBody(createScope('arrow', arrowScope));
 					} else {
 						parseAssignExpr(arrowScope);
 					}
