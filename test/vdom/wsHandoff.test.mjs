@@ -736,3 +736,81 @@ test('SwEdgeBundleManager parses ENTRY_WS_HANDOFF and enforces single-use + TTL'
 	assert.equal(consumed?.token, TOKEN_B);
 	assert.equal(manager.consumeWsHandoff(DISCORD_WS_URL), null);
 });
+
+test('ShadowFrame handleWsCommand ignores stale replaced socket callbacks and avoids leaking on sync close', () => {
+	const { container } = createFakeHostContainer();
+	const opened = [];
+	const events = [];
+	const frame = createShadowFrame(container, {
+		inProcess: true,
+		connectWebSocket: (url, _protos, _hdrs, onopen, onmessage, onclose) => {
+			const rec = {
+				url,
+				onopen,
+				onmessage,
+				onclose,
+				sent: [],
+				closed: false,
+			};
+			opened.push(rec);
+			if (url.includes('sync-close')) {
+				onclose(1006, 'immediate failure');
+			}
+			return [
+				(data) => rec.sent.push(data),
+				() => {
+					rec.closed = true;
+				},
+			];
+		},
+	});
+	try {
+		const sockets = new Map();
+		const sendEv = (ev) => events.push(ev);
+
+		// 1. Open wsId=7, replace it with a second socket, then fire stale callbacks on the first.
+		frame.handleWsCommand(
+			{ op: 'ws_open', wsId: 7, url: 'wss://example.test/old' },
+			sockets,
+			sendEv,
+		);
+		assert.equal(sockets.size, 1);
+		const firstEntry = sockets.get(7);
+
+		frame.handleWsCommand(
+			{ op: 'ws_open', wsId: 7, url: 'wss://example.test/new' },
+			sockets,
+			sendEv,
+		);
+		assert.equal(opened[0].closed, true);
+		assert.equal(sockets.size, 1);
+		const secondEntry = sockets.get(7);
+		assert.notEqual(secondEntry, firstEntry);
+
+		// Stale callbacks from the replaced socket must not emit events or evict the new socket.
+		opened[0].onmessage('stale-msg');
+		opened[0].onclose(1000, 'late-close');
+		assert.equal(events.length, 0);
+		assert.equal(sockets.get(7), secondEntry);
+
+		// Callbacks from the active replacement socket still deliver normally.
+		opened[1].onmessage('fresh-msg');
+		assert.equal(events.length, 1);
+		assert.equal(events[0].type, 'message');
+		assert.equal(events[0].data, 'fresh-msg');
+
+		// 2. Synchronous onclose during connectWebSocket must not leak into sockets.
+		events.length = 0;
+		frame.handleWsCommand(
+			{ op: 'ws_open', wsId: 8, url: 'wss://example.test/sync-close' },
+			sockets,
+			sendEv,
+		);
+		assert.equal(sockets.has(8), false);
+		assert.equal(events.length, 1);
+		assert.equal(events[0].type, 'close');
+		assert.equal(events[0].wsId, 8);
+	} finally {
+		frame.dispose();
+	}
+});

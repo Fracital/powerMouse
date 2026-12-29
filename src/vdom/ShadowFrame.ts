@@ -7716,16 +7716,21 @@ export class ShadowFrame {
 					? [payload.protocols]
 					: [];
 			const prev = sockets.get(wsId);
+			sockets.delete(wsId);
 			if (prev) {
 				try {
 					prev.close(1000, 'replaced');
 				} catch {
 					// Ignore close errors.
 				}
-				sockets.delete(wsId);
 			}
+			let socketEntry: ShadowWebSocketEntry | null = null;
+			let registered = false;
+			let entryClosed = false;
+			const isStale = (): boolean =>
+				this.disposed || (registered && sockets.get(wsId) !== socketEntry);
 			const onopen = (protocol: string, extensions: string): void => {
-				if (this.disposed) return;
+				if (isStale()) return;
 				sendWsEvent({
 					type: 'open',
 					wsId,
@@ -7736,7 +7741,7 @@ export class ShadowFrame {
 			const onmessage = (
 				rawData: string | ArrayBuffer | Blob | Uint8Array,
 			): void => {
-				if (this.disposed) return;
+				if (isStale()) return;
 				if (typeof rawData === 'string') {
 					sendWsEvent({ type: 'message', wsId, data: rawData });
 					return;
@@ -7773,7 +7778,7 @@ export class ShadowFrame {
 				}
 				if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
 					void rawData.arrayBuffer().then((buf) => {
-						if (this.disposed || !sockets.has(wsId)) return;
+						if (isStale() || !sockets.has(wsId)) return;
 						sendWsEvent({
 							type: 'message',
 							wsId,
@@ -7783,8 +7788,11 @@ export class ShadowFrame {
 				}
 			};
 			const onclose = (code: number, reason: string): void => {
-				sockets.delete(wsId);
-				if (this.disposed) return;
+				if (isStale()) return;
+				entryClosed = true;
+				if (registered && sockets.get(wsId) === socketEntry) {
+					sockets.delete(wsId);
+				}
 				const numericCode = typeof code === 'number' ? code : 1005;
 				sendWsEvent({
 					type: 'close',
@@ -7795,7 +7803,7 @@ export class ShadowFrame {
 				});
 			};
 			const onerror = (_error: string): void => {
-				if (this.disposed) return;
+				if (isStale()) return;
 				sendWsEvent({ type: 'error', wsId });
 			};
 
@@ -7823,7 +7831,11 @@ export class ShadowFrame {
 							onerror,
 						);
 						const entry: AdoptWsHandoffResult = { send, close };
-						sockets.set(wsId, entry);
+						if (!entryClosed) {
+							socketEntry = entry;
+							registered = true;
+							sockets.set(wsId, entry);
+						}
 						return entry;
 					} catch (err) {
 						const msg =
@@ -7867,7 +7879,11 @@ export class ShadowFrame {
 							}
 						},
 					};
-					sockets.set(wsId, entry);
+					if (!entryClosed) {
+						socketEntry = entry;
+						registered = true;
+						sockets.set(wsId, entry);
+					}
 					return entry;
 				} catch (err) {
 					const msg =
@@ -7890,7 +7906,11 @@ export class ShadowFrame {
 					onclose,
 					openNormalWebSocket,
 				);
-				sockets.set(wsId, adopted);
+				if (!registered && !entryClosed) {
+					socketEntry = adopted;
+					registered = true;
+					sockets.set(wsId, adopted);
+				}
 				return;
 			}
 

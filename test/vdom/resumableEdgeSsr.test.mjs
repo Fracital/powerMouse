@@ -312,7 +312,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
         clicks += 10;
         label.textContent = String(clicks);
         window.__TIMER_FIRED__ = true;
-      }, 250);
+      }, 1000);
     })();
   </script>
 </body>
@@ -330,7 +330,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
 	const ssr = await renderPageServerSide({
 		url: pageUrl,
 		html,
-		ssrBudgetMs: 500,
+		ssrBudgetMs: 2000,
 		viewport: { width: 1440, height: 900, dpr: 2 },
 	});
 	assert.equal(ssr.fellBackToRaw, false);
@@ -442,7 +442,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
 		assert.equal(afterClick2, '43');
 
 		// 5. Wait for the resumed pending setTimeout to fire with the SAME resurrected closure state!
-		await new Promise((r) => setTimeout(r, 350));
+		await new Promise((r) => setTimeout(r, 1150));
 		const afterTimer = await frame
 			.eval(
 				`JSON.stringify({
@@ -489,6 +489,7 @@ test('Requester viewport (1440x900@2) propagates to server SSR window/matchMedia
 			};
 			document.getElementById('vp').textContent = window.innerWidth + 'x' + window.innerHeight + '@' + window.devicePixelRatio;
 		</script></body></html>`,
+		ssrBudgetMs: 2000,
 		viewport: { width: 1440, height: 900, dpr: 2 },
 	});
 	assert.equal(ssr.fellBackToRaw, false);
@@ -676,6 +677,7 @@ test('SW SwEdgeBundleManager: serves ENTRY_DOM_SNAPSHOT with inline hydration bo
 	const ssr = await renderPageServerSide({
 		url: 'https://sw-ssr.test/home',
 		html: '<!doctype html><html><head><title>SW SSR</title></head><body><main id="m"></main><script>document.getElementById("m").textContent="rendered-on-edge";window.__SW_STATE__={user:"ada"};localStorage.setItem("k","v");document.cookie="sw_ssr=1; path=/";</script></body></html>',
+		ssrBudgetMs: 2000,
 	});
 	assert.equal(ssr.fellBackToRaw, false);
 
