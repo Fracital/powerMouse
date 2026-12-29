@@ -1066,3 +1066,153 @@ test('Worker mode ShadowFrame: bidirectional Cookie/Set-Cookie handoff before sc
 	assert.equal(fallback502Calls, 2);
 	frame502.dispose();
 });
+
+test('ShadowFrame extractVisibleCookiePairs fallback filters HttpOnly, expired, Max-Age<=0, and CRLF', async () => {
+	const makeEl = (tag) => {
+		const el = {
+			nodeType: 1,
+			tagName: String(tag).toUpperCase(),
+			localName: String(tag).toLowerCase(),
+			attributes: new Map(),
+			children: [],
+			childNodes: [],
+			parentNode: null,
+			textContent: '',
+			style: {
+				setProperty() {},
+				removeProperty() {},
+				getPropertyValue() {
+					return '';
+				},
+			},
+			setAttribute(k, v) {
+				this.attributes.set(k, String(v));
+			},
+			getAttribute(k) {
+				return this.attributes.get(k) ?? null;
+			},
+			removeAttribute(k) {
+				this.attributes.delete(k);
+			},
+			appendChild(child) {
+				this.children.push(child);
+				this.childNodes.push(child);
+				child.parentNode = this;
+				return child;
+			},
+			insertBefore(child, ref) {
+				const idx = ref ? this.childNodes.indexOf(ref) : -1;
+				if (idx === -1) {
+					this.children.push(child);
+					this.childNodes.push(child);
+				} else {
+					this.children.splice(idx, 0, child);
+					this.childNodes.splice(idx, 0, child);
+				}
+				child.parentNode = this;
+				return child;
+			},
+			removeChild(child) {
+				const i = this.children.indexOf(child);
+				if (i !== -1) this.children.splice(i, 1);
+				const j = this.childNodes.indexOf(child);
+				if (j !== -1) this.childNodes.splice(j, 1);
+				return child;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+			attachShadow() {
+				return makeEl('#shadow-root');
+			},
+		};
+		return el;
+	};
+	const hostDoc = {
+		createElement: (tag) => makeEl(tag),
+		createElementNS: (_ns, tag) => makeEl(tag),
+		createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+		createComment: (text) => ({ nodeType: 8, textContent: text }),
+		head: makeEl('head'),
+	};
+	const frame = createShadowFrame(hostDoc.createElement('div'), {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle: {
+			enabled: true,
+			endpoint: '/_pb',
+			fetchImpl: async (_url, init) => {
+				const decoded = decodeRequestForTest(new Uint8Array(init.body));
+				const respKey = deriveResponseKey(decoded.key);
+				const snapFrame = makeResponseFrame(
+					{
+						entryType: PB_ENTRY_TYPE.DOM_SNAPSHOT,
+						status: 200,
+						urlHash: fnv1a64UrlHash('https://cookies.test/'),
+						finalUrl: 'https://cookies.test/',
+						contentType: 'application/json',
+						headers: [
+							['Set-Cookie', 'live=1; Path=/'],
+							['Set-Cookie', 'secret=hidden; HttpOnly; Path=/'],
+							['Set-Cookie', 'dead_max=gone; Max-Age=0; Path=/'],
+							['Set-Cookie', 'dead_neg=gone; Max-Age=-10; Path=/'],
+							[
+								'Set-Cookie',
+								'dead_exp=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/',
+							],
+							[
+								'Set-Cookie',
+								'maxage_wins=ok; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=3600; Path=/',
+							],
+							['Set-Cookie', 'crlf=safe\r\nSet-Cookie: injected=1; Path=/'],
+						],
+						payload: textEncoder.encode(
+							JSON.stringify({
+								version: 1,
+								html: '<!doctype html><html><body><script>window.__ck = document.cookie;</script></body></html>',
+								title: 'Cookies',
+								finalUrl: 'https://cookies.test/',
+								executedScripts: [],
+								inlineStyles: [],
+								ssrNodeCount: 1,
+							}),
+						),
+					},
+					respKey,
+				);
+				const trailerFrame = makeResponseFrame(
+					{
+						entryType: PB_ENTRY_TYPE.TRAILER,
+						status: 200,
+						urlHash: 0n,
+						payload: makeTrailerPayload(1, 1, 0),
+					},
+					respKey,
+				);
+				return new Response(concatBytes([snapFrame, trailerFrame]), {
+					status: 200,
+					headers: { 'content-type': 'application/octet-stream' },
+				});
+			},
+		},
+		fetchHtml: async () => {
+			throw new Error('fetchHtml should not be called');
+		},
+	});
+	try {
+		await frame.navigate('https://cookies.test/');
+		const ck = String(await frame.eval('window.__ck'));
+		assert.ok(ck.includes('live=1'), `expected live=1 in ${ck}`);
+		assert.ok(
+			ck.includes('maxage_wins=ok'),
+			`expected maxage_wins=ok in ${ck}`,
+		);
+		assert.ok(ck.includes('crlf=safe'), `expected crlf=safe in ${ck}`);
+		assert.equal(ck.includes('secret='), false);
+		assert.equal(ck.includes('dead_max='), false);
+		assert.equal(ck.includes('dead_neg='), false);
+		assert.equal(ck.includes('dead_exp='), false);
+		assert.equal(ck.includes('injected='), false);
+	} finally {
+		frame.dispose();
+	}
+});

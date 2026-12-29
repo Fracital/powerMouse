@@ -3785,16 +3785,43 @@ export class ShadowFrame {
 				};
 				const extractVisibleCookiePairs = (setCookies: string[]): string[] => {
 					const pairs: string[] = [];
+					const nowMs = Date.now();
 					for (const raw of setCookies) {
-						const parts = raw.split(';');
+						const line =
+							raw.includes('\r') || raw.includes('\n')
+								? raw.split(/[\r\n]/, 1)[0]
+								: raw;
+						const parts = line.split(';');
 						const first = parts[0]?.trim();
 						if (!first || !first.includes('=')) continue;
-						const isHttpOnly = parts
-							.slice(1)
-							.some((attr) => attr.trim().toLowerCase() === 'httponly');
-						if (!isHttpOnly) {
-							pairs.push(first);
+						let isHttpOnly = false;
+						let maxAge: number | null = null;
+						let expiresMs: number | null = null;
+						for (let i = 1; i < parts.length; i++) {
+							const attr = parts[i].trim();
+							const eq = attr.indexOf('=');
+							const key = (eq < 0 ? attr : attr.slice(0, eq))
+								.trim()
+								.toLowerCase();
+							const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
+							if (key === 'httponly') {
+								isHttpOnly = true;
+								break;
+							}
+							if (key === 'max-age' && /^-?\d+$/.test(val)) {
+								maxAge = parseInt(val, 10);
+							} else if (key === 'expires') {
+								const t = Date.parse(val);
+								if (Number.isFinite(t)) expiresMs = t;
+							}
 						}
+						if (isHttpOnly) continue;
+						if (maxAge !== null) {
+							if (maxAge <= 0) continue;
+						} else if (expiresMs !== null && expiresMs <= nowMs) {
+							continue;
+						}
+						pairs.push(first);
 					}
 					return pairs;
 				};
@@ -8170,6 +8197,7 @@ export class ShadowFrame {
 		let activeRemoteHandle: WorkerTabHandle | null = isRemoteChildWorker
 			? childHandle
 			: null;
+		let removeLocalChildListener: (() => void) | null = null;
 		let removeReturnListener: (() => void) | null = null;
 
 		const handleChildOutbound = (msg: unknown): void => {
@@ -8663,6 +8691,18 @@ export class ShadowFrame {
 					this.resolvedWorkerUrl.length > 0
 				) {
 					childMigrated = true;
+					removeReturnListener?.();
+					removeReturnListener = null;
+					if (activeRemoteHandle && activeRemoteHandle !== childHandle) {
+						try {
+							activeRemoteHandle.dispose();
+						} catch {
+							// ignore previous return handle dispose failure
+						}
+					}
+					activeRemoteHandle = null;
+					removeLocalChildListener?.();
+					removeLocalChildListener = null;
 					const snap =
 						decoded.payload.snapshot &&
 						typeof decoded.payload.snapshot === 'object'
@@ -8693,9 +8733,16 @@ export class ShadowFrame {
 							// ignore closed child worker
 						}
 					};
-					localChildWorker.addEventListener?.('message', (ev) => {
+					const localChildListener = (ev: PoolWorkerMessageEvent) => {
 						handleChildOutbound((ev as { data?: unknown }).data);
-					});
+					};
+					localChildWorker.addEventListener?.('message', localChildListener);
+					removeLocalChildListener = () => {
+						localChildWorker.removeEventListener?.(
+							'message',
+							localChildListener,
+						);
+					};
 					this.childSenders.set(nodeId, sendLocalChild);
 					sendLocalChild(
 						WIRE_OP.INIT,
@@ -8721,6 +8768,8 @@ export class ShadowFrame {
 					!this.disposed
 				) {
 					childMigrated = false;
+					removeLocalChildListener?.();
+					removeLocalChildListener = null;
 					if (localChildWorkerRef) {
 						try {
 							localChildWorkerRef.terminate?.();
@@ -8728,6 +8777,16 @@ export class ShadowFrame {
 							// ignore local child worker terminate failure
 						}
 						localChildWorkerRef = null;
+					}
+					removeReturnListener?.();
+					removeReturnListener = null;
+					if (activeRemoteHandle && activeRemoteHandle !== childHandle) {
+						try {
+							activeRemoteHandle.dispose();
+						} catch {
+							// ignore previous return handle dispose failure
+						}
+						activeRemoteHandle = null;
 					}
 					const snap =
 						decoded.payload.snapshot &&
@@ -8977,6 +9036,8 @@ export class ShadowFrame {
 				}
 				removeReturnListener?.();
 				removeReturnListener = null;
+				removeLocalChildListener?.();
+				removeLocalChildListener = null;
 				if (localChildWorkerRef) {
 					try {
 						localChildWorkerRef.terminate?.();
