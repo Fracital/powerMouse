@@ -339,9 +339,14 @@ export default class NavigateModule extends Module<DocumentClient> {
 			const links = global.document.querySelectorAll('link[rel]');
 			let touch: string | null = null;
 			for (const link of links) {
-				const rel = (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/);
+				const rawRel = (link.getAttribute('rel') ?? '').toLowerCase();
+				if (!rawRel.includes('icon')) continue;
 				const href = link.getAttribute('href');
 				if (!href) continue;
+				const rel = /\s/.test(rawRel) ? rawRel.split(/\s+/) : [rawRel];
+				const isIcon = rel.includes('icon');
+				const isTouch = !isIcon && rel.includes('apple-touch-icon');
+				if (!isIcon && !isTouch) continue;
 				let resolved: string;
 				try {
 					resolved = moduleClient.encodingParse(
@@ -351,8 +356,8 @@ export default class NavigateModule extends Module<DocumentClient> {
 				} catch (error) {
 					continue;
 				}
-				if (rel.includes('icon')) return resolved;
-				if (!touch && rel.includes('apple-touch-icon')) touch = resolved;
+				if (isIcon) return resolved;
+				if (!touch) touch = resolved;
 			}
 			return touch;
 		};

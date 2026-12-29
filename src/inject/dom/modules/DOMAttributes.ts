@@ -1178,16 +1178,19 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					element.getAttribute('href') !== ''
 				) {
 					// rel is a token list; a preload's route follows `as`
-					const rel = new Set(
-						element.getAttribute('rel')!.trim().toLowerCase().split(/\s+/),
-					);
+					const relRaw = element.getAttribute('rel')!.trim().toLowerCase();
+					const relSet = /\s/.test(relRaw)
+						? new Set(relRaw.split(/\s+/))
+						: null;
+					const hasRel = (token: string) =>
+						relSet ? relSet.has(token) : relRaw === token;
 					const as = (element.getAttribute('as') || '').trim().toLowerCase();
 					const resource = pageURL(element.getAttribute('href')!);
 					element.setAttributeOG('href', element.getAttribute('href')!);
 					const stylesheet =
-						rel.has('stylesheet') ||
-						((rel.has('preload') || rel.has('prefetch')) && as === 'style');
-					if (rel.has('manifest')) element.removeAttribute('href');
+						hasRel('stylesheet') ||
+						((hasRel('preload') || hasRel('prefetch')) && as === 'style');
+					if (hasRel('manifest')) element.removeAttribute('href');
 					// the page's own style-src refuses this external stylesheet: it
 					// does not load, the browser fires 'error', the inject reports it
 					else if (
@@ -1213,7 +1216,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								resource.url,
 							),
 						);
-					else if (rel.has('modulepreload'))
+					else if (hasRel('modulepreload'))
 						placeLoad(
 							element,
 							'href',
@@ -1227,10 +1230,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								),
 							),
 						);
-					else if (
-						(rel.has('preload') || rel.has('prefetch')) &&
-						as === 'script'
-					)
+					else if ((hasRel('preload') || hasRel('prefetch')) && as === 'script')
 						placeLoad(
 							element,
 							'href',

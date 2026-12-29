@@ -547,9 +547,13 @@ export default class HistoryModule extends Module<DocumentClient> {
 				object,
 				{ user: boolean; source: Element | null }
 			>();
+			const stripHash = (url: string) => {
+				const hash = url.indexOf('#');
+				return hash === -1 ? url : url.slice(0, hash);
+			};
 			moduleClient.navigatedBy = (url, user, source) => {
 				told = {
-					url: url.split('#')[0],
+					url: stripHash(url),
 					at: Date.now(),
 					cause: { user, source },
 				};
@@ -590,7 +594,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 									),
 								);
 								if (
-									(unrouteURL(moduleClient, raw) ?? raw).split('#')[0] ===
+									stripHash(unrouteURL(moduleClient, raw) ?? raw) ===
 									pending.url
 								) {
 									causes.set(event, pending.cause);
