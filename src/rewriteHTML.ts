@@ -212,8 +212,10 @@ export function nestedMarkOf(
 	codec: GenericCodec,
 ): string | null {
 	if (!pathname.startsWith(directory)) return null;
+	const start = directory.length;
+	const slash = pathname.indexOf('/', start);
 	return nestedMarkOfKind(
-		pathname.slice(directory.length).split('/')[0],
+		slash >= 0 ? pathname.slice(start, slash) : pathname.slice(start),
 		codec,
 	);
 }

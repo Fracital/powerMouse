@@ -1627,14 +1627,64 @@ function defineAccessor(
 	}
 }
 
+const MAX_CAMEL_KEBAB_CACHE = 512;
+const camelToKebabCache = new Map<string, string>();
+
 function camelToKebab(name: string): string {
-	if (name.startsWith('--')) return name;
-	if (name === 'cssFloat') return 'float';
-	const kebab = name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
-	if (kebab.startsWith('webkit-')) {
-		return `-${kebab}`;
+	if (name.length >= 2 && name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) {
+		return name;
 	}
-	return kebab;
+	const cached = camelToKebabCache.get(name);
+	if (cached !== undefined) return cached;
+	let out: string;
+	if (name === 'cssFloat') {
+		out = 'float';
+	} else {
+		const len = name.length;
+		let hasUpper = false;
+		for (let i = 0; i < len; i++) {
+			const c = name.charCodeAt(i);
+			if (c >= 65 && c <= 90) {
+				hasUpper = true;
+				break;
+			}
+		}
+		if (!hasUpper) {
+			out = name.startsWith('webkit-') ? `-${name}` : name;
+		} else {
+			let res = '';
+			let last = 0;
+			for (let i = 0; i < len; i++) {
+				const c = name.charCodeAt(i);
+				if (c >= 65 && c <= 90) {
+					if (i > last) res += name.slice(last, i);
+					res += `-${String.fromCharCode(c + 32)}`;
+					last = i + 1;
+				}
+			}
+			if (last < len) res += name.slice(last);
+			out = res.startsWith('webkit-') ? `-${res}` : res;
+		}
+	}
+	if (camelToKebabCache.size < MAX_CAMEL_KEBAB_CACHE) {
+		camelToKebabCache.set(name, out);
+	}
+	return out;
+}
+
+function firstSrcsetCandidate(raw: string): string {
+	const len = raw.length;
+	let start = 0;
+	while (start < len && raw.charCodeAt(start) <= 32) start++;
+	if (start >= len) return '';
+	let end = start;
+	while (end < len) {
+		const c = raw.charCodeAt(end);
+		if (c <= 32) break;
+		end++;
+	}
+	while (end > start && raw.charCodeAt(end - 1) === 44 /* , */) end--;
+	return end > start ? raw.slice(start, end) : '';
 }
 
 function parseUrlSafe(raw: string, base?: string): URL {
@@ -10824,8 +10874,7 @@ export function installWorkerDomGlobals(
 				const str = String(value);
 				VirtualElement.prototype.setAttribute.call(this, 'srcset', str);
 				if (!(this.getAttribute('src') ?? '').trim()) {
-					const firstCandidate =
-						str.trim().split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					const firstCandidate = firstSrcsetCandidate(str);
 					if (firstCandidate) {
 						startImageLoad(this, firstCandidate);
 					}
@@ -10850,8 +10899,7 @@ export function installWorkerDomGlobals(
 					lower === 'srcset' &&
 					!(this.getAttribute('src') ?? '').trim()
 				) {
-					const firstCandidate =
-						str.trim().split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					const firstCandidate = firstSrcsetCandidate(str);
 					if (firstCandidate) {
 						startImageLoad(this, firstCandidate);
 					}
@@ -10872,9 +10920,8 @@ export function installWorkerDomGlobals(
 				const remainingSrc = (this.getAttribute('src') ?? '').trim();
 				if (lower === 'srcset' && remainingSrc) return;
 				if (lower === 'src' && !remainingSrc) {
-					const srcset = (this.getAttribute('srcset') ?? '').trim();
-					const firstCandidate =
-						srcset.split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					const srcset = this.getAttribute('srcset') ?? '';
+					const firstCandidate = firstSrcsetCandidate(srcset);
 					if (firstCandidate) {
 						startImageLoad(this, firstCandidate);
 						return;
