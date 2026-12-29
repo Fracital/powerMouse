@@ -7,6 +7,7 @@ import { RouteContext } from '../transport/messages';
 import Router from './Router';
 
 const ANSWER_INIT: ResponseInit = { headers: { [SYNC_ANSWER_HEADER]: '1' } };
+const BAD_REQUEST_INIT: ResponseInit = { status: 400 };
 const NOT_FOUND_INIT: ResponseInit = { status: 404 };
 const NO_CONTENT_INIT: ResponseInit = { status: 204 };
 const SYNC_PART_ROUTE = /^\/syncPart$/;
@@ -196,6 +197,23 @@ async function process(
 				const loc = response.headers.get('location');
 				if (loc !== null) {
 					void response.body?.cancel().catch(ignore);
+					const method = (init.method ?? 'GET').toUpperCase();
+					if (
+						(status === 303 && method !== 'GET' && method !== 'HEAD') ||
+						((status === 301 || status === 302) && method === 'POST')
+					) {
+						init.method = 'GET';
+						delete init.body;
+						if (init.headers) {
+							const nextHeaders = new Headers(init.headers);
+							nextHeaders.delete('content-length');
+							nextHeaders.delete('content-type');
+							nextHeaders.delete('content-encoding');
+							nextHeaders.delete('content-language');
+							nextHeaders.delete('content-location');
+							init.headers = Object.fromEntries(nextHeaders.entries());
+						}
+					}
 					url = new URL(loc, url).toString();
 					continue;
 				}
@@ -298,8 +316,22 @@ export function registerXhr(
 		// page's beacon quota, unless it is too long for one; sealed with the
 		// codec, as a route is (a seal it cannot open is no request)
 		const inURL = query?.get('r') ?? null;
-		const { id, data } =
-			inURL === null ? await request.json() : JSON.parse(codec.decode(inURL));
+		let parsedBody: { id: string; data: ProcessData };
+		try {
+			parsedBody =
+				inURL === null
+					? ((await request.json()) as { id: string; data: ProcessData })
+					: (JSON.parse(codec.decode(inURL)) as {
+							id: string;
+							data: ProcessData;
+						});
+		} catch {
+			return new Response(null, BAD_REQUEST_INIT);
+		}
+		if (!parsedBody || typeof parsedBody.id !== 'string' || !parsedBody.data) {
+			return new Response(null, BAD_REQUEST_INIT);
+		}
+		const { id, data } = parsedBody;
 
 		const response = await process(router, data, context);
 		// counted from the answer, not from the request: an answer that took

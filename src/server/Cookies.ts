@@ -743,9 +743,6 @@ interface Turns {
 	idle: number | null;
 }
 
-const sleep = (ms: number) =>
-	new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 /** a partition key a page sent: a site string, or none */
 function partitionKeyOf(key: unknown): string | undefined {
 	return typeof key === 'string' && key !== '' ? key : undefined;
@@ -902,6 +899,12 @@ export default class Cookies {
 		}
 		const own = turns;
 		own.next = Math.max(own.next, base);
+		for (const [waitingSeq, wake] of own.waiting) {
+			if (waitingSeq <= own.next) {
+				own.waiting.delete(waitingSeq);
+				wake();
+			}
+		}
 		own.active++;
 		own.idle = null;
 		try {
@@ -919,19 +922,27 @@ export default class Cookies {
 			await apply();
 		} finally {
 			own.next = Math.max(own.next, seq + 1);
-			const wake = own.waiting.get(own.next);
-			own.waiting.delete(own.next);
-			wake?.();
+			for (const [waitingSeq, wake] of own.waiting) {
+				if (waitingSeq <= own.next) {
+					own.waiting.delete(waitingSeq);
+					wake();
+				}
+			}
 			if (!--own.active) own.idle = Date.now();
 		}
 	}
 	/** the asynchronous script writes the worker heard of are done, or late */
 	async #settled(): Promise<void> {
 		if (!this.#heard.size) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
 			Promise.allSettled([...this.#heard]),
-			sleep(SETTLE_WAIT_MS),
-		]);
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, SETTLE_WAIT_MS);
+			}),
+		]).finally(() => {
+			if (timer !== undefined) clearTimeout(timer);
+		});
 	}
 	/** the cookies a request to `url` carries, in Cookie header order */
 	async get(
