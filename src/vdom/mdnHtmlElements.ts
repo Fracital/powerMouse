@@ -4586,23 +4586,34 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 		return this._isModal && this.open;
 	}
 
+	private _clearModalState(): void {
+		const wasModal = this._isModal;
+		this._isModal = false;
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		if (doc) {
+			unregisterOpenModalDialog(doc, this);
+			if (wasModal) {
+				docDialogModalHooks.get(doc)?.(this, false);
+			}
+		}
+	}
+
 	get open(): boolean {
 		return this.hasAttribute('open');
 	}
 
 	set open(value: boolean) {
 		const next = Boolean(value);
-		const wasModal = this._isModal;
 		setBooleanAttribute(this, 'open', next);
 		if (!next) {
-			this._isModal = false;
-			const doc = this._ownerDocument ?? this.ownerDocument;
-			if (doc) {
-				unregisterOpenModalDialog(doc, this);
-				if (wasModal) {
-					docDialogModalHooks.get(doc)?.(this, false);
-				}
-			}
+			this._clearModalState();
+		}
+	}
+
+	override removeAttribute(name: string): void {
+		super.removeAttribute(name);
+		if (String(name).toLowerCase() === 'open') {
+			this._clearModalState();
 		}
 	}
 
@@ -4631,16 +4642,8 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 
 	close(returnValue?: string): void {
 		if (!this.open) return;
-		const wasModal = this._isModal;
-		this._isModal = false;
 		this.removeAttribute('open');
-		const doc = this._ownerDocument ?? this.ownerDocument;
-		if (doc) {
-			unregisterOpenModalDialog(doc, this);
-			if (wasModal) {
-				docDialogModalHooks.get(doc)?.(this, false);
-			}
-		}
+		this._clearModalState();
 		if (returnValue !== undefined) {
 			this.returnValue = String(returnValue);
 		}
@@ -4662,26 +4665,47 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
+	private _handleOpenTransition(prev: boolean, next: boolean): void {
+		if (prev === next) return;
+		if (next) {
+			this._closeNamedGroupSiblings();
+		}
+		this.dispatchEvent(
+			new VirtualToggleEvent('toggle', {
+				bubbles: false,
+				cancelable: false,
+				oldState: prev ? 'open' : 'closed',
+				newState: next ? 'open' : 'closed',
+			}),
+		);
+	}
+
 	get open(): boolean {
 		return this.hasAttribute('open');
 	}
 
 	set open(value: boolean) {
 		const next = Boolean(value);
-		const prev = this.open;
+		const prev = this.hasAttribute('open');
 		setBooleanAttribute(this, 'open', next);
-		if (prev !== next) {
-			if (next) {
-				this._closeNamedGroupSiblings();
-			}
-			this.dispatchEvent(
-				new VirtualToggleEvent('toggle', {
-					bubbles: false,
-					cancelable: false,
-					oldState: prev ? 'open' : 'closed',
-					newState: next ? 'open' : 'closed',
-				}),
-			);
+		this._handleOpenTransition(prev, next);
+	}
+
+	override setAttribute(name: string, value: string): void {
+		const isOpen = String(name).toLowerCase() === 'open';
+		const prev = isOpen ? this.hasAttribute('open') : false;
+		super.setAttribute(name, value);
+		if (isOpen) {
+			this._handleOpenTransition(prev, true);
+		}
+	}
+
+	override removeAttribute(name: string): void {
+		const isOpen = String(name).toLowerCase() === 'open';
+		const prev = isOpen ? this.hasAttribute('open') : false;
+		super.removeAttribute(name);
+		if (isOpen) {
+			this._handleOpenTransition(prev, false);
 		}
 	}
 

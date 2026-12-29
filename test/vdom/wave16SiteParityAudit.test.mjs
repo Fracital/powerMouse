@@ -39,6 +39,7 @@ before(async () => {
 				export {
 					collectFormEntries,
 					createHtmlElementForTag,
+					setDocumentDialogModalHook,
 					VirtualHTMLMediaElement,
 				} from './src/vdom/mdnHtmlElements.ts';
 				export {
@@ -802,5 +803,73 @@ describe('Wave 5 DOMMatrix CSS transform parsing and SVGAngle unit validation', 
 		angle.newValueSpecifiedUnits(mod.VirtualSVGAngle.SVG_ANGLETYPE_DEG, 180);
 		angle.convertToSpecifiedUnits(mod.VirtualSVGAngle.SVG_ANGLETYPE_RAD);
 		assert.ok(Math.abs(angle.valueInSpecifiedUnits - Math.PI) < 1e-6);
+	});
+});
+
+describe('Wave 6 dialog/details attribute-path modal cleanup and toggle parity', () => {
+	test('dialog.removeAttribute("open") clears modal state and fires modal hook once', () => {
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const html = doc.createElement('html');
+		const body = doc.createElement('body');
+		html.appendChild(body);
+		doc.appendChild(html);
+
+		const hookCalls = [];
+		mod.setDocumentDialogModalHook(doc, (_el, open) => {
+			hookCalls.push(open);
+		});
+		const dlg = mod.createHtmlElementForTag(doc, 'dialog');
+		body.appendChild(dlg);
+
+		dlg.showModal();
+		assert.equal(dlg._isModalOpen, true);
+		dlg.removeAttribute('open');
+		assert.equal(dlg._isModalOpen, false);
+		assert.equal(dlg.open, false);
+		assert.deepEqual(hookCalls, [true, false]);
+
+		dlg.showModal();
+		dlg.close();
+		assert.deepEqual(hookCalls, [true, false, true, false]);
+	});
+
+	test('details setAttribute/removeAttribute("open") dispatches toggle and closes named group siblings', () => {
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const html = doc.createElement('html');
+		const body = doc.createElement('body');
+		html.appendChild(body);
+		doc.appendChild(html);
+
+		const d1 = mod.createHtmlElementForTag(doc, 'details');
+		d1.setAttribute('name', 'faq');
+		const d2 = mod.createHtmlElementForTag(doc, 'details');
+		d2.setAttribute('name', 'faq');
+		body.appendChild(d1);
+		body.appendChild(d2);
+
+		const events = [];
+		d1.addEventListener('toggle', (ev) =>
+			events.push(['d1', ev.oldState, ev.newState]),
+		);
+		d2.addEventListener('toggle', (ev) =>
+			events.push(['d2', ev.oldState, ev.newState]),
+		);
+
+		d1.setAttribute('open', '');
+		assert.equal(d1.open, true);
+		// Re-setting open when already open must not double-fire toggle.
+		d1.setAttribute('open', '');
+		d2.setAttribute('open', '');
+		assert.equal(d1.open, false);
+		assert.equal(d2.open, true);
+		d2.removeAttribute('open');
+		assert.equal(d2.open, false);
+
+		assert.deepEqual(events, [
+			['d1', 'closed', 'open'],
+			['d1', 'open', 'closed'],
+			['d2', 'closed', 'open'],
+			['d2', 'open', 'closed'],
+		]);
 	});
 });
