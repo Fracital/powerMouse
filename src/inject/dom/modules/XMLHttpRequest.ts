@@ -571,9 +571,16 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					that.client
 						.routedFetch(url, init)
 						.then(async (response) => {
-							if (generation !== this.#generation) return;
+							if (
+								generation !== this.#generation ||
+								this.#abort.signal.aborted
+							) {
+								response.body?.cancel().catch(() => {});
+								return;
+							}
 							// the worker's clock says it is past its timeout
 							if (timedOut(response, id)) {
+								response.body?.cancel().catch(() => {});
 								if (this.#readyState !== DONE) {
 									this.#abort.abort();
 									this.#end('timeout');
@@ -581,6 +588,13 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 								return;
 							}
 							this.#onHeaders(undefined, response, response.url);
+							if (
+								generation !== this.#generation ||
+								this.#abort.signal.aborted
+							) {
+								response.body?.cancel().catch(() => {});
+								return;
+							}
 							let buffer: ArrayBuffer;
 							let reported = -1;
 							if (response.body) {
@@ -596,7 +610,10 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 								let lastProgress = 0;
 								for (;;) {
 									const { done, value } = await reader.read();
-									if (generation !== this.#generation) {
+									if (
+										generation !== this.#generation ||
+										this.#abort.signal.aborted
+									) {
 										reader.cancel().catch(() => {});
 										return;
 									}
@@ -620,6 +637,13 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 												total: computable ? total : 0,
 											}),
 										);
+										if (
+											generation !== this.#generation ||
+											this.#abort.signal.aborted
+										) {
+											reader.cancel().catch(() => {});
+											return;
+										}
 									}
 								}
 								if (
@@ -639,7 +663,11 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 								}
 							} else {
 								buffer = await response.arrayBuffer();
-								if (generation !== this.#generation) return;
+								if (
+									generation !== this.#generation ||
+									this.#abort.signal.aborted
+								)
+									return;
 							}
 							this.#onDone(undefined, response, buffer, reported);
 						})
