@@ -282,23 +282,33 @@ export default class Storage {
 		const seq = Number(params.get('seq'));
 		const base = Number(params.get('base'));
 		const name = params.get('name') ?? '';
-		const sealed = (name: string) => {
-			const value = params.get(name);
-			return value === null ? null : codec.decode(value);
+		const sealed = (param: string): string | null | undefined => {
+			const value = params.get(param);
+			if (value === null) return null;
+			try {
+				return codec.decode(value);
+			} catch {
+				return undefined;
+			}
 		};
-		const origin = sealed('origin') || null;
-		const key = sealed('key');
+		const originVal = sealed('origin');
+		const keyVal = sealed('key');
+		const inURL = sealed('args');
+		const origin = originVal || null;
 		if (
 			sender === null ||
+			originVal === undefined ||
 			origin === null ||
+			keyVal === undefined ||
+			inURL === undefined ||
 			!ORDERED_NAMES.has(name) ||
 			!Number.isInteger(seq) ||
 			!Number.isInteger(base) ||
-			(name !== 'clear' && key === null)
+			(name !== 'clear' && keyVal === null)
 		)
 			return json(400, 'not an ordered storage operation');
+		const key = keyVal;
 		// read from now on, while the operation waits for its turn
-		const inURL = sealed('args');
 		const body = (
 			inURL === null
 				? request.json()
@@ -402,6 +412,12 @@ export default class Storage {
 		}
 		const own = turns;
 		own.next = Math.max(own.next, base);
+		for (const [waitingSeq, wake] of own.waiting) {
+			if (waitingSeq <= own.next) {
+				own.waiting.delete(waitingSeq);
+				wake();
+			}
+		}
 		own.active++;
 		own.idle = null;
 		try {
@@ -419,8 +435,11 @@ export default class Storage {
 			let args: unknown[];
 			try {
 				args = await body;
+				if (!Array.isArray(args)) {
+					throw new TypeError('Expected array of storage arguments');
+				}
 			} catch (error) {
-				// the document's request ended without its body
+				// the document's request ended without a valid body
 				await this.lose(op, `its body did not arrive (${error})`);
 				throw error;
 			}
@@ -428,9 +447,12 @@ export default class Storage {
 			await (this[op.name] as (...args: unknown[]) => Promise<void>)(...args);
 		} finally {
 			own.next = Math.max(own.next, seq + 1);
-			const wake = own.waiting.get(own.next);
-			own.waiting.delete(own.next);
-			wake?.();
+			for (const [waitingSeq, wake] of own.waiting) {
+				if (waitingSeq <= own.next) {
+					own.waiting.delete(waitingSeq);
+					wake();
+				}
+			}
 			// kept when none is left: Discord writes again before its page has
 			// seen the last write land, from a base behind what was applied,
 			// and a document started afresh waited 10 s for a write it had,

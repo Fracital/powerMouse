@@ -10,6 +10,7 @@ let tempDir;
 let Cookies;
 let getPublicSuffix;
 let registerXhr;
+let Storage;
 
 before(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), 'stomp-sync-cookies-'));
@@ -20,6 +21,7 @@ before(async () => {
 				export { default as Cookies } from './src/server/Cookies.ts';
 				export { getPublicSuffix } from './src/suffix.ts';
 				export { registerXhr } from './src/server/Sync.ts';
+				export { default as Storage } from './src/server/Storage.ts';
 			`,
 			resolveDir: resolve(dirname(fileURLToPath(import.meta.url)), '../..'),
 			loader: 'ts',
@@ -34,6 +36,7 @@ before(async () => {
 	Cookies = mod.Cookies;
 	getPublicSuffix = mod.getPublicSuffix;
 	registerXhr = mod.registerXhr;
+	Storage = mod.Storage;
 });
 
 after(() => {
@@ -197,4 +200,93 @@ test('Sync.registerXhr handles 303/302/307 redirects per Fetch spec and rejects 
 		new URL('https://proxy.test/xhr?r=bad'),
 	);
 	assert.equal(badRes.status, 400);
+});
+
+test('Storage.ordered wakes waiting earlier seq on base advance and returns 400 on malformed codec params', async () => {
+	const prevKeyRange = globalThis.IDBKeyRange;
+	globalThis.IDBKeyRange = { only: (v) => ({ lower: v, upper: v }) };
+	try {
+		const rows = new Map();
+		const db = {
+			async getFromIndex(_store, _index, key) {
+				return rows.get(key);
+			},
+			async getAllFromIndex(_store, _index, range) {
+				const origin = range?.lower ?? range;
+				return [...rows.values()].filter((r) => r.origin === origin);
+			},
+			async put(_store, value) {
+				rows.set(value.key, value);
+			},
+			async delete(_store, key) {
+				rows.delete(key);
+			},
+			transaction() {
+				return {
+					objectStore: () => ({
+						index: () => ({
+							openCursor: async () => null,
+						}),
+					}),
+					done: Promise.resolve(),
+				};
+			},
+		};
+		const storage = new Storage(db, 'local');
+		const codec = {
+			encode: (s) => s,
+			decode: (s) => {
+				if (s === 'bad') throw new Error('corrupt');
+				return s;
+			},
+		};
+
+		const badRes = await storage.ordered(
+			new Request(
+				'https://proxy.test/ordered?sender=d1&seq=1&base=1&name=setItem&origin=bad&key=k',
+				{
+					method: 'POST',
+					body: JSON.stringify(['https://example.test', 'k', 'v']),
+				},
+			),
+			codec,
+		);
+		assert.equal(badRes.status, 400);
+
+		const startedAt = Date.now();
+		const p2 = storage.ordered(
+			new Request(
+				'https://proxy.test/ordered?sender=d1&seq=2&base=1&name=setItem&origin=https%3A%2F%2Fexample.test&key=k2',
+				{
+					method: 'POST',
+					body: JSON.stringify(['https://example.test', 'k2', 'v2']),
+				},
+			),
+			codec,
+		);
+		const p3 = storage.ordered(
+			new Request(
+				'https://proxy.test/ordered?sender=d1&seq=3&base=3&name=setItem&origin=https%3A%2F%2Fexample.test&key=k3',
+				{
+					method: 'POST',
+					body: JSON.stringify(['https://example.test', 'k3', 'v3']),
+				},
+			),
+			codec,
+		);
+		const [r2, r3] = await Promise.all([p2, p3]);
+		const elapsedMs = Date.now() - startedAt;
+
+		assert.equal(r2.status, 200, await r2.clone().text());
+		assert.equal(r3.status, 200, await r3.clone().text());
+		assert.ok(
+			elapsedMs < 1000,
+			`expected Storage seq=2 to wake immediately when base advanced, took ${elapsedMs}ms`,
+		);
+		assert.equal(await storage.getItem('https://example.test', 'k2'), 'v2');
+		assert.equal(await storage.getItem('https://example.test', 'k3'), 'v3');
+	} finally {
+		if (prevKeyRange === undefined) delete globalThis.IDBKeyRange;
+		else globalThis.IDBKeyRange = prevKeyRange;
+	}
 });
