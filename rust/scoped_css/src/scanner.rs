@@ -69,7 +69,7 @@ pub fn strip_comments(css: &str) -> std::borrow::Cow<'_, str> {
     if !contains_comment_start(bytes) {
         return std::borrow::Cow::Borrowed(css);
     }
-    let mut out = String::with_capacity(css.len());
+    let mut out = String::new();
     let len = bytes.len();
     let mut last_copy = 0;
     let mut i = 0;
@@ -98,6 +98,9 @@ pub fn strip_comments(css: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
         if c == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            if out.is_empty() {
+                out.reserve(css.len());
+            }
             if i > last_copy {
                 out.push_str(&css[last_copy..i]);
             }
@@ -130,13 +133,58 @@ pub fn strip_comments(css: &str) -> std::borrow::Cow<'_, str> {
 }
 
 #[inline]
-fn contains_comment_start(bytes: &[u8]) -> bool {
+pub fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
+    let slice = &bytes[start..];
+    let splat = (needle as u64).wrapping_mul(0x0101_0101_0101_0101u64);
+    let mut chunks = slice.chunks_exact(8);
+    let mut off = 0usize;
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let x = word ^ splat;
+        let masked = x.wrapping_sub(0x0101_0101_0101_0101u64) & !x & 0x8080_8080_8080_8080u64;
+        if masked != 0 {
+            return Some(start + off + (masked.trailing_zeros() >> 3) as usize);
+        }
+        off += 8;
+    }
+    for &b in chunks.remainder() {
+        if b == needle {
+            return Some(start + off);
+        }
+        off += 1;
+    }
+    None
+}
+
+#[inline]
+pub fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let nlen = needle_lower.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let first = needle_lower[0];
+    let limit = haystack.len() - nlen + 1;
     let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+    while i < limit {
+        if (haystack[i] | 32) == first && match_ascii_lower_at(haystack, i, needle_lower) {
             return true;
         }
         i += 1;
+    }
+    false
+}
+
+#[inline]
+fn contains_comment_start(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(idx) = find_byte(bytes, pos, b'/') {
+        if idx + 1 < bytes.len() && bytes[idx + 1] == b'*' {
+            return true;
+        }
+        pos = idx + 1;
     }
     false
 }
@@ -269,30 +317,99 @@ fn parse_hex_u32(bytes: &[u8]) -> u32 {
     acc
 }
 
+/// Checks an already escape-decoded CSS URL without heap allocation.
+pub fn is_unsafe_css_url_decoded(decoded: &str) -> bool {
+    let bytes = decoded.as_bytes();
+    let mut head = [0u8; 40];
+    let mut hlen = 0usize;
+    let mut pos = 0usize;
+    // Fast-path ASCII bytes; fall back to char iteration only on non-ASCII.
+    if bytes.is_ascii() {
+        while pos < bytes.len() && hlen < head.len() {
+            let b = bytes[pos];
+            pos += 1;
+            if b > 0x20 {
+                head[hlen] = b.to_ascii_lowercase();
+                hlen += 1;
+            }
+        }
+    } else {
+        let mut iter = decoded.chars();
+        while hlen < head.len() {
+            let Some(ch) = iter.next() else {
+                break;
+            };
+            if (ch as u32) > 0x20 {
+                if ch.is_ascii() {
+                    head[hlen] = (ch as u8).to_ascii_lowercase();
+                    hlen += 1;
+                } else {
+                    // Non-ASCII character cannot start any blocked ASCII scheme,
+                    // except inside a `data:` MIME header where it is disallowed.
+                    return head[..hlen].starts_with(b"data:");
+                }
+            }
+        }
+    }
+    if hlen == 0 {
+        return false;
+    }
+    let prefix = &head[..hlen];
+    if prefix.starts_with(b"javascript:")
+        || prefix.starts_with(b"vbscript:")
+        || prefix.starts_with(b"livescript:")
+        || prefix.starts_with(b"mocha:")
+    {
+        return true;
+    }
+    if let Some(rest) = prefix.strip_prefix(b"data:") {
+        // Every allowed MIME in SAFE_CSS_DATA_RE is <= 31 bytes (e.g. "application/vnd.ms-fontobject;")
+        // except arbitrarily long `font/[a-z0-9.+-]+`. If `head` filled up on a `font/` URI,
+        // stream the remainder without allocation.
+        if rest.starts_with(b"font/") && hlen == head.len() {
+            let mut n = 5usize;
+            while n < rest.len() {
+                let b = rest[n];
+                if b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'.' | b'+' | b'-')
+                {
+                    n += 1;
+                } else {
+                    return b != b';' && b != b',';
+                }
+            }
+            for ch in decoded[pos..].chars() {
+                if (ch as u32) <= 0x20 {
+                    continue;
+                }
+                if !ch.is_ascii() {
+                    return true;
+                }
+                let b = (ch as u8).to_ascii_lowercase();
+                if b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'.' | b'+' | b'-')
+                {
+                    continue;
+                }
+                return b != b';' && b != b',';
+            }
+            return true;
+        }
+        let Ok(rest_str) = std::str::from_utf8(rest) else {
+            return true;
+        };
+        return !is_safe_css_data_rest(rest_str);
+    }
+    false
+}
+
 /// Checks whether a CSS URL is unsafe (`javascript:`, `vbscript:`, `livescript:`,
 /// `mocha:`, or a non-allowlisted `data:` URI such as `data:text/html`).
 pub fn is_unsafe_css_url(raw_url: &str) -> bool {
     let decoded = decode_css_escapes(raw_url, true);
-    let mut compact = String::with_capacity(decoded.len());
-    for ch in decoded.chars() {
-        if (ch as u32) > 0x20 {
-            compact.push(ch.to_ascii_lowercase());
-        }
-    }
-    if compact.is_empty() {
-        return false;
-    }
-    if compact.starts_with("javascript:")
-        || compact.starts_with("vbscript:")
-        || compact.starts_with("livescript:")
-        || compact.starts_with("mocha:")
-    {
-        return true;
-    }
-    if let Some(rest) = compact.strip_prefix("data:") {
-        return !is_safe_css_data_rest(rest);
-    }
-    false
+    is_unsafe_css_url_decoded(&decoded)
 }
 
 /// Matches the suffix after `data:` against `SAFE_CSS_DATA_RE`:
@@ -341,39 +458,29 @@ fn is_safe_css_data_rest(rest: &str) -> bool {
 #[inline]
 pub fn push_escape_closing_style(out: &mut String, s: &str) {
     let bytes = s.as_bytes();
-    if !contains_lt_slash(bytes) {
+    let len = bytes.len();
+    if len < 7 {
         out.push_str(s);
         return;
     }
-    let len = bytes.len();
+    let Some(mut i) = find_byte(bytes, 0, b'<') else {
+        out.push_str(s);
+        return;
+    };
     let mut last_copy = 0;
-    let mut i = 0;
     while i + 7 <= len {
-        if bytes[i] == b'<'
-            && bytes[i + 1] == b'/'
-            && match_ascii_lower_at(bytes, i + 2, b"style")
-        {
+        if bytes[i + 1] == b'/' && match_ascii_lower_at(bytes, i + 2, b"style") {
             out.push_str(&s[last_copy..i]);
             out.push_str("<\\/style");
             i += 7;
             last_copy = i;
-            continue;
+        } else {
+            i += 1;
         }
-        i += 1;
+        let Some(next) = find_byte(bytes, i, b'<') else {
+            break;
+        };
+        i = next;
     }
-    if last_copy < len {
-        out.push_str(&s[last_copy..]);
-    }
-}
-
-#[inline]
-fn contains_lt_slash(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'/' {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    out.push_str(&s[last_copy..]);
 }

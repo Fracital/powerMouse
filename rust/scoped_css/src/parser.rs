@@ -19,11 +19,20 @@ pub struct CssStyleRule<'a> {
 
 #[derive(Debug, Clone)]
 pub struct CssAtRule<'a> {
-    pub name: String,
+    pub name: std::borrow::Cow<'a, str>,
     pub prelude: &'a str,
     pub block: Option<Vec<CssRule<'a>>>,
     pub raw_block: Option<&'a str>,
     pub declarations: Option<Vec<CssDeclaration<'a>>>,
+}
+
+#[inline]
+fn lower_cow<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+    if s.as_bytes().iter().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -309,10 +318,10 @@ fn parse_style_body<'a>(
                     while name_end < head_end && is_ident_char(bytes[name_end]) {
                         name_end += 1;
                     }
-                    let at_name = raw[head_start + 1..name_end].to_ascii_lowercase();
+                    let at_name = lower_cow(&raw[head_start + 1..name_end]);
                     let prelude = trim_css(&raw[name_end..head_end]);
                     if matches!(
-                        at_name.as_str(),
+                        at_name.as_ref(),
                         "media" | "supports" | "layer" | "container" | "scope" | "starting-style"
                     ) {
                         let mut child_decls = Vec::new();
@@ -432,7 +441,7 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
             while i < len && is_ident_char(bytes[i]) {
                 i += 1;
             }
-            let name = clean[pos + 1..i].to_ascii_lowercase();
+            let name = lower_cow(&clean[pos + 1..i]);
             let mut quote: u8 = 0;
             let mut j = i;
             while j < len {
@@ -501,7 +510,7 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
             pos = close_idx + 1;
 
             if matches!(
-                name.as_str(),
+                name.as_ref(),
                 "media" | "supports" | "layer" | "container" | "starting-style"
             ) {
                 rules.push(CssRule::At(CssAtRule {

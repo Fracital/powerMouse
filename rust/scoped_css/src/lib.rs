@@ -196,6 +196,17 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
 
 fn encode_output(result: &ScopeOutput, out: &mut Vec<u8>) {
     out.clear();
+    let est = 32
+        + result.css.len()
+        + result.font_faces_css.len()
+        + result.properties_css.len()
+        + result.imports.len() * 32
+        + result.new_keyframes.len() * 32
+        + result.new_fonts.len() * 32
+        + result.url_patches.len() * 32;
+    if out.capacity() < est {
+        out.reserve(est - out.len());
+    }
     let out_flags: u32 = if result.has_media_rules { 1 } else { 0 };
     write_u32(out, out_flags);
     write_str(out, &result.css);
@@ -229,12 +240,26 @@ fn encode_output(result: &ScopeOutput, out: &mut Vec<u8>) {
     }
 }
 
-pub fn scope_css_binary(req: &[u8]) -> Option<Vec<u8>> {
-    let result = decode_and_scope(req)?;
-    let mut out = Vec::new();
-    encode_output(&result, &mut out);
-    Some(out)
+pub fn scope_css_into(req: &[u8], out: &mut Vec<u8>) -> bool {
+    let Some(result) = decode_and_scope(req) else {
+        out.clear();
+        return false;
+    };
+    encode_output(&result, out);
+    true
 }
+
+pub fn scope_css_binary(req: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    if scope_css_into(req, &mut out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const MAX_RETAINED_OUT_CAP: usize = 256 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
@@ -243,13 +268,14 @@ pub extern "C" fn scope_css(req_ptr: *const u8, req_len: usize) -> i32 {
         return 1;
     }
     let req = unsafe { slice::from_raw_parts(req_ptr, req_len) };
-    let Some(encoded) = scope_css_binary(req) else {
-        return 2;
-    };
-    OUT_BUF.with(|buf| {
-        *buf.borrow_mut() = encoded;
+    let ok = OUT_BUF.with(|buf| {
+        let mut out = buf.borrow_mut();
+        if out.capacity() > MAX_RETAINED_OUT_CAP {
+            *out = Vec::new();
+        }
+        scope_css_into(req, &mut out)
     });
-    0
+    if ok { 0 } else { 2 }
 }
 
 #[cfg(test)]
@@ -695,5 +721,30 @@ mod tests {
         assert!(out.css.contains("max-inline-size: 80cqi"), "got: {}", out.css);
         assert!(out.css.contains("block-size: 40cqb"), "got: {}", out.css);
         assert!(out.css.contains("min-block-size: 20cqb"), "got: {}", out.css);
+    }
+
+    #[test]
+    fn import_supports_and_double_escape_url_patches() {
+        let mut cfg = default_cfg();
+        cfg.record_url_patches = true;
+        let css = r#"
+            @import "https://example.com/a.css" supports(background: url(https://bad.example/ignore.png));
+            @import url("https://example.com/b.css") screen;
+            .double { background: url("\\6a avascript:alert(1)"); }
+            .safe { background: url("data:font/x-custom-very-long-font-subtype-name-12345;base64,AAAA"); }
+            .badfont { background: url("data:font/abc\u{00e9};base64,AAAA"); }
+            .badfont2 { background: url("data:font/x-custom-very-long-font-subtype-name-12345!bad"); }
+        "#;
+        let out = scope_css_core(css, cfg);
+        assert_eq!(
+            out.imports,
+            vec!["https://example.com/a.css", "https://example.com/b.css"]
+        );
+        assert!(!out.css.contains("6a avascript"), "got: {}", out.css);
+        assert!(out.css.contains(".double { background: url(\"data:,\"); }"), "got: {}", out.css);
+        assert!(out.css.contains("data:font/x-custom-very-long-font-subtype-name-12345;base64,AAAA"));
+        assert!(out.css.contains(".badfont2 { background: url(\"data:,\"); }"));
+        assert!(scanner::is_unsafe_css_url("data:font/abc\u{00e9};base64,AAAA"));
+        assert!(scanner::is_unsafe_css_url("data:font/x-custom-very-long-font-subtype-name-12345"));
     }
 }

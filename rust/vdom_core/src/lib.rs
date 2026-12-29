@@ -21,6 +21,8 @@ const MAX_RETAINED_OUT_CAP: usize = 256 * 1024;
 #[cfg(target_arch = "wasm32")]
 thread_local! {
 	static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+	static LZ4_TABLE: RefCell<(Option<Box<[u32; lz4::HASH_SIZE]>>, u32)> =
+		const { RefCell::new((None, 1)) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -82,8 +84,20 @@ pub unsafe extern "C" fn lz4_compress(ptr: *const u8, len: usize) -> i32 {
 	} else {
 		unsafe { std::slice::from_raw_parts(ptr, len) }
 	};
-	let compressed = lz4::compress_block(src);
-	OUT_BUF.with(|b| *b.borrow_mut() = compressed);
+	OUT_BUF.with(|b| {
+		let mut out = b.borrow_mut();
+		LZ4_TABLE.with(|t| {
+			let mut guard = t.borrow_mut();
+			let (ref mut table_opt, ref mut base) = *guard;
+			let table = table_opt.get_or_insert_with(|| {
+				vec![0u32; lz4::HASH_SIZE]
+					.into_boxed_slice()
+					.try_into()
+					.unwrap()
+			});
+			lz4::compress_block_into(src, &mut out, table, base);
+		});
+	});
 	0
 }
 
@@ -101,16 +115,15 @@ pub unsafe extern "C" fn lz4_decompress(
 	} else {
 		unsafe { std::slice::from_raw_parts(ptr, len) }
 	};
-	match lz4::decompress_block(src, max_output_bytes) {
-		Some(decompressed) => {
-			OUT_BUF.with(|b| *b.borrow_mut() = decompressed);
+	OUT_BUF.with(|b| {
+		let mut out = b.borrow_mut();
+		if lz4::decompress_block_into(src, max_output_bytes, &mut out) {
 			0
-		}
-		None => {
-			OUT_BUF.with(|b| b.borrow_mut().clear());
+		} else {
+			out.clear();
 			-1
 		}
-	}
+	})
 }
 
 /// Tokenizes UTF-8 HTML at `ptr..ptr+len` into `OUT_BUF` using the flat binary format.
@@ -127,8 +140,10 @@ pub unsafe extern "C" fn tokenize_html(ptr: *const u8, len: usize) -> i32 {
 		OUT_BUF.with(|b| b.borrow_mut().clear());
 		return -1;
 	};
-	let tokens = html::tokenize_html(src);
-	OUT_BUF.with(|b| *b.borrow_mut() = tokens);
+	OUT_BUF.with(|b| {
+		let mut out = b.borrow_mut();
+		html::tokenize_html_into(src, &mut out);
+	});
 	0
 }
 
@@ -167,6 +182,32 @@ mod tests {
 		let sample = b"abcd".repeat(100);
 		let comp = lz4::compress_block(&sample);
 		assert!(lz4::decompress_block(&comp, 32).is_none());
+	}
+
+	#[test]
+	fn lz4_reuses_table_with_base_rollover_and_rle_overlap() {
+		let mut table = Box::new([0u32; lz4::HASH_SIZE]);
+		let mut base = u32::MAX - 20;
+		let mut comp = Vec::new();
+		let mut dec = Vec::new();
+		let rle = vec![b'A'; 4096];
+		let pat = b"xyz12".repeat(500);
+		for sample in [rle.as_slice(), pat.as_slice(), rle.as_slice(), b"tiny".as_slice()] {
+			lz4::compress_block_into(sample, &mut comp, &mut table, &mut base);
+			assert!(lz4::decompress_block_into(&comp, sample.len(), &mut dec));
+			assert_eq!(dec.as_slice(), sample);
+		}
+	}
+
+	#[test]
+	fn html_tokenizer_comment_dash_and_unclosed_start_tag() {
+		let input = "<!--a---><DIV ID=\"x\">hi</DIV><span a=\"1";
+		let buf = html::tokenize_html(input);
+		assert_eq!(read_u32(&buf, 0), 5);
+		assert_eq!(buf[4], html::TOK_COMMENT);
+		let clen = read_u32(&buf, 5) as usize;
+		assert_eq!(&buf[9..9 + clen], b"a-");
+		assert!(buf.ends_with(b"<span a=\"1"));
 	}
 
 	#[test]

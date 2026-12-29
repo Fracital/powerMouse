@@ -9,7 +9,7 @@ use crate::media::{MediaEnv, evaluate_media_query};
 use crate::parser::{CssDeclaration, CssRule, parse_stylesheet_clean};
 use crate::rewrite::{
     UrlPatch, classify_root_selectors, extract_font_size_from_shorthand, extract_import_url,
-    has_rem_hint, namespace_custom_properties_in_container_prelude,
+    namespace_custom_properties_in_container_prelude,
     namespace_custom_properties_in_keyframes_block, namespace_custom_properties_in_value,
     namespace_custom_property_name, remap_root_selector, remap_scope_prelude,
     remap_shadow_root_selector, resolve_root_font_size_for_rem, rewrite_animation_value,
@@ -18,8 +18,8 @@ use crate::rewrite::{
     write_value_with_urls,
 };
 use crate::scanner::{
-    decode_css_escapes, is_ident_char, is_unsafe_css_url, match_ascii_lower_at,
-    push_escape_closing_style, strip_comments, trim_css,
+    contains_ascii_ignore_case, decode_css_escapes, is_ident_char, is_unsafe_css_url,
+    match_ascii_lower_at, push_escape_closing_style, strip_comments, trim_css,
 };
 
 fn has_format_arg(part: &str, targets: &[&str]) -> bool {
@@ -203,9 +203,11 @@ fn has_light_dark_func(s: &str) -> bool {
     if bytes.len() < 11 {
         return false;
     }
+    let limit = bytes.len() - 10;
     let mut i = 0;
-    while i + 11 <= bytes.len() {
-        if (i == 0 || !is_ident_char(bytes[i - 1]))
+    while i < limit {
+        if (bytes[i] | 32) == b'l'
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
             && match_ascii_lower_at(bytes, i, b"light-dark(")
         {
             return true;
@@ -240,9 +242,13 @@ fn has_var_func(s: &str) -> bool {
     if bytes.len() < 4 {
         return false;
     }
+    let limit = bytes.len() - 3;
     let mut i = 0;
-    while i + 4 <= bytes.len() {
-        if (i == 0 || !is_ident_char(bytes[i - 1])) && match_ascii_lower_at(bytes, i, b"var(") {
+    while i < limit {
+        if (bytes[i] | 32) == b'v'
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+            && match_ascii_lower_at(bytes, i, b"var(")
+        {
             return true;
         }
         i += 1;
@@ -459,7 +465,7 @@ impl ScoperState {
 
             let mut value: Cow<'_, str> = Cow::Borrowed(d.value);
 
-            if has_light_dark_func(&value) {
+            if !self.has_media_rules && has_light_dark_func(&value) {
                 self.has_media_rules = true;
             }
             if prop == "color-scheme" {
@@ -481,7 +487,7 @@ impl ScoperState {
                 }
             }
 
-            if self.scope_viewport_units && (value.contains('v') || value.contains('V')) {
+            if self.scope_viewport_units {
                 if let Cow::Owned(s) = scope_viewport_units_in_value(&value) {
                     value = Cow::Owned(s);
                 }
@@ -508,7 +514,7 @@ impl ScoperState {
                 }
             }
 
-            if self.scope_rem_units && has_rem_hint(value.as_bytes()) {
+            if self.scope_rem_units {
                 if let Cow::Owned(s) =
                     scope_rem_units_in_value(&value, "var(--vdom-rem, 16px)")
                 {
@@ -538,7 +544,7 @@ impl ScoperState {
                 }
             } else if has_fonts
                 && is_custom_prop
-                && prop.to_ascii_lowercase().contains("font")
+                && contains_ascii_ignore_case(pb, b"font")
             {
                 if let Cow::Owned(s) = rewrite_font_family_value(&value, &self.fonts) {
                     value = Cow::Owned(s);
@@ -695,11 +701,10 @@ impl ScoperState {
                             .keyframes
                             .get(raw_name)
                             .map(|s| s.as_str())
-                            .unwrap_or(raw_name)
-                            .to_string();
+                            .unwrap_or(raw_name);
                         let mut raw_block: Cow<'_, str> =
                             Cow::Borrowed(at.raw_block.unwrap_or(""));
-                        if has_light_dark_func(&raw_block) {
+                        if !self.has_media_rules && has_light_dark_func(&raw_block) {
                             self.has_media_rules = true;
                         }
                         if self.namespace_custom_props {
@@ -725,7 +730,7 @@ impl ScoperState {
                         self.css.push('@');
                         self.css.push_str(&at.name);
                         self.css.push(' ');
-                        push_escape_closing_style(&mut self.css, &mapped);
+                        push_escape_closing_style(&mut self.css, mapped);
                         self.css.push_str(" { ");
                         write_value_with_urls(
                             &mut self.css,
@@ -792,9 +797,9 @@ impl ScoperState {
                             if d.property == "font-family" {
                                 let family = unquote_font_family(d.value);
                                 let key = family.to_ascii_lowercase();
-                                if let Some(mapped) = self.fonts.get(&key).cloned() {
+                                if let Some(mapped) = self.fonts.get(&key) {
                                     self.font_faces_css.push('"');
-                                    push_escape_closing_style(&mut self.font_faces_css, &mapped);
+                                    push_escape_closing_style(&mut self.font_faces_css, mapped);
                                     self.font_faces_css.push('"');
                                 } else {
                                     write_value_with_urls(

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::scanner::{
     decode_css_escapes, is_alnum_or_underscore, is_ascii_alpha, is_css_space, is_ident_char,
-    is_unsafe_css_url, match_ascii_lower_at, push_escape_closing_style, trim_css,
+    is_unsafe_css_url_decoded, match_ascii_lower_at, push_escape_closing_style, trim_css,
 };
 
 #[derive(Debug, Clone)]
@@ -65,29 +65,32 @@ pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
 }
 
 pub fn extract_import_url(prelude: &str) -> Option<String> {
-    let bytes = prelude.as_bytes();
-    let len = bytes.len();
-    // Look for url(...)
-    let mut i = 0;
-    while i + 4 <= len {
-        if match_ascii_lower_at(bytes, i, b"url(") {
-            if let Some((raw, _)) = find_url_func_end(prelude, i) {
-                return Some(raw.to_string());
-            }
-        }
-        i += 1;
-    }
-    // Or leading quoted string
     let trimmed = trim_css(prelude);
     let tb = trimmed.as_bytes();
-    if !tb.is_empty() && (tb[0] == b'"' || tb[0] == b'\'') {
+    if tb.is_empty() {
+        return None;
+    }
+    // Check leading quoted string first so `url(...)` inside trailing `supports(...)`
+    // is never mistaken for the `@import` target.
+    if tb[0] == b'"' || tb[0] == b'\'' {
         let q = tb[0];
         let mut j = 1;
         while j < tb.len() {
+            if tb[j] == b'\\' && j + 1 < tb.len() {
+                j += 2;
+                continue;
+            }
             if tb[j] == q {
                 return Some(trimmed[1..j].to_string());
             }
             j += 1;
+        }
+        return None;
+    }
+    // Check leading `url(...)`
+    if tb.len() >= 4 && match_ascii_lower_at(tb, 0, b"url(") {
+        if let Some((raw, _)) = find_url_func_end(trimmed, 0) {
+            return Some(raw.to_string());
         }
     }
     None
@@ -190,14 +193,23 @@ fn emit_resolved_url_token(
     record_patches: bool,
     patches: &mut Vec<UrlPatch>,
 ) {
-    if is_unsafe_css_url(raw) {
+    let decoded = decode_css_escapes(raw, true);
+    let trimmed = trim_css(&decoded);
+    if is_unsafe_css_url_decoded(trimmed) {
         out.push_str("data:,");
         return;
     }
+    // Handle double-escaped payloads (`\\6a avascript:...`) without decoding
+    // safe URLs a second time.
+    if trimmed.as_bytes().contains(&b'\\') {
+        let redecoded = decode_css_escapes(trimmed, true);
+        if is_unsafe_css_url_decoded(&redecoded) {
+            out.push_str("data:,");
+            return;
+        }
+    }
     if record_patches {
         let start = out.len() as u32;
-        let decoded = decode_css_escapes(raw, true);
-        let trimmed = trim_css(&decoded);
         push_escaped_url_inner(out, trimmed);
         let end = out.len() as u32;
         patches.push(UrlPatch {
@@ -208,13 +220,7 @@ fn emit_resolved_url_token(
             raw_url: raw.to_string(),
         });
     } else {
-        let decoded = decode_css_escapes(raw, true);
-        let trimmed = trim_css(&decoded);
-        if is_unsafe_css_url(trimmed) {
-            out.push_str("data:,");
-        } else {
-            push_escaped_url_inner(out, trimmed);
-        }
+        push_escaped_url_inner(out, trimmed);
     }
 }
 
@@ -410,10 +416,18 @@ fn has_url_func_hint(bytes: &[u8]) -> bool {
     let mut i = 0;
     while i + 3 < len {
         let lo = bytes[i] | 32;
-        if lo == b'u' && (bytes[i + 1] | 32) == b'r' && (bytes[i + 2] | 32) == b'l' {
+        if lo == b'u'
+            && (bytes[i + 1] | 32) == b'r'
+            && (bytes[i + 2] | 32) == b'l'
+            && bytes[i + 3] == b'('
+        {
             return true;
         }
-        if lo == b'i' && match_ascii_lower_at(bytes, i, b"image-set") {
+        if lo == b'i'
+            && i + 9 < len
+            && (bytes[i + 1] | 32) == b'm'
+            && match_ascii_lower_at(bytes, i, b"image-set")
+        {
             return true;
         }
         i += 1;
@@ -427,12 +441,12 @@ fn has_remap_hint(bytes: &[u8]) -> bool {
     let mut i = 0;
     while i < len {
         let c = bytes[i];
-        if c == b':' {
-            if match_ascii_lower_at(bytes, i + 1, b"root")
-                || match_ascii_lower_at(bytes, i + 1, b"defined")
-                || match_ascii_lower_at(bytes, i + 1, b"host-context(")
-            {
-                return true;
+        if c == b':' && i + 1 < len {
+            match bytes[i + 1] | 32 {
+                b'r' if match_ascii_lower_at(bytes, i + 1, b"root") => return true,
+                b'd' if match_ascii_lower_at(bytes, i + 1, b"defined") => return true,
+                b'h' if match_ascii_lower_at(bytes, i + 1, b"host-context(") => return true,
+                _ => {}
             }
         } else if (c | 32) == b'h' && match_ascii_lower_at(bytes, i, b"html") {
             return true;
@@ -2060,20 +2074,18 @@ pub fn rewrite_animation_value<'a>(
         return Cow::Borrowed(value);
     }
     let items = split_top_level_by_comma(value);
-    let mut result_items = Vec::with_capacity(items.len());
-    for item in items {
+    let mut changed = false;
+    let mut out = String::new();
+    for (item_idx, item) in items.iter().enumerate() {
         let trimmed = trim_css(item);
-        if trimmed.is_empty() {
-            result_items.push(String::new());
-            continue;
-        }
         let bytes = trimmed.as_bytes();
         let len = bytes.len();
-        let mut tokens: Vec<&str> = Vec::new();
         let mut start = 0;
         let mut depth: u32 = 0;
         let mut quote: u8 = 0;
         let mut i = 0;
+        let mut item_changed = false;
+        let mut item_last = 0;
         while i <= len {
             let c = if i < len { bytes[i] } else { b' ' };
             if quote != 0 {
@@ -2105,14 +2117,23 @@ pub fn rewrite_animation_value<'a>(
             if depth == 0 && is_css_space(c) {
                 if i > start {
                     let tok = &trimmed[start..i];
-                    if is_animation_keyword(tok) {
-                        tokens.push(tok);
-                    } else {
+                    if !is_animation_keyword(tok) {
                         let unquoted = unquote_font_family(tok);
                         if let Some(mapped) = keyframe_map.get(unquoted) {
-                            tokens.push(mapped.as_str());
-                        } else {
-                            tokens.push(tok);
+                            if !changed {
+                                changed = true;
+                                out.reserve(value.len() + 32);
+                                for prev in &items[..item_idx] {
+                                    out.push_str(trim_css(prev));
+                                    out.push_str(", ");
+                                }
+                            } else if !item_changed {
+                                out.push_str(", ");
+                            }
+                            item_changed = true;
+                            out.push_str(&trimmed[item_last..start]);
+                            out.push_str(mapped);
+                            item_last = i;
                         }
                     }
                 }
@@ -2120,9 +2141,22 @@ pub fn rewrite_animation_value<'a>(
             }
             i += 1;
         }
-        result_items.push(tokens.join(" "));
+        if changed {
+            if !item_changed {
+                if item_idx > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(trimmed);
+            } else {
+                out.push_str(&trimmed[item_last..]);
+            }
+        }
     }
-    Cow::Owned(result_items.join(", "))
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(value)
+    }
 }
 
 pub fn rewrite_font_family_value<'a>(
@@ -2133,30 +2167,45 @@ pub fn rewrite_font_family_value<'a>(
         return Cow::Borrowed(value);
     }
     let parts = split_top_level_by_comma(value);
-    let mut out = String::with_capacity(value.len() + 16);
+    let mut changed = false;
+    let mut out = String::new();
     let mut key_buf = String::new();
     for (idx, part) in parts.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
         let trimmed = trim_css(part);
-        if trimmed.len() >= 4 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"var(") {
-            out.push_str(trimmed);
-            continue;
-        }
-        let raw = unquote_font_family(trimmed);
-        key_buf.clear();
-        key_buf.push_str(raw);
-        key_buf.make_ascii_lowercase();
-        if let Some(mapped) = font_map.get(key_buf.as_str()) {
-            out.push('"');
-            out.push_str(mapped);
-            out.push('"');
+        let is_var = trimmed.len() >= 4 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"var(");
+        let mapped = if is_var {
+            None
         } else {
+            let raw = unquote_font_family(trimmed);
+            key_buf.clear();
+            key_buf.push_str(raw);
+            key_buf.make_ascii_lowercase();
+            font_map.get(key_buf.as_str())
+        };
+        if let Some(m) = mapped {
+            if !changed {
+                changed = true;
+                out.reserve(value.len() + 32);
+                for prev in &parts[..idx] {
+                    out.push_str(trim_css(prev));
+                    out.push_str(", ");
+                }
+            } else {
+                out.push_str(", ");
+            }
+            out.push('"');
+            out.push_str(m);
+            out.push('"');
+        } else if changed {
+            out.push_str(", ");
             out.push_str(trimmed);
         }
     }
-    Cow::Owned(out)
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(value)
+    }
 }
 
 fn is_font_size_keyword(lower: &str) -> bool {
