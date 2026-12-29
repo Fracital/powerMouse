@@ -2199,6 +2199,8 @@ interface LoopContext {
 	readonly continueTarget: number;
 	readonly breakPatches: number[];
 	readonly continuePatches: number[];
+	readonly tryDepth: number;
+	readonly finallyDepth: number;
 }
 
 class FnCompiler {
@@ -2210,6 +2212,8 @@ class FnCompiler {
 	readonly sourceMap: Array<[number, number, number]> = [];
 	icSiteCount = 0;
 	private readonly loops: LoopContext[] = [];
+	private tryDepth = 0;
+	private finallyDepth = 0;
 
 	constructor(
 		readonly name: string,
@@ -2384,6 +2388,8 @@ class FnCompiler {
 					continueTarget: start,
 					breakPatches: [],
 					continuePatches: [],
+					tryDepth: this.tryDepth,
+					finallyDepth: this.finallyDepth,
 				};
 				this.loops.push(loopCtx);
 				this.compileExpr(stmt.test);
@@ -2418,6 +2424,8 @@ class FnCompiler {
 					continueTarget: testPos,
 					breakPatches: [],
 					continuePatches: [],
+					tryDepth: this.tryDepth,
+					finallyDepth: this.finallyDepth,
 				};
 				this.loops.push(loopCtx);
 				let exitJump = -1;
@@ -2445,6 +2453,12 @@ class FnCompiler {
 			case 'Break': {
 				const loop = this.loops[this.loops.length - 1];
 				if (!loop) throw new SyntaxError('Illegal break statement');
+				if (
+					this.tryDepth !== loop.tryDepth ||
+					this.finallyDepth !== loop.finallyDepth
+				) {
+					throw new SyntaxError('Unsupported break across try/finally');
+				}
 				this.emit(OP.JUMP, stmt.line, stmt.col);
 				loop.breakPatches.push(this.emitI32Placeholder());
 				return;
@@ -2452,6 +2466,12 @@ class FnCompiler {
 			case 'Continue': {
 				const loop = this.loops[this.loops.length - 1];
 				if (!loop) throw new SyntaxError('Illegal continue statement');
+				if (
+					this.tryDepth !== loop.tryDepth ||
+					this.finallyDepth !== loop.finallyDepth
+				) {
+					throw new SyntaxError('Unsupported continue across try/finally');
+				}
 				this.emit(OP.JUMP, stmt.line, stmt.col);
 				loop.continuePatches.push(this.emitI32Placeholder());
 				return;
@@ -2470,11 +2490,14 @@ class FnCompiler {
 				if (stmt.finalizer) {
 					this.emit(OP.FINALLY_ENTER, stmt.line, stmt.col);
 					finallyPatch = this.emitI32Placeholder();
+					this.finallyDepth++;
 				}
 				if (stmt.handlerBody) {
 					this.emit(OP.TRY_ENTER, stmt.line, stmt.col);
 					const catchPatch = this.emitI32Placeholder();
+					this.tryDepth++;
 					for (const s of stmt.block) this.compileStmt(s);
+					this.tryDepth--;
 					this.emit(OP.TRY_EXIT);
 					this.emit(OP.JUMP);
 					const afterCatch = this.emitI32Placeholder();
@@ -2491,6 +2514,7 @@ class FnCompiler {
 					for (const s of stmt.block) this.compileStmt(s);
 				}
 				if (stmt.finalizer) {
+					this.finallyDepth--;
 					this.emit(OP.FINALLY_EXIT);
 					this.patchI32(finallyPatch, this.bytes.length);
 					for (const s of stmt.finalizer) this.compileStmt(s);
@@ -2952,7 +2976,11 @@ export function compileToBytecode(
 	functions.push(null as unknown as FunctionBytecode);
 
 	const top = new FnCompiler('<main>', [], null, functions, true);
-	top.compileBody(optAst);
+	try {
+		top.compileBody(optAst);
+	} catch {
+		return null;
+	}
 
 	const topLocals = new Set<string>();
 	for (const s of optAst) {

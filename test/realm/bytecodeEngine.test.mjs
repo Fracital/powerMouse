@@ -220,4 +220,50 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		const out = eng.execute({});
 		assert.equal(out, 'hello:11:héllo 世界 🚀:231');
 	});
+
+	it('returns null cleanly when compile hits unsupported syntax or break/continue across try/finally', () => {
+		assert.equal(compileToBytecode('var o = { n: 1 }; o.n++;', 'upd.js'), null);
+		assert.equal(
+			compileToBytecode(
+				'var x = 0; for (var i = 0; i < 3; i++) { try { break; } finally { x++; } } x;',
+				'brk.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'var x = 0; for (var i = 0; i < 3; i++) { try { continue; } finally { x++; } } x;',
+				'cont.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'for (var i = 0; i < 3; i++) { try { break; } catch (e) {} }',
+				'trybrk.js',
+			),
+			null,
+		);
+
+		// End-to-end StompVM fallback produces exact ECMA-262 results.
+		const ctx = createContext({});
+		try {
+			assert.equal(
+				new Script(
+					'var x = 0; for (var i = 0; i < 3; i++) { try { break; } finally { x++; } } x;',
+					{ executionMode: 'bytecode' },
+				).runInContext(ctx),
+				1,
+			);
+			assert.equal(
+				new Script(
+					'var x = 0; for (var i = 0; i < 3; i++) { try { continue; } finally { x++; } } x;',
+					{ executionMode: 'bytecode' },
+				).runInContext(ctx),
+				3,
+			);
+		} finally {
+			disposeContext(ctx);
+		}
+	});
 });

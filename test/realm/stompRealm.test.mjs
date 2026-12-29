@@ -1306,4 +1306,19 @@ describe('Compartment classic-script global persistence and Function binding', (
 			realm.dispose();
 		}
 	});
+
+	test('withScopeProxy refuses to delete top-level lexical bindings in sloppy fallback mode', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: true,
+			prelowerCompartment: false,
+		});
+		try {
+			realm.evaluate('let keepLex = 42;\n;undefined;');
+			assert.equal(realm.evaluate('delete keepLex'), false);
+			assert.equal(realm.evaluate('keepLex'), 42);
+		} finally {
+			realm.dispose();
+		}
+	});
 });

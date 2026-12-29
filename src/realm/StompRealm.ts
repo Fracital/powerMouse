@@ -3870,6 +3870,9 @@ export function createRealmBackend(
 			return Reflect.set(target, prop, value, compartmentGlobal);
 		},
 		deleteProperty(target, prop) {
+			if (typeof prop === 'string' && prop in lexicalEnv) {
+				return false;
+			}
 			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
 				return false;
 			}
