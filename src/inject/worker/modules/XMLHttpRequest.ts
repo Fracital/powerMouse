@@ -481,9 +481,16 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 
 					fetch(url, init)
 						.then(async (response) => {
-							if (generation !== this.#generation) return;
+							if (
+								generation !== this.#generation ||
+								this.#abort.signal.aborted
+							) {
+								response.body?.cancel().catch(() => {});
+								return;
+							}
 							// the worker's clock says it is past its timeout
 							if (timedOut(response, id)) {
+								response.body?.cancel().catch(() => {});
 								if (this.#readyState !== DONE) {
 									this.#abort.abort();
 									this.#end('timeout');
@@ -491,12 +498,24 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 								return;
 							}
 							this.#onHeaders(undefined, response, response.url);
+							if (
+								generation !== this.#generation ||
+								this.#abort.signal.aborted
+							) {
+								response.body?.cancel().catch(() => {});
+								return;
+							}
 							const buffer = await response.arrayBuffer();
-							if (generation !== this.#generation) return;
+							if (generation !== this.#generation || this.#abort.signal.aborted)
+								return;
 							this.#onDone(undefined, response, buffer);
 						})
 						.catch((error) => {
-							if (generation === this.#generation) this.#onDone(error);
+							if (
+								generation === this.#generation &&
+								!this.#abort.signal.aborted
+							)
+								this.#onDone(error);
 						});
 				} else {
 					try {
