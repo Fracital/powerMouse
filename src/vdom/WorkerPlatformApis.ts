@@ -2052,8 +2052,10 @@ export function installWorkerPlatformApis(
 					MessagePort,
 					VirtualMessagePort
 				>();
-				private readonly errorListeners =
-					new Set<EventListenerOrEventListenerObject>();
+				private readonly errorListeners = new Map<
+					EventListenerOrEventListenerObject,
+					{ once: boolean; signal?: AbortSignal; onAbort?: () => void }
+				>();
 				private terminated = false;
 				private onmessageHandler: ((ev: MessageEvent) => void) | null = null;
 				private onmessageerrorHandler: ((ev: MessageEvent) => void) | null =
@@ -2418,6 +2420,14 @@ export function installWorkerPlatformApis(
 					const hadHandler =
 						this.onerrorHandler !== null || this.errorListeners.size > 0;
 					this.dispatchEvent(errorEvent);
+					for (const [listener, meta] of this.errorListeners) {
+						if (meta.once) {
+							if (meta.signal && meta.onAbort) {
+								meta.signal.removeEventListener('abort', meta.onAbort);
+							}
+							this.errorListeners.delete(listener);
+						}
+					}
 					if (
 						!hadHandler &&
 						typeof console !== 'undefined' &&
@@ -2447,7 +2457,29 @@ export function installWorkerPlatformApis(
 					options?: boolean | AddEventListenerOptions,
 				): void {
 					if (type === 'error' && listener) {
-						this.errorListeners.add(listener);
+						const opts =
+							options && typeof options === 'object' ? options : undefined;
+						const signal = opts?.signal;
+						if (signal?.aborted) return;
+						const prev = this.errorListeners.get(listener);
+						if (!prev) {
+							const meta: {
+								once: boolean;
+								signal?: AbortSignal;
+								onAbort?: () => void;
+							} = {
+								once: Boolean(opts?.once),
+							};
+							if (signal) {
+								const onAbort = () => {
+									this.errorListeners.delete(listener);
+								};
+								meta.signal = signal;
+								meta.onAbort = onAbort;
+								signal.addEventListener('abort', onAbort, { once: true });
+							}
+							this.errorListeners.set(listener, meta);
+						}
 					}
 					super.addEventListener(type, listener, options);
 				}
@@ -2458,7 +2490,13 @@ export function installWorkerPlatformApis(
 					options?: boolean | EventListenerOptions,
 				): void {
 					if (type === 'error' && listener) {
-						this.errorListeners.delete(listener);
+						const prev = this.errorListeners.get(listener);
+						if (prev) {
+							if (prev.signal && prev.onAbort) {
+								prev.signal.removeEventListener('abort', prev.onAbort);
+							}
+							this.errorListeners.delete(listener);
+						}
 					}
 					super.removeEventListener(type, listener, options);
 				}
@@ -2600,6 +2638,11 @@ export function installWorkerPlatformApis(
 					}
 					this.bridgedPorts.clear();
 					this.nativeToVirtualPorts.clear();
+					for (const meta of this.errorListeners.values()) {
+						if (meta.signal && meta.onAbort) {
+							meta.signal.removeEventListener('abort', meta.onAbort);
+						}
+					}
 					this.errorListeners.clear();
 					const worker = this.nativeWorker;
 					this.nativeWorker = null;

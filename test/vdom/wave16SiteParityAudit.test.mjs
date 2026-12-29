@@ -873,3 +873,110 @@ describe('Wave 6 dialog/details attribute-path modal cleanup and toggle parity',
 		]);
 	});
 });
+
+describe('Wave 7 errorListeners once/signal and scheduler.postTask negative delay', () => {
+	test('NativeNestedWorkerWrapper cleans up once and aborted-signal error listeners', () => {
+		const savedWorker = globalThis.Worker;
+		const savedWorkerGlobalScope = globalThis.WorkerGlobalScope;
+		const savedURL = globalThis.URL;
+		const savedSelf = globalThis.self;
+		const savedErrorEvent = globalThis.ErrorEvent;
+		const savedConsoleError = console.error;
+
+		const workers = [];
+		const consoleErrors = [];
+		class MockWorkerGlobalScope {}
+		class MockErrorEvent extends Event {
+			constructor(type, init = {}) {
+				super(type);
+				this.message = init.message ?? '';
+				this.filename = init.filename ?? '';
+				this.error = init.error;
+			}
+		}
+		class MockNativeWorker {
+			constructor() {
+				this.onmessage = null;
+				this.onmessageerror = null;
+				this.onerror = null;
+				workers.push(this);
+			}
+			postMessage() {}
+			terminate() {}
+		}
+
+		globalThis.WorkerGlobalScope = MockWorkerGlobalScope;
+		globalThis.self = Object.create(MockWorkerGlobalScope.prototype);
+		globalThis.Worker = MockNativeWorker;
+		globalThis.ErrorEvent = MockErrorEvent;
+		const origCreate = savedURL.createObjectURL;
+		const origRevoke = savedURL.revokeObjectURL;
+		savedURL.createObjectURL = () => 'blob:https://example.test/nested-err';
+		savedURL.revokeObjectURL = () => {};
+		console.error = (...args) => {
+			consoleErrors.push(args);
+		};
+
+		const target = {};
+		const blob = new Blob(['// ok'], { type: 'text/javascript' });
+		const handle = mod.installWorkerPlatformApis(target, {
+			url: 'https://example.test/app.js',
+			origin: 'https://example.test',
+			resolveBlobUrl: (u) =>
+				u === 'blob:https://example.test/err.js' ? blob : undefined,
+		});
+
+		try {
+			const worker = new target.Worker('blob:https://example.test/err.js');
+			let onceCalls = 0;
+			worker.addEventListener(
+				'error',
+				() => {
+					onceCalls++;
+				},
+				{ once: true },
+			);
+			const ac = new AbortController();
+			worker.addEventListener('error', () => {}, { signal: ac.signal });
+			ac.abort();
+
+			// First error triggers the once listener (no unhandled console.error).
+			workers[0].onerror({ message: 'boom-1', error: new Error('boom-1') });
+			assert.equal(onceCalls, 1);
+			assert.equal(consoleErrors.length, 0);
+
+			// Second error has no remaining active listener, so console.error logs it.
+			workers[0].onerror({ message: 'boom-2', error: new Error('boom-2') });
+			assert.equal(onceCalls, 1);
+			assert.equal(consoleErrors.length, 1);
+
+			// Already-aborted signal listener is ignored immediately.
+			worker.addEventListener('error', () => {}, { signal: ac.signal });
+			workers[0].onerror({ message: 'boom-3', error: new Error('boom-3') });
+			assert.equal(consoleErrors.length, 2);
+
+			worker.terminate();
+		} finally {
+			handle.dispose();
+			globalThis.Worker = savedWorker;
+			globalThis.WorkerGlobalScope = savedWorkerGlobalScope;
+			globalThis.self = savedSelf;
+			globalThis.ErrorEvent = savedErrorEvent;
+			savedURL.createObjectURL = origCreate;
+			savedURL.revokeObjectURL = origRevoke;
+			console.error = savedConsoleError;
+		}
+	});
+
+	test('scheduler.postTask rejects negative delay with TypeError', async () => {
+		const target = { console };
+		mod.installWorkerBrowserParityApis({
+			target,
+			currentUrl: () => 'https://example.test/',
+		});
+		await assert.rejects(
+			() => target.scheduler.postTask(() => 'nope', { delay: -5 }),
+			TypeError,
+		);
+	});
+});

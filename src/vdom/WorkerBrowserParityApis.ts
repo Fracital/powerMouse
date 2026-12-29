@@ -3888,6 +3888,13 @@ export function installWorkerBrowserParityApis(
 							return Promise.reject(makeAbortReason(signal));
 						}
 						const rawDelay = Number(taskOptions?.delay ?? 0);
+						if (rawDelay < 0) {
+							return Promise.reject(
+								new TypeError(
+									"Failed to execute 'postTask' on 'Scheduler': delay cannot be negative.",
+								),
+							);
+						}
 						const delay =
 							Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
 						if (delay > 0 || signal) {
