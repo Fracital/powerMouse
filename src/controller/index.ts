@@ -7359,6 +7359,7 @@ export class StompController extends EventTarget {
 							}
 						}
 					}
+					if (signal?.aborted) throw makeAbortError();
 					const reqPromise = activeTransport.request(
 						transportUrl,
 						method,
@@ -7369,20 +7370,26 @@ export class StompController extends EventTarget {
 					if (signal) {
 						res = await new Promise<Awaited<typeof reqPromise>>(
 							(resolve, reject) => {
-								if (signal.aborted) {
+								let aborted = false;
+								const onAbort = () => {
+									aborted = true;
 									reject(makeAbortError());
-									return;
-								}
-								const onAbort = () => reject(makeAbortError());
+								};
 								signal.addEventListener('abort', onAbort, { once: true });
 								reqPromise.then(
 									(val) => {
 										signal.removeEventListener('abort', onAbort);
+										if (aborted) {
+											if (val.body instanceof ReadableStream) {
+												val.body.cancel().catch(() => {});
+											}
+											return;
+										}
 										resolve(val);
 									},
 									(err) => {
 										signal.removeEventListener('abort', onAbort);
-										reject(err);
+										if (!aborted) reject(err);
 									},
 								);
 							},
@@ -7506,31 +7513,57 @@ export class StompController extends EventTarget {
 			if (res.body instanceof ReadableStream) {
 				if (signal) {
 					const stream = res.body;
-					const bodyPromise = new Response(stream).arrayBuffer();
-					rawBytes = new Uint8Array(
-						await new Promise<ArrayBuffer>((resolve, reject) => {
-							if (signal.aborted) {
-								stream.cancel().catch(() => {});
-								reject(makeAbortError());
-								return;
-							}
-							const onAbort = () => {
-								stream.cancel().catch(() => {});
-								reject(makeAbortError());
-							};
-							signal.addEventListener('abort', onAbort, { once: true });
-							bodyPromise.then(
-								(buf) => {
+					if (signal.aborted) {
+						stream.cancel().catch(() => {});
+						throw makeAbortError();
+					}
+					const reader = stream.getReader();
+					rawBytes = await new Promise<Uint8Array>((resolve, reject) => {
+						let settled = false;
+						const chunks: Uint8Array[] = [];
+						let total = 0;
+						const finishReject = (err: unknown) => {
+							if (settled) return;
+							settled = true;
+							signal.removeEventListener('abort', onAbort);
+							reject(err);
+						};
+						const onAbort = () => {
+							reader.cancel().catch(() => {});
+							finishReject(makeAbortError());
+						};
+						signal.addEventListener('abort', onAbort, { once: true });
+						const pump = (): void => {
+							reader.read().then(({ done, value }) => {
+								if (settled) return;
+								if (done) {
+									settled = true;
 									signal.removeEventListener('abort', onAbort);
-									resolve(buf);
-								},
-								(err) => {
-									signal.removeEventListener('abort', onAbort);
-									reject(err);
-								},
-							);
-						}),
-					);
+									if (chunks.length === 0) {
+										resolve(new Uint8Array(0));
+									} else if (chunks.length === 1) {
+										resolve(chunks[0]!);
+									} else {
+										const merged = new Uint8Array(total);
+										let offset = 0;
+										for (let i = 0; i < chunks.length; i++) {
+											const c = chunks[i]!;
+											merged.set(c, offset);
+											offset += c.byteLength;
+										}
+										resolve(merged);
+									}
+									return;
+								}
+								if (value && value.byteLength > 0) {
+									chunks.push(value);
+									total += value.byteLength;
+								}
+								pump();
+							}, finishReject);
+						};
+						pump();
+					});
 				} else {
 					rawBytes = new Uint8Array(await new Response(res.body).arrayBuffer());
 				}
