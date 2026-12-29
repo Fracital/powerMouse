@@ -199,4 +199,25 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		disposeContext(ctx1);
 		disposeContext(ctx2);
 	});
+
+	it('tokenizes all operators, hex/sci numbers, escaped/unescaped strings, and round-trips non-ASCII ESTG', () => {
+		const source = `
+			var hex = 0x1aF;
+			var plain = "hello";
+			var esc = "a\\nb\\rc\\td\\0\\\\\\"e";
+			var uni = "héllo 世界 🚀";
+			var n = (hex === 431 && hex !== 0 && hex >= 1 && hex <= 500) ? (hex >>> 1) + (2 ** 3) : 0;
+			var m = (10 >> 1) + (3 << 1) - (7 % 4);
+			plain + ':' + esc.length + ':' + uni + ':' + (n + m);
+		`;
+		const mod = compileToBytecode(source, 'lex.js');
+		assert.ok(mod !== null);
+		const bin = serializeEstg(mod);
+		const reloaded = deserializeEstg(bin, source);
+		assert.ok(reloaded !== null);
+
+		const eng = new BytecodeEngine(reloaded, { executionMode: 'bytecode' });
+		const out = eng.execute({});
+		assert.equal(out, 'hello:11:héllo 世界 🚀:231');
+	});
 });

@@ -304,33 +304,24 @@ interface Token {
 	col: number;
 }
 
-const MULTI_PUNCS = [
-	'>>>=',
-	'===',
-	'!==',
-	'>>>',
-	'**=',
-	'<<=',
-	'>>=',
-	'==',
-	'!=',
-	'<=',
-	'>=',
-	'&&',
-	'||',
-	'??',
-	'=>',
-	'++',
-	'--',
-	'**',
-	'<<',
-	'>>',
-	'+=',
-	'-=',
-	'*=',
-	'/=',
-	'%=',
-];
+const TOK_IDENT_START = 1;
+const TOK_IDENT_CONT = 2;
+const TOK_DIGIT = 4;
+const TOK_HEX = 8;
+const TOK_CHAR_FLAGS = new Uint8Array(128);
+for (let c = 48; c <= 57; c++) {
+	TOK_CHAR_FLAGS[c] = TOK_IDENT_CONT | TOK_DIGIT | TOK_HEX;
+}
+for (let c = 65; c <= 90; c++) {
+	TOK_CHAR_FLAGS[c] =
+		TOK_IDENT_START | TOK_IDENT_CONT | (c <= 70 ? TOK_HEX : 0);
+}
+for (let c = 97; c <= 122; c++) {
+	TOK_CHAR_FLAGS[c] =
+		TOK_IDENT_START | TOK_IDENT_CONT | (c <= 102 ? TOK_HEX : 0);
+}
+TOK_CHAR_FLAGS[95] = TOK_IDENT_START | TOK_IDENT_CONT; // '_'
+TOK_CHAR_FLAGS[36] = TOK_IDENT_START | TOK_IDENT_CONT; // '$'
 
 function tokenize(src: string): Token[] {
 	const tokens: Token[] = [];
@@ -340,34 +331,37 @@ function tokenize(src: string): Token[] {
 	const n = src.length;
 
 	while (i < n) {
-		const ch = src[i];
-		if (ch === ' ' || ch === '\t' || ch === '\r') {
+		const c = src.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 13) {
 			i++;
 			col++;
 			continue;
 		}
-		if (ch === '\n') {
+		if (c === 10) {
 			i++;
 			line++;
 			col = 1;
 			continue;
 		}
 		// Line comment
-		if (ch === '/' && src[i + 1] === '/') {
+		if (c === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
 			i += 2;
 			col += 2;
-			while (i < n && src[i] !== '\n') {
+			while (i < n && src.charCodeAt(i) !== 10) {
 				i++;
 				col++;
 			}
 			continue;
 		}
 		// Block comment
-		if (ch === '/' && src[i + 1] === '*') {
+		if (c === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
 			i += 2;
 			col += 2;
-			while (i + 1 < n && !(src[i] === '*' && src[i + 1] === '/')) {
-				if (src[i] === '\n') {
+			while (
+				i + 1 < n &&
+				!(src.charCodeAt(i) === 42 && src.charCodeAt(i + 1) === 47)
+			) {
+				if (src.charCodeAt(i) === 10) {
 					line++;
 					col = 1;
 				} else {
@@ -380,25 +374,36 @@ function tokenize(src: string): Token[] {
 			continue;
 		}
 		// String literal
-		if (ch === '"' || ch === "'") {
+		if (c === 34 || c === 39) {
 			const startLine = line;
 			const startCol = col;
-			const quote = ch;
+			const quote = c;
 			i++;
 			col++;
+			const segStartInitial = i;
+			let segStart = segStartInitial;
 			let out = '';
-			while (i < n && src[i] !== quote) {
-				if (src[i] === '\\' && i + 1 < n) {
-					const esc = src[i + 1];
-					if (esc === 'n') out += '\n';
-					else if (esc === 'r') out += '\r';
-					else if (esc === 't') out += '\t';
-					else if (esc === '0') out += '\0';
-					else out += esc;
+			let hasEscape = false;
+			while (i < n) {
+				const sc = src.charCodeAt(i);
+				if (sc === quote) break;
+				if (sc === 92 && i + 1 < n) {
+					if (!hasEscape) {
+						hasEscape = true;
+						out = src.slice(segStart, i);
+					} else if (i > segStart) {
+						out += src.slice(segStart, i);
+					}
+					const esc = src.charCodeAt(i + 1);
+					if (esc === 110) out += '\n';
+					else if (esc === 114) out += '\r';
+					else if (esc === 116) out += '\t';
+					else if (esc === 48) out += '\0';
+					else out += src[i + 1];
 					i += 2;
 					col += 2;
+					segStart = i;
 				} else {
-					out += src[i];
 					i++;
 					col++;
 				}
@@ -407,47 +412,79 @@ function tokenize(src: string): Token[] {
 				throw new SyntaxError(
 					`Unterminated string at ${startLine}:${startCol}`,
 				);
+			const val = hasEscape
+				? i > segStart
+					? out + src.slice(segStart, i)
+					: out
+				: src.slice(segStartInitial, i);
 			i++;
 			col++;
-			tokens.push({ kind: 'str', val: out, line: startLine, col: startCol });
+			tokens.push({ kind: 'str', val, line: startLine, col: startCol });
 			continue;
 		}
 		// Number literal
+		const flags = c < 128 ? TOK_CHAR_FLAGS[c] : 0;
 		if (
-			(ch >= '0' && ch <= '9') ||
-			(ch === '.' && src[i + 1] >= '0' && src[i + 1] <= '9')
+			(flags & TOK_DIGIT) !== 0 ||
+			(c === 46 &&
+				i + 1 < n &&
+				src.charCodeAt(i + 1) >= 48 &&
+				src.charCodeAt(i + 1) <= 57)
 		) {
 			const startLine = line;
 			const startCol = col;
 			const start = i;
-			if (ch === '0' && (src[i + 1] === 'x' || src[i + 1] === 'X')) {
-				i += 2;
-				col += 2;
-				while (i < n && /[0-9a-fA-F]/.test(src[i])) {
-					i++;
-					col++;
-				}
-			} else {
-				while (i < n && src[i] >= '0' && src[i] <= '9') {
-					i++;
-					col++;
-				}
-				if (src[i] === '.') {
-					i++;
-					col++;
-					while (i < n && src[i] >= '0' && src[i] <= '9') {
+			if (c === 48 && i + 1 < n) {
+				const c1 = src.charCodeAt(i + 1);
+				if (c1 === 120 || c1 === 88) {
+					i += 2;
+					col += 2;
+					while (i < n) {
+						const hc = src.charCodeAt(i);
+						if (hc >= 128 || (TOK_CHAR_FLAGS[hc] & TOK_HEX) === 0) break;
 						i++;
 						col++;
 					}
+					tokens.push({
+						kind: 'num',
+						val: src.slice(start, i),
+						line: startLine,
+						col: startCol,
+					});
+					continue;
 				}
-				if (src[i] === 'e' || src[i] === 'E') {
+			}
+			while (i < n) {
+				const dc = src.charCodeAt(i);
+				if (dc < 48 || dc > 57) break;
+				i++;
+				col++;
+			}
+			if (i < n && src.charCodeAt(i) === 46) {
+				i++;
+				col++;
+				while (i < n) {
+					const dc = src.charCodeAt(i);
+					if (dc < 48 || dc > 57) break;
 					i++;
 					col++;
-					if (src[i] === '+' || src[i] === '-') {
-						i++;
-						col++;
+				}
+			}
+			if (i < n) {
+				const ec = src.charCodeAt(i);
+				if (ec === 101 || ec === 69) {
+					i++;
+					col++;
+					if (i < n) {
+						const sc = src.charCodeAt(i);
+						if (sc === 43 || sc === 45) {
+							i++;
+							col++;
+						}
 					}
-					while (i < n && src[i] >= '0' && src[i] <= '9') {
+					while (i < n) {
+						const dc = src.charCodeAt(i);
+						if (dc < 48 || dc > 57) break;
 						i++;
 						col++;
 					}
@@ -462,13 +499,15 @@ function tokenize(src: string): Token[] {
 			continue;
 		}
 		// Identifier / keyword
-		if (/[A-Za-z_$]/.test(ch)) {
+		if ((flags & TOK_IDENT_START) !== 0) {
 			const startLine = line;
 			const startCol = col;
 			const start = i;
 			i++;
 			col++;
-			while (i < n && /[A-Za-z0-9_$]/.test(src[i])) {
+			while (i < n) {
+				const ic = src.charCodeAt(i);
+				if (ic >= 128 || (TOK_CHAR_FLAGS[ic] & TOK_IDENT_CONT) === 0) break;
 				i++;
 				col++;
 			}
@@ -480,28 +519,226 @@ function tokenize(src: string): Token[] {
 			});
 			continue;
 		}
-		// Multi-char punctuators
-		let matched: string | null = null;
-		for (const p of MULTI_PUNCS) {
-			if (src.startsWith(p, i)) {
-				matched = p;
+		// Punctuators (longest match first via direct char-code switch)
+		const c1 = i + 1 < n ? src.charCodeAt(i + 1) : 0;
+		switch (c) {
+			case 40: // (
+			case 41: // )
+			case 44: // ,
+			case 46: // .
+			case 58: // :
+			case 59: // ;
+			case 91: // [
+			case 93: // ]
+			case 94: // ^
+			case 123: // {
+			case 125: // }
+			case 126: // ~
+				tokens.push({ kind: 'punc', val: src[i], line, col });
+				i++;
+				col++;
+				continue;
+			case 61: // = == === =>
+				if (c1 === 61) {
+					if (i + 2 < n && src.charCodeAt(i + 2) === 61) {
+						tokens.push({ kind: 'punc', val: '===', line, col });
+						i += 3;
+						col += 3;
+					} else {
+						tokens.push({ kind: 'punc', val: '==', line, col });
+						i += 2;
+						col += 2;
+					}
+				} else if (c1 === 62) {
+					tokens.push({ kind: 'punc', val: '=>', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '=', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 33: // ! != !==
+				if (c1 === 61) {
+					if (i + 2 < n && src.charCodeAt(i + 2) === 61) {
+						tokens.push({ kind: 'punc', val: '!==', line, col });
+						i += 3;
+						col += 3;
+					} else {
+						tokens.push({ kind: 'punc', val: '!=', line, col });
+						i += 2;
+						col += 2;
+					}
+				} else {
+					tokens.push({ kind: 'punc', val: '!', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 43: // + ++ +=
+				if (c1 === 43) {
+					tokens.push({ kind: 'punc', val: '++', line, col });
+					i += 2;
+					col += 2;
+				} else if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '+=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '+', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 45: // - -- -=
+				if (c1 === 45) {
+					tokens.push({ kind: 'punc', val: '--', line, col });
+					i += 2;
+					col += 2;
+				} else if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '-=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '-', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 42: // * ** **= *=
+				if (c1 === 42) {
+					if (i + 2 < n && src.charCodeAt(i + 2) === 61) {
+						tokens.push({ kind: 'punc', val: '**=', line, col });
+						i += 3;
+						col += 3;
+					} else {
+						tokens.push({ kind: 'punc', val: '**', line, col });
+						i += 2;
+						col += 2;
+					}
+				} else if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '*=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '*', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 47: // / /=
+				if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '/=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '/', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 37: // % %=
+				if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '%=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '%', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 60: // < << <<= <=
+				if (c1 === 60) {
+					if (i + 2 < n && src.charCodeAt(i + 2) === 61) {
+						tokens.push({ kind: 'punc', val: '<<=', line, col });
+						i += 3;
+						col += 3;
+					} else {
+						tokens.push({ kind: 'punc', val: '<<', line, col });
+						i += 2;
+						col += 2;
+					}
+				} else if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '<=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '<', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 62: // > >> >>= >>> >>>= >=
+				if (c1 === 62) {
+					const c2 = i + 2 < n ? src.charCodeAt(i + 2) : 0;
+					if (c2 === 62) {
+						if (i + 3 < n && src.charCodeAt(i + 3) === 61) {
+							tokens.push({ kind: 'punc', val: '>>>=', line, col });
+							i += 4;
+							col += 4;
+						} else {
+							tokens.push({ kind: 'punc', val: '>>>', line, col });
+							i += 3;
+							col += 3;
+						}
+					} else if (c2 === 61) {
+						tokens.push({ kind: 'punc', val: '>>=', line, col });
+						i += 3;
+						col += 3;
+					} else {
+						tokens.push({ kind: 'punc', val: '>>', line, col });
+						i += 2;
+						col += 2;
+					}
+				} else if (c1 === 61) {
+					tokens.push({ kind: 'punc', val: '>=', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '>', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 38: // & &&
+				if (c1 === 38) {
+					tokens.push({ kind: 'punc', val: '&&', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '&', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 124: // | ||
+				if (c1 === 124) {
+					tokens.push({ kind: 'punc', val: '||', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '|', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			case 63: // ? ??
+				if (c1 === 63) {
+					tokens.push({ kind: 'punc', val: '??', line, col });
+					i += 2;
+					col += 2;
+				} else {
+					tokens.push({ kind: 'punc', val: '?', line, col });
+					i++;
+					col++;
+				}
+				continue;
+			default:
 				break;
-			}
 		}
-		if (matched) {
-			tokens.push({ kind: 'punc', val: matched, line, col });
-			i += matched.length;
-			col += matched.length;
-			continue;
-		}
-		// Single-char punctuator
-		if ('+-*/%&|^~!<>?:=.,;()[]{}'.includes(ch)) {
-			tokens.push({ kind: 'punc', val: ch, line, col });
-			i++;
-			col++;
-			continue;
-		}
-		throw new SyntaxError(`Unsupported token "${ch}" at ${line}:${col}`);
+		throw new SyntaxError(`Unsupported token "${src[i]}" at ${line}:${col}`);
 	}
 
 	tokens.push({ kind: 'eof', val: '', line, col });
@@ -2816,6 +3053,23 @@ class BinWriter {
 	}
 
 	str(s: string): void {
+		const len = s.length;
+		if (len <= 128) {
+			this.ensure(4 + len);
+			const b = this.buf;
+			const start = this.pos + 4;
+			for (let i = 0; i < len; i++) {
+				const c = s.charCodeAt(i);
+				if (c >= 0x80) {
+					this.bytes(textEncoder.encode(s));
+					return;
+				}
+				b[start + i] = c;
+			}
+			this.u32(len);
+			this.pos = start + len;
+			return;
+		}
 		this.bytes(textEncoder.encode(s));
 	}
 
