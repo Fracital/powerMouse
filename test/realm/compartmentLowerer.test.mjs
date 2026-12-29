@@ -789,4 +789,29 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		).result;
 		assert.deepEqual(JSON.parse(clsOut), [true, 42, false]);
 	});
+
+	test('direct WASM UTF-8 encoding handles 2/3/4-byte chars, surrogate pairs, and lone surrogates', () => {
+		const env = Object.assign(Object.create(null), {
+			Math,
+			Object,
+			JSON,
+			String,
+		});
+		env.globalThis = env;
+		env.self = env;
+		env.window = env;
+
+		const out = runLowered(
+			'var café = "héllo"; var 中 = "世界"; var e = "🚀🎉"; JSON.stringify([café, 中, e]);',
+			{},
+			{ env },
+		).result;
+		assert.deepEqual(JSON.parse(out), ['héllo', '世界', '🚀🎉']);
+
+		// Lone high and low surrogates become U+FFFD (3 UTF-8 bytes) in TextEncoder.
+		const loneHigh = `var s = "${String.fromCharCode(0xd800)}"; s.length;`;
+		const loneLow = `var s = "${String.fromCharCode(0xdc00)}"; s.length;`;
+		assert.equal(runLowered(loneHigh, {}, { env }).result, 1);
+		assert.equal(runLowered(loneLow, {}, { env }).result, 1);
+	});
 });

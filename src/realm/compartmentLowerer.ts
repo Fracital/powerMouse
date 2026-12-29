@@ -35,6 +35,7 @@ interface LowerCacheEntry {
 
 const lowerCache = new Map<string, LowerCacheEntry>();
 let lowerCacheBytes = 0;
+let lastLowerCacheKey = '';
 let persistentCacheHydration: Promise<void> | null = null;
 let persistentLowerCachePromise: Promise<Cache | null> | null = null;
 
@@ -51,7 +52,7 @@ function openPersistentLowerCache(): Promise<Cache | null> {
 	return persistentLowerCachePromise;
 }
 
-const FAST_HASH_THRESHOLD = 4 * 1024 * 1024;
+const FAST_HASH_THRESHOLD = 512 * 1024;
 const FAST_HASH_WINDOWS = 64;
 const FAST_HASH_WINDOW_LEN = 128;
 
@@ -200,6 +201,7 @@ function persistLoweredEntry(cacheKey: string, loweredCode: string): void {
 export function clearCompartmentLowerCache(): void {
 	lowerCache.clear();
 	lowerCacheBytes = 0;
+	lastLowerCacheKey = '';
 }
 
 export function getCompartmentLowerCacheSize(): number {
@@ -455,13 +457,45 @@ function getLowererWasmExports(): LowererWasmExports | null {
 	return wasmExports;
 }
 
+function utf8ByteLength(str: string): number {
+	const len = str.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = str.charCodeAt(i);
+		if (c < 0x80) {
+			bytes++;
+		} else if (c < 0x800) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+			const next = str.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				bytes += 4;
+				i++;
+			} else {
+				bytes += 3;
+			}
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 function lowerWithWasm(
 	ex: LowererWasmExports,
 	code: string,
 	allowSloppy: boolean,
 ): CompartmentLowerResult | null {
-	const srcBytes = wasmEncoder.encode(code);
-	const len = srcBytes.byteLength;
+	const strLen = code.length;
+	let len = strLen;
+	let isAscii = true;
+	for (let i = 0; i < strLen; i++) {
+		if (code.charCodeAt(i) > 0x7f) {
+			isAscii = false;
+			len = utf8ByteLength(code);
+			break;
+		}
+	}
 	const ptr = len > 0 ? ex.alloc(len) : 0;
 	if (len > 0 && ptr === 0) {
 		return null;
@@ -469,7 +503,14 @@ function lowerWithWasm(
 	let oLen = 0;
 	try {
 		if (len > 0) {
-			new Uint8Array(ex.memory.buffer, ptr, len).set(srcBytes);
+			const dst = new Uint8Array(ex.memory.buffer, ptr, len);
+			if (isAscii) {
+				for (let i = 0; i < strLen; i++) {
+					dst[i] = code.charCodeAt(i);
+				}
+			} else {
+				wasmEncoder.encodeInto(code, dst);
+			}
 		}
 		const status = ex.lower(ptr, len, allowSloppy ? FLAG_ALLOW_SLOPPY : 0);
 		const oPtr = ex.out_ptr();
@@ -1606,8 +1647,11 @@ export function lowerCompartmentScript(
 			cached !== undefined &&
 			(cached.source === null || cached.source === code)
 		) {
-			lowerCache.delete(cacheKey);
-			lowerCache.set(cacheKey, cached);
+			if (lastLowerCacheKey !== cacheKey) {
+				lowerCache.delete(cacheKey);
+				lowerCache.set(cacheKey, cached);
+				lastLowerCacheKey = cacheKey;
+			}
 			return cached.result;
 		}
 	}
@@ -1622,6 +1666,7 @@ export function lowerCompartmentScript(
 			if (prev) {
 				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
 				lowerCache.delete(cacheKey);
+				if (lastLowerCacheKey === cacheKey) lastLowerCacheKey = '';
 			}
 			while (
 				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
@@ -1632,6 +1677,7 @@ export function lowerCompartmentScript(
 				if (oldestKey === undefined) break;
 				const oldest = lowerCache.get(oldestKey);
 				lowerCache.delete(oldestKey);
+				if (lastLowerCacheKey === oldestKey) lastLowerCacheKey = '';
 				if (oldest) {
 					lowerCacheBytes = Math.max(0, lowerCacheBytes - oldest.bytes);
 				}
@@ -1643,6 +1689,7 @@ export function lowerCompartmentScript(
 					bytes: entryBytes,
 				});
 				lowerCacheBytes += entryBytes;
+				lastLowerCacheKey = cacheKey;
 			}
 			if (result.prelowered) {
 				persistLoweredEntry(cacheKey, result.code);

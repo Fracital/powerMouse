@@ -233,14 +233,15 @@ fn compare_edits(a: &CompactEdit, b: &CompactEdit) -> Ordering {
 	})
 }
 
-fn apply_compact_edits(
+fn apply_compact_edits_into(
 	source: &str,
 	escaped: &[String],
 	range_start: u32,
 	range_end: u32,
 	mut edits: Vec<CompactEdit>,
 	prefix_parts: &[&str],
-) -> Result<String, ()> {
+	out: &mut String,
+) -> Result<(), ()> {
 	if range_end < range_start || range_end as usize > source.len() {
 		return Err(());
 	}
@@ -255,17 +256,17 @@ fn apply_compact_edits(
 
 	// Validate no crossing or nested replaces and compute exact output length in one pass.
 	let mut cursor = range_start;
-	let mut out_len: usize = prefix_parts.iter().map(|p| p.len()).sum::<usize>()
+	let mut extra_len: usize = prefix_parts.iter().map(|p| p.len()).sum::<usize>()
 		+ (range_end - range_start) as usize;
 	for e in &edits {
 		if e.start < cursor {
 			return Err(());
 		}
-		out_len = out_len - (e.end - e.start) as usize + e.text.len(source, escaped);
+		extra_len = extra_len - (e.end - e.start) as usize + e.text.len(source, escaped);
 		cursor = e.end;
 	}
 
-	let mut out = String::with_capacity(out_len);
+	out.reserve(extra_len);
 	for p in prefix_parts {
 		out.push_str(p);
 	}
@@ -274,12 +275,25 @@ fn apply_compact_edits(
 		if e.start > cursor {
 			out.push_str(&source[cursor as usize..e.start as usize]);
 		}
-		e.text.push_to(source, escaped, &mut out);
+		e.text.push_to(source, escaped, out);
 		cursor = e.end;
 	}
 	if range_end > cursor {
 		out.push_str(&source[cursor as usize..range_end as usize]);
 	}
+	Ok(())
+}
+
+fn apply_compact_edits(
+	source: &str,
+	escaped: &[String],
+	range_start: u32,
+	range_end: u32,
+	edits: Vec<CompactEdit>,
+	prefix_parts: &[&str],
+) -> Result<String, ()> {
+	let mut out = String::new();
+	apply_compact_edits_into(source, escaped, range_start, range_end, edits, prefix_parts, &mut out)?;
 	Ok(out)
 }
 
@@ -419,7 +433,7 @@ enum BindingStorage {
 
 struct Scope<'a> {
 	kind: ScopeKind,
-	parent: Option<usize>,
+	parent: u32,
 	bindings: ScopeBindings<'a>,
 	is_strict: bool,
 	is_this_strict: bool,
@@ -650,7 +664,7 @@ struct Analyzer<'a> {
 	seen_top_var_names: FastHashSet<&'a str>,
 	structural_edits: Vec<CompactEdit>,
 	escaped_names: Vec<String>,
-	asi_guard_starts: FastHashSet<u32>,
+	pending_asi_start: u32,
 	bailout_reason: Option<&'static str>,
 	has_reserved_internal_decl: bool,
 	is_top_level_stmt: bool,
@@ -661,24 +675,27 @@ impl<'a> Analyzer<'a> {
 		let is_strict = !allow_sloppy || has_top_use_strict;
 		let script_scope = Scope {
 			kind: ScopeKind::Script,
-			parent: None,
+			parent: u32::MAX,
 			bindings: ScopeBindings::new(),
 			is_strict,
 			is_this_strict: is_strict,
 			has_arguments_binding: false,
 		};
+		let n = body.len();
+		let mut scopes = Vec::with_capacity(if n >= 4096 { (n / 128).max(16) } else { 8 });
+		scopes.push(script_scope);
 		Self {
 			body,
-			scopes: vec![script_scope],
+			scopes,
 			current_scope: 0,
-			ident_occurrences: Vec::new(),
+			ident_occurrences: Vec::with_capacity(if n >= 4096 { (n / 16).max(64) } else { 0 }),
 			this_occurrences: Vec::new(),
 			hoisted_functions: Vec::new(),
 			top_var_names: Vec::new(),
 			seen_top_var_names: FastHashSet::default(),
 			structural_edits: Vec::new(),
 			escaped_names: Vec::new(),
-			asi_guard_starts: FastHashSet::default(),
+			pending_asi_start: u32::MAX,
 			bailout_reason: None,
 			has_reserved_internal_decl: false,
 			is_top_level_stmt: false,
@@ -712,7 +729,7 @@ impl<'a> Analyzer<'a> {
 		};
 		let scope = Scope {
 			kind,
-			parent: Some(parent_idx),
+			parent: parent_idx as u32,
 			bindings: ScopeBindings::new(),
 			is_strict,
 			is_this_strict,
@@ -725,14 +742,15 @@ impl<'a> Analyzer<'a> {
 	}
 
 	fn pop_scope(&mut self) {
-		if let Some(parent) = self.scopes[self.current_scope].parent {
-			self.current_scope = parent;
+		let parent = self.scopes[self.current_scope].parent;
+		if parent != u32::MAX {
+			self.current_scope = parent as usize;
 		}
 	}
 
 	fn nearest_var_scope(&self, scope_id: usize) -> usize {
-		let mut cur = Some(scope_id);
-		while let Some(id) = cur {
+		let mut id = scope_id;
+		loop {
 			if matches!(
 				self.scopes[id].kind,
 				ScopeKind::Script
@@ -743,14 +761,17 @@ impl<'a> Analyzer<'a> {
 			) {
 				return id;
 			}
-			cur = self.scopes[id].parent;
+			let parent = self.scopes[id].parent;
+			if parent == u32::MAX {
+				return 0;
+			}
+			id = parent as usize;
 		}
-		0
 	}
 
 	#[inline]
 	fn has_asi_guard(&self, offset: u32) -> bool {
-		!self.asi_guard_starts.is_empty() && self.asi_guard_starts.contains(&offset)
+		self.pending_asi_start == offset
 	}
 
 	fn bind_name(&mut self, scope_id: usize, name: &'a str, storage: BindingStorage) {
@@ -774,26 +795,24 @@ impl<'a> Analyzer<'a> {
 		});
 	}
 
-	fn mark_statement_list_asi(&mut self, stmts: &[Statement<'a>]) {
-		let bytes = self.body.as_bytes();
-		for i in 1..stmts.len() {
-			if prev_stmt_can_attach_asi(&stmts[i - 1], bytes) {
-				self.asi_guard_starts.insert(stmts[i].span().start);
-			}
-		}
-	}
-
 	fn walk_statement_list(&mut self, stmts: &[Statement<'a>], top_level: bool) {
-		self.mark_statement_list_asi(stmts);
-		for stmt in stmts {
+		let bytes = self.body.as_bytes();
+		let saved_asi = self.pending_asi_start;
+		for (i, stmt) in stmts.iter().enumerate() {
 			if self.bailout_reason.is_some() {
-				return;
+				break;
 			}
+			self.pending_asi_start = if i > 0 && prev_stmt_can_attach_asi(&stmts[i - 1], bytes) {
+				stmt.span().start
+			} else {
+				u32::MAX
+			};
 			let prev_top = self.is_top_level_stmt;
 			self.is_top_level_stmt = top_level;
 			self.visit_statement(stmt);
 			self.is_top_level_stmt = prev_top;
 		}
+		self.pending_asi_start = saved_asi;
 	}
 
 	fn walk_binding_pattern(
@@ -1670,8 +1689,8 @@ fn resolve_name_target(
 	scope_id: usize,
 	escaped: &mut Vec<String>,
 ) -> Option<ResolvedTarget> {
-	let mut cur = Some(scope_id);
-	while let Some(id) = cur {
+	let mut id = scope_id;
+	loop {
 		let s = &scopes[id];
 		if name == "arguments" && s.has_arguments_binding {
 			return None;
@@ -1683,7 +1702,10 @@ fn resolve_name_target(
 				BindingStorage::Lex => Some(ResolvedTarget::Lex(NameRef::from_span(body, name, span, escaped))),
 			};
 		}
-		cur = s.parent;
+		if s.parent == u32::MAX {
+			break;
+		}
+		id = s.parent as usize;
 	}
 	let nref = NameRef::from_span(body, name, span, escaped);
 	if matches!(name, "globalThis" | "self" | "window") {
@@ -1907,13 +1929,22 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 			}
 
 			for (hf, edits_for_fn) in hoisted.iter().zip(hoisted_edits.into_iter()) {
-				let Ok(rendered_fn) = apply_compact_edits(body, &escaped_names, hf.start, hf.end, edits_for_fn, &[]) else {
-					return LowerResult::Bailout("edit-conflict");
-				};
 				hoist_prefix.push_str("__vdom_env__.");
 				hoist_prefix.push_str(hf.name);
 				hoist_prefix.push('=');
-				hoist_prefix.push_str(&rendered_fn);
+				if apply_compact_edits_into(
+					body,
+					&escaped_names,
+					hf.start,
+					hf.end,
+					edits_for_fn,
+					&[],
+					&mut hoist_prefix,
+				)
+				.is_err()
+				{
+					return LowerResult::Bailout("edit-conflict");
+				}
 				hoist_prefix.push(';');
 			}
 			body_edits
