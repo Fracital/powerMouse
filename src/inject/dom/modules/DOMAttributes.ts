@@ -124,12 +124,16 @@ export function scriptKind(element: Element): 'classic' | 'module' | null {
 	let type = element.getAttribute('type');
 	if (type === null) {
 		const language = element.getAttribute('language');
-		type = language ? `text/${language}` : '';
+		if (!language) return 'classic';
+		type = `text/${language}`;
 	}
-	if (type.toLowerCase() === 'module') return 'module';
-	type = type.trim().toLowerCase();
 	if (type === '') return 'classic';
-	return JS_MIME_TYPES.has(type) ? 'classic' : null;
+	if (type === 'module') return 'module';
+	const lower = type.toLowerCase();
+	if (lower === 'module') return 'module';
+	const trimmed = lower.trim();
+	if (trimmed === '') return 'classic';
+	return JS_MIME_TYPES.has(trimmed) ? 'classic' : null;
 }
 
 export function shouldRewriteScript(element: Element) {
@@ -2582,11 +2586,8 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		domHooksModule.useAttributes(
 			(element) => {
 				element.restoreAttributesOG('ping');
-				if (
-					element.hasAttribute('ping') &&
-					element.getAttribute('ping')!.trim() !== ''
-				) {
-					const written = element.getAttribute('ping')!;
+				const written = element.getAttribute('ping');
+				if (written !== null && written.trim() !== '') {
 					element.setAttributeOG('ping', written);
 					const routed: string[] = [];
 					for (const token of written.split(/[\t\n\f\r ]+/)) {
