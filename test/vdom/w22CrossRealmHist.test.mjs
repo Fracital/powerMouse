@@ -186,7 +186,7 @@ describe('w22 Shorts player ResizeObserver & video metadata without SAB syncLayo
 				}
 			});
 			ro.observe(player);
-			await flushMicrotasks();
+			await new Promise((r) => setTimeout(r, 10));
 
 			assert.equal(observations.length, 1);
 			assert.equal(observations[0].width, 0);
@@ -202,7 +202,7 @@ describe('w22 Shorts player ResizeObserver & video metadata without SAB syncLayo
 				scrollLeft: 0,
 			});
 			bridge.handle.notifyLayoutChanged();
-			await flushMicrotasks();
+			await new Promise((r) => setTimeout(r, 10));
 
 			assert.equal(observations.length, 2);
 			assert.equal(observations[1].width, 341);

@@ -248,6 +248,7 @@ describe('wave14: controller build-skew protections', () => {
 		const cachesMap = new Map([
 			['pm-app-shell', new Map()],
 			['pm-app-shell-v1', new Map()],
+			['pm-app-shell-v2', new Map()],
 			['unrelated-cache', new Map()],
 		]);
 		const sw = loadAppWorker({ cachesMap });
@@ -277,8 +278,9 @@ describe('wave14: controller build-skew protections', () => {
 		assert.equal(sw.claimCalled, true);
 		assert.ok(sw.deletedCaches.includes('pm-app-shell'));
 		assert.ok(sw.deletedCaches.includes('pm-app-shell-v1'));
+		assert.ok(sw.deletedCaches.includes('pm-app-shell-v2'));
 		assert.equal(sw.cachesMap.has('unrelated-cache'), true);
-		assert.equal(sw.cachesMap.has('pm-app-shell-v2'), true);
+		assert.equal(sw.cachesMap.has('pm-app-shell-v3'), true);
 	});
 
 	it('app-worker fetches root navigations and shell scripts with cache: no-store', async () => {
