@@ -1351,4 +1351,82 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			host.dispose();
 		}
 	});
+
+	test('resetForNavigation and dispose release pointer captures, close paintDecoder, and reset scroll offset', () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-teardown-audit',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			]);
+			host.flush();
+
+			const el = host.getNode(1);
+			const captured = [];
+			const released = [];
+			el.setPointerCapture = (id) => captured.push(id);
+			el.releasePointerCapture = (id) => released.push(id);
+
+			// SET_POINTER_CAPTURE ignores unknown/detached nodeIds.
+			host.handleMediaCommand({
+				type: 'SET_POINTER_CAPTURE',
+				nodeId: 9999,
+				pointerId: 77,
+			});
+			assert.equal(host.activeCapturedPointers.has(77), false);
+
+			host.handleMediaCommand({
+				type: 'SET_POINTER_CAPTURE',
+				nodeId: 1,
+				pointerId: 42,
+			});
+			assert.deepEqual(captured, [42]);
+			host.rootEl.scrollTop = 240;
+			host.rootEl.scrollLeft = 80;
+
+			host.resetForNavigation('https://next.example/');
+			assert.deepEqual(released, [42]);
+			assert.equal(host.activeCapturedPointers.size, 0);
+			assert.equal(host.rootEl.scrollTop, 0);
+			assert.equal(host.rootEl.scrollLeft, 0);
+
+			// dispose() must close paintDecoder and release any active pointer capture.
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+			]);
+			host.flush();
+			const el2 = host.getNode(2);
+			const released2 = [];
+			el2.setPointerCapture = () => {};
+			el2.releasePointerCapture = (id) => released2.push(id);
+			host.handleMediaCommand({
+				type: 'SET_POINTER_CAPTURE',
+				nodeId: 2,
+				pointerId: 7,
+			});
+			let decoderClosed = 0;
+			host.paintDecoder = {
+				state: 'configured',
+				close() {
+					decoderClosed += 1;
+					this.state = 'closed';
+				},
+			};
+
+			host.dispose();
+			assert.deepEqual(released2, [7]);
+			assert.equal(host.activeCapturedPointers.size, 0);
+			assert.equal(decoderClosed, 1);
+			assert.equal(host.paintDecoder, null);
+		} finally {
+			host.dispose();
+		}
+	});
 });

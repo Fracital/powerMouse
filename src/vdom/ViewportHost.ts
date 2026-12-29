@@ -3792,6 +3792,16 @@ export class ViewportHost {
 		this.rootEl.style.removeProperty('background-repeat');
 		this.rootEl.style.removeProperty('background-attachment');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		try {
+			if (typeof this.rootEl.scrollTop === 'number') {
+				this.rootEl.scrollTop = 0;
+			}
+			if (typeof this.rootEl.scrollLeft === 'number') {
+				this.rootEl.scrollLeft = 0;
+			}
+		} catch {
+			// Ignore read-only scrollTop/scrollLeft on minimal host shims.
+		}
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 
@@ -3866,6 +3876,7 @@ export class ViewportHost {
 			}
 		}
 
+		this.releaseAllCapturedPointers();
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
 		for (const sr of this.nativeShadowRoots.values()) {
@@ -11896,13 +11907,14 @@ export class ViewportHost {
 				) {
 					return;
 				}
-				this.activeCapturedPointers.set(pointerId, nodeId);
 				const el = this.nodes.get(nodeId) as
 					| (HostDOMElementLike & {
 							setPointerCapture?: (id: number) => void;
 					  })
 					| undefined;
-				if (el && typeof el.setPointerCapture === 'function') {
+				if (!el) return;
+				this.activeCapturedPointers.set(pointerId, nodeId);
+				if (typeof el.setPointerCapture === 'function') {
 					try {
 						el.setPointerCapture(pointerId);
 					} catch {
@@ -12930,6 +12942,24 @@ export class ViewportHost {
 		}
 	}
 
+	private releaseAllCapturedPointers(): void {
+		for (const [pointerId, nodeId] of this.activeCapturedPointers) {
+			const el = this.nodes.get(nodeId) as
+				| (HostDOMElementLike & {
+						releasePointerCapture?: (id: number) => void;
+				  })
+				| undefined;
+			if (el && typeof el.releasePointerCapture === 'function') {
+				try {
+					el.releasePointerCapture(pointerId);
+				} catch {
+					// Ignore NotFoundError/InvalidPointerId during reset/dispose.
+				}
+			}
+		}
+		this.activeCapturedPointers.clear();
+	}
+
 	private disposePaintSurface(): void {
 		if (this.paintDecoder) {
 			try {
@@ -13351,6 +13381,7 @@ export class ViewportHost {
 		this.hostOverlays.clear();
 		this.collapsedNodeIds.clear();
 		this.hostOverlayLayer = null;
+		this.disposePaintSurface();
 
 		for (const child of this.childViewports.values()) {
 			child.dispose();
@@ -13386,6 +13417,16 @@ export class ViewportHost {
 		this.rootEl.style.removeProperty('background-repeat');
 		this.rootEl.style.removeProperty('background-attachment');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		try {
+			if (typeof this.rootEl.scrollTop === 'number') {
+				this.rootEl.scrollTop = 0;
+			}
+			if (typeof this.rootEl.scrollLeft === 'number') {
+				this.rootEl.scrollLeft = 0;
+			}
+		} catch {
+			// Ignore read-only scrollTop/scrollLeft on minimal host shims.
+		}
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 
@@ -13461,6 +13502,7 @@ export class ViewportHost {
 			this.shadowRoot.removeChild(this.shadowRoot.firstChild);
 		}
 
+		this.releaseAllCapturedPointers();
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
 		for (const sr of this.nativeShadowRoots.values()) {
