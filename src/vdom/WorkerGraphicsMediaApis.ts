@@ -5244,9 +5244,9 @@ export class VirtualVisualViewport extends VirtualEventTarget {
 	pageTop = 0;
 	scale = 1;
 
-	onresize: ((ev: VirtualEvent) => void) | null = null;
-	onscroll: ((ev: VirtualEvent) => void) | null = null;
-	onscrollend: ((ev: VirtualEvent) => void) | null = null;
+	declare onresize: ((ev: VirtualEvent) => void) | null;
+	declare onscroll: ((ev: VirtualEvent) => void) | null;
+	declare onscrollend: ((ev: VirtualEvent) => void) | null;
 
 	private _getWidth: () => number;
 	private _getHeight: () => number;
@@ -5265,6 +5265,9 @@ export class VirtualVisualViewport extends VirtualEventTarget {
 		return this._getHeight();
 	}
 }
+installIdlEventHandler(VirtualVisualViewport.prototype, 'resize');
+installIdlEventHandler(VirtualVisualViewport.prototype, 'scroll');
+installIdlEventHandler(VirtualVisualViewport.prototype, 'scrollend');
 
 // ---------------------------------------------------------------------------
 // NodeIterator
@@ -5531,7 +5534,7 @@ export interface VirtualMediaDeviceInfo {
 }
 
 export class VirtualMediaDevices extends VirtualEventTarget {
-	ondevicechange: ((ev: VirtualEvent) => void) | null = null;
+	declare ondevicechange: ((ev: VirtualEvent) => void) | null;
 
 	async enumerateDevices(): Promise<VirtualMediaDeviceInfo[]> {
 		return [];
@@ -5573,11 +5576,19 @@ export class VirtualBatteryManager extends VirtualEventTarget {
 	readonly dischargingTime = Infinity;
 	readonly level = 1;
 
-	onchargingchange: ((ev: VirtualEvent) => void) | null = null;
-	onchargingtimechange: ((ev: VirtualEvent) => void) | null = null;
-	ondischargingtimechange: ((ev: VirtualEvent) => void) | null = null;
-	onlevelchange: ((ev: VirtualEvent) => void) | null = null;
+	declare onchargingchange: ((ev: VirtualEvent) => void) | null;
+	declare onchargingtimechange: ((ev: VirtualEvent) => void) | null;
+	declare ondischargingtimechange: ((ev: VirtualEvent) => void) | null;
+	declare onlevelchange: ((ev: VirtualEvent) => void) | null;
 }
+installIdlEventHandler(VirtualMediaDevices.prototype, 'devicechange');
+installIdlEventHandler(VirtualBatteryManager.prototype, 'chargingchange');
+installIdlEventHandler(VirtualBatteryManager.prototype, 'chargingtimechange');
+installIdlEventHandler(
+	VirtualBatteryManager.prototype,
+	'dischargingtimechange',
+);
+installIdlEventHandler(VirtualBatteryManager.prototype, 'levelchange');
 
 export class VirtualCredentialsContainer {
 	async get(_options?: unknown): Promise<null> {
@@ -6318,8 +6329,9 @@ export class VirtualNetworkInformation extends VirtualEventTarget {
 	readonly rtt = 50;
 	readonly saveData = false;
 	readonly type = 'wifi';
-	onchange: ((ev: VirtualEvent) => void) | null = null;
+	declare onchange: ((ev: VirtualEvent) => void) | null;
 }
+installIdlEventHandler(VirtualNetworkInformation.prototype, 'change');
 
 // ---------------------------------------------------------------------------
 // Main installer

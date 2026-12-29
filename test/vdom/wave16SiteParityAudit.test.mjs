@@ -24,6 +24,7 @@ before(async () => {
 				export {
 					parseCssColor,
 					VirtualCanvasGradient,
+					VirtualDOMMatrix,
 					VirtualImageBitmap,
 					VirtualOffscreenCanvas,
 					VirtualPath2D,
@@ -31,6 +32,7 @@ before(async () => {
 				export {
 					GL_CONSTANTS,
 					GL2_CONSTANTS,
+					VirtualSVGAngle,
 					VirtualSVGPathElement,
 					VirtualWebGL2RenderingContext,
 				} from './src/vdom/mdnWebGlSvg.ts';
@@ -42,9 +44,13 @@ before(async () => {
 				export {
 					installWorkerGraphicsMediaApis,
 					reemitMediaHostState,
+					VirtualBatteryManager,
 					VirtualEventSource,
+					VirtualMediaDevices,
 					VirtualMediaSource,
+					VirtualNetworkInformation,
 					VirtualSourceBuffer,
+					VirtualVisualViewport,
 				} from './src/vdom/WorkerGraphicsMediaApis.ts';
 				export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
 			`,
@@ -724,5 +730,77 @@ describe('WorkerGraphicsMediaApis MSE remove, media load/srcObject, and EventSou
 		} finally {
 			globalThis.OffscreenCanvas = origOffscreen;
 		}
+	});
+
+	test('IDL on* handlers fire via dispatchEvent on VisualViewport, MediaDevices, BatteryManager, NetworkInformation', () => {
+		const vv = new mod.VirtualVisualViewport(
+			() => 800,
+			() => 600,
+		);
+		let vvHits = 0;
+		vv.onresize = () => {
+			vvHits++;
+		};
+		vv.dispatchEvent(new Event('resize'));
+		assert.equal(vvHits, 1);
+
+		const md = new mod.VirtualMediaDevices();
+		let mdHits = 0;
+		md.ondevicechange = () => {
+			mdHits++;
+		};
+		md.dispatchEvent(new Event('devicechange'));
+		assert.equal(mdHits, 1);
+
+		const bm = new mod.VirtualBatteryManager();
+		let bmHits = 0;
+		bm.onlevelchange = () => {
+			bmHits++;
+		};
+		bm.dispatchEvent(new Event('levelchange'));
+		assert.equal(bmHits, 1);
+
+		const ni = new mod.VirtualNetworkInformation();
+		let niHits = 0;
+		ni.onchange = () => {
+			niHits++;
+		};
+		ni.dispatchEvent(new Event('change'));
+		assert.equal(niHits, 1);
+	});
+});
+
+describe('Wave 5 DOMMatrix CSS transform parsing and SVGAngle unit validation', () => {
+	test('VirtualDOMMatrix parses chained CSS 2D transform functions and angle/length units', () => {
+		const m = new mod.VirtualDOMMatrix(
+			'translate(10px, 20px) rotate(90deg) scale(2)',
+		);
+		assert.equal(m.is2D, true);
+		assert.ok(Math.abs(m.e - 10) < 1e-6);
+		assert.ok(Math.abs(m.f - 20) < 1e-6);
+		assert.ok(Math.abs(m.a - 0) < 1e-6);
+		assert.ok(Math.abs(m.b - 2) < 1e-6);
+		assert.ok(Math.abs(m.c - -2) < 1e-6);
+		assert.ok(Math.abs(m.d - 0) < 1e-6);
+
+		const rTurn = new mod.VirtualDOMMatrix('rotate(0.5turn)');
+		assert.ok(Math.abs(rTurn.a - -1) < 1e-6);
+		assert.ok(Math.abs(rTurn.b - 0) < 1e-6);
+		assert.throws(() => new mod.VirtualDOMMatrix('bogus(1)'), SyntaxError);
+	});
+
+	test('VirtualSVGAngle rejects invalid unitType values with NotSupportedError', () => {
+		const angle = new mod.VirtualSVGAngle();
+		assert.throws(
+			() => angle.newValueSpecifiedUnits(0, 45),
+			(err) => err && err.name === 'NotSupportedError',
+		);
+		assert.throws(
+			() => angle.convertToSpecifiedUnits(9),
+			(err) => err && err.name === 'NotSupportedError',
+		);
+		angle.newValueSpecifiedUnits(mod.VirtualSVGAngle.SVG_ANGLETYPE_DEG, 180);
+		angle.convertToSpecifiedUnits(mod.VirtualSVGAngle.SVG_ANGLETYPE_RAD);
+		assert.ok(Math.abs(angle.valueInSpecifiedUnits - Math.PI) < 1e-6);
 	});
 });

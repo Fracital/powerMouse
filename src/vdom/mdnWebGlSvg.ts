@@ -6060,11 +6060,23 @@ export class VirtualSVGAngle {
 		unitType: number,
 		valueInSpecifiedUnits: number,
 	): void {
+		if (unitType < 1 || unitType > 4) {
+			throw new VirtualDOMException(
+				`Invalid SVGAngle unitType: ${unitType}`,
+				'NotSupportedError',
+			);
+		}
 		this.unitType = unitType;
 		this.valueInSpecifiedUnits = Number(valueInSpecifiedUnits);
 	}
 
 	convertToSpecifiedUnits(unitType: number): void {
+		if (unitType < 1 || unitType > 4) {
+			throw new VirtualDOMException(
+				`Invalid SVGAngle unitType: ${unitType}`,
+				'NotSupportedError',
+			);
+		}
 		const deg = this.value;
 		this.unitType = unitType;
 		this.value = deg;

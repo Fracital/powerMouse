@@ -286,35 +286,170 @@ function invert4x4(m: Float64Array): Float64Array {
 	return inv;
 }
 
+function parseCssLengthPx(raw: string): number {
+	const s = raw.trim().toLowerCase();
+	const val = parseFloat(s);
+	if (!Number.isFinite(val)) return Number.NaN;
+	if (s.endsWith('px')) return val;
+	if (s.endsWith('rem') || s.endsWith('em')) return val * 16;
+	if (s.endsWith('cm')) return (val * 96) / 2.54;
+	if (s.endsWith('mm')) return (val * 96) / 25.4;
+	if (s.endsWith('in')) return val * 96;
+	if (s.endsWith('pt')) return (val * 96) / 72;
+	if (s.endsWith('pc')) return val * 16;
+	return val;
+}
+
+function parseCssAngleDeg(raw: string): number {
+	const s = raw.trim().toLowerCase();
+	const val = parseFloat(s);
+	if (!Number.isFinite(val)) return Number.NaN;
+	if (s.endsWith('turn')) return val * 360;
+	if (s.endsWith('grad')) return val * 0.9;
+	if (s.endsWith('rad')) return (val * 180) / Math.PI;
+	return val;
+}
+
 function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
 	const trimmed = str.trim();
 	if (!trimmed || trimmed.toLowerCase() === 'none') {
 		return { m: createIdentityArray(), is2D: true };
 	}
-	const match2d = /^matrix\(([^)]+)\)$/i.exec(trimmed);
-	if (match2d) {
-		const parts = match2d[1].split(',').map((s) => Number(s.trim()));
-		if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n))) {
-			throw new SyntaxError(`Invalid matrix string: ${str}`);
+	let m = createIdentityArray();
+	let is2D = true;
+	let pos = 0;
+	let matchedAny = false;
+	const fnRe = /\s*([a-zA-Z0-9]+)\(([^)]*)\)/y;
+	while (pos < trimmed.length) {
+		fnRe.lastIndex = pos;
+		const match = fnRe.exec(trimmed);
+		if (!match) {
+			if (!trimmed.slice(pos).trim()) break;
+			throw new SyntaxError(`Unsupported matrix string: ${str}`);
 		}
-		const m = createIdentityArray();
-		m[0] = parts[0];
-		m[1] = parts[1];
-		m[4] = parts[2];
-		m[5] = parts[3];
-		m[12] = parts[4];
-		m[13] = parts[5];
-		return { m, is2D: true };
-	}
-	const match3d = /^matrix3d\(([^)]+)\)$/i.exec(trimmed);
-	if (match3d) {
-		const parts = match3d[1].split(',').map((s) => Number(s.trim()));
-		if (parts.length !== 16 || parts.some((n) => !Number.isFinite(n))) {
-			throw new SyntaxError(`Invalid matrix3d string: ${str}`);
+		matchedAny = true;
+		pos = fnRe.lastIndex;
+		const fn = match[1].toLowerCase();
+		const args = match[2]
+			.split(',')
+			.map((s) => s.trim())
+			.filter((s) => s.length > 0);
+		if (fn === 'matrix') {
+			const parts = args.map(Number);
+			if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n))) {
+				throw new SyntaxError(`Invalid matrix string: ${str}`);
+			}
+			const next = createIdentityArray();
+			next[0] = parts[0];
+			next[1] = parts[1];
+			next[4] = parts[2];
+			next[5] = parts[3];
+			next[12] = parts[4];
+			next[13] = parts[5];
+			m = multiply4x4(m, next);
+		} else if (fn === 'matrix3d') {
+			const parts = args.map(Number);
+			if (parts.length !== 16 || parts.some((n) => !Number.isFinite(n))) {
+				throw new SyntaxError(`Invalid matrix3d string: ${str}`);
+			}
+			m = multiply4x4(m, new Float64Array(parts));
+			is2D = false;
+		} else if (fn === 'translate') {
+			if (args.length < 1 || args.length > 2) {
+				throw new SyntaxError(`Invalid translate string: ${str}`);
+			}
+			const tx = parseCssLengthPx(args[0]);
+			const ty = args.length > 1 ? parseCssLengthPx(args[1]) : 0;
+			if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+				throw new SyntaxError(`Invalid translate string: ${str}`);
+			}
+			const next = createIdentityArray();
+			next[12] = tx;
+			next[13] = ty;
+			m = multiply4x4(m, next);
+		} else if (fn === 'translatex' || fn === 'translatey') {
+			if (args.length !== 1) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const t = parseCssLengthPx(args[0]);
+			if (!Number.isFinite(t)) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const next = createIdentityArray();
+			if (fn === 'translatex') next[12] = t;
+			else next[13] = t;
+			m = multiply4x4(m, next);
+		} else if (fn === 'scale') {
+			if (args.length < 1 || args.length > 2) {
+				throw new SyntaxError(`Invalid scale string: ${str}`);
+			}
+			const sx = Number(args[0]);
+			const sy = args.length > 1 ? Number(args[1]) : sx;
+			if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+				throw new SyntaxError(`Invalid scale string: ${str}`);
+			}
+			const next = createIdentityArray();
+			next[0] = sx;
+			next[5] = sy;
+			m = multiply4x4(m, next);
+		} else if (fn === 'scalex' || fn === 'scaley') {
+			if (args.length !== 1) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const s = Number(args[0]);
+			if (!Number.isFinite(s)) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const next = createIdentityArray();
+			if (fn === 'scalex') next[0] = s;
+			else next[5] = s;
+			m = multiply4x4(m, next);
+		} else if (fn === 'rotate') {
+			if (args.length !== 1) {
+				throw new SyntaxError(`Invalid rotate string: ${str}`);
+			}
+			const deg = parseCssAngleDeg(args[0]);
+			if (!Number.isFinite(deg)) {
+				throw new SyntaxError(`Invalid rotate string: ${str}`);
+			}
+			const rad = deg * DEG_TO_RAD;
+			const cos = Math.cos(rad);
+			const sin = Math.sin(rad);
+			const next = createIdentityArray();
+			next[0] = cos;
+			next[1] = sin;
+			next[4] = -sin;
+			next[5] = cos;
+			m = multiply4x4(m, next);
+		} else if (fn === 'skew' || fn === 'skewx' || fn === 'skewy') {
+			if (
+				(fn === 'skew' && (args.length < 1 || args.length > 2)) ||
+				(fn !== 'skew' && args.length !== 1)
+			) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const ax = fn === 'skewy' ? 0 : parseCssAngleDeg(args[0]);
+			const ay =
+				fn === 'skewy'
+					? parseCssAngleDeg(args[0])
+					: fn === 'skew' && args.length > 1
+						? parseCssAngleDeg(args[1])
+						: 0;
+			if (!Number.isFinite(ax) || !Number.isFinite(ay)) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			const next = createIdentityArray();
+			next[4] = Math.tan(ax * DEG_TO_RAD);
+			next[1] = Math.tan(ay * DEG_TO_RAD);
+			m = multiply4x4(m, next);
+		} else {
+			throw new SyntaxError(`Unsupported matrix string: ${str}`);
 		}
-		return { m: new Float64Array(parts), is2D: false };
 	}
-	throw new SyntaxError(`Unsupported matrix string: ${str}`);
+	if (!matchedAny) {
+		throw new SyntaxError(`Unsupported matrix string: ${str}`);
+	}
+	return { m, is2D };
 }
 
 function matrixFromInit(init?: VirtualDOMMatrixInit): {
