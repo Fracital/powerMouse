@@ -1429,4 +1429,138 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			host.dispose();
 		}
 	});
+
+	test('resetForNavigation and dispose exit owned pointerLock and fullscreen without affecting foreign locks', () => {
+		const env = createMockHostEnvironment();
+		let exitPointerLockCalls = 0;
+		let exitFullscreenCalls = 0;
+		env.hostDoc.pointerLockElement = null;
+		env.hostDoc.fullscreenElement = null;
+		env.hostDoc.exitPointerLock = () => {
+			exitPointerLockCalls += 1;
+			env.hostDoc.pointerLockElement = null;
+		};
+		env.hostDoc.exitFullscreen = () => {
+			exitFullscreenCalls += 1;
+			env.hostDoc.fullscreenElement = null;
+			return Promise.reject(new Error('not fullscreen'));
+		};
+
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-locks-audit',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			]);
+			host.flush();
+			const canvas = host.getNode(1);
+
+			// Foreign locks (belonging to another element outside this viewport) must NOT be exited.
+			const foreignEl = env.hostDoc.createElement('div');
+			env.hostDoc.pointerLockElement = foreignEl;
+			env.hostDoc.fullscreenElement = foreignEl;
+			host.resetForNavigation('https://other.example/');
+			assert.equal(exitPointerLockCalls, 0);
+			assert.equal(exitFullscreenCalls, 0);
+
+			// Locks owned by this viewport MUST be exited on resetForNavigation.
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+			]);
+			host.flush();
+			const canvas2 = host.getNode(2);
+			env.hostDoc.pointerLockElement = canvas2;
+			env.hostDoc.fullscreenElement = canvas2;
+			host.resetForNavigation('https://third.example/');
+			assert.equal(exitPointerLockCalls, 1);
+			assert.equal(exitFullscreenCalls, 1);
+			assert.notEqual(canvas, canvas2);
+
+			// Locks owned by this viewport MUST also be exited on dispose.
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'video' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 3 },
+			]);
+			host.flush();
+			const video = host.getNode(3);
+			env.hostDoc.pointerLockElement = video;
+			env.hostDoc.fullscreenElement = video;
+			host.dispose();
+			assert.equal(exitPointerLockCalls, 2);
+			assert.equal(exitFullscreenCalls, 2);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('ms_create cleans up stale sourceBuffers and pendingSbCommands for replaced msId', () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-ms-replace',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		const prevMediaSource = globalThis.MediaSource;
+		const prevCreateObjectURL = URL.createObjectURL;
+		const prevRevokeObjectURL = URL.revokeObjectURL;
+		let seq = 0;
+		globalThis.MediaSource = class MockMediaSource {
+			constructor() {
+				this.readyState = 'open';
+				this.listeners = new Map();
+			}
+			addEventListener(type, fn) {
+				this.listeners.set(type, fn);
+			}
+			removeEventListener(type, fn) {
+				if (this.listeners.get(type) === fn) this.listeners.delete(type);
+			}
+		};
+		URL.createObjectURL = () => `blob:mock-ms/${++seq}`;
+		URL.revokeObjectURL = () => {};
+		try {
+			host.handleMediaCommand({ type: 'ms_create', msId: 10 });
+			let cleaned = 0;
+			host.sourceBuffers.set(100, {
+				sb: {},
+				queue: [() => {}],
+				msId: 10,
+				sbId: 100,
+				cleanup: [
+					() => {
+						cleaned += 1;
+					},
+				],
+			});
+			host.pendingSbIds.add(100);
+			host.pendingSbCommands.set(100, [{ type: 'ms_append', sbId: 100 }]);
+			host.sourceBuffers.set(200, {
+				sb: {},
+				queue: [() => {}],
+				msId: 20,
+				sbId: 200,
+				cleanup: [],
+			});
+
+			host.handleMediaCommand({ type: 'ms_create', msId: 10 });
+			assert.equal(cleaned, 1);
+			assert.equal(host.sourceBuffers.has(100), false);
+			assert.equal(host.pendingSbIds.has(100), false);
+			assert.equal(host.pendingSbCommands.has(100), false);
+			// Unrelated msId's SourceBuffer stays untouched.
+			assert.equal(host.sourceBuffers.has(200), true);
+		} finally {
+			host.dispose();
+			globalThis.MediaSource = prevMediaSource;
+			URL.createObjectURL = prevCreateObjectURL;
+			URL.revokeObjectURL = prevRevokeObjectURL;
+		}
+	});
 });

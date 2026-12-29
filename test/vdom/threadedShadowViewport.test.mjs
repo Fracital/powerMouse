@@ -266,51 +266,59 @@ test('WorkerPool + FrameBridge: direct worker-to-worker MessageChannel over bina
 		routerB.handleWorkerMessage(ev.data, ev.ports);
 	});
 
-	const link = pool.connectTabs('tab-a', 'tab-b');
-	assert.ok(link.channelId);
-	assert.equal(wireFramesSeen.includes(WIRE_OP.PORT_CONNECT), true);
+	try {
+		const link = pool.connectTabs('tab-a', 'tab-b');
+		assert.ok(link.channelId);
+		assert.equal(wireFramesSeen.includes(WIRE_OP.PORT_CONNECT), true);
 
-	const peerBFromA = routerA.getPeer('tab-b');
-	assert.ok(peerBFromA);
+		const peerBFromA = routerA.getPeer('tab-b');
+		assert.ok(peerBFromA);
 
-	// Matching origin delivers.
-	peerBFromA.postMessage(
-		{ greeting: 'hello-b', nums: [1, 2, 3] },
-		'https://b.example',
-	);
-	// Mismatched origin is silently dropped.
-	peerBFromA.postMessage({ secret: 'should-drop' }, 'https://evil.example');
-	// Invalid targetOrigin throws SyntaxError.
-	assert.throws(
-		() => peerBFromA.postMessage('bad', 'not-a-valid-origin'),
-		SyntaxError,
-	);
-	// Wildcard delivers.
-	peerBFromA.postMessage('wildcard-ok', '*');
+		// Matching origin delivers.
+		peerBFromA.postMessage(
+			{ greeting: 'hello-b', nums: [1, 2, 3] },
+			'https://b.example',
+		);
+		// Mismatched origin is silently dropped.
+		peerBFromA.postMessage({ secret: 'should-drop' }, 'https://evil.example');
+		// Invalid targetOrigin throws SyntaxError.
+		assert.throws(
+			() => peerBFromA.postMessage('bad', 'not-a-valid-origin'),
+			SyntaxError,
+		);
+		// Wildcard delivers.
+		peerBFromA.postMessage('wildcard-ok', '*');
 
-	await new Promise((r) => setTimeout(r, 25));
+		const bDeadline = Date.now() + 2000;
+		while (receivedByB.length < 2 && Date.now() < bDeadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
 
-	assert.equal(receivedByB.length, 2);
-	assert.deepEqual(receivedByB[0].data, {
-		greeting: 'hello-b',
-		nums: [1, 2, 3],
-	});
-	assert.equal(receivedByB[0].origin, 'https://a.example');
-	assert.equal(receivedByB[1].data, 'wildcard-ok');
+		assert.equal(receivedByB.length, 2);
+		assert.deepEqual(receivedByB[0].data, {
+			greeting: 'hello-b',
+			nums: [1, 2, 3],
+		});
+		assert.equal(receivedByB[0].origin, 'https://a.example');
+		assert.equal(receivedByB[1].data, 'wildcard-ok');
 
-	// Reply back from B to A via event.source!
-	receivedByB[0].source.postMessage({ reply: 'pong-a' }, 'https://a.example');
-	await new Promise((r) => setTimeout(r, 25));
+		// Reply back from B to A via event.source!
+		receivedByB[0].source.postMessage({ reply: 'pong-a' }, 'https://a.example');
+		const aDeadline = Date.now() + 2000;
+		while (receivedByA.length < 1 && Date.now() < aDeadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
 
-	assert.equal(receivedByA.length, 1);
-	assert.deepEqual(receivedByA[0].data, { reply: 'pong-a' });
-	assert.equal(receivedByA[0].origin, 'https://b.example');
-
-	routerA.dispose();
-	routerB.dispose();
-	tabA.dispose();
-	tabB.dispose();
-	pool.dispose();
+		assert.equal(receivedByA.length, 1);
+		assert.deepEqual(receivedByA[0].data, { reply: 'pong-a' });
+		assert.equal(receivedByA[0].origin, 'https://b.example');
+	} finally {
+		routerA.dispose();
+		routerB.dispose();
+		tabA.dispose();
+		tabB.dispose();
+		pool.dispose();
+	}
 });
 
 test('WorkerPool: threaded child frames (same-origin share vs cross-origin isolate) and origin-scoped broadcast', () => {

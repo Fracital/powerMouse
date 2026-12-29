@@ -3876,6 +3876,7 @@ export class ViewportHost {
 			}
 		}
 
+		this.releaseHostLocks();
 		this.releaseAllCapturedPointers();
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
@@ -11207,6 +11208,14 @@ export class ViewportHost {
 					this.mediaSourceCleanups.delete(msId);
 				}
 				this.pendingMsOpenOps.delete(msId);
+				for (const [sbId, entry] of Array.from(this.sourceBuffers.entries())) {
+					if (entry.msId !== msId) continue;
+					entry.queue.length = 0;
+					for (const unbind of entry.cleanup) unbind();
+					this.sourceBuffers.delete(sbId);
+					this.pendingSbIds.delete(sbId);
+					this.pendingSbCommands.delete(sbId);
+				}
 				const ms = new MediaSource();
 				this.mediaSources.set(msId, ms);
 				const blobUrl = URL.createObjectURL(ms);
@@ -12942,6 +12951,45 @@ export class ViewportHost {
 		}
 	}
 
+	private releaseHostLocks(): void {
+		const hostDocRef = this.hostDoc as unknown as {
+			pointerLockElement?: HostDOMNodeLike | null;
+			fullscreenElement?: HostDOMNodeLike | null;
+			exitPointerLock?: () => unknown;
+			exitFullscreen?: () => unknown;
+		};
+		if (
+			this.getActivePointerLockNodeId() !== null &&
+			typeof hostDocRef.exitPointerLock === 'function'
+		) {
+			try {
+				hostDocRef.exitPointerLock();
+			} catch {
+				// Ignore if pointer lock is no longer active.
+			}
+		}
+		const shadowDocOrRoot = this.shadowRoot as unknown as {
+			fullscreenElement?: HostDOMNodeLike | null;
+		};
+		const fsEl =
+			shadowDocOrRoot.fullscreenElement ?? hostDocRef.fullscreenElement ?? null;
+		const ownsFullscreen =
+			fsEl !== null &&
+			(this.nodeIds.has(fsEl) ||
+				fsEl === (this.hostEl as unknown) ||
+				fsEl === this.rootEl);
+		if (ownsFullscreen && typeof hostDocRef.exitFullscreen === 'function') {
+			try {
+				const res = hostDocRef.exitFullscreen();
+				if (res && typeof (res as Promise<unknown>).catch === 'function') {
+					void (res as Promise<unknown>).catch(() => {});
+				}
+			} catch {
+				// Ignore if fullscreen is no longer active.
+			}
+		}
+	}
+
 	private releaseAllCapturedPointers(): void {
 		for (const [pointerId, nodeId] of this.activeCapturedPointers) {
 			const el = this.nodes.get(nodeId) as
@@ -13502,6 +13550,7 @@ export class ViewportHost {
 			this.shadowRoot.removeChild(this.shadowRoot.firstChild);
 		}
 
+		this.releaseHostLocks();
 		this.releaseAllCapturedPointers();
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
