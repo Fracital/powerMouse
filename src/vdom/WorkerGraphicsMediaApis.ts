@@ -2242,10 +2242,11 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return;
 		}
 		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
-		const useNonDestructiveSnapshot = !isWebGL || this._preserveDrawingBuffer;
+		const useNonDestructiveSnapshot =
+			(!isWebGL || this._preserveDrawingBuffer) &&
+			typeof globalThis.createImageBitmap === 'function';
 		if (useNonDestructiveSnapshot) {
 			if (this._presentInFlight) return;
-			if (typeof globalThis.createImageBitmap !== 'function') return;
 			this._presentDirty = false;
 			if (isWebGL && this._nativeCtx) {
 				touchNativeWebGLContext(this._nativeCtx);

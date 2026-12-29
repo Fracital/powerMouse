@@ -313,19 +313,22 @@ describe('Wave 13: Google Images host/CSS fixes', () => {
 			host.flush();
 			await new Promise((r) => setTimeout(r, 10));
 
-			assert.deepEqual(
-				fetched.sort(),
-				[
-					'https://example.com/eager.jpg',
-					'https://example.com/visible-lazy.jpg',
-				].sort(),
-			);
-			assert.equal(observed.length, 2);
+			// With IntersectionObserver present, ViewportHost defers all loading="lazy"
+			// images to lazyImgObserver (avoiding synchronous reflows during mutations).
+			assert.deepEqual(fetched.sort(), ['https://example.com/eager.jpg']);
+			assert.equal(observed.length, 3);
 			assert.equal(typeof observerCallback, 'function');
 
-			// Now simulate IntersectionObserver firing for the unmeasured image.
-			observerCallback([{ isIntersecting: true, target: host.getNode(2) }]);
+			// Simulate IntersectionObserver firing for the visible + unmeasured images.
+			observerCallback([
+				{ isIntersecting: true, target: host.getNode(3) },
+				{ isIntersecting: true, target: host.getNode(2) },
+			]);
 			await new Promise((r) => setTimeout(r, 10));
+			assert.equal(
+				fetched.includes('https://example.com/visible-lazy.jpg'),
+				true,
+			);
 			assert.equal(
 				fetched.includes('https://example.com/unmeasured-lazy.jpg'),
 				true,

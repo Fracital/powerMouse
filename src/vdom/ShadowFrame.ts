@@ -5902,6 +5902,23 @@ export class ShadowFrame {
 
 	private sendWsEventToWorker(ev: Record<string, unknown>): void {
 		if (this.disposed) return;
+		if (
+			ev.data instanceof ArrayBuffer &&
+			!this.inProcessRuntime &&
+			!(this.worker instanceof RemoteWorkerClient)
+		) {
+			const msg = { opcode: WIRE_OP.WS_EVENT, ...ev };
+			this.stats.framesSent += 1;
+			this.stats.wireBytesSent += ev.data.byteLength;
+			if (this.pool.getSlotTabCount(this.tabId) > 1) {
+				this.handle.postMessage({ __stompTabId: this.tabId, data: msg }, [
+					ev.data,
+				]);
+			} else {
+				this.handle.postMessage(msg, [ev.data]);
+			}
+			return;
+		}
 		this.sendToWorker(WIRE_OP.WS_EVENT, ev);
 	}
 

@@ -304,7 +304,8 @@ test('ViewportHost ignores foreign blob: src on <video>, preserves SVG #fragment
 	await new Promise((r) => setTimeout(r, 20));
 	vp.flush();
 
-	const rootEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+	const containerEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+	const rootEl = containerEl.children.find((el) => el.tagName === 'DIV');
 	const videoEl = rootEl.children.find((el) => el.tagName === 'VIDEO');
 	assert.equal(
 		videoEl.getAttribute('src'),
@@ -466,7 +467,8 @@ test('ViewportHost.syncDirtyLayouts prioritizes up to 6 ancestors above <video> 
 	]);
 	vp.flush();
 
-	const rootEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+	const containerEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+	const rootEl = containerEl.children.find((el) => el.tagName === 'DIV');
 	const wrapperEl = rootEl.children.find((el) => el.tagName === 'DIV');
 	const shortsPlayerEl = wrapperEl.children[0];
 	shortsPlayerEl.getBoundingClientRect = () => ({

@@ -13066,6 +13066,9 @@ export class VdomWorkerRuntime {
 					}
 					break;
 				}
+				case 'setStyle':
+					this.markSubtreeLayoutDirty(ev.nodeId);
+					break;
 				default:
 					this.domBridge.markLayoutCleanVersion?.();
 					break;
