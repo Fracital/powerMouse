@@ -9725,24 +9725,28 @@ const LEGACY_NAMED_ENTITIES: ReadonlySet<string> = new Set([
  * forward-only UTF-8 cursor to byte 0 on non-ASCII attributes).
  */
 function decodeEntities(text: string, isAttr = false): string {
-	if (text.indexOf('&') < 0) return text;
-	const segments = text.split('&');
+	let ampIdx = text.indexOf('&');
+	if (ampIdx < 0) return text;
+	const len = text.length;
 	let out: string[] | null = null;
-	for (let k = 1; k < segments.length; k++) {
-		const seg = segments[k];
-		const segLen = seg.length;
-		let i: number;
+	let lastCopy = 0;
+
+	while (ampIdx >= 0) {
+		const start = ampIdx + 1;
+		const nextAmp = text.indexOf('&', start);
+		const segEnd = nextAmp >= 0 ? nextAmp : len;
 		let consumeEnd = 0;
 		let decoded: string | null = null;
-		if (segLen >= 2) {
-			const c0 = seg.charCodeAt(0);
+
+		if (segEnd - start >= 2) {
+			const c0 = text.charCodeAt(start);
 			if (c0 === 35 /* # */) {
-				const c1 = seg.charCodeAt(1);
+				const c1 = text.charCodeAt(start + 1);
 				if (c1 === 120 /* x */ || c1 === 88 /* X */) {
 					let cp = 0;
-					i = 2;
-					while (i < segLen) {
-						const ch = seg.charCodeAt(i);
+					let i = start + 2;
+					while (i < segEnd) {
+						const ch = text.charCodeAt(i);
 						if (ch === 59 /* ; */) break;
 						let d: number;
 						if (ch >= 48 && ch <= 57) d = ch - 48;
@@ -9752,7 +9756,7 @@ function decodeEntities(text: string, isAttr = false): string {
 						if (cp <= 0x10ffff) cp = cp * 16 + d;
 						i++;
 					}
-					if (i > 2 && i < segLen && seg.charCodeAt(i) === 59) {
+					if (i > start + 2 && i < segEnd && text.charCodeAt(i) === 59) {
 						const s = decodeCodePoint(cp);
 						if (s) {
 							decoded = s;
@@ -9761,15 +9765,15 @@ function decodeEntities(text: string, isAttr = false): string {
 					}
 				} else {
 					let cp = 0;
-					i = 1;
-					while (i < segLen) {
-						const ch = seg.charCodeAt(i);
+					let i = start + 1;
+					while (i < segEnd) {
+						const ch = text.charCodeAt(i);
 						if (ch === 59 /* ; */) break;
 						if (ch < 48 || ch > 57) break;
 						if (cp <= 0x10ffff) cp = cp * 10 + (ch - 48);
 						i++;
 					}
-					if (i > 1 && i < segLen && seg.charCodeAt(i) === 59) {
+					if (i > start + 1 && i < segEnd && text.charCodeAt(i) === 59) {
 						const s = decodeCodePoint(cp);
 						if (s) {
 							decoded = s;
@@ -9778,21 +9782,23 @@ function decodeEntities(text: string, isAttr = false): string {
 					}
 				}
 			} else if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
-				i = 1;
-				while (i < segLen) {
-					const ch = seg.charCodeAt(i);
+				let i = start + 1;
+				while (i < segEnd) {
+					const ch = text.charCodeAt(i);
 					if (ch === 59 /* ; */) break;
-					if (!(
-						(ch >= 48 && ch <= 57) ||
-						(ch >= 65 && ch <= 90) ||
-						(ch >= 97 && ch <= 122)
-					)) {
+					if (
+						!(
+							(ch >= 48 && ch <= 57) ||
+							(ch >= 65 && ch <= 90) ||
+							(ch >= 97 && ch <= 122)
+						)
+					) {
 						break;
 					}
 					i++;
 				}
-				const named = seg.slice(0, i);
-				if (i < segLen && seg.charCodeAt(i) === 59) {
+				const named = text.slice(start, i);
+				if (i < segEnd && text.charCodeAt(i) === 59) {
 					if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
 						decoded = NAMED_ENTITIES[named];
 						consumeEnd = i + 1;
@@ -9803,7 +9809,7 @@ function decodeEntities(text: string, isAttr = false): string {
 				) {
 					// In attribute values, HTML5 forbids decoding a legacy
 					// semicolon-less entity followed by '=' or [0-9A-Za-z].
-					const nextCh = i < segLen ? seg.charCodeAt(i) : -1;
+					const nextCh = i < segEnd ? text.charCodeAt(i) : -1;
 					if (!isAttr || nextCh !== 61 /* = */) {
 						decoded = NAMED_ENTITIES[named];
 						consumeEnd = i;
@@ -9811,18 +9817,17 @@ function decodeEntities(text: string, isAttr = false): string {
 				}
 			}
 		}
+
 		if (decoded !== null) {
-			if (out === null) {
-				out = [segments[0]];
-				for (let j = 1; j < k; j++) out.push('&', segments[j]);
-			}
+			if (out === null) out = [];
+			if (ampIdx > lastCopy) out.push(text.slice(lastCopy, ampIdx));
 			out.push(decoded);
-			if (consumeEnd < segLen) out.push(seg.slice(consumeEnd));
-		} else if (out !== null) {
-			out.push('&', seg);
+			lastCopy = consumeEnd;
 		}
+		ampIdx = nextAmp;
 	}
 	if (out === null) return text;
+	if (lastCopy < len) out.push(text.slice(lastCopy));
 	return out.join('');
 }
 
