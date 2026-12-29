@@ -323,7 +323,7 @@ describe('buildHostResetCSS and ViewportHost overflow propagation', () => {
 		const css = buildHostResetCSS();
 		assert.ok(
 			css.includes(
-				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
+				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }',
 			),
 		);
 		assert.ok(
@@ -347,7 +347,7 @@ describe('buildHostResetCSS and ViewportHost overflow propagation', () => {
 			cancelFrame: () => {},
 		});
 		try {
-			const rootEl = env.shadowRoot.children[0];
+			const rootEl = env.shadowRoot.children[0]?.children[0];
 
 			host.enqueue([
 				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
@@ -422,7 +422,7 @@ describe('Bidirectional scroll sync between VdomWorkerRuntime and ViewportHost',
 			cancelFrame: () => {},
 			onEvent: (ev) => forwardedEvents.push(ev),
 		});
-		const rootEl = env.shadowRoot.children[0];
+		const rootEl = env.shadowRoot.children[0]?.children[0];
 
 		const worker = new VdomWorkerRuntime((msg) => {
 			if (isWireFrame(msg)) {
@@ -608,7 +608,8 @@ describe('Real headless Chromium CDP layout & scroll verification', () => {
 						scheduleFrame: () => 1,
 						cancelFrame: () => {},
 					});
-					return { hostEl, vh, shadow: closedShadow, rootEl: closedShadow.firstElementChild };
+					const containerEl = closedShadow.firstElementChild;
+					return { hostEl, vh, shadow: closedShadow, rootEl: containerEl?.firstElementChild ?? containerEl };
 				};
 
 				// 1. Google /sorry/index (padding: 20px + margin: 8px + reCAPTCHA anchor + hidden bframe at -10000px)

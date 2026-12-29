@@ -48,6 +48,7 @@ export class DirectCache {
 	private entries = new Map<string, CachedResponse>();
 	private inflight = new Map<string, Promise<CachedResponse>>();
 	private totalBytes = 0;
+	private generation = 0;
 	private maxBytes: number;
 	private defaultTtlMs: number;
 	private statsData: DirectCacheStats = {
@@ -138,13 +139,18 @@ export class DirectCache {
 		}
 
 		this.statsData.misses++;
+		const gen = this.generation;
 		const promise = fetcher()
 			.then(({ entry, cacheable, maxAgeMs }) => {
-				if (cacheable) this.set(url, entry, maxAgeMs);
+				if (cacheable && this.generation === gen) {
+					this.set(url, entry, maxAgeMs);
+				}
 				return entry;
 			})
 			.finally(() => {
-				this.inflight.delete(url);
+				if (this.inflight.get(url) === promise) {
+					this.inflight.delete(url);
+				}
 			});
 		this.inflight.set(url, promise);
 		return promise;
@@ -175,6 +181,7 @@ export class DirectCache {
 	}
 
 	clear(): void {
+		this.generation++;
 		for (const entry of this.entries.values()) {
 			revokeSafe(entry.blobUrl);
 			revokeSafe(entry.scriptBlobUrl);
