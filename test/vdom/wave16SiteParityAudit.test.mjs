@@ -22,6 +22,7 @@ before(async () => {
 					VirtualMessageChannel,
 				} from './src/vdom/WorkerPlatformApis.ts';
 				export {
+					VirtualImageBitmap,
 					VirtualOffscreenCanvas,
 					VirtualPath2D,
 				} from './src/vdom/mdnCanvasGraphics.ts';
@@ -630,5 +631,73 @@ describe('WorkerGraphicsMediaApis MSE remove, media load/srcObject, and EventSou
 		es.close();
 		await new Promise((r) => setTimeout(r, 10));
 		assert.equal(closeCalls, 1);
+	});
+
+	test('native drawImage wrapper skips VirtualImageBitmap, closed bitmaps, and avoids double-wrapping', () => {
+		const origOffscreen = globalThis.OffscreenCanvas;
+		const calls = [];
+		const sharedCtx = {
+			drawImage(src, ...rest) {
+				calls.push([src, ...rest]);
+			},
+		};
+		globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+			constructor(w, h) {
+				this.width = w;
+				this.height = h;
+			}
+			getContext() {
+				return sharedCtx;
+			}
+		};
+		try {
+			const target = {};
+			const doc = new mod.VirtualDocument({ url: 'https://www.reddit.com/' });
+			target.document = doc;
+			const handle = mod.installWorkerGraphicsMediaApis(target, {
+				url: 'https://www.reddit.com/',
+				origin: 'https://www.reddit.com',
+			});
+			try {
+				const osc1 = new target.OffscreenCanvas(32, 32);
+				const ctx1 = osc1.getContext('2d');
+				const firstDrawImage = ctx1.drawImage;
+				const osc2 = new target.OffscreenCanvas(32, 32);
+				const ctx2 = osc2.getContext('2d');
+				// Same native context must not be wrapped twice.
+				assert.equal(ctx2.drawImage, firstDrawImage);
+
+				const vBmp = new mod.VirtualImageBitmap(
+					2,
+					2,
+					new Uint8ClampedArray(16),
+				);
+				const closedBmp = { width: 16, height: 16, closed: true };
+				const zeroBmp = { width: 0, height: 16 };
+				const img = mod.createHtmlElementForTag(doc, 'img');
+				img._imageBitmap = closedBmp;
+
+				ctx1.drawImage(vBmp, 0, 0);
+				ctx1.drawImage(closedBmp, 0, 0);
+				ctx1.drawImage(img, 0, 0);
+				img._imageBitmap = zeroBmp;
+				ctx1.drawImage(img, 0, 0);
+				img._imageBitmap = vBmp;
+				ctx1.drawImage(img, 0, 0);
+				assert.equal(calls.length, 0);
+
+				const liveBmp = { width: 16, height: 16 };
+				img._imageBitmap = liveBmp;
+				ctx1.drawImage(img, 4, 5);
+				assert.equal(calls.length, 1);
+				assert.equal(calls[0][0], liveBmp);
+				assert.equal(calls[0][1], 4);
+				assert.equal(calls[0][2], 5);
+			} finally {
+				handle.dispose();
+			}
+		} finally {
+			globalThis.OffscreenCanvas = origOffscreen;
+		}
 	});
 });

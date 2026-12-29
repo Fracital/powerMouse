@@ -1344,9 +1344,18 @@ function unwrapNativeDrawImageSource(source: unknown): {
 		}
 		return { skip: true, nativeSource: null };
 	}
+	if (
+		source instanceof VirtualImageBitmap ||
+		(source as { closed?: unknown }).closed === true ||
+		(source as { _closed?: unknown })._closed === true
+	) {
+		return { skip: true, nativeSource: null };
+	}
 	const bmp = srcObj._imageBitmap ?? srcObj._decodedBitmap;
 	if (bmp && typeof bmp === 'object') {
-		return { skip: false, nativeSource: bmp };
+		return isUsableNativeBitmapOrFrame(bmp)
+			? { skip: false, nativeSource: bmp }
+			: { skip: true, nativeSource: null };
 	}
 	if (
 		source instanceof VirtualHTMLImageElement ||
@@ -1360,8 +1369,12 @@ function unwrapNativeDrawImageSource(source: unknown): {
 	return { skip: false, nativeSource: source };
 }
 
+const wrappedDrawImageContexts = new WeakSet<object>();
+
 function wrapNativeDrawImage(nativeCtx: unknown): void {
 	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	if (wrappedDrawImageContexts.has(nativeCtx)) return;
+	wrappedDrawImageContexts.add(nativeCtx);
 	const ctxObj = nativeCtx as Record<string, unknown>;
 	const orig = ctxObj.drawImage;
 	if (typeof orig !== 'function') return;
