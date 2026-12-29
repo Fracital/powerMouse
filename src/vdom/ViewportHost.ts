@@ -3631,7 +3631,9 @@ export class ViewportHost {
 		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
 		this.addObservedLayoutNodeId(nodeId);
 		this.dirtyLayoutNodeIds.add(nodeId);
-		this.priorityLayoutNodeIds.add(nodeId);
+		if (this.observedLayoutNodeIds.size <= MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {
+			this.priorityLayoutNodeIds.add(nodeId);
+		}
 		if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
 			this.layoutSyncDeferred = true;
 			if (typeof this.scheduleFlush === 'function') {

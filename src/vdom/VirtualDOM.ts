@@ -6478,12 +6478,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				let anc: VirtualElement | null = this.parentElement;
 				let depth = 0;
 				let fallbackW = 0;
-				let reachedRoot = false;
 				while (anc && depth < 8) {
 					const disp = anc.style.getPropertyValue('display');
 					if (disp === 'none' || disp === 'inline') {
 						fallbackW = 0;
-						reachedRoot = false;
 						break;
 					}
 					const ag =
@@ -6493,20 +6491,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 						break;
 					}
 					if (anc.localName === 'body' || anc.localName === 'html') {
-						reachedRoot = true;
 						break;
 					}
 					anc = anc.parentElement;
 					depth += 1;
-				}
-				if (fallbackW <= 0 && reachedRoot) {
-					const win = this.ownerDocument?._windowObject as
-						| { innerWidth?: number }
-						| null
-						| undefined;
-					if (typeof win?.innerWidth === 'number' && win.innerWidth > 0) {
-						fallbackW = win.innerWidth;
-					}
 				}
 				if (fallbackW > 0) {
 					return {

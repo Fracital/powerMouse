@@ -1898,7 +1898,6 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			cmds.push({ op: MUTATION_OP.APPEND, parentId: 0, childId: i });
 		}
 		host.enqueue(cmds);
-		host.flush();
 		for (let i = 1; i <= 80; i++) {
 			host.observeLayout(i);
 		}
@@ -1909,6 +1908,7 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			scheduled.length > 0,
 			'must schedule follow-up frame when observedLayoutNodeIds > 64',
 		);
+		seenIds.clear();
 		// The first flush measures the priority batch + first 64; draining
 		// scheduled frames measures the remaining 16 observed targets.
 		for (let step = 0; step < 5 && scheduled.length > 0; step++) {

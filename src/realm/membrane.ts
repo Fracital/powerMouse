@@ -301,35 +301,6 @@ export class CallableMembrane {
 			);
 			return this.#applyDomExceptionMeta(fallbackOut, domMeta);
 		}
-		if (error && typeof error === 'object') {
-			const errName = (error as { name?: unknown }).name;
-			const errMsg = (error as { message?: unknown }).message;
-			if (
-				typeof errName === 'string' &&
-				(errName === 'Error' ||
-					errName === 'RangeError' ||
-					errName === 'ReferenceError' ||
-					errName === 'SyntaxError' ||
-					errName === 'TypeError' ||
-					errName === 'URIError')
-			) {
-				const msgText = typeof errMsg === 'string' ? errMsg : formattedMessage;
-				const globalErrCtor = (
-					globalThis as unknown as Record<string, unknown>
-				)[errName];
-				const Ctor =
-					errName === 'TypeError'
-						? target.TypeErrorCtor
-						: typeof globalErrCtor === 'function'
-							? (globalErrCtor as new (m: string) => Error)
-							: target.TypeErrorCtor;
-				try {
-					return new Ctor(msgText);
-				} catch {
-					// Fall through to TypeError fallback if construction fails.
-				}
-			}
-		}
 		return new target.TypeErrorCtor(`Cross-realm error: ${formattedMessage}`);
 	}
 

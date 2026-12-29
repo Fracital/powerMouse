@@ -560,8 +560,8 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			assert.equal(r.prelowered, true);
 		}
 
-		// Huge >2MB strings bypass the LRU cache without error.
-		const huge = `var huge = "${'a'.repeat(2 * 1024 * 1024 + 64)}";`;
+		// Huge >4MB strings bypass the LRU cache without error.
+		const huge = `var huge = "${'a'.repeat(4 * 1024 * 1024 + 64)}";`;
 		const rHuge1 = realmMod.lowerCompartmentScript(huge);
 		const rHuge2 = realmMod.lowerCompartmentScript(huge);
 		assert.equal(rHuge1.prelowered, true);
@@ -569,7 +569,7 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		assert.notEqual(
 			rHuge1,
 			rHuge2,
-			'Expected >2MB script to bypass LRU cache (fresh result object)',
+			'Expected >4MB script to bypass LRU cache (fresh result object)',
 		);
 	});
 

@@ -264,9 +264,10 @@ describe('Wave 28 site polish: BBC Piano sticky iframe & YT Shorts media_play re
 		]);
 		vp.flush();
 
-		const rootEl = hostEl._shadowRoot.children.find(
+		const outerEl = hostEl._shadowRoot.children.find(
 			(c) => c.localName === 'div',
 		);
+		const rootEl = outerEl.children[0];
 		const containerEl = rootEl.children[0];
 		const iframePlaceholder = containerEl.children[0];
 		assert.ok(iframePlaceholder, 'iframe placeholder node must exist');
@@ -422,9 +423,10 @@ describe('Wave 28 site polish: BBC Piano sticky iframe & YT Shorts media_play re
 		]);
 		vp.flush();
 
-		const rootEl = hostEl._shadowRoot.children.find(
+		const outerEl = hostEl._shadowRoot.children.find(
 			(c) => c.localName === 'div',
 		);
+		const rootEl = outerEl.children[0];
 		const videoEl = rootEl.children[0];
 		let playCalls = 0;
 		videoEl.paused = true;
