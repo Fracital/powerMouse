@@ -15,7 +15,6 @@ name = "lowerer"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-edits = { path = "../edits" }
 oxc = { version = "=0.158.0", default-features = false, features = ["ast_visit"] }
 
 [profile.release]
@@ -30,7 +29,4 @@ strip = true
 opt-level = 3
 
 [profile.release.package.lowerer]
-opt-level = 3
-
-[profile.release.package.edits]
 opt-level = 3

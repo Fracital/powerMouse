@@ -249,7 +249,9 @@ fn apply_compact_edits(
 			return Err(());
 		}
 	}
-	edits.sort_by(compare_edits);
+	if !edits.is_sorted_by(|a, b| compare_edits(a, b).is_le()) {
+		edits.sort_unstable_by(compare_edits);
+	}
 
 	// Validate no crossing or nested replaces and compute exact output length in one pass.
 	let mut cursor = range_start;
