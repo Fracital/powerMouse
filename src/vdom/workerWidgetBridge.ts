@@ -507,22 +507,27 @@ export class WidgetPostMessageRelay {
 			deferredStarts,
 		);
 		const cloned = safeCloneWidgetPayload(params.message);
-		this.sendEnvelope({
-			kind: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
-			type: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
-			direction: params.direction,
-			nodeId: params.nodeId,
-			...(params.targetNodeId !== undefined
-				? { targetNodeId: params.targetNodeId }
-				: {}),
-			...(params.targetFrameName !== undefined
-				? { targetFrameName: params.targetFrameName }
-				: {}),
-			data: cloned,
-			sourceOrigin: params.sourceOrigin,
-			targetOrigin: parsed.targetOrigin,
-			portIds,
-		});
+		try {
+			this.sendEnvelope({
+				kind: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
+				type: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
+				direction: params.direction,
+				nodeId: params.nodeId,
+				...(params.targetNodeId !== undefined
+					? { targetNodeId: params.targetNodeId }
+					: {}),
+				...(params.targetFrameName !== undefined
+					? { targetFrameName: params.targetFrameName }
+					: {}),
+				data: cloned,
+				sourceOrigin: params.sourceOrigin,
+				targetOrigin: parsed.targetOrigin,
+				portIds,
+			});
+		} catch (err) {
+			this.detachPortIds(portIds, false);
+			throw err;
+		}
 		for (let i = 0; i < deferredStarts.length; i++) {
 			deferredStarts[i]();
 		}
@@ -601,10 +606,15 @@ export class WidgetPostMessageRelay {
 			rec.targetFrameName,
 		);
 		const cloned = safeCloneWidgetPayload(envelope.data);
-		if (nestedPorts.length > 0) {
-			rec.port.postMessage(cloned, nestedPorts);
-		} else {
-			rec.port.postMessage(cloned);
+		try {
+			if (nestedPorts.length > 0) {
+				rec.port.postMessage(cloned, nestedPorts);
+			} else {
+				rec.port.postMessage(cloned);
+			}
+		} catch (err) {
+			this.detachPortIds(envelope.portIds, true);
+			throw err;
 		}
 		return true;
 	}
@@ -712,17 +722,22 @@ export class WidgetPostMessageRelay {
 				targetFrameName,
 				nestedStarts,
 			);
-			this.sendEnvelope({
-				kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
-				type: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
-				direction,
-				nodeId,
-				...(targetNodeId !== undefined ? { targetNodeId } : {}),
-				...(targetFrameName !== undefined ? { targetFrameName } : {}),
-				portId,
-				data: safeCloneWidgetPayload(ev?.data),
-				portIds: nestedPortIds,
-			});
+			try {
+				this.sendEnvelope({
+					kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
+					type: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
+					direction,
+					nodeId,
+					...(targetNodeId !== undefined ? { targetNodeId } : {}),
+					...(targetFrameName !== undefined ? { targetFrameName } : {}),
+					portId,
+					data: safeCloneWidgetPayload(ev?.data),
+					portIds: nestedPortIds,
+				});
+			} catch (err) {
+				this.detachPortIds(nestedPortIds, false);
+				throw err;
+			}
 			for (let i = 0; i < nestedStarts.length; i++) {
 				nestedStarts[i]();
 			}
@@ -762,9 +777,21 @@ export class WidgetPostMessageRelay {
 		}
 	}
 
+	private detachPortIds(
+		portIds: readonly string[] | undefined,
+		closeUnderlying: boolean,
+	): void {
+		if (!Array.isArray(portIds)) return;
+		for (let i = 0; i < portIds.length; i++) {
+			const rec = this.portsById.get(portIds[i]);
+			if (rec) this.closeBridgedPort(rec, false, closeUnderlying);
+		}
+	}
+
 	private closeBridgedPort(
 		rec: BridgedPortRecord,
 		notifyRemote: boolean,
+		closeUnderlying = true,
 	): void {
 		if (rec.closed) return;
 		rec.closed = true;
@@ -778,7 +805,9 @@ export class WidgetPostMessageRelay {
 			} else if (rec.port.onmessage === rec.onMessage) {
 				rec.port.onmessage = null;
 			}
-			rec.port.close?.();
+			if (closeUnderlying) {
+				rec.port.close?.();
+			}
 		} catch {
 			// Ignore already-closed port errors.
 		}

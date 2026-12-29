@@ -581,6 +581,165 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		}
 	});
 
+	test('WidgetPostMessageRelay detaches newly registered ports if sendEnvelope throws', () => {
+		const boom = new Error('port closed');
+		let throwCount = 0;
+		const relay = new WidgetPostMessageRelay({
+			ownerId: 'throw-owner',
+			sendEnvelope: (env) => {
+				if (env.kind === 'WIDGET_FRAME_POST_MESSAGE') {
+					throwCount++;
+					throw boom;
+				}
+				if (env.kind === 'WIDGET_PORT_MESSAGE') {
+					throwCount++;
+					throw boom;
+				}
+			},
+		});
+		let started = 0;
+		let closed = 0;
+		const listeners = [];
+		const makePort = () => ({
+			postMessage() {},
+			addEventListener(type, fn) {
+				if (type === 'message') listeners.push(fn);
+			},
+			removeEventListener(type, fn) {
+				if (type === 'message') {
+					const idx = listeners.indexOf(fn);
+					if (idx >= 0) listeners.splice(idx, 1);
+				}
+			},
+			start() {
+				started++;
+			},
+			close() {
+				closed++;
+			},
+		});
+		try {
+			const port = makePort();
+			assert.throws(
+				() =>
+					relay.sendFramePostMessage({
+						direction: 'parent-to-child',
+						nodeId: 2,
+						message: { cmd: 'init' },
+						sourceOrigin: 'https://parent.example',
+						targetOriginOrOptions: 'https://child.example',
+						transfer: [port],
+					}),
+				(err) => err === boom,
+			);
+			assert.equal(throwCount, 1);
+			assert.equal(listeners.length, 0);
+			assert.equal(started, 0);
+			assert.equal(closed, 0);
+		} finally {
+			relay.dispose();
+		}
+	});
+
+	test('WidgetPostMessageRelay detaches nested ports on PORT_MESSAGE throw and cleans up inbound ports on postMessage throw', () => {
+		let failNestedSend = false;
+		const boom = new Error('nested send failed');
+		const relay = new WidgetPostMessageRelay({
+			ownerId: 'nested-throw-owner',
+			sendEnvelope: (env) => {
+				if (failNestedSend && env.kind === 'WIDGET_PORT_MESSAGE') {
+					throw boom;
+				}
+			},
+		});
+		const outerListeners = [];
+		const nestedListeners = [];
+		let nestedStarted = 0;
+		let nestedClosed = 0;
+		const outerPort = {
+			postMessage() {},
+			addEventListener(type, fn) {
+				if (type === 'message') outerListeners.push(fn);
+			},
+			removeEventListener(type, fn) {
+				if (type === 'message') {
+					const idx = outerListeners.indexOf(fn);
+					if (idx >= 0) outerListeners.splice(idx, 1);
+				}
+			},
+			start() {},
+			close() {},
+		};
+		const nestedPort = {
+			postMessage() {},
+			addEventListener(type, fn) {
+				if (type === 'message') nestedListeners.push(fn);
+			},
+			removeEventListener(type, fn) {
+				if (type === 'message') {
+					const idx = nestedListeners.indexOf(fn);
+					if (idx >= 0) nestedListeners.splice(idx, 1);
+				}
+			},
+			start() {
+				nestedStarted++;
+			},
+			close() {
+				nestedClosed++;
+			},
+		};
+		try {
+			relay.sendFramePostMessage({
+				direction: 'parent-to-child',
+				nodeId: 3,
+				message: { cmd: 'init' },
+				sourceOrigin: 'https://parent.example',
+				targetOriginOrOptions: 'https://child.example',
+				transfer: [outerPort],
+			});
+			failNestedSend = true;
+			assert.throws(
+				() => outerListeners[0]({ data: { hi: 1 }, ports: [nestedPort] }),
+				(err) => err === boom,
+			);
+			assert.equal(nestedListeners.length, 0);
+			assert.equal(nestedStarted, 0);
+			assert.equal(nestedClosed, 0);
+
+			// Inbound path: handlePortEnvelope cleans up materialized inbound ports
+			// when rec.port.postMessage throws.
+			outerPort.postMessage = () => {
+				throw boom;
+			};
+			assert.throws(
+				() =>
+					relay.handlePortEnvelope({
+						kind: 'WIDGET_PORT_MESSAGE',
+						type: 'WIDGET_PORT_MESSAGE',
+						direction: 'parent-to-child',
+						nodeId: 3,
+						portId: 'nested-throw-owner:p:1',
+						data: { x: 1 },
+						portIds: ['remote:p:99'],
+					}),
+				(err) => err === boom,
+			);
+			// The failed inbound port id must no longer be active in portsById.
+			assert.equal(
+				relay.handlePortEnvelope({
+					kind: 'WIDGET_PORT_CLOSE',
+					type: 'WIDGET_PORT_CLOSE',
+					direction: 'parent-to-child',
+					nodeId: 3,
+					portId: 'remote:p:99',
+				}),
+				false,
+			);
+		} finally {
+			relay.dispose();
+		}
+	});
+
 	test('same-origin iframe contentWindow.eval and Function share objects without membrane errors (BotGuard pattern)', async () => {
 		const { VdomWorkerRuntime, encodeWireFrame, WIRE_OP } =
 			await import('../../dist/vdom.mjs');
