@@ -42,8 +42,9 @@ const META_CSP_HINT_RE = /content-security-policy/i;
 const BODY_TAG_RE = /<body[\s>]/i;
 const META_TAG_RE = /<meta\b[^>]*>/gi;
 const META_CSP_EQUIV_RE =
-	/http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
-const META_CONTENT_RE = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
+const META_CONTENT_RE =
+	/(?:^|[\s"'/])content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const ENTITY_RE = /&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi;
 const ENTITY_MAP: Record<string, string> = Object.assign(Object.create(null), {
 	quot: '"',
@@ -430,13 +431,19 @@ function decodeEntities(value: string): string {
 		const lower = ref.toLowerCase();
 		if (lower.startsWith('#x')) {
 			const cp = parseInt(lower.slice(2), 16);
-			return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff
+			return Number.isInteger(cp) &&
+				cp > 0 &&
+				cp <= 0x10ffff &&
+				(cp < 0xd800 || cp > 0xdfff)
 				? String.fromCodePoint(cp)
 				: '\uFFFD';
 		}
 		if (lower.startsWith('#')) {
 			const cp = Number(lower.slice(1));
-			return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff
+			return Number.isInteger(cp) &&
+				cp > 0 &&
+				cp <= 0x10ffff &&
+				(cp < 0xd800 || cp > 0xdfff)
 				? String.fromCodePoint(cp)
 				: '\uFFFD';
 		}
