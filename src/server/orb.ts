@@ -165,6 +165,17 @@ const HTML_TAGS = [
 	'<br',
 	'<p',
 ];
+function isTagEnd(code: number): boolean {
+	return (
+		code === 0x20 || // ' '
+		code === 0x09 || // '\t'
+		code === 0x0a || // '\n'
+		code === 0x0c || // '\f'
+		code === 0x0d || // '\r'
+		code === 0x3e || // '>'
+		code === 0x2f // '/'
+	);
+}
 function html(text: string): boolean {
 	let rest = text.trimStart();
 	// comments before the first tag are skipped
@@ -176,7 +187,12 @@ function html(text: string): boolean {
 	if (rest.charCodeAt(0) !== 0x3c) return false;
 	const lower = rest.slice(0, 16).toLowerCase();
 	for (let i = 0; i < HTML_TAGS.length; i++) {
-		if (lower.startsWith(HTML_TAGS[i])) return true;
+		const tag = HTML_TAGS[i];
+		if (
+			lower.startsWith(tag) &&
+			(tag.length === lower.length || isTagEnd(lower.charCodeAt(tag.length)))
+		)
+			return true;
 	}
 	return false;
 }
@@ -298,11 +314,10 @@ export async function peekBody(
 			}
 			try {
 				const { done, value } = await current.read();
+				if (activeReader !== current) return;
 				if (done) {
-					if (activeReader === current) {
-						activeReader = null;
-						current.releaseLock();
-					}
+					activeReader = null;
+					current.releaseLock();
 					controller.close();
 				} else {
 					controller.enqueue(value);
@@ -311,8 +326,8 @@ export async function peekBody(
 				if (activeReader === current) {
 					activeReader = null;
 					current.releaseLock();
+					controller.error(error);
 				}
-				controller.error(error);
 			}
 		},
 		async cancel(reason) {
@@ -322,7 +337,11 @@ export async function peekBody(
 			try {
 				await current.cancel(reason).catch(ignore);
 			} finally {
-				current.releaseLock();
+				try {
+					current.releaseLock();
+				} catch (error) {
+					// A concurrent pull() read may still be pending until cancel settles.
+				}
 			}
 		},
 	});
