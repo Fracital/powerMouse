@@ -2097,7 +2097,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set selectionStart(pos: number | null) {
-		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
+		const raw = Math.trunc(pos ?? 0);
+		const n = Number.isFinite(raw)
+			? Math.max(0, Math.min(this.value.length, raw))
+			: 0;
 		this._selectionStart = n;
 		if ((this._selectionEnd ?? 0) < n) this._selectionEnd = n;
 	}
@@ -2107,7 +2110,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set selectionEnd(pos: number | null) {
-		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
+		const raw = Math.trunc(pos ?? 0);
+		const n = Number.isFinite(raw)
+			? Math.max(0, Math.min(this.value.length, raw))
+			: 0;
 		this._selectionEnd = n;
 		if ((this._selectionStart ?? 0) > n) this._selectionStart = n;
 	}
@@ -2137,8 +2143,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		direction: 'forward' | 'backward' | 'none' = 'none',
 	): void {
 		const len = this.value.length;
-		const s = Math.max(0, Math.min(len, Math.trunc(start ?? 0)));
-		const e = Math.max(s, Math.min(len, Math.trunc(end ?? len)));
+		const rawS = Math.trunc(start ?? 0);
+		const rawE = end === null || end === undefined ? len : Math.trunc(end);
+		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(len, rawS)) : 0;
+		const e = Number.isFinite(rawE) ? Math.max(s, Math.min(len, rawE)) : s;
 		this._selectionStart = s;
 		this._selectionEnd = e;
 		this._selectionDirection =
@@ -2266,6 +2274,9 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		this._dirtyChecked = false;
 		this._checked = false;
 		this.indeterminate = false;
+		const len = this.value.length;
+		if (this._selectionStart > len) this._selectionStart = len;
+		if (this._selectionEnd > len) this._selectionEnd = len;
 	}
 
 	override cloneNode(deep = false): VirtualElement {
@@ -3934,7 +3945,10 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set selectionStart(pos: number) {
-		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
+		const raw = Math.trunc(pos);
+		const n = Number.isFinite(raw)
+			? Math.max(0, Math.min(this.value.length, raw))
+			: 0;
 		this._selectionStart = n;
 		if ((this._selectionEnd ?? 0) < n) this._selectionEnd = n;
 	}
@@ -3944,7 +3958,10 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set selectionEnd(pos: number) {
-		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
+		const raw = Math.trunc(pos);
+		const n = Number.isFinite(raw)
+			? Math.max(0, Math.min(this.value.length, raw))
+			: 0;
 		this._selectionEnd = n;
 		if ((this._selectionStart ?? 0) > n) this._selectionStart = n;
 	}
@@ -3974,8 +3991,10 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		direction: 'forward' | 'backward' | 'none' = 'none',
 	): void {
 		const len = this.value.length;
-		const s = Math.max(0, Math.min(len, Math.trunc(start ?? 0)));
-		const e = Math.max(s, Math.min(len, Math.trunc(end ?? len)));
+		const rawS = Math.trunc(start ?? 0);
+		const rawE = end === null || end === undefined ? len : Math.trunc(end);
+		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(len, rawS)) : 0;
+		const e = Number.isFinite(rawE) ? Math.max(s, Math.min(len, rawE)) : s;
 		this._selectionStart = s;
 		this._selectionEnd = e;
 		this._selectionDirection =
@@ -3986,6 +4005,9 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	_reset(): void {
 		this._dirtyValue = false;
 		this._value = '';
+		const len = this.value.length;
+		if (this._selectionStart > len) this._selectionStart = len;
+		if (this._selectionEnd > len) this._selectionEnd = len;
 	}
 }
 

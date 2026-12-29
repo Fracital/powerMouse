@@ -1004,3 +1004,42 @@ describe('Wave 8 VirtualAttributeTokenList ordered-set and validation parity', (
 		assert.deepEqual([...link.relList], ['preconnect', 'stylesheet']);
 	});
 });
+
+describe('Wave 9 input/textarea selection NaN guard and reset clamping', () => {
+	test('input and textarea clamp selection on _reset() and ignore NaN selection indices', () => {
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const input = mod.createHtmlElementForTag(doc, 'input');
+		input.value = 'abcdef';
+		input.setSelectionRange(2, 5);
+		input._reset();
+		assert.equal(input.value, '');
+		assert.equal(input.selectionStart, 0);
+		assert.equal(input.selectionEnd, 0);
+
+		input.value = 'hello';
+		input.selectionStart = Number.NaN;
+		assert.equal(input.selectionStart, 0);
+		input.selectionEnd = Number.NaN;
+		assert.equal(input.selectionEnd, 0);
+		input.setSelectionRange(Number.NaN, Number.NaN);
+		assert.equal(input.selectionStart, 0);
+		assert.equal(input.selectionEnd, 0);
+
+		const ta = mod.createHtmlElementForTag(doc, 'textarea');
+		ta.value = '123456';
+		ta.setSelectionRange(3, 6);
+		ta._reset();
+		assert.equal(ta.value, '');
+		assert.equal(ta.selectionStart, 0);
+		assert.equal(ta.selectionEnd, 0);
+
+		ta.value = 'world';
+		ta.selectionStart = Number.NaN;
+		ta.selectionEnd = Number.NaN;
+		assert.equal(ta.selectionStart, 0);
+		assert.equal(ta.selectionEnd, 0);
+		ta.setSelectionRange(2, Number.NaN);
+		assert.equal(ta.selectionStart, 2);
+		assert.equal(ta.selectionEnd, 2);
+	});
+});
