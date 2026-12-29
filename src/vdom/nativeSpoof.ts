@@ -13,29 +13,57 @@ const FUNDAMENTAL_PROTOTYPES = new Set<object>([
 ]);
 
 const STOP_PROTOTYPES = new Set<object>(FUNDAMENTAL_PROTOTYPES);
+let stopPrototypesInitialized = false;
 
-for (const builtin of [
-	globalThis.EventTarget,
-	globalThis.FormData,
-	globalThis.URL,
-	globalThis.URLSearchParams,
-	globalThis.AbortController,
-	globalThis.AbortSignal,
-	globalThis.Headers,
-	globalThis.Request,
-	globalThis.Response,
-	globalThis.Blob,
-	globalThis.File,
-	globalThis.DOMException,
-	globalThis.TextEncoder,
-	globalThis.TextDecoder,
-	globalThis.ReadableStream,
-	globalThis.WritableStream,
-	globalThis.TransformStream,
-]) {
-	if (typeof builtin === 'function' && builtin.prototype) {
-		STOP_PROTOTYPES.add(builtin.prototype);
+const LAZY_NODE_BUILTINS = new Set([
+	'FormData',
+	'Headers',
+	'Request',
+	'Response',
+]);
+
+function ensureStopPrototypes(): void {
+	if (stopPrototypesInitialized) return;
+	stopPrototypesInitialized = true;
+	for (const builtin of [
+		globalThis.EventTarget,
+		globalThis.URL,
+		globalThis.URLSearchParams,
+		globalThis.AbortController,
+		globalThis.AbortSignal,
+		globalThis.Blob,
+		globalThis.File,
+		globalThis.DOMException,
+		globalThis.TextEncoder,
+		globalThis.TextDecoder,
+		globalThis.ReadableStream,
+		globalThis.WritableStream,
+		globalThis.TransformStream,
+	]) {
+		if (typeof builtin === 'function' && builtin.prototype) {
+			STOP_PROTOTYPES.add(builtin.prototype);
+		}
 	}
+}
+
+function isStopPrototype(proto: object): boolean {
+	if (FUNDAMENTAL_PROTOTYPES.has(proto)) return true;
+	ensureStopPrototypes();
+	if (STOP_PROTOTYPES.has(proto)) return true;
+	// Avoid reading lazy fetch/undici globals (FormData/Headers/Request/Response)
+	// in Node unless a prototype chain actually ends on one of them.
+	const ctor = (proto as { constructor?: unknown }).constructor;
+	if (typeof ctor === 'function' && LAZY_NODE_BUILTINS.has(ctor.name)) {
+		const builtin = (globalThis as Record<string, unknown>)[ctor.name];
+		if (
+			typeof builtin === 'function' &&
+			proto === (builtin as { prototype?: unknown }).prototype
+		) {
+			STOP_PROTOTYPES.add(proto);
+			return true;
+		}
+	}
+	return false;
 }
 
 function setNonEnumConfigurable(
@@ -193,7 +221,7 @@ export function markNativePrototype(ctor: unknown, tagName: string): void {
 
 	// Walk inherited virtual prototypes (stopping before host built-in prototypes).
 	let parent = Object.getPrototypeOf(proto) as object | null;
-	while (parent && !STOP_PROTOTYPES.has(parent)) {
+	while (parent && !isStopPrototype(parent)) {
 		if (!MARKED_PROTOS.has(parent)) {
 			MARKED_PROTOS.add(parent);
 			markOwnMembersNative(parent, true);

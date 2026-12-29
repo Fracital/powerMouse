@@ -1044,8 +1044,9 @@ export class MutationRing {
 				}
 				const tailSpace = cap - read;
 				if (payloadLen <= tailSpace) {
-					out.push(decodeMutationAt(ring, read, payloadLen));
+					const payloadOffset = read;
 					read = (read + payloadLen) % cap;
+					out.push(decodeMutationAt(ring, payloadOffset, payloadLen));
 				} else {
 					ensureSabDrainScratch(payloadLen);
 					sabDrainScratch.set(ring.subarray(read, cap), 0);

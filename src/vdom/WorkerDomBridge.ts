@@ -3804,6 +3804,16 @@ async function normalizeFetchBody(
 }
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+let bridgeResponseProtoInitialized = false;
+
+function ensureBridgeResponseProto(): void {
+	if (bridgeResponseProtoInitialized) return;
+	bridgeResponseProtoInitialized = true;
+	if (typeof Response === 'function') {
+		Object.setPrototypeOf(BridgeResponse.prototype, Response.prototype);
+	}
+	markNativePrototype(BridgeResponse, 'Response');
+}
 
 class BridgeResponse {
 	readonly status: number;
@@ -3823,6 +3833,7 @@ class BridgeResponse {
 	private _liveStream: ReadableStream<Uint8Array> | null = null;
 
 	constructor(result: WorkerBinaryFetchResult, requestUrl: string) {
+		ensureBridgeResponseProto();
 		this._result = result;
 		this._requestUrl = requestUrl;
 		this.status = Number(result.status);
@@ -4010,11 +4021,6 @@ class BridgeResponse {
 		return new BridgeResponse(this._result, this._requestUrl);
 	}
 }
-
-if (typeof Response === 'function') {
-	Object.setPrototypeOf(BridgeResponse.prototype, Response.prototype);
-}
-markNativePrototype(BridgeResponse, 'Response');
 
 async function resolveWasmSourceBuffer(
 	source: Response | PromiseLike<Response>,
