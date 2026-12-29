@@ -23,7 +23,7 @@ const LOWER_CACHE_STORE = 'stomp-lowerer-cache-v1';
 const LOWER_CACHE_ORIGIN = 'https://lowerer-cache.invalid/v1/';
 const LOWER_CACHE_PERSIST_MAX_ENTRIES = 512;
 const LOWER_CACHE_PERSIST_MIN_CHARS = 4096;
-const LOWER_CACHE_HYDRATE_BATCH = 16;
+const LOWER_CACHE_HYDRATE_BATCH = 64;
 const LOWER_CACHE_RETAIN_SOURCE_MAX = 64 * 1024;
 const MAX_RETAINED_LOWERER_WASM_BYTES = 64 * 1024 * 1024;
 
@@ -36,6 +36,20 @@ interface LowerCacheEntry {
 const lowerCache = new Map<string, LowerCacheEntry>();
 let lowerCacheBytes = 0;
 let persistentCacheHydration: Promise<void> | null = null;
+let persistentLowerCachePromise: Promise<Cache | null> | null = null;
+
+function openPersistentLowerCache(): Promise<Cache | null> {
+	if (persistentLowerCachePromise !== null) return persistentLowerCachePromise;
+	if (typeof caches === 'undefined') {
+		persistentLowerCachePromise = Promise.resolve(null);
+		return persistentLowerCachePromise;
+	}
+	persistentLowerCachePromise = caches.open(LOWER_CACHE_STORE).catch(() => {
+		persistentLowerCachePromise = null;
+		return null;
+	});
+	return persistentLowerCachePromise;
+}
 
 const FAST_HASH_THRESHOLD = 4 * 1024 * 1024;
 const FAST_HASH_WINDOWS = 64;
@@ -95,9 +109,14 @@ export function hydratePersistentLowerCache(): Promise<void> {
 	}
 	persistentCacheHydration = (async () => {
 		try {
-			const cache = await caches.open(LOWER_CACHE_STORE);
+			const cache = await openPersistentLowerCache();
+			if (!cache) return;
 			const keys = await cache.keys();
-			const limit = Math.min(keys.length, LOWER_CACHE_PERSIST_MAX_ENTRIES);
+			// Hydrate most recently persisted scripts first so the 32 MB budget
+			// favors active bundles over older entries.
+			const startIdx = Math.max(0, keys.length - LOWER_CACHE_PERSIST_MAX_ENTRIES);
+			const recentKeys = keys.slice(startIdx).reverse();
+			const limit = recentKeys.length;
 			for (let start = 0; start < limit; start += LOWER_CACHE_HYDRATE_BATCH) {
 				if (
 					lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
@@ -107,7 +126,7 @@ export function hydratePersistentLowerCache(): Promise<void> {
 				}
 				const end = Math.min(start + LOWER_CACHE_HYDRATE_BATCH, limit);
 				const batch = await Promise.all(
-					keys.slice(start, end).map(async (req) => {
+					recentKeys.slice(start, end).map(async (req) => {
 						if (!req.url.startsWith(LOWER_CACHE_ORIGIN)) return null;
 						const cacheKey = decodeURIComponent(
 							req.url.slice(LOWER_CACHE_ORIGIN.length),
@@ -160,16 +179,16 @@ function persistLoweredEntry(cacheKey: string, loweredCode: string): void {
 		return;
 	}
 	try {
-		void caches
-			.open(LOWER_CACHE_STORE)
-			.then((c) =>
-				c.put(
+		void openPersistentLowerCache()
+			.then((c) => {
+				if (!c) return;
+				return c.put(
 					LOWER_CACHE_ORIGIN + encodeURIComponent(cacheKey),
 					new Response(loweredCode, {
 						headers: { 'content-type': 'text/plain; charset=utf-8' },
 					}),
-				),
-			)
+				);
+			})
 			.catch(() => {
 				/* ignore */
 			});

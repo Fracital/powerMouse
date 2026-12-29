@@ -848,12 +848,16 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 				parentUrl,
 			);
 
-			await new Promise((r) => setTimeout(r, 200));
-			frame.viewport.flush();
-
-			const parentState = JSON.parse(
-				await frame.eval('JSON.stringify(window.__recaptchaResult || null)'),
-			);
+			const deadline = Date.now() + 2500;
+			let parentState = null;
+			while (Date.now() < deadline) {
+				frame.viewport.flush();
+				parentState = JSON.parse(
+					await frame.eval('JSON.stringify(window.__recaptchaResult || null)'),
+				);
+				if (parentState && parentState.stage === 'sibling-linked') break;
+				await new Promise((r) => setTimeout(r, 25));
+			}
 			assert.deepEqual(parentState, {
 				stage: 'sibling-linked',
 				bframeName: 'c-xyz123',
@@ -1737,7 +1741,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			assert.ok(dynRec, 'dyn child viewport should be mounted');
 
 			const anchorContainer = frame.viewport.getNode(anchorRec.nodeId);
-			const anchorRoot = anchorContainer.shadowRoot.firstChild;
+			const anchorRoot = anchorContainer.shadowRoot.firstChild.firstChild;
 			assert.equal(anchorContainer.style.getPropertyValue('width'), '304px');
 			assert.equal(anchorContainer.style.getPropertyValue('height'), '78px');
 			assert.equal(anchorContainer.style.getPropertyValue('border'), '0');
@@ -1755,7 +1759,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			);
 
 			const bframeContainer = frame.viewport.getNode(bframeRec.nodeId);
-			const bframeRoot = bframeContainer.shadowRoot.firstChild;
+			const bframeRoot = bframeContainer.shadowRoot.firstChild.firstChild;
 			assert.equal(
 				bframeContainer.style.getPropertyValue('overflow'),
 				'hidden',
@@ -1763,7 +1767,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			assert.equal(bframeRoot.style.getPropertyValue('overflow'), 'hidden');
 
 			const dynContainer = frame.viewport.getNode(dynRec.nodeId);
-			const dynRoot = dynContainer.shadowRoot.firstChild;
+			const dynRoot = dynContainer.shadowRoot.firstChild.firstChild;
 			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'auto');
 
 			// Dynamically mutate scrolling="no", then remove it, then collapse via height: 0px & visibility: hidden

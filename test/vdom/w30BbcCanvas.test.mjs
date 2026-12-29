@@ -300,7 +300,7 @@ describe('Wave 30: BBC News light-canvas default in ViewportHost', () => {
 			cancelFrame: () => {},
 		});
 		try {
-			const rootEl = env.hostEl.shadowRoot.childNodes[0];
+			const rootEl = env.hostEl.shadowRoot.childNodes[0].childNodes[0];
 			// Simulate dark site (e.g. Twitch/Discord) with no <meta color-scheme>
 			// but an explicit dark body background.
 			host.enqueue([

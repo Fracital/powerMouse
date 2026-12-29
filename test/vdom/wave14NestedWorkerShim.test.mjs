@@ -329,14 +329,18 @@ test('NativeNestedWorkerWrapper injects fetch shim for module workers only when 
 				type: 'text/javascript',
 			});
 
-			// Without fetchFn: module blob is passed through untouched.
+			// Without fetchFn: module blob gets only the MSE-in-worker disable shim (no fetch port).
 			const h1 = mod.installWorkerPlatformApis(target, {
 				url: 'https://eaglercraft.com/',
 				origin: 'https://eaglercraft.com',
 				resolveBlobUrl: (u) => (u === blobUrl ? blob : undefined),
 			});
 			const w1 = new target.Worker(blobUrl, { type: 'module' });
-			assert.equal(createdBlobs.get(createdWorkers[0].url), blob);
+			const noFetchSource = await createdBlobs.get(createdWorkers[0].url).text();
+			assert.ok(noFetchSource.includes('canConstructInDedicatedWorker'));
+			assert.ok(noFetchSource.includes('MediaSourceHandle'));
+			assert.equal(noFetchSource.includes('__stomp_vdom_fetch_port__'), false);
+			assert.ok(noFetchSource.includes('export const ok = true;'));
 			assert.equal(createdWorkers[0].posted.length, 0);
 			w1.terminate();
 			h1.dispose();

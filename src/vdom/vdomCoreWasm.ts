@@ -386,12 +386,12 @@ const SHORT_ASCII_MAX = 48;
 function decodeTokenSlice(buf: Uint8Array, start: number, len: number): string {
 	if (len === 0) return '';
 	if (len <= SHORT_ASCII_MAX) {
-		for (let i = 0; i < len; i++) {
-			if (buf[start + i] > 0x7f) {
-				return textDecoder.decode(buf.subarray(start, start + len));
-			}
+		const end = start + len;
+		let or = 0;
+		for (let i = start; i < end; i++) {
+			or |= buf[i];
 		}
-		if (len <= 16) {
+		if (or < 0x80) {
 			switch (len) {
 				case 1:
 					return String.fromCharCode(buf[start]);
@@ -410,9 +410,63 @@ function decodeTokenSlice(buf: Uint8Array, start: number, len: number): string {
 						buf[start + 2],
 						buf[start + 3],
 					);
-				default:
-					return textDecoder.decode(buf.subarray(start, start + len));
+				case 5:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+						buf[start + 3],
+						buf[start + 4],
+					);
+				case 6:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+						buf[start + 3],
+						buf[start + 4],
+						buf[start + 5],
+					);
+				case 7:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+						buf[start + 3],
+						buf[start + 4],
+						buf[start + 5],
+						buf[start + 6],
+					);
+				case 8:
+					return String.fromCharCode(
+						buf[start],
+						buf[start + 1],
+						buf[start + 2],
+						buf[start + 3],
+						buf[start + 4],
+						buf[start + 5],
+						buf[start + 6],
+						buf[start + 7],
+					);
 			}
+			let out = '';
+			let i = start;
+			for (; i + 7 < end; i += 8) {
+				out += String.fromCharCode(
+					buf[i],
+					buf[i + 1],
+					buf[i + 2],
+					buf[i + 3],
+					buf[i + 4],
+					buf[i + 5],
+					buf[i + 6],
+					buf[i + 7],
+				);
+			}
+			for (; i < end; i++) {
+				out += String.fromCharCode(buf[i]);
+			}
+			return out;
 		}
 	}
 	return textDecoder.decode(buf.subarray(start, start + len));

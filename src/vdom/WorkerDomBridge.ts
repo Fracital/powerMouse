@@ -4908,6 +4908,10 @@ export function installWorkerDomGlobals(
 		set href(v: string) {
 			const raw = String(v);
 			const resolved = parseUrlSafe(raw, currentUrl).href;
+			if (/^javascript:/i.test(resolved)) {
+				options.onNavigate?.(resolved);
+				return;
+			}
 			if (isSameDocumentHashNav(raw, resolved)) {
 				applySameDocumentHashNav(resolved, false);
 				return;
@@ -4996,6 +5000,10 @@ export function installWorkerDomGlobals(
 		assign(url: string) {
 			const raw = String(url);
 			const resolved = parseUrlSafe(raw, getBaseUri()).href;
+			if (/^javascript:/i.test(resolved)) {
+				options.onNavigate?.(resolved);
+				return;
+			}
 			if (isSameDocumentHashNav(raw, resolved)) {
 				applySameDocumentHashNav(resolved, false);
 				return;
@@ -5006,6 +5014,10 @@ export function installWorkerDomGlobals(
 		replace(url: string) {
 			const raw = String(url);
 			const resolved = parseUrlSafe(raw, getBaseUri()).href;
+			if (/^javascript:/i.test(resolved)) {
+				options.onNavigate?.(resolved);
+				return;
+			}
 			if (isSameDocumentHashNav(raw, resolved)) {
 				applySameDocumentHashNav(resolved, true);
 				return;
@@ -5126,14 +5138,6 @@ export function installWorkerDomGlobals(
 					const normalized = await normalizeFetchBody(init.body);
 					bodyPayload = normalized.body;
 					inferredContentType = normalized.contentType;
-				} else if (
-					inputReq &&
-					init?.body === undefined &&
-					inputReq.bodyUsed === true
-				) {
-					throw new TypeError(
-						'Cannot construct a Request with a Request object that has already been used.',
-					);
 				} else if (
 					inputReq &&
 					upperMethod !== 'GET' &&

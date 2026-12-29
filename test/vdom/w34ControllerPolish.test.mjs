@@ -144,7 +144,7 @@ describe('Wave 34 controller/widget-bridge/host polish', async () => {
 			blockStart !== -1,
 			'expected configuredUserAgent derivation before createShadowFrame()',
 		);
-		const snippet = controllerSrc.slice(blockStart, blockStart + 700);
+		const snippet = controllerSrc.slice(blockStart, blockStart + 1200);
 		assert.match(
 			snippet,
 			/options\.hostEnv\?\.userAgent\s*\?\?\s*\(typeof this\.config\.userAgent === 'string' && this\.config\.userAgent/,

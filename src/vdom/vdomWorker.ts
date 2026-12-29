@@ -5294,6 +5294,7 @@ export class VdomWorkerRuntime {
 	private readonly preloadQueue: Array<() => void> = [];
 	private nextShadowSheetId = 0x40000000;
 	private activeRenderGateTimer: ReturnType<typeof setTimeout> | null = null;
+	private pendingBlockingSheetsPromise: Promise<void> | null = null;
 	private lastViewportWidth = 0;
 	private lastViewportHeight = 0;
 	private hasAuthoritativeViewport = false;
@@ -9473,6 +9474,10 @@ export class VdomWorkerRuntime {
 			return;
 		}
 		this.loadGeneration += 1;
+		this.pendingBlockingSheetsPromise = null;
+		// Start Cache API lowerer hydration immediately so it overlaps with HTML
+		// parsing, CSS scoping, and subresource fetches.
+		void hydratePersistentLowerCache();
 		this.lastEmittedTitle = '';
 		this.lastEmittedIcon = null;
 		this.lastEmittedDescription = null;
@@ -10079,10 +10084,15 @@ export class VdomWorkerRuntime {
 					resolve();
 				}, RENDER_GATE_MAX_WAIT_MS);
 			});
-			void Promise.race([
+			const sheetsSettled = Promise.race([
 				Promise.allSettled(blockingSheetPromises).then(() => undefined),
 				gateTimeout,
-			]).then(() => {
+			]);
+			this.pendingBlockingSheetsPromise = sheetsSettled;
+			void sheetsSettled.then(() => {
+				if (this.pendingBlockingSheetsPromise === sheetsSettled) {
+					this.pendingBlockingSheetsPromise = null;
+				}
 				if (this.activeRenderGateTimer !== null) {
 					clearTimeout(this.activeRenderGateTimer);
 					this.activeRenderGateTimer = null;
@@ -10654,11 +10664,15 @@ export class VdomWorkerRuntime {
 		// before executing the queue in document order so a macrotask/MessageChannel
 		// scheduled by an early runtime chunk (e.g. Next.js/Turbopack) cannot
 		// hydrate before later deferred page/manifest chunks have registered.
-		// Overlap compartment lowering with slower network fetches as each chunk lands.
-		await hydratePersistentLowerCache();
+		// Overlap compartment lowering and Cache API hydration with slower
+		// network fetches as each chunk lands.
+		const hydrationPromise = hydratePersistentLowerCache();
 		const codes = await Promise.all(
 			queue.map(async (entry) => {
-				const code = await entry.codePromise;
+				const [code] = await Promise.all([
+					entry.codePromise,
+					hydrationPromise,
+				]);
 				if (
 					code !== '__STOMP_LOAD_ERROR__' &&
 					entry.kind !== 'module' &&
@@ -10742,7 +10756,7 @@ export class VdomWorkerRuntime {
 			}
 		}
 
-		this.fireDocumentReadyEvents(generation);
+		await this.fireDocumentReadyEvents(generation);
 	}
 
 	private recordRealmDebugEvent(event: MembraneDebugEvent): void {
@@ -11247,7 +11261,7 @@ export class VdomWorkerRuntime {
 			return;
 		}
 
-		this.fireDocumentReadyEvents(generation);
+		await this.fireDocumentReadyEvents(generation);
 	}
 
 	private runScriptElement(
@@ -11403,7 +11417,7 @@ export class VdomWorkerRuntime {
 		}
 	}
 
-	private fireDocumentReadyEvents(generation: number): void {
+	private async fireDocumentReadyEvents(generation: number): Promise<void> {
 		if (
 			this.disposed ||
 			generation !== this.loadGeneration ||
@@ -11425,6 +11439,21 @@ export class VdomWorkerRuntime {
 			});
 			this.doc.dispatchEvent(dclEvent);
 			this.windowDispatchEvent?.(dclEvent);
+		}
+
+		// Wait for pending stylesheet subresources (bounded by RENDER_GATE_MAX_WAIT_MS)
+		// before firing window.onload and LOAD_STATE { loading: false }.
+		const pendingSheets = this.pendingBlockingSheetsPromise;
+		if (pendingSheets) {
+			await pendingSheets;
+			if (
+				this.disposed ||
+				generation !== this.loadGeneration ||
+				!this.doc ||
+				this.doc.isDisposed
+			) {
+				return;
+			}
 		}
 
 		docRec.readyState = 'complete';
@@ -13543,6 +13572,10 @@ export class VdomWorkerRuntime {
 
 	private teardownSession(): void {
 		this.loadGeneration += 1;
+		this.pendingBlockingSheetsPromise = null;
+		// Start Cache API lowerer hydration immediately so it overlaps with HTML
+		// parsing, CSS scoping, and subresource fetches.
+		void hydratePersistentLowerCache();
 		if (this.activeRenderGateTimer !== null) {
 			clearTimeout(this.activeRenderGateTimer);
 			this.activeRenderGateTimer = null;
