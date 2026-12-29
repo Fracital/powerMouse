@@ -453,19 +453,21 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					// not an element
 					return;
 				}
-				const rel = (
-					(Reflect.apply(read, target, ['rel']) as string | null) ?? ''
-				)
-					.toLowerCase()
-					.split(/[\t\n\f\r ]+/);
 				// a link given the page's metadata already: the browser's own
 				// refusal (a page's own URL may end in the fragment too)
 				if (
 					!href ||
 					givenIntegrity.has(target!) ||
-					!rel.includes('stylesheet') ||
 					!href.includes(INTEGRITY_MARK) ||
 					href.includes(INTEGRITY_MARK + NO_INTEGRITY)
+				)
+					return;
+				const relRaw = (
+					(Reflect.apply(read, target, ['rel']) as string | null) ?? ''
+				).toLowerCase();
+				if (
+					relRaw !== 'stylesheet' &&
+					!relRaw.split(/[\t\n\f\r ]+/).includes('stylesheet')
 				)
 					return;
 				const metadata =

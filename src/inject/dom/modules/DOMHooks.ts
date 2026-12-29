@@ -1388,8 +1388,14 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					// the text of the lines
 					const text = args[0] === null ? '' : String(args[0]);
 					if (text === '') return;
+					if (!text.includes('\n') && !text.includes('\r')) {
+						that.append(new TextNode(text));
+						return;
+					}
+					const lines = text.split(/\r\n|\r|\n/);
 					const nodes: Node[] = [];
-					for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
+					for (let index = 0; index < lines.length; index++) {
+						const line = lines[index];
 						if (index) nodes.push(realm.document.createElement('br'));
 						if (line !== '') nodes.push(new TextNode(line));
 					}
