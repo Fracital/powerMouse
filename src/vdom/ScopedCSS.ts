@@ -1005,7 +1005,9 @@ function stripAsciiControlAndSpace(input: string): string {
 }
 
 function isUnsafeCssUrl(rawUrl: string): boolean {
+	if (rawUrl.indexOf(':') < 0 && rawUrl.indexOf('\\') < 0) return false;
 	const decoded = decodeCssEscapes(rawUrl, true);
+	if (decoded.indexOf(':') < 0) return false;
 	const compact = stripAsciiControlAndSpace(decoded).toLowerCase();
 	if (!compact) return false;
 	if (
@@ -1049,14 +1051,38 @@ function matchImageSetOpen(input: string, i: number): number {
 	if (
 		(c | 32) === 105 &&
 		i + 10 <= len &&
-		input.slice(i, i + 10).toLowerCase() === 'image-set('
+		(input.charCodeAt(i + 1) | 32) === 109 &&
+		(input.charCodeAt(i + 2) | 32) === 97 &&
+		(input.charCodeAt(i + 3) | 32) === 103 &&
+		(input.charCodeAt(i + 4) | 32) === 101 &&
+		input.charCodeAt(i + 5) === 45 &&
+		(input.charCodeAt(i + 6) | 32) === 115 &&
+		(input.charCodeAt(i + 7) | 32) === 101 &&
+		(input.charCodeAt(i + 8) | 32) === 116 &&
+		input.charCodeAt(i + 9) === 40
 	) {
 		return i + 10;
 	}
 	if (
 		c === 45 &&
 		i + 18 <= len &&
-		input.slice(i, i + 18).toLowerCase() === '-webkit-image-set('
+		(input.charCodeAt(i + 1) | 32) === 119 &&
+		(input.charCodeAt(i + 2) | 32) === 101 &&
+		(input.charCodeAt(i + 3) | 32) === 98 &&
+		(input.charCodeAt(i + 4) | 32) === 107 &&
+		(input.charCodeAt(i + 5) | 32) === 105 &&
+		(input.charCodeAt(i + 6) | 32) === 116 &&
+		input.charCodeAt(i + 7) === 45 &&
+		(input.charCodeAt(i + 8) | 32) === 105 &&
+		(input.charCodeAt(i + 9) | 32) === 109 &&
+		(input.charCodeAt(i + 10) | 32) === 97 &&
+		(input.charCodeAt(i + 11) | 32) === 103 &&
+		(input.charCodeAt(i + 12) | 32) === 101 &&
+		input.charCodeAt(i + 13) === 45 &&
+		(input.charCodeAt(i + 14) | 32) === 115 &&
+		(input.charCodeAt(i + 15) | 32) === 101 &&
+		(input.charCodeAt(i + 16) | 32) === 116 &&
+		input.charCodeAt(i + 17) === 40
 	) {
 		return i + 18;
 	}
@@ -3916,6 +3942,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 }
 
 function splitTopLevelByComma(input: string): string[] {
+	if (input.indexOf(',') < 0) return [input];
 	const out: string[] = [];
 	let depth = 0;
 	let quote = 0;
