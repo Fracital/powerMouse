@@ -1370,6 +1370,19 @@ pub fn classify_root_selectors<'a>(
             root_selectors: Vec::new(),
         };
     }
+    if !scoped_selector.as_bytes().contains(&b',') {
+        let sel = trim_css(scoped_selector);
+        if !sel.is_empty() && is_root_subject_selector(sel, html_class_token) {
+            return RootSelectorClassification {
+                all_root: true,
+                root_selectors: vec![sel],
+            };
+        }
+        return RootSelectorClassification {
+            all_root: false,
+            root_selectors: Vec::new(),
+        };
+    }
     let parts = split_top_level_by_comma(scoped_selector);
     let mut root_selectors = Vec::new();
     for &part in &parts {
@@ -2170,6 +2183,7 @@ pub fn rewrite_font_family_value<'a>(
     let mut changed = false;
     let mut out = String::new();
     let mut key_buf = String::new();
+    let mut stack_buf = [0u8; 64];
     for (idx, part) in parts.iter().enumerate() {
         let trimmed = trim_css(part);
         let is_var = trimmed.len() >= 4 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"var(");
@@ -2177,10 +2191,19 @@ pub fn rewrite_font_family_value<'a>(
             None
         } else {
             let raw = unquote_font_family(trimmed);
-            key_buf.clear();
-            key_buf.push_str(raw);
-            key_buf.make_ascii_lowercase();
-            font_map.get(key_buf.as_str())
+            let rb = raw.as_bytes();
+            if rb.len() <= stack_buf.len() && rb.is_ascii() {
+                for (dst, &src) in stack_buf[..rb.len()].iter_mut().zip(rb) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                let key = std::str::from_utf8(&stack_buf[..rb.len()]).unwrap();
+                font_map.get(key)
+            } else {
+                key_buf.clear();
+                key_buf.push_str(raw);
+                key_buf.make_ascii_lowercase();
+                font_map.get(key_buf.as_str())
+            }
         };
         if let Some(m) = mapped {
             if !changed {
@@ -2208,20 +2231,25 @@ pub fn rewrite_font_family_value<'a>(
     }
 }
 
-fn is_font_size_keyword(lower: &str) -> bool {
-    matches!(
-        lower,
-        "xx-small"
-            | "x-small"
-            | "small"
-            | "medium"
-            | "large"
-            | "x-large"
-            | "xx-large"
-            | "xxx-large"
-            | "smaller"
-            | "larger"
-    )
+#[inline]
+fn starts_with_ascii_ignore_case(s: &str, prefix_lower: &[u8]) -> bool {
+    let b = s.as_bytes();
+    b.len() >= prefix_lower.len() && match_ascii_lower_at(b, 0, prefix_lower)
+}
+
+fn is_font_size_keyword(tok: &str) -> bool {
+    match tok.len() {
+        5 => tok.eq_ignore_ascii_case("small") || tok.eq_ignore_ascii_case("large"),
+        6 => tok.eq_ignore_ascii_case("medium") || tok.eq_ignore_ascii_case("larger"),
+        7 => {
+            tok.eq_ignore_ascii_case("x-small")
+                || tok.eq_ignore_ascii_case("x-large")
+                || tok.eq_ignore_ascii_case("smaller")
+        }
+        8 => tok.eq_ignore_ascii_case("xx-small") || tok.eq_ignore_ascii_case("xx-large"),
+        9 => tok.eq_ignore_ascii_case("xxx-large"),
+        _ => false,
+    }
 }
 
 pub fn rewrite_font_shorthand_value<'a>(
@@ -2281,16 +2309,27 @@ pub fn rewrite_font_shorthand_value<'a>(
         }
         let token = &value[start..i];
         let tb = token.as_bytes();
-        let lower = token.to_ascii_lowercase();
-        let is_size = !tb.is_empty()
+        // A bare unitless number (e.g. `400`, `700`) is `font-weight`, not `font-size`.
+        let has_numeric_size = if !tb.is_empty()
             && (tb[0].is_ascii_digit()
-                || (tb[0] == b'.' && tb.len() > 1 && tb[1].is_ascii_digit())
-                || is_font_size_keyword(&lower)
-                || lower.starts_with("calc(")
-                || lower.starts_with("clamp(")
-                || lower.starts_with("min(")
-                || lower.starts_with("max(")
-                || lower.starts_with("var("));
+                || (tb[0] == b'.' && tb.len() > 1 && tb[1].is_ascii_digit()))
+        {
+            let mut k = 0;
+            while k < tb.len() && (tb[k].is_ascii_digit() || tb[k] == b'.') {
+                k += 1;
+            }
+            k < tb.len() && (tb[k].is_ascii_alphabetic() || tb[k] == b'%')
+        } else {
+            false
+        };
+        let is_size = !tb.is_empty()
+            && (has_numeric_size
+                || is_font_size_keyword(token)
+                || starts_with_ascii_ignore_case(token, b"calc(")
+                || starts_with_ascii_ignore_case(token, b"clamp(")
+                || starts_with_ascii_ignore_case(token, b"min(")
+                || starts_with_ascii_ignore_case(token, b"max(")
+                || starts_with_ascii_ignore_case(token, b"var("));
         if is_size {
             let mut after = i;
             while after < len && is_css_space(bytes[after]) {
@@ -2333,6 +2372,8 @@ pub fn rewrite_font_shorthand_value<'a>(
     if family_part.is_empty() {
         return Cow::Borrowed(value);
     }
-    let rewritten = rewrite_font_family_value(family_part, font_map);
-    Cow::Owned(format!("{} {}", prefix, rewritten))
+    match rewrite_font_family_value(family_part, font_map) {
+        Cow::Borrowed(_) => Cow::Borrowed(value),
+        Cow::Owned(rewritten) => Cow::Owned(format!("{} {}", prefix, rewritten)),
+    }
 }

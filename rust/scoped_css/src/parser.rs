@@ -555,6 +555,10 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
                 j += 1;
                 continue;
             }
+            if c > b'{' {
+                j += 1;
+                continue;
+            }
             if c == b'\\' && j + 1 < len {
                 j += 2;
                 continue;

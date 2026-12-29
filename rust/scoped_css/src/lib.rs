@@ -746,5 +746,49 @@ mod tests {
         assert!(out.css.contains(".badfont2 { background: url(\"data:,\"); }"));
         assert!(scanner::is_unsafe_css_url("data:font/abc\u{00e9};base64,AAAA"));
         assert!(scanner::is_unsafe_css_url("data:font/x-custom-very-long-font-subtype-name-12345"));
+        // Regression checks for #76: valid UTF-8 SVG data URIs and >40B font URIs with non-ASCII after `;`
+        assert!(!scanner::is_unsafe_css_url(
+            "data:image/svg+xml;utf8,<svg><text>caf\u{00e9}</text></svg>"
+        ));
+        assert!(!scanner::is_unsafe_css_url("data:image/svg+xml,\u{00e9}"));
+        assert!(!scanner::is_unsafe_css_url(
+            "data:font/x-custom-very-long-font-subtype-name-12345;base64,AAAA#\u{00e9}"
+        ));
+        assert!(scanner::is_unsafe_css_url(
+            "data:font/x-custom-very-long-font-subtype-name-12345\u{00e9};base64,AAAA"
+        ));
+        assert!(scanner::is_unsafe_css_url("data:text/html,\u{00e9}"));
+    }
+
+    #[test]
+    fn streaming_font_and_animation_rewrites_with_quoted_commas() {
+        let mut fonts = HashMap::new();
+        fonts.insert("inter".to_string(), "vdom-vp1-Inter".to_string());
+        assert_eq!(
+            rewrite::rewrite_font_family_value("\"a,b\", \"Inter\", sans-serif", &fonts),
+            "\"a,b\", \"vdom-vp1-Inter\", sans-serif"
+        );
+        assert!(matches!(
+            rewrite::rewrite_font_family_value("Arial, sans-serif", &fonts),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            rewrite::rewrite_font_shorthand_value("400 14px/1.5 Arial, sans-serif", &fonts),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            rewrite::rewrite_font_shorthand_value("400 14px/1.5 \"Inter\", sans-serif", &fonts),
+            "400 14px/1.5 \"vdom-vp1-Inter\", sans-serif"
+        );
+        let mut kf = HashMap::new();
+        kf.insert("spin".to_string(), "vdom-vp1-spin".to_string());
+        assert_eq!(
+            rewrite::rewrite_animation_value("fade 1s ease, spin 2s linear infinite", &kf),
+            "fade 1s ease, vdom-vp1-spin 2s linear infinite"
+        );
+        assert!(matches!(
+            rewrite::rewrite_animation_value("none", &kf),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

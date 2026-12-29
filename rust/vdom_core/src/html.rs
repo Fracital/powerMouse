@@ -183,7 +183,7 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 	while let Some(lt) = find_byte(bytes, i, b'<') {
 		i = lt;
 
-		// Comment: <!-- ... -->
+		// Comment: <!-- ... --> (including HTML5 abrupt closing <!--> and <!--->)
 		if i + 4 <= n
 			&& bytes[i + 1] == b'!'
 			&& bytes[i + 2] == b'-'
@@ -191,7 +191,22 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 		{
 			flush_text(out, &mut token_count, text_start, i);
 			let content_start = i + 4;
-			if let Some(rel) = find_subslice(&bytes[content_start..], b"-->") {
+			if content_start < n && bytes[content_start] == b'>' {
+				out.reserve(5);
+				out.push(TOK_COMMENT);
+				push_u32(out, 0);
+				token_count = token_count.saturating_add(1);
+				i = content_start + 1;
+			} else if content_start + 1 < n
+				&& bytes[content_start] == b'-'
+				&& bytes[content_start + 1] == b'>'
+			{
+				out.reserve(5);
+				out.push(TOK_COMMENT);
+				push_u32(out, 0);
+				token_count = token_count.saturating_add(1);
+				i = content_start + 2;
+			} else if let Some(rel) = find_subslice(&bytes[content_start..], b"-->") {
 				let content_end = content_start + rel;
 				out.reserve(5 + (content_end - content_start));
 				out.push(TOK_COMMENT);

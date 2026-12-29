@@ -208,6 +208,38 @@ mod tests {
 		let clen = read_u32(&buf, 5) as usize;
 		assert_eq!(&buf[9..9 + clen], b"a-");
 		assert!(buf.ends_with(b"<span a=\"1"));
+
+		// HTML5 abrupt-closing empty comments must not swallow the rest of the document.
+		let abrupt = "<!--><p>ok</p><!---><span>after</span>";
+		let abuf = html::tokenize_html(abrupt);
+		assert_eq!(read_u32(&abuf, 0), 8);
+		assert_eq!(abuf[4], html::TOK_COMMENT);
+		assert_eq!(read_u32(&abuf, 5), 0);
+	}
+
+	#[test]
+	fn lz4_malformed_and_truncated_inputs() {
+		// Truncated literal length continuation
+		assert!(lz4::decompress_block(&[0xf0], 64).is_none());
+		assert!(lz4::decompress_block(&[0xf0, 0xff], 64).is_none());
+		// Truncated literal payload
+		assert!(lz4::decompress_block(&[0x50, b'a', b'b'], 64).is_none());
+		// Truncated 1-byte offset
+		assert!(lz4::decompress_block(&[0x10, b'a', 0x01], 64).is_none());
+		// Offset 0 and offset > output length
+		assert!(lz4::decompress_block(&[0x10, b'a', 0x00, 0x00], 64).is_none());
+		assert!(lz4::decompress_block(&[0x10, b'a', 0x02, 0x00], 64).is_none());
+		// Truncated match length continuation
+		assert!(lz4::decompress_block(&[0x1f, b'a', 0x01, 0x00], 64).is_none());
+		assert!(lz4::decompress_block(&[0x1f, b'a', 0x01, 0x00, 0xff], 64).is_none());
+		// Valid overlapping short-offset match (offset = 2, match_len = 9)
+		assert_eq!(
+			lz4::decompress_block(&[0x25, b'a', b'b', 0x02, 0x00], 64).unwrap(),
+			b"abababababa"
+		);
+		// Empty literal block
+		assert_eq!(lz4::decompress_block(&[0x00], 0).unwrap(), b"");
+		assert_eq!(lz4::decompress_block(&[], 0).unwrap(), b"");
 	}
 
 	#[test]

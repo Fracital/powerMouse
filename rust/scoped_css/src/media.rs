@@ -226,9 +226,20 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
                 let fn_name = &self.src[fn_start..self.pos];
                 if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
                     self.pos += 1;
-                    let mut args = Vec::new();
+                    let mut args_stack = [0.0f64; 4];
+                    let mut args_len = 0usize;
+                    let mut args_heap: Vec<f64> = Vec::new();
                     loop {
-                        args.push(self.parse_add_sub()?);
+                        let v = self.parse_add_sub()?;
+                        if args_heap.is_empty() && args_len < args_stack.len() {
+                            args_stack[args_len] = v;
+                            args_len += 1;
+                        } else {
+                            if args_heap.is_empty() {
+                                args_heap.extend_from_slice(&args_stack[..args_len]);
+                            }
+                            args_heap.push(v);
+                        }
                         self.skip_ws();
                         if self.pos >= self.bytes.len() {
                             return None;
@@ -243,13 +254,18 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
                         }
                         return None;
                     }
+                    let args: &[f64] = if args_heap.is_empty() {
+                        &args_stack[..args_len]
+                    } else {
+                        &args_heap
+                    };
                     let val = match fn_name {
                         "calc" if args.len() == 1 => args[0],
                         "min" if !args.is_empty() => {
-                            args.into_iter().fold(f64::INFINITY, f64::min)
+                            args.iter().copied().fold(f64::INFINITY, f64::min)
                         }
                         "max" if !args.is_empty() => {
-                            args.into_iter().fold(f64::NEG_INFINITY, f64::max)
+                            args.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                         }
                         "clamp" if args.len() == 3 => args[1].min(args[2]).max(args[0]),
                         _ => return None,
@@ -647,30 +663,34 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
         return Some(true);
     }
 
-    let or_branches = split_top_level_by_keyword(trimmed, "or");
-    if or_branches.len() > 1 {
-        let mut saw_unknown = false;
-        for b in &or_branches {
-            match evaluate_media_condition(b, env) {
-                Some(true) => return Some(true),
-                None => saw_unknown = true,
-                Some(false) => {}
+    if trimmed.contains("or") {
+        let or_branches = split_top_level_by_keyword(trimmed, "or");
+        if or_branches.len() > 1 {
+            let mut saw_unknown = false;
+            for b in &or_branches {
+                match evaluate_media_condition(b, env) {
+                    Some(true) => return Some(true),
+                    None => saw_unknown = true,
+                    Some(false) => {}
+                }
             }
+            return if saw_unknown { None } else { Some(false) };
         }
-        return if saw_unknown { None } else { Some(false) };
     }
 
-    let and_terms = split_top_level_by_keyword(trimmed, "and");
-    if and_terms.len() > 1 {
-        let mut saw_unknown = false;
-        for t in &and_terms {
-            match evaluate_media_condition(t, env) {
-                Some(false) => return Some(false),
-                None => saw_unknown = true,
-                Some(true) => {}
+    if trimmed.contains("and") {
+        let and_terms = split_top_level_by_keyword(trimmed, "and");
+        if and_terms.len() > 1 {
+            let mut saw_unknown = false;
+            for t in &and_terms {
+                match evaluate_media_condition(t, env) {
+                    Some(false) => return Some(false),
+                    None => saw_unknown = true,
+                    Some(true) => {}
+                }
             }
+            return if saw_unknown { None } else { Some(true) };
         }
-        return if saw_unknown { None } else { Some(true) };
     }
 
     if let Some(rest) = strip_leading_keyword(trimmed, "not", true) {
@@ -728,9 +748,18 @@ fn evaluate_single_media(query: &str, env: &MediaEnv) -> bool {
 
 pub fn evaluate_media_query(query: &str, env: &MediaEnv) -> bool {
     let stripped = strip_comments(query);
-    let normalized = trim_css(&stripped).to_ascii_lowercase();
+    let trimmed = trim_css(&stripped);
+    let normalized: std::borrow::Cow<'_, str> =
+        if trimmed.as_bytes().iter().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(trimmed.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        };
     if normalized.is_empty() || normalized == "all" {
         return true;
+    }
+    if !normalized.as_bytes().contains(&b',') {
+        return evaluate_single_media(&normalized, env);
     }
     for part in split_top_level_by_comma(&normalized) {
         let trimmed = trim_css(part);
