@@ -988,24 +988,37 @@ export class HttpCache {
 			: undefined;
 		let { from, to } = part;
 		let body = bytes;
-		if (stored && sameVersion(stored.headers, response.headers)) {
-			const was = contentRange(
-				stored.headers.has(PART) ? `bytes ${stored.headers.get(PART)}` : null,
-			);
-			if (!was) {
-				// the whole is kept already
+		if (stored) {
+			if (sameVersion(stored.headers, response.headers)) {
+				const was = contentRange(
+					stored.headers.has(PART) ? `bytes ${stored.headers.get(PART)}` : null,
+				);
+				if (!was) {
+					// the whole is kept already
+					await stored.body?.cancel().catch(() => {});
+					return;
+				}
+				if (
+					was.size === part.size &&
+					was.from <= to + 1 &&
+					from <= was.to + 1 &&
+					bytes.byteLength === to - from + 1
+				) {
+					const old = new Uint8Array(await stored.arrayBuffer());
+					if (old.byteLength === was.to - was.from + 1) {
+						const first = Math.min(from, was.from);
+						const last = Math.max(to, was.to);
+						body = new Uint8Array(last - first + 1);
+						body.set(old, was.from - first);
+						body.set(bytes, from - first);
+						from = first;
+						to = last;
+					}
+				} else {
+					await stored.body?.cancel().catch(() => {});
+				}
+			} else {
 				await stored.body?.cancel().catch(() => {});
-				return;
-			}
-			if (was.size === part.size && was.from <= to + 1 && from <= was.to + 1) {
-				const old = new Uint8Array(await stored.arrayBuffer());
-				const first = Math.min(from, was.from);
-				const last = Math.max(to, was.to);
-				body = new Uint8Array(last - first + 1);
-				body.set(old, was.from - first);
-				body.set(bytes, from - first);
-				from = first;
-				to = last;
 			}
 		}
 		const headers = new Headers(fieldList(response.headers));
@@ -1026,26 +1039,34 @@ export class HttpCache {
 		notModified: Headers,
 		requestHeaders: Headers,
 	): Promise<Response> {
+		await this.settled(url);
 		const cache = await this.open();
 		if (!cache) return hit.response;
 		const stored = await cache.match(url).catch(() => undefined);
 		if (!stored) return hit.response;
+		void hit.response.body?.cancel().catch(ignore);
 		const headers = new Headers(fieldList(stored.headers));
 		if (headers.has(VARY_ALL)) headers.set('vary', headers.get(VARY_ALL)!);
 		headers.delete(VARY_ALL);
 		// (confirmed now: its age is the 304's, none when it says none)
 		headers.delete('age');
-		for (const [name, value] of notModified)
+		for (const [name, value] of notModified) {
+			const lower = name.toLowerCase();
 			if (
-				![
-					'content-length',
-					'content-type',
-					'transfer-encoding',
-					'content-security-policy',
-					'content-security-policy-report-only',
-				].includes(name)
-			)
-				headers.set(name, value);
+				lower === 'content-length' ||
+				lower === 'content-type' ||
+				lower === 'content-range' ||
+				lower === 'transfer-encoding' ||
+				lower === 'set-cookie' ||
+				lower === 'content-security-policy' ||
+				lower === 'content-security-policy-report-only' ||
+				OWN.includes(lower)
+			) {
+				continue;
+			}
+			headers.set(name, value);
+		}
+		headers.delete('set-cookie');
 		const at = Date.now();
 		headers.set(STORED_AT, String(at));
 		if (headers.has('vary'))
