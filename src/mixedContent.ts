@@ -36,8 +36,10 @@ const UIR_DIRECTIVE_RE = /(?:^|[,;])\s*upgrade-insecure-requests(?:\s|[,;]|$)/i;
 const UIR_QUICK_RE = /upgrade-insecure-requests/i;
 const BODY_TAG_RE = /<body[\s>]/i;
 const META_TAG_RE = /<meta\b[^>]*>/gi;
-const CSP_EQUIV_RE = /http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
-const CONTENT_ATTR_RE = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const CSP_EQUIV_RE =
+	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
+const CONTENT_ATTR_RE =
+	/(?:^|[\s"'/])content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
 
 /**
  * Chrome's potentially trustworthy URLs: https and wss, and the loopback
