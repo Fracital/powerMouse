@@ -554,7 +554,17 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		if (!raw) return [];
 		const trimmed = raw.trim();
 		if (!trimmed) return [];
-		return trimmed.split(/\s+/);
+		const parts = trimmed.split(/\s+/);
+		if (parts.length <= 1) return parts;
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const part of parts) {
+			if (!seen.has(part)) {
+				seen.add(part);
+				out.push(part);
+			}
+		}
+		return out;
 	}
 
 	private setTokens(tokens: string[]): void {
@@ -621,31 +631,40 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	toggle(token: string, force?: boolean): boolean {
-		const has = this.contains(token);
+		const tok = String(token);
+		if (!tok || /\s/.test(tok)) {
+			throw new DOMException(
+				`Invalid token '${tok}' for ${this.attributeName}`,
+				'InvalidCharacterError',
+			);
+		}
+		const has = this.contains(tok);
 		if (force === true) {
-			if (!has) this.add(token);
+			if (!has) this.add(tok);
 			return true;
 		}
 		if (force === false) {
-			if (has) this.remove(token);
+			if (has) this.remove(tok);
 			return false;
 		}
 		if (has) {
-			this.remove(token);
+			this.remove(tok);
 			return false;
 		}
-		this.add(token);
+		this.add(tok);
 		return true;
 	}
 
 	replace(oldToken: string, newToken: string): boolean {
-		if (!oldToken || /\s/.test(oldToken) || !newToken || /\s/.test(newToken)) {
+		const oldTok = String(oldToken);
+		const newTok = String(newToken);
+		if (!oldTok || /\s/.test(oldTok) || !newTok || /\s/.test(newTok)) {
 			throw new DOMException('Invalid token', 'InvalidCharacterError');
 		}
 		const current = this.getTokens();
-		const idx = current.indexOf(oldToken);
+		const idx = current.indexOf(oldTok);
 		if (idx < 0) return false;
-		current[idx] = newToken;
+		current[idx] = newTok;
 		this.setTokens(Array.from(new Set(current)));
 		return true;
 	}

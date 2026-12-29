@@ -980,3 +980,27 @@ describe('Wave 7 errorListeners once/signal and scheduler.postTask negative dela
 		);
 	});
 });
+
+describe('Wave 8 VirtualAttributeTokenList ordered-set and validation parity', () => {
+	test('relList deduplicates tokens and toggle validates empty/whitespace tokens even when force=false', () => {
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const link = mod.createHtmlElementForTag(doc, 'link');
+		link.setAttribute('rel', 'preload  stylesheet preload');
+		assert.equal(link.relList.length, 2);
+		assert.equal(link.relList.item(0), 'preload');
+		assert.equal(link.relList.item(1), 'stylesheet');
+		assert.equal(link.relList.item(2), null);
+		assert.deepEqual([...link.relList], ['preload', 'stylesheet']);
+
+		assert.throws(
+			() => link.relList.toggle('', false),
+			(err) => err && err.name === 'InvalidCharacterError',
+		);
+		assert.throws(
+			() => link.relList.toggle('a b', false),
+			(err) => err && err.name === 'InvalidCharacterError',
+		);
+		assert.equal(link.relList.replace('preload', 'preconnect'), true);
+		assert.deepEqual([...link.relList], ['preconnect', 'stylesheet']);
+	});
+});
