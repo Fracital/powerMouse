@@ -3781,7 +3781,12 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 			);
 		}
 		this._quotaExceededMessage = null;
-		if (start < 0 || end <= start || !Number.isFinite(start)) {
+		if (
+			start < 0 ||
+			Number.isNaN(end) ||
+			end <= start ||
+			!Number.isFinite(start)
+		) {
 			throw new TypeError('Invalid remove range.');
 		}
 		if (this._bridge) {
@@ -3801,7 +3806,16 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 		this._emit('updatestart');
 		queueMicrotask(() => {
 			if (!this._updating) return;
-			this._ranges = this._ranges.filter(([s, e]) => e <= start || s >= end);
+			const next: Array<[number, number]> = [];
+			for (const [s, e] of this._ranges) {
+				if (e <= start || s >= end) {
+					next.push([s, e]);
+				} else {
+					if (s < start) next.push([s, start]);
+					if (e > end) next.push([end, e]);
+				}
+			}
+			this._ranges = next;
 			this._updating = false;
 			this._emit('update');
 			this._emit('updateend');
@@ -4460,11 +4474,14 @@ function ensureMediaProtoHooksInstalled(): void {
 		const state = syncedMediaStateByEl.get(el);
 		if (state) {
 			state.currentTime = 0;
+			state.duration = Number.NaN;
 			state.ended = false;
 			state.readyState = 0;
 			state.buffered = [];
 			state.played = [];
 			state.seekable = [];
+			state.videoWidth = 0;
+			state.videoHeight = 0;
 			state.error = null;
 		}
 		if (ms) {
@@ -4492,14 +4509,24 @@ function ensureMediaProtoHooksInstalled(): void {
 		},
 		set(this: VirtualHTMLMediaElement, value: unknown): void {
 			mediaSrcObjectByEl.set(this, value ?? null);
+			if (value instanceof VirtualMediaSource) {
+				mediaSrcMediaSourceByEl.set(this, value);
+			} else {
+				mediaSrcMediaSourceByEl.delete(this);
+			}
 			const session = getMediaSessionForEl(this);
 			if (!session || this.nodeId <= 0) return;
 			const state = syncedMediaStateByEl.get(this);
 			if (state) {
 				state.currentTime = 0;
+				state.duration = Number.NaN;
 				state.ended = false;
 				state.readyState = 0;
 				state.buffered = [];
+				state.played = [];
+				state.seekable = [];
+				state.videoWidth = 0;
+				state.videoHeight = 0;
 				state.error = null;
 			}
 			if (value instanceof VirtualMediaSource) {
@@ -4596,7 +4623,13 @@ function ensureMediaProtoHooksInstalled(): void {
 			state.paused = true;
 			state.ended = false;
 			state.currentTime = 0;
+			state.duration = Number.NaN;
 			state.readyState = 0;
+			state.buffered = [];
+			state.played = [];
+			state.seekable = [];
+			state.videoWidth = 0;
+			state.videoHeight = 0;
 			state.error = null;
 			session.bridge.sendMediaCommand({
 				type: 'media_load',
@@ -5011,6 +5044,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 	private _origin: string;
 	private _fetchFn: typeof fetch | undefined;
 	private _onCloseCallback?: (instance: VirtualEventSource) => void;
+	private _closeNotified = false;
 
 	constructor(
 		url: string | URL,
@@ -5040,6 +5074,12 @@ export class VirtualEventSource extends VirtualEventTarget {
 		return this._readyState;
 	}
 
+	private _notifyCloseOnce(): void {
+		if (this._closeNotified) return;
+		this._closeNotified = true;
+		this._onCloseCallback?.(this);
+	}
+
 	close(): void {
 		if (this._readyState === 2) return;
 		this._readyState = 2;
@@ -5047,7 +5087,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 			this._abortController.abort();
 			this._abortController = null;
 		}
-		this._onCloseCallback?.(this);
+		this._notifyCloseOnce();
 	}
 
 	private _isClosed(): boolean {
@@ -5169,7 +5209,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 				this._fireError();
 			}
 		} finally {
-			this._onCloseCallback?.(this);
+			this._notifyCloseOnce();
 		}
 	}
 }

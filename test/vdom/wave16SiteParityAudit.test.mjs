@@ -31,6 +31,18 @@ before(async () => {
 					VirtualSVGPathElement,
 					VirtualWebGL2RenderingContext,
 				} from './src/vdom/mdnWebGlSvg.ts';
+				export {
+					collectFormEntries,
+					createHtmlElementForTag,
+					VirtualHTMLMediaElement,
+				} from './src/vdom/mdnHtmlElements.ts';
+				export {
+					installWorkerGraphicsMediaApis,
+					reemitMediaHostState,
+					VirtualEventSource,
+					VirtualMediaSource,
+					VirtualSourceBuffer,
+				} from './src/vdom/WorkerGraphicsMediaApis.ts';
 				export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
 			`,
 			resolveDir: repoRoot,
@@ -420,5 +432,203 @@ describe('mdnWebGlSvg WebGL2 validation and SVG compact arc flags', () => {
 		// Semicircle radius 10 has length ~31.42 plus 5-unit line => ~36.42.
 		const len = path.getTotalLength();
 		assert.ok(len > 33 && len < 40, `unexpected path length ${len}`);
+	});
+});
+
+describe('mdnHtmlElements form submitter/multiple-file and media load fixes', () => {
+	test('button with empty/invalid type acts as submit button and multiple file input emits all files', () => {
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const html = doc.createElement('html');
+		const body = doc.createElement('body');
+		html.appendChild(body);
+		doc.appendChild(html);
+		const form = mod.createHtmlElementForTag(doc, 'form');
+		const emptyBtn = mod.createHtmlElementForTag(doc, 'button');
+		emptyBtn.setAttribute('type', '');
+		emptyBtn.setAttribute('name', 'go');
+		emptyBtn.setAttribute('value', 'empty');
+		const invalidBtn = mod.createHtmlElementForTag(doc, 'button');
+		invalidBtn.setAttribute('type', 'mystery');
+		invalidBtn.setAttribute('name', 'go2');
+		invalidBtn.setAttribute('value', 'invalid');
+		const fileInput = mod.createHtmlElementForTag(doc, 'input');
+		fileInput.setAttribute('type', 'file');
+		fileInput.setAttribute('name', 'upload');
+		fileInput.setAttribute('multiple', '');
+		fileInput.files = [{ name: 'a.txt' }, { name: 'b.txt' }];
+		const textInput = mod.createHtmlElementForTag(doc, 'input');
+		textInput.setAttribute('type', 'text');
+		textInput.setAttribute('name', 'q');
+		textInput.value = 'hi';
+
+		form.appendChild(textInput);
+		form.appendChild(fileInput);
+		form.appendChild(emptyBtn);
+		form.appendChild(invalidBtn);
+		doc.body.appendChild(form);
+
+		const entries1 = mod.collectFormEntries(form, emptyBtn);
+		assert.deepEqual(entries1, [
+			['q', 'hi'],
+			['upload', 'a.txt'],
+			['upload', 'b.txt'],
+			['go', 'empty'],
+		]);
+		const entries2 = mod.collectFormEntries(form, invalidBtn);
+		assert.deepEqual(entries2, [
+			['q', 'hi'],
+			['upload', 'a.txt'],
+			['upload', 'b.txt'],
+			['go2', 'invalid'],
+		]);
+
+		let submittedWith = null;
+		form.addEventListener('submit', (ev) => {
+			submittedWith = ev.submitter;
+			ev.preventDefault();
+		});
+		form.requestSubmit(invalidBtn);
+		assert.equal(submittedWith, invalidBtn);
+
+		submittedWith = null;
+		const enterEv = new Event('keydown', { bubbles: true, cancelable: true });
+		Object.defineProperty(enterEv, 'key', { value: 'Enter' });
+		textInput.dispatchEvent(enterEv);
+		assert.equal(submittedWith, emptyBtn);
+	});
+});
+
+describe('WorkerGraphicsMediaApis MSE remove, media load/srcObject, and EventSource close', () => {
+	test('VirtualSourceBuffer.remove rejects NaN end and trims/splits overlapping ranges', async () => {
+		const sb = new mod.VirtualSourceBuffer('video/mp4; codecs="avc1.42E01E"');
+		assert.throws(() => sb.remove(0, Number.NaN), TypeError);
+
+		// 480000 bytes / 16000 = 30s buffered range [0, 30].
+		sb.appendBuffer(new Uint8Array(480000));
+		await new Promise((r) => queueMicrotask(() => queueMicrotask(r)));
+		assert.equal(sb.buffered.length, 1);
+		assert.equal(sb.buffered.start(0), 0);
+		assert.equal(sb.buffered.end(0), 30);
+
+		// Remove interior [10, 20] -> splits into [0, 10] and [20, 30].
+		sb.remove(10, 20);
+		await new Promise((r) => queueMicrotask(() => queueMicrotask(r)));
+		assert.equal(sb.buffered.length, 2);
+		assert.equal(sb.buffered.start(0), 0);
+		assert.equal(sb.buffered.end(0), 10);
+		assert.equal(sb.buffered.start(1), 20);
+		assert.equal(sb.buffered.end(1), 30);
+
+		// Remove prefix [0, 5] -> trims to [5, 10], [20, 30].
+		sb.remove(0, 5);
+		await new Promise((r) => queueMicrotask(() => queueMicrotask(r)));
+		assert.equal(sb.buffered.length, 2);
+		assert.equal(sb.buffered.start(0), 5);
+		assert.equal(sb.buffered.end(0), 10);
+
+		// Remove suffix [25, 40] -> trims to [5, 10], [20, 25].
+		sb.remove(25, 40);
+		await new Promise((r) => queueMicrotask(() => queueMicrotask(r)));
+		assert.equal(sb.buffered.length, 2);
+		assert.equal(sb.buffered.start(1), 20);
+		assert.equal(sb.buffered.end(1), 25);
+	});
+
+	test('srcObject tracks MediaSource for reemitMediaHostState and load() clears stale duration/dimensions', () => {
+		const commands = [];
+		const listeners = new Set();
+		const bridge = {
+			sendMediaCommand(cmd) {
+				commands.push(cmd);
+			},
+			onMediaEvent(cb) {
+				listeners.add(cb);
+				return () => listeners.delete(cb);
+			},
+		};
+		const target = {};
+		const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+		const html = doc.createElement('html');
+		const body = doc.createElement('body');
+		html.appendChild(body);
+		doc.appendChild(html);
+		target.document = doc;
+		const handle = mod.installWorkerGraphicsMediaApis(target, {
+			url: 'https://example.test/',
+			origin: 'https://example.test',
+			mediaBridge: bridge,
+		});
+		try {
+			const video = mod.createHtmlElementForTag(doc, 'video');
+			body.appendChild(video);
+			const ms = new target.MediaSource();
+			video.srcObject = ms;
+			assert.ok(
+				commands.some(
+					(c) =>
+						c.type === 'media_attach_ms' &&
+						c.nodeId === video.nodeId &&
+						c.msId === ms._msId,
+				),
+			);
+
+			commands.length = 0;
+			mod.reemitMediaHostState(video);
+			assert.ok(
+				commands.some(
+					(c) =>
+						c.type === 'media_attach_ms' &&
+						c.nodeId === video.nodeId &&
+						c.msId === ms._msId,
+				),
+			);
+
+			for (const cb of listeners) {
+				cb({
+					kind: 'media',
+					nodeId: video.nodeId,
+					type: 'loadedmetadata',
+					state: {
+						duration: 42,
+						videoWidth: 1280,
+						videoHeight: 720,
+						buffered: [[0, 10]],
+					},
+				});
+			}
+			assert.equal(video.duration, 42);
+			assert.equal(video.videoWidth, 1280);
+			assert.equal(video.buffered.length, 1);
+
+			video.load();
+			assert.ok(Number.isNaN(video.duration));
+			assert.equal(video.videoWidth, 0);
+			assert.equal(video.videoHeight, 0);
+			assert.equal(video.buffered.length, 0);
+		} finally {
+			handle.dispose();
+		}
+	});
+
+	test('VirtualEventSource invokes onCloseCallback at most once on close()', async () => {
+		let closeCalls = 0;
+		const es = new mod.VirtualEventSource(
+			'https://example.test/events',
+			{},
+			'https://example.test/',
+			'https://example.test',
+			(_url, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () =>
+						reject(new DOMException('Aborted', 'AbortError')),
+					);
+				}),
+			() => {
+				closeCalls++;
+			},
+		);
+		es.close();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(closeCalls, 1);
 	});
 });

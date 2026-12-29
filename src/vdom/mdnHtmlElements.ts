@@ -250,6 +250,11 @@ function isInsideDatalist(el: VirtualElement): boolean {
 	return false;
 }
 
+function isButtonSubmitType(el: VirtualElement): boolean {
+	const t = (el.getAttribute('type') ?? 'submit').trim().toLowerCase();
+	return t !== 'button' && t !== 'reset';
+}
+
 export function collectFormEntries(
 	form: VirtualElement,
 	submitter?: VirtualElement | null,
@@ -289,10 +294,13 @@ export function collectFormEntries(
 				const files = (
 					el as unknown as { files?: ArrayLike<{ name?: string }> | null }
 				).files;
-				entries.push([
-					name,
-					files && files.length > 0 ? String(files[0]?.name ?? '') : '',
-				]);
+				if (files && files.length > 0) {
+					for (let i = 0; i < files.length; i++) {
+						entries.push([name, String(files[i]?.name ?? '')]);
+					}
+				} else {
+					entries.push([name, '']);
+				}
 				continue;
 			}
 			entries.push([name, String(el.value ?? '')]);
@@ -332,8 +340,7 @@ export function collectFormEntries(
 				}
 			}
 		} else if (tag === 'button') {
-			const type = (el.getAttribute('type') ?? 'submit').toLowerCase();
-			if (type === 'submit' && el === submitter && name) {
+			if (isButtonSubmitType(el) && el === submitter && name) {
 				entries.push([
 					name,
 					String(el.getAttribute('value') ?? el.value ?? ''),
@@ -2213,8 +2220,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 					for (const ctrl of ownerForm.elements) {
 						if (isFormControlDisabled(ctrl)) continue;
 						if (ctrl.localName === 'button') {
-							const bt = (ctrl.getAttribute('type') ?? 'submit').toLowerCase();
-							if (bt === 'submit') {
+							if (isButtonSubmitType(ctrl)) {
 								submitter = ctrl as VirtualHTMLElement;
 								break;
 							}
@@ -2658,7 +2664,7 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 				(submitter.localName === 'button' ? 'submit' : 'text')
 			).toLowerCase();
 			const isSubmitButton =
-				(submitter.localName === 'button' && subType === 'submit') ||
+				(submitter.localName === 'button' && isButtonSubmitType(submitter)) ||
 				(submitter.localName === 'input' &&
 					(subType === 'submit' || subType === 'image'));
 			if (!isSubmitButton) {
@@ -4252,6 +4258,7 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 		this._paused = true;
 		this._ended = false;
 		this._currentTime = 0;
+		this._duration = Number.NaN;
 		this._readyState = VirtualHTMLMediaElement.HAVE_NOTHING;
 		this._networkState = this.src
 			? VirtualHTMLMediaElement.NETWORK_IDLE
