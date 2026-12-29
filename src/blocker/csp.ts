@@ -129,7 +129,17 @@ const WORKER_FALLBACK = [
  * and the route, so the page's own workers are judged as before. The route
  * is a full URL with its path, which matches that one script only.
  */
+const WORKER_DIRECTIVE_RE = /(?:worker|child|script|default)-src/i;
+
 export function withWorkerSource(policies: string, source: string): string {
+	if (!WORKER_DIRECTIVE_RE.test(policies)) {
+		return policies.includes(',')
+			? policies
+					.split(',')
+					.map((policy) => policy.trim())
+					.join(', ')
+			: policies.trim();
+	}
 	const out: string[] = [];
 	for (const policy of policies.split(',')) {
 		const rest: string[] = [];

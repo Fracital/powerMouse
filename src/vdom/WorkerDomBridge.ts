@@ -234,9 +234,7 @@ function attachCollectionItemMethods<T>(list: T[], withNamedItem = false): T[] {
 		// Childless VirtualNode.childNodes returns the shared frozen EMPTY_CHILD_NODES;
 		// return a pre-bound frozen empty collection instead of mutating it in place.
 		if (list.length === 0) {
-			return (
-				withNamedItem ? EMPTY_NAMED_COLLECTION : EMPTY_COLLECTION
-			) as T[];
+			return (withNamedItem ? EMPTY_NAMED_COLLECTION : EMPTY_COLLECTION) as T[];
 		}
 		target = list.slice();
 	}
@@ -1631,7 +1629,11 @@ const MAX_CAMEL_KEBAB_CACHE = 512;
 const camelToKebabCache = new Map<string, string>();
 
 function camelToKebab(name: string): string {
-	if (name.length >= 2 && name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) {
+	if (
+		name.length >= 2 &&
+		name.charCodeAt(0) === 45 &&
+		name.charCodeAt(1) === 45
+	) {
 		return name;
 	}
 	const cached = camelToKebabCache.get(name);
@@ -1843,8 +1845,9 @@ function parseCookieAssignment(
 	cookieMap: Map<string, string>,
 	raw: string,
 ): void {
-	const parts = String(raw).split(';');
-	const pair = parts[0]?.trim();
+	const str = String(raw);
+	const firstSemi = str.indexOf(';');
+	const pair = (firstSemi === -1 ? str : str.slice(0, firstSemi)).trim();
 	if (!pair) return;
 	const eq = pair.indexOf('=');
 	if (eq <= 0) return;
@@ -1853,19 +1856,30 @@ function parseCookieAssignment(
 	if (!name) return;
 
 	let expired = false;
-	for (let i = 1; i < parts.length; i++) {
-		const attr = parts[i].trim();
-		const attrEq = attr.indexOf('=');
-		const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
-			.trim()
-			.toLowerCase();
-		const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
-		if (attrName === 'max-age') {
-			const secs = Number(attrVal);
-			if (Number.isFinite(secs) && secs <= 0) expired = true;
-		} else if (attrName === 'expires') {
-			const ts = Date.parse(attrVal);
-			if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+	if (firstSemi !== -1) {
+		const len = str.length;
+		let start = firstSemi + 1;
+		while (start < len) {
+			const semi = str.indexOf(';', start);
+			const end = semi === -1 ? len : semi;
+			const attr = str.slice(start, end).trim();
+			if (attr) {
+				const attrEq = attr.indexOf('=');
+				const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
+					.trim()
+					.toLowerCase();
+				if (attrName === 'max-age') {
+					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
+					const secs = Number(attrVal);
+					if (Number.isFinite(secs) && secs <= 0) expired = true;
+				} else if (attrName === 'expires') {
+					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
+					const ts = Date.parse(attrVal);
+					if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+				}
+			}
+			if (semi === -1) break;
+			start = semi + 1;
 		}
 	}
 
@@ -3800,8 +3814,13 @@ function hasHeaderCaseInsensitive(
 	name: string,
 ): boolean {
 	const target = name.toLowerCase();
-	for (const k of Object.keys(headers)) {
-		if (k.toLowerCase() === target) return true;
+	for (const k in headers) {
+		if (
+			Object.prototype.hasOwnProperty.call(headers, k) &&
+			k.toLowerCase() === target
+		) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -10141,13 +10160,27 @@ export function installWorkerDomGlobals(
 
 		const rawTarget = (anchor.getAttribute('target') ?? '').trim();
 		const targetAttr = rawTarget.toLowerCase();
-		const relTokens = (anchor.getAttribute('rel') ?? '')
-			.toLowerCase()
-			.split(/\s+/)
-			.filter(Boolean);
-		const noreferrer = relTokens.includes('noreferrer');
-		const noopener =
-			noreferrer || relTokens.includes('noopener') || targetAttr === '_blank';
+		const rawRel = anchor.getAttribute('rel') ?? '';
+		let noreferrer = false;
+		let noopener = targetAttr === '_blank';
+		if (rawRel) {
+			const lowerRel = rawRel.toLowerCase();
+			if (!/\s/.test(lowerRel)) {
+				noreferrer = lowerRel === 'noreferrer';
+				if (noreferrer || lowerRel === 'noopener') noopener = true;
+			} else {
+				const relTokens = lowerRel.split(/\s+/);
+				for (let i = 0; i < relTokens.length; i++) {
+					const tok = relTokens[i];
+					if (tok === 'noreferrer') {
+						noreferrer = true;
+						noopener = true;
+						break;
+					}
+					if (tok === 'noopener') noopener = true;
+				}
+			}
+		}
 		if (targetAttr === '_blank') {
 			options.onOpen?.({
 				url: resolvedUrl.href,
@@ -10223,12 +10256,23 @@ export function installWorkerDomGlobals(
 		const rawTarget = sub.target.trim();
 		const targetLower = rawTarget.toLowerCase();
 		if (targetLower === '_blank') {
-			const relTokens = (form.getAttribute('rel') ?? '')
-				.toLowerCase()
-				.split(/\s+/)
-				.filter(Boolean);
-			const noreferrer = relTokens.includes('noreferrer');
-			const noopener = noreferrer || relTokens.includes('noopener') || true;
+			const rawRel = form.getAttribute('rel') ?? '';
+			let noreferrer = false;
+			if (rawRel) {
+				const lowerRel = rawRel.toLowerCase();
+				if (!/\s/.test(lowerRel)) {
+					noreferrer = lowerRel === 'noreferrer';
+				} else {
+					const relTokens = lowerRel.split(/\s+/);
+					for (let i = 0; i < relTokens.length; i++) {
+						if (relTokens[i] === 'noreferrer') {
+							noreferrer = true;
+							break;
+						}
+					}
+				}
+			}
+			const noopener = true;
 			options.onOpen?.({
 				url: sub.finalUrl,
 				target: '_blank',

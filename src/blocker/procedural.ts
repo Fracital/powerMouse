@@ -44,8 +44,16 @@ function testOf(arg: string, whole = false): Test {
 	return whole ? (text) => text === arg : (text) => text.includes(arg);
 }
 
-const unquote = (text: string): string =>
-	/^(["']).*\1$/s.test(text) ? text.slice(1, -1) : text;
+const IMPORTANT_RE = /!\s*important\s*$/i;
+
+const unquote = (text: string): string => {
+	const len = text.length;
+	if (len < 2) return text;
+	const first = text.charCodeAt(0);
+	return (first === 34 || first === 39) && text.charCodeAt(len - 1) === first
+		? text.slice(1, -1)
+		: text;
+};
 
 type Step = (nodes: Element[] | null, dom: Dom) => Element[];
 
@@ -273,18 +281,30 @@ export function proceduralRunner(
 	const declare = (element: Element, declarations: string) => {
 		const style = natives.styleOf(element);
 		if (!style) return;
-		for (const part of declarations.split(';')) {
-			const colon = part.indexOf(':');
-			if (colon === -1) continue;
-			const important = /!\s*important\s*$/i.test(part);
-			Reflect.apply(natives.setProperty, style, [
-				part.slice(0, colon).trim(),
-				part
-					.slice(colon + 1)
-					.replace(/!\s*important\s*$/i, '')
-					.trim(),
-				important ? 'important' : '',
-			]);
+		const len = declarations.length;
+		let start = 0;
+		while (start <= len) {
+			const semi = declarations.indexOf(';', start);
+			const end = semi === -1 ? len : semi;
+			const colon = declarations.indexOf(':', start);
+			if (colon !== -1 && colon < end) {
+				let rawVal = declarations.slice(colon + 1, end);
+				let important = false;
+				if (rawVal.includes('!')) {
+					const match = IMPORTANT_RE.exec(rawVal);
+					if (match) {
+						important = true;
+						rawVal = rawVal.slice(0, match.index);
+					}
+				}
+				Reflect.apply(natives.setProperty, style, [
+					declarations.slice(start, colon).trim(),
+					rawVal.trim(),
+					important ? 'important' : '',
+				]);
+			}
+			if (semi === -1) break;
+			start = semi + 1;
 		}
 	};
 	let csPassCache: Map<Element, CSSStyleDeclaration> | null = null;
@@ -348,10 +368,19 @@ export function proceduralRunner(
 			Reflect.apply(natives.removeAttribute, element, [name]),
 		removeClass: (element, name) => {
 			const classes = attribute(element, 'class');
-			if (classes === null) return;
-			const kept = classes.split(/\s+/).filter((token) => token !== name);
-			if (kept.length !== classes.split(/\s+/).length)
-				Reflect.apply(natives.setAttribute, element, ['class', kept.join(' ')]);
+			if (classes === null || !classes.includes(name)) return;
+			const parts = classes.split(/\s+/);
+			let changed = false;
+			let out = '';
+			for (let i = 0; i < parts.length; i++) {
+				const token = parts[i];
+				if (token === name) {
+					changed = true;
+					continue;
+				}
+				out = out ? `${out} ${token}` : token;
+			}
+			if (changed) Reflect.apply(natives.setAttribute, element, ['class', out]);
 		},
 		style: declare,
 	};
