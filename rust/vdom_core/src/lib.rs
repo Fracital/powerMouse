@@ -251,6 +251,49 @@ mod tests {
 			}
 		}
 		assert_eq!(text_toks, vec!["a > b"]);
+
+		// Foreign-content CDATA inside <math> and HTML5 script double-escaped state.
+		let math_cdata = "<math><![CDATA[x < y > z]]></math><script><!-- var s = \"<script>inner</script>\"; --></script><script>const c = \"<!--\";</script>";
+		let mbuf = html::tokenize_html(math_cdata);
+		let mut mp = 4usize;
+		let mut mtexts = Vec::new();
+		while mp < mbuf.len() {
+			let kind = mbuf[mp];
+			mp += 1;
+			match kind {
+				html::TOK_START_TAG => {
+					let nl = read_u16(&mbuf, mp) as usize;
+					mp += 2 + nl + 1;
+					let ac = read_u16(&mbuf, mp) as usize;
+					mp += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&mbuf, mp) as usize;
+						mp += 2 + kl;
+						let vl = read_u32(&mbuf, mp) as usize;
+						mp += 4 + vl;
+					}
+				}
+				html::TOK_END_TAG => {
+					let nl = read_u16(&mbuf, mp) as usize;
+					mp += 2 + nl;
+				}
+				html::TOK_TEXT => {
+					let tl = read_u32(&mbuf, mp) as usize;
+					mp += 4;
+					mtexts.push(String::from_utf8(mbuf[mp..mp + tl].to_vec()).unwrap());
+					mp += tl;
+				}
+				_ => panic!("unexpected kind {kind}"),
+			}
+		}
+		assert_eq!(
+			mtexts,
+			vec![
+				"x < y > z",
+				"<!-- var s = \"<script>inner</script>\"; -->",
+				"const c = \"<!--\";",
+			]
+		);
 	}
 
 	#[test]

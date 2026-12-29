@@ -118,7 +118,99 @@ fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
 	None
 }
 
+/// HTML5 §13.2.5.17-29 script data end tag scan supporting escaped (`<!--`)
+/// and double-escaped (`<!-- ... <script> ... </script> ... -->`) states.
+fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+	let n = bytes.len();
+	let mut i = start;
+	// 0 = script data, 1 = escaped (after <!--), 2 = double-escaped (after <!-- ... <script>)
+	let mut state = 0u8;
+	while i < n {
+		if state == 0 {
+			let lt = find_byte(bytes, i, b'<')?;
+			if lt + 4 <= n && &bytes[lt..lt + 4] == b"<!--" {
+				state = 1;
+				i = lt + 4;
+				continue;
+			}
+			if lt + 8 <= n
+				&& bytes[lt + 1] == b'/'
+				&& bytes[lt + 2..lt + 8].eq_ignore_ascii_case(b"script")
+			{
+				let after = lt + 8;
+				if after < n
+					&& (bytes[after] == b'>' || bytes[after] == b'/' || is_ws(bytes[after]))
+				{
+					let gt = find_byte(bytes, after, b'>')?;
+					return Some((lt, gt + 1));
+				}
+			}
+			i = lt + 1;
+		} else {
+			// In escaped (1) or double-escaped (2) states, stop at either `<` or `-->`.
+			let next_lt = find_byte(bytes, i, b'<');
+			let next_dash = find_byte(bytes, i, b'-');
+			match (next_lt, next_dash) {
+				(None, None) => return None,
+				(Some(lt), Some(d)) if d < lt => {
+					if d + 3 <= n && &bytes[d..d + 3] == b"-->" {
+						state = 0;
+						i = d + 3;
+					} else {
+						i = d + 1;
+					}
+				}
+				(None, Some(d)) => {
+					if d + 3 <= n && &bytes[d..d + 3] == b"-->" {
+						state = 0;
+						i = d + 3;
+					} else {
+						i = d + 1;
+					}
+				}
+				(Some(lt), _) => {
+					if state == 1
+						&& lt + 7 <= n
+						&& bytes[lt + 1..lt + 7].eq_ignore_ascii_case(b"script")
+					{
+						let after = lt + 7;
+						if after < n
+							&& (bytes[after] == b'>' || bytes[after] == b'/' || is_ws(bytes[after]))
+						{
+							state = 2;
+							i = after + 1;
+							continue;
+						}
+					}
+					if lt + 8 <= n
+						&& bytes[lt + 1] == b'/'
+						&& bytes[lt + 2..lt + 8].eq_ignore_ascii_case(b"script")
+					{
+						let after = lt + 8;
+						if after < n
+							&& (bytes[after] == b'>' || bytes[after] == b'/' || is_ws(bytes[after]))
+						{
+							if state == 2 {
+								state = 1;
+								i = after + 1;
+								continue;
+							}
+							let gt = find_byte(bytes, after, b'>')?;
+							return Some((lt, gt + 1));
+						}
+					}
+					i = lt + 1;
+				}
+			}
+		}
+	}
+	None
+}
+
 fn find_rawtext_end(bytes: &[u8], start: usize, tag_lower: &[u8]) -> Option<(usize, usize)> {
+	if tag_lower == b"script" {
+		return find_script_end(bytes, start);
+	}
 	let n = bytes.len();
 	let tlen = tag_lower.len();
 	let mut i = start;
@@ -275,9 +367,9 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 			continue;
 		}
 
-		// Foreign-content CDATA section inside <svg>: <![CDATA[ ... ]]>
+		// Foreign-content CDATA section inside <svg> or <math>: <![CDATA[ ... ]]>
 		if i + 9 <= n
-			&& ns_scopes.last().copied() == Some(1)
+			&& matches!(ns_scopes.last().copied(), Some(1) | Some(3))
 			&& bytes[i + 1] == b'!'
 			&& bytes[i + 2..i + 9] == *b"[CDATA["
 		{
@@ -333,6 +425,10 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 					}
 				} else if lname == b"foreignobject" {
 					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 2) {
+						ns_scopes.truncate(pos);
+					}
+				} else if lname == b"math" {
+					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 3) {
 						ns_scopes.truncate(pos);
 					}
 				}
@@ -459,6 +555,8 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 				if !self_closing {
 					if lname == b"svg" {
 						ns_scopes.push(1);
+					} else if lname == b"math" {
+						ns_scopes.push(3);
 					} else if in_svg && lname == b"foreignobject" {
 						ns_scopes.push(2);
 					}

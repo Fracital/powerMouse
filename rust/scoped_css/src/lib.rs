@@ -813,4 +813,55 @@ mod tests {
             out.css
         );
     }
+
+    #[test]
+    fn root_subject_excludes_negation_has_and_is_pseudo_classes() {
+        let css = r#"
+            :not(html) { font-size: 20px; }
+            :not(:root) { font-size: 22px; }
+            div:has(:root) { font-size: 24px; }
+            :is(html, body) { font-size: 18px; }
+            [data-cls=".vdom-html"] { font-size: 26px; }
+            html:not(.style-scope) { font-size: 10px; }
+            :root.dark { font-size: 12px; }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(
+            !out.css.contains("--vdom-rem: 20px"),
+            ":not(html) must not emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            !out.css.contains("--vdom-rem: 22px"),
+            ":not(:root) must not emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            !out.css.contains("--vdom-rem: 24px"),
+            "div:has(:root) must not emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            !out.css.contains("--vdom-rem: 18px"),
+            ":is(html, body) must not emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            !out.css.contains("--vdom-rem: 26px"),
+            "attr selector must not emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            out.css
+                .contains("div:where(.vdom-html):not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"),
+            "html:not(.style-scope) must still emit --vdom-rem: {}",
+            out.css
+        );
+        assert!(
+            out.css
+                .contains(".vdom-html.dark { font-size: 12px; --vdom-rem: 12px; }"),
+            ":root.dark must still emit --vdom-rem: {}",
+            out.css
+        );
+    }
 }

@@ -1340,17 +1340,90 @@ fn is_root_subject_selector(single_selector: &str, html_class_token: &str) -> bo
 
     let subject = &s[last_combinator_end..];
     let sb = subject.as_bytes();
-    if let Some(html_idx) = subject.find(html_class_token) {
-        let after_idx = html_idx + html_class_token.len();
-        if after_idx >= sb.len() || !is_ident_char(sb[after_idx]) {
-            return true;
+    let tok_bytes = html_class_token.as_bytes();
+    let mut paren_depth: u32 = 0;
+    let mut bracket_depth: u32 = 0;
+    let mut sq: u8 = 0;
+    let mut k = 0usize;
+    while k < sb.len() {
+        let c = sb[k];
+        if sq != 0 {
+            if c == b'\\' && k + 1 < sb.len() {
+                k += 2;
+                continue;
+            }
+            if c == sq {
+                sq = 0;
+            }
+            k += 1;
+            continue;
         }
-    }
-    if let Some(host_idx) = subject.find(":host") {
-        let after_host = host_idx + 5;
-        if after_host >= sb.len() || !is_ident_char(sb[after_host]) {
-            return true;
+        if c == b'\\' && k + 1 < sb.len() {
+            k += 2;
+            continue;
         }
+        if c == b'"' || c == b'\'' {
+            sq = c;
+            k += 1;
+            continue;
+        }
+        if bracket_depth > 0 {
+            if c == b'[' {
+                bracket_depth += 1;
+            } else if c == b']' {
+                bracket_depth -= 1;
+            }
+            k += 1;
+            continue;
+        }
+        if c == b'[' {
+            bracket_depth += 1;
+            k += 1;
+            continue;
+        }
+        if paren_depth > 0 {
+            if c == b'(' {
+                paren_depth += 1;
+            } else if c == b')' {
+                paren_depth -= 1;
+            }
+            k += 1;
+            continue;
+        }
+        if c == b'(' {
+            paren_depth += 1;
+            k += 1;
+            continue;
+        }
+        // Top-level `.vdom-html` class token (not followed by ident chars)
+        if !tok_bytes.is_empty()
+            && k + tok_bytes.len() <= sb.len()
+            && &sb[k..k + tok_bytes.len()] == tok_bytes
+        {
+            let after_idx = k + tok_bytes.len();
+            if after_idx >= sb.len() || !is_ident_char(sb[after_idx]) {
+                return true;
+            }
+        }
+        // Top-level `div:where(.vdom-html)` emitted by `remap_root_selector` for `html`
+        if sb.len() - k >= 10 + tok_bytes.len() + 1
+            && &sb[k..k + 10] == b"div:where("
+            && &sb[k + 10..k + 10 + tok_bytes.len()] == tok_bytes
+            && sb[k + 10 + tok_bytes.len()] == b')'
+        {
+            let prev_ok = k == 0 || !is_ident_char(sb[k - 1]);
+            if prev_ok {
+                return true;
+            }
+        }
+        // Top-level `:host` pseudo-class (excludes `:host-context`)
+        if c == b':' && k + 5 <= sb.len() && &sb[k..k + 5] == b":host" {
+            let after_host = k + 5;
+            if after_host >= sb.len() || !is_ident_char(sb[after_host]) {
+                return true;
+            }
+        }
+        k += 1;
     }
     false
 }
