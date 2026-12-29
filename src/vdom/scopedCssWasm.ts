@@ -489,6 +489,77 @@ function spliceUrlPatches(
 	return parts.join('');
 }
 
+const f64Scratch = new ArrayBuffer(8);
+const f64View = new DataView(f64Scratch);
+const f64Bytes = new Uint8Array(f64Scratch);
+
+function readU32LE(buf: Uint8Array, off: number): number {
+	return (
+		(buf[off] |
+			(buf[off + 1] << 8) |
+			(buf[off + 2] << 16) |
+			(buf[off + 3] << 24)) >>>
+		0
+	);
+}
+
+function writeU32LE(buf: Uint8Array, off: number, val: number): void {
+	buf[off] = val & 0xff;
+	buf[off + 1] = (val >>> 8) & 0xff;
+	buf[off + 2] = (val >>> 16) & 0xff;
+	buf[off + 3] = (val >>> 24) & 0xff;
+}
+
+function writeF64LE(buf: Uint8Array, off: number, val: number): void {
+	f64View.setFloat64(0, val, true);
+	buf[off] = f64Bytes[0];
+	buf[off + 1] = f64Bytes[1];
+	buf[off + 2] = f64Bytes[2];
+	buf[off + 3] = f64Bytes[3];
+	buf[off + 4] = f64Bytes[4];
+	buf[off + 5] = f64Bytes[5];
+	buf[off + 6] = f64Bytes[6];
+	buf[off + 7] = f64Bytes[7];
+}
+
+function writeStrField(
+	buf: Uint8Array,
+	pos: number,
+	s: string,
+	byteLen: number,
+): number {
+	writeU32LE(buf, pos, byteLen);
+	pos += 4;
+	if (byteLen === 0) return pos;
+	if (byteLen === s.length) {
+		for (let i = 0; i < byteLen; i++) {
+			buf[pos + i] = s.charCodeAt(i);
+		}
+	} else {
+		textEncoder.encodeInto(s, buf.subarray(pos, pos + byteLen));
+	}
+	return pos + byteLen;
+}
+
+function writeStrFieldAuto(buf: Uint8Array, pos: number, s: string): number {
+	const len = s.length;
+	const start = pos + 4;
+	let i = 0;
+	for (; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c > 0x7f) break;
+		buf[start + i] = c;
+	}
+	if (i === len) {
+		writeU32LE(buf, pos, len);
+		return start + len;
+	}
+	const res = textEncoder.encodeInto(s, buf.subarray(start));
+	const written = res.written ?? 0;
+	writeU32LE(buf, pos, written);
+	return start + written;
+}
+
 export function scopeCssWithWasm(
 	css: string,
 	options: ScopeCSSOptions,
@@ -525,48 +596,51 @@ export function scopeCssWithWasm(
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
 	const fonts = options.sharedFonts ?? new Map<string, string>();
 
-	const prefixBytes = textEncoder.encode(prefix);
-	const htmlBytes = textEncoder.encode(htmlClass);
-	const bodyBytes = textEncoder.encode(bodyClass);
-	const cssByteLen = utf8ByteLength(css);
+	const prefixByteLen = utf8ByteLength(prefix);
+	const htmlByteLen = utf8ByteLength(htmlClass);
+	const bodyByteLen = utf8ByteLength(bodyClass);
+	const cssMaxBytes = css.length * 3;
+	const useCssEncodeInto =
+		!nativeScope && css.length > 256 && cssMaxBytes <= 1024 * 1024;
+	const cssByteLen = useCssEncodeInto ? cssMaxBytes : utf8ByteLength(css);
 
-	const kfPairs: [Uint8Array, Uint8Array][] = [];
 	let mapBytesLen = 0;
 	if (keyframes.size > 0) {
 		for (const [k, v] of keyframes) {
-			const kb = textEncoder.encode(k);
-			const vb = textEncoder.encode(v);
-			kfPairs.push([kb, vb]);
-			mapBytesLen += 8 + kb.byteLength + vb.byteLength;
+			mapBytesLen += 8 + utf8ByteLength(k) + utf8ByteLength(v);
 		}
 	}
-	const fontPairs: [Uint8Array, Uint8Array][] = [];
 	if (fonts.size > 0) {
 		for (const [k, v] of fonts) {
-			const kb = textEncoder.encode(k);
-			const vb = textEncoder.encode(v);
-			fontPairs.push([kb, vb]);
-			mapBytesLen += 8 + kb.byteLength + vb.byteLength;
+			mapBytesLen += 8 + utf8ByteLength(k) + utf8ByteLength(v);
 		}
 	}
 
-	const totalLen =
+	const headerLen =
 		4 + // flags
 		(mediaEnv ? 27 : 0) +
 		4 +
-		prefixBytes.byteLength +
+		prefixByteLen +
 		4 +
-		htmlBytes.byteLength +
+		htmlByteLen +
 		4 +
-		bodyBytes.byteLength +
+		bodyByteLen +
 		4 + // kf count
 		4 + // font count
 		mapBytesLen +
-		4 +
-		cssByteLen;
+		4;
+	const allocLen = headerLen + cssByteLen;
 
-	const buf = ensureScratch(totalLen);
-	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
+	let reqPtr = 0;
+	let buf: Uint8Array;
+	if (nativeScope) {
+		buf = ensureScratch(allocLen);
+	} else {
+		const wasmEx = ex!;
+		reqPtr = wasmEx.alloc(allocLen);
+		if (reqPtr === 0) return null;
+		buf = new Uint8Array(wasmEx.memory.buffer, reqPtr, allocLen);
+	}
 	let pos = 0;
 
 	let flags = 0;
@@ -578,17 +652,17 @@ export function scopeCssWithWasm(
 	if (mediaEnv) flags |= 32;
 	if (hasCustomResolver) flags |= 64;
 	if (options.shadowRootMode === true) flags |= 128;
-	view.setUint32(pos, flags, true);
+	writeU32LE(buf, pos, flags);
 	pos += 4;
 
 	if (mediaEnv) {
 		const rawDpr = mediaEnv.dpr ?? mediaEnv.devicePixelRatio;
 		const dpr = rawDpr !== undefined && rawDpr > 0 ? rawDpr : 1;
-		view.setFloat64(pos, mediaEnv.width, true);
+		writeF64LE(buf, pos, mediaEnv.width);
 		pos += 8;
-		view.setFloat64(pos, mediaEnv.height, true);
+		writeF64LE(buf, pos, mediaEnv.height);
 		pos += 8;
-		view.setFloat64(pos, dpr, true);
+		writeF64LE(buf, pos, dpr);
 		pos += 8;
 		const [mf, pf, gf] = encodeMediaEnvFlags(mediaEnv);
 		buf[pos++] = mf;
@@ -596,44 +670,42 @@ export function scopeCssWithWasm(
 		buf[pos++] = gf;
 	}
 
-	const writeBytesField = (b: Uint8Array) => {
-		view.setUint32(pos, b.byteLength, true);
-		pos += 4;
-		buf.set(b, pos);
-		pos += b.byteLength;
-	};
+	pos = writeStrField(buf, pos, prefix, prefixByteLen);
+	pos = writeStrField(buf, pos, htmlClass, htmlByteLen);
+	pos = writeStrField(buf, pos, bodyClass, bodyByteLen);
 
-	writeBytesField(prefixBytes);
-	writeBytesField(htmlBytes);
-	writeBytesField(bodyBytes);
-
-	view.setUint32(pos, kfPairs.length, true);
+	writeU32LE(buf, pos, keyframes.size);
 	pos += 4;
-	for (let i = 0; i < kfPairs.length; i++) {
-		writeBytesField(kfPairs[i][0]);
-		writeBytesField(kfPairs[i][1]);
-	}
-
-	view.setUint32(pos, fontPairs.length, true);
-	pos += 4;
-	for (let i = 0; i < fontPairs.length; i++) {
-		writeBytesField(fontPairs[i][0]);
-		writeBytesField(fontPairs[i][1]);
-	}
-
-	view.setUint32(pos, cssByteLen, true);
-	pos += 4;
-	if (cssByteLen === css.length) {
-		for (let i = 0; i < cssByteLen; i++) {
-			buf[pos + i] = css.charCodeAt(i);
+	if (keyframes.size > 0) {
+		for (const [k, v] of keyframes) {
+			pos = writeStrFieldAuto(buf, pos, k);
+			pos = writeStrFieldAuto(buf, pos, v);
 		}
-	} else if (cssByteLen > 0) {
-		textEncoder.encodeInto(css, buf.subarray(pos, pos + cssByteLen));
 	}
-	pos += cssByteLen;
+
+	writeU32LE(buf, pos, fonts.size);
+	pos += 4;
+	if (fonts.size > 0) {
+		for (const [k, v] of fonts) {
+			pos = writeStrFieldAuto(buf, pos, k);
+			pos = writeStrFieldAuto(buf, pos, v);
+		}
+	}
+
+	let totalLen: number;
+	if (useCssEncodeInto) {
+		const cssWritten =
+			css.length > 0
+				? (textEncoder.encodeInto(css, buf.subarray(pos + 4)).written ?? 0)
+				: 0;
+		writeU32LE(buf, pos, cssWritten);
+		totalLen = pos + 4 + cssWritten;
+	} else {
+		writeStrField(buf, pos, css, cssByteLen);
+		totalLen = allocLen;
+	}
 
 	let memBytes: Uint8Array;
-	let outView: DataView;
 	if (nativeScope) {
 		let nativeOut: Uint8Array | null;
 		try {
@@ -645,25 +717,13 @@ export function scopeCssWithWasm(
 		}
 		if (!nativeOut || nativeOut.byteLength < 4) return null;
 		memBytes = nativeOut;
-		outView = new DataView(
-			nativeOut.buffer,
-			nativeOut.byteOffset,
-			nativeOut.byteLength,
-		);
 	} else {
 		const wasmEx = ex!;
-		const reqPtr = wasmEx.alloc(totalLen);
-		if (reqPtr === 0) return null;
-		new Uint8Array(wasmEx.memory.buffer, reqPtr, totalLen).set(
-			buf.subarray(0, totalLen),
-		);
-
 		let status: number;
 		try {
 			status = wasmEx.scope_css(reqPtr, totalLen);
 		} finally {
-			wasmEx.dealloc(reqPtr, totalLen);
-			maybeShrinkScratch();
+			wasmEx.dealloc(reqPtr, allocLen);
 		}
 		if (status !== 0) {
 			maybeTrimWasmInstance(wasmEx);
@@ -673,19 +733,18 @@ export function scopeCssWithWasm(
 		const oPtr = wasmEx.out_ptr();
 		const oLen = wasmEx.out_len();
 		memBytes = new Uint8Array(wasmEx.memory.buffer, oPtr, oLen);
-		outView = new DataView(wasmEx.memory.buffer, oPtr, oLen);
 	}
-	const totalOutBytes = outView.byteLength;
+	const totalOutBytes = memBytes.byteLength;
 	if (totalOutBytes < 4) return null;
 	let rpos = 0;
 
-	const outFlags = outView.getUint32(rpos, true);
+	const outFlags = readU32LE(memBytes, rpos);
 	rpos += 4;
 	const hasMediaRules = (outFlags & 1) !== 0;
 
 	const readSlice = (): Uint8Array | null => {
 		if (rpos + 4 > totalOutBytes) return null;
-		const n = outView.getUint32(rpos, true);
+		const n = readU32LE(memBytes, rpos);
 		rpos += 4;
 		if (rpos + n > totalOutBytes) return null;
 		const s = memBytes.subarray(rpos, rpos + n);
@@ -707,7 +766,7 @@ export function scopeCssWithWasm(
 	const fontResolver = options.resolveFontUrl ?? resolver;
 
 	if (rpos + 4 > totalOutBytes) return null;
-	const importsCount = outView.getUint32(rpos, true);
+	const importsCount = readU32LE(memBytes, rpos);
 	rpos += 4;
 	const imports: string[] = [];
 	for (let i = 0; i < importsCount; i++) {
@@ -718,7 +777,7 @@ export function scopeCssWithWasm(
 	}
 
 	if (rpos + 4 > totalOutBytes) return null;
-	const newKfCount = outView.getUint32(rpos, true);
+	const newKfCount = readU32LE(memBytes, rpos);
 	rpos += 4;
 	for (let i = 0; i < newKfCount; i++) {
 		const k = readStr();
@@ -728,7 +787,7 @@ export function scopeCssWithWasm(
 	}
 
 	if (rpos + 4 > totalOutBytes) return null;
-	const newFontsCount = outView.getUint32(rpos, true);
+	const newFontsCount = readU32LE(memBytes, rpos);
 	rpos += 4;
 	for (let i = 0; i < newFontsCount; i++) {
 		const k = readStr();
@@ -738,7 +797,7 @@ export function scopeCssWithWasm(
 	}
 
 	if (rpos + 4 > totalOutBytes) return null;
-	const patchCount = outView.getUint32(rpos, true);
+	const patchCount = readU32LE(memBytes, rpos);
 	rpos += 4;
 
 	let finalCss: string;
@@ -762,9 +821,9 @@ export function scopeCssWithWasm(
 			if (rpos + 10 > totalOutBytes) return null;
 			const target = memBytes[rpos++];
 			const isFont = memBytes[rpos++];
-			const byteOffset = outView.getUint32(rpos, true);
+			const byteOffset = readU32LE(memBytes, rpos);
 			rpos += 4;
-			const byteLen = outView.getUint32(rpos, true);
+			const byteLen = readU32LE(memBytes, rpos);
 			rpos += 4;
 			const rawUrl = readStr();
 			if (rawUrl === null) return null;

@@ -221,7 +221,7 @@ describe('ScopedCSS LRU cache', () => {
 		assert.equal(afterHuge.evictions, beforeHuge.evictions);
 	});
 
-	test('bypasses cache for custom resolvers or shared maps', () => {
+	test('bypasses cache for custom URL resolvers when CSS has URL refs, and caches shared maps with fingerprinting', () => {
 		ScopedCSS.clearScopedCSSCache();
 		const css =
 			'@keyframes spin { to { transform: rotate(360deg); } } .a { background: url(x.png); }';
@@ -235,20 +235,57 @@ describe('ScopedCSS LRU cache', () => {
 		assert.equal(calls, 2);
 		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 0);
 
-		const sharedKeyframes = new Map();
-		ScopedCSS.scopeCSS(css, { instanceId: 's1', sharedKeyframes });
-		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 0);
-		assert.ok(sharedKeyframes.has('spin'));
-
-		const sharedFonts = new Map();
-		ScopedCSS.scopeCSS(css, { instanceId: 's1', sharedFonts });
-		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 0);
-
 		ScopedCSS.scopeCSS(css, {
 			instanceId: 's1',
 			resolveFontUrl: (u) => u,
 		});
 		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 0);
+
+		// sharedKeyframes / sharedFonts are fingerprinted in the cache key and
+		// merged back into caller maps on hit.
+		const sharedKeyframes1 = new Map();
+		ScopedCSS.scopeCSS(css, {
+			instanceId: 's1',
+			sharedKeyframes: sharedKeyframes1,
+		});
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 1);
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().misses, 1);
+		assert.ok(sharedKeyframes1.has('spin'));
+
+		const sharedKeyframes2 = new Map();
+		ScopedCSS.scopeCSS(css, {
+			instanceId: 's1',
+			sharedKeyframes: sharedKeyframes2,
+		});
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().hits, 1);
+		assert.equal(sharedKeyframes2.get('spin'), sharedKeyframes1.get('spin'));
+
+		const cssWithFont =
+			'@font-face { font-family: "SpinFont"; src: url("spin.woff2"); }';
+		const sharedFonts1 = new Map();
+		ScopedCSS.scopeCSS(cssWithFont, {
+			instanceId: 's1',
+			sharedFonts: sharedFonts1,
+		});
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 2);
+		assert.ok(sharedFonts1.has('spinfont'));
+
+		const sharedFonts2 = new Map();
+		ScopedCSS.scopeCSS(cssWithFont, {
+			instanceId: 's1',
+			sharedFonts: sharedFonts2,
+		});
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().hits, 2);
+		assert.equal(sharedFonts2.get('spinfont'), sharedFonts1.get('spinfont'));
+
+		// Different pre-populated shared map contents must produce distinct cache keys.
+		const sharedKeyframes3 = new Map([['other', 'custom-other-name']]);
+		ScopedCSS.scopeCSS(css, {
+			instanceId: 's1',
+			sharedKeyframes: sharedKeyframes3,
+		});
+		assert.equal(ScopedCSS.getScopedCSSCacheStats().entries, 3);
+		assert.equal(sharedKeyframes3.get('other'), 'custom-other-name');
 	});
 
 	test('clones mutable imports/keyframes/fonts on cache hit', () => {

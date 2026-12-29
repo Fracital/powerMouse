@@ -154,8 +154,7 @@ function normalizeNativeBytes(res: unknown): Uint8Array | null {
 export function isVdomCoreWasmReady(): boolean {
 	const native = getNativeVdomCore();
 	return (
-		wasmExports !== null ||
-		typeof native.__rw_vdom_tokenize_html === 'function'
+		wasmExports !== null || typeof native.__rw_vdom_tokenize_html === 'function'
 	);
 }
 
@@ -341,6 +340,22 @@ export function lz4DecompressWasm(
 	}
 }
 
+const ENCODE_INTO_MAX_BYTES = 1024 * 1024;
+
+function readU16LE(buf: Uint8Array, off: number): number {
+	return buf[off] | (buf[off + 1] << 8);
+}
+
+function readU32LE(buf: Uint8Array, off: number): number {
+	return (
+		(buf[off] |
+			(buf[off + 1] << 8) |
+			(buf[off + 2] << 16) |
+			(buf[off + 3] << 24)) >>>
+		0
+	);
+}
+
 /**
  * Tokenizes UTF-8 HTML into the flat binary buffer produced by `rust/vdom_core`.
  * Returns null if `vdomCore.wasm` is not ready.
@@ -357,18 +372,40 @@ export function tokenizeHtmlWasm(html: string): Uint8Array | null {
 	}
 	const ex = ensureWasmExports();
 	if (!ex) return null;
-	const bytes = textEncoder.encode(html);
-	const len = bytes.byteLength;
-	const ptr = len > 0 ? ex.alloc(len) : 0;
-	if (len > 0 && ptr === 0) return null;
-	try {
-		if (len > 0) {
-			new Uint8Array(ex.memory.buffer, ptr, len).set(bytes);
+	const htmlLen = html.length;
+	const maxLen = htmlLen * 3;
+	let ptr = 0;
+	let allocLen = 0;
+	let len = 0;
+	if (htmlLen > 0) {
+		if (maxLen <= ENCODE_INTO_MAX_BYTES) {
+			const directPtr = ex.alloc(maxLen);
+			if (directPtr !== 0) {
+				ptr = directPtr;
+				allocLen = maxLen;
+				len =
+					textEncoder.encodeInto(
+						html,
+						new Uint8Array(ex.memory.buffer, ptr, maxLen),
+					).written ?? 0;
+			}
 		}
+		if (ptr === 0) {
+			const bytes = textEncoder.encode(html);
+			len = bytes.byteLength;
+			allocLen = len;
+			ptr = len > 0 ? ex.alloc(len) : 0;
+			if (len > 0 && ptr === 0) return null;
+			if (len > 0) {
+				new Uint8Array(ex.memory.buffer, ptr, len).set(bytes);
+			}
+		}
+	}
+	try {
 		if (ex.tokenize_html(ptr, len) !== 0) return null;
 		return copyOut(ex);
 	} finally {
-		if (len > 0) ex.dealloc(ptr, len);
+		if (allocLen > 0) ex.dealloc(ptr, allocLen);
 		ex.clear_out?.();
 	}
 }
@@ -493,8 +530,7 @@ export function forEachVdomHtmlToken(
 ): number {
 	const totalLen = buf.byteLength;
 	if (totalLen < 4) return 0;
-	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
-	const count = view.getUint32(0, true);
+	const count = readU32LE(buf, 0);
 	let p = 4;
 	let outIdx = 0;
 	let sliceStart = 0;
@@ -520,7 +556,7 @@ export function forEachVdomHtmlToken(
 				attrRemaining = 0;
 				return false;
 			}
-			const kl = view.getUint16(attrPos, true);
+			const kl = readU16LE(buf, attrPos);
 			attrPos += 2;
 			if (attrPos + kl + 4 > totalLen) {
 				attrRemaining = 0;
@@ -528,7 +564,7 @@ export function forEachVdomHtmlToken(
 			}
 			cursor.attrKey = decodeTokenSlice(buf, attrPos, kl);
 			attrPos += kl;
-			const vl = view.getUint32(attrPos, true);
+			const vl = readU32LE(buf, attrPos);
 			attrPos += 4;
 			if (attrPos + vl > totalLen) {
 				attrRemaining = 0;
@@ -550,14 +586,14 @@ export function forEachVdomHtmlToken(
 
 		if (kind === VDOM_TOK_START_TAG) {
 			if (p + 2 > totalLen) break;
-			const nameLen = view.getUint16(p, true);
+			const nameLen = readU16LE(buf, p);
 			p += 2;
 			if (p + nameLen + 3 > totalLen) break;
 			sliceStart = p;
 			sliceLen = nameLen;
 			p += nameLen;
 			cursor.selfClosing = buf[p++] === 1;
-			const attrCount = view.getUint16(p, true);
+			const attrCount = readU16LE(buf, p);
 			p += 2;
 			cursor.attrCount = attrCount;
 			attrRemaining = attrCount;
@@ -570,13 +606,13 @@ export function forEachVdomHtmlToken(
 					ok = false;
 					break;
 				}
-				const kl = view.getUint16(skip, true);
+				const kl = readU16LE(buf, skip);
 				skip += 2 + kl;
 				if (skip + 4 > totalLen) {
 					ok = false;
 					break;
 				}
-				const vl = view.getUint32(skip, true);
+				const vl = readU32LE(buf, skip);
 				skip += 4 + vl;
 				if (skip > totalLen) {
 					ok = false;
@@ -587,7 +623,7 @@ export function forEachVdomHtmlToken(
 			p = skip;
 		} else if (kind === VDOM_TOK_END_TAG || kind === VDOM_TOK_DOCTYPE) {
 			if (p + 2 > totalLen) break;
-			const nameLen = view.getUint16(p, true);
+			const nameLen = readU16LE(buf, p);
 			p += 2;
 			if (p + nameLen > totalLen) break;
 			sliceStart = p;
@@ -595,7 +631,7 @@ export function forEachVdomHtmlToken(
 			p += nameLen;
 		} else if (kind === VDOM_TOK_TEXT || kind === VDOM_TOK_COMMENT) {
 			if (p + 4 > totalLen) break;
-			const textLen = view.getUint32(p, true);
+			const textLen = readU32LE(buf, p);
 			p += 4;
 			if (p + textLen > totalLen) break;
 			sliceStart = p;
@@ -614,8 +650,7 @@ export function forEachVdomHtmlToken(
 /** Decodes the binary token stream returned by `tokenizeHtmlWasm`. */
 export function decodeVdomHtmlTokens(buf: Uint8Array): VdomHtmlToken[] {
 	if (buf.byteLength < 4) return [];
-	const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-	const count = view.getUint32(0, true);
+	const count = readU32LE(buf, 0);
 	const tokens: VdomHtmlToken[] = new Array(count);
 	let outIdx = 0;
 	forEachVdomHtmlToken(buf, (tok) => {
