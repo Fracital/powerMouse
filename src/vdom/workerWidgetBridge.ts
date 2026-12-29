@@ -496,6 +496,7 @@ export class WidgetPostMessageRelay {
 			params.direction === 'sibling-to-sibling'
 				? `sibling:${params.targetNodeId ?? params.targetFrameName ?? params.nodeId}`
 				: `${params.direction}:${params.nodeId}`;
+		const deferredStarts: Array<() => void> = [];
 		const portIds = this.registerOutboundPorts(
 			parsed.transfer,
 			peerKey,
@@ -503,6 +504,7 @@ export class WidgetPostMessageRelay {
 			params.nodeId,
 			params.targetNodeId,
 			params.targetFrameName,
+			deferredStarts,
 		);
 		const cloned = safeCloneWidgetPayload(params.message);
 		this.sendEnvelope({
@@ -521,6 +523,9 @@ export class WidgetPostMessageRelay {
 			targetOrigin: parsed.targetOrigin,
 			portIds,
 		});
+		for (let i = 0; i < deferredStarts.length; i++) {
+			deferredStarts[i]();
+		}
 	}
 
 	/**
@@ -629,6 +634,7 @@ export class WidgetPostMessageRelay {
 		nodeId: number,
 		targetNodeId?: number,
 		targetFrameName?: string,
+		deferredStarts?: Array<() => void>,
 	): string[] {
 		if (!transfer || transfer.length === 0) return [];
 		const portIds: string[] = [];
@@ -644,6 +650,7 @@ export class WidgetPostMessageRelay {
 				nodeId,
 				targetNodeId,
 				targetFrameName,
+				deferredStarts,
 			);
 			portIds.push(portId);
 		}
@@ -687,6 +694,7 @@ export class WidgetPostMessageRelay {
 		nodeId: number,
 		targetNodeId?: number,
 		targetFrameName?: string,
+		deferredStarts?: Array<() => void>,
 	): void {
 		const onMessage = (ev: {
 			data?: unknown;
@@ -694,6 +702,7 @@ export class WidgetPostMessageRelay {
 		}): void => {
 			const rec = this.portsById.get(portId);
 			if (this.disposed || !rec || rec.closed) return;
+			const nestedStarts: Array<() => void> = [];
 			const nestedPortIds = this.registerOutboundPorts(
 				Array.isArray(ev?.ports) ? ev.ports : [],
 				peerKey,
@@ -701,6 +710,7 @@ export class WidgetPostMessageRelay {
 				nodeId,
 				targetNodeId,
 				targetFrameName,
+				nestedStarts,
 			);
 			this.sendEnvelope({
 				kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
@@ -713,17 +723,15 @@ export class WidgetPostMessageRelay {
 				data: safeCloneWidgetPayload(ev?.data),
 				portIds: nestedPortIds,
 			});
+			for (let i = 0; i < nestedStarts.length; i++) {
+				nestedStarts[i]();
+			}
 		};
 
-		let usedAddEventListener = false;
-		if (typeof port.addEventListener === 'function') {
-			port.addEventListener('message', onMessage);
-			usedAddEventListener = true;
-		} else {
-			port.onmessage = onMessage;
-		}
-		port.start?.();
-
+		const usedAddEventListener = typeof port.addEventListener === 'function';
+		// Register the bridged port before attaching the listener and calling
+		// port.start(): VirtualMessagePort.start() flushes queued messages
+		// synchronously, and onMessage drops events when portsById lacks the record.
 		const record: BridgedPortRecord = {
 			portId,
 			peerKey,
@@ -737,6 +745,21 @@ export class WidgetPostMessageRelay {
 			closed: false,
 		};
 		this.portsById.set(portId, record);
+
+		if (usedAddEventListener) {
+			port.addEventListener!('message', onMessage);
+		} else {
+			port.onmessage = onMessage;
+		}
+		if (deferredStarts) {
+			deferredStarts.push(() => {
+				if (!this.disposed && !record.closed) {
+					port.start?.();
+				}
+			});
+		} else {
+			port.start?.();
+		}
 	}
 
 	private closeBridgedPort(

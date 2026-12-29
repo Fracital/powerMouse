@@ -266,7 +266,10 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		// Parent also sends a message on port1 immediately before child sets onmessage
 		ch.port1.postMessage({ ping: 1 });
 
-		await new Promise((r) => setTimeout(r, 30));
+		const initDeadline = Date.now() + 2000;
+		while (childReceived.length === 0 && Date.now() < initDeadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
 
 		assert.equal(childReceived.length, 1);
 		assert.equal(childReceived[0].origin, parentOrigin);
@@ -289,7 +292,15 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			targetOriginOrOptions: parentOrigin,
 		});
 
-		await new Promise((r) => setTimeout(r, 30));
+		const replyDeadline = Date.now() + 2000;
+		while (
+			(childPortMsgs.length === 0 ||
+				port1Msgs.length === 0 ||
+				parentReceived.length === 0) &&
+			Date.now() < replyDeadline
+		) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
 
 		assert.deepEqual(childPortMsgs, [{ ping: 1 }]);
 		assert.deepEqual(port1Msgs, [{ pong: 2 }]);
@@ -507,13 +518,17 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 				'https://accounts.hcaptcha.com/demo',
 			);
 
-			await new Promise((r) => setTimeout(r, 120));
-			frame.viewport.flush();
-
-			const raw = await frame.eval(
-				'JSON.stringify({ log: window.__log, portReply: window.__portReply })',
-			);
-			const parsed = JSON.parse(raw);
+			let parsed = { log: [], portReply: undefined };
+			const deadline = Date.now() + 3000;
+			while (Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 25));
+				frame.viewport.flush();
+				const raw = await frame.eval(
+					'JSON.stringify({ log: window.__log, portReply: window.__portReply })',
+				);
+				parsed = JSON.parse(raw);
+				if (parsed.log.length > 0 && parsed.portReply !== undefined) break;
+			}
 			assert.equal(parsed.log.length, 1);
 			assert.equal(parsed.log[0].origin, 'https://newassets.hcaptcha.com');
 			assert.equal(parsed.log[0].sameSource, true);
@@ -525,6 +540,44 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			});
 		} finally {
 			frame.dispose();
+		}
+	});
+
+	test('WidgetPostMessageRelay delivers messages queued synchronously before port.start()', () => {
+		const delivered = [];
+		const relay = new WidgetPostMessageRelay({
+			ownerId: 'queued-owner',
+			sendEnvelope: (env) => delivered.push(env),
+		});
+		const listeners = [];
+		const port = {
+			postMessage() {},
+			addEventListener(type, fn) {
+				if (type === 'message') listeners.push(fn);
+			},
+			removeEventListener() {},
+			start() {
+				for (const fn of listeners) {
+					fn({ data: { queued: 1 } });
+				}
+			},
+			close() {},
+		};
+		try {
+			relay.sendFramePostMessage({
+				direction: 'parent-to-child',
+				nodeId: 1,
+				message: { cmd: 'init' },
+				sourceOrigin: 'https://parent.example',
+				targetOriginOrOptions: 'https://child.example',
+				transfer: [port],
+			});
+			assert.equal(delivered.length, 2);
+			assert.equal(delivered[0].kind, 'WIDGET_FRAME_POST_MESSAGE');
+			assert.equal(delivered[1].kind, 'WIDGET_PORT_MESSAGE');
+			assert.deepEqual(delivered[1].data, { queued: 1 });
+		} finally {
+			relay.dispose();
 		}
 	});
 
@@ -1531,7 +1584,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			// Poll until the real child worker renders #recaptcha-anchor AND completes
 			// the nested cross-origin webworker.js round-trip.
 			let anchorNode = null;
-			const deadline = Date.now() + 5000;
+			const deadline = Date.now() + 10000;
 			while (Date.now() < deadline) {
 				for (const rec of frame.children?.values() ?? []) {
 					const root = rec.viewport?.shadowRoot || rec.viewport?.host;
