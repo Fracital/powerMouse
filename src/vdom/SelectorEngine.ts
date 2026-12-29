@@ -640,14 +640,20 @@ function parseSelectorListInternal(
 	if (depth > MAX_SELECTOR_NESTING_DEPTH) {
 		throw new SyntaxError('Selector nesting depth exceeded');
 	}
+	if (depth === 0 && selectorCache) {
+		const direct = selectorCache.get(selector);
+		if (direct) return direct;
+	}
 	const key = selector.trim();
 	if (!key) {
 		throw new SyntaxError('Empty selector');
 	}
 	if (depth === 0) {
 		if (selectorCache) {
-			const cached = selectorCache.get(key);
-			if (cached) return cached;
+			if (key !== selector) {
+				const cached = selectorCache.get(key);
+				if (cached) return cached;
+			}
 		} else {
 			selectorCache = new Map();
 		}

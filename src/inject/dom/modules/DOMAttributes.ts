@@ -75,6 +75,11 @@ import {
 import NavigationHintModule from './NavigationHint';
 import TokenListsModule from './TokenLists';
 
+function stripHash(href: string): string {
+	const hash = href.indexOf('#');
+	return hash === -1 ? href : href.slice(0, hash);
+}
+
 /**
  * A frame element's container policy as its allow attribute says it, with
  * `allowfullscreen` read as `fullscreen *` where the attribute does not name
@@ -469,7 +474,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					(Reflect.apply(read, target, ['integrity']) as string | null);
 				if (metadata === null) return;
 				Reflect.apply(stop, event, []);
-				const again = href.replace(/#.*$/s, '') + REFUSED_FRAGMENT;
+				const again = stripHash(href) + REFUSED_FRAGMENT;
 				hiddenMutation(() => {
 					Reflect.apply(write, target, ['integrity', metadata]);
 					Reflect.apply(remove, target, [`${markerPrefix()}integrity`]);
@@ -1578,7 +1583,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							> | null
 						)?.[moduleClient.names.client] as DocumentClient | undefined;
 						const hints = shown?.getModule?.(NavigationHintModule);
-						if (hints) hints.judged = resource.url.href.replace(/#.*$/s, '');
+						if (hints) hints.judged = stripHash(resource.url.href);
 					} catch (error) {
 						// a document of another origin, or none
 					}
@@ -2867,7 +2872,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						const refusal = moduleClient.refusalURL(
 							'https',
 							url.href,
-							url.href.replace(/#.*$/s, ''),
+							stripHash(url.href),
 						);
 						refusedBases.set(element, [
 							element.getAttributeOG('href')!,

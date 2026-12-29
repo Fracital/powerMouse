@@ -24,13 +24,16 @@ export { scriptLead };
 
 /** whether a script is printed compact: minified code comes back minified */
 export const minified = (script: string) => {
+	const limit = script.length / 200;
 	let lines = 1;
 	for (
 		let at = script.indexOf('\n');
 		at !== -1;
 		at = script.indexOf('\n', at + 1)
-	)
+	) {
 		lines++;
+		if (lines >= limit) return false;
+	}
 	return script.length / lines > 200;
 };
 
