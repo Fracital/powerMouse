@@ -864,4 +864,28 @@ mod tests {
             out.css
         );
     }
+
+    #[test]
+    fn import_layer_double_escape_and_nested_combinators() {
+        let css = r#"
+            @import url("https://example.com/base.css") layer(base) supports(display: grid) screen;
+            @import url("\\6a avascript:alert(1)");
+            @import "https://example.com/theme.css" layer(theme);
+            .wrap {
+                &:root { color: red; }
+                & > html { color: blue; }
+                & > body { color: green; }
+                html& { color: yellow; }
+            }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert_eq!(
+            out.imports,
+            vec!["https://example.com/base.css", "https://example.com/theme.css"]
+        );
+        assert!(out.css.contains("&.vdom-html { color: red; }"), "got: {}", out.css);
+        assert!(out.css.contains("& > :not(*) { color: blue; }"), "got: {}", out.css);
+        assert!(out.css.contains("& > div:where(.vdom-body) { color: green; }"), "got: {}", out.css);
+        assert!(out.css.contains("div:where(.vdom-html)& { color: yellow; }"), "got: {}", out.css);
+    }
 }

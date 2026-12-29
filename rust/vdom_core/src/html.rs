@@ -68,7 +68,10 @@ fn is_attr_key_stop(b: u8) -> bool {
 
 #[inline]
 fn is_rawtext_tag(lower_name: &[u8]) -> bool {
-	matches!(lower_name, b"script" | b"style" | b"textarea" | b"title")
+	matches!(
+		lower_name,
+		b"script" | b"style" | b"textarea" | b"title" | b"noembed" | b"noframes" | b"xmp"
+	)
 }
 
 #[inline]

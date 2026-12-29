@@ -400,7 +400,13 @@ impl ScoperState {
                     if at.name == "import" {
                         if let Some(raw_url) = extract_import_url(at.prelude) {
                             if !raw_url.is_empty() && !is_unsafe_css_url(&raw_url) {
-                                self.imports.push(raw_url);
+                                let double_unsafe = raw_url.as_bytes().contains(&b'\\') && {
+                                    let once = decode_css_escapes(&raw_url, true);
+                                    is_unsafe_css_url(&once)
+                                };
+                                if !double_unsafe {
+                                    self.imports.push(raw_url);
+                                }
                             }
                         }
                     } else if at.name == "keyframes" || at.name == "-webkit-keyframes" {

@@ -294,6 +294,42 @@ mod tests {
 				"const c = \"<!--\";",
 			]
 		);
+
+		// Additional HTML5 rawtext elements matching VirtualDOM.ts RAW_TEXT_ELEMENTS
+		let extra_raw = "<xmp><div>raw1</div></xmp><noembed><b>raw2</b></noembed><noframes><i>raw3</i></noframes>";
+		let rbuf = html::tokenize_html(extra_raw);
+		let mut rp = 4usize;
+		let mut rtexts = Vec::new();
+		while rp < rbuf.len() {
+			let kind = rbuf[rp];
+			rp += 1;
+			match kind {
+				html::TOK_START_TAG => {
+					let nl = read_u16(&rbuf, rp) as usize;
+					rp += 2 + nl + 1;
+					let ac = read_u16(&rbuf, rp) as usize;
+					rp += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&rbuf, rp) as usize;
+						rp += 2 + kl;
+						let vl = read_u32(&rbuf, rp) as usize;
+						rp += 4 + vl;
+					}
+				}
+				html::TOK_END_TAG => {
+					let nl = read_u16(&rbuf, rp) as usize;
+					rp += 2 + nl;
+				}
+				html::TOK_TEXT => {
+					let tl = read_u32(&rbuf, rp) as usize;
+					rp += 4;
+					rtexts.push(String::from_utf8(rbuf[rp..rp + tl].to_vec()).unwrap());
+					rp += tl;
+				}
+				_ => panic!("unexpected kind {kind}"),
+			}
+		}
+		assert_eq!(rtexts, vec!["<div>raw1</div>", "<b>raw2</b>", "<i>raw3</i>"]);
 	}
 
 	#[test]
