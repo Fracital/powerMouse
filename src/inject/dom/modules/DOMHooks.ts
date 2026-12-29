@@ -1302,7 +1302,10 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						});
 						if (text === '') return;
 						const lines =
-							name === 'innerText' ? text.split(/\r\n|\r|\n/) : [text];
+							name === 'innerText' &&
+							(text.includes('\n') || text.includes('\r'))
+								? text.split(/\r\n|\r|\n/)
+								: [text];
 						const nodes: (string | Node)[] = [];
 						for (const [index, line] of lines.entries()) {
 							if (index) nodes.push(realm.document.createElement('br'));

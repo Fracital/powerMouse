@@ -293,21 +293,16 @@ function sentBytes(timing: string | null): string[] {
 /** responses that came with RESPONSE_TYPE_HEADER, which the page never sees */
 const marked = new LazyWeakSet<Response>();
 
-/** the names of a Server-Timing value's metrics */
-const metricNames = (value: string) =>
-	value.split(',').map((metric) => metric.split(';')[0].trim());
-
-/**
- * A Server-Timing value without the worker's metrics (PROXY_METRICS), as
- * the site sent it (siteMetrics), or null for none left or for a header the
- * page may not read at all (TIMING_ONLY_MARKER)
- */
 export function withoutProxyMetrics(value: string): string | null {
-	const names = metricNames(value);
-	if (names.includes(TIMING_ONLY_MARKER)) return null;
-	const kept = value
-		.split(',')
-		.filter((metric, index) => !PROXY_METRICS.includes(names[index]));
+	const parts = value.split(',');
+	const kept: string[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const metric = parts[i];
+		const semi = metric.indexOf(';');
+		const name = (semi === -1 ? metric : metric.slice(0, semi)).trim();
+		if (name === TIMING_ONLY_MARKER) return null;
+		if (!PROXY_METRICS.includes(name)) kept.push(metric);
+	}
 	return kept.length ? siteMetrics(kept.join(',').trim()) : null;
 }
 
