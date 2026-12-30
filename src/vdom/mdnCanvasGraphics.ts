@@ -2871,7 +2871,9 @@ export function parseCssColor(input: string): RGBA | null {
 	const s = input.trim().toLowerCase();
 	if (!s) return cacheCssColor(input, null);
 
-	const named = NAMED_COLORS[s];
+	const named = Object.prototype.hasOwnProperty.call(NAMED_COLORS, s)
+		? NAMED_COLORS[s]
+		: undefined;
 	if (named) {
 		return cacheCssColor(input, {
 			r: named[0],

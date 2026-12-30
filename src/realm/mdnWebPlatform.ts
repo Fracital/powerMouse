@@ -36,7 +36,12 @@ export class VirtualDOMException extends Error {
 	constructor(message = '', name = 'Error') {
 		super(message);
 		this.name = name;
-		this.code = LEGACY_DOM_EXCEPTION_CODES[name] ?? 0;
+		this.code = Object.prototype.hasOwnProperty.call(
+			LEGACY_DOM_EXCEPTION_CODES,
+			name,
+		)
+			? LEGACY_DOM_EXCEPTION_CODES[name]
+			: 0;
 	}
 }
 
@@ -280,7 +285,12 @@ export class VirtualTextDecoder {
 	constructor(label = 'utf-8', options: VirtualTextDecoderOptions | null = {}) {
 		const raw = String(label);
 		const normalized = raw.trim().toLowerCase();
-		const canonical = DECODER_LABEL_MAP[normalized];
+		const canonical = Object.prototype.hasOwnProperty.call(
+			DECODER_LABEL_MAP,
+			normalized,
+		)
+			? DECODER_LABEL_MAP[normalized]
+			: undefined;
 		if (!canonical) {
 			throw new RangeError(
 				`The encoding label provided ('${raw}') is invalid.`,

@@ -4519,8 +4519,9 @@ function deriveLegacyKeyCode(
 	code: string | undefined,
 ): number {
 	if (key) {
-		const mapped = LEGACY_KEY_CODES[key];
-		if (mapped !== undefined) return mapped;
+		if (Object.prototype.hasOwnProperty.call(LEGACY_KEY_CODES, key)) {
+			return LEGACY_KEY_CODES[key];
+		}
 		if (key.length === 1) {
 			const c = key.charCodeAt(0);
 			if (c >= 97 && c <= 122) return c - 32;

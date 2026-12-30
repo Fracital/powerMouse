@@ -26,7 +26,9 @@ export class VirtualAudioRtcDOMException extends Error {
 	constructor(message = '', name = 'Error') {
 		super(message);
 		this.name = name;
-		this.code = DOM_EXCEPTION_CODES[name] ?? 0;
+		this.code = Object.prototype.hasOwnProperty.call(DOM_EXCEPTION_CODES, name)
+			? DOM_EXCEPTION_CODES[name]
+			: 0;
 	}
 }
 
