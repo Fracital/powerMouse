@@ -633,4 +633,35 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			'ok',
 		);
 	});
+
+	it('bails on with statements and shadowed block let/const declarations', () => {
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var o = { a: 7 }; with (o) { return a; } })();',
+				'with_stmt.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var x = "outer"; { let x = "inner"; } return x; })();',
+				'block_let_shadow.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var x = 1; { const x = 2; var r = x; } return r + ":" + x; })();',
+				'block_const_shadow.js',
+			),
+			null,
+		);
+		// Non-shadowing block let stays on the bytecode VM.
+		const fastBlock = compileToBytecode(
+			'(function(){ { let y = 41; return y + 1; } })();',
+			'block_let_fast.js',
+		);
+		assert.ok(fastBlock !== null);
+		assert.equal(new BytecodeEngine(fastBlock, { jit: false }).execute({}), 42);
+	});
 });

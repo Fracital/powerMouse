@@ -974,6 +974,7 @@ class Parser {
 				t.val === 'async' ||
 				t.val === 'switch' ||
 				t.val === 'do' ||
+				t.val === 'with' ||
 				t.val === 'import' ||
 				t.val === 'export'
 			) {
@@ -2769,6 +2770,24 @@ class FnCompiler {
 				}
 				return;
 			case 'Block':
+				// ECMA-262 14.2: block-scoped let/const that shadow an outer binding or
+				// are read before initialization require a block lexical environment;
+				// bail to native evaluation while keeping simple blocks on the VM.
+				for (const s of stmt.body) {
+					if (s.type === 'VarDecl' && s.kind !== 'var') {
+						for (const d of s.decls) {
+							if (
+								this.resolveLocal(d.name) !== -1 ||
+								this.resolveUpvalue(d.name) !== -1 ||
+								(this.isTopLevel && this.freeGlobals.indexOf(d.name) !== -1)
+							) {
+								throw new SyntaxError(
+									'shadowed block let/const uses native backend',
+								);
+							}
+						}
+					}
+				}
 				for (const s of stmt.body) this.compileStmt(s);
 				return;
 			case 'If': {
