@@ -1800,7 +1800,11 @@ export class ServiceWorkers {
 		// and the page is not kept waiting for Chrome's fetch event limit
 		for (const pending of this.#fetches.values())
 			if (pending.instance === instance) pending.resolve({ kind: 'network' });
-		instance.port?.close();
+		try {
+			instance.port?.close();
+		} catch {
+			// worker port already closed
+		}
 		instance.host.stop(instance.id);
 		if (this.#instances.get(instance.version) === instance)
 			this.#instances.delete(instance.version);

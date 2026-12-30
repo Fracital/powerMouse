@@ -1067,10 +1067,26 @@ function forget(ref: ControllerRef, reason: string) {
 		remoteExtensions.delete(ref.directory);
 	}
 	ref.rpc.abort(reason);
-	ref.transport.close(reason);
-	ref.pool?.close();
-	ref.dropModules?.();
-	ref.port.close();
+	try {
+		ref.transport.close(reason);
+	} catch {
+		// transport already closed
+	}
+	try {
+		ref.pool?.close();
+	} catch {
+		// pool already closed
+	}
+	try {
+		ref.dropModules?.();
+	} catch {
+		// modules listener already dropped
+	}
+	try {
+		ref.port.close();
+	} catch {
+		// controller port already closed
+	}
 }
 
 /**

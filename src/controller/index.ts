@@ -4084,7 +4084,13 @@ export class StompController extends EventTarget {
 		// a new handshake is a new (or restarted) service worker: it holds no
 		// port to the emulated workers this controller hosts, and starts them
 		// again when it needs them
-		for (const port of this.#adblockPorts.values()) port.close();
+		for (const port of this.#adblockPorts.values()) {
+			try {
+				port.close();
+			} catch {
+				// adblock port already closed
+			}
+		}
 		this.#adblockPorts.clear();
 		this.#closeShadowBlocker();
 		for (const worker of this.#serviceWorkers.values()) {
@@ -5165,7 +5171,13 @@ export class StompController extends EventTarget {
 			this.#worker.terminate();
 			this.#worker = undefined;
 		}
-		for (const port of this.#adblockPorts.values()) port.close();
+		for (const port of this.#adblockPorts.values()) {
+			try {
+				port.close();
+			} catch {
+				// adblock port already closed
+			}
+		}
 		this.#adblockPorts.clear();
 		this.#closeShadowBlocker();
 		for (const worker of this.#serviceWorkers.values()) {

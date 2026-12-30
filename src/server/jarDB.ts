@@ -236,7 +236,11 @@ export class RemoteJar implements JarDB {
 							const idx = this.#ports.indexOf(stale);
 							if (idx !== -1) this.#ports.splice(idx, 1);
 							stale.ac.abort();
-							stale.jar.port.close();
+							try {
+								stale.jar.port.close();
+							} catch {
+								// stale port already closed
+							}
 						}
 						this.#current = open;
 						for (const { call } of this.#pending.values())
