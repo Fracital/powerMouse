@@ -1634,6 +1634,15 @@ export class VirtualPath2D {
 		endAngle: number,
 		counterclockwise = false,
 	): void {
+		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(radius) ||
+			!Number.isFinite(startAngle) ||
+			!Number.isFinite(endAngle)
+		) {
+			return;
+		}
 		if (radius < 0) {
 			throw new DOMException(
 				'Arc radius must be non-negative',
@@ -1722,12 +1731,7 @@ export class VirtualPath2D {
 		endAngle: number,
 		counterclockwise = false,
 	): void {
-		if (radiusX < 0 || radiusY < 0) {
-			throw new DOMException(
-				'Ellipse radii must be non-negative',
-				'IndexSizeError',
-			);
-		}
+
 		if (
 			!Number.isFinite(x) ||
 			!Number.isFinite(y) ||
@@ -1738,6 +1742,12 @@ export class VirtualPath2D {
 			!Number.isFinite(endAngle)
 		) {
 			return;
+		}
+		if (radiusX < 0 || radiusY < 0) {
+			throw new DOMException(
+				'Ellipse radii must be non-negative',
+				'IndexSizeError',
+			);
 		}
 		const pts: Point2D[] = [];
 		appendEllipsePoints(
