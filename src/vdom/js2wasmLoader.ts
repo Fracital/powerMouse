@@ -301,9 +301,11 @@ export function compileJsWithRust(
 	const srcBytes = textEncoder.encode(source);
 	const urlBytes = textEncoder.encode(scriptUrl);
 
-	const srcPtr = writeBytes(ex, srcBytes);
-	const urlPtr = writeBytes(ex, urlBytes);
+	let srcPtr = 0;
+	let urlPtr = 0;
 	try {
+		srcPtr = writeBytes(ex, srcBytes);
+		urlPtr = writeBytes(ex, urlBytes);
 		const status = ex.compile_js(
 			srcPtr,
 			srcBytes.byteLength,
@@ -356,9 +358,11 @@ export function liftScopesWithRust(
 	const srcBytes = textEncoder.encode(source);
 	const idBytes = textEncoder.encode(scriptId);
 
-	const srcPtr = writeBytes(ex, srcBytes);
-	const idPtr = writeBytes(ex, idBytes);
+	let srcPtr = 0;
+	let idPtr = 0;
 	try {
+		srcPtr = writeBytes(ex, srcBytes);
+		idPtr = writeBytes(ex, idBytes);
 		const status = ex.lift_scopes(
 			srcPtr,
 			srcBytes.byteLength,
