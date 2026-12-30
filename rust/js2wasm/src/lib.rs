@@ -811,4 +811,49 @@ scan(4);
 		assert!(out.functions.iter().any(|f| f.name == "inc"));
 		assert!(out.functions.iter().any(|f| f.name == "scan"));
 	}
+
+	#[test]
+	fn compile_switch_fallthrough_labeled_try_finally_nan_and_neg_zero() {
+		let src = r#"
+function classify(v) {
+	let r = 0;
+	switch (v) {
+		case 1:
+		case 2:
+			r = 10;
+			break;
+		default:
+			r = -1;
+	}
+	return r;
+}
+function labeledLoop(n) {
+	let s = 0;
+	outer: for (let i = 0; i < n; i++) {
+		try {
+			if (i === 1) continue outer;
+			if (i === 3) break outer;
+			s += i;
+		} finally {
+			s += 100;
+		}
+	}
+	return s;
+}
+function edgeNumbers(x) {
+	let nanCheck = x === x;
+	let negZeroEq = (-0 === 0);
+	let esc = "\u0041\u{1F600}\x42";
+	return (nanCheck ? 1 : 0) + (negZeroEq ? 2 : 0) + esc.length;
+}
+classify(1);
+labeledLoop(5);
+edgeNumbers(0 / 0);
+"#;
+		let out = compile_js_to_wasm(src, "edge.js").expect("compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(out.functions.iter().any(|f| f.name == "classify"));
+		assert!(out.functions.iter().any(|f| f.name == "labeledLoop"));
+		assert!(out.functions.iter().any(|f| f.name == "edgeNumbers"));
+	}
 }
