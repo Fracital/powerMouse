@@ -117,27 +117,30 @@ function refusedHere(script: string, type: ScriptType): boolean {
 	}
 }
 
+const UNICODE_ESC_RE = /\\u(?:\{([0-9a-fA-F]+)\}|([0-9a-fA-F]{4}))/g;
+const WORD_WITH_ESC_RE = /(?:[\w$]|\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4}))+/g;
+const decodeUnit = (_: string, braced?: string, plain?: string) => {
+	// (one past the last code point is no name's)
+	const point = parseInt((braced ?? plain)!, 16);
+	return point > 0x10ffff ? '\\' : String.fromCodePoint(point);
+};
+
 /** a name with an escape in its text, decoded */
 const decoded = (written: string) =>
-	written.replace(
-		/\\u(?:\{([0-9a-fA-F]+)\}|([0-9a-fA-F]{4}))/g,
-		(_, braced, plain) => {
-			// (one past the last code point is no name's)
-			const point = parseInt(braced ?? plain, 16);
-			return point > 0x10ffff ? '\\' : String.fromCodePoint(point);
-		},
-	);
+	written.replace(UNICODE_ESC_RE, decodeUnit);
 
 /** whether `script` writes `eval` or `arguments` with an escape (as a name or anywhere) */
 function escapesEval(script: string): boolean {
 	if (!script.includes('\\u')) return false;
-	for (const [word] of script.matchAll(
-		/(?:[\w$]|\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4}))+/g,
-	))
+	WORD_WITH_ESC_RE.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = WORD_WITH_ESC_RE.exec(script)) !== null) {
+		const word = match[0];
 		if (word.includes('\\')) {
 			const d = decoded(word);
 			if (d === 'eval' || d === 'arguments') return true;
 		}
+	}
 	return false;
 }
 
