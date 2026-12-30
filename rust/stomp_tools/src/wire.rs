@@ -1678,4 +1678,34 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn wire_200_png_lz4_varuint_string_table_truncation_fuzz() {
+		let mut state: u32 = 0x8a5c_d789;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		for i in 0..200u32 {
+			let n = next();
+			let mut raw = Vec::with_capacity(24);
+			for _ in 0..(1 + (n as usize % 24)) {
+				raw.push(next() as u8);
+			}
+			let _ = decode_wire_message(&raw);
+			let _ = lz4_decompress_block(&raw, 64);
+			let mut r = Reader::new(&raw, 0);
+			let _ = r.read_varuint();
+			if (i & 3) == 0 {
+				let w = 1 + (n % 4);
+				let h = 1 + ((n >> 4) % 4);
+				let rgba = vec![(n & 0xff) as u8; (w * h * 4) as usize];
+				let png = encode_png_rgba(w, h, &rgba).expect("png ok");
+				assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+				assert!(png.len() > 24);
+			}
+		}
+	}
 }
