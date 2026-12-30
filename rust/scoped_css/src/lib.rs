@@ -1714,4 +1714,37 @@ mod tests {
             assert!(out.css.contains(&format!(".ks-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_wave201_at_rules_nesting_escape_math_fuzz() {
+        let mut state: u32 = 0x2010_0201;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@keyframes w2 { 0% { transform: translateX(0); } 100% { transform: translateX(2rem); } }",
+            "@font-face { font-family: 'W'; src: url('w.woff2') format('woff2'); unicode-range: U+0000-00FF; }",
+            "@container card (inline-size >= 15rem) { .b\\:2 { padding: calc(1rem + 2cqw); } }",
+            "@supports (selector(:is(.a, .b))) { @layer u { @scope (.s) to (.t) { :scope > .i { color: var(--fg, #111); } } } }",
+            ".g { &:focus-visible { line-height: clamp(1rem, 1.5vw + 0.5rem, 2rem); } }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .w201-{i} {{ border: 0; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".w201-{i}")));
+        }
+    }
 }
