@@ -2180,10 +2180,19 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						const unseen = (key: string | symbol) =>
 							typeof key === 'string' &&
 							(isMarker(key) || isHidden(owner, key));
+						const isDigits = (s: string): boolean => {
+							const len = s.length;
+							if (len === 0) return false;
+							for (let i = 0; i < len; i++) {
+								const c = s.charCodeAt(i);
+								if (c < 48 || c > 57) return false;
+							}
+							return true;
+						};
 						const view = new Proxy(map, {
 							get: (map, key) => {
 								if (key === 'length') return visible().length;
-								if (typeof key === 'string' && /^\d+$/.test(key))
+								if (typeof key === 'string' && isDigits(key))
 									return visible()[Number(key)];
 								if (unseen(key)) return undefined;
 								// the methods are the prototype's own (map.item is
@@ -2196,7 +2205,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 								return value;
 							},
 							has: (map, key) =>
-								typeof key === 'string' && /^\d+$/.test(key)
+								typeof key === 'string' && isDigits(key)
 									? Number(key) < visible().length
 									: unseen(key)
 										? false
@@ -2211,7 +2220,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 										...visible().map((_, i) => String(i)),
 										...keys.flatMap((key): (string | symbol)[] => {
 											if (typeof key !== 'string') return [key];
-											if (/^\d+$/.test(key) || isHidden(owner, key)) return [];
+											if (isDigits(key) || isHidden(owner, key)) return [];
 											if (!isMarker(key)) return [key];
 											const base = key.slice(markerPrefix().length);
 											return keys.includes(base) ? [] : [base];

@@ -66,7 +66,10 @@ export default class NavigateModule extends Module<DocumentClient> {
 		// id, heard after apply as an answer is
 		const served = moduleClient.servedClient;
 		if (served && !moduleClient.nested) client = served;
-		else if (/^https?:$/.test(global.location.protocol))
+		else if (
+			global.location.protocol === 'https:' ||
+			global.location.protocol === 'http:'
+		)
 			(served
 				? Promise.resolve(served)
 				: fetch(
@@ -318,7 +321,11 @@ export default class NavigateModule extends Module<DocumentClient> {
 				SITE_RUNS,
 				moduleClient.names.client,
 			);
-			if (run && Array.isArray(told) && /^(push|replace|reload)$/.test(type))
+			if (
+				run &&
+				Array.isArray(told) &&
+				(type === 'push' || type === 'replace' || type === 'reload')
+			)
 				for (const entry of told as {
 					frame: unknown;
 					push: unknown;
