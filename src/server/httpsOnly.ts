@@ -121,7 +121,15 @@ const PAGE_RESPONSE_INIT: ResponseInit = {
 };
 
 const escapeChar = (c: string) => HTML_ENTITIES[c]!;
-const escapeHTML = (text: string) => text.replace(HTML_RE, escapeChar);
+const hasHtmlChar = (text: string): boolean => {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 38 || c === 60 || c === 62 || c === 34 || c === 39) return true;
+	}
+	return false;
+};
+const escapeHTML = (text: string) =>
+	hasHtmlChar(text) ? text.replace(HTML_RE, escapeChar) : text;
 
 const HEX_CHARS = '0123456789abcdef';
 const escapeLiteralChar = (c: string) => {

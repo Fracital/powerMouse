@@ -203,7 +203,12 @@ export function filterNativeRequestHeaders(
 /** the statuses whose Location the browser follows */
 export const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 
-const REDIRECT_STATUS_SET = new Set(REDIRECT_STATUSES);
+const isRedirectStatus = (status: number): boolean =>
+	status === 301 ||
+	status === 302 ||
+	status === 303 ||
+	status === 307 ||
+	status === 308;
 
 export function filterResponseHeaders(
 	headers: Readonly<Headers>,
@@ -212,7 +217,7 @@ export function filterResponseHeaders(
 	transformRoute: RouteTransform,
 	additionalFilter: AdditionalFilter | void,
 ): Headers {
-	const isRedirect = REDIRECT_STATUS_SET.has(status);
+	const isRedirect = isRedirectStatus(status);
 	const entries: [string, string][] = [];
 	for (const entry of headers) {
 		const name = entry[0];
