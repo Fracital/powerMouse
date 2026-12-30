@@ -335,9 +335,22 @@ export function unrouteCSS(
 			}
 			if (!serialized && !markup) return `url(${token})`;
 			const css = serializeCSSURL(`url(${token.trim()})`);
-			return markup
-				? css.replace(/[&"\u00a0<>]/g, (char) => ATTRIBUTE_ESCAPES[char])
-				: css;
+			if (!markup) return css;
+			let escaped = '';
+			let start = 0;
+			for (let i = 0; i < css.length; i++) {
+				const c = css.charCodeAt(i);
+				let rep: string;
+				if (c === 38) rep = '&amp;';
+				else if (c === 34) rep = '&quot;';
+				else if (c === 160) rep = '&nbsp;';
+				else if (c === 60) rep = '&lt;';
+				else if (c === 62) rep = '&gt;';
+				else continue;
+				escaped += css.slice(start, i) + rep;
+				start = i + 1;
+			}
+			return start === 0 ? css : escaped + css.slice(start);
 		},
 	);
 }
