@@ -9379,6 +9379,8 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.targets.clear();
+			this.targetBoxes.clear();
+			this.lastSizes.clear();
 			this.zeroSizedTargets.clear();
 			activeResizeObservers.delete(this);
 			maybeStopObserverPollTimer();
@@ -9967,6 +9969,7 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.targets.clear();
+			this.lastStates.clear();
 			this.pending = [];
 			this.releaseRootLayout();
 			activeIntersectionObservers.delete(this);
