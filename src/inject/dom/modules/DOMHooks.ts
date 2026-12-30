@@ -2019,17 +2019,23 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		] as const)
 			(realm.Element.prototype as any)[method] = proxyModule.wrapFunction(
 				realm.Element.prototype[method],
-				(target, that, args) =>
-					(args[0] === null || args[0] === '') &&
-					args.length > 1 &&
-					that instanceof realm.Element &&
-					(isMarker(args[1]) || isHidden(that, args[1]))
-						? method === 'getAttributeNodeNS'
-							? null
-							: method === 'hasAttributeNS'
-								? false
-								: undefined
-						: Reflect.apply(target, that, args),
+				(target, that, args) => {
+					if (
+						(args[0] === null || args[0] === '') &&
+						args.length > 1 &&
+						that instanceof realm.Element
+					) {
+						const local = String(args[1]);
+						if (isMarker(local) || isHidden(that, local))
+							return method === 'getAttributeNodeNS'
+								? null
+								: method === 'hasAttributeNS'
+									? false
+									: undefined;
+						return Reflect.apply(target, that, [args[0], local]);
+					}
+					return Reflect.apply(target, that, args);
+				},
 			);
 
 		/**
