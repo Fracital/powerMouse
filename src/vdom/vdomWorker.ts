@@ -563,9 +563,59 @@ function stripAsciiControls(raw: string): string {
 	return out.trimStart();
 }
 
+const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
+
+function startsWithJavascriptScheme(s: string): boolean {
+	return (
+		s.length >= 11 &&
+		s.charCodeAt(10) === 58 &&
+		(s.charCodeAt(0) | 32) === 106 &&
+		(s.charCodeAt(1) | 32) === 97 &&
+		(s.charCodeAt(2) | 32) === 118 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		(s.charCodeAt(4) | 32) === 115 &&
+		(s.charCodeAt(5) | 32) === 99 &&
+		(s.charCodeAt(6) | 32) === 114 &&
+		(s.charCodeAt(7) | 32) === 105 &&
+		(s.charCodeAt(8) | 32) === 112 &&
+		(s.charCodeAt(9) | 32) === 116
+	);
+}
+
+function isJsIdent(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (
+		!(
+			(c0 >= 65 && c0 <= 90) ||
+			(c0 >= 97 && c0 <= 122) ||
+			c0 === 95 ||
+			c0 === 36
+		)
+	) {
+		return false;
+	}
+	for (let i = 1; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			!(
+				(c >= 65 && c <= 90) ||
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 36
+			)
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function isJavascriptUrl(raw: string): boolean {
 	if (!raw) return false;
-	return /^javascript:/i.test(stripAsciiControls(raw));
+	return startsWithJavascriptScheme(stripAsciiControls(raw));
 }
 
 function decodeJavascriptUrlBody(raw: string): string {
@@ -1367,7 +1417,7 @@ function extractBindingNamesFromPattern(pattern: string): string[] {
 					names.push(
 						...extractBindingNamesFromPattern(seg.slice(colonIdx + 1).trim()),
 					);
-				} else if (/^[A-Za-z_$][\w$]*$/.test(seg)) {
+				} else if (isJsIdent(seg)) {
 					names.push(seg);
 				}
 			}
@@ -1394,7 +1444,7 @@ function extractBindingNamesFromPattern(pattern: string): string[] {
 		}
 		return names;
 	}
-	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+	if (isJsIdent(trimmed)) {
 		names.push(trimmed);
 	}
 	return names;
@@ -3946,7 +3996,7 @@ function rewriteImportClause(
 		return `const ${tmpVar} = await __import(${specLit}); const ${defAndNamed[1]} = ${tmpVar}.default; const { ${destruct} } = ${tmpVar};`;
 	}
 	// import def from 'spec'
-	if (/^[A-Za-z_$][\w$]*$/.test(clause)) {
+	if (isJsIdent(clause)) {
 		return `const ${clause} = (await __import(${specLit})).default;`;
 	}
 	return `await __import(${specLit});`;
@@ -10284,7 +10334,8 @@ export class VdomWorkerRuntime {
 			if (this.skipScriptKeys.has(preKey)) {
 				const needsGlobalEnv =
 					!preSrc &&
-					/\bGLOBAL_ENV\s*=/.test(scriptEl.textContent) &&
+					scriptEl.textContent.includes('GLOBAL_ENV') &&
+					GLOBAL_ENV_ASSIGN_RE.test(scriptEl.textContent) &&
 					!(this.realm?.globalThis as Record<string, unknown> | undefined)
 						?.GLOBAL_ENV;
 				if (!needsGlobalEnv) {
@@ -10657,7 +10708,8 @@ export class VdomWorkerRuntime {
 		if (this.skipScriptKeys.has(scriptKey)) {
 			const needsGlobalEnv =
 				!srcAttr &&
-				/\bGLOBAL_ENV\s*=/.test(code) &&
+				code.includes('GLOBAL_ENV') &&
+				GLOBAL_ENV_ASSIGN_RE.test(code) &&
 				!(this.realm.globalThis as Record<string, unknown>).GLOBAL_ENV;
 			if (!needsGlobalEnv) {
 				return;
@@ -11419,7 +11471,8 @@ export class VdomWorkerRuntime {
 		if (this.skipScriptKeys.has(scriptKey)) {
 			const needsGlobalEnv =
 				!srcAttr &&
-				/\bGLOBAL_ENV\s*=/.test(code) &&
+				code.includes('GLOBAL_ENV') &&
+				GLOBAL_ENV_ASSIGN_RE.test(code) &&
 				!(this.realm.globalThis as Record<string, unknown>).GLOBAL_ENV;
 			if (!needsGlobalEnv) {
 				return;
@@ -12630,7 +12683,7 @@ export class VdomWorkerRuntime {
 					const anchor = findClosestAnchorWithHref(target);
 					if (anchor) {
 						const href = (anchor.getAttribute('href') ?? '').trim();
-						if (href && !/^javascript:/i.test(href)) {
+						if (href && !startsWithJavascriptScheme(href)) {
 							const resolved = resolveUrlAgainst(href, this.url);
 							this.emitNavigate(resolved, {
 								method: 'GET',
