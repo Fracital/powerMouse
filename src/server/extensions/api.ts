@@ -409,7 +409,7 @@ export async function extensionApi(
 				let text = typeof source.code === 'string' ? source.code : '';
 				let file = 'injected.css';
 				for (const path of source.files ?? []) {
-					const clean = path.replace(/^\/+/, '');
+					const clean = stripLeadingSlashes(path);
 					if (!loaded.record.files.includes(clean))
 						throw new ExtensionError(
 							'not-found',
@@ -451,6 +451,13 @@ export interface ExecuteSource {
 	world?: 'ISOLATED' | 'MAIN' | 'USER_SCRIPT';
 }
 
+const stripLeadingSlashes = (path: string): string => {
+	if (path.charCodeAt(0) !== 47) return path;
+	let i = 1;
+	while (i < path.length && path.charCodeAt(i) === 47) i++;
+	return path.slice(i);
+};
+
 const UTF8_ENCODER = new TextEncoder();
 const HEX = '0123456789abcdef';
 
@@ -487,7 +494,7 @@ async function prepareExecution(
 	else if (source?.files?.length) {
 		const parts: string[] = [];
 		for (const path of source.files) {
-			const clean = path.replace(/^\/+/, '');
+			const clean = stripLeadingSlashes(path);
 			if (!loaded.record.files.includes(clean))
 				throw new ExtensionError(
 					'not-found',
@@ -496,7 +503,7 @@ async function prepareExecution(
 			parts.push(await registry.source(loaded, clean));
 		}
 		code = parts.join('\n;\n');
-		file = source.files[0].replace(/^\/+/, '');
+		file = stripLeadingSlashes(source.files[0]);
 	} else
 		throw new ExtensionError(
 			'bad-source',

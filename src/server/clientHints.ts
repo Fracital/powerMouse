@@ -1016,15 +1016,19 @@ function userAgentValues(): Promise<UAValues | null> {
 }
 
 const sfString = (value: string) =>
-	`"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+	!value.includes('\\') && !value.includes('"')
+		? `"${value}"`
+		: `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const sfBoolean = (value: boolean) => (value ? '?1' : '?0');
-const brandList = (brands: { brand: string; version: string }[]) =>
-	brands
-		.map(
-			({ brand, version }) =>
-				`${sfString(normalizeHeadlessBrand(brand))};v=${sfString(version)}`,
-		)
-		.join(', ');
+const brandList = (brands: { brand: string; version: string }[]) => {
+	let out = '';
+	for (let i = 0; i < brands.length; i++) {
+		const { brand, version } = brands[i];
+		const entry = `${sfString(normalizeHeadlessBrand(brand))};v=${sfString(version)}`;
+		out = i === 0 ? entry : `${out}, ${entry}`;
+	}
+	return out;
+};
 
 /** what a request to a document's subresource or a navigation carries */
 export interface HintsContext {
