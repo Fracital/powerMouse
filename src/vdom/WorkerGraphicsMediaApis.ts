@@ -4245,7 +4245,12 @@ export class VirtualMediaSource extends VirtualEventTarget {
 	}
 
 	setLiveSeekableRange(start: number, end: number): void {
-		if (start < 0 || start > end) {
+		if (
+			!Number.isFinite(start) ||
+			Number.isNaN(end) ||
+			start < 0 ||
+			start > end
+		) {
 			throw new TypeError('Invalid live seekable range.');
 		}
 	}
