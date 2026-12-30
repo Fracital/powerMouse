@@ -879,19 +879,24 @@ const askedByHash = (res, path) => {
 	const kept = demoKept()[basename(path)];
 	return kept?.asked === asked[1] && kept.file === hashOf(path);
 };
-let demoKeptRead = { at: -1, names: {} };
+let demoKeptRead = { at: -1, names: Object.create(null) };
 function demoKept() {
-	if (!demoSite) return {};
+	if (!demoSite) return Object.create(null);
 	const file = join(demoSite, 'kept.json');
 	try {
 		const { mtimeMs } = statSync(file);
-		if (demoKeptRead.at !== mtimeMs)
+		if (demoKeptRead.at !== mtimeMs) {
+			const parsed = JSON.parse(readFileSync(file, 'utf8'));
 			demoKeptRead = {
 				at: mtimeMs,
-				names: JSON.parse(readFileSync(file, 'utf8')),
+				names:
+					parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+						? Object.assign(Object.create(null), parsed)
+						: Object.create(null),
 			};
+		}
 	} catch {
-		demoKeptRead = { at: -1, names: {} };
+		demoKeptRead = { at: -1, names: Object.create(null) };
 	}
 	return demoKeptRead.names;
 }
