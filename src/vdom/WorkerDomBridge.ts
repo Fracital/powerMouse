@@ -9530,6 +9530,8 @@ export function installWorkerDomGlobals(
 			}
 			this.pendingInitialTimers.clear();
 			for (const el of this.targets) {
+				this.targetBoxes.delete(el);
+				this.lastSizes.delete(el);
 				if (el.nodeId > 0) {
 					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
 					if (prev <= 1) {
@@ -9541,8 +9543,6 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.targets.clear();
-			this.targetBoxes.clear();
-			this.lastSizes.clear();
 			this.zeroSizedTargets.clear();
 			activeResizeObservers.delete(this);
 			maybeStopObserverPollTimer();
@@ -10167,6 +10167,7 @@ export function installWorkerDomGlobals(
 			}
 			this.pendingInitialTimers.clear();
 			for (const el of this.targets) {
+				this.lastStates.delete(el);
 				if (el.nodeId > 0) {
 					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
 					if (prev <= 1) {
@@ -10178,7 +10179,6 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.targets.clear();
-			this.lastStates.clear();
 			this.pending = [];
 			this.releaseRootLayout();
 			activeIntersectionObservers.delete(this);
