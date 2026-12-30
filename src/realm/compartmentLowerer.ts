@@ -735,11 +735,13 @@ const JS_KEYWORDS = new Set([
 	'yield',
 ]);
 
-const RESERVED_INTERNAL_NAMES = new Set([
-	'__vdom_env__',
-	'__vdom_this__',
-	'__vdom_lex__',
-]);
+function isReservedInternalName(name: string): boolean {
+	return (
+		name === '__vdom_env__' ||
+		name === '__vdom_this__' ||
+		name === '__vdom_lex__'
+	);
+}
 
 const BINARY_OPS = new Set([
 	'+',
@@ -1885,7 +1887,7 @@ export function lowerCompartmentScript(
 		name: string,
 		storage: BindingStorage,
 	): void => {
-		if (RESERVED_INTERNAL_NAMES.has(name)) {
+		if (isReservedInternalName(name)) {
 			hasReservedInternalDecl = true;
 		}
 		if (!scope.bindings.has(name)) {

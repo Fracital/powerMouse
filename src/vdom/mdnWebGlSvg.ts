@@ -19,6 +19,17 @@ import { VirtualDOMException, VirtualDOMRect } from './mdnDomCore';
 import { VirtualSVGElement } from './mdnHtmlElements';
 import { VirtualDocument, VirtualElement } from './VirtualDOM';
 
+const SCRATCH_F32_BYTES = new Uint8Array(4);
+const SCRATCH_F32_VIEW = new DataView(SCRATCH_F32_BYTES.buffer);
+
+function readFloat32LE(data: Uint8Array, pos: number): number {
+	SCRATCH_F32_BYTES[0] = data[pos];
+	SCRATCH_F32_BYTES[1] = data[pos + 1];
+	SCRATCH_F32_BYTES[2] = data[pos + 2];
+	SCRATCH_F32_BYTES[3] = data[pos + 3];
+	return SCRATCH_F32_VIEW.getFloat32(0, true);
+}
+
 // ---------------------------------------------------------------------------
 // WebGL / WebGL2 Constants
 // ---------------------------------------------------------------------------
@@ -3448,13 +3459,9 @@ export class VirtualWebGLRenderingContext {
 		if (bytePos + Math.min(slot.size, 2) * 4 > slot.buffer._data.byteLength) {
 			return null;
 		}
-		const view = new DataView(
-			slot.buffer._data.buffer,
-			slot.buffer._data.byteOffset,
-			slot.buffer._data.byteLength,
-		);
-		const x = view.getFloat32(bytePos, true);
-		const y = slot.size >= 2 ? view.getFloat32(bytePos + 4, true) : 0;
+		const data = slot.buffer._data;
+		const x = readFloat32LE(data, bytePos);
+		const y = slot.size >= 2 ? readFloat32LE(data, bytePos + 4) : 0;
 		return [x, y];
 	}
 
@@ -3665,11 +3672,7 @@ export class VirtualWebGLRenderingContext {
 		}
 		this._drawCallCount++;
 		if (count === 0) return;
-		const view = new DataView(
-			ebo._data.buffer,
-			ebo._data.byteOffset,
-			ebo._data.byteLength,
-		);
+		const eboData = ebo._data;
 		const elemSize =
 			type === GL_CONSTANTS.UNSIGNED_BYTE
 				? 1
@@ -3679,10 +3682,18 @@ export class VirtualWebGLRenderingContext {
 		const indices: number[] = [];
 		for (let i = 0; i < count; i++) {
 			const pos = offset + i * elemSize;
-			if (pos + elemSize > ebo._data.byteLength) break;
-			if (elemSize === 1) indices.push(view.getUint8(pos));
-			else if (elemSize === 2) indices.push(view.getUint16(pos, true));
-			else indices.push(view.getUint32(pos, true));
+			if (pos + elemSize > eboData.byteLength) break;
+			if (elemSize === 1) indices.push(eboData[pos]);
+			else if (elemSize === 2)
+				indices.push(eboData[pos] | (eboData[pos + 1] << 8));
+			else
+				indices.push(
+					(eboData[pos] |
+						(eboData[pos + 1] << 8) |
+						(eboData[pos + 2] << 16) |
+						(eboData[pos + 3] << 24)) >>>
+						0,
+				);
 		}
 		this._rasterizeIndices(mode, indices);
 	}
