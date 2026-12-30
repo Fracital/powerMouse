@@ -2111,4 +2111,50 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave320_complex_es_regex_template_closure_destructure_err_wasm() {
+		let mut state: u32 = 0x3200_0320;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w120d{i}({{ x = {a}, y: [z = {b}] = [] }} = {{}}) {{ return ((k) => `${{x}}:${{z}}:${{k}}`.length)({a}); }} w120d{i}();"),
+				format!("function w120r{i}(s) {{ let m = /a+{a}|b+/.test(s); try {{ return m ? {a} : {b}; }} catch (e) {{ return 0; }} finally {{ void 0; }} }} w120r{i}('aa');"),
+				format!("function w120f{i}(n) {{ let r = 0; for (let j = 0; j < 2; j++) {{ switch ((n + j) % 3) {{ case 0: r += {a}; break; case 1: r += {b}; break; default: r += 1; }} }} return r; }} w120f{i}({i});"),
+				if i % 5 == 0 {
+					format!("function w120bad{i}(x = {{ p: [{a}, /* unterminated")
+				} else {
+					format!("class W120C{i} {{ #v = {a}; run() {{ return this.#v + {b}; }} }} new W120C{i}().run();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w320_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
