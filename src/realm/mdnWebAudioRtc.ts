@@ -1579,10 +1579,14 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 		const initialDetune = Number.isFinite(detuneNum) ? detuneNum : 0;
 		this.frequency = new VirtualAudioParam(initialFreq, -nyquist, nyquist);
 		this.detune = new VirtualAudioParam(initialDetune, -153600, 153600);
-		if (opts.periodicWave) {
-			this.setPeriodicWave(opts.periodicWave);
-		} else if (opts.type) {
-			this.type = opts.type;
+		const periodicWave = opts.periodicWave;
+		if (periodicWave) {
+			this.setPeriodicWave(periodicWave);
+		} else {
+			const type = opts.type;
+			if (type) {
+				this.type = type;
+			}
 		}
 	}
 
@@ -1919,8 +1923,13 @@ export class VirtualAudioProcessingEvent extends VirtualAudioRtcEvent {
 			);
 		}
 		super(type, init);
-		const rawPlaybackTime = Number(init.playbackTime);
-		this.playbackTime = Number.isFinite(rawPlaybackTime) ? rawPlaybackTime : 0;
+		const playbackTime = Number(init.playbackTime);
+		if (!Number.isFinite(playbackTime)) {
+			throw new TypeError(
+				"Failed to construct 'AudioProcessingEvent': The provided double value is non-finite.",
+			);
+		}
+		this.playbackTime = playbackTime;
 		this.inputBuffer = init.inputBuffer;
 		this.outputBuffer = init.outputBuffer;
 	}
