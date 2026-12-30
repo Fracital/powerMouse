@@ -29,7 +29,7 @@ export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
-export { VirtualTextDecoder } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
+export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1000,6 +1000,51 @@ test('VirtualTextDecoder coerces label once and handles null options', async () 
 		const dec = new mod.VirtualTextDecoder('utf-8', null);
 		assert.equal(dec.fatal, false);
 		assert.equal(dec.decode(new Uint8Array([104, 105]), null), 'hi');
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualBlob/VirtualResponse/VirtualPerformance validate NaN and coerce once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		let endCalls = 0;
+		assert.throws(
+			() =>
+				new mod.VirtualBlob(['a'], {
+					endings: {
+						toString() {
+							endCalls++;
+							return 'bogus';
+						},
+					},
+				}),
+			(err) => err instanceof TypeError,
+		);
+		assert.equal(endCalls, 1);
+
+		const blob = new mod.VirtualBlob(['hello']);
+		assert.equal(await blob.slice(Number.NaN, 2).text(), 'he');
+		assert.equal(await blob.slice(1, Number.NaN).text(), 'ello');
+
+		assert.throws(
+			() => new mod.VirtualResponse(null, { status: Number.NaN }),
+			(err) => err instanceof RangeError,
+		);
+		assert.throws(
+			() => new mod.VirtualResponse(null, { status: 200.5 }),
+			(err) => err instanceof RangeError,
+		);
+		const redir = mod.VirtualResponse.redirect('https://example.com/', '301');
+		assert.equal(redir.status, 301);
+
+		const perf = new mod.VirtualPerformance();
+		const m = perf.mark('ok', null);
+		assert.equal(m.name, 'ok');
+		assert.throws(
+			() => perf.mark('bad', { startTime: Number.NaN }),
+			(err) => err instanceof TypeError,
+		);
 	} finally {
 		cleanup();
 	}

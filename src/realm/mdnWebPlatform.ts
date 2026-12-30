@@ -1395,10 +1395,11 @@ export class VirtualBlob {
 		options: VirtualBlobPropertyBag = {},
 	) {
 		const opts = options ?? {};
-		const endings = opts.endings ?? 'transparent';
+		const endings =
+			opts.endings !== undefined ? String(opts.endings) : 'transparent';
 		if (endings !== 'transparent' && endings !== 'native') {
 			throw new TypeError(
-				`Invalid endings value '${String(endings)}'. Must be 'transparent' or 'native'.`,
+				`Invalid endings value '${endings}'. Must be 'transparent' or 'native'.`,
 			);
 		}
 
@@ -1418,8 +1419,7 @@ export class VirtualBlob {
 		}
 
 		this.#bytes = concatUint8Arrays(chunks);
-		this.#type =
-			options.type !== undefined ? normalizeMimeType(options.type) : '';
+		this.#type = opts.type !== undefined ? normalizeMimeType(opts.type) : '';
 	}
 
 	/** @internal */
@@ -1441,9 +1441,12 @@ export class VirtualBlob {
 		contentType = '',
 	): VirtualBlob {
 		const size = this.#bytes.byteLength;
-		const relStart =
-			start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
-		const relEnd = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
+		const rawStart = Number(start);
+		const s = Number.isFinite(rawStart) ? Math.trunc(rawStart) : 0;
+		const rawEnd = Number(end);
+		const e = Number.isFinite(rawEnd) ? Math.trunc(rawEnd) : size;
+		const relStart = s < 0 ? Math.max(size + s, 0) : Math.min(s, size);
+		const relEnd = e < 0 ? Math.max(size + e, 0) : Math.min(e, size);
 		const span = Math.max(relEnd - relStart, 0);
 		const sliced = this.#bytes.slice(relStart, relStart + span);
 		return new VirtualBlob([sliced], { type: contentType });
@@ -2170,13 +2173,13 @@ export class VirtualResponse extends VirtualBodyMixin {
 	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
 		const opts = init ?? {};
 		const isErrorResponse = opts.type === 'error';
-		const status = isErrorResponse ? 0 : Math.trunc(Number(opts.status ?? 200));
+		const status = isErrorResponse ? 0 : Number(opts.status ?? 200);
 		if (
 			!isErrorResponse &&
-			(!Number.isFinite(status) || status < 200 || status > 599)
+			(!Number.isInteger(status) || status < 200 || status > 599)
 		) {
 			throw new RangeError(
-				`The status provided (${opts.status}) is outside the range [200, 599].`,
+				`The status provided (${status}) is outside the range [200, 599].`,
 			);
 		}
 
@@ -2230,12 +2233,13 @@ export class VirtualResponse extends VirtualBodyMixin {
 		url: string | VirtualURL | URL,
 		status = 302,
 	): VirtualResponse {
-		if (!REDIRECT_STATUSES.has(status)) {
-			throw new RangeError(`Invalid redirect status code: ${status}`);
+		const code = Number(status);
+		if (!REDIRECT_STATUSES.has(code)) {
+			throw new RangeError(`Invalid redirect status code: ${code}`);
 		}
 		const target = url instanceof VirtualURL ? url.href : String(url);
 		return new VirtualResponse(null, {
-			status,
+			status: code,
 			headers: { location: target },
 		});
 	}
@@ -3419,17 +3423,18 @@ export class VirtualPerformance {
 
 	mark(
 		markName: string,
-		markOptions: VirtualPerformanceMarkOptions = {},
+		markOptions: VirtualPerformanceMarkOptions | null = {},
 	): VirtualPerformanceMark {
+		const opts = markOptions ?? {};
 		const startTime =
-			markOptions.startTime !== undefined
-				? Number(markOptions.startTime)
-				: this.now();
-		if (startTime < 0) {
-			throw new TypeError('PerformanceMark startTime must not be negative.');
+			opts.startTime !== undefined ? Number(opts.startTime) : this.now();
+		if (!Number.isFinite(startTime) || startTime < 0) {
+			throw new TypeError(
+				'PerformanceMark startTime must be a non-negative finite number.',
+			);
 		}
 		const entry = new VirtualPerformanceMark(markName, {
-			detail: markOptions.detail,
+			detail: opts.detail,
 			startTime,
 		});
 		this.#entries.push(entry);
