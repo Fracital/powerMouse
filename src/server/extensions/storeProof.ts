@@ -84,13 +84,26 @@ function ecdsaSignature(der: Uint8Array) {
 	return raw;
 }
 
+const readU32LE = (bytes: Uint8Array, off: number): number =>
+	(bytes[off] |
+		(bytes[off + 1] << 8) |
+		(bytes[off + 2] << 16) |
+		(bytes[off + 3] << 24)) >>>
+	0;
+
+const writeU32LE = (bytes: Uint8Array, off: number, value: number): void => {
+	bytes[off] = value & 0xff;
+	bytes[off + 1] = (value >>> 8) & 0xff;
+	bytes[off + 2] = (value >>> 16) & 0xff;
+	bytes[off + 3] = (value >>> 24) & 0xff;
+};
+
 export async function verifyStorePackage(bytes: Uint8Array, expected: string) {
 	if (bytes.length < 12) invalid();
-	const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const end = 12 + header.getUint32(8, true);
+	const end = 12 + readU32LE(bytes, 8);
 	if (
-		header.getUint32(0, true) !== 0x34327243 ||
-		header.getUint32(4, true) !== 3 ||
+		readU32LE(bytes, 0) !== 0x34327243 ||
+		readU32LE(bytes, 4) !== 3 ||
 		end >= bytes.length
 	)
 		invalid();
@@ -113,11 +126,7 @@ export async function verifyStorePackage(bytes: Uint8Array, expected: string) {
 		SIGNED_DATA_PREFIX.length + 4 + signed.length + bytes.length - end,
 	);
 	data.set(SIGNED_DATA_PREFIX);
-	new DataView(data.buffer).setUint32(
-		SIGNED_DATA_PREFIX.length,
-		signed.length,
-		true,
-	);
+	writeU32LE(data, SIGNED_DATA_PREFIX.length, signed.length);
 	data.set(signed, SIGNED_DATA_PREFIX.length + 4);
 	data.set(bytes.subarray(end), SIGNED_DATA_PREFIX.length + 4 + signed.length);
 	let developer = false;
