@@ -196,63 +196,93 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 	if (browserInitPromise) return browserInitPromise;
 
 	browserInitPromise = (async () => {
-		const isHostThread =
-			typeof (globalThis as unknown as { document?: unknown }).document !==
-			'undefined';
-		if (!url && isHostThread) {
-			try {
-				const sharedMod = await getOrLoadPrecompiledWasmModule('scopedCss');
-				if (cachedExports !== null) return true;
-				if (sharedMod) {
-					initScopedCssWasm(sharedMod);
+		let ok = false;
+		try {
+			const isHostThread =
+				typeof (globalThis as unknown as { document?: unknown }).document !==
+				'undefined';
+			if (!url && isHostThread) {
+				try {
+					const sharedMod = await getOrLoadPrecompiledWasmModule('scopedCss');
+					if (cachedExports !== null) {
+						ok = true;
+						return true;
+					}
+					if (sharedMod) {
+						ok = initScopedCssWasm(sharedMod);
+						return ok;
+					}
+				} catch {
+					// Fall through to direct fetch candidates.
+				}
+			}
+
+			const fetchFn = (
+				globalThis as unknown as {
+					fetch?: (input: string) => Promise<{
+						ok: boolean;
+						body?: ReadableStream<Uint8Array> | null;
+						arrayBuffer: () => Promise<ArrayBuffer>;
+					}>;
+				}
+			).fetch;
+			if (typeof fetchFn !== 'function') return false;
+
+			const urls = resolveScopedCssWasmUrls(url);
+			for (const candidate of urls) {
+				if (cachedExports !== null) {
+					ok = true;
 					return true;
 				}
-			} catch {
-				// Fall through to direct fetch candidates.
-			}
-		}
-
-		const fetchFn = (
-			globalThis as unknown as {
-				fetch?: (input: string) => Promise<{
-					ok: boolean;
-					arrayBuffer: () => Promise<ArrayBuffer>;
-				}>;
-			}
-		).fetch;
-		if (typeof fetchFn !== 'function') return false;
-
-		const urls = resolveScopedCssWasmUrls(url);
-		for (const candidate of urls) {
-			if (cachedExports !== null) return true;
-			if (candidate.trim().toLowerCase().startsWith('file:')) continue;
-			try {
-				const resp = await fetchFn(candidate);
-				if (cachedExports !== null) return true;
-				if (!resp.ok) continue;
-				const buf = await resp.arrayBuffer();
-				if (cachedExports !== null) return true;
-				const bytes = new Uint8Array(buf);
-				if (
-					bytes.byteLength > 8 &&
-					bytes[0] === 0x00 &&
-					bytes[1] === 0x61 &&
-					bytes[2] === 0x73 &&
-					bytes[3] === 0x6d
-				) {
-					const mod = await WebAssembly.compile(buf);
-					if (cachedExports !== null) return true;
-					const instance = await WebAssembly.instantiate(mod, {});
-					if (cachedExports !== null) return true;
-					cachedModule = mod;
-					cachedExports = instance.exports as unknown as ScopedCssWasmExports;
-					return true;
+				if (candidate.trim().toLowerCase().startsWith('file:')) continue;
+				try {
+					const resp = await fetchFn(candidate);
+					if (cachedExports !== null) {
+						void resp.body?.cancel().catch(() => {});
+						ok = true;
+						return true;
+					}
+					if (!resp.ok) {
+						await resp.body?.cancel().catch(() => {});
+						continue;
+					}
+					const buf = await resp.arrayBuffer();
+					if (cachedExports !== null) {
+						ok = true;
+						return true;
+					}
+					const bytes = new Uint8Array(buf);
+					if (
+						bytes.byteLength > 8 &&
+						bytes[0] === 0x00 &&
+						bytes[1] === 0x61 &&
+						bytes[2] === 0x73 &&
+						bytes[3] === 0x6d
+					) {
+						const mod = await WebAssembly.compile(buf);
+						if (cachedExports !== null) {
+							ok = true;
+							return true;
+						}
+						const instance = await WebAssembly.instantiate(mod, {});
+						if (cachedExports !== null) {
+							ok = true;
+							return true;
+						}
+						cachedModule = mod;
+						cachedExports = instance.exports as unknown as ScopedCssWasmExports;
+						ok = true;
+						return true;
+					}
+				} catch {
+					// Try next candidate URL.
 				}
-			} catch {
-				// Try next candidate URL.
 			}
+			ok = cachedExports !== null;
+			return ok;
+		} finally {
+			if (!ok && cachedExports === null) browserInitPromise = null;
 		}
-		return cachedExports !== null;
 	})();
 
 	return browserInitPromise;

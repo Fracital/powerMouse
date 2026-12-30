@@ -228,31 +228,55 @@ export function preloadVdomCoreWasm(): Promise<boolean> {
 	if (wasmExports !== null) return Promise.resolve(true);
 	if (wasmFetchPromise) return wasmFetchPromise;
 	wasmFetchPromise = (async () => {
-		const nodeBytes = loadVdomCoreWasmNode();
-		if (nodeBytes) {
-			if (wasmExports !== null) return true;
-			return initVdomCoreWasm(nodeBytes);
-		}
-		if (
-			typeof globalThis.fetch !== 'function' ||
-			typeof WebAssembly !== 'object'
-		) {
-			return wasmExports !== null;
-		}
-		for (const url of resolveVdomCoreWasmUrls()) {
-			if (url.trim().toLowerCase().startsWith('file:')) continue;
-			try {
-				const resp = await globalThis.fetch(url);
-				if (wasmExports !== null) return true;
-				if (!resp.ok) continue;
-				const buf = await resp.arrayBuffer();
-				if (wasmExports !== null) return true;
-				if (initVdomCoreWasm(buf)) return true;
-			} catch {
-				// Try next candidate URL.
+		let ok = false;
+		try {
+			const nodeBytes = loadVdomCoreWasmNode();
+			if (nodeBytes) {
+				if (wasmExports !== null) {
+					ok = true;
+					return true;
+				}
+				ok = initVdomCoreWasm(nodeBytes);
+				return ok;
 			}
+			if (
+				typeof globalThis.fetch !== 'function' ||
+				typeof WebAssembly !== 'object'
+			) {
+				ok = wasmExports !== null;
+				return ok;
+			}
+			for (const url of resolveVdomCoreWasmUrls()) {
+				if (url.trim().toLowerCase().startsWith('file:')) continue;
+				try {
+					const resp = await globalThis.fetch(url);
+					if (wasmExports !== null) {
+						void resp.body?.cancel().catch(() => {});
+						ok = true;
+						return true;
+					}
+					if (!resp.ok) {
+						await resp.body?.cancel().catch(() => {});
+						continue;
+					}
+					const buf = await resp.arrayBuffer();
+					if (wasmExports !== null) {
+						ok = true;
+						return true;
+					}
+					if (initVdomCoreWasm(buf)) {
+						ok = true;
+						return true;
+					}
+				} catch {
+					// Try next candidate URL.
+				}
+			}
+			ok = wasmExports !== null;
+			return ok;
+		} finally {
+			if (!ok && wasmExports === null) wasmFetchPromise = null;
 		}
-		return wasmExports !== null;
 	})();
 	return wasmFetchPromise;
 }
