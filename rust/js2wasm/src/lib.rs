@@ -1587,4 +1587,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave224_closure_class_async_typed_bigint_try_wasm() {
+		let mut state: u32 = 0x2240_0224;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w24r{i}(n, d = {a}, ...rest) {{ if (n <= 0) return d + rest.length; return w24r{i}(n - 1, d + {b}); }} w24r{i}(3);"),
+				format!("class W24B{i} {{ #x = {a}; get x() {{ return this.#x; }} }} class W24D{i} extends W24B{i} {{ static {{ void 0; }} run() {{ return super.x + {b}; }} }} new W24D{i}().run();"),
+				format!("async function w24a{i}() {{ let ta = new Int32Array([{a}, {b}]); let bi = {a}n * {b}n; return (await Promise.resolve(ta[0])) + `${{bi}}`.length + (/q{a}/i.test('Q{a}') ? 1 : 0); }} function* w24g{i}() {{ yield {a}; yield* [{b}]; }} w24a{i}();"),
+				format!("function w24t{i}(x) {{ let s = 0; try {{ if (x) throw {a}; s += {b}; }} catch (e) {{ s = e; }} finally {{ s += 1; }} return s; }} w24t{i}({i} % 2);"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w224_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
