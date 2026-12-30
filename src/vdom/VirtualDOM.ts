@@ -3247,7 +3247,19 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	remove(...tokens: string[]): void {
+		if (tokens.length === 0) return;
 		const current = this.getTokens();
+		if (current.length === 0) return;
+		if (tokens.length === 1) {
+			const target = String(tokens[0]);
+			if (!current.includes(target)) return;
+			const next: string[] = [];
+			for (let i = 0; i < current.length; i++) {
+				if (current[i] !== target) next.push(current[i]);
+			}
+			this.setTokens(next);
+			return;
+		}
 		const coerced = tokens.map((token) => String(token));
 		const next = current.filter((t) => !coerced.includes(t));
 		if (next.length !== current.length) this.setTokens(next);
@@ -3786,17 +3798,27 @@ function camelToKebab(prop: string): string {
 export function isKnownCssStyleProperty(prop: string): boolean {
 	if (!prop || prop.startsWith('--')) return false;
 	if (prop === 'cssFloat' || prop === 'float') return true;
-	if (
-		prop.startsWith('Moz') ||
-		prop.startsWith('moz') ||
-		prop.startsWith('ms') ||
-		prop.startsWith('Ms') ||
-		prop.startsWith('-moz-') ||
-		prop.startsWith('-ms-') ||
-		prop.startsWith('-o-') ||
-		/^O[A-Z]/.test(prop)
-	) {
-		return false;
+	const first = prop.charCodeAt(0);
+	if (first === 45) {
+		if (
+			prop.startsWith('-moz-') ||
+			prop.startsWith('-ms-') ||
+			prop.startsWith('-o-')
+		) {
+			return false;
+		}
+	} else if (first === 77 || first === 109) {
+		if (
+			prop.startsWith('Moz') ||
+			prop.startsWith('moz') ||
+			prop.startsWith('ms') ||
+			prop.startsWith('Ms')
+		) {
+			return false;
+		}
+	} else if (first === 79 && prop.length > 1) {
+		const second = prop.charCodeAt(1);
+		if (second >= 65 && second <= 90) return false;
 	}
 	const kebab = camelToKebab(prop);
 	if (SUPPORTED_CSS_STYLE_PROPERTIES.has(kebab)) return true;

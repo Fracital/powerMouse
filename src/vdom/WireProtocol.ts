@@ -171,6 +171,8 @@ const GENERAL_COMPRESS_MIN_BYTES = 4096;
 
 let scratchBuf = new Uint8Array(DEFAULT_SCRATCH_BYTES);
 let scratchView = new DataView(scratchBuf.buffer);
+const f64ReadScratch = new Uint8Array(8);
+const f64ReadScratchView = new DataView(f64ReadScratch.buffer);
 const sharedStrings = new Map<string, number>();
 
 function ensureScratch(need: number): void {
@@ -322,7 +324,7 @@ function writeValue(val: unknown, depth = 0): void {
 			writeU8(val ? TAG.TRUE : TAG.FALSE);
 			return;
 		case 'number':
-			if ((val | 0) === val && !Object.is(val, -0)) {
+			if ((val | 0) === val && (val !== 0 || 1 / val > 0)) {
 				writeU8(TAG.INT32);
 				writeZigZag(val);
 			} else {
@@ -430,7 +432,6 @@ function writeValue(val: unknown, depth = 0): void {
 // ---------------------------------------------------------------------------
 
 class BinaryReader {
-	private view: DataView | null = null;
 	private pos = 0;
 	private strings: string[] = [];
 
@@ -463,19 +464,21 @@ class BinaryReader {
 	}
 
 	readF64(): number {
-		if (this.pos + 8 > this.buf.length) {
+		const pos = this.pos;
+		const buf = this.buf;
+		if (pos + 8 > buf.length) {
 			throw new RangeError('WireProtocol: truncated float64');
 		}
-		if (!this.view) {
-			this.view = new DataView(
-				this.buf.buffer,
-				this.buf.byteOffset,
-				this.buf.byteLength,
-			);
-		}
-		const v = this.view.getFloat64(this.pos, true);
-		this.pos += 8;
-		return v;
+		f64ReadScratch[0] = buf[pos];
+		f64ReadScratch[1] = buf[pos + 1];
+		f64ReadScratch[2] = buf[pos + 2];
+		f64ReadScratch[3] = buf[pos + 3];
+		f64ReadScratch[4] = buf[pos + 4];
+		f64ReadScratch[5] = buf[pos + 5];
+		f64ReadScratch[6] = buf[pos + 6];
+		f64ReadScratch[7] = buf[pos + 7];
+		this.pos = pos + 8;
+		return f64ReadScratchView.getFloat64(0, true);
 	}
 
 	readStringTagged(): string {
