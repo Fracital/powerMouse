@@ -160,9 +160,21 @@ export function queueUrgency(shape: RequestShape): number {
 	}
 }
 
-const HEADER_WORD_RE = /(^|-)([a-z])/g;
-const upperWord = (_: string, dash: string, c: string) =>
-	dash + c.toUpperCase();
+function titleCaseHeader(name: string): string {
+	const len = name.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		if (i === 0 || name.charCodeAt(i - 1) === 45) {
+			const c = name.charCodeAt(i);
+			if (c >= 97 && c <= 122) {
+				out += name.slice(start, i) + String.fromCharCode(c - 32);
+				start = i + 1;
+			}
+		}
+	}
+	return start === 0 ? name : out + name.slice(start);
+}
 
 /** Chrome's spelling: client hints and Priority lowercase, the rest title case */
 function chromeCase(name: string): string {
@@ -170,7 +182,7 @@ function chromeCase(name: string): string {
 		return name;
 	const standard = capitalizeHeader(name);
 	if (standard !== name) return standard;
-	return name.replace(HEADER_WORD_RE, upperWord);
+	return titleCaseHeader(name);
 }
 
 /**
