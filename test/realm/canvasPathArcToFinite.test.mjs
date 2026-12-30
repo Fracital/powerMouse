@@ -36,7 +36,9 @@ test('VirtualPath2D.arcTo ignores non-finite args and rejects negative radius', 
 		path._subpaths.map((sp) => sp.points.length),
 		before,
 	);
-	assert.throws(() => path.arcTo(20, 10, 50, 50, -5), RangeError);
+	assert.throws(() => path.arcTo(20, 10, 50, 50, -5), {
+		name: 'IndexSizeError',
+	});
 
 	// Valid finite arcTo still adds points.
 	path.arcTo(40, 10, 40, 40, 10);
