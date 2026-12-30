@@ -1625,12 +1625,16 @@ export class ServiceWorkers {
 				'TypeError',
 				failed('There already is a registration for the given id.'),
 			);
+		const rawDownloadTotal = Number(args.downloadTotal);
 		const created: BackgroundFetch = {
 			snapshot: {
 				id,
 				uploadTotal: 0,
 				uploaded: 0,
-				downloadTotal: Number(args.downloadTotal) || 0,
+				downloadTotal:
+					Number.isFinite(rawDownloadTotal) && rawDownloadTotal > 0
+						? Math.trunc(rawDownloadTotal)
+						: 0,
 				downloaded: 0,
 				result: '',
 				failureReason: '',

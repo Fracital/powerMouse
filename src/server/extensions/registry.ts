@@ -2033,14 +2033,20 @@ export class ExtensionRegistry {
 			Array.isArray(reported?.stackTrace) ? reported.stackTrace : []
 		)
 			.slice(0, 64)
-			.map((frame) => ({
-				url: displayExtensionURL(
-					this.#contentScriptFile(loaded, String(frame?.url ?? '')),
-				),
-				lineNumber: Number(frame?.lineNumber) || 0,
-				columnNumber: Number(frame?.columnNumber) || 0,
-				functionName: String(frame?.functionName || '(anonymous function)'),
-			}));
+			.map((frame) => {
+				const rawLine = Number(frame?.lineNumber);
+				const rawCol = Number(frame?.columnNumber);
+				return {
+					url: displayExtensionURL(
+						this.#contentScriptFile(loaded, String(frame?.url ?? '')),
+					),
+					lineNumber:
+						Number.isFinite(rawLine) && rawLine > 0 ? Math.trunc(rawLine) : 0,
+					columnNumber:
+						Number.isFinite(rawCol) && rawCol > 0 ? Math.trunc(rawCol) : 0,
+					functionName: String(frame?.functionName || '(anonymous function)'),
+				};
+			});
 		const contextUrl = displayExtensionURL(String(reported?.contextUrl ?? ''));
 		// (RuntimeError::CleanUpInit: the source is the stack's top frame)
 		const source = stackTrace[0]?.url || contextUrl;
