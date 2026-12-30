@@ -110,7 +110,7 @@ const escapeText = (text: string) => text.replace(ESC_TEXT_RE, escapeChar);
 
 /** the TextDecoder a Content-Type's charset names, or UTF-8 */
 function decoderOf(contentType: string | null): TextDecoder {
-	if (contentType) {
+	if (contentType && contentType.includes(';')) {
 		const found = CHARSET_RE.exec(contentType);
 		if (found)
 			try {
