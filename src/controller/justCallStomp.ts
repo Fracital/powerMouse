@@ -686,7 +686,13 @@ export class CalledFrame {
 	}
 	/** the host's own navigation of the tab (a typed URL): a new entry */
 	go(url: string): Promise<void> {
-		return this.#load(new URL(url).href, { type: 'navigate' });
+		let href: string;
+		try {
+			href = new URL(url).href;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+		return this.#load(href, { type: 'navigate' });
 	}
 	/**
 	 * the entry shown again, as a reload does; `bypassCache` as Chrome's hard
