@@ -152,8 +152,16 @@ export class RemoteJar implements JarDB {
 		this.#ports.push(bound);
 		if (this.#ports.length > JAR_PORTS_KEPT) {
 			const evicted = this.#ports.shift()!;
-			evicted.ac.abort();
-			evicted.jar.port.close();
+			try {
+				evicted.ac.abort();
+			} catch {
+				// Ignore abort errors on evicted port.
+			}
+			try {
+				evicted.jar.port.close();
+			} catch {
+				// evicted port already closed
+			}
 		}
 		this.#current = bound;
 		port.addEventListener(

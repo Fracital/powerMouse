@@ -196,7 +196,11 @@ export function openLoadChannel(
 	port.onmessage = (event) => {
 		if (event.data === null) {
 			port.onmessage = null;
-			port.close();
+			try {
+				port.close();
+			} catch {
+				// channel port already closed
+			}
 			if (channels.get(client) === port) channels.delete(client);
 			return;
 		}
@@ -207,7 +211,11 @@ export function openLoadChannel(
 		port.postMessage(true);
 	} catch {
 		port.onmessage = null;
-		port.close();
+		try {
+			port.close();
+		} catch {
+			// channel port already closed
+		}
 		if (channels.get(client) === port) channels.delete(client);
 		return false;
 	}
