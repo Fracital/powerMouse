@@ -1301,6 +1301,16 @@ export const MEMORY_DESTINATIONS = new Set([
 	'track',
 ]);
 
+export function isMemoryDestination(destination: string): boolean {
+	return (
+		destination === 'image' ||
+		destination === 'script' ||
+		destination === 'style' ||
+		destination === 'font' ||
+		destination === 'track'
+	);
+}
+
 const IS_FIREFOX =
 	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
 /** what the memory cache keeps in all, and of one response */

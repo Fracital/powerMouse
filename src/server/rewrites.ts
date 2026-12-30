@@ -258,7 +258,7 @@ import {
 	isCacheable,
 	isPartCacheable,
 	mayKeep,
-	MEMORY_DESTINATIONS,
+	isMemoryDestination,
 	MemoryCache,
 	memoryCache,
 	parseCacheControl,
@@ -4360,7 +4360,7 @@ function genericForward(
 		// conditional headers it adds are dropped (a page cannot set them on
 		// these loads).
 		const memoryDestination =
-			!navigation && MEMORY_DESTINATIONS.has(destination);
+			!navigation && isMemoryDestination(destination);
 		// a short image or font is read whole before it is answered
 		// (wholeResponse)
 		const wholeKind =
