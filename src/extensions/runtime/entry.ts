@@ -1327,7 +1327,14 @@ function serviceWorkerShims(ctx: Context) {
 			for (const given of urls) {
 				// (getURL's chrome-extension:// URL is the emulated origin's)
 				const url = new URL(resolveExtensionURL(String(given)), ctx.url);
-				const path = url.pathname.replace(/^\/+/, '');
+				let pathStart = 0;
+				while (
+					pathStart < url.pathname.length &&
+					url.pathname.charCodeAt(pathStart) === 47
+				)
+					pathStart++;
+				const path =
+					pathStart === 0 ? url.pathname : url.pathname.slice(pathStart);
 				if (url.origin === ctx.ext.origin && imported.includes(path)) continue;
 				const request = new XMLHttpRequest();
 				request.open('GET', url.href, false);

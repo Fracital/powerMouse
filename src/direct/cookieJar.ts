@@ -69,7 +69,10 @@ export class DirectCookieJar {
 			const attrVal = sep < 0 ? '' : seg.slice(sep + 1).trim();
 
 			if (attr === 'domain' && attrVal) {
-				const d = attrVal.replace(/^\.+/, '').toLowerCase();
+				let start = 0;
+				while (start < attrVal.length && attrVal.charCodeAt(start) === 46)
+					start++;
+				const d = (start === 0 ? attrVal : attrVal.slice(start)).toLowerCase();
 				if (!d) continue;
 				if (host === d) {
 					domain = d;

@@ -6000,7 +6000,9 @@ export class StompController extends EventTarget {
 						.toLowerCase();
 					const aVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
 					if (aKey === 'domain' && aVal) {
-						const d = aVal.replace(/^\./, '').toLowerCase();
+						const d = (
+							aVal.charCodeAt(0) === 46 ? aVal.slice(1) : aVal
+						).toLowerCase();
 						if (host === d || host.endsWith(`.${d}`)) {
 							domain = d;
 							hostOnly = false;
