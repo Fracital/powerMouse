@@ -1883,8 +1883,9 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					// (getAttribute lowercases on an HTML element and finds the
 					// first of any namespace by its qualified name): the page's
 					// value when a hook rewrote it or dropped it
-					const value = Reflect.apply(target, that, args) as string | null;
 					const local = String(args[1]);
+					const value = Reflect.apply(target, that, [args[0], local]) as
+						string | null;
 					if (isMarker(local) || isHidden(that, local)) return null;
 					// a marker is named as the hooks name the attribute
 					// (lowercased on an HTML element), and a name taken by an
@@ -1912,16 +1913,17 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				// a namespaced attribute a hook rewrote (xlink:href): the page's
 				// value, by the attribute's qualified name, or by the xlink prefix
 				// while a load's copy is on its way and the attribute is gone
-				const value = Reflect.apply(target, that, args);
-				if (args.length < 2 || !(that instanceof realm.Element)) return value;
-				const node = Reflect.apply(
-					nativeElement.getAttributeNodeNS,
-					that,
-					args.slice(0, 2),
-				) as Attr | null;
+				if (args.length < 2 || !(that instanceof realm.Element))
+					return Reflect.apply(target, that, args);
+				const ns = args[0] === null ? null : String(args[0]);
+				const local = String(args[1]);
+				const value = Reflect.apply(target, that, [ns, local]);
+				const node = Reflect.apply(nativeElement.getAttributeNodeNS, that, [
+					ns,
+					local,
+				]) as Attr | null;
 				const name =
-					node?.name ??
-					(args[0] === XLINK_NAMESPACE ? `xlink:${args[1]}` : null);
+					node?.name ?? (ns === XLINK_NAMESPACE ? `xlink:${local}` : null);
 				if (name === null) return value;
 				return usePrototype(that, CustomElement.prototype, (element) =>
 					element.hasAttributeOG(name) ? element.getAttributeOG(name) : value,
@@ -2002,10 +2004,10 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		realm.Element.prototype.getAttributeNode = proxyModule.wrapFunction(
 			realm.Element.prototype.getAttributeNode,
 			(target, that, args) => {
-				const node = Reflect.apply(target, that, args);
-				return isMarkerOn(that, args[0]) || isHiddenOn(that, args[0])
-					? null
-					: node;
+				if (!args.length) return Reflect.apply(target, that, args);
+				const raw = String(args[0]);
+				const node = Reflect.apply(target, that, [raw]);
+				return isMarkerOn(that, raw) || isHiddenOn(that, raw) ? null : node;
 			},
 		);
 		// by no namespace and a local name: a marker, or an attribute the page
@@ -2730,28 +2732,23 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				if (args.length < 1) return Reflect.apply(target, that, args);
 				requireElement(that);
 
-				const attribute =
-					typeof args[0] === 'string' ? attributeName(that, args[0]) : args[0];
+				const raw = String(args[0]);
+				const attribute = attributeName(that, raw);
 				// one the page has none of: nothing to remove
 				if (isHidden(that, attribute)) return;
 
 				// Plain unhooked attributes need no marker, MutationObserver drain,
 				// prototype swap, or appliedTab entry.
 				if (
-					typeof attribute === 'string' &&
 					!pendingAttributes(that) &&
 					!this.hooksAttribute(attribute) &&
 					!attribute.includes(':') &&
 					!isMarker(attribute)
 				)
-					return Reflect.apply(target, that, args);
+					return Reflect.apply(target, that, [raw]);
 
 				pageWrite(that, attribute, () => {
-					if (
-						typeof attribute === 'string' &&
-						!pendingAttributes(that) &&
-						!this.hooksAttribute(attribute)
-					) {
+					if (!pendingAttributes(that) && !this.hooksAttribute(attribute)) {
 						// in the order the hooks' view applies them
 						applyAttribute(that, attribute, null);
 						applyAttribute(that, markerPrefix() + attribute, null);
