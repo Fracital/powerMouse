@@ -227,9 +227,14 @@ const MAX_PORTS = 64;
 export function jarChanged(domain: string, except?: MessagePort) {
 	if (!ports.length) return;
 	const msg: JarChanged = { jarChanged: domain };
-	for (let i = 0; i < ports.length; i++) {
+	for (let i = ports.length - 1; i >= 0; i--) {
 		const port = ports[i];
-		if (port !== except) port.postMessage(msg);
+		if (port === except) continue;
+		try {
+			port.postMessage(msg);
+		} catch {
+			ports.splice(i, 1);
+		}
 	}
 }
 
@@ -247,14 +252,22 @@ export function serveJar(port: MessagePort) {
 		answer(data).then(
 			(result) => {
 				wrote(data);
-				port.postMessage({ jar: data.jar, result } satisfies JarReply);
+				try {
+					port.postMessage({ jar: data.jar, result } satisfies JarReply);
+				} catch {
+					// worker port closed mid-call
+				}
 			},
 			(error) => {
 				wrote(data);
-				port.postMessage({
-					jar: data.jar,
-					error: String(error),
-				} satisfies JarReply);
+				try {
+					port.postMessage({
+						jar: data.jar,
+						error: String(error),
+					} satisfies JarReply);
+				} catch {
+					// worker port closed mid-call
+				}
 			},
 		);
 	});

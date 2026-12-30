@@ -260,24 +260,37 @@ export function receiveBody(
 					const data = message as BodyMessage;
 					if (!open) return;
 					if (data.type === 'data') {
-						if (Array.isArray(data.data)) {
-							const list = data.data;
-							for (let i = 0; i < list.length; i++) {
-								const chunk = list[i];
-								received += chunk.byteLength;
-								controller.enqueue(chunk);
+						try {
+							if (Array.isArray(data.data)) {
+								const list = data.data;
+								for (let i = 0; i < list.length; i++) {
+									const chunk = list[i];
+									received += chunk.byteLength;
+									controller.enqueue(chunk);
+								}
+							} else {
+								received += data.data.byteLength;
+								controller.enqueue(data.data);
 							}
-						} else {
-							received += data.data.byteLength;
-							controller.enqueue(data.data);
+						} catch {
+							// stream already closed or errored while message was in flight
+							close();
 						}
 					} else if (data.type === 'end') {
 						if (typeof data.encoded === 'number') encoded?.(data.encoded);
 						close();
-						controller.close();
+						try {
+							controller.close();
+						} catch {
+							// already closed or errored
+						}
 					} else if (data.type === 'error') {
 						close();
-						controller.error(data.error);
+						try {
+							controller.error(data.error);
+						} catch {
+							// already closed or errored
+						}
 					}
 				});
 			},
