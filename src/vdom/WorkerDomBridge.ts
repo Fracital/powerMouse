@@ -708,18 +708,19 @@ class BridgeTouchEvent extends VirtualUIEvent {
 	readonly shiftKey: boolean;
 
 	constructor(type: string, init: BridgeTouchEventInit = {}) {
-		super(type, init);
-		this.touches = Object.freeze(init.touches ? init.touches.slice() : []);
+		const opts = init ?? {};
+		super(type, opts);
+		this.touches = Object.freeze(opts.touches ? opts.touches.slice() : []);
 		this.targetTouches = Object.freeze(
-			init.targetTouches ? init.targetTouches.slice() : [],
+			opts.targetTouches ? opts.targetTouches.slice() : [],
 		);
 		this.changedTouches = Object.freeze(
-			init.changedTouches ? init.changedTouches.slice() : [],
+			opts.changedTouches ? opts.changedTouches.slice() : [],
 		);
-		this.altKey = Boolean(init.altKey);
-		this.metaKey = Boolean(init.metaKey);
-		this.ctrlKey = Boolean(init.ctrlKey);
-		this.shiftKey = Boolean(init.shiftKey);
+		this.altKey = Boolean(opts.altKey);
+		this.metaKey = Boolean(opts.metaKey);
+		this.ctrlKey = Boolean(opts.ctrlKey);
+		this.shiftKey = Boolean(opts.shiftKey);
 	}
 }
 
@@ -731,8 +732,9 @@ class BridgePageTransitionEvent extends VirtualEvent {
 	readonly persisted: boolean;
 
 	constructor(type: string, init: BridgePageTransitionEventInit = {}) {
-		super(type, init);
-		this.persisted = Boolean(init.persisted);
+		const opts = init ?? {};
+		super(type, opts);
+		this.persisted = Boolean(opts.persisted);
 	}
 }
 
@@ -748,13 +750,16 @@ export class BridgeAnimationEvent extends VirtualEvent {
 	readonly pseudoElement: string;
 
 	constructor(type: string, init: BridgeAnimationEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
+		const animationName = opts.animationName;
+		const elapsedTime = opts.elapsedTime;
+		const pseudoElement = opts.pseudoElement;
 		this.animationName =
-			init.animationName !== undefined ? String(init.animationName) : '';
-		this.elapsedTime =
-			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0;
+			animationName !== undefined ? String(animationName) : '';
+		this.elapsedTime = elapsedTime !== undefined ? Number(elapsedTime) : 0;
 		this.pseudoElement =
-			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+			pseudoElement !== undefined ? String(pseudoElement) : '';
 	}
 }
 
@@ -770,13 +775,15 @@ export class BridgeTransitionEvent extends VirtualEvent {
 	readonly pseudoElement: string;
 
 	constructor(type: string, init: BridgeTransitionEventInit = {}) {
-		super(type, init);
-		this.propertyName =
-			init.propertyName !== undefined ? String(init.propertyName) : '';
-		this.elapsedTime =
-			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0;
+		const opts = init ?? {};
+		super(type, opts);
+		const propertyName = opts.propertyName;
+		const elapsedTime = opts.elapsedTime;
+		const pseudoElement = opts.pseudoElement;
+		this.propertyName = propertyName !== undefined ? String(propertyName) : '';
+		this.elapsedTime = elapsedTime !== undefined ? Number(elapsedTime) : 0;
 		this.pseudoElement =
-			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+			pseudoElement !== undefined ? String(pseudoElement) : '';
 	}
 }
 
@@ -9411,11 +9418,12 @@ export function installWorkerDomGlobals(
 					'IntersectionObserver requires a callback function',
 				);
 			}
+			const opts = init ?? {};
 			this.callback = callback;
-			this.root = init.root ?? null;
-			this._margins = parseBridgeRootMargin(init.rootMargin ?? '0px');
+			this.root = opts.root ?? null;
+			this._margins = parseBridgeRootMargin(opts.rootMargin ?? '0px');
 			this.rootMargin = formatBridgeRootMargin(this._margins);
-			const rawThreshold = init.threshold ?? 0;
+			const rawThreshold = opts.threshold ?? 0;
 			const normalizedThresholds = (
 				Array.isArray(rawThreshold) ? rawThreshold : [rawThreshold]
 			).map((t) => {
