@@ -4465,9 +4465,13 @@ function parseCalcExpr(input: string): number | null {
 				}
 				let val: number;
 				if (fnName === 'calc' && args.length === 1) val = args[0];
-				else if (fnName === 'min' && args.length > 0) val = Math.min(...args);
-				else if (fnName === 'max' && args.length > 0) val = Math.max(...args);
-				else if (fnName === 'clamp' && args.length === 3) {
+				else if (fnName === 'min' && args.length > 0) {
+					val = args[0];
+					for (let i = 1; i < args.length; i++) val = Math.min(val, args[i]);
+				} else if (fnName === 'max' && args.length > 0) {
+					val = args[0];
+					for (let i = 1; i < args.length; i++) val = Math.max(val, args[i]);
+				} else if (fnName === 'clamp' && args.length === 3) {
 					val = Math.max(args[0], Math.min(args[1], args[2]));
 				} else return null;
 				return Number.isFinite(val) ? val : null;
@@ -6085,9 +6089,13 @@ function parseComputedCalcPx(
 				}
 				let val: number;
 				if (fnName === 'calc' && args.length === 1) val = args[0];
-				else if (fnName === 'min' && args.length > 0) val = Math.min(...args);
-				else if (fnName === 'max' && args.length > 0) val = Math.max(...args);
-				else if (fnName === 'clamp' && args.length === 3) {
+				else if (fnName === 'min' && args.length > 0) {
+					val = args[0];
+					for (let i = 1; i < args.length; i++) val = Math.min(val, args[i]);
+				} else if (fnName === 'max' && args.length > 0) {
+					val = args[0];
+					for (let i = 1; i < args.length; i++) val = Math.max(val, args[i]);
+				} else if (fnName === 'clamp' && args.length === 3) {
 					val = Math.max(args[0], Math.min(args[1], args[2]));
 				} else return null;
 				return Number.isFinite(val) ? val : null;
