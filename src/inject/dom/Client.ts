@@ -368,6 +368,8 @@ const documentViewGetter = Reflect.getOwnPropertyDescriptor(
 const ESCAPED = /&(amp|lt|gt|nbsp);/g;
 /** a script that names itself (`//# sourceURL=`) */
 const NAMED = /^\/\/[#@]\s*sourceURL=/m;
+const CLOSE_SCRIPT_RE = /<\/script/gi;
+const CRLF_RE = /\r\n?/g;
 const UNESCAPED: Record<string, string> = {
 	amp: '&',
 	lt: '<',
@@ -4197,9 +4199,14 @@ export default class DocumentClient extends Client {
 				named.length <= 2 * 1024 * 1024
 			)
 				void hashWritten(code, named);
-			const text = named.replace(/<\/script/gi, '<\\/script');
+			const text = named.includes('</')
+				? named.replace(CLOSE_SCRIPT_RE, '<\\/script')
+				: named;
 			write(text);
-			sources?.set(text.replace(/\r\n?/g, '\n'), source);
+			sources?.set(
+				text.includes('\r') ? text.replace(CRLF_RE, '\n') : text,
+				source,
+			);
 		}
 	}
 	/**

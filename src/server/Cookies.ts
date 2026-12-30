@@ -661,12 +661,15 @@ export function storeCookie(
 /** the domains a cookie for `host` can be stored under (the index keys to read) */
 function candidateDomains(host: string): string[] {
 	if (isIP(host)) return [host];
-	const labels = host.split('.');
-	if (labels.length <= 1) return [host];
+	const lastDot = host.lastIndexOf('.');
+	if (lastDot === -1) return [host];
 	const out: string[] = [];
 	// skip the bare TLD (e.g. 'com') which RFC 6265 never stores cookies under
-	for (let i = 0; i < labels.length - 1; i++)
-		out.push(labels.slice(i).join('.'));
+	let pos = 0;
+	while (pos <= lastDot) {
+		out.push(host.slice(pos));
+		pos = host.indexOf('.', pos) + 1;
+	}
 	return out;
 }
 
