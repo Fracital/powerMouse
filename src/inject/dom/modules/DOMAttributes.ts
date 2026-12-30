@@ -75,6 +75,54 @@ import {
 import NavigationHintModule from './NavigationHint';
 import TokenListsModule from './TokenLists';
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
+const classifyLinkRelSlow = (raw: string): number => {
+	const relRaw = raw.trim().toLowerCase();
+	const relSet = /\s/.test(relRaw) ? new Set(relRaw.split(/\s+/)) : null;
+	const hasRel = (token: string) =>
+		relSet ? relSet.has(token) : relRaw === token;
+	return (
+		(hasRel('stylesheet') ? 1 : 0) |
+		(hasRel('preload') || hasRel('prefetch') ? 2 : 0) |
+		(hasRel('manifest') ? 4 : 0)
+	);
+};
+
+// Bitmask: 1 = stylesheet, 2 = preload|prefetch, 4 = manifest.
+const classifyLinkRel = (raw: string): number => {
+	const len = raw.length;
+	let flags = 0;
+	let i = 0;
+	while (i < len) {
+		let c = raw.charCodeAt(i);
+		if (c > 127) return classifyLinkRelSlow(raw);
+		if (isAsciiWs(c)) {
+			i++;
+			continue;
+		}
+		const start = i;
+		while (i < len) {
+			c = raw.charCodeAt(i);
+			if (c > 127) return classifyLinkRelSlow(raw);
+			if (isAsciiWs(c)) break;
+			i++;
+		}
+		const tlen = i - start;
+		if (tlen === 10) {
+			if (raw.slice(start, i).toLowerCase() === 'stylesheet') flags |= 1;
+		} else if (tlen === 7) {
+			if (raw.slice(start, i).toLowerCase() === 'preload') flags |= 2;
+		} else if (tlen === 8) {
+			const w = raw.slice(start, i).toLowerCase();
+			if (w === 'prefetch') flags |= 2;
+			else if (w === 'manifest') flags |= 4;
+		}
+	}
+	return flags;
+};
+
 const isAsciiHtmlSpace = (c: number): boolean =>
 	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 
@@ -1223,19 +1271,13 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					element.getAttribute('href') !== ''
 				) {
 					// rel is a token list; a preload's route follows `as`
-					const relRaw = element.getAttribute('rel')!.trim().toLowerCase();
-					const relSet = /\s/.test(relRaw)
-						? new Set(relRaw.split(/\s+/))
-						: null;
-					const hasRel = (token: string) =>
-						relSet ? relSet.has(token) : relRaw === token;
+					const relFlags = classifyLinkRel(element.getAttribute('rel')!);
 					const as = (element.getAttribute('as') || '').trim().toLowerCase();
 					const resource = pageURL(element.getAttribute('href')!);
 					element.setAttributeOG('href', element.getAttribute('href')!);
 					const stylesheet =
-						hasRel('stylesheet') ||
-						((hasRel('preload') || hasRel('prefetch')) && as === 'style');
-					if (hasRel('manifest')) element.removeAttribute('href');
+						(relFlags & 1) !== 0 || ((relFlags & 2) !== 0 && as === 'style');
+					if ((relFlags & 4) !== 0) element.removeAttribute('href');
 					// the page's own style-src refuses this external stylesheet: it
 					// does not load, the browser fires 'error', the inject reports it
 					else if (
