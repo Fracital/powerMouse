@@ -2280,6 +2280,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const len = this.value.length;
 		if (this._selectionStart > len) this._selectionStart = len;
 		if (this._selectionEnd > len) this._selectionEnd = len;
+		this._selectionDirection = 'none';
 	}
 
 	override cloneNode(deep = false): VirtualElement {

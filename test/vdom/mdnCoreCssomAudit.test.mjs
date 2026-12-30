@@ -368,4 +368,14 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		textarea._reset();
 		assert.equal(textarea.selectionDirection, 'none');
 	});
+
+	test('VirtualHTMLInputElement._reset clears selectionDirection', () => {
+		const doc = new HtmlDocument();
+		const input = createHtmlElementForTag(doc, 'input');
+		input.value = 'abcdef';
+		input.setSelectionRange(1, 4, 'forward');
+		assert.equal(input.selectionDirection, 'forward');
+		input._reset();
+		assert.equal(input.selectionDirection, 'none');
+	});
 });
