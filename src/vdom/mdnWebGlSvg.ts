@@ -6254,8 +6254,8 @@ export class VirtualSVGAngle {
 		valueInSpecifiedUnits: number,
 	): void {
 		const rawUnit = Number(unitType);
-		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
-		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
+		const unit = rawUnit;
+		if (!Number.isInteger(rawUnit) || rawUnit < 1 || rawUnit > 4) {
 			throw new VirtualDOMException(
 				`Invalid SVGAngle unitType: ${rawUnit}`,
 				'NotSupportedError',
@@ -6271,8 +6271,8 @@ export class VirtualSVGAngle {
 
 	convertToSpecifiedUnits(unitType: number): void {
 		const rawUnit = Number(unitType);
-		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
-		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
+		const unit = rawUnit;
+		if (!Number.isInteger(rawUnit) || rawUnit < 1 || rawUnit > 4) {
 			throw new VirtualDOMException(
 				`Invalid SVGAngle unitType: ${rawUnit}`,
 				'NotSupportedError',
