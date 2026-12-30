@@ -1506,6 +1506,52 @@ const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
 
+function isBridgeAsciiDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
+function startsWithJavascriptScheme(s: string): boolean {
+	return (
+		s.length >= 11 &&
+		s.charCodeAt(10) === 58 &&
+		(s.charCodeAt(0) | 32) === 106 &&
+		(s.charCodeAt(1) | 32) === 97 &&
+		(s.charCodeAt(2) | 32) === 118 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		(s.charCodeAt(4) | 32) === 115 &&
+		(s.charCodeAt(5) | 32) === 99 &&
+		(s.charCodeAt(6) | 32) === 114 &&
+		(s.charCodeAt(7) | 32) === 105 &&
+		(s.charCodeAt(8) | 32) === 112 &&
+		(s.charCodeAt(9) | 32) === 116
+	);
+}
+
+function isValidCustomElementName(s: string): boolean {
+	const len = s.length;
+	if (len < 2) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 < 97 || c0 > 122) return false;
+	let hasDash = false;
+	for (let i = 1; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 45) {
+			hasDash = true;
+		} else if (
+			!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 46 || c === 95)
+		) {
+			return false;
+		}
+	}
+	return hasDash;
+}
+
 function isBridgeWsAt(str: string, idx: number): boolean {
 	const c = str.charCodeAt(idx);
 	return (
@@ -3105,7 +3151,7 @@ function matchXPathPredicate(
 ): boolean {
 	const trimmed = pred.trim();
 	if (!trimmed) return true;
-	if (/^\d+$/.test(trimmed)) {
+	if (isBridgeAsciiDigits(trimmed)) {
 		return indexInMatch + 1 === Number(trimmed);
 	}
 	if (trimmed === 'last()') {
@@ -5128,7 +5174,7 @@ export function installWorkerDomGlobals(
 		set href(v: string) {
 			const raw = String(v);
 			const resolved = parseUrlSafe(raw, currentUrl).href;
-			if (/^javascript:/i.test(resolved)) {
+			if (startsWithJavascriptScheme(resolved)) {
 				options.onNavigate?.(resolved);
 				return;
 			}
@@ -5220,7 +5266,7 @@ export function installWorkerDomGlobals(
 		assign(url: string) {
 			const raw = String(url);
 			const resolved = parseUrlSafe(raw, getBaseUri()).href;
-			if (/^javascript:/i.test(resolved)) {
+			if (startsWithJavascriptScheme(resolved)) {
 				options.onNavigate?.(resolved);
 				return;
 			}
@@ -5234,7 +5280,7 @@ export function installWorkerDomGlobals(
 		replace(url: string) {
 			const raw = String(url);
 			const resolved = parseUrlSafe(raw, getBaseUri()).href;
-			if (/^javascript:/i.test(resolved)) {
+			if (startsWithJavascriptScheme(resolved)) {
 				options.onNavigate?.(resolved);
 				return;
 			}
@@ -6320,7 +6366,7 @@ export function installWorkerDomGlobals(
 			_options?: { extends?: string },
 		): void {
 			const lower = String(name);
-			if (!/^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/.test(lower)) {
+			if (!isValidCustomElementName(lower)) {
 				throw createBridgeDOMException(
 					`Invalid custom element name "${name}"`,
 					'SyntaxError',
@@ -8708,8 +8754,9 @@ export function installWorkerDomGlobals(
 						const text = await resp.text();
 						loadedBytes = utf8ByteLength(text);
 						this.responseText = text;
-						const ct = (this.responseHeaders.get('content-type') || 'text/html')
-							.split(';')[0]
+						const rawCt = this.responseHeaders.get('content-type') || 'text/html';
+						const semiIdx = rawCt.indexOf(';');
+						const ct = (semiIdx === -1 ? rawCt : rawCt.slice(0, semiIdx))
 							.trim()
 							.toLowerCase();
 						const parseMime =
@@ -10319,7 +10366,7 @@ export function installWorkerDomGlobals(
 		const rawHref = anchor.getAttribute('href');
 		if (rawHref === null) return;
 		const trimmed = rawHref.trim();
-		if (/^javascript:/i.test(trimmed)) return;
+		if (startsWithJavascriptScheme(trimmed)) return;
 
 		const baseUri = getBaseUri();
 		const resolvedUrl = parseUrlSafe(trimmed || baseUri, baseUri);
