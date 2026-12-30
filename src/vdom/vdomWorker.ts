@@ -10521,9 +10521,12 @@ export class VdomWorkerRuntime {
 				)) {
 					if (!scopeEntries || typeof scopeEntries !== 'object') continue;
 					const resolvedScope = resolveUrlAgainst(scopePrefix, this.url);
-					const targetMap =
-						this.importMap.scopes[resolvedScope] ??
-						(this.importMap.scopes[resolvedScope] = {});
+					const targetMap = Object.prototype.hasOwnProperty.call(
+						this.importMap.scopes,
+						resolvedScope,
+					)
+						? this.importMap.scopes[resolvedScope]
+						: (this.importMap.scopes[resolvedScope] = Object.create(null));
 					for (const [spec, target] of Object.entries(
 						scopeEntries as Record<string, unknown>,
 					)) {
