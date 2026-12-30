@@ -854,7 +854,10 @@ export async function renderPageServerSide(
 				...args: unknown[]
 			): number => {
 				const id = nextTimerSeq++;
-				const delayMs = Math.max(0, Number(delay) || 0);
+				const rawDelay = Number(delay);
+				const delayMs = Number.isFinite(rawDelay)
+					? Math.min(0x7fffffff, Math.max(0, rawDelay))
+					: 0;
 				const record: TrackedTimerRecord = {
 					id,
 					kind: 'timeout',
@@ -898,7 +901,10 @@ export async function renderPageServerSide(
 				...args: unknown[]
 			): number => {
 				const id = nextTimerSeq++;
-				const delayMs = Math.max(10, Number(delay) || 10);
+				const rawDelay = Number(delay);
+				const delayMs = Number.isFinite(rawDelay)
+					? Math.min(0x7fffffff, Math.max(10, rawDelay))
+					: 10;
 				trackedTimers.set(id, {
 					id,
 					kind: 'interval',
