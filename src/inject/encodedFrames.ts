@@ -844,10 +844,11 @@ export function frameRealm(
 			}
 			if (has('audioLevel')) {
 				// as the RTP extension carries it: whole dB below full scale
-				const level = Math.min(
-					127,
-					Math.max(0, Math.round(-20 * Math.log10(read.audioLevel as number))),
-				);
+				const rawAudio = read.audioLevel as number;
+				const level =
+					rawAudio > 0 && Number.isFinite(rawAudio)
+						? Math.min(127, Math.max(0, Math.round(-20 * Math.log10(rawAudio))))
+						: 127;
 				out.audioLevel = level >= 127 ? 0 : 10 ** (-level / 20);
 			}
 		} else {
