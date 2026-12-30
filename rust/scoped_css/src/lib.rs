@@ -1582,4 +1582,37 @@ mod tests {
             assert!(out.css.contains(&format!(".ps-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_property_layer_scope_container_color_mix_fuzz() {
+        let mut state: u32 = 0x5be0_cd19;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@property --p { syntax: '<length>'; inherits: false; initial-value: 1rem; }",
+            "@layer a { @scope (.r\\:1) to (.end) { :scope > .c { padding: calc(1rem + 2vw); } } }",
+            "@container box (min-width: 20rem) { .in { width: calc(50cqw + 1rem); } }",
+            ".cm { color: color-mix(in srgb, light-dark(#000, #fff) 60%, #09f); }",
+            ".esc\\:x\\[0\\] { content: \"</style>\"; }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .mx-{i} {{ margin: 0; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".mx-{i}")));
+        }
+    }
 }
