@@ -759,7 +759,7 @@ function createHttpConnectHandshake(
 			const match = HTTP_STATUS_RE.exec(statusLine);
 			if (!match) return { failReason: CLOSE_NET_ERR };
 			const code = Number(match[1]);
-			if (code !== 200) {
+			if (code < 200 || code > 299) {
 				if (code === 403 || code === 407) return { failReason: CLOSE_BLOCKED };
 				if (code === 502 || code === 504)
 					return { failReason: CLOSE_UNREACHABLE };
