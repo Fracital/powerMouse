@@ -982,7 +982,11 @@ export default class Http3Transport implements ProxyTransport {
 			stopWatch();
 			if (!conn) return;
 			this.#channelEnded.add(conn);
-			conn.close();
+			try {
+				conn.close();
+			} catch {
+				// connection already closed
+			}
 			this.#lost(origin, conn);
 		};
 		// Chrome's blackhole detection (blackholeDelay): a request sent and

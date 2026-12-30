@@ -279,7 +279,11 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				];
 			},
 			close: async (id) => {
-				connections.get(id)?.conn.close();
+				try {
+					connections.get(id)?.conn.close();
+				} catch {
+					// connection already closed
+				}
 				report(id);
 			},
 		},
