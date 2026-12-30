@@ -1312,7 +1312,15 @@ export function obfuscateDomHooks(
 			if (!raw) return raw;
 			let hit = tokObfCache.get(raw);
 			if (hit !== undefined) return hit;
-			hit = /[\t\n\f\r ]/.test(raw) ? raw : obfuscateToken(raw, key);
+			let hasWs = false;
+			for (let i = 0; i < raw.length; i++) {
+				const c = raw.charCodeAt(i);
+				if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+					hasWs = true;
+					break;
+				}
+			}
+			hit = hasWs ? raw : obfuscateToken(raw, key);
 			if (raw.length <= 512) {
 				if (tokObfCache.size >= 4096)
 					tokObfCache.delete(tokObfCache.keys().next().value!);

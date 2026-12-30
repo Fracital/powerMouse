@@ -21,7 +21,16 @@ export interface LegacyEncoder {
 
 const NON_ASCII_RE = /[^\0-\x7f]/;
 const CHARSET_SPLIT_RE = /[\t\n\f\r ,]+/;
-const UNICODE_ENCODING_RE = /^(?:utf-8|utf-16(?:le|be))$/i;
+function isUnicodeEncoding(name: string): boolean {
+	const len = name.length;
+	if (len === 5) return name.toLowerCase() === 'utf-8';
+	if (len === 8) {
+		const lower = name.toLowerCase();
+		return lower === 'utf-16le' || lower === 'utf-16be';
+	}
+	return false;
+}
+
 const ESCAPE_QUERY_RE = /[%#\t\n\r]/g;
 const QUERY_ESCAPES: Record<string, string> = {
 	__proto__: null as never,
@@ -93,7 +102,7 @@ export function formEncoding(
 				// not an encoding: the next
 			}
 		}
-	if (UNICODE_ENCODING_RE.test(named)) return 'utf-8';
+	if (isUnicodeEncoding(named)) return 'utf-8';
 	return named.toLowerCase() === encoder?.encoding.toLowerCase()
 		? 'document'
 		: 'other';
