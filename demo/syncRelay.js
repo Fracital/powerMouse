@@ -60,7 +60,10 @@ const REASONS = {
 function packet(type, id, payload) {
 	const bytes = new Uint8Array(5 + payload.length);
 	bytes[0] = type;
-	new DataView(bytes.buffer).setUint32(1, id, true);
+	bytes[1] = id & 0xff;
+	bytes[2] = (id >>> 8) & 0xff;
+	bytes[3] = (id >>> 16) & 0xff;
+	bytes[4] = (id >>> 24) & 0xff;
 	bytes.set(payload, 5);
 	return bytes;
 }
@@ -541,8 +544,17 @@ export function syncRelay(wispUrl) {
 // that waits longer than that is answered 504, and an empty post (the copy
 // failed) answers 404, so the load fails as the native one would.
 const HELD_MS = 30000;
-const HELD_TOKEN = /^[a-z0-9]{8,64}$/;
 const HELD_MOST = 512;
+
+function isHeldToken(token) {
+	const len = token.length;
+	if (len < 8 || len > 64) return false;
+	for (let i = 0; i < len; i++) {
+		const c = token.charCodeAt(i);
+		if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return false;
+	}
+	return true;
+}
 
 export function heldLoads() {
 	/** token -> { body, type } once it came, or { waiting: [res] } before */
@@ -557,7 +569,7 @@ export function heldLoads() {
 		express.raw({ type: () => true, limit: LIMIT }),
 		(req, res) => {
 			const token = req.params.token;
-			if (!HELD_TOKEN.test(token)) return res.status(404).end();
+			if (!isHeldToken(token)) return res.status(404).end();
 			const entry = held.get(token);
 			if (req.method === 'POST') {
 				const body =
