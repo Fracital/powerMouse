@@ -118,7 +118,13 @@ export function serveShard(scope: DedicatedWorkerGlobalScope) {
 			cut: async (instance) => {
 				const entry = made.get(instance);
 				if (!entry) return;
-				for (const end of entry.lanes) end();
+				for (const end of entry.lanes) {
+					try {
+						end();
+					} catch {
+						// isolate lane teardown failure
+					}
+				}
 				entry.lanes.clear();
 			},
 			warm: async (instance) => {

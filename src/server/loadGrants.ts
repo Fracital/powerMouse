@@ -240,7 +240,11 @@ async function sweepChannels() {
 		for (const [client, port] of channels)
 			if (!alive.has(client)) {
 				port.onmessage = null;
-				port.close();
+				try {
+					port.close();
+				} catch {
+					// channel port already closed
+				}
 				channels.delete(client);
 			}
 	} finally {
