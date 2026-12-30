@@ -176,11 +176,12 @@ function getNodeZlib(): NodeZlibModuleLike | null {
 }
 
 function validateCompressionFormat(format: string): VirtualCompressionFormat {
-	if (format === 'gzip' || format === 'deflate' || format === 'deflate-raw') {
-		return format;
+	const fmt = String(format);
+	if (fmt === 'gzip' || fmt === 'deflate' || fmt === 'deflate-raw') {
+		return fmt;
 	}
 	throw new TypeError(
-		`Unsupported compression format: '${String(format)}'. Expected 'gzip', 'deflate', or 'deflate-raw'.`,
+		`Unsupported compression format: '${fmt}'. Expected 'gzip', 'deflate', or 'deflate-raw'.`,
 	);
 }
 

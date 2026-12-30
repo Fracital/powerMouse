@@ -787,6 +787,36 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 		);
 		const nullObs = new mod.VirtualReportingObserver(() => {}, null);
 		assert.deepEqual(nullObs.takeRecords(), []);
+		assert.equal(
+			new mod.VirtualClipboardEvent('copy', null).clipboardData,
+			null,
+		);
+		assert.equal(new mod.VirtualDragEvent('drag', null).dataTransfer, null);
+		assert.equal(
+			new mod.VirtualAnimationEvent('animationstart', null).animationName,
+			'',
+		);
+		assert.equal(
+			new mod.VirtualTransitionEvent('transitionend', null).propertyName,
+			'',
+		);
+		assert.equal(
+			new mod.VirtualBeforeUnloadEvent('beforeunload', null).returnValue,
+			'',
+		);
+		assert.equal(
+			new mod.VirtualPageTransitionEvent('pageshow', null).persisted,
+			false,
+		);
+		let fmtCoercions = 0;
+		const badFmt = {
+			toString() {
+				fmtCoercions++;
+				return 'lzma';
+			},
+		};
+		assert.throws(() => new mod.VirtualCompressionStream(badFmt), TypeError);
+		assert.equal(fmtCoercions, 1);
 	});
 
 	test('VirtualWakeLock & VirtualWakeLockSentinel acquire, release, and reject invalid/disallowed requests', async () => {
