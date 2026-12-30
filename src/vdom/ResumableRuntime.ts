@@ -579,9 +579,10 @@ export async function renderPageServerSide(
 	options: ServerRenderOptions,
 ): Promise<ServerRenderResult> {
 	const startedAt = Date.now();
+	const rawSsrBudgetMs = options.ssrBudgetMs ?? DEFAULT_SSR_BUDGET_MS;
 	const ssrBudgetMs = Math.max(
 		10,
-		options.ssrBudgetMs ?? DEFAULT_SSR_BUDGET_MS,
+		Number.isFinite(rawSsrBudgetMs) ? rawSsrBudgetMs : DEFAULT_SSR_BUDGET_MS,
 	);
 	const maxHtmlBytes = options.maxHtmlBytes ?? DEFAULT_SSR_MAX_HTML_BYTES;
 	const enableHeapSuspend = options.enableHeapSuspend !== false;
@@ -1121,14 +1122,25 @@ export async function fetchSubresourcesFast<T>(
 ): Promise<FastSubresourceFetchResult<T>> {
 	const opts = options ?? {};
 	const startedAt = Date.now();
+	const rawMaxWorkers = opts.maxWorkers ?? DEFAULT_SUBRESOURCE_MAX_WORKERS;
 	const maxWorkers = Math.max(
 		1,
-		Math.min(32, opts.maxWorkers ?? DEFAULT_SUBRESOURCE_MAX_WORKERS),
+		Math.min(
+			32,
+			Number.isFinite(rawMaxWorkers)
+				? rawMaxWorkers
+				: DEFAULT_SUBRESOURCE_MAX_WORKERS,
+		),
 	);
-	const perAssetTimeoutMs = Math.max(10, opts.perAssetTimeoutMs ?? 400);
+	const rawPerAssetTimeoutMs = opts.perAssetTimeoutMs ?? 400;
+	const perAssetTimeoutMs = Math.max(
+		10,
+		Number.isFinite(rawPerAssetTimeoutMs) ? rawPerAssetTimeoutMs : 400,
+	);
+	const rawTotalDeadlineMs = opts.totalDeadlineMs ?? 1200;
 	const totalDeadlineMs = Math.max(
 		perAssetTimeoutMs,
-		opts.totalDeadlineMs ?? 1200,
+		Number.isFinite(rawTotalDeadlineMs) ? rawTotalDeadlineMs : 1200,
 	);
 	const deadlineAt = startedAt + totalDeadlineMs;
 
