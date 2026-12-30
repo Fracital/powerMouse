@@ -84,7 +84,11 @@ export function applyHeaderRule(
 	for (const name in changes) {
 		if (!Object.hasOwn(changes, name)) continue;
 		const value = changes[name];
-		if (value === null) headers.delete(name);
-		else headers.set(name, value);
+		try {
+			if (value === null) headers.delete(name);
+			else headers.set(name, value);
+		} catch {
+			// Skip invalid header names or non-ByteString/CRLF values.
+		}
 	}
 }

@@ -2419,7 +2419,12 @@ export class ServiceWorkers {
 					`${wire.type ?? 'basic'} ${wire.url}`,
 				);
 				return new Response(nullBody ? null : body, {
-					status: wire.status < 200 || wire.status > 599 ? 200 : wire.status,
+					status:
+						!Number.isInteger(wire.status) ||
+						wire.status < 200 ||
+						wire.status > 599
+							? 200
+							: wire.status,
 					statusText: wire.statusText,
 					headers,
 				});
