@@ -299,7 +299,7 @@ export function parseProxyConfig(
 		http: 'http',
 		https: 'https',
 	};
-	const type = typeMap[scheme];
+	const type = Object.hasOwn(typeMap, scheme) ? typeMap[scheme] : undefined;
 	if (!type) throw new TypeError(`Unsupported proxy scheme: ${scheme}`);
 	const host = stripBrackets(parsed.hostname);
 	if (!host) throw new TypeError(`Proxy URL missing hostname: ${input}`);
