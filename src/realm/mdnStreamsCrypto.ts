@@ -315,10 +315,11 @@ export class VirtualReadableStream<R = unknown> {
 		underlyingSource: VirtualUnderlyingSource<R> = {},
 		strategy: VirtualQueuingStrategy<R> = {},
 	) {
+		const strat = strategy ?? {};
 		this._source = underlyingSource ?? {};
-		this._highWaterMark = normalizeHighWaterMark(strategy.highWaterMark, 1);
+		this._highWaterMark = normalizeHighWaterMark(strat.highWaterMark, 1);
 		this._sizeAlgorithm =
-			typeof strategy.size === 'function' ? strategy.size : undefined;
+			typeof strat.size === 'function' ? strat.size : undefined;
 		this._controller = new VirtualReadableStreamDefaultController<R>(this);
 
 		try {
@@ -417,10 +418,11 @@ export class VirtualReadableStream<R = unknown> {
 			throw new TypeError('Cannot pipe to a locked WritableStream');
 		}
 
-		const preventClose = Boolean(options.preventClose);
-		const preventAbort = Boolean(options.preventAbort);
-		const preventCancel = Boolean(options.preventCancel);
-		const signal = options.signal;
+		const opts = options ?? {};
+		const preventClose = Boolean(opts.preventClose);
+		const preventAbort = Boolean(opts.preventAbort);
+		const preventCancel = Boolean(opts.preventCancel);
+		const signal = opts.signal;
 
 		const reader = this.getReader();
 		const writer = destination.getWriter();
@@ -560,7 +562,7 @@ export class VirtualReadableStream<R = unknown> {
 		options: { preventCancel?: boolean } = {},
 	): AsyncIterableIterator<R> {
 		const reader = this.getReader();
-		const preventCancel = Boolean(options.preventCancel);
+		const preventCancel = Boolean((options ?? {}).preventCancel);
 		try {
 			while (true) {
 				const { value, done } = await reader.read();
@@ -931,10 +933,11 @@ export class VirtualWritableStream<W = unknown> {
 		underlyingSink: VirtualUnderlyingSink<W> = {},
 		strategy: VirtualQueuingStrategy<W> = {},
 	) {
+		const strat = strategy ?? {};
 		this._sink = underlyingSink ?? {};
-		this._highWaterMark = normalizeHighWaterMark(strategy.highWaterMark, 1);
+		this._highWaterMark = normalizeHighWaterMark(strat.highWaterMark, 1);
 		this._sizeAlgorithm =
-			typeof strategy.size === 'function' ? strategy.size : undefined;
+			typeof strat.size === 'function' ? strat.size : undefined;
 		this._controller = new VirtualWritableStreamDefaultController(this);
 
 		try {
