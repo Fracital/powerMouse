@@ -4492,7 +4492,9 @@ export interface VirtualKeyframeEffectOptions {
 	pseudoElement?: string | null;
 }
 
-const KEYFRAME_META_KEYS = new Set(['offset', 'easing', 'composite']);
+function isKeyframeMetaKey(key: string): boolean {
+	return key === 'offset' || key === 'easing' || key === 'composite';
+}
 
 function expandKeyframes(
 	keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
@@ -4510,7 +4512,7 @@ function expandKeyframes(
 	const entries = Object.entries(keyframes);
 	let maxLen = 0;
 	for (const [k, v] of entries) {
-		if (!KEYFRAME_META_KEYS.has(k) && Array.isArray(v) && v.length > maxLen) {
+		if (!isKeyframeMetaKey(k) && Array.isArray(v) && v.length > maxLen) {
 			maxLen = v.length;
 		}
 	}
@@ -4527,7 +4529,7 @@ function expandKeyframes(
 					frame[k] = v[i];
 				} else if (maxLen === 1) {
 					frame[k] = v[0];
-				} else if (!KEYFRAME_META_KEYS.has(k)) {
+				} else if (!isKeyframeMetaKey(k)) {
 					const idx = Math.round((i / (maxLen - 1)) * (v.length - 1));
 					frame[k] = v[idx];
 				}
@@ -4720,7 +4722,7 @@ export class VirtualAnimation extends VirtualEventTarget {
 		const frame = effect._getBoundaryKeyframe(useStart);
 		if (!frame) return;
 		for (const [key, val] of Object.entries(frame)) {
-			if (KEYFRAME_META_KEYS.has(key)) continue;
+			if (isKeyframeMetaKey(key)) continue;
 			if (typeof val !== 'string' && typeof val !== 'number') continue;
 			const cssProp = key.startsWith('--') ? key : camelToKebab(key);
 			target.style.setProperty(cssProp, String(val));
@@ -5400,7 +5402,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		) {
 			return 0;
 		}
-		return FOCUSABLE_TAGS.has(this.localName) ? 0 : -1;
+		return isFocusableTag(this.localName) ? 0 : -1;
 	}
 
 	set tabIndex(val: number) {
@@ -5465,7 +5467,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const node = stack.pop()!;
 			if (node instanceof VirtualElement) {
 				if (
-					FORM_CONTROL_TAGS.has(node.localName) &&
+					isFormControlTag(node.localName) &&
 					!(
 						node.localName === 'input' &&
 						(node.getAttribute('type') ?? 'text').toLowerCase() === 'image'
@@ -5936,7 +5938,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	set innerHTML(html: string) {
-		if (RAWTEXT_INNER_HTML_TAGS.has(this.tagName)) {
+		if (isRawtextInnerHtmlTag(this.tagName)) {
 			this.textContent = html;
 			return;
 		}
@@ -5957,7 +5959,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	setHTMLUnsafe(html: string): void {
-		if (RAWTEXT_INNER_HTML_TAGS.has(this.tagName)) {
+		if (isRawtextInnerHtmlTag(this.tagName)) {
 			this.textContent = html;
 			return;
 		}
@@ -9066,24 +9068,28 @@ export class VirtualDocument extends VirtualNode {
 	}
 }
 
-const FORM_CONTROL_TAGS = new Set([
-	'button',
-	'fieldset',
-	'input',
-	'object',
-	'output',
-	'select',
-	'textarea',
-]);
+function isFormControlTag(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'fieldset' ||
+		tag === 'input' ||
+		tag === 'object' ||
+		tag === 'output' ||
+		tag === 'select' ||
+		tag === 'textarea'
+	);
+}
 
-const FOCUSABLE_TAGS = new Set([
-	'button',
-	'iframe',
-	'input',
-	'select',
-	'summary',
-	'textarea',
-]);
+function isFocusableTag(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'iframe' ||
+		tag === 'input' ||
+		tag === 'select' ||
+		tag === 'summary' ||
+		tag === 'textarea'
+	);
+}
 
 function resolveElementUrl(
 	doc: VirtualDocument | null,
@@ -9669,26 +9675,30 @@ const VOID_ELEMENTS = new Set([
 	'wbr',
 ]);
 
-const RAW_TEXT_ELEMENTS = new Set([
-	'script',
-	'style',
-	'textarea',
-	'title',
-	'noscript',
-	'noembed',
-	'noframes',
-	'xmp',
-]);
-const RAWTEXT_INNER_HTML_TAGS = new Set([
-	'SCRIPT',
-	'STYLE',
-	'TEXTAREA',
-	'TITLE',
-	'XMP',
-	'NOEMBED',
-	'NOFRAMES',
-	'PLAINTEXT',
-]);
+function isRawTextElement(tag: string): boolean {
+	return (
+		tag === 'script' ||
+		tag === 'style' ||
+		tag === 'textarea' ||
+		tag === 'title' ||
+		tag === 'noscript' ||
+		tag === 'noembed' ||
+		tag === 'noframes' ||
+		tag === 'xmp'
+	);
+}
+function isRawtextInnerHtmlTag(tag: string): boolean {
+	return (
+		tag === 'SCRIPT' ||
+		tag === 'STYLE' ||
+		tag === 'TEXTAREA' ||
+		tag === 'TITLE' ||
+		tag === 'XMP' ||
+		tag === 'NOEMBED' ||
+		tag === 'NOFRAMES' ||
+		tag === 'PLAINTEXT'
+	);
+}
 
 const NAMED_ENTITIES: Record<string, string> = {
 	amp: '&',
@@ -10709,7 +10719,7 @@ function parseHTMLInto(
 
 			if (
 				current instanceof VirtualElement &&
-				RAW_TEXT_ELEMENTS.has(current.localName) &&
+				isRawTextElement(current.localName) &&
 				(current.namespaceURI !== SVG_NS || current.localName !== 'title')
 			) {
 				const endIdx = findRawTextEnd(html, pos, current.localName);
