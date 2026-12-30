@@ -1294,7 +1294,7 @@ export class VirtualMutationObserver {
 
 	observe(
 		target: VirtualNode,
-		options: VirtualMutationObserverInit = {},
+		options: VirtualMutationObserverInit | null = {},
 	): void {
 		const opts = options ?? {};
 		const attributeOldValue = Boolean(opts.attributeOldValue);
@@ -7712,9 +7712,9 @@ export class VirtualDocument extends VirtualNode {
 	private readonly pendingRemovedFromHost = new Set<VirtualNode>();
 	private disposed = false;
 
-	constructor(options: VirtualDocumentOptions = {}) {
+	constructor(options: VirtualDocumentOptions | null = {}) {
 		super(null, 0);
-		this.url = options.url ?? 'about:blank';
+		this.url = (options ?? {}).url ?? 'about:blank';
 		this.origin = parseOrigin(this.url);
 		this.nodesById.set(0, this);
 	}

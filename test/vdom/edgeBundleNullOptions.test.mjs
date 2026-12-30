@@ -435,6 +435,8 @@ test('VirtualEvent, VirtualCustomEvent, VirtualToggleEvent, and VirtualDocumentT
 		assert.equal(tev.newState, 'closed');
 		const tl = new mod.VirtualDocumentTimeline(null);
 		assert.equal(tl.originTime, 0);
+		const doc = new mod.VirtualDocument(null);
+		assert.equal(doc.url, 'about:blank');
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
