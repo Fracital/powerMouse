@@ -1634,93 +1634,96 @@ export class ShadowFrame {
 		wireBytesReceived: 0,
 	};
 
-	constructor(container: HostElementLike, options: ShadowFrameOptions = {}) {
-		this.tabId = options.tabId ?? nextShadowTabId();
+	constructor(
+		container: HostElementLike,
+		options: ShadowFrameOptions | null = {},
+	) {
+		const opts = options ?? {};
+		this.tabId = opts.tabId ?? nextShadowTabId();
 		this.container = container;
-		this.urlValue = options.url ?? 'about:blank';
+		this.urlValue = opts.url ?? 'about:blank';
 		this.originValue = originOf(this.urlValue);
 		this.siteKeyValue = extractSchemefulSite(this.urlValue);
 		this.workerSiteKey = this.siteKeyValue;
-		this.isolationValue = options.isolation === 'ad' ? 'ad' : 'site';
+		this.isolationValue = opts.isolation === 'ad' ? 'ad' : 'site';
 		this.dedicatedValue =
-			this.isolationValue === 'ad' || options.dedicated === true;
-		this.currentCookies = options.initialCookies ?? '';
-		if (options.url && options.url !== 'about:blank') {
-			this.historyEntries.push(options.url);
+			this.isolationValue === 'ad' || opts.dedicated === true;
+		this.currentCookies = opts.initialCookies ?? '';
+		if (opts.url && opts.url !== 'about:blank') {
+			this.historyEntries.push(opts.url);
 			this.historyIndex = 0;
 		}
-		this.fetchHtml = options.fetchHtml;
-		this.fetchResource = options.fetchResource;
-		this.fetchBinaryResource = options.fetchBinaryResource;
-		this.connectWebSocket = options.connectWebSocket;
-		this.openTcpStream = options.openTcpStream;
-		this.onNavigate = options.onNavigate;
-		this.frameBridge = options.frameBridge;
-		this.onFrameMessage = options.onFrameMessage;
-		this.onOpen = options.onOpen;
-		this.onTitleChange = options.onTitleChange;
-		this.onIconChange = options.onIconChange;
-		this.onThemeColorChange = options.onThemeColorChange;
-		this.onUrlChange = options.onUrlChange;
-		this.getAdblockPage = options.getAdblockPage;
-		this.getAdblockClassIds = options.getAdblockClassIds;
-		this.onLoadStateChange = options.onLoadStateChange;
-		this.onCookieChange = options.onCookieChange;
-		this.onAdSlot = options.onAdSlot;
-		this.onWillNavigate = options.onWillNavigate;
-		this.onDisposeCb = options.onDispose;
+		this.fetchHtml = opts.fetchHtml;
+		this.fetchResource = opts.fetchResource;
+		this.fetchBinaryResource = opts.fetchBinaryResource;
+		this.connectWebSocket = opts.connectWebSocket;
+		this.openTcpStream = opts.openTcpStream;
+		this.onNavigate = opts.onNavigate;
+		this.frameBridge = opts.frameBridge;
+		this.onFrameMessage = opts.onFrameMessage;
+		this.onOpen = opts.onOpen;
+		this.onTitleChange = opts.onTitleChange;
+		this.onIconChange = opts.onIconChange;
+		this.onThemeColorChange = opts.onThemeColorChange;
+		this.onUrlChange = opts.onUrlChange;
+		this.getAdblockPage = opts.getAdblockPage;
+		this.getAdblockClassIds = opts.getAdblockClassIds;
+		this.onLoadStateChange = opts.onLoadStateChange;
+		this.onCookieChange = opts.onCookieChange;
+		this.onAdSlot = opts.onAdSlot;
+		this.onWillNavigate = opts.onWillNavigate;
+		this.onDisposeCb = opts.onDispose;
 		this.remoteWorkerUrl =
-			typeof options.remoteWorkerUrl === 'string' &&
-			options.remoteWorkerUrl.trim().length > 0
-				? options.remoteWorkerUrl.trim()
+			typeof opts.remoteWorkerUrl === 'string' &&
+			opts.remoteWorkerUrl.trim().length > 0
+				? opts.remoteWorkerUrl.trim()
 				: undefined;
-		this.onExecutionMigrated = options.onExecutionMigrated;
-		this.resolveUrl = options.resolveUrl;
-		this.hostDocument = options.hostDocument;
-		this.onError = options.onError;
-		this.onDialog = options.onDialog;
-		this.onChildFrame = options.onChildFrame;
-		this.onWebStoreApi = options.onWebStoreApi;
-		this.getRequestCookies = options.getRequestCookies;
-		this.getDocumentCookies = options.getDocumentCookies;
-		this.onSetCookies = options.onSetCookies;
-		this.getInitialLocalStorage = options.getInitialLocalStorage;
-		this.onLocalStorageChange = options.onLocalStorageChange;
-		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
-		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
-		this.paintFrames = options.paintFrames === true;
-		this.paintFrameCodec = options.paintFrameCodec ?? 'h264';
-		this.paintFrameFps = options.paintFrameFps;
-		this.paintFrameBitrate = options.paintFrameBitrate;
-		const containerColorScheme = options.hostEnv?.colorScheme
+		this.onExecutionMigrated = opts.onExecutionMigrated;
+		this.resolveUrl = opts.resolveUrl;
+		this.hostDocument = opts.hostDocument;
+		this.onError = opts.onError;
+		this.onDialog = opts.onDialog;
+		this.onChildFrame = opts.onChildFrame;
+		this.onWebStoreApi = opts.onWebStoreApi;
+		this.getRequestCookies = opts.getRequestCookies;
+		this.getDocumentCookies = opts.getDocumentCookies;
+		this.onSetCookies = opts.onSetCookies;
+		this.getInitialLocalStorage = opts.getInitialLocalStorage;
+		this.onLocalStorageChange = opts.onLocalStorageChange;
+		this.namespaceCustomProps = opts.namespaceCustomProps ?? true;
+		this.scopeViewportUnits = opts.scopeViewportUnits ?? true;
+		this.paintFrames = opts.paintFrames === true;
+		this.paintFrameCodec = opts.paintFrameCodec ?? 'h264';
+		this.paintFrameFps = opts.paintFrameFps;
+		this.paintFrameBitrate = opts.paintFrameBitrate;
+		const containerColorScheme = opts.hostEnv?.colorScheme
 			? null
 			: readContainerExplicitColorScheme(container);
 		this.hostEnv = collectHostEnv(
 			containerColorScheme
-				? { ...options.hostEnv, colorScheme: containerColorScheme }
-				: options.hostEnv,
+				? { ...opts.hostEnv, colorScheme: containerColorScheme }
+				: opts.hostEnv,
 		);
-		if (options.edgeBundle instanceof EdgeBundleClient) {
-			this.edgeBundleClient = options.edgeBundle;
+		if (opts.edgeBundle instanceof EdgeBundleClient) {
+			this.edgeBundleClient = opts.edgeBundle;
 		} else if (
-			options.edgeBundle &&
-			typeof options.edgeBundle === 'object' &&
-			options.edgeBundle.enabled !== false
+			opts.edgeBundle &&
+			typeof opts.edgeBundle === 'object' &&
+			opts.edgeBundle.enabled !== false
 		) {
 			this.edgeBundleClient = new EdgeBundleClient({
-				endpoint: options.edgeBundle.endpoint,
-				fetchImpl: options.edgeBundle.fetchImpl,
-				wispTransport: options.edgeBundle.wispTransport,
+				endpoint: opts.edgeBundle.endpoint,
+				fetchImpl: opts.edgeBundle.fetchImpl,
+				wispTransport: opts.edgeBundle.wispTransport,
 				cacheManifest:
-					options.edgeBundle.cacheManifest ?? new ClientCacheManifest(2048),
-				defaultFlags:
-					options.edgeBundle.defaultFlags ?? PB_FLAG.JS | PB_FLAG.CSS,
-				brotli: options.edgeBundle.brotli,
-				gzip: options.edgeBundle.gzip,
-				readyState: options.edgeBundle.readyState,
-				onSubresourceCached: options.edgeBundle.onSubresourceCached,
-				readyPromise: options.edgeBundle.readyPromise,
-				backoffMs: options.edgeBundle.backoffMs,
+					opts.edgeBundle.cacheManifest ?? new ClientCacheManifest(2048),
+				defaultFlags: opts.edgeBundle.defaultFlags ?? PB_FLAG.JS | PB_FLAG.CSS,
+				brotli: opts.edgeBundle.brotli,
+				gzip: opts.edgeBundle.gzip,
+				readyState: opts.edgeBundle.readyState,
+				onSubresourceCached: opts.edgeBundle.onSubresourceCached,
+				readyPromise: opts.edgeBundle.readyPromise,
+				backoffMs: opts.edgeBundle.backoffMs,
 			});
 		} else {
 			this.edgeBundleClient = null;
@@ -1729,10 +1732,10 @@ export class ShadowFrame {
 		this.viewport = new ViewportHost(container, {
 			instanceId: this.tabId,
 			baseUrl: this.urlValue,
-			hostDocument: options.hostDocument,
-			resolveUrl: options.resolveUrl,
+			hostDocument: opts.hostDocument,
+			resolveUrl: opts.resolveUrl,
 			loadAssetBlobUrl:
-				options.fetchBinaryResource || this.edgeBundleClient
+				opts.fetchBinaryResource || this.edgeBundleClient
 					? (absUrl, highPriority) =>
 							this.loadAssetBlobUrl(absUrl, highPriority)
 					: undefined,
@@ -1831,19 +1834,19 @@ export class ShadowFrame {
 							this.handle.postMessage(msg, [offscreen]);
 						}
 					},
-			onHostInteract: options.onHostInteract,
+			onHostInteract: opts.onHostInteract,
 		});
 
 		const resolvedWorkerUrl =
-			!options.inProcess && typeof Worker === 'function'
-				? (options.workerUrl ?? defaultWorkerUrl())
+			!opts.inProcess && typeof Worker === 'function'
+				? (opts.workerUrl ?? defaultWorkerUrl())
 				: undefined;
 		this.resolvedWorkerUrl = resolvedWorkerUrl;
 		this.workerScope = deriveWorkerScope(resolvedWorkerUrl);
 		const hasRemoteWorker = Boolean(this.remoteWorkerUrl);
 		const useRealWorker =
 			hasRemoteWorker ||
-			(!options.inProcess &&
+			(!opts.inProcess &&
 				typeof resolvedWorkerUrl === 'string' &&
 				resolvedWorkerUrl.length > 0 &&
 				typeof Worker === 'function');
@@ -1863,8 +1866,8 @@ export class ShadowFrame {
 					) as unknown as PoolWorkerLike,
 			});
 			this.ownsPool = true;
-		} else if (options.pool) {
-			this.pool = options.pool;
+		} else if (opts.pool) {
+			this.pool = opts.pool;
 			this.ownsPool = false;
 		} else {
 			this.pool = new WorkerPool({
@@ -1909,7 +1912,7 @@ export class ShadowFrame {
 		}
 		this.bindHostVisibility();
 		this.bindHostMediaListeners();
-		if (!options.hostEnv?.userAgentData) {
+		if (!opts.hostEnv?.userAgentData) {
 			this.probeHighEntropyUserAgentData();
 		}
 	}

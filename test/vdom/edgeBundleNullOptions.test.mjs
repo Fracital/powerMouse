@@ -469,3 +469,15 @@ test('ViewportHost.mountHostOverlay guards null options', async () => {
 		/mountHostOverlay\(\s*slotId: string,\s*options: HostOverlayOptions \| null = \{\},\s*\)/,
 	);
 });
+
+test('ShadowFrame constructor guards null options', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(resolve('src/vdom/ShadowFrame.ts'), 'utf8'),
+	);
+	assert.match(
+		src,
+		/constructor\(\s*container: HostElementLike,\s*options: ShadowFrameOptions \| null = \{\},\s*\)\s*\{\s*const opts = options \?\? \{\};/,
+	);
+	assert.match(src, /onHostInteract: opts\.onHostInteract,/);
+	assert.match(src, /if \(!opts\.hostEnv\?\.userAgentData\)/);
+});
