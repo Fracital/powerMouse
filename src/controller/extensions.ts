@@ -2937,6 +2937,14 @@ function siteListed(sites: string[], url: string): boolean {
 	);
 }
 
+function matchesFilterRegex(pattern: string, target: string): boolean {
+	try {
+		return new RegExp(pattern).test(target);
+	} catch {
+		return false;
+	}
+}
+
 function urlMatches(pattern: string, url: string): boolean {
 	if (pattern === '<all_urls>') return /^(https?|wss?|ftp|file):/.test(url);
 	const parts = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/.exec(pattern);
@@ -3144,10 +3152,10 @@ function pageUrlMatches(
 		['urlEquals', (value) => noRef === value],
 		['urlPrefix', (value) => noRef.startsWith(value)],
 		['urlSuffix', (value) => noRef.endsWith(value)],
-		['urlMatches', (value) => new RegExp(value).test(noRef)],
+		['urlMatches', (value) => matchesFilterRegex(value, noRef)],
 		[
 			'originAndPathMatches',
-			(value) => new RegExp(value).test(url.origin + path),
+			(value) => matchesFilterRegex(value, url.origin + path),
 		],
 	];
 	for (const [key, check] of checks) {
