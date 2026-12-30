@@ -2859,4 +2859,41 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_switch_label_dowhile_forin_forof_with_fuzz() {
+		let mut state: u32 = 0xa5a5_5a5a;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 17) + 1;
+			let b = (next() % 11) + 1;
+			let programs = [
+				format!("function sw{i}(x) {{ var r = 0; switch (x) {{ case {a}: r = {b}; break; case {b}: r += 1; default: r += {a}; }} return r; }}"),
+				format!("function dw{i}() {{ var n = 0; lbl: do {{ n += {b}; if (n > {a}) break lbl; }} while (n < {a} + {b}); return n; }}"),
+				format!("function fi{i}(o, it) {{ var s = 0; for (var k in o) {{ s += k.length; }} for (var v of it) {{ s += v + {a}; }} return s; }}"),
+				format!("with ({{ x: {a} }}) {{ var w{i} = x + {b}; }}"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
 }
