@@ -1493,9 +1493,31 @@ function fallbackBtoa(input: string): string {
 }
 
 const BRIDGE_WS_GLOBAL_RE = /\s+/g;
+const BRIDGE_WS_CHAR_RE = /\s/;
 const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
+
+function hasBridgeRelToken(lower: string, token: string): boolean {
+	const tlen = token.length;
+	let at = lower.indexOf(token);
+	while (at !== -1) {
+		const b = at === 0 ? 32 : lower.charCodeAt(at - 1);
+		const beforeOk =
+			b === 32 ||
+			(b >= 9 && b <= 13) ||
+			(b > 127 && BRIDGE_WS_CHAR_RE.test(lower[at - 1]));
+		const end = at + tlen;
+		const a = end === lower.length ? 32 : lower.charCodeAt(end);
+		const afterOk =
+			a === 32 ||
+			(a >= 9 && a <= 13) ||
+			(a > 127 && BRIDGE_WS_CHAR_RE.test(lower[end]));
+		if (beforeOk && afterOk) return true;
+		at = lower.indexOf(token, at + 1);
+	}
+	return false;
+}
 
 function fallbackAtob(input: string): string {
 	const raw = String(input);
@@ -10255,21 +10277,8 @@ export function installWorkerDomGlobals(
 		let noopener = targetAttr === '_blank';
 		if (rawRel) {
 			const lowerRel = rawRel.toLowerCase();
-			if (!/\s/.test(lowerRel)) {
-				noreferrer = lowerRel === 'noreferrer';
-				if (noreferrer || lowerRel === 'noopener') noopener = true;
-			} else {
-				const relTokens = lowerRel.split(/\s+/);
-				for (let i = 0; i < relTokens.length; i++) {
-					const tok = relTokens[i];
-					if (tok === 'noreferrer') {
-						noreferrer = true;
-						noopener = true;
-						break;
-					}
-					if (tok === 'noopener') noopener = true;
-				}
-			}
+			noreferrer = hasBridgeRelToken(lowerRel, 'noreferrer');
+			if (noreferrer || hasBridgeRelToken(lowerRel, 'noopener')) noopener = true;
 		}
 		if (targetAttr === '_blank') {
 			options.onOpen?.({
@@ -10349,18 +10358,7 @@ export function installWorkerDomGlobals(
 			const rawRel = form.getAttribute('rel') ?? '';
 			let noreferrer = false;
 			if (rawRel) {
-				const lowerRel = rawRel.toLowerCase();
-				if (!/\s/.test(lowerRel)) {
-					noreferrer = lowerRel === 'noreferrer';
-				} else {
-					const relTokens = lowerRel.split(/\s+/);
-					for (let i = 0; i < relTokens.length; i++) {
-						if (relTokens[i] === 'noreferrer') {
-							noreferrer = true;
-							break;
-						}
-					}
-				}
+				noreferrer = hasBridgeRelToken(rawRel.toLowerCase(), 'noreferrer');
 			}
 			const noopener = true;
 			options.onOpen?.({

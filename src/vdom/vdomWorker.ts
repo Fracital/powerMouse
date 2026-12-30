@@ -4204,7 +4204,7 @@ function isStylesheetLink(el: VirtualElement): boolean {
 	if (rel === 'stylesheet') return true;
 	const lower = rel.toLowerCase().trim();
 	if (lower === 'stylesheet') return true;
-	return isStylesheetRelToken(lower);
+	return hasRelToken(lower, 'stylesheet');
 }
 
 const SPEC_ESC_SQ_RE = /\\'/g;
@@ -4212,23 +4212,23 @@ const SPEC_ESC_DQ_RE = /"/g;
 const CSS_WS_CHAR_RE = /\s/;
 const CSS_CLOSE_COMMENT_RE = /\*\//g;
 
-function isStylesheetRelToken(lower: string): boolean {
-	let at = lower.indexOf('stylesheet');
-	if (at === -1) return false;
+function hasRelToken(lower: string, token: string): boolean {
+	const tlen = token.length;
+	let at = lower.indexOf(token);
 	while (at !== -1) {
 		const b = at === 0 ? 32 : lower.charCodeAt(at - 1);
 		const beforeOk =
 			b === 32 ||
 			(b >= 9 && b <= 13) ||
 			(b > 127 && CSS_WS_CHAR_RE.test(lower[at - 1]));
-		const end = at + 10;
+		const end = at + tlen;
 		const a = end === lower.length ? 32 : lower.charCodeAt(end);
 		const afterOk =
 			a === 32 ||
 			(a >= 9 && a <= 13) ||
 			(a > 127 && CSS_WS_CHAR_RE.test(lower[end]));
 		if (beforeOk && afterOk) return true;
-		at = lower.indexOf('stylesheet', at + 1);
+		at = lower.indexOf(token, at + 1);
 	}
 	return false;
 }
@@ -4252,9 +4252,8 @@ function getPreloadLinkKind(
 		if (asAttr === 'style') return 'stylesheet';
 		return null;
 	}
-	const tokens = lower.split(/\s+/);
-	if (tokens.includes('modulepreload')) return 'script';
-	if (tokens.includes('preload')) {
+	if (hasRelToken(lower, 'modulepreload')) return 'script';
+	if (hasRelToken(lower, 'preload')) {
 		const asAttr = (el.getAttribute('as') ?? '').toLowerCase().trim();
 		if (asAttr === 'script') return 'script';
 		if (asAttr === 'style') return 'stylesheet';
@@ -10097,8 +10096,7 @@ export class VdomWorkerRuntime {
 					.trim()
 					.toLowerCase();
 				const isAlternate =
-					relLower.includes('alternate') &&
-					(relLower === 'alternate' || relLower.split(/\s+/).includes('alternate'));
+					relLower === 'alternate' || hasRelToken(relLower, 'alternate');
 				const isDisabled = linkEl.hasAttribute('disabled');
 				if (
 					media !== 'print' &&

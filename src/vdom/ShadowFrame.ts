@@ -3838,10 +3838,16 @@ export class ShadowFrame {
 					const nowMs = Date.now();
 					for (let c = 0; c < setCookies.length; c++) {
 						const raw = setCookies[c];
+						const crIdx = raw.indexOf('\r');
+						const lfIdx = raw.indexOf('\n');
 						const line =
-							raw.includes('\r') || raw.includes('\n')
-								? raw.split(/[\r\n]/, 1)[0]
-								: raw;
+							crIdx === -1
+								? lfIdx === -1
+									? raw
+									: raw.slice(0, lfIdx)
+								: lfIdx === -1
+									? raw.slice(0, crIdx)
+									: raw.slice(0, crIdx < lfIdx ? crIdx : lfIdx);
 						const len = line.length;
 						const firstSemi = line.indexOf(';');
 						const first = (
