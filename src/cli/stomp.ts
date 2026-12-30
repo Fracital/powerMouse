@@ -315,7 +315,9 @@ export function parseFlags(args: string[]): {
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		if (arg === '--') {
-			positional.push(...args.slice(i + 1));
+			for (let j = i + 1; j < args.length; j++) {
+				positional.push(args[j]);
+			}
 			break;
 		}
 		if (arg.startsWith('--')) {
@@ -2138,7 +2140,9 @@ async function handleTest(
 		}
 	}
 
-	nodeArgs.push(...selectedFiles);
+	for (const file of selectedFiles) {
+		nodeArgs.push(file);
+	}
 	const nodeBin = proc?.execPath || 'node';
 	const unitRes = cp.spawnSync(nodeBin, nodeArgs, {
 		cwd: repoRoot,

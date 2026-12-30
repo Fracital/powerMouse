@@ -1250,7 +1250,9 @@ export class StompContext extends SimpleEmitter {
 	}
 
 	async addCookies(cookies: StompCookie[]): Promise<void> {
-		this.pendingCookies.push(...cookies);
+		for (const cookie of cookies) {
+			this.pendingCookies.push(cookie);
+		}
 		for (const page of this.openPages) {
 			await this._applyPendingCookies(page);
 		}
