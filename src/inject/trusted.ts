@@ -222,6 +222,7 @@ export const ownScripts = new WeakSet<object>();
  * alive after its injector replaced itself.
  */
 const ownInjectorMarkup = new Set<number>();
+const MAX_OWN_INJECTOR_MARKUP = 256;
 
 // the browser's own encoder, taken before any page script ran (markupHash;
 // made at first use: a realm with none loads this module too)
@@ -249,7 +250,13 @@ function markupHash(text: string): number {
 
 /** register `markup` as an own style injector's write (markOwnInjector) */
 export function markOwnInjector(markup: string): void {
-	ownInjectorMarkup.add(markupHash(markup));
+	const hash = markupHash(markup);
+	if (ownInjectorMarkup.has(hash)) ownInjectorMarkup.delete(hash);
+	else if (ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP) {
+		const oldest = ownInjectorMarkup.values().next().value;
+		if (oldest !== undefined) ownInjectorMarkup.delete(oldest);
+	}
+	ownInjectorMarkup.add(hash);
 }
 
 /** whether `markup` is an own style injector's write (ownScripts, across the written page's re-parse) */
