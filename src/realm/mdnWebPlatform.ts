@@ -330,24 +330,20 @@ export class VirtualTextDecoder {
 			combined = bytes;
 		}
 
-		let result: string;
-		if (this.encoding === 'utf-8') {
-			result = this.#decodeUtf8(combined, stream);
-		} else if (this.encoding === 'windows-1252') {
-			result = this.#decodeWindows1252(combined);
-		} else {
-			result = this.#decodeUtf16(
-				combined,
-				this.encoding === 'utf-16be',
-				stream,
-			);
+		try {
+			if (this.encoding === 'utf-8') {
+				return this.#decodeUtf8(combined, stream);
+			}
+			if (this.encoding === 'windows-1252') {
+				return this.#decodeWindows1252(combined);
+			}
+			return this.#decodeUtf16(combined, this.encoding === 'utf-16be', stream);
+		} finally {
+			if (!stream) {
+				this.#bomSeen = false;
+				this.#pending = [];
+			}
 		}
-
-		if (!stream) {
-			this.#bomSeen = false;
-			this.#pending = [];
-		}
-		return result;
 	}
 
 	#decodeWindows1252(bytes: Uint8Array): string {
