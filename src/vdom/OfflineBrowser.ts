@@ -255,7 +255,11 @@ export async function createVirtualPage(
 				// Ignore abort listener errors during dispose.
 			}
 			styles.clear();
-			document.dispose();
+			try {
+				document.dispose();
+			} catch {
+				// Ignore document teardown errors during dispose.
+			}
 			loadedCssUrls.clear();
 		},
 	};

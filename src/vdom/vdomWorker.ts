@@ -9778,10 +9778,18 @@ export class VdomWorkerRuntime {
 		this.mediaEventListeners.clear();
 		this.wsEventListeners.clear();
 		if (this.realm) {
-			this.realm.dispose();
+			try {
+				this.realm.dispose();
+			} catch {
+				// Ignore realm teardown errors during document reset.
+			}
 		}
 		this.doc.setMutationSink(null);
-		this.doc.dispose();
+		try {
+			this.doc.dispose();
+		} catch {
+			// Ignore document teardown errors during document reset.
+		}
 		this.doc = new VirtualDocument({ url: this.url });
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
 		this.doc._onInsertBatchDone = () => this.drainDeferredBatchScripts();
@@ -13807,7 +13815,11 @@ export class VdomWorkerRuntime {
 		this.returnToRemoteEmitted = false;
 		this.cancelPendingResizeDispatch();
 		if (this.domBridge) {
-			this.domBridge.dispose();
+			try {
+				this.domBridge.dispose();
+			} catch {
+				// Ignore domBridge teardown errors during dispose.
+			}
 			this.domBridge = null;
 		}
 		this.windowObject = null;
@@ -13816,11 +13828,19 @@ export class VdomWorkerRuntime {
 		this.currentScriptExecGen++;
 		if (this.doc) {
 			this.doc.setMutationSink(null);
-			this.doc.dispose();
+			try {
+				this.doc.dispose();
+			} catch {
+				// Ignore document teardown errors during dispose.
+			}
 			this.doc = null;
 		}
 		if (this.realm) {
-			this.realm.dispose();
+			try {
+				this.realm.dispose();
+			} catch {
+				// Ignore realm teardown errors during dispose.
+			}
 			this.realm = null;
 		}
 		if (this.styleEngine) {
