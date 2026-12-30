@@ -5574,6 +5574,11 @@ function bytesToBase64(bytes: Uint8Array): string {
 // HTMLCanvasElement & OffscreenCanvas
 // ---------------------------------------------------------------------------
 
+function normalizeCanvasDim(value: number): number {
+	const n = Number(value);
+	return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
 export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	private _width: number;
 	private _height: number;
@@ -5581,10 +5586,8 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	private _ctx2d: VirtualCanvasRenderingContext2D | null = null;
 
 	constructor(width: number, height: number) {
-		const rw = Number(width);
-		const rh = Number(height);
-		this._width = Number.isFinite(rw) ? Math.max(0, Math.trunc(rw)) : 0;
-		this._height = Number.isFinite(rh) ? Math.max(0, Math.trunc(rh)) : 0;
+		this._width = normalizeCanvasDim(width);
+		this._height = normalizeCanvasDim(height);
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 	}
 
@@ -5593,8 +5596,7 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	}
 
 	set width(value: number) {
-		const raw = Number(value);
-		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+		const n = normalizeCanvasDim(value);
 		this._width = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5605,8 +5607,7 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	}
 
 	set height(value: number) {
-		const raw = Number(value);
-		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+		const n = normalizeCanvasDim(value);
 		this._height = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5675,10 +5676,8 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	private _transferred = false;
 
 	constructor(width = 300, height = 150) {
-		const rw = Number(width);
-		const rh = Number(height);
-		this._width = Number.isFinite(rw) ? Math.max(0, Math.trunc(rw)) : 0;
-		this._height = Number.isFinite(rh) ? Math.max(0, Math.trunc(rh)) : 0;
+		this._width = normalizeCanvasDim(width);
+		this._height = normalizeCanvasDim(height);
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 	}
 
@@ -5687,8 +5686,7 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	}
 
 	set width(value: number) {
-		const raw = Number(value);
-		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+		const n = normalizeCanvasDim(value);
 		this._width = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5699,8 +5697,7 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	}
 
 	set height(value: number) {
-		const raw = Number(value);
-		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+		const n = normalizeCanvasDim(value);
 		this._height = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
