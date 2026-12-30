@@ -150,7 +150,7 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	const rem = dataLen - fullBytes;
 	const tailLen = rem + 9 <= 64 ? 64 : 128;
 
-	if (rem > 0) SHA256_TAIL.set(data.subarray(fullBytes), 0);
+	for (let i = 0; i < rem; i++) SHA256_TAIL[i] = data[fullBytes + i];
 	SHA256_TAIL[rem] = 0x80;
 	SHA256_TAIL.fill(0, rem + 1, tailLen - 8);
 	const bitLen = dataLen * 8;
@@ -290,13 +290,6 @@ function fnv32(bytes: Uint8Array, start = 0, end = bytes.length): number {
 		h = Math.imul(h, 0x01000193);
 	}
 	return h >>> 0;
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.length !== b.length) return false;
-	let diff = 0;
-	for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-	return diff === 0;
 }
 
 // ---- Lexer & Recursive-Descent JS Parser -------------------------------------
@@ -4434,8 +4427,9 @@ export function deserializeEstg(
 	if (storedSourceLen !== expectedBytes.length) return null;
 
 	const expectedHash = sha256Bytes(expectedBytes);
-	const storedHash = bytes.subarray(24, 56);
-	if (!bytesEqual(expectedHash, storedHash)) return null;
+	let hashDiff = 0;
+	for (let i = 0; i < 32; i++) hashDiff |= expectedHash[i] ^ bytes[24 + i];
+	if (hashDiff !== 0) return null;
 
 	// If produced by external estrogen-wasm compile_to_ir (without our bytecode
 	// flag), O(1) header validation succeeded; compile bytecode lazily on top.
