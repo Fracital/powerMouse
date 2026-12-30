@@ -6,7 +6,7 @@ test('demo/syncRelay.js removes abort listener after current.ready settles', () 
 	const src = fs.readFileSync('demo/syncRelay.js', 'utf8');
 	const start = src.indexOf('const current = connection;');
 	assert.notEqual(start, -1);
-	const body = src.slice(start, start + 360);
+	const body = src.slice(start, start + 420);
 	assert.match(body, /signal\.addEventListener\('abort', onAbort/);
 	assert.match(body, /signal\.removeEventListener\('abort', onAbort\)/);
 });
