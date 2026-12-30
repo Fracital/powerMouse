@@ -450,6 +450,13 @@ pub fn write_value_with_urls(
             && bytes[i + 3] == b'('
             && (i == 0 || !is_ident_char(bytes[i - 1]))
         {
+            let open_idx = i + 3;
+            if let Some((base, ref map)) = paren_close_map {
+                if map[open_idx - base] == u32::MAX {
+                    i += 4;
+                    continue;
+                }
+            }
             if let Some((raw, end_idx)) = find_url_func_end(s, i) {
                 push_escape_closing_style(out, &s[last_copy..i]);
                 out.push_str("url(\"");
@@ -459,6 +466,11 @@ pub fn write_value_with_urls(
                 i = end_idx;
                 continue;
             }
+            if paren_close_map.is_none() {
+                paren_close_map = Some((open_idx, build_paren_close_map(bytes, open_idx)));
+            }
+            i += 4;
+            continue;
         }
         i += 1;
     }
