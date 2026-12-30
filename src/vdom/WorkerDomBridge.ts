@@ -3809,6 +3809,38 @@ function mergeFetchHeadersCaseInsensitive(
 	return out;
 }
 
+let sharedBridgeEncoder: TextEncoder | null = null;
+function getBridgeTextEncoder(): TextEncoder {
+	if (!sharedBridgeEncoder) sharedBridgeEncoder = new TextEncoder();
+	return sharedBridgeEncoder;
+}
+
+function utf8ByteLength(s: string): number {
+	const len = s.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c <= 0x7f) {
+			bytes += 1;
+		} else if (c <= 0x7ff) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			if (i + 1 < len) {
+				const c2 = s.charCodeAt(i + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 function hasHeaderCaseInsensitive(
 	headers: Record<string, string>,
 	name: string,
@@ -8528,7 +8560,7 @@ export function installWorkerDomGlobals(
 					} else if (this.responseType === 'json') {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
 						const text = await resp.text();
-						loadedBytes = new TextEncoder().encode(text).byteLength;
+						loadedBytes = utf8ByteLength(text);
 						this.responseText = text;
 						try {
 							this.response = JSON.parse(text);
@@ -8543,7 +8575,7 @@ export function installWorkerDomGlobals(
 					} else if (this.responseType === 'document') {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
 						const text = await resp.text();
-						loadedBytes = new TextEncoder().encode(text).byteLength;
+						loadedBytes = utf8ByteLength(text);
 						this.responseText = text;
 						const ct = (this.responseHeaders.get('content-type') || 'text/html')
 							.split(';')[0]
@@ -8641,7 +8673,7 @@ export function installWorkerDomGlobals(
 					} else {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
 						const text = await resp.text();
-						loadedBytes = new TextEncoder().encode(text).byteLength;
+						loadedBytes = utf8ByteLength(text);
 						this.responseText = text;
 						this.response = text;
 						this.emit('progress', {
@@ -10390,7 +10422,7 @@ export function installWorkerDomGlobals(
 				return null;
 			}
 			const decoded = decodeURIComponent(payload);
-			const bytes = new TextEncoder().encode(decoded);
+			const bytes = getBridgeTextEncoder().encode(decoded);
 			return { bytes, contentType };
 		} catch {
 			return null;
@@ -10675,7 +10707,7 @@ export function installWorkerDomGlobals(
 					bytes = new Uint8Array(await res.arrayBuffer());
 				} else {
 					const text = await res.text();
-					bytes = new TextEncoder().encode(text);
+					bytes = getBridgeTextEncoder().encode(text);
 				}
 			}
 
@@ -12628,7 +12660,7 @@ export function installWorkerDomGlobals(
 					wsBridge.send(this._wsId, payload);
 				};
 				if (typeof data === 'string') {
-					dispatchPayload(data, new TextEncoder().encode(data).byteLength);
+					dispatchPayload(data, utf8ByteLength(data));
 					return;
 				}
 				if (data instanceof Uint8Array) {
@@ -12675,7 +12707,7 @@ export function installWorkerDomGlobals(
 					return;
 				}
 				const str = String(data);
-				dispatchPayload(str, new TextEncoder().encode(str).byteLength);
+				dispatchPayload(str, utf8ByteLength(str));
 			}
 
 			close(code?: number, reason?: string): void {
@@ -12695,7 +12727,7 @@ export function installWorkerDomGlobals(
 				let normalizedReason: string | undefined;
 				if (reason !== undefined) {
 					normalizedReason = String(reason);
-					if (new TextEncoder().encode(normalizedReason).byteLength > 123) {
+					if (utf8ByteLength(normalizedReason) > 123) {
 						throw createBridgeDOMException(
 							"Failed to execute 'close' on 'WebSocket': The message must not be greater than 123 bytes.",
 							'SyntaxError',

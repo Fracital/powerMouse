@@ -4642,6 +4642,11 @@ function sanitizeEvalResult(val: unknown): unknown {
 }
 
 const dialogDecoder = new TextDecoder();
+let sharedWorkerEncoder: TextEncoder | null = null;
+function getWorkerTextEncoder(): TextEncoder {
+	if (!sharedWorkerEncoder) sharedWorkerEncoder = new TextEncoder();
+	return sharedWorkerEncoder;
+}
 let cachedCanAtomicsWait: boolean | null = null;
 
 function isSharedArrayBuffer(val: unknown): val is SharedArrayBuffer {
@@ -7032,7 +7037,7 @@ export class VdomWorkerRuntime {
 		} catch {
 			// Keep raw payload if percent-encoding is partial.
 		}
-		return { contentType, bytes: new TextEncoder().encode(decoded) };
+		return { contentType, bytes: getWorkerTextEncoder().encode(decoded) };
 	}
 
 	private async loadBinaryResource(
@@ -7095,7 +7100,7 @@ export class VdomWorkerRuntime {
 					statusText: 'OK',
 					url: targetHref,
 					headers: {},
-					body: new TextEncoder().encode(String(text ?? '')),
+					body: getWorkerTextEncoder().encode(String(text ?? '')),
 				};
 			}
 			throw new Error(
