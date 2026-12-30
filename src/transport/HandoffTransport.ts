@@ -33,6 +33,14 @@ const HANDED_OVER = new Set([CONTROLLER_REPLACED, CONTROLLER_RETIRED]);
 /** sent again through the new controller: no body, and nothing a second request changes */
 const REPLAYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+function isReplayableMethod(method: string): boolean {
+	if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
+		return true;
+	const len = method.length;
+	if (len !== 3 && len !== 4 && len !== 7) return false;
+	return REPLAYABLE.has(method.toUpperCase());
+}
+
 export default class HandoffTransport implements ProxyTransport {
 	/** requests and connects waiting for their answer on this registration's port */
 	#inFlight = 0;
@@ -96,7 +104,7 @@ export default class HandoffTransport implements ProxyTransport {
 			originalError = error;
 			if (
 				!HANDED_OVER.has((error as Error)?.message) ||
-				!REPLAYABLE.has(method.toUpperCase()) ||
+				!isReplayableMethod(method) ||
 				(body !== null && body !== undefined) ||
 				signal?.aborted
 			)

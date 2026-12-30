@@ -312,9 +312,19 @@ let instances = 0;
 /** the group a request or a stream is placed by */
 function groupOf(scheme: string, host: string, headers?: RawHeaders): string {
 	let partition = '';
-	if (Array.isArray(headers))
-		for (const [name, value] of headers)
-			if (name.toLowerCase() === NETWORK_PARTITION) partition = value;
+	if (Array.isArray(headers)) {
+		const targetLen = NETWORK_PARTITION.length;
+		for (let i = 0; i < headers.length; i++) {
+			const header = headers[i];
+			const name = header[0];
+			if (
+				name.length === targetLen &&
+				(name === NETWORK_PARTITION || name.toLowerCase() === NETWORK_PARTITION)
+			) {
+				partition = header[1];
+			}
+		}
+	}
 	return `${partition}\n${scheme}//${host}`;
 }
 
