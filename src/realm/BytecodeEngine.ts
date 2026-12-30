@@ -3297,11 +3297,14 @@ class BinWriter {
 	}
 }
 
+const ASCII_CHAR_LUT = new Array<string>(128);
+for (let i = 0; i < 128; i++) ASCII_CHAR_LUT[i] = String.fromCharCode(i);
+
 class BinReader {
-	private pos = 0;
+	pos = 0;
 	private view: DataView | null = null;
-	private readonly len: number;
-	constructor(private readonly buf: Uint8Array) {
+	readonly len: number;
+	constructor(readonly buf: Uint8Array) {
 		this.len = buf.length;
 	}
 
@@ -3355,18 +3358,20 @@ class BinReader {
 		this.pos = p + len;
 		if (len === 0) return '';
 		const b = this.buf;
+		if (len === 1 && b[p] < 0x80) return ASCII_CHAR_LUT[b[p]];
+		if (len === 2 && (b[p] | b[p + 1]) < 0x80) {
+			return ASCII_CHAR_LUT[b[p]] + ASCII_CHAR_LUT[b[p + 1]];
+		}
 		// Fast ASCII path for short identifiers/keys (avoids slice + TextDecoder).
 		if (len <= 64) {
 			let out = '';
-			let i = p;
 			const end = p + len;
-			while (i < end) {
+			for (let i = p; i < end; i++) {
 				const c = b[i];
 				if (c >= 0x80) {
 					return textDecoder.decode(b.subarray(p, end));
 				}
-				out += String.fromCharCode(c);
-				i++;
+				out += ASCII_CHAR_LUT[c];
 			}
 			return out;
 		}
@@ -3609,10 +3614,34 @@ export function deserializeEstg(
 			if (icSiteCount > code.length || icSiteCount > 65536) return null;
 			const smCount = r.u32();
 			if (smCount > 262144) return null;
+			const smBytes = smCount * 12;
+			if (r.pos + smBytes > r.len) return null;
 			const sourceMap = new Array<[number, number, number]>(smCount);
+			const sb = r.buf;
+			let sp = r.pos;
 			for (let i = 0; i < smCount; i++) {
-				sourceMap[i] = [r.u32(), r.u32(), r.u32()];
+				const pc =
+					(sb[sp] |
+						(sb[sp + 1] << 8) |
+						(sb[sp + 2] << 16) |
+						(sb[sp + 3] << 24)) >>>
+					0;
+				const line =
+					(sb[sp + 4] |
+						(sb[sp + 5] << 8) |
+						(sb[sp + 6] << 16) |
+						(sb[sp + 7] << 24)) >>>
+					0;
+				const col =
+					(sb[sp + 8] |
+						(sb[sp + 9] << 8) |
+						(sb[sp + 10] << 16) |
+						(sb[sp + 11] << 24)) >>>
+					0;
+				sourceMap[i] = [pc, line, col];
+				sp += 12;
 			}
+			r.pos = sp;
 			// Never execute untrusted jitSource from deserialized cachedData.
 			// Skip its bytes without decoding; Tier 2 regenerates from expectedSource.
 			r.skipBytes();
