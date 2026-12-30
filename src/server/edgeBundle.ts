@@ -306,7 +306,10 @@ function getEntryHeader(
 	for (let i = 0; i < headers.length; i++) {
 		const pair = headers[i];
 		const k = pair[0];
-		if (k.length === lowerName.length && k.toLowerCase() === lowerName) {
+		if (
+			k.length === lowerName.length &&
+			(k === lowerName || k.toLowerCase() === lowerName)
+		) {
 			const v = pair[1];
 			found = found === null ? v : `${found}, ${v}`;
 		}

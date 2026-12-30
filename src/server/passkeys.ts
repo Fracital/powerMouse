@@ -257,7 +257,10 @@ function findHeader(
 	wanted: string,
 ): string | undefined {
 	for (const [name, value] of headers)
-		if (name.length === wanted.length && name.toLowerCase() === wanted)
+		if (
+			name.length === wanted.length &&
+			(name === wanted || name.toLowerCase() === wanted)
+		)
 			return value;
 	return undefined;
 }

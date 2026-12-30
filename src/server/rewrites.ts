@@ -4003,7 +4003,12 @@ function genericForward(
 		// of those with: not done, since it tells no site anything of
 		// another's (and doubles the pools). It is partitionsOf's, above
 		const partitioned = (headers: RawHeaders): RawHeaders => [
-			...headers.filter(([name]) => name.toLowerCase() !== NETWORK_PARTITION),
+			...headers.filter(
+				([name]) =>
+					name.length !== NETWORK_PARTITION.length ||
+					(name !== NETWORK_PARTITION &&
+						name.toLowerCase() !== NETWORK_PARTITION),
+			),
 			[NETWORK_PARTITION, networkPartition],
 		];
 		// and it waits for one as Chrome's requests wait for a socket
@@ -4017,7 +4022,11 @@ function genericForward(
 			id: string,
 			image = false,
 		): RawHeaders => [
-			...headers.filter(([name]) => name.toLowerCase() !== REQUEST_QUEUE),
+			...headers.filter(
+				([name]) =>
+					name.length !== REQUEST_QUEUE.length ||
+					(name !== REQUEST_QUEUE && name.toLowerCase() !== REQUEST_QUEUE),
+			),
 			[REQUEST_QUEUE, queueValue(urgency, credentialed, id, askedAt, image)],
 		];
 		// under its name there, a request the page gives up on leaves the
