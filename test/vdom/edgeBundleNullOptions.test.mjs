@@ -623,3 +623,11 @@ test('makeWebGLFallbackTexSource and WorkerOffscreenCanvas guard non-finite dime
 	);
 	assert.match(src, /const w = toNonNegativeInt\(width\);/);
 });
+
+test('mdnWebGlSvg guards non-finite canvas size and multisample samples', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/vdom/mdnWebGlSvg.ts'), 'utf8');
+	assert.match(src, /Number\.isFinite\(rawInitW\) && rawInitW > 0/);
+	assert.match(src, /Number\.isFinite\(rawW\) && rawW > 0/);
+	assert.match(src, /if \(!Number\.isFinite\(samples\) \|\| samples < 0\)/);
+});

@@ -1301,8 +1301,16 @@ export class VirtualWebGLRenderingContext {
 			stencil: attributes?.stencil ?? false,
 		};
 
-		this._bufferWidth = Math.max(1, Math.floor(this.canvas.width || 300));
-		this._bufferHeight = Math.max(1, Math.floor(this.canvas.height || 150));
+		const rawInitW = Number(this.canvas.width);
+		const rawInitH = Number(this.canvas.height);
+		this._bufferWidth =
+			Number.isFinite(rawInitW) && rawInitW > 0
+				? Math.max(1, Math.floor(rawInitW))
+				: 300;
+		this._bufferHeight =
+			Number.isFinite(rawInitH) && rawInitH > 0
+				? Math.max(1, Math.floor(rawInitH))
+				: 150;
 		this._colorBuffer = new Uint8Array(
 			this._bufferWidth * this._bufferHeight * 4,
 		);
@@ -1356,8 +1364,12 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	protected _syncCanvasSize(): void {
-		const w = Math.max(1, Math.floor(this.canvas.width || 1));
-		const h = Math.max(1, Math.floor(this.canvas.height || 1));
+		const rawW = Number(this.canvas.width);
+		const rawH = Number(this.canvas.height);
+		const w =
+			Number.isFinite(rawW) && rawW > 0 ? Math.max(1, Math.floor(rawW)) : 1;
+		const h =
+			Number.isFinite(rawH) && rawH > 0 ? Math.max(1, Math.floor(rawH)) : 1;
 		if (w !== this._bufferWidth || h !== this._bufferHeight) {
 			this._bufferWidth = w;
 			this._bufferHeight = h;
@@ -4794,6 +4806,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		width: number,
 		height: number,
 	): void {
+		if (!Number.isFinite(samples) || samples < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		this.renderbufferStorage(target, internalformat, width, height);
 		if (this._boundRenderbuffer) {
 			this._boundRenderbuffer._samples = Math.max(0, Math.trunc(samples));
