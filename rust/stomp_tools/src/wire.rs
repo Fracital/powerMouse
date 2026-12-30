@@ -1395,4 +1395,78 @@ mod tests {
 			assert_eq!(parsed.payload, frame);
 		}
 	}
+
+	#[test]
+	fn encode_png_rgba_varied_dims_colors_crc_and_overflow_checks() {
+		let mut state: u32 = 0x517c_c1b7;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let dims = [
+			(1u32, 1u32),
+			(1, 17),
+			(17, 1),
+			(3, 5),
+			(13, 7),
+			(32, 16),
+			(48, 9),
+		];
+		for (w, h) in dims {
+			let len = (w as usize) * (h as usize) * 4;
+			let rgba: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+			let png = encode_png_rgba(w, h, &rgba).expect("png encode ok");
+			assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+			let mut pos = 8usize;
+			let mut idat = Vec::new();
+			let mut saw_ihdr = false;
+			let mut saw_iend = false;
+			while pos < png.len() {
+				let clen = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
+				let ctype = &png[pos + 4..pos + 8];
+				let cdata = &png[pos + 8..pos + 8 + clen];
+				let expected_crc = u32::from_be_bytes([
+					png[pos + 8 + clen],
+					png[pos + 9 + clen],
+					png[pos + 10 + clen],
+					png[pos + 11 + clen],
+				]);
+				let mut hasher = crc32fast::Hasher::new();
+				hasher.update(ctype);
+				hasher.update(cdata);
+				assert_eq!(hasher.finalize(), expected_crc, "CRC mismatch on {ctype:?} {w}x{h}");
+				match ctype {
+					b"IHDR" => {
+						saw_ihdr = true;
+						assert_eq!(clen, 13);
+						assert_eq!(u32::from_be_bytes([cdata[0], cdata[1], cdata[2], cdata[3]]), w);
+						assert_eq!(u32::from_be_bytes([cdata[4], cdata[5], cdata[6], cdata[7]]), h);
+					}
+					b"IDAT" => idat.extend_from_slice(cdata),
+					b"IEND" => {
+						saw_iend = true;
+						assert_eq!(clen, 0);
+					}
+					_ => panic!("unexpected chunk {ctype:?}"),
+				}
+				pos += 12 + clen;
+			}
+			assert!(saw_ihdr && saw_iend && pos == png.len());
+			let raw = inflate_zlib(&idat).expect("idat inflate ok");
+			let row_bytes = (w as usize) * 4;
+			assert_eq!(raw.len(), (row_bytes + 1) * (h as usize));
+			for y in 0..(h as usize) {
+				let rs = y * (row_bytes + 1);
+				assert_eq!(raw[rs], 0);
+				assert_eq!(&raw[rs + 1..rs + 1 + row_bytes], &rgba[y * row_bytes..(y + 1) * row_bytes]);
+			}
+		}
+		assert!(encode_png_rgba(0, 1, &[]).is_err());
+		assert!(encode_png_rgba(1, 0, &[]).is_err());
+		assert!(encode_png_rgba(u32::MAX, 1, &[]).is_err());
+		assert!(encode_png_rgba(4, 4, &[0u8; 63]).is_err());
+	}
 }
