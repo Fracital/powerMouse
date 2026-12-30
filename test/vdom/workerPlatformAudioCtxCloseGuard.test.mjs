@@ -7,6 +7,6 @@ test('WorkerPlatformApis dispose isolates throwing activeAudioContexts close()',
 	const src = readFileSync(resolve('src/vdom/WorkerPlatformApis.ts'), 'utf8');
 	assert.match(
 		src,
-		/for \(const ctx of Array\.from\(activeAudioContexts\)\) \{\s*try \{\s*void Promise\.resolve\(ctx\.close\(\)\)\.catch\(\(\) => \{\}\);\s*\} catch \{/,
+		/for \(const ctx of Array\.from\(activeAudioContexts\)\) \{\s*try \{\s*const result = ctx\.close\(\);\s*if \(result && typeof result\.catch === 'function'\) \{\s*result\.catch\(\(\) => \{\}\);\s*\}\s*\} catch \{/,
 	);
 });

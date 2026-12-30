@@ -10,7 +10,7 @@ test('WorkerGraphicsMediaApis dispose isolates throwing audio contexts and Media
 	);
 	assert.match(
 		src,
-		/for \(const ctx of Array\.from\(activeAudioContexts\)\) \{\s*try \{\s*void Promise\.resolve\(ctx\.close\(\)\)\.catch\(\(\) => \{\}\);\s*\} catch \{/,
+		/for \(const ctx of Array\.from\(activeAudioContexts\)\) \{\s*try \{\s*const result = ctx\.close\(\);\s*if \(result && typeof result\.catch === 'function'\) \{\s*result\.catch\(\(\) => \{\}\);\s*\}\s*\} catch \{/,
 	);
 	assert.match(
 		src,
