@@ -693,7 +693,7 @@ export class VirtualCSSStyleSheet {
 	readonly baseURL: string | null;
 	_rawCssText: string | null = null;
 
-	constructor(options: VirtualCSSStyleSheetInit = {}) {
+	constructor(options: VirtualCSSStyleSheetInit | null = {}) {
 		const opts = options ?? {};
 		this.disabled = Boolean(opts.disabled);
 		this.href = opts.href ?? null;
@@ -1835,7 +1835,7 @@ export class VirtualIntersectionObserver {
 
 	constructor(
 		callback: VirtualIntersectionObserverCallback,
-		options: VirtualIntersectionObserverInit = {},
+		options: VirtualIntersectionObserverInit | null = {},
 	) {
 		if (typeof callback !== 'function') {
 			throw new TypeError('IntersectionObserver callback must be a function');
@@ -2064,7 +2064,7 @@ export class VirtualResizeObserver {
 
 	observe(
 		target: VirtualElement,
-		options: VirtualResizeObserverOptions = {},
+		options: VirtualResizeObserverOptions | null = {},
 	): void {
 		const box = (options ?? {}).box ?? 'content-box';
 		const existing = this._targets.get(target);

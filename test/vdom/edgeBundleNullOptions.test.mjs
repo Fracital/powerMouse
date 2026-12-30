@@ -352,3 +352,28 @@ test('GeolocationCoordinates and Navigation constructors reject null init', asyn
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('CSSStyleSheet and observers accept null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-cssom-null-opts-'));
+	const outFile = join(tempDir, 'mdnCssomObservers.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/mdnCssomObservers.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const sheet = new mod.VirtualCSSStyleSheet(null);
+		assert.equal(sheet.cssRules.length, 0);
+		const io = new mod.VirtualIntersectionObserver(() => {}, null);
+		assert.equal(io.root, null);
+		const ro = new mod.VirtualResizeObserver(() => {});
+		ro.observe({}, null);
+		ro.disconnect();
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
