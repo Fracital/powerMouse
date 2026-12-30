@@ -14,7 +14,7 @@
 const SHELL_PREFIX = 'pm-app-shell';
 const SHELL = `${SHELL_PREFIX}-v3`;
 const ICON = '/pm/icons/app-192.png';
-const SHELL_SCRIPTS = new Set([
+const SHELL_SCRIPTS = [
 	'/config.js',
 	'/pm/main.js',
 	'/pm/profile.js',
@@ -28,7 +28,39 @@ const SHELL_SCRIPTS = new Set([
 	'/stomp/Controller.js',
 	'/stomp/SearchBuilder.js',
 	'/stomp/omnibox.js',
-]);
+];
+
+function isShellScriptPath(pathname) {
+	switch (pathname.length) {
+		case 10:
+			return pathname === '/config.js' || pathname === '/pm/ads.js';
+		case 11:
+			return pathname === '/pm/main.js';
+		case 12:
+			return pathname === '/pm/theme.js';
+		case 14:
+			return pathname === '/pm/profile.js';
+		case 15:
+			return pathname === '/pm/vault-ui.js';
+		case 17:
+			return pathname === '/stomp/omnibox.js';
+		case 19:
+			return pathname === '/runtime/omnibox.js';
+		case 20:
+			return pathname === '/stomp/Controller.js';
+		case 22:
+			return (
+				pathname === '/pm/extensions-page.js' ||
+				pathname === '/runtime/Controller.js'
+			);
+		case 23:
+			return pathname === '/stomp/SearchBuilder.js';
+		case 25:
+			return pathname === '/runtime/SearchBuilder.js';
+		default:
+			return false;
+	}
+}
 
 function isShellNavigation(request) {
 	if (request.mode !== 'navigate') return false;
@@ -38,7 +70,7 @@ function isShellNavigation(request) {
 
 function isShellScript(request) {
 	const url = new URL(request.url);
-	return url.origin === self.location.origin && SHELL_SCRIPTS.has(url.pathname);
+	return url.origin === self.location.origin && isShellScriptPath(url.pathname);
 }
 
 self.addEventListener('install', (event) => {
@@ -48,7 +80,7 @@ self.addEventListener('install', (event) => {
 				.addRoutes([
 					// Core shell scripts always revalidate/fetch fresh so a cached build
 					// can never mix with a newer Controller.js after a deploy.
-					...[...SHELL_SCRIPTS].map((pathname) => ({
+					...SHELL_SCRIPTS.map((pathname) => ({
 						condition: { urlPattern: new URLPattern({ pathname }) },
 						source: 'fetch-event',
 					})),

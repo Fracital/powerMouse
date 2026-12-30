@@ -472,21 +472,38 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
-const GLOB_ESC_RE = /[.+?^${}()|[\]\\]/g;
 const CHROME_EXT_URL_RE = /chrome-extension:\/\/([a-p]{32})\//g;
 
 /** a web_accessible_resources path glob as a RegExp over a clean path */
 function resourceGlob(glob: string): RegExp {
 	const clean = cleanPath(glob);
-	if (!clean.includes('*')) {
-		return new RegExp(`^${clean.replace(GLOB_ESC_RE, '\\$&')}$`);
+	let body = '';
+	let from = 0;
+	for (let i = 0; i < clean.length; i++) {
+		const code = clean.charCodeAt(i);
+		let repl: string;
+		if (code === 42) repl = '.*';
+		else if (
+			code === 46 ||
+			code === 43 ||
+			code === 63 ||
+			code === 94 ||
+			code === 36 ||
+			code === 123 ||
+			code === 125 ||
+			code === 40 ||
+			code === 41 ||
+			code === 124 ||
+			code === 91 ||
+			code === 93 ||
+			code === 92
+		)
+			repl = `\\${clean[i]}`;
+		else continue;
+		body += clean.slice(from, i) + repl;
+		from = i + 1;
 	}
-	const parts = clean.split('*');
-	let body = parts[0].replace(GLOB_ESC_RE, '\\$&');
-	for (let i = 1; i < parts.length; i++) {
-		body += `.*${parts[i].replace(GLOB_ESC_RE, '\\$&')}`;
-	}
-	return new RegExp(`^${body}$`);
+	return new RegExp(`^${from === 0 ? clean : body + clean.slice(from)}$`);
 }
 
 function manifestEntries(manifest: Manifest): ScriptEntry[] {
