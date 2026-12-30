@@ -270,12 +270,17 @@ export class EdgeBundleClient {
 		if (this.readyPromise) {
 			const pending = this.readyPromise;
 			this.readyPromise = null;
+			let readyTimer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([
 				pending.catch(() => {
 					/* ignore hydration errors */
 				}),
-				new Promise<void>((resolve) => setTimeout(resolve, 150)),
-			]);
+				new Promise<void>((resolve) => {
+					readyTimer = setTimeout(resolve, 150);
+				}),
+			]).finally(() => {
+				if (readyTimer !== undefined) clearTimeout(readyTimer);
+			});
 		}
 
 		let mergedHashes: bigint[];

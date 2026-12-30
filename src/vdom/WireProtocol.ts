@@ -448,12 +448,12 @@ class BinaryReader {
 		let result = 0;
 		while (true) {
 			const b = this.readU8();
+			if (shift === 28 && (b & 0xf0) !== 0) {
+				throw new RangeError('WireProtocol: varint overflow');
+			}
 			result |= (b & 0x7f) << shift;
 			if ((b & 0x80) === 0) return result >>> 0;
 			shift += 7;
-			if (shift > 35) {
-				throw new RangeError('WireProtocol: varint overflow');
-			}
 		}
 	}
 
@@ -547,6 +547,9 @@ class BinaryReader {
 			}
 			case TAG.ARRAY: {
 				const len = this.readVarUint();
+				if (len > this.buf.length - this.pos) {
+					throw new RangeError('WireProtocol: truncated array');
+				}
 				const arr = new Array<unknown>(len);
 				for (let i = 0; i < len; i++) {
 					arr[i] = this.readValue();
@@ -555,6 +558,9 @@ class BinaryReader {
 			}
 			case TAG.OBJECT: {
 				const len = this.readVarUint();
+				if (len > (this.buf.length - this.pos) >>> 1) {
+					throw new RangeError('WireProtocol: truncated object');
+				}
 				const obj: Record<string, unknown> = {};
 				for (let i = 0; i < len; i++) {
 					const k = this.readStringTagged();
