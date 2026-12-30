@@ -1845,6 +1845,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave310_dom_attr_escape_entity_clone_query_trunc_fuzz() {
+		let mut state: u32 = 0x3100_0310;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main id=\"u&amp;v\" data-e='&lt;p&gt;' data-f=\"k\\\"l\" class=\"m n\"><span>o</span></main>",
+			"<template shadowrootmode=open><slot name=\"top\"></slot></template>",
+			"<svg><pattern><foreignObject><math><mn>7</mn></math></foreignObject></pattern></svg>",
+			"<table><tbody><tr><td headers=\"h1\">q</td></tr></tbody></table>",
+			"<title></titlep></title><style>p{display:block}</style><xmp><b></b></xmp>",
+			"&amp;&lt;&gt;&quot;&apos;&#x22;&#34;&#xDFFF;&#x10FFFF;&#x110000;&#0;&#",
+			"<fieldset name=\"open",
+			"</thead",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
