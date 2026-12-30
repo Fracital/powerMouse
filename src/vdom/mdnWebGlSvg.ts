@@ -1924,13 +1924,26 @@ export class VirtualWebGLRenderingContext {
 				'BYTES_PER_ELEMENT' in srcData
 					? Number((srcData as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT)
 					: 1;
+			if (
+				!Number.isInteger(srcOffset) ||
+				!Number.isInteger(length) ||
+				srcOffset < 0 ||
+				length < 0
+			) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			const startByte = srcOffset * elemBytes;
 			const byteLen =
 				length > 0 ? length * elemBytes : srcData.byteLength - startByte;
+			if (byteLen < 0 || startByte + byteLen > srcData.byteLength) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			bytes = new Uint8Array(
 				srcData.buffer,
 				srcData.byteOffset + startByte,
-				Math.max(0, byteLen),
+				byteLen,
 			);
 		} else {
 			bytes = new Uint8Array(srcData);
@@ -5030,7 +5043,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		}
 		this.renderbufferStorage(target, internalformat, width, height);
 		if (this._boundRenderbuffer) {
-			this._boundRenderbuffer._samples = Math.max(0, Math.trunc(samples));
+			this._boundRenderbuffer._samples = samples;
 		}
 	}
 
