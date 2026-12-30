@@ -1101,4 +1101,21 @@ mod tests {
             esc_colon.css
         );
     }
+
+    #[test]
+    fn utf8_multibyte_strings_comments_and_custom_props() {
+        let mut cfg = default_cfg();
+        cfg.namespace_custom_props = true;
+        let out = scope_css_core(
+            "\u{FEFF}/* 中文注释 */ .x { --日本語: \"🎉 /* keep */ 漢字\"; content: var(--日本語); }",
+            cfg,
+        );
+        assert!(
+            out.css.contains(r#"--vdom-vp1-日本語: "🎉 /* keep */ 漢字";"#)
+                && out.css.contains("content: var(--vdom-vp1-日本語);")
+                && !out.css.contains("中文注释"),
+            "unexpected utf8 scoped CSS output: {}",
+            out.css
+        );
+    }
 }

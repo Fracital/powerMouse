@@ -2538,4 +2538,21 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn handles_utf8_bom_strings_and_comment_markers_in_regex_or_strings() {
+		let cases = [
+			"\u{FEFF}var s = \"/* not a comment */ 🎉 中文\";",
+			"var r = /\\/\\* not a comment \\*\\//g;",
+			"var 日本語 = \"ok\"; var t = 日本語;",
+		];
+		for src in cases {
+			match lower_compartment_script(src, false) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output for {src}");
+				}
+				other => panic!("expected Lowered for {src}, got {other:?}"),
+			}
+		}
+	}
 }
