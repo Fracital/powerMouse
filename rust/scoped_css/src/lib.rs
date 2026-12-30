@@ -1204,4 +1204,56 @@ mod tests {
             let _ = scope_css_core(&full[..cut], default_cfg());
         }
     }
+
+    #[test]
+    fn deterministic_200_keyframes_font_face_url_and_custom_props() {
+        let mut state: u32 = 0xa5a5_5a5a;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let kf_names = ["\"fade in\"", "spin-fast", "\"slide up\""];
+        let urls = [
+            "url(\"fonts/my font.woff2\")",
+            "url(\"img/a(1).png#frag\")",
+            "url(\"data:image/svg+xml,%3Csvg%3E%3C/svg%3E\")",
+            "url(plain/icon.png)",
+        ];
+        for i in 0..200 {
+            let kf = kf_names[(next() as usize) % kf_names.len()];
+            let u = urls[(next() as usize) % urls.len()];
+            let hoist = (i & 1) == 0;
+            let ns = (i & 2) == 0;
+            let css = format!(
+                "@font-face {{ font-family: \"Face{i}\"; src: {u} format(\"woff2\"); }} \
+                 @keyframes {kf} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }} \
+                 .box-{i} {{ --tok\\:{i}: {u}; animation: {kf} 1s ease; font-family: \"Face{i}\", sans-serif; background: var(--tok\\:{i}); }}"
+            );
+            let mut cfg = default_cfg();
+            cfg.hoist_font_faces = hoist;
+            cfg.namespace_custom_props = ns;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if hoist {
+                assert!(
+                    out.font_faces_css.contains("@font-face"),
+                    "expected hoisted @font-face on iter {i}: {}",
+                    out.font_faces_css
+                );
+            }
+            if kf.starts_with('"') {
+                assert!(
+                    out.css.contains("@keyframes \"vdom-vp1-"),
+                    "expected quoted scoped @keyframes on iter {i}: {}",
+                    out.css
+                );
+            }
+        }
+    }
 }
