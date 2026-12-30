@@ -280,11 +280,11 @@ if (esbuild) {
 		const start = posted.length;
 		open('G');
 		await tick();
-		const now = Date.now;
-		Date.now = () => now() + 5001;
+		const now = performance.now.bind(performance);
+		performance.now = () => now() + 5001;
 		open('G');
 		await tick();
-		Date.now = now;
+		performance.now = now;
 		const [first, second] = nonces('G', start);
 		ok(
 			'a challenge nobody answered is replaced after a while, and the old nonce opens nothing',
@@ -317,10 +317,10 @@ if (esbuild) {
 	{
 		const t = token();
 		await announce(a.port, { token: t, url: URL_A, load: 'image no-cors' });
-		const now = Date.now;
-		Date.now = () => now() + grants.GRANT_TTL_MS + 1;
+		const now = performance.now.bind(performance);
+		performance.now = () => now() + grants.GRANT_TTL_MS + 1;
 		const late = await takeLoadGrant(t, 'A', URL_A);
-		Date.now = now;
+		performance.now = now;
 		ok('a grant its request never came for expires', late === null);
 	}
 	{

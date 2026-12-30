@@ -9,7 +9,7 @@
 // - WireGuard refuses unproxied fallback without module/bridge
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { done, ok as rawOk, OUT } from '../lib.mjs';
+import { done, OUT, ok as rawOk } from '../lib.mjs';
 
 const ok = (cond, name) => rawOk(name, cond);
 
@@ -439,8 +439,9 @@ PersistentKeepalive = 25
 		});
 		return defaultRewriteWorkers();
 	};
-	ok(checkWorkers(4, 8) === 1, '4-core device caps rewriteWorkers to 1');
-	ok(checkWorkers(8, 4) === 1, '4 GB RAM device caps rewriteWorkers to 1');
+	ok(checkWorkers(2, 8) === 1, '2-core device caps rewriteWorkers to 1');
+	ok(checkWorkers(8, 2) === 1, '2 GB RAM device caps rewriteWorkers to 1');
+	ok(checkWorkers(4, 8) === 2, '4-core 8 GB device uses 2 rewriteWorkers');
 	ok(checkWorkers(8, 8) === 4, '8-core 8 GB device uses 4 rewriteWorkers');
 	ok(checkWorkers(6, 8) === 3, '6-core 8 GB device uses 3 rewriteWorkers');
 	Object.defineProperty(globalThis, 'navigator', {
