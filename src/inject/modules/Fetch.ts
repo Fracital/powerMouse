@@ -948,13 +948,14 @@ export default class FetchModule extends Module<Client> {
 						...init,
 						body: await materializeReadableStream(init.body),
 					};
+				let onAbort: (() => void) | undefined;
 				if (signal && aborted !== null) {
 					const id = aborted;
 					if (signal.aborted) client.abortRequest(id);
-					else
-						signal.addEventListener('abort', () => client.abortRequest(id), {
-							once: true,
-						});
+					else {
+						onAbort = () => client.abortRequest(id);
+						signal.addEventListener('abort', onAbort, { once: true });
+					}
 				}
 				// [input, init]
 				// through a controlled realm (this one, or an ancestor when this
@@ -972,6 +973,8 @@ export default class FetchModule extends Module<Client> {
 					requestStreamsSupported = false;
 					init = (await materializeRequestInit(init)) as RequestInit;
 					res = await client.routedFetch(routedUrl, init);
+				} finally {
+					if (onAbort && signal) signal.removeEventListener('abort', onAbort);
 				}
 				// the response may have set cookies: document.cookie reads fresh,
 				// here and, for the sites it set them for, in every document
