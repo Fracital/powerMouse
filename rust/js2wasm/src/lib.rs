@@ -1832,4 +1832,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave266_closure_class_async_typed_bigint_try_switch_wasm() {
+		let mut state: u32 = 0x2660_0266;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w66c{i}(x = {a}, ...rest) {{ return ((y) => x + y + rest.length)({b}); }} w66c{i}({b}, {a});"),
+				format!("class W66B{i} {{ #v = {a}; get v() {{ return this.#v; }} }} class W66D{i} extends W66B{i} {{ static {{ void 0; }} run() {{ return super.v + {b}; }} }} new W66D{i}().run();"),
+				format!("async function w66a{i}() {{ let ta = new Float64Array([{a}, {b}]); let bi = {a}n * {b}n; return (await Promise.resolve(ta[0])) + `${{bi}}`.length; }} function* w66g{i}() {{ yield {a}; yield* [{b}]; }} w66a{i}();"),
+				format!("function w66s{i}(k) {{ let r = 0; try {{ switch (k % 3) {{ case 0: r += {a}; case 1: r += {b}; break; default: r = {a} + {b}; }} }} catch (e) {{ r = 0; }} finally {{ r += 1; }} return r; }} w66s{i}({i});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w266_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
