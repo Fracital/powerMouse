@@ -906,4 +906,35 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 			(err) => err.name === 'InvalidStateError',
 		);
 	});
+
+	test('ReportBody, SecurityPolicyViolationEvent, and Notification handle null dicts, single reads, and non-finite ints', () => {
+		const nullBody = new mod.VirtualReportBody(null);
+		assert.deepEqual(nullBody.toJSON(), {});
+
+		let statusReads = 0;
+		const csp = new mod.VirtualSecurityPolicyViolationEvent('csp', {
+			get statusCode() {
+				statusReads += 1;
+				return Number.NaN;
+			},
+			lineNumber: Number.POSITIVE_INFINITY,
+			columnNumber: '12.9',
+		});
+		assert.equal(statusReads, 1);
+		assert.equal(csp.statusCode, 0);
+		assert.equal(csp.lineNumber, 0);
+		assert.equal(csp.columnNumber, 12);
+
+		const GrantedNotification = mod.createNotificationClass('granted');
+		let vibrateReads = 0;
+		const n = new GrantedNotification('Vibe', {
+			get vibrate() {
+				vibrateReads += 1;
+				return [100, Number.NaN, 50.8];
+			},
+		});
+		assert.equal(vibrateReads, 1);
+		assert.deepEqual(n.vibrate, [100, 0, 50]);
+		n.close();
+	});
 });

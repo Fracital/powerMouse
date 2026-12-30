@@ -1645,14 +1645,24 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 			opts.sourceFile !== undefined ? String(opts.sourceFile) : '';
 		this.sample = opts.sample !== undefined ? String(opts.sample) : '';
 		this.disposition = opts.disposition === 'report' ? 'report' : 'enforce';
-		this.statusCode =
-			opts.statusCode !== undefined ? Math.trunc(Number(opts.statusCode)) : 0;
-		this.lineNumber =
-			opts.lineNumber !== undefined ? Math.trunc(Number(opts.lineNumber)) : 0;
-		this.columnNumber =
-			opts.columnNumber !== undefined
-				? Math.trunc(Number(opts.columnNumber))
-				: 0;
+		const rawStatusCode = opts.statusCode;
+		const statusCodeNum =
+			rawStatusCode !== undefined ? Number(rawStatusCode) : 0;
+		this.statusCode = Number.isFinite(statusCodeNum)
+			? Math.trunc(statusCodeNum)
+			: 0;
+		const rawLineNumber = opts.lineNumber;
+		const lineNumberNum =
+			rawLineNumber !== undefined ? Number(rawLineNumber) : 0;
+		this.lineNumber = Number.isFinite(lineNumberNum)
+			? Math.trunc(lineNumberNum)
+			: 0;
+		const rawColumnNumber = opts.columnNumber;
+		const columnNumberNum =
+			rawColumnNumber !== undefined ? Number(rawColumnNumber) : 0;
+		this.columnNumber = Number.isFinite(columnNumberNum)
+			? Math.trunc(columnNumberNum)
+			: 0;
 	}
 }
 
@@ -2291,7 +2301,7 @@ export class VirtualReportBody {
 	private _fields: Record<string, unknown>;
 
 	constructor(fields: Record<string, unknown> = {}) {
-		this._fields = virtualStructuredClone(fields);
+		this._fields = virtualStructuredClone(fields ?? {});
 		for (const key of Object.keys(this._fields)) {
 			if (key !== 'toJSON') {
 				Object.defineProperty(this, key, {
@@ -2860,21 +2870,22 @@ export class VirtualNotification extends VirtualEventTarget {
 			opts.silent === undefined || opts.silent === null
 				? null
 				: Boolean(opts.silent);
-		if (opts.vibrate !== undefined && this.silent === true) {
+		const rawVibrate = opts.vibrate;
+		if (rawVibrate !== undefined && this.silent === true) {
 			throw new TypeError(
 				"Failed to construct 'Notification': Silent notifications must not specify vibration patterns.",
 			);
 		}
-		if (Array.isArray(opts.vibrate)) {
+		if (Array.isArray(rawVibrate)) {
 			this.vibrate = Object.freeze(
-				opts.vibrate.map((v) => {
+				rawVibrate.map((v) => {
 					const n = Number(v);
 					return Number.isFinite(n) ? Math.trunc(n) : 0;
 				}),
 			);
-		} else if (typeof opts.vibrate === 'number') {
+		} else if (typeof rawVibrate === 'number') {
 			this.vibrate = Object.freeze([
-				Number.isFinite(opts.vibrate) ? Math.trunc(opts.vibrate) : 0,
+				Number.isFinite(rawVibrate) ? Math.trunc(rawVibrate) : 0,
 			]);
 		} else {
 			this.vibrate = Object.freeze([]);
