@@ -120,14 +120,10 @@ export class VirtualByteLengthQueuingStrategy {
 		this.highWaterMark = Number(init.highWaterMark);
 	}
 
-	size(chunk: { byteLength?: number } | ArrayBuffer | ArrayBufferView): number {
-		if (
-			chunk &&
-			typeof (chunk as { byteLength?: number }).byteLength === 'number'
-		) {
-			return (chunk as { byteLength: number }).byteLength;
-		}
-		return NaN;
+	size(
+		chunk: { byteLength?: unknown } | ArrayBuffer | ArrayBufferView,
+	): unknown {
+		return (chunk as { byteLength?: unknown }).byteLength;
 	}
 }
 
@@ -427,8 +423,12 @@ export class VirtualReadableStream<R = unknown> {
 		const reader = this.getReader();
 		const writer = destination.getWriter();
 
-		const abortError = (): unknown =>
-			signal?.reason ?? new Error('AbortError: Stream pipe aborted');
+		const abortError = (): unknown => {
+			if (signal?.reason !== undefined) return signal.reason;
+			const err = new Error('Stream pipe aborted');
+			err.name = 'AbortError';
+			return err;
+		};
 
 		try {
 			if (signal?.aborted) {

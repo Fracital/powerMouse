@@ -31,7 +31,7 @@ export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.s
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
-export { VirtualTransformStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
+export { VirtualTransformStream, VirtualByteLengthQueuingStrategy, VirtualReadableStream, VirtualWritableStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1190,6 +1190,33 @@ test('VirtualTransformStream handles null args and coerces highWaterMark once', 
 			(err) => err instanceof RangeError,
 		);
 		assert.equal(hwmCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualByteLengthQueuingStrategy.size returns byteLength directly and pipeTo sets AbortError name', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const strat = new mod.VirtualByteLengthQueuingStrategy({
+			highWaterMark: 16,
+		});
+		assert.equal(strat.size(new Uint8Array(8)), 8);
+		assert.equal(strat.size({ byteLength: '12' }), '12');
+		assert.throws(() => strat.size(null), TypeError);
+
+		const rs = new mod.VirtualReadableStream({});
+		const ws = new mod.VirtualWritableStream({});
+		const fakeSignal = {
+			aborted: true,
+			reason: undefined,
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		await assert.rejects(
+			() => rs.pipeTo(ws, { signal: fakeSignal }),
+			(err) => err.name === 'AbortError',
+		);
 	} finally {
 		cleanup();
 	}
