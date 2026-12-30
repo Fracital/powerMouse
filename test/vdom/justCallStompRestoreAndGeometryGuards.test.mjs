@@ -6,11 +6,11 @@ test('justCallStomp.restore guards non-finite index and entry.document', () => {
 	const src = fs.readFileSync('src/controller/justCallStomp.ts', 'utf8');
 	assert.match(
 		src,
-		/typeof kept\.index === 'number' && Number\.isFinite\(kept\.index\)/,
+		/const rawIndex = Number\(kept\.index\);[\s\S]*?Number\.isFinite\(rawIndex\)/,
 	);
 	assert.match(
 		src,
-		/typeof entry\?\.document === 'number' && Number\.isFinite\(entry\.document\)/,
+		/const docId = Number\(entry\?\.document\);[\s\S]*?Number\.isFinite\(docId\)/,
 	);
 });
 
