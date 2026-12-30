@@ -30,9 +30,6 @@ const EXPOSED_HEADERS: RawHeaders = [
 	['access-control-allow-origin', '*'],
 	['cross-origin-resource-policy', 'cross-origin'],
 ];
-const ESC_ATTR_RE = /[&"<]/g;
-const escAttrChar = (ch: string) =>
-	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
 const stripLeadingSlashes = (value: string): string => {
 	let i = 0;
 	while (i < value.length && value.charCodeAt(i) === 47) i++;
@@ -68,10 +65,21 @@ function answer(
 	};
 }
 
-const escapeAttribute = (text: string) =>
-	text.includes('&') || text.includes('"') || text.includes('<')
-		? text.replace(ESC_ATTR_RE, escAttrChar)
-		: text;
+function escapeAttribute(text: string): string {
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		let esc: string;
+		if (code === 38) esc = '&amp;';
+		else if (code === 34) esc = '&quot;';
+		else if (code === 60) esc = '&lt;';
+		else continue;
+		out += text.slice(from, i) + esc;
+		from = i + 1;
+	}
+	return from === 0 ? text : out + text.slice(from);
+}
 
 /** the page Chrome generates for `background.scripts` */
 export function backgroundPage(scripts: string[]): string {

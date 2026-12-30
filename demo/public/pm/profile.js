@@ -65,7 +65,7 @@
 		} catch {}
 
 	// what a Tor-mode page starts without: the pages visited
-	const FRESH = new Set(['omnibox:visits']);
+	const isFresh = (key) => key === 'omnibox:visits';
 	/** localStorage in the normal profile; in Tor mode the page's own overlay of it */
 	function makeStorage(inTor) {
 		if (!inTor) return localStorage;
@@ -73,7 +73,7 @@
 		const read = (key) => {
 			key = String(key);
 			if (written.has(key)) return written.get(key);
-			if (FRESH.has(key)) return null;
+			if (isFresh(key)) return null;
 			try {
 				return localStorage.getItem(key);
 			} catch {
@@ -85,7 +85,7 @@
 			try {
 				for (let i = 0; i < localStorage.length; i++) {
 					const key = localStorage.key(i);
-					if (key !== null && !FRESH.has(key)) all.add(key);
+					if (key !== null && !isFresh(key)) all.add(key);
 				}
 			} catch {}
 			for (const [key, value] of written)

@@ -173,18 +173,21 @@ const stripLeadingSlashes = (value: string): string => {
 	while (i < value.length && value.charCodeAt(i) === 47) i++;
 	return i === 0 ? value : value.slice(i);
 };
-const SCRIPT_ESCAPE_RE = /[<\u2028\u2029]/g;
-const SCRIPT_ESCAPES: Record<string, string> = Object.assign(
-	Object.create(null) as Record<string, string>,
-	{
-		'<': '\\u003c',
-		'\u2028': '\\u2028',
-		'\u2029': '\\u2029',
-	},
-);
-
-const escapeScript = (json: string) =>
-	json.replace(SCRIPT_ESCAPE_RE, (ch) => SCRIPT_ESCAPES[ch]);
+function escapeScript(json: string): string {
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < json.length; i++) {
+		const code = json.charCodeAt(i);
+		let esc: string;
+		if (code === 60) esc = "\\u003c";
+		else if (code === 0x2028) esc = "\\u2028";
+		else if (code === 0x2029) esc = "\\u2029";
+		else continue;
+		out += json.slice(from, i) + esc;
+		from = i + 1;
+	}
+	return from === 0 ? json : out + json.slice(from);
+}
 
 /**
  * The shell's part for a document: null when no extension reaches it, so
