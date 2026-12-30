@@ -180,6 +180,19 @@ mod tests {
         // max_out == 0 still decodes empty stream and rejects non-empty stream with -2.
         assert_eq!(decompress_slice(BROTLI_EMPTY, 0), Ok(Vec::new()));
         assert_eq!(decompress_slice(BROTLI_32_A, 0), Err(-2));
+
+        // Valid lgwin=10 compressed stream decodes exact 7000-byte repetitive payload.
+        const BROTLI_LGWIN10: &[u8] = &[
+            161, 184, 218, 192, 239, 72, 176, 113, 146, 219, 55, 22, 94, 139, 149, 161,
+            201, 105, 144, 16, 54, 58, 201, 150, 246, 22, 15, 198, 3, 16, 76, 0,
+            100, 134, 95, 2,
+        ];
+        let expected = b"hello brotli! ".repeat(500);
+        assert_eq!(decompress_slice(BROTLI_LGWIN10, 8192), Ok(expected));
+        assert_eq!(decompress_slice(BROTLI_LGWIN10, 6999), Err(-2));
+        for cut in 0..BROTLI_LGWIN10.len() {
+            assert_eq!(decompress_slice(&BROTLI_LGWIN10[..cut], 8192), Err(-1));
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
