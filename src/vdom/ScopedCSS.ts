@@ -2415,11 +2415,15 @@ const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
 
 const VAR_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])var\(/i;
 
+const SCOPE_PSEUDO_RE = /:scope(?![a-zA-Z0-9_-])/gi;
+
 function checkColorSchemeDual(value: string): boolean | null {
+	const trimmed = value.trim();
+	if (!trimmed || !/\s/.test(trimmed)) return null;
 	let hasLight = false;
 	let hasDark = false;
 	let hasOnly = false;
-	const tokens = value.trim().split(/\s+/);
+	const tokens = trimmed.split(/\s+/);
 	for (let i = 0; i < tokens.length; i++) {
 		const lower = tokens[i].toLowerCase();
 		if (lower === 'light') hasLight = true;
@@ -4885,20 +4889,24 @@ function resolveNestedSelector(
 	childSelector: string,
 	isScope = false,
 ): string {
-	const parentList = splitTopLevelByComma(parentSelector)
-		.map((s) => s.trim())
-		.filter(Boolean);
+	const rawParents = splitTopLevelByComma(parentSelector);
+	const parentList: string[] = [];
+	for (let i = 0; i < rawParents.length; i++) {
+		const t = rawParents[i].trim();
+		if (t) parentList.push(t);
+	}
 	if (parentList.length === 0) return childSelector;
 	const wrappedParent =
 		parentList.length > 1 ? `:is(${parentList.join(', ')})` : parentList[0];
-	const childList = splitTopLevelByComma(childSelector)
-		.map((s) => s.trim())
-		.filter(Boolean);
+	const rawChildren = splitTopLevelByComma(childSelector);
 	const out: string[] = [];
-	for (const rawChild of childList) {
-		const child = isScope
-			? rawChild.replace(/:scope(?![a-zA-Z0-9_-])/gi, wrappedParent)
-			: rawChild;
+	for (let i = 0; i < rawChildren.length; i++) {
+		const rawChild = rawChildren[i].trim();
+		if (!rawChild) continue;
+		const child =
+			isScope && rawChild.includes(':')
+				? rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent)
+				: rawChild;
 		if (child !== rawChild) {
 			out.push(child);
 			continue;
