@@ -4374,8 +4374,17 @@ export class StompController extends EventTarget {
 					// agent cluster, and they follow on a port of their own once
 					// they are in, so the worker never waits for them
 					const modules = new MessageChannel();
-					void this.#compiledNow().then((compiled) =>
-						modules.port1.postMessage({ [WORKER_MODULES]: compiled }),
+					void this.#compiledNow().then(
+						(compiled) => {
+							try {
+								modules.port1.postMessage({ [WORKER_MODULES]: compiled });
+							} catch {
+								// worker port closed before modules arrived
+							}
+						},
+						() => {
+							// module compilation failed
+						},
 					);
 					worker.postMessage(
 						{ [TRANSPORT_INIT]: true, [WORKER_MODULES]: true },
@@ -5640,8 +5649,13 @@ export class StompController extends EventTarget {
 			this.#adblockBase = null;
 			delete this.config.adblock;
 			this.#sites?.apply('adblock', { init: null });
-			for (const port of this.#adblockPorts.values())
-				port.postMessage({ type: 'mode', enabled: false, mode: 'block' });
+			for (const [id, port] of this.#adblockPorts) {
+				try {
+					port.postMessage({ type: 'mode', enabled: false, mode: 'block' });
+				} catch {
+					this.#adblockPorts.delete(id);
+				}
+			}
 			this.#closeShadowBlocker();
 			await this.#ready;
 			await this.#call('adblock', { init: null });
@@ -5670,14 +5684,19 @@ export class StompController extends EventTarget {
 			}
 		}
 		this.#sites?.apply('adblock', { init: next });
-		for (const port of this.#adblockPorts.values())
-			port.postMessage({
-				type: 'mode',
-				enabled: true,
-				mode: next.mode ?? 'block',
-				maxSlots: next.maxSlots ?? 4,
-				lazyMount: !!next.lazyMount,
-			});
+		for (const [id, port] of this.#adblockPorts) {
+			try {
+				port.postMessage({
+					type: 'mode',
+					enabled: true,
+					mode: next.mode ?? 'block',
+					maxSlots: next.maxSlots ?? 4,
+					lazyMount: !!next.lazyMount,
+				});
+			} catch {
+				this.#adblockPorts.delete(id);
+			}
+		}
 		await this.#ready;
 		await this.#call('adblock', { init: next });
 		return { applied: 'live' };
