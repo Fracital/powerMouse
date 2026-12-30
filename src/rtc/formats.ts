@@ -57,7 +57,8 @@ export function stackFormats(template: string): Formats | null {
 		for (const value of all(media.attributes, 'extmap')) {
 			// `id[/direction] uri [attributes]`
 			const [id, uri] = value.split(' ');
-			const number = id.split('/')[0];
+			const slash = id.indexOf('/');
+			const number = slash === -1 ? id : id.slice(0, slash);
 			if (!uri || ids.has(number)) continue;
 			ids.add(number);
 			exts.push(`${number}:${uri}`);

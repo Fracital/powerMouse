@@ -442,8 +442,11 @@ function preferredFormats(
 	codecs: CodecCapability[],
 	legacy = false,
 ): string[] {
-	const nameOf = (pt: string) =>
-		(own.map.get(pt) ?? '').split('/')[0].toLowerCase();
+	const nameOf = (pt: string) => {
+		const mapped = own.map.get(pt) ?? '';
+		const slash = mapped.indexOf('/');
+		return (slash === -1 ? mapped : mapped.slice(0, slash)).toLowerCase();
+	};
 	const subtype = (codec: CodecCapability) =>
 		codec.mimeType.slice(codec.mimeType.indexOf('/') + 1).toLowerCase();
 	const describes = (pt: string, codec: CodecCapability) => {
@@ -467,8 +470,14 @@ function preferredFormats(
 	// Chrome 152 keeps redundant audio whatever it carries; 156 drops it
 	// with the codec it carries
 	const chosen = kept.filter((pt) => {
-		const carried =
-			nameOf(pt) === 'red' ? own.fmtp.get(pt)?.split('/')[0] : undefined;
+		let carried: string | undefined;
+		if (nameOf(pt) === 'red') {
+			const raw = own.fmtp.get(pt);
+			if (raw !== undefined) {
+				const slash = raw.indexOf('/');
+				carried = slash === -1 ? raw : raw.slice(0, slash);
+			}
+		}
 		return legacy || carried === undefined || kept.includes(carried);
 	});
 	if (!codecs.some((codec) => subtype(codec) === 'rtx')) return chosen;
@@ -536,7 +545,10 @@ function shaped(
 	const ids = new Map<string, string>();
 	for (const value of all(media.attributes, 'extmap')) {
 		const [id, uri] = value.split(' ');
-		if (uri) ids.set(uri, id.split('/')[0]);
+		if (uri) {
+			const slash = id.indexOf('/');
+			ids.set(uri, slash === -1 ? id : id.slice(0, slash));
+		}
 	}
 	for (const value of all(model.attributes, 'extmap')) {
 		const uri = value.split(' ')[1];
@@ -575,7 +587,14 @@ function shaped(
 	} else {
 		const after = new Map<string, string>();
 		for (const pt of media.formats) {
-			const carried = isRed(pt) ? own.fmtp.get(pt)?.split('/')[0] : undefined;
+			let carried: string | undefined;
+			if (isRed(pt)) {
+				const raw = own.fmtp.get(pt);
+				if (raw !== undefined) {
+					const slash = raw.indexOf('/');
+					carried = slash === -1 ? raw : raw.slice(0, slash);
+				}
+			}
 			if (carried !== undefined && media.formats.includes(carried))
 				after.set(carried, pt);
 		}

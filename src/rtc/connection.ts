@@ -1342,7 +1342,8 @@ export class Connection {
 			const groups = named ? all(section.attributes, 'ssrc-group') : [];
 			if (named) {
 				for (const value of all(section.attributes, 'ssrc')) {
-					const ssrc = value.split(' ')[0];
+					const sp = value.indexOf(' ');
+					const ssrc = sp === -1 ? value : value.slice(0, sp);
 					if (!ssrcs.includes(ssrc)) ssrcs.push(ssrc);
 				}
 				// a section that has not sent: the source it will send from
