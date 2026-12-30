@@ -1195,7 +1195,11 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				if (val.v === '-Infinity') return -Infinity;
 				return -0;
 			case 'bigint':
-				return BigInt(val.v);
+				try {
+					return BigInt(val.v);
+				} catch {
+					return 0n;
+				}
 			case 'sym':
 				return val.key !== undefined ? Symbol.for(val.key) : undefined;
 			case 'dom':
