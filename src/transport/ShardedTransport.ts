@@ -116,7 +116,8 @@ interface Placed {
 	multiplexed: boolean | null;
 }
 
-const MULTIPLEXED = new Set(['2', '3']);
+const isMultiplexed = (version: string): boolean =>
+	version === '2' || version === '3';
 
 /** the wisp connection the shards ride */
 type Connection =
@@ -910,7 +911,7 @@ class ShardedTransport implements ProxyTransport {
 			);
 			const version = (response as { httpVersion?: unknown }).httpVersion;
 			if (typeof version === 'string' && version)
-				ticket.placed.multiplexed = MULTIPLEXED.has(version);
+				ticket.placed.multiplexed = isMultiplexed(version);
 			return response;
 		} catch (error) {
 			ticket.done();

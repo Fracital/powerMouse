@@ -1358,7 +1358,7 @@ async function orphanError(
 		: `Stomp: no controller is registered at ${directory}`;
 	console.warn(message);
 	const status = codec ? 410 : 404;
-	if (!DOCUMENT_DESTINATIONS.has(request.destination))
+	if (!isDocumentDestination(request.destination))
 		return new Response(null, { status });
 	return (
 		(await hostErrorPage(config, {
@@ -2210,7 +2210,10 @@ function handleMessage(event: ExtendableMessageEvent) {
  * which cut short every slow answer Chrome waits for (office.com's scripts
  * behind a slow transport). `config.fetchTimeout` sets a bound (tests).
  */
-const DOCUMENT_DESTINATIONS = new Set(['document', 'iframe', 'frame']);
+const isDocumentDestination = (destination: RequestDestination): boolean =>
+	destination === 'document' ||
+	destination === 'iframe' ||
+	destination === 'frame';
 
 const HTML_ESC_RE = /[&<>"]/g;
 const escapeHTMLChar = (c: string) =>
@@ -2231,7 +2234,7 @@ async function timedOut(
 ): Promise<Response> {
 	const message = `Stomp: no answer for ${request.url} within ${ms / 1000} seconds`;
 	console.warn(message);
-	if (DOCUMENT_DESTINATIONS.has(request.destination)) {
+	if (isDocumentDestination(request.destination)) {
 		// the page tells the host where its frame is, once the real URL is known
 		const real = ref.ready?.realURL(request.url);
 		const report = real ? { client } : undefined;
@@ -2390,7 +2393,7 @@ async function serve(event: FetchEvent, ref: ControllerRef): Promise<Response> {
 		request.mode === 'navigate'
 			? event.resultingClientId || event.clientId
 			: event.clientId;
-	if (DOCUMENT_DESTINATIONS.has(request.destination) && !(await alive(ref))) {
+	if (isDocumentDestination(request.destination) && !(await alive(ref))) {
 		// a slot of the site pool whose agent is gone (its renderer crashed,
 		// the hub's page removed it): the hub's own origin shows the
 		// document, as without a pool
@@ -2822,7 +2825,7 @@ async function sealedHere(): Promise<boolean> {
  * mode's failures are, and for a document a page that says why
  */
 function keptFromHost(request: Request): Response {
-	if (!DOCUMENT_DESTINATIONS.has(request.destination)) return Response.error();
+	if (!isDocumentDestination(request.destination)) return Response.error();
 	return new Response(
 		'<!doctype html><meta charset="utf-8"><title>Not available</title><p>This page belonged to a tab that is gone. Open it again from a tab.</p>',
 		{

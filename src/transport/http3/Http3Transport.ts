@@ -188,7 +188,8 @@ const RELAY_REFUSALS = 8;
  * destination (0x03, 0x41, 0x43, 0x44, 0x47), the client's rate (0x49) or
  * this side (0x01, 0x02) and says nothing about the relay.
  */
-const RELAY_REASONS = new Set([0x42, 0x48]);
+const isRelayReason = (reason: number): boolean =>
+	reason === 0x42 || reason === 0x48;
 /** epoxy's error for a UDP stream on a wisp v2 connection whose server did not announce the UDP extension */
 const NO_UDP_EXTENSION =
 	/ExtensionsNotSupported|Protocol extensions .* not supported/;
@@ -205,7 +206,14 @@ const DNS_WAIT_MS = 300;
 const DNS_KEPT = 512;
 const RECENT = 64;
 /** methods a failed h3 attempt may be retried on the base transport with (RFC 9110 9.2.2, minus those with bodies that matter) */
-const RETRYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
+const isRetryableMethod = (method: string): boolean => {
+	const len = method.length;
+	if (len === 3) return method === 'GET' || method.toUpperCase() === 'GET';
+	if (len === 4) return method === 'HEAD' || method.toUpperCase() === 'HEAD';
+	if (len === 7)
+		return method === 'OPTIONS' || method.toUpperCase() === 'OPTIONS';
+	return false;
+};
 
 const STATUS_TEXT: Record<number, string> = {
 	100: 'Continue',
@@ -633,7 +641,7 @@ export default class Http3Transport implements ProxyTransport {
 					const unsent = String((error as Error)?.message).startsWith(
 						'h3 send:',
 					);
-					if (!unsent && !RETRYABLE.has(method.toUpperCase())) throw error;
+					if (!unsent && !isRetryableMethod(method)) throw error;
 					console.warn(
 						`Stomp: HTTP/3 request to ${origin} failed, retrying over the base transport:`,
 						error,
@@ -805,7 +813,7 @@ export default class Http3Transport implements ProxyTransport {
 				`HTTP/3 to ${keyed(origin)} falls back: the wisp server refused the Wisp UDP stream to ${alt.host}:${alt.port} (${detail}); ${OVER_TCP} for ${Math.round(delay / 1000)} s`,
 			);
 		if (relay !== this.#relay || relay.carried) return;
-		if (reason !== undefined && !RELAY_REASONS.has(reason)) return;
+		if (reason !== undefined && !isRelayReason(reason)) return;
 		relay.refused.add(alt.host.toLowerCase());
 		if (relay.refused.size < RELAY_REFUSALS) return;
 		this.#relayOff(
