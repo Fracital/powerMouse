@@ -1843,12 +1843,15 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 				? Math.min(this._stopTime, this._startTime + this.#duration)
 				: this._stopTime;
 
+		const rawLoopStart = Number.isFinite(this.loopStart) ? this.loopStart : 0;
 		const loopStartIdx = Math.max(
 			0,
-			Math.min(bufLen, this.loopStart * buf.sampleRate),
+			Math.min(bufLen, rawLoopStart * buf.sampleRate),
 		);
 		const loopEndIdx =
-			this.loopEnd > this.loopStart && this.loopEnd <= buf.duration
+			Number.isFinite(this.loopEnd) &&
+			this.loopEnd > rawLoopStart &&
+			this.loopEnd <= buf.duration
 				? this.loopEnd * buf.sampleRate
 				: bufLen;
 		const loopSpan = loopEndIdx - loopStartIdx;
