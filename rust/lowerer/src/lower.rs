@@ -2748,4 +2748,41 @@ mod tests {
 		assert_eq!(total, 200);
 		assert_eq!(lowered, 150);
 	}
+
+	#[test]
+	fn deterministic_200_arrow_gen_for_await_opt_nullish_fuzz() {
+		let mut state: u32 = 0x6064_2e25;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("var f{i} = (o) => o?.a?.[{a}] ?? (o?.b?.({b}) ?? {a});"),
+				format!("function* g{i}() {{ yield {a}; yield* [{b}, {a} + {b}]; }}"),
+				format!("async function* ag{i}(p) {{ yield await p; return {a} + {b}; }}"),
+				format!("async function fa{i}(it) {{ var s = {a}; for await (const x of it) {{ s += x; }} return s + {b}; }}"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
 }
