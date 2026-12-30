@@ -4555,23 +4555,61 @@ function parseMediaLengthPx(raw: string): number | null {
 	return null;
 }
 
+function parseUnsignedDecimalRange(
+	s: string,
+	start: number,
+	end: number,
+): number {
+	let i = start;
+	while (i < end) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	if (i === start) return Number.NaN;
+	if (i < end) {
+		if (s.charCodeAt(i) !== 46) return Number.NaN;
+		i++;
+		const fracStart = i;
+		while (i < end) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart || i !== end) return Number.NaN;
+	}
+	return Number.parseFloat(s.slice(start, end));
+}
+
 function parseMediaRatio(raw: string): number | null {
 	const s = raw.trim();
-	const slash = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(s);
-	if (slash) {
-		const num = Number.parseFloat(slash[1]);
-		const den = Number.parseFloat(slash[2]);
+	const len = s.length;
+	if (len === 0) return null;
+	const slashIdx = s.indexOf('/');
+	if (slashIdx >= 0) {
+		let leftEnd = slashIdx;
+		while (leftEnd > 0) {
+			const c = s.charCodeAt(leftEnd - 1);
+			if (c === 32 || (c >= 9 && c <= 13)) leftEnd--;
+			else if (c > 127 && /\s/.test(s[leftEnd - 1])) leftEnd--;
+			else break;
+		}
+		let rightStart = slashIdx + 1;
+		while (rightStart < len) {
+			const c = s.charCodeAt(rightStart);
+			if (c === 32 || (c >= 9 && c <= 13)) rightStart++;
+			else if (c > 127 && /\s/.test(s[rightStart])) rightStart++;
+			else break;
+		}
+		const num = parseUnsignedDecimalRange(s, 0, leftEnd);
+		const den = parseUnsignedDecimalRange(s, rightStart, len);
 		if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
 			return num / den;
 		}
 		return null;
 	}
-	const single = /^(\d+(?:\.\d+)?)$/.exec(s);
-	if (single) {
-		const num = Number.parseFloat(single[1]);
-		return Number.isFinite(num) && num >= 0 ? num : null;
-	}
-	return null;
+	const num = parseUnsignedDecimalRange(s, 0, len);
+	return Number.isFinite(num) && num >= 0 ? num : null;
 }
 
 function parseMediaResolutionDppx(
@@ -4579,15 +4617,62 @@ function parseMediaResolutionDppx(
 	allowUnitless = false,
 ): number | null {
 	const s = raw.trim();
-	const m = /^(\d+(?:\.\d+)?|\.\d+)(dppx|x|dpi|dpcm)?$/i.exec(s);
-	if (!m) return null;
-	const num = Number.parseFloat(m[1]);
-	if (!Number.isFinite(num) || num < 0) return null;
-	const unit = (m[2] ?? '').toLowerCase();
-	if (!unit) return allowUnitless ? num : null;
-	if (unit === 'dppx' || unit === 'x') return num;
-	if (unit === 'dpi') return num / 96;
-	if (unit === 'dpcm') return (num * 2.54) / 96;
+	const len = s.length;
+	if (len === 0) return null;
+	let i = 0;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	const hasInt = i > 0;
+	if (i < len && s.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart) return null;
+	} else if (!hasInt) {
+		return null;
+	}
+	const rem = len - i;
+	if (rem === 0) {
+		if (!allowUnitless) return null;
+		const num = Number.parseFloat(s.slice(0, i));
+		return Number.isFinite(num) && num >= 0 ? num : null;
+	}
+	if (rem === 1 && (s.charCodeAt(i) | 32) === 120) {
+		const num = Number.parseFloat(s.slice(0, i));
+		return Number.isFinite(num) && num >= 0 ? num : null;
+	}
+	if (
+		rem === 3 &&
+		(s.charCodeAt(i) | 32) === 100 &&
+		(s.charCodeAt(i + 1) | 32) === 112 &&
+		(s.charCodeAt(i + 2) | 32) === 105
+	) {
+		const num = Number.parseFloat(s.slice(0, i));
+		return Number.isFinite(num) && num >= 0 ? num / 96 : null;
+	}
+	if (
+		rem === 4 &&
+		(s.charCodeAt(i) | 32) === 100 &&
+		(s.charCodeAt(i + 1) | 32) === 112
+	) {
+		const u2 = s.charCodeAt(i + 2) | 32;
+		const u3 = s.charCodeAt(i + 3) | 32;
+		if (u2 === 112 && u3 === 120) {
+			const num = Number.parseFloat(s.slice(0, i));
+			return Number.isFinite(num) && num >= 0 ? num : null;
+		}
+		if (u2 === 99 && u3 === 109) {
+			const num = Number.parseFloat(s.slice(0, i));
+			return Number.isFinite(num) && num >= 0 ? (num * 2.54) / 96 : null;
+		}
+	}
 	return null;
 }
 
