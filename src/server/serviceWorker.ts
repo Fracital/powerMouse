@@ -1657,7 +1657,11 @@ function handleMessage(event: ExtendableMessageEvent) {
 				: undefined;
 		const ready = ref?.ready;
 		if (!reply || !ref || !ready || !source) {
-			reply?.postMessage(null);
+			try {
+				reply?.postMessage(null);
+			} catch {
+				// reply port closed or detached
+			}
 			return;
 		}
 		const name = 'name' in message ? String(message.name) : '';
@@ -1721,7 +1725,13 @@ function handleMessage(event: ExtendableMessageEvent) {
 				// one whose document went)
 				const gone = new MessageChannel();
 				reply.addEventListener('close', () => gone.port1.close());
-				reply.addEventListener('message', () => gone.port1.postMessage(null));
+				reply.addEventListener('message', () => {
+					try {
+						gone.port1.postMessage(null);
+					} catch {
+						// chooser port already closed
+					}
+				});
 				reply.start();
 				const name = (origin: string) => {
 					try {
@@ -1850,8 +1860,14 @@ function handleMessage(event: ExtendableMessageEvent) {
 				ref.transport,
 				ref.config.userAgent,
 			);
-			if ('error' in ceremony || !('type' in ceremony))
-				return reply.postMessage(ceremony);
+			if ('error' in ceremony || !('type' in ceremony)) {
+				try {
+					reply.postMessage(ceremony);
+				} catch {
+					// reply port closed or detached
+				}
+				return;
+			}
 			// this worker makes and signs; the host only asks the user, and
 			// the event lives until it is asked: the user may take minutes,
 			// which the controller's keepalive covers
@@ -1931,9 +1947,13 @@ function handleMessage(event: ExtendableMessageEvent) {
 			try {
 				reply?.postMessage(value);
 			} catch (error) {
-				reply?.postMessage({
-					error: { name: 'DataCloneError', message: String(error) },
-				});
+				try {
+					reply?.postMessage({
+						error: { name: 'DataCloneError', message: String(error) },
+					});
+				} catch {
+					// reply port already closed or detached
+				}
 			}
 		};
 		const ref =
