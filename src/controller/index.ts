@@ -37,7 +37,7 @@ import {
 	type BundleAsset,
 	type HostGeometry,
 } from '../config';
-import { EXTENSION_ID, parseCrx } from '../extensions/crx';
+import { parseCrx } from '../extensions/crx';
 import { extensionOfHost } from '../extensions/origin';
 import { permissionMessages } from '../extensions/permissionMessages';
 import type {
@@ -7693,14 +7693,11 @@ export class StompController extends EventTarget {
 					!cc.includes('no-cache')
 				) {
 					let ttlMs = 5 * 60_000;
-					const maxAgeMatch = /max-age=(\d+)/.exec(cc);
+					const parsedSec = parseMaxAge(cc);
 					if (cc.includes('immutable')) {
 						ttlMs = 60 * 60_000;
-					} else if (maxAgeMatch) {
-						const parsedSec = Number(maxAgeMatch[1]);
-						if (Number.isFinite(parsedSec)) {
-							ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
-						}
+					} else if (parsedSec !== null && Number.isFinite(parsedSec)) {
+						ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
 					}
 					const expiresAt = Date.now() + ttlMs;
 					this.#storeShadowMemCache(currentUrl.href, result, ttlMs);
@@ -8930,12 +8927,13 @@ export class StompController extends EventTarget {
 										return;
 									}
 									let ttlMs = 5 * 60_000;
-									const maxAgeMatch = /max-age=(\d+)/.exec(cc);
-									if (maxAgeMatch) {
-										const parsedAge = Number(maxAgeMatch[1]);
-										if (Number.isFinite(parsedAge) && parsedAge > 0) {
-											ttlMs = Math.min(parsedAge * 1000, 60 * 60_000);
-										}
+									const parsedAge = parseMaxAge(cc);
+									if (
+										parsedAge !== null &&
+										Number.isFinite(parsedAge) &&
+										parsedAge > 0
+									) {
+										ttlMs = Math.min(parsedAge * 1000, 60 * 60_000);
 									}
 									const copied = new Uint8Array(body.byteLength);
 									copied.set(body);
@@ -9521,7 +9519,7 @@ export class StompController extends EventTarget {
 			if (typeof webStore === 'string' && webStore) {
 				const idMatch = webStore.match(/([a-p]{32})/i);
 				const id = idMatch ? idMatch[1].toLowerCase() : '';
-				if (!EXTENSION_ID.test(id)) {
+				if (!isExtensionId(id)) {
 					throw new Error('Invalid Chrome Web Store extension id');
 				}
 				const bytes = await this.#downloadDirectCrx(id);
@@ -9619,7 +9617,7 @@ export class StompController extends EventTarget {
 				case 'beginInstallWithManifest3': {
 					const details = (args[0] ?? {}) as Record<string, unknown>;
 					const id = String(details.id ?? '').toLowerCase();
-					if (!EXTENSION_ID.test(id)) {
+					if (!isExtensionId(id)) {
 						return { error: 'Invalid id', result: 'invalid_id' };
 					}
 					if (this.#directExtensions.has(id)) {
@@ -11017,4 +11015,32 @@ function isHttpPrefix(url: string): boolean {
 		return false;
 	const c4 = url.charCodeAt(4);
 	return c4 === 58 || ((c4 | 32) === 115 && url.charCodeAt(5) === 58);
+}
+
+function parseMaxAge(cc: string): number | null {
+	const len = cc.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = cc.indexOf('max-age=', pos);
+		if (idx === -1) return null;
+		let i = idx + 8;
+		const start = i;
+		while (i < len) {
+			const c = cc.charCodeAt(i);
+			if (c < 48 || c > 57) break;
+			i++;
+		}
+		if (i > start) return Number(cc.slice(start, i));
+		pos = i;
+	}
+	return null;
+}
+
+function isExtensionId(id: string): boolean {
+	if (id.length !== 32) return false;
+	for (let i = 0; i < 32; i++) {
+		const c = id.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
 }
