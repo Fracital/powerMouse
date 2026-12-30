@@ -844,8 +844,9 @@ class Parser {
 		for (let i = items.length - 1; i >= 0; i--) {
 			const it = items[i];
 			it.down = null;
-			if (it.op === op) subs.push(...it.sub);
-			else subs.push(it);
+			if (it.op === op) {
+				for (let j = 0; j < it.sub.length; j++) subs.push(it.sub[j]);
+			} else subs.push(it);
 		}
 		const re = concatOrAlternate(op, subs, this.flags, true);
 		re.simple = computeSimple(re);
@@ -878,7 +879,7 @@ class Parser {
 		}
 		if (re1.op === Lit) re2.runes.push(re1.rune);
 		else {
-			re2.runes.push(...re1.runes);
+			for (let j = 0; j < re1.runes.length; j++) re2.runes.push(re1.runes[j]);
 			re1.runes = [];
 		}
 		if (r >= 0) {
@@ -979,7 +980,7 @@ class Parser {
 			sign = -sign;
 			name = name.slice(1);
 		}
-		const g = lookupUnicode(String.fromCharCode(...name));
+		const g = lookupUnicode(codesToString(name));
 		if (!g) this.fail(ErrBadCharRange);
 		addGroup(cc, g, sign, this.flags);
 	}
@@ -1008,7 +1009,7 @@ class Parser {
 				let q = this.p + 2;
 				while (q <= t.length - 2 && (t[q] !== 58 || t[q + 1] !== 93)) q++;
 				if (q <= t.length - 2) {
-					const name = String.fromCharCode(...t.slice(this.p, q + 2));
+					const name = codesToString(t.subarray(this.p, q + 2));
 					const g = lookupPosix(name);
 					if (!g) this.fail(ErrBadCharRange);
 					this.p = q + 2;
@@ -1061,7 +1062,7 @@ class Parser {
 			if (end < 0) this.fail(ErrBadNamedCapture);
 			const name = t.slice(begin, end);
 			if (!validCaptureName(name)) this.fail(ErrBadNamedCapture);
-			this.doLeftParen(String.fromCharCode(...name));
+			this.doLeftParen(codesToString(name));
 			this.p = end + 1;
 			return;
 		}
@@ -2043,7 +2044,24 @@ function clauses(info: Info): string[][] {
 	if (info.exact.has('') || !info.exact.size) return [];
 	return [[...info.exact]];
 }
-const clauseScore = (c: string[]) => Math.min(...c.map((s) => s.length));
+function codesToString(codes: ArrayLike<number>): string {
+	let out = '';
+	for (let i = 0; i < codes.length; i += 0x8000) {
+		const end = Math.min(i + 0x8000, codes.length);
+		const chunk = new Array<number>(end - i);
+		for (let j = i; j < end; j++) chunk[j - i] = codes[j];
+		out += String.fromCharCode(...chunk);
+	}
+	return out;
+}
+const clauseScore = (c: string[]) => {
+	let min = Infinity;
+	for (let i = 0; i < c.length; i++) {
+		const len = c[i].length;
+		if (len < min) min = len;
+	}
+	return min;
+};
 function bestClause(cs: string[][]): string[] | null {
 	let best: string[] | null = null;
 	for (const c of cs)

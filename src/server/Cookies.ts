@@ -1067,7 +1067,7 @@ export default class Cookies {
 		const capped = capCookieList(result, MAX_COOKIE_HEADER_BYTES);
 		if (capped.length !== result.length) {
 			const trimmed = new BrowserCookieArray();
-			trimmed.push(...capped);
+			for (let i = 0; i < capped.length; i++) trimmed.push(capped[i]);
 			return trimmed;
 		}
 		return result;
