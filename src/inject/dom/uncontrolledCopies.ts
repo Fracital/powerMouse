@@ -567,9 +567,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 */
 	const cssLoadKind = (text: string, at: number, target: string): string => {
 		try {
-			const kind = new URL(target, scopePrefix(moduleClient)).pathname
-				.slice(moduleClient.directory.length)
-				.split('/')[0];
+			const rest = new URL(target, scopePrefix(moduleClient)).pathname.slice(
+				moduleClient.directory.length,
+			);
+			const slash = rest.indexOf('/');
+			const kind = slash === -1 ? rest : rest.slice(0, slash);
 			if (kind === 'css') return 'style no-cors';
 		} catch (error) {
 			// not a URL: as an image
@@ -637,7 +639,13 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		// URL is sealed, a script's or stylesheet's revoked once its load
 		// has it (a video's or sound's must stay: its loads go on)
 		const opaque = opaqueCopy(response);
-		const kind = load === null ? null : load.split(' ')[0];
+		const kind =
+			load === null
+				? null
+				: (() => {
+						const sp = load.indexOf(' ');
+						return sp === -1 ? load : load.slice(0, sp);
+					})();
 		let url: string;
 		if (opaque && (kind === 'image' || kind === null))
 			url = await sealed(

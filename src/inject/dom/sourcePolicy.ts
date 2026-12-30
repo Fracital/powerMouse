@@ -3,7 +3,20 @@
 // (./deferred.ts), read only when a frame's navigation goes on in a fresh
 // context. Its top level reads no global (./deferredParts.ts).
 
-const WS_RE = /\s+/;
+function hasWordToken(lower: string, token: string): boolean {
+	const tlen = token.length;
+	const llen = lower.length;
+	if (!tlen || llen < tlen) return false;
+	let pos = lower.indexOf(token);
+	while (pos !== -1) {
+		const leftOk = pos === 0 || lower.charCodeAt(pos - 1) <= 32;
+		const end = pos + tlen;
+		const rightOk = end === llen || lower.charCodeAt(end) <= 32;
+		if (leftOk && rightOk) return true;
+		pos = lower.indexOf(token, pos + 1);
+	}
+	return false;
+}
 
 const REFERRER_POLICIES: Record<string, ReferrerPolicy> = {
 	__proto__: null,
@@ -37,11 +50,7 @@ export function sourcePolicy(
 		const rel = owner.getAttribute('rel');
 		if (rel) {
 			const lower = rel.toLowerCase();
-			if (
-				lower === 'noreferrer' ||
-				(lower.includes('noreferrer') &&
-					lower.split(WS_RE).includes('noreferrer'))
-			)
+			if (lower === 'noreferrer' || hasWordToken(lower, 'noreferrer'))
 				return 'no-referrer';
 		}
 		if (link) {

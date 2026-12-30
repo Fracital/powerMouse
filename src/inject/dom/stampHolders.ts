@@ -132,7 +132,17 @@ export function othersHold(store: StampStore, key: string): boolean {
 		const value = read(store, key);
 		if (!value) return false;
 		if (value === MANY) return true;
-		return value.split(' ').some((id) => id !== REALM);
+		if (value === REALM) return false;
+		let start = 0;
+		const len = value.length;
+		while (start <= len) {
+			const sp = value.indexOf(' ', start);
+			const end = sp === -1 ? len : sp;
+			if (value.slice(start, end) !== REALM) return true;
+			if (sp === -1) break;
+			start = sp + 1;
+		}
+		return false;
 	} catch (error) {
 		return true;
 	}
