@@ -312,6 +312,8 @@ export class VirtualEventTarget {
 		if (list && list.length > 0) {
 			const snapshot = list.slice();
 			for (const entry of snapshot) {
+				const current = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
+				if (!current || !current.includes(entry)) continue;
 				if (entry.once) {
 					this.removeEventListener(event.type, entry.listener);
 				}
@@ -3862,10 +3864,11 @@ export class VirtualMessagePort extends VirtualEventTarget {
 	}
 
 	start(): void {
-		if (this.#started) return;
+		if (this.#started || this.#closed) return;
 		this.#started = true;
 		const pending = this.#queue.splice(0);
 		for (const ev of pending) {
+			if (this.#closed) break;
 			this.dispatchEvent(ev);
 		}
 	}

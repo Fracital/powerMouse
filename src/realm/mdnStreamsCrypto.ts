@@ -2074,6 +2074,7 @@ export class VirtualBroadcastChannel extends VirtualChannelEventTarget {
 
 	/** @internal */
 	_deliverBroadcast(event: VirtualMessageEvent): void {
+		if (this._closed) return;
 		if (event.type === 'message' && typeof this.onmessage === 'function') {
 			this.onmessage.call(this, event);
 		} else if (
