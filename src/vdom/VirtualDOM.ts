@@ -3242,14 +3242,27 @@ export class VirtualTokenList implements Iterable<string> {
 		return false;
 	}
 
+	private validateToken(token: string, method: string): void {
+		if (token === '') {
+			throw createDOMException(
+				`Failed to execute '${method}' on 'DOMTokenList': The token provided must not be empty.`,
+				'SyntaxError',
+			);
+		}
+		if (/\s/.test(token)) {
+			throw createDOMException(
+				`Failed to execute '${method}' on 'DOMTokenList': The token provided ('${token}') contains HTML space characters, which are not valid in tokens.`,
+				'InvalidCharacterError',
+			);
+		}
+	}
+
 	add(...tokens: string[]): void {
 		const current = this.getTokens();
 		let changed = false;
 		for (const token of tokens) {
 			const str = String(token);
-			if (!str || /\s/.test(str)) {
-				throw new Error(`InvalidCharacterError: invalid class token '${str}'`);
-			}
+			this.validateToken(str, 'add');
 			if (!current.includes(str)) {
 				current.push(str);
 				changed = true;
@@ -3260,10 +3273,15 @@ export class VirtualTokenList implements Iterable<string> {
 
 	remove(...tokens: string[]): void {
 		if (tokens.length === 0) return;
+		const coerced = tokens.map((token) => {
+			const str = String(token);
+			this.validateToken(str, 'remove');
+			return str;
+		});
 		const current = this.getTokens();
 		if (current.length === 0) return;
-		if (tokens.length === 1) {
-			const target = String(tokens[0]);
+		if (coerced.length === 1) {
+			const target = coerced[0];
 			if (!current.includes(target)) return;
 			const next: string[] = [];
 			for (let i = 0; i < current.length; i++) {
@@ -3272,13 +3290,13 @@ export class VirtualTokenList implements Iterable<string> {
 			this.setTokens(next);
 			return;
 		}
-		const coerced = tokens.map((token) => String(token));
 		const next = current.filter((t) => !coerced.includes(t));
 		if (next.length !== current.length) this.setTokens(next);
 	}
 
 	toggle(token: string, force?: boolean): boolean {
 		const str = String(token);
+		this.validateToken(str, 'toggle');
 		const has = this.contains(str);
 		if (force === true) {
 			if (!has) this.add(str);
@@ -3299,6 +3317,8 @@ export class VirtualTokenList implements Iterable<string> {
 	replace(oldToken: string, newToken: string): boolean {
 		const oldStr = String(oldToken);
 		const newStr = String(newToken);
+		this.validateToken(oldStr, 'replace');
+		this.validateToken(newStr, 'replace');
 		const current = this.getTokens();
 		const idx = current.indexOf(oldStr);
 		if (idx < 0) return false;

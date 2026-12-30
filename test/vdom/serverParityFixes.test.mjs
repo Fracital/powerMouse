@@ -21,6 +21,7 @@ export { rewriteCSSValueURLs } from ${JSON.stringify(join(cwd, 'src/cssURLs.ts')
 export { default as StompURL } from ${JSON.stringify(join(cwd, 'src/StompURL.ts'))};
 export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
+export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -357,6 +358,39 @@ test('CSP self matches upgraded wss default port from http origin', async () => 
 			),
 			true,
 		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualTokenList validates empty and whitespace tokens with spec DOMExceptions', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		const el = doc.createElement('div');
+		const list = el.classList;
+
+		for (const fn of [
+			() => list.add(''),
+			() => list.remove(''),
+			() => list.toggle('', false),
+			() => list.replace('', 'a'),
+			() => list.replace('a', ''),
+		]) {
+			assert.throws(fn, (err) => err.name === 'SyntaxError');
+		}
+		for (const fn of [
+			() => list.add('a b'),
+			() => list.remove('a b'),
+			() => list.toggle('a b', false),
+			() => list.replace('a b', 'c'),
+			() => list.replace('a', 'b c'),
+		]) {
+			assert.throws(fn, (err) => err.name === 'InvalidCharacterError');
+		}
+		list.add('one');
+		assert.equal(list.replace('one', 'two'), true);
+		assert.equal(list.contains('two'), true);
 	} finally {
 		cleanup();
 	}
