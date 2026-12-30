@@ -372,10 +372,18 @@ export class VirtualMediaList {
 	}
 
 	set mediaText(value: string) {
-		this._items = String(value ?? '')
-			.split(',')
-			.map((s) => s.trim())
-			.filter((s) => s.length > 0);
+		const s = String(value ?? '');
+		const out: string[] = [];
+		const len = s.length;
+		let pos = 0;
+		while (pos <= len) {
+			let comma = s.indexOf(',', pos);
+			if (comma === -1) comma = len;
+			const item = s.slice(pos, comma).trim();
+			if (item.length > 0) out.push(item);
+			pos = comma + 1;
+		}
+		this._items = out;
 		this._onMutate?.();
 	}
 
@@ -630,6 +638,21 @@ function astNodeToVirtualRule(
 	return generic;
 }
 
+function stripCssBlockComments(raw: string): string {
+	let idx = raw.indexOf('/*');
+	if (idx === -1) return raw;
+	let out = '';
+	let pos = 0;
+	while (idx !== -1) {
+		const end = raw.indexOf('*/', idx + 2);
+		if (end === -1) break;
+		out += raw.slice(pos, idx);
+		pos = end + 2;
+		idx = raw.indexOf('/*', pos);
+	}
+	return pos === 0 ? raw : out + raw.slice(pos);
+}
+
 function parseSingleRule(
 	ruleText: string,
 	sheet: VirtualCSSStyleSheet | null,
@@ -638,7 +661,7 @@ function parseSingleRule(
 	const raw = String(ruleText);
 	const ast = parseStylesheet(raw);
 	if (ast.length === 0) {
-		const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+		const stripped = stripCssBlockComments(raw).trim();
 		if (stripped.length === 0) {
 			const emptyRule = new VirtualCSSStyleRule('', '');
 			emptyRule.parentStyleSheet = sheet;
