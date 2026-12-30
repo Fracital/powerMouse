@@ -683,7 +683,7 @@ export function suspendHeap(
 	};
 
 	// 1. Capture user-defined global properties on `window` / `globalThis`.
-	const globals: Record<string, HeapValue> = {};
+	const globals: Record<string, HeapValue> = Object.create(null);
 	for (const key of Object.keys(globalObject)) {
 		if (baselineGlobalKeys.has(key) || INTERNAL_GLOBAL_KEYS.has(key)) continue;
 		let val: unknown;
@@ -1236,7 +1236,17 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 			case 'obj': {
 				const target = shells[i] as Record<string, unknown>;
 				for (const [k, v] of rec.props) {
-					target[k] = resolveValue(v);
+					const resolved = resolveValue(v);
+					if (k === '__proto__') {
+						RealmObject.defineProperty(target, k, {
+							value: resolved,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						});
+					} else {
+						target[k] = resolved;
+					}
 				}
 				if (rec.protoRef !== undefined) {
 					const resolvedProto = resolveValue(rec.protoRef);
@@ -1296,6 +1306,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 	// Hydrate user globals onto the client realm's globalThis.
 	let resurrectedGlobals = 0;
 	for (const [k, v] of Object.entries(heap.globals)) {
+		if (k === '__proto__') continue;
 		try {
 			globalObject[k] = resolveValue(v);
 			resurrectedGlobals += 1;
