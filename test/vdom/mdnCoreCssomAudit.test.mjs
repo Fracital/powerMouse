@@ -68,7 +68,9 @@ await Promise.all([
 	}),
 ]);
 
-const { VirtualOffscreenCanvas } = await import(pathToFileURL(canvasPath).href);
+const { VirtualHTMLCanvasElement, VirtualOffscreenCanvas } = await import(
+	pathToFileURL(canvasPath).href
+);
 
 const { VirtualDocument: HtmlDocument, createHtmlElementForTag } = await import(
 	pathToFileURL(htmlElementsPath).href
@@ -415,5 +417,13 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(canvas.height, 0);
 		canvas.width = -5;
 		assert.equal(canvas.width, 0);
+
+		const ctorOffscreen = new VirtualOffscreenCanvas(Infinity, NaN);
+		assert.equal(ctorOffscreen.width, 0);
+		assert.equal(ctorOffscreen.height, 0);
+
+		const ctorCanvas = new VirtualHTMLCanvasElement(NaN, -10);
+		assert.equal(ctorCanvas.width, 0);
+		assert.equal(ctorCanvas.height, 0);
 	});
 });

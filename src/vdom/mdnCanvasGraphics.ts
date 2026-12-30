@@ -5355,8 +5355,10 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	private _ctx2d: VirtualCanvasRenderingContext2D | null = null;
 
 	constructor(width: number, height: number) {
-		this._width = Math.max(0, Math.trunc(width));
-		this._height = Math.max(0, Math.trunc(height));
+		const rw = Number(width);
+		const rh = Number(height);
+		this._width = Number.isFinite(rw) ? Math.max(0, Math.trunc(rw)) : 0;
+		this._height = Number.isFinite(rh) ? Math.max(0, Math.trunc(rh)) : 0;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 	}
 
@@ -5447,8 +5449,10 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	private _transferred = false;
 
 	constructor(width = 300, height = 150) {
-		this._width = Math.max(0, Math.trunc(width));
-		this._height = Math.max(0, Math.trunc(height));
+		const rw = Number(width);
+		const rh = Number(height);
+		this._width = Number.isFinite(rw) ? Math.max(0, Math.trunc(rw)) : 0;
+		this._height = Number.isFinite(rh) ? Math.max(0, Math.trunc(rh)) : 0;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 	}
 
