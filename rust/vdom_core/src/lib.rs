@@ -1304,6 +1304,36 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave208_attr_ns_sibling_roundtrip_malformed_fuzz() {
+		let mut state: u32 = 0x2080_0208;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<div id=\"a\" data-k='v' hidden xlink:href=\"#x\"></div>",
+			"<svg xmlns=\"http://www.w3.org/2000/svg\"><g><use href=\"#i\"/></g></svg>",
+			"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>y</mi></math>",
+			"<span>1</span><span>2</span><span>3</span>",
+			"<p a=1 b=\"2\" c='3' a=dup>txt</p>",
+			"</orphan><div",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
