@@ -1477,8 +1477,9 @@ export class VirtualClipboardEvent extends VirtualEvent {
 	readonly clipboardData: VirtualDataTransfer | null;
 
 	constructor(type: string, init: VirtualClipboardEventInit = {}) {
-		super(type, init);
-		this.clipboardData = init.clipboardData ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.clipboardData = opts.clipboardData ?? null;
 	}
 }
 
@@ -1490,8 +1491,9 @@ export class VirtualDragEvent extends VirtualMouseEvent {
 	readonly dataTransfer: VirtualDataTransfer | null;
 
 	constructor(type: string, init: VirtualDragEventInit = {}) {
-		super(type, init);
-		this.dataTransfer = init.dataTransfer ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.dataTransfer = opts.dataTransfer ?? null;
 	}
 }
 
@@ -1507,13 +1509,14 @@ export class VirtualAnimationEvent extends VirtualEvent {
 	readonly pseudoElement: string;
 
 	constructor(type: string, init: VirtualAnimationEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this.animationName =
-			init.animationName !== undefined ? String(init.animationName) : '';
+			opts.animationName !== undefined ? String(opts.animationName) : '';
 		this.elapsedTime =
-			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0.0;
+			opts.elapsedTime !== undefined ? Number(opts.elapsedTime) : 0.0;
 		this.pseudoElement =
-			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+			opts.pseudoElement !== undefined ? String(opts.pseudoElement) : '';
 	}
 }
 
@@ -1529,13 +1532,14 @@ export class VirtualTransitionEvent extends VirtualEvent {
 	readonly pseudoElement: string;
 
 	constructor(type: string, init: VirtualTransitionEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this.propertyName =
-			init.propertyName !== undefined ? String(init.propertyName) : '';
+			opts.propertyName !== undefined ? String(opts.propertyName) : '';
 		this.elapsedTime =
-			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0.0;
+			opts.elapsedTime !== undefined ? Number(opts.elapsedTime) : 0.0;
 		this.pseudoElement =
-			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+			opts.pseudoElement !== undefined ? String(opts.pseudoElement) : '';
 	}
 }
 
@@ -1543,7 +1547,7 @@ export class VirtualBeforeUnloadEvent extends VirtualEvent {
 	private _returnValue = '';
 
 	constructor(type = 'beforeunload', init: VirtualEventInit = {}) {
-		super(type, init);
+		super(type, init ?? {});
 	}
 
 	get returnValue(): string {
@@ -1566,8 +1570,9 @@ export class VirtualPageTransitionEvent extends VirtualEvent {
 	readonly persisted: boolean;
 
 	constructor(type: string, init: VirtualPageTransitionEventInit = {}) {
-		super(type, init);
-		this.persisted = Boolean(init.persisted);
+		const opts = init ?? {};
+		super(type, opts);
+		this.persisted = Boolean(opts.persisted);
 	}
 }
 
@@ -2826,43 +2831,42 @@ export class VirtualNotification extends VirtualEventTarget {
 				"Failed to construct 'Notification': 1 argument required, but only 0 present.",
 			);
 		}
+		const opts = options ?? {};
 		this.title = String(title);
-		this.dir =
-			options.dir === 'ltr' || options.dir === 'rtl' ? options.dir : 'auto';
-		this.lang = options.lang !== undefined ? String(options.lang) : '';
-		this.body = options.body !== undefined ? String(options.body) : '';
-		this.navigate =
-			options.navigate !== undefined ? String(options.navigate) : '';
-		this.tag = options.tag !== undefined ? String(options.tag) : '';
-		this.image = options.image !== undefined ? String(options.image) : '';
-		this.icon = options.icon !== undefined ? String(options.icon) : '';
-		this.badge = options.badge !== undefined ? String(options.badge) : '';
-		this.silent = options.silent === undefined ? null : Boolean(options.silent);
-		if (options.vibrate !== undefined && this.silent === true) {
+		this.dir = opts.dir === 'ltr' || opts.dir === 'rtl' ? opts.dir : 'auto';
+		this.lang = opts.lang !== undefined ? String(opts.lang) : '';
+		this.body = opts.body !== undefined ? String(opts.body) : '';
+		this.navigate = opts.navigate !== undefined ? String(opts.navigate) : '';
+		this.tag = opts.tag !== undefined ? String(opts.tag) : '';
+		this.image = opts.image !== undefined ? String(opts.image) : '';
+		this.icon = opts.icon !== undefined ? String(opts.icon) : '';
+		this.badge = opts.badge !== undefined ? String(opts.badge) : '';
+		this.silent = opts.silent === undefined ? null : Boolean(opts.silent);
+		if (opts.vibrate !== undefined && this.silent === true) {
 			throw new TypeError(
 				"Failed to construct 'Notification': Silent notifications must not specify vibration patterns.",
 			);
 		}
-		if (Array.isArray(options.vibrate)) {
+		if (Array.isArray(opts.vibrate)) {
 			this.vibrate = Object.freeze(
-				options.vibrate.map((v) => Math.trunc(Number(v))),
+				opts.vibrate.map((v) => Math.trunc(Number(v))),
 			);
-		} else if (typeof options.vibrate === 'number') {
-			this.vibrate = Object.freeze([Math.trunc(options.vibrate)]);
+		} else if (typeof opts.vibrate === 'number') {
+			this.vibrate = Object.freeze([Math.trunc(opts.vibrate)]);
 		} else {
 			this.vibrate = Object.freeze([]);
 		}
 		this.timestamp =
-			options.timestamp !== undefined ? Number(options.timestamp) : Date.now();
-		this.renotify = Boolean(options.renotify);
+			opts.timestamp !== undefined ? Number(opts.timestamp) : Date.now();
+		this.renotify = Boolean(opts.renotify);
 		if (this.renotify && this.tag === '') {
 			throw new TypeError(
 				"Failed to construct 'Notification': Notifications which set the renotify flag must specify a non-empty tag.",
 			);
 		}
-		this.requireInteraction = Boolean(options.requireInteraction);
+		this.requireInteraction = Boolean(opts.requireInteraction);
 		this.data =
-			options.data !== undefined ? virtualStructuredClone(options.data) : null;
+			opts.data !== undefined ? virtualStructuredClone(opts.data) : null;
 		this.actions = Object.freeze(
 			Array.isArray(options.actions)
 				? options.actions.slice(0, VirtualNotification.maxActions).map((a) =>
