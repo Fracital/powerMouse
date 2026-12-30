@@ -301,13 +301,18 @@ function getNativePath2DCtor(
  * `srcLength` overloads read it. Element units are the view's own; a
  * DataView counts bytes.
  */
+function toNonNegativeInt(value: unknown): number {
+	const raw = Number(value);
+	return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+}
+
 export function webGL2OffsetView(
 	data: ArrayBufferView,
 	offset: number,
 	length = 0,
 ): ArrayBufferView {
-	const off = Math.max(0, Math.trunc(Number(offset) || 0));
-	const len = Math.max(0, Math.trunc(Number(length) || 0));
+	const off = toNonNegativeInt(offset);
+	const len = toNonNegativeInt(length);
 	if (data instanceof DataView) {
 		const start = Math.min(off, data.byteLength);
 		const size =
@@ -3159,8 +3164,8 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	}
 
 	constructor(width = 0, height = 0) {
-		const w = Math.max(0, Math.trunc(Number(width) || 0));
-		const h = Math.max(0, Math.trunc(Number(height) || 0));
+		const w = toNonNegativeInt(width);
+		const h = toNonNegativeInt(height);
 		super(w, h);
 		this._capturedPath2DCtor = resolveCapturedOffscreenPath2DCtor(new.target);
 		if (skipWorkerOffscreenNativeAlloc) {
@@ -3192,8 +3197,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		if (this._nativeOffscreen) {
 			try {
 				this._nativeOffscreen.width = Number(
-					virtualOffscreenWidthDesc?.get?.call(this) ??
-						Math.max(0, Math.trunc(Number(value) || 0)),
+					virtualOffscreenWidthDesc?.get?.call(this) ?? toNonNegativeInt(value),
 				);
 			} catch {
 				// Ignore if backing native OffscreenCanvas cannot be resized.
@@ -3217,7 +3221,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			try {
 				this._nativeOffscreen.height = Number(
 					virtualOffscreenHeightDesc?.get?.call(this) ??
-						Math.max(0, Math.trunc(Number(value) || 0)),
+						toNonNegativeInt(value),
 				);
 			} catch {
 				// Ignore if backing native OffscreenCanvas cannot be resized.
@@ -6498,13 +6502,19 @@ export function installWorkerGraphicsMediaApis(
 						if (el instanceof VirtualElement && el.localName === 'canvas') {
 							const wAttr = el.getAttribute('width');
 							const hAttr = el.getAttribute('height');
-							if (wAttr !== null && Number.isFinite(Number(wAttr))) {
-								const w = Math.max(0, Math.trunc(Number(wAttr)));
-								if (offscreen.width !== w) offscreen.width = w;
+							if (wAttr !== null) {
+								const rawW = Number(wAttr);
+								if (Number.isFinite(rawW)) {
+									const w = Math.max(0, Math.trunc(rawW));
+									if (offscreen.width !== w) offscreen.width = w;
+								}
 							}
-							if (hAttr !== null && Number.isFinite(Number(hAttr))) {
-								const h = Math.max(0, Math.trunc(Number(hAttr)));
-								if (offscreen.height !== h) offscreen.height = h;
+							if (hAttr !== null) {
+								const rawH = Number(hAttr);
+								if (Number.isFinite(rawH)) {
+									const h = Math.max(0, Math.trunc(rawH));
+									if (offscreen.height !== h) offscreen.height = h;
+								}
 							}
 						}
 						const pendingMap = curDoc
