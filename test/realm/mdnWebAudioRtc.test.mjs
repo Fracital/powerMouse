@@ -823,5 +823,13 @@ describe('VirtualMediaRecorder lifecycle', () => {
 			TypeError,
 		);
 		pc.close();
+
+		const ev = new mod.VirtualAudioRtcEvent('ping', null);
+		assert.equal(ev.bubbles, false);
+		const iceEv = new mod.VirtualRTCPeerConnectionIceEvent(
+			'icecandidate',
+			null,
+		);
+		assert.equal(iceEv.candidate, null);
 	});
 });

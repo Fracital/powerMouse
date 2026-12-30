@@ -789,7 +789,7 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		mod.virtualReportError(boom);
 	});
 
-	test('VirtualFile, VirtualRequest, and VirtualResponse.json accept null init dicts', () => {
+	test('VirtualFile, VirtualRequest, and VirtualResponse.json accept null init dicts', async () => {
 		const file = new mod.VirtualFile(['x'], 'a.txt', null);
 		assert.equal(file.name, 'a.txt');
 		assert.equal(
@@ -883,5 +883,12 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 			},
 		};
 		assert.equal(xhr.responseType, 'json');
+
+		const storage = new mod.VirtualStorageManager(null);
+		assert.equal(await storage.persisted(), false);
+		const mark = new mod.VirtualPerformanceMark('m', null);
+		assert.equal(mark.detail, null);
+		const perf = new mod.VirtualPerformance(null);
+		assert.ok(Number.isFinite(perf.timeOrigin));
 	});
 });

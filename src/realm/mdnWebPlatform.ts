@@ -2812,11 +2812,12 @@ export class VirtualStorageManager {
 	#persisted: boolean;
 	readonly #allowPersist: boolean;
 
-	constructor(options: VirtualStorageManagerOptions = {}) {
-		this.#quota = options.quota ?? 50 * 1024 * 1024;
-		this.#usage = options.usage ?? 0;
-		this.#persisted = Boolean(options.persisted);
-		this.#allowPersist = options.allowPersist ?? false;
+	constructor(options: VirtualStorageManagerOptions | null = {}) {
+		const opts = options ?? {};
+		this.#quota = opts.quota ?? 50 * 1024 * 1024;
+		this.#usage = opts.usage ?? 0;
+		this.#persisted = Boolean(opts.persisted);
+		this.#allowPersist = Boolean(opts.allowPersist);
 	}
 
 	async estimate(): Promise<VirtualStorageEstimate> {
@@ -3417,15 +3418,15 @@ export class VirtualPerformanceMark extends VirtualPerformanceEntry {
 
 	constructor(
 		markName: string,
-		markOptions: VirtualPerformanceMarkOptions = {},
+		markOptions: VirtualPerformanceMarkOptions | null = {},
 	) {
-		const startTime =
-			markOptions.startTime !== undefined ? Number(markOptions.startTime) : 0;
+		const opts = markOptions ?? {};
+		const rawStart = opts.startTime;
+		const startTime = rawStart !== undefined ? Number(rawStart) : 0;
 		super(String(markName), 'mark', startTime, 0);
+		const rawDetail = opts.detail;
 		this.detail =
-			markOptions.detail !== undefined
-				? virtualStructuredClone(markOptions.detail)
-				: null;
+			rawDetail !== undefined ? virtualStructuredClone(rawDetail) : null;
 	}
 
 	override toJSON(): Record<string, unknown> {
@@ -3475,10 +3476,11 @@ export class VirtualPerformance {
 	readonly #baseTick: number;
 	#entries: VirtualPerformanceEntry[] = [];
 
-	constructor(options: VirtualPerformanceOptions = {}) {
-		this.timeOrigin = options.timeOrigin ?? Date.now();
-		if (options.now) {
-			this.#clock = options.now;
+	constructor(options: VirtualPerformanceOptions | null = {}) {
+		const opts = options ?? {};
+		this.timeOrigin = opts.timeOrigin ?? Date.now();
+		if (opts.now) {
+			this.#clock = opts.now;
 			this.#baseTick = 0;
 		} else {
 			const hostPerfNow =

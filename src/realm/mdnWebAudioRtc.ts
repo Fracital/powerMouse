@@ -44,10 +44,11 @@ export class VirtualAudioRtcEvent {
 	currentTarget: unknown = null;
 	defaultPrevented = false;
 
-	constructor(type: string, init: VirtualAudioRtcEventInit = {}) {
+	constructor(type: string, init: VirtualAudioRtcEventInit | null = {}) {
+		const opts = init ?? {};
 		this.type = String(type);
-		this.bubbles = Boolean(init.bubbles);
-		this.cancelable = Boolean(init.cancelable);
+		this.bubbles = Boolean(opts.bubbles);
+		this.cancelable = Boolean(opts.cancelable);
 		this.timeStamp = Date.now();
 	}
 
@@ -3771,10 +3772,11 @@ export class VirtualRTCPeerConnectionIceEvent extends VirtualAudioRtcEvent {
 
 	constructor(
 		type: string,
-		init: { candidate?: VirtualRTCIceCandidate | null } = {},
+		init: { candidate?: VirtualRTCIceCandidate | null } | null = {},
 	) {
 		super(type);
-		this.candidate = init.candidate ?? null;
+		const opts = init ?? {};
+		this.candidate = opts.candidate ?? null;
 	}
 }
 
