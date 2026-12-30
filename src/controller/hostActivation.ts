@@ -1,16 +1,18 @@
 /** what the host's input walks the frames for at most, in a burst of input */
 const WALK_GAP = 100;
 
-const IGNORED_KEYS = new Set([
-	'Escape',
-	'Shift',
-	'Control',
-	'Alt',
-	'Meta',
-	'AltGraph',
-	'CapsLock',
-	'Fn',
-]);
+function isIgnoredKey(key: string): boolean {
+	return (
+		key === 'Escape' ||
+		key === 'Shift' ||
+		key === 'Control' ||
+		key === 'Alt' ||
+		key === 'Meta' ||
+		key === 'AltGraph' ||
+		key === 'CapsLock' ||
+		key === 'Fn'
+	);
+}
 
 const INPUT_EVENTS = [
 	'keydown',
@@ -42,7 +44,7 @@ export function watchHostInput(name: string, also?: (now: number) => void) {
 		if (!event.isTrusted) return;
 		const type = event.type;
 		// the keys and pointers that activate (as the inject's Navigate module)
-		if (type === 'keydown' && IGNORED_KEYS.has((event as KeyboardEvent).key))
+		if (type === 'keydown' && isIgnoredKey((event as KeyboardEvent).key))
 			return;
 		if (
 			(type === 'pointerdown' &&

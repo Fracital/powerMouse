@@ -258,13 +258,15 @@ export interface RemoteRequestEvent extends RequestInfo {
 const OPENED_TTL_MS = 10000;
 const ignore = () => {};
 const EMPTY_TRANSFER: Transferable[] = [];
-const NAV_DESTINATIONS = new Set([
-	'document',
-	'iframe',
-	'frame',
-	'embed',
-	'object',
-]);
+function isNavDestination(destination: string): boolean {
+	return (
+		destination === 'document' ||
+		destination === 'iframe' ||
+		destination === 'frame' ||
+		destination === 'embed' ||
+		destination === 'object'
+	);
+}
 
 /** the error `wait()` rejects with when the controller frame refused this page (FRAME_REFUSED) */
 function refusalError(refusal: FrameRefusal, proxyOrigin: string): Error {
@@ -611,7 +613,7 @@ export class RemoteController extends EventTarget {
 					if (!frame && info.client && !this.#clients.silent(info.client)) {
 						const deadline =
 							performance.now() +
-							(NAV_DESTINATIONS.has(info.destination) ? 3000 : 1500);
+							(isNavDestination(info.destination) ? 3000 : 1500);
 						while (!frame && !this.#closed && performance.now() < deadline) {
 							await new Promise((resolve) => setTimeout(resolve, 50));
 							frame = known();

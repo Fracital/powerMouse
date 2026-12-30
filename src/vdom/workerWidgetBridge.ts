@@ -256,23 +256,32 @@ export function preserveUrlFragment(
 	return `${base}${fragment}`;
 }
 
-const DIMENSION_ATTR_UNITS = new Set([
-	'px',
-	'%',
-	'em',
-	'rem',
-	'vw',
-	'vh',
-	'vmin',
-	'vmax',
-	'ch',
-	'ex',
-	'cm',
-	'mm',
-	'in',
-	'pt',
-	'pc',
-]);
+function isDimensionAttrUnit(unit: string): boolean {
+	switch (unit.length) {
+		case 1:
+			return unit === '%';
+		case 2:
+			return (
+				unit === 'px' ||
+				unit === 'em' ||
+				unit === 'vw' ||
+				unit === 'vh' ||
+				unit === 'ch' ||
+				unit === 'ex' ||
+				unit === 'cm' ||
+				unit === 'mm' ||
+				unit === 'in' ||
+				unit === 'pt' ||
+				unit === 'pc'
+			);
+		case 3:
+			return unit === 'rem';
+		case 4:
+			return unit === 'vmin' || unit === 'vmax';
+		default:
+			return false;
+	}
+}
 
 /**
  * Normalizes an HTML `width` or `height` presentation attribute (e.g. `"304"`,
@@ -301,9 +310,7 @@ export function normalizeDimensionAttr(raw: string): string | null {
 		if (i === fracStart) return null;
 		if (i === len) return `${trimmed}px`;
 	}
-	return DIMENSION_ATTR_UNITS.has(trimmed.slice(i).toLowerCase())
-		? trimmed
-		: null;
+	return isDimensionAttrUnit(trimmed.slice(i).toLowerCase()) ? trimmed : null;
 }
 
 const IFRAME_COPIED_ATTRS = new Set([
