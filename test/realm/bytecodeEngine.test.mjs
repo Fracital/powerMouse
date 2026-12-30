@@ -523,4 +523,46 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			'1:1:12',
 		);
 	});
+
+	it('bails on for-let/const with closures and unshadowed arguments inside functions', () => {
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var fns = []; for (let i = 0; i < 3; i++) { fns.push(function(){ return i; }); } return fns[0](); })();',
+				'for_let_closure.js',
+			),
+			null,
+		);
+		// Closure-free for(let ...) stays on the bytecode VM fast path.
+		const fastForLet = compileToBytecode(
+			'(function(){ var s = 0; for (let i = 0; i < 4; i++) { s += i; } return s; })();',
+			'for_let_fast.js',
+		);
+		assert.ok(fastForLet !== null);
+		assert.equal(new BytecodeEngine(fastForLet, { jit: false }).execute({}), 6);
+
+		assert.equal(
+			compileToBytecode(
+				'(function(a, b){ return arguments.length + ":" + arguments[0]; })(10, 20, 30);',
+				'args_len.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ return arguments.length; })(99);',
+				'args_no_params.js',
+			),
+			null,
+		);
+		// Shadowed parameter named arguments still compiles and runs cleanly.
+		const shadowedArgs = compileToBytecode(
+			'(function(arguments){ return arguments + 1; })(41);',
+			'args_shadowed.js',
+		);
+		assert.ok(shadowedArgs !== null);
+		assert.equal(
+			new BytecodeEngine(shadowedArgs, { jit: false }).execute({}),
+			42,
+		);
+	});
 });

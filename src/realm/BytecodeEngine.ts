@@ -2788,6 +2788,21 @@ class FnCompiler {
 				return;
 			}
 			case 'For': {
+				// ECMA-262 14.7.4.2: per-iteration lexical bindings for for(let/const ...)
+				// with closures inside the loop require a fresh environment per iteration;
+				// bail to native evaluation while keeping closure-free loops on the VM.
+				if (
+					stmt.init &&
+					'kind' in stmt.init &&
+					(stmt.init.kind === 'let' || stmt.init.kind === 'const') &&
+					(stmtContainsFunction(stmt.body) ||
+						(stmt.test !== null && exprContainsFunction(stmt.test)) ||
+						(stmt.update !== null && exprContainsFunction(stmt.update)))
+				) {
+					throw new SyntaxError(
+						'for-let/const with closure uses native backend',
+					);
+				}
 				if (stmt.init) {
 					if (
 						'decls' in stmt.init ||
@@ -2993,6 +3008,11 @@ class FnCompiler {
 					this.emit(OP.LOAD_UPVALUE, expr.line, expr.col);
 					this.emitU16(uIdx);
 					return;
+				}
+				if (!this.isTopLevel && expr.name === 'arguments') {
+					// BytecodeEngine frames do not materialize an arguments object; bail to
+					// native evaluation whenever a function reads an unshadowed arguments.
+					throw new SyntaxError('arguments uses native backend');
 				}
 				const gIdx = this.addGlobal(expr.name);
 				this.emit(OP.LOAD_GLOBAL, expr.line, expr.col);
@@ -3250,6 +3270,85 @@ class FnCompiler {
 				);
 				return;
 		}
+	}
+}
+
+function exprContainsFunction(e: Expr): boolean {
+	switch (e.type) {
+		case 'Function':
+			return true;
+		case 'Unary':
+		case 'Update':
+			return exprContainsFunction(e.arg);
+		case 'Binary':
+		case 'Logical':
+		case 'Assign':
+			return exprContainsFunction(e.left) || exprContainsFunction(e.right);
+		case 'Cond':
+			return (
+				exprContainsFunction(e.test) ||
+				exprContainsFunction(e.cons) ||
+				exprContainsFunction(e.alt)
+			);
+		case 'Member':
+			return exprContainsFunction(e.obj) || exprContainsFunction(e.prop);
+		case 'Call':
+			return (
+				exprContainsFunction(e.callee) || e.args.some(exprContainsFunction)
+			);
+		case 'Array':
+			return e.elements.some(exprContainsFunction);
+		case 'Object':
+			return e.props.some((p) => exprContainsFunction(p.value));
+		default:
+			return false;
+	}
+}
+
+function stmtContainsFunction(s: Stmt): boolean {
+	switch (s.type) {
+		case 'FuncDecl':
+			return true;
+		case 'ExprStmt':
+			return exprContainsFunction(s.expr);
+		case 'VarDecl':
+			return s.decls.some(
+				(d) => d.init !== null && exprContainsFunction(d.init),
+			);
+		case 'Block':
+			return s.body.some(stmtContainsFunction);
+		case 'If':
+			return (
+				exprContainsFunction(s.test) ||
+				stmtContainsFunction(s.cons) ||
+				(s.alt !== null && stmtContainsFunction(s.alt))
+			);
+		case 'While':
+			return exprContainsFunction(s.test) || stmtContainsFunction(s.body);
+		case 'For':
+			return (
+				(s.init !== null &&
+					('decls' in s.init ||
+					s.init.type === 'Empty' ||
+					s.init.type === 'Block'
+						? stmtContainsFunction(s.init as Stmt)
+						: exprContainsFunction(s.init as Expr))) ||
+				(s.test !== null && exprContainsFunction(s.test)) ||
+				(s.update !== null && exprContainsFunction(s.update)) ||
+				stmtContainsFunction(s.body)
+			);
+		case 'Return':
+			return s.arg !== null && exprContainsFunction(s.arg);
+		case 'Throw':
+			return exprContainsFunction(s.arg);
+		case 'Try':
+			return (
+				s.block.some(stmtContainsFunction) ||
+				(s.handlerBody !== null && s.handlerBody.some(stmtContainsFunction)) ||
+				(s.finalizer !== null && s.finalizer.some(stmtContainsFunction))
+			);
+		default:
+			return false;
 	}
 }
 
