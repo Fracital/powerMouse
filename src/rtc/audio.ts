@@ -94,8 +94,9 @@ const G722_FRAME = 320;
  * the sound's power is, in dB, 0 the loudest and 127 silence.
  */
 export function levelOf(squares: number, count: number): number {
-	if (!count || squares <= 0) return 127;
+	if (!(count > 0) || !(squares > 0)) return 127;
 	const level = Math.round(-10 * Math.log10(squares / count));
+	if (Number.isNaN(level)) return 127;
 	return level < 0 ? 0 : level > 127 ? 127 : level;
 }
 
