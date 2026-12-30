@@ -14711,7 +14711,12 @@ export function installWorkerDomGlobals(
 			lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
 		}
 		if (!lowerVal) return false;
-		const enumSet = ENUM_CSS_VALUES[unprefixed];
+		const enumSet = Object.prototype.hasOwnProperty.call(
+			ENUM_CSS_VALUES,
+			unprefixed,
+		)
+			? ENUM_CSS_VALUES[unprefixed]
+			: undefined;
 		if (enumSet && !isCssWideKeyword(lowerVal) && !lowerVal.includes('var(')) {
 			return enumSet.has(lowerVal);
 		}

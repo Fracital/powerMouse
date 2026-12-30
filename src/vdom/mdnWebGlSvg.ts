@@ -1034,7 +1034,9 @@ function parseGlslDeclarations(
 		/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 	let uMatch: RegExpExecArray | null;
 	while ((uMatch = uniformRe.exec(cleaned)) !== null) {
-		const type = GLSL_TYPE_MAP[uMatch[1]];
+		const type = Object.prototype.hasOwnProperty.call(GLSL_TYPE_MAP, uMatch[1])
+			? GLSL_TYPE_MAP[uMatch[1]]
+			: undefined;
 		if (type !== undefined) {
 			const size = uMatch[3] ? Math.max(1, Number.parseInt(uMatch[3], 10)) : 1;
 			uniforms.push({
@@ -1051,7 +1053,12 @@ function parseGlslDeclarations(
 			/(?:layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s*)?\b(?:attribute|in)\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 		let aMatch: RegExpExecArray | null;
 		while ((aMatch = attribRe.exec(cleaned)) !== null) {
-			const type = GLSL_TYPE_MAP[aMatch[2]];
+			const type = Object.prototype.hasOwnProperty.call(
+				GLSL_TYPE_MAP,
+				aMatch[2],
+			)
+				? GLSL_TYPE_MAP[aMatch[2]]
+				: undefined;
 			if (type !== undefined) {
 				const size = aMatch[4]
 					? Math.max(1, Number.parseInt(aMatch[4], 10))
