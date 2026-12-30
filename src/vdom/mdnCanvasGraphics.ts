@@ -4070,7 +4070,15 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	strokeRect(x: number, y: number, w: number, h: number): void {
-		if (w === 0 && h === 0) return;
+		if (
+			(w === 0 && h === 0) ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h)
+		) {
+			return;
+		}
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
 		this.stroke(p);
