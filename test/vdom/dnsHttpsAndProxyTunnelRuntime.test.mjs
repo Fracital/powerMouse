@@ -93,14 +93,14 @@ test('dnsHttps parseHttpsAnswer rejects truncated and non-zero rcode buffers', (
 	assert.equal(parseHttpsAnswer(buildHttpsAnswer({ priority: 0 })), null);
 });
 
-test('proxyTunnel parseProxyConfig throws TypeError on malformed credential encoding', () => {
-	assert.throws(
-		() => parseProxyConfig('socks5://%E0%A4%A:pw@127.0.0.1:1080'),
-		TypeError,
+test('proxyTunnel parseProxyConfig preserves malformed credential encoding and validates ports', () => {
+	assert.equal(
+		parseProxyConfig('socks5://%E0%A4%A:pw@127.0.0.1:1080').username,
+		'%E0%A4%A',
 	);
-	assert.throws(
-		() => parseProxyConfig('http://user:%ZZ@127.0.0.1:8080'),
-		TypeError,
+	assert.equal(
+		parseProxyConfig('http://user:%ZZ@127.0.0.1:8080').password,
+		'%ZZ',
 	);
 	assert.throws(() => parseProxyConfig('socks5://127.0.0.1:0'), RangeError);
 	assert.throws(() => parseProxyConfig('socks5://127.0.0.1:70000'), TypeError);

@@ -195,7 +195,9 @@ export class FetchEvents {
 		for (const [name, bus] of this.#buses) {
 			if (name.endsWith(suffix)) {
 				bus.onmessage = null;
-				bus.close();
+				try {
+					bus.close();
+				} catch {}
 				this.#buses.delete(name);
 			}
 		}

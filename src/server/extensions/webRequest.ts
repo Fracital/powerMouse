@@ -178,7 +178,9 @@ export class WebRequests {
 		for (const [name, bus] of this.#buses) {
 			if (!name.endsWith(busSuffix)) continue;
 			bus.onmessage = null;
-			bus.close();
+			try {
+				bus.close();
+			} catch {}
 			this.#buses.delete(name);
 		}
 		if (changed) this.#changed();
