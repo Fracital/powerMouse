@@ -357,17 +357,28 @@ export function worldScript(source: string): string {
 	return applyEdits(source, edits);
 }
 
-const ESC_SQ_RE = /\\'/g;
-const ESC_DQ_RE = /"/g;
+function escapeSingleQuotedInner(inner: string): string {
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < inner.length; i++) {
+		const code = inner.charCodeAt(i);
+		if (code === 34) {
+			out += `${inner.slice(from, i)}\\"`;
+			from = i + 1;
+		} else if (code === 92 && inner.charCodeAt(i + 1) === 39) {
+			out += `${inner.slice(from, i)}'`;
+			from = i + 2;
+			i++;
+		}
+	}
+	return from === 0 ? inner : out + inner.slice(from);
+}
 
 /** what a string token says */
 function stringValue(token: Token): string {
 	try {
 		if (token.text[0] !== "'") return JSON.parse(token.text);
-		const inner = token.text.slice(1, -1);
-		const s1 = inner.includes("\\'") ? inner.replace(ESC_SQ_RE, "'") : inner;
-		const s2 = s1.includes('"') ? s1.replace(ESC_DQ_RE, '\\"') : s1;
-		return JSON.parse(`"${s2}"`);
+		return JSON.parse(`"${escapeSingleQuotedInner(token.text.slice(1, -1))}"`);
 	} catch (error) {
 		return token.text.slice(1, -1);
 	}
