@@ -541,7 +541,8 @@ function start(
 	const ask = () => {
 		if (asking || (!classes.length && !ids.length)) return;
 		// about:srcdoc and blob: documents have no proxy-origin URL to ask
-		if (!/^https?:$/.test(global.location.protocol)) return;
+		const protocol = global.location.protocol;
+		if (protocol !== 'http:' && protocol !== 'https:') return;
 		asking = true;
 		const body = JSON.stringify({ classes, ids, exceptions: page.exceptions });
 		classes = [];

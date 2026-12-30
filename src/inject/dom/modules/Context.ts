@@ -508,10 +508,19 @@ export default class ContextModule extends Module<DocumentClient> {
 				access ? 1 : 0,
 			);
 		};
-		const indexOf = (prop: string | symbol): number | undefined =>
-			indexed && typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop)
-				? Number(prop)
-				: undefined;
+		const indexOf = (prop: string | symbol): number | undefined => {
+			if (!indexed || typeof prop !== 'string') return undefined;
+			const len = prop.length;
+			if (len === 0) return undefined;
+			const c0 = prop.charCodeAt(0);
+			if (c0 < 48 || c0 > 57) return undefined;
+			if (c0 === 48) return len === 1 ? 0 : undefined;
+			for (let i = 1; i < len; i++) {
+				const c = prop.charCodeAt(i);
+				if (c < 48 || c > 57) return undefined;
+			}
+			return Number(prop);
+		};
 		const child = (prop: string | symbol): unknown => {
 			const index = indexOf(prop);
 			if (index !== undefined) return indexed!(index);
@@ -1206,7 +1215,7 @@ export default class ContextModule extends Module<DocumentClient> {
 		}
 		return (
 			target !== undefined &&
-			/^https?:$/.test(target.protocol) &&
+			(target.protocol === 'http:' || target.protocol === 'https:') &&
 			((opaque && this.client.originKey === null) ||
 				!sameOrigin(this.client.url.toString(), target.href))
 		);
