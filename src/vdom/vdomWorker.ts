@@ -7683,19 +7683,21 @@ export class VdomWorkerRuntime {
 						? input.href
 						: input.url;
 			const resolved = resolveUrlAgainst(rawUrl, this.url);
+			const rawHeaders = init?.headers;
 			const headers: Record<string, string> | undefined =
-				init?.headers && !(init.headers instanceof Headers)
-					? Array.isArray(init.headers)
-						? Object.fromEntries(init.headers)
-						: (init.headers as Record<string, string>)
-					: init?.headers instanceof Headers
-						? Object.fromEntries(init.headers.entries())
+				rawHeaders && !(rawHeaders instanceof Headers)
+					? Array.isArray(rawHeaders)
+						? Object.fromEntries(rawHeaders)
+						: (rawHeaders as Record<string, string>)
+					: rawHeaders instanceof Headers
+						? Object.fromEntries(rawHeaders.entries())
 						: undefined;
+			const rawBody = init?.body;
 			const bodyText = await this.loadResource(resolved, {
 				kind: 'fetch',
 				method: init?.method ?? 'GET',
 				headers,
-				body: typeof init?.body === 'string' ? init.body : undefined,
+				body: typeof rawBody === 'string' ? rawBody : undefined,
 			});
 			return new Response(bodyText, { status: 200 });
 		}) as typeof fetch;
