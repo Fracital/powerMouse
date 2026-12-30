@@ -890,5 +890,11 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		assert.equal(mark.detail, null);
 		const perf = new mod.VirtualPerformance(null);
 		assert.ok(Number.isFinite(perf.timeOrigin));
+
+		const BoundXHR = mod.createVirtualXMLHttpRequestClass(null);
+		assert.equal(new BoundXHR(null).readyState, 0);
+		assert.equal(new mod.VirtualNavigator(null).cookieEnabled, true);
+		assert.equal(new mod.VirtualScreen(null).width, 1920);
+		assert.doesNotThrow(() => new mod.VirtualConsole(null).log('ok'));
 	});
 });

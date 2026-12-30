@@ -2777,13 +2777,15 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 
 /** Creates a realm-scoped VirtualXMLHttpRequest constructor bound to a default transport. */
 export function createVirtualXMLHttpRequestClass(
-	defaultOptions: VirtualXMLHttpRequestOptions = {},
+	defaultOptions: VirtualXMLHttpRequestOptions | null = {},
 ): typeof VirtualXMLHttpRequest {
+	const defaults = defaultOptions ?? {};
 	return class BoundVirtualXMLHttpRequest extends VirtualXMLHttpRequest {
-		constructor(options: VirtualXMLHttpRequestOptions = {}) {
+		constructor(options: VirtualXMLHttpRequestOptions | null = {}) {
+			const opts = options ?? {};
 			super({
-				transport: options.transport ?? defaultOptions.transport,
-				baseURL: options.baseURL ?? defaultOptions.baseURL,
+				transport: opts.transport ?? defaults.transport,
+				baseURL: opts.baseURL ?? defaults.baseURL,
 			});
 		}
 	};
@@ -2911,28 +2913,29 @@ export class VirtualNavigator {
 	readonly #onSendBeacon:
 		((url: string, data?: VirtualBodyInit) => boolean) | null;
 
-	constructor(options: VirtualNavigatorOptions = {}) {
+	constructor(options: VirtualNavigatorOptions | null = {}) {
+		const opts = options ?? {};
 		this.userAgent =
-			options.userAgent ??
+			opts.userAgent ??
 			'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 		this.appVersion = this.userAgent.startsWith('Mozilla/')
 			? this.userAgent.slice('Mozilla/'.length)
 			: this.userAgent;
-		this.language = options.language ?? 'en-US';
+		this.language = opts.language ?? 'en-US';
 		this.languages = Object.freeze(
-			options.languages ? [...options.languages] : [this.language, 'en'],
+			opts.languages ? [...opts.languages] : [this.language, 'en'],
 		);
-		this.platform = options.platform ?? 'Linux x86_64';
-		this.hardwareConcurrency = options.hardwareConcurrency ?? 4;
-		this.onLine = options.onLine ?? true;
-		this.cookieEnabled = options.cookieEnabled ?? true;
-		this.maxTouchPoints = options.maxTouchPoints ?? 0;
-		this.vendor = options.vendor ?? 'Google Inc.';
-		this.webdriver = options.webdriver ?? false;
-		this.pdfViewerEnabled = options.pdfViewerEnabled ?? true;
-		this.clipboard = options.clipboard ?? new VirtualClipboard();
-		this.storage = options.storage ?? new VirtualStorageManager();
-		this.#onSendBeacon = options.onSendBeacon ?? null;
+		this.platform = opts.platform ?? 'Linux x86_64';
+		this.hardwareConcurrency = opts.hardwareConcurrency ?? 4;
+		this.onLine = opts.onLine ?? true;
+		this.cookieEnabled = opts.cookieEnabled ?? true;
+		this.maxTouchPoints = opts.maxTouchPoints ?? 0;
+		this.vendor = opts.vendor ?? 'Google Inc.';
+		this.webdriver = opts.webdriver ?? false;
+		this.pdfViewerEnabled = opts.pdfViewerEnabled ?? true;
+		this.clipboard = opts.clipboard ?? new VirtualClipboard();
+		this.storage = opts.storage ?? new VirtualStorageManager();
+		this.#onSendBeacon = opts.onSendBeacon ?? null;
 	}
 
 	sendBeacon(url: string | VirtualURL | URL, data?: VirtualBodyInit): boolean {
@@ -3044,21 +3047,22 @@ export class VirtualScreen {
 	readonly pixelDepth: number;
 	readonly orientation: VirtualScreenOrientation;
 
-	constructor(options: VirtualScreenOptions = {}) {
-		this.width = options.width ?? 1920;
-		this.height = options.height ?? 1080;
-		this.availWidth = options.availWidth ?? this.width;
-		this.availHeight = options.availHeight ?? Math.max(0, this.height - 40);
-		this.availLeft = options.availLeft ?? 0;
-		this.availTop = options.availTop ?? 0;
-		this.left = options.left ?? 0;
-		this.top = options.top ?? 0;
-		this.colorDepth = options.colorDepth ?? 24;
-		this.pixelDepth = options.pixelDepth ?? this.colorDepth;
+	constructor(options: VirtualScreenOptions | null = {}) {
+		const opts = options ?? {};
+		this.width = opts.width ?? 1920;
+		this.height = opts.height ?? 1080;
+		this.availWidth = opts.availWidth ?? this.width;
+		this.availHeight = opts.availHeight ?? Math.max(0, this.height - 40);
+		this.availLeft = opts.availLeft ?? 0;
+		this.availTop = opts.availTop ?? 0;
+		this.left = opts.left ?? 0;
+		this.top = opts.top ?? 0;
+		this.colorDepth = opts.colorDepth ?? 24;
+		this.pixelDepth = opts.pixelDepth ?? this.colorDepth;
 		this.orientation = new VirtualScreenOrientation(
-			options.orientationType ??
+			opts.orientationType ??
 				(this.width >= this.height ? 'landscape-primary' : 'portrait-primary'),
-			options.orientationAngle ?? 0,
+			opts.orientationAngle ?? 0,
 		);
 	}
 }
@@ -3231,9 +3235,10 @@ export class VirtualConsole {
 	readonly #counts = new Map<string, number>();
 	#groupDepth = 0;
 
-	constructor(options: VirtualConsoleOptions = {}) {
-		this.#onEntry = options.onEntry ?? null;
-		this.#now = options.now ?? (() => Date.now());
+	constructor(options: VirtualConsoleOptions | null = {}) {
+		const opts = options ?? {};
+		this.#onEntry = opts.onEntry ?? null;
+		this.#now = opts.now ?? (() => Date.now());
 	}
 
 	#emit(
