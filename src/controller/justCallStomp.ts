@@ -692,7 +692,10 @@ export class CalledFrame {
 	 * the entry shown again, as a reload does; `bypassCache` as Chrome's hard
 	 * reload (Frame.reload's)
 	 */
-	async reload({ bypassCache = false } = {}): Promise<boolean> {
+	async reload(
+		options: { bypassCache?: boolean } | null = {},
+	): Promise<boolean> {
+		const { bypassCache = false } = options ?? {};
 		const entry = this.entries[this.index];
 		if (!entry) return false;
 		await this.#load(entry.url, { type: 'reload', hard: bypassCache });
@@ -708,7 +711,11 @@ export class CalledFrame {
 	 * page's script; false when there is no entry there or the document
 	 * cancelled it
 	 */
-	step(delta: number, { user = true } = {}): Promise<boolean> {
+	step(
+		delta: number,
+		options: { user?: boolean } | null = {},
+	): Promise<boolean> {
+		const { user = true } = options ?? {};
 		if (!delta) return Promise.resolve(false);
 		const run = () => this.#step(delta, user);
 		const done = this.#queue.then(run, run);
@@ -1441,8 +1448,9 @@ const called = new WeakMap<Frame, CalledFrame>();
 export async function justCallStomp(
 	frame: Frame,
 	url?: string | URL,
-	options: JustCallStompOptions = {},
+	options: JustCallStompOptions | null = {},
 ): Promise<CalledFrame> {
+	const opts = options ?? {};
 	if (frame.controller.config.dialing !== true)
 		throw new Error(
 			'Stomp: justCallStomp() needs a controller made with `dialing: true`',
@@ -1456,7 +1464,7 @@ export async function justCallStomp(
 		);
 	let tab = called.get(frame);
 	if (!tab) {
-		const key = options.key ?? String(frame.controller.frames.indexOf(frame));
+		const key = opts.key ?? String(frame.controller.frames.indexOf(frame));
 		tab = new CalledFrame(frame, key);
 		called.set(frame, tab);
 		frame.called = tab;

@@ -6316,9 +6316,17 @@ export class StompController extends EventTarget {
 	 * one, Google by default), `options.endpoint` any other engine's. Needs
 	 * no service worker: it waits only for the transport.
 	 */
-	async suggest(text: string, options: SuggestOptions = {}): Promise<string[]> {
+	async suggest(
+		text: string,
+		options: SuggestOptions | null = {},
+	): Promise<string[]> {
 		await this.#transportUp;
-		return suggestThrough(this.transport, text, options, this.config.userAgent);
+		return suggestThrough(
+			this.transport,
+			text,
+			options ?? {},
+			this.config.userAgent,
+		);
 	}
 	/** the proxied URL a frame should navigate to in order to load `url` */
 	async route(url: string): Promise<string> {
@@ -10875,7 +10883,8 @@ export class Frame extends EventTarget {
 	 * cache and the memory cache, with `Cache-Control: no-cache` and
 	 * `Pragma: no-cache`; nothing kept is cleared.
 	 */
-	async reload({ bypassCache = false }: ReloadOptions = {}): Promise<boolean> {
+	async reload(options: ReloadOptions | null = {}): Promise<boolean> {
+		const { bypassCache = false } = options ?? {};
 		// (the host's reload, not the page's: the extensions' transition)
 		this.controller.tabReloading(this);
 		// (a called frame's: a call made again, which its worker is told is a
