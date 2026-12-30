@@ -105,12 +105,20 @@ const {
 	VirtualUIEvent,
 } = await import(pathToFileURL(eventsPath).href);
 
-const { VirtualWebGL2RenderingContext, VirtualWebGLRenderingContext } =
-	await import(pathToFileURL(webglPath).href);
+const {
+	VirtualSVGCircleElement,
+	VirtualSVGRectElement,
+	VirtualSVGTextElement,
+	VirtualWebGL2RenderingContext,
+	VirtualWebGLRenderingContext,
+} = await import(pathToFileURL(webglPath).href);
 
-const { VirtualHTMLCanvasElement, VirtualOffscreenCanvas } = await import(
-	pathToFileURL(canvasPath).href
-);
+const {
+	VirtualDOMPoint,
+	VirtualDOMPointReadOnly,
+	VirtualHTMLCanvasElement,
+	VirtualOffscreenCanvas,
+} = await import(pathToFileURL(canvasPath).href);
 
 const { VirtualDocument: HtmlDocument, createHtmlElementForTag } = await import(
 	pathToFileURL(htmlElementsPath).href
@@ -121,6 +129,8 @@ const {
 	VirtualAbortSignal,
 	VirtualDocument,
 	VirtualDOMParser,
+	VirtualDOMRect,
+	VirtualDOMRectReadOnly,
 	VirtualNodeFilter,
 	VirtualRange,
 	VirtualTreeWalker,
@@ -128,8 +138,11 @@ const {
 const {
 	VirtualCSSStyleDeclaration,
 	VirtualCSSStyleSheet,
+	VirtualFontFace,
+	VirtualIntersectionObserver,
 	VirtualMediaList,
 	VirtualMediaQueryList,
+	VirtualMediaQueryListEvent,
 	VirtualResizeObserver,
 } = await import(pathToFileURL(cssomPath).href);
 
@@ -746,5 +759,27 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(new VirtualMessageEvent('message', null).data, null);
 		assert.equal(new VirtualStorageEvent('storage', null).key, null);
 		assert.equal(new VirtualCSSStyleSheet(null).disabled, false);
+	});
+
+	test('W61/W65/W67 helpers coerce null init and point dicts', () => {
+		assert.equal(VirtualDOMRectReadOnly.fromRect(null).width, 0);
+		assert.equal(VirtualDOMRect.fromRect(null).height, 0);
+		assert.equal(VirtualDOMPointReadOnly.fromPoint(null).w, 1);
+		assert.equal(VirtualDOMPoint.fromPoint(null).x, 0);
+		assert.equal(new VirtualMediaQueryListEvent('change', null).media, '');
+		assert.equal(new VirtualFontFace('Inter', 'url(x)', null).weight, 'normal');
+		const io = new VirtualIntersectionObserver(() => {}, null);
+		assert.equal(io.root, null);
+		const doc = new VirtualDocument();
+		const ro = new VirtualResizeObserver(() => {});
+		ro.observe(doc.createElement('div'), null);
+		const circle = new VirtualSVGCircleElement(doc);
+		assert.equal(circle.isPointInFill(null), false);
+		assert.equal(circle.isPointInStroke(null), false);
+		const rect = new VirtualSVGRectElement(doc);
+		assert.equal(rect.isPointInFill(null), false);
+		assert.equal(rect.isPointInStroke(null), false);
+		const text = new VirtualSVGTextElement(doc);
+		assert.equal(text.getCharNumAtPosition(null), -1);
 	});
 });
