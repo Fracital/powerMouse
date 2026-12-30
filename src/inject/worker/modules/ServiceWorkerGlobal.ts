@@ -362,17 +362,18 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		const fetches = new WeakMap<Event, FetchState>();
 		class FetchEvent extends ExtendableEvent {
 			constructor(type: string, init: Record<string, unknown>) {
-				if (
-					typeof init !== 'object' ||
-					init === null ||
-					!(init.request instanceof global.Request)
-				)
+				if (typeof init !== 'object' || init === null)
+					throw new global.TypeError(
+						"Failed to construct 'FetchEvent': required member request is undefined.",
+					);
+				const request = init.request;
+				if (!(request instanceof global.Request))
 					throw new global.TypeError(
 						"Failed to construct 'FetchEvent': required member request is undefined.",
 					);
 				super(type, init);
 				const state: FetchState = {
-					request: init.request as Request,
+					request: request as Request,
 					clientId: String(init.clientId ?? ''),
 					resultingClientId: String(init.resultingClientId ?? ''),
 					replacesClientId: String(init.replacesClientId ?? ''),

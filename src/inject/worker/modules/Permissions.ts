@@ -93,7 +93,9 @@ export default class WorkerPermissionsModule extends Module<WorkerClient> {
 			if (answer) states = (answer as PermissionStates).states ?? {};
 		});
 		const siteState = (name: string): PermissionState =>
-			states[name] ?? 'prompt';
+			Object.prototype.hasOwnProperty.call(states, name)
+				? states[name]
+				: 'prompt';
 
 		// navigator.permissions.query() answers the site's state, as the
 		// document's does (its Permissions module): the browser's is the proxy
