@@ -2530,22 +2530,19 @@ export class VirtualGeolocationCoordinates {
 		this.latitude = Number(init.latitude);
 		this.longitude = Number(init.longitude);
 		this.accuracy = Number(init.accuracy);
+		const altitude = init.altitude;
+		const altitudeAccuracy = init.altitudeAccuracy;
+		const heading = init.heading;
+		const speed = init.speed;
 		this.altitude =
-			init.altitude !== undefined && init.altitude !== null
-				? Number(init.altitude)
-				: null;
+			altitude !== undefined && altitude !== null ? Number(altitude) : null;
 		this.altitudeAccuracy =
-			init.altitudeAccuracy !== undefined && init.altitudeAccuracy !== null
-				? Number(init.altitudeAccuracy)
+			altitudeAccuracy !== undefined && altitudeAccuracy !== null
+				? Number(altitudeAccuracy)
 				: null;
 		this.heading =
-			init.heading !== undefined && init.heading !== null
-				? Number(init.heading)
-				: null;
-		this.speed =
-			init.speed !== undefined && init.speed !== null
-				? Number(init.speed)
-				: null;
+			heading !== undefined && heading !== null ? Number(heading) : null;
+		this.speed = speed !== undefined && speed !== null ? Number(speed) : null;
 	}
 
 	toJSON(): {
@@ -2866,19 +2863,31 @@ export class VirtualNotification extends VirtualEventTarget {
 		}
 		const opts = options ?? {};
 		this.title = String(title);
-		this.dir = opts.dir === 'ltr' || opts.dir === 'rtl' ? opts.dir : 'auto';
-		this.lang = opts.lang !== undefined ? String(opts.lang) : '';
-		this.body = opts.body !== undefined ? String(opts.body) : '';
-		this.navigate = opts.navigate !== undefined ? String(opts.navigate) : '';
-		this.tag = opts.tag !== undefined ? String(opts.tag) : '';
-		this.image = opts.image !== undefined ? String(opts.image) : '';
-		this.icon = opts.icon !== undefined ? String(opts.icon) : '';
-		this.badge = opts.badge !== undefined ? String(opts.badge) : '';
-		this.silent =
-			opts.silent === undefined || opts.silent === null
-				? null
-				: Boolean(opts.silent);
+		const dir = opts.dir;
+		const lang = opts.lang;
+		const body = opts.body;
+		const navigate = opts.navigate;
+		const tag = opts.tag;
+		const image = opts.image;
+		const icon = opts.icon;
+		const badge = opts.badge;
+		const silent = opts.silent;
 		const rawVibrate = opts.vibrate;
+		const timestamp = opts.timestamp;
+		const renotify = opts.renotify;
+		const requireInteraction = opts.requireInteraction;
+		const data = opts.data;
+		const actions = opts.actions;
+		this.dir = dir === 'ltr' || dir === 'rtl' ? dir : 'auto';
+		this.lang = lang !== undefined ? String(lang) : '';
+		this.body = body !== undefined ? String(body) : '';
+		this.navigate = navigate !== undefined ? String(navigate) : '';
+		this.tag = tag !== undefined ? String(tag) : '';
+		this.image = image !== undefined ? String(image) : '';
+		this.icon = icon !== undefined ? String(icon) : '';
+		this.badge = badge !== undefined ? String(badge) : '';
+		this.silent =
+			silent === undefined || silent === null ? null : Boolean(silent);
 		if (rawVibrate !== undefined && this.silent === true) {
 			throw new TypeError(
 				"Failed to construct 'Notification': Silent notifications must not specify vibration patterns.",
@@ -2900,26 +2909,25 @@ export class VirtualNotification extends VirtualEventTarget {
 		} else {
 			this.vibrate = Object.freeze([]);
 		}
-		this.timestamp =
-			opts.timestamp !== undefined ? Number(opts.timestamp) : Date.now();
-		this.renotify = Boolean(opts.renotify);
+		this.timestamp = timestamp !== undefined ? Number(timestamp) : Date.now();
+		this.renotify = Boolean(renotify);
 		if (this.renotify && this.tag === '') {
 			throw new TypeError(
 				"Failed to construct 'Notification': Notifications which set the renotify flag must specify a non-empty tag.",
 			);
 		}
-		this.requireInteraction = Boolean(opts.requireInteraction);
-		this.data =
-			opts.data !== undefined ? virtualStructuredClone(opts.data) : null;
+		this.requireInteraction = Boolean(requireInteraction);
+		this.data = data !== undefined ? virtualStructuredClone(data) : null;
 		this.actions = Object.freeze(
-			Array.isArray(opts.actions)
-				? opts.actions.slice(0, VirtualNotification.maxActions).map((a) =>
-						Object.freeze({
+			Array.isArray(actions)
+				? actions.slice(0, VirtualNotification.maxActions).map((a) => {
+						const actionIcon = a.icon;
+						return Object.freeze({
 							action: String(a.action),
 							title: String(a.title),
-							...(a.icon !== undefined ? { icon: String(a.icon) } : {}),
-						}),
-					)
+							...(actionIcon !== undefined ? { icon: String(actionIcon) } : {}),
+						});
+					})
 				: [],
 		);
 
