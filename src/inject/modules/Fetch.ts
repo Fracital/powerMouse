@@ -397,6 +397,8 @@ export function adoptTypeMark(response: Response): boolean {
  * The hosts whose Set-Cookie headers changed the jar on the way to
  * `response` (JAR_MARKER), none for any other response
  */
+const JAR_LEAD = `${JAR_MARKER};desc="`;
+
 export function jarChanges(response: Response): string[] {
 	try {
 		const headers = Reflect.apply(nativeResponseHeaders, response, EMPTY);
@@ -405,11 +407,25 @@ export function jarChanges(response: Response): string[] {
 			headers,
 			SERVER_TIMING_ARG,
 		) as string | null;
-		const lead = `${JAR_MARKER};desc="`;
-		const at = timing === null ? -1 : timing.lastIndexOf(lead);
+		if (timing === null) return [];
+		const at = timing.lastIndexOf(JAR_LEAD);
 		if (at === -1) return [];
-		const from = at + lead.length;
-		return timing!.slice(from, timing!.indexOf('"', from)).split(' ');
+		const from = at + JAR_LEAD.length;
+		const end = timing.indexOf('"', from);
+		if (end === -1) return timing.slice(from, -1).split(' ');
+		if (end === from) return [''];
+		const out: string[] = [];
+		let pos = from;
+		for (;;) {
+			const sp = timing.indexOf(' ', pos);
+			if (sp === -1 || sp >= end) {
+				out.push(timing.slice(pos, end));
+				break;
+			}
+			out.push(timing.slice(pos, sp));
+			pos = sp + 1;
+		}
+		return out;
 	} catch (error) {
 		// not a Response (a worker's synchronous XMLHttpRequest makes its own)
 		return [];
