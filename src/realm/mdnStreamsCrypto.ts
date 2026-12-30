@@ -94,7 +94,20 @@ function clonePlainData<T>(value: T, seen = new WeakMap<object, unknown>()): T {
 	const out: Record<string, unknown> = {};
 	seen.set(value as object, out);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
-		out[key] = clonePlainData((value as Record<string, unknown>)[key], seen);
+		const cloned = clonePlainData(
+			(value as Record<string, unknown>)[key],
+			seen,
+		);
+		if (key === '__proto__') {
+			Object.defineProperty(out, key, {
+				value: cloned,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		} else {
+			out[key] = cloned;
+		}
 	}
 	return out as T;
 }
@@ -1356,14 +1369,25 @@ function sanitizeAlgorithmForHost(algorithm: unknown): unknown {
 	const copy: Record<string, unknown> = {};
 	for (const key of Object.keys(algorithm as Record<string, unknown>)) {
 		const val = (algorithm as Record<string, unknown>)[key];
+		let nextVal: unknown;
 		if (val instanceof VirtualCryptoKey) {
-			copy[key] = unwrapHostCryptoKey(val);
+			nextVal = unwrapHostCryptoKey(val);
 		} else if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) {
-			copy[key] = cloneToFreshArrayBuffer(val);
+			nextVal = cloneToFreshArrayBuffer(val);
 		} else if (val && typeof val === 'object') {
-			copy[key] = sanitizeAlgorithmForHost(val);
+			nextVal = sanitizeAlgorithmForHost(val);
 		} else {
-			copy[key] = val;
+			nextVal = val;
+		}
+		if (key === '__proto__') {
+			Object.defineProperty(copy, key, {
+				value: nextVal,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		} else {
+			copy[key] = nextVal;
 		}
 	}
 	return copy;
