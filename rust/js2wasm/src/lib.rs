@@ -877,4 +877,46 @@ bitOps(7);
 		assert!(out.functions.iter().any(|f| f.name == "fib"));
 		assert!(out.functions.iter().any(|f| f.name == "bitOps"));
 	}
+
+	#[test]
+	fn generated_240_programs_compile_valid_wasm() {
+		let mut state: u32 = 0x51a7_c0de;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let ops = ["+", "-", "*", "|", "&", "^"];
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 17) + 1;
+			let c = (next() % 13) + 1;
+			let op = ops[(next() as usize) % ops.len()];
+			let programs = [
+				format!("function f(x) {{ let s = {a}; for (let i = 0; i < {b}; i++) s = (s {op} i) + x; return s; }} f({c});"),
+				format!("function f(x) {{ switch (x % 4) {{ case 0: return {a}; case 1: return x {op} {b}; case 2: return -0 === 0 ? {c} : 0; default: return (0/0) === (0/0) ? -1 : {a}; }} }} f({i});"),
+				format!("function make(k) {{ return function(y) {{ return (y {op} k) + {a}; }}; }} let g = make({b}); g({c});"),
+				format!("function rec(n) {{ return n <= 0 ? {a} : rec(n - 1) + ({b} | 0); }} rec({});", (i % 5) + 1),
+				format!("function f(x) {{ let r = 0; try {{ if (x > {a}) throw x; r = x {op} {b}; }} catch (e) {{ r = {c}; }} finally {{ r += 1; }} return r; }} f({i});"),
+				format!("function f(x) {{ let w = x; let acc = 0; while (w > 0) {{ acc += (w & 3) + {a}; w = w >> 1; }} return acc {op} {b}; }} f({c});"),
+				format!("function f(x) {{ return (x << 1) ^ ((x >>> 0) + {a}) | ({b} & {c}); }} f({i});"),
+				format!("function f(x) {{ let t = x > {a} ? (x {op} {b}) : ({c} - x); return t && {a} ? t : -0; }} f({i});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("gen_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 240);
+	}
 }
