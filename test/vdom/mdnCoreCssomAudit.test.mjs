@@ -569,4 +569,29 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, NaN, 4);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGL compressedTexImage2D and texStorage3D reject non-finite dimensions', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGL2RenderingContext(canvas);
+		const tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+
+		gl.compressedTexImage2D(
+			gl.TEXTURE_2D,
+			0,
+			0x83f0,
+			Infinity,
+			4,
+			0,
+			new Uint8Array(8),
+		);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		const tex3d = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_3D, tex3d);
+		gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA8, 4, 4, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.texStorage3D(gl.TEXTURE_3D, Infinity, gl.RGBA8, 4, 4, 4);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });

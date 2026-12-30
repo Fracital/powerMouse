@@ -2969,6 +2969,15 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		tex._levels.set(level, {
 			width,
 			height,
@@ -4870,7 +4879,16 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		height: number,
 		depth: number,
 	): void {
-		if (levels <= 0 || width <= 0 || height <= 0 || depth <= 0) {
+		if (
+			!Number.isFinite(levels) ||
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			!Number.isFinite(depth) ||
+			levels <= 0 ||
+			width <= 0 ||
+			height <= 0 ||
+			depth <= 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -4988,6 +5006,15 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
+			return;
+		}
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
 		tex._levels.set(level, {
