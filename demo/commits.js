@@ -120,10 +120,17 @@ export function createCommits({
 		remaining: null,
 		reset: 0,
 		commits: [],
-		avatars: {},
+		avatars: Object.create(null),
 	};
 	try {
-		github = { ...github, ...JSON.parse(readFileSync(stateFile, 'utf8')) };
+		const loaded = JSON.parse(readFileSync(stateFile, 'utf8'));
+		if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+			const loadedAvatars =
+				loaded.avatars && typeof loaded.avatars === 'object'
+					? Object.assign(Object.create(null), loaded.avatars)
+					: Object.create(null);
+			github = { ...github, ...loaded, avatars: loadedAvatars };
+		}
 	} catch {
 		// nothing kept yet
 	}
@@ -397,9 +404,10 @@ export function createCommits({
 			const now = Date.now();
 			github.checkedAt = now;
 			const remaining = response.headers.get('x-ratelimit-remaining');
+			const rawRemaining = remaining === null ? NaN : Number(remaining);
 			const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
-			github.remaining = remaining === null ? null : Number(remaining);
-			github.reset = reset || 0;
+			github.remaining = Number.isFinite(rawRemaining) ? rawRemaining : null;
+			github.reset = Number.isFinite(reset) && reset > 0 ? reset : 0;
 			const after = Number(response.headers.get('retry-after')) * 1000;
 			if (response.status === 304) {
 				github.error = null;
