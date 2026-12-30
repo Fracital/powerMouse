@@ -982,7 +982,11 @@ export function serveCarriers(scope: SharedWorkerGlobalScope): void {
 			}
 		}
 		if (!client.left) leave(client, pool);
-		rpc.abort('the page is gone');
+		try {
+			rpc.abort('the page is gone');
+		} catch {
+			// rpc already aborted
+		}
 		try {
 			client.watch?.close();
 		} catch {
@@ -1012,7 +1016,11 @@ export function serveCarriers(scope: SharedWorkerGlobalScope): void {
 			}
 			if (silent >= FORGET_MS) {
 				clients.delete(rpc);
-				rpc.abort('the page is gone');
+				try {
+					rpc.abort('the page is gone');
+				} catch {
+					// rpc already aborted
+				}
 				try {
 					client.watch?.close();
 				} catch {
