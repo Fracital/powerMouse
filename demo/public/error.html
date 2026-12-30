@@ -83,7 +83,9 @@
 			};
 			// the heading and the tab's title (the host hears the title)
 			document.title = document.getElementById('title').textContent =
-				titles[info.kind] || 'Page unavailable';
+				Object.hasOwn(titles, info.kind)
+					? titles[info.kind]
+					: 'Page unavailable';
 			document.getElementById('url').textContent = info.url || location.href;
 			document.getElementById('detail').textContent = info.error
 				? `${info.kind || 'error'}${info.status ? ` (${info.status})` : ''}: ${info.error}`
