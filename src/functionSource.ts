@@ -409,11 +409,42 @@ const MARK = /\/\*([0-9a-z]+)\.([0-9a-z]+)\.([0-9a-z]+)\*\//y;
  * table let go, nothing pinning it): its own source without the marks of
  * its script, the page's own where the rewriter changed nothing in it
  */
-const unmarked = (native: string, key: string) =>
-	native.replaceAll(
-		new RegExp(`/\\*${key}\\.[0-9a-z]+\\.[0-9a-z]+\\*/`, 'g'),
-		'',
-	);
+function isBase36Code(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+}
+
+const unmarked = (native: string, key: string): string => {
+	const prefix = `/*${key}.`;
+	let pos = native.indexOf(prefix);
+	if (pos === -1) return native;
+	const plen = prefix.length;
+	const len = native.length;
+	let out = '';
+	let last = 0;
+	while (pos !== -1) {
+		let i = pos + plen;
+		const s1 = i;
+		while (i < len && isBase36Code(native.charCodeAt(i))) i++;
+		if (i > s1 && i < len && native.charCodeAt(i) === 46) {
+			i++;
+			const s2 = i;
+			while (i < len && isBase36Code(native.charCodeAt(i))) i++;
+			if (
+				i > s2 &&
+				i + 1 < len &&
+				native.charCodeAt(i) === 42 &&
+				native.charCodeAt(i + 1) === 47
+			) {
+				out += native.slice(last, pos);
+				last = i + 2;
+				pos = native.indexOf(prefix, last);
+				continue;
+			}
+		}
+		pos = native.indexOf(prefix, pos + 1);
+	}
+	return last === 0 ? native : out + native.slice(last);
+};
 // the browser's wrapper of a handler attribute's body
 const HANDLER = /^function [^\s(]*\([^)]*\) \{\n\/\*([0-9a-z]+)\*\//;
 
