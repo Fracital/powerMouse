@@ -207,7 +207,8 @@ export function syncRelay(
 	if (cross) {
 		const header = (name: string) => {
 			for (let i = 0; i < answer.headers.length; i++)
-				if (answer.headers[i][0] === name) return answer.headers[i][1];
+				if (answer.headers[i][0].toLowerCase() === name)
+					return answer.headers[i][1];
 			return undefined;
 		};
 		const allowed = header('access-control-allow-origin');
