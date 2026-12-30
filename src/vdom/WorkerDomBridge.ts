@@ -2545,9 +2545,17 @@ class BridgeCSSKeyframesRule extends VirtualCSSRule {
 	}
 
 	appendRule(rule: string): void {
-		const match = /^\s*([^{]+)\{([\s\S]*)\}\s*$/.exec(String(rule));
-		if (!match) return;
-		const kf = new BridgeCSSKeyframeRule(match[1].trim(), match[2].trim());
+		const s = String(rule).trim();
+		const len = s.length;
+		if (len < 3 || s.charCodeAt(len - 1) !== 125) return;
+		const open = s.indexOf('{');
+		if (open <= 0) return;
+		const key = s.slice(0, open).trim();
+		if (!key) return;
+		const kf = new BridgeCSSKeyframeRule(
+			key,
+			s.slice(open + 1, len - 1).trim(),
+		);
 		kf.parentRule = this;
 		kf.parentStyleSheet = this.parentStyleSheet;
 		this.cssRules.push(kf);
