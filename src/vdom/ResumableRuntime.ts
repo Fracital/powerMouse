@@ -191,6 +191,52 @@ export function buildViewportRequestHeaders(
 /**
  * Parse requester viewport dimensions, screen resolution & DPR from Page Bundle request headers.
  */
+function isRuntimeWs(s: string, i: number): boolean {
+	const c = s.charCodeAt(i);
+	if (c === 32 || (c >= 9 && c <= 13)) return true;
+	return c > 127 && /\s/.test(s[i]);
+}
+
+function parseAsciiDigitsRange(s: string, start: number, end: number): number {
+	if (start >= end) return -1;
+	let val = 0;
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return -1;
+		val = val * 10 + (c - 48);
+	}
+	return val;
+}
+
+function parseDimsPair(s: string): [number, number] | null {
+	const len = s.length;
+	if (len < 3) return null;
+	let xIdx = -1;
+	for (let i = 1; i < len - 1; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 120 || c === 88) {
+			xIdx = i;
+			break;
+		}
+	}
+	if (xIdx === -1) return null;
+	const w = parseAsciiDigitsRange(s, 0, xIdx);
+	if (w < 0) return null;
+	const h = parseAsciiDigitsRange(s, xIdx + 1, len);
+	if (h < 0) return null;
+	return [w, h];
+}
+
+function parseDprValue(s: string, start: number, end: number): number {
+	if (start >= end) return -1;
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if ((c < 48 || c > 57) && c !== 46) return -1;
+	}
+	const d = Number(s.slice(start, end));
+	return Number.isFinite(d) ? d : -1;
+}
+
 export function parseViewportRequestHeaders(
 	headers: ReadonlyArray<readonly [string, string]>,
 ): SsrViewportConfig {
@@ -199,41 +245,57 @@ export function parseViewportRequestHeaders(
 		const key = rawKey.toLowerCase();
 		const val = rawVal.trim();
 		if (key === 'x-stomp-viewport') {
-			for (const part of val.split(';')) {
-				const p = part.trim();
-				const dprMatch = /^dpr=([0-9.]+)$/i.exec(p);
-				if (dprMatch) {
-					const d = Number(dprMatch[1]);
-					if (Number.isFinite(d) && d > 0 && d <= 8) out.dpr = d;
-					continue;
-				}
-				const swMatch = /^sw=(\d+)$/i.exec(p);
-				if (swMatch) {
-					const sw = Number(swMatch[1]);
+			let start = 0;
+			for (;;) {
+				const semi = val.indexOf(';', start);
+				const p = (
+					semi === -1 ? val.slice(start) : val.slice(start, semi)
+				).trim();
+				const len = p.length;
+				if (
+					len >= 5 &&
+					(p.charCodeAt(0) | 32) === 100 &&
+					(p.charCodeAt(1) | 32) === 112 &&
+					(p.charCodeAt(2) | 32) === 114 &&
+					p.charCodeAt(3) === 61
+				) {
+					const d = parseDprValue(p, 4, len);
+					if (d > 0 && d <= 8) out.dpr = d;
+				} else if (
+					len >= 4 &&
+					(p.charCodeAt(0) | 32) === 115 &&
+					(p.charCodeAt(1) | 32) === 119 &&
+					p.charCodeAt(2) === 61
+				) {
+					const sw = parseAsciiDigitsRange(p, 3, len);
 					if (sw >= 100 && sw <= 16384) out.screenWidth = sw;
-					continue;
-				}
-				const shMatch = /^sh=(\d+)$/i.exec(p);
-				if (shMatch) {
-					const sh = Number(shMatch[1]);
+				} else if (
+					len >= 4 &&
+					(p.charCodeAt(0) | 32) === 115 &&
+					(p.charCodeAt(1) | 32) === 104 &&
+					p.charCodeAt(2) === 61
+				) {
+					const sh = parseAsciiDigitsRange(p, 3, len);
 					if (sh >= 100 && sh <= 16384) out.screenHeight = sh;
-					continue;
-				}
-				const dimMatch = /^(\d+)x(\d+)$/i.exec(p);
-				if (dimMatch) {
-					const w = Number(dimMatch[1]);
-					const h = Number(dimMatch[2]);
-					if (w >= 100 && w <= 16384 && h >= 100 && h <= 16384) {
-						out.width = w;
-						out.height = h;
+				} else {
+					const dims = parseDimsPair(p);
+					if (dims) {
+						const w = dims[0];
+						const h = dims[1];
+						if (w >= 100 && w <= 16384 && h >= 100 && h <= 16384) {
+							out.width = w;
+							out.height = h;
+						}
 					}
 				}
+				if (semi === -1) break;
+				start = semi + 1;
 			}
 		} else if (key === 'x-stomp-screen') {
-			const dimMatch = /^(\d+)x(\d+)$/i.exec(val);
-			if (dimMatch) {
-				const sw = Number(dimMatch[1]);
-				const sh = Number(dimMatch[2]);
+			const dims = parseDimsPair(val);
+			if (dims) {
+				const sw = dims[0];
+				const sh = dims[1];
 				if (sw >= 100 && sw <= 16384 && sh >= 100 && sh <= 16384) {
 					out.screenWidth = sw;
 					out.screenHeight = sh;
