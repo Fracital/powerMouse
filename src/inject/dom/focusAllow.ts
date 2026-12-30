@@ -115,9 +115,11 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	if (granted) kept.push(frame.pool || allowlist.includes('*') ? '*' : "'src'");
 	const directive = `${FOCUS_FEATURE} ${kept.length ? kept.join(' ') : "'none'"}`;
 	const directives = base.split(';');
-	const at = directives.findIndex(
-		(entry) => entry.trim().split(SPACE)[0] === FOCUS_FEATURE,
-	);
+	const at = directives.findIndex((entry) => {
+		const trimmed = entry.trim();
+		const sp = trimmed.search(SPACE);
+		return (sp === -1 ? trimmed : trimmed.slice(0, sp)) === FOCUS_FEATURE;
+	});
 	if (at === -1) return `${base.trim() ? `${base}; ` : ''}${directive}`;
 	directives[at] = at > 0 ? ` ${directive}` : directive;
 	return directives.join(';');

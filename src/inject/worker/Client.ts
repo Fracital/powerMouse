@@ -140,11 +140,11 @@ export default class WorkerClient extends Client {
 		// and whether its creator is isolated (src/partition.ts workerKind)
 		try {
 			const { pathname } = global.location;
+			const rest = pathname.slice(this.directory.length);
+			const slash = rest.indexOf('/');
 			this.#routedUnisolated =
 				pathname.startsWith(this.directory) &&
-				workerKindUnisolated(
-					pathname.slice(this.directory.length).split('/')[0],
-				);
+				workerKindUnisolated(slash === -1 ? rest : rest.slice(0, slash));
 		} catch (error) {
 			// no location to read
 		}
@@ -176,11 +176,14 @@ export default class WorkerClient extends Client {
 		} else
 			try {
 				const { pathname } = this.global.location;
-				if (pathname.startsWith(this.directory))
+				if (pathname.startsWith(this.directory)) {
+					const rest = pathname.slice(this.directory.length);
+					const slash = rest.indexOf('/');
 					partition = workerKindPartition(
-						pathname.slice(this.directory.length).split('/')[0],
+						slash === -1 ? rest : rest.slice(0, slash),
 						this.codec,
 					);
+				}
 			} catch (error) {
 				// no location to read: first-party
 			}
@@ -424,7 +427,14 @@ export default class WorkerClient extends Client {
 			? this.getModule(UnrouteModule)?.callerSite()
 			: undefined;
 		const sourceFile = sourced
-			? (judged.named ?? (site?.filename || own).replace(/[?#].*$/s, ''))
+			? (judged.named ??
+				(() => {
+					const raw = site?.filename || own;
+					const q = raw.indexOf('?');
+					const h = raw.indexOf('#');
+					if (q === -1) return h === -1 ? raw : raw.slice(0, h);
+					return raw.slice(0, h === -1 || q < h ? q : h);
+				})())
 			: '';
 		const lineNumber = site?.filename ? site.lineno : 0;
 		// (an import() is the one script-src-elem request reported once: the
