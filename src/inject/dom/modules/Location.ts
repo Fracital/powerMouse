@@ -24,6 +24,20 @@ const URL_PARTS = [
 	'hash',
 ];
 
+const isHttpUrl = (s: string): boolean => {
+	if (s.length < 5) return false;
+	if (
+		(s.charCodeAt(0) | 32) !== 104 ||
+		(s.charCodeAt(1) | 32) !== 116 ||
+		(s.charCodeAt(2) | 32) !== 116 ||
+		(s.charCodeAt(3) | 32) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 58) return true;
+	return (c4 | 32) === 115 && s.charCodeAt(5) === 58;
+};
+
 function isInvalidProtocolPrefix(raw: string): boolean {
 	const colon = raw.indexOf(':');
 	const end = colon === -1 ? raw.length : colon;
@@ -330,7 +344,7 @@ export default class LocationModule extends Module<DocumentClient> {
 				const named = moduleClient.namedBase;
 				if (
 					typeof named === 'string' &&
-					/^https?:/i.test(named) &&
+					isHttpUrl(named) &&
 					real.pathname.startsWith(`${moduleClient.directory}inline:`)
 				)
 					return Reflect.apply(real.replace, real, [
