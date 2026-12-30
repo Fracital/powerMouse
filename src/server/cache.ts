@@ -28,7 +28,14 @@ const ENTRY_LIMIT = 24 * 1024 * 1024;
 const BUDGET = 100 * 1024 * 1024;
 /** the share of the budget an eviction leaves */
 const EVICT_TO = 0.8;
-const CACHEABLE_STATUS = new Set([200, 203, 204, 300, 301, 404, 410]);
+const isCacheableStatus = (s: number): boolean =>
+	s === 200 ||
+	s === 203 ||
+	s === 204 ||
+	s === 300 ||
+	s === 301 ||
+	s === 404 ||
+	s === 410;
 const STORED_AT = 'x-stomp-stored-at';
 const SIZE = 'x-stomp-size';
 const VARY = 'x-stomp-vary';
@@ -44,11 +51,13 @@ const PART = 'x-stomp-part';
 /** the headers an entry carries for the cache alone */
 const OWN = [STORED_AT, SIZE, VARY, VARY_ALL, CREDENTIALS, PART];
 /** statuses that are never kept: no content, a part, a confirmation, a challenge */
-const NEVER_KEPT = new Set([204, 206, 304, 401, 407]);
+const isNeverKept = (s: number): boolean =>
+	s === 204 || s === 206 || s === 304 || s === 401 || s === 407;
 /** statuses whose answer holds until the origin says otherwise (Chrome's heuristic) */
-const PERMANENT = new Set([300, 301, 308, 410]);
+const isPermanent = (s: number): boolean =>
+	s === 300 || s === 301 || s === 308 || s === 410;
 /** statuses a freshness lifetime is made up for from Last-Modified */
-const HEURISTIC = new Set([200, 203]);
+const isHeuristic = (s: number): boolean => s === 200 || s === 203;
 
 const isAsciiDigits = (value: string): boolean => {
 	const len = value.length;
@@ -200,12 +209,12 @@ export function freshnessLifetime(
 		const until = Date.parse(expires);
 		return Number.isNaN(until) ? 0 : Math.max(0, (until - date) / 1000);
 	}
-	if (HEURISTIC.has(status)) {
+	if (isHeuristic(status)) {
 		const modified = Date.parse(headers.get('last-modified') || '');
 		if (!Number.isNaN(modified) && modified <= date)
 			return (date - modified) / 1000 / 10;
 	}
-	if (PERMANENT.has(status)) return Infinity;
+	if (isPermanent(status)) return Infinity;
 	return null;
 }
 
@@ -243,7 +252,7 @@ export function mayKeep(
 ): boolean {
 	if (method !== 'GET' && method !== 'HEAD') return false;
 	if (requestHeaders.has('authorization')) return false;
-	if (!CACHEABLE_STATUS.has(status)) return false;
+	if (!isCacheableStatus(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store') || control.has('private')) return false;
 	const vary = responseHeaders.get('vary') || '';
@@ -276,7 +285,7 @@ export function isCacheable({
 	responseHeaders,
 }: Cacheability): boolean {
 	if (method !== 'GET') return false;
-	if (status < 200 || NEVER_KEPT.has(status)) return false;
+	if (status < 200 || isNeverKept(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store')) return false;
 	const length = Number(responseHeaders.get('content-length'));
