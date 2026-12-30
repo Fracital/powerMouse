@@ -330,7 +330,7 @@ export function isPartCacheable({
 		return false;
 	const part = contentRange(responseHeaders.get('content-range'));
 	if (!part || part.size > ENTRY_LIMIT) return false;
-	if ((responseHeaders.get('vary') || '').includes('*')) return false;
+	if (VARY_STAR_RE.test(responseHeaders.get('vary') || '')) return false;
 	const etag = responseHeaders.get('etag');
 	return (
 		(etag !== null && !etag.startsWith('W/')) ||

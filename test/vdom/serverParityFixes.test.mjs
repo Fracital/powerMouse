@@ -13,8 +13,13 @@ async function loadModules() {
 	await build({
 		stdin: {
 			contents: `
-export { mayKeep, freshnessLifetime } from ${JSON.stringify(join(cwd, 'src/server/cache.ts'))};
-export { preflightAllows, preflightCached } from ${JSON.stringify(join(cwd, 'src/server/cors.ts'))};
+export { mayKeep, freshnessLifetime, isPartCacheable, HttpCache } from ${JSON.stringify(join(cwd, 'src/server/cache.ts'))};
+export { preflightAllows, preflightCached, exposedHeaders } from ${JSON.stringify(join(cwd, 'src/server/cors.ts'))};
+export { parseSrcset } from ${JSON.stringify(join(cwd, 'src/srcset.ts'))};
+export { parseCookie, cookieMatches, domainMatches, pathMatches, isSecureURL } from ${JSON.stringify(join(cwd, 'src/server/Cookies.ts'))};
+export { rewriteCSSValueURLs } from ${JSON.stringify(join(cwd, 'src/cssURLs.ts'))};
+export { default as StompURL } from ${JSON.stringify(join(cwd, 'src/StompURL.ts'))};
+export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -144,6 +149,167 @@ test('preflightAllows falls back to default max-age on non-digit Access-Control-
 			false,
 			'expected valid max-age 0 not to cache preflight',
 		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('isPartCacheable matches Vary * as a member token instead of substring', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const base = {
+			method: 'GET',
+			requestHeaders: new Headers(),
+			status: 206,
+		};
+		const makeHeaders = (vary) =>
+			new Headers({
+				'content-range': 'bytes 0-9/100',
+				etag: '"abc"',
+				vary,
+			});
+		assert.equal(
+			mod.isPartCacheable({ ...base, responseHeaders: makeHeaders('*') }),
+			false,
+		);
+		assert.equal(
+			mod.isPartCacheable({
+				...base,
+				responseHeaders: makeHeaders('Accept-Encoding, *'),
+			}),
+			false,
+		);
+		assert.equal(
+			mod.isPartCacheable({
+				...base,
+				responseHeaders: makeHeaders('X-Custom*'),
+			}),
+			true,
+		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('HttpCache.varyKey is case-insensitive and order-independent', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const req = new Headers({
+			'Accept-Encoding': 'gzip',
+			Origin: 'https://a.example',
+		});
+		assert.equal(
+			mod.HttpCache.varyKey('Accept-Encoding, Origin', req),
+			mod.HttpCache.varyKey('origin, accept-encoding', req),
+		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('exposedHeaders handles wildcard and credentials rules', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const headers = new Headers({
+			'access-control-expose-headers': '*, X-Custom',
+			'x-custom': 'yes',
+			'x-other': 'secret',
+			'set-cookie': 'a=1',
+			'content-type': 'text/plain',
+		});
+		const anon = mod.exposedHeaders(headers, false);
+		assert.equal(anon.get('x-custom'), 'yes');
+		assert.equal(anon.get('x-other'), 'secret');
+		assert.equal(anon.get('set-cookie'), null);
+
+		const cred = mod.exposedHeaders(headers, true);
+		assert.equal(cred.get('x-custom'), 'yes');
+		assert.equal(cred.get('x-other'), null);
+		assert.equal(cred.get('content-type'), 'text/plain');
+		assert.equal(cred.get('set-cookie'), null);
+	} finally {
+		cleanup();
+	}
+});
+
+test('parseSrcset handles data URLs, CDN commas, and descriptors', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const parsed = mod.parseSrcset(
+			'data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/f_auto,q_auto/a.jpg 400w',
+		);
+		assert.equal(parsed.length, 2);
+		assert.equal(parsed[0].url, 'data:image/png;base64,iVBORw0KGgo=');
+		assert.equal(parsed[0].density, 1);
+		assert.equal(parsed[1].url, 'https://cdn.example/f_auto,q_auto/a.jpg');
+		assert.equal(parsed[1].width, 400);
+	} finally {
+		cleanup();
+	}
+});
+
+test('cookie domain, path, and SameSite matching follow RFC 6265bis rules', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const psl = (host) =>
+			host === 'com' || host === 'co.uk' ? host : 'example.com';
+		assert.equal(mod.domainMatches('sub.example.com', 'example.com'), true);
+		assert.equal(mod.domainMatches('badexample.com', 'example.com'), false);
+		assert.equal(mod.domainMatches('127.0.0.1', '0.0.1'), false);
+		assert.equal(mod.pathMatches('/app/v1', '/app'), true);
+		assert.equal(mod.pathMatches('/apple', '/app'), false);
+		assert.equal(mod.isSecureURL(new URL('http://localhost/')), true);
+		assert.equal(mod.isSecureURL(new URL('http://example.com/')), false);
+
+		const url = new URL('https://app.example.com/dashboard');
+		const strict = mod.parseCookie('s=1; Secure; SameSite=Strict', url, psl);
+		assert.ok(strict);
+		assert.equal(
+			mod.cookieMatches(strict, url, { site: 'cross-site', navigation: true }),
+			false,
+		);
+		const lax = mod.parseCookie('l=1; Secure; SameSite=Lax', url, psl);
+		assert.ok(lax);
+		assert.equal(
+			mod.cookieMatches(lax, url, { site: 'cross-site', navigation: true }),
+			true,
+		);
+		assert.equal(
+			mod.cookieMatches(lax, url, { site: 'cross-site', navigation: false }),
+			false,
+		);
+		const none = mod.parseCookie('n=1; Secure; SameSite=None', url, psl);
+		assert.ok(none);
+		assert.equal(
+			mod.cookieMatches(none, url, { site: 'cross-site', navigation: false }),
+			true,
+		);
+		const badNone = mod.parseCookie('b=1; SameSite=None', url, psl);
+		assert.equal(badNone, null);
+	} finally {
+		cleanup();
+	}
+});
+
+test('rewriteCSSValueURLs handles escaped quotes, trailing backslash, and data URLs', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const base = new mod.StompURL(
+			'https://site.example/dir/style.css',
+			new mod.Base64Codec(''),
+			'/stomp/id/',
+		);
+		const quoted = mod.rewriteCSSValueURLs('url("a\\"b.png")', base);
+		assert.ok(quoted.includes('/stomp/id/binary/'));
+
+		const escapedSlash = mod.rewriteCSSValueURLs('url("dir\\\\")', base);
+		assert.ok(escapedSlash.includes('/stomp/id/binary/'));
+
+		const dataUri = 'url("data:image/svg+xml,<svg></svg>")';
+		assert.equal(mod.rewriteCSSValueURLs(dataUri, base), dataUri);
+
+		const local = 'url(#gradient)';
+		assert.equal(mod.rewriteCSSValueURLs(local, base), local);
 	} finally {
 		cleanup();
 	}
