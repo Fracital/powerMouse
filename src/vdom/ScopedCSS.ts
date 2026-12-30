@@ -4768,6 +4768,105 @@ function stripLeadingMediaKeyword(
 	return null;
 }
 
+function isMediaFeatureCharCode(c: number): boolean {
+	return (c >= 97 && c <= 122) || c === 45;
+}
+
+function hasNoMediaLineTerm(s: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return false;
+	}
+	return true;
+}
+
+function parseLeftMediaRange(s: string): [string, string, string] | null {
+	const len = s.length;
+	let i = 0;
+	while (i < len && isMediaFeatureCharCode(s.charCodeAt(i))) i++;
+	if (i === 0) return null;
+	const featEnd = i;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (isCssSpaceCode(c)) i++;
+		else if (c > 127 && /\s/.test(s[i])) i++;
+		else break;
+	}
+	if (i >= len) return null;
+	const op0 = s.charCodeAt(i);
+	let op: string;
+	if (op0 === 60 || op0 === 62) {
+		if (i + 1 < len && s.charCodeAt(i + 1) === 61) {
+			op = op0 === 60 ? '<=' : '>=';
+			i += 2;
+		} else {
+			op = op0 === 60 ? '<' : '>';
+			i += 1;
+		}
+	} else if (op0 === 61) {
+		op = '=';
+		i += 1;
+	} else {
+		return null;
+	}
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (isCssSpaceCode(c)) i++;
+		else if (c > 127 && /\s/.test(s[i])) i++;
+		else break;
+	}
+	if (i >= len || !hasNoMediaLineTerm(s, i, len)) return null;
+	return [s.slice(0, featEnd), op, s.slice(i).trim()];
+}
+
+function parseRightMediaRange(s: string): [string, string, string] | null {
+	const len = s.length;
+	let i = len;
+	while (i > 0 && isMediaFeatureCharCode(s.charCodeAt(i - 1))) i--;
+	if (i === len) return null;
+	const featStart = i;
+	while (i > 0) {
+		const c = s.charCodeAt(i - 1);
+		if (isCssSpaceCode(c)) i--;
+		else if (c > 127 && /\s/.test(s[i - 1])) i--;
+		else break;
+	}
+	if (i === 0) return null;
+	let op: string;
+	let opStart: number;
+	const lastOp = s.charCodeAt(i - 1);
+	if (lastOp === 61) {
+		if (i >= 2 && (s.charCodeAt(i - 2) === 60 || s.charCodeAt(i - 2) === 62)) {
+			op = s.charCodeAt(i - 2) === 60 ? '<=' : '>=';
+			opStart = i - 2;
+		} else {
+			op = '=';
+			opStart = i - 1;
+		}
+	} else if (lastOp === 60 || lastOp === 62) {
+		op = lastOp === 60 ? '<' : '>';
+		opStart = i - 1;
+	} else {
+		return null;
+	}
+	let valEnd = opStart;
+	while (valEnd > 0) {
+		const c = s.charCodeAt(valEnd - 1);
+		if (isCssSpaceCode(c)) valEnd--;
+		else if (c > 127 && /\s/.test(s[valEnd - 1])) valEnd--;
+		else break;
+	}
+	if (valEnd === 0 || !hasNoMediaLineTerm(s, 0, valEnd)) return null;
+	for (let j = 0; j < valEnd; j++) {
+		const c = s.charCodeAt(j);
+		if (c === 60 || c === 62 || c === 61) {
+			const m = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/.exec(s);
+			return m ? [m[3], m[2], m[1].trim()] : null;
+		}
+	}
+	return [s.slice(featStart), op, s.slice(0, valEnd).trim()];
+}
+
 function evaluateMediaFeature(
 	inner: string,
 	env: MediaQueryEnv,
@@ -4811,27 +4910,19 @@ function evaluateMediaFeature(
 		}
 
 		// MQ Level 4 single-bounded range (feature op value): e.g. width >= 768px
-		const leftRange = /^([a-z-]+)\s*(<=|>=|<|>|=)\s*(.+)$/.exec(inner);
+		const leftRange = parseLeftMediaRange(inner);
 		if (leftRange) {
-			const m = resolveRangeFeatureMetric(
-				leftRange[1],
-				leftRange[3].trim(),
-				env,
-			);
+			const m = resolveRangeFeatureMetric(leftRange[0], leftRange[2], env);
 			if (!m) return null;
-			return compareMediaNumbers(m.actual, leftRange[2], m.target);
+			return compareMediaNumbers(m.actual, leftRange[1], m.target);
 		}
 
 		// MQ Level 4 single-bounded range (value op feature): e.g. 768px <= width
-		const rightRange = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/.exec(inner);
+		const rightRange = parseRightMediaRange(inner);
 		if (rightRange) {
-			const m = resolveRangeFeatureMetric(
-				rightRange[3],
-				rightRange[1].trim(),
-				env,
-			);
+			const m = resolveRangeFeatureMetric(rightRange[0], rightRange[2], env);
 			if (!m) return null;
-			return compareMediaNumbers(m.target, rightRange[2], m.actual);
+			return compareMediaNumbers(m.target, rightRange[1], m.actual);
 		}
 	}
 
