@@ -918,7 +918,9 @@ function buildAccountSubmenu() {
 					const grid = vaultEl('div', 'vaultProviderGrid');
 					grid.style.gridTemplateColumns = `repeat(${Math.min(opts.social.length, 2)}, minmax(0, 1fr))`;
 					for (const p of opts.social) {
-						const info = ACCT_PROVIDERS[p];
+						const info = Object.hasOwn(ACCT_PROVIDERS, p)
+							? ACCT_PROVIDERS[p]
+							: undefined;
 						if (!info) continue;
 						const pb = vaultEl(
 							'button',

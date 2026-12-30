@@ -1354,7 +1354,7 @@ const XP_KEY_NAMES = {
 function xpKeyName(keyCode) {
 	if ((keyCode >= 65 && keyCode <= 90) || (keyCode >= 48 && keyCode <= 57))
 		return String.fromCharCode(keyCode);
-	return XP_KEY_NAMES[keyCode] ?? null;
+	return Object.hasOwn(XP_KEY_NAMES, keyCode) ? XP_KEY_NAMES[keyCode] : null;
 }
 
 /**

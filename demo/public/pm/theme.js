@@ -909,7 +909,7 @@
 		loadPictures(theme).then((urls) => {
 			if (ticket !== applying) return;
 			for (const [name, url] of Object.entries(urls))
-				if (IMAGE_TOKENS[name])
+				if (Object.hasOwn(IMAGE_TOKENS, name))
 					rule.setProperty(`--pm-${IMAGE_TOKENS[name]}`, cssImage(url));
 			// Chrome shows the attribution only with a new tab page picture
 			if (urls.theme_ntp_attribution && urls.theme_ntp_background)
