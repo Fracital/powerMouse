@@ -197,24 +197,31 @@ const MAX_NATIVE_MODULE_WORKER_GRAPH = 64;
 const DYN_IMPORT_HELPER_NAME = '__stomp_vdom_dyn_import__';
 const DYN_IMPORT_HELPER_EXPR = `self.${DYN_IMPORT_HELPER_NAME}`;
 
-const REGEX_PREFIX_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'delete',
-	'void',
-	'typeof',
-	'in',
-	'instanceof',
-	'new',
-	'of',
-	'await',
-	'yield',
-	'else',
-	'do',
-	'export',
-	'default',
-]);
+function isRegexPrefixKeyword(keyword: string): boolean {
+	switch (keyword.length) {
+		case 2:
+			return keyword === 'in' || keyword === 'of' || keyword === 'do';
+		case 3:
+			return keyword === 'new';
+		case 4:
+			return keyword === 'case' || keyword === 'void' || keyword === 'else';
+		case 5:
+			return keyword === 'throw' || keyword === 'await' || keyword === 'yield';
+		case 6:
+			return (
+				keyword === 'return' ||
+				keyword === 'delete' ||
+				keyword === 'typeof' ||
+				keyword === 'export'
+			);
+		case 7:
+			return keyword === 'default';
+		case 10:
+			return keyword === 'instanceof';
+		default:
+			return false;
+	}
+}
 
 function isMethodPrefixKeyword(token: string): boolean {
 	return (
@@ -479,7 +486,7 @@ function findMatchingImportParen(
 			i++;
 			while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
 			const ident = source.slice(idStart, i);
-			canStartRegex = REGEX_PREFIX_KEYWORDS.has(ident);
+			canStartRegex = isRegexPrefixKeyword(ident);
 			continue;
 		}
 		// Numbers
@@ -1066,7 +1073,7 @@ function scanModuleWorkerSource(
 				}
 			}
 
-			canStartRegex = REGEX_PREFIX_KEYWORDS.has(ident);
+			canStartRegex = isRegexPrefixKeyword(ident);
 			prevToken = ident;
 			continue;
 		}

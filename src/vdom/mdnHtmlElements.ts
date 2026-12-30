@@ -2552,15 +2552,17 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 }
 
-const FORM_LISTED_TAGS = new Set([
-	'button',
-	'fieldset',
-	'input',
-	'object',
-	'output',
-	'select',
-	'textarea',
-]);
+function isFormListedTag(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'fieldset' ||
+		tag === 'input' ||
+		tag === 'object' ||
+		tag === 'output' ||
+		tag === 'select' ||
+		tag === 'textarea'
+	);
+}
 
 type ValidatableControl =
 	| VirtualHTMLInputElement
@@ -2691,7 +2693,7 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		const root = getTreeRoot(this);
 		const result: VirtualElement[] = [];
 		for (const el of walkElements(root)) {
-			if (!FORM_LISTED_TAGS.has(el.localName)) continue;
+			if (!isFormListedTag(el.localName)) continue;
 			if (
 				el.localName === 'input' &&
 				(el.getAttribute('type') ?? 'text').toLowerCase() === 'image'
