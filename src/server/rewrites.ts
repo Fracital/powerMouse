@@ -7345,11 +7345,14 @@ const RAW_START =
 	/^<(script|style|title|textarea|xmp|iframe|noembed|noframes)(?=[\s/>])[^>]*>/i;
 const STREAM_RAW_END = new Map<string, RegExp>();
 const rawEndRegex = (tag: string): RegExp => {
-	const key = tag.toLowerCase();
-	let re = STREAM_RAW_END.get(key);
+	let re = STREAM_RAW_END.get(tag);
 	if (!re) {
-		re = new RegExp(`</${key}`, 'gi');
-		STREAM_RAW_END.set(key, re);
+		const key = tag.toLowerCase();
+		re = STREAM_RAW_END.get(key);
+		if (!re) {
+			re = new RegExp(`</${key}`, 'gi');
+			STREAM_RAW_END.set(key, re);
+		}
 	}
 	return re;
 };
@@ -9918,13 +9921,13 @@ export function registerRewrites(
 				if (
 					top &&
 					url.url.protocol === 'https:' &&
-					!url.url.hostname.toLowerCase().endsWith('.onion')
+					!url.url.hostname.endsWith('.onion')
 				) {
 					const rawOnion = response.headers.get('onion-location')?.trim();
 					if (rawOnion) {
 						try {
 							const parsedOnion = new URL(rawOnion);
-							const onionHost = parsedOnion.hostname.toLowerCase();
+							const onionHost = parsedOnion.hostname;
 							if (
 								(parsedOnion.protocol === 'http:' ||
 									parsedOnion.protocol === 'https:') &&
