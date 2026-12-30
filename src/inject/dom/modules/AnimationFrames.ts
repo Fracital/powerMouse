@@ -308,6 +308,10 @@ export default class AnimationFramesModule extends Module<DocumentClient> {
 			watching = false;
 			decidedFor = undefined;
 			liftingFor = undefined;
+			lifting = null;
+			callbacks.clear();
+			parked.length = 0;
+			flushing = false;
 		};
 		const listen = () =>
 			Reflect.apply(nativeAdd, global, ['pagehide', unwatch]);
