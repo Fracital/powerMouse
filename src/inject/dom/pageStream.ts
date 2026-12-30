@@ -708,14 +708,9 @@ export async function readMarkup(
 				reader,
 				EMPTY,
 			)) as ReadableStreamReadResult<Uint8Array>;
-			if (chunk.done) {
-				text += Reflect.apply(decode, decoder, EMPTY) as string;
-				break;
-			}
-			text += Reflect.apply(decode, decoder, [
-				chunk.value,
-				STREAM_OPT,
-			]) as string;
+			text += chunk.done
+				? (Reflect.apply(decode, decoder, EMPTY) as string)
+				: (Reflect.apply(decode, decoder, [chunk.value, STREAM_OPT]) as string);
 			// each record is `<length>\n<JSON>`
 			for (;;) {
 				if (line < 0) {
@@ -742,6 +737,7 @@ export async function readMarkup(
 				feed(markup, table, sizes, ended, record.length > 3 ? record[3] : null);
 				if (ended) return;
 			}
+			if (chunk.done) break;
 		}
 	} catch (error) {
 		// (a document stopped, by its own window.stop() or the tab's Stop,
