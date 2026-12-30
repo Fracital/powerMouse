@@ -253,3 +253,26 @@ test('ServiceWorkerGlobal ExtendableMessageEvent guards null init', async () => 
 		/class ExtendableMessageEvent extends ExtendableEvent\s*\{\s*constructor\(type: string, init: Record<string, unknown> \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
 	);
 });
+
+test('VirtualDOMMatrixReadOnly.transformPoint accepts null point', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-matrix-null-point-'));
+	const outFile = join(tempDir, 'mdnCanvasGraphics.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/mdnCanvasGraphics.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const pt = new mod.VirtualDOMMatrix().transformPoint(null);
+		assert.equal(pt.x, 0);
+		assert.equal(pt.y, 0);
+		assert.equal(pt.z, 0);
+		assert.equal(pt.w, 1);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

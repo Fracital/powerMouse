@@ -731,11 +731,12 @@ export class VirtualDOMMatrixReadOnly {
 		return this._cloneMutable().invertSelf();
 	}
 
-	transformPoint(point: VirtualDOMPointInit = {}): VirtualDOMPoint {
-		const x = point.x ?? 0;
-		const y = point.y ?? 0;
-		const z = point.z ?? 0;
-		const w = point.w ?? 1;
+	transformPoint(point: VirtualDOMPointInit | null = {}): VirtualDOMPoint {
+		const p = point ?? {};
+		const x = p.x ?? 0;
+		const y = p.y ?? 0;
+		const z = p.z ?? 0;
+		const w = p.w ?? 1;
 		const m = this._m;
 		return new VirtualDOMPoint(
 			x * m[0] + y * m[4] + z * m[8] + w * m[12],
