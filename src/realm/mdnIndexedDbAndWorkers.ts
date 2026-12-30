@@ -1477,7 +1477,9 @@ export class VirtualIDBObjectStore {
 		}
 		const def: StoredIndexDef = {
 			name: indexName,
-			keyPath: Array.isArray(keyPath) ? keyPath.slice() : String(keyPath),
+			keyPath: Array.isArray(keyPath)
+				? keyPath.map((k) => String(k))
+				: String(keyPath),
 			unique: Boolean(options?.unique),
 			multiEntry,
 		};
@@ -1871,12 +1873,13 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 				'ConstraintError',
 			);
 		}
+		const rawKeyPath = options?.keyPath;
 		const keyPath =
-			options?.keyPath === undefined || options.keyPath === null
+			rawKeyPath === undefined || rawKeyPath === null
 				? null
-				: Array.isArray(options.keyPath)
-					? options.keyPath.slice()
-					: String(options.keyPath);
+				: Array.isArray(rawKeyPath)
+					? rawKeyPath.map((k) => String(k))
+					: String(rawKeyPath);
 		const autoIncrement = Boolean(options?.autoIncrement);
 		if (autoIncrement && (keyPath === '' || Array.isArray(keyPath))) {
 			throw createDOMException(

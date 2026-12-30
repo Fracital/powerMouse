@@ -1281,5 +1281,25 @@ describe('Worker & SharedWorker isolation', () => {
 			TypeError,
 		);
 		assert.equal(lockModeCoercions, 1);
+
+		const registry = new mod.IDBOriginRegistry();
+		const idb = new mod.VirtualIDBFactory('https://kp.example', registry);
+		let keyPathReads = 0;
+		const openReq = idb.open('kpdb', 1);
+		openReq.onupgradeneeded = (ev) => {
+			const db = ev.target.result;
+			const store = db.createObjectStore('items', {
+				get keyPath() {
+					keyPathReads += 1;
+					return ['a', 2];
+				},
+			});
+			assert.deepEqual(store.keyPath, ['a', '2']);
+			const idx = store.createIndex('byPair', ['x', 3]);
+			assert.deepEqual(idx.keyPath, ['x', '3']);
+		};
+		const kpDb = await reqToPromise(openReq);
+		assert.equal(keyPathReads, 1);
+		kpDb.close();
 	});
 });
