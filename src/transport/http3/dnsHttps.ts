@@ -129,6 +129,7 @@ export function parseHttpsAnswer(message: ArrayBuffer): HttpsRecord | null {
 			if (key === KEY_ALPN) {
 				for (let p = value; p < next;) {
 					const n = bytes[p];
+					if (n === 0) break;
 					if (p + 1 + n > next) break;
 					if (n === 2 && bytes[p + 1] === 0x68 && bytes[p + 2] === 0x33) {
 						record.h3 = true;
@@ -137,7 +138,8 @@ export function parseHttpsAnswer(message: ArrayBuffer): HttpsRecord | null {
 					p += n + 1;
 				}
 			} else if (key === KEY_PORT && len === 2) {
-				record.port = (bytes[value] << 8) | bytes[value + 1];
+				const port = (bytes[value] << 8) | bytes[value + 1];
+				if (port >= 1 && port <= 65535) record.port = port;
 			}
 			at = next;
 		}

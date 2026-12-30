@@ -846,3 +846,16 @@ test('mdnCanvasGraphics parseHueDegrees rejects non-finite hues', async () => {
 		/function parseHueDegrees\(raw: string\): number \{\s*const s = raw\.trim\(\)\.toLowerCase\(\);\s*const val = parseFloat\(s\);\s*if \(!Number\.isFinite\(val\)\) return Number\.NaN;/,
 	);
 });
+
+test('dnsHttps rejects zero-length ALPN id and port 0 in HTTPS records', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/transport/http3/dnsHttps.ts'),
+		'utf8',
+	);
+	assert.match(src, /if \(n === 0\) break;/);
+	assert.match(
+		src,
+		/const port = view\.getUint16\(value\);\s*if \(port >= 1 && port <= 65535\) record\.port = port;/,
+	);
+});
