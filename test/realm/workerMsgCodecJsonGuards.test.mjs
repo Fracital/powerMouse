@@ -14,6 +14,14 @@ test('mdnIndexedDbAndWorkers guards worker codec env and transferPortIdsJson JSO
 	);
 	assert.match(
 		src,
+		/if \(kind === 'b'\) \{\s*try \{\s*return BigInt\(ref\[1\]\);\s*\} catch \{\s*return undefined;\s*\}\s*\}/,
+	);
+	assert.match(
+		src,
+		/Object\.prototype\.hasOwnProperty\.call\(TYPED_CTORS, ref\[1\]\)/,
+	);
+	assert.match(
+		src,
 		/try\s*\{\s*const ids = JSON\.parse\(transferPortIdsJson\);/,
 	);
 });

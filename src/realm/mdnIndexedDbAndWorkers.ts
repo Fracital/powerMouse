@@ -4171,22 +4171,36 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 				if (ref[1] === '-0') return -0;
 				return Number(ref[1]);
 			}
-			if (kind === 'b') return BigInt(ref[1]);
+			if (kind === 'b') {
+				try {
+					return BigInt(ref[1]);
+				} catch {
+					return undefined;
+				}
+			}
 			if (kind === 'd') return new Date(ref[1] === 'NaN' ? NaN : ref[1]);
 			if (kind === 'r') return new RegExp(ref[1], ref[2]);
 			if (kind === 'ab') return base64ToBytes(ref[1]).buffer;
 			if (kind === 'ta') {
 				const bytes = base64ToBytes(ref[2]);
-				const Ctor = TYPED_CTORS[ref[1]];
+				const Ctor = Object.prototype.hasOwnProperty.call(TYPED_CTORS, ref[1])
+					? TYPED_CTORS[ref[1]]
+					: undefined;
 				if (!Ctor) return bytes;
-				if (ref[1] === 'DataView') return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+				if (ref[1] === 'DataView')
+					return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 				if (ref[1] === 'Uint8Array') return bytes;
-				return new Ctor(bytes.buffer, bytes.byteOffset, (bytes.byteLength / Ctor.BYTES_PER_ELEMENT) | 0);
+				return new Ctor(
+					bytes.buffer,
+					bytes.byteOffset,
+					(bytes.byteLength / Ctor.BYTES_PER_ELEMENT) | 0,
+				);
 			}
 			return undefined;
 		}
 		for (let i = 0; i < rawNodes.length; i++) {
 			const rn = rawNodes[i];
+			if (!rn || typeof rn !== 'object') continue;
 			const obj = built[i];
 			if (rn.t === 'A') {
 				for (let j = 0; j < rn.e.length; j++) {
