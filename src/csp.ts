@@ -210,8 +210,34 @@ export const BLOB_COPIES = [
 
 /** the schemes whose URLs name no host: the browser judges their sources as written */
 export const LOCAL = /^(data|blob|filesystem|mediastream):$/i;
+export function isLocalScheme(value: string): boolean {
+	const len = value.length;
+	if (
+		(len !== 5 && len !== 11 && len !== 12) ||
+		value.charCodeAt(len - 1) !== 58
+	)
+		return false;
+	const lower = value.toLowerCase();
+	return (
+		lower === 'data:' ||
+		lower === 'blob:' ||
+		lower === 'filesystem:' ||
+		lower === 'mediastream:'
+	);
+}
 export const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
 export const NETWORK = /^(https?|wss?):$/i;
+export function isNetworkScheme(value: string): boolean {
+	const len = value.length;
+	if (len < 3 || len > 6 || value.charCodeAt(len - 1) !== 58) return false;
+	const lower = value.toLowerCase();
+	return (
+		lower === 'https:' ||
+		lower === 'http:' ||
+		lower === 'wss:' ||
+		lower === 'ws:'
+	);
+}
 
 /**
  * The sources the browser gets for a fetch directive whose page sources
@@ -232,9 +258,9 @@ export function browserSources(
 	let addBlob = false;
 	for (let i = 0; i < sources.length; i++) {
 		const lower = sources[i].toLowerCase();
-		if (mayAddBlob && !addBlob && lower !== "'none'" && !LOCAL.test(lower))
+		if (mayAddBlob && !addBlob && lower !== "'none'" && !isLocalScheme(lower))
 			addBlob = true;
-		if (SCHEME.test(lower) && !NETWORK.test(lower) && !kept.includes(lower))
+		if (SCHEME.test(lower) && !isNetworkScheme(lower) && !kept.includes(lower))
 			kept.push(lower);
 	}
 	if (addBlob) {
@@ -399,7 +425,7 @@ function namesURLs(sources: string[]): boolean {
 		return (
 			lower === "'self'" ||
 			lower === '*' ||
-			NETWORK.test(lower) ||
+			isNetworkScheme(lower) ||
 			(!lower.startsWith("'") && !SCHEME.test(lower))
 		);
 	});

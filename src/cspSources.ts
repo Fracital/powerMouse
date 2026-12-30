@@ -7,7 +7,7 @@
 // DocumentClient pageRefusals), and its 1.3 KB are in no document that
 // makes none. The service worker and the worker bundles import it as any
 // module.
-import { LOCAL, NETWORK, SCHEME, type HopPolicy } from './csp';
+import { isLocalScheme, isNetworkScheme, SCHEME, type HopPolicy } from './csp';
 
 /** whether `url` is refused by the enforced (`enforce`) or report-only policies of `policies` for `directive`, after a redirect */
 export function hopRefusals(
@@ -106,8 +106,8 @@ export function sourceMatches(
 	if (lower === '*')
 		// any network URL, or one of the page's own scheme
 		return (
-			NETWORK.test(url.protocol) ||
-			(scheme === self.protocol.slice(0, -1) && !LOCAL.test(url.protocol))
+			isNetworkScheme(url.protocol) ||
+			(scheme === self.protocol.slice(0, -1) && !isLocalScheme(url.protocol))
 		);
 	if (lower === "'self'") {
 		if (self.origin === 'null') return false;
@@ -200,7 +200,14 @@ function hostSourceMatches(
  * Policy), so an extension's script a content script adds to a page runs
  * under the page's script-src (measured, Chrome 157)
  */
-const EXTENSION_RESOURCE = /^[a-p]{32}\.invalid$/;
+function isExtensionResourceHost(host: string): boolean {
+	if (host.length !== 40 || !host.endsWith('.invalid')) return false;
+	for (let i = 0; i < 32; i++) {
+		const c = host.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+}
 
 /** whether `url` matches a directive's `sources` ('none' alone, or nothing, matches nothing; an extension's resource, everything) */
 export function sourcesMatch(
@@ -211,7 +218,7 @@ export function sourcesMatch(
 ): boolean {
 	if (
 		url.protocol === 'chrome-extension:' ||
-		(url.protocol === 'https:' && EXTENSION_RESOURCE.test(url.hostname))
+		(url.protocol === 'https:' && isExtensionResourceHost(url.hostname))
 	)
 		return true;
 	return sources.some((source) => sourceMatches(source, url, self, redirected));
