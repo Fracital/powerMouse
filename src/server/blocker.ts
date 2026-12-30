@@ -1044,12 +1044,15 @@ export class Blocker implements BlockerLike {
 		const answer = own ? this.#askOwn(input) : this.#call(input, OP.check);
 		if (answer === null) return null;
 		try {
-			const parsed = JSON.parse(answer) as {
+			const parsed: unknown = JSON.parse(answer);
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+				return null;
+			const record = parsed as {
 				block?: boolean;
 				redirect?: string;
 				url?: string;
 			};
-			const verdict: Verdict = { block: !!parsed.block, ...parsed };
+			const verdict: Verdict = { block: !!record.block, ...record };
 			if (this.#checkCache.size >= 512) {
 				const oldest = this.#checkCache.keys().next().value;
 				if (oldest !== undefined) this.#checkCache.delete(oldest);
@@ -1212,7 +1215,11 @@ export class Blocker implements BlockerLike {
 		if (answer === null) return null;
 		let parsed: CosmeticResources | null;
 		try {
-			parsed = JSON.parse(answer) as CosmeticResources;
+			const raw: unknown = JSON.parse(answer);
+			parsed =
+				raw && typeof raw === 'object' && !Array.isArray(raw)
+					? (raw as CosmeticResources)
+					: null;
 		} catch (error) {
 			parsed = null;
 		}
@@ -1234,7 +1241,8 @@ export class Blocker implements BlockerLike {
 		);
 		if (answer === null) return [];
 		try {
-			return JSON.parse(answer) as string[];
+			const parsed: unknown = JSON.parse(answer);
+			return Array.isArray(parsed) ? (parsed as string[]) : [];
 		} catch (error) {
 			return [];
 		}
