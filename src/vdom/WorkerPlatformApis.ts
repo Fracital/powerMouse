@@ -1209,6 +1209,14 @@ export function discoverModuleWorkerDependencies(
  * webpack 5 classic worker chunk maps (`i.p="/assets/"`,
  * `i.u=e=>""+({123:"hash",...})[e]+".js"`).
  */
+const WORKER_IMPORT_SCRIPTS_DIRECT_RE = /\bimportScripts\s*\(([^)]*)\)/g;
+const WORKER_IMPORT_SCRIPTS_STR_RE = /(["'`])([^"'`\\]+)\1/g;
+const WORKER_WEBPACK_PUB_PATH_RE =
+	/(?:^|[;,({\s])([$_a-zA-Z][$_a-zA-Z0-9]*)\.p\s*=\s*(["'])([^"']+)\2/g;
+const WORKER_WEBPACK_MAP_RE =
+	/([$_a-zA-Z][$_a-zA-Z0-9]*)\.u\s*=\s*(?:[$_a-zA-Z][$_a-zA-Z0-9]*|\([^)]*\))\s*=>\s*(?:["']{2}\s*\+\s*)?\(\{([^}]+)\}\)\s*\[[^\]]+\]\s*\+\s*(["'])(\.[a-zA-Z0-9._-]+)\3/g;
+const WORKER_WEBPACK_ENTRY_RE = /:\s*(["'])([^"'\\]+)\1/g;
+
 export function discoverClassicWorkerImportScripts(
 	source: string,
 	scriptUrl: string,
@@ -1236,13 +1244,15 @@ export function discoverClassicWorkerImportScripts(
 	};
 
 	// 1. Direct static string literal calls: importScripts('a.js', "b.js")
-	const directRe = /\bimportScripts\s*\(([^)]*)\)/g;
+	WORKER_IMPORT_SCRIPTS_DIRECT_RE.lastIndex = 0;
 	let directMatch: RegExpExecArray | null;
-	while ((directMatch = directRe.exec(source)) !== null) {
+	while (
+		(directMatch = WORKER_IMPORT_SCRIPTS_DIRECT_RE.exec(source)) !== null
+	) {
 		const argsSrc = directMatch[1] ?? '';
-		const strRe = /(["'`])([^"'`\\]+)\1/g;
+		WORKER_IMPORT_SCRIPTS_STR_RE.lastIndex = 0;
 		let strMatch: RegExpExecArray | null;
-		while ((strMatch = strRe.exec(argsSrc)) !== null) {
+		while ((strMatch = WORKER_IMPORT_SCRIPTS_STR_RE.exec(argsSrc)) !== null) {
 			if (strMatch[2] && !strMatch[2].includes('${')) {
 				addUrl(strMatch[2], scriptUrl);
 			}
@@ -1252,35 +1262,38 @@ export function discoverClassicWorkerImportScripts(
 	// 2. Webpack 5 classic worker chunk loader:
 	//    i.p="/assets/"
 	//    i.u=e=>""+({276171:"d6f391d398ea9189",...})[e]+".js"
-	const publicPaths = new Map<string, string>();
-	const pubPathRe =
-		/(?:^|[;,({\s])([$_a-zA-Z][$_a-zA-Z0-9]*)\.p\s*=\s*(["'])([^"']+)\2/g;
-	let pubMatch: RegExpExecArray | null;
-	while ((pubMatch = pubPathRe.exec(source)) !== null) {
-		if (pubMatch[1] && pubMatch[3] !== undefined) {
-			publicPaths.set(pubMatch[1], pubMatch[3]);
+	if (source.includes('.u')) {
+		let publicPaths: Map<string, string> | null = null;
+		if (source.includes('.p')) {
+			WORKER_WEBPACK_PUB_PATH_RE.lastIndex = 0;
+			let pubMatch: RegExpExecArray | null;
+			while ((pubMatch = WORKER_WEBPACK_PUB_PATH_RE.exec(source)) !== null) {
+				if (pubMatch[1] && pubMatch[3] !== undefined) {
+					if (!publicPaths) publicPaths = new Map();
+					publicPaths.set(pubMatch[1], pubMatch[3]);
+				}
+			}
 		}
-	}
 
-	const webpackMapRe =
-		/([$_a-zA-Z][$_a-zA-Z0-9]*)\.u\s*=\s*(?:[$_a-zA-Z][$_a-zA-Z0-9]*|\([^)]*\))\s*=>\s*(?:["']{2}\s*\+\s*)?\(\{([^}]+)\}\)\s*\[[^\]]+\]\s*\+\s*(["'])(\.[a-zA-Z0-9._-]+)\3/g;
-	let mapMatch: RegExpExecArray | null;
-	while ((mapMatch = webpackMapRe.exec(source)) !== null) {
-		const ident = mapMatch[1] ?? '';
-		const mapBody = mapMatch[2] ?? '';
-		const ext = mapMatch[4] ?? '.js';
-		const pubPath = publicPaths.get(ident) ?? './';
-		let baseForChunks: string;
-		try {
-			baseForChunks = new URL(pubPath, scriptUrl).href;
-		} catch {
-			baseForChunks = scriptUrl;
-		}
-		const entryRe = /:\s*(["'])([^"'\\]+)\1/g;
-		let entryMatch: RegExpExecArray | null;
-		while ((entryMatch = entryRe.exec(mapBody)) !== null) {
-			if (entryMatch[2]) {
-				addUrl(`${entryMatch[2]}${ext}`, baseForChunks);
+		WORKER_WEBPACK_MAP_RE.lastIndex = 0;
+		let mapMatch: RegExpExecArray | null;
+		while ((mapMatch = WORKER_WEBPACK_MAP_RE.exec(source)) !== null) {
+			const ident = mapMatch[1] ?? '';
+			const mapBody = mapMatch[2] ?? '';
+			const ext = mapMatch[4] ?? '.js';
+			const pubPath = publicPaths?.get(ident) ?? './';
+			let baseForChunks: string;
+			try {
+				baseForChunks = new URL(pubPath, scriptUrl).href;
+			} catch {
+				baseForChunks = scriptUrl;
+			}
+			WORKER_WEBPACK_ENTRY_RE.lastIndex = 0;
+			let entryMatch: RegExpExecArray | null;
+			while ((entryMatch = WORKER_WEBPACK_ENTRY_RE.exec(mapBody)) !== null) {
+				if (entryMatch[2]) {
+					addUrl(`${entryMatch[2]}${ext}`, baseForChunks);
+				}
 			}
 		}
 	}
