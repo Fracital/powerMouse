@@ -142,6 +142,32 @@ fn lz4_emit_literals(out: &mut Vec<u8>, lits: &[u8]) {
 	out.extend_from_slice(lits);
 }
 
+#[inline]
+fn lz4_match_length(src: &[u8], candidate: usize, ip: usize, match_limit: usize) -> usize {
+	let max_ml = match_limit - ip;
+	let c = &src[candidate + LZ4_MIN_MATCH..candidate + max_ml];
+	let p = &src[ip + LZ4_MIN_MATCH..match_limit];
+	let mut ml = LZ4_MIN_MATCH;
+	let mut ci = c.chunks_exact(8);
+	let mut pi = p.chunks_exact(8);
+	for (cb, pb) in (&mut ci).zip(&mut pi) {
+		let cw = u64::from_le_bytes(cb.try_into().unwrap());
+		let pw = u64::from_le_bytes(pb.try_into().unwrap());
+		let diff = cw ^ pw;
+		if diff != 0 {
+			return ml + (diff.trailing_zeros() >> 3) as usize;
+		}
+		ml += 8;
+	}
+	for (&cb, &pb) in ci.remainder().iter().zip(pi.remainder()) {
+		if cb != pb {
+			return ml;
+		}
+		ml += 1;
+	}
+	ml
+}
+
 /// Compresses `src` into a raw LZ4 block (no frame header).
 pub fn lz4_compress_block(src: &[u8]) -> Vec<u8> {
 	let n = src.len();
@@ -171,10 +197,7 @@ pub fn lz4_compress_block(src: &[u8]) -> Vec<u8> {
 				&& src[candidate..candidate + 4] == src[ip..ip + 4]
 			{
 				let lit_len = ip - anchor;
-				let mut ml = LZ4_MIN_MATCH;
-				while ip + ml < match_limit && src[candidate + ml] == src[ip + ml] {
-					ml += 1;
-				}
+				let ml = lz4_match_length(src, candidate, ip, match_limit);
 				let token_lit = lit_len.min(15) as u8;
 				let token_match = (ml - LZ4_MIN_MATCH).min(15) as u8;
 				out.push((token_lit << 4) | token_match);
@@ -303,10 +326,17 @@ pub fn lz4_decompress_block(src: &[u8], max_output_bytes: usize) -> Result<Vec<u
 		let start = out.len() - offset;
 		if offset >= match_len {
 			out.extend_from_within(start..start + match_len);
+		} else if offset == 1 {
+			let byte = out[start];
+			out.resize(out.len() + match_len, byte);
 		} else {
-			for i in 0..match_len {
-				let byte = out[start + i];
-				out.push(byte);
+			out.reserve(match_len);
+			let mut copied = offset;
+			out.extend_from_within(start..start + offset);
+			while copied < match_len {
+				let chunk = copied.min(match_len - copied);
+				out.extend_from_within(start..start + chunk);
+				copied += chunk;
 			}
 		}
 	}
@@ -418,16 +448,14 @@ impl<'a> Reader<'a> {
 		let mut shift: u32 = 0;
 		loop {
 			let b = self.read_u8()?;
-			if shift < 32 {
-				v |= ((b & 0x7f) as u32) << shift;
+			if shift == 28 && (b & 0xf0) != 0 {
+				return Err("varuint overflow".to_string());
 			}
+			v |= ((b & 0x7f) as u32) << shift;
 			if (b & 0x80) == 0 {
 				return Ok(v);
 			}
 			shift += 7;
-			if shift > 35 {
-				return Err("varuint overflow".to_string());
-			}
 		}
 	}
 
@@ -1107,5 +1135,15 @@ mod tests {
 		assert_eq!(n1 + n2, stream.len());
 		assert_eq!(f2.opcode, 0x0a);
 		assert_eq!(f2.payload, b"pong");
+	}
+
+	#[test]
+	fn wire_rejects_overflowing_5byte_varuint() {
+		// 5-byte varuint with bits above bit 31 set in the 5th byte.
+		let mut r = Reader::new(&[0x80, 0x80, 0x80, 0x80, 0x10], 0);
+		assert!(r.read_varuint().is_err());
+		// Max valid u32 varuint (0xffff_ffff).
+		let mut r_ok = Reader::new(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0);
+		assert_eq!(r_ok.read_varuint().unwrap(), u32::MAX);
 	}
 }
