@@ -357,20 +357,20 @@ export default class SyncModule extends Module<DocumentClient> {
 	 */
 	fetch(
 		url: urlLike,
-		init?: Omit<RequestInit, 'signal'>,
+		init?: Omit<RequestInit, 'signal'> | null,
 		loopback?: boolean,
 		limit?: number,
 	): SyncResponse;
 	fetch(
 		url: urlLike,
-		init: Omit<RequestInit, 'signal'>,
+		init: Omit<RequestInit, 'signal'> | null,
 		loopback: boolean,
 		limit: number | undefined,
 		budget: number,
 	): SyncResponse | null;
 	fetch(
 		url: urlLike,
-		init: Omit<RequestInit, 'signal'> = {},
+		init: Omit<RequestInit, 'signal'> | null = {},
 		loopback = false,
 		// a shorter limit than the bridge's own, for a caller that has a
 		// fallback
@@ -378,14 +378,15 @@ export default class SyncModule extends Module<DocumentClient> {
 		// with one, a request over it is not sent and the answer is null
 		budget?: number,
 	): SyncResponse | null {
+		const safeInit = init ?? {};
 		if (loopback) {
 			const sync = this.#routedSync();
 			if (sync)
 				return budget === undefined
-					? sync.fetch(url, init, loopback, limit)
-					: sync.fetch(url, init, loopback, limit, budget);
+					? sync.fetch(url, safeInit, loopback, limit)
+					: sync.fetch(url, safeInit, loopback, limit, budget);
 		}
-		const responseInit = this.#send(url, init, loopback, limit, budget);
+		const responseInit = this.#send(url, safeInit, loopback, limit, budget);
 		return responseInit && createResponse(responseInit);
 	}
 	#send(

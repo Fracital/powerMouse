@@ -232,3 +232,11 @@ test('PacketBatch constructor accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('Sync.fetch guards null init', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(resolve('src/inject/dom/modules/Sync.ts'), 'utf8'),
+	);
+	assert.match(src, /const safeInit = init \?\? \{\};/);
+	assert.match(src, /this\.#send\(url, safeInit, loopback, limit, budget\)/);
+});
