@@ -1862,6 +1862,11 @@ export class VirtualAudioProcessingEvent extends VirtualAudioRtcEvent {
 	readonly outputBuffer: VirtualAudioBuffer;
 
 	constructor(type: string, init: VirtualAudioProcessingEventInit) {
+		if (!init || typeof init !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'AudioProcessingEvent': 2nd argument is not an object.",
+			);
+		}
 		super(type, init);
 		this.playbackTime = Number(init.playbackTime) || 0;
 		this.inputBuffer = init.inputBuffer;
@@ -3348,6 +3353,11 @@ export class VirtualMediaStreamTrackEvent extends VirtualAudioRtcEvent {
 	readonly track: VirtualMediaStreamTrack;
 
 	constructor(type: string, init: { track: VirtualMediaStreamTrack }) {
+		if (!init || typeof init !== 'object' || !init.track) {
+			throw new TypeError(
+				"Failed to construct 'MediaStreamTrackEvent': member 'track' is required.",
+			);
+		}
 		super(type);
 		this.track = init.track;
 	}
@@ -3763,6 +3773,11 @@ export class VirtualRTCDataChannelEvent extends VirtualAudioRtcEvent {
 	readonly channel: VirtualRTCDataChannel;
 
 	constructor(type: string, init: { channel: VirtualRTCDataChannel }) {
+		if (!init || typeof init !== 'object' || !init.channel) {
+			throw new TypeError(
+				"Failed to construct 'RTCDataChannelEvent': member 'channel' is required.",
+			);
+		}
 		super(type);
 		this.channel = init.channel;
 	}

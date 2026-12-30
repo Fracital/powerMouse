@@ -295,6 +295,18 @@ test('VirtualAudioNode accepts null options', async () => {
 		assert.equal(node.channelCount, 2);
 		assert.equal(node.numberOfInputs, 1);
 		assert.equal(node.numberOfOutputs, 1);
+		assert.throws(
+			() => new mod.VirtualAudioProcessingEvent('audioprocess', null),
+			TypeError,
+		);
+		assert.throws(
+			() => new mod.VirtualMediaStreamTrackEvent('addtrack', null),
+			TypeError,
+		);
+		assert.throws(
+			() => new mod.VirtualRTCDataChannelEvent('datachannel', null),
+			TypeError,
+		);
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
