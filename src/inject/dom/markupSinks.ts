@@ -71,8 +71,6 @@ type ShadowOptions = {
 const EMPTY: [] = [];
 const SHADOW_MODE_RE = /shadowrootmode/i;
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
-const AMP_RE = /&/g;
-const QUOT_RE = /"/g;
 
 const isIP = (host: string): boolean => {
 	if (host.length === 0) return false;
@@ -83,8 +81,20 @@ const isIP = (host: string): boolean => {
 };
 
 const escapeAttribute = (value: string): string => {
-	const amp = value.includes('&') ? value.replace(AMP_RE, '&amp;') : value;
-	return amp.includes('"') ? amp.replace(QUOT_RE, '&quot;') : amp;
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 38) {
+			out += value.slice(last, i) + '&amp;';
+			last = i + 1;
+		} else if (c === 34) {
+			out += value.slice(last, i) + '&quot;';
+			last = i + 1;
+		}
+	}
+	return last === 0 ? value : out + value.slice(last);
 };
 
 export function markupSinks(context: SinkContext) {
