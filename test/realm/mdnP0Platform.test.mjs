@@ -796,5 +796,31 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		assert.equal(req.method, 'GET');
 		const res = mod.VirtualResponse.json({ ok: true }, null);
 		assert.equal(res.status, 200);
+
+		let endingsCoercions = 0;
+		const badEndings = {
+			toString() {
+				endingsCoercions++;
+				return 'bogus';
+			},
+		};
+		assert.throws(
+			() => new mod.VirtualBlob(['x'], { endings: badEndings }),
+			TypeError,
+		);
+		assert.equal(endingsCoercions, 1);
+
+		let statusCoercions = 0;
+		const badStatus = {
+			valueOf() {
+				statusCoercions++;
+				return 999;
+			},
+		};
+		assert.throws(
+			() => new mod.VirtualResponse('x', { status: badStatus }),
+			RangeError,
+		);
+		assert.equal(statusCoercions, 1);
 	});
 });
