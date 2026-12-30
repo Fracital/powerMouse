@@ -437,10 +437,18 @@ export async function readShort(
 					const read = pending ?? reader.read();
 					pending = null;
 					const got = await read;
-					if (got.done) controller.close();
-					else controller.enqueue(got.value);
+					try {
+						if (got.done) controller.close();
+						else controller.enqueue(got.value);
+					} catch {
+						// stream already closed or cancelled
+					}
 				} catch (error) {
-					controller.error(error);
+					try {
+						controller.error(error);
+					} catch {
+						// stream already closed or cancelled
+					}
 				}
 			},
 			cancel(reason) {

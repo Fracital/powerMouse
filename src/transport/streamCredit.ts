@@ -163,17 +163,29 @@ export function watchCredit(
 					const step = await reader.read();
 					if (step.done) {
 						watch.end();
-						controller.close();
+						try {
+							controller.close();
+						} catch {
+							// stream already closed or cancelled
+						}
 						return;
 					}
 					if (!watch.settled && server < 4) {
 						server++;
 						watch.fromServer(new Uint8Array(step.value));
 					}
-					controller.enqueue(step.value);
+					try {
+						controller.enqueue(step.value);
+					} catch {
+						watch.end();
+					}
 				} catch (error) {
 					watch.end();
-					controller.error(error);
+					try {
+						controller.error(error);
+					} catch {
+						// stream already closed or cancelled
+					}
 				}
 			},
 			cancel(reason) {

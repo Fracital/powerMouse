@@ -219,13 +219,21 @@ export function untilDone(
 					read = await reader.read();
 				} catch (error) {
 					done();
-					controller.error(error);
+					try {
+						controller.error(error);
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
-				if (read.done) {
+				try {
+					if (read.done) {
+						done();
+						controller.close();
+					} else controller.enqueue(read.value);
+				} catch {
 					done();
-					controller.close();
-				} else controller.enqueue(read.value);
+				}
 			},
 			cancel(reason) {
 				done();
