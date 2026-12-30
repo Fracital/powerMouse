@@ -1573,6 +1573,68 @@ function findAssignedSlotForSlottable(
 	return null;
 }
 
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+const XML_NAME_RE =
+	// eslint-disable-next-line no-misleading-character-class
+	/^[A-Za-z_\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
+
+function validateAndExtractQName(
+	method: string,
+	namespaceURI: string | null | undefined,
+	qualifiedName: string,
+): { ns: string | null; prefix: string | null; localName: string; qname: string } {
+	const qname = String(qualifiedName);
+	if (!qname || !XML_NAME_RE.test(qname)) {
+		throw createDOMException(
+			`Failed to execute '${method}' on 'Document': The qualified name provided ('${qname}') contains invalid characters.`,
+			'InvalidCharacterError',
+		);
+	}
+	const ns =
+		namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
+			? null
+			: String(namespaceURI);
+	const colon = qname.indexOf(':');
+	let prefix: string | null = null;
+	let localName = qname;
+	if (colon >= 0) {
+		prefix = qname.slice(0, colon);
+		localName = qname.slice(colon + 1);
+		if (!prefix || !localName || localName.includes(':')) {
+			throw createDOMException(
+				`Failed to execute '${method}' on 'Document': The qualified name provided ('${qname}') is not a valid QName.`,
+				'NamespaceError',
+			);
+		}
+	}
+	if (prefix !== null && ns === null) {
+		throw createDOMException(
+			`Failed to execute '${method}' on 'Document': The namespace URI provided ('') is not valid for the namespace prefix provided ('${prefix}').`,
+			'NamespaceError',
+		);
+	}
+	if (prefix === 'xml' && ns !== XML_NS) {
+		throw createDOMException(
+			`Failed to execute '${method}' on 'Document': The namespace URI provided ('${ns ?? ''}') is not valid for the namespace prefix provided ('xml').`,
+			'NamespaceError',
+		);
+	}
+	if ((qname === 'xmlns' || prefix === 'xmlns') && ns !== XMLNS_NS) {
+		throw createDOMException(
+			`Failed to execute '${method}' on 'Document': The namespace URI provided ('${ns ?? ''}') is not valid for the namespace prefix provided ('xmlns').`,
+			'NamespaceError',
+		);
+	}
+	if (ns === XMLNS_NS && qname !== 'xmlns' && prefix !== 'xmlns') {
+		throw createDOMException(
+			`Failed to execute '${method}' on 'Document': The namespace URI provided ('${ns}') is not valid for the qualified name provided ('${qname}').`,
+			'NamespaceError',
+		);
+	}
+	return { ns, prefix, localName, qname };
+}
+
 function createDOMException(message: string, name: string): Error {
 	if (typeof DOMException === 'function') {
 		return new DOMException(message, name);
@@ -8063,13 +8125,7 @@ export class VirtualDocument extends VirtualNode {
 
 	createElement(tagName: string): VirtualElement {
 		const rawName = String(tagName);
-		if (
-			!rawName ||
-			// eslint-disable-next-line no-misleading-character-class
-			!/^[A-Za-z_\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/.test(
-				rawName,
-			)
-		) {
+		if (!rawName || !XML_NAME_RE.test(rawName)) {
 			throw createDOMException(
 				`Failed to execute 'createElement' on 'Document': The tag name provided ('${rawName}') is not a valid name.`,
 				'InvalidCharacterError',
@@ -8082,24 +8138,12 @@ export class VirtualDocument extends VirtualNode {
 		namespaceURI: string | null,
 		qualifiedName: string,
 	): VirtualElement {
-		const rawName = String(qualifiedName);
-		if (
-			!rawName ||
-			// eslint-disable-next-line no-misleading-character-class
-			!/^[A-Za-z_:\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/.test(
-				rawName,
-			)
-		) {
-			throw createDOMException(
-				`Failed to execute 'createElementNS' on 'Document': The qualified name provided ('${rawName}') contains invalid characters.`,
-				'InvalidCharacterError',
-			);
-		}
-		const ns =
-			namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
-				? null
-				: String(namespaceURI);
-		return this._createElementTrusted(rawName, ns);
+		const { ns, qname } = validateAndExtractQName(
+			'createElementNS',
+			namespaceURI,
+			qualifiedName,
+		);
+		return this._createElementTrusted(qname, ns);
 	}
 
 	/**
@@ -8436,7 +8480,14 @@ export class VirtualDocument extends VirtualNode {
 		ownerElement: null;
 		ownerDocument: VirtualDocument;
 	} {
-		const lower = String(localName).toLowerCase();
+		const rawName = String(localName);
+		if (!rawName || !XML_NAME_RE.test(rawName)) {
+			throw createDOMException(
+				`Failed to execute 'createAttribute' on 'Document': The local name provided ('${rawName}') is not a valid name.`,
+				'InvalidCharacterError',
+			);
+		}
+		const lower = rawName.toLowerCase();
 		const attr = {
 			nodeType: 2 as const,
 			name: lower,
@@ -8481,16 +8532,17 @@ export class VirtualDocument extends VirtualNode {
 		ownerElement: null;
 		ownerDocument: VirtualDocument;
 	} {
-		const qname = String(qualifiedName);
-		const colon = qname.indexOf(':');
-		const prefix = colon >= 0 ? qname.slice(0, colon) : null;
-		const localName = colon >= 0 ? qname.slice(colon + 1) : qname;
+		const { ns, prefix, localName, qname } = validateAndExtractQName(
+			'createAttributeNS',
+			namespace,
+			qualifiedName,
+		);
 		return {
 			nodeType: 2 as const,
 			name: qname,
 			localName,
 			nodeName: qname,
-			namespaceURI: namespace ? String(namespace) : null,
+			namespaceURI: ns,
 			prefix,
 			value: '',
 			get nodeValue(): string {
@@ -8523,11 +8575,24 @@ export class VirtualDocument extends VirtualNode {
 		ownerDocument: VirtualDocument;
 	} {
 		const t = String(target);
+		const d = String(data);
+		if (!t || !XML_NAME_RE.test(t)) {
+			throw createDOMException(
+				`Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('${t}') is not a valid name.`,
+				'InvalidCharacterError',
+			);
+		}
+		if (d.includes('?>')) {
+			throw createDOMException(
+				`Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('${d}') contains '?>'.`,
+				'InvalidCharacterError',
+			);
+		}
 		return {
 			nodeType: 7 as const,
 			target: t,
 			nodeName: t,
-			data: String(data),
+			data: d,
 			get nodeValue(): string {
 				return this.data;
 			},
@@ -8554,8 +8619,9 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	getElementById(id: string): VirtualElement | null {
-		if (!id) return null;
-		const list = this.idIndex.get(id);
+		const key = String(id);
+		if (!key) return null;
+		const list = this.idIndex.get(key);
 		return list && list.length > 0 ? list[0] : null;
 	}
 

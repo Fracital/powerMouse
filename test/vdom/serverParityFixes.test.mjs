@@ -463,3 +463,57 @@ test('insertAdjacentElement/Text and toggleAttribute coerce once and throw spec 
 		cleanup();
 	}
 });
+
+test('VirtualDocument validates QNames/names and coerces getElementById', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		doc.parseHTML('<html><body></body></html>');
+		const div = doc.createElement('div');
+		div.id = '42';
+		doc.body.appendChild(div);
+		assert.equal(doc.getElementById(42), div);
+		assert.equal(doc.getElementById({ toString: () => '42' }), div);
+
+		assert.throws(
+			() => doc.createElementNS(null, 'a:b'),
+			(err) => err.name === 'NamespaceError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createElementNS('http://www.w3.org/1999/xhtml', 'a:b:c'),
+			(err) => err.name === 'NamespaceError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createElementNS('http://example.com/ns', 'xml:lang'),
+			(err) => err.name === 'NamespaceError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createAttribute('bad name'),
+			(err) =>
+				err.name === 'InvalidCharacterError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createAttributeNS(null, 'p:attr'),
+			(err) => err.name === 'NamespaceError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createAttributeNS('http://example.com/ns', 'xmlns:p'),
+			(err) => err.name === 'NamespaceError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createProcessingInstruction('bad target', 'ok'),
+			(err) =>
+				err.name === 'InvalidCharacterError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => doc.createProcessingInstruction('pi', 'a?>b'),
+			(err) =>
+				err.name === 'InvalidCharacterError' && err instanceof DOMException,
+		);
+		const pi = doc.createProcessingInstruction('xml-stylesheet', 'href="a"');
+		assert.equal(pi.target, 'xml-stylesheet');
+		assert.equal(pi.data, 'href="a"');
+	} finally {
+		cleanup();
+	}
+});
