@@ -295,6 +295,20 @@ describe('VirtualCanvasRenderingContext2D rasterization', () => {
 		const readBack = ctx.getImageData(1, 1, 2, 2);
 		assert.deepEqual(Array.from(readBack.data), Array.from(img.data));
 		assert.deepEqual(pixelAt(ctx, 6, 6), [0, 0, 0, 0]);
+
+		// Non-finite coords coerce to 0; zero dimensions throw IndexSizeError.
+		ctx.putImageData(img, Number.NaN, 0);
+		assert.deepEqual(
+			Array.from(ctx.getImageData(Number.POSITIVE_INFINITY, 0, 1, 1).data),
+			[12, 34, 56, 200],
+		);
+		assert.throws(() => ctx.createImageData(0, 2), { name: 'IndexSizeError' });
+		assert.throws(() => ctx.getImageData(0, 0, 0, 2), {
+			name: 'IndexSizeError',
+		});
+		assert.throws(() => ctx.getImageData(0, 0, Number.NaN, 2), {
+			name: 'IndexSizeError',
+		});
 	});
 
 	test('Path2D addPath, bezierCurveTo, ellipse, isPointInPath, and lineDash', () => {

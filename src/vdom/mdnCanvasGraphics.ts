@@ -1173,6 +1173,20 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 // ImageData & ImageBitmap
 // ---------------------------------------------------------------------------
 
+function toCanvasLong(value: number): number {
+	const n = Number(value);
+	return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
+function createIndexSizeError(message: string): Error {
+	if (typeof DOMException === 'function') {
+		return new DOMException(message, 'IndexSizeError');
+	}
+	const err = new Error(message);
+	err.name = 'IndexSizeError';
+	return err;
+}
+
 export class VirtualImageData {
 	readonly width: number;
 	readonly height: number;
@@ -4280,9 +4294,16 @@ export class VirtualCanvasRenderingContext2D {
 				colorSpace: swOrImageData.colorSpace,
 			});
 		}
+		const w = toCanvasLong(swOrImageData);
+		const h = toCanvasLong(sh ?? 0);
+		if (w === 0 || h === 0) {
+			throw createIndexSizeError(
+				'The source width or height in createImageData cannot be zero.',
+			);
+		}
 		return new VirtualImageData(
-			Math.abs(swOrImageData),
-			Math.abs(sh ?? 0),
+			Math.abs(w),
+			Math.abs(h),
 			settings ?? { colorSpace: this._attributes.colorSpace },
 		);
 	}
@@ -4294,10 +4315,15 @@ export class VirtualCanvasRenderingContext2D {
 		sh: number,
 		settings?: VirtualImageDataSettings,
 	): VirtualImageData {
-		let x = Math.trunc(sx);
-		let y = Math.trunc(sy);
-		let w = Math.trunc(sw);
-		let h = Math.trunc(sh);
+		let x = toCanvasLong(sx);
+		let y = toCanvasLong(sy);
+		let w = toCanvasLong(sw);
+		let h = toCanvasLong(sh);
+		if (w === 0 || h === 0) {
+			throw createIndexSizeError(
+				'The source width or height in getImageData cannot be zero.',
+			);
+		}
 		if (w < 0) {
 			x += w;
 			w = -w;
@@ -4344,15 +4370,15 @@ export class VirtualCanvasRenderingContext2D {
 		const dst = this.canvas.getPixelBuffer();
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
-		const ix = Math.trunc(dx);
-		const iy = Math.trunc(dy);
+		const ix = toCanvasLong(dx);
+		const iy = toCanvasLong(dy);
 
-		let sx0 = dirtyX !== undefined ? Math.trunc(dirtyX) : 0;
-		let sy0 = dirtyY !== undefined ? Math.trunc(dirtyY) : 0;
+		let sx0 = dirtyX !== undefined ? toCanvasLong(dirtyX) : 0;
+		let sy0 = dirtyY !== undefined ? toCanvasLong(dirtyY) : 0;
 		let dw =
-			dirtyWidth !== undefined ? Math.trunc(dirtyWidth) : imageData.width;
+			dirtyWidth !== undefined ? toCanvasLong(dirtyWidth) : imageData.width;
 		let dh =
-			dirtyHeight !== undefined ? Math.trunc(dirtyHeight) : imageData.height;
+			dirtyHeight !== undefined ? toCanvasLong(dirtyHeight) : imageData.height;
 
 		if (dw < 0) {
 			sx0 += dw;
