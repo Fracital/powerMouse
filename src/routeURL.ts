@@ -669,6 +669,14 @@ function bytesToBinaryString(bytes: Uint8Array): string {
 
 export function parseDataURI(pathname: string): DataURI {
 	const comma = pathname.indexOf(',');
+	if (comma === -1) {
+		const [mime, ...attributes] = pathname.split(';');
+		return {
+			mime: mime ?? '',
+			attributes,
+			data: '',
+		};
+	}
 	const type = pathname.slice(0, comma);
 	let data = pathname.slice(comma + 1);
 	const [mime, ...attributes] = type.split(';');
