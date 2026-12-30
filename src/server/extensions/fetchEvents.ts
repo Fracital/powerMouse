@@ -197,7 +197,9 @@ export class FetchEvents {
 				bus.onmessage = null;
 				try {
 					bus.close();
-				} catch {}
+				} catch {
+					// already closed during worker teardown
+				}
 				this.#buses.delete(name);
 			}
 		}
