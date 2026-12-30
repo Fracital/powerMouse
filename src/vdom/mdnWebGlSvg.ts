@@ -2543,6 +2543,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 4 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -2554,6 +2558,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 9 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -2565,6 +2573,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 16 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -3647,8 +3659,8 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 		if (
-			!Number.isFinite(first) ||
-			!Number.isFinite(count) ||
+			!Number.isInteger(first) ||
+			!Number.isInteger(count) ||
 			first < 0 ||
 			count < 0
 		) {
@@ -3692,8 +3704,8 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 		if (
-			!Number.isFinite(count) ||
-			!Number.isFinite(offset) ||
+			!Number.isInteger(count) ||
+			!Number.isInteger(offset) ||
 			count < 0 ||
 			offset < 0
 		) {
@@ -4070,9 +4082,17 @@ export class VirtualWebGLRenderingContext {
 				VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE:
 					GL2_CONSTANTS.VERTEX_ATTRIB_ARRAY_DIVISOR,
 				vertexAttribDivisorANGLE: (index: number, divisor: number) => {
-					if (index >= 0 && index < this._maxVertexAttribs) {
-						this._boundVao._attribs[index].divisor = divisor;
+					if (
+						!Number.isInteger(index) ||
+						index < 0 ||
+						index >= this._maxVertexAttribs
+					) {
+						this._setError(GL_CONSTANTS.INVALID_VALUE);
+						return;
 					}
+					this._boundVao._attribs[index].divisor = Number.isFinite(divisor)
+						? Math.max(0, Math.trunc(divisor))
+						: 0;
 				},
 				drawArraysInstancedANGLE: (
 					mode: number,
@@ -4080,6 +4100,10 @@ export class VirtualWebGLRenderingContext {
 					count: number,
 					primcount: number,
 				) => {
+					if (!Number.isInteger(primcount) || primcount < 0) {
+						this._setError(GL_CONSTANTS.INVALID_VALUE);
+						return;
+					}
 					if (primcount > 0) this.drawArrays(mode, first, count);
 				},
 				drawElementsInstancedANGLE: (
@@ -4089,6 +4113,10 @@ export class VirtualWebGLRenderingContext {
 					offset: number,
 					primcount: number,
 				) => {
+					if (!Number.isInteger(primcount) || primcount < 0) {
+						this._setError(GL_CONSTANTS.INVALID_VALUE);
+						return;
+					}
 					if (primcount > 0) {
 						this.drawElements(mode, count, type, offset);
 					}
@@ -4902,6 +4930,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		values: Float32Array | number[],
 		srcOffset = 0,
 	): void {
+		if (!Number.isInteger(srcOffset) || srcOffset < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		if (buffer === GL2_CONSTANTS.COLOR) {
 			const prev = [...this._clearColor] as [number, number, number, number];
 			this.clearColor(
@@ -4923,6 +4955,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		values: Int32Array | number[],
 		srcOffset = 0,
 	): void {
+		if (!Number.isInteger(srcOffset) || srcOffset < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		if (buffer === GL2_CONSTANTS.STENCIL) {
 			this._stencilBuffer.fill((values[srcOffset] ?? 0) & 0xff);
 		}
@@ -4932,8 +4968,12 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		_buffer: number,
 		_drawbuffer: number,
 		_values: Uint32Array | number[],
-		_srcOffset = 0,
+		srcOffset = 0,
 	): void {
+		if (!Number.isInteger(srcOffset) || srcOffset < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		// Integer color attachment clear no-op.
 	}
 
@@ -5271,6 +5311,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 6 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5282,6 +5326,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 6 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5293,6 +5341,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 8 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5304,6 +5356,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 8 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5315,6 +5371,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 12 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5326,6 +5386,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (value.length === 0 || value.length % 12 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(value));
 		}
 	}
@@ -5513,7 +5577,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 
 	vertexAttribDivisor(index: number, divisor: number): void {
 		if (
-			!Number.isFinite(index) ||
+			!Number.isInteger(index) ||
 			!Number.isFinite(divisor) ||
 			index < 0 ||
 			index >= this._maxVertexAttribs ||
@@ -5531,7 +5595,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		count: number,
 		instanceCount: number,
 	): void {
-		if (!Number.isFinite(instanceCount) || instanceCount < 0) {
+		if (!Number.isInteger(instanceCount) || instanceCount < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -5549,7 +5613,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		offset: number,
 		instanceCount: number,
 	): void {
-		if (!Number.isFinite(instanceCount) || instanceCount < 0) {
+		if (!Number.isInteger(instanceCount) || instanceCount < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -5568,7 +5632,12 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		type: number,
 		offset: number,
 	): void {
-		if (end < start) {
+		if (
+			!Number.isInteger(start) ||
+			!Number.isInteger(end) ||
+			start < 0 ||
+			end < start
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
