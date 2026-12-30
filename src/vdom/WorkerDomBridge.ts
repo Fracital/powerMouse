@@ -1492,24 +1492,35 @@ function fallbackBtoa(input: string): string {
 	return out;
 }
 
-const ATOB_WS_RE = /[\t\n\f\r ]+/g;
-const ATOB_PAD_RE = /=+$/;
-
 function fallbackAtob(input: string): string {
-	const s = String(input);
-	const cleaned =
-		s.includes(' ') || s.includes('\n') || s.includes('\t') || s.includes('\r') || s.includes('\f')
-			? s.replace(ATOB_WS_RE, '')
-			: s;
+	const raw = String(input);
+	let hasWs = false;
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+			hasWs = true;
+			break;
+		}
+	}
+	let cleaned = raw;
+	if (hasWs) {
+		cleaned = '';
+		for (let i = 0; i < raw.length; i++) {
+			const c = raw.charCodeAt(i);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 12 && c !== 13) {
+				cleaned += raw[i];
+			}
+		}
+	}
 	if (cleaned.length % 4 === 1) {
 		throw createBridgeDOMException(
 			'The string to be decoded is not correctly encoded.',
 			'InvalidCharacterError',
 		);
 	}
-	const padded = cleaned.endsWith('=')
-		? cleaned.replace(ATOB_PAD_RE, '')
-		: cleaned;
+	let padEnd = cleaned.length;
+	while (padEnd > 0 && cleaned.charCodeAt(padEnd - 1) === 61) padEnd--;
+	const padded = padEnd === cleaned.length ? cleaned : cleaned.slice(0, padEnd);
 	let out = '';
 	let buffer = 0;
 	let bits = 0;
@@ -8013,7 +8024,9 @@ export function installWorkerDomGlobals(
 	const navigatorObj = {
 		userAgent,
 		appName: 'Netscape',
-		appVersion: userAgent.replace(/^Mozilla\//, ''),
+		appVersion: userAgent.startsWith('Mozilla/')
+			? userAgent.slice(8)
+			: userAgent,
 		language,
 		languages,
 		platform: navPlatform,

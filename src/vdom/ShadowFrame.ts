@@ -687,6 +687,8 @@ function isJavascriptUrl(raw: string): boolean {
  * player/ad bootstrap payloads (e.g. YouTube ytInitialPlayerResponse) before
  * the page executes.
  */
+const CLOSE_SCRIPT_RE = /<\/script/gi;
+
 function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();
 	if (!trimmed) return html;
@@ -702,7 +704,9 @@ function injectAdblockScript(html: string, script: string): string {
 			/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
 			'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
 		);
-	const safe = nullSafe.replace(/<\/script/gi, '<\\/script');
+	const safe = nullSafe.includes('</')
+		? nullSafe.replace(CLOSE_SCRIPT_RE, '<\\/script')
+		: nullSafe;
 	const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
 	const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
 	if (headMatch) {

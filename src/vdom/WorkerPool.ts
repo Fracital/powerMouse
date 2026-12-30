@@ -284,7 +284,10 @@ export function extractSchemefulSite(url: string): string {
 		return 'null';
 	}
 	const scheme = parsed.protocol.toLowerCase();
-	const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+	const rawHost = parsed.hostname.toLowerCase();
+	let hostEnd = rawHost.length;
+	while (hostEnd > 0 && rawHost.charCodeAt(hostEnd - 1) === 46) hostEnd--;
+	const host = hostEnd === rawHost.length ? rawHost : rawHost.slice(0, hostEnd);
 	if (!host) return 'null';
 	if (isIpHostname(host)) {
 		return `${scheme}//${host}`;
