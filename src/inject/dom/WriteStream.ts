@@ -270,7 +270,31 @@ export default class WriteStream {
 			if (!start) return '';
 			// the start tag's attributes on an element of the client's
 			// document, through the hooks, serialized back as `name`'s
-			const attributes = start.replace(/^<\w+/i, '').replace(/\/?>$/, '');
+			let s = 0;
+			const len = start.length;
+			if (len > 1 && start.charCodeAt(0) === 60) {
+				let i = 1;
+				while (i < len) {
+					const c = start.charCodeAt(i);
+					if (
+						(c >= 97 && c <= 122) ||
+						(c >= 65 && c <= 90) ||
+						(c >= 48 && c <= 57) ||
+						c === 95
+					) {
+						i++;
+					} else {
+						break;
+					}
+				}
+				if (i > 1) s = i;
+			}
+			let e = len;
+			if (e > s && start.charCodeAt(e - 1) === 62) {
+				e--;
+				if (e > s && start.charCodeAt(e - 1) === 47) e--;
+			}
+			const attributes = s === 0 && e === len ? start : start.slice(s, e);
 			const holder = parseHTMLContainer(
 				`<div${attributes}></div>`,
 				this.#client.global.document,

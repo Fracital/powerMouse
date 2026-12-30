@@ -20,6 +20,9 @@ interface Token {
 	line: boolean;
 }
 
+const WS_TEST_RE = /\s/;
+const WS_GLOBAL_RE = /\s/g;
+
 /** the names after which a `/` starts a regular expression */
 const BEFORE_EXPRESSION = new Set([
 	'return',
@@ -663,5 +666,8 @@ export function worldModule(source: string, url: string): string {
 	const fn = bindings.length
 		? `(function (${parameters}) { with ($world$scope) { ${run} } })`
 		: `(function (${parameters}) { ${run} })`;
-	return `({ i: ${JSON.stringify(specifiers)}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${url.replace(/\s/g, '%20')}`;
+	const sourceURL = WS_TEST_RE.test(url)
+		? url.replace(WS_GLOBAL_RE, '%20')
+		: url;
+	return `({ i: ${JSON.stringify(specifiers)}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${sourceURL}`;
 }

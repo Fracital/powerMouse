@@ -452,14 +452,20 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
+const GLOB_ESC_RE = /[.+?^${}()|[\]\\]/g;
+
 /** a web_accessible_resources path glob as a RegExp over a clean path */
 function resourceGlob(glob: string): RegExp {
-	return new RegExp(
-		`^${cleanPath(glob)
-			.split('*')
-			.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-			.join('.*')}$`,
-	);
+	const clean = cleanPath(glob);
+	if (!clean.includes('*')) {
+		return new RegExp(`^${clean.replace(GLOB_ESC_RE, '\\$&')}$`);
+	}
+	const parts = clean.split('*');
+	let body = parts[0].replace(GLOB_ESC_RE, '\\$&');
+	for (let i = 1; i < parts.length; i++) {
+		body += `.*${parts[i].replace(GLOB_ESC_RE, '\\$&')}`;
+	}
+	return new RegExp(`^${body}$`);
 }
 
 function manifestEntries(manifest: Manifest): ScriptEntry[] {

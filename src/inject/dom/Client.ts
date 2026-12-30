@@ -370,6 +370,26 @@ const ESCAPED = /&(amp|lt|gt|nbsp);/g;
 const NAMED = /^\/\/[#@]\s*sourceURL=/m;
 const CLOSE_SCRIPT_RE = /<\/script/gi;
 const CRLF_RE = /\r\n?/g;
+const JS_SCHEME = 'javascript:';
+
+function isJavascriptURL(url: string): boolean {
+	const len = url.length;
+	let i = 0;
+	while (i < len && url.charCodeAt(i) <= 32) i++;
+	if (i >= len) return false;
+	const first = url.charCodeAt(i);
+	if (first !== 106 && first !== 74) return false;
+	let k = 1;
+	i++;
+	while (k < JS_SCHEME.length && i < len) {
+		const c = url.charCodeAt(i++);
+		if (c === 9 || c === 10 || c === 13) continue;
+		const lower = c >= 65 && c <= 90 ? c + 32 : c;
+		if (lower !== JS_SCHEME.charCodeAt(k)) return false;
+		k++;
+	}
+	return k === JS_SCHEME.length;
+}
 const UNESCAPED: Record<string, string> = {
 	amp: '&',
 	lt: '<',
@@ -2368,7 +2388,7 @@ export default class DocumentClient extends Client {
 		event?: Event,
 		owner?: Element,
 	): string | undefined {
-		if (/^javascript:/i.test(url.replace(/^[\0- ]+|[\t\n\r]/g, '')))
+		if (isJavascriptURL(url))
 			try {
 				return deferred('policyChecks').jsStarts(
 					this,
