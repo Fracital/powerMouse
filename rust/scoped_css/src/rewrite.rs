@@ -748,9 +748,15 @@ pub fn remap_root_selector<'a>(
                                 k_prev -= 1;
                             }
                             let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
+                            // Inside `:nth-child(An+B of html)`, `of` starts a fresh selector list.
+                            let after_of_kw = k_prev >= 3
+                                && is_css_space(bytes[k_prev - 3])
+                                && (bytes[k_prev - 2] | 32) == b'o'
+                                && (bytes[k_prev - 1] | 32) == b'f';
                             if non_space_prev != 0
                                 && non_space_prev != b','
                                 && non_space_prev != b'('
+                                && !after_of_kw
                             {
                                 replacement = ":not(*)";
                             }

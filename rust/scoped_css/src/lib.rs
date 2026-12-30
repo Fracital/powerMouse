@@ -1013,4 +1013,26 @@ mod tests {
         bad.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode_and_scope(&bad).is_none());
     }
+
+    #[test]
+    fn nth_child_of_html_remaps_to_html_type_selector() {
+        let out = scope_css_core("li:nth-child(2n+1 of html) { color: red; }", default_cfg());
+        assert!(
+            out.css.contains("of div:where(.vdom-html)"),
+            "expected html after 'of' to remap to html type selector, got: {}",
+            out.css
+        );
+        let desc = scope_css_core("div html { color: red; }", default_cfg());
+        assert!(
+            desc.css.contains("div :not(*)"),
+            "descendant html after div must stay :not(*), got: {}",
+            desc.css
+        );
+        let dot_of = scope_css_core(".of html { color: red; }", default_cfg());
+        assert!(
+            dot_of.css.contains(".of :not(*)"),
+            "descendant html after .of class must stay :not(*), got: {}",
+            dot_of.css
+        );
+    }
 }
