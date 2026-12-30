@@ -830,10 +830,17 @@ export class ExtensionRegistry {
 			validTab: (tabId) => tabId >= 0,
 		};
 		if (this.#ready)
-			this.#ready.then(async () => {
-				for (const loaded of this.enabled())
-					await this.#dnrInstall(loaded, host);
-			});
+			void this.#ready
+				.then(async () => {
+					for (const loaded of this.enabled()) {
+						try {
+							await this.#dnrInstall(loaded, host);
+						} catch {
+							// Ignore single extension DNR install failure.
+						}
+					}
+				})
+				.catch(() => {});
 	}
 
 	/** a hub told which tab a client's document is in */
