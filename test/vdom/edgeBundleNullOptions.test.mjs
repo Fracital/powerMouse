@@ -776,3 +776,12 @@ test('inject dom and worker XMLHttpRequest guard non-finite timeout setter', asy
 		/const n = Number\(value\);\s*this\.#timeout = Number\.isFinite\(n\) && n > 0 \? n : 0;/,
 	);
 });
+
+test('decodeJsxEntities guards out-of-range code points before fromCodePoint', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/reactTsxRuntime.ts'), 'utf8');
+	assert.match(
+		src,
+		/Number\.isInteger\(code\) && code >= 0 && code <= 0x10ffff/,
+	);
+});

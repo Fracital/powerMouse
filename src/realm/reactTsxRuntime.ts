@@ -139,11 +139,15 @@ function decodeJsxEntities(raw: string): string {
 		(match, entity: string) => {
 			if (entity.startsWith('#x') || entity.startsWith('#X')) {
 				const code = parseInt(entity.slice(2), 16);
-				return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+				return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+					? String.fromCodePoint(code)
+					: match;
 			}
 			if (entity.startsWith('#')) {
 				const code = parseInt(entity.slice(1), 10);
-				return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+				return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+					? String.fromCodePoint(code)
+					: match;
 			}
 			return JSX_NAMED_ENTITIES[entity] ?? match;
 		},
