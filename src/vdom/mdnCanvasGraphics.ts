@@ -1605,7 +1605,10 @@ export class VirtualPath2D {
 		counterclockwise = false,
 	): void {
 		if (radius < 0) {
-			throw new RangeError('Arc radius must be non-negative');
+			throw new DOMException(
+				'Arc radius must be non-negative',
+				'IndexSizeError',
+			);
 		}
 		this.ellipse(
 			x,
@@ -1621,7 +1624,10 @@ export class VirtualPath2D {
 
 	arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
 		if (radius < 0) {
-			throw new RangeError('arcTo radius must be non-negative');
+			throw new DOMException(
+				'arcTo radius must be non-negative',
+				'IndexSizeError',
+			);
 		}
 		const p0 = this._lastPoint();
 		if (!p0) {
@@ -1678,7 +1684,10 @@ export class VirtualPath2D {
 		counterclockwise = false,
 	): void {
 		if (radiusX < 0 || radiusY < 0) {
-			throw new RangeError('Ellipse radii must be non-negative');
+			throw new DOMException(
+				'Ellipse radii must be non-negative',
+				'IndexSizeError',
+			);
 		}
 		if (
 			!Number.isFinite(x) ||
@@ -2890,14 +2899,22 @@ export class VirtualCanvasGradient {
 	}
 
 	addColorStop(offset: number, color: string): void {
-		if (!Number.isFinite(offset) || offset < 0 || offset > 1) {
-			throw new RangeError('Color stop offset must be in [0, 1]');
+		const off = Number(offset);
+		const col = String(color);
+		if (!Number.isFinite(off)) {
+			throw new TypeError('Color stop offset must be finite');
 		}
-		const parsed = parseCssColor(color);
+		if (off < 0 || off > 1) {
+			throw new DOMException(
+				'Color stop offset must be in [0, 1]',
+				'IndexSizeError',
+			);
+		}
+		const parsed = parseCssColor(col);
 		if (!parsed) {
-			throw new SyntaxError(`Invalid color stop: ${color}`);
+			throw new DOMException(`Invalid color stop: ${col}`, 'SyntaxError');
 		}
-		this._stops.push({ offset, color: parsed });
+		this._stops.push({ offset: off, color: parsed });
 		this._stops.sort((a, b) => a.offset - b.offset);
 	}
 
@@ -4404,7 +4421,10 @@ export class VirtualCanvasRenderingContext2D {
 			throw new TypeError('Radial gradient arguments must be finite numbers');
 		}
 		if (r0 < 0 || r1 < 0) {
-			throw new RangeError('Radial gradient radii must be non-negative');
+			throw new DOMException(
+				'Radial gradient radii must be non-negative',
+				'IndexSizeError',
+			);
 		}
 		return new VirtualCanvasGradient('radial', [x0, y0, r0, x1, y1, r1]);
 	}

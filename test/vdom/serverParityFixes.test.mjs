@@ -25,6 +25,7 @@ export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.
 export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, VirtualAbortSignal } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
 export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement, VirtualHTMLSelectElement, VirtualHTMLOptionElement, VirtualHTMLTextAreaElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
 export { VirtualMediaSource, VirtualSourceBuffer } from ${JSON.stringify(join(cwd, 'src/vdom/WorkerGraphicsMediaApis.ts'))};
+export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCanvasGraphics.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -786,6 +787,60 @@ test('VirtualMediaSource and VirtualSourceBuffer coerce MIME types once', async 
 			(err) => err.name === 'NotSupportedError',
 		);
 		assert.equal(changeCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualCanvasGradient and VirtualPath2D enforce WebIDL error types and single coercion', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const grad = new mod.VirtualCanvasGradient('linear', [0, 0, 10, 0]);
+		let offCalls = 0;
+		let colCalls = 0;
+		grad.addColorStop(
+			{
+				valueOf() {
+					offCalls++;
+					return 0.5;
+				},
+			},
+			{
+				toString() {
+					colCalls++;
+					return '#ff0000';
+				},
+			},
+		);
+		assert.equal(offCalls, 1);
+		assert.equal(colCalls, 1);
+
+		assert.throws(
+			() => grad.addColorStop(Number.NaN, '#000'),
+			(err) => err instanceof TypeError,
+		);
+		assert.throws(
+			() => grad.addColorStop(2, '#000'),
+			(err) => err.name === 'IndexSizeError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => grad.addColorStop(0.5, 'not-a-color'),
+			(err) => err.name === 'SyntaxError' && err instanceof DOMException,
+		);
+
+		const path = new mod.VirtualPath2D();
+		assert.throws(
+			() => path.arc(0, 0, -1, 0, Math.PI),
+			(err) => err.name === 'IndexSizeError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => path.arcTo(0, 0, 1, 1, -1),
+			(err) => err.name === 'IndexSizeError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => path.ellipse(0, 0, -1, 2, 0, 0, Math.PI),
+			(err) => err.name === 'IndexSizeError' && err instanceof DOMException,
+		);
 	} finally {
 		cleanup();
 	}
