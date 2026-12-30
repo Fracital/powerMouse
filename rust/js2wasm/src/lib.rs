@@ -1271,4 +1271,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_generator_async_class_field_private_method_wasm() {
+		let mut state: u32 = 0x6a09_e667;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function* gn{i}(x) {{ yield x + {a}; yield x + {b}; return {a} + {b}; }} gn{i}({a}).next();"),
+				format!("async function af{i}(x) {{ let v = await Promise.resolve(x + {a}); return v + {b}; }} af{i}({b});"),
+				format!("class Cf{i} {{ x = {a}; y = this.x + {b}; get total() {{ return this.x + this.y; }} }} new Cf{i}().total;"),
+				format!("class Pm{i} {{ #v = {a}; #add(d) {{ this.#v += d; return this.#v; }} run() {{ return this.#add({b}); }} }} new Pm{i}().run();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("ga_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
