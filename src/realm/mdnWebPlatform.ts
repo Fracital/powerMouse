@@ -2349,12 +2349,13 @@ export class VirtualResponse extends VirtualBodyMixin {
 		if (serialized === undefined) {
 			throw new TypeError('Value is not JSON serializable.');
 		}
-		const headers = new VirtualHeaders(opts.headers);
+		const { headers: rawHeaders, ...rest } = opts;
+		const headers = new VirtualHeaders(rawHeaders);
 		if (!headers.has('content-type')) {
 			headers.set('content-type', 'application/json');
 		}
 		return new VirtualResponse(serialized, {
-			...opts,
+			...rest,
 			headers,
 		});
 	}
