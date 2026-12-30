@@ -592,7 +592,12 @@ export function workerContainer(ctx: Context, script: string, top: boolean) {
 		natives.Promise.resolve(registration),
 	);
 	ownMethod(container, 'getRegistration', 0, ([url]) => {
-		const href = url === undefined ? scope : new URL(String(url), scope).href;
+		let href: string;
+		try {
+			href = url === undefined ? scope : new URL(String(url), scope).href;
+		} catch (error) {
+			return natives.Promise.reject(error);
+		}
 		return natives.Promise.resolve(
 			href.startsWith(scope) ? registration : undefined,
 		);
