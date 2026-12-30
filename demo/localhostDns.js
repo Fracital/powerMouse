@@ -95,15 +95,67 @@ function reply(query, asked, addresses) {
 	return out;
 }
 
+function hexVal(c) {
+	if (c >= 48 && c <= 57) return c - 48;
+	if (c >= 97 && c <= 102) return c - 87;
+	if (c >= 65 && c <= 70) return c - 55;
+	return -1;
+}
+
 /** eight groups of an IPv6 address getaddrinfo spelled, compressed or not */
 function expand6(address) {
-	const [head, tail] = address.split('::');
-	const left = head ? head.split(':').map((part) => parseInt(part, 16)) : [];
-	const right = tail ? tail.split(':').map((part) => parseInt(part, 16)) : [];
-	const groups = Array(8).fill(0);
-	for (let i = 0; i < left.length; i++) groups[i] = left[i];
-	for (let i = 0; i < right.length; i++)
-		groups[8 - right.length + i] = right[i];
+	const groups = [0, 0, 0, 0, 0, 0, 0, 0];
+	const len = address.length;
+	const dbl = address.indexOf('::');
+	if (dbl !== -1) {
+		let gi = 0;
+		let i = 0;
+		while (i < dbl) {
+			let val = 0;
+			while (i < dbl) {
+				const c = address.charCodeAt(i);
+				if (c === 58) break;
+				val = (val << 4) | hexVal(c);
+				i++;
+			}
+			groups[gi++] = val;
+			i++;
+		}
+		const rightStart = dbl + 2;
+		if (rightStart < len) {
+			let count = 1;
+			for (let k = rightStart; k < len; k++) {
+				if (address.charCodeAt(k) === 58) count++;
+			}
+			let ri = 8 - count;
+			i = rightStart;
+			while (i < len) {
+				let val = 0;
+				while (i < len) {
+					const c = address.charCodeAt(i);
+					if (c === 58) break;
+					val = (val << 4) | hexVal(c);
+					i++;
+				}
+				groups[ri++] = val;
+				i++;
+			}
+		}
+		return groups;
+	}
+	let gi = 0;
+	let i = 0;
+	while (i < len && gi < 8) {
+		let val = 0;
+		while (i < len) {
+			const c = address.charCodeAt(i);
+			if (c === 58) break;
+			val = (val << 4) | hexVal(c);
+			i++;
+		}
+		groups[gi++] = val;
+		i++;
+	}
 	return groups;
 }
 
