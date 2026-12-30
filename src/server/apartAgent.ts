@@ -10,7 +10,23 @@ import { APART_ROUTE } from '../isolation';
 const tokens = new Map<string, string>();
 /** how many tokens wait at most (a controller asks for one at a time) */
 const KEPT = 8;
-const TOKEN_RE = /^[\w-]{16,64}$/;
+const isApartToken = (token: string): boolean => {
+	const len = token.length;
+	if (len < 16 || len > 64) return false;
+	for (let i = 0; i < len; i++) {
+		const c = token.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+};
 const ATTR_ESCAPE_RE = /[&"<>]/g;
 const ATTR_ESCAPES: Record<string, string> = Object.assign(
 	Object.create(null),
@@ -39,7 +55,7 @@ export function allowApartAgent(token: string, script: string) {
 	if (
 		typeof token !== 'string' ||
 		typeof script !== 'string' ||
-		!TOKEN_RE.test(token)
+		!isApartToken(token)
 	)
 		return;
 	try {

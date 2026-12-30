@@ -16,7 +16,14 @@ const MARK_LENGTH = 16;
 
 const MAX_MARKS = 4096;
 const HEX = '0123456789abcdef';
-const HEX64_RE = /^[0-9a-f]{64}$/;
+const isHex64 = (value: string): boolean => {
+	if (value.length !== 64) return false;
+	for (let i = 0; i < 64; i++) {
+		const c = value.charCodeAt(i);
+		if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+	}
+	return true;
+};
 const B64_URL_RE = /[+/]/g;
 const toB64UrlChar = (c: string) => (c === '+' ? '-' : '_');
 
@@ -37,7 +44,7 @@ export function newCacheSecret(): string {
 
 /** take on the secret the database keeps (createServer) */
 export function useCacheSecret(kept: unknown) {
-	if (typeof kept !== 'string' || !HEX64_RE.test(kept)) return;
+	if (typeof kept !== 'string' || !isHex64(kept)) return;
 	if (kept === secret) return;
 	secret = kept;
 	secretPrefix = `${kept}\n${BUILD}\n`;
