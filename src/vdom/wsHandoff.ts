@@ -45,9 +45,12 @@ export function encodeHandoffWireFrame(
 ): ArrayBuffer {
 	const buf = new ArrayBuffer(5 + payload.byteLength);
 	const out = new Uint8Array(buf);
-	const view = new DataView(buf);
+	const len = payload.byteLength >>> 0;
 	out[0] = opcode & 0xff;
-	view.setUint32(1, payload.byteLength >>> 0, true);
+	out[1] = len & 0xff;
+	out[2] = (len >>> 8) & 0xff;
+	out[3] = (len >>> 16) & 0xff;
+	out[4] = (len >>> 24) & 0xff;
 	out.set(payload, 5);
 	return buf;
 }
@@ -56,7 +59,9 @@ export function encodeClosePayload(code?: number, reason?: string): Uint8Array {
 	if (code === undefined) return new Uint8Array(0);
 	const reasonBytes = reason ? textEncoder.encode(reason) : new Uint8Array(0);
 	const out = new Uint8Array(2 + reasonBytes.byteLength);
-	new DataView(out.buffer).setUint16(0, code & 0xffff, false);
+	const c = code & 0xffff;
+	out[0] = (c >>> 8) & 0xff;
+	out[1] = c & 0xff;
 	out.set(reasonBytes, 2);
 	return out;
 }
@@ -68,11 +73,7 @@ export function decodeClosePayload(payload: Uint8Array): {
 	if (payload.byteLength < 2) {
 		return { code: 1005, reason: '' };
 	}
-	const code = new DataView(
-		payload.buffer,
-		payload.byteOffset,
-		payload.byteLength,
-	).getUint16(0, false);
+	const code = (payload[0] << 8) | payload[1];
 	const reason =
 		payload.byteLength > 2 ? textDecoder.decode(payload.subarray(2)) : '';
 	return { code, reason };
@@ -97,11 +98,12 @@ export class HandoffWireStreamDecoder {
 
 		while (offset + 5 <= buf.byteLength) {
 			const opcode = buf[offset];
-			const len = new DataView(
-				buf.buffer,
-				buf.byteOffset + offset + 1,
-				4,
-			).getUint32(0, true);
+			const len =
+				(buf[offset + 1] |
+					(buf[offset + 2] << 8) |
+					(buf[offset + 3] << 16) |
+					(buf[offset + 4] << 24)) >>>
+				0;
 			if (len > MAX_WIRE_FRAME_BYTES) {
 				throw new RangeError(`WS handoff frame exceeds max size (${len})`);
 			}
