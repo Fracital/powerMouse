@@ -706,7 +706,11 @@ export function calledFrames(
 	 * (a Turnstile widget replaces its challenge frame about once a second)
 	 */
 	const shownOn = (element: Element, kid: Kid, port: MessagePort) => {
-		kid.port?.close();
+		try {
+			kid.port?.close();
+		} catch {
+			// old port may already be closed
+		}
 		kid.port = port;
 		port.onmessage = ({ data }) => {
 			const what = toldOf(data, File);

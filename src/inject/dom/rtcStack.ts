@@ -274,10 +274,18 @@ export default class WebRTCStack {
 				[],
 			) as RTCPeerConnection;
 			const template = (sdp: string) => {
-				probe.close();
-				Reflect.apply(workerPost, started, [
-					{ kind: 'template', sdp } satisfies RtcWorkerTemplate,
-				]);
+				try {
+					probe.close();
+				} catch {
+					// probe may already be closed
+				}
+				try {
+					Reflect.apply(workerPost, started, [
+						{ kind: 'template', sdp } satisfies RtcWorkerTemplate,
+					]);
+				} catch {
+					// worker may already be terminated
+				}
 			};
 			try {
 				probe.addTransceiver('audio');
