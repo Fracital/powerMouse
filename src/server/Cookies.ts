@@ -1272,7 +1272,11 @@ async function postChange(change: CookiesChange) {
 	for (const client of windows) {
 		const host = domain === '' ? null : windowURL(client.url)?.hostname;
 		if (host && host !== domain && !host.endsWith(`.${domain}`)) continue;
-		client.postMessage({ [COOKIES_CHANGED]: change });
+		try {
+			client.postMessage({ [COOKIES_CHANGED]: change });
+		} catch {
+			// client navigated away or closed
+		}
 	}
 }
 
@@ -1379,7 +1383,11 @@ class KeptJar implements JarDB {
 			return await write();
 		} finally {
 			this.#forget(domain);
-			this.#channel?.postMessage(domain === undefined ? null : { domain });
+			try {
+				this.#channel?.postMessage(domain === undefined ? null : { domain });
+			} catch {
+				// broadcast channel closed
+			}
 		}
 	}
 	async getAllFromIndex(
