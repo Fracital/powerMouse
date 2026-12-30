@@ -2950,17 +2950,24 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 	) {
 		return null;
 	}
-	const pctMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/.exec(trimmed);
-	if (pctMatch) {
-		const num = Number.parseFloat(pctMatch[1]);
+	const tLen = trimmed.length;
+	if (tLen >= 2 && trimmed.charCodeAt(tLen - 1) === 37) {
+		const num = parseDecimalSlice(trimmed, tLen - 1, true);
 		if (Number.isFinite(num) && num >= 0) {
 			return formatPxNumber((num / 100) * 16);
 		}
 		return null;
 	}
-	const emMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(r?em)$/i.exec(trimmed);
-	if (emMatch) {
-		const num = Number.parseFloat(emMatch[1]);
+	if (
+		tLen >= 3 &&
+		(trimmed.charCodeAt(tLen - 2) | 32) === 101 &&
+		(trimmed.charCodeAt(tLen - 1) | 32) === 109
+	) {
+		const end =
+			tLen >= 4 && (trimmed.charCodeAt(tLen - 3) | 32) === 114
+				? tLen - 3
+				: tLen - 2;
+		const num = parseDecimalSlice(trimmed, end, true);
 		if (Number.isFinite(num) && num >= 0) {
 			return formatPxNumber(num * 16);
 		}
@@ -3012,6 +3019,37 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 		}
 	}
 	return null;
+}
+
+function parseDecimalSlice(s: string, end: number, allowPlus: boolean): number {
+	if (end <= 0) return Number.NaN;
+	let i = 0;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 45 || (allowPlus && c0 === 43)) {
+		i = 1;
+		if (i >= end) return Number.NaN;
+	}
+	const intStart = i;
+	while (i < end) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	const hasInt = i > intStart;
+	if (i < end) {
+		if (s.charCodeAt(i) !== 46) return Number.NaN;
+		i++;
+		const fracStart = i;
+		while (i < end) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart || i !== end) return Number.NaN;
+	} else if (!hasInt) {
+		return Number.NaN;
+	}
+	return Number.parseFloat(s.slice(0, end));
 }
 
 function isFontSizeLengthToken(s: string): boolean {
@@ -4459,19 +4497,61 @@ function parseMediaLengthPx(raw: string): number | null {
 	) {
 		return parseCalcExpr(s);
 	}
-	const m = /^(-?\d+(?:\.\d+)?|\.\d+)(px|em|rem|ch|pt|in|cm|mm|pc)?$/i.exec(s);
-	if (!m) return null;
-	const num = Number.parseFloat(m[1]);
-	if (!Number.isFinite(num)) return null;
-	const unit = (m[2] ?? 'px').toLowerCase();
-	if (unit === 'px') return num;
-	if (unit === 'em' || unit === 'rem') return num * 16;
-	if (unit === 'ch') return num * 8;
-	if (unit === 'pt') return (num * 96) / 72;
-	if (unit === 'pc') return num * 16;
-	if (unit === 'in') return num * 96;
-	if (unit === 'cm') return (num * 96) / 2.54;
-	if (unit === 'mm') return (num * 96) / 25.4;
+	const len = s.length;
+	if (len === 0) return null;
+	let i = 0;
+	if (s.charCodeAt(0) === 45) {
+		i = 1;
+		if (i >= len) return null;
+	}
+	const intStart = i;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	const hasInt = i > intStart;
+	if (i < len && s.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart) return null;
+	} else if (!hasInt) {
+		return null;
+	}
+	const rem = len - i;
+	if (rem === 0) {
+		const num = Number.parseFloat(s.slice(0, i));
+		return Number.isFinite(num) ? num : null;
+	}
+	if (rem === 2) {
+		const u0 = s.charCodeAt(i) | 32;
+		const u1 = s.charCodeAt(i + 1) | 32;
+		const num = Number.parseFloat(s.slice(0, i));
+		if (!Number.isFinite(num)) return null;
+		if (u0 === 112 && u1 === 120) return num;
+		if (u0 === 101 && u1 === 109) return num * 16;
+		if (u0 === 99 && u1 === 104) return num * 8;
+		if (u0 === 112 && u1 === 116) return (num * 96) / 72;
+		if (u0 === 112 && u1 === 99) return num * 16;
+		if (u0 === 105 && u1 === 110) return num * 96;
+		if (u0 === 99 && u1 === 109) return (num * 96) / 2.54;
+		if (u0 === 109 && u1 === 109) return (num * 96) / 25.4;
+		return null;
+	}
+	if (
+		rem === 3 &&
+		(s.charCodeAt(i) | 32) === 114 &&
+		(s.charCodeAt(i + 1) | 32) === 101 &&
+		(s.charCodeAt(i + 2) | 32) === 109
+	) {
+		const num = Number.parseFloat(s.slice(0, i));
+		return Number.isFinite(num) ? num * 16 : null;
+	}
 	return null;
 }
 
