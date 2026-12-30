@@ -408,7 +408,8 @@ export function createCommits({
 			const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
 			github.remaining = Number.isFinite(rawRemaining) ? rawRemaining : null;
 			github.reset = Number.isFinite(reset) && reset > 0 ? reset : 0;
-			const after = Number(response.headers.get('retry-after')) * 1000;
+			const rawAfter = Number(response.headers.get('retry-after')) * 1000;
+			const after = Number.isFinite(rawAfter) && rawAfter > 0 ? rawAfter : 0;
 			if (response.status === 304) {
 				github.error = null;
 				github.failures = 0;
@@ -444,8 +445,8 @@ export function createCommits({
 				github.failures++;
 				github.retryAt = after
 					? now + after
-					: github.remaining === 0 && reset > now
-						? reset
+					: github.remaining === 0 && github.reset > now
+						? github.reset
 						: now +
 							Math.max(
 								60000,

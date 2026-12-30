@@ -311,7 +311,14 @@ export function contentRange(value: string | null): Part | null {
 	const said = CONTENT_RANGE_RE.exec(value ?? '');
 	if (!said) return null;
 	const [from, to, size] = said.slice(1).map(Number);
-	return from <= to && to < size ? { from, to, size } : null;
+	return Number.isSafeInteger(from) &&
+		Number.isSafeInteger(to) &&
+		Number.isSafeInteger(size) &&
+		from >= 0 &&
+		from <= to &&
+		to < size
+		? { from, to, size }
+		: null;
 }
 
 /**
