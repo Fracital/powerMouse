@@ -284,4 +284,33 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 			{ name: 'IndexSizeError' },
 		);
 	});
+
+	test('input.size, img.width/height, and video.width/height handle non-finite values', () => {
+		const doc = new HtmlDocument();
+		const input = createHtmlElementForTag(doc, 'input');
+		assert.throws(
+			() => {
+				input.size = NaN;
+			},
+			{ name: 'IndexSizeError' },
+		);
+		assert.throws(
+			() => {
+				input.size = Infinity;
+			},
+			{ name: 'IndexSizeError' },
+		);
+
+		const img = createHtmlElementForTag(doc, 'img');
+		img.width = Infinity;
+		img.height = NaN;
+		assert.equal(img.getAttribute('width'), '0');
+		assert.equal(img.getAttribute('height'), '0');
+
+		const video = createHtmlElementForTag(doc, 'video');
+		video.width = Infinity;
+		video.height = -5;
+		assert.equal(video.getAttribute('width'), '0');
+		assert.equal(video.getAttribute('height'), '0');
+	});
 });

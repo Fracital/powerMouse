@@ -1907,7 +1907,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set size(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		if (n <= 0) {
 			throw new DOMException('size must be positive', 'IndexSizeError');
 		}
@@ -2836,7 +2837,8 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 
 	set width(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this.setAttribute('width', String(n));
 	}
 
@@ -2848,7 +2850,8 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 
 	set height(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this.setAttribute('height', String(n));
 	}
 
@@ -4378,9 +4381,10 @@ export class VirtualHTMLVideoElement extends VirtualHTMLMediaElement {
 	}
 
 	set width(value: number) {
+		const raw = Number(value);
 		this.setAttribute(
 			'width',
-			String(Math.max(0, Math.trunc(Number(value) || 0))),
+			String(Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0),
 		);
 	}
 
@@ -4389,9 +4393,10 @@ export class VirtualHTMLVideoElement extends VirtualHTMLMediaElement {
 	}
 
 	set height(value: number) {
+		const raw = Number(value);
 		this.setAttribute(
 			'height',
-			String(Math.max(0, Math.trunc(Number(value) || 0))),
+			String(Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0),
 		);
 	}
 
