@@ -787,7 +787,13 @@ pub fn ws_encode_frame(fin: bool, opcode: u8, payload: &[u8], mask: Option<[u8; 
 	}
 	if let Some(m) = mask {
 		frame.extend_from_slice(&m);
-		for (i, &b) in payload.iter().enumerate() {
+		let m64 = u64::from_ne_bytes([m[0], m[1], m[2], m[3], m[0], m[1], m[2], m[3]]);
+		let mut chunks = payload.chunks_exact(8);
+		for c in &mut chunks {
+			let w = u64::from_ne_bytes(c.try_into().unwrap()) ^ m64;
+			frame.extend_from_slice(&w.to_ne_bytes());
+		}
+		for (i, &b) in chunks.remainder().iter().enumerate() {
 			frame.push(b ^ m[i & 3]);
 		}
 	} else {
@@ -838,8 +844,14 @@ pub fn ws_parse_frame(buf: &[u8]) -> Result<Option<(WsFrame, usize)>, String> {
 
 	let mut payload = buf[off + mask_len..total].to_vec();
 	if masked {
-		let m = &buf[off..off + 4];
-		for (i, b) in payload.iter_mut().enumerate() {
+		let m = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+		let m64 = u64::from_ne_bytes([m[0], m[1], m[2], m[3], m[0], m[1], m[2], m[3]]);
+		let mut chunks = payload.chunks_exact_mut(8);
+		for c in &mut chunks {
+			let w = u64::from_ne_bytes((&*c).try_into().unwrap()) ^ m64;
+			c.copy_from_slice(&w.to_ne_bytes());
+		}
+		for (i, b) in chunks.into_remainder().iter_mut().enumerate() {
 			*b ^= m[i & 3];
 		}
 	}
