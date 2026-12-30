@@ -2630,7 +2630,9 @@ export default class DocumentClient extends Client {
 	 * it (document.open), which gives it the opener's URL and keeps its
 	 * policies (measured, Chrome 157)
 	 */
-	readonly #local = !/^https?:$/.test(this.global.location.protocol);
+	readonly #local =
+		this.global.location.protocol !== 'https:' &&
+		this.global.location.protocol !== 'http:';
 	/**
 	 * The nonce the inject's own scripts carry: the document's (its shell's,
 	 * which the browser's copy of the page's script policy names, src/csp.ts),
@@ -3910,9 +3912,18 @@ export default class DocumentClient extends Client {
 			document,
 			EMPTY,
 		) as string;
-		return /^(utf-8|utf-16(le|be)|replacement)$/i.test(encoding)
-			? null
-			: encoding;
+		const len = encoding.length;
+		if (len === 5 || len === 8 || len === 11) {
+			const low = encoding.toLowerCase();
+			if (
+				low === 'utf-8' ||
+				low === 'utf-16le' ||
+				low === 'utf-16be' ||
+				low === 'replacement'
+			)
+				return null;
+		}
+		return encoding;
 	}
 	/**
 	 * The document's legacy encoding with the browser's encoder for it, a
