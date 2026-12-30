@@ -1615,4 +1615,37 @@ mod tests {
             assert!(out.css.contains(&format!(".mx-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_keyframes_font_face_part_slotted_calc_env_fuzz() {
+        let mut state: u32 = 0x9b05_688c;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@keyframes slide { from { transform: translateX(0); } 50% { opacity: 0.5; } to { transform: translateX(1rem); } }",
+            "@font-face { font-family: 'Sym'; src: url('sym.woff2') format('woff2'); unicode-range: U+0020-007F; }",
+            "@supports selector(:has(> .item)) { .p\\:0::part(label) { color: inherit; } }",
+            "::slotted(.tag) { padding: env(safe-area-inset-top, 0px); }",
+            ".cl\\:1 { width: clamp(10rem, calc(50vw + 1rem), 40rem); }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .kf-{i} {{ display: block; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".kf-{i}")));
+        }
+    }
 }
