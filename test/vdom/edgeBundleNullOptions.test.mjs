@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+test('SwEdgeBundleManager constructor accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-edge-null-opts-'));
+	const outFile = join(tempDir, 'edgeBundle.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/server/edgeBundle.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const client = new mod.SwEdgeBundleManager(null);
+		assert.equal(typeof client.endpoint, 'string');
+		assert.equal(client.brotli, true);
+		assert.equal(client.gzip, true);
+		assert.equal(client.readyState, false);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

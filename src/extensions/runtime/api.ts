@@ -241,8 +241,9 @@ export function runtimeApi(ctx: Context) {
 			requestUpdateCheck: m(() => ({ status: 'no_update' })),
 			restart: () => {},
 			restartAfterDelay: m(() => undefined, { voidResult: true }),
-			getContexts: m((filter: { contextTypes?: string[] } = {}) =>
-				[{ ...ctx.presence() }, ...[...ctx.peers.values()]]
+			getContexts: m((filter: { contextTypes?: string[] } | null = {}) => {
+				const f = filter ?? {};
+				return [{ ...ctx.presence() }, ...[...ctx.peers.values()]]
 					.filter((presence) => presence.kind !== 'content')
 					.map((presence) => ({
 						contextType: types[presence.kind] ?? 'TAB',
@@ -256,10 +257,9 @@ export function runtimeApi(ctx: Context) {
 					}))
 					.filter(
 						(info) =>
-							!filter.contextTypes ||
-							filter.contextTypes.includes(info.contextType),
-					),
-			),
+							!f.contextTypes || f.contextTypes.includes(info.contextType),
+					);
+			}),
 		});
 	}
 	natives.defineProperty(api, 'lastError', {
@@ -909,17 +909,18 @@ export function tabsApi(ctx: Context) {
 		TAB_ID_NONE: -1,
 		TAB_INDEX_NONE: -1,
 		MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND: 2,
-		query: m((info: Record<string, unknown> = {}) =>
-			ctx.hub('tabs.query', copy(info)),
+		query: m((info: Record<string, unknown> | null = {}) =>
+			ctx.hub('tabs.query', copy(info ?? {})),
 		),
 		get: m((tabId: number) => ctx.hub('tabs.get', tabId)),
 		getCurrent: m(() => (ctx.place.tab ? ctx.place.tab : undefined)),
-		create: m((props: Record<string, unknown> = {}) =>
-			ctx.hub('tabs.create', {
-				...copy(props),
-				url: resolve(String(props.url ?? 'about:blank')),
-			}),
-		),
+		create: m((props: Record<string, unknown> | null = {}) => {
+			const p = props ?? {};
+			return ctx.hub('tabs.create', {
+				...copy(p),
+				url: resolve(String(p.url ?? 'about:blank')),
+			});
+		}),
 		update: m(async (a: unknown, b: unknown) => {
 			const [tabId, props] =
 				typeof a === 'number'
@@ -954,12 +955,17 @@ export function tabsApi(ctx: Context) {
 					message,
 				),
 		),
-		connect: (tabId: number, info: { name?: string; frameId?: number } = {}) =>
-			connect(
+		connect: (
+			tabId: number,
+			info: { name?: string; frameId?: number } | null = {},
+		) => {
+			const opts = info ?? {};
+			return connect(
 				ctx,
-				{ kind: 'tab', tabId, frameId: info.frameId },
-				String(info.name ?? ''),
-			),
+				{ kind: 'tab', tabId, frameId: opts.frameId },
+				String(opts.name ?? ''),
+			);
+		},
 		executeScript: legacy(async (tabId, details) =>
 			(await inject(ctx, targetOf(tabId, details), sourceOf(details))).map(
 				(result) => result.result,

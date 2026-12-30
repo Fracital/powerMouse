@@ -690,22 +690,23 @@ export class SwEdgeBundleManager {
 		Array<(entry: SwPreloadedEntry | null) => void>
 	>();
 
-	constructor(options: SwEdgeBundleOptions = {}) {
-		this.endpoint = options.endpoint ?? PB_DEFAULT_ENDPOINT;
+	constructor(options: SwEdgeBundleOptions | null = {}) {
+		const opts = options ?? {};
+		this.endpoint = opts.endpoint ?? PB_DEFAULT_ENDPOINT;
 		this.cacheManifest = new ClientCacheManifest(2048);
 		this.fetchImpl =
-			options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
-		this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-		this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
-		this.maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
-		this.waitTimeoutMs = options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-		this.publicSuffix = options.publicSuffix ?? getPublicSuffix;
-		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
-		this.brotli = options.brotli !== false;
-		this.gzip = options.gzip !== false;
-		this.readyState = options.readyState === true;
-		this.defaultViewport = options.viewport;
+			opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+		this.backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
+		this.cacheTtlMs = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+		this.maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
+		this.maxCacheBytes = opts.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
+		this.waitTimeoutMs = opts.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+		this.publicSuffix = opts.publicSuffix ?? getPublicSuffix;
+		this.defaultFlags = opts.defaultFlags ?? PB_DEFAULT_FLAGS;
+		this.brotli = opts.brotli !== false;
+		this.gzip = opts.gzip !== false;
+		this.readyState = opts.readyState === true;
+		this.defaultViewport = opts.viewport;
 	}
 
 	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`). */
