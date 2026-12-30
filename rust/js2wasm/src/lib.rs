@@ -954,4 +954,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_control_flow_and_closure_capture_wasm() {
+		let mut state: u32 = 0x3141_5926;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 11) + 1;
+			let b = (next() % 7) + 1;
+			let programs = [
+				format!("function lf{i}(n) {{ let s = 0; out: for (let k = 0; k < n; k++) {{ try {{ if (k === {b}) continue out; if (k === {a}) break out; s += k; }} finally {{ s += 1; }} }} return s; }} lf{i}({});", a + 3),
+				format!("function cc{i}() {{ let x = {a}; let inc = () => {{ x += {b}; return x; }}; inc(); return inc(); }} cc{i}();"),
+				format!("function tf{i}(v) {{ let r = 0; try {{ if (v) throw {a}; return {b}; }} catch (e) {{ r = e; }} finally {{ r += {a}; }} return r; }} tf{i}({});", (i & 1) == 0),
+				format!("function sl{i}(n) {{ let acc = 0; for (let k = 0; k < n; k++) {{ switch (k % 3) {{ case 0: acc += {a}; case 1: acc += {b}; break; default: continue; }} }} return acc; }} sl{i}({});", b + 4),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("cf_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
