@@ -525,7 +525,9 @@ export function hopRefusal(
 
 /** a source the way two lists are compared: a keyword in lower case */
 const sourceToken = (source: string) =>
-	KEYWORD_SOURCE_RE.test(source) ? source.toLowerCase() : source;
+	source.charCodeAt(0) === 39 && KEYWORD_SOURCE_RE.test(source)
+		? source.toLowerCase()
+		: source;
 
 /**
  * CSP Embedded Enforcement: what a frame's document whose response has

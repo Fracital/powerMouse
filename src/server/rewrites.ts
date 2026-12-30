@@ -5538,22 +5538,28 @@ function genericForward(
 		};
 
 		// the media player's own warning, naming what the response holds
-		if (mediaUpgraded && asked)
+		if (mediaUpgraded && asked) {
+			const ct = (response.headers.get('content-type') ?? '').trimStart();
+			const isVideo =
+				ct.length >= 6 &&
+				ct.charCodeAt(5) === 47 &&
+				(ct.charCodeAt(0) | 32) === 118 &&
+				(ct.charCodeAt(1) | 32) === 105 &&
+				(ct.charCodeAt(2) | 32) === 100 &&
+				(ct.charCodeAt(3) | 32) === 101 &&
+				(ct.charCodeAt(4) | 32) === 111;
 			postNotices(
 				[
 					{
 						kind: 'should-also',
-						type: /^\s*video\//i.test(
-							response.headers.get('content-type') ?? '',
-						)
-							? 'video'
-							: 'audio file',
+						type: isVideo ? 'video' : 'audio file',
 						url: asked.href,
 					},
 				],
 				context?.clientId,
 				null,
 			);
+		}
 
 		let responseHeaders = filterResponseHeaders(
 			response.headers,

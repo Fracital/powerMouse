@@ -406,7 +406,22 @@ export const injectionSource = (route: string) => `${route}?source`;
 
 const INJECTION_ROUTE_RE = /\/([a-p]{32})\/x\/(x[0-9a-f]+)\.js$/;
 const OWNER_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\//;
-const INJECTION_PREFIX_RE = /^\/[^/]+\/[a-p]{32}\/x\//;
+const isInjectionPrefix = (path: string): boolean => {
+	if (path.charCodeAt(0) !== 47) return false;
+	const slash = path.indexOf('/', 1);
+	if (slash <= 1 || path.length < slash + 36) return false;
+	if (
+		path.charCodeAt(slash + 33) !== 47 ||
+		path.charCodeAt(slash + 34) !== 120 ||
+		path.charCodeAt(slash + 35) !== 47
+	)
+		return false;
+	for (let i = slash + 1; i <= slash + 32; i++) {
+		const c = path.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+};
 const ENTRY_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\/(\d+)\/([mru][0-9a-f]*)\.js$/;
 
 const NOT_FOUND_INIT: ResponseInit = { status: 404 };
@@ -549,7 +564,7 @@ export async function contentScriptResponse(
 	const q = request.url.indexOf('?');
 	const shared =
 		q !== -1 && new URLSearchParams(request.url.slice(q + 1)).has(SHARED);
-	if (shared && INJECTION_PREFIX_RE.test(path))
+	if (shared && isInjectionPrefix(path))
 		return sharedInjection(cache, request, rewriteJS);
 	const parts = ENTRY_ROUTE_RE.exec(path);
 	if (!parts) return new Response(null, NOT_FOUND_INIT);
