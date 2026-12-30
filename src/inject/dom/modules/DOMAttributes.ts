@@ -2896,10 +2896,12 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				) {
 					const document = documentURL();
 					element.setAttributeOG('href', element.getAttribute('href')!);
-					const url = new URL(
-						element.getAttribute('href')!,
-						document.toString(),
-					);
+					let url: URL;
+					try {
+						url = new URL(element.getAttribute('href')!, document.toString());
+					} catch {
+						return;
+					}
 					// the page's base-uri (src/csp.ts): a base it refuses names a
 					// refusal URL the browser's copy refuses, and the browser
 					// refuses and reports it as natively (the document's URL stays
@@ -2957,13 +2959,21 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				[
 					realm.HTMLBaseElement,
 					'href',
-					(element) =>
-						element.hasAttribute('href') &&
-						element.getAttribute('href') !== '' &&
-						new URL(
-							(element.getAttributeOG('href') ?? element.getAttribute('href'))!,
-							documentURL().toString(),
-						).toString(),
+					(element) => {
+						if (
+							!element.hasAttribute('href') ||
+							element.getAttribute('href') === ''
+						) {
+							return false;
+						}
+						const raw = (element.getAttributeOG('href') ??
+							element.getAttribute('href'))!;
+						try {
+							return new URL(raw, documentURL().toString()).toString();
+						} catch {
+							return raw;
+						}
+					},
 				],
 			],
 		);

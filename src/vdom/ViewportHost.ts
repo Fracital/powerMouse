@@ -13612,10 +13612,14 @@ export class ViewportHost {
 		this.cleanupAudioContexts();
 
 		for (const { type, fn, capture, target } of this.boundListeners) {
-			if (target === 'doc') {
-				this.hostDoc.removeEventListener?.(type, fn, capture);
-			} else {
-				this.shadowRoot.removeEventListener(type, fn, capture);
+			try {
+				if (target === 'doc') {
+					this.hostDoc.removeEventListener?.(type, fn, capture);
+				} else {
+					this.shadowRoot.removeEventListener(type, fn, capture);
+				}
+			} catch {
+				// Ignore listener removal errors during dispose.
 			}
 		}
 		this.boundListeners.length = 0;
