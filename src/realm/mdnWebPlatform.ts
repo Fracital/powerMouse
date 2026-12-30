@@ -3150,7 +3150,8 @@ export class VirtualHistory {
 	}
 
 	go(delta = 0): void {
-		const step = Math.trunc(Number(delta) || 0);
+		const n = Number(delta);
+		const step = Number.isFinite(n) ? Math.trunc(n) : 0;
 		if (step === 0) {
 			const entry = this.#entries[this.#index];
 			this.#onNavigate?.(entry.url, entry.state);

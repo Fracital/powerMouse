@@ -5440,7 +5440,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set selectedIndex(val: number) {
 		if (this.localName !== 'select') return;
-		const idx = Math.trunc(Number(val));
+		const n = Number(val);
+		const idx = Number.isFinite(n) ? Math.trunc(n) : 0;
 		const opts = this.options;
 		this._liveSelectedIndexExplicit = true;
 		for (let i = 0; i < opts.length; i++) {

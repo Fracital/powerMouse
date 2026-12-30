@@ -631,3 +631,16 @@ test('mdnWebGlSvg guards non-finite canvas size and multisample samples', async 
 	assert.match(src, /Number\.isFinite\(rawW\) && rawW > 0/);
 	assert.match(src, /if \(!Number\.isFinite\(samples\) \|\| samples < 0\)/);
 });
+test('VirtualHistory.go and VirtualElement.selectedIndex guard non-finite values', async () => {
+	const fs = await import('node:fs');
+	const wpSrc = fs.readFileSync(resolve('src/realm/mdnWebPlatform.ts'), 'utf8');
+	assert.match(
+		wpSrc,
+		/go\(delta = 0\): void\s*\{\s*const n = Number\(delta\);\s*const step = Number\.isFinite\(n\) \? Math\.trunc\(n\) : 0;/,
+	);
+	const vdomSrc = fs.readFileSync(resolve('src/vdom/VirtualDOM.ts'), 'utf8');
+	assert.match(
+		vdomSrc,
+		/set selectedIndex\(val: number\)\s*\{\s*if \(this\.localName !== 'select'\) return;\s*const n = Number\(val\);\s*const idx = Number\.isFinite\(n\) \? Math\.trunc\(n\) : 0;/,
+	);
+});
