@@ -874,5 +874,14 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		assert.equal(relPathReads, 1);
 		assert.equal(singleReadFile.lastModified, 555);
 		assert.equal(singleReadFile.webkitRelativePath, '123');
+
+		const xhr = new mod.VirtualXMLHttpRequest(null);
+		assert.equal(xhr.readyState, 0);
+		xhr.responseType = {
+			toString() {
+				return 'json';
+			},
+		};
+		assert.equal(xhr.responseType, 'json');
 	});
 });

@@ -2457,10 +2457,11 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 	#timedOut = false;
 	#timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-	constructor(options: VirtualXMLHttpRequestOptions = {}) {
+	constructor(options: VirtualXMLHttpRequestOptions | null = {}) {
 		super();
-		this.#transport = options.transport ?? null;
-		this.#baseURL = options.baseURL;
+		const opts = options ?? {};
+		this.#transport = opts.transport ?? null;
+		this.#baseURL = opts.baseURL;
 	}
 
 	get readyState(): number {
@@ -2489,8 +2490,9 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 				'InvalidStateError',
 			);
 		}
-		if (VALID_XHR_RESPONSE_TYPES.has(value)) {
-			this.#responseType = value;
+		const next = String(value);
+		if (VALID_XHR_RESPONSE_TYPES.has(next as VirtualXHRResponseType)) {
+			this.#responseType = next as VirtualXHRResponseType;
 		}
 	}
 
