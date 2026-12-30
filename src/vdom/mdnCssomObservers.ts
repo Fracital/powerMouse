@@ -1495,18 +1495,26 @@ export class VirtualFontFace {
 	}
 }
 
-const GENERIC_FONT_FAMILIES = new Set([
-	'serif',
-	'sans-serif',
-	'monospace',
-	'cursive',
-	'fantasy',
-	'system-ui',
-	'ui-serif',
-	'ui-sans-serif',
-	'ui-monospace',
-	'ui-rounded',
-]);
+function isGenericFontFamily(family: string): boolean {
+	switch (family.length) {
+		case 5:
+			return family === 'serif';
+		case 7:
+			return family === 'cursive' || family === 'fantasy';
+		case 8:
+			return family === 'ui-serif';
+		case 9:
+			return family === 'monospace' || family === 'system-ui';
+		case 10:
+			return family === 'sans-serif' || family === 'ui-rounded';
+		case 12:
+			return family === 'ui-monospace';
+		case 13:
+			return family === 'ui-sans-serif';
+		default:
+			return false;
+	}
+}
 
 const FONT_SIZE_TAIL_RE =
 	/\b(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|ex|ch|cm|mm|in)|xx-small|x-small|small|medium|large|x-large|xx-large)(?:\/\S+)?\s+(.+)$/i;
@@ -1627,7 +1635,7 @@ export class VirtualFontFaceSet extends VirtualEventTarget {
 		const { families, matches } = this._findMatching(font);
 		if (families.length === 0) return false;
 		if (matches.length === 0) {
-			return families.every((f) => GENERIC_FONT_FAMILIES.has(f));
+			return families.every((f) => isGenericFontFamily(f));
 		}
 		return matches.every((face) => face.status === 'loaded');
 	}

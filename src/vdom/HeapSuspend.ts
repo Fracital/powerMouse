@@ -181,16 +181,18 @@ const INTERNAL_GLOBAL_KEYS = new Set([
 	'__stomp_intrinsics__',
 ]);
 
-const ERROR_SUBCLASS_NAMES = new Set([
-	'Error',
-	'TypeError',
-	'RangeError',
-	'ReferenceError',
-	'SyntaxError',
-	'URIError',
-	'EvalError',
-	'AggregateError',
-]);
+function isErrorSubclassName(name: string): boolean {
+	return (
+		name === 'Error' ||
+		name === 'TypeError' ||
+		name === 'RangeError' ||
+		name === 'ReferenceError' ||
+		name === 'SyntaxError' ||
+		name === 'URIError' ||
+		name === 'EvalError' ||
+		name === 'AggregateError'
+	);
+}
 
 const TYPED_ARRAY_CTORS = [
 	'Int8Array',
@@ -1135,8 +1137,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				break;
 			case 'err': {
 				const SubCtor =
-					ERROR_SUBCLASS_NAMES.has(rec.name) &&
-					typeof intr[rec.name] === 'function'
+					isErrorSubclassName(rec.name) && typeof intr[rec.name] === 'function'
 						? (intr[rec.name] as ErrorConstructor)
 						: RealmError;
 				const err = new SubCtor(rec.message);
