@@ -57,10 +57,12 @@ export class RafLoopDetector {
 		minDurationMs = windowMs >= 1000 ? 1000 : 0,
 		maxGapMs = 250,
 	) {
-		this.windowMs = Math.max(1, windowMs);
-		this.threshold = Math.max(1, threshold);
-		this.minDurationMs = Math.max(0, minDurationMs);
-		this.maxGapMs = Math.max(1, maxGapMs);
+		this.windowMs = Number.isFinite(windowMs) ? Math.max(1, windowMs) : 1500;
+		this.threshold = Number.isFinite(threshold) ? Math.max(1, threshold) : 20;
+		this.minDurationMs = Number.isFinite(minDurationMs)
+			? Math.max(0, minDurationMs)
+			: 0;
+		this.maxGapMs = Number.isFinite(maxGapMs) ? Math.max(1, maxGapMs) : 250;
 	}
 
 	recordRaf(tabId: string, now = Date.now()): RafDetectionResult {

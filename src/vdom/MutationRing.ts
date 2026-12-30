@@ -828,7 +828,10 @@ export class MutationRing {
 			return;
 		}
 
-		const cap = Math.max(1024, opts.capacityBytes ?? 64 * 1024);
+		const rawCap = opts.capacityBytes ?? 64 * 1024;
+		const cap = Number.isFinite(rawCap)
+			? Math.max(1024, Math.floor(rawCap))
+			: 64 * 1024;
 		if (canUseSharedArrayBuffer(opts.useSharedArrayBuffer)) {
 			this.mode = 'sab';
 			this.capacity = cap;
@@ -1084,12 +1087,11 @@ export class LayoutGeometryCache {
 
 	constructor(options: LayoutGeometryCacheOptions | null = {}) {
 		const opts = options ?? {};
-		this.maxOverflowEntries = Math.max(
-			0,
-			Math.trunc(
-				opts.maxOverflowEntries ?? DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES,
-			),
-		);
+		const rawMaxOverflow =
+			opts.maxOverflowEntries ?? DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES;
+		this.maxOverflowEntries = Number.isFinite(rawMaxOverflow)
+			? Math.max(0, Math.trunc(rawMaxOverflow))
+			: DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES;
 		if (opts.buffer) {
 			this.buffer = opts.buffer;
 			this.isShared =
@@ -1113,7 +1115,10 @@ export class LayoutGeometryCache {
 			return;
 		}
 
-		const maxNodes = Math.max(64, opts.maxNodes ?? DEFAULT_MAX_GEOMETRY_NODES);
+		const rawMaxNodes = opts.maxNodes ?? DEFAULT_MAX_GEOMETRY_NODES;
+		const maxNodes = Number.isFinite(rawMaxNodes)
+			? Math.max(64, Math.floor(rawMaxNodes))
+			: DEFAULT_MAX_GEOMETRY_NODES;
 		this.maxNodes = maxNodes;
 		const totalBytes = maxNodes * (GEOM_BYTES_PER_NODE + 4);
 		if (canUseSharedArrayBuffer(opts.useSharedArrayBuffer)) {
