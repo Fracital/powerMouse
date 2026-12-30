@@ -91,7 +91,16 @@ function isInterfacePrototype(object: object): boolean {
 }
 
 /** an event handler attribute's name (`onclick`, `onpagereveal`) */
-const HANDLER_NAME = /^on[a-z]+$/;
+const isHandlerName = (key: string): boolean => {
+	const len = key.length;
+	if (len < 3 || key.charCodeAt(0) !== 111 || key.charCodeAt(1) !== 110)
+		return false;
+	for (let i = 2; i < len; i++) {
+		const c = key.charCodeAt(i);
+		if (c < 97 || c > 122) return false;
+	}
+	return true;
+};
 
 /**
  * Copy `from`'s own members onto `target`: a copy of a native prototype,
@@ -105,7 +114,7 @@ const HANDLER_NAME = /^on[a-z]+$/;
  */
 export function applyDescriptors(target: object, from: object): void {
 	for (const key of Reflect.ownKeys(from)) {
-		if (typeof key === 'string' && HANDLER_NAME.test(key)) continue;
+		if (typeof key === 'string' && isHandlerName(key)) continue;
 		Reflect.defineProperty(
 			target,
 			key,
