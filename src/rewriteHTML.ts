@@ -197,10 +197,16 @@ export function nestedMarkOfKind(
 	kind: string,
 	codec: GenericCodec,
 ): string | null {
-	const match = /^html(?::form)?:nested:(.*)$/.exec(kind);
-	if (!match) return null;
+	let encoded: string;
+	if (kind.startsWith('html:nested:')) {
+		encoded = kind.slice(12);
+	} else if (kind.startsWith('html:form:nested:')) {
+		encoded = kind.slice(17);
+	} else {
+		return null;
+	}
 	try {
-		return codec.decode(match[1]) || null;
+		return codec.decode(encoded) || null;
 	} catch (error) {
 		return null;
 	}
