@@ -659,6 +659,17 @@ describe('Table, Dialog, Details, Slot, and SVG', () => {
 
 		table.deleteRow(1);
 		assert.deepEqual(table.rows, [headRow, footRow]);
+
+		let coercions = 0;
+		const badIdx = {
+			valueOf() {
+				coercions++;
+				return 99;
+			},
+		};
+		assert.throws(() => table.insertRow(badIdx), { name: 'IndexSizeError' });
+		assert.throws(() => table.deleteRow(badIdx), { name: 'IndexSizeError' });
+		assert.equal(coercions, 2);
 	});
 
 	test('dialog show, showModal, close, and returnValue', () => {

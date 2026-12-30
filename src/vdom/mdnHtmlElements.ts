@@ -4624,7 +4624,7 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 		const allRows = this.rows;
 		if (!Number.isFinite(idx) || idx < -1 || idx > allRows.length) {
 			throw new DOMException(
-				`Row index ${index} out of bounds`,
+				`Row index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
@@ -4660,7 +4660,7 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 			resolved >= allRows.length
 		) {
 			throw new DOMException(
-				`Row index ${index} out of bounds`,
+				`Row index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
