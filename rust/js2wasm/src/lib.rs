@@ -1059,4 +1059,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_destructuring_spread_rest_default_wasm() {
+		let mut state: u32 = 0x4cf5_ad43;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function ds{i}() {{ let {{ x = {a}, y = {b} }} = {{ x: {b} }}; let [p = {a}, q = {b}] = [{b}]; return x + y + p + q; }} ds{i}();"),
+				format!("function rs{i}(h, ...tail) {{ return h + tail.length + {a}; }} rs{i}({b}, {a}, {b});"),
+				format!("function sp{i}() {{ let base = [{a}, {b}]; let full = [0, ...base, {a} + {b}]; return full.length; }} sp{i}();"),
+				format!("const df{i} = (x = {a}, y = x + {b}) => x * y; df{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("ds_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
