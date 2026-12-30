@@ -1919,7 +1919,8 @@ export class VirtualAudioProcessingEvent extends VirtualAudioRtcEvent {
 			);
 		}
 		super(type, init);
-		this.playbackTime = Number(init.playbackTime) || 0;
+		const rawPlaybackTime = Number(init.playbackTime);
+		this.playbackTime = Number.isFinite(rawPlaybackTime) ? rawPlaybackTime : 0;
 		this.inputBuffer = init.inputBuffer;
 		this.outputBuffer = init.outputBuffer;
 	}

@@ -2733,11 +2733,12 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 
 		const rawTimeout = Number(this.timeout);
 		if (Number.isFinite(rawTimeout) && rawTimeout > 0) {
+			const delay = Math.min(rawTimeout, 0x7fffffff);
 			this.#timeoutId = setTimeout(() => {
 				if (this.#readyState === 4 || this.#aborted) return;
 				this.#timedOut = true;
 				this.#failWith('timeout');
-			}, rawTimeout);
+			}, delay);
 		}
 
 		const transport = this.#transport;
