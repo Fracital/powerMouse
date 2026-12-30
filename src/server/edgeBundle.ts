@@ -647,10 +647,10 @@ export function injectSwSsrHydrationBootstrap(
 			: cspNonce || '';
 	const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
 	const bootstrap =
-		`<script data-stomp-ssr-bootstrap="1"${nonceAttr}>(function(d){` +
-		`if(d.g){for(var k in d.g){try{window[k]=d.g[k];}catch(e){}}}` +
-		`var ls=window['local'+'Storage'];if(d.l&&ls){for(var k in d.l){try{ls.setItem(k,d.l[k]);}catch(e){}}}` +
-		`var ss=window['session'+'Storage'];if(d.s&&ss){for(var k in d.s){try{ss.setItem(k,d.s[k]);}catch(e){}}}` +
+		`<script data-stomp-ssr-bootstrap="1"${nonceAttr}>(function(d){var h=Object.prototype.hasOwnProperty;` +
+		`if(d.g){for(var k in d.g){if(!h.call(d.g,k)||k==='__proto__'||k==='constructor'||k==='prototype')continue;try{window[k]=d.g[k];}catch(e){}}}` +
+		`var ls=window['local'+'Storage'];if(d.l&&ls){for(var k in d.l){if(!h.call(d.l,k))continue;try{ls.setItem(k,d.l[k]);}catch(e){}}}` +
+		`var ss=window['session'+'Storage'];if(d.s&&ss){for(var k in d.s){if(!h.call(d.s,k))continue;try{ss.setItem(k,d.s[k]);}catch(e){}}}` +
 		`if(d.c){for(var i=0;i<d.c.length;i++){try{document.cookie=d.c[i];}catch(e){}}}` +
 		`})(${payload});</script>`;
 
