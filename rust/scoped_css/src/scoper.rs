@@ -1173,8 +1173,10 @@ impl ScoperState {
                             emitted_any = true;
                             self.css.push('@');
                             self.css.push_str(&at.name);
-                            self.css.push(' ');
-                            push_escape_closing_style(&mut self.css, &prelude);
+                            if !prelude.is_empty() {
+                                self.css.push(' ');
+                                push_escape_closing_style(&mut self.css, &prelude);
+                            }
                             self.css.push_str(" { ");
                             write_value_with_urls(
                                 &mut self.css,
