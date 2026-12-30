@@ -21,3 +21,18 @@ test('extensions/registry.ts #post guards BroadcastChannel and closes in finally
 	assert.match(body, /finally\s*\{\s*bus\.close\(\);\s*\}/);
 	assert.match(body, /catch\s*\{[\s\S]*no BroadcastChannel/);
 });
+
+test('extensions/registry.ts #broadcast guards BroadcastChannel and closes in finally', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/server/extensions/registry.ts'),
+		'utf8',
+	);
+	const body = sliceAfter(
+		source,
+		'#broadcast(id: string, message: unknown)',
+		350,
+	);
+	assert.match(body, /let bus: BroadcastChannel \| undefined;/);
+	assert.match(body, /try\s*\{[\s\S]*new BroadcastChannel\(/);
+	assert.match(body, /finally\s*\{\s*bus\?\.close\(\);\s*\}/);
+});

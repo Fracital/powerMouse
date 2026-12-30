@@ -2267,14 +2267,14 @@ export class ExtensionRegistry {
 	/** tell every context of the extension, under every controller */
 	#broadcast(id: string, message: unknown) {
 		for (const channel of this.channels()) {
+			let bus: BroadcastChannel | undefined;
 			try {
-				const bus = new BroadcastChannel(
-					`${EXTENSION_BUS_PREFIX}${channel}|${id}`,
-				);
+				bus = new BroadcastChannel(`${EXTENSION_BUS_PREFIX}${channel}|${id}`);
 				bus.postMessage(message);
-				bus.close();
 			} catch (error) {
 				// no BroadcastChannel here
+			} finally {
+				bus?.close();
 			}
 		}
 	}
