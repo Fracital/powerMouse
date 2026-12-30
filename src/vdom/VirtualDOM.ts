@@ -4526,7 +4526,7 @@ function expandKeyframes(
 	}
 	const out: Record<string, unknown>[] = [];
 	for (let i = 0; i < maxLen; i++) {
-		const frame: Record<string, unknown> = {};
+		const frame: Record<string, unknown> = Object.create(null);
 		for (const [k, v] of entries) {
 			if (Array.isArray(v)) {
 				if (v.length === 0) continue;

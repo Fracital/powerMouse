@@ -5573,7 +5573,7 @@ export class VdomWorkerRuntime {
 		const readStorage = (
 			name: 'localStorage' | 'sessionStorage',
 		): Record<string, string> => {
-			const out: Record<string, string> = {};
+			const out: Record<string, string> = Object.create(null);
 			const storage = globalObj[name] as
 				| {
 						length?: number;
@@ -9999,7 +9999,7 @@ export class VdomWorkerRuntime {
 					const readStore = (
 						name: 'localStorage' | 'sessionStorage',
 					): Record<string, string> => {
-						const out: Record<string, string> = {};
+						const out: Record<string, string> = Object.create(null);
 						const storage = g[name] as
 							| {
 									length?: number;

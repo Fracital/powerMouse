@@ -1978,7 +1978,7 @@ export class ShadowFrame {
 			}
 		}
 		if (!bucket || bucket.size === 0) return undefined;
-		const out: Record<string, string> = {};
+		const out: Record<string, string> = Object.create(null);
 		for (const [k, v] of bucket.entries()) {
 			out[k] = v;
 		}
@@ -6037,7 +6037,7 @@ export class ShadowFrame {
 					body,
 				});
 				const buf = await res.arrayBuffer();
-				const headers: Record<string, string> = {};
+				const headers: Record<string, string> = Object.create(null);
 				res.headers.forEach((v, k) => {
 					headers[k] = v;
 				});
