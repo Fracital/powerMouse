@@ -1964,8 +1964,11 @@ const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
 	},
 );
 
+const UNSAFE_CSS_PREFIX_RE = /[^A-Za-z0-9_-]/;
+const UNSAFE_CSS_PREFIX_GLOBAL_RE = /[^A-Za-z0-9_-]/g;
+
 export function makeSafeCssPrefix(instanceId: string): string {
-	return `vdom-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+	return `vdom-${UNSAFE_CSS_PREFIX_RE.test(instanceId) ? instanceId.replace(UNSAFE_CSS_PREFIX_GLOBAL_RE, '_') : instanceId}`;
 }
 
 export function namespaceCustomPropertyName(
@@ -2877,20 +2880,28 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
  * Extracts the `<font-size>` token from a CSS `font` shorthand value (e.g.
  * `400 10px/1.4 Roboto, sans-serif` -> `10px`).
  */
+const FONT_SIZE_LEN_RE =
+	/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|dvw|dvh|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb|cqmin|cqmax)$/i;
+
+function isAsciiWsCode(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+}
+
 function extractFontSizeFromShorthand(shorthand: string): string | null {
-	const tokens = shorthand.trim().split(/\s+/);
-	for (let i = 0; i < tokens.length; i++) {
-		const raw = tokens[i];
-		if (!raw) continue;
-		const slashIdx = raw.indexOf('/');
-		const candidate = slashIdx >= 0 ? raw.slice(0, slashIdx) : raw;
+	const len = shorthand.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len && isAsciiWsCode(shorthand.charCodeAt(i))) i++;
+		if (i >= len) break;
+		const start = i;
+		while (i < len && !isAsciiWsCode(shorthand.charCodeAt(i))) i++;
+		const slashIdx = shorthand.indexOf('/', start);
+		const candidate =
+			slashIdx >= start && slashIdx < i
+				? shorthand.slice(start, slashIdx)
+				: shorthand.slice(start, i);
 		const lower = candidate.toLowerCase();
-		if (
-			lower in ROOT_FONT_SIZE_KEYWORDS ||
-			/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|dvw|dvh|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb|cqmin|cqmax)$/i.test(
-				candidate,
-			)
-		) {
+		if (lower in ROOT_FONT_SIZE_KEYWORDS || FONT_SIZE_LEN_RE.test(candidate)) {
 			return candidate;
 		}
 	}

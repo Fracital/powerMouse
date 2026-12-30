@@ -4229,7 +4229,12 @@ function getPreloadLinkKind(
 	return null;
 }
 
+const CSS_URL_HINT_RE = /url\(/i;
+
 function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
+	if (cssText.indexOf('(') === -1 || !CSS_URL_HINT_RE.test(cssText)) {
+		return cssText;
+	}
 	return cssText.replace(
 		CSS_URL_RE,
 		(
