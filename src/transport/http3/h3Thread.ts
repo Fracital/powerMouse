@@ -129,7 +129,11 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				const maybeClosePort = () => {
 					if (readEnded && endPosted) {
 						port.onmessage = null;
-						port.close();
+						try {
+							port.close();
+						} catch {
+							// port already closed
+						}
 					}
 				};
 				let lastRead = performance.now();

@@ -1168,7 +1168,11 @@ export function serveCarriers(scope: SharedWorkerGlobalScope): void {
 		port.addEventListener('message', (event) => {
 			const watch = (event.data as { [WATCH]?: unknown } | null)?.[WATCH];
 			if (watch instanceof MessagePort) {
-				client.watch?.close();
+				try {
+					client.watch?.close();
+				} catch {
+					// previous watch port already closed
+				}
 				client.watch = watch;
 				watch.addEventListener('message', (said) => {
 					if (said.data === LEFT) forget(rpc, client);

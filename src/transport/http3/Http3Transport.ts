@@ -1074,7 +1074,11 @@ export default class Http3Transport implements ProxyTransport {
 				logTransport(
 					`HTTP/3 to ${keyed(origin)} falls back: QUIC heard nothing back for ${Math.round(waited)} ms after a request (a blackhole, as Chrome closes one); the connection is closed and its requests go ${OVER_TCP}`,
 				);
-			live.close();
+			try {
+				live.close();
+			} catch {
+				// connection already closed
+			}
 			this.#lost(origin, live);
 		};
 		const rearm = () => {
