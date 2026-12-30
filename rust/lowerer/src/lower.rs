@@ -2590,4 +2590,45 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn deterministic_240_generated_programs_do_not_panic() {
+		let mut state: u32 = 0x1357_9bdf;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 17) + 1;
+			let programs = [
+				format!("class C{i} {{ #x = {a}; m(o) {{ return o?.#x ?? {b}; }} }}"),
+				format!("var fn{i} = ({{ p = {a}, ...r }}) => p + {b};"),
+				format!("var s{i} = `head-${{`mid-${{{a} + {b}}}`}}-tail`;"),
+				format!("var af{i} = async (q) => (await q) + {a};"),
+				format!("var r{i} = 0; try {{ r{i} = {a}; }} finally {{ r{i} += {b}; }}"),
+				format!("var r{i} = 0;\nvar a{i} = {a}, b{i} = {b}\na{i}\n++b{i}\nr{i} = a{i} + b{i}"),
+				format!("var \\u0061{i} = {a}; var t{i} = \\u0061{i} + {b};"),
+				format!("var o{i} = null; var v{i} = o{i}?.a?.b?.() ?? ({a} + {b});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 240);
+		assert!(lowered > 180, "expected most generated programs to lower, got {lowered}/240");
+	}
 }
