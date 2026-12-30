@@ -282,7 +282,11 @@ class Remote {
 	close(instance?: number) {
 		clearTimeout(this.#idle);
 		const end = () => {
-			this.#rpc.abort('the transport shard closed');
+			try {
+				this.#rpc.abort('the transport shard closed');
+			} catch {
+				// Ignore rpc abort errors during shard close.
+			}
 			try {
 				this.#worker.terminate();
 			} catch {

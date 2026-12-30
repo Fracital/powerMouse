@@ -1895,7 +1895,13 @@ export class Chooser {
 		// the one not taken is closed when it opens
 		const loser = (other: Promise<OpenCarrier | null>) =>
 			void other.then(
-				(open) => open?.close(),
+				(open) => {
+					try {
+						open?.close();
+					} catch {
+						// Ignore close errors on losing carrier.
+					}
+				},
 				() => {},
 			);
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2026,7 +2032,13 @@ export class CarrierTransport implements ProxyTransport {
 			(error: unknown) => {
 				// no transport will ride what was opened
 				void this.#choice?.then(
-					({ open }) => open?.close(),
+					({ open }) => {
+						try {
+							open?.close();
+						} catch {
+							// Ignore close errors on unused carrier.
+						}
+					},
 					() => {},
 				);
 				throw error;
