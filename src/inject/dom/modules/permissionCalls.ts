@@ -102,9 +102,10 @@ export function userMediaCall({
 					list[i] = copy(from[i], depth + 1);
 				return list;
 			}
-			const out: Record<string, unknown> = {};
+			const out: Record<string, unknown> = Object.create(null);
 			for (const key in from)
-				out[key] = copy((from as Record<string, unknown>)[key], depth + 1);
+				if (Object.hasOwn(from, key))
+					out[key] = copy((from as Record<string, unknown>)[key], depth + 1);
 			return out;
 		};
 		try {
