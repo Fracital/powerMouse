@@ -1746,11 +1746,23 @@ function installElementProtoParity(
 			y?: number,
 		) {
 			if (typeof xOrOpts === 'object' && xOrOpts !== null) {
-				this.scrollLeft = (this.scrollLeft ?? 0) + (xOrOpts.left ?? 0);
-				this.scrollTop = (this.scrollTop ?? 0) + (xOrOpts.top ?? 0);
+				const dx = Number(xOrOpts.left ?? 0);
+				const dy = Number(xOrOpts.top ?? 0);
+				if (Number.isFinite(dx)) {
+					this.scrollLeft = (this.scrollLeft ?? 0) + dx;
+				}
+				if (Number.isFinite(dy)) {
+					this.scrollTop = (this.scrollTop ?? 0) + dy;
+				}
 			} else {
-				this.scrollLeft = (this.scrollLeft ?? 0) + (Number(xOrOpts) || 0);
-				this.scrollTop = (this.scrollTop ?? 0) + (Number(y) || 0);
+				const dx = Number(xOrOpts ?? 0);
+				const dy = Number(y ?? 0);
+				if (Number.isFinite(dx)) {
+					this.scrollLeft = (this.scrollLeft ?? 0) + dx;
+				}
+				if (Number.isFinite(dy)) {
+					this.scrollTop = (this.scrollTop ?? 0) + dy;
+				}
 			}
 		},
 	);
