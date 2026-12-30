@@ -417,12 +417,24 @@ function decodeIfUndecodedGzip(
 	if (!isGzip || !hasContentRange) return body;
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = body.getReader();
 	let innerReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+	const releaseReader = (
+		target: ReadableStreamDefaultReader<Uint8Array> | null,
+	) => {
+		if (!target) return;
+		try {
+			target.releaseLock();
+		} catch {
+			// already released
+		}
+	};
 	return new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			try {
 				if (innerReader) {
 					const { value, done } = await innerReader.read();
 					if (done) {
+						releaseReader(innerReader);
+						innerReader = null;
 						controller.close();
 						return;
 					}
@@ -444,12 +456,14 @@ function decodeIfUndecodedGzip(
 					}
 				}
 				if (total === 0) {
+					releaseReader(reader);
+					reader = null;
 					controller.close();
 					return;
 				}
 				const b0 = buffered[0]![0];
 				const b1 =
-					buffered[0]!.byteLength >= 2 ? buffered[0]![1] : buffered[1]![0];
+					buffered[0]!.byteLength >= 2 ? buffered[0]![1] : buffered[1]?.[0];
 				const srcReader = reader;
 				reader = null;
 				const combined = new ReadableStream<Uint8Array>({
@@ -459,6 +473,7 @@ function decodeIfUndecodedGzip(
 					async pull(c) {
 						const { value, done } = await srcReader.read();
 						if (done) {
+							releaseReader(srcReader);
 							c.close();
 							return;
 						}
@@ -479,11 +494,17 @@ function decodeIfUndecodedGzip(
 				innerReader = stream.getReader();
 				const { value, done } = await innerReader.read();
 				if (done) {
+					releaseReader(innerReader);
+					innerReader = null;
 					controller.close();
 					return;
 				}
 				controller.enqueue(value);
 			} catch (err) {
+				releaseReader(innerReader);
+				innerReader = null;
+				releaseReader(reader);
+				reader = null;
 				controller.error(err);
 			}
 		},
