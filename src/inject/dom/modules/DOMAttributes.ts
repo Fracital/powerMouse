@@ -2211,14 +2211,19 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						const write = name === 'setProperty' || name === 'removeProperty';
 						if (name === 'setProperty' && args.length > 1)
 							args[1] = rewriteValue(args[1]);
+						const prop =
+							name === 'getPropertyValue' && args.length
+								? String(args[0])
+								: undefined;
+						if (prop !== undefined) args[0] = prop;
 						const result = Reflect.apply(target, declaration, args);
 						if (write) afterWrite(declaration);
 						if (name === 'removeProperty') return restoreCSSValueURLs(result);
-						return name === 'getPropertyValue' &&
+						return prop !== undefined &&
 							declaration !== that &&
 							typeof result === 'string' &&
 							result.includes('url(')
-							? restore(declaration, result, String(args[0]).startsWith('--'))
+							? restore(declaration, result, prop.startsWith('--'))
 							: result;
 					},
 				) as never;

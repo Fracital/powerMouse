@@ -1932,10 +1932,12 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		realm.Element.prototype.getAttribute = proxyModule.wrapFunction(
 			realm.Element.prototype.getAttribute,
 			(target, that: Element, args) => {
+				if (!args.length) return Reflect.apply(target, that, args);
+				const raw = String(args[0]);
 				// only side effect this getter has is the potential to throw an illegal invocation error
-				const nativeValue = Reflect.apply(target, that, args) as string | null;
+				const nativeValue = Reflect.apply(target, that, [raw]) as string | null;
 
-				const attribute = attributeName(that, String(args[0]));
+				const attribute = attributeName(that, raw);
 				if (isMarker(attribute) || isHidden(that, attribute)) return null;
 
 				// no hook is working on the element: the DOM is the hooks'
@@ -1979,13 +1981,14 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		realm.Element.prototype.hasAttribute = proxyModule.wrapFunction(
 			realm.Element.prototype.hasAttribute,
 			(target, that, args) => {
-				const native = Reflect.apply(target, that, args);
-				if (isMarkerOn(that, args[0]) || isHiddenOn(that, args[0]))
-					return false;
+				if (!args.length) return Reflect.apply(target, that, args);
+				const raw = String(args[0]);
+				const native = Reflect.apply(target, that, [raw]);
+				if (isMarkerOn(that, raw) || isHiddenOn(that, raw)) return false;
 				// an attribute a hook dropped (iframe sandbox, an object's data)
 				// is still there for the page
 				if (native) return native;
-				const attribute = attributeName(that, String(args[0]));
+				const attribute = attributeName(that, raw);
 				if (!pendingAttributes(that))
 					return Reflect.apply(nativeElement.hasAttribute, that, [
 						markerPrefix() + attribute,
