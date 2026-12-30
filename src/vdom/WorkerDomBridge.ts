@@ -14975,6 +14975,8 @@ export function installWorkerDomGlobals(
 				obs.disconnect();
 			}
 			activeIntersectionObservers.clear();
+			observedResizeNodeCounts.clear();
+			siblingWindowProxies.clear();
 			trackedMediaQueries.clear();
 			for (const ch of openBroadcastChannels) {
 				ch.close();
