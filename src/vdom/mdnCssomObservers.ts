@@ -700,10 +700,11 @@ export class VirtualCSSStyleSheet {
 		this.title = opts.title ?? null;
 		this.ownerRule = opts.ownerRule ?? null;
 		this.baseURL = opts.baseURL ?? null;
-		if (opts.media instanceof VirtualMediaList) {
-			this.media = opts.media;
+		const media = opts.media;
+		if (media instanceof VirtualMediaList) {
+			this.media = media;
 		} else {
-			this.media = new VirtualMediaList(opts.media ?? '');
+			this.media = new VirtualMediaList(media ?? '');
 		}
 	}
 
