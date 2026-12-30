@@ -4171,4 +4171,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave353_switch_try_finally_catch_arrow_private_tpl_err_fuzz() {
+		let mut state: u32 = 0x3530_0353;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 37) + 1;
+			let b = (next() % 29) + 1;
+			let programs = [
+				format!("function sw153_{i}(k) {{ try {{ switch (k) {{ case 0: return {a}; case 1: {{ let z = {b}; return z; }} default: return {a} + {b}; }} }} catch (e) {{ return `${{e}}:{a}`; }} finally {{ void {b}; }} }}"),
+				format!("var ar153_{i} = (x = {a}, y = x + {b}) => `${{x}}:${{y}}`;"),
+				format!("class P153_{i} {{ #a = {a}; #b(d = {b}) {{ return this.#a + d; }} get() {{ return this.#b(); }} }}"),
+				if i % 4 == 0 {
+					format!("function bad153_{i}(e) {{ try {{ switch (e) {{ case {a}: return `${{{b}`")
+				} else {
+					format!("function ok153_{i}() {{ return `${{{a} - {b}}}`; }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
