@@ -12,7 +12,10 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const port = String(parseInt(process.env.PORT || '') || 8080);
+const rawPort = parseInt(process.env.PORT || '', 10);
+const port = String(
+	Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536 ? rawPort : 8080,
+);
 const env = {
 	...process.env,
 	PORT: port,
