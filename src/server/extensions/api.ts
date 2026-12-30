@@ -216,7 +216,8 @@ interface ApiCall {
 	args: unknown[];
 }
 
-const CONTENT_AREAS = new Set(['storage', 'errors']);
+const isContentArea = (area: string): boolean =>
+	area === 'storage' || area === 'errors';
 
 const JSON_NO_STORE_HEADERS = {
 	'content-type': 'application/json',
@@ -288,7 +289,7 @@ export async function extensionApi(
 		call.token,
 		realURL,
 	);
-	if (!standing || (standing === 'content' && !CONTENT_AREAS.has(call.area)))
+	if (!standing || (standing === 'content' && !isContentArea(call.area)))
 		return reply(403, {
 			error: `This context may not call ${call.area}.${call.call} of ${id}.`,
 		});

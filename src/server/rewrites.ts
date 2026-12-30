@@ -2126,7 +2126,7 @@ function genericForward(
 		// for an image or a font it was given as it came (REPEAT_DESTINATIONS)
 		const recentKey =
 			transformBody ||
-			(REPEAT_DESTINATIONS.has(serverRequest.destination) &&
+			(isRepeatDestination(serverRequest.destination) &&
 				!serverRequest.headers.has('range'))
 				? recentOutputKey(serverRequest, context)
 				: null;
@@ -4367,7 +4367,7 @@ function genericForward(
 			!navigation &&
 			!transformBody &&
 			serverRequest.method === 'GET' &&
-			WHOLE_DESTINATIONS.has(destination);
+			isWholeDestination(destination);
 		if (memoryDestination) {
 			requestHeaders.delete('if-none-match');
 			requestHeaders.delete('if-modified-since');
@@ -6664,7 +6664,7 @@ function recentOutputKey(
 		// page's preload of it. A script's or a stylesheet's is kept: its
 		// rewrite carries the URL it was asked for (a module's
 		// import.meta.url, `m.js#` as well as `m.js`)
-		REPEAT_DESTINATIONS.has(request.destination)
+		isRepeatDestination(request.destination)
 			? (() => {
 					const hash = request.url.indexOf('#');
 					return hash === -1 ? request.url : request.url.slice(0, hash);
@@ -6734,7 +6734,8 @@ function forgetRecentOutputs() {
  * the network parser reads has none of it. A response still arriving is
  * shared as it comes in (pendingOutputs).
  */
-const REPEAT_DESTINATIONS = new Set(['image', 'font']);
+const isRepeatDestination = (destination: RequestDestination): boolean =>
+	destination === 'image' || destination === 'font';
 
 /**
  * The loads whose short bodies (FINISHED_LENGTH at most, by their
@@ -6747,7 +6748,8 @@ const REPEAT_DESTINATIONS = new Set(['image', 'font']);
  * streams. The browser decodes such a load only once it is whole, and the
  * stores read it whole whatever the page does already (splitForStore).
  */
-const WHOLE_DESTINATIONS = new Set(['image', 'font', 'track']);
+const isWholeDestination = (destination: RequestDestination): boolean =>
+	destination === 'image' || destination === 'font' || destination === 'track';
 
 /** a 200 whose body is short by its Content-Length (WHOLE_DESTINATIONS) */
 function isAsciiDigits(value: string): boolean {

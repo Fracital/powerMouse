@@ -26,7 +26,12 @@ const ANSWER_MS = 300_000;
 
 const STATE_KEY = 'fetchEvents';
 const BACKGROUND_PATH = `/${BACKGROUND_PAGE}`;
-const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+const isNullBodyStatus = (status: number): boolean =>
+	status === 101 ||
+	status === 103 ||
+	status === 204 ||
+	status === 205 ||
+	status === 304;
 const ignore = () => {};
 
 interface Registration {
@@ -71,7 +76,7 @@ interface Pending {
 function responseOf(answer: Answer | undefined): Response {
 	if (!answer || !answer.status) return Response.error();
 	try {
-		return new Response(NULL_BODY.has(answer.status) ? null : answer.body, {
+		return new Response(isNullBodyStatus(answer.status) ? null : answer.body, {
 			status: answer.status,
 			statusText: answer.statusText,
 			headers: answer.headers,
