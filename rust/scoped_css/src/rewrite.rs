@@ -789,6 +789,7 @@ pub fn remap_shadow_root_selector<'a>(
     let mut i = 0;
     let mut quote: u8 = 0;
     let mut attr_depth: u32 = 0;
+    let mut paren_close_map: Option<(usize, Vec<u32>)> = None;
 
     while i < len {
         let c = bytes[i];
@@ -833,6 +834,13 @@ pub fn remap_shadow_root_selector<'a>(
         if c == b':' && prev_code != b':' {
             // Remap `html` / `:root` / `body` inside `:host-context(...)`
             if i + 14 <= len && match_ascii_lower_at(bytes, i + 1, b"host-context(") {
+                let open_idx = i + 13;
+                if let Some((base, ref map)) = paren_close_map {
+                    if map[open_idx - base] == u32::MAX {
+                        i += 14;
+                        continue;
+                    }
+                }
                 let mut j = i + 14;
                 let mut depth: u32 = 1;
                 let mut inner_quote: u8 = 0;
@@ -875,6 +883,11 @@ pub fn remap_shadow_root_selector<'a>(
                 if !saw_close {
                     break;
                 }
+                if paren_close_map.is_none() {
+                    paren_close_map = Some((open_idx, build_paren_close_map(bytes, open_idx)));
+                }
+                i += 14;
+                continue;
             }
 
             // `:not( :defined )`
@@ -947,6 +960,7 @@ pub fn remap_scope_prelude<'a>(
     let mut last_copy = 0;
     let mut i = 0;
     let mut quote: u8 = 0;
+    let mut paren_close_map: Option<(usize, Vec<u32>)> = None;
     while i < len {
         let c = bytes[i];
         if quote != 0 {
@@ -966,6 +980,12 @@ pub fn remap_scope_prelude<'a>(
             continue;
         }
         if c == b'(' {
+            if let Some((base, ref map)) = paren_close_map {
+                if map[i - base] == u32::MAX {
+                    i += 1;
+                    continue;
+                }
+            }
             let mut j = i + 1;
             let mut depth: u32 = 1;
             let mut iq: u8 = 0;
@@ -1008,6 +1028,11 @@ pub fn remap_scope_prelude<'a>(
             if !saw_close {
                 break;
             }
+            if paren_close_map.is_none() {
+                paren_close_map = Some((i, build_paren_close_map(bytes, i)));
+            }
+            i += 1;
+            continue;
         }
         i += 1;
     }
@@ -1038,6 +1063,7 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
     let mut last_copy = 0;
     let mut i = 0;
     let mut quote: u8 = 0;
+    let mut paren_close_map: Option<(usize, Vec<u32>)> = None;
 
     while i < len {
         let c = bytes[i];
@@ -1061,6 +1087,13 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
             && match_ascii_lower_at(bytes, i, b"style(")
             && (i == 0 || !is_ident_char(bytes[i - 1]))
         {
+            let open_idx = i + 5;
+            if let Some((base, ref map)) = paren_close_map {
+                if map[open_idx - base] == u32::MAX {
+                    i += 6;
+                    continue;
+                }
+            }
             let body_start = i + 6;
             let mut j = body_start;
             let mut depth: u32 = 1;
@@ -1104,6 +1137,11 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
             if !saw_close {
                 break;
             }
+            if paren_close_map.is_none() {
+                paren_close_map = Some((open_idx, build_paren_close_map(bytes, open_idx)));
+            }
+            i += 6;
+            continue;
         }
         i += 1;
     }
