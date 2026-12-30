@@ -182,7 +182,8 @@ export function freshnessLifetime(
 	const control = parseCacheControl(headers.get('cache-control'));
 	const value = control.get('max-age');
 	if (value !== undefined && DIGITS_RE.test(value)) return Number(value);
-	const date = Date.parse(headers.get('date') || '') || at;
+	const parsedDate = Date.parse(headers.get('date') || '');
+	const date = Number.isNaN(parsedDate) ? at : parsedDate;
 	const expires = headers.get('expires');
 	if (expires !== null) {
 		const until = Date.parse(expires);
@@ -234,8 +235,8 @@ export function mayKeep(
 	if (!CACHEABLE_STATUS.has(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store') || control.has('private')) return false;
-	const vary = (responseHeaders.get('vary') || '').trim();
-	if (vary === '*') return false;
+	const vary = responseHeaders.get('vary') || '';
+	if (VARY_STAR_RE.test(vary)) return false;
 	// a page fetched with cookies is personalised unless the server says not.
 	// External scripts (allowCookies) are keyed by SHA-256(body) in
 	// RewriteCache, so cacheable versioned bundles that do not Vary on Cookie

@@ -315,10 +315,10 @@ export function preflightAllows(
 		)
 			return false;
 	const rawAge = response.headers.get('access-control-max-age')?.trim();
-	const maxAge = rawAge ? Number(rawAge) : NaN;
-	const seconds = Number.isFinite(maxAge)
-		? Math.min(Math.max(maxAge, 0), MAX_MAX_AGE)
-		: DEFAULT_MAX_AGE;
+	const seconds =
+		rawAge && /^\d+$/.test(rawAge)
+			? Math.min(Number(rawAge), MAX_MAX_AGE)
+			: DEFAULT_MAX_AGE;
 	if (seconds > 0) {
 		const key = preflightKey(origin, url, credentials, partition);
 		const existing = preflights.get(key);
