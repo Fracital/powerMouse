@@ -2572,4 +2572,22 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn lowers_template_literals_destructuring_and_async_arrows() {
+		let cases = [
+			"var x = `a${`b${1 + 2}`}c`;",
+			"var { a = 1, ...rest } = { a: 2, b: 3 };",
+			"var [first, ...tail] = [10, 20, 30];",
+			"var f = async (p) => await p;",
+		];
+		for src in cases {
+			match lower_compartment_script(src, false) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output for {src}");
+				}
+				other => panic!("expected Lowered for {src}, got {other:?}"),
+			}
+		}
+	}
 }

@@ -664,6 +664,26 @@ mod tests {
 		assert!(read_u32(&out, 0) > 10);
 	}
 
+	#[test]
+	fn lz4_decompress_rejects_truncated_and_overflow_streams() {
+		// Extended literal length truncated at EOF.
+		assert_eq!(lz4::decompress_block(&[0xf0], 64), None);
+		// Truncated 2-byte match offset.
+		assert_eq!(lz4::decompress_block(&[0x10, b'a', 0x01], 64), None);
+		// Zero match offset.
+		assert_eq!(lz4::decompress_block(&[0x10, b'a', 0x00, 0x00], 64), None);
+		// Match offset past current output length.
+		assert_eq!(lz4::decompress_block(&[0x10, b'a', 0x02, 0x00], 64), None);
+		// Overlapping RLE copy (offset = 1, match_len = 15 + 4 = 19) -> 20 'x' bytes.
+		let rle = [0x1f, b'x', 0x01, 0x00, 0x00];
+		assert_eq!(lz4::decompress_block(&rle, 19), None);
+		assert_eq!(lz4::decompress_block(&rle, 20), Some(vec![b'x'; 20]));
+		// Overlapping multi-byte copy (offset = 3, match_len = 8) -> "abcabcabcab".
+		let overlap3 = [0x34, b'a', b'b', b'c', 0x03, 0x00];
+		assert_eq!(lz4::decompress_block(&overlap3, 11), Some(b"abcabcabcab".to_vec()));
+		assert_eq!(lz4::decompress_block(&overlap3, 10), None);
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
