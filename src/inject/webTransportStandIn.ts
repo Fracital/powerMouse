@@ -62,6 +62,9 @@ const DROPPED: Record<string, true> = {
 	via: true,
 	'user-agent': true,
 } as unknown as Record<string, true>;
+const isHttpSpace = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13;
+
 const dropped = (name: string, value: string) => {
 	if (DROPPED[name] || name.startsWith('sec-') || name.startsWith('proxy-'))
 		return true;
@@ -71,10 +74,24 @@ const dropped = (name: string, value: string) => {
 		name !== 'x-method-override'
 	)
 		return false;
-	const parts = value.split(',');
-	for (let i = 0; i < parts.length; i++) {
-		const m = parts[i].replace(HTTP_SPACE, '').toLowerCase();
-		if (m === 'connect' || m === 'trace' || m === 'track') return true;
+	const len = value.length;
+	let start = 0;
+	for (;;) {
+		let end = value.indexOf(',', start);
+		if (end === -1) end = len;
+		let i = start;
+		while (i < end && isHttpSpace(value.charCodeAt(i))) i++;
+		let trimEnd = end;
+		while (trimEnd > i && isHttpSpace(value.charCodeAt(trimEnd - 1))) trimEnd--;
+		const tlen = trimEnd - i;
+		if (tlen === 7) {
+			if (value.slice(i, trimEnd).toLowerCase() === 'connect') return true;
+		} else if (tlen === 5) {
+			const m = value.slice(i, trimEnd).toLowerCase();
+			if (m === 'trace' || m === 'track') return true;
+		}
+		if (end === len) break;
+		start = end + 1;
 	}
 	return false;
 };
