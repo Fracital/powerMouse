@@ -19,7 +19,7 @@ test('rtc records, worker Permissions, and inject Client guard against prototype
 	);
 	assert.match(
 		perms,
-		/Object\.hasOwn\(states, name\) \? states\[name\] : 'prompt'/,
+		/Object\.prototype\.hasOwnProperty\.call\(states, name\)\s*\? states\[name\]\s*: 'prompt'/,
 	);
 
 	const client = fs.readFileSync('src/inject/Client.ts', 'utf8');
