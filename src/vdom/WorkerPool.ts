@@ -309,7 +309,11 @@ export function extractSchemefulSite(url: string): string {
 	}
 	const lastDot = host.lastIndexOf('.');
 	if (lastDot === -1) return `${scheme}//${host}`;
-	if (host.charCodeAt(0) === 46 || host.includes('..')) {
+	if (
+		host.charCodeAt(0) === 46 ||
+		lastDot === host.length - 1 ||
+		host.includes('..')
+	) {
 		const labels = host.split('.').filter(Boolean);
 		if (labels.length <= 2) {
 			return `${scheme}//${labels.join('.')}`;
