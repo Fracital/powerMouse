@@ -621,9 +621,13 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 		localName: string,
 	): VirtualAttr | null {
 		this._syncFromElement();
-		const ns = namespace || null;
+		const ns =
+			namespace === null || namespace === undefined || namespace === ''
+				? null
+				: String(namespace);
+		const local = String(localName);
 		for (const attr of this._attrs.values()) {
-			if (attr.namespaceURI === ns && attr.localName === localName) {
+			if (attr.namespaceURI === ns && attr.localName === local) {
 				return attr;
 			}
 		}
@@ -690,13 +694,12 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 
 	removeNamedItem(qualifiedName: string): VirtualAttr {
 		this._syncFromElement();
-		const key = this._element
-			? String(qualifiedName).toLowerCase()
-			: String(qualifiedName);
+		const raw = String(qualifiedName);
+		const key = this._element ? raw.toLowerCase() : raw;
 		const existing = this._attrs.get(key);
 		if (!existing) {
 			throw new VirtualDOMException(
-				`Attribute '${qualifiedName}' not found.`,
+				`Attribute '${raw}' not found.`,
 				'NotFoundError',
 			);
 		}
@@ -712,10 +715,15 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 
 	removeNamedItemNS(namespace: string | null, localName: string): VirtualAttr {
 		this._syncFromElement();
-		const existing = this.getNamedItemNS(namespace, localName);
+		const ns =
+			namespace === null || namespace === undefined || namespace === ''
+				? null
+				: String(namespace);
+		const local = String(localName);
+		const existing = this.getNamedItemNS(ns, local);
 		if (!existing) {
 			throw new VirtualDOMException(
-				`Attribute '${localName}' not found.`,
+				`Attribute '${local}' not found.`,
 				'NotFoundError',
 			);
 		}
@@ -983,7 +991,7 @@ export class VirtualRange {
 		const n = Math.trunc(Number(offset));
 		if (!Number.isFinite(n) || n < 0 || n > nodeLength(node)) {
 			throw new VirtualDOMException(
-				`Offset ${offset} is out of bounds for node length ${nodeLength(node)}.`,
+				`Offset ${n} is out of bounds for node length ${nodeLength(node)}.`,
 				'IndexSizeError',
 			);
 		}

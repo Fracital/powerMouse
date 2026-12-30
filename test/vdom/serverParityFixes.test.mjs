@@ -22,6 +22,7 @@ export { default as StompURL } from ${JSON.stringify(join(cwd, 'src/StompURL.ts'
 export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
+export { VirtualNamedNodeMap, VirtualAttr, VirtualRange } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -513,6 +514,96 @@ test('VirtualDocument validates QNames/names and coerces getElementById', async 
 		const pi = doc.createProcessingInstruction('xml-stylesheet', 'href="a"');
 		assert.equal(pi.target, 'xml-stylesheet');
 		assert.equal(pi.data, 'href="a"');
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualNamedNodeMap and VirtualRange coerce arguments once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const map = new mod.VirtualNamedNodeMap();
+		const nsAttr = new mod.VirtualAttr(
+			'x:foo',
+			'bar',
+			null,
+			'http://example.com/ns',
+		);
+		map.setNamedItemNS(nsAttr);
+
+		let nsCalls = 0;
+		let localCalls = 0;
+		assert.equal(
+			map.getNamedItemNS(
+				{
+					toString() {
+						nsCalls++;
+						return 'http://example.com/ns';
+					},
+				},
+				{
+					toString() {
+						localCalls++;
+						return 'foo';
+					},
+				},
+			),
+			nsAttr,
+		);
+		assert.equal(nsCalls, 1);
+		assert.equal(localCalls, 1);
+
+		let remCalls = 0;
+		assert.throws(
+			() =>
+				map.removeNamedItem({
+					toString() {
+						remCalls++;
+						return 'missing';
+					},
+				}),
+			(err) => err.name === 'NotFoundError',
+		);
+		assert.equal(remCalls, 1);
+
+		let remNsCalls = 0;
+		let remLocalCalls = 0;
+		assert.throws(
+			() =>
+				map.removeNamedItemNS(
+					{
+						toString() {
+							remNsCalls++;
+							return 'http://example.com/ns';
+						},
+					},
+					{
+						toString() {
+							remLocalCalls++;
+							return 'nope';
+						},
+					},
+				),
+			(err) => err.name === 'NotFoundError',
+		);
+		assert.equal(remNsCalls, 1);
+		assert.equal(remLocalCalls, 1);
+
+		const doc = new mod.VirtualDocument();
+		const text = doc.createTextNode('hi');
+		const range = new mod.VirtualRange(doc);
+		let offCalls = 0;
+		assert.throws(
+			() =>
+				range.setStart(text, {
+					valueOf() {
+						offCalls++;
+						return 99;
+					},
+				}),
+			(err) => err.name === 'IndexSizeError',
+		);
+		assert.equal(offCalls, 1);
 	} finally {
 		cleanup();
 	}
