@@ -278,6 +278,11 @@ const XML_MIME_RE = /^[\w!#$&^.-]+\/[\w!#$&^.+-]+\+xml$/;
  * as well (an RSS or Atom feed)
  */
 export function isXMLDocumentMime(mime: string): boolean {
-	if (XML_DOCUMENT_MIMES.includes(mime)) return true;
-	return mime.endsWith('+xml') && XML_MIME_RE.test(mime);
+	return (
+		mime === 'image/svg+xml' ||
+		mime === 'application/xhtml+xml' ||
+		mime === 'text/xml' ||
+		mime === 'application/xml' ||
+		(mime.endsWith('+xml') && XML_MIME_RE.test(mime))
+	);
 }
