@@ -2550,7 +2550,9 @@ function cookieMatchesUrl(cookie: StoredCookie, url: URL): boolean {
 	if (cookie.httpOnly) return false;
 	if (cookie.secure && url.protocol !== 'https:') return false;
 	const host = url.hostname.toLowerCase();
-	const domain = cookie.domain.toLowerCase().replace(/^\./, '');
+	const lowerDomain = cookie.domain.toLowerCase();
+	const domain =
+		lowerDomain.charCodeAt(0) === 46 ? lowerDomain.slice(1) : lowerDomain;
 	if (host !== domain && !host.endsWith(`.${domain}`)) return false;
 	const pathname = url.pathname || '/';
 	if (pathname === cookie.path) return true;
