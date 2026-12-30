@@ -661,15 +661,19 @@ export class CDPBridge {
 		}
 		const unlisten = transport.onMessage((raw) => {
 			if (this.disposed) return;
-			void this.handleRawMessage(raw).then((response) => {
-				if (response && !this.disposed && this.transports.has(transport)) {
-					try {
-						transport.send(response);
-					} catch {
-						// Ignore send errors on closing transports.
+			void this.handleRawMessage(raw)
+				.then((response) => {
+					if (response && !this.disposed && this.transports.has(transport)) {
+						try {
+							transport.send(response);
+						} catch {
+							// Ignore send errors on closing transports.
+						}
 					}
-				}
-			});
+				})
+				.catch(() => {
+					// Ignore unexpected handler rejections on detached transports.
+				});
 		});
 		this.transports.set(transport, { transport, unlisten });
 		return () => {

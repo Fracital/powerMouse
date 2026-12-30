@@ -403,12 +403,12 @@ export function liftScopesWithRust(
 				reason: 'Rust/OXC scope lift returned invalid metadata',
 			};
 		}
-		if (!meta.lifted) {
+		if (!meta || typeof meta !== 'object' || !meta.lifted) {
 			return {
 				code: source,
 				lifted: false,
-				fnIds: meta.fnIds ?? [],
-				...(meta.reason !== undefined ? { reason: meta.reason } : {}),
+				fnIds: Array.isArray(meta?.fnIds) ? meta.fnIds : [],
+				...(meta?.reason !== undefined ? { reason: meta.reason } : {}),
 			};
 		}
 

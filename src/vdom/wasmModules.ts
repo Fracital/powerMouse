@@ -275,5 +275,9 @@ export function sendWasmModulesToWorker(
 		post(compiledModules);
 		return;
 	}
-	void loadPrecompiledVdomWasmModules(scope).then(post);
+	void loadPrecompiledVdomWasmModules(scope)
+		.then(post)
+		.catch(() => {
+			// Ignore background precompiled WASM preload errors.
+		});
 }
