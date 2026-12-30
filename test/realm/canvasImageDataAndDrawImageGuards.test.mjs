@@ -34,8 +34,10 @@ test('Canvas2D drawImage, getImageData, and putImageData guard NaN/Infinity args
 	assert.equal(canvas.getPixelBuffer()[0], 0);
 	assert.equal(canvas.getPixelBuffer()[3], 0);
 
-	// getImageData with NaN/Infinity sx/sy normalizes to 0; NaN sw throws RangeError
-	assert.throws(() => ctx.getImageData(0, 0, Number.NaN, 4), RangeError);
+	// getImageData with NaN/Infinity sx/sy normalizes to 0; NaN sw throws IndexSizeError
+	assert.throws(() => ctx.getImageData(0, 0, Number.NaN, 4), {
+		name: 'IndexSizeError',
+	});
 	const img = ctx.getImageData(Number.NaN, Number.POSITIVE_INFINITY, 2, 2);
 	assert.equal(img.width, 2);
 	assert.equal(img.height, 2);
