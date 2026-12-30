@@ -196,7 +196,10 @@ function stripSetCookieHeaders(
 	const setCookies: string[] = [];
 	const rest: Array<[string, string]> = [];
 	for (const [k, v] of headers) {
-		if (k.toLowerCase() === 'set-cookie') {
+		if (
+			k.length === 10 &&
+			(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+		) {
 			if (v) setCookies.push(v);
 		} else {
 			rest.push([k, v]);
@@ -264,7 +267,7 @@ export function buildBareResponseFromEntry(
 		if (
 			!hasContentType &&
 			k.length === 12 &&
-			k.toLowerCase() === 'content-type'
+			(k === 'content-type' || k.toLowerCase() === 'content-type')
 		) {
 			hasContentType = true;
 		}
@@ -1176,7 +1179,9 @@ export class SwEdgeBundleManager {
 			let resolvedContentType: string;
 			if (forceHtmlContentType) {
 				cleanHeaders = appliedHeaders.filter(
-					([k]) => k.toLowerCase() !== 'content-type',
+					([k]) =>
+						k.length !== 12 ||
+						(k !== 'content-type' && k.toLowerCase() !== 'content-type'),
 				);
 				resolvedContentType = 'text/html; charset=utf-8';
 				cleanHeaders.push(['content-type', resolvedContentType]);
@@ -1480,7 +1485,11 @@ export class SwEdgeBundleManager {
 				let requestUrlHeader: string | null = null;
 				const storedHeaders: Array<[string, string]> = [];
 				for (const [k, v] of cleanHeaders) {
-					if (k.toLowerCase() === 'x-stomp-request-url') {
+					if (
+						k.length === 19 &&
+						(k === 'x-stomp-request-url' ||
+							k.toLowerCase() === 'x-stomp-request-url')
+					) {
 						if (v && !requestUrlHeader) requestUrlHeader = v;
 					} else {
 						storedHeaders.push([k, v]);

@@ -4159,7 +4159,11 @@ function genericForward(
 			const preloaded = await fetchUpstream(headers);
 			const rest: [string, string][] = [];
 			for (const [header, field] of preloaded.rawHeaders ?? [])
-				if (header.toLowerCase() !== 'set-cookie') rest.push([header, field]);
+				if (
+					header.length !== 10 ||
+					(header !== 'set-cookie' && header.toLowerCase() !== 'set-cookie')
+				)
+					rest.push([header, field]);
 				else if (credentials)
 					await rewriter.cookies.set(
 						field,
@@ -4590,7 +4594,11 @@ function genericForward(
 				asks++;
 				const upstream = await fetchUpstream(sent);
 				for (const raw of upstream.rawHeaders ?? [])
-					if (raw[0].toLowerCase() === 'set-cookie') cookies.push(raw);
+					if (
+						raw[0].length === 10 &&
+						(raw[0] === 'set-cookie' || raw[0].toLowerCase() === 'set-cookie')
+					)
+						cookies.push(raw);
 				return upstream;
 			};
 			// the bytes it lacks, by range: a 206 of exactly them, of this version
@@ -4728,7 +4736,10 @@ function genericForward(
 				// (no page reads this answer: its cookies are set here)
 				if (credentials)
 					for (const [header, value] of upstream.rawHeaders ?? [])
-						if (header.toLowerCase() === 'set-cookie')
+						if (
+							header.length === 10 &&
+							(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
+						)
 							await rewriter.cookies.set(value, url.url, 'http', partitionKey);
 				if (upstream.status === 304)
 					await cache!.refresh(
@@ -4909,7 +4920,9 @@ function genericForward(
 				);
 				// (the cookies a 304 sets are set, as any answer's)
 				response.rawHeaders = upstream.rawHeaders?.filter(
-					([header]) => header.toLowerCase() === 'set-cookie',
+					([header]) =>
+						header.length === 10 &&
+						(header === 'set-cookie' || header.toLowerCase() === 'set-cookie'),
 				);
 				revalidated = true;
 				memory = memoryKey !== null && rendererHas.has(memoryKey);
@@ -5116,7 +5129,9 @@ function genericForward(
 				});
 				edited.rawHeaders = [
 					...(response.rawHeaders ?? []).filter(
-						([name]) => name.toLowerCase() !== 'set-cookie',
+						([name]) =>
+							name.length !== 10 ||
+							(name !== 'set-cookie' && name.toLowerCase() !== 'set-cookie'),
 					),
 					...cookies,
 				];
@@ -5975,7 +5990,10 @@ function genericForward(
 
 		const outcomes: [string, JarCookie | null][] = [];
 		for (const [header, value] of response.rawHeaders ?? []) {
-			if (header.toLowerCase() === 'set-cookie') {
+			if (
+				header.length === 10 &&
+				(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
+			) {
 				// a response to a request without credentials sets nothing
 				if (credentials)
 					await rewriter.cookies.set(
