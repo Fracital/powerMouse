@@ -1018,16 +1018,20 @@ function createElementStyleSheet(
 	return sheet;
 }
 
-const NATURALLY_FOCUSABLE_TAGS = new Set([
-	'button',
-	'input',
-	'select',
-	'textarea',
-	'iframe',
-	'summary',
-]);
+function isNaturallyFocusableTag(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'input' ||
+		tag === 'select' ||
+		tag === 'textarea' ||
+		tag === 'iframe' ||
+		tag === 'summary'
+	);
+}
 
-const VALID_DIR_VALUES = new Set(['ltr', 'rtl', 'auto']);
+function isValidDirValue(raw: string): boolean {
+	return raw === 'ltr' || raw === 'rtl' || raw === 'auto';
+}
 
 export class VirtualHTMLElement extends VirtualElement {
 	get title(): string {
@@ -1048,7 +1052,7 @@ export class VirtualHTMLElement extends VirtualElement {
 
 	get dir(): string {
 		const raw = (this.getAttribute('dir') ?? '').toLowerCase();
-		return VALID_DIR_VALUES.has(raw) ? raw : '';
+		return isValidDirValue(raw) ? raw : '';
 	}
 
 	set dir(value: string) {
@@ -1069,7 +1073,7 @@ export class VirtualHTMLElement extends VirtualElement {
 			const parsed = Number.parseInt(raw.trim(), 10);
 			if (Number.isFinite(parsed)) return parsed;
 		}
-		if (NATURALLY_FOCUSABLE_TAGS.has(this.localName)) return 0;
+		if (isNaturallyFocusableTag(this.localName)) return 0;
 		if (this.localName === 'a' && this.hasAttribute('href')) return 0;
 		return -1;
 	}
@@ -2993,18 +2997,20 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 }
 
-const SUPPORTED_SCRIPT_TYPES = new Set([
-	'classic',
-	'module',
-	'importmap',
-	'speculationrules',
-]);
+function isSupportedScriptType(type: string): boolean {
+	return (
+		type === 'classic' ||
+		type === 'module' ||
+		type === 'importmap' ||
+		type === 'speculationrules'
+	);
+}
 
 export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	private _forceAsync = true;
 
 	static supports(type: string): boolean {
-		return SUPPORTED_SCRIPT_TYPES.has(String(type));
+		return isSupportedScriptType(String(type));
 	}
 
 	get src(): string {
@@ -4177,19 +4183,23 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 }
 
-const PLAYABLE_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg']);
+function isPlayableVideoMime(mime: string): boolean {
+	return mime === 'video/mp4' || mime === 'video/webm' || mime === 'video/ogg';
+}
 
-const PLAYABLE_AUDIO_MIMES = new Set([
-	'audio/mpeg',
-	'audio/mp3',
-	'audio/mp4',
-	'audio/ogg',
-	'audio/webm',
-	'audio/wav',
-	'audio/wave',
-	'audio/aac',
-	'audio/flac',
-]);
+function isPlayableAudioMime(mime: string): boolean {
+	return (
+		mime === 'audio/mpeg' ||
+		mime === 'audio/mp3' ||
+		mime === 'audio/mp4' ||
+		mime === 'audio/ogg' ||
+		mime === 'audio/webm' ||
+		mime === 'audio/wav' ||
+		mime === 'audio/wave' ||
+		mime === 'audio/aac' ||
+		mime === 'audio/flac'
+	);
+}
 
 const PLAYABLE_VIDEO_CODECS_MP4_RE =
 	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|mp4v\.[0-9A-Za-z.]+)$/i;
@@ -4504,8 +4514,8 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 			.trim()
 			.toLowerCase();
 		const isSupported =
-			PLAYABLE_AUDIO_MIMES.has(essence) ||
-			(this.localName !== 'audio' && PLAYABLE_VIDEO_MIMES.has(essence));
+			isPlayableAudioMime(essence) ||
+			(this.localName !== 'audio' && isPlayableVideoMime(essence));
 		if (!isSupported) return '';
 		let hasCodecs = false;
 		if (semiIdx !== -1) {
