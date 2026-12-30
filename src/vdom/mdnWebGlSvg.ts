@@ -8211,7 +8211,16 @@ export class VirtualSVGTextElement extends VirtualSVGGraphicsElement {
 		);
 	}
 
-	getRotationOfChar(_charnum: number): number {
+	getRotationOfChar(charnum: number): number {
+		const total = this.getNumberOfChars();
+		const raw = Number(charnum);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= total) {
+			throw new VirtualDOMException(
+				'Invalid character index',
+				'IndexSizeError',
+			);
+		}
 		return this.rotate.baseVal;
 	}
 

@@ -29,6 +29,13 @@ test('SVGTextElement guards NaN and non-finite character indices', async () => {
 	assert.throws(() => el.getStartPositionOfChar(Infinity), {
 		name: 'IndexSizeError',
 	});
+	assert.throws(() => el.getRotationOfChar(NaN), {
+		name: 'IndexSizeError',
+	});
+	assert.throws(() => el.getRotationOfChar(5), {
+		name: 'IndexSizeError',
+	});
 	assert.ok(el.getSubStringLength(1, 2) > 0);
 	assert.ok(Number.isFinite(el.getStartPositionOfChar(1).x));
+	assert.ok(Number.isFinite(el.getRotationOfChar(1)));
 });
