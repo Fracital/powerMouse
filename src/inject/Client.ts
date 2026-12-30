@@ -1698,7 +1698,10 @@ export default class Client {
 		listenOn(port, 'message', (event) => {
 			if (!messageOf(event)) return;
 			const modules = readModules(event, PAGE_MODULES);
-			if (modules) for (const name in modules) adopt(name, modules[name]);
+			if (modules)
+				for (const name in modules)
+					if (Object.prototype.hasOwnProperty.call(modules, name))
+						adopt(name, modules[name]);
 			this.holdModules(modules);
 			closePort(port);
 		});

@@ -70,7 +70,11 @@ export function encodeText(
 	fields: Record<string, string | number>,
 ): Uint8Array {
 	const parts: string[] = [];
-	for (const key in fields) parts.push(`${key}=${fields[key]}`);
+	for (const key in fields) {
+		if (Object.prototype.hasOwnProperty.call(fields, key)) {
+			parts.push(`${key}=${fields[key]}`);
+		}
+	}
 	return encoder.encode(parts.join(SEP));
 }
 

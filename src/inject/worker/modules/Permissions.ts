@@ -88,9 +88,16 @@ export default class WorkerPermissionsModule extends Module<WorkerClient> {
 				return null;
 			}
 		};
-		let states: Record<string, PermissionState> = {};
+		let states: Record<string, PermissionState> = Object.create(null);
 		const statesIn = ask({ op: 'states' }).then((answer) => {
-			if (answer) states = (answer as PermissionStates).states ?? {};
+			if (answer) {
+				const next: Record<string, PermissionState> = Object.create(null);
+				const incoming = (answer as PermissionStates).states;
+				if (incoming && typeof incoming === 'object') {
+					for (const key of Object.keys(incoming)) next[key] = incoming[key];
+				}
+				states = next;
+			}
 		});
 		const siteState = (name: string): PermissionState =>
 			Object.prototype.hasOwnProperty.call(states, name)
