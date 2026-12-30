@@ -801,4 +801,21 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 			assert.equal(list.getItem(0).inserted, true);
 		}
 	});
+
+	test('VirtualRange._checkOffset coerces offset once on out-of-bounds throw', () => {
+		const doc = new VirtualDocument();
+		const text = doc.createTextNode('abc');
+		const range = new VirtualRange();
+		let coercions = 0;
+		const badOffset = {
+			valueOf() {
+				coercions++;
+				return 99;
+			},
+		};
+		assert.throws(() => range.setStart(text, badOffset), {
+			name: 'IndexSizeError',
+		});
+		assert.equal(coercions, 1);
+	});
 });
