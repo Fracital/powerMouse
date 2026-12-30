@@ -1003,14 +1003,16 @@ webStore.fetch = async (directory, url) => {
 };
 extensionRegistry.onChange((change) => {
 	if (typeof BroadcastChannel === 'undefined') return;
+	let bus: BroadcastChannel | undefined;
 	try {
-		const bus = new BroadcastChannel(
+		bus = new BroadcastChannel(
 			`${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
 		);
 		bus.postMessage(change);
-		bus.close();
 	} catch (error) {
 		// nobody to tell
+	} finally {
+		bus?.close();
 	}
 });
 
@@ -2074,8 +2076,17 @@ function handleMessage(event: ExtendableMessageEvent) {
 			// nothing will serve it: the page's sockets fail at once rather
 			// than wait for good (Chrome 157 fires no close event for a port
 			// let go of)
-			port?.postMessage({ [TRANSPORT_GONE]: true });
-			port?.close();
+			try {
+				port?.postMessage({ [TRANSPORT_GONE]: true });
+			} catch {
+				// port already detached or closed
+			} finally {
+				try {
+					port?.close();
+				} catch {
+					// already closed
+				}
+			}
 			return;
 		}
 

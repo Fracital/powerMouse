@@ -34,7 +34,11 @@ async function broadcast(change: StorageChange) {
 		const origin = windowURL(client.url)?.origin;
 		if (origin && origin !== 'null' && !change.origin.startsWith(origin))
 			continue;
-		client.postMessage({ [STORAGE_EVENT]: change });
+		try {
+			client.postMessage({ [STORAGE_EVENT]: change });
+		} catch (error) {
+			// the document navigated away or closed
+		}
 	}
 }
 
