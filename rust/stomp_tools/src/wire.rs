@@ -1510,4 +1510,89 @@ mod tests {
 			assert_eq!(parsed.payload, comp);
 		}
 	}
+
+	#[test]
+	fn wire_200_nested_objects_arrays_floats_and_interned_strings() {
+		let mut state: u32 = 0x1234_5678;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		for i in 0..200u32 {
+			let n = next();
+			let shared = format!("shared-tok-{}", i % 7);
+			let fval = (i as f64) * 0.25 - 10.5;
+			let mut inner = BTreeMap::new();
+			inner.insert("s".to_string(), WireValue::String(shared.clone()));
+			inner.insert("u".to_string(), WireValue::Undefined);
+			inner.insert("f".to_string(), WireValue::Float64(fval));
+			inner.insert("b".to_string(), WireValue::Bool((n & 1) == 0));
+
+			let arr = WireValue::Array(vec![
+				WireValue::String(shared.clone()),
+				WireValue::String(shared),
+				WireValue::Int32((n as i32) % 1000),
+				WireValue::Null,
+				WireValue::Bytes(vec![n as u8, (n >> 8) as u8, (i & 0xff) as u8]),
+				WireValue::Object(inner),
+			]);
+			let mut root = BTreeMap::new();
+			root.insert("items".to_string(), arr);
+			root.insert("seq".to_string(), WireValue::Int32(i as i32));
+			let payload = WireValue::Object(root);
+
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, i as u16, (i & 1) == 0)
+				.expect("encode ok");
+			let msg = decode_wire_message(&frame).expect("decode ok");
+			assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(msg.seq, i as u16);
+			assert_eq!(msg.payload, payload);
+		}
+	}
+
+	#[test]
+	fn wire_200_deep_nested_boundary_utf8_empty_key_roundtrip() {
+		let mut state: u32 = 0x2468_ace1;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let utf8_samples = ["", "a", "cafe\u{0301}", "\u{4e2d}\u{6587}", "\u{1f600}\u{1f680}", "k\0v"];
+		let boundary_ints = [i32::MIN, -1, 0, 1, 127, 128, i32::MAX];
+		let boundary_floats = [0.0f64, -0.0f64, f64::MIN_POSITIVE, f64::MAX, f64::MIN, -12345.6789];
+		for i in 0..200u32 {
+			let n = next();
+			let depth = 1 + ((n as usize) % 6);
+			let s = utf8_samples[(n as usize) % utf8_samples.len()];
+			let bi = boundary_ints[((n >> 4) as usize) % boundary_ints.len()];
+			let bf = boundary_floats[((n >> 8) as usize) % boundary_floats.len()];
+			let mut cur = WireValue::Object({
+				let mut leaf = BTreeMap::new();
+				leaf.insert("".to_string(), WireValue::String(s.to_string()));
+				leaf.insert("i".to_string(), WireValue::Int32(bi));
+				leaf.insert("f".to_string(), WireValue::Float64(bf));
+				leaf.insert("e".to_string(), WireValue::Bytes(vec![]));
+				leaf
+			});
+			for d in 0..depth {
+				if (d & 1) == 0 {
+					let mut m = BTreeMap::new();
+					m.insert(if d == 0 { "".to_string() } else { format!("d{d}") }, cur);
+					cur = WireValue::Object(m);
+				} else {
+					cur = WireValue::Array(vec![cur, WireValue::Null, WireValue::Undefined]);
+				}
+			}
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &cur, i as u16, (i & 1) == 0)
+				.expect("encode ok");
+			let msg = decode_wire_message(&frame).expect("decode ok");
+			assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(msg.seq, i as u16);
+			assert_eq!(msg.payload, cur);
+		}
+	}
 }
