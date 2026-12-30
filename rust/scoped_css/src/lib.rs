@@ -1034,5 +1034,17 @@ mod tests {
             "descendant html after .of class must stay :not(*), got: {}",
             dot_of.css
         );
+        let root_of = scope_css_core("li:nth-child(2n+1 of :root) { color: red; }", default_cfg());
+        assert!(
+            root_of.css.contains("of .vdom-html"),
+            "expected :root after 'of' to remap to html selector, got: {}",
+            root_of.css
+        );
+        let desc_root = scope_css_core("div :root { color: red; }", default_cfg());
+        assert!(
+            desc_root.css.contains("div :not(*)"),
+            "descendant :root after div must stay :not(*), got: {}",
+            desc_root.css
+        );
     }
 }

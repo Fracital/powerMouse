@@ -530,6 +530,14 @@ fn has_remap_hint(bytes: &[u8]) -> bool {
 
 /// Remap `:root`, `html`, `body` (including `*|html` / `*|body`) selectors and neutralize
 /// `:host-context(...)` and combinator-preceded `* html` / `:first-child+html` IE6/IE7 hacks.
+#[inline]
+fn is_preceded_by_of_kw(bytes: &[u8], k_prev: usize) -> bool {
+    k_prev >= 3
+        && is_css_space(bytes[k_prev - 3])
+        && (bytes[k_prev - 2] | 32) == b'o'
+        && (bytes[k_prev - 1] | 32) == b'f'
+}
+
 pub fn remap_root_selector<'a>(
     selector_text: &'a str,
     html_sel: &str,
@@ -650,6 +658,7 @@ pub fn remap_root_selector<'a>(
                     let preceded_by_combinator = non_space_prev != 0
                         && non_space_prev != b','
                         && non_space_prev != b'('
+                        && !is_preceded_by_of_kw(bytes, k_prev)
                         && (is_css_space(prev_code)
                             || prev_code == b'>'
                             || prev_code == b'+'
@@ -748,15 +757,10 @@ pub fn remap_root_selector<'a>(
                                 k_prev -= 1;
                             }
                             let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
-                            // Inside `:nth-child(An+B of html)`, `of` starts a fresh selector list.
-                            let after_of_kw = k_prev >= 3
-                                && is_css_space(bytes[k_prev - 3])
-                                && (bytes[k_prev - 2] | 32) == b'o'
-                                && (bytes[k_prev - 1] | 32) == b'f';
                             if non_space_prev != 0
                                 && non_space_prev != b','
                                 && non_space_prev != b'('
-                                && !after_of_kw
+                                && !is_preceded_by_of_kw(bytes, k_prev)
                             {
                                 replacement = ":not(*)";
                             }
