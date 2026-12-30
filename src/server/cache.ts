@@ -1246,7 +1246,13 @@ export async function byteRange(
 	response: Response,
 	range: string | null,
 ): Promise<Response | null> {
-	if (range === null || response.status !== 200) return null;
+	if (
+		range === null ||
+		response.status !== 200 ||
+		response.bodyUsed ||
+		response.body?.locked
+	)
+		return null;
 	const body = new Uint8Array(await response.clone().arrayBuffer());
 	const size = body.byteLength;
 	const asked = askedRange(range, size);
