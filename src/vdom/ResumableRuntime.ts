@@ -458,7 +458,10 @@ export function safeJsonClone(
 			return out;
 		}
 		if (obj instanceof Date) {
-			return obj.toISOString();
+			const ts = obj.getTime();
+			return Number.isFinite(ts) && Math.abs(ts) <= 8.64e15
+				? obj.toISOString()
+				: null;
 		}
 		const tag = Object.prototype.toString.call(obj);
 		if (tag !== '[object Object]') {
