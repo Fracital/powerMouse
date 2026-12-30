@@ -473,6 +473,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 const GLOB_ESC_RE = /[.+?^${}()|[\]\\]/g;
+const CHROME_EXT_URL_RE = /chrome-extension:\/\/([a-p]{32})\//g;
 
 /** a web_accessible_resources path glob as a RegExp over a clean path */
 function resourceGlob(glob: string): RegExp {
@@ -2313,12 +2314,14 @@ export class ExtensionRegistry {
 
 	/** localize `__MSG_*__` in an extension's CSS */
 	localizeCSS(loaded: Loaded, css: string): string {
-		return localize(
+		const localized = localize(
 			css,
 			loaded.catalogs,
 			specialMessages(loaded.record.id, loaded.uiLocale),
-		).replace(
-			/chrome-extension:\/\/([a-p]{32})\//g,
+		);
+		if (!localized.includes('chrome-extension://')) return localized;
+		return localized.replace(
+			CHROME_EXT_URL_RE,
 			(_, id: string) => `${extensionOrigin(id)}/`,
 		);
 	}
