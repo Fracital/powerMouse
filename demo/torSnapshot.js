@@ -22,15 +22,56 @@ const ENCODINGS = [
 	['gzip', 'bootstrap.zip.gz'],
 ];
 
+function isZeroQ(param) {
+	const t = param.trim();
+	const len = t.length;
+	if (
+		len < 3 ||
+		t.charCodeAt(0) !== 113 ||
+		t.charCodeAt(1) !== 61 ||
+		t.charCodeAt(2) !== 48
+	)
+		return false;
+	if (len === 3) return true;
+	if (t.charCodeAt(3) !== 46) return false;
+	for (let i = 4; i < len; i++) {
+		if (t.charCodeAt(i) !== 48) return false;
+	}
+	return true;
+}
+
 /** the encodings a request accepts (q=0 refuses one) */
 function accepted(header = '') {
 	const out = new Set();
-	for (const part of String(header).split(',')) {
-		const [name, ...params] = part.trim().toLowerCase().split(';');
-		if (params.some((param) => /^\s*q=0(\.0*)?\s*$/.test(param))) continue;
-		if (name) out.add(name);
+	const str = String(header);
+	let start = 0;
+	for (;;) {
+		const comma = str.indexOf(',', start);
+		const part = (comma === -1 ? str.slice(start) : str.slice(start, comma))
+			.trim()
+			.toLowerCase();
+		const semi = part.indexOf(';');
+		if (semi === -1) {
+			if (part) out.add(part);
+		} else {
+			const name = part.slice(0, semi);
+			let refused = false;
+			let ps = semi + 1;
+			for (;;) {
+				const next = part.indexOf(';', ps);
+				const param = next === -1 ? part.slice(ps) : part.slice(ps, next);
+				if (isZeroQ(param)) {
+					refused = true;
+					break;
+				}
+				if (next === -1) break;
+				ps = next + 1;
+			}
+			if (!refused && name) out.add(name);
+		}
+		if (comma === -1) return out;
+		start = comma + 1;
 	}
-	return out;
 }
 
 /**
