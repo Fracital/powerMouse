@@ -20,6 +20,7 @@ export { parseCookie, cookieMatches, domainMatches, pathMatches, isSecureURL } f
 export { rewriteCSSValueURLs } from ${JSON.stringify(join(cwd, 'src/cssURLs.ts'))};
 export { default as StompURL } from ${JSON.stringify(join(cwd, 'src/StompURL.ts'))};
 export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
+export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -310,6 +311,36 @@ test('rewriteCSSValueURLs handles escaped quotes, trailing backslash, and data U
 
 		const local = 'url(#gradient)';
 		assert.equal(mod.rewriteCSSValueURLs(local, base), local);
+	} finally {
+		cleanup();
+	}
+});
+
+test('CSP self matches upgraded wss default port from http origin', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const httpSelf = new URL('http://site.example/page');
+		assert.equal(
+			mod.sourceMatches("'self'", new URL('wss://site.example/ws'), httpSelf),
+			true,
+		);
+		assert.equal(
+			mod.sourceMatches("'self'", new URL('ws://site.example/ws'), httpSelf),
+			true,
+		);
+		assert.equal(
+			mod.sourceMatches(
+				"'self'",
+				new URL('wss://site.example:8443/ws'),
+				httpSelf,
+			),
+			false,
+		);
+		const httpsSelf = new URL('https://site.example/page');
+		assert.equal(
+			mod.sourceMatches("'self'", new URL('ws://site.example/ws'), httpsSelf),
+			false,
+		);
 	} finally {
 		cleanup();
 	}

@@ -115,7 +115,11 @@ export function sourceMatches(
 		if (
 			/^wss?:$/.test(url.protocol) &&
 			url.hostname === self.hostname &&
-			portOf(url) === portOf(self) &&
+			(portOf(url) === portOf(self) ||
+				(self.protocol === 'http:' &&
+					url.protocol === 'wss:' &&
+					portOf(self) === 80 &&
+					portOf(url) === 443)) &&
 			(url.protocol === 'wss:' || self.protocol === 'http:')
 		)
 			return true;
