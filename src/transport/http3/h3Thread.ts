@@ -172,8 +172,13 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				// ahead of the datagram. The end goes after what was held.
 				let conn: H3Connection | null = null;
 				let pings = 0;
-				const post = (buffer: ArrayBuffer) =>
-					port.postMessage(buffer, [buffer]);
+				const post = (buffer: ArrayBuffer) => {
+					try {
+						port.postMessage(buffer, [buffer]);
+					} catch {
+						// port already closed
+					}
+				};
 				const closeWrite = () => {
 					if (writeEnded) return;
 					writeEnded = true;

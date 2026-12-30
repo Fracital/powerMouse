@@ -941,7 +941,11 @@ export class Connection {
 			back: { frame: rest, age, at: performance.now() },
 		};
 		if (!audio) message.type = key ? 'key' : 'delta';
-		port.postMessage(message, [data]);
+		try {
+			port.postMessage(message, [data]);
+		} catch {
+			// transform port closed or detached
+		}
 	}
 
 	/** a frame back from the page's transform: sent, or decoded */
@@ -1485,12 +1489,16 @@ export class Connection {
 			return {
 				send: (bytes) => {
 					const copy = bytes.slice();
-					bridge.postMessage({
-						to: name,
-						from: this.#name,
-						fromPort: this.#localPort,
-						data: copy.buffer,
-					} satisfies BridgeMessage);
+					try {
+						bridge.postMessage({
+							to: name,
+							from: this.#name,
+							fromPort: this.#localPort,
+							data: copy.buffer,
+						} satisfies BridgeMessage);
+					} catch {
+						// bridge channel closed during teardown
+					}
 				},
 				close: () => {},
 			};

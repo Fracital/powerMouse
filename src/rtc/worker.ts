@@ -78,10 +78,14 @@ self.onmessage = async ({
 				negotiable?.template,
 			);
 		} catch (error) {
-			port.postMessage({
-				ev: 'error',
-				message: String((error as Error)?.message || error),
-			} satisfies WorkerEvent);
+			try {
+				port.postMessage({
+					ev: 'error',
+					message: String((error as Error)?.message || error),
+				} satisfies WorkerEvent);
+			} catch {
+				// port already closed or detached
+			}
 		}
 	}
 };
