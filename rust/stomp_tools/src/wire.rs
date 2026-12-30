@@ -1959,4 +1959,40 @@ mod tests {
 			assert_eq!(p.payload, &[i as u8; 6]);
 		}
 	}
+
+	#[test]
+	fn wire_200_wave210_png_lz4_varuint_intern_ws_frag_fuzz() {
+		let mut state: u32 = 0x2100_0210;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let strs = ["", "tok", "\u{00e9}\u{4e2d}", "\u{1f680}"];
+		for i in 0..200u32 {
+			let n = next();
+			if (i & 3) == 0 {
+				let rgba = vec![(n & 0xff) as u8; 16];
+				let png = encode_png_rgba(2, 2, &rgba).expect("png ok");
+				assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+			}
+			let pat = 1 + ((n as usize) % 20);
+			let src: Vec<u8> = (0..(pat * 3)).map(|k| (k % pat) as u8).collect();
+			let comp = lz4_compress_block(&src);
+			assert!(lz4_decompress_block(&comp, src.len().saturating_sub(1)).is_err());
+			let mut r = Reader::new(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0);
+			let _ = r.read_varuint();
+			if (i & 7) == 0 {
+				let s = strs[(n as usize) % strs.len()].to_string();
+				let v = WireValue::Array(vec![WireValue::String(s.clone()), WireValue::String(s)]);
+				let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, true).expect("enc ok");
+				assert_eq!(decode_wire_message(&frame).expect("dec ok").payload, v);
+			}
+			let ws = ws_encode_frame((i & 1) == 0, if (i & 2) == 0 { 0 } else { 9 }, &[i as u8; 4], Some([n as u8; 4]));
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, &[i as u8; 4]);
+		}
+	}
 }
