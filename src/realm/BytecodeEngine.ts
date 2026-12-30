@@ -139,34 +139,29 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 const SHA256_W = new Uint32Array(64);
-const SHA256_SCRATCH = new Uint8Array(1024);
+const SHA256_TAIL = new Uint8Array(128);
 
 export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	const data = typeof input === 'string' ? textEncoder.encode(input) : input;
 	const dataLen = data.length;
+	const fullBytes = dataLen & ~63;
+	const rem = dataLen - fullBytes;
+	const tailLen = rem + 9 <= 64 ? 64 : 128;
+
+	if (rem > 0) SHA256_TAIL.set(data.subarray(fullBytes), 0);
+	SHA256_TAIL[rem] = 0x80;
+	SHA256_TAIL.fill(0, rem + 1, tailLen - 8);
 	const bitLen = dataLen * 8;
-	const paddedLen = ((dataLen + 9 + 63) >> 6) << 6;
-	let buf: Uint8Array;
-	if (paddedLen <= SHA256_SCRATCH.length) {
-		buf = SHA256_SCRATCH;
-		buf.set(data, 0);
-		buf[dataLen] = 0x80;
-		buf.fill(0, dataLen + 1, paddedLen - 8);
-	} else {
-		buf = new Uint8Array(paddedLen);
-		buf.set(data, 0);
-		buf[dataLen] = 0x80;
-	}
 	const bitHi = Math.floor(bitLen / 0x100000000) >>> 0;
 	const bitLo = bitLen >>> 0;
-	buf[paddedLen - 8] = (bitHi >>> 24) & 0xff;
-	buf[paddedLen - 7] = (bitHi >>> 16) & 0xff;
-	buf[paddedLen - 6] = (bitHi >>> 8) & 0xff;
-	buf[paddedLen - 5] = bitHi & 0xff;
-	buf[paddedLen - 4] = (bitLo >>> 24) & 0xff;
-	buf[paddedLen - 3] = (bitLo >>> 16) & 0xff;
-	buf[paddedLen - 2] = (bitLo >>> 8) & 0xff;
-	buf[paddedLen - 1] = bitLo & 0xff;
+	SHA256_TAIL[tailLen - 8] = (bitHi >>> 24) & 0xff;
+	SHA256_TAIL[tailLen - 7] = (bitHi >>> 16) & 0xff;
+	SHA256_TAIL[tailLen - 6] = (bitHi >>> 8) & 0xff;
+	SHA256_TAIL[tailLen - 5] = bitHi & 0xff;
+	SHA256_TAIL[tailLen - 4] = (bitLo >>> 24) & 0xff;
+	SHA256_TAIL[tailLen - 3] = (bitLo >>> 16) & 0xff;
+	SHA256_TAIL[tailLen - 2] = (bitLo >>> 8) & 0xff;
+	SHA256_TAIL[tailLen - 1] = bitLo & 0xff;
 
 	let h0 = 0x6a09e667;
 	let h1 = 0xbb67ae85;
@@ -178,7 +173,14 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	let h7 = 0x5be0cd19;
 
 	const w = SHA256_W;
-	for (let off = 0; off < paddedLen; off += 64) {
+	const totalBlocks = (fullBytes + tailLen) >>> 6;
+	let buf: Uint8Array = data;
+	let off = 0;
+	for (let blk = 0; blk < totalBlocks; blk++) {
+		if (off === fullBytes && buf !== SHA256_TAIL) {
+			buf = SHA256_TAIL;
+			off = 0;
+		}
 		for (let i = 0; i < 16; i++) {
 			const p = off + (i << 2);
 			w[i] =
@@ -240,6 +242,7 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 		h5 = (h5 + f) >>> 0;
 		h6 = (h6 + g) >>> 0;
 		h7 = (h7 + h) >>> 0;
+		off += 64;
 	}
 
 	const out = new Uint8Array(32);
