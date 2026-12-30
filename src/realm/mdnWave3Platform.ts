@@ -1488,7 +1488,7 @@ export interface VirtualClipboardEventInit extends VirtualEventInit {
 export class VirtualClipboardEvent extends VirtualEvent {
 	readonly clipboardData: VirtualDataTransfer | null;
 
-	constructor(type: string, init: VirtualClipboardEventInit = {}) {
+	constructor(type: string, init: VirtualClipboardEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.clipboardData = opts.clipboardData ?? null;
@@ -1502,7 +1502,7 @@ export interface VirtualDragEventInit extends VirtualMouseEventInit {
 export class VirtualDragEvent extends VirtualMouseEvent {
 	readonly dataTransfer: VirtualDataTransfer | null;
 
-	constructor(type: string, init: VirtualDragEventInit = {}) {
+	constructor(type: string, init: VirtualDragEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.dataTransfer = opts.dataTransfer ?? null;
@@ -1520,7 +1520,7 @@ export class VirtualAnimationEvent extends VirtualEvent {
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
 
-	constructor(type: string, init: VirtualAnimationEventInit = {}) {
+	constructor(type: string, init: VirtualAnimationEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.animationName =
@@ -1543,7 +1543,7 @@ export class VirtualTransitionEvent extends VirtualEvent {
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
 
-	constructor(type: string, init: VirtualTransitionEventInit = {}) {
+	constructor(type: string, init: VirtualTransitionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.propertyName =
@@ -1558,7 +1558,7 @@ export class VirtualTransitionEvent extends VirtualEvent {
 export class VirtualBeforeUnloadEvent extends VirtualEvent {
 	private _returnValue = '';
 
-	constructor(type = 'beforeunload', init: VirtualEventInit = {}) {
+	constructor(type = 'beforeunload', init: VirtualEventInit | null = {}) {
 		super(type, init ?? {});
 	}
 
@@ -1581,7 +1581,7 @@ export interface VirtualPageTransitionEventInit extends VirtualEventInit {
 export class VirtualPageTransitionEvent extends VirtualEvent {
 	readonly persisted: boolean;
 
-	constructor(type: string, init: VirtualPageTransitionEventInit = {}) {
+	constructor(type: string, init: VirtualPageTransitionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.persisted = Boolean(opts.persisted);
@@ -1622,7 +1622,7 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 
 	constructor(
 		type: string,
-		init: VirtualSecurityPolicyViolationEventInit = {},
+		init: VirtualSecurityPolicyViolationEventInit | null = {},
 	) {
 		const opts = init ?? {};
 		super(type, opts);
@@ -2299,7 +2299,7 @@ export class VirtualSelection {
 export class VirtualReportBody {
 	private _fields: Record<string, unknown>;
 
-	constructor(fields: Record<string, unknown> = {}) {
+	constructor(fields: Record<string, unknown> | null = {}) {
 		this._fields = virtualStructuredClone(fields ?? {});
 		for (const key of Object.keys(this._fields)) {
 			if (key !== 'toJSON') {
@@ -2422,7 +2422,7 @@ export class VirtualReportingObserver {
 
 	constructor(
 		callback: VirtualReportingObserverCallback,
-		options: VirtualReportingObserverOptions = {},
+		options: VirtualReportingObserverOptions | null = {},
 		hub: VirtualReportingHub | null = null,
 	) {
 		if (typeof callback !== 'function') {
@@ -2487,7 +2487,7 @@ export function createReportingObserverClass(
 	return class ScopedReportingObserver extends VirtualReportingObserver {
 		constructor(
 			callback: VirtualReportingObserverCallback,
-			options: VirtualReportingObserverOptions = {},
+			options: VirtualReportingObserverOptions | null = {},
 		) {
 			super(callback, options, hub);
 		}

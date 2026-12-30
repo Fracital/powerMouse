@@ -518,3 +518,41 @@ test('mdnWebGlSvg and mdnCssomObservers null parameter types match runtime guard
 		/descriptors: VirtualFontFaceDescriptors \| null = \{\},/,
 	);
 });
+
+test('mdnWave3Platform null init parameter types match runtime guards', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/mdnWave3Platform.ts'), 'utf8');
+	assert.match(
+		src,
+		/constructor\(type: string, init: VirtualClipboardEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: VirtualDragEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: VirtualAnimationEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: VirtualTransitionEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/constructor\(type = 'beforeunload', init: VirtualEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: VirtualPageTransitionEventInit \| null = \{\}\)/,
+	);
+	assert.match(
+		src,
+		/init: VirtualSecurityPolicyViolationEventInit \| null = \{\},/,
+	);
+	assert.match(
+		src,
+		/constructor\(fields: Record<string, unknown> \| null = \{\}\)/,
+	);
+	assert.match(src, /options: VirtualReportingObserverOptions \| null = \{\},/);
+});
