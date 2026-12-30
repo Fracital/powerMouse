@@ -25,8 +25,12 @@ export function routeCSS(resource: StompURL, url: StompURL) {
 	return routeURL('css', resource);
 }
 
+const ORIGINAL_URL_RE = /^url\(\s*(['"]?)(.*?)\1\s*\)$/s;
+const DATA_PREFIX_RE = /^data:/i;
+const LEADING_DATA_RE = /^\s*data:/i;
+
 export function preserveValue(url: string, value: string) {
-	if (/^data:/i.test(url)) return url;
+	if (DATA_PREFIX_RE.test(url)) return url;
 	const hashi = url.indexOf('#');
 	if (hashi !== -1) {
 		if (!url.slice(hashi).startsWith('#url(')) return url;
@@ -110,7 +114,7 @@ export function originalOf(
 	} catch (error) {
 		// not percent-encoded
 	}
-	const match = /^url\(\s*(['"]?)(.*?)\1\s*\)$/s.exec(token);
+	const match = ORIGINAL_URL_RE.exec(token);
 	return match ? { url: match[2], token } : null;
 }
 
@@ -136,7 +140,8 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 				);
 				const original = routed?.url ?? target;
 				if (isLocalURL(original)) return match;
-				if (/^\s*data:/i.test(original)) return routed ? routed.token : match;
+				if (LEADING_DATA_RE.test(original))
+					return routed ? routed.token : match;
 				if (!routed && url.directory && original.startsWith(url.directory))
 					return match;
 				const parsed = new URL(original, (base ??= url.toString()));
