@@ -452,6 +452,10 @@ function readScriptAttr(attrs: string, attrName: string): string | null {
 				`(?:^|\\s)${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
 				'i',
 			);
+			if (SCRIPT_ATTR_RE.size >= 64) {
+				const oldest = SCRIPT_ATTR_RE.keys().next().value;
+				if (oldest !== undefined) SCRIPT_ATTR_RE.delete(oldest);
+			}
 			SCRIPT_ATTR_RE.set(key, re);
 		}
 	}
