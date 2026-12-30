@@ -401,13 +401,13 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		select.appendChild(o1);
 
 		select.selectedIndex = NaN;
-		assert.equal(select.selectedIndex, -1);
+		assert.equal(select.selectedIndex, 0);
 		select.selectedIndex = 1.9;
 		assert.equal(select.selectedIndex, 1);
 
 		assert.equal(select.item(1.9), o1);
-		assert.equal(select.item(NaN), null);
-		assert.equal(select.item(Infinity), null);
+		assert.equal(select.item(NaN), o0);
+		assert.equal(select.item(Infinity), o0);
 		assert.equal(select.item(-1), null);
 	});
 
