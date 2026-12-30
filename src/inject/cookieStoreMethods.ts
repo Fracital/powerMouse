@@ -18,7 +18,21 @@ import {
 export type CookieStoreMethod = 'get' | 'getAll' | 'set' | 'delete';
 
 const EMPTY: [] = [];
-const TRIM_OWS_RE = /^[ \t]+|[ \t]+$/g;
+function trimOws(s: string): string {
+	let start = 0;
+	let end = s.length;
+	while (start < end) {
+		const c = s.charCodeAt(start);
+		if (c !== 32 && c !== 9) break;
+		start++;
+	}
+	while (end > start) {
+		const c = s.charCodeAt(end - 1);
+		if (c !== 32 && c !== 9) break;
+		end--;
+	}
+	return start === 0 && end === s.length ? s : s.slice(start, end);
+}
 const HOST_PREFIX_RE = /^__host-/i;
 /** RFC 6265bis 5.6 step 3: name plus value */
 const MAX_COOKIE_BYTES = 4096;
@@ -260,8 +274,8 @@ export function cookieStoreMethods(
 			};
 		}
 		// what Chrome refuses before it makes the cookie, in its order
-		const name = write.name.replace(TRIM_OWS_RE, '');
-		const value = write.value.replace(TRIM_OWS_RE, '');
+		const name = trimOws(write.name);
+		const value = trimOws(write.value);
 		if (name === '' && value === '')
 			throw fail('set', 'Cookie name and value both cannot be empty');
 		if (name === '' && value.includes('='))

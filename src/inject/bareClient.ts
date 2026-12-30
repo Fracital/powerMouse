@@ -39,8 +39,6 @@ const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LONE_SURROGATE_RE =
 	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const SUBPROTO_ESCAPE_RE = /[^\x20-\x7e]|\\/g;
-const BSLASH_RE = /\\/g;
-const DQUOTE_RE = /"/g;
 
 /** a WebSocket stand-in's state (the class's one field) */
 export interface SocketState {
@@ -442,8 +440,18 @@ function open(
 	// no Cookie here: the controller adds the jar's (HttpOnly included)
 	// to the handshake, so the page never holds it
 	const identity = client.userAgentIdentity;
-	const sfString = (value: string) =>
-		`"${value.replace(BSLASH_RE, '\\\\').replace(DQUOTE_RE, '\\"')}"`;
+	const sfString = (value: string) => {
+		let out = '';
+		let last = 0;
+		for (let i = 0; i < value.length; i++) {
+			const c = value.charCodeAt(i);
+			if (c === 92 || c === 34) {
+				out += value.slice(last, i) + '\\' + value[i];
+				last = i + 1;
+			}
+		}
+		return last === 0 ? `"${value}"` : `"${out}${value.slice(last)}"`;
+	};
 	const requestHeaders: RawHeaders = [
 		['Origin', origin],
 		['User-Agent', identity?.userAgent ?? navigator.userAgent],
