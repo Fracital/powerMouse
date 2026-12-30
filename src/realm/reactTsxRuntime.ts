@@ -3010,28 +3010,27 @@ function findMatchingBrace(src: string, openPos: number): number {
  */
 export function transformReactTsx(
 	source: string,
-	options: TransformReactTsxOptions = {},
+	options: TransformReactTsxOptions | null = {},
 ): TransformReactTsxResult {
-	const filename = options.filename ?? 'module.tsx';
+	const opts = options ?? {};
+	const filename = opts.filename ?? 'module.tsx';
 	const pragmas = scanPragmas(source);
 	const directiveScan = scanLeadingDirectives(source);
 
-	let runtime: JsxRuntimeMode =
-		pragmas.runtime ?? options.runtime ?? 'automatic';
-	if (options.development && runtime === 'automatic') {
+	let runtime: JsxRuntimeMode = pragmas.runtime ?? opts.runtime ?? 'automatic';
+	if (opts.development && runtime === 'automatic') {
 		runtime = 'automatic-dev';
 	}
-	const importSource = pragmas.importSource ?? options.importSource ?? 'react';
-	const pragma = pragmas.pragma ?? options.pragma ?? 'React.createElement';
-	const pragmaFrag =
-		pragmas.pragmaFrag ?? options.pragmaFrag ?? 'React.Fragment';
-	const injectImports = options.injectImports ?? true;
-	const jsxHelper = options.jsxHelperName ?? '_jsx';
-	const jsxsHelper = options.jsxsHelperName ?? '_jsxs';
-	const jsxDevHelper = options.jsxDevHelperName ?? '_jsxDEV';
-	const fragmentHelper = options.fragmentHelperName ?? '_Fragment';
-	const stripTypes = options.stripTypes ?? true;
-	const isTsx = options.isTsx ?? true;
+	const importSource = pragmas.importSource ?? opts.importSource ?? 'react';
+	const pragma = pragmas.pragma ?? opts.pragma ?? 'React.createElement';
+	const pragmaFrag = pragmas.pragmaFrag ?? opts.pragmaFrag ?? 'React.Fragment';
+	const injectImports = opts.injectImports ?? true;
+	const jsxHelper = opts.jsxHelperName ?? '_jsx';
+	const jsxsHelper = opts.jsxsHelperName ?? '_jsxs';
+	const jsxDevHelper = opts.jsxDevHelperName ?? '_jsxDEV';
+	const fragmentHelper = opts.fragmentHelperName ?? '_Fragment';
+	const stripTypes = opts.stripTypes ?? true;
+	const isTsx = opts.isTsx ?? true;
 
 	const bodySource = source.slice(directiveScan.prologueEnd);
 	const transformer = new TsxTransformer(bodySource, {
@@ -3051,7 +3050,7 @@ export function transformReactTsx(
 	let registeredComponents: string[] = [];
 	let hookSignatures: Record<string, string> = {};
 
-	if (options.fastRefresh) {
+	if (opts.fastRefresh) {
 		const instrumented = instrumentFastRefresh(transformedBody, filename);
 		transformedBody = instrumented.code;
 		registeredComponents = instrumented.registeredComponents;
@@ -3129,10 +3128,11 @@ function shouldTransformForContext(
  * for `StompRealm({ rewriter })` and `StompVM.Script({ rewriter })`.
  */
 export function createReactRewriter(
-	options: ReactRewriterOptions = {},
+	options: ReactRewriterOptions | null = {},
 ): StompRewriter {
-	const alwaysTransform = options.alwaysTransform ?? true;
-	const chainRewriter = options.chainRewriter;
+	const opts = options ?? {};
+	const alwaysTransform = opts.alwaysTransform ?? true;
+	const chainRewriter = opts.chainRewriter;
 
 	return (
 		sourceText: string,
@@ -3141,10 +3141,10 @@ export function createReactRewriter(
 		let code = sourceText;
 		if (shouldTransformForContext(sourceText, context, alwaysTransform)) {
 			const res = transformReactTsx(sourceText, {
-				...options,
-				filename: options.filename ?? context.specifier ?? 'stomp-react.tsx',
+				...opts,
+				filename: opts.filename ?? context.specifier ?? 'stomp-react.tsx',
 				// Script contexts in StompRealm.evaluate / StompVM.Script cannot run ESM imports.
-				injectImports: options.injectImports ?? context.type === 'module',
+				injectImports: opts.injectImports ?? context.type === 'module',
 			});
 			code = res.code;
 		}
@@ -3513,8 +3513,9 @@ export interface FastRefreshHmrBridge {
 export function createFastRefreshHmrBridge(
 	hmr: HmrEngine,
 	refreshRuntime: FastRefreshRuntime = createFastRefreshRuntime(),
-	options: FastRefreshHmrBridgeOptions = {},
+	options: FastRefreshHmrBridgeOptions | null = {},
 ): FastRefreshHmrBridge {
+	const opts = options ?? {};
 	const unsubscribe = hmr.onHotSwap(() => {
 		refreshRuntime.performReactRefresh();
 	});
@@ -3523,17 +3524,18 @@ export function createFastRefreshHmrBridge(
 		mode: 'load' | 'update',
 		id: string,
 		tsxSource: string,
-		loadOptions: HmrLoadOptions = {},
+		loadOptions: HmrLoadOptions | null = {},
 	): FastRefreshHmrLoadResult {
+		const loadOpts = loadOptions ?? {};
 		const transform = transformReactTsx(tsxSource, {
-			...options,
+			...opts,
 			filename: id,
-			injectImports: options.injectImports ?? false,
-			fastRefresh: options.fastRefresh ?? true,
+			injectImports: opts.injectImports ?? false,
+			fastRefresh: opts.fastRefresh ?? true,
 		});
 		const mergedGlobals: Record<string, unknown> = {
-			...(options.globals ?? {}),
-			...(loadOptions.globals ?? {}),
+			...(opts.globals ?? {}),
+			...(loadOpts.globals ?? {}),
 			...refreshRuntime.getGlobals(),
 		};
 		let latestReport: FastRefreshReport | null = null;
@@ -3544,11 +3546,11 @@ export function createFastRefreshHmrBridge(
 			const hmrRes =
 				mode === 'load'
 					? hmr.loadModule(id, transform.code, {
-							...loadOptions,
+							...loadOpts,
 							globals: mergedGlobals,
 						})
 					: hmr.updateModule(id, transform.code, {
-							...loadOptions,
+							...loadOpts,
 							globals: mergedGlobals,
 						});
 			if (hmrRes.ok && !latestReport) {

@@ -670,4 +670,24 @@ describe('Fast Refresh HMR runtime + HmrEngine state preservation & hook-signatu
 		bridge.dispose();
 		hmr.dispose();
 	});
+
+	test('transformReactTsx, createReactRewriter, and createFastRefreshHmrBridge accept null options', () => {
+		const res = rtMod.transformReactTsx('const el = <div />;', null);
+		assert.ok(res.code.includes('_jsx'));
+
+		const rewriter = rtMod.createReactRewriter(null);
+		const out = rewriter('const el = <span />;', {
+			type: 'script',
+			specifier: 'a.tsx',
+		});
+		assert.ok(out.code.includes('_jsx'));
+
+		const hmr = new kernelMod.HmrEngine({ executionMode: 'native' });
+		const refresh = rtMod.createFastRefreshRuntime();
+		const bridge = rtMod.createFastRefreshHmrBridge(hmr, refresh, null);
+		const loaded = bridge.loadTsxModule('Null.tsx', 'exports.v = 1;', null);
+		assert.equal(loaded.hmr.ok, true);
+		bridge.dispose();
+		hmr.dispose();
+	});
 });
