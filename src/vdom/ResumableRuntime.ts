@@ -526,16 +526,26 @@ function normalizeSubresources(
 	return map;
 }
 
-const INTERNAL_SSR_GLOBAL_KEYS = new Set([
-	'__vdom_fn_table__',
-	'__stomp_fn_sources__',
-	'__vdom_make_closure__',
-	'__vdom_register_fn__',
-	'__stomp_closure__',
-	'__vdom_scope__',
-	'__vdom_env__',
-	'__stomp_exports__',
-]);
+function isInternalSsrGlobalKey(key: string): boolean {
+	switch (key.length) {
+		case 12:
+			return key === '__vdom_env__';
+		case 14:
+			return key === '__vdom_scope__';
+		case 17:
+			return (
+				key === '__vdom_fn_table__' ||
+				key === '__stomp_closure__' ||
+				key === '__stomp_exports__'
+			);
+		case 20:
+			return key === '__stomp_fn_sources__' || key === '__vdom_register_fn__';
+		case 21:
+			return key === '__vdom_make_closure__';
+		default:
+			return false;
+	}
+}
 
 /**
  * Execute initial page HTML + JS server-side inside a bounded `VdomWorkerRuntime`,
@@ -944,7 +954,7 @@ export async function renderPageServerSide(
 		// 5. Also capture plain JSON-safe globals diff (for SW mode / non-heap consumers).
 		const globals: Record<string, unknown> = {};
 		for (const key of Object.keys(globalObj)) {
-			if (baselineGlobalKeys.has(key) || INTERNAL_SSR_GLOBAL_KEYS.has(key)) {
+			if (baselineGlobalKeys.has(key) || isInternalSsrGlobalKey(key)) {
 				continue;
 			}
 			let val: unknown;
