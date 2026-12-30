@@ -1158,8 +1158,10 @@ async function probePowerMouseServer(
 	const base = httpUrl.replace(/\/+$/, '');
 	const controller =
 		typeof AbortController === 'function' ? new AbortController() : null;
+	const safeTimeout =
+		Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 800;
 	const timer = controller
-		? setTimeout(() => controller.abort(), timeoutMs)
+		? setTimeout(() => controller.abort(), safeTimeout)
 		: null;
 	try {
 		const res = await globalThis.fetch(`${base}/api/status`, {

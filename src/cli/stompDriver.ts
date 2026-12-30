@@ -569,7 +569,9 @@ export class StompPage extends SimpleEmitter {
 						);
 					}
 				},
-				Math.max(config.defaultTimeout, 20000),
+				Number.isFinite(config.defaultTimeout) && config.defaultTimeout > 0
+					? Math.max(config.defaultTimeout, 20000)
+					: 20000,
 			);
 
 			const child = cp.spawn(spec.command, spec.args, {
@@ -726,13 +728,19 @@ export class StompPage extends SimpleEmitter {
 		}
 		const id = this.nextId++;
 		const payload = JSON.stringify({ id, cmd, ...params }) + '\n';
+		const safeTimeout =
+			Number.isFinite(timeoutMs) && timeoutMs > 0
+				? timeoutMs
+				: Number.isFinite(this.defaultTimeout) && this.defaultTimeout > 0
+					? this.defaultTimeout
+					: 20000;
 		return await new Promise<T>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
 				reject(
-					new Error(`Driver command "${cmd}" timed out after ${timeoutMs}ms`),
+					new Error(`Driver command "${cmd}" timed out after ${safeTimeout}ms`),
 				);
-			}, timeoutMs);
+			}, safeTimeout);
 			this.pending.set(id, {
 				resolve: resolve as (v: unknown) => void,
 				reject,
