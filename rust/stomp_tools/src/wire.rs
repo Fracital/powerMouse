@@ -1708,4 +1708,40 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn wire_200_boundary_headers_varuints_and_lz4_alloc_bounds() {
+		let mut state: u32 = 0x3f2e_1d0c;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let prefixes: &[&[u8]] = &[
+			&[0xff, 0xff, 0xff, 0xff, 0xff],
+			&[0x80, 0x80, 0x80, 0x80, 0x0f],
+			&[0x00, 0x00, 0x00, 0x00],
+			b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR",
+			&[0x53, 0x54, 0x01, 0x01],
+			&[0xf0, 0xff, 0xff, 0xff],
+		];
+		for i in 0..200u32 {
+			let n = next();
+			let pfx = prefixes[(n as usize) % prefixes.len()];
+			let mut buf = Vec::with_capacity(pfx.len() + 32);
+			buf.extend_from_slice(pfx);
+			for _ in 0..((n >> 4) as usize % 32) {
+				buf.push(next() as u8);
+			}
+			let _ = decode_wire_message(&buf);
+			let cap = 16 + ((i % 4) as usize * 32);
+			if let Ok(out) = lz4_decompress_block(&buf, cap) {
+				assert!(out.len() <= cap, "lz4 output exceeded cap on iter {i}");
+			}
+			let mut r = Reader::new(&buf, 0);
+			let _ = r.read_varuint();
+			let _ = ws_parse_frame(&buf);
+		}
+	}
 }
