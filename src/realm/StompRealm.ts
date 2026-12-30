@@ -1142,7 +1142,9 @@ const COMPARTMENT_FALLBACK_META = new WeakMap<
 	}
 >();
 
-const NON_WRITABLE_INTRINSICS = new Set(['NaN', 'Infinity', 'undefined']);
+function isNonWritableIntrinsic(name: string): boolean {
+	return name === 'NaN' || name === 'Infinity' || name === 'undefined';
+}
 
 function hasUseStrictDirective(source: string): boolean {
 	let i = 0;
@@ -3715,7 +3717,7 @@ export function createRealmBackend(
 			});
 		}
 		for (const key of Object.keys(intrinsics)) {
-			if (NON_WRITABLE_INTRINSICS.has(key)) continue;
+			if (isNonWritableIntrinsic(key)) continue;
 			Object.defineProperty(backing, key, {
 				value: intrinsics[key],
 				writable: true,
@@ -3778,7 +3780,7 @@ export function createRealmBackend(
 						!deletedIntrinsics.has(prop) &&
 						Object.prototype.hasOwnProperty.call(intrinsics, prop)
 					) {
-						const isLocked = NON_WRITABLE_INTRINSICS.has(prop);
+						const isLocked = isNonWritableIntrinsic(prop);
 						return {
 							value: intrinsics[prop],
 							writable: !isLocked,
@@ -3801,7 +3803,7 @@ export function createRealmBackend(
 					return Array.from(keys);
 				},
 				defineProperty(target, prop, desc) {
-					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+					if (typeof prop === 'string' && isNonWritableIntrinsic(prop)) {
 						return Reflect.defineProperty(target, prop, desc);
 					}
 					const own = Reflect.getOwnPropertyDescriptor(target, prop);
@@ -3844,13 +3846,13 @@ export function createRealmBackend(
 					return ok;
 				},
 				set(target, prop, value) {
-					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+					if (typeof prop === 'string' && isNonWritableIntrinsic(prop)) {
 						return false;
 					}
 					return Reflect.set(target, prop, value, compartmentGlobal);
 				},
 				deleteProperty(target, prop) {
-					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+					if (typeof prop === 'string' && isNonWritableIntrinsic(prop)) {
 						return false;
 					}
 					if (
@@ -3916,7 +3918,7 @@ export function createRealmBackend(
 				lexicalEnv[prop] = value;
 				return true;
 			}
-			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+			if (typeof prop === 'string' && isNonWritableIntrinsic(prop)) {
 				return false;
 			}
 			return Reflect.set(target, prop, value, compartmentGlobal);
@@ -3925,7 +3927,7 @@ export function createRealmBackend(
 			if (typeof prop === 'string' && prop in lexicalEnv) {
 				return false;
 			}
-			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+			if (typeof prop === 'string' && isNonWritableIntrinsic(prop)) {
 				return false;
 			}
 			if (

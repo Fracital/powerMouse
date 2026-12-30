@@ -1958,14 +1958,16 @@ export type VirtualBodyInit =
 	| VirtualURLSearchParams
 	| null;
 
-const STANDARD_HTTP_METHODS = new Set([
-	'DELETE',
-	'GET',
-	'HEAD',
-	'OPTIONS',
-	'POST',
-	'PUT',
-]);
+function isStandardHttpMethod(method: string): boolean {
+	return (
+		method === 'DELETE' ||
+		method === 'GET' ||
+		method === 'HEAD' ||
+		method === 'OPTIONS' ||
+		method === 'POST' ||
+		method === 'PUT'
+	);
+}
 
 function normalizeHttpMethod(method: string): string {
 	const str = String(method);
@@ -1973,7 +1975,7 @@ function normalizeHttpMethod(method: string): string {
 		throw new TypeError(`Invalid HTTP method: '${str}'`);
 	}
 	const upper = str.toUpperCase();
-	return STANDARD_HTTP_METHODS.has(upper) ? upper : str;
+	return isStandardHttpMethod(upper) ? upper : str;
 }
 
 function extractBody(body: VirtualBodyInit | undefined): {
@@ -2226,8 +2228,18 @@ export interface VirtualResponseInit {
 	type?: ResponseType;
 }
 
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+function isNullBodyStatus(status: number): boolean {
+	return status === 101 || status === 204 || status === 205 || status === 304;
+}
+function isRedirectStatus(status: number): boolean {
+	return (
+		status === 301 ||
+		status === 302 ||
+		status === 303 ||
+		status === 307 ||
+		status === 308
+	);
+}
 
 export class VirtualResponse extends VirtualBodyMixin {
 	readonly url: string;
@@ -2253,7 +2265,7 @@ export class VirtualResponse extends VirtualBodyMixin {
 		}
 
 		const extracted = extractBody(body);
-		if (extracted.bytes !== null && NULL_BODY_STATUSES.has(status)) {
+		if (extracted.bytes !== null && isNullBodyStatus(status)) {
 			throw new TypeError(
 				`Response with null body status (${status}) cannot have body.`,
 			);
@@ -2304,7 +2316,7 @@ export class VirtualResponse extends VirtualBodyMixin {
 	): VirtualResponse {
 		const rawStatus = Number(status);
 		const code = Number.isFinite(rawStatus) ? Math.trunc(rawStatus) : NaN;
-		if (!REDIRECT_STATUSES.has(code)) {
+		if (!isRedirectStatus(code)) {
 			throw new RangeError(`Invalid redirect status code: ${code}`);
 		}
 		const target = url instanceof VirtualURL ? url.href : String(url);
