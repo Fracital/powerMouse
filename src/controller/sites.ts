@@ -672,9 +672,11 @@ export class SiteHub {
 		args: AgentBound[M][0],
 	): Promise<AgentBound[M][1]> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		const call = agent.rpc.call(method, args);
+		call.catch(ignore);
 		try {
 			return await Promise.race([
-				agent.rpc.call(method, args),
+				call,
 				new Promise<never>((_, reject) => {
 					timer = setTimeout(
 						() =>
@@ -704,13 +706,33 @@ export class SiteHub {
 		if (!agent) return;
 		this.#agents.delete(origin);
 		this.#running.delete(agent);
-		agent.cleanup?.();
-		agent.port?.close();
+		try {
+			agent.cleanup?.();
+		} catch {
+			// Ignore cleanup errors during slot teardown.
+		}
+		try {
+			agent.port?.close();
+		} catch {
+			// Ignore port close errors during slot teardown.
+		}
 		agent.port = undefined;
-		agent.rpc.abort(`the slot ${origin} is left out`);
-		agent.port1?.close();
+		try {
+			agent.rpc.abort(`the slot ${origin} is left out`);
+		} catch {
+			// Ignore rpc abort errors during slot teardown.
+		}
+		try {
+			agent.port1?.close();
+		} catch {
+			// Ignore port close errors during slot teardown.
+		}
 		agent.port1 = undefined;
-		agent.element.remove();
+		try {
+			agent.element.remove();
+		} catch {
+			// Ignore element remove errors during slot teardown.
+		}
 	}
 	/** how long this page's origin takes to answer the probe's request, in ms (SLOT_PROBE_MS when it does not) */
 	async #took(origin: string): Promise<number> {
