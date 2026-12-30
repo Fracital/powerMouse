@@ -1526,7 +1526,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	depthRange(zNear: number, zFar: number): void {
-		if (!Number.isFinite(zNear) || !Number.isFinite(zFar) || zNear > zFar) {
+		if (!Number.isFinite(zNear) || !Number.isFinite(zFar)) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		if (zNear > zFar) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
@@ -3719,6 +3723,8 @@ export class VirtualWebGLRenderingContext {
 		pixels: ArrayBufferView | null,
 	): void {
 		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
 			!Number.isFinite(width) ||
 			!Number.isFinite(height) ||
 			width < 0 ||
