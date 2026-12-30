@@ -615,7 +615,9 @@ export default class Http3Transport implements ProxyTransport {
 					}
 					// a request whose stream never opened never reached the
 					// server, whatever its method
-					const unsent = /^h3 send:/.test(String((error as Error)?.message));
+					const unsent = String((error as Error)?.message).startsWith(
+						'h3 send:',
+					);
 					if (!unsent && !RETRYABLE.has(method.toUpperCase())) throw error;
 					console.warn(
 						`Stomp: HTTP/3 request to ${origin} failed, retrying over the base transport:`,

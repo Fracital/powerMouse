@@ -1188,7 +1188,17 @@ export class ExtensionHub {
 	/** a document's id as webNavigation gives it (32 upper-case hex digits) */
 	static documentId(client: string): string {
 		const hex = client.replace(/-/g, '').toUpperCase();
-		if (/^[0-9A-F]{32}$/.test(hex)) return hex;
+		if (hex.length === 32) {
+			let valid = true;
+			for (let i = 0; i < 32; i++) {
+				const c = hex.charCodeAt(i);
+				if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 70))) {
+					valid = false;
+					break;
+				}
+			}
+			if (valid) return hex;
+		}
 		let hash = 0x811c9dc5;
 		let out = '';
 		for (let round = 0; round < 4; round++) {
@@ -2002,7 +2012,8 @@ export class ExtensionHub {
 				} as ExtensionNotification;
 				if (
 					typeof notification.iconUrl === 'string' &&
-					!/^(data|blob):/.test(notification.iconUrl)
+					!notification.iconUrl.startsWith('data:') &&
+					!notification.iconUrl.startsWith('blob:')
 				)
 					notification.iconUrl = await this.#host.route(
 						resolveExtensionURL(
@@ -2220,7 +2231,10 @@ export class ExtensionHub {
 			title,
 			// (a picture only: the host page cannot load an extension's file,
 			// which answers its own contexts alone, through any route)
-			iconUrl: icon && /^(data|blob):/.test(icon) ? icon : null,
+			iconUrl:
+				icon && (icon.startsWith('data:') || icon.startsWith('blob:'))
+					? icon
+					: null,
 			badgeText: raw.badgeText,
 			badgeColor: badge.background,
 			badgeTextColor: badge.text,
@@ -2964,7 +2978,10 @@ function restrictedURL(url: string): boolean {
 	try {
 		const parsed = new URL(url);
 		return (
-			!/^(https?|file|ftp):$/.test(parsed.protocol) ||
+			(parsed.protocol !== 'http:' &&
+				parsed.protocol !== 'https:' &&
+				parsed.protocol !== 'file:' &&
+				parsed.protocol !== 'ftp:') ||
 			parsed.hostname === STORE_SITE
 		);
 	} catch (error) {
