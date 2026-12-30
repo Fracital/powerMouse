@@ -100,9 +100,18 @@ export function matchScore(q: string, text: string): number {
 	return total / words.length;
 }
 
+const stripWww = (host: string): string =>
+	host.startsWith('www.') ? host.slice(4) : host;
+
+const stripTrailingSlashes = (path: string): string => {
+	let end = path.length;
+	while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+	return end === path.length ? path : path.slice(0, end);
+};
+
 export const hostOf = (url: string) => {
 	try {
-		return new URL(url).hostname.replace(/^www\./, '');
+		return stripWww(new URL(url).hostname);
 	} catch {
 		return url;
 	}
@@ -112,7 +121,7 @@ export const hostOf = (url: string) => {
 export const canonicalUrl = (url: string) => {
 	try {
 		const u = new URL(url);
-		return `${u.protocol}//${u.host.replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`.toLowerCase();
+		return `${u.protocol}//${stripWww(u.host)}${stripTrailingSlashes(u.pathname)}${u.search}`.toLowerCase();
 	} catch {
 		return fold(url);
 	}

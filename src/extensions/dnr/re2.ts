@@ -1846,7 +1846,11 @@ function flattenedSize(prog: Prog): number {
 }
 
 // ---- the JS translation
-const hex2 = (r: number) => '\\x' + r.toString(16).padStart(2, '0');
+const HEX_CHARS = '0123456789abcdef';
+const hex2 = (r: number) =>
+	r < 256
+		? `\\x${HEX_CHARS[r >> 4]}${HEX_CHARS[r & 15]}`
+		: `\\x${r.toString(16).padStart(2, '0')}`;
 function litChar(r: number) {
 	if (isAlnum(r)) return String.fromCharCode(r);
 	if (r >= 0x20 && r < 0x7f) {

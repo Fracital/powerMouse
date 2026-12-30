@@ -192,13 +192,39 @@ function headersFromInit(
 }
 
 function camelToDataAttr(prop: string): string {
-	return `data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`;
+	let out = 'data-';
+	let runStart = 0;
+	const len = prop.length;
+	for (let i = 0; i < len; i++) {
+		const c = prop.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			if (i > runStart) out += prop.slice(runStart, i);
+			out += '-' + String.fromCharCode(c + 32);
+			runStart = i + 1;
+		}
+	}
+	return runStart < len ? out + prop.slice(runStart) : out;
 }
 
 function dataAttrToCamel(attr: string): string {
-	return attr
-		.slice(5)
-		.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	const raw = attr.slice(5);
+	const firstDash = raw.indexOf('-');
+	if (firstDash === -1) return raw;
+	let out = '';
+	let runStart = 0;
+	const len = raw.length;
+	for (let i = firstDash; i < len; i++) {
+		if (raw.charCodeAt(i) === 45 && i + 1 < len) {
+			const next = raw.charCodeAt(i + 1);
+			if (next >= 97 && next <= 122) {
+				if (i > runStart) out += raw.slice(runStart, i);
+				out += String.fromCharCode(next - 32);
+				runStart = i + 2;
+				i++;
+			}
+		}
+	}
+	return runStart < len ? out + raw.slice(runStart) : out;
 }
 
 function splitIncompleteWrite(buf: string): [ready: string, hold: string] {

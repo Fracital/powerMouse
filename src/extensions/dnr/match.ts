@@ -549,7 +549,21 @@ const NON_COALESCING = new Set([
 	'strict-transport-security',
 ]);
 
-const trimLWS = (value: string) => value.replace(/^[ \t]+|[ \t]+$/g, '');
+const trimLWS = (value: string): string => {
+	let start = 0;
+	let end = value.length;
+	while (start < end) {
+		const c = value.charCodeAt(start);
+		if (c !== 32 && c !== 9) break;
+		start++;
+	}
+	while (end > start) {
+		const c = value.charCodeAt(end - 1);
+		if (c !== 32 && c !== 9) break;
+		end--;
+	}
+	return start === 0 && end === value.length ? value : value.slice(start, end);
+};
 
 /**
  * the values HttpResponseHeaders::EnumerateHeader yields for one line: a
