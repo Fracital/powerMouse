@@ -9,6 +9,23 @@ import { storeName } from '../profile';
 
 /** what an id may look like: a path segment that needs no encoding */
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+function isControllerId(id: string): boolean {
+	const len = id.length;
+	if (len === 0 || len > 32) return false;
+	for (let i = 0; i < len; i++) {
+		const c = id.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+}
 const ID_LENGTH = 8;
 const ID_BYTES = new Uint8Array(ID_LENGTH);
 const ID_ALPHABET =
@@ -16,7 +33,7 @@ const ID_ALPHABET =
 
 /** the id the host gave, checked */
 export function controllerId(id: string): string {
-	if (typeof id !== 'string' || !ID_PATTERN.test(id))
+	if (typeof id !== 'string' || !isControllerId(id))
 		throw new TypeError(
 			`Stomp: a controller id is 1 to 32 characters of [A-Za-z0-9_-], not ${JSON.stringify(id)}`,
 		);
@@ -78,7 +95,7 @@ function storedIds(text: string | null): string[] {
 	const result: string[] = new Array(parsed.length);
 	for (let i = 0; i < parsed.length; i++) {
 		const id: unknown = parsed[i];
-		if (typeof id !== 'string' || !ID_PATTERN.test(id) || seen.has(id)) {
+		if (typeof id !== 'string' || !isControllerId(id) || seen.has(id)) {
 			result[i] = '';
 		} else {
 			seen.add(id);

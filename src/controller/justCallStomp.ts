@@ -814,7 +814,11 @@ export class CalledFrame {
 		for (const [route, untilAt] of this.#stopped) {
 			if (now >= untilAt) this.#stopped.delete(route);
 		}
-		this.#stopped.set(pending.routed.split('#')[0], now + EARLY_STOP_MS);
+		const hash = pending.routed.indexOf('#');
+		this.#stopped.set(
+			hash === -1 ? pending.routed : pending.routed.slice(0, hash),
+			now + EARLY_STOP_MS,
+		);
 		await this.controller.stopNavigation(pending.routed, true).catch(() => {});
 	}
 	/** an entry as a document is told it */
@@ -1064,7 +1068,8 @@ export class CalledFrame {
 						: ((await until(controller.siteOrigin(url))) ?? ownOrigin());
 			routed = on(at, await until(controller.route(url)));
 			// a stop of the same route a moment ago is over for this call
-			const key = routed.split('#')[0];
+			const hash = routed.indexOf('#');
+			const key = hash === -1 ? routed : routed.slice(0, hash);
 			const stopped = this.#stopped.get(key);
 			if (stopped !== undefined) {
 				this.#stopped.delete(key);

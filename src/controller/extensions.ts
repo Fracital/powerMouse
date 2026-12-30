@@ -246,8 +246,13 @@ export function watchedList<T>(list: T[], changed: () => void): T[] {
 	});
 }
 
+const stripHash = (url: string): string => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
+
 const sameDocumentURL = (from: string, to: string) =>
-	from.split('#')[0] === to.split('#')[0];
+	stripHash(from) === stripHash(to);
 
 /** a controller's frames as the hub's tabs, in both host modes */
 export function framesAsTabs<F extends TabFrame>(
@@ -2932,9 +2937,15 @@ function siteListed(sites: string[], url: string): boolean {
 	} catch (error) {
 		return false;
 	}
-	return sites.some((site) =>
-		/^[^:]+:\/\/[^/]*\//.test(site) ? urlMatches(site, url) : site === origin,
-	);
+	return sites.some((site) => {
+		const colon = site.indexOf(':');
+		const isPattern =
+			colon > 0 &&
+			site.charCodeAt(colon + 1) === 47 &&
+			site.charCodeAt(colon + 2) === 47 &&
+			site.indexOf('/', colon + 3) !== -1;
+		return isPattern ? urlMatches(site, url) : site === origin;
+	});
 }
 
 function matchesFilterRegex(pattern: string, target: string): boolean {
@@ -2959,7 +2970,7 @@ function urlMatches(pattern: string, url: string): boolean {
 				: escape(parts[2]);
 	const path = (parts[3] ?? '/').split('*').map(escape).join('.*');
 	return new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`).test(
-		url.split('#')[0],
+		stripHash(url),
 	);
 }
 

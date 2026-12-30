@@ -1476,7 +1476,13 @@ export class RemoteFrame extends EventTarget {
 	 */
 	stayedAt(routed: string | null) {
 		if (routed !== null) {
-			const mine = this.#sent?.split('#')[0] === routed.split('#')[0];
+			const sent = this.#sent;
+			const sentHash = sent ? sent.indexOf('#') : -1;
+			const routedHash = routed.indexOf('#');
+			const mine =
+				sent !== null &&
+				(sentHash === -1 ? sent : sent.slice(0, sentHash)) ===
+					(routedHash === -1 ? routed : routed.slice(0, routedHash));
 			if (!mine && !this.#runs.stayedAt(routed)) return;
 			if (mine) this.#sent = null;
 			for (const resolve of this.#awaitingReport) resolve();
