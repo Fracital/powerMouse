@@ -259,7 +259,11 @@ export class VirtualFrameProxy {
 	dispose(): void {
 		this.close();
 		for (const child of this.childFrames.slice()) {
-			child.dispose();
+			try {
+				child.dispose();
+			} catch {
+				// Ignore child dispose errors.
+			}
 		}
 		this.childFrames.length = 0;
 		if (this._parent && this._parent !== this) {
@@ -381,13 +385,17 @@ export class FrameMessageRouter {
 		if (!entry) return false;
 		this.ports.delete(peerId);
 
-		if (
-			entry.usedAddEventListener &&
-			typeof entry.port.removeEventListener === 'function'
-		) {
-			entry.port.removeEventListener('message', entry.handler);
-		} else if (entry.port.onmessage === entry.handler) {
-			entry.port.onmessage = null;
+		try {
+			if (
+				entry.usedAddEventListener &&
+				typeof entry.port.removeEventListener === 'function'
+			) {
+				entry.port.removeEventListener('message', entry.handler);
+			} else if (entry.port.onmessage === entry.handler) {
+				entry.port.onmessage = null;
+			}
+		} catch {
+			// Ignore listener removal errors during detach/dispose.
 		}
 
 		try {
