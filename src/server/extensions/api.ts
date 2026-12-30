@@ -87,26 +87,37 @@ export async function extensionCommand(
 				);
 			case 'dnr':
 				return await registry.dnrCall(command.id, command.call, command.args);
-			case 'place':
-				registry.placeClient(String(command.client), Number(command.tabId));
+			case 'place': {
+				const tabId = Number(command.tabId);
+				if (Number.isInteger(tabId))
+					registry.placeClient(String(command.client), tabId);
 				return undefined;
-			case 'expect':
-				registry.expectNavigation(String(command.url), Number(command.tabId));
+			}
+			case 'expect': {
+				const tabId = Number(command.tabId);
+				if (Number.isInteger(tabId))
+					registry.expectNavigation(String(command.url), tabId);
 				return undefined;
+			}
 			case 'frame':
 				return registry.frameIdOf(String(command.client));
 			case 'sameFrame':
 				registry.linkFrame(String(command.client), String(command.previous));
 				return undefined;
-			case 'grant':
-				registry.grantActiveTab(String(command.id), Number(command.tabId));
+			case 'grant': {
+				const tabId = Number(command.tabId);
+				if (Number.isInteger(tabId))
+					registry.grantActiveTab(String(command.id), tabId);
 				return undefined;
+			}
 			case 'errors':
 				return await registry.errors(command.id);
 			case 'clearErrors':
 				await registry.clearErrors(
 					command.id,
-					Array.isArray(command.ids) ? command.ids.map(Number) : undefined,
+					Array.isArray(command.ids)
+						? command.ids.map(Number).filter(Number.isInteger)
+						: undefined,
 				);
 				return undefined;
 			case 'collectErrors':
