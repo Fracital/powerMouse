@@ -858,18 +858,20 @@ function stream(
 			{ once: true },
 		);
 	});
-	socket.addEventListener('close', (event) =>
+	const onAbort = () => socket.close();
+	const cleanupAbort = () =>
+		options.signal?.removeEventListener('abort', onAbort);
+	socket.addEventListener('close', (event) => {
+		cleanupAbort();
 		resolveClosed({
 			closeCode: (event as CloseEvent).code,
 			reason: (event as CloseEvent).reason,
-		}),
-	);
+		});
+	});
 	// a rejection nobody awaits is not an unhandled one
 	state.opened.catch(() => {});
-	state.closed.catch(() => {});
-	options.signal?.addEventListener('abort', () => socket.close(), {
-		once: true,
-	});
+	state.closed.catch(cleanupAbort);
+	options.signal?.addEventListener('abort', onAbort, { once: true });
 	return state;
 }
 
