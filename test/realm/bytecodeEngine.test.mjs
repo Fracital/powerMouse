@@ -664,4 +664,48 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		assert.ok(fastBlock !== null);
 		assert.equal(new BytecodeEngine(fastBlock, { jit: false }).execute({}), 42);
 	});
+
+	it('throws TypeError on assignment or update to local, top-level, or captured const bindings', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave34_const.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({ TypeError });
+		};
+
+		assert.equal(
+			run(
+				'(function(){ try { const x = 1; x = 2; return x; } catch (e) { return e.name; } })();',
+			),
+			'TypeError',
+		);
+		assert.equal(
+			run(
+				'(function(){ try { const x = 1; x += 2; return x; } catch (e) { return e.name; } })();',
+			),
+			'TypeError',
+		);
+		assert.equal(
+			run(
+				'(function(){ try { const x = 1; x++; return x; } catch (e) { return e.name; } })();',
+			),
+			'TypeError',
+		);
+		assert.equal(
+			run(
+				'var r = ""; try { const x = 1; x = 2; } catch (e) { r = e.name; } r;',
+			),
+			'TypeError',
+		);
+		assert.equal(
+			run(
+				'(function(){ const x = 1; return (function(){ try { x = 2; return x; } catch (e) { return e.name; } })(); })();',
+			),
+			'TypeError',
+		);
+		// Reassigning a let binding still succeeds.
+		assert.equal(
+			run('(function(){ let x = 1; x = 2; x += 3; x++; return x; })();'),
+			6,
+		);
+	});
 });

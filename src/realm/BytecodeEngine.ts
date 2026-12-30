@@ -2443,6 +2443,7 @@ class FnCompiler {
 	private globalMap: Map<string, number> | null = null;
 	private constMap: Map<ConstantValue, number> | null = null;
 	private upvalueMap: Map<number, number> | null = null;
+	private constLocals: Set<string> | null = null;
 	private negZeroConstIdx = -1;
 	private readonly loops: LoopContext[] = [];
 	private tryDepth = 0;
@@ -2630,6 +2631,32 @@ class FnCompiler {
 		return this.parent.resolveSelfBinding(name);
 	}
 
+	private isConstInAncestors(name: string): boolean {
+		let cur = this.parent;
+		while (cur) {
+			if (cur.resolveLocal(name) !== -1) {
+				return Boolean(cur.constLocals?.has(name));
+			}
+			cur = cur.parent;
+		}
+		return false;
+	}
+
+	private emitConstAssignError(line: number, col: number): void {
+		// Emit `throw new TypeError("Assignment to constant variable.")` so runtime
+		// catch blocks observe a real TypeError matching native V8.
+		this.emit(OP.POP);
+		const typeErrIdx = this.addGlobal('TypeError');
+		this.emit(OP.LOAD_GLOBAL, line, col);
+		this.emitU16(typeErrIdx);
+		const msgIdx = this.addConst('Assignment to constant variable.');
+		this.emit(OP.PUSH_CONST, line, col);
+		this.emitU16(msgIdx);
+		this.emit(OP.CONSTRUCT, line, col);
+		this.emitU16(1);
+		this.emit(OP.THROW, line, col);
+	}
+
 	private collectHoistedVars(stmts: Stmt[]): void {
 		for (const s of stmts) {
 			switch (s.type) {
@@ -2760,6 +2787,10 @@ class FnCompiler {
 						this.emit(OP.POP);
 					} else {
 						const lIdx = this.declareLocal(d.name);
+						if (stmt.kind === 'const') {
+							if (!this.constLocals) this.constLocals = new Set();
+							this.constLocals.add(d.name);
+						}
 						if (stmt.kind === 'var' && !d.init) continue;
 						if (d.init) this.compileExpr(d.init);
 						else this.emit(OP.PUSH_UNDEF);
@@ -3127,6 +3158,11 @@ class FnCompiler {
 					if (target.type === 'Ident') {
 						const lIdx = this.resolveLocal(target.name);
 						if (lIdx !== -1) {
+							if (this.constLocals?.has(target.name)) {
+								// ECMA-262 13.15.2: assigning to a const binding throws TypeError at runtime.
+								this.emitConstAssignError(expr.line, expr.col);
+								return;
+							}
 							this.emit(OP.STORE_LOCAL, expr.line, expr.col);
 							this.emitU16(lIdx);
 							return;
@@ -3136,6 +3172,10 @@ class FnCompiler {
 						}
 						const uIdx = this.resolveUpvalue(target.name);
 						if (uIdx !== -1) {
+							if (this.isConstInAncestors(target.name)) {
+								this.emitConstAssignError(expr.line, expr.col);
+								return;
+							}
 							this.emit(OP.STORE_UPVALUE, expr.line, expr.col);
 							this.emitU16(uIdx);
 							return;
@@ -3242,11 +3282,21 @@ class FnCompiler {
 				this.emit(expr.op === '++' ? OP.ADD : OP.SUB, expr.line, expr.col);
 				const lIdx = this.resolveLocal(expr.arg.name);
 				if (lIdx !== -1) {
+					if (this.constLocals?.has(expr.arg.name)) {
+						this.emitConstAssignError(expr.line, expr.col);
+						if (!expr.prefix) this.emit(OP.POP);
+						return;
+					}
 					this.emit(OP.STORE_LOCAL);
 					this.emitU16(lIdx);
 				} else if (!this.resolveSelfBinding(expr.arg.name)) {
 					const uIdx = this.resolveUpvalue(expr.arg.name);
 					if (uIdx !== -1) {
+						if (this.isConstInAncestors(expr.arg.name)) {
+							this.emitConstAssignError(expr.line, expr.col);
+							if (!expr.prefix) this.emit(OP.POP);
+							return;
+						}
 						this.emit(OP.STORE_UPVALUE);
 						this.emitU16(uIdx);
 					} else {
