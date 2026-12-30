@@ -249,7 +249,22 @@ const CC_SECOND_LEVEL_LABELS = new Set([
 
 function isIpHostname(host: string): boolean {
 	if (host.includes(':') || host.startsWith('[')) return true;
-	return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+	const len = host.length;
+	if (len < 7 || len > 15) return false;
+	let dots = 0;
+	let digits = 0;
+	for (let i = 0; i < len; i++) {
+		const c = host.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			if (++digits > 3) return false;
+		} else if (c === 46) {
+			if (digits === 0 || ++dots > 3) return false;
+			digits = 0;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && digits > 0;
 }
 
 /**
@@ -292,20 +307,35 @@ export function extractSchemefulSite(url: string): string {
 	if (isIpHostname(host)) {
 		return `${scheme}//${host}`;
 	}
-	const labels = host.split('.').filter(Boolean);
-	if (labels.length <= 2) {
-		return `${scheme}//${labels.join('.')}`;
+	const lastDot = host.lastIndexOf('.');
+	if (lastDot === -1) return `${scheme}//${host}`;
+	if (host.charCodeAt(0) === 46 || host.includes('..')) {
+		const labels = host.split('.').filter(Boolean);
+		if (labels.length <= 2) {
+			return `${scheme}//${labels.join('.')}`;
+		}
+		const tld = labels[labels.length - 1];
+		const sld = labels[labels.length - 2];
+		if (
+			MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
+			(tld.length === 2 && CC_SECOND_LEVEL_LABELS.has(sld))
+		) {
+			return `${scheme}//${labels.slice(-3).join('.')}`;
+		}
+		return `${scheme}//${labels.slice(-2).join('.')}`;
 	}
-	const tld = labels[labels.length - 1];
-	const sld = labels[labels.length - 2];
-	const twoLabelSuffix = `${sld}.${tld}`;
+	const secondDot = host.lastIndexOf('.', lastDot - 1);
+	if (secondDot === -1) return `${scheme}//${host}`;
+	const tld = host.slice(lastDot + 1);
+	const sld = host.slice(secondDot + 1, lastDot);
 	if (
-		MULTI_PART_PUBLIC_SUFFIXES.has(twoLabelSuffix) ||
+		MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
 		(tld.length === 2 && CC_SECOND_LEVEL_LABELS.has(sld))
 	) {
-		return `${scheme}//${labels.slice(-3).join('.')}`;
+		const thirdDot = host.lastIndexOf('.', secondDot - 1);
+		return `${scheme}//${thirdDot === -1 ? host : host.slice(thirdDot + 1)}`;
 	}
-	return `${scheme}//${labels.slice(-2).join('.')}`;
+	return `${scheme}//${host.slice(secondDot + 1)}`;
 }
 
 function normalizeSiteKey(siteOrUrl: string): string {
