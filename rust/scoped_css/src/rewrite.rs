@@ -1424,7 +1424,7 @@ fn is_root_subject_selector(single_selector: &str, html_class_token: &str) -> bo
     while i < bytes.len() {
         let c = bytes[i];
         if quote != 0 {
-            if c == b'\\' {
+            if c == b'\\' && i + 1 < bytes.len() {
                 i += 2;
                 continue;
             }

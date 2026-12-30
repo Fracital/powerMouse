@@ -740,4 +740,31 @@ mod tests {
 		assert_eq!(out.functions[1].name, "guard");
 		assert_eq!(out.functions[2].name, "entry");
 	}
+
+	#[test]
+	fn adversarial_js2wasm_and_lift_fuzz_does_not_panic() {
+		const TOKENS: &[&str] = &[
+			"var ", "let ", "const ", "function ", "async ", "function* ", "class ", "if(",
+			"for(", "try{", "}catch(e){", "}finally{", "switch(", "with(", "eval(", "return ",
+			"yield ", "await ", "a", "b", "x", "{", "}", "(", ")", "[", "]", ";", ",", "=",
+			"=>", "?.", ".", ":", "\"", "'", "`", "\\", "/", "/*", "*/", "\n", " ",
+		];
+		let mut state: u32 = 0xfeed_face;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut src = String::with_capacity(256);
+		for _ in 0..500 {
+			src.clear();
+			let count = (next() % 16) + 1;
+			for _ in 0..count {
+				src.push_str(TOKENS[(next() as usize) % TOKENS.len()]);
+			}
+			let _ = lift_scopes_for_suspend(&src, "fz");
+			let _ = compile_js_to_wasm(&src, "fuzz.js");
+		}
+	}
 }

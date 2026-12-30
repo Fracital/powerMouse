@@ -2487,4 +2487,32 @@ mod tests {
 		let deep_assign = format!("{}x{} = 1;", "[".repeat(300), "]".repeat(300));
 		assert_eq!(lower_compartment_script(&deep_assign, false), LowerResult::Bailout("max-depth"));
 	}
+
+	#[test]
+	fn adversarial_js_token_soup_fuzz_does_not_panic() {
+		const TOKENS: &[&str] = &[
+			"var ", "let ", "const ", "function ", "class ", "if(", "else ", "for(", "while(",
+			"try{", "}catch(e){", "}finally{", "switch(", "with(", "eval(", "import ", "export ",
+			"import.meta", "typeof ", "document.all", "delete ", "this", "arguments", "return ",
+			"a", "b", "x", "{", "}", "(", ")", "[", "]", ";", ",", "=", "=>", "?.", ".", ":",
+			"\"", "'", "`", "\\", "/", "/*", "*/", "\n", " ",
+		];
+		let mut state: u32 = 0x1029_3847;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut src = String::with_capacity(256);
+		for _ in 0..800 {
+			src.clear();
+			let count = (next() % 18) + 1;
+			for _ in 0..count {
+				src.push_str(TOKENS[(next() as usize) % TOKENS.len()]);
+			}
+			let allow_sloppy = (next() & 1) != 0;
+			let _ = lower_compartment_script(&src, allow_sloppy);
+		}
+	}
 }
