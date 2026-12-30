@@ -247,6 +247,16 @@ const LANE_REFUSED = 1;
  * this a refusal ends the session
  */
 const LANE_REPLAY_MAX = 4 * 1024 * 1024;
+/** FIFO cap for per-relay in-memory caches */
+const MAX_RELAY_CACHE = 256;
+function capMapSet<V>(map: Map<string, V>, key: string, value: V): void {
+	if (map.has(key)) map.delete(key);
+	else if (map.size >= MAX_RELAY_CACHE) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) map.delete(oldest);
+	}
+	map.set(key, value);
+}
 /** by RelayPlan.key, the lanes a relay took when it refused the next (lane 0 counted): later sessions open no more */
 const laneCaps = new Map<string, number>();
 /**
@@ -503,7 +513,7 @@ const quietNoted = new Map<string, number>();
 /** the note of a session that could not be had, as KrunkNative words a transport that failed */
 function unavailable(key: string, error: unknown, next: string) {
 	const why = short(error);
-	quietNoted.set(key, memory.quiet(key)?.until ?? 0);
+	capMapSet(quietNoted, key, memory.quiet(key)?.until ?? 0);
 	if (why === NO_SESSION) wispNote('info', `${why}: wisp uses the WebSocket`);
 	else
 		wispNote(
@@ -519,7 +529,7 @@ function unavailable(key: string, error: unknown, next: string) {
  */
 function announce(key: string, info: CarrierInfo) {
 	const previous = lastCarrier.get(key);
-	lastCarrier.set(key, info.carrier);
+	capMapSet(lastCarrier, key, info.carrier);
 	if (previous && previous !== info.carrier) {
 		info.previous = previous;
 		wispNote(
@@ -1564,7 +1574,7 @@ async function sessionCarrier(
 			refused: (index) => {
 				const took = Math.min(index, laneCaps.get(plan.key) ?? index);
 				if (laneCaps.get(plan.key) === took) return;
-				laneCaps.set(plan.key, took);
+				capMapSet(laneCaps, plan.key, took);
 				wispNote(
 					'warn',
 					`the relay refused lane ${index} (LANE_REFUSED): its Wisp streams went on the other lanes, and sessions to it open ${took} lanes from now on`,
@@ -1815,7 +1825,7 @@ export class Chooser {
 			const reason = memory.reason(plan.key) ?? 'no session';
 			const quiet = memory.quiet(plan.key);
 			if (quiet && quietNoted.get(plan.key) !== quiet.until) {
-				quietNoted.set(plan.key, quiet.until);
+				capMapSet(quietNoted, plan.key, quiet.until);
 				const now = Date.now();
 				wispNote(
 					'info',
