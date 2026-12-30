@@ -39,7 +39,6 @@ const MAX_BYTES = 256 * 1024;
 const REDIRECTS = 3;
 const WS_RE = /\s+/g;
 const CHARSET_RE = /charset=["']?([\w-]+)/i;
-const XSSI_RE = /^\)\]\}'[^\n]*\n?/;
 const ONCE = { once: true } as const;
 const NO_OPTIONS: SuggestOptions = {};
 const ignore = () => {};
@@ -333,8 +332,9 @@ export function suggestThrough(
 			let json: unknown;
 			try {
 				// Google's answer may open with an XSSI guard
+				const nl = body.startsWith(")]}'") ? body.indexOf('\n') : -2;
 				json = JSON.parse(
-					body.startsWith(")]}'") ? body.replace(XSSI_RE, '') : body,
+					nl === -2 ? body : nl === -1 ? '' : body.slice(nl + 1),
 				);
 			} catch {
 				return [];

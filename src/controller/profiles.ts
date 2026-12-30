@@ -14,7 +14,15 @@ import {
 
 /** where this origin keeps the name of a profile's service worker (profileWorker) */
 const WORKER_KEY = 'stomp-profile-worker';
-const WORKER_NAME_RE = /^[a-z0-9]{8,32}$/;
+const isWorkerName = (name: string): boolean => {
+	const len = name.length;
+	if (len < 8 || len > 32) return false;
+	for (let i = 0; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return false;
+	}
+	return true;
+};
 const STORAGE_AREAS = ['localStorage', 'sessionStorage'] as const;
 const RANDOM_BYTES = new Uint8Array(10);
 const RESOLVED_NULL = Promise.resolve(null);
@@ -38,7 +46,7 @@ export function profileWorker(profile: string): string {
 	try {
 		const key = profileStoreName(WORKER_KEY, profile);
 		name = localStorage.getItem(key) ?? '';
-		if (!WORKER_NAME_RE.test(name)) {
+		if (!isWorkerName(name)) {
 			name = randomName();
 			localStorage.setItem(key, name);
 		}

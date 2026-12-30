@@ -204,7 +204,23 @@ const NAME_ALPHABET =
 const ACCESS_LENGTH = 4;
 /** and of the two tags, which no rewritten script spells out */
 const TAG_LENGTH = 12;
-const KEPT_NAME_RE = /^\$[\w$]+$/;
+const isKeptName = (name: string): boolean => {
+	const len = name.length;
+	if (len < 2 || name.charCodeAt(0) !== 36) return false;
+	for (let i = 1; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 36
+		)
+			continue;
+		return false;
+	}
+	return true;
+};
 const DEFAULT_NAME_VALUES = Object.values(DEFAULT_NAMES);
 const EMPTY_TAKEN: readonly string[] = [];
 type KeptNames = Pick<HelperNames, 'access' | 'globalProxy' | 'globalName'>;
@@ -249,9 +265,9 @@ export function keptHelperNames(
 			typeof access === 'string' &&
 			typeof globalProxy === 'string' &&
 			typeof globalName === 'string' &&
-			KEPT_NAME_RE.test(access) &&
-			KEPT_NAME_RE.test(globalProxy) &&
-			KEPT_NAME_RE.test(globalName) &&
+			isKeptName(access) &&
+			isKeptName(globalProxy) &&
+			isKeptName(globalName) &&
 			!unusable.has(access) &&
 			!unusable.has(globalProxy) &&
 			!unusable.has(globalName) &&
