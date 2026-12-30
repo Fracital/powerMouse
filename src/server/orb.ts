@@ -198,16 +198,34 @@ function html(text: string): boolean {
 }
 const xml = (text: string) => text.trimStart().startsWith('<?xml');
 const JSON_SNIFF_RE = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:/;
-const WS_RE = /\s+/g;
-const BOM_RE = /^(?:\xef\xbb\xbf|\xfe\xff|\xff\xfe)/;
+const WS_CHAR_RE = /\s/;
+const isWsAt = (text: string, i: number) => {
+	const c = text.charCodeAt(i);
+	return (
+		c === 32 || (c >= 9 && c <= 13) || (c > 127 && WS_CHAR_RE.test(text[i]))
+	);
+};
 /** an object with a first key: `{ "key" :` */
 const json = (text: string) => JSON_SNIFF_RE.test(text);
 /** the prefixes sites put before JSON so that it is no script */
 const FETCH_ONLY = [")]}'", '{}&&', 'for(;;);', 'while(1);'];
 function fetchOnly(text: string): boolean {
-	const compact = text.trimStart().replace(WS_RE, '').toLowerCase();
-	for (let i = 0; i < FETCH_ONLY.length; i++) {
-		if (compact.startsWith(FETCH_ONLY[i])) return true;
+	const len = text.length;
+	for (let p = 0; p < FETCH_ONLY.length; p++) {
+		const target = FETCH_ONLY[p];
+		const tlen = target.length;
+		let j = 0;
+		let ti = 0;
+		while (j < tlen && ti < len) {
+			while (ti < len && isWsAt(text, ti)) ti++;
+			if (ti >= len) break;
+			let c = text.charCodeAt(ti);
+			if (c >= 65 && c <= 90) c += 32;
+			if (c !== target.charCodeAt(j)) break;
+			j++;
+			ti++;
+		}
+		if (j === tlen) return true;
 	}
 	return false;
 }
@@ -241,7 +259,20 @@ export function orbSniff(
 		}
 	}
 	// a byte order mark is not content
-	if (text.charCodeAt(0) >= 0xef) text = text.replace(BOM_RE, '');
+	const c0 = text.charCodeAt(0);
+	if (c0 >= 0xef) {
+		if (
+			c0 === 0xef &&
+			text.charCodeAt(1) === 0xbb &&
+			text.charCodeAt(2) === 0xbf
+		)
+			text = text.slice(3);
+		else if (
+			(c0 === 0xfe && text.charCodeAt(1) === 0xff) ||
+			(c0 === 0xff && text.charCodeAt(1) === 0xfe)
+		)
+			text = text.slice(2);
+	}
 	switch (kindOf(type)) {
 		case 'html':
 			return html(text);

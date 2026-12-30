@@ -7116,18 +7116,15 @@ export function getMime(contentType: string): string {
  * `markup` with a `<meta http-equiv="refresh">` carrying `value` as the first
  * thing after its doctype (before it, the page would lose standards mode).
  */
-const REFRESH_AMP_RE = /&/g;
-const REFRESH_QUOT_RE = /"/g;
-const REFRESH_LT_RE = /</g;
+const REFRESH_ESC_RE = /[&"<]/g;
+const refreshEscChar = (ch: string) =>
+	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
 
 export function withRefreshMeta(markup: string, value: string): string {
 	const escaped =
 		!value.includes('&') && !value.includes('"') && !value.includes('<')
 			? value
-			: value
-					.replace(REFRESH_AMP_RE, '&amp;')
-					.replace(REFRESH_QUOT_RE, '&quot;')
-					.replace(REFRESH_LT_RE, '&lt;');
+			: value.replace(REFRESH_ESC_RE, refreshEscChar);
 	const meta = `<meta http-equiv="refresh" content="${escaped}">`;
 	const doctype = /^(\uFEFF?\s*<!doctype[^>]*>)/i.exec(markup);
 	return doctype

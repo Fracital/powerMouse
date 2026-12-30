@@ -58,7 +58,15 @@ export interface HstsDirectives {
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"$/;
 const UNESCAPE_RE = /\\(.)/g;
-const DIGITS_RE = /^\d+$/;
+const isAsciiDigits = (value: string): boolean => {
+	const len = value.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
 const UPPER_ASCII_RE = /[A-Z]/;
 
@@ -84,7 +92,7 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 			else if (!TOKEN.test(given)) return null;
 		}
 		if (name === 'max-age') {
-			if (maxAge !== null || given === null || !DIGITS_RE.test(given))
+			if (maxAge !== null || given === null || !isAsciiDigits(given))
 				return null;
 			maxAge = Math.min(Number(given), MAX_AGE_SECONDS);
 		} else if (name === 'includesubdomains') {

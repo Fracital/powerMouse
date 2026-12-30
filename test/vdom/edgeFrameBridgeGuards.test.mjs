@@ -9,7 +9,7 @@ test('EdgeBundleClient clears readyPromise race timer', () => {
 	);
 	assert.match(
 		src,
-		/readyTimer = setTimeout\(resolve, 150\);[\s\S]*finally \{\s*if \(readyTimer !== null\) \{\s*clearTimeout\(readyTimer\);/,
+		/readyTimer = setTimeout\(resolve, 150\);[\s\S]*\.finally\(\(\) => \{\s*if \(readyTimer !== undefined\) clearTimeout\(readyTimer\);/,
 	);
 });
 
