@@ -13,8 +13,10 @@ test('HttpCache guards STORED_AT, Age, and Content-Length header numbers against
 		'expected finite guard on STORED_AT',
 	);
 	assert.ok(
-		source.includes("const rawAge = Number(headers.get('age'));") &&
-			source.includes('Number.isFinite(rawAge) && rawAge > 0 ? rawAge : 0'),
+		source.includes("parseAge(headers.get('age'))") &&
+			source.includes(
+				'Number.isFinite(age) ? Math.max(0, Math.round(age)) : 0',
+			),
 		'expected finite non-negative guard on Age',
 	);
 	assert.ok(
