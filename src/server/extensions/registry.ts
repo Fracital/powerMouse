@@ -1964,8 +1964,14 @@ export class ExtensionRegistry {
 			`/${CONTENT_SCRIPT_ROUTE}/${loaded.record.id}/[^/]+/([^/?#]+)\\.js(?:[?#].*)?$`,
 		).exec(url)?.[1];
 		if (!key) return url;
+		let decodedKey: string;
+		try {
+			decodedKey = decodeURIComponent(key);
+		} catch {
+			return url;
+		}
 		const entry = this.entriesOf(loaded).find(
-			(candidate) => candidate.key === decodeURIComponent(key),
+			(candidate) => candidate.key === decodedKey,
 		);
 		const first = entry?.js[0];
 		if (!first) return url;
