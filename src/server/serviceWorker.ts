@@ -2787,7 +2787,11 @@ function originKeyed(response: Response): Response {
 	}
 	const headers = new Headers(response.headers);
 	headers.set('origin-agent-cluster', '?1');
-	return new Response(response.body, {
+	const nullBody =
+		response.status === 204 ||
+		response.status === 205 ||
+		response.status === 304;
+	return new Response(nullBody ? null : response.body, {
 		status: response.status,
 		statusText: response.statusText,
 		headers,
@@ -3236,7 +3240,11 @@ function ensureBundleCorp(response: Response): Response {
 		return response;
 	const headers = new Headers(response.headers);
 	headers.set('cross-origin-resource-policy', 'cross-origin');
-	return new Response(response.body, {
+	const nullBody =
+		response.status === 204 ||
+		response.status === 205 ||
+		response.status === 304;
+	return new Response(nullBody ? null : response.body, {
 		status: response.status,
 		statusText: response.statusText,
 		headers,
