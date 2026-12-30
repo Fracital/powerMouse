@@ -89,7 +89,7 @@ export function compile(
 			path: source.path ?? `${source.id}.json`,
 			rulesetId: index + 1,
 		});
-		out.warnings.push(...result.warnings);
+		for (const warning of result.warnings) out.warnings.push(warning);
 		if (result.error && !out.error) out.error = result.error;
 		out.rulesets.push({
 			id: source.id,

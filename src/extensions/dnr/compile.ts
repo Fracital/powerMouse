@@ -143,7 +143,7 @@ export function compileStatic(
 		}
 		rules.push(result.rule);
 	}
-	warnings.push(...ignored);
+	for (const warning of ignored) warnings.push(warning);
 	// kMaxUnparsedRulesWarnings
 	if (warnings.length > 5) {
 		warnings.length = 5;

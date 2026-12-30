@@ -894,7 +894,8 @@ export class DnrEngine {
 		for (const [installed, access] of list) {
 			if (access === 'denied') continue;
 			const actions = installed.matcher.getModifyHeaders(params, stage);
-			if (access === 'allowed') modify.push(...actions);
+			if (access === 'allowed')
+				for (const action of actions) modify.push(action);
 			else if (actions.length)
 				this.hooks.withheld?.(installed.info.id, request);
 		}
