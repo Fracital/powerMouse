@@ -22,18 +22,38 @@ const MAX_DATA = 64 * 1024;
 const QUEUE = 64;
 const textDecoder = new TextDecoder();
 
+function readU16LE(bytes, off) {
+	return bytes[off] | (bytes[off + 1] << 8);
+}
+
+function readU32LE(bytes, off) {
+	return (
+		(bytes[off] |
+			(bytes[off + 1] << 8) |
+			(bytes[off + 2] << 16) |
+			(bytes[off + 3] << 24)) >>>
+		0
+	);
+}
+
+function writeU32LE(bytes, off, value) {
+	bytes[off] = value & 0xff;
+	bytes[off + 1] = (value >>> 8) & 0xff;
+	bytes[off + 2] = (value >>> 16) & 0xff;
+	bytes[off + 3] = (value >>> 24) & 0xff;
+}
+
 function packet(type, id, payload) {
 	const out = new Uint8Array(5 + payload.byteLength);
-	const view = new DataView(out.buffer);
-	view.setUint8(0, type);
-	view.setUint32(1, id, true);
+	out[0] = type;
+	writeU32LE(out, 1, id);
 	out.set(payload, 5);
 	return out;
 }
 
 function u32(value) {
 	const out = new Uint8Array(4);
-	new DataView(out.buffer).setUint32(0, value, true);
+	writeU32LE(out, 0, value);
 	return out;
 }
 
@@ -106,16 +126,11 @@ export function wispServer(open) {
 			}
 		};
 		const connect = (id, payload) => {
-			const view = new DataView(
-				payload.buffer,
-				payload.byteOffset,
-				payload.byteLength,
-			);
 			if (payload.byteLength < 3 || payload[0] !== TCP) {
 				send(CLOSE, id, new Uint8Array([CLOSE_BLOCKED]));
 				return;
 			}
-			const port = view.getUint16(1, true);
+			const port = readU16LE(payload, 1);
 			const host = textDecoder.decode(payload.subarray(3));
 			const stream = {
 				closed: false,
@@ -160,11 +175,7 @@ export function wispServer(open) {
 				const bytes =
 					chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
 				if (bytes.byteLength < 5) return;
-				const id = new DataView(
-					bytes.buffer,
-					bytes.byteOffset,
-					bytes.byteLength,
-				).getUint32(1, true);
+				const id = readU32LE(bytes, 1);
 				const payload = bytes.subarray(5);
 				if (bytes[0] === CONNECT) connect(id, payload);
 				else if (bytes[0] === DATA) {
