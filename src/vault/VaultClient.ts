@@ -359,7 +359,9 @@ export class VaultClient {
 	}
 
 	setAutoLockMinutes(minutes: number): void {
-		this.#settings.autoLockMinutes = Math.max(0, Math.floor(minutes));
+		this.#settings.autoLockMinutes = Number.isFinite(minutes)
+			? Math.max(0, Math.floor(minutes))
+			: 0;
 		this.#saveSettings();
 		this.#resetAutoLockTimer();
 		this.#notify();
@@ -379,11 +381,11 @@ export class VaultClient {
 		if (patch.offerToSave !== undefined) {
 			this.#settings.offerToSave = Boolean(patch.offerToSave);
 		}
-		if (patch.autoLockMinutes !== undefined) {
-			this.#settings.autoLockMinutes = Math.max(
-				0,
-				Math.floor(patch.autoLockMinutes),
-			);
+		const rawAutoLock = patch.autoLockMinutes;
+		if (rawAutoLock !== undefined) {
+			this.#settings.autoLockMinutes = Number.isFinite(rawAutoLock)
+				? Math.max(0, Math.floor(rawAutoLock))
+				: 0;
 		}
 		if (patch.neverSaveHosts !== undefined) {
 			this.#settings.neverSaveHosts = Array.from(

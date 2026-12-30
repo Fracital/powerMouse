@@ -794,7 +794,10 @@ const DIGITS_UNAMBIGUOUS = '23456789';
 const SYMBOLS = '!@#$%^&*()-_=+[]{}|;:,.<>?';
 
 export function generatePassword(opts: PasswordGeneratorOptions = {}): string {
-	const length = Math.max(4, Math.min(128, Math.floor(opts.length ?? 20)));
+	const rawLength = opts.length ?? 20;
+	const length = Number.isFinite(rawLength)
+		? Math.max(4, Math.min(128, Math.floor(rawLength)))
+		: 20;
 	const useUpper = opts.uppercase ?? true;
 	const useLower = opts.lowercase ?? true;
 	const useNumbers = opts.numbers ?? true;
@@ -1758,7 +1761,10 @@ const WORDLIST = [
 export function generatePassphrase(
 	opts: PassphraseGeneratorOptions = {},
 ): string {
-	const count = Math.max(3, Math.min(12, Math.floor(opts.words ?? 5)));
+	const rawWords = opts.words ?? 5;
+	const count = Number.isFinite(rawWords)
+		? Math.max(3, Math.min(12, Math.floor(rawWords)))
+		: 5;
 	const separator = opts.separator ?? '-';
 	const capitalize = opts.capitalize ?? true;
 	const includeNumber = opts.includeNumber ?? true;
