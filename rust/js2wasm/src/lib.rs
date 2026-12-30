@@ -2203,4 +2203,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave332_class_private_getter_setter_computed_regex_tpl_err_wasm() {
+		let mut state: u32 = 0x3320_0332;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("class C132_{i} {{ #x = {a}; get x() {{ return this.#x; }} set x(v) {{ this.#x = v; }} }} let c132_{i} = new C132_{i}(); c132_{i}.x = {b}; c132_{i}.x;"),
+				format!("function o132_{i}() {{ let k = 'p{a}'; let o = {{ [k]: {b} }}; return `${{o[k]}}`.length; }} o132_{i}();"),
+				format!("function r132_{i}(s) {{ return ((v) => /foo{a}|bar/.test(s) ? v + {b} : v)({a}); }} r132_{i}('bar');"),
+				if i % 5 == 0 {
+					format!("class Bad132_{i} {{ get x() {{ return [{a}, /* trunc")
+				} else {
+					format!("function g132_{i}(x = {a}) {{ return ((y) => x + y)({b}); }} g132_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w332_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
