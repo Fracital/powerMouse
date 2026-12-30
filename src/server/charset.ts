@@ -42,7 +42,6 @@ const isUtf16Label = (label: string): boolean => {
 const isUserDefinedLabel = (label: string): boolean =>
 	label.length === 14 && label.toLowerCase() === 'x-user-defined';
 const HEX_CHARS = '0123456789abcdef';
-const NON_ASCII_RE = /[^\0-\x7f]/g;
 
 export const utf8Encoder = new TextEncoder();
 
@@ -198,11 +197,19 @@ export function encodeShell(
 		}
 		return bytes;
 	}
-	if (encoding !== 'utf-8')
-		text = text.replace(NON_ASCII_RE, (unit) => {
-			const code = unit.charCodeAt(0);
-			return `\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
-		});
+	if (encoding !== 'utf-8') {
+		let last = 0;
+		let out = '';
+		const len = text.length;
+		for (let i = 0; i < len; i++) {
+			const code = text.charCodeAt(i);
+			if (code >= 0x80) {
+				out += `${text.slice(last, i)}\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
+				last = i + 1;
+			}
+		}
+		if (last !== 0) text = out + text.slice(last);
+	}
 	return utf8Encoder.encode(text);
 }
 

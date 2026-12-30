@@ -21,7 +21,25 @@ export type AltSvcValue = 'clear' | { port: number; maxAge: number }[];
 const DEFAULT_MAX_AGE_S = 24 * 60 * 60;
 const BROKEN_BASE_MS = 5 * 60 * 1000;
 const BROKEN_MAX_MS = 2 * 24 * 60 * 60 * 1000;
-const UNESCAPE_RE = /\\(.)/g;
+
+function unescapeBackslash(s: string): string {
+	let i = s.indexOf('\\');
+	if (i === -1) return s;
+	let out = '';
+	let last = 0;
+	const len = s.length;
+	while (i !== -1 && i + 1 < len) {
+		const next = s.charCodeAt(i + 1);
+		if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029) {
+			i = s.indexOf('\\', i + 1);
+			continue;
+		}
+		out += s.slice(last, i) + s[i + 1];
+		last = i + 2;
+		i = s.indexOf('\\', last);
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 
 function isDigits1to5(s: string): boolean {
 	const len = s.length;
@@ -66,7 +84,7 @@ function unquote(value: string): string {
 	value = value.trim();
 	if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
 		const inner = value.slice(1, -1);
-		return inner.includes('\\') ? inner.replace(UNESCAPE_RE, '$1') : inner;
+		return unescapeBackslash(inner);
 	}
 	return value;
 }
