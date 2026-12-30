@@ -255,13 +255,18 @@ function parseDeclarations(cssText: string): Record<string, string> {
 	return out;
 }
 
+const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
+const CSS_IMPORTANT_END_RE = /\s*!important\s*$/i;
+
 function parseStyleSheetRules(
 	styleSheetId: string,
 	cssText: string,
 	origin: VirtualCSSRuleAdapter['origin'] = 'regular',
 ): VirtualCSSRuleAdapter[] {
 	const rules: VirtualCSSRuleAdapter[] = [];
-	const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+	const stripped = cssText.includes('/*')
+		? cssText.replace(CSS_COMMENT_RE, '')
+		: cssText;
 	const blockRe = /([^{}]+)\{([^{}]*)\}/g;
 	let match: RegExpExecArray | null;
 	while ((match = blockRe.exec(stripped)) !== null) {
@@ -335,9 +340,10 @@ function toCDPStyle(
 	const cssProperties: CDPCSSProperty[] = [];
 	const parts: string[] = [];
 	for (const [name, rawVal] of Object.entries(styleMap)) {
-		const important = /\s*!important\s*$/i.test(rawVal);
+		const hasBang = rawVal.includes('!');
+		const important = hasBang && CSS_IMPORTANT_END_RE.test(rawVal);
 		const value = important
-			? rawVal.replace(/\s*!important\s*$/i, '').trim()
+			? rawVal.replace(CSS_IMPORTANT_END_RE, '').trim()
 			: rawVal.trim();
 		const text = `${name}: ${value}${important ? ' !important' : ''};`;
 		cssProperties.push({

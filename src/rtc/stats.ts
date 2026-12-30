@@ -164,13 +164,17 @@ interface Stun {
 	nominates: boolean;
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
 function readStun(bytes: Uint8Array): Stun | null {
 	if (bytes.length < 20 || bytes[0] > 1) return null;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (view.getUint32(4) !== STUN_COOKIE) return null;
 	let transaction = '';
-	for (let at = 8; at < 20; at++)
-		transaction += bytes[at].toString(16).padStart(2, '0');
+	for (let at = 8; at < 20; at++) {
+		const b = bytes[at]!;
+		transaction += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
+	}
 	const stun: Stun = {
 		type: view.getUint16(0),
 		transaction,

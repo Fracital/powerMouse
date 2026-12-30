@@ -266,10 +266,13 @@ function defaultCliIO(): CliIO {
 	};
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
 function toHex(bytes: Uint8Array): string {
 	let out = '';
 	for (let i = 0; i < bytes.length; i++) {
-		out += bytes[i].toString(16).padStart(2, '0');
+		const b = bytes[i];
+		out += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
 	}
 	return out;
 }

@@ -251,12 +251,24 @@ export function validKey(key: unknown): key is string {
 	return typeof key === 'string' && VALID_KEY_RE.test(key);
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
+function hex32(w: number): string {
+	return (
+		HEX_CHARS[(w >>> 28) & 15] +
+		HEX_CHARS[(w >>> 24) & 15] +
+		HEX_CHARS[(w >>> 20) & 15] +
+		HEX_CHARS[(w >>> 16) & 15] +
+		HEX_CHARS[(w >>> 12) & 15] +
+		HEX_CHARS[(w >>> 8) & 15] +
+		HEX_CHARS[(w >>> 4) & 15] +
+		HEX_CHARS[w & 15]
+	);
+}
+
 /** a new key, from the platform's random source */
 export function generateKey(): string {
 	const words = new Uint32Array(2);
 	crypto.getRandomValues(words);
-	return (
-		words[0].toString(16).padStart(8, '0') +
-		words[1].toString(16).padStart(8, '0')
-	);
+	return hex32(words[0]) + hex32(words[1]);
 }
