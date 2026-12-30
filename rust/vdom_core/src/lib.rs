@@ -1973,6 +1973,39 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave334_dom_mutations_attr_escape_foreign_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3340_0334;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<template shadowrootmode=\"open\"><slot name=\"s\"></slot></template>",
+			"<div data-mut=\"a&quot;b&lt;c&gt;d&#39;e&amp;f\" class=\"x y z\" style=\"color:red\"><span>1</span><span>2</span></div>",
+			"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\"/><foreignObject><div>hi</div></foreignObject></svg>",
+			"<math><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation-xml encoding=\"application/xhtml+xml\"><p>ok</p></annotation-xml></math>",
+			"<script><!--<script>--></script><style>/*</style>*/b{content:'<'}</style>",
+			"<textarea><b>not a tag</b></textarea><noembed><span>raw</span></noembed><iframe srcdoc=\"<p>x</p>\"></iframe>",
+			"<form action=\"javascript:void(0)\"><input type=\"hidden\" name=\"a\" value=\"1\"><button disabled>go</button></form>",
+			"<div data-trunc=\"open value",
+			"</svg",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
