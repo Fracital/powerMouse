@@ -154,7 +154,7 @@ function extractHostname(rawUrl: string): string {
 function registrableDomain(hostname: string): string {
 	if (!hostname) return '';
 	const d1 = hostname.lastIndexOf('.');
-	if (d1 === -1) return hostname;
+	if (d1 <= 0) return hostname;
 	const d2 = hostname.lastIndexOf('.', d1 - 1);
 	if (d2 === -1) return hostname;
 	const lastTwo = hostname.slice(d2 + 1);
