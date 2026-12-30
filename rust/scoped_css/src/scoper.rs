@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use crate::media::{MediaEnv, evaluate_media_query};
 use crate::parser::{CssDeclaration, CssRule, parse_stylesheet_clean};
 use crate::rewrite::{
-    UrlPatch, classify_root_selectors, extract_font_size_from_shorthand, extract_import_url,
+    UrlPatch, build_paren_close_map, classify_root_selectors, extract_font_size_from_shorthand,
+    extract_import_url,
     namespace_custom_properties_in_container_prelude,
     namespace_custom_properties_in_keyframes_block, namespace_custom_properties_in_value,
     namespace_custom_property_name, remap_root_selector, remap_scope_prelude,
@@ -296,6 +297,7 @@ fn resolve_color_scheme_dual_depth(
     let mut out = String::new();
     let mut last_copy = 0;
     let mut i = 0;
+    let mut paren_close_map: Option<(usize, Vec<u32>)> = None;
 
     while i < len {
         let c = bytes[i];
@@ -319,6 +321,14 @@ fn resolve_color_scheme_dual_depth(
             && (i == 0 || !is_ident_char(bytes[i - 1]))
             && match_ascii_lower_at(bytes, i, b"var(")
         {
+            let open_idx = i + 3;
+            if let Some((base, ref map)) = paren_close_map {
+                let cidx = map[open_idx - base];
+                if cidx == u32::MAX {
+                    i += 4;
+                    continue;
+                }
+            }
             let mut depth = 1usize;
             let mut comma = None;
             let mut saw_close = false;
@@ -378,6 +388,11 @@ fn resolve_color_scheme_dual_depth(
             if !saw_close {
                 break;
             }
+            if paren_close_map.is_none() {
+                paren_close_map = Some((open_idx, build_paren_close_map(bytes, open_idx)));
+            }
+            i += 4;
+            continue;
         }
         i += 1;
     }

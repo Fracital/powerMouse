@@ -304,6 +304,39 @@ fn write_image_set_body(
 
 /// Write `value` into `out`, rewriting `url(...)` and `image-set(...)` / `-webkit-image-set(...)`,
 /// blocking unsafe URLs, escaping `</style`, and optionally recording URL patches with exact byte offsets.
+/// Build a table mapping each `(` index in `bytes[base..]` to its matching `)`
+/// index (`u32::MAX` if unclosed). Called lazily only after an unclosed paren
+/// scan encounters a trailing `)`.
+pub(crate) fn build_paren_close_map(bytes: &[u8], base: usize) -> Vec<u32> {
+    let len = bytes.len();
+    let mut map = vec![u32::MAX; len - base];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut k = base;
+    let mut kq: u8 = 0;
+    while k < len {
+        let kc = bytes[k];
+        if kq != 0 {
+            if kc == b'\\' && k + 1 < len {
+                k += 2;
+                continue;
+            }
+            if kc == kq {
+                kq = 0;
+            }
+        } else if kc == b'"' || kc == b'\'' {
+            kq = kc;
+        } else if kc == b'(' {
+            stack.push(k);
+        } else if kc == b')' {
+            if let Some(op) = stack.pop() {
+                map[op - base] = k as u32;
+            }
+        }
+        k += 1;
+    }
+    map
+}
+
 pub fn write_value_with_urls(
     out: &mut String,
     target: u8,
@@ -388,33 +421,7 @@ pub fn write_value_with_urls(
                 } else if !saw_close {
                     break;
                 } else {
-                    let base = open_idx;
-                    let mut map = vec![u32::MAX; len - base];
-                    let mut stack: Vec<usize> = Vec::new();
-                    let mut k = base;
-                    let mut kq: u8 = 0;
-                    while k < len {
-                        let kc = bytes[k];
-                        if kq != 0 {
-                            if kc == b'\\' && k + 1 < len {
-                                k += 2;
-                                continue;
-                            }
-                            if kc == kq {
-                                kq = 0;
-                            }
-                        } else if kc == b'"' || kc == b'\'' {
-                            kq = kc;
-                        } else if kc == b'(' {
-                            stack.push(k);
-                        } else if kc == b')' {
-                            if let Some(op) = stack.pop() {
-                                map[op - base] = k as u32;
-                            }
-                        }
-                        k += 1;
-                    }
-                    paren_close_map = Some((base, map));
+                    paren_close_map = Some((open_idx, build_paren_close_map(bytes, open_idx)));
                     None
                 }
             };
