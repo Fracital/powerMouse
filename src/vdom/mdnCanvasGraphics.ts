@@ -1648,6 +1648,15 @@ export class VirtualPath2D {
 	}
 
 	arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+		if (
+			!Number.isFinite(x1) ||
+			!Number.isFinite(y1) ||
+			!Number.isFinite(x2) ||
+			!Number.isFinite(y2) ||
+			!Number.isFinite(radius)
+		) {
+			return;
+		}
 		if (radius < 0) {
 			throw new DOMException(
 				'arcTo radius must be non-negative',
