@@ -3232,6 +3232,10 @@ export class VirtualWebGLRenderingContext {
 		texture: VirtualWebGLTexture | null,
 		level: number,
 	): void {
+		if (!Number.isInteger(level) || level < 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const fb = this._getBoundFramebuffer(target);
 		if (!fb) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
@@ -4763,6 +4767,19 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		mask: number,
 		_filter: number,
 	): void {
+		if (
+			!Number.isFinite(srcX0) ||
+			!Number.isFinite(srcY0) ||
+			!Number.isFinite(srcX1) ||
+			!Number.isFinite(srcY1) ||
+			!Number.isFinite(dstX0) ||
+			!Number.isFinite(dstY0) ||
+			!Number.isFinite(dstX1) ||
+			!Number.isFinite(dstY1)
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		if (!(mask & GL_CONSTANTS.COLOR_BUFFER_BIT)) return;
 		const src = this._getActiveColorSurface(true);
 		const dst = this._getActiveColorSurface(false);
@@ -5035,7 +5052,16 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		type: number,
 		source?: ArrayBufferView | null,
 	): void {
-		if (width < 0 || height < 0 || depth < 0 || level < 0) {
+		if (
+			!Number.isInteger(level) ||
+			!Number.isInteger(width) ||
+			!Number.isInteger(height) ||
+			!Number.isInteger(depth) ||
+			width < 0 ||
+			height < 0 ||
+			depth < 0 ||
+			level < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
