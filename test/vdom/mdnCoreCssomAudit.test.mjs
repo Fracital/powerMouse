@@ -706,4 +706,24 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(st.bubbles, true);
 		assert.equal(st.key, 'k');
 	});
+
+	test('VirtualRange rejects DocumentType nodes with InvalidNodeTypeError', () => {
+		const doc = new VirtualDocument();
+		const doctype = {
+			nodeType: 10,
+			parentNode: doc,
+			childNodes: [],
+			ownerDocument: doc,
+		};
+		const range = new VirtualRange(doc);
+		for (const fn of [
+			() => range.setStart(doctype, 0),
+			() => range.setEnd(doctype, 0),
+			() => range.selectNodeContents(doctype),
+			() => range.comparePoint(doctype, 0),
+			() => range.isPointInRange(doctype, 0),
+		]) {
+			assert.throws(fn, (err) => err.name === 'InvalidNodeTypeError');
+		}
+	});
 });

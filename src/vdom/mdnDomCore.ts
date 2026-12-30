@@ -994,6 +994,12 @@ export class VirtualRange {
 	}
 
 	setStart(node: VirtualNode, offset: number): void {
+		if (node.nodeType === 10) {
+			throw new VirtualDOMException(
+				'The given node is a DocumentType node.',
+				'InvalidNodeTypeError',
+			);
+		}
 		const off = this._checkOffset(node, offset);
 		const sameRoot = getRoot(node) === getRoot(this._endContainer);
 		this._startContainer = node;
@@ -1008,6 +1014,12 @@ export class VirtualRange {
 	}
 
 	setEnd(node: VirtualNode, offset: number): void {
+		if (node.nodeType === 10) {
+			throw new VirtualDOMException(
+				'The given node is a DocumentType node.',
+				'InvalidNodeTypeError',
+			);
+		}
 		const off = this._checkOffset(node, offset);
 		const sameRoot = getRoot(node) === getRoot(this._startContainer);
 		this._endContainer = node;
@@ -1086,6 +1098,12 @@ export class VirtualRange {
 	}
 
 	selectNodeContents(node: VirtualNode): void {
+		if (node.nodeType === 10) {
+			throw new VirtualDOMException(
+				'The given node is a DocumentType node.',
+				'InvalidNodeTypeError',
+			);
+		}
 		this._startContainer = node;
 		this._startOffset = 0;
 		this._endContainer = node;
@@ -1152,6 +1170,12 @@ export class VirtualRange {
 				'WrongDocumentError',
 			);
 		}
+		if (node.nodeType === 10) {
+			throw new VirtualDOMException(
+				'The given node is a DocumentType node.',
+				'InvalidNodeTypeError',
+			);
+		}
 		const off = this._checkOffset(node, offset);
 		if (comparePoints(node, off, this._startContainer, this._startOffset) < 0) {
 			return -1;
@@ -1165,6 +1189,12 @@ export class VirtualRange {
 	isPointInRange(node: VirtualNode, offset: number): boolean {
 		if (getRoot(node) !== getRoot(this._startContainer)) {
 			return false;
+		}
+		if (node.nodeType === 10) {
+			throw new VirtualDOMException(
+				'The given node is a DocumentType node.',
+				'InvalidNodeTypeError',
+			);
 		}
 		const off = this._checkOffset(node, offset);
 		return (
