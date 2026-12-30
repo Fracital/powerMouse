@@ -459,3 +459,13 @@ test('BridgeAnimationEvent, BridgeTransitionEvent, BridgeClipboardEvent, and Bri
 		/constructor\(type: string, init: BridgeClipboardEventInit \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
 	);
 });
+
+test('ViewportHost.mountHostOverlay guards null options', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(resolve('src/vdom/ViewportHost.ts'), 'utf8'),
+	);
+	assert.match(
+		src,
+		/mountHostOverlay\(\s*slotId: string,\s*options: HostOverlayOptions \| null = \{\},\s*\)/,
+	);
+});

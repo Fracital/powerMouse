@@ -10665,9 +10665,10 @@ export class ViewportHost {
 	 */
 	mountHostOverlay(
 		slotId: string,
-		options: HostOverlayOptions = {},
+		options: HostOverlayOptions | null = {},
 	): HostOverlayHandle | null {
 		if (this.disposed || !slotId) return null;
+		const opts = options ?? {};
 		this.unmountHostOverlay(slotId);
 
 		const slotEl = this.hostDoc.createElement('div');
@@ -10677,23 +10678,22 @@ export class ViewportHost {
 		slotEl.style.setProperty('overflow', 'hidden');
 
 		let nestedViewport: ViewportHost | null = null;
-		if (options.createViewport) {
+		if (opts.createViewport) {
 			nestedViewport = new ViewportHost(slotEl as unknown as HostElementLike, {
 				instanceId: `${this.instanceId}:overlay:${slotId}`,
-				baseUrl: options.viewportOptions?.baseUrl ?? this.baseUrl,
+				baseUrl: opts.viewportOptions?.baseUrl ?? this.baseUrl,
 				hostDocument: this.hostDoc,
-				resolveUrl: options.viewportOptions?.resolveUrl ?? this.resolveUrl,
+				resolveUrl: opts.viewportOptions?.resolveUrl ?? this.resolveUrl,
 				loadAssetBlobUrl:
-					options.viewportOptions?.loadAssetBlobUrl ?? this.loadAssetBlobUrl,
+					opts.viewportOptions?.loadAssetBlobUrl ?? this.loadAssetBlobUrl,
 				namespaceCustomProps:
-					options.viewportOptions?.namespaceCustomProps ??
+					opts.viewportOptions?.namespaceCustomProps ??
 					this.namespaceCustomProps,
 				scopeViewportUnits:
-					options.viewportOptions?.scopeViewportUnits ??
-					this.scopeViewportUnits,
+					opts.viewportOptions?.scopeViewportUnits ?? this.scopeViewportUnits,
 				onHostInteract:
-					options.viewportOptions?.onHostInteract ?? this.onHostInteract,
-				...options.viewportOptions,
+					opts.viewportOptions?.onHostInteract ?? this.onHostInteract,
+				...opts.viewportOptions,
 			});
 		}
 
@@ -10713,8 +10713,8 @@ export class ViewportHost {
 		};
 
 		let mountedInline = false;
-		if (options.replaceNodeId !== undefined) {
-			const existing = this.getNode(options.replaceNodeId) as
+		if (opts.replaceNodeId !== undefined) {
+			const existing = this.getNode(opts.replaceNodeId) as
 				HostDOMElementLike | undefined;
 			if (!existing || !existing.parentNode) {
 				nestedViewport?.dispose();
@@ -10722,7 +10722,7 @@ export class ViewportHost {
 			}
 			slotEl.style.setProperty('display', 'block');
 			existing.parentNode.insertBefore(slotEl, existing);
-			this.collapseNode(options.replaceNodeId);
+			this.collapseNode(opts.replaceNodeId);
 			mountedInline = true;
 		}
 
@@ -10741,8 +10741,8 @@ export class ViewportHost {
 			this.hostOverlayLayer.appendChild(slotEl);
 		}
 
-		if (options.rect) {
-			applyRect(options.rect);
+		if (opts.rect) {
+			applyRect(opts.rect);
 		}
 
 		let disposed = false;
