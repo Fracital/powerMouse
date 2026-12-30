@@ -7992,7 +7992,8 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 	}
 
 	setCurrentTime(seconds: number): void {
-		this._currentTime = Number(seconds) || 0;
+		const n = Number(seconds);
+		this._currentTime = Number.isFinite(n) ? n : 0;
 	}
 
 	deselectAll(): void {

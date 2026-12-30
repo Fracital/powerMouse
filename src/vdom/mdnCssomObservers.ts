@@ -295,9 +295,8 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	item(index: number): string {
-		const raw = Number(index);
-		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-		if (idx < 0 || idx >= this._props.size) return '';
+		const idx = Math.trunc(Number(index));
+		if (!Number.isInteger(idx) || idx < 0 || idx >= this._props.size) return '';
 		let i = 0;
 		for (const key of this._props.keys()) {
 			if (i === idx) return key;
