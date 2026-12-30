@@ -154,6 +154,48 @@ const answerCost = (text: string) => encodeCookie(JSON.stringify(text)).length;
 
 const maxRedirects = 20;
 
+function headersToObject(headers: Headers): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [k, v] of headers) out[k] = v;
+	return out;
+}
+
+function parseXhrQuery(
+	rawUrl: string,
+): [string | null, string | null, boolean, string | null] {
+	const q = rawUrl.indexOf('?');
+	if (q === -1) return [null, null, false, null];
+	const hash = rawUrl.indexOf('#', q);
+	const qs = hash === -1 ? rawUrl.slice(q + 1) : rawUrl.slice(q + 1, hash);
+	if (!qs) return [null, null, false, null];
+	if (qs.includes('%') || qs.includes('+')) {
+		const query = new URLSearchParams(qs);
+		return [query.get('a'), query.get('w'), query.has('n'), query.get('r')];
+	}
+	let a: string | null = null;
+	let w: string | null = null;
+	let n = false;
+	let r: string | null = null;
+	let start = 0;
+	while (start <= qs.length) {
+		let amp = qs.indexOf('&', start);
+		if (amp === -1) amp = qs.length;
+		const eq = qs.indexOf('=', start);
+		if (eq === -1 || eq > amp) {
+			if (qs.slice(start, amp) === 'n') n = true;
+		} else {
+			const k = qs.slice(start, eq);
+			if (k === 'a' && a === null) a = qs.slice(eq + 1, amp);
+			else if (k === 'w' && w === null) w = qs.slice(eq + 1, amp);
+			else if (k === 'r' && r === null) r = qs.slice(eq + 1, amp);
+			else if (k === 'n') n = true;
+		}
+		if (amp === qs.length) break;
+		start = amp + 1;
+	}
+	return [a, w, n, r];
+}
+
 async function process(
 	router: Router,
 	data: ProcessData,
@@ -211,7 +253,7 @@ async function process(
 							nextHeaders.delete('content-encoding');
 							nextHeaders.delete('content-language');
 							nextHeaders.delete('content-location');
-							init.headers = Object.fromEntries(nextHeaders.entries());
+							init.headers = headersToObject(nextHeaders);
 						}
 					}
 					url = new URL(loc, url).toString();
@@ -224,7 +266,7 @@ async function process(
 				init: {
 					status: response.status,
 					statusText: response.statusText,
-					headers: Object.fromEntries(response.headers.entries()),
+					headers: headersToObject(response.headers),
 				},
 				url: url.toString(),
 			};
@@ -289,33 +331,20 @@ export function registerXhr(
 	});
 
 	router.routes.set(XHR_ROUTE, async (request, _url, context) => {
-		const rawUrl = request.url;
-		const q = rawUrl.indexOf('?');
-		const hash = q === -1 ? -1 : rawUrl.indexOf('#', q);
-		const query =
-			q === -1
-				? null
-				: new URLSearchParams(
-						hash === -1 ? rawUrl.slice(q + 1) : rawUrl.slice(q + 1, hash),
-					);
+		const [asked, waitRaw, hasN, inURL] = parseXhrQuery(request.url);
 		// a page asks for the answer to a request it sent (answers)
-		const asked = query?.get('a') ?? null;
 		if (asked !== null) {
 			learn(true);
-			return askedAnswer(
-				asked,
-				Math.min(Number(query!.get('w')) || 0, KEEP_MS),
-			);
+			return askedAnswer(asked, Math.min(Number(waitRaw) || 0, KEEP_MS));
 		}
 		// a page's ask went past this worker, to the network
-		if (query?.has('n')) {
+		if (hasN) {
 			learn(false);
 			return new Response(null, NO_CONTENT_INIT);
 		}
 		// the request rides in the beacon's URL, which takes none of the
 		// page's beacon quota, unless it is too long for one; sealed with the
 		// codec, as a route is (a seal it cannot open is no request)
-		const inURL = query?.get('r') ?? null;
 		let parsedBody: { id: string; data: ProcessData };
 		try {
 			parsedBody =
