@@ -255,6 +255,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		const end = () => {
 			if (ended) return;
 			ended = true;
+			clearTimeout(timer);
 			revoke(live);
 		};
 		try {
@@ -263,7 +264,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		} catch (error) {
 			// no element (a constructed sheet): the timer alone
 		}
-		setTimeout(end, 30_000);
+		const timer = setTimeout(end, 30_000);
 	};
 	const copies = new LazyWeakMap<object, Map<string, Copy>>();
 	let cachedFull = '';
