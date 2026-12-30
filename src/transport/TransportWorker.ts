@@ -180,6 +180,10 @@ export default class TransportWorker {
 	}
 	/** the carrier host's port (carrierClient.ts); before init() for the first transport to ride it */
 	carrierHost(port: MessagePort) {
+		if (this.#terminated) {
+			port.close();
+			return;
+		}
 		this.#rpc.call('carrierHost', port, [port]).catch(() => {});
 	}
 	/** a new port the worker serves, for a RemoteTransport on this side */

@@ -234,6 +234,11 @@ export function jarChanged(domain: string, except?: MessagePort) {
 			port.postMessage(msg);
 		} catch {
 			ports.splice(i, 1);
+			try {
+				port.close();
+			} catch {
+				// port already closed
+			}
 		}
 	}
 }
