@@ -1839,11 +1839,21 @@ function safeClone<T>(
 	}
 	for (const key of keys) {
 		try {
-			out[key] = safeClone(
+			const cloned = safeClone(
 				(value as Record<string, unknown>)[key],
 				seen,
 				false,
 			);
+			if (key === '__proto__') {
+				Object.defineProperty(out, key, {
+					value: cloned,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			} else {
+				out[key] = cloned;
+			}
 		} catch {
 			// Skip properties whose getter throws or cannot be cloned.
 		}
@@ -4144,7 +4154,7 @@ function normalizeFetchHeaders(
 			}
 		}
 	}
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	for (const [, [k, v]] of byLower) {
 		out[k] = v;
 	}
@@ -4161,7 +4171,7 @@ function mergeFetchHeadersCaseInsensitive(
 			byLower.set(k.toLowerCase(), [k, v]);
 		}
 	}
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	for (const [, [k, v]] of byLower) {
 		out[k] = v;
 	}
@@ -8913,7 +8923,7 @@ export function installWorkerDomGlobals(
 				ownedTimers.add(this.timeoutId);
 			}
 
-			const headers: Record<string, string> = {};
+			const headers: Record<string, string> = Object.create(null);
 			for (const [k, v] of this.requestHeaders) {
 				headers[k] = v;
 			}

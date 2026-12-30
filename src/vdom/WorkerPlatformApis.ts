@@ -1730,7 +1730,16 @@ export function installWorkerPlatformApis(
 							nativeTransfers,
 							seen,
 						);
-						copy[k] = next;
+						if (k === '__proto__') {
+							Object.defineProperty(copy, k, {
+								value: next,
+								writable: true,
+								enumerable: true,
+								configurable: true,
+							});
+						} else {
+							copy[k] = next;
+						}
 						if (next !== v) changed = true;
 					}
 					if (!changed) {
@@ -1792,7 +1801,16 @@ export function installWorkerPlatformApis(
 							nativeToVirtualPorts,
 							seen,
 						);
-						copy[k] = next;
+						if (k === '__proto__') {
+							Object.defineProperty(copy, k, {
+								value: next,
+								writable: true,
+								enumerable: true,
+								configurable: true,
+							});
+						} else {
+							copy[k] = next;
+						}
 						if (next !== v) changed = true;
 					}
 					if (!changed) {
