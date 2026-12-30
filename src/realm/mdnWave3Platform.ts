@@ -2436,9 +2436,10 @@ export class VirtualReportingObserver {
 		}
 		const opts = options ?? {};
 		this._callback = callback;
+		const rawTypes = opts.types;
 		this._types =
-			Array.isArray(opts.types) && opts.types.length > 0
-				? new Set(opts.types.map((t) => String(t)))
+			Array.isArray(rawTypes) && rawTypes.length > 0
+				? new Set(rawTypes.map((t) => String(t)))
 				: null;
 		this._buffered = Boolean(opts.buffered);
 		this._hub = hub;
