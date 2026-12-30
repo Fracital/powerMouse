@@ -4590,9 +4590,21 @@ export class VirtualMediaBlob {
 	}
 
 	slice(start = 0, end = this.size, contentType = ''): VirtualMediaBlob {
-		const s =
-			start < 0 ? Math.max(this.size + start, 0) : Math.min(start, this.size);
-		const e = end < 0 ? Math.max(this.size + end, 0) : Math.min(end, this.size);
+		const size = this.size;
+		const rawStart = Number(start);
+		const s0 = Number.isNaN(rawStart)
+			? 0
+			: Number.isFinite(rawStart)
+				? Math.trunc(rawStart)
+				: rawStart;
+		const rawEnd = Number(end);
+		const e0 = Number.isNaN(rawEnd)
+			? 0
+			: Number.isFinite(rawEnd)
+				? Math.trunc(rawEnd)
+				: rawEnd;
+		const s = s0 < 0 ? Math.max(size + s0, 0) : Math.min(s0, size);
+		const e = e0 < 0 ? Math.max(size + e0, 0) : Math.min(e0, size);
 		const sliced = this.#bytes.slice(s, Math.max(s, e));
 		return new VirtualMediaBlob([sliced], contentType);
 	}
