@@ -88,9 +88,14 @@ export function modifyJS(
  * they compile lazily, and a function's body is compiled otherwise than a
  * script).
  */
+const SHEBANG_RE = /^#![^\n\r\u2028\u2029]*/;
+
 function refusedHere(script: string, type: ScriptType): boolean {
 	if (escapesEval(script)) return false;
-	const body = script.replace(/^#![^\n\r\u2028\u2029]*/, '');
+	const body =
+		script.charCodeAt(0) === 35 && script.charCodeAt(1) === 33
+			? script.replace(SHEBANG_RE, '')
+			: script;
 	const module = isModuleType(type);
 	if (module && /\b(?:import|export)\b/.test(body)) return false;
 	try {

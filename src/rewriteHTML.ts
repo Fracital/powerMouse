@@ -28,7 +28,8 @@ import type { modifyXML } from './xmlShell';
  * parse keep their own completion value as written.
  */
 function javascriptExpression(rewritten: string): string | null {
-	const expression = rewritten.trim().replace(/;$/, '');
+	const trimmed = rewritten.trim();
+	const expression = trimmed.endsWith(';') ? trimmed.slice(0, -1) : trimmed;
 	return rewriter('singleExpression')(`(${expression})`) ? expression : null;
 }
 
