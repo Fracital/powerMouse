@@ -303,7 +303,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 		prototype.go = proxyModule.wrapFunction(
 			prototype.go,
 			(target, that, args) => {
-				// go() and go(0) reload the document
+				// go(), go(0), and non-finite deltas (WebIDL long -> 0) reload the document
 				const delta = args.length ? Number(args[0]) : 0;
 				if (delta === 0 || !Number.isFinite(delta)) {
 					// match Location.reload(): an inline document (javascript: URL)
