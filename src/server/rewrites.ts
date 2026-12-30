@@ -5547,7 +5547,7 @@ function genericForward(
 				ms: Date.now() - started,
 				cached,
 				...(revalidated ? { revalidated: true } : {}),
-				bytes: Number.isFinite(length) ? length : null,
+				bytes: Number.isFinite(length) && length >= 0 ? length : null,
 				client: context?.clientId,
 				...(rule ? { rule: rule.index } : {}),
 			};
@@ -6431,9 +6431,11 @@ function genericForward(
 		// long task of the page's thread holds up: past it before the answer's
 		// headers, the request is given up and the page told (by the request's
 		// abort id, which no site sees)
-		const timeout = abortId?.startsWith('xhr-')
-			? Number(serverRequest.headers.get(TIMEOUT_HEADER)) || 0
+		const rawTimeout = abortId?.startsWith('xhr-')
+			? Number(serverRequest.headers.get(TIMEOUT_HEADER))
 			: 0;
+		const timeout =
+			Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 0;
 		let timedOut = false;
 		const timer =
 			timeout > 0
