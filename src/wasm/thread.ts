@@ -212,7 +212,10 @@ export async function adoptModules(
 /** modules on their way to this thread (`adopted` once they are adopted): heldModules() waits for them too */
 export function modulesComing(adopted: Promise<void>): void {
 	pending.add(adopted);
-	adopted.finally(() => pending.delete(adopted));
+	adopted.then(
+		() => pending.delete(adopted),
+		() => pending.delete(adopted),
+	);
 }
 
 /** whether this thread holds the module `name` at all (a member: the core), compiled or as bytes it can compile synchronously */
