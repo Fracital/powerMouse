@@ -3420,6 +3420,8 @@ export class ShadowFrame {
 						action?: { type?: string; arg?: string };
 					};
 					if (
+						f &&
+						typeof f === 'object' &&
 						f.action?.type === 'style' &&
 						f.action.arg &&
 						Array.isArray(f.selector) &&
@@ -3652,6 +3654,8 @@ export class ShadowFrame {
 									action?: { type?: string; arg?: string };
 								};
 								if (
+									f &&
+									typeof f === 'object' &&
 									f.action?.type === 'style' &&
 									f.action.arg &&
 									Array.isArray(f.selector) &&

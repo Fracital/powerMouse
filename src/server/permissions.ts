@@ -639,6 +639,8 @@ export function registerPermissionRoute(
 			const text = await request.text();
 			if (text.length > 4096) return refused();
 			body = JSON.parse(text);
+			if (!body || typeof body !== 'object' || Array.isArray(body))
+				return refused();
 			site = String(body.site);
 			const url = new URL(site);
 			if (
