@@ -25,9 +25,19 @@ test('VirtualSVGTransformList and VirtualSVGPointList validate NaN and non-integ
 	tList.appendItem(t1);
 	for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0.5, -1, 5]) {
 		assert.throws(
+			() => tList.getItem(bad),
+			(err) => err?.name === 'IndexSizeError',
+			`expected IndexSizeError for transform.getItem(${bad})`,
+		);
+		assert.throws(
 			() => tList.replaceItem(t2, bad),
 			(err) => err?.name === 'IndexSizeError',
 			`expected IndexSizeError for transform.replaceItem(${bad})`,
+		);
+		assert.throws(
+			() => tList.removeItem(bad),
+			(err) => err?.name === 'IndexSizeError',
+			`expected IndexSizeError for transform.removeItem(${bad})`,
 		);
 	}
 	assert.equal(tList.insertItemBefore(t2, Number.NaN), t2);
@@ -39,9 +49,19 @@ test('VirtualSVGTransformList and VirtualSVGPointList validate NaN and non-integ
 	pList.appendItem(p1);
 	for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0.5, -1, 5]) {
 		assert.throws(
+			() => pList.getItem(bad),
+			(err) => err?.name === 'IndexSizeError',
+			`expected IndexSizeError for point.getItem(${bad})`,
+		);
+		assert.throws(
 			() => pList.replaceItem(p2, bad),
 			(err) => err?.name === 'IndexSizeError',
 			`expected IndexSizeError for point.replaceItem(${bad})`,
+		);
+		assert.throws(
+			() => pList.removeItem(bad),
+			(err) => err?.name === 'IndexSizeError',
+			`expected IndexSizeError for point.removeItem(${bad})`,
 		);
 	}
 	assert.equal(pList.insertItemBefore(p2, Number.NaN), p2);
