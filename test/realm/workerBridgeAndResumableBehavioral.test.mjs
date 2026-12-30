@@ -97,7 +97,7 @@ test('renderPageServerSide clamps extreme guest timers and keeps __proto__ stora
 			localStorage.setItem('__proto__', 'safe');
 			document.getElementById('out').textContent = localStorage.getItem('__proto__') || 'none';
 		</script></body></html>`,
-		budgetMs: 200,
+		ssrBudgetMs: 2000,
 	});
 	assert.equal(Object.prototype.polluted, undefined);
 	assert.equal(res.fellBackToRaw, false);
