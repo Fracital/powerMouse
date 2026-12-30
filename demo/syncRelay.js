@@ -169,7 +169,11 @@ class WispConnection {
 		this.rejectReady(error);
 		for (const stream of this.streams.values()) {
 			stream.wispClosed = true;
-			stream.destroy(error);
+			try {
+				stream.destroy(error);
+			} catch {
+				// stream already destroyed
+			}
 		}
 		this.streams.clear();
 		try {
@@ -232,14 +236,19 @@ function wispClient(wispUrl) {
 				if (connection === old) connection = null;
 			});
 		const current = connection;
-		await Promise.race([
-			current.ready,
-			new Promise((resolve, reject) =>
-				signal.addEventListener('abort', () => reject(signal.reason), {
-					once: true,
+		if (signal.aborted) throw signal.reason;
+		let onAbort;
+		try {
+			await Promise.race([
+				current.ready,
+				new Promise((_, reject) => {
+					onAbort = () => reject(signal.reason);
+					signal.addEventListener('abort', onAbort, { once: true });
 				}),
-			),
-		]);
+			]);
+		} finally {
+			if (onAbort) signal.removeEventListener('abort', onAbort);
+		}
 		if (current.dead) throw new Error('the Wisp relay closed');
 		return current.open(host, port);
 	};
