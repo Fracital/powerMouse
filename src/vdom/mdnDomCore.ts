@@ -1760,33 +1760,73 @@ const XML_ENTITIES: Record<string, string> = {
 };
 
 function decodeXmlEntities(text: string): string {
-	if (!text.includes('&')) return text;
-	return text.replace(
-		/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g,
-		(
-			full,
-			hex: string | undefined,
-			dec: string | undefined,
-			named: string | undefined,
-		) => {
-			if (hex) {
-				const cp = Number.parseInt(hex, 16);
-				return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
-					? String.fromCodePoint(cp)
-					: full;
+	let amp = text.indexOf('&');
+	if (amp === -1) return text;
+	let out = '';
+	let pos = 0;
+	while (amp !== -1) {
+		const semi = text.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const inner = text.slice(amp + 1, semi);
+		let rep: string | null = null;
+		if (inner.length >= 2) {
+			const c0 = inner.charCodeAt(0);
+			if (c0 === 35) {
+				const c1 = inner.charCodeAt(1);
+				if (c1 === 120 && inner.length >= 3) {
+					let valid = true;
+					let cp = 0;
+					for (let j = 2; j < inner.length; j++) {
+						const d = inner.charCodeAt(j);
+						const v =
+							d >= 48 && d <= 57
+								? d - 48
+								: d >= 97 && d <= 102
+									? d - 87
+									: d >= 65 && d <= 70
+										? d - 55
+										: -1;
+						if (v < 0) {
+							valid = false;
+							break;
+						}
+						cp = cp * 16 + v;
+						if (cp > 0x10ffff) {
+							valid = false;
+							break;
+						}
+					}
+					if (valid && cp > 0) rep = String.fromCodePoint(cp);
+				} else if (c1 >= 48 && c1 <= 57) {
+					let valid = true;
+					let cp = c1 - 48;
+					for (let j = 2; j < inner.length; j++) {
+						const d = inner.charCodeAt(j);
+						if (d < 48 || d > 57) {
+							valid = false;
+							break;
+						}
+						cp = cp * 10 + (d - 48);
+						if (cp > 0x10ffff) {
+							valid = false;
+							break;
+						}
+					}
+					if (valid && cp > 0) rep = String.fromCodePoint(cp);
+				}
+			} else if (Object.prototype.hasOwnProperty.call(XML_ENTITIES, inner)) {
+				rep = XML_ENTITIES[inner];
 			}
-			if (dec) {
-				const cp = Number.parseInt(dec, 10);
-				return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
-					? String.fromCodePoint(cp)
-					: full;
-			}
-			if (named && Object.prototype.hasOwnProperty.call(XML_ENTITIES, named)) {
-				return XML_ENTITIES[named];
-			}
-			return full;
-		},
-	);
+		}
+		if (rep !== null) {
+			out += text.slice(pos, amp) + rep;
+			pos = semi + 1;
+			amp = text.indexOf('&', pos);
+		} else {
+			amp = text.indexOf('&', amp + 1);
+		}
+	}
+	return pos === 0 ? text : out + text.slice(pos);
 }
 
 function escapeXmlText(text: string): string {
