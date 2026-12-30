@@ -1191,4 +1191,48 @@ mod tests {
 		let err = r.read_value().unwrap_err();
 		assert!(err.contains("nesting depth"), "unexpected err: {err}");
 	}
+
+	#[test]
+	fn wire_parsers_survive_adversarial_fuzz_without_panic() {
+		let mut state: u32 = 0xdead_beef;
+		let mut next_u32 = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut buf = Vec::with_capacity(128);
+		for i in 0..5000u32 {
+			let len = (next_u32() % 96) as usize;
+			buf.clear();
+			for _ in 0..len {
+				buf.push(next_u32() as u8);
+			}
+			// Inject valid headers on a subset so inner TLV/LZ4 decoders get hit deeply.
+			if i % 4 == 0 && buf.len() >= WIRE_HEADER_BYTES {
+				buf[0] = WIRE_MAGIC_0;
+				buf[1] = WIRE_MAGIC_1;
+				buf[2] = WIRE_VERSION;
+				buf[3] = if (i & 8) != 0 { WIRE_FLAG_LZ4 } else { 0 };
+				let raw_len = (buf.len() - WIRE_HEADER_BYTES) as u32;
+				buf[8..12].copy_from_slice(&raw_len.to_le_bytes());
+			}
+			let _ = lz4_decompress_block(&buf, 4096);
+			let _ = decode_wire_message(&buf);
+			let _ = ws_parse_frame(&buf);
+			let _ = inflate_zlib(&buf);
+			let _ = parse_dirty_rects(&buf);
+		}
+		// Every prefix truncation of a valid LZ4 wire message must error cleanly.
+		let mut obj = BTreeMap::new();
+		obj.insert("k".to_string(), WireValue::String("hello-".repeat(80)));
+		obj.insert("n".to_string(), WireValue::Int32(-99));
+		let valid = encode_wire_message(WIRE_OP_CUSTOM, &WireValue::Object(obj), 3, true).unwrap();
+		for cut in 0..valid.len() {
+			assert!(decode_wire_message(&valid[..cut]).is_err());
+		}
+		// Oversized PNG dimensions must error instead of panicking or overflowing.
+		assert!(encode_png_rgba(u32::MAX, 2, &[]).is_err());
+		assert!(encode_png_rgba(2, u32::MAX, &[]).is_err());
+	}
 }
