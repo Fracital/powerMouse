@@ -1090,6 +1090,7 @@ function matchImageSetOpen(input: string, i: number): number {
 }
 
 const IMPORTANT_TAIL_RE = /!\s*important$/i;
+const DOUBLE_QUOTE_GLOBAL_RE = /"/g;
 
 function splitClassTokens(raw: string | null): string[] | null {
 	if (!raw) return null;
@@ -1105,7 +1106,9 @@ function resolveCssUrlToken(
 ): string {
 	const resolved = isUnsafeCssUrl(raw) ? 'data:,' : resolver(raw, baseUrl);
 	const safeResolved = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
-	return safeResolved.replace(/"/g, '\\"');
+	return safeResolved.includes('"')
+		? safeResolved.replace(DOUBLE_QUOTE_GLOBAL_RE, '\\"')
+		: safeResolved;
 }
 
 function rewriteImageSetBody(
