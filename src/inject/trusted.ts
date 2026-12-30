@@ -140,7 +140,16 @@ export type TrustedKind = (typeof TRUSTED_KINDS)[number];
 
 const EMPTY: unknown[] = [];
 const ON_ATTR_RE = /^on/i;
-const XLINK_RE = /^xlink:/i;
+const stripXlink = (attribute: string): string =>
+	attribute.length >= 6 &&
+	attribute.charCodeAt(5) === 58 &&
+	(attribute.charCodeAt(0) | 32) === 120 &&
+	(attribute.charCodeAt(1) | 32) === 108 &&
+	(attribute.charCodeAt(2) | 32) === 105 &&
+	(attribute.charCodeAt(3) | 32) === 110 &&
+	(attribute.charCodeAt(4) | 32) === 107
+		? attribute.slice(6)
+		: attribute;
 
 /**
  * The Trusted Type the browser requires of attribute (or property)
@@ -174,7 +183,7 @@ export function trustedSink(
 			kind === 1 && ON_ATTR_RE.test(attribute)
 				? 'Element'
 				: `${space.endsWith('svg') ? 'SVG' : 'HTML'}${local === 'iframe' ? 'IFrame' : 'Script'}Element`;
-		return [kind, `${owner} ${attribute.replace(XLINK_RE, '')}`];
+		return [kind, `${owner} ${stripXlink(attribute)}`];
 	} catch (error) {
 		// not an element
 		return null;

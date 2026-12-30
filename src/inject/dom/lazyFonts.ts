@@ -49,9 +49,34 @@ const FONT_WEIGHT_RE = /[{;]\s*font-weight:\s*([^;]*);/;
 const FONT_STRETCH_RE = /[{;]\s*font-stretch:\s*([^;]*);/;
 const UNICODE_RANGE_RE = /[{;]\s*unicode-range:\s*([^;]*);/;
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
 /** a face's descriptors as the set's FontFace and the rule's declarations both serialise them */
-const norm = (value: string) =>
+const normSlow = (value: string) =>
 	value.replace(QUOTES_RE, '').replace(WS_RE, ' ').trim().toLowerCase();
+const norm = (value: string): string => {
+	const len = value.length;
+	let out = '';
+	let inWs = false;
+	let started = false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c > 127) return normSlow(value);
+		if (c === 34 || c === 39) continue;
+		if (isAsciiWs(c)) {
+			if (started) inWs = true;
+			continue;
+		}
+		if (inWs) {
+			out += ' ';
+			inWs = false;
+		}
+		out += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : value[i];
+		started = true;
+	}
+	return out;
+};
 const faceKey = (
 	fam: string,
 	style: string,
