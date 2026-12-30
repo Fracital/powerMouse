@@ -2161,28 +2161,36 @@ export class VirtualAnalyserNode extends VirtualAudioNode {
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
-		if (opts.fftSize !== undefined) {
-			this.fftSize = opts.fftSize;
+		const rawFftSize = opts.fftSize;
+		if (rawFftSize !== undefined) {
+			this.fftSize = rawFftSize;
 		}
-		if (opts.minDecibels !== undefined && opts.maxDecibels !== undefined) {
-			if (opts.minDecibels >= opts.maxDecibels) {
+		const rawMinDb = opts.minDecibels;
+		const rawMaxDb = opts.maxDecibels;
+		if (rawMinDb !== undefined && rawMaxDb !== undefined) {
+			if (
+				!Number.isFinite(rawMinDb) ||
+				!Number.isFinite(rawMaxDb) ||
+				rawMinDb >= rawMaxDb
+			) {
 				throw new VirtualAudioRtcDOMException(
-					'minDecibels must be less than maxDecibels',
+					'minDecibels must be finite and less than maxDecibels',
 					'IndexSizeError',
 				);
 			}
-			this.#minDecibels = opts.minDecibels;
-			this.#maxDecibels = opts.maxDecibels;
+			this.#minDecibels = rawMinDb;
+			this.#maxDecibels = rawMaxDb;
 		} else {
-			if (opts.minDecibels !== undefined) {
-				this.minDecibels = opts.minDecibels;
+			if (rawMinDb !== undefined) {
+				this.minDecibels = rawMinDb;
 			}
-			if (opts.maxDecibels !== undefined) {
-				this.maxDecibels = opts.maxDecibels;
+			if (rawMaxDb !== undefined) {
+				this.maxDecibels = rawMaxDb;
 			}
 		}
-		if (opts.smoothingTimeConstant !== undefined) {
-			this.smoothingTimeConstant = opts.smoothingTimeConstant;
+		const rawSmoothing = opts.smoothingTimeConstant;
+		if (rawSmoothing !== undefined) {
+			this.smoothingTimeConstant = rawSmoothing;
 		}
 	}
 
