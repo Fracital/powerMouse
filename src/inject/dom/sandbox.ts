@@ -221,10 +221,35 @@ export function serializeScripted(
 	for (let i = 0; i < noscripts.length; i++) {
 		Reflect.apply(nativeTextContentSet, noscripts[i], [texts[i]]);
 	}
-	return html.replace(
-		new RegExp(`${token.replace(/\$/g, '\\$')}:(\\d+);`, 'g'),
-		(match, index) => texts[Number(index)],
-	);
+	const prefix = `${token}:`;
+	let pos = html.indexOf(prefix);
+	if (pos === -1) return html;
+	const plen = prefix.length;
+	let out = '';
+	let last = 0;
+	while (pos !== -1) {
+		let end = pos + plen;
+		let num = 0;
+		let digits = 0;
+		while (end < html.length) {
+			const c = html.charCodeAt(end);
+			if (c >= 48 && c <= 57) {
+				num = num * 10 + (c - 48);
+				digits++;
+				end++;
+			} else {
+				break;
+			}
+		}
+		if (digits > 0 && end < html.length && html.charCodeAt(end) === 59) {
+			out += html.slice(last, pos) + String(texts[num]);
+			last = end + 1;
+			pos = html.indexOf(prefix, last);
+		} else {
+			pos = html.indexOf(prefix, pos + plen);
+		}
+	}
+	return last === 0 ? html : out + html.slice(last);
 }
 
 /**
