@@ -399,13 +399,110 @@ function tokenize(src: string): Token[] {
 						out += src.slice(segStart, i);
 					}
 					const esc = src.charCodeAt(i + 1);
-					if (esc === 110) out += '\n';
-					else if (esc === 114) out += '\r';
-					else if (esc === 116) out += '\t';
-					else if (esc === 48) out += '\0';
-					else out += src[i + 1];
-					i += 2;
-					col += 2;
+					if (esc === 110) {
+						out += '\n';
+						i += 2;
+						col += 2;
+					} else if (esc === 114) {
+						out += '\r';
+						i += 2;
+						col += 2;
+					} else if (esc === 116) {
+						out += '\t';
+						i += 2;
+						col += 2;
+					} else if (esc === 98) {
+						out += '\b';
+						i += 2;
+						col += 2;
+					} else if (esc === 102) {
+						out += '\f';
+						i += 2;
+						col += 2;
+					} else if (esc === 118) {
+						out += '\v';
+						i += 2;
+						col += 2;
+					} else if (esc === 48) {
+						// `\0` followed by a decimal digit is a legacy octal escape; bail to native.
+						if (
+							i + 2 < n &&
+							src.charCodeAt(i + 2) >= 48 &&
+							src.charCodeAt(i + 2) <= 57
+						) {
+							throw new SyntaxError('Legacy octal escape uses native backend');
+						}
+						out += '\0';
+						i += 2;
+						col += 2;
+					} else if (esc === 120) {
+						// Hex escape \xHH
+						if (i + 3 >= n) {
+							throw new SyntaxError(`Invalid hex escape at ${line}:${col}`);
+						}
+						const hex = src.slice(i + 2, i + 4);
+						if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
+							throw new SyntaxError(`Invalid hex escape at ${line}:${col}`);
+						}
+						out += String.fromCharCode(parseInt(hex, 16));
+						i += 4;
+						col += 4;
+					} else if (esc === 117) {
+						// Unicode escape \uHHHH or \u{H...}
+						if (i + 2 < n && src.charCodeAt(i + 2) === 123) {
+							const close = src.indexOf('}', i + 3);
+							if (close === -1) {
+								throw new SyntaxError(
+									`Unterminated unicode escape at ${line}:${col}`,
+								);
+							}
+							const hex = src.slice(i + 3, close);
+							if (!/^[0-9a-fA-F]+$/.test(hex)) {
+								throw new SyntaxError(
+									`Invalid unicode escape at ${line}:${col}`,
+								);
+							}
+							const cp = parseInt(hex, 16);
+							if (cp > 0x10ffff) {
+								throw new SyntaxError(
+									`Unicode code point out of range at ${line}:${col}`,
+								);
+							}
+							out += String.fromCodePoint(cp);
+							col += close + 1 - i;
+							i = close + 1;
+						} else {
+							if (i + 5 >= n) {
+								throw new SyntaxError(
+									`Invalid unicode escape at ${line}:${col}`,
+								);
+							}
+							const hex = src.slice(i + 2, i + 6);
+							if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+								throw new SyntaxError(
+									`Invalid unicode escape at ${line}:${col}`,
+								);
+							}
+							out += String.fromCharCode(parseInt(hex, 16));
+							i += 6;
+							col += 6;
+						}
+					} else if (esc >= 49 && esc <= 55) {
+						// Legacy octal escape \1..\7
+						throw new SyntaxError('Legacy octal escape uses native backend');
+					} else if (
+						esc === 10 ||
+						esc === 13 ||
+						esc === 0x2028 ||
+						esc === 0x2029
+					) {
+						// Line continuation
+						throw new SyntaxError('Line continuation uses native backend');
+					} else {
+						out += src[i + 1];
+						i += 2;
+						col += 2;
+					}
 					segStart = i;
 				} else {
 					i++;

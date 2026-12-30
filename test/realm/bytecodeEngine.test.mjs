@@ -797,4 +797,30 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		assert.ok(mod !== null);
 		assert.equal(new BytecodeEngine(mod, { jit: false }).execute({}), 358);
 	});
+
+	it('decodes hex/unicode/control string escapes and bails on legacy octal escapes', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave51_esc.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({});
+		};
+
+		assert.equal(run('"\\x41\\x62";'), 'Ab');
+		assert.equal(run('"\\u0041\\u00e9";'), 'A\u00e9');
+		assert.equal(run('"\\u{41}\\u{1F600}";'), 'A\u{1F600}');
+		assert.equal(
+			run(
+				'"\\b\\f\\v".charCodeAt(0) + "," + "\\b\\f\\v".charCodeAt(1) + "," + "\\b\\f\\v".charCodeAt(2);',
+			),
+			'8,12,11',
+		);
+		assert.equal(run('"\\0".charCodeAt(0);'), 0);
+
+		// Legacy octal escapes and line continuations bail cleanly to native eval.
+		assert.equal(compileToBytecode('"\\101";', 'oct_str.js'), null);
+		assert.equal(compileToBytecode('"\\01";', 'nul_digit.js'), null);
+		assert.equal(compileToBytecode('"a\\\nb";', 'line_cont.js'), null);
+		assert.equal(compileToBytecode('"\\xZZ";', 'bad_hex.js'), null);
+		assert.equal(compileToBytecode('"\\u{110000}";', 'bad_cp.js'), null);
+	});
 });
