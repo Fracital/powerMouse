@@ -908,6 +908,9 @@ fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
 }
 
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+	if width == 0 || height == 0 {
+		return Err("png dimensions must be non-zero".to_string());
+	}
 	let row_bytes = (width as usize)
 		.checked_mul(4)
 		.ok_or_else(|| "width overflow".to_string())?;
@@ -1328,5 +1331,29 @@ mod tests {
 		let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, 7, false).expect("encode ok");
 		let msg = decode_wire_message(&frame).expect("decode ok");
 		assert_eq!(msg.payload, payload);
+	}
+
+	#[test]
+	fn wire_decode_rejects_truncated_inputs_and_png_bounds() {
+		assert!(decode_wire_message(&[]).is_err());
+		assert!(decode_wire_message(&[1, 2, 3]).is_err());
+		let mut truncated = encode_wire_message(
+			WIRE_OP_CUSTOM,
+			&WireValue::String("hello world".to_string()),
+			11,
+			false,
+		)
+		.expect("encode ok");
+		truncated.pop();
+		assert!(decode_wire_message(&truncated).is_err());
+
+		// Varuint continuation cut off at EOF.
+		let mut r = Reader::new(&[0x80, 0x80], 0);
+		assert!(r.read_varuint().is_err());
+
+		// PNG encoder rejects zero dimensions and mismatched RGBA buffer lengths.
+		assert!(encode_png_rgba(0, 4, &[]).is_err());
+		assert!(encode_png_rgba(4, 0, &[]).is_err());
+		assert!(encode_png_rgba(2, 2, &[0u8; 4]).is_err());
 	}
 }

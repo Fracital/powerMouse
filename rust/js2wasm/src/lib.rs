@@ -856,4 +856,25 @@ edgeNumbers(0 / 0);
 		assert!(out.functions.iter().any(|f| f.name == "labeledLoop"));
 		assert!(out.functions.iter().any(|f| f.name == "edgeNumbers"));
 	}
+
+	#[test]
+	fn compiles_recursion_ternary_short_circuit_and_bitwise_shifts() {
+		let src = r#"
+function fib(n) {
+	return n <= 1 ? n : fib(n - 1) + fib(n - 2);
+}
+function bitOps(x) {
+	let a = (x << 2) | 1;
+	let b = (a >> 1) ^ 3;
+	let c = (~b) >>> 0;
+	return c && b ? c : (a || 0);
+}
+fib(6);
+bitOps(7);
+"#;
+		let out = compile_js_to_wasm(src, "bits.js").expect("compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(out.functions.iter().any(|f| f.name == "fib"));
+		assert!(out.functions.iter().any(|f| f.name == "bitOps"));
+	}
 }
