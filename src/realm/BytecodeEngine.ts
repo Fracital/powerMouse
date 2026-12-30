@@ -2126,9 +2126,7 @@ function emitJitExpr(expr: Expr, locals: Set<string>): string {
 		}
 		case 'Ident':
 			if (expr.name === 'this') return 'this';
-			return locals.has(expr.name)
-				? expr.name
-				: `__vdom_env__[${JSON.stringify(expr.name)}]`;
+			return locals.has(expr.name) ? expr.name : `__vdom_env__["${expr.name}"]`;
 		case 'Unary':
 			return `(${expr.op} ${emitJitExpr(expr.arg, locals)})`;
 		case 'Binary':
@@ -2148,19 +2146,40 @@ function emitJitExpr(expr: Expr, locals: Set<string>): string {
 				? `${emitJitExpr(expr.obj, locals)}[${emitJitExpr(expr.prop, locals)}]`
 				: `${emitJitExpr(expr.obj, locals)}.${(expr.prop as { value: string }).value}`;
 		case 'Call': {
-			const args = expr.args.map((a) => emitJitExpr(a, locals)).join(', ');
-			return `${expr.isNew ? 'new ' : ''}${emitJitExpr(expr.callee, locals)}(${args})`;
+			const args = expr.args;
+			let argStr = '';
+			if (args.length > 0) {
+				argStr = emitJitExpr(args[0], locals);
+				for (let i = 1; i < args.length; i++) {
+					argStr += ', ' + emitJitExpr(args[i], locals);
+				}
+			}
+			return `${expr.isNew ? 'new ' : ''}${emitJitExpr(expr.callee, locals)}(${argStr})`;
 		}
-		case 'Array':
-			return `[${expr.elements.map((e) => emitJitExpr(e, locals)).join(', ')}]`;
-		case 'Object':
-			return `({${expr.props.map((p) => `${JSON.stringify(p.key)}: ${emitJitExpr(p.value, locals)}`).join(', ')}})`;
+		case 'Array': {
+			const els = expr.elements;
+			if (els.length === 0) return '[]';
+			let elStr = emitJitExpr(els[0], locals);
+			for (let i = 1; i < els.length; i++) {
+				elStr += ', ' + emitJitExpr(els[i], locals);
+			}
+			return `[${elStr}]`;
+		}
+		case 'Object': {
+			const props = expr.props;
+			if (props.length === 0) return '({})';
+			let pStr = `${JSON.stringify(props[0].key)}: ${emitJitExpr(props[0].value, locals)}`;
+			for (let i = 1; i < props.length; i++) {
+				pStr += `, ${JSON.stringify(props[i].key)}: ${emitJitExpr(props[i].value, locals)}`;
+			}
+			return `({${pStr}})`;
+		}
 		case 'Function': {
 			const innerLocals = new Set(locals);
 			if (expr.name) innerLocals.add(expr.name);
 			for (const p of expr.params) innerLocals.add(p);
 			collectDeclaredLocals(expr.body, innerLocals);
-			return `(function ${expr.name ?? ''}(${expr.params.join(', ')}) { ${expr.body.map((s) => emitJitStmt(s, innerLocals)).join(' ')} })`;
+			return `(function ${expr.name ?? ''}(${expr.params.join(', ')}) { ${joinJitStmts(expr.body, innerLocals)} })`;
 		}
 	}
 }
@@ -2200,18 +2219,31 @@ function emitJitStmt(
 			return ';';
 		case 'ExprStmt':
 			return `${emitJitExpr(stmt.expr, locals)};`;
-		case 'VarDecl':
+		case 'VarDecl': {
+			const decls = stmt.decls;
 			if (isTopLevel && stmt.kind === 'var') {
-				return stmt.decls
-					.map(
-						(d) =>
-							`__vdom_env__[${JSON.stringify(d.name)}] = ${d.init ? emitJitExpr(d.init, locals) : 'undefined'};`,
-					)
-					.join(' ');
+				if (decls.length === 0) return '';
+				let out = `__vdom_env__["${decls[0].name}"] = ${decls[0].init ? emitJitExpr(decls[0].init, locals) : 'undefined'};`;
+				for (let i = 1; i < decls.length; i++) {
+					const d = decls[i];
+					out += ` __vdom_env__["${d.name}"] = ${d.init ? emitJitExpr(d.init, locals) : 'undefined'};`;
+				}
+				return out;
 			}
-			return `${stmt.kind} ${stmt.decls.map((d) => (d.init ? `${d.name} = ${emitJitExpr(d.init, locals)}` : d.name)).join(', ')};`;
+			if (decls.length === 0) return `${stmt.kind} ;`;
+			let out = decls[0].init
+				? `${decls[0].name} = ${emitJitExpr(decls[0].init, locals)}`
+				: decls[0].name;
+			for (let i = 1; i < decls.length; i++) {
+				const d = decls[i];
+				out +=
+					', ' +
+					(d.init ? `${d.name} = ${emitJitExpr(d.init, locals)}` : d.name);
+			}
+			return `${stmt.kind} ${out};`;
+		}
 		case 'Block':
-			return `{ ${stmt.body.map((s) => emitJitStmt(s, locals, isTopLevel)).join(' ')} }`;
+			return `{ ${joinJitStmts(stmt.body, locals, isTopLevel)} }`;
 		case 'If':
 			return `if (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.cons, locals, isTopLevel)}${stmt.alt ? ` else ${emitJitStmt(stmt.alt, locals, isTopLevel)}` : ''}`;
 		case 'While':
@@ -2235,12 +2267,12 @@ function emitJitStmt(
 		case 'Continue':
 			return 'continue;';
 		case 'Try': {
-			const b = stmt.block.map((s) => emitJitStmt(s, locals)).join(' ');
+			const b = joinJitStmts(stmt.block, locals);
 			const h = stmt.handlerBody
-				? ` catch ${stmt.handlerParam ? `(${stmt.handlerParam})` : ''} { ${stmt.handlerBody.map((s) => emitJitStmt(s, locals)).join(' ')} }`
+				? ` catch ${stmt.handlerParam ? `(${stmt.handlerParam})` : ''} { ${joinJitStmts(stmt.handlerBody, locals)} }`
 				: '';
 			const f = stmt.finalizer
-				? ` finally { ${stmt.finalizer.map((s) => emitJitStmt(s, locals)).join(' ')} }`
+				? ` finally { ${joinJitStmts(stmt.finalizer, locals)} }`
 				: '';
 			return `try { ${b} }${h}${f}`;
 		}
@@ -2250,7 +2282,7 @@ function emitJitStmt(
 			for (const p of stmt.params) inner.add(p);
 			collectDeclaredLocals(stmt.body, inner);
 			if (isTopLevel) {
-				return `__vdom_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} };`;
+				return `__vdom_env__["${stmt.name}"] = function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} };`;
 			}
 			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} }`;
 		}
