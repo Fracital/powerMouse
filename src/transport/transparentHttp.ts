@@ -582,10 +582,15 @@ function httpVersionFromProto(proto: string): string {
 
 function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
 	let encoding = '';
-	for (const [name, value] of headers) {
-		if (name.toLowerCase() === 'content-encoding') {
+	for (let i = 0; i < headers.length; i++) {
+		const header = headers[i];
+		const name = header[0];
+		if (
+			name.length === 16 &&
+			(name === 'content-encoding' || name.toLowerCase() === 'content-encoding')
+		) {
 			if (encoding) return null; // multiple encodings: leave untouched
-			encoding = value.trim().toLowerCase();
+			encoding = header[1].trim().toLowerCase();
 		}
 	}
 	if (encoding === 'gzip' || encoding === 'x-gzip') return 'gzip';
