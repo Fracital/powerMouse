@@ -1001,7 +1001,11 @@ webStore.fetch = async (directory, url) => {
 		const location = response.headers.get('location');
 		if (!REDIRECTS.includes(response.status) || !location) return response;
 		await response.body?.cancel().catch(() => {});
-		url = new URL(location, url).href;
+		try {
+			url = new URL(location, url).href;
+		} catch (error) {
+			break;
+		}
 	}
 	throw new Error('Invalid Web Store download URL');
 };

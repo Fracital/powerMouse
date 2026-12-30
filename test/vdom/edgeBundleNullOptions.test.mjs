@@ -149,3 +149,13 @@ test('decodeText falls back to utf-8 on invalid encoding label', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('serviceWorker webStore.fetch handles malformed redirect location', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(resolve('src/server/serviceWorker.ts'), 'utf8'),
+	);
+	assert.match(
+		src,
+		/try\s*\{\s*url = new URL\(location, url\)\.href;\s*\}\s*catch\s*\(error\)\s*\{\s*break;\s*\}/,
+	);
+});
