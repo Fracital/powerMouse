@@ -3928,7 +3928,13 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 		this.#configuration = { ...configuration };
 		this.#signalingContext =
 			configuration.signalingContext ?? defaultSignalingContext;
-		this.#peerToken = generateVirtualUuid().replace(/-/g, '');
+		const rawId = generateVirtualUuid();
+		this.#peerToken =
+			rawId.slice(0, 8) +
+			rawId.slice(9, 13) +
+			rawId.slice(14, 18) +
+			rawId.slice(19, 23) +
+			rawId.slice(24);
 		this.#signalingContext.register(this.#peerToken, this);
 	}
 
