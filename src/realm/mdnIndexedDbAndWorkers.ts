@@ -1932,8 +1932,9 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 				'InvalidStateError',
 			);
 		}
-		if (mode !== 'readonly' && mode !== 'readwrite') {
-			throw new TypeError(`Invalid transaction mode: ${String(mode)}`);
+		const modeStr = String(mode);
+		if (modeStr !== 'readonly' && modeStr !== 'readwrite') {
+			throw new TypeError(`Invalid transaction mode: ${modeStr}`);
 		}
 		const names =
 			typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
@@ -1955,7 +1956,7 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 			this,
 			this.#dbData,
 			names,
-			mode,
+			modeStr,
 			options?.durability ?? 'default',
 		);
 	}

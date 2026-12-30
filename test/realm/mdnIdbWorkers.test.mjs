@@ -1206,6 +1206,15 @@ describe('Worker & SharedWorker isolation', () => {
 			(await reqToPromise(qs.getAllRecords(null))).map((r) => r.value),
 			['a', 'b', 'c'],
 		);
+		let modeCoercions = 0;
+		const badMode = {
+			toString() {
+				modeCoercions++;
+				return 'bogus';
+			},
+		};
+		assert.throws(() => db.transaction('s', badMode), TypeError);
+		assert.equal(modeCoercions, 1);
 		db.close();
 	});
 });
