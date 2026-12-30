@@ -40,7 +40,11 @@ export function createUserAgents({
 		if (refreshing) return refreshing;
 		refreshing = (async () => {
 			const abort = new AbortController();
-			const timer = setTimeout(() => abort.abort(), timeout);
+			const safeTimeout =
+				Number.isFinite(timeout) && timeout > 0
+					? Math.min(timeout, 0x7fffffff)
+					: 10_000;
+			const timer = setTimeout(() => abort.abort(), safeTimeout);
 			try {
 				let baseEnd = api.length;
 				while (baseEnd > 0 && api.charCodeAt(baseEnd - 1) === 47) baseEnd--;

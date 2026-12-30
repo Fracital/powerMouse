@@ -342,10 +342,11 @@ export class VaultClient {
 		}
 		if (!this.isUnlocked()) return;
 		const mins = this.#settings.autoLockMinutes;
-		if (mins > 0) {
+		if (Number.isFinite(mins) && mins > 0) {
+			const delay = Math.min(mins * 60_000, 0x7fffffff);
 			const timer = setTimeout(() => {
 				this.lock();
-			}, mins * 60_000);
+			}, delay);
 			const unref = (timer as unknown as { unref?: () => void }).unref;
 			if (typeof unref === 'function') {
 				unref.call(timer);
