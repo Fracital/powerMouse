@@ -926,9 +926,18 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		objects.hook(WindowClient.prototype, 'navigate', isWindowClient, {
 			length: 1,
 			call: async (that, args) => {
+				const raw = String(args[0]);
+				let targetUrl: string;
+				try {
+					targetUrl = new URL(raw, moduleClient.url.toString()).href;
+				} catch {
+					throw new global.TypeError(
+						`Failed to execute 'navigate' on 'WindowClient': Invalid URL '${raw}'.`,
+					);
+				}
 				const result = await rpc.call('navigate', {
 					id: clientStates.get(that)!.id,
-					url: new URL(String(args[0]), moduleClient.url.toString()).href,
+					url: targetUrl,
 				});
 				if (result && 'name' in result) throw objects.error(result);
 				return result ? clientOf(result) : null;
