@@ -4951,7 +4951,8 @@ export class BytecodeEngine {
 		}
 		const opts = options ?? {};
 		this.module = module;
-		this.hotThreshold = Math.max(1, opts.hotThreshold ?? 20);
+		const rawHot = opts.hotThreshold ?? 20;
+		this.hotThreshold = Number.isFinite(rawHot) ? Math.max(1, rawHot) : 20;
 		this.executionMode = opts.executionMode ?? 'tiered';
 		this.maxInstructions = opts.maxInstructions ?? 50_000_000;
 		if (fromCache) this.#cachedDataHits = 1;
