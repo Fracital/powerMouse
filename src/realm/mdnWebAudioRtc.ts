@@ -1376,7 +1376,14 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#refDistance;
 	}
 	set refDistance(v: number) {
-		this.#refDistance = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('refDistance must be finite');
+		}
+		if (n < 0) {
+			throw new RangeError('refDistance must be non-negative');
+		}
+		this.#refDistance = n;
 		this.#emitState();
 	}
 
@@ -1384,7 +1391,14 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#maxDistance;
 	}
 	set maxDistance(v: number) {
-		this.#maxDistance = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('maxDistance must be finite');
+		}
+		if (n <= 0) {
+			throw new RangeError('maxDistance must be positive');
+		}
+		this.#maxDistance = n;
 		this.#emitState();
 	}
 
@@ -1392,7 +1406,14 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#rolloffFactor;
 	}
 	set rolloffFactor(v: number) {
-		this.#rolloffFactor = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('rolloffFactor must be finite');
+		}
+		if (n < 0) {
+			throw new RangeError('rolloffFactor must be non-negative');
+		}
+		this.#rolloffFactor = n;
 		this.#emitState();
 	}
 
@@ -1400,7 +1421,11 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#coneInnerAngle;
 	}
 	set coneInnerAngle(v: number) {
-		this.#coneInnerAngle = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('coneInnerAngle must be finite');
+		}
+		this.#coneInnerAngle = n;
 		this.#emitState();
 	}
 
@@ -1408,7 +1433,11 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#coneOuterAngle;
 	}
 	set coneOuterAngle(v: number) {
-		this.#coneOuterAngle = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('coneOuterAngle must be finite');
+		}
+		this.#coneOuterAngle = n;
 		this.#emitState();
 	}
 
@@ -1416,7 +1445,17 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		return this.#coneOuterGain;
 	}
 	set coneOuterGain(v: number) {
-		this.#coneOuterGain = Number(v);
+		const n = Number(v);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('coneOuterGain must be finite');
+		}
+		if (n < 0 || n > 1) {
+			throw new VirtualAudioRtcDOMException(
+				'coneOuterGain must be in [0, 1]',
+				'InvalidStateError',
+			);
+		}
+		this.#coneOuterGain = n;
 		this.#emitState();
 	}
 
