@@ -1552,4 +1552,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave218_destr_class_async_typed_bigint_try_wasm() {
+		let mut state: u32 = 0x2180_0218;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w18d{i}() {{ let k = 'p'; let {{ [k]: x = {a}, ...r }} = {{ q: {b} }}; return x + (r.q ?? 0); }} w18d{i}();"),
+				format!("class W18B{i} {{ #v = {a}; #m(d) {{ return this.#v + d; }} get v() {{ return this.#m({b}); }} }} class W18D{i} extends W18B{i} {{ static {{ void 0; }} }} new W18D{i}().v;"),
+				format!("async function w18a{i}() {{ let dv = new DataView(new ArrayBuffer(8)); dv.setInt32(0, {a}); let bi = {a}n + {b}n; return (await Promise.resolve(dv.getInt32(0))) + `${{bi}}`.length + (/z{a}/i.test('Z{a}') ? 1 : 0); }} function* w18g{i}() {{ yield* [{a}, {b}]; }} w18a{i}();"),
+				format!("function w18t{i}(n) {{ let s = 0; lbl: try {{ if (n % 2 === 0) break lbl; s += {a}; }} catch (e) {{ s = {b}; }} finally {{ s += 1; }} return s; }} w18t{i}({i});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w218_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
