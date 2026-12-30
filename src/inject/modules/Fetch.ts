@@ -174,7 +174,11 @@ export async function materializeReadableStream(
 			}
 		}
 	} finally {
-		reader.releaseLock();
+		try {
+			reader.releaseLock();
+		} catch {
+			// already released or stream closed
+		}
 	}
 	const out = new Uint8Array(total);
 	let offset = 0;

@@ -1509,6 +1509,12 @@ async function inflateWithDecompressionStream(
 	} catch (err) {
 		await reader.cancel().catch(() => {});
 		throw err;
+	} finally {
+		try {
+			reader.releaseLock();
+		} catch {
+			// already released
+		}
 	}
 	const payload = new Uint8Array(total);
 	let at = 0;
