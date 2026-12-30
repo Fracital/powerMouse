@@ -156,7 +156,7 @@ import { extensionRegistry } from './extensions/registry';
 import { webStore } from './extensions/webstore';
 import { forgetAuthorizations } from './httpAuth';
 import { identityDone, identityState } from './identityStates';
-import { INLINE_MAX, INLINE_TOKEN, putInline } from './inline';
+import { INLINE_MAX, isInlineToken, putInline } from './inline';
 import { openLoadChannel, servedLoadClient } from './loadGrants';
 import {
 	awaitNavigationHintPeek,
@@ -1434,7 +1434,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			!controllers.has(message.directory) ||
 			!source?.startsWith(`${location.origin}${message.directory}`) ||
 			typeof message.token !== 'string' ||
-			!INLINE_TOKEN.test(message.token) ||
+			!isInlineToken(message.token) ||
 			typeof message.markup !== 'string' ||
 			message.markup.length > INLINE_MAX ||
 			typeof message.url !== 'string' ||
@@ -1511,7 +1511,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			!message ||
 			typeof message.directory !== 'string' ||
 			typeof message.token !== 'string' ||
-			!INLINE_TOKEN.test(message.token) ||
+			!isInlineToken(message.token) ||
 			!source?.startsWith(`${location.origin}${message.directory}`)
 		)
 			return;
@@ -3457,7 +3457,7 @@ function srcdocClaim(event: FetchEvent, pathname: string): boolean {
 	if (
 		!ref ||
 		!pathname.startsWith(prefix) ||
-		(token !== '' && !INLINE_TOKEN.test(token))
+		(token !== '' && !isInlineToken(token))
 	)
 		return false;
 	event.respondWith(

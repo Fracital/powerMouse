@@ -24,6 +24,24 @@ export const INLINE_MAX = 4 * 1024 * 1024;
 /** a token: 16 random bytes in base64url */
 export const INLINE_TOKEN = /^[A-Za-z0-9_-]{22}$/;
 
+/** whether `token` is 22 base64url characters */
+export function isInlineToken(token: string): boolean {
+	if (token.length !== 22) return false;
+	for (let i = 0; i < 22; i++) {
+		const c = token.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+}
+
 export interface InlineDocument {
 	/** the controller address (`/stomp/<id>/`) it belongs to */
 	directory: string;
