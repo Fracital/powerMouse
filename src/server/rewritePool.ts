@@ -127,9 +127,21 @@ export class RewritePool {
 	#drop(member: Member, reason: string) {
 		if (!member.alive) return;
 		member.alive = false;
-		member.ac.abort();
-		member.rpc.abort(`rewrite worker ${reason}`);
-		member.port.close();
+		try {
+			member.ac.abort();
+		} catch {
+			// ignore abort listener error
+		}
+		try {
+			member.rpc.abort(`rewrite worker ${reason}`);
+		} catch {
+			// rpc already aborted
+		}
+		try {
+			member.port.close();
+		} catch {
+			// port already closed
+		}
 		if (this.#readyWaiters.size && !this.#hasAnyAlive())
 			this.#settleReadyWaiters(false);
 		if (this.#queue.length && !this.#hasAlive()) this.#drainQueue();

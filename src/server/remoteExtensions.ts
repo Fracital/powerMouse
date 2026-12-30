@@ -236,7 +236,11 @@ export class RemoteExtensions {
 		return this.#any !== false;
 	}
 	bind(port: MessagePort) {
-		this.#portAc?.abort();
+		try {
+			this.#portAc?.abort();
+		} catch {
+			// ignore abort listener error
+		}
 		try {
 			this.#port?.close();
 		} catch {
