@@ -136,16 +136,25 @@ export function profileScriptURL(script: URL, profile: string): URL {
 		if (profile) url.search = `?profile=${encodeURIComponent(profile)}`;
 		return url;
 	}
-	const raw = url.search.slice(1).split('&');
+	const search = url.search;
+	const len = search.length;
 	const parts: string[] = [];
-	for (let i = 0; i < raw.length; i++) {
-		const part = raw[i];
-		if (!part) continue;
-		const eq = part.indexOf('=');
-		const key = eq === -1 ? part : part.slice(0, eq);
-		if (key === 'profile') continue;
-		if (key.includes('%') && new URLSearchParams(part).has('profile')) continue;
-		parts.push(part);
+	let pos = 1;
+	while (pos < len) {
+		const amp = search.indexOf('&', pos);
+		const end = amp === -1 ? len : amp;
+		if (end > pos) {
+			const part = search.slice(pos, end);
+			const eq = part.indexOf('=');
+			const key = eq === -1 ? part : part.slice(0, eq);
+			if (
+				key !== 'profile' &&
+				!(key.includes('%') && new URLSearchParams(part).has('profile'))
+			) {
+				parts.push(part);
+			}
+		}
+		pos = amp === -1 ? len : amp + 1;
 	}
 	if (profile) parts.push(`profile=${encodeURIComponent(profile)}`);
 	url.search = parts.length ? `?${parts.join('&')}` : '';
