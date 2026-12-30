@@ -427,7 +427,8 @@ async function sharedInjection(
 	request: Request,
 	rewriteJS: (source: string, url: string) => string,
 ): Promise<Response> {
-	const route = request.url.split('?')[0];
+	const queryAt = request.url.indexOf('?');
+	const route = queryAt === -1 ? request.url : request.url.slice(0, queryAt);
 	const source = await cache.match(injectionSource(route));
 	const parts = INJECTION_ROUTE_RE.exec(route);
 	if (!source || !parts) return new Response(null, NOT_FOUND_INIT);

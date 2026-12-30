@@ -284,27 +284,44 @@ export function selectSrcsetCandidate(
 	const widthCandidates: Array<[number, string]> = [];
 	const densityCandidates: Array<[number, string]> = [];
 
-	for (const rawItem of srcset.split(',')) {
-		const item = rawItem.trim();
-		if (!item) continue;
-		const parts = item.split(/\s+/);
-		const url = parts[0];
-		if (!url) continue;
-		const desc = (parts[1] ?? '').toLowerCase();
-		if (desc.endsWith('w')) {
-			const w = Number(desc.slice(0, -1));
-			if (Number.isFinite(w) && w > 0) {
-				widthCandidates.push([w, url]);
-				continue;
+	let pos = 0;
+	const len = srcset.length;
+	while (pos < len) {
+		const comma = srcset.indexOf(',', pos);
+		const end = comma === -1 ? len : comma;
+		let a = pos;
+		while (a < end && srcset.charCodeAt(a) <= 32) a++;
+		let b = end;
+		while (b > a && srcset.charCodeAt(b - 1) <= 32) b--;
+		if (a < b) {
+			let sp = a;
+			while (sp < b && srcset.charCodeAt(sp) > 32) sp++;
+			const url = srcset.slice(a, sp);
+			while (sp < b && srcset.charCodeAt(sp) <= 32) sp++;
+			let dEnd = sp;
+			while (dEnd < b && srcset.charCodeAt(dEnd) > 32) dEnd++;
+			if (dEnd > sp + 1) {
+				const last = srcset.charCodeAt(dEnd - 1);
+				if (last === 119 || last === 87) {
+					const w = Number(srcset.slice(sp, dEnd - 1));
+					if (Number.isFinite(w) && w > 0) {
+						widthCandidates.push([w, url]);
+						pos = comma === -1 ? len : comma + 1;
+						continue;
+					}
+				} else if (last === 120 || last === 88) {
+					const x = Number(srcset.slice(sp, dEnd - 1));
+					if (Number.isFinite(x) && x > 0) {
+						densityCandidates.push([x, url]);
+						pos = comma === -1 ? len : comma + 1;
+						continue;
+					}
+				}
 			}
-		} else if (desc.endsWith('x')) {
-			const x = Number(desc.slice(0, -1));
-			if (Number.isFinite(x) && x > 0) {
-				densityCandidates.push([x, url]);
-				continue;
-			}
+			densityCandidates.push([1, url]);
 		}
-		densityCandidates.push([1, url]);
+		if (comma === -1) break;
+		pos = comma + 1;
 	}
 
 	if (widthCandidates.length > 0) {
