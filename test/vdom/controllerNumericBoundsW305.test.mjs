@@ -14,7 +14,7 @@ test('controller scroll, delta, parseMaxAge, and rule priority guard non-finite 
 	const idxSrc = fs.readFileSync('src/controller/index.ts', 'utf8');
 	assert.match(
 		idxSrc,
-		/const val = Number\(cc\.slice\(start, i\)\);\s*return Number\.isFinite\(val\) \? val : null;/,
+		/const value = Number\(cc\.slice\(start, i\)\);\s*return Number\.isFinite\(value\) \? value : null;/,
 	);
 
 	const extSrc = fs.readFileSync('src/controller/extensions.ts', 'utf8');
