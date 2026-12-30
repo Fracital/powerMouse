@@ -74,10 +74,18 @@ const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
 const AMP_RE = /&/g;
 const QUOT_RE = /"/g;
 
-const isIP = (host: string) => host.startsWith('[') || IPV4_RE.test(host);
+const isIP = (host: string): boolean => {
+	if (host.length === 0) return false;
+	const c0 = host.charCodeAt(0);
+	if (c0 === 91) return true;
+	if (c0 < 48 || c0 > 57) return false;
+	return IPV4_RE.test(host);
+};
 
-const escapeAttribute = (value: string) =>
-	value.replace(AMP_RE, '&amp;').replace(QUOT_RE, '&quot;');
+const escapeAttribute = (value: string): string => {
+	const amp = value.includes('&') ? value.replace(AMP_RE, '&amp;') : value;
+	return amp.includes('"') ? amp.replace(QUOT_RE, '&quot;') : amp;
+};
 
 export function markupSinks(context: SinkContext) {
 	const { hooks, markup, members, setStyleText, foldMarkers } = context;
