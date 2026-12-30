@@ -23,7 +23,7 @@ export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
 export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, VirtualAbortSignal } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
-export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
+export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement, VirtualHTMLSelectElement, VirtualHTMLOptionElement, VirtualHTMLTextAreaElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -719,6 +719,37 @@ test('HTML elements coerce valueAsNumber/dialog/details once and reject non-fini
 		});
 		assert.equal(remCalls, 1);
 		assert.equal(details.open, false);
+	} finally {
+		cleanup();
+	}
+});
+
+test('select item/namedItem/selectedIndex and textarea min/maxLength handle WebIDL conversion', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		const select = new mod.VirtualHTMLSelectElement(doc, 1101, 'select', null);
+		const o1 = new mod.VirtualHTMLOptionElement(doc, 1102, 'option', null);
+		o1.id = '42';
+		const o2 = new mod.VirtualHTMLOptionElement(doc, 1103, 'option', null);
+		select.appendChild(o1);
+		select.appendChild(o2);
+
+		assert.equal(select.item(1.9), o2);
+		assert.equal(select.item(Number.NaN), o1);
+		assert.equal(select.namedItem(42), o1);
+		assert.equal(select.namedItem({ toString: () => '42' }), o1);
+
+		select.selectedIndex = 1;
+		assert.equal(select.selectedIndex, 1);
+		select.selectedIndex = Number.NaN;
+		assert.equal(select.selectedIndex, 0);
+
+		const ta = new mod.VirtualHTMLTextAreaElement(doc, 1104, 'textarea', null);
+		ta.maxLength = Number.NaN;
+		ta.minLength = Number.POSITIVE_INFINITY;
+		assert.equal(ta.maxLength, 0);
+		assert.equal(ta.minLength, 0);
 	} finally {
 		cleanup();
 	}
