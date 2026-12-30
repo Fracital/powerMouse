@@ -1377,4 +1377,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_spread_rest_default_opt_nullish_arrow_wasm() {
+		let mut state: u32 = 0x3f84_15b7;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function sa{i}() {{ let base = [{a}, {b}]; let all = [0, ...base, {a}]; return all.length; }} sa{i}();"),
+				format!("function so{i}() {{ let base = {{ a: {a} }}; let o = {{ ...base, b: {b} }}; return o.a + o.b; }} so{i}();"),
+				format!("function rd{i}(x = {a}, ...rest) {{ return x + rest.length + (rest[0] ?? {b}); }} rd{i}({b}, {a});"),
+				format!("const cl{i} = (o) => ((y) => (o?.val ?? y) + {a})({b}); cl{i}({{ val: {a} }});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("sr_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
