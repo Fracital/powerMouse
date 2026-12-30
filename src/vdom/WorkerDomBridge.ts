@@ -5606,8 +5606,9 @@ export function installWorkerDomGlobals(
 				let inferredContentType: string | undefined;
 				const upperMethod =
 					typeof method === 'string' ? method.toUpperCase() : 'GET';
-				if (init?.body !== undefined && init?.body !== null) {
-					const normalized = await normalizeFetchBody(init.body);
+				const initBody = init?.body;
+				if (initBody !== undefined && initBody !== null) {
+					const normalized = await normalizeFetchBody(initBody);
 					bodyPayload = normalized.body;
 					inferredContentType = normalized.contentType;
 				} else if (
