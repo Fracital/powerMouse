@@ -3822,36 +3822,51 @@ export class ShadowFrame {
 					}
 					return out;
 				};
+				const MAX_AGE_INT_RE = /^-?\d+$/;
 				const extractVisibleCookiePairs = (setCookies: string[]): string[] => {
 					const pairs: string[] = [];
 					const nowMs = Date.now();
-					for (const raw of setCookies) {
+					for (let c = 0; c < setCookies.length; c++) {
+						const raw = setCookies[c];
 						const line =
 							raw.includes('\r') || raw.includes('\n')
 								? raw.split(/[\r\n]/, 1)[0]
 								: raw;
-						const parts = line.split(';');
-						const first = parts[0]?.trim();
+						const len = line.length;
+						const firstSemi = line.indexOf(';');
+						const first = (
+							firstSemi === -1 ? line : line.slice(0, firstSemi)
+						).trim();
 						if (!first || !first.includes('=')) continue;
 						let isHttpOnly = false;
 						let maxAge: number | null = null;
 						let expiresMs: number | null = null;
-						for (let i = 1; i < parts.length; i++) {
-							const attr = parts[i].trim();
-							const eq = attr.indexOf('=');
-							const key = (eq < 0 ? attr : attr.slice(0, eq))
-								.trim()
-								.toLowerCase();
-							const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
-							if (key === 'httponly') {
-								isHttpOnly = true;
-								break;
-							}
-							if (key === 'max-age' && /^-?\d+$/.test(val)) {
-								maxAge = parseInt(val, 10);
-							} else if (key === 'expires') {
-								const t = Date.parse(val);
-								if (Number.isFinite(t)) expiresMs = t;
+						if (firstSemi !== -1) {
+							let start = firstSemi + 1;
+							while (start < len) {
+								const semi = line.indexOf(';', start);
+								const end = semi === -1 ? len : semi;
+								const attr = line.slice(start, end).trim();
+								if (attr) {
+									const eq = attr.indexOf('=');
+									const key = (eq < 0 ? attr : attr.slice(0, eq))
+										.trim()
+										.toLowerCase();
+									if (key === 'httponly') {
+										isHttpOnly = true;
+										break;
+									}
+									if (key === 'max-age') {
+										const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
+										if (MAX_AGE_INT_RE.test(val)) maxAge = parseInt(val, 10);
+									} else if (key === 'expires') {
+										const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
+										const t = Date.parse(val);
+										if (Number.isFinite(t)) expiresMs = t;
+									}
+								}
+								if (semi === -1) break;
+								start = semi + 1;
 							}
 						}
 						if (isHttpOnly) continue;

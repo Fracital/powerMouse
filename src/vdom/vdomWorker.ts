@@ -4230,6 +4230,7 @@ function getPreloadLinkKind(
 }
 
 const CSS_URL_HINT_RE = /url\(/i;
+const CSS_ABS_URL_SCHEME_RE = /^(?:data:|blob:|https?:|about:|javascript:)/i;
 
 function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
 	if (cssText.indexOf('(') === -1 || !CSS_URL_HINT_RE.test(cssText)) {
@@ -4246,13 +4247,13 @@ function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
 			const raw = (dq ?? sq ?? bare ?? '').trim();
 			if (
 				!raw ||
-				raw.startsWith('#') ||
-				/^(?:data:|blob:|https?:|about:|javascript:)/i.test(raw)
+				raw.charCodeAt(0) === 35 ||
+				(raw.indexOf(':') !== -1 && CSS_ABS_URL_SCHEME_RE.test(raw))
 			) {
 				return match;
 			}
 			const abs = resolveUrlAgainst(raw, baseUrl);
-			return `url("${abs.replace(/"/g, '\\"')}")`;
+			return `url("${abs.includes('"') ? abs.replace(/"/g, '\\"') : abs}")`;
 		},
 	);
 }
