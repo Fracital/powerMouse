@@ -225,7 +225,11 @@ export function parseProxyConfig(
 		if (input.type === 'wireguard') return validateWireGuard({ ...input });
 		const host = stripBrackets(input.host).trim();
 		if (!host) throw new TypeError('Proxy host is required');
-		const port = Number(input.port) || DEFAULT_PORTS[input.type];
+		const rawPort = input.port as unknown;
+		const port =
+			rawPort === undefined || rawPort === null || rawPort === ''
+				? DEFAULT_PORTS[input.type]
+				: Number(rawPort);
 		if (!Number.isInteger(port) || port < 1 || port > 65535)
 			throw new RangeError(`Invalid proxy port: ${input.port}`);
 		return { ...input, host, port };
