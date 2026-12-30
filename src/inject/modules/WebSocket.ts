@@ -64,8 +64,9 @@ export default class WebSocketModule extends Module<Client> {
 				return this.#s.binaryType;
 			}
 			set binaryType(value) {
-				if (value === 'blob' || value === 'arraybuffer')
-					this.#s.binaryType = value;
+				const text = `${value}`;
+				if (text === 'blob' || text === 'arraybuffer')
+					this.#s.binaryType = text;
 			}
 			send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
 				const state = this.#s;
