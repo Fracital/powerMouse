@@ -2019,6 +2019,11 @@ export class VirtualResizeObserverEntry {
 		contentRect: VirtualDOMRect,
 		devicePixelRatio = 1,
 	) {
+		if (!contentRect || typeof contentRect !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'ResizeObserverEntry': parameter 2 is not of type 'DOMRectReadOnly'.",
+			);
+		}
 		this.target = target;
 		this.contentRect = contentRect;
 		const boxSize: VirtualResizeObserverSize = Object.freeze({
@@ -2160,7 +2165,7 @@ export class VirtualPerformanceObserverEntryList {
 	private _entries: VirtualPerformanceEntry[];
 
 	constructor(entries: VirtualPerformanceEntry[]) {
-		this._entries = entries.slice();
+		this._entries = (entries ?? []).slice();
 	}
 
 	getEntries(): VirtualPerformanceEntry[] {
