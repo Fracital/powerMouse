@@ -2841,8 +2841,21 @@ class FnCompiler {
 			if (s.type === 'FuncDecl') {
 				if (this.isTopLevel) this.addGlobal(s.name);
 				else this.declareLocal(s.name);
-			} else if (s.type === 'VarDecl' && s.kind !== 'var') {
+			}
+		}
+		for (const s of stmts) {
+			if (s.type === 'VarDecl' && s.kind !== 'var') {
 				for (const d of s.decls) {
+					// Duplicate lexical declarations and collisions with var/param/func
+					// bindings are early SyntaxErrors (ECMA-262 14.3.1.1 / 15.2.1).
+					if (
+						this.resolveLocal(d.name) !== -1 ||
+						(this.isTopLevel && this.freeGlobals.indexOf(d.name) !== -1)
+					) {
+						throw new SyntaxError(
+							`Identifier '${d.name}' has already been declared`,
+						);
+					}
 					this.declareLocal(d.name);
 					if (s.kind === 'const') {
 						if (!this.constLocals) this.constLocals = new Set();

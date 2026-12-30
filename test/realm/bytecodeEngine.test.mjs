@@ -949,4 +949,26 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			null,
 		);
 	});
+
+	it('bails on duplicate lexical declarations and var/param/function collisions', () => {
+		assert.equal(compileToBytecode('let a = 1; let a = 2;', 'dup_ll.js'), null);
+		assert.equal(
+			compileToBytecode('let a = 1; const a = 2;', 'dup_lc.js'),
+			null,
+		);
+		assert.equal(compileToBytecode('let a = 1; var a = 2;', 'dup_lv.js'), null);
+		assert.equal(compileToBytecode('var a = 1; let a = 2;', 'dup_vl.js'), null);
+		assert.equal(
+			compileToBytecode('function a() {} let a = 2;', 'dup_fl.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('function f(a) { let a = 2; }', 'dup_pl.js'),
+			null,
+		);
+		// Valid var redeclaration and distinct names stay on the VM.
+		const okMod = compileToBytecode('var a = 1; var a = 2; a;', 'ok_vv.js');
+		assert.ok(okMod !== null);
+		assert.equal(new BytecodeEngine(okMod, { jit: false }).execute({}), 2);
+	});
 });
