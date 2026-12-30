@@ -116,6 +116,11 @@ function releasePreambleHeld() {
 	dispatchHeld(events);
 }
 
+function firstPathSegmentAfter(path: string, start: number): string {
+	const slash = path.indexOf('/', start);
+	return slash === -1 ? path.slice(start) : path.slice(start, slash);
+}
+
 export default class WorkerClient extends Client {
 	/** the version id when this worker is a page's emulated service worker (docs/service-workers.md) */
 	serviceWorkerVersion?: string;
@@ -140,11 +145,11 @@ export default class WorkerClient extends Client {
 		// and whether its creator is isolated (src/partition.ts workerKind)
 		try {
 			const { pathname } = global.location;
-			const rest = pathname.slice(this.directory.length);
-			const slash = rest.indexOf('/');
 			this.#routedUnisolated =
 				pathname.startsWith(this.directory) &&
-				workerKindUnisolated(slash === -1 ? rest : rest.slice(0, slash));
+				workerKindUnisolated(
+					firstPathSegmentAfter(pathname, this.directory.length),
+				);
 		} catch (error) {
 			// no location to read
 		}
@@ -179,14 +184,11 @@ export default class WorkerClient extends Client {
 		} else
 			try {
 				const { pathname } = this.global.location;
-				if (pathname.startsWith(this.directory)) {
-					const rest = pathname.slice(this.directory.length);
-					const slash = rest.indexOf('/');
+				if (pathname.startsWith(this.directory))
 					partition = workerKindPartition(
-						slash === -1 ? rest : rest.slice(0, slash),
+						firstPathSegmentAfter(pathname, this.directory.length),
 						this.codec,
 					);
-				}
 			} catch (error) {
 				// no location to read: first-party
 			}

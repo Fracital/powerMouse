@@ -391,12 +391,16 @@ export function calledFrames(
 				return (kid.frame = element);
 		return null;
 	};
+	const ALLOW_SCRIPTS_RE = /(^|\s)allow-scripts(\s|$)/i;
 	/** whether `element` runs no script: its call page never answers, and a hold would only wait out its bound */
 	const scriptless = (element: Element) => {
 		const sandbox = Reflect.apply(nativeElement.getAttribute, element, [
 			'sandbox',
 		]) as string | null;
-		return sandbox !== null && !/(^|\s)allow-scripts(\s|$)/i.test(sandbox);
+		return (
+			sandbox !== null &&
+			!(sandbox.length >= 13 && ALLOW_SCRIPTS_RE.test(sandbox))
+		);
 	};
 	const hold = (kid: Kid, element: Element) => {
 		if (kid.hold) return;
