@@ -83,7 +83,13 @@ const TYPES: Record<string, string> = Object.assign(
 	},
 );
 
-const UPPER_ASCII_RE = /[A-Z]/;
+const hasUpperAscii = (text: string): boolean => {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 65 && c <= 90) return true;
+	}
+	return false;
+};
 const ignore = () => {};
 const EXT_STORES = ['extensions', 'storage', 'state'] as const;
 const ZIP_INIT: ResponseInit = {
@@ -98,7 +104,7 @@ export function mimeOf(path: string): string {
 		return 'application/octet-stream';
 	const ext = path.slice(dot + 1);
 	return (
-		TYPES[UPPER_ASCII_RE.test(ext) ? ext.toLowerCase() : ext] ??
+		TYPES[hasUpperAscii(ext) ? ext.toLowerCase() : ext] ??
 		'application/octet-stream'
 	);
 }

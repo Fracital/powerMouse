@@ -11,7 +11,13 @@ interface URLPatternLike {
 	test(input: string): boolean;
 }
 
-const LOWER_ASCII_RE = /[a-z]/;
+const hasLowerAscii = (text: string): boolean => {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 97 && c <= 122) return true;
+	}
+	return false;
+};
 const UPPER_ASCII_RE = /[A-Z]/;
 
 /**
@@ -59,9 +65,7 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 			action: rule.action,
 			matches: (url, method, destination, site) =>
 				(methods === undefined ||
-					methods.has(
-						LOWER_ASCII_RE.test(method) ? method.toUpperCase() : method,
-					)) &&
+					methods.has(hasLowerAscii(method) ? method.toUpperCase() : method)) &&
 				(destinations === undefined || destinations.has(destination)) &&
 				(sites === undefined ||
 					sites.has(UPPER_ASCII_RE.test(site) ? site.toLowerCase() : site)) &&
