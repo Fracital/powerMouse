@@ -5269,7 +5269,10 @@ export class VirtualEventSource extends VirtualEventTarget {
 								}
 							}
 							if (allDigits) {
-								this._retryMs = Number.parseInt(val, 10);
+								const parsedRetry = Number.parseInt(val, 10);
+								if (Number.isFinite(parsedRetry)) {
+									this._retryMs = parsedRetry;
+								}
 							}
 						}
 					}

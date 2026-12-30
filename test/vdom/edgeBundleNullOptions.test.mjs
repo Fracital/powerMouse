@@ -703,3 +703,15 @@ test('decoded AudioBuffer metadata guards non-finite length, sampleRate, and cha
 		/typeof ev\.length === 'number' &&\s*Number\.isFinite\(ev\.length\) &&\s*typeof ev\.sampleRate === 'number' &&\s*Number\.isFinite\(ev\.sampleRate\) &&\s*typeof ev\.numberOfChannels === 'number' &&\s*Number\.isFinite\(ev\.numberOfChannels\)/,
 	);
 });
+
+test('VirtualEventSource retry field guards non-finite parseInt overflow', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerGraphicsMediaApis.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/const parsedRetry = Number\.parseInt\(val, 10\);\s*if \(Number\.isFinite\(parsedRetry\)\)/,
+	);
+});
