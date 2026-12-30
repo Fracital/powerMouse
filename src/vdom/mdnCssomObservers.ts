@@ -1703,6 +1703,11 @@ export class VirtualIntersectionObserverEntry {
 		intersectionRatio: number;
 		target: VirtualElement;
 	}) {
+		if (!init || typeof init !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'IntersectionObserverEntry': parameter 1 is not of type 'IntersectionObserverEntryInit'.",
+			);
+		}
 		this.time = init.time;
 		this.rootBounds = init.rootBounds;
 		this.boundingClientRect = init.boundingClientRect;
