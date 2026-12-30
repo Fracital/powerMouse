@@ -108,28 +108,38 @@ export async function compileModule(
 						{ label: href },
 					);
 				} catch {
-					// a server that does not label the file application/wasm fails
-					// the streaming form only: the bytes compile the same
-					response.then(
-						(r) => r.body?.cancel().catch(() => {}),
-						() => {},
-					);
+					// Avoid a second fetch on network failure or non-ok HTTP status.
+					const res = await response;
+					if (!res.ok) {
+						await res.body?.cancel().catch(() => {});
+						throw new Error(`HTTP ${res.status} fetching ${href}`);
+					}
+					// A server that does not label the file application/wasm fails
+					// the streaming form only: the bytes compile the same.
 					return compileAndDropBytes(
 						compile,
 						async () => {
-							const res = await fetch(href);
-							if (!res.ok) {
-								await res.body?.cancel().catch(() => {});
-								throw new Error(`HTTP ${res.status} fetching ${href}`);
+							if (!res.bodyUsed) return res.arrayBuffer();
+							const retry = await fetch(href);
+							if (!retry.ok) {
+								await retry.body?.cancel().catch(() => {});
+								throw new Error(`HTTP ${retry.status} fetching ${href}`);
 							}
-							return res.arrayBuffer();
+							return retry.arrayBuffer();
 						},
 						href,
 					);
 				}
 			return compileAndDropBytes(
 				compile,
-				async () => (await response).arrayBuffer(),
+				async () => {
+					const res = await response;
+					if (!res.ok)
+						throw new Error(
+							`Failed to fetch wasm module ${href}: HTTP ${res.status}`,
+						);
+					return res.arrayBuffer();
+				},
 				href,
 			);
 		})();
