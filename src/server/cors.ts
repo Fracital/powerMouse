@@ -20,6 +20,16 @@ const isSafelistedResponse = (name: string): boolean =>
 	name === 'last-modified' ||
 	name === 'pragma';
 
+const isAsciiDigits = (value: string): boolean => {
+	const len = value.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
+
 const LANG_VALUE_RE = /^[0-9A-Za-z *,\-.;=]*$/;
 const RANGE_VALUE_RE = /^bytes=\d+-\d*$/;
 
@@ -315,7 +325,7 @@ export function preflightAllows(
 			return false;
 	const rawAge = response.headers.get('access-control-max-age')?.trim();
 	const seconds =
-		rawAge && /^\d+$/.test(rawAge)
+		rawAge && isAsciiDigits(rawAge)
 			? Math.min(Number(rawAge), MAX_MAX_AGE)
 			: DEFAULT_MAX_AGE;
 	if (seconds > 0) {
