@@ -94,13 +94,24 @@ function flipUUID(rest: string, key: string): string {
 	return out + rest.slice(37);
 }
 
+const blobExtensionId = (url: string): string | null => {
+	if (url.length < 57 || url.charCodeAt(5) !== 99 || url.charCodeAt(56) !== 47)
+		return null;
+	if (!url.startsWith('blob:chrome-extension://')) return null;
+	for (let i = 24; i < 56; i++) {
+		const c = url.charCodeAt(i);
+		if (c < 97 || c > 112) return null;
+	}
+	return url.slice(24, 56);
+};
+
 /** a page-origin blob: URL as the proxy's; anything else as it is */
 export function proxyBlobURL(url: string): string {
 	if (!blobOrigins || !url.startsWith('blob:')) return url;
 	// (an extension's page reads its own as Chrome's, chrome-extension://:
 	// src/extensions/runtime/present.ts)
-	const extension = /^blob:chrome-extension:\/\/([a-p]{32})\//.exec(url);
-	if (extension && blobOrigins.page === `https://${extension[1]}.invalid`)
+	const extension = blobExtensionId(url);
+	if (extension && blobOrigins.page === `https://${extension}.invalid`)
 		url = `blob:${blobOrigins.page}${url.slice(56)}`;
 	if (!url.startsWith(`blob:${blobOrigins.page}/`)) return url;
 	const rest = url.slice(blobOrigins.page.length + 5);
