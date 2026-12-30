@@ -1024,4 +1024,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_typed_array_dataview_error_programs_wasm() {
+		let mut state: u32 = 0x27d4_eb2f;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 127) + 1;
+			let b = (next() % 63) + 1;
+			let programs = [
+				format!("function ta{i}() {{ let u = new Uint8Array(4); u[0] = {a}; u[1] = {b}; return u[0] + u[1] + u.byteLength; }} ta{i}();"),
+				format!("function dv{i}() {{ let buf = new ArrayBuffer(8); let view = new DataView(buf); view.setInt32(0, {a}); return view.getInt32(0) + {b}; }} dv{i}();"),
+				format!("function er{i}() {{ try {{ throw new Error('err-{i}-{a}'); }} catch (e) {{ return e.message.length + {b}; }} }} er{i}();"),
+				format!("function fa{i}() {{ let f = new Float64Array(2); f[0] = {a}; f[1] = {b}; return f[0] + f[1]; }} fa{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("ta_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
