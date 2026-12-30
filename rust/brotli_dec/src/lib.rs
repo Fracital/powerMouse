@@ -499,6 +499,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_200_wave211_window_metablock_ctx_huffman_ring_fuzz() {
+        assert_eq!(decompress_slice(BROTLI_EMPTY, 0), Ok(Vec::new()));
+        assert_eq!(decompress_slice(BROTLI_32_A, 32), Ok(vec![b'A'; 32]));
+        assert_eq!(decompress_slice(BROTLI_32_A, 31), Err(-2));
+        for cut in 0..BROTLI_32_A.len() {
+            assert_eq!(decompress_slice(&BROTLI_32_A[..cut], 64), Err(-1));
+        }
+
+        let mut state: u32 = 0x2110_0211;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: &[&[u8]] = &[
+            &[0x00],
+            &[0x01],
+            &[0x03],
+            &[0x06],
+            &[0x0b, 0x00, 0x00],
+            &[0x11, 0x00, 0x01, 0x02],
+            &[0x1b, 0xff, 0xff],
+            &[0x21, 0x80, 0x00],
+            &[0x31, 0xaa, 0x55],
+            &[0x51, 0x7f, 0xfe],
+            &[0x71, 0x0f, 0xf0],
+            &[0x91, 0xde, 0xad],
+            &[0xb1, 0xbe, 0xef],
+            &[0xf1, 0xff, 0xff],
+        ];
+        let caps = [0usize, 1, 8, 32, 128, 512];
+        let mut buf = Vec::with_capacity(96);
+        for i in 0..200 {
+            buf.clear();
+            if i % 5 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let idx = (next() as usize) % buf.len();
+                let bit = 1u8 << (next() % 8);
+                buf[idx] ^= bit;
+                if i % 10 == 0 && buf.len() > 1 {
+                    let cut = 1 + ((next() as usize) % buf.len());
+                    buf.truncate(cut);
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 4) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
