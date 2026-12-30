@@ -15,12 +15,14 @@ const FUNDAMENTAL_PROTOTYPES = new Set<object>([
 const STOP_PROTOTYPES = new Set<object>(FUNDAMENTAL_PROTOTYPES);
 let stopPrototypesInitialized = false;
 
-const LAZY_NODE_BUILTINS = new Set([
-	'FormData',
-	'Headers',
-	'Request',
-	'Response',
-]);
+function isLazyNodeBuiltin(name: string): boolean {
+	return (
+		name === 'FormData' ||
+		name === 'Headers' ||
+		name === 'Request' ||
+		name === 'Response'
+	);
+}
 
 function ensureStopPrototypes(): void {
 	if (stopPrototypesInitialized) return;
@@ -53,7 +55,7 @@ function isStopPrototype(proto: object): boolean {
 	// Avoid reading lazy fetch/undici globals (FormData/Headers/Request/Response)
 	// in Node unless a prototype chain actually ends on one of them.
 	const ctor = (proto as { constructor?: unknown }).constructor;
-	if (typeof ctor === 'function' && LAZY_NODE_BUILTINS.has(ctor.name)) {
+	if (typeof ctor === 'function' && isLazyNodeBuiltin(ctor.name)) {
 		const builtin = (globalThis as Record<string, unknown>)[ctor.name];
 		if (
 			typeof builtin === 'function' &&

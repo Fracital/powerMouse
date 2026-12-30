@@ -4173,22 +4173,24 @@ function extractTransferHostPorts(transferOrOptions: unknown): HostPortLike[] {
 // VirtualWorker realms (mirrors vdomWorker.ts's __stompDynImport__ pattern).
 // ---------------------------------------------------------------------------
 
-const WORKER_REGEX_PRECEDING_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'delete',
-	'void',
-	'typeof',
-	'yield',
-	'await',
-	'in',
-	'instanceof',
-	'of',
-	'new',
-	'else',
-	'do',
-]);
+function isWorkerRegexPrecedingKeyword(word: string): boolean {
+	switch (word.length) {
+		case 2:
+			return word === 'in' || word === 'of' || word === 'do';
+		case 3:
+			return word === 'new';
+		case 4:
+			return word === 'case' || word === 'void' || word === 'else';
+		case 5:
+			return word === 'throw' || word === 'yield' || word === 'await';
+		case 6:
+			return word === 'return' || word === 'delete' || word === 'typeof';
+		case 10:
+			return word === 'instanceof';
+		default:
+			return false;
+	}
+}
 
 function isWorkerIdentPart(c: number): boolean {
 	return (
@@ -4289,7 +4291,7 @@ function canWorkerSlashStartRegexAt(code: string, slashIdx: number): boolean {
 			start--;
 		}
 		const word = code.slice(start, prevIdx + 1);
-		return WORKER_REGEX_PRECEDING_KEYWORDS.has(word);
+		return isWorkerRegexPrecedingKeyword(word);
 	}
 	return false;
 }

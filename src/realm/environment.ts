@@ -186,29 +186,36 @@ export class VirtualCookieJar {
 
 	#isPublicSuffix(domain: string): boolean {
 		if (!domain.includes('.')) return true;
-		const commonMultiLabel = new Set([
-			'co.uk',
-			'org.uk',
-			'gov.uk',
-			'ac.uk',
-			'com.au',
-			'net.au',
-			'org.au',
-			'edu.au',
-			'co.jp',
-			'ne.jp',
-			'or.jp',
-			'com.br',
-			'co.nz',
-			'co.in',
-			'com.cn',
-			'co.za',
-			'com.mx',
-			'com.sg',
-			'com.hk',
-			'com.tw',
-		]);
-		return commonMultiLabel.has(domain);
+		switch (domain.length) {
+			case 5:
+				return (
+					domain === 'co.uk' ||
+					domain === 'ac.uk' ||
+					domain === 'co.jp' ||
+					domain === 'ne.jp' ||
+					domain === 'or.jp' ||
+					domain === 'co.nz' ||
+					domain === 'co.in' ||
+					domain === 'co.za'
+				);
+			case 6:
+				return (
+					domain === 'org.uk' ||
+					domain === 'gov.uk' ||
+					domain === 'com.au' ||
+					domain === 'net.au' ||
+					domain === 'org.au' ||
+					domain === 'edu.au' ||
+					domain === 'com.br' ||
+					domain === 'com.cn' ||
+					domain === 'com.mx' ||
+					domain === 'com.sg' ||
+					domain === 'com.hk' ||
+					domain === 'com.tw'
+				);
+			default:
+				return false;
+		}
 	}
 
 	#domainMatches(cookieDomain: string, hostname: string): boolean {
