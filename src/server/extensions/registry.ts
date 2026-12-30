@@ -1942,9 +1942,24 @@ export class ExtensionRegistry {
 		const entry = this.entriesOf(loaded).find(
 			(candidate) => candidate.key === decodeURIComponent(key),
 		);
-		return entry?.js[0] && !/^[a-z]+:/i.test(entry.js[0])
-			? extensionURL(loaded.record.id, cleanPath(entry.js[0]))
-			: url;
+		const first = entry?.js[0];
+		if (!first) return url;
+		let hasScheme = false;
+		if (first.length >= 2) {
+			const c0 = first.charCodeAt(0) | 32;
+			if (c0 >= 97 && c0 <= 122) {
+				for (let i = 1; i < first.length; i++) {
+					const c = first.charCodeAt(i);
+					if (c === 58) {
+						hasScheme = true;
+						break;
+					}
+					const lc = c | 32;
+					if (lc < 97 || lc > 122) break;
+				}
+			}
+		}
+		return !hasScheme ? extensionURL(loaded.record.id, cleanPath(first)) : url;
 	}
 
 	reportError(id: string, reported: ReportedError) {

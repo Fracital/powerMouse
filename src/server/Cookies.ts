@@ -527,7 +527,7 @@ export function parseCookie(
 	const lowerName = name.toLowerCase();
 	// a nameless cookie travels as its bare value, so one whose value starts
 	// like a prefixed name would pass for that cookie (RFC 6265bis 5.7)
-	if (name === '' && /^__(secure|host|http)-/i.test(value)) return null;
+	if (name === '' && hasReservedCookiePrefix(value)) return null;
 	if (lowerName.startsWith('__secure-') && !secure) return null;
 	// (a Domain that names the IP address the cookie is for is no domain:
 	// Chrome keeps a __Host- cookie with one, measured)
@@ -606,6 +606,41 @@ export function parseCookie(
 	};
 }
 
+function hasReservedCookiePrefix(value: string): boolean {
+	if (
+		value.length < 7 ||
+		value.charCodeAt(0) !== 95 ||
+		value.charCodeAt(1) !== 95
+	)
+		return false;
+	const c2 = value.charCodeAt(2) | 32;
+	if (c2 === 104) {
+		const c3 = value.charCodeAt(3) | 32;
+		if (c3 === 111) {
+			return (
+				(value.charCodeAt(4) | 32) === 115 &&
+				(value.charCodeAt(5) | 32) === 116 &&
+				value.charCodeAt(6) === 45
+			);
+		}
+		return (
+			c3 === 116 &&
+			(value.charCodeAt(4) | 32) === 116 &&
+			(value.charCodeAt(5) | 32) === 112 &&
+			value.charCodeAt(6) === 45
+		);
+	}
+	return (
+		value.length >= 9 &&
+		c2 === 115 &&
+		(value.charCodeAt(3) | 32) === 101 &&
+		(value.charCodeAt(4) | 32) === 99 &&
+		(value.charCodeAt(5) | 32) === 117 &&
+		(value.charCodeAt(6) | 32) === 114 &&
+		(value.charCodeAt(7) | 32) === 101 &&
+		value.charCodeAt(8) === 45
+	);
+}
 /**
  * The cookie a Cookie Store API write stores for a document at `url`, or
  * null when a browser would refuse it. The inject refuses everything below
