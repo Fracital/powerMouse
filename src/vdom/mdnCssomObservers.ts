@@ -127,6 +127,19 @@ function nowMs(): number {
 // VirtualCSSStyleDeclaration (with camelCase / kebab-case Proxy support)
 // ---------------------------------------------------------------------------
 
+function isArrayIndexProp(prop: string): boolean {
+	const len = prop.length;
+	if (len === 0) return false;
+	const c0 = prop.charCodeAt(0);
+	if (c0 < 48 || c0 > 57) return false;
+	if (c0 === 48) return len === 1;
+	for (let i = 1; i < len; i++) {
+		const c = prop.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 interface StoredCSSProperty {
 	value: string;
 	priority: string;
@@ -176,7 +189,7 @@ export class VirtualCSSStyleDeclaration {
 					const val = Reflect.get(target, prop, target);
 					return typeof val === 'function' ? val.bind(target) : val;
 				}
-				if (/^(0|[1-9]\d*)$/.test(prop)) {
+				if (isArrayIndexProp(prop)) {
 					const idx = Number(prop);
 					return idx < target.length ? target.item(idx) : undefined;
 				}
@@ -210,7 +223,7 @@ export class VirtualCSSStyleDeclaration {
 			has(target, prop) {
 				if (typeof prop === 'symbol') return Reflect.has(target, prop);
 				if (STYLE_DECL_METHODS_AND_PROPS.has(prop)) return true;
-				if (/^(0|[1-9]\d*)$/.test(prop)) {
+				if (isArrayIndexProp(prop)) {
 					return Number(prop) < target.length;
 				}
 				return target._props.has(camelToKebabCSS(prop));

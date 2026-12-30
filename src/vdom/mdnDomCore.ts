@@ -1828,6 +1828,27 @@ function createParserErrorDocument(message: string): VirtualDocument {
 	return doc;
 }
 
+const XML_WS_RE = /\s/;
+
+function isXmlTagNameChar(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 46 ||
+		c === 58 ||
+		c === 45
+	);
+}
+
+function isXmlWs(xml: string, p: number): boolean {
+	const c = xml.charCodeAt(p);
+	if (c === 32 || (c >= 9 && c <= 13)) return true;
+	// Fall back to regex so non-ASCII JS whitespace keeps exact parity.
+	return c > 127 ? XML_WS_RE.test(xml[p]) : false;
+}
+
 function parseXMLDocument(xml: string): VirtualDocument {
 	const doc = new VirtualDocument();
 	const stack: VirtualNode[] = [doc];
@@ -1952,7 +1973,7 @@ function parseXMLDocument(xml: string): VirtualDocument {
 
 		// Opening tag: <name attr="val" ... /?>
 		let p = pos + 1;
-		while (p < len && /[A-Za-z0-9_.:-]/.test(xml[p])) {
+		while (p < len && isXmlTagNameChar(xml.charCodeAt(p))) {
 			p++;
 		}
 		if (p === pos + 1) {
@@ -1974,35 +1995,42 @@ function parseXMLDocument(xml: string): VirtualDocument {
 		let closed = false;
 
 		while (p < len) {
-			while (p < len && /\s/.test(xml[p])) p++;
+			while (p < len && isXmlWs(xml, p)) p++;
 			if (p >= len) break;
-			if (xml[p] === '>') {
+			const ch = xml.charCodeAt(p);
+			if (ch === 62) {
 				p++;
 				closed = true;
 				break;
 			}
-			if (xml[p] === '/' && xml[p + 1] === '>') {
+			if (ch === 47 && xml.charCodeAt(p + 1) === 62) {
 				selfClosing = true;
 				closed = true;
 				p += 2;
 				break;
 			}
 			const nameStart = p;
-			while (p < len && !/[\s=/>]/.test(xml[p])) p++;
+			while (p < len) {
+				const c = xml.charCodeAt(p);
+				if (c === 61 || c === 47 || c === 62 || c === 32 || (c >= 9 && c <= 13))
+					break;
+				if (c > 127 && XML_WS_RE.test(xml[p])) break;
+				p++;
+			}
 			const attrName = xml.slice(nameStart, p);
 			if (!attrName) {
 				return createParserErrorDocument(
 					'XML parsing error: invalid attribute name',
 				);
 			}
-			while (p < len && /\s/.test(xml[p])) p++;
-			if (xml[p] !== '=') {
+			while (p < len && isXmlWs(xml, p)) p++;
+			if (xml.charCodeAt(p) !== 61) {
 				return createParserErrorDocument(
 					`XML parsing error: expected '=' after attribute '${attrName}'`,
 				);
 			}
 			p++;
-			while (p < len && /\s/.test(xml[p])) p++;
+			while (p < len && isXmlWs(xml, p)) p++;
 			const quote = xml[p];
 			if (quote !== '"' && quote !== "'") {
 				return createParserErrorDocument(
