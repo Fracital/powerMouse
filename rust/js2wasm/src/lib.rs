@@ -1094,4 +1094,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_promise_for_of_weakmap_symbol_wasm() {
+		let mut state: u32 = 0xd1b5_4a32;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 17) + 1;
+			let b = (next() % 11) + 1;
+			let programs = [
+				format!("function pr{i}() {{ return Promise.resolve({a}).then(x => x + {b}); }} pr{i}();"),
+				format!("function fo{i}() {{ let s = 0; for (const v of [{a}, {b}, {a} + {b}]) {{ s += v; }} return s; }} fo{i}();"),
+				format!("function wm{i}() {{ let k = {{ n: {a} }}; let w = new WeakMap(); w.set(k, {b}); return w.has(k) ? w.get(k) : 0; }} wm{i}();"),
+				format!("function sy{i}() {{ let s = Symbol('s{i}_{a}'); let o = {{}}; o[s] = {b}; return o[s]; }} sy{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("pr_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
