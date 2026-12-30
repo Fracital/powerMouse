@@ -16,6 +16,7 @@ use oxc::parser::{ParseOptions, Parser};
 use oxc::span::{GetSpan, SourceType, Span};
 
 const CLASSIC_TRAILER: &str = "\n;undefined;";
+const MAX_AST_DEPTH: u32 = 256;
 
 #[derive(Clone, Copy)]
 enum NameRef {
@@ -256,13 +257,18 @@ fn apply_compact_edits_into(
 
 	// Validate no crossing or nested replaces and compute exact output length in one pass.
 	let mut cursor = range_start;
-	let mut extra_len: usize = prefix_parts.iter().map(|p| p.len()).sum::<usize>()
-		+ (range_end - range_start) as usize;
+	let mut extra_len: usize = (range_end - range_start) as usize;
+	for p in prefix_parts {
+		extra_len = extra_len.checked_add(p.len()).ok_or(())?;
+	}
 	for e in &edits {
 		if e.start < cursor {
 			return Err(());
 		}
-		extra_len = extra_len - (e.end - e.start) as usize + e.text.len(source, escaped);
+		extra_len = extra_len
+			.checked_sub((e.end - e.start) as usize)
+			.and_then(|n| n.checked_add(e.text.len(source, escaped)))
+			.ok_or(())?;
 		cursor = e.end;
 	}
 
@@ -704,6 +710,7 @@ struct Analyzer<'a> {
 	bailout_reason: Option<&'static str>,
 	has_reserved_internal_decl: bool,
 	is_top_level_stmt: bool,
+	depth: u32,
 }
 
 impl<'a> Analyzer<'a> {
@@ -735,7 +742,26 @@ impl<'a> Analyzer<'a> {
 			bailout_reason: None,
 			has_reserved_internal_decl: false,
 			is_top_level_stmt: false,
+			depth: 0,
 		}
+	}
+
+	#[inline]
+	fn enter_depth(&mut self) -> bool {
+		if self.bailout_reason.is_some() {
+			return false;
+		}
+		if self.depth >= MAX_AST_DEPTH {
+			self.bail("max-depth");
+			return false;
+		}
+		self.depth += 1;
+		true
+	}
+
+	#[inline]
+	fn exit_depth(&mut self) {
+		self.depth -= 1;
 	}
 
 	fn bail(&mut self, reason: &'static str) {
@@ -858,7 +884,7 @@ impl<'a> Analyzer<'a> {
 		storage: BindingStorage,
 		top_target_role: Option<TopTargetRole>,
 	) {
-		if self.bailout_reason.is_some() {
+		if !self.enter_depth() {
 			return;
 		}
 		match pattern {
@@ -943,6 +969,7 @@ impl<'a> Analyzer<'a> {
 				}
 			}
 		}
+		self.exit_depth();
 	}
 
 	fn walk_formal_parameters(&mut self, params: &FormalParameters<'a>, fn_scope: usize) {
@@ -1121,6 +1148,10 @@ impl<'a> Analyzer<'a> {
 		}
 
 		self.walk_formal_parameters(&func.params, fn_scope);
+		if self.bailout_reason.is_some() {
+			self.pop_scope();
+			return;
+		}
 
 		if let Some(body) = &func.body {
 			// Per ECMA-262, functions with parameter expressions (defaults or
@@ -1198,6 +1229,10 @@ impl<'a> Analyzer<'a> {
 					}
 					let method_scope = self.push_scope(ScopeKind::Method, None);
 					self.walk_formal_parameters(&m.value.params, method_scope);
+					if self.bailout_reason.is_some() {
+						self.pop_scope();
+						break;
+					}
 					if let Some(body) = &m.value.body {
 						let split_body_scope = params_have_expr(&m.value.params);
 						let body_scope = if split_body_scope {
@@ -1267,7 +1302,7 @@ impl<'a> Analyzer<'a> {
 	}
 
 	fn walk_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
-		if self.bailout_reason.is_some() {
+		if !self.enter_depth() {
 			return;
 		}
 		match target {
@@ -1324,9 +1359,13 @@ impl<'a> Analyzer<'a> {
 			}
 			_ => {}
 		}
+		self.exit_depth();
 	}
 
 	fn walk_assignment_target_maybe_default(&mut self, target: &AssignmentTargetMaybeDefault<'a>) {
+		if !self.enter_depth() {
+			return;
+		}
 		match target {
 			AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
 				self.walk_assignment_target(&d.binding);
@@ -1338,6 +1377,7 @@ impl<'a> Analyzer<'a> {
 				}
 			}
 		}
+		self.exit_depth();
 	}
 
 	fn walk_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
@@ -1397,7 +1437,7 @@ impl<'a> Visit<'a> for Analyzer<'a> {
 		}
 	}
 	fn visit_statement(&mut self, stmt: &Statement<'a>) {
-		if self.bailout_reason.is_some() {
+		if !self.enter_depth() {
 			return;
 		}
 		let is_top = self.is_top_level_stmt;
@@ -1505,6 +1545,11 @@ impl<'a> Visit<'a> for Analyzer<'a> {
 					if let Some(param) = &handler.param {
 						self.walk_binding_pattern(&param.pattern, catch_scope, BindingStorage::Local, None);
 					}
+					if self.bailout_reason.is_some() {
+						self.pop_scope();
+						self.exit_depth();
+						return;
+					}
 					// Per ECMA-262 14.15.2, the catch block creates a child lexical
 					// environment so body `let`/`const`/`class`/`function` bindings do
 					// not shadow outer refs inside catch parameter expressions.
@@ -1537,12 +1582,20 @@ impl<'a> Visit<'a> for Analyzer<'a> {
 				walk::walk_statement(self, stmt);
 			}
 		}
+		self.exit_depth();
 	}
 
 	fn visit_expression(&mut self, expr: &Expression<'a>) {
-		if self.bailout_reason.is_some() {
+		if !self.enter_depth() {
 			return;
 		}
+		self.visit_expression_inner(expr);
+		self.exit_depth();
+	}
+}
+
+impl<'a> Analyzer<'a> {
+	fn visit_expression_inner(&mut self, expr: &Expression<'a>) {
 		match expr {
 			Expression::Identifier(id) => {
 				let needs_semi = self.has_asi_guard(id.span.start);
@@ -2418,5 +2471,20 @@ mod tests {
 				"catch param expr must resolve extX against outer env for {src}; got: {out}"
 			);
 		}
+	}
+
+	#[test]
+	fn deeply_nested_inputs_bail_out_instead_of_overflowing_stack() {
+		let deep_blocks = format!("{}1;{}", "{".repeat(300), "}".repeat(300));
+		assert_eq!(lower_compartment_script(&deep_blocks, false), LowerResult::Bailout("max-depth"));
+
+		let deep_parens = format!("{}1{}", "(".repeat(300), ")".repeat(300));
+		assert_eq!(lower_compartment_script(&deep_parens, false), LowerResult::Bailout("max-depth"));
+
+		let deep_pattern = format!("function f({}x{}) {{}}", "[".repeat(300), "]".repeat(300));
+		assert_eq!(lower_compartment_script(&deep_pattern, false), LowerResult::Bailout("max-depth"));
+
+		let deep_assign = format!("{}x{} = 1;", "[".repeat(300), "]".repeat(300));
+		assert_eq!(lower_compartment_script(&deep_assign, false), LowerResult::Bailout("max-depth"));
 	}
 }
