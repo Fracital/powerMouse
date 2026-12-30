@@ -542,6 +542,34 @@ const LINK_REL_SUPPORTED_TOKENS = new Set([
 	'stylesheet',
 ]);
 
+const TOKEN_WS_RE = /\s/;
+const TOKEN_WS_SPLIT_RE = /\s+/;
+
+function hasTokenWhitespace(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) return true;
+		if (c > 127) return TOKEN_WS_RE.test(s);
+	}
+	return false;
+}
+
+function splitUniqueTokensFallback(raw: string): string[] {
+	const trimmed = raw.trim();
+	if (!trimmed) return [];
+	const parts = trimmed.split(TOKEN_WS_SPLIT_RE);
+	if (parts.length <= 1) return parts;
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const part of parts) {
+		if (!seen.has(part)) {
+			seen.add(part);
+			out.push(part);
+		}
+	}
+	return out;
+}
+
 export class VirtualAttributeTokenList implements Iterable<string> {
 	constructor(
 		private readonly element: VirtualElement,
@@ -552,19 +580,42 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	private getTokens(): string[] {
 		const raw = this.element.getAttribute(this.attributeName);
 		if (!raw) return [];
-		const trimmed = raw.trim();
-		if (!trimmed) return [];
-		const parts = trimmed.split(/\s+/);
-		if (parts.length <= 1) return parts;
-		const seen = new Set<string>();
-		const out: string[] = [];
-		for (const part of parts) {
-			if (!seen.has(part)) {
-				seen.add(part);
-				out.push(part);
+		const len = raw.length;
+		let i = 0;
+		let first: string | null = null;
+		let out: string[] | null = null;
+		let seen: Set<string> | null = null;
+		while (i < len) {
+			let c = raw.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) {
+				i++;
+				continue;
+			}
+			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+			if (c > 127) return splitUniqueTokensFallback(raw);
+			const start = i++;
+			while (i < len) {
+				c = raw.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13)) break;
+				if (c > 127) return splitUniqueTokensFallback(raw);
+				i++;
+			}
+			const tok = raw.slice(start, i);
+			if (first === null) {
+				first = tok;
+			} else if (out === null) {
+				if (tok !== first) out = [first, tok];
+			} else if (seen !== null) {
+				if (!seen.has(tok)) {
+					seen.add(tok);
+					out.push(tok);
+				}
+			} else if (out.indexOf(tok) === -1) {
+				out.push(tok);
+				if (out.length >= 8) seen = new Set(out);
 			}
 		}
-		return out;
+		return out !== null ? out : first !== null ? [first] : [];
 	}
 
 	private setTokens(tokens: string[]): void {
@@ -603,7 +654,7 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		let changed = false;
 		for (const raw of tokens) {
 			const token = String(raw);
-			if (!token || /\s/.test(token)) {
+			if (!token || hasTokenWhitespace(token)) {
 				throw new DOMException(
 					`Invalid token '${token}' for ${this.attributeName}`,
 					'InvalidCharacterError',
@@ -621,7 +672,7 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		const current = this.getTokens();
 		const removeSet = new Set(tokens.map(String));
 		for (const token of removeSet) {
-			if (!token || /\s/.test(token)) {
+			if (!token || hasTokenWhitespace(token)) {
 				throw new DOMException(
 					`Invalid token '${token}' for ${this.attributeName}`,
 					'InvalidCharacterError',
@@ -634,7 +685,7 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 
 	toggle(token: string, force?: boolean): boolean {
 		const tok = String(token);
-		if (!tok || /\s/.test(tok)) {
+		if (!tok || hasTokenWhitespace(tok)) {
 			throw new DOMException(
 				`Invalid token '${tok}' for ${this.attributeName}`,
 				'InvalidCharacterError',
@@ -660,7 +711,12 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	replace(oldToken: string, newToken: string): boolean {
 		const oldTok = String(oldToken);
 		const newTok = String(newToken);
-		if (!oldTok || /\s/.test(oldTok) || !newTok || /\s/.test(newTok)) {
+		if (
+			!oldTok ||
+			hasTokenWhitespace(oldTok) ||
+			!newTok ||
+			hasTokenWhitespace(newTok)
+		) {
 			throw new DOMException('Invalid token', 'InvalidCharacterError');
 		}
 		const current = this.getTokens();
