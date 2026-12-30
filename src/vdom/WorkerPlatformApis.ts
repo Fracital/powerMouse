@@ -1931,7 +1931,7 @@ export function installWorkerPlatformApis(
 					if (inFlight) return inFlight;
 					const task = (async () => {
 						const createdBlobUrls: string[] = [];
-						const newBlobMap: Record<string, string> = {};
+						const newBlobMap: Record<string, string> = Object.create(null);
 						try {
 							await fetchGraphFrom(targetUrl, MAX_NATIVE_MODULE_WORKER_GRAPH);
 							const existing = blobUrlsByModuleUrl.get(targetUrl);
@@ -2723,7 +2723,7 @@ export function installWorkerPlatformApis(
 				await graph.fetchGraphFrom(entryUrl, MAX_NATIVE_MODULE_WORKER_GRAPH);
 
 				const extraBlobUrls: string[] = [];
-				const preResolved: Record<string, string> = {};
+				const preResolved: Record<string, string> = Object.create(null);
 				const visiting = new Set<string>();
 
 				try {
