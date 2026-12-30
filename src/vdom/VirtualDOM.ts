@@ -5036,7 +5036,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	attachShadow(init: VirtualShadowRootInit): VirtualShadowRoot {
-		if (!init || (init.mode !== 'open' && init.mode !== 'closed')) {
+		const mode = init?.mode;
+		if (!init || (mode !== 'open' && mode !== 'closed')) {
 			throw new TypeError(
 				"Failed to execute 'attachShadow': The provided mode is not 'open' or 'closed'.",
 			);
@@ -5047,7 +5048,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			// mode clears its children, marks it non-declarative, and returns it.
 			if (
 				this._vdomShadowRoot._declarative &&
-				this._vdomShadowRoot.mode === init.mode
+				this._vdomShadowRoot.mode === mode
 			) {
 				this._vdomShadowRoot._removeAllChildren();
 				this._vdomShadowRoot._declarative = false;
@@ -7039,12 +7040,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			effect,
 			this.ownerDocument?.timeline ?? null,
 		);
-		if (
-			typeof options === 'object' &&
-			options &&
-			typeof options.id === 'string'
-		) {
-			anim.id = options.id;
+		if (typeof options === 'object' && options) {
+			const id = options.id;
+			if (typeof id === 'string') {
+				anim.id = id;
+			}
 		}
 		if (!this._animations) this._animations = [];
 		this._animations.push(anim);
@@ -7178,12 +7178,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (this._popoverOpen) return;
 
-		const source =
-			options &&
-			typeof options === 'object' &&
-			options.source instanceof VirtualElement
-				? options.source
-				: null;
+		const rawSource =
+			options && typeof options === 'object' ? options.source : undefined;
+		const source = rawSource instanceof VirtualElement ? rawSource : null;
 		const doc = this._ownerDocument;
 		if (state === 'auto' && doc) {
 			hideAllAutoPopovers(doc, this, source);
@@ -7302,8 +7299,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (typeof options === 'boolean') {
 			force = options;
 		} else if (options && typeof options === 'object') {
-			if (options.force !== undefined) force = Boolean(options.force);
-			if (options.source instanceof VirtualElement) source = options.source;
+			const rawForce = options.force;
+			if (rawForce !== undefined) force = Boolean(rawForce);
+			const rawSource = options.source;
+			if (rawSource instanceof VirtualElement) source = rawSource;
 		}
 		const shouldShow = force !== undefined ? force : !this._popoverOpen;
 		if (shouldShow) {
