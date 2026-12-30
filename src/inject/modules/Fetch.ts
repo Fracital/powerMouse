@@ -291,9 +291,24 @@ function sentBytes(timing: string | null): string[] {
 	if (at === -1) return bytes;
 	const from = at + lead.length;
 	const note = timing!.slice(from, timing!.indexOf('"', from));
-	for (const pair of note.split(' ')) {
-		const colon = pair.indexOf(':');
-		bytes.push(pair.slice(0, colon), nativeUnescape(pair.slice(colon + 1)));
+	let start = 0;
+	for (;;) {
+		const sp = note.indexOf(' ', start);
+		const end = sp === -1 ? note.length : sp;
+		const colon = note.indexOf(':', start);
+		if (colon !== -1 && colon < end) {
+			bytes.push(
+				note.slice(start, colon),
+				nativeUnescape(note.slice(colon + 1, end)),
+			);
+		} else {
+			bytes.push(
+				note.slice(start, end - 1),
+				nativeUnescape(note.slice(start, end)),
+			);
+		}
+		if (sp === -1) break;
+		start = sp + 1;
 	}
 	return bytes;
 }

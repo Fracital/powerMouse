@@ -9,7 +9,13 @@
 
 const QUERY = '(prefers-color-scheme: dark)';
 const QUERY_ARGS = [QUERY];
-const WS_RE = /\s+/;
+const WS_RE = /\s/;
+
+function isSchemeWs(s: string, i: number): boolean {
+	const c = s.charCodeAt(i);
+	if (c === 32 || (c >= 9 && c <= 13)) return true;
+	return c > 127 && WS_RE.test(s[i]);
+}
 
 /** the preference a document of the frame `element` reads */
 export function frameColorScheme(element: Element): 'light' | 'dark' {
@@ -36,13 +42,23 @@ export function frameColorScheme(element: Element): 'light' | 'dark' {
 	}
 	if (raw === 'dark' || raw === 'light') return raw;
 	if (raw && raw !== 'normal') {
-		const names = raw.trim().split(WS_RE);
 		let dark = false;
 		let light = false;
-		for (let i = 0; i < names.length; i++) {
-			const token = names[i].toLowerCase();
-			if (token === 'dark') dark = true;
-			else if (token === 'light') light = true;
+		let i = 0;
+		const len = raw.length;
+		while (i < len) {
+			while (i < len && isSchemeWs(raw, i)) i++;
+			const start = i;
+			while (i < len && !isSchemeWs(raw, i)) i++;
+			const tokLen = i - start;
+			if (tokLen === 4 && raw.slice(start, i).toLowerCase() === 'dark') {
+				dark = true;
+			} else if (
+				tokLen === 5 &&
+				raw.slice(start, i).toLowerCase() === 'light'
+			) {
+				light = true;
+			}
 		}
 		if (dark !== light) return dark ? 'dark' : 'light';
 	}
