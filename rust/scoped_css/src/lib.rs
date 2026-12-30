@@ -951,4 +951,66 @@ mod tests {
         );
         let _ = scope_css_core(&deep_var, default_cfg());
     }
+
+    #[test]
+    fn adversarial_css_and_abi_fuzz_does_not_panic() {
+        const TOKENS: &[&str] = &[
+            ".a", "{", "}", "(", ")", "[", "]", ";", ":", ",", "\"", "'", "\\", "/*", "*/",
+            "@media", "@scope", "@container", "@font-face", "style(", "url(", "image-set(",
+            "var(", "calc(", ":host-context(", "color-scheme:", "light dark", "!important",
+            "1rem", "1vw", "html", "body", ":root", "a.eot", "and", "or", "not", " ", "\n",
+        ];
+        let mut state: u32 = 0xcafe_babe;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let env = MediaEnv {
+            width: 1280.0,
+            height: 720.0,
+            dpr: 2.0,
+            is_dark: true,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            prefers_contrast: 0,
+            prefers_reduced_transparency: false,
+            inverted_colors: false,
+            color_gamut: 0,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        };
+        let mut css = String::with_capacity(256);
+        for _ in 0..1000 {
+            css.clear();
+            let count = (next() % 18) + 1;
+            for _ in 0..count {
+                let idx = (next() as usize) % TOKENS.len();
+                css.push_str(TOKENS[idx]);
+            }
+            let mut cfg = default_cfg();
+            cfg.media_env = Some(env);
+            let _ = scope_css_core(&css, cfg);
+            let _ = media::evaluate_media_query(&css, &env);
+        }
+        // Binary ABI fuzz including absurd counts/lengths to verify checked_add and capacity caps.
+        let mut raw = Vec::with_capacity(128);
+        for _ in 0..2000 {
+            raw.clear();
+            let len = (next() % 96) as usize;
+            for _ in 0..len {
+                raw.push(next() as u8);
+            }
+            let _ = decode_and_scope(&raw);
+        }
+        // Explicit u32::MAX string length and huge map counts must return None.
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&0u32.to_le_bytes());
+        bad.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_and_scope(&bad).is_none());
+    }
 }

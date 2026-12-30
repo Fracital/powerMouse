@@ -159,7 +159,7 @@ pub fn parse_declarations_range<'a>(
     while i < range_end {
         let c = bytes[i];
         if quote != 0 {
-            if c == b'\\' {
+            if c == b'\\' && i + 1 < range_end {
                 i += 2;
                 continue;
             } else if c == quote {
@@ -228,7 +228,7 @@ pub fn find_matching_brace(bytes: &[u8], open_idx: usize) -> usize {
     while i < len {
         let c = bytes[i];
         if quote != 0 {
-            if c == b'\\' {
+            if c == b'\\' && i + 1 < len {
                 i += 2;
                 continue;
             } else if c == quote {
@@ -280,7 +280,7 @@ fn parse_style_body<'a>(
     while i < len {
         let c = bytes[i];
         if quote != 0 {
-            if c == b'\\' {
+            if c == b'\\' && i + 1 < len {
                 i += 2;
                 continue;
             } else if c == quote {
@@ -462,7 +462,7 @@ fn parse_stylesheet_clean_depth<'a>(clean: &'a str, depth: u32) -> Vec<CssRule<'
             while j < len {
                 let c = bytes[j];
                 if quote != 0 {
-                    if c == b'\\' {
+                    if c == b'\\' && j + 1 < len {
                         j += 2;
                         continue;
                     } else if c == quote {
@@ -564,7 +564,7 @@ fn parse_stylesheet_clean_depth<'a>(clean: &'a str, depth: u32) -> Vec<CssRule<'
         while j < len {
             let c = bytes[j];
             if quote != 0 {
-                if c == b'\\' {
+                if c == b'\\' && j + 1 < len {
                     j += 2;
                     continue;
                 } else if c == quote {

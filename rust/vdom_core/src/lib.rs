@@ -492,6 +492,44 @@ mod tests {
 		assert_eq!(9 + text_len, buf.len());
 	}
 
+	#[test]
+	fn adversarial_html_and_lz4_fuzz_does_not_panic() {
+		const TOKENS: &[&str] = &[
+			"<", ">", "</", "/>", "<!--", "-->", "<!-->", "<!--->", "<?", "<![CDATA[", "]]>",
+			"<!DOCTYPE html>", "<script>", "</script>", "<style>", "</style>", "<svg>", "</svg>",
+			"<math>", "</math>", "<foreignObject>", "</foreignObject>", "<title>", "</title>",
+			"<div", " a=", "\"", "'", "b", "-", " ", "\n",
+		];
+		let mut state: u32 = 0x5eed_1234;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut html_buf = String::with_capacity(256);
+		let mut tok_out = Vec::new();
+		for _ in 0..1500 {
+			html_buf.clear();
+			let count = (next() % 18) + 1;
+			for _ in 0..count {
+				html_buf.push_str(TOKENS[(next() as usize) % TOKENS.len()]);
+			}
+			html::tokenize_html_into(&html_buf, &mut tok_out);
+			assert!(tok_out.len() >= 4);
+		}
+		let mut raw = Vec::with_capacity(128);
+		let mut lz_out = Vec::new();
+		for _ in 0..4000 {
+			raw.clear();
+			let len = (next() % 96) as usize;
+			for _ in 0..len {
+				raw.push(next() as u8);
+			}
+			let _ = lz4::decompress_block_into(&raw, 4096, &mut lz_out);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
