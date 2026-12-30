@@ -285,6 +285,7 @@ export function releaseOnLoad(start: WorkerStart, worker: Worker, own: string) {
 	const release = () => {
 		if (released) return;
 		released = true;
+		clearTimeout(timer);
 		worker.removeEventListener('message', listener, true);
 		global.URL.revokeObjectURL(own);
 	};
@@ -295,7 +296,7 @@ export function releaseOnLoad(start: WorkerStart, worker: Worker, own: string) {
 		release();
 	};
 	worker.addEventListener('message', listener, true);
-	setTimeout(release, PRIVATE_URL_MS);
+	const timer = setTimeout(release, PRIVATE_URL_MS);
 }
 
 /**
