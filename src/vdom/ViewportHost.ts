@@ -8830,7 +8830,7 @@ export class ViewportHost {
 				const attr = cur.getAttribute(this.nodeIdAttr);
 				if (attr !== null) {
 					const parsed = Number.parseInt(attr, 10);
-					if (Number.isFinite(parsed) && parsed >= 0) {
+					if (Number.isSafeInteger(parsed) && parsed >= 0) {
 						return parsed;
 					}
 				}
