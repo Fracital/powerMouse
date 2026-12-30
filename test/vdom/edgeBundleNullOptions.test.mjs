@@ -756,3 +756,23 @@ test('inject History.go and worker XMLHttpRequest guard non-finite values', asyn
 		/const length =\s*Number\.isFinite\(parsedLen\) && parsedLen >= 0 \? parsedLen : 1000;/,
 	);
 });
+
+test('inject dom and worker XMLHttpRequest guard non-finite timeout setter', async () => {
+	const fs = await import('node:fs');
+	const domSrc = fs.readFileSync(
+		resolve('src/inject/dom/modules/XMLHttpRequest.ts'),
+		'utf8',
+	);
+	assert.match(
+		domSrc,
+		/const n = Number\(value\);\s*this\.#timeout = Number\.isFinite\(n\) && n > 0 \? n : 0;/,
+	);
+	const workerSrc = fs.readFileSync(
+		resolve('src/inject/worker/modules/XMLHttpRequest.ts'),
+		'utf8',
+	);
+	assert.match(
+		workerSrc,
+		/const n = Number\(value\);\s*this\.#timeout = Number\.isFinite\(n\) && n > 0 \? n : 0;/,
+	);
+});

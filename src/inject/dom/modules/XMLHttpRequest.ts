@@ -263,7 +263,8 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					throw withStack(
 						new DOMException(message('timeout'), 'InvalidAccessError'),
 					);
-				this.#timeout = Math.max(0, Number(value) || 0);
+				const n = Number(value);
+				this.#timeout = Number.isFinite(n) && n > 0 ? n : 0;
 			}
 			get withCredentials() {
 				return this.#withCredentials;
