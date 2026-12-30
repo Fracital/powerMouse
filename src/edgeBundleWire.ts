@@ -1336,7 +1336,19 @@ export async function decompressBrotliWasm(
 	maxBytes = PB_MAX_DECODED_ENTRY_BYTES,
 ): Promise<Uint8Array> {
 	const shared = getSharedBrotliWasmState();
-	let exp = shared.exports ?? tryLoadBrotliWasmNodeSync();
+	let exp = shared.exports;
+	if (!exp && shared.module) {
+		try {
+			const fresh = new WebAssembly.Instance(shared.module, {});
+			shared.exports = fresh.exports as unknown as BrotliDecExports;
+			exp = shared.exports;
+		} catch {
+			shared.module = null;
+		}
+	}
+	if (!exp) {
+		exp = tryLoadBrotliWasmNodeSync();
+	}
 	if (!exp) {
 		const ok = await initBrotliDecWasmAsync();
 		exp = ok ? shared.exports : null;
@@ -1356,11 +1368,28 @@ export async function decompressBrotliWasm(
 	}
 
 	let rc: number;
+	let trapped = false;
 	try {
 		rc = exp.decompress(inPtr, inLen, maxBytes >>> 0) | 0;
+	} catch (error) {
+		trapped = true;
+		// A WASM trap leaves linear memory and allocator state unusable; drop the
+		// instance so the next call re-instantiates cleanly from shared.module.
+		if (shared.exports === exp) {
+			shared.exports = null;
+			shared.promise = null;
+		}
+		throw error;
 	} finally {
-		if (inPtr !== 0) {
-			exp.dealloc(inPtr, inLen);
+		if (inPtr !== 0 && !trapped) {
+			try {
+				exp.dealloc(inPtr, inLen);
+			} catch {
+				if (shared.exports === exp) {
+					shared.exports = null;
+					shared.promise = null;
+				}
+			}
 		}
 	}
 
