@@ -2896,4 +2896,41 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_class_extends_super_static_private_computed_fuzz() {
+		let mut state: u32 = 0x1357_9bdf;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("class B{i} {{ constructor(x) {{ this.x = x; }} m() {{ return this.x + {a}; }} }} class D{i} extends B{i} {{ m() {{ return super.m() + {b}; }} }}"),
+				format!("class S{i} {{ static v = {a}; static get k() {{ return S{i}.v + {b}; }} }}"),
+				format!("class P{i} {{ #n = {a}; #inc(d) {{ this.#n += d; return this.#n; }} run() {{ return this.#inc({b}); }} }}"),
+				format!("var k{i} = 'f{a}'; class C{i} {{ [k{i}]() {{ return {a} + {b}; }} ['g' + {b}]() {{ return {b}; }} }}"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
 }
