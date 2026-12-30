@@ -7007,9 +7007,13 @@ export class ShadowFrame {
 						customKind === 'REMOTE_SW_REGISTER' ||
 						customKind === 'REMOTE_SW_POST')
 				) {
-					this.remoteSidecar.postMessage(
-						encodeWireFrame(WIRE_OP.CUSTOM, frame.payload),
-					);
+					try {
+						this.remoteSidecar.postMessage(
+							encodeWireFrame(WIRE_OP.CUSTOM, frame.payload),
+						);
+					} catch {
+						// Ignore send errors if remote sidecar already closed.
+					}
 				} else if (customKind === 'COOKIE_CHANGE') {
 					const cookie =
 						typeof frame.payload.cookie === 'string'
