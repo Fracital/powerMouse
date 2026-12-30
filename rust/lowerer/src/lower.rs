@@ -2933,4 +2933,41 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_async_await_promise_try_catch_arrow_fuzz() {
+		let mut state: u32 = 0x51ed_270b;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("async function aa{i}(p) {{ try {{ return (await p) + {a}; }} catch (e) {{ return {b}; }} }}"),
+				format!("function pc{i}(p) {{ return p.then((x) => x + {a}).catch(() => {b}).finally(() => {{}}); }}"),
+				format!("var ar{i} = (x, y = {a}) => ({{ sum: x + y + {b}, ok: x > {b} }});"),
+				format!("async function sq{i}(f) {{ var v = await f({a}); return v ? v + {b} : {a}; }}"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
 }
