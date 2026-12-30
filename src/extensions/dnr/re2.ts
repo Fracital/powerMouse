@@ -1009,7 +1009,7 @@ class Parser {
 				let q = this.p + 2;
 				while (q <= t.length - 2 && (t[q] !== 58 || t[q + 1] !== 93)) q++;
 				if (q <= t.length - 2) {
-					const name = codesToString(t.subarray(this.p, q + 2));
+					const name = codesToString(t.slice(this.p, q + 2));
 					const g = lookupPosix(name);
 					if (!g) this.fail(ErrBadCharRange);
 					this.p = q + 2;
