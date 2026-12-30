@@ -785,11 +785,53 @@ const LOAD_NAVIGATIONS = ['embed', 'object'];
  * The load a grant named (the value the inject announced for a request
  * that carries its token in LOAD_HEADER, loadGrants.ts), or null
  */
+const LOAD_WS_RE = /\s/;
+const PRAGMA_NO_CACHE_RE = /(^|,)\s*no-cache\s*(,|$)/i;
+
+function isLoadWsAt(s: string, i: number): boolean {
+	const c = s.charCodeAt(i);
+	return c === 32 || (c >= 9 && c <= 13) || (c > 127 && LOAD_WS_RE.test(s[i]));
+}
+
+function isIpLiteralHost(hostname: string): boolean {
+	const len = hostname.length;
+	if (len === 0) return false;
+	if (hostname.charCodeAt(0) === 91) return true;
+	let dots = 0;
+	let segLen = 0;
+	for (let i = 0; i < len; i++) {
+		const c = hostname.charCodeAt(i);
+		if (c === 46) {
+			if (segLen === 0 || segLen > 3 || dots >= 3) return false;
+			dots++;
+			segLen = 0;
+		} else if (c >= 48 && c <= 57) {
+			segLen++;
+			if (segLen > 3) return false;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && segLen >= 1 && segLen <= 3;
+}
+
 function loadOf(
 	value: string | null,
 ): { destination: string; mode: string } | null {
-	const [destination, mode, ...rest] = (value ?? '').trim().split(/\s+/);
-	if (rest.length || !LOAD_DESTINATIONS.includes(destination)) return null;
+	const s = (value ?? '').trim();
+	const len = s.length;
+	let i = 0;
+	while (i < len && !isLoadWsAt(s, i)) i++;
+	if (i === len) return null;
+	const destination = s.slice(0, i);
+	while (i < len && isLoadWsAt(s, i)) i++;
+	const modeStart = i;
+	while (i < len) {
+		if (isLoadWsAt(s, i)) return null;
+		i++;
+	}
+	const mode = s.slice(modeStart);
+	if (!LOAD_DESTINATIONS.includes(destination)) return null;
 	if (
 		!LOAD_MODES.includes(mode) &&
 		!(mode === 'navigate' && LOAD_NAVIGATIONS.includes(destination))
@@ -2637,7 +2679,7 @@ function genericForward(
 		} else if (
 			rewriter.shields?.httpsOnly(shieldsHost) &&
 			insecure(url.url) &&
-			!/^\d{1,3}(\.\d{1,3}){3}$|^\[/.test(url.url.hostname)
+			!isIpLiteralHost(url.url.hostname)
 		) {
 			// strict shields (Brave's "require HTTPS") upgrade the site's own
 			// page too, an address excepted, as Chromium's HTTPS-Only Mode does.
@@ -4343,9 +4385,10 @@ function genericForward(
 			}
 		} else if (cacheMode === 'default') {
 			const asked = parseCacheControl(requestHeaders.get('cache-control'));
+			const pragma = requestHeaders.get('pragma') || '';
 			if (
 				asked.has('no-cache') ||
-				/(^|,)\s*no-cache\s*(,|$)/i.test(requestHeaders.get('pragma') || '')
+				(pragma.length >= 8 && PRAGMA_NO_CACHE_RE.test(pragma))
 			)
 				cacheMode = 'reload';
 			else if (asked.get('max-age') === '0') cacheMode = 'no-cache';
