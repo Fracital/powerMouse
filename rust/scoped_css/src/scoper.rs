@@ -56,6 +56,8 @@ fn has_format_arg(part: &str, targets: &[&str]) -> bool {
                 i = j + 1;
                 continue;
             }
+            // No closing ')' exists anywhere in the remainder of `part`.
+            break;
         }
         i += 1;
     }
@@ -103,6 +105,8 @@ fn has_url_ext(part: &str, exts: &[&str]) -> bool {
                 i = j + 1;
                 continue;
             }
+            // No closing ')' exists anywhere in the remainder of `part`.
+            break;
         }
         i += 1;
     }
@@ -317,6 +321,7 @@ fn resolve_color_scheme_dual_depth(
         {
             let mut depth = 1usize;
             let mut comma = None;
+            let mut saw_close = false;
             let mut j = i + 4;
             let mut q: u8 = 0;
             while j < len && depth > 0 {
@@ -337,6 +342,7 @@ fn resolve_color_scheme_dual_depth(
                 } else if b == b'(' {
                     depth += 1;
                 } else if b == b')' {
+                    saw_close = true;
                     depth -= 1;
                     if depth == 0 {
                         break;
@@ -367,6 +373,10 @@ fn resolve_color_scheme_dual_depth(
                 }
                 i = j + 1;
                 continue;
+            }
+            // No closing ')' exists anywhere in the remainder of `value`.
+            if !saw_close {
+                break;
             }
         }
         i += 1;
