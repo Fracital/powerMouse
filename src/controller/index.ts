@@ -11147,7 +11147,10 @@ function parseMaxAge(cc: string): number | null {
 			if (c < 48 || c > 57) break;
 			i++;
 		}
-		if (i > start) return Number(cc.slice(start, i));
+		if (i > start) {
+			const value = Number(cc.slice(start, i));
+			return Number.isFinite(value) ? value : null;
+		}
 		pos = i;
 	}
 	return null;
