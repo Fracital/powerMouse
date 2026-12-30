@@ -9065,11 +9065,16 @@ export class StompController extends EventTarget {
 											);
 											return disk.put(
 												url,
-												new Response(copied, {
-													status,
-													statusText: 'OK',
-													headers: storeHeaders,
-												}),
+												new Response(
+													status === 204 || status === 205 || status === 304
+														? null
+														: copied,
+													{
+														status,
+														statusText: 'OK',
+														headers: storeHeaders,
+													},
+												),
 											);
 										})
 										.catch(() => {
