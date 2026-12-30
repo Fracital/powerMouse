@@ -6435,7 +6435,9 @@ function genericForward(
 			? Number(serverRequest.headers.get(TIMEOUT_HEADER))
 			: 0;
 		const timeout =
-			Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 0;
+			Number.isFinite(rawTimeout) && rawTimeout > 0
+				? Math.min(rawTimeout, 0x7fffffff)
+				: 0;
 		let timedOut = false;
 		const timer =
 			timeout > 0
