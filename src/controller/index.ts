@@ -6765,12 +6765,29 @@ export class StompController extends EventTarget {
 		if (commaIdx < 5) return null;
 		const meta = urlHref.slice(5, commaIdx);
 		const payload = urlHref.slice(commaIdx + 1);
-		const parts = meta.split(';');
-		const isBase64 = parts.some((p) => p.trim().toLowerCase() === 'base64');
-		const mimeParts = parts.filter(
-			(p) => p.trim() && p.trim().toLowerCase() !== 'base64',
-		);
-		const contentType = mimeParts.join(';') || 'text/plain;charset=US-ASCII';
+		let isBase64 = false;
+		let contentType = '';
+		const metaLen = meta.length;
+		let start = 0;
+		while (start <= metaLen) {
+			const semi = meta.indexOf(';', start);
+			const end = semi === -1 ? metaLen : semi;
+			const part = meta.slice(start, end);
+			const trimmed = part.trim();
+			if (trimmed) {
+				if (
+					trimmed.length === 6 &&
+					(trimmed === 'base64' || trimmed.toLowerCase() === 'base64')
+				) {
+					isBase64 = true;
+				} else {
+					contentType = contentType ? `${contentType};${part}` : part;
+				}
+			}
+			if (semi === -1) break;
+			start = semi + 1;
+		}
+		if (!contentType) contentType = 'text/plain;charset=US-ASCII';
 		let body: Uint8Array;
 		if (isBase64) {
 			try {

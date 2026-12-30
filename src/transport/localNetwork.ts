@@ -679,8 +679,17 @@ export function parseHostsFile(
 	text: string,
 ): Array<{ host: string; ip: string }> {
 	const results: Array<{ host: string; ip: string }> = [];
-	const lines = text.split(/\r?\n/);
-	for (const rawLine of lines) {
+	const textLen = text.length;
+	let lineStart = 0;
+	while (lineStart <= textLen) {
+		const nl = text.indexOf('\n', lineStart);
+		const rawEnd = nl === -1 ? textLen : nl;
+		const lineEnd =
+			rawEnd > lineStart && text.charCodeAt(rawEnd - 1) === 13
+				? rawEnd - 1
+				: rawEnd;
+		const rawLine = text.slice(lineStart, lineEnd);
+		lineStart = nl === -1 ? textLen + 1 : nl + 1;
 		const hashIdx = rawLine.indexOf('#');
 		const line = (hashIdx === -1 ? rawLine : rawLine.slice(0, hashIdx)).trim();
 		if (!line) continue;
