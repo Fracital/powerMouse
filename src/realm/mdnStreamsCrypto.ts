@@ -1307,15 +1307,33 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 					return startDeferred.promise;
 				},
 				async write(chunk) {
-					if (typeof transformFn === 'function') {
-						await transformFn.call(transformer, chunk, transformController);
-					} else {
-						transformController.enqueue(chunk as unknown as O);
+					try {
+						if (typeof transformFn === 'function') {
+							await transformFn.call(transformer, chunk, transformController);
+						} else {
+							transformController.enqueue(chunk as unknown as O);
+						}
+					} catch (err) {
+						try {
+							readableController.error(err);
+						} catch {
+							// Readable side may already be closed or errored.
+						}
+						throw err;
 					}
 				},
 				async close() {
-					if (typeof flushFn === 'function') {
-						await flushFn.call(transformer, transformController);
+					try {
+						if (typeof flushFn === 'function') {
+							await flushFn.call(transformer, transformController);
+						}
+					} catch (err) {
+						try {
+							readableController.error(err);
+						} catch {
+							// Readable side may already be closed or errored.
+						}
+						throw err;
 					}
 					try {
 						readableController.close();
