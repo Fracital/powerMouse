@@ -1092,11 +1092,34 @@ function matchImageSetOpen(input: string, i: number): number {
 const IMPORTANT_TAIL_RE = /!\s*important$/i;
 const DOUBLE_QUOTE_GLOBAL_RE = /"/g;
 
+const CSS_WS_CHAR_RE = /\s/;
+
+function isCssWsAt(str: string, idx: number): boolean {
+	const c = str.charCodeAt(idx);
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		(c > 127 && CSS_WS_CHAR_RE.test(str[idx]))
+	);
+}
+
 function splitClassTokens(raw: string | null): string[] | null {
 	if (!raw) return null;
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
-	return !/\s/.test(trimmed) ? [trimmed] : trimmed.split(/\s+/);
+	const len = trimmed.length;
+	let i = 0;
+	while (i < len && !isCssWsAt(trimmed, i)) i++;
+	if (i === len) return [trimmed];
+	const out = [trimmed.slice(0, i)];
+	while (i < len) {
+		while (i < len && isCssWsAt(trimmed, i)) i++;
+		if (i >= len) break;
+		const start = i;
+		while (i < len && !isCssWsAt(trimmed, i)) i++;
+		out.push(trimmed.slice(start, i));
+	}
+	return out;
 }
 
 function resolveCssUrlToken(
@@ -2472,7 +2495,6 @@ const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
 const VAR_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])var\(/i;
 
 const SCOPE_PSEUDO_RE = /:scope(?![a-zA-Z0-9_-])/gi;
-const CSS_WS_CHAR_RE = /\s/;
 const CSS_COMMENT_STRIP_RE = /\/\*[\s\S]*?\*\//g;
 
 function hasCssWsToken(lower: string, token: string): boolean {

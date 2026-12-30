@@ -1494,9 +1494,53 @@ function fallbackBtoa(input: string): string {
 
 const BRIDGE_WS_GLOBAL_RE = /\s+/g;
 const BRIDGE_WS_CHAR_RE = /\s/;
+const BRIDGE_MARGIN_TOKEN_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/;
 const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
+
+function isBridgeWsAt(str: string, idx: number): boolean {
+	const c = str.charCodeAt(idx);
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		(c > 127 && BRIDGE_WS_CHAR_RE.test(str[idx]))
+	);
+}
+
+function hasWindowFeatureToken(lower: string, tokenName: string): boolean {
+	const tlen = tokenName.length;
+	const len = lower.length;
+	let i = 0;
+	while (i < len) {
+		while (
+			i < len &&
+			(lower.charCodeAt(i) === 44 || isBridgeWsAt(lower, i))
+		) {
+			i++;
+		}
+		if (i >= len) break;
+		const start = i;
+		while (
+			i < len &&
+			lower.charCodeAt(i) !== 44 &&
+			!isBridgeWsAt(lower, i)
+		) {
+			i++;
+		}
+		const tokLen = i - start;
+		if (tokLen === tlen && lower.startsWith(tokenName, start)) return true;
+		if (
+			tokLen > tlen &&
+			lower.charCodeAt(start + tlen) === 61 &&
+			lower.startsWith(tokenName, start)
+		) {
+			const val = lower.slice(start + tlen + 1, i);
+			if (val !== '0' && val !== 'no' && val !== 'false') return true;
+		}
+	}
+	return false;
+}
 
 function hasBridgeRelToken(lower: string, token: string): boolean {
 	const tlen = token.length;
@@ -9269,15 +9313,22 @@ export function installWorkerDomGlobals(
 		BridgeMarginSpec,
 	] => {
 		const trimmed = String(raw).trim();
-		const tokens = (trimmed || '0px').split(/\s+/).filter(Boolean);
-		if (tokens.length === 0 || tokens.length > 4) {
-			throw createBridgeDOMException(
-				"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
-				'SyntaxError',
-			);
-		}
-		const parsed: BridgeMarginSpec[] = tokens.map((tok) => {
-			const m = tok.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/);
+		const s = trimmed || '0px';
+		const len = s.length;
+		const parsed: BridgeMarginSpec[] = [];
+		let i = 0;
+		while (i < len) {
+			while (i < len && isBridgeWsAt(s, i)) i++;
+			if (i >= len) break;
+			const start = i;
+			while (i < len && !isBridgeWsAt(s, i)) i++;
+			if (parsed.length === 4) {
+				throw createBridgeDOMException(
+					"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
+					'SyntaxError',
+				);
+			}
+			const m = BRIDGE_MARGIN_TOKEN_RE.exec(s.slice(start, i));
 			if (!m) {
 				throw createBridgeDOMException(
 					"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
@@ -9285,8 +9336,14 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const num = Number(m[1]);
-			return { value: num === 0 ? 0 : num, unit: m[2] as 'px' | '%' };
-		});
+			parsed.push({ value: num === 0 ? 0 : num, unit: m[2] as 'px' | '%' });
+		}
+		if (parsed.length === 0) {
+			throw createBridgeDOMException(
+				"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
+				'SyntaxError',
+			);
+		}
 		if (parsed.length === 1) {
 			return [parsed[0], parsed[0], parsed[0], parsed[0]];
 		}
@@ -11997,22 +12054,15 @@ export function installWorkerDomGlobals(
 					: String(windowTarget);
 			const featuresStr =
 				features === undefined || features === null ? '' : String(features);
-			const tokens = featuresStr
-				.toLowerCase()
-				.split(/[\s,]+/)
-				.map((tok) => tok.trim())
-				.filter(Boolean);
-			const hasFeatureToken = (tokenName: string): boolean =>
-				tokens.some((tok) => {
-					if (tok === tokenName) return true;
-					if (tok.startsWith(`${tokenName}=`)) {
-						const val = tok.slice(tokenName.length + 1);
-						return val !== '0' && val !== 'no' && val !== 'false';
-					}
-					return false;
-				});
-			const noreferrer = hasFeatureToken('noreferrer');
-			const noopener = noreferrer || hasFeatureToken('noopener');
+			const featuresLower = featuresStr ? featuresStr.toLowerCase() : '';
+			const noreferrer = featuresLower
+				? hasWindowFeatureToken(featuresLower, 'noreferrer')
+				: false;
+			const noopener =
+				noreferrer ||
+				(featuresLower
+					? hasWindowFeatureToken(featuresLower, 'noopener')
+					: false);
 			const popupId =
 				noopener || noreferrer
 					? undefined
