@@ -440,14 +440,18 @@ function decodeBasicHtmlAttr(raw: string): string {
 const SCRIPT_ATTR_RE = new Map<string, RegExp>();
 
 function readScriptAttr(attrs: string, attrName: string): string | null {
-	const key = attrName.toLowerCase();
-	let re = SCRIPT_ATTR_RE.get(key);
+	if (!attrs.includes('=')) return null;
+	let re = SCRIPT_ATTR_RE.get(attrName);
 	if (!re) {
-		re = new RegExp(
-			`(?:^|\\s)${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
-			'i',
-		);
-		SCRIPT_ATTR_RE.set(key, re);
+		const key = attrName.toLowerCase();
+		re = SCRIPT_ATTR_RE.get(key);
+		if (!re) {
+			re = new RegExp(
+				`(?:^|\\s)${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
+				'i',
+			);
+			SCRIPT_ATTR_RE.set(key, re);
+		}
 	}
 	const m = re.exec(attrs);
 	return m ? decodeBasicHtmlAttr(m[1] ?? m[2] ?? m[3] ?? '') : null;

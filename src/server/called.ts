@@ -86,7 +86,15 @@ const POLICIES = [
 /** what Chrome's navigation asks for (its Accept header) */
 const NAVIGATION_ACCEPT =
 	'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7';
-const TOKEN_SHAPE = new RegExp(`^[0-9a-f]{${CALL_TOKEN_DIGITS}}$`);
+const isCallToken = (token: string): boolean => {
+	if (token.length !== CALL_TOKEN_DIGITS) return false;
+	for (let i = 0; i < CALL_TOKEN_DIGITS; i++) {
+		const c = token.charCodeAt(i);
+		if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) continue;
+		return false;
+	}
+	return true;
+};
 /** how many tokens, and how many calls in progress, are kept at most */
 const MAX_PENDING = 1024;
 /** how many clients that called are remembered as done */
@@ -164,7 +172,7 @@ export function allowCallToken(
 	route: string,
 	directory: string,
 ): boolean {
-	if (typeof token !== 'string' || !TOKEN_SHAPE.test(token)) return false;
+	if (typeof token !== 'string' || !isCallToken(token)) return false;
 	const href = withoutHash(route);
 	if (!href) return false;
 	sweep(tokens, true);
@@ -735,7 +743,7 @@ export async function calledEvent(
 	const token = request.headers.get(CALL_TOKEN_HEADER) ?? '';
 	if (
 		!clientId ||
-		!TOKEN_SHAPE.test(token) ||
+		!isCallToken(token) ||
 		done.has(clientId) ||
 		!CALL_TYPES.includes(type)
 	)
