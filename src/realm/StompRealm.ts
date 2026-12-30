@@ -1247,13 +1247,35 @@ function hasUseStrictDirective(source: string): boolean {
 
 const BUMP_HEAP_SOURCE_URL_MAX_CHARS = 4096;
 
+function hasSchemePrefix(value: string): boolean {
+	if (value.length < 2) return false;
+	const first = value.charCodeAt(0);
+	if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122))) {
+		return false;
+	}
+	for (let i = 1; i < value.length; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 58) return true;
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 45 ||
+			c === 46
+		)) {
+			return false;
+		}
+	}
+	return false;
+}
+
 function appendSourceUrl(code: string, filename?: string): string {
 	if (!filename) return code;
 	if (
 		code.length > BUMP_HEAP_SOURCE_URL_MAX_CHARS &&
-		typeof (
-			globalThis as unknown as { __rw_lower_compartment_wasm?: unknown }
-		).__rw_lower_compartment_wasm === 'function'
+		typeof (globalThis as unknown as { __rw_lower_compartment_wasm?: unknown })
+			.__rw_lower_compartment_wasm === 'function'
 	) {
 		return code;
 	}
@@ -5088,13 +5110,10 @@ export class StompRealm {
 	}
 
 	#resolveReexportSpecifier(from: string, parentSpecifier: string): string {
-		if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(from)) {
+		if (hasSchemePrefix(from)) {
 			return from;
 		}
-		if (
-			this.#moduleLoader &&
-			!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(parentSpecifier)
-		) {
+		if (this.#moduleLoader && !hasSchemePrefix(parentSpecifier)) {
 			return from;
 		}
 		try {

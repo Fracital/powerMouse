@@ -16,6 +16,48 @@ import type {
 	StompRewriterOutput,
 } from './StompRealm';
 
+function isEnumNumericLiteral(value: string): boolean {
+	const len = value.length;
+	if (len === 0) return false;
+	let i = value.charCodeAt(0) === 45 ? 1 : 0;
+	if (i >= len) return false;
+	if (
+		value.charCodeAt(i) === 48 &&
+		i + 1 < len &&
+		value.charCodeAt(i + 1) === 120
+	) {
+		i += 2;
+		if (i >= len) return false;
+		for (; i < len; i++) {
+			const c = value.charCodeAt(i);
+			if (!(
+				(c >= 48 && c <= 57) ||
+				(c >= 65 && c <= 70) ||
+				(c >= 97 && c <= 102)
+			)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	const startDigits = i;
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	if (i === startDigits) return false;
+	if (i === len) return true;
+	if (value.charCodeAt(i) !== 46) return false;
+	i++;
+	if (i >= len) return false;
+	for (; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 // ---- Public Types ------------------------------------------------------------
 
 export type JsxRuntimeMode = 'automatic' | 'automatic-dev' | 'classic';
@@ -1950,7 +1992,7 @@ class TsxTransformer {
 					const parsedNum = Number(transformedInit);
 					if (
 						Number.isFinite(parsedNum) &&
-						/^-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)$/.test(transformedInit)
+						isEnumNumericLiteral(transformedInit)
 					) {
 						lines.push(
 							`\t${enumName}[${enumName}[${keyJson}] = ${transformedInit}] = ${keyJson};`,
