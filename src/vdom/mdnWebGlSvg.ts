@@ -1566,6 +1566,10 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	polygonOffset(factor: number, units: number): void {
+		if (!Number.isFinite(factor) || !Number.isFinite(units)) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		this._polygonOffsetFactor = factor;
 		this._polygonOffsetUnits = units;
 	}
@@ -1629,6 +1633,18 @@ export class VirtualWebGLRenderingContext {
 		ref: number,
 		mask: number,
 	): void {
+		if (
+			face !== GL_CONSTANTS.FRONT &&
+			face !== GL_CONSTANTS.BACK &&
+			face !== GL_CONSTANTS.FRONT_AND_BACK
+		) {
+			this._setError(GL_CONSTANTS.INVALID_ENUM);
+			return;
+		}
+		if (!Number.isFinite(ref)) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		if (face === GL_CONSTANTS.FRONT || face === GL_CONSTANTS.FRONT_AND_BACK) {
 			this._stencilFuncFront = func;
 			this._stencilRefFront = ref;
@@ -1646,6 +1662,14 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	stencilMaskSeparate(face: number, mask: number): void {
+		if (
+			face !== GL_CONSTANTS.FRONT &&
+			face !== GL_CONSTANTS.BACK &&
+			face !== GL_CONSTANTS.FRONT_AND_BACK
+		) {
+			this._setError(GL_CONSTANTS.INVALID_ENUM);
+			return;
+		}
 		if (face === GL_CONSTANTS.FRONT || face === GL_CONSTANTS.FRONT_AND_BACK) {
 			this._stencilWriteMaskFront = mask >>> 0;
 		}
@@ -1664,6 +1688,14 @@ export class VirtualWebGLRenderingContext {
 		zfail: number,
 		zpass: number,
 	): void {
+		if (
+			face !== GL_CONSTANTS.FRONT &&
+			face !== GL_CONSTANTS.BACK &&
+			face !== GL_CONSTANTS.FRONT_AND_BACK
+		) {
+			this._setError(GL_CONSTANTS.INVALID_ENUM);
+			return;
+		}
 		if (face === GL_CONSTANTS.FRONT || face === GL_CONSTANTS.FRONT_AND_BACK) {
 			this._stencilFailFront = fail;
 			this._stencilZFailFront = zfail;
