@@ -3269,4 +3269,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave221_control_closure_class_bigint_try_malformed_fuzz() {
+		let mut state: u32 = 0x2210_0221;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function cf{i}(x = {a}, ...rest) {{ var s = 0; for (var k = 0; k < 3; k++) {{ if (k === 1) continue; s += (() => x + rest.length + {b})(); }} return s; }}"),
+				format!("class W21_{i} {{ #v = {a}; static {{ this.k = {b}; }} get v() {{ return this.#v; }} }} var m{i} = `b=${{{a}n + {b}n}}:${{/y{a}/i.test('Y{a}')}}`;"),
+				format!("function tl{i}() {{ var r = 0; out: try {{ for (var j = 0; j < 2; j++) {{ if (j === 1) break out; r += {a}; }} }} catch (e) {{ r = {b}; }} finally {{ r += 1; }} return r; }}"),
+				if i % 4 == 0 {
+					format!("function mal{i}(a = [{{ /* eof")
+				} else {
+					format!("function ok21_{i}() {{ return {a}n * {b}n; }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
