@@ -1379,4 +1379,42 @@ mod tests {
             assert!(out.css.contains(&format!(".grid-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_animation_transform_filter_mask_url_fuzz() {
+        let mut state: u32 = 0x517c_c1b7;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let decls = [
+            "animation: \"fade in\" 0.3s ease-in-out infinite alternate;",
+            "transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1), opacity 150ms;",
+            "transform: translate3d(1rem, -2vh, 0) rotate(45deg) scale(1.1);",
+            "filter: url(#blur-fx) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));",
+            "clip-path: polygon(0 0, 100% 0, 100% 80%, 0 100%);",
+            "mask-image: url(\"masks/fade mask(1).svg#m\");",
+            "backdrop-filter: blur(8px) saturate(1.2);",
+        ];
+        for i in 0..200 {
+            let d1 = decls[(next() as usize) % decls.len()];
+            let d2 = decls[(next() as usize) % decls.len()];
+            let css = format!(
+                "@keyframes \"fade in\" {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }} \
+                 .fx-{i} {{ {d1} {d2} }}"
+            );
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".fx-{i}")));
+        }
+    }
 }
