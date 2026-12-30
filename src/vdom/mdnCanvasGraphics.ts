@@ -2878,10 +2878,11 @@ export function parseCssColor(input: string): RGBA | null {
 	return cacheCssColor(input, null);
 }
 
+const HEX_DIGITS = '0123456789abcdef';
+
 function serializeColor(c: RGBA): string {
 	if (c.a === 1) {
-		const hex = (n: number) => n.toString(16).padStart(2, '0');
-		return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}`;
+		return `#${HEX_DIGITS[c.r >> 4]}${HEX_DIGITS[c.r & 15]}${HEX_DIGITS[c.g >> 4]}${HEX_DIGITS[c.g & 15]}${HEX_DIGITS[c.b >> 4]}${HEX_DIGITS[c.b & 15]}`;
 	}
 	return `rgba(${c.r}, ${c.g}, ${c.b}, ${Number(c.a.toFixed(4))})`;
 }

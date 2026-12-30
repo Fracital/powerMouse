@@ -168,10 +168,14 @@ import type {
 import RemoteTransport from '../transport/RemoteTransport';
 import { connectionLost } from '../transport/RevivingTransport';
 import { RpcHelper } from '../transport/rpc';
-import serveTransport, { type DecorateHandshake } from '../transport/serveTransport';
+import serveTransport, {
+	type DecorateHandshake,
+} from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
 import StreamTransport from '../transport/StreamTransport';
-import TransparentHttpTransport, { AdSessionTracker } from '../transport/transparentHttp';
+import TransparentHttpTransport, {
+	AdSessionTracker,
+} from '../transport/transparentHttp';
 import {
 	transportLog,
 	watchTransportNotes,
@@ -413,13 +417,19 @@ export type {
 	RequestInfo,
 } from '../transport/messages';
 
-function mintObfuscateKey(): string {
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
+const HEX_CHARS = '0123456789abcdef';
+
+function bytesToHex(bytes: Uint8Array): string {
 	let out = '';
-	for (let i = 0; i < bytes.length; i++)
-		out += bytes[i]!.toString(16).padStart(2, '0');
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i]!;
+		out += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
+	}
 	return out;
+}
+
+function mintObfuscateKey(): string {
+	return bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
 }
 
 export interface ControllerInit {
@@ -1881,9 +1891,7 @@ export class StompController extends EventTarget {
 	 * (ControllerInitMessage.token): the worker tells it shaking hands again
 	 * from another controller taking its address
 	 */
-	#token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) =>
-		byte.toString(16).padStart(2, '0'),
-	).join('');
+	#token = bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
 	/** a handshake offered to a worker that may have stopped (see #standIn) */
 	#standby?: { port: MessagePort; at: number; stopServing?: () => void };
 	/** the run of the worker that last declined an offer, and when */
@@ -2999,13 +3007,7 @@ export class StompController extends EventTarget {
 							},
 							ensureFrame: (options) =>
 								new Promise<HTMLIFrameElement | null>((resolve) => {
-									const bytes = new Uint8Array(16);
-									crypto.getRandomValues(bytes);
-									let hex = '';
-									for (let i = 0; i < bytes.length; i++) {
-										hex += bytes[i]!.toString(16).padStart(2, '0');
-									}
-									const key = `__adFrame_${hex}`;
+									const key = `__adFrame_${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
 									let settled = false;
 									const cleanup = () => {
 										pendingEnsureFrames.delete(key);
@@ -3042,13 +3044,7 @@ export class StompController extends EventTarget {
 								}),
 							ensureShadowHost: (options) =>
 								new Promise<HTMLElement | null>((resolve) => {
-									const bytes = new Uint8Array(16);
-									crypto.getRandomValues(bytes);
-									let hex = '';
-									for (let i = 0; i < bytes.length; i++) {
-										hex += bytes[i]!.toString(16).padStart(2, '0');
-									}
-									const key = `__adShadow_${hex}`;
+									const key = `__adShadow_${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
 									let settled = false;
 									const cleanup = () => {
 										pendingEnsureFrames.delete(key);
@@ -3851,10 +3847,7 @@ export class StompController extends EventTarget {
 		if (!this.#apartServed) return Promise.resolve(null);
 		return (this.#apart ??= (async () => {
 			await this.#ready;
-			const token = Array.from(
-				crypto.getRandomValues(new Uint8Array(16)),
-				(byte) => byte.toString(16).padStart(2, '0'),
-			).join('');
+			const token = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
 			const agent = await this.#call('apartAgent', {
 				token,
 				script: new URL(
@@ -6325,10 +6318,9 @@ export class StompController extends EventTarget {
 	 * agent does not answer gives none (the call throws).
 	 */
 	async callToken(routed: string): Promise<string> {
-		const bytes = crypto.getRandomValues(new Uint8Array(CALL_TOKEN_DIGITS / 2));
-		const token = Array.from(bytes, (byte) =>
-			byte.toString(16).padStart(2, '0'),
-		).join('');
+		const token = bytesToHex(
+			crypto.getRandomValues(new Uint8Array(CALL_TOKEN_DIGITS / 2)),
+		);
 		const origin = new URL(routed, location.href).origin;
 		if (origin !== location.origin && this.#sites?.has(origin)) {
 			if (this.config.dialing !== true)
@@ -9054,7 +9046,10 @@ export class StompController extends EventTarget {
 							if (pending) {
 								const waitFn = (
 									pending as {
-										settled?: (build?: boolean, ms?: number) => Promise<boolean>;
+										settled?: (
+											build?: boolean,
+											ms?: number,
+										) => Promise<boolean>;
 									}
 								).settled;
 								const waitPromise =
