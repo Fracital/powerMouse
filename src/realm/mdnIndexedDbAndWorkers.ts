@@ -806,11 +806,11 @@ export class VirtualIDBRequest<T = unknown> extends VirtualEventTarget {
 	}
 
 	/** @internal */
-	_reject(error: Error): void {
+	_reject(error: Error): boolean {
 		this.#readyState = 'done';
 		this.#result = undefined;
 		this.#error = error;
-		this.dispatchEvent(new VirtualEvent('error', { cancelable: true }));
+		return !this.dispatchEvent(new VirtualEvent('error', { cancelable: true }));
 	}
 }
 
@@ -1795,11 +1795,15 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 					err instanceof Error
 						? err
 						: createDOMException(String(err), 'UnknownError');
-				request._reject(error);
+				const reqPrevented = request._reject(error);
 				this.#error = error;
 				const txErrEvent = new VirtualEvent('error', { cancelable: true });
 				this.dispatchEvent(txErrEvent);
-				if (!txErrEvent.defaultPrevented && !this.#isTerminal()) {
+				if (
+					!reqPrevented &&
+					!txErrEvent.defaultPrevented &&
+					!this.#isTerminal()
+				) {
 					this.#abortInternal(error);
 					return;
 				}
