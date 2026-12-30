@@ -1297,19 +1297,22 @@ export class VirtualMutationObserver {
 		options: VirtualMutationObserverInit | null = {},
 	): void {
 		const opts = options ?? {};
+		const rawAttributeFilter = opts.attributeFilter;
+		const rawAttributes = opts.attributes;
+		const rawCharacterData = opts.characterData;
 		const attributeOldValue = Boolean(opts.attributeOldValue);
 		const characterDataOldValue = Boolean(opts.characterDataOldValue);
 		const attributes =
-			opts.attributes !== undefined
-				? Boolean(opts.attributes)
-				: Boolean(attributeOldValue || opts.attributeFilter !== undefined);
+			rawAttributes !== undefined
+				? Boolean(rawAttributes)
+				: Boolean(attributeOldValue || rawAttributeFilter !== undefined);
 		const characterData =
-			opts.characterData !== undefined
-				? Boolean(opts.characterData)
+			rawCharacterData !== undefined
+				? Boolean(rawCharacterData)
 				: characterDataOldValue;
 		if (
 			!attributes &&
-			(attributeOldValue || opts.attributeFilter !== undefined)
+			(attributeOldValue || rawAttributeFilter !== undefined)
 		) {
 			throw new TypeError(
 				'MutationObserver.observe: attributes cannot be false when attributeOldValue or attributeFilter is specified',
@@ -1327,8 +1330,8 @@ export class VirtualMutationObserver {
 			subtree: Boolean(opts.subtree),
 			attributeOldValue,
 			characterDataOldValue,
-			attributeFilter: opts.attributeFilter
-				? opts.attributeFilter.map((a) => a.toLowerCase())
+			attributeFilter: rawAttributeFilter
+				? rawAttributeFilter.map((a) => a.toLowerCase())
 				: undefined,
 		};
 
@@ -3035,7 +3038,8 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		this.host = host;
 		this.mode = init.mode;
 		this.delegatesFocus = Boolean(init.delegatesFocus);
-		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
+		const slotAssignment = init.slotAssignment;
+		this.slotAssignment = slotAssignment === 'manual' ? 'manual' : 'named';
 		this.clonable = Boolean(init.clonable);
 		this.serializable = Boolean(init.serializable);
 		this._declarative = Boolean(init._declarative);
@@ -4462,9 +4466,10 @@ export class VirtualDocumentTimeline {
 
 	constructor(options: VirtualDocumentTimelineOptions | null = {}) {
 		const opts = options ?? {};
+		const originTime = opts.originTime;
 		this.originTime =
-			typeof opts.originTime === 'number' && Number.isFinite(opts.originTime)
-				? opts.originTime
+			typeof originTime === 'number' && Number.isFinite(originTime)
+				? originTime
 				: 0;
 	}
 
@@ -4581,11 +4586,13 @@ export class VirtualKeyframeEffect {
 					: 'auto',
 		};
 		if (typeof options === 'object' && options) {
-			if (options.pseudoElement !== undefined) {
-				this.pseudoElement = options.pseudoElement;
+			const pseudoElement = options.pseudoElement;
+			if (pseudoElement !== undefined) {
+				this.pseudoElement = pseudoElement;
 			}
-			if (options.composite) {
-				this.composite = options.composite;
+			const composite = options.composite;
+			if (composite) {
+				this.composite = composite;
 			}
 		}
 		this.setKeyframes(keyframes);
