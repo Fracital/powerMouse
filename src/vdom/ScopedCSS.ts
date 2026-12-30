@@ -2047,11 +2047,23 @@ const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
 	},
 );
 
-const UNSAFE_CSS_PREFIX_RE = /[^A-Za-z0-9_-]/;
-const UNSAFE_CSS_PREFIX_GLOBAL_RE = /[^A-Za-z0-9_-]/g;
-
 export function makeSafeCssPrefix(instanceId: string): string {
-	return `vdom-${UNSAFE_CSS_PREFIX_RE.test(instanceId) ? instanceId.replace(UNSAFE_CSS_PREFIX_GLOBAL_RE, '_') : instanceId}`;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < instanceId.length; i++) {
+		const c = instanceId.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		out += instanceId.slice(start, i) + '_';
+		start = i + 1;
+	}
+	return `vdom-${start === 0 ? instanceId : out + instanceId.slice(start)}`;
 }
 
 export function namespaceCustomPropertyName(
@@ -7363,7 +7375,25 @@ export class ScopedStyleEngine {
 			const { rootPx, selfPx, byNode } = ensureFontSizes();
 			// Unitless number inherits as a multiplier and resolves against this
 			// element's own computed font-size.
-			if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(lower)) {
+			const lowerLen = lower.length;
+			let isPlainNum = lowerLen > 0;
+			let ni = 0;
+			if (isPlainNum) {
+				const c0 = lower.charCodeAt(0);
+				if (c0 === 43 || c0 === 45) {
+					ni = 1;
+					if (ni >= lowerLen) isPlainNum = false;
+				}
+			}
+			let seenDot = false;
+			let seenDigit = false;
+			for (; isPlainNum && ni < lowerLen; ni++) {
+				const c = lower.charCodeAt(ni);
+				if (c >= 48 && c <= 57) seenDigit = true;
+				else if (c === 46 && !seenDot) seenDot = true;
+				else isPlainNum = false;
+			}
+			if (isPlainNum && seenDigit && lower.charCodeAt(lowerLen - 1) !== 46) {
 				const factor = Number.parseFloat(lower);
 				if (Number.isFinite(factor) && factor >= 0) {
 					return formatComputedPx(factor * selfPx);
