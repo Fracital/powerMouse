@@ -6,6 +6,6 @@ test('VirtualCookieStore.set skips non-finite Expires timestamps instead of emit
 	const src = readFileSync('src/realm/mdnIndexedDbAndWorkers.ts', 'utf8');
 	assert.match(
 		src,
-		/const ts = expires instanceof Date \? expires\.getTime\(\) : Number\(expires\);\s*if \(Number\.isFinite\(ts\)\) \{\s*parts\.push\(`Expires=\$\{new Date\(ts\)\.toUTCString\(\)\}`\);/,
+		/const ts = expires instanceof Date \? expires\.getTime\(\) : Number\(expires\);\s*if \(Number\.isFinite\(ts\) && Math\.abs\(ts\) <= 8\.64e15\) \{\s*parts\.push\(`Expires=\$\{new Date\(ts\)\.toUTCString\(\)\}`\);/,
 	);
 });

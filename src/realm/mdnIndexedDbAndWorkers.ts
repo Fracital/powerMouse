@@ -2725,7 +2725,7 @@ export class VirtualCookieStore extends VirtualEventTarget {
 		}
 		if (expires !== undefined && expires !== null) {
 			const ts = expires instanceof Date ? expires.getTime() : Number(expires);
-			if (Number.isFinite(ts)) {
+			if (Number.isFinite(ts) && Math.abs(ts) <= 8.64e15) {
 				parts.push(`Expires=${new Date(ts).toUTCString()}`);
 			}
 		}

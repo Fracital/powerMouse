@@ -1085,7 +1085,9 @@ export default class Cookies {
 				domain: cookie.domain,
 				path: cookie.path,
 				expires:
-					cookie.expires === undefined
+					cookie.expires === undefined ||
+					!Number.isFinite(cookie.expires) ||
+					Math.abs(cookie.expires) > 8.64e15
 						? null
 						: new Date(cookie.expires).toISOString(),
 				secure: cookie.secure,
