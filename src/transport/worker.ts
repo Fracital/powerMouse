@@ -32,11 +32,17 @@ import { watchCarrier } from './wispWebTransport';
 declare const self: DedicatedWorkerGlobalScope;
 
 function construct(descriptor: TransportModule): Promise<ProxyTransport> {
+	let moduleUrl: string;
+	try {
+		moduleUrl = new URL(descriptor.module, location.href).href;
+	} catch (error) {
+		return Promise.reject(error);
+	}
 	return constructTransport(
 		resolveHttp3(
 			{
 				...descriptor,
-				module: new URL(descriptor.module, location.href).href,
+				module: moduleUrl,
 			},
 			location.href,
 		),
