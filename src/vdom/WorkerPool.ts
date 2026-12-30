@@ -1353,7 +1353,11 @@ export class WorkerPool {
 					record.queuedMessages.length,
 				);
 				for (const item of pending) {
-					slot.worker.postMessage(item.message, item.transfer);
+					try {
+						slot.worker.postMessage(item.message, item.transfer);
+					} catch {
+						// Drop unsendable queued message if worker terminated or buffer detached.
+					}
 				}
 			}
 		}
@@ -1515,8 +1519,12 @@ export class WorkerPool {
 		}
 		const slot = this.slots.get(record.slotId);
 		if (!slot) return false;
-		slot.worker.postMessage(message, transfer);
-		return true;
+		try {
+			slot.worker.postMessage(message, transfer);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	getStats(): WorkerPoolStats {
