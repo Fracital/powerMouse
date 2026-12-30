@@ -493,6 +493,22 @@ mod tests {
 	}
 
 	#[test]
+	fn html_tokenizer_plaintext_and_scriptx_parity() {
+		let plain_buf = html::tokenize_html("<plaintext></plaintext><b>raw</b>");
+		// StartTag(plaintext) + Text("</plaintext><b>raw</b>") -- no EndTag.
+		assert_eq!(read_u32(&plain_buf, 0), 2);
+		assert_eq!(plain_buf[4], html::TOK_START_TAG);
+		let off = 4 + 1 + 2 + "plaintext".len() + 1 + 2;
+		assert_eq!(plain_buf[off], html::TOK_TEXT);
+		let tlen = read_u32(&plain_buf, off + 1) as usize;
+		assert_eq!(&plain_buf[off + 5..off + 5 + tlen], b"</plaintext><b>raw</b>");
+
+		// </scriptx> must not terminate <script>.
+		let sx_buf = html::tokenize_html("<script>var a='</scriptx>';</script>");
+		assert_eq!(read_u32(&sx_buf, 0), 3);
+	}
+
+	#[test]
 	fn html_tokenizer_comment_end_bang_parity() {
 		let input = "<!--hi--!><p>ok</p>";
 		let buf = html::tokenize_html(input);

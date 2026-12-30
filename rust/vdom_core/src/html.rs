@@ -70,7 +70,7 @@ fn is_attr_key_stop(b: u8) -> bool {
 fn is_rawtext_tag(lower_name: &[u8]) -> bool {
 	matches!(
 		lower_name,
-		b"script" | b"style" | b"textarea" | b"title" | b"noembed" | b"noframes" | b"xmp"
+		b"script" | b"style" | b"textarea" | b"title" | b"noembed" | b"noframes" | b"xmp" | b"plaintext"
 	)
 }
 
@@ -225,6 +225,9 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 }
 
 fn find_rawtext_end(bytes: &[u8], start: usize, tag_lower: &[u8]) -> Option<(usize, usize)> {
+	if tag_lower == b"plaintext" {
+		return None;
+	}
 	if tag_lower == b"script" {
 		return find_script_end(bytes, start);
 	}
