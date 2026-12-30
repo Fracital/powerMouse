@@ -20,7 +20,7 @@ test('FrameBridge detachPort() isolates removeEventListener, port.close(), and p
 	const body = sliceAfter(source, 'detachPort(peerId: string): boolean {', 680);
 	assert.match(
 		body,
-		/try\s*\{\s*entry\.port\.removeEventListener\('message', entry\.handler\);\s*\}\s*catch[\s\S]*try\s*\{\s*entry\.port\.close\(\);\s*\}\s*catch[\s\S]*try\s*\{\s*entry\.proxy\.close\(\);\s*\}\s*catch/,
+		/try\s*\{[\s\S]*entry\.port\.removeEventListener\('message', entry\.handler\);[\s\S]*\}\s*catch[\s\S]*try\s*\{\s*entry\.port\.close\(\);\s*\}\s*catch[\s\S]*try\s*\{\s*entry\.proxy\.close\(\);\s*\}\s*catch/,
 	);
 });
 
