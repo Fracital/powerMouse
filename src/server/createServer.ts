@@ -377,7 +377,24 @@ interface AddressRecord {
 /** how many addresses a scope remembers (a host that passes no id adds one per load) */
 const ADDRESS_ROWS = 64;
 /** the segment an address adds to its scope */
-const ADDRESS_SEGMENT = /^[A-Za-z0-9_-]{1,32}\/$/;
+const isAddressSegment = (key: string, start: number): boolean => {
+	const end = key.length - 1;
+	const len = end - start;
+	if (len < 1 || len > 32 || key.charCodeAt(end) !== 47) return false;
+	for (let i = start; i < end; i++) {
+		const c = key.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+};
 
 /**
  * The codec of the controller that was (or is) registered at `directory`,
@@ -550,7 +567,7 @@ export default async function createServer(
 	const records = (await store.getAll(range)) as AddressRecord[];
 	const rows = keys
 		.map((key, i) => ({ key, at: records[i]?.at ?? 0 }))
-		.filter(({ key }) => ADDRESS_SEGMENT.test(key.slice(scopeKey.length)))
+		.filter(({ key }) => isAddressSegment(key, scopeKey.length))
 		.sort((a, b) => a.at - b.at);
 	for (const { key } of rows.slice(0, Math.max(0, rows.length - ADDRESS_ROWS)))
 		await store.delete(key);

@@ -583,7 +583,17 @@ export function callPageResponse(pathname: string): Response | null {
 /** the longest a called document's load is held for a frame of it (callHold) */
 const HOLD_MS = CALL_WAIT_MS + 15_000;
 /** a hold's query: `?hold=` and the document's name for it */
-const HOLD_SHAPE = /^\?hold=[0-9a-f-]{1,64}$/;
+const isHoldQuery = (url: string, queryAt: number): boolean => {
+	const start = queryAt + 6;
+	const len = url.length - start;
+	if (len < 1 || len > 64) return false;
+	for (let i = start; i < url.length; i++) {
+		const c = url.charCodeAt(i);
+		if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c === 45) continue;
+		return false;
+	}
+	return true;
+};
 const HOLD_RESPONSE_INIT: ResponseInit = {
 	status: 204,
 	headers: { 'cache-control': 'no-store' },
@@ -604,7 +614,7 @@ function callHold(event: FetchEvent, pathname: string): boolean {
 		queryAt === -1 ||
 		!request.url.startsWith('?hold=', queryAt) ||
 		!isCallPagePath(pathname) ||
-		!HOLD_SHAPE.test(request.url.slice(queryAt))
+		!isHoldQuery(request.url, queryAt)
 	)
 		return false;
 	if (request.signal?.aborted) {

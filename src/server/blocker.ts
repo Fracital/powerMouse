@@ -239,7 +239,20 @@ export interface Decision {
 }
 
 const DATA_URL_RE = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s;
-const BASE64_SUFFIX_RE = /;base64$/i;
+const hasBase64Suffix = (params: string): boolean => {
+	const len = params.length;
+	return (
+		len >= 7 &&
+		params.charCodeAt(len - 7) === 59 &&
+		(params.charCodeAt(len - 6) | 32) === 98 &&
+		(params.charCodeAt(len - 5) | 32) === 97 &&
+		(params.charCodeAt(len - 4) | 32) === 115 &&
+		(params.charCodeAt(len - 3) | 32) === 101 &&
+		params.charCodeAt(len - 2) === 54 &&
+		params.charCodeAt(len - 1) === 52
+	);
+};
+const HEX_CHARS = '0123456789abcdef';
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
@@ -263,7 +276,7 @@ function dataResource(
 	if (!match) return null;
 	let result: { body: Uint8Array<ArrayBuffer>; type: string } | null;
 	try {
-		const text = BASE64_SUFFIX_RE.test(match[2])
+		const text = hasBase64Suffix(match[2])
 			? atob(match[3])
 			: decodeURIComponent(match[3]);
 		const body = new Uint8Array(text.length);
