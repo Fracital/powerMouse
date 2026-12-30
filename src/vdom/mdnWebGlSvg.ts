@@ -6337,7 +6337,13 @@ export class VirtualSVGLength {
 			this._valueInSpecifiedUnits = 0;
 			return;
 		}
-		this._valueInSpecifiedUnits = Number(m[1]);
+		const n = Number(m[1]);
+		if (!Number.isFinite(n)) {
+			this._unitType = VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+			this._valueInSpecifiedUnits = 0;
+			return;
+		}
+		this._valueInSpecifiedUnits = n;
 		const suffix = (m[2] ?? '').toLowerCase();
 		this._unitType =
 			SVG_UNIT_BY_SUFFIX[suffix] ?? VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
@@ -6398,7 +6404,14 @@ export class VirtualSVGLength {
 				'SyntaxError',
 			);
 		}
-		this._valueInSpecifiedUnits = Number(m[1]);
+		const n = Number(m[1]);
+		if (!Number.isFinite(n)) {
+			throw new VirtualDOMException(
+				`Invalid SVGLength string: ${trimmed}`,
+				'SyntaxError',
+			);
+		}
+		this._valueInSpecifiedUnits = n;
 		const suffix = (m[2] ?? '').toLowerCase();
 		this._unitType =
 			SVG_UNIT_BY_SUFFIX[suffix] ?? VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
