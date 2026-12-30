@@ -1346,4 +1346,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn deterministic_200_grid_math_color_mix_nesting_fuzz() {
+        let mut state: u32 = 0x3b8f_12a9;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let decls = [
+            "grid-template-columns: repeat(auto-fit, minmax(clamp(12rem, 20vw, 24rem), 1fr));",
+            "width: calc(min(100vw, 90rem) - max(1rem, 2vh));",
+            "color: color-mix(in oklch, light-dark(#111, #eee) 70%, transparent);",
+            "font-size: clamp(0.875rem, 1.5vw + 0.5rem, 2rem);",
+            "gap: max(0.5rem, min(2vw, 1.5rem));",
+        ];
+        for i in 0..200 {
+            let d1 = decls[(next() as usize) % decls.len()];
+            let d2 = decls[(next() as usize) % decls.len()];
+            let css = format!(".grid-{i} {{ display: grid; {d1} & > .cell {{ {d2} }} }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".grid-{i}")));
+        }
+    }
 }
