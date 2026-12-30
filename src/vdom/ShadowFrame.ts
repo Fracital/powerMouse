@@ -791,6 +791,18 @@ function hasKnownNavScheme(s: string): boolean {
 	return false;
 }
 
+function isSignedIntDigits(value: string): boolean {
+	const len = value.length;
+	if (len === 0) return false;
+	let i = value.charCodeAt(0) === 45 ? 1 : 0;
+	if (i >= len) return false;
+	for (; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 function normalizeUserAgentString(ua: string): string {
 	return ua.includes('HeadlessChrome/')
 		? ua.replace(/\bHeadlessChrome\//g, 'Chrome/')
@@ -3971,7 +3983,7 @@ export class ShadowFrame {
 									}
 									if (key === 'max-age') {
 										const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
-										if (MAX_AGE_INT_RE.test(val)) maxAge = parseInt(val, 10);
+										if (isSignedIntDigits(val)) maxAge = parseInt(val, 10);
 									} else if (key === 'expires') {
 										const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
 										const t = Date.parse(val);
