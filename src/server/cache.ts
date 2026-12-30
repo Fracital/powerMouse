@@ -494,11 +494,15 @@ export function splitForStores(
 			cancelled = true;
 			const abortError = new Error('the page gave the response up');
 			for (let i = 0; i < stores.length; i++) {
-				stores[i]?.error(abortError);
+				try {
+					stores[i]?.error(abortError);
+				} catch {
+					/* store branch already closed or errored */
+				}
 				stores[i] = null;
 			}
 			try {
-				await reader.cancel(reason);
+				await reader.cancel(reason).catch(ignore);
 			} finally {
 				try {
 					reader.releaseLock();
