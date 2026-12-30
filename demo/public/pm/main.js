@@ -1329,10 +1329,12 @@ const toB64URL = (bytes) => {
 		.replace(/\//g, '_')
 		.replace(/=+$/, '');
 };
-const fromB64URL = (text) =>
-	Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) =>
-		c.charCodeAt(0),
-	);
+const fromB64URL = (text) => {
+	const std = text.replace(/-/g, '+').replace(/_/g, '/');
+	const pad = std.length % 4;
+	const padded = pad ? std + '='.repeat(4 - pad) : std;
+	return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+};
 /** the UV flag of authenticator data (WebAuthn 6.1: bit 2 of the flags byte) */
 const verifiedIn = (authData) => (new Uint8Array(authData)[32] & 0x04) !== 0;
 
