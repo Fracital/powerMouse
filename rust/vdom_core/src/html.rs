@@ -276,8 +276,9 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 	let mut i = 0usize;
 	let mut text_start = 0usize;
 	let mut attrs: Vec<(usize, usize, usize, usize)> = Vec::new();
-	// Tracks active namespace integration scopes: 1 = <svg>, 2 = <foreignObject>.
+	// Tracks active namespace integration scopes: 1 = <svg>, 2 = <foreignObject>, 3 = <math>.
 	let mut ns_scopes: Vec<u8> = Vec::new();
+	let mut ns_counts = [0u32; 4];
 
 	let flush_text = |out: &mut Vec<u8>, count: &mut u32, start: usize, end: usize| {
 		if end > start {
@@ -436,16 +437,20 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 			push_lower_ascii(out, &bytes[name_start..name_start + name_len]);
 			if !ns_scopes.is_empty() {
 				let lname = &out[lower_start..lower_start + name_len];
-				if lname == b"svg" {
-					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 1) {
-						ns_scopes.truncate(pos);
-					}
+				let target = if lname == b"svg" {
+					1
 				} else if lname == b"foreignobject" {
-					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 2) {
-						ns_scopes.truncate(pos);
-					}
+					2
 				} else if lname == b"math" {
-					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 3) {
+					3
+				} else {
+					0
+				};
+				if target != 0 && ns_counts[target as usize] > 0 {
+					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == target) {
+						for &s in &ns_scopes[pos..] {
+							ns_counts[s as usize] -= 1;
+						}
 						ns_scopes.truncate(pos);
 					}
 				}
@@ -572,10 +577,13 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 				if !self_closing {
 					if lname == b"svg" {
 						ns_scopes.push(1);
+						ns_counts[1] += 1;
 					} else if lname == b"math" {
 						ns_scopes.push(3);
+						ns_counts[3] += 1;
 					} else if in_svg && lname == b"foreignobject" {
 						ns_scopes.push(2);
+						ns_counts[2] += 1;
 					}
 				}
 				is_svg_title = in_svg && lname == b"title";
