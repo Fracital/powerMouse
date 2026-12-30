@@ -700,7 +700,10 @@ export class VirtualAudioBuffer {
 		bufferOffset = 0,
 	): void {
 		const src = this.getChannelData(channelNumber);
-		const offset = Math.max(0, Math.floor(bufferOffset));
+		const rawOffset = Number(bufferOffset);
+		const offset = Number.isFinite(rawOffset)
+			? Math.max(0, Math.trunc(rawOffset))
+			: 0;
 		const count = Math.min(
 			destination.length,
 			Math.max(0, src.length - offset),
@@ -716,7 +719,10 @@ export class VirtualAudioBuffer {
 		bufferOffset = 0,
 	): void {
 		const dst = this.getChannelData(channelNumber);
-		const offset = Math.max(0, Math.floor(bufferOffset));
+		const rawOffset = Number(bufferOffset);
+		const offset = Number.isFinite(rawOffset)
+			? Math.max(0, Math.trunc(rawOffset))
+			: 0;
 		const count = Math.min(source.length, Math.max(0, dst.length - offset));
 		for (let i = 0; i < count; i++) {
 			dst[offset + i] = source[i];

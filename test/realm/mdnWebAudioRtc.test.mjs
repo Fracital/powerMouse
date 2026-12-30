@@ -157,6 +157,11 @@ describe('VirtualOfflineAudioContext DSP rendering', () => {
 			name: 'IndexSizeError',
 		});
 		assert.equal(srcBuf.getChannelData(0.9).length, 4000);
+		const tmp = new Float32Array(2);
+		srcBuf.copyToChannel(new Float32Array([0.25, 0.75]), 0, NaN);
+		srcBuf.copyFromChannel(tmp, 0, Infinity);
+		assert.equal(tmp[0], 0.25);
+		assert.equal(tmp[1], 0.75);
 	});
 
 	test('supports square, sawtooth, triangle, and custom PeriodicWave oscillators', async () => {
