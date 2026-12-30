@@ -24,6 +24,7 @@ export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
 export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, VirtualAbortSignal } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
 export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement, VirtualHTMLSelectElement, VirtualHTMLOptionElement, VirtualHTMLTextAreaElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
+export { VirtualMediaSource, VirtualSourceBuffer } from ${JSON.stringify(join(cwd, 'src/vdom/WorkerGraphicsMediaApis.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -750,6 +751,41 @@ test('select item/namedItem/selectedIndex and textarea min/maxLength handle WebI
 		ta.minLength = Number.POSITIVE_INFINITY;
 		assert.equal(ta.maxLength, 0);
 		assert.equal(ta.minLength, 0);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualMediaSource and VirtualSourceBuffer coerce MIME types once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const ms = new mod.VirtualMediaSource();
+		let addCalls = 0;
+		assert.throws(
+			() =>
+				ms.addSourceBuffer({
+					toString() {
+						addCalls++;
+						return 'audio/x-invalid';
+					},
+				}),
+			(err) => err.name === 'NotSupportedError',
+		);
+		assert.equal(addCalls, 1);
+
+		const sb = new mod.VirtualSourceBuffer('video/mp4');
+		let changeCalls = 0;
+		assert.throws(
+			() =>
+				sb.changeType({
+					toString() {
+						changeCalls++;
+						return 'audio/x-invalid';
+					},
+				}),
+			(err) => err.name === 'NotSupportedError',
+		);
+		assert.equal(changeCalls, 1);
 	} finally {
 		cleanup();
 	}

@@ -3838,19 +3838,20 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 	}
 
 	changeType(type: string): void {
-		if (!type || !VirtualMediaSource.isTypeSupported(type)) {
+		const raw = String(type);
+		if (!raw || !VirtualMediaSource.isTypeSupported(raw)) {
 			throw new VirtualDOMException(
-				`The type provided ('${String(type)}') is unsupported.`,
+				`The type provided ('${raw}') is unsupported.`,
 				'NotSupportedError',
 			);
 		}
-		this._mimeType = type;
+		this._mimeType = raw;
 		if (this._bridge) {
 			this._bridge.sendMediaCommand({
 				type: 'ms_change_type',
 				msId: this._msId,
 				sbId: this._sbId,
-				mimeType: type,
+				mimeType: raw,
 			});
 		}
 	}
@@ -4184,9 +4185,10 @@ export class VirtualMediaSource extends VirtualEventTarget {
 	}
 
 	addSourceBuffer(mimeType: string): VirtualSourceBuffer {
-		if (!mimeType || !VirtualMediaSource.isTypeSupported(mimeType)) {
+		const raw = String(mimeType);
+		if (!raw || !VirtualMediaSource.isTypeSupported(raw)) {
 			throw new VirtualDOMException(
-				`The type provided ('${String(mimeType)}') is unsupported.`,
+				`The type provided ('${raw}') is unsupported.`,
 				'NotSupportedError',
 			);
 		}
@@ -4194,7 +4196,7 @@ export class VirtualMediaSource extends VirtualEventTarget {
 			this._readyState = 'open';
 		}
 		const sb = new VirtualSourceBuffer(
-			mimeType,
+			raw,
 			this._bridge ?? undefined,
 			this._msId,
 		);
@@ -4587,9 +4589,11 @@ function ensureMediaProtoHooksInstalled(): void {
 		name: string,
 		value: string,
 	): void {
-		origSetAttr.call(this, name, value);
-		if (!insideSrcSetter && String(name).toLowerCase() === 'src') {
-			dispatchSrcUpdate(this, String(value));
+		const rawName = String(name);
+		const rawVal = String(value);
+		origSetAttr.call(this, rawName, rawVal);
+		if (!insideSrcSetter && rawName.toLowerCase() === 'src') {
+			dispatchSrcUpdate(this, rawVal);
 		}
 	};
 
@@ -4597,8 +4601,9 @@ function ensureMediaProtoHooksInstalled(): void {
 		this: VirtualHTMLMediaElement,
 		name: string,
 	): void {
-		origRemoveAttr.call(this, name);
-		if (!insideSrcSetter && String(name).toLowerCase() === 'src') {
+		const rawName = String(name);
+		origRemoveAttr.call(this, rawName);
+		if (!insideSrcSetter && rawName.toLowerCase() === 'src') {
 			dispatchSrcUpdate(this, '');
 		}
 	};

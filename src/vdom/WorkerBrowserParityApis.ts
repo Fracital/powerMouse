@@ -2088,23 +2088,29 @@ function installDocumentProtoParity(
 		return this;
 	});
 	defineNativeMethod(docProto, 'close', () => {});
-	defineNativeMethod(docProto, 'createAttribute', (name: string) => ({
-		nodeType: 2,
-		name: String(name),
-		nodeName: String(name),
-		value: '',
-		nodeValue: '',
-	}));
+	defineNativeMethod(docProto, 'createAttribute', (name: string) => {
+		const attrName = String(name);
+		return {
+			nodeType: 2,
+			name: attrName,
+			nodeName: attrName,
+			value: '',
+			nodeValue: '',
+		};
+	});
 	defineNativeMethod(
 		docProto,
 		'createAttributeNS',
-		(_ns: string | null, name: string) => ({
-			nodeType: 2,
-			name: String(name),
-			nodeName: String(name),
-			value: '',
-			nodeValue: '',
-		}),
+		(_ns: string | null, name: string) => {
+			const attrName = String(name);
+			return {
+				nodeType: 2,
+				name: attrName,
+				nodeName: attrName,
+				value: '',
+				nodeValue: '',
+			};
+		},
 	);
 	defineNativeMethod(
 		docProto,
@@ -2121,12 +2127,15 @@ function installDocumentProtoParity(
 	defineNativeMethod(
 		docProto,
 		'createProcessingInstruction',
-		(targetName: string, data: string) => ({
-			nodeType: 7,
-			target: String(targetName),
-			nodeName: String(targetName),
-			data: String(data),
-		}),
+		(targetName: string, data: string) => {
+			const t = String(targetName);
+			return {
+				nodeType: 7,
+				target: t,
+				nodeName: t,
+				data: String(data),
+			};
+		},
 	);
 	defineNativeMethod(docProto, 'createExpression', () => ({
 		evaluate: () => null,
