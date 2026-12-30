@@ -41,9 +41,12 @@ const {
 	VirtualNodeFilter,
 	VirtualTreeWalker,
 } = await import(pathToFileURL(domCorePath).href);
-const { VirtualCSSStyleSheet, VirtualMediaQueryList } = await import(
-	pathToFileURL(cssomPath).href
-);
+const {
+	VirtualCSSStyleDeclaration,
+	VirtualCSSStyleSheet,
+	VirtualMediaQueryList,
+	VirtualResizeObserver,
+} = await import(pathToFileURL(cssomPath).href);
 
 describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 	test('VirtualCSSMediaRule mutations invalidate parentStyleSheet._rawCssText', () => {
@@ -173,5 +176,37 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(inserted, 1);
 		assert.equal(sheet.cssRules.length, 3);
 		assert.equal(sheet.cssRules[1].selectorText, '.c');
+	});
+
+	test('VirtualResizeObserver.observe preserves state for same box and clamps NaN dimensions', () => {
+		const doc = new VirtualDocument();
+		const el = doc.createElement('div');
+		let calls = 0;
+		const ro = new VirtualResizeObserver(() => {
+			calls++;
+		});
+
+		ro.observe(el);
+		ro.notifyResize(el, { width: 100, height: 50 });
+		assert.equal(calls, 1);
+
+		// Re-observing with the same box must not reset lastWidth/lastHeight.
+		ro.observe(el);
+		ro.notifyResize(el, { width: 100, height: 50 });
+		assert.equal(calls, 1);
+
+		// NaN dimensions clamp to 0 so repeated notifications do not loop.
+		ro.notifyResize(el, { width: NaN, height: Infinity });
+		assert.equal(calls, 2);
+		ro.notifyResize(el, { width: NaN, height: Infinity });
+		assert.equal(calls, 2);
+	});
+
+	test('VirtualCSSStyleDeclaration.item returns empty string for non-finite indices', () => {
+		const style = new VirtualCSSStyleDeclaration(null, 'color: red;');
+		assert.equal(style.item(0), 'color');
+		assert.equal(style.item(NaN), '');
+		assert.equal(style.item(Infinity), '');
+		assert.equal(style.item(-Infinity), '');
 	});
 });

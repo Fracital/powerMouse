@@ -55,8 +55,8 @@ function makeRect(
 	width: number,
 	height: number,
 ): VirtualDOMRect {
-	const w = Math.max(0, width);
-	const h = Math.max(0, height);
+	const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+	const h = Number.isFinite(height) ? Math.max(0, height) : 0;
 	return Object.freeze({
 		x,
 		y,
@@ -260,7 +260,7 @@ export class VirtualCSSStyleDeclaration {
 
 	item(index: number): string {
 		const idx = Math.trunc(Number(index));
-		if (idx < 0 || idx >= this._props.size) return '';
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._props.size) return '';
 		let i = 0;
 		for (const key of this._props.keys()) {
 			if (i === idx) return key;
@@ -1836,8 +1836,11 @@ export class VirtualResizeObserver {
 		target: VirtualElement,
 		options: VirtualResizeObserverOptions = {},
 	): void {
+		const box = options.box ?? 'content-box';
+		const existing = this._targets.get(target);
+		if (existing && existing.box === box) return;
 		this._targets.set(target, {
-			box: options.box ?? 'content-box',
+			box,
 			lastWidth: -1,
 			lastHeight: -1,
 		});
