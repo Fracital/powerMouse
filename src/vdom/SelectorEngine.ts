@@ -584,8 +584,12 @@ class SelectorParser {
 	}
 }
 
+const WS_TEST_RE = /\s/;
+
 export function parseNthExpr(raw: string): NthExpr {
-	const s = raw.replace(WS_GLOBAL_RE, '').toLowerCase();
+	const s = (
+		WS_TEST_RE.test(raw) ? raw.replace(WS_GLOBAL_RE, '') : raw
+	).toLowerCase();
 	if (s === 'odd') return { a: 2, b: 1 };
 	if (s === 'even') return { a: 2, b: 0 };
 

@@ -1089,6 +1089,15 @@ function matchImageSetOpen(input: string, i: number): number {
 	return -1;
 }
 
+const IMPORTANT_TAIL_RE = /!\s*important$/i;
+
+function splitClassTokens(raw: string | null): string[] | null {
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	return !/\s/.test(trimmed) ? [trimmed] : trimmed.split(/\s+/);
+}
+
 function resolveCssUrlToken(
 	raw: string,
 	baseUrl: string | undefined,
@@ -6056,9 +6065,12 @@ export class ScopedStyleEngine {
 				}
 				const rawVal = css.slice(valStart, valEnd).trim();
 				if (!rawVal) continue;
-				const isImportant = /!\s*important$/i.test(rawVal);
-				const value = isImportant
-					? rawVal.replace(/!\s*important$/i, '').trim()
+				const importantMatch = rawVal.includes('!')
+					? IMPORTANT_TAIL_RE.exec(rawVal)
+					: null;
+				const isImportant = importantMatch !== null;
+				const value = importantMatch
+					? rawVal.slice(0, importantMatch.index).trim()
 					: rawVal;
 				if (!value) continue;
 				// Walk backwards to the enclosing '{' and its selector preamble.
@@ -6796,7 +6808,7 @@ export class ScopedStyleEngine {
 		const elId = element.id;
 		const elTag = element.localName;
 		const rawClass = element.getAttribute('class');
-		const classList = rawClass ? rawClass.trim().split(/\s+/) : null;
+		const classList = splitClassTokens(rawClass);
 		const seen = new Set<CompiledRule>();
 
 		const checkBucket = (bucket: CompiledRule[] | undefined): void => {
@@ -6942,7 +6954,7 @@ export class ScopedStyleEngine {
 			if (hasIdx.byClass.size > 0) {
 				if (classList === undefined) {
 					const rawClass = element.getAttribute('class');
-					classList = rawClass ? rawClass.trim().split(/\s+/) : null;
+					classList = splitClassTokens(rawClass);
 				}
 				if (classList) {
 					for (let c = 0; c < classList.length; c++) {
