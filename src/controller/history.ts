@@ -56,7 +56,10 @@ async function waitAtMost(
 		await Promise.race([
 			promise.catch(ignore),
 			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, Math.max(0, ms));
+				timer = setTimeout(
+					resolve,
+					Number.isFinite(ms) ? Math.min(0x7fffffff, Math.max(0, ms)) : 0,
+				);
 			}),
 		]);
 	} finally {

@@ -4764,7 +4764,7 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 							this.#emitChunk();
 						}
 					},
-					Math.max(1, Math.floor(ms)),
+					Math.min(0x7fffffff, Math.max(1, Math.floor(ms))),
 				);
 			}
 		}

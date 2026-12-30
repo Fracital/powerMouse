@@ -865,6 +865,9 @@ export class RealmEnvironment {
 			throw new TypeError('setTimeout callback must be a function');
 		}
 		if (this.#disposed) return 0;
+		const safeDelay = Number.isFinite(delay)
+			? Math.min(0x7fffffff, Math.max(0, delay))
+			: 0;
 		const id = this.#nextTimerId++;
 		const handle = globalThis.setTimeout(() => {
 			this.#timers.delete(id);
@@ -874,7 +877,7 @@ export class RealmEnvironment {
 			} catch (err) {
 				this.#reportTimerError('setTimeout', err);
 			}
-		}, delay);
+		}, safeDelay);
 		this.#timers.set(id, { kind: 'timeout', handle });
 		return id;
 	}
@@ -899,6 +902,9 @@ export class RealmEnvironment {
 			throw new TypeError('setInterval callback must be a function');
 		}
 		if (this.#disposed) return 0;
+		const safeDelay = Number.isFinite(delay)
+			? Math.min(0x7fffffff, Math.max(0, delay))
+			: 0;
 		const id = this.#nextTimerId++;
 		const handle = globalThis.setInterval(() => {
 			if (this.#disposed) {
@@ -910,7 +916,7 @@ export class RealmEnvironment {
 			} catch (err) {
 				this.#reportTimerError('setInterval', err);
 			}
-		}, delay);
+		}, safeDelay);
 		this.#timers.set(id, { kind: 'interval', handle });
 		return id;
 	}
