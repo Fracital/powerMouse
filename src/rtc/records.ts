@@ -112,11 +112,17 @@ export interface Transmit {
 
 /** the payload of an OUT_TRANSMIT record (after its tag) */
 export function decodeTransmit(bytes: Uint8Array): Transmit {
+	if (bytes.length < 5)
+		throw new RangeError('Truncated OUT_TRANSMIT record header');
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const srcLen = view.getUint16(1);
+	if (5 + srcLen > bytes.length)
+		throw new RangeError('Truncated OUT_TRANSMIT source address');
 	const source = decoder.decode(bytes.subarray(3, 3 + srcLen));
 	const dstLen = view.getUint16(3 + srcLen);
 	const at = 5 + srcLen;
+	if (at + dstLen > bytes.length)
+		throw new RangeError('Truncated OUT_TRANSMIT destination address');
 	const destination = decoder.decode(bytes.subarray(at, at + dstLen));
 	return {
 		proto: bytes[0] === 1 ? 'udp' : 'tcp',
@@ -144,6 +150,8 @@ export function decodeChannelData(bytes: Uint8Array): {
 	binary: boolean;
 	payload: Uint8Array;
 } {
+	if (bytes.length < 3)
+		throw new RangeError('Truncated ChannelData record header');
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	return {
 		channel: view.getUint16(0),
@@ -244,13 +252,22 @@ export function encodeFrame(frame: Frame, age: number): Uint8Array {
  * `[id u32][spatial u8][temporal u8][count u8][dependencies u32...]`
  */
 export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
+	if (bytes.length < 25)
+		throw new RangeError('Truncated OUT_MEDIA_DATA record header');
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const ridLen = bytes[20];
 	let at = 25 + ridLen;
+	if (at > bytes.length)
+		throw new RangeError('Truncated OUT_MEDIA_DATA rid field');
 	let svc: Svc | undefined;
 	if (bytes[3] & FLAG_DESCRIBED) {
+		if (at + 7 > bytes.length)
+			throw new RangeError('Truncated OUT_MEDIA_DATA svc header');
+		const depCount = bytes[at + 6];
+		if (at + 7 + 4 * depCount > bytes.length)
+			throw new RangeError('Truncated OUT_MEDIA_DATA svc dependencies');
 		const deps = [];
-		for (let n = 0; n < bytes[at + 6]; n++)
+		for (let n = 0; n < depCount; n++)
 			deps.push(view.getUint32(at + 7 + 4 * n));
 		svc = {
 			id: view.getUint32(at),
