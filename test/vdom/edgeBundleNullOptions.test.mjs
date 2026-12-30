@@ -584,3 +584,12 @@ test('VirtualMediaStreamTrack.applyConstraints allows null constraints', async (
 		/async applyConstraints\(\s*constraints: Record<string, unknown> \| null = \{\},\s*\): Promise<void>/,
 	);
 });
+
+test('WorkerPool constructor guards null options', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/vdom/WorkerPool.ts'), 'utf8');
+	assert.match(
+		src,
+		/constructor\(options: WorkerPoolOptions \| null = \{\}\)\s*\{\s*const opts = options \?\? \{\};/,
+	);
+});

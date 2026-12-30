@@ -741,25 +741,26 @@ export class WorkerPool {
 	private disposed = false;
 	private readonly unregisterOomReclaimer: () => void;
 
-	constructor(options: WorkerPoolOptions = {}) {
+	constructor(options: WorkerPoolOptions | null = {}) {
+		const opts = options ?? {};
 		this.maxActiveWorkers = Math.max(
 			1,
-			options.maxActiveWorkers ?? defaultMaxWorkers(),
+			opts.maxActiveWorkers ?? defaultMaxWorkers(),
 		);
 		this.maxIdleWorkers = Math.max(
 			0,
-			Math.floor(options.maxIdleWorkers ?? defaultMaxIdleWorkers()),
+			Math.floor(opts.maxIdleWorkers ?? defaultMaxIdleWorkers()),
 		);
-		this.freezeAfterMs = Math.max(0, options.freezeAfterMs ?? 30_000);
+		this.freezeAfterMs = Math.max(0, opts.freezeAfterMs ?? 30_000);
 		this.idleEvictMs =
-			options.idleEvictMs !== undefined
-				? Math.max(0, options.idleEvictMs)
+			opts.idleEvictMs !== undefined
+				? Math.max(0, opts.idleEvictMs)
 				: this.freezeAfterMs > 0
 					? Math.min(15_000, this.freezeAfterMs)
 					: 0;
-		this.strictSiteIsolation = options.strictSiteIsolation === true;
-		this.workerFactory = options.workerFactory ?? defaultWorkerFactory;
-		this.onStateChange = options.onStateChange;
+		this.strictSiteIsolation = opts.strictSiteIsolation === true;
+		this.workerFactory = opts.workerFactory ?? defaultWorkerFactory;
+		this.onStateChange = opts.onStateChange;
 		this.unregisterOomReclaimer = registerWasmOomReclaimer(() => {
 			this.evictIdleWorkers(0);
 		});
