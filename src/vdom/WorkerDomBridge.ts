@@ -811,12 +811,15 @@ class BridgeTouchEvent extends VirtualUIEvent {
 	constructor(type: string, init: BridgeTouchEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.touches = Object.freeze(opts.touches ? opts.touches.slice() : []);
+		const touches = opts.touches;
+		const targetTouches = opts.targetTouches;
+		const changedTouches = opts.changedTouches;
+		this.touches = Object.freeze(touches ? touches.slice() : []);
 		this.targetTouches = Object.freeze(
-			opts.targetTouches ? opts.targetTouches.slice() : [],
+			targetTouches ? targetTouches.slice() : [],
 		);
 		this.changedTouches = Object.freeze(
-			opts.changedTouches ? opts.changedTouches.slice() : [],
+			changedTouches ? changedTouches.slice() : [],
 		);
 		this.altKey = Boolean(opts.altKey);
 		this.metaKey = Boolean(opts.metaKey);
@@ -12014,16 +12017,19 @@ export function installWorkerDomGlobals(
 	): void => {
 		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
+			const left = xOrOpts.left;
+			const top = xOrOpts.top;
+			const rawBehavior = xOrOpts.behavior;
 			scrollX =
-				typeof xOrOpts.left === 'number' && Number.isFinite(xOrOpts.left)
-					? Math.max(0, xOrOpts.left)
+				typeof left === 'number' && Number.isFinite(left)
+					? Math.max(0, left)
 					: readCurrentScrollX();
 			scrollY =
-				typeof xOrOpts.top === 'number' && Number.isFinite(xOrOpts.top)
-					? Math.max(0, xOrOpts.top)
+				typeof top === 'number' && Number.isFinite(top)
+					? Math.max(0, top)
 					: readCurrentScrollY();
-			if (typeof xOrOpts.behavior === 'string') {
-				behavior = xOrOpts.behavior;
+			if (typeof rawBehavior === 'string') {
+				behavior = rawBehavior;
 			}
 		} else {
 			const rawX = Number(xOrOpts);
@@ -12046,10 +12052,11 @@ export function installWorkerDomGlobals(
 		const baseY = readCurrentScrollY();
 		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
+			const rawBehavior = xOrOpts.behavior;
 			scrollX = Math.max(0, baseX + (Number(xOrOpts.left) || 0));
 			scrollY = Math.max(0, baseY + (Number(xOrOpts.top) || 0));
-			if (typeof xOrOpts.behavior === 'string') {
-				behavior = xOrOpts.behavior;
+			if (typeof rawBehavior === 'string') {
+				behavior = rawBehavior;
 			}
 		} else {
 			scrollX = Math.max(0, baseX + (Number(xOrOpts) || 0));
