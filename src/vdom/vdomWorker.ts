@@ -5914,7 +5914,8 @@ export class VdomWorkerRuntime {
 			for (const t of state.pendingTimers) {
 				if (!t.callbackSource) continue;
 				const fnName = t.kind === 'interval' ? 'setInterval' : 'setTimeout';
-				const delay = Math.max(0, t.remainingMs);
+				const rawDelay = Number(t.remainingMs);
+				const delay = Number.isFinite(rawDelay) ? Math.max(0, rawDelay) : 0;
 				try {
 					this.realm.evaluate(
 						`${fnName}(${t.callbackSource}, ${delay});\nundefined;`,
