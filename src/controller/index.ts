@@ -7090,8 +7090,18 @@ export class StompController extends EventTarget {
 					if (refUrl.origin === currentUrl.origin) {
 						secSite = 'same-origin';
 					} else {
-						const refParts = refUrl.hostname.split('.').slice(-2).join('.');
-						const curParts = currentUrl.hostname.split('.').slice(-2).join('.');
+						const refD1 = refUrl.hostname.lastIndexOf('.');
+						const refD2 =
+							refD1 <= 0 ? -1 : refUrl.hostname.lastIndexOf('.', refD1 - 1);
+						const refParts =
+							refD2 === -1 ? refUrl.hostname : refUrl.hostname.slice(refD2 + 1);
+						const curD1 = currentUrl.hostname.lastIndexOf('.');
+						const curD2 =
+							curD1 <= 0 ? -1 : currentUrl.hostname.lastIndexOf('.', curD1 - 1);
+						const curParts =
+							curD2 === -1
+								? currentUrl.hostname
+								: currentUrl.hostname.slice(curD2 + 1);
 						secSite =
 							refUrl.protocol === currentUrl.protocol && refParts === curParts
 								? 'same-site'

@@ -99,7 +99,10 @@ function randomUuid(): string {
 }
 
 function normalizeServerUrl(url: string): string {
-	return url.trim().replace(/\/+$/, '') || '/vault';
+	const trimmed = url.trim();
+	let end = trimmed.length;
+	while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end--;
+	return (end === trimmed.length ? trimmed : trimmed.slice(0, end)) || '/vault';
 }
 
 function extractHost(urlOrHost: string): string {
@@ -111,7 +114,7 @@ function extractHost(urlOrHost: string): string {
 			: new URL(`https://${raw}`);
 		return parsed.hostname.toLowerCase();
 	} catch {
-		return raw.replace(/^www\./, '');
+		return raw.startsWith('www.') ? raw.slice(4) : raw;
 	}
 }
 

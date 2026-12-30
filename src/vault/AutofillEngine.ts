@@ -73,13 +73,16 @@ function normalizeHost(hostname: string): string {
  */
 export function getRegistrableDomain(hostname: string): string {
 	const host = normalizeHost(hostname);
-	if (!host) return '';
-	if (isIpAddress(host) || !host.includes('.')) return host;
-	const parts = host.split('.');
-	if (parts.length <= 2) return host;
-	const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+	if (!host || isIpAddress(host)) return host;
+	const d1 = host.lastIndexOf('.');
+	if (d1 <= 0) return host;
+	const d2 = host.lastIndexOf('.', d1 - 1);
+	if (d2 === -1) return host;
+	const lastTwo = host.slice(d2 + 1);
 	if (MULTI_PART_SUFFIXES.has(lastTwo)) {
-		return parts.length >= 3 ? `${parts[parts.length - 3]}.${lastTwo}` : host;
+		if (d2 === 0) return host;
+		const d3 = host.lastIndexOf('.', d2 - 1);
+		return d3 === -1 ? host : host.slice(d3 + 1);
 	}
 	return lastTwo;
 }

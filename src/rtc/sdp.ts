@@ -125,11 +125,25 @@ export function candidateLine(fields: CandidateFields): string {
 }
 
 export function isIPv4(host: string): boolean {
-	const parts = host.split('.');
-	return (
-		parts.length === 4 &&
-		parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) < 256)
-	);
+	const len = host.length;
+	let pos = 0;
+	for (let i = 0; i < 4; i++) {
+		let digits = 0;
+		let val = 0;
+		while (pos < len) {
+			const c = host.charCodeAt(pos);
+			if (c < 48 || c > 57) break;
+			if (++digits > 3) return false;
+			val = val * 10 + (c - 48);
+			pos++;
+		}
+		if (digits === 0 || val > 255) return false;
+		if (i < 3) {
+			if (pos >= len || host.charCodeAt(pos) !== 46) return false;
+			pos++;
+		}
+	}
+	return pos === len;
 }
 export const isAddress = (host: string) =>
 	isIPv4(host) || (host.includes(':') && /^[0-9a-fA-F:.]+$/.test(host));

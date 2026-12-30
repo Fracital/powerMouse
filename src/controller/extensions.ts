@@ -2431,7 +2431,11 @@ export class ExtensionHub {
 						{
 							type: 'radio',
 							command: 'site:site',
-							label: MENU_TEXT.onSite(site.hostname.replace(/^www\./, '')),
+							label: MENU_TEXT.onSite(
+								site.hostname.startsWith('www.')
+									? site.hostname.slice(4)
+									: site.hostname,
+							),
 							enabled: wants,
 							checked: checked === 'site',
 						},
@@ -3071,8 +3075,9 @@ function pageUrlMatches(
 	}
 	const host = url.hostname;
 	const path = url.pathname;
-	const query = url.search.replace(/^\?/, '');
-	const noRef = href.split('#')[0];
+	const query = url.search.startsWith('?') ? url.search.slice(1) : url.search;
+	const hashAt = href.indexOf('#');
+	const noRef = hashAt === -1 ? href : href.slice(0, hashAt);
 	const text = (key: string) =>
 		typeof filter[key] === 'string' ? String(filter[key]) : null;
 	const checks: [string, (value: string) => boolean][] = [

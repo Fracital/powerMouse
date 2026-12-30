@@ -206,13 +206,27 @@ export function encodeAddress(
 		if (!bytes) return null;
 		raw = bytes;
 	} else {
-		const parts = host.split('.');
-		if (parts.length !== 4) return null;
+		const len = host.length;
 		raw = new Uint8Array(4);
+		let pos = 0;
 		for (let k = 0; k < 4; k++) {
-			if (!/^\d{1,3}$/.test(parts[k]) || Number(parts[k]) > 255) return null;
-			raw[k] = Number(parts[k]);
+			let digits = 0;
+			let val = 0;
+			while (pos < len) {
+				const c = host.charCodeAt(pos);
+				if (c < 48 || c > 57) break;
+				if (++digits > 3) return null;
+				val = val * 10 + (c - 48);
+				pos++;
+			}
+			if (digits === 0 || val > 255) return null;
+			raw[k] = val;
+			if (k < 3) {
+				if (pos >= len || host.charCodeAt(pos) !== 46) return null;
+				pos++;
+			}
 		}
+		if (pos !== len) return null;
 	}
 	const out = new Uint8Array(4 + raw.length);
 	out[1] = raw.length === 4 ? 0x01 : 0x02;
