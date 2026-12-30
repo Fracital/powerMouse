@@ -649,7 +649,12 @@ export default class FetchModule extends Module<Client> {
 						const url = eventSourceURLs.get(
 							Reflect.apply(nativeEventTarget, that, EMPTY) as EventSource,
 						);
-						return url === undefined ? origin : new URL(url).origin;
+						if (url === undefined) return origin;
+						try {
+							return new URL(url).origin;
+						} catch {
+							return origin;
+						}
 					},
 				),
 			});
