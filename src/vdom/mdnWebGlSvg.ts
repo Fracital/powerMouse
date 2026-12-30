@@ -5582,15 +5582,15 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	vertexAttribDivisor(index: number, divisor: number): void {
 		if (
 			!Number.isInteger(index) ||
-			!Number.isFinite(divisor) ||
 			index < 0 ||
-			index >= this._maxVertexAttribs ||
-			divisor < 0
+			index >= this._maxVertexAttribs
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._boundVao._attribs[index].divisor = Math.trunc(divisor);
+		this._boundVao._attribs[index].divisor = Number.isFinite(divisor)
+			? Math.max(0, Math.trunc(divisor))
+			: 0;
 	}
 
 	drawArraysInstanced(
