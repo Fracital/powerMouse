@@ -1456,7 +1456,13 @@ export class MemoryCache {
 		if ((headers.get('vary') || '').trim() === '*') return false;
 		const lifetime = freshnessLifetime(headers);
 		if (lifetime === null || lifetime <= 0) return false;
-		return !(Number(headers.get('content-length')) > MEMORY_ENTRY_LIMIT);
+		const rawLength = headers.get('content-length');
+		if (rawLength !== null) {
+			const length = Number(rawLength);
+			if (!Number.isFinite(length) || length < 0 || length > MEMORY_ENTRY_LIMIT)
+				return false;
+		}
+		return true;
 	}
 	/** keep `body` (a branch of the response's) under `key`, once it is read */
 	async put(
