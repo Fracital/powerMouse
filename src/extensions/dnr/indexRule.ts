@@ -468,18 +468,21 @@ export function parseUrl(text: string): URL | null {
 	}
 }
 
+const PERCENT_20_RE = /%20/g;
+const LONE_SURROGATE_RE =
+	/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
 /** base::EscapeQueryParamValue(text, use_plus=true): kQueryCharmap keeps A-Z a-z 0-9 !'()*-._~ */
 export function escapeQueryParam(text: string): string {
 	let safe = text;
 	try {
-		return encodeURIComponent(safe).replace(/%20/g, '+');
+		const enc = encodeURIComponent(safe);
+		return enc.includes('%20') ? enc.replace(PERCENT_20_RE, '+') : enc;
 	} catch {
 		// a lone surrogate: Chrome's string came through UTF-8 as U+FFFD
-		safe = safe.replace(
-			/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
-			'�',
-		);
-		return encodeURIComponent(safe).replace(/%20/g, '+');
+		safe = safe.replace(LONE_SURROGATE_RE, '\uFFFD');
+		const enc = encodeURIComponent(safe);
+		return enc.includes('%20') ? enc.replace(PERCENT_20_RE, '+') : enc;
 	}
 }
 
