@@ -264,7 +264,11 @@ async function openStream(
 		if (closed) return;
 		closed = true;
 		postToPort(port, { type: 'close', reason } satisfies StreamMessage);
-		port.close();
+		try {
+			port.close();
+		} catch {
+			// port already closed
+		}
 		writer.close().catch(() => {});
 	};
 	port.onmessage = ({ data }: MessageEvent<StreamMessage>) => {
@@ -285,19 +289,28 @@ async function openStream(
 		} else if (data.type === 'close') {
 			if (closed) return;
 			closed = true;
-			port.close();
+			try {
+				port.close();
+			} catch {
+				// port already closed
+			}
 			// what was sent just before the close still leaves (a WebRTC
 			// connection's goodbye is its last datagram): the stream closes
 			// once those sends have settled, or after a moment if one never
 			// does
 			let finished = false;
+			let flushTimer: ReturnType<typeof setTimeout> | undefined;
 			finish = () => {
 				if (finished) return;
 				finished = true;
+				if (flushTimer !== undefined) {
+					clearTimeout(flushTimer);
+					flushTimer = undefined;
+				}
 				writer.close().catch(() => {});
 			};
 			if (sending === 0) finish();
-			else setTimeout(finish, CLOSE_FLUSH_MS);
+			else flushTimer = setTimeout(finish, CLOSE_FLUSH_MS);
 		}
 	};
 	port.start();
