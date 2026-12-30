@@ -438,12 +438,18 @@ export class VirtualAudioParam {
 				'InvalidStateError',
 			);
 		}
+		const curve = Float32Array.from(values);
+		for (let i = 0; i < curve.length; i++) {
+			if (!Number.isFinite(curve[i])) {
+				throw new TypeError('setValueCurveAtTime values must be finite');
+			}
+		}
 		this.#insertEvent({
 			kind: 'setValueCurve',
 			time: startTime,
-			value: this.#clamp(values[values.length - 1]),
+			value: this.#clamp(curve[curve.length - 1]),
 			duration,
-			values: Float32Array.from(values),
+			values: curve,
 		});
 		return this;
 	}
@@ -678,13 +684,14 @@ export class VirtualAudioBuffer {
 	}
 
 	getChannelData(channel: number): Float32Array {
-		if (channel < 0 || channel >= this.numberOfChannels) {
+		const ch = Math.trunc(Number(channel));
+		if (!Number.isFinite(ch) || ch < 0 || ch >= this.numberOfChannels) {
 			throw new VirtualAudioRtcDOMException(
 				`Channel index ${channel} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		return this.#channels[channel];
+		return this.#channels[ch];
 	}
 
 	copyFromChannel(

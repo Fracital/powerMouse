@@ -149,6 +149,14 @@ describe('VirtualOfflineAudioContext DSP rendering', () => {
 			TypeError,
 		);
 		assert.throws(() => gain.gain.setTargetAtTime(NaN, 0, 0.1), TypeError);
+		assert.throws(
+			() => gain.gain.setValueCurveAtTime([0, NaN], 0, 0.5),
+			TypeError,
+		);
+		assert.throws(() => srcBuf.getChannelData(NaN), {
+			name: 'IndexSizeError',
+		});
+		assert.equal(srcBuf.getChannelData(0.9).length, 4000);
 	});
 
 	test('supports square, sawtooth, triangle, and custom PeriodicWave oscillators', async () => {
