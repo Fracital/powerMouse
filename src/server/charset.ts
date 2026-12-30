@@ -11,6 +11,10 @@
 const PRESCAN_BYTES = 1024;
 
 const HEADER_CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i;
+const headerCharset = (contentType: string | null): string | null =>
+	contentType && contentType.includes(';')
+		? (HEADER_CHARSET_RE.exec(contentType)?.[1] ?? null)
+		: null;
 const META_CHARSET_RE =
 	/<meta[^>]*?\scharset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 const META_CONTENT_RE =
@@ -18,6 +22,8 @@ const META_CONTENT_RE =
 const META_CONTENT_REV_RE =
 	/<meta[^>]*?content\s*=\s*["']?[^"'>]*?charset\s*=\s*["']?\s*([a-z0-9_:.-]+)[^>]*?http-equiv\s*=\s*["']?content-type["']?/i;
 const XML_ENCODING_RE = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i;
+const xmlEncodingLabel = (head: string): string | null =>
+	head.startsWith('<?') ? (XML_ENCODING_RE.exec(head)?.[1] ?? null) : null;
 const isUtf16Label = (label: string): boolean => {
 	if (label.length < 5) return false;
 	if (
@@ -83,8 +89,8 @@ export function sniffCharset(
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
 
-	const fromHeader = HEADER_CHARSET_RE.exec(contentType || '');
-	if (fromHeader) return fromHeader[1];
+	const fromHeader = headerCharset(contentType);
+	if (fromHeader) return fromHeader;
 
 	// the prescan only has to find ASCII, so a Latin-1 view of the bytes is fine
 	const head = prescanHead(bytes);
@@ -96,8 +102,8 @@ export function sniffCharset(
 	const metaContent =
 		META_CONTENT_RE.exec(head) ?? META_CONTENT_REV_RE.exec(head);
 	if (metaContent) return metaContent[1];
-	const xml = XML_ENCODING_RE.exec(head);
-	if (xml) return xml[1];
+	const xml = xmlEncodingLabel(head);
+	if (xml) return xml;
 	return null;
 }
 
@@ -132,8 +138,8 @@ export function xmlEncoding(
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
 	const encoding =
-		labelEncoding(HEADER_CHARSET_RE.exec(contentType || '')?.[1]) ??
-		labelEncoding(XML_ENCODING_RE.exec(prescanHead(bytes))?.[1]) ??
+		labelEncoding(headerCharset(contentType) ?? undefined) ??
+		labelEncoding(xmlEncodingLabel(prescanHead(bytes)) ?? undefined) ??
 		'utf-8';
 	if (encoding === 'utf-16le' || encoding === 'utf-16be') return 'utf-8';
 	if (encoding === 'x-user-defined') return 'windows-1252';
@@ -249,7 +255,7 @@ export function scriptEncoding(
 	// a module is not decoded by a UTF-16 byte order mark (it fails to
 	// parse, natively too)
 	if (bom && (!module || bom === 'utf-8')) return bom;
-	const label = HEADER_CHARSET_RE.exec(contentType || '')?.[1];
+	const label = headerCharset(contentType) ?? undefined;
 	const encoding = labelEncoding(label);
 	if (
 		encoding &&
@@ -330,7 +336,7 @@ export function stylesheetEncoding(
 ): string {
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
-	const header = labelEncoding(HEADER_CHARSET_RE.exec(contentType || '')?.[1]);
+	const header = labelEncoding(headerCharset(contentType) ?? undefined);
 	if (header) return header;
 	if (bytes.length > CHARSET_RULE.length) {
 		let matched = true;

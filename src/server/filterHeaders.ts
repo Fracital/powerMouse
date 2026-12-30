@@ -107,7 +107,7 @@ function essenceOf(one: string): string {
 }
 
 function charsetOf(one: string): string | null {
-	return CHARSET_PARAM_RE.exec(one)?.[1] ?? null;
+	return one.includes(';') ? (CHARSET_PARAM_RE.exec(one)?.[1] ?? null) : null;
 }
 
 function paramKey(part: string): string {
