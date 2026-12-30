@@ -390,7 +390,13 @@ function registerController(
 		} catch {
 			// controller port already closed
 		}
-		for (const port of ports) port.close();
+		for (const port of ports) {
+			try {
+				port.close();
+			} catch {
+				// controller port already closed
+			}
+		}
 		return;
 	}
 	// the controller's wasm modules, for this thread (src/wasm/thread.ts):

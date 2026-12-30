@@ -423,8 +423,20 @@ export class WispSplit {
 	#end() {
 		if (this.#ended) return;
 		this.#ended = true;
-		for (const lane of this.#lanes) lane.end();
-		for (let i = 0; i < this.#waiting.length; i++) this.#waiting[i].end();
+		for (const lane of this.#lanes) {
+			try {
+				lane.end();
+			} catch {
+				// lane already ended
+			}
+		}
+		for (let i = 0; i < this.#waiting.length; i++) {
+			try {
+				this.#waiting[i].end();
+			} catch {
+				// waiting outlet already ended
+			}
+		}
 		this.#lanes.clear();
 		this.#waiting = [];
 		this.#streams.clear();

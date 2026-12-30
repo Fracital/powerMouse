@@ -545,7 +545,13 @@ export default class Http3Transport implements ProxyTransport {
 
 	/** close every QUIC connection (they also close themselves after 30 s idle) */
 	closeAll(): void {
-		for (const conn of this.#connections.values()) conn.close();
+		for (const conn of this.#connections.values()) {
+			try {
+				conn.close();
+			} catch {
+				// connection already closed
+			}
+		}
 		this.#connections.clear();
 	}
 
