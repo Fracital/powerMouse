@@ -4609,7 +4609,22 @@ export class VirtualCanvasRenderingContext2D {
 			dw = c;
 			dh = d;
 		}
-		if (dw === 0 || dh === 0 || sw === 0 || sh === 0) return;
+		if (
+			!Number.isFinite(sx) ||
+			!Number.isFinite(sy) ||
+			!Number.isFinite(sw) ||
+			!Number.isFinite(sh) ||
+			!Number.isFinite(dx) ||
+			!Number.isFinite(dy) ||
+			!Number.isFinite(dw) ||
+			!Number.isFinite(dh) ||
+			dw === 0 ||
+			dh === 0 ||
+			sw === 0 ||
+			sh === 0
+		) {
+			return;
+		}
 
 		const srcBuf = image.getPixelBuffer();
 		const inv = this._ctmMatrix().inverse();
