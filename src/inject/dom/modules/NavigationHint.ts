@@ -188,9 +188,15 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			const hash = real.indexOf('#');
 			const judged = this.judged === (hash === -1 ? real : real.slice(0, hash));
 			this.judged = null;
+			let parsedReal: URL;
+			try {
+				parsedReal = new URL(real);
+			} catch {
+				return null;
+			}
 			const refused = judged
 				? null
-				: parent.loadRefusal('frame-src', new URL(real), true);
+				: parent.loadRefusal('frame-src', parsedReal, true);
 			if (refused !== null && navigate.cancelable) {
 				// (the page's listeners hear of the navigation once: when it
 				// goes to the refusal URL, which reads as this destination)
