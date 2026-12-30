@@ -123,12 +123,12 @@ export function installDeviceIds(
 	};
 	// the browser's devices as last read: the ids of each kind, and of each
 	// group's members by kind
-	let inputs: Record<string, Set<string>> = {};
+	let inputs: Record<string, Set<string>> = Object.create(null);
 	let groups = new Map<string, Record<string, string[]>>();
 	/** the browser's devices, their ids known both ways */
 	const learn = async (): Promise<void> => {
 		try {
-			const ofKind: Record<string, Set<string>> = {};
+			const ofKind: Record<string, Set<string>> = Object.create(null);
 			const ofGroup = new Map<string, Record<string, string[]>>();
 			for (const device of (await Reflect.apply(
 				enumerate,
@@ -143,7 +143,7 @@ export function installDeviceIds(
 				if (id === '') continue;
 				(ofKind[kind] ??= new Set()).add(id);
 				let members = ofGroup.get(group);
-				if (!members) ofGroup.set(group, (members = {}));
+				if (!members) ofGroup.set(group, (members = Object.create(null)));
 				(members[kind] ??= []).push(id);
 			}
 			inputs = ofKind;
