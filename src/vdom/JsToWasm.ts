@@ -313,7 +313,7 @@ function unboxWasmValToJs(
 					new Uint8Array(memory.buffer, keyStrPtr + 8, keyLen),
 				);
 				const entryVal = dv.getBigUint64(entryPtr + 8, true);
-				obj[key] = unboxWasmValToJs(
+				const unboxed = unboxWasmValToJs(
 					entryVal,
 					memory,
 					doc,
@@ -321,6 +321,16 @@ function unboxWasmValToJs(
 					debugInfo,
 					memo,
 				);
+				if (key === '__proto__') {
+					Object.defineProperty(obj, key, {
+						value: unboxed,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					});
+				} else {
+					obj[key] = unboxed;
+				}
 			}
 			return obj;
 		}
