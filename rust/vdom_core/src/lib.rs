@@ -493,6 +493,17 @@ mod tests {
 	}
 
 	#[test]
+	fn html_tokenizer_comment_end_bang_parity() {
+		let input = "<!--hi--!><p>ok</p>";
+		let buf = html::tokenize_html(input);
+		assert_eq!(read_u32(&buf, 0), 4);
+		assert_eq!(buf[4], html::TOK_COMMENT);
+		let clen = read_u32(&buf, 5) as usize;
+		assert_eq!(&buf[9..9 + clen], b"hi");
+		assert_eq!(buf[9 + clen], html::TOK_START_TAG);
+	}
+
+	#[test]
 	fn adversarial_html_and_lz4_fuzz_does_not_panic() {
 		const TOKENS: &[&str] = &[
 			"<", ">", "</", "/>", "<!--", "-->", "<!-->", "<!--->", "<?", "<![CDATA[", "]]>",

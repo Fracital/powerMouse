@@ -316,14 +316,14 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 				push_u32(out, 0);
 				token_count = token_count.saturating_add(1);
 				i = content_start + 2;
-			} else if let Some(rel) = find_subslice(&bytes[content_start..], b"-->") {
+			} else if let Some((rel, close_len)) = find_comment_end(&bytes[content_start..]) {
 				let content_end = content_start + rel;
 				out.reserve(5 + (content_end - content_start));
 				out.push(TOK_COMMENT);
 				push_u32(out, (content_end - content_start) as u32);
 				out.extend_from_slice(&bytes[content_start..content_end]);
 				token_count = token_count.saturating_add(1);
-				i = content_end + 3;
+				i = content_end + close_len;
 			} else {
 				out.reserve(5 + (n - content_start));
 				out.push(TOK_COMMENT);
@@ -628,6 +628,28 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 	let mut out = Vec::new();
 	tokenize_html_into(input, &mut out);
 	out
+}
+
+/// HTML5 §13.2.5.49: comments terminate at either `-->` (3 bytes) or `--!>` (4 bytes).
+#[inline]
+fn find_comment_end(haystack: &[u8]) -> Option<(usize, usize)> {
+	let n = haystack.len();
+	let mut pos = 0usize;
+	while let Some(idx) = find_byte(haystack, pos, b'-') {
+		if idx + 2 >= n {
+			return None;
+		}
+		if haystack[idx + 1] == b'-' {
+			if haystack[idx + 2] == b'>' {
+				return Some((idx, 3));
+			}
+			if idx + 3 < n && haystack[idx + 2] == b'!' && haystack[idx + 3] == b'>' {
+				return Some((idx, 4));
+			}
+		}
+		pos = idx + 1;
+	}
+	None
 }
 
 #[inline]
