@@ -2724,8 +2724,10 @@ export class VirtualCookieStore extends VirtualEventTarget {
 			parts.push(`Domain=${domain}`);
 		}
 		if (expires !== undefined && expires !== null) {
-			const ts = expires instanceof Date ? expires.getTime() : expires;
-			parts.push(`Expires=${new Date(ts).toUTCString()}`);
+			const ts = expires instanceof Date ? expires.getTime() : Number(expires);
+			if (Number.isFinite(ts)) {
+				parts.push(`Expires=${new Date(ts).toUTCString()}`);
+			}
 		}
 		if (sameSite) {
 			const cap =
