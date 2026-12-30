@@ -621,8 +621,5 @@ test('makeWebGLFallbackTexSource and WorkerOffscreenCanvas guard non-finite dime
 		src,
 		/const w = Number\.isFinite\(rawW\) \? Math\.max\(1, Math\.trunc\(rawW\)\) : 1;/,
 	);
-	assert.match(
-		src,
-		/const w = Number\.isFinite\(rawW\) \? Math\.max\(0, Math\.trunc\(rawW\)\) : 0;/,
-	);
+	assert.match(src, /const w = toNonNegativeInt\(width\);/);
 });
