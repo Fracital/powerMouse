@@ -1118,4 +1118,20 @@ mod tests {
             out.css
         );
     }
+
+    #[test]
+    fn tailwind_escaped_arbitrary_selector_with_nesting() {
+        let css = r#"@layer utilities { .w-\[calc\(100\%-1rem\)\] { width: calc(100% - 1rem); &:has(> :is(html, :where(body))) { @starting-style { opacity: 0; } } } }"#;
+        let mut cfg = default_cfg();
+        cfg.scope_rem_units = true;
+        let out = scope_css_core(css, cfg);
+        assert!(
+            out.css.contains(".w-\\[calc\\(100\\%-1rem\\)\\]")
+                && out.css.contains("div:where(.vdom-html)")
+                && out.css.contains("div:where(.vdom-body)")
+                && out.css.contains("@starting-style"),
+            "unexpected Tailwind v4 arbitrary selector output: {}",
+            out.css
+        );
+    }
 }

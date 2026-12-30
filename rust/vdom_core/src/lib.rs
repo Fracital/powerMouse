@@ -656,6 +656,14 @@ mod tests {
 		assert_eq!(decomp, src.as_bytes());
 	}
 
+	#[test]
+	fn html_tokenizer_foreign_content_exit_tags_do_not_panic() {
+		let input = "<svg><desc><p>1</p><br><font>a</font></desc></svg><math><mi>x</mi><mglyph/><malignmark/><p>2</p></math>";
+		let mut out = Vec::new();
+		html::tokenize_html_into(input, &mut out);
+		assert!(read_u32(&out, 0) > 10);
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {

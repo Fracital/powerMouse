@@ -2555,4 +2555,21 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn lowers_private_fields_numeric_sep_logical_assign_and_yield_star() {
+		let cases = [
+			"class P { #v = 1_000; get(o) { return o?.#v ?? 0; } }",
+			"function* g() { yield* [1, 2, 3]; }",
+			"var r = 0; let a = 0; a ||= 5; a &&= 6; a ??= 7; r = a;",
+		];
+		for src in cases {
+			match lower_compartment_script(src, false) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output for {src}");
+				}
+				other => panic!("expected Lowered for {src}, got {other:?}"),
+			}
+		}
+	}
 }
