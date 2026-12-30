@@ -125,3 +125,27 @@ test('extensionViews accepts null filter', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('decodeText falls back to utf-8 on invalid encoding label', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-charset-fallback-'));
+	const outFile = join(tempDir, 'charset.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/server/charset.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const bytes = new TextEncoder().encode('hello');
+		assert.equal(mod.decodeText(bytes, 'not-a-valid-encoding'), 'hello');
+		assert.equal(
+			mod.decodeDocument(bytes, 'text/html', 'not-a-valid-encoding'),
+			'hello',
+		);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

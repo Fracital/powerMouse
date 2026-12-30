@@ -37,7 +37,13 @@ export function decodeText(
 ): string {
 	let decoder = decoders.get(encoding);
 	if (!decoder) {
-		decoder = new TextDecoder(encoding);
+		try {
+			decoder = new TextDecoder(encoding);
+		} catch {
+			// Fall back to utf-8 when a malformed or unsupported label reaches decodeText.
+			decoder = decoders.get('utf-8') ?? new TextDecoder('utf-8');
+			encoding = 'utf-8';
+		}
 		if (decoders.size >= 64) decoders.clear();
 		decoders.set(encoding, decoder);
 	}
