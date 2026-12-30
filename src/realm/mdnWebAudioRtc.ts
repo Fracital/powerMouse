@@ -1087,9 +1087,10 @@ export class VirtualGainNode extends VirtualAudioNode {
 		context: VirtualBaseAudioContext,
 		options: VirtualGainOptions = {},
 	) {
-		super(context, 1, 1, options);
+		const opts = options ?? {};
+		super(context, 1, 1, opts);
 		this.gain = new VirtualAudioParam(
-			options.gain ?? 1,
+			opts.gain ?? 1,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
@@ -1515,18 +1516,19 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 		context: VirtualBaseAudioContext,
 		options: VirtualOscillatorOptions = {},
 	) {
-		super(context, options);
+		const opts = options ?? {};
+		super(context, opts);
 		const nyquist = context.sampleRate / 2;
 		this.frequency = new VirtualAudioParam(
-			options.frequency ?? 440,
+			opts.frequency ?? 440,
 			-nyquist,
 			nyquist,
 		);
-		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
-		if (options.periodicWave) {
-			this.setPeriodicWave(options.periodicWave);
-		} else if (options.type) {
-			this.type = options.type;
+		this.detune = new VirtualAudioParam(opts.detune ?? 0, -153600, 153600);
+		if (opts.periodicWave) {
+			this.setPeriodicWave(opts.periodicWave);
+		} else if (opts.type) {
+			this.type = opts.type;
 		}
 	}
 
@@ -2907,20 +2909,21 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 	) => Promise<VirtualAudioBuffer | null>;
 
 	constructor(options: VirtualAudioContextOptions = {}) {
-		const sampleRate = options.sampleRate ?? 44100;
+		const opts = options ?? {};
+		const sampleRate = opts.sampleRate ?? 44100;
 		super(sampleRate, 2);
 		this._audioCtxId = nextAudioContextId++;
 		this._state = 'running';
 		this.baseLatency = 128 / sampleRate;
 		this.outputLatency = 0;
-		this.#onHostCommand = options.onHostCommand;
-		this.#onHostDecode = options.onHostDecode;
+		this.#onHostCommand = opts.onHostCommand;
+		this.#onHostDecode = opts.onHostDecode;
 		if (this.#onHostCommand) {
 			this.#onHostCommand({
 				type: 'audio_ctx_create',
 				ctxId: this._audioCtxId,
 				sampleRate: this.sampleRate,
-				latencyHint: options.latencyHint,
+				latencyHint: opts.latencyHint,
 			});
 		}
 	}
@@ -3455,24 +3458,25 @@ export class VirtualRTCIceCandidate {
 	readonly relatedPort: number | null;
 
 	constructor(init: VirtualRTCIceCandidateInit = {}) {
+		const opts = init ?? {};
 		if (
-			init.sdpMid === undefined &&
-			init.sdpMLineIndex === undefined &&
-			init.candidate === undefined
+			opts.sdpMid === undefined &&
+			opts.sdpMLineIndex === undefined &&
+			opts.candidate === undefined
 		) {
 			this.candidate = '';
 			this.sdpMid = null;
 			this.sdpMLineIndex = null;
 		} else {
-			if (init.sdpMid === null && init.sdpMLineIndex === null) {
+			if (opts.sdpMid === null && opts.sdpMLineIndex === null) {
 				throw new TypeError('sdpMid and sdpMLineIndex cannot both be null');
 			}
 			this.candidate =
-				init.candidate !== undefined ? String(init.candidate) : '';
-			this.sdpMid = init.sdpMid ?? null;
-			this.sdpMLineIndex = init.sdpMLineIndex ?? null;
+				opts.candidate !== undefined ? String(opts.candidate) : '';
+			this.sdpMid = opts.sdpMid ?? null;
+			this.sdpMLineIndex = opts.sdpMLineIndex ?? null;
 		}
-		this.usernameFragment = init.usernameFragment ?? null;
+		this.usernameFragment = opts.usernameFragment ?? null;
 
 		let foundation: string | null = null;
 		let component: 'rtp' | 'rtcp' | null = null;
@@ -3589,13 +3593,14 @@ export class VirtualRTCDataChannel extends VirtualAudioRtcEventTarget {
 
 	constructor(label: string, init: VirtualRTCDataChannelInit = {}) {
 		super();
+		const opts = init ?? {};
 		this.label = String(label);
-		this.ordered = init.ordered ?? true;
-		this.maxPacketLifeTime = init.maxPacketLifeTime ?? null;
-		this.maxRetransmits = init.maxRetransmits ?? null;
-		this.protocol = init.protocol ?? '';
-		this.negotiated = Boolean(init.negotiated);
-		this.id = init.id ?? null;
+		this.ordered = opts.ordered ?? true;
+		this.maxPacketLifeTime = opts.maxPacketLifeTime ?? null;
+		this.maxRetransmits = opts.maxRetransmits ?? null;
+		this.protocol = opts.protocol ?? '';
+		this.negotiated = Boolean(opts.negotiated);
+		this.id = opts.id ?? null;
 	}
 
 	get readyState(): VirtualRTCDataChannelState {
@@ -4517,7 +4522,8 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 		options: VirtualMediaRecorderOptions = {},
 	) {
 		super();
-		const requestedMime = options.mimeType ?? '';
+		const opts = options ?? {};
+		const requestedMime = opts.mimeType ?? '';
 		if (requestedMime && !VirtualMediaRecorder.isTypeSupported(requestedMime)) {
 			throw new VirtualAudioRtcDOMException(
 				`Unsupported MediaRecorder mimeType: ${requestedMime}`,
@@ -4529,9 +4535,9 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 			requestedMime ||
 			(stream.getVideoTracks().length > 0 ? 'video/webm' : 'audio/webm');
 		this.audioBitsPerSecond =
-			options.audioBitsPerSecond ?? options.bitsPerSecond ?? 128000;
+			opts.audioBitsPerSecond ?? opts.bitsPerSecond ?? 128000;
 		this.videoBitsPerSecond =
-			options.videoBitsPerSecond ?? options.bitsPerSecond ?? 2500000;
+			opts.videoBitsPerSecond ?? opts.bitsPerSecond ?? 2500000;
 	}
 
 	get state(): VirtualRecordingState {
