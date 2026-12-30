@@ -721,7 +721,7 @@ test('ViewportHost nodeId attribute parser guards non-finite parseInt', async ()
 	const src = fs.readFileSync(resolve('src/vdom/ViewportHost.ts'), 'utf8');
 	assert.match(
 		src,
-		/const parsed = Number\.parseInt\(attr, 10\);\s*if \(Number\.isFinite\(parsed\) && parsed >= 0\)/,
+		/const parsed = Number\.parseInt\(attr, 10\);\s*if \(Number\.isSafeInteger\(parsed\) && parsed >= 0\)/,
 	);
 });
 
