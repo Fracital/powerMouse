@@ -12,7 +12,7 @@ const svgPath = `${outDir}svg-angle-validation.mjs`;
 await esbuild.build({
 	stdin: {
 		contents:
-			"export { VirtualSVGAngle, VirtualSVGLength } from './src/vdom/mdnWebGlSvg.ts';",
+			"export { VirtualSVGAngle, VirtualSVGLength, VirtualSVGTransform } from './src/vdom/mdnWebGlSvg.ts';",
 		resolveDir: root,
 		loader: 'ts',
 	},
@@ -24,7 +24,7 @@ await esbuild.build({
 	logLevel: 'silent',
 });
 
-const { VirtualSVGAngle, VirtualSVGLength } = await import(
+const { VirtualSVGAngle, VirtualSVGLength, VirtualSVGTransform } = await import(
 	pathToFileURL(svgPath).href
 );
 
@@ -92,4 +92,31 @@ test('VirtualSVGLength rejects non-finite values and coerces unitType once', () 
 	len.newValueSpecifiedUnits(VirtualSVGLength.SVG_LENGTHTYPE_IN, 1);
 	len.convertToSpecifiedUnits(VirtualSVGLength.SVG_LENGTHTYPE_PX);
 	assert.equal(len.valueInSpecifiedUnits, 96);
+});
+
+test('VirtualSVGTransform coerces angle and center arguments once', () => {
+	const t = new VirtualSVGTransform();
+	let angleCoercions = 0;
+	const angle = {
+		valueOf() {
+			angleCoercions++;
+			return 45;
+		},
+	};
+	let cxCoercions = 0;
+	const cx = {
+		valueOf() {
+			cxCoercions++;
+			return 10;
+		},
+	};
+	t.setRotate(angle, cx, 0);
+	assert.equal(angleCoercions, 1);
+	assert.equal(cxCoercions, 1);
+	assert.equal(t.angle, 45);
+
+	t.setSkewX(angle);
+	assert.equal(angleCoercions, 2);
+	t.setSkewY(angle);
+	assert.equal(angleCoercions, 3);
 });

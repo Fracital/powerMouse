@@ -6326,28 +6326,33 @@ export class VirtualSVGTransform {
 	}
 
 	setRotate(angle: number, cx = 0, cy = 0): void {
+		const deg = Number(angle);
+		const ox = Number(cx);
+		const oy = Number(cy);
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_ROTATE;
-		this._angle = Number(angle);
-		if (cx !== 0 || cy !== 0) {
+		this._angle = deg;
+		if (ox !== 0 || oy !== 0) {
 			this._matrix = new VirtualDOMMatrix()
-				.translate(cx, cy)
-				.rotate(angle)
-				.translate(-cx, -cy);
+				.translate(ox, oy)
+				.rotate(deg)
+				.translate(-ox, -oy);
 		} else {
-			this._matrix = new VirtualDOMMatrix().rotate(angle);
+			this._matrix = new VirtualDOMMatrix().rotate(deg);
 		}
 	}
 
 	setSkewX(angle: number): void {
+		const deg = Number(angle);
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_SKEWX;
-		this._angle = Number(angle);
-		this._matrix = new VirtualDOMMatrix().skewX(angle);
+		this._angle = deg;
+		this._matrix = new VirtualDOMMatrix().skewX(deg);
 	}
 
 	setSkewY(angle: number): void {
+		const deg = Number(angle);
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_SKEWY;
-		this._angle = Number(angle);
-		this._matrix = new VirtualDOMMatrix().skewY(angle);
+		this._angle = deg;
+		this._matrix = new VirtualDOMMatrix().skewY(deg);
 	}
 
 	toAttributeString(): string {
