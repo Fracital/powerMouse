@@ -208,12 +208,32 @@ interface Client {
  */
 function leave(client: Client, pool: SocketPool) {
 	client.left = true;
-	for (const id of [...client.holding]) pool.cancel(id);
-	for (const held of client.tickets.values()) held.release();
+	for (const id of [...client.holding]) {
+		try {
+			pool.cancel(id);
+		} catch {
+			// isolate cancel failure during client leave
+		}
+	}
+	for (const held of client.tickets.values()) {
+		try {
+			held.release();
+		} catch {
+			// isolate release failure during client leave
+		}
+	}
 	client.tickets.clear();
 	for (const pass of client.passes.values()) {
-		pass.connected();
-		pass.closed();
+		try {
+			pass.connected();
+		} catch {
+			// isolate connected failure during client leave
+		}
+		try {
+			pass.closed();
+		} catch {
+			// isolate closed failure during client leave
+		}
 	}
 	client.passes.clear();
 }
