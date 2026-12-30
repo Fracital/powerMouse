@@ -538,14 +538,17 @@ export function createCommits({
 		streams.add(res);
 		if (answer) send(res);
 		if (first) schedule();
-		const keepalive = setInterval(
-			() => res.write(': keepalive\n\n'),
-			KEEPALIVE,
-		);
 		const close = () => {
 			clearInterval(keepalive);
 			streams.delete(res);
 		};
+		const keepalive = setInterval(() => {
+			try {
+				res.write(': keepalive\n\n');
+			} catch {
+				close();
+			}
+		}, KEEPALIVE);
 		res.once('close', close);
 	}
 	/** GET `${avatars}:name`: an author's avatar, from what is kept */
