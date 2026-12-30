@@ -277,12 +277,13 @@ export class VirtualTextDecoder {
 	#bomSeen = false;
 	#pending: number[] = [];
 
-	constructor(label = 'utf-8', options: VirtualTextDecoderOptions = {}) {
-		const normalized = String(label).trim().toLowerCase();
+	constructor(label = 'utf-8', options: VirtualTextDecoderOptions | null = {}) {
+		const raw = String(label);
+		const normalized = raw.trim().toLowerCase();
 		const canonical = DECODER_LABEL_MAP[normalized];
 		if (!canonical) {
 			throw new RangeError(
-				`The encoding label provided ('${label}') is invalid.`,
+				`The encoding label provided ('${raw}') is invalid.`,
 			);
 		}
 		const opts = options ?? {};
@@ -293,7 +294,7 @@ export class VirtualTextDecoder {
 
 	decode(
 		input?: ArrayBuffer | ArrayBufferView,
-		options: VirtualTextDecodeOptions = {},
+		options: VirtualTextDecodeOptions | null = {},
 	): string {
 		const stream = Boolean((options ?? {}).stream);
 		let bytes: Uint8Array;

@@ -29,6 +29,7 @@ export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
+export { VirtualTextDecoder } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -975,6 +976,30 @@ test('mdnEvents initUIEvent/initMouseEvent update type/bubbles/cancelable and no
 
 		const close = new mod.VirtualCloseEvent('close', { code: Number.NaN });
 		assert.equal(close.code, 0);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualTextDecoder coerces label once and handles null options', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		let labelCalls = 0;
+		assert.throws(
+			() =>
+				new mod.VirtualTextDecoder({
+					toString() {
+						labelCalls++;
+						return 'x-not-an-encoding';
+					},
+				}),
+			(err) => err instanceof RangeError,
+		);
+		assert.equal(labelCalls, 1);
+
+		const dec = new mod.VirtualTextDecoder('utf-8', null);
+		assert.equal(dec.fatal, false);
+		assert.equal(dec.decode(new Uint8Array([104, 105]), null), 'hi');
 	} finally {
 		cleanup();
 	}
