@@ -610,6 +610,9 @@ class BinaryReader {
 			}
 			case TAG.MAP: {
 				const len = this.readVarUint();
+				if (len > (this.buf.length - this.pos) >>> 1) {
+					throw new RangeError('WireProtocol: truncated map');
+				}
 				const map = new Map<unknown, unknown>();
 				for (let i = 0; i < len; i++) {
 					const k = this.readValue();
@@ -620,6 +623,9 @@ class BinaryReader {
 			}
 			case TAG.SET: {
 				const len = this.readVarUint();
+				if (len > this.buf.length - this.pos) {
+					throw new RangeError('WireProtocol: truncated set');
+				}
 				const set = new Set<unknown>();
 				for (let i = 0; i < len; i++) {
 					set.add(this.readValue());
