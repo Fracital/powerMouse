@@ -1225,7 +1225,23 @@ function routePartition(
 /** the first segment under the scope, and the rest of the path */
 const SEGMENT = /^([^/]+)\/(.+)$/;
 /** the segment an address adds to its scope: a controller id */
-const ID = /^[A-Za-z0-9_-]{1,32}$/;
+const isControllerId = (id: string): boolean => {
+	const len = id.length;
+	if (len === 0 || len > 32) return false;
+	for (let i = 0; i < len; i++) {
+		const c = id.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+};
 
 /** the ready controllers of a scope, newest first */
 function scopeControllers(scope: string): ControllerRef[] {
@@ -1267,7 +1283,7 @@ function orphanOf(pathname: string, except?: ControllerRef): Orphan | null {
 		const live = scopeControllers(scope).filter((ref) => ref !== except);
 		const routes = (ref: ControllerRef, path: string) =>
 			ref.ready!.router.willRoute(`${location.origin}${ref.directory}${path}`);
-		if (ID.test(id)) {
+		if (isControllerId(id)) {
 			const candidates = live.filter((ref) => routes(ref, rest));
 			if (candidates.length)
 				return { directory: `${scope}${id}/`, rest, candidates };
@@ -2829,7 +2845,7 @@ function addressShaped(pathname: string): boolean {
 	const scope = new URL(self.registration.scope).pathname;
 	if (!pathname.startsWith(scope)) return false;
 	const match = SEGMENT.exec(pathname.slice(scope.length));
-	return !!match && ID.test(match[1]);
+	return !!match && isControllerId(match[1]);
 }
 
 /** the answer for a request whose controller is known, or null when no controller of ours takes it */

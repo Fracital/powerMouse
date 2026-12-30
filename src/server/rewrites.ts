@@ -8957,7 +8957,15 @@ export function registerRewrites(
 	// page's URL, as the worker holds no Blob of the page's
 	setBlobRoute((kind, href, given) => {
 		const script =
-			/^js:(generic|genericModule|workerModule|workletModule)$/.exec(kind)?.[1];
+			kind === 'js:generic'
+				? 'generic'
+				: kind === 'js:genericModule'
+					? 'genericModule'
+					: kind === 'js:workerModule'
+						? 'workerModule'
+						: kind === 'js:workletModule'
+							? 'workletModule'
+							: undefined;
 		if (!script && kind !== 'css') return null;
 		if (!/^blob:[^/]+\/\/[^/]+\/[\da-f-]{36}$/.test(given)) return null;
 		const blobKind =
