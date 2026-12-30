@@ -4984,7 +4984,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		width: number,
 		height: number,
 	): void {
-		if (!Number.isFinite(samples) || samples < 0) {
+		if (!Number.isInteger(samples) || samples < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -5079,9 +5079,9 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		height: number,
 	): void {
 		if (
-			!Number.isFinite(levels) ||
-			!Number.isFinite(width) ||
-			!Number.isFinite(height) ||
+			!Number.isInteger(levels) ||
+			!Number.isInteger(width) ||
+			!Number.isInteger(height) ||
 			levels <= 0 ||
 			width <= 0 ||
 			height <= 0
@@ -5122,10 +5122,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		depth: number,
 	): void {
 		if (
-			!Number.isFinite(levels) ||
-			!Number.isFinite(width) ||
-			!Number.isFinite(height) ||
-			!Number.isFinite(depth) ||
+			!Number.isInteger(levels) ||
+			!Number.isInteger(width) ||
+			!Number.isInteger(height) ||
+			!Number.isInteger(depth) ||
 			levels <= 0 ||
 			width <= 0 ||
 			height <= 0 ||
@@ -5260,10 +5260,14 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		if (
-			!Number.isFinite(width) ||
-			!Number.isFinite(height) ||
+			!Number.isInteger(level) ||
+			!Number.isInteger(width) ||
+			!Number.isInteger(height) ||
+			!Number.isInteger(depth) ||
+			level < 0 ||
 			width < 0 ||
-			height < 0
+			height < 0 ||
+			depth < 0
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
