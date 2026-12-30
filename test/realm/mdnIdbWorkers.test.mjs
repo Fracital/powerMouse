@@ -1187,14 +1187,25 @@ describe('Worker & SharedWorker isolation', () => {
 		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
 			assert.throws(() => qs.getAll(undefined, bad), TypeError);
 			assert.throws(() => qs.getAllKeys(undefined, bad), TypeError);
+			assert.throws(() => qs.getAllRecords({ count: bad }), TypeError);
 		}
 		assert.deepEqual(await reqToPromise(qs.getAll(undefined, 2.9)), ['a', 'b']);
 		assert.deepEqual(await reqToPromise(qs.getAllKeys(undefined, '2')), [1, 2]);
+		assert.deepEqual(
+			(await reqToPromise(qs.getAllRecords({ count: 2.9 }))).map(
+				(r) => r.value,
+			),
+			['a', 'b'],
+		);
 		assert.deepEqual(await reqToPromise(qs.getAll(undefined, 0)), [
 			'a',
 			'b',
 			'c',
 		]);
+		assert.deepEqual(
+			(await reqToPromise(qs.getAllRecords(null))).map((r) => r.value),
+			['a', 'b', 'c'],
+		);
 		db.close();
 	});
 });

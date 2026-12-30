@@ -1082,16 +1082,14 @@ export class VirtualIDBIndex {
 		Array<{ key: unknown; primaryKey: unknown; value: unknown }>
 	> {
 		const range = normalizeQueryRange(options?.query);
+		const limit = normalizeIDBCount(options?.count);
 		const dir = options?.direction ?? 'next';
 		const req = new VirtualIDBRequest<
 			Array<{ key: unknown; primaryKey: unknown; value: unknown }>
 		>(this, this.objectStore.transaction);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, dir);
-			const limited =
-				options?.count !== undefined && options.count > 0
-					? entries.slice(0, options.count)
-					: entries;
+			const limited = limit > 0 ? entries.slice(0, limit) : entries;
 			return limited.map((e) => ({
 				key: cloneValue(e.key),
 				primaryKey: cloneValue(e.primaryKey),
@@ -1387,6 +1385,7 @@ export class VirtualIDBObjectStore {
 		Array<{ key: unknown; primaryKey: unknown; value: unknown }>
 	> {
 		const range = normalizeQueryRange(options?.query);
+		const limit = normalizeIDBCount(options?.count);
 		const dir = options?.direction ?? 'next';
 		const req = new VirtualIDBRequest<
 			Array<{ key: unknown; primaryKey: unknown; value: unknown }>
@@ -1398,10 +1397,7 @@ export class VirtualIDBObjectStore {
 				value: r.value,
 			}));
 			const entries = buildCursorEntries(raw, range, dir);
-			const limited =
-				options?.count !== undefined && options.count > 0
-					? entries.slice(0, options.count)
-					: entries;
+			const limited = limit > 0 ? entries.slice(0, limit) : entries;
 			return limited.map((e) => ({
 				key: cloneValue(e.key),
 				primaryKey: cloneValue(e.primaryKey),
