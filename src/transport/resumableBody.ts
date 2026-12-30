@@ -44,6 +44,38 @@ const WEAK_ETAG_RE = /^\s*W\//;
 const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
 const BYTES_WORD_RE = /\bbytes\b/i;
 const DIGITS_RE = /^\s*\d+\s*$/;
+
+const hasBytesWord = (value: string): boolean => {
+	if (value === 'bytes') return true;
+	return value.length >= 5 && BYTES_WORD_RE.test(value);
+};
+
+const isTrimmedDigits = (s: string): boolean => {
+	const len = s.length;
+	let i = 0;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || c === 9) i++;
+		else if (c < 48 || c > 57) return DIGITS_RE.test(s);
+		else break;
+	}
+	const start = i;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	if (i === start) return false;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || c === 9) i++;
+		else
+			return c > 126 || c === 10 || c === 11 || c === 12 || c === 13
+				? DIGITS_RE.test(s)
+				: false;
+	}
+	return true;
+};
 const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
 const ignore = () => {};
 
@@ -144,8 +176,8 @@ function resumable(
 		const size = Number(range[3]);
 		return from <= to && to < size ? { from, to, size, validator } : null;
 	}
-	if (acceptRanges === null || !BYTES_WORD_RE.test(acceptRanges)) return null;
-	if (contentLength === null || !DIGITS_RE.test(contentLength)) return null;
+	if (acceptRanges === null || !hasBytesWord(acceptRanges)) return null;
+	if (contentLength === null || !isTrimmedDigits(contentLength)) return null;
 	const size = Number(contentLength);
 	return size > 0 ? { from: 0, to: size - 1, size, validator } : null;
 }
