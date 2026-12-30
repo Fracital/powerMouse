@@ -641,11 +641,11 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 			);
 		}
 		const has = this.contains(tok);
-		if (force === true) {
-			if (!has) this.add(tok);
-			return true;
-		}
-		if (force === false) {
+		if (force !== undefined) {
+			if (force) {
+				if (!has) this.add(tok);
+				return true;
+			}
 			if (has) this.remove(tok);
 			return false;
 		}

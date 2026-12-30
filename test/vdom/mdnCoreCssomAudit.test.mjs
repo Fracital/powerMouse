@@ -940,4 +940,15 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		});
 		assert.equal(howCoercions, 1);
 	});
+
+	test('VirtualAttributeTokenList.toggle coerces force argument as boolean', () => {
+		const htmlDoc = new HtmlDocument();
+		const link = createHtmlElementForTag(htmlDoc, 'link');
+		assert.equal(link.relList.toggle('preload', 1), true);
+		assert.equal(link.relList.contains('preload'), true);
+		assert.equal(link.relList.toggle('preload', 1), true);
+		assert.equal(link.relList.contains('preload'), true);
+		assert.equal(link.relList.toggle('preload', 0), false);
+		assert.equal(link.relList.contains('preload'), false);
+	});
 });
