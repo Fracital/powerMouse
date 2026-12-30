@@ -4656,7 +4656,15 @@ function evaluateMediaFeature(
 	}
 
 	// Boolean feature context: e.g. (hover), (pointer), (color), (width)
-	if (/^[a-z-]+$/.test(inner)) {
+	let isLowerIdent = inner.length > 0;
+	for (let i = 0; i < inner.length; i++) {
+		const c = inner.charCodeAt(i);
+		if (!((c >= 97 && c <= 122) || c === 45)) {
+			isLowerIdent = false;
+			break;
+		}
+	}
+	if (isLowerIdent) {
 		if (inner === 'color') return true;
 		if (inner === 'hover') return hover !== 'none';
 		if (inner === 'any-hover') return anyHover !== 'none';
@@ -4794,8 +4802,8 @@ function compareSpecificity(a: Specificity, b: Specificity): number {
 }
 
 function hasVarFunction(value: string): boolean {
-	if (value.includes('var(')) return true;
-	return value.length >= 6 && /var\(/i.test(value);
+	if (value.length < 5 || value.indexOf('(') === -1) return false;
+	return value.includes('var(') || (value.length >= 6 && VAR_FUNC_RE.test(value));
 }
 
 const MAX_VAR_EXPAND_LEN = 16384;
@@ -7431,7 +7439,7 @@ export class ScopedStyleEngine {
 			let pos = 0;
 			let applied = 0;
 			while (pos < trimmed.length) {
-				while (pos < trimmed.length && /\s/.test(trimmed[pos])) pos++;
+				while (pos < trimmed.length && isCssWsAt(trimmed, pos)) pos++;
 				if (pos >= trimmed.length) break;
 				const open = trimmed.indexOf('(', pos);
 				if (open < 0) return 'none';

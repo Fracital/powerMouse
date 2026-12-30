@@ -5242,8 +5242,18 @@ export class VirtualEventSource extends VirtualEventTarget {
 							dataLines.push(val);
 						} else if (field === 'id' && !val.includes('\0')) {
 							this._lastEventId = val;
-						} else if (field === 'retry' && /^\d+$/.test(val)) {
-							this._retryMs = Number.parseInt(val, 10);
+						} else if (field === 'retry' && val.length > 0) {
+							let allDigits = true;
+							for (let j = 0; j < val.length; j++) {
+								const c = val.charCodeAt(j);
+								if (c < 48 || c > 57) {
+									allDigits = false;
+									break;
+								}
+							}
+							if (allDigits) {
+								this._retryMs = Number.parseInt(val, 10);
+							}
 						}
 					}
 				}

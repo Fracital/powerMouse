@@ -4164,11 +4164,19 @@ function createObservableAdoptedStyleSheets(
 		},
 		set(target, prop, value, receiver) {
 			const ok = Reflect.set(target, prop, value, receiver);
-			if (
-				ok &&
-				(prop === 'length' || (typeof prop === 'string' && /^\d+$/.test(prop)))
-			) {
-				onMutate();
+			if (ok) {
+				let isMut = prop === 'length';
+				if (!isMut && typeof prop === 'string' && prop.length > 0) {
+					isMut = true;
+					for (let i = 0; i < prop.length; i++) {
+						const c = prop.charCodeAt(i);
+						if (c < 48 || c > 57) {
+							isMut = false;
+							break;
+						}
+					}
+				}
+				if (isMut) onMutate();
 			}
 			return ok;
 		},
