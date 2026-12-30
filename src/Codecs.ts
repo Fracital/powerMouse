@@ -50,6 +50,13 @@ export function encodeCodecURI(input: string) {
 	return result;
 }
 
+function hexVal(code: number): number {
+	if (code >= 48 && code <= 57) return code - 48;
+	if (code >= 65 && code <= 70) return code - 55;
+	if (code >= 97 && code <= 102) return code - 87;
+	return -1;
+}
+
 export function decodeCodecURI(uri: string) {
 	let at = uri.indexOf(encodeChar);
 	if (at === -1) return uri;
@@ -58,15 +65,18 @@ export function decodeCodecURI(uri: string) {
 	const len = uri.length;
 	while (at !== -1) {
 		if (at > runStart) result += uri.slice(runStart, at);
-		const hex = uri.slice(at + 1, at + 3);
-		const code = hex.length === 2 ? parseInt(hex, 16) : Number.NaN;
-		if (Number.isFinite(code) && /^[0-9a-fA-F]{2}$/.test(hex)) {
-			result += String.fromCharCode(code);
-			runStart = at + 3;
-		} else {
-			result += encodeChar;
-			runStart = at + 1;
+		if (at + 2 < len) {
+			const hi = hexVal(uri.charCodeAt(at + 1));
+			const lo = hexVal(uri.charCodeAt(at + 2));
+			if (hi >= 0 && lo >= 0) {
+				result += String.fromCharCode((hi << 4) | lo);
+				runStart = at + 3;
+				at = uri.indexOf(encodeChar, runStart);
+				continue;
+			}
 		}
+		result += encodeChar;
+		runStart = at + 1;
 		at = uri.indexOf(encodeChar, runStart);
 	}
 	if (runStart < len) result += uri.slice(runStart);
