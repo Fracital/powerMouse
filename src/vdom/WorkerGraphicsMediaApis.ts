@@ -5310,6 +5310,10 @@ export class VirtualEventSource extends VirtualEventTarget {
 				reader.releaseLock();
 			}
 
+			const tail = decoder.decode();
+			if (tail) {
+				buffer += tail;
+			}
 			flushEvent();
 			if (!this._isClosed()) {
 				this._readyState = 2;
