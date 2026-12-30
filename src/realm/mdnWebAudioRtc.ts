@@ -827,21 +827,22 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 		context: VirtualBaseAudioContext,
 		numberOfInputs: number,
 		numberOfOutputs: number,
-		options: VirtualAudioNodeOptions = {},
+		options: VirtualAudioNodeOptions | null = {},
 	) {
 		super();
+		const opts = options ?? {};
 		this.context = context;
 		this.numberOfInputs = numberOfInputs;
 		this.numberOfOutputs = numberOfOutputs;
 		this._audioNodeId = nextAudioNodeId++;
-		if (options.channelCount !== undefined) {
-			this.channelCount = options.channelCount;
+		if (opts.channelCount !== undefined) {
+			this.channelCount = opts.channelCount;
 		}
-		if (options.channelCountMode !== undefined) {
-			this.channelCountMode = options.channelCountMode;
+		if (opts.channelCountMode !== undefined) {
+			this.channelCountMode = opts.channelCountMode;
 		}
-		if (options.channelInterpretation !== undefined) {
-			this.channelInterpretation = options.channelInterpretation;
+		if (opts.channelInterpretation !== undefined) {
+			this.channelInterpretation = opts.channelInterpretation;
 		}
 	}
 
@@ -1462,9 +1463,9 @@ export class VirtualAudioScheduledSourceNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualAudioNodeOptions = {},
+		options: VirtualAudioNodeOptions | null = {},
 	) {
-		super(context, 0, 1, options);
+		super(context, 0, 1, options ?? {});
 	}
 
 	start(when = 0): void {

@@ -276,3 +276,26 @@ test('VirtualDOMMatrixReadOnly.transformPoint accepts null point', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('VirtualAudioNode accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-audio-null-opts-'));
+	const outFile = join(tempDir, 'mdnWebAudioRtc.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/realm/mdnWebAudioRtc.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const ctx = new mod.VirtualAudioContext();
+		const node = new mod.VirtualAudioNode(ctx, 1, 1, null);
+		assert.equal(node.channelCount, 2);
+		assert.equal(node.numberOfInputs, 1);
+		assert.equal(node.numberOfOutputs, 1);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
