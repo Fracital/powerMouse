@@ -324,6 +324,9 @@ pub fn write_value_with_urls(
     let mut last_copy = 0;
     let mut i = 0;
     let mut quote: u8 = 0;
+    // Built lazily only after an unclosed `image-set(` sees a trailing `)` so
+    // malformed nested inputs stay O(N) without penalizing valid stylesheets.
+    let mut paren_close_map: Option<(usize, Vec<u32>)> = None;
 
     while i < len {
         let c = bytes[i];
@@ -344,34 +347,78 @@ pub fn write_value_with_urls(
             continue;
         }
         if let Some(img_set_start) = match_image_set_open(bytes, i) {
-            let mut j = img_set_start;
-            let mut depth: u32 = 1;
-            let mut inner_quote: u8 = 0;
-            let mut saw_close = false;
-            while j < len && depth > 0 {
-                let ic = bytes[j];
-                if inner_quote != 0 {
-                    if ic == b'\\' && j + 1 < len {
-                        j += 2;
-                        continue;
-                    }
-                    if ic == inner_quote {
-                        inner_quote = 0;
-                    }
-                } else if ic == b'"' || ic == b'\'' {
-                    inner_quote = ic;
-                } else if ic == b'(' {
-                    depth += 1;
-                } else if ic == b')' {
-                    saw_close = true;
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
+            let open_idx = img_set_start - 1;
+            let close_opt = if let Some((base, ref map)) = paren_close_map {
+                let cidx = map[open_idx - base];
+                if cidx == u32::MAX {
+                    None
+                } else {
+                    Some(cidx as usize)
                 }
-                j += 1;
-            }
-            if depth == 0 {
+            } else {
+                let mut j = img_set_start;
+                let mut depth: u32 = 1;
+                let mut inner_quote: u8 = 0;
+                let mut saw_close = false;
+                while j < len && depth > 0 {
+                    let ic = bytes[j];
+                    if inner_quote != 0 {
+                        if ic == b'\\' && j + 1 < len {
+                            j += 2;
+                            continue;
+                        }
+                        if ic == inner_quote {
+                            inner_quote = 0;
+                        }
+                    } else if ic == b'"' || ic == b'\'' {
+                        inner_quote = ic;
+                    } else if ic == b'(' {
+                        depth += 1;
+                    } else if ic == b')' {
+                        saw_close = true;
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if depth == 0 {
+                    Some(j)
+                } else if !saw_close {
+                    break;
+                } else {
+                    let base = open_idx;
+                    let mut map = vec![u32::MAX; len - base];
+                    let mut stack: Vec<usize> = Vec::new();
+                    let mut k = base;
+                    let mut kq: u8 = 0;
+                    while k < len {
+                        let kc = bytes[k];
+                        if kq != 0 {
+                            if kc == b'\\' && k + 1 < len {
+                                k += 2;
+                                continue;
+                            }
+                            if kc == kq {
+                                kq = 0;
+                            }
+                        } else if kc == b'"' || kc == b'\'' {
+                            kq = kc;
+                        } else if kc == b'(' {
+                            stack.push(k);
+                        } else if kc == b')' {
+                            if let Some(op) = stack.pop() {
+                                map[op - base] = k as u32;
+                            }
+                        }
+                        k += 1;
+                    }
+                    paren_close_map = Some((base, map));
+                    None
+                }
+            };
+            if let Some(j) = close_opt {
                 push_escape_closing_style(out, &s[last_copy..img_set_start]);
                 write_image_set_body(
                     out,
@@ -386,9 +433,8 @@ pub fn write_value_with_urls(
                 i = j + 1;
                 continue;
             }
-            if !saw_close {
-                break;
-            }
+            i = img_set_start;
+            continue;
         }
         if (c | 32) == b'u'
             && i + 3 < len
