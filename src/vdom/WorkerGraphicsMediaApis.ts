@@ -5292,7 +5292,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 							}
 							if (allDigits) {
 								const parsedRetry = Number.parseInt(val, 10);
-								if (Number.isFinite(parsedRetry)) {
+								if (Number.isSafeInteger(parsedRetry)) {
 									this._retryMs = parsedRetry;
 								}
 							}
