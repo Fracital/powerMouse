@@ -50,8 +50,18 @@ export const SEARCH_ENGINES: readonly SearchEngine[] = [
 ];
 
 /** the part of a template before its query: what two templates of one engine share */
-const stem = (template: string) =>
-	template.slice(0, template.indexOf('%s')).replace(/^https?:\/\/(www\.)?/, '');
+const stem = (template: string): string => {
+	const cut = template.indexOf('%s');
+	const end = cut === -1 ? template.length - 1 : cut;
+	let start = 0;
+	if (template.startsWith('https://')) start = 8;
+	else if (template.startsWith('http://')) start = 7;
+	if (start > 0 && start <= end) {
+		if (start + 4 <= end && template.startsWith('www.', start)) start += 4;
+		return template.slice(start, end);
+	}
+	return template.slice(0, end);
+};
 
 /**
  * The engine `name` names: an id (`'brave'`), or a results template of one
