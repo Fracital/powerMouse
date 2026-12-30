@@ -308,17 +308,25 @@ export async function carry(ctx: Context, session: Session): Promise<boolean> {
 				// a stream the server opened
 				streams.set(message.id, {});
 				const made = pageStream(message.id, !!message.uni, true);
-				session.controllers[message.uni ? 3 : 2]?.enqueue?.(made);
+				try {
+					session.controllers[message.uni ? 3 : 2]?.enqueue?.(made);
+				} catch {
+					// stream was cancelled or already closed
+				}
 				return;
 			}
 			case 'b': {
 				const controller = state?.readable;
 				if (!state || !controller) return;
-				if (message.b) controller.enqueue(new Uint8Array(message.b));
-				else {
+				try {
+					if (message.b) controller.enqueue(new Uint8Array(message.b));
+					else {
+						state.readable = undefined;
+						controller.close();
+						controller.byobRequest?.respond(0);
+					}
+				} catch {
 					state.readable = undefined;
-					controller.close();
-					controller.byobRequest?.respond(0);
 				}
 				return;
 			}

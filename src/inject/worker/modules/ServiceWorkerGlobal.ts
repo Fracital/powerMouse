@@ -1196,10 +1196,15 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 										pulled = true;
 										const port = await rpc.call('preloadBody', { event });
 										if (!port) {
-											if (!cancelled)
-												controller.error(
-													new global.TypeError('Failed to fetch'),
-												);
+											if (!cancelled) {
+												try {
+													controller.error(
+														new global.TypeError('Failed to fetch'),
+													);
+												} catch {
+													// already closed or errored
+												}
+											}
 											return;
 										}
 										const stream = receiveBody(port);
@@ -1211,8 +1216,12 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 									}
 									const chunk = await reader!.read();
 									if (cancelled) return;
-									if (chunk.done) controller.close();
-									else controller.enqueue(chunk.value);
+									try {
+										if (chunk.done) controller.close();
+										else controller.enqueue(chunk.value);
+									} catch {
+										// already closed or errored
+									}
 								},
 								cancel: (reason) => {
 									cancelled = true;

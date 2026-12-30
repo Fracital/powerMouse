@@ -791,9 +791,13 @@ function stream(
 			() => {
 				const readable = new ReadableStream({
 					start(controller) {
-						socket.addEventListener('message', (event) =>
-							controller.enqueue((event as MessageEvent).data),
-						);
+						socket.addEventListener('message', (event) => {
+							try {
+								controller.enqueue((event as MessageEvent).data);
+							} catch {
+								// already closed or errored
+							}
+						});
 						socket.addEventListener('close', () => {
 							try {
 								controller.close();
@@ -801,11 +805,15 @@ function stream(
 								// already closed or errored
 							}
 						});
-						socket.addEventListener('error', () =>
-							controller.error(
-								networkError('The WebSocket connection failed.'),
-							),
-						);
+						socket.addEventListener('error', () => {
+							try {
+								controller.error(
+									networkError('The WebSocket connection failed.'),
+								);
+							} catch {
+								// already closed or errored
+							}
+						});
 					},
 					cancel() {
 						socket.close();
