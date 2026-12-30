@@ -318,7 +318,7 @@ test('GeolocationCoordinates and Navigation constructors reject null init', asyn
 	try {
 		await esbuild.build({
 			stdin: {
-				contents: `export { VirtualGeolocationCoordinates } from ${JSON.stringify(resolve('src/realm/mdnWave3Platform.ts'))}; export { VirtualNavigationHistoryEntry, VirtualNavigateEvent } from ${JSON.stringify(resolve('src/realm/mdnIndexedDbAndWorkers.ts'))};`,
+				contents: `export { VirtualGeolocationCoordinates } from ${JSON.stringify(resolve('src/realm/mdnWave3Platform.ts'))}; export { VirtualNavigationHistoryEntry, VirtualNavigateEvent, VirtualNavigationCurrentEntryChangeEvent } from ${JSON.stringify(resolve('src/realm/mdnIndexedDbAndWorkers.ts'))};`,
 				resolveDir: resolve('.'),
 				loader: 'ts',
 			},
@@ -338,6 +338,14 @@ test('GeolocationCoordinates and Navigation constructors reject null init', asyn
 			/NavigationHistoryEntry/,
 		);
 		assert.throws(() => new mod.VirtualNavigateEvent(null), /NavigateEvent/);
+		assert.throws(
+			() =>
+				new mod.VirtualNavigationCurrentEntryChangeEvent(
+					'currententrychange',
+					null,
+				),
+			/NavigationCurrentEntryChangeEvent/,
+		);
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });
 	}

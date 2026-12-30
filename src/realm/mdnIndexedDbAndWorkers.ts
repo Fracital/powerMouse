@@ -3223,6 +3223,11 @@ export class VirtualNavigationCurrentEntryChangeEvent extends VirtualEvent {
 			from: VirtualNavigationHistoryEntry;
 		},
 	) {
+		if (!init || typeof init !== 'object' || !init.from) {
+			throw new TypeError(
+				"Failed to construct 'NavigationCurrentEntryChangeEvent': member 'from' is required.",
+			);
+		}
 		super(type);
 		this.navigationType = init.navigationType;
 		this.from = init.from;
