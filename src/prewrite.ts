@@ -354,6 +354,44 @@ export function inlineSources(
 
 /** a start tag: its name and attributes (src/inject/dom/markupPlaces.ts TAGS) */
 const TAG = /<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/y;
+const RAW_CLOSE_SCRIPT = /<\/script(?=[\s/>])/gi;
+const RAW_CLOSE_STYLE = /<\/style(?=[\s/>])/gi;
+const RAW_CLOSE_TEXTAREA = /<\/textarea(?=[\s/>])/gi;
+const RAW_CLOSE_TITLE = /<\/title(?=[\s/>])/gi;
+const RAW_CLOSE_XMP = /<\/xmp(?=[\s/>])/gi;
+const RAW_CLOSE_IFRAME = /<\/iframe(?=[\s/>])/gi;
+const RAW_CLOSE_NOEMBED = /<\/noembed(?=[\s/>])/gi;
+const RAW_CLOSE_NOFRAMES = /<\/noframes(?=[\s/>])/gi;
+const RAW_CLOSE_NOSCRIPT = /<\/noscript(?=[\s/>])/gi;
+const RAW_CLOSE_PLAINTEXT = /<\/plaintext(?=[\s/>])/gi;
+
+function rawCloseRe(tag: string): RegExp {
+	switch (tag.toLowerCase()) {
+		case 'script':
+			return RAW_CLOSE_SCRIPT;
+		case 'style':
+			return RAW_CLOSE_STYLE;
+		case 'textarea':
+			return RAW_CLOSE_TEXTAREA;
+		case 'title':
+			return RAW_CLOSE_TITLE;
+		case 'xmp':
+			return RAW_CLOSE_XMP;
+		case 'iframe':
+			return RAW_CLOSE_IFRAME;
+		case 'noembed':
+			return RAW_CLOSE_NOEMBED;
+		case 'noframes':
+			return RAW_CLOSE_NOFRAMES;
+		case 'noscript':
+			return RAW_CLOSE_NOSCRIPT;
+		case 'plaintext':
+			return RAW_CLOSE_PLAINTEXT;
+		default:
+			return new RegExp(`</${tag}(?=[\\s/>])`, 'gi');
+	}
+}
+
 /** what holds no tags: a comment, or a raw text element's start tag (its text follows) */
 const UNTAGGED =
 	/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
@@ -396,7 +434,7 @@ export function handlerSources(
 			to = from + next[0].length;
 			if (next[1]) {
 				from = to;
-				const close = new RegExp(`</${next[1]}(?=[\\s/>])`, 'gi');
+				const close = rawCloseRe(next[1]);
 				close.lastIndex = to;
 				to = close.test(markup) ? close.lastIndex : markup.length;
 			}
