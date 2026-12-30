@@ -674,10 +674,10 @@
 	 * nothing of is left out
 	 */
 	function mapPictures(images, change) {
-		const out = {};
+		const out = Object.create(null);
 		for (const [name, value] of Object.entries(images)) {
 			if (value && typeof value === 'object' && !isBlob(value)) {
-				const scales = {};
+				const scales = Object.create(null);
 				for (const [scale, picture] of Object.entries(value)) {
 					const made = change(picture, name, scale);
 					if (made) scales[scale] = made;
@@ -819,7 +819,9 @@
 		}
 		const images = mapPictures(
 			Object.fromEntries(
-				Object.entries(theme.images).filter(([name]) => name in IMAGE_TOKENS),
+				Object.entries(theme.images).filter(([name]) =>
+					Object.hasOwn(IMAGE_TOKENS, name),
+				),
 			),
 			(value, name, scale) =>
 				(scale === null || SCALE.test(scale)) &&
