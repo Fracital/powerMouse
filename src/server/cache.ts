@@ -791,9 +791,11 @@ export class HttpCache {
 		);
 		const storedAt = Number(headers.get(STORED_AT));
 		const lifetime = freshnessLifetime(headers, stored.status, storedAt) ?? 0;
-		// (with the age it arrived with: what a cache on the way had kept)
-		const age =
-			(Date.now() - storedAt) / 1000 + (Number(headers.get('age')) || 0);
+		// (with the age it arrived with: what a cache on the way had kept;
+		// RFC 9111 delta-seconds are non-negative and finite)
+		const rawAge = Number(headers.get('age'));
+		const headerAge = Number.isFinite(rawAge) && rawAge > 0 ? rawAge : 0;
+		const age = (Date.now() - storedAt) / 1000 + headerAge;
 		for (const name of OWN) headers.delete(name);
 		// what a cache says about an entry it serves
 		headers.set('age', String(Math.max(0, Math.round(age))));
@@ -1519,7 +1521,11 @@ export class MemoryCache {
 			usedAt: now,
 			// what is left of it: an HTTP cache hit has aged already
 			lifetime:
-				(freshnessLifetime(headers) ?? 0) - (Number(headers.get('age')) || 0),
+				(freshnessLifetime(headers) ?? 0) -
+				(() => {
+					const rawAge = Number(headers.get('age'));
+					return Number.isFinite(rawAge) && rawAge > 0 ? rawAge : 0;
+				})(),
 			vary: headers.has('vary')
 				? HttpCache.varyKey(headers.get('vary'), requestHeaders)
 				: null,
