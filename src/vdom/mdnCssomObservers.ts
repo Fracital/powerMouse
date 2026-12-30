@@ -1660,15 +1660,47 @@ interface MarginSpec {
 	unit: 'px' | '%';
 }
 
+const ROOT_MARGIN_WS_RE = /\s+/;
+const ROOT_MARGIN_TOKEN_RE = /^(-?\d+(?:\.\d+)?)(px|%)$/;
+
+function splitRootMarginTokens(raw: string): string[] {
+	const len = raw.length;
+	const out: string[] = [];
+	let i = 0;
+	while (i < len) {
+		let c = raw.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) {
+			i++;
+			continue;
+		}
+		// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+		if (c > 127) {
+			return raw.trim().split(ROOT_MARGIN_WS_RE).filter(Boolean);
+		}
+		const start = i++;
+		while (i < len) {
+			c = raw.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) break;
+			if (c > 127) {
+				return raw.trim().split(ROOT_MARGIN_WS_RE).filter(Boolean);
+			}
+			i++;
+		}
+		out.push(raw.slice(start, i));
+		if (out.length > 4) return out;
+	}
+	return out;
+}
+
 function parseRootMargin(
 	raw = '0px',
 ): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
-	const tokens = raw.trim().split(/\s+/).filter(Boolean);
+	const tokens = splitRootMarginTokens(raw);
 	if (tokens.length === 0 || tokens.length > 4) {
 		throw new DOMException(`Invalid rootMargin: "${raw}"`, 'SyntaxError');
 	}
 	const parsed: MarginSpec[] = tokens.map((tok) => {
-		const m = tok.match(/^(-?\d+(?:\.\d+)?)(px|%)$/);
+		const m = ROOT_MARGIN_TOKEN_RE.exec(tok);
 		if (!m) {
 			throw new DOMException(
 				`Invalid rootMargin token: "${tok}"`,

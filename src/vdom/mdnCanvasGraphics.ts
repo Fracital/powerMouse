@@ -2783,6 +2783,12 @@ function cacheCssColor(input: string, result: RGBA | null): RGBA | null {
 	return result;
 }
 
+function hexNibble(c: number): number {
+	if (c >= 48 && c <= 57) return c - 48;
+	if (c >= 97 && c <= 102) return c - 87;
+	return -1;
+}
+
 export function parseCssColor(input: string): RGBA | null {
 	const cached = COLOR_PARSE_CACHE.get(input);
 	if (cached !== undefined) return cached;
@@ -2806,38 +2812,55 @@ export function parseCssColor(input: string): RGBA | null {
 	}
 
 	if (s[0] === '#') {
-		const hex = s.slice(1);
-		if (!/^[0-9a-f]+$/.test(hex)) return cacheCssColor(input, null);
-		if (hex.length === 3) {
+		const hLen = s.length - 1;
+		if (hLen === 3 || hLen === 4) {
+			const r = hexNibble(s.charCodeAt(1));
+			const g = hexNibble(s.charCodeAt(2));
+			const b = hexNibble(s.charCodeAt(3));
+			if (r < 0 || g < 0 || b < 0) return cacheCssColor(input, null);
+			if (hLen === 3) {
+				return cacheCssColor(input, {
+					r: (r << 4) | r,
+					g: (g << 4) | g,
+					b: (b << 4) | b,
+					a: 1,
+				});
+			}
+			const a = hexNibble(s.charCodeAt(4));
+			if (a < 0) return cacheCssColor(input, null);
 			return cacheCssColor(input, {
-				r: parseInt(hex[0] + hex[0], 16),
-				g: parseInt(hex[1] + hex[1], 16),
-				b: parseInt(hex[2] + hex[2], 16),
-				a: 1,
+				r: (r << 4) | r,
+				g: (g << 4) | g,
+				b: (b << 4) | b,
+				a: ((a << 4) | a) / 255,
 			});
 		}
-		if (hex.length === 4) {
+		if (hLen === 6 || hLen === 8) {
+			const r1 = hexNibble(s.charCodeAt(1));
+			const r2 = hexNibble(s.charCodeAt(2));
+			const g1 = hexNibble(s.charCodeAt(3));
+			const g2 = hexNibble(s.charCodeAt(4));
+			const b1 = hexNibble(s.charCodeAt(5));
+			const b2 = hexNibble(s.charCodeAt(6));
+			if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) {
+				return cacheCssColor(input, null);
+			}
+			if (hLen === 6) {
+				return cacheCssColor(input, {
+					r: (r1 << 4) | r2,
+					g: (g1 << 4) | g2,
+					b: (b1 << 4) | b2,
+					a: 1,
+				});
+			}
+			const a1 = hexNibble(s.charCodeAt(7));
+			const a2 = hexNibble(s.charCodeAt(8));
+			if (a1 < 0 || a2 < 0) return cacheCssColor(input, null);
 			return cacheCssColor(input, {
-				r: parseInt(hex[0] + hex[0], 16),
-				g: parseInt(hex[1] + hex[1], 16),
-				b: parseInt(hex[2] + hex[2], 16),
-				a: parseInt(hex[3] + hex[3], 16) / 255,
-			});
-		}
-		if (hex.length === 6) {
-			return cacheCssColor(input, {
-				r: parseInt(hex.slice(0, 2), 16),
-				g: parseInt(hex.slice(2, 4), 16),
-				b: parseInt(hex.slice(4, 6), 16),
-				a: 1,
-			});
-		}
-		if (hex.length === 8) {
-			return cacheCssColor(input, {
-				r: parseInt(hex.slice(0, 2), 16),
-				g: parseInt(hex.slice(2, 4), 16),
-				b: parseInt(hex.slice(4, 6), 16),
-				a: parseInt(hex.slice(6, 8), 16) / 255,
+				r: (r1 << 4) | r2,
+				g: (g1 << 4) | g2,
+				b: (b1 << 4) | b2,
+				a: ((a1 << 4) | a2) / 255,
 			});
 		}
 		return cacheCssColor(input, null);
