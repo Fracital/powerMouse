@@ -700,10 +700,11 @@ export class Blocker implements BlockerLike {
 				engine.arrayBuffer(),
 				resources.arrayBuffer(),
 			]);
+			const rawAt = Number(engine.headers.get(STORED_AT));
 			return {
 				engine: new Uint8Array(engineBytes),
 				resources: new Uint8Array(resourceBytes),
-				at: Number(engine.headers.get(STORED_AT)) || 0,
+				at: Number.isFinite(rawAt) && rawAt > 0 ? rawAt : 0,
 			};
 		} catch (error) {
 			return null;
