@@ -73,3 +73,14 @@ test('server/blocker.ts uses then(done, done) for unawaited #replacing reloads',
 	assert.equal(matches.length, 2);
 	assert.doesNotMatch(source, /#replace\(\)\.finally\(/);
 });
+
+test('server/serviceWorker.ts bounded clears timer via then(clearTimer, clearTimer)', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/server/serviceWorker.ts'),
+		'utf8',
+	);
+	const body = sliceAfter(source, 'function bounded(', 900);
+	assert.match(body, /const clearTimer = \(\) => clearTimeout\(timer\);/);
+	assert.match(body, /response\.then\(clearTimer,\s*clearTimer\);/);
+	assert.doesNotMatch(body, /response\.finally\(/);
+});

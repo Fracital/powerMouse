@@ -2212,7 +2212,9 @@ function bounded(
 		},
 		() => {},
 	);
-	return Promise.race([response.finally(() => clearTimeout(timer)), timeout]);
+	const clearTimer = () => clearTimeout(timer);
+	response.then(clearTimer, clearTimer);
+	return Promise.race([response, timeout]);
 }
 
 /** a navigation's destinations: a document of the proxy's in a frame or a window */
