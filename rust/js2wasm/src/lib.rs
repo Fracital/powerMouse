@@ -1517,4 +1517,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave212_async_class_typed_bigint_regex_try_wasm() {
+		let mut state: u32 = 0x2120_0212;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("async function w12a{i}(x) {{ return (await Promise.resolve(x)) + {a}; }} function* w12g{i}() {{ try {{ yield {a}; yield* [{b}]; }} finally {{ }} }} w12a{i}({b});"),
+				format!("class W12B{i} {{ constructor(v) {{ this._v = v; }} get v() {{ return this._v; }} set v(n) {{ this._v = n; }} }} class W12D{i} extends W12B{i} {{ run() {{ this.v = super.v + {a}; return this.v; }} }} new W12D{i}({b}).run();"),
+				format!("function w12t{i}() {{ let buf = new Uint8Array([{a}, {b}]); let bi = {a}n * {b}n; let re = /a{a}/gi; return `s=${{bi}}:${{buf[0]}}:${{re.test('A{a}')}}`.length; }} w12t{i}();"),
+				format!("function w12f{i}(n) {{ let s = 0; outer: for (let k = 0; k < n; k++) {{ try {{ if (k === 1) continue; if (k === 2) break outer; if (k === 3) return s; s += {a}; }} catch (e) {{ s += {b}; }} finally {{ s += 1; }} }} return s; }} w12f{i}({a});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w212_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
