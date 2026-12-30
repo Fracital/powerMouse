@@ -406,7 +406,26 @@ export const fileBody = (rewritten: string) =>
 /** an injection's code as prepareExecution kept it, for its shared form */
 export const injectionSource = (route: string) => `${route}?source`;
 
-const INJECTION_ROUTE_RE = /\/([a-p]{32})\/x\/(x[0-9a-f]+)\.js$/;
+const parseInjectionRoute = (route: string): [string, string] | null => {
+	if (!route.endsWith('.js')) return null;
+	const xAt = route.lastIndexOf('/x/x');
+	if (xAt < 33) return null;
+	const idStart = xAt - 32;
+	if (route.charCodeAt(idStart - 1) !== 47) return null;
+	for (let i = idStart; i < xAt; i++) {
+		const c = route.charCodeAt(i);
+		if (c < 97 || c > 112) return null;
+	}
+	const keyStart = xAt + 3;
+	const keyEnd = route.length - 3;
+	if (keyEnd <= keyStart + 1) return null;
+	for (let i = keyStart + 1; i < keyEnd; i++) {
+		const c = route.charCodeAt(i);
+		if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) continue;
+		return null;
+	}
+	return [route.slice(idStart, xAt), route.slice(keyStart, keyEnd)];
+};
 const ownerOfRoute = (path: string): string | null => {
 	if (path.charCodeAt(0) !== 47) return null;
 	const slash = path.indexOf('/', 1);
@@ -434,7 +453,42 @@ const isInjectionPrefix = (path: string): boolean => {
 	}
 	return true;
 };
-const ENTRY_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\/(\d+)\/([mru][0-9a-f]*)\.js$/;
+const parseEntryRoute = (path: string): [string, string, string] | null => {
+	const len = path.length;
+	if (len < 42 || path.charCodeAt(0) !== 47 || !path.endsWith('.js'))
+		return null;
+	const s1 = path.indexOf('/', 1);
+	if (s1 <= 1) return null;
+	const idStart = s1 + 1;
+	const idEnd = idStart + 32;
+	if (idEnd >= len || path.charCodeAt(idEnd) !== 47) return null;
+	for (let i = idStart; i < idEnd; i++) {
+		const c = path.charCodeAt(i);
+		if (c < 97 || c > 112) return null;
+	}
+	const genStart = idEnd + 1;
+	const genEnd = path.indexOf('/', genStart);
+	if (genEnd <= genStart) return null;
+	for (let i = genStart; i < genEnd; i++) {
+		const c = path.charCodeAt(i);
+		if (c < 48 || c > 57) return null;
+	}
+	const keyStart = genEnd + 1;
+	const keyEnd = len - 3;
+	if (keyEnd <= keyStart) return null;
+	const k0 = path.charCodeAt(keyStart);
+	if (k0 !== 109 && k0 !== 114 && k0 !== 117) return null;
+	for (let i = keyStart + 1; i < keyEnd; i++) {
+		const c = path.charCodeAt(i);
+		if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) continue;
+		return null;
+	}
+	return [
+		path.slice(idStart, idEnd),
+		path.slice(genStart, genEnd),
+		path.slice(keyStart, keyEnd),
+	];
+};
 
 const NOT_FOUND_INIT: ResponseInit = { status: 404 };
 const NO_SCRIPT_INIT: ResponseInit = {
@@ -461,13 +515,13 @@ async function sharedInjection(
 	const queryAt = request.url.indexOf('?');
 	const route = queryAt === -1 ? request.url : request.url.slice(0, queryAt);
 	const source = await cache.match(injectionSource(route));
-	const parts = INJECTION_ROUTE_RE.exec(route);
+	const parts = parseInjectionRoute(route);
 	if (!source || !parts) return new Response(null, NOT_FOUND_INIT);
 	const { code, url } = (await source.json()) as { code: string; url: string };
 	const response = new Response(
 		definition(
+			parts[0],
 			parts[1],
-			parts[2],
 			'ISOLATED',
 			rewriteJS(isolatedSource(code), url),
 			true,
@@ -578,9 +632,9 @@ export async function contentScriptResponse(
 		q !== -1 && new URLSearchParams(request.url.slice(q + 1)).has(SHARED);
 	if (shared && isInjectionPrefix(path))
 		return sharedInjection(cache, request, rewriteJS);
-	const parts = ENTRY_ROUTE_RE.exec(path);
+	const parts = parseEntryRoute(path);
 	if (!parts) return new Response(null, NOT_FOUND_INIT);
-	const [, id, generation, entryKey] = parts;
+	const [id, generation, entryKey] = parts;
 	await registry.ready();
 	const loaded = registry.get(id);
 	const entry = loaded
