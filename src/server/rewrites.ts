@@ -6247,7 +6247,10 @@ function genericForward(
 							status: stored.status,
 							statusText: stored.statusText,
 							headers: [],
-							bytes: Number(stored.headers.get('content-length')) || null,
+							bytes: (() => {
+								const raw = Number(stored.headers.get('content-length'));
+								return Number.isFinite(raw) && raw >= 0 ? raw : null;
+							})(),
 							served: { url: note.served!.url, key: note.served!.key },
 						});
 					sendReport();
@@ -6340,7 +6343,10 @@ function genericForward(
 					status: response.status,
 					statusText: response.statusText,
 					headers: [...responseHeaders],
-					bytes: Number(responseHeaders.get('content-length')) || null,
+					bytes: (() => {
+						const raw = Number(responseHeaders.get('content-length'));
+						return Number.isFinite(raw) && raw >= 0 ? raw : null;
+					})(),
 				});
 		}
 
