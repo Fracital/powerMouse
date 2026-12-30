@@ -1341,4 +1341,40 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_regex_destructure_computed_exp_shift_wasm() {
+		let mut state: u32 = 0xb7e1_5162;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let c = (next() % 5) + 1;
+			let programs = [
+				format!("function rx{i}() {{ let re = /[a-z]+_{a}/gi; return re.test('ab_{a}') ? {b} : 0; }} rx{i}();"),
+				format!("function dd{i}() {{ let {{ p = {a}, q = {b} }} = {{ p: {b} }}; return p + q; }} dd{i}();"),
+				format!("function ck{i}() {{ let k = 'x{a}'; let o = {{ [k]: {b}, ['y' + {b}]: {a} }}; return o[k] + o['y' + {b}]; }} ck{i}();"),
+				format!("function es{i}(x) {{ return ((x ** {c}) >>> {c}) | ({a} & {b}); }} es{i}({b});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("rx_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
