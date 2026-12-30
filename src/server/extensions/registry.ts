@@ -343,8 +343,19 @@ function patternWithin(inner: string, outer: string): boolean {
 	if (!a || !b) return false;
 	const schemeOk =
 		b[0] === '*' ? /^(\*|https?)$/.test(a[0]) : a[0] === b[0] || false;
-	const host = a[1].replace(/:\d+$/, '');
-	const outerHost = b[1].replace(/:\d+$/, '');
+	const stripPort = (value: string) => {
+		let i = value.length;
+		while (i > 0) {
+			const c = value.charCodeAt(i - 1);
+			if (c < 48 || c > 57) break;
+			i--;
+		}
+		return i > 0 && i < value.length && value.charCodeAt(i - 1) === 58
+			? value.slice(0, i - 1)
+			: value;
+	};
+	const host = stripPort(a[1]);
+	const outerHost = stripPort(b[1]);
 	const hostOk =
 		outerHost === '*' ||
 		host === outerHost ||
@@ -2600,7 +2611,10 @@ export class ExtensionRegistry {
 					(permission) =>
 						loaded.granted.has(permission) ||
 						(permission.includes('://') &&
-							hostPermitted(loaded.granted, permission.replace(/\*$/, ''))),
+							hostPermitted(
+								loaded.granted,
+								permission.endsWith('*') ? permission.slice(0, -1) : permission,
+							)),
 				);
 			case 'getAll':
 				return {

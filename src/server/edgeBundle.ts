@@ -407,6 +407,7 @@ const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
 const CRLF_RE = /\r\n/g;
 const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
 const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
+const NONCE_BAD_RE = /[&"<>]/g;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
 const HTML_OPEN_TAG_RE = /<html\b[^>]*>/i;
 
@@ -619,7 +620,14 @@ export function injectSwSsrHydrationBootstrap(
 		s: hasSession ? state.storage.sessionStorage : undefined,
 		c: hasCookies ? state.cookies : undefined,
 	});
-	const safeNonce = cspNonce ? cspNonce.replace(/[&"<>]/g, '') : '';
+	const safeNonce =
+		cspNonce &&
+		(cspNonce.includes('&') ||
+			cspNonce.includes('"') ||
+			cspNonce.includes('<') ||
+			cspNonce.includes('>'))
+			? cspNonce.replace(NONCE_BAD_RE, '')
+			: cspNonce || '';
 	const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
 	const bootstrap =
 		`<script data-stomp-ssr-bootstrap="1"${nonceAttr}>(function(d){` +

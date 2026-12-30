@@ -162,6 +162,7 @@ const hex = (bytes: Uint8Array) => {
 
 const QUOTE_RE = /["\\]/g;
 const quote = (text: string) => `"${text.replace(QUOTE_RE, '\\$&')}"`;
+const HEX_CHARS = '0123456789abcdef';
 const CNONCE_BYTES = new Uint8Array(8);
 
 /** a Digest Authorization value for `identity`, as Chrome writes one */
@@ -180,7 +181,17 @@ function digest(
 	const qop = qopAuth(params.get('qop'));
 	const uri = `${url.pathname}${url.search}`;
 	const cnonce = hex(crypto.getRandomValues(CNONCE_BYTES));
-	const nc = nonceCount.toString(16).padStart(8, '0');
+	const nc =
+		nonceCount >>> 0 === nonceCount
+			? HEX_CHARS[(nonceCount >>> 28) & 15] +
+				HEX_CHARS[(nonceCount >>> 24) & 15] +
+				HEX_CHARS[(nonceCount >>> 20) & 15] +
+				HEX_CHARS[(nonceCount >>> 16) & 15] +
+				HEX_CHARS[(nonceCount >>> 12) & 15] +
+				HEX_CHARS[(nonceCount >>> 8) & 15] +
+				HEX_CHARS[(nonceCount >>> 4) & 15] +
+				HEX_CHARS[nonceCount & 15]
+			: nonceCount.toString(16).padStart(8, '0');
 	let ha1 = hash(`${user}:${realm}:${password}`);
 	if (algorithm.endsWith('-sess')) ha1 = hash(`${ha1}:${nonce}:${cnonce}`);
 	const ha2 = hash(`${method}:${uri}`);

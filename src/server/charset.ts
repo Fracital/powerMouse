@@ -20,6 +20,7 @@ const META_CONTENT_REV_RE =
 const XML_ENCODING_RE = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i;
 const UTF16_LABEL_RE = /^utf-?16/i;
 const USER_DEFINED_RE = /^x-user-defined$/i;
+const HEX_CHARS = '0123456789abcdef';
 const NON_ASCII_RE = /[^\0-\x7f]/g;
 
 export const utf8Encoder = new TextEncoder();
@@ -171,10 +172,10 @@ export function encodeShell(
 		return bytes;
 	}
 	if (encoding !== 'utf-8')
-		text = text.replace(
-			NON_ASCII_RE,
-			(unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
-		);
+		text = text.replace(NON_ASCII_RE, (unit) => {
+			const code = unit.charCodeAt(0);
+			return `\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
+		});
 	return utf8Encoder.encode(text);
 }
 

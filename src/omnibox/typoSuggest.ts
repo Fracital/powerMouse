@@ -295,13 +295,12 @@ function cleanHostname(rawHost: string): {
 
 	// Fix common TLD typos on the final label
 	let fixedTld = false;
-	const parts = h.split('.');
-	if (parts.length >= 2) {
-		const last = parts[parts.length - 1];
+	const dot = h.lastIndexOf('.');
+	if (dot !== -1) {
+		const last = h.slice(dot + 1);
 		const replacement = TLD_TYPOS[last];
 		if (replacement) {
-			parts[parts.length - 1] = replacement;
-			h = parts.join('.');
+			h = `${h.slice(0, dot + 1)}${replacement}`;
 			fixedTld = true;
 		}
 	}

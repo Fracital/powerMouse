@@ -123,8 +123,11 @@ const PAGE_RESPONSE_INIT: ResponseInit = {
 const escapeChar = (c: string) => HTML_ENTITIES[c]!;
 const escapeHTML = (text: string) => text.replace(HTML_RE, escapeChar);
 
-const escapeLiteralChar = (c: string) =>
-	`\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
+const HEX_CHARS = '0123456789abcdef';
+const escapeLiteralChar = (c: string) => {
+	const code = c.charCodeAt(0);
+	return `\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
+};
 
 /** a value in the page's script: nothing in it ends the script element */
 const literal = (value: unknown) => {
