@@ -87,8 +87,18 @@ function reply(query, asked, addresses) {
 			const groups = expand6(address);
 			for (let i = 0; i < 8; i++) out.writeUInt16BE(groups[i], offset + i * 2);
 		} else {
-			const parts = address.split('.');
-			for (let i = 0; i < 4; i++) out[offset + i] = Number(parts[i]);
+			let octet = 0;
+			let val = 0;
+			for (let i = 0; i < address.length; i++) {
+				const c = address.charCodeAt(i);
+				if (c === 46) {
+					out[offset + octet++] = val;
+					val = 0;
+				} else {
+					val = val * 10 + (c - 48);
+				}
+			}
+			out[offset + octet] = val;
 		}
 		offset += width;
 	}
