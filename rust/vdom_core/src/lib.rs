@@ -738,6 +738,48 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn lz4_rle_overlap_and_boundary_fuzz() {
+		let mut state: u32 = 0x7f4a_7c15;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let periods = [1usize, 2, 3, 4, 7, 13];
+		let mut comp = Vec::new();
+		let mut decomp = Vec::new();
+		let mut table = [0u32; lz4::HASH_SIZE];
+		let mut base = 0u32;
+		for i in 0..200 {
+			let period = periods[(next() as usize) % periods.len()];
+			let reps = ((next() % 40) + 2) as usize;
+			let tail = (next() % 23) as usize;
+			let mut src = Vec::with_capacity(period * reps + tail);
+			for _ in 0..reps {
+				for p in 0..period {
+					src.push(((i + p) & 0xff) as u8);
+				}
+			}
+			for t in 0..tail {
+				src.push((next().wrapping_add(t as u32)) as u8);
+			}
+			lz4::compress_block_into(&src, &mut comp, &mut table, &mut base);
+			assert!(
+				lz4::decompress_block_into(&comp, src.len(), &mut decomp),
+				"exact max_output_bytes failed on iter {i}"
+			);
+			assert_eq!(decomp, src, "roundtrip mismatch on iter {i}");
+			if !src.is_empty() {
+				assert!(
+					!lz4::decompress_block_into(&comp, src.len() - 1, &mut decomp),
+					"max_output_bytes - 1 should fail on iter {i}"
+				);
+			}
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
