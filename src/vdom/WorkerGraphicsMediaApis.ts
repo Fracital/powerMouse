@@ -1116,11 +1116,13 @@ function resolveWebGLTexSource(source: unknown): ResolvedWebGLTexSource {
 		}
 		if (isUsableNativeBitmapOrFrame(bmp)) {
 			const b = bmp as { width?: unknown; height?: unknown };
+			const rawW = Number(b.width);
+			const rawH = Number(b.height);
 			return {
 				source: bmp,
 				isPixelFallback: false,
-				width: Number(b.width) || 0,
-				height: Number(b.height) || 0,
+				width: Number.isFinite(rawW) && rawW > 0 ? rawW : 0,
+				height: Number.isFinite(rawH) && rawH > 0 ? rawH : 0,
 			};
 		}
 		return makeWebGLFallbackTexSource();
@@ -4026,7 +4028,7 @@ export function setHostMseCodecs(
 		hostMseFamilySupport = null;
 		return;
 	}
-	const exact: Record<string, boolean> = {};
+	const exact: Record<string, boolean> = Object.create(null);
 	const families = new Map<string, boolean>();
 	for (const [rawMime, rawSupported] of Object.entries(codecs)) {
 		const supported = Boolean(rawSupported);
