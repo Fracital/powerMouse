@@ -8840,11 +8840,28 @@ export function installWorkerDomGlobals(
 					'InvalidStateError',
 				);
 			}
-			const key = String(name).toLowerCase();
+			const rawName = String(name);
+			if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName)) {
+				throw createBridgeDOMException(
+					`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '${rawName}' is not a valid HTTP header field name.`,
+					'SyntaxError',
+				);
+			}
+			const rawValue = String(value);
+			for (let i = 0; i < rawValue.length; i++) {
+				const c = rawValue.charCodeAt(i);
+				if (c > 0xff || c === 0 || c === 0x0a || c === 0x0d) {
+					throw createBridgeDOMException(
+						`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': Invalid header value.`,
+						'SyntaxError',
+					);
+				}
+			}
+			const key = rawName.toLowerCase();
 			const prev = this.requestHeaders.get(key);
 			this.requestHeaders.set(
 				key,
-				prev !== undefined ? `${prev}, ${String(value)}` : String(value),
+				prev !== undefined ? `${prev}, ${rawValue}` : rawValue,
 			);
 		}
 
