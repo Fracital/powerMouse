@@ -1238,14 +1238,22 @@ interface ParsedHoistedFontFace {
 	descriptors: FontFaceDescriptors;
 }
 
+const CSS_FONT_ESC_RE = /\\(["'\\])/g;
+
 function unquoteCssFontName(raw: string): string {
 	const trimmed = raw.trim();
-	if (
-		trimmed.length >= 2 &&
-		((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-			(trimmed.startsWith("'") && trimmed.endsWith("'")))
-	) {
-		return trimmed.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+	const len = trimmed.length;
+	if (len >= 2) {
+		const first = trimmed.charCodeAt(0);
+		if (
+			(first === 34 || first === 39) &&
+			trimmed.charCodeAt(len - 1) === first
+		) {
+			const inner = trimmed.slice(1, -1);
+			return inner.includes('\\')
+				? inner.replace(CSS_FONT_ESC_RE, '$1')
+				: inner;
+		}
 	}
 	return trimmed;
 }

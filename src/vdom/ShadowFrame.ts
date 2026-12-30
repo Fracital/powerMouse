@@ -560,15 +560,24 @@ function mergeCookiePairs(
 		map.set(name, `${name}=${trimmed.slice(eqIdx + 1)}`);
 	};
 	if (existing) {
-		const parts = existing.split(';');
-		for (let i = 0; i < parts.length; i++) {
-			addPair(parts[i]);
+		const len = existing.length;
+		let start = 0;
+		while (start <= len) {
+			const semi = existing.indexOf(';', start);
+			const end = semi === -1 ? len : semi;
+			addPair(existing.slice(start, end));
+			if (semi === -1) break;
+			start = semi + 1;
 		}
 	}
 	for (let i = 0; i < incoming.length; i++) {
 		addPair(incoming[i]);
 	}
-	return Array.from(map.values()).join('; ');
+	let out = '';
+	for (const v of map.values()) {
+		out = out ? `${out}; ${v}` : v;
+	}
+	return out;
 }
 
 const HIGH_PRIORITY_ASSET_RE =

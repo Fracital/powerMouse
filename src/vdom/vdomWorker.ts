@@ -2998,17 +2998,21 @@ function transformEsmToAsyncBody(
 					const strEnd = viewReadStringLiteralEnd(view, afterWs, winChunkIdx);
 					const specLit = viewSlice(view, afterWs, strEnd, winChunkIdx);
 					if (collectedSpecifiers) {
-						try {
-							const parsed = JSON.parse(
-								specLit.startsWith("'")
-									? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
-									: specLit,
-							);
-							if (typeof parsed === 'string' && parsed) {
-								collectedSpecifiers.add(parsed);
+						if (specLit.length > 2 && specLit.indexOf('\\') === -1) {
+							collectedSpecifiers.add(specLit.slice(1, -1));
+						} else {
+							try {
+								const parsed = JSON.parse(
+									specLit.startsWith("'")
+										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										: specLit,
+								);
+								if (typeof parsed === 'string' && parsed) {
+									collectedSpecifiers.add(parsed);
+								}
+							} catch {
+								// Ignore dynamic or unusual escapes.
 							}
-						} catch {
-							// Ignore dynamic or unusual escapes.
 						}
 					}
 					let stmtEnd = viewSkipImportAttributes(view, strEnd, winChunkIdx);
@@ -3030,17 +3034,21 @@ function transformEsmToAsyncBody(
 					).trim();
 					const specLit = fromMatch.specLiteral;
 					if (collectedSpecifiers) {
-						try {
-							const parsed = JSON.parse(
-								specLit.startsWith("'")
-									? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
-									: specLit,
-							);
-							if (typeof parsed === 'string' && parsed) {
-								collectedSpecifiers.add(parsed);
+						if (specLit.length > 2 && specLit.indexOf('\\') === -1) {
+							collectedSpecifiers.add(specLit.slice(1, -1));
+						} else {
+							try {
+								const parsed = JSON.parse(
+									specLit.startsWith("'")
+										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										: specLit,
+								);
+								if (typeof parsed === 'string' && parsed) {
+									collectedSpecifiers.add(parsed);
+								}
+							} catch {
+								// Ignore dynamic or unusual escapes.
 							}
-						} catch {
-							// Ignore dynamic or unusual escapes.
 						}
 					}
 					const tmp = `__stomp_m${tempCounter++}`;
