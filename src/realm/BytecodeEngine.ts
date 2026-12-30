@@ -2917,7 +2917,19 @@ class FnCompiler {
 					if (this.isTopLevel && stmt.kind === 'var') {
 						const gIdx = this.addGlobal(d.name);
 						if (!d.init) continue;
-						this.compileExpr(d.init);
+						if (d.init.type === 'Function' && d.init.name === null) {
+							this.compileFunctionExpr(
+								d.name,
+								d.init.params,
+								d.init.body,
+								d.init.line,
+								d.init.col,
+								false,
+								Boolean(d.init.isArrow),
+							);
+						} else {
+							this.compileExpr(d.init);
+						}
 						this.emit(OP.STORE_GLOBAL, stmt.line, stmt.col);
 						this.emitU16(gIdx);
 						this.emit(OP.POP);
@@ -2928,8 +2940,23 @@ class FnCompiler {
 							this.constLocals.add(d.name);
 						}
 						if (stmt.kind === 'var' && !d.init) continue;
-						if (d.init) this.compileExpr(d.init);
-						else this.emit(OP.PUSH_UNDEF);
+						if (d.init) {
+							if (d.init.type === 'Function' && d.init.name === null) {
+								this.compileFunctionExpr(
+									d.name,
+									d.init.params,
+									d.init.body,
+									d.init.line,
+									d.init.col,
+									false,
+									Boolean(d.init.isArrow),
+								);
+							} else {
+								this.compileExpr(d.init);
+							}
+						} else {
+							this.emit(OP.PUSH_UNDEF);
+						}
 						this.emit(OP.STORE_LOCAL, stmt.line, stmt.col);
 						this.emitU16(lIdx);
 						this.emit(OP.POP);
@@ -3174,8 +3201,13 @@ class FnCompiler {
 			selfLocalIdx !== -1 && name !== null
 				? { name, parentLocalIdx: selfLocalIdx }
 				: null;
+		const storedName = isArrow
+			? name !== null
+				? `<arrow>:${name}`
+				: '<arrow>'
+			: (name ?? '<anonymous>');
 		const child = new FnCompiler(
-			name ?? (isArrow ? '<arrow>' : '<anonymous>'),
+			storedName,
 			params,
 			this,
 			this.moduleFns,
@@ -3186,9 +3218,10 @@ class FnCompiler {
 		const localSet = new Set<string>(params);
 		collectDeclaredLocals(body, localSet);
 		const jitBody = joinJitStmts(body, { set: localSet, parent: null });
+		const jitFnName = bindSelf && name !== null ? name : '';
 		const jitSource = isArrow
 			? `return (${params.join(', ')}) => { ${jitBody} };`
-			: `return function ${name ?? ''}(${params.join(', ')}) { ${jitBody} };`;
+			: `return function ${jitFnName}(${params.join(', ')}) { ${jitBody} };`;
 		this.moduleFns[fnIdx] = {
 			name: child.name,
 			params: child.params,
@@ -3520,7 +3553,19 @@ class FnCompiler {
 					const kIdx = this.addConst(p.key);
 					this.emit(OP.PUSH_CONST);
 					this.emitU16(kIdx);
-					this.compileExpr(p.value);
+					if (p.value.type === 'Function' && p.value.name === null) {
+						this.compileFunctionExpr(
+							p.key,
+							p.value.params,
+							p.value.body,
+							p.value.line,
+							p.value.col,
+							false,
+							Boolean(p.value.isArrow),
+						);
+					} else {
+						this.compileExpr(p.value);
+					}
 				}
 				this.emit(OP.MAKE_OBJECT, expr.line, expr.col);
 				this.emitU16(expr.props.length);
@@ -5251,7 +5296,16 @@ export class BytecodeEngine {
 							};
 							pc += 2;
 							const childFn = this.module.functions[c.funcIndex];
-							const isArrow = childFn.name === '<arrow>';
+							const rawName = childFn.name;
+							const isArrow =
+								rawName === '<arrow>' || rawName.startsWith('<arrow>:');
+							const fnName = isArrow
+								? rawName.length > 7
+									? rawName.slice(8)
+									: ''
+								: rawName === '<anonymous>'
+									? ''
+									: rawName;
 							if (isArrow) {
 								if (!arrowWrapperResolved) {
 									arrowWrapperResolved = true;
@@ -5293,6 +5347,18 @@ export class BytecodeEngine {
 									: function (this: unknown, ...callArgs: unknown[]): unknown {
 											return inv(this, callArgs);
 										};
+							if (fnName !== '') {
+								Object.defineProperty(closure, 'name', {
+									value: fnName,
+									configurable: true,
+								});
+							}
+							if (childFn.params.length > 0) {
+								Object.defineProperty(closure, 'length', {
+									value: childFn.params.length,
+									configurable: true,
+								});
+							}
 							stack[sp++] = closure;
 							break;
 						}

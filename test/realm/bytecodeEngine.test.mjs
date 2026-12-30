@@ -881,4 +881,46 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			7,
 		);
 	});
+
+	it('preserves Function.prototype.name and length on declarations, expressions, arrows, and object methods', () => {
+		const env = { Object, Array, TypeError, Error };
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave54.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute(env);
+		};
+
+		assert.equal(
+			run(
+				'function myFunc(a, b) { return a + b; } myFunc.name + ":" + myFunc.length;',
+			),
+			'myFunc:2',
+		);
+		assert.equal(
+			run(
+				'const x = function myExpr(a) { return a; }; x.name + ":" + x.length;',
+			),
+			'myExpr:1',
+		);
+		assert.equal(
+			run('const x = function() {}; x.name + ":" + x.length;'),
+			'x:0',
+		);
+		assert.equal(
+			run('const x = (a, b) => a + b; x.name + ":" + x.length;'),
+			'x:2',
+		);
+		assert.equal(
+			run('const o = { foo: function() {} }; o.foo.name + ":" + o.foo.length;'),
+			'foo:0',
+		);
+		assert.equal(
+			run('const o = { bar: (a) => a }; o.bar.name + ":" + o.bar.length;'),
+			'bar:1',
+		);
+		assert.equal(
+			run('((a, b, c) => a).name + ":" + ((a, b, c) => a).length;'),
+			':3',
+		);
+	});
 });
