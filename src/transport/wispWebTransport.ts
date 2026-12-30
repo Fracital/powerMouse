@@ -1764,17 +1764,20 @@ export class Chooser {
 		return socketCarrier(
 			this.#wisp,
 			protocols,
-			Math.max(DEFAULT_SOCKET_MS, this.#timeoutMs),
+			Number.isFinite(this.#timeoutMs)
+				? Math.max(DEFAULT_SOCKET_MS, this.#timeoutMs)
+				: DEFAULT_SOCKET_MS,
 		);
 	}
 
 	/** a session, remembered as working or failing */
 	#session(plan: RelayPlan): Promise<OpenCarrier> {
+		const rawLanes = this.#webTransport?.lanes ?? MAX_LANES;
 		return sessionCarrier(
 			plan,
 			this.#v2,
 			this.#timeoutMs,
-			Math.max(1, Math.floor(this.#webTransport?.lanes ?? MAX_LANES)),
+			Number.isFinite(rawLanes) ? Math.max(1, Math.floor(rawLanes)) : MAX_LANES,
 		).then(
 			(open) => {
 				memory.worked(plan.key, open.via);
