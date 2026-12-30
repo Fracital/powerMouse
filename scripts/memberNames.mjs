@@ -207,7 +207,7 @@ const CHARACTERS =
  * so: shortNamesTaken)
  */
 export function memberCache() {
-	const cache = {};
+	const cache = Object.create(null);
 	const count = CHARACTERS.length;
 	MEMBERS.forEach((name, index) => {
 		cache[name] =
