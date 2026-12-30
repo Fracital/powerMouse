@@ -643,37 +643,37 @@ export default class FingerprintModule extends Module<DocumentClient> {
 		if (fonts && checkProto?.check) {
 			const native = checkProto.check;
 			// read the family tokens out of a CSS font shorthand and judge them
-			const stripOuterQuotes = (s: string): string => {
-				let start = 0;
-				let end = s.length;
-				if (
-					start < end &&
-					(s.charCodeAt(start) === 34 || s.charCodeAt(start) === 39)
-				) {
-					start++;
+			const lastWsToken = (s: string): string => {
+				for (let i = s.length - 1; i >= 0; i--) {
+					const c = s.charCodeAt(i);
+					if (c > 127) {
+						const parts = s.split(/\s+/);
+						return parts[parts.length - 1];
+					}
+					if (c === 32 || (c >= 9 && c <= 13)) return s.slice(i + 1);
 				}
-				if (
-					end > start &&
-					(s.charCodeAt(end - 1) === 34 || s.charCodeAt(end - 1) === 39)
-				) {
-					end--;
-				}
-				return start === 0 && end === s.length ? s : s.slice(start, end);
+				return s;
 			};
 			const familiesAllowed = (shorthand: string): boolean => {
 				// the family list is everything after the last size/line-height token;
 				// cheap heuristic: split on commas, take the trailing word of the
 				// first chunk and the whole of the rest
-				const families = shorthand.split(',');
-				for (let i = 0; i < families.length; i++) {
-					let family = stripOuterQuotes(families[i].trim());
+				let start = 0;
+				let i = 0;
+				const len = shorthand.length;
+				while (start <= len) {
+					let comma = shorthand.indexOf(',', start);
+					if (comma === -1) comma = len;
+					let family = stripOuterQuotes(shorthand.slice(start, comma).trim());
 					if (i === 0) {
 						// strip the leading "<style> <variant> <weight> <size>" run
-						const parts = family.split(/\s+/);
-						family = parts[parts.length - 1];
+						family = lastWsToken(family);
 					}
 					family = stripOuterQuotes(family).toLowerCase();
 					if (family && !FONT_ALLOWLIST.includes(family)) return false;
+					if (comma === len) break;
+					start = comma + 1;
+					i++;
 				}
 				return true;
 			};

@@ -24,6 +24,27 @@ const URL_PARTS = [
 	'hash',
 ];
 
+function isInvalidProtocolPrefix(raw: string): boolean {
+	const colon = raw.indexOf(':');
+	const end = colon === -1 ? raw.length : colon;
+	if (end === 0) return true;
+	const c0 = raw.charCodeAt(0);
+	if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122))) return true;
+	for (let i = 1; i < end; i++) {
+		const c = raw.charCodeAt(i);
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 45 ||
+			c === 46
+		))
+			return true;
+	}
+	return false;
+}
+
 /**
  * The page's `location` is a stand-in (rewritten code gets it from the access
  * API; the bundle's own reads stay native): the real location's members,
@@ -157,7 +178,7 @@ export default class LocationModule extends Module<DocumentClient> {
 			// (measured, 152)
 			if (common === 'protocol') {
 				const text = `${args[0]}`;
-				if (!/^[a-z][a-z\d+.-]*$/i.test(text.split(':')[0]))
+				if (isInvalidProtocolPrefix(text))
 					throw withStack(
 						new PageDOMException(
 							`Failed to set the 'protocol' property on 'Location': '${text}' is an invalid protocol.`,
