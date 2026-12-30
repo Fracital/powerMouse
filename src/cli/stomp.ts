@@ -73,6 +73,8 @@ function resolveInstalledCliVersion(): string {
 							version?: string;
 						};
 						if (
+							parsed &&
+							typeof parsed === 'object' &&
 							parsed.name === '@sysce/stomp' &&
 							typeof parsed.version === 'string' &&
 							parsed.version.length > 0

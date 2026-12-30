@@ -650,6 +650,9 @@ export class StompPage extends SimpleEmitter {
 			return;
 		}
 
+		if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+			return;
+		}
 		if (typeof msg.event === 'string') {
 			if (msg.event === 'ready') {
 				if (typeof msg.width === 'number' && typeof msg.height === 'number') {
