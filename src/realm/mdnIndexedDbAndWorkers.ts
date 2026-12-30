@@ -180,7 +180,17 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	const out: Record<string, unknown> = {};
 	visited.set(value as object, out);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
-		out[key] = cloneValue((value as Record<string, unknown>)[key], visited);
+		const cloned = cloneValue((value as Record<string, unknown>)[key], visited);
+		if (key === '__proto__') {
+			Object.defineProperty(out, key, {
+				value: cloned,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		} else {
+			out[key] = cloned;
+		}
 	}
 	return out as T;
 }
@@ -503,13 +513,34 @@ function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
 	for (;;) {
 		const dot = keyPath.indexOf('.', pos);
 		if (dot === -1) {
-			current[pos === 0 ? keyPath : keyPath.slice(pos)] = key;
+			const leaf = pos === 0 ? keyPath : keyPath.slice(pos);
+			if (leaf === '__proto__') {
+				Object.defineProperty(current, leaf, {
+					value: key,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			} else {
+				current[leaf] = key;
+			}
 			return;
 		}
 		const seg = keyPath.slice(pos, dot);
-		const next = current[seg];
+		const next = Object.prototype.hasOwnProperty.call(current, seg)
+			? current[seg]
+			: undefined;
 		if (next === null || next === undefined || typeof next !== 'object') {
-			current[seg] = {};
+			if (seg === '__proto__') {
+				Object.defineProperty(current, seg, {
+					value: {},
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			} else {
+				current[seg] = {};
+			}
 		}
 		current = current[seg] as Record<string, unknown>;
 		pos = dot + 1;
