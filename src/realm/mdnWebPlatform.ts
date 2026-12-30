@@ -1479,7 +1479,8 @@ export class VirtualBlob {
 		}
 
 		this.#bytes = concatUint8Arrays(chunks);
-		this.#type = opts.type !== undefined ? normalizeMimeType(opts.type) : '';
+		const rawType = opts.type;
+		this.#type = rawType !== undefined ? normalizeMimeType(rawType) : '';
 	}
 
 	/** @internal */
