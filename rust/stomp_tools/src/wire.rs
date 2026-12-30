@@ -1636,4 +1636,46 @@ mod tests {
 			let _ = decode_wire_message(&trailed);
 		}
 	}
+
+	#[test]
+	fn ws_200_control_frag_mask_extended_length_boundaries() {
+		let mut state: u32 = 0x4d59_5df4;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let lens = [0usize, 1, 125, 126, 127, 255, 256, 1024];
+		let opcodes = [0u8, 1, 2, 8, 9, 10];
+		for i in 0..200u32 {
+			let n = next();
+			let opcode = opcodes[(n as usize) % opcodes.len()];
+			let is_control = opcode >= 8;
+			let len = if is_control {
+				(n as usize) % 126
+			} else {
+				lens[((n >> 4) as usize) % lens.len()]
+			};
+			let fin = if is_control { true } else { (i & 1) == 0 };
+			let payload: Vec<u8> = (0..len).map(|k| next().wrapping_add(k as u32) as u8).collect();
+			let mask = if (i & 2) == 0 {
+				Some([n as u8, (n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8])
+			} else {
+				None
+			};
+			let frame = ws_encode_frame(fin, opcode, &payload, mask);
+			let (parsed, consumed) = ws_parse_frame(&frame)
+				.expect("ws ok")
+				.expect("complete ws frame");
+			assert_eq!(consumed, frame.len());
+			assert_eq!(parsed.fin, fin);
+			assert_eq!(parsed.opcode, opcode);
+			assert_eq!(parsed.payload, payload);
+			if !frame.is_empty() {
+				let partial = ws_parse_frame(&frame[..frame.len() - 1]).expect("partial ok");
+				assert!(partial.is_none());
+			}
+		}
+	}
 }
