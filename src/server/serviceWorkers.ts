@@ -475,7 +475,13 @@ export class ServiceWorkers {
 	 * calls, which travel on ports of their own) each waits that long
 	 */
 	#send(client: Client, event: PageEvent, ports: MessagePort[] = []) {
-		const go = () => client.postMessage({ [SW_EVENT]: event }, ports);
+		const go = () => {
+			try {
+				client.postMessage({ [SW_EVENT]: event }, ports);
+			} catch {
+				// client navigated away or closed
+			}
+		};
 		if (!this.#eventDelay) {
 			go();
 			return;
@@ -2271,8 +2277,9 @@ export class ServiceWorkers {
 		const drop = () => {
 			if (this.#preloads.get(id) !== state) return;
 			this.#preloads.delete(id);
-			state.response.then((response) =>
-				response?.body?.cancel().catch(() => {}),
+			state.response.then(
+				(response) => response?.body?.cancel().catch(() => {}),
+				() => {},
 			);
 		};
 		// no answer: the page's request goes to the network on its own, and the
