@@ -22,13 +22,23 @@ async function loadVdomModule() {
 	return vdomModPromise;
 }
 
+const PRIVATE_172_RE = /^172\.(?:1[6-9]|2\d|3[0-1])\./;
+
 function isPrivateOrLoopbackHost(hostname) {
-	const h = hostname.toLowerCase();
-	if (h === 'localhost' || h === '::1' || h === '[::1]') return true;
-	if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
-	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
-	if (/^169\.254\./.test(h) || /^0\./.test(h)) return true;
-	return false;
+	const c0 = hostname.charCodeAt(0);
+	if (c0 < 48 || c0 > 57) {
+		if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]')
+			return true;
+		return hostname.toLowerCase() === 'localhost';
+	}
+	return (
+		hostname.startsWith('127.') ||
+		hostname.startsWith('10.') ||
+		hostname.startsWith('192.168.') ||
+		(hostname.startsWith('172.') && PRIVATE_172_RE.test(hostname)) ||
+		hostname.startsWith('169.254.') ||
+		hostname.startsWith('0.')
+	);
 }
 
 function resolveHttpUrl(baseUrl, raw) {
