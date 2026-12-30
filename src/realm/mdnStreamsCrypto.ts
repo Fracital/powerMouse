@@ -536,8 +536,20 @@ export class VirtualReadableStream<R = unknown> {
 						return;
 					}
 					const value = result.value as R;
-					if (!canceled1) branch1Controller.enqueue(value);
-					if (!canceled2) branch2Controller.enqueue(value);
+					if (!canceled1) {
+						try {
+							branch1Controller.enqueue(value);
+						} catch {
+							// Ignore branch enqueue errors.
+						}
+					}
+					if (!canceled2) {
+						try {
+							branch2Controller.enqueue(value);
+						} catch {
+							// Ignore branch enqueue errors.
+						}
+					}
 					if (readAgain) {
 						readAgain = false;
 						return pullAlgorithm();
