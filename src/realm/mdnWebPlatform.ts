@@ -2987,8 +2987,9 @@ export class VirtualNavigator {
 			? this.userAgent.slice('Mozilla/'.length)
 			: this.userAgent;
 		this.language = opts.language ?? 'en-US';
+		const rawLanguages = opts.languages;
 		this.languages = Object.freeze(
-			opts.languages ? [...opts.languages] : [this.language, 'en'],
+			rawLanguages ? [...rawLanguages] : [this.language, 'en'],
 		);
 		this.platform = opts.platform ?? 'Linux x86_64';
 		this.hardwareConcurrency = opts.hardwareConcurrency ?? 4;
@@ -3555,8 +3556,9 @@ export class VirtualPerformance {
 	constructor(options: VirtualPerformanceOptions | null = {}) {
 		const opts = options ?? {};
 		this.timeOrigin = opts.timeOrigin ?? Date.now();
-		if (opts.now) {
-			this.#clock = opts.now;
+		const customNow = opts.now;
+		if (customNow) {
+			this.#clock = customNow;
 			this.#baseTick = 0;
 		} else {
 			const hostPerfNow =
