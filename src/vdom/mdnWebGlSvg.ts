@@ -3198,7 +3198,12 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		tex._params.set(pname, Number(param));
+		const value = Number(param);
+		if (!Number.isFinite(value)) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		tex._params.set(pname, value);
 	}
 
 	getTexParameter(target: number, pname: number): number | null {
@@ -4801,7 +4806,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
 			return;
 		}
-		if (index < 0) {
+		if (!Number.isInteger(index) || index < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -4831,6 +4836,9 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		if (
+			!Number.isInteger(index) ||
+			!Number.isInteger(offset) ||
+			!Number.isInteger(size) ||
 			index < 0 ||
 			offset < 0 ||
 			size < 0 ||
@@ -5609,7 +5617,14 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		uniformBlockIndex: number,
 		uniformBlockBinding: number,
 	): void {
-		if (!program || program._context !== this) {
+		if (
+			!program ||
+			program._context !== this ||
+			!Number.isInteger(uniformBlockIndex) ||
+			uniformBlockIndex < 0 ||
+			!Number.isInteger(uniformBlockBinding) ||
+			uniformBlockBinding < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -5881,7 +5896,12 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		sampler._params.set(pname, Number(param));
+		const value = Number(param);
+		if (!Number.isFinite(value)) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		sampler._params.set(pname, value);
 	}
 
 	getSamplerParameter(
