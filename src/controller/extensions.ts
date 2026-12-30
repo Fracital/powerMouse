@@ -3081,7 +3081,8 @@ function rgbaOf(css: string | null): [number, number, number, number] | null {
 		.split(/[,\s/]+/)
 		.filter(Boolean)
 		.map(Number);
-	if (!parts || parts.length < 3) return null;
+	if (!parts || parts.length < 3 || parts.some((n) => !Number.isFinite(n)))
+		return null;
 	return [
 		parts[0],
 		parts[1],
