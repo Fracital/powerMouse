@@ -2956,10 +2956,14 @@ export class VirtualWebGLRenderingContext {
 		_border: number,
 	): void {
 		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
 			!Number.isFinite(width) ||
 			!Number.isFinite(height) ||
 			width < 0 ||
-			height < 0
+			height < 0 ||
+			!Number.isInteger(level) ||
+			level < 0
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
@@ -2998,10 +3002,18 @@ export class VirtualWebGLRenderingContext {
 		height: number,
 	): void {
 		if (
+			!Number.isFinite(xoffset) ||
+			!Number.isFinite(yoffset) ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
 			!Number.isFinite(width) ||
 			!Number.isFinite(height) ||
 			width < 0 ||
-			height < 0
+			height < 0 ||
+			xoffset < 0 ||
+			yoffset < 0 ||
+			!Number.isInteger(level) ||
+			level < 0
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
@@ -3038,6 +3050,17 @@ export class VirtualWebGLRenderingContext {
 		_border: number,
 		data: ArrayBufferView,
 	): void {
+		if (
+			!Number.isInteger(level) ||
+			level < 0 ||
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
