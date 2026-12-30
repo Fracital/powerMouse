@@ -344,8 +344,17 @@ function withoutHosts(manifest: Manifest): Record<string, unknown> {
 function patternWithin(inner: string, outer: string): boolean {
 	if (outer === '<all_urls>') return true;
 	if (inner === '<all_urls>') return false;
-	const split = (pattern: string) =>
-		/^([^:]+):\/\/([^/]*)(\/.*)$/.exec(pattern)?.slice(1) ?? null;
+	const split = (pattern: string): [string, string, string] | null => {
+		const sep = pattern.indexOf('://');
+		if (sep <= 0 || pattern.indexOf(':') !== sep) return null;
+		const slash = pattern.indexOf('/', sep + 3);
+		if (slash === -1) return null;
+		return [
+			pattern.slice(0, sep),
+			pattern.slice(sep + 3, slash),
+			pattern.slice(slash),
+		];
+	};
 	const a = split(inner);
 	const b = split(outer);
 	if (!a || !b) return false;
