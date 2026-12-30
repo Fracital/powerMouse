@@ -234,15 +234,27 @@ export class AdSessionTracker {
 // Wisp v2 and TLV wire helpers
 // ---------------------------------------------------------------------------
 
+function readU32LE(b: Uint8Array, off: number): number {
+	return (
+		(b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0
+	);
+}
+
+function writeU32LE(b: Uint8Array, off: number, v: number): void {
+	b[off] = v & 0xff;
+	b[off + 1] = (v >>> 8) & 0xff;
+	b[off + 2] = (v >>> 16) & 0xff;
+	b[off + 3] = (v >>> 24) & 0xff;
+}
+
 function buildWispPacket(
 	type: number,
 	streamId: number,
 	payload: Uint8Array,
 ): Uint8Array {
 	const out = new Uint8Array(5 + payload.byteLength);
-	const view = new DataView(out.buffer);
 	out[0] = type;
-	view.setUint32(1, streamId, true);
+	writeU32LE(out, 1, streamId);
 	out.set(payload, 5);
 	return out;
 }
@@ -306,9 +318,8 @@ export function encodeTlvFrame(
 	payload: Uint8Array = new Uint8Array(0),
 ): Uint8Array {
 	const out = new Uint8Array(5 + payload.byteLength);
-	const view = new DataView(out.buffer);
 	out[0] = type;
-	view.setUint32(1, payload.byteLength, true);
+	writeU32LE(out, 1, payload.byteLength);
 	out.set(payload, 5);
 	return out;
 }
@@ -451,15 +462,10 @@ export class TlvDecoder {
 			this.#buf = merged;
 		}
 		const frames: { type: number; payload: Uint8Array }[] = [];
-		const view = new DataView(
-			this.#buf.buffer,
-			this.#buf.byteOffset,
-			this.#buf.byteLength,
-		);
 		let off = 0;
 		while (off + 5 <= this.#buf.byteLength) {
 			const type = this.#buf[off];
-			const len = view.getUint32(off + 1, true);
+			const len = readU32LE(this.#buf, off + 1);
 			if (off + 5 + len > this.#buf.byteLength) break;
 			// Subarray is zero-copy when the entire packet is consumed on this pass
 			const payload =
@@ -1101,9 +1107,8 @@ export default class TransparentHttpTransport implements ProxyTransport {
 	}
 
 	#onPacket(data: Uint8Array): void {
-		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 		const type = data[0];
-		const streamId = view.getUint32(1, true);
+		const streamId = readU32LE(data, 1);
 		const payload = data.subarray(5);
 
 		if (type === WISP_CONTINUE) return;
