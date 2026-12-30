@@ -614,7 +614,7 @@ export function calledFrames(
 		// from its call page's load on: its load event comes before this
 		// document's own is decided)
 		hold(kid, element);
-		void call(element, kid, win);
+		void call(element, kid, win).catch(() => {});
 	};
 	const addListener = global.EventTarget.prototype.addEventListener;
 	const listen = () => {
@@ -718,7 +718,7 @@ export function calledFrames(
 		kid.port = port;
 		port.onmessage = ({ data }) => {
 			const what = toldOf(data, File);
-			if (what) void told(element, kid, port, what);
+			if (what) void told(element, kid, port, what).catch(() => {});
 		};
 	};
 

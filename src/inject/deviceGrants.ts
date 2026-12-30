@@ -273,7 +273,7 @@ export function hookDevices(
 			}
 		granted = next;
 	};
-	void refresh();
+	void refresh().catch(() => {});
 	const isGranted = (device: unknown) => {
 		const key = keyOf(device);
 		return key !== null && key in granted && !forgotten.has(device as object);
