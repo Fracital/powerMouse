@@ -317,6 +317,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_200_synthetic_metablock_context_distance_fuzz() {
+        let mut state: u32 = 0x4b1d_7e2a;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let headers: &[&[u8]] = &[
+            &[0x06],
+            &[0x0b, 0x00, 0x00],
+            &[0x1b, 0xff, 0x00],
+            &[0x81, 0x01, 0x00],
+            &[0x81, 0x03, 0x00],
+            &[0xa1, 0x10, 0x20],
+            &[0xc1, 0x00, 0xff],
+            &[0x11, 0x00, 0x00, 0x00],
+        ];
+        let caps = [0usize, 1, 7, 16, 64, 256];
+        let mut buf = Vec::with_capacity(64);
+        for i in 0..200 {
+            buf.clear();
+            let hdr = headers[(next() as usize) % headers.len()];
+            buf.extend_from_slice(hdr);
+            let extra = (next() >> 4) as usize % 48;
+            for _ in 0..extra {
+                buf.push(next() as u8);
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
