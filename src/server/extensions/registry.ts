@@ -2404,15 +2404,19 @@ export class ExtensionRegistry {
 			if (keys === null || keys === undefined) return copy(data);
 			const out: Record<string, unknown> = {};
 			if (typeof keys === 'string') {
-				if (keys in data) out[keys] = copy(data[keys]);
+				if (Object.hasOwn(data, keys)) out[keys] = copy(data[keys]);
 			} else if (Array.isArray(keys)) {
-				for (const key of keys)
-					if (String(key) in data) out[String(key)] = copy(data[String(key)]);
+				for (const key of keys) {
+					const k = String(key);
+					if (Object.hasOwn(data, k)) out[k] = copy(data[k]);
+				}
 			} else if (typeof keys === 'object')
 				for (const [key, fallback] of Object.entries(
 					keys as Record<string, unknown>,
 				))
-					out[key] = key in data ? copy(data[key]) : copy(fallback);
+					out[key] = Object.hasOwn(data, key)
+						? copy(data[key])
+						: copy(fallback);
 			return out;
 		};
 		const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> =
