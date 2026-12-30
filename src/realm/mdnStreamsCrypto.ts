@@ -2019,14 +2019,21 @@ export class VirtualBroadcastChannel extends VirtualChannelEventTarget {
 
 	constructor(name: string, options: VirtualBroadcastChannelOptions) {
 		super();
-		if (!options || typeof options.origin !== 'string' || !options.hub) {
+		if (!options) {
+			throw new TypeError(
+				'VirtualBroadcastChannel requires { origin, hub } for origin partitioning',
+			);
+		}
+		const origin = options.origin;
+		const hub = options.hub;
+		if (typeof origin !== 'string' || !hub) {
 			throw new TypeError(
 				'VirtualBroadcastChannel requires { origin, hub } for origin partitioning',
 			);
 		}
 		this.name = String(name);
-		this.origin = options.origin;
-		this._hub = options.hub;
+		this.origin = origin;
+		this._hub = hub;
 		this._hub.register(this);
 	}
 
