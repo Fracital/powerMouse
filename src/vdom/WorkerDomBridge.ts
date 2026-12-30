@@ -5770,7 +5770,16 @@ export function installWorkerDomGlobals(
 				}
 				const rawAttr = (el.getAttribute(attrName) ?? '').trim();
 				if (rawAttr) {
-					const n = Math.round(Number(rawAttr.replace(/px$/i, '')));
+					const rLen = rawAttr.length;
+					const numAttr =
+						rLen >= 2 &&
+						(rawAttr.charCodeAt(rLen - 2) === 112 ||
+							rawAttr.charCodeAt(rLen - 2) === 80) &&
+						(rawAttr.charCodeAt(rLen - 1) === 120 ||
+							rawAttr.charCodeAt(rLen - 1) === 88)
+							? rawAttr.slice(0, -2)
+							: rawAttr;
+					const n = Math.round(Number(numAttr));
 					if (Number.isFinite(n) && n >= 0) return n;
 				}
 				const rect = el.getBoundingClientRect();

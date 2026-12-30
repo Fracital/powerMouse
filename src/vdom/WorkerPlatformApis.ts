@@ -2152,13 +2152,17 @@ export function installWorkerPlatformApis(
 						});
 						effectiveDynLoader = graph.loadDynamicModule;
 					}
-					const fetchShim = useProxyPort
-						? buildNestedWorkerFetchShim(creatorUrl || origin, {
-								enableFetch: useFetchProxy,
-								enableDynamicImport: useDynImportProxy,
-								preResolved,
-							}).replace(/\n+$/, '')
-						: '';
+					let fetchShim = '';
+					if (useProxyPort) {
+						const rawShim = buildNestedWorkerFetchShim(creatorUrl || origin, {
+							enableFetch: useFetchProxy,
+							enableDynamicImport: useDynImportProxy,
+							preResolved,
+						});
+						let end = rawShim.length;
+						while (end > 0 && rawShim.charCodeAt(end - 1) === 10) end--;
+						fetchShim = end === rawShim.length ? rawShim : rawShim.slice(0, end);
+					}
 					const unhandledRejectionShim = `(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();`;
 					// vdomWorker cannot forward a native MediaSourceHandle from a nested worker
 					// onto the host <video>, so advertise MSE-in-Workers as unavailable here so

@@ -5850,18 +5850,23 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 
 	constructor(originOrOptions: string | VirtualServiceWorkerContainerOptions) {
 		super();
+		const stripSlashes = (value: string) => {
+			let end = value.length;
+			while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+			return end === value.length ? value : value.slice(0, end);
+		};
 		if (typeof originOrOptions === 'string') {
 			this._origin = originOrOptions;
 			this._defaultScope =
 				originOrOptions && originOrOptions !== 'null'
-					? `${originOrOptions.replace(/\/+$/, '')}/`
+					? `${stripSlashes(originOrOptions)}/`
 					: '/';
 			this._getUrl = () => this._defaultScope;
 		} else {
 			this._origin = originOrOptions.origin;
 			this._defaultScope =
 				originOrOptions.origin && originOrOptions.origin !== 'null'
-					? `${originOrOptions.origin.replace(/\/+$/, '')}/`
+					? `${stripSlashes(originOrOptions.origin)}/`
 					: '/';
 			this._getUrl = originOrOptions.getUrl ?? (() => this._defaultScope);
 			this._fetchFn = originOrOptions.fetchFn;

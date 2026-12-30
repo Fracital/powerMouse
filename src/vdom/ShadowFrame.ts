@@ -688,6 +688,8 @@ function isJavascriptUrl(raw: string): boolean {
  * the page executes.
  */
 const CLOSE_SCRIPT_RE = /<\/script/gi;
+const BCP47_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+const UNDERSCORE_RE = /_/g;
 
 function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();
@@ -996,16 +998,18 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	if (typeof rawUserAgent === 'string' && rawUserAgent) {
 		out.userAgent = normalizeUserAgentString(rawUserAgent);
 	}
-	const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+	const bcp47 = BCP47_RE;
+	const normalizeLang = (lang: string) => {
+		const t = lang.trim();
+		return t.includes('_') ? t.replace(UNDERSCORE_RE, '-') : t;
+	};
 	const rawLanguage =
 		override?.language ??
 		(isBrowserNav && typeof nav?.language === 'string'
 			? nav.language
 			: undefined);
 	const normalizedLang =
-		typeof rawLanguage === 'string'
-			? rawLanguage.trim().replace(/_/g, '-')
-			: '';
+		typeof rawLanguage === 'string' ? normalizeLang(rawLanguage) : '';
 	if (normalizedLang && bcp47.test(normalizedLang)) {
 		out.language = normalizedLang;
 	} else if (isBrowserNav) {
@@ -1017,7 +1021,7 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 			? Array.from(nav.languages).map((l) => String(l))
 			: undefined);
 	const normalizedLangs = rawLanguages
-		?.map((l) => l.trim().replace(/_/g, '-'))
+		?.map(normalizeLang)
 		.filter((l) => bcp47.test(l));
 	if (normalizedLangs && normalizedLangs.length > 0) {
 		out.languages = normalizedLangs;
