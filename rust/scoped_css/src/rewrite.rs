@@ -2298,6 +2298,30 @@ fn is_animation_keyword(tok: &str) -> bool {
     }
 }
 
+/// Returns true when a `@keyframes` name contains unescaped whitespace or CSS
+/// delimiter characters and must be emitted as a quoted `<string>`.
+pub fn needs_keyframe_quotes(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if is_css_space(b)
+            || matches!(
+                b,
+                b',' | b';' | b'(' | b')' | b'{' | b'}' | b':' | b'"' | b'\''
+            )
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub fn rewrite_animation_value<'a>(
     value: &'a str,
     keyframe_map: &HashMap<String, String>,
@@ -2329,6 +2353,10 @@ pub fn rewrite_animation_value<'a>(
                     quote = 0;
                 }
                 i += 1;
+                continue;
+            }
+            if c == b'\\' && i + 1 < len {
+                i += 2;
                 continue;
             }
             if c == b'"' || c == b'\'' {
@@ -2367,7 +2395,7 @@ pub fn rewrite_animation_value<'a>(
                             let needs_quote = tok.len() >= 2
                                 && matches!(tok.as_bytes()[0], b'"' | b'\'')
                                 && tok.as_bytes()[tok.len() - 1] == tok.as_bytes()[0]
-                                && mapped.bytes().any(is_css_space);
+                                && needs_keyframe_quotes(mapped);
                             if needs_quote {
                                 out.push('"');
                                 out.push_str(mapped);

@@ -170,7 +170,7 @@ pub fn parse_declarations_range<'a>(
             i += 1;
             continue;
         }
-        if c > b';' {
+        if c > b';' && c != b'\\' {
             i += 1;
             continue;
         }
@@ -392,7 +392,7 @@ fn parse_style_body<'a>(
             i += 1;
             continue;
         }
-        if c > b';' {
+        if c > b';' && c != b'\\' {
             i += 1;
             continue;
         }

@@ -12,14 +12,14 @@ use crate::rewrite::{
     extract_import_url,
     namespace_custom_properties_in_container_prelude,
     namespace_custom_properties_in_keyframes_block, namespace_custom_properties_in_value,
-    namespace_custom_property_name, remap_root_selector, remap_scope_prelude,
-    remap_shadow_root_selector, resolve_root_font_size_for_rem, rewrite_animation_value,
-    rewrite_font_family_value, rewrite_font_shorthand_value, scope_rem_units_in_value,
-    scope_viewport_units_in_value, split_top_level_by_comma, unquote_font_family,
-    write_value_with_urls,
+    namespace_custom_property_name, needs_keyframe_quotes, remap_root_selector,
+    remap_scope_prelude, remap_shadow_root_selector, resolve_root_font_size_for_rem,
+    rewrite_animation_value, rewrite_font_family_value, rewrite_font_shorthand_value,
+    scope_rem_units_in_value, scope_viewport_units_in_value, split_top_level_by_comma,
+    unquote_font_family, write_value_with_urls,
 };
 use crate::scanner::{
-    contains_ascii_ignore_case, decode_css_escapes, is_css_space, is_ident_char, is_unsafe_css_url,
+    contains_ascii_ignore_case, decode_css_escapes, is_ident_char, is_unsafe_css_url,
     match_ascii_lower_at, push_escape_closing_style, strip_comments, trim_css,
 };
 
@@ -775,7 +775,7 @@ impl ScoperState {
                         self.css.push('@');
                         self.css.push_str(&at.name);
                         self.css.push(' ');
-                        if mapped.bytes().any(|b| is_css_space(b)) {
+                        if needs_keyframe_quotes(mapped) {
                             self.css.push('"');
                             push_escape_closing_style(&mut self.css, mapped);
                             self.css.push('"');

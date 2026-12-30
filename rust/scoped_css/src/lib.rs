@@ -1064,5 +1064,41 @@ mod tests {
             "expected quoted animation name with space, got: {}",
             out.css
         );
+
+        let punct = scope_css_core(
+            r#"@keyframes "a,b" { from { opacity: 0; } } @keyframes "c(d)" { from { opacity: 1; } } .x { animation: "a,b" 1s, "c(d)" 2s; }"#,
+            default_cfg(),
+        );
+        assert!(
+            punct.css.contains(r#"@keyframes "vdom-vp1-a,b""#)
+                && punct.css.contains(r#"@keyframes "vdom-vp1-c(d)""#)
+                && punct.css.contains(r#"animation: "vdom-vp1-a,b" 1s, "vdom-vp1-c(d)" 2s;"#),
+            "expected quoted @keyframes and animation names with punctuation, got: {}",
+            punct.css
+        );
+
+        let esc_kf = scope_css_core(
+            r#"@keyframes fade\ in { from { opacity: 0; } } .x { animation: fade\ in 1s; }"#,
+            default_cfg(),
+        );
+        assert!(
+            esc_kf.css.contains(r#"@keyframes vdom-vp1-fade\ in"#)
+                && esc_kf.css.contains(r#"animation: vdom-vp1-fade\ in 1s;"#),
+            "expected unquoted escaped @keyframes name and matching animation ref, got: {}",
+            esc_kf.css
+        );
+
+        let mut ns_cfg = default_cfg();
+        ns_cfg.namespace_custom_props = true;
+        let esc_colon = scope_css_core(
+            r#".x { --foo\:bar: red; color: var(--foo\:bar); }"#,
+            ns_cfg,
+        );
+        assert!(
+            esc_colon.css.contains(r#"--vdom-vp1-foo\:bar: red;"#)
+                && esc_colon.css.contains(r#"color: var(--vdom-vp1-foo\:bar);"#),
+            "expected escaped colon in custom property name to stay intact, got: {}",
+            esc_colon.css
+        );
     }
 }
