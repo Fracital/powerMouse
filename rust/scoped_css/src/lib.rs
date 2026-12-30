@@ -1256,4 +1256,52 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_media_env_evaluation_fuzz() {
+        let mut state: u32 = 0x1b87_3593;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let clauses = [
+            "(min-width: 600px)",
+            "(max-width: 1200px)",
+            "(width >= 800px)",
+            "(prefers-color-scheme: dark)",
+            "(prefers-reduced-motion: reduce)",
+            "(forced-colors: active)",
+            "(hover: hover)",
+            "(pointer: fine)",
+            "print",
+        ];
+        for i in 0..200 {
+            let c1 = clauses[(next() as usize) % clauses.len()];
+            let c2 = clauses[(next() as usize) % clauses.len()];
+            let op = if (i & 1) == 0 { "and" } else { "," };
+            let css = format!("@media {c1} {op} {c2} {{ .q-{i} {{ display: block; }} }}");
+            let mut cfg = default_cfg();
+            cfg.media_env = Some(MediaEnv {
+                width: (320 + (next() % 1600)) as f64,
+                height: (480 + (next() % 900)) as f64,
+                dpr: if (i & 2) == 0 { 1.0 } else { 2.0 },
+                is_dark: (i & 4) != 0,
+                is_print: (i % 7) == 0,
+                reduced_motion: (i & 8) != 0,
+                forced_colors: (i % 11) == 0,
+                prefers_contrast: (i % 3) as u8,
+                prefers_reduced_transparency: (i % 5) == 0,
+                inverted_colors: (i % 13) == 0,
+                color_gamut: (i % 3) as u8,
+                hover_none: (i & 16) != 0,
+                any_hover_none: (i & 16) != 0,
+                pointer: (i % 3) as u8,
+                any_pointer: (i % 3) as u8,
+            });
+            let out = scope_css_core(&css, cfg);
+            assert!(out.has_media_rules, "expected has_media_rules on iter {i}");
+        }
+    }
 }
