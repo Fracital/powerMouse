@@ -426,7 +426,11 @@ async function startWorker(
 		await Promise.race([rpc.call('load', moduleUrl), failed]);
 		loaded = true;
 	} catch (error) {
-		worker.terminate();
+		try {
+			worker.terminate();
+		} catch {
+			// worker already terminated
+		}
 		throw error;
 	}
 	return {

@@ -59,14 +59,22 @@ export default class RewriteWorkers {
 			this.#workers.push(worker);
 		}
 		for (let i = size; i < prestarted.length; i++) {
-			prestarted[i].terminate();
+			try {
+				prestarted[i].terminate();
+			} catch {
+				// worker already terminated
+			}
 		}
 	}
 	#dropWorker(worker: Worker) {
 		worker.onerror = null;
 		worker.onmessage = null;
 		worker.onmessageerror = null;
-		worker.terminate();
+		try {
+			worker.terminate();
+		} catch {
+			// worker already terminated
+		}
 		const idx = this.#workers.indexOf(worker);
 		if (idx !== -1) this.#workers.splice(idx, 1);
 		this.#held.delete(worker);
@@ -155,7 +163,11 @@ export default class RewriteWorkers {
 			worker.onerror = null;
 			worker.onmessage = null;
 			worker.onmessageerror = null;
-			worker.terminate();
+			try {
+				worker.terminate();
+			} catch {
+				// worker already terminated
+			}
 		}
 		workers.length = 0;
 		this.#held.clear();
