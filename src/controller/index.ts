@@ -9399,10 +9399,11 @@ export class StompController extends EventTarget {
 	#saveShadowLocalStorage(): void {
 		try {
 			if (typeof localStorage === 'undefined') return;
-			const payload: Record<string, Record<string, string>> = {};
+			const payload: Record<string, Record<string, string>> =
+				Object.create(null);
 			for (const [origin, bucket] of this.#shadowLocalStorage.entries()) {
 				if (bucket.size === 0) continue;
-				const obj: Record<string, string> = {};
+				const obj: Record<string, string> = Object.create(null);
 				for (const [k, v] of bucket.entries()) obj[k] = v;
 				payload[origin] = obj;
 			}
@@ -9420,7 +9421,7 @@ export class StompController extends EventTarget {
 		this.#loadShadowLocalStorage();
 		const bucket = this.#shadowLocalStorage.get(origin);
 		if (!bucket || bucket.size === 0) return undefined;
-		const out: Record<string, string> = {};
+		const out: Record<string, string> = Object.create(null);
 		for (const [k, v] of bucket.entries()) out[k] = v;
 		return out;
 	}
