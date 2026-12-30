@@ -3842,6 +3842,18 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+		if (
+			!Number.isFinite(x1) ||
+			!Number.isFinite(y1) ||
+			!Number.isFinite(x2) ||
+			!Number.isFinite(y2) ||
+			!Number.isFinite(radius)
+		) {
+			return;
+		}
+		if (radius < 0) {
+			throw new RangeError('arcTo radius must be non-negative');
+		}
 		const p1 = this._transformPoint(x1, y1);
 		const p2 = this._transformPoint(x2, y2);
 		const scale = this._averageScale();
