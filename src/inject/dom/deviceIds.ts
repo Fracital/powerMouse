@@ -285,12 +285,14 @@ export function installDeviceIds(
 				last = reads();
 				if (mayRead('microphone') && mayRead('camera')) return;
 				Reflect.apply(stopImmediate, event, EMPTY);
-				void Promise.all([before, last]).then(([one, other]) => {
-					if (one === other) return;
-					const change = new EventType('devicechange');
-					ours.add(change);
-					Reflect.apply(dispatch, media, [change]);
-				});
+				void Promise.all([before, last])
+					.then(([one, other]) => {
+						if (one === other) return;
+						const change = new EventType('devicechange');
+						ours.add(change);
+						Reflect.apply(dispatch, media, [change]);
+					})
+					.catch(() => {});
 			},
 		]);
 	};

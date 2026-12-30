@@ -722,18 +722,31 @@ function start(
 	// reclaim the realm instead of pinning navigated-away documents.
 	const onHide = (event: Event) => {
 		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
-		replacer?.destroy();
+		try {
+			replacer?.destroy();
+		} catch (error) {
+			// ignore
+		}
 		replacer = null;
 		try {
 			Reflect.apply(natives.disconnect, observer, EMPTY);
-			if (port) {
-				port.postMessage({ type: 'close' });
-				port.onmessage = null;
-				port.close();
-				port = null;
-			}
 		} catch (error) {
 			// ignore
+		}
+		if (port) {
+			const closing = port;
+			port = null;
+			try {
+				closing.postMessage({ type: 'close' });
+			} catch (error) {
+				// ignore
+			}
+			try {
+				closing.onmessage = null;
+				closing.close();
+			} catch (error) {
+				// ignore
+			}
 		}
 	};
 	const listenHide = () =>
