@@ -1795,8 +1795,20 @@ function handleMessage(event: ExtendableMessageEvent) {
 		})();
 		event.waitUntil(
 			work.then(
-				(value) => reply.postMessage(value),
-				() => reply.postMessage(null),
+				(value) => {
+					try {
+						reply.postMessage(value);
+					} catch {
+						// reply port closed before work settled
+					}
+				},
+				() => {
+					try {
+						reply.postMessage(null);
+					} catch {
+						// reply port closed before work settled
+					}
+				},
 			),
 		);
 	} else if (PASSKEY in data) {
@@ -3591,10 +3603,19 @@ self.addEventListener('activate', (event: ExtendableEvent) => {
 // revive asks nothing twice. (It went out 100 ms later, and every load
 // after Chrome stopped an idle worker waited for it.)
 setTimeout(async () => {
-	for (const client of await self.clients.matchAll({
-		includeUncontrolled: true,
-	}))
-		client.postMessage({
-			[SW_REVIVE]: { instance: INSTANCE } satisfies ReviveMessage,
-		});
+	try {
+		for (const client of await self.clients.matchAll({
+			includeUncontrolled: true,
+		})) {
+			try {
+				client.postMessage({
+					[SW_REVIVE]: { instance: INSTANCE } satisfies ReviveMessage,
+				});
+			} catch {
+				// client navigated away or closed
+			}
+		}
+	} catch {
+		// clients unavailable during worker teardown
+	}
 }, 0);
