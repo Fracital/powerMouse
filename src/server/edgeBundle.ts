@@ -408,6 +408,7 @@ const CRLF_RE = /\r\n/g;
 const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
 const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
 const NONCE_BAD_RE = /[&"<>]/g;
+const CSP_NONCE_RE = /'nonce-([^']+)'/i;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
 const HTML_OPEN_TAG_RE = /<html\b[^>]*>/i;
 
@@ -568,7 +569,8 @@ function extractCspScriptNonce(
 			if (!dir) continue;
 			const lower = dir.toLowerCase();
 			if (lower === target || lower.startsWith(`${target} `)) {
-				const match = /'nonce-([^']+)'/i.exec(dir);
+				if (!dir.includes("'")) continue;
+				const match = CSP_NONCE_RE.exec(dir);
 				if (match?.[1]) return match[1].trim();
 			}
 		}

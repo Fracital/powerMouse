@@ -32,5 +32,9 @@ export function namedRefusal(url: string): string {
 	const hash = url.indexOf('#');
 	let name = encode(hash === -1 ? url : url.slice(0, hash));
 	if (name.length > 220) name = encode(new URL(url).origin);
-	return `https://${name.replace(/.{1,60}/g, '$&.').slice(0, -1)}${NAMED_REFUSAL}:1/`;
+	let chunked = name.slice(0, 60);
+	for (let i = 60; i < name.length; i += 60) {
+		chunked += `.${name.slice(i, i + 60)}`;
+	}
+	return `https://${chunked}${NAMED_REFUSAL}:1/`;
 }
