@@ -12,7 +12,6 @@
 // uninstall dialog are the host's (Controllerbound.extensionPrompt), shown
 // only when the page's click activated the controller's document as the
 // page called (Controllerbound.extensionGesture).
-import { EXTENSION_ID } from '../../extensions/crx';
 import { cleanPath } from '../../extensions/origin';
 import { permissionMessages } from '../../extensions/permissionMessages';
 import type {
@@ -323,6 +322,15 @@ async function iconOf(directory: string, url: string): Promise<string> {
 	return `data:${type.startsWith('image/') ? type : 'image/png'};base64,${btoa(binary)}`;
 }
 
+function isExtensionId(id: string): boolean {
+	if (id.length !== 32) return false;
+	for (let i = 0; i < 32; i++) {
+		const code = id.charCodeAt(i) | 32;
+		if (code < 97 || code > 112) return false;
+	}
+	return true;
+}
+
 async function beginInstall(
 	registry: ExtensionRegistry,
 	directory: string,
@@ -330,8 +338,7 @@ async function beginInstall(
 	details: Record<string, unknown>,
 ): Promise<string> {
 	const id = String(details.id);
-	if (!EXTENSION_ID.test(id.toLowerCase()))
-		throw new StoreError(INVALID_ID, 'invalid_id');
+	if (!isExtensionId(id)) throw new StoreError(INVALID_ID, 'invalid_id');
 	let iconUrl: string | null = null;
 	if (typeof details.iconUrl === 'string') {
 		try {
@@ -436,8 +443,7 @@ async function completeInstall(
 	client: string,
 	expected: string,
 ): Promise<undefined> {
-	if (!EXTENSION_ID.test(expected.toLowerCase()))
-		throw new StoreError(INVALID_ID);
+	if (!isExtensionId(expected)) throw new StoreError(INVALID_ID);
 	expireApprovals();
 	const approval = approvals.get(expected);
 	if (
@@ -546,8 +552,7 @@ async function webstorePrivate(
 			return completeInstall(registry, directory, page.client, String(args[0]));
 		case 'getExtensionStatus': {
 			const id = String(args[0]);
-			if (!EXTENSION_ID.test(id.toLowerCase()))
-				throw new StoreError(INVALID_ID);
+			if (!isExtensionId(id)) throw new StoreError(INVALID_ID);
 			let version = 3;
 			let theme = false;
 			if (args[1] !== undefined && args[1] !== null) {

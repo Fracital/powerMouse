@@ -36,7 +36,14 @@ globalThis.STOMP_CONFIG = {
 	// page's opaque origin is refused anyway by a relay that sends no CORS
 	// header. A ws: relay has no name to check a certificate by, so only
 	// its WebSocket
-	webTransport: /^wss:/i.test(wisp) ? { url: `https:${wisp.slice(4)}` } : false,
+	webTransport:
+		wisp.length >= 4 &&
+		(wisp.charCodeAt(0) | 32) === 119 &&
+		(wisp.charCodeAt(1) | 32) === 115 &&
+		(wisp.charCodeAt(2) | 32) === 115 &&
+		wisp.charCodeAt(3) === 58
+			? { url: `https:${wisp.slice(4)}` }
+			: false,
 	transports: { epoxy: `${ORIGIN}/epoxy/`, libcurl: `${ORIGIN}/libcurl/` },
 	// Tor mode's client (demo/public/tor-client/) in a worker of this page
 	// (./host.mjs torOptions), not in a SharedWorker: no file: page starts one
