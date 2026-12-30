@@ -974,11 +974,25 @@ export function serveCarriers(scope: SharedWorkerGlobalScope): void {
 	 */
 	const forget = (rpc: RpcHelper<HostBound, ClientBound>, client: Client) => {
 		if (!clients.delete(rpc)) return;
-		for (const rider of [...client.riders]) rider.relay.drop(rider);
+		for (const rider of [...client.riders]) {
+			try {
+				rider.relay.drop(rider);
+			} catch {
+				// isolate rider drop failure
+			}
+		}
 		if (!client.left) leave(client, pool);
 		rpc.abort('the page is gone');
-		client.watch?.close();
-		client.port.close();
+		try {
+			client.watch?.close();
+		} catch {
+			// watch port already closed
+		}
+		try {
+			client.port.close();
+		} catch {
+			// client port already closed
+		}
 	};
 	// every page hears the host is alive; a page that stopped saying it is
 	// has its riders let go
@@ -987,14 +1001,28 @@ export function serveCarriers(scope: SharedWorkerGlobalScope): void {
 		for (const [rpc, client] of clients) {
 			const silent = now - client.seen;
 			if (silent >= client.goneMs) {
-				for (const rider of [...client.riders]) rider.relay.drop(rider);
+				for (const rider of [...client.riders]) {
+					try {
+						rider.relay.drop(rider);
+					} catch {
+						// isolate rider drop failure
+					}
+				}
 				if (!client.left) leave(client, pool);
 			}
 			if (silent >= FORGET_MS) {
 				clients.delete(rpc);
 				rpc.abort('the page is gone');
-				client.watch?.close();
-				client.port.close();
+				try {
+					client.watch?.close();
+				} catch {
+					// watch port already closed
+				}
+				try {
+					client.port.close();
+				} catch {
+					// client port already closed
+				}
 				continue;
 			}
 			alive(client.port);

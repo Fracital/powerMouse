@@ -233,14 +233,26 @@ export function useCarrierHost(port: MessagePort) {
 		clearInterval(timer);
 		if (host === link) host = null;
 		rpc.abort('the carrier host is gone');
-		for (const end of [...link.riders]) end(true);
+		for (const end of [...link.riders]) {
+			try {
+				end(true);
+			} catch {
+				// isolate rider teardown failure
+			}
+		}
 	}, ALIVE_MS);
 	// a page that unloads lets its riders go at once, and what it holds of
 	// the host's pool
 	if (page)
 		addEventListener('pagehide', (event) => {
 			if ((event as PageTransitionEvent).persisted) return;
-			for (const end of [...link.riders]) end(false);
+			for (const end of [...link.riders]) {
+				try {
+					end(false);
+				} catch {
+					// isolate rider teardown failure
+				}
+			}
 			try {
 				port.postMessage(LEFT);
 			} catch {
