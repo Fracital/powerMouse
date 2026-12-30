@@ -1941,6 +1941,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave328_svg_mathml_rawtext_script_style_attr_trunc_fuzz() {
+		let mut state: u32 = 0x3280_0328;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<svg><desc><foreignObject><math><annotation-xml encoding=\"text/html\"><div>x</div></annotation-xml></math></foreignObject></desc></svg>",
+			"<script>var s=\"</script><style>a{color:red}</style>\";</script>",
+			"<style>/*</style>*/.a{content:\"</style>\"}</style>",
+			"<textarea></textareaz></textarea><title></titlex></title><xmp><script></script></xmp>",
+			"<div data-k=1 data-k=\"2\" disabled data-m='a\\\"b' raw=ok></div>",
+			"&lt;&gt;&amp;&quot;&apos;&#x27;&#39;&#xD800;&#x10FFFF;&#x110000;&#0;&#",
+			"<script src=\"unterminated",
+			"</foreignObject",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
