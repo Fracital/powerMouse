@@ -2666,18 +2666,19 @@ export class VirtualCookieStore extends VirtualEventTarget {
 			throw new TypeError('Cookie name must not be empty.');
 		}
 		const val = String(opts.value ?? '');
-		const parts = [`${name}=${val}`];
 		const path = opts.path ?? '/';
-		parts.push(`Path=${path}`);
-		if (opts.domain) {
-			parts.push(`Domain=${opts.domain}`);
-		}
+		const domain = opts.domain;
 		const expires = opts.expires;
+		const sameSite = opts.sameSite;
+		const parts = [`${name}=${val}`];
+		parts.push(`Path=${path}`);
+		if (domain) {
+			parts.push(`Domain=${domain}`);
+		}
 		if (expires !== undefined && expires !== null) {
 			const ts = expires instanceof Date ? expires.getTime() : expires;
 			parts.push(`Expires=${new Date(ts).toUTCString()}`);
 		}
-		const sameSite = opts.sameSite;
 		if (sameSite) {
 			const cap =
 				sameSite.charAt(0).toUpperCase() + sameSite.slice(1).toLowerCase();
