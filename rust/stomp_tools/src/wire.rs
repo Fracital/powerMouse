@@ -1238,4 +1238,64 @@ mod tests {
 		assert!(encode_png_rgba(u32::MAX, 2, &[]).is_err());
 		assert!(encode_png_rgba(2, u32::MAX, &[]).is_err());
 	}
+
+	#[test]
+	fn encode_png_rgba_chunks_crc_and_pixel_roundtrip() {
+		for (w, h) in [(1u32, 1u32), (7, 5), (64, 32)] {
+			let rgba: Vec<u8> = (0..(w * h * 4) as usize)
+				.map(|i| i.wrapping_mul(37) as u8)
+				.collect();
+			let png = encode_png_rgba(w, h, &rgba).expect("png encode ok");
+			assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+			let mut pos = 8usize;
+			let mut idat = Vec::new();
+			let mut saw_ihdr = false;
+			let mut saw_iend = false;
+			while pos < png.len() {
+				let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]])
+					as usize;
+				let chunk_type = &png[pos + 4..pos + 8];
+				let data = &png[pos + 8..pos + 8 + len];
+				let stored_crc = u32::from_be_bytes([
+					png[pos + 8 + len],
+					png[pos + 9 + len],
+					png[pos + 10 + len],
+					png[pos + 11 + len],
+				]);
+				let mut hasher = crc32fast::Hasher::new();
+				hasher.update(chunk_type);
+				hasher.update(data);
+				assert_eq!(stored_crc, hasher.finalize(), "CRC mismatch for {w}x{h}");
+
+				match chunk_type {
+					b"IHDR" => {
+						saw_ihdr = true;
+						assert_eq!(len, 13);
+						assert_eq!(u32::from_be_bytes([data[0], data[1], data[2], data[3]]), w);
+						assert_eq!(u32::from_be_bytes([data[4], data[5], data[6], data[7]]), h);
+						assert_eq!(data[8], 8);
+						assert_eq!(data[9], 6);
+					}
+					b"IDAT" => idat.extend_from_slice(data),
+					b"IEND" => {
+						saw_iend = true;
+						assert_eq!(len, 0);
+					}
+					_ => panic!("unexpected PNG chunk"),
+				}
+				pos += 12 + len;
+			}
+			assert!(saw_ihdr && saw_iend && pos == png.len());
+
+			let raw = inflate_zlib(&idat).expect("idat inflate ok");
+			let row_bytes = (w * 4) as usize;
+			assert_eq!(raw.len(), (row_bytes + 1) * (h as usize));
+			for y in 0..(h as usize) {
+				let rs = y * (row_bytes + 1);
+				assert_eq!(raw[rs], 0);
+				assert_eq!(&raw[rs + 1..rs + 1 + row_bytes], &rgba[y * row_bytes..(y + 1) * row_bytes]);
+			}
+		}
+	}
 }
