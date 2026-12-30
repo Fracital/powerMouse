@@ -6171,10 +6171,16 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 			input: RequestInfo | URL,
 			init?: RequestInit,
 		): Promise<Response> => {
-			const resolved =
-				typeof input === 'string' || input instanceof URL
-					? new URL(String(input), resolvedScript.href).href
-					: input;
+			let resolved: RequestInfo | URL;
+			if (typeof input === 'string' || input instanceof URL) {
+				try {
+					resolved = new URL(String(input), resolvedScript.href).href;
+				} catch (err) {
+					return Promise.reject(err);
+				}
+			} else {
+				resolved = input;
+			}
 			return boundFetch(resolved, init);
 		};
 

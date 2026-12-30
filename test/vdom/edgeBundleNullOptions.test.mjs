@@ -814,3 +814,15 @@ test('compartmentLowerer cache hydration guards malformed decodeURIComponent', a
 		/try \{\s*cacheKey = decodeURIComponent\(\s*req\.url\.slice\(LOWER_CACHE_ORIGIN\.length\),\s*\);\s*\} catch \{\s*return null;\s*\}/,
 	);
 });
+
+test('WorkerGraphicsMediaApis swFetch rejects on invalid URL instead of throwing synchronously', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerGraphicsMediaApis.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/try \{\s*resolved = new URL\(String\(input\), resolvedScript\.href\)\.href;\s*\} catch \(err\) \{\s*return Promise\.reject\(err\);\s*\}/,
+	);
+});
