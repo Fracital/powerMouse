@@ -764,4 +764,16 @@ describe('Table, Dialog, Details, Slot, and SVG', () => {
 		path.blur();
 		assert.equal(getActiveVirtualElement(doc), null);
 	});
+
+	test('HTMLInputElement.valueAsNumber coerces input via Number()', () => {
+		const doc = new VirtualDocument();
+		const input = createHtmlElementForTag(doc, 'input');
+		input.type = 'number';
+		input.valueAsNumber = '42';
+		assert.equal(input.value, '42');
+		input.valueAsNumber = Number.POSITIVE_INFINITY;
+		assert.equal(input.value, '');
+		input.valueAsNumber = 'bad';
+		assert.equal(input.value, '');
+	});
 });
