@@ -442,6 +442,7 @@ PersistentKeepalive = 25
 	ok(checkWorkers(2, 8) === 1, '2-core device caps rewriteWorkers to 1');
 	ok(checkWorkers(8, 2) === 1, '2 GB RAM device caps rewriteWorkers to 1');
 	ok(checkWorkers(4, 8) === 2, '4-core 8 GB device uses 2 rewriteWorkers');
+	ok(checkWorkers(8, 4) === 4, '8-core 4 GB device uses 4 rewriteWorkers');
 	ok(checkWorkers(8, 8) === 4, '8-core 8 GB device uses 4 rewriteWorkers');
 	ok(checkWorkers(6, 8) === 3, '6-core 8 GB device uses 3 rewriteWorkers');
 	Object.defineProperty(globalThis, 'navigator', {
