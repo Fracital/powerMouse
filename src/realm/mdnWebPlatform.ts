@@ -2302,7 +2302,8 @@ export class VirtualResponse extends VirtualBodyMixin {
 		url: string | VirtualURL | URL,
 		status = 302,
 	): VirtualResponse {
-		const code = Number(status);
+		const rawStatus = Number(status);
+		const code = Number.isFinite(rawStatus) ? Math.trunc(rawStatus) : NaN;
 		if (!REDIRECT_STATUSES.has(code)) {
 			throw new RangeError(`Invalid redirect status code: ${code}`);
 		}
