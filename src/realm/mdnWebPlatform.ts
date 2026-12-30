@@ -1442,7 +1442,7 @@ export class VirtualBlob {
 
 	constructor(
 		blobParts: Iterable<VirtualBlobPart> = [],
-		options: VirtualBlobPropertyBag = {},
+		options: VirtualBlobPropertyBag | null = {},
 	) {
 		const opts = options ?? {};
 		const endings =
@@ -1534,7 +1534,7 @@ export class VirtualFile extends VirtualBlob {
 	constructor(
 		fileBits: Iterable<VirtualBlobPart>,
 		fileName: string,
-		options: VirtualFilePropertyBag = {},
+		options: VirtualFilePropertyBag | null = {},
 	) {
 		const opts = options ?? {};
 		super(fileBits, opts);
@@ -2147,7 +2147,7 @@ export class VirtualRequest extends VirtualBodyMixin {
 
 	constructor(
 		input: string | VirtualURL | URL | VirtualRequest,
-		init: VirtualRequestInit = {},
+		init: VirtualRequestInit | null = {},
 	) {
 		const opts = init ?? {};
 		const baseReq = input instanceof VirtualRequest ? input : null;
@@ -2238,7 +2238,7 @@ export class VirtualResponse extends VirtualBodyMixin {
 	readonly redirected: boolean;
 	readonly headers: VirtualHeaders;
 
-	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
+	constructor(body?: VirtualBodyInit, init: VirtualResponseInit | null = {}) {
 		const opts = init ?? {};
 		const rawType = opts.type;
 		const isErrorResponse = rawType === 'error';
@@ -2313,7 +2313,10 @@ export class VirtualResponse extends VirtualBodyMixin {
 		});
 	}
 
-	static json(data: unknown, init: VirtualResponseInit = {}): VirtualResponse {
+	static json(
+		data: unknown,
+		init: VirtualResponseInit | null = {},
+	): VirtualResponse {
 		const opts = init ?? {};
 		const serialized = JSON.stringify(data);
 		if (serialized === undefined) {

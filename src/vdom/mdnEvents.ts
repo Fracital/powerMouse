@@ -68,7 +68,7 @@ export class VirtualUIEvent extends VirtualEvent {
 	private _detail: number;
 	private _which: number;
 
-	constructor(type: string, init: VirtualUIEventInit = {}) {
+	constructor(type: string, init: VirtualUIEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this._view = opts.view ?? null;
@@ -146,7 +146,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 	private _relatedTarget: VirtualEventTarget | null;
 	private _modifiers: Set<string>;
 
-	constructor(type: string, init: VirtualMouseEventInit = {}) {
+	constructor(type: string, init: VirtualMouseEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this._screenX = opts.screenX !== undefined ? Number(opts.screenX) : 0;
@@ -362,7 +362,7 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 	private _keyIdentifier: string;
 	private _modifiers: Set<string>;
 
-	constructor(type: string, init: VirtualKeyboardEventInit = {}) {
+	constructor(type: string, init: VirtualKeyboardEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this._key = opts.key !== undefined ? String(opts.key) : '';
@@ -482,7 +482,7 @@ export class VirtualInputEvent extends VirtualUIEvent {
 	readonly dataTransfer: unknown | null;
 	private readonly _targetRanges: readonly unknown[];
 
-	constructor(type: string, init: VirtualInputEventInit = {}) {
+	constructor(type: string, init: VirtualInputEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.data =
@@ -509,7 +509,7 @@ export interface VirtualFocusEventInit extends VirtualUIEventInit {
 export class VirtualFocusEvent extends VirtualUIEvent {
 	readonly relatedTarget: VirtualEventTarget | null;
 
-	constructor(type: string, init: VirtualFocusEventInit = {}) {
+	constructor(type: string, init: VirtualFocusEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.relatedTarget = opts.relatedTarget ?? null;
@@ -555,7 +555,7 @@ export class VirtualPointerEvent extends VirtualMouseEvent {
 	private readonly _coalescedEvents: readonly VirtualPointerEvent[];
 	private readonly _predictedEvents: readonly VirtualPointerEvent[];
 
-	constructor(type: string, init: VirtualPointerEventInit = {}) {
+	constructor(type: string, init: VirtualPointerEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.pointerId =
@@ -634,7 +634,7 @@ export class VirtualWheelEvent extends VirtualMouseEvent {
 	readonly wheelDeltaX: number;
 	readonly wheelDeltaY: number;
 
-	constructor(type: string, init: VirtualWheelEventInit = {}) {
+	constructor(type: string, init: VirtualWheelEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.deltaX = opts.deltaX !== undefined ? Number(opts.deltaX) : 0;
@@ -670,7 +670,7 @@ export class VirtualMessageEvent<T = unknown> extends VirtualEvent {
 	private _ports: readonly unknown[];
 	readonly userActivation: unknown | null;
 
-	constructor(type: string, init: VirtualMessageEventInit<T> = {}) {
+	constructor(type: string, init: VirtualMessageEventInit<T> | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this._data = (opts.data !== undefined ? opts.data : null) as T;
@@ -741,7 +741,7 @@ export class VirtualErrorEvent extends VirtualEvent {
 	readonly colno: number;
 	readonly error: unknown;
 
-	constructor(type: string, init: VirtualErrorEventInit = {}) {
+	constructor(type: string, init: VirtualErrorEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.message = opts.message !== undefined ? String(opts.message) : '';
@@ -792,7 +792,7 @@ export class VirtualCloseEvent extends VirtualEvent {
 	readonly code: number;
 	readonly reason: string;
 
-	constructor(type: string, init: VirtualCloseEventInit = {}) {
+	constructor(type: string, init: VirtualCloseEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.wasClean = Boolean(opts.wasClean);
@@ -816,7 +816,7 @@ export class VirtualProgressEvent extends VirtualEvent {
 	readonly loaded: number;
 	readonly total: number;
 
-	constructor(type: string, init: VirtualProgressEventInit = {}) {
+	constructor(type: string, init: VirtualProgressEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.lengthComputable = Boolean(opts.lengthComputable);
@@ -844,7 +844,7 @@ export class VirtualStorageEvent extends VirtualEvent {
 	private _url: string;
 	private _storageArea: unknown | null;
 
-	constructor(type: string, init: VirtualStorageEventInit = {}) {
+	constructor(type: string, init: VirtualStorageEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this._key =
@@ -914,7 +914,7 @@ export class VirtualHashChangeEvent extends VirtualEvent {
 	readonly oldURL: string;
 	readonly newURL: string;
 
-	constructor(type: string, init: VirtualHashChangeEventInit = {}) {
+	constructor(type: string, init: VirtualHashChangeEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.oldURL = opts.oldURL !== undefined ? String(opts.oldURL) : '';
@@ -935,7 +935,7 @@ export class VirtualPopStateEvent extends VirtualEvent {
 	readonly state: unknown;
 	readonly hasUAVisualTransition: boolean;
 
-	constructor(type: string, init: VirtualPopStateEventInit = {}) {
+	constructor(type: string, init: VirtualPopStateEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.state = opts.state !== undefined ? opts.state : null;
@@ -954,7 +954,7 @@ export interface VirtualSubmitEventInit extends VirtualEventInit {
 export class VirtualSubmitEvent extends VirtualEvent {
 	readonly submitter: VirtualElement | null;
 
-	constructor(type: string, init: VirtualSubmitEventInit = {}) {
+	constructor(type: string, init: VirtualSubmitEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.submitter = opts.submitter ?? null;
