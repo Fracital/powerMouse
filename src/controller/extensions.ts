@@ -1014,7 +1014,11 @@ export class ExtensionHub {
 	}
 
 	#post(ext: HubExtension, message: Record<string, unknown>) {
-		ext.bus?.postMessage(message);
+		try {
+			ext.bus?.postMessage(message);
+		} catch {
+			// extension bus already closed
+		}
 		this.#relay(ext.info.id, message);
 	}
 
@@ -1023,15 +1027,26 @@ export class ExtensionHub {
 
 	/** hand a message of an extension's channel to the slots' channels (but `from`'s) */
 	#relay(id: string, message: unknown, from?: MessagePort) {
-		for (const port of this.#bridges)
-			if (port !== from) port.postMessage({ id, m: message });
+		for (const port of this.#bridges) {
+			if (port === from) continue;
+			try {
+				port.postMessage({ id, m: message });
+			} catch {
+				this.#bridges.delete(port);
+			}
+		}
 	}
 
 	/** tell the slots which channels to relay: the enabled extensions' */
 	#tellBridges(only?: MessagePort) {
 		const open = [...this.#extensions.keys()];
-		for (const port of only ? [only] : this.#bridges)
-			port.postMessage({ open });
+		for (const port of only ? [only] : this.#bridges) {
+			try {
+				port.postMessage({ open });
+			} catch {
+				this.#bridges.delete(port);
+			}
+		}
 	}
 
 	/**
@@ -1049,7 +1064,11 @@ export class ExtensionHub {
 			const { id, m } = (event.data ?? {}) as { id?: unknown; m?: unknown };
 			const ext = typeof id === 'string' ? this.#extensions.get(id) : undefined;
 			if (!ext || typeof m !== 'object' || m === null) return;
-			ext.bus?.postMessage(m);
+			try {
+				ext.bus?.postMessage(m);
+			} catch {
+				// extension bus already closed
+			}
 			this.#relay(ext.info.id, m, port);
 			void this.#receive(ext, m as Record<string, unknown>);
 		});
@@ -1057,8 +1076,14 @@ export class ExtensionHub {
 		port.start();
 		this.#tellBridges(port);
 		// (the slot's contexts from before the bridge say who they are)
-		for (const id of this.#extensions.keys())
-			port.postMessage({ id, m: { t: 'roll' } });
+		for (const id of this.#extensions.keys()) {
+			try {
+				port.postMessage({ id, m: { t: 'roll' } });
+			} catch {
+				this.#bridges.delete(port);
+				break;
+			}
+		}
 	}
 
 	async #receive(ext: HubExtension, message: Record<string, unknown>) {

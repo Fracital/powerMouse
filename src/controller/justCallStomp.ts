@@ -537,7 +537,11 @@ function dial(
 				return;
 			}
 			asked = performance.now();
-			port.postMessage({ ping: ++pings });
+			try {
+				port.postMessage({ ping: ++pings });
+			} catch {
+				gone();
+			}
 		}, CALL_PING_MS);
 		const gone = () => {
 			if (settled) return;
@@ -562,7 +566,11 @@ function dial(
 					() => fail('The call page did not answer'),
 					CALL_WAIT_MS,
 				);
-				port.postMessage({ call });
+				try {
+					port.postMessage({ call });
+				} catch {
+					fail('The call page went before it answered');
+				}
 				return;
 			}
 			const answer = callAnswerOf(data);
@@ -788,7 +796,11 @@ export class CalledFrame {
 		const pending = this.#pending;
 		this.#pending = null;
 		pending?.cancel();
-		this.#port?.postMessage({ stop: true });
+		try {
+			this.#port?.postMessage({ stop: true });
+		} catch {
+			// call port already closed or detached
+		}
 		if (!pending?.routed) return;
 		// (its request may reach the worker after this)
 		const now = performance.now();
