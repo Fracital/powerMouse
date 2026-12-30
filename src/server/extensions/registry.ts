@@ -1960,10 +1960,23 @@ export class ExtensionRegistry {
 	 */
 	/** a content script entry's route as its file, `chrome-extension://<id>/content.js` (its first script's) */
 	#contentScriptFile(loaded: Loaded, url: string): string {
-		const key = new RegExp(
-			`/${CONTENT_SCRIPT_ROUTE}/${loaded.record.id}/[^/]+/([^/?#]+)\\.js(?:[?#].*)?$`,
-		).exec(url)?.[1];
-		if (!key) return url;
+		const prefix = `/${CONTENT_SCRIPT_ROUTE}/${loaded.record.id}/`;
+		const at = url.indexOf(prefix);
+		if (at === -1) return url;
+		const genStart = at + prefix.length;
+		const slash = url.indexOf('/', genStart);
+		if (slash <= genStart) return url;
+		const fileStart = slash + 1;
+		let end = url.length;
+		const q = url.indexOf('?', fileStart);
+		if (q !== -1 && q < end) end = q;
+		const h = url.indexOf('#', fileStart);
+		if (h !== -1 && h < end) end = h;
+		if (end - fileStart <= 3 || !url.endsWith('.js', end)) return url;
+		const keyEnd = end - 3;
+		const innerSlash = url.indexOf('/', fileStart);
+		if (innerSlash !== -1 && innerSlash < keyEnd) return url;
+		const key = url.slice(fileStart, keyEnd);
 		let decodedKey: string;
 		try {
 			decodedKey = decodeURIComponent(key);

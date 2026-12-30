@@ -109,10 +109,13 @@ export function orbByHeaders(
 	const xcto = headers.get('x-content-type-options');
 	let nosniff = false;
 	if (xcto) {
-		const comma = xcto.indexOf(',');
-		nosniff =
-			(comma < 0 ? xcto : xcto.slice(0, comma)).trim().toLowerCase() ===
-			'nosniff';
+		if (xcto === 'nosniff') nosniff = true;
+		else {
+			const comma = xcto.indexOf(',');
+			nosniff =
+				(comma < 0 ? xcto : xcto.slice(0, comma)).trim().toLowerCase() ===
+				'nosniff';
+		}
 	}
 	if (nosniff && (listed || kind === 'plain')) return 'block';
 	return 'sniff';
