@@ -159,9 +159,10 @@ export function parseCacheControl(value: string | null): Map<string, string> {
  * any Cache-Control)
  */
 export function alwaysRevalidated(headers: Headers): boolean {
+	const pragma = headers.get('pragma') || '';
 	return (
 		parseCacheControl(headers.get('cache-control')).get('no-cache') === '' ||
-		PRAGMA_NO_CACHE_RE.test(headers.get('pragma') || '')
+		(pragma.length >= 8 && PRAGMA_NO_CACHE_RE.test(pragma))
 	);
 }
 
@@ -253,7 +254,7 @@ export function mayKeep(
 	// are safe to keep even when same-origin cookies rode on the request.
 	if ((requestHeaders.get('cookie') || '') !== '' && !control.has('public')) {
 		if (!allowCookies) return false;
-		if (COOKIE_WORD_RE.test(vary)) return false;
+		if (vary.length >= 6 && COOKIE_WORD_RE.test(vary)) return false;
 		if ((freshnessLifetime(responseHeaders, status) ?? 0) <= 0) return false;
 	}
 	return true;

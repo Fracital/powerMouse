@@ -530,7 +530,7 @@ function neutralizeExecutedScripts(
 					}
 				}
 			} else {
-				if (GLOBAL_ENV_ASSIGN_RE.test(body)) {
+				if (body.includes('GLOBAL_ENV') && GLOBAL_ENV_ASSIGN_RE.test(body)) {
 					return full;
 				}
 				const normalized = (
