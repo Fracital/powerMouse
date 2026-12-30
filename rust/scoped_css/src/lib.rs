@@ -2560,4 +2560,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave333_nested_atrules_has_is_where_attr_eof_fuzz() {
+        let mut state: u32 = 0x3330_0333;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (min-width: 600px) { @supports (display: grid) { .a\\:1:has(> .b[data-k*=\"</style>\" i]) { display: grid; } } }",
+            "@container card (inline-size > 20rem) { @layer theme { :is(.c, .d\\:2):where([href^=\"https://\"]) { color: red; } } }",
+            "@scope (.root) to (.stop) { :scope > .item[data-x~=\"val\"] { background: url('img.png'); } }",
+            ".attr\\:3[title=\"a\\22 b\"][data-u=\"</STYLE\"] { margin: calc(1rem + 2vw); }",
+            "/* unclosed comment </style> .hidden { color: red; }",
+            ".eof[data-open=\"x { color: green",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w333-{i} {{ padding: calc(var(--p, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w333-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
