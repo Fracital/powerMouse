@@ -89,3 +89,69 @@ test('VirtualCache.matchAll reads query options once across multiple entries', a
 	assert.equal(ignoreSearchReads, 1);
 	assert.equal(ignoreVaryReads, 1);
 });
+
+test('VirtualCache.keys, delete, and VirtualCacheStorage.match read query options once', async () => {
+	const storage = new idb.VirtualCacheStorage('https://example.test');
+	const c1 = await storage.open('c1');
+	const c2 = await storage.open('c2');
+	await c1.put('https://example.test/x', new Response('1'));
+	await c1.put('https://example.test/y', new Response('2'));
+	await c2.put('https://example.test/z', new Response('3'));
+
+	const makeCounterOpts = (cacheName) => {
+		const counts = {
+			cacheName: 0,
+			ignoreMethod: 0,
+			ignoreSearch: 0,
+			ignoreVary: 0,
+		};
+		return {
+			counts,
+			opts: {
+				get cacheName() {
+					counts.cacheName++;
+					return cacheName;
+				},
+				get ignoreMethod() {
+					counts.ignoreMethod++;
+					return false;
+				},
+				get ignoreSearch() {
+					counts.ignoreSearch++;
+					return false;
+				},
+				get ignoreVary() {
+					counts.ignoreVary++;
+					return false;
+				},
+			},
+		};
+	};
+
+	const k = makeCounterOpts(undefined);
+	assert.equal((await c1.keys('https://example.test/x', k.opts)).length, 1);
+	assert.deepEqual(k.counts, {
+		cacheName: 0,
+		ignoreMethod: 1,
+		ignoreSearch: 1,
+		ignoreVary: 1,
+	});
+
+	const s = makeCounterOpts('c1');
+	assert.ok(await storage.match('https://example.test/y', s.opts));
+	assert.deepEqual(s.counts, {
+		cacheName: 1,
+		ignoreMethod: 1,
+		ignoreSearch: 1,
+		ignoreVary: 1,
+	});
+
+	const d = makeCounterOpts(undefined);
+	assert.equal(await c1.delete('https://example.test/x', d.opts), true);
+	assert.deepEqual(d.counts, {
+		cacheName: 0,
+		ignoreMethod: 1,
+		ignoreSearch: 1,
+		ignoreVary: 1,
+	});
+});

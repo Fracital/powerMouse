@@ -2335,6 +2335,17 @@ function varyMatches(
 	return true;
 }
 
+function normalizeCacheQueryOptions(
+	options?: VirtualCacheQueryOptions,
+): VirtualCacheQueryOptions | undefined {
+	if (!options) return undefined;
+	return {
+		ignoreMethod: Boolean(options.ignoreMethod),
+		ignoreSearch: Boolean(options.ignoreSearch),
+		ignoreVary: Boolean(options.ignoreVary),
+	};
+}
+
 export class VirtualCache {
 	readonly #origin: string;
 	readonly #entries: StoredCacheEntry[];
@@ -2393,13 +2404,7 @@ export class VirtualCache {
 			return this.#entries.map((e) => e.response.clone());
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
-		const normalizedOpts = options
-			? {
-					ignoreMethod: Boolean(options.ignoreMethod),
-					ignoreSearch: Boolean(options.ignoreSearch),
-					ignoreVary: Boolean(options.ignoreVary),
-				}
-			: undefined;
+		const normalizedOpts = normalizeCacheQueryOptions(options);
 		const results: Response[] = [];
 		for (const entry of this.#entries) {
 			if (this.#matches(entry, queryReq, normalizedOpts)) {
@@ -2475,9 +2480,10 @@ export class VirtualCache {
 		options?: VirtualCacheQueryOptions,
 	): Promise<boolean> {
 		const queryReq = toVirtualRequest(request, this.#origin);
+		const normalizedOpts = normalizeCacheQueryOptions(options);
 		let deleted = false;
 		for (let i = this.#entries.length - 1; i >= 0; i--) {
-			if (this.#matches(this.#entries[i], queryReq, options)) {
+			if (this.#matches(this.#entries[i], queryReq, normalizedOpts)) {
 				this.#entries.splice(i, 1);
 				deleted = true;
 			}
@@ -2493,8 +2499,9 @@ export class VirtualCache {
 			return this.#entries.map((e) => e.request.clone());
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
+		const normalizedOpts = normalizeCacheQueryOptions(options);
 		return this.#entries
-			.filter((e) => this.#matches(e, queryReq, options))
+			.filter((e) => this.#matches(e, queryReq, normalizedOpts))
 			.map((e) => e.request.clone());
 	}
 }
@@ -2537,15 +2544,17 @@ export class VirtualCacheStorage {
 		options?: VirtualCacheQueryOptions,
 	): Promise<Response | undefined> {
 		const originMap = this.#registry.getOriginMap(this.origin);
-		if (options?.cacheName !== undefined) {
-			const entries = originMap.get(options.cacheName);
+		const cacheName = options?.cacheName;
+		const normalizedOpts = normalizeCacheQueryOptions(options);
+		if (cacheName !== undefined) {
+			const entries = originMap.get(cacheName);
 			if (!entries) return undefined;
 			const cache = new VirtualCache(this.origin, entries, this.#fetchFn);
-			return cache.match(request, options);
+			return cache.match(request, normalizedOpts);
 		}
 		for (const entries of originMap.values()) {
 			const cache = new VirtualCache(this.origin, entries, this.#fetchFn);
-			const hit = await cache.match(request, options);
+			const hit = await cache.match(request, normalizedOpts);
 			if (hit) return hit;
 		}
 		return undefined;
