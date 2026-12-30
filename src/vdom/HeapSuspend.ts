@@ -815,8 +815,12 @@ export function suspendHeap(
 			'$tag' in encodedCb &&
 			encodedCb.$tag === 'ref'
 		) {
-			const elapsed = Math.max(0, now - t.scheduledAt);
-			const remainingMs = Math.max(0, Math.round(t.delayMs - elapsed));
+			const rawElapsed = now - t.scheduledAt;
+			const elapsed = Number.isFinite(rawElapsed) ? Math.max(0, rawElapsed) : 0;
+			const rawRemaining = t.delayMs - elapsed;
+			const remainingMs = Number.isFinite(rawRemaining)
+				? Math.max(0, Math.round(rawRemaining))
+				: 0;
 			timers.push({
 				kind: t.kind,
 				delayMs: t.delayMs,
@@ -1382,7 +1386,9 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		const cb = resolveValue(timer.callback);
 		if (typeof cb !== 'function') continue;
 		const args = timer.args.map((a) => resolveValue(a));
-		const delay = Math.max(0, timer.remainingMs);
+		const delay = Number.isFinite(timer.remainingMs)
+			? Math.max(0, timer.remainingMs)
+			: 0;
 		if (scheduleTimer) {
 			scheduleTimer(timer.kind, delay, cb as (...a: unknown[]) => void, args);
 		} else {
