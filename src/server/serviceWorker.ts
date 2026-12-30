@@ -2212,11 +2212,16 @@ function handleMessage(event: ExtendableMessageEvent) {
  */
 const DOCUMENT_DESTINATIONS = new Set(['document', 'iframe', 'frame']);
 
+const HTML_ESC_RE = /[&<>"]/g;
+const escapeHTMLChar = (c: string) =>
+	c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;';
 const escapeHTML = (text: string) =>
-	text.replace(
-		/[&<>"]/g,
-		(c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!,
-	);
+	text.includes('&') ||
+	text.includes('<') ||
+	text.includes('>') ||
+	text.includes('"')
+		? text.replace(HTML_ESC_RE, escapeHTMLChar)
+		: text;
 
 async function timedOut(
 	request: Request,

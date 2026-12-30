@@ -7534,7 +7534,8 @@ function streamMarkup(
 				const unit = pending.charCodeAt(end - 1);
 				if (unit >= 0xd800 && unit < 0xdc00) end--;
 				if (end === 0) {
-					const raw = RAW_START.exec(pending);
+					const raw =
+						pending.charCodeAt(0) === 60 ? RAW_START.exec(pending) : null;
 					if (raw) {
 						if (rawEnd === null) searched = raw[0].length;
 						rawEnd = rawEndRegex(raw[1]);
