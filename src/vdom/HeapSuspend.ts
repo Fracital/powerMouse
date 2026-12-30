@@ -1132,7 +1132,11 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				shells[i] = new RealmDate(rec.ms);
 				break;
 			case 'regexp':
-				shells[i] = new RealmRegExp(rec.source, rec.flags);
+				try {
+					shells[i] = new RealmRegExp(rec.source, rec.flags);
+				} catch {
+					shells[i] = new RealmRegExp('(?:)');
+				}
 				break;
 			case 'url':
 				try {
