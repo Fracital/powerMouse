@@ -305,7 +305,17 @@ export default class WriteStream {
 			);
 			const serialized = this.#client.innerHTMLOf(div);
 			releaseMarkup(div);
-			const open = /^<div([^>]*)>/i.exec(serialized)?.[1] ?? '';
+			let open = '';
+			if (
+				serialized.length >= 5 &&
+				serialized.charCodeAt(0) === 60 &&
+				(serialized.charCodeAt(1) | 32) === 100 &&
+				(serialized.charCodeAt(2) | 32) === 105 &&
+				(serialized.charCodeAt(3) | 32) === 118
+			) {
+				const gt = serialized.indexOf('>', 4);
+				if (gt !== -1) open = serialized.slice(4, gt);
+			}
 			return `<${name}${open}>`;
 		};
 		const headState: WriteState = { tail: '', stack: [], script: null };

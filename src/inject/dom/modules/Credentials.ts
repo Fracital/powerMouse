@@ -419,10 +419,13 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		// made at a document's first WebAuthn call with options)
 		const documentHost: string = global.location.hostname;
 		const siteHost: string = client.url.url.hostname.toLowerCase();
+		const firstCode = documentHost.charCodeAt(0);
 		const onDomain =
 			documentHost !== '' &&
-			!documentHost.startsWith('[') &&
-			!/^\d+\.\d+\.\d+\.\d+$/.test(documentHost);
+			firstCode !== 91 &&
+			(firstCode < 48 ||
+				firstCode > 57 ||
+				!/^\d+\.\d+\.\d+\.\d+$/.test(documentHost));
 		let guard: ReturnType<DeferredParts['relyingPartyGuard']> | null = null;
 		const withoutRelatedOrigins: PasskeysContext['guard'] = (
 			call,
