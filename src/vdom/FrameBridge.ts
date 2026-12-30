@@ -329,7 +329,12 @@ export class FrameMessageRouter {
 			const rawData = rawEvent?.data;
 			let data: unknown = rawData;
 			if (isWireFrame(rawData)) {
-				const frame = decodeWireFrame(rawData);
+				let frame;
+				try {
+					frame = decodeWireFrame(rawData);
+				} catch {
+					return;
+				}
 				if (frame.opcode === WIRE_OP.PORT_DISCONNECT) {
 					this.detachPort(peerId);
 					return;
@@ -349,16 +354,10 @@ export class FrameMessageRouter {
 			}
 		};
 
-		let usedAddEventListener = false;
-		if (typeof port.addEventListener === 'function') {
-			port.addEventListener('message', handler);
-			port.start?.();
-			usedAddEventListener = true;
-		} else {
-			port.onmessage = handler;
-			port.start?.();
-		}
-
+		const usedAddEventListener = typeof port.addEventListener === 'function';
+		// Register before attaching the listener and calling start() so a
+		// synchronous PORT_DISCONNECT flushed by start() can detach cleanly
+		// instead of being overwritten by a later ports.set().
 		this.ports.set(peerId, {
 			peerId,
 			peerOrigin,
@@ -367,6 +366,12 @@ export class FrameMessageRouter {
 			handler,
 			usedAddEventListener,
 		});
+		if (usedAddEventListener) {
+			port.addEventListener!('message', handler);
+		} else {
+			port.onmessage = handler;
+		}
+		port.start?.();
 		return proxy;
 	}
 
