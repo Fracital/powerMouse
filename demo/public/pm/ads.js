@@ -149,8 +149,12 @@
 
 	function readAdFreeUntil() {
 		try {
-			const primary = Number(localStorage.getItem(AD_FREE_KEY)) || 0;
-			const legacy = Number(localStorage.getItem(AD_FREE_LEGACY_KEY)) || 0;
+			const rawPrimary = Number(localStorage.getItem(AD_FREE_KEY));
+			const rawLegacy = Number(localStorage.getItem(AD_FREE_LEGACY_KEY));
+			const primary =
+				Number.isFinite(rawPrimary) && rawPrimary > 0 ? rawPrimary : 0;
+			const legacy =
+				Number.isFinite(rawLegacy) && rawLegacy > 0 ? rawLegacy : 0;
 			return Math.max(primary, legacy);
 		} catch {
 			return 0;

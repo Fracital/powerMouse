@@ -160,8 +160,11 @@ export function refreshTorSnapshot(dir, minutes, say = console.warn) {
 		);
 	};
 	run();
-	if (!Number.isFinite(minutes) || minutes <= 0) return () => {};
-	const timer = setInterval(run, Math.min(minutes * 60_000, 0x7fffffff));
+	const intervalMs =
+		Number.isFinite(minutes) && minutes > 0
+			? Math.min(0x7fffffff, Math.max(1000, minutes * 60_000))
+			: 60_000;
+	const timer = setInterval(run, intervalMs);
 	timer.unref();
 	return () => clearInterval(timer);
 }
