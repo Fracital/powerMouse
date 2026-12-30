@@ -132,10 +132,11 @@ export class VirtualStorage {
 	}
 
 	key(index: number): string | null {
-		if (index < 0 || index >= this.#map.size) return null;
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this.#map.size) return null;
 		let i = 0;
 		for (const k of this.#map.keys()) {
-			if (i === index) return k;
+			if (i === idx) return k;
 			i++;
 		}
 		return null;
@@ -863,6 +864,11 @@ export class RealmEnvironment {
 		return this.#trackConnection(es);
 	}
 
+	#clampDelay(delay: unknown): number {
+		const n = Number(delay);
+		return Number.isFinite(n) ? Math.max(0, Math.min(0x7fffffff, n)) : 0;
+	}
+
 	setTimeout(
 		callback: (...args: unknown[]) => void,
 		delay = 0,
@@ -1169,14 +1175,19 @@ export class RealmEnvironment {
 		const directives =
 			typeof config === 'string' ? parseCSPHeader(config) : config.directives;
 
+		const getDirective = (name: string): string[] | undefined =>
+			Object.prototype.hasOwnProperty.call(directives, name)
+				? directives[name]
+				: undefined;
+
 		return (req: CSPCheckRequest): boolean => {
 			const effectiveSources =
-				directives[req.directive] ??
+				getDirective(req.directive) ??
 				(req.directive === 'script-src-elem' ||
 				req.directive === 'script-src-attr'
-					? directives['script-src']
+					? getDirective('script-src')
 					: undefined) ??
-				directives['default-src'];
+				getDirective('default-src');
 			if (!effectiveSources) return true;
 
 			const selfUrl = this.location.toURL();
