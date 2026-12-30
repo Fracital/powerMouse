@@ -119,9 +119,11 @@ function engineFor(compiled: CompiledRules): DnrEngine {
 	};
 	engine.install(info);
 	if (compiled.session)
-		void engine.updateSessionRules(compiled.extensionId, {
-			addRules: compiled.session,
-		});
+		void engine
+			.updateSessionRules(compiled.extensionId, {
+				addRules: compiled.session,
+			})
+			.catch(() => {});
 	engines.set(compiled, engine);
 	return engine;
 }

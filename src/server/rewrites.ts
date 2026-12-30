@@ -9002,7 +9002,7 @@ export function registerRewrites(
 				}
 				if (rewrites && keyPromise !== null) {
 					note.rewriteCache = 'miss';
-					void rewrites.put(await keyPromise, output);
+					void rewrites.put(await keyPromise, output).catch(() => {});
 				}
 				return output;
 			},
