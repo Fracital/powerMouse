@@ -3781,6 +3781,11 @@ export class ViewportHost {
 		}
 		this.clearImageRetryTimers();
 		this.disconnectLazyImgObserver();
+		this.resetCosmeticClassIdState();
+		if (this.cosmeticProceduralTimer !== null) {
+			clearTimeout(this.cosmeticProceduralTimer);
+			this.cosmeticProceduralTimer = null;
+		}
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
 			try {
@@ -13465,6 +13470,11 @@ export class ViewportHost {
 		}
 		this.clearImageRetryTimers();
 		this.disconnectLazyImgObserver();
+		this.resetCosmeticClassIdState();
+		if (this.cosmeticProceduralTimer !== null) {
+			clearTimeout(this.cosmeticProceduralTimer);
+			this.cosmeticProceduralTimer = null;
+		}
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
 			try {
