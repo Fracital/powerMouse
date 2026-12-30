@@ -10671,8 +10671,24 @@ const SCRIPT_HEADERS = {
 	'content-type': 'text/javascript; charset=utf-8',
 	'cache-control': 'no-store',
 };
-const JS_MIME =
-	/^(text|application)\/(x-)?(javascript|ecmascript)$|^text\/(jscript|livescript|javascript1\.[0-5])$/;
+const JS_MIMES = new Set([
+	'text/javascript',
+	'text/x-javascript',
+	'text/ecmascript',
+	'text/x-ecmascript',
+	'application/javascript',
+	'application/x-javascript',
+	'application/ecmascript',
+	'application/x-ecmascript',
+	'text/jscript',
+	'text/livescript',
+	'text/javascript1.0',
+	'text/javascript1.1',
+	'text/javascript1.2',
+	'text/javascript1.3',
+	'text/javascript1.4',
+	'text/javascript1.5',
+]);
 
 /**
  * The scripts of the pages' emulated service workers
@@ -10772,7 +10788,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				return Response.error();
 			}
 			const mime = mimeTypeOf(response.headers.get('content-type'));
-			if (!response.ok || !JS_MIME.test(mime)) return response;
+			if (!response.ok || !JS_MIMES.has(mime)) return response;
 			const text = await response.text();
 			await serviceWorkers.storeImport(version, real, text);
 			return { text };
