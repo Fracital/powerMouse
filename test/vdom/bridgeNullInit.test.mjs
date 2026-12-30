@@ -12,7 +12,7 @@ const bridgePath = `${outDir}bridge-null-init.mjs`;
 await esbuild.build({
 	stdin: {
 		contents:
-			"export { BridgeAnimationEvent, BridgeTransitionEvent } from './src/vdom/WorkerDomBridge.ts';",
+			"export { BridgeAnimationEvent, BridgeClipboardEvent, BridgeDragEvent, BridgeTransitionEvent } from './src/vdom/WorkerDomBridge.ts';",
 		resolveDir: root,
 		loader: 'ts',
 	},
@@ -24,9 +24,12 @@ await esbuild.build({
 	logLevel: 'silent',
 });
 
-const { BridgeAnimationEvent, BridgeTransitionEvent } = await import(
-	pathToFileURL(bridgePath).href
-);
+const {
+	BridgeAnimationEvent,
+	BridgeClipboardEvent,
+	BridgeDragEvent,
+	BridgeTransitionEvent,
+} = await import(pathToFileURL(bridgePath).href);
 
 test('WorkerDomBridge event constructors coerce null init dicts and read fields once', () => {
 	const animNull = new BridgeAnimationEvent('animationstart', null);
@@ -57,4 +60,10 @@ test('WorkerDomBridge event constructors coerce null init dicts and read fields 
 	});
 	assert.equal(propReads, 1);
 	assert.equal(trans.propertyName, 'opacity');
+
+	const clip = new BridgeClipboardEvent('copy', null);
+	assert.equal(clip.clipboardData, null);
+
+	const drag = new BridgeDragEvent('dragstart', null);
+	assert.equal(drag.dataTransfer, null);
 });

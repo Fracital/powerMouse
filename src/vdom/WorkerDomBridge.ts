@@ -996,8 +996,9 @@ export class BridgeClipboardEvent extends VirtualEvent {
 	readonly clipboardData: BridgeDataTransfer | unknown | null;
 
 	constructor(type: string, init: BridgeClipboardEventInit = {}) {
-		super(type, init);
-		this.clipboardData = init.clipboardData ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.clipboardData = opts.clipboardData ?? null;
 	}
 }
 
@@ -1009,8 +1010,9 @@ export class BridgeDragEvent extends VirtualMouseEvent {
 	readonly dataTransfer: BridgeDataTransfer | unknown | null;
 
 	constructor(type: string, init: BridgeDragEventInit = {}) {
-		super(type, init);
-		this.dataTransfer = init.dataTransfer ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.dataTransfer = opts.dataTransfer ?? null;
 	}
 }
 
@@ -1022,8 +1024,10 @@ class BridgeCompositionEvent extends VirtualUIEvent {
 	readonly data: string;
 
 	constructor(type: string, init: BridgeCompositionEventInit = {}) {
-		super(type, init);
-		this.data = init.data !== undefined ? String(init.data) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		const data = opts.data;
+		this.data = data !== undefined ? String(data) : '';
 	}
 }
 
@@ -1031,7 +1035,7 @@ class BridgeBeforeUnloadEvent extends VirtualEvent {
 	returnValue = '';
 
 	constructor(type = 'beforeunload', init: VirtualEventInit = {}) {
-		super(type, init);
+		super(type, init ?? {});
 	}
 }
 
@@ -1065,34 +1069,43 @@ class BridgeSecurityPolicyViolationEvent extends VirtualEvent {
 	readonly columnNumber: number;
 
 	constructor(type: string, init: BridgeSecurityPolicyViolationEventInit = {}) {
-		super(type, init);
-		this.documentURI =
-			init.documentURI !== undefined ? String(init.documentURI) : '';
-		this.referrer = init.referrer !== undefined ? String(init.referrer) : '';
-		this.blockedURI =
-			init.blockedURI !== undefined ? String(init.blockedURI) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		const documentURI = opts.documentURI;
+		const referrer = opts.referrer;
+		const blockedURI = opts.blockedURI;
+		const effectiveDirective = opts.effectiveDirective;
+		const violatedDirective = opts.violatedDirective;
+		const originalPolicy = opts.originalPolicy;
+		const sourceFile = opts.sourceFile;
+		const sample = opts.sample;
+		const rawStatusCode =
+			opts.statusCode !== undefined ? Number(opts.statusCode) : 0;
+		const rawLineNumber =
+			opts.lineNumber !== undefined ? Number(opts.lineNumber) : 0;
+		const rawColumnNumber =
+			opts.columnNumber !== undefined ? Number(opts.columnNumber) : 0;
+		this.documentURI = documentURI !== undefined ? String(documentURI) : '';
+		this.referrer = referrer !== undefined ? String(referrer) : '';
+		this.blockedURI = blockedURI !== undefined ? String(blockedURI) : '';
 		this.effectiveDirective =
-			init.effectiveDirective !== undefined
-				? String(init.effectiveDirective)
-				: '';
+			effectiveDirective !== undefined ? String(effectiveDirective) : '';
 		this.violatedDirective =
-			init.violatedDirective !== undefined
-				? String(init.violatedDirective)
-				: '';
+			violatedDirective !== undefined ? String(violatedDirective) : '';
 		this.originalPolicy =
-			init.originalPolicy !== undefined ? String(init.originalPolicy) : '';
-		this.sourceFile =
-			init.sourceFile !== undefined ? String(init.sourceFile) : '';
-		this.sample = init.sample !== undefined ? String(init.sample) : '';
-		this.disposition = init.disposition === 'report' ? 'report' : 'enforce';
-		this.statusCode =
-			init.statusCode !== undefined ? Math.trunc(Number(init.statusCode)) : 0;
-		this.lineNumber =
-			init.lineNumber !== undefined ? Math.trunc(Number(init.lineNumber)) : 0;
-		this.columnNumber =
-			init.columnNumber !== undefined
-				? Math.trunc(Number(init.columnNumber))
-				: 0;
+			originalPolicy !== undefined ? String(originalPolicy) : '';
+		this.sourceFile = sourceFile !== undefined ? String(sourceFile) : '';
+		this.sample = sample !== undefined ? String(sample) : '';
+		this.disposition = opts.disposition === 'report' ? 'report' : 'enforce';
+		this.statusCode = Number.isFinite(rawStatusCode)
+			? Math.trunc(rawStatusCode)
+			: 0;
+		this.lineNumber = Number.isFinite(rawLineNumber)
+			? Math.trunc(rawLineNumber)
+			: 0;
+		this.columnNumber = Number.isFinite(rawColumnNumber)
+			? Math.trunc(rawColumnNumber)
+			: 0;
 	}
 }
 
@@ -2215,7 +2228,7 @@ class BridgeTrustedTypePolicy {
 			throw new TypeError('Illegal constructor');
 		}
 		this.name = String(name);
-		this._options = options;
+		this._options = options ?? {};
 	}
 
 	createHTML(input: string, ...args: unknown[]): BridgeTrustedHTML {
