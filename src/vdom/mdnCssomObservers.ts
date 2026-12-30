@@ -986,7 +986,13 @@ function supportsPropertyValue(property: string, value: string): boolean {
 	}
 
 	const lowerProp = prop.toLowerCase();
-	const unprefixed = lowerProp.replace(/^-(webkit|moz|ms|o)-/, '');
+	let unprefixed = lowerProp;
+	if (lowerProp.charCodeAt(0) === 45) {
+		if (lowerProp.startsWith('-webkit-')) unprefixed = lowerProp.slice(8);
+		else if (lowerProp.startsWith('-moz-')) unprefixed = lowerProp.slice(5);
+		else if (lowerProp.startsWith('-ms-')) unprefixed = lowerProp.slice(4);
+		else if (lowerProp.startsWith('-o-')) unprefixed = lowerProp.slice(3);
+	}
 	if (
 		!KNOWN_CSS_PROPERTIES.has(lowerProp) &&
 		!KNOWN_CSS_PROPERTIES.has(unprefixed)
@@ -994,7 +1000,35 @@ function supportsPropertyValue(property: string, value: string): boolean {
 		return false;
 	}
 
-	const lowerVal = val.toLowerCase().replace(/\s*!important\s*$/, '');
+	let lowerVal = val.toLowerCase();
+	if (lowerVal.indexOf('!important') !== -1) {
+		let e = lowerVal.length;
+		while (e > 0) {
+			const c = lowerVal.charCodeAt(e - 1);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			e--;
+		}
+		if (e >= 10 && lowerVal.endsWith('!important', e)) {
+			e -= 10;
+			while (e > 0) {
+				const c = lowerVal.charCodeAt(e - 1);
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					break;
+				}
+				e--;
+			}
+			lowerVal = lowerVal.slice(0, e);
+		}
+	}
 	if (!lowerVal) return false;
 	if (
 		lowerVal === 'initial' ||

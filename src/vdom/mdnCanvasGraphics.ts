@@ -2897,7 +2897,7 @@ const HEX_DIGITS = '0123456789abcdef';
 
 function serializeColor(c: RGBA): string {
 	if (c.a === 1) {
-		return `#${HEX_DIGITS[c.r >> 4]}${HEX_DIGITS[c.r & 15]}${HEX_DIGITS[c.g >> 4]}${HEX_DIGITS[c.g & 15]}${HEX_DIGITS[c.b >> 4]}${HEX_DIGITS[c.b & 15]}`;
+		return `#${HEX_DIGITS[(c.r >>> 4) & 15]}${HEX_DIGITS[c.r & 15]}${HEX_DIGITS[(c.g >>> 4) & 15]}${HEX_DIGITS[c.g & 15]}${HEX_DIGITS[(c.b >>> 4) & 15]}${HEX_DIGITS[c.b & 15]}`;
 	}
 	return `rgba(${c.r}, ${c.g}, ${c.b}, ${Number(c.a.toFixed(4))})`;
 }
