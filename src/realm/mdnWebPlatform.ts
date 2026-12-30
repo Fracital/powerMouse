@@ -1476,8 +1476,9 @@ export class VirtualBlob {
 		options: VirtualBlobPropertyBag | null = {},
 	) {
 		const opts = options ?? {};
+		const rawEndings = opts.endings;
 		const endings =
-			opts.endings !== undefined ? String(opts.endings) : 'transparent';
+			rawEndings !== undefined ? String(rawEndings) : 'transparent';
 		if (endings !== 'transparent' && endings !== 'native') {
 			throw new TypeError(
 				`Invalid endings value '${endings}'. Must be 'transparent' or 'native'.`,
