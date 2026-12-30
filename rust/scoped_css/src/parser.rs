@@ -259,11 +259,14 @@ pub fn find_matching_brace(bytes: &[u8], open_idx: usize) -> usize {
     len
 }
 
+const MAX_PARSE_DEPTH: u32 = 64;
+
 fn parse_style_body<'a>(
     raw: &'a str,
     open_brace_idx: usize,
     out: &mut Vec<CssDeclaration<'a>>,
     out_nested: &mut Vec<CssRule<'a>>,
+    depth: u32,
 ) -> usize {
     let bytes = raw.as_bytes();
     let len = bytes.len();
@@ -320,14 +323,21 @@ fn parse_style_body<'a>(
                     }
                     let at_name = lower_cow(&raw[head_start + 1..name_end]);
                     let prelude = trim_css(&raw[name_end..head_end]);
-                    if matches!(
-                        at_name.as_ref(),
-                        "media" | "supports" | "layer" | "container" | "scope" | "starting-style"
-                    ) {
+                    if depth < MAX_PARSE_DEPTH
+                        && matches!(
+                            at_name.as_ref(),
+                            "media" | "supports" | "layer" | "container" | "scope" | "starting-style"
+                        )
+                    {
                         let mut child_decls = Vec::new();
                         let mut child_nested = Vec::new();
-                        let close_idx =
-                            parse_style_body(raw, i, &mut child_decls, &mut child_nested);
+                        let close_idx = parse_style_body(
+                            raw,
+                            i,
+                            &mut child_decls,
+                            &mut child_nested,
+                            depth + 1,
+                        );
                         out_nested.push(CssRule::At(CssAtRule {
                             name: at_name,
                             prelude,
@@ -362,10 +372,11 @@ fn parse_style_body<'a>(
                     i = close_idx + 1;
                     continue;
                 }
-                if head_end > head_start {
+                if head_end > head_start && depth < MAX_PARSE_DEPTH {
                     let mut child_decls = Vec::new();
                     let mut child_nested = Vec::new();
-                    let close_idx = parse_style_body(raw, i, &mut child_decls, &mut child_nested);
+                    let close_idx =
+                        parse_style_body(raw, i, &mut child_decls, &mut child_nested, depth + 1);
                     out_nested.push(CssRule::Style(CssStyleRule {
                         selector_text: &raw[head_start..head_end],
                         declarations: child_decls,
@@ -423,6 +434,10 @@ fn parse_style_body<'a>(
 }
 
 pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
+    parse_stylesheet_clean_depth(clean, 0)
+}
+
+fn parse_stylesheet_clean_depth<'a>(clean: &'a str, depth: u32) -> Vec<CssRule<'a>> {
     let mut rules = Vec::new();
     let bytes = clean.as_bytes();
     let len = bytes.len();
@@ -481,10 +496,11 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
                 continue;
             }
 
-            if name == "scope" {
+            if name == "scope" && depth < MAX_PARSE_DEPTH {
                 let mut child_decls = Vec::new();
                 let mut child_nested = Vec::new();
-                let close_idx = parse_style_body(clean, j, &mut child_decls, &mut child_nested);
+                let close_idx =
+                    parse_style_body(clean, j, &mut child_decls, &mut child_nested, depth + 1);
                 pos = close_idx + 1;
                 let block = if !child_nested.is_empty() || child_decls.is_empty() {
                     Some(child_nested)
@@ -509,14 +525,16 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
             let inner = &clean[j + 1..close_idx];
             pos = close_idx + 1;
 
-            if matches!(
-                name.as_ref(),
-                "media" | "supports" | "layer" | "container" | "starting-style"
-            ) {
+            if depth < MAX_PARSE_DEPTH
+                && matches!(
+                    name.as_ref(),
+                    "media" | "supports" | "layer" | "container" | "starting-style"
+                )
+            {
                 rules.push(CssRule::At(CssAtRule {
                     name,
                     prelude,
-                    block: Some(parse_stylesheet_clean(inner)),
+                    block: Some(parse_stylesheet_clean_depth(inner, depth + 1)),
                     raw_block: None,
                     declarations: None,
                 }));
@@ -583,7 +601,8 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
         if sel_end > sel_start {
             let mut declarations = Vec::new();
             let mut nested_rules = Vec::new();
-            let close_idx = parse_style_body(clean, j, &mut declarations, &mut nested_rules);
+            let close_idx =
+                parse_style_body(clean, j, &mut declarations, &mut nested_rules, depth + 1);
             pos = close_idx + 1;
             rules.push(CssRule::Style(CssStyleRule {
                 selector_text: &clean[sel_start..sel_end],

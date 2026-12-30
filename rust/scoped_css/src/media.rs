@@ -124,11 +124,14 @@ fn parse_number_and_unit(s: &str, allow_neg: bool) -> Option<(f64, &str)> {
     Some((num, &s[i..]))
 }
 
+const MAX_MEDIA_DEPTH: u32 = 32;
+
 fn parse_calc_expr(input: &str) -> Option<f64> {
     struct CalcParser<'a> {
         bytes: &'a [u8],
         src: &'a str,
         pos: usize,
+        depth: u32,
     }
 
     impl<'a> CalcParser<'a> {
@@ -208,8 +211,14 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
                 return None;
             }
             if self.bytes[self.pos] == b'(' {
+                if self.depth >= MAX_MEDIA_DEPTH {
+                    return None;
+                }
+                self.depth += 1;
                 self.pos += 1;
-                let val = self.parse_add_sub()?;
+                let val = self.parse_add_sub();
+                self.depth -= 1;
+                let val = val?;
                 self.skip_ws();
                 if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
                     self.pos += 1;
@@ -225,12 +234,22 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
             if self.pos > fn_start {
                 let fn_name = &self.src[fn_start..self.pos];
                 if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
+                    if self.depth >= MAX_MEDIA_DEPTH {
+                        return None;
+                    }
+                    self.depth += 1;
                     self.pos += 1;
                     let mut args_stack = [0.0f64; 4];
                     let mut args_len = 0usize;
                     let mut args_heap: Vec<f64> = Vec::new();
                     loop {
-                        let v = self.parse_add_sub()?;
+                        let v = match self.parse_add_sub() {
+                            Some(v) => v,
+                            None => {
+                                self.depth -= 1;
+                                return None;
+                            }
+                        };
                         if args_heap.is_empty() && args_len < args_stack.len() {
                             args_stack[args_len] = v;
                             args_len += 1;
@@ -242,6 +261,7 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
                         }
                         self.skip_ws();
                         if self.pos >= self.bytes.len() {
+                            self.depth -= 1;
                             return None;
                         }
                         if self.bytes[self.pos] == b',' {
@@ -252,8 +272,10 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
                             self.pos += 1;
                             break;
                         }
+                        self.depth -= 1;
                         return None;
                     }
+                    self.depth -= 1;
                     let args: &[f64] = if args_heap.is_empty() {
                         &args_stack[..args_len]
                     } else {
@@ -321,6 +343,7 @@ fn parse_calc_expr(input: &str) -> Option<f64> {
         bytes: input.as_bytes(),
         src: input,
         pos: 0,
+        depth: 0,
     };
     let val = parser.parse_add_sub()?;
     parser.skip_ws();
@@ -658,6 +681,13 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> Option<bool> {
 }
 
 fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
+    evaluate_media_condition_depth(expr, env, 0)
+}
+
+fn evaluate_media_condition_depth(expr: &str, env: &MediaEnv, depth: u32) -> Option<bool> {
+    if depth >= MAX_MEDIA_DEPTH {
+        return None;
+    }
     let trimmed = trim_css(expr);
     if trimmed.is_empty() {
         return Some(true);
@@ -668,7 +698,7 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
         if or_branches.len() > 1 {
             let mut saw_unknown = false;
             for b in &or_branches {
-                match evaluate_media_condition(b, env) {
+                match evaluate_media_condition_depth(b, env, depth + 1) {
                     Some(true) => return Some(true),
                     None => saw_unknown = true,
                     Some(false) => {}
@@ -683,7 +713,7 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
         if and_terms.len() > 1 {
             let mut saw_unknown = false;
             for t in &and_terms {
-                match evaluate_media_condition(t, env) {
+                match evaluate_media_condition_depth(t, env, depth + 1) {
                     Some(false) => return Some(false),
                     None => saw_unknown = true,
                     Some(true) => {}
@@ -694,7 +724,7 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
     }
 
     if let Some(rest) = strip_leading_keyword(trimmed, "not", true) {
-        return evaluate_media_condition(rest, env).map(|b| !b);
+        return evaluate_media_condition_depth(rest, env, depth + 1).map(|b| !b);
     }
 
     match trimmed {
@@ -714,7 +744,7 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
             || split_top_level_by_keyword(inner, "or").len() > 1
             || split_top_level_by_keyword(inner, "and").len() > 1
         {
-            return evaluate_media_condition(inner, env);
+            return evaluate_media_condition_depth(inner, env, depth + 1);
         }
         return evaluate_media_feature(inner, env);
     }

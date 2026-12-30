@@ -888,4 +888,56 @@ mod tests {
         assert!(out.css.contains("& > div:where(.vdom-body) { color: green; }"), "got: {}", out.css);
         assert!(out.css.contains("div:where(.vdom-html)& { color: yellow; }"), "got: {}", out.css);
     }
+
+    #[test]
+    fn deep_nesting_and_malformed_media_do_not_overflow_stack() {
+        let mut deep_media = String::new();
+        for _ in 0..200 {
+            deep_media.push_str("@media all { ");
+        }
+        deep_media.push_str(".leaf { color: red; }");
+        for _ in 0..200 {
+            deep_media.push_str(" }");
+        }
+        let out = scope_css_core(&deep_media, default_cfg());
+        assert!(out.css.contains(".leaf"));
+
+        let mut deep_style = String::new();
+        for _ in 0..200 {
+            deep_style.push_str(".a { ");
+        }
+        deep_style.push_str("color: blue;");
+        for _ in 0..200 {
+            deep_style.push_str(" }");
+        }
+        let out2 = scope_css_core(&deep_style, default_cfg());
+        assert!(out2.css.contains("color: blue;"));
+
+        let env = MediaEnv {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            is_dark: false,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            prefers_contrast: 0,
+            prefers_reduced_transparency: false,
+            inverted_colors: false,
+            color_gamut: 0,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        };
+        let deep_calc = format!("(min-width: {}10px{})", "calc(".repeat(100), ")".repeat(100));
+        assert!(!media::evaluate_media_query(&deep_calc, &env));
+        let deep_cond = format!("{}screen{}", "(".repeat(100), ")".repeat(100));
+        assert!(!media::evaluate_media_query(&deep_cond, &env));
+
+        // Unterminated string/escape/comment at EOF must not panic.
+        let _ = scope_css_core("/* open comment", default_cfg());
+        let _ = scope_css_core(".x { content: \"unclosed\\", default_cfg());
+        let _ = scope_css_core(".x { background: url(\"unclosed", default_cfg());
+    }
 }
