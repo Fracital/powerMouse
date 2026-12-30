@@ -1612,33 +1612,34 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 		type: string,
 		init: VirtualSecurityPolicyViolationEventInit = {},
 	) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this.documentURI =
-			init.documentURI !== undefined ? String(init.documentURI) : '';
-		this.referrer = init.referrer !== undefined ? String(init.referrer) : '';
+			opts.documentURI !== undefined ? String(opts.documentURI) : '';
+		this.referrer = opts.referrer !== undefined ? String(opts.referrer) : '';
 		this.blockedURI =
-			init.blockedURI !== undefined ? String(init.blockedURI) : '';
+			opts.blockedURI !== undefined ? String(opts.blockedURI) : '';
 		this.violatedDirective =
-			init.violatedDirective !== undefined
-				? String(init.violatedDirective)
+			opts.violatedDirective !== undefined
+				? String(opts.violatedDirective)
 				: '';
 		this.effectiveDirective =
-			init.effectiveDirective !== undefined
-				? String(init.effectiveDirective)
+			opts.effectiveDirective !== undefined
+				? String(opts.effectiveDirective)
 				: '';
 		this.originalPolicy =
-			init.originalPolicy !== undefined ? String(init.originalPolicy) : '';
+			opts.originalPolicy !== undefined ? String(opts.originalPolicy) : '';
 		this.sourceFile =
-			init.sourceFile !== undefined ? String(init.sourceFile) : '';
-		this.sample = init.sample !== undefined ? String(init.sample) : '';
-		this.disposition = init.disposition === 'report' ? 'report' : 'enforce';
+			opts.sourceFile !== undefined ? String(opts.sourceFile) : '';
+		this.sample = opts.sample !== undefined ? String(opts.sample) : '';
+		this.disposition = opts.disposition === 'report' ? 'report' : 'enforce';
 		this.statusCode =
-			init.statusCode !== undefined ? Math.trunc(Number(init.statusCode)) : 0;
+			opts.statusCode !== undefined ? Math.trunc(Number(opts.statusCode)) : 0;
 		this.lineNumber =
-			init.lineNumber !== undefined ? Math.trunc(Number(init.lineNumber)) : 0;
+			opts.lineNumber !== undefined ? Math.trunc(Number(opts.lineNumber)) : 0;
 		this.columnNumber =
-			init.columnNumber !== undefined
-				? Math.trunc(Number(init.columnNumber))
+			opts.columnNumber !== undefined
+				? Math.trunc(Number(opts.columnNumber))
 				: 0;
 	}
 }
@@ -2408,12 +2409,13 @@ export class VirtualReportingObserver {
 				"Failed to construct 'ReportingObserver': parameter 1 is not of type 'Function'.",
 			);
 		}
+		const opts = options ?? {};
 		this._callback = callback;
 		this._types =
-			Array.isArray(options.types) && options.types.length > 0
-				? new Set(options.types.map((t) => String(t)))
+			Array.isArray(opts.types) && opts.types.length > 0
+				? new Set(opts.types.map((t) => String(t)))
 				: null;
-		this._buffered = Boolean(options.buffered);
+		this._buffered = Boolean(opts.buffered);
 		this._hub = hub;
 	}
 

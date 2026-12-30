@@ -781,6 +781,12 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 		const nullOpts = new GrantedNotification('NullOpts', null);
 		assert.deepEqual(nullOpts.actions, []);
 		nullOpts.close();
+		assert.equal(
+			new mod.VirtualSecurityPolicyViolationEvent('csp', null).disposition,
+			'enforce',
+		);
+		const nullObs = new mod.VirtualReportingObserver(() => {}, null);
+		assert.deepEqual(nullObs.takeRecords(), []);
 	});
 
 	test('VirtualWakeLock & VirtualWakeLockSentinel acquire, release, and reject invalid/disallowed requests', async () => {
