@@ -2904,9 +2904,10 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					// refusal URL the browser's copy refuses, and the browser
 					// refuses and reports it as natively (the document's URL stays
 					// its base URL); a report-only one's refusal is reported
-					const refusals = /^https?:$/.test(url.protocol)
-						? moduleClient.pageRefusals('base-uri', url)
-						: [];
+					const refusals =
+						url.protocol === 'http:' || url.protocol === 'https:'
+							? moduleClient.pageRefusals('base-uri', url)
+							: [];
 					// a report-only refusal's report is a deferred part
 					// (../rareAttributes.ts), made first: without it the base
 					// applies to nothing (a refusal URL would be the browser's
@@ -2920,7 +2921,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							return;
 						}
 					if (
-						/^https?:$/.test(url.protocol) &&
+						(url.protocol === 'http:' || url.protocol === 'https:') &&
 						moduleClient.baseRefused(url, element)
 					) {
 						const refusal = moduleClient.refusalURL(
