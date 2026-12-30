@@ -1688,7 +1688,6 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 const stylePropRegexCache = new Map<string, RegExp>();
 const IMPORTANT_END_RE = /\s*!important\s*$/;
 const IMPORTANT_CASE_END_RE = /!important\s*$/i;
-const ZERO_DIM_RE = /^0(?:\.0+)?(?:px|%|em|rem|vh|vw|pt|pc|in|cm|mm)?$/;
 
 function resolveDualColorScheme(
 	raw: string,
@@ -4864,8 +4863,38 @@ export class ViewportHost {
 		if (display === 'none') return 'hidden';
 
 		const isZeroDim = (val: string): boolean => {
-			if (!val || val.charCodeAt(0) !== 48) return false;
-			return val.length === 1 || val === '0px' || ZERO_DIM_RE.test(val);
+			const len = val.length;
+			if (len === 0 || val.charCodeAt(0) !== 48) return false;
+			let i = 1;
+			if (i === len) return true;
+			if (val.charCodeAt(i) === 46) {
+				i++;
+				if (i === len || val.charCodeAt(i) !== 48) return false;
+				while (i < len && val.charCodeAt(i) === 48) i++;
+				if (i === len) return true;
+			}
+			const rem = len - i;
+			const c0 = val.charCodeAt(i);
+			if (rem === 1) return c0 === 37;
+			if (rem === 2) {
+				const c1 = val.charCodeAt(i + 1);
+				return (
+					(c0 === 112 && (c1 === 120 || c1 === 116 || c1 === 99)) ||
+					(c0 === 101 && c1 === 109) ||
+					(c0 === 118 && (c1 === 104 || c1 === 119)) ||
+					(c0 === 105 && c1 === 110) ||
+					(c0 === 99 && c1 === 109) ||
+					(c0 === 109 && c1 === 109)
+				);
+			}
+			if (rem === 3) {
+				return (
+					c0 === 114 &&
+					val.charCodeAt(i + 1) === 101 &&
+					val.charCodeAt(i + 2) === 109
+				);
+			}
+			return false;
 		};
 		const styleHeight = readStyleProp('height');
 		const attrHeight = (el.getAttribute?.('height') ?? '').trim().toLowerCase();

@@ -256,24 +256,54 @@ export function preserveUrlFragment(
 	return `${base}${fragment}`;
 }
 
+const DIMENSION_ATTR_UNITS = new Set([
+	'px',
+	'%',
+	'em',
+	'rem',
+	'vw',
+	'vh',
+	'vmin',
+	'vmax',
+	'ch',
+	'ex',
+	'cm',
+	'mm',
+	'in',
+	'pt',
+	'pc',
+]);
+
 /**
  * Normalizes an HTML `width` or `height` presentation attribute (e.g. `"304"`,
  * `"304px"`, `"100%"`, `"0"`) into a CSS length string.
  */
 export function normalizeDimensionAttr(raw: string): string | null {
 	const trimmed = String(raw ?? '').trim();
-	if (!trimmed) return null;
-	if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-		return `${trimmed}px`;
+	const len = trimmed.length;
+	if (len === 0) return null;
+	let i = 0;
+	while (i < len) {
+		const c = trimmed.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
 	}
-	if (
-		/^\d+(?:\.\d+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex|cm|mm|in|pt|pc)$/i.test(
-			trimmed,
-		)
-	) {
-		return trimmed;
+	if (i === 0) return null;
+	if (i === len) return `${trimmed}px`;
+	if (trimmed.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = trimmed.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart) return null;
+		if (i === len) return `${trimmed}px`;
 	}
-	return null;
+	return DIMENSION_ATTR_UNITS.has(trimmed.slice(i).toLowerCase())
+		? trimmed
+		: null;
 }
 
 const IFRAME_COPIED_ATTRS = new Set([
