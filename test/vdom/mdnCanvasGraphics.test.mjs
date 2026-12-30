@@ -317,7 +317,9 @@ describe('VirtualCanvasRenderingContext2D rasterization', () => {
 				return 'not-a-color';
 			},
 		};
-		assert.throws(() => grad.addColorStop(0, badColor), SyntaxError);
+		assert.throws(() => grad.addColorStop(0, badColor), {
+			name: 'SyntaxError',
+		});
 		assert.equal(colorCoercions, 1);
 		assert.throws(() => canvas.transferControlToOffscreen(), {
 			name: 'InvalidStateError',
