@@ -612,6 +612,12 @@ export class VideoSender {
 			}
 		} catch (error) {
 			// the track ended
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// already released
+			}
 		}
 	}
 

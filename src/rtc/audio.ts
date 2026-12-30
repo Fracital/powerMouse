@@ -362,6 +362,12 @@ export class AudioSender {
 			}
 		} catch (error) {
 			// the track ended
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// already released
+			}
 		}
 	}
 

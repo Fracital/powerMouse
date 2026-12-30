@@ -340,12 +340,20 @@ async function readStreamToBytes(
 	const reader = body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (value && value.byteLength) {
-			chunks.push(value);
-			total += value.byteLength;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value && value.byteLength) {
+				chunks.push(value);
+				total += value.byteLength;
+			}
+		}
+	} finally {
+		try {
+			reader.releaseLock();
+		} catch {
+			// already released or stream closed
 		}
 	}
 	if (chunks.length === 1) return chunks[0]!;
