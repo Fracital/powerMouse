@@ -1999,23 +1999,24 @@ export class StompController extends EventTarget {
 			profile?: string;
 			/** how long to wait for the requested script to activate (ms); default REGISTER_WAIT_MS */
 			timeoutMs?: number;
-		} = {},
+		} | null = {},
 	): Promise<ServiceWorkerRegistration> {
 		if (!('serviceWorker' in navigator)) throw noServiceWorkers();
+		const opts = options ?? {};
 		const scope = isUrlLike(directory)
 			? new URL(directory, location.href)
 			: defaultDirectory();
-		const profile = checkProfile(options.profile);
-		bootEarly(scope, options.assets, profile);
-		const scriptPath = serviceWorkerScript(scope, options.assets, profile);
+		const profile = checkProfile(opts.profile);
+		bootEarly(scope, opts.assets, profile);
+		const scriptPath = serviceWorkerScript(scope, opts.assets, profile);
 		const targetScript = new URL(scriptPath, location.href).href;
 		const registration = await navigator.serviceWorker.register(scriptPath, {
 			scope: scope.href,
-			updateViaCache: options.updateViaCache ?? 'none',
+			updateViaCache: opts.updateViaCache ?? 'none',
 		});
 		const waitMs =
-			typeof options.timeoutMs === 'number' && options.timeoutMs > 0
-				? options.timeoutMs
+			typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0
+				? opts.timeoutMs
 				: REGISTER_WAIT_MS;
 		// When upgrading to a new stamped SW (sw.<stamp>.js), registration.active
 		// may still be the old worker while the new one is installing/waiting (or

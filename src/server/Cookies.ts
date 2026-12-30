@@ -434,13 +434,11 @@ export function parseCookie(
 	header: string,
 	url: URL,
 	publicSuffix: PublicSuffix,
-	{
-		source = 'http',
-		now = Date.now(),
-		partitionKey,
-		crossSite = false,
-	}: ParseOptions = {},
+	options: ParseOptions | null = {},
 ): JarCookie | null {
+	const opts = options ?? {};
+	const { source = 'http', now = Date.now(), crossSite = false } = opts;
+	let partitionKey = opts.partitionKey;
 	// Chrome's HTTP parser ends a header at a bare CR or LF and reads a NUL
 	// as a space (a transport hands the raw value over); anywhere else in the
 	// line, a control character (in the name, the value or any attribute)

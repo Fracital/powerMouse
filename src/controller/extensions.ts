@@ -3901,10 +3901,11 @@ export class Extensions {
 			tabId?: number | null;
 			parent?: HTMLElement;
 			at?: HTMLElement | { x: number; y: number };
-		} = {},
+		} | null = {},
 	): Promise<PopupHandle | null> {
+		const opts = options ?? {};
 		const tabId =
-			options.tabId === undefined ? this.#backend.activeTab() : options.tabId;
+			opts.tabId === undefined ? this.#backend.activeTab() : opts.tabId;
 		const result = await this.#backend.click(id, tabId);
 		if (result !== 'popup') return null;
 		const element = document.createElement('iframe');
@@ -3912,7 +3913,7 @@ export class Extensions {
 		// right edge 1 px inside the button's and its top 1 px below it
 		element.style.cssText =
 			'position:fixed;z-index:2147483647;box-sizing:content-box;border:1px solid rgba(0,0,0,.2);border-radius:0;box-shadow:0 2px 8px rgba(0,0,0,.2),0 2px 12px rgba(0,0,0,.1);background:#fff;width:25px;height:25px';
-		const at = options.at;
+		const at = opts.at;
 		const place = (width: number) => {
 			if (!(at instanceof HTMLElement)) return;
 			const box = at.getBoundingClientRect();
@@ -3927,7 +3928,7 @@ export class Extensions {
 			element.style.right = '8px';
 			element.style.top = '8px';
 		}
-		(options.parent ?? document.body).append(element);
+		(opts.parent ?? document.body).append(element);
 		const popup = await this.mountPopup(id, element, tabId);
 		(popup as PopupController).owned = true;
 		popup.onResize((size) => {

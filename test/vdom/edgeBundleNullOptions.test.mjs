@@ -69,3 +69,30 @@ test('localNetwork helpers accept null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('parseCookie accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-cookies-null-opts-'));
+	const outFile = join(tempDir, 'Cookies.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/server/Cookies.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const cookie = mod.parseCookie(
+			'a=1; Path=/',
+			new URL('https://example.test/'),
+			() => 'test',
+			null,
+		);
+		assert.equal(cookie.name, 'a');
+		assert.equal(cookie.value, '1');
+		assert.equal(cookie.path, '/');
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
