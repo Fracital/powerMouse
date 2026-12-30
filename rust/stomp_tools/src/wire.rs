@@ -661,28 +661,32 @@ pub fn encode_wire_message(
 	seq: u16,
 	compress: bool,
 ) -> Result<Vec<u8>, String> {
-	let raw_body: Vec<u8> = match (opcode, payload) {
-		(WIRE_OP_MUTATIONS, WireValue::Bytes(b)) => b.clone(),
+	let encoded_body: Vec<u8>;
+	let raw_body: &[u8] = match (opcode, payload) {
+		(WIRE_OP_MUTATIONS, WireValue::Bytes(b)) => b.as_slice(),
 		_ => {
 			let mut w = Writer::new();
 			w.write_value(payload);
-			w.buf
+			encoded_body = w.buf;
+			&encoded_body
 		}
 	};
 	let raw_len = u32::try_from(raw_body.len())
 		.map_err(|_| format!("wire payload too large: {} bytes", raw_body.len()))?;
 
 	let mut flags: u8 = 0;
-	let body: Cow<'_, [u8]> = if compress {
-		let compressed = lz4_compress_block(&raw_body);
+	let compressed_body: Vec<u8>;
+	let body: &[u8] = if compress {
+		let compressed = lz4_compress_block(raw_body);
 		if compressed.len() < raw_body.len() {
 			flags |= WIRE_FLAG_LZ4;
-			Cow::Owned(compressed)
+			compressed_body = compressed;
+			&compressed_body
 		} else {
-			Cow::Borrowed(&raw_body)
+			raw_body
 		}
 	} else {
-		Cow::Borrowed(&raw_body)
+		raw_body
 	};
 
 	let mut frame = Vec::with_capacity(WIRE_HEADER_BYTES + body.len());
@@ -694,7 +698,7 @@ pub fn encode_wire_message(
 	frame.push(0);
 	frame.extend_from_slice(&seq.to_le_bytes());
 	frame.extend_from_slice(&raw_len.to_le_bytes());
-	frame.extend_from_slice(&body);
+	frame.extend_from_slice(body);
 	Ok(frame)
 }
 
