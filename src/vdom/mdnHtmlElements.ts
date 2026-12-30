@@ -4587,8 +4587,10 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 	}
 
 	insertRow(index = -1): VirtualHTMLElement {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
 		const allRows = this.rows;
-		if (index < -1 || index > allRows.length) {
+		if (!Number.isFinite(idx) || idx < -1 || idx > allRows.length) {
 			throw new DOMException(
 				`Row index ${index} out of bounds`,
 				'IndexSizeError',
@@ -4605,20 +4607,26 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 			targetBody.appendChild(tr);
 			return tr;
 		}
-		if (index === -1 || index === allRows.length) {
+		if (idx === -1 || idx === allRows.length) {
 			const last = allRows[allRows.length - 1];
 			last.parentNode!.appendChild(tr);
 			return tr;
 		}
-		const ref = allRows[index];
+		const ref = allRows[idx];
 		ref.parentNode!.insertBefore(tr, ref);
 		return tr;
 	}
 
 	deleteRow(index: number): void {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
 		const allRows = this.rows;
-		const resolved = index === -1 ? allRows.length - 1 : index;
-		if (resolved < 0 || resolved >= allRows.length) {
+		const resolved = idx === -1 ? allRows.length - 1 : idx;
+		if (
+			!Number.isFinite(resolved) ||
+			resolved < 0 ||
+			resolved >= allRows.length
+		) {
 			throw new DOMException(
 				`Row index ${index} out of bounds`,
 				'IndexSizeError',

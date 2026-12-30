@@ -313,4 +313,25 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(video.getAttribute('width'), '0');
 		assert.equal(video.getAttribute('height'), '0');
 	});
+
+	test('VirtualHTMLTableElement.insertRow and deleteRow reject NaN/Infinity and truncate fractions', () => {
+		const doc = new HtmlDocument();
+		const table = createHtmlElementForTag(doc, 'table');
+		const first = table.insertRow(0);
+		assert.equal(table.rows.length, 1);
+
+		assert.throws(() => table.insertRow(NaN), { name: 'IndexSizeError' });
+		assert.throws(() => table.insertRow(Infinity), { name: 'IndexSizeError' });
+		assert.throws(() => table.deleteRow(NaN), { name: 'IndexSizeError' });
+		assert.throws(() => table.deleteRow(Infinity), { name: 'IndexSizeError' });
+
+		const second = table.insertRow(1.9);
+		assert.equal(table.rows.length, 2);
+		assert.equal(table.rows[0], first);
+		assert.equal(table.rows[1], second);
+
+		table.deleteRow(0.9);
+		assert.equal(table.rows.length, 1);
+		assert.equal(table.rows[0], second);
+	});
 });
