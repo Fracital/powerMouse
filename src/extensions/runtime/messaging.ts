@@ -21,8 +21,14 @@ import { natives } from './natives';
 /** a message as it travels: its JSON, as Chrome serializes messages */
 const serialize = (value: unknown): string =>
 	natives.JSON.stringify(value === undefined ? null : value) ?? 'null';
-const deserialize = (json: unknown): unknown =>
-	typeof json === 'string' ? natives.JSON.parse(json) : undefined;
+const deserialize = (json: unknown): unknown => {
+	if (typeof json !== 'string') return undefined;
+	try {
+		return natives.JSON.parse(json);
+	} catch {
+		return undefined;
+	}
+};
 
 /** whom a message is for */
 export type Target =
