@@ -310,7 +310,15 @@ export function sitePattern(site: string): string {
 }
 
 /** a kept site is a match pattern (setSiteHosts'), not an origin (the menu's "On <site>") */
-const isSitePattern = (site: string) => /^[^:]+:\/\/[^/]*\//.test(site);
+const isSitePattern = (site: string) => {
+	const colon = site.indexOf(':');
+	return (
+		colon > 0 &&
+		site.charCodeAt(colon + 1) === 47 &&
+		site.charCodeAt(colon + 2) === 47 &&
+		site.indexOf('/', colon + 3) !== -1
+	);
+};
 
 /** a kept site as a match pattern: an origin's every page */
 const siteAsPattern = (site: string) =>
@@ -440,7 +448,8 @@ function navigationKey(url: string): string {
 		parsed.hash = '';
 		return parsed.href;
 	} catch (error) {
-		return url.split('#')[0];
+		const hash = url.indexOf('#');
+		return hash === -1 ? url : url.slice(0, hash);
 	}
 }
 

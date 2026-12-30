@@ -33,7 +33,11 @@ const EXPOSED_HEADERS: RawHeaders = [
 const ESC_ATTR_RE = /[&"<]/g;
 const escAttrChar = (ch: string) =>
 	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
-const LEADING_SLASHES_RE = /^\/+/;
+const stripLeadingSlashes = (value: string): string => {
+	let i = 0;
+	while (i < value.length && value.charCodeAt(i) === 47) i++;
+	return i === 0 ? value : value.slice(i);
+};
 const THEME_ALLOWED_MIME_RE = /^(?:image\/(?!svg)|application\/json)/;
 const noop = () => {};
 
@@ -125,9 +129,7 @@ export function staticImports(source: string): string[] {
 				valid = false;
 				break;
 			}
-			paths.push(
-				literal[2] ?? `/${literal[4].replace(LEADING_SLASHES_RE, '')}`,
-			);
+			paths.push(literal[2] ?? `/${stripLeadingSlashes(literal[4])}`);
 		}
 		if (!valid) continue;
 		for (let i = 0; i < paths.length; i++) {

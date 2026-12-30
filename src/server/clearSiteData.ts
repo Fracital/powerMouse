@@ -8,7 +8,13 @@ import { forgetAuthorizations } from './httpAuth';
 import { serviceWorkers } from './serviceWorkers';
 import { clearStorageKey, type StorageHosts } from './Storage';
 
-const QUOTED_TYPE_RE = /^\s*"([^"]*)"\s*$/;
+const WS_CHAR_RE = /\s/;
+const isWsAt = (text: string, i: number) => {
+	const c = text.charCodeAt(i);
+	return (
+		c === 32 || (c >= 9 && c <= 13) || (c > 127 && WS_CHAR_RE.test(text[i]))
+	);
+};
 const ignore = () => {};
 
 /**
@@ -18,9 +24,25 @@ const ignore = () => {};
 export function siteDataTypes(header: string | null): Set<string> {
 	const types = new Set<string>();
 	if (!header) return types;
-	for (const part of header.split(',')) {
-		const match = QUOTED_TYPE_RE.exec(part);
-		if (match) types.add(match[1]);
+	const len = header.length;
+	let pos = 0;
+	while (pos <= len) {
+		const comma = header.indexOf(',', pos);
+		const end = comma === -1 ? len : comma;
+		let a = pos;
+		let b = end;
+		while (a < b && isWsAt(header, a)) a++;
+		while (b > a && isWsAt(header, b - 1)) b--;
+		if (
+			b - a >= 2 &&
+			header.charCodeAt(a) === 34 &&
+			header.charCodeAt(b - 1) === 34 &&
+			header.indexOf('"', a + 1) === b - 1
+		) {
+			types.add(header.slice(a + 1, b - 1));
+		}
+		if (comma === -1) break;
+		pos = comma + 1;
 	}
 	return types;
 }

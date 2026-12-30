@@ -168,7 +168,11 @@ function pageKind(loaded: Loaded, path: string): ContextKind {
 	return 'tab';
 }
 
-const LEADING_SLASH_RE = /^\/+/;
+const stripLeadingSlashes = (value: string): string => {
+	let i = 0;
+	while (i < value.length && value.charCodeAt(i) === 47) i++;
+	return i === 0 ? value : value.slice(i);
+};
 const SCRIPT_ESCAPE_RE = /[<\u2028\u2029]/g;
 const SCRIPT_ESCAPES: Record<string, string> = Object.assign(
 	Object.create(null) as Record<string, string>,
@@ -220,7 +224,7 @@ export async function documentShell(
 	if (own) {
 		const loaded = registry.get(own);
 		if (!loaded?.record.enabled) return null;
-		const path = new URL(doc.url).pathname.replace(LEADING_SLASH_RE, '');
+		const path = stripLeadingSlashes(new URL(doc.url).pathname);
 		payload.page = {
 			...registry.shipped(loaded),
 			kind: pageKind(loaded, path),
@@ -486,7 +490,7 @@ async function worldModuleResponse(
 	const loaded = registry.get(id);
 	let path = '';
 	try {
-		path = decodeURIComponent(file).replace(LEADING_SLASH_RE, '');
+		path = stripLeadingSlashes(decodeURIComponent(file));
 	} catch (error) {
 		// a malformed path is no file of the extension's
 	}
