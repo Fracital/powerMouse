@@ -6694,6 +6694,9 @@ export class VirtualSVGTransform {
 		const deg = Number(angle);
 		const ox = Number(cx);
 		const oy = Number(cy);
+		if (!Number.isFinite(deg) || !Number.isFinite(ox) || !Number.isFinite(oy)) {
+			return;
+		}
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_ROTATE;
 		this._angle = deg;
 		if (ox !== 0 || oy !== 0) {
@@ -6708,6 +6711,7 @@ export class VirtualSVGTransform {
 
 	setSkewX(angle: number): void {
 		const deg = Number(angle);
+		if (!Number.isFinite(deg)) return;
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_SKEWX;
 		this._angle = deg;
 		this._matrix = new VirtualDOMMatrix().skewX(deg);
@@ -6715,6 +6719,7 @@ export class VirtualSVGTransform {
 
 	setSkewY(angle: number): void {
 		const deg = Number(angle);
+		if (!Number.isFinite(deg)) return;
 		this._type = VirtualSVGTransform.SVG_TRANSFORM_SKEWY;
 		this._angle = deg;
 		this._matrix = new VirtualDOMMatrix().skewY(deg);
@@ -7975,6 +7980,13 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 		const scale = Math.min(sx, sy);
 		const tx = (viewportW - vw * scale) / 2 - vx * scale;
 		const ty = (viewportH - vh * scale) / 2 - vy * scale;
+		if (
+			!Number.isFinite(scale) ||
+			!Number.isFinite(tx) ||
+			!Number.isFinite(ty)
+		) {
+			return new VirtualDOMMatrix();
+		}
 		return new VirtualDOMMatrix().translate(tx, ty).scale(scale, scale);
 	}
 
