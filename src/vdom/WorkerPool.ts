@@ -221,31 +221,42 @@ const MULTI_PART_PUBLIC_SUFFIXES = new Set([
 	'co.com',
 ]);
 
-const CC_SECOND_LEVEL_LABELS = new Set([
-	'co',
-	'com',
-	'org',
-	'net',
-	'edu',
-	'gov',
-	'ac',
-	'mil',
-	'or',
-	'ne',
-	'go',
-	'ed',
-	'ad',
-	'gr',
-	'lg',
-	'gob',
-	'govt',
-	'sch',
-	'ltd',
-	'plc',
-	'asn',
-	'id',
-	'nom',
-]);
+function isCcSecondLevelLabel(label: string): boolean {
+	switch (label.length) {
+		case 2:
+			return (
+				label === 'co' ||
+				label === 'ac' ||
+				label === 'or' ||
+				label === 'ne' ||
+				label === 'go' ||
+				label === 'ed' ||
+				label === 'ad' ||
+				label === 'gr' ||
+				label === 'lg' ||
+				label === 'id'
+			);
+		case 3:
+			return (
+				label === 'com' ||
+				label === 'org' ||
+				label === 'net' ||
+				label === 'edu' ||
+				label === 'gov' ||
+				label === 'mil' ||
+				label === 'gob' ||
+				label === 'sch' ||
+				label === 'ltd' ||
+				label === 'plc' ||
+				label === 'asn' ||
+				label === 'nom'
+			);
+		case 4:
+			return label === 'govt';
+		default:
+			return false;
+	}
+}
 
 function isIpHostname(host: string): boolean {
 	if (host.includes(':') || host.startsWith('[')) return true;
@@ -322,7 +333,7 @@ export function extractSchemefulSite(url: string): string {
 		const sld = labels[labels.length - 2];
 		if (
 			MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
-			(tld.length === 2 && CC_SECOND_LEVEL_LABELS.has(sld))
+			(tld.length === 2 && isCcSecondLevelLabel(sld))
 		) {
 			return `${scheme}//${labels.slice(-3).join('.')}`;
 		}
@@ -334,7 +345,7 @@ export function extractSchemefulSite(url: string): string {
 	const sld = host.slice(secondDot + 1, lastDot);
 	if (
 		MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
-		(tld.length === 2 && CC_SECOND_LEVEL_LABELS.has(sld))
+		(tld.length === 2 && isCcSecondLevelLabel(sld))
 	) {
 		const thirdDot = host.lastIndexOf('.', secondDot - 1);
 		return `${scheme}//${thirdDot === -1 ? host : host.slice(thirdDot + 1)}`;
