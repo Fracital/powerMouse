@@ -4925,7 +4925,38 @@ export default class DocumentClient extends Client {
 			// (what the next piece's write reads is no variable of this pass:
 			// a piece is a slice of the batch, which keeps all of it while any
 			// piece is kept, so each goes once written)
-			const pieces = batch.split(/(?=<\/script)/i);
+			const splitScriptPieces = (s: string): string[] => {
+				const len = s.length;
+				if (len === 0) return [];
+				if (len < 8) return [s];
+				let out: string[] | null = null;
+				let start = 0;
+				let i = 0;
+				for (;;) {
+					const lt = s.indexOf('<', i);
+					if (lt === -1 || lt + 8 > len) break;
+					if (
+						s.charCodeAt(lt + 1) === 47 &&
+						(s.charCodeAt(lt + 2) | 32) === 115 &&
+						(s.charCodeAt(lt + 3) | 32) === 99 &&
+						(s.charCodeAt(lt + 4) | 32) === 114 &&
+						(s.charCodeAt(lt + 5) | 32) === 105 &&
+						(s.charCodeAt(lt + 6) | 32) === 112 &&
+						(s.charCodeAt(lt + 7) | 32) === 116
+					) {
+						if (out === null) out = [];
+						if (lt > 0) out.push(s.slice(start, lt));
+						start = lt;
+						i = lt + 8;
+					} else {
+						i = lt + 1;
+					}
+				}
+				if (out === null) return [s];
+				out.push(s.slice(start));
+				return out;
+			};
+			const pieces = splitScriptPieces(batch);
 			const loads = uncontrolled || /<(?:object|embed)\b/i.test(batch);
 			const more = markup !== '';
 			const next = (index: number) => {
