@@ -20,6 +20,14 @@ function readStr(v: unknown, fallback = ''): string {
 	return v !== undefined ? String(v) : fallback;
 }
 
+function readNullableStr(v: unknown): string | null {
+	return v !== undefined && v !== null ? String(v) : null;
+}
+
+function readSlice<T>(v: readonly T[] | undefined): T[] {
+	return v ? v.slice() : [];
+}
+
 // ---------------------------------------------------------------------------
 // Modifier state helper (shared by MouseEvent and KeyboardEvent)
 // ---------------------------------------------------------------------------
@@ -508,12 +516,11 @@ export class VirtualInputEvent extends VirtualUIEvent {
 	constructor(type: string, init: VirtualInputEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.data =
-			opts.data !== undefined && opts.data !== null ? String(opts.data) : null;
+		this.data = readNullableStr(opts.data);
 		this.isComposing = Boolean(opts.isComposing);
-		this.inputType = opts.inputType !== undefined ? String(opts.inputType) : '';
+		this.inputType = readStr(opts.inputType);
 		this.dataTransfer = opts.dataTransfer ?? null;
-		this._targetRanges = opts.targetRanges ? opts.targetRanges.slice() : [];
+		this._targetRanges = readSlice(opts.targetRanges);
 	}
 
 	getTargetRanges(): unknown[] {
@@ -581,37 +588,21 @@ export class VirtualPointerEvent extends VirtualMouseEvent {
 	constructor(type: string, init: VirtualPointerEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.pointerId =
-			opts.pointerId !== undefined ? Math.trunc(Number(opts.pointerId)) : 0;
-		this.width = opts.width !== undefined ? Number(opts.width) : 1;
-		this.height = opts.height !== undefined ? Number(opts.height) : 1;
-		this.pressure = opts.pressure !== undefined ? Number(opts.pressure) : 0;
-		this.tangentialPressure =
-			opts.tangentialPressure !== undefined
-				? Number(opts.tangentialPressure)
-				: 0;
-		this.tiltX = opts.tiltX !== undefined ? Math.trunc(Number(opts.tiltX)) : 0;
-		this.tiltY = opts.tiltY !== undefined ? Math.trunc(Number(opts.tiltY)) : 0;
-		this.twist = opts.twist !== undefined ? Math.trunc(Number(opts.twist)) : 0;
-		this.altitudeAngle =
-			opts.altitudeAngle !== undefined
-				? Number(opts.altitudeAngle)
-				: Math.PI / 2;
-		this.azimuthAngle =
-			opts.azimuthAngle !== undefined ? Number(opts.azimuthAngle) : 0;
-		this.pointerType =
-			opts.pointerType !== undefined ? String(opts.pointerType) : '';
+		this.pointerId = readInt(opts.pointerId);
+		this.width = readNum(opts.width, 1);
+		this.height = readNum(opts.height, 1);
+		this.pressure = readNum(opts.pressure);
+		this.tangentialPressure = readNum(opts.tangentialPressure);
+		this.tiltX = readInt(opts.tiltX);
+		this.tiltY = readInt(opts.tiltY);
+		this.twist = readInt(opts.twist);
+		this.altitudeAngle = readNum(opts.altitudeAngle, Math.PI / 2);
+		this.azimuthAngle = readNum(opts.azimuthAngle);
+		this.pointerType = readStr(opts.pointerType);
 		this.isPrimary = Boolean(opts.isPrimary);
-		this.persistentDeviceId =
-			opts.persistentDeviceId !== undefined
-				? Math.trunc(Number(opts.persistentDeviceId))
-				: 0;
-		this._coalescedEvents = opts.coalescedEvents
-			? opts.coalescedEvents.slice()
-			: [];
-		this._predictedEvents = opts.predictedEvents
-			? opts.predictedEvents.slice()
-			: [];
+		this.persistentDeviceId = readInt(opts.persistentDeviceId);
+		this._coalescedEvents = readSlice(opts.coalescedEvents);
+		this._predictedEvents = readSlice(opts.predictedEvents);
 	}
 
 	getCoalescedEvents(): VirtualPointerEvent[] {
@@ -660,11 +651,10 @@ export class VirtualWheelEvent extends VirtualMouseEvent {
 	constructor(type: string, init: VirtualWheelEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.deltaX = opts.deltaX !== undefined ? Number(opts.deltaX) : 0;
-		this.deltaY = opts.deltaY !== undefined ? Number(opts.deltaY) : 0;
-		this.deltaZ = opts.deltaZ !== undefined ? Number(opts.deltaZ) : 0;
-		this.deltaMode =
-			opts.deltaMode !== undefined ? Math.trunc(Number(opts.deltaMode)) : 0;
+		this.deltaX = readNum(opts.deltaX);
+		this.deltaY = readNum(opts.deltaY);
+		this.deltaZ = readNum(opts.deltaZ);
+		this.deltaMode = readInt(opts.deltaMode);
 		this.wheelDeltaX = this.deltaX === 0 ? 0 : Math.trunc(-this.deltaX * 3);
 		this.wheelDeltaY = this.deltaY === 0 ? 0 : Math.trunc(-this.deltaY * 3);
 		this.wheelDelta =
@@ -696,12 +686,11 @@ export class VirtualMessageEvent<T = unknown> extends VirtualEvent {
 	constructor(type: string, init: VirtualMessageEventInit<T> | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this._data = (opts.data !== undefined ? opts.data : null) as T;
-		this._origin = opts.origin !== undefined ? String(opts.origin) : '';
-		this._lastEventId =
-			opts.lastEventId !== undefined ? String(opts.lastEventId) : '';
+		this._data = (opts.data ?? null) as T;
+		this._origin = readStr(opts.origin);
+		this._lastEventId = readStr(opts.lastEventId);
 		this._source = opts.source ?? null;
-		this._ports = Object.freeze(opts.ports ? opts.ports.slice() : []);
+		this._ports = Object.freeze(readSlice(opts.ports));
 		this.userActivation = opts.userActivation ?? null;
 	}
 
@@ -767,11 +756,11 @@ export class VirtualErrorEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualErrorEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.message = opts.message !== undefined ? String(opts.message) : '';
-		this.filename = opts.filename !== undefined ? String(opts.filename) : '';
-		this.lineno = opts.lineno !== undefined ? toWebIdlInt(opts.lineno) : 0;
-		this.colno = opts.colno !== undefined ? toWebIdlInt(opts.colno) : 0;
-		this.error = opts.error !== undefined ? opts.error : null;
+		this.message = readStr(opts.message);
+		this.filename = readStr(opts.filename);
+		this.lineno = readInt(opts.lineno);
+		this.colno = readInt(opts.colno);
+		this.error = opts.error ?? null;
 	}
 }
 
@@ -820,8 +809,8 @@ export class VirtualCloseEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this.wasClean = Boolean(opts.wasClean);
-		this.code = opts.code !== undefined ? toWebIdlInt(opts.code) : 0;
-		this.reason = opts.reason !== undefined ? String(opts.reason) : '';
+		this.code = readInt(opts.code);
+		this.reason = readStr(opts.reason);
 	}
 }
 
@@ -844,8 +833,8 @@ export class VirtualProgressEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this.lengthComputable = Boolean(opts.lengthComputable);
-		this.loaded = opts.loaded !== undefined ? Number(opts.loaded) : 0;
-		this.total = opts.total !== undefined ? Number(opts.total) : 0;
+		this.loaded = readNum(opts.loaded);
+		this.total = readNum(opts.total);
 	}
 }
 
@@ -871,17 +860,10 @@ export class VirtualStorageEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualStorageEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this._key =
-			opts.key !== undefined && opts.key !== null ? String(opts.key) : null;
-		this._oldValue =
-			opts.oldValue !== undefined && opts.oldValue !== null
-				? String(opts.oldValue)
-				: null;
-		this._newValue =
-			opts.newValue !== undefined && opts.newValue !== null
-				? String(opts.newValue)
-				: null;
-		this._url = opts.url !== undefined ? String(opts.url) : '';
+		this._key = readNullableStr(opts.key);
+		this._oldValue = readNullableStr(opts.oldValue);
+		this._newValue = readNullableStr(opts.newValue);
+		this._url = readStr(opts.url);
 		this._storageArea = opts.storageArea ?? null;
 	}
 
@@ -941,8 +923,8 @@ export class VirtualHashChangeEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualHashChangeEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.oldURL = opts.oldURL !== undefined ? String(opts.oldURL) : '';
-		this.newURL = opts.newURL !== undefined ? String(opts.newURL) : '';
+		this.oldURL = readStr(opts.oldURL);
+		this.newURL = readStr(opts.newURL);
 	}
 }
 
@@ -962,7 +944,7 @@ export class VirtualPopStateEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualPopStateEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.state = opts.state !== undefined ? opts.state : null;
+		this.state = opts.state ?? null;
 		this.hasUAVisualTransition = Boolean(opts.hasUAVisualTransition);
 	}
 }
