@@ -550,25 +550,28 @@ export function positionCall({
 				global.setTimeout(() => failure(denial(message)), 0);
 		};
 		if (!allowed('geolocation')) return fail(POLICY);
-		void request(['geolocation']).then((answer) => {
-			if (!answer.call) return fail(DENIED);
-			let settled = false;
-			const settle = (granted: boolean | null) => {
-				if (settled) return;
-				settled = true;
-				void answer.settle(granted);
-			};
-			start(
-				(position: GeolocationPosition) => {
-					settle(true);
-					if (typeof success === 'function') success(position);
-				},
-				(error: GeolocationPositionError) => {
-					settle(error?.code === 1 ? false : null);
-					if (typeof failure === 'function') failure(error);
-				},
-			);
-		});
+		void request(['geolocation']).then(
+			(answer) => {
+				if (!answer.call) return fail(DENIED);
+				let settled = false;
+				const settle = (granted: boolean | null) => {
+					if (settled) return;
+					settled = true;
+					void answer.settle(granted);
+				};
+				start(
+					(position: GeolocationPosition) => {
+						settle(true);
+						if (typeof success === 'function') success(position);
+					},
+					(error: GeolocationPositionError) => {
+						settle(error?.code === 1 ? false : null);
+						if (typeof failure === 'function') failure(error);
+					},
+				);
+			},
+			() => fail(DENIED),
+		);
 		void that;
 	};
 }
