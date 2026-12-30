@@ -120,6 +120,18 @@ function containerPolicy(element: CustomElement): string {
 	return allow ? `${allow}; fullscreen *` : 'fullscreen *';
 }
 
+function isEventHandlerName(name: string): boolean {
+	const len = name.length;
+	if (len < 3 || name.charCodeAt(0) !== 111 || name.charCodeAt(1) !== 110) {
+		return false;
+	}
+	for (let i = 2; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (c < 97 || c > 122) return false;
+	}
+	return true;
+}
+
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
@@ -592,7 +604,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const eachOwner = (owners: object[]) => {
 				for (const owner of owners)
 					for (const name of Object.getOwnPropertyNames(owner))
-						if (/^on[a-z]+$/.test(name)) built.add(name);
+						if (isEventHandlerName(name)) built.add(name);
 			};
 			eachOwner([
 				g,
@@ -642,7 +654,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		};
 		class HandlerNames extends Set<string> {
 			override has(name: string) {
-				return /^on[a-z]+$/.test(name);
+				return isEventHandlerName(name);
 			}
 		}
 		// the getters of the handler properties the page's attributes use,
@@ -1006,7 +1018,17 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		const animatedHook = (element: CustomElement) => {
 			element.restoreAttributesOG(...ANIMATED);
 			const name = element.getAttribute('attributeName');
-			if (name === null || !/^(?:[^:]+:)?href$/.test(name)) return;
+			if (name === null) return;
+			if (name !== 'href') {
+				const len = name.length;
+				if (
+					len <= 5 ||
+					!name.endsWith(':href') ||
+					name.indexOf(':') !== len - 5
+				) {
+					return;
+				}
+			}
 			let animate: DeferredParts['animatedHref'];
 			try {
 				animate = deferred('animatedHref');
