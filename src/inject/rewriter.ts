@@ -533,12 +533,14 @@ export function ownRewriter(): RewriterLib {
 let handed: Record<string, unknown> | null = null;
 
 function adoptHanded(lib: RewriterLib, modules: Record<string, unknown>) {
-	for (const name in modules)
+	for (const name in modules) {
+		if (!Object.prototype.hasOwnProperty.call(modules, name)) continue;
 		try {
 			lib.adopt(name, modules[name]);
 		} catch (error) {
 			// not a module this copy can hold: the rewriter library answers
 		}
+	}
 }
 
 /**
@@ -633,14 +635,26 @@ function contextOf(url: StompURL, config: Config | null): string {
 /** replay what the call logged (whether it did), throw what it threw */
 function settle(lib: RewriterLib, failed: boolean): boolean {
 	const logged = lib.messages();
-	if (logged)
-		for (const [level, message] of JSON.parse(logged) as [string, string][])
-			(level === 'error'
-				? nativeConsole.error
-				: level === 'warn'
-					? nativeConsole.warn
-					: nativeConsole.log
-			).call(nativeConsole, message);
+	if (logged) {
+		let entries: unknown;
+		try {
+			entries = JSON.parse(logged);
+		} catch {
+			entries = null;
+		}
+		if (Array.isArray(entries)) {
+			for (const entry of entries) {
+				if (!Array.isArray(entry)) continue;
+				const [level, message] = entry;
+				(level === 'error'
+					? nativeConsole.error
+					: level === 'warn'
+						? nativeConsole.warn
+						: nativeConsole.log
+				).call(nativeConsole, message);
+			}
+		}
+	}
 	if (failed) throw new Error(text(lib.error()) || 'Stomp: rewrite failed');
 	return !!logged;
 }
