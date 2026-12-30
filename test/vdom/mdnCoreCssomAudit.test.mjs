@@ -334,4 +334,23 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(table.rows.length, 1);
 		assert.equal(table.rows[0], second);
 	});
+
+	test('VirtualHTMLSelectElement.selectedIndex and item handle non-finite and fractional indices', () => {
+		const doc = new HtmlDocument();
+		const select = createHtmlElementForTag(doc, 'select');
+		const o0 = createHtmlElementForTag(doc, 'option');
+		const o1 = createHtmlElementForTag(doc, 'option');
+		select.appendChild(o0);
+		select.appendChild(o1);
+
+		select.selectedIndex = NaN;
+		assert.equal(select.selectedIndex, -1);
+		select.selectedIndex = 1.9;
+		assert.equal(select.selectedIndex, 1);
+
+		assert.equal(select.item(1.9), o1);
+		assert.equal(select.item(NaN), null);
+		assert.equal(select.item(Infinity), null);
+		assert.equal(select.item(-1), null);
+	});
 });

@@ -3615,7 +3615,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	set selectedIndex(index: number) {
-		const idx = Math.trunc(Number(index));
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : -1;
 		const opts = this.options;
 		for (let i = 0; i < opts.length; i++) {
 			opts[i]._setSelectedInternal(i === idx);
@@ -3645,8 +3646,10 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	item(index: number): VirtualHTMLOptionElement | null {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : -1;
 		const opts = this.options;
-		return index >= 0 && index < opts.length ? opts[index] : null;
+		return idx >= 0 && idx < opts.length ? opts[idx] : null;
 	}
 
 	namedItem(name: string): VirtualHTMLOptionElement | null {
