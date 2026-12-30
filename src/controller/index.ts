@@ -6157,7 +6157,7 @@ export class StompController extends EventTarget {
 						}
 					} else if (aKey === 'path' && aVal.startsWith('/')) {
 						path = aVal;
-					} else if (aKey === 'max-age') {
+					} else if (aKey === 'max-age' && aVal) {
 						const secs = Number(aVal);
 						if (Number.isFinite(secs)) {
 							if (secs <= 0) expired = true;
@@ -6174,8 +6174,8 @@ export class StompController extends EventTarget {
 						if (Number.isFinite(ms)) {
 							if (ms <= now) expired = true;
 							else {
-								expiresMs = ms;
-								expires = new Date(ms).toISOString();
+								expiresMs = Math.min(ms, 8.64e15);
+								expires = new Date(expiresMs).toISOString();
 							}
 						}
 					} else if (aKey === 'secure') {
