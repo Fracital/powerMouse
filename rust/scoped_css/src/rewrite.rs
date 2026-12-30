@@ -347,6 +347,7 @@ pub fn write_value_with_urls(
             let mut j = img_set_start;
             let mut depth: u32 = 1;
             let mut inner_quote: u8 = 0;
+            let mut saw_close = false;
             while j < len && depth > 0 {
                 let ic = bytes[j];
                 if inner_quote != 0 {
@@ -362,6 +363,7 @@ pub fn write_value_with_urls(
                 } else if ic == b'(' {
                     depth += 1;
                 } else if ic == b')' {
+                    saw_close = true;
                     depth -= 1;
                     if depth == 0 {
                         break;
@@ -383,6 +385,9 @@ pub fn write_value_with_urls(
                 last_copy = j + 1;
                 i = j + 1;
                 continue;
+            }
+            if !saw_close {
+                break;
             }
         }
         if (c | 32) == b'u'
@@ -778,6 +783,7 @@ pub fn remap_shadow_root_selector<'a>(
                 let mut j = i + 14;
                 let mut depth: u32 = 1;
                 let mut inner_quote: u8 = 0;
+                let mut saw_close = false;
                 while j < len && depth > 0 {
                     let ic = bytes[j];
                     if inner_quote != 0 {
@@ -793,6 +799,7 @@ pub fn remap_shadow_root_selector<'a>(
                     } else if ic == b'(' {
                         depth += 1;
                     } else if ic == b')' {
+                        saw_close = true;
                         depth -= 1;
                     }
                     j += 1;
@@ -811,6 +818,9 @@ pub fn remap_shadow_root_selector<'a>(
                     last_copy = j;
                     i = j;
                     continue;
+                }
+                if !saw_close {
+                    break;
                 }
             }
 
@@ -906,6 +916,7 @@ pub fn remap_scope_prelude<'a>(
             let mut j = i + 1;
             let mut depth: u32 = 1;
             let mut iq: u8 = 0;
+            let mut saw_close = false;
             while j < len && depth > 0 {
                 let ic = bytes[j];
                 if iq != 0 {
@@ -921,6 +932,7 @@ pub fn remap_scope_prelude<'a>(
                 } else if ic == b'(' {
                     depth += 1;
                 } else if ic == b')' {
+                    saw_close = true;
                     depth -= 1;
                 }
                 j += 1;
@@ -939,6 +951,9 @@ pub fn remap_scope_prelude<'a>(
                 }
                 i = j;
                 continue;
+            }
+            if !saw_close {
+                break;
             }
         }
         i += 1;
@@ -997,6 +1012,7 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
             let mut j = body_start;
             let mut depth: u32 = 1;
             let mut iq: u8 = 0;
+            let mut saw_close = false;
             while j < len && depth > 0 {
                 let ic = bytes[j];
                 if iq != 0 {
@@ -1012,6 +1028,7 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
                 } else if ic == b'(' {
                     depth += 1;
                 } else if ic == b')' {
+                    saw_close = true;
                     depth -= 1;
                 }
                 j += 1;
@@ -1030,6 +1047,9 @@ pub fn namespace_custom_properties_in_container_prelude<'a>(
                 }
                 i = j;
                 continue;
+            }
+            if !saw_close {
+                break;
             }
         }
         i += 1;
