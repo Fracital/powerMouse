@@ -52,6 +52,11 @@ function buildModifierSet(init: VirtualEventModifierInit): Set<string> {
 // VirtualUIEvent
 // ---------------------------------------------------------------------------
 
+function toWebIdlInt(value: unknown): number {
+	const n = Number(value);
+	return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
 export interface VirtualUIEventInit extends VirtualEventInit {
 	view?: unknown | null;
 	detail?: number;
@@ -67,9 +72,8 @@ export class VirtualUIEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this._view = opts.view ?? null;
-		this._detail =
-			opts.detail !== undefined ? Math.trunc(Number(opts.detail)) : 0;
-		this._which = opts.which !== undefined ? Math.trunc(Number(opts.which)) : 0;
+		this._detail = opts.detail !== undefined ? toWebIdlInt(opts.detail) : 0;
+		this._which = opts.which !== undefined ? toWebIdlInt(opts.which) : 0;
 	}
 
 	get view(): unknown | null {
@@ -94,7 +98,7 @@ export class VirtualUIEvent extends VirtualEvent {
 		if (this._eventPhase !== 0) return;
 		this.initEvent(type, bubbles, cancelable);
 		this._view = view ?? null;
-		this._detail = Math.trunc(Number(detail));
+		this._detail = toWebIdlInt(detail);
 	}
 }
 
@@ -165,10 +169,8 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
-		this._button =
-			opts.button !== undefined ? Math.trunc(Number(opts.button)) : 0;
-		this._buttons =
-			opts.buttons !== undefined ? Math.trunc(Number(opts.buttons)) : 0;
+		this._button = opts.button !== undefined ? toWebIdlInt(opts.button) : 0;
+		this._buttons = opts.buttons !== undefined ? toWebIdlInt(opts.buttons) : 0;
 		this._relatedTarget = opts.relatedTarget ?? null;
 		this._modifiers = buildModifierSet(opts);
 	}
@@ -309,7 +311,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._altKey = Boolean(altKey);
 		this._shiftKey = Boolean(shiftKey);
 		this._metaKey = Boolean(metaKey);
-		this._button = Math.trunc(Number(button));
+		this._button = toWebIdlInt(button);
 		this._relatedTarget = relatedTarget ?? null;
 		this._modifiers = buildModifierSet({
 			ctrlKey: this._ctrlKey,
@@ -366,7 +368,7 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		this._key = opts.key !== undefined ? String(opts.key) : '';
 		this._code = opts.code !== undefined ? String(opts.code) : '';
 		this._location =
-			opts.location !== undefined ? Math.trunc(Number(opts.location)) : 0;
+			opts.location !== undefined ? toWebIdlInt(opts.location) : 0;
 		this._ctrlKey = Boolean(opts.ctrlKey);
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
@@ -374,9 +376,8 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		this._repeat = Boolean(opts.repeat);
 		this._isComposing = Boolean(opts.isComposing);
 		this._charCode =
-			opts.charCode !== undefined ? Math.trunc(Number(opts.charCode)) : 0;
-		this._keyCode =
-			opts.keyCode !== undefined ? Math.trunc(Number(opts.keyCode)) : 0;
+			opts.charCode !== undefined ? toWebIdlInt(opts.charCode) : 0;
+		this._keyCode = opts.keyCode !== undefined ? toWebIdlInt(opts.keyCode) : 0;
 		this._keyIdentifier =
 			opts.keyIdentifier !== undefined ? String(opts.keyIdentifier) : '';
 		this._modifiers = buildModifierSet(opts);
@@ -448,7 +449,7 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 	): void {
 		this.initUIEvent(type, bubbles, cancelable, view, 0);
 		this._key = String(key);
-		this._location = Math.trunc(Number(location));
+		this._location = toWebIdlInt(location);
 		this._ctrlKey = Boolean(ctrlKey);
 		this._altKey = Boolean(altKey);
 		this._shiftKey = Boolean(shiftKey);
@@ -745,9 +746,8 @@ export class VirtualErrorEvent extends VirtualEvent {
 		super(type, opts);
 		this.message = opts.message !== undefined ? String(opts.message) : '';
 		this.filename = opts.filename !== undefined ? String(opts.filename) : '';
-		this.lineno =
-			opts.lineno !== undefined ? Math.trunc(Number(opts.lineno)) : 0;
-		this.colno = opts.colno !== undefined ? Math.trunc(Number(opts.colno)) : 0;
+		this.lineno = opts.lineno !== undefined ? toWebIdlInt(opts.lineno) : 0;
+		this.colno = opts.colno !== undefined ? toWebIdlInt(opts.colno) : 0;
 		this.error = opts.error !== undefined ? opts.error : null;
 	}
 }
@@ -796,7 +796,7 @@ export class VirtualCloseEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this.wasClean = Boolean(opts.wasClean);
-		this.code = opts.code !== undefined ? Math.trunc(Number(opts.code)) : 0;
+		this.code = opts.code !== undefined ? toWebIdlInt(opts.code) : 0;
 		this.reason = opts.reason !== undefined ? String(opts.reason) : '';
 	}
 }

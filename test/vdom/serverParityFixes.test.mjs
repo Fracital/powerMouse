@@ -28,6 +28,7 @@ export { VirtualMediaSource, VirtualSourceBuffer } from ${JSON.stringify(join(cw
 export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCanvasGraphics.ts'))};
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
+export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -926,6 +927,54 @@ test('VirtualCSSStyleDeclaration and VirtualIntersectionObserver coerce WebIDL a
 		});
 		assert.equal(tCalls, 1);
 		assert.deepEqual(obs.thresholds, [0.25, 0.5]);
+	} finally {
+		cleanup();
+	}
+});
+
+test('mdnEvents initUIEvent/initMouseEvent update type/bubbles/cancelable and normalize NaN ints', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const mouse = new mod.VirtualMouseEvent('mousedown');
+		mouse.initMouseEvent(
+			'click',
+			true,
+			true,
+			null,
+			Number.NaN,
+			0,
+			0,
+			0,
+			0,
+			false,
+			false,
+			false,
+			false,
+			Number.NaN,
+			null,
+		);
+		assert.equal(mouse.type, 'click');
+		assert.equal(mouse.bubbles, true);
+		assert.equal(mouse.cancelable, true);
+		assert.equal(mouse.detail, 0);
+		assert.equal(mouse.button, 0);
+
+		const kb = new mod.VirtualKeyboardEvent('keyup', {
+			keyCode: Number.NaN,
+			location: Number.POSITIVE_INFINITY,
+		});
+		assert.equal(kb.keyCode, 0);
+		assert.equal(kb.location, 0);
+
+		const err = new mod.VirtualErrorEvent('error', {
+			lineno: Number.NaN,
+			colno: Number.NEGATIVE_INFINITY,
+		});
+		assert.equal(err.lineno, 0);
+		assert.equal(err.colno, 0);
+
+		const close = new mod.VirtualCloseEvent('close', { code: Number.NaN });
+		assert.equal(close.code, 0);
 	} finally {
 		cleanup();
 	}
