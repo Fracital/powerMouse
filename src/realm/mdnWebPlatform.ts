@@ -928,21 +928,44 @@ export function virtualStructuredClone<T>(
 // 4. VirtualURLSearchParams and VirtualURL
 // ---------------------------------------------------------------------------
 
+function hexDigitVal(c: number): number {
+	if (c >= 48 && c <= 57) return c - 48;
+	if (c >= 65 && c <= 70) return c - 55;
+	if (c >= 97 && c <= 102) return c - 87;
+	return -1;
+}
+
 function decodeFormUrlEncodedComponent(raw: string): string {
-	const plusAsSpace = raw.replace(/\+/g, ' ');
+	const len = raw.length;
 	const bytes: number[] = [];
-	for (let i = 0; i < plusAsSpace.length; i++) {
-		if (plusAsSpace[i] === '%' && i + 2 < plusAsSpace.length) {
-			const hex = plusAsSpace.slice(i + 1, i + 3);
-			if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-				bytes.push(parseInt(hex, 16));
+	for (let i = 0; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 43) {
+			bytes.push(32);
+		} else if (c === 37 && i + 2 < len) {
+			const d0 = hexDigitVal(raw.charCodeAt(i + 1));
+			const d1 = hexDigitVal(raw.charCodeAt(i + 2));
+			if (d0 >= 0 && d1 >= 0) {
+				bytes.push((d0 << 4) | d1);
 				i += 2;
-				continue;
+			} else {
+				bytes.push(37);
 			}
-		}
-		const encoded = encodeUtf8(plusAsSpace[i]);
-		for (let j = 0; j < encoded.length; j++) {
-			bytes.push(encoded[j]);
+		} else if (c < 0x80) {
+			bytes.push(c);
+		} else {
+			let ch = raw[i];
+			if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+				const lo = raw.charCodeAt(i + 1);
+				if (lo >= 0xdc00 && lo <= 0xdfff) {
+					ch = raw.slice(i, i + 2);
+					i++;
+				}
+			}
+			const encoded = encodeUtf8(ch);
+			for (let j = 0; j < encoded.length; j++) {
+				bytes.push(encoded[j]);
+			}
 		}
 	}
 	return new VirtualTextDecoder('utf-8').decode(new Uint8Array(bytes));
