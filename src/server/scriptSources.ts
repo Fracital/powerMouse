@@ -19,7 +19,14 @@ const IS_FIREFOX =
 const MAX_MEMORY_BYTES = (IS_FIREFOX ? 16 : 64) * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 200;
 const PRUNE_EVERY = 32;
-const KEY_PATTERN = /^[0-9a-z]{9}$/;
+const isSourceKey = (key: string): boolean => {
+	if (key.length !== 9) return false;
+	for (let i = 0; i < 9; i++) {
+		const c = key.charCodeAt(i);
+		if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 122))) return false;
+	}
+	return true;
+};
 const SOURCE_RESPONSE_INIT: ResponseInit = {
 	headers: {
 		'content-type': 'text/plain; charset=utf-8',
@@ -88,7 +95,7 @@ function sourceResponse(blob: Blob): Response {
  * (synchronous in-memory LRU plus async Cache API persistence for SW restarts).
  */
 export function storeScriptSource(key: string, source: Blob): void {
-	if (!KEY_PATTERN.test(key)) return;
+	if (!isSourceKey(key)) return;
 	const existing = memory.get(key);
 	if (existing) {
 		memory.delete(key);
@@ -138,7 +145,7 @@ export async function matchScriptSourceSlice(
 	start?: number,
 	end?: number,
 ): Promise<string | null> {
-	if (!KEY_PATTERN.test(key)) return null;
+	if (!isSourceKey(key)) return null;
 	let text: string | undefined;
 	const entry = memory.get(key);
 	if (entry) {
@@ -184,7 +191,7 @@ export async function matchScriptSourceSlice(
 
 /** Answer a synchronous source lookup from memory or Cache API. */
 export async function matchScriptSource(key: string): Promise<Response> {
-	if (!KEY_PATTERN.test(key)) return new Response(null, NOT_FOUND_INIT);
+	if (!isSourceKey(key)) return new Response(null, NOT_FOUND_INIT);
 	const entry = memory.get(key);
 	if (entry) {
 		// Refresh LRU order.

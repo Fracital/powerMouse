@@ -50,10 +50,20 @@ const PERMANENT = new Set([300, 301, 308, 410]);
 /** statuses a freshness lifetime is made up for from Last-Modified */
 const HEURISTIC = new Set([200, 203]);
 
-const DIGITS_RE = /^\d+$/;
+const isAsciiDigits = (value: string): boolean => {
+	const len = value.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
 const PRAGMA_NO_CACHE_RE = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
 const COOKIE_WORD_RE = /\bcookie\b/i;
 const VARY_STAR_RE = /(?:^|,)\s*\*\s*(?:,|$)/;
+const hasVaryStar = (vary: string): boolean =>
+	vary.includes('*') && VARY_STAR_RE.test(vary);
 const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
 const ASKED_RANGE_RE = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i;
 const BACKGROUND_TASK = { priority: 'background' as const };
@@ -181,7 +191,7 @@ export function freshnessLifetime(
 ): number | null {
 	const control = parseCacheControl(headers.get('cache-control'));
 	const value = control.get('max-age');
-	if (value !== undefined && DIGITS_RE.test(value)) return Number(value);
+	if (value !== undefined && isAsciiDigits(value)) return Number(value);
 	const parsedDate = Date.parse(headers.get('date') || '');
 	const date = Number.isNaN(parsedDate) ? at : parsedDate;
 	const expires = headers.get('expires');
@@ -272,7 +282,7 @@ export function isCacheable({
 	if (!Number.isFinite(length) || length < 0 || length > ENTRY_LIMIT)
 		return false;
 	if (hasValidator(status, responseHeaders)) return true;
-	return !VARY_STAR_RE.test(responseHeaders.get('vary') || '');
+	return !hasVaryStar(responseHeaders.get('vary') || '');
 }
 
 /** a run of a resource's bytes, `from` to `to` inclusive, of `size` in all */
@@ -560,7 +570,7 @@ async function wholeBody(
 /** a directive's seconds, or null when absent or not a number */
 function seconds(control: Map<string, string>, name: string): number | null {
 	const value = control.get(name);
-	return value !== undefined && DIGITS_RE.test(value) ? Number(value) : null;
+	return value !== undefined && isAsciiDigits(value) ? Number(value) : null;
 }
 
 /** an entry of the store as its listing has it: when it was written, and its bytes */
@@ -656,7 +666,7 @@ function shortBody(headers: Headers): boolean {
 	const length = headers.get('content-length');
 	return (
 		length !== null &&
-		DIGITS_RE.test(length) &&
+		isAsciiDigits(length) &&
 		Number(length) <= FINISHED_LENGTH
 	);
 }
@@ -706,7 +716,7 @@ export class HttpCache {
 	/** a `Vary: *` goes into the store under another name (VARY_ALL) */
 	private static hideVaryAll(headers: Headers) {
 		const vary = headers.get('vary');
-		if (vary === null || !VARY_STAR_RE.test(vary)) return;
+		if (vary === null || !hasVaryStar(vary)) return;
 		headers.set(VARY_ALL, vary);
 		headers.delete('vary');
 	}
