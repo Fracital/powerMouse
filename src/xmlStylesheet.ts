@@ -27,14 +27,24 @@ const ENTITIES = {
 const ENTITY_RE = /&(#x[\da-f]+|#\d+|\w+);/gi;
 const ATTR_RE = /([^\s=<>"'/]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 const SPACE_RE = /\s/;
-const ESCAPE_RE = /[&<"']/g;
-const ESCAPES: Record<string, string> = {
-	'&': '&amp;',
-	'<': '&lt;',
-	'"': '&quot;',
-	"'": '&apos;',
-};
-const escapeChar = (c: string) => ESCAPES[c];
+function escapeAttr(value: string): string {
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		let rep: string | null = null;
+		if (c === 38) rep = '&amp;';
+		else if (c === 60) rep = '&lt;';
+		else if (c === 34) rep = '&quot;';
+		else if (c === 39) rep = '&apos;';
+		if (rep !== null) {
+			out += value.slice(last, i) + rep;
+			last = i + 1;
+		}
+	}
+	return last === 0 ? value : out + value.slice(last);
+}
 
 function decodeEntity(whole: string, name: string): string {
 	if (name[0] !== '#') return ENTITIES[name] ?? whole;
@@ -115,6 +125,6 @@ export function mapStylesheetHref(
 	if (!href) return null;
 	const mapped = map(href.value);
 	if (mapped === null) return null;
-	const escaped = mapped.replace(ESCAPE_RE, escapeChar);
+	const escaped = escapeAttr(mapped);
 	return data.slice(0, href.start) + escaped + data.slice(href.end);
 }
