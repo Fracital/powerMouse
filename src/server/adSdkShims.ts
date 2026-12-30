@@ -173,8 +173,9 @@ p.getConfig=function(){return{};};
 p.onEvent=function(){};
 p.offEvent=function(){};
 p.requestBids=function(cfg){
-if(cfg&&typeof cfg.bidsBackHandler==="function"){
-setTimeout(function(){try{cfg.bidsBackHandler({});}catch(e){}},0);
+var cb=cfg&&cfg.bidsBackHandler;
+if(typeof cb==="function"){
+setTimeout(function(){try{cb({});}catch(e){}},0);
 }
 };
 p.setTargetingForGPTAsync=function(){};

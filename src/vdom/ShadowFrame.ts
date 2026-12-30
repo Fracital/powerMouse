@@ -3693,6 +3693,7 @@ export class ShadowFrame {
 			this.remoteWorkerDirty = true;
 			this.lastAdblockEnabled = adblockEnabled;
 			this.lastAdblockScript = adblockScript;
+			const initHeaders = init?.headers;
 			this.sendToWorker(WIRE_OP.CUSTOM, {
 				kind: 'REMOTE_NAVIGATE',
 				type: 'REMOTE_NAVIGATE',
@@ -3700,9 +3701,9 @@ export class ShadowFrame {
 				url: trimmed,
 				method: init?.method,
 				body: init?.body,
-				headers: init?.headers,
+				headers: initHeaders,
 				contentType:
-					init?.headers?.['content-type'] ?? init?.headers?.['Content-Type'],
+					initHeaders?.['content-type'] ?? initHeaders?.['Content-Type'],
 				adblockEnabled,
 				...(adblockScript ? { adblockScript } : {}),
 			});
@@ -6018,15 +6019,16 @@ export class ShadowFrame {
 				}
 				const method = (init?.method ?? 'GET').toUpperCase();
 				let body: BodyInit | undefined;
-				if (init?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
-					if (typeof init.body === 'string') {
-						body = init.body;
-					} else if (init.body instanceof Uint8Array) {
-						if (init.body.buffer instanceof ArrayBuffer) {
-							body = init.body as Uint8Array<ArrayBuffer>;
+				const rawBody = init?.body;
+				if (rawBody !== undefined && method !== 'GET' && method !== 'HEAD') {
+					if (typeof rawBody === 'string') {
+						body = rawBody;
+					} else if (rawBody instanceof Uint8Array) {
+						if (rawBody.buffer instanceof ArrayBuffer) {
+							body = rawBody as Uint8Array<ArrayBuffer>;
 						} else {
-							const copy = new Uint8Array(init.body.byteLength);
-							copy.set(init.body);
+							const copy = new Uint8Array(rawBody.byteLength);
+							copy.set(rawBody);
 							body = copy;
 						}
 					}
