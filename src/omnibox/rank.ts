@@ -63,25 +63,62 @@ const DEFAULT_CAP = 3;
 const MAX_ROWS = 10;
 const MAX_PICKS = 8;
 
+const PAST_ASCII_RE = /[\u0080-\uffff]/;
+const DIAC_RE = /[\u0300-\u036f]/g;
+const WS_RUN_RE = /\s+/g;
+
 /** Lowercase, unaccented, single-spaced, without a web address's scheme, "www." and trailing slash. */
-export const fold = (s: string) =>
-	s
-		.normalize('NFKD')
-		.replace(/[\u0300-\u036f]/g, '')
-		.toLowerCase()
-		.replace(/^https?:\/\/(www\.)?/, '')
-		.replace(/\/+$/, '')
-		.replace(/\s+/g, ' ')
-		.trim();
+export const fold = (s: string): string => {
+	let out = PAST_ASCII_RE.test(s)
+		? s.normalize('NFKD').replace(DIAC_RE, '')
+		: s;
+	out = out.toLowerCase();
+	if (out.startsWith('http://')) {
+		out = out.slice(7);
+		if (out.startsWith('www.')) out = out.slice(4);
+	} else if (out.startsWith('https://')) {
+		out = out.slice(8);
+		if (out.startsWith('www.')) out = out.slice(4);
+	}
+	let end = out.length;
+	while (end > 0 && out.charCodeAt(end - 1) === 47) end--;
+	if (end !== out.length) out = out.slice(0, end);
+	if (
+		out.includes('  ') ||
+		out.includes('\t') ||
+		out.includes('\n') ||
+		out.includes('\r')
+	) {
+		out = out.replace(WS_RUN_RE, ' ');
+	}
+	return out.trim();
+};
 
-const WORD_BREAK = /[\s./:_\-?=&#]+/;
-
-const tierOf = (word: string, text: string) => {
+const tierOf = (word: string, text: string): number => {
 	if (text === word) return 1;
 	if (text.startsWith(word)) return 0.85;
-	if (text.split(WORD_BREAK).some((t) => t.startsWith(word))) return 0.7;
-	if (text.includes(word)) return 0.5;
-	return 0;
+	let pos = text.indexOf(word);
+	if (pos === -1) return 0;
+	while (pos !== -1) {
+		if (pos === 0) return 0.7;
+		const prev = text.charCodeAt(pos - 1);
+		if (
+			prev <= 32 ||
+			prev === 46 ||
+			prev === 47 ||
+			prev === 58 ||
+			prev === 95 ||
+			prev === 45 ||
+			prev === 63 ||
+			prev === 61 ||
+			prev === 38 ||
+			prev === 35
+		) {
+			return 0.7;
+		}
+		pos = text.indexOf(word, pos + 1);
+	}
+	return 0.5;
 };
 
 /** How well `text` matches the typed `q`: exact 1, prefix 0.85, word prefix 0.7, substring 0.5, else 0. Every word of a multi-word query must hit. */

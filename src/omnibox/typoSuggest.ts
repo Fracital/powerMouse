@@ -190,14 +190,17 @@ export function damerauLevenshtein(a: string, b: string): number {
 function extractHostFromCandidate(entry: string): string | null {
 	const trimmed = entry.trim().toLowerCase();
 	if (!trimmed) return null;
-	if (/^https?:\/\//.test(trimmed)) {
+	if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
 		try {
-			return new URL(trimmed).hostname.replace(/^www\./, '');
+			const h = new URL(trimmed).hostname;
+			return h.startsWith('www.') ? h.slice(4) : h;
 		} catch {
 			return null;
 		}
 	}
-	const host = trimmed.split(/[/?#]/, 1)[0].replace(/^www\./, '');
+	const splitAt = trimmed.search(/[/?#]/);
+	const rawHost = splitAt === -1 ? trimmed : trimmed.slice(0, splitAt);
+	const host = rawHost.startsWith('www.') ? rawHost.slice(4) : rawHost;
 	return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : null;
 }
 
@@ -353,7 +356,7 @@ export function suggestUrlTypo(
 			.includes('.') && rawHost.includes('.');
 
 	const { host: cleaned, fixedPunctuation, fixedTld } = cleanHostname(rawHost);
-	const bareCleaned = cleaned.replace(/^www\./, '');
+	const bareCleaned = cleaned.startsWith('www.') ? cleaned.slice(4) : cleaned;
 
 	// Build deduplicated candidate host list (popular + bookmarks/history)
 	const candidates: string[] = [];
