@@ -413,11 +413,16 @@ export class FrameMessageRouter {
 	): boolean {
 		if (this.disposed) return false;
 		if (isWireFrame(rawData)) {
-			const frame = decodeWireFrame<{
-				peerTabId?: string;
-				peerOrigin?: string;
-				channelId?: string;
-			}>(rawData);
+			let frame;
+			try {
+				frame = decodeWireFrame<{
+					peerTabId?: string;
+					peerOrigin?: string;
+					channelId?: string;
+				}>(rawData);
+			} catch {
+				return false;
+			}
 			if (frame.opcode === WIRE_OP.PORT_CONNECT) {
 				const peerId = frame.payload?.peerTabId;
 				const peerOrigin = frame.payload?.peerOrigin ?? 'null';

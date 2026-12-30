@@ -993,6 +993,7 @@ export class WorkerPool {
 				member.slotId = null;
 				member.state = 'DISPOSED';
 				this.tabs.delete(memberTabId);
+				this.disposedTabCount++;
 			}
 		}
 		slot.tabs.clear();

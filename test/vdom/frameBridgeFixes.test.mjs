@@ -95,6 +95,7 @@ test('FrameMessageRouter detaches on synchronous PORT_DISCONNECT during start() 
 		corrupt[8] = 99;
 		assert.doesNotThrow(() => handler({ data: corrupt, ports: [] }));
 		assert.equal(received.length, 0);
+		assert.equal(router.handleWorkerMessage(corrupt, []), false);
 	} finally {
 		router.dispose();
 	}
