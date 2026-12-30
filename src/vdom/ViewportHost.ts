@@ -1335,19 +1335,17 @@ function parseHoistedFontFaceRules(
 }
 
 function stripAsciiControlAndSpace(input: string): string {
-	let firstBad = -1;
-	for (let i = 0; i < input.length; i++) {
+	const len = input.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
 		if (input.charCodeAt(i) <= 0x20) {
-			firstBad = i;
-			break;
+			if (i > last) out += input.slice(last, i);
+			last = i + 1;
 		}
 	}
-	if (firstBad === -1) return input;
-	let out = input.slice(0, firstBad);
-	for (let i = firstBad + 1; i < input.length; i++) {
-		if (input.charCodeAt(i) > 0x20) out += input[i];
-	}
-	return out;
+	if (last === 0) return input;
+	return last < len ? out + input.slice(last) : out;
 }
 
 function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
@@ -1816,10 +1814,15 @@ function isTransparentCssBg(color: string, image: string): boolean {
 	if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
 	const slashIdx = c.indexOf('/');
 	if (slashIdx !== -1) {
-		const alphaRaw = c
-			.slice(slashIdx + 1)
-			.replace(/\)\s*$/, '')
-			.trim();
+		let end = c.length;
+		while (end > slashIdx + 1 && c.charCodeAt(end - 1) <= 0x20) end--;
+		if (end > slashIdx + 1 && c.charCodeAt(end - 1) === 41) {
+			end--;
+			while (end > slashIdx + 1 && c.charCodeAt(end - 1) <= 0x20) end--;
+		}
+		let start = slashIdx + 1;
+		while (start < end && c.charCodeAt(start) <= 0x20) start++;
+		const alphaRaw = c.slice(start, end);
 		const alpha = alphaRaw.endsWith('%')
 			? Number.parseFloat(alphaRaw) / 100
 			: Number.parseFloat(alphaRaw);
