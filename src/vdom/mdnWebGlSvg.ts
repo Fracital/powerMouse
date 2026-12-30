@@ -1505,7 +1505,7 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	clearStencil(s: number): void {
-		this._clearStencil = Math.trunc(s);
+		this._clearStencil = Number.isFinite(s) ? Math.trunc(s) : 0;
 	}
 
 	colorMask(red: boolean, green: boolean, blue: boolean, alpha: boolean): void {
