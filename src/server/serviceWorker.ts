@@ -1583,7 +1583,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			// the page's view of the destination is the real URL (the inject's
 			// readback); a routed one is decoded to it
 			const target = new URL(ready.realURL(message.url));
-			if (!/^https?:$/.test(target.protocol)) return;
+			if (target.protocol !== 'http:' && target.protocol !== 'https:') return;
 			const csp =
 				message.coopOnly !== true &&
 				message.csp &&
@@ -1760,7 +1760,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 								const link = (value: unknown) => {
 									try {
 										const url = new URL(text(value));
-										return /^https?:$/.test(url.protocol)
+										return url.protocol === 'http:' || url.protocol === 'https:'
 											? url.href
 											: undefined;
 									} catch (error) {
@@ -2587,13 +2587,17 @@ async function leaveSlot(
 	// is what leaves: served where the document that submitted the form is
 	// (its referrer, its client, the policies it is judged by), as without
 	// a pool
-	if (/^html:form(:|$)/.test(routed.resource)) return here();
+	if (
+		routed.resource === 'html:form' ||
+		routed.resource.startsWith('html:form:')
+	)
+		return here();
 	// an inline document's route (src/server/inline.ts) is on the origin of
 	// the document that registered it, whose worker alone holds its token:
 	// served here, as that document's, or refused here with the error page.
 	// Its URL names the referrer, whose site's slot never has the token, and
 	// sending it there would only turn a live document into the error page.
-	if (/^inline:/.test(routed.resource)) return here();
+	if (routed.resource.startsWith('inline:')) return here();
 	// an extension's page (a background, a popup, an offscreen document) is
 	// the hub's: its worker alone keeps the extensions, and its runtime
 	// talks to the hub on this origin's channels
@@ -3048,7 +3052,8 @@ function linkArrival(url: string): string | null {
 	arrivals.delete(`${pathname}${search}`);
 	if (Date.now() - arrived!.at > ARRIVAL_TTL_MS) return null;
 	try {
-		return /^https?:$/.test(new URL(back).protocol) ? back : null;
+		const proto = new URL(back).protocol;
+		return proto === 'http:' || proto === 'https:' ? back : null;
 	} catch (error) {
 		return null;
 	}

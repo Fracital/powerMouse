@@ -448,8 +448,16 @@ export function parseCookie(
 	// the transport hands them over a byte a character
 	let bytes = false;
 	if (source === 'http') {
-		if (header.includes('\r') || header.includes('\n'))
-			header = header.split(/[\r\n]/, 1)[0];
+		if (header.includes('\r') || header.includes('\n')) {
+			const cr = header.indexOf('\r');
+			const lf = header.indexOf('\n');
+			header =
+				cr === -1
+					? header.slice(0, lf)
+					: lf === -1
+						? header.slice(0, cr)
+						: header.slice(0, cr < lf ? cr : lf);
+		}
 		if (header.includes('\0')) header = header.replaceAll('\0', ' ');
 		if (/[\x80-\xff]/.test(header)) {
 			const text = utf8Text(header);
@@ -535,7 +543,12 @@ export function parseCookie(
 		return null;
 	// __Http- and __Host-Http-: only a response's HttpOnly cookie (Chrome
 	// 157, measured: a script's write and one without HttpOnly are dropped)
-	if (/^__(host-)?http-/.test(lowerName) && (!secure || !httpOnly)) return null;
+	if (
+		lowerName.startsWith('__') &&
+		(lowerName.startsWith('__http-') || lowerName.startsWith('__host-http-')) &&
+		(!secure || !httpOnly)
+	)
+		return null;
 
 	const sameSiteAttribute = parsed.sameSite?.toLowerCase();
 	const sameSiteDefault = !SAME_SITES.includes(sameSiteAttribute as SameSite);

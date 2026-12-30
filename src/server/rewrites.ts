@@ -9125,9 +9125,10 @@ export function registerRewrites(
 			);
 			// of its creator's site, whose cache mark it takes (an opaque
 			// origin's document keeps none, src/memoryMark.ts)
-			url.mark = /^https?:$/.test(url.url.protocol)
-				? cacheMarkOf(siteOf(url.url, publicSuffix))
-				: '';
+			url.mark =
+				url.url.protocol === 'http:' || url.url.protocol === 'https:'
+					? cacheMarkOf(siteOf(url.url, publicSuffix))
+					: '';
 			// a document of a local scheme (about:, blob:, data:) inherits its
 			// creator's referrer policy, which this navigation's request carries
 			if (request.referrerPolicy)
@@ -9361,7 +9362,7 @@ export function registerRewrites(
 				const textKind =
 					(remote?.any || rewriter.extensions?.any) &&
 					(request.mode === 'navigate' || request.navigation) &&
-					/^https?:$/.test(url.url.protocol) &&
+					(url.url.protocol === 'http:' || url.url.protocol === 'https:') &&
 					!/^\s*attachment/i.test(
 						response.headers.get('content-disposition') ?? '',
 					)
@@ -10258,7 +10259,8 @@ export function registerRewrites(
 			} catch (error) {
 				return refused();
 			}
-			if (!/^https?:$/.test(target.protocol)) return refused();
+			if (target.protocol !== 'http:' && target.protocol !== 'https:')
+				return refused();
 			const opaque = body.opaque === true;
 			const referrer = opaque ? '' : found.url;
 			// the site pool: a frame about to ask a window of another slot to
