@@ -384,11 +384,25 @@ export function liftScopesWithRust(
 			};
 		}
 
-		const meta = JSON.parse(metaStr) as {
+		let meta: {
 			lifted: boolean;
 			fnIds: string[];
 			reason?: string;
 		};
+		try {
+			meta = JSON.parse(metaStr) as {
+				lifted: boolean;
+				fnIds: string[];
+				reason?: string;
+			};
+		} catch {
+			return {
+				code: source,
+				lifted: false,
+				fnIds: [],
+				reason: 'Rust/OXC scope lift returned invalid metadata',
+			};
+		}
 		if (!meta.lifted) {
 			return {
 				code: source,
