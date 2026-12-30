@@ -75,7 +75,11 @@ export default class VisitedModule extends Module<DocumentClient> {
 		const location = global.location;
 		// about:blank, about:srcdoc and blob: documents have no address under
 		// the scope, and an initial about:blank fires no navigate events
-		if (!navigation || !/^https?:$/.test(location.protocol)) return;
+		if (
+			!navigation ||
+			(location.protocol !== 'https:' && location.protocol !== 'http:')
+		)
+			return;
 		const natives = client.getModule(HistoryModule)?.native;
 		const getter = (proto: object | undefined, name: string) =>
 			proto && Reflect.getOwnPropertyDescriptor(proto, name)?.get;

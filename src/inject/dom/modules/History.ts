@@ -312,7 +312,15 @@ export default class HistoryModule extends Module<DocumentClient> {
 						const named = moduleClient.namedBase;
 						if (
 							typeof named === 'string' &&
-							/^https?:/i.test(named) &&
+							named.length >= 5 &&
+							(named.charCodeAt(0) | 32) === 104 &&
+							(named.charCodeAt(1) | 32) === 116 &&
+							(named.charCodeAt(2) | 32) === 116 &&
+							(named.charCodeAt(3) | 32) === 112 &&
+							(named.charCodeAt(4) === 58 ||
+								(named.length >= 6 &&
+									(named.charCodeAt(4) | 32) === 115 &&
+									named.charCodeAt(5) === 58)) &&
 							realLocation.pathname.startsWith(
 								`${moduleClient.directory}inline:`,
 							)
