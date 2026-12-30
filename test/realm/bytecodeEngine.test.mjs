@@ -361,4 +361,56 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			42,
 		);
 	});
+
+	it('preserves hoisted var shadowing across eliminated dead branches and round-trips OP.CALL_ELEM in ESTG', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave10.js');
+			assert.ok(mod !== null, `expected bytecode compile for: ${src}`);
+			return new BytecodeEngine(mod, { executionMode: 'bytecode' }).execute({});
+		};
+
+		// Dead-branch elimination must retain hoisted var names so outer bindings are shadowed.
+		assert.equal(
+			run(
+				'(function(){ var x = "outer"; return (function(){ if (false) { var x = "inner"; } return x; })(); })();',
+			),
+			undefined,
+		);
+		assert.equal(
+			run(
+				'(function(){ var x = "outer"; return (function(){ if (true) { return x; } else { var x = "inner"; } })(); })();',
+			),
+			undefined,
+		);
+		assert.equal(
+			run(
+				'(function(){ var x = "outer"; return (function(){ while (false) { var x = "inner"; } return x; })(); })();',
+			),
+			undefined,
+		);
+		assert.equal(
+			run(
+				'(function(){ var x = "outer"; return (function(){ for (; false; ) { var x = "inner"; } return x; })(); })();',
+			),
+			undefined,
+		);
+		assert.equal(
+			run(
+				'(function(){ var x = "outer"; return (function(){ return x; var x = "inner"; })(); })();',
+			),
+			undefined,
+		);
+
+		// ESTG v1 binary round-trip preserves OP.CALL_ELEM receiver binding and immutable NFE self-binding.
+		const src =
+			'(function(){ var o = { v: 10, add: function(n){ return this.v + n; } }; var k = "add"; var f = function self(n){ self = 999; return n <= 1 ? 1 : n * self(n - 1); }; return o[k](5) + ":" + f(4); })();';
+		const mod = compileToBytecode(src, 'estg_wave10.js');
+		assert.ok(mod !== null);
+		const reloaded = deserializeEstg(serializeEstg(mod), src);
+		assert.ok(reloaded !== null);
+		assert.equal(
+			new BytecodeEngine(reloaded, { executionMode: 'bytecode' }).execute({}),
+			'15:24',
+		);
+	});
 });

@@ -1909,6 +1909,73 @@ function optimizeExpr(expr: Expr, c: AOTCounters): Expr {
 	}
 }
 
+function collectDeadVarNames(stmts: Stmt[], out: Set<string>): void {
+	for (const s of stmts) {
+		switch (s.type) {
+			case 'VarDecl':
+				if (s.kind === 'var') {
+					for (const d of s.decls) out.add(d.name);
+				}
+				break;
+			case 'Block':
+				collectDeadVarNames(s.body, out);
+				break;
+			case 'If':
+				collectDeadVarNames([s.cons], out);
+				if (s.alt) collectDeadVarNames([s.alt], out);
+				break;
+			case 'While':
+				collectDeadVarNames([s.body], out);
+				break;
+			case 'For':
+				if (s.init && 'decls' in s.init) {
+					collectDeadVarNames([s.init as Stmt], out);
+				}
+				collectDeadVarNames([s.body], out);
+				break;
+			case 'Try':
+				collectDeadVarNames(s.block, out);
+				if (s.handlerBody) collectDeadVarNames(s.handlerBody, out);
+				if (s.finalizer) collectDeadVarNames(s.finalizer, out);
+				break;
+			default:
+				break;
+		}
+	}
+}
+
+function makeHoistedVarStub(
+	dropped: Stmt[],
+	line: number,
+	col: number,
+): Stmt | null {
+	const names = new Set<string>();
+	collectDeadVarNames(dropped, names);
+	if (names.size === 0) return null;
+	return {
+		type: 'VarDecl',
+		kind: 'var',
+		decls: Array.from(names, (name) => ({ name, init: null })),
+		line,
+		col,
+	};
+}
+
+function mergeWithHoistedStub(
+	kept: Stmt,
+	dropped: Stmt[],
+	line: number,
+	col: number,
+): Stmt {
+	const stub = makeHoistedVarStub(dropped, line, col);
+	if (!stub) return kept;
+	if (kept.type === 'Empty') return stub;
+	if (kept.type === 'Block') {
+		return { ...kept, body: [stub, ...kept.body] };
+	}
+	return { type: 'Block', body: [stub, kept], line: kept.line, col: kept.col };
+}
+
 function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 	switch (stmt.type) {
 		case 'Empty':
@@ -1931,10 +1998,16 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 			const test = optimizeExpr(stmt.test, c);
 			if (test.type === 'Literal') {
 				c.deadBranchesEliminated++;
-				if (test.value) return optimizeStmt(stmt.cons, c);
-				return stmt.alt
+				if (test.value) {
+					const kept = optimizeStmt(stmt.cons, c);
+					return stmt.alt
+						? mergeWithHoistedStub(kept, [stmt.alt], stmt.line, stmt.col)
+						: kept;
+				}
+				const kept = stmt.alt
 					? optimizeStmt(stmt.alt, c)
-					: { type: 'Empty', line: stmt.line, col: stmt.col };
+					: { type: 'Empty' as const, line: stmt.line, col: stmt.col };
+				return mergeWithHoistedStub(kept, [stmt.cons], stmt.line, stmt.col);
 			}
 			return {
 				...stmt,
@@ -1947,7 +2020,13 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 			const test = optimizeExpr(stmt.test, c);
 			if (test.type === 'Literal' && !test.value) {
 				c.deadBranchesEliminated++;
-				return { type: 'Empty', line: stmt.line, col: stmt.col };
+				return (
+					makeHoistedVarStub([stmt.body], stmt.line, stmt.col) ?? {
+						type: 'Empty',
+						line: stmt.line,
+						col: stmt.col,
+					}
+				);
 			}
 			return { ...stmt, test, body: optimizeStmt(stmt.body, c) };
 		}
@@ -1963,9 +2042,11 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 			const test = stmt.test ? optimizeExpr(stmt.test, c) : null;
 			if (test && test.type === 'Literal' && !test.value) {
 				c.deadBranchesEliminated++;
-				return init && 'type' in init && init.type === 'VarDecl'
-					? (init as Stmt)
-					: { type: 'Empty', line: stmt.line, col: stmt.col };
+				const kept: Stmt =
+					init && 'type' in init && init.type === 'VarDecl'
+						? (init as Stmt)
+						: { type: 'Empty', line: stmt.line, col: stmt.col };
+				return mergeWithHoistedStub(kept, [stmt.body], stmt.line, stmt.col);
 			}
 			return {
 				...stmt,
@@ -2006,16 +2087,20 @@ function optimizeStmtList(list: Stmt[], c: AOTCounters): Stmt[] {
 			opt.type === 'Continue'
 		) {
 			if (i + 1 < list.length) {
-				// Preserve hoisted function declarations that appear after an abrupt
-				// completion; only statements that cannot hoist are dead.
+				// Preserve hoisted function declarations and var names that appear
+				// after an abrupt completion; only non-hoisting statements are dead.
+				const dropped: Stmt[] = [];
 				for (let j = i + 1; j < list.length; j++) {
 					const tail = list[j];
 					if (tail.type === 'FuncDecl') {
 						out.push(optimizeStmt(tail, c));
 					} else {
+						dropped.push(tail);
 						c.deadBranchesEliminated++;
 					}
 				}
+				const stub = makeHoistedVarStub(dropped, opt.line, opt.col);
+				if (stub) out.push(stub);
 			}
 			break;
 		}
