@@ -1524,8 +1524,17 @@ export class VirtualIDBObjectStore {
 				'ConstraintError',
 			);
 		}
+		const normalizedKeyPath = Array.isArray(keyPath)
+			? keyPath.map((k) => String(k))
+			: String(keyPath);
+		if (Array.isArray(normalizedKeyPath) && normalizedKeyPath.length === 0) {
+			throw createDOMException(
+				'The keyPath argument must not be an empty sequence.',
+				'SyntaxError',
+			);
+		}
 		const multiEntry = Boolean(options?.multiEntry);
-		if (multiEntry && Array.isArray(keyPath)) {
+		if (multiEntry && Array.isArray(normalizedKeyPath)) {
 			throw createDOMException(
 				'The multiEntry flag cannot be true when keyPath is an array.',
 				'InvalidAccessError',
@@ -1533,9 +1542,7 @@ export class VirtualIDBObjectStore {
 		}
 		const def: StoredIndexDef = {
 			name: indexName,
-			keyPath: Array.isArray(keyPath)
-				? keyPath.map((k) => String(k))
-				: String(keyPath),
+			keyPath: normalizedKeyPath,
 			unique: Boolean(options?.unique),
 			multiEntry,
 		};
@@ -1936,6 +1943,12 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 				: Array.isArray(rawKeyPath)
 					? rawKeyPath.map((k) => String(k))
 					: String(rawKeyPath);
+		if (Array.isArray(keyPath) && keyPath.length === 0) {
+			throw createDOMException(
+				'The keyPath argument must not be an empty sequence.',
+				'SyntaxError',
+			);
+		}
 		const autoIncrement = Boolean(options?.autoIncrement);
 		if (autoIncrement && (keyPath === '' || Array.isArray(keyPath))) {
 			throw createDOMException(
