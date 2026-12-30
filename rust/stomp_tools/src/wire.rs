@@ -1788,4 +1788,43 @@ mod tests {
 			assert_eq!(parsed.fin, fin);
 		}
 	}
+
+	#[test]
+	fn wire_200_png_dim_lz4_rollover_varuint5_ws_ctrl_fuzz() {
+		let mut state: u32 = 0x6c8e_9cf5;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let bad_varuints: &[&[u8]] = &[
+			&[0x80, 0x80, 0x80, 0x80, 0x10],
+			&[0xff, 0xff, 0xff, 0xff, 0x7f],
+			&[0x80, 0x80, 0x80, 0x80, 0x80],
+			&[0x7f],
+			&[0x80, 0x01],
+		];
+		for i in 0..200u32 {
+			let n = next();
+			if (i & 3) == 0 {
+				assert!(encode_png_rgba(0, 1, &[]).is_err());
+				assert!(encode_png_rgba(1, 0, &[]).is_err());
+			}
+			let pat_len = 1 + ((n as usize) % 32);
+			let src: Vec<u8> = (0..(pat_len * 3)).map(|k| ((k % pat_len) as u8) ^ (i as u8)).collect();
+			let comp = lz4_compress_block(&src);
+			let dec = lz4_decompress_block(&comp, src.len()).expect("lz4 ok");
+			assert_eq!(dec, src);
+			let v = bad_varuints[((n >> 4) as usize) % bad_varuints.len()];
+			let mut r = Reader::new(v, 0);
+			let _ = r.read_varuint();
+			let opcode = if (i & 1) == 0 { 8u8 } else { 10u8 };
+			let mask = if (i & 2) == 0 { Some([n as u8, 1, 2, 3]) } else { None };
+			let ws = ws_encode_frame(true, opcode, &[i as u8; 4], mask);
+			let (parsed, consumed) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(consumed, ws.len());
+			assert_eq!(parsed.opcode, opcode);
+		}
+	}
 }
