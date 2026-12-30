@@ -5091,14 +5091,22 @@ export class ShadowFrame {
 		this.highPriorityAssetQueue = [];
 		this.highPriorityAssetQueueHead = 0;
 		for (let i = highStart; i < highQueue.length; i++) {
-			highQueue[i]?.cancel();
+			try {
+				highQueue[i]?.cancel();
+			} catch {
+				// Ignore queue cancel errors so remaining asset fetches abort.
+			}
 		}
 		const normalQueue = this.normalAssetQueue;
 		const normalStart = this.normalAssetQueueHead;
 		this.normalAssetQueue = [];
 		this.normalAssetQueueHead = 0;
 		for (let i = normalStart; i < normalQueue.length; i++) {
-			normalQueue[i]?.cancel();
+			try {
+				normalQueue[i]?.cancel();
+			} catch {
+				// Ignore queue cancel errors so remaining asset fetches abort.
+			}
 		}
 		for (const controller of this.inflightAssetAbortControllers) {
 			try {
