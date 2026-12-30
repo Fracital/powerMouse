@@ -6585,16 +6585,23 @@ export class VirtualSVGPointList {
 // SVG Transform & Path Parsing Helpers
 // ---------------------------------------------------------------------------
 
+const SVG_TRANSFORM_RE = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+const SVG_NUM_RE = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+
 function parseSvgTransformAttribute(raw: string | null): VirtualSVGTransform[] {
 	if (!raw) return [];
 	const result: VirtualSVGTransform[] = [];
-	const re = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+	SVG_TRANSFORM_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
-	while ((match = re.exec(raw)) !== null) {
+	while ((match = SVG_TRANSFORM_RE.exec(raw)) !== null) {
 		const fn = match[1].toLowerCase();
-		const nums = (
-			match[2].match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? []
-		).map(Number);
+		const numMatches = match[2].match(SVG_NUM_RE);
+		const nums: number[] = [];
+		if (numMatches) {
+			for (let i = 0; i < numMatches.length; i++) {
+				nums.push(Number(numMatches[i]));
+			}
+		}
 		const t = new VirtualSVGTransform();
 		switch (fn) {
 			case 'translate':
@@ -7972,9 +7979,7 @@ export class VirtualSVGPolygonElement extends VirtualSVGGeometryElement {
 	private _parsePoints(): VirtualDOMPoint[] {
 		const raw = this.getAttribute('points');
 		if (!raw) return [];
-		const nums = (
-			raw.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? []
-		).map(Number);
+		const nums = (raw.match(SVG_NUM_RE) ?? []).map(Number);
 		const pts: VirtualDOMPoint[] = [];
 		for (let i = 0; i + 1 < nums.length; i += 2) {
 			pts.push(new VirtualDOMPoint(nums[i], nums[i + 1]));
