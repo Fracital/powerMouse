@@ -794,3 +794,12 @@ test('WorkerPlatformApis guards unicode escape code point range before fromCodeP
 	);
 	assert.match(src, /Number\.isInteger\(cp\) && cp >= 0 && cp <= 0x10ffff/);
 });
+
+test('server rewrites guards malformed redirect Location before rememberReturn', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/server/rewrites.ts'), 'utf8');
+	assert.match(
+		src,
+		/let to: string \| null = null;\s*try \{\s*to = new URL\(responseHeaders\.get\('location'\)!, serverRequest\.url\)\.href;/,
+	);
+});

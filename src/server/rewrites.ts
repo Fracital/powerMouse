@@ -6060,28 +6060,37 @@ function genericForward(
 				}
 				if (refusal !== null) return Response.redirect(refusal, 302);
 			}
-			const to = new URL(responseHeaders.get('location')!, serverRequest.url)
-				.href;
-			rememberReturn(to, {
-				// the key the redirect's hop is kept under (rememberRedirect)
-				referrer: serverRequest.referrer,
-				policy,
-				url: to,
-				fresh: true,
-			});
-			const headers = new Headers({
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'no-store',
-			});
-			isolationResponseHeaders(headers, {
-				isolated: false,
-				topLevel: false,
-			});
-			// (in the cluster of a document the proxy isolates, whose frame
-			// element it reaches)
-			if (!rewriter.isolated && nestedEmbedder()?.apart)
-				headers.set('document-isolation-policy', 'isolate-and-credentialless');
-			return new Response(freshFrameDocument(to), { headers });
+			let to: string | null = null;
+			try {
+				to = new URL(responseHeaders.get('location')!, serverRequest.url).href;
+			} catch (error) {
+				// no URL: the redirect goes nowhere either way
+			}
+			if (to !== null) {
+				rememberReturn(to, {
+					// the key the redirect's hop is kept under (rememberRedirect)
+					referrer: serverRequest.referrer,
+					policy,
+					url: to,
+					fresh: true,
+				});
+				const headers = new Headers({
+					'content-type': 'text/html; charset=utf-8',
+					'cache-control': 'no-store',
+				});
+				isolationResponseHeaders(headers, {
+					isolated: false,
+					topLevel: false,
+				});
+				// (in the cluster of a document the proxy isolates, whose frame
+				// element it reaches)
+				if (!rewriter.isolated && nestedEmbedder()?.apart)
+					headers.set(
+						'document-isolation-policy',
+						'isolate-and-credentialless',
+					);
+				return new Response(freshFrameDocument(to), { headers });
+			}
 		}
 
 		// values with bytes past 0x7F, which Chrome would read encoded again
