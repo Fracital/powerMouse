@@ -1834,6 +1834,7 @@ export class VirtualWebGLRenderingContext {
 			bytes = new Uint8Array(srcData);
 		}
 		if (
+			!Number.isFinite(dstByteOffset) ||
 			dstByteOffset < 0 ||
 			dstByteOffset + bytes.byteLength > buf._data.byteLength
 		) {
@@ -2738,6 +2739,13 @@ export class VirtualWebGLRenderingContext {
 			// 6-argument overload: (target, level, internalformat, format, type, source)
 			fmt = widthOrFormat;
 			typ = heightOrType;
+			if (
+				!Number.isFinite(borderOrSource.width) ||
+				!Number.isFinite(borderOrSource.height)
+			) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			w = Math.max(0, Math.trunc(borderOrSource.width));
 			h = Math.max(0, Math.trunc(borderOrSource.height));
 			if (borderOrSource.data) {
@@ -2749,6 +2757,10 @@ export class VirtualWebGLRenderingContext {
 			}
 		} else {
 			// 9-argument overload: (target, level, internalformat, width, height, border, format, type, pixels)
+			if (!Number.isFinite(widthOrFormat) || !Number.isFinite(heightOrType)) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			w = Math.max(0, Math.trunc(widthOrFormat));
 			h = Math.max(0, Math.trunc(heightOrType));
 			fmt = format ?? GL_CONSTANTS.RGBA;

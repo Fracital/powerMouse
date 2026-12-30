@@ -470,4 +470,30 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 16, NaN);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext bufferSubData and texImage2D reject non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		const buf = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+		gl.bufferData(gl.ARRAY_BUFFER, 16, gl.STATIC_DRAW);
+
+		gl.bufferSubData(gl.ARRAY_BUFFER, NaN, new Uint8Array(4));
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		const tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+		gl.texImage2D(
+			gl.TEXTURE_2D,
+			0,
+			gl.RGBA,
+			Infinity,
+			4,
+			0,
+			gl.RGBA,
+			gl.UNSIGNED_BYTE,
+			null,
+		);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });
