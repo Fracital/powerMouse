@@ -567,11 +567,12 @@ export class VirtualEvent {
 	/** @internal */
 	_dispatchedOnWindow = false;
 
-	constructor(type: string, init: VirtualEventInit = {}) {
+	constructor(type: string, init: VirtualEventInit | null = {}) {
+		const opts = init ?? {};
 		this.type = String(type);
-		this.bubbles = Boolean(init.bubbles);
-		this.cancelable = Boolean(init.cancelable);
-		this.composed = Boolean(init.composed);
+		this.bubbles = Boolean(opts.bubbles);
+		this.cancelable = Boolean(opts.cancelable);
+		this.composed = Boolean(opts.composed);
 		this.timeStamp = nextEventTimeStamp();
 		Object.defineProperty(this, 'isTrusted', {
 			get: () => TRUSTED_VIRTUAL_EVENTS.has(this),
@@ -628,9 +629,10 @@ export class VirtualEvent {
 export class VirtualCustomEvent<T = unknown> extends VirtualEvent {
 	readonly detail: T;
 
-	constructor(type: string, init: VirtualCustomEventInit<T> = {}) {
-		super(type, init);
-		this.detail = (init.detail ?? null) as T;
+	constructor(type: string, init: VirtualCustomEventInit<T> | null = {}) {
+		const opts = init ?? {};
+		super(type, opts);
+		this.detail = (opts.detail ?? null) as T;
 	}
 }
 
@@ -643,12 +645,13 @@ export class VirtualToggleEvent extends VirtualEvent {
 	readonly oldState: string;
 	readonly newState: string;
 
-	constructor(type: string, init: VirtualToggleEventInit = {}) {
-		super(type, init);
+	constructor(type: string, init: VirtualToggleEventInit | null = {}) {
+		const opts = init ?? {};
+		super(type, opts);
 		this.oldState =
-			init.oldState !== undefined ? String(init.oldState) : 'closed';
+			opts.oldState !== undefined ? String(opts.oldState) : 'closed';
 		this.newState =
-			init.newState !== undefined ? String(init.newState) : 'closed';
+			opts.newState !== undefined ? String(opts.newState) : 'closed';
 	}
 }
 
@@ -4457,11 +4460,11 @@ export interface VirtualDocumentTimelineOptions {
 export class VirtualDocumentTimeline {
 	readonly originTime: number;
 
-	constructor(options: VirtualDocumentTimelineOptions = {}) {
+	constructor(options: VirtualDocumentTimelineOptions | null = {}) {
+		const opts = options ?? {};
 		this.originTime =
-			typeof options.originTime === 'number' &&
-			Number.isFinite(options.originTime)
-				? options.originTime
+			typeof opts.originTime === 'number' && Number.isFinite(opts.originTime)
+				? opts.originTime
 				: 0;
 	}
 

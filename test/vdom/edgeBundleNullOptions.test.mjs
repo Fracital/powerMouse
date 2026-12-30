@@ -411,3 +411,31 @@ test('MutationRing and LayoutGeometryCache accept null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('VirtualEvent, VirtualCustomEvent, VirtualToggleEvent, and VirtualDocumentTimeline accept null init', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-vdom-event-null-opts-'));
+	const outFile = join(tempDir, 'VirtualDOM.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/VirtualDOM.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const ev = new mod.VirtualEvent('click', null);
+		assert.equal(ev.type, 'click');
+		assert.equal(ev.bubbles, false);
+		const cev = new mod.VirtualCustomEvent('custom', null);
+		assert.equal(cev.detail, null);
+		const tev = new mod.VirtualToggleEvent('toggle', null);
+		assert.equal(tev.oldState, 'closed');
+		assert.equal(tev.newState, 'closed');
+		const tl = new mod.VirtualDocumentTimeline(null);
+		assert.equal(tl.originTime, 0);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
