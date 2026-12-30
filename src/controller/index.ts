@@ -5172,21 +5172,41 @@ export class StompController extends EventTarget {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.isReady = false;
-		this.#abort.abort();
-		this.#extensionHub.close();
+		try {
+			this.#abort.abort();
+		} catch {
+			// Ignore abort listener errors during close.
+		}
+		try {
+			this.#extensionHub.close();
+		} catch {
+			// Ignore extension hub close errors during close.
+		}
 		if (this.#clockTimer !== undefined) {
 			clearInterval(this.#clockTimer);
 			this.#clockTimer = undefined;
 		}
-		this.#clock?.terminate();
+		try {
+			this.#clock?.terminate();
+		} catch {
+			// Ignore clock worker terminate errors during close.
+		}
 		this.#clock = undefined;
 		this.#dropStandby(false);
 		this.#rpc?.call('retire', undefined).catch(() => {});
-		this.#rpc?.abort('Controller closed');
+		try {
+			this.#rpc?.abort('Controller closed');
+		} catch {
+			// Ignore rpc abort errors during close.
+		}
 		this.#rpc = undefined;
 		this.#stopServing?.();
 		this.#stopServing = undefined;
-		this.#port?.close();
+		try {
+			this.#port?.close();
+		} catch {
+			// Ignore port close errors during close.
+		}
 		this.#port = undefined;
 		if (this.#worker instanceof TransportWorker) {
 			try {
@@ -5194,7 +5214,11 @@ export class StompController extends EventTarget {
 			} catch {
 				// Ignore goodbye errors during close.
 			}
-			this.#worker.terminate();
+			try {
+				this.#worker.terminate();
+			} catch {
+				// Ignore transport worker terminate errors during close.
+			}
 			this.#worker = undefined;
 		}
 		for (const port of this.#adblockPorts.values()) {
@@ -5504,8 +5528,16 @@ export class StompController extends EventTarget {
 					);
 					return ch.port1;
 				} catch {
-					ch.port1.close();
-					ch.port2.close();
+					try {
+						ch.port1.close();
+					} catch {
+						// port1 already transferred or closed
+					}
+					try {
+						ch.port2.close();
+					} catch {
+						// port2 already transferred or closed
+					}
 					return null;
 				}
 			},
