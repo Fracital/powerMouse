@@ -6452,8 +6452,8 @@ export class VirtualSVGTransformList {
 		index: number,
 	): VirtualSVGTransform {
 		const raw = Number(index);
-		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
+		const idx = raw;
+		if (!Number.isInteger(raw) || raw < 0 || raw >= this._items.length) {
 			throw new VirtualDOMException(
 				`Index ${raw} out of bounds`,
 				'IndexSizeError',
@@ -6579,8 +6579,8 @@ export class VirtualSVGPointList {
 
 	replaceItem(newItem: VirtualDOMPoint, index: number): VirtualDOMPoint {
 		const raw = Number(index);
-		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
+		const idx = raw;
+		if (!Number.isInteger(raw) || raw < 0 || raw >= this._items.length) {
 			throw new VirtualDOMException(
 				`Index ${raw} out of bounds`,
 				'IndexSizeError',
