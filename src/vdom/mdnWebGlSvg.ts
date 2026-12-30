@@ -3540,7 +3540,12 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
 			return;
 		}
-		if (first < 0 || count < 0) {
+		if (
+			!Number.isFinite(first) ||
+			!Number.isFinite(count) ||
+			first < 0 ||
+			count < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -3580,7 +3585,12 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
 			return;
 		}
-		if (count < 0 || offset < 0) {
+		if (
+			!Number.isFinite(count) ||
+			!Number.isFinite(offset) ||
+			count < 0 ||
+			offset < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -4817,7 +4827,14 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		width: number,
 		height: number,
 	): void {
-		if (levels <= 0 || width <= 0 || height <= 0) {
+		if (
+			!Number.isFinite(levels) ||
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			levels <= 0 ||
+			width <= 0 ||
+			height <= 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}

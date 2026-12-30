@@ -79,9 +79,8 @@ await Promise.all([
 	}),
 ]);
 
-const { VirtualWebGLRenderingContext } = await import(
-	pathToFileURL(webglPath).href
-);
+const { VirtualWebGL2RenderingContext, VirtualWebGLRenderingContext } =
+	await import(pathToFileURL(webglPath).href);
 
 const { VirtualHTMLCanvasElement, VirtualOffscreenCanvas } = await import(
 	pathToFileURL(canvasPath).href
@@ -551,6 +550,23 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 
 		gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 4, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
+
+	test('VirtualWebGL drawArrays, drawElements, and texStorage2D reject non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGL2RenderingContext(canvas);
+
+		gl.drawArrays(gl.TRIANGLES, NaN, 3);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, Infinity);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		const tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+		gl.texStorage2D(gl.TEXTURE_2D, Infinity, gl.RGBA8, 4, 4);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, NaN, 4);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
 });
