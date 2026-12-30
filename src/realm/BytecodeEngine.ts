@@ -943,6 +943,7 @@ type Expr =
 			name: string | null;
 			params: string[];
 			body: Stmt[];
+			isArrow?: boolean;
 			line: number;
 			col: number;
 	  };
@@ -1360,6 +1361,7 @@ class Parser {
 				name: null,
 				params,
 				body,
+				isArrow: true,
 				line: t.line,
 				col: t.col,
 			};
@@ -1373,6 +1375,7 @@ class Parser {
 			name: null,
 			params,
 			body: [{ type: 'Return', arg: expr, line: t.line, col: t.col }],
+			isArrow: true,
 			line: t.line,
 			col: t.col,
 		};
@@ -2821,14 +2824,22 @@ class FnCompiler {
 		if (stmtsHaveTdzRef(stmts)) {
 			throw new SyntaxError('TDZ let/const reference uses native backend');
 		}
-		// Pass 1: pre-declare all var bindings and hoisted function declarations so
-		// mutually recursive functions and closures referencing later vars capture
-		// locals/upvalues instead of falling back to globals.
+		// Pass 1: pre-declare all var bindings, direct let/const bindings, and
+		// hoisted function declarations so mutually recursive functions and closures
+		// referencing later bindings capture locals/upvalues instead of globals.
 		this.collectHoistedVars(stmts);
 		for (const s of stmts) {
 			if (s.type === 'FuncDecl') {
 				if (this.isTopLevel) this.addGlobal(s.name);
 				else this.declareLocal(s.name);
+			} else if (s.type === 'VarDecl' && s.kind !== 'var') {
+				for (const d of s.decls) {
+					this.declareLocal(d.name);
+					if (s.kind === 'const') {
+						if (!this.constLocals) this.constLocals = new Set();
+						this.constLocals.add(d.name);
+					}
+				}
 			}
 		}
 
@@ -3150,6 +3161,7 @@ class FnCompiler {
 		line: number,
 		col: number,
 		bindSelf = false,
+		isArrow = false,
 	): void {
 		const fnIdx = this.moduleFns.length;
 		// Reserve slot before compiling nested functions
@@ -3163,7 +3175,7 @@ class FnCompiler {
 				? { name, parentLocalIdx: selfLocalIdx }
 				: null;
 		const child = new FnCompiler(
-			name ?? '<anonymous>',
+			name ?? (isArrow ? '<arrow>' : '<anonymous>'),
 			params,
 			this,
 			this.moduleFns,
@@ -3173,7 +3185,10 @@ class FnCompiler {
 		child.compileBody(body);
 		const localSet = new Set<string>(params);
 		collectDeclaredLocals(body, localSet);
-		const jitSource = `return function ${name ?? ''}(${params.join(', ')}) { ${joinJitStmts(body, { set: localSet, parent: null })} };`;
+		const jitBody = joinJitStmts(body, { set: localSet, parent: null });
+		const jitSource = isArrow
+			? `return (${params.join(', ')}) => { ${jitBody} };`
+			: `return function ${name ?? ''}(${params.join(', ')}) { ${jitBody} };`;
 		this.moduleFns[fnIdx] = {
 			name: child.name,
 			params: child.params,
@@ -3518,6 +3533,7 @@ class FnCompiler {
 					expr.line,
 					expr.col,
 					expr.name !== null,
+					Boolean(expr.isArrow),
 				);
 				return;
 		}
@@ -4729,6 +4745,34 @@ function getRealmClosureWrapper(
 	}
 }
 
+const REALM_ARROW_TRAMPOLINE_CACHE = new WeakMap<
+	object,
+	(invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function
+>();
+
+function getRealmArrowWrapper(
+	env: Record<string, unknown>,
+):
+	| ((invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function)
+	| null {
+	const cached = REALM_ARROW_TRAMPOLINE_CACHE.get(env);
+	if (cached) return cached;
+	const EnvFn = env.Function;
+	if (typeof EnvFn !== 'function') return null;
+	try {
+		// Real arrow trampoline so `new arrow()` and `new arrow.bind(...)()`
+		// throw TypeError per ECMA-262 15.3.
+		const wrapper = (EnvFn as FunctionConstructor)(
+			'__inv__',
+			'return (...a) => __inv__(undefined, a);',
+		) as (invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function;
+		REALM_ARROW_TRAMPOLINE_CACHE.set(env, wrapper);
+		return wrapper;
+	} catch {
+		return null;
+	}
+}
+
 export interface BytecodeEngineOptions {
 	hotThreshold?: number;
 	executionMode?: ExecutionMode;
@@ -5036,6 +5080,10 @@ export class BytecodeEngine {
 		let closureWrapper:
 			| ((invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function)
 			| null = null;
+		let arrowWrapperResolved = false;
+		let arrowWrapper:
+			| ((invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function)
+			| null = null;
 
 		for (;;) {
 			try {
@@ -5202,11 +5250,17 @@ export class BytecodeEngine {
 								funcIndex: number;
 							};
 							pc += 2;
-							if (!closureWrapperResolved) {
+							const childFn = this.module.functions[c.funcIndex];
+							const isArrow = childFn.name === '<arrow>';
+							if (isArrow) {
+								if (!arrowWrapperResolved) {
+									arrowWrapperResolved = true;
+									arrowWrapper = getRealmArrowWrapper(env);
+								}
+							} else if (!closureWrapperResolved) {
 								closureWrapperResolved = true;
 								closureWrapper = getRealmClosureWrapper(env);
 							}
-							const childFn = this.module.functions[c.funcIndex];
 							const childUps = childFn.upvalues;
 							const captured: UpvalueCell[] =
 								childUps.length > 0
@@ -5229,11 +5283,16 @@ export class BytecodeEngine {
 									budget,
 									compileJit,
 								);
-							const closure = closureWrapper
-								? closureWrapper(inv)
-								: function (this: unknown, ...callArgs: unknown[]): unknown {
-										return inv(this, callArgs);
-									};
+							const closure = isArrow
+								? arrowWrapper
+									? arrowWrapper(inv)
+									: (...callArgs: unknown[]): unknown =>
+											inv(undefined, callArgs)
+								: closureWrapper
+									? closureWrapper(inv)
+									: function (this: unknown, ...callArgs: unknown[]): unknown {
+											return inv(this, callArgs);
+										};
 							stack[sp++] = closure;
 							break;
 						}

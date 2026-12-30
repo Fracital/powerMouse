@@ -841,4 +841,44 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		assert.equal(run('2 ** -1;'), 0.5);
 		assert.equal(run('2 ** 3 ** 2;'), 512);
 	});
+
+	it('captures direct let/const bindings in hoisted functions and rejects new on arrow functions', () => {
+		const env = { Object, Array, TypeError, Error };
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave53.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute(env);
+		};
+
+		// Hoisted function declaration capturing a sibling let binding.
+		assert.equal(
+			run(
+				'(function(){ let log = []; function g() { try { try { return 1; } finally { log.push("inner"); } } finally { log.push("outer"); } } return g() + ":" + log.join(","); })();',
+			),
+			'1:inner,outer',
+		);
+
+		// Arguments evaluate before TypeError when constructing a non-constructor.
+		assert.equal(
+			run(
+				'(function(){ let log = []; function f() { log.push("arg"); return 1; } try { new (null)(f()); } catch (e) { log.push(e.name); } return log.join(","); })();',
+			),
+			'arg,TypeError',
+		);
+
+		// Arrow functions and bound arrow functions are not constructible (ECMA-262 15.3).
+		assert.throws(
+			() => run('const f = () => 1; new f();'),
+			(e) => e instanceof TypeError,
+		);
+		assert.throws(
+			() => run('const f = () => 1; const b = f.bind(null); new b();'),
+			(e) => e instanceof TypeError,
+		);
+		// Regular functions remain constructible.
+		assert.equal(
+			run('function A(x) { this.x = x; } const a = new A(7); a.x;'),
+			7,
+		);
+	});
 });
