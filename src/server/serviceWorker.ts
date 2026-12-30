@@ -996,7 +996,7 @@ webStore.fetch = async (directory, url) => {
 		const response = await client.fetch(url, { redirect: 'manual' });
 		const location = response.headers.get('location');
 		if (!REDIRECTS.includes(response.status) || !location) return response;
-		await response.body?.cancel();
+		await response.body?.cancel().catch(() => {});
 		url = new URL(location, url).href;
 	}
 	throw new Error('Invalid Web Store download URL');
@@ -3150,7 +3150,7 @@ function keepBundle(
 			}
 			const response = prefetched ?? (await fetch(url));
 			if (!response.ok || response.type !== 'basic') {
-				prefetched?.body?.cancel().catch(() => {});
+				response.body?.cancel().catch(() => {});
 				return;
 			}
 			const copy = response.clone();
