@@ -150,6 +150,11 @@ import {
 import { siteKeyOf } from './site';
 import { siteWindows } from './siteWindows';
 
+function stripFragment(href: string): string {
+	const hash = href.indexOf('#');
+	return hash === -1 ? href : href.slice(0, hash);
+}
+
 type OpenCallback = () => void;
 
 // taken when the bundle loads, before any hook
@@ -1761,7 +1766,7 @@ export default class DocumentClient extends Client {
 		// written, which the browser refuses by its scheme as natively
 		this.nativeFetch(
 			/^https?:$/.test(url.protocol)
-				? this.refusalURL('https', url.href, url.href.replace(/#.*$/s, ''))
+				? this.refusalURL('https', url.href, stripFragment(url.href))
 				: url.href,
 		).catch(() => {});
 		return true;
@@ -1783,7 +1788,7 @@ export default class DocumentClient extends Client {
 			({ policy }) => policy.disposition === 'enforce',
 		);
 		if (refusing)
-			return this.refusalURL('wss', url.href, url.href.replace(/#.*$/s, ''));
+			return this.refusalURL('wss', url.href, stripFragment(url.href));
 		this.reportRefusal('connect-src', url);
 		return null;
 	}
@@ -2458,7 +2463,7 @@ export default class DocumentClient extends Client {
 				url: named,
 				blocked:
 					url.origin === this.url.url.origin
-						? named.replace(/#.*$/s, '')
+						? stripFragment(named)
 						: url.origin,
 			};
 		}
@@ -4087,7 +4092,7 @@ export default class DocumentClient extends Client {
 		// natively), unless it names itself. Markup the page writes is left as
 		// natively: unnamed.
 		const sourceURL = parsed
-			? `\n//# sourceURL=${this.global.location.href.replace(/#.*$/s, '')}`
+			? `\n//# sourceURL=${stripFragment(this.global.location.href)}`
 			: '';
 		for (const script of root.querySelectorAll('script')) {
 			// an SVG script element has no `text`: its textContent is the source

@@ -22,6 +22,18 @@ const EMPTY: unknown[] = [];
 const NOSCRIPT_ARG: unknown[] = ['noscript'];
 const JAVASCRIPT_RE = /javascript:/i;
 
+const HEX_CHARS = '0123456789abcdef';
+
+/** 16 random bytes formatted as lowercase hex for CSP script nonces */
+function nonceHex(bytes: Uint8Array): string {
+	let out = '';
+	for (let i = 0; i < bytes.length; i++) {
+		const value = bytes[i];
+		out += HEX_CHARS[value >> 4] + HEX_CHARS[value & 15];
+	}
+	return out;
+}
+
 /** the sandbox the page wrote on `frame` (its marker), or null without one */
 export function pageSandbox(frame: Element, marker: string): string | null {
 	return Reflect.apply(nativeMarkerRead, frame, [`${marker}sandbox`]) as
@@ -127,9 +139,7 @@ export function guardDocument(
 	} else {
 		const bytes = new Uint8Array(16);
 		crypto.getRandomValues(bytes);
-		nonce = [...bytes]
-			.map((byte) => byte.toString(16).padStart(2, '0'))
-			.join('');
+		nonce = nonceHex(bytes);
 	}
 	const meta = Reflect.apply(nativeCreateElement, document, [
 		'meta',
