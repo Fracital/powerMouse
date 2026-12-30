@@ -287,12 +287,13 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(calls, 2);
 	});
 
-	test('VirtualCSSStyleDeclaration.item returns empty string for non-finite indices', () => {
+	test('VirtualCSSStyleDeclaration.item normalizes non-finite indices to 0 per WebIDL', () => {
 		const style = new VirtualCSSStyleDeclaration(null, 'color: red;');
 		assert.equal(style.item(0), 'color');
-		assert.equal(style.item(NaN), '');
-		assert.equal(style.item(Infinity), '');
-		assert.equal(style.item(-Infinity), '');
+		assert.equal(style.item(NaN), 'color');
+		assert.equal(style.item(Infinity), 'color');
+		assert.equal(style.item(-Infinity), 'color');
+		assert.equal(style.item(-1), '');
 	});
 
 	test('VirtualRange.surroundContents rejects ancestor newParent without mutating DOM', () => {
