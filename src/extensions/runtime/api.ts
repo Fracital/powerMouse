@@ -589,9 +589,12 @@ function imageDataUrl(data: {
 function pickSizes<T>(value: T | Record<string, T>): Record<string, T> {
 	if (!value || typeof value !== 'object' || 'width' in (value as object))
 		return { 16: value as T, 32: value as T };
-	const entries = Object.entries(value as Record<string, T>).sort(
-		(a, b) => Number(a[0]) - Number(b[0]),
-	);
+	const entries = Object.entries(value as Record<string, T>)
+		.filter(([k]) => {
+			const n = Number(k);
+			return Number.isFinite(n) && n > 0;
+		})
+		.sort((a, b) => Number(a[0]) - Number(b[0]));
 	const out: Record<string, T> = {};
 	for (const size of [16, 32]) {
 		const found = (entries.find(([given]) => Number(given) >= size) ??
@@ -886,8 +889,9 @@ async function inject(
 		waiting.set(id, (m) => {
 			if (!left.has(String(m.ctx))) return;
 			left.delete(String(m.ctx));
+			const rawFrameId = Number(m.frameId);
 			results.push({
-				frameId: Number(m.frameId),
+				frameId: Number.isInteger(rawFrameId) ? rawFrameId : 0,
 				documentId: String(m.ctx),
 				...(m.error === undefined ? { result: m.result } : {}),
 			});
