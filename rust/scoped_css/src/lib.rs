@@ -2879,4 +2879,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave381_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3810_0381;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (dynamic-range: high) { @supports (display: subgrid) { .s\\:1[data-e=\"\u{00fc}\u{2605}\"] { width: calc(var(--w, calc(16px + 1rem)) * 2); background: url(\"d\\27 e.png\"); } } }",
+            "@container feed (inline-size > 14rem) { @layer mods { :is(.k, .l\\:2):where(.m):has(> .n) { color: var(--fg, olive); } } }",
+            "@font-face { font-family: 'U381'; src: url('u381.woff2') format('woff2'); unicode-range: U+0020-007E, U+2600-26FF; }",
+            ".mal\\:3[title=\"</style>\" i][data-k= { margin: var(--m, calc(3vw + 1rem)); }",
+            "/* unclosed </style> .gone { display: none; }",
+            ".eof[data-t=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w381-{i} {{ margin: calc(var(--m, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w381-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
