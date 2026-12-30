@@ -1316,9 +1316,20 @@ function broadcastChange(domain: string, receipt?: string) {
  */
 export function changesTold(ms: number): Promise<void> {
 	if (!telling.size) return Promise.resolve();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const clearTimer = () => {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timer = undefined;
+		}
+	};
+	const all = Promise.all(telling).then(() => {});
+	all.then(clearTimer, clearTimer);
 	return Promise.race([
-		Promise.all(telling).then(() => {}),
-		new Promise<void>((resolve) => setTimeout(resolve, ms)),
+		all,
+		new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, ms);
+		}),
 	]);
 }
 

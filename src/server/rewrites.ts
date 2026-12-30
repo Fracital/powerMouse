@@ -4271,22 +4271,21 @@ function genericForward(
 				};
 				let allowed = false;
 				try {
-					const answer = await Promise.race([
-						rewriter.bare.fetch(url.toString(), {
-							method: 'OPTIONS',
-							redirect: 'manual',
-							headers: queued(
-								partitioned(
-									chromeOrderedHeaders(preflightHeaders, preflightShape),
-								),
-								queueUrgency(preflightShape),
-								// a preflight never carries credentials
-								false,
-								queueName(),
+					const preflight = rewriter.bare.fetch(url.toString(), {
+						method: 'OPTIONS',
+						redirect: 'manual',
+						headers: queued(
+							partitioned(
+								chromeOrderedHeaders(preflightHeaders, preflightShape),
 							),
-						}),
-						abortedSoon,
-					]);
+							queueUrgency(preflightShape),
+							// a preflight never carries credentials
+							false,
+							queueName(),
+						),
+					});
+					preflight.catch(() => {});
+					const answer = await Promise.race([preflight, abortedSoon]);
 					await answer.body?.cancel().catch(() => {});
 					allowed = preflightAllows(
 						answer,
