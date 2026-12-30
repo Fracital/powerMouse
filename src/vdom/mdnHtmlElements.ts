@@ -588,8 +588,10 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	item(index: number): string | null {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : -1;
 		const tokens = this.getTokens();
-		return index >= 0 && index < tokens.length ? tokens[index] : null;
+		return idx >= 0 && idx < tokens.length ? tokens[idx] : null;
 	}
 
 	contains(token: string): boolean {
@@ -836,7 +838,9 @@ export class VirtualFileList implements Iterable<VirtualFileLike> {
 	}
 
 	item(index: number): VirtualFileLike | null {
-		return index >= 0 && index < this.items.length ? this.items[index] : null;
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : -1;
+		return idx >= 0 && idx < this.items.length ? this.items[idx] : null;
 	}
 
 	[Symbol.iterator](): Iterator<VirtualFileLike> {

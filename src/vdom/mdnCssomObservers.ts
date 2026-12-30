@@ -341,7 +341,8 @@ export class VirtualMediaList {
 	}
 
 	item(index: number): string | null {
-		const idx = Math.trunc(Number(index));
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : -1;
 		return idx >= 0 && idx < this._items.length ? this._items[idx] : null;
 	}
 

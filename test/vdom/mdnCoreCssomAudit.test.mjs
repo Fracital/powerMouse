@@ -72,6 +72,7 @@ const {
 const {
 	VirtualCSSStyleDeclaration,
 	VirtualCSSStyleSheet,
+	VirtualMediaList,
 	VirtualMediaQueryList,
 	VirtualResizeObserver,
 } = await import(pathToFileURL(cssomPath).href);
@@ -377,5 +378,19 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(input.selectionDirection, 'forward');
 		input._reset();
 		assert.equal(input.selectionDirection, 'none');
+	});
+
+	test('VirtualMediaList.item and VirtualAttributeTokenList.item handle non-finite and fractional indices', () => {
+		const media = new VirtualMediaList('screen, print');
+		assert.equal(media.item(0.9), 'screen');
+		assert.equal(media.item(NaN), null);
+		assert.equal(media.item(Infinity), null);
+
+		const doc = new HtmlDocument();
+		const a = createHtmlElementForTag(doc, 'a');
+		a.setAttribute('rel', 'noopener noreferrer');
+		assert.equal(a.relList.item(1.9), 'noreferrer');
+		assert.equal(a.relList.item(NaN), null);
+		assert.equal(a.relList.item(Infinity), null);
 	});
 });
