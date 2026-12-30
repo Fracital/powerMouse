@@ -83,10 +83,14 @@ export function measureGeometry(
 			// the frame's viewport is its content box
 			const rect = element.getBoundingClientRect();
 			const style = getComputedStyle(element);
-			const left = parseFloat(style.paddingLeft) || 0;
-			const top = parseFloat(style.paddingTop) || 0;
-			const right = parseFloat(style.paddingRight) || 0;
-			const bottom = parseFloat(style.paddingBottom) || 0;
+			const px = (value: string): number => {
+				const n = parseFloat(value);
+				return Number.isFinite(n) ? n : 0;
+			};
+			const left = px(style.paddingLeft);
+			const top = px(style.paddingTop);
+			const right = px(style.paddingRight);
+			const bottom = px(style.paddingBottom);
 			while (frames.length < index) frames.push(null);
 			frames[index] = [
 				Math.round(rect.left + element.clientLeft + left),
