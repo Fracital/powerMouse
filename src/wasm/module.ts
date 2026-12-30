@@ -110,9 +110,20 @@ export async function compileModule(
 				} catch {
 					// a server that does not label the file application/wasm fails
 					// the streaming form only: the bytes compile the same
+					response.then(
+						(r) => r.body?.cancel().catch(() => {}),
+						() => {},
+					);
 					return compileAndDropBytes(
 						compile,
-						async () => (await fetch(href)).arrayBuffer(),
+						async () => {
+							const res = await fetch(href);
+							if (!res.ok) {
+								await res.body?.cancel().catch(() => {});
+								throw new Error(`HTTP ${res.status} fetching ${href}`);
+							}
+							return res.arrayBuffer();
+						},
 						href,
 					);
 				}
