@@ -5961,13 +5961,17 @@ const WORKER_REALM_BOOTSTRAP = `
 			const data = msgCodec.decode(serialized, realmExternalTable);
 			const ports = [];
 			if (typeof transferPortIdsJson === 'string' && transferPortIdsJson.length > 0) {
-				const ids = JSON.parse(transferPortIdsJson);
-				if (Array.isArray(ids)) {
-					for (let i = 0; i < ids.length; i++) {
-						if (typeof ids[i] === 'number') {
-							ports.push(resolveBridgedPort(ids[i]));
+				try {
+					const ids = JSON.parse(transferPortIdsJson);
+					if (Array.isArray(ids)) {
+						for (let i = 0; i < ids.length; i++) {
+							if (typeof ids[i] === 'number') {
+								ports.push(resolveBridgedPort(ids[i]));
+							}
 						}
 					}
+				} catch (_err) {
+					// Ignore malformed transfer id list.
 				}
 			}
 			if (kind === 1) {
