@@ -10,6 +10,20 @@ const CACHE_LIMIT = 16384;
 const SEL_CACHE_LIMIT = 4096;
 const KEY_CACHE_LIMIT = 8;
 const EMPTY_FILTERS: DynamicAttrFilter[] = [];
+const CSS_BS_RE = /\\/g;
+const CSS_DQ_RE = /"/g;
+const CSS_SQ_RE = /'/g;
+
+function formatCssQuoted(value: string, quote: '"' | "'"): string {
+	if (!value.includes('\\') && !value.includes(quote)) {
+		return `${quote}${value}${quote}`;
+	}
+	const escaped =
+		quote === '"'
+			? value.replace(CSS_BS_RE, '\\\\').replace(CSS_DQ_RE, '\\"')
+			: value.replace(CSS_BS_RE, '\\\\').replace(CSS_SQ_RE, "\\'");
+	return `${quote}${escaped}${quote}`;
+}
 
 interface KeyState {
 	bytes: number[];
@@ -1009,11 +1023,9 @@ function transformAttrSelector(
 						const obf = obfuscateId(val, key);
 						if (obf !== val) {
 							const q =
-								dq !== undefined
-									? `"${obf.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-									: sq !== undefined
-										? `'${obf.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
-										: `"${obf.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+								sq !== undefined && dq === undefined
+									? formatCssQuoted(obf, "'")
+									: formatCssQuoted(obf, '"');
 							return `:is([${prefixPart}${newName}${ws1}=${ws2}${q}${tail}],[${content}])`;
 						}
 					} else {
@@ -1031,11 +1043,9 @@ function transformAttrSelector(
 			}
 			if (nextVal !== null) {
 				const quoted =
-					dq !== undefined
-						? `"${nextVal.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-						: sq !== undefined
-							? `'${nextVal.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
-							: `"${nextVal.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+					sq !== undefined && dq === undefined
+						? formatCssQuoted(nextVal, "'")
+						: formatCssQuoted(nextVal, '"');
 				rest = `${ws1}${op}${ws2}${quoted}${tail}`;
 			}
 		}

@@ -215,7 +215,7 @@ export function nestedMark(
 		sandbox === null
 			? ''
 			: `/~${[...sandbox]
-					.map((token) => token.replace(/^allow-/, ''))
+					.map((token) => (token.startsWith('allow-') ? token.slice(6) : token))
 					.sort()
 					.join('.')}`;
 	const flags =

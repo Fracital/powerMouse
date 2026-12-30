@@ -203,16 +203,28 @@ export function policyAllowsSelf(
 			if (match) allowlist = match[1] ?? '*';
 		}
 		if (allowlist !== null) {
-			const items = allowlist.replace(/^\(|\)$/g, '').trim();
+			let pStart = 0;
+			let pEnd = allowlist.length;
+			if (pEnd > 0 && allowlist.charCodeAt(0) === 40) pStart = 1;
+			if (pEnd > pStart && allowlist.charCodeAt(pEnd - 1) === 41) pEnd--;
+			const items = (
+				pStart === 0 && pEnd === allowlist.length
+					? allowlist
+					: allowlist.slice(pStart, pEnd)
+			).trim();
 			if (!items) return false;
-			return items
-				.split(/\s+/)
-				.some(
-					(item) =>
-						item === '*' ||
-						item === 'self' ||
-						sameOriginItem(item.replace(/^"|"$/g, ''), origin),
-				);
+			return items.split(/\s+/).some((item) => {
+				if (item === '*' || item === 'self') return true;
+				let qStart = 0;
+				let qEnd = item.length;
+				if (qEnd > 0 && item.charCodeAt(0) === 34) qStart = 1;
+				if (qEnd > qStart && item.charCodeAt(qEnd - 1) === 34) qEnd--;
+				const unquoted =
+					qStart === 0 && qEnd === item.length
+						? item
+						: item.slice(qStart, qEnd);
+				return sameOriginItem(unquoted, origin);
+			});
 		}
 	}
 	if (featurePolicy !== null)
