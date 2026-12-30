@@ -1658,15 +1658,20 @@ export function lowerCompartmentScript(
 	const allowSloppy = options.allowSloppy === true;
 	const cacheable = code.length <= LOWER_CACHE_MAX_BYTES;
 	let cacheKey = '';
+	let fullHash: string | undefined;
 	if (cacheable) {
-		cacheKey = `${allowSloppy ? '1' : '0'}:${code.length}:${hashLowerSource(code)}`;
+		const isFull = code.length <= FAST_HASH_THRESHOLD;
+		const keyHash = isFull
+			? (fullHash = hashLowerSourceFull(code))
+			: hashLowerSource(code);
+		cacheKey = `${allowSloppy ? '1' : '0'}:${code.length}:${keyHash}`;
 		const cached = lowerCache.get(cacheKey);
 		if (
 			cached !== undefined &&
 			(cached.source !== null
 				? cached.source === code
 				: cached.fullHash !== undefined &&
-					cached.fullHash === hashLowerSourceFull(code))
+					cached.fullHash === (fullHash ?? (fullHash = hashLowerSourceFull(code))))
 		) {
 			if (lastLowerCacheKey !== cacheKey) {
 				lowerCache.delete(cacheKey);
@@ -1710,7 +1715,13 @@ export function lowerCompartmentScript(
 				lastLowerCacheKey = cacheKey;
 			}
 			if (result.prelowered) {
-				persistLoweredEntry(cacheKey, hashLowerSourceFull(code), result.code);
+				// Reuse the fullHash already computed for <=512KB scripts instead of
+				// hashing the source string a second time before persistence.
+				persistLoweredEntry(
+					cacheKey,
+					fullHash ?? (fullHash = hashLowerSourceFull(code)),
+					result.code,
+				);
 			}
 		}
 		return result;
