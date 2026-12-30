@@ -234,6 +234,15 @@ export class AdSessionTracker {
 // Wisp v2 and TLV wire helpers
 // ---------------------------------------------------------------------------
 
+function readU16LE(b: Uint8Array, off: number): number {
+	return b[off] | (b[off + 1] << 8);
+}
+
+function writeU16LE(b: Uint8Array, off: number, v: number): void {
+	b[off] = v & 0xff;
+	b[off + 1] = (v >>> 8) & 0xff;
+}
+
 function readU32LE(b: Uint8Array, off: number): number {
 	return (
 		(b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0
@@ -262,11 +271,10 @@ function buildWispPacket(
 function buildClientInfoPacket(): Uint8Array {
 	// major(u8=2), minor(u8=0), ext 0xE5, len(u32 LE=2), ver(u8=1), flags(u8=0x03)
 	const payload = new Uint8Array(2 + 5 + 2);
-	const view = new DataView(payload.buffer);
 	payload[0] = 2;
 	payload[1] = 0;
 	payload[2] = EXT_TRANSPARENT_HTTP;
-	view.setUint32(3, 2, true);
+	writeU32LE(payload, 3, 2);
 	payload[7] = EXT_VERSION;
 	payload[8] = EXT_FLAGS;
 	return buildWispPacket(WISP_INFO, 0, payload);
@@ -276,15 +284,10 @@ function serverInfoOffersTransparentHttp(payload: Uint8Array): boolean {
 	if (payload.byteLength < 2) return false;
 	const major = payload[0];
 	if (major < 2) return false;
-	const view = new DataView(
-		payload.buffer,
-		payload.byteOffset,
-		payload.byteLength,
-	);
 	let off = 2;
 	while (off + 5 <= payload.byteLength) {
 		const id = payload[off];
-		const len = view.getUint32(off + 1, true);
+		const len = readU32LE(payload, off + 1);
 		off += 5;
 		if (off + len > payload.byteLength) return false;
 		if (id === EXT_TRANSPARENT_HTTP) {
@@ -302,9 +305,8 @@ function buildConnectPacket(
 ): Uint8Array {
 	const hostBytes = textEncoder.encode(host);
 	const payload = new Uint8Array(3 + hostBytes.byteLength);
-	const view = new DataView(payload.buffer);
 	payload[0] = STREAM_HTTP;
-	view.setUint16(1, port, true);
+	writeU16LE(payload, 1, port);
 	payload.set(hostBytes, 3);
 	return buildWispPacket(WISP_CONNECT, streamId, payload);
 }
@@ -359,24 +361,23 @@ export function encodeReqHead(
 	}
 
 	const payload = new Uint8Array(totalLen);
-	const view = new DataView(payload.buffer);
 	let off = 0;
 	payload[off++] = flags;
 	payload[off++] = methodBytes.byteLength;
 	payload.set(methodBytes, off);
 	off += methodBytes.byteLength;
-	view.setUint16(off, pathBytes.byteLength, true);
+	writeU16LE(payload, off, pathBytes.byteLength);
 	off += 2;
 	payload.set(pathBytes, off);
 	off += pathBytes.byteLength;
-	view.setUint16(off, encodedHeaders.length, true);
+	writeU16LE(payload, off, encodedHeaders.length);
 	off += 2;
 	for (const [nb, vb] of encodedHeaders) {
-		view.setUint16(off, nb.byteLength, true);
+		writeU16LE(payload, off, nb.byteLength);
 		off += 2;
 		payload.set(nb, off);
 		off += nb.byteLength;
-		view.setUint16(off, vb.byteLength, true);
+		writeU16LE(payload, off, vb.byteLength);
 		off += 2;
 		payload.set(vb, off);
 		off += vb.byteLength;
@@ -394,33 +395,28 @@ export interface ParsedRespHead {
 export function parseRespHead(payload: Uint8Array): ParsedRespHead {
 	if (payload.byteLength < 6)
 		throw new Error('truncated transparent HTTP RESP_HEAD');
-	const view = new DataView(
-		payload.buffer,
-		payload.byteOffset,
-		payload.byteLength,
-	);
 	let off = 0;
 	const flags = payload[off++];
-	const status = view.getUint16(off, true);
+	const status = readU16LE(payload, off);
 	off += 2;
 	const protoLen = payload[off++];
 	if (off + protoLen + 2 > payload.byteLength)
 		throw new Error('truncated transparent HTTP RESP_HEAD proto');
 	const proto = textDecoder.decode(payload.subarray(off, off + protoLen));
 	off += protoLen;
-	const count = view.getUint16(off, true);
+	const count = readU16LE(payload, off);
 	off += 2;
 	const headers: RawHeaders = [];
 	for (let i = 0; i < count; i++) {
 		if (off + 2 > payload.byteLength)
 			throw new Error('truncated transparent HTTP RESP_HEAD header name');
-		const nl = view.getUint16(off, true);
+		const nl = readU16LE(payload, off);
 		off += 2;
 		if (off + nl + 2 > payload.byteLength)
 			throw new Error('truncated transparent HTTP RESP_HEAD header value');
 		const name = textDecoder.decode(payload.subarray(off, off + nl));
 		off += nl;
-		const vl = view.getUint16(off, true);
+		const vl = readU16LE(payload, off);
 		off += 2;
 		if (off + vl > payload.byteLength)
 			throw new Error('truncated transparent HTTP RESP_HEAD header value body');
@@ -437,12 +433,7 @@ export function parseErrorFrame(payload: Uint8Array): {
 } {
 	// holyWisp HW_THTTP_ERROR (0x14): code(u16 LE) + msg[payload_len - 2]
 	if (payload.byteLength < 2) return { status: 502, message: 'protocol error' };
-	const view = new DataView(
-		payload.buffer,
-		payload.byteOffset,
-		payload.byteLength,
-	);
-	const status = view.getUint16(0, true);
+	const status = readU16LE(payload, 0);
 	const message = textDecoder.decode(payload.subarray(2));
 	return { status, message };
 }
