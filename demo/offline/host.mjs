@@ -1474,14 +1474,17 @@ const WORKER_PRELUDE = `(() => {
 			waiting.delete(data.id);
 			if (!wait) return;
 			if (data.error) wait.reject(new TypeError('Failed to fetch'));
-			else
+			else {
+				const nullBody =
+					data.status === 204 || data.status === 205 || data.status === 304;
 				wait.resolve(
-					new Response(data.body, {
+					new Response(nullBody ? null : data.body, {
 						status: data.status,
 						statusText: data.statusText,
 						headers: data.headers,
 					}),
 				);
+			}
 		};
 		self.importScripts = function importScripts(...urls) {
 			return Reflect.apply(
