@@ -103,13 +103,10 @@ export default class TransportWorker {
 				BOOT_TIMEOUT_MS,
 			);
 		});
-		return Promise.race([
-			this.#rpc.call('init', descriptor, transfer),
-			this.#failed,
-			timeout,
-		]).finally(() => {
-			clearTimeout(timer);
-		});
+		const initCall = this.#rpc.call('init', descriptor, transfer);
+		const clearTimer = () => clearTimeout(timer);
+		initCall.then(clearTimer, clearTimer);
+		return Promise.race([initCall, this.#failed, timeout]);
 	}
 	/** replace the transport; in-flight requests finish on the old one */
 	setTransport(

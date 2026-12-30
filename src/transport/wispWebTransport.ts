@@ -634,7 +634,9 @@ export function discoveryURL(wisp: string, options: WispWebTransportOptions) {
 }
 
 function timeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	let timer: ReturnType<typeof setTimeout>;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const clearTimer = () => clearTimeout(timer);
+	promise.then(clearTimer, clearTimer);
 	return Promise.race([
 		promise,
 		new Promise<never>((_, reject) => {
@@ -643,7 +645,7 @@ function timeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
 				ms,
 			);
 		}),
-	]).finally(() => clearTimeout(timer));
+	]);
 }
 
 function fromBase64(value: string): Uint8Array<ArrayBuffer> {
