@@ -2402,7 +2402,7 @@ export class ExtensionRegistry {
 		const data = await this.#area(loaded, area);
 		const select = (keys: unknown) => {
 			if (keys === null || keys === undefined) return copy(data);
-			const out: Record<string, unknown> = {};
+			const out: Record<string, unknown> = Object.create(null);
 			if (typeof keys === 'string') {
 				if (Object.hasOwn(data, keys)) out[keys] = copy(data[keys]);
 			} else if (Array.isArray(keys)) {
