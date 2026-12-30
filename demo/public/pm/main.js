@@ -6906,6 +6906,7 @@ function ago(iso, now = Date.now()) {
  * its unit, or the start of the next larger unit, whichever comes first */
 function agoChangesIn(iso, now = Date.now()) {
 	const elapsed = now - new Date(iso);
+	if (!Number.isFinite(elapsed)) return Infinity;
 	const at = AGO_UNITS.findIndex(([unit]) => elapsed >= unit * 1000);
 	if (at === -1) return AGO_UNITS.at(-1)[0] * 1000 - elapsed; // just now
 	const unit = AGO_UNITS[at][0] * 1000;
