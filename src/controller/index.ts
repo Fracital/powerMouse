@@ -7118,7 +7118,7 @@ export class StompController extends EventTarget {
 			if (!hasReferer && refUrl) {
 				const refHeader =
 					refUrl.origin === currentUrl.origin
-						? refUrl.href.split('#')[0]
+						? stripHash(refUrl.href)
 						: `${refUrl.origin}/`;
 				headers.push(['referer', refHeader]);
 			}
@@ -7778,7 +7778,7 @@ export class StompController extends EventTarget {
 	 * clicking a homepage button renders immediately.
 	 */
 	async prefetchShadowPage(targetUrl: string): Promise<void> {
-		if (this.#closed || !/^https?:/i.test(targetUrl)) return;
+		if (this.#closed || !isHttpPrefix(targetUrl)) return;
 		const existing = this.#shadowPrefetchHtml.get(targetUrl);
 		if (existing && Date.now() < existing.expiresAt) return;
 		let htmlRes: { text: string; finalUrl: string; status: number };
@@ -7811,7 +7811,7 @@ export class StompController extends EventTarget {
 			if (assets.length >= 24 || !raw) return;
 			try {
 				const abs = new URL(raw, baseUrl).href;
-				if (!/^https?:/i.test(abs) || seen.has(abs)) return;
+				if (!isHttpPrefix(abs) || seen.has(abs)) return;
 				seen.add(abs);
 				assets.push({ url: abs, dest });
 			} catch {
@@ -10711,9 +10711,10 @@ export class Frame extends EventTarget {
 	#stopped = new Map<string, number>();
 	/** the frame is sent to `routed` again: a stop the worker may still hold for it is over first */
 	async #resume(routed: string) {
-		const until = this.#stopped.get(routed.split('#')[0]);
+		const key = stripHash(routed);
+		const until = this.#stopped.get(key);
 		if (until === undefined) return;
-		this.#stopped.delete(routed.split('#')[0]);
+		this.#stopped.delete(key);
 		if (Date.now() < until)
 			await this.controller.navigationSent(routed).catch(() => {});
 	}
@@ -10735,7 +10736,7 @@ export class Frame extends EventTarget {
 	stayedAt(routed: string | null) {
 		if (routed !== null) {
 			const sent = this.#sent;
-			if (!sent || sent.split('#')[0] !== routed.split('#')[0]) return;
+			if (!sent || stripHash(sent) !== stripHash(routed)) return;
 			this.#sent = null;
 			for (const resolve of this.#awaitingReport) resolve();
 			this.#awaitingReport.clear();
@@ -10768,7 +10769,7 @@ export class Frame extends EventTarget {
 		if (sent && sentFrom === location.origin) {
 			// (its request may come after this: the frame's stop ends the
 			// navigation, but the browser may have handed it to the worker)
-			this.#stopped.set(sent.split('#')[0], Date.now() + EARLY_STOP_MS);
+			this.#stopped.set(stripHash(sent), Date.now() + EARLY_STOP_MS);
 			asked.push(this.controller.stopNavigation(sent, true).catch(() => {}));
 		}
 		const run = this.#runs[this.#at];
@@ -10999,3 +11000,21 @@ export {
 };
 
 export default StompController;
+
+function stripHash(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+}
+
+function isHttpPrefix(url: string): boolean {
+	if (url.length < 5) return false;
+	if (
+		(url.charCodeAt(0) | 32) !== 104 ||
+		(url.charCodeAt(1) | 32) !== 116 ||
+		(url.charCodeAt(2) | 32) !== 116 ||
+		(url.charCodeAt(3) | 32) !== 112
+	)
+		return false;
+	const c4 = url.charCodeAt(4);
+	return c4 === 58 || ((c4 | 32) === 115 && url.charCodeAt(5) === 58);
+}
