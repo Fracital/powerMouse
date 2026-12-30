@@ -1089,6 +1089,12 @@ function refuseIncoming(
 			}
 		} catch {
 			// the session ended
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// already released
+			}
 		}
 	})();
 }
@@ -1337,7 +1343,11 @@ function pipeOf(
 		for (let index = 1; index < count; index++)
 			session.createBidirectionalStream().then(
 				(stream) => {
-					if (ended) return;
+					if (ended) {
+						stream.writable.close().catch(() => {});
+						stream.readable.cancel().catch(() => {});
+						return;
+					}
 					const writer = stream.writable.getWriter();
 					// the LANE packet first: type, stream 0, the lane's index
 					// (a refusal is told by its reader: laneEnded)
@@ -1426,6 +1436,12 @@ function pipeOf(
 			}
 		} catch {
 			// the session ended
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// already released
+			}
 		}
 	})();
 
