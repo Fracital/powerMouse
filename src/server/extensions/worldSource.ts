@@ -24,22 +24,24 @@ const WS_TEST_RE = /\s/;
 const WS_GLOBAL_RE = /\s/g;
 
 /** the names after which a `/` starts a regular expression */
-const BEFORE_EXPRESSION = new Set([
-	'return',
-	'typeof',
-	'instanceof',
-	'in',
-	'of',
-	'new',
-	'delete',
-	'void',
-	'throw',
-	'case',
-	'do',
-	'else',
-	'yield',
-	'await',
-]);
+const isBeforeExpression = (text: string): boolean => {
+	switch (text.length) {
+		case 2:
+			return text === 'in' || text === 'of' || text === 'do';
+		case 3:
+			return text === 'new';
+		case 4:
+			return text === 'void' || text === 'case' || text === 'else';
+		case 5:
+			return text === 'throw' || text === 'yield' || text === 'await';
+		case 6:
+			return text === 'return' || text === 'typeof' || text === 'delete';
+		case 10:
+			return text === 'instanceof';
+		default:
+			return false;
+	}
+};
 
 const PUNCTUATORS = [
 	'>>>=',
@@ -136,7 +138,7 @@ export function tokenize(source: string): Token[] {
 	const regexAllowed = () => {
 		const last = tokens[tokens.length - 1];
 		if (!last) return true;
-		if (last.kind === 'n') return BEFORE_EXPRESSION.has(last.text);
+		if (last.kind === 'n') return isBeforeExpression(last.text);
 		if (last.kind === 't') return last.text.endsWith('${');
 		if (last.kind === 'p')
 			return last.text !== ')' && last.text !== ']' && last.text !== '}';
@@ -415,7 +417,7 @@ export function worldModule(source: string, url: string): string {
 					last.kind === 's' ||
 					last.kind === 'o' ||
 					(last.kind === 't' && last.text.endsWith('`')) ||
-					(last.kind === 'n' && !BEFORE_EXPRESSION.has(last.text)) ||
+					(last.kind === 'n' && !isBeforeExpression(last.text)) ||
 					(last.kind === 'p' &&
 						(last.text === ')' || last.text === ']' || last.text === '}'));
 				const continues =
