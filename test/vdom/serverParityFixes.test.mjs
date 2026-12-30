@@ -26,6 +26,7 @@ export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, Virtu
 export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement, VirtualHTMLSelectElement, VirtualHTMLOptionElement, VirtualHTMLTextAreaElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
 export { VirtualMediaSource, VirtualSourceBuffer } from ${JSON.stringify(join(cwd, 'src/vdom/WorkerGraphicsMediaApis.ts'))};
 export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCanvasGraphics.ts'))};
+export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -840,6 +841,55 @@ test('VirtualCanvasGradient and VirtualPath2D enforce WebIDL error types and sin
 		assert.throws(
 			() => path.ellipse(0, 0, -1, 2, 0, 0, Math.PI),
 			(err) => err.name === 'IndexSizeError' && err instanceof DOMException,
+		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualSVGLength and VirtualSVGAngle validate NaN unitType/values and coerce once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const len = new mod.VirtualSVGLength();
+		let strCalls = 0;
+		assert.throws(
+			() => {
+				len.valueAsString = {
+					toString() {
+						strCalls++;
+						return 'bad-unit';
+					},
+				};
+			},
+			(err) => err.name === 'SyntaxError',
+		);
+		assert.equal(strCalls, 1);
+
+		assert.throws(
+			() => len.newValueSpecifiedUnits(Number.NaN, 10),
+			(err) => err.name === 'NotSupportedError',
+		);
+		assert.throws(
+			() => len.newValueSpecifiedUnits(5, Number.NaN),
+			(err) => err instanceof TypeError,
+		);
+		assert.throws(
+			() => len.convertToSpecifiedUnits(Number.NaN),
+			(err) => err.name === 'NotSupportedError',
+		);
+
+		const angle = new mod.VirtualSVGAngle();
+		assert.throws(
+			() => angle.newValueSpecifiedUnits(Number.NaN, 45),
+			(err) => err.name === 'NotSupportedError',
+		);
+		assert.throws(
+			() => angle.newValueSpecifiedUnits(2, Number.POSITIVE_INFINITY),
+			(err) => err instanceof TypeError,
+		);
+		assert.throws(
+			() => angle.convertToSpecifiedUnits(Number.NaN),
+			(err) => err.name === 'NotSupportedError',
 		);
 	} finally {
 		cleanup();

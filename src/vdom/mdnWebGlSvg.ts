@@ -6010,7 +6010,7 @@ export class VirtualSVGLength {
 			);
 		if (!m) {
 			throw new VirtualDOMException(
-				`Invalid SVGLength string: ${raw}`,
+				`Invalid SVGLength string: ${trimmed}`,
 				'SyntaxError',
 			);
 		}
@@ -6025,27 +6025,33 @@ export class VirtualSVGLength {
 		unitType: number,
 		valueInSpecifiedUnits: number,
 	): void {
-		if (unitType < 1 || unitType > 10) {
+		const unit = Number(unitType);
+		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
 			throw new VirtualDOMException(
-				`Invalid SVGLength unitType: ${unitType}`,
+				`Invalid SVGLength unitType: ${unit}`,
 				'NotSupportedError',
 			);
 		}
-		this._unitType = unitType;
-		this._valueInSpecifiedUnits = Number(valueInSpecifiedUnits);
+		const n = Number(valueInSpecifiedUnits);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('SVGLength value must be finite');
+		}
+		this._unitType = unit;
+		this._valueInSpecifiedUnits = n;
 		this._notify();
 	}
 
 	convertToSpecifiedUnits(unitType: number): void {
-		if (unitType < 1 || unitType > 10) {
+		const unit = Number(unitType);
+		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
 			throw new VirtualDOMException(
-				`Invalid SVGLength unitType: ${unitType}`,
+				`Invalid SVGLength unitType: ${unit}`,
 				'NotSupportedError',
 			);
 		}
 		const px = this.value;
-		const nextFactor = SVG_LENGTH_UNITS[unitType]?.toPx ?? 1;
-		this._unitType = unitType;
+		const nextFactor = SVG_LENGTH_UNITS[unit]?.toPx ?? 1;
+		this._unitType = unit;
 		this._valueInSpecifiedUnits = nextFactor !== 0 ? px / nextFactor : px;
 		this._notify();
 	}
@@ -6175,25 +6181,31 @@ export class VirtualSVGAngle {
 		unitType: number,
 		valueInSpecifiedUnits: number,
 	): void {
-		if (unitType < 1 || unitType > 4) {
+		const unit = Number(unitType);
+		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
 			throw new VirtualDOMException(
-				`Invalid SVGAngle unitType: ${unitType}`,
+				`Invalid SVGAngle unitType: ${unit}`,
 				'NotSupportedError',
 			);
 		}
-		this.unitType = unitType;
-		this.valueInSpecifiedUnits = Number(valueInSpecifiedUnits);
+		const n = Number(valueInSpecifiedUnits);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('SVGAngle value must be finite');
+		}
+		this.unitType = unit;
+		this.valueInSpecifiedUnits = n;
 	}
 
 	convertToSpecifiedUnits(unitType: number): void {
-		if (unitType < 1 || unitType > 4) {
+		const unit = Number(unitType);
+		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
 			throw new VirtualDOMException(
-				`Invalid SVGAngle unitType: ${unitType}`,
+				`Invalid SVGAngle unitType: ${unit}`,
 				'NotSupportedError',
 			);
 		}
 		const deg = this.value;
-		this.unitType = unitType;
+		this.unitType = unit;
 		this.value = deg;
 	}
 }
