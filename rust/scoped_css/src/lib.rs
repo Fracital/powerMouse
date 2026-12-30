@@ -1648,4 +1648,37 @@ mod tests {
             assert!(out.css.contains(&format!(".kf-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_import_layer_supports_nesting_data_url_math_fuzz() {
+        let mut state: u32 = 0x243f_6a88;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@import url(\"data:text/css;utf8,.x{color:red}\") layer(u) supports(display: grid);",
+            "@media (min-width: 30rem) { @container (inline-size > 20rem) { .n { & > .c { gap: min(1rem, 2cqw); } } } }",
+            ".v { color: var(--a, var(--b, var(--c, #123))); }",
+            ".u { background: url(\"data:image/svg+xml;utf8,<svg></svg>\"); }",
+            ".m { width: clamp(1rem, max(2vw, 3cqw), calc(10rem + 1vw)); }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .st-{i} {{ margin: 0; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".st-{i}")));
+        }
+    }
 }
