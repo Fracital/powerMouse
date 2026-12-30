@@ -1306,4 +1306,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_try_finally_switch_label_template_wasm() {
+		let mut state: u32 = 0x243f_6a88;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function tf{i}(x) {{ let r = {a}; try {{ if (x) return r + {b}; throw {b}; }} catch (e) {{ r += e; }} finally {{ r += 1; }} return r; }} tf{i}({i} % 2);"),
+				format!("function sf{i}(k) {{ let s = 0; switch (k % 3) {{ case 0: s += {a}; case 1: s += {b}; break; default: s += {a} + {b}; }} return s; }} sf{i}({i});"),
+				format!("function ll{i}() {{ let n = 0; outer: for (let x = 0; x < 4; x++) {{ for (let y = 0; y < 4; y++) {{ if (y === 1) continue outer; if (x === 2) break outer; n += {a}; }} }} return n + {b}; }} ll{i}();"),
+				format!("function tl{i}() {{ let v = {a} + {b}; return `sum=${{v}},diff=${{{a} - {b}}}`.length; }} tl{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("tf_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
