@@ -228,13 +228,24 @@ export class VirtualCookieJar {
 	}
 
 	setCookie(raw: string, currentUrl: URL, fromHttp = false): void {
-		const parts = raw
-			.split(';')
-			.map((p) => p.trim())
-			.filter(Boolean);
-		if (parts.length === 0) return;
+		const len = raw.length;
+		let pos = 0;
+		let first = '';
+		while (pos < len) {
+			let semi = raw.indexOf(';', pos);
+			if (semi === -1) semi = len;
+			let s = pos;
+			let e = semi;
+			while (s < e && isCspWs(raw.charCodeAt(s))) s++;
+			while (e > s && isCspWs(raw.charCodeAt(e - 1))) e--;
+			pos = semi + 1;
+			if (s < e) {
+				first = raw.slice(s, e);
+				break;
+			}
+		}
+		if (!first) return;
 
-		const first = parts[0];
 		const eqIdx = first.indexOf('=');
 		if (eqIdx <= 0) return;
 		const name = first.slice(0, eqIdx).trim();
@@ -249,8 +260,16 @@ export class VirtualCookieJar {
 		let httpOnly = false;
 		let sameSite: 'Strict' | 'Lax' | 'None' = 'Lax';
 
-		for (let i = 1; i < parts.length; i++) {
-			const attr = parts[i];
+		while (pos < len) {
+			let semi = raw.indexOf(';', pos);
+			if (semi === -1) semi = len;
+			let s = pos;
+			let e = semi;
+			while (s < e && isCspWs(raw.charCodeAt(s))) s++;
+			while (e > s && isCspWs(raw.charCodeAt(e - 1))) e--;
+			pos = semi + 1;
+			if (s >= e) continue;
+			const attr = raw.slice(s, e);
 			const aEq = attr.indexOf('=');
 			const attrName = (aEq === -1 ? attr : attr.slice(0, aEq))
 				.trim()
