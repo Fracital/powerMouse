@@ -212,7 +212,8 @@ export class VirtualCookieJar {
 	}
 
 	#domainMatches(cookieDomain: string, hostname: string): boolean {
-		const normCookie = cookieDomain.toLowerCase().replace(/^\./, '');
+		const lower = cookieDomain.toLowerCase();
+		const normCookie = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 		const normHost = hostname.toLowerCase();
 		return normHost === normCookie || normHost.endsWith(`.${normCookie}`);
 	}
@@ -257,7 +258,8 @@ export class VirtualCookieJar {
 			const attrVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
 
 			if (attrName === 'domain' && attrVal) {
-				const candidate = attrVal.toLowerCase().replace(/^\./, '');
+				const lower = attrVal.toLowerCase();
+				const candidate = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 				if (
 					this.#isPublicSuffix(candidate) ||
 					!this.#domainMatches(candidate, currentUrl.hostname)
@@ -504,10 +506,7 @@ export class RealmEnvironment {
 			} else {
 				msg = String(err);
 			}
-			fn.call(
-				globalThis.console,
-				`[realm:${kind}] ${msg.slice(0, 512)}`,
-			);
+			fn.call(globalThis.console, `[realm:${kind}] ${msg.slice(0, 512)}`);
 		} catch {
 			// Never let diagnostic logging disrupt timer isolation.
 		}

@@ -1512,7 +1512,19 @@ function normalizeHeaderValue(value: string): string {
 	if (/[\0\r\n]/.test(str)) {
 		throw new TypeError(`Invalid header value: '${str}'`);
 	}
-	return str.replace(/^[\t ]+|[\t ]+$/g, '');
+	let start = 0;
+	let end = str.length;
+	while (start < end) {
+		const c = str.charCodeAt(start);
+		if (c !== 0x20 && c !== 0x09) break;
+		start++;
+	}
+	while (end > start) {
+		const c = str.charCodeAt(end - 1);
+		if (c !== 0x20 && c !== 0x09) break;
+		end--;
+	}
+	return start === 0 && end === str.length ? str : str.slice(start, end);
 }
 
 export type VirtualHeadersInit =
