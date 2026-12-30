@@ -598,7 +598,8 @@ export function calledNavigation(
 		const from = entryObject(current());
 		const gone: Entry[] = [];
 		if (kind === 'push') {
-			gone.push(...entries.splice(index + 1, Infinity));
+			const removed = entries.splice(index + 1, Infinity);
+			for (let i = 0; i < removed.length; i++) gone.push(removed[i]);
 			entries.push({
 				url,
 				key: uuid(),

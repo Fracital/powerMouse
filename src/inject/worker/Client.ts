@@ -592,7 +592,7 @@ export default class WorkerClient extends Client {
 	 */
 	releaseHeld(events: readonly MessageEvent[] | undefined) {
 		if (!events?.length) return;
-		preambleHeld.push(...events);
+		for (let i = 0; i < events.length; i++) preambleHeld.push(events[i]);
 		Reflect.apply(nativeSetTimeout, globalThis, [releasePreambleHeld]);
 	}
 	/**

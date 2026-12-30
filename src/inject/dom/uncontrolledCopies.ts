@@ -462,8 +462,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 						Reflect.apply(revokeObjectURL, realm.URL, [url]);
 					}
 				// the images that hold the copies still shown stay with them
-				if (previous.kept?.length && state.made.length)
-					(state.kept ??= []).push(...previous.kept);
+				if (previous.kept?.length && state.made.length) {
+					const kept = (state.kept ??= []);
+					for (let i = 0; i < previous.kept.length; i++)
+						kept.push(previous.kept[i]);
+				}
 				previous.kept = undefined;
 			}
 			perOwner.set(key, state);
