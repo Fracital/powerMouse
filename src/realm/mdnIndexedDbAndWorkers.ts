@@ -6601,15 +6601,21 @@ export class VirtualWorker extends VirtualEventTarget {
 	}
 
 	#startWithStompRealm(options?: VirtualWorkerOptions): void {
+		const scriptSource = options?.scriptSource;
+		const scriptLoader = options?.scriptLoader;
+		const syncScriptLoader = options?.syncScriptLoader;
+		const realmOptions = options?.realmOptions;
+		const fetchFn = options?.fetchFn;
+		const navigatorSnapshot = options?.navigatorSnapshot;
 		const loadSource = async (): Promise<string> => {
-			if (options?.scriptSource !== undefined) {
-				return options.scriptSource;
+			if (scriptSource !== undefined) {
+				return scriptSource;
 			}
 			if (this.#pinnedBlob) {
 				return await this.#pinnedBlob.text();
 			}
-			if (options?.scriptLoader) {
-				return await options.scriptLoader(this.scriptURL);
+			if (scriptLoader) {
+				return await scriptLoader(this.scriptURL);
 			}
 			throw createDOMException(
 				`No scriptSource or scriptLoader provided for worker ${this.scriptURL}.`,
@@ -6622,9 +6628,9 @@ export class VirtualWorker extends VirtualEventTarget {
 			.then((source) => {
 				if (this.#terminated) return;
 				const realm = new StompRealm({
-					...options?.realmOptions,
-					...(options?.fetchFn && !options?.realmOptions?.network
-						? { network: { fetch: options.fetchFn } }
+					...realmOptions,
+					...(fetchFn && !realmOptions?.network
+						? { network: { fetch: fetchFn } }
 						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
@@ -6676,9 +6682,9 @@ export class VirtualWorker extends VirtualEventTarget {
 				) => void;
 
 				let navJson = '{}';
-				if (options?.navigatorSnapshot) {
+				if (navigatorSnapshot) {
 					try {
-						navJson = JSON.stringify(options.navigatorSnapshot);
+						navJson = JSON.stringify(navigatorSnapshot);
 					} catch {
 						navJson = '{}';
 					}
@@ -6862,10 +6868,10 @@ export class VirtualWorker extends VirtualEventTarget {
 						for (const resolvedUrl of resolvedUrls) {
 							try {
 								let loaded: unknown;
-								if (typeof options?.syncScriptLoader === 'function') {
-									loaded = options.syncScriptLoader(resolvedUrl);
-								} else if (typeof options?.scriptLoader === 'function') {
-									loaded = options.scriptLoader(resolvedUrl);
+								if (typeof syncScriptLoader === 'function') {
+									loaded = syncScriptLoader(resolvedUrl);
+								} else if (typeof scriptLoader === 'function') {
+									loaded = scriptLoader(resolvedUrl);
 								} else {
 									return `NetworkError:Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${resolvedUrl}' failed to load (no synchronous script loader).`;
 								}
@@ -7465,10 +7471,11 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 		const key = registry.getKey(this.origin, this.scriptURL, this.name);
 		let instance = registry.get(key);
 
-		const pinnedBlob =
-			resolved.protocol === 'blob:' && options?.resolveBlobUrl
-				? options.resolveBlobUrl(this.scriptURL)
-				: undefined;
+		const resolveBlobUrl =
+			resolved.protocol === 'blob:' ? options?.resolveBlobUrl : undefined;
+		const pinnedBlob = resolveBlobUrl
+			? resolveBlobUrl(this.scriptURL)
+			: undefined;
 
 		if (!instance) {
 			instance = this.#createInstance(key, registry, options, pinnedBlob);
@@ -7565,7 +7572,8 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			);
 		};
 
-		if (options?.executor) {
+		const executor = options?.executor;
+		if (executor) {
 			const ctx: VirtualSharedWorkerExecutorContext = {
 				scriptURL: this.scriptURL,
 				origin: this.origin,
@@ -7575,7 +7583,7 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				},
 			};
 			Promise.resolve()
-				.then(() => options.executor!(ctx))
+				.then(() => executor(ctx))
 				.then((h) => {
 					handle = h ?? null;
 					markReady();
@@ -7584,15 +7592,20 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			return instance;
 		}
 
+		const scriptSource = options?.scriptSource;
+		const scriptLoader = options?.scriptLoader;
+		const realmOptions = options?.realmOptions;
+		const fetchFn = options?.fetchFn;
+		const navigatorSnapshot = options?.navigatorSnapshot;
 		const loadSource = async (): Promise<string> => {
-			if (options?.scriptSource !== undefined) {
-				return options.scriptSource;
+			if (scriptSource !== undefined) {
+				return scriptSource;
 			}
 			if (pinnedBlob) {
 				return await pinnedBlob.text();
 			}
-			if (options?.scriptLoader) {
-				return await options.scriptLoader(this.scriptURL);
+			if (scriptLoader) {
+				return await scriptLoader(this.scriptURL);
 			}
 			throw createDOMException(
 				`No scriptSource or scriptLoader provided for shared worker ${this.scriptURL}.`,
@@ -7605,9 +7618,9 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			.then((source) => {
 				if (instance.terminated) return;
 				realm = new StompRealm({
-					...options?.realmOptions,
-					...(options?.fetchFn && !options?.realmOptions?.network
-						? { network: { fetch: options.fetchFn } }
+					...realmOptions,
+					...(fetchFn && !realmOptions?.network
+						? { network: { fetch: fetchFn } }
 						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
@@ -7676,9 +7689,9 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				) => void;
 
 				let navJson = '{}';
-				if (options?.navigatorSnapshot) {
+				if (navigatorSnapshot) {
 					try {
-						navJson = JSON.stringify(options.navigatorSnapshot);
+						navJson = JSON.stringify(navigatorSnapshot);
 					} catch {
 						navJson = '{}';
 					}
