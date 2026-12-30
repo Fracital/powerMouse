@@ -335,9 +335,9 @@ export default class RemoteTransport implements ProxyTransport {
 			if (opened) deliver(data as WebSocketMessage);
 			else pending.push(data as WebSocketMessage);
 		});
-		onPort(port, 'messageerror', () =>
-			onerror('Message error in transport port'),
-		);
+		onPort(port, 'messageerror', () => {
+			if (!over) onerror('Message error in transport port');
+		});
 
 		return [
 			(data) => {

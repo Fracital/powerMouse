@@ -171,6 +171,8 @@ interface HostLink {
 	slow: boolean;
 	/** this realm's riders: end each (`lost`: the host is gone) */
 	riders: Set<(lost: boolean) => void>;
+	/** remove the pagehide listener once the host link is gone */
+	unlisten?: () => void;
 }
 
 /** this realm's connection to the carrier host, once the controller handed it one */
@@ -231,6 +233,7 @@ export function useCarrierHost(port: MessagePort) {
 		last = now;
 		if (!onTime || !link.heard || now - link.heard < GONE_MS) return;
 		clearInterval(timer);
+		link.unlisten?.();
 		if (host === link) host = null;
 		rpc.abort('the carrier host is gone');
 		for (const end of [...link.riders]) {
@@ -243,8 +246,8 @@ export function useCarrierHost(port: MessagePort) {
 	}, ALIVE_MS);
 	// a page that unloads lets its riders go at once, and what it holds of
 	// the host's pool
-	if (page)
-		addEventListener('pagehide', (event) => {
+	if (page) {
+		const onPageHide = (event: Event) => {
 			if ((event as PageTransitionEvent).persisted) return;
 			for (const end of [...link.riders]) {
 				try {
@@ -258,7 +261,10 @@ export function useCarrierHost(port: MessagePort) {
 			} catch {
 				// the port is gone
 			}
-		});
+		};
+		addEventListener('pagehide', onPageHide);
+		link.unlisten = () => removeEventListener('pagehide', onPageHide);
+	}
 	host = link;
 }
 
