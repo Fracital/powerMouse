@@ -4055,6 +4055,13 @@ class PopupController implements PopupHandle {
 		this.forget();
 		this.element.src = 'about:blank';
 		if (this.owned) this.element.remove();
-		for (const listener of this.#close) listener();
+		for (const listener of this.#close) {
+			try {
+				listener();
+			} catch {
+				// isolate listener failure during close
+			}
+		}
+		this.#close.clear();
 	}
 }

@@ -461,7 +461,11 @@ function relayExtensionBuses(
 		closed = true;
 		window.removeEventListener('pagehide', closeAll);
 		port.removeEventListener('message', onMessage);
-		port.close();
+		try {
+			port.close();
+		} catch {
+			// relay port already closed
+		}
 		try {
 			channel.port1.close();
 		} catch {
@@ -469,7 +473,11 @@ function relayExtensionBuses(
 		}
 		for (const bus of buses.values()) {
 			bus.onmessage = null;
-			bus.close();
+			try {
+				bus.close();
+			} catch {
+				// bus already closed
+			}
 		}
 		buses.clear();
 	};

@@ -11,7 +11,13 @@ const ignore = () => {};
 function stopTracks(stream: MediaStream | null): void {
 	if (!stream) return;
 	const tracks = stream.getTracks();
-	for (let i = 0; i < tracks.length; i++) tracks[i].stop();
+	for (let i = 0; i < tracks.length; i++) {
+		try {
+			tracks[i].stop();
+		} catch {
+			// track already stopped
+		}
+	}
 }
 
 /**
