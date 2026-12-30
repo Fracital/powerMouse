@@ -1384,8 +1384,9 @@ export default class UnrouteModule extends Module<Client> {
 			text: string,
 			index: number,
 			sites: CallSite[],
-		): string =>
-			unrouteText(
+		): string => {
+			if (!text.includes(prefix)) return unrouteText(moduleClient, text, true);
+			return unrouteText(
 				moduleClient,
 				text
 					.replace(internalOrigin, (match, async, name, url) => {
@@ -1398,6 +1399,7 @@ export default class UnrouteModule extends Module<Client> {
 					),
 				true,
 			);
+		};
 		// what a page's own formatter sees: the same frame, naming page URLs
 		// the sites a page's formatter is given, to tell its own call of this
 		// formatter from V8's
