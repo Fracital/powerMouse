@@ -577,12 +577,20 @@ const HIGH_PRIORITY_ASSET_RE =
 const GENERIC_MIME_RE =
 	/^(?:application\/octet-stream|binary\/octet-stream|text\/plain)(?:\s*;|$)/i;
 
+function stripQueryAndHash(url: string): string {
+	const q = url.indexOf('?');
+	const h = url.indexOf('#');
+	if (q === -1 && h === -1) return url;
+	const end = q === -1 ? h : h === -1 ? q : q < h ? q : h;
+	return url.slice(0, end);
+}
+
 function inferAssetMimeType(url: string, rawContentType: string): string {
 	const trimmed = rawContentType.trim();
 	if (trimmed && !GENERIC_MIME_RE.test(trimmed)) {
 		return trimmed;
 	}
-	const pathPart = url.split(/[?#]/, 1)[0].toLowerCase();
+	const pathPart = stripQueryAndHash(url).toLowerCase();
 	if (pathPart.endsWith('.woff2')) return 'font/woff2';
 	if (pathPart.endsWith('.woff')) return 'font/woff';
 	if (pathPart.endsWith('.ttf')) return 'font/ttf';
@@ -601,11 +609,21 @@ function inferAssetMimeType(url: string, rawContentType: string): string {
 }
 
 function escapeErrorHtml(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < value.length; i++) {
+		const c = value.charCodeAt(i);
+		let esc: string;
+		if (c === 38) esc = '&amp;';
+		else if (c === 60) esc = '&lt;';
+		else if (c === 62) esc = '&gt;';
+		else if (c === 34) esc = '&quot;';
+		else continue;
+		out += value.slice(last, i) + esc;
+		last = i + 1;
+	}
+	if (last === 0) return value;
+	return last < value.length ? out + value.slice(last) : out;
 }
 
 export function buildShadowNavigationErrorHtml(
@@ -635,14 +653,24 @@ function nextShadowTabId(): string {
 
 const MAX_EDGE_BUNDLE_REDIRECTS = 10;
 
+const JS_URL_PREFIX = 'javascript:';
+
 function isJavascriptUrl(raw: string): boolean {
 	if (!raw) return false;
-	let out = '';
-	for (let i = 0; i < raw.length; i++) {
+	let matched = 0;
+	const len = raw.length;
+	for (let i = 0; i < len; i++) {
 		const c = raw.charCodeAt(i);
-		if (c >= 0x20 && c !== 0x7f) out += raw[i];
+		if (c < 0x20 || c === 0x7f) continue;
+		if (matched === 0) {
+			if (c === 0x20 || c === 0xa0) continue;
+			if (c > 0x7f && raw[i].trimStart() === '') continue;
+		}
+		if ((c | 32) !== JS_URL_PREFIX.charCodeAt(matched)) return false;
+		matched += 1;
+		if (matched === 11) return true;
 	}
-	return /^javascript:/i.test(out.trimStart());
+	return false;
 }
 
 /**
@@ -681,7 +709,9 @@ function injectAdblockScript(html: string, script: string): string {
 }
 
 function normalizeUserAgentString(ua: string): string {
-	return ua.replace(/\bHeadlessChrome\//g, 'Chrome/');
+	return ua.includes('HeadlessChrome/')
+		? ua.replace(/\bHeadlessChrome\//g, 'Chrome/')
+		: ua;
 }
 
 function originOf(url: string): string {
@@ -1094,7 +1124,7 @@ function defaultWorkerUrl(): string | undefined {
 
 function deriveWorkerScope(workerUrl?: string): string | undefined {
 	if (!workerUrl) return undefined;
-	const clean = workerUrl.split(/[?#]/, 1)[0];
+	const clean = stripQueryAndHash(workerUrl);
 	const slash = clean.lastIndexOf('/');
 	if (slash === -1) return undefined;
 	return clean.slice(0, slash + 1);
