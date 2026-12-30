@@ -46,7 +46,9 @@ export function dataURLBytes(url: string): Uint8Array | null {
 	const comma = url.indexOf(',');
 	if (!/^data:/i.test(url) || comma === -1) return null;
 	const header = url.slice(5, comma);
-	const body = url.slice(comma + 1).replace(/#.*$/s, '');
+	const rawBody = url.slice(comma + 1);
+	const hash = rawBody.indexOf('#');
+	const body = hash === -1 ? rawBody : rawBody.slice(0, hash);
 	const encoded = new TextEncoder().encode(body);
 	const bytes: number[] = [];
 	for (let i = 0; i < encoded.length; i++) {

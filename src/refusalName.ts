@@ -29,7 +29,8 @@ export function namedRefusal(url: string): string {
 		if (bits) out += BASE32[(value << (5 - bits)) & 31];
 		return out;
 	};
-	let name = encode(url.replace(/#.*$/s, ''));
+	const hash = url.indexOf('#');
+	let name = encode(hash === -1 ? url : url.slice(0, hash));
 	if (name.length > 220) name = encode(new URL(url).origin);
 	return `https://${name.replace(/.{1,60}/g, '$&.').slice(0, -1)}${NAMED_REFUSAL}:1/`;
 }

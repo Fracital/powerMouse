@@ -27,16 +27,26 @@ export function validCodecURI(uri: string) {
 	return true;
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
 export function encodeCodecURI(input: string) {
 	let result = '';
-	for (let i = 0; i < input.length; i++) {
+	let runStart = 0;
+	const len = input.length;
+	for (let i = 0; i < len; i++) {
 		const code = input.charCodeAt(i);
-		if (isValidCode(code)) {
-			result += input[i];
-		} else {
-			result += encodeChar + code.toString(16).padStart(2, '0');
+		if (!isValidCode(code)) {
+			if (i > runStart) result += input.slice(runStart, i);
+			result +=
+				encodeChar +
+				(code < 256
+					? HEX_CHARS[code >> 4] + HEX_CHARS[code & 15]
+					: code.toString(16));
+			runStart = i + 1;
 		}
 	}
+	if (runStart === 0) return input;
+	if (runStart < len) result += input.slice(runStart);
 	return result;
 }
 
