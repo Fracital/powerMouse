@@ -272,6 +272,8 @@ test('VirtualDOMMatrixReadOnly.transformPoint accepts null point', async () => {
 		assert.equal(pt.y, 0);
 		assert.equal(pt.z, 0);
 		assert.equal(pt.w, 1);
+		const pt2 = mod.VirtualDOMPoint.fromPoint(null);
+		assert.equal(pt2.w, 1);
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });
 	}

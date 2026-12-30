@@ -185,7 +185,9 @@ export class VirtualDOMRectReadOnly {
 		return Math.min(this._x, this._x + this._width);
 	}
 
-	static fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRectReadOnly {
+	static fromRect(
+		other: VirtualDOMRectInit | null = {},
+	): VirtualDOMRectReadOnly {
 		const o = other ?? {};
 		return new VirtualDOMRectReadOnly(
 			o.x ?? 0,
@@ -246,7 +248,9 @@ export class VirtualDOMRect extends VirtualDOMRectReadOnly {
 		this._height = Number(value);
 	}
 
-	static override fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRect {
+	static override fromRect(
+		other: VirtualDOMRectInit | null = {},
+	): VirtualDOMRect {
 		const o = other ?? {};
 		return new VirtualDOMRect(o.x ?? 0, o.y ?? 0, o.width ?? 0, o.height ?? 0);
 	}

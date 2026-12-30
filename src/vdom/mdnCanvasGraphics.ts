@@ -116,7 +116,9 @@ export class VirtualDOMPointReadOnly {
 		return this._w;
 	}
 
-	static fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPointReadOnly {
+	static fromPoint(
+		other: VirtualDOMPointInit | null = {},
+	): VirtualDOMPointReadOnly {
 		const o = other ?? {};
 		return new VirtualDOMPointReadOnly(o.x ?? 0, o.y ?? 0, o.z ?? 0, o.w ?? 1);
 	}
@@ -178,7 +180,9 @@ export class VirtualDOMPoint extends VirtualDOMPointReadOnly {
 		this._w = Number(value);
 	}
 
-	static override fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPoint {
+	static override fromPoint(
+		other: VirtualDOMPointInit | null = {},
+	): VirtualDOMPoint {
 		const o = other ?? {};
 		return new VirtualDOMPoint(o.x ?? 0, o.y ?? 0, o.z ?? 0, o.w ?? 1);
 	}
