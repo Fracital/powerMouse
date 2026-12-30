@@ -893,7 +893,11 @@ export default class TransparentHttpTransport implements ProxyTransport {
 			}
 		}
 		for (const stream of this.#streams.values()) {
-			stream.abortCleanup?.();
+			try {
+				stream.abortCleanup?.();
+			} catch {
+				// isolate abort listener cleanup failure
+			}
 			if (!stream.headSeen) {
 				stream.rejectHead(error);
 			} else if (!stream.ended) {

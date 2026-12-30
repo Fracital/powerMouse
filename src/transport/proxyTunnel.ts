@@ -990,7 +990,13 @@ export function createHttpsProxyWispPipe(
 	};
 
 	const closeAll = () => {
-		for (const st of streams.values()) closeStream(st);
+		for (const st of streams.values()) {
+			try {
+				closeStream(st);
+			} catch {
+				// isolate stream teardown failure
+			}
+		}
 		streams.clear();
 	};
 
