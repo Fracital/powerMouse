@@ -71,7 +71,10 @@ test('filterHeaders strips binding headers, rewrites redirect Location, collapse
 		['content-security-policy', "default-src 'none'"],
 		['set-cookie', 'a=1'],
 		['strict-transport-security', 'max-age=100'],
-		['content-type', 'application/octet-stream, text/javascript; charset=utf-8'],
+		[
+			'content-type',
+			'application/octet-stream, text/javascript; charset=utf-8',
+		],
 		['location', '/dest'],
 		['x-keep', 'ok'],
 	]);
@@ -106,7 +109,9 @@ test('filterHeaders strips binding headers, rewrites redirect Location, collapse
 	});
 	browserBytes(dispHeaders, new URL('https://example.com/file.bin'), true);
 	assert.ok(
-		dispHeaders.get('content-disposition')?.includes("filename*=UTF-8''file.bin"),
+		dispHeaders
+			.get('content-disposition')
+			?.includes("filename*=UTF-8''file.bin"),
 	);
 	assert.ok(dispHeaders.get('server-timing')?.includes('x-non-ascii:'));
 });
