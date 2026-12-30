@@ -2108,22 +2108,22 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		if (t === 'number' || t === 'range') {
 			if (val.length > 0) {
 				const num = Number(val);
-				if (Number.isNaN(num)) {
+				if (!Number.isFinite(num)) {
 					flags.badInput = true;
 				} else {
 					const minVal = this.min !== '' ? Number(this.min) : Number.NaN;
 					const maxVal = this.max !== '' ? Number(this.max) : Number.NaN;
-					if (!Number.isNaN(minVal) && num < minVal) {
+					if (Number.isFinite(minVal) && num < minVal) {
 						flags.rangeUnderflow = true;
 					}
-					if (!Number.isNaN(maxVal) && num > maxVal) {
+					if (Number.isFinite(maxVal) && num > maxVal) {
 						flags.rangeOverflow = true;
 					}
 					const stepAttr = this.step.trim().toLowerCase();
 					if (stepAttr && stepAttr !== 'any') {
 						const stepNum = Number(stepAttr);
 						if (Number.isFinite(stepNum) && stepNum > 0) {
-							const base = !Number.isNaN(minVal) ? minVal : 0;
+							const base = Number.isFinite(minVal) ? minVal : 0;
 							const rem = Math.abs((num - base) % stepNum);
 							const eps = 1e-9;
 							if (rem > eps && Math.abs(rem - stepNum) > eps) {
