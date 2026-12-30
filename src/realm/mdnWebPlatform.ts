@@ -1600,8 +1600,11 @@ function normalizeHeaderName(name: string): string {
 
 function normalizeHeaderValue(value: string): string {
 	const str = String(value);
-	if (/[\0\r\n]/.test(str)) {
-		throw new TypeError(`Invalid header value: '${str}'`);
+	for (let i = 0; i < str.length; i++) {
+		const c = str.charCodeAt(i);
+		if (c > 0xff || c === 0 || c === 0x0a || c === 0x0d) {
+			throw new TypeError(`Invalid header value: '${str}'`);
+		}
 	}
 	let start = 0;
 	let end = str.length;
