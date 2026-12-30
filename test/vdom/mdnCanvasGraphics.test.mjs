@@ -309,6 +309,19 @@ describe('VirtualCanvasRenderingContext2D rasterization', () => {
 		assert.throws(() => ctx.getImageData(0, 0, Number.NaN, 2), {
 			name: 'IndexSizeError',
 		});
+		const grad = ctx.createLinearGradient(0, 0, 1, 1);
+		let colorCoercions = 0;
+		const badColor = {
+			toString() {
+				colorCoercions++;
+				return 'not-a-color';
+			},
+		};
+		assert.throws(() => grad.addColorStop(0, badColor), SyntaxError);
+		assert.equal(colorCoercions, 1);
+		assert.throws(() => canvas.transferControlToOffscreen(), {
+			name: 'InvalidStateError',
+		});
 	});
 
 	test('Path2D addPath, bezierCurveTo, ellipse, isPointInPath, and lineDash', () => {

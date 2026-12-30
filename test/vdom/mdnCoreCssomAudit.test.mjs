@@ -107,6 +107,7 @@ const {
 
 const {
 	VirtualSVGCircleElement,
+	VirtualSVGLength,
 	VirtualSVGPointList,
 	VirtualSVGRectElement,
 	VirtualSVGTextElement,
@@ -849,5 +850,21 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 			{ name: 'SyntaxError' },
 		);
 		assert.equal(valCoercions, 1);
+
+		const svgLen = new VirtualSVGLength();
+		let lenCoercions = 0;
+		const badLen = {
+			toString() {
+				lenCoercions++;
+				return 'bogus';
+			},
+		};
+		assert.throws(
+			() => {
+				svgLen.valueAsString = badLen;
+			},
+			{ name: 'SyntaxError' },
+		);
+		assert.equal(lenCoercions, 1);
 	});
 });

@@ -5606,9 +5606,17 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 
 	transferControlToOffscreen(): VirtualOffscreenCanvas {
 		if (this._transferred || this._ctx2d) {
-			throw new Error(
+			if (typeof DOMException === 'function') {
+				throw new DOMException(
+					'Cannot transfer control from a canvas that already has a context or was transferred',
+					'InvalidStateError',
+				);
+			}
+			const err = new Error(
 				'Cannot transfer control from a canvas that already has a context or was transferred',
 			);
+			err.name = 'InvalidStateError';
+			throw err;
 		}
 		this._transferred = true;
 		return new VirtualOffscreenCanvas(this._width, this._height);
