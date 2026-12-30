@@ -396,6 +396,13 @@ const UNESCAPED: Record<string, string> = {
 	gt: '>',
 	nbsp: '\u00a0',
 };
+function isAboutBlankHref(href: string): boolean {
+	if (!href.startsWith('about:blank')) return false;
+	if (href.length === 11) return true;
+	const c = href.charCodeAt(11);
+	return c === 63 || c === 35;
+}
+
 function unescapeText(text: string): string {
 	return text.replace(ESCAPED, (_, name: string) => UNESCAPED[name]!);
 }
@@ -3570,7 +3577,7 @@ export default class DocumentClient extends Client {
 			if (
 				entry.document !== undefined
 					? entry.document !== document
-					: !/^about:blank([?#]|$)/.test(href)
+					: !isAboutBlankHref(href)
 			) {
 				this.#navigatedBlanks.delete(window);
 				return null;
