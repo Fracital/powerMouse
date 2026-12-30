@@ -1595,4 +1595,45 @@ mod tests {
 			assert_eq!(msg.payload, cur);
 		}
 	}
+
+	#[test]
+	fn wire_200_mixed_opcode_seq_lz4_and_corrupt_trailer() {
+		let mut state: u32 = 0x3c6e_f372;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let seqs = [0u16, 1, 127, 128, 255, 256, 32767, u16::MAX];
+		for i in 0..200u32 {
+			let n = next();
+			let opcode = ((n % 6) as u8) + 1;
+			let seq = seqs[((n >> 4) as usize) % seqs.len()].wrapping_add(i as u16);
+			let use_lz4 = (i & 1) == 0;
+			let rep = 1 + ((n >> 8) as usize % 64);
+			let bytes = if (i & 2) == 0 {
+				vec![(n & 0xff) as u8; rep]
+			} else {
+				(0..rep).map(|k| next().wrapping_add(k as u32) as u8).collect()
+			};
+			let payload = WireValue::Bytes(bytes);
+			let frame = encode_wire_message(opcode, &payload, seq, use_lz4).expect("encode ok");
+			let msg = decode_wire_message(&frame).expect("decode ok");
+			assert_eq!(msg.opcode, opcode);
+			assert_eq!(msg.seq, seq);
+			assert_eq!(msg.payload, payload);
+
+			let mut trunc = frame[..frame.len().saturating_sub(1)].to_vec();
+			assert!(decode_wire_message(&trunc).is_err());
+			trunc.clear();
+			let mut corrupt = frame.clone();
+			let last = corrupt.len() - 1;
+			corrupt[last] ^= 0xff;
+			let _ = decode_wire_message(&corrupt);
+			let mut trailed = frame;
+			trailed.push(0xaa);
+			let _ = decode_wire_message(&trailed);
+		}
+	}
 }
