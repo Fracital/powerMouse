@@ -1088,7 +1088,11 @@ class ShardedTransport implements ProxyTransport {
 				// the last word: the channel goes, or both workers keep it
 				// (and the shard epoxy's socket) for the transport's life
 				port.onmessage = null;
-				port.close();
+				try {
+					port.close();
+				} catch {
+					// port already closed
+				}
 				onclose(message.code, message.reason);
 			} else onerror(message.error);
 		};
@@ -1115,12 +1119,20 @@ class ShardedTransport implements ProxyTransport {
 						opened = true;
 						for (const message of pending.splice(0)) deliver(message);
 					} else {
-						port.close();
+						try {
+							port.close();
+						} catch {
+							// port already closed
+						}
 						onerror(result.error);
 					}
 				},
 				(error) => {
-					port.close();
+					try {
+						port.close();
+					} catch {
+						// port already closed
+					}
 					onerror(errorText(error));
 				},
 			);
@@ -1173,7 +1185,11 @@ class ShardedTransport implements ProxyTransport {
 				[port2],
 			);
 		} catch (error) {
-			port1.close();
+			try {
+				port1.close();
+			} catch {
+				// port already closed
+			}
 			ticket.done();
 			throw error;
 		}
