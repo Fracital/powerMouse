@@ -774,12 +774,18 @@ export default function serveTransport(
 				requestHeaders = outgoing(given);
 				if (decorate)
 					try {
+						let decorateTimer: ReturnType<typeof setTimeout> | undefined;
 						const decorated = await Promise.race([
 							decorate(new URL(url), given),
-							new Promise<null>((resolve) =>
-								setTimeout(() => resolve(null), DECORATE_TIMEOUT_MS),
-							),
-						]);
+							new Promise<null>((resolve) => {
+								decorateTimer = setTimeout(
+									() => resolve(null),
+									DECORATE_TIMEOUT_MS,
+								);
+							}),
+						]).finally(() => {
+							clearTimeout(decorateTimer);
+						});
 						if (decorated) {
 							requestHeaders = outgoing(decorated);
 							url = upgradedSocketURL(url, decorated);

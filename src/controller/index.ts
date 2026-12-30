@@ -7518,52 +7518,60 @@ export class StompController extends EventTarget {
 						throw makeAbortError();
 					}
 					const reader = stream.getReader();
-					rawBytes = await new Promise<Uint8Array>((resolve, reject) => {
-						let settled = false;
-						const chunks: Uint8Array[] = [];
-						let total = 0;
-						const finishReject = (err: unknown) => {
-							if (settled) return;
-							settled = true;
-							signal.removeEventListener('abort', onAbort);
-							reject(err);
-						};
-						const onAbort = () => {
-							reader.cancel().catch(() => {});
-							finishReject(makeAbortError());
-						};
-						signal.addEventListener('abort', onAbort, { once: true });
-						const pump = (): void => {
-							reader.read().then(({ done, value }) => {
+					try {
+						rawBytes = await new Promise<Uint8Array>((resolve, reject) => {
+							let settled = false;
+							const chunks: Uint8Array[] = [];
+							let total = 0;
+							const finishReject = (err: unknown) => {
 								if (settled) return;
-								if (done) {
-									settled = true;
-									signal.removeEventListener('abort', onAbort);
-									if (chunks.length === 0) {
-										resolve(new Uint8Array(0));
-									} else if (chunks.length === 1) {
-										resolve(chunks[0]!);
-									} else {
-										const merged = new Uint8Array(total);
-										let offset = 0;
-										for (let i = 0; i < chunks.length; i++) {
-											const c = chunks[i]!;
-											merged.set(c, offset);
-											offset += c.byteLength;
+								settled = true;
+								signal.removeEventListener('abort', onAbort);
+								reject(err);
+							};
+							const onAbort = () => {
+								reader.cancel().catch(() => {});
+								finishReject(makeAbortError());
+							};
+							signal.addEventListener('abort', onAbort, { once: true });
+							const pump = (): void => {
+								reader.read().then(({ done, value }) => {
+									if (settled) return;
+									if (done) {
+										settled = true;
+										signal.removeEventListener('abort', onAbort);
+										if (chunks.length === 0) {
+											resolve(new Uint8Array(0));
+										} else if (chunks.length === 1) {
+											resolve(chunks[0]!);
+										} else {
+											const merged = new Uint8Array(total);
+											let offset = 0;
+											for (let i = 0; i < chunks.length; i++) {
+												const c = chunks[i]!;
+												merged.set(c, offset);
+												offset += c.byteLength;
+											}
+											resolve(merged);
 										}
-										resolve(merged);
+										return;
 									}
-									return;
-								}
-								if (value && value.byteLength > 0) {
-									chunks.push(value);
-									total += value.byteLength;
-								}
-								pump();
-							}, finishReject);
-						};
-						pump();
-					});
+									if (value && value.byteLength > 0) {
+										chunks.push(value);
+										total += value.byteLength;
+									}
+									pump();
+								}, finishReject);
+							};
+							pump();
+						});
+					} finally {
+						try {
+							reader.releaseLock();
+						} catch {
+							// Already released or pending cancel owns lock.
+						}
+					}
 				} else {
 					rawBytes = new Uint8Array(await new Response(res.body).arrayBuffer());
 				}
