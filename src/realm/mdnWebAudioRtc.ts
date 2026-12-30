@@ -903,7 +903,7 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 			outIdx >= this.numberOfOutputs
 		) {
 			throw new VirtualAudioRtcDOMException(
-				`Output index ${output} out of bounds`,
+				`Output index ${outIdx} out of bounds`,
 				'IndexSizeError',
 			);
 		}
@@ -924,7 +924,7 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 			inIdx >= destination.numberOfInputs
 		) {
 			throw new VirtualAudioRtcDOMException(
-				`Input index ${input} out of bounds`,
+				`Input index ${inIdx} out of bounds`,
 				'IndexSizeError',
 			);
 		}
