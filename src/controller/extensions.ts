@@ -1883,11 +1883,14 @@ export class ExtensionHub {
 				let answer: unknown;
 				if (op === 'add') {
 					const added = (Array.isArray(given) ? given : []).map(
-						(rule: ContentRule, index) => ({
-							...rule,
-							id: String(rule?.id ?? `_${Date.now().toString(36)}${index}_`),
-							priority: Number(rule?.priority ?? 100),
-						}),
+						(rule: ContentRule, index) => {
+							const rawPriority = Number(rule?.priority ?? 100);
+							return {
+								...rule,
+								id: String(rule?.id ?? `_${Date.now().toString(36)}${index}_`),
+								priority: Number.isFinite(rawPriority) ? rawPriority : 100,
+							};
+						},
 					);
 					const ids = new Set(added.map((rule) => rule.id));
 					next = [...rules.filter((rule) => !ids.has(rule.id)), ...added];

@@ -860,9 +860,15 @@ export class CalledFrame {
 		if (port !== this.#port) return;
 		const entry = this.entries[this.index];
 		switch (told.op) {
-			case 'scroll':
-				this.#scroll = [Number(told.scroll![0]), Number(told.scroll![1])];
+			case 'scroll': {
+				const sx = Number(told.scroll![0]);
+				const sy = Number(told.scroll![1]);
+				this.#scroll = [
+					Number.isFinite(sx) ? sx : 0,
+					Number.isFinite(sy) ? sy : 0,
+				];
 				break;
+			}
 			case 'token': {
 				// a frame of the document is to be called: a token for it, which
 				// only this page can have the worker of the frame's origin hold
@@ -912,9 +918,14 @@ export class CalledFrame {
 					next.referrer = entry.referrer;
 				}
 				if (told.op === 'push') {
-					if (entry && told.scroll)
-						entry.scroll = [Number(told.scroll[0]), Number(told.scroll[1])];
-					else this.#leave();
+					if (entry && told.scroll) {
+						const sx = Number(told.scroll[0]);
+						const sy = Number(told.scroll[1]);
+						entry.scroll = [
+							Number.isFinite(sx) ? sx : 0,
+							Number.isFinite(sy) ? sy : 0,
+						];
+					} else this.#leave();
 					this.entries.splice(++this.index, Infinity, next);
 				} else {
 					next.key = entry?.key ?? next.key;
@@ -923,10 +934,14 @@ export class CalledFrame {
 				this.#keep();
 				break;
 			}
-			case 'step':
+			case 'step': {
 				// (a page's own: history.back(), navigation.traverseTo())
-				void this.step(Number(told.delta) || 0, { user: false });
+				const delta = Number(told.delta);
+				void this.step(Number.isFinite(delta) ? Math.trunc(delta) : 0, {
+					user: false,
+				});
 				break;
+			}
 			case 'navigate': {
 				if (told.scroll) this.#scroll = told.scroll;
 				if (told.reload) {
