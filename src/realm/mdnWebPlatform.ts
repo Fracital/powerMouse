@@ -865,11 +865,21 @@ function cloneValueInternal(
 			if (Number.isInteger(idx) && idx >= 0) {
 				arr[idx] = cloneValueInternal(value[idx], memo, transferred);
 			} else {
-				(arr as unknown as Record<string, unknown>)[key] = cloneValueInternal(
+				const cloned = cloneValueInternal(
 					(value as unknown as Record<string, unknown>)[key],
 					memo,
 					transferred,
 				);
+				if (key === '__proto__') {
+					Object.defineProperty(arr, key, {
+						value: cloned,
+						enumerable: true,
+						writable: true,
+						configurable: true,
+					});
+				} else {
+					(arr as unknown as Record<string, unknown>)[key] = cloned;
+				}
 			}
 		}
 		return arr;
@@ -899,11 +909,21 @@ function cloneValueInternal(
 		proto === null ? Object.create(null) : {};
 	memo.set(value, obj);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
-		obj[key] = cloneValueInternal(
+		const cloned = cloneValueInternal(
 			(value as Record<string, unknown>)[key],
 			memo,
 			transferred,
 		);
+		if (key === '__proto__') {
+			Object.defineProperty(obj, key, {
+				value: cloned,
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		} else {
+			obj[key] = cloned;
+		}
 	}
 	return obj;
 }
