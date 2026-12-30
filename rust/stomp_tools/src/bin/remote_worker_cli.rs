@@ -391,6 +391,9 @@ fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
 		.ok_or_else(|| format!("no address resolved for {host}:{port}"))
 }
 
+const MAX_HEALTH_BYTES: usize = 256 * 1024;
+const MAX_WS_RX_BYTES: usize = stomp_tools::wire::MAX_WIRE_DECOMPRESSED_BYTES + 1024 * 1024;
+
 fn probe_health(host: &str, port: u16) -> Result<(u16, String), String> {
 	let addr = resolve_addr(host, port)?;
 	let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
@@ -406,9 +409,14 @@ fn probe_health(host: &str, port: u16) -> Result<(u16, String), String> {
 		.map_err(|e| format!("write failed: {e}"))?;
 
 	let mut buf = Vec::new();
+	let limit = (MAX_HEALTH_BYTES as u64) + 1;
 	stream
+		.take(limit)
 		.read_to_end(&mut buf)
 		.map_err(|e| format!("read failed: {e}"))?;
+	if buf.len() > MAX_HEALTH_BYTES {
+		return Err("health response exceeds 256 KiB limit".to_string());
+	}
 	let text = String::from_utf8_lossy(&buf);
 	let (headers, body) = text
 		.split_once("\r\n\r\n")
@@ -738,7 +746,13 @@ fn run_trace(opts: &TraceOpts) -> ExitCode {
 				}
 				break;
 			}
-			Ok(n) => rx.extend_from_slice(&tmp[..n]),
+			Ok(n) => {
+				rx.extend_from_slice(&tmp[..n]);
+				if upgraded && rx.len() > MAX_WS_RX_BYTES {
+					error = Some("websocket receive buffer exceeds limit".to_string());
+					break;
+				}
+			}
 			Err(e)
 				if e.kind() == io::ErrorKind::WouldBlock
 					|| e.kind() == io::ErrorKind::TimedOut =>

@@ -151,6 +151,7 @@ fn ws_send_text(stream: &mut TcpStream, text: &str) -> io::Result<()> {
 }
 
 const MAX_WS_HANDSHAKE_BYTES: usize = 64 * 1024;
+const MAX_WS_RX_BYTES: usize = stomp_tools::wire::MAX_WIRE_DECOMPRESSED_BYTES + 1024 * 1024;
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
 	buf.windows(4).position(|w| w == b"\r\n\r\n")
@@ -215,7 +216,12 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				}
 				return Err("connection closed before expected frames arrived".to_string());
 			}
-			Ok(n) => rx.extend_from_slice(&tmp[..n]),
+			Ok(n) => {
+				rx.extend_from_slice(&tmp[..n]);
+				if upgraded && rx.len() > MAX_WS_RX_BYTES {
+					return Err("websocket receive buffer exceeds limit".to_string());
+				}
+			}
 			Err(e)
 				if e.kind() == io::ErrorKind::WouldBlock
 					|| e.kind() == io::ErrorKind::TimedOut =>
