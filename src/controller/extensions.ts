@@ -3032,9 +3032,22 @@ function pickIconSize(
 }
 
 /** a CSS color's [r, g, b, a] (a 0-255), as the runtime wrote it (#hex or rgba()) */
+function rgbaOfHex(css: string): string | undefined {
+	const trimmed = css.trim();
+	const len = trimmed.length;
+	if (len < 4 || len > 9 || trimmed.charCodeAt(0) !== 35) return undefined;
+	for (let i = 1; i < len; i++) {
+		const c = trimmed.charCodeAt(i);
+		if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70))
+			continue;
+		return undefined;
+	}
+	return trimmed.slice(1);
+}
+
 function rgbaOf(css: string | null): [number, number, number, number] | null {
 	if (!css) return null;
-	const hex = /^#([0-9a-f]{3,8})$/i.exec(css.trim())?.[1];
+	const hex = rgbaOfHex(css);
 	if (hex) {
 		const full =
 			hex.length <= 4 ? [...hex].map((char) => char + char).join('') : hex;
