@@ -557,6 +557,73 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_tokenizer_rawtext_case_and_script_end_whitespace() {
+		let input = "<title><b>t</b></TITLE><textarea><p>a</p></TextArea><xmp><i>x</i></XMP><noembed><u>n</u></NOEMBED><noframes><s>f</s></NOFRAMES><script>var s=1;</script \n/>";
+		let buf = html::tokenize_html(input);
+		let mut p = 4usize;
+		let mut events = Vec::new();
+		while p < buf.len() {
+			let kind = buf[p];
+			p += 1;
+			match kind {
+				html::TOK_START_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2;
+					let name = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n + 1;
+					let ac = read_u16(&buf, p) as usize;
+					p += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&buf, p) as usize;
+						p += 2 + kl;
+						let vl = read_u32(&buf, p) as usize;
+						p += 4 + vl;
+					}
+					events.push(format!("+<{name}>"));
+				}
+				html::TOK_END_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2;
+					let name = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n;
+					events.push(format!("-</{name}>"));
+				}
+				html::TOK_TEXT => {
+					let n = read_u32(&buf, p) as usize;
+					p += 4;
+					let text = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n;
+					events.push(format!("T:{text}"));
+				}
+				_ => panic!("unexpected kind {kind}"),
+			}
+		}
+		assert_eq!(
+			events,
+			vec![
+				"+<title>",
+				"T:<b>t</b>",
+				"-</title>",
+				"+<textarea>",
+				"T:<p>a</p>",
+				"-</textarea>",
+				"+<xmp>",
+				"T:<i>x</i>",
+				"-</xmp>",
+				"+<noembed>",
+				"T:<u>n</u>",
+				"-</noembed>",
+				"+<noframes>",
+				"T:<s>f</s>",
+				"-</noframes>",
+				"+<script>",
+				"T:var s=1;",
+				"-</script>",
+			]
+		);
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
