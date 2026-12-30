@@ -823,4 +823,22 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		assert.equal(compileToBytecode('"\\xZZ";', 'bad_hex.js'), null);
 		assert.equal(compileToBytecode('"\\u{110000}";', 'bad_cp.js'), null);
 	});
+
+	it('bails on unparenthesized unary LHS before exponentiation while keeping valid ** forms', () => {
+		assert.equal(compileToBytecode('-2 ** 2;', 'pow_neg.js'), null);
+		assert.equal(compileToBytecode('+2 ** 2;', 'pow_pos.js'), null);
+		assert.equal(compileToBytecode('!2 ** 2;', 'pow_not.js'), null);
+		assert.equal(compileToBytecode('~2 ** 2;', 'pow_bnot.js'), null);
+		assert.equal(compileToBytecode('typeof 2 ** 2;', 'pow_typeof.js'), null);
+		assert.equal(compileToBytecode('void 2 ** 2;', 'pow_void.js'), null);
+
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'pow_valid.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({});
+		};
+		assert.equal(run('(-2) ** 2;'), 4);
+		assert.equal(run('2 ** -1;'), 0.5);
+		assert.equal(run('2 ** 3 ** 2;'), 512);
+	});
 });

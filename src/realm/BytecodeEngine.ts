@@ -1619,6 +1619,13 @@ class Parser {
 	private parsePow(): Expr {
 		const left = this.parseUnary();
 		if (this.matchPunc('**')) {
+			// ECMA-262 13.6: unparenthesized unary expressions (-, +, !, ~, typeof, void)
+			// cannot appear on the left-hand side of **.
+			if (left.type === 'Unary' && !this.parenExprs.has(left)) {
+				throw new SyntaxError(
+					'Unary operator used immediately before exponentiation expression',
+				);
+			}
 			const right = this.parsePow();
 			return {
 				type: 'Binary',
