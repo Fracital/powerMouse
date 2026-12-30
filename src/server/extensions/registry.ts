@@ -2811,8 +2811,13 @@ export class ExtensionRegistry {
 					: (cookie.sameSite ?? 'unspecified'),
 			hostOnly: cookie.hostOnly,
 			session: cookie.expires === null,
-			...(cookie.expires
-				? { expirationDate: Date.parse(String(cookie.expires)) / 1000 }
+			...(cookie.expires !== null && cookie.expires !== undefined
+				? (() => {
+						const parsed = Date.parse(String(cookie.expires));
+						return Number.isFinite(parsed)
+							? { expirationDate: parsed / 1000 }
+							: {};
+					})()
 				: {}),
 			storeId: '0',
 		});
@@ -2875,10 +2880,14 @@ export class ExtensionRegistry {
 				parts.push(`Path=${details.path ?? '/'}`);
 				if (details.secure) parts.push('Secure');
 				if (details.httpOnly) parts.push('HttpOnly');
-				if (typeof details.expirationDate === 'number')
-					parts.push(
-						`Expires=${new Date(details.expirationDate * 1000).toUTCString()}`,
-					);
+				if (
+					typeof details.expirationDate === 'number' &&
+					Number.isFinite(details.expirationDate)
+				) {
+					const date = new Date(details.expirationDate * 1000);
+					if (Number.isFinite(date.getTime()))
+						parts.push(`Expires=${date.toUTCString()}`);
+				}
 				if (details.sameSite && details.sameSite !== 'unspecified')
 					parts.push(
 						`SameSite=${details.sameSite === 'no_restriction' ? 'None' : details.sameSite}`,

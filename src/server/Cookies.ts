@@ -1368,9 +1368,13 @@ function migrateLegacy(
 	now: number,
 ): JarCookie {
 	const domain = stripLeadingDotLower(String(record.domain ?? ''));
-	const expires = session
+	const rawExpires = session
 		? undefined
 		: new Date(record.expires as string | number | Date).getTime();
+	const expires =
+		rawExpires !== undefined && Number.isFinite(rawExpires)
+			? rawExpires
+			: undefined;
 	const sameSite = String(record.sameSite ?? '').toLowerCase() as SameSite;
 	const name = String(record.name ?? '');
 	const path = String(record.path ?? '/');
