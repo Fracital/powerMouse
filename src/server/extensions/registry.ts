@@ -2647,6 +2647,9 @@ export class ExtensionRegistry {
 					`No host permissions for cookies at url: "${url}".`,
 				);
 		};
+		const stripLeadingDot = (domain: string): string =>
+			domain.charCodeAt(0) === 46 ? domain.slice(1) : domain;
+
 		const toChrome = (
 			cookie: Awaited<ReturnType<Cookies['list']>>[number],
 		) => ({
@@ -2654,7 +2657,7 @@ export class ExtensionRegistry {
 			value: cookie.value,
 			domain: cookie.hostOnly
 				? cookie.domain
-				: `.${cookie.domain.replace(/^\./, '')}`,
+				: `.${stripLeadingDot(cookie.domain)}`,
 			path: cookie.path,
 			secure: cookie.secure,
 			httpOnly: cookie.httpOnly,
@@ -2698,16 +2701,16 @@ export class ExtensionRegistry {
 						? true
 						: hostPermitted(
 								loaded.granted,
-								`https://${cookie.domain.replace(/^\./, '')}/`,
+								`https://${stripLeadingDot(cookie.domain)}/`,
 							),
 				);
 				return all.filter(
 					(cookie) =>
 						(details.name === undefined || cookie.name === details.name) &&
 						(details.domain === undefined ||
-							cookie.domain
-								.replace(/^\./, '')
-								.endsWith(String(details.domain).replace(/^\./, ''))) &&
+							stripLeadingDot(cookie.domain).endsWith(
+								stripLeadingDot(String(details.domain)),
+							)) &&
 						(details.path === undefined || cookie.path === details.path) &&
 						(details.secure === undefined ||
 							cookie.secure === details.secure) &&
