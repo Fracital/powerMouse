@@ -2643,7 +2643,8 @@ export class VirtualCookieStore extends VirtualEventTarget {
 				? { name: nameOrOptions }
 				: (nameOrOptions ?? {});
 		const targetUrl = this.#resolveQueryUrl(opts.url);
-		const targetName = opts.name !== undefined ? String(opts.name) : undefined;
+		const rawName = opts.name;
+		const targetName = rawName !== undefined ? String(rawName) : undefined;
 		const all = this.#jar.list();
 		const matched = all.filter((cookie) => {
 			if (!cookieMatchesUrl(cookie, targetUrl)) return false;
