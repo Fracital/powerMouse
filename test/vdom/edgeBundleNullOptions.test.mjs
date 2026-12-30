@@ -692,3 +692,14 @@ test('VirtualPerformanceMark rejects non-finite or negative startTime', async ()
 		/const startTime = rawStart !== undefined \? Number\(rawStart\) : 0;\s*if \(!Number\.isFinite\(startTime\) \|\| startTime < 0\)/,
 	);
 });
+test('decoded AudioBuffer metadata guards non-finite length, sampleRate, and channels', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerGraphicsMediaApis.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/typeof ev\.length === 'number' &&\s*Number\.isFinite\(ev\.length\) &&\s*typeof ev\.sampleRate === 'number' &&\s*Number\.isFinite\(ev\.sampleRate\) &&\s*typeof ev\.numberOfChannels === 'number' &&\s*Number\.isFinite\(ev\.numberOfChannels\)/,
+	);
+});

@@ -6577,8 +6577,11 @@ export function installWorkerGraphicsMediaApis(
 						ev.type === 'audio_decoded' &&
 						!ev.fallback &&
 						typeof ev.length === 'number' &&
+						Number.isFinite(ev.length) &&
 						typeof ev.sampleRate === 'number' &&
-						typeof ev.numberOfChannels === 'number'
+						Number.isFinite(ev.sampleRate) &&
+						typeof ev.numberOfChannels === 'number' &&
+						Number.isFinite(ev.numberOfChannels)
 					) {
 						try {
 							const buf = new VirtualAudioBuffer(
