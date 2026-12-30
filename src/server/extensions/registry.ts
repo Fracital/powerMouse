@@ -2714,11 +2714,17 @@ export class ExtensionRegistry {
 			storeId: '0',
 		});
 		const list = async (url?: string) => {
-			const all = (await jar.list(url ? new URL(url).origin : undefined)).map(
-				toChrome,
-			);
-			if (!url) return all;
-			const { pathname, protocol } = new URL(url);
+			let parsed: URL | undefined;
+			if (url) {
+				try {
+					parsed = new URL(url);
+				} catch {
+					return [];
+				}
+			}
+			const all = (await jar.list(parsed?.origin)).map(toChrome);
+			if (!parsed) return all;
+			const { pathname, protocol } = parsed;
 			return all.filter(
 				(cookie) =>
 					pathname.startsWith(cookie.path) &&
