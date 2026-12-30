@@ -1001,15 +1001,18 @@ export function installDirectShim(
 				: ((body as BodyInit | null | undefined) ?? null);
 
 			this.fire('loadstart');
-			if (this.timeout > 0) {
-				this.timer = setTimeout(() => {
-					if (this.aborted || this.readyState === 4) return;
-					this.aborted = true;
-					this.status = 0;
-					this.setState(4);
-					this.fire('timeout');
-					this.fire('loadend');
-				}, this.timeout);
+			if (Number.isFinite(this.timeout) && this.timeout > 0) {
+				this.timer = setTimeout(
+					() => {
+						if (this.aborted || this.readyState === 4) return;
+						this.aborted = true;
+						this.status = 0;
+						this.setState(4);
+						this.fire('timeout');
+						this.fire('loadend');
+					},
+					Math.min(this.timeout, 0x7fffffff),
+				);
 			}
 
 			const reqPromise: Promise<{
