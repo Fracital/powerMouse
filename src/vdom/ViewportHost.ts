@@ -3872,15 +3872,29 @@ export class ViewportHost {
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {
-			unbind();
+			try {
+				unbind();
+			} catch {
+				// Ignore media unbind errors during teardown.
+			}
 		}
 		this.boundMediaNodes.clear();
 		for (const unbind of this.imageLoadCleanups.values()) {
-			unbind();
+			try {
+				unbind();
+			} catch {
+				// Ignore image cleanup errors during teardown.
+			}
 		}
 		this.imageLoadCleanups.clear();
 		for (const cleanups of this.innerShadowCleanups.values()) {
-			for (const unbind of cleanups) unbind();
+			for (const unbind of cleanups) {
+				try {
+					unbind();
+				} catch {
+					// Ignore shadow cleanup errors during teardown.
+				}
+			}
 		}
 		this.innerShadowCleanups.clear();
 		this.priorityLayoutNodeIds.clear();
@@ -3893,14 +3907,22 @@ export class ViewportHost {
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;
 			for (const unbind of entry.cleanup) {
-				unbind();
+				try {
+					unbind();
+				} catch {
+					// Ignore SourceBuffer cleanup errors during teardown.
+				}
 			}
 		}
 		this.sourceBuffers.clear();
 
 		for (const cleanups of this.mediaSourceCleanups.values()) {
 			for (const unbind of cleanups) {
-				unbind();
+				try {
+					unbind();
+				} catch {
+					// Ignore MediaSource cleanup errors during teardown.
+				}
 			}
 		}
 		this.mediaSourceCleanups.clear();
@@ -13649,15 +13671,29 @@ export class ViewportHost {
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {
-			unbind();
+			try {
+				unbind();
+			} catch {
+				// Ignore media unbind errors during teardown.
+			}
 		}
 		this.boundMediaNodes.clear();
 		for (const unbind of this.imageLoadCleanups.values()) {
-			unbind();
+			try {
+				unbind();
+			} catch {
+				// Ignore image cleanup errors during teardown.
+			}
 		}
 		this.imageLoadCleanups.clear();
 		for (const cleanups of this.innerShadowCleanups.values()) {
-			for (const unbind of cleanups) unbind();
+			for (const unbind of cleanups) {
+				try {
+					unbind();
+				} catch {
+					// Ignore shadow cleanup errors during teardown.
+				}
+			}
 		}
 		this.innerShadowCleanups.clear();
 		this.priorityLayoutNodeIds.clear();
@@ -13670,14 +13706,22 @@ export class ViewportHost {
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;
 			for (const unbind of entry.cleanup) {
-				unbind();
+				try {
+					unbind();
+				} catch {
+					// Ignore SourceBuffer cleanup errors during teardown.
+				}
 			}
 		}
 		this.sourceBuffers.clear();
 
 		for (const cleanups of this.mediaSourceCleanups.values()) {
 			for (const unbind of cleanups) {
-				unbind();
+				try {
+					unbind();
+				} catch {
+					// Ignore MediaSource cleanup errors during teardown.
+				}
 			}
 		}
 		this.mediaSourceCleanups.clear();
