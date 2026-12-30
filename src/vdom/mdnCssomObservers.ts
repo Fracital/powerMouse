@@ -392,7 +392,7 @@ function assertRuleIndex(
 	const max = allowEnd ? len : len - 1;
 	if (!Number.isFinite(idx) || idx < 0 || idx > max) {
 		throw new DOMException(
-			`Index ${index} out of bounds (0..${max})`,
+			`Index ${raw} out of bounds (0..${max})`,
 			'IndexSizeError',
 		);
 	}

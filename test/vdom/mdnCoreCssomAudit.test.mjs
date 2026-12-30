@@ -818,4 +818,36 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		});
 		assert.equal(coercions, 1);
 	});
+
+	test('assertRuleIndex and contentEditable coerce inputs once on error', () => {
+		const sheet = new VirtualCSSStyleSheet();
+		let idxCoercions = 0;
+		const badIdx = {
+			valueOf() {
+				idxCoercions++;
+				return 99;
+			},
+		};
+		assert.throws(() => sheet.insertRule('.a { color: red; }', badIdx), {
+			name: 'IndexSizeError',
+		});
+		assert.equal(idxCoercions, 1);
+
+		const htmlDoc = new HtmlDocument();
+		const el = createHtmlElementForTag(htmlDoc, 'div');
+		let valCoercions = 0;
+		const badVal = {
+			toString() {
+				valCoercions++;
+				return 'bogus';
+			},
+		};
+		assert.throws(
+			() => {
+				el.contentEditable = badVal;
+			},
+			{ name: 'SyntaxError' },
+		);
+		assert.equal(valCoercions, 1);
+	});
 });

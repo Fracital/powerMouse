@@ -1061,7 +1061,8 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	set contentEditable(value: string) {
-		const lower = String(value).toLowerCase();
+		const str = String(value);
+		const lower = str.toLowerCase();
 		if (lower === 'inherit') {
 			this.removeAttribute('contenteditable');
 			return;
@@ -1071,7 +1072,7 @@ export class VirtualHTMLElement extends VirtualElement {
 			return;
 		}
 		throw new DOMException(
-			`Invalid contentEditable value '${value}'`,
+			`Invalid contentEditable value '${str}'`,
 			'SyntaxError',
 		);
 	}
