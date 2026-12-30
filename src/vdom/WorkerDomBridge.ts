@@ -15193,11 +15193,19 @@ export function installWorkerDomGlobals(
 				VirtualEventTarget._unbindTargetAlias(windowProxy);
 			}
 			for (const rec of childIFrames.values()) {
-				rec.dispose();
+				try {
+					rec.dispose();
+				} catch {
+					// Ignore child iframe dispose errors.
+				}
 			}
 			childIFrames.clear();
 			for (const popup of openedPopups) {
-				popup.dispose();
+				try {
+					popup.dispose();
+				} catch {
+					// Ignore popup dispose errors.
+				}
 			}
 			openedPopups.clear();
 			popupsById.clear();
@@ -15231,11 +15239,19 @@ export function installWorkerDomGlobals(
 				observerPollTimer = null;
 			}
 			for (const obs of Array.from(activeResizeObservers)) {
-				obs.disconnect();
+				try {
+					obs.disconnect();
+				} catch {
+					// Ignore observer disconnect errors.
+				}
 			}
 			activeResizeObservers.clear();
 			for (const obs of Array.from(activeIntersectionObservers)) {
-				obs.disconnect();
+				try {
+					obs.disconnect();
+				} catch {
+					// Ignore observer disconnect errors.
+				}
 			}
 			activeIntersectionObservers.clear();
 			observedResizeNodeCounts.clear();
@@ -15266,7 +15282,11 @@ export function installWorkerDomGlobals(
 			}
 			ownedIntervals.clear();
 			for (const hook of rafTeardownHooks) {
-				hook();
+				try {
+					hook();
+				} catch {
+					// Ignore rAF teardown hook errors.
+				}
 			}
 			rafTeardownHooks.length = 0;
 			if (typeof globalThis.cancelAnimationFrame === 'function') {
