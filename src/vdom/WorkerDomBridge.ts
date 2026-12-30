@@ -12045,16 +12045,16 @@ export function installWorkerDomGlobals(
 	): void => {
 		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
-			const left = xOrOpts.left;
-			const top = xOrOpts.top;
+			const rawLeft = xOrOpts.left;
+			const rawTop = xOrOpts.top;
 			const rawBehavior = xOrOpts.behavior;
 			scrollX =
-				typeof left === 'number' && Number.isFinite(left)
-					? Math.max(0, left)
+				typeof rawLeft === 'number' && Number.isFinite(rawLeft)
+					? Math.max(0, rawLeft)
 					: readCurrentScrollX();
 			scrollY =
-				typeof top === 'number' && Number.isFinite(top)
-					? Math.max(0, top)
+				typeof rawTop === 'number' && Number.isFinite(rawTop)
+					? Math.max(0, rawTop)
 					: readCurrentScrollY();
 			if (typeof rawBehavior === 'string') {
 				behavior = rawBehavior;
@@ -12080,15 +12080,19 @@ export function installWorkerDomGlobals(
 		const baseY = readCurrentScrollY();
 		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
+			const rawLeft = Number(xOrOpts.left);
+			const rawTop = Number(xOrOpts.top);
 			const rawBehavior = xOrOpts.behavior;
-			scrollX = Math.max(0, baseX + (Number(xOrOpts.left) || 0));
-			scrollY = Math.max(0, baseY + (Number(xOrOpts.top) || 0));
+			scrollX = Math.max(0, baseX + (Number.isFinite(rawLeft) ? rawLeft : 0));
+			scrollY = Math.max(0, baseY + (Number.isFinite(rawTop) ? rawTop : 0));
 			if (typeof rawBehavior === 'string') {
 				behavior = rawBehavior;
 			}
 		} else {
-			scrollX = Math.max(0, baseX + (Number(xOrOpts) || 0));
-			scrollY = Math.max(0, baseY + (Number(y) || 0));
+			const rawX = Number(xOrOpts);
+			const rawY = Number(y);
+			scrollX = Math.max(0, baseX + (Number.isFinite(rawX) ? rawX : 0));
+			scrollY = Math.max(0, baseY + (Number.isFinite(rawY) ? rawY : 0));
 		}
 		const docEl = doc.documentElement;
 		if (docEl) {
