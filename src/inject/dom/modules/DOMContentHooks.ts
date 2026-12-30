@@ -220,7 +220,10 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		// the page wrote it, and its style's rules are routed by the CSSOM
 		// pass (rewriteStyle) before anything paints, not its text. Not an
 		// @import's: the browser fetches that as it parses (settle).
-		const opensURL = (text: string) => /url\([^)]*$/i.test(text.slice(-4096));
+		const OPENS_URL_RE = /url\([^)]*$/i;
+		const opensURL = (text: string) =>
+			text.length >= 4 &&
+			OPENS_URL_RE.test(text.length > 4096 ? text.slice(-4096) : text);
 		const routePiece = (text: string) =>
 			opensURL(text) ? text : client.prepareStyleText(text);
 		const splitsURL = (style: StyleElement) =>

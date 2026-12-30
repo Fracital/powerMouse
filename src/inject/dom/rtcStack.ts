@@ -2305,10 +2305,32 @@ export default class WebRTCStack {
 					)
 				);
 			});
-		const ufragOf = (description: { sdp: string } | null) =>
-			description
-				? (/^a=ice-ufrag:(.*)$/m.exec(description.sdp)?.[1] ?? '')
-				: '';
+		const ufragOf = (description: { sdp: string } | null): string => {
+			if (!description) return '';
+			const sdp = description.sdp;
+			let at = 0;
+			for (;;) {
+				const idx = sdp.indexOf('a=ice-ufrag:', at);
+				if (idx === -1) return '';
+				if (
+					idx === 0 ||
+					sdp.charCodeAt(idx - 1) === 10 ||
+					sdp.charCodeAt(idx - 1) === 13 ||
+					sdp.charCodeAt(idx - 1) === 0x2028 ||
+					sdp.charCodeAt(idx - 1) === 0x2029
+				) {
+					const start = idx + 12;
+					let end = start;
+					while (end < sdp.length) {
+						const c = sdp.charCodeAt(end);
+						if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+						end++;
+					}
+					return sdp.slice(start, end);
+				}
+				at = idx + 1;
+			}
+		};
 		/** the specification's check: an offer is called for */
 		const needs = (state: PeerState) =>
 			(state.restart !== null &&
@@ -2905,7 +2927,15 @@ export default class WebRTCStack {
 				const state = peerOf(this);
 				const remote = state.pendingRemote ?? state.currentRemote;
 				// nothing to say of a description without a section
-				if (!remote || !/^m=/m.test(remote.sdp)) return null;
+				if (
+					!remote ||
+					!(
+						remote.sdp.startsWith('m=') ||
+						remote.sdp.includes('\nm=') ||
+						remote.sdp.includes('\rm=')
+					)
+				)
+					return null;
 				return /^a=ice-options:(?:.* )?trickle(?: |\r?$)/m.test(remote.sdp);
 			}
 			get sctp() {
