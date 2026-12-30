@@ -14484,17 +14484,19 @@ export function installWorkerDomGlobals(
 		'revert',
 		'revert-layer',
 	]);
-	const VENDOR_CSS_PREFIX_RE = /^-(webkit|moz|ms|o)-/;
 	const IMPORTANT_CSS_SUFFIX_RE = /\s*!important\s*$/;
 	const supportsEnhancedPropVal = (prop: string, val: string): boolean => {
 		const p = String(prop).trim();
 		const v = String(val).trim();
 		if (!p || !v) return false;
 		const lowerProp = p.toLowerCase();
-		const unprefixed =
-			lowerProp.charCodeAt(0) === 45
-				? lowerProp.replace(VENDOR_CSS_PREFIX_RE, '')
-				: lowerProp;
+		let unprefixed = lowerProp;
+		if (lowerProp.charCodeAt(0) === 45) {
+			if (lowerProp.startsWith('-webkit-')) unprefixed = lowerProp.slice(8);
+			else if (lowerProp.startsWith('-moz-')) unprefixed = lowerProp.slice(5);
+			else if (lowerProp.startsWith('-ms-')) unprefixed = lowerProp.slice(4);
+			else if (lowerProp.startsWith('-o-')) unprefixed = lowerProp.slice(3);
+		}
 		let lowerVal = v.toLowerCase();
 		if (lowerVal.includes('!')) {
 			lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
