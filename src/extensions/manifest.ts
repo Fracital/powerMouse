@@ -2,9 +2,8 @@
 // chrome.i18n's message substitution. Ported from STicks (src/manifest.ts).
 import type { Manifest } from './types';
 
-const DOLLAR_DIGIT_RE = /\$(\d)/g;
-const PLACEHOLDER_RE = /\$([a-zA-Z0-9_@]+)\$/g;
-const DOUBLE_DOLLAR_RE = /\$\$/g;
+const PLACEHOLDER_TOKEN_RE = /\$\$|\$(\d)/g;
+const MESSAGE_TOKEN_RE = /\$\$|\$([a-zA-Z0-9_@]+)\$|\$(\d)/g;
 const MSG_RE = /__MSG_([A-Za-z0-9_@]+)__/g;
 
 function isTrailingComma(text: string, start: number): boolean {
@@ -153,22 +152,25 @@ export function getMessage(
 				: [substitutions]
 	).map(String);
 	const fill = (text: string) =>
-		text.replace(
-			DOLLAR_DIGIT_RE,
-			(_, digit: string) => subs[Number(digit) - 1] ?? '',
+		text.replace(PLACEHOLDER_TOKEN_RE, (_whole, digit?: string) =>
+			digit ? (subs[Number(digit) - 1] ?? '') : '$',
 		);
-	let result = msg;
+	const placeholders: Record<string, string> = Object.create(null);
 	if (entry.placeholders) {
-		const placeholders: Record<string, string> = Object.create(null);
 		for (const [placeholder, value] of Object.entries(entry.placeholders))
 			placeholders[placeholder.toLowerCase()] = fill(value?.content ?? '');
-		result = result.replace(
-			PLACEHOLDER_RE,
-			(whole, placeholder: string) =>
-				placeholders[placeholder.toLowerCase()] ?? whole,
-		);
 	}
-	return fill(result).replace(DOUBLE_DOLLAR_RE, '$');
+	return msg.replace(
+		MESSAGE_TOKEN_RE,
+		(whole, placeholder?: string, digit?: string) => {
+			if (placeholder) {
+				const key = placeholder.toLowerCase();
+				return Object.hasOwn(placeholders, key) ? placeholders[key] : whole;
+			}
+			if (digit) return subs[Number(digit) - 1] ?? '';
+			return '$';
+		},
+	);
 }
 
 /** `__MSG_name__` filled in (manifest strings, content-script CSS) */
