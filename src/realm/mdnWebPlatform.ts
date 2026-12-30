@@ -3555,18 +3555,24 @@ export class VirtualPerformance {
 				);
 			}
 
+			const dur = duration !== undefined ? Number(duration) : undefined;
+			if (dur !== undefined && !Number.isFinite(dur)) {
+				throw new TypeError('PerformanceMeasure duration must be finite.');
+			}
+			const resolvedStart =
+				start !== undefined ? this.#resolveTimestamp(start) : undefined;
 			if (end !== undefined) {
 				endTime = this.#resolveTimestamp(end);
-			} else if (start !== undefined && duration !== undefined) {
-				endTime = this.#resolveTimestamp(start) + Number(duration);
+			} else if (resolvedStart !== undefined && dur !== undefined) {
+				endTime = resolvedStart + dur;
 			} else {
 				endTime = this.now();
 			}
 
-			if (start !== undefined) {
-				startTime = this.#resolveTimestamp(start);
-			} else if (duration !== undefined) {
-				startTime = endTime - Number(duration);
+			if (resolvedStart !== undefined) {
+				startTime = resolvedStart;
+			} else if (dur !== undefined) {
+				startTime = endTime - dur;
 			} else {
 				startTime = 0;
 			}

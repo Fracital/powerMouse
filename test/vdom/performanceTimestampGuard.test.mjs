@@ -21,4 +21,15 @@ test('VirtualPerformance mark and measure guard null options and non-finite time
 	assert.throws(() => perf.mark('neg', { startTime: -1 }), TypeError);
 	assert.throws(() => perf.measure('m-nan', { start: NaN }), TypeError);
 	assert.throws(() => perf.measure('m-inf', { start: Infinity }), TypeError);
+	assert.throws(
+		() => perf.measure('d-nan', { start: 0, duration: NaN }),
+		TypeError,
+	);
+	assert.throws(
+		() => perf.measure('d-inf', { start: 0, duration: Infinity }),
+		TypeError,
+	);
+	const ok = perf.measure('d-ok', { start: 10, duration: 25 });
+	assert.equal(ok.startTime, 10);
+	assert.equal(ok.duration, 25);
 });
