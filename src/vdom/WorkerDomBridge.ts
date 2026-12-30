@@ -6263,10 +6263,18 @@ export function installWorkerDomGlobals(
 					if (record.childTarget) {
 						detachedTarget = record.childTarget;
 					}
-					record.childHandle?.dispose();
+					try {
+						record.childHandle?.dispose();
+					} catch {
+						// Ignore child handle dispose errors.
+					}
 					record.childHandle = null;
 					record.childTarget = null;
-					record.childRealm?.dispose();
+					try {
+						record.childRealm?.dispose();
+					} catch {
+						// Ignore child realm dispose errors.
+					}
 					record.childRealm = null;
 				}
 			},
@@ -6301,12 +6309,20 @@ export function installWorkerDomGlobals(
 		const record = childIFrames.get(el);
 		if (!record) return;
 		if (record.childHandle) {
-			record.childHandle.dispose();
+			try {
+				record.childHandle.dispose();
+			} catch {
+				// Ignore child handle dispose errors.
+			}
 			record.childHandle = null;
 			record.childTarget = null;
 		}
 		if (record.childRealm) {
-			record.childRealm.dispose();
+			try {
+				record.childRealm.dispose();
+			} catch {
+				// Ignore child realm dispose errors.
+			}
 			record.childRealm = null;
 		}
 	};
@@ -15311,10 +15327,22 @@ export function installWorkerDomGlobals(
 			perfEntries.length = 0;
 			historyStack.length = 0;
 			historyDispatchByObject.delete(historyObj);
-			platformApis.dispose();
-			graphicsMediaApis.dispose();
+			try {
+				platformApis.dispose();
+			} catch {
+				// Ignore platform APIs dispose errors.
+			}
+			try {
+				graphicsMediaApis.dispose();
+			} catch {
+				// Ignore graphics/media APIs dispose errors.
+			}
 			doc.setCustomElementHooks(null);
-			activeViewTransition?.skipTransition();
+			try {
+				activeViewTransition?.skipTransition();
+			} catch {
+				// Ignore view transition skip errors during dispose.
+			}
 			activeViewTransition = null;
 			documentSelection = null;
 			windowEvents._clearListeners();
