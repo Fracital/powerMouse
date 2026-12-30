@@ -1156,28 +1156,23 @@ export class VirtualStereoPannerNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualStereoPannerOptions = {},
+		options: VirtualStereoPannerOptions | null = {},
 	) {
-		super(context, 1, 1, options);
-		this.pan = new VirtualAudioParam(
-			options.pan ?? 0,
-			-1,
-			1,
-			'a-rate',
-			(info) => {
-				this.context._emitHostCommand({
-					type: 'audio_panner_set',
-					ctxId: this.context._audioCtxId,
-					nodeId: this._audioNodeId,
-					kind: 'stereo',
-					pan: info.value,
-					method: info.method,
-					time: info.time,
-					timeConstant: info.timeConstant,
-				});
-			},
-		);
-		if (options.pan !== undefined) {
+		const opts = options ?? {};
+		super(context, 1, 1, opts);
+		this.pan = new VirtualAudioParam(opts.pan ?? 0, -1, 1, 'a-rate', (info) => {
+			this.context._emitHostCommand({
+				type: 'audio_panner_set',
+				ctxId: this.context._audioCtxId,
+				nodeId: this._audioNodeId,
+				kind: 'stereo',
+				pan: info.value,
+				method: info.method,
+				time: info.time,
+				timeConstant: info.timeConstant,
+			});
+		});
+		if (opts.pan !== undefined) {
 			this.context._emitHostCommand({
 				type: 'audio_panner_set',
 				ctxId: this.context._audioCtxId,
@@ -1264,23 +1259,22 @@ export class VirtualPannerNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualPannerOptions = {},
+		options: VirtualPannerOptions | null = {},
 	) {
-		super(context, 1, 1, options);
-		if (options.panningModel) this.#panningModel = options.panningModel;
-		if (options.distanceModel) this.#distanceModel = options.distanceModel;
-		if (options.refDistance !== undefined)
-			this.#refDistance = options.refDistance;
-		if (options.maxDistance !== undefined)
-			this.#maxDistance = options.maxDistance;
-		if (options.rolloffFactor !== undefined)
-			this.#rolloffFactor = options.rolloffFactor;
-		if (options.coneInnerAngle !== undefined)
-			this.#coneInnerAngle = options.coneInnerAngle;
-		if (options.coneOuterAngle !== undefined)
-			this.#coneOuterAngle = options.coneOuterAngle;
-		if (options.coneOuterGain !== undefined)
-			this.#coneOuterGain = options.coneOuterGain;
+		const opts = options ?? {};
+		super(context, 1, 1, opts);
+		if (opts.panningModel) this.#panningModel = opts.panningModel;
+		if (opts.distanceModel) this.#distanceModel = opts.distanceModel;
+		if (opts.refDistance !== undefined) this.#refDistance = opts.refDistance;
+		if (opts.maxDistance !== undefined) this.#maxDistance = opts.maxDistance;
+		if (opts.rolloffFactor !== undefined)
+			this.#rolloffFactor = opts.rolloffFactor;
+		if (opts.coneInnerAngle !== undefined)
+			this.#coneInnerAngle = opts.coneInnerAngle;
+		if (opts.coneOuterAngle !== undefined)
+			this.#coneOuterAngle = opts.coneOuterAngle;
+		if (opts.coneOuterGain !== undefined)
+			this.#coneOuterGain = opts.coneOuterGain;
 
 		const emitSpatial = (): void => {
 			this.context._emitHostCommand({
@@ -1306,42 +1300,42 @@ export class VirtualPannerNode extends VirtualAudioNode {
 		};
 
 		this.positionX = new VirtualAudioParam(
-			options.positionX ?? 0,
+			opts.positionX ?? 0,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
 			emitSpatial,
 		);
 		this.positionY = new VirtualAudioParam(
-			options.positionY ?? 0,
+			opts.positionY ?? 0,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
 			emitSpatial,
 		);
 		this.positionZ = new VirtualAudioParam(
-			options.positionZ ?? 0,
+			opts.positionZ ?? 0,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
 			emitSpatial,
 		);
 		this.orientationX = new VirtualAudioParam(
-			options.orientationX ?? 1,
+			opts.orientationX ?? 1,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
 			emitSpatial,
 		);
 		this.orientationY = new VirtualAudioParam(
-			options.orientationY ?? 0,
+			opts.orientationY ?? 0,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
 			emitSpatial,
 		);
 		this.orientationZ = new VirtualAudioParam(
-			options.orientationZ ?? 0,
+			opts.orientationZ ?? 0,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
@@ -2460,20 +2454,21 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualBiquadFilterOptions = {},
+		options: VirtualBiquadFilterOptions | null = {},
 	) {
-		super(context, 1, 1, options);
-		if (options.type) {
-			this.type = options.type;
+		const opts = options ?? {};
+		super(context, 1, 1, opts);
+		if (opts.type) {
+			this.type = opts.type;
 		}
 		this.frequency = new VirtualAudioParam(
-			options.frequency ?? 350,
+			opts.frequency ?? 350,
 			10,
 			context.sampleRate / 2,
 		);
-		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
-		this.Q = new VirtualAudioParam(options.Q ?? 1, -FLOAT32_MAX, FLOAT32_MAX);
-		this.gain = new VirtualAudioParam(options.gain ?? 0, -40, 40);
+		this.detune = new VirtualAudioParam(opts.detune ?? 0, -153600, 153600);
+		this.Q = new VirtualAudioParam(opts.Q ?? 1, -FLOAT32_MAX, FLOAT32_MAX);
+		this.gain = new VirtualAudioParam(opts.gain ?? 0, -40, 40);
 	}
 
 	get type(): VirtualBiquadFilterType {

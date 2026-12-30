@@ -32,7 +32,7 @@ export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEv
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 export { VirtualTransformStream, VirtualByteLengthQueuingStrategy, VirtualReadableStream, VirtualWritableStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
-export { VirtualAudioParam, VirtualRTCSessionDescription, VirtualAudioBuffer, VirtualAnalyserNode, VirtualOfflineAudioContext } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebAudioRtc.ts'))};
+export { VirtualAudioParam, VirtualRTCSessionDescription, VirtualAudioBuffer, VirtualAnalyserNode, VirtualOfflineAudioContext, VirtualStereoPannerNode, VirtualPannerNode, VirtualBiquadFilterNode } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebAudioRtc.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1297,6 +1297,13 @@ test('VirtualAudioBuffer normalizes channel index and VirtualAnalyserNode accept
 		const ctx = new mod.VirtualOfflineAudioContext(1, 128, 48000);
 		const analyser = new mod.VirtualAnalyserNode(ctx, null);
 		assert.equal(analyser.fftSize, 2048);
+
+		const stereo = new mod.VirtualStereoPannerNode(ctx, null);
+		assert.equal(stereo.pan.value, 0);
+		const panner = new mod.VirtualPannerNode(ctx, null);
+		assert.equal(panner.orientationX.value, 1);
+		const biquad = new mod.VirtualBiquadFilterNode(ctx, null);
+		assert.equal(biquad.type, 'lowpass');
 	} finally {
 		cleanup();
 	}
