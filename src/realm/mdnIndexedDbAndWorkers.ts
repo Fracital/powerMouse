@@ -4135,7 +4135,8 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 	}
 	function decode(str, externalTable) {
 		const env = JSON.parse(str);
-		const rawNodes = env.n || [];
+		if (!env || typeof env !== 'object') return undefined;
+		const rawNodes = Array.isArray(env.n) ? env.n : [];
 		const built = new Array(rawNodes.length);
 		for (let i = 0; i < rawNodes.length; i++) {
 			const rn = rawNodes[i];
