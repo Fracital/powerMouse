@@ -296,10 +296,17 @@ export class VirtualCookieJar {
 			} else if (attrName === 'path' && attrVal.startsWith('/')) {
 				path = attrVal;
 			} else if (attrName === 'max-age') {
-				const secs = Number(attrVal);
-				if (Number.isFinite(secs)) {
-					hasMaxAge = true;
-					expires = Date.now() + secs * 1000;
+				if (attrVal !== '') {
+					const secs = Number(attrVal);
+					if (Number.isFinite(secs)) {
+						hasMaxAge = true;
+						const target = Date.now() + secs * 1000;
+						expires = Number.isFinite(target)
+							? Math.max(-8.64e15, Math.min(8.64e15, target))
+							: secs > 0
+								? 8.64e15
+								: -8.64e15;
+					}
 				}
 			} else if (attrName === 'expires') {
 				if (!hasMaxAge) {
