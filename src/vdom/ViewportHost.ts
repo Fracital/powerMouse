@@ -2735,7 +2735,7 @@ export class ViewportHost {
 					const rect = entries[entries.length - 1]?.contentRect;
 					const w = rect ? Math.round(rect.width) : 0;
 					const h = rect ? Math.round(rect.height) : 0;
-					if (w > 0 && h > 0) {
+					if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
 						this.reportViewportResize(w, h, undefined, true);
 					} else {
 						this.notifyViewportResize();
