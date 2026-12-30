@@ -1004,6 +1004,48 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn lz4_literal_run_and_match_offset_boundary_fuzz() {
+		let mut state: u32 = 0x9b05_688c;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let lit_lens = [0usize, 1, 14, 15, 16, 269, 270, 525];
+		let offsets = [1usize, 4, 8, 16, 64, 255, 256, 1024];
+		let mut comp = Vec::new();
+		let mut decomp = Vec::new();
+		let mut table = [0u32; lz4::HASH_SIZE];
+		let mut base = 0u32;
+		for i in 0..220 {
+			let lit_len = lit_lens[(next() as usize) % lit_lens.len()];
+			let offset = offsets[((next() >> 4) as usize) % offsets.len()];
+			let match_len = 4 + ((next() >> 8) as usize % 300);
+			let mut src = Vec::with_capacity(lit_len + offset + match_len);
+			for j in 0..(lit_len + offset) {
+				let v = next().wrapping_add(j as u32) as u8;
+				src.push(v);
+			}
+			let start = src.len() - offset;
+			for j in 0..match_len {
+				let b = src[start + (j % offset)];
+				src.push(b);
+			}
+			lz4::compress_block_into(&src, &mut comp, &mut table, &mut base);
+			assert!(
+				lz4::decompress_block_into(&comp, src.len(), &mut decomp),
+				"exact max_output_bytes failed on iter {i}"
+			);
+			assert_eq!(decomp, src, "roundtrip mismatch on iter {i}");
+			assert!(
+				!lz4::decompress_block_into(&comp, src.len() - 1, &mut decomp),
+				"max_output_bytes - 1 should fail on iter {i}"
+			);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
