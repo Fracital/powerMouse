@@ -767,4 +767,48 @@ mod tests {
 			let _ = compile_js_to_wasm(&src, "fuzz.js");
 		}
 	}
+
+	#[test]
+	fn compile_and_lift_mutated_closure_nested_loops_and_try_finally() {
+		let src = r#"
+function makeCounter(start) {
+	let count = start;
+	return function inc(step) {
+		count += step;
+		return count;
+	};
+}
+function scan(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === 1) continue;
+		for (let j = 0; j < n; j++) {
+			if (j === 2) break;
+			total += i + j;
+		}
+	}
+	try {
+		if (total > 0) return total;
+	} finally {
+		total += 1;
+	}
+	return total;
+}
+var c = makeCounter(5);
+c(3);
+scan(4);
+"#;
+		let lifted = lift_scopes_for_suspend(src, "cf");
+		assert!(lifted.lifted, "expected scope lift for closure");
+		assert!(
+			lifted.code.contains("__vdom_make_closure__") && lifted.code.contains("count"),
+			"expected lifted closure capturing mutated count, got: {}",
+			lifted.code
+		);
+		let out = compile_js_to_wasm(src, "cf.js").expect("compile succeeded");
+		assert_eq!(&out.wasm_binary[0..8], &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+		assert!(out.functions.iter().any(|f| f.name == "makeCounter"));
+		assert!(out.functions.iter().any(|f| f.name == "inc"));
+		assert!(out.functions.iter().any(|f| f.name == "scan"));
+	}
 }
