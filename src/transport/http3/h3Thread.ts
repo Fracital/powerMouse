@@ -117,7 +117,11 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 			},
 			connect: async ({ host, options, port }) => {
 				if (!module) {
-					port.close();
+					try {
+						port.close();
+					} catch {
+						// port already closed
+					}
 					throw new Error('stomp-h3 is not loaded');
 				}
 				// datagrams in: pushed as they come, the reader is stomp-h3's

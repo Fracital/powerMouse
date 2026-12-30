@@ -928,7 +928,11 @@ export default function serveTransport(
 				function end() {
 					sockets.delete(end);
 					pass!.closed();
-					close(1001, '');
+					try {
+						close(1001, '');
+					} catch {
+						// ignore transport socket close error
+					}
 					socket.onmessage = null;
 					socket.close();
 				}
