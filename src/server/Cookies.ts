@@ -232,7 +232,7 @@ export function isSecureURL(url: URL): boolean {
 	return (
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
-		(IPV4.test(host) && host.startsWith('127.')) ||
+		(host.startsWith('127.') && IPV4.test(host)) ||
 		host === '[::1]'
 	);
 }
