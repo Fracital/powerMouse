@@ -861,6 +861,7 @@ async function workerReportLoad(
 	// (a blob: worker is known by its creator once one of its requests was
 	// looked up)
 	if (!knowsPoliciesOf(client)) await requestOwner(client);
+	if (request.bodyUsed || request.body?.locked) return null;
 	return workerReportAllowed(
 		client,
 		endpoint,
