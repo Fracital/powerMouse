@@ -177,6 +177,8 @@ export function syncRelay(
 		// no relay on this host, or it could not be reached
 		return failed('The synchronous request could not be relayed');
 	}
+	if (!answer || typeof answer !== 'object')
+		return failed('The synchronous request could not be relayed');
 	if (answer.error !== undefined) return failed(answer.error);
 
 	// what the response set: this document knows it now, and the jar soon
@@ -184,7 +186,13 @@ export function syncRelay(
 		const lists = [held, cookies?.known];
 		const byURL = new Map<string, string[]>();
 		for (const [url, header] of answer.cookies) {
-			const cookie = parseCookie(header, new URL(url), publicSuffix, {
+			let parsedUrl: URL;
+			try {
+				parsedUrl = new URL(url);
+			} catch {
+				continue;
+			}
+			const cookie = parseCookie(header, parsedUrl, publicSuffix, {
 				partitionKey,
 				crossSite: site === 'cross-site',
 			});
