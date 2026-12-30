@@ -524,7 +524,18 @@ function readStorageEntries(
 			const k = storage.key(i);
 			if (k === null) continue;
 			const v = storage.getItem(k);
-			if (v !== null) out[k] = v;
+			if (v !== null) {
+				if (k === '__proto__') {
+					Object.defineProperty(out, k, {
+						value: v,
+						enumerable: true,
+						writable: true,
+						configurable: true,
+					});
+				} else {
+					out[k] = v;
+				}
+			}
 		}
 	} catch {
 		// Ignore storage access errors.
