@@ -1236,7 +1236,8 @@ export function tellAcross(win: Window, name: string, across: number) {
 		const client = (win as unknown as Record<string, unknown>)[name] as
 			{ historyAcross?: unknown } | undefined;
 		if (client && typeof client.historyAcross === 'number')
-			client.historyAcross = Math.max(0, Math.trunc(across)) || 0;
+			client.historyAcross =
+				Number.isFinite(across) && across > 0 ? Math.trunc(across) : 0;
 	} catch (error) {
 		// the frame is between documents or left this origin
 	}
