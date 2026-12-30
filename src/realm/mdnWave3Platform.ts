@@ -1645,24 +1645,16 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 			opts.sourceFile !== undefined ? String(opts.sourceFile) : '';
 		this.sample = opts.sample !== undefined ? String(opts.sample) : '';
 		this.disposition = opts.disposition === 'report' ? 'report' : 'enforce';
-		const rawStatusCode = opts.statusCode;
-		const statusCodeNum =
-			rawStatusCode !== undefined ? Number(rawStatusCode) : 0;
-		this.statusCode = Number.isFinite(statusCodeNum)
-			? Math.trunc(statusCodeNum)
-			: 0;
-		const rawLineNumber = opts.lineNumber;
-		const lineNumberNum =
-			rawLineNumber !== undefined ? Number(rawLineNumber) : 0;
-		this.lineNumber = Number.isFinite(lineNumberNum)
-			? Math.trunc(lineNumberNum)
-			: 0;
-		const rawColumnNumber = opts.columnNumber;
-		const columnNumberNum =
-			rawColumnNumber !== undefined ? Number(rawColumnNumber) : 0;
-		this.columnNumber = Number.isFinite(columnNumberNum)
-			? Math.trunc(columnNumberNum)
-			: 0;
+		const toNonNegativeInt = (value: unknown): number => {
+			const n = Number(value);
+			return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+		};
+		this.statusCode =
+			opts.statusCode !== undefined ? toNonNegativeInt(opts.statusCode) : 0;
+		this.lineNumber =
+			opts.lineNumber !== undefined ? toNonNegativeInt(opts.lineNumber) : 0;
+		this.columnNumber =
+			opts.columnNumber !== undefined ? toNonNegativeInt(opts.columnNumber) : 0;
 	}
 }
 
@@ -2889,12 +2881,14 @@ export class VirtualNotification extends VirtualEventTarget {
 			this.vibrate = Object.freeze(
 				rawVibrate.map((v) => {
 					const n = Number(v);
-					return Number.isFinite(n) ? Math.trunc(n) : 0;
+					return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 				}),
 			);
 		} else if (typeof rawVibrate === 'number') {
 			this.vibrate = Object.freeze([
-				Number.isFinite(rawVibrate) ? Math.trunc(rawVibrate) : 0,
+				Number.isFinite(rawVibrate) && rawVibrate > 0
+					? Math.trunc(rawVibrate)
+					: 0,
 			]);
 		} else {
 			this.vibrate = Object.freeze([]);
