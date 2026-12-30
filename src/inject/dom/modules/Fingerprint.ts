@@ -494,12 +494,11 @@ export default class FingerprintModule extends Module<DocumentClient> {
 		// hook on first getContext of a webgl kind, reaching the prototype through
 		// the returned context (so the two WebGL interface objects are never named
 		// here, which would materialize them for every frame, docs frame-cost)
-		const webglKinds = new Set([
-			'webgl',
-			'webgl2',
-			'experimental-webgl',
-			'experimental-webgl2',
-		]);
+		const isWebglKind = (name: string): boolean =>
+			name === 'webgl' ||
+			name === 'webgl2' ||
+			name === 'experimental-webgl' ||
+			name === 'experimental-webgl2';
 		const wrapGetContext = (proto: object | undefined) => {
 			const native = proto
 				? (Reflect.getOwnPropertyDescriptor(proto, 'getContext')
@@ -511,7 +510,7 @@ export default class FingerprintModule extends Module<DocumentClient> {
 				value: proxyModule.wrapFunction(native, (target, that, args) => {
 					const context = Reflect.apply(target, that, args);
 					try {
-						if (context && webglKinds.has(String(args[0])))
+						if (context && isWebglKind(String(args[0])))
 							hookContextProto(Reflect.getPrototypeOf(context) as object);
 					} catch (error) {
 						// nothing to hook

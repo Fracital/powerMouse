@@ -141,14 +141,13 @@ const removedNamespaces = new LazyWeakMap<Element, Map<string, string>>();
  * any other member named with HTML is taken off those prototypes, except
  * the insertion members below on the three prototypes they are hooked on
  */
-const HOOKED_MARKUP_MEMBERS = new Set([
-	'innerHTML',
-	'outerHTML',
-	'getHTML',
-	'insertAdjacentHTML',
-	'setHTMLUnsafe',
-	'setHTML',
-]);
+const isHookedMarkupMember = (name: string): boolean =>
+	name === 'innerHTML' ||
+	name === 'outerHTML' ||
+	name === 'getHTML' ||
+	name === 'insertAdjacentHTML' ||
+	name === 'setHTMLUnsafe' ||
+	name === 'setHTML';
 type Fn = (...args: unknown[]) => unknown;
 /**
  * Chrome 157's markup insertion members the inject hooks (../markupMembers.ts).
@@ -1734,7 +1733,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					if (
 						typeof name === 'string' &&
 						name.includes('HTML') &&
-						!HOOKED_MARKUP_MEMBERS.has(name) &&
+						!isHookedMarkupMember(name) &&
 						!(insertions && MARKUP_INSERTION.test(name))
 					)
 						Reflect.deleteProperty(proto, name);
