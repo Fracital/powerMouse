@@ -1160,6 +1160,14 @@ export class RealmEnvironment {
 			if (!effectiveSources) return true;
 
 			const selfUrl = this.location.toURL();
+			let resolvedUrl: URL | null = null;
+			if (req.url) {
+				try {
+					resolvedUrl = new URL(req.url, selfUrl);
+				} catch {
+					return false;
+				}
+			}
 			if (
 				req.directive === 'script-src' ||
 				req.directive === 'script-src-elem' ||
@@ -1169,7 +1177,7 @@ export class RealmEnvironment {
 				req.directive === 'style-src-attr'
 			) {
 				const item: CodeItem = {
-					url: req.url ? new URL(req.url, selfUrl) : null,
+					url: resolvedUrl,
 					text: req.text ?? null,
 					nonce: req.nonce ?? null,
 					integrity: req.integrity ?? null,
@@ -1179,8 +1187,8 @@ export class RealmEnvironment {
 				return codeAllows(effectiveSources, req.directive, item);
 			}
 
-			if (!req.url) return true;
-			return sourcesMatch(effectiveSources, new URL(req.url, selfUrl), selfUrl);
+			if (!resolvedUrl) return true;
+			return sourcesMatch(effectiveSources, resolvedUrl, selfUrl);
 		};
 	}
 
