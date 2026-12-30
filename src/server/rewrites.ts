@@ -346,7 +346,7 @@ import {
 } from './documentEncodings';
 import { swEdgeBundle } from './edgeBundle';
 import { embedderPolicyOf, rememberEmbedderPolicy } from './embedderPolicies';
-import { DOCUMENT_DESTINATIONS, hostErrorPage } from './errorPage';
+import { hostErrorPage, isDocumentDestination } from './errorPage';
 import { extensionApi } from './extensions/api';
 import {
 	contentScriptResponse,
@@ -3478,7 +3478,7 @@ function genericForward(
 				return new Response(null, { status, headers });
 			};
 			if (rule.action === 'block') {
-				const page = DOCUMENT_DESTINATIONS.has(serverRequest.destination)
+				const page = isDocumentDestination(serverRequest.destination)
 					? await hostErrorPage(
 							rewriter,
 							{
@@ -4045,7 +4045,7 @@ function genericForward(
 		};
 		// the fields go out in the order Chrome sends them (headerOrder.ts)
 		const shape: RequestShape = {
-			navigation: navigation && DOCUMENT_DESTINATIONS.has(destination),
+			navigation: navigation && isDocumentDestination(destination),
 			destination: navigation && topLevel ? 'document' : destination,
 			mode:
 				load?.mode ??
@@ -4901,7 +4901,7 @@ function genericForward(
 				await hit?.response.body?.cancel().catch(() => {});
 				// a document is reported by the wrapper, once it knows whether
 				// the host's page answers (then no client id is to be waited for)
-				if (!DOCUMENT_DESTINATIONS.has(serverRequest.destination)) {
+				if (!isDocumentDestination(serverRequest.destination)) {
 					rewriter.log?.({
 						url: reportURL(url),
 						method: serverRequest.method,
@@ -5174,7 +5174,7 @@ function genericForward(
 		let navigated: ReturnType<typeof recordHintsDocument> | null = null;
 		if (
 			navigation &&
-			DOCUMENT_DESTINATIONS.has(serverRequest.destination) &&
+			isDocumentDestination(serverRequest.destination) &&
 			!(
 				REDIRECT_STATUSES.includes(response.status) &&
 				response.headers.has('location')
@@ -6505,7 +6505,7 @@ function genericForward(
 						? timedOutAnswer()
 						: Response.error();
 			if (
-				!DOCUMENT_DESTINATIONS.has(serverRequest.destination) ||
+				!isDocumentDestination(serverRequest.destination) ||
 				!(error instanceof Error) ||
 				error instanceof TypeError ||
 				error instanceof ReferenceError ||
@@ -8123,7 +8123,7 @@ export function registerRewrites(
 		(serverRequest, resolved, context) => {
 			if (
 				serverRequest.mode !== 'navigate' ||
-				!DOCUMENT_DESTINATIONS.has(serverRequest.destination)
+				!isDocumentDestination(serverRequest.destination)
 			)
 				return files(serverRequest, resolved, context);
 			const oURL = new URL(serverRequest.url);

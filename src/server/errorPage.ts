@@ -10,6 +10,14 @@ import {
 /** the requests whose failure shows a document to the user */
 export const DOCUMENT_DESTINATIONS = new Set(['document', 'iframe', 'frame']);
 
+export function isDocumentDestination(destination: string): boolean {
+	return (
+		destination === 'document' ||
+		destination === 'iframe' ||
+		destination === 'frame'
+	);
+}
+
 export interface ErrorInfo {
 	/** the real URL the page asked for */
 	url: string;
