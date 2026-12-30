@@ -891,11 +891,18 @@ export class ExtensionRegistry {
 
 	#post(id: string, message: unknown) {
 		for (const channel of this.channels()) {
-			const bus = new BroadcastChannel(
-				`${EXTENSION_BUS_PREFIX}${channel}|${id}`,
-			);
-			bus.postMessage(message);
-			bus.close();
+			try {
+				const bus = new BroadcastChannel(
+					`${EXTENSION_BUS_PREFIX}${channel}|${id}`,
+				);
+				try {
+					bus.postMessage(message);
+				} finally {
+					bus.close();
+				}
+			} catch {
+				// no BroadcastChannel here or channel closed
+			}
 		}
 	}
 
