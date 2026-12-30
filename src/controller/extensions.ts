@@ -3699,8 +3699,9 @@ export class Extensions {
 	 */
 	async pack(
 		source: ExtensionSource,
-		options: { key?: string } = {},
+		options: { key?: string } | null = {},
 	): Promise<PackResult> {
+		const opts = options ?? {};
 		let files: Record<string, ArrayBuffer>;
 		if (typeof source === 'string') {
 			const id = source.trim();
@@ -3726,7 +3727,7 @@ export class Extensions {
 						new Uint8Array(bytes),
 					]),
 				),
-				options.key,
+				opts.key,
 			);
 		} catch (error) {
 			throw new ExtensionError(
@@ -3780,16 +3781,15 @@ export class Extensions {
 	 */
 	contextMenu(
 		id: string,
-		options: MenuOptions = {},
+		options: MenuOptions | null = {},
 	): Promise<ExtensionMenuEntry[]> {
+		const opts = options ?? {};
 		return this.#backend.toolbar('contextMenu', [
 			id,
 			{
-				...options,
+				...opts,
 				tabId:
-					options.tabId === undefined
-						? this.#backend.activeTab()
-						: options.tabId,
+					opts.tabId === undefined ? this.#backend.activeTab() : opts.tabId,
 			},
 		]) as Promise<ExtensionMenuEntry[]>;
 	}

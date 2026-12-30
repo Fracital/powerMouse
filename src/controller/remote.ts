@@ -1055,8 +1055,11 @@ export class RemoteController extends EventTarget {
 		return this.#rpc.call('unroute', url);
 	}
 	/** a search engine's completions, asked through the controller frame's transport (see StompController.suggest) */
-	async suggest(text: string, options: SuggestOptions = {}): Promise<string[]> {
-		const { signal, ...asked } = options;
+	async suggest(
+		text: string,
+		options: SuggestOptions | null = {},
+	): Promise<string[]> {
+		const { signal, ...asked } = options ?? {};
 		return untilAborted(
 			this.#ready.then(() =>
 				this.#rpc.call('suggest', { text: String(text), ...asked }),
@@ -1656,7 +1659,8 @@ export class RemoteFrame extends EventTarget {
 		void this.reported({ ...last }, announce, false);
 	}
 	/** reload the frame (past the caches with `bypassCache`, as Frame.reload); resolves when the reloaded document first reports (false when there was nothing to reload) */
-	async reload({ bypassCache = false }: ReloadOptions = {}): Promise<boolean> {
+	async reload(options: ReloadOptions | null = {}): Promise<boolean> {
+		const { bypassCache = false } = options ?? {};
 		this.controller.tabReloading(this);
 		const reported = this.#nextReport();
 		const done =
