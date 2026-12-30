@@ -2517,7 +2517,7 @@ export class VirtualGeolocationCoordinates {
 	constructor(init: VirtualGeolocationCoordinatesInit) {
 		if (!init || typeof init !== 'object') {
 			throw new TypeError(
-				"Failed to construct 'GeolocationCoordinates': parameter 1 is not an object.",
+				"Failed to construct 'GeolocationCoordinates': parameter 1 is not of type 'GeolocationCoordinatesInit'.",
 			);
 		}
 		this.latitude = Number(init.latitude);
