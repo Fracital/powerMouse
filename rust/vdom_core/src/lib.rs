@@ -848,6 +848,50 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_attribute_quoting_and_escape_fuzz() {
+		let mut state: u32 = 0x1656_67b1;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let attrs = [
+			"id=\"main\"",
+			"class='a b c'",
+			"disabled",
+			"data-empty=\"\"",
+			"data-unquoted=foo/bar",
+			"xlink:href=\"#icon-🎉\"",
+			"viewBox=\"0 0 100 100\"",
+			"data-ent=\"&amp;&quot;&#x27;\"",
+			"data-dup=1 data-dup=2",
+			"title=\"unclosed",
+		];
+		let tags = ["div", "svg", "a", "input", "custom-el"];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let tag = tags[(next() as usize) % tags.len()];
+			let mut doc = format!("<{tag}");
+			let count = (next() % 4) + 1;
+			for _ in 0..count {
+				doc.push(' ');
+				doc.push_str(attrs[(next() as usize) % attrs.len()]);
+			}
+			if (i & 1) == 0 {
+				doc.push_str(">ok</");
+				doc.push_str(tag);
+				doc.push('>');
+			} else {
+				doc.push_str("/>");
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
