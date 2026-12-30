@@ -2785,4 +2785,78 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_tagged_template_regex_computed_unicode_fuzz() {
+		let mut state: u32 = 0x5f37_59df;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 17) + 1;
+			let b = (next() % 11) + 1;
+			let programs = [
+				format!("function tag{i}(s, v) {{ return s[0] + v; }} var t{i} = tag{i}`a${{{a} + {b}}}b`;"),
+				format!("var re{i} = /[a/b]+_{a}/gi; var ok{i} = re{i}.test('a/b_{a}');"),
+				format!("var k{i} = 'p{b}'; var obj{i} = {{ [k{i}]: {a}, ['q' + {b}]: {b} }};"),
+				format!("var \\u0078{i} = {a}; var \\u0079{i} = \\u0078{i} * {b};"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
+
+	#[test]
+	fn deterministic_200_destructuring_rest_spread_shorthand_fuzz() {
+		let mut state: u32 = 0x9e37_79b9;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("var {{ x{i} = {a}, y{i}: renamed{i} = {b}, ...rest{i} }} = {{ y{i}: {a}, z: {b} }};"),
+				format!("var [p{i} = {a}, , q{i} = {b}, ...tail{i}] = [{b}, {a}, {a} + {b}];"),
+				format!("var a{i} = [{a}, {b}]; var b{i} = [0, ...a{i}, {a}]; var o{i} = {{ ...{{ k: {b} }}, a{i}, b{i} }};"),
+				format!("var v{i} = {a}; var m{i} = {{ v{i}, get g() {{ return this.v{i} + {b}; }}, add(n = {b}) {{ return this.v{i} + n; }} }};"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 150, "expected most programs to lower, got {lowered}/200");
+	}
 }
