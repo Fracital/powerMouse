@@ -449,6 +449,14 @@ function tokenize(src: string): Token[] {
 						i++;
 						col++;
 					}
+					if (
+						i < n &&
+						(src.charCodeAt(i) === 110 || src.charCodeAt(i) === 95)
+					) {
+						throw new SyntaxError(
+							'BigInt/numeric separator uses native backend',
+						);
+					}
 					tokens.push({
 						kind: 'num',
 						val: src.slice(start, i),
@@ -456,6 +464,11 @@ function tokenize(src: string): Token[] {
 						col: startCol,
 					});
 					continue;
+				}
+				if (c1 === 98 || c1 === 66 || c1 === 111 || c1 === 79) {
+					// Binary (0b/0B) and octal (0o/0O) literals bail to native evaluation
+					// instead of misparsing as `0` followed by an ASI identifier.
+					throw new SyntaxError('Binary/octal literal uses native backend');
 				}
 			}
 			while (i < n) {
@@ -493,6 +506,11 @@ function tokenize(src: string): Token[] {
 						col++;
 					}
 				}
+			}
+			if (i < n && (src.charCodeAt(i) === 110 || src.charCodeAt(i) === 95)) {
+				// BigInt (`1n`) and numeric separators (`1_000`) bail to native evaluation
+				// instead of misparsing as `1` followed by an ASI identifier.
+				throw new SyntaxError('BigInt/numeric separator uses native backend');
 			}
 			tokens.push({
 				kind: 'num',

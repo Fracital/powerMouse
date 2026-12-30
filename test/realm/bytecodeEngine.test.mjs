@@ -760,4 +760,41 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			null,
 		);
 	});
+
+	it('bails on BigInt, numeric separators, binary, and octal numeric literals', () => {
+		assert.equal(
+			compileToBytecode('(function(){ return 1n + 2n; })();', 'bigint.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('(function(){ return 0xffn; })();', 'bigint_hex.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ return 1_000n + 2n; })();',
+				'bigint_sep.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('(function(){ return 1_000 + 2; })();', 'num_sep.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('(function(){ return 0b1010; })();', 'bin_lit.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('(function(){ return 0o77; })();', 'oct_lit.js'),
+			null,
+		);
+		// Standard decimal/hex/sci literals stay on the VM.
+		const mod = compileToBytecode(
+			'(function(){ return 0xff + 1e2 + 3; })();',
+			'valid_nums.js',
+		);
+		assert.ok(mod !== null);
+		assert.equal(new BytecodeEngine(mod, { jit: false }).execute({}), 358);
+	});
 });
