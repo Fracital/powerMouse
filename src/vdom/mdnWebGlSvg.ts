@@ -2264,7 +2264,7 @@ export class VirtualWebGLRenderingContext {
 		if (!program || program._context !== this || !program._linkStatus) {
 			return null;
 		}
-		const baseName = name.replace(/\[0\]$/, '');
+		const baseName = name.endsWith('[0]') ? name.slice(0, -3) : name;
 		return program._uniformLocations.get(baseName) ?? null;
 	}
 

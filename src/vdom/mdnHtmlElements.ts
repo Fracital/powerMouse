@@ -460,7 +460,7 @@ export function serializeFormSubmission(
 			const boundary = `----StompFormBoundary${Math.random().toString(36).slice(2, 14)}`;
 			let body = '';
 			for (const [k, v] of entries) {
-				const safeName = k.replace(/"/g, '%22');
+				const safeName = k.indexOf('"') === -1 ? k : k.replaceAll('"', '%22');
 				body += `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${v}\r\n`;
 			}
 			body += `--${boundary}--\r\n`;
@@ -3455,7 +3455,51 @@ export class VirtualHTMLOptionElement extends VirtualHTMLElement {
 	}
 
 	get text(): string {
-		return this.textContent.trim().replace(/\s+/g, ' ');
+		const s = this.textContent;
+		let st = 0;
+		let en = s.length;
+		while (st < en) {
+			const c = s.charCodeAt(st);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			st++;
+		}
+		while (en > st) {
+			const c = s.charCodeAt(en - 1);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			en--;
+		}
+		let out = '';
+		let pos = st;
+		let i = st;
+		while (i < en) {
+			const c = s.charCodeAt(i);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+				out += s.slice(pos, i) + ' ';
+				i++;
+				while (i < en) {
+					const nc = s.charCodeAt(i);
+					if (
+						nc !== 32 &&
+						nc !== 9 &&
+						nc !== 10 &&
+						nc !== 13 &&
+						nc !== 12 &&
+						nc !== 11
+					) {
+						break;
+					}
+					i++;
+				}
+				pos = i;
+			} else {
+				i++;
+			}
+		}
+		return pos === st ? s.slice(st, en) : out + s.slice(pos, en);
 	}
 
 	set text(value: string) {
