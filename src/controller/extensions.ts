@@ -967,9 +967,21 @@ export class ExtensionHub {
 	}
 
 	#drop(ext: HubExtension) {
-		this.#stopBackground(ext);
-		ext.offscreen?.remove();
-		ext.bus?.close();
+		try {
+			this.#stopBackground(ext);
+		} catch {
+			// Ignore background stop errors during teardown.
+		}
+		try {
+			ext.offscreen?.remove();
+		} catch {
+			// Ignore offscreen remove errors during teardown.
+		}
+		try {
+			ext.bus?.close();
+		} catch {
+			// Ignore BroadcastChannel close errors during teardown.
+		}
 		this.#extensions.delete(ext.info.id);
 	}
 
@@ -1001,8 +1013,13 @@ export class ExtensionHub {
 			frame.src = await this.#host.route(extensionURL(ext.info.id, path));
 			this.#host.container().append(frame);
 			await new Promise<void>((resolve) => {
-				frame.addEventListener('load', () => resolve(), { once: true });
-				setTimeout(resolve, 10_000);
+				const finish = () => {
+					clearTimeout(timer);
+					frame.removeEventListener('load', finish);
+					resolve();
+				};
+				const timer = setTimeout(finish, 10_000);
+				frame.addEventListener('load', finish, { once: true });
 			});
 		})().catch((error) => {
 			console.warn(
@@ -1991,8 +2008,13 @@ export class ExtensionHub {
 				);
 				this.#host.container().append(frame);
 				await new Promise<void>((resolve) => {
-					frame.addEventListener('load', () => resolve(), { once: true });
-					setTimeout(resolve, 10_000);
+					const finish = () => {
+						clearTimeout(timer);
+						frame.removeEventListener('load', finish);
+						resolve();
+					};
+					const timer = setTimeout(finish, 10_000);
+					frame.addEventListener('load', finish, { once: true });
 				});
 				return undefined;
 			}
