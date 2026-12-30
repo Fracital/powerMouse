@@ -496,4 +496,48 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext texSubImage2D and readPixels reject non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		const tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+		gl.texImage2D(
+			gl.TEXTURE_2D,
+			0,
+			gl.RGBA,
+			4,
+			4,
+			0,
+			gl.RGBA,
+			gl.UNSIGNED_BYTE,
+			null,
+		);
+
+		gl.texSubImage2D(
+			gl.TEXTURE_2D,
+			0,
+			0,
+			0,
+			Infinity,
+			4,
+			gl.RGBA,
+			gl.UNSIGNED_BYTE,
+			new Uint8Array(64),
+		);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		gl.readPixels(0, 0, NaN, 4, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64));
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.readPixels(
+			0,
+			0,
+			4,
+			Infinity,
+			gl.RGBA,
+			gl.UNSIGNED_BYTE,
+			new Uint8Array(64),
+		);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });

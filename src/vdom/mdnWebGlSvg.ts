@@ -2843,6 +2843,17 @@ export class VirtualWebGLRenderingContext {
 			h = heightOrType;
 			if (pixels) srcBytes = toUint8View(pixels);
 		}
+		if (
+			!Number.isFinite(xoffset) ||
+			!Number.isFinite(yoffset) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h) ||
+			w < 0 ||
+			h < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		if (!srcBytes) return;
 		for (let row = 0; row < h; row++) {
 			const dy = yoffset + row;
@@ -3600,7 +3611,12 @@ export class VirtualWebGLRenderingContext {
 		type: number,
 		pixels: ArrayBufferView | null,
 	): void {
-		if (width < 0 || height < 0) {
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
