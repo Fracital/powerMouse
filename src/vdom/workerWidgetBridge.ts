@@ -138,12 +138,11 @@ export function parsePostMessageArgs(
 		targetOriginOrOptions &&
 		typeof targetOriginOrOptions === 'object'
 	) {
-		targetOrigin =
-			typeof targetOriginOrOptions.targetOrigin === 'string'
-				? targetOriginOrOptions.targetOrigin
-				: '/';
-		if (Array.isArray(targetOriginOrOptions.transfer)) {
-			transfer = targetOriginOrOptions.transfer;
+		const rawTargetOrigin = targetOriginOrOptions.targetOrigin;
+		targetOrigin = typeof rawTargetOrigin === 'string' ? rawTargetOrigin : '/';
+		const rawTransfer = targetOriginOrOptions.transfer;
+		if (Array.isArray(rawTransfer)) {
+			transfer = rawTransfer;
 		} else if (Array.isArray(transferArg)) {
 			transfer = transferArg;
 		}
