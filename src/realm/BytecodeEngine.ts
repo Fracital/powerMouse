@@ -2177,17 +2177,20 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 		case 'If': {
 			const test = optimizeExpr(stmt.test, c);
 			if (test.type === 'Literal') {
-				c.deadBranchesEliminated++;
-				if (test.value) {
-					const kept = optimizeStmt(stmt.cons, c);
-					return stmt.alt
-						? mergeWithHoistedStub(kept, [stmt.alt], stmt.line, stmt.col)
-						: kept;
+				const dead = test.value ? stmt.alt : stmt.cons;
+				if (!dead || !stmtsHaveLexDecl([dead])) {
+					c.deadBranchesEliminated++;
+					if (test.value) {
+						const kept = optimizeStmt(stmt.cons, c);
+						return stmt.alt
+							? mergeWithHoistedStub(kept, [stmt.alt], stmt.line, stmt.col)
+							: kept;
+					}
+					const kept = stmt.alt
+						? optimizeStmt(stmt.alt, c)
+						: { type: 'Empty' as const, line: stmt.line, col: stmt.col };
+					return mergeWithHoistedStub(kept, [stmt.cons], stmt.line, stmt.col);
 				}
-				const kept = stmt.alt
-					? optimizeStmt(stmt.alt, c)
-					: { type: 'Empty' as const, line: stmt.line, col: stmt.col };
-				return mergeWithHoistedStub(kept, [stmt.cons], stmt.line, stmt.col);
 			}
 			return {
 				...stmt,
@@ -2198,7 +2201,11 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 		}
 		case 'While': {
 			const test = optimizeExpr(stmt.test, c);
-			if (test.type === 'Literal' && !test.value) {
+			if (
+				test.type === 'Literal' &&
+				!test.value &&
+				!stmtsHaveLexDecl([stmt.body])
+			) {
 				c.deadBranchesEliminated++;
 				return (
 					makeHoistedVarStub([stmt.body], stmt.line, stmt.col) ?? {
@@ -2899,6 +2906,34 @@ class FnCompiler {
 		this.emit(OP.RETURN);
 	}
 
+	private checkBlockLexical(stmts: Stmt[]): void {
+		// ECMA-262 14.2 / 14.15: block/try/catch/finally let/const that duplicate,
+		// shadow an outer binding, or are read before init require a block lexical
+		// environment or early SyntaxError; bail to native evaluation.
+		if (stmtsHaveTdzRef(stmts)) {
+			throw new SyntaxError('TDZ let/const reference uses native backend');
+		}
+		let seen: Set<string> | null = null;
+		for (const s of stmts) {
+			if (s.type === 'VarDecl' && s.kind !== 'var') {
+				for (const d of s.decls) {
+					if (
+						seen?.has(d.name) ||
+						this.resolveLocal(d.name) !== -1 ||
+						this.resolveUpvalue(d.name) !== -1 ||
+						(this.isTopLevel && this.freeGlobals.indexOf(d.name) !== -1)
+					) {
+						throw new SyntaxError(
+							'shadowed or duplicate block let/const uses native backend',
+						);
+					}
+					if (!seen) seen = new Set();
+					seen.add(d.name);
+				}
+			}
+		}
+	}
+
 	private compileStmt(stmt: Stmt): void {
 		switch (stmt.type) {
 			case 'Empty':
@@ -2986,27 +3021,7 @@ class FnCompiler {
 				}
 				return;
 			case 'Block':
-				// ECMA-262 14.2: block-scoped let/const that shadow an outer binding or
-				// are read before initialization require a block lexical environment;
-				// bail to native evaluation while keeping simple blocks on the VM.
-				if (stmtsHaveTdzRef(stmt.body)) {
-					throw new SyntaxError('TDZ let/const reference uses native backend');
-				}
-				for (const s of stmt.body) {
-					if (s.type === 'VarDecl' && s.kind !== 'var') {
-						for (const d of s.decls) {
-							if (
-								this.resolveLocal(d.name) !== -1 ||
-								this.resolveUpvalue(d.name) !== -1 ||
-								(this.isTopLevel && this.freeGlobals.indexOf(d.name) !== -1)
-							) {
-								throw new SyntaxError(
-									'shadowed block let/const uses native backend',
-								);
-							}
-						}
-					}
-				}
+				this.checkBlockLexical(stmt.body);
 				for (const s of stmt.body) this.compileStmt(s);
 				return;
 			case 'If': {
@@ -3145,13 +3160,9 @@ class FnCompiler {
 				this.emit(OP.THROW, stmt.line, stmt.col);
 				return;
 			case 'Try': {
-				if (
-					stmtsHaveTdzRef(stmt.block) ||
-					(stmt.handlerBody !== null && stmtsHaveTdzRef(stmt.handlerBody)) ||
-					(stmt.finalizer !== null && stmtsHaveTdzRef(stmt.finalizer))
-				) {
-					throw new SyntaxError('TDZ let/const reference uses native backend');
-				}
+				this.checkBlockLexical(stmt.block);
+				if (stmt.handlerBody !== null) this.checkBlockLexical(stmt.handlerBody);
+				if (stmt.finalizer !== null) this.checkBlockLexical(stmt.finalizer);
 				let finallyPatch = -1;
 				if (stmt.finalizer) {
 					this.emit(OP.FINALLY_ENTER, stmt.line, stmt.col);
@@ -3605,6 +3616,44 @@ class FnCompiler {
 				return;
 		}
 	}
+}
+
+function stmtsHaveLexDecl(stmts: Stmt[]): boolean {
+	for (const s of stmts) {
+		switch (s.type) {
+			case 'VarDecl':
+				if (s.kind !== 'var') return true;
+				break;
+			case 'Block':
+				if (stmtsHaveLexDecl(s.body)) return true;
+				break;
+			case 'If':
+				if (stmtsHaveLexDecl([s.cons])) return true;
+				if (s.alt && stmtsHaveLexDecl([s.alt])) return true;
+				break;
+			case 'While':
+				if (stmtsHaveLexDecl([s.body])) return true;
+				break;
+			case 'For':
+				if (
+					s.init &&
+					'kind' in s.init &&
+					(s.init.kind === 'let' || s.init.kind === 'const')
+				) {
+					return true;
+				}
+				if (stmtsHaveLexDecl([s.body])) return true;
+				break;
+			case 'Try':
+				if (stmtsHaveLexDecl(s.block)) return true;
+				if (s.handlerBody && stmtsHaveLexDecl(s.handlerBody)) return true;
+				if (s.finalizer && stmtsHaveLexDecl(s.finalizer)) return true;
+				break;
+			default:
+				break;
+		}
+	}
+	return false;
 }
 
 function exprRefsAnyName(e: Expr, names: Set<string>): boolean {

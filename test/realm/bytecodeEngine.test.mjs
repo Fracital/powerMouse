@@ -970,5 +970,35 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 		const okMod = compileToBytecode('var a = 1; var a = 2; a;', 'ok_vv.js');
 		assert.ok(okMod !== null);
 		assert.equal(new BytecodeEngine(okMod, { jit: false }).execute({}), 2);
+
+		// Shadowed/duplicate let/const inside try/catch/finally and dead branches bail cleanly.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ let a = 1; try { let a = 2; } catch {} return a; })();',
+				'try_shadow.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ let y = 0; try {} finally { const y = 1; } return y; })();',
+				'fin_shadow.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ while (false) { { let a = 1; let a = 2; } } return 1; })();',
+				'dead_while_dup.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ if (false) { let a = 1; let a = 2; } return 1; })();',
+				'dead_if_dup.js',
+			),
+			null,
+		);
 	});
 });
