@@ -153,6 +153,35 @@ mod tests {
         assert_eq!(decompress_slice(BROTLI_32_A, 16), Err(-2));
     }
 
+    #[test]
+    fn decompress_slice_survives_adversarial_fuzz() {
+        let mut state: u32 = 0xbaad_f00d;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut buf = Vec::with_capacity(128);
+        for _ in 0..5000 {
+            buf.clear();
+            let len = (next() % 96) as usize;
+            for _ in 0..len {
+                buf.push(next() as u8);
+            }
+            if let Ok(out) = decompress_slice(&buf, 4096) {
+                assert!(out.len() <= 4096);
+            }
+        }
+        // Every strict prefix truncation of a valid stream must fail with -1.
+        for cut in 0..BROTLI_32_A.len() {
+            assert_eq!(decompress_slice(&BROTLI_32_A[..cut], 4096), Err(-1));
+        }
+        // max_out == 0 still decodes empty stream and rejects non-empty stream with -2.
+        assert_eq!(decompress_slice(BROTLI_EMPTY, 0), Ok(Vec::new()));
+        assert_eq!(decompress_slice(BROTLI_32_A, 0), Err(-2));
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
