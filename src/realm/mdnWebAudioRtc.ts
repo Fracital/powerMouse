@@ -1278,18 +1278,22 @@ export class VirtualPannerNode extends VirtualAudioNode {
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
-		if (opts.panningModel) this.#panningModel = opts.panningModel;
-		if (opts.distanceModel) this.#distanceModel = opts.distanceModel;
-		if (opts.refDistance !== undefined) this.#refDistance = opts.refDistance;
-		if (opts.maxDistance !== undefined) this.#maxDistance = opts.maxDistance;
-		if (opts.rolloffFactor !== undefined)
-			this.#rolloffFactor = opts.rolloffFactor;
-		if (opts.coneInnerAngle !== undefined)
-			this.#coneInnerAngle = opts.coneInnerAngle;
-		if (opts.coneOuterAngle !== undefined)
-			this.#coneOuterAngle = opts.coneOuterAngle;
-		if (opts.coneOuterGain !== undefined)
-			this.#coneOuterGain = opts.coneOuterGain;
+		const panningModel = opts.panningModel;
+		if (panningModel) this.#panningModel = panningModel;
+		const distanceModel = opts.distanceModel;
+		if (distanceModel) this.#distanceModel = distanceModel;
+		const refDistance = opts.refDistance;
+		if (refDistance !== undefined) this.#refDistance = refDistance;
+		const maxDistance = opts.maxDistance;
+		if (maxDistance !== undefined) this.#maxDistance = maxDistance;
+		const rolloffFactor = opts.rolloffFactor;
+		if (rolloffFactor !== undefined) this.#rolloffFactor = rolloffFactor;
+		const coneInnerAngle = opts.coneInnerAngle;
+		if (coneInnerAngle !== undefined) this.#coneInnerAngle = coneInnerAngle;
+		const coneOuterAngle = opts.coneOuterAngle;
+		if (coneOuterAngle !== undefined) this.#coneOuterAngle = coneOuterAngle;
+		const coneOuterGain = opts.coneOuterGain;
+		if (coneOuterGain !== undefined) this.#coneOuterGain = coneOuterGain;
 
 		const emitSpatial = (): void => {
 			this.context._emitHostCommand({
@@ -2548,8 +2552,9 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
-		if (opts.type) {
-			this.type = opts.type;
+		const rawType = opts.type;
+		if (rawType) {
+			this.type = rawType;
 		}
 		const rawFreq = opts.frequency;
 		const freqNum = rawFreq !== undefined ? Number(rawFreq) : 350;
@@ -3982,7 +3987,8 @@ export class VirtualRTCTrackEvent extends VirtualAudioRtcEvent {
 		super(type);
 		this.receiver = init.receiver;
 		this.track = init.track;
-		this.streams = init.streams ? [...init.streams] : [];
+		const rawStreams = init.streams;
+		this.streams = rawStreams ? [...rawStreams] : [];
 	}
 }
 
