@@ -8,24 +8,40 @@
 // https://github.com/annevk/orb, and Chrome's
 // services/network/public/cpp/orb (the CORB sniffers it kept).
 
-const JAVASCRIPT = new Set([
-	'application/ecmascript',
-	'application/javascript',
-	'application/x-ecmascript',
-	'application/x-javascript',
-	'text/ecmascript',
-	'text/javascript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-	'text/jscript',
-	'text/livescript',
-	'text/x-ecmascript',
-	'text/x-javascript',
-]);
+function isJavaScript(type: string): boolean {
+	switch (type.length) {
+		case 12:
+			return type === 'text/jscript';
+		case 15:
+			return (
+				type === 'text/javascript' ||
+				type === 'text/ecmascript' ||
+				type === 'text/livescript'
+			);
+		case 17:
+			return type === 'text/x-javascript' || type === 'text/x-ecmascript';
+		case 18:
+			return (
+				type === 'text/javascript1.0' ||
+				type === 'text/javascript1.1' ||
+				type === 'text/javascript1.2' ||
+				type === 'text/javascript1.3' ||
+				type === 'text/javascript1.4' ||
+				type === 'text/javascript1.5'
+			);
+		case 22:
+			return (
+				type === 'application/javascript' || type === 'application/ecmascript'
+			);
+		case 24:
+			return (
+				type === 'application/x-javascript' ||
+				type === 'application/x-ecmascript'
+			);
+		default:
+			return false;
+	}
+}
 const isSafelisted = (type: string): boolean =>
 	type === 'text/css' ||
 	type === 'image/svg+xml' ||
@@ -33,22 +49,34 @@ const isSafelisted = (type: string): boolean =>
 	type === 'application/x-mpegurl' ||
 	type === 'application/vnd.apple.mpegurl' ||
 	type === 'text/vtt';
-const NEVER_SNIFFED = new Set([
-	'application/gzip',
-	'application/msexcel',
-	'application/mspowerpoint',
-	'application/msword',
-	'application/msword-template',
-	'application/pdf',
-	'application/vnd.apple.pkpass',
-	'application/x-gzip',
-	'application/x-protobuf',
-	'application/zip',
-	'multipart/byteranges',
-	'multipart/signed',
-	'text/csv',
-	'text/event-stream',
-]);
+function isNeverSniffed(type: string): boolean {
+	switch (type.length) {
+		case 8:
+			return type === 'text/csv';
+		case 15:
+			return type === 'application/pdf' || type === 'application/zip';
+		case 16:
+			return type === 'application/gzip' || type === 'multipart/signed';
+		case 17:
+			return type === 'text/event-stream';
+		case 18:
+			return type === 'application/msword' || type === 'application/x-gzip';
+		case 19:
+			return type === 'application/msexcel';
+		case 20:
+			return type === 'multipart/byteranges';
+		case 22:
+			return type === 'application/x-protobuf';
+		case 24:
+			return type === 'application/mspowerpoint';
+		case 27:
+			return type === 'application/msword-template';
+		case 28:
+			return type === 'application/vnd.apple.pkpass';
+		default:
+			return false;
+	}
+}
 const NEVER_SNIFFED_PREFIXES = [
 	'application/vnd.ms-',
 	'application/vnd.openxmlformats-officedocument.',
@@ -95,8 +123,8 @@ export function orbByHeaders(
 	status: number,
 ): 'allow' | 'block' | 'sniff' {
 	const type = essence(headers);
-	if (JAVASCRIPT.has(type) || isSafelisted(type)) return 'allow';
-	if (NEVER_SNIFFED.has(type)) return 'block';
+	if (isJavaScript(type) || isSafelisted(type)) return 'allow';
+	if (isNeverSniffed(type)) return 'block';
 	if (type.startsWith('application/vnd.')) {
 		for (let i = 0; i < NEVER_SNIFFED_PREFIXES.length; i++) {
 			if (type.startsWith(NEVER_SNIFFED_PREFIXES[i])) return 'block';
