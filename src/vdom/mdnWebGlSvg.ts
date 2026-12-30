@@ -2584,7 +2584,11 @@ export class VirtualWebGLRenderingContext {
 	// --- Vertex Attributes ---
 
 	enableVertexAttribArray(index: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
