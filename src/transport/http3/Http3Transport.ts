@@ -264,9 +264,6 @@ function keyed(key: string): string {
 	return at < 0 ? key : `${key.slice(at + 1)} (partition ${key.slice(0, at)})`;
 }
 
-const sleep = (ms: number) =>
-	new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
-
 /**
  * How long Chrome lets a QUIC connection go without hearing from its peer
  * while it has packets out before it closes it as a blackhole
@@ -893,7 +890,15 @@ export default class Http3Transport implements ProxyTransport {
 					? (this.#options.wait ?? DEFAULT_WAIT_MS)
 					: 0;
 		if (!wait) return null;
-		const conn = await Promise.race([pending, sleep(wait)]);
+		let waitTimer: ReturnType<typeof setTimeout> | undefined;
+		const conn = await Promise.race([
+			pending,
+			new Promise<null>((resolve) => {
+				waitTimer = setTimeout(() => resolve(null), wait);
+			}),
+		]).finally(() => {
+			if (waitTimer !== undefined) clearTimeout(waitTimer);
+		});
 		if (!conn && first && this.#pending.get(origin) === pending) {
 			// not up in time: the requests after this one do not wait on it
 			// either, and a relay nothing has come back from gives no more
@@ -1404,10 +1409,15 @@ export default class Http3Transport implements ProxyTransport {
 			later();
 			return null;
 		}
+		let dnsTimer: ReturnType<typeof setTimeout> | undefined;
 		const got = await Promise.race([
 			answer.then((h3) => ({ h3 })),
-			sleep(DNS_WAIT_MS),
-		]);
+			new Promise<null>((resolve) => {
+				dnsTimer = setTimeout(() => resolve(null), DNS_WAIT_MS);
+			}),
+		]).finally(() => {
+			if (dnsTimer !== undefined) clearTimeout(dnsTimer);
+		});
 		if (!got) {
 			later();
 			return null;

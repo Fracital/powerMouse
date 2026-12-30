@@ -1818,7 +1818,11 @@ export class ServiceWorkers {
 		if (instance.dead) return;
 		instance.dead = true;
 		if (instance.idle) clearTimeout(instance.idle);
-		instance.rpc.abort('The worker stopped');
+		try {
+			instance.rpc.abort('The worker stopped');
+		} catch {
+			// Ignore rpc abort errors during worker teardown.
+		}
 		// its events in flight go to the network at once: the instance went
 		// with its controller (or was stuck), which no worker does natively,
 		// and the page is not kept waiting for Chrome's fetch event limit
@@ -1829,7 +1833,11 @@ export class ServiceWorkers {
 		} catch {
 			// worker port already closed
 		}
-		instance.host.stop(instance.id);
+		try {
+			instance.host.stop(instance.id);
+		} catch {
+			// Ignore host stop errors during worker teardown.
+		}
 		if (this.#instances.get(instance.version) === instance)
 			this.#instances.delete(instance.version);
 	}
