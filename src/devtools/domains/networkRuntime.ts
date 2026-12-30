@@ -254,7 +254,13 @@ export function registerNetworkRuntimeDomains(
 	let runtimeEnabled = false;
 	let pageEnabled = false;
 
-	const maxCachedBodies = options.maxCachedBodies ?? 256;
+	const rawMaxCachedBodies = options.maxCachedBodies;
+	const maxCachedBodies =
+		typeof rawMaxCachedBodies === 'number' &&
+		Number.isFinite(rawMaxCachedBodies) &&
+		rawMaxCachedBodies > 0
+			? Math.floor(rawMaxCachedBodies)
+			: 256;
 	const cachedBodies = new Map<string, NetworkResponseBody>();
 
 	const maxRemoteObjects = 2048;
@@ -662,8 +668,9 @@ export function registerNetworkRuntimeDomains(
 					}
 					const returnByValue = Boolean(params.returnByValue);
 					const awaitPromise = Boolean(params.awaitPromise);
-					const contextId =
-						typeof params.contextId === 'number' ? params.contextId : undefined;
+					const contextId = Number.isInteger(params.contextId)
+						? (params.contextId as number)
+						: undefined;
 					const objectGroup =
 						typeof params.objectGroup === 'string'
 							? params.objectGroup

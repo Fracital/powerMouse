@@ -191,7 +191,13 @@ export function registerExtensionsDomain(
 ): ExtensionsDomainRegistration {
 	let enabled = false;
 	let disposed = false;
-	const maxLogs = options.maxLogsPerExtension ?? 200;
+	const rawMaxLogs = options.maxLogsPerExtension;
+	const maxLogs =
+		typeof rawMaxLogs === 'number' &&
+		Number.isFinite(rawMaxLogs) &&
+		rawMaxLogs > 0
+			? Math.floor(rawMaxLogs)
+			: 200;
 	const bufferedLogs = new Map<string, ExtensionLogEntry[]>();
 
 	const recordLog = (entry: ExtensionLogEntry) => {
@@ -427,8 +433,9 @@ export function registerExtensionsDomain(
 			},
 			openPopup: async (params) => {
 				const extensionId = requireExtensionId(params, 'Extensions.openPopup');
-				const tabId =
-					typeof params.tabId === 'number' ? params.tabId : undefined;
+				const tabId = Number.isInteger(params.tabId)
+					? (params.tabId as number)
+					: undefined;
 				if (!manager.openPopup) {
 					throw new CDPProtocolError(
 						CDP_ERROR_CODES.METHOD_NOT_FOUND,
@@ -460,7 +467,9 @@ export function registerExtensionsDomain(
 					'Extensions.getBackgroundLogs',
 				);
 				const limit =
-					typeof params.limit === 'number' && params.limit > 0
+					typeof params.limit === 'number' &&
+					Number.isFinite(params.limit) &&
+					params.limit > 0
 						? Math.floor(params.limit)
 						: undefined;
 				if (manager.getBackgroundLogs) {

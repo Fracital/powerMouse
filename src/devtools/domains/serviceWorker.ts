@@ -162,7 +162,13 @@ export function registerServiceWorkerDomain(
 ): ServiceWorkerDomainRegistration {
 	let enabled = false;
 	let disposed = false;
-	const maxFetchLogEntries = options.maxFetchLogEntries ?? 200;
+	const rawMaxFetchLogEntries = options.maxFetchLogEntries;
+	const maxFetchLogEntries =
+		typeof rawMaxFetchLogEntries === 'number' &&
+		Number.isFinite(rawMaxFetchLogEntries) &&
+		rawMaxFetchLogEntries > 0
+			? Math.floor(rawMaxFetchLogEntries)
+			: 200;
 	const fetchLog: ServiceWorkerFetchLogEntry[] = [];
 
 	const recordFetchLog = (entry: ServiceWorkerFetchLogEntry) => {
@@ -345,7 +351,9 @@ export function registerServiceWorkerDomain(
 			},
 			getFetchLog: async (params) => {
 				const limit =
-					typeof params.limit === 'number' && params.limit > 0
+					typeof params.limit === 'number' &&
+					Number.isFinite(params.limit) &&
+					params.limit > 0
 						? Math.floor(params.limit)
 						: undefined;
 				if (registry.getFetchLog) {
