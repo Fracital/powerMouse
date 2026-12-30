@@ -88,7 +88,10 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 		if (!TOKEN.test(name)) return null;
 		if (given !== null) {
 			const quoted = QUOTED_RE.exec(given);
-			if (quoted) given = quoted[1].replace(UNESCAPE_RE, '$1');
+			if (quoted)
+				given = quoted[1].includes('\\')
+					? quoted[1].replace(UNESCAPE_RE, '$1')
+					: quoted[1];
 			else if (!TOKEN.test(given)) return null;
 		}
 		if (name === 'max-age') {

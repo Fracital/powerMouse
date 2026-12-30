@@ -264,7 +264,9 @@ function parseChallenges(
 				let text: string;
 				if (quoted) {
 					i = QUOTED_RE.lastIndex;
-					text = quoted[1].replace(UNESCAPE_RE, '$1');
+					text = quoted[1].includes('\\')
+						? quoted[1].replace(UNESCAPE_RE, '$1')
+						: quoted[1];
 				} else {
 					UNQUOTED_RE.lastIndex = i;
 					const unquoted = UNQUOTED_RE.exec(value);
