@@ -950,5 +950,16 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(link.relList.contains('preload'), true);
 		assert.equal(link.relList.toggle('preload', 0), false);
 		assert.equal(link.relList.contains('preload'), false);
+
+		const div = htmlDoc.createElement('div');
+		assert.equal(div.classList.toggle('active', 1), true);
+		assert.equal(div.classList.contains('active'), true);
+		assert.equal(div.classList.toggle('active', 1), true);
+		assert.equal(div.classList.contains('active'), true);
+		assert.equal(div.classList.toggle('active', 0), false);
+		assert.equal(div.classList.contains('active'), false);
+		assert.equal(div.classList.toggle('active', ''), false);
+		assert.equal(div.classList.toggle('active', 'yes'), true);
+		assert.equal(div.classList.contains('active'), true);
 	});
 });

@@ -3369,11 +3369,11 @@ export class VirtualTokenList implements Iterable<string> {
 		const str = String(token);
 		this.validateToken(str, 'toggle');
 		const has = this.contains(str);
-		if (force === true) {
-			if (!has) this.add(str);
-			return true;
-		}
-		if (force === false) {
+		if (force !== undefined) {
+			if (force) {
+				if (!has) this.add(str);
+				return true;
+			}
 			if (has) this.remove(str);
 			return false;
 		}
