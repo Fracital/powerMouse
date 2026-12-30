@@ -962,9 +962,25 @@ function readContainerExplicitColorScheme(
 			container as unknown as Element,
 		)?.colorScheme;
 		if (!raw) return null;
-		const names = raw.trim().split(/\s+/);
-		const dark = names.includes('dark');
-		const light = names.includes('light');
+		const csWsRe = /\s/;
+		const hasSchemeToken = (tok: string): boolean => {
+			const tlen = tok.length;
+			let at = raw.indexOf(tok);
+			while (at !== -1) {
+				const b = at === 0 ? 32 : raw.charCodeAt(at - 1);
+				const beforeOk =
+					b === 32 || (b >= 9 && b <= 13) || (b > 127 && csWsRe.test(raw[at - 1]));
+				const end = at + tlen;
+				const a = end === raw.length ? 32 : raw.charCodeAt(end);
+				const afterOk =
+					a === 32 || (a >= 9 && a <= 13) || (a > 127 && csWsRe.test(raw[end]));
+				if (beforeOk && afterOk) return true;
+				at = raw.indexOf(tok, at + 1);
+			}
+			return false;
+		};
+		const dark = hasSchemeToken('dark');
+		const light = hasSchemeToken('light');
 		if (dark !== light) return dark ? 'dark' : 'light';
 	} catch {
 		// Ignore detached or non-DOM container errors.

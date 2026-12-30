@@ -1521,6 +1521,8 @@ const BRIDGE_MARGIN_TOKEN_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/;
 const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
+const BRIDGE_SELECTOR_FUNC_RE = /^selector\s*\(/i;
+const BRIDGE_CSS_BLOCK_CHAR_RE = /[{};]/;
 
 function isBridgeAsciiDigits(s: string): boolean {
 	const len = s.length;
@@ -5918,11 +5920,42 @@ export function installWorkerDomGlobals(
 				fallback: number,
 			): number => {
 				const rawStyle = el.style.getPropertyValue(styleProp).trim();
-				if (rawStyle) {
-					const m = rawStyle.match(/^(\d+(?:\.\d+)?)px$/i);
-					if (m) {
-						const n = Math.round(Number(m[1]));
-						if (Number.isFinite(n) && n >= 0) return n;
+				if (rawStyle && rawStyle.length >= 3) {
+					const sLen = rawStyle.length;
+					if (
+						(rawStyle.charCodeAt(sLen - 2) | 32) === 112 &&
+						(rawStyle.charCodeAt(sLen - 1) | 32) === 120
+					) {
+						const end = sLen - 2;
+						let si = 0;
+						let digits = 0;
+						while (si < end) {
+							const c = rawStyle.charCodeAt(si);
+							if (c >= 48 && c <= 57) {
+								digits++;
+								si++;
+							} else {
+								break;
+							}
+						}
+						if (digits > 0 && si < end && rawStyle.charCodeAt(si) === 46) {
+							si++;
+							let frac = 0;
+							while (si < end) {
+								const c = rawStyle.charCodeAt(si);
+								if (c >= 48 && c <= 57) {
+									frac++;
+									si++;
+								} else {
+									break;
+								}
+							}
+							if (frac === 0) si = -1;
+						}
+						if (digits > 0 && si === end) {
+							const n = Math.round(Number(rawStyle.slice(0, end)));
+							if (Number.isFinite(n) && n >= 0) return n;
+						}
 					}
 				}
 				const rawAttr = (el.getAttribute(attrName) ?? '').trim();
@@ -14472,7 +14505,8 @@ export function installWorkerDomGlobals(
 		if (orParts.length > 1) return orParts.some(evalEnhancedCondition);
 		const andParts = splitCssCondition(expr, 'and');
 		if (andParts.length > 1) return andParts.every(evalEnhancedCondition);
-		if (/^not\s+/i.test(expr)) {
+		const exprC0 = expr.charCodeAt(0) | 32;
+		if (exprC0 === 110 && BRIDGE_NOT_PREFIX_RE.test(expr)) {
 			if (
 				expr.length >= 4 &&
 				(expr.charCodeAt(0) === 110 || expr.charCodeAt(0) === 78) &&
@@ -14489,17 +14523,26 @@ export function installWorkerDomGlobals(
 			}
 			return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
 		}
-		if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
+		if (
+			exprC0 === 115 &&
+			expr.endsWith(')') &&
+			BRIDGE_SELECTOR_FUNC_RE.test(expr)
+		) {
 			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
-			if (!inner || /^\d/.test(inner) || /[{};]/.test(inner)) return false;
+			if (!inner) return false;
+			const ic0 = inner.charCodeAt(0);
+			if ((ic0 >= 48 && ic0 <= 57) || BRIDGE_CSS_BLOCK_CHAR_RE.test(inner)) {
+				return false;
+			}
 			return VirtualCSS.supports(expr);
 		}
 		if (expr.startsWith('(') && expr.endsWith(')')) {
 			const inner = expr.slice(1, -1).trim();
+			const innerC0 = inner.length > 0 ? inner.charCodeAt(0) | 32 : 0;
 			if (
 				inner.startsWith('(') ||
-				/^not\s+/i.test(inner) ||
-				/^selector\s*\(/i.test(inner) ||
+				(innerC0 === 110 && BRIDGE_NOT_PREFIX_RE.test(inner)) ||
+				(innerC0 === 115 && BRIDGE_SELECTOR_FUNC_RE.test(inner)) ||
 				splitCssCondition(inner, 'and').length > 1 ||
 				splitCssCondition(inner, 'or').length > 1
 			) {
