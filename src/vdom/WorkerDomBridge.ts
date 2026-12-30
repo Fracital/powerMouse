@@ -15010,6 +15010,7 @@ export function installWorkerDomGlobals(
 			customElementDefs.clear();
 			customElementObserved.clear();
 			customElementWaiters.clear();
+			pendingCustomElementsByTag.clear();
 			perfEntries.length = 0;
 			historyStack.length = 0;
 			historyDispatchByObject.delete(historyObj);
