@@ -6801,7 +6801,9 @@ export class VirtualWorker extends VirtualEventTarget {
 									this.#emitError(err);
 								}
 							},
-							Math.max(0, ms | 0),
+							Number.isFinite(ms)
+								? Math.max(0, Math.min(0x7fffffff, Math.trunc(ms)))
+								: 0,
 						);
 						this.#timers.set(id, handle);
 						return id;
@@ -6825,7 +6827,9 @@ export class VirtualWorker extends VirtualEventTarget {
 									this.#emitError(err);
 								}
 							},
-							Math.max(10, ms | 0),
+							Number.isFinite(ms)
+								? Math.max(10, Math.min(0x7fffffff, Math.trunc(ms)))
+								: 10,
 						);
 						this.#intervals.set(id, handle);
 						return id;
@@ -7788,7 +7792,9 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 									);
 								}
 							},
-							Math.max(0, ms | 0),
+							Number.isFinite(ms)
+								? Math.max(0, Math.min(0x7fffffff, Math.trunc(ms)))
+								: 0,
 						);
 						timers.set(id, timerHandle);
 						return id;
@@ -7818,7 +7824,9 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 									);
 								}
 							},
-							Math.max(10, ms | 0),
+							Number.isFinite(ms)
+								? Math.max(10, Math.min(0x7fffffff, Math.trunc(ms)))
+								: 10,
 						);
 						intervals.set(id, intervalHandle);
 						return id;
