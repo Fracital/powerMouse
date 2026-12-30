@@ -327,6 +327,9 @@ const IFRAME_COPIED_ATTRS = new Set([
 	'tabindex',
 ]);
 
+const EXPLICIT_WIDTH_STYLE_RE = /(?:^|;)\s*width\s*:/;
+const EXPLICIT_HEIGHT_STYLE_RE = /(?:^|;)\s*height\s*:/;
+
 /**
  * Syncs a single iframe HTML presentation attribute (`width`, `height`,
  * `frameborder`, `scrolling`) onto the replacement container's CSS style
@@ -347,9 +350,9 @@ export function syncIframePresentationAttribute(
 	).toLowerCase();
 
 	if (lower === 'width' || lower === 'height') {
-		const hasExplicit = new RegExp(`(?:^|;)\\s*${lower}\\s*:`).test(
-			inlineStyle,
-		);
+		const hasExplicit = (
+			lower === 'width' ? EXPLICIT_WIDTH_STYLE_RE : EXPLICIT_HEIGHT_STYLE_RE
+		).test(inlineStyle);
 		if (hasExplicit) return;
 		if (value === null || value === '') {
 			targetEl.style.removeProperty?.(lower);

@@ -4184,25 +4184,28 @@ Object.defineProperty(VirtualMediaQueryList.prototype, Symbol.toStringTag, {
 	configurable: true,
 });
 
+function isMutatingArrayMethod(prop: string): boolean {
+	return (
+		prop === 'push' ||
+		prop === 'pop' ||
+		prop === 'shift' ||
+		prop === 'unshift' ||
+		prop === 'splice' ||
+		prop === 'sort' ||
+		prop === 'reverse' ||
+		prop === 'fill' ||
+		prop === 'copyWithin'
+	);
+}
+
 function createObservableAdoptedStyleSheets(
 	initial: unknown[],
 	onMutate: () => void,
 ): unknown[] {
 	const backing = [...initial];
-	const mutatingMethods = new Set([
-		'push',
-		'pop',
-		'shift',
-		'unshift',
-		'splice',
-		'sort',
-		'reverse',
-		'fill',
-		'copyWithin',
-	]);
 	return new Proxy(backing, {
 		get(target, prop, receiver) {
-			if (typeof prop === 'string' && mutatingMethods.has(prop)) {
+			if (typeof prop === 'string' && isMutatingArrayMethod(prop)) {
 				const orig = Reflect.get(target, prop, target);
 				if (typeof orig === 'function') {
 					return (...args: unknown[]) => {
@@ -4784,19 +4787,21 @@ function canAtomicsWait(): boolean {
 	return cachedCanAtomicsWait;
 }
 
-const MOUSE_EVENT_TYPES = new Set([
-	'click',
-	'auxclick',
-	'dblclick',
-	'mousedown',
-	'mouseup',
-	'mousemove',
-	'mouseenter',
-	'mouseleave',
-	'mouseover',
-	'mouseout',
-	'contextmenu',
-]);
+function isMouseEventType(type: string): boolean {
+	return (
+		type === 'click' ||
+		type === 'auxclick' ||
+		type === 'dblclick' ||
+		type === 'mousedown' ||
+		type === 'mouseup' ||
+		type === 'mousemove' ||
+		type === 'mouseenter' ||
+		type === 'mouseleave' ||
+		type === 'mouseover' ||
+		type === 'mouseout' ||
+		type === 'contextmenu'
+	);
+}
 
 const POINTER_EVENT_TYPES = new Set([
 	'pointerdown',
@@ -4824,15 +4829,17 @@ const isFocusEventType = (type: string): boolean =>
 	type === 'blur' ||
 	type === 'focusin' ||
 	type === 'focusout';
-const DRAG_EVENT_TYPES = new Set([
-	'drag',
-	'dragstart',
-	'dragend',
-	'dragenter',
-	'dragover',
-	'dragleave',
-	'drop',
-]);
+function isDragEventType(type: string): boolean {
+	return (
+		type === 'drag' ||
+		type === 'dragstart' ||
+		type === 'dragend' ||
+		type === 'dragenter' ||
+		type === 'dragover' ||
+		type === 'dragleave' ||
+		type === 'drop'
+	);
+}
 const isClipboardEventType = (type: string): boolean =>
 	type === 'copy' || type === 'cut' || type === 'paste';
 const isTransitionEventType = (type: string): boolean =>
@@ -4954,7 +4961,7 @@ function buildTrustedDomEvent(
 			tiltY: typeof ev.tiltY === 'number' ? ev.tiltY : 0,
 			twist: typeof ev.twist === 'number' ? ev.twist : 0,
 		});
-	} else if (DRAG_EVENT_TYPES.has(type)) {
+	} else if (isDragEventType(type)) {
 		const dt = new BridgeDataTransfer();
 		if (typeof ev.data === 'string' && ev.data.length > 0) {
 			dt.setData('text/plain', ev.data);
@@ -4992,7 +4999,7 @@ function buildTrustedDomEvent(
 			composed,
 			clipboardData: dt,
 		});
-	} else if (MOUSE_EVENT_TYPES.has(type)) {
+	} else if (isMouseEventType(type)) {
 		event = new VirtualMouseEvent(type, {
 			bubbles,
 			cancelable,
