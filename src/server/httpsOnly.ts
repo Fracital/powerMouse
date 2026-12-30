@@ -98,18 +98,6 @@ function hostOf(from: string): string {
 	}
 }
 
-const HTML_ENTITIES: Record<string, string> = Object.assign(
-	Object.create(null) as Record<string, string>,
-	{
-		'&': '&amp;',
-		'<': '&lt;',
-		'>': '&gt;',
-		'"': '&quot;',
-		"'": '&#39;',
-	},
-);
-const HTML_RE = /[&<>"']/g;
-const LITERAL_RE = /[<>&\u2028\u2029]/g;
 const TOKEN_BYTES = new Uint8Array(16);
 const HEX = '0123456789abcdef';
 const PAGE_RESPONSE_INIT: ResponseInit = {
@@ -120,30 +108,46 @@ const PAGE_RESPONSE_INIT: ResponseInit = {
 	},
 };
 
-const escapeChar = (c: string) => HTML_ENTITIES[c]!;
-const hasHtmlChar = (text: string): boolean => {
-	for (let i = 0; i < text.length; i++) {
+function escapeHTML(text: string): string {
+	let last = 0;
+	let out = '';
+	const len = text.length;
+	for (let i = 0; i < len; i++) {
 		const c = text.charCodeAt(i);
-		if (c === 38 || c === 60 || c === 62 || c === 34 || c === 39) return true;
+		let ent: string;
+		if (c === 38) ent = '&amp;';
+		else if (c === 60) ent = '&lt;';
+		else if (c === 62) ent = '&gt;';
+		else if (c === 34) ent = '&quot;';
+		else if (c === 39) ent = '&#39;';
+		else continue;
+		out += text.slice(last, i) + ent;
+		last = i + 1;
 	}
-	return false;
-};
-const escapeHTML = (text: string) =>
-	hasHtmlChar(text) ? text.replace(HTML_RE, escapeChar) : text;
-
-const HEX_CHARS = '0123456789abcdef';
-const escapeLiteralChar = (c: string) => {
-	const code = c.charCodeAt(0);
-	return `\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
-};
+	return last === 0 ? text : out + text.slice(last);
+}
 
 /** a value in the page's script: nothing in it ends the script element */
-const literal = (value: unknown) => {
+function literal(value: unknown): string {
 	const raw = JSON.stringify(value);
-	return raw === undefined
-		? 'undefined'
-		: raw.replace(LITERAL_RE, escapeLiteralChar);
-};
+	if (raw === undefined) return 'undefined';
+	let last = 0;
+	let out = '';
+	const len = raw.length;
+	for (let i = 0; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		let esc: string;
+		if (c === 60) esc = '\\u003c';
+		else if (c === 62) esc = '\\u003e';
+		else if (c === 38) esc = '\\u0026';
+		else if (c === 0x2028) esc = '\\u2028';
+		else if (c === 0x2029) esc = '\\u2029';
+		else continue;
+		out += raw.slice(last, i) + esc;
+		last = i + 1;
+	}
+	return last === 0 ? raw : out + raw.slice(last);
+}
 
 function token(): string {
 	crypto.getRandomValues(TOKEN_BYTES);
