@@ -1844,6 +1844,8 @@ class VirtualChannelEventTarget {
 		if (!list || list.length === 0) return true;
 		const snapshot = list.slice();
 		for (const entry of snapshot) {
+			const current = this._listeners.get(event.type);
+			if (!current || !current.includes(entry)) continue;
 			if (entry.once) {
 				this.removeEventListener(event.type, entry.listener);
 			}
