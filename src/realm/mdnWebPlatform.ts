@@ -2671,12 +2671,13 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 			return;
 		}
 
-		if (this.timeout > 0) {
+		const rawTimeout = Number(this.timeout);
+		if (Number.isFinite(rawTimeout) && rawTimeout > 0) {
 			this.#timeoutId = setTimeout(() => {
 				if (this.#readyState === 4 || this.#aborted) return;
 				this.#timedOut = true;
 				this.#failWith('timeout');
-			}, this.timeout);
+			}, rawTimeout);
 		}
 
 		const transport = this.#transport;

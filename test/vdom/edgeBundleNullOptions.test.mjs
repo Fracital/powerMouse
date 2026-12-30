@@ -674,3 +674,12 @@ test('WorkerDomBridge guards non-finite img size, scrollTo, WebSocket.close, and
 	);
 	assert.match(src, /if \(!Number\.isFinite\(rawMs\) \|\| rawMs < 0\)/);
 });
+
+test('VirtualXMLHttpRequest guards non-finite timeout before setTimeout', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/mdnWebPlatform.ts'), 'utf8');
+	assert.match(
+		src,
+		/const rawTimeout = Number\(this\.timeout\);\s*if \(Number\.isFinite\(rawTimeout\) && rawTimeout > 0\)/,
+	);
+});
