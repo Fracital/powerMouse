@@ -269,6 +269,8 @@ export const XML_DOCUMENT_MIMES = [
 	'application/xml',
 ];
 
+const XML_MIME_RE = /^[\w!#$&^.-]+\/[\w!#$&^.+-]+\+xml$/;
+
 /**
  * Whether the browser shows a document of this mime (an essence, lower
  * case) as an XML document, whose XHTML scripts run and whose
@@ -276,8 +278,6 @@ export const XML_DOCUMENT_MIMES = [
  * as well (an RSS or Atom feed)
  */
 export function isXMLDocumentMime(mime: string): boolean {
-	return (
-		XML_DOCUMENT_MIMES.includes(mime) ||
-		/^[\w!#$&^.-]+\/[\w!#$&^.+-]+\+xml$/.test(mime)
-	);
+	if (XML_DOCUMENT_MIMES.includes(mime)) return true;
+	return mime.endsWith('+xml') && XML_MIME_RE.test(mime);
 }
