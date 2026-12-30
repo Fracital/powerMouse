@@ -102,11 +102,14 @@ export function parsePayloads(list: string): Payload[] {
 	for (const entry of list.split('|')) {
 		if (!entry) continue;
 		const parts = entry.split(',');
+		const rawClock = Number(parts[2]);
+		const rawChannels = Number(parts[3]);
 		out.push({
 			pt: Number(parts[0]),
 			name: parts[1] ?? '',
-			clock: Number(parts[2]) || 0,
-			channels: Number(parts[3]) || 1,
+			clock: Number.isFinite(rawClock) && rawClock >= 0 ? rawClock : 0,
+			channels:
+				Number.isFinite(rawChannels) && rawChannels > 0 ? rawChannels : 1,
 			parameters: parseParameters(parts.slice(4).join(',')),
 		});
 	}

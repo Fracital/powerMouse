@@ -150,17 +150,15 @@ export class TurnAllocation {
 					).getUint32(0)
 				: DEFAULT_LIFETIME_S;
 		if (this.#refresh !== null) clearTimeout(this.#refresh);
-		// a minute before it lapses, and never in a tight loop
-		this.#refresh = setTimeout(
-			async () => {
-				try {
-					this.#scheduleRefresh(await this.#request(REFRESH, () => []));
-				} catch {
-					if (!this.#closed) this.#options.onFailed('refused');
-				}
-			},
-			Math.min(Math.max(seconds - 60, 30) * 1000, 0x7fffffff),
-		);
+		// a minute before it lapses, never in a tight loop, and clamped to 32-bit setTimeout
+		const delayMs = Math.min(0x7fffffff, Math.max(seconds - 60, 30) * 1000);
+		this.#refresh = setTimeout(async () => {
+			try {
+				this.#scheduleRefresh(await this.#request(REFRESH, () => []));
+			} catch {
+				if (!this.#closed) this.#options.onFailed('refused');
+			}
+		}, delayMs);
 	}
 
 	/**
