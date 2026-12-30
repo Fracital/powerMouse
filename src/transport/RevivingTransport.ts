@@ -164,7 +164,7 @@ export default class RevivingTransport implements ProxyTransport {
 	/** the wisp connection is gone (the page is back from the back/forward cache) */
 	lost() {
 		this.#lost = this.#generation;
-		if (this.#served) void this.revive(this.#generation);
+		if (this.#served) void this.revive(this.#generation).catch(() => {});
 	}
 
 	/** a new transport first when the current one's connection is gone */
@@ -237,7 +237,7 @@ export default class RevivingTransport implements ProxyTransport {
 				onmessage,
 				onclose,
 				(error) => {
-					if (wispGone(error)) void this.revive(generation);
+					if (wispGone(error)) void this.revive(generation).catch(() => {});
 					onerror(error);
 				},
 			);

@@ -8166,8 +8166,8 @@ export class StompController extends EventTarget {
 	 * Returns the number of standby workers newly spawned.
 	 */
 	prewarmShadowPool(count = 1): number {
-		void this.#openShadowDiskCache();
-		void prewarmVdomWasmModules(this.config.scope);
+		void this.#openShadowDiskCache().catch(() => {});
+		void prewarmVdomWasmModules(this.config.scope).catch(() => {});
 		if (!this.#shadowPool) {
 			const useRealWorker = typeof Worker === 'function';
 			let workerUrl: string | undefined;

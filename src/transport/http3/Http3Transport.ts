@@ -736,7 +736,7 @@ export default class Http3Transport implements ProxyTransport {
 		// a newly learned (or moved) alternative: connect now, so the next
 		// request finds it up
 		if (after && (!before || before.port !== after.port))
-			void this.#connectionFor(key, after);
+			void this.#connectionFor(key, after).catch(() => {});
 	}
 
 	/** the base transport's UDP opener (epoxy's `client.connect_udp`), or the host's */
@@ -1430,10 +1430,12 @@ export default class Http3Transport implements ProxyTransport {
 			return this.#lookup(key, remote.origin);
 		};
 		const later = () =>
-			void answer.then((h3) => {
-				const alt = add(h3);
-				if (alt) void this.#connectionFor(key, alt);
-			});
+			void answer
+				.then((h3) => {
+					const alt = add(h3);
+					if (alt) void this.#connectionFor(key, alt).catch(() => {});
+				})
+				.catch(() => {});
 		if (!wait) {
 			later();
 			return null;
