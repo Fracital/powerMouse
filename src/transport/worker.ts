@@ -174,7 +174,11 @@ function transportWorker() {
 					decorate.removeEventListener('close', cleanup);
 					port.removeEventListener('close', cleanup);
 					port.removeEventListener('message', onPortMessage);
-					asked.abort('Decorate port closed');
+					try {
+						asked.abort('Decorate port closed');
+					} catch {
+						// already aborted
+					}
 					try {
 						decorate.close();
 					} catch {
@@ -210,7 +214,13 @@ function transportWorker() {
 				clearInterval(keepalive);
 				unwatchCarrier();
 				unwatchNotes();
-				for (const cleanup of decorateCleanups) cleanup();
+				for (const cleanup of decorateCleanups) {
+					try {
+						cleanup();
+					} catch {
+						// ignore cleanup error during goodbye
+					}
+				}
 				goodbyeAll();
 				if (transport) {
 					disposeTransport(transport);

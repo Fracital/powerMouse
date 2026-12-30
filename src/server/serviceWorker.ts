@@ -1784,7 +1784,13 @@ function handleMessage(event: ExtendableMessageEvent) {
 				// Chrome 157 fires no close event for a port closed, nor for
 				// one whose document went)
 				const gone = new MessageChannel();
-				reply.addEventListener('close', () => gone.port1.close());
+				reply.addEventListener('close', () => {
+					try {
+						gone.port1.close();
+					} catch {
+						// chooser port already closed
+					}
+				});
 				reply.addEventListener('message', () => {
 					try {
 						gone.port1.postMessage(null);
