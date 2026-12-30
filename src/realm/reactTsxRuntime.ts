@@ -2778,6 +2778,23 @@ class TsxTransformer {
 
 // ---- Fast Refresh AST-light Component & Hook Signature Instrumentation -------
 
+const HOOK_CALL_RE =
+	/(?:(?:const|let|var)\s+(\[[^\]]+\]|\{[^}]+\}|[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*)?(?:React\.)?(use[A-Z][A-Za-z0-9_$]*|use)\s*\(/g;
+
+function stripAsciiWs(s: string): string {
+	const len = s.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+			if (i > start) out += s.slice(start, i);
+			start = i + 1;
+		}
+	}
+	return start === 0 ? s : start < len ? out + s.slice(start) : out;
+}
+
 function extractHookSignatureFromBody(body: string): {
 	signature: string;
 	customHooks: string[];
@@ -2785,11 +2802,10 @@ function extractHookSignatureFromBody(body: string): {
 	const entries: string[] = [];
 	const customHooks = new Set<string>();
 	// Match hook calls like: `const [count, setCount] = useState(0)`, `const ref = useRef(null)`, `useEffect(...)`, `useCustom(...)`
-	const hookCallRe =
-		/(?:(?:const|let|var)\s+(\[[^\]]+\]|\{[^}]+\}|[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*)?(?:React\.)?(use[A-Z][A-Za-z0-9_$]*|use)\s*\(/g;
+	HOOK_CALL_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
-	while ((match = hookCallRe.exec(body)) !== null) {
-		const binding = match[1] ? match[1].replace(/\s+/g, '') : '';
+	while ((match = HOOK_CALL_RE.exec(body)) !== null) {
+		const binding = match[1] ? stripAsciiWs(match[1]) : '';
 		const hookName = match[2];
 		entries.push(`${hookName}{${binding}}`);
 		if (!BUILTIN_HOOKS.has(hookName)) {
