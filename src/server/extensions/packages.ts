@@ -4,12 +4,7 @@
 // else the CRX3 header's, else the CRX2 key's; an extension that carries
 // none gets one from its name and file name, stable across reinstalls.
 // Ported from STicks (Sticks.install).
-import {
-	EXTENSION_ID,
-	idFromKey,
-	idFromText,
-	parseCrx,
-} from '../../extensions/crx';
+import { idFromKey, idFromText, parseCrx } from '../../extensions/crx';
 import { parseManifest } from '../../extensions/manifest';
 import { cleanPath } from '../../extensions/origin';
 import { ExtensionError, type Manifest } from '../../extensions/types';
@@ -194,9 +189,18 @@ export async function readUnpacked(
  * `chrome.google.com/webstore/detail/...`), or an update service URL with
  * `x=id%3D<id>`; null for anything else
  */
+function isExtensionIdLower(id: string): boolean {
+	if (id.length !== 32) return false;
+	for (let i = 0; i < 32; i++) {
+		const code = id.charCodeAt(i);
+		if (code < 97 || code > 112) return false;
+	}
+	return true;
+}
+
 export function webStoreId(source: string): string | null {
 	const text = source.trim();
-	if (EXTENSION_ID.test(text)) return text;
+	if (isExtensionIdLower(text)) return text;
 	let url: URL;
 	try {
 		url = new URL(text);
