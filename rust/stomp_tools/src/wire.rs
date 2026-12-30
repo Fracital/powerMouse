@@ -2436,4 +2436,42 @@ mod tests {
 			assert_eq!(p.payload, s.as_bytes());
 		}
 	}
+
+	#[test]
+	fn wire_200_wave276_url_cookie_header_utf8_trunc_wire_fuzz() {
+		let mut state: u32 = 0x2760_0276;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let payloads = [
+			"https://xn--mnchen-3ya.example/%C3%B6?k=%WW&v=5",
+			"Set-Cookie: tok=456%2F1; Secure; HttpOnly; SameSite=Strict; Path=/",
+			"ETag: \"w76\"\r\nX-Lbl: \u{00e9}\u{65e5}\u{1f525}",
+			"<div data-n=\"a\\\"b\">r\u{00e9}sum\u{00e9}</div>",
+			".k\\:l { content: 't%20u'; }",
+		];
+		for i in 0..200u32 {
+			let n = next();
+			let s = payloads[(n as usize) % payloads.len()];
+			let mut m = BTreeMap::new();
+			m.insert("u".to_string(), WireValue::String(s.to_string()));
+			m.insert("raw".to_string(), WireValue::Bytes(s.as_bytes().to_vec()));
+			let v = WireValue::Object(m);
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, (i & 1) == 0).expect("enc ok");
+			let dec = decode_wire_message(&frame).expect("dec ok");
+			assert_eq!(dec.payload, v);
+			if frame.len() > 1 {
+				let cut = 1 + ((n as usize) % (frame.len() - 1));
+				assert!(decode_wire_message(&frame[..cut]).is_err());
+			}
+			let mask = if (i & 2) == 0 { Some([n as u8; 4]) } else { None };
+			let ws = ws_encode_frame(true, 1, s.as_bytes(), mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, s.as_bytes());
+		}
+	}
 }
