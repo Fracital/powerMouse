@@ -315,9 +315,9 @@ function readJsStringLiteral(
 				value += '\t';
 				i += 2;
 			} else if (esc === 'x' && i + 3 < source.length) {
-				const hex = parseInt(source.slice(i + 2, i + 4), 16);
-				if (!Number.isNaN(hex)) {
-					value += String.fromCharCode(hex);
+				const raw = source.slice(i + 2, i + 4);
+				if (/^[0-9a-fA-F]{2}$/.test(raw)) {
+					value += String.fromCharCode(parseInt(raw, 16));
 					i += 4;
 				} else {
 					value += esc;
@@ -327,17 +327,20 @@ function readJsStringLiteral(
 				if (source[i + 2] === '{') {
 					const close = source.indexOf('}', i + 3);
 					if (close !== -1) {
-						const cp = parseInt(source.slice(i + 3, close), 16);
-						if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
-							value += String.fromCodePoint(cp);
-							i = close + 1;
-							continue;
+						const raw = source.slice(i + 3, close);
+						if (/^[0-9a-fA-F]+$/.test(raw)) {
+							const cp = parseInt(raw, 16);
+							if (cp >= 0 && cp <= 0x10ffff) {
+								value += String.fromCodePoint(cp);
+								i = close + 1;
+								continue;
+							}
 						}
 					}
 				} else if (i + 5 < source.length) {
-					const hex = parseInt(source.slice(i + 2, i + 6), 16);
-					if (!Number.isNaN(hex)) {
-						value += String.fromCharCode(hex);
+					const raw = source.slice(i + 2, i + 6);
+					if (/^[0-9a-fA-F]{4}$/.test(raw)) {
+						value += String.fromCharCode(parseInt(raw, 16));
 						i += 6;
 						continue;
 					}
