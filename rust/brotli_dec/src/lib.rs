@@ -463,6 +463,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_200_wave205_window_context_huffman_distance_fuzz() {
+        let mut state: u32 = 0x2050_0205;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: &[&[u8]] = &[
+            &[0x03],
+            &[0x06],
+            &[0x0b, 0x00, 0x00],
+            &[0x1b, 0xff, 0x00],
+            &[0x31, 0x80, 0x01],
+            &[0x51, 0x7f, 0xfe],
+            &[0x91, 0xaa, 0x55],
+            &[0xd1, 0xff, 0xff],
+        ];
+        let caps = [0usize, 1, 12, 48, 256];
+        let mut buf = Vec::with_capacity(80);
+        for i in 0..200 {
+            buf.clear();
+            let pfx = prefixes[i % prefixes.len()];
+            buf.extend_from_slice(pfx);
+            let tail = (next() >> 4) as usize % 64;
+            for _ in 0..tail {
+                buf.push(next() as u8);
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
