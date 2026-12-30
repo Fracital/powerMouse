@@ -1469,4 +1469,45 @@ mod tests {
 		assert!(encode_png_rgba(u32::MAX, 1, &[]).is_err());
 		assert!(encode_png_rgba(4, 4, &[0u8; 63]).is_err());
 	}
+
+	#[test]
+	fn lz4_and_ws_frame_200_edge_cases_roundtrip() {
+		let mut state: u32 = 0x0ddc_0ffe;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let ws_lens = [0usize, 1, 7, 15, 16, 125, 126, 127, 256, 512];
+		for i in 0..200usize {
+			let n = next();
+			let len = if i < ws_lens.len() {
+				ws_lens[i]
+			} else {
+				(n % 300) as usize
+			};
+			let period = ((n % 7) + 1) as usize;
+			let src: Vec<u8> = (0..len)
+				.map(|j| ((i + (j % period)) & 0xff) as u8)
+				.collect();
+			let comp = lz4_compress_block(&src);
+			let dec = lz4_decompress_block(&comp, src.len()).expect("lz4 ok");
+			assert_eq!(dec, src, "lz4 mismatch on iter {i} len {len}");
+			if len > 0 {
+				assert!(lz4_decompress_block(&comp, len - 1).is_err());
+			}
+			let mask = if (i & 1) == 0 {
+				Some([n as u8, (n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8])
+			} else {
+				None
+			};
+			let ws = ws_encode_frame(true, 2, &comp, mask);
+			let (parsed, consumed) = ws_parse_frame(&ws)
+				.expect("ws ok")
+				.expect("complete ws frame");
+			assert_eq!(consumed, ws.len());
+			assert_eq!(parsed.payload, comp);
+		}
+	}
 }
