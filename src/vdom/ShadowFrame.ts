@@ -5971,7 +5971,7 @@ export class ShadowFrame {
 					if (hit) {
 						const bytes = await this.readPreloadedEdgeBody(hit);
 						if (bytes) {
-							const headers: Record<string, string> = {};
+							const headers: Record<string, string> = Object.create(null);
 							for (const [k, v] of hit.headers) {
 								headers[k.toLowerCase()] = v;
 							}
@@ -7615,7 +7615,7 @@ export class ShadowFrame {
 			fallback: () => void,
 		) => {
 			const sendBytes = (bytes: Uint8Array) => {
-				const hdrObj: Record<string, string> = {};
+				const hdrObj: Record<string, string> = Object.create(null);
 				for (const [k, v] of preloaded.headers) {
 					hdrObj[k.toLowerCase()] = v;
 				}
