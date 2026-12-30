@@ -1436,7 +1436,11 @@ export class WorkerPool {
 			this.clearSlotIdleTimer(slot);
 			const tabIds = Array.from(slot.tabs);
 			if (tabIds.length === 0) {
-				slot.worker.terminate();
+				try {
+					slot.worker.terminate();
+				} catch {
+					// Ignore termination errors on idle workers.
+				}
 				this.terminatedWorkerCount++;
 				this.slots.delete(slot.id);
 				for (const key of slot.siteKeys) {
@@ -1563,7 +1567,11 @@ export class WorkerPool {
 		}
 		for (const slot of this.slots.values()) {
 			this.clearSlotIdleTimer(slot);
-			slot.worker.terminate();
+			try {
+				slot.worker.terminate();
+			} catch {
+				// Ignore termination errors during dispose.
+			}
 			this.terminatedWorkerCount++;
 		}
 		for (const worker of this.standbyWorkers.splice(
@@ -1733,7 +1741,11 @@ export class WorkerPool {
 		slot.tabs.delete(record.tabId);
 		if (slot.tabs.size === 0) {
 			this.clearSlotIdleTimer(slot);
-			slot.worker.terminate();
+			try {
+				slot.worker.terminate();
+			} catch {
+				// Ignore termination errors when detaching the last tab.
+			}
 			this.terminatedWorkerCount++;
 			this.slots.delete(slot.id);
 			for (const key of slot.siteKeys) {

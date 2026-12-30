@@ -38,3 +38,17 @@ test('vdom/WorkerPool.ts postMessage returns false if slot.worker.postMessage th
 		/try\s*\{\s*slot\.worker\.postMessage\(message,\s*transfer\);\s*return true;\s*\}\s*catch\s*\{\s*return false;\s*\}/,
 	);
 });
+
+test('vdom/WorkerPool.ts wraps all slot.worker.terminate calls in try/catch', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/vdom/WorkerPool.ts'),
+		'utf8',
+	);
+	const matches = source.match(/slot\.worker\.terminate\(\);/g) ?? [];
+	assert.equal(matches.length, 4);
+	const guarded =
+		source.match(
+			/try\s*\{\s*slot\.worker\.terminate\(\);\s*\}\s*catch\s*\{/g,
+		) ?? [];
+	assert.equal(guarded.length, 4);
+});
