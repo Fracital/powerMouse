@@ -84,7 +84,14 @@ for (let i = 0; i < PUNCTUATORS.length; i++)
 const ID_START_RE = /[\p{ID_Start}$_\\]/u;
 const ID_PART_RE = /[\p{ID_Continue}$\\\u200c\u200d]/u;
 const WS_RE = /\s/;
-const NON_LINE_BREAK_RE = /[^\n\r\u2028\u2029]/g;
+const keepLineBreaks = (text: string): string => {
+	let out = '';
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) out += text[i];
+	}
+	return out;
+};
 
 const isLineBreak = (code: number) =>
 	code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
@@ -308,7 +315,7 @@ function applyEdits(source: string, edits: Edit[]): string {
 
 /** a range blanked: its line breaks kept, so the code's lines stay where they were */
 const blank = (source: string, start: number, end: number) =>
-	source.slice(start, end).replace(NON_LINE_BREAK_RE, '');
+	keepLineBreaks(source.slice(start, end));
 
 /** whether the name at `index` is the `import` of an `import(...)` call or of `import.meta` */
 function importAt(tokens: Token[], index: number): 'call' | 'meta' | null {

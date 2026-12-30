@@ -217,7 +217,18 @@ const originOf = (url: string): string | null => {
 };
 
 const HOST_PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
-const PORT_SUFFIX_RE = /:\d+$/;
+const stripPortSuffix = (host: string): string => {
+	const len = host.length;
+	let i = len - 1;
+	while (i >= 0) {
+		const c = host.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		i--;
+	}
+	return i >= 0 && i < len - 1 && host.charCodeAt(i) === 58
+		? host.slice(0, i)
+		: host;
+};
 
 function matchesAny(patterns: string[], parsed: URL): boolean {
 	for (let i = 0; i < patterns.length; i++)
@@ -251,9 +262,7 @@ export function hostPermissionMatches(pattern: string, url: URL): boolean {
 	)
 		return false;
 	const hostname = url.hostname;
-	const wanted = (
-		host.indexOf(':') === -1 ? host : host.replace(PORT_SUFFIX_RE, '')
-	).toLowerCase();
+	const wanted = stripPortSuffix(host).toLowerCase();
 	if (wanted === '*') return true;
 	if (wanted.startsWith('*.')) {
 		const base = wanted.slice(2);
