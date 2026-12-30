@@ -155,7 +155,7 @@ function normalizeHighWaterMark(
 	if (value === undefined) return fallback;
 	const num = Number(value);
 	if (Number.isNaN(num) || num < 0) {
-		throw new RangeError(`Invalid highWaterMark: ${value}`);
+		throw new RangeError(`Invalid highWaterMark: ${num}`);
 	}
 	return num;
 }
@@ -1202,10 +1202,13 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 	readonly writable: VirtualWritableStream<I>;
 
 	constructor(
-		transformer: VirtualTransformer<I, O> = {},
-		writableStrategy: VirtualQueuingStrategy<I> = {},
-		readableStrategy: VirtualQueuingStrategy<O> = {},
+		transformer: VirtualTransformer<I, O> | null = {},
+		writableStrategy: VirtualQueuingStrategy<I> | null = {},
+		readableStrategy: VirtualQueuingStrategy<O> | null = {},
 	) {
+		const tf = transformer ?? {};
+		const ws = writableStrategy ?? {};
+		const rs = readableStrategy ?? {};
 		let readableController!: VirtualReadableStreamDefaultController<O>;
 		let writableController!: VirtualWritableStreamDefaultController;
 
@@ -1221,7 +1224,7 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 					writableController?.error(reason);
 				},
 			},
-			readableStrategy,
+			rs,
 		);
 
 		const transformController = new VirtualTransformStreamDefaultController<O>(
@@ -1236,15 +1239,15 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 					return startDeferred.promise;
 				},
 				async write(chunk) {
-					if (typeof transformer.transform === 'function') {
-						await transformer.transform(chunk, transformController);
+					if (typeof tf.transform === 'function') {
+						await tf.transform(chunk, transformController);
 					} else {
 						transformController.enqueue(chunk as unknown as O);
 					}
 				},
 				async close() {
-					if (typeof transformer.flush === 'function') {
-						await transformer.flush(transformController);
+					if (typeof tf.flush === 'function') {
+						await tf.flush(transformController);
 					}
 					readableController.close();
 				},
@@ -1252,11 +1255,11 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 					readableController.error(reason);
 				},
 			},
-			writableStrategy,
+			ws,
 		);
 
 		try {
-			Promise.resolve(transformer.start?.(transformController)).then(
+			Promise.resolve(tf.start?.(transformController)).then(
 				() => startDeferred.resolve(undefined),
 				(err) => {
 					readableController.error(err);

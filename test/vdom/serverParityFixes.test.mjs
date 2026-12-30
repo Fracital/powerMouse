@@ -31,6 +31,7 @@ export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.s
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
+export { VirtualTransformStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1159,6 +1160,36 @@ test('VirtualDataTransfer.setDragImage normalizes non-finite coords to 0', async
 		assert.deepEqual(dt._getDragImage(), { image: {}, x: 0, y: 0 });
 		dt.setDragImage({}, 12.9, -3.7);
 		assert.deepEqual(dt._getDragImage(), { image: {}, x: 12, y: -3 });
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualTransformStream handles null args and coerces highWaterMark once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const ts = new mod.VirtualTransformStream(null, null, null);
+		const writer = ts.writable.getWriter();
+		const reader = ts.readable.getReader();
+		await writer.write('ok');
+		await writer.close();
+		const res = await reader.read();
+		assert.equal(res.value, 'ok');
+
+		let hwmCalls = 0;
+		assert.throws(
+			() =>
+				new mod.VirtualTransformStream(null, {
+					highWaterMark: {
+						valueOf() {
+							hwmCalls++;
+							return -1;
+						},
+					},
+				}),
+			(err) => err instanceof RangeError,
+		);
+		assert.equal(hwmCalls, 1);
 	} finally {
 		cleanup();
 	}
