@@ -2503,9 +2503,10 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		// the value is written through the hooks, as setAttribute does
 		realm.Element.prototype.setAttributeNS = proxyModule.wrapFunction(
 			realm.Element.prototype.setAttributeNS,
-			(target, that: Element, args) =>
-				pageWrite(that, String(args[1]), () => {
-					const name = String(args[1]);
+			(target, that: Element, args) => {
+				const name = String(args[1]);
+				args[1] = name;
+				return pageWrite(that, name, () => {
 					// (the page's Trusted Types judge an SVG script's href)
 					const sink =
 						args.length > 2 && !isParsed(that)
@@ -2553,16 +2554,18 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						element.setAttribute(actual, String(args[2]));
 						this.updateAttributeHooks(element, actual);
 					});
-				}),
+				});
+			},
 		);
 		realm.Element.prototype.toggleAttribute = proxyModule.wrapFunction(
 			realm.Element.prototype.toggleAttribute,
 			(target, that: Element, args) => {
+				const qualified = String(args[0]);
 				// one the page has none of is added empty, or with force false
 				// stays none
-				if (isHiddenOn(that, args[0])) {
+				if (isHiddenOn(that, qualified)) {
 					if (args.length > 1 && !args[1]) return false;
-					const name = attributeName(that, String(args[0]));
+					const name = attributeName(that, qualified);
 					pageWrite(that, name, () =>
 						usePrototype(that, CustomElement.prototype, (element) => {
 							element.setAttribute(name, '');
@@ -2571,13 +2574,14 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					);
 					return true;
 				}
-				return pageWrite(that, String(args[0]), () => {
-					const result = Reflect.apply(target, that, args);
+				return pageWrite(that, qualified, () => {
+					const result = Reflect.apply(
+						target,
+						that,
+						args.length > 1 ? [qualified, args[1]] : [qualified],
+					);
 					usePrototype(that, CustomElement.prototype, (element) =>
-						this.updateAttributeHooks(
-							element,
-							attributeName(that, String(args[0])),
-						),
+						this.updateAttributeHooks(element, attributeName(that, qualified)),
 					);
 					return result;
 				});

@@ -426,15 +426,13 @@ export function emulateServiceWorker(
 	});
 	hook(objects, proto, 'getRegistration', isContainer, 0, async (args) => {
 		const base = client.baseHref;
+		const raw = args[0] === undefined ? '' : String(args[0]);
 		let url: URL;
 		try {
-			url = new URL(
-				args[0] === undefined ? '' : String(args[0]),
-				global.document.baseURI || base,
-			);
+			url = new URL(raw, global.document.baseURI || base);
 		} catch (error) {
 			throw new global.TypeError(
-				`Failed to get a ServiceWorkerRegistration: The URL provided ('${String(args[0])}') is invalid.`,
+				`Failed to get a ServiceWorkerRegistration: The URL provided ('${raw}') is invalid.`,
 			);
 		}
 		if (url.origin !== origin())
