@@ -2113,7 +2113,21 @@ function optimizeStmtList(list: Stmt[], c: AOTCounters): Stmt[] {
 
 // ---- AOT JS Printer (for Tier 2 JIT Promotion with Free Globals Lowered) -----
 
-function emitJitExpr(expr: Expr, locals: Set<string>): string {
+interface JitScope {
+	readonly set: Set<string>;
+	readonly parent: JitScope | null;
+}
+
+function jitScopeHas(scope: JitScope, name: string): boolean {
+	let cur: JitScope | null = scope;
+	while (cur !== null) {
+		if (cur.set.has(name)) return true;
+		cur = cur.parent;
+	}
+	return false;
+}
+
+function emitJitExpr(expr: Expr, locals: JitScope): string {
 	switch (expr.type) {
 		case 'Literal': {
 			const v = expr.value;
@@ -2129,7 +2143,9 @@ function emitJitExpr(expr: Expr, locals: Set<string>): string {
 		}
 		case 'Ident':
 			if (expr.name === 'this') return 'this';
-			return locals.has(expr.name) ? expr.name : `__vdom_env__["${expr.name}"]`;
+			return jitScopeHas(locals, expr.name)
+				? expr.name
+				: `__vdom_env__["${expr.name}"]`;
 		case 'Unary':
 			return `(${expr.op} ${emitJitExpr(expr.arg, locals)})`;
 		case 'Binary':
@@ -2178,10 +2194,11 @@ function emitJitExpr(expr: Expr, locals: Set<string>): string {
 			return `({${pStr}})`;
 		}
 		case 'Function': {
-			const innerLocals = new Set(locals);
-			if (expr.name) innerLocals.add(expr.name);
-			for (const p of expr.params) innerLocals.add(p);
-			collectDeclaredLocals(expr.body, innerLocals);
+			const ownSet = new Set<string>();
+			if (expr.name) ownSet.add(expr.name);
+			for (const p of expr.params) ownSet.add(p);
+			collectDeclaredLocals(expr.body, ownSet);
+			const innerLocals: JitScope = { set: ownSet, parent: locals };
 			return `(function ${expr.name ?? ''}(${expr.params.join(', ')}) { ${joinJitStmts(expr.body, innerLocals)} })`;
 		}
 	}
@@ -2212,11 +2229,7 @@ function collectDeclaredLocals(stmts: Stmt[], out: Set<string>): void {
 	}
 }
 
-function emitJitStmt(
-	stmt: Stmt,
-	locals: Set<string>,
-	isTopLevel = false,
-): string {
+function emitJitStmt(stmt: Stmt, locals: JitScope, isTopLevel = false): string {
 	switch (stmt.type) {
 		case 'Empty':
 			return ';';
@@ -2280,10 +2293,11 @@ function emitJitStmt(
 			return `try { ${b} }${h}${f}`;
 		}
 		case 'FuncDecl': {
-			const inner = new Set(locals);
-			inner.add(stmt.name);
-			for (const p of stmt.params) inner.add(p);
-			collectDeclaredLocals(stmt.body, inner);
+			const ownSet = new Set<string>();
+			ownSet.add(stmt.name);
+			for (const p of stmt.params) ownSet.add(p);
+			collectDeclaredLocals(stmt.body, ownSet);
+			const inner: JitScope = { set: ownSet, parent: locals };
 			if (isTopLevel) {
 				return `__vdom_env__["${stmt.name}"] = function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} };`;
 			}
@@ -2360,7 +2374,7 @@ const BINARY_OP_MAP: Record<string, number> = {
 
 function joinJitStmts(
 	stmts: Stmt[],
-	locals: Set<string>,
+	locals: JitScope,
 	isTopLevel = false,
 ): string {
 	const len = stmts.length;
@@ -2862,7 +2876,7 @@ class FnCompiler {
 		child.compileBody(body);
 		const localSet = new Set<string>(params);
 		collectDeclaredLocals(body, localSet);
-		const jitSource = `return function ${name ?? ''}(${params.join(', ')}) { ${joinJitStmts(body, localSet)} };`;
+		const jitSource = `return function ${name ?? ''}(${params.join(', ')}) { ${joinJitStmts(body, { set: localSet, parent: null })} };`;
 		this.moduleFns[fnIdx] = {
 			name: child.name,
 			params: child.params,
@@ -3295,16 +3309,17 @@ export function compileToBytecode(
 			for (const d of s.decls) topLocals.add(d.name);
 		}
 	}
+	const topScope: JitScope = { set: topLocals, parent: null };
 	const last = optAst[optAst.length - 1];
 	let jitSource: string;
 	if (last && last.type === 'ExprStmt') {
 		const prefix = optAst
 			.slice(0, -1)
-			.map((s) => emitJitStmt(s, topLocals, true))
+			.map((s) => emitJitStmt(s, topScope, true))
 			.join(' ');
-		jitSource = `${prefix} return (${emitJitExpr(last.expr, topLocals)});`;
+		jitSource = `${prefix} return (${emitJitExpr(last.expr, topScope)});`;
 	} else {
-		jitSource = optAst.map((s) => emitJitStmt(s, topLocals, true)).join(' ');
+		jitSource = optAst.map((s) => emitJitStmt(s, topScope, true)).join(' ');
 	}
 
 	functions[0] = {
