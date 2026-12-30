@@ -327,14 +327,15 @@ function sameSiteAllows(
 export function cookieMatches(
 	cookie: JarCookie,
 	url: URL,
-	context: CookieRequestContext = {},
+	context: CookieRequestContext | null = {},
 ): boolean {
+	const ctx = context ?? {};
 	return (
 		coversHost(cookie, url.hostname) &&
 		pathMatches(url.pathname, cookie.path) &&
 		(!cookie.secure || isSecureURL(url)) &&
-		sameSiteAllows(cookie, context) &&
-		partitionAllows(cookie, context)
+		sameSiteAllows(cookie, ctx) &&
+		partitionAllows(cookie, ctx)
 	);
 }
 
@@ -1001,8 +1002,9 @@ export default class Cookies {
 	/** the cookies a request to `url` carries, in Cookie header order */
 	async get(
 		url: string | URL,
-		context: CookieRequestContext = {},
+		context: CookieRequestContext | null = {},
 	): Promise<BrowserCookieArray> {
+		const ctx = context ?? {};
 		if (typeof url === 'string') url = new URL(url);
 		await this.#settled();
 		const now = Date.now();
@@ -1018,7 +1020,7 @@ export default class Cookies {
 				if (expired(cookie, now)) {
 					this.invalidateCache(cookie.domain);
 					this.db.delete(STORE, cookie.id);
-				} else if (cookieMatches(cookie, url, context)) {
+				} else if (cookieMatches(cookie, url, ctx)) {
 					result.push(cookie);
 				}
 			}

@@ -429,7 +429,7 @@ export default class Http3Transport implements ProxyTransport {
 	 */
 	constructor(
 		base: ProxyTransport,
-		options: Http3Options = {},
+		options: Http3Options | null = {},
 		moduleUrl?: string,
 		workerUrl?: string,
 		/**
@@ -439,12 +439,13 @@ export default class Http3Transport implements ProxyTransport {
 		 */
 		sharedDns = false,
 	) {
+		const opts = options ?? {};
 		this.base = base;
-		this.#options = options;
+		this.#options = opts;
 		this.#sharedDns = sharedDns;
-		this.#moduleUrl = options.module ?? moduleUrl ?? null;
+		this.#moduleUrl = opts.module ?? moduleUrl ?? null;
 		this.#workerUrl = workerUrl ?? null;
-		for (const entry of options.force || []) {
+		for (const entry of opts.force || []) {
 			const origin = forcedOrigin(entry);
 			if (!origin) continue;
 			const url = new URL(origin);
