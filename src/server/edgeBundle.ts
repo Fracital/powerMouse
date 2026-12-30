@@ -711,11 +711,28 @@ export class SwEdgeBundleManager {
 		this.cacheManifest = new ClientCacheManifest(2048);
 		this.fetchImpl =
 			opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-		this.backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
-		this.cacheTtlMs = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-		this.maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
-		this.maxCacheBytes = opts.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
-		this.waitTimeoutMs = opts.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+		const clampNonNeg = (
+			value: number | undefined,
+			fallback: number,
+			max?: number,
+		): number => {
+			if (typeof value !== 'number' || Number.isNaN(value)) return fallback;
+			const nonNeg = Math.max(0, value);
+			if (max !== undefined) return Math.min(nonNeg, max);
+			return Number.isFinite(nonNeg) ? nonNeg : fallback;
+		};
+		this.backoffMs = clampNonNeg(opts.backoffMs, DEFAULT_BACKOFF_MS);
+		this.cacheTtlMs = clampNonNeg(opts.cacheTtlMs, DEFAULT_CACHE_TTL_MS);
+		this.maxEntries = clampNonNeg(opts.maxEntries, DEFAULT_MAX_ENTRIES);
+		this.maxCacheBytes = clampNonNeg(
+			opts.maxCacheBytes,
+			DEFAULT_MAX_CACHE_BYTES,
+		);
+		this.waitTimeoutMs = clampNonNeg(
+			opts.waitTimeoutMs,
+			DEFAULT_WAIT_TIMEOUT_MS,
+			MAX_WAIT_TIMEOUT_MS,
+		);
 		this.publicSuffix = opts.publicSuffix ?? getPublicSuffix;
 		this.defaultFlags = opts.defaultFlags ?? PB_DEFAULT_FLAGS;
 		this.brotli = opts.brotli !== false;
