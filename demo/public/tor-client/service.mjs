@@ -29,11 +29,27 @@ const CLOSE_VOLUNTARY = 0x02;
 const MAX_DATA = 64 * 1024;
 const textEncoder = new TextEncoder();
 
+function readU32LE(bytes, off) {
+	return (
+		(bytes[off] |
+			(bytes[off + 1] << 8) |
+			(bytes[off + 2] << 16) |
+			(bytes[off + 3] << 24)) >>>
+		0
+	);
+}
+
+function writeU32LE(bytes, off, value) {
+	bytes[off] = value & 0xff;
+	bytes[off + 1] = (value >>> 8) & 0xff;
+	bytes[off + 2] = (value >>> 16) & 0xff;
+	bytes[off + 3] = (value >>> 24) & 0xff;
+}
+
 function packet(type, id, payload) {
 	const out = new Uint8Array(5 + payload.byteLength);
-	const view = new DataView(out.buffer);
-	view.setUint8(0, type);
-	view.setUint32(1, id, true);
+	out[0] = type;
+	writeU32LE(out, 1, id);
 	out.set(payload, 5);
 	return out;
 }
@@ -88,14 +104,14 @@ class WispConnection {
 			socket.onmessage = ({ data }) => {
 				if (!current()) return;
 				if (!(data instanceof ArrayBuffer) || data.byteLength < 5) return;
-				const view = new DataView(data);
-				const type = view.getUint8(0);
-				const id = view.getUint32(1, true);
+				const bytes = new Uint8Array(data);
+				const type = bytes[0];
+				const id = readU32LE(bytes, 1);
 				const payload = new Uint8Array(data, 5);
 				if (id === 0) {
 					// the server's buffer for every stream, before any CONNECT
-					if (type === CONTINUE) {
-						this.#initialCredit = view.getUint32(5, true);
+					if (type === CONTINUE && bytes.byteLength >= 9) {
+						this.#initialCredit = readU32LE(bytes, 5);
 						creditSeen();
 					}
 					// a Wisp v2 server's INFO: a v1 client answers none
@@ -104,7 +120,8 @@ class WispConnection {
 				const stream = this.#streams.get(id);
 				if (!stream) return;
 				if (type === DATA) stream.data(payload);
-				else if (type === CONTINUE) stream.credit(view.getUint32(5, true));
+				else if (type === CONTINUE && bytes.byteLength >= 9)
+					stream.credit(readU32LE(bytes, 5));
 				else if (type === CLOSE) {
 					this.#streams.delete(id);
 					stream.closed(
@@ -198,7 +215,9 @@ class WispConnection {
 		const name = textEncoder.encode(host);
 		const head = new Uint8Array(3 + name.byteLength);
 		head[0] = TCP;
-		new DataView(head.buffer).setUint16(1, Number(port), true);
+		const portNum = Number(port);
+		head[1] = portNum & 0xff;
+		head[2] = (portNum >>> 8) & 0xff;
 		head.set(name, 3);
 		socket.send(packet(CONNECT, id, head));
 		const close = () => {
