@@ -12,7 +12,7 @@ const bridgePath = `${outDir}bridge-null-init.mjs`;
 await esbuild.build({
 	stdin: {
 		contents:
-			"export { BridgeAnimationEvent, BridgeClipboardEvent, BridgeDragEvent, BridgeTransitionEvent } from './src/vdom/WorkerDomBridge.ts';",
+			"export { BridgeAnimationEvent, BridgeClipboardEvent, BridgeDataTransfer, BridgeDragEvent, BridgeSecurityPolicyViolationEvent, BridgeTransitionEvent } from './src/vdom/WorkerDomBridge.ts';",
 		resolveDir: root,
 		loader: 'ts',
 	},
@@ -27,7 +27,9 @@ await esbuild.build({
 const {
 	BridgeAnimationEvent,
 	BridgeClipboardEvent,
+	BridgeDataTransfer,
 	BridgeDragEvent,
+	BridgeSecurityPolicyViolationEvent,
 	BridgeTransitionEvent,
 } = await import(pathToFileURL(bridgePath).href);
 
@@ -66,4 +68,36 @@ test('WorkerDomBridge event constructors coerce null init dicts and read fields 
 
 	const drag = new BridgeDragEvent('dragstart', null);
 	assert.equal(drag.dataTransfer, null);
+
+	const dt = new BridgeDataTransfer();
+	dt.items.add('hello', 'text/plain');
+	dt.items.remove(Number.NaN);
+	assert.equal(dt.items.length, 1);
+
+	let statusReads = 0;
+	let lineReads = 0;
+	let colReads = 0;
+	const spv = new BridgeSecurityPolicyViolationEvent(
+		'securitypolicyviolation',
+		{
+			get statusCode() {
+				statusReads++;
+				return 200;
+			},
+			get lineNumber() {
+				lineReads++;
+				return Number.NaN;
+			},
+			get columnNumber() {
+				colReads++;
+				return Number.POSITIVE_INFINITY;
+			},
+		},
+	);
+	assert.equal(statusReads, 1);
+	assert.equal(lineReads, 1);
+	assert.equal(colReads, 1);
+	assert.equal(spv.statusCode, 200);
+	assert.equal(spv.lineNumber, 0);
+	assert.equal(spv.columnNumber, 0);
 });

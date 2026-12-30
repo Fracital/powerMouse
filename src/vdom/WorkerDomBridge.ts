@@ -879,7 +879,9 @@ export class BridgeDataTransferItemList {
 	}
 
 	remove(index: number): void {
-		const idx = Math.trunc(Number(index));
+		const raw = Number(index);
+		if (!Number.isFinite(raw)) return;
+		const idx = Math.trunc(raw);
 		if (idx < 0 || idx >= this._items.length) return;
 		this._items.splice(idx, 1);
 		this._onChange?.();
@@ -1054,7 +1056,7 @@ interface BridgeSecurityPolicyViolationEventInit extends VirtualEventInit {
 	columnNumber?: number;
 }
 
-class BridgeSecurityPolicyViolationEvent extends VirtualEvent {
+export class BridgeSecurityPolicyViolationEvent extends VirtualEvent {
 	readonly documentURI: string;
 	readonly referrer: string;
 	readonly blockedURI: string;
@@ -1079,12 +1081,13 @@ class BridgeSecurityPolicyViolationEvent extends VirtualEvent {
 		const originalPolicy = opts.originalPolicy;
 		const sourceFile = opts.sourceFile;
 		const sample = opts.sample;
-		const rawStatusCode =
-			opts.statusCode !== undefined ? Number(opts.statusCode) : 0;
-		const rawLineNumber =
-			opts.lineNumber !== undefined ? Number(opts.lineNumber) : 0;
+		const statusCode = opts.statusCode;
+		const lineNumber = opts.lineNumber;
+		const columnNumber = opts.columnNumber;
+		const rawStatusCode = statusCode !== undefined ? Number(statusCode) : 0;
+		const rawLineNumber = lineNumber !== undefined ? Number(lineNumber) : 0;
 		const rawColumnNumber =
-			opts.columnNumber !== undefined ? Number(opts.columnNumber) : 0;
+			columnNumber !== undefined ? Number(columnNumber) : 0;
 		this.documentURI = documentURI !== undefined ? String(documentURI) : '';
 		this.referrer = referrer !== undefined ? String(referrer) : '';
 		this.blockedURI = blockedURI !== undefined ? String(blockedURI) : '';
@@ -11082,7 +11085,8 @@ export function installWorkerDomGlobals(
 				return (this as unknown as { naturalWidth: number }).naturalWidth;
 			},
 			set(this: VirtualElement, value: number) {
-				const n = Math.max(0, Math.trunc(Number(value) || 0));
+				const raw = Number(value);
+				const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 				this.setAttribute('width', String(n));
 			},
 		},
@@ -11104,7 +11108,8 @@ export function installWorkerDomGlobals(
 				return (this as unknown as { naturalHeight: number }).naturalHeight;
 			},
 			set(this: VirtualElement, value: number) {
-				const n = Math.max(0, Math.trunc(Number(value) || 0));
+				const raw = Number(value);
+				const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 				this.setAttribute('height', String(n));
 			},
 		},
@@ -12911,13 +12916,14 @@ export function installWorkerDomGlobals(
 			close(code?: number, reason?: string): void {
 				let normalizedCode: number | undefined;
 				if (code !== undefined) {
-					normalizedCode = Math.trunc(Number(code));
+					const rawCode = Number(code);
+					normalizedCode = Number.isFinite(rawCode) ? Math.trunc(rawCode) : 0;
 					if (
 						normalizedCode !== 1000 &&
 						(normalizedCode < 3000 || normalizedCode > 4999)
 					) {
 						throw createBridgeDOMException(
-							`Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. ${String(code)} is neither.`,
+							`Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. ${rawCode} is neither.`,
 							'InvalidAccessError',
 						);
 					}
