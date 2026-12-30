@@ -370,7 +370,7 @@ async function readStreamToBytes(
 function normalizeHeaders(
 	raw: RawHeaders | Record<string, string | string[]>,
 ): { headers: Record<string, string>; setCookies: string[] } {
-	const headers: Record<string, string> = {};
+	const headers: Record<string, string> = Object.create(null);
 	const setCookies: string[] = [];
 	if (Array.isArray(raw)) {
 		for (let i = 0; i < raw.length; i++) {

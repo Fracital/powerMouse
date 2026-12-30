@@ -172,7 +172,7 @@ function headersFromInit(
 	init: HeadersInit | undefined,
 	WinHeaders: typeof Headers,
 ): Record<string, string> {
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	if (!init) return out;
 	if (init instanceof WinHeaders || init instanceof Headers) {
 		init.forEach((v, k) => {
