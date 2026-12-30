@@ -35,8 +35,19 @@ function cloneData<T>(value: T): T {
 	if (typeof value !== 'object' || value === null) return value;
 	if (Array.isArray(value)) return value.map(cloneData) as T;
 	const copy: Record<string, unknown> = {};
-	for (const key of Object.keys(value))
-		copy[key] = cloneData((value as Record<string, unknown>)[key]);
+	for (const key of Object.keys(value)) {
+		const cloned = cloneData((value as Record<string, unknown>)[key]);
+		if (key === '__proto__') {
+			Object.defineProperty(copy, key, {
+				value: cloned,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		} else {
+			copy[key] = cloned;
+		}
+	}
 	return copy as T;
 }
 export const structuredClone = cloneData as typeof globalThis.structuredClone;
