@@ -499,7 +499,7 @@ export function swCanHydrateSsrState(
 	if (heap.globals && typeof heap.globals === 'object') {
 		const plainGlobals = state.globals ?? {};
 		for (const key of Object.keys(heap.globals as Record<string, unknown>)) {
-			if (!(key in plainGlobals)) {
+			if (!Object.prototype.hasOwnProperty.call(plainGlobals, key)) {
 				return false;
 			}
 		}
