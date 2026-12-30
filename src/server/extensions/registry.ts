@@ -2588,7 +2588,7 @@ export class ExtensionRegistry {
 							'bad-source',
 							`Duplicate script ID '${entry.id}'`,
 						);
-				loaded.registered.push(...added);
+				for (const entry of added) loaded.registered.push(entry);
 				await changed();
 				return undefined;
 			}
@@ -2660,7 +2660,7 @@ export class ExtensionRegistry {
 							'bad-source',
 							`Duplicate script ID '${entry.id}'`,
 						);
-				loaded.userScripts.push(...added);
+				for (const entry of added) loaded.userScripts.push(entry);
 				await changed();
 				return undefined;
 			}

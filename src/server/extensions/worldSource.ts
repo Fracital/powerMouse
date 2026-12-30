@@ -572,7 +572,7 @@ export function worldModule(source: string, url: string): string {
 				const part = tokens[at];
 				if (part.text === '{') {
 					const [pairs, close] = braced(at);
-					locals.push(...pairs);
+					for (const pair of pairs) locals.push(pair);
 					at = close + 1;
 				} else if (part.text === '*') {
 					locals.push(['*', tokens[at + 2].text]);

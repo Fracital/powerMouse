@@ -444,7 +444,12 @@ export function metaPolicies(markup: string): Policy[] {
 		const content = META_CONTENT_RE.exec(tag);
 		const value = content?.[2] ?? content?.[3] ?? content?.[4];
 		if (value !== undefined)
-			policies.push(...parsePolicies(decodeEntities(value), 'enforce', 'meta'));
+			for (const policy of parsePolicies(
+				decodeEntities(value),
+				'enforce',
+				'meta',
+			))
+				policies.push(policy);
 	}
 	return policies;
 }

@@ -456,7 +456,7 @@ export class DnrHost {
 				rulesetId: index + 1,
 			});
 			if (result.error) warnings.unshift(result.error);
-			warnings.push(...result.warnings);
+			for (const warning of result.warnings) warnings.push(warning);
 			return {
 				id: source.id,
 				enabled: source.enabled ?? true,
