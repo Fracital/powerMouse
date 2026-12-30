@@ -1373,5 +1373,12 @@ describe('Compartment classic-script global persistence and Function binding', (
 		} finally {
 			realm.dispose();
 		}
+		const vmCtx = realmMod.createContext({}, null);
+		try {
+			const script = new realmMod.Script('2 + 3', null);
+			assert.equal(script.runInContext(vmCtx), 5);
+		} finally {
+			realmMod.disposeContext(vmCtx);
+		}
 	});
 });

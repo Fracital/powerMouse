@@ -4939,7 +4939,7 @@ export class BytecodeEngine {
 
 	constructor(
 		module: CompiledBytecodeModule,
-		options: BytecodeEngineOptions = {},
+		options: BytecodeEngineOptions | null = {},
 		fromCache = false,
 	) {
 		if (
@@ -4949,10 +4949,11 @@ export class BytecodeEngine {
 		) {
 			throw new TypeError('Invalid compiled bytecode module: no functions');
 		}
+		const opts = options ?? {};
 		this.module = module;
-		this.hotThreshold = Math.max(1, options.hotThreshold ?? 20);
-		this.executionMode = options.executionMode ?? 'tiered';
-		this.maxInstructions = options.maxInstructions ?? 50_000_000;
+		this.hotThreshold = Math.max(1, opts.hotThreshold ?? 20);
+		this.executionMode = opts.executionMode ?? 'tiered';
+		this.maxInstructions = opts.maxInstructions ?? 50_000_000;
 		if (fromCache) this.#cachedDataHits = 1;
 		this.#runtimes = module.functions.map((fn) => {
 			const safeIc = Math.min(fn.icSiteCount, fn.code.length, 65536);

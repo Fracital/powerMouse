@@ -100,7 +100,7 @@ export function isContext(obj: unknown): obj is StompVMContext {
  */
 export function createContext(
 	sandbox: Record<string, unknown> = Object.create(null),
-	options: StompVMContextOptions = {},
+	options: StompVMContextOptions | null = {},
 ): StompVMContext {
 	if (typeof sandbox !== 'object' || sandbox === null) {
 		throw new TypeError('sandbox must be an object');
@@ -114,23 +114,24 @@ export function createContext(
 		Object.setPrototypeOf(sandbox, null);
 	}
 
-	const environment = new RealmEnvironment(options);
-	const backend = createRealmBackend(options.isolationMode ?? 'auto', sandbox);
+	const opts = options ?? {};
+	const environment = new RealmEnvironment(opts);
+	const backend = createRealmBackend(opts.isolationMode ?? 'auto', sandbox);
 
 	const shouldExposeEnv =
-		options.exposeEnvironment ??
+		opts.exposeEnvironment ??
 		Boolean(
-			options.origin ||
-			options.url ||
-			options.network ||
-			options.csp ||
-			options.consoleHook,
+			opts.origin ||
+			opts.url ||
+			opts.network ||
+			opts.csp ||
+			opts.consoleHook,
 		);
 
 	if (shouldExposeEnv) {
-		backend.installEnvironment(environment, options.consoleHook);
+		backend.installEnvironment(environment, opts.consoleHook);
 	}
-	if (options.freezeIntrinsics) {
+	if (opts.freezeIntrinsics) {
 		backend.freezeIntrinsics();
 	}
 
@@ -177,27 +178,28 @@ export class Script {
 	readonly #bytecodeEngine: BytecodeEngine | null;
 	#cachedDataBuffer: Uint8Array | null = null;
 
-	constructor(code: string, options: StompVMScriptOptions = {}) {
+	constructor(code: string, options: StompVMScriptOptions | null = {}) {
 		if (typeof code !== 'string') {
 			throw new TypeError('Script code must be a string');
 		}
-		this.filename = options.filename ?? 'stomp-vm.js';
-		this.executionMode = options.executionMode ?? 'tiered';
+		const opts = options ?? {};
+		this.filename = opts.filename ?? 'stomp-vm.js';
+		this.executionMode = opts.executionMode ?? 'tiered';
 		const originalHash = hashContent(code);
-		const cacheKey = `${this.filename}\0${this.executionMode}\0${getRewriterId(options.rewriter)}\0${originalHash}`;
+		const cacheKey = `${this.filename}\0${this.executionMode}\0${getRewriterId(opts.rewriter)}\0${originalHash}`;
 		this.contentHash = hashContent(cacheKey);
 
 		const existing = SCRIPT_COMPILE_CACHE.get(this.contentHash);
-		const hasInputCachedData = options.cachedData !== undefined;
+		const hasInputCachedData = opts.cachedData !== undefined;
 
 		let entry: CompiledEntry;
 		if (existing && existing.originalSource === code && !hasInputCachedData) {
 			this.cacheHit = true;
 			entry = existing;
 		} else {
-			const rewrittenOut = options.rewriter
+			const rewrittenOut = opts.rewriter
 				? normalizeRewriterResult(
-						options.rewriter(code, {
+						opts.rewriter(code, {
 							type: 'script',
 							specifier: this.filename,
 						}),
@@ -250,8 +252,8 @@ export class Script {
 		let bcMod: CompiledBytecodeModule | null = null;
 		let rejected = false;
 		let fromCache = false;
-		if (options.cachedData !== undefined) {
-			bcMod = deserializeEstg(options.cachedData, entry.source);
+		if (opts.cachedData !== undefined) {
+			bcMod = deserializeEstg(opts.cachedData, entry.source);
 			if (bcMod) {
 				fromCache = true;
 			} else {
@@ -262,7 +264,7 @@ export class Script {
 		if (!bcMod && this.executionMode !== 'native') {
 			let v8Buf: Uint8Array | undefined;
 			if (
-				options.produceCachedData &&
+				opts.produceCachedData &&
 				entry.vmScript &&
 				typeof entry.vmScript.createCachedData === 'function'
 			) {
@@ -282,7 +284,7 @@ export class Script {
 			const engine = new BytecodeEngine(
 				bcMod,
 				{
-					hotThreshold: options.hotThreshold,
+					hotThreshold: opts.hotThreshold,
 					executionMode: this.executionMode,
 				},
 				fromCache,
@@ -293,7 +295,7 @@ export class Script {
 			this.#bytecodeEngine = null;
 		}
 
-		if (options.produceCachedData && bcMod) {
+		if (opts.produceCachedData && bcMod) {
 			this.#cachedDataBuffer = serializeEstg(bcMod);
 			this.cachedDataProduced = true;
 		} else {
