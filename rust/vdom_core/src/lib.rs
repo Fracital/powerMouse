@@ -780,6 +780,40 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_entity_comment_svg_foreign_content_fuzz() {
+		let mut state: u32 = 0x6c62_272e;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let parts = [
+			"<!-->",
+			"<!--->",
+			"<!-- a --!>",
+			"<!-- unclosed",
+			"<svg><title><span>hi</span></title><desc><p>x</p></desc></svg>",
+			"<math><mi>α</mi><mtext><b>y</b></mtext></math>",
+			"<style>body{color:red}</STYLE \t>",
+			"<script>var s='</scriptx>';</ScRiPt\n>",
+			"&amp; &lt; &gt; &quot; &#65; &#x1F600; &notanentity;",
+			"<![CDATA[raw <tag> & data]]>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = (next() % 5) + 1;
+			for _ in 0..count {
+				doc.push_str(parts[(next() as usize) % parts.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
