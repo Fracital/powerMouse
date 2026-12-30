@@ -839,14 +839,17 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 		this.numberOfInputs = numberOfInputs;
 		this.numberOfOutputs = numberOfOutputs;
 		this._audioNodeId = nextAudioNodeId++;
-		if (opts.channelCount !== undefined) {
-			this.channelCount = opts.channelCount;
+		const rawChannelCount = opts.channelCount;
+		if (rawChannelCount !== undefined) {
+			this.channelCount = rawChannelCount;
 		}
-		if (opts.channelCountMode !== undefined) {
-			this.channelCountMode = opts.channelCountMode;
+		const rawChannelCountMode = opts.channelCountMode;
+		if (rawChannelCountMode !== undefined) {
+			this.channelCountMode = rawChannelCountMode;
 		}
-		if (opts.channelInterpretation !== undefined) {
-			this.channelInterpretation = opts.channelInterpretation;
+		const rawChannelInterpretation = opts.channelInterpretation;
+		if (rawChannelInterpretation !== undefined) {
+			this.channelInterpretation = rawChannelInterpretation;
 		}
 	}
 
