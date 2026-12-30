@@ -445,8 +445,10 @@ const poolPorts = [];
 const portList = (text) =>
 	(text ?? '')
 		.split(',')
-		.map((text) => parseInt(text))
-		.filter((number) => number > 0 && number < 65536);
+		.map((text) => parseInt(text, 10))
+		.filter(
+			(number) => Number.isFinite(number) && number > 0 && number < 65536,
+		);
 const publicPoolPorts = portList(process.env.STOMP_SITE_POOL_PUBLIC);
 // dialing's content slots (STOMP_SLOT_PORTS, docs/content-slots.md): served
 // as the pool's are, and handed only to a page in that mode
@@ -1428,8 +1430,8 @@ server.on('upgrade', (req, socket, head) => {
 	else socket.end();
 });
 
-let port = parseInt(process.env.PORT || '');
-if (isNaN(port)) port = 8080;
+let port = parseInt(process.env.PORT || '', 10);
+if (!Number.isFinite(port) || port < 1 || port > 65535) port = 8080;
 
 server.on('listening', () => {
 	const address = server.address();
@@ -1456,8 +1458,10 @@ const portsWanted = (setting) => {
 			? Array.from({ length: Number(text) }, () => 0)
 			: text
 					.split(',')
-					.map((text) => parseInt(text))
-					.filter((number) => number > 0);
+					.map((text) => parseInt(text, 10))
+					.filter(
+						(number) => Number.isFinite(number) && number > 0 && number < 65536,
+					);
 };
 const bindSlots = async (wantedPorts, bound) => {
 	for (const wanted of wantedPorts) {
