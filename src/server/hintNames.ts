@@ -49,6 +49,14 @@ export const SENT_BY_DEFAULT = new Set([
 	'sec-ch-ua-platform',
 	'save-data',
 ]);
+export function isSentByDefault(name: string): boolean {
+	return (
+		name === 'sec-ch-ua' ||
+		name === 'sec-ch-ua-mobile' ||
+		name === 'sec-ch-ua-platform' ||
+		name === 'save-data'
+	);
+}
 /** features whose default allowlist is `*` (Chrome's permissions_policy_features.json5) */
 export const ENABLED_FOR_ALL = new Set([
 	'ch-ua',
@@ -56,6 +64,14 @@ export const ENABLED_FOR_ALL = new Set([
 	'ch-ua-platform',
 	'ch-save-data',
 ]);
+export function isEnabledForAll(feature: string): boolean {
+	return (
+		feature === 'ch-ua' ||
+		feature === 'ch-ua-mobile' ||
+		feature === 'ch-ua-platform' ||
+		feature === 'ch-save-data'
+	);
+}
 /** the hints the browser builds for a navigation, in the order it adds them */
 export const NAVIGATION_HINT_ORDER = [
 	'device-memory',

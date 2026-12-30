@@ -4,11 +4,11 @@ import { openStoreDB } from '../storeDB';
 import type { ClientHintsReport } from '../transport/messages';
 import { normalizeHeadlessBrand, type UserAgentIdentity } from '../userAgent';
 import {
-	ENABLED_FOR_ALL,
 	HINT_FEATURES,
+	isEnabledForAll,
 	isHintName,
+	isSentByDefault,
 	parseAcceptCH,
-	SENT_BY_DEFAULT,
 } from './hintNames';
 
 /**
@@ -44,7 +44,7 @@ const MEMBER_RE = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/;
 const ITEM_RE = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
 const WS_RE = /\s+/;
 const HINT_NAMES = Object.keys(HINT_FEATURES);
-const DEFAULT_HINT_NAMES = HINT_NAMES.filter((n) => SENT_BY_DEFAULT.has(n));
+const DEFAULT_HINT_NAMES = HINT_NAMES.filter((n) => isSentByDefault(n));
 const UNIQUE_HINT_FEATURES = [...new Set(Object.values(HINT_FEATURES))];
 
 /** an allowlist of a permissions policy */
@@ -272,7 +272,7 @@ export function policyAllows(
 	if (policy.disabled.has(feature)) return false;
 	const declared = policy.declared.get(feature);
 	if (declared) return allowlistMatches(declared, origin, policy.self);
-	return ENABLED_FOR_ALL.has(feature) || origin === policy.self;
+	return isEnabledForAll(feature) || origin === policy.self;
 }
 
 /** a proxied document, as the hints of its requests go */
@@ -905,7 +905,7 @@ export function recordDocument(
 				? allowlistMatches(named, init.origin, parentOrigin)
 				: parent
 					? policyAllows(parent.policy, feature, init.origin)
-					: ENABLED_FOR_ALL.has(feature) || init.origin === init.top;
+					: isEnabledForAll(feature) || init.origin === init.top;
 			if (!allowed) disabled.add(feature);
 		}
 	const doc: HintsDocument = {
@@ -1148,7 +1148,7 @@ export async function applyClientHints(
 	const candidates = enabled.size ? HINT_NAMES : DEFAULT_HINT_NAMES;
 	for (let i = 0; i < candidates.length; i++) {
 		const name = candidates[i];
-		if (!SENT_BY_DEFAULT.has(name) && !enabled.has(name)) continue;
+		if (!isSentByDefault(name) && !enabled.has(name)) continue;
 		if (!allows(HINT_FEATURES[name])) continue;
 		if (uaOff && name.startsWith('sec-ch-ua')) continue;
 		let value: string | null;
@@ -1294,7 +1294,7 @@ async function requestHints(
 				const named = container.get(feature);
 				if (named) return allowlistMatches(named, origin, parentOrigin);
 				if (main) return policyAllows(main.policy, feature, origin);
-				return ENABLED_FOR_ALL.has(feature) || origin === top;
+				return isEnabledForAll(feature) || origin === top;
 			},
 			viewport: main?.viewport ?? topViewport,
 		};
@@ -1305,7 +1305,7 @@ async function requestHints(
 		// served before it restarted): the defaults only
 		return {
 			enabled: new Set(),
-			allows: (feature) => ENABLED_FOR_ALL.has(feature),
+			allows: (feature) => isEnabledForAll(feature),
 			viewport: null,
 		};
 	return {
