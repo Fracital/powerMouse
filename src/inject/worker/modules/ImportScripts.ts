@@ -44,7 +44,9 @@ export default class ImportScriptsModule extends Module<WorkerClient> {
 					// report-only policy alone); those before it run
 					args[i] = client.requestVerdict('script-src-elem', resource.url, 2)
 						? routeRefused(resource)
-						: version && /^https?:$/.test(resource.url.protocol)
+						: version &&
+							  (resource.url.protocol === 'https:' ||
+									resource.url.protocol === 'http:')
 							? routeURL(`${SW_IMPORT_ROUTE}:${version}`, resource)
 							: routeJS(resource, client.url, client.config, 'generic');
 				}
@@ -74,7 +76,10 @@ export default class ImportScriptsModule extends Module<WorkerClient> {
 					);
 				for (let i = 0; i < args.length; i++) {
 					const real = new URL(pageURLs[i]!);
-					if (/^https?:$/.test(real.protocol) && real.origin !== own) {
+					if (
+						(real.protocol === 'https:' || real.protocol === 'http:') &&
+						real.origin !== own
+					) {
 						try {
 							Reflect.apply(target, that, [args[i]]);
 						} catch (error) {

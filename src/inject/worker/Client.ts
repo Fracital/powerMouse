@@ -419,12 +419,11 @@ export default class WorkerClient extends Client {
 			({ policy }) => policy.disposition === 'enforce',
 		);
 		if (typeof NativeViolationEvent !== 'function') return refused;
-		const ownHash = this.url.url.href.indexOf('#');
-		const own =
-			judged.named ??
-			(ownHash === -1
-				? this.url.url.href
-				: this.url.url.href.slice(0, ownHash));
+		const stripHash = (href: string) => {
+			const at = href.indexOf('#');
+			return at === -1 ? href : href.slice(0, at);
+		};
+		const own = judged.named ?? stripHash(this.url.url.href);
 		// (the page's frame that made the request: the hook is under it)
 		const site = sourced
 			? this.getModule(UnrouteModule)?.callerSite()
@@ -453,12 +452,13 @@ export default class WorkerClient extends Client {
 					? 7
 					: 0)
 			: 0;
-		const blockedURI = /^(https?|wss?):$/.test(url.protocol)
-			? (() => {
-					const h = url.href.indexOf('#');
-					return h === -1 ? url.href : url.href.slice(0, h);
-				})()
-			: url.protocol.slice(0, -1);
+		const blockedURI =
+			url.protocol === 'https:' ||
+			url.protocol === 'http:' ||
+			url.protocol === 'wss:' ||
+			url.protocol === 'ws:'
+				? stripHash(url.href)
+				: url.protocol.slice(0, -1);
 		for (const { policy, self } of refusing) {
 			this.#deliverReport(policy, self, {
 				'document-uri': own,
@@ -537,7 +537,7 @@ export default class WorkerClient extends Client {
 			} catch (error) {
 				continue;
 			}
-			if (!/^https?:$/.test(url.protocol)) continue;
+			if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
 			try {
 				this.nativeFetch(routeXHR(new StompURL(url, this.url)), {
 					method: 'POST',
