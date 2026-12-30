@@ -238,7 +238,51 @@ export interface Decision {
 	url?: string;
 }
 
-const DATA_URL_RE = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s;
+function parseDataUrl(url: string): [string, string, string] | null {
+	if (!url.startsWith('data:')) return null;
+	const comma = url.indexOf(',', 5);
+	if (comma === -1) return null;
+	const semi = url.indexOf(';', 5);
+	if (semi === -1 || semi > comma) {
+		return [url.slice(5, comma), '', url.slice(comma + 1)];
+	}
+	return [url.slice(5, semi), url.slice(semi, comma), url.slice(comma + 1)];
+}
+
+function fastUrlHost(url: string): string {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else {
+		try {
+			return new URL(url).hostname;
+		} catch {
+			return '';
+		}
+	}
+	const len = url.length;
+	let i = start;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 46 || c === 45) {
+			continue;
+		}
+		try {
+			return new URL(url).hostname;
+		} catch {
+			return '';
+		}
+	}
+	if (i === start) {
+		try {
+			return new URL(url).hostname;
+		} catch {
+			return '';
+		}
+	}
+	return url.slice(start, i);
+}
 const hasBase64Suffix = (params: string): boolean => {
 	const len = params.length;
 	return (
@@ -272,18 +316,18 @@ function dataResource(
 		dataResourceCache.set(url, cached);
 		return cached;
 	}
-	const match = DATA_URL_RE.exec(url);
+	const match = parseDataUrl(url);
 	if (!match) return null;
 	let result: { body: Uint8Array<ArrayBuffer>; type: string } | null;
 	try {
-		const text = hasBase64Suffix(match[2])
-			? atob(match[3])
-			: decodeURIComponent(match[3]);
+		const text = hasBase64Suffix(match[1])
+			? atob(match[2])
+			: decodeURIComponent(match[2]);
 		const body = new Uint8Array(text.length);
 		for (let i = 0; i < text.length; i++) body[i] = text.charCodeAt(i);
 		result = {
 			body,
-			type: match[1] || 'text/plain',
+			type: match[0] || 'text/plain',
 		};
 	} catch (error) {
 		result = null;
@@ -1155,12 +1199,7 @@ export class Blocker implements BlockerLike {
 	/** the crate's cosmetic resources for a document at `url`, memoized per hostname */
 	#cosmeticCache = new Map<string, CosmeticResources | null>();
 	cosmeticResources(url: string): CosmeticResources | null {
-		let host = '';
-		try {
-			host = new URL(url).hostname;
-		} catch {
-			// invalid URL, skip cache
-		}
+		const host = fastUrlHost(url);
 		if (host) {
 			const hit = this.#cosmeticCache.get(host);
 			if (hit !== undefined) {
