@@ -775,7 +775,7 @@ function parseConnectionString(raw) {
 			http: 'http',
 			https: 'https',
 		};
-		const type = typeMap[proto];
+		const type = Object.hasOwn(typeMap, proto) ? typeMap[proto] : undefined;
 		if (type) {
 			return {
 				mode: 'proxy',
