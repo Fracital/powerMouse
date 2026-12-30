@@ -1157,4 +1157,51 @@ mod tests {
             stray_out.css
         );
     }
+
+    #[test]
+    fn deterministic_nested_at_rules_and_escapes_fuzz() {
+        let mut state: u32 = 0xc0ff_ee42;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let wrappers = [
+            "@media (min-width: 600px)",
+            "@container card (inline-size > 20rem)",
+            "@supports selector(:has(> .a\\:b))",
+            "@layer utilities",
+        ];
+        let decls = [
+            "color: var(--日本語);",
+            "background: url(\"img/my file.png#id\");",
+            "width: calc(100% - 1rem);",
+            "content: \"</style>🎉\";",
+        ];
+        for i in 0..200 {
+            let w1 = wrappers[(next() as usize) % wrappers.len()];
+            let w2 = wrappers[(next() as usize) % wrappers.len()];
+            let d = decls[(next() as usize) % decls.len()];
+            let full = format!("{w1} {{ {w2} {{ .item-{i}\\:x {{ {d} }} }} }}");
+            let mut cfg = default_cfg();
+            cfg.namespace_custom_props = (i & 1) == 0;
+            cfg.scope_rem_units = (i & 2) == 0;
+            let out = scope_css_core(&full, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            // Also verify truncation at a valid UTF-8 boundary never panics.
+            let target = (next() as usize) % full.len().max(1);
+            let cut = full
+                .char_indices()
+                .map(|(idx, _)| idx)
+                .take_while(|&idx| idx <= target)
+                .last()
+                .unwrap_or(0);
+            let _ = scope_css_core(&full[..cut], default_cfg());
+        }
+    }
 }
