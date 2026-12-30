@@ -6,8 +6,55 @@
 
 /** the beacon bytes Chrome lets a document have in flight at once */
 const BEACON_QUOTA = 65536;
-const CRLF_RE = /\r\n|\r|\n/g;
 const ignore = () => {};
+
+function crlfUtf8Length(value: string): number {
+	const len = value.length;
+	let extra = 0;
+	if (len > BEACON_QUOTA) {
+		for (let i = 0; i < len; i++) {
+			const code = value.charCodeAt(i);
+			if (code === 13) {
+				if (i + 1 < len && value.charCodeAt(i + 1) === 10) i++;
+				else extra++;
+			} else if (code === 10) {
+				extra++;
+			}
+		}
+		return len + extra;
+	}
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const code = value.charCodeAt(i);
+		if (code === 13) {
+			bytes += 1;
+			if (i + 1 < len && value.charCodeAt(i + 1) === 10) {
+				bytes += 1;
+				i++;
+			} else {
+				extra += 1;
+			}
+		} else if (code === 10) {
+			bytes += 1;
+			extra += 1;
+		} else if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+			const next = value.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				bytes += 4;
+				i++;
+			} else {
+				bytes += 3;
+			}
+		} else {
+			bytes += 3;
+		}
+	}
+	return len + extra > BEACON_QUOTA ? len + extra : bytes + extra;
+}
 // the body types that keep a beacon a no-cors request (the CORS-safelisted
 // Content-Types); any other makes it a cors request with a preflight
 function isSafelisted(type: string): boolean {
@@ -57,12 +104,7 @@ function formDataLength(data: FormData): number {
 			if (code === 13 || code === 10 || code === 34) escaped++;
 		}
 		length += perPart + utf8Length(name) + 2 * escaped;
-		if (typeof value === 'string')
-			length += utf8Length(
-				value.includes('\r') || value.includes('\n')
-					? value.replace(CRLF_RE, '\r\n')
-					: value,
-			);
+		if (typeof value === 'string') length += crlfUtf8Length(value);
 		else
 			length +=
 				// `; filename=""`, CRLF, `Content-Type: `
