@@ -708,7 +708,10 @@ export async function readMarkup(
 				reader,
 				EMPTY,
 			)) as ReadableStreamReadResult<Uint8Array>;
-			if (chunk.done) break;
+			if (chunk.done) {
+				text += Reflect.apply(decode, decoder, EMPTY) as string;
+				break;
+			}
 			text += Reflect.apply(decode, decoder, [
 				chunk.value,
 				STREAM_OPT,
@@ -719,6 +722,8 @@ export async function readMarkup(
 					line = indexOf(text, '\n');
 					if (line < 0) break;
 					length = +slice(text, 0, line);
+					if (!Number.isFinite(length) || length < 0)
+						throw new Error(`invalid markup stream record length (${url})`);
 				}
 				if (text.length < line + 1 + length) break;
 				// (by index: a page's Array.prototype iterator is not asked)
