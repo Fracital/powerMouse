@@ -1236,4 +1236,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_closure_recursion_default_rest_computed_wasm() {
+		let mut state: u32 = 0x94d0_49bb;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 17) + 1;
+			let b = (next() % 11) + 1;
+			let programs = [
+				format!("function mk{i}(base = {a}) {{ let acc = base; return function step(n) {{ if (n <= 0) return acc; acc += {b}; return step(n - 1); }}; }} mk{i}()(3);"),
+				format!("function df{i}(x = {a}, y = x * 2, z = y + {b}) {{ return x + y + z; }} df{i}();"),
+				format!("function rs{i}(first, ...rest) {{ let s = first; for (let k = 0; k < rest.length; k++) s += rest[k]; return s; }} rs{i}({a}, {b}, {a} + {b});"),
+				format!("function cp{i}() {{ let k = 'p{a}'; let o = {{ [k]: {b}, ['q' + {b}]: {a} }}; return o[k] + o['q' + {b}]; }} cp{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("cr_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
