@@ -50,9 +50,11 @@ function siteOf(headers) {
 		? headers
 		: Object.entries(headers ?? {});
 	for (const [name, value] of pairs)
-		if (name.toLowerCase() === NETWORK_PARTITION)
-			site = String(value).split(' ')[0] || 'opaque';
-		else rest.push([name, value]);
+		if (name.toLowerCase() === NETWORK_PARTITION) {
+			const text = String(value);
+			const space = text.indexOf(' ');
+			site = (space < 0 ? text : text.slice(0, space)) || 'opaque';
+		} else rest.push([name, value]);
 	return { site, rest };
 }
 
@@ -214,8 +216,11 @@ export default class TorClientTransport {
 	 */
 	newCircuitFor(url) {
 		this.#service.newCircuitFor(url);
-		for (const [key, entry] of [...this.#sites])
-			if (siteMatches(key.split('\0')[0], url)) this.#forget(key, entry);
+		for (const [key, entry] of [...this.#sites]) {
+			const nul = key.indexOf('\0');
+			if (siteMatches(nul < 0 ? key : key.slice(0, nul), url))
+				this.#forget(key, entry);
+		}
 	}
 
 	/** New Identity: no circuit of before is used again, in any tab */

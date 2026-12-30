@@ -69,7 +69,8 @@ async function unpack() {
 			new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip')),
 		).arrayBuffer(),
 	);
-	const length = new DataView(plain.buffer).getUint32(0);
+	const length =
+		((plain[0] << 24) | (plain[1] << 16) | (plain[2] << 8) | plain[3]) >>> 0;
 	const index = JSON.parse(
 		new TextDecoder().decode(plain.subarray(4, 4 + length)),
 	);

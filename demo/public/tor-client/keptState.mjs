@@ -65,6 +65,19 @@ export function rangedStorage(inner) {
 	};
 }
 
+function readSecs(head, key) {
+	const start = head.indexOf(key);
+	if (start < 0) return null;
+	const from = start + key.length;
+	let end = from;
+	while (end < head.length) {
+		const code = head.charCodeAt(end);
+		if (code < 48 || code > 57) break;
+		end++;
+	}
+	return end === from ? null : Number(head.slice(from, end)) * 1000;
+}
+
 /**
  * The times of a consensus as tor-js keeps it (a JSON record that starts
  * with `valid_after_secs`, `fresh_until_secs` and `valid_until_secs`, then
@@ -73,15 +86,11 @@ export function rangedStorage(inner) {
 export function consensusTimes(value) {
 	if (typeof value !== 'string') return null;
 	const head = value.slice(0, 400);
-	const at = (name) => {
-		const match = new RegExp(`"${name}_secs":(\\d+)`).exec(head);
-		return match ? Number(match[1]) * 1000 : null;
-	};
-	const validUntil = at('valid_until');
+	const validUntil = readSecs(head, '"valid_until_secs":');
 	if (validUntil === null) return null;
 	return {
-		validAfter: at('valid_after'),
-		freshUntil: at('fresh_until'),
+		validAfter: readSecs(head, '"valid_after_secs":'),
+		freshUntil: readSecs(head, '"fresh_until_secs":'),
 		validUntil,
 	};
 }
