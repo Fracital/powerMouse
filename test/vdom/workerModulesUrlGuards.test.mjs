@@ -12,9 +12,9 @@ test('ImportScripts coerces each argument once before failsToParse and URL parsi
 	);
 	assert.match(
 		src,
-		/const texts = args\.map\(\(arg\) => String\(arg\)\);\s*if \(texts\.some\(\(text\) => failsToParse\(client, text\)\)\)\s*return Reflect\.apply\(target, that, texts\);/,
+		/const rawArgs = args\.map\(\(arg\) => `\$\{arg\}`\);\s*if \(rawArgs\.some\(\(raw\) => failsToParse\(client, raw\)\)\)\s*return Reflect\.apply\(target, that, rawArgs\);/,
 	);
-	assert.match(src, /new URL\(texts\[i\]!, client\.url\.toString\(\)\)/);
+	assert.match(src, /new URL\(rawArgs\[i\], client\.url\.toString\(\)\)/);
 });
 
 test('ServiceWorkerGlobal WindowClient.navigate guards invalid URL with global.TypeError', () => {
