@@ -180,3 +180,31 @@ test('fetchSubresourcesFast accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('FrameMessageRouter and EdgeBundleClient accept null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-vdom-null-opts-'));
+	const outFile = join(tempDir, 'bundle.mjs');
+	try {
+		await esbuild.build({
+			stdin: {
+				contents: `export { FrameMessageRouter } from ${JSON.stringify(resolve('src/vdom/FrameBridge.ts'))}; export { EdgeBundleClient } from ${JSON.stringify(resolve('src/vdom/EdgeBundleClient.ts'))}; export { encodeWireFrame, WIRE_OP } from ${JSON.stringify(resolve('src/vdom/WireProtocol.ts'))};`,
+				resolveDir: resolve('.'),
+				loader: 'ts',
+			},
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const router = new mod.FrameMessageRouter(null);
+		assert.equal(router.localFrameId, 'self');
+		const client = new mod.EdgeBundleClient(null);
+		assert.equal(client.brotli, true);
+		const frame = mod.encodeWireFrame(mod.WIRE_OP.PING, undefined, null);
+		assert.ok(frame instanceof ArrayBuffer);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

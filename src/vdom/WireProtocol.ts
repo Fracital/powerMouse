@@ -645,16 +645,17 @@ class BinaryReader {
 export function encodeWireFrame(
 	opcode: WireOpcode,
 	payload?: unknown,
-	opts: WireEncodeOptions = {},
+	opts: WireEncodeOptions | null = {},
 ): ArrayBuffer {
-	const seq = (opts.seq ?? 0) & 0xffff;
-	const flags = opts.hasPorts ? WIRE_FLAG_HAS_PORTS : 0;
+	const safeOpts = opts ?? {};
+	const seq = (safeOpts.seq ?? 0) & 0xffff;
+	const flags = safeOpts.hasPorts ? WIRE_FLAG_HAS_PORTS : 0;
 
 	if (opcode === WIRE_OP.MUTATIONS && payload instanceof Uint8Array) {
 		const rawLen = payload.byteLength;
 		let body: Uint8Array = payload;
 		let outFlags = flags;
-		if (opts.compress !== false && rawLen >= 256) {
+		if (safeOpts.compress !== false && rawLen >= 256) {
 			const compressed = lz4CompressWasm(payload);
 			if (compressed && compressed.byteLength < rawLen) {
 				body = compressed;
@@ -662,7 +663,7 @@ export function encodeWireFrame(
 			}
 		}
 		if (
-			opts.inPlaceHeader === true &&
+			safeOpts.inPlaceHeader === true &&
 			body === payload &&
 			payload.byteOffset === WIRE_HEADER_BYTES &&
 			payload.byteOffset + payload.byteLength === payload.buffer.byteLength &&
@@ -707,7 +708,7 @@ export function encodeWireFrame(
 
 		const totalLen = wPos;
 		const rawLen = totalLen - WIRE_HEADER_BYTES;
-		if (opts.compress === true && rawLen >= GENERAL_COMPRESS_MIN_BYTES) {
+		if (safeOpts.compress === true && rawLen >= GENERAL_COMPRESS_MIN_BYTES) {
 			const rawBody = scratchBuf.subarray(WIRE_HEADER_BYTES, totalLen);
 			const compressed = lz4CompressWasm(rawBody);
 			if (compressed && compressed.byteLength < rawLen) {

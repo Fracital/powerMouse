@@ -195,19 +195,20 @@ export class EdgeBundleClient {
 	private backoffUntil = 0;
 	private consecutiveFailures = 0;
 
-	constructor(options: EdgeBundleClientOptions = {}) {
-		this.endpoint = options.endpoint ?? PB_DEFAULT_ENDPOINT;
-		this.cacheManifest = options.cacheManifest ?? new ClientCacheManifest(2048);
-		this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-		this.wispTransport = options.wispTransport;
-		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
-		this.brotli = options.brotli !== false;
-		this.gzip = options.gzip !== false;
-		this.readyState = options.readyState === true;
-		this.preloadedCache = options.preloadedCache;
-		this.onSubresourceCached = options.onSubresourceCached;
-		this.readyPromise = options.readyPromise ?? null;
-		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
+	constructor(options: EdgeBundleClientOptions | null = {}) {
+		const opts = options ?? {};
+		this.endpoint = opts.endpoint ?? PB_DEFAULT_ENDPOINT;
+		this.cacheManifest = opts.cacheManifest ?? new ClientCacheManifest(2048);
+		this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+		this.wispTransport = opts.wispTransport;
+		this.defaultFlags = opts.defaultFlags ?? PB_DEFAULT_FLAGS;
+		this.brotli = opts.brotli !== false;
+		this.gzip = opts.gzip !== false;
+		this.readyState = opts.readyState === true;
+		this.preloadedCache = opts.preloadedCache;
+		this.onSubresourceCached = opts.onSubresourceCached;
+		this.readyPromise = opts.readyPromise ?? null;
+		this.backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
 	}
 
 	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`). */

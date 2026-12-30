@@ -286,9 +286,10 @@ export class FrameMessageRouter {
 	private readonly listeners = new Set<FrameMessageListener>();
 	private disposed = false;
 
-	constructor(options: FrameMessageRouterOptions = {}) {
-		this.localFrameId = options.localFrameId ?? 'self';
-		this.localOrigin = options.localOrigin ?? null;
+	constructor(options: FrameMessageRouterOptions | null = {}) {
+		const opts = options ?? {};
+		this.localFrameId = opts.localFrameId ?? 'self';
+		this.localOrigin = opts.localOrigin ?? null;
 	}
 
 	get isDisposed(): boolean {
