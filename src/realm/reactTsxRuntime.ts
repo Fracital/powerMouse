@@ -1634,35 +1634,25 @@ class TsxTransformer {
 			return null;
 		}
 		const inside = stmt.slice(braceOpen + 1, braceClose);
-		if (!/\btype\s+[A-Za-z_$]/.test(inside)) {
+		if (!INLINE_TYPE_SPEC_RE.test(inside)) {
 			return null;
 		}
-		const parts = inside
-			.split(',')
-			.map((s) => s.trim())
-			.filter(Boolean);
-		const kept: string[] = [];
-		for (const part of parts) {
-			if (/^type\s+[A-Za-z_$]/.test(part)) continue;
-			kept.push(part);
-		}
+		const keptText = filterTypeSpecifiers(inside);
 		const beforeBrace = stmt.slice(0, braceOpen).trim();
 		const afterBrace = stmt.slice(braceClose + 1);
-		const hasDefault = /^import\s+[A-Za-z_$][A-Za-z0-9_$]*\s*,$/.test(
-			beforeBrace,
-		);
+		const hasDefault = DEFAULT_IMPORT_RE.test(beforeBrace);
 		this.pos = stmtEnd;
-		if (kept.length === 0) {
+		if (!keptText) {
 			if (hasDefault) {
 				const defName = beforeBrace
-					.replace(/^import\s+/, '')
-					.replace(/,$/, '')
+					.replace(IMPORT_PREFIX_RE, '')
+					.slice(0, -1)
 					.trim();
 				return `import ${defName}${afterBrace}`;
 			}
 			return '';
 		}
-		return `${stmt.slice(0, braceOpen)}{ ${kept.join(', ')} }${afterBrace}`;
+		return `${stmt.slice(0, braceOpen)}{ ${keptText} }${afterBrace}`;
 	}
 
 	private tryTransformExport(start: number): string | null {
@@ -1673,16 +1663,13 @@ class TsxTransformer {
 			if (this.src.charCodeAt(p) === 123) {
 				const endBrace = this.skipBalancedAt(p, 123, 125);
 				const inside = this.src.slice(p + 1, endBrace - 1);
-				if (!/\btype\s+[A-Za-z_$]/.test(inside)) return null;
+				if (!INLINE_TYPE_SPEC_RE.test(inside)) return null;
 				const stmtEnd = this.skipStatementEnd(endBrace);
 				const tail = this.src.slice(endBrace, stmtEnd);
-				const kept = inside
-					.split(',')
-					.map((s) => s.trim())
-					.filter((s) => s.length > 0 && !/^type\s+[A-Za-z_$]/.test(s));
+				const keptText = filterTypeSpecifiers(inside);
 				this.pos = stmtEnd;
-				if (kept.length === 0) return '';
-				return `export { ${kept.join(', ')} }${tail}`;
+				if (!keptText) return '';
+				return `export { ${keptText} }${tail}`;
 			}
 			return null;
 		}
@@ -2335,10 +2322,55 @@ class TsxTransformer {
 			if (this.src.charCodeAt(this.pos) === 61) {
 				this.pos++;
 				const initEnd = this.skipStatementEnd(this.pos);
-				const initRaw = this.src
-					.slice(this.pos, initEnd)
-					.replace(/;\s*$/, '')
-					.trim();
+				const slice = this.src.slice(this.pos, initEnd);
+				let ie = slice.length;
+				while (ie > 0) {
+					const c = slice.charCodeAt(ie - 1);
+					if (
+						c !== 32 &&
+						c !== 9 &&
+						c !== 10 &&
+						c !== 13 &&
+						c !== 12 &&
+						c !== 11
+					) {
+						break;
+					}
+					ie--;
+				}
+				if (ie > 0 && slice.charCodeAt(ie - 1) === 59) {
+					ie--;
+					while (ie > 0) {
+						const c = slice.charCodeAt(ie - 1);
+						if (
+							c !== 32 &&
+							c !== 9 &&
+							c !== 10 &&
+							c !== 13 &&
+							c !== 12 &&
+							c !== 11
+						) {
+							break;
+						}
+						ie--;
+					}
+				}
+				let ist = 0;
+				while (ist < ie) {
+					const c = slice.charCodeAt(ist);
+					if (
+						c !== 32 &&
+						c !== 9 &&
+						c !== 10 &&
+						c !== 13 &&
+						c !== 12 &&
+						c !== 11
+					) {
+						break;
+					}
+					ist++;
+				}
+				const initRaw = slice.slice(ist, ie);
 				initOut = ` = ${this.transformSubExpression(initRaw)}`;
 				this.pos = initEnd;
 			} else if (this.src.charCodeAt(this.pos) === 59) {
@@ -2777,6 +2809,45 @@ class TsxTransformer {
 }
 
 // ---- Fast Refresh AST-light Component & Hook Signature Instrumentation -------
+
+const INLINE_TYPE_SPEC_RE = /\btype\s+[A-Za-z_$]/;
+const TYPE_SPEC_START_RE = /^type\s+[A-Za-z_$]/;
+const DEFAULT_IMPORT_RE = /^import\s+[A-Za-z_$][A-Za-z0-9_$]*\s*,$/;
+const IMPORT_PREFIX_RE = /^import\s+/;
+
+function filterTypeSpecifiers(inside: string): string {
+	const len = inside.length;
+	let pos = 0;
+	let out = '';
+	while (pos < len) {
+		let comma = inside.indexOf(',', pos);
+		if (comma === -1) comma = len;
+		let s = pos;
+		let e = comma;
+		while (s < e) {
+			const c = inside.charCodeAt(s);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			s++;
+		}
+		while (e > s) {
+			const c = inside.charCodeAt(e - 1);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			e--;
+		}
+		if (s < e) {
+			const part = inside.slice(s, e);
+			if (!TYPE_SPEC_START_RE.test(part)) {
+				out = out.length === 0 ? part : out + ', ' + part;
+			}
+		}
+		pos = comma + 1;
+	}
+	return out;
+}
 
 const HOOK_CALL_RE =
 	/(?:(?:const|let|var)\s+(\[[^\]]+\]|\{[^}]+\}|[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*)?(?:React\.)?(use[A-Z][A-Za-z0-9_$]*|use)\s*\(/g;
