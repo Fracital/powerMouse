@@ -1053,6 +1053,8 @@ export class Blocker implements BlockerLike {
 				redirect?: string;
 				url?: string;
 			};
+			if (!record || typeof record !== 'object' || Array.isArray(record))
+				return null;
 			const verdict: Verdict = { block: !!record.block, ...record };
 			if (this.#checkCache.size >= 512) {
 				const oldest = this.#checkCache.keys().next().value;
