@@ -13,6 +13,8 @@ const cssomPath = `${outDir}mdn-core-audit-cssom.mjs`;
 
 const htmlElementsPath = `${outDir}mdn-core-audit-html.mjs`;
 
+const canvasPath = `${outDir}mdn-core-audit-canvas.mjs`;
+
 await Promise.all([
 	esbuild.build({
 		stdin: {
@@ -55,7 +57,18 @@ await Promise.all([
 		outfile: htmlElementsPath,
 		logLevel: 'silent',
 	}),
+	esbuild.build({
+		entryPoints: [`${root}src/vdom/mdnCanvasGraphics.ts`],
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		target: 'es2022',
+		outfile: canvasPath,
+		logLevel: 'silent',
+	}),
 ]);
+
+const { VirtualOffscreenCanvas } = await import(pathToFileURL(canvasPath).href);
 
 const { VirtualDocument: HtmlDocument, createHtmlElementForTag } = await import(
 	pathToFileURL(htmlElementsPath).href
@@ -392,5 +405,15 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(a.relList.item(1.9), 'noreferrer');
 		assert.equal(a.relList.item(NaN), null);
 		assert.equal(a.relList.item(Infinity), null);
+	});
+
+	test('VirtualOffscreenCanvas width/height normalize non-finite values without RangeError', () => {
+		const canvas = new VirtualOffscreenCanvas(10, 10);
+		canvas.width = Infinity;
+		assert.equal(canvas.width, 0);
+		canvas.height = NaN;
+		assert.equal(canvas.height, 0);
+		canvas.width = -5;
+		assert.equal(canvas.width, 0);
 	});
 });

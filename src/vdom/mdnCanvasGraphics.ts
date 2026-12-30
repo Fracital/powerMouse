@@ -5365,7 +5365,8 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	}
 
 	set width(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this._width = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5376,7 +5377,8 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	}
 
 	set height(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this._height = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5455,7 +5457,8 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	}
 
 	set width(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this._width = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
@@ -5466,7 +5469,8 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	}
 
 	set height(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this._height = n;
 		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
 		this._ctx2d?._resetOnResize();
