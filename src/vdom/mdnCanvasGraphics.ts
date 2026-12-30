@@ -4225,6 +4225,9 @@ export class VirtualCanvasRenderingContext2D {
 			if (ruleOrY === 'evenodd') rule = 'evenodd';
 		}
 
+		if (!Number.isFinite(px) || !Number.isFinite(py)) {
+			return false;
+		}
 		return pointInSubpaths(subpaths, px, py, rule);
 	}
 
@@ -4244,6 +4247,9 @@ export class VirtualCanvasRenderingContext2D {
 			subpaths = this._path.getSubpaths();
 			px = xOrPath;
 			py = yOrX;
+		}
+		if (!Number.isFinite(px) || !Number.isFinite(py)) {
+			return false;
 		}
 		const halfW = (this._state.lineWidth * this._averageScale()) / 2;
 		for (const sp of subpaths) {
