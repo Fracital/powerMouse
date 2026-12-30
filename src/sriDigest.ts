@@ -42,21 +42,35 @@ export function refusalBytes(metadata: string): Uint8Array | null {
  * them: the body percent-decoded, and base64-decoded where the type says
  * `;base64`; null for one the browser would not load
  */
+const textEncoder = new TextEncoder();
+
+function hexNibble(code: number): number {
+	if (code >= 48 && code <= 57) return code - 48;
+	const lower = code | 32;
+	if (lower >= 97 && lower <= 102) return lower - 87;
+	return -1;
+}
+
 export function dataURLBytes(url: string): Uint8Array | null {
 	const comma = url.indexOf(',');
 	if (!/^data:/i.test(url) || comma === -1) return null;
 	const header = url.slice(5, comma);
-	const rawBody = url.slice(comma + 1);
-	const hash = rawBody.indexOf('#');
-	const body = hash === -1 ? rawBody : rawBody.slice(0, hash);
-	const encoded = new TextEncoder().encode(body);
+	const hash = url.indexOf('#', comma + 1);
+	const body = hash === -1 ? url.slice(comma + 1) : url.slice(comma + 1, hash);
+	const encoded = textEncoder.encode(body);
 	const bytes: number[] = [];
 	for (let i = 0; i < encoded.length; i++) {
-		const hex = String.fromCharCode(encoded[i + 1] ?? 0, encoded[i + 2] ?? 0);
-		if (encoded[i] === 0x25 && /^[0-9a-f]{2}$/i.test(hex)) {
-			bytes.push(parseInt(hex, 16));
-			i += 2;
-		} else bytes.push(encoded[i]);
+		const b = encoded[i];
+		if (b === 0x25 && i + 2 < encoded.length) {
+			const h1 = hexNibble(encoded[i + 1]);
+			const h2 = hexNibble(encoded[i + 2]);
+			if (h1 !== -1 && h2 !== -1) {
+				bytes.push((h1 << 4) | h2);
+				i += 2;
+				continue;
+			}
+		}
+		bytes.push(b);
 	}
 	if (!/;\s*base64\s*$/i.test(header)) return Uint8Array.from(bytes);
 	// forgiving-base64: ASCII whitespace goes, and padding is optional
