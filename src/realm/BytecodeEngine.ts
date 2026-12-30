@@ -885,6 +885,7 @@ type Stmt =
 
 class Parser {
 	private pos = 0;
+	private parenExprs = new WeakSet<Expr>();
 	constructor(private readonly tokens: Token[]) {}
 
 	private peek(offset = 0): Token {
@@ -1234,16 +1235,23 @@ class Parser {
 		}
 		if (this.peek().kind === 'punc' && this.peek().val === '{') {
 			const block = this.parseBlock();
+			const body = block.type === 'Block' ? block.body : [];
+			if (body.some(stmtContainsThis)) {
+				throw new SyntaxError('arrow with lexical this uses native backend');
+			}
 			return {
 				type: 'Function',
 				name: null,
 				params,
-				body: block.type === 'Block' ? block.body : [],
+				body,
 				line: t.line,
 				col: t.col,
 			};
 		}
 		const expr = this.parseAssign();
+		if (exprContainsThis(expr)) {
+			throw new SyntaxError('arrow with lexical this uses native backend');
+		}
 		return {
 			type: 'Function',
 			name: null,
@@ -1267,8 +1275,23 @@ class Parser {
 
 	private parseNullish(): Expr {
 		let left = this.parseOr();
+		const isUnparenBoolLogical = (e: Expr): boolean =>
+			e.type === 'Logical' &&
+			(e.op === '||' || e.op === '&&') &&
+			!this.parenExprs.has(e);
 		while (this.matchPunc('??')) {
+			// ECMA-262 13.13: mixing ?? with || or && without parentheses is a SyntaxError.
+			if (isUnparenBoolLogical(left)) {
+				throw new SyntaxError(
+					'Cannot mix ?? with || or && without parentheses',
+				);
+			}
 			const right = this.parseOr();
+			if (isUnparenBoolLogical(right)) {
+				throw new SyntaxError(
+					'Cannot mix ?? with || or && without parentheses',
+				);
+			}
 			left = {
 				type: 'Logical',
 				op: '??',
@@ -1679,6 +1702,7 @@ class Parser {
 			this.next();
 			const expr = this.parseExpr();
 			this.expectPunc(')');
+			this.parenExprs.add(expr);
 			return expr;
 		}
 		if (t.kind === 'punc' && t.val === '[') {
@@ -2795,7 +2819,8 @@ class FnCompiler {
 					stmt.init &&
 					'kind' in stmt.init &&
 					(stmt.init.kind === 'let' || stmt.init.kind === 'const') &&
-					(stmtContainsFunction(stmt.body) ||
+					(stmtContainsFunction(stmt.init as Stmt) ||
+						stmtContainsFunction(stmt.body) ||
 						(stmt.test !== null && exprContainsFunction(stmt.test)) ||
 						(stmt.update !== null && exprContainsFunction(stmt.update)))
 				) {
@@ -2899,6 +2924,18 @@ class FnCompiler {
 					const afterCatch = this.emitI32Placeholder();
 					this.patchI32(catchPatch, this.bytes.length);
 					if (stmt.handlerParam) {
+						// Avoid overwriting an outer local/upvalue/global with the same name
+						// as the catch binding (ECMA-262 14.15.3).
+						if (
+							this.resolveLocal(stmt.handlerParam) !== -1 ||
+							this.resolveUpvalue(stmt.handlerParam) !== -1 ||
+							(this.isTopLevel &&
+								this.freeGlobals.indexOf(stmt.handlerParam) !== -1)
+						) {
+							throw new SyntaxError(
+								'shadowed catch binding uses native backend',
+							);
+						}
 						const lIdx = this.declareLocal(stmt.handlerParam);
 						this.emit(OP.STORE_LOCAL);
 						this.emitU16(lIdx);
@@ -3218,6 +3255,16 @@ class FnCompiler {
 				return;
 			}
 			case 'Call': {
+				if (
+					!expr.isNew &&
+					expr.callee.type === 'Ident' &&
+					expr.callee.name === 'eval' &&
+					this.resolveLocal('eval') === -1 &&
+					this.resolveUpvalue('eval') === -1
+				) {
+					// Direct eval reads the caller's lexical scope (ECMA-262 13.3.6.1).
+					throw new SyntaxError('direct eval uses native backend');
+				}
 				if (!expr.isNew && expr.callee.type === 'Member') {
 					if (!expr.callee.computed) {
 						this.compileExpr(expr.callee.obj);
@@ -3270,6 +3317,84 @@ class FnCompiler {
 				);
 				return;
 		}
+	}
+}
+
+function exprContainsThis(e: Expr): boolean {
+	switch (e.type) {
+		case 'Ident':
+			return e.name === 'this';
+		case 'Function':
+			// Nested regular functions bind their own `this`.
+			return false;
+		case 'Unary':
+		case 'Update':
+			return exprContainsThis(e.arg);
+		case 'Binary':
+		case 'Logical':
+		case 'Assign':
+			return exprContainsThis(e.left) || exprContainsThis(e.right);
+		case 'Cond':
+			return (
+				exprContainsThis(e.test) ||
+				exprContainsThis(e.cons) ||
+				exprContainsThis(e.alt)
+			);
+		case 'Member':
+			return exprContainsThis(e.obj) || exprContainsThis(e.prop);
+		case 'Call':
+			return exprContainsThis(e.callee) || e.args.some(exprContainsThis);
+		case 'Array':
+			return e.elements.some(exprContainsThis);
+		case 'Object':
+			return e.props.some((p) => exprContainsThis(p.value));
+		default:
+			return false;
+	}
+}
+
+function stmtContainsThis(s: Stmt): boolean {
+	switch (s.type) {
+		case 'FuncDecl':
+			return false;
+		case 'ExprStmt':
+			return exprContainsThis(s.expr);
+		case 'VarDecl':
+			return s.decls.some((d) => d.init !== null && exprContainsThis(d.init));
+		case 'Block':
+			return s.body.some(stmtContainsThis);
+		case 'If':
+			return (
+				exprContainsThis(s.test) ||
+				stmtContainsThis(s.cons) ||
+				(s.alt !== null && stmtContainsThis(s.alt))
+			);
+		case 'While':
+			return exprContainsThis(s.test) || stmtContainsThis(s.body);
+		case 'For':
+			return (
+				(s.init !== null &&
+					('decls' in s.init ||
+					s.init.type === 'Empty' ||
+					s.init.type === 'Block'
+						? stmtContainsThis(s.init as Stmt)
+						: exprContainsThis(s.init as Expr))) ||
+				(s.test !== null && exprContainsThis(s.test)) ||
+				(s.update !== null && exprContainsThis(s.update)) ||
+				stmtContainsThis(s.body)
+			);
+		case 'Return':
+			return s.arg !== null && exprContainsThis(s.arg);
+		case 'Throw':
+			return exprContainsThis(s.arg);
+		case 'Try':
+			return (
+				s.block.some(stmtContainsThis) ||
+				(s.handlerBody !== null && s.handlerBody.some(stmtContainsThis)) ||
+				(s.finalizer !== null && s.finalizer.some(stmtContainsThis))
+			);
+		default:
+			return false;
 	}
 }
 

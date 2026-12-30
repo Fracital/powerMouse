@@ -565,4 +565,72 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			42,
 		);
 	});
+
+	it('bails on lexical-this arrows, direct eval, shadowed catch, for-let init closures, and unparenthesized ?? mixing', () => {
+		// Arrow referencing lexical `this` bails to native eval.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var o = { v: 7, make: function(){ return () => this.v; } }; return o.make()(); })();',
+				'arrow_this.js',
+			),
+			null,
+		);
+		// Arrow without `this` stays on bytecode VM.
+		const fastArrow = compileToBytecode(
+			'(function(){ var inc = (x) => x + 1; return inc(41); })();',
+			'arrow_fast.js',
+		);
+		assert.ok(fastArrow !== null);
+		assert.equal(new BytecodeEngine(fastArrow, { jit: false }).execute({}), 42);
+
+		// Direct eval bails to native eval; shadowed eval compiles normally.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var x = 1; return eval("x + 1"); })();',
+				'direct_eval.js',
+			),
+			null,
+		);
+		const shadowedEval = compileToBytecode(
+			'(function(eval){ return eval(41); })(function(n){ return n + 1; });',
+			'shadowed_eval.js',
+		);
+		assert.ok(shadowedEval !== null);
+		assert.equal(
+			new BytecodeEngine(shadowedEval, { jit: false }).execute({}),
+			42,
+		);
+
+		// Shadowed catch parameter bails so outer var/let is not overwritten.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var e = "outer"; try { throw "inner"; } catch (e) { var inside = e; } return inside + ":" + e; })();',
+				'catch_shadow.js',
+			),
+			null,
+		);
+
+		// Closure inside for(let ...) init bails.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var f; for (let i = 0, fn = () => i; i < 1; i++) { f = fn; } return f(); })();',
+				'for_let_init_fn.js',
+			),
+			null,
+		);
+
+		// Mixing ?? with || or && without parens must bail for SyntaxError.
+		assert.equal(compileToBytecode('null ?? true || false;', 'mix1.js'), null);
+		assert.equal(compileToBytecode('true && null ?? false;', 'mix2.js'), null);
+		// Parenthesized forms stay valid on the VM.
+		const parenNullish = compileToBytecode(
+			'(null ?? undefined) || "ok";',
+			'mix_paren.js',
+		);
+		assert.ok(parenNullish !== null);
+		assert.equal(
+			new BytecodeEngine(parenNullish, { jit: false }).execute({ undefined }),
+			'ok',
+		);
+	});
 });
