@@ -23,7 +23,7 @@ await Promise.all([
 	esbuild.build({
 		stdin: {
 			contents: [
-				"export { VirtualDocument } from './src/vdom/VirtualDOM.ts';",
+				"export { VirtualDocument, VirtualMutationObserver } from './src/vdom/VirtualDOM.ts';",
 				"export * from './src/vdom/mdnDomCore.ts';",
 			].join('\n'),
 			resolveDir: root,
@@ -48,7 +48,7 @@ await Promise.all([
 	esbuild.build({
 		stdin: {
 			contents: [
-				"export { VirtualDocument } from './src/vdom/VirtualDOM.ts';",
+				"export { VirtualDocument, VirtualMutationObserver } from './src/vdom/VirtualDOM.ts';",
 				"export { createHtmlElementForTag } from './src/vdom/mdnHtmlElements.ts';",
 			].join('\n'),
 			resolveDir: root,
@@ -134,6 +134,7 @@ const {
 	VirtualDOMParser,
 	VirtualDOMRect,
 	VirtualDOMRectReadOnly,
+	VirtualMutationObserver,
 	VirtualNodeFilter,
 	VirtualRange,
 	VirtualTreeWalker,
@@ -977,5 +978,28 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(div.toggleAttribute('data-flag', ''), false);
 		assert.equal(div.toggleAttribute('data-flag', 'yes'), true);
 		assert.equal(div.hasAttribute('data-flag'), true);
+	});
+
+	test('VirtualMutationObserver.observe coerces boolean options and null dict', () => {
+		const doc = new VirtualDocument();
+		const div = doc.createElement('div');
+		const obs = new VirtualMutationObserver(() => {});
+		assert.throws(
+			() => obs.observe(div, null),
+			/requires at least one of childList, attributes, or characterData/,
+		);
+		assert.throws(
+			() => obs.observe(div, { attributes: 0, attributeOldValue: 1 }),
+			/attributes cannot be false/,
+		);
+		assert.throws(
+			() => obs.observe(div, { attributes: 0, attributeFilter: ['id'] }),
+			/attributes cannot be false/,
+		);
+		assert.throws(
+			() => obs.observe(div, { characterData: 0, characterDataOldValue: 1 }),
+			/characterData cannot be false/,
+		);
+		obs.disconnect();
 	});
 });

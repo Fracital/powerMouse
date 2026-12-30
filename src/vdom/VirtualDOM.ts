@@ -1293,38 +1293,39 @@ export class VirtualMutationObserver {
 		target: VirtualNode,
 		options: VirtualMutationObserverInit = {},
 	): void {
+		const opts = options ?? {};
+		const attributeOldValue = Boolean(opts.attributeOldValue);
+		const characterDataOldValue = Boolean(opts.characterDataOldValue);
+		const attributes =
+			opts.attributes !== undefined
+				? Boolean(opts.attributes)
+				: Boolean(attributeOldValue || opts.attributeFilter !== undefined);
+		const characterData =
+			opts.characterData !== undefined
+				? Boolean(opts.characterData)
+				: characterDataOldValue;
 		if (
-			options.attributes === false &&
-			(options.attributeOldValue === true ||
-				options.attributeFilter !== undefined)
+			!attributes &&
+			(attributeOldValue || opts.attributeFilter !== undefined)
 		) {
 			throw new TypeError(
 				'MutationObserver.observe: attributes cannot be false when attributeOldValue or attributeFilter is specified',
 			);
 		}
-		if (
-			options.characterData === false &&
-			options.characterDataOldValue === true
-		) {
+		if (!characterData && characterDataOldValue) {
 			throw new TypeError(
 				'MutationObserver.observe: characterData cannot be false when characterDataOldValue is true',
 			);
 		}
 		const normalized: VirtualMutationObserverInit = {
-			childList: Boolean(options.childList),
-			attributes:
-				options.attributes !== undefined
-					? Boolean(options.attributes)
-					: Boolean(options.attributeOldValue || options.attributeFilter),
-			characterData:
-				options.characterData !== undefined
-					? Boolean(options.characterData)
-					: Boolean(options.characterDataOldValue),
-			subtree: Boolean(options.subtree),
-			attributeOldValue: Boolean(options.attributeOldValue),
-			characterDataOldValue: Boolean(options.characterDataOldValue),
-			attributeFilter: options.attributeFilter
-				? options.attributeFilter.map((a) => a.toLowerCase())
+			childList: Boolean(opts.childList),
+			attributes,
+			characterData,
+			subtree: Boolean(opts.subtree),
+			attributeOldValue,
+			characterDataOldValue,
+			attributeFilter: opts.attributeFilter
+				? opts.attributeFilter.map((a) => a.toLowerCase())
 				: undefined,
 		};
 
