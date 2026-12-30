@@ -634,6 +634,8 @@ fn ws_send_client_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> i
 	stream.flush()
 }
 
+const MAX_WS_HANDSHAKE_BYTES: usize = 64 * 1024;
+
 fn find_header_end(buf: &[u8]) -> Option<usize> {
 	buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -759,6 +761,9 @@ fn run_trace(opts: &TraceOpts) -> ExitCode {
 				}
 				rx.drain(..idx + 4);
 				upgraded = true;
+			} else if rx.len() > MAX_WS_HANDSHAKE_BYTES {
+				error = Some("websocket handshake header exceeds 64 KiB limit".to_string());
+				break;
 			} else {
 				continue;
 			}
