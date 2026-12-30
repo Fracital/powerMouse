@@ -660,12 +660,12 @@ export default class ContextModule extends Module<DocumentClient> {
 			? {
 					data: args[0],
 					transfer: Array.isArray(args[1]?.transfer) ? args[1]!.transfer : [],
-					targetOrigin: args[1] ? String(args[1]) : '*',
+					targetOrigin: args[1]?.targetOrigin ?? '/',
 				}
 			: {
 					data: args[0],
 					transfer: Array.isArray(args[2]) ? args[2] : [],
-					targetOrigin: args[1] ? String(args[1]) : '*',
+					targetOrigin: args[1] === undefined ? '/' : String(args[1]),
 				};
 
 		// encoded frames (the WebRTC library's, once this document has
