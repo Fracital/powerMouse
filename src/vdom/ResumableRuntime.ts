@@ -464,7 +464,16 @@ export function safeJsonClone(
 			}
 			const cloned = safeJsonClone(propVal, maxDepth - 1, seen);
 			if (cloned !== undefined) {
-				out[k] = cloned;
+				if (k === '__proto__') {
+					Object.defineProperty(out, k, {
+						value: cloned,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					});
+				} else {
+					out[k] = cloned;
+				}
 			}
 		}
 		return out;
@@ -477,7 +486,7 @@ function readStorageEntries(
 	globalObj: Record<string, unknown>,
 	key: 'localStorage' | 'sessionStorage',
 ): Record<string, string> {
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	try {
 		const storage = globalObj[key] as
 			| {
@@ -952,7 +961,7 @@ export async function renderPageServerSide(
 		}
 
 		// 5. Also capture plain JSON-safe globals diff (for SW mode / non-heap consumers).
-		const globals: Record<string, unknown> = {};
+		const globals: Record<string, unknown> = Object.create(null);
 		for (const key of Object.keys(globalObj)) {
 			if (baselineGlobalKeys.has(key) || isInternalSsrGlobalKey(key)) {
 				continue;

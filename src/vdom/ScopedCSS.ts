@@ -8408,7 +8408,7 @@ export class ScopedStyleEngine {
 						}
 					}
 				}
-				const obj: Record<string, string> = {};
+				const obj: Record<string, string> = Object.create(null);
 				for (const [k, v] of merged) {
 					const resolved = hasVarFunction(v)
 						? resolveVarFunctions(v, merged)
