@@ -1201,4 +1201,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_array_string_math_object_keys_wasm() {
+		let mut state: u32 = 0x517c_c1b7;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function ar{i}() {{ let xs = [{a}, {b}, {a} + {b}]; return xs.map(x => x * 2).filter(x => x > {b}).reduce((s, x) => s + x, 0); }} ar{i}();"),
+				format!("function st{i}() {{ let s = 'ab_{a}_{b}_cd'.toUpperCase().slice(0, 6); return s.indexOf('_') + s.length; }} st{i}();"),
+				format!("function mt{i}() {{ return Math.max({a}, {b}) + Math.min({a}, {b}) + Math.floor({a} / 2) + Math.abs(-{b}); }} mt{i}();"),
+				format!("function ok{i}() {{ let o = {{ a: {a}, b: {b}, c: {a} + {b} }}; return Object.keys(o).length + Object.values(o).length; }} ok{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("ar_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
