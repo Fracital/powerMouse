@@ -1273,26 +1273,31 @@ export function alarmsApi(ctx: Context) {
 	};
 	const schedule = (name: string, when: number, periodInMinutes?: number) => {
 		clear(name);
+		const safeWhen = Number.isFinite(when) ? when : Date.now();
+		const safePeriod =
+			periodInMinutes !== undefined &&
+			Number.isFinite(periodInMinutes) &&
+			periodInMinutes > 0
+				? periodInMinutes
+				: undefined;
 		const fire = () => {
 			const alarm = alarms.get(name);
 			if (!alarm) return;
 			ctx.event('alarms.onAlarm').dispatch([info(alarm)]);
 			if (alarms.get(name) !== alarm) return;
 			if (alarm.periodInMinutes) {
-				alarm.scheduledTime = Date.now() + alarm.periodInMinutes * 60_000;
-				alarm.timer = natives.setTimeout(
-					fire,
-					alarm.periodInMinutes * 60_000,
-				) as unknown as number;
+				const delay = alarm.periodInMinutes * 60_000;
+				alarm.scheduledTime = Date.now() + delay;
+				alarm.timer = natives.setTimeout(fire, delay) as unknown as number;
 			} else alarms.delete(name);
 		};
 		alarms.set(name, {
 			name,
-			scheduledTime: when,
-			periodInMinutes,
+			scheduledTime: safeWhen,
+			periodInMinutes: safePeriod,
 			timer: natives.setTimeout(
 				fire,
-				Math.max(0, when - Date.now()),
+				Math.max(0, safeWhen - Date.now()),
 			) as unknown as number,
 		});
 	};
@@ -1303,11 +1308,12 @@ export function alarmsApi(ctx: Context) {
 					typeof a === 'string'
 						? [a, (b ?? {}) as Record<string, number>]
 						: ['', (a ?? {}) as Record<string, number>];
+				const optWhen = options.when;
+				const optDelay = options.delayInMinutes;
+				const optPeriod = options.periodInMinutes;
 				const when =
-					options.when ??
-					Date.now() +
-						(options.delayInMinutes ?? options.periodInMinutes ?? 0) * 60_000;
-				schedule(name, when, options.periodInMinutes);
+					optWhen ?? Date.now() + (optDelay ?? optPeriod ?? 0) * 60_000;
+				schedule(name, when, optPeriod);
 			},
 			{ voidResult: true },
 		),

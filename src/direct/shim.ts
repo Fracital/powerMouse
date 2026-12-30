@@ -928,15 +928,15 @@ export function installDirectShim(
 
 		private method = 'GET';
 		private reqUrl = '';
-		private reqHeaders: Record<string, string> = {};
-		private respHeaders: Record<string, string> = {};
+		private reqHeaders: Record<string, string> = Object.create(null);
+		private respHeaders: Record<string, string> = Object.create(null);
 		private aborted = false;
 		private timer: ReturnType<typeof setTimeout> | null = null;
 
 		open(method: string, url: string | URL): void {
 			this.method = method.toUpperCase();
 			this.reqUrl = resolveUrl(String(url));
-			this.reqHeaders = {};
+			this.reqHeaders = Object.create(null);
 			this.aborted = false;
 			this.responseXML = null;
 			this.setState(1);
@@ -1030,7 +1030,7 @@ export function installDirectShim(
 						signal: state.signal,
 					}).then(async (r) => {
 						const buf = new Uint8Array(await r.arrayBuffer());
-						const hdrs: Record<string, string> = {};
+						const hdrs: Record<string, string> = Object.create(null);
 						r.headers.forEach((v, k) => {
 							hdrs[k.toLowerCase()] = v;
 						});
