@@ -148,7 +148,17 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 	let section = '';
 	const iface: Record<string, string> = {};
 	const peer: Record<string, string> = {};
-	for (const rawLine of ini.split(/\r?\n/)) {
+	const iniLen = ini.length;
+	let lineStart = 0;
+	while (lineStart <= iniLen) {
+		const nl = ini.indexOf('\n', lineStart);
+		const rawEnd = nl === -1 ? iniLen : nl;
+		const lineEnd =
+			rawEnd > lineStart && ini.charCodeAt(rawEnd - 1) === 13
+				? rawEnd - 1
+				: rawEnd;
+		const rawLine = ini.slice(lineStart, lineEnd);
+		lineStart = nl === -1 ? iniLen + 1 : nl + 1;
 		const hashAt = rawLine.indexOf('#');
 		const semiAt = rawLine.indexOf(';');
 		let cut = rawLine.length;

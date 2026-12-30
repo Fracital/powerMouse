@@ -87,16 +87,23 @@ export declare type AdditionalFilter = (
 
 const CHARSET_PARAM_RE = /;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i;
 const MIME_ESSENCE_RE = /^[^\s/]+\/[^\s/]+$/;
-const HIGH_BYTE_RE = /[\x80-\xff]/g;
-const EXTENDED_VALUE_RE = /['()*]/g;
 const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"?$/;
 const UNESCAPE_RE = /\\(.)/g;
+const HEX_UPPER = '0123456789ABCDEF';
 
-const escapeHighByte = (byte: string) =>
-	`%${byte.charCodeAt(0).toString(16).toUpperCase()}`;
-
-const escapeExtended = (c: string) =>
-	`%${c.charCodeAt(0).toString(16).toUpperCase()}`;
+function escapeHighBytes(value: string): string {
+	let last = 0;
+	let out = '';
+	const len = value.length;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c >= 0x80 && c <= 0xff) {
+			out += `${value.slice(last, i)}%${HEX_UPPER[c >>> 4]}${HEX_UPPER[c & 15]}`;
+			last = i + 1;
+		}
+	}
+	return last === 0 ? value : out + value.slice(last);
+}
 
 const unescapeQuoted = (_all: string, quoted: string) =>
 	quoted.includes('\\') ? quoted.replace(UNESCAPE_RE, '$1') : quoted;
@@ -176,10 +183,7 @@ function singleContentType(value: string): string {
  */
 export function locationURL(value: string, base: URL): URL | null {
 	try {
-		return new URL(
-			pastASCII(value) ? value.replace(HIGH_BYTE_RE, escapeHighByte) : value,
-			base,
-		);
+		return new URL(pastASCII(value) ? escapeHighBytes(value) : value, base);
 	} catch (error) {
 		return null;
 	}
@@ -267,8 +271,22 @@ function parameters(value: string): string[] {
 }
 
 /** RFC 8187's value characters, every other byte of the UTF-8 escaped */
-const extendedValue = (text: string) =>
-	encodeURIComponent(text).replace(EXTENDED_VALUE_RE, escapeExtended);
+function extendedValue(text: string): string {
+	const enc = encodeURIComponent(text);
+	let last = 0;
+	let out = '';
+	const len = enc.length;
+	for (let i = 0; i < len; i++) {
+		const c = enc.charCodeAt(i);
+		if (c >= 39 && c <= 42) {
+			out +=
+				enc.slice(last, i) +
+				(c === 39 ? '%27' : c === 40 ? '%28' : c === 41 ? '%29' : '%2A');
+			last = i + 1;
+		}
+	}
+	return last === 0 ? enc : out + enc.slice(last);
+}
 
 /**
  * The name Chrome gives a download from its URL when the response names
