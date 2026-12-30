@@ -905,16 +905,32 @@ export function registerDomCssDomains(
 			},
 			getMatchedStylesForNode: (params) => {
 				const node = getNodeById(params.nodeId);
+				const parseSelectorList = (text: string): Array<{ text: string }> => {
+					let comma = text.indexOf(',');
+					if (comma === -1) {
+						const t = text.trim();
+						return t.length > 0 ? [{ text: t }] : [];
+					}
+					const out: Array<{ text: string }> = [];
+					let start = 0;
+					for (;;) {
+						const part = (
+							comma === -1 ? text.slice(start) : text.slice(start, comma)
+						).trim();
+						if (part.length > 0) out.push({ text: part });
+						if (comma === -1) break;
+						start = comma + 1;
+						comma = text.indexOf(',', start);
+					}
+					return out;
+				};
 				const inlineStyle = toCDPStyle(getInlineStyleMap(node));
 				const matchedRules = getMatchedRulesForNode(node);
 				const matchedCSSRules = matchedRules.map((rule) => ({
 					rule: {
 						styleSheetId: rule.styleSheetId,
 						selectorList: {
-							selectors: rule.selectorText
-								.split(',')
-								.map((s) => ({ text: s.trim() }))
-								.filter((s) => s.text.length > 0),
+							selectors: parseSelectorList(rule.selectorText),
 							text: rule.selectorText,
 						},
 						origin: rule.origin ?? 'regular',
@@ -934,10 +950,7 @@ export function registerDomCssDomains(
 						rule: {
 							styleSheetId: rule.styleSheetId,
 							selectorList: {
-								selectors: rule.selectorText
-									.split(',')
-									.map((s) => ({ text: s.trim() }))
-									.filter((s) => s.text.length > 0),
+								selectors: parseSelectorList(rule.selectorText),
 								text: rule.selectorText,
 							},
 							origin: rule.origin ?? 'regular',

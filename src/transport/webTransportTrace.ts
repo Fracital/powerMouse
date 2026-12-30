@@ -40,11 +40,20 @@ let windowCount = 0;
 let windowDropped = 0;
 let made = 0;
 
+const NON_PRINTABLE_ASCII_RE = /[^\x20-\x7e]+/g;
+
 /** printable ASCII only, cut to `max` */
 export function clean(text: unknown, max = MAX_STEP): string {
-	const flat = String(text)
-		.replace(/[^\x20-\x7e]+/g, ' ')
-		.trim();
+	const raw = String(text);
+	let ascii = true;
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw.charCodeAt(i);
+		if (c < 0x20 || c > 0x7e) {
+			ascii = false;
+			break;
+		}
+	}
+	const flat = (ascii ? raw : raw.replace(NON_PRINTABLE_ASCII_RE, ' ')).trim();
 	return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
@@ -196,7 +205,12 @@ const TLS_ALERTS: Record<number, string> = {
 
 /** the stage a stomp-h3 handshake rejection names, and what it says of it */
 export function handshakeStage(error: string): { stage: Stage; why: string } {
-	const text = error.replace(/^handshake:\s*/, '');
+	let text = error;
+	if (error.startsWith('handshake:')) {
+		let i = 10;
+		while (i < error.length && error.charCodeAt(i) <= 32) i++;
+		text = error.slice(i);
+	}
 	if (/datagram channel closed/.test(text))
 		return {
 			stage: 'udp',
