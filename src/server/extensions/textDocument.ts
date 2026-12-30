@@ -155,7 +155,11 @@ export function textDocumentBody(
 							? encoder.encode(escapeText(rest) + TAILS[kind])
 							: TAIL_BYTES[kind].slice(),
 					);
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// stream controller already closed or cancelled
+					}
 					return;
 				}
 				const text = decoder.decode(read.value, STREAM_OPT);

@@ -2316,7 +2316,11 @@ export class ExtensionRegistry {
 			} catch (error) {
 				// no BroadcastChannel here
 			} finally {
-				bus?.close();
+				try {
+					bus?.close();
+				} catch {
+					// channel already closed
+				}
 			}
 		}
 	}
