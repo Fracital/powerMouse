@@ -319,16 +319,16 @@ export class VirtualCSSStyleDeclaration {
 	setProperty(property: string, value: string | null, priority = ''): void {
 		const key = camelToKebabCSS(String(property));
 		if (!key) return;
-		const val =
+		const trimmed =
 			value === null || value === undefined ? '' : String(value).trim();
-		if (val === '') {
+		if (trimmed === '') {
 			this.removeProperty(key);
 			return;
 		}
 		const normPriority =
 			String(priority).trim().toLowerCase() === 'important' ? 'important' : '';
 		this._props.set(key, {
-			value: val,
+			value: trimmed,
 			priority: normPriority,
 		});
 		if (this._onChange) this._onChange();
