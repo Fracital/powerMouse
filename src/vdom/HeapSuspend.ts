@@ -845,7 +845,7 @@ export function suspendHeap(
 	}
 
 	// 4. Collect transitive `fnSources` referenced by any serialized closure (including nested closures created later).
-	const fnSources: Record<string, string> = {};
+	const fnSources: Record<string, string> = Object.create(null);
 	const fnQueue = Array.from(referencedFnIds);
 	const visitedFnIds = new Set<string>();
 	const fnIdRefRe = /__vdom_make_closure__\("([^"]+)"/g;
@@ -853,7 +853,9 @@ export function suspendHeap(
 		const fnId = fnQueue.pop()!;
 		if (visitedFnIds.has(fnId)) continue;
 		visitedFnIds.add(fnId);
-		const src = fnSourcesTable[fnId];
+		const src = Object.prototype.hasOwnProperty.call(fnSourcesTable, fnId)
+			? fnSourcesTable[fnId]
+			: undefined;
 		if (typeof src === 'string') {
 			fnSources[fnId] = src;
 			fnIdRefRe.lastIndex = 0;
