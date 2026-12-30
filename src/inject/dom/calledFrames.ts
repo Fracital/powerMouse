@@ -249,8 +249,14 @@ export function calledFrames(
 		clearTimeout,
 	} = global;
 	const portPost = global.MessagePort.prototype.postMessage;
-	const send = (port: MessagePort, message: object) =>
-		Reflect.apply(portPost, port, [message]);
+	const send = (port: MessagePort, message: object) => {
+		try {
+			Reflect.apply(portPost, port, [message]);
+			return true;
+		} catch (error) {
+			return false;
+		}
+	};
 	const windowPost = client.nativePostMessage ?? global.postMessage;
 	const stop = global.Event.prototype.stopImmediatePropagation;
 	const targetOf = Reflect.getOwnPropertyDescriptor(
@@ -722,6 +728,7 @@ export function calledFrames(
 		const { how } = want;
 		// the call page says it has the port, then the call goes, then its
 		// answer comes; anything else it says is dropped
+		let cancel: (() => void) | undefined;
 		const answered = new Promise<ReturnType<typeof answerOf>>((resolve) => {
 			let ready = false;
 			let timer = setTimeout(() => end(null), READY_WAIT_MS);
@@ -740,13 +747,14 @@ export function calledFrames(
 					return;
 				}
 				asked = Date.now();
-				send(port, { ping: ++pings });
+				if (!send(port, { ping: ++pings })) end(null);
 			}, CALL_PING_MS);
 			const end = (answer: ReturnType<typeof answerOf>) => {
 				clearInterval(beat);
 				clearTimeout(timer);
 				resolve(answer);
 			};
+			cancel = () => end(null);
 			port.onmessage = ({ data }) => {
 				if (data?.gone === true) return end(null);
 				if (Number.isInteger(data?.pong)) {
@@ -758,17 +766,20 @@ export function calledFrames(
 					ready = true;
 					clearTimeout(timer);
 					timer = setTimeout(() => end(null), CALL_WAIT_MS);
-					send(port, {
-						call: {
-							routed: want.routed,
-							type: how.type,
-							method: how.method ?? 'GET',
-							body: how.body ?? null,
-							referrer: how.referrer,
-							...(how.contentType && { contentType: how.contentType }),
-							...(how.policy && { policy: how.policy }),
-						},
-					});
+					if (
+						!send(port, {
+							call: {
+								routed: want.routed,
+								type: how.type,
+								method: how.method ?? 'GET',
+								body: how.body ?? null,
+								referrer: how.referrer,
+								...(how.contentType && { contentType: how.contentType }),
+								...(how.policy && { policy: how.policy }),
+							},
+						})
+					)
+						end(null);
 					return;
 				}
 				const answer = answerOf(data);
@@ -776,13 +787,21 @@ export function calledFrames(
 				end(answer);
 			};
 		});
-		Reflect.apply(windowPost, win, [
-			{ [CALL_MESSAGE]: token },
-			// (a file: page's frames are of an origin that reads "null",
-			// which no target names: offline.html's)
-			client.fileRoutes ? '*' : new URL(kid.page).origin,
-			[port2],
-		]);
+		try {
+			Reflect.apply(windowPost, win, [
+				{ [CALL_MESSAGE]: token },
+				// (a file: page's frames are of an origin that reads "null",
+				// which no target names: offline.html's)
+				client.fileRoutes ? '*' : new URL(kid.page).origin,
+				[port2],
+			]);
+		} catch (error) {
+			cancel?.();
+			port.onmessage = null;
+			if (kid.calling === port) release(kid);
+			port.close();
+			return;
+		}
 		const answer = await answered;
 		port.onmessage = null;
 		if (kid.calling !== port || !answer || 'failed' in answer) {

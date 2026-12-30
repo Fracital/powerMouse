@@ -53,7 +53,14 @@ export function calledHooks(client: DocumentClient) {
 	const page = global.location.href;
 	const { setTimeout, Promise } = global;
 	const post = global.MessagePort.prototype.postMessage;
-	const tell = (message: object) => Reflect.apply(post, port, [message]);
+	const tell = (message: object) => {
+		try {
+			Reflect.apply(post, port, [message]);
+			return true;
+		} catch (error) {
+			return false;
+		}
+	};
 	// a token for a frame of this document's call, which the host has its
 	// worker hold (null: refused, or no answer within the call's wait)
 	const asked = new Map<number, (token: string | null) => void>();
@@ -70,7 +77,11 @@ export function calledHooks(client: DocumentClient) {
 				asked.delete(id);
 				resolve(token);
 			});
-			tell({ op: 'token', id, routed });
+			if (!tell({ op: 'token', id, routed })) {
+				clearTimeout(timer);
+				asked.delete(id);
+				resolve(null);
+			}
 		});
 	// this document's own frames are called too
 	// (the page its frames' call pages are numbered from: offline.html's

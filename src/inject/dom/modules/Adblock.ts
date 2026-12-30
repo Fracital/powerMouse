@@ -385,7 +385,13 @@ function start(
 				? (name, value) => client.deobfuscateAttr!(name, value)
 				: undefined,
 			(fn) => client.ownCallback(fn),
-			(slot) => port?.postMessage(slot),
+			(slot) => {
+				try {
+					port?.postMessage(slot);
+				} catch (error) {
+					// port closed or detached
+				}
+			},
 			lazyMount,
 		);
 		replacer.scan();
