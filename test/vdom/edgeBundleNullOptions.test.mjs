@@ -856,6 +856,6 @@ test('dnsHttps rejects zero-length ALPN id and port 0 in HTTPS records', async (
 	assert.match(src, /if \(n === 0\) break;/);
 	assert.match(
 		src,
-		/const port = view\.getUint16\(value\);\s*if \(port >= 1 && port <= 65535\) record\.port = port;/,
+		/const port = \(bytes\[value\] << 8\) \| bytes\[value \+ 1\];\s*if \(port >= 1 && port <= 65535\) record\.port = port;/,
 	);
 });
