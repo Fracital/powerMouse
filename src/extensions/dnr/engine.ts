@@ -745,7 +745,8 @@ export class DnrEngine {
 		if (request.initiator !== undefined && !valid(request.initiator))
 			throw new Error(LIMIT_MESSAGES.invalidTestInitiator);
 		const tabId = request.tabId ?? TAB_ID_NONE;
-		if (tabId < TAB_ID_NONE) throw new Error(LIMIT_MESSAGES.invalidTestTabId);
+		if (!Number.isInteger(tabId) || tabId < TAB_ID_NONE)
+			throw new Error(LIMIT_MESSAGES.invalidTestTabId);
 		if (request.topUrl !== undefined && !valid(request.topUrl))
 			throw new Error(LIMIT_MESSAGES.invalidTestTopUrl);
 		// ParseHeaders: names are tokens; so must the values be (Chrome checks
