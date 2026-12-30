@@ -28,8 +28,16 @@ const ownPath = (given: string) =>
 			: given,
 	);
 
-const EXTENSION_ID = /^[a-p]{32}$/;
 const BASE64_SUFFIX_RE = /;base64$/i;
+
+function isExtensionId(s: string): boolean {
+	if (s.length !== 32) return false;
+	for (let i = 0; i < 32; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+}
 
 /** Chrome's defaults of the ChromeSettings an extension may read (privacy.*, proxy.settings) */
 const SETTING_DEFAULTS: Record<string, unknown> = {
@@ -108,13 +116,13 @@ function stubNamespace(ctx: Context, name: string): unknown {
 
 const platformInfo = () => {
 	const agent = natives.userAgent;
-	const os = /Windows/.test(agent)
+	const os = agent.includes('Windows')
 		? 'win'
-		: /Mac OS X/.test(agent)
+		: agent.includes('Mac OS X')
 			? 'mac'
-			: /CrOS/.test(agent)
+			: agent.includes('CrOS')
 				? 'cros'
-				: /Android/.test(agent)
+				: agent.includes('Android')
 					? 'android'
 					: 'linux';
 	const arch = /arm|aarch64/i.test(agent) ? 'arm64' : 'x86-64';
@@ -130,7 +138,7 @@ function messageArgs(args: unknown[]): {
 	if (
 		args.length === 2 &&
 		typeof args[0] === 'string' &&
-		EXTENSION_ID.test(args[0])
+		isExtensionId(args[0])
 	)
 		return { target: args[0], message: args[1] };
 	return { target: null, message: args[0] };
