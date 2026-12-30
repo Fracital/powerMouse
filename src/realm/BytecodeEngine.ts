@@ -2250,9 +2250,9 @@ function emitJitStmt(
 			for (const p of stmt.params) inner.add(p);
 			collectDeclaredLocals(stmt.body, inner);
 			if (isTopLevel) {
-				return `__vdom_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} };`;
+				return `__vdom_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} };`;
 			}
-			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} }`;
+			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} }`;
 		}
 	}
 }
@@ -2298,6 +2298,45 @@ interface LoopContext {
 	readonly finallyDepth: number;
 }
 
+const BINARY_OP_MAP: Record<string, number> = {
+	'+': OP.ADD,
+	'-': OP.SUB,
+	'*': OP.MUL,
+	'/': OP.DIV,
+	'%': OP.MOD,
+	'**': OP.POW,
+	'&': OP.BIT_AND,
+	'|': OP.BIT_OR,
+	'^': OP.BIT_XOR,
+	'<<': OP.SHL,
+	'>>': OP.SHR,
+	'>>>': OP.USHR,
+	'==': OP.EQ,
+	'!=': OP.NEQ,
+	'===': OP.STRICT_EQ,
+	'!==': OP.STRICT_NEQ,
+	'<': OP.LT,
+	'<=': OP.LTE,
+	'>': OP.GT,
+	'>=': OP.GTE,
+	in: OP.IN,
+	instanceof: OP.INSTANCEOF,
+};
+
+function joinJitStmts(
+	stmts: Stmt[],
+	locals: Set<string>,
+	isTopLevel = false,
+): string {
+	const len = stmts.length;
+	if (len === 0) return '';
+	let out = emitJitStmt(stmts[0], locals, isTopLevel);
+	for (let i = 1; i < len; i++) {
+		out += ' ' + emitJitStmt(stmts[i], locals, isTopLevel);
+	}
+	return out;
+}
+
 class FnCompiler {
 	readonly locals: string[] = [];
 	readonly upvalues: UpvalueDescriptor[] = [];
@@ -2325,12 +2364,12 @@ class FnCompiler {
 	}
 
 	private addConst(val: ConstantValue): number {
-		for (let i = 0; i < this.constants.length; i++) {
-			const cur = this.constants[i];
-			if (Object.is(cur, val)) return i;
+		const consts = this.constants;
+		for (let i = 0; i < consts.length; i++) {
+			if (Object.is(consts[i], val)) return i;
 		}
-		this.constants.push(val);
-		return this.constants.length - 1;
+		consts.push(val);
+		return consts.length - 1;
 	}
 
 	private addGlobal(name: string): number {
@@ -2716,7 +2755,7 @@ class FnCompiler {
 		child.compileBody(body);
 		const localSet = new Set<string>(params);
 		collectDeclaredLocals(body, localSet);
-		const jitSource = `return function ${name ?? ''}(${params.join(', ')}) { ${body.map((s) => emitJitStmt(s, localSet)).join(' ')} };`;
+		const jitSource = `return function ${name ?? ''}(${params.join(', ')}) { ${joinJitStmts(body, localSet)} };`;
 		this.moduleFns[fnIdx] = {
 			name: child.name,
 			params: child.params,
@@ -2795,31 +2834,7 @@ class FnCompiler {
 			case 'Binary': {
 				this.compileExpr(expr.left);
 				this.compileExpr(expr.right);
-				const opMap: Record<string, number> = {
-					'+': OP.ADD,
-					'-': OP.SUB,
-					'*': OP.MUL,
-					'/': OP.DIV,
-					'%': OP.MOD,
-					'**': OP.POW,
-					'&': OP.BIT_AND,
-					'|': OP.BIT_OR,
-					'^': OP.BIT_XOR,
-					'<<': OP.SHL,
-					'>>': OP.SHR,
-					'>>>': OP.USHR,
-					'==': OP.EQ,
-					'!=': OP.NEQ,
-					'===': OP.STRICT_EQ,
-					'!==': OP.STRICT_NEQ,
-					'<': OP.LT,
-					'<=': OP.LTE,
-					'>': OP.GT,
-					'>=': OP.GTE,
-					in: OP.IN,
-					instanceof: OP.INSTANCEOF,
-				};
-				this.emit(opMap[expr.op], expr.line, expr.col);
+				this.emit(BINARY_OP_MAP[expr.op], expr.line, expr.col);
 				return;
 			}
 			case 'Logical': {
