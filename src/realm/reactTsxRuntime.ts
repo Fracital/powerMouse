@@ -149,7 +149,9 @@ function decodeJsxEntities(raw: string): string {
 					? String.fromCodePoint(code)
 					: match;
 			}
-			return JSX_NAMED_ENTITIES[entity] ?? match;
+			return Object.prototype.hasOwnProperty.call(JSX_NAMED_ENTITIES, entity)
+				? JSX_NAMED_ENTITIES[entity]
+				: match;
 		},
 	);
 }
