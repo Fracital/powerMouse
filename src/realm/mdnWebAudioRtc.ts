@@ -146,29 +146,61 @@ export class VirtualAudioRtcEventTarget {
 }
 
 let virtualIdCounter = 0;
+const UUID_HEX = '0123456789abcdef';
+
+function hex4(v: number): string {
+	return (
+		UUID_HEX[(v >>> 12) & 0xf] +
+		UUID_HEX[(v >>> 8) & 0xf] +
+		UUID_HEX[(v >>> 4) & 0xf] +
+		UUID_HEX[v & 0xf]
+	);
+}
+
+function hex6(v: number): string {
+	return (
+		UUID_HEX[(v >>> 20) & 0xf] +
+		UUID_HEX[(v >>> 16) & 0xf] +
+		UUID_HEX[(v >>> 12) & 0xf] +
+		UUID_HEX[(v >>> 8) & 0xf] +
+		UUID_HEX[(v >>> 4) & 0xf] +
+		UUID_HEX[v & 0xf]
+	);
+}
+
+function hex8(v: number): string {
+	return (
+		UUID_HEX[(v >>> 28) & 0xf] +
+		UUID_HEX[(v >>> 24) & 0xf] +
+		UUID_HEX[(v >>> 20) & 0xf] +
+		UUID_HEX[(v >>> 16) & 0xf] +
+		UUID_HEX[(v >>> 12) & 0xf] +
+		UUID_HEX[(v >>> 8) & 0xf] +
+		UUID_HEX[(v >>> 4) & 0xf] +
+		UUID_HEX[v & 0xf]
+	);
+}
 
 function generateVirtualUuid(): string {
 	virtualIdCounter += 1;
 	const n = virtualIdCounter;
-	const r1 = Math.floor(Math.random() * 0xffffffff)
-		.toString(16)
-		.padStart(8, '0');
-	const r2 = Math.floor(Math.random() * 0xffff)
-		.toString(16)
-		.padStart(4, '0');
-	const r3 = (0x4000 | (Math.floor(Math.random() * 0x0fff) & 0x0fff))
-		.toString(16)
-		.padStart(4, '0');
-	const r4 = (0x8000 | (Math.floor(Math.random() * 0x3fff) & 0x3fff))
-		.toString(16)
-		.padStart(4, '0');
-	const r5 = (
-		n.toString(16).padStart(6, '0') +
-		Math.floor(Math.random() * 0xffffff)
-			.toString(16)
-			.padStart(6, '0')
-	).slice(-12);
-	return `${r1}-${r2}-${r3}-${r4}-${r5}`;
+	const r1 = Math.floor(Math.random() * 0xffffffff) >>> 0;
+	const r2 = Math.floor(Math.random() * 0xffff) >>> 0;
+	const r3 = 0x4000 | (Math.floor(Math.random() * 0x0fff) & 0x0fff);
+	const r4 = 0x8000 | (Math.floor(Math.random() * 0x3fff) & 0x3fff);
+	const r5b = Math.floor(Math.random() * 0xffffff) >>> 0;
+	return (
+		hex8(r1) +
+		'-' +
+		hex4(r2) +
+		'-' +
+		hex4(r3) +
+		'-' +
+		hex4(r4) +
+		'-' +
+		hex6(n) +
+		hex6(r5b)
+	);
 }
 
 function cloneBytes(data: ArrayBuffer | ArrayBufferView): Uint8Array {
