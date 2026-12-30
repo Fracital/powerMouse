@@ -117,12 +117,8 @@ export class VirtualDOMPointReadOnly {
 	}
 
 	static fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPointReadOnly {
-		return new VirtualDOMPointReadOnly(
-			other.x ?? 0,
-			other.y ?? 0,
-			other.z ?? 0,
-			other.w ?? 1,
-		);
+		const o = other ?? {};
+		return new VirtualDOMPointReadOnly(o.x ?? 0, o.y ?? 0, o.z ?? 0, o.w ?? 1);
 	}
 
 	matrixTransform(
@@ -183,12 +179,8 @@ export class VirtualDOMPoint extends VirtualDOMPointReadOnly {
 	}
 
 	static override fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPoint {
-		return new VirtualDOMPoint(
-			other.x ?? 0,
-			other.y ?? 0,
-			other.z ?? 0,
-			other.w ?? 1,
-		);
+		const o = other ?? {};
+		return new VirtualDOMPoint(o.x ?? 0, o.y ?? 0, o.z ?? 0, o.w ?? 1);
 	}
 }
 

@@ -186,11 +186,12 @@ export class VirtualDOMRectReadOnly {
 	}
 
 	static fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRectReadOnly {
+		const o = other ?? {};
 		return new VirtualDOMRectReadOnly(
-			other.x ?? 0,
-			other.y ?? 0,
-			other.width ?? 0,
-			other.height ?? 0,
+			o.x ?? 0,
+			o.y ?? 0,
+			o.width ?? 0,
+			o.height ?? 0,
 		);
 	}
 
@@ -246,12 +247,8 @@ export class VirtualDOMRect extends VirtualDOMRectReadOnly {
 	}
 
 	static override fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRect {
-		return new VirtualDOMRect(
-			other.x ?? 0,
-			other.y ?? 0,
-			other.width ?? 0,
-			other.height ?? 0,
-		);
+		const o = other ?? {};
+		return new VirtualDOMRect(o.x ?? 0, o.y ?? 0, o.width ?? 0, o.height ?? 0);
 	}
 }
 
