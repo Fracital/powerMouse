@@ -307,9 +307,14 @@ export function createDirectRewriteWorker(
 				const k = nextId++;
 				slot.pending.set(k, { resolve, reject });
 				const copy = bytes.slice();
-				slot.worker.postMessage({ k, b: copy.buffer, f: isModule ? 1 : 0 }, [
-					copy.buffer,
-				]);
+				try {
+					slot.worker.postMessage({ k, b: copy.buffer, f: isModule ? 1 : 0 }, [
+						copy.buffer,
+					]);
+				} catch (err) {
+					slot.pending.delete(k);
+					reject(err);
+				}
 			});
 		},
 		dispose() {

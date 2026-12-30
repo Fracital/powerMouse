@@ -213,7 +213,11 @@ class WispStream implements Stream {
 		opening.then(
 			(port) => {
 				if (this.#closed) {
-					port.postMessage({ type: 'close' });
+					try {
+						port.postMessage({ type: 'close' });
+					} catch {
+						// port already closed
+					}
 					port.close();
 					return;
 				}
@@ -242,13 +246,23 @@ class WispStream implements Stream {
 			return;
 		}
 		const copy = bytes.slice();
-		this.#port.postMessage({ type: 'data', data: copy.buffer }, [copy.buffer]);
+		try {
+			this.#port.postMessage({ type: 'data', data: copy.buffer }, [
+				copy.buffer,
+			]);
+		} catch {
+			// port closed while packet was queued
+		}
 	}
 	close() {
 		if (this.#closed) return;
 		this.#closed = true;
 		if (this.#port) {
-			this.#port.postMessage({ type: 'close' });
+			try {
+				this.#port.postMessage({ type: 'close' });
+			} catch {
+				// port already closed
+			}
 			this.#port.close();
 		}
 	}
