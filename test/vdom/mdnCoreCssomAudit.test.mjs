@@ -147,6 +147,7 @@ const {
 	VirtualMediaList,
 	VirtualMediaQueryList,
 	VirtualMediaQueryListEvent,
+	VirtualPerformanceObserver,
 	VirtualResizeObserver,
 } = await import(pathToFileURL(cssomPath).href);
 
@@ -1001,5 +1002,26 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 			/characterData cannot be false/,
 		);
 		obs.disconnect();
+	});
+
+	test('VirtualPerformanceObserver.observe reads options once and coerces type', () => {
+		const po = new VirtualPerformanceObserver(() => {});
+		let typeReads = 0;
+		let typeCoercions = 0;
+		const opts = {
+			get type() {
+				typeReads++;
+				return {
+					toString() {
+						typeCoercions++;
+						return 'mark';
+					},
+				};
+			},
+		};
+		po.observe(opts);
+		assert.equal(typeReads, 1);
+		assert.equal(typeCoercions, 1);
+		po.disconnect();
 	});
 });

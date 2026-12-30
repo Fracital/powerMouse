@@ -2107,21 +2107,26 @@ export class VirtualPerformanceObserver {
 	}
 
 	observe(options: VirtualPerformanceObserverInit): void {
-		if (
-			!options ||
-			(options.entryTypes === undefined && options.type === undefined)
-		) {
+		const opts = options;
+		if (!opts) {
 			throw new TypeError(
 				'PerformanceObserver.observe requires either "entryTypes" or "type"',
 			);
 		}
-		if (options.entryTypes !== undefined && options.type !== undefined) {
+		const entryTypes = opts.entryTypes;
+		const type = opts.type;
+		if (entryTypes === undefined && type === undefined) {
+			throw new TypeError(
+				'PerformanceObserver.observe requires either "entryTypes" or "type"',
+			);
+		}
+		if (entryTypes !== undefined && type !== undefined) {
 			throw new TypeError(
 				'PerformanceObserver.observe cannot specify both "entryTypes" and "type"',
 			);
 		}
 
-		if (options.entryTypes !== undefined) {
+		if (entryTypes !== undefined) {
 			if (this._mode === 'single') {
 				throw new TypeError(
 					'Cannot switch PerformanceObserver from single "type" to "entryTypes"',
@@ -2129,20 +2134,22 @@ export class VirtualPerformanceObserver {
 			}
 			this._mode = 'multiple';
 			this._observedTypes.clear();
-			for (const t of options.entryTypes) {
-				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(t)) {
-					this._observedTypes.add(t);
+			for (const t of entryTypes) {
+				const name = String(t);
+				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(name)) {
+					this._observedTypes.add(name);
 				}
 			}
-		} else if (options.type !== undefined) {
+		} else if (type !== undefined) {
 			if (this._mode === 'multiple') {
 				throw new TypeError(
 					'Cannot switch PerformanceObserver from "entryTypes" to single "type"',
 				);
 			}
 			this._mode = 'single';
-			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(options.type)) {
-				this._observedTypes.add(options.type);
+			const name = String(type);
+			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(name)) {
+				this._observedTypes.add(name);
 			}
 		}
 	}
