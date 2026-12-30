@@ -10686,10 +10686,16 @@ export function installWorkerDomGlobals(
 					throw new Error(`HTTP ${res.status}`);
 				}
 				finalUrl = res.url || resolvedUrl;
-				for (const [k, v] of Object.entries(res.headers ?? {})) {
-					if (k.toLowerCase() === 'content-type') {
-						contentType = String(v);
-						break;
+				const resHeaders = res.headers;
+				if (resHeaders) {
+					for (const k in resHeaders) {
+						if (
+							Object.prototype.hasOwnProperty.call(resHeaders, k) &&
+							k.toLowerCase() === 'content-type'
+						) {
+							contentType = String(resHeaders[k]);
+							break;
+						}
 					}
 				}
 				bytes =
@@ -14197,13 +14203,21 @@ export function installWorkerDomGlobals(
 		'revert',
 		'revert-layer',
 	]);
+	const VENDOR_CSS_PREFIX_RE = /^-(webkit|moz|ms|o)-/;
+	const IMPORTANT_CSS_SUFFIX_RE = /\s*!important\s*$/;
 	const supportsEnhancedPropVal = (prop: string, val: string): boolean => {
 		const p = String(prop).trim();
 		const v = String(val).trim();
 		if (!p || !v) return false;
 		const lowerProp = p.toLowerCase();
-		const unprefixed = lowerProp.replace(/^-(webkit|moz|ms|o)-/, '');
-		const lowerVal = v.toLowerCase().replace(/\s*!important\s*$/, '');
+		const unprefixed =
+			lowerProp.charCodeAt(0) === 45
+				? lowerProp.replace(VENDOR_CSS_PREFIX_RE, '')
+				: lowerProp;
+		let lowerVal = v.toLowerCase();
+		if (lowerVal.includes('!')) {
+			lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
+		}
 		if (!lowerVal) return false;
 		const enumSet = ENUM_CSS_VALUES[unprefixed];
 		if (

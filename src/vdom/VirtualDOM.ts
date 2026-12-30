@@ -3771,6 +3771,8 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 	'zoom',
 ]);
 
+const vdomStylePropRegexCache = new Map<string, RegExp>();
+const VDOM_IMPORTANT_SUFFIX_RE = /\s*!important\s*$/i;
 const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
@@ -7216,14 +7218,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 				const raw = el.attrs?.get('style');
 				if (!raw) return '';
-				const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
-				const m = re.exec(raw);
-				return m
-					? m[1]
-							.replace(/\s*!important\s*$/i, '')
-							.trim()
-							.toLowerCase()
-					: '';
+				const lowerRaw = raw.toLowerCase();
+				if (!lowerRaw.includes(prop)) return '';
+				let re = vdomStylePropRegexCache.get(prop);
+				if (!re) {
+					re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
+					vdomStylePropRegexCache.set(prop, re);
+				}
+				const m = re.exec(lowerRaw);
+				if (!m) return '';
+				const val = m[1];
+				return (
+					val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
+				).trim();
 			};
 			if (styleProp('display') === 'none') return true;
 			const cv = styleProp('content-visibility');
