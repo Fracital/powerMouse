@@ -322,6 +322,13 @@ for (let c = 97; c <= 122; c++) {
 TOK_CHAR_FLAGS[95] = TOK_IDENT_START | TOK_IDENT_CONT; // '_'
 TOK_CHAR_FLAGS[36] = TOK_IDENT_START | TOK_IDENT_CONT; // '$'
 
+function hexDigitVal(c: number): number {
+	if (c >= 48 && c <= 57) return c - 48;
+	if (c >= 65 && c <= 70) return c - 55;
+	if (c >= 97 && c <= 102) return c - 87;
+	return -1;
+}
+
 function tokenize(src: string): Token[] {
 	const tokens: Token[] = [];
 	let i = 0;
@@ -440,11 +447,12 @@ function tokenize(src: string): Token[] {
 						if (i + 3 >= n) {
 							throw new SyntaxError(`Invalid hex escape at ${line}:${col}`);
 						}
-						const hex = src.slice(i + 2, i + 4);
-						if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
+						const d0 = hexDigitVal(src.charCodeAt(i + 2));
+						const d1 = hexDigitVal(src.charCodeAt(i + 3));
+						if (d0 < 0 || d1 < 0) {
 							throw new SyntaxError(`Invalid hex escape at ${line}:${col}`);
 						}
-						out += String.fromCharCode(parseInt(hex, 16));
+						out += String.fromCharCode((d0 << 4) | d1);
 						i += 4;
 						col += 4;
 					} else if (esc === 117) {
@@ -456,17 +464,25 @@ function tokenize(src: string): Token[] {
 									`Unterminated unicode escape at ${line}:${col}`,
 								);
 							}
-							const hex = src.slice(i + 3, close);
-							if (!/^[0-9a-fA-F]+$/.test(hex)) {
+							if (close === i + 3) {
 								throw new SyntaxError(
 									`Invalid unicode escape at ${line}:${col}`,
 								);
 							}
-							const cp = parseInt(hex, 16);
-							if (cp > 0x10ffff) {
-								throw new SyntaxError(
-									`Unicode code point out of range at ${line}:${col}`,
-								);
+							let cp = 0;
+							for (let k = i + 3; k < close; k++) {
+								const v = hexDigitVal(src.charCodeAt(k));
+								if (v < 0) {
+									throw new SyntaxError(
+										`Invalid unicode escape at ${line}:${col}`,
+									);
+								}
+								cp = (cp << 4) | v;
+								if (cp > 0x10ffff) {
+									throw new SyntaxError(
+										`Unicode code point out of range at ${line}:${col}`,
+									);
+								}
 							}
 							out += String.fromCodePoint(cp);
 							col += close + 1 - i;
@@ -477,13 +493,18 @@ function tokenize(src: string): Token[] {
 									`Invalid unicode escape at ${line}:${col}`,
 								);
 							}
-							const hex = src.slice(i + 2, i + 6);
-							if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+							const u0 = hexDigitVal(src.charCodeAt(i + 2));
+							const u1 = hexDigitVal(src.charCodeAt(i + 3));
+							const u2 = hexDigitVal(src.charCodeAt(i + 4));
+							const u3 = hexDigitVal(src.charCodeAt(i + 5));
+							if (u0 < 0 || u1 < 0 || u2 < 0 || u3 < 0) {
 								throw new SyntaxError(
 									`Invalid unicode escape at ${line}:${col}`,
 								);
 							}
-							out += String.fromCharCode(parseInt(hex, 16));
+							out += String.fromCharCode(
+								(u0 << 12) | (u1 << 8) | (u2 << 4) | u3,
+							);
 							i += 6;
 							col += 6;
 						}
