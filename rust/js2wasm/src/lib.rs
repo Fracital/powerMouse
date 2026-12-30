@@ -2157,4 +2157,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave326_numeric_bigint_unicode_gen_async_rest_err_wasm() {
+		let mut state: u32 = 0x3260_0326;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w126n{i}() {{ let x = 0x{a:x} + 1_{b}; let bi = {a}n * {b}n; return x + `${{bi}}`.length; }} w126n{i}();"),
+				format!("var \\u0075_{i} = (p, ...rest) => p + rest.length + {a}; \\u0075_{i}({b}, {a});"),
+				format!("async function w126a{i}() {{ return await Promise.resolve({a} + {b}); }} function* w126g{i}() {{ yield {a}; yield* [{b}]; }} w126a{i}();"),
+				if i % 5 == 0 {
+					format!("function w126bad{i}(...a, b) {{ return [{a}, /* trunc")
+				} else {
+					format!("function w126r{i}({{ p = {a}, ...rest }} = {{}}) {{ return p + Object.keys(rest).length; }} w126r{i}({{ p: {b}, q: 1 }});")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w326_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
