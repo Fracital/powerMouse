@@ -1515,6 +1515,16 @@ export interface VirtualAnimationEventInit extends VirtualEventInit {
 	pseudoElement?: string;
 }
 
+function readEventStr(value: unknown): string {
+	return value !== undefined ? String(value) : '';
+}
+
+function readEventUint(value: unknown): number {
+	if (value === undefined) return 0;
+	const n = Math.trunc(Number(value));
+	return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 export class VirtualAnimationEvent extends VirtualEvent {
 	readonly animationName: string;
 	readonly elapsedTime: number;
