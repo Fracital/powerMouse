@@ -88,7 +88,10 @@ export function createCommits({
 	encode = null,
 }) {
 	const polling = api !== 'off';
-	const apiBase = (api || DEFAULT_API).replace(/\/+$/, '');
+	const rawApi = api || DEFAULT_API;
+	let apiEnd = rawApi.length;
+	while (apiEnd > 0 && rawApi.charCodeAt(apiEnd - 1) === 47) apiEnd--;
+	const apiBase = apiEnd === rawApi.length ? rawApi : rawApi.slice(0, apiEnd);
 	const idle = interval * 10;
 	// GitHub's avatar host; another API's own origin (a fake GitHub's, in
 	// the suites, which so ask the real GitHub nothing); none when nothing
@@ -410,10 +413,12 @@ export function createCommits({
 				}
 				github.commits = list.map((entry) => {
 					const who = entry.commit.author || entry.commit.committer || {};
+					const msg = entry.commit.message;
+					const nl = msg.indexOf('\n');
 					return {
 						sha: entry.sha,
 						url: entry.html_url,
-						message: entry.commit.message.split('\n')[0],
+						message: nl === -1 ? msg : msg.slice(0, nl),
 						author: who.name || entry.author?.login || 'unknown',
 						email: who.email || null,
 						avatar: entry.author?.avatar_url || null,
