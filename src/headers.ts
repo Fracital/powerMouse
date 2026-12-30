@@ -168,8 +168,30 @@ export function capitalizeHeaders(headers: Headers): RawHeaders {
  * that crosses as it is keeps it, and the browser checks the origin's bytes
  * as natively.
  */
+const LINK_SPLIT_RE = /,(?=\s*<)/;
 const LINK_ENTRY_RE = /^\s*<([^>]*)>(.*)$/s;
 const LINK_INTEGRITY_RE = /;\s*integrity\s*=\s*(?:"[^"]*"|[^;]*)/gi;
+
+function parseLinkEntry(link: string): [string, string] | null {
+	let i = 0;
+	const len = link.length;
+	while (i < len) {
+		const c = link.charCodeAt(i);
+		if (c <= 32) {
+			i++;
+			continue;
+		}
+		if (c > 127) {
+			const match = LINK_ENTRY_RE.exec(link);
+			return match ? [match[1], match[2]] : null;
+		}
+		break;
+	}
+	if (i >= len || link.charCodeAt(i) !== 60) return null;
+	const gt = link.indexOf('>', i + 1);
+	if (gt === -1) return null;
+	return [link.slice(i + 1, gt), link.slice(gt + 1)];
+}
 
 function stripOuterQuotes(value: string): string {
 	const len = value.length;
@@ -187,19 +209,19 @@ export function rewriteLinkHeader(
 		raw: Record<string, string>,
 	) => { href: string; rewritten: boolean },
 ): string {
-	const parts = value.split(/,(?=\s*<)/);
+	const parts = value.includes(',') ? value.split(LINK_SPLIT_RE) : [value];
 	let out = '';
 	for (let i = 0; i < parts.length; i++) {
 		if (i > 0) out += ',';
 		const link = parts[i];
-		const match = LINK_ENTRY_RE.exec(link);
+		const match = parseLinkEntry(link);
 		if (!match) {
 			out += link;
 			continue;
 		}
 		// each parameter lower-cased (`params`) and as written (`raw`: an
 		// integrity's digests are case-sensitive)
-		const tail = match[2];
+		const tail = match[1];
 		const params: Record<string, string> = {};
 		const raw: Record<string, string> = {};
 		let start = 0;
@@ -226,7 +248,7 @@ export function rewriteLinkHeader(
 			start = semi + 1;
 		}
 		try {
-			const { href, rewritten } = route(match[1], params, raw);
+			const { href, rewritten } = route(match[0], params, raw);
 			const rest =
 				rewritten && raw.integrity !== undefined
 					? tail.replace(LINK_INTEGRITY_RE, '')
