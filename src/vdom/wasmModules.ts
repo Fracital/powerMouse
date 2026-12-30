@@ -132,7 +132,10 @@ async function fetchAndCompile(
 		if (url.trim().toLowerCase().startsWith('file:')) continue;
 		try {
 			const resp = await globalThis.fetch(url);
-			if (!resp.ok) continue;
+			if (!resp.ok) {
+				resp.body?.cancel().catch(() => {});
+				continue;
+			}
 			if (typeof WebAssembly.compileStreaming === 'function') {
 				try {
 					return await WebAssembly.compileStreaming(resp.clone());
@@ -201,7 +204,11 @@ export function loadPrecompiledVdomWasmModules(
 		await Promise.all(
 			WASM_FILES.map(([key]) => getOrLoadPrecompiledWasmModule(key, scope)),
 		);
-		return cache.compiledModules;
+		const mods = cache.compiledModules;
+		if (!mods.lowerer || !mods.scopedCss || !mods.vdomCore) {
+			cache.loadPromise = null;
+		}
+		return mods;
 	})();
 	return cache.loadPromise;
 }
