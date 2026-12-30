@@ -15242,11 +15242,19 @@ export function installWorkerDomGlobals(
 			siblingWindowProxies.clear();
 			trackedMediaQueries.clear();
 			for (const ch of openBroadcastChannels) {
-				ch.close();
+				try {
+					ch.close();
+				} catch {
+					// Ignore close errors during dispose.
+				}
 			}
 			openBroadcastChannels.clear();
 			for (const ctrl of activeXhrControllers) {
-				ctrl.abort();
+				try {
+					ctrl.abort();
+				} catch {
+					// Ignore abort errors during dispose.
+				}
 			}
 			activeXhrControllers.clear();
 			for (const id of ownedTimers) {
