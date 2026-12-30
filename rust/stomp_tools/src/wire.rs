@@ -1744,4 +1744,48 @@ mod tests {
 			let _ = ws_parse_frame(&buf);
 		}
 	}
+
+	#[test]
+	fn wire_200_special_floats_interned_strings_and_ws_cont_fuzz() {
+		let mut state: u32 = 0x517c_c1b7;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let floats = [0.0f64, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 3.14159];
+		let strs = ["", "a", "intern-tok", "\u{00e9}\u{4e2d}\u{1f600}"];
+		for i in 0..200u32 {
+			let n = next();
+			let f = floats[(n as usize) % floats.len()];
+			let s = strs[((n >> 4) as usize) % strs.len()];
+			let mut m = BTreeMap::new();
+			m.insert("f".to_string(), WireValue::Float64(f));
+			m.insert("s1".to_string(), WireValue::String(s.to_string()));
+			m.insert("s2".to_string(), WireValue::String(s.to_string()));
+			let mut arr = vec![WireValue::Object(m), WireValue::Null];
+			let depth = (n >> 8) as usize % 4;
+			for _ in 0..depth {
+				arr = vec![WireValue::Array(arr)];
+			}
+			let payload = WireValue::Array(arr);
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, i as u16, (i & 1) == 0)
+				.expect("encode ok");
+			let msg = decode_wire_message(&frame).expect("decode ok");
+			assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(msg.seq, i as u16);
+			if !f.is_nan() {
+				assert_eq!(msg.payload, payload);
+			}
+			let opcode = if (i & 1) == 0 { 0u8 } else { 9u8 };
+			let fin = opcode == 9 || (i & 2) == 0;
+			let ws_payload = [n as u8; 8];
+			let ws = ws_encode_frame(fin, opcode, &ws_payload, None);
+			let (parsed, consumed) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(consumed, ws.len());
+			assert_eq!(parsed.opcode, opcode);
+			assert_eq!(parsed.fin, fin);
+		}
+	}
 }
