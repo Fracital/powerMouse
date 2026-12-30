@@ -2003,9 +2003,15 @@ export default class WebRTCStack {
 		 * codec's (VP8 and H.264 have L1T1 to L1T3, VP9 and AV1 all of
 		 * them), measured
 		 */
+		const isSimpleCodec = (codec: string): boolean => {
+			const len = codec.length;
+			if (len !== 3 && len !== 4) return false;
+			const low = codec.toLowerCase();
+			return low === 'vp8' || low === 'h264';
+		};
 		const goodMode = (given: Record<string, unknown>, codec?: string) =>
 			given.scalabilityMode === undefined ||
-			(/^(VP8|H264)$/i.test(codec ?? '')
+			(isSimpleCodec(codec ?? '')
 				? /^L1T[1-3]$/
 				: /^(L1T[1-3]|L[23]T[1-3](h|_KEY)?|L2T2_KEY_SHIFT|S[23]T[1-3]h?)$/
 			).test(String(given.scalabilityMode));
@@ -3903,11 +3909,15 @@ export default class WebRTCStack {
 								: type === 'relay'
 									? 3
 									: 0;
-					const kind = /^[\d.]+$/.test(fields[4])
-						? 4
-						: fields[4].includes(':')
-							? 6
-							: 0;
+					let ipv4 = fields[4].length > 0;
+					for (let i = 0; i < fields[4].length; i++) {
+						const c = fields[4].charCodeAt(i);
+						if ((c < 48 || c > 57) && c !== 46) {
+							ipv4 = false;
+							break;
+						}
+					}
+					const kind = ipv4 ? 4 : fields[4].includes(':') ? 6 : 0;
 					if ((its <= rank && kind === family) || (family === 4 && kind === 6))
 						continue;
 					rank = its;
