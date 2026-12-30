@@ -2194,13 +2194,16 @@ export class VirtualRequest extends VirtualBodyMixin {
 			opts.credentials ?? baseReq?.credentials ?? 'same-origin';
 		this.destination = opts.destination ?? baseReq?.destination ?? '';
 		this.duplex = opts.duplex ?? baseReq?.duplex ?? 'half';
-		this.integrity = opts.integrity ?? baseReq?.integrity ?? '';
-		this.isHistoryNavigation =
-			opts.isHistoryNavigation ?? baseReq?.isHistoryNavigation ?? false;
-		this.keepalive = opts.keepalive ?? baseReq?.keepalive ?? false;
+		this.integrity = String(opts.integrity ?? baseReq?.integrity ?? '');
+		this.isHistoryNavigation = Boolean(
+			opts.isHistoryNavigation ?? baseReq?.isHistoryNavigation ?? false,
+		);
+		this.keepalive = Boolean(opts.keepalive ?? baseReq?.keepalive ?? false);
 		this.mode = opts.mode ?? baseReq?.mode ?? 'cors';
 		this.redirect = opts.redirect ?? baseReq?.redirect ?? 'follow';
-		this.referrer = opts.referrer ?? baseReq?.referrer ?? 'about:client';
+		this.referrer = String(
+			opts.referrer ?? baseReq?.referrer ?? 'about:client',
+		);
 		this.referrerPolicy = opts.referrerPolicy ?? baseReq?.referrerPolicy ?? '';
 		this.signal =
 			opts.signal !== undefined ? opts.signal : (baseReq?.signal ?? null);
@@ -2237,7 +2240,8 @@ export class VirtualResponse extends VirtualBodyMixin {
 
 	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
 		const opts = init ?? {};
-		const isErrorResponse = opts.type === 'error';
+		const rawType = opts.type;
+		const isErrorResponse = rawType === 'error';
 		const status = isErrorResponse ? 0 : Number(opts.status ?? 200);
 		if (
 			!isErrorResponse &&
@@ -2262,10 +2266,10 @@ export class VirtualResponse extends VirtualBodyMixin {
 
 		super(extracted.bytes, () => headers.get('content-type') ?? '');
 
-		this.url = opts.url ?? '';
-		this.type = opts.type ?? 'default';
+		this.url = String(opts.url ?? '');
+		this.type = rawType ?? 'default';
 		this.status = status;
-		this.statusText = opts.statusText ?? '';
+		this.statusText = String(opts.statusText ?? '');
 		this.ok = status >= 200 && status <= 299;
 		this.redirected = Boolean(opts.redirected);
 		this.headers = headers;

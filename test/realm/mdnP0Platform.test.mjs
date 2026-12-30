@@ -832,5 +832,30 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 			RangeError,
 		);
 		assert.equal(statusCoercions, 1);
+
+		const coercedReq = new mod.VirtualRequest('https://example.test/', {
+			integrity: 123,
+			isHistoryNavigation: 1,
+			keepalive: 0,
+			referrer: 456,
+		});
+		assert.equal(coercedReq.integrity, '123');
+		assert.equal(coercedReq.isHistoryNavigation, true);
+		assert.equal(coercedReq.keepalive, false);
+		assert.equal(coercedReq.referrer, '456');
+
+		let typeReads = 0;
+		const coercedRes = new mod.VirtualResponse('ok', {
+			get type() {
+				typeReads += 1;
+				return 'basic';
+			},
+			url: 789,
+			statusText: 200,
+		});
+		assert.equal(typeReads, 1);
+		assert.equal(coercedRes.type, 'basic');
+		assert.equal(coercedRes.url, '789');
+		assert.equal(coercedRes.statusText, '200');
 	});
 });
