@@ -6345,20 +6345,24 @@ export class VirtualSVGTransformList {
 	}
 
 	getItem(index: number): VirtualSVGTransform {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		return this._items[index];
+		return this._items[idx];
 	}
 
 	insertItemBefore(
 		newItem: VirtualSVGTransform,
 		index: number,
 	): VirtualSVGTransform {
-		const clamped = Math.max(0, Math.min(index, this._items.length));
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		const clamped = Math.max(0, Math.min(idx, this._items.length));
 		this._items.splice(clamped, 0, newItem);
 		this._onChange?.();
 		return newItem;
@@ -6368,25 +6372,29 @@ export class VirtualSVGTransformList {
 		newItem: VirtualSVGTransform,
 		index: number,
 	): VirtualSVGTransform {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		this._items[index] = newItem;
+		this._items[idx] = newItem;
 		this._onChange?.();
 		return newItem;
 	}
 
 	removeItem(index: number): VirtualSVGTransform {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		const [removed] = this._items.splice(index, 1);
+		const [removed] = this._items.splice(idx, 1);
 		this._onChange?.();
 		return removed;
 	}
@@ -6470,42 +6478,50 @@ export class VirtualSVGPointList {
 	}
 
 	getItem(index: number): VirtualDOMPoint {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		return this._items[index];
+		return this._items[idx];
 	}
 
 	insertItemBefore(newItem: VirtualDOMPoint, index: number): VirtualDOMPoint {
-		const clamped = Math.max(0, Math.min(index, this._items.length));
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		const clamped = Math.max(0, Math.min(idx, this._items.length));
 		this._items.splice(clamped, 0, newItem);
 		this._onChange?.();
 		return newItem;
 	}
 
 	replaceItem(newItem: VirtualDOMPoint, index: number): VirtualDOMPoint {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		this._items[index] = newItem;
+		this._items[idx] = newItem;
 		this._onChange?.();
 		return newItem;
 	}
 
 	removeItem(index: number): VirtualDOMPoint {
-		if (index < 0 || index >= this._items.length) {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._items.length) {
 			throw new VirtualDOMException(
-				`Index ${index} out of bounds`,
+				`Index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		const [removed] = this._items.splice(index, 1);
+		const [removed] = this._items.splice(idx, 1);
 		this._onChange?.();
 		return removed;
 	}

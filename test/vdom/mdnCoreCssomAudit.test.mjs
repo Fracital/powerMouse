@@ -107,8 +107,10 @@ const {
 
 const {
 	VirtualSVGCircleElement,
+	VirtualSVGPointList,
 	VirtualSVGRectElement,
 	VirtualSVGTextElement,
+	VirtualSVGTransformList,
 	VirtualWebGL2RenderingContext,
 	VirtualWebGLRenderingContext,
 } = await import(pathToFileURL(webglPath).href);
@@ -781,5 +783,22 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(rect.isPointInStroke(null), false);
 		const text = new VirtualSVGTextElement(doc);
 		assert.equal(text.getCharNumAtPosition(null), -1);
+	});
+
+	test('SVG list classes reject NaN/Infinity indices and truncate fractions', () => {
+		const tList = new VirtualSVGTransformList([{ id: 't0' }, { id: 't1' }]);
+		const pList = new VirtualSVGPointList([{ x: 1 }, { x: 2 }]);
+		for (const list of [tList, pList]) {
+			assert.equal(list.getItem(1.9), list.getItem(1));
+			for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+				assert.throws(() => list.getItem(bad), { name: 'IndexSizeError' });
+				assert.throws(() => list.replaceItem({}, bad), {
+					name: 'IndexSizeError',
+				});
+				assert.throws(() => list.removeItem(bad), { name: 'IndexSizeError' });
+			}
+			list.insertItemBefore({ inserted: true }, Number.NaN);
+			assert.equal(list.getItem(0).inserted, true);
+		}
 	});
 });
