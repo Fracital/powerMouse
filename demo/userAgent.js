@@ -42,7 +42,9 @@ export function createUserAgents({
 			const abort = new AbortController();
 			const timer = setTimeout(() => abort.abort(), timeout);
 			try {
-				const base = api.replace(/\/+$/, '');
+				let baseEnd = api.length;
+				while (baseEnd > 0 && api.charCodeAt(baseEnd - 1) === 47) baseEnd--;
+				const base = baseEnd === api.length ? api : api.slice(0, baseEnd);
 				await Promise.all(
 					['linux', 'android'].map(async (platform) => {
 						try {

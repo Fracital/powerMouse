@@ -98,7 +98,9 @@ function vaultDefaultServerUrl() {
 function acctBaseUrl() {
 	const cfg = vaultConfig();
 	const raw = typeof cfg.authUrl === 'string' ? cfg.authUrl.trim() : '';
-	return raw.replace(/\/+$/, '');
+	let end = raw.length;
+	while (end > 0 && raw.charCodeAt(end - 1) === 47) end--;
+	return end === raw.length ? raw : raw.slice(0, end);
 }
 
 // ---- Unified Fracital Accounts API (/api/auth + /api/me) -------------------
@@ -176,7 +178,20 @@ function loadAccountOptions() {
 function acctBase64url(bytes) {
 	let bin = '';
 	for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-	return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	const b64 = btoa(bin);
+	let end = b64.length;
+	while (end > 0 && b64.charCodeAt(end - 1) === 61) end--;
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < end; i++) {
+		const code = b64.charCodeAt(i);
+		if (code === 43 || code === 47) {
+			out += b64.slice(from, i) + (code === 43 ? '-' : '_');
+			from = i + 1;
+		}
+	}
+	if (from === 0) return end === b64.length ? b64 : b64.slice(0, end);
+	return out + b64.slice(from, end);
 }
 
 async function acctPkcePair() {
@@ -663,11 +678,21 @@ function syncVaultMenuBadges() {
 }
 
 function vaultEscapeHtml(str) {
-	return String(str ?? '')
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+	const text = String(str ?? '');
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		let esc;
+		if (code === 38) esc = '&amp;';
+		else if (code === 60) esc = '&lt;';
+		else if (code === 62) esc = '&gt;';
+		else if (code === 34) esc = '&quot;';
+		else continue;
+		out += text.slice(from, i) + esc;
+		from = i + 1;
+	}
+	return from === 0 ? text : out + text.slice(from);
 }
 
 function makeMessageBanner(msg) {
