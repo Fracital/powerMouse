@@ -1115,6 +1115,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_foreign_template_noscript_rawtext_recovery_fuzz() {
+		let mut state: u32 = 0x1e37_79b9;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<template><svg><title>t</title></svg></template>",
+			"<template shadowrootmode=open><style>.a{}</style></template>",
+			"<noscript><img src=x></noscript>",
+			"<svg><desc><p>break</p></desc></svg>",
+			"<math><mtext><b>hi</b></mtext></math>",
+			"<plaintext><a><b>",
+			"<textarea><script>1</script></textarea>",
+			"<select><option>1<option>2</select>",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 5);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
