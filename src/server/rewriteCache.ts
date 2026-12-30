@@ -422,7 +422,7 @@ export class RewriteCache {
 		})();
 	}
 	async #put(request: Request, response: Response, size: number) {
-		if (size > ENTRY_LIMIT) return;
+		if (!Number.isFinite(size) || size < 0 || size > ENTRY_LIMIT) return;
 		const epoch = this.#epoch;
 		try {
 			const store = await this.#open();
