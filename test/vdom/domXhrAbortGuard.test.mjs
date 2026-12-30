@@ -13,7 +13,7 @@ test('DOM XMLHttpRequest guards #onHeaders, reader loop, and #onDone against abo
 
 	const fetchStart = src.indexOf('.routedFetch(url, init)');
 	assert.ok(fetchStart > 0, 'expected routedFetch(url, init) call');
-	const fetchSlice = src.slice(fetchStart, fetchStart + 3200);
+	const fetchSlice = src.slice(fetchStart, fetchStart + 4200);
 	const flat = (s) => s.replace(/\s+/g, ' ');
 
 	const onHeadersAt = fetchSlice.indexOf('this.#onHeaders(');

@@ -20,11 +20,11 @@ test('wispWebTransport #choice close attaches rejection handler', () => {
 	const body = sliceAfter(
 		source,
 		'// no transport will ride what was opened',
-		200,
+		320,
 	);
 	assert.match(
 		body,
-		/this\.#choice\?\.then\(\s*\(\{ open \}\) => open\?\.close\(\),\s*\(\) => \{\},?\s*\);/,
+		/this\.#choice\?\.then\(\s*\(\{ open \}\) => \{[\s\S]*?open\?\.close\(\);[\s\S]*?\},\s*\(\) => \{\},?\s*\);/,
 	);
 });
 

@@ -28,8 +28,8 @@ test('server/serviceWorker.ts guards reply and chooser port postMessage calls', 
 
 	const goneBody = sliceAfter(
 		source,
-		"reply.addEventListener('close', () => gone.port1.close());",
-		220,
+		"reply.addEventListener('close', () => {",
+		300,
 	);
 	assert.match(
 		goneBody,

@@ -30,9 +30,9 @@ test('extensions/registry.ts #broadcast guards BroadcastChannel and closes in fi
 	const body = sliceAfter(
 		source,
 		'#broadcast(id: string, message: unknown)',
-		350,
+		500,
 	);
 	assert.match(body, /let bus: BroadcastChannel \| undefined;/);
 	assert.match(body, /try\s*\{[\s\S]*new BroadcastChannel\(/);
-	assert.match(body, /finally\s*\{\s*bus\?\.close\(\);\s*\}/);
+	assert.match(body, /finally\s*\{[\s\S]*bus\?\.close\(\);[\s\S]*\}/);
 });

@@ -35,7 +35,7 @@ test('h3Thread guards worker.terminate on load failure', () => {
 	const source = read('src/transport/http3/h3Thread.ts');
 	const body = sliceAfter(
 		source,
-		"await Promise.race([rpc.call('load', moduleUrl), failed]);",
+		'await Promise.race([loadCall, failed]);',
 		250,
 	);
 	assert.match(

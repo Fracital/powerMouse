@@ -72,10 +72,10 @@ test('serviceWorker STANDBY_DECLINED guards postMessage before closing ports', (
 	const body = sliceAfter(
 		source,
 		'if (standby && controllers.has(directory))',
-		350,
+		420,
 	);
 	assert.match(
 		body,
-		/try\s*\{\s*ports\[0\]\?\.postMessage\(\{[\s\S]*STANDBY_DECLINED[\s\S]*\}\);\s*\}\s*catch[\s\S]*for \(const port of ports\) port\.close\(\);/,
+		/try\s*\{\s*ports\[0\]\?\.postMessage\(\{[\s\S]*STANDBY_DECLINED[\s\S]*\}\);\s*\}\s*catch[\s\S]*for \(const port of ports\) \{\s*try\s*\{\s*port\.close\(\);\s*\}\s*catch/,
 	);
 });

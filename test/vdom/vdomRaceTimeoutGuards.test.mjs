@@ -20,7 +20,7 @@ test('ResumableRuntime guards subresource fetch race against late rejections and
 	const body = sliceAfter(
 		source,
 		'const fetchCall = fetcher(task, ctrl.signal);',
-		750,
+		900,
 	);
 	assert.match(body, /fetchCall\.then\(clearTimer, clearTimer\);/);
 	assert.match(
