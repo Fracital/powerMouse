@@ -11112,7 +11112,11 @@ export class ViewportHost {
 		this.boundMediaNodes.set(nodeId, () => {
 			if (typeof mediaEl.removeEventListener !== 'function') return;
 			for (const item of bound) {
-				mediaEl.removeEventListener(item.type, item.fn);
+				try {
+					mediaEl.removeEventListener(item.type, item.fn);
+				} catch {
+					// Ignore media listener cleanup errors.
+				}
 			}
 		});
 	}
@@ -11232,7 +11236,13 @@ export class ViewportHost {
 				}
 			};
 			sb.addEventListener(evType, fn);
-			entry.cleanup.push(() => sb.removeEventListener(evType, fn));
+			entry.cleanup.push(() => {
+				try {
+					sb.removeEventListener(evType, fn);
+				} catch {
+					// Ignore SourceBuffer listener cleanup errors.
+				}
+			});
 		}
 		const queued = this.pendingSbCommands.get(sbId);
 		if (queued) {
@@ -11350,7 +11360,13 @@ export class ViewportHost {
 						});
 					};
 					ms.addEventListener(evType, fn);
-					cleanups.push(() => ms.removeEventListener(evType, fn));
+					cleanups.push(() => {
+						try {
+							ms.removeEventListener(evType, fn);
+						} catch {
+							// Ignore MediaSource listener cleanup errors.
+						}
+					});
 				}
 				this.mediaSourceCleanups.set(msId, cleanups);
 				const pendingAttaches = this.pendingMsAttachCommands.get(msId);
