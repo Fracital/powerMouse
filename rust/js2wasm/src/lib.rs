@@ -919,4 +919,39 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 240);
 	}
+
+	#[test]
+	fn generated_120_class_async_gen_bigint_programs_compile_valid_wasm() {
+		let mut state: u32 = 0x9e37_79b9;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 23) + 1;
+			let b = (next() % 19) + 1;
+			let programs = [
+				format!("class B{i} {{ #v = {a}; get() {{ return this.#v; }} }} class D{i} extends B{i} {{ m() {{ return super.get() + {b}; }} }} new D{i}().m();"),
+				format!("async function af{i}(x) {{ let v = await x; return v + {a}; }} af{i}({b});"),
+				format!("function* gen{i}() {{ yield {a}; yield {b}; }} gen{i}();"),
+				format!("let n{i} = {a}n + {b}n; let s{i} = `v=${{{a} + {b}}}`;"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("adv_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
