@@ -2157,9 +2157,11 @@ class BridgeTrustedTypePolicyFactory {
 		_elementNS?: string | null,
 		_attrNS?: string | null,
 	): string | null {
-		const tag = String(tagName).toLowerCase();
 		const attr = String(attribute).toLowerCase();
-		if (attr.startsWith('on')) return 'TrustedScript';
+		if (attr.charCodeAt(0) === 111 && attr.charCodeAt(1) === 110) {
+			return 'TrustedScript';
+		}
+		const tag = String(tagName).toLowerCase();
 		if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
 		if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
 		if (tag === 'embed' && attr === 'src') return 'TrustedScriptURL';
@@ -2174,10 +2176,12 @@ class BridgeTrustedTypePolicyFactory {
 		property: string,
 		_elementNS?: string | null,
 	): string | null {
-		const tag = String(tagName).toLowerCase();
 		const prop = String(property);
-		if (prop.startsWith('on')) return 'TrustedScript';
+		if (prop.charCodeAt(0) === 111 && prop.charCodeAt(1) === 110) {
+			return 'TrustedScript';
+		}
 		if (prop === 'innerHTML' || prop === 'outerHTML') return 'TrustedHTML';
+		const tag = String(tagName).toLowerCase();
 		if (tag === 'iframe' && prop === 'srcdoc') return 'TrustedHTML';
 		if (tag === 'script' && prop === 'src') return 'TrustedScriptURL';
 		if (
