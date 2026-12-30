@@ -207,7 +207,7 @@ export function unwrapRoute(
 		// reaches its worker by its own route, never as a route of a route)
 		if (!codec.key && own !== undefined) {
 			const ownId = addressId(own, scope);
-			const id = /^([\w-]+)\//.exec(rest)?.[1];
+			const id = leadingId(rest);
 			if (
 				ownId &&
 				(rest.startsWith(`${LINK_SEGMENT}/`) || (id && id !== ownId))
@@ -224,7 +224,7 @@ export function unwrapRoute(
 		}
 		// `<id>/<kind>/<encoded>`, or `<kind>/<encoded>` where the scope is the
 		// controller's directory (a config from before addresses)
-		const id = /^([\w-]+)\//.exec(rest)?.[1];
+		const id = leadingId(rest);
 		const directories = id ? [`${scope}${id}/`, scope] : [scope];
 		let next: URL | null = null;
 		for (const directory of directories) {
@@ -246,6 +246,22 @@ export function unwrapRoute(
 	return real;
 }
 
+const isSegmentChar = (c: number): boolean =>
+	(c >= 97 && c <= 122) ||
+	(c >= 65 && c <= 90) ||
+	(c >= 48 && c <= 57) ||
+	c === 95 ||
+	c === 45;
+
+function leadingId(rest: string): string | null {
+	const slash = rest.indexOf('/');
+	if (slash <= 0) return null;
+	for (let i = 0; i < slash; i++) {
+		if (!isSegmentChar(rest.charCodeAt(i))) return null;
+	}
+	return rest.slice(0, slash);
+}
+
 /** the controller id of the address `own` under `scope` (`<origin><scope>`), or null */
 function addressId(own: string, scope: string): string | null {
 	let path: string;
@@ -256,7 +272,12 @@ function addressId(own: string, scope: string): string | null {
 	}
 	const scopePath = new URL(scope).pathname;
 	if (!path.startsWith(scopePath)) return null;
-	return /^([\w-]+)\/$/.exec(path.slice(scopePath.length))?.[1] ?? null;
+	const slash = path.length - 1;
+	if (slash <= scopePath.length || path.charCodeAt(slash) !== 47) return null;
+	for (let i = scopePath.length; i < slash; i++) {
+		if (!isSegmentChar(path.charCodeAt(i))) return null;
+	}
+	return path.slice(scopePath.length, slash);
 }
 
 /**
@@ -325,11 +346,15 @@ export const FORM_QUERY_NAME = '';
  * browser wrote after the route as it was) as it is
  */
 export function formQuery(codec: GenericCodec, search: string): string {
-	const sealed = /^\?=([A-Za-z0-9_-]*)$/.exec(search);
-	if (!sealed) return search;
-	if (!sealed[1]) return '?';
+	const len = search.length;
+	if (len < 2 || search.charCodeAt(0) !== 63 || search.charCodeAt(1) !== 61)
+		return search;
+	for (let i = 2; i < len; i++) {
+		if (!isSegmentChar(search.charCodeAt(i))) return search;
+	}
+	if (len === 2) return '?';
 	try {
-		const query = codec.decode(sealed[1]);
+		const query = codec.decode(search.slice(2));
 		return query ? `?${query}` : search;
 	} catch (error) {
 		return search;
