@@ -656,10 +656,9 @@ async function management(
 }
 
 /** the calls that show a dialog, only on a click */
-const GESTURE_CALLS = new Set([
-	'webstorePrivate.beginInstallWithManifest3',
-	'management.uninstall',
-]);
+const isGestureCall = (name: string): boolean =>
+	name === 'webstorePrivate.beginInstallWithManifest3' ||
+	name === 'management.uninstall';
 
 /**
  * A call of the store's page: refused unless the calling document is the
@@ -678,7 +677,7 @@ export async function storeCall(
 	// with it): what the worker does before its dialog may take longer than
 	// the activation lasts. Only the store's page goes on to use it
 	const gesture =
-		client && GESTURE_CALLS.has(`${area}.${call}`)
+		client && isGestureCall(`${area}.${call}`)
 			? webStore.gesture(directory, client).catch(() => null)
 			: Promise.resolve(false);
 	const found = client ? await self.clients.get(client) : undefined;

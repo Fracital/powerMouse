@@ -73,11 +73,10 @@ export function webRequestType(
 }
 
 const STATE_KEY = 'webRequest';
-const COMPLETE_EVENTS = new Set([
-	'onCompleted',
-	'onErrorOccurred',
-	'onResponseStarted',
-]);
+const isCompleteEvent = (event: string): boolean =>
+	event === 'onCompleted' ||
+	event === 'onErrorOccurred' ||
+	event === 'onResponseStarted';
 const ignore = () => {};
 
 export class WebRequests {
@@ -121,7 +120,7 @@ export class WebRequests {
 			any = true;
 			if (!completes) {
 				for (let i = 0; i < listeners.length; i++) {
-					if (COMPLETE_EVENTS.has(listeners[i].event)) {
+					if (isCompleteEvent(listeners[i].event)) {
 						completes = true;
 						break;
 					}
