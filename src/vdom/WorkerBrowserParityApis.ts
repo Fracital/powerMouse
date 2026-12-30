@@ -3919,7 +3919,9 @@ export function installWorkerBrowserParityApis(
 							);
 						}
 						const delay =
-							Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
+							Number.isFinite(rawDelay) && rawDelay > 0
+								? Math.min(rawDelay, 0x7fffffff)
+								: 0;
 						if (delay > 0 || signal) {
 							return new Promise<unknown>((resolve, reject) => {
 								let settled = false;
