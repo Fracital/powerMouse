@@ -1046,6 +1046,44 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_comment_rawtext_script_style_textarea_title_fuzz() {
+		let mut state: u32 = 0x2c1b_3c6d;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<!--",
+			"<!-->",
+			"<!--->",
+			"--!>",
+			"-->",
+			"<script><!--<script></script>--></script>",
+			"<script type=\"x\"><!--",
+			"</SCRIPT\t>",
+			"<style>body{content:\"</stylex\"}</style>",
+			"<textarea><p>&amp;</p></textarea>",
+			"<title><b>t</b></TITLE>",
+			"<xmp><script>1</script></xmp>",
+			"<iframe srcdoc=\"<b>\">hi</iframe>",
+			"<noembed><a></noembed>",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 5);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
