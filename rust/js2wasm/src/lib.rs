@@ -2041,4 +2041,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave308_closure_class_async_typed_bigint_try_switch_wasm() {
+		let mut state: u32 = 0x3080_0308;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w108c{i}(x = {a}, ...rest) {{ return ((y) => x + y + rest.length)({b}); }} w108c{i}({b}, {a});"),
+				format!("class W108B{i} {{ #v = {a}; get v() {{ return this.#v; }} }} class W108D{i} extends W108B{i} {{ static {{ void 0; }} run() {{ return super.v + {b}; }} }} new W108D{i}().run();"),
+				format!("async function w108a{i}() {{ let ta = new Uint8Array([{a}, {b}]); let bi = {a}n + {b}n; return (await Promise.resolve(ta[0])) + `${{bi}}`.length; }} function* w108g{i}() {{ yield {a}; yield* [{b}]; }} w108a{i}();"),
+				format!("function w108s{i}(k) {{ let r = 0; try {{ switch (k % 3) {{ case 0: r += {a}; case 1: r += {b}; break; default: r = {a} + {b}; }} }} catch (e) {{ r = 0; }} finally {{ r += 1; }} return r; }} w108s{i}({i});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w308_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
