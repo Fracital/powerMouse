@@ -85,30 +85,43 @@ struct Patch {
 	text: String,
 }
 
+const MAX_LIFT_DEPTH: u32 = 256;
+
 fn collect_binding_pattern_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
+	collect_binding_pattern_names_depth(pattern, out, 0);
+}
+
+fn collect_binding_pattern_names_depth(
+	pattern: &BindingPattern<'_>,
+	out: &mut Vec<String>,
+	depth: u32,
+) {
+	if depth >= MAX_LIFT_DEPTH {
+		return;
+	}
 	match pattern {
 		BindingPattern::BindingIdentifier(id) => {
 			out.push(id.name.as_str().to_owned());
 		}
 		BindingPattern::AssignmentPattern(ap) => {
-			collect_binding_pattern_names(&ap.left, out);
+			collect_binding_pattern_names_depth(&ap.left, out, depth + 1);
 		}
 		BindingPattern::ArrayPattern(arr) => {
 			for el in &arr.elements {
 				if let Some(p) = el {
-					collect_binding_pattern_names(p, out);
+					collect_binding_pattern_names_depth(p, out, depth + 1);
 				}
 			}
 			if let Some(rest) = &arr.rest {
-				collect_binding_pattern_names(&rest.argument, out);
+				collect_binding_pattern_names_depth(&rest.argument, out, depth + 1);
 			}
 		}
 		BindingPattern::ObjectPattern(obj) => {
 			for prop in &obj.properties {
-				collect_binding_pattern_names(&prop.value, out);
+				collect_binding_pattern_names_depth(&prop.value, out, depth + 1);
 			}
 			if let Some(rest) = &obj.rest {
-				collect_binding_pattern_names(&rest.argument, out);
+				collect_binding_pattern_names_depth(&rest.argument, out, depth + 1);
 			}
 		}
 	}
@@ -133,7 +146,7 @@ fn apply_patches(source: &str, base_start: usize, base_end: usize, patches: &[Pa
 	// Filter out overlapping inner patches already subsumed by an outer replacement,
 	// then apply in forward order into a single allocated String.
 	let mut kept: Vec<&Patch> = Vec::with_capacity(sorted.len());
-	let mut last_start = base_end + 1;
+	let mut last_start = base_end.saturating_add(1);
 	for p in sorted {
 		if p.end > last_start {
 			continue;
@@ -162,6 +175,8 @@ struct ScopeAnalyzer {
 	scopes: Vec<ScopeInfo>,
 	node_scopes: HashMap<(u32, u32), usize>,
 	current_scope: usize,
+	depth: u32,
+	hit_max_depth: bool,
 }
 
 impl ScopeAnalyzer {
@@ -180,7 +195,27 @@ impl ScopeAnalyzer {
 			scopes: vec![root],
 			node_scopes: HashMap::new(),
 			current_scope: 0,
+			depth: 0,
+			hit_max_depth: false,
 		}
+	}
+
+	#[inline]
+	fn enter_depth(&mut self) -> bool {
+		if self.hit_max_depth {
+			return false;
+		}
+		if self.depth >= MAX_LIFT_DEPTH {
+			self.hit_max_depth = true;
+			return false;
+		}
+		self.depth += 1;
+		true
+	}
+
+	#[inline]
+	fn exit_depth(&mut self) {
+		self.depth -= 1;
 	}
 
 	fn make_scope(&mut self, parent: usize, is_function_scope: bool) -> usize {
@@ -299,6 +334,9 @@ impl ScopeAnalyzer {
 
 impl<'a> Visit<'a> for ScopeAnalyzer {
 	fn visit_variable_declaration(&mut self, decl: &VariableDeclaration<'a>) {
+		if !self.enter_depth() {
+			return;
+		}
 		let target_scope = if decl.kind == VariableDeclarationKind::Var {
 			self.find_var_scope(self.current_scope)
 		} else {
@@ -319,9 +357,13 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 				self.visit_expression(init);
 			}
 		}
+		self.exit_depth();
 	}
 
 	fn visit_statement(&mut self, stmt: &Statement<'a>) {
+		if !self.enter_depth() {
+			return;
+		}
 		match stmt {
 			Statement::FunctionDeclaration(func) => {
 				self.analyze_fn(func, func.span, true);
@@ -414,13 +456,21 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 			}
 			_ => walk::walk_statement(self, stmt),
 		}
+		self.exit_depth();
 	}
 
 	fn visit_function(&mut self, func: &Function<'a>, _flags: oxc::syntax::scope::ScopeFlags) {
+		if !self.enter_depth() {
+			return;
+		}
 		self.analyze_fn(func, func.span, false);
+		self.exit_depth();
 	}
 
 	fn visit_expression(&mut self, expr: &Expression<'a>) {
+		if !self.enter_depth() {
+			return;
+		}
 		match expr {
 			Expression::FunctionExpression(func) => {
 				self.analyze_fn(func, func.span, false);
@@ -430,6 +480,7 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 			}
 			_ => walk::walk_expression(self, expr),
 		}
+		self.exit_depth();
 	}
 }
 
@@ -1817,6 +1868,14 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 	let mut analyzer = ScopeAnalyzer::new(root_var_name);
 	for stmt in &program.body {
 		analyzer.visit_statement(stmt);
+		if analyzer.hit_max_depth {
+			return LiftResult {
+				code: source.to_owned(),
+				lifted: false,
+				fn_ids: Vec::new(),
+				reason: Some("max-depth".to_owned()),
+			};
+		}
 	}
 
 	if !analyzer.scopes[0].has_nested_function {

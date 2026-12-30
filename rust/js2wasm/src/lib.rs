@@ -327,6 +327,14 @@ mod tests {
 	}
 
 	#[test]
+	fn lift_scopes_deep_nesting_returns_max_depth() {
+		let deep_blocks = format!("{}function f(){{}}{}", "{".repeat(300), "}".repeat(300));
+		let res = lift_scopes_for_suspend(&deep_blocks, "s_deep");
+		assert!(!res.lifted);
+		assert_eq!(res.reason.as_deref(), Some("max-depth"));
+	}
+
+	#[test]
 	fn compile_class_declaration_extends_super_static_and_private_fields() {
 		let src = r#"
 			class WorkerGlobalScope {}
