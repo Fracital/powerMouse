@@ -4812,14 +4812,18 @@ const POINTER_EVENT_TYPES = new Set([
 	'lostpointercapture',
 ]);
 
-const KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
+const isKeyEventType = (type: string): boolean =>
+	type === 'keydown' || type === 'keyup' || type === 'keypress';
 const INPUT_EVENT_TYPES = new Set(['input', 'beforeinput']);
-const COMPOSITION_EVENT_TYPES = new Set([
-	'compositionstart',
-	'compositionupdate',
-	'compositionend',
-]);
-const FOCUS_EVENT_TYPES = new Set(['focus', 'blur', 'focusin', 'focusout']);
+const isCompositionEventType = (type: string): boolean =>
+	type === 'compositionstart' ||
+	type === 'compositionupdate' ||
+	type === 'compositionend';
+const isFocusEventType = (type: string): boolean =>
+	type === 'focus' ||
+	type === 'blur' ||
+	type === 'focusin' ||
+	type === 'focusout';
 const DRAG_EVENT_TYPES = new Set([
 	'drag',
 	'dragstart',
@@ -4829,20 +4833,20 @@ const DRAG_EVENT_TYPES = new Set([
 	'dragleave',
 	'drop',
 ]);
-const CLIPBOARD_EVENT_TYPES = new Set(['copy', 'cut', 'paste']);
-const TRANSITION_EVENT_TYPES = new Set([
-	'transitionrun',
-	'transitionstart',
-	'transitionend',
-	'transitioncancel',
-]);
-const ANIMATION_EVENT_TYPES = new Set([
-	'animationstart',
-	'animationiteration',
-	'animationend',
-	'animationcancel',
-]);
-const TOGGLE_EVENT_TYPES = new Set(['beforetoggle', 'toggle']);
+const isClipboardEventType = (type: string): boolean =>
+	type === 'copy' || type === 'cut' || type === 'paste';
+const isTransitionEventType = (type: string): boolean =>
+	type === 'transitionrun' ||
+	type === 'transitionstart' ||
+	type === 'transitionend' ||
+	type === 'transitioncancel';
+const isAnimationEventType = (type: string): boolean =>
+	type === 'animationstart' ||
+	type === 'animationiteration' ||
+	type === 'animationend' ||
+	type === 'animationcancel';
+const isToggleEventType = (type: string): boolean =>
+	type === 'beforetoggle' || type === 'toggle';
 
 function buildTrustedDomEvent(
 	ev: ForwardedViewportEvent & Record<string, unknown>,
@@ -4977,7 +4981,7 @@ function buildTrustedDomEvent(
 			metaKey,
 			dataTransfer: dt,
 		});
-	} else if (CLIPBOARD_EVENT_TYPES.has(type)) {
+	} else if (isClipboardEventType(type)) {
 		const dt = new BridgeDataTransfer();
 		if (typeof ev.data === 'string' && ev.data.length > 0) {
 			dt.setData('text/plain', ev.data);
@@ -5021,7 +5025,7 @@ function buildTrustedDomEvent(
 			altKey,
 			metaKey,
 		});
-	} else if (KEY_EVENT_TYPES.has(type)) {
+	} else if (isKeyEventType(type)) {
 		const explicitKeyCode =
 			typeof ev.keyCode === 'number' && ev.keyCode > 0 ? ev.keyCode : undefined;
 		const explicitWhich =
@@ -5080,7 +5084,7 @@ function buildTrustedDomEvent(
 			inputType: typeof ev.inputType === 'string' ? ev.inputType : 'insertText',
 			isComposing: typeof ev.isComposing === 'boolean' ? ev.isComposing : false,
 		});
-	} else if (COMPOSITION_EVENT_TYPES.has(type)) {
+	} else if (isCompositionEventType(type)) {
 		const compEvent = new VirtualUIEvent(type, {
 			bubbles,
 			cancelable,
@@ -5090,7 +5094,7 @@ function buildTrustedDomEvent(
 		(compEvent as unknown as { data: string }).data =
 			typeof ev.data === 'string' ? ev.data : '';
 		event = compEvent;
-	} else if (FOCUS_EVENT_TYPES.has(type)) {
+	} else if (isFocusEventType(type)) {
 		event = new VirtualFocusEvent(type, {
 			bubbles,
 			cancelable,
@@ -5098,7 +5102,7 @@ function buildTrustedDomEvent(
 			view,
 			relatedTarget,
 		});
-	} else if (TRANSITION_EVENT_TYPES.has(type)) {
+	} else if (isTransitionEventType(type)) {
 		event = new BridgeTransitionEvent(type, {
 			bubbles,
 			cancelable,
@@ -5111,7 +5115,7 @@ function buildTrustedDomEvent(
 			pseudoElement:
 				typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
 		});
-	} else if (ANIMATION_EVENT_TYPES.has(type)) {
+	} else if (isAnimationEventType(type)) {
 		event = new BridgeAnimationEvent(type, {
 			bubbles,
 			cancelable,
@@ -5125,7 +5129,7 @@ function buildTrustedDomEvent(
 			pseudoElement:
 				typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
 		});
-	} else if (TOGGLE_EVENT_TYPES.has(type)) {
+	} else if (isToggleEventType(type)) {
 		event = new VirtualToggleEvent(type, {
 			bubbles,
 			cancelable,
