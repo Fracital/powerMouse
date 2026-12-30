@@ -253,7 +253,12 @@ export default class ReflectionModule extends Module<Client> {
 				if (args[0] === global && moduleClient.globalKeyAfter.size) {
 					const ordered: Record<PropertyKey, PropertyDescriptor> = {};
 					for (const key of inNativeOrder(Reflect.ownKeys(descriptors)))
-						ordered[key as string] = descriptors[key as string];
+						Reflect.defineProperty(ordered, key, {
+							value: descriptors[key as string],
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						});
 					descriptors = ordered;
 				}
 				if (windowLike(args[0]))
