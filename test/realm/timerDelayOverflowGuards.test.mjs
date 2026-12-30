@@ -11,9 +11,7 @@ test('realm environment, MediaRecorder, and controller history clamp timer delay
 
 	const audioSrc = fs.readFileSync('src/realm/mdnWebAudioRtc.ts', 'utf8');
 	assert.ok(
-		audioSrc.includes(
-			'Math.min(0x7fffffff, Math.max(1, Math.floor(timeslice)))',
-		),
+		audioSrc.includes('Math.min(0x7fffffff, Math.max(1, Math.floor(ms)))'),
 	);
 
 	const historySrc = fs.readFileSync('src/controller/history.ts', 'utf8');
