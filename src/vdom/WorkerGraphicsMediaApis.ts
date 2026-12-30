@@ -7378,7 +7378,10 @@ export function installWorkerGraphicsMediaApis(
 			pendingAudioDecodes.clear();
 			for (const ctx of Array.from(activeAudioContexts)) {
 				try {
-					ctx.close().catch(() => {});
+					const result = ctx.close();
+					if (result && typeof result.catch === 'function') {
+						result.catch(() => {});
+					}
 				} catch {
 					// Ignore audio context close errors during teardown.
 				}
