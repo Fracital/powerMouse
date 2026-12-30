@@ -134,8 +134,11 @@ export function parseAltSvc(
 			const at = param.indexOf('=');
 			if (at < 0) continue;
 			if (param.slice(0, at).trim().toLowerCase() !== 'ma') continue;
-			const ma = Number(unquote(param.slice(at + 1)));
-			if (Number.isFinite(ma) && ma >= 0) maxAge = ma;
+			const rawMa = unquote(param.slice(at + 1));
+			if (/^\d+$/.test(rawMa)) {
+				const ma = Number(rawMa);
+				if (Number.isFinite(ma)) maxAge = ma;
+			}
 		}
 		found.push({ port, maxAge });
 	}
