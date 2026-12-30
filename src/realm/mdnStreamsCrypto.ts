@@ -1216,7 +1216,11 @@ export class VirtualTransformStreamDefaultController<O = unknown> {
 	}
 
 	terminate(): void {
-		this._readableController.close();
+		try {
+			this._readableController.close();
+		} catch {
+			// Readable side may already be closed or errored.
+		}
 		this._writableError(new TypeError('TransformStream has been terminated'));
 	}
 }
@@ -1273,7 +1277,11 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 					if (typeof tf.flush === 'function') {
 						await tf.flush(transformController);
 					}
-					readableController.close();
+					try {
+						readableController.close();
+					} catch {
+						// Readable side may already be closed or terminated by flush().
+					}
 				},
 				abort(reason) {
 					readableController.error(reason);
