@@ -55,10 +55,14 @@ export function decodeCodecURI(uri: string) {
 	for (let i = 0; i < uri.length; i++) {
 		const char = uri[i];
 		if (char === encodeChar) {
-			const code = parseInt(uri.slice(i + 1, i + 3), 16);
-			const decoded = String.fromCharCode(code);
-			result += decoded;
-			i += 2;
+			const hex = uri.slice(i + 1, i + 3);
+			const code = hex.length === 2 ? parseInt(hex, 16) : Number.NaN;
+			if (Number.isFinite(code) && /^[0-9a-fA-F]{2}$/.test(hex)) {
+				result += String.fromCharCode(code);
+				i += 2;
+			} else {
+				result += char;
+			}
 		} else {
 			result += char;
 		}
