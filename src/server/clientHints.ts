@@ -41,7 +41,6 @@ import {
  */
 
 const MEMBER_RE = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/;
-const PAREN_TRIM_RE = /^\(|\)(;.*)?$/g;
 const ITEM_RE = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
 const WS_RE = /\s+/;
 const HINT_NAMES = Object.keys(HINT_FEATURES);
@@ -128,10 +127,14 @@ export function parsePermissionsPolicy(
 		const [, feature, raw] = match;
 		let items: string[];
 		if (raw.startsWith('(')) {
-			const inner =
-				raw.charCodeAt(raw.length - 1) === 41
-					? raw.slice(1, -1)
-					: raw.replace(PAREN_TRIM_RE, '');
+			const last = raw.charCodeAt(raw.length - 1);
+			let inner: string;
+			if (last === 41) {
+				inner = raw.slice(1, -1);
+			} else {
+				const close = raw.indexOf(');', 1);
+				inner = close !== -1 ? raw.slice(1, close) : raw.slice(1);
+			}
 			items = inner.match(ITEM_RE) ?? [];
 		} else {
 			const semi = raw.indexOf(';');
@@ -417,8 +420,19 @@ const FEATURE_VERSIONS: Record<string, { since?: number; until?: number }> = {
 
 /** the browser's Chrome major version, from the worker's own user agent */
 export function browserMajor(): number {
-	const match = /Chrome\/(\d+)/.exec(globalThis.navigator?.userAgent ?? '');
-	return match ? Number(match[1]) : 0;
+	const ua = globalThis.navigator?.userAgent ?? '';
+	const at = ua.indexOf('Chrome/');
+	if (at === -1) return 0;
+	let val = 0;
+	let i = at + 7;
+	const start = i;
+	while (i < ua.length) {
+		const c = ua.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		val = val * 10 + (c - 48);
+		i++;
+	}
+	return i === start ? 0 : val;
 }
 
 /** the features of BROWSER_FEATURES the browser running this worker knows */
