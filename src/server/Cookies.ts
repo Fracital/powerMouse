@@ -217,7 +217,8 @@ export function malformedPart(text: string): boolean {
 }
 
 export function isIP(host: string): boolean {
-	return IPV4.test(host) || host.startsWith('[');
+	const c = host.charCodeAt(0);
+	return c === 91 || (c >= 48 && c <= 57 && IPV4.test(host));
 }
 
 /**
@@ -264,9 +265,7 @@ function cookieID(
 	partitioned = false,
 	partitionKey?: string,
 ): string {
-	const id = [domain, path, name]
-		.map((value) => JSON.stringify(value))
-		.join('@@');
+	const id = `${JSON.stringify(domain)}@@${JSON.stringify(path)}@@${JSON.stringify(name)}`;
 	if (!partitioned) return id;
 	// a first-party partition keeps the id every earlier jar gave it
 	return partitionKey === undefined
