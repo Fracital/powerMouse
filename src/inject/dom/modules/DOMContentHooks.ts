@@ -977,6 +977,14 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		 * hears of it. A script that had run already does not run again, as
 		 * natively.
 		 */
+		const joinTextData = (texts: CharacterData[]): string => {
+			const len = texts.length;
+			if (len === 0) return '';
+			if (len === 1) return dataOf(texts[0]);
+			let out = '';
+			for (let i = 0; i < len; i++) out += dataOf(texts[i]);
+			return out;
+		};
 		const holdScript = (script: Element): (() => void) => {
 			const type = Reflect.apply(nativeGetAttribute, script, ['type']) as
 				string | null;
@@ -989,7 +997,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 						Reflect.apply(nativeRemoveAttribute, script, ['type']);
 					else Reflect.apply(nativeSetAttribute, script, ['type', type]);
 					const texts = textChildren(script);
-					const written = texts.map(dataOf).join('');
+					const written = joinTextData(texts);
 					if (written === '') return null;
 					const output =
 						rewrittenScripts.get(script as HTMLScriptElement) === written
@@ -1024,7 +1032,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			count: number,
 			strings: boolean,
 		): (() => void) | undefined => {
-			const existing = textChildren(script).map(dataOf).join('');
+			const existing = joinTextData(textChildren(script));
 			if (existing !== '')
 				return rewrittenScripts.get(script as HTMLScriptElement) === existing
 					? undefined
@@ -1042,7 +1050,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					texts.push(args[i] as CharacterData);
 				}
 			}
-			const written = texts.map(dataOf).join('');
+			const written = joinTextData(texts);
 			// nothing to run, or the text a hooked setter prepared already
 			if (
 				written === '' ||

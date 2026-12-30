@@ -237,7 +237,10 @@ export function calledNavigation(
 			end++;
 		return { start, end };
 	};
-	const unfragmented = (href: string) => href.replace(/#.*$/s, '');
+	const unfragmented = (href: string) => {
+		const hash = href.indexOf('#');
+		return hash === -1 ? href : href.slice(0, hash);
+	};
 	const fragmentOf = (href: string) => {
 		const at = href.indexOf('#');
 		return at < 0 ? null : href.slice(at + 1);

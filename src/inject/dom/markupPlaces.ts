@@ -12,7 +12,12 @@ import type DocumentClient from './Client';
 import type { Site } from './violations';
 
 /** a URL as a violation names it: without its query and fragment */
-const sourceName = (url: string) => url.replace(/[?#].*$/s, '');
+const sourceName = (url: string) => {
+	const q = url.indexOf('?');
+	const h = url.indexOf('#');
+	if (q === -1) return h === -1 ? url : url.slice(0, h);
+	return url.slice(0, h === -1 || q < h ? q : h);
+};
 const CR_RE = /\r\n?/g;
 
 /**
