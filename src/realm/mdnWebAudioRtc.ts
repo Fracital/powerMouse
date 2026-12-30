@@ -3319,7 +3319,7 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 	}
 
 	async applyConstraints(
-		constraints: Record<string, unknown> = {},
+		constraints: Record<string, unknown> | null = {},
 	): Promise<void> {
 		const next = constraints ?? {};
 		this.#constraints = { ...next };

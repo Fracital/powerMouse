@@ -575,3 +575,12 @@ test('mdnStreamsCrypto null parameter types match runtime guards', async () => {
 		/ports\?: readonly VirtualMessagePort\[\];\s*\} \| null = \{\},/,
 	);
 });
+
+test('VirtualMediaStreamTrack.applyConstraints allows null constraints', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/mdnWebAudioRtc.ts'), 'utf8');
+	assert.match(
+		src,
+		/async applyConstraints\(\s*constraints: Record<string, unknown> \| null = \{\},\s*\): Promise<void>/,
+	);
+});
