@@ -84,6 +84,47 @@ function stubAnswer(
 	return undefined;
 }
 
+function isEventPropertyName(key: string): boolean {
+	if (key.length < 3 || key.charCodeAt(0) !== 111 || key.charCodeAt(1) !== 110)
+		return false;
+	const c2 = key.charCodeAt(2);
+	return c2 >= 65 && c2 <= 90;
+}
+
+function isLowerHexDigit(c: number): boolean {
+	return (c >= 48 && c <= 57) || (c >= 97 && c <= 102);
+}
+
+function isHexOrRgbColor(text: string): boolean {
+	const len = text.length;
+	if (len >= 4 && text.charCodeAt(0) === 35) {
+		if (len !== 4 && len !== 5 && len !== 7 && len !== 9) return false;
+		for (let i = 1; i < len; i++) {
+			if (!isLowerHexDigit(text.charCodeAt(i))) return false;
+		}
+		return true;
+	}
+	if (len >= 4 && text.startsWith('rgb')) {
+		const c3 = text.charCodeAt(3);
+		return c3 === 40 || (len >= 5 && c3 === 97 && text.charCodeAt(4) === 40);
+	}
+	return false;
+}
+
+function endsWithBase64Param(head: string): boolean {
+	const len = head.length;
+	return (
+		len >= 7 &&
+		head.charCodeAt(len - 7) === 59 &&
+		(head.charCodeAt(len - 6) | 32) === 98 &&
+		(head.charCodeAt(len - 5) | 32) === 97 &&
+		(head.charCodeAt(len - 4) | 32) === 115 &&
+		(head.charCodeAt(len - 3) | 32) === 101 &&
+		head.charCodeAt(len - 2) === 54 &&
+		head.charCodeAt(len - 1) === 52
+	);
+}
+
 /** a namespace that only keeps its events: calls answer what a list or a setting would, events never fire */
 function stubNamespace(ctx: Context, name: string): unknown {
 	const settings = new Map<string, unknown>();
@@ -91,7 +132,7 @@ function stubNamespace(ctx: Context, name: string): unknown {
 		new Proxy(function stub() {}, {
 			get(_target, key) {
 				if (typeof key === 'symbol' || key === 'then') return undefined;
-				if (/^on[A-Z]/.test(key)) return ctx.event(`${path}.${key}`).api;
+				if (isEventPropertyName(key)) return ctx.event(`${path}.${key}`).api;
 				return make(`${path}.${key}`);
 			},
 			apply(_target, _that, args) {
@@ -491,11 +532,7 @@ function toCss(color: unknown): string {
 	}
 	const text = String(color).trim().toLowerCase();
 	if (NAMED[text]) return NAMED[text];
-	if (
-		/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(text) ||
-		/^rgba?\(/.test(text)
-	)
-		return text;
+	if (isHexOrRgbColor(text)) return text;
 	throw new ApiError('The color specification could not be parsed.');
 }
 
@@ -603,7 +640,7 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 	const head = data.slice(5, comma);
 	let blob: Blob;
 	try {
-		const isBase64 = BASE64_SUFFIX_RE.test(head);
+		const isBase64 = endsWithBase64Param(head);
 		const body = isBase64
 			? natives.atob(data.slice(comma + 1))
 			: decodeURIComponent(data.slice(comma + 1));
