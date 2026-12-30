@@ -148,29 +148,33 @@ export async function materializeReadableStream(
 	const reader = stream.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (value instanceof Uint8Array) {
-			chunks.push(value);
-			total += value.byteLength;
-		} else if (value instanceof ArrayBuffer) {
-			const u8 = new Uint8Array(value);
-			chunks.push(u8);
-			total += u8.byteLength;
-		} else if (ArrayBuffer.isView(value)) {
-			const u8 = new Uint8Array(
-				value.buffer,
-				value.byteOffset,
-				value.byteLength,
-			);
-			chunks.push(u8);
-			total += u8.byteLength;
-		} else if (typeof value === 'string') {
-			const u8 = Reflect.apply(encodeUtf8, utf8Encoder, [value]);
-			chunks.push(u8);
-			total += u8.byteLength;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value instanceof Uint8Array) {
+				chunks.push(value);
+				total += value.byteLength;
+			} else if (value instanceof ArrayBuffer) {
+				const u8 = new Uint8Array(value);
+				chunks.push(u8);
+				total += u8.byteLength;
+			} else if (ArrayBuffer.isView(value)) {
+				const u8 = new Uint8Array(
+					value.buffer,
+					value.byteOffset,
+					value.byteLength,
+				);
+				chunks.push(u8);
+				total += u8.byteLength;
+			} else if (typeof value === 'string') {
+				const u8 = Reflect.apply(encodeUtf8, utf8Encoder, [value]);
+				chunks.push(u8);
+				total += u8.byteLength;
+			}
 		}
+	} finally {
+		reader.releaseLock();
 	}
 	const out = new Uint8Array(total);
 	let offset = 0;
