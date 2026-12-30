@@ -1868,4 +1868,50 @@ mod tests {
 			assert_eq!(p.payload, &raw[..4]);
 		}
 	}
+
+	#[test]
+	fn wire_200_lz4_png_varuint_nested_floats_ws_ctrl_fuzz() {
+		let mut state: u32 = 0x243f_6a88;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let floats = [0.0f64, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+		for i in 0..200u32 {
+			let n = next();
+			let mut raw = vec![0u8; 5 + ((n as usize) % 24)];
+			for b in raw.iter_mut() {
+				*b = next() as u8;
+			}
+			let cap = 8 + ((i % 5) as usize * 16);
+			if let Ok(out) = lz4_decompress_block(&raw, cap) {
+				assert!(out.len() <= cap, "lz4 output exceeded cap on iter {i}");
+			}
+			let _ = decode_wire_message(&raw);
+			let mut r = Reader::new(&raw, 0);
+			let _ = r.read_varuint();
+			if (i & 7) == 0 {
+				let f = floats[(n as usize) % floats.len()];
+				let mut v = WireValue::Float64(f);
+				for d in 0..3 {
+					let mut m = BTreeMap::new();
+					m.insert(format!("n{d}"), v);
+					v = WireValue::Object(m);
+				}
+				let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, (i & 1) == 0)
+					.expect("encode ok");
+				let dec = decode_wire_message(&frame).expect("decode ok");
+				if !f.is_nan() {
+					assert_eq!(dec.payload, v);
+				}
+			}
+			let mask = if (i & 1) == 0 { Some([n as u8; 4]) } else { None };
+			let ws = ws_encode_frame(true, if (i & 2) == 0 { 8 } else { 9 }, &raw[..4], mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, &raw[..4]);
+		}
+	}
 }
