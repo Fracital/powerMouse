@@ -163,7 +163,7 @@ function graph(client: DocumentClient) {
 			const modules = await Promise.all(urls.map(fetchOne));
 			urls.forEach((url, at) => {
 				settled.set(url, modules[at]);
-				next.push(...modules[at].imports.values());
+				for (const imp of modules[at].imports.values()) next.push(imp);
 			});
 			level = next;
 		}

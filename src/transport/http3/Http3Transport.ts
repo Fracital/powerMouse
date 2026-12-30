@@ -1085,7 +1085,8 @@ export default class Http3Transport implements ProxyTransport {
 		const blackhole = () => {
 			silence = undefined;
 			if (ended || !conn?.alive || !unheard.size) return;
-			const since = Math.min(...unheard.values());
+			let since = Infinity;
+			for (const t of unheard.values()) if (t < since) since = t;
 			const waited = performance.now() - since;
 			measure();
 			if (waited < wait) return rearm();
@@ -1107,7 +1108,8 @@ export default class Http3Transport implements ProxyTransport {
 		const rearm = () => {
 			stopWatch();
 			if (ended || !unheard.size) return;
-			const since = Math.min(...unheard.values());
+			let since = Infinity;
+			for (const t of unheard.values()) if (t < since) since = t;
 			silence = setTimeout(
 				blackhole,
 				Math.max(0, since + wait - performance.now()),

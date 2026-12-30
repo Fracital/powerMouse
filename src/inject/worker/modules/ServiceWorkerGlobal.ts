@@ -799,7 +799,9 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				const url = new URL(jarRoute('ordered'));
 				url.searchParams.set('sender', sender);
 				url.searchParams.set('seq', String(seq));
-				url.searchParams.set('base', String(Math.min(...inflight)));
+				let base = seq;
+				for (const item of inflight) if (item < base) base = item;
+				url.searchParams.set('base', String(base));
 				try {
 					const response = await moduleClient.nativeFetch(url.href, {
 						method: 'POST',
