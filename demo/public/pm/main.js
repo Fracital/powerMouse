@@ -1761,13 +1761,15 @@ function syncPasskeyButton() {
 const MAC = /Mac/i.test(navigator.platform);
 
 /** what runBrowserKey takes */
-const BROWSER_COMMANDS = new Set([
-	'reload',
-	'hardReload',
-	'newTab',
-	'restoreTab',
-	'closeTab',
-]);
+function isBrowserCommand(name) {
+	return (
+		name === 'reload' ||
+		name === 'hardReload' ||
+		name === 'newTab' ||
+		name === 'restoreTab' ||
+		name === 'closeTab'
+	);
+}
 
 /**
  * The browser's command `event` is (Chrome's accelerators), null for any
@@ -1988,7 +1990,7 @@ addEventListener('message', (event) => {
 	if (key.browser !== undefined) {
 		// the tab's page had the key (an extension's popup has no tab to act on)
 		if (
-			BROWSER_COMMANDS.has(key.browser) &&
+			isBrowserCommand(key.browser) &&
 			activeTab &&
 			isFrameOf(activeTab.element, event.source)
 		)
@@ -7290,7 +7292,11 @@ function renderCommits(data) {
 	repoLinks(data);
 	const knownAuthorAvatars = new Map();
 	for (const commit of data.commits) {
-		if (commit.author && commit.avatar && !knownAuthorAvatars.has(commit.author)) {
+		if (
+			commit.author &&
+			commit.avatar &&
+			!knownAuthorAvatars.has(commit.author)
+		) {
 			knownAuthorAvatars.set(commit.author, commit.avatar);
 		}
 	}
@@ -7927,10 +7933,11 @@ const SITE_ICONS = new Map([
 ]);
 // icons drawn as a whole tile (their own rounded square, art to the edges)
 // fill the tile instead of sitting in its middle
-const FULL_TILE_ICONS = new Set([
-	'/pm/icons/krunker.png',
-	'/pm/icons/flyinggorilla.png',
-]);
+function isFullTileIcon(src) {
+	return (
+		src === '/pm/icons/krunker.png' || src === '/pm/icons/flyinggorilla.png'
+	);
+}
 const bookmarksPanel = $('bookmarks');
 const bookmarksList = $('bookmarksList');
 const bookmarksTab = $('bookmarksTab');
@@ -8268,7 +8275,7 @@ function bookmarkRow(entry) {
 	icon.height = 22;
 	icon.src = src || GLOBE_ICON;
 	if (!src) icon.classList.add('globe');
-	if (FULL_TILE_ICONS.has(src)) icon.classList.add('full');
+	if (isFullTileIcon(src)) icon.classList.add('full');
 	tile.append(icon);
 	open.append(tile);
 	const text = element('span', 'bookmarkText');
@@ -10645,14 +10652,16 @@ function openSubmenu(owner) {
 }
 
 const subMenuSizeCache = new Map();
-const DYNAMIC_SUBMENUS = new Set([
-	'menuAccount',
-	'menuPasswords',
-	'menuExtensions',
-	'menuThemes',
-	'menuTorCircuit',
-	'menuProxy',
-]);
+function isDynamicSubmenu(id) {
+	return (
+		id === 'menuAccount' ||
+		id === 'menuPasswords' ||
+		id === 'menuExtensions' ||
+		id === 'menuThemes' ||
+		id === 'menuTorCircuit' ||
+		id === 'menuProxy'
+	);
+}
 addEventListener('resize', () => {
 	subMenuSizeCache.clear();
 });
@@ -10660,9 +10669,7 @@ addEventListener('resize', () => {
 /** beside its item, on the side with room; under it where neither side has room (a phone) */
 function placeSubmenu(preReadBox = null, forceMeasure = false) {
 	const box = preReadBox || subMenuOwner.getBoundingClientRect();
-	const dynamicOwner = subMenuOwner
-		? DYNAMIC_SUBMENUS.has(subMenuOwner.id)
-		: false;
+	const dynamicOwner = subMenuOwner ? isDynamicSubmenu(subMenuOwner.id) : false;
 	let size =
 		!forceMeasure && !dynamicOwner && subMenuOwner
 			? subMenuSizeCache.get(subMenuOwner)

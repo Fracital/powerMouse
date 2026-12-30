@@ -126,44 +126,46 @@
 					const bytes = new Uint8Array(16 + payloadLen);
 					bytes.set(key, 0);
 					const payload = bytes.subarray(16);
-					const view = new DataView(
-						payload.buffer,
-						payload.byteOffset,
-						payload.byteLength,
-					);
+					const writeU16LE = (at, val) => {
+						payload[at] = val & 0xff;
+						payload[at + 1] = (val >>> 8) & 0xff;
+					};
 					let pos = 0;
-					view.setUint8(pos++, 1);
-					view.setUint8(pos++, 0x83);
-					view.setUint16(pos, urlBytes.length, true);
+					payload[pos++] = 1;
+					payload[pos++] = 0x83;
+					writeU16LE(pos, urlBytes.length);
 					pos += 2;
 					payload.set(urlBytes, pos);
 					pos += urlBytes.length;
-					view.setUint16(pos, 3, true);
+					writeU16LE(pos, 3);
 					pos += 2;
 					payload[pos++] = 71;
 					payload[pos++] = 69;
 					payload[pos++] = 84;
-					view.setUint16(pos, 2, true);
+					writeU16LE(pos, 2);
 					pos += 2;
-					view.setUint16(pos, k1.length, true);
+					writeU16LE(pos, k1.length);
 					pos += 2;
 					payload.set(k1, pos);
 					pos += k1.length;
-					view.setUint16(pos, v1.length, true);
+					writeU16LE(pos, v1.length);
 					pos += 2;
 					payload.set(v1, pos);
 					pos += v1.length;
-					view.setUint16(pos, k2.length, true);
+					writeU16LE(pos, k2.length);
 					pos += 2;
 					payload.set(k2, pos);
 					pos += k2.length;
-					view.setUint16(pos, v2.length, true);
+					writeU16LE(pos, v2.length);
 					pos += 2;
 					payload.set(v2, pos);
 					pos += v2.length;
-					view.setUint16(pos, 0, true);
+					writeU16LE(pos, 0);
 					pos += 2;
-					view.setUint32(pos, 0, true);
+					payload[pos] = 0;
+					payload[pos + 1] = 0;
+					payload[pos + 2] = 0;
+					payload[pos + 3] = 0;
 
 					for (let i = 0; i < payload.length; i++) payload[i] ^= key[i & 15];
 					const responseKey = new Uint8Array(16);
@@ -822,7 +824,7 @@
 				<label
 					class="proxyMenuRow"
 					hidden
-					style="display:none"
+					style="display: none"
 					title="Remote workers mode is disabled"
 				>
 					<span>Remote</span>

@@ -29,15 +29,17 @@ const MAX_WAIT_MS = 5000;
 const JITTER_MS = 250;
 /** bundles the host page itself runs, or starts as a worker it cannot restart
  * in place: nothing short of a reload picks them up */
-const PAGE_BUNDLES = new Set([
-	'Controller.js',
-	'controller.mjs',
-	'controllerFrame.js',
-	'controllerFrame.html',
-	'SearchBuilder.js',
-	'omnibox.js',
-	'transportWorker.js',
-]);
+function isPageBundle(name) {
+	return (
+		name === 'Controller.js' ||
+		name === 'controller.mjs' ||
+		name === 'controllerFrame.js' ||
+		name === 'controllerFrame.html' ||
+		name === 'SearchBuilder.js' ||
+		name === 'omnibox.js' ||
+		name === 'transportWorker.js'
+	);
+}
 
 // same badge as main.js, labelled Dev, so the console tells the two apart
 const BADGE_LEFT =
@@ -222,7 +224,7 @@ function onDist(event) {
 
 async function apply(changed) {
 	const list = [...changed];
-	const page = list.filter((name) => PAGE_BUNDLES.has(name));
+	const page = list.filter(isPageBundle);
 	if (page.length) return reload(`${page.join(', ')} rebuilt`);
 	const worker = changed.has('serviceWorker.js');
 	const inject = list.filter(
