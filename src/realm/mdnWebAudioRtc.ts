@@ -2433,7 +2433,8 @@ function computeBiquadCoeffs(
 	const sinW0 = Math.sin(w0);
 	const safeQ = Number.isFinite(q) ? Math.max(1e-4, q) : 1e-4;
 	const alpha = sinW0 / (2 * safeQ);
-	const a = Math.pow(10, gainDb / 40);
+	const safeGainDb = Number.isFinite(gainDb) ? gainDb : 0;
+	const a = Math.pow(10, safeGainDb / 40);
 
 	let b0 = 1;
 	let b1 = 0;
