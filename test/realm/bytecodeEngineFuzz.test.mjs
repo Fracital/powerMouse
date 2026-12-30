@@ -373,4 +373,215 @@ describe('BytecodeEngine vs native eval differential fuzz regression', () => {
 		assert.ok(freshExec >= 150, `expected >=150 fresh runs, got ${freshExec}`);
 		assert.ok(collExec >= 15, `expected >=15 colliding runs, got ${collExec}`);
 	});
+
+	it('matches Tier 1 interpreter, Tier 2 JIT, and native strict eval across 500 deterministic programs', () => {
+		const env = {
+			Object,
+			Array,
+			TypeError,
+			ReferenceError,
+			SyntaxError,
+			Error,
+			Math,
+			String,
+			Number,
+			Boolean,
+			Symbol,
+		};
+		const compileJit = (source) => {
+			const fn = new Function('__vdom_env__', source);
+			return (runtimeEnv) => fn(runtimeEnv);
+		};
+		const rng = makeRng(0x64f0021);
+		const pick = (arr) => arr[(rng() * arr.length) | 0];
+		const vars = ['a', 'b', 'c', 'x', 'y'];
+		let seq = 0;
+
+		const genLit = () =>
+			pick([
+				'0',
+				'1',
+				'2',
+				'3',
+				'-1',
+				'0.5',
+				'true',
+				'false',
+				'null',
+				'undefined',
+				'"hi"',
+				'"\\x41\\u0042"',
+				'"\\u{41}"',
+				'"\\b\\f\\v"',
+				'"a\\0b"',
+				'[]',
+				'[1, 2]',
+				'{}',
+				'{ a: 1, b: 2 }',
+			]);
+
+		const genExpr = (d = 0) => {
+			if (d >= 2) return pick([genLit(), pick(vars)]);
+			switch ((rng() * 12) | 0) {
+				case 0:
+					return genLit();
+				case 1:
+					return pick(vars);
+				case 2:
+					return `(${genExpr(d + 1)} ${pick(['+', '-', '*', '/', '%', '**', '===', '!==', '<', '>', '&&', '||', '??'])} ${genExpr(d + 1)})`;
+				case 3:
+					return `(${pick(['-', '+', '!', '~', 'typeof ', 'void '])}${genExpr(d + 1)})`;
+				case 4:
+					return `((p, q) => ${genExpr(d + 1)})`;
+				case 5:
+					return `(function ${pick(['', 'fn1'])}(${pick(['', 'p', 'p, q'])}) { return ${genExpr(d + 1)}; })`;
+				case 6:
+					return `(function(){ const f = (p) => p; try { new f(1); return "BAD"; } catch (e) { return e.name; } })()`;
+				case 7:
+					return '{ m: function(p) { return p; } }.m.name';
+				case 8:
+					return '{ k: (p, q) => p }.k.length';
+				case 9:
+					return `typeof ${pick([...vars, 'undecl_w64'])}`;
+				case 10:
+					return `(${genExpr(d + 1)} ? ${genExpr(d + 1)} : ${genExpr(d + 1)})`;
+				default:
+					return `(${pick(['-', '+', '!', '~'])}${genExpr(d + 1)}) ** 2`;
+			}
+		};
+
+		const genStmt = (d = 0) => {
+			if (d >= 2) {
+				switch ((rng() * 4) | 0) {
+					case 0:
+						return `${pick(['let', 'const', 'var'])} v${seq++} = ${genExpr(1)};`;
+					case 1:
+						return `${pick(vars)} = ${genExpr(1)};`;
+					case 2:
+						return `if (${genExpr(1)}) { ${pick(vars)} = 1; }`;
+					default:
+						return `${genExpr(1)};`;
+				}
+			}
+			switch ((rng() * 8) | 0) {
+				case 0:
+					return `${pick(['let', 'const', 'var'])} v${seq++} = ${genExpr(1)};`;
+				case 1:
+					return `try { ${genStmt(d + 1)} } catch (e${seq++}) { ${pick(vars)} = 2; } finally { ${genStmt(d + 1)} }`;
+				case 2:
+					return `try { throw new Error("x"); } catch { ${pick(vars)} = 3; }`;
+				case 3: {
+					const idx = `i${seq++}`;
+					return `for (let ${idx} = 0; ${idx} < 2; ${idx}++) { ${pick([`if (${idx} === 1) break;`, `if (${idx} === 0) continue;`, genStmt(d + 1)])} }`;
+				}
+				case 4:
+					return `{ let w${seq++} = ${genExpr(1)}; ${genStmt(d + 1)} }`;
+				case 5: {
+					const nv = `h${seq++}`;
+					const hf = `hf${seq++}`;
+					return `let ${nv} = ${genExpr(1)}; function ${hf}() { return ${nv}; } ${hf}();`;
+				}
+				case 6: {
+					const cn = `ck${seq++}`;
+					const ce = `ce${seq++}`;
+					return `try { const ${cn} = 1; ${cn} = 2; } catch (${ce}) { x = ${ce}.name; }`;
+				}
+				default:
+					return `if (${genExpr(1)}) { ${genStmt(d + 1)} } else { ${genStmt(d + 1)} }`;
+			}
+		};
+
+		const fmt = (r) => {
+			if (!r.ok) return `THROW:${r.name}`;
+			const v = r.value;
+			if (typeof v === 'number' && Number.isNaN(v)) return 'OK:NaN';
+			if (typeof v === 'number' && Object.is(v, -0)) return 'OK:-0';
+			if (typeof v === 'function') return 'OK:FN';
+			if (Array.isArray(v)) {
+				return (
+					'OK:[' +
+					v
+						.map((e) =>
+							typeof e === 'function'
+								? 'FN'
+								: typeof e === 'number' && Number.isNaN(e)
+									? 'NaN'
+									: typeof e === 'number' && Object.is(e, -0)
+										? '-0'
+										: String(e),
+						)
+						.join(',') +
+					']'
+				);
+			}
+			return `OK:${String(v)}`;
+		};
+
+		const keys = Object.keys(env);
+		const vals = Object.values(env);
+		let executed = 0;
+		for (let i = 0; i < 500; i++) {
+			seq = 0;
+			const n = 1 + ((rng() * 3) | 0);
+			const parts = ['let a = 1; let b = 2; let c = 3; let x = 0; let y = 0;'];
+			for (let j = 0; j < n; j++) parts.push(genStmt(0));
+			parts.push('return [a, b, c, x, y, typeof a];');
+			const body = parts.join('\n');
+			const mod = compileToBytecode(
+				`(function(){\n${body}\n})();`,
+				`w64_${i}.js`,
+			);
+			if (!mod) continue;
+			executed++;
+			let interp;
+			let jit;
+			let nat;
+			try {
+				interp = {
+					ok: true,
+					value: new BytecodeEngine(mod, { executionMode: 'bytecode' }).execute(
+						env,
+					),
+				};
+			} catch (e) {
+				interp = { ok: false, name: e?.name || 'Error' };
+			}
+			try {
+				const eng = new BytecodeEngine(mod, {
+					executionMode: 'auto',
+					hotThreshold: 1,
+				});
+				let v;
+				for (let k = 0; k < 3; k++) v = eng.execute(env, { compileJit });
+				jit = { ok: true, value: v };
+			} catch (e) {
+				jit = { ok: false, name: e?.name || 'Error' };
+			}
+			try {
+				nat = {
+					ok: true,
+					value: new Function(
+						...keys,
+						`"use strict";\nreturn (function(){\n${body}\n})();`,
+					)(...vals),
+				};
+			} catch (e) {
+				nat = { ok: false, name: e?.name || 'Error' };
+			}
+			const fi = fmt(interp);
+			const fj = fmt(jit);
+			const fn = fmt(nat);
+			assert.equal(
+				fj,
+				fi,
+				`JIT vs interp diff at #${i}: interp=${fi} jit=${fj}\n${body}`,
+			);
+			assert.equal(
+				fj,
+				fn,
+				`JIT vs native diff at #${i}: jit=${fj} native=${fn}\n${body}`,
+			);
+		}
+		assert.ok(executed >= 350, `expected >=350 JIT runs, got ${executed}`);
+	});
 });
