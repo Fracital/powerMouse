@@ -1453,6 +1453,8 @@ export class VirtualWebGLRenderingContext {
 
 	viewport(x: number, y: number, width: number, height: number): void {
 		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
 			!Number.isFinite(width) ||
 			!Number.isFinite(height) ||
 			width < 0 ||
@@ -1471,6 +1473,8 @@ export class VirtualWebGLRenderingContext {
 
 	scissor(x: number, y: number, width: number, height: number): void {
 		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
 			!Number.isFinite(width) ||
 			!Number.isFinite(height) ||
 			width < 0 ||
@@ -2588,15 +2592,15 @@ export class VirtualWebGLRenderingContext {
 		offset: number,
 	): void {
 		if (
-			!Number.isFinite(index) ||
-			!Number.isFinite(size) ||
-			!Number.isFinite(stride) ||
-			!Number.isFinite(offset) ||
+			!Number.isInteger(index) ||
 			index < 0 ||
 			index >= this._maxVertexAttribs ||
+			!Number.isInteger(size) ||
 			size < 1 ||
 			size > 4 ||
+			!Number.isInteger(stride) ||
 			stride < 0 ||
+			!Number.isInteger(offset) ||
 			offset < 0
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
