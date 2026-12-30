@@ -3015,11 +3015,12 @@ export class VirtualHistory {
 	readonly #onNavigate: ((url: string, state: unknown) => void) | null;
 	readonly #onPopState: ((state: unknown, url: string) => void) | null;
 
-	constructor(options: VirtualHistoryOptions = {}) {
-		const initialUrl = options.url ?? 'https://example.invalid/';
+	constructor(options: VirtualHistoryOptions | null = {}) {
+		const opts = options ?? {};
+		const initialUrl = opts.url ?? 'https://example.invalid/';
 		this.#entries = [{ url: initialUrl, state: null }];
-		this.#onNavigate = options.onNavigate ?? null;
-		this.#onPopState = options.onPopState ?? null;
+		this.#onNavigate = opts.onNavigate ?? null;
+		this.#onPopState = opts.onPopState ?? null;
 	}
 
 	get length(): number {
@@ -3030,8 +3031,9 @@ export class VirtualHistory {
 		return this.#scrollRestoration;
 	}
 	set scrollRestoration(value: VirtualScrollRestoration) {
-		if (value === 'auto' || value === 'manual') {
-			this.#scrollRestoration = value;
+		const next = String(value);
+		if (next === 'auto' || next === 'manual') {
+			this.#scrollRestoration = next;
 		}
 	}
 

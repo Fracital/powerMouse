@@ -29,7 +29,7 @@ export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
-export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
+export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1045,6 +1045,21 @@ test('VirtualBlob/VirtualResponse/VirtualPerformance validate NaN and coerce onc
 			() => perf.mark('bad', { startTime: Number.NaN }),
 			(err) => err instanceof TypeError,
 		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualHistory accepts null options and coerces scrollRestoration', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const history = new mod.VirtualHistory(null);
+		assert.equal(history.length, 1);
+		assert.equal(history.scrollRestoration, 'auto');
+		history.scrollRestoration = { toString: () => 'manual' };
+		assert.equal(history.scrollRestoration, 'manual');
+		history.scrollRestoration = 'invalid';
+		assert.equal(history.scrollRestoration, 'manual');
 	} finally {
 		cleanup();
 	}
