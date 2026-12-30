@@ -4691,7 +4691,7 @@ function genericForward(
 					);
 				else if (upstream.body && storable(upstream.status, upstream.headers))
 					await cache!.put(cacheKey!, requestHeaders, upstream, upstream.body);
-				else await upstream.body?.cancel();
+				else await upstream.body?.cancel().catch(() => {});
 			});
 		} else {
 			let upstream: Awaited<ReturnType<typeof rewriter.bare.fetch>>;
@@ -6761,6 +6761,8 @@ function keepRepeat(
 			}
 		} catch (error) {
 			return null;
+		} finally {
+			reader.releaseLock();
 		}
 		const body = new Uint8Array(size);
 		let offset = 0;
@@ -10611,7 +10613,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				response.type === 'opaqueredirect' ||
 				(response.status >= 300 && response.status < 400)
 			) {
-				await response.body?.cancel();
+				await response.body?.cancel().catch(() => {});
 				return Response.error();
 			}
 			const mime = (response.headers.get('content-type') ?? '')
