@@ -4947,6 +4947,19 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		const src = this._getActiveColorSurface(true);
 		const dst = this._getActiveColorSurface(false);
 		if (!src || !dst) return;
+		if (
+			!Number.isFinite(srcX0) ||
+			!Number.isFinite(srcY0) ||
+			!Number.isFinite(srcX1) ||
+			!Number.isFinite(srcY1) ||
+			!Number.isFinite(dstX0) ||
+			!Number.isFinite(dstY0) ||
+			!Number.isFinite(dstX1) ||
+			!Number.isFinite(dstY1)
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const dstW = Math.abs(dstX1 - dstX0);
 		const dstH = Math.abs(dstY1 - dstY0);
 		if (dstW === 0 || dstH === 0) return;
