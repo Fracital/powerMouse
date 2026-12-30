@@ -657,3 +657,20 @@ test('ViewportHost canvas bitmap, pixels, and paint frame guard non-finite dimen
 		/: Number\.isFinite\(fallbackTs\)\s*\?\s*Math\.max\(0, Math\.trunc\(fallbackTs\)\)\s*:\s*0;/,
 	);
 });
+test('WorkerDomBridge guards non-finite img size, scrollTo, WebSocket.close, and AbortSignal.timeout', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/vdom/WorkerDomBridge.ts'), 'utf8');
+	assert.match(
+		src,
+		/const n = Number\.isFinite\(raw\) \? Math\.max\(0, Math\.trunc\(raw\)\) : 0;/,
+	);
+	assert.match(
+		src,
+		/scrollX = Number\.isFinite\(rawX\) \? Math\.max\(0, rawX\) : 0;/,
+	);
+	assert.match(
+		src,
+		/!Number\.isFinite\(normalizedCode\) \|\|\s*\(normalizedCode !== 1000/,
+	);
+	assert.match(src, /if \(!Number\.isFinite\(rawMs\) \|\| rawMs < 0\)/);
+});

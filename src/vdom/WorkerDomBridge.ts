@@ -11807,8 +11807,10 @@ export function installWorkerDomGlobals(
 				behavior = xOrOpts.behavior;
 			}
 		} else {
-			scrollX = Math.max(0, Number(xOrOpts) || 0);
-			scrollY = Math.max(0, Number(y) || 0);
+			const rawX = Number(xOrOpts);
+			const rawY = Number(y);
+			scrollX = Number.isFinite(rawX) ? Math.max(0, rawX) : 0;
+			scrollY = Number.isFinite(rawY) ? Math.max(0, rawY) : 0;
 		}
 		const docEl = doc.documentElement;
 		if (docEl) {
@@ -12978,13 +12980,14 @@ export function installWorkerDomGlobals(
 				let normalizedCode: number | undefined;
 				if (code !== undefined) {
 					const rawCode = Number(code);
-					normalizedCode = Number.isFinite(rawCode) ? Math.trunc(rawCode) : 0;
+					normalizedCode = Number.isFinite(rawCode) ? Math.trunc(rawCode) : NaN;
 					if (
-						normalizedCode !== 1000 &&
-						(normalizedCode < 3000 || normalizedCode > 4999)
+						!Number.isFinite(normalizedCode) ||
+						(normalizedCode !== 1000 &&
+							(normalizedCode < 3000 || normalizedCode > 4999))
 					) {
 						throw createBridgeDOMException(
-							`Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. ${rawCode} is neither.`,
+							`Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. ${String(rawCode)} is neither.`,
 							'InvalidAccessError',
 						);
 					}
@@ -13138,8 +13141,14 @@ export function installWorkerDomGlobals(
 				configurable: true,
 				writable: true,
 				value: function timeout(ms: number): AbortSignal {
+					const rawMs = Number(ms);
+					if (!Number.isFinite(rawMs) || rawMs < 0) {
+						throw new TypeError(
+							`Failed to execute 'timeout' on 'AbortSignal': invalid timeout ${rawMs}`,
+						);
+					}
 					const ctrl = new AbortController();
-					const delay = Math.max(0, Number(ms) || 0);
+					const delay = rawMs;
 					const timer = setTimeout(() => {
 						ownedTimers.delete(timer);
 						if (!ctrl.signal.aborted) {
