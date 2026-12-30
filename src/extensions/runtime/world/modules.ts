@@ -88,9 +88,9 @@ export class ModuleLoader {
 		return `${this.channel}${CONTENT_SCRIPT_ROUTE}/${this.id}/${this.generation}/m${parsed.pathname}`;
 	}
 
-	#load(url: string): Promise<ModuleRecord> {
+	#ensure(url: string): ModuleRecord {
 		const known = this.#records.get(url);
-		if (known) return known.ready;
+		if (known) return known;
 		const namespace = objectCreate(null) as Record<PropertyKey, unknown>;
 		defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
 		const record: ModuleRecord = {
@@ -112,15 +112,27 @@ export class ModuleLoader {
 				);
 			const description = this.evaluate(await response.text()) as Description;
 			record.description = description;
-			record.imports = await natives.Promise.all(
-				description.i.map((specifier) =>
-					this.#load(this.resolve(specifier, url)),
-				),
+			record.imports = description.i.map((specifier) =>
+				this.#ensure(this.resolve(specifier, url)),
 			);
 			return record;
 		})();
 		this.#records.set(url, record);
-		return record.ready;
+		return record;
+	}
+
+	async #load(
+		url: string,
+		seen: Set<ModuleRecord> = new Set(),
+	): Promise<ModuleRecord> {
+		const record = this.#ensure(url);
+		if (seen.has(record)) return record;
+		seen.add(record);
+		await record.ready;
+		await natives.Promise.all(
+			record.imports.map((dependency) => this.#load(dependency.url, seen)),
+		);
+		return record;
 	}
 
 	/** make a module's namespace and run its body to where its exports are defined */
