@@ -281,6 +281,13 @@ export const DEFAULT_SANDBOX =
 	'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock allow-storage-access-by-user-activation';
 
 const SANDBOXED_FOCUS = 'focus-without-user-activation';
+const FOCUS_WITHOUT_USER_ACTIVATION_RE =
+	/(^|;)\s*focus-without-user-activation(\s|;|$)/i;
+
+function stripUrlHash(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+}
 
 /**
  * The allow attribute a frame the controller sandboxes is given: the host's,
@@ -305,7 +312,10 @@ export function allowWithFocus(allow: string | null): string | null {
 		// no featurePolicy (not Chrome): nothing to name
 	}
 	const base = allow?.trim() ?? '';
-	if (!known || /(^|;)\s*focus-without-user-activation(\s|;|$)/i.test(base))
+	if (
+		!known ||
+		(base.length >= 29 && FOCUS_WITHOUT_USER_ACTIVATION_RE.test(base))
+	)
 		return null;
 	return `${base}${base && !base.endsWith(';') ? '; ' : base ? ' ' : ''}${SANDBOXED_FOCUS}`;
 }
