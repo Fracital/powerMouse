@@ -204,15 +204,18 @@ export default class IFrameModule extends Module<DocumentClient> {
 		// would. Wraps the DOMHooks hook, which routed the URL (or handed a
 		// tab to the host and returned null).
 		realm.open = proxyModule.wrapFunction(realm.open, (target, that, args) => {
-			const page = args[0];
+			const page = args[0] === undefined ? undefined : String(args[0]);
+			if (page !== undefined) args[0] = page;
 			// the popup's first navigation is decided by this document's
 			// opener policy facts (src/coop.ts), told before it starts
 			try {
-				const url = new URL(String(page), moduleClient.baseHref);
-				if (page !== undefined && HTTP_PROTO_RE.test(url.protocol))
-					moduleClient
-						.getModule(NavigationHintModule)
-						?.hint(url.href, undefined, undefined, true);
+				if (page !== undefined) {
+					const url = new URL(page, moduleClient.baseHref);
+					if (HTTP_PROTO_RE.test(url.protocol))
+						moduleClient
+							.getModule(NavigationHintModule)
+							?.hint(url.href, undefined, undefined, true);
+				}
 			} catch (error) {
 				// no URL: nothing navigates
 			}
