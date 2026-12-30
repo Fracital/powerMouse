@@ -766,7 +766,8 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	readonly pointerLockElement: VirtualElement | null = null;
 
 	constructor(host: VirtualElement, init: VirtualShadowRootInit) {
-		const mode = String(init.mode);
+		const opts = init ?? ({} as VirtualShadowRootInit);
+		const mode = String(opts.mode);
 		if (mode !== 'open' && mode !== 'closed') {
 			throw new TypeError(
 				`Failed to construct 'ShadowRoot': invalid mode '${mode}'`,
@@ -777,10 +778,10 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		super(doc, allocId);
 		this.host = host;
 		this.mode = mode;
-		this.delegatesFocus = Boolean(init.delegatesFocus);
-		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
-		this.clonable = Boolean(init.clonable);
-		this.serializable = Boolean(init.serializable);
+		this.delegatesFocus = Boolean(opts.delegatesFocus);
+		this.slotAssignment = opts.slotAssignment === 'manual' ? 'manual' : 'named';
+		this.clonable = Boolean(opts.clonable);
+		this.serializable = Boolean(opts.serializable);
 	}
 
 	get innerHTML(): string {
@@ -2267,7 +2268,13 @@ export class VirtualAbortSignal extends VirtualEventTarget {
 
 		const cleanups: (() => void)[] = [];
 		const onSourceAbort = (source: VirtualAbortSignal): void => {
-			for (const off of cleanups) off();
+			for (const off of cleanups) {
+				try {
+					off();
+				} catch {
+					// Ignore removeEventListener errors during abort cleanup.
+				}
+			}
 			cleanups.length = 0;
 			composite._abort(source.reason);
 		};
