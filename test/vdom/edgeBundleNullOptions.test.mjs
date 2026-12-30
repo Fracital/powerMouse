@@ -724,3 +724,15 @@ test('ViewportHost nodeId attribute parser guards non-finite parseInt', async ()
 		/const parsed = Number\.parseInt\(attr, 10\);\s*if \(Number\.isFinite\(parsed\) && parsed >= 0\)/,
 	);
 });
+
+test('inject XMLHttpRequest guards content-length parseInt radix and finiteness', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/inject/dom/modules/XMLHttpRequest.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/const length =\s*Number\.isFinite\(parsedLen\) && parsedLen >= 0 \? parsedLen : 1000;/,
+	);
+});

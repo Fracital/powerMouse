@@ -534,8 +534,10 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 
 				const parsedLen = parseInt(
 					response.headers.get('content-length') || '',
+					10,
 				);
-				const length = isNaN(parsedLen) ? 1000 : parsedLen;
+				const length =
+					Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : 1000;
 
 				this.dispatchEvent(
 					new ProgressEvent('load', {
