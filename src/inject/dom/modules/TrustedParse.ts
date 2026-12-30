@@ -43,6 +43,7 @@ export default class TrustedParseModule extends Module<DocumentClient> {
 							sink,
 							() => {},
 						);
+						if (passed === null) return undefined;
 						const next = [...args];
 						const str = String(passed);
 						next[0] =
