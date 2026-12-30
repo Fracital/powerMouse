@@ -3169,6 +3169,7 @@ export class VirtualTokenList implements Iterable<string> {
 		if (!raw) return [];
 		const trimmed = raw.trim();
 		if (!trimmed) return [];
+		if (!/\s/.test(trimmed)) return [trimmed];
 		return trimmed.split(/\s+/);
 	}
 
@@ -3198,7 +3199,35 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	contains(token: string): boolean {
-		return this.getTokens().includes(String(token));
+		const raw = this.element.getAttribute('class');
+		if (!raw) return false;
+		const str = String(token);
+		if (!str || /\s/.test(str) || !raw.includes(str)) return false;
+		if (raw === str) return true;
+		const tLen = str.length;
+		const len = raw.length;
+		let pos = 0;
+		while ((pos = raw.indexOf(str, pos)) !== -1) {
+			const before = pos === 0 ? 32 : raw.charCodeAt(pos - 1);
+			const end = pos + tLen;
+			const after = end === len ? 32 : raw.charCodeAt(end);
+			if (
+				(before === 32 ||
+					before === 9 ||
+					before === 10 ||
+					before === 12 ||
+					before === 13) &&
+				(after === 32 ||
+					after === 9 ||
+					after === 10 ||
+					after === 12 ||
+					after === 13)
+			) {
+				return true;
+			}
+			pos += 1;
+		}
+		return false;
 	}
 
 	add(...tokens: string[]): void {

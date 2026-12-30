@@ -4200,7 +4200,16 @@ function getPreloadLinkKind(
 	if (el.localName !== 'link') return null;
 	const rel = el.getAttribute('rel');
 	if (!rel) return null;
-	const tokens = rel.toLowerCase().trim().split(/\s+/);
+	const lower = rel.toLowerCase().trim();
+	if (!lower.includes('preload')) return null;
+	if (lower === 'modulepreload') return 'script';
+	if (lower === 'preload') {
+		const asAttr = (el.getAttribute('as') ?? '').toLowerCase().trim();
+		if (asAttr === 'script') return 'script';
+		if (asAttr === 'style') return 'stylesheet';
+		return null;
+	}
+	const tokens = lower.split(/\s+/);
 	if (tokens.includes('modulepreload')) return 'script';
 	if (tokens.includes('preload')) {
 		const asAttr = (el.getAttribute('as') ?? '').toLowerCase().trim();

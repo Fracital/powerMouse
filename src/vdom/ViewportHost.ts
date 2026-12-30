@@ -1679,6 +1679,9 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 	return { baseUrl: rawUrl.slice(0, hashIdx), hash: rawUrl.slice(hashIdx) };
 }
 
+const stylePropRegexCache = new Map<string, RegExp>();
+const IMPORTANT_END_RE = /\s*!important\s*$/;
+
 function resolveDualColorScheme(
 	raw: string,
 	hostScheme: 'light' | 'dark',
@@ -4766,10 +4769,18 @@ export class ViewportHost {
 				el.style?.cssText ??
 				''
 			).toLowerCase();
-			if (!raw) return '';
-			const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
+			if (!raw || !raw.includes(prop)) return '';
+			let re = stylePropRegexCache.get(prop);
+			if (!re) {
+				re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
+				stylePropRegexCache.set(prop, re);
+			}
 			const m = re.exec(raw);
-			return m ? m[1].replace(/\s*!important\s*$/, '').trim() : '';
+			if (!m) return '';
+			const val = m[1];
+			return val.includes('!')
+				? val.replace(IMPORTANT_END_RE, '').trim()
+				: val.trim();
 		};
 
 		const overflow = readStyleProp('overflow');
