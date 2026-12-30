@@ -250,11 +250,13 @@ function defineIn(
 	const src = script ? natives.scriptSrc(script) : '';
 	// (a local frame's route runs as the text the runtime fetched: loadRoute)
 	const own = !!script && script === doc.inline;
+	const queryAt = src.indexOf('?');
+	const srcPath = queryAt === -1 ? src : src.slice(0, queryAt);
 	if (
 		(typeof given !== 'function' && typeof given !== 'string') ||
 		(!own &&
 			(!src.includes(`/${CONTENT_SCRIPT_ROUTE}/${id}/`) ||
-				!src.split('?')[0].endsWith(`/${key}.js`)))
+				!srcPath.endsWith(`/${key}.js`)))
 	)
 		return;
 	const fn: Defined =
@@ -910,8 +912,13 @@ const documentGet = ownGet('document');
  */
 function localDocument(child: unknown, url: unknown, hidden: unknown) {
 	if (!creators.size || !payload?.content || typeof url !== 'string') return;
-	const about = /^about:(blank|srcdoc)$/.test(url);
-	if (!about && !/^(blob|data):/.test(url)) return;
+	if (
+		url !== 'about:blank' &&
+		url !== 'about:srcdoc' &&
+		!url.startsWith('blob:') &&
+		!url.startsWith('data:')
+	)
+		return;
 	if (!parentGet || !documentGet) return;
 	const win = child as Global;
 	let document: Document;
@@ -1025,9 +1032,9 @@ function pageKind(given: RuntimePayload): {
 function extensionFont(): string {
 	const agent =
 		(natives.global as unknown as Window).navigator?.userAgent ?? '';
-	if (/Windows/.test(agent)) return "'Segoe UI', Tahoma, sans-serif";
-	if (/CrOS/.test(agent)) return 'Roboto, sans-serif';
-	if (/Mac OS X/.test(agent)) return 'system-ui, sans-serif';
+	if (agent.includes('Windows')) return "'Segoe UI', Tahoma, sans-serif";
+	if (agent.includes('CrOS')) return 'Roboto, sans-serif';
+	if (agent.includes('Mac OS X')) return 'system-ui, sans-serif';
 	return 'system-ui, Arial, sans-serif';
 }
 
