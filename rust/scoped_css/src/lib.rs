@@ -1517,4 +1517,69 @@ mod tests {
             assert!(out.css.contains(&format!(".cv-{i}")));
         }
     }
+    #[test]
+    fn deterministic_200_media_range_container_supports_prefers_fuzz() {
+        let mut state: u32 = 0x2a3b_4c5d;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (30rem <= width <= 80rem) and (aspect-ratio >= 16/9) { .mr { display: grid; } }",
+            "@media (prefers-reduced-motion: reduce) and (prefers-contrast: more) { .pm { animation: none; } }",
+            "@container card (inline-size > 400px) and style(--theme: dark) { .ct { color: #fff; } }",
+            "@supports (container-type: inline-size) and (not (display: masonry)) { .sp { container-type: inline-size; } }",
+            "@layer a.b { @scope (.root) to (.hole) { :scope > .leaf { gap: 1rem; } } }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .rg-{i} {{ margin: 0; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".rg-{i}")));
+        }
+    }
+
+    #[test]
+    fn deterministic_200_keyframes_font_face_nesting_pseudo_element_fuzz() {
+        let mut state: u32 = 0x3b4c_5d6e;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@keyframes pulse-kf { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }",
+            "@font-face { font-family: \"Inter Var\"; src: url(\"inter.woff2\") format(\"woff2\"); font-display: swap; }",
+            ".card { &::before { content: \"\\00a0\"; } &::after { content: \"\"; } &:has(> .active) { border-color: #09f; } }",
+            ".list > :is(li, dd)::marker { color: var(--mk, #666); }",
+            "::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.25s; }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .ps-{i} {{ display: block; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".ps-{i}")));
+        }
+    }
 }
