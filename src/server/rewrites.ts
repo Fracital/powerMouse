@@ -2058,11 +2058,13 @@ function genericForward(
 		// that arrives after it is cancelled, or the transport goes on
 		// receiving a body nobody will read
 		let aborted = false;
+		let rejectAbort: (reason?: unknown) => void = () => {};
+		const abort = () => {
+			aborted = true;
+			rejectAbort(ABORTED);
+		};
 		const abortedSoon = new Promise<never>((_, reject) => {
-			const abort = () => {
-				aborted = true;
-				reject(ABORTED);
-			};
+			rejectAbort = reject;
 			if (abortId) pendingAborts.set(abortId, abort);
 			requestAborts.set(serverRequest, abort);
 			if (!signal) return;
@@ -6572,6 +6574,7 @@ function genericForward(
 			clearTimeout(timer);
 			release?.();
 			if (abortId) pendingAborts.delete(abortId);
+			signal?.removeEventListener('abort', abort);
 			if (navigation) {
 				const stops = navigationStops.get(navigation);
 				stops?.delete(stop);
