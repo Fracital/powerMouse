@@ -35,6 +35,8 @@ const claimants = new Map<string, { client: string; expires: number }>();
 /** clients that claimed nothing, or never claimed while a request waited */
 const unbound = new Set<string>();
 const waiters = new Map<string, Set<(vouched: Vouched | null) => void>>();
+/** monotonic counter bumped on every settle so boundClient detects concurrent claims */
+let settleEpoch = 0;
 /** full real URL of a dialing-mode (just-call-stomp) document, keyed by clientId */
 const calledUrls = new Map<string, string>();
 
@@ -56,6 +58,7 @@ function sweep(now: number) {
 }
 
 function settle(clientId: string, vouched: Vouched | null) {
+	settleEpoch++;
 	if (vouched) {
 		unbound.delete(clientId);
 		recordBlobOrigin(keyOf(clientId), vouched.origin, clientId, vouched.top);
@@ -138,13 +141,18 @@ export async function boundClient(
 	wait: boolean,
 ): Promise<{ client: URL; top: string | null; url?: string } | null> {
 	const key = keyOf(clientId);
-	const client = await knownOriginOf(key);
-	if (client) {
-		return {
-			client,
-			top: await knownTopSiteOf(key),
-			url: calledUrls.get(clientId),
-		};
+	for (;;) {
+		const before = settleEpoch;
+		const client = await knownOriginOf(key);
+		if (client) {
+			return {
+				client,
+				top: await knownTopSiteOf(key),
+				url: calledUrls.get(clientId),
+			};
+		}
+		if (settleEpoch !== before) continue;
+		break;
 	}
 	if (!wait || unbound.has(clientId)) return null;
 	const vouched = await new Promise<Vouched | null>((resolve) => {
