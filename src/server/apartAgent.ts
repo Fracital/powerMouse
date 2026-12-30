@@ -74,8 +74,15 @@ export function apartAgentResponse(token: string): Response | null {
 	const script = tokens.get(token);
 	if (script === undefined) return null;
 	tokens.delete(token);
+	const safeScript =
+		script.includes('&') ||
+		script.includes('"') ||
+		script.includes('<') ||
+		script.includes('>')
+			? script.replace(ATTR_ESCAPE_RE, escapeAttr)
+			: script;
 	return new Response(
-		`<!doctype html><meta charset="utf-8"><title>STomp</title><script src="${script.replace(ATTR_ESCAPE_RE, escapeAttr)}"></script>`,
+		`<!doctype html><meta charset="utf-8"><title>STomp</title><script src="${safeScript}"></script>`,
 		AGENT_RESPONSE_INIT,
 	);
 }

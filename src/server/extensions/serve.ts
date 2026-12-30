@@ -69,7 +69,9 @@ function answer(
 }
 
 const escapeAttribute = (text: string) =>
-	text.replace(ESC_ATTR_RE, escAttrChar);
+	text.includes('&') || text.includes('"') || text.includes('<')
+		? text.replace(ESC_ATTR_RE, escAttrChar)
+		: text;
 
 /** the page Chrome generates for `background.scripts` */
 export function backgroundPage(scripts: string[]): string {
