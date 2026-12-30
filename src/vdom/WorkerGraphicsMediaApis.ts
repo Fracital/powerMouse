@@ -7377,7 +7377,11 @@ export function installWorkerGraphicsMediaApis(
 			}
 			pendingAudioDecodes.clear();
 			for (const ctx of Array.from(activeAudioContexts)) {
-				ctx.close().catch(() => {});
+				try {
+					ctx.close().catch(() => {});
+				} catch {
+					// Ignore audio context close errors during teardown.
+				}
 			}
 			activeAudioContexts.clear();
 			if (mediaSession) {
@@ -7391,7 +7395,11 @@ export function installWorkerGraphicsMediaApis(
 			transferredCanvases.clear();
 			revokedObjectUrls.clear();
 			for (const ms of activeMediaSources) {
-				ms._disposeBridge();
+				try {
+					ms._disposeBridge();
+				} catch {
+					// Ignore media source dispose errors during teardown.
+				}
 			}
 			activeMediaSources.clear();
 			for (const es of Array.from(activeEventSources)) {
