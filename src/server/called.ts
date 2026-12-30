@@ -651,6 +651,10 @@ function callHold(event: FetchEvent, pathname: string): boolean {
 				request.signal?.removeEventListener('abort', finish);
 				resolve(new Response(null, HOLD_RESPONSE_INIT));
 			};
+			if (request.signal?.aborted) {
+				resolve(new Response(null, HOLD_RESPONSE_INIT));
+				return;
+			}
 			const timer = setTimeout(finish, HOLD_MS);
 			request.signal?.addEventListener('abort', finish, ONCE);
 		}),
