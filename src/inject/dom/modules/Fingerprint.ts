@@ -643,19 +643,36 @@ export default class FingerprintModule extends Module<DocumentClient> {
 		if (fonts && checkProto?.check) {
 			const native = checkProto.check;
 			// read the family tokens out of a CSS font shorthand and judge them
+			const stripOuterQuotes = (s: string): string => {
+				let start = 0;
+				let end = s.length;
+				if (
+					start < end &&
+					(s.charCodeAt(start) === 34 || s.charCodeAt(start) === 39)
+				) {
+					start++;
+				}
+				if (
+					end > start &&
+					(s.charCodeAt(end - 1) === 34 || s.charCodeAt(end - 1) === 39)
+				) {
+					end--;
+				}
+				return start === 0 && end === s.length ? s : s.slice(start, end);
+			};
 			const familiesAllowed = (shorthand: string): boolean => {
 				// the family list is everything after the last size/line-height token;
 				// cheap heuristic: split on commas, take the trailing word of the
 				// first chunk and the whole of the rest
 				const families = shorthand.split(',');
 				for (let i = 0; i < families.length; i++) {
-					let family = families[i].trim().replace(/^["']|["']$/g, '');
+					let family = stripOuterQuotes(families[i].trim());
 					if (i === 0) {
 						// strip the leading "<style> <variant> <weight> <size>" run
 						const parts = family.split(/\s+/);
 						family = parts[parts.length - 1];
 					}
-					family = family.replace(/^["']|["']$/g, '').toLowerCase();
+					family = stripOuterQuotes(family).toLowerCase();
 					if (family && !FONT_ALLOWLIST.includes(family)) return false;
 				}
 				return true;

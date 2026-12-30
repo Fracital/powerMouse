@@ -173,7 +173,8 @@ export default class LocationModule extends Module<DocumentClient> {
 				// (nor is '' where it has none: measured, url-shapes).
 				// The document's own address: an about:srcdoc document's
 				// `url` is its parent's
-				const input = String(args[0]).replace(/^#/, '');
+				const rawHash = String(args[0]);
+				const input = rawHash.charCodeAt(0) === 35 ? rawHash.slice(1) : rawHash;
 				const at = temp.href;
 				if (!input && !at.includes('#')) return;
 				if (input) Reflect.apply(urlDescriptor.set!, temp, [input]);
