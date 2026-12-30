@@ -59,6 +59,31 @@ function resolveHttpUrl(baseUrl, raw) {
 	}
 }
 
+const REL_WS_RE = /\s/;
+function isRelWs(str, i) {
+	const c = str.charCodeAt(i);
+	if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)
+		return true;
+	return c >= 127 && REL_WS_RE.test(str[i]);
+}
+
+function hasRelToken(rel, token) {
+	if (rel === token) return true;
+	const tlen = token.length;
+	const rlen = rel.length;
+	if (rlen < tlen) return false;
+	let pos = 0;
+	for (;;) {
+		const idx = rel.indexOf(token, pos);
+		if (idx === -1) return false;
+		const beforeOk = idx === 0 || isRelWs(rel, idx - 1);
+		const end = idx + tlen;
+		const afterOk = end === rlen || isRelWs(rel, end);
+		if (beforeOk && afterOk) return true;
+		pos = idx + 1;
+	}
+}
+
 function discoverHtmlResources(html, baseUrl, flags, viewport, vdom) {
 	const { PB_ENTRY_TYPE, PB_FLAG, selectSrcsetCandidate } = vdom;
 	const seen = new Set([baseUrl]);
@@ -85,20 +110,23 @@ function discoverHtmlResources(html, baseUrl, flags, viewport, vdom) {
 		}
 
 		if (tag === 'link') {
-			const rel = (attrs.rel ?? '').toLowerCase().split(/\s+/);
+			const rel = (attrs.rel ?? '').toLowerCase();
 			const href = attrs.href ?? '';
 			if (!href) continue;
-			if (rel.includes('stylesheet') && flags & PB_FLAG.CSS) {
+			if (hasRelToken(rel, 'stylesheet') && flags & PB_FLAG.CSS) {
 				push(PB_ENTRY_TYPE.CSS, href);
 			} else if (
-				(rel.includes('icon') || rel.includes('apple-touch-icon')) &&
+				(hasRelToken(rel, 'icon') || hasRelToken(rel, 'apple-touch-icon')) &&
 				flags & PB_FLAG.ICONS
 			) {
 				push(PB_ENTRY_TYPE.ICON, href);
-			} else if (rel.includes('preload') || rel.includes('modulepreload')) {
+			} else if (
+				hasRelToken(rel, 'preload') ||
+				hasRelToken(rel, 'modulepreload')
+			) {
 				const asAttr = (attrs.as ?? '').toLowerCase();
 				if (
-					(rel.includes('modulepreload') || asAttr === 'script') &&
+					(hasRelToken(rel, 'modulepreload') || asAttr === 'script') &&
 					flags & PB_FLAG.JS
 				) {
 					push(PB_ENTRY_TYPE.JS, href);
