@@ -471,6 +471,18 @@ function manifestEntries(manifest: Manifest): ScriptEntry[] {
 	}));
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
+function encodeHexId(prefix: string, id: string): string {
+	const raw = utf8Bytes(id);
+	let out = prefix;
+	for (let i = 0; i < raw.length; i++) {
+		const code = raw.charCodeAt(i);
+		out += HEX_CHARS[code >> 4] + HEX_CHARS[code & 15];
+	}
+	return out;
+}
+
 /** a scripting registration (RegisteredContentScript) as an entry */
 export function registrationEntry(
 	script: Record<string, unknown>,
@@ -482,7 +494,7 @@ export function registrationEntry(
 			`Invalid content script id ${JSON.stringify(id)}.`,
 		);
 	return {
-		key: `r${[...utf8Bytes(id)].map((char) => char.charCodeAt(0).toString(16).padStart(2, '0')).join('')}`,
+		key: encodeHexId('r', id),
 		id,
 		matches: (script.matches as string[]) ?? [],
 		excludeMatches: (script.excludeMatches as string[]) ?? [],
@@ -518,7 +530,7 @@ export function userScriptEntry(script: Record<string, unknown>): ScriptEntry {
 				: cleanPath(String(source?.file ?? '')),
 	);
 	return {
-		key: `u${[...utf8Bytes(id)].map((char) => char.charCodeAt(0).toString(16).padStart(2, '0')).join('')}`,
+		key: encodeHexId('u', id),
 		id,
 		matches: (script.matches as string[]) ?? [],
 		excludeMatches: (script.excludeMatches as string[]) ?? [],

@@ -1222,9 +1222,29 @@ export async function byteRange(
  * caches keep of the origin: the "cache" type, or "*"
  */
 export function clearsCache(header: string | null): boolean {
-	return (header || '')
-		.split(',')
-		.some((type) => /^\s*"(cache|\*)"\s*$/.test(type));
+	if (!header) return false;
+	if (!header.includes('"cache"') && !header.includes('"*"')) return false;
+	let start = 0;
+	const len = header.length;
+	while (start <= len) {
+		const comma = header.indexOf(',', start);
+		const end = comma === -1 ? len : comma;
+		let a = start;
+		let b = end;
+		while (a < b && header.charCodeAt(a) <= 32) a++;
+		while (b > a && header.charCodeAt(b - 1) <= 32) b--;
+		if (
+			(b - a === 7 && header.slice(a, b) === '"cache"') ||
+			(b - a === 3 &&
+				header.charCodeAt(a) === 34 &&
+				header.charCodeAt(a + 1) === 42 &&
+				header.charCodeAt(a + 2) === 34)
+		)
+			return true;
+		if (comma === -1) break;
+		start = comma + 1;
+	}
+	return false;
 }
 
 /**

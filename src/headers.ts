@@ -168,6 +168,17 @@ export function capitalizeHeaders(headers: Headers): RawHeaders {
  * that crosses as it is keeps it, and the browser checks the origin's bytes
  * as natively.
  */
+const LINK_ENTRY_RE = /^\s*<([^>]*)>(.*)$/s;
+const LINK_INTEGRITY_RE = /;\s*integrity\s*=\s*(?:"[^"]*"|[^;]*)/gi;
+
+function stripOuterQuotes(value: string): string {
+	const len = value.length;
+	if (len === 0) return value;
+	const a = value.charCodeAt(0) === 34 ? 1 : 0;
+	const b = len > a && value.charCodeAt(len - 1) === 34 ? len - 1 : len;
+	return a === 0 && b === len ? value : value.slice(a, b);
+}
+
 export function rewriteLinkHeader(
 	value: string,
 	route: (
@@ -176,33 +187,56 @@ export function rewriteLinkHeader(
 		raw: Record<string, string>,
 	) => { href: string; rewritten: boolean },
 ): string {
-	return value
-		.split(/,(?=\s*<)/)
-		.map((link) => {
-			const match = /^\s*<([^>]*)>(.*)$/s.exec(link);
-			if (!match) return link;
-			// each parameter lower-cased (`params`) and as written (`raw`: an
-			// integrity's digests are case-sensitive)
-			const params: Record<string, string> = {};
-			const raw: Record<string, string> = {};
-			for (const param of match[2].split(';')) {
-				const [name, ...rest] = param.split('=');
-				if (!name.trim()) continue;
-				const value = rest.join('=').trim().replace(/^"|"$/g, '');
-				raw[name.trim().toLowerCase()] = value;
-				params[name.trim().toLowerCase()] = value.toLowerCase();
+	const parts = value.split(/,(?=\s*<)/);
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		if (i > 0) out += ',';
+		const link = parts[i];
+		const match = LINK_ENTRY_RE.exec(link);
+		if (!match) {
+			out += link;
+			continue;
+		}
+		// each parameter lower-cased (`params`) and as written (`raw`: an
+		// integrity's digests are case-sensitive)
+		const tail = match[2];
+		const params: Record<string, string> = {};
+		const raw: Record<string, string> = {};
+		let start = 0;
+		const tailLen = tail.length;
+		while (start <= tailLen) {
+			const semi = tail.indexOf(';', start);
+			const end = semi === -1 ? tailLen : semi;
+			const eq = tail.indexOf('=', start);
+			let name: string;
+			let paramValue: string;
+			if (eq === -1 || eq >= end) {
+				name = tail.slice(start, end).trim();
+				paramValue = '';
+			} else {
+				name = tail.slice(start, eq).trim();
+				paramValue = stripOuterQuotes(tail.slice(eq + 1, end).trim());
 			}
-			try {
-				const { href, rewritten } = route(match[1], params, raw);
-				const rest = rewritten
-					? match[2].replace(/;\s*integrity\s*=\s*(?:"[^"]*"|[^;]*)/gi, '')
-					: match[2];
-				return `<${href}>${rest}`;
-			} catch (error) {
-				return link;
+			if (name) {
+				const lowerName = name.toLowerCase();
+				raw[lowerName] = paramValue;
+				params[lowerName] = paramValue.toLowerCase();
 			}
-		})
-		.join(',');
+			if (semi === -1) break;
+			start = semi + 1;
+		}
+		try {
+			const { href, rewritten } = route(match[1], params, raw);
+			const rest =
+				rewritten && raw.integrity !== undefined
+					? tail.replace(LINK_INTEGRITY_RE, '')
+					: tail;
+			out += `<${href}>${rest}`;
+		} catch (error) {
+			out += link;
+		}
+	}
+	return out;
 }
 
 export function isStandardHeader(header: string) {
