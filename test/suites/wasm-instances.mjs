@@ -43,10 +43,8 @@ await esbuild.build({
 	outfile: bundle,
 	logLevel: 'silent',
 });
-const lib = await import(`${bundle}?wasm`);
-const { thread, BufferInstance } = lib;
-
-// every instance any thread here makes
+// every instance any thread here makes (patched before importing the bundle,
+// because src/wasm/module.ts snapshots WebAssembly.Instance at load time)
 let made = 0;
 const Native = WebAssembly.Instance;
 WebAssembly.Instance = class extends Native {
@@ -55,6 +53,8 @@ WebAssembly.Instance = class extends Native {
 		made++;
 	}
 };
+const lib = await import(`${bundle}?wasm`);
+const { thread, BufferInstance } = lib;
 const during = (work) => {
 	const before = made;
 	const result = work();
