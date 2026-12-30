@@ -3347,7 +3347,9 @@ export async function installCommand(
 }
 
 const clamp = (value: number, low: number, high: number) =>
-	Math.min(high, Math.max(low, Math.round(value)));
+	Number.isFinite(value)
+		? Math.min(high, Math.max(low, Math.round(value)))
+		: low;
 
 /**
  * `controller.extensions`: install, list and manage Chrome extensions, and

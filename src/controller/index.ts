@@ -2299,13 +2299,17 @@ export class StompController extends EventTarget {
 			if (this.transportHost === 'page') this.#note(note);
 		});
 		this.#sandbox = init.sandbox === undefined ? DEFAULT_SANDBOX : init.sandbox;
+		const rawRewriteWorkers = init.rewriteWorkers;
 		const rewriteWorkers = capRewriteWorkers(
-			Math.max(0, Math.floor(init.rewriteWorkers ?? defaultRewriteWorkers())),
+			rawRewriteWorkers !== undefined && Number.isFinite(rawRewriteWorkers)
+				? Math.max(0, Math.floor(rawRewriteWorkers))
+				: defaultRewriteWorkers(),
 		);
-		this.#rewriteTimeout = Math.min(
-			120000,
-			Math.max(50, init.rewriteTimeout ?? DEFAULT_REWRITE_TIMEOUT_MS),
-		);
+		const rawRewriteTimeout = init.rewriteTimeout;
+		this.#rewriteTimeout =
+			rawRewriteTimeout !== undefined && Number.isFinite(rawRewriteTimeout)
+				? Math.min(120000, Math.max(50, rawRewriteTimeout))
+				: DEFAULT_REWRITE_TIMEOUT_MS;
 		this.#onRequest = init.onRequest;
 		this.#rules = init.rules ?? [];
 		// each change pushes the whole set to the worker (fire and forget: it is
