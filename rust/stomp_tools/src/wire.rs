@@ -1914,4 +1914,49 @@ mod tests {
 			assert_eq!(p.payload, &raw[..4]);
 		}
 	}
+
+	#[test]
+	fn wire_200_wave204_png_lz4_varuint_nested_floats_ws_ctrl_fuzz() {
+		let mut state: u32 = 0x2040_0204;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let floats = [0.0f64, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1.5];
+		let bad_v: &[&[u8]] = &[&[0x80, 0x80, 0x80, 0x80, 0x10], &[0xff, 0xff, 0xff, 0xff, 0x7f], &[0x7f]];
+		for i in 0..200u32 {
+			let n = next();
+			if (i & 3) == 0 {
+				assert!(encode_png_rgba(0, 2, &[]).is_err());
+				assert!(encode_png_rgba(2, 0, &[]).is_err());
+			}
+			let pat = 1 + ((n as usize) % 24);
+			let src: Vec<u8> = (0..(pat * 4)).map(|k| ((k % pat) as u8) ^ (i as u8)).collect();
+			let comp = lz4_compress_block(&src);
+			assert_eq!(lz4_decompress_block(&comp, src.len()).expect("lz4 ok"), src);
+			let mut r = Reader::new(bad_v[(n as usize) % bad_v.len()], 0);
+			let _ = r.read_varuint();
+			if (i & 7) == 0 {
+				let f = floats[((n >> 4) as usize) % floats.len()];
+				let mut v = WireValue::Float64(f);
+				for d in 0..3 {
+					let mut m = BTreeMap::new();
+					m.insert(format!("w{d}"), v);
+					v = WireValue::Array(vec![WireValue::Object(m)]);
+				}
+				let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, true).expect("enc ok");
+				let dec = decode_wire_message(&frame).expect("dec ok");
+				if !f.is_nan() {
+					assert_eq!(dec.payload, v);
+				}
+			}
+			let mask = if (i & 1) == 0 { Some([n as u8; 4]) } else { None };
+			let ws = ws_encode_frame(true, if (i & 2) == 0 { 8 } else { 10 }, &[i as u8; 6], mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, &[i as u8; 6]);
+		}
+	}
 }
