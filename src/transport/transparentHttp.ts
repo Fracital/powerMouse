@@ -976,6 +976,10 @@ export default class TransparentHttpTransport implements ProxyTransport {
 				const err = signal.reason ?? new DOMException('Aborted', 'AbortError');
 				this.#abortStream(stream, err);
 			};
+			if (signal.aborted) {
+				onAbort();
+				return headPromise;
+			}
 			signal.addEventListener('abort', onAbort, { once: true });
 			stream.abortCleanup = () => signal.removeEventListener('abort', onAbort);
 		}
