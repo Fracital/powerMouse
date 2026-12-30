@@ -2990,7 +2990,11 @@ export class ShadowFrame {
 		this.unregisterSlotDeath?.();
 		this.unregisterSlotDeath = null;
 		if (this.inProcessRuntime) {
-			this.inProcessRuntime.dispose();
+			try {
+				this.inProcessRuntime.dispose();
+			} catch {
+				// Ignore runtime dispose failure during teardown.
+			}
 			this.inProcessRuntime = null;
 		} else {
 			this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
@@ -3010,7 +3014,11 @@ export class ShadowFrame {
 			).removeEventListener?.('error', this.workerErrorListener);
 			this.workerErrorListener = null;
 		}
-		this.handle.dispose();
+		try {
+			this.handle.dispose();
+		} catch {
+			// Ignore handle dispose failure during teardown.
+		}
 	}
 
 	private migrateWorkerToSite(nextSiteKey: string, nextOrigin: string): void {
@@ -5012,7 +5020,11 @@ export class ShadowFrame {
 		this.historyEntries.length = 0;
 		this.historyIndex = -1;
 		this.onDisposeCb?.();
-		this.handle.dispose();
+		try {
+			this.handle.dispose();
+		} catch {
+			// Ignore handle dispose failure during teardown.
+		}
 		this.clearPreloadedEdgeResources();
 		this.activeBundleManifest.clear();
 		this.activeBundleManifestReceived = false;
