@@ -734,8 +734,10 @@ const PROPERTY_ATTRIBUTES: Record<string, string> = {
 };
 
 /** the attribute a reflecting property writes */
-export const propertyAttribute = (property: string) =>
-	PROPERTY_ATTRIBUTES[property] ?? property.toLowerCase();
+export const propertyAttribute = (property: string): string =>
+	Object.hasOwn(PROPERTY_ATTRIBUTES, property)
+		? PROPERTY_ATTRIBUTES[property]
+		: property.toLowerCase();
 
 export default class MutationObserverModule extends Module<DocumentClient> {
 	apply() {
