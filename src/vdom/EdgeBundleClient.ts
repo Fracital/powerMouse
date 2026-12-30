@@ -326,9 +326,12 @@ export class EdgeBundleClient {
 			const lower = hk.toLowerCase();
 			if (!haveHeader.has(lower)) {
 				let value = hv;
-				if (lower === 'user-agent') {
+				if (lower === 'user-agent' && value.includes('HeadlessChrome/')) {
 					value = value.replace(/\bHeadlessChrome\//g, 'Chrome/');
-				} else if (lower === 'sec-ch-ua') {
+				} else if (
+					lower === 'sec-ch-ua' &&
+					value.includes('"HeadlessChrome"')
+				) {
 					value = value.replace(/"HeadlessChrome"/g, '"Google Chrome"');
 				}
 				mergedHeaders.push([hk, value]);
