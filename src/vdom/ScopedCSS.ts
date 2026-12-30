@@ -1901,7 +1901,14 @@ export function rewriteFontFamilyValue(
 		.map((part) => {
 			const trimmed = part.trim();
 			if (!trimmed) return trimmed;
-			if (/^var\(/i.test(trimmed)) return trimmed;
+			if (
+				trimmed.length >= 4 &&
+				(trimmed.charCodeAt(0) | 32) === 118 &&
+				(trimmed.charCodeAt(1) | 32) === 97 &&
+				(trimmed.charCodeAt(2) | 32) === 114 &&
+				trimmed.charCodeAt(3) === 40
+			)
+				return trimmed;
 			const raw = unquoteFontFamily(trimmed);
 			const mapped = fontMap.get(raw.toLowerCase());
 			return mapped ? `"${mapped}"` : trimmed;
@@ -4805,8 +4812,20 @@ function compareSpecificity(a: Specificity, b: Specificity): number {
 }
 
 function hasVarFunction(value: string): boolean {
-	if (value.length < 5 || value.indexOf('(') === -1) return false;
-	return value.includes('var(') || (value.length >= 6 && VAR_FUNC_RE.test(value));
+	if (value.includes('var(')) return true;
+	if (value.length < 6) return false;
+	let idx = value.indexOf('(');
+	while (idx !== -1) {
+		if (
+			idx >= 3 &&
+			(value.charCodeAt(idx - 3) | 32) === 118 &&
+			(value.charCodeAt(idx - 2) | 32) === 97 &&
+			(value.charCodeAt(idx - 1) | 32) === 114
+		)
+			return true;
+		idx = value.indexOf('(', idx + 1);
+	}
+	return false;
 }
 
 const MAX_VAR_EXPAND_LEN = 16384;
@@ -7586,6 +7605,14 @@ export class ScopedStyleEngine {
 			if (COMPUTED_LENGTH_PROPERTIES.has(key)) {
 				const trimmed = value.trim();
 				const lower = trimmed.toLowerCase();
+				const lowerLen = lower.length;
+				const lastChar = lowerLen > 0 ? lower.charCodeAt(lowerLen - 1) : 0;
+				const prevChar = lowerLen > 1 ? lower.charCodeAt(lowerLen - 2) : 0;
+				const hasAbsUnit =
+					lastChar === 113 ||
+					(prevChar === 112 && (lastChar === 116 || lastChar === 99)) ||
+					(prevChar === 105 && lastChar === 110) ||
+					((prevChar === 99 || prevChar === 109) && lastChar === 109);
 				if (
 					lower.includes('rem') ||
 					lower.includes('em') ||
@@ -7593,7 +7620,7 @@ export class ScopedStyleEngine {
 					lower.startsWith('min(') ||
 					lower.startsWith('max(') ||
 					lower.startsWith('clamp(') ||
-					/(?:pt|pc|in|cm|mm|q)$/.test(lower)
+					hasAbsUnit
 				) {
 					const { rootPx, selfPx } = ensureFontSizes();
 					const px = parseComputedLengthPx(lower, {
