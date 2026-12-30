@@ -2574,17 +2574,59 @@ class TsxTransformer {
 		if (!raw.includes('\n') && !raw.includes('\r')) {
 			return decodeJsxEntities(raw);
 		}
-		const lines = raw.split(/\r\n|\n|\r/);
-		const cleanedLines: string[] = [];
-		for (let i = 0; i < lines.length; i++) {
-			let line = lines[i].replace(/\t/g, ' ');
-			if (i !== 0) line = line.replace(/^ +/, '');
-			if (i !== lines.length - 1) line = line.replace(/ +$/, '');
-			if (line.length > 0) {
-				cleanedLines.push(line);
+		const len = raw.length;
+		let out = '';
+		let pos = 0;
+		let lineIdx = 0;
+		while (pos <= len) {
+			let end = pos;
+			while (end < len) {
+				const c = raw.charCodeAt(end);
+				if (c === 10 || c === 13) break;
+				end++;
 			}
+			const isLast = end === len;
+			let s = pos;
+			let e = end;
+			if (lineIdx !== 0) {
+				while (s < e) {
+					const c = raw.charCodeAt(s);
+					if (c !== 32 && c !== 9) break;
+					s++;
+				}
+			}
+			if (!isLast) {
+				while (e > s) {
+					const c = raw.charCodeAt(e - 1);
+					if (c !== 32 && c !== 9) break;
+					e--;
+				}
+			}
+			if (e > s) {
+				let piece = raw.slice(s, e);
+				if (piece.indexOf('\t') !== -1) {
+					let rep = '';
+					let ts = 0;
+					for (let ti = 0; ti < piece.length; ti++) {
+						if (piece.charCodeAt(ti) === 9) {
+							rep += piece.slice(ts, ti) + ' ';
+							ts = ti + 1;
+						}
+					}
+					piece = rep + piece.slice(ts);
+				}
+				out = out.length === 0 ? piece : out + ' ' + piece;
+			}
+			if (isLast) break;
+			pos =
+				raw.charCodeAt(end) === 13 &&
+				end + 1 < len &&
+				raw.charCodeAt(end + 1) === 10
+					? end + 2
+					: end + 1;
+			lineIdx++;
 		}
-		return decodeJsxEntities(cleanedLines.join(' '));
+		return decodeJsxEntities(out);
 	}
 
 	private formatPropKey(name: string): string {
@@ -3954,12 +3996,24 @@ export function createReactRuntime(
 					continue;
 				}
 				if (key === 'style' && typeof val === 'object') {
-					const cssText = Object.entries(val as Record<string, unknown>)
-						.map(([k, v]) => {
-							const kebab = k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
-							return `${kebab}: ${String(v)}`;
-						})
-						.join('; ');
+					const entries = Object.entries(val as Record<string, unknown>);
+					let cssText = '';
+					for (let ei = 0; ei < entries.length; ei++) {
+						const k = entries[ei][0];
+						const v = entries[ei][1];
+						let kebab = '';
+						let start = 0;
+						for (let ki = 0; ki < k.length; ki++) {
+							const c = k.charCodeAt(ki);
+							if (c >= 65 && c <= 90) {
+								kebab += k.slice(start, ki) + '-' + String.fromCharCode(c + 32);
+								start = ki + 1;
+							}
+						}
+						kebab = start === 0 ? k : kebab + k.slice(start);
+						const decl = `${kebab}: ${String(v)}`;
+						cssText = ei === 0 ? decl : `${cssText}; ${decl}`;
+					}
 					el.setAttribute('style', cssText);
 					continue;
 				}
