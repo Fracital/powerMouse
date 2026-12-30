@@ -142,30 +142,43 @@ const textDecoder = new TextDecoder();
 export function buildViewportRequestHeaders(
 	viewport: Partial<SsrViewportConfig>,
 ): Array<[string, string]> {
+	const rawWidth = Number(viewport.width ?? DEFAULT_SSR_VIEWPORT.width);
 	const width = Math.max(
 		100,
-		Math.min(16384, Math.round(viewport.width ?? DEFAULT_SSR_VIEWPORT.width)),
+		Math.min(
+			16384,
+			Math.round(
+				Number.isFinite(rawWidth) ? rawWidth : DEFAULT_SSR_VIEWPORT.width,
+			),
+		),
 	);
+	const rawHeight = Number(viewport.height ?? DEFAULT_SSR_VIEWPORT.height);
 	const height = Math.max(
 		100,
-		Math.min(16384, Math.round(viewport.height ?? DEFAULT_SSR_VIEWPORT.height)),
+		Math.min(
+			16384,
+			Math.round(
+				Number.isFinite(rawHeight) ? rawHeight : DEFAULT_SSR_VIEWPORT.height,
+			),
+		),
 	);
+	const rawDpr = Number(viewport.dpr ?? DEFAULT_SSR_VIEWPORT.dpr);
 	const dpr = Math.max(
 		0.5,
-		Math.min(8, Number(viewport.dpr ?? DEFAULT_SSR_VIEWPORT.dpr) || 1),
+		Math.min(8, Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1),
 	);
 	const dprText = Number.isInteger(dpr) ? String(dpr) : dpr.toFixed(2);
 	let vpHeader = `${width}x${height};dpr=${dprText}`;
-	if (
-		viewport.screenWidth !== undefined &&
-		viewport.screenHeight !== undefined
-	) {
-		const sw = Math.max(100, Math.min(16384, Math.round(viewport.screenWidth)));
-		const sh = Math.max(
-			100,
-			Math.min(16384, Math.round(viewport.screenHeight)),
-		);
-		vpHeader += `;sw=${sw};sh=${sh}`;
+	const screenWidth = viewport.screenWidth;
+	const screenHeight = viewport.screenHeight;
+	if (screenWidth !== undefined && screenHeight !== undefined) {
+		const rawSw = Number(screenWidth);
+		const rawSh = Number(screenHeight);
+		if (Number.isFinite(rawSw) && Number.isFinite(rawSh)) {
+			const sw = Math.max(100, Math.min(16384, Math.round(rawSw)));
+			const sh = Math.max(100, Math.min(16384, Math.round(rawSh)));
+			vpHeader += `;sw=${sw};sh=${sh}`;
+		}
 	}
 	const out: Array<[string, string]> = [
 		['x-stomp-viewport', vpHeader],
