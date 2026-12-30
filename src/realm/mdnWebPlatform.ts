@@ -1524,11 +1524,21 @@ export class VirtualBlob {
 	): VirtualBlob {
 		const size = this.#bytes.byteLength;
 		const rawStart = Number(start);
-		const s = Number.isFinite(rawStart) ? Math.trunc(rawStart) : 0;
+		const normStart = Number.isNaN(rawStart)
+			? 0
+			: Number.isFinite(rawStart)
+				? Math.trunc(rawStart)
+				: rawStart;
 		const rawEnd = Number(end);
-		const e = Number.isFinite(rawEnd) ? Math.trunc(rawEnd) : size;
-		const relStart = s < 0 ? Math.max(size + s, 0) : Math.min(s, size);
-		const relEnd = e < 0 ? Math.max(size + e, 0) : Math.min(e, size);
+		const normEnd = Number.isNaN(rawEnd)
+			? 0
+			: Number.isFinite(rawEnd)
+				? Math.trunc(rawEnd)
+				: rawEnd;
+		const relStart =
+			normStart < 0 ? Math.max(size + normStart, 0) : Math.min(normStart, size);
+		const relEnd =
+			normEnd < 0 ? Math.max(size + normEnd, 0) : Math.min(normEnd, size);
 		const span = Math.max(relEnd - relStart, 0);
 		const sliced = this.#bytes.slice(relStart, relStart + span);
 		return new VirtualBlob([sliced], { type: contentType });
