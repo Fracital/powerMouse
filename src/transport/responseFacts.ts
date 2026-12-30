@@ -57,8 +57,6 @@ export interface ResponseFacts {
 }
 
 const noted = new WeakMap<object, ResponseFacts>();
-const HTTP_PREFIX_RE = /^http\//;
-
 /**
  * The protocol a response came over as Chrome names it (nextHopProtocol),
  * from a transport's `httpVersion` ("1.1", "2", "3"), or null for none
@@ -68,7 +66,8 @@ export function chromeProtocol(version: unknown): string | null {
 	if (version === '2' || version === 'h2') return 'h2';
 	if (version === '1.1') return 'http/1.1';
 	if (version === '3' || version === 'h3') return 'h3';
-	switch (version.trim().toLowerCase().replace(HTTP_PREFIX_RE, '')) {
+	const norm = version.trim().toLowerCase();
+	switch (norm.startsWith('http/') ? norm.slice(5) : norm) {
 		case '3':
 		case 'h3':
 			return 'h3';

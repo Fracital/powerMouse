@@ -3131,14 +3131,16 @@ function badgeColors(
 
 /** a menu item's title as Chrome shows it: `%s` empty, cut at a word to 75 characters, `&&` as `&` */
 function menuTitle(title: string): string {
-	let text = title.replace(/%s/g, '');
+	let text = title.includes('%s') ? title.replaceAll('%s', '') : title;
 	if (text.length > MENU_TITLE_MAX) {
 		const cut = text.slice(0, MENU_TITLE_MAX - 1);
 		const space = cut.lastIndexOf(' ');
 		text = `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()}…`;
 	}
 	// a lone & marks the mnemonic (not drawn), && is one &
-	return text.replace(/&(&?)/g, (_, double: string) => double);
+	return text.includes('&')
+		? text.replace(/&(&?)/g, (_, double: string) => double)
+		: text;
 }
 
 /** no separator first, last or after another (a views menu drops them) */
