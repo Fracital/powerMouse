@@ -37,6 +37,41 @@ import type { ResponseParser } from '../xhrParse';
 import BlobDocumentsModule from './BlobDocuments';
 import SyncModule from './Sync';
 
+function isInvalidByteHeaderName(name: string): boolean {
+	const len = name.length;
+	if (len === 0) return true;
+	let valid = true;
+	for (let i = 0; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (c > 255) return false;
+		if (
+			valid &&
+			!(
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 45 ||
+				c === 95 ||
+				c === 46 ||
+				c === 33 ||
+				c === 35 ||
+				c === 36 ||
+				c === 37 ||
+				c === 38 ||
+				c === 39 ||
+				c === 42 ||
+				c === 43 ||
+				c === 94 ||
+				c === 96 ||
+				c === 124 ||
+				c === 126
+			)
+		)
+			valid = false;
+	}
+	return !valid;
+}
+
 const utf8Encoder = new TextEncoder();
 const encodeUtf8 = TextEncoder.prototype.encode;
 const utf8Decoder = new TextDecoder('utf-8');
@@ -962,9 +997,9 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 				// a name that is no header name is in no response: the browser
 				// answers null where Headers.get throws (a name beyond Latin-1
 				// still throws, as the browser's ByteString does)
-				if (!/^[\w!#$%&'*+.^`|~-]+$/.test(name) && !/[^\0-\xff]/.test(name))
-					return null;
-				return this.#responseHeaders.get(name);
+				if (!isInvalidByteHeaderName(name))
+					return this.#responseHeaders.get(name);
+				return null;
 			}
 			getAllResponseHeaders() {
 				let result = '';
