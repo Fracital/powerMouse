@@ -18,8 +18,23 @@ const META_CONTENT_RE =
 const META_CONTENT_REV_RE =
 	/<meta[^>]*?content\s*=\s*["']?[^"'>]*?charset\s*=\s*["']?\s*([a-z0-9_:.-]+)[^>]*?http-equiv\s*=\s*["']?content-type["']?/i;
 const XML_ENCODING_RE = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i;
-const UTF16_LABEL_RE = /^utf-?16/i;
-const USER_DEFINED_RE = /^x-user-defined$/i;
+const isUtf16Label = (label: string): boolean => {
+	if (label.length < 5) return false;
+	if (
+		(label.charCodeAt(0) | 32) !== 117 ||
+		(label.charCodeAt(1) | 32) !== 116 ||
+		(label.charCodeAt(2) | 32) !== 102
+	)
+		return false;
+	const i = label.charCodeAt(3) === 45 ? 4 : 3;
+	return (
+		label.length >= i + 2 &&
+		label.charCodeAt(i) === 49 &&
+		label.charCodeAt(i + 1) === 54
+	);
+};
+const isUserDefinedLabel = (label: string): boolean =>
+	label.length === 14 && label.toLowerCase() === 'x-user-defined';
 const HEX_CHARS = '0123456789abcdef';
 const NON_ASCII_RE = /[^\0-\x7f]/g;
 
@@ -98,8 +113,8 @@ export function documentEncoding(
 	// the standard maps the UTF-16 labels to UTF-8 when they come from a
 	// declaration rather than a byte order mark; x-user-defined is Latin-1
 	// for everything a page can render
-	if (UTF16_LABEL_RE.test(label) && !bomEncoding(bytes)) label = 'utf-8';
-	if (USER_DEFINED_RE.test(label)) label = 'windows-1252';
+	if (isUtf16Label(label) && !bomEncoding(bytes)) label = 'utf-8';
+	if (isUserDefinedLabel(label)) label = 'windows-1252';
 	return labelEncoding(label) ?? 'utf-8';
 }
 

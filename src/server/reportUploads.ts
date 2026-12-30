@@ -30,7 +30,33 @@ const MAX_GROUPS = 64;
 const MAX_GROUP_REPORTS = 100;
 const MAX_SORT_DEPTH = 16;
 const RESOLVED = Promise.resolve();
-const LOOPBACK_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
+const isLoopbackHost = (host: string): boolean => {
+	if (host === 'localhost' || host === '[::1]') return true;
+	const len = host.length;
+	if (
+		len < 9 ||
+		host.charCodeAt(0) !== 49 ||
+		host.charCodeAt(1) !== 50 ||
+		host.charCodeAt(2) !== 55 ||
+		host.charCodeAt(3) !== 46
+	)
+		return false;
+	let i = 4;
+	for (let part = 0; part < 3; part++) {
+		if (part > 0) {
+			if (i >= len || host.charCodeAt(i) !== 46) return false;
+			i++;
+		}
+		const start = i;
+		while (i < len) {
+			const c = host.charCodeAt(i);
+			if (c < 48 || c > 57) break;
+			i++;
+		}
+		if (i === start) return false;
+	}
+	return i === len;
+};
 const ENDPOINT_RE =
 	/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g;
 const UNESCAPE_RE = /\\(.)/g;
@@ -106,7 +132,7 @@ function enqueuePending(group: Group, pending: Pending) {
 /** an endpoint Chrome takes: a potentially trustworthy URL */
 const trustworthy = (url: URL) =>
 	url.protocol === 'https:' ||
-	(url.protocol === 'http:' && LOOPBACK_RE.test(url.hostname));
+	(url.protocol === 'http:' && isLoopbackHost(url.hostname));
 
 /** a value with the members of its objects in alphabetical order, as Chrome writes a report */
 function sorted(value: unknown, depth = 0): unknown {
