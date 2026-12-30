@@ -1994,7 +1994,9 @@ export class VirtualIntersectionObserver {
 		}
 
 		if (entries.length === 0) return;
-		this._records.push(...entries);
+		for (let i = 0; i < entries.length; i++) {
+			this._records.push(entries[i]!);
+		}
 
 		if (!options?.defer) {
 			const batch = this.takeRecords();
@@ -2303,7 +2305,9 @@ export class VirtualPerformanceObserver {
 		const matched = entries.filter((e) => this._observedTypes.has(e.entryType));
 		if (matched.length === 0) return;
 
-		this._records.push(...matched);
+		for (let i = 0; i < matched.length; i++) {
+			this._records.push(matched[i]!);
+		}
 		if (!options?.defer) {
 			const batch = this.takeRecords();
 			if (batch.length > 0) {
