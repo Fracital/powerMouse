@@ -3851,6 +3851,13 @@ export function createReactRuntime(
 						props[k] === undefined || props[k] === null
 							? null
 							: String(props[k]);
+				} else if (k === '__proto__') {
+					Object.defineProperty(nextProps, k, {
+						value: props[k],
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					});
 				} else {
 					nextProps[k] = props[k];
 				}

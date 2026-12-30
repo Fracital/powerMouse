@@ -160,7 +160,7 @@ export class VirtualStorage {
 
 	/** Returns a plain object copy of all entries for CDP Storage inspection. */
 	snapshot(): Record<string, string> {
-		const out: Record<string, string> = {};
+		const out: Record<string, string> = Object.create(null);
 		for (const [k, v] of this.#map.entries()) {
 			out[k] = v;
 		}
@@ -487,7 +487,7 @@ function isCspWs(c: number): boolean {
 
 /** Parses a Content-Security-Policy header string into a directive map. */
 export function parseCSPHeader(header: string): Record<string, string[]> {
-	const directives: Record<string, string[]> = {};
+	const directives: Record<string, string[]> = Object.create(null);
 	const len = header.length;
 	let pos = 0;
 	while (pos < len) {
