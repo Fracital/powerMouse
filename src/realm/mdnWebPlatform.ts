@@ -913,8 +913,9 @@ export function virtualStructuredClone<T>(
 	options?: VirtualStructuredCloneOptions,
 ): T {
 	const transferred = new Set<ArrayBuffer>();
-	if (options?.transfer) {
-		for (const item of options.transfer) {
+	const transfer = options?.transfer;
+	if (transfer) {
+		for (const item of transfer) {
 			if (!(item instanceof ArrayBuffer)) {
 				throw new VirtualDOMException(
 					'Transfer list contains a non-transferable object.',
@@ -2171,9 +2172,10 @@ export class VirtualRequest extends VirtualBodyMixin {
 				: String(input);
 
 		const method = normalizeHttpMethod(opts.method ?? baseReq?.method ?? 'GET');
+		const headersInit = opts.headers;
 		const headers = new VirtualHeaders(
-			opts.headers !== undefined
-				? opts.headers
+			headersInit !== undefined
+				? headersInit
 				: baseReq
 					? baseReq.headers
 					: undefined,
@@ -2181,8 +2183,9 @@ export class VirtualRequest extends VirtualBodyMixin {
 
 		let rawBytes: Uint8Array | null = null;
 		let defaultContentType: string | null = null;
-		if (opts.body !== undefined) {
-			const extracted = extractBody(opts.body);
+		const bodyInit = opts.body;
+		if (bodyInit !== undefined) {
+			const extracted = extractBody(bodyInit);
 			rawBytes = extracted.bytes;
 			defaultContentType = extracted.contentType;
 		} else if (baseReq) {
@@ -2218,8 +2221,8 @@ export class VirtualRequest extends VirtualBodyMixin {
 			opts.referrer ?? baseReq?.referrer ?? 'about:client',
 		);
 		this.referrerPolicy = opts.referrerPolicy ?? baseReq?.referrerPolicy ?? '';
-		this.signal =
-			opts.signal !== undefined ? opts.signal : (baseReq?.signal ?? null);
+		const signal = opts.signal;
+		this.signal = signal !== undefined ? signal : (baseReq?.signal ?? null);
 	}
 
 	clone(): VirtualRequest {
