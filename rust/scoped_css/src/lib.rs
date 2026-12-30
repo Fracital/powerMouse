@@ -939,5 +939,13 @@ mod tests {
         let _ = scope_css_core("/* open comment", default_cfg());
         let _ = scope_css_core(".x { content: \"unclosed\\", default_cfg());
         let _ = scope_css_core(".x { background: url(\"unclosed", default_cfg());
+
+        // Deeply nested var() fallbacks in color-scheme must not overflow the stack.
+        let deep_var = format!(
+            ".cs {{ color-scheme: {}light dark{}; }}",
+            "var(--a, ".repeat(200),
+            ")".repeat(200)
+        );
+        let _ = scope_css_core(&deep_var, default_cfg());
     }
 }

@@ -256,9 +256,22 @@ fn has_var_func(s: &str) -> bool {
     false
 }
 
+const MAX_VAR_DEPTH: u32 = 32;
+
 /// Checks `color-scheme` values for dual `light dark` keywords both standalone
 /// and inside `var(--name, light dark)` fallbacks. Returns `(has_dual, rewritten)`.
 fn resolve_color_scheme_dual(value: &str, is_dark: Option<bool>) -> (bool, Option<String>) {
+    resolve_color_scheme_dual_depth(value, is_dark, 0)
+}
+
+fn resolve_color_scheme_dual_depth(
+    value: &str,
+    is_dark: Option<bool>,
+    var_depth: u32,
+) -> (bool, Option<String>) {
+    if var_depth >= MAX_VAR_DEPTH {
+        return (false, None);
+    }
     if !has_var_func(value) {
         if let Some(has_only) = check_color_scheme_dual(value) {
             let rewritten = is_dark.map(|dark| match (has_only, dark) {
@@ -340,7 +353,8 @@ fn resolve_color_scheme_dual(value: &str, is_dark: Option<bool>) -> (bool, Optio
                     let fb_trimmed = fb_raw[lead_ws..].trim_end();
                     let fb_start = comma_idx + 1 + lead_ws;
                     let fb_end = fb_start + fb_trimmed.len();
-                    let (sub_dual, sub_rewritten) = resolve_color_scheme_dual(fb_trimmed, is_dark);
+                    let (sub_dual, sub_rewritten) =
+                        resolve_color_scheme_dual_depth(fb_trimmed, is_dark, var_depth + 1);
                     if sub_dual {
                         found_dual = true;
                         if let Some(rep) = sub_rewritten {
