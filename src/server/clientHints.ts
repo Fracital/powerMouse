@@ -1015,10 +1015,19 @@ function userAgentValues(): Promise<UAValues | null> {
 	return uaValues;
 }
 
-const sfString = (value: string) =>
-	!value.includes('\\') && !value.includes('"')
-		? `"${value}"`
-		: `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+const sfString = (value: string) => {
+	const len = value.length;
+	let out = '"';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 92 || c === 34) {
+			out += value.slice(start, i) + (c === 92 ? '\\\\' : '\\"');
+			start = i + 1;
+		}
+	}
+	return start === 0 ? `"${value}"` : `${out}${value.slice(start)}"`;
+};
 const sfBoolean = (value: boolean) => (value ? '?1' : '?0');
 const brandList = (brands: { brand: string; version: string }[]) => {
 	let out = '';

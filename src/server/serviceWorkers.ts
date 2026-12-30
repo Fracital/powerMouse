@@ -93,6 +93,33 @@ interface ScriptRecord {
 	policies?: WorkerPolicies | null;
 }
 
+function isSecureLocalHost(hostname: string): boolean {
+	if (
+		hostname === 'localhost' ||
+		hostname === '[::1]' ||
+		hostname.endsWith('.localhost')
+	) {
+		return true;
+	}
+	if (!hostname.startsWith('127.')) return false;
+	let dots = 1;
+	let segLen = 0;
+	for (let i = 4; i < hostname.length; i++) {
+		const c = hostname.charCodeAt(i);
+		if (c === 46) {
+			if (segLen === 0 || segLen > 3 || dots >= 3) return false;
+			dots++;
+			segLen = 0;
+		} else if (c >= 48 && c <= 57) {
+			segLen++;
+			if (segLen > 3) return false;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && segLen >= 1 && segLen <= 3;
+}
+
 /** the controller that can host a worker, and fetch for one */
 export interface WorkerHost {
 	/** the controller's address */
@@ -806,10 +833,7 @@ export class ServiceWorkers {
 			`Failed to register a ServiceWorker for scope ('${scope}') with script ('${scriptURL}'): ${reason}`;
 		// a plain http site has no service workers (the page has no API)
 		const { protocol, hostname } = new URL(sender.url);
-		if (
-			protocol !== 'https:' &&
-			!/^(localhost|.*\.localhost|\[::1\]|127(\.\d{1,3}){3})$/.test(hostname)
-		)
+		if (protocol !== 'https:' && !isSecureLocalHost(hostname))
 			throw new ApiError(
 				'SecurityError',
 				'Failed to register a ServiceWorker: The document is not a secure context.',
