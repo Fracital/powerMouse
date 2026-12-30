@@ -777,8 +777,11 @@ export class RealmEnvironment {
 				// ignore non-EventTarget connections
 			}
 		}
-		if (evTarget.closed && typeof evTarget.closed.finally === 'function') {
-			evTarget.closed.finally(() => this.#activeConnections.delete(conn));
+		if (evTarget.closed && typeof evTarget.closed.then === 'function') {
+			const remove = () => {
+				this.#activeConnections.delete(conn);
+			};
+			evTarget.closed.then(remove, remove);
 		}
 		return conn;
 	}

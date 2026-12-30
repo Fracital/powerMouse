@@ -7526,14 +7526,29 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 						} catch {
 							parsed = serialized;
 						}
-						workerPort.postMessage(parsed);
+						try {
+							workerPort.postMessage(parsed);
+						} catch (err) {
+							const msg = err instanceof Error ? err.message : String(err);
+							this.dispatchEvent(
+								new VirtualErrorEvent('error', {
+									message: msg,
+									filename: this.scriptURL,
+									error: err instanceof Error ? err : new Error(msg),
+								}),
+							);
+						}
 					},
 					(portId: number) => {
 						const workerPort = workerPorts.get(portId);
 						if (!workerPort) return;
 						workerPorts.delete(portId);
 						workerPort.onmessage = null;
-						workerPort.close();
+						try {
+							workerPort.close();
+						} catch {
+							// Ignore port close errors.
+						}
 					},
 					(msg: string) => {
 						this.dispatchEvent(
