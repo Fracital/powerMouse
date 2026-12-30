@@ -2983,7 +2983,7 @@ async function answerLink(event: FetchEvent, scope: string): Promise<Response> {
 				clearTimeout(timer);
 				resolve();
 			};
-			const timer = setTimeout(wake, deadline - Date.now());
+			const timer = setTimeout(wake, Math.max(0, deadline - Date.now()));
 			registrationWaiters.add(wake);
 		});
 	const live = scopeControllers(scope);
