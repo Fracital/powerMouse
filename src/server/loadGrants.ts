@@ -28,9 +28,8 @@
  * inject then tells its last few announcements again.
  */
 import { SW_REVIVE } from '../transport/messages';
+import { isInlineToken } from './inline';
 
-/** a token: 22 random characters of base64url */
-const TOKEN = /^[A-Za-z0-9_-]{22}$/;
 /** how long an announced load waits for its request */
 export const GRANT_TTL_MS = 30_000;
 /** how long a request waits for its announcement (the two travel apart) */
@@ -104,8 +103,7 @@ function announce(client: string, data: unknown) {
 		!message ||
 		typeof message !== 'object' ||
 		typeof message.token !== 'string' ||
-		message.token.length !== 22 ||
-		!TOKEN.test(message.token) ||
+		!isInlineToken(message.token) ||
 		typeof message.url !== 'string' ||
 		message.url.length > URL_MAX ||
 		typeof message.load !== 'string' ||
@@ -313,8 +311,7 @@ export async function takeLoadGrant(
 	client: string | undefined,
 	url: string,
 ): Promise<string | null> {
-	if (header === null || !client || header.length !== 22 || !TOKEN.test(header))
-		return null;
+	if (header === null || !client || !isInlineToken(header)) return null;
 	if (spent.has(header)) return null;
 	let grant = grants.get(header) ?? null;
 	if (grant) forget(header, grant);
