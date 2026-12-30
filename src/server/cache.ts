@@ -588,7 +588,9 @@ async function wholeBody(
 /** a directive's seconds, or null when absent or not a number */
 function seconds(control: Map<string, string>, name: string): number | null {
 	const value = control.get(name);
-	return value !== undefined && isAsciiDigits(value) ? Number(value) : null;
+	if (value === undefined || !isAsciiDigits(value)) return null;
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** an entry of the store as its listing has it: when it was written, and its bytes */
