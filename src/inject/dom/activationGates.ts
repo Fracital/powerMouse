@@ -331,6 +331,7 @@ function rules(client: DocumentClient, gate: Gate) {
 				),
 			),
 	);
+	const AUTOPLAY_RE = /\bautoplay\b/i;
 	// autoplay with sound: natively the document, or one above it that
 	// it may play for (of its origin, or framed with allow="autoplay"),
 	// must have had an activation
@@ -352,8 +353,9 @@ function rules(client: DocumentClient, gate: Gate) {
 				// a parent of another real origin: the host's
 			}
 			if (!element || !parent || parent === current) return false;
+			const allow = element.getAttribute('allow') ?? '';
 			if (
-				!/\bautoplay\b/i.test(element.getAttribute('allow') ?? '') &&
+				!(allow.length >= 8 && AUTOPLAY_RE.test(allow)) &&
 				(current.sandboxedOpaque ||
 					parent.sandboxedOpaque ||
 					parent.origin !== current.origin)
