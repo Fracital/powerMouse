@@ -500,15 +500,21 @@ export function cacheableResponse(response: unknown): unknown {
 		RESPONSE_TYPE_HEADER,
 		`${type} ${responseURLs.get(response) ?? ''}`,
 	);
-	return new Response(nativeBodyOf(response), {
-		status: Reflect.apply(nativeResponseStatus, response, EMPTY) as number,
-		statusText: Reflect.apply(
-			nativeResponseStatusText,
-			response,
-			EMPTY,
-		) as string,
-		headers,
-	});
+	const status = Reflect.apply(nativeResponseStatus, response, EMPTY) as number;
+	return new Response(
+		status === 204 || status === 205 || status === 304
+			? null
+			: nativeBodyOf(response),
+		{
+			status,
+			statusText: Reflect.apply(
+				nativeResponseStatusText,
+				response,
+				EMPTY,
+			) as string,
+			headers,
+		},
+	);
 }
 
 /** the names and values of a real Headers, read by the browser's own method */

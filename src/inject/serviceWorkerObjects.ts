@@ -892,11 +892,18 @@ export default class ServiceWorkerObjects {
 				const object = Object.create(Record.prototype);
 				const made =
 					record.response &&
-					new global.Response(record.response.body, {
-						status: record.response.status,
-						statusText: record.response.statusText,
-						headers: record.response.headers,
-					});
+					new global.Response(
+						record.response.status === 204 ||
+							record.response.status === 205 ||
+							record.response.status === 304
+							? null
+							: record.response.body,
+						{
+							status: record.response.status,
+							statusText: record.response.statusText,
+							headers: record.response.headers,
+						},
+					);
 				if (made && record.response?.type)
 					recordResponse(made, record.response.type);
 				const response = made
