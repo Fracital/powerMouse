@@ -333,8 +333,12 @@ export class VirtualAudioParam {
 	}
 
 	setValueAtTime(value: number, startTime: number): this {
+		const num = Number(value);
+		if (!Number.isFinite(num)) {
+			throw new TypeError('setValueAtTime value must be finite');
+		}
 		this.#assertNonNegativeTime(startTime, 'startTime');
-		const clamped = this.#clamp(Number(value));
+		const clamped = this.#clamp(num);
 		this.#insertEvent({
 			kind: 'setValue',
 			time: startTime,
@@ -349,8 +353,12 @@ export class VirtualAudioParam {
 	}
 
 	linearRampToValueAtTime(value: number, endTime: number): this {
+		const num = Number(value);
+		if (!Number.isFinite(num)) {
+			throw new TypeError('linearRampToValueAtTime value must be finite');
+		}
 		this.#assertNonNegativeTime(endTime, 'endTime');
-		const clamped = this.#clamp(Number(value));
+		const clamped = this.#clamp(num);
 		this.#insertEvent({
 			kind: 'linearRamp',
 			time: endTime,
@@ -391,11 +399,15 @@ export class VirtualAudioParam {
 		startTime: number,
 		timeConstant: number,
 	): this {
+		const num = Number(target);
+		if (!Number.isFinite(num)) {
+			throw new TypeError('setTargetAtTime target must be finite');
+		}
 		this.#assertNonNegativeTime(startTime, 'startTime');
 		if (!Number.isFinite(timeConstant) || timeConstant < 0) {
 			throw new RangeError('timeConstant must be non-negative');
 		}
-		const clamped = this.#clamp(Number(target));
+		const clamped = this.#clamp(num);
 		this.#insertEvent({
 			kind: 'setTarget',
 			time: startTime,
