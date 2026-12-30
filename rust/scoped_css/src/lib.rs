@@ -1450,4 +1450,37 @@ mod tests {
             assert!(out.css.contains(&format!(".at-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_import_layer_media_supports_scope_escape_fuzz() {
+        let mut state: u32 = 0xbb67_ae85;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@import url(\"a\\\"b\\\\c.css\") layer(base.ui) supports(display: grid) (min-width: 40rem);",
+            "@layer reset, theme, utilities; @layer theme { .t\\:a { content: \"</style>\"; } }",
+            "@media screen and (prefers-color-scheme: dark) and (min-width: 600px) { .m\\#1 { padding: 1rem; } }",
+            "@supports (selector(:has(> .x))) and (not (color: oklch(0.5 0.1 20))) { .s\\[0\\] { display: flex; } }",
+            "@scope (.card\\:root) to (.slot\\'end) { :scope > .body { background: url(\"x\\)y.png\"); } }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .esc-{i} {{ color: inherit; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".esc-{i}")));
+        }
+    }
 }
