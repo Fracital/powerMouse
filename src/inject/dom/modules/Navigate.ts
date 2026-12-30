@@ -20,6 +20,16 @@ import { Pool } from '../pool';
 import { siteWindows } from '../siteWindows';
 import HistoryModule from './History';
 
+const isNonActivatingKey = (key: string): boolean =>
+	key === 'Escape' ||
+	key === 'Shift' ||
+	key === 'Control' ||
+	key === 'Alt' ||
+	key === 'Meta' ||
+	key === 'AltGraph' ||
+	key === 'CapsLock' ||
+	key === 'Fn';
+
 /**
  * Tells the host application where the page is (URL, title, whether its
  * own history can step) whenever that changes: on load, pushState and
@@ -216,9 +226,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 			// keydown leaves out Escape and the modifiers)
 			if (
 				event.type === 'keydown' &&
-				/^(Escape|Shift|Control|Alt|Meta|AltGraph|CapsLock|Fn)$/.test(
-					(event as KeyboardEvent).key,
-				)
+				isNonActivatingKey((event as KeyboardEvent).key)
 			)
 				return;
 			// an input event that activates: the page's documents are told

@@ -32,8 +32,10 @@ const FRAME_ATTR_ARGS: [string][] = [['src'], ['srcdoc'], ['data']];
 const EMPTY: unknown[] = [];
 const ABOUT_BLANK_RE = /^\s*about:blank\s*$/i;
 const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
-const HTTP_PROTO_RE = /^https?:$/;
-const HTTP_DATA_PROTO_RE = /^(https?|data):$/;
+const isHttpProtocol = (protocol: string): boolean =>
+	protocol === 'http:' || protocol === 'https:';
+const isHttpOrDataProtocol = (protocol: string): boolean =>
+	protocol === 'http:' || protocol === 'https:' || protocol === 'data:';
 const REFUSED_INVALID_RE = /^https:\/\/[^/]*\.refused\.invalid[:/]/;
 
 export default class IFrameModule extends Module<DocumentClient> {
@@ -211,7 +213,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 			try {
 				if (page !== undefined) {
 					const url = new URL(page, moduleClient.baseHref);
-					if (HTTP_PROTO_RE.test(url.protocol))
+					if (isHttpProtocol(url.protocol))
 						moduleClient
 							.getModule(NavigationHintModule)
 							?.hint(url.href, undefined, undefined, true);
@@ -526,7 +528,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 		// it by name) gets its fresh context here, as the src setter does
 		// (DOMAttributes)
 		moduleClient.freshTo = (destination, formData, empty) => {
-			if (!HTTP_DATA_PROTO_RE.test(destination.protocol)) return false;
+			if (!isHttpOrDataProtocol(destination.protocol)) return false;
 			if (!initialBlank(global)) return false;
 			const origin =
 				destination.protocol === 'data:' ? null : destination.origin;
@@ -814,7 +816,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 				let page: URL;
 				try {
 					page = new URL(unrouteURL(client, routed) ?? routed);
-					if (!HTTP_DATA_PROTO_RE.test(page.protocol)) return;
+					if (!isHttpOrDataProtocol(page.protocol)) return;
 					origin = page.origin;
 					// a link route (src/visited.ts) takes its kind of route from
 					// the navigation's referrer, which the fresh context's is not
