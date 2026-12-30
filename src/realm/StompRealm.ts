@@ -3693,11 +3693,11 @@ export function createRealmBackend(
 					return false;
 				},
 				get(target, prop, receiver) {
-					if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-						return compartmentGlobal;
-					}
 					if (prop in target) {
 						return Reflect.get(target, prop, receiver);
+					}
+					if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+						return compartmentGlobal;
 					}
 					if (
 						typeof prop === 'string' &&
@@ -3844,11 +3844,11 @@ export function createRealmBackend(
 			if (useDirectGlobal) {
 				return prop in target ? target[prop as string] : undefined;
 			}
-			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return compartmentGlobal;
-			}
 			if (prop in target) {
 				return Reflect.get(target, prop, compartmentGlobal);
+			}
+			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+				return compartmentGlobal;
 			}
 			if (
 				typeof prop === 'string' &&

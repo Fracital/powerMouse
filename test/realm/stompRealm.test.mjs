@@ -1321,4 +1321,46 @@ describe('Compartment classic-script global persistence and Function binding', (
 			realm.dispose();
 		}
 	});
+
+	test('compartmentGlobal and withScopeProxy respect overwritten globalThis/self/window own properties', () => {
+		const orig = process.getBuiltinModule;
+		process.getBuiltinModule = undefined;
+		let ctx;
+		try {
+			ctx = realmMod.createContext(
+				{ customSeed: 1 },
+				{ executionMode: 'native' },
+			);
+		} finally {
+			process.getBuiltinModule = orig;
+		}
+		try {
+			assert.equal(
+				new realmMod.Script('globalThis === self && self === window', {
+					executionMode: 'native',
+				}).runInContext(ctx),
+				true,
+			);
+			assert.equal(
+				new realmMod.Script(
+					`
+					var g = globalThis;
+					g.globalThis = 123;
+					g.self = 456;
+					g.window = 789;
+					[
+						Object.getOwnPropertyDescriptor(g, 'globalThis').value,
+						g.globalThis,
+						g.self,
+						g.window,
+					].join(',');
+					`,
+					{ executionMode: 'native' },
+				).runInContext(ctx),
+				'123,123,456,789',
+			);
+		} finally {
+			realmMod.disposeContext(ctx);
+		}
+	});
 });
