@@ -164,6 +164,7 @@ describe('VirtualOfflineAudioContext DSP rendering', () => {
 		assert.equal(tmp[1], 0.75);
 		assert.throws(() => src.connect(gain, NaN), { name: 'IndexSizeError' });
 		assert.throws(() => src.connect(gain, 0, NaN), { name: 'IndexSizeError' });
+		assert.throws(() => src.disconnect(NaN), { name: 'IndexSizeError' });
 	});
 
 	test('supports square, sawtooth, triangle, and custom PeriodicWave oscillators', async () => {

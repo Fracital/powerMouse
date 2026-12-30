@@ -907,14 +907,18 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 			destinationOrOutput === undefined ||
 			typeof destinationOrOutput === 'number'
 		) {
-			if (
-				typeof destinationOrOutput === 'number' &&
-				(destinationOrOutput < 0 || destinationOrOutput >= this.numberOfOutputs)
-			) {
-				throw new VirtualAudioRtcDOMException(
-					`Output index ${destinationOrOutput} out of bounds`,
-					'IndexSizeError',
-				);
+			if (typeof destinationOrOutput === 'number') {
+				const outIdx = Math.trunc(destinationOrOutput);
+				if (
+					!Number.isFinite(outIdx) ||
+					outIdx < 0 ||
+					outIdx >= this.numberOfOutputs
+				) {
+					throw new VirtualAudioRtcDOMException(
+						`Output index ${destinationOrOutput} out of bounds`,
+						'IndexSizeError',
+					);
+				}
 			}
 			for (const target of this._outputNodes) {
 				target._inputNodes.delete(this);
