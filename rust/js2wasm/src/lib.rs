@@ -1129,4 +1129,40 @@ bitOps(7);
 		}
 		assert_eq!(compiled, 120);
 	}
+
+	#[test]
+	fn generated_120_try_switch_label_recursion_wasm() {
+		let mut state: u32 = 0x7a3d_91c5;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let c = (next() % 7) + 1;
+			let programs = [
+				format!("function tcf{i}(x) {{ let r = 0; try {{ if (x > {b}) throw x + {a}; r = x; }} catch (e) {{ r = e - {b}; }} finally {{ r += {c}; }} return r; }} tcf{i}({a});"),
+				format!("function sw{i}(k) {{ let r = 0; switch (k % 3) {{ case 0: r = {a}; break; case 1: r += {b}; default: r += {c}; }} return r; }} sw{i}({i});"),
+				format!("function lb{i}() {{ let s = 0; outer: for (let x = 0; x < {c} + 2; x++) {{ for (let y = 0; y < 5; y++) {{ if (y === 2) continue; if (x + y > {a} % 5 + 2) break outer; s += x + y + {b}; }} }} return s; }} lb{i}();"),
+				format!("function rc{i}(n) {{ if (n <= 0) return {c}; return n + rc{i}(n - 1); }} rc{i}({c});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("tcf_{i}_{idx}.js");
+				let out = compile_js_to_wasm(src, &name)
+					.unwrap_or_else(|e| panic!("failed to compile {name}: {e}\n{src}"));
+				assert_eq!(
+					&out.wasm_binary[0..8],
+					&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+					"invalid wasm header for {name}"
+				);
+				assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+				compiled += 1;
+			}
+		}
+		assert_eq!(compiled, 120);
+	}
 }
