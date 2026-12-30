@@ -678,7 +678,10 @@ export function browserEvaluates(texts: string[]): boolean {
 			const governed = governing(policy, 'script-src');
 			return (
 				governed !== null &&
-				!governed.sources.some((source) => /^'unsafe-eval'$/i.test(source))
+				!governed.sources.some(
+					(source) =>
+						source.length === 13 && source.toLowerCase() === "'unsafe-eval'",
+				)
 			);
 		}),
 	);

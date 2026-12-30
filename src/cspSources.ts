@@ -113,7 +113,7 @@ export function sourceMatches(
 		if (self.origin === 'null') return false;
 		// the page's own host and port by WebSocket too (CSP3 §6.7.2.6)
 		if (
-			/^wss?:$/.test(url.protocol) &&
+			(url.protocol === 'ws:' || url.protocol === 'wss:') &&
 			url.hostname === self.hostname &&
 			(portOf(url) === portOf(self) ||
 				(self.protocol === 'http:' &&

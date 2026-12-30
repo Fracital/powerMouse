@@ -26,11 +26,18 @@ export function routeCSS(resource: StompURL, url: StompURL) {
 }
 
 const ORIGINAL_URL_RE = /^url\(\s*(['"]?)(.*?)\1\s*\)$/s;
-const DATA_PREFIX_RE = /^data:/i;
 const LEADING_DATA_RE = /^\s*data:/i;
 
 export function preserveValue(url: string, value: string) {
-	if (DATA_PREFIX_RE.test(url)) return url;
+	if (
+		url.length >= 5 &&
+		(url.charCodeAt(0) | 32) === 100 &&
+		(url.charCodeAt(1) | 32) === 97 &&
+		(url.charCodeAt(2) | 32) === 116 &&
+		(url.charCodeAt(3) | 32) === 97 &&
+		url.charCodeAt(4) === 58
+	)
+		return url;
 	const hashi = url.indexOf('#');
 	if (hashi !== -1) {
 		if (!url.slice(hashi).startsWith('#url(')) return url;
