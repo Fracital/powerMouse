@@ -3073,46 +3073,59 @@ class FnCompiler {
 				};
 
 				if (expr.left.type === 'Member') {
-					this.compileExpr(expr.left.obj);
+					const compoundOp =
+						expr.op === '+='
+							? OP.ADD
+							: expr.op === '-='
+								? OP.SUB
+								: expr.op === '*='
+									? OP.MUL
+									: expr.op === '/='
+										? OP.DIV
+										: OP.MOD;
 					if (expr.left.computed) {
-						this.compileExpr(expr.left.prop);
 						if (expr.op === '=') {
+							this.compileExpr(expr.left.obj);
+							this.compileExpr(expr.left.prop);
 							this.compileExpr(expr.right);
 						} else {
-							this.compileExpr(expr.left);
+							// Evaluate obj and key exactly once (ECMA-262 13.15.2) via hidden
+							// locals so side-effecting expressions like getO()[getK()] += 2
+							// do not re-run.
+							const tag = this.bytes.length;
+							const tmpObj = this.declareLocal(`\0ao_${tag}`);
+							const tmpKey = this.declareLocal(`\0ak_${tag}`);
+							this.compileExpr(expr.left.obj);
+							this.emit(OP.STORE_LOCAL);
+							this.emitU16(tmpObj);
+							this.compileExpr(expr.left.prop);
+							this.emit(OP.STORE_LOCAL);
+							this.emitU16(tmpKey);
+							this.emit(OP.LOAD_LOCAL);
+							this.emitU16(tmpObj);
+							this.emit(OP.LOAD_LOCAL);
+							this.emitU16(tmpKey);
+							this.emit(OP.GET_ELEM, expr.line, expr.col);
 							this.compileExpr(expr.right);
-							this.emit(
-								expr.op === '+='
-									? OP.ADD
-									: expr.op === '-='
-										? OP.SUB
-										: expr.op === '*='
-											? OP.MUL
-											: expr.op === '/='
-												? OP.DIV
-												: OP.MOD,
-							);
+							this.emit(compoundOp);
 						}
 						this.emit(OP.SET_ELEM, expr.line, expr.col);
 					} else {
 						const propName = (expr.left.prop as { value: string }).value;
 						const cIdx = this.addConst(propName);
+						this.compileExpr(expr.left.obj);
 						if (expr.op === '=') {
 							this.compileExpr(expr.right);
 						} else {
-							this.compileExpr(expr.left);
+							// Reuse the evaluated receiver via DUP so getO().p += 2 evaluates
+							// getO() exactly once (ECMA-262 13.15.2).
+							this.emit(OP.DUP);
+							const icSlot = this.icSiteCount++;
+							this.emit(OP.GET_PROP_IC, expr.line, expr.col);
+							this.emitU16(cIdx);
+							this.emitU16(icSlot);
 							this.compileExpr(expr.right);
-							this.emit(
-								expr.op === '+='
-									? OP.ADD
-									: expr.op === '-='
-										? OP.SUB
-										: expr.op === '*='
-											? OP.MUL
-											: expr.op === '/='
-												? OP.DIV
-												: OP.MOD,
-							);
+							this.emit(compoundOp);
 						}
 						this.emit(OP.SET_PROP, expr.line, expr.col);
 						this.emitU16(cIdx);

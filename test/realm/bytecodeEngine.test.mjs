@@ -490,4 +490,37 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			'NaN',
 		);
 	});
+
+	it('evaluates compound member assignment receiver and key exactly once', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave30.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({
+				NaN,
+				Infinity,
+				undefined,
+				Object,
+				String,
+			});
+		};
+
+		assert.equal(
+			run(
+				'(function(){ var n = 0; var o = { p: 1 }; function getO(){ n++; return o; } var r = (getO().p += 2); return n + ":" + o.p + ":" + r; })();',
+			),
+			'1:3:3',
+		);
+		assert.equal(
+			run(
+				'(function(){ var no = 0, nk = 0; var o = { p: 10 }; function getO(){ no++; return o; } function getK(){ nk++; return "p"; } var r = (getO()[getK()] += 5); return no + ":" + nk + ":" + o.p + ":" + r; })();',
+			),
+			'1:1:15:15',
+		);
+		assert.equal(
+			run(
+				'var no = 0, nk = 0; var o = { p: 4 }; function getO(){ no++; return o; } function getK(){ nk++; return "p"; } getO()[getK()] *= 3; no + ":" + nk + ":" + o.p;',
+			),
+			'1:1:12',
+		);
+	});
 });
