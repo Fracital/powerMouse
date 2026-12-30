@@ -42,3 +42,19 @@ test('bodyPort guards controller enqueue/close/error against closed streams', ()
 		/try\s*\{\s*controller\.error\(data\.error\);\s*\}\s*catch/,
 	);
 });
+
+test('bodyPort guards fallback error postToPort against closed ports', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/transport/bodyPort.ts'),
+		'utf8',
+	);
+	const body = sliceAfter(
+		source,
+		'// an error the structured clone cannot carry',
+		260,
+	);
+	assert.match(
+		body,
+		/try\s*\{\s*postToPort\(port,\s*\{[\s\S]*?satisfies BodyMessage\);\s*\}\s*catch\s*\{/,
+	);
+});

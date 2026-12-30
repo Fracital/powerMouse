@@ -224,10 +224,14 @@ export function sendBody(
 				postToPort(port, { type: 'error', error } satisfies BodyMessage);
 			} catch {
 				// an error the structured clone cannot carry
-				postToPort(port, {
-					type: 'error',
-					error: new Error(String(error)),
-				} satisfies BodyMessage);
+				try {
+					postToPort(port, {
+						type: 'error',
+						error: new Error(String(error)),
+					} satisfies BodyMessage);
+				} catch {
+					// port already closed or detached
+				}
 			}
 		})
 		.finally(() => closePort(port));
