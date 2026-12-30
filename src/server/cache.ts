@@ -1481,10 +1481,14 @@ export class MemoryCache {
 		if (old) this.#drop(key, old);
 		const now = Date.now();
 		this.#sweep(now);
+		const keptHeaders: [string, string][] = [];
+		for (const entry of headers) {
+			if (entry[0] !== 'set-cookie') keptHeaders.push(entry);
+		}
 		this.#entries.set(key, {
 			status: response.status,
 			statusText: response.statusText,
-			headers: [...headers].filter(([name]) => name !== 'set-cookie'),
+			headers: keptHeaders,
 			body: bytes,
 			storedAt: now,
 			usedAt: now,
