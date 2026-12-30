@@ -1902,8 +1902,13 @@ export class ServiceWorkers {
 			respond: async ({ event, answer }) => {
 				const pending = this.#fetches.get(event);
 				if (!pending) {
-					if (answer.kind === 'response' && answer.response.body)
-						answer.response.body.$stompBodyPort.close();
+					if (answer.kind === 'response' && answer.response.body) {
+						try {
+							answer.response.body.$stompBodyPort.close();
+						} catch {
+							// body port already closed
+						}
+					}
 					return;
 				}
 				pending.resolve(answer);
