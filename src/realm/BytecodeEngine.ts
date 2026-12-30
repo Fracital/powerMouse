@@ -336,12 +336,13 @@ function tokenize(src: string): Token[] {
 
 	while (i < n) {
 		const c = src.charCodeAt(i);
-		if (c === 32 || c === 9 || c === 13) {
+		if (c === 32 || c === 9) {
 			i++;
 			col++;
 			continue;
 		}
-		if (c === 10) {
+		if (c === 10 || c === 13 || c === 8232 || c === 8233) {
+			if (c === 13 && i + 1 < n && src.charCodeAt(i + 1) === 10) i++;
 			i++;
 			line++;
 			col = 1;
@@ -351,7 +352,9 @@ function tokenize(src: string): Token[] {
 		if (c === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
 			i += 2;
 			col += 2;
-			while (i < n && src.charCodeAt(i) !== 10) {
+			while (i < n) {
+				const ch = src.charCodeAt(i);
+				if (ch === 10 || ch === 13 || ch === 8232 || ch === 8233) break;
 				i++;
 				col++;
 			}
@@ -365,7 +368,9 @@ function tokenize(src: string): Token[] {
 				i + 1 < n &&
 				!(src.charCodeAt(i) === 42 && src.charCodeAt(i + 1) === 47)
 			) {
-				if (src.charCodeAt(i) === 10) {
+				const ch = src.charCodeAt(i);
+				if (ch === 10 || ch === 13 || ch === 8232 || ch === 8233) {
+					if (ch === 13 && i + 1 < n && src.charCodeAt(i + 1) === 10) i++;
 					line++;
 					col = 1;
 				} else {
@@ -1212,6 +1217,10 @@ class Parser {
 
 	private parseThrow(): Stmt {
 		const t = this.next();
+		if (this.peek().line > t.line) {
+			// ECMA-262 14.14: ThrowStatement forbids a LineTerminator after throw.
+			throw new SyntaxError('Illegal newline after throw');
+		}
 		const arg = this.parseExpr();
 		this.eatSemi();
 		return { type: 'Throw', arg, line: t.line, col: t.col };

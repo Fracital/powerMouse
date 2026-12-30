@@ -923,4 +923,30 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			':3',
 		);
 	});
+
+	it('handles CR/LS/PS line terminators in return ASI and rejects newline after throw', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave55.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({ Error });
+		};
+
+		assert.equal(run('(function(){ return\r42; })();'), undefined);
+		assert.equal(run('(function(){ return\r\n42; })();'), undefined);
+		assert.equal(run('(function(){ return /*\r*/ 42; })();'), undefined);
+		assert.equal(run('(function(){ return\u202842; })();'), undefined);
+		assert.equal(run('(function(){ return\u202942; })();'), undefined);
+		assert.equal(run('(function(){ return // hi\r42; })();'), undefined);
+		assert.equal(run('(function(){ return 42; })();'), 42);
+
+		// throw [no LineTerminator here] Expression bails for native SyntaxError.
+		assert.equal(
+			compileToBytecode('throw\nnew Error("x");', 'throw_nl.js'),
+			null,
+		);
+		assert.equal(
+			compileToBytecode('throw\rnew Error("x");', 'throw_cr.js'),
+			null,
+		);
+	});
 });
