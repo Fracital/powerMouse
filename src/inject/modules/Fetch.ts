@@ -942,9 +942,14 @@ export default class FetchModule extends Module<Client> {
 								mode === 'no-cors' ||
 								Reflect.apply(nativeRequestKeepalive, init, EMPTY)) &&
 							Reflect.apply(nativeRequestBody, init, EMPTY) !== null
-						: !/^(?:GET|HEAD)$/.test(
-								Reflect.apply(nativeRequestMethod, init, EMPTY) as string,
-							))
+						: (() => {
+								const method = Reflect.apply(
+									nativeRequestMethod,
+									init,
+									EMPTY,
+								) as string;
+								return method !== 'GET' && method !== 'HEAD';
+							})())
 				)
 					init = await bytesInit(init);
 				else if (streamUploadUnsupported && init && isReadableStream(init.body))

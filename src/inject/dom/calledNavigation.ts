@@ -1355,7 +1355,9 @@ export function calledNavigation(
 				kind === 'replace' &&
 				!api &&
 				source !== null &&
-				/^(FORM|BUTTON|INPUT)$/.test(source.nodeName) &&
+				(source.nodeName === 'FORM' ||
+					source.nodeName === 'BUTTON' ||
+					source.nodeName === 'INPUT') &&
 				global.document.readyState === 'complete'
 			)
 				kind = 'push';
