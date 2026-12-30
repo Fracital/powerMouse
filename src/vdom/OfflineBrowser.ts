@@ -73,17 +73,18 @@ function resolveVirtualUrl(raw: string, baseUrl: string): string {
 
 export async function createVirtualPage(
 	url: string,
-	options: VirtualPageOptions = {},
+	options: VirtualPageOptions | null = {},
 ): Promise<VirtualPage> {
-	const instanceId = options.instanceId ?? `page-${nextPageCounter++}`;
+	const opts = options ?? {};
+	const instanceId = opts.instanceId ?? `page-${nextPageCounter++}`;
 	const transport: VirtualFetchTransport | null =
-		options.fetch ??
-		(options.allowHostNetwork === true && typeof globalThis.fetch === 'function'
+		opts.fetch ??
+		(opts.allowHostNetwork === true && typeof globalThis.fetch === 'function'
 			? (u, init) => globalThis.fetch(u, init)
 			: null);
 
 	const abortController = new AbortController();
-	let html = options.html;
+	let html = opts.html;
 
 	if (html === undefined) {
 		if (!transport) {
@@ -99,7 +100,7 @@ export async function createVirtualPage(
 	}
 
 	const document = parseHTMLDocument(html, url);
-	const styles = new ScopedStyleEngine(instanceId, options.viewport);
+	const styles = new ScopedStyleEngine(instanceId, opts.viewport);
 	const loadedCssUrls = new Set<string>();
 
 	const loadCssWithImports = async (
@@ -113,7 +114,7 @@ export async function createVirtualPage(
 			const preScoped = scopeCSS(cssText, {
 				instanceId,
 				baseUrl,
-				resolveUrl: options.resolveUrl,
+				resolveUrl: opts.resolveUrl,
 			});
 			for (const importUrl of preScoped.imports) {
 				const resolved = resolveVirtualUrl(importUrl, baseUrl);
@@ -134,11 +135,11 @@ export async function createVirtualPage(
 		}
 		styles.addStylesheet(cssText, {
 			baseUrl,
-			resolveUrl: options.resolveUrl,
+			resolveUrl: opts.resolveUrl,
 		});
 	};
 
-	if (options.loadStylesheets !== false) {
+	if (opts.loadStylesheets !== false) {
 		// Load inline <style> elements and external <link rel="stylesheet"> in DOM order.
 		const styleOrLink = document.querySelectorAll(
 			'style, link[rel~="stylesheet" i]',
@@ -238,7 +239,7 @@ export async function createVirtualPage(
 			assertAlive();
 			return styles.addStylesheet(css, {
 				baseUrl,
-				resolveUrl: options.resolveUrl,
+				resolveUrl: opts.resolveUrl,
 			}).sheetId;
 		},
 		serialize() {

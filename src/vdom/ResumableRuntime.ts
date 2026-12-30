@@ -1023,17 +1023,18 @@ export async function fetchSubresourcesFast<T>(
 		maxWorkers?: number;
 		perAssetTimeoutMs?: number;
 		totalDeadlineMs?: number;
-	} = {},
+	} | null = {},
 ): Promise<FastSubresourceFetchResult<T>> {
+	const opts = options ?? {};
 	const startedAt = Date.now();
 	const maxWorkers = Math.max(
 		1,
-		Math.min(32, options.maxWorkers ?? DEFAULT_SUBRESOURCE_MAX_WORKERS),
+		Math.min(32, opts.maxWorkers ?? DEFAULT_SUBRESOURCE_MAX_WORKERS),
 	);
-	const perAssetTimeoutMs = Math.max(10, options.perAssetTimeoutMs ?? 400);
+	const perAssetTimeoutMs = Math.max(10, opts.perAssetTimeoutMs ?? 400);
 	const totalDeadlineMs = Math.max(
 		perAssetTimeoutMs,
-		options.totalDeadlineMs ?? 1200,
+		opts.totalDeadlineMs ?? 1200,
 	);
 	const deadlineAt = startedAt + totalDeadlineMs;
 

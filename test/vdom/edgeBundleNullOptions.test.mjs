@@ -159,3 +159,24 @@ test('serviceWorker webStore.fetch handles malformed redirect location', async (
 		/try\s*\{\s*url = new URL\(location, url\)\.href;\s*\}\s*catch\s*\(error\)\s*\{\s*break;\s*\}/,
 	);
 });
+
+test('fetchSubresourcesFast accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-resumable-null-opts-'));
+	const outFile = join(tempDir, 'ResumableRuntime.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/ResumableRuntime.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const res = await mod.fetchSubresourcesFast([], async () => null, null);
+		assert.deepEqual(res.completed, []);
+		assert.deepEqual(res.deferredLazy, []);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
