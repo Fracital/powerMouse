@@ -423,7 +423,9 @@ async function startWorker(
 	);
 	failed.catch(ignore);
 	try {
-		await Promise.race([rpc.call('load', moduleUrl), failed]);
+		const loadCall = rpc.call('load', moduleUrl);
+		loadCall.catch(ignore);
+		await Promise.race([loadCall, failed]);
 		loaded = true;
 	} catch (error) {
 		try {

@@ -260,7 +260,9 @@ class Remote {
 		args: ShardBound[Method][0],
 		transfer: Transferable[] = [],
 	): Promise<ShardBound[Method][1]> {
-		return Promise.race([this.#rpc.call(method, args, transfer), this.#failed]);
+		const rpcCall = this.#rpc.call(method, args, transfer);
+		rpcCall.catch(() => {});
+		return Promise.race([rpcCall, this.#failed]);
 	}
 
 	/** one more thing in flight on it */
