@@ -5152,8 +5152,12 @@ export class VirtualEventSource extends VirtualEventTarget {
 				signal: ac.signal,
 			});
 
-			if (this._readyState === 2) return;
+			if (this._readyState === 2) {
+				await response.body?.cancel().catch(() => {});
+				return;
+			}
 			if (!response.ok || !response.body) {
+				await response.body?.cancel().catch(() => {});
 				this._readyState = 2;
 				this._fireError();
 				return;
@@ -5163,6 +5167,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 			this._fireOpen();
 
 			const reader = response.body.getReader();
+			let streamDone = false;
 			const decoder = new TextDecoder('utf-8');
 			let buffer = '';
 			let eventType = 'message';
@@ -5180,35 +5185,45 @@ export class VirtualEventSource extends VirtualEventTarget {
 				this._dispatchSseEvent(type, payload);
 			};
 
-			while (this._readyState === 1) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				buffer += decoder.decode(value, { stream: true });
-				const lines = buffer.split(/\r\n|\r|\n/);
-				buffer = lines.pop() ?? '';
-
-				for (let i = 0; i < lines.length; i++) {
-					const line = lines[i];
-					if (line === '') {
-						flushEvent();
-						continue;
+			try {
+				while (this._readyState === 1) {
+					const { done, value } = await reader.read();
+					if (done) {
+						streamDone = true;
+						break;
 					}
-					if (line.startsWith(':')) continue;
-					const colonIdx = line.indexOf(':');
-					const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
-					let val = colonIdx === -1 ? '' : line.slice(colonIdx + 1);
-					if (val.startsWith(' ')) val = val.slice(1);
+					buffer += decoder.decode(value, { stream: true });
+					const lines = buffer.split(/\r\n|\r|\n/);
+					buffer = lines.pop() ?? '';
 
-					if (field === 'event') {
-						eventType = val;
-					} else if (field === 'data') {
-						dataLines.push(val);
-					} else if (field === 'id' && !val.includes('\0')) {
-						this._lastEventId = val;
-					} else if (field === 'retry' && /^\d+$/.test(val)) {
-						this._retryMs = Number.parseInt(val, 10);
+					for (let i = 0; i < lines.length; i++) {
+						const line = lines[i];
+						if (line === '') {
+							flushEvent();
+							continue;
+						}
+						if (line.startsWith(':')) continue;
+						const colonIdx = line.indexOf(':');
+						const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+						let val = colonIdx === -1 ? '' : line.slice(colonIdx + 1);
+						if (val.startsWith(' ')) val = val.slice(1);
+
+						if (field === 'event') {
+							eventType = val;
+						} else if (field === 'data') {
+							dataLines.push(val);
+						} else if (field === 'id' && !val.includes('\0')) {
+							this._lastEventId = val;
+						} else if (field === 'retry' && /^\d+$/.test(val)) {
+							this._retryMs = Number.parseInt(val, 10);
+						}
 					}
 				}
+			} finally {
+				if (!streamDone) {
+					await reader.cancel().catch(() => {});
+				}
+				reader.releaseLock();
 			}
 
 			flushEvent();
