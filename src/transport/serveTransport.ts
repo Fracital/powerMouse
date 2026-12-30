@@ -440,28 +440,44 @@ function decodeIfUndecodedGzip(
 			// already released
 		}
 	};
+	let cancelled = false;
 	return new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			try {
+				if (cancelled) return;
 				if (innerReader) {
 					const { value, done } = await innerReader.read();
+					if (cancelled) return;
 					if (done) {
 						releaseReader(innerReader);
 						innerReader = null;
-						controller.close();
+						try {
+							controller.close();
+						} catch {
+							// stream already closed or cancelled
+						}
 						return;
 					}
-					controller.enqueue(value);
+					try {
+						controller.enqueue(value);
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
 				if (!reader) {
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
 				const buffered: Uint8Array[] = [];
 				let total = 0;
 				while (total < 2) {
 					const { value, done } = await reader.read();
+					if (cancelled) return;
 					if (done) break;
 					if (value && value.byteLength > 0) {
 						buffered.push(value);
@@ -471,7 +487,11 @@ function decodeIfUndecodedGzip(
 				if (total === 0) {
 					releaseReader(reader);
 					reader = null;
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
 				const b0 = buffered[0]![0];
@@ -485,12 +505,16 @@ function decodeIfUndecodedGzip(
 					},
 					async pull(c) {
 						const { value, done } = await srcReader.read();
-						if (done) {
-							releaseReader(srcReader);
-							c.close();
-							return;
+						try {
+							if (done) {
+								releaseReader(srcReader);
+								c.close();
+								return;
+							}
+							c.enqueue(value);
+						} catch {
+							// combined stream already closed or cancelled
 						}
-						c.enqueue(value);
 					},
 					cancel(reason) {
 						return srcReader.cancel(reason);
@@ -506,22 +530,37 @@ function decodeIfUndecodedGzip(
 						: combined;
 				innerReader = stream.getReader();
 				const { value, done } = await innerReader.read();
+				if (cancelled) return;
 				if (done) {
 					releaseReader(innerReader);
 					innerReader = null;
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
-				controller.enqueue(value);
+				try {
+					controller.enqueue(value);
+				} catch {
+					// stream already closed or cancelled
+				}
 			} catch (err) {
 				releaseReader(innerReader);
 				innerReader = null;
 				releaseReader(reader);
 				reader = null;
-				controller.error(err);
+				if (cancelled) return;
+				try {
+					controller.error(err);
+				} catch {
+					// stream already closed or cancelled
+				}
 			}
 		},
 		cancel(reason) {
+			cancelled = true;
 			return (innerReader ?? reader)?.cancel(reason);
 		},
 	});

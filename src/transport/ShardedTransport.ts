@@ -349,13 +349,21 @@ function watched(
 					read = await reader.read();
 				} catch (error) {
 					settled();
-					controller.error(error);
+					try {
+						controller.error(error);
+					} catch {
+						// stream already closed or cancelled
+					}
 					return;
 				}
-				if (read.done) {
+				try {
+					if (read.done) {
+						settled();
+						controller.close();
+					} else controller.enqueue(read.value);
+				} catch {
 					settled();
-					controller.close();
-				} else controller.enqueue(read.value);
+				}
 			},
 			cancel(reason) {
 				settled();
@@ -593,17 +601,29 @@ class ShardedTransport implements ProxyTransport {
 						got = await reader.read();
 					} catch (error) {
 						this.#lost();
-						controller.error(error);
+						try {
+							controller.error(error);
+						} catch {
+							// stream already closed or cancelled
+						}
 						return;
 					}
 					if (got.done) {
 						this.#lost();
-						controller.close();
+						try {
+							controller.close();
+						} catch {
+							// stream already closed or cancelled
+						}
 						return;
 					}
 					this.#localLoad.busy();
 					this.#meters[0].add(got.value.byteLength);
-					controller.enqueue(got.value);
+					try {
+						controller.enqueue(got.value);
+					} catch {
+						this.#lost();
+					}
 				},
 				cancel: (reason) => {
 					this.#lost();
