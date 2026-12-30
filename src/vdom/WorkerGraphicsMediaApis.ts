@@ -5082,7 +5082,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 			resolved = String(url);
 		}
 		this.url = resolved;
-		this.withCredentials = Boolean(init.withCredentials);
+		this.withCredentials = Boolean((init ?? {}).withCredentials);
 		this._origin = origin;
 		this._fetchFn = fetchFn;
 		this._onCloseCallback = onCloseCallback;
