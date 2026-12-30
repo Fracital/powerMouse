@@ -580,22 +580,28 @@ async function createMemoryDB<T>(
 	return memDb as unknown as IDBPDatabase<T>;
 }
 
-const HEALING_ASYNC_METHODS = new Set([
-	'get',
-	'getKey',
-	'getAll',
-	'getAllKeys',
-	'count',
-	'put',
-	'add',
-	'delete',
-	'clear',
-	'getFromIndex',
-	'getKeyFromIndex',
-	'getAllFromIndex',
-	'getAllKeysFromIndex',
-	'countFromIndex',
-]);
+function isHealingAsyncMethod(method: string): boolean {
+	switch (method.length) {
+		case 3:
+			return method === 'get' || method === 'put' || method === 'add';
+		case 5:
+			return method === 'count' || method === 'clear';
+		case 6:
+			return method === 'getKey' || method === 'getAll' || method === 'delete';
+		case 10:
+			return method === 'getAllKeys';
+		case 12:
+			return method === 'getFromIndex';
+		case 14:
+			return method === 'countFromIndex';
+		case 15:
+			return method === 'getKeyFromIndex' || method === 'getAllFromIndex';
+		case 19:
+			return method === 'getAllKeysFromIndex';
+		default:
+			return false;
+	}
+}
 
 /**
  * Open a database named for the realm's profile (`storeName(base)`),
@@ -916,7 +922,7 @@ export async function openStoreDB<T = unknown>(
 	const target = {} as IDBPDatabase<T>;
 	return new Proxy(target, {
 		get(_target, prop) {
-			if (typeof prop === 'string' && HEALING_ASYNC_METHODS.has(prop)) {
+			if (typeof prop === 'string' && isHealingAsyncMethod(prop)) {
 				return (...args: unknown[]) => invokeWithHealing(prop, args);
 			}
 			if (prop === 'transaction') {
