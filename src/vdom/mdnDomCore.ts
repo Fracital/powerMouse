@@ -1787,18 +1787,34 @@ function decodeXmlEntities(text: string): string {
 }
 
 function escapeXmlText(text: string): string {
-	return text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+	const len = text.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 38 || c === 60 || c === 62) {
+			if (i > start) out += text.slice(start, i);
+			out += c === 38 ? '&amp;' : c === 60 ? '&lt;' : '&gt;';
+			start = i + 1;
+		}
+	}
+	return start === 0 ? text : start < len ? out + text.slice(start) : out;
 }
 
 function escapeXmlAttr(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/"/g, '&quot;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+	const len = value.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 38 || c === 34 || c === 60 || c === 62) {
+			if (i > start) out += value.slice(start, i);
+			out +=
+				c === 38 ? '&amp;' : c === 34 ? '&quot;' : c === 60 ? '&lt;' : '&gt;';
+			start = i + 1;
+		}
+	}
+	return start === 0 ? value : start < len ? out + value.slice(start) : out;
 }
 
 function createParserErrorDocument(message: string): VirtualDocument {

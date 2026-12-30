@@ -27,14 +27,23 @@ import {
 const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
 
 export function camelToKebabCSS(name: string): string {
-	if (name.startsWith('--')) return name;
+	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
 	if (name === 'cssFloat') return 'float';
-	const kebab = name
-		.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)
-		.toLowerCase();
+	const len = name.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			out += name.slice(start, i) + '-' + String.fromCharCode(c + 32);
+			start = i + 1;
+		}
+	}
+	const kebab =
+		start === 0 ? name : start < len ? out + name.slice(start) : out;
 	if (
-		!name.startsWith('-') &&
-		!name.includes('-') &&
+		name.charCodeAt(0) !== 45 &&
+		name.indexOf('-') === -1 &&
 		VENDOR_PREFIX_RE.test(kebab)
 	) {
 		return `-${kebab}`;
@@ -43,10 +52,24 @@ export function camelToKebabCSS(name: string): string {
 }
 
 export function kebabToCamelCSS(name: string): string {
-	if (name.startsWith('--')) return name;
+	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
 	if (name === 'float') return 'cssFloat';
 	const trimmed = name.startsWith('-ms-') ? name.slice(1) : name;
-	return trimmed.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	const len = trimmed.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		if (trimmed.charCodeAt(i) === 45 && i + 1 < len) {
+			const nc = trimmed.charCodeAt(i + 1);
+			if (nc >= 97 && nc <= 122) {
+				if (i > start) out += trimmed.slice(start, i);
+				out += String.fromCharCode(nc - 32);
+				start = i + 2;
+				i++;
+			}
+		}
+	}
+	return start === 0 ? trimmed : start < len ? out + trimmed.slice(start) : out;
 }
 
 function makeRect(
