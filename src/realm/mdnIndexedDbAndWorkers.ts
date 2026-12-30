@@ -511,6 +511,19 @@ function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
 	current[segments[segments.length - 1]] = key;
 }
 
+function normalizeIDBCount(count: number | undefined): number {
+	if (count === undefined) return 0;
+	const raw = Number(count);
+	if (!Number.isFinite(raw)) {
+		throw new TypeError('count must be a non-negative integer.');
+	}
+	const n = Math.trunc(raw);
+	if (n < 0) {
+		throw new TypeError('count must be a non-negative integer.');
+	}
+	return n;
+}
+
 export class VirtualIDBKeyRange {
 	readonly lower: unknown;
 	readonly upper: unknown;
@@ -1033,14 +1046,14 @@ export class VirtualIDBIndex {
 
 	getAll(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
 		const range = normalizeQueryRange(query);
+		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(
 			this,
 			this.objectStore.transaction,
 		);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, 'next');
-			const limited =
-				count !== undefined && count > 0 ? entries.slice(0, count) : entries;
+			const limited = limit > 0 ? entries.slice(0, limit) : entries;
 			return limited.map((e) => cloneValue(e.value));
 		});
 		return req;
@@ -1048,14 +1061,14 @@ export class VirtualIDBIndex {
 
 	getAllKeys(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
 		const range = normalizeQueryRange(query);
+		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(
 			this,
 			this.objectStore.transaction,
 		);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, 'next');
-			const limited =
-				count !== undefined && count > 0 ? entries.slice(0, count) : entries;
+			const limited = limit > 0 ? entries.slice(0, limit) : entries;
 			return limited.map((e) => cloneValue(e.primaryKey));
 		});
 		return req;
@@ -1340,13 +1353,13 @@ export class VirtualIDBObjectStore {
 
 	getAll(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
 		const range = normalizeQueryRange(query);
+		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
 			const matched = range
 				? this.#data.records.filter((r) => range.includes(r.key))
 				: this.#data.records;
-			const limited =
-				count !== undefined && count > 0 ? matched.slice(0, count) : matched;
+			const limited = limit > 0 ? matched.slice(0, limit) : matched;
 			return limited.map((r) => cloneValue(r.value));
 		});
 		return req;
@@ -1354,13 +1367,13 @@ export class VirtualIDBObjectStore {
 
 	getAllKeys(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
 		const range = normalizeQueryRange(query);
+		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
 			const matched = range
 				? this.#data.records.filter((r) => range.includes(r.key))
 				: this.#data.records;
-			const limited =
-				count !== undefined && count > 0 ? matched.slice(0, count) : matched;
+			const limited = limit > 0 ? matched.slice(0, limit) : matched;
 			return limited.map((r) => cloneValue(r.key));
 		});
 		return req;

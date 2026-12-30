@@ -1181,6 +1181,20 @@ describe('Worker & SharedWorker isolation', () => {
 			};
 		});
 		assert.deepEqual(seen, ['a', 'b', 'c']);
+
+		const qtx = db.transaction('s', 'readonly');
+		const qs = qtx.objectStore('s');
+		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			assert.throws(() => qs.getAll(undefined, bad), TypeError);
+			assert.throws(() => qs.getAllKeys(undefined, bad), TypeError);
+		}
+		assert.deepEqual(await reqToPromise(qs.getAll(undefined, 2.9)), ['a', 'b']);
+		assert.deepEqual(await reqToPromise(qs.getAllKeys(undefined, '2')), [1, 2]);
+		assert.deepEqual(await reqToPromise(qs.getAll(undefined, 0)), [
+			'a',
+			'b',
+			'c',
+		]);
 		db.close();
 	});
 });
