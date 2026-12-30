@@ -1690,6 +1690,7 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 const stylePropRegexCache = new Map<string, RegExp>();
 const IMPORTANT_END_RE = /\s*!important\s*$/;
 const IMPORTANT_CASE_END_RE = /!important\s*$/i;
+const ZERO_DIM_RE = /^0(?:\.0+)?(?:px|%|em|rem|vh|vw|pt|pc|in|cm|mm)?$/;
 
 function resolveDualColorScheme(
 	raw: string,
@@ -4847,8 +4848,8 @@ export class ViewportHost {
 		if (display === 'none') return 'hidden';
 
 		const isZeroDim = (val: string): boolean => {
-			if (!val) return false;
-			return /^0(?:\.0+)?(?:px|%|em|rem|vh|vw|pt|pc|in|cm|mm)?$/.test(val);
+			if (!val || val.charCodeAt(0) !== 48) return false;
+			return val.length === 1 || val === '0px' || ZERO_DIM_RE.test(val);
 		};
 		const styleHeight = readStyleProp('height');
 		const attrHeight = (el.getAttribute?.('height') ?? '').trim().toLowerCase();

@@ -9951,13 +9951,17 @@ function escapeAttr(value: string): string {
 	return last < value.length ? out + value.slice(last) : out;
 }
 
+const CLOSING_SCRIPT_RE = /<\/script/gi;
+const CLOSING_STYLE_RE = /<\/style/gi;
+const COMMENT_CLOSE_RE = /--!?>/g;
+
 function serializeNodeTo(node: VirtualNode, parts: string[]): void {
 	if (node instanceof VirtualText) {
 		const parent = node.parentElement;
 		if (parent && parent.localName === 'script') {
 			parts.push(
 				node.data.includes('</')
-					? node.data.replace(/<\/script/gi, '<\\/script')
+					? node.data.replace(CLOSING_SCRIPT_RE, '<\\/script')
 					: node.data,
 			);
 			return;
@@ -9965,7 +9969,7 @@ function serializeNodeTo(node: VirtualNode, parts: string[]): void {
 		if (parent && parent.localName === 'style') {
 			parts.push(
 				node.data.includes('</')
-					? node.data.replace(/<\/style/gi, '<\\/style')
+					? node.data.replace(CLOSING_STYLE_RE, '<\\/style')
 					: node.data,
 			);
 			return;
@@ -9975,7 +9979,7 @@ function serializeNodeTo(node: VirtualNode, parts: string[]): void {
 	}
 	if (node instanceof VirtualComment) {
 		const safe = node.data.includes('--')
-			? node.data.replace(/--!?>/g, '--&gt;')
+			? node.data.replace(COMMENT_CLOSE_RE, '--&gt;')
 			: node.data;
 		parts.push('<!--', safe, '-->');
 		return;
