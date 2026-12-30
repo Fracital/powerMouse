@@ -40,17 +40,33 @@ let W512: Uint32Array | null = null;
 
 const rotr32 = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
-function padded(bytes: Uint8Array, block: number): DataView {
+function readU32BE(buf: Uint8Array, offset: number): number {
+	return (
+		((buf[offset] << 24) |
+			(buf[offset + 1] << 16) |
+			(buf[offset + 2] << 8) |
+			buf[offset + 3]) >>>
+		0
+	);
+}
+
+function writeU32BE(buf: Uint8Array, offset: number, value: number): void {
+	buf[offset] = (value >>> 24) & 0xff;
+	buf[offset + 1] = (value >>> 16) & 0xff;
+	buf[offset + 2] = (value >>> 8) & 0xff;
+	buf[offset + 3] = value & 0xff;
+}
+
+function padded(bytes: Uint8Array, block: number): Uint8Array {
 	const lengthBytes = block === 64 ? 8 : 16;
 	const total = Math.ceil((bytes.length + 1 + lengthBytes) / block) * block;
 	const buffer = new Uint8Array(total);
 	buffer.set(bytes);
 	buffer[bytes.length] = 0x80;
-	const view = new DataView(buffer.buffer);
 	const bits = bytes.length * 8;
-	view.setUint32(total - 4, bits >>> 0);
-	view.setUint32(total - 8, Math.floor(bits / 2 ** 32));
-	return view;
+	writeU32BE(buffer, total - 4, bits >>> 0);
+	writeU32BE(buffer, total - 8, Math.floor(bits / 2 ** 32));
+	return buffer;
 }
 
 function base64(words: Uint32Array, count: number): string {
@@ -73,11 +89,11 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 		0x1f83d9ab,
 		0x5be0cd19,
 	);
-	const view = padded(bytes, 64);
+	const data = padded(bytes, 64);
 	const k512 = constants();
 	const w = (W256 ??= new Uint32Array(64));
-	for (let offset = 0; offset < view.byteLength; offset += 64) {
-		for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
+	for (let offset = 0; offset < data.byteLength; offset += 64) {
+		for (let i = 0; i < 16; i++) w[i] = readU32BE(data, offset + i * 4);
 		for (let i = 16; i < 64; i++) {
 			const a = w[i - 15];
 			const b = w[i - 2];
@@ -173,7 +189,7 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 					0x137e2179,
 				],
 	);
-	const view = padded(bytes, 128);
+	const data = padded(bytes, 128);
 	const k512 = constants();
 	const w = (W512 ??= new Uint32Array(160));
 	// 64-bit arithmetic on [high, low] pairs
@@ -209,8 +225,8 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 		h[i * 2] = high;
 		h[i * 2 + 1] = low;
 	};
-	for (let offset = 0; offset < view.byteLength; offset += 128) {
-		for (let i = 0; i < 32; i++) w[i] = view.getUint32(offset + i * 4);
+	for (let offset = 0; offset < data.byteLength; offset += 128) {
+		for (let i = 0; i < 32; i++) w[i] = readU32BE(data, offset + i * 4);
 		for (let i = 16; i < 80; i++) {
 			const a = at(w, i - 15);
 			const b = at(w, i - 2);
