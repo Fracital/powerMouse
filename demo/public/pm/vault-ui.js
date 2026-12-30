@@ -757,10 +757,10 @@ async function updateTotpPills(pills) {
 			if (arc) {
 				const r = 5.2;
 				const circ = 2 * Math.PI * r;
-				const frac = Math.max(
-					0,
-					Math.min(1, res.remainingSeconds / res.period),
-				);
+				const rawFrac = res.period > 0 ? res.remainingSeconds / res.period : 0;
+				const frac = Number.isFinite(rawFrac)
+					? Math.max(0, Math.min(1, rawFrac))
+					: 0;
 				arc.setAttribute('stroke-dasharray', circ.toFixed(2));
 				arc.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(2));
 			}

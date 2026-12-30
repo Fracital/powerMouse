@@ -243,7 +243,8 @@
 	// ---- colour math, after Chromium's ui/gfx/color_utils.cc ---------------
 	// colours are [r, g, b, a] with every channel 0..255
 
-	const round = (x) => Math.min(255, Math.max(0, Math.round(x)));
+	const round = (x) =>
+		Number.isFinite(x) ? Math.min(255, Math.max(0, Math.round(x))) : 0;
 	function toHSL([R, G, B]) {
 		const r = R / 255;
 		const g = G / 255;
