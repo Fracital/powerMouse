@@ -4140,7 +4140,9 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		const built = new Array(rawNodes.length);
 		for (let i = 0; i < rawNodes.length; i++) {
 			const rn = rawNodes[i];
-			if (rn.t === 'A') built[i] = new Array(rn.e.length);
+			if (!rn || typeof rn !== 'object') built[i] = undefined;
+			else if (rn.t === 'A')
+				built[i] = Array.isArray(rn.e) ? new Array(rn.e.length) : [];
 			else if (rn.t === 'M') built[i] = new Map();
 			else if (rn.t === 'S') built[i] = new Set();
 			else built[i] = {};

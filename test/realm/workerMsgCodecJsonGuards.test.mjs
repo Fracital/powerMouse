@@ -10,6 +10,10 @@ test('mdnIndexedDbAndWorkers guards worker codec env and transferPortIdsJson JSO
 	);
 	assert.match(
 		src,
+		/if \(!rn \|\| typeof rn !== 'object'\) built\[i\] = undefined;\s*else if \(rn\.t === 'A'\)\s*built\[i\] = Array\.isArray\(rn\.e\) \? new Array\(rn\.e\.length\) : \[\];/,
+	);
+	assert.match(
+		src,
 		/try\s*\{\s*const ids = JSON\.parse\(transferPortIdsJson\);/,
 	);
 });
