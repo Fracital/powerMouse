@@ -1097,7 +1097,11 @@ export async function fetchSubresourcesFast<T>(
 					new Promise<never>((_resolve, reject) => {
 						timer = setTimeout(() => {
 							timedOut = true;
-							ctrl.abort();
+							try {
+								ctrl.abort();
+							} catch {
+								// Ignore abort listener error so timeout rejection still settles.
+							}
 							reject(new Error('subresource timeout'));
 						}, timeoutMs);
 					}),

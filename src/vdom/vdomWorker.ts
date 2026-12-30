@@ -7648,7 +7648,11 @@ export class VdomWorkerRuntime {
 	private bindRealmDomBridge(): void {
 		if (!this.realm || !this.doc || !this.styleEngine) return;
 		if (this.domBridge) {
-			this.domBridge.dispose();
+			try {
+				this.domBridge.dispose();
+			} catch {
+				// Ignore domBridge teardown errors during navigation reset.
+			}
 			this.domBridge = null;
 		}
 		this.windowObject = null;
@@ -9724,7 +9728,11 @@ export class VdomWorkerRuntime {
 		// tearing down the realm so dead-realm promise/microtask continuations
 		// are suppressed instead of running against a wiped realm global object.
 		if (this.domBridge) {
-			this.domBridge.dispose();
+			try {
+				this.domBridge.dispose();
+			} catch {
+				// Ignore domBridge teardown errors during navigation reset.
+			}
 			this.domBridge = null;
 		}
 		for (const pending of this.pendingWebStoreCalls.values()) {
