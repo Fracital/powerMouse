@@ -26,14 +26,13 @@ const JAVASCRIPT = new Set([
 	'text/x-ecmascript',
 	'text/x-javascript',
 ]);
-const SAFELISTED = new Set([
-	'text/css',
-	'image/svg+xml',
-	'application/dash+xml',
-	'application/x-mpegurl',
-	'application/vnd.apple.mpegurl',
-	'text/vtt',
-]);
+const isSafelisted = (type: string): boolean =>
+	type === 'text/css' ||
+	type === 'image/svg+xml' ||
+	type === 'application/dash+xml' ||
+	type === 'application/x-mpegurl' ||
+	type === 'application/vnd.apple.mpegurl' ||
+	type === 'text/vtt';
 const NEVER_SNIFFED = new Set([
 	'application/gzip',
 	'application/msexcel',
@@ -96,7 +95,7 @@ export function orbByHeaders(
 	status: number,
 ): 'allow' | 'block' | 'sniff' {
 	const type = essence(headers);
-	if (JAVASCRIPT.has(type) || SAFELISTED.has(type)) return 'allow';
+	if (JAVASCRIPT.has(type) || isSafelisted(type)) return 'allow';
 	if (NEVER_SNIFFED.has(type)) return 'block';
 	if (type.startsWith('application/vnd.')) {
 		for (let i = 0; i < NEVER_SNIFFED_PREFIXES.length; i++) {

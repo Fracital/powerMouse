@@ -64,14 +64,13 @@ export function resolveHttp3<T extends ConstructibleTransport>(
 }
 
 /** directories a package keeps its build in, which name no transport */
-const BUILD_DIRECTORIES = new Set([
-	'dist',
-	'lib',
-	'build',
-	'esm',
-	'cjs',
-	'out',
-]);
+const isBuildDirectory = (name: string): boolean =>
+	name === 'dist' ||
+	name === 'lib' ||
+	name === 'build' ||
+	name === 'esm' ||
+	name === 'cjs' ||
+	name === 'out';
 const EXT_RE = /\.[cm]?js$/;
 const TRANSPORT_SUFFIX_RE = /-transport$/;
 const EMPTY_META = {};
@@ -91,7 +90,7 @@ export function transportName(module: string): string {
 		parts = module.split('/').filter(Boolean);
 	}
 	let name = (parts.pop() ?? '').replace(EXT_RE, '');
-	while ((name === 'index' || BUILD_DIRECTORIES.has(name)) && parts.length)
+	while ((name === 'index' || isBuildDirectory(name)) && parts.length)
 		name = parts.pop()!;
 	return name.replace(TRANSPORT_SUFFIX_RE, '') || 'transport';
 }
