@@ -1539,16 +1539,16 @@ export class VirtualFile extends VirtualBlob {
 		const opts = options ?? {};
 		super(fileBits, opts);
 		this.name = String(fileName);
-		if (opts.lastModified !== undefined) {
-			const raw = Number(opts.lastModified);
+		const rawLastModified = opts.lastModified;
+		if (rawLastModified !== undefined) {
+			const raw = Number(rawLastModified);
 			this.lastModified = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		} else {
 			this.lastModified = Date.now();
 		}
+		const rawRelPath = opts.webkitRelativePath;
 		this.webkitRelativePath =
-			opts.webkitRelativePath !== undefined
-				? String(opts.webkitRelativePath)
-				: '';
+			rawRelPath !== undefined ? String(rawRelPath) : '';
 	}
 }
 

@@ -857,5 +857,22 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		assert.equal(coercedRes.type, 'basic');
 		assert.equal(coercedRes.url, '789');
 		assert.equal(coercedRes.statusText, '200');
+
+		let lastModReads = 0;
+		let relPathReads = 0;
+		const singleReadFile = new mod.VirtualFile(['x'], 'b.txt', {
+			get lastModified() {
+				lastModReads += 1;
+				return '555.9';
+			},
+			get webkitRelativePath() {
+				relPathReads += 1;
+				return 123;
+			},
+		});
+		assert.equal(lastModReads, 1);
+		assert.equal(relPathReads, 1);
+		assert.equal(singleReadFile.lastModified, 555);
+		assert.equal(singleReadFile.webkitRelativePath, '123');
 	});
 });
