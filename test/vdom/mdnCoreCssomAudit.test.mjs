@@ -904,4 +904,27 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		});
 		assert.equal(posCoercions, 3);
 	});
+
+	test('DOMParser and AbortSignal.timeout coerce arguments once on error', () => {
+		const parser = new VirtualDOMParser();
+		let mimeCoercions = 0;
+		const badMime = {
+			toString() {
+				mimeCoercions++;
+				return 'text/bogus';
+			},
+		};
+		assert.throws(() => parser.parseFromString('<a/>', badMime), TypeError);
+		assert.equal(mimeCoercions, 1);
+
+		let msCoercions = 0;
+		const badMs = {
+			valueOf() {
+				msCoercions++;
+				return -5;
+			},
+		};
+		assert.throws(() => VirtualAbortSignal.timeout(badMs), TypeError);
+		assert.equal(msCoercions, 1);
+	});
 });

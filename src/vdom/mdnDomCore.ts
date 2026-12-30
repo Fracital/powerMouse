@@ -766,16 +766,17 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	readonly pointerLockElement: VirtualElement | null = null;
 
 	constructor(host: VirtualElement, init: VirtualShadowRootInit) {
-		if (init.mode !== 'open' && init.mode !== 'closed') {
+		const mode = String(init.mode);
+		if (mode !== 'open' && mode !== 'closed') {
 			throw new TypeError(
-				`Failed to construct 'ShadowRoot': invalid mode '${String(init.mode)}'`,
+				`Failed to construct 'ShadowRoot': invalid mode '${mode}'`,
 			);
 		}
 		const doc = host.ownerDocument ?? new VirtualDocument();
 		const allocId = doc.createDocumentFragment().nodeId;
 		super(doc, allocId);
 		this.host = host;
-		this.mode = init.mode;
+		this.mode = mode;
 		this.delegatesFocus = Boolean(init.delegatesFocus);
 		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
 		this.clonable = Boolean(init.clonable);
