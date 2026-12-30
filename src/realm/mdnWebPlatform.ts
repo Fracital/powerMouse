@@ -3543,8 +3543,9 @@ export class VirtualPerformance {
 		markOptions: VirtualPerformanceMarkOptions | null = {},
 	): VirtualPerformanceMark {
 		const opts = markOptions ?? {};
+		const rawStartTime = opts.startTime;
 		const startTime =
-			opts.startTime !== undefined ? Number(opts.startTime) : this.now();
+			rawStartTime !== undefined ? Number(rawStartTime) : this.now();
 		if (!Number.isFinite(startTime) || startTime < 0) {
 			throw new TypeError(
 				'PerformanceMark startTime must be a non-negative finite number.',
