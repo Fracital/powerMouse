@@ -21,14 +21,33 @@ const b64UrlChar = (ch: string) => (ch === '+' ? '-' : ch === '/' ? '_' : '');
 
 /** the wire-format query for `name` IN HTTPS, id 0 as RFC 8484 asks */
 export function httpsQuery(name: string): Uint8Array {
-	const trimmed = name.endsWith('.') ? name.slice(0, -1) : name;
-	const labels = trimmed.split('.');
+	const end = name.endsWith('.') ? name.length - 1 : name.length;
 	const out: number[] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-	for (let i = 0; i < labels.length; i++) {
-		const bytes = encoder.encode(labels[i]);
-		if (!bytes.length || bytes.length > 63) throw new Error('bad DNS name');
-		out.push(bytes.length);
-		for (let j = 0; j < bytes.length; j++) out.push(bytes[j]);
+	let pos = 0;
+	for (;;) {
+		const dot = name.indexOf('.', pos);
+		const segEnd = dot === -1 || dot > end ? end : dot;
+		const len = segEnd - pos;
+		if (!len) throw new Error('bad DNS name');
+		let ascii = true;
+		for (let i = pos; i < segEnd; i++) {
+			if (name.charCodeAt(i) > 127) {
+				ascii = false;
+				break;
+			}
+		}
+		if (ascii) {
+			if (len > 63) throw new Error('bad DNS name');
+			out.push(len);
+			for (let i = pos; i < segEnd; i++) out.push(name.charCodeAt(i));
+		} else {
+			const bytes = encoder.encode(name.slice(pos, segEnd));
+			if (!bytes.length || bytes.length > 63) throw new Error('bad DNS name');
+			out.push(bytes.length);
+			for (let j = 0; j < bytes.length; j++) out.push(bytes[j]);
+		}
+		if (segEnd === end) break;
+		pos = segEnd + 1;
 	}
 	out.push(0, 0, TYPE_HTTPS, 0, 1);
 	return new Uint8Array(out);

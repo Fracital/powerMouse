@@ -56,10 +56,15 @@ export function stackFormats(template: string): Formats | null {
 		}
 		for (const value of all(media.attributes, 'extmap')) {
 			// `id[/direction] uri [attributes]`
-			const [id, uri] = value.split(' ');
-			const slash = id.indexOf('/');
-			const number = slash === -1 ? id : id.slice(0, slash);
-			if (!uri || ids.has(number)) continue;
+			const s1 = value.indexOf(' ');
+			if (s1 === -1) continue;
+			const s2 = value.indexOf(' ', s1 + 1);
+			const uri = s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2);
+			if (!uri) continue;
+			const slash = value.indexOf('/');
+			const number =
+				slash === -1 || slash > s1 ? value.slice(0, s1) : value.slice(0, slash);
+			if (ids.has(number)) continue;
 			ids.add(number);
 			exts.push(`${number}:${uri}`);
 		}

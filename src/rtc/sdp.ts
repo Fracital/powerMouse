@@ -544,10 +544,16 @@ function shaped(
 	const theirs = offered && payloadsOf(offered);
 	const ids = new Map<string, string>();
 	for (const value of all(media.attributes, 'extmap')) {
-		const [id, uri] = value.split(' ');
+		const s1 = value.indexOf(' ');
+		if (s1 === -1) continue;
+		const s2 = value.indexOf(' ', s1 + 1);
+		const uri = s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2);
 		if (uri) {
-			const slash = id.indexOf('/');
-			ids.set(uri, slash === -1 ? id : id.slice(0, slash));
+			const slash = value.indexOf('/');
+			ids.set(
+				uri,
+				slash === -1 || slash > s1 ? value.slice(0, s1) : value.slice(0, slash),
+			);
 		}
 	}
 	for (const value of all(model.attributes, 'extmap')) {
