@@ -84,9 +84,10 @@ const RAW_URL = new RegExp(
 	`${URL_NAME}\\s*(?:(['"])((?:\\\\[^${LINE}]|[^\\\\${LINE}])*?)\\1|(.*?))\\s*\\)`,
 	'g',
 );
+const UNESCAPE_TARGET_RE = /\\([^\n\r\u2028\u2029])/g;
 /** a quoted target's escapes resolved, as the routed check reads it */
 const unescapeTarget = (target: string) =>
-	target.replace(/\\([^\n\r\u2028\u2029])/g, '$1');
+	target.includes('\\') ? target.replace(UNESCAPE_TARGET_RE, '$1') : target;
 
 /** the page's url() token as it is kept after `#`: its name written `url` */
 const keptToken = (token: string) =>
@@ -171,6 +172,8 @@ const QUOTED_URL =
  * the absolute URL instead, which `resolve` gives for a routed one (its
  * route stands for it, the token after `#url(` keeps its fragment).
  */
+const UNESCAPE_ANY_RE = /\\(.)/gs;
+
 export function restoreCSSValueURLs(
 	value: string,
 	resolve?: (routed: string) => string | null,
@@ -182,7 +185,10 @@ export function restoreCSSValueURLs(
 		QUOTED_URL,
 		(match, double?: string, single?: string, bare?: string) => {
 			try {
-				const text = (double ?? single ?? bare!).replace(/\\(.)/gs, '$1');
+				const raw = double ?? single ?? bare!;
+				const text = raw.includes('\\')
+					? raw.replace(UNESCAPE_ANY_RE, '$1')
+					: raw;
 				const real = resolve?.(text);
 				if (real) return cssURLValue(real);
 				// the browser serialises a property's url() quoted; one left

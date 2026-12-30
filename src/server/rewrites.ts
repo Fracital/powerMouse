@@ -16,8 +16,8 @@ import {
 	type OpenerFacts,
 } from '../coop';
 import {
-	browserHeaders,
 	browserPolicy as browserContentPolicy,
+	browserHeaders,
 	parsePolicies,
 	policyMark,
 	policyNonce,
@@ -6575,7 +6575,10 @@ function recentOutputKey(
 		// rewrite carries the URL it was asked for (a module's
 		// import.meta.url, `m.js#` as well as `m.js`)
 		REPEAT_DESTINATIONS.has(request.destination)
-			? request.url.replace(/#.*$/s, '')
+			? (() => {
+					const hash = request.url.indexOf('#');
+					return hash === -1 ? request.url : request.url.slice(0, hash);
+				})()
 			: request.url,
 		request.destination,
 		request.mode,
@@ -6831,11 +6834,21 @@ function servedHeaders(headers: Headers): Headers {
 	const out = new Headers();
 	for (const [name, value] of headers)
 		if (name !== 'server-timing' && actedOn(name)) out.append(name, value);
-	const marks = (headers.get('server-timing') ?? '')
-		.split(',')
-		.map((metric) => metric.trim())
-		.filter((metric) => OWN_MARKS.includes(metric));
-	if (marks.length) out.set('server-timing', marks.join(', '));
+	const serverTiming = headers.get('server-timing');
+	if (serverTiming) {
+		const marks: string[] = [];
+		let start = 0;
+		const len = serverTiming.length;
+		while (start <= len) {
+			const comma = serverTiming.indexOf(',', start);
+			const end = comma === -1 ? len : comma;
+			const metric = serverTiming.slice(start, end).trim();
+			if (OWN_MARKS.includes(metric)) marks.push(metric);
+			if (comma === -1) break;
+			start = comma + 1;
+		}
+		if (marks.length) out.set('server-timing', marks.join(', '));
+	}
 	return out;
 }
 
@@ -6849,11 +6862,23 @@ function keptHeaders(headers: Headers): Headers {
 	const out = servedHeaders(headers);
 	// (the sizes of the origin's body are the bytes', whatever load they
 	// answer; two responses are not compared by them either)
-	const sizes = (headers.get('server-timing') ?? '')
-		.split(',')
-		.map((metric) => metric.trim())
-		.find((metric) => metric.startsWith(`${SIZE_MARKER};`));
-	if (sizes) out.append('server-timing', sizes);
+	const serverTiming = headers.get('server-timing');
+	if (serverTiming && serverTiming.includes(SIZE_MARKER)) {
+		const prefix = `${SIZE_MARKER};`;
+		let start = 0;
+		const len = serverTiming.length;
+		while (start <= len) {
+			const comma = serverTiming.indexOf(',', start);
+			const end = comma === -1 ? len : comma;
+			const metric = serverTiming.slice(start, end).trim();
+			if (metric.startsWith(prefix)) {
+				out.append('server-timing', metric);
+				break;
+			}
+			if (comma === -1) break;
+			start = comma + 1;
+		}
+	}
 	out.append('server-timing', KEPT_MARKER);
 	return out;
 }
@@ -6878,11 +6903,26 @@ function escapeSiteMetrics(headers: Headers) {
 
 /** whether a Server-Timing value has the worker's mark `mark` */
 const hasMark = (value: string | null, mark: string): boolean => {
-	if (!value || !value.includes(mark)) return false;
-	return value.split(',').some((metric) => {
-		const semi = metric.indexOf(';');
-		return (semi === -1 ? metric : metric.slice(0, semi)).trim() === mark;
-	});
+	if (!value) return false;
+	const mlen = mark.length;
+	const vlen = value.length;
+	let pos = value.indexOf(mark);
+	while (pos !== -1) {
+		let left = pos;
+		while (left > 0 && value.charCodeAt(left - 1) <= 32) left--;
+		if (left === 0 || value.charCodeAt(left - 1) === 44) {
+			let right = pos + mlen;
+			while (right < vlen && value.charCodeAt(right) <= 32) right++;
+			if (
+				right === vlen ||
+				value.charCodeAt(right) === 44 ||
+				value.charCodeAt(right) === 59
+			)
+				return true;
+		}
+		pos = value.indexOf(mark, pos + 1);
+	}
+	return false;
 };
 
 /**
@@ -10151,8 +10191,15 @@ export function registerRewrites(
 					routeHTML(url, url, rewriter.config),
 					serverRequest.method,
 					await formFields(serverRequest),
-					serverRequest.headers.get('content-type')?.split(';')[0] ||
-						'application/x-www-form-urlencoded',
+					(() => {
+						const ct = serverRequest.headers.get('content-type');
+						if (!ct) return 'application/x-www-form-urlencoded';
+						const semi = ct.indexOf(';');
+						return (
+							(semi === -1 ? ct : ct.slice(0, semi)) ||
+							'application/x-www-form-urlencoded'
+						);
+					})(),
 				);
 			}
 		}
@@ -10616,10 +10663,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				await response.body?.cancel().catch(() => {});
 				return Response.error();
 			}
-			const mime = (response.headers.get('content-type') ?? '')
-				.split(';')[0]
-				.trim()
-				.toLowerCase();
+			const mime = mimeTypeOf(response.headers.get('content-type'));
 			if (!response.ok || !JS_MIME.test(mime)) return response;
 			const text = await response.text();
 			await serviceWorkers.storeImport(version, real, text);
