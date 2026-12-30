@@ -7223,17 +7223,90 @@ export class VirtualSVGGraphicsElement extends VirtualSVGElement {
 
 	get requiredExtensions(): string[] {
 		const raw = this.getAttribute('requiredExtensions');
-		return raw ? raw.trim().split(/\s+/).filter(Boolean) : [];
+		if (!raw) return [];
+		const out: string[] = [];
+		const len = raw.length;
+		let i = 0;
+		while (i < len) {
+			while (i < len) {
+				const c = raw.charCodeAt(i);
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					break;
+				}
+				i++;
+			}
+			if (i >= len) break;
+			let e = i;
+			while (e < len) {
+				const c = raw.charCodeAt(e);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					break;
+				}
+				e++;
+			}
+			out.push(raw.slice(i, e));
+			i = e;
+		}
+		return out;
 	}
 
 	get systemLanguage(): string[] {
 		const raw = this.getAttribute('systemLanguage');
-		return raw
-			? raw
-					.trim()
-					.split(/\s*,\s*/)
-					.filter(Boolean)
-			: [];
+		if (!raw) return [];
+		const out: string[] = [];
+		const len = raw.length;
+		let pos = 0;
+		while (pos < len) {
+			let comma = raw.indexOf(',', pos);
+			if (comma === -1) comma = len;
+			let s = pos;
+			let e = comma;
+			while (s < e) {
+				const c = raw.charCodeAt(s);
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					break;
+				}
+				s++;
+			}
+			while (e > s) {
+				const c = raw.charCodeAt(e - 1);
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					break;
+				}
+				e--;
+			}
+			if (s < e) out.push(raw.slice(s, e));
+			pos = comma + 1;
+		}
+		return out;
 	}
 
 	protected _getLocalTransformMatrix(): VirtualDOMMatrix {
