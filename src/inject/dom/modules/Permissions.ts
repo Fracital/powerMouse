@@ -170,19 +170,23 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		}
 		const getItem = global.Storage?.prototype.getItem;
 		const setItem = global.Storage?.prototype.setItem;
-		let known: Record<string, PermissionState> = {};
+		let known: Record<string, PermissionState> = Object.create(null);
 		try {
 			if (mirror && getItem) {
 				const raw = Reflect.apply(getItem, mirror, [mirrorKey]) as
 					string | null;
 				if (raw) {
 					const parsed = JSON.parse(raw);
-					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-						known = parsed;
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						known = Object.create(null);
+						for (const key of Object.keys(parsed)) {
+							known[key] = (parsed as Record<string, PermissionState>)[key];
+						}
+					}
 				}
 			}
 		} catch (error) {
-			known = {};
+			known = Object.create(null);
 		}
 		const remember = (name: string, state: PermissionState) => {
 			if ((known[name] ?? 'prompt') === state) return;
@@ -256,12 +260,12 @@ export default class PermissionsModule extends Module<DocumentClient> {
 				return client.url.url.origin === site;
 			if (!FEATURE.includes(name)) return true;
 			if (!browserAllows(name)) return false;
-			if (features && name in features) return features[name];
+			if (features && hasOwn(features, name)) return features[name];
 			return sameOriginAsParent();
 		};
 		this.documentPolicy = (feature) =>
 			states.then(() =>
-				features && feature in features
+				features && hasOwn(features, feature)
 					? features[feature]
 					: sameOriginAsParent(),
 			);
