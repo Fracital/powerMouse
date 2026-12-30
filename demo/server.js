@@ -485,9 +485,19 @@ app.use((req, res, next) => {
  * through a front that serves them, else none (a front that forwards only
  * its own port: a slot of another port would not answer)
  */
+function stripPort(host) {
+	const colon = host.lastIndexOf(':');
+	if (colon === -1 || colon === host.length - 1) return host;
+	for (let i = colon + 1; i < host.length; i++) {
+		const c = host.charCodeAt(i);
+		if (c < 48 || c > 57) return host;
+	}
+	return host.slice(0, colon);
+}
+
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|[\w-]+\.localhost)$/;
 function slotPorts(req, bound = poolPorts, reached = publicPoolPorts) {
-	const hostname = (req.headers.host ?? '').replace(/:\d+$/, '');
+	const hostname = stripPort(req.headers.host ?? '');
 	const port = hostPort(req);
 	if (
 		bound.length &&
@@ -716,11 +726,14 @@ if (authUpstream) {
 				redirect: 'manual',
 			});
 			res.status(upstream.status);
+			const forwardedProto = String(req.headers['x-forwarded-proto'] || '');
+			const protoComma = forwardedProto.indexOf(',');
 			const isHttps =
 				req.secure ||
-				String(req.headers['x-forwarded-proto'] || '')
-					.split(',')[0]
-					.trim() === 'https';
+				(protoComma === -1
+					? forwardedProto
+					: forwardedProto.slice(0, protoComma)
+				).trim() === 'https';
 			for (const [k, v] of upstream.headers) {
 				const lower = k.toLowerCase();
 				if (
