@@ -39,7 +39,6 @@ const textDecoder = new TextDecoder();
 
 const ignore = () => {};
 const EMPTY_BYTES = new Uint8Array(0);
-const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
 const HTTP_STATUS_RE = /^HTTP\/1\.[01]\s+(\d{3})\b/;
 const BAD_HOST_RE = /[\r\n\s]/;
 
@@ -418,28 +417,70 @@ function parseIPv4(host: string): Uint8Array | null {
 	return pos === len ? out : null;
 }
 
+function hexVal(c: number): number {
+	if (c >= 48 && c <= 57) return c - 48;
+	if (c >= 97 && c <= 102) return c - 87;
+	if (c >= 65 && c <= 70) return c - 55;
+	return -1;
+}
+
 function parseIPv6(host: string): Uint8Array | null {
-	const bare =
-		host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-	if (!bare.includes(':')) return null;
-	const halves = bare.split('::');
-	if (halves.length > 2) return null;
-	const left = halves[0] ? halves[0].split(':') : [];
-	const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-	if (halves.length === 1 && left.length !== 8) return null;
-	const missing = 8 - left.length - right.length;
-	if (missing < 0) return null;
-	const groups = [
-		...left,
-		...Array<string>(halves.length === 2 ? missing : 0).fill('0'),
-		...right,
-	];
-	if (groups.length !== 8) return null;
+	const len = host.length;
+	let start = 0;
+	let end = len;
+	if (
+		len >= 2 &&
+		host.charCodeAt(0) === 91 &&
+		host.charCodeAt(len - 1) === 93
+	) {
+		start = 1;
+		end = len - 1;
+	}
+	if (end - start < 2) return null;
 	const out = new Uint8Array(16);
-	const view = new DataView(out.buffer);
-	for (let i = 0; i < 8; i++) {
-		if (!IPV6_GROUP_RE.test(groups[i])) return null;
-		view.setUint16(i * 2, parseInt(groups[i], 16), false);
+	let byteIdx = 0;
+	let compressIdx = -1;
+	let hasColon = false;
+	let i = start;
+	if (host.charCodeAt(i) === 58) {
+		if (i + 1 >= end || host.charCodeAt(i + 1) !== 58) return null;
+		compressIdx = 0;
+		hasColon = true;
+		i += 2;
+		if (i === end) return out;
+	}
+	while (i < end) {
+		let digits = 0;
+		let val = 0;
+		while (i < end) {
+			const c = host.charCodeAt(i);
+			if (c === 58) break;
+			const h = hexVal(c);
+			if (h < 0 || ++digits > 4) return null;
+			val = (val << 4) | h;
+			i++;
+		}
+		if (digits === 0 || byteIdx >= 16) return null;
+		out[byteIdx++] = (val >>> 8) & 0xff;
+		out[byteIdx++] = val & 0xff;
+		if (i === end) break;
+		hasColon = true;
+		i++;
+		if (i === end) return null;
+		if (host.charCodeAt(i) === 58) {
+			if (compressIdx !== -1) return null;
+			compressIdx = byteIdx;
+			i++;
+			if (i === end) break;
+			if (host.charCodeAt(i) === 58) return null;
+		}
+	}
+	if (!hasColon) return null;
+	if (compressIdx === -1) return byteIdx === 16 ? out : null;
+	const tail = byteIdx - compressIdx;
+	if (byteIdx < 16 && tail > 0) {
+		out.copyWithin(16 - tail, compressIdx, byteIdx);
+		out.fill(0, compressIdx, 16 - tail);
 	}
 	return out;
 }
@@ -666,15 +707,15 @@ export function buildHttpConnectRequest(
 }
 
 function findHeaderEnd(buf: Uint8Array): number {
-	for (let i = 0; i + 3 < buf.byteLength; i++) {
-		if (
-			buf[i] === 13 &&
-			buf[i + 1] === 10 &&
-			buf[i + 2] === 13 &&
-			buf[i + 3] === 10
-		) {
-			return i + 4;
+	const limit = buf.byteLength - 3;
+	let i = 0;
+	while (i < limit) {
+		const cr = buf.indexOf(13, i);
+		if (cr === -1 || cr >= limit) return -1;
+		if (buf[cr + 1] === 10 && buf[cr + 2] === 13 && buf[cr + 3] === 10) {
+			return cr + 4;
 		}
+		i = cr + 1;
 	}
 	return -1;
 }
