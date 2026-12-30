@@ -44,7 +44,15 @@ const BODY_STRATEGY: QueuingStrategy<Uint8Array> = {
 	size: (chunk) => chunk.byteLength,
 };
 const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
-const DIGITS_RE = /^\d+$/;
+function isAsciiDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
 
 /** sender to receiver */
 type BodyMessage =
@@ -352,7 +360,7 @@ export function shortLength(headers: [string, string][]): boolean {
 		const name = header[0];
 		if (name.length === 14 && name.toLowerCase() === 'content-length') {
 			const trimmed = header[1].trim();
-			return DIGITS_RE.test(trimmed) && Number(trimmed) <= INLINE_MAX;
+			return isAsciiDigits(trimmed) && Number(trimmed) <= INLINE_MAX;
 		}
 	}
 	return false;

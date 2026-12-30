@@ -43,6 +43,42 @@ const MiB = 1024 * 1024;
 export const HOLD_MAX = 64 * MiB;
 
 const DIGITS_RE = /^\s*\d+\s*$/;
+
+function isTrimmedDigits(s: string): boolean {
+	const len = s.length;
+	let i = 0;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) {
+			i++;
+			continue;
+		}
+		// Fall back to regex so non-ASCII JS whitespace keeps exact parity.
+		if (c > 127) return DIGITS_RE.test(s);
+		break;
+	}
+	let hasDigit = false;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			hasDigit = true;
+			i++;
+			continue;
+		}
+		break;
+	}
+	if (!hasDigit) return false;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) {
+			i++;
+			continue;
+		}
+		if (c > 127) return DIGITS_RE.test(s);
+		return false;
+	}
+	return true;
+}
 const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
 const ignore = () => {};
 
@@ -81,7 +117,7 @@ export function boundedBody(
 	// one with windows of its own, or a transport that does not say
 	if (protocol === null || protocol === 'h2' || protocol === 'h3') return body;
 	const length = contentLengthOf(response.headers);
-	if (length !== null && DIGITS_RE.test(length) && Number(length) <= HOLD_MAX)
+	if (length !== null && isTrimmedDigits(length) && Number(length) <= HOLD_MAX)
 		return body;
 	const reader = body.getReader();
 	const queue: Uint8Array[] = [];
