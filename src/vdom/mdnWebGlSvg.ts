@@ -6092,8 +6092,8 @@ export class VirtualSVGLength {
 		valueInSpecifiedUnits: number,
 	): void {
 		const rawUnit = Number(unitType);
-		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
-		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
+		const unit = rawUnit;
+		if (!Number.isInteger(rawUnit) || rawUnit < 1 || rawUnit > 10) {
 			throw new VirtualDOMException(
 				`Invalid SVGLength unitType: ${rawUnit}`,
 				'NotSupportedError',
@@ -6110,8 +6110,8 @@ export class VirtualSVGLength {
 
 	convertToSpecifiedUnits(unitType: number): void {
 		const rawUnit = Number(unitType);
-		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
-		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
+		const unit = rawUnit;
+		if (!Number.isInteger(rawUnit) || rawUnit < 1 || rawUnit > 10) {
 			throw new VirtualDOMException(
 				`Invalid SVGLength unitType: ${rawUnit}`,
 				'NotSupportedError',
