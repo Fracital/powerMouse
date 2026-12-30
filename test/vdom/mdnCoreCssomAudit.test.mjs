@@ -738,4 +738,11 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(okDoc.documentElement?.localName, 'root');
 		assert.equal(okDoc.childNodes.length, 1);
 	});
+
+	test('mdnEvents constructors coerce null init dicts to empty objects', () => {
+		assert.equal(new VirtualUIEvent('scroll', null).detail, 0);
+		assert.equal(new VirtualMouseEvent('click', null).clientX, 0);
+		assert.equal(new VirtualMessageEvent('message', null).data, null);
+		assert.equal(new VirtualStorageEvent('storage', null).key, null);
+	});
 });

@@ -361,24 +361,25 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 	private _modifiers: Set<string>;
 
 	constructor(type: string, init: VirtualKeyboardEventInit = {}) {
-		super(type, init);
-		this._key = init.key !== undefined ? String(init.key) : '';
-		this._code = init.code !== undefined ? String(init.code) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		this._key = opts.key !== undefined ? String(opts.key) : '';
+		this._code = opts.code !== undefined ? String(opts.code) : '';
 		this._location =
-			init.location !== undefined ? Math.trunc(Number(init.location)) : 0;
-		this._ctrlKey = Boolean(init.ctrlKey);
-		this._shiftKey = Boolean(init.shiftKey);
-		this._altKey = Boolean(init.altKey);
-		this._metaKey = Boolean(init.metaKey);
-		this._repeat = Boolean(init.repeat);
-		this._isComposing = Boolean(init.isComposing);
+			opts.location !== undefined ? Math.trunc(Number(opts.location)) : 0;
+		this._ctrlKey = Boolean(opts.ctrlKey);
+		this._shiftKey = Boolean(opts.shiftKey);
+		this._altKey = Boolean(opts.altKey);
+		this._metaKey = Boolean(opts.metaKey);
+		this._repeat = Boolean(opts.repeat);
+		this._isComposing = Boolean(opts.isComposing);
 		this._charCode =
-			init.charCode !== undefined ? Math.trunc(Number(init.charCode)) : 0;
+			opts.charCode !== undefined ? Math.trunc(Number(opts.charCode)) : 0;
 		this._keyCode =
-			init.keyCode !== undefined ? Math.trunc(Number(init.keyCode)) : 0;
+			opts.keyCode !== undefined ? Math.trunc(Number(opts.keyCode)) : 0;
 		this._keyIdentifier =
-			init.keyIdentifier !== undefined ? String(init.keyIdentifier) : '';
-		this._modifiers = buildModifierSet(init);
+			opts.keyIdentifier !== undefined ? String(opts.keyIdentifier) : '';
+		this._modifiers = buildModifierSet(opts);
 	}
 
 	get key(): string {
@@ -481,13 +482,14 @@ export class VirtualInputEvent extends VirtualUIEvent {
 	private readonly _targetRanges: readonly unknown[];
 
 	constructor(type: string, init: VirtualInputEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this.data =
-			init.data !== undefined && init.data !== null ? String(init.data) : null;
-		this.isComposing = Boolean(init.isComposing);
-		this.inputType = init.inputType !== undefined ? String(init.inputType) : '';
-		this.dataTransfer = init.dataTransfer ?? null;
-		this._targetRanges = init.targetRanges ? init.targetRanges.slice() : [];
+			opts.data !== undefined && opts.data !== null ? String(opts.data) : null;
+		this.isComposing = Boolean(opts.isComposing);
+		this.inputType = opts.inputType !== undefined ? String(opts.inputType) : '';
+		this.dataTransfer = opts.dataTransfer ?? null;
+		this._targetRanges = opts.targetRanges ? opts.targetRanges.slice() : [];
 	}
 
 	getTargetRanges(): unknown[] {
@@ -507,8 +509,9 @@ export class VirtualFocusEvent extends VirtualUIEvent {
 	readonly relatedTarget: VirtualEventTarget | null;
 
 	constructor(type: string, init: VirtualFocusEventInit = {}) {
-		super(type, init);
-		this.relatedTarget = init.relatedTarget ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.relatedTarget = opts.relatedTarget ?? null;
 	}
 }
 
@@ -552,37 +555,38 @@ export class VirtualPointerEvent extends VirtualMouseEvent {
 	private readonly _predictedEvents: readonly VirtualPointerEvent[];
 
 	constructor(type: string, init: VirtualPointerEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this.pointerId =
-			init.pointerId !== undefined ? Math.trunc(Number(init.pointerId)) : 0;
-		this.width = init.width !== undefined ? Number(init.width) : 1;
-		this.height = init.height !== undefined ? Number(init.height) : 1;
-		this.pressure = init.pressure !== undefined ? Number(init.pressure) : 0;
+			opts.pointerId !== undefined ? Math.trunc(Number(opts.pointerId)) : 0;
+		this.width = opts.width !== undefined ? Number(opts.width) : 1;
+		this.height = opts.height !== undefined ? Number(opts.height) : 1;
+		this.pressure = opts.pressure !== undefined ? Number(opts.pressure) : 0;
 		this.tangentialPressure =
-			init.tangentialPressure !== undefined
-				? Number(init.tangentialPressure)
+			opts.tangentialPressure !== undefined
+				? Number(opts.tangentialPressure)
 				: 0;
-		this.tiltX = init.tiltX !== undefined ? Math.trunc(Number(init.tiltX)) : 0;
-		this.tiltY = init.tiltY !== undefined ? Math.trunc(Number(init.tiltY)) : 0;
-		this.twist = init.twist !== undefined ? Math.trunc(Number(init.twist)) : 0;
+		this.tiltX = opts.tiltX !== undefined ? Math.trunc(Number(opts.tiltX)) : 0;
+		this.tiltY = opts.tiltY !== undefined ? Math.trunc(Number(opts.tiltY)) : 0;
+		this.twist = opts.twist !== undefined ? Math.trunc(Number(opts.twist)) : 0;
 		this.altitudeAngle =
-			init.altitudeAngle !== undefined
-				? Number(init.altitudeAngle)
+			opts.altitudeAngle !== undefined
+				? Number(opts.altitudeAngle)
 				: Math.PI / 2;
 		this.azimuthAngle =
-			init.azimuthAngle !== undefined ? Number(init.azimuthAngle) : 0;
+			opts.azimuthAngle !== undefined ? Number(opts.azimuthAngle) : 0;
 		this.pointerType =
-			init.pointerType !== undefined ? String(init.pointerType) : '';
-		this.isPrimary = Boolean(init.isPrimary);
+			opts.pointerType !== undefined ? String(opts.pointerType) : '';
+		this.isPrimary = Boolean(opts.isPrimary);
 		this.persistentDeviceId =
-			init.persistentDeviceId !== undefined
-				? Math.trunc(Number(init.persistentDeviceId))
+			opts.persistentDeviceId !== undefined
+				? Math.trunc(Number(opts.persistentDeviceId))
 				: 0;
-		this._coalescedEvents = init.coalescedEvents
-			? init.coalescedEvents.slice()
+		this._coalescedEvents = opts.coalescedEvents
+			? opts.coalescedEvents.slice()
 			: [];
-		this._predictedEvents = init.predictedEvents
-			? init.predictedEvents.slice()
+		this._predictedEvents = opts.predictedEvents
+			? opts.predictedEvents.slice()
 			: [];
 	}
 
@@ -737,13 +741,14 @@ export class VirtualErrorEvent extends VirtualEvent {
 	readonly error: unknown;
 
 	constructor(type: string, init: VirtualErrorEventInit = {}) {
-		super(type, init);
-		this.message = init.message !== undefined ? String(init.message) : '';
-		this.filename = init.filename !== undefined ? String(init.filename) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		this.message = opts.message !== undefined ? String(opts.message) : '';
+		this.filename = opts.filename !== undefined ? String(opts.filename) : '';
 		this.lineno =
-			init.lineno !== undefined ? Math.trunc(Number(init.lineno)) : 0;
-		this.colno = init.colno !== undefined ? Math.trunc(Number(init.colno)) : 0;
-		this.error = init.error !== undefined ? init.error : null;
+			opts.lineno !== undefined ? Math.trunc(Number(opts.lineno)) : 0;
+		this.colno = opts.colno !== undefined ? Math.trunc(Number(opts.colno)) : 0;
+		this.error = opts.error !== undefined ? opts.error : null;
 	}
 }
 
@@ -788,10 +793,11 @@ export class VirtualCloseEvent extends VirtualEvent {
 	readonly reason: string;
 
 	constructor(type: string, init: VirtualCloseEventInit = {}) {
-		super(type, init);
-		this.wasClean = Boolean(init.wasClean);
-		this.code = init.code !== undefined ? Math.trunc(Number(init.code)) : 0;
-		this.reason = init.reason !== undefined ? String(init.reason) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		this.wasClean = Boolean(opts.wasClean);
+		this.code = opts.code !== undefined ? Math.trunc(Number(opts.code)) : 0;
+		this.reason = opts.reason !== undefined ? String(opts.reason) : '';
 	}
 }
 
@@ -811,10 +817,11 @@ export class VirtualProgressEvent extends VirtualEvent {
 	readonly total: number;
 
 	constructor(type: string, init: VirtualProgressEventInit = {}) {
-		super(type, init);
-		this.lengthComputable = Boolean(init.lengthComputable);
-		this.loaded = init.loaded !== undefined ? Number(init.loaded) : 0;
-		this.total = init.total !== undefined ? Number(init.total) : 0;
+		const opts = init ?? {};
+		super(type, opts);
+		this.lengthComputable = Boolean(opts.lengthComputable);
+		this.loaded = opts.loaded !== undefined ? Number(opts.loaded) : 0;
+		this.total = opts.total !== undefined ? Number(opts.total) : 0;
 	}
 }
 
@@ -838,19 +845,20 @@ export class VirtualStorageEvent extends VirtualEvent {
 	private _storageArea: unknown | null;
 
 	constructor(type: string, init: VirtualStorageEventInit = {}) {
-		super(type, init);
+		const opts = init ?? {};
+		super(type, opts);
 		this._key =
-			init.key !== undefined && init.key !== null ? String(init.key) : null;
+			opts.key !== undefined && opts.key !== null ? String(opts.key) : null;
 		this._oldValue =
-			init.oldValue !== undefined && init.oldValue !== null
-				? String(init.oldValue)
+			opts.oldValue !== undefined && opts.oldValue !== null
+				? String(opts.oldValue)
 				: null;
 		this._newValue =
-			init.newValue !== undefined && init.newValue !== null
-				? String(init.newValue)
+			opts.newValue !== undefined && opts.newValue !== null
+				? String(opts.newValue)
 				: null;
-		this._url = init.url !== undefined ? String(init.url) : '';
-		this._storageArea = init.storageArea ?? null;
+		this._url = opts.url !== undefined ? String(opts.url) : '';
+		this._storageArea = opts.storageArea ?? null;
 	}
 
 	get key(): string | null {
@@ -907,9 +915,10 @@ export class VirtualHashChangeEvent extends VirtualEvent {
 	readonly newURL: string;
 
 	constructor(type: string, init: VirtualHashChangeEventInit = {}) {
-		super(type, init);
-		this.oldURL = init.oldURL !== undefined ? String(init.oldURL) : '';
-		this.newURL = init.newURL !== undefined ? String(init.newURL) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		this.oldURL = opts.oldURL !== undefined ? String(opts.oldURL) : '';
+		this.newURL = opts.newURL !== undefined ? String(opts.newURL) : '';
 	}
 }
 
@@ -927,9 +936,10 @@ export class VirtualPopStateEvent extends VirtualEvent {
 	readonly hasUAVisualTransition: boolean;
 
 	constructor(type: string, init: VirtualPopStateEventInit = {}) {
-		super(type, init);
-		this.state = init.state !== undefined ? init.state : null;
-		this.hasUAVisualTransition = Boolean(init.hasUAVisualTransition);
+		const opts = init ?? {};
+		super(type, opts);
+		this.state = opts.state !== undefined ? opts.state : null;
+		this.hasUAVisualTransition = Boolean(opts.hasUAVisualTransition);
 	}
 }
 
@@ -945,7 +955,8 @@ export class VirtualSubmitEvent extends VirtualEvent {
 	readonly submitter: VirtualElement | null;
 
 	constructor(type: string, init: VirtualSubmitEventInit = {}) {
-		super(type, init);
-		this.submitter = init.submitter ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this.submitter = opts.submitter ?? null;
 	}
 }
