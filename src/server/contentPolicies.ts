@@ -37,7 +37,13 @@ interface Served {
 const served = new Map<string, Served>();
 const KEPT = 512;
 const BLOCKED_DEST_RE = /(?:^|,)\s*blocked-destinations=\(([^)]*)\)/;
-const WS_RE = /\s+/;
+const WS_CHAR_RE = /\s/;
+const isWsAt = (str: string, i: number): boolean => {
+	const c = str.charCodeAt(i);
+	if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)
+		return true;
+	return c >= 127 && WS_CHAR_RE.test(str[i]);
+};
 const META_CSP_HINT_RE = /content-security-policy/i;
 const BODY_TAG_RE = /<body[\s>]/i;
 const META_TAG_RE = /<meta\b[^>]*>/gi;
@@ -130,20 +136,32 @@ export function rememberWorkerPolicies(
 }
 
 /** the members of a report of a worker's (src/inject/worker/Client.ts deliverReport) */
-const WORKER_REPORT_MEMBERS = new Set([
-	'document-uri',
-	'referrer',
-	'violated-directive',
-	'effective-directive',
-	'original-policy',
-	'disposition',
-	'blocked-uri',
-	'line-number',
-	'column-number',
-	'source-file',
-	'status-code',
-	'script-sample',
-]);
+const isWorkerReportMember = (key: string): boolean => {
+	switch (key.length) {
+		case 8:
+			return key === 'referrer';
+		case 11:
+			return (
+				key === 'disposition' ||
+				key === 'blocked-uri' ||
+				key === 'line-number' ||
+				key === 'source-file' ||
+				key === 'status-code'
+			);
+		case 12:
+			return key === 'document-uri';
+		case 13:
+			return key === 'column-number' || key === 'script-sample';
+		case 15:
+			return key === 'original-policy';
+		case 18:
+			return key === 'violated-directive';
+		case 19:
+			return key === 'effective-directive';
+		default:
+			return false;
+	}
+};
 
 /**
  * Whether `text` is a report the worker `clientId` could send to `endpoint`
@@ -184,7 +202,7 @@ export function workerReportAllowed(
 		const key = memberKeys[i];
 		const value = memberRecord[key];
 		if (
-			!WORKER_REPORT_MEMBERS.has(key) ||
+			!isWorkerReportMember(key) ||
 			(typeof value !== 'string' && typeof value !== 'number')
 		)
 			return false;
@@ -256,10 +274,17 @@ export function integrityPolicyDestinations(header: string | null): string[] {
 	if (!match) return [];
 	const trimmed = match[1].trim();
 	if (!trimmed) return [];
-	const tokens = trimmed.split(WS_RE);
 	const destinations: string[] = [];
-	for (let i = 0; i < tokens.length; i++) {
-		if (tokens[i] === 'script') destinations.push('script');
+	const len = trimmed.length;
+	let pos = 0;
+	for (;;) {
+		const idx = trimmed.indexOf('script', pos);
+		if (idx === -1) break;
+		const beforeOk = idx === 0 || isWsAt(trimmed, idx - 1);
+		const end = idx + 6;
+		const afterOk = end === len || isWsAt(trimmed, end);
+		if (beforeOk && afterOk) destinations.push('script');
+		pos = end;
 	}
 	return destinations;
 }
