@@ -1324,12 +1324,17 @@ function normalizeRadiusItem(item: number | VirtualDOMPointInit): {
 	y: number;
 } {
 	if (typeof item === 'number') {
-		const r = Math.max(0, item);
+		const r = Number.isFinite(item) ? Math.max(0, item) : 0;
 		return { x: r, y: r };
 	}
+	if (!item || typeof item !== 'object') {
+		return { x: 0, y: 0 };
+	}
+	const rx = Number(item.x ?? 0);
+	const ry = Number(item.y ?? 0);
 	return {
-		x: Math.max(0, item.x ?? 0),
-		y: Math.max(0, item.y ?? 0),
+		x: Number.isFinite(rx) ? Math.max(0, rx) : 0,
+		y: Number.isFinite(ry) ? Math.max(0, ry) : 0,
 	};
 }
 
