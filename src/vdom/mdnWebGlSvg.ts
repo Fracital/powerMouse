@@ -2636,7 +2636,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	disableVertexAttribArray(index: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -2677,7 +2681,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	vertexAttrib1f(index: number, x: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -2689,7 +2697,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	vertexAttrib2f(index: number, x: number, y: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -2701,7 +2713,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	vertexAttrib3f(index: number, x: number, y: number, z: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -2719,7 +2735,11 @@ export class VirtualWebGLRenderingContext {
 		z: number,
 		w: number,
 	): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
