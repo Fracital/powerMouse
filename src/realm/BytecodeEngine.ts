@@ -2372,6 +2372,8 @@ function joinJitStmts(
 	return out;
 }
 
+const COMPILER_MAP_THRESHOLD = 32;
+
 class FnCompiler {
 	readonly locals: string[] = [];
 	readonly upvalues: UpvalueDescriptor[] = [];
@@ -2380,6 +2382,10 @@ class FnCompiler {
 	readonly bytes: number[] = [];
 	readonly sourceMap: Array<[number, number, number]> = [];
 	icSiteCount = 0;
+	private localMap: Map<string, number> | null = null;
+	private globalMap: Map<string, number> | null = null;
+	private constMap: Map<ConstantValue, number> | null = null;
+	private negZeroConstIdx = -1;
 	private readonly loops: LoopContext[] = [];
 	private tryDepth = 0;
 	private finallyDepth = 0;
@@ -2400,21 +2406,72 @@ class FnCompiler {
 
 	private addConst(val: ConstantValue): number {
 		const consts = this.constants;
-		for (let i = 0; i < consts.length; i++) {
+		const len = consts.length;
+		if (this.constMap !== null) {
+			if (typeof val === 'number' && val === 0 && 1 / val < 0) {
+				if (this.negZeroConstIdx !== -1) return this.negZeroConstIdx;
+				consts.push(val);
+				this.negZeroConstIdx = len;
+				return len;
+			}
+			if (typeof val !== 'object' || val === null) {
+				const existing = this.constMap.get(val);
+				if (existing !== undefined) return existing;
+				consts.push(val);
+				this.constMap.set(val, len);
+				return len;
+			}
+			consts.push(val);
+			return len;
+		}
+		for (let i = 0; i < len; i++) {
 			if (Object.is(consts[i], val)) return i;
 		}
 		consts.push(val);
-		return consts.length - 1;
+		if (consts.length >= COMPILER_MAP_THRESHOLD) {
+			// Lazily promote to Map once large to avoid O(N^2) scans without
+			// paying Map allocation cost on small functions.
+			const map = new Map<ConstantValue, number>();
+			for (let i = 0; i < consts.length; i++) {
+				const c = consts[i];
+				if (typeof c === 'number' && c === 0 && 1 / c < 0) {
+					this.negZeroConstIdx = i;
+				} else if (typeof c !== 'object' || c === null) {
+					map.set(c, i);
+				}
+			}
+			this.constMap = map;
+		}
+		return len;
 	}
 
 	private addGlobal(name: string): number {
-		const idx = this.freeGlobals.indexOf(name);
+		const globals = this.freeGlobals;
+		if (this.globalMap !== null) {
+			const existing = this.globalMap.get(name);
+			if (existing !== undefined) return existing;
+			const idx = globals.length;
+			globals.push(name);
+			this.globalMap.set(name, idx);
+			return idx;
+		}
+		const idx = globals.indexOf(name);
 		if (idx !== -1) return idx;
-		this.freeGlobals.push(name);
-		return this.freeGlobals.length - 1;
+		const next = globals.length;
+		globals.push(name);
+		if (globals.length >= COMPILER_MAP_THRESHOLD) {
+			const map = new Map<string, number>();
+			for (let i = 0; i < globals.length; i++) map.set(globals[i], i);
+			this.globalMap = map;
+		}
+		return next;
 	}
 
 	private resolveLocal(name: string): number {
+		if (this.localMap !== null) {
+			const existing = this.localMap.get(name);
+			return existing !== undefined ? existing : -1;
+		}
 		return this.locals.indexOf(name);
 	}
 
@@ -2470,10 +2527,25 @@ class FnCompiler {
 	}
 
 	private declareLocal(name: string): number {
-		const existing = this.locals.indexOf(name);
+		const locals = this.locals;
+		if (this.localMap !== null) {
+			const existing = this.localMap.get(name);
+			if (existing !== undefined) return existing;
+			const idx = locals.length;
+			locals.push(name);
+			this.localMap.set(name, idx);
+			return idx;
+		}
+		const existing = locals.indexOf(name);
 		if (existing !== -1) return existing;
-		this.locals.push(name);
-		return this.locals.length - 1;
+		const next = locals.length;
+		locals.push(name);
+		if (locals.length >= COMPILER_MAP_THRESHOLD) {
+			const map = new Map<string, number>();
+			for (let i = 0; i < locals.length; i++) map.set(locals[i], i);
+			this.localMap = map;
+		}
+		return next;
 	}
 
 	private resolveSelfBinding(name: string): boolean {
