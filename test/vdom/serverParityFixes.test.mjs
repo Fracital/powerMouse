@@ -29,7 +29,7 @@ export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
-export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
+export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1060,6 +1060,23 @@ test('VirtualHistory accepts null options and coerces scrollRestoration', async 
 		assert.equal(history.scrollRestoration, 'manual');
 		history.scrollRestoration = 'invalid';
 		assert.equal(history.scrollRestoration, 'manual');
+	} finally {
+		cleanup();
+	}
+});
+
+test('virtualAtob rejects unaligned trailing padding per forgiving-base64', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		assert.equal(mod.virtualAtob('YWI='), 'ab');
+		assert.equal(mod.virtualAtob('YQ=='), 'a');
+		assert.equal(mod.virtualAtob('YQ'), 'a');
+		for (const bad of ['ab=', '====', 'a==b', 'ab=c']) {
+			assert.throws(
+				() => mod.virtualAtob(bad),
+				(err) => err.name === 'InvalidCharacterError',
+			);
+		}
 	} finally {
 		cleanup();
 	}

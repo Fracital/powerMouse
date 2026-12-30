@@ -604,8 +604,12 @@ export function virtualBtoa(data: string): string {
 }
 
 export function virtualAtob(data: string): string {
-	const cleaned = String(data).replace(/[\t\n\f\r ]+/g, '');
-	if (cleaned.length % 4 === 1) {
+	let cleaned = String(data).replace(/[\t\n\f\r ]+/g, '');
+	if (cleaned.length % 4 === 0) {
+		if (cleaned.endsWith('==')) cleaned = cleaned.slice(0, -2);
+		else if (cleaned.endsWith('=')) cleaned = cleaned.slice(0, -1);
+	}
+	if (cleaned.length % 4 === 1 || cleaned.includes('=')) {
 		throw new VirtualDOMException(
 			'The string to be decoded is not correctly encoded.',
 			'InvalidCharacterError',
