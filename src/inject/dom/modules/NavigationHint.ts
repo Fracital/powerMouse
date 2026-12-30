@@ -14,6 +14,7 @@ import { clickedLink } from '../links';
 
 // a window's opener as the browser has it, taken when the bundle runs
 const nativeOpener = Reflect.getOwnPropertyDescriptor(window, 'opener')!.get!;
+const REFUSED_INVALID_RE = /^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/;
 
 /**
  * Tells the service worker, before a document's navigation leaves it, who
@@ -181,7 +182,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			if (
 				!real ||
 				!(real.startsWith('https:') || real.startsWith('http:')) ||
-				/^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/.test(real) ||
+				(real.includes('.refused.invalid') && REFUSED_INVALID_RE.test(real)) ||
 				navigate.navigationType === 'traverse'
 			)
 				return null;
