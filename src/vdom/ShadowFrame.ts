@@ -5030,9 +5030,17 @@ export class ShadowFrame {
 		this.activeBundleManifestReceived = false;
 		this.flushManifestWaiters(true);
 		this.clearAssetBlobCache();
-		this.viewport.dispose();
+		try {
+			this.viewport.dispose();
+		} catch {
+			// Ignore viewport dispose failure during teardown.
+		}
 		if (this.ownsPool) {
-			this.pool.dispose();
+			try {
+				this.pool.dispose();
+			} catch {
+				// Ignore pool dispose failure during teardown.
+			}
 		}
 	}
 
@@ -8200,7 +8208,11 @@ export class ShadowFrame {
 		name = '',
 	): void {
 		if (this.children.has(nodeId)) {
-			this.children.get(nodeId)!.dispose();
+			try {
+				this.children.get(nodeId)!.dispose();
+			} catch {
+				// Ignore old child dispose failure before replacing it.
+			}
 			this.children.delete(nodeId);
 		}
 		const childTabId = `${this.tabId}:child:${nodeId}`;
@@ -9236,7 +9248,11 @@ export class ShadowFrame {
 				activeRemoteHandle = null;
 				removeChildListener?.();
 				removeChildListener = null;
-				childHandle.dispose();
+				try {
+					childHandle.dispose();
+				} catch {
+					// Ignore child handle dispose failure so viewport unmounts.
+				}
 				this.viewport.unmountChildViewport(nodeId);
 			},
 		};
