@@ -2717,7 +2717,9 @@ function transformClassicCompartmentScript(
 						break;
 					}
 					if (safeToRewrite) {
-						edits.push(...pendingVarEdits);
+						for (const edit of pendingVarEdits) {
+							edits.push(edit);
+						}
 					}
 				} else if (
 					hasTrailer &&
