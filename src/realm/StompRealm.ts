@@ -4969,13 +4969,25 @@ export class StompRealm {
 				ORIGIN_REALMS.delete(this.#registeredOrigin);
 			}
 		}
-		this.#membrane.dispose();
-		this.environment.dispose();
+		try {
+			this.#membrane.dispose();
+		} catch {
+			// Ignore membrane teardown errors during realm dispose.
+		}
+		try {
+			this.environment.dispose();
+		} catch {
+			// Ignore environment teardown errors during realm dispose.
+		}
 		this.#compileCache.clear();
 		this.#compileCacheBytes = 0;
 		this.#l1EvalCache.clear();
 		this.#moduleCache.clear();
-		this.#backend.dispose();
+		try {
+			this.#backend.dispose();
+		} catch {
+			// Ignore backend teardown errors during realm dispose.
+		}
 	}
 
 	#broadcastStorageEvent(

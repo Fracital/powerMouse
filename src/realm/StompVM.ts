@@ -158,8 +158,16 @@ export function disposeContext(ctx: StompVMContext): void {
 	const record = CONTEXT_REGISTRY.get(ctx);
 	if (!record || record.disposed) return;
 	record.disposed = true;
-	record.environment.dispose();
-	record.backend.dispose();
+	try {
+		record.environment.dispose();
+	} catch {
+		// Ignore environment teardown errors during context dispose.
+	}
+	try {
+		record.backend.dispose();
+	} catch {
+		// Ignore backend teardown errors during context dispose.
+	}
 }
 
 /**
