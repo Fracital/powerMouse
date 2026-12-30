@@ -274,6 +274,12 @@ test('VirtualDOMMatrixReadOnly.transformPoint accepts null point', async () => {
 		assert.equal(pt.w, 1);
 		const pt2 = mod.VirtualDOMPoint.fromPoint(null);
 		assert.equal(pt2.w, 1);
+		assert.equal(mod.VirtualDOMMatrix.fromMatrix(null).isIdentity, true);
+		assert.equal(new mod.VirtualDOMMatrix().multiply(null).isIdentity, true);
+		assert.equal(
+			new mod.VirtualDOMMatrix().preMultiplySelf(null).isIdentity,
+			true,
+		);
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });
 	}

@@ -640,8 +640,10 @@ export class VirtualDOMMatrixReadOnly {
 		);
 	}
 
-	static fromMatrix(other?: VirtualDOMMatrixInit): VirtualDOMMatrixReadOnly {
-		return new VirtualDOMMatrixReadOnly(other);
+	static fromMatrix(
+		other?: VirtualDOMMatrixInit | null,
+	): VirtualDOMMatrixReadOnly {
+		return new VirtualDOMMatrixReadOnly(other ?? undefined);
 	}
 
 	static fromFloat32Array(array32: Float32Array): VirtualDOMMatrixReadOnly {
@@ -715,8 +717,8 @@ export class VirtualDOMMatrixReadOnly {
 		return this._cloneMutable().skewYSelf(sy);
 	}
 
-	multiply(other?: VirtualDOMMatrixInit): VirtualDOMMatrix {
-		return this._cloneMutable().multiplySelf(other);
+	multiply(other?: VirtualDOMMatrixInit | null): VirtualDOMMatrix {
+		return this._cloneMutable().multiplySelf(other ?? undefined);
 	}
 
 	flipX(): VirtualDOMMatrix {
@@ -980,8 +982,10 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 		if (n !== 1) this._is2D = false;
 	}
 
-	static override fromMatrix(other?: VirtualDOMMatrixInit): VirtualDOMMatrix {
-		return new VirtualDOMMatrix(other);
+	static override fromMatrix(
+		other?: VirtualDOMMatrixInit | null,
+	): VirtualDOMMatrix {
+		return new VirtualDOMMatrix(other ?? undefined);
 	}
 
 	static override fromFloat32Array(array32: Float32Array): VirtualDOMMatrix {
@@ -1002,11 +1006,11 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 		return new VirtualDOMMatrix(Array.from(array64));
 	}
 
-	multiplySelf(other?: VirtualDOMMatrixInit): this {
+	multiplySelf(other?: VirtualDOMMatrixInit | null): this {
 		const rhs =
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
-				: new VirtualDOMMatrixReadOnly(other);
+				: new VirtualDOMMatrixReadOnly(other ?? undefined);
 		this._m = multiply4x4(this._m, rhs.toFloat64Array());
 		if (!rhs.is2D) {
 			this._is2D = false;
@@ -1014,11 +1018,11 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 		return this;
 	}
 
-	preMultiplySelf(other?: VirtualDOMMatrixInit): this {
+	preMultiplySelf(other?: VirtualDOMMatrixInit | null): this {
 		const lhs =
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
-				: new VirtualDOMMatrixReadOnly(other);
+				: new VirtualDOMMatrixReadOnly(other ?? undefined);
 		this._m = multiply4x4(lhs.toFloat64Array(), this._m);
 		if (!lhs.is2D) {
 			this._is2D = false;
