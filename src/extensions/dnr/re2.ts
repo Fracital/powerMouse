@@ -177,10 +177,25 @@ function ccEqual(a: CC, b: CC) {
 
 // ---- groups: Perl, POSIX and Unicode (Latin-1 part of each, as hex ranges)
 type Group = [sign: number, ranges: number[]];
-const hexRanges = (s: string) =>
-	s
-		? s.split(',').flatMap((r) => r.split('-').map((x) => parseInt(x, 16)))
-		: [];
+const hexRanges = (s: string): number[] => {
+	if (!s) return [];
+	const out: number[] = [];
+	let start = 0;
+	for (;;) {
+		const comma = s.indexOf(',', start);
+		const end = comma === -1 ? s.length : comma;
+		const dash = s.indexOf('-', start);
+		if (dash !== -1 && dash < end) {
+			out.push(parseInt(s.slice(start, dash), 16));
+			out.push(parseInt(s.slice(dash + 1, end), 16));
+		} else {
+			out.push(parseInt(s.slice(start, end), 16));
+		}
+		if (comma === -1) break;
+		start = comma + 1;
+	}
+	return out;
+};
 const perlGroups: Record<string, string> = {
 	d: '30-39',
 	s: '9-a,c-d,20-20',
