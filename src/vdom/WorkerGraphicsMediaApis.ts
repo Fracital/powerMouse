@@ -3433,9 +3433,14 @@ async function createVirtualImageBitmap(
 	let srcHeight: number;
 	let srcPixels: Uint8ClampedArray | null = null;
 
+	const finiteTrunc = (val: unknown, fallback: number): number => {
+		const n = Number(val);
+		return Number.isFinite(n) ? Math.trunc(n) : fallback;
+	};
+
 	if (isPixelSource(image)) {
-		srcWidth = Math.max(0, Math.trunc(image.width));
-		srcHeight = Math.max(0, Math.trunc(image.height));
+		srcWidth = Math.max(0, finiteTrunc(image.width, 0));
+		srcHeight = Math.max(0, finiteTrunc(image.height, 0));
 		srcPixels = image.getPixelBuffer();
 	} else if (image instanceof VirtualImageData) {
 		srcWidth = image.width;
@@ -3443,8 +3448,11 @@ async function createVirtualImageBitmap(
 		srcPixels = image.data;
 	} else {
 		const like = image as ImageBitmapSourceLike;
-		srcWidth = Math.max(0, Math.trunc(like.naturalWidth || like.width || 1));
-		srcHeight = Math.max(0, Math.trunc(like.naturalHeight || like.height || 1));
+		srcWidth = Math.max(0, finiteTrunc(like.naturalWidth || like.width || 1, 1));
+		srcHeight = Math.max(
+			0,
+			finiteTrunc(like.naturalHeight || like.height || 1, 1),
+		);
 		if (like.data instanceof Uint8ClampedArray) {
 			srcPixels = like.data;
 		}
@@ -3456,16 +3464,13 @@ async function createVirtualImageBitmap(
 		typeof sw === 'number' &&
 		typeof sh === 'number';
 
-	const cropX = hasCrop ? Math.max(0, Math.trunc(sxOrOptions)) : 0;
-	const cropY = hasCrop ? Math.max(0, Math.trunc(sy)) : 0;
-	const outWidth = Math.max(
-		1,
-		Math.trunc(opts?.resizeWidth ?? (hasCrop ? Math.abs(sw) : srcWidth || 1)),
-	);
-	const outHeight = Math.max(
-		1,
-		Math.trunc(opts?.resizeHeight ?? (hasCrop ? Math.abs(sh) : srcHeight || 1)),
-	);
+	const cropX = hasCrop ? Math.max(0, finiteTrunc(sxOrOptions, 0)) : 0;
+	const cropY = hasCrop ? Math.max(0, finiteTrunc(sy, 0)) : 0;
+	const rawOutW = opts?.resizeWidth ?? (hasCrop ? Math.abs(sw) : srcWidth || 1);
+	const rawOutH =
+		opts?.resizeHeight ?? (hasCrop ? Math.abs(sh) : srcHeight || 1);
+	const outWidth = Math.max(1, finiteTrunc(rawOutW, srcWidth || 1));
+	const outHeight = Math.max(1, finiteTrunc(rawOutH, srcHeight || 1));
 
 	const outPixels = new Uint8ClampedArray(outWidth * outHeight * 4);
 	if (srcPixels && srcWidth > 0 && srcHeight > 0) {

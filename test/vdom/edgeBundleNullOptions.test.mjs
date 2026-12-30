@@ -593,3 +593,20 @@ test('WorkerPool constructor guards null options', async () => {
 		/constructor\(options: WorkerPoolOptions \| null = \{\}\)\s*\{\s*const opts = options \?\? \{\};/,
 	);
 });
+
+test('createVirtualImageBitmap guards non-finite dimensions', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerGraphicsMediaApis.ts'),
+		'utf8',
+	);
+	assert.match(src, /const finiteTrunc = \(val: unknown, fallback: number\)/);
+	assert.match(
+		src,
+		/const outWidth = Math\.max\(1, finiteTrunc\(rawOutW, srcWidth \|\| 1\)\);/,
+	);
+	assert.match(
+		src,
+		/const outHeight = Math\.max\(1, finiteTrunc\(rawOutH, srcHeight \|\| 1\)\);/,
+	);
+});
