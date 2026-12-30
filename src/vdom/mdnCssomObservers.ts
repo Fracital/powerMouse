@@ -1013,6 +1013,22 @@ function hasBalancedDelimiters(input: string): boolean {
 
 const CUSTOM_PROP_WS_RE = /\s/;
 const SELECTOR_FUNC_RE = /^selector\s*\(/i;
+const NOT_PREFIX_RE = /^not\s+/i;
+
+function startsWithNotWs(s: string): boolean {
+	if (s.length < 4) return false;
+	if (
+		(s.charCodeAt(0) | 32) !== 110 ||
+		(s.charCodeAt(1) | 32) !== 111 ||
+		(s.charCodeAt(2) | 32) !== 116
+	) {
+		return false;
+	}
+	const c3 = s.charCodeAt(3);
+	if (c3 === 32 || (c3 >= 9 && c3 <= 13)) return true;
+	// Fall back to regex so non-ASCII JS whitespace keeps exact parity.
+	return c3 > 127 ? NOT_PREFIX_RE.test(s) : false;
+}
 
 function supportsPropertyValue(property: string, value: string): boolean {
 	const prop = String(property).trim();
@@ -1177,7 +1193,7 @@ function evaluateSupportsCondition(raw: string): boolean {
 		const inner = expr.slice(1, -1).trim();
 		if (
 			inner.startsWith('(') ||
-			/^not\s+/i.test(inner) ||
+			startsWithNotWs(inner) ||
 			splitTopLevelKeyword(inner, 'and').length > 1 ||
 			splitTopLevelKeyword(inner, 'or').length > 1
 		) {
@@ -1489,19 +1505,27 @@ const GENERIC_FONT_FAMILIES = new Set([
 	'ui-rounded',
 ]);
 
+const FONT_SIZE_TAIL_RE =
+	/\b(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|ex|ch|cm|mm|in)|xx-small|x-small|small|medium|large|x-large|xx-large)(?:\/\S+)?\s+(.+)$/i;
+
 function extractFontFamiliesFromShorthand(fontSpec: string): string[] {
 	// Parse CSS font shorthand such as 'italic bold 16px/1.4 "Inter", sans-serif'
 	const cleaned = String(fontSpec).trim();
 	if (!cleaned) return [];
 	// Locate font-size token (e.g. 16px, 1.2rem, 12pt, medium) and take everything after it
-	const sizeMatch = cleaned.match(
-		/\b(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|ex|ch|cm|mm|in)|xx-small|x-small|small|medium|large|x-large|xx-large)(?:\/\S+)?\s+(.+)$/i,
-	);
+	const sizeMatch = FONT_SIZE_TAIL_RE.exec(cleaned);
 	const familyPart = sizeMatch ? sizeMatch[1] : cleaned;
-	return familyPart
-		.split(',')
-		.map((f) => normalizeFontFamily(f))
-		.filter((f) => f.length > 0);
+	const out: string[] = [];
+	const len = familyPart.length;
+	let pos = 0;
+	while (pos <= len) {
+		let comma = familyPart.indexOf(',', pos);
+		if (comma === -1) comma = len;
+		const f = normalizeFontFamily(familyPart.slice(pos, comma));
+		if (f.length > 0) out.push(f);
+		pos = comma + 1;
+	}
+	return out;
 }
 
 export class VirtualFontFaceSet extends VirtualEventTarget {
