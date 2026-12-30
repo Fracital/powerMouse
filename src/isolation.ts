@@ -192,7 +192,10 @@ export function policyAllowsSelf(
 	featurePolicy: string | null,
 	origin: string,
 ): boolean {
-	if (permissionsPolicy !== null) {
+	if (
+		permissionsPolicy !== null &&
+		permissionsPolicy.includes('cross-origin-isolated')
+	) {
 		// a structured dictionary: `cross-origin-isolated=(self "https://a")`,
 		// `=*`, `=()`, `=self`; the last member of the name wins
 		let allowlist: string | null = null;
@@ -227,7 +230,7 @@ export function policyAllowsSelf(
 			});
 		}
 	}
-	if (featurePolicy !== null)
+	if (featurePolicy !== null && featurePolicy.includes('cross-origin-isolated'))
 		for (const directive of featurePolicy.split(/[;,]/)) {
 			const [name, ...items] = directive.trim().split(/\s+/);
 			if (name !== 'cross-origin-isolated') continue;
@@ -406,7 +409,10 @@ export function allowDelegates(
 ): Pick<Embedder, 'delegates' | 'origins'> {
 	let delegates: Embedder['delegates'] = 'self';
 	const origins: string[] = [];
-	for (const directive of (allow ?? '').split(';')) {
+	if (!allow || !allow.toLowerCase().includes('cross-origin-isolated')) {
+		return { delegates, origins };
+	}
+	for (const directive of allow.split(';')) {
 		const [name, ...items] = directive.trim().split(/\s+/);
 		if (name.toLowerCase() !== 'cross-origin-isolated') continue;
 		delegates = 'none';
