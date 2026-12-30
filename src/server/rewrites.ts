@@ -6142,13 +6142,17 @@ function genericForward(
 				} else {
 					const bytes = new Uint8Array(await response.arrayBuffer());
 					if (await integrityHolds(bytes, integrity)) {
+						const status = response.status;
 						const checked: Response & {
 							rawHeaders?: [string, string][];
-						} = new Response(bytes, {
-							status: response.status,
-							statusText: response.statusText,
-							headers: response.headers,
-						});
+						} = new Response(
+							status === 204 || status === 205 || status === 304 ? null : bytes,
+							{
+								status,
+								statusText: response.statusText,
+								headers: response.headers,
+							},
+						);
 						checked.rawHeaders = response.rawHeaders;
 						response = checked;
 					} else {
