@@ -6087,6 +6087,8 @@ export class VirtualWorker extends VirtualEventTarget {
 		if (this.#executorHandle) {
 			try {
 				this.#executorHandle.terminate();
+			} catch {
+				// Ignore executor termination errors during teardown.
 			} finally {
 				this.#executorHandle = null;
 			}
@@ -6094,6 +6096,8 @@ export class VirtualWorker extends VirtualEventTarget {
 		if (this.#realm) {
 			try {
 				this.#realm.dispose();
+			} catch {
+				// Ignore realm dispose errors during teardown.
 			} finally {
 				this.#realm = null;
 			}
@@ -6451,7 +6455,11 @@ export class VirtualWorker extends VirtualEventTarget {
 			.then(() => executor(ctx))
 			.then((handle) => {
 				if (this.#terminated) {
-					handle?.terminate();
+					try {
+						handle?.terminate();
+					} catch {
+						// Ignore worker termination errors after early terminate.
+					}
 					return;
 				}
 				this.#executorHandle = handle ?? null;
