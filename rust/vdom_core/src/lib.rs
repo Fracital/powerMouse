@@ -624,6 +624,38 @@ mod tests {
 		);
 	}
 
+	#[test]
+	fn html_tokenizer_and_lz4_multibyte_utf8_roundtrip() {
+		let input = "<p title=\"🎉 中文\">hello 世界 🚀</p>";
+		let buf = html::tokenize_html(input);
+		assert!(read_u32(&buf, 0) >= 3);
+		let mut p = 4usize;
+		assert_eq!(buf[p], html::TOK_START_TAG);
+		let n = read_u16(&buf, p + 1) as usize;
+		p += 3 + n + 1;
+		assert_eq!(read_u16(&buf, p), 1);
+		let kl = read_u16(&buf, p + 2) as usize;
+		p += 4 + kl;
+		let vl = read_u32(&buf, p) as usize;
+		assert_eq!(std::str::from_utf8(&buf[p + 4..p + 4 + vl]).unwrap(), "🎉 中文");
+		p += 4 + vl;
+		assert_eq!(buf[p], html::TOK_TEXT);
+		let tl = read_u32(&buf, p + 1) as usize;
+		assert_eq!(
+			std::str::from_utf8(&buf[p + 5..p + 5 + tl]).unwrap(),
+			"hello 世界 🚀"
+		);
+
+		let src = input.repeat(20);
+		let mut comp = Vec::new();
+		let mut decomp = Vec::new();
+		let mut table = [0u32; lz4::HASH_SIZE];
+		let mut base = 0u32;
+		lz4::compress_block_into(src.as_bytes(), &mut comp, &mut table, &mut base);
+		assert!(lz4::decompress_block_into(&comp, src.len(), &mut decomp));
+		assert_eq!(decomp, src.as_bytes());
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {

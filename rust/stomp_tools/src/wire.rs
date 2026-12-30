@@ -1314,4 +1314,19 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn wire_string_interning_multibyte_utf8_and_emoji_roundtrip() {
+		let repeated_emoji = "🎉中文🚀".repeat(2);
+		let long_utf8 = "é".repeat(140); // 280 UTF-8 bytes, 140 UTF-16 code units (<= 256)
+		let payload = WireValue::Array(vec![
+			WireValue::String(repeated_emoji.clone()),
+			WireValue::String(repeated_emoji),
+			WireValue::String(long_utf8.clone()),
+			WireValue::String(long_utf8),
+		]);
+		let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, 7, false).expect("encode ok");
+		let msg = decode_wire_message(&frame).expect("decode ok");
+		assert_eq!(msg.payload, payload);
+	}
 }
