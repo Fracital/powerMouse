@@ -1334,6 +1334,39 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave214_foreign_foster_noscript_entity_trunc_fuzz() {
+		let mut state: u32 = 0x2140_0214;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<svg><desc><p>x</p></desc><math><annotation-xml encoding=\"text/html\"><b>y</b></annotation-xml></math></svg>",
+			"<table>text<div>foster</div><tbody><tr><td>a</table>",
+			"<template><tr><td>t</td></tr></template><noscript><img src=x></noscript>",
+			"<title>&lt;b&gt;</title><textarea></textareax></textarea><xmp><div></xmp>",
+			"&#0;&#x0;&#xD800;&#x110000;&#999999999;&#x80;&#x1f;&#",
+			"<div a=\"unterm",
+			"</span",
+			"<![CDATA[unterm",
+			"<!--unterm",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
