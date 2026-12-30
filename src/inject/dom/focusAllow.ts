@@ -30,9 +30,25 @@ const SPACE = /[\t\n\f\r ]+/;
 
 /** the allowlist of the first directive of `allow` naming the feature, or null */
 function focusAllowlist(allow: string): string[] | null {
-	for (const directive of allow.split(';')) {
-		const [name, ...tokens] = directive.trim().split(SPACE);
-		if (name === FOCUS_FEATURE) return tokens.filter(Boolean);
+	if (!allow.includes(FOCUS_FEATURE)) return null;
+	let start = 0;
+	for (;;) {
+		const semi = allow.indexOf(';', start);
+		const directive = (
+			semi === -1 ? allow.slice(start) : allow.slice(start, semi)
+		).trim();
+		if (directive.startsWith(FOCUS_FEATURE)) {
+			const parts = directive.split(SPACE);
+			if (parts[0] === FOCUS_FEATURE) {
+				const tokens: string[] = [];
+				for (let i = 1; i < parts.length; i++) {
+					if (parts[i]) tokens.push(parts[i]);
+				}
+				return tokens;
+			}
+		}
+		if (semi === -1) break;
+		start = semi + 1;
 	}
 	return null;
 }

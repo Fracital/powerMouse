@@ -104,6 +104,8 @@ function stripHash(href: string): string {
  * the feature, as Chrome reads it (empty: neither attribute)
  */
 /** a frame element's allow as the page wrote it (null: none) */
+const CSS_URL_OR_ESCAPE_RE = /url\(|\\/i;
+
 function pageAllow(element: CustomElement): string | null {
 	const allow =
 		element.getAttributeOG('allow') ?? element.getAttribute('allow');
@@ -1988,9 +1990,10 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				}
 				if (out === undefined) {
 					// a url( in any case or spelled with an escape
-					out = /url\(|\\/i.test(value)
-						? rewriteCSSValueURLs(value, baseURL)
-						: value;
+					out =
+						value.length >= 1 && CSS_URL_OR_ESCAPE_RE.test(value)
+							? rewriteCSSValueURLs(value, baseURL)
+							: value;
 				}
 				if (value.length <= 1024) {
 					if (valueCache.size >= 256)
