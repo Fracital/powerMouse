@@ -289,7 +289,9 @@ function dispatchTrusted(
 
 /** the page's value at a sink as a violation's sample (Function's without the source's head, measured) */
 function sinkSample(sink: string, value: string): string {
-	return `${sink}|${value.replace(ANONYMOUS_HEAD_RE, '').slice(0, 40)}`;
+	const cleaned =
+		value.charCodeAt(0) === 40 ? value.replace(ANONYMOUS_HEAD_RE, '') : value;
+	return `${sink}|${cleaned.slice(0, 40)}`;
 }
 
 /** the nonce the page gave a script or style element of its own (not the document's, which the inject gives: ContentSecurity's nonce getter) */

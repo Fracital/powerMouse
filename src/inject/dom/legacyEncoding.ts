@@ -31,16 +31,31 @@ function isUnicodeEncoding(name: string): boolean {
 	return false;
 }
 
-const ESCAPE_QUERY_RE = /[%#\t\n\r]/g;
-const QUERY_ESCAPES: Record<string, string> = {
-	__proto__: null as never,
-	'%': '%25',
-	'#': '%23',
-	'\t': '%09',
-	'\n': '%0a',
-	'\r': '%0d',
+const escapeQueryText = (text: string): string => {
+	const len = text.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 37) {
+			out += text.slice(last, i) + '%25';
+			last = i + 1;
+		} else if (c === 35) {
+			out += text.slice(last, i) + '%23';
+			last = i + 1;
+		} else if (c === 9) {
+			out += text.slice(last, i) + '%09';
+			last = i + 1;
+		} else if (c === 10) {
+			out += text.slice(last, i) + '%0a';
+			last = i + 1;
+		} else if (c === 13) {
+			out += text.slice(last, i) + '%0d';
+			last = i + 1;
+		}
+	}
+	return last === 0 ? text : out + text.slice(last);
 };
-const escapeQueryChar = (char: string): string => QUERY_ESCAPES[char];
 const PCT_HEX_RE = /%([0-9A-Fa-f]{2})/g;
 const decodePct = (_: string, hex: string): string =>
 	String.fromCharCode(parseInt(hex, 16));
@@ -122,10 +137,7 @@ export function legacyFormQuery(
 			// every character the parser would not hand on as it is (a `%`, a
 			// `#`, a tab or newline) goes in escaped; the rest come back
 			// percent-encoded or as they are, and are read back as bytes
-			const encoded = encoder.encode(
-				text.replace(ESCAPE_QUERY_RE, escapeQueryChar),
-				true,
-			);
+			const encoded = encoder.encode(escapeQueryText(text), true);
 			bytes = encoded.replace(PCT_HEX_RE, decodePct);
 		}
 		let out = '';
