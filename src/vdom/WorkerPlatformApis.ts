@@ -2003,8 +2003,9 @@ export function installWorkerPlatformApis(
 						`var signal=(init&&init.signal)||(isReq?input.signal:null);` +
 						`if(signal&&signal.aborted){return Promise.reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));}` +
 						`var method=String((init&&init.method)||(isReq?input.method:'GET')||'GET').toUpperCase();` +
-						`var headers=init&&init.headers?(isReq?mergeHeaders(input.headers,init.headers):toHeaderPairs(init.headers)):(isReq?toHeaderPairs(input.headers):[]);` +
-						`var rawBody=init&&init.body!==undefined?init.body:undefined;` +
+						`var initHeaders=init?init.headers:undefined;` +
+						`var headers=initHeaders?(isReq?mergeHeaders(input.headers,initHeaders):toHeaderPairs(initHeaders)):(isReq?toHeaderPairs(input.headers):[]);` +
+						`var rawBody=init?init.body:undefined;` +
 						`var bodyPromise;` +
 						`if(method==='GET'||method==='HEAD'){bodyPromise=Promise.resolve(null);}` +
 						`else if(rawBody===undefined||rawBody===null){bodyPromise=isReq&&typeof input.arrayBuffer==='function'?input.arrayBuffer().then(function(b){return b.byteLength?b:null;}):Promise.resolve(null);}` +
