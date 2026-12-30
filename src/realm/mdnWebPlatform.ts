@@ -1482,15 +1482,14 @@ export class VirtualFile extends VirtualBlob {
 		fileName: string,
 		options: VirtualFilePropertyBag = {},
 	) {
-		super(fileBits, options);
+		const opts = options ?? {};
+		super(fileBits, opts);
 		this.name = String(fileName);
 		this.lastModified =
-			options.lastModified !== undefined
-				? Number(options.lastModified)
-				: Date.now();
+			opts.lastModified !== undefined ? Number(opts.lastModified) : Date.now();
 		this.webkitRelativePath =
-			options.webkitRelativePath !== undefined
-				? String(options.webkitRelativePath)
+			opts.webkitRelativePath !== undefined
+				? String(opts.webkitRelativePath)
 				: '';
 	}
 }
@@ -2081,6 +2080,7 @@ export class VirtualRequest extends VirtualBodyMixin {
 		input: string | VirtualURL | URL | VirtualRequest,
 		init: VirtualRequestInit = {},
 	) {
+		const opts = init ?? {};
 		const baseReq = input instanceof VirtualRequest ? input : null;
 		const url = baseReq
 			? baseReq.url
@@ -2088,10 +2088,10 @@ export class VirtualRequest extends VirtualBodyMixin {
 				? input.href
 				: String(input);
 
-		const method = normalizeHttpMethod(init.method ?? baseReq?.method ?? 'GET');
+		const method = normalizeHttpMethod(opts.method ?? baseReq?.method ?? 'GET');
 		const headers = new VirtualHeaders(
-			init.headers !== undefined
-				? init.headers
+			opts.headers !== undefined
+				? opts.headers
 				: baseReq
 					? baseReq.headers
 					: undefined,
@@ -2099,8 +2099,8 @@ export class VirtualRequest extends VirtualBodyMixin {
 
 		let rawBytes: Uint8Array | null = null;
 		let defaultContentType: string | null = null;
-		if (init.body !== undefined) {
-			const extracted = extractBody(init.body);
+		if (opts.body !== undefined) {
+			const extracted = extractBody(opts.body);
 			rawBytes = extracted.bytes;
 			defaultContentType = extracted.contentType;
 		} else if (baseReq) {
@@ -2120,21 +2120,21 @@ export class VirtualRequest extends VirtualBodyMixin {
 		this.url = url;
 		this.method = method;
 		this.headers = headers;
-		this.cache = init.cache ?? baseReq?.cache ?? 'default';
+		this.cache = opts.cache ?? baseReq?.cache ?? 'default';
 		this.credentials =
-			init.credentials ?? baseReq?.credentials ?? 'same-origin';
-		this.destination = init.destination ?? baseReq?.destination ?? '';
-		this.duplex = init.duplex ?? baseReq?.duplex ?? 'half';
-		this.integrity = init.integrity ?? baseReq?.integrity ?? '';
+			opts.credentials ?? baseReq?.credentials ?? 'same-origin';
+		this.destination = opts.destination ?? baseReq?.destination ?? '';
+		this.duplex = opts.duplex ?? baseReq?.duplex ?? 'half';
+		this.integrity = opts.integrity ?? baseReq?.integrity ?? '';
 		this.isHistoryNavigation =
-			init.isHistoryNavigation ?? baseReq?.isHistoryNavigation ?? false;
-		this.keepalive = init.keepalive ?? baseReq?.keepalive ?? false;
-		this.mode = init.mode ?? baseReq?.mode ?? 'cors';
-		this.redirect = init.redirect ?? baseReq?.redirect ?? 'follow';
-		this.referrer = init.referrer ?? baseReq?.referrer ?? 'about:client';
-		this.referrerPolicy = init.referrerPolicy ?? baseReq?.referrerPolicy ?? '';
+			opts.isHistoryNavigation ?? baseReq?.isHistoryNavigation ?? false;
+		this.keepalive = opts.keepalive ?? baseReq?.keepalive ?? false;
+		this.mode = opts.mode ?? baseReq?.mode ?? 'cors';
+		this.redirect = opts.redirect ?? baseReq?.redirect ?? 'follow';
+		this.referrer = opts.referrer ?? baseReq?.referrer ?? 'about:client';
+		this.referrerPolicy = opts.referrerPolicy ?? baseReq?.referrerPolicy ?? '';
 		this.signal =
-			init.signal !== undefined ? init.signal : (baseReq?.signal ?? null);
+			opts.signal !== undefined ? opts.signal : (baseReq?.signal ?? null);
 	}
 
 	clone(): VirtualRequest {
@@ -2240,16 +2240,17 @@ export class VirtualResponse extends VirtualBodyMixin {
 	}
 
 	static json(data: unknown, init: VirtualResponseInit = {}): VirtualResponse {
+		const opts = init ?? {};
 		const serialized = JSON.stringify(data);
 		if (serialized === undefined) {
 			throw new TypeError('Value is not JSON serializable.');
 		}
-		const headers = new VirtualHeaders(init.headers);
+		const headers = new VirtualHeaders(opts.headers);
 		if (!headers.has('content-type')) {
 			headers.set('content-type', 'application/json');
 		}
 		return new VirtualResponse(serialized, {
-			...init,
+			...opts,
 			headers,
 		});
 	}
