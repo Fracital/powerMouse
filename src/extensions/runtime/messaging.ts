@@ -431,29 +431,33 @@ export function connect(
 	const id = nextId(ctx);
 	const port = new Port(ctx, id, name, null);
 	(async () => {
-		await ctx.placed;
-		const expected = await reach(ctx, target, true);
-		if (!port.connected) return;
-		if (!expected.length) {
-			port.fail(NO_RECEIVER);
-			return;
+		try {
+			await ctx.placed;
+			const expected = await reach(ctx, target, true);
+			if (!port.connected) return;
+			if (!expected.length) {
+				port.fail(NO_RECEIVER);
+				return;
+			}
+			const packet: BusMessage = {
+				t: 'connect',
+				port: id,
+				from: ctx.id,
+				to: target,
+				name,
+				sender: ctx.sender(),
+			};
+			if (ctx.userScript) packet.us = true;
+			ctx.post(packet);
+			await waitFor(
+				ctx,
+				() => !port.connected || port.others.size > 0,
+				ACK_WAIT_MS,
+			);
+			if (port.connected && !port.others.size) port.fail(NO_RECEIVER);
+		} catch {
+			if (port.connected) port.fail(NO_RECEIVER);
 		}
-		const packet: BusMessage = {
-			t: 'connect',
-			port: id,
-			from: ctx.id,
-			to: target,
-			name,
-			sender: ctx.sender(),
-		};
-		if (ctx.userScript) packet.us = true;
-		ctx.post(packet);
-		await waitFor(
-			ctx,
-			() => !port.connected || port.others.size > 0,
-			ACK_WAIT_MS,
-		);
-		if (port.connected && !port.others.size) port.fail(NO_RECEIVER);
 	})();
 	return port.object;
 }

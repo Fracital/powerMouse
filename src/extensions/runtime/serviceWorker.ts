@@ -603,18 +603,20 @@ export function workerContainer(ctx: Context, script: string, top: boolean) {
 	let line: Promise<unknown> = natives.Promise.resolve();
 	ownMethod(worker, 'postMessage', 1, ([message]) => {
 		const data = cloned(message);
-		line = line.then(async () => {
-			const background = await backgroundOf(ctx);
-			if (background)
-				ctx.post({
-					t: 'swm',
-					to: background.ctx,
-					from: ctx.id,
-					url: ctx.url,
-					top,
-					data,
-				});
-		});
+		line = line
+			.then(async () => {
+				const background = await backgroundOf(ctx);
+				if (background)
+					ctx.post({
+						t: 'swm',
+						to: background.ctx,
+						from: ctx.id,
+						url: ctx.url,
+						top,
+						data,
+					});
+			})
+			.catch(() => {});
 	});
 	const navigatorPrototype = Object.getPrototypeOf(navigator) as object;
 	const native = getOwnPropertyDescriptor(navigatorPrototype, 'serviceWorker');
