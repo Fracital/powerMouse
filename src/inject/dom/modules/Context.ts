@@ -665,7 +665,7 @@ export default class ContextModule extends Module<DocumentClient> {
 			: {
 					data: args[0],
 					transfer: Array.isArray(args[2]) ? args[2] : [],
-					targetOrigin: args[1] === undefined ? '/' : String(args[1]),
+					targetOrigin: args[1] === undefined ? '/' : `${args[1]}`,
 				};
 
 		// encoded frames (the WebRTC library's, once this document has
@@ -716,8 +716,16 @@ export default class ContextModule extends Module<DocumentClient> {
 			typeof second === 'object' && second !== null
 				? (second as WindowPostMessageOptions).targetOrigin
 				: second;
-		const target = requested === undefined ? '/' : String(requested);
+		const target = requested === undefined ? '/' : `${requested}`;
 		if (target === '*') return true;
+		let wanted: string | null = null;
+		if (target !== '/') {
+			try {
+				wanted = new URL(target).origin;
+			} catch (error) {
+				throw withStack(invalidTargetOrigin(moduleClient.global, target));
+			}
+		}
 		let receiverOrigin: string;
 		let receiverClient: DocumentClient;
 		try {
@@ -730,18 +738,10 @@ export default class ContextModule extends Module<DocumentClient> {
 		} catch (error) {
 			return true;
 		}
-		if (target === '/' && moduleClient.origin === 'null')
-			return receiverClient === moduleClient;
-		const wanted =
-			target === '/'
-				? moduleClient.origin
-				: (() => {
-						try {
-							return new URL(target).origin;
-						} catch (error) {
-							throw withStack(invalidTargetOrigin(moduleClient.global, target));
-						}
-					})();
+		if (target === '/')
+			return moduleClient.origin === 'null'
+				? receiverClient === moduleClient
+				: moduleClient.origin === receiverOrigin;
 		return wanted !== 'null' && wanted === receiverOrigin;
 	}
 	/** the client of a window of the proxied world, if it is one */
