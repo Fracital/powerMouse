@@ -1780,10 +1780,9 @@ export class VirtualCustomElementRegistry {
 			);
 		}
 
+		const rawExtends = options?.extends;
 		const extendsTag =
-			options?.extends !== undefined
-				? String(options.extends).toLowerCase()
-				: null;
+			rawExtends !== undefined ? String(rawExtends).toLowerCase() : null;
 		if (extendsTag !== null && isValidCustomElementName(extendsTag)) {
 			throw new VirtualDOMException(
 				`Cannot extend custom element '${extendsTag}'.`,

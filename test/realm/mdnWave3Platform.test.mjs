@@ -936,5 +936,17 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 		assert.equal(vibrateReads, 1);
 		assert.deepEqual(n.vibrate, [100, 0, 50]);
 		n.close();
+
+		const reg = new mod.VirtualCustomElementRegistry();
+		let extendsReads = 0;
+		class MyButton {}
+		reg.define('my-btn', MyButton, {
+			get extends() {
+				extendsReads += 1;
+				return 'BUTTON';
+			},
+		});
+		assert.equal(extendsReads, 1);
+		assert.equal(reg.get('my-btn'), MyButton);
 	});
 });
