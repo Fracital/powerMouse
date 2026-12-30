@@ -3811,13 +3811,14 @@ export function compileToBytecode(
 	const last = optAst[optAst.length - 1];
 	let jitSource: string;
 	if (last && last.type === 'ExprStmt') {
-		const prefix = optAst
-			.slice(0, -1)
-			.map((s) => emitJitStmt(s, topScope, true))
-			.join(' ');
+		let prefix = '';
+		for (let i = 0; i < optAst.length - 1; i++) {
+			if (i > 0) prefix += ' ';
+			prefix += emitJitStmt(optAst[i], topScope, true);
+		}
 		jitSource = `${prefix} return (${emitJitExpr(last.expr, topScope)});`;
 	} else {
-		jitSource = optAst.map((s) => emitJitStmt(s, topScope, true)).join(' ');
+		jitSource = joinJitStmts(optAst, topScope, true);
 	}
 
 	functions[0] = {

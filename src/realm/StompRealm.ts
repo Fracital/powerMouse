@@ -152,6 +152,31 @@ export function tryGetNodeVM(): NodeVMLike | null {
 }
 
 /** Fast deterministic 64-bit FNV-1a hex content hash (zero crypto/WASM overhead). */
+const HASH_HEX = '0123456789abcdef';
+
+function hex32Pair(h1: number, h2: number): string {
+	const a = h1 >>> 0;
+	const b = h2 >>> 0;
+	return (
+		HASH_HEX[(a >>> 28) & 0xf] +
+		HASH_HEX[(a >>> 24) & 0xf] +
+		HASH_HEX[(a >>> 20) & 0xf] +
+		HASH_HEX[(a >>> 16) & 0xf] +
+		HASH_HEX[(a >>> 12) & 0xf] +
+		HASH_HEX[(a >>> 8) & 0xf] +
+		HASH_HEX[(a >>> 4) & 0xf] +
+		HASH_HEX[a & 0xf] +
+		HASH_HEX[(b >>> 28) & 0xf] +
+		HASH_HEX[(b >>> 24) & 0xf] +
+		HASH_HEX[(b >>> 20) & 0xf] +
+		HASH_HEX[(b >>> 16) & 0xf] +
+		HASH_HEX[(b >>> 12) & 0xf] +
+		HASH_HEX[(b >>> 8) & 0xf] +
+		HASH_HEX[(b >>> 4) & 0xf] +
+		HASH_HEX[b & 0xf]
+	);
+}
+
 export function hashContent(input: string): string {
 	let h1 = 0x811c9dc5;
 	let h2 = 0x050c5d1f;
@@ -162,9 +187,7 @@ export function hashContent(input: string): string {
 		h2 ^= (ch >>> 8) ^ (i & 0xff);
 		h2 = Math.imul(h2, 0x01000193);
 	}
-	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
-		.toString(16)
-		.padStart(8, '0')}`;
+	return hex32Pair(h1, h2);
 }
 
 const FAST_HASH_THRESHOLD = 512 * 1024;
@@ -195,9 +218,7 @@ function hashContentFast(input: string): string {
 			h1 = Math.imul(h1 ^ ch, 0x01000193);
 			h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
 		}
-		return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
-			.toString(16)
-			.padStart(8, '0')}`;
+		return hex32Pair(h1, h2);
 	}
 	const maxStart = len - FAST_HASH_WINDOW_LEN;
 	const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
@@ -212,9 +233,7 @@ function hashContentFast(input: string): string {
 			h2 = Math.imul(h2, 0x01000193);
 		}
 	}
-	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
-		.toString(16)
-		.padStart(8, '0')}`;
+	return hex32Pair(h1, h2);
 }
 
 /**
@@ -267,9 +286,7 @@ function hashContentPairFast(a: string, b: string): string {
 			}
 		}
 	}
-	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
-		.toString(16)
-		.padStart(8, '0')}`;
+	return hex32Pair(h1, h2);
 }
 
 export type StorageEventDispatcher = (
