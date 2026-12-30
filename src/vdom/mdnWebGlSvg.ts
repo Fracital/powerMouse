@@ -7472,14 +7472,14 @@ export class VirtualSVGGeometryElement extends VirtualSVGGraphicsElement {
 		);
 	}
 
-	isPointInFill(point: VirtualDOMPointInit = {}): boolean {
+	isPointInFill(point: VirtualDOMPointInit | null = {}): boolean {
 		const p = point ?? {};
 		const px = Number(p.x ?? 0);
 		const py = Number(p.y ?? 0);
 		return pointInSubpathsFill(this._getGeometrySubpaths(), px, py);
 	}
 
-	isPointInStroke(point: VirtualDOMPointInit = {}): boolean {
+	isPointInStroke(point: VirtualDOMPointInit | null = {}): boolean {
 		const p = point ?? {};
 		const px = Number(p.x ?? 0);
 		const py = Number(p.y ?? 0);
@@ -7816,7 +7816,7 @@ export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
 		);
 	}
 
-	override isPointInFill(point: VirtualDOMPointInit = {}): boolean {
+	override isPointInFill(point: VirtualDOMPointInit | null = {}): boolean {
 		const p = point ?? {};
 		const r = this.r.baseVal.value;
 		if (r <= 0) return false;
@@ -7825,7 +7825,7 @@ export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
 		return dx * dx + dy * dy <= r * r;
 	}
 
-	override isPointInStroke(point: VirtualDOMPointInit = {}): boolean {
+	override isPointInStroke(point: VirtualDOMPointInit | null = {}): boolean {
 		const p = point ?? {};
 		const r = this.r.baseVal.value;
 		if (r <= 0) return false;
@@ -8224,7 +8224,7 @@ export class VirtualSVGTextElement extends VirtualSVGGraphicsElement {
 		return this.rotate.baseVal;
 	}
 
-	getCharNumAtPosition(point: VirtualDOMPointInit = {}): number {
+	getCharNumAtPosition(point: VirtualDOMPointInit | null = {}): number {
 		const p = point ?? {};
 		const px = Number(p.x ?? 0);
 		const py = Number(p.y ?? 0);

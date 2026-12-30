@@ -481,3 +481,40 @@ test('ShadowFrame constructor guards null options', async () => {
 	assert.match(src, /onHostInteract: opts\.onHostInteract,/);
 	assert.match(src, /if \(!opts\.hostEnv\?\.userAgentData\)/);
 });
+
+test('mdnWebGlSvg and mdnCssomObservers null parameter types match runtime guards', async () => {
+	const fs = await import('node:fs');
+	const svgSrc = fs.readFileSync(resolve('src/vdom/mdnWebGlSvg.ts'), 'utf8');
+	assert.match(
+		svgSrc,
+		/isPointInFill\(point: VirtualDOMPointInit \| null = \{\}\): boolean/,
+	);
+	assert.match(
+		svgSrc,
+		/isPointInStroke\(point: VirtualDOMPointInit \| null = \{\}\): boolean/,
+	);
+	assert.match(
+		svgSrc,
+		/override isPointInFill\(point: VirtualDOMPointInit \| null = \{\}\): boolean/,
+	);
+	assert.match(
+		svgSrc,
+		/override isPointInStroke\(point: VirtualDOMPointInit \| null = \{\}\): boolean/,
+	);
+	assert.match(
+		svgSrc,
+		/getCharNumAtPosition\(point: VirtualDOMPointInit \| null = \{\}\): number/,
+	);
+	const cssomSrc = fs.readFileSync(
+		resolve('src/vdom/mdnCssomObservers.ts'),
+		'utf8',
+	);
+	assert.match(
+		cssomSrc,
+		/init: \{ media\?: string; matches\?: boolean \} \| null = \{\},/,
+	);
+	assert.match(
+		cssomSrc,
+		/descriptors: VirtualFontFaceDescriptors \| null = \{\},/,
+	);
+});

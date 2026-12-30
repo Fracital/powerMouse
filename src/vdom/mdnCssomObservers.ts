@@ -1312,7 +1312,10 @@ export class VirtualMediaQueryListEvent extends VirtualEvent {
 	readonly media: string;
 	readonly matches: boolean;
 
-	constructor(type: string, init: { media?: string; matches?: boolean } = {}) {
+	constructor(
+		type: string,
+		init: { media?: string; matches?: boolean } | null = {},
+	) {
 		const opts = init ?? {};
 		super(type);
 		this.media = opts.media ?? '';
@@ -1435,7 +1438,7 @@ export class VirtualFontFace {
 	constructor(
 		family: string,
 		source: string | ArrayBuffer | ArrayBufferView,
-		descriptors: VirtualFontFaceDescriptors = {},
+		descriptors: VirtualFontFaceDescriptors | null = {},
 	) {
 		const opts = descriptors ?? {};
 		this.family = String(family);
