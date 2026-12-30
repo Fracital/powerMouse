@@ -88,13 +88,22 @@ export function modifyJS(
  * they compile lazily, and a function's body is compiled otherwise than a
  * script).
  */
-const SHEBANG_RE = /^#![^\n\r\u2028\u2029]*/;
+function stripShebang(script: string): string {
+	let i = 2;
+	const len = script.length;
+	while (i < len) {
+		const c = script.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+		i++;
+	}
+	return script.slice(i);
+}
 
 function refusedHere(script: string, type: ScriptType): boolean {
 	if (escapesEval(script)) return false;
 	const body =
 		script.charCodeAt(0) === 35 && script.charCodeAt(1) === 33
-			? script.replace(SHEBANG_RE, '')
+			? stripShebang(script)
 			: script;
 	const module = isModuleType(type);
 	if (module && /\b(?:import|export)\b/.test(body)) return false;

@@ -717,9 +717,25 @@ export function parseDataURI(pathname: string): DataURI {
 	}
 	const type = pathname.slice(0, comma);
 	let data = pathname.slice(comma + 1);
-	const [mime, ...attributes] = type.split(';');
+	const semi = type.indexOf(';');
+	const mime = semi === -1 ? type : type.slice(0, semi);
+	let isBase64 = false;
+	if (semi !== -1) {
+		let pos = semi + 1;
+		const len = type.length;
+		while (pos <= len) {
+			const next = type.indexOf(';', pos);
+			const end = next === -1 ? len : next;
+			if (end - pos === 6 && type.slice(pos, end) === 'base64') {
+				isBase64 = true;
+				break;
+			}
+			if (next === -1) break;
+			pos = next + 1;
+		}
+	}
 
-	if (attributes.includes('base64')) {
+	if (isBase64) {
 		// the bytes are text (a script, a document, a stylesheet) in UTF-8;
 		// atob alone gives one character per byte and mangles anything beyond
 		// Latin-1
