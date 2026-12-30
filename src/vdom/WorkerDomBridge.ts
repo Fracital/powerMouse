@@ -1522,7 +1522,6 @@ const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
 const BRIDGE_SELECTOR_FUNC_RE = /^selector\s*\(/i;
-const BRIDGE_CSS_BLOCK_CHAR_RE = /[{};]/;
 const BRIDGE_SVG_TAG_RE = /<svg\b/i;
 const BRIDGE_SVG_W_ATTR_RE = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i;
 const BRIDGE_SVG_H_ATTR_RE = /\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)/i;
@@ -3162,6 +3161,16 @@ function unquoteXPathLiteral(raw: string): string {
 		return trimmed.slice(1, -1);
 	}
 	return trimmed;
+}
+
+function isBadSelectorInner(inner: string): boolean {
+	const c0 = inner.charCodeAt(0);
+	if (c0 >= 48 && c0 <= 57) return true;
+	for (let i = 0; i < inner.length; i++) {
+		const c = inner.charCodeAt(i);
+		if (c === 123 || c === 125 || c === 59) return true;
+	}
+	return false;
 }
 
 function matchXPathPredicate(
@@ -14570,11 +14579,7 @@ export function installWorkerDomGlobals(
 			BRIDGE_SELECTOR_FUNC_RE.test(expr)
 		) {
 			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
-			if (!inner) return false;
-			const ic0 = inner.charCodeAt(0);
-			if ((ic0 >= 48 && ic0 <= 57) || BRIDGE_CSS_BLOCK_CHAR_RE.test(inner)) {
-				return false;
-			}
+			if (!inner || isBadSelectorInner(inner)) return false;
 			return VirtualCSS.supports(expr);
 		}
 		if (expr.startsWith('(') && expr.endsWith(')')) {
