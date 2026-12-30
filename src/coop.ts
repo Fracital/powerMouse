@@ -23,7 +23,32 @@ export type OpenerFacts = [
 	real: string,
 ];
 
-const LOOPBACK_RE = /^127\.\d+\.\d+\.\d+$/;
+const isLoopbackIPv4 = (host: string): boolean => {
+	const len = host.length;
+	if (
+		len < 9 ||
+		host.charCodeAt(0) !== 49 ||
+		host.charCodeAt(1) !== 50 ||
+		host.charCodeAt(2) !== 55 ||
+		host.charCodeAt(3) !== 46
+	)
+		return false;
+	let i = 4;
+	for (let part = 0; part < 3; part++) {
+		if (part > 0) {
+			if (i >= len || host.charCodeAt(i) !== 46) return false;
+			i++;
+		}
+		const start = i;
+		while (i < len) {
+			const c = host.charCodeAt(i);
+			if (c < 48 || c > 57) break;
+			i++;
+		}
+		if (i === start) return false;
+	}
+	return i === len;
+};
 
 /**
  * A response's opener policy as Chrome takes it: the header's token (its
@@ -55,7 +80,7 @@ export function trustworthy(origin: string): boolean {
 		return (
 			host === 'localhost' ||
 			host.endsWith('.localhost') ||
-			LOOPBACK_RE.test(host) ||
+			isLoopbackIPv4(host) ||
 			host === '[::1]'
 		);
 	} catch (error) {
