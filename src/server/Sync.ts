@@ -335,7 +335,8 @@ export function registerXhr(
 		// a page asks for the answer to a request it sent (answers)
 		if (asked !== null) {
 			learn(true);
-			return askedAnswer(asked, Math.min(Number(waitRaw) || 0, KEEP_MS));
+			const wait = Number(waitRaw);
+			return askedAnswer(asked, wait > 0 ? Math.min(wait, KEEP_MS) : 0);
 		}
 		// a page's ask went past this worker, to the network
 		if (hasN) {
