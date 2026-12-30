@@ -3191,4 +3191,41 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave209_control_closure_destructure_empty_fuzz() {
+		let mut state: u32 = 0x2090_0209;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function c{i}(x = {a}, ...rest) {{ return () => x + rest.length + {b}; }}"),
+				format!("function t{i}() {{ var s = 0; out: for (var k = 0; k < 4; k++) {{ try {{ if (k === 1) continue out; s += {a}; if (k === 2) break out; }} catch (e) {{ s = {b}; }} finally {{ s += 1; }} }} return s; }}"),
+				format!("var {{ d{i} = {a} }} = {{}}; var v{i} = (d{i}?.toString?.() ?? '{b}');"),
+				format!("function empty{i}() {{}} if (false) {{}} else {{ ; }}"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
