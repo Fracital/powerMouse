@@ -1626,14 +1626,18 @@ export class VirtualCrypto {
 			typedArray instanceof Float32Array ||
 			typedArray instanceof Float64Array
 		) {
-			throw new TypeError(
+			const err = new TypeError(
 				'TypeMismatchError: getRandomValues requires an integer TypedArray',
 			);
+			err.name = 'TypeMismatchError';
+			throw err;
 		}
 		if (typedArray.byteLength > 65536) {
-			throw new RangeError(
+			const err = new RangeError(
 				'QuotaExceededError: getRandomValues byteLength cannot exceed 65536',
 			);
+			err.name = 'QuotaExceededError';
+			throw err;
 		}
 		const hostCrypto = getHostCrypto();
 		const temp = new Uint8Array(typedArray.byteLength);

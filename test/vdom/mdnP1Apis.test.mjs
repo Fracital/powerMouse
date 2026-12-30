@@ -593,8 +593,14 @@ describe('P1 WebCrypto APIs', () => {
 		assert.equal(ret, bytes);
 		assert.ok(bytes.some((b) => b !== 0));
 
-		assert.throws(() => vc.getRandomValues(new Float32Array(4)), TypeError);
-		assert.throws(() => vc.getRandomValues(new Uint8Array(65537)), RangeError);
+		assert.throws(
+			() => vc.getRandomValues(new Float32Array(4)),
+			(err) => err instanceof TypeError && err.name === 'TypeMismatchError',
+		);
+		assert.throws(
+			() => vc.getRandomValues(new Uint8Array(65537)),
+			(err) => err instanceof RangeError && err.name === 'QuotaExceededError',
+		);
 
 		const uuid = vc.randomUUID();
 		assert.match(
