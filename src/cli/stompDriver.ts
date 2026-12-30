@@ -1230,8 +1230,14 @@ export class StompContext extends SimpleEmitter {
 					if (c.domain) line += `; domain=${c.domain}`;
 					if (c.secure) line += '; secure';
 					if (c.sameSite) line += `; samesite=${c.sameSite}`;
-					if (typeof c.expires === 'number' && c.expires > 0) {
-						line += `; expires=${new Date(c.expires * 1000).toUTCString()}`;
+					const expiresMs =
+						typeof c.expires === 'number' ? c.expires * 1000 : NaN;
+					if (
+						Number.isFinite(expiresMs) &&
+						expiresMs > 0 &&
+						expiresMs <= 8.64e15
+					) {
+						line += `; expires=${new Date(expiresMs).toUTCString()}`;
 					}
 					try {
 						document.cookie = line;
