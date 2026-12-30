@@ -6846,7 +6846,11 @@ export class SharedWorkerRegistry {
 
 	terminateAll(): void {
 		for (const inst of this.#instances.values()) {
-			inst.terminate();
+			try {
+				inst.terminate();
+			} catch {
+				// Ignore worker termination errors during teardown.
+			}
 		}
 		this.#instances.clear();
 	}

@@ -4304,7 +4304,11 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 		if (this.#signalingState === 'closed') return;
 		this.#signalingContext.unregister(this.#peerToken);
 		for (const dc of this.#dataChannels) {
-			dc.close();
+			try {
+				dc.close();
+			} catch {
+				// Ignore data channel close errors during teardown.
+			}
 		}
 		this.#setSignalingState('closed');
 		this.#setIceConnectionState('closed');
