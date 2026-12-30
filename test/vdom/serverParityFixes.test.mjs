@@ -30,6 +30,7 @@ export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'sr
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
+export { VirtualSelection, VirtualNotification } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1077,6 +1078,39 @@ test('virtualAtob rejects unaligned trailing padding per forgiving-base64', asyn
 				(err) => err.name === 'InvalidCharacterError',
 			);
 		}
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualSelection.getRangeAt coerces once and VirtualNotification handles null options', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const sel = new mod.VirtualSelection();
+		let idxCalls = 0;
+		assert.throws(
+			() =>
+				sel.getRangeAt({
+					valueOf() {
+						idxCalls++;
+						return 5;
+					},
+				}),
+			(err) => err.name === 'IndexSizeError',
+		);
+		assert.equal(idxCalls, 1);
+
+		const n1 = new mod.VirtualNotification('hi', null);
+		assert.equal(n1.silent, null);
+		n1.close();
+
+		const n2 = new mod.VirtualNotification('vib', {
+			silent: null,
+			vibrate: [Number.NaN, 100.9],
+		});
+		assert.equal(n2.silent, null);
+		assert.deepEqual(n2.vibrate, [0, 100]);
+		n2.close();
 	} finally {
 		cleanup();
 	}

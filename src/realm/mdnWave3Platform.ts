@@ -2044,7 +2044,7 @@ export class VirtualSelection {
 		const idx = Math.trunc(Number(index));
 		if (!Number.isFinite(idx) || idx < 0 || idx >= this._ranges.length) {
 			throw new VirtualDOMException(
-				`Failed to execute 'getRangeAt' on 'Selection': ${index} is not a valid index.`,
+				`Failed to execute 'getRangeAt' on 'Selection': ${idx} is not a valid index.`,
 				'IndexSizeError',
 			);
 		}
@@ -2826,7 +2826,7 @@ export class VirtualNotification extends VirtualEventTarget {
 	private _onerror = new EventHandlerSlot<VirtualEvent>();
 	private _onshow = new EventHandlerSlot<VirtualEvent>();
 
-	constructor(title: string, options: VirtualNotificationOptions = {}) {
+	constructor(title: string, options: VirtualNotificationOptions | null = {}) {
 		super();
 		if (arguments.length < 1) {
 			throw new TypeError(
@@ -2843,7 +2843,10 @@ export class VirtualNotification extends VirtualEventTarget {
 		this.image = opts.image !== undefined ? String(opts.image) : '';
 		this.icon = opts.icon !== undefined ? String(opts.icon) : '';
 		this.badge = opts.badge !== undefined ? String(opts.badge) : '';
-		this.silent = opts.silent === undefined ? null : Boolean(opts.silent);
+		this.silent =
+			opts.silent === undefined || opts.silent === null
+				? null
+				: Boolean(opts.silent);
 		if (opts.vibrate !== undefined && this.silent === true) {
 			throw new TypeError(
 				"Failed to construct 'Notification': Silent notifications must not specify vibration patterns.",
@@ -2851,10 +2854,15 @@ export class VirtualNotification extends VirtualEventTarget {
 		}
 		if (Array.isArray(opts.vibrate)) {
 			this.vibrate = Object.freeze(
-				opts.vibrate.map((v) => Math.trunc(Number(v))),
+				opts.vibrate.map((v) => {
+					const n = Number(v);
+					return Number.isFinite(n) ? Math.trunc(n) : 0;
+				}),
 			);
 		} else if (typeof opts.vibrate === 'number') {
-			this.vibrate = Object.freeze([Math.trunc(opts.vibrate)]);
+			this.vibrate = Object.freeze([
+				Number.isFinite(opts.vibrate) ? Math.trunc(opts.vibrate) : 0,
+			]);
 		} else {
 			this.vibrate = Object.freeze([]);
 		}
