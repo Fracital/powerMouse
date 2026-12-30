@@ -89,10 +89,11 @@ export class DirectCache {
 	}
 
 	set(url: string, entry: CachedResponse, maxAgeMs?: number): void {
+		if (!Number.isFinite(entry.size) || entry.size < 0) return;
 		if (entry.size > this.maxBytes / 2) return;
 		if (this.entries.has(url)) this.delete(url);
 		const ttl = maxAgeMs ?? this.defaultTtlMs;
-		if (ttl <= 0) return;
+		if (!Number.isFinite(ttl) || ttl <= 0) return;
 		entry.expiresAt = Date.now() + ttl;
 		this.evictToBudget(entry.size);
 		this.entries.set(url, entry);
@@ -106,7 +107,7 @@ export class DirectCache {
 	 * to an existing cached entry so LRU eviction enforces `maxBytes` accurately.
 	 */
 	addBytes(url: string, delta: number): void {
-		if (delta <= 0) return;
+		if (!Number.isFinite(delta) || delta <= 0) return;
 		const entry = this.entries.get(url);
 		if (!entry) return;
 		entry.size += delta;
