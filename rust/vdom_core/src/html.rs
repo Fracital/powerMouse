@@ -128,9 +128,13 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 	let mut i = start;
 	// 0 = script data, 1 = escaped (after <!--), 2 = double-escaped (after <!-- ... <script>)
 	let mut state = 0u8;
+	let mut cached_lt: Option<usize> = None;
+	let mut cached_lt_from: usize = usize::MAX;
 	while i < n {
 		if state == 0 {
 			let lt = find_byte(bytes, i, b'<')?;
+			cached_lt = None;
+			cached_lt_from = usize::MAX;
 			if lt + 4 <= n && &bytes[lt..lt + 4] == b"<!--" {
 				state = 1;
 				i = lt + 4;
@@ -151,7 +155,15 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 			i = lt + 1;
 		} else {
 			// In escaped (1) or double-escaped (2) states, stop at either `<` or `-->`.
-			let next_lt = find_byte(bytes, i, b'<');
+			// Reuse the cached `<` offset across `-` hops so dashed runs stay linear.
+			let next_lt = if cached_lt_from <= i && cached_lt.is_none_or(|p| p >= i) {
+				cached_lt
+			} else {
+				let found = find_byte(bytes, i, b'<');
+				cached_lt = found;
+				cached_lt_from = i;
+				found
+			};
 			let next_dash = find_byte(bytes, i, b'-');
 			match (next_lt, next_dash) {
 				(None, None) => return None,
@@ -172,6 +184,8 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 					}
 				}
 				(Some(lt), _) => {
+					cached_lt = None;
+					cached_lt_from = usize::MAX;
 					if state == 1
 						&& lt + 7 <= n
 						&& bytes[lt + 1..lt + 7].eq_ignore_ascii_case(b"script")
