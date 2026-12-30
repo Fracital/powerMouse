@@ -198,6 +198,14 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 	});
 }
 
+function safeDecodeComponent(value: string): string {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
+
 /**
  * Parse a proxy URL string (`socks5://`, `socks5h://`, `socks4://`,
  * `socks4a://`, `http://`, `https://`, `wireguard://`) or structured
@@ -250,7 +258,7 @@ export function parseProxyConfig(
 			privateKey:
 				params.get('privateKey') ??
 				params.get('private_key') ??
-				decodeURIComponent(parsed.username || ''),
+				safeDecodeComponent(parsed.username || ''),
 			peerPublicKey:
 				params.get('publicKey') ??
 				params.get('peerPublicKey') ??
@@ -286,10 +294,10 @@ export function parseProxyConfig(
 	if (!Number.isInteger(port) || port < 1 || port > 65535)
 		throw new RangeError(`Invalid proxy port in URL: ${input}`);
 	const username = parsed.username
-		? decodeURIComponent(parsed.username)
+		? safeDecodeComponent(parsed.username)
 		: undefined;
 	const password = parsed.password
-		? decodeURIComponent(parsed.password)
+		? safeDecodeComponent(parsed.password)
 		: undefined;
 	return {
 		type,
