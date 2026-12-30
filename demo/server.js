@@ -496,12 +496,19 @@ function stripPort(host) {
 }
 
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|[\w-]+\.localhost)$/;
+function isLoopbackHost(hostname) {
+	if (hostname === 'localhost' || hostname === '[::1]') return true;
+	return (
+		(hostname.startsWith('127.') || hostname.endsWith('.localhost')) &&
+		LOOPBACK.test(hostname)
+	);
+}
 function slotPorts(req, bound = poolPorts, reached = publicPoolPorts) {
 	const hostname = stripPort(req.headers.host ?? '');
 	const port = hostPort(req);
 	if (
 		bound.length &&
-		(port === server.address()?.port || LOOPBACK.test(hostname))
+		(port === server.address()?.port || isLoopbackHost(hostname))
 	)
 		return bound;
 	return reached;
