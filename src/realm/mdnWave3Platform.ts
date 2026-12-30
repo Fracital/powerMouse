@@ -1649,12 +1649,15 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 			const n = Number(value);
 			return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 		};
+		const statusCode = opts.statusCode;
 		this.statusCode =
-			opts.statusCode !== undefined ? toNonNegativeInt(opts.statusCode) : 0;
+			statusCode !== undefined ? toNonNegativeInt(statusCode) : 0;
+		const lineNumber = opts.lineNumber;
 		this.lineNumber =
-			opts.lineNumber !== undefined ? toNonNegativeInt(opts.lineNumber) : 0;
+			lineNumber !== undefined ? toNonNegativeInt(lineNumber) : 0;
+		const columnNumber = opts.columnNumber;
 		this.columnNumber =
-			opts.columnNumber !== undefined ? toNonNegativeInt(opts.columnNumber) : 0;
+			columnNumber !== undefined ? toNonNegativeInt(columnNumber) : 0;
 	}
 }
 
