@@ -1166,7 +1166,10 @@ export class VirtualStereoPannerNode extends VirtualAudioNode {
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
-		this.pan = new VirtualAudioParam(opts.pan ?? 0, -1, 1, 'a-rate', (info) => {
+		const rawPan = opts.pan;
+		const panNum = rawPan !== undefined ? Number(rawPan) : 0;
+		const initialPan = Number.isFinite(panNum) ? panNum : 0;
+		this.pan = new VirtualAudioParam(initialPan, -1, 1, 'a-rate', (info) => {
 			this.context._emitHostCommand({
 				type: 'audio_panner_set',
 				ctxId: this.context._audioCtxId,
@@ -1178,7 +1181,7 @@ export class VirtualStereoPannerNode extends VirtualAudioNode {
 				timeConstant: info.timeConstant,
 			});
 		});
-		if (opts.pan !== undefined) {
+		if (rawPan !== undefined) {
 			this.context._emitHostCommand({
 				type: 'audio_panner_set',
 				ctxId: this.context._audioCtxId,
@@ -1523,12 +1526,14 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 		const opts = options ?? {};
 		super(context, opts);
 		const nyquist = context.sampleRate / 2;
-		this.frequency = new VirtualAudioParam(
-			opts.frequency ?? 440,
-			-nyquist,
-			nyquist,
-		);
-		this.detune = new VirtualAudioParam(opts.detune ?? 0, -153600, 153600);
+		const rawFreq = opts.frequency;
+		const freqNum = rawFreq !== undefined ? Number(rawFreq) : 440;
+		const initialFreq = Number.isFinite(freqNum) ? freqNum : 440;
+		const rawDetune = opts.detune;
+		const detuneNum = rawDetune !== undefined ? Number(rawDetune) : 0;
+		const initialDetune = Number.isFinite(detuneNum) ? detuneNum : 0;
+		this.frequency = new VirtualAudioParam(initialFreq, -nyquist, nyquist);
+		this.detune = new VirtualAudioParam(initialDetune, -153600, 153600);
 		if (opts.periodicWave) {
 			this.setPeriodicWave(opts.periodicWave);
 		} else if (opts.type) {
@@ -2467,14 +2472,26 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 		if (opts.type) {
 			this.type = opts.type;
 		}
+		const rawFreq = opts.frequency;
+		const freqNum = rawFreq !== undefined ? Number(rawFreq) : 350;
+		const initialFreq = Number.isFinite(freqNum) ? freqNum : 350;
+		const rawDetune = opts.detune;
+		const detuneNum = rawDetune !== undefined ? Number(rawDetune) : 0;
+		const initialDetune = Number.isFinite(detuneNum) ? detuneNum : 0;
+		const rawQ = opts.Q;
+		const qNum = rawQ !== undefined ? Number(rawQ) : 1;
+		const initialQ = Number.isFinite(qNum) ? qNum : 1;
+		const rawGain = opts.gain;
+		const gainNum = rawGain !== undefined ? Number(rawGain) : 0;
+		const initialGain = Number.isFinite(gainNum) ? gainNum : 0;
 		this.frequency = new VirtualAudioParam(
-			opts.frequency ?? 350,
+			initialFreq,
 			10,
 			context.sampleRate / 2,
 		);
-		this.detune = new VirtualAudioParam(opts.detune ?? 0, -153600, 153600);
-		this.Q = new VirtualAudioParam(opts.Q ?? 1, -FLOAT32_MAX, FLOAT32_MAX);
-		this.gain = new VirtualAudioParam(opts.gain ?? 0, -40, 40);
+		this.detune = new VirtualAudioParam(initialDetune, -153600, 153600);
+		this.Q = new VirtualAudioParam(initialQ, -FLOAT32_MAX, FLOAT32_MAX);
+		this.gain = new VirtualAudioParam(initialGain, -40, 40);
 	}
 
 	get type(): VirtualBiquadFilterType {
@@ -3438,7 +3455,8 @@ export class VirtualRTCSessionDescription {
 			throw new TypeError(`Invalid RTCSdpType: ${type}`);
 		}
 		this.type = type;
-		this.sdp = init.sdp !== undefined ? String(init.sdp) : '';
+		const rawSdp = init.sdp;
+		this.sdp = rawSdp !== undefined ? String(rawSdp) : '';
 	}
 
 	toJSON(): { type: VirtualRTCSdpType; sdp: string } {

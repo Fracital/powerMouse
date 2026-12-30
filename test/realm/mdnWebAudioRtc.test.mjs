@@ -749,4 +749,50 @@ describe('VirtualMediaRecorder lifecycle', () => {
 		assert.equal(coercedTrack.contentHint, '456');
 		await ctx.close();
 	});
+
+	test('StereoPannerNode, OscillatorNode, BiquadFilterNode, and RTCSessionDescription coerce options once', async () => {
+		const ctx = new mod.VirtualAudioContext();
+		let panReads = 0;
+		const panner = new mod.VirtualStereoPannerNode(ctx, {
+			get pan() {
+				panReads += 1;
+				return '0.25';
+			},
+		});
+		assert.equal(panReads, 1);
+		assert.equal(panner.pan.value, 0.25);
+
+		const nanPanner = new mod.VirtualStereoPannerNode(ctx, { pan: Number.NaN });
+		assert.equal(nanPanner.pan.value, 0);
+
+		const osc = new mod.VirtualOscillatorNode(ctx, {
+			frequency: Number.NaN,
+			detune: '12',
+		});
+		assert.equal(osc.frequency.value, 440);
+		assert.equal(osc.detune.value, 12);
+
+		const biquad = new mod.VirtualBiquadFilterNode(ctx, {
+			frequency: '800',
+			detune: Number.POSITIVE_INFINITY,
+			Q: Number.NaN,
+			gain: '-3.5',
+		});
+		assert.equal(biquad.frequency.value, 800);
+		assert.equal(biquad.detune.value, 0);
+		assert.equal(biquad.Q.value, 1);
+		assert.equal(biquad.gain.value, -3.5);
+
+		let sdpReads = 0;
+		const desc = new mod.VirtualRTCSessionDescription({
+			type: 'offer',
+			get sdp() {
+				sdpReads += 1;
+				return 123;
+			},
+		});
+		assert.equal(sdpReads, 1);
+		assert.equal(desc.sdp, '123');
+		await ctx.close();
+	});
 });
