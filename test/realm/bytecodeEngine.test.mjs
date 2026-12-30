@@ -1001,4 +1001,46 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			null,
 		);
 	});
+
+	it('rejects unknown ESTG header flag bits and keeps sentinel-like method names intact', () => {
+		const src = 'const f = (a, b) => a + b; f(1, 2);';
+		const mod = compileToBytecode(src, 'estg_flags.js');
+		assert.ok(mod !== null);
+		const valid = serializeEstg(mod);
+		assert.ok(deserializeEstg(valid, src) !== null);
+		for (let i = 8; i <= 11; i++) {
+			const bad = new Uint8Array(valid);
+			bad[i] ^= 0xff;
+			assert.equal(
+				deserializeEstg(bad, src),
+				null,
+				`accepted bad flag byte ${i}`,
+			);
+		}
+
+		const env = { Object, Array, TypeError, Error };
+		const runRt = (code) => {
+			const m = compileToBytecode(code, 'sentinel_name.js');
+			assert.ok(m !== null);
+			const m2 = deserializeEstg(serializeEstg(m), code);
+			assert.ok(m2 !== null);
+			return new BytecodeEngine(m2, { jit: false }).execute(env);
+		};
+		assert.equal(
+			runRt(
+				'const o = { "<arrow>:foo": function() { return 1; } }; o["<arrow>:foo"].name;',
+			),
+			'<arrow>:foo',
+		);
+		assert.equal(
+			runRt(
+				'const o = { "<anonymous>": function() { return 1; } }; o["<anonymous>"].name;',
+			),
+			'<anonymous>',
+		);
+		assert.equal(
+			runRt('const o = { "<arrow>:foo": () => 1 }; o["<arrow>:foo"].name;'),
+			'<arrow>:foo',
+		);
+	});
 });

@@ -41,6 +41,8 @@ export const ESTG_HEADER_BYTES = 56;
 export const IR_FLAG_HAS_AOT_HEADER = 1 << 0;
 const ESTG_FLAG_HAS_V8_CACHE = 1 << 1;
 const ESTG_FLAG_HAS_BYTECODE = 1 << 2;
+const ESTG_KNOWN_FLAGS =
+	IR_FLAG_HAS_AOT_HEADER | ESTG_FLAG_HAS_V8_CACHE | ESTG_FLAG_HAS_BYTECODE;
 
 // ---- Opcode Table ------------------------------------------------------------
 
@@ -3234,11 +3236,10 @@ class FnCompiler {
 			selfLocalIdx !== -1 && name !== null
 				? { name, parentLocalIdx: selfLocalIdx }
 				: null;
-		const storedName = isArrow
-			? name !== null
-				? `<arrow>:${name}`
-				: '<arrow>'
-			: (name ?? '<anonymous>');
+		// 1-char tag prefix ('A' arrow / 'F' regular) keeps FunctionBytecode.name
+		// collision-free for arbitrary object keys like '<arrow>:foo' or '<anonymous>'
+		// while staying ESTG v1 wire-compatible.
+		const storedName = `${isArrow ? 'A' : 'F'}${name ?? ''}`;
 		const child = new FnCompiler(
 			storedName,
 			params,
@@ -4412,6 +4413,7 @@ export function deserializeEstg(
 	if (version !== ESTG_VERSION) return null;
 	const flags =
 		(bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | (bytes[11] << 24)) >>> 0;
+	if ((flags & ~ESTG_KNOWN_FLAGS) !== 0) return null;
 	const payloadLen =
 		(bytes[12] | (bytes[13] << 8) | (bytes[14] << 16) | (bytes[15] << 24)) >>>
 		0;
@@ -5368,15 +5370,8 @@ export class BytecodeEngine {
 							pc += 2;
 							const childFn = this.module.functions[c.funcIndex];
 							const rawName = childFn.name;
-							const isArrow =
-								rawName === '<arrow>' || rawName.startsWith('<arrow>:');
-							const fnName = isArrow
-								? rawName.length > 7
-									? rawName.slice(8)
-									: ''
-								: rawName === '<anonymous>'
-									? ''
-									: rawName;
+							const isArrow = rawName.charCodeAt(0) === 65; // 'A'
+							const fnName = rawName.slice(1);
 							if (isArrow) {
 								if (!arrowWrapperResolved) {
 									arrowWrapperResolved = true;
