@@ -3199,6 +3199,18 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	}
 }
 
+const CLASS_WS_RE = /\s/;
+const CLASS_WS_SPLIT_RE = /\s+/;
+
+function hasClassWhitespace(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) return true;
+		if (c > 127) return CLASS_WS_RE.test(s);
+	}
+	return false;
+}
+
 export class VirtualTokenList implements Iterable<string> {
 	[index: number]: string;
 
@@ -3251,10 +3263,33 @@ export class VirtualTokenList implements Iterable<string> {
 	private getTokens(): string[] {
 		const raw = this.element.getAttribute('class');
 		if (!raw) return [];
-		const trimmed = raw.trim();
-		if (!trimmed) return [];
-		if (!/\s/.test(trimmed)) return [trimmed];
-		return trimmed.split(/\s+/);
+		const len = raw.length;
+		const out: string[] = [];
+		let i = 0;
+		while (i < len) {
+			let c = raw.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) {
+				i++;
+				continue;
+			}
+			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+			if (c > 127) {
+				const trimmed = raw.trim();
+				return trimmed ? trimmed.split(CLASS_WS_SPLIT_RE) : [];
+			}
+			const start = i++;
+			while (i < len) {
+				c = raw.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13)) break;
+				if (c > 127) {
+					const trimmed = raw.trim();
+					return trimmed ? trimmed.split(CLASS_WS_SPLIT_RE) : [];
+				}
+				i++;
+			}
+			out.push(raw.slice(start, i));
+		}
+		return out;
 	}
 
 	private setTokens(tokens: string[]): void {
@@ -3321,7 +3356,7 @@ export class VirtualTokenList implements Iterable<string> {
 				'SyntaxError',
 			);
 		}
-		if (/\s/.test(token)) {
+		if (hasClassWhitespace(token)) {
 			throw createDOMException(
 				`Failed to execute '${method}' on 'DOMTokenList': The token provided ('${token}') contains HTML space characters, which are not valid in tokens.`,
 				'InvalidCharacterError',
