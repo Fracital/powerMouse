@@ -123,13 +123,18 @@ export const isHintName = (name: string) =>
  * the hints Chrome knows of them; null when the value is no such list (the
  * header is then ignored). Unknown tokens are skipped.
  */
+const ACCEPT_CH_ITEM_RE = /^[a-z*][a-z0-9_\-.:%*/!#$&'^`|~+]*$/;
+
 export function parseAcceptCH(value: string): string[] | null {
 	const hints: string[] = [];
 	const trimmed = value.trim();
 	if (!trimmed) return hints;
 	for (const member of trimmed.split(',')) {
-		const item = member.trim().split(';')[0].trim().toLowerCase();
-		if (!/^[a-z*][a-z0-9_\-.:%*/!#$&'^`|~+]*$/.test(item)) return null;
+		const semi = member.indexOf(';');
+		const item = (semi === -1 ? member : member.slice(0, semi))
+			.trim()
+			.toLowerCase();
+		if (!ACCEPT_CH_ITEM_RE.test(item)) return null;
 		if (isHintName(item) && !hints.includes(item)) hints.push(item);
 	}
 	return hints;

@@ -950,8 +950,9 @@ export class ServiceWorkers {
 				`A bad HTTP response code (${response.status}) was received when fetching the script.`,
 			);
 		}
-		const mime = (response.headers.get('content-type') ?? '')
-			.split(';')[0]
+		const rawType = response.headers.get('content-type') ?? '';
+		const semi = rawType.indexOf(';');
+		const mime = (semi === -1 ? rawType : rawType.slice(0, semi))
 			.trim()
 			.toLowerCase();
 		if (!mime) {

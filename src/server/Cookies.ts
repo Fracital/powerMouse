@@ -383,6 +383,18 @@ function trimWsp(text: string): string {
  * parser, a cookie named as one of Object.prototype's members (constructor,
  * toString, __proto__) is kept, as Chrome keeps it.
  */
+function isSignedInt(value: string): boolean {
+	const len = value.length;
+	let i = 0;
+	if (len > 0 && value.charCodeAt(0) === 45) i = 1;
+	if (i >= len) return false;
+	for (; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 function parseSetCookie(header: string): ParsedCookie | null {
 	const [pair, ...attributes] = header.split(';');
 	if (!pair.trim()) return null;
@@ -401,7 +413,7 @@ function parseSetCookie(header: string): ParsedCookie | null {
 			const expires = new Date(value);
 			if (!Number.isNaN(expires.getTime())) cookie.expires = expires;
 		} else if (key === 'max-age') {
-			if (/^-?\d+$/.test(value)) cookie.maxAge = parseInt(value, 10);
+			if (isSignedInt(value)) cookie.maxAge = parseInt(value, 10);
 		} else if (key === 'secure') cookie.secure = true;
 		else if (key === 'httponly') cookie.httpOnly = true;
 		else if (key === 'samesite') cookie.sameSite = value;
