@@ -303,21 +303,26 @@ export function adoptWsHandoff(
 			return;
 		}
 		if (typeof Blob !== 'undefined' && data instanceof Blob) {
-			void data.arrayBuffer().then((ab) => {
-				if (closed || !port) return;
-				const encoded = encodeHandoffWireFrame(
-					WS_HANDOFF_OP_BINARY,
-					new Uint8Array(ab),
-				);
-				try {
-					port.postMessage(
-						{ type: 'data', data: encoded } satisfies StreamMessage,
-						[encoded],
+			void data.arrayBuffer().then(
+				(ab) => {
+					if (closed || !port || targetPort !== port) return;
+					const encoded = encodeHandoffWireFrame(
+						WS_HANDOFF_OP_BINARY,
+						new Uint8Array(ab),
 					);
-				} catch {
-					// Ignore send on closed port.
-				}
-			});
+					try {
+						targetPort.postMessage(
+							{ type: 'data', data: encoded } satisfies StreamMessage,
+							[encoded],
+						);
+					} catch {
+						// Ignore send on closed port.
+					}
+				},
+				() => {
+					// Ignore unreadable/revoked Blob rejection.
+				},
+			);
 		}
 	};
 
@@ -471,10 +476,12 @@ export function adoptWsHandoff(
 			// Wait briefly for an immediate async Wisp rejection (`close` on 0x42)
 			// before committing `open` + replaying buffered frames, so an outdated
 			// edge or expired token seamlessly falls back instead of closing with 1006.
-			openTimer = setTimeout(() => {
-				openTimer = null;
-				commitOpen();
-			}, 40);
+			if (!closed && !openFired && port === openedPort) {
+				openTimer = setTimeout(() => {
+					openTimer = null;
+					commitOpen();
+				}, 40);
+			}
 		},
 		() => {
 			// Seamless fallback to normal proxied WebSocket on rejection/expiry/unsupported transport.
