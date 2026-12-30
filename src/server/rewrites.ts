@@ -2414,10 +2414,12 @@ function genericForward(
 					isolated: false,
 					topLevel: false,
 				});
+				const backJson = JSON.stringify(back.href);
+				const safeBackJson = backJson.includes('<')
+					? backJson.replace(REFRESH_LT_RE, '\\u003c')
+					: backJson;
 				return new Response(
-					`<!doctype html><script>location.replace(${JSON.stringify(
-						back.href,
-					).replace(/</g, '\\u003c')} + location.hash)</script>`,
+					`<!doctype html><script>location.replace(${safeBackJson} + location.hash)</script>`,
 					{ headers },
 				);
 			}

@@ -656,10 +656,12 @@ export default async function createServer(
 				!pathname.startsWith(init.directory)
 			)
 				return null;
-			const partition = workerKindPartition(
-				pathname.slice(init.directory.length).split('/')[0],
-				init.codec,
-			);
+			const kindEnd = pathname.indexOf('/', init.directory.length);
+			const kind =
+				kindEnd === -1
+					? pathname.slice(init.directory.length)
+					: pathname.slice(init.directory.length, kindEnd);
+			const partition = workerKindPartition(kind, init.codec);
 			return new URL(partition ? partition.slice(1) : realURL(url)).origin;
 		} catch (error) {
 			return null;

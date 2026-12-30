@@ -2110,9 +2110,10 @@ export default class Client {
 	/** what a hook is handed; documents add what they know (DocumentClient) */
 	protected hookContext(phase: HookPhase): HookContext {
 		const global = this.global as unknown as Record<string, unknown>;
-		const id = this.directory.startsWith(this.scope)
-			? this.directory.slice(this.scope.length).replace(/\/$/, '')
+		const rawId = this.directory.startsWith(this.scope)
+			? this.directory.slice(this.scope.length)
 			: '';
+		const id = rawId.endsWith('/') ? rawId.slice(0, -1) : rawId;
 		return {
 			url: this.url.toString(),
 			origin: this.url.url.origin,
