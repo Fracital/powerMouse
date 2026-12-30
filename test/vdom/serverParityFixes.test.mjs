@@ -23,6 +23,7 @@ export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
 export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, VirtualAbortSignal } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
+export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElement, VirtualHTMLDetailsElement } from ${JSON.stringify(join(cwd, 'src/vdom/mdnHtmlElements.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -638,6 +639,86 @@ test('VirtualDOMParser returns parsererror on invalid XML tag name and coerces M
 			(err) => err instanceof TypeError,
 		);
 		assert.equal(msCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('HTML elements coerce valueAsNumber/dialog/details once and reject non-finite volume with TypeError', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		const input = new mod.VirtualHTMLInputElement(doc, 1001, 'input', null);
+		input.type = 'number';
+		let numCalls = 0;
+		input.valueAsNumber = {
+			valueOf() {
+				numCalls++;
+				return 7;
+			},
+		};
+		assert.equal(numCalls, 1);
+		assert.equal(input.value, '7');
+
+		const media = new mod.VirtualHTMLMediaElement(doc, 1002, 'video', null);
+		assert.throws(
+			() => {
+				media.volume = Number.NaN;
+			},
+			(err) => err instanceof TypeError,
+		);
+		assert.throws(
+			() => {
+				media.volume = Number.POSITIVE_INFINITY;
+			},
+			(err) => err instanceof TypeError,
+		);
+		assert.throws(
+			() => {
+				media.volume = 1.5;
+			},
+			(err) => err.name === 'IndexSizeError',
+		);
+
+		const dialog = new mod.VirtualHTMLDialogElement(doc, 1003, 'dialog', null);
+		dialog.showModal();
+		let dlgCalls = 0;
+		dialog.removeAttribute({
+			toString() {
+				dlgCalls++;
+				return 'open';
+			},
+		});
+		assert.equal(dlgCalls, 1);
+		assert.equal(dialog.open, false);
+
+		const details = new mod.VirtualHTMLDetailsElement(
+			doc,
+			1004,
+			'details',
+			null,
+		);
+		let setCalls = 0;
+		details.setAttribute(
+			{
+				toString() {
+					setCalls++;
+					return 'open';
+				},
+			},
+			'',
+		);
+		assert.equal(setCalls, 1);
+		assert.equal(details.open, true);
+		let remCalls = 0;
+		details.removeAttribute({
+			toString() {
+				remCalls++;
+				return 'open';
+			},
+		});
+		assert.equal(remCalls, 1);
+		assert.equal(details.open, false);
 	} finally {
 		cleanup();
 	}

@@ -1713,10 +1713,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set valueAsNumber(val: number) {
-		if (!Number.isFinite(val)) {
+		const n = Number(val);
+		if (!Number.isFinite(n)) {
 			this.value = '';
 		} else {
-			this.value = String(val);
+			this.value = String(n);
 		}
 	}
 
@@ -4199,7 +4200,12 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 
 	set volume(value: number) {
 		const n = Number(value);
-		if (!Number.isFinite(n) || n < 0 || n > 1) {
+		if (!Number.isFinite(n)) {
+			throw new TypeError(
+				"Failed to set the 'volume' property on 'HTMLMediaElement': The provided double value is non-finite.",
+			);
+		}
+		if (n < 0 || n > 1) {
 			throw new DOMException(
 				'volume must be between 0.0 and 1.0',
 				'IndexSizeError',
@@ -4682,8 +4688,9 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	}
 
 	override removeAttribute(name: string): void {
-		super.removeAttribute(name);
-		if (String(name).toLowerCase() === 'open') {
+		const raw = String(name);
+		super.removeAttribute(raw);
+		if (raw.toLowerCase() === 'open') {
 			this._clearModalState();
 		}
 	}
@@ -4763,18 +4770,20 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 	}
 
 	override setAttribute(name: string, value: string): void {
-		const isOpen = String(name).toLowerCase() === 'open';
+		const raw = String(name);
+		const isOpen = raw.toLowerCase() === 'open';
 		const prev = isOpen ? this.hasAttribute('open') : false;
-		super.setAttribute(name, value);
+		super.setAttribute(raw, value);
 		if (isOpen) {
 			this._handleOpenTransition(prev, true);
 		}
 	}
 
 	override removeAttribute(name: string): void {
-		const isOpen = String(name).toLowerCase() === 'open';
+		const raw = String(name);
+		const isOpen = raw.toLowerCase() === 'open';
 		const prev = isOpen ? this.hasAttribute('open') : false;
-		super.removeAttribute(name);
+		super.removeAttribute(raw);
 		if (isOpen) {
 			this._handleOpenTransition(prev, false);
 		}
