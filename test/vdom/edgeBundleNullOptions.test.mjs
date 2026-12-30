@@ -556,3 +556,22 @@ test('mdnWave3Platform null init parameter types match runtime guards', async ()
 	);
 	assert.match(src, /options: VirtualReportingObserverOptions \| null = \{\},/);
 });
+
+test('mdnStreamsCrypto null parameter types match runtime guards', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/mdnStreamsCrypto.ts'), 'utf8');
+	assert.match(
+		src,
+		/underlyingSource: VirtualUnderlyingSource<R> \| null = \{\},\s*strategy: VirtualQueuingStrategy<R> \| null = \{\},/,
+	);
+	assert.match(src, /options: VirtualStreamPipeOptions \| null = \{\},/);
+	assert.match(src, /options: \{ preventCancel\?: boolean \} \| null = \{\},/);
+	assert.match(
+		src,
+		/underlyingSink: VirtualUnderlyingSink<W> \| null = \{\},\s*strategy: VirtualQueuingStrategy<W> \| null = \{\},/,
+	);
+	assert.match(
+		src,
+		/ports\?: readonly VirtualMessagePort\[\];\s*\} \| null = \{\},/,
+	);
+});

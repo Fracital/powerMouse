@@ -308,8 +308,8 @@ export class VirtualReadableStream<R = unknown> {
 	private _closeRequested = false;
 
 	constructor(
-		underlyingSource: VirtualUnderlyingSource<R> = {},
-		strategy: VirtualQueuingStrategy<R> = {},
+		underlyingSource: VirtualUnderlyingSource<R> | null = {},
+		strategy: VirtualQueuingStrategy<R> | null = {},
 	) {
 		const strat = strategy ?? {};
 		this._source = underlyingSource ?? {};
@@ -405,7 +405,7 @@ export class VirtualReadableStream<R = unknown> {
 
 	async pipeTo(
 		destination: VirtualWritableStream<R>,
-		options: VirtualStreamPipeOptions = {},
+		options: VirtualStreamPipeOptions | null = {},
 	): Promise<void> {
 		if (this.locked) {
 			throw new TypeError('Cannot pipe from a locked ReadableStream');
@@ -559,7 +559,7 @@ export class VirtualReadableStream<R = unknown> {
 	}
 
 	async *values(
-		options: { preventCancel?: boolean } = {},
+		options: { preventCancel?: boolean } | null = {},
 	): AsyncIterableIterator<R> {
 		const reader = this.getReader();
 		const preventCancel = Boolean((options ?? {}).preventCancel);
@@ -930,8 +930,8 @@ export class VirtualWritableStream<W = unknown> {
 	private _closeDeferred: Deferred<void> | null = null;
 
 	constructor(
-		underlyingSink: VirtualUnderlyingSink<W> = {},
-		strategy: VirtualQueuingStrategy<W> = {},
+		underlyingSink: VirtualUnderlyingSink<W> | null = {},
+		strategy: VirtualQueuingStrategy<W> | null = {},
 	) {
 		const strat = strategy ?? {};
 		this._sink = underlyingSink ?? {};
@@ -1693,7 +1693,7 @@ export class VirtualMessageEvent<T = unknown> {
 			lastEventId?: string;
 			source?: VirtualMessagePort | null;
 			ports?: readonly VirtualMessagePort[];
-		} = {},
+		} | null = {},
 	) {
 		const opts = init ?? {};
 		this.type = String(type);
