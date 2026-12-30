@@ -13095,7 +13095,11 @@ export function installWorkerDomGlobals(
 					const listeners: Array<{ sig: AbortSignal; fn: () => void }> = [];
 					const cleanup = () => {
 						for (const item of listeners) {
-							item.sig.removeEventListener('abort', item.fn);
+							try {
+								item.sig.removeEventListener('abort', item.fn);
+							} catch {
+								// Ignore listener removal errors during abort cleanup.
+							}
 						}
 						listeners.length = 0;
 					};
