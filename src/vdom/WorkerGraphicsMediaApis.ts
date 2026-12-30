@@ -6012,12 +6012,13 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 		},
 	): Promise<VirtualServiceWorkerRegistration> {
 		const baseUrl = this._getUrl() || this._defaultScope;
+		const scriptUrlText = String(scriptURL);
 		let resolvedScript: URL;
 		try {
-			resolvedScript = new URL(String(scriptURL), baseUrl);
+			resolvedScript = new URL(scriptUrlText, baseUrl);
 		} catch {
 			throw new TypeError(
-				`Failed to register a ServiceWorker: Invalid scriptURL '${String(scriptURL)}'`,
+				`Failed to register a ServiceWorker: Invalid scriptURL '${scriptUrlText}'`,
 			);
 		}
 		if (
@@ -6030,9 +6031,19 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 				'SecurityError',
 			);
 		}
-		const scopeUrl = options?.scope
-			? new URL(options.scope, baseUrl)
-			: new URL('./', resolvedScript.href);
+		let scopeUrl: URL;
+		if (options?.scope) {
+			const scopeText = String(options.scope);
+			try {
+				scopeUrl = new URL(scopeText, baseUrl);
+			} catch {
+				throw new TypeError(
+					`Failed to register a ServiceWorker: Invalid scope '${scopeText}'`,
+				);
+			}
+		} else {
+			scopeUrl = new URL('./', resolvedScript.href);
+		}
 		if (
 			this._origin &&
 			this._origin !== 'null' &&
