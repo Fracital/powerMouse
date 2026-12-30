@@ -10322,8 +10322,8 @@ export class VdomWorkerRuntime {
 		// promotes the preloaded sheet into a real stylesheet.
 		for (let i = 0; i < preloadHints.length; i++) {
 			const hint = preloadHints[i];
-			void this.preloadResource(hint.url, hint.kind, 'low', false).then(
-				(res) => {
+			void this.preloadResource(hint.url, hint.kind, 'low', false)
+				.then((res) => {
 					if (
 						this.disposed ||
 						generation !== this.loadGeneration ||
@@ -10337,8 +10337,10 @@ export class VdomWorkerRuntime {
 							cancelable: false,
 						}),
 					);
-				},
-			);
+				})
+				.catch(() => {
+					// preload hint rejected during teardown
+				});
 		}
 
 		// Execute blocking/inline classic scripts in document order, then deferred
@@ -11670,10 +11672,7 @@ export class VdomWorkerRuntime {
 					result: null as PreloadedScriptResult | null,
 					run: executeFetchedScript,
 				};
-				this.orderedDynamicScripts.push(entry);
-				void fetchPromise.then((res) => {
-					entry.settled = true;
-					entry.result = res;
+				const drainOrdered = () => {
 					while (
 						this.orderedDynamicScripts.length > 0 &&
 						this.orderedDynamicScripts[0]!.settled
@@ -11683,10 +11682,25 @@ export class VdomWorkerRuntime {
 							head.run(head.result);
 						}
 					}
-				});
+				};
+				this.orderedDynamicScripts.push(entry);
+				void fetchPromise.then(
+					(res) => {
+						entry.settled = true;
+						entry.result = res;
+						drainOrdered();
+					},
+					() => {
+						entry.settled = true;
+						entry.result = null;
+						drainOrdered();
+					},
+				);
 				return;
 			}
-			void fetchPromise.then(executeFetchedScript);
+			void fetchPromise.then(executeFetchedScript, () => {
+				// dynamic script fetch rejected
+			});
 			return;
 		}
 
