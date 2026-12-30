@@ -3173,6 +3173,11 @@ export class VirtualNavigationHistoryEntry extends VirtualEventTarget {
 		sameDocument: boolean;
 		state: unknown;
 	}) {
+		if (!init || typeof init !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'NavigationHistoryEntry': parameter 1 is not an object.",
+			);
+		}
 		super();
 		this.id = init.id;
 		this.key = init.key;
@@ -3254,6 +3259,11 @@ export class VirtualNavigateEvent extends VirtualEvent {
 		canIntercept?: boolean;
 		hashChange?: boolean;
 	}) {
+		if (!init || typeof init !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'NavigateEvent': parameter 1 is not an object.",
+			);
+		}
 		super('navigate', { cancelable: true });
 		this.navigationType = init.navigationType;
 		this.destination = init.destination;

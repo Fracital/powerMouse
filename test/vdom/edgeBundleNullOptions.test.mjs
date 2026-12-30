@@ -311,3 +311,34 @@ test('VirtualAudioNode accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('GeolocationCoordinates and Navigation constructors reject null init', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-realm-init-guard-'));
+	const outFile = join(tempDir, 'bundle.mjs');
+	try {
+		await esbuild.build({
+			stdin: {
+				contents: `export { VirtualGeolocationCoordinates } from ${JSON.stringify(resolve('src/realm/mdnWave3Platform.ts'))}; export { VirtualNavigationHistoryEntry, VirtualNavigateEvent } from ${JSON.stringify(resolve('src/realm/mdnIndexedDbAndWorkers.ts'))};`,
+				resolveDir: resolve('.'),
+				loader: 'ts',
+			},
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		assert.throws(
+			() => new mod.VirtualGeolocationCoordinates(null),
+			/GeolocationCoordinates/,
+		);
+		assert.throws(
+			() => new mod.VirtualNavigationHistoryEntry(null),
+			/NavigationHistoryEntry/,
+		);
+		assert.throws(() => new mod.VirtualNavigateEvent(null), /NavigateEvent/);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

@@ -2518,6 +2518,11 @@ export class VirtualGeolocationCoordinates {
 	readonly speed: number | null;
 
 	constructor(init: VirtualGeolocationCoordinatesInit) {
+		if (!init || typeof init !== 'object') {
+			throw new TypeError(
+				"Failed to construct 'GeolocationCoordinates': parameter 1 is not an object.",
+			);
+		}
 		this.latitude = Number(init.latitude);
 		this.longitude = Number(init.longitude);
 		this.accuracy = Number(init.accuracy);
