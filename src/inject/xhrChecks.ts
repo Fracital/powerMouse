@@ -8,13 +8,33 @@ import { withStack } from './nativeErrors';
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const NON_LATIN1 = /[^\0-\xff]/;
-const TRIM_HTTP_WS = /^[\t\n\r ]+|[\t\n\r ]+$/g;
 const BAD_VALUE = /[\0\n\r]/;
 const FAILED_HEADER =
 	"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': ";
+
+const isHttpWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13;
+
+const trimHttpWs = (text: string): string => {
+	const len = text.length;
+	let start = 0;
+	while (start < len && isHttpWs(text.charCodeAt(start))) start++;
+	let end = len;
+	while (end > start && isHttpWs(text.charCodeAt(end - 1))) end--;
+	return start === 0 && end === len ? text : text.slice(start, end);
+};
+
 // the methods whose case the browser normalizes; any other is sent as written
-const NORMALIZED = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
-const FORBIDDEN = ['CONNECT', 'TRACE', 'TRACK'];
+const isNormalizedMethod = (upper: string): boolean =>
+	upper === 'DELETE' ||
+	upper === 'GET' ||
+	upper === 'HEAD' ||
+	upper === 'OPTIONS' ||
+	upper === 'POST' ||
+	upper === 'PUT';
+
+const isForbiddenMethod = (upper: string): boolean =>
+	upper === 'CONNECT' || upper === 'TRACE' || upper === 'TRACK';
 
 type Realm = typeof globalThis;
 
@@ -30,14 +50,14 @@ export function checkedMethod(global: Realm, method: unknown): string {
 			),
 		);
 	const upper = text.toUpperCase();
-	if (FORBIDDEN.includes(upper))
+	if (isForbiddenMethod(upper))
 		throw withStack(
 			new global.DOMException(
 				`Failed to execute 'open' on 'XMLHttpRequest': '${text}' HTTP method is unsupported.`,
 				'SecurityError',
 			),
 		);
-	return NORMALIZED.includes(upper) ? upper : text;
+	return isNormalizedMethod(upper) ? upper : text;
 }
 
 /**
@@ -63,11 +83,7 @@ export function checkedHeader(
 			`${FAILED_HEADER}String contains non ISO-8859-1 code point.`,
 		);
 	if (!opened) throw notOpened(global, 'setRequestHeader');
-	const trimmed =
-		text.length > 0 &&
-		(text.charCodeAt(0) <= 32 || text.charCodeAt(text.length - 1) <= 32)
-			? text.replace(TRIM_HTTP_WS, '')
-			: text;
+	const trimmed = trimHttpWs(text);
 	if (!TOKEN.test(header))
 		throw withStack(
 			new global.DOMException(
