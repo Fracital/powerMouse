@@ -931,14 +931,14 @@ export class ServiceWorkers {
 			);
 		}
 		if (response.status >= 300 && response.status < 400) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			return fail(
 				'SecurityError',
 				'The script resource is behind a redirect, which is disallowed.',
 			);
 		}
 		if (!response.ok) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			return fail(
 				'TypeError',
 				`A bad HTTP response code (${response.status}) was received when fetching the script.`,
@@ -949,11 +949,11 @@ export class ServiceWorkers {
 			.trim()
 			.toLowerCase();
 		if (!mime) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			return fail('SecurityError', 'The script does not have a MIME type.');
 		}
 		if (!JS_MIMES.has(mime)) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			return fail(
 				'SecurityError',
 				`The script has an unsupported MIME type ('${mime}').`,
@@ -1071,7 +1071,7 @@ export class ServiceWorkers {
 						true,
 					);
 					if (!response.ok) {
-						await response.body?.cancel();
+						await response.body?.cancel().catch(() => {});
 						return true;
 					}
 					return (await response.text()) !== kept;
