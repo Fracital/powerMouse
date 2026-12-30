@@ -120,6 +120,7 @@ const {
 	VirtualAbortController,
 	VirtualAbortSignal,
 	VirtualDocument,
+	VirtualDOMParser,
 	VirtualNodeFilter,
 	VirtualRange,
 	VirtualTreeWalker,
@@ -725,5 +726,16 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		]) {
 			assert.throws(fn, (err) => err.name === 'InvalidNodeTypeError');
 		}
+	});
+
+	test('VirtualDOMParser XML rejects duplicate attributes and skips root comments', () => {
+		const parser = new VirtualDOMParser();
+		const errDoc = parser.parseFromString('<a x="1" x="2"/>', 'text/xml');
+		assert.equal(errDoc.documentElement?.localName, 'parsererror');
+		assert.match(errDoc.documentElement?.textContent ?? '', /duplicate/i);
+
+		const okDoc = parser.parseFromString('<!-- c --><root/>', 'text/xml');
+		assert.equal(okDoc.documentElement?.localName, 'root');
+		assert.equal(okDoc.childNodes.length, 1);
 	});
 });

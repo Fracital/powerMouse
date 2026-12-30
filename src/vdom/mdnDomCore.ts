@@ -1868,9 +1868,11 @@ function parseXMLDocument(xml: string): VirtualDocument {
 					'XML parsing error: unterminated comment',
 				);
 			}
-			stack[stack.length - 1].appendChild(
-				doc.createComment(xml.slice(pos + 4, end)),
-			);
+			if (stack.length > 1) {
+				stack[stack.length - 1].appendChild(
+					doc.createComment(xml.slice(pos + 4, end)),
+				);
+			}
 			pos = end + 3;
 			continue;
 		}
@@ -1934,6 +1936,7 @@ function parseXMLDocument(xml: string): VirtualDocument {
 		}
 		const tagName = xml.slice(pos + 1, p);
 		const el = doc.createElement(tagName);
+		const seenAttrs = new Set<string>();
 		let selfClosing = false;
 		let closed = false;
 
@@ -1981,6 +1984,12 @@ function parseXMLDocument(xml: string): VirtualDocument {
 					`XML parsing error: unterminated attribute '${attrName}'`,
 				);
 			}
+			if (seenAttrs.has(attrName)) {
+				return createParserErrorDocument(
+					`XML parsing error: duplicate attribute '${attrName}'`,
+				);
+			}
+			seenAttrs.add(attrName);
 			const attrVal = decodeXmlEntities(xml.slice(valStart, endQ));
 			el.setAttribute(attrName, attrVal);
 			p = endQ + 1;
