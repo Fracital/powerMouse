@@ -2295,4 +2295,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave344_es_closures_classes_private_bigint_unicode_regex_tpl_err_wasm() {
+		let mut state: u32 = 0x3440_0344;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 29) + 1;
+			let b = (next() % 19) + 1;
+			let programs = [
+				format!("class C144_{i} {{ #v = {a}; get v() {{ return this.#v; }} inc(d = {b}) {{ this.#v += d; return this.#v; }} }} new C144_{i}().inc();"),
+				format!("function f144_{i}(x = {a}) {{ let g = (y) => x * {b} + y; return g(1); }} f144_{i}();"),
+				format!("function u144_{i}() {{ let s = \"\\u00fc\\u2713\"; return /foo{a}|bar/.test('foo{a}') ? `${{s}}-{b}`.length : ({a}n * {b}n).toString().length; }} u144_{i}();"),
+				if i % 5 == 0 {
+					format!("class Bad144_{i} {{ #x = ({a} + `${{{b}` /* unterminated")
+				} else {
+					format!("function ok144_{i}() {{ let [p, q] = [{a}, {b}]; return p + q; }} ok144_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w344_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
