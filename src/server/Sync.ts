@@ -299,7 +299,15 @@ export function registerXhr(
 	// much as one answer carries, never a surrogate pair split (a part
 	// travels as UTF-8)
 	router.routes.set(SYNC_PART_ROUTE, async (request) => {
-		const [key, at] = (await request.json()) as [string, number];
+		let payload: unknown;
+		try {
+			payload = await request.json();
+		} catch {
+			return new Response(null, BAD_REQUEST_INIT);
+		}
+		if (!Array.isArray(payload) || payload.length < 2)
+			return new Response(null, BAD_REQUEST_INIT);
+		const [key, at] = payload as [string, number];
 		const body = kept.get(key);
 		if (
 			body === undefined ||
