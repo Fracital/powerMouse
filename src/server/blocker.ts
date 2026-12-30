@@ -931,10 +931,12 @@ export class Blocker implements BlockerLike {
 	#engine(): BlockerInstance | null {
 		const instance = this.#instance;
 		if (!instance) return null;
-		if (instance.memoryBytes > MEMORY_LIMIT && !this.#replacing)
-			this.#replacing = this.#replace().finally(() => {
+		if (instance.memoryBytes > MEMORY_LIMIT && !this.#replacing) {
+			const done = () => {
 				this.#replacing = null;
-			});
+			};
+			this.#replacing = this.#replace().then(done, done);
+		}
 		return instance;
 	}
 	async #replace(): Promise<void> {
@@ -953,10 +955,12 @@ export class Blocker implements BlockerLike {
 			// a trap: the instance is dead, a fresh one loads the stored engine
 			this.#instance = null;
 			this.#ready = false;
-			if (!this.#replacing)
-				this.#replacing = this.#replace().finally(() => {
+			if (!this.#replacing) {
+				const done = () => {
 					this.#replacing = null;
-				});
+				};
+				this.#replacing = this.#replace().then(done, done);
+			}
 			return null;
 		}
 	}

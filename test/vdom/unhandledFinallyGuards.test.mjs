@@ -60,3 +60,16 @@ test('transport/http3/Http3Transport.ts uses then(clearLate, clearLate) for late
 	assert.match(body, /pending\.then\(clearLate,\s*clearLate\);/);
 	assert.doesNotMatch(body, /\.finally\(/);
 });
+
+test('server/blocker.ts uses then(done, done) for unawaited #replacing reloads', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/server/blocker.ts'),
+		'utf8',
+	);
+	const matches =
+		source.match(
+			/this\.#replacing = this\.#replace\(\)\.then\(done,\s*done\);/g,
+		) ?? [];
+	assert.equal(matches.length, 2);
+	assert.doesNotMatch(source, /#replace\(\)\.finally\(/);
+});
