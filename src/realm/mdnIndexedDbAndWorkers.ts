@@ -659,7 +659,8 @@ export class VirtualIDBVersionChangeEvent extends VirtualEvent {
 	) {
 		super(type);
 		this.oldVersion = init?.oldVersion ?? 0;
-		this.newVersion = init?.newVersion === undefined ? null : init.newVersion;
+		const newVersion = init?.newVersion;
+		this.newVersion = newVersion === undefined ? null : newVersion;
 	}
 }
 
@@ -918,6 +919,18 @@ export class VirtualIDBCursor {
 	}
 
 	continuePrimaryKey(key: unknown, primaryKey: unknown): void {
+		if (!(this.source instanceof VirtualIDBIndex)) {
+			throw createDOMException(
+				'The cursor source is not an index.',
+				'InvalidAccessError',
+			);
+		}
+		if (this.direction !== 'next' && this.direction !== 'prev') {
+			throw createDOMException(
+				'The cursor direction is not "next" or "prev".',
+				'InvalidAccessError',
+			);
+		}
 		if (!this.#gotValue) {
 			throw createDOMException(
 				'The cursor is currently iterating.',
@@ -926,7 +939,19 @@ export class VirtualIDBCursor {
 		}
 		getIDBKeyType(key);
 		getIDBKeyType(primaryKey);
-		const isPrev = this.direction === 'prev' || this.direction === 'prevunique';
+		const isPrev = this.direction === 'prev';
+		const currentEntry = this.#entries[this.#index];
+		const curKCmp = compareIDBKeys(key, currentEntry.key);
+		const curPkCmp = compareIDBKeys(primaryKey, currentEntry.primaryKey);
+		if (
+			(!isPrev && (curKCmp < 0 || (curKCmp === 0 && curPkCmp <= 0))) ||
+			(isPrev && (curKCmp > 0 || (curKCmp === 0 && curPkCmp >= 0)))
+		) {
+			throw createDOMException(
+				'The parameter is less than or equal to this cursor position.',
+				'DataError',
+			);
+		}
 		this.#gotValue = false;
 		let nextIdx = this.#index + 1;
 		while (nextIdx < this.#entries.length) {
