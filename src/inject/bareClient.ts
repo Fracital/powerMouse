@@ -833,12 +833,11 @@ function stream(
 						if (!own) return void socket.send(chunk);
 						const left = send(own, socket, chunk);
 						if (!left) return;
-						return Promise.race([
-							left.then((ok) => {
-								if (!ok) throw networkError('The WebSocket connection failed.');
-							}),
-							ended,
-						]);
+						const sent = left.then((ok) => {
+							if (!ok) throw networkError('The WebSocket connection failed.');
+						});
+						sent.catch(() => {});
+						return Promise.race([sent, ended]);
 					},
 					close() {
 						socket.close();
