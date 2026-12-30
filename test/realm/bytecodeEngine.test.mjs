@@ -288,4 +288,77 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			42,
 		);
 	});
+
+	it('hoists vars and mutual FuncDecls, preserves uninit var, ignores NFE reassign, and binds computed call this', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave9.js');
+			assert.ok(mod !== null, `expected bytecode compile for: ${src}`);
+			return new BytecodeEngine(mod, { executionMode: 'bytecode' }).execute({
+				String,
+			});
+		};
+
+		// Two-pass FuncDecl hoisting supports mutual recursion.
+		assert.equal(
+			run(
+				'(function(){ function a(n){ return n <= 0 ? "ok" : b(n - 1); } function b(n){ return a(n); } return a(3); })();',
+			),
+			'ok',
+		);
+
+		// var hoisting lets closures capture later var bindings as upvalues.
+		assert.equal(
+			run(
+				'(function(){ var s = ""; function f(){ try { s += "t"; throw "x"; } catch (e) { s += "c:" + e; return "ret"; } finally { s += ":f"; } } return f() + "|" + s; })();',
+			),
+			'ret|tc:x:f',
+		);
+		assert.equal(
+			run(
+				'(function(){ function read(){ return x; } if (true) { var x = 123; } return read(); })();',
+			),
+			123,
+		);
+		assert.equal(
+			run(
+				'(function(){ var calls = 0; function tick(v){ calls++; return v; } var a = false && tick(1); var b = true || tick(2); var c = 0 ?? tick(3); var d = null ?? tick(4); return [a, b, c, d, calls].join(","); })();',
+			),
+			'false,true,0,4,1',
+		);
+
+		// Uninitialized var declarations do not overwrite existing values or params.
+		assert.equal(run('(function(){ var x = 42; var x; return x; })();'), 42);
+		assert.equal(
+			run('(function(){ function f(x){ var x; return x; } return f(99); })();'),
+			99,
+		);
+
+		// Named function expression self-binding is immutable in sloppy mode.
+		assert.equal(
+			run(
+				'(function(){ var f = function self(){ var r = (self = 123); return r + ":" + typeof self; }; return f(); })();',
+			),
+			'123:function',
+		);
+		assert.equal(
+			run(
+				'(function(){ var f = function self(){ var self = 99; return self; }; return f(); })();',
+			),
+			99,
+		);
+
+		// Computed member calls preserve `this` receiver via OP.CALL_ELEM.
+		assert.equal(
+			run(
+				'(function(){ var o = { v: 10, add: function(n){ return this.v + n; } }; var k = "add"; return o[k](5); })();',
+			),
+			15,
+		);
+		assert.equal(
+			run(
+				'(function(){ var o = { v: 42, get: function(){ return this.v; } }; var k = "get"; return o[k](); })();',
+			),
+			42,
+		);
+	});
 });

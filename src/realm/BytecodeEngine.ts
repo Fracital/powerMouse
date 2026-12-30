@@ -107,6 +107,7 @@ export const OP = {
 
 	CALL: 0x70,
 	CALL_METHOD: 0x71,
+	CALL_ELEM: 0x7a,
 	CONSTRUCT: 0x72,
 	RETURN: 0x73,
 	THROW: 0x74,
@@ -2316,8 +2317,66 @@ class FnCompiler {
 		return this.locals.length - 1;
 	}
 
+	private resolveSelfBinding(name: string): boolean {
+		// Named function expression self-binding is immutable (ECMA-262 15.2.5)
+		// unless shadowed by a local or an intervening closure binding.
+		if (this.resolveLocal(name) !== -1) return false;
+		if (this.selfBinding && this.selfBinding.name === name) return true;
+		if (!this.parent) return false;
+		return this.parent.resolveSelfBinding(name);
+	}
+
+	private collectHoistedVars(stmts: Stmt[]): void {
+		for (const s of stmts) {
+			switch (s.type) {
+				case 'VarDecl':
+					if (s.kind === 'var') {
+						for (const d of s.decls) {
+							if (this.isTopLevel) this.addGlobal(d.name);
+							else this.declareLocal(d.name);
+						}
+					}
+					break;
+				case 'Block':
+					this.collectHoistedVars(s.body);
+					break;
+				case 'If':
+					this.collectHoistedVars([s.cons]);
+					if (s.alt) this.collectHoistedVars([s.alt]);
+					break;
+				case 'While':
+					this.collectHoistedVars([s.body]);
+					break;
+				case 'For':
+					if (s.init && 'decls' in s.init) {
+						this.collectHoistedVars([s.init as Stmt]);
+					}
+					this.collectHoistedVars([s.body]);
+					break;
+				case 'Try':
+					this.collectHoistedVars(s.block);
+					if (s.handlerBody) this.collectHoistedVars(s.handlerBody);
+					if (s.finalizer) this.collectHoistedVars(s.finalizer);
+					break;
+				default:
+					break;
+			}
+		}
+	}
+
 	compileBody(stmts: Stmt[]): void {
-		// Hoist function declarations
+		// Pass 1: pre-declare all var bindings and hoisted function declarations so
+		// mutually recursive functions and closures referencing later vars capture
+		// locals/upvalues instead of falling back to globals.
+		this.collectHoistedVars(stmts);
+		for (const s of stmts) {
+			if (s.type === 'FuncDecl') {
+				if (this.isTopLevel) this.addGlobal(s.name);
+				else this.declareLocal(s.name);
+			}
+		}
+
+		// Pass 2: compile and store hoisted function declarations.
 		for (const s of stmts) {
 			if (s.type === 'FuncDecl') {
 				if (this.isTopLevel) {
@@ -2364,13 +2423,14 @@ class FnCompiler {
 				for (const d of stmt.decls) {
 					if (this.isTopLevel && stmt.kind === 'var') {
 						const gIdx = this.addGlobal(d.name);
-						if (d.init) this.compileExpr(d.init);
-						else this.emit(OP.PUSH_UNDEF);
+						if (!d.init) continue;
+						this.compileExpr(d.init);
 						this.emit(OP.STORE_GLOBAL, stmt.line, stmt.col);
 						this.emitU16(gIdx);
 						this.emit(OP.POP);
 					} else {
 						const lIdx = this.declareLocal(d.name);
+						if (stmt.kind === 'var' && !d.init) continue;
 						if (d.init) this.compileExpr(d.init);
 						else this.emit(OP.PUSH_UNDEF);
 						this.emit(OP.STORE_LOCAL, stmt.line, stmt.col);
@@ -2714,6 +2774,9 @@ class FnCompiler {
 							this.emitU16(lIdx);
 							return;
 						}
+						if (this.resolveSelfBinding(target.name)) {
+							return;
+						}
 						const uIdx = this.resolveUpvalue(target.name);
 						if (uIdx !== -1) {
 							this.emit(OP.STORE_UPVALUE, expr.line, expr.col);
@@ -2808,7 +2871,7 @@ class FnCompiler {
 				if (lIdx !== -1) {
 					this.emit(OP.STORE_LOCAL);
 					this.emitU16(lIdx);
-				} else {
+				} else if (!this.resolveSelfBinding(expr.arg.name)) {
 					const uIdx = this.resolveUpvalue(expr.arg.name);
 					if (uIdx !== -1) {
 						this.emit(OP.STORE_UPVALUE);
@@ -2838,19 +2901,23 @@ class FnCompiler {
 				return;
 			}
 			case 'Call': {
-				if (
-					!expr.isNew &&
-					expr.callee.type === 'Member' &&
-					!expr.callee.computed
-				) {
+				if (!expr.isNew && expr.callee.type === 'Member') {
+					if (!expr.callee.computed) {
+						this.compileExpr(expr.callee.obj);
+						const propName = (expr.callee.prop as { value: string }).value;
+						const cIdx = this.addConst(propName);
+						const icSlot = this.icSiteCount++;
+						for (const a of expr.args) this.compileExpr(a);
+						this.emit(OP.CALL_METHOD, expr.line, expr.col);
+						this.emitU16(cIdx);
+						this.emitU16(icSlot);
+						this.emitU16(expr.args.length);
+						return;
+					}
 					this.compileExpr(expr.callee.obj);
-					const propName = (expr.callee.prop as { value: string }).value;
-					const cIdx = this.addConst(propName);
-					const icSlot = this.icSiteCount++;
+					this.compileExpr(expr.callee.prop);
 					for (const a of expr.args) this.compileExpr(a);
-					this.emit(OP.CALL_METHOD, expr.line, expr.col);
-					this.emitU16(cIdx);
-					this.emitU16(icSlot);
+					this.emit(OP.CALL_ELEM, expr.line, expr.col);
 					this.emitU16(expr.args.length);
 					return;
 				}
@@ -3531,6 +3598,7 @@ function validateBytecodeStream(
 			case OP.MAKE_ARRAY:
 			case OP.MAKE_OBJECT:
 			case OP.CALL:
+			case OP.CALL_ELEM:
 			case OP.CONSTRUCT: {
 				if (pc + 2 > len) return false;
 				pc += 2;
@@ -3678,6 +3746,7 @@ function fnNeedsUpvalueCells(
 			case OP.MAKE_ARRAY:
 			case OP.MAKE_OBJECT:
 			case OP.CALL:
+			case OP.CALL_ELEM:
 			case OP.CONSTRUCT:
 				pc += 2;
 				break;
@@ -4489,6 +4558,39 @@ export class BytecodeEngine {
 								}
 								stack[sp++] = Reflect.apply(callee, undefined, callArgs);
 							}
+							break;
+						}
+						case OP.CALL_ELEM: {
+							const steps = ++budget.steps;
+							if (
+								steps > budget.maxSteps ||
+								(budget.deadlineMs > 0 && (steps & 0x3ff) === 0)
+							) {
+								this.#checkBudgetSlow(budget, env);
+							}
+							const argc = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							const callArgs = argc > 0 ? new Array<unknown>(argc) : EMPTY_ARGS;
+							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack[--sp];
+							const key = stack[--sp] as string | number | symbol;
+							const recv = stack[--sp];
+							if (recv === null || recv === undefined) {
+								throw this.#makeTypeError(
+									env,
+									`Cannot read properties of ${String(recv)} (reading '${String(key)}')`,
+								);
+							}
+							const callee = (recv as Record<PropertyKey, unknown>)[key];
+							if (typeof callee !== 'function') {
+								throw this.#makeTypeError(
+									env,
+									`${String(key)} is not a function`,
+								);
+							}
+							stack[sp++] =
+								argc === 0
+									? (callee as () => unknown).call(recv)
+									: Reflect.apply(callee, recv, callArgs);
 							break;
 						}
 						case OP.CALL_METHOD: {
