@@ -183,7 +183,14 @@ export async function matchScriptSourceSlice(
 	}
 	if (text === undefined) return null;
 	if (typeof start === 'number' && typeof end === 'number') {
-		if (start < 0 || end > text.length || start > end) return null;
+		if (
+			!Number.isFinite(start) ||
+			!Number.isFinite(end) ||
+			start < 0 ||
+			end > text.length ||
+			start > end
+		)
+			return null;
 		return text.slice(start, end);
 	}
 	return text;
