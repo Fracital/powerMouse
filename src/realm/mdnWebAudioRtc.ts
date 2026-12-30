@@ -778,7 +778,7 @@ export class VirtualPeriodicWave {
 
 	constructor(
 		_context: VirtualBaseAudioContext,
-		options: VirtualPeriodicWaveOptions = {},
+		options: VirtualPeriodicWaveOptions | null = {},
 	) {
 		const opts = options ?? {};
 		const rawReal = opts.real;
@@ -1094,7 +1094,7 @@ export class VirtualGainNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualGainOptions = {},
+		options: VirtualGainOptions | null = {},
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
@@ -1523,7 +1523,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualOscillatorOptions = {},
+		options: VirtualOscillatorOptions | null = {},
 	) {
 		const opts = options ?? {};
 		super(context, opts);
@@ -2937,7 +2937,7 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 		data: ArrayBuffer,
 	) => Promise<VirtualAudioBuffer | null>;
 
-	constructor(options: VirtualAudioContextOptions = {}) {
+	constructor(options: VirtualAudioContextOptions | null = {}) {
 		const opts = options ?? {};
 		const sampleRate = Number(opts.sampleRate ?? 44100);
 		super(sampleRate, 2);
@@ -3238,7 +3238,7 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 	onmute: ((event: VirtualAudioRtcEvent) => void) | null = null;
 	onunmute: ((event: VirtualAudioRtcEvent) => void) | null = null;
 
-	constructor(init: VirtualMediaStreamTrackInit = {}) {
+	constructor(init: VirtualMediaStreamTrackInit | null = {}) {
 		super();
 		const opts = init ?? {};
 		this.id =
@@ -3502,7 +3502,7 @@ export class VirtualRTCIceCandidate {
 	readonly relatedAddress: string | null;
 	readonly relatedPort: number | null;
 
-	constructor(init: VirtualRTCIceCandidateInit = {}) {
+	constructor(init: VirtualRTCIceCandidateInit | null = {}) {
 		const opts = init ?? {};
 		const rawCandidate = opts.candidate;
 		const rawSdpMid = opts.sdpMid;
@@ -3652,7 +3652,7 @@ export class VirtualRTCDataChannel extends VirtualAudioRtcEventTarget {
 	onerror: ((event: VirtualAudioRtcEvent) => void) | null = null;
 	onbufferedamountlow: ((event: VirtualAudioRtcEvent) => void) | null = null;
 
-	constructor(label: string, init: VirtualRTCDataChannelInit = {}) {
+	constructor(label: string, init: VirtualRTCDataChannelInit | null = {}) {
 		super();
 		const opts = init ?? {};
 		this.label = String(label);
@@ -4197,7 +4197,7 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 
 	createDataChannel(
 		label: string,
-		options: VirtualRTCDataChannelInit = {},
+		options: VirtualRTCDataChannelInit | null = {},
 	): VirtualRTCDataChannel {
 		this.#assertNotClosed();
 		const opts = options ?? {};
@@ -4641,7 +4641,7 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 
 	constructor(
 		stream: VirtualMediaStream,
-		options: VirtualMediaRecorderOptions = {},
+		options: VirtualMediaRecorderOptions | null = {},
 	) {
 		super();
 		const opts = options ?? {};

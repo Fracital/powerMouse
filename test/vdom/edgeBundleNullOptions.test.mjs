@@ -298,11 +298,17 @@ test('VirtualAudioNode accepts null options', async () => {
 			target: 'es2022',
 		});
 		const mod = await import(pathToFileURL(outFile).href);
-		const ctx = new mod.VirtualAudioContext();
+		const ctx = new mod.VirtualAudioContext(null);
 		const node = new mod.VirtualAudioNode(ctx, 1, 1, null);
 		assert.equal(node.channelCount, 2);
 		assert.equal(node.numberOfInputs, 1);
 		assert.equal(node.numberOfOutputs, 1);
+		assert.ok(new mod.VirtualGainNode(ctx, null));
+		assert.ok(new mod.VirtualOscillatorNode(ctx, null));
+		assert.ok(new mod.VirtualPeriodicWave(ctx, null));
+		assert.ok(new mod.VirtualMediaStreamTrack(null));
+		assert.ok(new mod.VirtualRTCIceCandidate(null));
+		assert.ok(new mod.VirtualRTCDataChannel('dc', null));
 		assert.throws(
 			() => new mod.VirtualAudioProcessingEvent('audioprocess', null),
 			TypeError,
