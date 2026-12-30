@@ -787,6 +787,7 @@ const LOAD_NAVIGATIONS = ['embed', 'object'];
  */
 const LOAD_WS_RE = /\s/;
 const PRAGMA_NO_CACHE_RE = /(^|,)\s*no-cache\s*(,|$)/i;
+const PREFETCH_PURPOSE_RE = /prefetch/i;
 
 function isLoadWsAt(s: string, i: number): boolean {
 	const c = s.charCodeAt(i);
@@ -883,13 +884,9 @@ function requestTypeOf(request: Request): string | undefined {
 		(request.headers.get('accept') || '').includes('text/event-stream')
 	)
 		return 'EventSource endpoint';
-	if (
-		/prefetch/i.test(
-			request.headers.get('sec-purpose') ??
-				request.headers.get('purpose') ??
-				'',
-		)
-	)
+	const purpose =
+		request.headers.get('sec-purpose') ?? request.headers.get('purpose') ?? '';
+	if (purpose.length >= 8 && PREFETCH_PURPOSE_RE.test(purpose))
 		return 'prefetch resource';
 	return undefined;
 }
