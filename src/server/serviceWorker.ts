@@ -1222,8 +1222,15 @@ function routePartition(
 	);
 }
 
-/** the first segment under the scope, and the rest of the path */
-const SEGMENT = /^([^/]+)\/(.+)$/;
+/** split a path under `scope` into its first segment and non-empty rest */
+const splitSegment = (
+	pathname: string,
+	scopeLen: number,
+): [string, string] | null => {
+	const slash = pathname.indexOf('/', scopeLen);
+	if (slash <= scopeLen || slash >= pathname.length - 1) return null;
+	return [pathname.slice(scopeLen, slash), pathname.slice(slash + 1)];
+};
 /** the segment an address adds to its scope: a controller id */
 const isControllerId = (id: string): boolean => {
 	const len = id.length;
@@ -1277,9 +1284,9 @@ function orphanOf(pathname: string, except?: ControllerRef): Orphan | null {
 	].sort((a, b) => b.length - a.length);
 	for (const scope of scopes) {
 		if (!pathname.startsWith(scope)) continue;
-		const match = SEGMENT.exec(pathname.slice(scope.length));
+		const match = splitSegment(pathname, scope.length);
 		if (!match) continue;
-		const [, id, rest] = match;
+		const [id, rest] = match;
 		const live = scopeControllers(scope).filter((ref) => ref !== except);
 		const routes = (ref: ControllerRef, path: string) =>
 			ref.ready!.router.willRoute(`${location.origin}${ref.directory}${path}`);
@@ -2557,7 +2564,7 @@ async function unclaimed(
 ): Promise<Response> {
 	if (request.mode === 'navigate' && addressShaped(pathname)) {
 		const scope = new URL(self.registration.scope).pathname;
-		const [, id] = SEGMENT.exec(pathname.slice(scope.length))!;
+		const [id] = splitSegment(pathname, scope.length)!;
 		const hub = await addressHub(`${scope}${id}/`).catch(() => undefined);
 		if (hub && hub !== location.origin) return toHub(request, hub);
 	}
@@ -2844,8 +2851,8 @@ const seenCallPages = new Set<string>();
 function addressShaped(pathname: string): boolean {
 	const scope = new URL(self.registration.scope).pathname;
 	if (!pathname.startsWith(scope)) return false;
-	const match = SEGMENT.exec(pathname.slice(scope.length));
-	return !!match && isControllerId(match[1]);
+	const match = splitSegment(pathname, scope.length);
+	return !!match && isControllerId(match[0]);
 }
 
 /** the answer for a request whose controller is known, or null when no controller of ours takes it */

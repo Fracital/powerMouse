@@ -2219,8 +2219,17 @@ export class ExtensionRegistry {
 	 */
 	crossOriginAllowed(origin: string | null, url: URL): boolean {
 		if (!origin || !this.#loaded.size) return false;
-		const id = /^https:\/\/([a-p]{32})\.invalid$/.exec(origin)?.[1];
-		if (!id) return false;
+		if (
+			origin.length !== 48 ||
+			!origin.startsWith('https://') ||
+			!origin.endsWith('.invalid')
+		)
+			return false;
+		for (let i = 8; i < 40; i++) {
+			const c = origin.charCodeAt(i);
+			if (c < 97 || c > 112) return false;
+		}
+		const id = origin.slice(8, 40);
 		const loaded = this.#loaded.get(id);
 		return (
 			!!loaded?.record.enabled &&

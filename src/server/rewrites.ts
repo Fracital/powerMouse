@@ -9177,7 +9177,7 @@ export function registerRewrites(
 	router.routes.set(
 		/^\/inline:([A-Za-z0-9_-]{22})\//,
 		async (request, path) => {
-			const token = /^\/inline:([A-Za-z0-9_-]{22})\//.exec(path)![1];
+			const token = path.slice(8, 30);
 			const entry = await takeInline(token, rewriter.directory);
 			// the document's requests are judged by its origin (its creator's,
 			// or an opaque one for a data: document), which this route's URL
@@ -10793,7 +10793,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 		async (request, path, context) => {
 			if (rewriter.config.serviceWorkers === false)
 				return new Response(null, { status: 404 });
-			const version = /^\/swimport:([A-Za-z0-9_-]+):m\//.exec(path)![1];
+			const version = path.slice(10, path.indexOf(':', 10));
 			// the worker's module graph is fetched for the worker, by the
 			// controller's Worker: any client but a proxied page (one that is
 			// the version's own worker included)
@@ -10822,7 +10822,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 	router.routes.set(
 		/^\/swimport:([A-Za-z0-9_-]+)\//,
 		async (request, path, context) => {
-			const version = /^\/swimport:([A-Za-z0-9_-]+)\//.exec(path)![1];
+			const version = path.slice(10, path.indexOf('/', 10));
 			const clientId = context?.requestClientId ?? context?.clientId;
 			const client =
 				clientId && typeof clients !== 'undefined'
