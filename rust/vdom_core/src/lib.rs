@@ -963,6 +963,47 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_nested_table_list_heading_formatting_fuzz() {
+		let mut state: u32 = 0x3c6e_f372;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<table><tbody><tr><td>",
+			"<tr><th>",
+			"</td></tr></tbody></table>",
+			"<ul><li>",
+			"<ol><li>",
+			"</li></ul>",
+			"<h1>",
+			"<h2>",
+			"</h1>",
+			"<b><i><a>",
+			"</b></a></i>",
+			"<em><strong><code>",
+			"</strong></em></code>",
+			"<p><div>",
+			"</p></div>",
+			"<br><hr>",
+			"plain",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 3 + ((next() as usize) % 7);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
