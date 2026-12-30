@@ -3314,7 +3314,7 @@ export async function installCommand(
 			transfer: [bytes],
 		};
 	}
-	const files: Record<string, ArrayBuffer> = {};
+	const files: Record<string, ArrayBuffer> = Object.create(null);
 	let folder: string | undefined;
 	if (isFileList(source)) {
 		for (const file of Array.from(source)) {
@@ -3436,7 +3436,7 @@ export class Extensions {
 			urls.push(made);
 			return made;
 		};
-		const images: ThemeInfo['theme']['images'] = {};
+		const images: ThemeInfo['theme']['images'] = Object.create(null);
 		for (const [key, value] of Object.entries(payload.theme.images))
 			images[key] =
 				'bytes' in value

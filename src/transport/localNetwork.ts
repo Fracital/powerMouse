@@ -864,7 +864,7 @@ export class UnifiedHostsTable {
 	}
 
 	toRecord(): Record<string, string> {
-		const out: Record<string, string> = {};
+		const out: Record<string, string> = Object.create(null);
 		for (const entry of this.entries()) {
 			out[entry.host] = entry.ip;
 		}

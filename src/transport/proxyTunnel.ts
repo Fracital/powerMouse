@@ -146,8 +146,8 @@ function validateWireGuard(cfg: WireGuardProxyConfig): WireGuardProxyConfig {
  */
 export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 	let section = '';
-	const iface: Record<string, string> = {};
-	const peer: Record<string, string> = {};
+	const iface: Record<string, string> = Object.create(null);
+	const peer: Record<string, string> = Object.create(null);
 	const iniLen = ini.length;
 	let lineStart = 0;
 	while (lineStart <= iniLen) {
