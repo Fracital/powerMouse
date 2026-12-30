@@ -1282,10 +1282,11 @@ export class ServiceWorkers {
 			.catch(() => {})
 			.then(() => this.#compareCookies(record));
 		this.#cookieChecks.set(recordKey(record), next);
-		next.finally(() => {
+		const clearCheck = () => {
 			if (this.#cookieChecks.get(recordKey(record)) === next)
 				this.#cookieChecks.delete(recordKey(record));
-		});
+		};
+		next.then(clearCheck, clearCheck);
 		return next;
 	}
 

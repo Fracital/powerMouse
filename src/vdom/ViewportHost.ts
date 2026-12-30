@@ -6253,7 +6253,7 @@ export class ViewportHost {
 				const waitLoad = pendingReplacementsByDescKey.get(entry.descKey);
 				if (waitLoad && !this.disposed) {
 					this.supersededFontFaces.add(entry.ff);
-					void waitLoad.finally(() => {
+					const dropSuperseded = () => {
 						this.supersededFontFaces.delete(entry.ff);
 						if (typeof fonts.delete === 'function') {
 							try {
@@ -6262,7 +6262,8 @@ export class ViewportHost {
 								// Ignore FontFaceSet delete errors.
 							}
 						}
-					});
+					};
+					waitLoad.then(dropSuperseded, dropSuperseded);
 				} else if (typeof fonts.delete === 'function') {
 					try {
 						fonts.delete(entry.ff);

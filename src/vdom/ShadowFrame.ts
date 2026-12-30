@@ -5470,11 +5470,12 @@ export class ShadowFrame {
 			}
 		})();
 		record.pendingBodyRead = promise;
-		void promise.finally(() => {
+		const clearPending = () => {
 			if (record.pendingBodyRead === promise) {
 				record.pendingBodyRead = undefined;
 			}
-		});
+		};
+		promise.then(clearPending, clearPending);
 		return promise;
 	}
 

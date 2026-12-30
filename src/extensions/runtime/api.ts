@@ -1669,11 +1669,12 @@ export function contextMenusApi(ctx: Context) {
 			callback?: () => void,
 		) => {
 			const id = String(properties.id ?? `menu-${next++}`);
+			const finish = () => {
+				if (typeof callback === 'function') callback();
+			};
 			ctx
 				.hub('menus.set', id, copy({ ...properties, onclick: undefined, id }))
-				.finally(() => {
-					if (typeof callback === 'function') callback();
-				});
+				.then(finish, finish);
 			return id;
 		},
 		update: m(
