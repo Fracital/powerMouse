@@ -214,7 +214,13 @@ export function compileFilter(json: string): CompiledFilter | null {
 	} catch (error) {
 		return null;
 	}
-	if (!Array.isArray(filter.selector) || !filter.selector.length) return null;
+	if (
+		!filter ||
+		typeof filter !== 'object' ||
+		!Array.isArray(filter.selector) ||
+		!filter.selector.length
+	)
+		return null;
 	const steps: Step[] = [];
 	for (const part of filter.selector) {
 		const step = stepOf(part.type, String(part.arg ?? ''));
