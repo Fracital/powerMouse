@@ -22,22 +22,34 @@ export function isTheme(manifest: Manifest): boolean {
 }
 
 /** the manifest keys a theme keeps: the ones every type of package has */
-const THEME_KEYS = new Set([
-	'name',
-	'short_name',
-	'description',
-	'version',
-	'version_name',
-	'manifest_version',
-	'default_locale',
-	'icons',
-	'key',
-	'update_url',
-	'homepage_url',
-	'author',
-	'minimum_chrome_version',
-	'theme',
-]);
+const isThemeKey = (key: string): boolean => {
+	switch (key.length) {
+		case 3:
+			return key === 'key';
+		case 4:
+			return key === 'name';
+		case 5:
+			return key === 'icons' || key === 'theme';
+		case 6:
+			return key === 'author';
+		case 7:
+			return key === 'version';
+		case 10:
+			return key === 'short_name' || key === 'update_url';
+		case 11:
+			return key === 'description';
+		case 12:
+			return key === 'version_name' || key === 'homepage_url';
+		case 14:
+			return key === 'default_locale';
+		case 16:
+			return key === 'manifest_version';
+		case 22:
+			return key === 'minimum_chrome_version';
+		default:
+			return false;
+	}
+};
 
 /** a theme's manifest without what Chrome ignores for a theme, and a warning for each key left out */
 export function themeManifest(manifest: Manifest): {
@@ -47,7 +59,7 @@ export function themeManifest(manifest: Manifest): {
 	const kept: Record<string, unknown> = {};
 	const warnings: string[] = [];
 	for (const key of Object.keys(manifest))
-		if (THEME_KEYS.has(key)) kept[key] = manifest[key];
+		if (isThemeKey(key)) kept[key] = manifest[key];
 		else
 			warnings.push(
 				`"${key}" is ignored: a theme runs no code and has no permissions`,

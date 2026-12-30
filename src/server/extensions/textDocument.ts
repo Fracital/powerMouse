@@ -33,24 +33,40 @@ export const DOWNLOADED_TEXT = new Set([
 ]);
 
 /** Blink's JavaScript types, which it shows as text */
-const SCRIPT_TYPES = new Set([
-	'application/ecmascript',
-	'application/javascript',
-	'application/x-ecmascript',
-	'application/x-javascript',
-	'text/ecmascript',
-	'text/javascript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-	'text/jscript',
-	'text/livescript',
-	'text/x-ecmascript',
-	'text/x-javascript',
-]);
+const isScriptType = (mime: string): boolean => {
+	switch (mime.length) {
+		case 12:
+			return mime === 'text/jscript';
+		case 15:
+			return (
+				mime === 'text/javascript' ||
+				mime === 'text/ecmascript' ||
+				mime === 'text/livescript'
+			);
+		case 17:
+			return mime === 'text/x-javascript' || mime === 'text/x-ecmascript';
+		case 18:
+			return (
+				mime === 'text/javascript1.0' ||
+				mime === 'text/javascript1.1' ||
+				mime === 'text/javascript1.2' ||
+				mime === 'text/javascript1.3' ||
+				mime === 'text/javascript1.4' ||
+				mime === 'text/javascript1.5'
+			);
+		case 22:
+			return (
+				mime === 'application/javascript' || mime === 'application/ecmascript'
+			);
+		case 24:
+			return (
+				mime === 'application/x-javascript' ||
+				mime === 'application/x-ecmascript'
+			);
+		default:
+			return false;
+	}
+};
 
 /**
  * how Chrome shows a navigation of `mime` (its essence, lowercased): as a
@@ -64,7 +80,7 @@ export function textDocumentKind(mime: string): 'json' | 'text' | null {
 		(mime.startsWith('application/') && mime.endsWith('+json'))
 	)
 		return 'json';
-	if (SCRIPT_TYPES.has(mime)) return 'text';
+	if (isScriptType(mime)) return 'text';
 	if (
 		mime.startsWith('text/') &&
 		mime !== 'text/html' &&
