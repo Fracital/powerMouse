@@ -227,7 +227,8 @@ function loadVdomCoreWasmNode(): Uint8Array | null {
 export function preloadVdomCoreWasm(): Promise<boolean> {
 	if (wasmExports !== null) return Promise.resolve(true);
 	if (wasmFetchPromise) return wasmFetchPromise;
-	wasmFetchPromise = (async () => {
+	let currentPromise: Promise<boolean> | null = null;
+	currentPromise = (async () => {
 		let ok = false;
 		try {
 			const nodeBytes = loadVdomCoreWasmNode();
@@ -251,12 +252,12 @@ export function preloadVdomCoreWasm(): Promise<boolean> {
 				try {
 					const resp = await globalThis.fetch(url);
 					if (wasmExports !== null) {
-						void resp.body?.cancel().catch(() => {});
+						void resp.body?.cancel?.().catch(() => {});
 						ok = true;
 						return true;
 					}
 					if (!resp.ok) {
-						await resp.body?.cancel().catch(() => {});
+						await resp.body?.cancel?.().catch(() => {});
 						continue;
 					}
 					const buf = await resp.arrayBuffer();
@@ -275,14 +276,26 @@ export function preloadVdomCoreWasm(): Promise<boolean> {
 			ok = wasmExports !== null;
 			return ok;
 		} finally {
-			if (!ok && wasmExports === null) wasmFetchPromise = null;
+			if (!ok && wasmExports === null && wasmFetchPromise === currentPromise) {
+				wasmFetchPromise = null;
+			}
 		}
 	})();
-	return wasmFetchPromise;
+	wasmFetchPromise = currentPromise;
+	return currentPromise;
 }
 
 function ensureWasmExports(): VdomCoreWasmExports | null {
 	if (wasmExports !== null) return wasmExports;
+	if (wasmModule !== null) {
+		try {
+			const inst = new WebAssembly.Instance(wasmModule, {});
+			wasmExports = inst.exports as unknown as VdomCoreWasmExports;
+			return wasmExports;
+		} catch {
+			wasmModule = null;
+		}
+	}
 	if (!wasmInitAttempted) {
 		const nodeBytes = loadVdomCoreWasmNode();
 		if (nodeBytes) {
@@ -293,6 +306,12 @@ function ensureWasmExports(): VdomCoreWasmExports | null {
 		void preloadVdomCoreWasm();
 	}
 	return wasmExports;
+}
+
+function dropPoisonedWasm(ex: VdomCoreWasmExports): void {
+	if (wasmExports === ex) {
+		wasmExports = null;
+	}
 }
 
 function copyOut(ex: VdomCoreWasmExports): Uint8Array {
@@ -321,15 +340,26 @@ export function lz4CompressWasm(input: Uint8Array): Uint8Array | null {
 	const len = input.byteLength;
 	const ptr = len > 0 ? ex.alloc(len) : 0;
 	if (len > 0 && ptr === 0) return null;
+	let trapped = false;
 	try {
 		if (len > 0) {
 			new Uint8Array(ex.memory.buffer, ptr, len).set(input);
 		}
 		if (ex.lz4_compress(ptr, len) !== 0) return null;
 		return copyOut(ex);
+	} catch {
+		trapped = true;
+		dropPoisonedWasm(ex);
+		return null;
 	} finally {
-		if (len > 0) ex.dealloc(ptr, len);
-		ex.clear_out?.();
+		if (!trapped) {
+			try {
+				if (len > 0) ex.dealloc(ptr, len);
+				ex.clear_out?.();
+			} catch {
+				dropPoisonedWasm(ex);
+			}
+		}
 	}
 }
 
@@ -352,15 +382,26 @@ export function lz4DecompressWasm(
 	const len = input.byteLength;
 	const ptr = len > 0 ? ex.alloc(len) : 0;
 	if (len > 0 && ptr === 0) return null;
+	let trapped = false;
 	try {
 		if (len > 0) {
 			new Uint8Array(ex.memory.buffer, ptr, len).set(input);
 		}
 		if (ex.lz4_decompress(ptr, len, maxOutputBytes) !== 0) return null;
 		return copyOut(ex);
+	} catch {
+		trapped = true;
+		dropPoisonedWasm(ex);
+		return null;
 	} finally {
-		if (len > 0) ex.dealloc(ptr, len);
-		ex.clear_out?.();
+		if (!trapped) {
+			try {
+				if (len > 0) ex.dealloc(ptr, len);
+				ex.clear_out?.();
+			} catch {
+				dropPoisonedWasm(ex);
+			}
+		}
 	}
 }
 
@@ -425,12 +466,23 @@ export function tokenizeHtmlWasm(html: string): Uint8Array | null {
 			}
 		}
 	}
+	let trapped = false;
 	try {
 		if (ex.tokenize_html(ptr, len) !== 0) return null;
 		return copyOut(ex);
+	} catch {
+		trapped = true;
+		dropPoisonedWasm(ex);
+		return null;
 	} finally {
-		if (allocLen > 0) ex.dealloc(ptr, allocLen);
-		ex.clear_out?.();
+		if (!trapped) {
+			try {
+				if (allocLen > 0) ex.dealloc(ptr, allocLen);
+				ex.clear_out?.();
+			} catch {
+				dropPoisonedWasm(ex);
+			}
+		}
 	}
 }
 

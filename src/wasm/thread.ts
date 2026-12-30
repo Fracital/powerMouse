@@ -202,8 +202,11 @@ export async function adoptModules(
 	if (!compiles.length) return;
 	const all = Promise.all(compiles).then(() => {});
 	pending.add(all);
-	await all;
-	pending.delete(all);
+	try {
+		await all;
+	} finally {
+		pending.delete(all);
+	}
 }
 
 /** modules on their way to this thread (`adopted` once they are adopted): heldModules() waits for them too */
