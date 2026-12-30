@@ -478,7 +478,14 @@ export function locationAcross(
 	};
 	if (!voucher) return send();
 	// bounded: a worker that does not answer delays nothing for long
-	voucher.global.setTimeout(voucher.ownCallback(send), INITIATOR_WAIT_MS);
+	const sendWithClear = (initiator?: AcrossInitiator) => {
+		voucher.global.clearTimeout(timer);
+		send(initiator);
+	};
+	const timer = voucher.global.setTimeout(
+		voucher.ownCallback(sendWithClear),
+		INITIATOR_WAIT_MS,
+	);
 	voucher
 		.nativeFetch(
 			`${voucher.originOf(voucher.global.location)}${voucher.directory}${INITIATOR_ROUTE}`,
@@ -495,13 +502,13 @@ export function locationAcross(
 		.then((response) => (response.ok ? response.json() : null))
 		.then(
 			(facts: Partial<AcrossInitiator> | null) =>
-				send(
+				sendWithClear(
 					typeof facts?.referrer === 'string' &&
 						typeof facts.policy === 'string'
 						? { referrer: facts.referrer, policy: facts.policy }
 						: undefined,
 				),
-			() => send(),
+			() => sendWithClear(),
 		);
 }
 
@@ -553,7 +560,14 @@ export function acceptAcross(
 				return go();
 			// this window's worker is told who started it before it goes
 			// (bounded, as the frame's ask was)
-			global.setTimeout(client.ownCallback(go), INITIATOR_WAIT_MS);
+			const goWithClear = () => {
+				global.clearTimeout(timer);
+				go();
+			};
+			const timer = global.setTimeout(
+				client.ownCallback(goWithClear),
+				INITIATOR_WAIT_MS,
+			);
 			client
 				.nativeFetch(
 					`${client.originOf(global.location)}${client.directory}${INITIATOR_ROUTE}`,
@@ -569,7 +583,7 @@ export function acceptAcross(
 						cache: 'no-store',
 					},
 				)
-				.then(go, go);
+				.then(goWithClear, goWithClear);
 			return;
 		}
 		if (request.kind === 'link') {
