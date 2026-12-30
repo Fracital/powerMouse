@@ -163,7 +163,11 @@ export class ApartAgent {
 					}
 					port1 = null;
 				}
-				currentRpc?.abort('apart agent timed out');
+				try {
+					currentRpc?.abort('apart agent timed out');
+				} catch {
+					// ignore abort listener error
+				}
 				currentRpc = null;
 				element.remove();
 				resolve(null);

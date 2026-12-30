@@ -1195,12 +1195,26 @@ export class CalledFrame {
 					}
 				} catch (error) {
 					fresh.remove();
-					port.close();
+					try {
+						port.close();
+					} catch {
+						// port already closed
+					}
 					throw error;
 				} finally {
-					attempt.abort();
+					try {
+						attempt.abort();
+					} catch {
+						// ignore abort listener error
+					}
 					if (activeAttempt === attempt) activeAttempt = null;
-					if (!transferred) channel.port2.close();
+					if (!transferred) {
+						try {
+							channel.port2.close();
+						} catch {
+							// port2 already closed
+						}
+					}
 				}
 				if (again) {
 					fresh.remove();
@@ -1410,7 +1424,11 @@ export class CalledFrame {
 		const entry = this.entries[this.index];
 		this.#document = entry.document;
 		this.#routed = routed;
-		this.#port?.close();
+		try {
+			this.#port?.close();
+		} catch {
+			// previous port already closed
+		}
 		this.#port = port;
 		this.#scroll = [0, 0];
 		this.#keep();
