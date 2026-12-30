@@ -41,7 +41,7 @@ export function encodeCodecURI(input: string) {
 				encodeChar +
 				(code < 256
 					? HEX_CHARS[code >> 4] + HEX_CHARS[code & 15]
-					: code.toString(16));
+					: 'u' + code.toString(16).padStart(4, '0'));
 			runStart = i + 1;
 		}
 	}
@@ -65,6 +65,20 @@ export function decodeCodecURI(uri: string) {
 	const len = uri.length;
 	while (at !== -1) {
 		if (at > runStart) result += uri.slice(runStart, at);
+		if (at + 5 < len && uri.charCodeAt(at + 1) === 117) {
+			const h0 = hexVal(uri.charCodeAt(at + 2));
+			const h1 = hexVal(uri.charCodeAt(at + 3));
+			const h2 = hexVal(uri.charCodeAt(at + 4));
+			const h3 = hexVal(uri.charCodeAt(at + 5));
+			if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+				result += String.fromCharCode(
+					(h0 << 12) | (h1 << 8) | (h2 << 4) | h3,
+				);
+				runStart = at + 6;
+				at = uri.indexOf(encodeChar, runStart);
+				continue;
+			}
+		}
 		if (at + 2 < len) {
 			const hi = hexVal(uri.charCodeAt(at + 1));
 			const lo = hexVal(uri.charCodeAt(at + 2));
