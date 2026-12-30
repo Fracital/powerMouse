@@ -483,7 +483,8 @@ function serializeEvalSource(
 }
 
 function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+	const delay = Number.isFinite(ms) ? Math.min(Math.max(0, ms), 0x7fffffff) : 0;
+	return new Promise((resolve) => setTimeout(resolve, delay));
 }
 
 interface PendingRequest {
@@ -731,19 +732,19 @@ export class StompPage extends SimpleEmitter {
 		}
 		const id = this.nextId++;
 		const payload = JSON.stringify({ id, cmd, ...params }) + '\n';
-		const safeTimeout =
+		const delayMs =
 			Number.isFinite(timeoutMs) && timeoutMs > 0
-				? timeoutMs
+				? Math.min(timeoutMs, 0x7fffffff)
 				: Number.isFinite(this.defaultTimeout) && this.defaultTimeout > 0
-					? this.defaultTimeout
+					? Math.min(this.defaultTimeout, 0x7fffffff)
 					: 20000;
 		return await new Promise<T>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
 				reject(
-					new Error(`Driver command "${cmd}" timed out after ${safeTimeout}ms`),
+					new Error(`Driver command "${cmd}" timed out after ${delayMs}ms`),
 				);
-			}, safeTimeout);
+			}, delayMs);
 			this.pending.set(id, {
 				resolve: resolve as (v: unknown) => void,
 				reject,

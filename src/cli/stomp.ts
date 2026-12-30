@@ -1149,7 +1149,8 @@ async function findFreePort(): Promise<number> {
 }
 
 function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+	const delay = Number.isFinite(ms) ? Math.min(Math.max(0, ms), 0x7fffffff) : 0;
+	return new Promise((resolve) => setTimeout(resolve, delay));
 }
 
 async function probePowerMouseServer(
@@ -1160,10 +1161,12 @@ async function probePowerMouseServer(
 	const base = httpUrl.replace(/\/+$/, '');
 	const controller =
 		typeof AbortController === 'function' ? new AbortController() : null;
-	const safeTimeout =
-		Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 800;
+	const delayMs =
+		Number.isFinite(timeoutMs) && timeoutMs > 0
+			? Math.min(timeoutMs, 0x7fffffff)
+			: 800;
 	const timer = controller
-		? setTimeout(() => controller.abort(), safeTimeout)
+		? setTimeout(() => controller.abort(), delayMs)
 		: null;
 	try {
 		const res = await globalThis.fetch(`${base}/api/status`, {
