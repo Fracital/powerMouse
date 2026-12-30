@@ -3210,6 +3210,14 @@ function isBadSelectorInner(inner: string): boolean {
 	return false;
 }
 
+function hasNoLineTerminator(s: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return false;
+	}
+	return true;
+}
+
 function matchXPathPredicate(
 	node: VirtualNode,
 	pred: string,
@@ -3233,7 +3241,9 @@ function matchXPathPredicate(
 		);
 	}
 	const containsMatch =
-		/^contains\(\s*([^,]+?)\s*,\s*(['"][^'"]*['"])\s*\)$/.exec(trimmed);
+		trimmed.startsWith('contains(') && trimmed.endsWith(')')
+			? /^contains\(\s*([^,]+?)\s*,\s*(['"][^'"]*['"])\s*\)$/.exec(trimmed)
+			: null;
 	if (containsMatch) {
 		const lhs = containsMatch[1].trim();
 		const needle = unquoteXPathLiteral(containsMatch[2]);
@@ -3350,9 +3360,19 @@ function evaluateXPathExpression(
 	requestedType: number,
 ): VirtualXPathResult {
 	const raw = String(expression).trim();
-	const countMatch = /^count\((.+)\)$/.exec(raw);
-	if (countMatch) {
-		const nodes = evaluateSingleXPathNodes(countMatch[1], contextNode, rootDoc);
+	const rawLen = raw.length;
+	const endsWithParen = rawLen > 0 && raw.charCodeAt(rawLen - 1) === 41;
+	if (
+		endsWithParen &&
+		rawLen > 7 &&
+		raw.startsWith('count(') &&
+		hasNoLineTerminator(raw, 6, rawLen - 1)
+	) {
+		const nodes = evaluateSingleXPathNodes(
+			raw.slice(6, rawLen - 1),
+			contextNode,
+			rootDoc,
+		);
 		const type =
 			requestedType === VirtualXPathResult.ANY_TYPE
 				? VirtualXPathResult.NUMBER_TYPE
@@ -3365,9 +3385,17 @@ function evaluateXPathExpression(
 		});
 	}
 
-	const boolMatch = /^boolean\((.+)\)$/.exec(raw);
-	if (boolMatch) {
-		const nodes = evaluateSingleXPathNodes(boolMatch[1], contextNode, rootDoc);
+	if (
+		endsWithParen &&
+		rawLen > 9 &&
+		raw.startsWith('boolean(') &&
+		hasNoLineTerminator(raw, 8, rawLen - 1)
+	) {
+		const nodes = evaluateSingleXPathNodes(
+			raw.slice(8, rawLen - 1),
+			contextNode,
+			rootDoc,
+		);
 		const boolVal = nodes.length > 0;
 		const type =
 			requestedType === VirtualXPathResult.ANY_TYPE
@@ -3381,12 +3409,29 @@ function evaluateXPathExpression(
 		});
 	}
 
-	const strMatch = /^(?:string|normalize-space)\((.+)\)$/.exec(raw);
-	if (strMatch) {
-		const nodes = evaluateSingleXPathNodes(strMatch[1], contextNode, rootDoc);
+	let strExpr: string | null = null;
+	let isNormalizeSpace = false;
+	if (endsWithParen) {
+		if (
+			rawLen > 8 &&
+			raw.startsWith('string(') &&
+			hasNoLineTerminator(raw, 7, rawLen - 1)
+		) {
+			strExpr = raw.slice(7, rawLen - 1);
+		} else if (
+			rawLen > 17 &&
+			raw.startsWith('normalize-space(') &&
+			hasNoLineTerminator(raw, 16, rawLen - 1)
+		) {
+			strExpr = raw.slice(16, rawLen - 1);
+			isNormalizeSpace = true;
+		}
+	}
+	if (strExpr !== null) {
+		const nodes = evaluateSingleXPathNodes(strExpr, contextNode, rootDoc);
 		const rawText = nodes[0]?.textContent ?? '';
 		let strVal = rawText;
-		if (raw.startsWith('normalize-space(')) {
+		if (isNormalizeSpace) {
 			const trimmed = rawText.trim();
 			let needsCollapse = false;
 			for (let i = 0; i < trimmed.length; i++) {
