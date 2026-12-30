@@ -139,7 +139,10 @@ export async function firstBytes(
 		// itself fails the same way wherever it goes)
 	} finally {
 		if (reader) {
-			if (!ended) await reader.cancel().catch(ignore);
+			// On a tee'd response.clone() branch, cancel()'s promise waits for
+			// the other branch (the caller's response.body) to cancel or drain,
+			// so awaiting it here deadlocks whenever count < body length.
+			if (!ended) void reader.cancel().catch(ignore);
 			reader.releaseLock();
 		}
 	}
