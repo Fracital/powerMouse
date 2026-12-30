@@ -7371,6 +7371,43 @@ export class VirtualSVGGeometryElement extends VirtualSVGGraphicsElement {
 	}
 }
 
+function isSvgViewBoxSep(c: number): boolean {
+	return (
+		c === 32 ||
+		c === 44 ||
+		c === 9 ||
+		c === 10 ||
+		c === 13 ||
+		c === 12 ||
+		c === 11
+	);
+}
+
+function parseSvgViewBox(raw: string): [number, number, number, number] | null {
+	const len = raw.length;
+	let i = 0;
+	let x = 0;
+	let y = 0;
+	let w = 0;
+	let h = 0;
+	let count = 0;
+	while (i < len) {
+		while (i < len && isSvgViewBoxSep(raw.charCodeAt(i))) i++;
+		if (i >= len) break;
+		let e = i;
+		while (e < len && !isSvgViewBoxSep(raw.charCodeAt(e))) e++;
+		const num = Number(raw.slice(i, e));
+		if (!Number.isFinite(num)) return null;
+		if (count === 0) x = num;
+		else if (count === 1) y = num;
+		else if (count === 2) w = num;
+		else if (count === 3) h = num;
+		count++;
+		i = e;
+	}
+	return count >= 4 ? [x, y, w, h] : null;
+}
+
 export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 	private _currentScale?: number;
 	private _currentTranslate?: VirtualDOMPoint;
@@ -7420,12 +7457,9 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 		let w = 0;
 		let h = 0;
 		if (raw) {
-			const parts = raw
-				.trim()
-				.split(/[\s,]+/)
-				.map(Number);
-			if (parts.length >= 4 && parts.every(Number.isFinite)) {
-				[x, y, w, h] = parts;
+			const parsed = parseSvgViewBox(raw);
+			if (parsed) {
+				[x, y, w, h] = parsed;
 			}
 		}
 		return new VirtualSVGAnimatedRect(new VirtualDOMRect(x, y, w, h));
@@ -7438,14 +7472,11 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 	_getViewBoxTransformMatrix(): VirtualDOMMatrix {
 		const raw = this.getAttribute('viewBox');
 		if (!raw) return new VirtualDOMMatrix();
-		const parts = raw
-			.trim()
-			.split(/[\s,]+/)
-			.map(Number);
-		if (parts.length < 4 || !parts.every(Number.isFinite)) {
+		const parsed = parseSvgViewBox(raw);
+		if (!parsed) {
 			return new VirtualDOMMatrix();
 		}
-		const [vx, vy, vw, vh] = parts;
+		const [vx, vy, vw, vh] = parsed;
 		if (vw <= 0 || vh <= 0) return new VirtualDOMMatrix();
 		const viewportW = this.width.baseVal.value;
 		const viewportH = this.height.baseVal.value;
