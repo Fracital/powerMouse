@@ -95,7 +95,15 @@ const DONE_KEPT = 1024;
 const REDIRECTS = [301, 302, 303, 307, 308];
 /** the longest URL a call names */
 const MAX_URL = 32_768;
-const NUMERIC_SEARCH_RE = /^\?\d+$/;
+const isNumericSearch = (search: string): boolean => {
+	const len = search.length;
+	if (len < 2 || search.charCodeAt(0) !== 63) return false;
+	for (let i = 1; i < len; i++) {
+		const c = search.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
 const MEDIA_MIME_RE = /^(?:image|audio|video)\//i;
 const ONCE: AddEventListenerOptions = { once: true };
 const ignore = () => {};
@@ -530,7 +538,7 @@ export function isCallPage(url: string): boolean {
 	return (
 		parsed.origin === self.location.origin &&
 		isCallPagePath(parsed.pathname) &&
-		(parsed.search === '' || NUMERIC_SEARCH_RE.test(parsed.search))
+		(parsed.search === '' || isNumericSearch(parsed.search))
 	);
 }
 
