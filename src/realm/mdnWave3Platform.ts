@@ -1399,12 +1399,21 @@ export class VirtualDataTransfer {
 			if (raw[i].kind === 'string' && raw[i].type === normalized) {
 				const value = raw[i]._getStringSync() ?? '';
 				if (rawFormat === 'url') {
-					const lines = value.split(/\r?\n/);
-					for (let j = 0; j < lines.length; j++) {
-						const line = lines[j].trim();
-						if (line && !line.startsWith('#')) {
-							return line;
+					const len = value.length;
+					let pos = 0;
+					while (pos < len) {
+						let nl = value.indexOf('\n', pos);
+						if (nl === -1) nl = len;
+						const end =
+							nl > pos && value.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+						let s = pos;
+						let e = end;
+						while (s < e && value.charCodeAt(s) <= 32) s++;
+						while (e > s && value.charCodeAt(e - 1) <= 32) e--;
+						if (s < e && value.charCodeAt(s) !== 35) {
+							return value.slice(s, e);
 						}
+						pos = nl + 1;
 					}
 					return '';
 				}

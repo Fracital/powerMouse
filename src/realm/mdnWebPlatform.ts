@@ -1052,19 +1052,27 @@ export class VirtualURLSearchParams {
 	}
 
 	#parseString(raw: string): void {
-		const cleaned = raw.startsWith('?') ? raw.slice(1) : raw;
-		if (!cleaned) return;
-		for (const part of cleaned.split('&')) {
-			if (part === '') continue;
-			const eq = part.indexOf('=');
-			if (eq === -1) {
-				this.#entries.push([decodeFormUrlEncodedComponent(part), '']);
-			} else {
-				this.#entries.push([
-					decodeFormUrlEncodedComponent(part.slice(0, eq)),
-					decodeFormUrlEncodedComponent(part.slice(eq + 1)),
-				]);
+		const len = raw.length;
+		let pos = len > 0 && raw.charCodeAt(0) === 63 ? 1 : 0;
+		if (pos >= len) return;
+		while (pos < len) {
+			let amp = raw.indexOf('&', pos);
+			if (amp === -1) amp = len;
+			if (amp > pos) {
+				const eq = raw.indexOf('=', pos);
+				if (eq === -1 || eq >= amp) {
+					this.#entries.push([
+						decodeFormUrlEncodedComponent(raw.slice(pos, amp)),
+						'',
+					]);
+				} else {
+					this.#entries.push([
+						decodeFormUrlEncodedComponent(raw.slice(pos, eq)),
+						decodeFormUrlEncodedComponent(raw.slice(eq + 1, amp)),
+					]);
+				}
 			}
+			pos = amp + 1;
 		}
 	}
 
