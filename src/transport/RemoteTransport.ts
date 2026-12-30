@@ -83,10 +83,15 @@ export default class RemoteTransport implements ProxyTransport {
 					postToPort(this.resolvedPort, data, transfer);
 				} else {
 					this.queued++;
-					this.port.then((p) => {
-						this.queued--;
-						postToPort(p, data, transfer);
-					});
+					this.port.then(
+						(p) => {
+							this.queued--;
+							postToPort(p, data, transfer);
+						},
+						() => {
+							this.queued--;
+						},
+					);
 				}
 			},
 		);
