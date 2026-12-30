@@ -302,16 +302,25 @@ function sentBytes(timing: string | null): string[] {
 const marked = new LazyWeakSet<Response>();
 
 export function withoutProxyMetrics(value: string): string | null {
-	const parts = value.split(',');
-	const kept: string[] = [];
-	for (let i = 0; i < parts.length; i++) {
-		const metric = parts[i];
+	let kept = '';
+	let hasKept = false;
+	let start = 0;
+	const len = value.length;
+	while (start <= len) {
+		let comma = value.indexOf(',', start);
+		if (comma === -1) comma = len;
+		const metric = value.slice(start, comma);
 		const semi = metric.indexOf(';');
 		const name = (semi === -1 ? metric : metric.slice(0, semi)).trim();
 		if (name === TIMING_ONLY_MARKER) return null;
-		if (!PROXY_METRICS.includes(name)) kept.push(metric);
+		if (!PROXY_METRICS.includes(name)) {
+			kept = hasKept ? `${kept},${metric}` : metric;
+			hasKept = true;
+		}
+		if (comma === len) break;
+		start = comma + 1;
 	}
-	return kept.length ? siteMetrics(kept.join(',').trim()) : null;
+	return hasKept ? siteMetrics(kept.trim()) : null;
 }
 
 /** a response's body stream as the browser has it, whatever its type reads as */

@@ -199,7 +199,10 @@ export default class LocationModule extends Module<DocumentClient> {
 				const at = temp.href;
 				if (!input && !at.includes('#')) return;
 				if (input) Reflect.apply(urlDescriptor.set!, temp, [input]);
-				else temp.href = `${temp.href.split('#')[0]}#`;
+				else {
+					const hash = temp.href.indexOf('#');
+					temp.href = `${hash === -1 ? temp.href : temp.href.slice(0, hash)}#`;
+				}
 				if (temp.href === at) return;
 			} else Reflect.apply(urlDescriptor.set!, temp, args);
 
