@@ -4487,12 +4487,33 @@ const SUPPORTED_MEDIA_RECORDER_MIME_TYPES = new Set([
 	'video/mp4',
 ]);
 
+function isAsciiWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
 function normalizeMimeForCheck(mimeType: string): string {
-	return String(mimeType)
-		.trim()
-		.toLowerCase()
-		.replace(/\s*;\s*/g, ';')
-		.replace(/\s*=\s*/g, '=');
+	const s = String(mimeType).trim().toLowerCase();
+	const len = s.length;
+	let out = '';
+	let i = 0;
+	let start = 0;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c === 59 || c === 61) {
+			let l = i;
+			while (l > start && isAsciiWs(s.charCodeAt(l - 1))) l--;
+			let r = i + 1;
+			while (r < len && isAsciiWs(s.charCodeAt(r))) r++;
+			if (l !== i || r !== i + 1) {
+				out += s.slice(start, l) + s[i];
+				start = r;
+				i = r;
+				continue;
+			}
+		}
+		i++;
+	}
+	return start === 0 ? s : out + s.slice(start);
 }
 
 export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {

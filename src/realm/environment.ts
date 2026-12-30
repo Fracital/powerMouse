@@ -455,18 +455,41 @@ export class VirtualLocation {
 	}
 }
 
+function isCspWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
 /** Parses a Content-Security-Policy header string into a directive map. */
 export function parseCSPHeader(header: string): Record<string, string[]> {
 	const directives: Record<string, string[]> = {};
-	for (const rawDirective of header.split(';')) {
-		const trimmed = rawDirective.trim();
-		if (!trimmed) continue;
-		const tokens = trimmed.split(/\s+/);
-		const name = tokens[0].toLowerCase();
-		if (!name || Object.prototype.hasOwnProperty.call(directives, name)) {
-			continue;
+	const len = header.length;
+	let pos = 0;
+	while (pos < len) {
+		let semi = header.indexOf(';', pos);
+		if (semi === -1) semi = len;
+		let s = pos;
+		let e = semi;
+		while (s < e && isCspWs(header.charCodeAt(s))) s++;
+		while (e > s && isCspWs(header.charCodeAt(e - 1))) e--;
+		if (s < e) {
+			let sp = s;
+			while (sp < e && !isCspWs(header.charCodeAt(sp))) sp++;
+			const name = header.slice(s, sp).toLowerCase();
+			if (name && !Object.prototype.hasOwnProperty.call(directives, name)) {
+				const vals: string[] = [];
+				let p = sp;
+				while (p < e) {
+					while (p < e && isCspWs(header.charCodeAt(p))) p++;
+					if (p >= e) break;
+					let tokEnd = p;
+					while (tokEnd < e && !isCspWs(header.charCodeAt(tokEnd))) tokEnd++;
+					vals.push(header.slice(p, tokEnd));
+					p = tokEnd;
+				}
+				directives[name] = vals;
+			}
 		}
-		directives[name] = tokens.slice(1);
+		pos = semi + 1;
 	}
 	return directives;
 }
