@@ -3807,7 +3807,11 @@ export class ViewportHost {
 		this.appendListPool.length = 0;
 
 		for (const overlay of Array.from(this.hostOverlays.values())) {
-			overlay.dispose();
+			try {
+				overlay.dispose();
+			} catch {
+				// Ignore overlay dispose errors.
+			}
 		}
 		this.hostOverlays.clear();
 		this.collapsedNodeIds.clear();
@@ -3818,7 +3822,11 @@ export class ViewportHost {
 		this.disposePaintSurface();
 
 		for (const child of this.childViewports.values()) {
-			child.dispose();
+			try {
+				child.dispose();
+			} catch {
+				// Ignore child viewport dispose errors.
+			}
 		}
 		this.childViewports.clear();
 		this.childContainers.clear();
