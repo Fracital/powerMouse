@@ -2571,4 +2571,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave380_closures_classes_private_getset_bigint_unicode_regex_tpl_err_wasm() {
+		let mut state: u32 = 0x3800_0380;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 53) + 1;
+			let b = (next() % 43) + 1;
+			let programs = [
+				format!("class C180_{i} {{ #v = {a}; get v() {{ return this.#v; }} set v(n) {{ this.#v = n - {b}; }} }} let c = new C180_{i}(); c.v = {a}; c.v;"),
+				format!("function f180_{i}(x = {a}) {{ let g = (y) => x * 3 + y - {b}; return g(2); }} f180_{i}();"),
+				format!("function u180_{i}() {{ let s = \"\\u00ea\\u2601\"; return /t{a}|u/.test('u') ? `${{s}}-{b}`.length : ({a}n * {b}n).toString().length; }} u180_{i}();"),
+				if i % 5 == 0 {
+					format!("class Bad180_{i} {{ get v() {{ return `${{{a}` + ({b} /* trunc")
+				} else {
+					format!("function ok180_{i}() {{ let [x, y] = [{a}, {b}]; return x + y; }} ok180_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w380_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
