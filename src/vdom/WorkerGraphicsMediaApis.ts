@@ -5107,11 +5107,12 @@ export class VirtualEventSource extends VirtualEventTarget {
 		onCloseCallback?: (instance: VirtualEventSource) => void,
 	) {
 		super();
+		const rawUrl = String(url);
 		let resolved: string;
 		try {
-			resolved = new URL(String(url), baseUrl).href;
+			resolved = new URL(rawUrl, baseUrl).href;
 		} catch {
-			resolved = String(url);
+			resolved = rawUrl;
 		}
 		this.url = resolved;
 		this.withCredentials = Boolean((init ?? {}).withCredentials);
