@@ -3941,20 +3941,28 @@ const BRIDGE_MOUSE_EVENT_TYPES = new Set([
 	'contextmenu',
 ]);
 
-const BRIDGE_KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
-const BRIDGE_TRANSITION_EVENT_TYPES = new Set([
-	'transitionrun',
-	'transitionstart',
-	'transitionend',
-	'transitioncancel',
-]);
-const BRIDGE_ANIMATION_EVENT_TYPES = new Set([
-	'animationstart',
-	'animationiteration',
-	'animationend',
-	'animationcancel',
-]);
-const BRIDGE_TOGGLE_EVENT_TYPES = new Set(['beforetoggle', 'toggle']);
+function isBridgeKeyEventType(type: string): boolean {
+	return type === 'keydown' || type === 'keyup' || type === 'keypress';
+}
+function isBridgeTransitionEventType(type: string): boolean {
+	return (
+		type === 'transitionrun' ||
+		type === 'transitionstart' ||
+		type === 'transitionend' ||
+		type === 'transitioncancel'
+	);
+}
+function isBridgeAnimationEventType(type: string): boolean {
+	return (
+		type === 'animationstart' ||
+		type === 'animationiteration' ||
+		type === 'animationend' ||
+		type === 'animationcancel'
+	);
+}
+function isBridgeToggleEventType(type: string): boolean {
+	return type === 'beforetoggle' || type === 'toggle';
+}
 
 function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
 	if (code) {
@@ -4236,7 +4244,9 @@ async function normalizeFetchBody(
 	return { body: String(body), contentType: 'text/plain;charset=UTF-8' };
 }
 
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+function isNullBodyStatus(status: number): boolean {
+	return status === 101 || status === 204 || status === 205 || status === 304;
+}
 let bridgeResponseProtoInitialized = false;
 
 function ensureBridgeResponseProto(): void {
@@ -4300,7 +4310,7 @@ class BridgeResponse {
 	}
 
 	get body(): ReadableStream<Uint8Array> | null {
-		if (NULL_BODY_STATUSES.has(this.status)) {
+		if (isNullBodyStatus(this.status)) {
 			return null;
 		}
 		if (this._liveStream) {
@@ -7492,7 +7502,7 @@ export function installWorkerDomGlobals(
 			return result;
 		}
 
-		if (BRIDGE_KEY_EVENT_TYPES.has(type)) {
+		if (isBridgeKeyEventType(type)) {
 			const key = typeof ev.key === 'string' ? ev.key : undefined;
 			const code = typeof ev.code === 'string' ? ev.code : undefined;
 			const explicitKeyCode =
@@ -7615,7 +7625,7 @@ export function installWorkerDomGlobals(
 			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
-		if (BRIDGE_TRANSITION_EVENT_TYPES.has(type)) {
+		if (isBridgeTransitionEventType(type)) {
 			const vEvent = new BridgeTransitionEvent(type, {
 				bubbles,
 				cancelable,
@@ -7632,7 +7642,7 @@ export function installWorkerDomGlobals(
 			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
-		if (BRIDGE_ANIMATION_EVENT_TYPES.has(type)) {
+		if (isBridgeAnimationEventType(type)) {
 			const vEvent = new BridgeAnimationEvent(type, {
 				bubbles,
 				cancelable,
@@ -7649,7 +7659,7 @@ export function installWorkerDomGlobals(
 			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
-		if (BRIDGE_TOGGLE_EVENT_TYPES.has(type)) {
+		if (isBridgeToggleEventType(type)) {
 			const vEvent = new VirtualToggleEvent(type, {
 				bubbles,
 				cancelable,
