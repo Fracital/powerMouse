@@ -342,7 +342,9 @@ function patternWithin(inner: string, outer: string): boolean {
 	const b = split(outer);
 	if (!a || !b) return false;
 	const schemeOk =
-		b[0] === '*' ? /^(\*|https?)$/.test(a[0]) : a[0] === b[0] || false;
+		b[0] === '*'
+			? a[0] === '*' || a[0] === 'http' || a[0] === 'https'
+			: a[0] === b[0];
 	const stripPort = (value: string) => {
 		let i = value.length;
 		while (i > 0) {

@@ -348,14 +348,17 @@ export function worldScript(source: string): string {
 	return applyEdits(source, edits);
 }
 
+const ESC_SQ_RE = /\\'/g;
+const ESC_DQ_RE = /"/g;
+
 /** what a string token says */
 function stringValue(token: Token): string {
 	try {
-		return JSON.parse(
-			token.text[0] === "'"
-				? `"${token.text.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
-				: token.text,
-		);
+		if (token.text[0] !== "'") return JSON.parse(token.text);
+		const inner = token.text.slice(1, -1);
+		const s1 = inner.includes("\\'") ? inner.replace(ESC_SQ_RE, "'") : inner;
+		const s2 = s1.includes('"') ? s1.replace(ESC_DQ_RE, '\\"') : s1;
+		return JSON.parse(`"${s2}"`);
 	} catch (error) {
 		return token.text.slice(1, -1);
 	}
