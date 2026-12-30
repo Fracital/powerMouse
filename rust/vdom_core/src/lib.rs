@@ -814,6 +814,40 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_malformed_table_form_template_noscript_fuzz() {
+		let mut state: u32 = 0x9b12_34ef;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<table><tr><td>cell1<td>cell2</tr></table>",
+			"<form action=/a><input name=x><form nested>ok</form>",
+			"<template><div><slot></slot></div></template>",
+			"<noscript><img src=x onerror=y></noscript>",
+			"<noembed><b>raw</b></noembed>",
+			"<noframes><i>raw</i></noframes>",
+			"<xmp><tag>&amp;</xmp>",
+			"<script>var a = \"</script\";</script>",
+			"</table></tr></td>",
+			"<plaintext>everything after",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let mut doc = String::new();
+			let pieces = (next() % 4) + 1;
+			for _ in 0..pieces {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
