@@ -3679,4 +3679,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave281_destructure_defaults_gen_async_private_optchain_trunc_fuzz() {
+		let mut state: u32 = 0x2810_0281;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function dp81_{i}({{ p = {a}, q: [r = {b}] = [] }} = {{}}) {{ return p + r; }}"),
+				format!("class P81_{i} {{ #v = {a}; get(o) {{ return this.#v + (o?.k?.({b}) ?? 0); }} }}"),
+				format!("async function ag81_{i}(x) {{ return await Promise.resolve(x + {a}); }} function* gn81_{i}() {{ yield {b}; yield* [{a}]; }}"),
+				if i % 4 == 0 {
+					format!("function tr81_{i}(x = {{ p: [{a}, /* trunc")
+				} else {
+					format!("var u81_{i} = (\\u0067) => \\u0067 + {a} + {b};")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
