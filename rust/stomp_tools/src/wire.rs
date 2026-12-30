@@ -5,7 +5,7 @@
 //! `native/stomp-remote-worker/rw_bootstrap.js`, and `native/stomp-render/PROTOCOL.md`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 
 use flate2::Compression;
@@ -488,7 +488,8 @@ impl<'a> Reader<'a> {
 		let n = self.read_varuint()? as usize;
 		let slice = self.read_bytes_slice(n)?;
 		let s = String::from_utf8_lossy(slice).into_owned();
-		if s.encode_utf16().count() <= 256 {
+		// UTF-16 code unit count is always <= UTF-8 byte length (1->1, 2->1, 3->1, 4->2).
+		if s.len() <= 256 || s.encode_utf16().count() <= 256 {
 			self.strings.push(s.clone());
 		}
 		Ok(s)
@@ -572,14 +573,14 @@ impl<'a> Reader<'a> {
 
 struct Writer {
 	buf: Vec<u8>,
-	strings: BTreeMap<String, u32>,
+	strings: HashMap<String, u32>,
 }
 
 impl Writer {
 	fn new() -> Self {
 		Self {
 			buf: Vec::with_capacity(256),
-			strings: BTreeMap::new(),
+			strings: HashMap::new(),
 		}
 	}
 
@@ -601,8 +602,7 @@ impl Writer {
 	}
 
 	fn write_string_interned(&mut self, s: &str) {
-		let utf16_len = s.encode_utf16().count();
-		if utf16_len <= 256 {
+		if s.len() <= 256 || s.encode_utf16().count() <= 256 {
 			if let Some(&idx) = self.strings.get(s) {
 				self.write_u8(TAG_STRING_REF);
 				self.write_varuint(idx);
