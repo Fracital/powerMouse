@@ -8990,7 +8990,7 @@ export function registerRewrites(
 	// minted URL's. 204 tells it this worker reads its blob: URLs itself
 	router.routes.set(BLOB_BYTES_ROUTE, async (request, path, context) => {
 		if (request.method !== 'POST') return Response.error();
-		const uuid = BLOB_BYTES_ROUTE.exec(path)![1];
+		const uuid = path.slice(12);
 		// an asked realm's answer (askedBlob): the bytes, or that it holds
 		// no such Blob, which ends the wait for them
 		const answer = request.headers.get(BLOB_ANSWER_HEADER);
@@ -9041,7 +9041,11 @@ export function registerRewrites(
 	});
 
 	router.routes.set(BLOB_ROUTE, async (request, path, context) => {
-		const [, kind, at] = BLOB_ROUTE.exec(path)!;
+		const slash = path.indexOf('/', 6);
+		const tilde = path.indexOf('~', 6);
+		const hasAt = tilde !== -1 && tilde < slash;
+		const kind = path.slice(6, hasAt ? tilde : slash);
+		const at = hasAt ? path.slice(tilde + 1, slash) : undefined;
 		let page: StompURL;
 		try {
 			page = parseRoutedURL(
@@ -10699,7 +10703,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 		async (request, path, context) => {
 			if (rewriter.config.serviceWorkers === false)
 				return new Response(null, { status: 404 });
-			const version = /^\/sw:([A-Za-z0-9_-]+)\//.exec(path)![1];
+			const version = path.slice(4, path.indexOf('/', 4));
 			if (await serviceWorkers.isProxiedClient(context?.requestClientId))
 				return refused();
 			const found = await serviceWorkers.script(version);
