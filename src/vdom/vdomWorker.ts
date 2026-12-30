@@ -3002,9 +3002,13 @@ function transformEsmToAsyncBody(
 							collectedSpecifiers.add(specLit.slice(1, -1));
 						} else {
 							try {
+								const rawSpec = specLit.slice(1, -1);
+								const unesc = rawSpec.includes("\\'")
+									? rawSpec.replace(SPEC_ESC_SQ_RE, "'")
+									: rawSpec;
 								const parsed = JSON.parse(
 									specLit.startsWith("'")
-										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										? `"${unesc.includes('"') ? unesc.replace(SPEC_ESC_DQ_RE, '\\"') : unesc}"`
 										: specLit,
 								);
 								if (typeof parsed === 'string' && parsed) {
@@ -3038,9 +3042,13 @@ function transformEsmToAsyncBody(
 							collectedSpecifiers.add(specLit.slice(1, -1));
 						} else {
 							try {
+								const rawSpec = specLit.slice(1, -1);
+								const unesc = rawSpec.includes("\\'")
+									? rawSpec.replace(SPEC_ESC_SQ_RE, "'")
+									: rawSpec;
 								const parsed = JSON.parse(
 									specLit.startsWith("'")
-										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										? `"${unesc.includes('"') ? unesc.replace(SPEC_ESC_DQ_RE, '\\"') : unesc}"`
 										: specLit,
 								);
 								if (typeof parsed === 'string' && parsed) {
@@ -4196,12 +4204,37 @@ function isStylesheetLink(el: VirtualElement): boolean {
 	if (rel === 'stylesheet') return true;
 	const lower = rel.toLowerCase().trim();
 	if (lower === 'stylesheet') return true;
-	if (!lower.includes('stylesheet')) return false;
-	return lower.split(/\s+/).includes('stylesheet');
+	return isStylesheetRelToken(lower);
+}
+
+const SPEC_ESC_SQ_RE = /\\'/g;
+const SPEC_ESC_DQ_RE = /"/g;
+const CSS_WS_CHAR_RE = /\s/;
+const CSS_CLOSE_COMMENT_RE = /\*\//g;
+
+function isStylesheetRelToken(lower: string): boolean {
+	let at = lower.indexOf('stylesheet');
+	if (at === -1) return false;
+	while (at !== -1) {
+		const b = at === 0 ? 32 : lower.charCodeAt(at - 1);
+		const beforeOk =
+			b === 32 ||
+			(b >= 9 && b <= 13) ||
+			(b > 127 && CSS_WS_CHAR_RE.test(lower[at - 1]));
+		const end = at + 10;
+		const a = end === lower.length ? 32 : lower.charCodeAt(end);
+		const afterOk =
+			a === 32 ||
+			(a >= 9 && a <= 13) ||
+			(a > 127 && CSS_WS_CHAR_RE.test(lower[end]));
+		if (beforeOk && afterOk) return true;
+		at = lower.indexOf('stylesheet', at + 1);
+	}
+	return false;
 }
 
 function safeCssBaseCommentUrl(url: string): string {
-	return url.includes('*/') ? url.replace(/\*\//g, '%2A/') : url;
+	return url.includes('*/') ? url.replace(CSS_CLOSE_COMMENT_RE, '%2A/') : url;
 }
 
 function getPreloadLinkKind(

@@ -690,6 +690,8 @@ function isJavascriptUrl(raw: string): boolean {
 const CLOSE_SCRIPT_RE = /<\/script/gi;
 const BCP47_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 const UNDERSCORE_RE = /_/g;
+const DQ_RE = /"/g;
+const stripQuotes = (s: string) => (s.includes('"') ? s.replace(DQ_RE, '') : s);
 
 function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();
@@ -3925,7 +3927,7 @@ export class ShadowFrame {
 							? uad.brands
 									.map(
 										(b) =>
-											`"${b.brand.replace(/"/g, '')}";v="${b.version.replace(/"/g, '')}"`,
+											`"${stripQuotes(b.brand)}";v="${stripQuotes(b.version)}"`,
 									)
 									.join(', ')
 							: undefined;
@@ -3937,7 +3939,7 @@ export class ShadowFrame {
 							: undefined;
 					const secChUaPlatform =
 						typeof uad?.platform === 'string' && uad.platform
-							? `"${uad.platform.replace(/"/g, '')}"`
+							? `"${stripQuotes(uad.platform)}"`
 							: undefined;
 					const identityHeaders = buildBrowserIdentityHeaders({
 						userAgent: this.hostEnv?.userAgent,
