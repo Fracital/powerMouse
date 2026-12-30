@@ -64,11 +64,12 @@ export class VirtualUIEvent extends VirtualEvent {
 	private _which: number;
 
 	constructor(type: string, init: VirtualUIEventInit = {}) {
-		super(type, init);
-		this._view = init.view ?? null;
+		const opts = init ?? {};
+		super(type, opts);
+		this._view = opts.view ?? null;
 		this._detail =
-			init.detail !== undefined ? Math.trunc(Number(init.detail)) : 0;
-		this._which = init.which !== undefined ? Math.trunc(Number(init.which)) : 0;
+			opts.detail !== undefined ? Math.trunc(Number(opts.detail)) : 0;
+		this._which = opts.which !== undefined ? Math.trunc(Number(opts.which)) : 0;
 	}
 
 	get view(): unknown | null {
@@ -142,33 +143,34 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 	private _modifiers: Set<string>;
 
 	constructor(type: string, init: VirtualMouseEventInit = {}) {
-		super(type, init);
-		this._screenX = init.screenX !== undefined ? Number(init.screenX) : 0;
-		this._screenY = init.screenY !== undefined ? Number(init.screenY) : 0;
-		this._clientX = init.clientX !== undefined ? Number(init.clientX) : 0;
-		this._clientY = init.clientY !== undefined ? Number(init.clientY) : 0;
-		this._pageX = init.pageX !== undefined ? Number(init.pageX) : this._clientX;
-		this._pageY = init.pageY !== undefined ? Number(init.pageY) : this._clientY;
+		const opts = init ?? {};
+		super(type, opts);
+		this._screenX = opts.screenX !== undefined ? Number(opts.screenX) : 0;
+		this._screenY = opts.screenY !== undefined ? Number(opts.screenY) : 0;
+		this._clientX = opts.clientX !== undefined ? Number(opts.clientX) : 0;
+		this._clientY = opts.clientY !== undefined ? Number(opts.clientY) : 0;
+		this._pageX = opts.pageX !== undefined ? Number(opts.pageX) : this._clientX;
+		this._pageY = opts.pageY !== undefined ? Number(opts.pageY) : this._clientY;
 		this._offsetX =
-			init.offsetX !== undefined ? Number(init.offsetX) : this._clientX;
+			opts.offsetX !== undefined ? Number(opts.offsetX) : this._clientX;
 		this._offsetY =
-			init.offsetY !== undefined ? Number(init.offsetY) : this._clientY;
+			opts.offsetY !== undefined ? Number(opts.offsetY) : this._clientY;
 		this._layerX =
-			init.layerX !== undefined ? Number(init.layerX) : this._clientX;
+			opts.layerX !== undefined ? Number(opts.layerX) : this._clientX;
 		this._layerY =
-			init.layerY !== undefined ? Number(init.layerY) : this._clientY;
-		this._movementX = init.movementX !== undefined ? Number(init.movementX) : 0;
-		this._movementY = init.movementY !== undefined ? Number(init.movementY) : 0;
-		this._ctrlKey = Boolean(init.ctrlKey);
-		this._shiftKey = Boolean(init.shiftKey);
-		this._altKey = Boolean(init.altKey);
-		this._metaKey = Boolean(init.metaKey);
+			opts.layerY !== undefined ? Number(opts.layerY) : this._clientY;
+		this._movementX = opts.movementX !== undefined ? Number(opts.movementX) : 0;
+		this._movementY = opts.movementY !== undefined ? Number(opts.movementY) : 0;
+		this._ctrlKey = Boolean(opts.ctrlKey);
+		this._shiftKey = Boolean(opts.shiftKey);
+		this._altKey = Boolean(opts.altKey);
+		this._metaKey = Boolean(opts.metaKey);
 		this._button =
-			init.button !== undefined ? Math.trunc(Number(init.button)) : 0;
+			opts.button !== undefined ? Math.trunc(Number(opts.button)) : 0;
 		this._buttons =
-			init.buttons !== undefined ? Math.trunc(Number(init.buttons)) : 0;
-		this._relatedTarget = init.relatedTarget ?? null;
-		this._modifiers = buildModifierSet(init);
+			opts.buttons !== undefined ? Math.trunc(Number(opts.buttons)) : 0;
+		this._relatedTarget = opts.relatedTarget ?? null;
+		this._modifiers = buildModifierSet(opts);
 	}
 
 	get screenX(): number {
@@ -628,12 +630,13 @@ export class VirtualWheelEvent extends VirtualMouseEvent {
 	readonly wheelDeltaY: number;
 
 	constructor(type: string, init: VirtualWheelEventInit = {}) {
-		super(type, init);
-		this.deltaX = init.deltaX !== undefined ? Number(init.deltaX) : 0;
-		this.deltaY = init.deltaY !== undefined ? Number(init.deltaY) : 0;
-		this.deltaZ = init.deltaZ !== undefined ? Number(init.deltaZ) : 0;
+		const opts = init ?? {};
+		super(type, opts);
+		this.deltaX = opts.deltaX !== undefined ? Number(opts.deltaX) : 0;
+		this.deltaY = opts.deltaY !== undefined ? Number(opts.deltaY) : 0;
+		this.deltaZ = opts.deltaZ !== undefined ? Number(opts.deltaZ) : 0;
 		this.deltaMode =
-			init.deltaMode !== undefined ? Math.trunc(Number(init.deltaMode)) : 0;
+			opts.deltaMode !== undefined ? Math.trunc(Number(opts.deltaMode)) : 0;
 		this.wheelDeltaX = this.deltaX === 0 ? 0 : Math.trunc(-this.deltaX * 3);
 		this.wheelDeltaY = this.deltaY === 0 ? 0 : Math.trunc(-this.deltaY * 3);
 		this.wheelDelta =
@@ -663,14 +666,15 @@ export class VirtualMessageEvent<T = unknown> extends VirtualEvent {
 	readonly userActivation: unknown | null;
 
 	constructor(type: string, init: VirtualMessageEventInit<T> = {}) {
-		super(type, init);
-		this._data = (init.data !== undefined ? init.data : null) as T;
-		this._origin = init.origin !== undefined ? String(init.origin) : '';
+		const opts = init ?? {};
+		super(type, opts);
+		this._data = (opts.data !== undefined ? opts.data : null) as T;
+		this._origin = opts.origin !== undefined ? String(opts.origin) : '';
 		this._lastEventId =
-			init.lastEventId !== undefined ? String(init.lastEventId) : '';
-		this._source = init.source ?? null;
-		this._ports = Object.freeze(init.ports ? init.ports.slice() : []);
-		this.userActivation = init.userActivation ?? null;
+			opts.lastEventId !== undefined ? String(opts.lastEventId) : '';
+		this._source = opts.source ?? null;
+		this._ports = Object.freeze(opts.ports ? opts.ports.slice() : []);
+		this.userActivation = opts.userActivation ?? null;
 	}
 
 	get data(): T {
