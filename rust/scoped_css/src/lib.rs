@@ -2600,4 +2600,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave339_funcs_keyframes_fontface_escapes_pseudo_eof_fuzz() {
+        let mut state: u32 = 0x3390_0339;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ":is(.a\\:1, .b\\:2):where(.c):has(> .d) { width: clamp(1rem, min(40vw, calc(16px + 2rem)), max(120px, 8rem)); color: color-mix(in oklch, red 30%, blue); }",
+            "@keyframes k339 { 0% { transform: translateX(calc(var(--dx, 0px) + 1rem)); background: url('a.png'); } 100% { background: url(\"b.png\"); } }",
+            "@font-face { font-family: 'F339'; src: url('f339.woff2') format('woff2'); unicode-range: U+0020-007E, U+0100-017F; }",
+            ".esc\\:3[data-s*=\"</style>\" i] { filter: drop-shadow(0 2px 4px color-mix(in srgb, black 20%, transparent)); }",
+            ".eof[data-k=\"unterminated { padding: calc(1rem +",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w339-{i} {{ margin: clamp(0px, 2vw, 1rem);")
+            } else {
+                format!("{r1} {r2} .w339-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
