@@ -2989,9 +2989,6 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
  * Extracts the `<font-size>` token from a CSS `font` shorthand value (e.g.
  * `400 10px/1.4 Roboto, sans-serif` -> `10px`).
  */
-const FONT_SIZE_LEN_RE =
-	/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|dvw|dvh|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb|cqmin|cqmax)$/i;
-
 function isAsciiWsCode(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 }
@@ -3010,11 +3007,98 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 				? shorthand.slice(start, slashIdx)
 				: shorthand.slice(start, i);
 		const lower = candidate.toLowerCase();
-		if (lower in ROOT_FONT_SIZE_KEYWORDS || FONT_SIZE_LEN_RE.test(candidate)) {
+		if (lower in ROOT_FONT_SIZE_KEYWORDS || isFontSizeLengthToken(lower)) {
 			return candidate;
 		}
 	}
 	return null;
+}
+
+function isFontSizeLengthToken(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	let i = 0;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 43 || c0 === 45) {
+		i = 1;
+		if (i >= len) return false;
+	}
+	const intStart = i;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	const hasInt = i > intStart;
+	if (i < len && s.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart) return false;
+	} else if (!hasInt) {
+		return false;
+	}
+	const rem = len - i;
+	const u0 = s.charCodeAt(i);
+	if (rem === 1) return u0 === 37 || u0 === 113;
+	if (rem === 2) {
+		const u1 = s.charCodeAt(i + 1);
+		return (
+			(u0 === 112 && (u1 === 120 || u1 === 116 || u1 === 99)) ||
+			(u0 === 101 && u1 === 109) ||
+			(u0 === 105 && u1 === 110) ||
+			(u0 === 99 && u1 === 109) ||
+			(u0 === 109 && u1 === 109) ||
+			(u0 === 118 && (u1 === 119 || u1 === 104))
+		);
+	}
+	if (rem === 3) {
+		const u1 = s.charCodeAt(i + 1);
+		const u2 = s.charCodeAt(i + 2);
+		if (u0 === 114 && u1 === 101 && u2 === 109) return true;
+		if (
+			(u0 === 100 || u0 === 115 || u0 === 108) &&
+			u1 === 118 &&
+			(u2 === 119 || u2 === 104)
+		) {
+			return true;
+		}
+		if (
+			u0 === 99 &&
+			u1 === 113 &&
+			(u2 === 119 || u2 === 104 || u2 === 105 || u2 === 98)
+		) {
+			return true;
+		}
+		return false;
+	}
+	if (rem === 4) {
+		const u1 = s.charCodeAt(i + 1);
+		const u2 = s.charCodeAt(i + 2);
+		const u3 = s.charCodeAt(i + 3);
+		return (
+			u0 === 118 &&
+			((u1 === 109 && u2 === 105 && u3 === 110) ||
+				(u1 === 109 && u2 === 97 && u3 === 120))
+		);
+	}
+	if (rem === 5) {
+		return (
+			u0 === 99 &&
+			s.charCodeAt(i + 1) === 113 &&
+			((s.charCodeAt(i + 2) === 109 &&
+				s.charCodeAt(i + 3) === 105 &&
+				s.charCodeAt(i + 4) === 110) ||
+				(s.charCodeAt(i + 2) === 109 &&
+					s.charCodeAt(i + 3) === 97 &&
+					s.charCodeAt(i + 4) === 120))
+		);
+	}
+	return false;
 }
 
 /**
