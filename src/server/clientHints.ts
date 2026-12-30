@@ -128,7 +128,11 @@ export function parsePermissionsPolicy(
 		const [, feature, raw] = match;
 		let items: string[];
 		if (raw.startsWith('(')) {
-			items = raw.replace(PAREN_TRIM_RE, '').match(ITEM_RE) ?? [];
+			const inner =
+				raw.charCodeAt(raw.length - 1) === 41
+					? raw.slice(1, -1)
+					: raw.replace(PAREN_TRIM_RE, '');
+			items = inner.match(ITEM_RE) ?? [];
 		} else {
 			const semi = raw.indexOf(';');
 			items = [semi === -1 ? raw : raw.slice(0, semi)];

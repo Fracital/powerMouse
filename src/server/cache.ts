@@ -686,12 +686,21 @@ export class HttpCache {
 			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
 			return JSON.stringify([[single, headers.get(single)]]);
 		}
-		const names = vary
-			.split(',')
-			.map((name) => name.trim().toLowerCase())
-			.filter(Boolean)
-			.sort();
-		if (names.includes('*')) return `* ${Date.now()} ${Math.random()}`;
+		const names: string[] = [];
+		let start = 0;
+		const len = vary.length;
+		while (start <= len) {
+			const comma = vary.indexOf(',', start);
+			const end = comma === -1 ? len : comma;
+			const name = vary.slice(start, end).trim().toLowerCase();
+			if (name) {
+				if (name === '*') return `* ${Date.now()} ${Math.random()}`;
+				names.push(name);
+			}
+			if (comma === -1) break;
+			start = comma + 1;
+		}
+		names.sort();
 		return JSON.stringify(names.map((name) => [name, headers.get(name)]));
 	}
 	/** a `Vary: *` goes into the store under another name (VARY_ALL) */
