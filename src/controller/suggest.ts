@@ -69,8 +69,53 @@ function headerOf(headers: RawHeaders, lowerName: string): string | undefined {
 
 const web = (url: URL) => url.protocol === 'https:' || url.protocol === 'http:';
 
-const fold = (text: string) =>
-	text.normalize('NFKC').toLowerCase().replace(WS_RE, ' ').trim();
+function collapseWs(s: string): string {
+	const len = s.length;
+	let start = 0;
+	while (start < len) {
+		const c = s.charCodeAt(start);
+		if (c > 127) return s.replace(WS_RE, ' ').trim();
+		if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 11 && c !== 12)
+			break;
+		start++;
+	}
+	let end = len;
+	while (end > start) {
+		const c = s.charCodeAt(end - 1);
+		if (c > 127) return s.replace(WS_RE, ' ').trim();
+		if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 11 && c !== 12)
+			break;
+		end--;
+	}
+	let out = '';
+	let last = 0;
+	let i = start;
+	while (i < end) {
+		const c = s.charCodeAt(i);
+		if (c > 127) return s.replace(WS_RE, ' ').trim();
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) {
+			let j = i + 1;
+			while (j < end) {
+				const d = s.charCodeAt(j);
+				if (d > 127) return s.replace(WS_RE, ' ').trim();
+				if (d !== 32 && d !== 9 && d !== 10 && d !== 13 && d !== 11 && d !== 12)
+					break;
+				j++;
+			}
+			if (c !== 32 || j > i + 1) {
+				out += (last === 0 ? s.slice(start, i) : s.slice(last, i)) + ' ';
+				last = j;
+			}
+			i = j;
+		} else {
+			i++;
+		}
+	}
+	if (last === 0) return start === 0 && end === len ? s : s.slice(start, end);
+	return out + s.slice(last, end);
+}
+
+const fold = (text: string) => collapseWs(text.normalize('NFKC').toLowerCase());
 
 /**
  * The completions in an OpenSearch answer (`[query, [completion, ...]]`,
@@ -112,7 +157,7 @@ export function parseSuggestions(
 				: typeof (item as { phrase?: unknown })?.phrase === 'string'
 					? (item as { phrase: string }).phrase
 					: '';
-		const trimmed = text.replace(WS_RE, ' ').trim();
+		const trimmed = collapseWs(text);
 		if (!trimmed) continue;
 		const key = fold(trimmed);
 		if (key === typed || seen.has(key)) continue;
@@ -267,7 +312,7 @@ export function suggestThrough(
 	options: SuggestOptions = NO_OPTIONS,
 	userAgent?: string,
 ): Promise<string[]> {
-	const query = String(text).replace(WS_RE, ' ').trim().slice(0, MAX_QUERY);
+	const query = collapseWs(String(text)).slice(0, MAX_QUERY);
 	if (!query) return Promise.resolve([]);
 	let url = suggestUrl(query, options);
 	if (options.signal?.aborted) return Promise.reject(options.signal.reason);

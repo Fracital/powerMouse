@@ -107,7 +107,8 @@ function downloadName(disposition: string | null, url: string): string {
 			}
 		const plain = FILENAME_PLAIN_RE.exec(disposition);
 		const named = plain ? (plain[1] ?? plain[2]).trim() : '';
-		if (named) return named.replace(UNESCAPE_RE, '$1');
+		if (named)
+			return named.includes('\\') ? named.replace(UNESCAPE_RE, '$1') : named;
 	}
 	try {
 		const { pathname } = new URL(url);
