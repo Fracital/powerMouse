@@ -7414,10 +7414,24 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				timers.clear();
 				for (const i of intervals.values()) clearInterval(i);
 				intervals.clear();
-				handle?.terminate();
-				handle = null;
-				realm?.dispose();
-				realm = null;
+				if (handle) {
+					try {
+						handle.terminate();
+					} catch {
+						// Ignore handle termination errors so realm cleanup still runs.
+					} finally {
+						handle = null;
+					}
+				}
+				if (realm) {
+					try {
+						realm.dispose();
+					} catch {
+						// Ignore realm disposal errors during shared worker termination.
+					} finally {
+						realm = null;
+					}
+				}
 			},
 		};
 
