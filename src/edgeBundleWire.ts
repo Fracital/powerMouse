@@ -443,14 +443,39 @@ export function encodePageBundleRequest(
 	};
 }
 
+function writeU16LE(buf: Uint8Array, offset: number, value: number): void {
+	buf[offset] = value & 0xff;
+	buf[offset + 1] = (value >>> 8) & 0xff;
+}
+
+function writeU32LE(buf: Uint8Array, offset: number, value: number): void {
+	buf[offset] = value & 0xff;
+	buf[offset + 1] = (value >>> 8) & 0xff;
+	buf[offset + 2] = (value >>> 16) & 0xff;
+	buf[offset + 3] = (value >>> 24) & 0xff;
+}
+
+function readU16LE(buf: Uint8Array, offset: number): number {
+	return buf[offset] | (buf[offset + 1] << 8);
+}
+
+function readU32LE(buf: Uint8Array, offset: number): number {
+	return (
+		(buf[offset] |
+			(buf[offset + 1] << 8) |
+			(buf[offset + 2] << 16) |
+			(buf[offset + 3] << 24)) >>>
+		0
+	);
+}
+
 export function encodeTrailerPayload(
 	stats: PageBundleTrailerStats,
 ): Uint8Array {
 	const buf = new Uint8Array(8);
-	const view = new DataView(buf.buffer);
-	view.setUint16(0, stats.totalEntries & 0xffff, true);
-	view.setUint32(2, stats.edgeElapsedMs >>> 0, true);
-	view.setUint16(6, stats.skippedCached & 0xffff, true);
+	writeU16LE(buf, 0, stats.totalEntries);
+	writeU32LE(buf, 2, stats.edgeElapsedMs);
+	writeU16LE(buf, 6, stats.skippedCached);
 	return buf;
 }
 
@@ -460,11 +485,10 @@ export function decodeTrailerPayload(
 	if (bytes.byteLength < 8) {
 		throw new RangeError('Truncated page bundle trailer payload');
 	}
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	return {
-		totalEntries: view.getUint16(0, true),
-		edgeElapsedMs: view.getUint32(2, true),
-		skippedCached: view.getUint16(6, true),
+		totalEntries: readU16LE(bytes, 0),
+		edgeElapsedMs: readU32LE(bytes, 2),
+		skippedCached: readU16LE(bytes, 6),
 	};
 }
 
@@ -954,7 +978,7 @@ export function encodePageBundleFrame(
 	xorMaskInPlace(raw, responseKey);
 
 	const out = new Uint8Array(4 + raw.byteLength);
-	new DataView(out.buffer).setUint32(0, raw.byteLength >>> 0, true);
+	writeU32LE(out, 0, raw.byteLength);
 	out.set(raw, 4);
 	return out;
 }
