@@ -59,7 +59,25 @@ const isLoopbackHost = (host: string): boolean => {
 };
 const ENDPOINT_RE =
 	/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g;
-const UNESCAPE_RE = /\\(.)/g;
+
+function unescapeBackslash(s: string): string {
+	let i = s.indexOf('\\');
+	if (i === -1) return s;
+	let out = '';
+	let last = 0;
+	const len = s.length;
+	while (i !== -1 && i + 1 < len) {
+		const next = s.charCodeAt(i + 1);
+		if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029) {
+			i = s.indexOf('\\', i + 1);
+			continue;
+		}
+		out += s.slice(last, i) + s[i + 1];
+		last = i + 2;
+		i = s.indexOf('\\', last);
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 const ignore = () => {};
 const toUndefined = () => undefined;
 const toFalse = () => false;
@@ -368,10 +386,7 @@ export function reportingEndpoints(
 		const [, name, raw] = match;
 		let endpoint: URL;
 		try {
-			endpoint = new URL(
-				raw.includes('\\') ? raw.replace(UNESCAPE_RE, '$1') : raw,
-				url,
-			);
+			endpoint = new URL(unescapeBackslash(raw), url);
 		} catch (error) {
 			continue;
 		}
