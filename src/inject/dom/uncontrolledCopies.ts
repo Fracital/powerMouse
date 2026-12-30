@@ -316,7 +316,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			}
 			const hex = HEX_ESC_RE.exec(text.slice(at + 1, at + 7))?.[0];
 			if (hex) {
-				named += String.fromCodePoint(parseInt(hex, 16) || 0xfffd);
+				const cp = parseInt(hex, 16);
+				named +=
+					cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+						? String.fromCodePoint(cp)
+						: '\ufffd';
 				at += hex.length;
 				if (WS_CHAR_RE.test(text[at + 1] ?? '')) at++;
 			} else if (at + 1 < text.length) named += text[++at];

@@ -826,3 +826,14 @@ test('WorkerGraphicsMediaApis swFetch rejects on invalid URL instead of throwing
 		/try \{\s*resolved = new URL\(String\(input\), resolvedScript\.href\)\.href;\s*\} catch \(err\) \{\s*return Promise\.reject\(err\);\s*\}/,
 	);
 });
+test('uncontrolledCopies guards out-of-range CSS hex escape before fromCodePoint', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/inject/dom/uncontrolledCopies.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/const cp = parseInt\(hex, 16\);\s*named \+=\s*cp > 0 && cp <= 0x10ffff && \(cp < 0xd800 \|\| cp > 0xdfff\)\s*\? String\.fromCodePoint\(cp\)\s*: '\\ufffd';/,
+	);
+});
