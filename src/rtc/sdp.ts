@@ -415,13 +415,24 @@ function twinOf(own: Payloads, browser: Payloads) {
 
 /** two format lines' parameters are the same, whatever their order */
 function sameParameters(a: string | undefined, b: string | undefined) {
-	const read = (line = '') =>
-		line
-			.split(';')
-			.filter(Boolean)
-			.map((part) => part.trim())
-			.sort()
-			.join(';');
+	if (a === b) return true;
+	const read = (line = '') => {
+		if (!line) return '';
+		let semi = line.indexOf(';');
+		if (semi === -1) return line.trim();
+		const parts: string[] = [];
+		let start = 0;
+		for (;;) {
+			const seg = semi === -1 ? line.slice(start) : line.slice(start, semi);
+			if (seg) parts.push(seg.trim());
+			if (semi === -1) break;
+			start = semi + 1;
+			semi = line.indexOf(';', start);
+		}
+		if (parts.length <= 1) return parts[0] ?? '';
+		parts.sort();
+		return parts.join(';');
+	};
 	return read(a) === read(b);
 }
 
