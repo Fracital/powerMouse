@@ -26,7 +26,9 @@ await esbuild.build({
 	logLevel: 'silent',
 });
 
-const { serveBlocker, RemoteBlocker } = await import(pathToFileURL(bundle).href);
+const { serveBlocker, RemoteBlocker } = await import(
+	pathToFileURL(bundle).href
+);
 
 test('serveBlocker and RemoteBlocker exchange state, decide, socket, csp, classIds, and handle unbound', async () => {
 	const unbound = new RemoteBlocker();
