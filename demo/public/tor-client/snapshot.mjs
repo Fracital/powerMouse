@@ -26,19 +26,26 @@ export const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
  * headers in order, up to the central directory): name to `[start, end)`
  * byte offsets. Throws where tor-js would refuse it.
  */
+const readU16LE = (bytes, off) => bytes[off] | (bytes[off + 1] << 8);
+const readU32LE = (bytes, off) =>
+	(bytes[off] |
+		(bytes[off + 1] << 8) |
+		(bytes[off + 2] << 16) |
+		(bytes[off + 3] << 24)) >>>
+	0;
+
 export function zipMembers(bytes) {
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const members = new Map();
 	const names = new TextDecoder('utf-8', { fatal: true });
 	let offset = 0;
 	while (offset + 30 <= bytes.byteLength) {
-		if (view.getUint32(offset, true) !== 0x04034b50) break;
-		const method = view.getUint16(offset + 8, true);
+		if (readU32LE(bytes, offset) !== 0x04034b50) break;
+		const method = readU16LE(bytes, offset + 8);
 		if (method !== 0)
 			throw new Error(`a member is compressed (method ${method}), not Stored`);
-		const size = view.getUint32(offset + 18, true);
-		const nameLength = view.getUint16(offset + 26, true);
-		const extraLength = view.getUint16(offset + 28, true);
+		const size = readU32LE(bytes, offset + 18);
+		const nameLength = readU16LE(bytes, offset + 26);
+		const extraLength = readU16LE(bytes, offset + 28);
 		const start = offset + 30 + nameLength + extraLength;
 		const end = start + size;
 		if (end > bytes.byteLength) throw new Error('truncated');

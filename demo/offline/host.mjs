@@ -63,8 +63,18 @@ export function fileOrigins(win) {
 	});
 }
 const HOST_CLIENT = 'pm-host';
-const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+const isRedirectStatus = (status) =>
+	status === 301 ||
+	status === 302 ||
+	status === 303 ||
+	status === 307 ||
+	status === 308;
+const isNullBodyStatus = (status) =>
+	status === 101 ||
+	status === 103 ||
+	status === 204 ||
+	status === 205 ||
+	status === 304;
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 const NativeWorker = globalThis.Worker;
@@ -162,7 +172,7 @@ function responseOf(answer, realm = globalThis, url = '', redirected = false) {
 	if (answer.error || answer.status === 0)
 		throw new realm.TypeError('Failed to fetch');
 	const response = new realm.Response(
-		NULL_BODY.has(answer.status) ? null : answer.body,
+		isNullBodyStatus(answer.status) ? null : answer.body,
 		{
 			status: answer.status,
 			statusText: answer.statusText,
@@ -215,7 +225,7 @@ async function workerFetch(request, clientId, realm = globalThis, load = null) {
 			answer.body?.cancel().catch(() => {});
 			throw abortError();
 		}
-		if (REDIRECTS.has(answer.status) && !answer.error) {
+		if (isRedirectStatus(answer.status) && !answer.error) {
 			if (fields.redirect === 'error') {
 				answer.body?.cancel().catch(() => {});
 				throw new realm.TypeError('Failed to fetch');
@@ -982,7 +992,7 @@ export class WrittenFrame extends EventTarget {
 			const location = answer.headers?.find(
 				([name]) => name.toLowerCase() === 'location',
 			)?.[1];
-			if (!REDIRECTS.has(answer.status) || !location) break;
+			if (!isRedirectStatus(answer.status) || !location) break;
 			answer.body?.cancel().catch(() => {});
 			const next = new URL(location, url).href;
 			if (!next.startsWith(`${OWN}${scope}`)) {
