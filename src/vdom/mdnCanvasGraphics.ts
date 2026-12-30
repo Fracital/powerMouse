@@ -1079,9 +1079,9 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 			rotX = 0;
 			rotY = 0;
 		}
-		const rx = rotX || 0;
-		const ry = rotY || 0;
-		const rz = rotZ || 0;
+		const rx = rotX ?? 0;
+		const ry = rotY ?? 0;
+		const rz = rotZ ?? 0;
 		if (rz !== 0) {
 			this.rotateAxisAngleSelf(0, 0, 1, rz);
 		}
@@ -3108,6 +3108,9 @@ export class VirtualCanvasPattern {
 		}
 		let sx = Math.floor(pt.x);
 		let sy = Math.floor(pt.y);
+		if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+			return { r: 0, g: 0, b: 0, a: 0 };
+		}
 
 		if (this.repetition === 'repeat' || this.repetition === 'repeat-x') {
 			sx = ((sx % w) + w) % w;
