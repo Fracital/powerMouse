@@ -953,7 +953,8 @@ export function registerNetworkRuntimeDomains(
 							url:
 								typeof rawCookie.url === 'string' ? rawCookie.url : undefined,
 							expires:
-								typeof rawCookie.expires === 'number'
+								typeof rawCookie.expires === 'number' &&
+								Number.isFinite(rawCookie.expires)
 									? rawCookie.expires
 									: undefined,
 							httpOnly:
@@ -993,7 +994,8 @@ export function registerNetworkRuntimeDomains(
 							typeof rawCookie.path === 'string' ? rawCookie.path : undefined,
 						url: typeof rawCookie.url === 'string' ? rawCookie.url : undefined,
 						expires:
-							typeof rawCookie.expires === 'number'
+							typeof rawCookie.expires === 'number' &&
+							Number.isFinite(rawCookie.expires)
 								? rawCookie.expires
 								: undefined,
 						httpOnly:

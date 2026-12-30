@@ -485,10 +485,17 @@ export class CDPBridge {
 		}
 		if (
 			typeof request.method !== 'string' ||
-			(typeof request.id !== 'number' && typeof request.id !== 'string')
+			((typeof request.id !== 'number' || !Number.isFinite(request.id)) &&
+				typeof request.id !== 'string')
 		) {
+			const fallbackId =
+				typeof request.id === 'number' && Number.isFinite(request.id)
+					? request.id
+					: typeof request.id === 'string'
+						? request.id
+						: 0;
 			return this.makeErrorResponse(
-				(request as Partial<CDPRequest>).id ?? 0,
+				fallbackId,
 				CDP_ERROR_CODES.INVALID_REQUEST,
 				'Invalid JSON-RPC 2.0 CDP request',
 			);
