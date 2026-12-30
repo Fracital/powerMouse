@@ -15,6 +15,8 @@ const htmlElementsPath = `${outDir}mdn-core-audit-html.mjs`;
 
 const canvasPath = `${outDir}mdn-core-audit-canvas.mjs`;
 
+const webglPath = `${outDir}mdn-core-audit-webgl.mjs`;
+
 await Promise.all([
 	esbuild.build({
 		stdin: {
@@ -66,7 +68,20 @@ await Promise.all([
 		outfile: canvasPath,
 		logLevel: 'silent',
 	}),
+	esbuild.build({
+		entryPoints: [`${root}src/vdom/mdnWebGlSvg.ts`],
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		target: 'es2022',
+		outfile: webglPath,
+		logLevel: 'silent',
+	}),
 ]);
+
+const { VirtualWebGLRenderingContext } = await import(
+	pathToFileURL(webglPath).href
+);
 
 const { VirtualHTMLCanvasElement, VirtualOffscreenCanvas } = await import(
 	pathToFileURL(canvasPath).href
@@ -425,5 +440,17 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		const ctorCanvas = new VirtualHTMLCanvasElement(NaN, -10);
 		assert.equal(ctorCanvas.width, 0);
 		assert.equal(ctorCanvas.height, 0);
+	});
+
+	test('VirtualWebGLRenderingContext.bufferData sets INVALID_VALUE for non-finite size', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		const buf = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+
+		gl.bufferData(gl.ARRAY_BUFFER, Infinity, gl.STATIC_DRAW);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.bufferData(gl.ARRAY_BUFFER, NaN, gl.STATIC_DRAW);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
 });

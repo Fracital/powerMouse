@@ -1762,7 +1762,7 @@ export class VirtualWebGLRenderingContext {
 		}
 		buf._usage = usage;
 		if (typeof sizeOrData === 'number') {
-			if (sizeOrData < 0) {
+			if (!Number.isFinite(sizeOrData) || sizeOrData < 0) {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
