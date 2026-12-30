@@ -291,7 +291,9 @@ export class ServerWorkerHost {
 						reportError(err);
 					}
 				},
-				Number.isFinite(delay) ? Math.max(0, Number(delay)) : 0,
+				Number.isFinite(delay)
+					? Math.min(0x7fffffff, Math.max(0, Number(delay)))
+					: 0,
 			);
 			timeouts.add(handle);
 			return handle;
@@ -323,7 +325,9 @@ export class ServerWorkerHost {
 						reportError(err);
 					}
 				},
-				Number.isFinite(delay) ? Math.max(0, Number(delay)) : 0,
+				Number.isFinite(delay)
+					? Math.min(0x7fffffff, Math.max(0, Number(delay)))
+					: 0,
 			);
 			intervals.add(handle);
 			return handle;
