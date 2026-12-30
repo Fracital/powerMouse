@@ -6188,12 +6188,16 @@ export class VirtualSVGAngle {
 	}
 
 	set value(deg: number) {
+		const n = Number(deg);
+		if (!Number.isFinite(n)) {
+			throw new TypeError('SVGAngle value must be finite');
+		}
 		if (this.unitType === VirtualSVGAngle.SVG_ANGLETYPE_RAD) {
-			this.valueInSpecifiedUnits = (deg * Math.PI) / 180;
+			this.valueInSpecifiedUnits = (n * Math.PI) / 180;
 		} else if (this.unitType === VirtualSVGAngle.SVG_ANGLETYPE_GRAD) {
-			this.valueInSpecifiedUnits = deg / 0.9;
+			this.valueInSpecifiedUnits = n / 0.9;
 		} else {
-			this.valueInSpecifiedUnits = deg;
+			this.valueInSpecifiedUnits = n;
 		}
 	}
 
@@ -6213,26 +6217,28 @@ export class VirtualSVGAngle {
 		unitType: number,
 		valueInSpecifiedUnits: number,
 	): void {
-		const unit = Number(unitType);
+		const rawUnit = Number(unitType);
+		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
 		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
 			throw new VirtualDOMException(
-				`Invalid SVGAngle unitType: ${unit}`,
+				`Invalid SVGAngle unitType: ${rawUnit}`,
 				'NotSupportedError',
 			);
 		}
-		const n = Number(valueInSpecifiedUnits);
-		if (!Number.isFinite(n)) {
+		const val = Number(valueInSpecifiedUnits);
+		if (!Number.isFinite(val)) {
 			throw new TypeError('SVGAngle value must be finite');
 		}
 		this.unitType = unit;
-		this.valueInSpecifiedUnits = n;
+		this.valueInSpecifiedUnits = val;
 	}
 
 	convertToSpecifiedUnits(unitType: number): void {
-		const unit = Number(unitType);
+		const rawUnit = Number(unitType);
+		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
 		if (!Number.isFinite(unit) || unit < 1 || unit > 4) {
 			throw new VirtualDOMException(
-				`Invalid SVGAngle unitType: ${unit}`,
+				`Invalid SVGAngle unitType: ${rawUnit}`,
 				'NotSupportedError',
 			);
 		}
