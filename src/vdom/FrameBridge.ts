@@ -403,7 +403,11 @@ export class FrameMessageRouter {
 		} catch {
 			// Port may already be closed.
 		}
-		entry.proxy.close();
+		try {
+			entry.proxy.close();
+		} catch {
+			// Proxy may already be closed.
+		}
 		return true;
 	}
 
@@ -546,7 +550,11 @@ export function createVirtualWindowHierarchy(
 			removeRecursive(child);
 		}
 		framesById.delete(frame.frameId);
-		frame.dispose();
+		try {
+			frame.dispose();
+		} catch {
+			// Ignore dispose errors so sibling and parent teardown continues.
+		}
 	};
 
 	return {
