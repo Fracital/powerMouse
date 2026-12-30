@@ -5679,6 +5679,7 @@ export function installWorkerDomGlobals(
 
 				let res: WorkerBinaryFetchResult;
 				if (signal) {
+					if (signal.aborted) throw getAbortReason(signal);
 					let onAbort: (() => void) | null = null;
 					const cleanupAbort = () => {
 						if (onAbort) {
