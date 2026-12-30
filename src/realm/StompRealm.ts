@@ -950,7 +950,11 @@ function createEnvironmentBridge(
 			const c = conns.get(id);
 			if (!c) return;
 			conns.delete(id);
-			c.close(code, reason);
+			try {
+				c.close(code, reason);
+			} catch {
+				// Ignore connection teardown errors.
+			}
 		},
 	};
 }
