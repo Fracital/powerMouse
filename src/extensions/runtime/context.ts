@@ -408,9 +408,13 @@ export class Context {
 				waiting.reject(new ApiError(message.error));
 			else waiting.resolve(message.value);
 		});
-		listen(natives.global, 'pagehide', () =>
-			this.post({ t: 'bye', ctx: this.id }),
-		);
+		listen(natives.global, 'pagehide', () => {
+			if (this.#announce) {
+				natives.clearTimeout(this.#announce);
+				this.#announce = 0;
+			}
+			this.post({ t: 'bye', ctx: this.id });
+		});
 	}
 
 	#receive(message: BusMessage) {
@@ -431,8 +435,13 @@ export class Context {
 		else this.#handlers.set(type, [handler]);
 	}
 
-	post(message: BusMessage) {
-		this.bus.postMessage(message);
+	post(message: BusMessage): boolean {
+		try {
+			this.bus.postMessage(message);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	/** what the others know of this context */

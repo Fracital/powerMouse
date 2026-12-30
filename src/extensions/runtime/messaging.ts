@@ -198,7 +198,7 @@ export async function sendMessage(
 			sender: ctx.sender(),
 		};
 		if (ctx.userScript) packet.us = true;
-		ctx.post(packet);
+		if (!ctx.post(packet)) finish(undefined);
 	});
 }
 
@@ -448,7 +448,10 @@ export function connect(
 				sender: ctx.sender(),
 			};
 			if (ctx.userScript) packet.us = true;
-			ctx.post(packet);
+			if (!ctx.post(packet)) {
+				port.fail(NO_RECEIVER);
+				return;
+			}
 			await waitFor(
 				ctx,
 				() => !port.connected || port.others.size > 0,
