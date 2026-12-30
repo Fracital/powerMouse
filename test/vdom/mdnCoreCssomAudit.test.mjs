@@ -540,4 +540,17 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext copyTexImage2D and copyTexSubImage2D reject non-finite dimensions', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		const tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+
+		gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, Infinity, 4, 0);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 4, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });

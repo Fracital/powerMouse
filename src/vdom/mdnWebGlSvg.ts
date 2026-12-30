@@ -2881,7 +2881,16 @@ export class VirtualWebGLRenderingContext {
 		height: number,
 		_border: number,
 	): void {
-		const pixels = new Uint8Array(Math.max(0, width) * Math.max(0, height) * 4);
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		const pixels = new Uint8Array(Math.trunc(width) * Math.trunc(height) * 4);
 		this.readPixels(
 			x,
 			y,
@@ -2914,7 +2923,16 @@ export class VirtualWebGLRenderingContext {
 		width: number,
 		height: number,
 	): void {
-		const pixels = new Uint8Array(Math.max(0, width) * Math.max(0, height) * 4);
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		const pixels = new Uint8Array(Math.trunc(width) * Math.trunc(height) * 4);
 		this.readPixels(
 			x,
 			y,
