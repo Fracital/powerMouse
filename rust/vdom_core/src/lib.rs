@@ -892,6 +892,39 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_doctype_pi_cdata_svg_mathml_fuzz() {
+		let mut state: u32 = 0x94d0_49bb;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let items = [
+			"<!DOCTYPE html>",
+			"<!doctype html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\">",
+			"<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+			"<?target foo=\"bar\"?>",
+			"<![CDATA[<not-a-tag>&amp;🎉]]>",
+			"<svg viewBox=\"0 0 10 10\"><path d=\"M0 0\"/><foreignObject><div>ok</div></foreignObject></svg>",
+			"<math><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow></math>",
+			"<!DOCTYPE",
+			"<![CDATA[unclosed",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let mut doc = String::new();
+			let count = (next() % 4) + 1;
+			for _ in 0..count {
+				doc.push_str(items[(next() as usize) % items.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
