@@ -3075,7 +3075,9 @@ export class VirtualCanvasPattern {
 	}
 
 	setTransform(matrix?: VirtualDOMMatrixInit): void {
-		this._transform = new VirtualDOMMatrix(matrix);
+		this._transform = matrix
+			? new VirtualDOMMatrix(matrix)
+			: new VirtualDOMMatrix();
 	}
 
 	sample(x: number, y: number): RGBA {
@@ -3084,6 +3086,9 @@ export class VirtualCanvasPattern {
 		if (w <= 0 || h <= 0) return { r: 0, g: 0, b: 0, a: 0 };
 		const inv = this._transform.inverse();
 		const pt = inv.transformPoint({ x, y });
+		if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+			return { r: 0, g: 0, b: 0, a: 0 };
+		}
 		let sx = Math.floor(pt.x);
 		let sy = Math.floor(pt.y);
 
