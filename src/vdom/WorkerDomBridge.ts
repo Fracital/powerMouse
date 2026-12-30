@@ -1555,7 +1555,6 @@ function fallbackBtoa(input: string): string {
 
 const BRIDGE_WS_GLOBAL_RE = /\s+/g;
 const BRIDGE_WS_CHAR_RE = /\s/;
-const BRIDGE_MARGIN_TOKEN_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/;
 const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
 const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
@@ -9505,15 +9504,62 @@ export function installWorkerDomGlobals(
 					'SyntaxError',
 				);
 			}
-			const m = BRIDGE_MARGIN_TOKEN_RE.exec(s.slice(start, i));
-			if (!m) {
+			const tokLen = i - start;
+			let unit: 'px' | '%' | '' = '';
+			let end = i;
+			if (tokLen >= 2 && s.charCodeAt(i - 1) === 37) {
+				unit = '%';
+				end = i - 1;
+			} else if (
+				tokLen >= 3 &&
+				s.charCodeAt(i - 2) === 112 &&
+				s.charCodeAt(i - 1) === 120
+			) {
+				unit = 'px';
+				end = i - 2;
+			}
+			let valid = unit !== '';
+			let j = start;
+			if (valid) {
+				const c0 = s.charCodeAt(j);
+				if (c0 === 43 || c0 === 45) {
+					j++;
+					if (j >= end) valid = false;
+				}
+			}
+			if (valid) {
+				const intStart = j;
+				while (j < end) {
+					const c = s.charCodeAt(j);
+					if (c >= 48 && c <= 57) j++;
+					else break;
+				}
+				const hasInt = j > intStart;
+				if (j < end) {
+					if (s.charCodeAt(j) !== 46) {
+						valid = false;
+					} else {
+						j++;
+						const fracStart = j;
+						while (j < end) {
+							const c = s.charCodeAt(j);
+							if (c >= 48 && c <= 57) j++;
+							else break;
+						}
+						if (j === fracStart || j !== end) valid = false;
+					}
+				} else if (!hasInt) {
+					valid = false;
+				}
+			}
+			if (!valid) {
 				throw createBridgeDOMException(
 					"Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.",
 					'SyntaxError',
 				);
 			}
-			const num = Number(m[1]);
-			parsed.push({ value: num === 0 ? 0 : num, unit: m[2] as 'px' | '%' });
+			const num = Number(s.slice(start, end));
+			parsed.push({ value: num === 0 ? 0 : num, unit: unit as 'px' | '%' });
 		}
 		if (parsed.length === 0) {
 			throw createBridgeDOMException(
