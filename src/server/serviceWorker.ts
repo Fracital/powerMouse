@@ -1076,7 +1076,11 @@ function forget(ref: ControllerRef, reason: string) {
 		remoteBlockers.delete(ref.directory);
 		remoteExtensions.delete(ref.directory);
 	}
-	ref.rpc.abort(reason);
+	try {
+		ref.rpc.abort(reason);
+	} catch {
+		// rpc already aborted
+	}
 	try {
 		ref.transport.close(reason);
 	} catch {

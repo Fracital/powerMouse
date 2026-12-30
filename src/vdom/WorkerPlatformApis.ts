@@ -2652,6 +2652,8 @@ export function installWorkerPlatformApis(
 					this.nativeWorker = null;
 					try {
 						worker?.terminate();
+					} catch {
+						// Ignore worker termination errors during teardown.
 					} finally {
 						this.revokeOwnedBlobUrls();
 					}
