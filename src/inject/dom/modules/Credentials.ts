@@ -13,6 +13,26 @@ import {
 } from '../passkeysLazy';
 import { trustworthy } from './ServiceWorker';
 
+const isDigitsIpv4 = (host: string): boolean => {
+	const len = host.length;
+	if (len < 7) return false;
+	let dots = 0;
+	let digits = 0;
+	for (let i = 0; i < len; i++) {
+		const c = host.charCodeAt(i);
+		if (c === 46) {
+			if (digits === 0 || dots === 3) return false;
+			dots++;
+			digits = 0;
+		} else if (c >= 48 && c <= 57) {
+			digits++;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && digits > 0;
+};
+
 /**
  * Chrome's own words for a create or get the user did not allow (the
  * authenticator declined, timed out, or there was none): what a request
@@ -423,9 +443,7 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		const onDomain =
 			documentHost !== '' &&
 			firstCode !== 91 &&
-			(firstCode < 48 ||
-				firstCode > 57 ||
-				!/^\d+\.\d+\.\d+\.\d+$/.test(documentHost));
+			(firstCode < 48 || firstCode > 57 || !isDigitsIpv4(documentHost));
 		let guard: ReturnType<DeferredParts['relyingPartyGuard']> | null = null;
 		const withoutRelatedOrigins: PasskeysContext['guard'] = (
 			call,
