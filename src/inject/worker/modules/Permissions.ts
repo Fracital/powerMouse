@@ -18,21 +18,34 @@ import WorkerClient from '../Client';
 const nativeToString = Function.prototype.toString;
 
 /** the permissions each site keeps (src/server/permissions.ts); push is notifications' */
-const SIMULATED = new Set([
-	'geolocation',
-	'camera',
-	'microphone',
-	'notifications',
-	'clipboard-read',
-	'midi',
-	'persistent-storage',
-	'local-fonts',
-	'idle-detection',
-	'window-management',
-	'display-capture',
-	'captured-surface-control',
-	'local-network-access',
-]);
+const isSimulatedPermission = (name: string): boolean => {
+	switch (name.length) {
+		case 4:
+			return name === 'midi';
+		case 6:
+			return name === 'camera';
+		case 10:
+			return name === 'microphone';
+		case 11:
+			return name === 'geolocation' || name === 'local-fonts';
+		case 13:
+			return name === 'notifications';
+		case 14:
+			return name === 'clipboard-read' || name === 'idle-detection';
+		case 15:
+			return name === 'display-capture';
+		case 17:
+			return name === 'window-management';
+		case 18:
+			return name === 'persistent-storage';
+		case 20:
+			return name === 'local-network-access';
+		case 24:
+			return name === 'captured-surface-control';
+		default:
+			return false;
+	}
+};
 
 /**
  * A worker's view of its site's permissions (docs/permissions.md): the
@@ -119,7 +132,7 @@ export default class WorkerPermissionsModule extends Module<WorkerClient> {
 						const status = (await Reflect.apply(target, that, args)) as object;
 						const asked = String((args[0] as { name?: string })?.name);
 						const name = asked === 'push' ? 'notifications' : asked;
-						if (SIMULATED.has(name)) {
+						if (isSimulatedPermission(name)) {
 							await statesIn;
 							shown.set(status, siteState(name));
 							Reflect.apply(addListener, status, [
