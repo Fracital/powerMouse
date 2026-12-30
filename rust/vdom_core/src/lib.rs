@@ -684,6 +684,60 @@ mod tests {
 		assert_eq!(lz4::decompress_block(&overlap3, 10), None);
 	}
 
+	#[test]
+	fn deterministic_250_malformed_html_and_lz4_roundtrips() {
+		let mut state: u32 = 0x2468_ace1;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<div class=\"a b\" data-x='🎉'>",
+			"<script>if(a<b)</script",
+			"<svg><title><em>中文</em></title></svg>",
+			"<math><mi>x</mi><p>unclosed",
+			"<!-- dash -- > comment -->",
+			"<textarea><b>&amp;</b></TEXTAREA>",
+			"<img src=foo alt=\"unterminated",
+			"plain text 🚀 &lt;ok&gt; 漢字",
+			"</div></span>",
+		];
+		let mut out = Vec::new();
+		let mut comp = Vec::new();
+		let mut decomp = Vec::new();
+		let mut table = [0u32; lz4::HASH_SIZE];
+		let mut base = 0u32;
+		for i in 0..250 {
+			let mut doc = String::new();
+			let pieces = (next() % 5) + 2;
+			for _ in 0..pieces {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			// Tokenize full document and a UTF-8-boundary truncation.
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "short token buffer on iter {i}");
+			let target = (next() as usize) % doc.len().max(1);
+			let cut = doc
+				.char_indices()
+				.map(|(idx, _)| idx)
+				.take_while(|&idx| idx <= target)
+				.last()
+				.unwrap_or(0);
+			html::tokenize_html_into(&doc[..cut], &mut out);
+			assert!(out.len() >= 4, "short truncated buffer on iter {i}");
+
+			// Exact LZ4 roundtrip on the generated UTF-8 document.
+			lz4::compress_block_into(doc.as_bytes(), &mut comp, &mut table, &mut base);
+			assert!(
+				lz4::decompress_block_into(&comp, doc.len(), &mut decomp),
+				"lz4 decompress failed on iter {i}"
+			);
+			assert_eq!(decomp, doc.as_bytes(), "lz4 mismatch on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
