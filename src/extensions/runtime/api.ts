@@ -389,8 +389,9 @@ export interface ViewMark {
  */
 export function extensionViews(
 	ctx: Context,
-	filter: { type?: string; tabId?: number; windowId?: number } = {},
+	filter: { type?: string; tabId?: number; windowId?: number } | null = {},
 ): Window[] {
+	const opts = filter ?? {};
 	const views: Window[] = [];
 	const mv3 = Number(ctx.ext.manifest.manifest_version) >= 3;
 	const visit = (win: Window, depth: number) => {
@@ -409,15 +410,15 @@ export function extensionViews(
 			const wanted =
 				kind === 'offscreen' || (kind === 'background' && mv3)
 					? false
-					: filter.type === undefined
+					: opts.type === undefined
 						? true
-						: filter.type === type;
+						: opts.type === type;
 			if (
 				wanted &&
-				(filter.tabId === undefined || filter.tabId === mark.tabId) &&
-				(filter.windowId === undefined ||
-					filter.windowId === -2 ||
-					filter.windowId === 1 ||
+				(opts.tabId === undefined || opts.tabId === mark.tabId) &&
+				(opts.windowId === undefined ||
+					opts.windowId === -2 ||
+					opts.windowId === 1 ||
 					kind === 'background')
 			)
 				views.push(win);
@@ -1100,11 +1101,12 @@ export function windowsApi(ctx: Context) {
 		getCurrent: m((info?: { populate?: boolean }) => current(info)),
 		getLastFocused: m((info?: { populate?: boolean }) => current(info)),
 		getAll: m(async (info?: { populate?: boolean }) => [await current(info)]),
-		create: m(async (data: { url?: string | string[] } = {}) => {
-			for (const url of Array.isArray(data.url)
-				? data.url
-				: data.url
-					? [data.url]
+		create: m(async (data: { url?: string | string[] } | null = {}) => {
+			const opts = data ?? {};
+			for (const url of Array.isArray(opts.url)
+				? opts.url
+				: opts.url
+					? [opts.url]
 					: [])
 				await ctx.hub('tabs.create', { url });
 			return current({ populate: true });
@@ -1679,15 +1681,16 @@ export function contextMenusApi(ctx: Context) {
 			].map((type) => [type, type.toLowerCase()]),
 		),
 		create: (
-			properties: Record<string, unknown> = {},
+			properties: Record<string, unknown> | null = {},
 			callback?: () => void,
 		) => {
-			const id = String(properties.id ?? `menu-${next++}`);
+			const props = properties ?? {};
+			const id = String(props.id ?? `menu-${next++}`);
 			const finish = () => {
 				if (typeof callback === 'function') callback();
 			};
 			ctx
-				.hub('menus.set', id, copy({ ...properties, onclick: undefined, id }))
+				.hub('menus.set', id, copy({ ...props, onclick: undefined, id }))
 				.then(finish, finish);
 			return id;
 		},

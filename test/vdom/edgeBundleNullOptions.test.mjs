@@ -96,3 +96,32 @@ test('parseCookie accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('extensionViews accepts null filter', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-ext-api-null-opts-'));
+	const outFile = join(tempDir, 'api.mjs');
+	try {
+		await esbuild.build({
+			stdin: {
+				contents: `export { extensionViews } from ${JSON.stringify(resolve('src/extensions/runtime/api.ts'))}; export { useNatives } from ${JSON.stringify(resolve('src/extensions/runtime/natives.ts'))};`,
+				resolveDir: resolve('.'),
+				loader: 'ts',
+			},
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const win = { length: 0 };
+		win.top = win;
+		mod.useNatives({ global: win });
+		const ctx = {
+			ext: { id: 'a'.repeat(32), manifest: { manifest_version: 3 } },
+		};
+		assert.deepEqual(mod.extensionViews(ctx, null), []);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
