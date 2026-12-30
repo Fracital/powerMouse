@@ -3836,7 +3836,8 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set rows(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 2;
 		this.setAttribute('rows', String(n > 0 ? n : 2));
 	}
 
@@ -3845,7 +3846,8 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set cols(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 20;
 		this.setAttribute('cols', String(n > 0 ? n : 20));
 	}
 
@@ -4020,6 +4022,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		const len = this.value.length;
 		if (this._selectionStart > len) this._selectionStart = len;
 		if (this._selectionEnd > len) this._selectionEnd = len;
+		this._selectionDirection = 'none';
 	}
 }
 

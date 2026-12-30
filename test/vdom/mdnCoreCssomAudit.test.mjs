@@ -353,4 +353,19 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(select.item(Infinity), null);
 		assert.equal(select.item(-1), null);
 	});
+
+	test('VirtualHTMLTextAreaElement.rows/cols normalize non-finite values and _reset clears selectionDirection', () => {
+		const doc = new HtmlDocument();
+		const textarea = createHtmlElementForTag(doc, 'textarea');
+		textarea.rows = Infinity;
+		textarea.cols = NaN;
+		assert.equal(textarea.getAttribute('rows'), '2');
+		assert.equal(textarea.getAttribute('cols'), '20');
+
+		textarea.value = 'abcdef';
+		textarea.setSelectionRange(1, 4, 'backward');
+		assert.equal(textarea.selectionDirection, 'backward');
+		textarea._reset();
+		assert.equal(textarea.selectionDirection, 'none');
+	});
 });
