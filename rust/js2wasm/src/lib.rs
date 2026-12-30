@@ -1622,4 +1622,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave230_closure_class_async_typed_bigint_try_wasm() {
+		let mut state: u32 = 0x2300_0230;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w30r{i}(n, d = {a}, ...rest) {{ if (n <= 0) return d + rest.length; return w30r{i}(n - 1, d + {b}); }} w30r{i}(2);"),
+				format!("class W30B{i} {{ #x = {a}; get x() {{ return this.#x; }} }} class W30D{i} extends W30B{i} {{ static {{ void 0; }} run() {{ return super.x + {b}; }} }} new W30D{i}().run();"),
+				format!("async function w30a{i}() {{ let dv = new DataView(new ArrayBuffer(8)); dv.setUint32(0, {a}); let bi = {a}n + {b}n; return (await Promise.resolve(dv.getUint32(0))) + `${{bi}}`.length + (/m{a}/i.test('M{a}') ? 1 : 0); }} function* w30g{i}() {{ yield {a}; yield* [{b}]; }} w30a{i}();"),
+				format!("function w30t{i}(x) {{ let s = 0; try {{ if (x) throw {a}; s += {b}; }} catch (e) {{ s = e; }} finally {{ s += 1; }} return s; }} w30t{i}({i} % 2);"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w230_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
