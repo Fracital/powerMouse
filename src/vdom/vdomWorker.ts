@@ -564,6 +564,7 @@ function stripAsciiControls(raw: string): string {
 }
 
 const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
+const CSS_IMPORT_SUPPORTS_RE = /^supports\s*\(/i;
 
 function startsWithJavascriptScheme(s: string): boolean {
 	return (
@@ -4101,7 +4102,11 @@ function parseCssImportPrelude(rawPrelude: string): {
 		}
 	}
 
-	if (/^supports\s*\(/i.test(rest)) {
+	if (
+		rest.length >= 9 &&
+		(rest.charCodeAt(0) | 32) === 115 &&
+		CSS_IMPORT_SUPPORTS_RE.test(rest)
+	) {
 		const openIdx = rest.indexOf('(');
 		let depth = 0;
 		let closeIdx = -1;

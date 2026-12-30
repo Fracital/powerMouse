@@ -1523,6 +1523,9 @@ const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
 const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
 const BRIDGE_SELECTOR_FUNC_RE = /^selector\s*\(/i;
 const BRIDGE_CSS_BLOCK_CHAR_RE = /[{};]/;
+const BRIDGE_SVG_TAG_RE = /<svg\b/i;
+const BRIDGE_SVG_W_ATTR_RE = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i;
+const BRIDGE_SVG_H_ATTR_RE = /\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)/i;
 
 function isBridgeAsciiDigits(s: string): boolean {
 	const len = s.length;
@@ -10771,9 +10774,9 @@ export function installWorkerDomGlobals(
 				const text = new TextDecoder().decode(
 					bytes.subarray(0, Math.min(len, 4096)),
 				);
-				if (lowerType.includes('svg') || /<svg\b/i.test(text)) {
-					const wMatch = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i.exec(text);
-					const hMatch = /\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)/i.exec(text);
+				if (lowerType.includes('svg') || BRIDGE_SVG_TAG_RE.test(text)) {
+					const wMatch = BRIDGE_SVG_W_ATTR_RE.exec(text);
+					const hMatch = BRIDGE_SVG_H_ATTR_RE.exec(text);
 					if (wMatch && hMatch) {
 						const width = Math.max(1, Math.round(Number(wMatch[1])));
 						const height = Math.max(1, Math.round(Number(hMatch[1])));

@@ -752,6 +752,45 @@ function isAboutUrl(s: string): boolean {
 	);
 }
 
+function hasKnownNavScheme(s: string): boolean {
+	if (s.length < 5) return false;
+	const c0 = s.charCodeAt(0) | 32;
+	if (c0 === 104) return isHttpUrl(s);
+	if (c0 === 97) return isAboutUrl(s);
+	if (c0 === 100) {
+		return (
+			s.charCodeAt(4) === 58 &&
+			(s.charCodeAt(1) | 32) === 97 &&
+			(s.charCodeAt(2) | 32) === 116 &&
+			(s.charCodeAt(3) | 32) === 97
+		);
+	}
+	if (c0 === 98) {
+		return (
+			s.charCodeAt(4) === 58 &&
+			(s.charCodeAt(1) | 32) === 108 &&
+			(s.charCodeAt(2) | 32) === 111 &&
+			(s.charCodeAt(3) | 32) === 98
+		);
+	}
+	if (c0 === 106) {
+		return (
+			s.length >= 11 &&
+			s.charCodeAt(10) === 58 &&
+			(s.charCodeAt(1) | 32) === 97 &&
+			(s.charCodeAt(2) | 32) === 118 &&
+			(s.charCodeAt(3) | 32) === 97 &&
+			(s.charCodeAt(4) | 32) === 115 &&
+			(s.charCodeAt(5) | 32) === 99 &&
+			(s.charCodeAt(6) | 32) === 114 &&
+			(s.charCodeAt(7) | 32) === 105 &&
+			(s.charCodeAt(8) | 32) === 112 &&
+			(s.charCodeAt(9) | 32) === 116
+		);
+	}
+	return false;
+}
+
 function normalizeUserAgentString(ua: string): string {
 	return ua.includes('HeadlessChrome/')
 		? ua.replace(/\bHeadlessChrome\//g, 'Chrome/')
@@ -8145,7 +8184,7 @@ export class ShadowFrame {
 		let resolvedSrc = src.trim();
 		if (
 			resolvedSrc &&
-			!/^(?:about:|javascript:|data:|blob:|https?:)/i.test(resolvedSrc)
+			!hasKnownNavScheme(resolvedSrc)
 		) {
 			try {
 				resolvedSrc = new URL(resolvedSrc, this.urlValue).href;
@@ -9238,7 +9277,7 @@ export class ShadowFrame {
 		let trimmed = src.trim();
 		if (
 			trimmed &&
-			!/^(?:about:|javascript:|data:|blob:|https?:)/i.test(trimmed)
+			!hasKnownNavScheme(trimmed)
 		) {
 			try {
 				trimmed = new URL(trimmed, this.urlValue).href;
