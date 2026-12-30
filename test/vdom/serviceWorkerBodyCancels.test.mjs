@@ -12,7 +12,7 @@ test('webStore.fetch catches redirect response body cancel rejections', () => {
 	);
 	assert.ok(
 		src.includes(
-			'if (!REDIRECTS.includes(response.status) || !location) return response; await response.body?.cancel().catch(() => {}); url = new URL(location, url).href;',
+			'if (!REDIRECTS.includes(response.status) || !location) return response; await response.body?.cancel().catch(() => {}); try { url = new URL(location, url).href; } catch (error) { break; }',
 		),
 		'webStore.fetch must catch rejections when cancelling redirect response bodies',
 	);

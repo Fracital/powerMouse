@@ -10,13 +10,13 @@ test('compileModule cancels initial response body and checks res.ok on streaming
 	const src = norm(readFileSync(resolve(root, 'src/wasm/module.ts'), 'utf8'));
 	assert.ok(
 		src.includes(
-			'response.then( (r) => r.body?.cancel().catch(() => {}), () => {}, );',
+			'const res = await response; if (!res.ok) { await res.body?.cancel?.().catch(() => {}); throw new Error(`HTTP ${res.status} fetching ${href}`); }',
 		),
-		'compileModule must cancel/handle initial response promise when compileStreaming fails',
+		'compileModule must reuse initial response promise and cancel non-ok body when compileStreaming fails',
 	);
 	assert.ok(
 		src.includes(
-			'if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status} fetching ${href}`); }',
+			'const retry = await fetch(href); if (!retry.ok) { await retry.body?.cancel?.().catch(() => {}); throw new Error(`HTTP ${retry.status} fetching ${href}`); }',
 		),
 		'compileModule fallback fetch must cancel non-ok response body and throw HTTP status error',
 	);

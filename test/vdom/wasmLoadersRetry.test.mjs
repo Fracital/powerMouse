@@ -12,12 +12,14 @@ test('vdomCoreWasm cancels non-ok responses and clears wasmFetchPromise on failu
 	);
 	assert.ok(
 		src.includes(
-			'if (!resp.ok) { await resp.body?.cancel().catch(() => {}); continue; }',
+			'if (!resp.ok) { await resp.body?.cancel?.().catch(() => {}); continue; }',
 		),
 		'preloadVdomCoreWasm must cancel non-ok response bodies',
 	);
 	assert.ok(
-		src.includes('if (!ok && wasmExports === null) wasmFetchPromise = null;'),
+		src.includes(
+			'if (!ok && wasmExports === null && wasmFetchPromise === currentPromise) { wasmFetchPromise = null; }',
+		),
 		'preloadVdomCoreWasm must clear wasmFetchPromise when loading fails',
 	);
 });
