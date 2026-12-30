@@ -907,7 +907,7 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 		);
 	});
 
-	test('ReportBody, SecurityPolicyViolationEvent, and Notification handle null dicts, single reads, and non-finite ints', () => {
+	test('ReportBody, SecurityPolicyViolationEvent, and Notification handle null dicts, single reads, and non-finite ints', async () => {
 		const nullBody = new mod.VirtualReportBody(null);
 		assert.deepEqual(nullBody.toJSON(), {});
 
@@ -948,5 +948,11 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 		});
 		assert.equal(extendsReads, 1);
 		assert.equal(reg.get('my-btn'), MyButton);
+
+		const deniedWake = new mod.VirtualWakeLock({ allowed: 0 });
+		await assert.rejects(
+			() => deniedWake.request('screen'),
+			(err) => err.name === 'NotAllowedError',
+		);
 	});
 });

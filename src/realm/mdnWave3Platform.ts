@@ -3019,7 +3019,7 @@ export class VirtualWakeLock {
 	private _active = new Set<VirtualWakeLockSentinel>();
 
 	constructor(config: VirtualWakeLockConfig | null = {}) {
-		this._allowed = (config ?? {}).allowed ?? true;
+		this._allowed = Boolean((config ?? {}).allowed ?? true);
 	}
 
 	setAllowed(allowed: boolean): void {
