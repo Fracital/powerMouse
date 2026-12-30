@@ -34,12 +34,20 @@ afterEach(() => {
 describe('compileModule HTTP error and MIME fallback handling', () => {
 	test('throws immediately on HTTP 404 without double-fetching', async () => {
 		let fetchCount = 0;
+		let bodyCancelled = false;
 		globalThis.fetch = async () => {
 			fetchCount++;
-			return new Response('not found', {
-				status: 404,
-				headers: { 'content-type': 'text/plain' },
-			});
+			return new Response(
+				new ReadableStream({
+					cancel() {
+						bodyCancelled = true;
+					},
+				}),
+				{
+					status: 404,
+					headers: { 'content-type': 'text/plain' },
+				},
+			);
 		};
 
 		await assert.rejects(
@@ -47,6 +55,7 @@ describe('compileModule HTTP error and MIME fallback handling', () => {
 			/HTTP 404/,
 		);
 		assert.equal(fetchCount, 1);
+		assert.equal(bodyCancelled, true);
 	});
 
 	test('falls back to arrayBuffer compile when Content-Type is not application/wasm', async () => {

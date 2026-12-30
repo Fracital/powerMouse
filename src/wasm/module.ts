@@ -111,7 +111,7 @@ export async function compileModule(
 					// Avoid a second fetch on network failure or non-ok HTTP status.
 					const res = await response;
 					if (!res.ok) {
-						await res.body?.cancel().catch(() => {});
+						await res.body?.cancel?.().catch(() => {});
 						throw new Error(`HTTP ${res.status} fetching ${href}`);
 					}
 					// A server that does not label the file application/wasm fails
@@ -122,7 +122,7 @@ export async function compileModule(
 							if (!res.bodyUsed) return res.arrayBuffer();
 							const retry = await fetch(href);
 							if (!retry.ok) {
-								await retry.body?.cancel().catch(() => {});
+								await retry.body?.cancel?.().catch(() => {});
 								throw new Error(`HTTP ${retry.status} fetching ${href}`);
 							}
 							return retry.arrayBuffer();
@@ -134,10 +134,10 @@ export async function compileModule(
 				compile,
 				async () => {
 					const res = await response;
-					if (!res.ok)
-						throw new Error(
-							`Failed to fetch wasm module ${href}: HTTP ${res.status}`,
-						);
+					if (!res.ok) {
+						await res.body?.cancel?.().catch(() => {});
+						throw new Error(`HTTP ${res.status} fetching ${href}`);
+					}
 					return res.arrayBuffer();
 				},
 				href,
