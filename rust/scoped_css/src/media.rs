@@ -26,6 +26,40 @@ pub struct MediaEnv {
     pub any_pointer: u8,
 }
 
+fn has_top_level_keyword(input: &str, keyword: &str) -> bool {
+    let bytes = input.as_bytes();
+    let kw = keyword.as_bytes();
+    let kw_len = kw.len();
+    let len = bytes.len();
+    let mut depth: u32 = 0;
+    let mut i = 0;
+    while i < len {
+        let c = bytes[i];
+        if c == b'(' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b')' {
+            if depth > 0 {
+                depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if depth == 0
+            && i + kw_len <= len
+            && &bytes[i..i + kw_len] == kw
+            && (i == 0 || is_css_space(bytes[i - 1]) || bytes[i - 1] == b')')
+            && (i + kw_len == len || is_css_space(bytes[i + kw_len]) || bytes[i + kw_len] == b'(')
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn split_top_level_by_keyword<'a>(input: &'a str, keyword: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let bytes = input.as_bytes();
@@ -693,7 +727,7 @@ fn evaluate_media_condition_depth(expr: &str, env: &MediaEnv, depth: u32) -> Opt
         return Some(true);
     }
 
-    if trimmed.contains("or") {
+    if has_top_level_keyword(trimmed, "or") {
         let or_branches = split_top_level_by_keyword(trimmed, "or");
         if or_branches.len() > 1 {
             let mut saw_unknown = false;
@@ -708,7 +742,7 @@ fn evaluate_media_condition_depth(expr: &str, env: &MediaEnv, depth: u32) -> Opt
         }
     }
 
-    if trimmed.contains("and") {
+    if has_top_level_keyword(trimmed, "and") {
         let and_terms = split_top_level_by_keyword(trimmed, "and");
         if and_terms.len() > 1 {
             let mut saw_unknown = false;
@@ -741,8 +775,8 @@ fn evaluate_media_condition_depth(expr: &str, env: &MediaEnv, depth: u32) -> Opt
         }
         if inner.starts_with('(')
             || strip_leading_keyword(inner, "not", true).is_some()
-            || split_top_level_by_keyword(inner, "or").len() > 1
-            || split_top_level_by_keyword(inner, "and").len() > 1
+            || has_top_level_keyword(inner, "or")
+            || has_top_level_keyword(inner, "and")
         {
             return evaluate_media_condition_depth(inner, env, depth + 1);
         }

@@ -81,14 +81,16 @@ impl<'a> Reader<'a> {
     }
 
     fn read_u32(&mut self) -> Option<u32> {
-        let slice = self.data.get(self.pos..self.pos + 4)?;
-        self.pos += 4;
+        let end = self.pos.checked_add(4)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
         Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
     fn read_f64(&mut self) -> Option<f64> {
-        let slice = self.data.get(self.pos..self.pos + 8)?;
-        self.pos += 8;
+        let end = self.pos.checked_add(8)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
         Some(f64::from_le_bytes([
             slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
         ]))
@@ -96,8 +98,9 @@ impl<'a> Reader<'a> {
 
     fn read_str(&mut self) -> Option<&'a str> {
         let len = self.read_u32()? as usize;
-        let slice = self.data.get(self.pos..self.pos + len)?;
-        self.pos += len;
+        let end = self.pos.checked_add(len)?;
+        let slice = self.data.get(self.pos..end)?;
+        self.pos = end;
         std::str::from_utf8(slice).ok()
     }
 }
@@ -158,7 +161,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
     let body_class = r.read_str()?.to_string();
 
     let kf_count = r.read_u32()? as usize;
-    let mut shared_keyframes = HashMap::with_capacity(kf_count);
+    let mut shared_keyframes = HashMap::with_capacity(kf_count.min(1024));
     for _ in 0..kf_count {
         let k = r.read_str()?.to_string();
         let v = r.read_str()?.to_string();
@@ -166,7 +169,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
     }
 
     let font_count = r.read_u32()? as usize;
-    let mut shared_fonts = HashMap::with_capacity(font_count);
+    let mut shared_fonts = HashMap::with_capacity(font_count.min(1024));
     for _ in 0..font_count {
         let k = r.read_str()?.to_string();
         let v = r.read_str()?.to_string();
