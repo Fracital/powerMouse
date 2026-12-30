@@ -50,3 +50,13 @@ test('extensions/runtime/api.ts uses then(finish, finish) for menus.set', () => 
 	assert.match(body, /\.then\(finish,\s*finish\);/);
 	assert.doesNotMatch(body, /\.finally\(/);
 });
+
+test('transport/http3/Http3Transport.ts uses then(clearLate, clearLate) for late cleanup', () => {
+	const source = fs.readFileSync(
+		path.join(repoRoot, 'src/transport/http3/Http3Transport.ts'),
+		'utf8',
+	);
+	const body = sliceAfter(source, 'const clearLate = () => {', 180);
+	assert.match(body, /pending\.then\(clearLate,\s*clearLate\);/);
+	assert.doesNotMatch(body, /\.finally\(/);
+});

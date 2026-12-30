@@ -890,7 +890,10 @@ export default class Http3Transport implements ProxyTransport {
 			this.#late.add(origin);
 			const relay = this.#currentRelay();
 			if (!relay.carried) relay.missed = true;
-			void pending.finally(() => this.#late.delete(origin));
+			const clearLate = () => {
+				this.#late.delete(origin);
+			};
+			pending.then(clearLate, clearLate);
 		}
 		return conn;
 	}
