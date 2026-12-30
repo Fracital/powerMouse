@@ -725,6 +725,33 @@ function injectAdblockScript(html: string, script: string): string {
 	return `${tag}${html}`;
 }
 
+function isHttpUrl(s: string): boolean {
+	if (s.length < 5) return false;
+	if (
+		(s.charCodeAt(0) | 32) !== 104 ||
+		(s.charCodeAt(1) | 32) !== 116 ||
+		(s.charCodeAt(2) | 32) !== 116 ||
+		(s.charCodeAt(3) | 32) !== 112
+	) {
+		return false;
+	}
+	const c4 = s.charCodeAt(4);
+	if (c4 === 58) return true;
+	return s.length >= 6 && (c4 | 32) === 115 && s.charCodeAt(5) === 58;
+}
+
+function isAboutUrl(s: string): boolean {
+	return (
+		s.length >= 6 &&
+		s.charCodeAt(5) === 58 &&
+		(s.charCodeAt(0) | 32) === 97 &&
+		(s.charCodeAt(1) | 32) === 98 &&
+		(s.charCodeAt(2) | 32) === 111 &&
+		(s.charCodeAt(3) | 32) === 117 &&
+		(s.charCodeAt(4) | 32) === 116
+	);
+}
+
 function normalizeUserAgentString(ua: string): string {
 	return ua.includes('HeadlessChrome/')
 		? ua.replace(/\bHeadlessChrome\//g, 'Chrome/')
@@ -2402,8 +2429,8 @@ export class ShadowFrame {
 					: this.urlValue;
 		const nextOrigin = originOf(nextUrl);
 		if (
-			/^https?:/i.test(this.urlValue) &&
-			/^https?:/i.test(nextUrl) &&
+			isHttpUrl(this.urlValue) &&
+			isHttpUrl(nextUrl) &&
 			nextOrigin !== this.originValue
 		) {
 			return;
@@ -2608,8 +2635,8 @@ export class ShadowFrame {
 					: this.urlValue;
 		const nextOrigin = originOf(nextUrl);
 		if (
-			/^https?:/i.test(this.urlValue) &&
-			/^https?:/i.test(nextUrl) &&
+			isHttpUrl(this.urlValue) &&
+			isHttpUrl(nextUrl) &&
 			nextOrigin !== this.originValue
 		) {
 			return;
@@ -2871,7 +2898,7 @@ export class ShadowFrame {
 		if (
 			!this.disposed &&
 			this.crashRecoveryCount < 3 &&
-			/^https?:/i.test(this.urlValue) &&
+			isHttpUrl(this.urlValue) &&
 			(this.fetchHtml || this.edgeBundleClient || this.remoteWorkerUrl)
 		) {
 			this.crashRecoveryCount += 1;
@@ -3293,7 +3320,7 @@ export class ShadowFrame {
 		navGen: number,
 		navSignal: AbortSignal,
 	): Promise<string> {
-		if (!this.getAdblockPage || !/^https?:/i.test(finalUrl)) return html;
+		if (!this.getAdblockPage || !isHttpUrl(finalUrl)) return html;
 		let page: {
 			hide?: string[];
 			procedural?: string[];
@@ -3463,7 +3490,7 @@ export class ShadowFrame {
 			!trimmed ||
 			trimmed === 'about:blank' ||
 			trimmed === 'about:srcdoc' ||
-			/^about:/i.test(trimmed)
+			isAboutUrl(trimmed)
 		) {
 			if (this.migratedToBrowser) {
 				this.resetMigrationToRemote();
@@ -3519,7 +3546,7 @@ export class ShadowFrame {
 			this.ensureRemoteWorker();
 			let adblockEnabled = false;
 			let adblockScript: string | undefined;
-			if (this.getAdblockPage && /^https?:/i.test(trimmed)) {
+			if (this.getAdblockPage && isHttpUrl(trimmed)) {
 				let page: {
 					hide?: string[];
 					procedural?: string[];
@@ -6436,7 +6463,7 @@ export class ShadowFrame {
 					const willReload =
 						Boolean(srcdoc) ||
 						!src.trim() ||
-						/^about:/i.test(src.trim()) ||
+						isAboutUrl(src.trim()) ||
 						Boolean(this.fetchHtml) ||
 						Boolean(this.remoteWorkerUrl);
 					if (willReload) {
@@ -9223,7 +9250,7 @@ export class ShadowFrame {
 			!trimmed ||
 			trimmed === 'about:blank' ||
 			trimmed === 'about:srcdoc' ||
-			/^about:/i.test(trimmed)
+			isAboutUrl(trimmed)
 		) {
 			sendLoad(
 				'<!doctype html><html><head></head><body></body></html>',
@@ -9231,7 +9258,7 @@ export class ShadowFrame {
 			);
 			return;
 		}
-		if (/^https?:/i.test(trimmed) && sendRemoteNavigate) {
+		if (isHttpUrl(trimmed) && sendRemoteNavigate) {
 			const rec = this.children.get(nodeId);
 			if (rec) {
 				rec.src = trimmed;
@@ -9241,7 +9268,7 @@ export class ShadowFrame {
 			sendRemoteNavigate(trimmed);
 			return;
 		}
-		if (/^https?:/i.test(trimmed) && this.fetchHtml) {
+		if (isHttpUrl(trimmed) && this.fetchHtml) {
 			void this.fetchHtml(trimmed, { childFrame: true })
 				.then((raw) => {
 					if (this.disposed || !this.children.has(nodeId)) return;
