@@ -720,15 +720,17 @@ export class VirtualAudioBuffer {
 	}
 
 	getChannelData(channel: number): Float32Array {
-		const raw = Number(channel);
-		const ch = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-		if (ch < 0 || ch >= this.numberOfChannels) {
+		if (
+			!Number.isInteger(channel) ||
+			channel < 0 ||
+			channel >= this.numberOfChannels
+		) {
 			throw new VirtualAudioRtcDOMException(
-				`Channel index ${ch} out of bounds`,
+				`Channel index ${channel} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		return this.#channels[ch];
+		return this.#channels[channel];
 	}
 
 	copyFromChannel(
