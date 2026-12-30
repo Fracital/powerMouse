@@ -1539,11 +1539,16 @@ export class VirtualHeaders {
 
 	constructor(init?: VirtualHeadersInit) {
 		if (init === undefined) return;
+		if (init === null || typeof init !== 'object') {
+			throw new TypeError(
+				'Failed to construct Headers: The provided value is not a valid sequence or record.',
+			);
+		}
 		if (init instanceof VirtualHeaders) {
 			for (const [k, v] of init.entries()) {
 				this.append(k, v);
 			}
-		} else if (Symbol.iterator in Object(init)) {
+		} else if (Symbol.iterator in init) {
 			for (const pair of init as Iterable<string[]>) {
 				const arr = Array.from(pair);
 				if (arr.length !== 2) {
@@ -1553,7 +1558,7 @@ export class VirtualHeaders {
 				}
 				this.append(arr[0], arr[1]);
 			}
-		} else if (typeof init === 'object' && init !== null) {
+		} else {
 			for (const key of Object.keys(init)) {
 				this.append(key, (init as Record<string, string>)[key]);
 			}
