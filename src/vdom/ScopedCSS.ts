@@ -6219,13 +6219,44 @@ export class ScopedStyleEngine {
 				}
 				const rawVal = css.slice(valStart, valEnd).trim();
 				if (!rawVal) continue;
-				const importantMatch = rawVal.includes('!')
-					? IMPORTANT_TAIL_RE.exec(rawVal)
-					: null;
-				const isImportant = importantMatch !== null;
-				const value = importantMatch
-					? rawVal.slice(0, importantMatch.index).trim()
-					: rawVal;
+				let isImportant = false;
+				let value = rawVal;
+				const rvLen = rawVal.length;
+				if (rvLen >= 10) {
+					const impAt = rvLen - 9;
+					if (
+						(rawVal.charCodeAt(impAt) | 32) === 105 &&
+						(rawVal.charCodeAt(impAt + 1) | 32) === 109 &&
+						(rawVal.charCodeAt(impAt + 2) | 32) === 112 &&
+						(rawVal.charCodeAt(impAt + 3) | 32) === 111 &&
+						(rawVal.charCodeAt(impAt + 4) | 32) === 114 &&
+						(rawVal.charCodeAt(impAt + 5) | 32) === 116 &&
+						(rawVal.charCodeAt(impAt + 6) | 32) === 97 &&
+						(rawVal.charCodeAt(impAt + 7) | 32) === 110 &&
+						(rawVal.charCodeAt(impAt + 8) | 32) === 116
+					) {
+						let bang = impAt - 1;
+						let nonAsciiWs = false;
+						while (bang >= 0) {
+							const c = rawVal.charCodeAt(bang);
+							if (c > 127) {
+								nonAsciiWs = true;
+								break;
+							}
+							if (c !== 32 && (c < 9 || c > 13)) break;
+							bang--;
+						}
+						if (nonAsciiWs) {
+							const importantMatch = IMPORTANT_TAIL_RE.exec(rawVal);
+							isImportant = importantMatch !== null;
+							if (importantMatch)
+								value = rawVal.slice(0, importantMatch.index).trim();
+						} else if (bang >= 0 && rawVal.charCodeAt(bang) === 33) {
+							isImportant = true;
+							value = rawVal.slice(0, bang).trim();
+						}
+					}
+				}
 				if (!value) continue;
 				// Walk backwards to the enclosing '{' and its selector preamble.
 				let openBrace = -1;
