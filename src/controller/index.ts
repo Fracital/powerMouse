@@ -4099,7 +4099,11 @@ export class StompController extends EventTarget {
 			// in flight on it is answered. Calls of ours on it are made again
 			// on the next channel (#call)
 			this.#rpc?.call('retire', undefined).catch(() => {});
-			this.#rpc?.abort('Service worker replaced');
+			try {
+				this.#rpc?.abort('Service worker replaced');
+			} catch {
+				// Ignore rpc abort errors during retire.
+			}
 			this.#linger(this.#port, this.#stopServing);
 		}
 
@@ -4254,7 +4258,11 @@ export class StompController extends EventTarget {
 			// the worker knows this controller and declined the offer
 			if (this.#standby?.port === port) this.#dropStandby();
 			if (this.#port !== port) return;
-			rpc.abort('Service worker port closed');
+			try {
+				rpc.abort('Service worker port closed');
+			} catch {
+				// Ignore rpc abort errors on port close.
+			}
 			this.#settleTaken();
 			if (!superseded) this.#expectHandshake();
 		});
@@ -4442,12 +4450,20 @@ export class StompController extends EventTarget {
 					);
 					const channel = new MessageChannel();
 					worker.postMessage({ [SW_PORT]: true }, [channel.port2]);
-					this.#serviceWorkers.get(id)?.terminate();
+					try {
+						this.#serviceWorkers.get(id)?.terminate();
+					} catch {
+						// previous worker already terminated
+					}
 					this.#serviceWorkers.set(id, worker);
 					return [channel.port1, [channel.port1]];
 				},
 				stopServiceWorker: async ({ id }) => {
-					this.#serviceWorkers.get(id)?.terminate();
+					try {
+						this.#serviceWorkers.get(id)?.terminate();
+					} catch {
+						// worker already terminated
+					}
 					this.#serviceWorkers.delete(id);
 				},
 				pageModules: async (port) => {
