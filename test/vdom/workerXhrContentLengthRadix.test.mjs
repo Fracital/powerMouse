@@ -15,6 +15,9 @@ describe('worker XMLHttpRequest content-length parsing', () => {
 		const src = read('src/inject/worker/modules/XMLHttpRequest.ts');
 		const body = sliceAfter(src, 'const parsedLen = parseInt(', 200);
 		assert.match(body, /,\s*10,\s*\);/);
-		assert.match(body, /isNaN\(parsedLen\)\s*\|\|\s*parsedLen < 0/);
+		assert.match(
+			body,
+			/Number\.isFinite\(parsedLen\)\s*&&\s*parsedLen >= 0 \? parsedLen : 1000/,
+		);
 	});
 });
