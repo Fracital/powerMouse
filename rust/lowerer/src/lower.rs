@@ -2515,4 +2515,27 @@ mod tests {
 			let _ = lower_compartment_script(&src, allow_sloppy);
 		}
 	}
+
+	#[test]
+	fn lowers_minified_webpack_regex_asi_logical_assign_and_static_block() {
+		let cases = [
+			"function f() { return /a\\/b/gi.test(\"a/b\"); }",
+			"var t = typeof /x/;",
+			"var b = \"a\" in /z/;",
+			"var r = 0; var a = 1, b = 2;\na\n++b;\nr = a + b;",
+			"function g() { return\n/abc/g.test(\"abc\"); }",
+			"!function(e){var t={};function n(r){if(t[r])return t[r].exports;var o=t[r]={i:r,l:!1,exports:{}};return e[r].call(o.exports,o,o.exports,n),o.l=!0,o.exports}n.m=e,n.c=t}([function(e,t){e.exports=1}]);",
+			"var r = null; let x = null; x ??= 1; x ||= 2; x &&= 3; r = x;",
+			"class C { static x = 1; static { this.x += 2; } }",
+			"const n = 1_000_000; const h = 0xff_00;",
+		];
+		for src in cases {
+			match lower_compartment_script(src, false) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output for {src}");
+				}
+				other => panic!("expected Lowered for {src}, got {other:?}"),
+			}
+		}
+	}
 }
