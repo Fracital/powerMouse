@@ -340,7 +340,11 @@ export async function peekBody(
 		async pull(controller) {
 			const current = activeReader;
 			if (!current) {
-				controller.close();
+				try {
+					controller.close();
+				} catch {
+					// stream controller already closed or cancelled
+				}
 				return;
 			}
 			try {

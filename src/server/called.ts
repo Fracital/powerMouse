@@ -293,10 +293,22 @@ const callPageHTML = (
 		};
 		const close = () => {
 			release();
-			abort.abort();
+			try {
+				abort.abort();
+			} catch {
+				// ignore abort error
+			}
 			// (the host hears no port close: it is told)
-			port.postMessage({ gone: true });
-			port.close();
+			try {
+				port.postMessage({ gone: true });
+			} catch {
+				// host port already closed
+			}
+			try {
+				port.close();
+			} catch {
+				// port already closed
+			}
 		};
 		const fail = () => {
 			port.postMessage({ failed: 'The call was refused or did not load' });
