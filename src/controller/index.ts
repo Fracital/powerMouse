@@ -6041,7 +6041,9 @@ export class StompController extends EventTarget {
 					domain,
 					path: rec.path,
 					expires:
-						typeof rec.expires === 'number'
+						typeof rec.expires === 'number' &&
+						Number.isFinite(rec.expires) &&
+						Math.abs(rec.expires) <= 8.64e15
 							? new Date(rec.expires).toISOString()
 							: null,
 					secure: Boolean(rec.secure),
@@ -6158,7 +6160,10 @@ export class StompController extends EventTarget {
 						if (Number.isFinite(secs)) {
 							if (secs <= 0) expired = true;
 							else {
-								expiresMs = now + secs * 1000;
+								const rawExpires = now + secs * 1000;
+								expiresMs = Number.isFinite(rawExpires)
+									? Math.min(rawExpires, 8.64e15)
+									: 8.64e15;
 								expires = new Date(expiresMs).toISOString();
 							}
 						}
