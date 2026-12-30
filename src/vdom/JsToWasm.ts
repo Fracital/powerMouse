@@ -288,7 +288,9 @@ function unboxWasmValToJs(
 			return payload !== 0;
 		case TAG_HI_STR: {
 			const dv = getMemoryDataView(memory);
+			if (payload === 0 || payload + 8 > dv.byteLength) return '';
 			const len = dv.getUint32(payload + 4, true);
+			if (payload + 8 + len > dv.byteLength) return '';
 			return textDecoder.decode(
 				new Uint8Array(memory.buffer, payload + 8, len),
 			);
@@ -341,9 +343,12 @@ function unboxWasmValToJs(
 			if (memo.has(payload)) return memo.get(payload);
 			const len = dv.getUint32(payload + 4, true);
 			const itemsPtr = dv.getUint32(payload + 12, true);
-			const arr: unknown[] = new Array(len);
+			if (itemsPtr >= dv.byteLength) return [];
+			const maxItems = Math.floor((dv.byteLength - itemsPtr) / 8);
+			const safeLen = Math.min(len, maxItems);
+			const arr: unknown[] = new Array(safeLen);
 			memo.set(payload, arr);
-			for (let i = 0; i < len; i++) {
+			for (let i = 0; i < safeLen; i++) {
 				const itemPtr = itemsPtr + i * 8;
 				if (itemPtr + 8 > dv.byteLength) break;
 				arr[i] = unboxWasmValToJs(
