@@ -175,7 +175,11 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			if (mirror && getItem) {
 				const raw = Reflect.apply(getItem, mirror, [mirrorKey]) as
 					string | null;
-				if (raw) known = JSON.parse(raw);
+				if (raw) {
+					const parsed = JSON.parse(raw);
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+						known = parsed;
+				}
 			}
 		} catch (error) {
 			known = {};
