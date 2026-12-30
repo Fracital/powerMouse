@@ -409,15 +409,27 @@ export async function peekBody(
 				if (done) {
 					activeReader = null;
 					current.releaseLock();
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// stream controller already closed or cancelled
+					}
 				} else {
-					controller.enqueue(value);
+					try {
+						controller.enqueue(value);
+					} catch {
+						// stream controller already closed or cancelled
+					}
 				}
 			} catch (error) {
 				if (activeReader === current) {
 					activeReader = null;
 					current.releaseLock();
-					controller.error(error);
+					try {
+						controller.error(error);
+					} catch {
+						// stream controller already closed or cancelled
+					}
 				}
 			}
 		},

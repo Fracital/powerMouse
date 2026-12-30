@@ -213,12 +213,12 @@ export function textDocumentBody(
 						reader = null;
 					}
 					const rest = decoder.decode();
-					controller.enqueue(
-						rest
-							? encoder.encode(escapeText(rest) + TAILS[kind])
-							: TAIL_BYTES[kind].slice(),
-					);
 					try {
+						controller.enqueue(
+							rest
+								? encoder.encode(escapeText(rest) + TAILS[kind])
+								: TAIL_BYTES[kind].slice(),
+						);
 						controller.close();
 					} catch {
 						// stream controller already closed or cancelled
@@ -227,7 +227,11 @@ export function textDocumentBody(
 				}
 				const text = decoder.decode(read.value, STREAM_OPT);
 				if (text) {
-					controller.enqueue(encoder.encode(escapeText(text)));
+					try {
+						controller.enqueue(encoder.encode(escapeText(text)));
+					} catch {
+						// stream controller already closed or cancelled
+					}
 					return;
 				}
 			}

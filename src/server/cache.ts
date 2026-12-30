@@ -493,7 +493,11 @@ export function splitForStores(
 						/* released */
 					}
 				}
-				controller.error(error);
+				try {
+					controller.error(error);
+				} catch {
+					/* stream controller already closed or cancelled */
+				}
 				return;
 			}
 			if (chunk.done) {
@@ -519,8 +523,20 @@ export function splitForStores(
 				}
 				return;
 			}
-			for (let i = 0; i < stores.length; i++) stores[i]?.enqueue(chunk.value);
-			controller.enqueue(chunk.value);
+			for (let i = 0; i < stores.length; i++) {
+				const branch = stores[i];
+				if (!branch) continue;
+				try {
+					branch.enqueue(chunk.value);
+				} catch {
+					stores[i] = null;
+				}
+			}
+			try {
+				controller.enqueue(chunk.value);
+			} catch {
+				/* stream controller already closed or cancelled */
+			}
 		},
 		async cancel(reason) {
 			cancelled = true;
