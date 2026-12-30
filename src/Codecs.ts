@@ -51,22 +51,25 @@ export function encodeCodecURI(input: string) {
 }
 
 export function decodeCodecURI(uri: string) {
+	let at = uri.indexOf(encodeChar);
+	if (at === -1) return uri;
 	let result = '';
-	for (let i = 0; i < uri.length; i++) {
-		const char = uri[i];
-		if (char === encodeChar) {
-			const hex = uri.slice(i + 1, i + 3);
-			const code = hex.length === 2 ? parseInt(hex, 16) : Number.NaN;
-			if (Number.isFinite(code) && /^[0-9a-fA-F]{2}$/.test(hex)) {
-				result += String.fromCharCode(code);
-				i += 2;
-			} else {
-				result += char;
-			}
+	let runStart = 0;
+	const len = uri.length;
+	while (at !== -1) {
+		if (at > runStart) result += uri.slice(runStart, at);
+		const hex = uri.slice(at + 1, at + 3);
+		const code = hex.length === 2 ? parseInt(hex, 16) : Number.NaN;
+		if (Number.isFinite(code) && /^[0-9a-fA-F]{2}$/.test(hex)) {
+			result += String.fromCharCode(code);
+			runStart = at + 3;
 		} else {
-			result += char;
+			result += encodeChar;
+			runStart = at + 1;
 		}
+		at = uri.indexOf(encodeChar, runStart);
 	}
+	if (runStart < len) result += uri.slice(runStart);
 	return result;
 }
 
