@@ -160,11 +160,19 @@ const hex = (bytes: Uint8Array) => {
 	return text;
 };
 
-const QUOTE_RE = /["\\]/g;
-const quote = (text: string) =>
-	text.includes('"') || text.includes('\\')
-		? `"${text.replace(QUOTE_RE, '\\$&')}"`
-		: `"${text}"`;
+function quote(text: string): string {
+	let last = 0;
+	let out = '"';
+	const len = text.length;
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 34 || c === 92) {
+			out += `${text.slice(last, i)}\\${c === 34 ? '"' : '\\'}`;
+			last = i + 1;
+		}
+	}
+	return last === 0 ? `"${text}"` : `${out}${text.slice(last)}"`;
+}
 const HEX_CHARS = '0123456789abcdef';
 const CNONCE_BYTES = new Uint8Array(8);
 
