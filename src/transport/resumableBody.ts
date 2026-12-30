@@ -41,6 +41,21 @@ export const RESUME_AT = 4 * MiB;
 export const RESUME_MIN = 8 * MiB;
 
 const WEAK_ETAG_RE = /^\s*W\//;
+function isWeakEtag(etag: string): boolean {
+	let i = 0;
+	const len = etag.length;
+	while (i < len) {
+		const c = etag.charCodeAt(i);
+		if (c === 87) return i + 1 < len && etag.charCodeAt(i + 1) === 47;
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) {
+			i++;
+			continue;
+		}
+		if (c > 127) return WEAK_ETAG_RE.test(etag);
+		return false;
+	}
+	return false;
+}
 const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
 const BYTES_WORD_RE = /\bbytes\b/i;
 const DIGITS_RE = /^\s*\d+\s*$/;
@@ -164,8 +179,7 @@ function resumable(
 			}
 		}
 	}
-	const validator =
-		etag !== null && !WEAK_ETAG_RE.test(etag) ? etag : lastModified;
+	const validator = etag !== null && !isWeakEtag(etag) ? etag : lastModified;
 	if (validator === null) return null;
 	if (is206) {
 		if (contentRange === null) return null;
