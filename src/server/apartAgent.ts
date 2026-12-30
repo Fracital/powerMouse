@@ -27,18 +27,22 @@ const isApartToken = (token: string): boolean => {
 	}
 	return true;
 };
-const ATTR_ESCAPE_RE = /[&"<>]/g;
-const ATTR_ESCAPES: Record<string, string> = Object.assign(
-	Object.create(null),
-	{
-		'&': '&#38;',
-		'"': '&#34;',
-		'<': '&#60;',
-		'>': '&#62;',
-	},
-);
-function escapeAttr(c: string): string {
-	return ATTR_ESCAPES[c];
+function escapeAttr(script: string): string {
+	let last = 0;
+	let out = '';
+	const len = script.length;
+	for (let i = 0; i < len; i++) {
+		const c = script.charCodeAt(i);
+		let ent: string;
+		if (c === 38) ent = '&#38;';
+		else if (c === 34) ent = '&#34;';
+		else if (c === 60) ent = '&#60;';
+		else if (c === 62) ent = '&#62;';
+		else continue;
+		out += script.slice(last, i) + ent;
+		last = i + 1;
+	}
+	return last === 0 ? script : out + script.slice(last);
 }
 const AGENT_RESPONSE_INIT: ResponseInit = {
 	headers: {
@@ -74,13 +78,7 @@ export function apartAgentResponse(token: string): Response | null {
 	const script = tokens.get(token);
 	if (script === undefined) return null;
 	tokens.delete(token);
-	const safeScript =
-		script.includes('&') ||
-		script.includes('"') ||
-		script.includes('<') ||
-		script.includes('>')
-			? script.replace(ATTR_ESCAPE_RE, escapeAttr)
-			: script;
+	const safeScript = escapeAttr(script);
 	return new Response(
 		`<!doctype html><meta charset="utf-8"><title>STomp</title><script src="${safeScript}"></script>`,
 		AGENT_RESPONSE_INIT,
