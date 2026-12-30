@@ -862,10 +862,23 @@ export function createAdReplace(
 			Reflect.apply(natives.clearTimeout, global, [scanTimer]);
 			scanTimer = null;
 		}
-		lazyObserver?.disconnect();
-		lazyObserver = null;
+		if (lazyObserver) {
+			try {
+				lazyObserver.disconnect();
+			} catch {
+				// Ignore observer disconnect errors so slot cleanup still runs.
+			} finally {
+				lazyObserver = null;
+			}
+		}
 		pendingLazy.clear();
-		for (const record of slots.values()) collapseSlot(record);
+		for (const record of slots.values()) {
+			try {
+				collapseSlot(record);
+			} catch {
+				// Ignore per-slot collapse errors so remaining slots still clean up.
+			}
+		}
 		slots.clear();
 	};
 	Reflect.apply(natives.addEventListener, global, [
