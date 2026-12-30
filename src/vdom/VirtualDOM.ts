@@ -648,10 +648,10 @@ export class VirtualToggleEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualToggleEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.oldState =
-			opts.oldState !== undefined ? String(opts.oldState) : 'closed';
-		this.newState =
-			opts.newState !== undefined ? String(opts.newState) : 'closed';
+		const rawOldState = opts.oldState;
+		const rawNewState = opts.newState;
+		this.oldState = rawOldState !== undefined ? String(rawOldState) : 'closed';
+		this.newState = rawNewState !== undefined ? String(rawNewState) : 'closed';
 	}
 }
 
