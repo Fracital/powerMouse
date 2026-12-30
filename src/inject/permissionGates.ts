@@ -241,14 +241,20 @@ export function speechStart(
 	pending.add(that);
 	const dispatch = global.EventTarget.prototype.dispatchEvent;
 	void (async () => {
-		const answer = ctx.allowed(name)
-			? await ctx.request([name])
-			: ({
-					call: false,
-					dismissed: false,
-					blocked: ctx.browserRefuses(name),
-				} as const);
-		pending.delete(that);
+		let answer: Decision;
+		try {
+			answer = ctx.allowed(name)
+				? await ctx.request([name])
+				: ({
+						call: false,
+						dismissed: false,
+						blocked: ctx.browserRefuses(name),
+					} as const);
+		} catch {
+			answer = { call: false, dismissed: false, blocked: false };
+		} finally {
+			pending.delete(that);
+		}
 		if (answer.call || answer.blocked) {
 			Reflect.apply(target, that, args);
 			if (answer.call)
@@ -665,18 +671,26 @@ export function permissionElements(
 					if (trusted && !Reflect.apply(trusted, event, EMPTY)) return;
 					const entry: { answer?: Decision } = {};
 					asked.set(element, entry);
-					void ctx.request(kind[1]).then((answer) => {
-						entry.answer = answer;
-						if (!held.has(element)) return;
-						held.delete(element);
-						if (answer.call && mayUse(kind[1]))
-							Reflect.apply(
-								global.EventTarget.prototype.dispatchEvent,
-								element,
-								[new global.Event(kind[3])],
-							);
-						else stopAll(kind, element);
-					});
+					void ctx.request(kind[1]).then(
+						(answer) => {
+							entry.answer = answer;
+							if (!held.has(element)) return;
+							held.delete(element);
+							if (answer.call && mayUse(kind[1]))
+								Reflect.apply(
+									global.EventTarget.prototype.dispatchEvent,
+									element,
+									[new global.Event(kind[3])],
+								);
+							else stopAll(kind, element);
+						},
+						() => {
+							entry.answer = { call: false, dismissed: false };
+							if (!held.has(element)) return;
+							held.delete(element);
+							stopAll(kind, element);
+						},
+					);
 					return;
 				}
 				if (type !== kind[3]) return;
