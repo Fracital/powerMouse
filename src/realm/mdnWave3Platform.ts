@@ -2260,18 +2260,23 @@ export class VirtualSelection {
 		if (granularity === 'character') {
 			nextOffset = Math.max(0, Math.min(len, nextOffset + step));
 		} else if (granularity === 'word') {
+			const isWsAt = (s: string, i: number): boolean => {
+				const c = s.charCodeAt(i);
+				if (c > 127) return /\s/.test(s[i]);
+				return c === 32 || (c >= 9 && c <= 13);
+			};
 			if (step > 0) {
-				while (nextOffset < len && /\s/.test(fNode.data[nextOffset])) {
+				while (nextOffset < len && isWsAt(fNode.data, nextOffset)) {
 					nextOffset++;
 				}
-				while (nextOffset < len && !/\s/.test(fNode.data[nextOffset])) {
+				while (nextOffset < len && !isWsAt(fNode.data, nextOffset)) {
 					nextOffset++;
 				}
 			} else {
-				while (nextOffset > 0 && /\s/.test(fNode.data[nextOffset - 1])) {
+				while (nextOffset > 0 && isWsAt(fNode.data, nextOffset - 1)) {
 					nextOffset--;
 				}
-				while (nextOffset > 0 && !/\s/.test(fNode.data[nextOffset - 1])) {
+				while (nextOffset > 0 && !isWsAt(fNode.data, nextOffset - 1)) {
 					nextOffset--;
 				}
 			}

@@ -4437,9 +4437,34 @@ function isWorkerMethodDefinitionParen(
 	return afterClose < code.length && code.charCodeAt(afterClose) === 123;
 }
 
+function isWorkerJsIdent(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (!(
+		(c0 >= 97 && c0 <= 122) ||
+		(c0 >= 65 && c0 <= 90) ||
+		c0 === 95 ||
+		c0 === 36
+	))
+		return false;
+	for (let i = 1; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 36
+		))
+			return false;
+	}
+	return true;
+}
+
 function formatWorkerPropAccess(obj: string, prop: string): string {
 	const trimmed = prop.trim();
-	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+	if (isWorkerJsIdent(trimmed)) {
 		return `${obj}.${trimmed}`;
 	}
 	return `${obj}[${trimmed}]`;
@@ -4556,7 +4581,7 @@ function rewriteWorkerImportClause(
 	if (starOnly) {
 		return `const ${starOnly[1]} = await __import(${specLiteral});`;
 	}
-	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+	if (isWorkerJsIdent(trimmed)) {
 		return `const ${trimmed} = (await __import(${specLiteral})).default;`;
 	}
 	let rest = trimmed;
@@ -4717,7 +4742,7 @@ function findWorkerVarDeclEnd(code: string, start: number): number {
 function extractWorkerPatternNames(pattern: string, out: string[]): void {
 	const trimmed = pattern.trim();
 	if (!trimmed) return;
-	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+	if (isWorkerJsIdent(trimmed)) {
 		out.push(trimmed);
 		return;
 	}
