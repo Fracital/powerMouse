@@ -129,6 +129,9 @@ export function createStompCDPBridge(
 	options: CDPBridgeOptions & { targetId?: string; sessionId?: string } = {},
 ): StompCDPBundle {
 	const bridge = new CDPBridge(options);
+	if (options.targetId) {
+		bridge.registerTarget({ targetId: options.targetId, type: 'page' });
+	}
 	const domainOpts = {
 		targetId: options.targetId,
 		sessionId: options.sessionId,
