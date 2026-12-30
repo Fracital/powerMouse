@@ -1492,15 +1492,24 @@ function fallbackBtoa(input: string): string {
 	return out;
 }
 
+const ATOB_WS_RE = /[\t\n\f\r ]+/g;
+const ATOB_PAD_RE = /=+$/;
+
 function fallbackAtob(input: string): string {
-	const cleaned = String(input).replace(/[\t\n\f\r ]+/g, '');
+	const s = String(input);
+	const cleaned =
+		s.includes(' ') || s.includes('\n') || s.includes('\t') || s.includes('\r') || s.includes('\f')
+			? s.replace(ATOB_WS_RE, '')
+			: s;
 	if (cleaned.length % 4 === 1) {
 		throw createBridgeDOMException(
 			'The string to be decoded is not correctly encoded.',
 			'InvalidCharacterError',
 		);
 	}
-	const padded = cleaned.replace(/=+$/, '');
+	const padded = cleaned.endsWith('=')
+		? cleaned.replace(ATOB_PAD_RE, '')
+		: cleaned;
 	let out = '';
 	let buffer = 0;
 	let bits = 0;
