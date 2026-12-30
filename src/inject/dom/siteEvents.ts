@@ -158,8 +158,10 @@ export function onOwnSlot(
  * of its parent's origin. (The DOMAttributes module, for a frame that has
  * an allow attribute.)
  */
-export function slotContainerPolicy(allow: string): string {
-	if (!allow) return '';
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
+function slotContainerPolicySlow(allow: string): string {
 	const entries: string[] = [];
 	for (const entry of allow.split(';')) {
 		const parts = entry.trim().split(WS_RE);
@@ -175,4 +177,49 @@ export function slotContainerPolicy(allow: string): string {
 		entries.push(`${feature} ${none ? "'none'" : '*'}`);
 	}
 	return entries.join('; ');
+}
+
+export function slotContainerPolicy(allow: string): string {
+	if (!allow) return '';
+	const len = allow.length;
+	for (let k = 0; k < len; k++) {
+		if (allow.charCodeAt(k) > 127) return slotContainerPolicySlow(allow);
+	}
+	let out = '';
+	let start = 0;
+	for (;;) {
+		let end = allow.indexOf(';', start);
+		if (end === -1) end = len;
+		let i = start;
+		while (i < end && isAsciiWs(allow.charCodeAt(i))) i++;
+		let trimEnd = end;
+		while (trimEnd > i && isAsciiWs(allow.charCodeAt(trimEnd - 1))) trimEnd--;
+		if (i < trimEnd) {
+			let fEnd = i;
+			while (fEnd < trimEnd && !isAsciiWs(allow.charCodeAt(fEnd))) fEnd++;
+			const feature = allow.slice(i, fEnd);
+			let j = fEnd;
+			let hasToken = false;
+			let none = true;
+			while (j < trimEnd) {
+				while (j < trimEnd && isAsciiWs(allow.charCodeAt(j))) j++;
+				if (j >= trimEnd) break;
+				hasToken = true;
+				const tStart = j;
+				while (j < trimEnd && !isAsciiWs(allow.charCodeAt(j))) j++;
+				if (
+					j - tStart !== 6 ||
+					allow.slice(tStart, j).toLowerCase() !== "'none'"
+				) {
+					none = false;
+					break;
+				}
+			}
+			if (out) out += '; ';
+			out += feature + (hasToken && none ? " 'none'" : ' *');
+		}
+		if (end === len) break;
+		start = end + 1;
+	}
+	return out;
 }
