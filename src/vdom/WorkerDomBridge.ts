@@ -378,6 +378,44 @@ const YOUTUBE_AD_SLOT_TAGS = new Set([
 	'ytm-promoted-sparkles-web-renderer',
 ]);
 
+function isAdContainerId(id: string): boolean {
+	const len = id.length;
+	if (len < 7) return false;
+	const c0 = id.charCodeAt(0) | 32;
+	if (c0 === 97) {
+		if ((id.charCodeAt(1) | 32) !== 100) return false;
+		const sep = id.charCodeAt(2);
+		if (sep !== 45 && sep !== 95) return false;
+		return (
+			(id.charCodeAt(3) | 32) === 115 &&
+			(id.charCodeAt(4) | 32) === 108 &&
+			(id.charCodeAt(5) | 32) === 111 &&
+			(id.charCodeAt(6) | 32) === 116
+		);
+	}
+	if (c0 === 100) {
+		return len >= 10 && id.slice(0, 10).toLowerCase() === 'div-gpt-ad';
+	}
+	if (c0 === 103) {
+		return len >= 17 && id.slice(0, 17).toLowerCase() === 'google_ads_iframe';
+	}
+	return false;
+}
+
+function isNotCondition(expr: string): boolean {
+	if (expr.length < 4) return false;
+	if (
+		(expr.charCodeAt(0) | 32) !== 110 ||
+		(expr.charCodeAt(1) | 32) !== 111 ||
+		(expr.charCodeAt(2) | 32) !== 116
+	) {
+		return false;
+	}
+	const c3 = expr.charCodeAt(3);
+	if (c3 > 127) return /\s/.test(expr[3]);
+	return c3 === 32 || (c3 >= 9 && c3 <= 13);
+}
+
 export function detectAdSlotElement(el: VirtualElement): string | null {
 	if (YOUTUBE_AD_SLOT_TAGS.has(el.localName)) return el.localName;
 	if (el.hasAttribute('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
@@ -392,7 +430,7 @@ export function detectAdSlotElement(el: VirtualElement): string | null {
 	if (el.hasClass('ad-slot')) return '.ad-slot';
 	if (el.hasClass('ad-container')) return '.ad-container';
 	const id = el.id;
-	if (id && /^(?:google_ads_iframe|div-gpt-ad|ad[-_]slot)/i.test(id)) {
+	if (id && isAdContainerId(id)) {
 		return `#${id}`;
 	}
 	return null;
@@ -14558,22 +14596,13 @@ export function installWorkerDomGlobals(
 		const andParts = splitCssCondition(expr, 'and');
 		if (andParts.length > 1) return andParts.every(evalEnhancedCondition);
 		const exprC0 = expr.charCodeAt(0) | 32;
-		if (exprC0 === 110 && BRIDGE_NOT_PREFIX_RE.test(expr)) {
-			if (
-				expr.length >= 4 &&
-				(expr.charCodeAt(0) === 110 || expr.charCodeAt(0) === 78) &&
-				(expr.charCodeAt(1) === 111 || expr.charCodeAt(1) === 79) &&
-				(expr.charCodeAt(2) === 116 || expr.charCodeAt(2) === 84) &&
-				expr.charCodeAt(3) <= 32
-			) {
-				let nIdx = 4;
-				while (nIdx < expr.length && expr.charCodeAt(nIdx) <= 32) nIdx++;
-				if (nIdx < expr.length && expr.charCodeAt(nIdx) > 127) {
-					return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
-				}
-				return !evalEnhancedCondition(expr.slice(nIdx));
+		if (isNotCondition(expr)) {
+			let nIdx = 4;
+			while (nIdx < expr.length && expr.charCodeAt(nIdx) <= 32) nIdx++;
+			if (nIdx < expr.length && expr.charCodeAt(nIdx) > 127) {
+				return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
 			}
-			return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
+			return !evalEnhancedCondition(expr.slice(nIdx));
 		}
 		if (
 			exprC0 === 115 &&
@@ -14589,7 +14618,7 @@ export function installWorkerDomGlobals(
 			const innerC0 = inner.length > 0 ? inner.charCodeAt(0) | 32 : 0;
 			if (
 				inner.startsWith('(') ||
-				(innerC0 === 110 && BRIDGE_NOT_PREFIX_RE.test(inner)) ||
+				isNotCondition(inner) ||
 				(innerC0 === 115 && BRIDGE_SELECTOR_FUNC_RE.test(inner)) ||
 				splitCssCondition(inner, 'and').length > 1 ||
 				splitCssCondition(inner, 'or').length > 1
