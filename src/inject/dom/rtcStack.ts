@@ -1753,7 +1753,22 @@ export default class WebRTCStack {
 						),
 						'InvalidStateError',
 					);
-				if (!/^[0-9a-dA-D#*,]*$/.test(tones))
+				let badTone = false;
+				for (let i = 0; i < tones.length; i++) {
+					const c = tones.charCodeAt(i);
+					if (!(
+						(c >= 48 && c <= 57) ||
+						(c >= 65 && c <= 68) ||
+						(c >= 97 && c <= 100) ||
+						c === 35 ||
+						c === 42 ||
+						c === 44
+					)) {
+						badTone = true;
+						break;
+					}
+				}
+				if (badTone)
 					throw domException(
 						onDtmf('Illegal characters in InsertDTMF tone argument'),
 						'InvalidCharacterError',
@@ -2014,6 +2029,19 @@ export default class WebRTCStack {
 		 * every one or none, letters and digits only: InvalidAccessError),
 		 * measured on 152 and 156
 		 */
+		const hasBadRid = (rid: string, allowPunct: boolean): boolean => {
+			for (let i = 0; i < rid.length; i++) {
+				const c = rid.charCodeAt(i);
+				if (!(
+					(c >= 65 && c <= 90) ||
+					(c >= 97 && c <= 122) ||
+					(c >= 48 && c <= 57) ||
+					(allowPunct && (c === 95 || c === 45))
+				))
+					return true;
+			}
+			return false;
+		};
 		const badLayers = (
 			encodings: Record<string, unknown>[],
 		): [Function, string] | null => {
@@ -2021,7 +2049,7 @@ export default class WebRTCStack {
 				if (encoding.rid === undefined) continue;
 				const rid = String(encoding.rid);
 				if (rid.length > 16) return [RealmTypeError, 'Illegal length of rid'];
-				if (/[^A-Za-z0-9_-]/.test(rid))
+				if (hasBadRid(rid, true))
 					return [RealmTypeError, 'Illegal character in rid'];
 			}
 			if (encodings.length > 1) {
@@ -2034,7 +2062,7 @@ export default class WebRTCStack {
 						Error,
 						'RIDs must be provided for either all or none of the send encodings.',
 					];
-				if (named.some((encoding) => /[^A-Za-z0-9]/.test(String(encoding.rid))))
+				if (named.some((encoding) => hasBadRid(String(encoding.rid), false)))
 					return [Error, 'Invalid RID value provided.'];
 			}
 			return null;

@@ -771,7 +771,14 @@ export default class ResourceTimingModule extends Module<Client> {
 						: '';
 					return [
 						Number(Reflect.apply(metricDuration, metric, EMPTY)),
-						/^\d+$/.test(decoded) ? Number(decoded) : null,
+						(() => {
+							if (!decoded.length) return null;
+							for (let i = 0; i < decoded.length; i++) {
+								const c = decoded.charCodeAt(i);
+								if (c < 48 || c > 57) return null;
+							}
+							return Number(decoded);
+						})(),
 					];
 				}
 			return null;
