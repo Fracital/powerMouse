@@ -3513,29 +3513,31 @@ function genericForward(
 					!syntheticHeaders.has('cross-origin-resource-policy')
 				)
 					syntheticHeaders.set('cross-origin-resource-policy', 'cross-origin');
+				const isNullBody = status === 204 || status === 205 || status === 304;
 				const rawBytes = utf8Encoder.encode(rule.action.body);
-				const stand = new Response(rawBytes, {
+				const stand = new Response(isNullBody ? null : rawBytes, {
 					status,
 					headers: syntheticHeaders,
 				});
-				const output = transformBody
-					? await transformBody(
-							url,
-							stand,
-							syntheticHeaders,
-							referrerInfo,
-							{
-								method: serverRequest.method,
-								headers: requestHeaders,
-								routed: serverRequest.url,
-								clientId: context?.clientId,
-								navigation,
-								upgradeInsecure,
-								partition: null,
-							},
-							{},
-						)
-					: false;
+				const output =
+					!isNullBody && transformBody
+						? await transformBody(
+								url,
+								stand,
+								syntheticHeaders,
+								referrerInfo,
+								{
+									method: serverRequest.method,
+									headers: requestHeaders,
+									routed: serverRequest.url,
+									clientId: context?.clientId,
+									navigation,
+									upgradeInsecure,
+									partition: null,
+								},
+								{},
+							)
+						: false;
 				rewriter.log?.({
 					url: reportURL(url),
 					method: serverRequest.method,
@@ -3547,10 +3549,13 @@ function genericForward(
 					client: context?.clientId,
 					rule: rule.index,
 				});
-				return new Response(output === false ? rawBytes : output, {
-					status,
-					headers: syntheticHeaders,
-				});
+				return new Response(
+					isNullBody ? null : output === false ? rawBytes : output,
+					{
+						status,
+						headers: syntheticHeaders,
+					},
+				);
 			}
 			if (rule.action.status !== undefined) {
 				const statusHeaders = rule.action.responseHeaders
