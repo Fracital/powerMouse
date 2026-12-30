@@ -1966,7 +1966,9 @@ export class VirtualBroadcastChannel extends VirtualChannelEventTarget {
 
 	postMessage(message: unknown): void {
 		if (this._closed) {
-			throw new Error('InvalidStateError: BroadcastChannel is closed');
+			const err = new Error('BroadcastChannel is closed');
+			err.name = 'InvalidStateError';
+			throw err;
 		}
 		this._hub.broadcast(this, message);
 	}

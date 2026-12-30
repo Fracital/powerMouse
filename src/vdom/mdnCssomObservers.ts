@@ -1554,12 +1554,15 @@ function parseRootMargin(
 ): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
 	const tokens = raw.trim().split(/\s+/).filter(Boolean);
 	if (tokens.length === 0 || tokens.length > 4) {
-		throw new SyntaxError(`Invalid rootMargin: "${raw}"`);
+		throw new DOMException(`Invalid rootMargin: "${raw}"`, 'SyntaxError');
 	}
 	const parsed: MarginSpec[] = tokens.map((tok) => {
 		const m = tok.match(/^(-?\d+(?:\.\d+)?)(px|%)$/);
 		if (!m) {
-			throw new SyntaxError(`Invalid rootMargin token: "${tok}"`);
+			throw new DOMException(
+				`Invalid rootMargin token: "${tok}"`,
+				'SyntaxError',
+			);
 		}
 		return { value: Number(m[1]), unit: m[2] as 'px' | '%' };
 	});
