@@ -495,8 +495,20 @@ export class VirtualReadableStream<R = unknown> {
 				(result) => {
 					reading = false;
 					if (result.done) {
-						if (!canceled1) branch1Controller.close();
-						if (!canceled2) branch2Controller.close();
+						if (!canceled1) {
+							try {
+								branch1Controller.close();
+							} catch {
+								// Ignore branch close errors.
+							}
+						}
+						if (!canceled2) {
+							try {
+								branch2Controller.close();
+							} catch {
+								// Ignore branch close errors.
+							}
+						}
 						return;
 					}
 					const value = result.value as R;
@@ -510,8 +522,20 @@ export class VirtualReadableStream<R = unknown> {
 				},
 				(err) => {
 					reading = false;
-					if (!canceled1) branch1Controller.error(err);
-					if (!canceled2) branch2Controller.error(err);
+					if (!canceled1) {
+						try {
+							branch1Controller.error(err);
+						} catch {
+							// Ignore branch error propagation failures.
+						}
+					}
+					if (!canceled2) {
+						try {
+							branch2Controller.error(err);
+						} catch {
+							// Ignore branch error propagation failures.
+						}
+					}
 				},
 			);
 		};
