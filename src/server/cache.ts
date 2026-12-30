@@ -498,7 +498,11 @@ export function splitForStores(
 						/* released */
 					}
 				}
-				controller.close();
+				try {
+					controller.close();
+				} catch {
+					/* stream controller already closed or cancelled */
+				}
 				return;
 			}
 			for (let i = 0; i < stores.length; i++) stores[i]?.enqueue(chunk.value);

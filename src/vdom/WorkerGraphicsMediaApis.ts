@@ -5136,8 +5136,13 @@ export class VirtualEventSource extends VirtualEventTarget {
 		if (this._readyState === 2) return;
 		this._readyState = 2;
 		if (this._abortController) {
-			this._abortController.abort();
+			const ac = this._abortController;
 			this._abortController = null;
+			try {
+				ac.abort();
+			} catch {
+				// Ignore abort errors during EventSource close.
+			}
 		}
 		this._notifyCloseOnce();
 	}
