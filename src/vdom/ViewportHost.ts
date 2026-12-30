@@ -1769,15 +1769,34 @@ function sanitizeColorSchemeValue(
 	raw: string | null | undefined,
 ): string | null {
 	if (typeof raw !== 'string') return null;
-	const tokens = raw
-		.trim()
-		.toLowerCase()
-		.split(/\s+/)
-		.filter(
-			(t) => t === 'light' || t === 'dark' || t === 'only' || t === 'normal',
-		);
-	if (tokens.length === 0) return null;
-	return tokens.join(' ');
+	if (
+		raw === 'light' ||
+		raw === 'dark' ||
+		raw === 'normal' ||
+		raw === 'light dark' ||
+		raw === 'dark light'
+	) {
+		return raw;
+	}
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return null;
+	if (!/\s/.test(trimmed)) {
+		return trimmed === 'light' ||
+			trimmed === 'dark' ||
+			trimmed === 'only' ||
+			trimmed === 'normal'
+			? trimmed
+			: null;
+	}
+	const parts = trimmed.split(/\s+/);
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		const t = parts[i];
+		if (t === 'light' || t === 'dark' || t === 'only' || t === 'normal') {
+			out = out ? `${out} ${t}` : t;
+		}
+	}
+	return out || null;
 }
 
 function isTransparentCssBg(color: string, image: string): boolean {
@@ -1797,10 +1816,16 @@ function isTransparentCssBg(color: string, image: string): boolean {
 		if (Number.isFinite(alpha) && alpha === 0) return true;
 	}
 	if (c.startsWith('rgba(') || c.startsWith('hsla(')) {
-		const parts = c.slice(5, -1).split(',');
-		if (parts.length === 4) {
-			const alpha = Number.parseFloat(parts[3]);
-			if (Number.isFinite(alpha) && alpha === 0) return true;
+		const c1 = c.indexOf(',', 5);
+		if (c1 !== -1) {
+			const c2 = c.indexOf(',', c1 + 1);
+			if (c2 !== -1) {
+				const c3 = c.indexOf(',', c2 + 1);
+				if (c3 !== -1 && c.indexOf(',', c3 + 1) === -1) {
+					const alpha = Number.parseFloat(c.slice(c3 + 1, c.length - 1));
+					if (Number.isFinite(alpha) && alpha === 0) return true;
+				}
+			}
 		}
 	}
 	return false;

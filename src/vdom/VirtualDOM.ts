@@ -9899,18 +9899,28 @@ function serializeNodeTo(node: VirtualNode, parts: string[]): void {
 	if (node instanceof VirtualText) {
 		const parent = node.parentElement;
 		if (parent && parent.localName === 'script') {
-			parts.push(node.data.replace(/<\/script/gi, '<\\/script'));
+			parts.push(
+				node.data.includes('</')
+					? node.data.replace(/<\/script/gi, '<\\/script')
+					: node.data,
+			);
 			return;
 		}
 		if (parent && parent.localName === 'style') {
-			parts.push(node.data.replace(/<\/style/gi, '<\\/style'));
+			parts.push(
+				node.data.includes('</')
+					? node.data.replace(/<\/style/gi, '<\\/style')
+					: node.data,
+			);
 			return;
 		}
 		parts.push(escapeText(node.data));
 		return;
 	}
 	if (node instanceof VirtualComment) {
-		const safe = node.data.replace(/--!?>/g, '--&gt;');
+		const safe = node.data.includes('--')
+			? node.data.replace(/--!?>/g, '--&gt;')
+			: node.data;
 		parts.push('<!--', safe, '-->');
 		return;
 	}

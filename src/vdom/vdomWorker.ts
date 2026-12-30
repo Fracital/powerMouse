@@ -622,28 +622,30 @@ const CLASSIC_JS_MIME_TYPES = new Set([
 	'text/x-javascript',
 ]);
 
+function stripMimeParams(trimmed: string): string {
+	const semi = trimmed.indexOf(';');
+	return semi === -1 ? trimmed : trimmed.slice(0, semi).trim();
+}
+
 function isExecutableScriptType(typeAttr: string | null): boolean {
 	if (typeAttr === null) return true;
 	const trimmed = typeAttr.trim().toLowerCase();
 	if (!trimmed) return true;
-	const mime = trimmed.split(';', 1)[0].trim();
-	return CLASSIC_JS_MIME_TYPES.has(mime);
+	return CLASSIC_JS_MIME_TYPES.has(stripMimeParams(trimmed));
 }
 
 function isModuleScriptType(typeAttr: string | null): boolean {
 	if (typeAttr === null) return false;
 	const trimmed = typeAttr.trim().toLowerCase();
 	if (!trimmed) return false;
-	const mime = trimmed.split(';', 1)[0].trim();
-	return mime === 'module';
+	return stripMimeParams(trimmed) === 'module';
 }
 
 function isImportMapScriptType(typeAttr: string | null): boolean {
 	if (typeAttr === null) return false;
 	const trimmed = typeAttr.trim().toLowerCase();
 	if (!trimmed) return false;
-	const mime = trimmed.split(';', 1)[0].trim();
-	return mime === 'importmap';
+	return stripMimeParams(trimmed) === 'importmap';
 }
 
 function isRawJsonObjectPayload(code: string): boolean {
