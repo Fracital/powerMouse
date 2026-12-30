@@ -1589,6 +1589,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave262_foreign_foster_template_entity_attr_trunc_fuzz() {
+		let mut state: u32 = 0x2620_0262;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<svg><clipPath><foreignObject><math><mi>c</mi></math></foreignObject></clipPath></svg>",
+			"<table><caption>k</caption><span>foster</span><tbody><tr><td>v</td></tr></tbody></table>",
+			"<template shadowrootmode=open><noscript><link rel=icon href=f></noscript></template>",
+			"<style>div{display:none}</style><textarea></textareav></textarea><xmp><span></span></xmp>",
+			"<div data-e=1 data-e=\"2\" disabled data-f='8' raw=ok></div>",
+			"&gt;&#x3e;&#62;&#xD800;&#x10FFFF;&#x110000;&#0;&#",
+			"<iframe src=\"open",
+			"</tbody",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
