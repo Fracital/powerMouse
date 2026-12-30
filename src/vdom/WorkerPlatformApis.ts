@@ -216,7 +216,14 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 	'default',
 ]);
 
-const METHOD_PREFIX_KEYWORDS = new Set(['static', 'async', 'get', 'set']);
+function isMethodPrefixKeyword(token: string): boolean {
+	return (
+		token === 'static' ||
+		token === 'async' ||
+		token === 'get' ||
+		token === 'set'
+	);
+}
 
 function isJsIdentStart(code: number): boolean {
 	return (
@@ -883,7 +890,7 @@ function scanModuleWorkerSource(
 										prevToken === ';' ||
 										prevToken === '}' ||
 										prevToken === '*' ||
-										METHOD_PREFIX_KEYWORDS.has(prevToken));
+										isMethodPrefixKeyword(prevToken));
 								if (!isMethodDef) {
 									const rawArgs = match.argRanges.map(([s, e]) =>
 										source.slice(s, e),
@@ -1789,7 +1796,8 @@ export function installWorkerPlatformApis(
 
 			const FETCH_PORT_MSG_KEY = '__stomp_vdom_fetch_port__';
 			const DYN_IMPORT_OP = 'dyn_import';
-			const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+			const isNullBodyStatus = (status: number): boolean =>
+				status === 101 || status === 204 || status === 205 || status === 304;
 
 			type DynamicModuleLoader = (
 				targetUrl: string,
@@ -2317,7 +2325,7 @@ export function installWorkerPlatformApis(
 								.then(() => fetchFn(resolvedUrl, init))
 								.then(async (res) => {
 									if (this.terminated) return;
-									const body = NULL_BODY_STATUSES.has(res.status)
+									const body = isNullBodyStatus(res.status)
 										? null
 										: await res.arrayBuffer();
 									if (this.terminated) return;

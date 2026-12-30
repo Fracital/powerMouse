@@ -3927,7 +3927,9 @@ const MSE_VIDEO_CODECS_OGG_RE = /^(theora|vp8)$/i;
 const MSE_AUDIO_CODECS_OGG_RE = /^(vorbis|opus|flac)$/i;
 const MSE_AUDIO_CODECS_STANDALONE_RE =
 	/^(mp4a(?:\.[0-9a-f]+)*|aac|mp3|mpeg|flac|opus|pcm)$/i;
-const MSE_CODEC_REQUIRED_CONTAINERS = new Set(['mp4', 'webm', 'ogg']);
+function isMseCodecRequiredContainer(subtype: string): boolean {
+	return subtype === 'mp4' || subtype === 'webm' || subtype === 'ogg';
+}
 
 let hostMseCodecsMap: Record<string, boolean> | null = null;
 let hostMseFamilySupport: Map<string, boolean> | null = null;
@@ -4053,7 +4055,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 
 	const kind = containerMatch[1].toLowerCase();
 	const subtype = containerMatch[2].toLowerCase();
-	const requiresCodecs = MSE_CODEC_REQUIRED_CONTAINERS.has(subtype);
+	const requiresCodecs = isMseCodecRequiredContainer(subtype);
 	if (semiIdx === -1) {
 		return !requiresCodecs;
 	}

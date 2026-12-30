@@ -1419,13 +1419,24 @@ function bootEarly(scope: URL, assets: Assets | undefined, profile = '') {
 		}
 	}, EARLY_KEEP_MS);
 }
-const DOCUMENT_DESTINATIONS = new Set([
-	'document',
-	'iframe',
-	'frame',
-	'embed',
-	'object',
-]);
+function isDocumentDestination(destination: string): boolean {
+	return (
+		destination === 'document' ||
+		destination === 'iframe' ||
+		destination === 'frame' ||
+		destination === 'embed' ||
+		destination === 'object'
+	);
+}
+function isRedirectStatus(status: number): boolean {
+	return (
+		status === 301 ||
+		status === 302 ||
+		status === 303 ||
+		status === 307 ||
+		status === 308
+	);
+}
 
 /** resolves once the worker is activated; rejects when it becomes redundant */
 export function activated(worker: ServiceWorker): Promise<ServiceWorker> {
@@ -4682,7 +4693,7 @@ export class StompController extends EventTarget {
 		) {
 			const deadline =
 				Date.now() +
-				(DOCUMENT_DESTINATIONS.has(info.destination)
+				(isDocumentDestination(info.destination)
 					? ATTRIBUTION_WAIT_MS
 					: SUBRESOURCE_WAIT_MS);
 			while (!frame && Date.now() < deadline) {
@@ -7070,7 +7081,6 @@ export class StompController extends EventTarget {
 				}
 			}
 		}
-		const redirectCodes = new Set([301, 302, 303, 307, 308]);
 		let preservedContentType: string | null = reqInit?.contentType ?? null;
 		if (!preservedContentType && reqInit?.headers) {
 			for (const [k, v] of Object.entries(reqInit.headers)) {
@@ -7605,7 +7615,7 @@ export class StompController extends EventTarget {
 				await this.cookies.set(currentUrl.href, setCookies).catch(() => {});
 			}
 
-			if (redirectCodes.has(res.status) && locationHeader && hop < 10) {
+			if (isRedirectStatus(res.status) && locationHeader && hop < 10) {
 				let nextUrl: URL;
 				try {
 					nextUrl = new URL(locationHeader, currentUrl);
