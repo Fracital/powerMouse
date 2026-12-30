@@ -10692,24 +10692,28 @@ export class VdomWorkerRuntime {
 	): void {
 		if (srcAttr) {
 			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-			void this.preloadResource(resolvedUrl, 'script').then((res) => {
-				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
-					return;
-				}
-				if (!res.ok) {
-					console.warn(`[vdom] module script load failed: ${resolvedUrl}`);
-					scriptEl.dispatchEvent(
-						new VirtualEvent('error', { bubbles: false, cancelable: false }),
+			void this.preloadResource(resolvedUrl, 'script')
+				.then((res) => {
+					if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+						return;
+					}
+					if (!res.ok) {
+						console.warn(`[vdom] module script load failed: ${resolvedUrl}`);
+						scriptEl.dispatchEvent(
+							new VirtualEvent('error', { bubbles: false, cancelable: false }),
+						);
+						return;
+					}
+					return this.runModuleScriptElement(
+						scriptEl,
+						res.code,
+						resolvedUrl,
+						generation,
 					);
-					return;
-				}
-				return this.runModuleScriptElement(
-					scriptEl,
-					res.code,
-					resolvedUrl,
-					generation,
-				);
-			});
+				})
+				.catch(() => {
+					// preload or module script execution rejected
+				});
 			return;
 		}
 		const inlineUrl = `${this.url}#inline-module-${this.nextInlineModuleId++}`;
@@ -11148,12 +11152,16 @@ export class VdomWorkerRuntime {
 			);
 			this.flushMutationsOrSheets();
 		};
-		void this.preloadResource(resolvedUrl, 'script').then((res) => {
-			settledRes = res;
-			if (armed) {
-				runAsync(res);
-			}
-		});
+		void this.preloadResource(resolvedUrl, 'script')
+			.then((res) => {
+				settledRes = res;
+				if (armed) {
+					runAsync(res);
+				}
+			})
+			.catch(() => {
+				// preload rejected during teardown
+			});
 		this.pendingAsyncScriptLaunchers.set(scriptEl, () => {
 			armed = true;
 			if (settledRes !== null) {
@@ -12839,10 +12847,14 @@ export class VdomWorkerRuntime {
 			targetOrigin,
 			data,
 		};
-		if (this.useWireProtocol) {
-			sendWireFrame(entry.port, WIRE_OP.POST_MESSAGE, payload);
-		} else {
-			entry.port.postMessage({ type: 'STOMP_PEER_MSG', ...payload });
+		try {
+			if (this.useWireProtocol) {
+				sendWireFrame(entry.port, WIRE_OP.POST_MESSAGE, payload);
+			} else {
+				entry.port.postMessage({ type: 'STOMP_PEER_MSG', ...payload });
+			}
+		} catch {
+			return false;
 		}
 		return true;
 	}
