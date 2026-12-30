@@ -546,7 +546,14 @@ export function markupSinks(context: SinkContext) {
 			} catch (error) {
 				// not a host
 			}
-			const shown = parsed ?? encodeURI(value);
+			let shown = parsed;
+			if (shown === null) {
+				try {
+					shown = encodeURI(value);
+				} catch {
+					shown = value;
+				}
+			}
 			if (parsed !== host) {
 				if (
 					parsed === null ||
