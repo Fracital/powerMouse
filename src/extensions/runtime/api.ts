@@ -1240,6 +1240,7 @@ export function alarmsApi(ctx: Context) {
 			const alarm = alarms.get(name);
 			if (!alarm) return;
 			ctx.event('alarms.onAlarm').dispatch([info(alarm)]);
+			if (alarms.get(name) !== alarm) return;
 			if (alarm.periodInMinutes) {
 				alarm.scheduledTime = Date.now() + alarm.periodInMinutes * 60_000;
 				alarm.timer = natives.setTimeout(
