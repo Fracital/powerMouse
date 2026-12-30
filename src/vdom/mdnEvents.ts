@@ -8,6 +8,18 @@ import {
 	type VirtualEventInit,
 } from './VirtualDOM';
 
+function readNum(v: unknown, fallback = 0): number {
+	return v !== undefined ? Number(v) : fallback;
+}
+
+function readInt(v: unknown, fallback = 0): number {
+	return v !== undefined ? Math.trunc(Number(v)) : fallback;
+}
+
+function readStr(v: unknown, fallback = ''): string {
+	return v !== undefined ? String(v) : fallback;
+}
+
 // ---------------------------------------------------------------------------
 // Modifier state helper (shared by MouseEvent and KeyboardEvent)
 // ---------------------------------------------------------------------------
@@ -72,8 +84,8 @@ export class VirtualUIEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this._view = opts.view ?? null;
-		this._detail = opts.detail !== undefined ? toWebIdlInt(opts.detail) : 0;
-		this._which = opts.which !== undefined ? toWebIdlInt(opts.which) : 0;
+		this._detail = readInt(opts.detail);
+		this._which = readInt(opts.which);
 	}
 
 	get view(): unknown | null {
@@ -149,28 +161,24 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 	constructor(type: string, init: VirtualMouseEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this._screenX = opts.screenX !== undefined ? Number(opts.screenX) : 0;
-		this._screenY = opts.screenY !== undefined ? Number(opts.screenY) : 0;
-		this._clientX = opts.clientX !== undefined ? Number(opts.clientX) : 0;
-		this._clientY = opts.clientY !== undefined ? Number(opts.clientY) : 0;
-		this._pageX = opts.pageX !== undefined ? Number(opts.pageX) : this._clientX;
-		this._pageY = opts.pageY !== undefined ? Number(opts.pageY) : this._clientY;
-		this._offsetX =
-			opts.offsetX !== undefined ? Number(opts.offsetX) : this._clientX;
-		this._offsetY =
-			opts.offsetY !== undefined ? Number(opts.offsetY) : this._clientY;
-		this._layerX =
-			opts.layerX !== undefined ? Number(opts.layerX) : this._clientX;
-		this._layerY =
-			opts.layerY !== undefined ? Number(opts.layerY) : this._clientY;
-		this._movementX = opts.movementX !== undefined ? Number(opts.movementX) : 0;
-		this._movementY = opts.movementY !== undefined ? Number(opts.movementY) : 0;
+		this._screenX = readNum(opts.screenX);
+		this._screenY = readNum(opts.screenY);
+		this._clientX = readNum(opts.clientX);
+		this._clientY = readNum(opts.clientY);
+		this._pageX = readNum(opts.pageX, this._clientX);
+		this._pageY = readNum(opts.pageY, this._clientY);
+		this._offsetX = readNum(opts.offsetX, this._clientX);
+		this._offsetY = readNum(opts.offsetY, this._clientY);
+		this._layerX = readNum(opts.layerX, this._clientX);
+		this._layerY = readNum(opts.layerY, this._clientY);
+		this._movementX = readNum(opts.movementX);
+		this._movementY = readNum(opts.movementY);
 		this._ctrlKey = Boolean(opts.ctrlKey);
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
-		this._button = opts.button !== undefined ? toWebIdlInt(opts.button) : 0;
-		this._buttons = opts.buttons !== undefined ? toWebIdlInt(opts.buttons) : 0;
+		this._button = readInt(opts.button);
+		this._buttons = readInt(opts.buttons);
 		this._relatedTarget = opts.relatedTarget ?? null;
 		this._modifiers = buildModifierSet(opts);
 	}
@@ -365,21 +373,18 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 	constructor(type: string, init: VirtualKeyboardEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this._key = opts.key !== undefined ? String(opts.key) : '';
-		this._code = opts.code !== undefined ? String(opts.code) : '';
-		this._location =
-			opts.location !== undefined ? toWebIdlInt(opts.location) : 0;
+		this._key = readStr(opts.key);
+		this._code = readStr(opts.code);
+		this._location = readInt(opts.location);
 		this._ctrlKey = Boolean(opts.ctrlKey);
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
 		this._repeat = Boolean(opts.repeat);
 		this._isComposing = Boolean(opts.isComposing);
-		this._charCode =
-			opts.charCode !== undefined ? toWebIdlInt(opts.charCode) : 0;
-		this._keyCode = opts.keyCode !== undefined ? toWebIdlInt(opts.keyCode) : 0;
-		this._keyIdentifier =
-			opts.keyIdentifier !== undefined ? String(opts.keyIdentifier) : '';
+		this._charCode = readInt(opts.charCode);
+		this._keyCode = readInt(opts.keyCode);
+		this._keyIdentifier = readStr(opts.keyIdentifier);
 		this._modifiers = buildModifierSet(opts);
 	}
 
