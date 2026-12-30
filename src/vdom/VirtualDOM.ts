@@ -538,9 +538,9 @@ function reportListenerError(eventType: string, err: unknown): void {
 }
 
 export class VirtualEvent {
-	readonly type: string;
-	readonly bubbles: boolean;
-	readonly cancelable: boolean;
+	type: string;
+	bubbles: boolean;
+	cancelable: boolean;
 	readonly composed: boolean;
 	readonly timeStamp: number;
 	declare readonly isTrusted: boolean;
@@ -601,6 +601,18 @@ export class VirtualEvent {
 		if (this.cancelable) {
 			this.defaultPrevented = true;
 		}
+	}
+
+	initEvent(type: string, bubbles = false, cancelable = false): void {
+		if (this._eventPhase !== EVENT_PHASE.NONE) return;
+		this._propagationStopped = false;
+		this._immediatePropagationStopped = false;
+		this.defaultPrevented = false;
+		assignEventField(this, 'target', null);
+		this.type = String(type);
+		this.bubbles = Boolean(bubbles);
+		this.cancelable = Boolean(cancelable);
+		TRUSTED_VIRTUAL_EVENTS.delete(this);
 	}
 
 	composedPath(): VirtualEventTarget[] {

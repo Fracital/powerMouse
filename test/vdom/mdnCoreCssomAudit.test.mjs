@@ -17,6 +17,8 @@ const canvasPath = `${outDir}mdn-core-audit-canvas.mjs`;
 
 const webglPath = `${outDir}mdn-core-audit-webgl.mjs`;
 
+const eventsPath = `${outDir}mdn-core-audit-events.mjs`;
+
 await Promise.all([
 	esbuild.build({
 		stdin: {
@@ -77,7 +79,31 @@ await Promise.all([
 		outfile: webglPath,
 		logLevel: 'silent',
 	}),
+	esbuild.build({
+		stdin: {
+			contents: [
+				"export { VirtualEvent } from './src/vdom/VirtualDOM.ts';",
+				"export { VirtualUIEvent, VirtualMouseEvent, VirtualMessageEvent, VirtualStorageEvent } from './src/vdom/mdnEvents.ts';",
+			].join('\n'),
+			resolveDir: root,
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		target: 'es2022',
+		outfile: eventsPath,
+		logLevel: 'silent',
+	}),
 ]);
+
+const {
+	VirtualEvent,
+	VirtualMessageEvent,
+	VirtualMouseEvent,
+	VirtualStorageEvent,
+	VirtualUIEvent,
+} = await import(pathToFileURL(eventsPath).href);
 
 const { VirtualWebGL2RenderingContext, VirtualWebGLRenderingContext } =
 	await import(pathToFileURL(webglPath).href);
@@ -638,5 +664,46 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 			TypeError,
 		);
 		assert.throws(() => ctx.createConicGradient(0, NaN, 0), TypeError);
+	});
+
+	test('VirtualEvent.initEvent resets flags, updates metadata, and ignores dispatching events', () => {
+		const ev = new VirtualEvent('old', { bubbles: false, cancelable: true });
+		ev.stopPropagation();
+		ev.stopImmediatePropagation();
+		ev.preventDefault();
+		ev.initEvent('new', true, false);
+		assert.equal(ev.type, 'new');
+		assert.equal(ev.bubbles, true);
+		assert.equal(ev.cancelable, false);
+		assert.equal(ev.defaultPrevented, false);
+		assert.equal(ev.cancelBubble, false);
+		assert.equal(ev.isTrusted, false);
+
+		ev._eventPhase = 2;
+		ev.initEvent('ignored', false, true);
+		assert.equal(ev.type, 'new');
+
+		const ui = new VirtualUIEvent('old');
+		ui.initUIEvent('scroll', true, true, null, 3.9);
+		assert.equal(ui.type, 'scroll');
+		assert.equal(ui.bubbles, true);
+		assert.equal(ui.detail, 3);
+
+		const mouse = new VirtualMouseEvent('old');
+		mouse.initMouseEvent('click', true, true, null, 1, 10, 20, 30, 40);
+		assert.equal(mouse.type, 'click');
+		assert.equal(mouse.bubbles, true);
+		assert.equal(mouse.clientX, 30);
+
+		const msg = new VirtualMessageEvent('old');
+		msg.initMessageEvent('message', false, false, 'hi', 'https://a.test');
+		assert.equal(msg.type, 'message');
+		assert.equal(msg.data, 'hi');
+
+		const st = new VirtualStorageEvent('old');
+		st.initStorageEvent('storage', true, false, 'k', 'v1', 'v2');
+		assert.equal(st.type, 'storage');
+		assert.equal(st.bubbles, true);
+		assert.equal(st.key, 'k');
 	});
 });

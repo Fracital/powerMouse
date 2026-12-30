@@ -84,12 +84,14 @@ export class VirtualUIEvent extends VirtualEvent {
 	}
 
 	initUIEvent(
-		_type: string,
-		_bubbles = false,
-		_cancelable = false,
+		type: string,
+		bubbles = false,
+		cancelable = false,
 		view: unknown | null = null,
 		detail = 0,
 	): void {
+		if (this._eventPhase !== 0) return;
+		this.initEvent(type, bubbles, cancelable);
 		this._view = view ?? null;
 		this._detail = Math.trunc(Number(detail));
 	}
@@ -692,15 +694,17 @@ export class VirtualMessageEvent<T = unknown> extends VirtualEvent {
 	}
 
 	initMessageEvent(
-		_type: string,
-		_bubbles = false,
-		_cancelable = false,
+		type: string,
+		bubbles = false,
+		cancelable = false,
 		data: T = null as T,
 		origin = '',
 		lastEventId = '',
 		source: unknown | null = null,
 		ports: readonly unknown[] = [],
 	): void {
+		if (this._eventPhase !== 0) return;
+		this.initEvent(type, bubbles, cancelable);
 		this._data = data;
 		this._origin = String(origin);
 		this._lastEventId = String(lastEventId);
@@ -866,15 +870,17 @@ export class VirtualStorageEvent extends VirtualEvent {
 	}
 
 	initStorageEvent(
-		_type: string,
-		_bubbles = false,
-		_cancelable = false,
+		type: string,
+		bubbles = false,
+		cancelable = false,
 		key: string | null = null,
 		oldValue: string | null = null,
 		newValue: string | null = null,
 		url = '',
 		storageArea: unknown | null = null,
 	): void {
+		if (this._eventPhase !== 0) return;
+		this.initEvent(type, bubbles, cancelable);
 		this._key = key !== null ? String(key) : null;
 		this._oldValue = oldValue !== null ? String(oldValue) : null;
 		this._newValue = newValue !== null ? String(newValue) : null;
