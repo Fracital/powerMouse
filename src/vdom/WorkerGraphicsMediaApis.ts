@@ -639,8 +639,8 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 function readNativeOffscreenPixelBuffer(
 	offscreen: OffscreenCanvas,
 ): Uint8ClampedArray | null {
-	const w = Math.max(0, Math.trunc(Number(offscreen.width) || 0));
-	const h = Math.max(0, Math.trunc(Number(offscreen.height) || 0));
+	const w = toNonNegativeInt(offscreen.width);
+	const h = toNonNegativeInt(offscreen.height);
 	if (w === 0 || h === 0) return null;
 	if (typeof offscreen.transferToImageBitmap !== 'function') return null;
 	try {
@@ -675,8 +675,8 @@ function readNativeOffscreenPixelsToDataUrl(
 	nativeCtx: unknown,
 	ctxType: string | null,
 ): string | null {
-	const w = Math.max(0, Math.trunc(Number(offscreen.width) || 0));
-	const h = Math.max(0, Math.trunc(Number(offscreen.height) || 0));
+	const w = toNonNegativeInt(offscreen.width);
+	const h = toNonNegativeInt(offscreen.height);
 	if (w === 0 || h === 0) return 'data:,';
 	const directToDataUrl = (
 		offscreen as unknown as { toDataURL?: (t?: string) => string }
@@ -1084,8 +1084,8 @@ function resolveWebGLTexSource(source: unknown): ResolvedWebGLTexSource {
 		}
 		const pixelSrc = source as unknown as Partial<VirtualCanvasPixelSource>;
 		if (typeof pixelSrc.getPixelBuffer === 'function') {
-			const w = Math.trunc(Number(pixelSrc.width) || 0);
-			const h = Math.trunc(Number(pixelSrc.height) || 0);
+			const w = toNonNegativeInt(pixelSrc.width);
+			const h = toNonNegativeInt(pixelSrc.height);
 			if (w > 0 && h > 0) {
 				return makeWebGLFallbackTexSource(pixelSrc.getPixelBuffer(), w, h);
 			}
@@ -2921,8 +2921,8 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		instanceWebGLSet: Set<WeakRef<object>> | undefined,
 		capturedPath2DCtor: typeof Path2D | null = null,
 	): WorkerOffscreenCanvas {
-		const w = Math.max(0, Math.trunc(Number(width) || 0));
-		const h = Math.max(0, Math.trunc(Number(height) || 0));
+		const w = toNonNegativeInt(width);
+		const h = toNonNegativeInt(height);
 		skipWorkerOffscreenNativeAlloc = Boolean(transferred);
 		let wrapped: WorkerOffscreenCanvas;
 		try {

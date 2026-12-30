@@ -5401,7 +5401,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	set tabIndex(val: number) {
-		this.setAttribute('tabindex', String(Math.trunc(Number(val) || 0)));
+		const raw = Number(val);
+		const normalized = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		this.setAttribute('tabindex', String(normalized));
 	}
 
 	get title(): string {

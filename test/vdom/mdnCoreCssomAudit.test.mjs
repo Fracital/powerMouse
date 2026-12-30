@@ -1024,4 +1024,17 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(typeCoercions, 1);
 		po.disconnect();
 	});
+
+	test('VirtualElement.tabIndex normalizes non-finite values to 0', () => {
+		const doc = new VirtualDocument();
+		const div = doc.createElement('div');
+		div.tabIndex = Number.POSITIVE_INFINITY;
+		assert.equal(div.getAttribute('tabindex'), '0');
+		div.tabIndex = Number.NEGATIVE_INFINITY;
+		assert.equal(div.getAttribute('tabindex'), '0');
+		div.tabIndex = Number.NaN;
+		assert.equal(div.getAttribute('tabindex'), '0');
+		div.tabIndex = 2.9;
+		assert.equal(div.getAttribute('tabindex'), '2');
+	});
 });
