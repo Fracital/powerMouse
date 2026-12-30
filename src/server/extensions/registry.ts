@@ -2420,9 +2420,9 @@ export class ExtensionRegistry {
 			return out;
 		};
 		const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> =
-			{};
+			Object.create(null);
 		// what the area's records get: the keys set, the keys removed
-		const written: Record<string, unknown> = {};
+		const written: Record<string, unknown> = Object.create(null);
 		const removed: string[] = [];
 		let cleared = false;
 		const write = () => {
@@ -2454,13 +2454,20 @@ export class ExtensionRegistry {
 				)) {
 					if (value === undefined) continue;
 					const next = copy(value);
-					const previous = data[key];
+					const previous = Object.hasOwn(data, key) ? data[key] : undefined;
 					if (JSON.stringify(previous) === JSON.stringify(next)) continue;
 					changes[key] =
 						previous === undefined
 							? { newValue: next }
 							: { oldValue: previous, newValue: next };
-					data[key] = next;
+					if (key === '__proto__')
+						Object.defineProperty(data, key, {
+							value: next,
+							enumerable: true,
+							configurable: true,
+							writable: true,
+						});
+					else data[key] = next;
 					written[key] = next;
 				}
 				break;
@@ -2469,7 +2476,7 @@ export class ExtensionRegistry {
 				write();
 				for (const key of Array.isArray(args[0]) ? args[0] : [args[0]]) {
 					const name = String(key);
-					if (!(name in data)) continue;
+					if (!Object.hasOwn(data, name)) continue;
 					changes[name] = { oldValue: data[name] };
 					delete data[name];
 					removed.push(name);

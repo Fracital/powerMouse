@@ -155,7 +155,7 @@ const answerCost = (text: string) => encodeCookie(JSON.stringify(text)).length;
 const maxRedirects = 20;
 
 function headersToObject(headers: Headers): Record<string, string> {
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	for (const [k, v] of headers) out[k] = v;
 	return out;
 }
