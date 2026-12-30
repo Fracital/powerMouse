@@ -389,3 +389,25 @@ test('CSSStyleSheet and observers accept null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('MutationRing and LayoutGeometryCache accept null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-ring-null-opts-'));
+	const outFile = join(tempDir, 'MutationRing.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/MutationRing.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const ring = new mod.MutationRing(null);
+		assert.equal(ring.droppedCount, 0);
+		const cache = new mod.LayoutGeometryCache(null);
+		assert.ok(cache.maxNodes >= 64);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

@@ -5093,7 +5093,7 @@ export class VirtualEventSource extends VirtualEventTarget {
 
 	constructor(
 		url: string | URL,
-		init: VirtualEventSourceInit = {},
+		init: VirtualEventSourceInit | null = {},
 		baseUrl = 'about:blank',
 		origin = 'null',
 		fetchFn?: typeof fetch,

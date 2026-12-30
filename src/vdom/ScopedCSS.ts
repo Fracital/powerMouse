@@ -4066,11 +4066,14 @@ export interface HostResetCSSOptions {
 	colorScheme?: 'light' | 'dark' | 'inherit' | 'normal';
 }
 
-export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
-	const rootClass = options.rootClass ?? 'stomp-root';
-	const htmlClass = options.htmlClass ?? 'vdom-html';
-	const bodyClass = options.bodyClass ?? 'vdom-body';
-	const colorScheme = options.colorScheme ?? 'light';
+export function buildHostResetCSS(
+	options: HostResetCSSOptions | null = {},
+): string {
+	const opts = options ?? {};
+	const rootClass = opts.rootClass ?? 'stomp-root';
+	const htmlClass = opts.htmlClass ?? 'vdom-html';
+	const bodyClass = opts.bodyClass ?? 'vdom-body';
+	const colorScheme = opts.colorScheme ?? 'light';
 	return [
 		`:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }`,
 		`.${rootClass}-container { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; overflow: clip; container-type: size; }`,

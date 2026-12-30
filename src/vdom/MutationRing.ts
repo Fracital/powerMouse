@@ -802,13 +802,14 @@ export class MutationRing {
 	private fallbackCommands: MutationCommand[] = [];
 	private fallbackBytes = 0;
 
-	constructor(options: MutationRingOptions = {}) {
-		if (options.sharedBuffer) {
-			if (options.sharedBuffer.byteLength <= HEADER_BYTES) {
+	constructor(options: MutationRingOptions | null = {}) {
+		const opts = options ?? {};
+		if (opts.sharedBuffer) {
+			if (opts.sharedBuffer.byteLength <= HEADER_BYTES) {
 				throw new RangeError('SharedArrayBuffer too small for MutationRing');
 			}
 			this.mode = 'sab';
-			this.sharedBuffer = options.sharedBuffer;
+			this.sharedBuffer = opts.sharedBuffer;
 			this.header = new Int32Array(this.sharedBuffer, 0, HEADER_INTS);
 			this.ring = new Uint8Array(this.sharedBuffer, HEADER_BYTES);
 			const maxCap = this.ring.byteLength;
@@ -827,8 +828,8 @@ export class MutationRing {
 			return;
 		}
 
-		const cap = Math.max(1024, options.capacityBytes ?? 64 * 1024);
-		if (canUseSharedArrayBuffer(options.useSharedArrayBuffer)) {
+		const cap = Math.max(1024, opts.capacityBytes ?? 64 * 1024);
+		if (canUseSharedArrayBuffer(opts.useSharedArrayBuffer)) {
 			this.mode = 'sab';
 			this.capacity = cap;
 			this.sharedBuffer = new SharedArrayBuffer(HEADER_BYTES + cap);
@@ -1081,21 +1082,22 @@ export class LayoutGeometryCache {
 	// Bounded overflow map for nodeIds >= maxNodes (large SPAs / small custom maxNodes)
 	private readonly overflow = new Map<number, NodeGeometry>();
 
-	constructor(options: LayoutGeometryCacheOptions = {}) {
+	constructor(options: LayoutGeometryCacheOptions | null = {}) {
+		const opts = options ?? {};
 		this.maxOverflowEntries = Math.max(
 			0,
 			Math.trunc(
-				options.maxOverflowEntries ?? DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES,
+				opts.maxOverflowEntries ?? DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES,
 			),
 		);
-		if (options.buffer) {
-			this.buffer = options.buffer;
+		if (opts.buffer) {
+			this.buffer = opts.buffer;
 			this.isShared =
 				typeof SharedArrayBuffer !== 'undefined' &&
-				options.buffer instanceof SharedArrayBuffer;
+				opts.buffer instanceof SharedArrayBuffer;
 			// Layout: [floats (maxNodes * 48 bytes)][Int32 seqlocks (maxNodes * 4 bytes)]
 			const maxNodes = Math.floor(
-				options.buffer.byteLength / (GEOM_BYTES_PER_NODE + 4),
+				opts.buffer.byteLength / (GEOM_BYTES_PER_NODE + 4),
 			);
 			this.maxNodes = maxNodes;
 			this.floats = new Float64Array(
@@ -1111,13 +1113,10 @@ export class LayoutGeometryCache {
 			return;
 		}
 
-		const maxNodes = Math.max(
-			64,
-			options.maxNodes ?? DEFAULT_MAX_GEOMETRY_NODES,
-		);
+		const maxNodes = Math.max(64, opts.maxNodes ?? DEFAULT_MAX_GEOMETRY_NODES);
 		this.maxNodes = maxNodes;
 		const totalBytes = maxNodes * (GEOM_BYTES_PER_NODE + 4);
-		if (canUseSharedArrayBuffer(options.useSharedArrayBuffer)) {
+		if (canUseSharedArrayBuffer(opts.useSharedArrayBuffer)) {
 			this.buffer = new SharedArrayBuffer(totalBytes);
 			this.isShared = true;
 		} else {
