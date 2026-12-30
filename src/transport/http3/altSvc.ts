@@ -21,8 +21,17 @@ export type AltSvcValue = 'clear' | { port: number; maxAge: number }[];
 const DEFAULT_MAX_AGE_S = 24 * 60 * 60;
 const BROKEN_BASE_MS = 5 * 60 * 1000;
 const BROKEN_MAX_MS = 2 * 24 * 60 * 60 * 1000;
-const DIGITS_RE = /^\d{1,5}$/;
 const UNESCAPE_RE = /\\(.)/g;
+
+function isDigits1to5(s: string): boolean {
+	const len = s.length;
+	if (len === 0 || len > 5) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
 
 function stripBrackets(s: string): string {
 	let start = 0;
@@ -97,7 +106,7 @@ export function parseAltSvc(
 		if (colon < 0) continue;
 		const host = stripBrackets(authority.slice(0, colon));
 		const portStr = authority.slice(colon + 1);
-		if (!DIGITS_RE.test(portStr)) continue;
+		if (!isDigits1to5(portStr)) continue;
 		const port = Number(portStr);
 		if (port < 1 || port > 65535) continue;
 		if (host && host.toLowerCase() !== originHostNorm) continue;

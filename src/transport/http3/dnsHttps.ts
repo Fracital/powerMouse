@@ -62,10 +62,10 @@ export function base64url(bytes: Uint8Array): string {
 }
 
 /** offset just past the (possibly compressed) name at `offset`, or -1 */
-function skipName(view: DataView, offset: number, limit: number): number {
+function skipName(bytes: Uint8Array, offset: number, limit: number): number {
 	for (;;) {
 		if (offset >= limit) return -1;
-		const len = view.getUint8(offset);
+		const len = bytes[offset];
 		if (len === 0) return offset + 1;
 		const hi = len & 0xc0;
 		if (hi === 0xc0) return offset + 2 <= limit ? offset + 2 : -1;
@@ -80,58 +80,59 @@ function skipName(view: DataView, offset: number, limit: number): number {
  * A record for the CNAME target the resolver followed counts as the name's.
  */
 export function parseHttpsAnswer(message: ArrayBuffer): HttpsRecord | null {
-	const view = new DataView(message);
-	const limit = view.byteLength;
+	const bytes = new Uint8Array(message);
+	const limit = bytes.byteLength;
 	if (limit < 12) return null;
-	const rcode = view.getUint8(3) & 0x0f;
+	const rcode = bytes[3] & 0x0f;
 	if (rcode !== 0) return null;
-	const questions = view.getUint16(4);
-	const answers = view.getUint16(6);
+	const questions = (bytes[4] << 8) | bytes[5];
+	const answers = (bytes[6] << 8) | bytes[7];
 	let offset = 12;
 	for (let i = 0; i < questions; i++) {
-		offset = skipName(view, offset, limit);
+		offset = skipName(bytes, offset, limit);
 		if (offset < 0 || offset + 4 > limit) return null;
 		offset += 4;
 	}
 	for (let i = 0; i < answers; i++) {
-		offset = skipName(view, offset, limit);
+		offset = skipName(bytes, offset, limit);
 		if (offset < 0 || offset + 10 > limit) return null;
-		const type = view.getUint16(offset);
-		const ttl = view.getUint32(offset + 4);
-		const length = view.getUint16(offset + 8);
+		const type = (bytes[offset] << 8) | bytes[offset + 1];
+		const ttl =
+			((bytes[offset + 4] << 24) |
+				(bytes[offset + 5] << 16) |
+				(bytes[offset + 6] << 8) |
+				bytes[offset + 7]) >>>
+			0;
+		const length = (bytes[offset + 8] << 8) | bytes[offset + 9];
 		const start = offset + 10;
 		const end = start + length;
 		if (end > limit) return null;
 		offset = end;
 		if (type !== TYPE_HTTPS || start + 2 > end) continue;
-		const priority = view.getUint16(start);
+		const priority = (bytes[start] << 8) | bytes[start + 1];
 		if (priority === 0) continue;
 		// the target name is never compressed in RDATA (RFC 9460 2.2)
-		let at = skipName(view, start + 2, end);
+		let at = skipName(bytes, start + 2, end);
 		if (at < 0) continue;
 		const record: HttpsRecord = { h3: false, ttl };
 		while (at + 4 <= end) {
-			const key = view.getUint16(at);
-			const len = view.getUint16(at + 2);
+			const key = (bytes[at] << 8) | bytes[at + 1];
+			const len = (bytes[at + 2] << 8) | bytes[at + 3];
 			const value = at + 4;
 			const next = value + len;
 			if (next > end) break;
 			if (key === KEY_ALPN) {
 				for (let p = value; p < next;) {
-					const n = view.getUint8(p);
+					const n = bytes[p];
 					if (p + 1 + n > next) break;
-					if (
-						n === 2 &&
-						view.getUint8(p + 1) === 0x68 &&
-						view.getUint8(p + 2) === 0x33
-					) {
+					if (n === 2 && bytes[p + 1] === 0x68 && bytes[p + 2] === 0x33) {
 						record.h3 = true;
 						break;
 					}
 					p += n + 1;
 				}
 			} else if (key === KEY_PORT && len === 2) {
-				record.port = view.getUint16(value);
+				record.port = (bytes[value] << 8) | bytes[value + 1];
 			}
 			at = next;
 		}
