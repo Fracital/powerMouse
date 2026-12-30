@@ -30,7 +30,7 @@ export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'sr
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
-export { VirtualSelection, VirtualNotification } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
+export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1111,6 +1111,41 @@ test('VirtualSelection.getRangeAt coerces once and VirtualNotification handles n
 		assert.equal(n2.silent, null);
 		assert.deepEqual(n2.vibrate, [0, 100]);
 		n2.close();
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualGeolocation and VirtualWakeLock accept null config and coerce type once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const geo = new mod.VirtualGeolocation(null);
+		assert.equal(typeof geo.getCurrentPosition, 'function');
+
+		const wl = new mod.VirtualWakeLock(null);
+		let typeCalls = 0;
+		const sentinel = await wl.request({
+			toString() {
+				typeCalls++;
+				return 'screen';
+			},
+		});
+		assert.equal(typeCalls, 1);
+		assert.equal(sentinel.type, 'screen');
+		await sentinel.release();
+
+		let badCalls = 0;
+		await assert.rejects(
+			() =>
+				wl.request({
+					toString() {
+						badCalls++;
+						return 'invalid';
+					},
+				}),
+			(err) => err instanceof TypeError,
+		);
+		assert.equal(badCalls, 1);
 	} finally {
 		cleanup();
 	}

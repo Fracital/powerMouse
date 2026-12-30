@@ -2615,12 +2615,13 @@ export class VirtualGeolocation {
 	private _nextWatchId = 1;
 	private _watches = new Map<number, WatchEntry>();
 
-	constructor(config: VirtualGeolocationConfig = {}) {
-		this._permission = config.permission ?? 'denied';
-		if (config.position instanceof VirtualGeolocationPosition) {
-			this._position = config.position;
-		} else if (config.position) {
-			this._position = new VirtualGeolocationPosition(config.position);
+	constructor(config: VirtualGeolocationConfig | null = {}) {
+		const cfg = config ?? {};
+		this._permission = cfg.permission ?? 'denied';
+		if (cfg.position instanceof VirtualGeolocationPosition) {
+			this._position = cfg.position;
+		} else if (cfg.position) {
+			this._position = new VirtualGeolocationPosition(cfg.position);
 		} else {
 			this._position = null;
 		}
@@ -2995,8 +2996,8 @@ export class VirtualWakeLock {
 	private _allowed: boolean;
 	private _active = new Set<VirtualWakeLockSentinel>();
 
-	constructor(config: VirtualWakeLockConfig = {}) {
-		this._allowed = config.allowed ?? true;
+	constructor(config: VirtualWakeLockConfig | null = {}) {
+		this._allowed = (config ?? {}).allowed ?? true;
 	}
 
 	setAllowed(allowed: boolean): void {
@@ -3006,9 +3007,10 @@ export class VirtualWakeLock {
 	async request(
 		type: VirtualWakeLockType = 'screen',
 	): Promise<VirtualWakeLockSentinel> {
-		if (type !== 'screen') {
+		const lockType = String(type);
+		if (lockType !== 'screen') {
 			throw new TypeError(
-				`Failed to execute 'request' on 'WakeLock': The provided value '${String(type)}' is not a valid enum value of type WakeLockType.`,
+				`Failed to execute 'request' on 'WakeLock': The provided value '${lockType}' is not a valid enum value of type WakeLockType.`,
 			);
 		}
 		if (!this._allowed) {
