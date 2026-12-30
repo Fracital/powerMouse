@@ -867,4 +867,41 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		);
 		assert.equal(lenCoercions, 1);
 	});
+
+	test('VirtualDOM node and classList mutations throw DOMException names', () => {
+		const doc = new VirtualDocument();
+		const div = doc.createElement('div');
+		const other = doc.createElement('span');
+		const text = doc.createTextNode('x');
+		assert.throws(() => text.appendChild(other), {
+			name: 'HierarchyRequestError',
+		});
+		assert.throws(() => div.appendChild(div), {
+			name: 'HierarchyRequestError',
+		});
+		assert.throws(() => div.removeChild(other), { name: 'NotFoundError' });
+		assert.throws(() => div.insertBefore(other, doc.createElement('p')), {
+			name: 'NotFoundError',
+		});
+		assert.throws(() => div.classList.add('a b'), {
+			name: 'InvalidCharacterError',
+		});
+		let posCoercions = 0;
+		const badPos = {
+			toString() {
+				posCoercions++;
+				return 'nope';
+			},
+		};
+		assert.throws(() => div.insertAdjacentHTML(badPos, '<b>x</b>'), {
+			name: 'SyntaxError',
+		});
+		assert.throws(() => div.insertAdjacentElement(badPos, other), {
+			name: 'SyntaxError',
+		});
+		assert.throws(() => div.insertAdjacentText(badPos, 'x'), {
+			name: 'SyntaxError',
+		});
+		assert.equal(posCoercions, 3);
+	});
 });

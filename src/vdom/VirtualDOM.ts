@@ -2236,13 +2236,15 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			this.nodeType === NODE_TYPE.TEXT_NODE ||
 			this.nodeType === NODE_TYPE.COMMENT_NODE
 		) {
-			throw new Error(
+			throw createDOMException(
 				'HierarchyRequestError: text and comment nodes cannot have children',
+				'HierarchyRequestError',
 			);
 		}
 		if (child.nodeType === NODE_TYPE.DOCUMENT_NODE) {
-			throw new Error(
+			throw createDOMException(
 				'HierarchyRequestError: cannot insert a VirtualDocument node',
+				'HierarchyRequestError',
 			);
 		}
 		if (child instanceof VirtualShadowRoot) {
@@ -2252,7 +2254,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			);
 		}
 		if (child === this || isAncestorOf(child, this)) {
-			throw new Error('HierarchyRequestError: cannot insert an ancestor node');
+			throw createDOMException(
+				'HierarchyRequestError: cannot insert an ancestor node',
+				'HierarchyRequestError',
+			);
 		}
 	}
 
@@ -2285,8 +2290,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		let refIndex = this._childNodes.length;
 		if (referenceNode !== null) {
 			if (referenceNode._parentNode !== this || referenceNode._childIndex < 0) {
-				throw new Error(
+				throw createDOMException(
 					'NotFoundError: referenceNode is not a child of this node',
+					'NotFoundError',
 				);
 			}
 			refIndex = referenceNode._childIndex;
@@ -2546,7 +2552,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	removeChild<T extends VirtualNode>(child: T): T {
 		if (child._parentNode !== this || child._childIndex < 0) {
-			throw new Error('NotFoundError: child is not a child of this node');
+			throw createDOMException(
+				'NotFoundError: child is not a child of this node',
+				'NotFoundError',
+			);
 		}
 		const idx = child._childIndex;
 		const prevSibling = child._prevSibling;
