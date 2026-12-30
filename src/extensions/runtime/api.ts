@@ -516,14 +516,17 @@ export function extensionApi(ctx: Context) {
 
 type Details = { tabId?: number | null } | undefined;
 
-const NAMED: Record<string, string> = {
-	red: '#ff0000',
-	green: '#008000',
-	blue: '#0000ff',
-	black: '#000000',
-	white: '#ffffff',
-	transparent: 'rgba(0,0,0,0)',
-};
+const NAMED: Record<string, string> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
+		red: '#ff0000',
+		green: '#008000',
+		blue: '#0000ff',
+		black: '#000000',
+		white: '#ffffff',
+		transparent: 'rgba(0,0,0,0)',
+	},
+);
 
 function toCss(color: unknown): string {
 	if (Array.isArray(color)) {
@@ -849,7 +852,7 @@ async function inject(
 	source: { files?: string[]; code?: string; world?: string },
 	css?: { remove?: boolean; key: string },
 ): Promise<{ frameId: number; result?: unknown; documentId?: string }[]> {
-	if (typeof target?.tabId !== 'number')
+	if (typeof target?.tabId !== 'number' || !Number.isInteger(target.tabId))
 		throw new ApiError('A target tab is required.');
 	const prepared = css
 		? null
@@ -947,8 +950,8 @@ export function tabsApi(ctx: Context) {
 	): Target => ({
 		tabId,
 		allFrames: !!details.allFrames,
-		...(typeof details.frameId === 'number'
-			? { frameIds: [details.frameId] }
+		...(Number.isInteger(details.frameId)
+			? { frameIds: [details.frameId as number] }
 			: {}),
 	});
 	const sourceOf = (details: Record<string, unknown>) =>
@@ -1275,11 +1278,13 @@ export function alarmsApi(ctx: Context) {
 		alarms.delete(name);
 		return true;
 	};
+	const timeoutDelay = (ms: number) =>
+		Math.min(0x7fffffff, Math.max(0, Number.isFinite(ms) ? ms : 0));
 	const schedule = (name: string, when: number, periodInMinutes?: number) => {
 		clear(name);
 		const safeWhen = Number.isFinite(when) ? when : Date.now();
 		const safePeriod =
-			periodInMinutes !== undefined &&
+			typeof periodInMinutes === 'number' &&
 			Number.isFinite(periodInMinutes) &&
 			periodInMinutes > 0
 				? periodInMinutes
@@ -1290,11 +1295,11 @@ export function alarmsApi(ctx: Context) {
 			ctx.event('alarms.onAlarm').dispatch([info(alarm)]);
 			if (alarms.get(name) !== alarm) return;
 			if (alarm.periodInMinutes) {
-				const delay = alarm.periodInMinutes * 60_000;
-				alarm.scheduledTime = Date.now() + delay;
+				const periodMs = alarm.periodInMinutes * 60_000;
+				alarm.scheduledTime = Date.now() + periodMs;
 				alarm.timer = natives.setTimeout(
 					fire,
-					Math.min(delay, 0x7fffffff),
+					timeoutDelay(periodMs),
 				) as unknown as number;
 			} else alarms.delete(name);
 		};
@@ -1304,7 +1309,7 @@ export function alarmsApi(ctx: Context) {
 			periodInMinutes: safePeriod,
 			timer: natives.setTimeout(
 				fire,
-				Math.min(Math.max(0, safeWhen - Date.now()), 0x7fffffff),
+				timeoutDelay(safeWhen - Date.now()),
 			) as unknown as number,
 		});
 	};
@@ -1315,12 +1320,23 @@ export function alarmsApi(ctx: Context) {
 					typeof a === 'string'
 						? [a, (b ?? {}) as Record<string, number>]
 						: ['', (a ?? {}) as Record<string, number>];
+				const rawPeriod = options.periodInMinutes;
+				const periodInMinutes =
+					typeof rawPeriod === 'number' &&
+					Number.isFinite(rawPeriod) &&
+					rawPeriod > 0
+						? rawPeriod
+						: undefined;
 				const optWhen = options.when;
 				const optDelay = options.delayInMinutes;
-				const optPeriod = options.periodInMinutes;
-				const when =
-					optWhen ?? Date.now() + (optDelay ?? optPeriod ?? 0) * 60_000;
-				schedule(name, when, optPeriod);
+				const rawWhen =
+					optWhen !== undefined
+						? Number(optWhen)
+						: Date.now() +
+							(Number.isFinite(optDelay) ? optDelay : (periodInMinutes ?? 0)) *
+								60_000;
+				const when = Number.isFinite(rawWhen) ? rawWhen : Date.now();
+				schedule(name, when, periodInMinutes);
 			},
 			{ voidResult: true },
 		),

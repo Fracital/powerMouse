@@ -224,11 +224,14 @@ export class ChromeEvent {
 			// old declarative API): kept, as Chrome answers them back
 			addRules: (rules: unknown, cb?: unknown) => {
 				const added = (Array.isArray(rules) ? rules : []).map(
-					(rule: Record<string, unknown>) => ({
-						...rule,
-						id: String(rule?.id ?? `_${++this.#ruleIds}_`),
-						priority: Number(rule?.priority ?? 100),
-					}),
+					(rule: Record<string, unknown>) => {
+						const rawPriority = Number(rule?.priority ?? 100);
+						return {
+							...rule,
+							id: String(rule?.id ?? `_${++this.#ruleIds}_`),
+							priority: Number.isFinite(rawPriority) ? rawPriority : 100,
+						};
+					},
 				);
 				for (const rule of added) this.#rules.set(rule.id, rule);
 				answer(cb, added);
