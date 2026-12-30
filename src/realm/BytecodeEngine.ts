@@ -1504,6 +1504,11 @@ class Parser {
 			const arg = this.parseUnary();
 			return { type: 'Unary', op: t.val, arg, line: t.line, col: t.col };
 		}
+		if (t.kind === 'ident' && t.val === 'delete') {
+			// Bail to native evaluation so delete is never misparsed as a global read
+			// followed by an ASI-terminated expression statement.
+			throw new SyntaxError('Unsupported unary operator: delete');
+		}
 		if (t.kind === 'punc' && (t.val === '++' || t.val === '--')) {
 			this.next();
 			const arg = this.parsePostfix();
@@ -2687,7 +2692,33 @@ class FnCompiler {
 	private compileStmt(stmt: Stmt): void {
 		switch (stmt.type) {
 			case 'Empty':
+				return;
 			case 'FuncDecl':
+				if (this.isTopLevel) {
+					const gIdx = this.addGlobal(stmt.name);
+					this.compileFunctionExpr(
+						stmt.name,
+						stmt.params,
+						stmt.body,
+						stmt.line,
+						stmt.col,
+					);
+					this.emit(OP.STORE_GLOBAL, stmt.line, stmt.col);
+					this.emitU16(gIdx);
+					this.emit(OP.POP);
+				} else {
+					const lIdx = this.declareLocal(stmt.name);
+					this.compileFunctionExpr(
+						stmt.name,
+						stmt.params,
+						stmt.body,
+						stmt.line,
+						stmt.col,
+					);
+					this.emit(OP.STORE_LOCAL, stmt.line, stmt.col);
+					this.emitU16(lIdx);
+					this.emit(OP.POP);
+				}
 				return;
 			case 'ExprStmt':
 				this.compileExpr(stmt.expr);
@@ -3112,6 +3143,9 @@ class FnCompiler {
 				if (expr.arg.type !== 'Ident')
 					throw new SyntaxError('Unsupported update target');
 				this.compileExpr(expr.arg);
+				// ECMA-262 13.4.4/13.4.5: coerce operand to numeric before +/- 1 and
+				// before returning the old value for postfix updates.
+				this.emit(OP.POS, expr.line, expr.col);
 				if (!expr.prefix) this.emit(OP.DUP);
 				const oneIdx = this.addConst(1);
 				this.emit(OP.PUSH_CONST);

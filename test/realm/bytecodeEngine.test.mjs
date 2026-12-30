@@ -425,4 +425,69 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			null,
 		);
 	});
+
+	it('compiles nested FuncDecl, bails on delete, and coerces ++/-- operands to numeric', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave29.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({
+				NaN,
+				Infinity,
+				undefined,
+				Object,
+				String,
+			});
+		};
+
+		// Nested function declarations inside if/else/try/block statements.
+		assert.equal(
+			run(
+				'(function(){ var a = 1, b = 2, x = 0; if (false) { function helper(u){ return u + a; } x = helper(1); } else { function helper(u){ return u + b; } x = helper(2); } return x; })();',
+			),
+			4,
+		);
+		assert.equal(
+			run(
+				'(function(){ var a = 10, x = 0; try { function helper(u){ return u + a; } x = helper(5); } catch (e) { a = 99; } return a + ":" + x; })();',
+			),
+			'10:15',
+		);
+		assert.equal(
+			run(
+				'(function(){ var b = 3, y = 0; { function inner(v){ return v * 2 + b; } y = inner(4); } return y; })();',
+			),
+			11,
+		);
+
+		// delete must bail to native evaluation rather than misparse as an identifier.
+		assert.equal(
+			compileToBytecode(
+				'var o = { p: 1 }; delete o.p; o.p === undefined;',
+				'del.js',
+			),
+			null,
+		);
+
+		// Prefix and postfix ++/-- must coerce strings, arrays, and objects with ToNumber.
+		assert.equal(
+			run(
+				'(function(){ var s = "number"; var old = s++; return String(old) + ":" + String(s); })();',
+			),
+			'NaN:NaN',
+		);
+		assert.equal(
+			run(
+				'(function(){ var n = "5"; var old = n++; return String(old) + ":" + String(n); })();',
+			),
+			'5:6',
+		);
+		assert.equal(
+			run('(function(){ var a = [1, 2]; a++; return String(a); })();'),
+			'NaN',
+		);
+		assert.equal(
+			run('(function(){ var o = { p: 1 }; o++; return String(o); })();'),
+			'NaN',
+		);
+	});
 });
