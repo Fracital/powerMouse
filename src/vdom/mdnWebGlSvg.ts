@@ -7320,14 +7320,16 @@ export class VirtualSVGGeometryElement extends VirtualSVGGraphicsElement {
 	}
 
 	isPointInFill(point: VirtualDOMPointInit = {}): boolean {
-		const px = Number(point.x ?? 0);
-		const py = Number(point.y ?? 0);
+		const p = point ?? {};
+		const px = Number(p.x ?? 0);
+		const py = Number(p.y ?? 0);
 		return pointInSubpathsFill(this._getGeometrySubpaths(), px, py);
 	}
 
 	isPointInStroke(point: VirtualDOMPointInit = {}): boolean {
-		const px = Number(point.x ?? 0);
-		const py = Number(point.y ?? 0);
+		const p = point ?? {};
+		const px = Number(p.x ?? 0);
+		const py = Number(p.y ?? 0);
 		return pointInSubpathsStroke(
 			this._getGeometrySubpaths(),
 			px,
@@ -7631,19 +7633,21 @@ export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
 	}
 
 	override isPointInFill(point: VirtualDOMPointInit = {}): boolean {
+		const p = point ?? {};
 		const r = this.r.baseVal.value;
 		if (r <= 0) return false;
-		const dx = Number(point.x ?? 0) - this.cx.baseVal.value;
-		const dy = Number(point.y ?? 0) - this.cy.baseVal.value;
+		const dx = Number(p.x ?? 0) - this.cx.baseVal.value;
+		const dy = Number(p.y ?? 0) - this.cy.baseVal.value;
 		return dx * dx + dy * dy <= r * r;
 	}
 
 	override isPointInStroke(point: VirtualDOMPointInit = {}): boolean {
+		const p = point ?? {};
 		const r = this.r.baseVal.value;
 		if (r <= 0) return false;
 		const dist = Math.hypot(
-			Number(point.x ?? 0) - this.cx.baseVal.value,
-			Number(point.y ?? 0) - this.cy.baseVal.value,
+			Number(p.x ?? 0) - this.cx.baseVal.value,
+			Number(p.y ?? 0) - this.cy.baseVal.value,
 		);
 		return Math.abs(dist - r) <= parseStrokeWidth(this) / 2 + 1e-9;
 	}
@@ -8020,8 +8024,9 @@ export class VirtualSVGTextElement extends VirtualSVGGraphicsElement {
 	}
 
 	getCharNumAtPosition(point: VirtualDOMPointInit = {}): number {
-		const px = Number(point.x ?? 0);
-		const py = Number(point.y ?? 0);
+		const p = point ?? {};
+		const px = Number(p.x ?? 0);
+		const py = Number(p.y ?? 0);
 		const total = this.getNumberOfChars();
 		for (let i = 0; i < total; i++) {
 			const ext = this.getExtentOfChar(i);
