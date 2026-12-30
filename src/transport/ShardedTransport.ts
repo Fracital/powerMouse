@@ -1116,18 +1116,27 @@ class ShardedTransport implements ProxyTransport {
 			);
 		return [
 			(data) => {
-				port.postMessage(
-					{ type: 'data', data } satisfies ShardSocketMessage,
-					transferablesOf(data),
-				);
+				try {
+					port.postMessage(
+						{ type: 'data', data } satisfies ShardSocketMessage,
+						transferablesOf(data),
+					);
+				} catch (error) {
+					return Promise.reject(error);
+				}
 				return new Promise<void>((resolve) => leaving.push(resolve));
 			},
-			(code, reason) =>
-				port.postMessage({
-					type: 'close',
-					code,
-					reason,
-				} satisfies ShardSocketMessage),
+			(code, reason) => {
+				try {
+					port.postMessage({
+						type: 'close',
+						code,
+						reason,
+					} satisfies ShardSocketMessage);
+				} catch {
+					// shard port already closed
+				}
+			},
 		];
 	}
 

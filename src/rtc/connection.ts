@@ -675,7 +675,11 @@ export class Connection {
 	}
 
 	#post(message: WorkerMessage, transfer: Transferable[] = []) {
-		this.#port.postMessage(message, transfer);
+		try {
+			this.#port.postMessage(message, transfer);
+		} catch {
+			// page port closed
+		}
 	}
 	#event(event: WorkerEvent, transfer: Transferable[] = []) {
 		if (!this.#closed) this.#post(event, transfer);
