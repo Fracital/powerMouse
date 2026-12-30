@@ -28,7 +28,7 @@ test('VirtualTransformStream close() isolates readableController.close() after f
 	const source = read('src/realm/mdnStreamsCrypto.ts');
 	const body = sliceAfter(
 		source,
-		'await transformer.flush(transformController);',
+		'await tf.flush(transformController);',
 		220,
 	);
 	assert.match(body, /try\s*\{\s*readableController\.close\(\);\s*\}\s*catch/);
