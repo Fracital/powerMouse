@@ -2219,7 +2219,11 @@ export class VirtualTreeWalker {
 		let node: VirtualNode | null = this.currentNode;
 		while (node && node !== this.root) {
 			node = node.parentNode;
-			if (node && this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
+			if (
+				node &&
+				node !== this.root &&
+				this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT
+			) {
 				this.currentNode = node;
 				return node;
 			}
@@ -2323,7 +2327,7 @@ export class VirtualTreeWalker {
 				sibling = node.previousSibling;
 			}
 			const parent: VirtualNode | null = node.parentNode;
-			if (node === this.root || !parent) return null;
+			if (node === this.root || !parent || parent === this.root) return null;
 			node = parent;
 			if (this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
 				this.currentNode = node;

@@ -32,9 +32,15 @@ await Promise.all([
 	}),
 ]);
 
-const { VirtualAbortController, VirtualAbortSignal } = await import(
-	pathToFileURL(domCorePath).href
+const { VirtualDocument } = await import(
+	pathToFileURL(`${root}dist/vdom.mjs`).href
 );
+const {
+	VirtualAbortController,
+	VirtualAbortSignal,
+	VirtualNodeFilter,
+	VirtualTreeWalker,
+} = await import(pathToFileURL(domCorePath).href);
 const { VirtualCSSStyleSheet, VirtualMediaQueryList } = await import(
 	pathToFileURL(cssomPath).href
 );
@@ -97,5 +103,75 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.deepEqual(seen, ['listener']);
 		assert.equal(anySig.aborted, true);
 		assert.equal(anySig.reason, 'stop');
+	});
+
+	test('VirtualTreeWalker.parentNode and previousNode never step onto or filter root', () => {
+		const doc = new VirtualDocument();
+		const rootEl = doc.createElement('div');
+		const child = doc.createElement('span');
+		rootEl.appendChild(child);
+		doc.appendChild(rootEl);
+
+		const seen = [];
+		const walker = new VirtualTreeWalker(
+			rootEl,
+			VirtualNodeFilter.SHOW_ELEMENT,
+			(node) => {
+				seen.push(node.localName);
+				return VirtualNodeFilter.FILTER_ACCEPT;
+			},
+		);
+		walker.currentNode = child;
+
+		assert.equal(walker.parentNode(), null);
+		assert.equal(walker.currentNode, child);
+		assert.equal(walker.previousNode(), null);
+		assert.equal(walker.currentNode, child);
+		assert.deepEqual(seen, []);
+	});
+
+	test('VirtualCSSMediaRule.media mutations invalidate parentStyleSheet._rawCssText', () => {
+		const sheet = new VirtualCSSStyleSheet();
+		sheet.replaceSync('@media screen { .a { color: red; } }');
+		const mediaRule = sheet.cssRules[0];
+
+		mediaRule.media.appendMedium('print');
+		assert.equal(sheet._rawCssText, null);
+		assert.equal(mediaRule.conditionText, 'screen, print');
+
+		sheet._rawCssText = 'stale';
+		mediaRule.media.deleteMedium('print');
+		assert.equal(sheet._rawCssText, null);
+		assert.equal(mediaRule.conditionText, 'screen');
+
+		sheet._rawCssText = 'stale';
+		mediaRule.media.mediaText = '(min-width: 768px)';
+		assert.equal(sheet._rawCssText, null);
+		assert.equal(mediaRule.conditionText, '(min-width: 768px)');
+	});
+
+	test('CSS insertRule and deleteRule reject NaN/Infinity and truncate fractional indices', () => {
+		const sheet = new VirtualCSSStyleSheet();
+		sheet.replaceSync(
+			'.a { color: red; } @media screen { .b { color: blue; } }',
+		);
+		const mediaRule = sheet.cssRules[1];
+
+		assert.throws(() => sheet.insertRule('.x {}', NaN), {
+			name: 'IndexSizeError',
+		});
+		assert.throws(() => sheet.insertRule('.x {}', Infinity), {
+			name: 'IndexSizeError',
+		});
+		assert.throws(() => sheet.deleteRule(NaN), { name: 'IndexSizeError' });
+		assert.throws(() => mediaRule.deleteRule(NaN), { name: 'IndexSizeError' });
+		assert.throws(() => mediaRule.insertRule('.y {}', Infinity), {
+			name: 'IndexSizeError',
+		});
+
+		const inserted = sheet.insertRule('.c { color: green; }', 1.9);
+		assert.equal(inserted, 1);
+		assert.equal(sheet.cssRules.length, 3);
+		assert.equal(sheet.cssRules[1].selectorText, '.c');
 	});
 });

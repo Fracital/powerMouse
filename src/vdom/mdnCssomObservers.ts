@@ -317,9 +317,11 @@ export class VirtualCSSStyleDeclaration {
 
 export class VirtualMediaList {
 	private _items: string[] = [];
+	private _onMutate?: () => void;
 
-	constructor(mediaText = '') {
+	constructor(mediaText = '', onMutate?: () => void) {
 		this.mediaText = mediaText;
+		this._onMutate = onMutate;
 	}
 
 	get length(): number {
@@ -335,6 +337,7 @@ export class VirtualMediaList {
 			.split(',')
 			.map((s) => s.trim())
 			.filter((s) => s.length > 0);
+		this._onMutate?.();
 	}
 
 	item(index: number): string | null {
@@ -347,6 +350,7 @@ export class VirtualMediaList {
 		if (!clean) return;
 		if (!this._items.includes(clean)) {
 			this._items.push(clean);
+			this._onMutate?.();
 		}
 	}
 
@@ -355,6 +359,7 @@ export class VirtualMediaList {
 		const idx = this._items.indexOf(clean);
 		if (idx !== -1) {
 			this._items.splice(idx, 1);
+			this._onMutate?.();
 		}
 	}
 
@@ -372,6 +377,23 @@ export class VirtualMediaList {
 // ---------------------------------------------------------------------------
 // VirtualCSSRule, VirtualCSSStyleRule, VirtualCSSMediaRule, VirtualCSSStyleSheet
 // ---------------------------------------------------------------------------
+
+function assertRuleIndex(
+	index: number,
+	len: number,
+	allowEnd: boolean,
+): number {
+	const raw = Number(index);
+	const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+	const max = allowEnd ? len : len - 1;
+	if (!Number.isFinite(idx) || idx < 0 || idx > max) {
+		throw new DOMException(
+			`Index ${index} out of bounds (0..${max})`,
+			'IndexSizeError',
+		);
+	}
+	return idx;
+}
 
 export abstract class VirtualCSSRule {
 	static readonly STYLE_RULE = 1;
@@ -416,26 +438,16 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 	}
 
 	insertRule(rule: string, index = 0): number {
-		if (index < 0 || index > this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length})`,
-				'IndexSizeError',
-			);
-		}
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
-		this.cssRules.splice(index, 0, parsed);
+		this.cssRules.splice(idx, 0, parsed);
 		this.parentStyleSheet?._notifyMutated();
-		return index;
+		return idx;
 	}
 
 	deleteRule(index: number): void {
-		if (index < 0 || index >= this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
-				'IndexSizeError',
-			);
-		}
-		const [removed] = this.cssRules.splice(index, 1);
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
 		removed.parentRule = null;
 		removed.parentStyleSheet = null;
 		this.parentStyleSheet?._notifyMutated();
@@ -449,7 +461,9 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 
 	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
 		super();
-		this.media = new VirtualMediaList(conditionText);
+		this.media = new VirtualMediaList(conditionText, () => {
+			this.parentStyleSheet?._notifyMutated?.();
+		});
 		for (const r of rules) {
 			r.parentRule = this;
 			this.cssRules.push(r);
@@ -462,7 +476,6 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 
 	set conditionText(value: string) {
 		this.media.mediaText = String(value ?? '');
-		this.parentStyleSheet?._notifyMutated();
 	}
 
 	get cssText(): string {
@@ -473,26 +486,16 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 	}
 
 	insertRule(rule: string, index = 0): number {
-		if (index < 0 || index > this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length})`,
-				'IndexSizeError',
-			);
-		}
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
-		this.cssRules.splice(index, 0, parsed);
+		this.cssRules.splice(idx, 0, parsed);
 		this.parentStyleSheet?._notifyMutated();
-		return index;
+		return idx;
 	}
 
 	deleteRule(index: number): void {
-		if (index < 0 || index >= this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
-				'IndexSizeError',
-			);
-		}
-		const [removed] = this.cssRules.splice(index, 1);
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
 		removed.parentRule = null;
 		removed.parentStyleSheet = null;
 		this.parentStyleSheet?._notifyMutated();
@@ -649,26 +652,16 @@ export class VirtualCSSStyleSheet {
 	}
 
 	insertRule(rule: string, index = 0): number {
-		if (index < 0 || index > this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length})`,
-				'IndexSizeError',
-			);
-		}
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
 		const parsed = parseSingleRule(rule, this, null);
-		this.cssRules.splice(index, 0, parsed);
+		this.cssRules.splice(idx, 0, parsed);
 		this._rawCssText = null;
-		return index;
+		return idx;
 	}
 
 	deleteRule(index: number): void {
-		if (index < 0 || index >= this.cssRules.length) {
-			throw new DOMException(
-				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
-				'IndexSizeError',
-			);
-		}
-		const [removed] = this.cssRules.splice(index, 1);
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
 		removed.parentStyleSheet = null;
 		removed.parentRule = null;
 		this._rawCssText = null;

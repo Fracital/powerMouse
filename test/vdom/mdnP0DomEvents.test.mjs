@@ -588,7 +588,8 @@ describe('P0-DOM-Core: VirtualTreeWalker & VirtualNodeFilter', () => {
 		assert.equal(walker.nextNode(), bChild);
 		assert.equal(walker.nextNode(), c);
 		assert.equal(walker.nextNode(), null);
-		assert.equal(walker.parentNode(), root);
+		assert.equal(walker.parentNode(), null);
+		walker.currentNode = root;
 		assert.equal(walker.lastChild(), c);
 
 		// FILTER_REJECT skips entire subtree of <section>.
