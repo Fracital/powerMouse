@@ -1390,26 +1390,36 @@ export class VirtualWebGLRenderingContext {
 	// --- Viewport, Scissor, Clear, Masks ---
 
 	viewport(x: number, y: number, width: number, height: number): void {
-		if (width < 0 || height < 0) {
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
 		this._viewport = [
-			Math.trunc(x),
-			Math.trunc(y),
+			Number.isFinite(x) ? Math.trunc(x) : 0,
+			Number.isFinite(y) ? Math.trunc(y) : 0,
 			Math.trunc(width),
 			Math.trunc(height),
 		];
 	}
 
 	scissor(x: number, y: number, width: number, height: number): void {
-		if (width < 0 || height < 0) {
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
 		this._scissor = [
-			Math.trunc(x),
-			Math.trunc(y),
+			Number.isFinite(x) ? Math.trunc(x) : 0,
+			Number.isFinite(y) ? Math.trunc(y) : 0,
 			Math.trunc(width),
 			Math.trunc(height),
 		];
@@ -3245,7 +3255,12 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		if (width < 0 || height < 0) {
+		if (
+			!Number.isFinite(width) ||
+			!Number.isFinite(height) ||
+			width < 0 ||
+			height < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}

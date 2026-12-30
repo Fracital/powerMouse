@@ -453,4 +453,21 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.bufferData(gl.ARRAY_BUFFER, NaN, gl.STATIC_DRAW);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext viewport, scissor, and renderbufferStorage reject non-finite dimensions', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+
+		gl.viewport(0, 0, NaN, 16);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.scissor(0, 0, 16, Infinity);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+
+		const rb = gl.createRenderbuffer();
+		gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+		gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, Infinity, 16);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 16, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });
