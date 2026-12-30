@@ -672,8 +672,8 @@ export class VirtualAudioBuffer {
 		bufferId?: number,
 		hostDecoded = false,
 	) {
-		const numberOfChannels = options.numberOfChannels ?? 1;
-		const length = Math.floor(options.length);
+		const numberOfChannels = Number(options.numberOfChannels ?? 1);
+		const length = Math.floor(Number(options.length));
 		const sampleRate = Number(options.sampleRate);
 		if (
 			!Number.isInteger(numberOfChannels) ||
@@ -717,10 +717,11 @@ export class VirtualAudioBuffer {
 	}
 
 	getChannelData(channel: number): Float32Array {
-		const ch = Math.trunc(Number(channel));
-		if (!Number.isFinite(ch) || ch < 0 || ch >= this.numberOfChannels) {
+		const raw = Number(channel);
+		const ch = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		if (ch < 0 || ch >= this.numberOfChannels) {
 			throw new VirtualAudioRtcDOMException(
-				`Channel index ${channel} out of bounds`,
+				`Channel index ${ch} out of bounds`,
 				'IndexSizeError',
 			);
 		}
@@ -1540,21 +1541,22 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 	}
 
 	set type(value: VirtualOscillatorType) {
-		if (value === 'custom') {
+		const t = String(value);
+		if (t === 'custom') {
 			throw new VirtualAudioRtcDOMException(
 				'Use setPeriodicWave to set custom oscillator type',
 				'InvalidStateError',
 			);
 		}
 		if (
-			value !== 'sine' &&
-			value !== 'square' &&
-			value !== 'sawtooth' &&
-			value !== 'triangle'
+			t !== 'sine' &&
+			t !== 'square' &&
+			t !== 'sawtooth' &&
+			t !== 'triangle'
 		) {
-			throw new TypeError(`Invalid oscillator type: ${String(value)}`);
+			throw new TypeError(`Invalid oscillator type: ${t}`);
 		}
-		this.#type = value;
+		this.#type = t;
 		this.#periodicWave = null;
 	}
 
@@ -2092,34 +2094,32 @@ export class VirtualAnalyserNode extends VirtualAudioNode {
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualAnalyserOptions = {},
+		options: VirtualAnalyserOptions | null = {},
 	) {
-		super(context, 1, 1, options);
-		if (options.fftSize !== undefined) {
-			this.fftSize = options.fftSize;
+		const opts = options ?? {};
+		super(context, 1, 1, opts);
+		if (opts.fftSize !== undefined) {
+			this.fftSize = opts.fftSize;
 		}
-		if (
-			options.minDecibels !== undefined &&
-			options.maxDecibels !== undefined
-		) {
-			if (options.minDecibels >= options.maxDecibels) {
+		if (opts.minDecibels !== undefined && opts.maxDecibels !== undefined) {
+			if (opts.minDecibels >= opts.maxDecibels) {
 				throw new VirtualAudioRtcDOMException(
 					'minDecibels must be less than maxDecibels',
 					'IndexSizeError',
 				);
 			}
-			this.#minDecibels = options.minDecibels;
-			this.#maxDecibels = options.maxDecibels;
+			this.#minDecibels = opts.minDecibels;
+			this.#maxDecibels = opts.maxDecibels;
 		} else {
-			if (options.minDecibels !== undefined) {
-				this.minDecibels = options.minDecibels;
+			if (opts.minDecibels !== undefined) {
+				this.minDecibels = opts.minDecibels;
 			}
-			if (options.maxDecibels !== undefined) {
-				this.maxDecibels = options.maxDecibels;
+			if (opts.maxDecibels !== undefined) {
+				this.maxDecibels = opts.maxDecibels;
 			}
 		}
-		if (options.smoothingTimeConstant !== undefined) {
-			this.smoothingTimeConstant = options.smoothingTimeConstant;
+		if (opts.smoothingTimeConstant !== undefined) {
+			this.smoothingTimeConstant = opts.smoothingTimeConstant;
 		}
 	}
 

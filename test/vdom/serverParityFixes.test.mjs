@@ -32,7 +32,7 @@ export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEv
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 export { VirtualTransformStream, VirtualByteLengthQueuingStrategy, VirtualReadableStream, VirtualWritableStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
-export { VirtualAudioParam, VirtualRTCSessionDescription } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebAudioRtc.ts'))};
+export { VirtualAudioParam, VirtualRTCSessionDescription, VirtualAudioBuffer, VirtualAnalyserNode, VirtualOfflineAudioContext } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebAudioRtc.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1278,6 +1278,25 @@ test('VirtualAudioParam and VirtualRTCSessionDescription coerce enum strings onc
 			(err) => err instanceof TypeError,
 		);
 		assert.equal(badSdpCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualAudioBuffer normalizes channel index and VirtualAnalyserNode accepts null options', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const buf = new mod.VirtualAudioBuffer({
+			numberOfChannels: 2,
+			length: 4,
+			sampleRate: 48000,
+		});
+		assert.equal(buf.getChannelData(Number.NaN), buf.getChannelData(0));
+		assert.equal(buf.getChannelData(1.9), buf.getChannelData(1));
+
+		const ctx = new mod.VirtualOfflineAudioContext(1, 128, 48000);
+		const analyser = new mod.VirtualAnalyserNode(ctx, null);
+		assert.equal(analyser.fftSize, 2048);
 	} finally {
 		cleanup();
 	}
