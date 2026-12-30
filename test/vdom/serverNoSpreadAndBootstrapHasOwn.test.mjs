@@ -20,7 +20,7 @@ test('server files avoid unbounded push spreads and guard edgeBundle for..in loo
 	assert.doesNotMatch(regSrc, /loaded\.userScripts\.push\(\.\.\.added\)/);
 
 	const edgeSrc = fs.readFileSync('src/server/edgeBundle.ts', 'utf8');
-	assert.match(edgeSrc, /if\(h\.call\(d\.g,k\)\)/);
-	assert.match(edgeSrc, /if\(h\.call\(d\.l,k\)\)/);
-	assert.match(edgeSrc, /if\(h\.call\(d\.s,k\)\)/);
+	assert.match(edgeSrc, /if\(!h\.call\(d\.g,k\)\|\|k==='__proto__'/);
+	assert.match(edgeSrc, /if\(!h\.call\(d\.l,k\)\)continue;/);
+	assert.match(edgeSrc, /if\(!h\.call\(d\.s,k\)\)continue;/);
 });
