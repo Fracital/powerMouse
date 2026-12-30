@@ -855,7 +855,12 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 		output = 0,
 		input = 0,
 	): VirtualAudioNode | void {
-		if (output < 0 || output >= this.numberOfOutputs) {
+		const outIdx = Math.trunc(Number(output));
+		if (
+			!Number.isFinite(outIdx) ||
+			outIdx < 0 ||
+			outIdx >= this.numberOfOutputs
+		) {
 			throw new VirtualAudioRtcDOMException(
 				`Output index ${output} out of bounds`,
 				'IndexSizeError',
@@ -871,7 +876,12 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 				'InvalidAccessError',
 			);
 		}
-		if (input < 0 || input >= destination.numberOfInputs) {
+		const inIdx = Math.trunc(Number(input));
+		if (
+			!Number.isFinite(inIdx) ||
+			inIdx < 0 ||
+			inIdx >= destination.numberOfInputs
+		) {
 			throw new VirtualAudioRtcDOMException(
 				`Input index ${input} out of bounds`,
 				'IndexSizeError',
