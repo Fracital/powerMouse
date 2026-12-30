@@ -469,7 +469,7 @@ export function registerExtensionsDomain(
 				const limit =
 					typeof params.limit === 'number' &&
 					Number.isFinite(params.limit) &&
-					params.limit > 0
+					params.limit >= 1
 						? Math.floor(params.limit)
 						: undefined;
 				if (manager.getBackgroundLogs) {
