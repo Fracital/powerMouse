@@ -4222,7 +4222,18 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 				}
 			} else {
 				for (let j = 0; j < rn.e.length; j++) {
-					obj[rn.e[j][0]] = revive(rn.e[j][1]);
+					const k = rn.e[j][0];
+					const v = revive(rn.e[j][1]);
+					if (k === '__proto__') {
+						Object.defineProperty(obj, k, {
+							value: v,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						});
+					} else {
+						obj[k] = v;
+					}
 				}
 			}
 		}
