@@ -259,8 +259,9 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	item(index: number): string {
-		const idx = Math.trunc(Number(index));
-		if (!Number.isFinite(idx) || idx < 0 || idx >= this._props.size) return '';
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		if (idx < 0 || idx >= this._props.size) return '';
 		let i = 0;
 		for (const key of this._props.keys()) {
 			if (i === idx) return key;
@@ -282,14 +283,16 @@ export class VirtualCSSStyleDeclaration {
 	setProperty(property: string, value: string | null, priority = ''): void {
 		const key = camelToKebabCSS(String(property));
 		if (!key) return;
-		if (value === null || value === undefined || String(value).trim() === '') {
+		const val =
+			value === null || value === undefined ? '' : String(value).trim();
+		if (val === '') {
 			this.removeProperty(key);
 			return;
 		}
 		const normPriority =
 			String(priority).trim().toLowerCase() === 'important' ? 'important' : '';
 		this._props.set(key, {
-			value: String(value).trim(),
+			value: val,
 			priority: normPriority,
 		});
 		if (this._onChange) this._onChange();
@@ -1640,15 +1643,21 @@ export class VirtualIntersectionObserver {
 		this.delay = opts.delay ?? 0;
 
 		const rawThresholds = opts.threshold ?? 0;
-		const list = Array.isArray(rawThresholds)
-			? rawThresholds.slice()
+		const rawList = Array.isArray(rawThresholds)
+			? rawThresholds
 			: [rawThresholds];
-		if (list.length === 0) list.push(0);
-		for (const t of list) {
-			if (typeof t !== 'number' || Number.isNaN(t) || t < 0 || t > 1) {
-				throw new RangeError(
-					`IntersectionObserver threshold must be between 0 and 1, got ${t}`,
-				);
+		const list: number[] = [];
+		if (rawList.length === 0) {
+			list.push(0);
+		} else {
+			for (const t of rawList) {
+				const n = Number(t);
+				if (!Number.isFinite(n) || n < 0 || n > 1) {
+					throw new RangeError(
+						`IntersectionObserver threshold must be between 0 and 1, got ${n}`,
+					);
+				}
+				list.push(n);
 			}
 		}
 		list.sort((a, b) => a - b);

@@ -27,6 +27,7 @@ export { VirtualHTMLInputElement, VirtualHTMLMediaElement, VirtualHTMLDialogElem
 export { VirtualMediaSource, VirtualSourceBuffer } from ${JSON.stringify(join(cwd, 'src/vdom/WorkerGraphicsMediaApis.ts'))};
 export { VirtualCanvasGradient, VirtualPath2D } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCanvasGraphics.ts'))};
 export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'src/vdom/mdnWebGlSvg.ts'))};
+export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -891,6 +892,40 @@ test('VirtualSVGLength and VirtualSVGAngle validate NaN unitType/values and coer
 			() => angle.convertToSpecifiedUnits(Number.NaN),
 			(err) => err.name === 'NotSupportedError',
 		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualCSSStyleDeclaration and VirtualIntersectionObserver coerce WebIDL args once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const style = new mod.VirtualCSSStyleDeclaration();
+		let valCalls = 0;
+		style.setProperty('color', {
+			toString() {
+				valCalls++;
+				return 'red';
+			},
+		});
+		assert.equal(valCalls, 1);
+		assert.equal(style.getPropertyValue('color'), 'red');
+		assert.equal(style.item(Number.NaN), 'color');
+
+		let tCalls = 0;
+		const obs = new mod.VirtualIntersectionObserver(() => {}, {
+			threshold: [
+				{
+					valueOf() {
+						tCalls++;
+						return 0.5;
+					},
+				},
+				'0.25',
+			],
+		});
+		assert.equal(tCalls, 1);
+		assert.deepEqual(obs.thresholds, [0.25, 0.5]);
 	} finally {
 		cleanup();
 	}
