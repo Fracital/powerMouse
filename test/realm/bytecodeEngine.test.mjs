@@ -266,4 +266,26 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			disposeContext(ctx);
 		}
 	});
+
+	it('supports recursive named function expressions and hoists FuncDecl after return', () => {
+		const modRec = compileToBytecode(
+			'var f = function fact(n) { if (n <= 1) return 1; return n * fact(n - 1); }; f(5) + ":" + typeof fact;',
+			'rec.js',
+		);
+		assert.ok(modRec !== null);
+		assert.equal(
+			new BytecodeEngine(modRec, { executionMode: 'bytecode' }).execute({}),
+			'120:undefined',
+		);
+
+		const modHoist = compileToBytecode(
+			'function outer() { return inner(); function inner() { return 42; } } outer();',
+			'hoist.js',
+		);
+		assert.ok(modHoist !== null);
+		assert.equal(
+			new BytecodeEngine(modHoist, { executionMode: 'bytecode' }).execute({}),
+			42,
+		);
+	});
 });

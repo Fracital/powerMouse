@@ -2005,7 +2005,16 @@ function optimizeStmtList(list: Stmt[], c: AOTCounters): Stmt[] {
 			opt.type === 'Continue'
 		) {
 			if (i + 1 < list.length) {
-				c.deadBranchesEliminated += list.length - 1 - i;
+				// Preserve hoisted function declarations that appear after an abrupt
+				// completion; only statements that cannot hoist are dead.
+				for (let j = i + 1; j < list.length; j++) {
+					const tail = list[j];
+					if (tail.type === 'FuncDecl') {
+						out.push(optimizeStmt(tail, c));
+					} else {
+						c.deadBranchesEliminated++;
+					}
+				}
 			}
 			break;
 		}
@@ -2221,6 +2230,10 @@ class FnCompiler {
 		readonly parent: FnCompiler | null,
 		readonly moduleFns: FunctionBytecode[],
 		readonly isTopLevel: boolean,
+		readonly selfBinding: {
+			name: string;
+			parentLocalIdx: number;
+		} | null = null,
 	) {
 		for (const p of params) this.locals.push(p);
 	}
@@ -2246,6 +2259,9 @@ class FnCompiler {
 	}
 
 	private resolveUpvalue(name: string): number {
+		if (this.selfBinding && this.selfBinding.name === name) {
+			return this.addUpvalue(true, this.selfBinding.parentLocalIdx);
+		}
 		if (!this.parent) return -1;
 		const localIdx = this.parent.resolveLocal(name);
 		if (localIdx !== -1) {
@@ -2531,16 +2547,26 @@ class FnCompiler {
 		body: Stmt[],
 		line: number,
 		col: number,
+		bindSelf = false,
 	): void {
 		const fnIdx = this.moduleFns.length;
 		// Reserve slot before compiling nested functions
 		this.moduleFns.push(null as unknown as FunctionBytecode);
+		const selfLocalIdx =
+			bindSelf && name !== null
+				? this.declareLocal(`\0fn_${fnIdx}_${name}`)
+				: -1;
+		const selfBinding =
+			selfLocalIdx !== -1 && name !== null
+				? { name, parentLocalIdx: selfLocalIdx }
+				: null;
 		const child = new FnCompiler(
 			name ?? '<anonymous>',
 			params,
 			this,
 			this.moduleFns,
 			false,
+			selfBinding,
 		);
 		child.compileBody(body);
 		const localSet = new Set<string>(params);
@@ -2561,6 +2587,12 @@ class FnCompiler {
 		const cIdx = this.addConst({ funcIndex: fnIdx });
 		this.emit(OP.MAKE_CLOSURE, line, col);
 		this.emitU16(cIdx);
+		if (selfLocalIdx !== -1) {
+			// Store without popping so the closure remains on the stack while
+			// its own upvalue cell references itself for recursion.
+			this.emit(OP.STORE_LOCAL, line, col);
+			this.emitU16(selfLocalIdx);
+		}
 	}
 
 	private compileExpr(expr: Expr): void {
@@ -2850,6 +2882,7 @@ class FnCompiler {
 					expr.body,
 					expr.line,
 					expr.col,
+					expr.name !== null,
 				);
 				return;
 		}
