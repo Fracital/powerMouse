@@ -6072,8 +6072,9 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 			);
 		}
 		let scopeUrl: URL;
-		if (options?.scope) {
-			const scopeText = String(options.scope);
+		const rawScope = options?.scope;
+		if (rawScope) {
+			const scopeText = String(rawScope);
 			try {
 				scopeUrl = new URL(scopeText, baseUrl);
 			} catch {
