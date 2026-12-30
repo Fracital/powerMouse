@@ -927,6 +927,8 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 	return new VirtualTextDecoder('utf-8').decode(new Uint8Array(bytes));
 }
 
+const HEX_UPPER = '0123456789ABCDEF';
+
 function encodeFormUrlEncodedComponent(str: string): string {
 	const bytes = encodeUtf8(str);
 	let out = '';
@@ -945,7 +947,7 @@ function encodeFormUrlEncodedComponent(str: string): string {
 		) {
 			out += String.fromCharCode(b);
 		} else {
-			out += '%' + b.toString(16).toUpperCase().padStart(2, '0');
+			out += '%' + HEX_UPPER[(b >>> 4) & 0xf] + HEX_UPPER[b & 0xf];
 		}
 	}
 	return out;
