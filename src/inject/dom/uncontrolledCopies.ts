@@ -541,12 +541,81 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					? 'script cors'
 					: `script ${mode(element)}`;
 			case 'link': {
-				const rel = (element.getAttribute('rel') ?? '')
-					.toLowerCase()
-					.split(WS_SPLIT_RE);
-				if (rel.includes('stylesheet')) return `style ${mode(element)}`;
-				if (rel.includes('modulepreload')) return 'script cors';
-				if (rel.includes('preload')) {
+				const rawRel = element.getAttribute('rel') ?? '';
+				let relKind = 0;
+				let i = 0;
+				let flags = 0;
+				const len = rawRel.length;
+				while (i < len) {
+					let c = rawRel.charCodeAt(i);
+					if (c > 127) {
+						const rel = rawRel.toLowerCase().split(WS_SPLIT_RE);
+						flags = rel.includes('stylesheet')
+							? 1
+							: rel.includes('modulepreload')
+								? 2
+								: rel.includes('preload')
+									? 4
+									: 0;
+						relKind = flags;
+						break;
+					}
+					if (
+						c === 32 ||
+						c === 9 ||
+						c === 10 ||
+						c === 13 ||
+						c === 12 ||
+						c === 11
+					) {
+						i++;
+						continue;
+					}
+					const start = i;
+					while (i < len) {
+						c = rawRel.charCodeAt(i);
+						if (c > 127) break;
+						if (
+							c === 32 ||
+							c === 9 ||
+							c === 10 ||
+							c === 13 ||
+							c === 12 ||
+							c === 11
+						)
+							break;
+						i++;
+					}
+					if (i < len && rawRel.charCodeAt(i) > 127) {
+						const rel = rawRel.toLowerCase().split(WS_SPLIT_RE);
+						relKind = rel.includes('stylesheet')
+							? 1
+							: rel.includes('modulepreload')
+								? 2
+								: rel.includes('preload')
+									? 4
+									: 0;
+						flags = relKind;
+						break;
+					}
+					const tlen = i - start;
+					if (tlen === 10) {
+						if (rawRel.slice(start, i).toLowerCase() === 'stylesheet') {
+							relKind = 1;
+							break;
+						}
+					} else if (tlen === 13) {
+						if (rawRel.slice(start, i).toLowerCase() === 'modulepreload')
+							flags |= 2;
+					} else if (tlen === 7) {
+						if (rawRel.slice(start, i).toLowerCase() === 'preload') flags |= 4;
+					}
+				}
+				if (relKind === 0)
+					relKind = (flags & 2) !== 0 ? 2 : (flags & 4) !== 0 ? 4 : 0;
+				if (relKind === 1) return `style ${mode(element)}`;
+				if (relKind === 2) return 'script cors';
+				if (relKind === 4) {
 					const as = (element.getAttribute('as') ?? '').toLowerCase();
 					if (as === 'font') return 'font cors';
 					if (PRELOAD_AS[as]) return `${as} ${mode(element)}`;
