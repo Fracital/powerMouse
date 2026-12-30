@@ -628,4 +628,15 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, NaN);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('Canvas2D gradient constructors throw TypeError for non-finite arguments', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const ctx = canvas.getContext('2d');
+		assert.throws(() => ctx.createLinearGradient(NaN, 0, 10, 10), TypeError);
+		assert.throws(
+			() => ctx.createRadialGradient(0, 0, Infinity, 0, 0, 5),
+			TypeError,
+		);
+		assert.throws(() => ctx.createConicGradient(0, NaN, 0), TypeError);
+	});
 });

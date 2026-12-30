@@ -4381,6 +4381,14 @@ export class VirtualCanvasRenderingContext2D {
 		x1: number,
 		y1: number,
 	): VirtualCanvasGradient {
+		if (
+			!Number.isFinite(x0) ||
+			!Number.isFinite(y0) ||
+			!Number.isFinite(x1) ||
+			!Number.isFinite(y1)
+		) {
+			throw new TypeError('Linear gradient coordinates must be finite numbers');
+		}
 		return new VirtualCanvasGradient('linear', [x0, y0, x1, y1]);
 	}
 
@@ -4392,6 +4400,16 @@ export class VirtualCanvasRenderingContext2D {
 		y1: number,
 		r1: number,
 	): VirtualCanvasGradient {
+		if (
+			!Number.isFinite(x0) ||
+			!Number.isFinite(y0) ||
+			!Number.isFinite(r0) ||
+			!Number.isFinite(x1) ||
+			!Number.isFinite(y1) ||
+			!Number.isFinite(r1)
+		) {
+			throw new TypeError('Radial gradient arguments must be finite numbers');
+		}
 		if (r0 < 0 || r1 < 0) {
 			throw new RangeError('Radial gradient radii must be non-negative');
 		}
@@ -4403,6 +4421,13 @@ export class VirtualCanvasRenderingContext2D {
 		x: number,
 		y: number,
 	): VirtualCanvasGradient {
+		if (
+			!Number.isFinite(startAngle) ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y)
+		) {
+			throw new TypeError('Conic gradient arguments must be finite numbers');
+		}
 		return new VirtualCanvasGradient('conic', [startAngle, x, y]);
 	}
 
