@@ -788,4 +788,13 @@ describe('VirtualConsole, VirtualPerformance, virtualReportError', () => {
 		assert.equal(reported[0], boom);
 		mod.virtualReportError(boom);
 	});
+
+	test('VirtualFile, VirtualRequest, and VirtualResponse.json accept null init dicts', () => {
+		const file = new mod.VirtualFile(['x'], 'a.txt', null);
+		assert.equal(file.name, 'a.txt');
+		const req = new mod.VirtualRequest('https://example.test/', null);
+		assert.equal(req.method, 'GET');
+		const res = mod.VirtualResponse.json({ ok: true }, null);
+		assert.equal(res.status, 200);
+	});
 });

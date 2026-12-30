@@ -576,6 +576,12 @@ describe('P1 Streams APIs', () => {
 		});
 		await abortable.abort('stop-now');
 		assert.equal(abortedReason, 'stop-now');
+
+		const nullReadable = new VirtualReadableStream({}, null);
+		const nullWritable = new VirtualWritableStream({}, null);
+		const nullIter = nullReadable.values(null);
+		assert.equal(typeof nullIter.next, 'function');
+		await VirtualReadableStream.from(['ok']).pipeTo(nullWritable, null);
 	});
 });
 
@@ -783,7 +789,7 @@ describe('P1 MessageChannel & BroadcastChannel APIs', () => {
 
 		// Closing removes channel and forbids postMessage
 		a2.close();
-		assert.throws(() => a2.postMessage('nope'), /InvalidStateError/);
+		assert.throws(() => a2.postMessage('nope'), { name: 'InvalidStateError' });
 		assert.equal(hub.getChannelCount('https://a.example', 'sync'), 2);
 
 		a1.postMessage({ step: 3 });

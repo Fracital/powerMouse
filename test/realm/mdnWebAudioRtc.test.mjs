@@ -608,4 +608,22 @@ describe('VirtualMediaRecorder lifecycle', () => {
 		const ab = await chunks[1].arrayBuffer();
 		assert.equal(ab.byteLength, chunks[1].size);
 	});
+
+	test('WebAudio and WebRTC constructors accept null options dicts', async () => {
+		const ctx = new mod.VirtualAudioContext(null);
+		const gain = new mod.VirtualGainNode(ctx, null);
+		const osc = new mod.VirtualOscillatorNode(ctx, null);
+		assert.equal(gain.gain.value, 1);
+		assert.equal(osc.type, 'sine');
+		const cand = new mod.VirtualRTCIceCandidate(null);
+		assert.equal(cand.candidate, '');
+		const pc = new mod.VirtualRTCPeerConnection();
+		const dc = pc.createDataChannel('null-opts', null);
+		assert.equal(dc.label, 'null-opts');
+		const stream = new mod.VirtualMediaStream();
+		const recorder = new mod.VirtualMediaRecorder(stream, null);
+		assert.equal(recorder.state, 'inactive');
+		pc.close();
+		await ctx.close();
+	});
 });

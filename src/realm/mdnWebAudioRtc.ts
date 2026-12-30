@@ -1106,7 +1106,7 @@ export class VirtualGainNode extends VirtualAudioNode {
 				});
 			},
 		);
-		if (options.gain !== undefined) {
+		if (opts.gain !== undefined) {
 			this.context._emitHostCommand({
 				type: 'audio_gain_set',
 				ctxId: this.context._audioCtxId,
@@ -4104,8 +4104,9 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 		options: VirtualRTCDataChannelInit = {},
 	): VirtualRTCDataChannel {
 		this.#assertNotClosed();
-		const id = options.id ?? this.#nextChannelId++;
-		const channel = new VirtualRTCDataChannel(label, { ...options, id });
+		const opts = options ?? {};
+		const id = opts.id ?? this.#nextChannelId++;
+		const channel = new VirtualRTCDataChannel(label, { ...opts, id });
 		this.#dataChannels.push(channel);
 
 		if (this.#connectionState === 'connected' && this.#remotePeer) {
