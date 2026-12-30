@@ -3193,8 +3193,8 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 		if (
-			!Number.isFinite(width) ||
-			!Number.isFinite(height) ||
+			!Number.isInteger(width) ||
+			!Number.isInteger(height) ||
 			width < 0 ||
 			height < 0
 		) {
