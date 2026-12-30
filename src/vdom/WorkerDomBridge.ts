@@ -365,18 +365,34 @@ export interface WorkerAdSlotInfo {
 	className: string;
 }
 
-const YOUTUBE_AD_SLOT_TAGS = new Set([
-	'ytd-ad-slot-renderer',
-	'ad-slot-renderer',
-	'ytd-in-feed-ad-layout-renderer',
-	'ytd-promoted-sparkles-web-renderer',
-	'ytd-display-ad-renderer',
-	'ytd-banner-promo-renderer',
-	'ytd-action-companion-ad-renderer',
-	'ytd-promoted-video-renderer',
-	'ytd-compact-promoted-video-renderer',
-	'ytm-promoted-sparkles-web-renderer',
-]);
+function isYoutubeAdSlotTag(tag: string): boolean {
+	switch (tag.length) {
+		case 16:
+			return tag === 'ad-slot-renderer';
+		case 20:
+			return tag === 'ytd-ad-slot-renderer';
+		case 23:
+			return tag === 'ytd-display-ad-renderer';
+		case 27:
+			return (
+				tag === 'ytd-banner-promo-renderer' ||
+				tag === 'ytd-promoted-video-renderer'
+			);
+		case 31:
+			return tag === 'ytd-in-feed-ad-layout-renderer';
+		case 32:
+			return tag === 'ytd-action-companion-ad-renderer';
+		case 34:
+			return (
+				tag === 'ytd-promoted-sparkles-web-renderer' ||
+				tag === 'ytm-promoted-sparkles-web-renderer'
+			);
+		case 35:
+			return tag === 'ytd-compact-promoted-video-renderer';
+		default:
+			return false;
+	}
+}
 
 function isAdContainerId(id: string): boolean {
 	const len = id.length;
@@ -464,7 +480,7 @@ function isBase64DataUrlHeader(header: string): boolean {
 }
 
 export function detectAdSlotElement(el: VirtualElement): string | null {
-	if (YOUTUBE_AD_SLOT_TAGS.has(el.localName)) return el.localName;
+	if (isYoutubeAdSlotTag(el.localName)) return el.localName;
 	if (el.hasAttribute('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
 	if (el.hasAttribute('data-ad-slot')) return '[data-ad-slot]';
 	if (el.hasAttribute('data-ad-client')) return '[data-ad-client]';
@@ -14671,13 +14687,12 @@ export function installWorkerDomGlobals(
 		]),
 		'text-wrap': new Set(['wrap', 'nowrap', 'balance', 'pretty', 'stable']),
 	};
-	const CSS_WIDE_KEYWORDS = new Set([
-		'initial',
-		'inherit',
-		'unset',
-		'revert',
-		'revert-layer',
-	]);
+	const isCssWideKeyword = (val: string): boolean =>
+		val === 'initial' ||
+		val === 'inherit' ||
+		val === 'unset' ||
+		val === 'revert' ||
+		val === 'revert-layer';
 	const IMPORTANT_CSS_SUFFIX_RE = /\s*!important\s*$/;
 	const supportsEnhancedPropVal = (prop: string, val: string): boolean => {
 		const p = String(prop).trim();
@@ -14697,11 +14712,7 @@ export function installWorkerDomGlobals(
 		}
 		if (!lowerVal) return false;
 		const enumSet = ENUM_CSS_VALUES[unprefixed];
-		if (
-			enumSet &&
-			!CSS_WIDE_KEYWORDS.has(lowerVal) &&
-			!lowerVal.includes('var(')
-		) {
+		if (enumSet && !isCssWideKeyword(lowerVal) && !lowerVal.includes('var(')) {
 			return enumSet.has(lowerVal);
 		}
 		if (VirtualCSS.supports(p, v)) return true;
