@@ -924,16 +924,15 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 		.checked_add(1)
 		.and_then(|r| r.checked_mul(height as usize))
 		.ok_or_else(|| "png buffer size overflow".to_string())?;
-	let mut raw = Vec::with_capacity(raw_len);
+	let mut enc = ZlibEncoder::new(Vec::with_capacity(raw_len / 2 + 64), Compression::new(6));
+	let filter_byte = [0u8];
 	for y in 0..(height as usize) {
-		raw.push(0); // PNG filter type 0 (None)
+		enc.write_all(&filter_byte)
+			.map_err(|e| format!("png deflate write failed: {e}"))?;
 		let start = y * row_bytes;
-		raw.extend_from_slice(&rgba[start..start + row_bytes]);
+		enc.write_all(&rgba[start..start + row_bytes])
+			.map_err(|e| format!("png deflate write failed: {e}"))?;
 	}
-
-	let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(6));
-	enc.write_all(&raw)
-		.map_err(|e| format!("png deflate write failed: {e}"))?;
 	let idat = enc
 		.finish()
 		.map_err(|e| format!("png deflate finish failed: {e}"))?;
