@@ -1446,10 +1446,12 @@ export class VirtualDataTransfer {
 	}
 
 	setDragImage(image: unknown, x: number, y: number): void {
+		const rx = Number(x);
+		const ry = Number(y);
 		this._dragImage = {
 			image,
-			x: Math.trunc(Number(x)),
-			y: Math.trunc(Number(y)),
+			x: Number.isFinite(rx) ? Math.trunc(rx) : 0,
+			y: Number.isFinite(ry) ? Math.trunc(ry) : 0,
 		};
 	}
 

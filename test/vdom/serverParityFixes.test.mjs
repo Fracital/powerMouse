@@ -30,7 +30,7 @@ export { VirtualSVGLength, VirtualSVGAngle } from ${JSON.stringify(join(cwd, 'sr
 export { VirtualCSSStyleDeclaration, VirtualIntersectionObserver } from ${JSON.stringify(join(cwd, 'src/vdom/mdnCssomObservers.ts'))};
 export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEvent, VirtualCloseEvent } from ${JSON.stringify(join(cwd, 'src/vdom/mdnEvents.ts'))};
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
-export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
+export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1146,6 +1146,19 @@ test('VirtualGeolocation and VirtualWakeLock accept null config and coerce type 
 			(err) => err instanceof TypeError,
 		);
 		assert.equal(badCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualDataTransfer.setDragImage normalizes non-finite coords to 0', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const dt = new mod.VirtualDataTransfer();
+		dt.setDragImage({}, Number.NaN, Number.POSITIVE_INFINITY);
+		assert.deepEqual(dt._getDragImage(), { image: {}, x: 0, y: 0 });
+		dt.setDragImage({}, 12.9, -3.7);
+		assert.deepEqual(dt._getDragImage(), { image: {}, x: 12, y: -3 });
 	} finally {
 		cleanup();
 	}
