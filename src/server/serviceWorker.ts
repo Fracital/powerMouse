@@ -2629,9 +2629,15 @@ async function leaveSlot(
 	// here with a redirect to the inner route, on its own origin already.
 	// Any other URL of the proxy's origins is a site like another
 	// (proxy-ception), shown from a slot of its own
+	let routedURL: URL;
+	try {
+		routedURL = new URL(routed.url);
+	} catch {
+		return here();
+	}
 	if (
-		proxyOrigins(ref.config).includes(new URL(routed.url).origin) &&
-		unwrapRoute(new URL(routed.url), server.codec, ref.directory)
+		proxyOrigins(ref.config).includes(routedURL.origin) &&
+		unwrapRoute(routedURL, server.codec, ref.directory)
 	)
 		return here();
 	let slot = ref.slots!.get(target);
@@ -2684,7 +2690,7 @@ async function leaveSlot(
 		nested === null &&
 		request.destination === 'document' &&
 		coop?.[3] === 'same-origin' &&
-		!switchesGroup(coop, '', new URL(routed.url).origin)
+		!switchesGroup(coop, '', routedURL.origin)
 	)
 		return servedHere();
 	const context = await contextDeparture(
