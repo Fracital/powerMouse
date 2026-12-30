@@ -335,6 +335,20 @@ export default class NavigateModule extends Module<DocumentClient> {
 
 		// the icon as the page declared it: the attribute the page wrote
 		// (getAttribute hands back the original), resolved against the real URL
+		const hasRelToken = (s: string, token: string): boolean => {
+			const tlen = token.length;
+			let from = 0;
+			while (from <= s.length - tlen) {
+				const idx = s.indexOf(token, from);
+				if (idx === -1) return false;
+				const beforeOk = idx === 0 || s.charCodeAt(idx - 1) <= 32;
+				const after = idx + tlen;
+				const afterOk = after === s.length || s.charCodeAt(after) <= 32;
+				if (beforeOk && afterOk) return true;
+				from = idx + 1;
+			}
+			return false;
+		};
 		const icon = (): string | null => {
 			const links = global.document.querySelectorAll('link[rel]');
 			let touch: string | null = null;
@@ -343,9 +357,8 @@ export default class NavigateModule extends Module<DocumentClient> {
 				if (!rawRel.includes('icon')) continue;
 				const href = link.getAttribute('href');
 				if (!href) continue;
-				const rel = /\s/.test(rawRel) ? rawRel.split(/\s+/) : [rawRel];
-				const isIcon = rel.includes('icon');
-				const isTouch = !isIcon && rel.includes('apple-touch-icon');
+				const isIcon = hasRelToken(rawRel, 'icon');
+				const isTouch = !isIcon && hasRelToken(rawRel, 'apple-touch-icon');
 				if (!isIcon && !isTouch) continue;
 				let resolved: string;
 				try {
