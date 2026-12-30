@@ -854,12 +854,16 @@ export function forEachVdomHtmlToken(
 export function decodeVdomHtmlTokens(buf: Uint8Array): VdomHtmlToken[] {
 	if (buf.byteLength < 4) return [];
 	const count = readU32LE(buf, 0);
-	const tokens: VdomHtmlToken[] = new Array(count);
+	const tokens: VdomHtmlToken[] = new Array(
+		Math.min(count, buf.byteLength - 4),
+	);
 	let outIdx = 0;
 	forEachVdomHtmlToken(buf, (tok) => {
 		const kind = tok.kind;
 		if (kind === VDOM_TOK_START_TAG) {
-			const attrs: Array<[string, string]> = new Array(tok.attrCount);
+			const attrs: Array<[string, string]> = new Array(
+				Math.min(tok.attrCount, buf.byteLength - 4),
+			);
 			let a = 0;
 			while (tok.nextAttr()) {
 				attrs[a++] = [tok.attrKey, tok.attrVal];
