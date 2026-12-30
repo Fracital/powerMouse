@@ -285,16 +285,17 @@ export class VirtualTextDecoder {
 				`The encoding label provided ('${label}') is invalid.`,
 			);
 		}
+		const opts = options ?? {};
 		this.encoding = canonical;
-		this.fatal = Boolean(options.fatal);
-		this.ignoreBOM = Boolean(options.ignoreBOM);
+		this.fatal = Boolean(opts.fatal);
+		this.ignoreBOM = Boolean(opts.ignoreBOM);
 	}
 
 	decode(
 		input?: ArrayBuffer | ArrayBufferView,
 		options: VirtualTextDecodeOptions = {},
 	): string {
-		const stream = Boolean(options.stream);
+		const stream = Boolean((options ?? {}).stream);
 		let bytes: Uint8Array;
 		if (input === undefined) {
 			bytes = new Uint8Array(0);
@@ -1392,7 +1393,8 @@ export class VirtualBlob {
 		blobParts: Iterable<VirtualBlobPart> = [],
 		options: VirtualBlobPropertyBag = {},
 	) {
-		const endings = options.endings ?? 'transparent';
+		const opts = options ?? {};
+		const endings = opts.endings ?? 'transparent';
 		if (endings !== 'transparent' && endings !== 'native') {
 			throw new TypeError(
 				`Invalid endings value '${String(endings)}'. Must be 'transparent' or 'native'.`,
@@ -2165,14 +2167,15 @@ export class VirtualResponse extends VirtualBodyMixin {
 	readonly headers: VirtualHeaders;
 
 	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
-		const isErrorResponse = init.type === 'error';
-		const status = isErrorResponse ? 0 : Math.trunc(Number(init.status ?? 200));
+		const opts = init ?? {};
+		const isErrorResponse = opts.type === 'error';
+		const status = isErrorResponse ? 0 : Math.trunc(Number(opts.status ?? 200));
 		if (
 			!isErrorResponse &&
 			(!Number.isFinite(status) || status < 200 || status > 599)
 		) {
 			throw new RangeError(
-				`The status provided (${init.status}) is outside the range [200, 599].`,
+				`The status provided (${opts.status}) is outside the range [200, 599].`,
 			);
 		}
 
@@ -2183,19 +2186,19 @@ export class VirtualResponse extends VirtualBodyMixin {
 			);
 		}
 
-		const headers = new VirtualHeaders(init.headers);
+		const headers = new VirtualHeaders(opts.headers);
 		if (extracted.contentType && !headers.has('content-type')) {
 			headers.set('content-type', extracted.contentType);
 		}
 
 		super(extracted.bytes, () => headers.get('content-type') ?? '');
 
-		this.url = init.url ?? '';
-		this.type = init.type ?? 'default';
+		this.url = opts.url ?? '';
+		this.type = opts.type ?? 'default';
 		this.status = status;
-		this.statusText = init.statusText ?? '';
+		this.statusText = opts.statusText ?? '';
 		this.ok = status >= 200 && status <= 299;
-		this.redirected = Boolean(init.redirected);
+		this.redirected = Boolean(opts.redirected);
 		this.headers = headers;
 	}
 
