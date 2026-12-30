@@ -1082,8 +1082,38 @@ function evaluateSupportsCondition(raw: string): boolean {
 		return andParts.every((part) => evaluateSupportsCondition(part));
 	}
 
-	if (/^not\s+/i.test(expr)) {
-		return !evaluateSupportsCondition(expr.replace(/^not\s+/i, ''));
+	if (
+		expr.length >= 4 &&
+		(expr.charCodeAt(0) | 32) === 110 &&
+		(expr.charCodeAt(1) | 32) === 111 &&
+		(expr.charCodeAt(2) | 32) === 116
+	) {
+		const c3 = expr.charCodeAt(3);
+		if (
+			c3 === 32 ||
+			c3 === 9 ||
+			c3 === 10 ||
+			c3 === 13 ||
+			c3 === 12 ||
+			c3 === 11
+		) {
+			let i = 4;
+			while (i < expr.length) {
+				const c = expr.charCodeAt(i);
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					break;
+				}
+				i++;
+			}
+			return !evaluateSupportsCondition(expr.slice(i));
+		}
 	}
 
 	if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
@@ -1299,10 +1329,18 @@ export interface VirtualFontFaceDescriptors {
 }
 
 function normalizeFontFamily(family: string): string {
-	return family
-		.trim()
-		.replace(/^['"]|['"]$/g, '')
-		.toLowerCase();
+	const s = family.trim();
+	let st = 0;
+	let en = s.length;
+	if (en > 0) {
+		const f = s.charCodeAt(0);
+		if (f === 34 || f === 39) st = 1;
+		if (en > st) {
+			const l = s.charCodeAt(en - 1);
+			if (l === 34 || l === 39) en--;
+		}
+	}
+	return (st === 0 && en === s.length ? s : s.slice(st, en)).toLowerCase();
 }
 
 export class VirtualFontFace {
