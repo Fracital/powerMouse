@@ -1256,7 +1256,19 @@ function appendSourceUrl(code: string, filename?: string): string {
 	if (code.indexOf('sourceURL=') !== -1 && /\/\/[#@]\s*sourceURL=/.test(code)) {
 		return code;
 	}
-	const sanitized = filename.replace(/[\r\n]/g, '');
+	let sanitized = filename;
+	if (filename.indexOf('\r') !== -1 || filename.indexOf('\n') !== -1) {
+		let out = '';
+		let start = 0;
+		for (let i = 0; i < filename.length; i++) {
+			const c = filename.charCodeAt(i);
+			if (c === 13 || c === 10) {
+				if (i > start) out += filename.slice(start, i);
+				start = i + 1;
+			}
+		}
+		sanitized = start < filename.length ? out + filename.slice(start) : out;
+	}
 	return `${code}\n//# sourceURL=${sanitized}`;
 }
 

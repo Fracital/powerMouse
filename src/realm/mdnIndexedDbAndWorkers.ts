@@ -2267,15 +2267,35 @@ function varyMatches(
 ): boolean {
 	const vary = cachedRes.headers.get('vary');
 	if (!vary) return true;
-	const fields = vary
-		.split(',')
-		.map((f) => f.trim().toLowerCase())
-		.filter(Boolean);
-	for (const field of fields) {
-		if (field === '*') return false;
-		if (cachedReq.headers.get(field) !== incomingReq.headers.get(field)) {
-			return false;
+	const len = vary.length;
+	let pos = 0;
+	while (pos < len) {
+		let comma = vary.indexOf(',', pos);
+		if (comma === -1) comma = len;
+		let s = pos;
+		let e = comma;
+		while (s < e) {
+			const c = vary.charCodeAt(s);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			s++;
 		}
+		while (e > s) {
+			const c = vary.charCodeAt(e - 1);
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {
+				break;
+			}
+			e--;
+		}
+		if (s < e) {
+			if (e - s === 1 && vary.charCodeAt(s) === 42) return false;
+			const field = vary.slice(s, e).toLowerCase();
+			if (cachedReq.headers.get(field) !== incomingReq.headers.get(field)) {
+				return false;
+			}
+		}
+		pos = comma + 1;
 	}
 	return true;
 }
