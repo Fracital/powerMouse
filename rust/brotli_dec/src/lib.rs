@@ -283,6 +283,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_200_bitflip_and_truncated_valid_stream_fuzz() {
+        let mut state: u32 = 0x9e37_79b9;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let bases: &[&[u8]] = &[BROTLI_EMPTY, BROTLI_32_A];
+        for i in 0..200 {
+            let base = bases[i % bases.len()];
+            let mut mutated = base.to_vec();
+            let mode = i % 3;
+            if mode == 0 && !mutated.is_empty() {
+                let idx = (next() as usize) % mutated.len();
+                let bit = 1u8 << ((next() >> 4) & 7);
+                mutated[idx] ^= bit;
+            } else if mode == 1 && mutated.len() > 1 {
+                let new_len = 1 + ((next() as usize) % (mutated.len() - 1));
+                mutated.truncate(new_len);
+            } else {
+                let extra = 1 + ((next() as usize) % 16);
+                for _ in 0..extra {
+                    mutated.push(next() as u8);
+                }
+            }
+            let cap = 16 + ((i % 6) * 32);
+            if let Ok(out) = decompress_slice(&mutated, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
