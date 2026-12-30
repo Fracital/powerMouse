@@ -278,9 +278,9 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	return out;
 }
 
-function fnv32(bytes: Uint8Array): number {
+function fnv32(bytes: Uint8Array, start = 0, end = bytes.length): number {
 	let h = 0x811c9dc5;
-	for (let i = 0; i < bytes.length; i++) {
+	for (let i = start; i < end; i++) {
 		h ^= bytes[i];
 		h = Math.imul(h, 0x01000193);
 	}
@@ -3222,10 +3222,15 @@ const F64_SCRATCH_VIEW = new DataView(F64_SCRATCH_BUF);
 const F64_SCRATCH_U8 = new Uint8Array(F64_SCRATCH_BUF);
 
 class BinWriter {
-	private buf = new Uint8Array(512);
-	private pos = 0;
+	buf: Uint8Array;
+	pos: number;
 
-	private ensure(extra: number): void {
+	constructor(initialCap = 512, startOffset = 0) {
+		this.buf = new Uint8Array(initialCap);
+		this.pos = startOffset;
+	}
+
+	ensure(extra: number): void {
 		const need = this.pos + extra;
 		if (need <= this.buf.length) return;
 		let cap = this.buf.length << 1;
@@ -3244,10 +3249,11 @@ class BinWriter {
 		this.ensure(4);
 		const u = v >>> 0;
 		const p = this.pos;
-		this.buf[p] = u & 0xff;
-		this.buf[p + 1] = (u >>> 8) & 0xff;
-		this.buf[p + 2] = (u >>> 16) & 0xff;
-		this.buf[p + 3] = (u >>> 24) & 0xff;
+		const b = this.buf;
+		b[p] = u & 0xff;
+		b[p + 1] = (u >>> 8) & 0xff;
+		b[p + 2] = (u >>> 16) & 0xff;
+		b[p + 3] = (u >>> 24) & 0xff;
 		this.pos = p + 4;
 	}
 
@@ -3267,7 +3273,7 @@ class BinWriter {
 
 	str(s: string): void {
 		const len = s.length;
-		if (len <= 128) {
+		if (len <= 1024) {
 			this.ensure(4 + len);
 			const b = this.buf;
 			const start = this.pos + 4;
@@ -3279,15 +3285,15 @@ class BinWriter {
 				}
 				b[start + i] = c;
 			}
-			this.u32(len);
+			const p = this.pos;
+			b[p] = len & 0xff;
+			b[p + 1] = (len >>> 8) & 0xff;
+			b[p + 2] = (len >>> 16) & 0xff;
+			b[p + 3] = (len >>> 24) & 0xff;
 			this.pos = start + len;
 			return;
 		}
 		this.bytes(textEncoder.encode(s));
-	}
-
-	finish(): Uint8Array {
-		return this.buf.slice(0, this.pos);
 	}
 }
 
@@ -3369,7 +3375,11 @@ class BinReader {
 }
 
 export function serializeEstg(mod: CompiledBytecodeModule): Uint8Array {
-	const w = new BinWriter();
+	const estCap =
+		128 +
+		mod.functions.length * 512 +
+		(mod.v8CachedData ? mod.v8CachedData.length : 0);
+	const w = new BinWriter(estCap, ESTG_HEADER_BYTES);
 	w.str(mod.filename);
 	w.u32(mod.aot.originalOps);
 	w.u32(mod.aot.optimizedOps);
@@ -3378,21 +3388,24 @@ export function serializeEstg(mod: CompiledBytecodeModule): Uint8Array {
 	w.u32(mod.aot.peepholeEliminated);
 
 	w.u32(mod.functions.length);
-	for (const fn of mod.functions) {
+	for (let fi = 0; fi < mod.functions.length; fi++) {
+		const fn = mod.functions[fi];
 		w.str(fn.name);
 		w.u32(fn.params.length);
-		for (const p of fn.params) w.str(p);
+		for (let i = 0; i < fn.params.length; i++) w.str(fn.params[i]);
 		w.u32(fn.locals.length);
-		for (const l of fn.locals) w.str(l);
+		for (let i = 0; i < fn.locals.length; i++) w.str(fn.locals[i]);
 		w.u32(fn.upvalues.length);
-		for (const u of fn.upvalues) {
+		for (let i = 0; i < fn.upvalues.length; i++) {
+			const u = fn.upvalues[i];
 			w.u8(u.isLocal ? 1 : 0);
 			w.u32(u.index);
 		}
 		w.u32(fn.freeGlobals.length);
-		for (const g of fn.freeGlobals) w.str(g);
+		for (let i = 0; i < fn.freeGlobals.length; i++) w.str(fn.freeGlobals[i]);
 		w.u32(fn.constants.length);
-		for (const c of fn.constants) {
+		for (let i = 0; i < fn.constants.length; i++) {
+			const c = fn.constants[i];
 			if (c === undefined) w.u8(0);
 			else if (c === null) w.u8(1);
 			else if (typeof c === 'boolean') {
@@ -3411,45 +3424,77 @@ export function serializeEstg(mod: CompiledBytecodeModule): Uint8Array {
 		}
 		w.bytes(fn.code);
 		w.u32(fn.icSiteCount);
-		w.u32(fn.sourceMap.length);
-		for (const [pc, line, col] of fn.sourceMap) {
-			w.u32(pc);
-			w.u32(line);
-			w.u32(col);
+		const sm = fn.sourceMap;
+		const smLen = sm.length;
+		w.u32(smLen);
+		if (smLen > 0) {
+			w.ensure(smLen * 12);
+			const b = w.buf;
+			let p = w.pos;
+			for (let i = 0; i < smLen; i++) {
+				const e = sm[i];
+				let u = e[0] >>> 0;
+				b[p] = u & 0xff;
+				b[p + 1] = (u >>> 8) & 0xff;
+				b[p + 2] = (u >>> 16) & 0xff;
+				b[p + 3] = (u >>> 24) & 0xff;
+				u = e[1] >>> 0;
+				b[p + 4] = u & 0xff;
+				b[p + 5] = (u >>> 8) & 0xff;
+				b[p + 6] = (u >>> 16) & 0xff;
+				b[p + 7] = (u >>> 24) & 0xff;
+				u = e[2] >>> 0;
+				b[p + 8] = u & 0xff;
+				b[p + 9] = (u >>> 8) & 0xff;
+				b[p + 10] = (u >>> 16) & 0xff;
+				b[p + 11] = (u >>> 24) & 0xff;
+				p += 12;
+			}
+			w.pos = p;
 		}
 		w.str(fn.jitSource);
 	}
 
-	if (mod.v8CachedData && mod.v8CachedData.length > 0) {
-		w.bytes(mod.v8CachedData);
+	const hasV8 = Boolean(mod.v8CachedData && mod.v8CachedData.length > 0);
+	if (hasV8) {
+		w.bytes(mod.v8CachedData!);
 	}
 
-	const rawPayload = w.finish();
-	// Append 4-byte FNV32 integrity trailer to payload for tamper detection.
-	const payload = new Uint8Array(rawPayload.length + 4);
-	payload.set(rawPayload, 0);
-	new DataView(payload.buffer).setUint32(
-		rawPayload.length,
-		fnv32(rawPayload),
-		true,
-	);
-
-	const out = new Uint8Array(ESTG_HEADER_BYTES + payload.length);
-	out.set(ESTG_MAGIC, 0);
-	const view = new DataView(out.buffer);
-	view.setUint32(4, ESTG_VERSION, true);
-	let flags = IR_FLAG_HAS_AOT_HEADER | ESTG_FLAG_HAS_BYTECODE;
-	if (mod.v8CachedData && mod.v8CachedData.length > 0) {
-		flags |= ESTG_FLAG_HAS_V8_CACHE;
-	}
-	view.setUint32(8, flags, true);
-	view.setUint32(12, payload.length, true);
+	// Compute FNV32 directly over the payload slice and append trailer in place
+	// to avoid allocating and copying separate rawPayload and payload buffers.
+	const csum = fnv32(w.buf, ESTG_HEADER_BYTES, w.pos);
+	w.u32(csum);
+	const payloadLen = w.pos - ESTG_HEADER_BYTES;
+	const b = w.buf;
+	b.set(ESTG_MAGIC, 0);
+	b[4] = ESTG_VERSION & 0xff;
+	b[5] = (ESTG_VERSION >>> 8) & 0xff;
+	b[6] = (ESTG_VERSION >>> 16) & 0xff;
+	b[7] = (ESTG_VERSION >>> 24) & 0xff;
+	const flags =
+		IR_FLAG_HAS_AOT_HEADER |
+		ESTG_FLAG_HAS_BYTECODE |
+		(hasV8 ? ESTG_FLAG_HAS_V8_CACHE : 0);
+	b[8] = flags & 0xff;
+	b[9] = (flags >>> 8) & 0xff;
+	b[10] = (flags >>> 16) & 0xff;
+	b[11] = (flags >>> 24) & 0xff;
+	b[12] = payloadLen & 0xff;
+	b[13] = (payloadLen >>> 8) & 0xff;
+	b[14] = (payloadLen >>> 16) & 0xff;
+	b[15] = (payloadLen >>> 24) & 0xff;
 	const srcByteLen = mod.sourceByteLen ?? 0;
-	view.setUint32(16, srcByteLen >>> 0, true);
-	view.setUint32(20, Math.floor(srcByteLen / 0x100000000) >>> 0, true);
-	out.set(mod.sourceHash, 24);
-	out.set(payload, ESTG_HEADER_BYTES);
-	return out;
+	b[16] = srcByteLen & 0xff;
+	b[17] = (srcByteLen >>> 8) & 0xff;
+	b[18] = (srcByteLen >>> 16) & 0xff;
+	b[19] = (srcByteLen >>> 24) & 0xff;
+	const srcByteHi = Math.floor(srcByteLen / 0x100000000) >>> 0;
+	b[20] = srcByteHi & 0xff;
+	b[21] = (srcByteHi >>> 8) & 0xff;
+	b[22] = (srcByteHi >>> 16) & 0xff;
+	b[23] = (srcByteHi >>> 24) & 0xff;
+	b.set(mod.sourceHash, 24);
+	return b.subarray(0, w.pos);
 }
 
 export function deserializeEstg(
