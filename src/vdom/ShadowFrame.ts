@@ -1170,16 +1170,20 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	if (typeof dpr === 'number' && dpr > 0) {
 		out.devicePixelRatio = dpr;
 	}
+	const finiteOr = (v: unknown, fallback = 0): number => {
+		const n = Number(v);
+		return Number.isFinite(n) && n > 0 ? n : fallback;
+	};
 	const screenMeta =
 		override?.screen ??
 		(scr && typeof scr === 'object'
 			? {
-					width: Number(scr.width) || 0,
-					height: Number(scr.height) || 0,
-					availWidth: Number(scr.availWidth) || 0,
-					availHeight: Number(scr.availHeight) || 0,
-					colorDepth: Number(scr.colorDepth) || 24,
-					pixelDepth: Number(scr.pixelDepth) || 24,
+					width: finiteOr(scr.width),
+					height: finiteOr(scr.height),
+					availWidth: finiteOr(scr.availWidth),
+					availHeight: finiteOr(scr.availHeight),
+					colorDepth: finiteOr(scr.colorDepth, 24),
+					pixelDepth: finiteOr(scr.pixelDepth, 24),
 				}
 			: undefined);
 	if (

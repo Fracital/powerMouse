@@ -12304,16 +12304,20 @@ export class VdomWorkerRuntime {
 			if (!item || typeof item !== 'object') continue;
 			const nodeId = Number(item.nodeId);
 			if (!Number.isFinite(nodeId) || nodeId < 0) continue;
-			const width = Number(item.width) || 0;
-			const height = Number(item.height) || 0;
+			const finiteOrZero = (v: unknown): number => {
+				const n = Number(v);
+				return Number.isFinite(n) ? n : 0;
+			};
+			const width = finiteOrZero(item.width);
+			const height = finiteOrZero(item.height);
 			if (width > 0 || height > 0) {
 				hasMeasuredNonZero = true;
 			}
-			const scrollTop = Number(item.scrollTop) || 0;
-			const scrollLeft = Number(item.scrollLeft) || 0;
+			const scrollTop = finiteOrZero(item.scrollTop);
+			const scrollLeft = finiteOrZero(item.scrollLeft);
 			this.geometryCache.writeGeometry(nodeId, {
-				x: Number(item.x) || 0,
-				y: Number(item.y) || 0,
+				x: finiteOrZero(item.x),
+				y: finiteOrZero(item.y),
 				width,
 				height,
 				scrollTop,
