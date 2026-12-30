@@ -9,7 +9,7 @@ const GPT_SHIM = encoder.encode(`(function(){
 var w=window,g=w.googletag=w.googletag||{};
 w.canRunAds=true;w.isAdBlockActive=false;w.adblock=false;
 var oldCmd=Array.isArray(g.cmd)?g.cmd.slice():[];
-var listeners={},slots={},allSlots=[];
+var listeners=Object.create(null),slots=Object.create(null),allSlots=[];
 function parseSize(s){
 if(!s)return[300,250];
 if(Array.isArray(s)&&s.length>=2&&typeof s[0]==="number"&&typeof s[1]==="number")return[s[0],s[1]];
@@ -36,7 +36,7 @@ fire("slotOnload",{slot:s,serviceName:"publisher_ads"});
 fire("impressionViewable",{slot:s,serviceName:"publisher_ads"});
 }
 function makeSlot(path,size,id){
-var t={},sz=parseSize(size);
+var t=Object.create(null),sz=parseSize(size);
 var slot={
 __stompSize:sz,
 addService:function(){return slot;},
@@ -44,7 +44,7 @@ defineSizeMapping:function(){return slot;},
 setTargeting:function(k,v){t[k]=Array.isArray(v)?v:[v];return slot;},
 getTargeting:function(k){return t[k]||[];},
 getTargetingKeys:function(){return Object.keys(t);},
-clearTargeting:function(){t={};return slot;},
+clearTargeting:function(){t=Object.create(null);return slot;},
 set:function(){return slot;},
 get:function(){return null;},
 setCategoryExclusion:function(){return slot;},
