@@ -1680,34 +1680,34 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 
 	constructor(
 		context: VirtualBaseAudioContext,
-		options: VirtualAudioBufferSourceOptions = {},
+		options: VirtualAudioBufferSourceOptions | null = {},
 	) {
-		super(context, options);
-		this.buffer = options.buffer ?? null;
+		const opts = options ?? {};
+		super(context, opts);
+		this.buffer = opts.buffer ?? null;
 		this.playbackRate = new VirtualAudioParam(
-			options.playbackRate ?? 1,
+			opts.playbackRate ?? 1,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 		);
-		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
-		this.loop = Boolean(options.loop);
-		this.loopStart = options.loopStart ?? 0;
-		this.loopEnd = options.loopEnd ?? 0;
+		this.detune = new VirtualAudioParam(opts.detune ?? 0, -153600, 153600);
+		this.loop = Boolean(opts.loop);
+		this.loopStart = opts.loopStart ?? 0;
+		this.loopEnd = opts.loopEnd ?? 0;
 	}
 
 	override start(when = 0, offset = 0, duration?: number): void {
-		if (!Number.isFinite(offset) || offset < 0) {
+		const off = Number(offset);
+		if (!Number.isFinite(off) || off < 0) {
 			throw new RangeError('offset must be non-negative');
 		}
-		if (
-			duration !== undefined &&
-			(!Number.isFinite(duration) || duration < 0)
-		) {
+		const dur = duration !== undefined ? Number(duration) : undefined;
+		if (dur !== undefined && (!Number.isFinite(dur) || dur < 0)) {
 			throw new RangeError('duration must be non-negative');
 		}
 		super.start(when);
-		this.#offset = offset;
-		this.#duration = duration;
+		this.#offset = off;
+		this.#duration = dur;
 		if (this.buffer) {
 			const chain = this.context._collectOutputChain(this);
 			const cmd: Record<string, unknown> = {
@@ -1716,8 +1716,8 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 				nodeId: this._audioNodeId,
 				bufferId: this.buffer._audioBufferId,
 				when,
-				offset,
-				duration,
+				offset: off,
+				duration: dur,
 				loop: this.loop,
 				loopStart: this.loopStart,
 				loopEnd: this.loopEnd,
@@ -3923,11 +3923,11 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 	onsignalingstatechange: ((event: VirtualAudioRtcEvent) => void) | null = null;
 	ontrack: ((event: VirtualRTCTrackEvent) => void) | null = null;
 
-	constructor(configuration: VirtualRTCConfiguration = {}) {
+	constructor(configuration: VirtualRTCConfiguration | null = {}) {
 		super();
-		this.#configuration = { ...configuration };
-		this.#signalingContext =
-			configuration.signalingContext ?? defaultSignalingContext;
+		const cfg = configuration ?? {};
+		this.#configuration = { ...cfg };
+		this.#signalingContext = cfg.signalingContext ?? defaultSignalingContext;
 		const rawId = generateVirtualUuid();
 		this.#peerToken =
 			rawId.slice(0, 8) +
