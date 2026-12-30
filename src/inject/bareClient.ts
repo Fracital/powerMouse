@@ -886,7 +886,8 @@ function stream(
 	// a rejection nobody awaits is not an unhandled one
 	state.opened.catch(() => {});
 	state.closed.catch(cleanupAbort);
-	options.signal?.addEventListener('abort', onAbort, { once: true });
+	if (options.signal?.aborted) onAbort();
+	else options.signal?.addEventListener('abort', onAbort, { once: true });
 	return state;
 }
 
