@@ -1169,6 +1169,22 @@ mod tests {
 		assert_eq!(n1 + n2, stream.len());
 		assert_eq!(f2.opcode, 0x0a);
 		assert_eq!(f2.payload, b"pong");
+
+		// Unaligned 8-byte masking remainders (0..=15 bytes) match exact bytewise XOR.
+		for len in 0usize..=15 {
+			let payload: Vec<u8> = (0..len).map(|i| (i * 19 + 3) as u8).collect();
+			let encoded = ws_encode_frame(true, 0x02, &payload, Some(mask));
+			let (parsed, consumed) = ws_parse_frame(&encoded).unwrap().unwrap();
+			assert_eq!(consumed, encoded.len());
+			assert_eq!(parsed.payload, payload);
+		}
+
+		// 64-bit frame length exceeding usize/address space must return Err cleanly.
+		let mut overflow_len = [0u8; 10];
+		overflow_len[0] = 0x82;
+		overflow_len[1] = 127;
+		overflow_len[2..10].copy_from_slice(&u64::MAX.to_be_bytes());
+		assert!(ws_parse_frame(&overflow_len).is_err());
 	}
 
 	#[test]
