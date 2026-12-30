@@ -3942,8 +3942,22 @@ function mseCodecFamilyKey(essence: string, codec: string): string | null {
 	return null;
 }
 
+const WS_GLOBAL_RE = /\s+/g;
+
 function normalizeMimeLookupKey(mime: string): string {
-	return mime.trim().toLowerCase().replace(/\s+/g, ' ');
+	const t = mime.trim().toLowerCase();
+	let needsCollapse = false;
+	for (let i = 0; i < t.length; i++) {
+		const c = t.charCodeAt(i);
+		if (
+			c <= 32 &&
+			(c !== 32 || (i + 1 < t.length && t.charCodeAt(i + 1) <= 32))
+		) {
+			needsCollapse = true;
+			break;
+		}
+	}
+	return needsCollapse ? t.replace(WS_GLOBAL_RE, ' ') : t;
 }
 
 function extractMseCodecs(mimeType: string): {

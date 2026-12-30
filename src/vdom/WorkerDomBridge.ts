@@ -1492,6 +1492,9 @@ function fallbackBtoa(input: string): string {
 	return out;
 }
 
+const BRIDGE_WS_GLOBAL_RE = /\s+/g;
+const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
+
 function fallbackAtob(input: string): string {
 	const raw = String(input);
 	let hasWs = false;
@@ -3194,9 +3197,24 @@ function evaluateXPathExpression(
 	if (strMatch) {
 		const nodes = evaluateSingleXPathNodes(strMatch[1], contextNode, rootDoc);
 		const rawText = nodes[0]?.textContent ?? '';
-		const strVal = raw.startsWith('normalize-space(')
-			? rawText.replace(/\s+/g, ' ').trim()
-			: rawText;
+		let strVal = rawText;
+		if (raw.startsWith('normalize-space(')) {
+			const trimmed = rawText.trim();
+			let needsCollapse = false;
+			for (let i = 0; i < trimmed.length; i++) {
+				const c = trimmed.charCodeAt(i);
+				if (
+					c <= 32 &&
+					(c !== 32 || (i + 1 < trimmed.length && trimmed.charCodeAt(i + 1) <= 32))
+				) {
+					needsCollapse = true;
+					break;
+				}
+			}
+			strVal = needsCollapse
+				? trimmed.replace(BRIDGE_WS_GLOBAL_RE, ' ')
+				: trimmed;
+		}
 		const type =
 			requestedType === VirtualXPathResult.ANY_TYPE
 				? VirtualXPathResult.STRING_TYPE
@@ -11529,7 +11547,22 @@ export function installWorkerDomGlobals(
 			) {
 				const xmlDoc = new VirtualDocument({ url: currentUrl });
 				xmlDoc._inertParentDoc = doc;
-				const cleaned = String(str).replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '');
+				const rawXml = String(str);
+				let xStart = 0;
+				while (xStart < rawXml.length && rawXml.charCodeAt(xStart) <= 32)
+					xStart++;
+				const cleaned =
+					xStart + 5 <= rawXml.length &&
+					rawXml.charCodeAt(xStart) === 60 &&
+					rawXml.charCodeAt(xStart + 1) === 63 &&
+					(rawXml.charCodeAt(xStart + 2) === 120 ||
+						rawXml.charCodeAt(xStart + 2) === 88) &&
+					(rawXml.charCodeAt(xStart + 3) === 109 ||
+						rawXml.charCodeAt(xStart + 3) === 77) &&
+					(rawXml.charCodeAt(xStart + 4) === 108 ||
+						rawXml.charCodeAt(xStart + 4) === 76)
+						? rawXml.replace(BRIDGE_XML_PROLOG_RE, '')
+						: rawXml;
 				const frag = parseHTMLFragment(cleaned, xmlDoc);
 				while (frag.firstChild) {
 					const child = frag.firstChild;
@@ -14313,7 +14346,18 @@ export function installWorkerDomGlobals(
 		const andParts = splitCssCondition(expr, 'and');
 		if (andParts.length > 1) return andParts.every(evalEnhancedCondition);
 		if (/^not\s+/i.test(expr)) {
-			return !evalEnhancedCondition(expr.replace(/^not\s+/i, ''));
+			if (
+				expr.length >= 4 &&
+				(expr.charCodeAt(0) === 110 || expr.charCodeAt(0) === 78) &&
+				(expr.charCodeAt(1) === 111 || expr.charCodeAt(1) === 79) &&
+				(expr.charCodeAt(2) === 116 || expr.charCodeAt(2) === 84) &&
+				expr.charCodeAt(3) <= 32
+			) {
+				let nIdx = 4;
+				while (nIdx < expr.length && expr.charCodeAt(nIdx) <= 32) nIdx++;
+				return !evalEnhancedCondition(expr.slice(nIdx));
+			}
+			return !evalEnhancedCondition(expr);
 		}
 		if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
 			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
