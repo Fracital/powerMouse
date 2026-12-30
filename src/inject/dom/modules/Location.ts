@@ -155,16 +155,17 @@ export default class LocationModule extends Module<DocumentClient> {
 			// the value up to its first colon as written, a tab or a
 			// line break in it too, and names it so in the message
 			// (measured, 152)
-			if (
-				common === 'protocol' &&
-				!/^[a-z][a-z\d+.-]*$/i.test(String(args[0]).split(':')[0])
-			)
-				throw withStack(
-					new PageDOMException(
-						`Failed to set the 'protocol' property on 'Location': '${String(args[0])}' is an invalid protocol.`,
-						'SyntaxError',
-					),
-				);
+			if (common === 'protocol') {
+				const text = `${args[0]}`;
+				if (!/^[a-z][a-z\d+.-]*$/i.test(text.split(':')[0]))
+					throw withStack(
+						new PageDOMException(
+							`Failed to set the 'protocol' property on 'Location': '${text}' is an invalid protocol.`,
+							'SyntaxError',
+						),
+					);
+				args[0] = text;
+			}
 
 			if (common === 'hash') {
 				// Location's own: '' is an empty fragment (`page#`), and
