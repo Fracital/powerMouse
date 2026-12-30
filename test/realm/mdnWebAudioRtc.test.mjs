@@ -795,4 +795,33 @@ describe('VirtualMediaRecorder lifecycle', () => {
 		assert.equal(desc.sdp, '123');
 		await ctx.close();
 	});
+
+	test('RTCPeerConnection.addIceCandidate reads candidate once and validates before skipping empty', async () => {
+		const pc = new mod.VirtualRTCPeerConnection();
+		const offer = await pc.createOffer();
+		await pc.setRemoteDescription(offer);
+		pc.setConfiguration(null);
+
+		let candReads = 0;
+		await pc.addIceCandidate({
+			get candidate() {
+				candReads += 1;
+				return 'candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host';
+			},
+			sdpMid: '0',
+			sdpMLineIndex: 0,
+		});
+		assert.equal(candReads, 1);
+
+		await assert.rejects(
+			() =>
+				pc.addIceCandidate({
+					candidate: '',
+					sdpMid: null,
+					sdpMLineIndex: null,
+				}),
+			TypeError,
+		);
+		pc.close();
+	});
 });

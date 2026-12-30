@@ -4055,9 +4055,9 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 		return { ...this.#configuration };
 	}
 
-	setConfiguration(configuration: VirtualRTCConfiguration = {}): void {
+	setConfiguration(configuration: VirtualRTCConfiguration | null = {}): void {
 		this.#assertNotClosed();
-		this.#configuration = { ...this.#configuration, ...configuration };
+		this.#configuration = { ...this.#configuration, ...(configuration ?? {}) };
 	}
 
 	async createOffer(): Promise<VirtualRTCSessionDescription> {
@@ -4164,13 +4164,16 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 				'InvalidStateError',
 			);
 		}
-		if (!candidate || candidate.candidate === '') {
+		if (!candidate) {
 			return;
 		}
 		const ice =
 			candidate instanceof VirtualRTCIceCandidate
 				? candidate
 				: new VirtualRTCIceCandidate(candidate);
+		if (ice.candidate === '') {
+			return;
+		}
 		this.#remoteIceCandidates.push(ice);
 	}
 
