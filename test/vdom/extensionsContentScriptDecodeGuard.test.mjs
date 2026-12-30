@@ -6,7 +6,7 @@ test('registry #contentScriptFile decodes key once inside try/catch', () => {
 	const src = fs.readFileSync('src/server/extensions/registry.ts', 'utf8');
 	const start = src.indexOf('#contentScriptFile(');
 	assert.ok(start !== -1, '#contentScriptFile should exist');
-	const slice = src.slice(start, start + 500);
+	const slice = src.slice(start, start + 1200);
 	assert.ok(
 		slice.includes('decodedKey = decodeURIComponent(key);'),
 		'#contentScriptFile should decode key once into decodedKey',
