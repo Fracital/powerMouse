@@ -1119,7 +1119,11 @@ export class RemoteController extends EventTarget {
 		}
 		this.#stopWatch?.();
 		this.#stopWatch = undefined;
-		this.#rpc?.abort('Controller closed');
+		try {
+			this.#rpc?.abort('Controller closed');
+		} catch {
+			// rpc already aborted
+		}
 		this.element.remove();
 		releaseProfile();
 	}

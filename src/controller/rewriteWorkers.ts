@@ -134,10 +134,20 @@ export default class RewriteWorkers {
 			try {
 				workers[i].postMessage(REWRITE_PORT_MSG, [port]);
 			} catch {
-				port.close();
+				try {
+					port.close();
+				} catch {
+					// port already transferred or closed
+				}
 			}
 		}
-		for (let i = count; i < ports.length; i++) ports[i].close();
+		for (let i = count; i < ports.length; i++) {
+			try {
+				ports[i].close();
+			} catch {
+				// port already closed
+			}
+		}
 	}
 	/** a port to each running worker, for the service worker's end of a handshake */
 	ports(): MessagePort[] {
@@ -149,8 +159,16 @@ export default class RewriteWorkers {
 				workers[i].postMessage(REWRITE_PORT_MSG, [channel.port1]);
 				out.push(channel.port2);
 			} catch {
-				channel.port1.close();
-				channel.port2.close();
+				try {
+					channel.port1.close();
+				} catch {
+					// port1 already transferred or closed
+				}
+				try {
+					channel.port2.close();
+				} catch {
+					// port2 already closed
+				}
 			}
 		}
 		return out;
