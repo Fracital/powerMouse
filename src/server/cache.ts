@@ -1397,15 +1397,19 @@ export class MemoryCache {
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		const reader = body.getReader();
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.byteLength;
-			if (size > Math.min(MEMORY_ENTRY_LIMIT, this.#budget)) {
-				await reader.cancel();
-				return;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				size += value.byteLength;
+				if (size > Math.min(MEMORY_ENTRY_LIMIT, this.#budget)) {
+					await reader.cancel().catch(ignore);
+					return;
+				}
+				chunks.push(value);
 			}
-			chunks.push(value);
+		} finally {
+			reader.releaseLock();
 		}
 		this.keep(
 			key,
