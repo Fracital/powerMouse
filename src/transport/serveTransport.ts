@@ -778,6 +778,17 @@ export default function serveTransport(
 				return [plain, transferablesOf(plain.body)];
 			},
 			connect: async ({ url, protocols, requestHeaders, port: socket }) => {
+				let parsedUrl: URL;
+				try {
+					parsedUrl = new URL(url);
+				} catch {
+					try {
+						socket.close();
+					} catch {
+						// socket port already closed
+					}
+					return [{ result: 'failure', error: 'invalid url' }, []];
+				}
 				const transport = await readyTransport();
 				// (the URL HSTS makes of it is the hook's word alone)
 				const given = requestHeaders.filter(([name]) => {
@@ -796,20 +807,29 @@ export default function serveTransport(
 				if (decorate)
 					try {
 						let decorateTimer: ReturnType<typeof setTimeout> | undefined;
+						const clearDecorateTimer = () => clearTimeout(decorateTimer);
+						const decorateCall = decorate(parsedUrl, given);
+						decorateCall.then(clearDecorateTimer, clearDecorateTimer);
 						const decorated = await Promise.race([
-							decorate(new URL(url), given),
+							decorateCall,
 							new Promise<null>((resolve) => {
 								decorateTimer = setTimeout(
 									() => resolve(null),
 									DECORATE_TIMEOUT_MS,
 								);
 							}),
-						]).finally(() => {
-							clearTimeout(decorateTimer);
-						});
+						]);
 						if (decorated) {
 							requestHeaders = outgoing(decorated);
-							url = upgradedSocketURL(url, decorated);
+							const upgraded = upgradedSocketURL(url, decorated);
+							if (upgraded !== url) {
+								try {
+									parsedUrl = new URL(upgraded);
+									url = upgraded;
+								} catch {
+									// keep validated original URL
+								}
+							}
 						}
 					} catch (error) {
 						// an explicit refusal: the page's socket gets the failure a
@@ -824,9 +844,8 @@ export default function serveTransport(
 
 				// Chrome's limits (socketPool.ts): one handshake at a time to a
 				// host and port, and past 255 sockets a new one fails
-				const pass: SocketPass | null = await poolOf(transport).ws.admit(
-					new URL(url),
-				);
+				const pass: SocketPass | null =
+					await poolOf(transport).ws.admit(parsedUrl);
 				if (!pass) {
 					socket.close();
 					return [{ result: 'failure', error: 'too many WebSockets' }, []];
@@ -839,7 +858,7 @@ export default function serveTransport(
 
 				let over = false;
 				const [send, close] = transport.connect(
-					new URL(url),
+					parsedUrl,
 					protocols,
 					requestHeaders,
 					(protocol, extensions) => {
