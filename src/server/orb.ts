@@ -200,7 +200,6 @@ function html(text: string): boolean {
 	return false;
 }
 const xml = (text: string) => text.trimStart().startsWith('<?xml');
-const JSON_SNIFF_RE = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:/;
 const WS_CHAR_RE = /\s/;
 const isWsAt = (text: string, i: number) => {
 	const c = text.charCodeAt(i);
@@ -209,7 +208,34 @@ const isWsAt = (text: string, i: number) => {
 	);
 };
 /** an object with a first key: `{ "key" :` */
-const json = (text: string) => JSON_SNIFF_RE.test(text);
+const json = (text: string): boolean => {
+	const len = text.length;
+	let i = 0;
+	while (i < len && isWsAt(text, i)) i++;
+	if (i >= len || text.charCodeAt(i) !== 123) return false;
+	i++;
+	while (i < len && isWsAt(text, i)) i++;
+	if (i >= len || text.charCodeAt(i) !== 34) return false;
+	i++;
+	while (i < len) {
+		const c = text.charCodeAt(i);
+		if (c === 34) {
+			i++;
+			while (i < len && isWsAt(text, i)) i++;
+			return i < len && text.charCodeAt(i) === 58;
+		}
+		if (c === 92) {
+			if (i + 1 >= len) return false;
+			const next = text.charCodeAt(i + 1);
+			if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029)
+				return false;
+			i += 2;
+			continue;
+		}
+		i++;
+	}
+	return false;
+};
 /** the prefixes sites put before JSON so that it is no script */
 const FETCH_ONLY = [")]}'", '{}&&', 'for(;;);', 'while(1);'];
 function fetchOnly(text: string): boolean {
