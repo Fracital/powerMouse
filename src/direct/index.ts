@@ -289,17 +289,21 @@ function stripTagAttr(attrs: string, targetLower: string): string {
 	);
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
 function mintDirectKey(): string {
 	const bytes = new Uint8Array(16);
 	crypto.getRandomValues(bytes);
 	let hex = '';
-	for (let i = 0; i < bytes.length; i++) {
-		hex += bytes[i]!.toString(16).padStart(2, '0');
+	for (let i = 0; i < 16; i++) {
+		const b = bytes[i]!;
+		hex += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
 	}
 	return hex;
 }
 
 function escapeAttrVal(v: string): string {
+	if (!v.includes('&') && !v.includes('"') && !v.includes("'")) return v;
 	return v
 		.replace(/&/g, '&amp;')
 		.replace(/"/g, '&quot;')

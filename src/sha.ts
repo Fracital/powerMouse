@@ -132,6 +132,8 @@ function sha256(bytes: Uint8Array): string {
 	return base64(sha256Words(bytes), 8);
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
 /**
  * The SHA-256 of `text`'s UTF-8 bytes in hex: the hash V8 names a script
  * by (CallSite.getScriptHash, src/inject/positionMaps.ts)
@@ -139,8 +141,18 @@ function sha256(bytes: Uint8Array): string {
 export function sha256Hex(text: string): string {
 	const words = sha256Words((encoder ??= new TextEncoder()).encode(text));
 	let hex = '';
-	for (let i = 0; i < 8; i++)
-		hex += (words[i] >>> 0).toString(16).padStart(8, '0');
+	for (let i = 0; i < 8; i++) {
+		const w = words[i];
+		hex +=
+			HEX_CHARS[(w >>> 28) & 15] +
+			HEX_CHARS[(w >>> 24) & 15] +
+			HEX_CHARS[(w >>> 20) & 15] +
+			HEX_CHARS[(w >>> 16) & 15] +
+			HEX_CHARS[(w >>> 12) & 15] +
+			HEX_CHARS[(w >>> 8) & 15] +
+			HEX_CHARS[(w >>> 4) & 15] +
+			HEX_CHARS[w & 15];
+	}
 	return hex;
 }
 

@@ -79,6 +79,8 @@ const DEFAULT_SETTINGS: VaultSettings = {
 	serverUrl: '/vault',
 };
 
+const HEX_CHARS = '0123456789abcdef';
+
 function randomUuid(): string {
 	if (typeof globalThis.crypto?.randomUUID === 'function') {
 		return globalThis.crypto.randomUUID();
@@ -87,10 +89,13 @@ function randomUuid(): string {
 	globalThis.crypto.getRandomValues(bytes);
 	bytes[6] = (bytes[6] & 0x0f) | 0x40;
 	bytes[8] = (bytes[8] & 0x3f) | 0x80;
-	const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(
-		'',
-	);
-	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+	let hex = '';
+	for (let i = 0; i < 16; i++) {
+		if (i === 4 || i === 6 || i === 8 || i === 10) hex += '-';
+		const b = bytes[i]!;
+		hex += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
+	}
+	return hex;
 }
 
 function normalizeServerUrl(url: string): string {

@@ -86,8 +86,17 @@ function derSignature(raw: Uint8Array): Uint8Array {
 	return seq(integer(raw.subarray(0, half)), integer(raw.subarray(half)));
 }
 
-const hex = (bytes: Uint8Array) =>
-	[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+const HEX_LOWER = '0123456789abcdef';
+const HEX_UPPER = '0123456789ABCDEF';
+
+const hex = (bytes: Uint8Array) => {
+	let out = '';
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i]!;
+		out += HEX_LOWER[b >> 4] + HEX_LOWER[b & 15];
+	}
+	return out;
+};
 
 export async function generateCertificate(): Promise<Certificate> {
 	const keys = await crypto.subtle.generateKey(
@@ -130,9 +139,13 @@ export async function generateCertificate(): Promise<Certificate> {
 	const digest = new Uint8Array(
 		await crypto.subtle.digest('SHA-256', certificate as BufferSource),
 	);
-	const fingerprint = `sha-256 ${[...digest]
-		.map((b) => b.toString(16).padStart(2, '0').toUpperCase())
-		.join(':')}`;
+	let fp = 'sha-256 ';
+	for (let i = 0; i < digest.length; i++) {
+		if (i > 0) fp += ':';
+		const b = digest[i]!;
+		fp += HEX_UPPER[b >> 4] + HEX_UPPER[b & 15];
+	}
+	const fingerprint = fp;
 	return { certificate, privateKey, fingerprint, expires };
 }
 
