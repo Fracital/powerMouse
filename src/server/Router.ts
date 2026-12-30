@@ -60,12 +60,16 @@ class InternalServerError extends HttpError {
 
 function isHttpError(err: unknown): err is HttpError {
 	if (!(err instanceof Error)) return false;
+	const status = (
+		err as {
+			[K in keyof HttpError]: HttpError[K] | unknown;
+		}
+	).status;
 	return (
-		typeof (
-			err as {
-				[K in keyof HttpError]: HttpError[K] | unknown;
-			}
-		).status === 'number'
+		typeof status === 'number' &&
+		Number.isInteger(status) &&
+		status >= 200 &&
+		status <= 599
 	);
 }
 
