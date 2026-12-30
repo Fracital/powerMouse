@@ -453,6 +453,12 @@ test('insertAdjacentElement/Text and toggleAttribute coerce once and throw spec 
 			() => host.insertAdjacentText('invalid', 'x'),
 			(err) => err.name === 'SyntaxError' && err instanceof DOMException,
 		);
+		host.insertAdjacentHTML({ toString: () => 'beforeend' }, '<b>!</b>');
+		assert.equal(host.textContent, 'hi!');
+		assert.throws(
+			() => host.insertAdjacentHTML('invalid', '<b>x</b>'),
+			(err) => err.name === 'SyntaxError' && err instanceof DOMException,
+		);
 	} finally {
 		cleanup();
 	}

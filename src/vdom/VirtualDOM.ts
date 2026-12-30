@@ -5883,7 +5883,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	insertAdjacentHTML(position: string, html: string): void {
-		const pos = position.toLowerCase();
+		const rawPos = String(position);
+		const pos = rawPos.toLowerCase();
 		const doc = this.ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
@@ -5924,8 +5925,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			);
 			return;
 		}
-		throw new SyntaxError(
-			`Failed to execute 'insertAdjacentHTML': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		throw createDOMException(
+			`Failed to execute 'insertAdjacentHTML': The value provided ('${rawPos}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+			'SyntaxError',
 		);
 	}
 
