@@ -1461,7 +1461,7 @@ export class VirtualBlob {
 				chunks.push(toUint8ArrayCopy(part));
 			} else {
 				let str = String(part);
-				if (endings === 'native') {
+				if (endings === 'native' && str.includes('\r')) {
 					str = str.replace(/\r\n|\r/g, '\n');
 				}
 				chunks.push(encodeUtf8(str));
