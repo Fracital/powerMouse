@@ -3228,4 +3228,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave215_defaults_asi_class_bigint_try_malformed_fuzz() {
+		let mut state: u32 = 0x2150_0215;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function df{i}(x = globalThis.v ?? {a}, y = x + {b}) {{ var z = {a}\n(this?.id ?? globalThis).toString(); return y + z.length; }}"),
+				format!("class W15_{i} {{ #p = {a}; static {{ this.s = {b}; }} get p() {{ return this.#p; }} }} var bi{i} = {a}n + {b}n; var re{i} = /x{a}/gi;"),
+				format!("function lt{i}() {{ var s = {a}; lbl: try {{ for (var k = 0; k < 3; k++) {{ if (k === 1) break lbl; s += {b}; }} }} finally {{ s += 1; }} return s; }}"),
+				if i % 5 == 0 {
+					format!("function bad{i}(x = {{ {{ /* unterm")
+				} else {
+					format!("function ok{i}() {{ return ({a}n + {b}n).toString(); }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
