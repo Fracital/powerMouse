@@ -234,19 +234,28 @@ const BLOCK_TAGS = new Set([
 	'ul',
 ]);
 
-const HIDDEN_TAGS = new Set([
-	'base',
-	'head',
-	'link',
-	'meta',
-	'noscript',
-	'script',
-	'style',
-	'template',
-	'title',
-]);
+function isHiddenTag(tag: string): boolean {
+	return (
+		tag === 'base' ||
+		tag === 'head' ||
+		tag === 'link' ||
+		tag === 'meta' ||
+		tag === 'noscript' ||
+		tag === 'script' ||
+		tag === 'style' ||
+		tag === 'template' ||
+		tag === 'title'
+	);
+}
 
-const INLINE_BLOCK_TAGS = new Set(['button', 'input', 'select', 'textarea']);
+function isInlineBlockTag(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'input' ||
+		tag === 'select' ||
+		tag === 'textarea'
+	);
+}
 
 const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = Object.assign(
 	Object.create(null),
@@ -260,10 +269,10 @@ const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = Object.assign(
 
 function getDefaultDisplay(localName: string): string {
 	const tag = localName.toLowerCase();
-	if (HIDDEN_TAGS.has(tag)) return 'none';
+	if (isHiddenTag(tag)) return 'none';
 	const tableDisplay = TABLE_DISPLAY_MAP[tag];
 	if (tableDisplay) return tableDisplay;
-	if (INLINE_BLOCK_TAGS.has(tag)) return 'inline-block';
+	if (isInlineBlockTag(tag)) return 'inline-block';
 	if (BLOCK_TAGS.has(tag)) return 'block';
 	return 'inline';
 }
