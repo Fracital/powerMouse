@@ -395,3 +395,28 @@ test('VirtualTokenList validates empty and whitespace tokens with spec DOMExcept
 		cleanup();
 	}
 });
+
+test('dataset validates invalid property and attribute names per HTML spec', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		const el = doc.createElement('div');
+		assert.throws(
+			() => {
+				el.dataset['foo-bar'] = '1';
+			},
+			(err) => err.name === 'SyntaxError',
+		);
+		assert.throws(
+			() => {
+				el.dataset['bad name'] = '1';
+			},
+			(err) => err.name === 'InvalidCharacterError',
+		);
+		el.dataset.fooBar = 'ok';
+		assert.equal(el.getAttribute('data-foo-bar'), 'ok');
+		assert.equal(el.dataset.fooBar, 'ok');
+	} finally {
+		cleanup();
+	}
+});

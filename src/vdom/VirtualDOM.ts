@@ -4268,7 +4268,19 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 		},
 		set(_target, prop, value) {
 			if (typeof prop !== 'string') return false;
+			if (/-[a-z]/.test(prop)) {
+				throw createDOMException(
+					`Failed to set the '${prop}' property on 'DOMStringMap': '${prop}' is not a valid property name.`,
+					'SyntaxError',
+				);
+			}
 			const attr = `data-${camelToKebab(prop)}`;
+			if (/[\s"=/>]/.test(attr)) {
+				throw createDOMException(
+					`Failed to set the '${prop}' property on 'DOMStringMap': '${attr}' is not a valid attribute name.`,
+					'InvalidCharacterError',
+				);
+			}
 			element.setAttribute(attr, String(value));
 			return true;
 		},
