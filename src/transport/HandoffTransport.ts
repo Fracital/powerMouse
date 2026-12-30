@@ -32,14 +32,19 @@ const isHandedOver = (message: string | undefined): boolean =>
 	message === CONTROLLER_REPLACED || message === CONTROLLER_RETIRED;
 
 /** sent again through the new controller: no body, and nothing a second request changes */
-const REPLAYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
-
 function isReplayableMethod(method: string): boolean {
 	if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
 		return true;
-	const len = method.length;
-	if (len !== 3 && len !== 4 && len !== 7) return false;
-	return REPLAYABLE.has(method.toUpperCase());
+	switch (method.length) {
+		case 3:
+			return method.toUpperCase() === 'GET';
+		case 4:
+			return method.toUpperCase() === 'HEAD';
+		case 7:
+			return method.toUpperCase() === 'OPTIONS';
+		default:
+			return false;
+	}
 }
 
 export default class HandoffTransport implements ProxyTransport {

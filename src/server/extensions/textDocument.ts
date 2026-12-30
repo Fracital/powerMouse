@@ -32,6 +32,53 @@ export const DOWNLOADED_TEXT = new Set([
 	'text/x-ms-contact',
 ]);
 
+function isDownloadedText(mime: string): boolean {
+	switch (mime.length) {
+		case 8:
+			return (
+				mime === 'text/csv' ||
+				mime === 'text/tsv' ||
+				mime === 'text/qif' ||
+				mime === 'text/rtf' ||
+				mime === 'text/ofx'
+			);
+		case 9:
+			return mime === 'text/ldif';
+		case 10:
+			return (
+				mime === 'text/vcard' ||
+				mime === 'text/x-qif' ||
+				mime === 'text/x-csv' ||
+				mime === 'text/x-vcf'
+			);
+		case 12:
+			return mime === 'text/x-vcard';
+		case 13:
+			return (
+				mime === 'text/calendar' ||
+				mime === 'text/x-ms-iqy' ||
+				mime === 'text/x-ms-odc' ||
+				mime === 'text/x-ms-rqy'
+			);
+		case 14:
+			return mime === 'text/vcalendar' || mime === 'text/directory';
+		case 15:
+			return mime === 'text/x-calendar';
+		case 16:
+			return mime === 'text/x-vcalendar';
+		case 17:
+			return mime === 'text/x-ms-contact';
+		case 25:
+			return mime === 'text/tab-separated-values';
+		case 27:
+			return mime === 'text/comma-separated-values';
+		case 32:
+			return mime === 'text/vnd.sun.j2me.app-descriptor';
+		default:
+			return false;
+	}
+}
+
 /** Blink's JavaScript types, which it shows as text */
 const isScriptType = (mime: string): boolean => {
 	switch (mime.length) {
@@ -86,7 +133,7 @@ export function textDocumentKind(mime: string): 'json' | 'text' | null {
 		mime !== 'text/html' &&
 		mime !== 'text/xml' &&
 		mime !== 'text/xsl' &&
-		!DOWNLOADED_TEXT.has(mime)
+		!isDownloadedText(mime)
 	)
 		return 'text';
 	return null;

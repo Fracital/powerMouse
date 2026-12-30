@@ -2292,13 +2292,15 @@ function bounded(
 }
 
 /** a navigation's destinations: a document of the proxy's in a frame or a window */
-const NAVIGATION_DESTINATIONS = new Set([
-	'document',
-	'iframe',
-	'frame',
-	'embed',
-	'object',
-]);
+function isNavigationDestination(destination: string): boolean {
+	return (
+		destination === 'document' ||
+		destination === 'iframe' ||
+		destination === 'frame' ||
+		destination === 'embed' ||
+		destination === 'object'
+	);
+}
 
 /**
  * In a host whose page is cross-origin isolated (config.isolated) a frame's
@@ -2316,8 +2318,7 @@ async function isolatedHost(
 ): Promise<Response> {
 	const response = await answer;
 	const navigation =
-		request.mode === 'navigate' &&
-		NAVIGATION_DESTINATIONS.has(request.destination);
+		request.mode === 'navigate' && isNavigationDestination(request.destination);
 	const worker =
 		request.destination === 'worker' || request.destination === 'sharedworker';
 	// a redirect on the way to a frame needs no embedder policy, only the
