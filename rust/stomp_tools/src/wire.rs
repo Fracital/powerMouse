@@ -1827,4 +1827,45 @@ mod tests {
 			assert_eq!(parsed.opcode, opcode);
 		}
 	}
+
+	#[test]
+	fn wire_200_lz4_png_varuint_deep_nested_ws_frag_fuzz() {
+		let mut state: u32 = 0x9e37_79b9;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		for i in 0..200u32 {
+			let n = next();
+			let mut raw = vec![0u8; 4 + ((n as usize) % 28)];
+			for b in raw.iter_mut() {
+				*b = next() as u8;
+			}
+			let cap = 8 + ((i % 4) as usize * 24);
+			if let Ok(out) = lz4_decompress_block(&raw, cap) {
+				assert!(out.len() <= cap, "lz4 output exceeded cap on iter {i}");
+			}
+			let _ = decode_wire_message(&raw);
+			let mut r = Reader::new(&raw, 0);
+			let _ = r.read_varuint();
+			if (i & 7) == 0 {
+				let mut nested = WireValue::Int32(i as i32);
+				for d in 0..4 {
+					let mut m = BTreeMap::new();
+					m.insert(format!("k{d}"), nested);
+					nested = WireValue::Array(vec![WireValue::Object(m)]);
+				}
+				let frame = encode_wire_message(WIRE_OP_CUSTOM, &nested, i as u16, true)
+					.expect("encode ok");
+				let dec = decode_wire_message(&frame).expect("decode ok");
+				assert_eq!(dec.payload, nested);
+			}
+			let ws = ws_encode_frame((i & 1) == 0, if (i & 2) == 0 { 0 } else { 2 }, &raw[..4], Some([n as u8; 4]));
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, &raw[..4]);
+		}
+	}
 }
