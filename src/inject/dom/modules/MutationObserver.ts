@@ -36,7 +36,16 @@ let cachedHiddenAllowTrue = '';
 let cachedHiddenAllowFalse = '';
 function refreshMarker() {
 	cachedHiddenSuffix = `;${marker}hidden`;
-	const host = `https://${marker.replace(/[^a-z0-9]/gi, '').toLowerCase()}-allow.invalid`;
+	let clean = '';
+	for (let i = 0; i < marker.length; i++) {
+		const c = marker.charCodeAt(i);
+		if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+			clean += marker[i];
+		} else if (c >= 65 && c <= 90) {
+			clean += String.fromCharCode(c + 32);
+		}
+	}
+	const host = `https://${clean}-allow.invalid`;
 	cachedHiddenAllowTrue = `focus-without-user-activation * ${host}`;
 	cachedHiddenAllowFalse = `focus-without-user-activation ${host}`;
 }
