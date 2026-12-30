@@ -1683,8 +1683,9 @@ function resolveDualColorScheme(
 	raw: string,
 	hostScheme: 'light' | 'dark',
 ): string {
-	const tokens = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
-	if (tokens.length === 0) return raw;
+	const trimmed = raw.trim();
+	if (!trimmed || !/\s/.test(trimmed)) return raw;
+	const tokens = trimmed.toLowerCase().split(/\s+/);
 	let hasOnly = false;
 	let hasLight = false;
 	let hasDark = false;

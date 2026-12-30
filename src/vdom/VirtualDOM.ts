@@ -9831,24 +9831,39 @@ function decodeEntities(text: string, isAttr = false): string {
 	return out.join('');
 }
 
-const ESCAPE_TEXT_RE = /[&<>]/;
-const ESCAPE_ATTR_RE = /[&"<>]/;
-
 function escapeText(text: string): string {
-	if (!ESCAPE_TEXT_RE.test(text)) return text;
-	return text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		let esc: string;
+		if (code === 38) esc = '&amp;';
+		else if (code === 60) esc = '&lt;';
+		else if (code === 62) esc = '&gt;';
+		else continue;
+		out += text.slice(last, i) + esc;
+		last = i + 1;
+	}
+	if (last === 0) return text;
+	return last < text.length ? out + text.slice(last) : out;
 }
 
 function escapeAttr(value: string): string {
-	if (!ESCAPE_ATTR_RE.test(value)) return value;
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/"/g, '&quot;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		let esc: string;
+		if (code === 38) esc = '&amp;';
+		else if (code === 34) esc = '&quot;';
+		else if (code === 60) esc = '&lt;';
+		else if (code === 62) esc = '&gt;';
+		else continue;
+		out += value.slice(last, i) + esc;
+		last = i + 1;
+	}
+	if (last === 0) return value;
+	return last < value.length ? out + value.slice(last) : out;
 }
 
 function serializeNodeTo(node: VirtualNode, parts: string[]): void {

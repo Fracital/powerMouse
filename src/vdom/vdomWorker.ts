@@ -4183,7 +4183,15 @@ function isStylesheetLink(el: VirtualElement): boolean {
 	if (el.localName !== 'link') return false;
 	const rel = el.getAttribute('rel');
 	if (!rel) return false;
-	return rel.toLowerCase().trim().split(/\s+/).includes('stylesheet');
+	if (rel === 'stylesheet') return true;
+	const lower = rel.toLowerCase().trim();
+	if (lower === 'stylesheet') return true;
+	if (!lower.includes('stylesheet')) return false;
+	return lower.split(/\s+/).includes('stylesheet');
+}
+
+function safeCssBaseCommentUrl(url: string): string {
+	return url.includes('*/') ? url.replace(/\*\//g, '%2A/') : url;
 }
 
 function getPreloadLinkKind(
@@ -9991,7 +9999,9 @@ export class VdomWorkerRuntime {
 				const relLower = (linkEl.getAttribute('rel') ?? '')
 					.trim()
 					.toLowerCase();
-				const isAlternate = relLower.split(/\s+/).includes('alternate');
+				const isAlternate =
+					relLower.includes('alternate') &&
+					(relLower === 'alternate' || relLower.split(/\s+/).includes('alternate'));
 				const isDisabled = linkEl.hasAttribute('disabled');
 				if (
 					media !== 'print' &&
@@ -10061,7 +10071,7 @@ export class VdomWorkerRuntime {
 							sheetId: styleSheetId,
 							cssText: '',
 						});
-						const safeBase = styleBaseUrl.replace(/\*\//g, '%2A/');
+						const safeBase = safeCssBaseCommentUrl(styleBaseUrl);
 						this.pushMutation({
 							op: MUTATION_OP.SET_SHEET,
 							sheetId,
@@ -11745,7 +11755,7 @@ export class VdomWorkerRuntime {
 						}).sheetId;
 					}
 					this.styleSheetIds.set(linkEl.nodeId, sheetId);
-					const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
+					const safeBase = safeCssBaseCommentUrl(resolvedUrl);
 					this.pushMutation({
 						op: MUTATION_OP.SET_SHEET,
 						sheetId,
@@ -12802,7 +12812,7 @@ export class VdomWorkerRuntime {
 		});
 		const sheetText =
 			baseUrl && baseUrl !== this.url
-				? `/*@vdom-base:${baseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				? `/*@vdom-base:${safeCssBaseCommentUrl(baseUrl)}*/\n${css}`
 				: css;
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,
@@ -13571,7 +13581,7 @@ export class VdomWorkerRuntime {
 		this.styleSheetIds.set(styleEl.nodeId, sheetId);
 		let emittedCss =
 			styleBaseUrl && styleBaseUrl !== this.url
-				? `/*@vdom-base:${styleBaseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				? `/*@vdom-base:${safeCssBaseCommentUrl(styleBaseUrl)}*/\n${css}`
 				: css;
 		if (isShadowSheet) {
 			this.ensureShadowRootEmitted(rootNode);
