@@ -380,7 +380,7 @@ fn read_proc_rss_mb(pid: u32) -> Option<usize> {
 	if page_size <= 0 {
 		return None;
 	}
-	Some((resident_pages * (page_size as usize)) / (1024 * 1024))
+	Some(resident_pages.saturating_mul(page_size as usize) / (1024 * 1024))
 }
 
 fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {

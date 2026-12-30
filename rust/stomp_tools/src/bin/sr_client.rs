@@ -267,12 +267,12 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				}
 
 				let frame_id = obj.get("frameId").and_then(|v| v.as_i32()).unwrap_or(0);
-				let width = obj.get("width").and_then(|v| v.as_i32()).unwrap_or(0) as u32;
-				let height = obj.get("height").and_then(|v| v.as_i32()).unwrap_or(0) as u32;
+				let width = obj.get("width").and_then(|v| v.as_i32()).unwrap_or(0).max(0) as u32;
+				let height = obj.get("height").and_then(|v| v.as_i32()).unwrap_or(0).max(0) as u32;
 				let stride = obj
 					.get("stride")
 					.and_then(|v| v.as_i32())
-					.map(|v| v as u32)
+					.map(|v| v.max(0) as u32)
 					.unwrap_or_else(|| width.saturating_mul(4));
 				let format = obj
 					.get("format")

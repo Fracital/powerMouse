@@ -51,6 +51,7 @@ pub const WIRE_OP_WS_EVENT: u8 = 0x1c;
 pub const WIRE_OP_CUSTOM: u8 = 0x7f;
 
 pub const MAX_WIRE_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_WIRE_DEPTH: u32 = 64;
 
 pub const TAG_UNDEFINED: u8 = 0x00;
 pub const TAG_NULL: u8 = 0x01;
@@ -509,6 +510,13 @@ impl<'a> Reader<'a> {
 	}
 
 	fn read_value(&mut self) -> Result<WireValue, String> {
+		self.read_value_depth(0)
+	}
+
+	fn read_value_depth(&mut self, depth: u32) -> Result<WireValue, String> {
+		if depth >= MAX_WIRE_DEPTH {
+			return Err(format!("wire nesting depth exceeds limit {MAX_WIRE_DEPTH}"));
+		}
 		let tag = self.read_u8()?;
 		match tag {
 			TAG_UNDEFINED => Ok(WireValue::Undefined),
@@ -540,7 +548,7 @@ impl<'a> Reader<'a> {
 				let n = self.read_varuint()? as usize;
 				let mut arr = Vec::with_capacity(n.min(4096));
 				for _ in 0..n {
-					arr.push(self.read_value()?);
+					arr.push(self.read_value_depth(depth + 1)?);
 				}
 				Ok(WireValue::Array(arr))
 			}
@@ -549,7 +557,7 @@ impl<'a> Reader<'a> {
 				let mut obj = BTreeMap::new();
 				for _ in 0..n {
 					let k = self.read_string_tagged()?;
-					let v = self.read_value()?;
+					let v = self.read_value_depth(depth + 1)?;
 					obj.insert(k, v);
 				}
 				Ok(WireValue::Object(obj))
@@ -859,10 +867,17 @@ pub fn parse_dirty_rects(bytes: &[u8]) -> Vec<DirtyRect> {
 }
 
 pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, String> {
-	let mut dec = ZlibDecoder::new(data);
+	let dec = ZlibDecoder::new(data);
 	let mut out = Vec::new();
-	dec.read_to_end(&mut out)
+	let limit = (MAX_WIRE_DECOMPRESSED_BYTES as u64) + 1;
+	dec.take(limit)
+		.read_to_end(&mut out)
 		.map_err(|e| format!("zlib inflate failed: {e}"))?;
+	if out.len() > MAX_WIRE_DECOMPRESSED_BYTES {
+		return Err(format!(
+			"zlib output exceeds limit: > {MAX_WIRE_DECOMPRESSED_BYTES} bytes"
+		));
+	}
 	Ok(out)
 }
 
@@ -893,7 +908,11 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 		));
 	}
 
-	let mut raw = Vec::with_capacity((1 + row_bytes) * (height as usize));
+	let raw_len = row_bytes
+		.checked_add(1)
+		.and_then(|r| r.checked_mul(height as usize))
+		.ok_or_else(|| "png buffer size overflow".to_string())?;
+	let mut raw = Vec::with_capacity(raw_len);
 	for y in 0..(height as usize) {
 		raw.push(0); // PNG filter type 0 (None)
 		let start = y * row_bytes;
@@ -1145,5 +1164,19 @@ mod tests {
 		// Max valid u32 varuint (0xffff_ffff).
 		let mut r_ok = Reader::new(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0);
 		assert_eq!(r_ok.read_varuint().unwrap(), u32::MAX);
+	}
+
+	#[test]
+	fn wire_rejects_deeply_nested_values() {
+		// 80 levels of nested single-element arrays exceeds MAX_WIRE_DEPTH (64).
+		let mut buf = Vec::with_capacity(161);
+		for _ in 0..80 {
+			buf.push(TAG_ARRAY);
+			buf.push(1);
+		}
+		buf.push(TAG_NULL);
+		let mut r = Reader::new(&buf, 0);
+		let err = r.read_value().unwrap_err();
+		assert!(err.contains("nesting depth"), "unexpected err: {err}");
 	}
 }
