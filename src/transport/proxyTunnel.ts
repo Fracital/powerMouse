@@ -39,7 +39,6 @@ const textDecoder = new TextDecoder();
 
 const ignore = () => {};
 const EMPTY_BYTES = new Uint8Array(0);
-const IPV4_PART_RE = /^\d{1,3}$/;
 const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
 const HTTP_STATUS_RE = /^HTTP\/1\.[01]\s+(\d{3})\b/;
 const BAD_HOST_RE = /[\r\n\s]/;
@@ -365,16 +364,27 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 function parseIPv4(host: string): Uint8Array | null {
-	const parts = host.split('.');
-	if (parts.length !== 4) return null;
+	const len = host.length;
 	const out = new Uint8Array(4);
+	let pos = 0;
 	for (let i = 0; i < 4; i++) {
-		if (!IPV4_PART_RE.test(parts[i])) return null;
-		const n = Number(parts[i]);
-		if (n > 255) return null;
-		out[i] = n;
+		let digits = 0;
+		let val = 0;
+		while (pos < len) {
+			const c = host.charCodeAt(pos);
+			if (c < 48 || c > 57) break;
+			if (++digits > 3) return null;
+			val = val * 10 + (c - 48);
+			pos++;
+		}
+		if (digits === 0 || val > 255) return null;
+		out[i] = val;
+		if (i < 3) {
+			if (pos >= len || host.charCodeAt(pos) !== 46) return null;
+			pos++;
+		}
 	}
-	return out;
+	return pos === len ? out : null;
 }
 
 function parseIPv6(host: string): Uint8Array | null {

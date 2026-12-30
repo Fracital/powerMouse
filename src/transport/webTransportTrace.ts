@@ -162,9 +162,14 @@ const WISP_REASONS: Record<number, string> = {
 	0xc3: 'authentication method unsupported',
 };
 
+const HEX_CHARS = '0123456789abcdef';
+
 /** `0x48 (destination blocked ...)` */
 export function wispReason(reason: number): string {
-	const hex = `0x${reason.toString(16).padStart(2, '0')}`;
+	const hex =
+		(reason & 0xff) === reason
+			? `0x${HEX_CHARS[reason >>> 4]}${HEX_CHARS[reason & 0x0f]}`
+			: `0x${reason.toString(16).padStart(2, '0')}`;
 	return `${hex} (${WISP_REASONS[reason] ?? 'a reason Wisp does not define'})`;
 }
 

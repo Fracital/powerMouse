@@ -176,6 +176,32 @@ function defaultHomeDir(env: Record<string, string | undefined>): string {
 	return env.HOME || env.USERPROFILE || '';
 }
 
+function stripTrailingSlashes(path: string): string {
+	let end = path.length;
+	while (end > 0) {
+		const c = path.charCodeAt(end - 1);
+		if (c === 47 || c === 92) end--;
+		else break;
+	}
+	return end === path.length ? path : path.slice(0, end);
+}
+
+function stripSlashes(path: string): string {
+	let start = 0;
+	let end = path.length;
+	while (start < end) {
+		const c = path.charCodeAt(start);
+		if (c === 47 || c === 92) start++;
+		else break;
+	}
+	while (end > start) {
+		const c = path.charCodeAt(end - 1);
+		if (c === 47 || c === 92) end--;
+		else break;
+	}
+	return start === 0 && end === path.length ? path : path.slice(start, end);
+}
+
 function joinPath(platform: string, ...parts: string[]): string {
 	const sep = platform === 'win32' ? '\\' : '/';
 	const cleaned: string[] = [];
@@ -183,9 +209,9 @@ function joinPath(platform: string, ...parts: string[]): string {
 		const part = parts[i];
 		if (!part) continue;
 		if (cleaned.length === 0) {
-			cleaned.push(part.replace(/[\\/]+$/, ''));
+			cleaned.push(stripTrailingSlashes(part));
 		} else {
-			cleaned.push(part.replace(/^[\\/]+|[\\/]+$/g, ''));
+			cleaned.push(stripSlashes(part));
 		}
 	}
 	return cleaned.join(sep);
@@ -496,7 +522,13 @@ export class HolyWispControlClient {
 	readonly #fetch: typeof globalThis.fetch;
 
 	constructor(options: HolyWispControlClientOptions) {
-		this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/_hw$/, '');
+		let end = options.baseUrl.length;
+		while (end > 0 && options.baseUrl.charCodeAt(end - 1) === 47) end--;
+		const trimmed =
+			end === options.baseUrl.length
+				? options.baseUrl
+				: options.baseUrl.slice(0, end);
+		this.baseUrl = trimmed.endsWith('/_hw') ? trimmed.slice(0, -4) : trimmed;
 		this.authToken = options.authToken?.trim() || null;
 		this.timeoutMs = options.timeoutMs ?? 5000;
 		const f = options.fetch ?? globalThis.fetch;
@@ -600,15 +632,26 @@ export function normalizeHostname(host: string): string {
 }
 
 function isIpv4Loopback(ip: string): boolean {
-	const parts = ip.split('.');
-	if (parts.length !== 4) return false;
+	const len = ip.length;
+	let pos = 0;
 	for (let i = 0; i < 4; i++) {
-		if (!/^\d{1,3}$/.test(parts[i])) return false;
-		const n = Number(parts[i]);
-		if (n < 0 || n > 255) return false;
-		if (i === 0 && n !== 127) return false;
+		let digits = 0;
+		let val = 0;
+		while (pos < len) {
+			const c = ip.charCodeAt(pos);
+			if (c < 48 || c > 57) break;
+			if (++digits > 3) return false;
+			val = val * 10 + (c - 48);
+			pos++;
+		}
+		if (digits === 0 || val > 255) return false;
+		if (i === 0 && val !== 127) return false;
+		if (i < 3) {
+			if (pos >= len || ip.charCodeAt(pos) !== 46) return false;
+			pos++;
+		}
 	}
-	return true;
+	return pos === len;
 }
 
 /**
@@ -658,7 +701,7 @@ export function getSystemHostsPath(
 ): string {
 	if (platform === 'win32') {
 		const sysRoot = env.SystemRoot?.trim() || 'C:\\Windows';
-		return `${sysRoot.replace(/[\\/]+$/, '')}\\System32\\drivers\\etc\\hosts`;
+		return `${stripTrailingSlashes(sysRoot)}\\System32\\drivers\\etc\\hosts`;
 	}
 	return '/etc/hosts';
 }

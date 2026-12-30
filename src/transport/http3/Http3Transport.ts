@@ -249,7 +249,11 @@ interface DnsH3 {
 	ttl: number;
 }
 
-const hex = (reason: number) => `0x${reason.toString(16).padStart(2, '0')}`;
+const HEX_CHARS = '0123456789abcdef';
+const hex = (reason: number) =>
+	(reason & 0xff) === reason
+		? `0x${HEX_CHARS[reason >>> 4]}${HEX_CHARS[reason & 0x0f]}`
+		: `0x${reason.toString(16).padStart(2, '0')}`;
 
 /** where an origin's requests go when HTTP/3 does not take them (the verbose log) */
 const OVER_TCP = 'HTTP/2 or HTTP/1.1 over TLS over a Wisp TCP stream';

@@ -153,11 +153,15 @@ function extractHostname(rawUrl: string): string {
 
 function registrableDomain(hostname: string): string {
 	if (!hostname) return '';
-	const parts = hostname.split('.');
-	if (parts.length <= 2) return hostname;
-	const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-	if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
-		return parts.slice(-3).join('.');
+	const d1 = hostname.lastIndexOf('.');
+	if (d1 === -1) return hostname;
+	const d2 = hostname.lastIndexOf('.', d1 - 1);
+	if (d2 === -1) return hostname;
+	const lastTwo = hostname.slice(d2 + 1);
+	if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+		if (d2 === 0) return hostname;
+		const d3 = hostname.lastIndexOf('.', d2 - 1);
+		return d3 === -1 ? hostname : hostname.slice(d3 + 1);
 	}
 	return lastTwo;
 }
