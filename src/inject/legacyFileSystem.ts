@@ -83,11 +83,33 @@ function siteName(key: string): string {
 /** `path` resolved against `base` (absolute) as Blink resolves it, `..` stopping at the root */
 function resolvePath(base: string, path: string): string {
 	const parts: string[] = [];
-	const all = (path.startsWith('/') ? path : `${base}/${path}`).split('/');
-	for (const part of all) {
-		if (part === '' || part === '.') continue;
-		if (part === '..') parts.pop();
-		else parts.push(part);
+	const pushFrom = (s: string) => {
+		const len = s.length;
+		let start = 0;
+		for (;;) {
+			let end = s.indexOf('/', start);
+			if (end === -1) end = len;
+			const plen = end - start;
+			if (plen === 0 || (plen === 1 && s.charCodeAt(start) === 46)) {
+				// empty or '.'
+			} else if (
+				plen === 2 &&
+				s.charCodeAt(start) === 46 &&
+				s.charCodeAt(start + 1) === 46
+			) {
+				parts.pop();
+			} else {
+				parts.push(s.slice(start, end));
+			}
+			if (end === len) break;
+			start = end + 1;
+		}
+	};
+	if (path.length > 0 && path.charCodeAt(0) === 47) {
+		pushFrom(path);
+	} else {
+		pushFrom(base);
+		pushFrom(path);
 	}
 	return `/${parts.join('/')}`;
 }
