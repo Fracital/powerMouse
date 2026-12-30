@@ -4065,18 +4065,27 @@ export class VirtualStyleDeclaration {
 
 	get cssText(): string {
 		if (this.cachedCssText !== null) return this.cachedCssText;
-		if (this.props.size === 0) {
+		const size = this.props.size;
+		if (size === 0) {
 			this.cachedCssText = '';
 			return '';
 		}
-		const parts: string[] = new Array(this.props.size);
-		let i = 0;
+		if (size === 1) {
+			for (const [k, entry] of this.props) {
+				const out = entry.important
+					? `${k}: ${entry.value} !important;`
+					: `${k}: ${entry.value};`;
+				this.cachedCssText = out;
+				return out;
+			}
+		}
+		let out = '';
 		for (const [k, entry] of this.props) {
-			parts[i++] = entry.important
+			const item = entry.important
 				? `${k}: ${entry.value} !important;`
 				: `${k}: ${entry.value};`;
+			out = out ? `${out} ${item}` : item;
 		}
-		const out = parts.join(' ');
 		this.cachedCssText = out;
 		return out;
 	}
