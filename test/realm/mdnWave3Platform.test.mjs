@@ -859,4 +859,51 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 				err.name === 'NotAllowedError',
 		);
 	});
+
+	test('VirtualMessageEvent, VirtualMessagePort, and VirtualBroadcastChannel handle null dicts and type coercion', async () => {
+		const nullEv = new streamsMod.VirtualMessageEvent('message', null);
+		assert.equal(nullEv.origin, '');
+		assert.equal(nullEv.lastEventId, '');
+		assert.equal(nullEv.source, null);
+		assert.deepEqual(nullEv.ports, []);
+
+		const coercedEv = new streamsMod.VirtualMessageEvent(123, {
+			origin: 456,
+			lastEventId: 789,
+		});
+		assert.equal(coercedEv.type, '123');
+		assert.equal(coercedEv.origin, '456');
+		assert.equal(coercedEv.lastEventId, '789');
+
+		const ch = new streamsMod.VirtualMessageChannel();
+		let seen = 0;
+		const handler = () => {
+			seen += 1;
+		};
+		ch.port1.addEventListener(123, handler);
+		ch.port1.dispatchEvent(coercedEv);
+		assert.equal(seen, 1);
+		ch.port1.removeEventListener(123, handler);
+		ch.port1.dispatchEvent(coercedEv);
+		assert.equal(seen, 1);
+
+		const received = new Promise((resolveMsg) => {
+			ch.port2.onmessage = (ev) => resolveMsg(ev.data);
+		});
+		ch.port1.postMessage('ok', null);
+		assert.equal(await received, 'ok');
+		ch.port1.close();
+		ch.port2.close();
+
+		const hub = new streamsMod.VirtualBroadcastChannelHub();
+		const bc = new streamsMod.VirtualBroadcastChannel('ch', {
+			origin: 'https://bc.example',
+			hub,
+		});
+		bc.close();
+		assert.throws(
+			() => bc.postMessage('after-close'),
+			(err) => err.name === 'InvalidStateError',
+		);
+	});
 });

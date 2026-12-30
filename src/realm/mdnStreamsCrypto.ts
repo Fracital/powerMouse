@@ -1695,12 +1695,13 @@ export class VirtualMessageEvent<T = unknown> {
 			ports?: readonly VirtualMessagePort[];
 		} = {},
 	) {
+		const opts = init ?? {};
 		this.type = String(type);
-		this.data = init.data as T;
-		this.origin = init.origin ?? '';
-		this.lastEventId = init.lastEventId ?? '';
-		this.source = init.source ?? null;
-		this.ports = Object.freeze((init.ports ?? []).slice());
+		this.data = opts.data as T;
+		this.origin = String(opts.origin ?? '');
+		this.lastEventId = String(opts.lastEventId ?? '');
+		this.source = opts.source ?? null;
+		this.ports = Object.freeze((opts.ports ?? []).slice());
 		this.timeStamp =
 			typeof performance !== 'undefined' &&
 			typeof performance.now === 'function'
@@ -1727,11 +1728,12 @@ class VirtualChannelEventTarget {
 		options?: boolean | { once?: boolean },
 	): void {
 		if (!listener) return;
+		const key = String(type);
 		const once = typeof options === 'object' && Boolean(options?.once);
-		let list = this._listeners.get(type);
+		let list = this._listeners.get(key);
 		if (!list) {
 			list = [];
-			this._listeners.set(type, list);
+			this._listeners.set(key, list);
 		}
 		if (list.some((e) => e.listener === listener)) return;
 		list.push({ listener, once });
@@ -1742,12 +1744,13 @@ class VirtualChannelEventTarget {
 		listener: VirtualChannelEventListener | null,
 	): void {
 		if (!listener) return;
-		const list = this._listeners.get(type);
+		const key = String(type);
+		const list = this._listeners.get(key);
 		if (!list) return;
 		const idx = list.findIndex((e) => e.listener === listener);
 		if (idx !== -1) {
 			list.splice(idx, 1);
-			if (list.length === 0) this._listeners.delete(type);
+			if (list.length === 0) this._listeners.delete(key);
 		}
 	}
 
@@ -1845,7 +1848,7 @@ export class VirtualMessagePort extends VirtualChannelEventTarget {
 		const cloned = clonePlainData(message);
 		const ev = new VirtualMessageEvent('message', {
 			data: cloned,
-			ports: transfer.slice(),
+			ports: Array.isArray(transfer) ? transfer.slice() : [],
 		});
 		this._peer._receive(ev);
 	}
