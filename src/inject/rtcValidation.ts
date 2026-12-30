@@ -232,8 +232,17 @@ export function configuration(
 			const turn = url.protocol === 'turn:' || url.protocol === 'turns:';
 			let valid = query === '';
 			if (turn && !valid) {
-				const parts = query.split('=').filter((part) => part !== '');
-				valid = parts.length >= 2 && parts[0] === 'transport';
+				const qlen = query.length;
+				let qi = 0;
+				while (qi < qlen && query.charCodeAt(qi) === 61) qi++;
+				if (query.startsWith('transport=', qi)) {
+					for (let qj = qi + 10; qj < qlen; qj++) {
+						if (query.charCodeAt(qj) !== 61) {
+							valid = true;
+							break;
+						}
+					}
+				}
 			}
 			if (!turn && url.protocol !== 'stun:' && url.protocol !== 'stuns:')
 				valid = false;

@@ -240,6 +240,7 @@ export function placeOrigin<F extends Frame>(
 	const column = below.getColumnNumber();
 	const position = below.getPosition?.();
 	if (typeof position !== 'number' || typeof column !== 'number') return text;
+	if (!text.includes(`:${line}:`)) return text;
 	const origin = new RegExp(
 		`\\((${name?.replace(REGEX_ESCAPE_RE, '\\$&') ?? ''})?:${line}:(\\d+)\\)`,
 	).exec(text);
