@@ -373,7 +373,7 @@ export function emulateServiceWorker(
 				failed('register', `The URL provided ('${text}') is invalid.`),
 			);
 		}
-		if (!/^https?:$/.test(script.protocol))
+		if (script.protocol !== 'https:' && script.protocol !== 'http:')
 			throw new global.TypeError(
 				failed(
 					'register',
@@ -409,7 +409,7 @@ export function emulateServiceWorker(
 				),
 			);
 		}
-		if (!/^https?:$/.test(scope.protocol))
+		if (scope.protocol !== 'https:' && scope.protocol !== 'http:')
 			throw new global.TypeError(
 				failed(
 					'register',
@@ -429,14 +429,27 @@ export function emulateServiceWorker(
 		for (const [name, url] of [
 			['script', script],
 			['scope', scope],
-		] as const)
-			if (/%2f|%5c/i.test(url.pathname))
+		] as const) {
+			const p = url.pathname;
+			let idx = p.indexOf('%');
+			let disallowed = false;
+			while (idx !== -1 && idx + 2 < p.length) {
+				const c1 = p.charCodeAt(idx + 1);
+				const c2 = p.charCodeAt(idx + 2) | 32;
+				if ((c1 === 50 && c2 === 102) || (c1 === 53 && c2 === 99)) {
+					disallowed = true;
+					break;
+				}
+				idx = p.indexOf('%', idx + 1);
+			}
+			if (disallowed)
 				throw new global.TypeError(
 					failed(
 						'register',
 						`The provided ${name} ('${url.href}') includes a disallowed escape character.`,
 					),
 				);
+		}
 		scope.hash = '';
 		script.hash = '';
 		const type = (options.type ?? 'classic') as WorkerType;

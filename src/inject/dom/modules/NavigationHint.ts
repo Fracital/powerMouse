@@ -153,7 +153,15 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 					// (a target or a modifier: another window may navigate)
 					...(opens === true ||
 					(opens &&
-						(opens[1] || !/^(_self|_top|_parent)?$/i.test(opens[0] ?? '')))
+						(opens[1] ||
+							(() => {
+								const t = opens[0] ?? '';
+								const len = t.length;
+								if (len === 0) return false;
+								if (len !== 4 && len !== 5 && len !== 7) return true;
+								const low = t.toLowerCase();
+								return low !== '_self' && low !== '_top' && low !== '_parent';
+							})()))
 						? { opens: true }
 						: {}),
 					...(csp ? { csp } : {}),
