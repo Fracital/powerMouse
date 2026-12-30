@@ -44,9 +44,24 @@ const UNDER_RE = /_/g;
 const PADS = ['', '=', '==', '==='];
 const WS_RE = /[\t\n\f\r ]+/;
 const ITEM_RE = /^(sha-?(?:256|384|512))-([A-Za-z0-9+/_-]+={0,2})(?:\?.*)?$/;
-const PLUS_RE = /\+/g;
-const SLASH_RE = /\//g;
-const PAD_RE = /=+$/;
+function base64UrlNoPad(digest: string): string {
+	let end = digest.length;
+	while (end > 0 && digest.charCodeAt(end - 1) === 61) end--;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < end; i++) {
+		const c = digest.charCodeAt(i);
+		if (c === 43) {
+			out += digest.slice(last, i) + '-';
+			last = i + 1;
+		} else if (c === 47) {
+			out += digest.slice(last, i) + '_';
+			last = i + 1;
+		}
+	}
+	if (last === 0) return end === digest.length ? digest : digest.slice(0, end);
+	return out + digest.slice(last, end);
+}
 const RANK: Record<Algorithm, number> = { sha256: 0, sha384: 1, sha512: 2 };
 
 interface IntegrityItem {
@@ -99,10 +114,7 @@ export function integrityMark(metadata: string | null | undefined): string {
 		items
 			.map(
 				({ algorithm, digest }) =>
-					`${algorithm.slice(3)}-${digest
-						.replace(PLUS_RE, '-')
-						.replace(SLASH_RE, '_')
-						.replace(PAD_RE, '')}`,
+					`${algorithm.slice(3)}-${base64UrlNoPad(digest)}`,
 			)
 			.join('.')
 	);
