@@ -533,7 +533,9 @@ function neutralizeExecutedScripts(
 				if (GLOBAL_ENV_ASSIGN_RE.test(body)) {
 					return full;
 				}
-				const normalized = body.replace(CRLF_RE, '\n').trim();
+				const normalized = (
+					body.includes('\r') ? body.replace(CRLF_RE, '\n') : body
+				).trim();
 				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
 				if (executedSet.has(inlineKey)) {
 					matched = true;

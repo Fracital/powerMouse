@@ -99,7 +99,7 @@ const escapeExtended = (c: string) =>
 	`%${c.charCodeAt(0).toString(16).toUpperCase()}`;
 
 const unescapeQuoted = (_all: string, quoted: string) =>
-	quoted.replace(UNESCAPE_RE, '$1');
+	quoted.includes('\\') ? quoted.replace(UNESCAPE_RE, '$1') : quoted;
 
 function essenceOf(one: string): string {
 	const semi = one.indexOf(';');
