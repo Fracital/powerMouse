@@ -355,8 +355,12 @@ async function probeHealth(
 	const base = end === httpUrl.length ? httpUrl : httpUrl.slice(0, end);
 	const controller =
 		typeof AbortController === 'function' ? new AbortController() : null;
+	const safeTimeout =
+		Number.isFinite(timeoutMs) && timeoutMs > 0
+			? Math.min(timeoutMs, 0x7fffffff)
+			: 1500;
 	const timer = controller
-		? setTimeout(() => controller.abort(), timeoutMs)
+		? setTimeout(() => controller.abort(), safeTimeout)
 		: null;
 	try {
 		const res = await fetchFn(`${base}/health`, {
@@ -557,8 +561,12 @@ export class HolyWispControlClient {
 		}
 		const controller =
 			typeof AbortController === 'function' ? new AbortController() : null;
+		const safeTimeout =
+			Number.isFinite(this.timeoutMs) && this.timeoutMs > 0
+				? Math.min(this.timeoutMs, 0x7fffffff)
+				: 1500;
 		const timer = controller
-			? setTimeout(() => controller.abort(), this.timeoutMs)
+			? setTimeout(() => controller.abort(), safeTimeout)
 			: null;
 		try {
 			const res = await this.#fetch(`${this.baseUrl}${path}`, {

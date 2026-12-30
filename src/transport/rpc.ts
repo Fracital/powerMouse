@@ -129,15 +129,18 @@ export class RpcHelper<
 				Number.isFinite(timeoutMs) &&
 				timeoutMs > 0
 			) {
-				timer = setTimeout(() => {
-					if (!this.pending.delete(token)) return;
-					reject(
-						new Error(
-							`RPC call "${String(method)}" timed out after ${timeoutMs}ms`,
-						),
-					);
-					this.notifyIdle();
-				}, timeoutMs);
+				timer = setTimeout(
+					() => {
+						if (!this.pending.delete(token)) return;
+						reject(
+							new Error(
+								`RPC call "${String(method)}" timed out after ${timeoutMs}ms`,
+							),
+						);
+						this.notifyIdle();
+					},
+					Math.min(timeoutMs, 0x7fffffff),
+				);
 			}
 			this.pending.set(token, { resolve, reject, timer });
 			try {
