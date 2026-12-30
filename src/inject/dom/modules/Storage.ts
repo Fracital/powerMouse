@@ -962,7 +962,11 @@ export default class StorageModule extends Module<DocumentClient> {
 			const { version } = cache;
 			const seen = storeChanges;
 			return new Promise<void>((resolve) => {
-				nativeSetTimeout(resolve, PRIME_WAIT_MS);
+				const done = () => {
+					nativeClearTimeout(timer);
+					resolve();
+				};
+				const timer = nativeSetTimeout(done, PRIME_WAIT_MS);
 				fetch(new URL(`${dirOf(directory)}getSmall`, location.href), {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
@@ -980,7 +984,7 @@ export default class StorageModule extends Module<DocumentClient> {
 							fill(cache, answer);
 					})
 					.catch(() => {})
-					.finally(resolve);
+					.finally(done);
 			});
 		};
 		const sessionStorage = storageFactory(
