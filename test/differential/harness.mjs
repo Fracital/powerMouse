@@ -94,6 +94,8 @@ export { printInWasm } from ${JSON.stringify(`${root}src/wasm/rewriter.ts`)};
 			'process.env.STOMP_SITE_FRAME_SCRIPT': '""',
 			'process.env.STOMP_DOCUMENT': '""',
 			'process.env.STOMP_DOCUMENT_FULL': '""',
+			'process.env.STOMP_WORKER': '""',
+			'process.env.STOMP_WORKER_FULL': '""',
 			'process.env.STOMP_REWRITE_GENERATION': '""',
 			'process.env.STOMP_CODEC_WASM': 'undefined',
 		},
