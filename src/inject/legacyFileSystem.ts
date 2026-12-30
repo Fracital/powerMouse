@@ -440,9 +440,14 @@ export function partitionLegacyFileSystem(
 		} catch (error) {
 			return url;
 		}
-		const real =
-			(client as { realOrigin?: () => string }).realOrigin?.() ??
-			new URL(client.global.location.href).origin;
+		let real = (client as { realOrigin?: () => string }).realOrigin?.();
+		if (!real) {
+			try {
+				real = new URL(client.global.location.href).origin;
+			} catch {
+				real = page.origin;
+			}
+		}
 		const encoded =
 			path === '/'
 				? ''
