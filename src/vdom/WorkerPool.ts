@@ -978,7 +978,20 @@ export class WorkerPool {
 		for (const memberTabId of memberTabIds) {
 			const member = this.tabs.get(memberTabId);
 			if (member && member.slotId === slot.id) {
+				this.clearFreezeTimer(member);
+				member.queuedMessages.length = 0;
+				if (member.parentTabId !== null) {
+					const parent = this.tabs.get(member.parentTabId);
+					if (parent) {
+						parent.children.delete(memberTabId);
+					}
+				}
+				for (const channelId of Array.from(member.channels)) {
+					this.disconnectChannel(channelId);
+				}
+				member.channels.clear();
 				member.slotId = null;
+				member.state = 'DISPOSED';
 				this.tabs.delete(memberTabId);
 			}
 		}
