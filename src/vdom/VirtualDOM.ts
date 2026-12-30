@@ -3774,16 +3774,26 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
-const CAMEL_UPPER_RE = /[A-Z]/;
 
 function camelToKebab(prop: string): string {
 	if (prop.startsWith('--')) return prop;
 	if (prop === 'cssFloat') return 'float';
 	const cached = camelToKebabCache.get(prop);
 	if (cached !== undefined) return cached;
-	let result = prop;
-	if (CAMEL_UPPER_RE.test(prop)) {
-		result = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+	let result = '';
+	let last = 0;
+	const len = prop.length;
+	for (let i = 0; i < len; i++) {
+		const code = prop.charCodeAt(i);
+		if (code >= 65 && code <= 90) {
+			result += `${prop.slice(last, i)}-${String.fromCharCode(code | 32)}`;
+			last = i + 1;
+		}
+	}
+	if (last === 0) {
+		result = prop;
+	} else if (last < len) {
+		result += prop.slice(last);
 	}
 	if (result.startsWith('webkit-')) {
 		result = `-${result}`;
@@ -3836,7 +3846,24 @@ function kebabToCamel(name: string): string {
 	if (name.indexOf('-') === -1) return name;
 	const cached = kebabToCamelCache.get(name);
 	if (cached !== undefined) return cached;
-	const result = name.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	let result = '';
+	let last = 0;
+	const len = name.length;
+	for (let i = 0; i < len - 1; i++) {
+		if (name.charCodeAt(i) === 45) {
+			const next = name.charCodeAt(i + 1);
+			if (next >= 97 && next <= 122) {
+				result += name.slice(last, i) + String.fromCharCode(next & ~32);
+				last = i + 2;
+				i++;
+			}
+		}
+	}
+	if (last === 0) {
+		result = name;
+	} else if (last < len) {
+		result += name.slice(last);
+	}
 	if (kebabToCamelCache.size >= CAMEL_TO_KEBAB_CACHE_MAX) {
 		kebabToCamelCache.clear();
 	}
