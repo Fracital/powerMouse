@@ -424,6 +424,7 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 		}
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
 		this.cssRules.splice(index, 0, parsed);
+		this.parentStyleSheet?._notifyMutated();
 		return index;
 	}
 
@@ -437,6 +438,7 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 		const [removed] = this.cssRules.splice(index, 1);
 		removed.parentRule = null;
 		removed.parentStyleSheet = null;
+		this.parentStyleSheet?._notifyMutated();
 	}
 }
 
@@ -460,6 +462,7 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 
 	set conditionText(value: string) {
 		this.media.mediaText = String(value ?? '');
+		this.parentStyleSheet?._notifyMutated();
 	}
 
 	get cssText(): string {
@@ -478,6 +481,7 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 		}
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
 		this.cssRules.splice(index, 0, parsed);
+		this.parentStyleSheet?._notifyMutated();
 		return index;
 	}
 
@@ -491,6 +495,7 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 		const [removed] = this.cssRules.splice(index, 1);
 		removed.parentRule = null;
 		removed.parentStyleSheet = null;
+		this.parentStyleSheet?._notifyMutated();
 	}
 }
 
@@ -1202,9 +1207,14 @@ export class VirtualMediaQueryList extends VirtualEventTarget {
 				matches: nextMatches,
 			});
 			if (typeof this.onchange === 'function') {
-				this.onchange.call(this, ev);
+				try {
+					this.onchange.call(this, ev);
+				} finally {
+					this.dispatchEvent(ev);
+				}
+			} else {
+				this.dispatchEvent(ev);
 			}
-			this.dispatchEvent(ev);
 		}
 		return this._matches;
 	}

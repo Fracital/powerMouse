@@ -2071,9 +2071,14 @@ export class VirtualAbortSignal extends VirtualEventTarget {
 		if (typeof this.onabort === 'function') {
 			event.target = this;
 			event.currentTarget = this;
-			this.onabort.call(this, event);
+			try {
+				this.onabort.call(this, event);
+			} finally {
+				this.dispatchEvent(event);
+			}
+		} else {
+			this.dispatchEvent(event);
 		}
-		this.dispatchEvent(event);
 	}
 
 	static abort(reason?: unknown): VirtualAbortSignal {
