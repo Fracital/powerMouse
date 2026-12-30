@@ -240,3 +240,16 @@ test('Sync.fetch guards null init', async () => {
 	assert.match(src, /const safeInit = init \?\? \{\};/);
 	assert.match(src, /this\.#send\(url, safeInit, loopback, limit, budget\)/);
 });
+
+test('ServiceWorkerGlobal ExtendableMessageEvent guards null init', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(
+			resolve('src/inject/worker/modules/ServiceWorkerGlobal.ts'),
+			'utf8',
+		),
+	);
+	assert.match(
+		src,
+		/class ExtendableMessageEvent extends ExtendableEvent\s*\{\s*constructor\(type: string, init: Record<string, unknown> \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
+	);
+});

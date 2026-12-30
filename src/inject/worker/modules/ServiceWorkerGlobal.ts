@@ -445,15 +445,16 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 			}
 		>();
 		class ExtendableMessageEvent extends ExtendableEvent {
-			constructor(type: string, init: Record<string, unknown> = {}) {
-				super(type, init);
+			constructor(type: string, init: Record<string, unknown> | null = {}) {
+				const opts = init ?? {};
+				super(type, opts);
 				messages.set(this, {
-					data: init.data ?? null,
-					origin: String(init.origin ?? ''),
-					lastEventId: String(init.lastEventId ?? ''),
-					source: init.source ?? null,
+					data: opts.data ?? null,
+					origin: String(opts.origin ?? ''),
+					lastEventId: String(opts.lastEventId ?? ''),
+					source: opts.source ?? null,
 					ports: global.Object.freeze([
-						...((init.ports as MessagePort[]) ?? []),
+						...((opts.ports as MessagePort[]) ?? []),
 					]),
 				});
 			}
