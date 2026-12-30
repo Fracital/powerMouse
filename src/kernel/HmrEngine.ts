@@ -176,9 +176,15 @@ export class HmrEngine implements KernelSubsystem {
 
 	constructor(options: HmrEngineOptions = {}) {
 		this.#executionMode = options.executionMode ?? 'tiered';
-		this.#hotThreshold = options.hotThreshold ?? 20;
+		const rawHotThreshold = options.hotThreshold ?? 20;
+		this.#hotThreshold = Number.isFinite(rawHotThreshold)
+			? Math.max(1, Math.floor(rawHotThreshold))
+			: 20;
 		this.#produceCachedData = options.produceCachedData ?? true;
-		this.#debounceMs = options.debounceMs ?? 30;
+		const rawDebounceMs = options.debounceMs ?? 30;
+		this.#debounceMs = Number.isFinite(rawDebounceMs)
+			? Math.max(0, rawDebounceMs)
+			: 30;
 		this.#baseGlobals = options.globals ? { ...options.globals } : {};
 
 		if (options.onHotSwap) {
