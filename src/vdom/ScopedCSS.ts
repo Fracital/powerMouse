@@ -3021,6 +3021,37 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 	return null;
 }
 
+const COMPUTED_LENGTH_UNITS = new Set([
+	'%',
+	'px',
+	'em',
+	'rem',
+	'pt',
+	'pc',
+	'in',
+	'cm',
+	'mm',
+	'q',
+	'vw',
+	'vh',
+	'dvw',
+	'dvh',
+	'svw',
+	'svh',
+	'lvw',
+	'lvh',
+	'vi',
+	'vb',
+	'vmin',
+	'vmax',
+	'dvmin',
+	'dvmax',
+	'svmin',
+	'svmax',
+	'lvmin',
+	'lvmax',
+]);
+
 function parseDecimalSlice(s: string, end: number, allowPlus: boolean): number {
 	if (end <= 0) return Number.NaN;
 	let i = 0;
@@ -6016,14 +6047,39 @@ function parseComputedLengthPx(
 	) {
 		return parseComputedCalcPx(s, ctx);
 	}
-	const m =
-		/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%|px|r?em|pt|pc|in|cm|mm|q|d?v[wh]|s?v[wh]|l?v[wh]|v[ib]|[dsl]?vmin|[dsl]?vmax)$/.exec(
-			s,
-		);
-	if (!m) return null;
-	const num = Number.parseFloat(m[1]);
+	const len = s.length;
+	if (len === 0) return null;
+	let i = 0;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 43 || c0 === 45) {
+		i = 1;
+		if (i >= len) return null;
+	}
+	const intStart = i;
+	while (i < len) {
+		const c = s.charCodeAt(i);
+		if (c >= 48 && c <= 57) i++;
+		else break;
+	}
+	const hasInt = i > intStart;
+	if (i < len && s.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) i++;
+			else break;
+		}
+		if (i === fracStart) return null;
+	} else if (!hasInt) {
+		return null;
+	}
+	if (i === len) return null;
+	const unit = s.slice(i);
+	if (!COMPUTED_LENGTH_UNITS.has(unit)) return null;
+	const num = Number.parseFloat(s.slice(0, i));
 	if (!Number.isFinite(num)) return null;
-	const factor = resolveComputedUnitFactor(m[2], ctx);
+	const factor = resolveComputedUnitFactor(unit, ctx);
 	if (factor === null) return null;
 	const val = num * factor;
 	return Number.isFinite(val) ? val : null;
