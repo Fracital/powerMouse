@@ -1544,10 +1544,18 @@ export function remapRootSelector(
 						kPrev--;
 					}
 					const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
+					const isPrecededByOfKw =
+						kPrev >= 1 &&
+						(input.charCodeAt(kPrev) | 32) === 102 &&
+						(input.charCodeAt(kPrev - 1) | 32) === 111 &&
+						(kPrev === 1 ||
+							isCssSpaceCode(input.charCodeAt(kPrev - 2)) ||
+							input.charCodeAt(kPrev - 2) === 40);
 					const precededByCombinator =
 						nonSpacePrev !== 0 &&
 						nonSpacePrev !== 44 &&
 						nonSpacePrev !== 40 &&
+						!isPrecededByOfKw &&
 						(isCssSpaceCode(prevCode) ||
 							prevCode === 62 ||
 							prevCode === 43 ||
@@ -1606,10 +1614,18 @@ export function remapRootSelector(
 								kPrev--;
 							}
 							const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
+							const isPrecededByOfKw =
+								kPrev >= 1 &&
+								(input.charCodeAt(kPrev) | 32) === 102 &&
+								(input.charCodeAt(kPrev - 1) | 32) === 111 &&
+								(kPrev === 1 ||
+									isCssSpaceCode(input.charCodeAt(kPrev - 2)) ||
+									input.charCodeAt(kPrev - 2) === 40);
 							if (
 								nonSpacePrev !== 0 &&
 								nonSpacePrev !== 44 &&
-								nonSpacePrev !== 40
+								nonSpacePrev !== 40 &&
+								!isPrecededByOfKw
 							) {
 								replacement = ':not(*)';
 							}
@@ -1808,11 +1824,12 @@ export function rewriteFontShorthandValue(
 		const lower = token.toLowerCase();
 		const firstCode = token.charCodeAt(0);
 		const isSize =
-			(firstCode >= 48 && firstCode <= 57) ||
-			(firstCode === 46 &&
-				token.length > 1 &&
-				token.charCodeAt(1) >= 48 &&
-				token.charCodeAt(1) <= 57) ||
+			(((firstCode >= 48 && firstCode <= 57) ||
+				(firstCode === 46 &&
+					token.length > 1 &&
+					token.charCodeAt(1) >= 48 &&
+					token.charCodeAt(1) <= 57)) &&
+				!/^\d+$/.test(token)) ||
 			FONT_SIZE_KEYWORDS.has(lower) ||
 			lower.startsWith('calc(') ||
 			lower.startsWith('clamp(') ||
@@ -1866,6 +1883,35 @@ export function rewriteFontFamilyValue(
 		.join(', ');
 }
 
+function needsKeyframeQuotes(name: string): boolean {
+	for (let i = 0; i < name.length; i++) {
+		const c = name.charCodeAt(i);
+		if (c === 92 && i + 1 < name.length) {
+			i++;
+			continue;
+		}
+		if (
+			isCssSpaceCode(c) ||
+			c === 44 ||
+			c === 40 ||
+			c === 41 ||
+			c === 123 ||
+			c === 125 ||
+			c === 59 ||
+			c === 58 ||
+			c === 34 ||
+			c === 39
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function formatKeyframeName(mapped: string): string {
+	return needsKeyframeQuotes(mapped) ? `"${mapped}"` : mapped;
+}
+
 export function rewriteAnimationValue(
 	value: string,
 	keyframeMap: Map<string, string>,
@@ -1891,6 +1937,10 @@ export function rewriteAnimationValue(
 					if (c === quote) quote = 0;
 					continue;
 				}
+				if (c === 92 && i + 1 < trimmed.length) {
+					i++;
+					continue;
+				}
 				if (c === 34 || c === 39) {
 					quote = c;
 					continue;
@@ -1911,7 +1961,7 @@ export function rewriteAnimationValue(
 						} else {
 							const unquoted = unquoteFontFamily(tok);
 							const mapped = keyframeMap.get(unquoted);
-							tokens.push(mapped ?? tok);
+							tokens.push(mapped ? formatKeyframeName(mapped) : tok);
 						}
 					}
 					start = i + 1;
@@ -3769,7 +3819,7 @@ export function scopeCSS(
 				if (scopeRemUnits) {
 					rawBlock = scopeRemUnitsInValue(rawBlock);
 				}
-				chunks.push(`@${rule.name} ${mapped} { ${rawBlock} }`);
+				chunks.push(`@${rule.name} ${formatKeyframeName(mapped)} { ${rawBlock} }`);
 			} else if (rule.name === 'font-face' && rule.declarations) {
 				const decls = rule.declarations;
 				const declParts: string[] = [];
@@ -3918,7 +3968,10 @@ export function scopeCSS(
 				if (scopeViewportUnits) {
 					rawBlock = scopeViewportUnitsInValue(rawBlock);
 				}
-				const atRuleCss = `@${rule.name} ${prelude} { ${rawBlock} }`;
+				const trimmedPrelude = prelude.trim();
+				const atRuleCss = trimmedPrelude
+					? `@${rule.name} ${trimmedPrelude} { ${rawBlock} }`
+					: `@${rule.name} { ${rawBlock} }`;
 				if (rule.name === 'property') {
 					propertyChunks.push(atRuleCss);
 					if (!hoistProperties) {
