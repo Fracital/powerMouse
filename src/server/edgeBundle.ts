@@ -72,7 +72,9 @@ const FORWARDED_NAV_HEADERS = new Set([
 	'upgrade-insecure-requests',
 ]);
 
-const STATUS_EMPTY = new Set([101, 204, 205, 304]);
+function isEmptyStatus(status: number): boolean {
+	return status === 101 || status === 204 || status === 205 || status === 304;
+}
 const ignore = () => {};
 const RESOLVED_VOID = Promise.resolve();
 
@@ -279,7 +281,7 @@ export function buildBareResponseFromEntry(
 
 	const isEmpty =
 		(method.length === 4 && method.toUpperCase() === 'HEAD') ||
-		STATUS_EMPTY.has(safeStatus);
+		isEmptyStatus(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
 		body =
