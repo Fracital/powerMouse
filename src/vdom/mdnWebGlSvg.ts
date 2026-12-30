@@ -6057,27 +6057,29 @@ export class VirtualSVGLength {
 		unitType: number,
 		valueInSpecifiedUnits: number,
 	): void {
-		const unit = Number(unitType);
+		const rawUnit = Number(unitType);
+		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
 		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
 			throw new VirtualDOMException(
-				`Invalid SVGLength unitType: ${unit}`,
+				`Invalid SVGLength unitType: ${rawUnit}`,
 				'NotSupportedError',
 			);
 		}
-		const n = Number(valueInSpecifiedUnits);
-		if (!Number.isFinite(n)) {
+		const val = Number(valueInSpecifiedUnits);
+		if (!Number.isFinite(val)) {
 			throw new TypeError('SVGLength value must be finite');
 		}
 		this._unitType = unit;
-		this._valueInSpecifiedUnits = n;
+		this._valueInSpecifiedUnits = val;
 		this._notify();
 	}
 
 	convertToSpecifiedUnits(unitType: number): void {
-		const unit = Number(unitType);
+		const rawUnit = Number(unitType);
+		const unit = Number.isFinite(rawUnit) ? Math.trunc(rawUnit) : Number.NaN;
 		if (!Number.isFinite(unit) || unit < 1 || unit > 10) {
 			throw new VirtualDOMException(
-				`Invalid SVGLength unitType: ${unit}`,
+				`Invalid SVGLength unitType: ${rawUnit}`,
 				'NotSupportedError',
 			);
 		}
