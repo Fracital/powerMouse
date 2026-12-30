@@ -246,6 +246,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_220_metablock_window_bits_distance_edge_fuzz() {
+        let mut state: u32 = 0x7265_6471;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: &[&[u8]] = &[
+            &[0x06],
+            &[0x0b],
+            &[0x1b],
+            &[0x21],
+            &[0x81, 0x00],
+            &[0x8f, 0xff],
+            &[0x91, 0x10],
+            &[0x0f, 0x00, 0x00],
+            &[0x1f, 0xff, 0xff],
+            &[0x03],
+        ];
+        let mut buf = Vec::with_capacity(96);
+        for i in 0..220 {
+            buf.clear();
+            let pfx = prefixes[(next() as usize) % prefixes.len()];
+            buf.extend_from_slice(pfx);
+            let tail = (next() % 64) as usize;
+            for _ in 0..tail {
+                buf.push(next() as u8);
+            }
+            let cap = 16 + ((i % 8) * 32);
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
