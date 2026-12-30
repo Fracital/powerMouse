@@ -604,7 +604,22 @@ export function virtualBtoa(data: string): string {
 }
 
 export function virtualAtob(data: string): string {
-	let cleaned = String(data).replace(/[\t\n\f\r ]+/g, '');
+	const raw = String(data);
+	const rawLen = raw.length;
+	let cleaned = '';
+	let start = 0;
+	for (let i = 0; i < rawLen; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+			if (i > start) cleaned += raw.slice(start, i);
+			start = i + 1;
+		}
+	}
+	if (start !== 0) {
+		cleaned = start < rawLen ? cleaned + raw.slice(start) : cleaned;
+	} else {
+		cleaned = raw;
+	}
 	if (cleaned.length % 4 === 0) {
 		if (cleaned.endsWith('==')) cleaned = cleaned.slice(0, -2);
 		else if (cleaned.endsWith('=')) cleaned = cleaned.slice(0, -1);
@@ -1804,7 +1819,18 @@ export class VirtualFormData {
 }
 
 function escapeMultipartParam(value: string): string {
-	return value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+	const len = value.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 13 || c === 10 || c === 34) {
+			if (i > start) out += value.slice(start, i);
+			out += c === 13 ? '%0D' : c === 10 ? '%0A' : '%22';
+			start = i + 1;
+		}
+	}
+	return start === 0 ? value : start < len ? out + value.slice(start) : out;
 }
 
 function serializeFormData(formData: VirtualFormData): {
