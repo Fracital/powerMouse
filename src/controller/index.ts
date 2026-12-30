@@ -1508,8 +1508,16 @@ export async function createDirectTransport(
 		} catch {
 			// ignore
 		}
-		port.close();
-		tw.terminate();
+		try {
+			port.close();
+		} catch {
+			// ignore
+		}
+		try {
+			tw.terminate();
+		} catch {
+			// ignore
+		}
 	};
 	return remote;
 }
@@ -2928,7 +2936,11 @@ export class StompController extends EventTarget {
 					event.ports[0]
 				) {
 					const prev = this.#adblockPorts.get(frame);
-					prev?.close();
+					try {
+						prev?.close();
+					} catch {
+						// ignore
+					}
 					const port = event.ports[0];
 					this.#adblockPorts.set(frame, port);
 					const payload = (
@@ -2962,7 +2974,11 @@ export class StompController extends EventTarget {
 						if (msg.type === 'close') {
 							clearEnsureFrames();
 							port.onmessage = null;
-							port.close();
+							try {
+								port.close();
+							} catch {
+								// ignore
+							}
 							if (this.#adblockPorts.get(frame) === port)
 								this.#adblockPorts.delete(frame);
 							return;
