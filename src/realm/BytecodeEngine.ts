@@ -2399,6 +2399,7 @@ class FnCompiler {
 	private localMap: Map<string, number> | null = null;
 	private globalMap: Map<string, number> | null = null;
 	private constMap: Map<ConstantValue, number> | null = null;
+	private upvalueMap: Map<number, number> | null = null;
 	private negZeroConstIdx = -1;
 	private readonly loops: LoopContext[] = [];
 	private tryDepth = 0;
@@ -2506,16 +2507,31 @@ class FnCompiler {
 	}
 
 	private addUpvalue(isLocal: boolean, index: number): number {
-		for (let i = 0; i < this.upvalues.length; i++) {
-			if (
-				this.upvalues[i].isLocal === isLocal &&
-				this.upvalues[i].index === index
-			) {
+		const ups = this.upvalues;
+		const key = index * 2 + (isLocal ? 1 : 0);
+		if (this.upvalueMap !== null) {
+			const existing = this.upvalueMap.get(key);
+			if (existing !== undefined) return existing;
+			const next = ups.length;
+			ups.push({ isLocal, index });
+			this.upvalueMap.set(key, next);
+			return next;
+		}
+		for (let i = 0; i < ups.length; i++) {
+			if (ups[i].isLocal === isLocal && ups[i].index === index) {
 				return i;
 			}
 		}
-		this.upvalues.push({ isLocal, index });
-		return this.upvalues.length - 1;
+		const next = ups.length;
+		ups.push({ isLocal, index });
+		if (ups.length >= COMPILER_MAP_THRESHOLD) {
+			const map = new Map<number, number>();
+			for (let i = 0; i < ups.length; i++) {
+				map.set(ups[i].index * 2 + (ups[i].isLocal ? 1 : 0), i);
+			}
+			this.upvalueMap = map;
+		}
+		return next;
 	}
 
 	private emit(op: number, line = 0, col = 0): void {
