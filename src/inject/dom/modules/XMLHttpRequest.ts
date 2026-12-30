@@ -608,35 +608,9 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 								const chunks: Uint8Array[] = [];
 								let loaded = 0;
 								let lastProgress = 0;
-								for (;;) {
-									const { done, value } = await reader.read();
-									if (
-										generation !== this.#generation ||
-										this.#abort.signal.aborted
-									) {
-										reader.cancel().catch(() => {});
-										return;
-									}
-									if (done) break;
-									if (!value || value.byteLength === 0) continue;
-									chunks.push(value);
-									loaded += value.byteLength;
-									const now = Date.now();
-									if (reported < 0 || now - lastProgress >= 50) {
-										if (reported < 0) {
-											this.#readyState = LOADING;
-											this.#dispatchReadyState();
-										}
-										reported = loaded;
-										lastProgress = now;
-										const computable = total > 0 && loaded <= total;
-										this.dispatchEvent(
-											new ProgressEvent('progress', {
-												lengthComputable: computable,
-												loaded,
-												total: computable ? total : 0,
-											}),
-										);
+								try {
+									for (;;) {
+										const { done, value } = await reader.read();
 										if (
 											generation !== this.#generation ||
 											this.#abort.signal.aborted
@@ -644,6 +618,40 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 											reader.cancel().catch(() => {});
 											return;
 										}
+										if (done) break;
+										if (!value || value.byteLength === 0) continue;
+										chunks.push(value);
+										loaded += value.byteLength;
+										const now = Date.now();
+										if (reported < 0 || now - lastProgress >= 50) {
+											if (reported < 0) {
+												this.#readyState = LOADING;
+												this.#dispatchReadyState();
+											}
+											reported = loaded;
+											lastProgress = now;
+											const computable = total > 0 && loaded <= total;
+											this.dispatchEvent(
+												new ProgressEvent('progress', {
+													lengthComputable: computable,
+													loaded,
+													total: computable ? total : 0,
+												}),
+											);
+											if (
+												generation !== this.#generation ||
+												this.#abort.signal.aborted
+											) {
+												reader.cancel().catch(() => {});
+												return;
+											}
+										}
+									}
+								} finally {
+									try {
+										reader.releaseLock();
+									} catch {
+										// Pending cancel owns lock or already released.
 									}
 								}
 								if (
