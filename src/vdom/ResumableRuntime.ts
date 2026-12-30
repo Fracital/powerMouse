@@ -580,9 +580,12 @@ export async function renderPageServerSide(
 ): Promise<ServerRenderResult> {
 	const startedAt = Date.now();
 	const rawSsrBudgetMs = options.ssrBudgetMs ?? DEFAULT_SSR_BUDGET_MS;
-	const ssrBudgetMs = Math.max(
-		10,
-		Number.isFinite(rawSsrBudgetMs) ? rawSsrBudgetMs : DEFAULT_SSR_BUDGET_MS,
+	const ssrBudgetMs = Math.min(
+		0x7fffffff,
+		Math.max(
+			10,
+			Number.isFinite(rawSsrBudgetMs) ? rawSsrBudgetMs : DEFAULT_SSR_BUDGET_MS,
+		),
 	);
 	const maxHtmlBytes = options.maxHtmlBytes ?? DEFAULT_SSR_MAX_HTML_BYTES;
 	const enableHeapSuspend = options.enableHeapSuspend !== false;
@@ -1183,7 +1186,7 @@ export async function fetchSubresourcesFast<T>(
 				deferredLazy.push({ task, reason: 'timeout' });
 				continue;
 			}
-			const timeoutMs = Math.min(perAssetTimeoutMs, remainingTotal);
+			const timeoutMs = Math.min(0x7fffffff, perAssetTimeoutMs, remainingTotal);
 			const ctrl = new AbortController();
 			const taskStart = Date.now();
 			let timedOut = false;
