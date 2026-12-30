@@ -7327,7 +7327,7 @@ export class StompController extends EventTarget {
 				(isLocalTarget || mappedIp !== null) &&
 				(this.loopbackHandler || this.loopbackRouter)
 			) {
-				const loopbackHeaders: Record<string, string> = {};
+				const loopbackHeaders: Record<string, string> = Object.create(null);
 				let hasHostHeader = false;
 				for (const [k, v] of headers) {
 					if (k.toLowerCase() === 'host') hasHostHeader = true;
@@ -7394,7 +7394,7 @@ export class StompController extends EventTarget {
 				hasNativeBridge()
 			) {
 				let nativeUrl = currentUrl;
-				const nativeHeaders: Record<string, string> = {};
+				const nativeHeaders: Record<string, string> = Object.create(null);
 				for (const [k, v] of headers) {
 					const existing = nativeHeaders[k];
 					if (existing === undefined) {
@@ -7579,7 +7579,7 @@ export class StompController extends EventTarget {
 
 			let locationHeader: string | undefined;
 			const setCookies: string[] = [];
-			const responseHeaders: Record<string, string> = {};
+			const responseHeaders: Record<string, string> = Object.create(null);
 			const pushHeader = (k: string, v: string) => {
 				const lower = k.toLowerCase();
 				if (lower === 'set-cookie') {
@@ -9003,7 +9003,7 @@ export class StompController extends EventTarget {
 									headers,
 									body,
 								) => {
-									const headerMap: Record<string, string> = {};
+									const headerMap: Record<string, string> = Object.create(null);
 									let hasSetCookie = false;
 									for (const [k, v] of headers) {
 										const lower = k.toLowerCase();
