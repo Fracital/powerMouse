@@ -8929,15 +8929,18 @@ export function installWorkerDomGlobals(
 			activeXhrControllers.add(controller);
 
 			let timedOut = false;
-			if (this.timeout > 0) {
-				this.timeoutId = setTimeout(() => {
-					if (this.timeoutId !== null) {
-						ownedTimers.delete(this.timeoutId);
-						this.timeoutId = null;
-					}
-					timedOut = true;
-					controller.abort();
-				}, this.timeout);
+			if (this.timeout > 0 && Number.isFinite(this.timeout)) {
+				this.timeoutId = setTimeout(
+					() => {
+						if (this.timeoutId !== null) {
+							ownedTimers.delete(this.timeoutId);
+							this.timeoutId = null;
+						}
+						timedOut = true;
+						controller.abort();
+					},
+					Math.min(this.timeout, 0x7fffffff),
+				);
 				ownedTimers.add(this.timeoutId);
 			}
 
@@ -13406,7 +13409,7 @@ export function installWorkerDomGlobals(
 						);
 					}
 					const ctrl = new AbortController();
-					const delay = rawMs;
+					const delay = Math.min(rawMs, 0x7fffffff);
 					const timer = setTimeout(() => {
 						ownedTimers.delete(timer);
 						if (!ctrl.signal.aborted) {
