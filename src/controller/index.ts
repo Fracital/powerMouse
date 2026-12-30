@@ -2452,7 +2452,7 @@ export class StompController extends EventTarget {
 			// RewriteWorkers, measuring sync freezes, opening SW channels, or
 			// starting keepalive timers.
 			if (!this.id) {
-				this.id = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+				this.id = crypto.randomUUID().slice(0, 8);
 				this.config.directory = `${this.directory.pathname}${this.id}/`;
 			}
 			this.#adblock = resolveAdblockOptions(
@@ -2644,13 +2644,20 @@ export class StompController extends EventTarget {
 			const tellHostInput = (event: Event) => {
 				if (!event.isTrusted) return;
 				const type = event.type;
-				if (
-					type === 'keydown' &&
-					/^(Escape|Shift|Control|Alt|Meta|AltGraph|CapsLock|Fn)$/.test(
-						(event as KeyboardEvent).key,
+				if (type === 'keydown') {
+					const key = (event as KeyboardEvent).key;
+					if (
+						key === 'Escape' ||
+						key === 'Shift' ||
+						key === 'Control' ||
+						key === 'Alt' ||
+						key === 'Meta' ||
+						key === 'AltGraph' ||
+						key === 'CapsLock' ||
+						key === 'Fn'
 					)
-				)
-					return;
+						return;
+				}
 				if (
 					(type === 'pointerdown' &&
 						(event as PointerEvent).pointerType !== 'mouse') ||
