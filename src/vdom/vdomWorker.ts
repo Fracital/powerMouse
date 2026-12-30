@@ -13897,8 +13897,12 @@ export class VdomWorkerRuntime {
 		this.moduleCache.clear();
 		this.modulePending.clear();
 		for (const entry of this.peerPorts.values()) {
-			entry.port.onmessage = null;
-			entry.port.close?.();
+			try {
+				entry.port.onmessage = null;
+				entry.port.close?.();
+			} catch {
+				// Ignore port close errors during teardown.
+			}
 		}
 		this.peerPorts.clear();
 		this.mediaEventListeners.clear();

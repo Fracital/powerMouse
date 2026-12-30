@@ -249,7 +249,11 @@ export async function createVirtualPage(
 		dispose() {
 			if (disposed) return;
 			disposed = true;
-			abortController.abort();
+			try {
+				abortController.abort();
+			} catch {
+				// Ignore abort listener errors during dispose.
+			}
 			styles.clear();
 			document.dispose();
 			loadedCssUrls.clear();
