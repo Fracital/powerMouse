@@ -251,16 +251,26 @@ function serializeNodeHTML(node: VirtualNodeAdapter): string {
 
 function parseDeclarations(cssText: string): Record<string, string> {
 	const out: Record<string, string> = {};
-	for (const chunk of cssText.split(';')) {
-		const trimmed = chunk.trim();
-		if (!trimmed) continue;
-		const colon = trimmed.indexOf(':');
-		if (colon <= 0) continue;
-		const name = trimmed.slice(0, colon).trim().toLowerCase();
-		const value = trimmed.slice(colon + 1).trim();
-		if (name) {
-			out[name] = value;
+	let start = 0;
+	const len = cssText.length;
+	while (start <= len) {
+		const semi = cssText.indexOf(';', start);
+		const end = semi === -1 ? len : semi;
+		let a = start;
+		while (a < end && cssText.charCodeAt(a) <= 32) a++;
+		let b = end;
+		while (b > a && cssText.charCodeAt(b - 1) <= 32) b--;
+		if (a < b) {
+			const colon = cssText.indexOf(':', a);
+			if (colon > a && colon < b) {
+				const name = cssText.slice(a, colon).trim().toLowerCase();
+				if (name) {
+					out[name] = cssText.slice(colon + 1, b).trim();
+				}
+			}
 		}
+		if (semi === -1) break;
+		start = semi + 1;
 	}
 	return out;
 }
@@ -298,16 +308,23 @@ function matchesSimpleSelector(
 	selector: string,
 ): boolean {
 	if (node.nodeType !== 1) return false;
-	const parts = selector
-		.split(',')
-		.map((s) => s.trim())
-		.filter(Boolean);
-	for (const part of parts) {
-		// Evaluate the rightmost compound selector for fallback matching.
-		const compound = part.split(/\s+/).pop() ?? '';
-		if (!compound) continue;
-		if (compound === '*') return true;
-		if (matchesCompound(node, compound)) return true;
+	let pos = 0;
+	const len = selector.length;
+	while (pos <= len) {
+		const comma = selector.indexOf(',', pos);
+		const end = comma === -1 ? len : comma;
+		let b = end;
+		while (b > pos && selector.charCodeAt(b - 1) <= 32) b--;
+		if (b > pos) {
+			// Evaluate the rightmost compound selector for fallback matching.
+			let a = b;
+			while (a > pos && selector.charCodeAt(a - 1) > 32) a--;
+			const compound = selector.slice(a, b);
+			if (compound === '*') return true;
+			if (matchesCompound(node, compound)) return true;
+		}
+		if (comma === -1) break;
+		pos = comma + 1;
 	}
 	return false;
 }
