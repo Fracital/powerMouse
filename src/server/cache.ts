@@ -1124,7 +1124,9 @@ export class HttpCache {
 		else headers.delete(CREDENTIALS);
 		const vary = headers.get('vary');
 		HttpCache.hideVaryAll(headers);
-		const body = await stored.arrayBuffer();
+		const nullBody =
+			stored.status === 204 || stored.status === 205 || stored.status === 304;
+		const body = nullBody ? null : await stored.arrayBuffer();
 		await cache
 			.put(
 				url,
