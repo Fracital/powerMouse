@@ -4623,40 +4623,41 @@ export class StompRealm {
 	#cacheHits = 0;
 	#cacheMisses = 0;
 
-	constructor(options: StompRealmOptions = {}) {
-		this.id = options.id ?? `stomp-realm-${nextRealmSeq++}`;
-		this.environment = new RealmEnvironment(options);
-		this.#rewriter = options.rewriter;
-		this.#moduleLoader = options.moduleLoader;
-		this.#maxCacheEntries = options.maxCacheEntries ?? 256;
-		this.#hasCsp = options.csp !== undefined;
+	constructor(options: StompRealmOptions | null = {}) {
+		const opts = options ?? {};
+		this.id = opts.id ?? `stomp-realm-${nextRealmSeq++}`;
+		this.environment = new RealmEnvironment(opts);
+		this.#rewriter = opts.rewriter;
+		this.#moduleLoader = opts.moduleLoader;
+		this.#maxCacheEntries = opts.maxCacheEntries ?? 256;
+		this.#hasCsp = opts.csp !== undefined;
 		this.#evalFilename = `${this.id}:eval.js`;
 		this.#registeredOrigin = this.environment.origin;
 
 		this.#backend = createRealmBackend(
-			options.isolationMode ?? 'auto',
+			opts.isolationMode ?? 'auto',
 			undefined,
-			options.allowSloppyScripts === true,
-			options.prelowerCompartment ?? true,
-			options.evalTimeoutMs,
+			opts.allowSloppyScripts === true,
+			opts.prelowerCompartment ?? true,
+			opts.evalTimeoutMs,
 		);
 		this.#compileRaw = this.#backend.compileRaw;
 		this.#runCompiled = this.#backend.runCompiled;
 
-		if (options.exposeEnvironment !== false) {
+		if (opts.exposeEnvironment !== false) {
 			const dispatcher = this.#backend.installEnvironment(
 				this.environment,
-				options.consoleHook,
+				opts.consoleHook,
 				(key, oldValue, newValue, url) => {
 					this.#broadcastStorageEvent(key, oldValue, newValue, url);
-					options.onLocalStorageChange?.(key, oldValue, newValue, url);
+					opts.onLocalStorageChange?.(key, oldValue, newValue, url);
 				},
 			);
 			if (typeof dispatcher === 'function') {
 				this.#dispatchStorageEvent = dispatcher;
 			}
 		}
-		if (options.freezeIntrinsics) {
+		if (opts.freezeIntrinsics) {
 			this.#backend.freezeIntrinsics();
 		}
 
@@ -4685,7 +4686,7 @@ export class StompRealm {
 		this.#membrane = new CallableMembrane(
 			hostAdapter,
 			realmAdapter,
-			options.debugHook,
+			opts.debugHook,
 		);
 	}
 

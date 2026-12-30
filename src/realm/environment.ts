@@ -571,14 +571,14 @@ export class RealmEnvironment {
 	readonly #activeAborts = new Set<AbortController>();
 	readonly #activeConnections = new Set<CloseableConnection>();
 
-	constructor(options: RealmEnvironmentOptions = {}) {
-		const initialHref =
-			options.url ?? options.origin ?? 'https://stomp.invalid/';
+	constructor(options: RealmEnvironmentOptions | null = {}) {
+		const opts = options ?? {};
+		const initialHref = opts.url ?? opts.origin ?? 'https://stomp.invalid/';
 		const parsedUrl = new URL(initialHref);
-		this.location = new VirtualLocation(parsedUrl, options.onNavigate);
-		this.#network = options.network ?? {};
-		this.#onCSPViolation = options.onCSPViolation;
-		this.#cspChecker = this.#buildCSPChecker(options.csp);
+		this.location = new VirtualLocation(parsedUrl, opts.onNavigate);
+		this.#network = opts.network ?? {};
+		this.#onCSPViolation = opts.onCSPViolation;
+		this.#cspChecker = this.#buildCSPChecker(opts.csp);
 	}
 
 	get origin(): string {

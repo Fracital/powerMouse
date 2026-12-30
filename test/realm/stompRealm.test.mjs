@@ -1363,4 +1363,15 @@ describe('Compartment classic-script global persistence and Function binding', (
 			realmMod.disposeContext(ctx);
 		}
 	});
+
+	test('StompRealm and RealmEnvironment accept null options', () => {
+		const env = new realmMod.RealmEnvironment(null);
+		assert.equal(env.origin, 'https://stomp.invalid');
+		const realm = new realmMod.StompRealm(null);
+		try {
+			assert.equal(realm.environment.origin, 'https://stomp.invalid');
+		} finally {
+			realm.dispose();
+		}
+	});
 });
