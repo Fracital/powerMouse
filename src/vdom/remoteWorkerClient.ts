@@ -48,6 +48,25 @@ function generateSessionId(): string {
 	return `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+function isValidRemoteSessionId(value: string): boolean {
+	const len = value.length;
+	if (len < 4 || len > 128) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 46 ||
+			c === 95 ||
+			c === 45
+		)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Returns the persistent Remote Worker session id stored in `localStorage`
  * (or an in-memory fallback when storage is unavailable).
@@ -56,7 +75,7 @@ export function getRemoteSessionId(): string {
 	try {
 		if (typeof localStorage !== 'undefined') {
 			const existing = localStorage.getItem(REMOTE_SESSION_STORAGE_KEY);
-			if (existing && /^[a-zA-Z0-9._-]{4,128}$/.test(existing)) {
+			if (existing && isValidRemoteSessionId(existing)) {
 				return existing;
 			}
 			const created = generateSessionId();

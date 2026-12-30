@@ -243,6 +243,9 @@ function scanPragmas(source: string): PragmaScanResult {
 	// Only inspect leading comments and pragma annotations near the top of the file.
 	const limit = Math.min(source.length, 4096);
 	const head = source.slice(0, limit);
+	if (head.indexOf('@jsx') === -1) {
+		return result;
+	}
 	while ((match = commentRe.exec(head)) !== null) {
 		const text = match[0];
 		const runtimeMatch = /@jsxRuntime\s+(classic|automatic)\b/.exec(text);
