@@ -668,9 +668,19 @@ export default function serveTransport(
 	const goodbye = () => {
 		if (gone) return;
 		gone = true;
-		for (const end of [...sockets]) end();
+		for (const end of [...sockets]) {
+			try {
+				end();
+			} catch {
+				// isolate socket teardown failure during goodbye
+			}
+		}
 		post({ [TRANSPORT_GONE]: true });
-		port.close();
+		try {
+			port.close();
+		} catch {
+			// port already closed
+		}
 	};
 	keepServed(port, goodbye);
 

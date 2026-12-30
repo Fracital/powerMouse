@@ -35,9 +35,21 @@ function ensureHideListener() {
 	hearsHide = true;
 	listenOn(globalThis, 'pagehide', (event) => {
 		if (!event.isTrusted) return;
-		for (const close of openSockets) close();
+		for (const close of openSockets) {
+			try {
+				close();
+			} catch {
+				// isolate socket close failure on pagehide
+			}
+		}
 		if (!(event as PageTransitionEvent).persisted)
-			for (const close of [...openTransports]) close();
+			for (const close of [...openTransports]) {
+				try {
+					close();
+				} catch {
+					// isolate transport close failure on pagehide
+				}
+			}
 	});
 }
 function closedOnHide(close: () => void) {
@@ -159,7 +171,13 @@ export default class RemoteTransport implements ProxyTransport {
 	private gone(port: MessagePort) {
 		this.unhide();
 		this.rpc.abort('Stomp: the transport port closed');
-		for (const end of [...this.sockets]) end();
+		for (const end of [...this.sockets]) {
+			try {
+				end();
+			} catch {
+				// isolate socket teardown failure
+			}
+		}
 		closePort(port);
 	}
 	/** fail every pending and later call with `reason` and close the port (the host side replaced it) */
