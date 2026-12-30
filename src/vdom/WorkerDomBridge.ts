@@ -14643,12 +14643,14 @@ export function installWorkerDomGlobals(
 		if (andParts.length > 1) return andParts.every(evalEnhancedCondition);
 		const exprC0 = expr.charCodeAt(0) | 32;
 		if (isNotCondition(expr)) {
-			let nIdx = 4;
-			while (nIdx < expr.length && expr.charCodeAt(nIdx) <= 32) nIdx++;
-			if (nIdx < expr.length && expr.charCodeAt(nIdx) > 127) {
-				return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
+			let ni = 4;
+			while (ni < expr.length) {
+				const c = expr.charCodeAt(ni);
+				if (c === 32 || (c >= 9 && c <= 13)) ni++;
+				else if (c > 127 && /\s/.test(expr[ni])) ni++;
+				else break;
 			}
-			return !evalEnhancedCondition(expr.slice(nIdx));
+			return !evalEnhancedCondition(expr.slice(ni));
 		}
 		if (
 			exprC0 === 115 &&
