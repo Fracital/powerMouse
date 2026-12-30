@@ -1188,6 +1188,9 @@ class Parser {
 				t.val === '/=' ||
 				t.val === '%=')
 		) {
+			if (left.type !== 'Ident' && left.type !== 'Member') {
+				throw new SyntaxError('Invalid left-hand side in assignment');
+			}
 			this.next();
 			const right = this.parseAssign();
 			return {
@@ -1504,6 +1507,11 @@ class Parser {
 		if (t.kind === 'punc' && (t.val === '++' || t.val === '--')) {
 			this.next();
 			const arg = this.parsePostfix();
+			if (arg.type !== 'Ident' && arg.type !== 'Member') {
+				throw new SyntaxError(
+					'Invalid left-hand side expression in prefix operation',
+				);
+			}
 			return {
 				type: 'Update',
 				op: t.val,
@@ -1524,6 +1532,11 @@ class Parser {
 			(t.val === '++' || t.val === '--') &&
 			t.line === expr.line
 		) {
+			if (expr.type !== 'Ident' && expr.type !== 'Member') {
+				throw new SyntaxError(
+					'Invalid left-hand side expression in postfix operation',
+				);
+			}
 			this.next();
 			return {
 				type: 'Update',

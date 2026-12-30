@@ -413,4 +413,16 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			'15:24',
 		);
 	});
+
+	it('bails out on invalid assignment and update LHS inside dead branches', () => {
+		assert.equal(
+			compileToBytecode('if (false) { var x = (--1); }', 'bad_pre.js'),
+			null,
+		);
+		assert.equal(compileToBytecode('if (false) { 1++; }', 'bad_post.js'), null);
+		assert.equal(
+			compileToBytecode('if (false) { 1 = 2; }', 'bad_assign.js'),
+			null,
+		);
+	});
 });
