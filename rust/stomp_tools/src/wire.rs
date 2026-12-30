@@ -1356,4 +1356,43 @@ mod tests {
 		assert!(encode_png_rgba(4, 0, &[]).is_err());
 		assert!(encode_png_rgba(2, 2, &[0u8; 4]).is_err());
 	}
+
+	#[test]
+	fn wire_deterministic_150_roundtrips_and_ws_masks() {
+		let mut state: u32 = 0xdead_beef;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		for i in 0..150u32 {
+			let n = next();
+			let text = format!("msg-{i}-🎉-{}", "x".repeat((n % 40) as usize));
+			let raw_len = (n % 24) as usize;
+			let bytes: Vec<u8> = (0..raw_len).map(|j| (n.wrapping_add(j as u32)) as u8).collect();
+			let mut map = BTreeMap::new();
+			map.insert("id".to_string(), WireValue::Int32(i as i32));
+			map.insert("ok".to_string(), WireValue::Bool((i & 1) == 0));
+			map.insert("text".to_string(), WireValue::String(text));
+			map.insert("bytes".to_string(), WireValue::Bytes(bytes));
+			map.insert("empty".to_string(), WireValue::Null);
+			let payload = WireValue::Object(map);
+			let use_lz4 = (i % 3) == 0;
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &payload, i as u16, use_lz4)
+				.expect("encode ok");
+			let msg = decode_wire_message(&frame).expect("decode ok");
+			assert_eq!(msg.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(msg.seq, i as u16);
+			assert_eq!(msg.payload, payload);
+
+			let mask = [n as u8, (n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8];
+			let ws = ws_encode_frame(true, 2, &frame, Some(mask));
+			let (parsed, consumed) = ws_parse_frame(&ws)
+				.expect("ws parse ok")
+				.expect("complete ws frame");
+			assert_eq!(consumed, ws.len());
+			assert_eq!(parsed.payload, frame);
+		}
+	}
 }
