@@ -192,24 +192,40 @@ export class ApiError extends Error {
 	}
 }
 
-const JS_MIMES = new Set([
-	'text/javascript',
-	'application/javascript',
-	'application/x-javascript',
-	'application/ecmascript',
-	'application/x-ecmascript',
-	'text/ecmascript',
-	'text/x-ecmascript',
-	'text/x-javascript',
-	'text/jscript',
-	'text/livescript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-]);
+function isJsMime(mime: string): boolean {
+	switch (mime.length) {
+		case 12:
+			return mime === 'text/jscript';
+		case 15:
+			return (
+				mime === 'text/javascript' ||
+				mime === 'text/ecmascript' ||
+				mime === 'text/livescript'
+			);
+		case 17:
+			return mime === 'text/x-ecmascript' || mime === 'text/x-javascript';
+		case 18:
+			return (
+				mime === 'text/javascript1.0' ||
+				mime === 'text/javascript1.1' ||
+				mime === 'text/javascript1.2' ||
+				mime === 'text/javascript1.3' ||
+				mime === 'text/javascript1.4' ||
+				mime === 'text/javascript1.5'
+			);
+		case 22:
+			return (
+				mime === 'application/javascript' || mime === 'application/ecmascript'
+			);
+		case 24:
+			return (
+				mime === 'application/x-javascript' ||
+				mime === 'application/x-ecmascript'
+			);
+		default:
+			return false;
+	}
+}
 
 /** what a worker whose script never ran says instead of its error (Chrome: "ServiceWorker cannot be started") */
 const UNSTARTED = 'unstarted';
@@ -988,7 +1004,7 @@ export class ServiceWorkers {
 			await response.body?.cancel().catch(() => {});
 			return fail('SecurityError', 'The script does not have a MIME type.');
 		}
-		if (!JS_MIMES.has(mime)) {
+		if (!isJsMime(mime)) {
 			await response.body?.cancel().catch(() => {});
 			return fail(
 				'SecurityError',
