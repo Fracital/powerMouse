@@ -551,7 +551,10 @@ function shaped(
 		}
 	}
 	for (const value of all(model.attributes, 'extmap')) {
-		const uri = value.split(' ')[1];
+		const s1 = value.indexOf(' ');
+		if (s1 === -1) continue;
+		const s2 = value.indexOf(' ', s1 + 1);
+		const uri = s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2);
 		const id = ids.get(uri);
 		if (
 			id !== undefined &&

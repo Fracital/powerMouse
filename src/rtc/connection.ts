@@ -357,7 +357,14 @@ const midOf = (parsed: ParsedSdp | null | undefined, mid: string | null) =>
 		: parsed?.medias.find((media) => first(media.attributes, 'mid') === mid);
 /** the URIs of a section's header extensions */
 const extensionsOf = (media: Media) =>
-	new Set(all(media.attributes, 'extmap').map((value) => value.split(' ')[1]));
+	new Set(
+		all(media.attributes, 'extmap').map((value) => {
+			const s1 = value.indexOf(' ');
+			if (s1 === -1) return undefined;
+			const s2 = value.indexOf(' ', s1 + 1);
+			return s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2);
+		}),
+	);
 const BASE64 =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -383,7 +390,15 @@ function remoteOf(media: Media): NonNullable<MediaSection['remote']> {
 		if (!ids.length && at !== -1) ids.push(value.slice(at + 6));
 	}
 	for (const value of ids) {
-		const [stream, id] = value.split(' ');
+		const sp = value.indexOf(' ');
+		const stream = sp === -1 ? value : value.slice(0, sp);
+		const sp2 = sp === -1 ? -1 : value.indexOf(' ', sp + 1);
+		const id =
+			sp === -1
+				? undefined
+				: sp2 === -1
+					? value.slice(sp + 1)
+					: value.slice(sp + 1, sp2);
 		if (stream && stream !== '-' && !streams.includes(stream))
 			streams.push(stream);
 		if (id) track = id;

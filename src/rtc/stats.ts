@@ -439,7 +439,22 @@ export class TransportStats {
 	pairs(list: string) {
 		for (const pair of this.#pairs.values()) pair.listed = false;
 		for (const entry of list ? list.split(',') : []) {
-			const [base, remote, writable] = entry.split('|');
+			const p1 = entry.indexOf('|');
+			const base = p1 === -1 ? entry : entry.slice(0, p1);
+			const p2 = p1 === -1 ? -1 : entry.indexOf('|', p1 + 1);
+			const remote =
+				p1 === -1
+					? undefined
+					: p2 === -1
+						? entry.slice(p1 + 1)
+						: entry.slice(p1 + 1, p2);
+			const p3 = p2 === -1 ? -1 : entry.indexOf('|', p2 + 1);
+			const writable =
+				p2 === -1
+					? undefined
+					: p3 === -1
+						? entry.slice(p2 + 1)
+						: entry.slice(p2 + 1, p3);
 			const pair = this.#pair(base, remote, null);
 			if (!pair) continue;
 			pair.listed = true;
