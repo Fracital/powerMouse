@@ -5315,7 +5315,7 @@ export function transformWorkerEsmToAsyncBody(
 						rep = `${formatWorkerPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
 					} else {
 						const tmp = `__stomp_re${tempCounter++}`;
-						rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+						rep = `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default' && Object.prototype.hasOwnProperty.call(${tmp}, __stomp_k)) { if (__stomp_k === '__proto__') Object.defineProperty(exports, __stomp_k, { value: ${tmp}[__stomp_k], writable: true, enumerable: true, configurable: true }); else exports[__stomp_k] = ${tmp}[__stomp_k]; } } }`;
 					}
 					emit(wordStart, rep, starFrom.end);
 					i = starFrom.end;
