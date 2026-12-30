@@ -416,6 +416,53 @@ function isNotCondition(expr: string): boolean {
 	return c3 === 32 || (c3 >= 9 && c3 <= 13);
 }
 
+function isSelectorCall(expr: string): boolean {
+	if (expr.length < 9) return false;
+	if (
+		(expr.charCodeAt(0) | 32) !== 115 ||
+		(expr.charCodeAt(1) | 32) !== 101 ||
+		(expr.charCodeAt(2) | 32) !== 108 ||
+		(expr.charCodeAt(3) | 32) !== 101 ||
+		(expr.charCodeAt(4) | 32) !== 99 ||
+		(expr.charCodeAt(5) | 32) !== 116 ||
+		(expr.charCodeAt(6) | 32) !== 111 ||
+		(expr.charCodeAt(7) | 32) !== 114
+	) {
+		return false;
+	}
+	let i = 8;
+	while (i < expr.length) {
+		const c = expr.charCodeAt(i);
+		if (c === 40) return true;
+		if (c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(expr[i]))) {
+			i++;
+		} else {
+			return false;
+		}
+	}
+	return false;
+}
+
+function isBase64DataUrlHeader(header: string): boolean {
+	let idx = header.indexOf(';');
+	while (idx !== -1) {
+		if (
+			idx + 6 < header.length &&
+			(header.charCodeAt(idx + 1) | 32) === 98 &&
+			(header.charCodeAt(idx + 2) | 32) === 97 &&
+			(header.charCodeAt(idx + 3) | 32) === 115 &&
+			(header.charCodeAt(idx + 4) | 32) === 101 &&
+			header.charCodeAt(idx + 5) === 54 &&
+			header.charCodeAt(idx + 6) === 52 &&
+			(idx + 7 === header.length || header.charCodeAt(idx + 7) === 59)
+		) {
+			return true;
+		}
+		idx = header.indexOf(';', idx + 1);
+	}
+	return false;
+}
+
 export function detectAdSlotElement(el: VirtualElement): string | null {
 	if (YOUTUBE_AD_SLOT_TAGS.has(el.localName)) return el.localName;
 	if (el.hasAttribute('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
@@ -10793,7 +10840,7 @@ export function installWorkerDomGlobals(
 		if (comma < 0) return null;
 		const header = dataUrl.slice(5, comma);
 		const payload = dataUrl.slice(comma + 1);
-		const isBase64 = BRIDGE_BASE64_HDR_RE.test(header);
+		const isBase64 = isBase64DataUrlHeader(header);
 		const semi = header.indexOf(';');
 		const contentType =
 			(semi === -1 ? header : header.slice(0, semi)).trim() ||
@@ -14705,11 +14752,7 @@ export function installWorkerDomGlobals(
 			}
 			return !evalEnhancedCondition(expr.slice(ni));
 		}
-		if (
-			exprC0 === 115 &&
-			expr.endsWith(')') &&
-			BRIDGE_SELECTOR_FUNC_RE.test(expr)
-		) {
+		if (isSelectorCall(expr) && expr.endsWith(')')) {
 			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
 			if (!inner || isBadSelectorInner(inner)) return false;
 			return VirtualCSS.supports(expr);
@@ -14720,7 +14763,7 @@ export function installWorkerDomGlobals(
 			if (
 				inner.startsWith('(') ||
 				isNotCondition(inner) ||
-				(innerC0 === 115 && BRIDGE_SELECTOR_FUNC_RE.test(inner)) ||
+				isSelectorCall(inner) ||
 				splitCssCondition(inner, 'and').length > 1 ||
 				splitCssCondition(inner, 'or').length > 1
 			) {
