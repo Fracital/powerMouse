@@ -29,6 +29,17 @@ import { AltSvcCache, type AltService } from './altSvc';
 import { base64url, httpsQuery, parseHttpsAnswer } from './dnsHttps';
 import { PING_GAP_MS, remoteH3Module } from './h3Thread';
 
+function isLiteralHostname(host: string): boolean {
+	const len = host.length;
+	if (len === 0) return false;
+	if (host.charCodeAt(0) === 91 || host.includes(':')) return true;
+	for (let i = 0; i < len; i++) {
+		const c = host.charCodeAt(i);
+		if ((c < 48 || c > 57) && c !== 46) return false;
+	}
+	return true;
+}
+
 /** a datagram channel bound to one remote: one Uint8Array per datagram each way */
 export interface DatagramChannel {
 	read: ReadableStream<Uint8Array>;
@@ -1363,7 +1374,7 @@ export default class Http3Transport implements ProxyTransport {
 	/** whether `remote` is one an HTTPS record is asked for: https on 443, a name, not known in `key` */
 	#asksDns(key: string, remote: URL): boolean {
 		if (remote.port && remote.port !== '443') return false;
-		if (/^[\d.]+$|:|^\[/.test(remote.hostname)) return false;
+		if (isLiteralHostname(remote.hostname)) return false;
 		// the DoH server's own name is not asked of it, as Chrome resolves its
 		// secure DNS server's name without it (the transport's warm-up of
 		// epoxy's resolver is no first request to a name)

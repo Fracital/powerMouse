@@ -58,7 +58,12 @@ export function base64url(bytes: Uint8Array): string {
 	for (let i = 0; i < bytes.length; i++) {
 		binary += String.fromCharCode(bytes[i]);
 	}
-	return btoa(binary).replace(B64_URL_RE, b64UrlChar);
+	const encoded = btoa(binary);
+	let end = encoded.length;
+	while (end > 0 && encoded.charCodeAt(end - 1) === 61) end--;
+	const trimmed = end === encoded.length ? encoded : encoded.slice(0, end);
+	if (!trimmed.includes('+') && !trimmed.includes('/')) return trimmed;
+	return trimmed.replace(B64_URL_RE, b64UrlChar);
 }
 
 /** offset just past the (possibly compressed) name at `offset`, or -1 */
