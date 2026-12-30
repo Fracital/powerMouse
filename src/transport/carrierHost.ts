@@ -770,7 +770,7 @@ class Relay {
 		const relayId = rider.ids.get(id);
 		if (relayId === undefined) return;
 		setU32(bytes, 1, relayId);
-		const opening = this.#opening.get(relayId);
+		const opening = this.#opening.size ? this.#opening.get(relayId) : undefined;
 		if (type === CLOSE) {
 			rider.ids.delete(id);
 			this.#forgetStream(relayId);
@@ -806,7 +806,7 @@ class Relay {
 	#forgetStream(relayId: number) {
 		this.#routes.delete(relayId);
 		this.#udp.delete(relayId);
-		const opening = this.#opening.get(relayId);
+		const opening = this.#opening.size ? this.#opening.get(relayId) : undefined;
 		if (!opening) return;
 		this.#opening.delete(relayId);
 		const at = this.#held.indexOf(opening);
@@ -886,7 +886,9 @@ class Relay {
 		if (!this.#riders.delete(rider)) return;
 		rider.client.riders.delete(rider);
 		for (const relayId of rider.ids.values()) {
-			const opening = this.#opening.get(relayId);
+			const opening = this.#opening.size
+				? this.#opening.get(relayId)
+				: undefined;
 			this.#forgetStream(relayId);
 			if (opening && !opening.sent) continue;
 			const close = new Uint8Array(6);
