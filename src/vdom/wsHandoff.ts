@@ -123,12 +123,16 @@ export class HandoffWireStreamDecoder {
 
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 	if (typeof atob === 'function') {
-		const bin = atob(b64);
-		const out = new Uint8Array(bin.length);
-		for (let i = 0; i < bin.length; i++) {
-			out[i] = bin.charCodeAt(i);
+		try {
+			const bin = atob(b64);
+			const out = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) {
+				out[i] = bin.charCodeAt(i);
+			}
+			return out.buffer;
+		} catch {
+			// Fall back to lenient decoder on non-standard base64 input.
 		}
-		return out.buffer;
 	}
 	const alphabet =
 		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
