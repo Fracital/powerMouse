@@ -7705,14 +7705,18 @@ export class VdomWorkerRuntime {
 					sendWireFrame(this.wireTarget, WIRE_OP.MEDIA_CMD, cmd);
 					return;
 				}
-				this.wireTarget.postMessage(
-					{
-						type: 'STOMP_MEDIA_CMD',
-						tabId: this.tabId,
-						...cmd,
-					},
-					transfer,
-				);
+				try {
+					this.wireTarget.postMessage(
+						{
+							type: 'STOMP_MEDIA_CMD',
+							tabId: this.tabId,
+							...cmd,
+						},
+						transfer,
+					);
+				} catch {
+					// Guard against DataCloneError or detached buffers crashing the worker.
+				}
 			},
 			presentBitmap: (nodeId, bitmap) => {
 				if (this.disposed) {
@@ -7757,15 +7761,23 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				this.flushMutations();
-				this.wireTarget.postMessage(
-					{
-						opcode: WIRE_OP.CANVAS_FRAME,
-						tabId: this.tabId,
-						nodeId,
-						bitmap,
-					},
-					[bitmap],
-				);
+				try {
+					this.wireTarget.postMessage(
+						{
+							opcode: WIRE_OP.CANVAS_FRAME,
+							tabId: this.tabId,
+							nodeId,
+							bitmap,
+						},
+						[bitmap],
+					);
+				} catch {
+					try {
+						(bitmap as { close?: () => void })?.close?.();
+					} catch {
+						// Ignore closed bitmap errors.
+					}
+				}
 			},
 			sendCanvasFrame: (nodeId, width, height, pixels) => {
 				if (this.disposed) return;
@@ -7785,17 +7797,21 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				const transferBuf = cleanPixels.buffer as ArrayBuffer;
-				this.wireTarget.postMessage(
-					{
-						type: 'STOMP_CANVAS_FRAME',
-						tabId: this.tabId,
-						nodeId,
-						width,
-						height,
-						pixels: cleanPixels,
-					},
-					[transferBuf],
-				);
+				try {
+					this.wireTarget.postMessage(
+						{
+							type: 'STOMP_CANVAS_FRAME',
+							tabId: this.tabId,
+							nodeId,
+							width,
+							height,
+							pixels: cleanPixels,
+						},
+						[transferBuf],
+					);
+				} catch {
+					// Guard against DataCloneError or detached buffers crashing the worker.
+				}
 			},
 			onMediaEvent: (cb) => {
 				this.mediaEventListeners.add(cb);
@@ -7851,17 +7867,21 @@ export class VdomWorkerRuntime {
 						);
 						transferBuf = copy.buffer;
 					}
-					this.wireTarget.postMessage(
-						{
-							opcode: WIRE_OP.WS_CMD,
-							type: 'STOMP_WS_CMD',
-							op: 'ws_send',
-							tabId: this.tabId,
-							wsId,
-							data: transferBuf,
-						},
-						[transferBuf],
-					);
+					try {
+						this.wireTarget.postMessage(
+							{
+								opcode: WIRE_OP.WS_CMD,
+								type: 'STOMP_WS_CMD',
+								op: 'ws_send',
+								tabId: this.tabId,
+								wsId,
+								data: transferBuf,
+							},
+							[transferBuf],
+						);
+					} catch {
+						// Guard against DataCloneError or detached buffers crashing the worker.
+					}
 					return;
 				}
 				this.send(
