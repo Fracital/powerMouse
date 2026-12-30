@@ -708,4 +708,56 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			6,
 		);
 	});
+
+	it('evaluates const assignment RHS side effects before TypeError and bails on TDZ references', () => {
+		const run = (src) => {
+			const mod = compileToBytecode(src, 'wave35.js');
+			assert.ok(mod !== null, `expected bytecode for: ${src}`);
+			return new BytecodeEngine(mod, { jit: false }).execute({ TypeError });
+		};
+
+		assert.equal(
+			run(
+				'(function(){ var ran = 0; function s(){ ran = 1; return 2; } try { const x = 1; x = s(); } catch (e) { return e.name + ":" + ran; } return "no:" + ran; })();',
+			),
+			'TypeError:1',
+		);
+		assert.equal(
+			run(
+				'(function(){ var ran = 0; function s(){ ran = 1; return 2; } try { const x = 1; x += s(); } catch (e) { return e.name + ":" + ran; } return "no:" + ran; })();',
+			),
+			'TypeError:1',
+		);
+
+		// TDZ read/write/typeof before let/const must bail to native evaluation.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ var out = ""; for (var i = 0; i < 2; i++) { try { out += typeof z + ","; } catch (e) { out += e.name + ","; } let z = i; } return out; })();',
+				'tdz_loop.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ try { var r = x; let x = 1; return r; } catch (e) { return e.name; } })();',
+				'tdz_read.js',
+			),
+			null,
+		);
+		assert.equal(
+			compileToBytecode(
+				'(function(){ try { x = 2; let x = 1; return x; } catch (e) { return e.name; } })();',
+				'tdz_write.js',
+			),
+			null,
+		);
+		// Self-referencing initializer triggers TDZ bailout.
+		assert.equal(
+			compileToBytecode(
+				'(function(){ let x = x + 1; return x; })();',
+				'tdz_self.js',
+			),
+			null,
+		);
+	});
 });

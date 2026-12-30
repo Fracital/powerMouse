@@ -2696,6 +2696,9 @@ class FnCompiler {
 	}
 
 	compileBody(stmts: Stmt[]): void {
+		if (stmtsHaveTdzRef(stmts)) {
+			throw new SyntaxError('TDZ let/const reference uses native backend');
+		}
 		// Pass 1: pre-declare all var bindings and hoisted function declarations so
 		// mutually recursive functions and closures referencing later vars capture
 		// locals/upvalues instead of falling back to globals.
@@ -2804,6 +2807,9 @@ class FnCompiler {
 				// ECMA-262 14.2: block-scoped let/const that shadow an outer binding or
 				// are read before initialization require a block lexical environment;
 				// bail to native evaluation while keeping simple blocks on the VM.
+				if (stmtsHaveTdzRef(stmt.body)) {
+					throw new SyntaxError('TDZ let/const reference uses native backend');
+				}
 				for (const s of stmt.body) {
 					if (s.type === 'VarDecl' && s.kind !== 'var') {
 						for (const d of s.decls) {
@@ -2957,6 +2963,13 @@ class FnCompiler {
 				this.emit(OP.THROW, stmt.line, stmt.col);
 				return;
 			case 'Try': {
+				if (
+					stmtsHaveTdzRef(stmt.block) ||
+					(stmt.handlerBody !== null && stmtsHaveTdzRef(stmt.handlerBody)) ||
+					(stmt.finalizer !== null && stmtsHaveTdzRef(stmt.finalizer))
+				) {
+					throw new SyntaxError('TDZ let/const reference uses native backend');
+				}
 				let finallyPatch = -1;
 				if (stmt.finalizer) {
 					this.emit(OP.FINALLY_ENTER, stmt.line, stmt.col);
@@ -3387,6 +3400,122 @@ class FnCompiler {
 				return;
 		}
 	}
+}
+
+function exprRefsAnyName(e: Expr, names: Set<string>): boolean {
+	switch (e.type) {
+		case 'Ident':
+			return names.has(e.name);
+		case 'Function':
+			return e.body.some((s) => stmtRefsAnyName(s, names));
+		case 'Unary':
+		case 'Update':
+			return exprRefsAnyName(e.arg, names);
+		case 'Binary':
+		case 'Logical':
+		case 'Assign':
+			return exprRefsAnyName(e.left, names) || exprRefsAnyName(e.right, names);
+		case 'Cond':
+			return (
+				exprRefsAnyName(e.test, names) ||
+				exprRefsAnyName(e.cons, names) ||
+				exprRefsAnyName(e.alt, names)
+			);
+		case 'Member':
+			return exprRefsAnyName(e.obj, names) || exprRefsAnyName(e.prop, names);
+		case 'Call':
+			return (
+				exprRefsAnyName(e.callee, names) ||
+				e.args.some((a) => exprRefsAnyName(a, names))
+			);
+		case 'Array':
+			return e.elements.some((el) => exprRefsAnyName(el, names));
+		case 'Object':
+			return e.props.some((p) => exprRefsAnyName(p.value, names));
+		default:
+			return false;
+	}
+}
+
+function stmtRefsAnyName(s: Stmt, names: Set<string>): boolean {
+	switch (s.type) {
+		case 'FuncDecl':
+			return s.body.some((st) => stmtRefsAnyName(st, names));
+		case 'ExprStmt':
+			return exprRefsAnyName(s.expr, names);
+		case 'VarDecl':
+			return s.decls.some(
+				(d) => d.init !== null && exprRefsAnyName(d.init, names),
+			);
+		case 'Block':
+			return s.body.some((st) => stmtRefsAnyName(st, names));
+		case 'If':
+			return (
+				exprRefsAnyName(s.test, names) ||
+				stmtRefsAnyName(s.cons, names) ||
+				(s.alt !== null && stmtRefsAnyName(s.alt, names))
+			);
+		case 'While':
+			return exprRefsAnyName(s.test, names) || stmtRefsAnyName(s.body, names);
+		case 'For':
+			return (
+				(s.init !== null &&
+					('decls' in s.init ||
+					s.init.type === 'Empty' ||
+					s.init.type === 'Block'
+						? stmtRefsAnyName(s.init as Stmt, names)
+						: exprRefsAnyName(s.init as Expr, names))) ||
+				(s.test !== null && exprRefsAnyName(s.test, names)) ||
+				(s.update !== null && exprRefsAnyName(s.update, names)) ||
+				stmtRefsAnyName(s.body, names)
+			);
+		case 'Return':
+			return s.arg !== null && exprRefsAnyName(s.arg, names);
+		case 'Throw':
+			return exprRefsAnyName(s.arg, names);
+		case 'Try':
+			return (
+				s.block.some((st) => stmtRefsAnyName(st, names)) ||
+				(s.handlerBody !== null &&
+					s.handlerBody.some((st) => stmtRefsAnyName(st, names))) ||
+				(s.finalizer !== null &&
+					s.finalizer.some((st) => stmtRefsAnyName(st, names)))
+			);
+		default:
+			return false;
+	}
+}
+
+function stmtsHaveTdzRef(stmts: Stmt[]): boolean {
+	let lexNames: Set<string> | null = null;
+	for (const s of stmts) {
+		if (s.type === 'VarDecl' && s.kind !== 'var') {
+			if (!lexNames) lexNames = new Set();
+			for (const d of s.decls) lexNames.add(d.name);
+		}
+	}
+	if (!lexNames) return false;
+	const initialized = new Set<string>();
+	for (const s of stmts) {
+		if (s.type === 'VarDecl' && s.kind !== 'var') {
+			const pending = new Set<string>();
+			for (const name of lexNames) {
+				if (!initialized.has(name)) pending.add(name);
+			}
+			for (const d of s.decls) {
+				if (d.init !== null && exprRefsAnyName(d.init, pending)) return true;
+				initialized.add(d.name);
+				pending.delete(d.name);
+			}
+			continue;
+		}
+		const pending = new Set<string>();
+		for (const name of lexNames) {
+			if (!initialized.has(name)) pending.add(name);
+		}
+		if (pending.size > 0 && stmtRefsAnyName(s, pending)) return true;
+	}
+	return false;
 }
 
 function exprContainsThis(e: Expr): boolean {
