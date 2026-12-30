@@ -255,19 +255,24 @@ const WINDOW_CLIENTS_OPTIONS: ClientQueryOptions = {
 	type: 'window',
 	includeUncontrolled: true,
 };
-const B64_PLUS_RE = /\+/g;
-const B64_SLASH_RE = /\//g;
-const B64_PAD_RE = /=+$/;
+const B64_URL =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const UID_BYTES = new Uint8Array(12);
 
 const uid = () => {
-	const bytes = new Uint8Array(12);
-	crypto.getRandomValues(bytes);
-	let text = '';
-	for (const byte of bytes) text += String.fromCharCode(byte);
-	return btoa(text)
-		.replace(B64_PLUS_RE, '-')
-		.replace(B64_SLASH_RE, '_')
-		.replace(B64_PAD_RE, '');
+	crypto.getRandomValues(UID_BYTES);
+	let out = '';
+	for (let i = 0; i < 12; i += 3) {
+		const a = UID_BYTES[i];
+		const b = UID_BYTES[i + 1];
+		const c = UID_BYTES[i + 2];
+		out +=
+			B64_URL[a >> 2] +
+			B64_URL[((a & 3) << 4) | (b >> 4)] +
+			B64_URL[((b & 15) << 2) | (c >> 6)] +
+			B64_URL[c & 63];
+	}
+	return out;
 };
 
 async function withTimeout<T>(

@@ -161,7 +161,10 @@ const hex = (bytes: Uint8Array) => {
 };
 
 const QUOTE_RE = /["\\]/g;
-const quote = (text: string) => `"${text.replace(QUOTE_RE, '\\$&')}"`;
+const quote = (text: string) =>
+	text.includes('"') || text.includes('\\')
+		? `"${text.replace(QUOTE_RE, '\\$&')}"`
+		: `"${text}"`;
 const HEX_CHARS = '0123456789abcdef';
 const CNONCE_BYTES = new Uint8Array(8);
 

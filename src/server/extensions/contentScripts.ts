@@ -346,7 +346,9 @@ const ISOLATED_CHROME_RE =
  * script runs gets it from the runtime (entry.ts inWorld).
  */
 export const isolatedSource = (source: string) =>
-	source.replace(ISOLATED_CHROME_RE, '$1chrome');
+	source.includes('chrome')
+		? source.replace(ISOLATED_CHROME_RE, '$1chrome')
+		: source;
 
 /**
  * A route's script: a call of the runtime's `define` with the code as a
