@@ -2053,4 +2053,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave255_nested_atrules_media_escaped_var_eof_fuzz() {
+        let mut state: u32 = 0x2550_0255;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".u\\:5[data-e*=\"</style>\"] { &:hover > .n { color: var(--fg, #888); } }",
+            "@media (20em <= width < 100em) { .m55 { padding: env(safe-area-inset-bottom, 6px); } }",
+            "@container card (inline-size >= 24rem) { @supports (display: grid) { @layer u { @scope (.a) { :scope .b { gap: calc(var(--g, 8px) + 1rem); } } } } }",
+            "@keyframes w55 { 0% { opacity: 0.6; } 100% { opacity: 1; } } @font-face { font-family: 'W55'; src: url('w55.woff2') format('woff2'); }",
+            ".eof[data-i=\"open { display: flex",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w255-{i} {{ padding: calc(var(--p, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w255-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
