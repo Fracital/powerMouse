@@ -1447,4 +1447,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave200_kitchen_sink_wasm() {
+		let mut state: u32 = 0x2000_0200;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w2t{i}(x) {{ let r = 0; lbl: try {{ if (x) return {a}; throw {b}; }} catch (e) {{ r = e; break lbl; }} finally {{ r += 1; }} return r; }} w2t{i}({i} % 2);"),
+				format!("function w2s{i}(k) {{ let v = 0; switch (k % 3) {{ case 0: v += {a}; case 1: v += {b}; break; default: v = {a} + {b}; }} return v; }} w2s{i}({i});"),
+				format!("function w2c{i}(x = {a}, ...rest) {{ return ((y) => x + y + rest.length)({b}); }} w2c{i}({b}, {a});"),
+				format!("function w2m{i}() {{ let bi = {a}n + {b}n; let re = /x{a}/i; return `v=${{bi}}:${{re.test('X{a}')}}`.length; }} w2m{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w200_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
