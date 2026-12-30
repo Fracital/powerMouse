@@ -162,16 +162,18 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'first-letter',
 ]);
 
-const STANDARD_FUNC_PSEUDOS = new Set([
-	'active-view-transition-type',
-	'dir',
-	'host',
-	'host-context',
-	'lang',
-	'part',
-	'slotted',
-	'state',
-]);
+function isStandardFuncPseudo(name: string): boolean {
+	return (
+		name === 'active-view-transition-type' ||
+		name === 'dir' ||
+		name === 'host' ||
+		name === 'host-context' ||
+		name === 'lang' ||
+		name === 'part' ||
+		name === 'slotted' ||
+		name === 'state'
+	);
+}
 
 function isVendorPseudo(name: string): boolean {
 	return (
@@ -413,7 +415,7 @@ class SelectorParser {
 					selectors: parseSelectorListInternal(arg, this.depth + 1),
 				};
 			}
-			if (STANDARD_FUNC_PSEUDOS.has(name) || isVendorPseudo(name)) {
+			if (isStandardFuncPseudo(name) || isVendorPseudo(name)) {
 				return { kind: 'unknown', name };
 			}
 			throw new SyntaxError(

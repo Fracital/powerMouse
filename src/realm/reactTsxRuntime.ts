@@ -209,27 +209,47 @@ const EXPR_PREFIX_KEYWORDS = new Set([
 	'default',
 ]);
 
-const BUILTIN_HOOKS = new Set([
-	'useState',
-	'useReducer',
-	'useEffect',
-	'useLayoutEffect',
-	'useInsertionEffect',
-	'useMemo',
-	'useCallback',
-	'useRef',
-	'useContext',
-	'useImperativeHandle',
-	'useDebugValue',
-	'useDeferredValue',
-	'useTransition',
-	'useId',
-	'useSyncExternalStore',
-	'useActionState',
-	'useOptimistic',
-	'useFormStatus',
-	'use',
-]);
+function isBuiltinHook(hookName: string): boolean {
+	switch (hookName.length) {
+		case 3:
+			return hookName === 'use';
+		case 5:
+			return hookName === 'useId';
+		case 6:
+			return hookName === 'useRef';
+		case 7:
+			return hookName === 'useMemo';
+		case 8:
+			return hookName === 'useState';
+		case 9:
+			return hookName === 'useEffect';
+		case 10:
+			return hookName === 'useReducer' || hookName === 'useContext';
+		case 11:
+			return hookName === 'useCallback';
+		case 13:
+			return (
+				hookName === 'useTransition' ||
+				hookName === 'useOptimistic' ||
+				hookName === 'useFormStatus' ||
+				hookName === 'useDebugValue'
+			);
+		case 14:
+			return hookName === 'useActionState';
+		case 15:
+			return hookName === 'useLayoutEffect';
+		case 16:
+			return hookName === 'useDeferredValue';
+		case 18:
+			return hookName === 'useInsertionEffect';
+		case 19:
+			return hookName === 'useImperativeHandle';
+		case 20:
+			return hookName === 'useSyncExternalStore';
+		default:
+			return false;
+	}
+}
 
 // ---- Pragma & Directive Scanner ----------------------------------------------
 
@@ -2928,7 +2948,7 @@ function extractHookSignatureFromBody(body: string): {
 		const binding = match[1] ? stripAsciiWs(match[1]) : '';
 		const hookName = match[2];
 		entries.push(`${hookName}{${binding}}`);
-		if (!BUILTIN_HOOKS.has(hookName)) {
+		if (!isBuiltinHook(hookName)) {
 			customHooks.add(hookName);
 		}
 	}
