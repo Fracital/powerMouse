@@ -1137,7 +1137,7 @@ function toUint8View(data: ArrayBufferView | ArrayBuffer): Uint8Array {
 }
 
 function clampByte(v: number): number {
-	return Math.max(0, Math.min(255, Math.round(v * 255)));
+	return Number.isNaN(v) ? 0 : Math.max(0, Math.min(255, Math.round(v * 255)));
 }
 
 function clamp01(v: number): number {

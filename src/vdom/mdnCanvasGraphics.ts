@@ -2412,11 +2412,11 @@ const NAMED_COLORS: Record<string, [number, number, number, number]> = {
 };
 
 function clampByte(v: number): number {
-	return Math.max(0, Math.min(255, Math.round(v)));
+	return Number.isNaN(v) ? 0 : Math.max(0, Math.min(255, Math.round(v)));
 }
 
 function clampUnit(v: number): number {
-	return Math.max(0, Math.min(1, v));
+	return Number.isNaN(v) ? 0 : Math.max(0, Math.min(1, v));
 }
 
 const VALID_COMPOSITE_OPS = new Set<string>([
