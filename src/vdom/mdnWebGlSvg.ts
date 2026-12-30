@@ -1488,7 +1488,7 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	lineWidth(width: number): void {
-		if (width <= 0) {
+		if (!Number.isFinite(width) || width <= 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}

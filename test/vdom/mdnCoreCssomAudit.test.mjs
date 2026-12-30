@@ -594,4 +594,13 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.texStorage3D(gl.TEXTURE_3D, Infinity, gl.RGBA8, 4, 4, 4);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext.lineWidth rejects non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		gl.lineWidth(NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.lineWidth(Infinity);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });
