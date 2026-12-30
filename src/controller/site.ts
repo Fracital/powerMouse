@@ -435,7 +435,11 @@ function relayExtensionBuses(
 					);
 					bus.onmessage = (event) => {
 						if (closed) return;
-						port.postMessage({ id, m: event.data } satisfies BusRelayMessage);
+						try {
+							port.postMessage({ id, m: event.data } satisfies BusRelayMessage);
+						} catch {
+							// relay port closed
+						}
 					};
 					buses.set(id, bus);
 				} catch {
