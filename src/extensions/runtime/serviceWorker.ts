@@ -246,9 +246,10 @@ function defineEventClasses() {
 		}
 	}
 	class ExtendableMessageEvent extends ExtendableEvent {
-		constructor(type: string, init: Record<string, unknown> = {}) {
-			super(type, init as EventInit);
-			messages.set(this, init);
+		constructor(type: string, init: Record<string, unknown> | null = {}) {
+			const opts = init ?? {};
+			super(type, opts as EventInit);
+			messages.set(this, opts);
 		}
 		get data() {
 			return messages.get(this)?.data ?? null;

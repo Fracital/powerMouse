@@ -28,3 +28,24 @@ test('SwEdgeBundleManager constructor accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('installCommand accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-ext-install-null-opts-'));
+	const outFile = join(tempDir, 'extensions.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/controller/extensions.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const res = await mod.installCommand('https://example.test/ext.crx', null);
+		assert.equal(res.command.op, 'install');
+		assert.equal(res.command.webStore, 'https://example.test/ext.crx');
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

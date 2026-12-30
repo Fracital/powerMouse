@@ -3198,11 +3198,12 @@ async function bytesOf(value: unknown): Promise<ArrayBuffer> {
 /** an install source as the worker's command */
 export async function installCommand(
 	source: ExtensionSource,
-	options: InstallOptions = {},
+	options: InstallOptions | null = {},
 ): Promise<{ command: ExtensionCommand; transfer: Transferable[] }> {
+	const opts = options ?? {};
 	const common = {
-		...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
-		...(options.policy ? { policy: true } : {}),
+		...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
+		...(opts.policy ? { policy: true } : {}),
 	};
 	if (typeof source === 'string') {
 		const text = source.trim();
