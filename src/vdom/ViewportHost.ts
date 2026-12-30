@@ -1344,7 +1344,7 @@ function stripAsciiControlAndSpace(input: string): string {
 
 function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 	if (!SAFE_DATA_IMAGE_RE.test(compact)) return false;
-	if (!compact.toLowerCase().startsWith('data:image/svg+xml')) {
+	if (compact.slice(0, 18).toLowerCase() !== 'data:image/svg+xml') {
 		return true;
 	}
 	const commaIdx = rawTrimmed.indexOf(',');
@@ -1681,6 +1681,7 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 
 const stylePropRegexCache = new Map<string, RegExp>();
 const IMPORTANT_END_RE = /\s*!important\s*$/;
+const IMPORTANT_CASE_END_RE = /!important\s*$/i;
 
 function resolveDualColorScheme(
 	raw: string,
@@ -2988,17 +2989,29 @@ export class ViewportHost {
 			style: (el, decls) => {
 				const st = (el as HTMLElement).style;
 				if (!st) return;
-				for (const part of decls.split(';')) {
-					const colon = part.indexOf(':');
-					if (colon <= 0) continue;
-					const prop = part.slice(0, colon).trim();
-					let val = part.slice(colon + 1).trim();
-					let prio = '';
-					if (/!important\s*$/i.test(val)) {
-						val = val.replace(/!important\s*$/i, '').trim();
-						prio = 'important';
+				const len = decls.length;
+				let start = 0;
+				while (start <= len) {
+					const semi = decls.indexOf(';', start);
+					const end = semi === -1 ? len : semi;
+					const colon = decls.indexOf(':', start);
+					if (colon > start && colon < end) {
+						const prop = decls.slice(start, colon).trim();
+						if (prop) {
+							let val = decls.slice(colon + 1, end).trim();
+							let prio = '';
+							if (val.includes('!')) {
+								const m = IMPORTANT_CASE_END_RE.exec(val);
+								if (m) {
+									val = val.slice(0, m.index).trim();
+									prio = 'important';
+								}
+							}
+							st.setProperty(prop, val, prio);
+						}
 					}
-					if (prop) st.setProperty(prop, val, prio);
+					if (semi === -1) break;
+					start = semi + 1;
 				}
 			},
 		};
