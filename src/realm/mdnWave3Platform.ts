@@ -664,14 +664,22 @@ function createZlibTransformStream(
 				zstream.on('data', (chunk: Uint8Array) => {
 					const copy = new Uint8Array(chunk.byteLength);
 					copy.set(chunk);
-					controller.enqueue(copy);
+					try {
+						controller.enqueue(copy);
+					} catch {
+						// Downstream stream may already be cancelled or closed.
+					}
 				});
 				zstream.on('error', (err: Error) => {
 					const typeErr = new TypeError(
 						`Compression stream error: ${err.message}`,
 					);
 					streamError = typeErr;
-					controller.error(typeErr);
+					try {
+						controller.error(typeErr);
+					} catch {
+						// Downstream stream may already be errored or closed.
+					}
 					if (pendingReject) {
 						const rej = pendingReject;
 						pendingReject = null;

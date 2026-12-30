@@ -365,17 +365,28 @@ export class VirtualReadableStream<R = unknown> {
 			);
 		}
 
+		let cancelled = false;
 		return new VirtualReadableStream<T>({
 			async pull(controller) {
-				if (!iterator) return;
+				if (cancelled || !iterator) return;
 				const next = await iterator.next();
+				if (cancelled) return;
 				if (next.done) {
-					controller.close();
+					try {
+						controller.close();
+					} catch {
+						// Ignore if the stream was cancelled or errored while pulling.
+					}
 				} else {
-					controller.enqueue(next.value);
+					try {
+						controller.enqueue(next.value);
+					} catch {
+						// Ignore if the stream was cancelled or errored while pulling.
+					}
 				}
 			},
 			async cancel(reason) {
+				cancelled = true;
 				if (iterator && typeof iterator.return === 'function') {
 					await iterator.return(reason as never);
 				}
