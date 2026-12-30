@@ -2138,8 +2138,9 @@ export class ExtensionHub {
 					if (!holds) continue;
 					for (const action of rule.actions ?? []) {
 						const type = String(action.instanceType ?? '');
-						if (/Show(Page)?Action$/.test(type)) show = true;
-						else if (/SetIcon$/.test(type) && action.icons)
+						if (type.endsWith('ShowAction') || type.endsWith('ShowPageAction'))
+							show = true;
+						else if (type.endsWith('SetIcon') && action.icons)
 							icons = action.icons as Record<string, string>;
 					}
 				}
@@ -2728,7 +2729,11 @@ export class ExtensionHub {
 	): Promise<CommandResult> {
 		await this.#listed();
 		const ext = this.#found(id);
-		if (/^_execute_(page_|browser_)?action$/.test(name)) {
+		if (
+			name === '_execute_action' ||
+			name === '_execute_page_action' ||
+			name === '_execute_browser_action'
+		) {
 			if (!ext.info.hasAction) return 'disabled';
 			if (name === '_execute_page_action' && !this.#visible(ext, tabId))
 				return 'disabled';
