@@ -236,7 +236,12 @@ export function serveRaw(port: MessagePort, raw: RawStream) {
 		message: RawFromShard,
 		transfer: Transferable[] = EMPTY_TRANSFER,
 	) => {
-		if (!closed) port.postMessage(message, transfer);
+		if (closed) return;
+		try {
+			port.postMessage(message, transfer);
+		} catch {
+			// shard port already closed or detached
+		}
 	};
 	const [add, flush] = batcher((chunks) =>
 		post({ type: 'data', chunks }, chunks),
@@ -291,7 +296,12 @@ export function rawOverPort(
 		message: RawToShard,
 		transfer: Transferable[] = EMPTY_TRANSFER,
 	) => {
-		if (!ended) port.postMessage(message, transfer);
+		if (ended) return;
+		try {
+			port.postMessage(message, transfer);
+		} catch {
+			// shard port already closed or detached
+		}
 	};
 	const [add, flush] = batcher((chunks) =>
 		post({ type: 'data', chunks }, chunks),

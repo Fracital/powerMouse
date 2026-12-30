@@ -2998,12 +2998,16 @@ export class StompController extends EventTarget {
 							height: msg.height,
 							source: msg.source === 'shim' ? 'shim' : 'cosmetic',
 							mount: (slotUrl, options) => {
-								port.postMessage({
-									type: 'mount',
-									slotId,
-									url: slotUrl,
-									options,
-								});
+								try {
+									port.postMessage({
+										type: 'mount',
+										slotId,
+										url: slotUrl,
+										options,
+									});
+								} catch {
+									// adblock port already closed
+								}
 							},
 							ensureFrame: (options) =>
 								new Promise<HTMLIFrameElement | null>((resolve) => {
@@ -3083,10 +3087,18 @@ export class StompController extends EventTarget {
 									}
 								}),
 							reveal: () => {
-								port.postMessage({ type: 'reveal', slotId });
+								try {
+									port.postMessage({ type: 'reveal', slotId });
+								} catch {
+									// adblock port already closed
+								}
 							},
 							collapse: () => {
-								port.postMessage({ type: 'collapse', slotId });
+								try {
+									port.postMessage({ type: 'collapse', slotId });
+								} catch {
+									// adblock port already closed
+								}
 							},
 						};
 						init.onAdSlot?.(handle, frame);
