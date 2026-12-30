@@ -610,3 +610,19 @@ test('createVirtualImageBitmap guards non-finite dimensions', async () => {
 		/const outHeight = Math\.max\(1, finiteTrunc\(rawOutH, srcHeight \|\| 1\)\);/,
 	);
 });
+
+test('makeWebGLFallbackTexSource and WorkerOffscreenCanvas guard non-finite dimensions', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerGraphicsMediaApis.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/const w = Number\.isFinite\(rawW\) \? Math\.max\(1, Math\.trunc\(rawW\)\) : 1;/,
+	);
+	assert.match(
+		src,
+		/const w = Number\.isFinite\(rawW\) \? Math\.max\(0, Math\.trunc\(rawW\)\) : 0;/,
+	);
+});

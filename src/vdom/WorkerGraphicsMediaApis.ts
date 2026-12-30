@@ -940,8 +940,10 @@ function makeWebGLFallbackTexSource(
 	width = 1,
 	height = 1,
 ): ResolvedWebGLTexSource {
-	const w = Math.max(1, Math.trunc(width));
-	const h = Math.max(1, Math.trunc(height));
+	const rawW = Number(width);
+	const rawH = Number(height);
+	const w = Number.isFinite(rawW) ? Math.max(1, Math.trunc(rawW)) : 1;
+	const h = Number.isFinite(rawH) ? Math.max(1, Math.trunc(rawH)) : 1;
 	const expectedLen = w * h * 4;
 	const hasMatchingPixels =
 		pixels instanceof Uint8ClampedArray && pixels.length === expectedLen;
