@@ -156,7 +156,10 @@ export default class WorkerClient extends Client {
 		// starts before they are in waits for them with it
 		if (this.wasmRewriter && workerModules) {
 			this.expectModules();
-			void workerModules.then((modules) => this.holdModules(modules));
+			void workerModules.then(
+				(modules) => this.holdModules(modules),
+				() => this.holdModules(null),
+			);
 		}
 	}
 	#partition?: string;
