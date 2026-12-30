@@ -250,7 +250,7 @@ function serializeNodeHTML(node: VirtualNodeAdapter): string {
 }
 
 function parseDeclarations(cssText: string): Record<string, string> {
-	const out: Record<string, string> = {};
+	const out: Record<string, string> = Object.create(null);
 	let start = 0;
 	const len = cssText.length;
 	while (start <= len) {
@@ -984,7 +984,7 @@ export function registerDomCssDomains(
 						: Object.entries(raw).map(([name, value]) => ({ name, value }));
 					return { computedStyle };
 				}
-				const merged: Record<string, string> = {};
+				const merged: Record<string, string> = Object.create(null);
 				for (const rule of getMatchedRulesForNode(node)) {
 					for (const [k, v] of Object.entries(rule.style)) {
 						merged[k] = v;
