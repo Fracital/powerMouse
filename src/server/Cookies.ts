@@ -169,7 +169,35 @@ const MAX_ATTRIBUTE_BYTES = 1024;
 /** RFC 6265bis 5.5: cookies live at most 400 days */
 const MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-const encoder = new TextEncoder();
+function utf8ByteLength(s: string): number {
+	const len = s.length;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c <= 0x7f) {
+			bytes += 1;
+		} else if (c <= 0x7ff) {
+			bytes += 2;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			if (i + 1 < len) {
+				const c2 = s.charCodeAt(i + 1);
+				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
+function stripLeadingDotLower(value: string): string {
+	return (value.charCodeAt(0) === 46 ? value.slice(1) : value).toLowerCase();
+}
 
 /** a CTL character other than HTAB (RFC 6265bis 5.6 step 1) */
 function hasControlCharacter(text: string): boolean {
@@ -419,8 +447,7 @@ export function parseCookie(
 	}
 	if (hasControlCharacter(header)) return null;
 	// the limits count bytes
-	const size = (text: string) =>
-		bytes ? text.length : encoder.encode(text).length;
+	const size = (text: string) => (bytes ? text.length : utf8ByteLength(text));
 	// an oversize attribute is skipped as if it were absent, so an earlier
 	// Path or Domain of the same name still counts
 	const semi = header.indexOf(';');
@@ -455,7 +482,7 @@ export function parseCookie(
 	const host = url.hostname;
 	let domain = host;
 	let hostOnly = true;
-	const attribute = (parsed.domain ?? '').replace(/^\./, '').toLowerCase();
+	const attribute = stripLeadingDotLower(parsed.domain ?? '');
 	if (attribute !== '') {
 		// a domain that is neither the host nor a name above it is refused
 		// whatever the list says of it, so the list is asked only about the
@@ -588,9 +615,8 @@ export function storeCookie(
 		name.includes('=') ||
 		malformedPart(name + value + path) ||
 		!path.startsWith('/') ||
-		encoder.encode(name).length + encoder.encode(value).length >
-			MAX_COOKIE_BYTES ||
-		encoder.encode(path).length > MAX_ATTRIBUTE_BYTES
+		utf8ByteLength(name) + utf8ByteLength(value) > MAX_COOKIE_BYTES ||
+		utf8ByteLength(path) > MAX_ATTRIBUTE_BYTES
 	)
 		return null;
 	const host = url.hostname;
@@ -1258,9 +1284,7 @@ function migrateLegacy(
 	session: boolean,
 	now: number,
 ): JarCookie {
-	const domain = String(record.domain ?? '')
-		.replace(/^\./, '')
-		.toLowerCase();
+	const domain = stripLeadingDotLower(String(record.domain ?? ''));
 	const expires = session
 		? undefined
 		: new Date(record.expires as string | number | Date).getTime();
