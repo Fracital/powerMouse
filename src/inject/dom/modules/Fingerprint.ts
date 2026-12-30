@@ -54,7 +54,7 @@ function mixInt(base: number, tag: number): number {
 }
 
 const clampByte = (value: number): number =>
-	value < 0 ? 0 : value > 255 ? 255 : value;
+	Number.isNaN(value) ? 0 : value < 0 ? 0 : value > 255 ? 255 : value;
 
 /** surface tags, so each farbling stream is independent for the same site */
 const TAG = { canvas: 1, webgl: 2, audio: 3, fonts: 4 };

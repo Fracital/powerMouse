@@ -2425,11 +2425,13 @@ function computeBiquadCoeffs(
 	gainDb: number,
 ): BiquadCoeffs {
 	const nyquist = sampleRate / 2;
-	const clampedFreq = Math.max(1e-3, Math.min(nyquist - 1e-3, freqHz));
+	const clampedFreq = Number.isFinite(freqHz)
+		? Math.max(1e-3, Math.min(nyquist - 1e-3, freqHz))
+		: 1e-3;
 	const w0 = (2 * Math.PI * clampedFreq) / sampleRate;
 	const cosW0 = Math.cos(w0);
 	const sinW0 = Math.sin(w0);
-	const safeQ = Math.max(1e-4, q);
+	const safeQ = Number.isFinite(q) ? Math.max(1e-4, q) : 1e-4;
 	const alpha = sinW0 / (2 * safeQ);
 	const a = Math.pow(10, gainDb / 40);
 
