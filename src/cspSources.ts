@@ -174,7 +174,12 @@ function hostSourceMatches(
 		if (
 			port === null
 				? urlPort !== defaultPort(scheme)
-				: urlPort !== Number(port) && !(port === '80' && urlPort === 443)
+				: urlPort !== Number(port) &&
+					!(
+						port === '80' &&
+						urlPort === 443 &&
+						(scheme === 'https' || scheme === 'wss')
+					)
 		)
 			return false;
 	}

@@ -341,6 +341,22 @@ test('CSP self matches upgraded wss default port from http origin', async () => 
 			mod.sourceMatches("'self'", new URL('ws://site.example/ws'), httpsSelf),
 			false,
 		);
+		assert.equal(
+			mod.sourceMatches(
+				'http://site.example:80',
+				new URL('http://site.example:443/a'),
+				httpSelf,
+			),
+			false,
+		);
+		assert.equal(
+			mod.sourceMatches(
+				'http://site.example:80',
+				new URL('https://site.example:443/a'),
+				httpSelf,
+			),
+			true,
+		);
 	} finally {
 		cleanup();
 	}
