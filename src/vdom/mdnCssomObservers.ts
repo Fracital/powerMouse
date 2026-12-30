@@ -1011,6 +1011,9 @@ function hasBalancedDelimiters(input: string): boolean {
 	return quote === null && parens === 0 && brackets === 0;
 }
 
+const CUSTOM_PROP_WS_RE = /\s/;
+const SELECTOR_FUNC_RE = /^selector\s*\(/i;
+
 function supportsPropertyValue(property: string, value: string): boolean {
 	const prop = String(property).trim();
 	const val = String(value).trim();
@@ -1018,7 +1021,15 @@ function supportsPropertyValue(property: string, value: string): boolean {
 	if (!hasBalancedDelimiters(val)) return false;
 
 	if (prop.startsWith('--')) {
-		return prop.length > 2 && !/\s/.test(prop);
+		const len = prop.length;
+		if (len <= 2) return false;
+		for (let i = 2; i < len; i++) {
+			const c = prop.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) return false;
+			// Fall back to regex so non-ASCII JS whitespace keeps exact parity.
+			if (c > 127) return !CUSTOM_PROP_WS_RE.test(prop);
+		}
+		return true;
 	}
 
 	const lowerProp = prop.toLowerCase();
@@ -1152,7 +1163,12 @@ function evaluateSupportsCondition(raw: string): boolean {
 		}
 	}
 
-	if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
+	if (
+		expr.length >= 9 &&
+		(expr.charCodeAt(0) | 32) === 115 &&
+		SELECTOR_FUNC_RE.test(expr) &&
+		expr.endsWith(')')
+	) {
 		const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
 		return inner.length > 0 && hasBalancedDelimiters(inner);
 	}
