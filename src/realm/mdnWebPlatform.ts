@@ -2166,10 +2166,13 @@ export class VirtualResponse extends VirtualBodyMixin {
 
 	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
 		const isErrorResponse = init.type === 'error';
-		const status = isErrorResponse ? 0 : (init.status ?? 200);
-		if (!isErrorResponse && (status < 200 || status > 599)) {
+		const status = isErrorResponse ? 0 : Math.trunc(Number(init.status ?? 200));
+		if (
+			!isErrorResponse &&
+			(!Number.isFinite(status) || status < 200 || status > 599)
+		) {
 			throw new RangeError(
-				`The status provided (${status}) is outside the range [200, 599].`,
+				`The status provided (${init.status}) is outside the range [200, 599].`,
 			);
 		}
 
