@@ -46,8 +46,17 @@ export interface RequestShape {
 	preflight?: boolean;
 }
 
-// fields that lead, before either group
-const LEAD = ['content-length', 'pragma', 'cache-control'];
+const OWN_CACHE_CONTROL = 1;
+const OWN_PRAGMA = 2;
+const OWN_ACCEPT_LANGUAGE = 4;
+const OWN_ACCEPT = 8;
+
+const isOwn = (own: number, name: string): boolean =>
+	own !== 0 &&
+	((name === 'cache-control' && (own & OWN_CACHE_CONTROL) !== 0) ||
+		(name === 'pragma' && (own & OWN_PRAGMA) !== 0) ||
+		(name === 'accept-language' && (own & OWN_ACCEPT_LANGUAGE) !== 0) ||
+		(name === 'accept' && (own & OWN_ACCEPT) !== 0));
 
 const NAVIGATION_FIRST = [
 	...NAVIGATION_HINT_ORDER,
@@ -201,7 +210,7 @@ export function chromeOrderedHeaders(
 	// but a fetch's or an XHR's default is */*, which the worker cannot tell
 	// from one the page wrote), its Accept-Language, and its Cache-Control
 	// and Pragma unless the cache mode has the network stack write those
-	let own: Set<string> | null = null;
+	let own = 0;
 	if (!shape.navigation) {
 		const writesCacheControl =
 			shape.cache === 'no-cache' ||
@@ -209,18 +218,17 @@ export function chromeOrderedHeaders(
 			shape.cache === 'no-store';
 		const writesPragma = shape.cache === 'reload' || shape.cache === 'no-store';
 		if (fields.has('cache-control') && !writesCacheControl)
-			(own ??= new Set()).add('cache-control');
-		if (fields.has('pragma') && !writesPragma)
-			(own ??= new Set()).add('pragma');
+			own |= OWN_CACHE_CONTROL;
+		if (fields.has('pragma') && !writesPragma) own |= OWN_PRAGMA;
 		if (shape.pageLanguage && fields.has('accept-language'))
-			(own ??= new Set()).add('accept-language');
+			own |= OWN_ACCEPT_LANGUAGE;
 		const accept = fields.get('accept');
 		if (
 			accept !== undefined &&
 			accept !== '*/*' &&
 			(shape.destination === 'empty' || shape.destination === '')
 		)
-			(own ??= new Set()).add('accept');
+			own |= OWN_ACCEPT;
 	}
 	fields.set('accept-encoding', CHROME_ACCEPT_ENCODING);
 	// a revalidating load (fetch's no-cache, a reload, a form's POST
@@ -255,10 +263,9 @@ export function chromeOrderedHeaders(
 		for (const [name, value] of fields) out.push([chromeCase(name), value]);
 		return out;
 	}
-	for (let i = 0; i < LEAD.length; i++) {
-		const name = LEAD[i];
-		if (!own?.has(name)) take(name);
-	}
+	take('content-length');
+	if ((own & OWN_PRAGMA) === 0) take('pragma');
+	if ((own & OWN_CACHE_CONTROL) === 0) take('cache-control');
 	if (shape.navigation) {
 		takeAll(NAVIGATION_FIRST);
 		// anything else, before the network stack's fields
@@ -277,7 +284,7 @@ export function chromeOrderedHeaders(
 		if (blinkOrigin && fields.has('origin')) mapped.push('origin');
 		for (const name of fields.keys())
 			if (
-				own?.has(name) ||
+				isOwn(own, name) ||
 				(!NETWORK_SET.has(name) &&
 					name !== 'origin' &&
 					name !== 'accept' &&
