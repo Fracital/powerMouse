@@ -455,7 +455,11 @@ async function startWorker(
 			const maybeClosePort = () => {
 				if (readEnded && writeEnded) {
 					port1.onmessage = null;
-					port1.close();
+					try {
+						port1.close();
+					} catch {
+						// port already closed
+					}
 				}
 			};
 			port1.onmessage = ({ data }: MessageEvent<ArrayBuffer | string>) => {
@@ -502,7 +506,11 @@ async function startWorker(
 				readEnded = true;
 				writeEnded = true;
 				port1.onmessage = null;
-				port1.close();
+				try {
+					port1.close();
+				} catch {
+					// port already closed
+				}
 				reader.cancel().catch(ignore);
 				writer.close().catch(ignore);
 				throw error;
