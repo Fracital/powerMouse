@@ -1551,6 +1551,16 @@ export class VirtualRange {
 			}
 		}
 
+		if (
+			newParent === this._startContainer ||
+			newParent.contains(this._startContainer)
+		) {
+			throw new VirtualDOMException(
+				'Cannot surround range contents with an ancestor of the range start container.',
+				'HierarchyRequestError',
+			);
+		}
+
 		const extracted = this.extractContents();
 		while (newParent.childNodes.length > 0) {
 			newParent.removeChild(newParent.childNodes[0]);

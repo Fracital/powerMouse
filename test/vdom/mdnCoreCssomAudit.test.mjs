@@ -13,7 +13,14 @@ const cssomPath = `${outDir}mdn-core-audit-cssom.mjs`;
 
 await Promise.all([
 	esbuild.build({
-		entryPoints: [`${root}src/vdom/mdnDomCore.ts`],
+		stdin: {
+			contents: [
+				"export { VirtualDocument } from './src/vdom/VirtualDOM.ts';",
+				"export * from './src/vdom/mdnDomCore.ts';",
+			].join('\n'),
+			resolveDir: root,
+			loader: 'ts',
+		},
 		bundle: true,
 		format: 'esm',
 		platform: 'node',
@@ -32,13 +39,12 @@ await Promise.all([
 	}),
 ]);
 
-const { VirtualDocument } = await import(
-	pathToFileURL(`${root}dist/vdom.mjs`).href
-);
 const {
 	VirtualAbortController,
 	VirtualAbortSignal,
+	VirtualDocument,
 	VirtualNodeFilter,
+	VirtualRange,
 	VirtualTreeWalker,
 } = await import(pathToFileURL(domCorePath).href);
 const {
@@ -208,5 +214,23 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(style.item(NaN), '');
 		assert.equal(style.item(Infinity), '');
 		assert.equal(style.item(-Infinity), '');
+	});
+
+	test('VirtualRange.surroundContents rejects ancestor newParent without mutating DOM', () => {
+		const doc = new VirtualDocument();
+		const parent = doc.createElement('div');
+		const text = doc.createTextNode('hello world');
+		parent.appendChild(text);
+		doc.appendChild(parent);
+
+		const range = new VirtualRange(doc);
+		range.setStart(text, 0);
+		range.setEnd(text, 5);
+
+		assert.throws(() => range.surroundContents(parent), {
+			name: 'HierarchyRequestError',
+		});
+		assert.equal(parent.childNodes.length, 1);
+		assert.equal(text.data, 'hello world');
 	});
 });
