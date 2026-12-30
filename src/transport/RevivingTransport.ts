@@ -336,13 +336,9 @@ export default class RevivingTransport implements ProxyTransport {
 					const refused = unreachable.then((yes) =>
 						yes ? true : new Promise<never>(() => {}),
 					);
-					if (
-						await Promise.race([
-							refused,
-							backoff(attempt, signal).then(() => false),
-						])
-					)
-						throw error;
+					const waitingBackoff = backoff(attempt, signal).then(() => false);
+					waitingBackoff.catch(ignore);
+					if (await Promise.race([refused, waitingBackoff])) throw error;
 				}
 			} finally {
 				if (waiting) this.#waiting.delete(waiting);

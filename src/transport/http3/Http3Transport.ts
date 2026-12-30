@@ -868,9 +868,11 @@ export default class Http3Transport implements ProxyTransport {
 
 		let pending = this.#pending.get(origin);
 		if (!pending) {
-			pending = this.#connect(origin, alt).finally(() =>
-				this.#pending.delete(origin),
-			);
+			pending = this.#connect(origin, alt);
+			const clearPending = () => {
+				this.#pending.delete(origin);
+			};
+			pending.then(clearPending, clearPending);
 			this.#pending.set(origin, pending);
 		}
 		// A first connection from an HTTPS record races the base transport
