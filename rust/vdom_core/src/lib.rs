@@ -1179,6 +1179,37 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_template_svg_animate_mathml_foster_trunc_entity_fuzz() {
+		let mut state: u32 = 0x7c9d_4e2f;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<template shadowrootmode=\"open\"><slot></slot></template>",
+			"<svg><animate attributeName=\"x\"/><script>1</script><style>.s{}</style></svg>",
+			"<math><mi>a</mi><mo>+</mo><mtext>b</mtext></math>",
+			"<table>text<tbody><tr><td>cell</td></tr></tbody></table>",
+			"&amp&#x12&#999&#",
+			"&#xD800;&#x110000;&#0;",
+			"<div a=\"&#x26\">",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 5);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
