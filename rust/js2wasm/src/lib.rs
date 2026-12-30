@@ -2617,4 +2617,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_200_wave386_closures_classes_private_getset_bigint_unicode_regex_tpl_err_wasm() {
+		let mut state: u32 = 0x3860_0386;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 59) + 1;
+			let b = (next() % 47) + 1;
+			let programs = [
+				format!("class C186_{i} {{ #v = {a}; get v() {{ return this.#v; }} set v(n) {{ this.#v = n + {b}; }} }} let c = new C186_{i}(); c.v = {a}; c.v;"),
+				format!("function f186_{i}(x = {a}) {{ let g = (y) => x * 2 + y + {b}; return g(3); }} f186_{i}();"),
+				format!("function u186_{i}() {{ let s = \"\\u00f6\\u2602\"; return /m{a}|n/.test('n') ? `${{s}}:{b}`.length : ({a}n + {b}n).toString().length; }} u186_{i}();"),
+				if i % 5 == 0 {
+					format!("class Bad186_{i} {{ set v(n) {{ this.#v = `${{{a}` + ({b} /* trunc")
+				} else {
+					format!("function ok186_{i}() {{ let {{ p, q }} = {{ p: {a}, q: {b} }}; return p * q; }} ok186_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w386_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
