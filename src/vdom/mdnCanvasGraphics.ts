@@ -3725,13 +3725,15 @@ export class VirtualCanvasRenderingContext2D {
 		e?: number,
 		f?: number,
 	): void {
-		if (aOrMatrix === undefined) {
+		if (aOrMatrix === undefined || aOrMatrix === null) {
 			this.resetTransform();
 			return;
 		}
 		if (typeof aOrMatrix === 'object') {
 			const mat = new VirtualDOMMatrix(aOrMatrix);
-			this._state.matrix.set([mat.a, mat.b, mat.c, mat.d, mat.e, mat.f]);
+			const vals = [mat.a, mat.b, mat.c, mat.d, mat.e, mat.f];
+			if (vals.some((v) => !Number.isFinite(v))) return;
+			this._state.matrix.set(vals);
 			return;
 		}
 		const vals = [aOrMatrix, b ?? 0, c ?? 0, d ?? 1, e ?? 0, f ?? 0];
