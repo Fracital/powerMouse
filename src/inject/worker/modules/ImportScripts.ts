@@ -21,8 +21,9 @@ export default class ImportScriptsModule extends Module<WorkerClient> {
 			(target, that, args) => {
 				// the browser parses every URL before it loads any: one that does
 				// not parse gets its own SyntaxError, and nothing loads
-				if (args.some((arg) => failsToParse(client, String(arg))))
-					return Reflect.apply(target, that, args);
+				const rawArgs = args.map((arg) => `${arg}`);
+				if (rawArgs.some((raw) => failsToParse(client, raw)))
+					return Reflect.apply(target, that, rawArgs);
 
 				// a module worker's: the browser's TypeError, before anything is
 				// judged (called with nothing, it loads nothing)
@@ -32,9 +33,9 @@ export default class ImportScriptsModule extends Module<WorkerClient> {
 				const version = client.serviceWorkerVersion;
 				const own = client.url.url.origin;
 				const pageURLs: string[] = [];
-				for (let i = 0; i < args.length; i++) {
+				for (let i = 0; i < rawArgs.length; i++) {
 					const resource = new StompURL(
-						new URL(String(args[i]), client.url.toString()),
+						new URL(rawArgs[i], client.url.toString()),
 						client.url,
 					);
 					pageURLs.push(resource.url.href);
