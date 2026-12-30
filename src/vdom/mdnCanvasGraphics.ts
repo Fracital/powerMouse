@@ -2590,7 +2590,7 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 function parseHueDegrees(raw: string): number {
 	const s = raw.trim().toLowerCase();
 	const val = parseFloat(s);
-	if (Number.isNaN(val)) return Number.NaN;
+	if (!Number.isFinite(val)) return Number.NaN;
 	if (s.endsWith('turn')) return val * 360;
 	if (s.endsWith('grad')) return val * 0.9;
 	if (s.endsWith('rad')) return (val * 180) / Math.PI;

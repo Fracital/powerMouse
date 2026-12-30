@@ -837,3 +837,12 @@ test('uncontrolledCopies guards out-of-range CSS hex escape before fromCodePoint
 		/const cp = parseInt\(hex, 16\);\s*named \+=\s*cp > 0 && cp <= 0x10ffff && \(cp < 0xd800 \|\| cp > 0xdfff\)\s*\? String\.fromCodePoint\(cp\)\s*: '\\ufffd';/,
 	);
 });
+
+test('mdnCanvasGraphics parseHueDegrees rejects non-finite hues', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/vdom/mdnCanvasGraphics.ts'), 'utf8');
+	assert.match(
+		src,
+		/function parseHueDegrees\(raw: string\): number \{\s*const s = raw\.trim\(\)\.toLowerCase\(\);\s*const val = parseFloat\(s\);\s*if \(!Number\.isFinite\(val\)\) return Number\.NaN;/,
+	);
+});
