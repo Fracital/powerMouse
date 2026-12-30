@@ -314,8 +314,8 @@ export class VirtualReadableStream<R = unknown> {
 		const strat = strategy ?? {};
 		this._source = underlyingSource ?? {};
 		this._highWaterMark = normalizeHighWaterMark(strat.highWaterMark, 1);
-		this._sizeAlgorithm =
-			typeof strat.size === 'function' ? strat.size : undefined;
+		const rawSize = strat.size;
+		this._sizeAlgorithm = typeof rawSize === 'function' ? rawSize : undefined;
 		this._controller = new VirtualReadableStreamDefaultController<R>(this);
 
 		try {
@@ -960,8 +960,8 @@ export class VirtualWritableStream<W = unknown> {
 		const strat = strategy ?? {};
 		this._sink = underlyingSink ?? {};
 		this._highWaterMark = normalizeHighWaterMark(strat.highWaterMark, 1);
-		this._sizeAlgorithm =
-			typeof strat.size === 'function' ? strat.size : undefined;
+		const rawSize = strat.size;
+		this._sizeAlgorithm = typeof rawSize === 'function' ? rawSize : undefined;
 		this._controller = new VirtualWritableStreamDefaultController(this);
 
 		try {
