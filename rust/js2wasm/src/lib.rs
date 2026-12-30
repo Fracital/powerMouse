@@ -1412,4 +1412,39 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_class_inherit_private_static_async_try_wasm() {
+		let mut state: u32 = 0x15a4_e35f;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("class Base{i} {{ constructor(v) {{ this.v = v; }} getV() {{ return this.v + {a}; }} }} class Sub{i} extends Base{i} {{ getV() {{ return super.getV() + {b}; }} }} new Sub{i}({a}).getV();"),
+				format!("class Priv{i} {{ #x = {a}; #bump(d) {{ this.#x += d; return this.#x; }} val() {{ return this.#bump({b}); }} }} new Priv{i}().val();"),
+				format!("class St{i} {{ static n = {a}; static {{ this.n += {b}; }} }} St{i}.n;"),
+				format!("async function at{i}() {{ try {{ let r = await Promise.resolve({a}); return r + {b}; }} catch (e) {{ return {a}; }} finally {{ void 0; }} }} at{i}();"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("ci_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
 }
