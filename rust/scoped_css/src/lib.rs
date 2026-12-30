@@ -1304,4 +1304,46 @@ mod tests {
             assert!(out.has_media_rules, "expected has_media_rules on iter {i}");
         }
     }
+
+    #[test]
+    fn deterministic_200_scope_nested_at_rules_and_bad_decls() {
+        let mut state: u32 = 0x2c1b_3c6d;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@scope (.card) to (.slot)",
+            "@media (width >= 480px)",
+            "@supports (display: grid)",
+            "@container main (inline-size > 10rem)",
+            "@layer components",
+        ];
+        let decls = [
+            "color: ;",
+            ": red;",
+            "--c: var(--missing, #0f0);",
+            "background: url(\"a(1).png#x\");",
+            "margin: 1rem 2rem",
+            "font-family: \"A, B\", sans-serif;",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let d1 = decls[(next() as usize) % decls.len()];
+            let d2 = decls[(next() as usize) % decls.len()];
+            let css = format!("{r1} {{ {r2} {{ .s-{i} {{ {d1} {d2} }} }} }}");
+            let mut cfg = default_cfg();
+            cfg.namespace_custom_props = (i & 1) == 0;
+            cfg.scope_rem_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+        }
+    }
 }
