@@ -1846,9 +1846,17 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 	}
 }
 
-const VALID_SCRIPT_PROCESSOR_BUFFER_SIZES = new Set([
-	256, 512, 1024, 2048, 4096, 8192, 16384,
-]);
+function isValidScriptProcessorBufferSize(size: number): boolean {
+	return (
+		size === 256 ||
+		size === 512 ||
+		size === 1024 ||
+		size === 2048 ||
+		size === 4096 ||
+		size === 8192 ||
+		size === 16384
+	);
+}
 
 export interface VirtualAudioProcessingEventInit extends VirtualAudioRtcEventInit {
 	playbackTime: number;
@@ -1889,7 +1897,7 @@ export class VirtualScriptProcessorNode extends VirtualAudioNode {
 		const rawSize =
 			bufferSize === undefined ? 4096 : Math.floor(Number(bufferSize));
 		const resolvedSize = rawSize === 0 ? 4096 : rawSize;
-		if (!VALID_SCRIPT_PROCESSOR_BUFFER_SIZES.has(resolvedSize)) {
+		if (!isValidScriptProcessorBufferSize(resolvedSize)) {
 			throw new VirtualAudioRtcDOMException(
 				'bufferSize must be 0 or a power of two between 256 and 16384',
 				'IndexSizeError',

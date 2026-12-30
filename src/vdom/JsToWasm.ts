@@ -606,10 +606,8 @@ export function createVirtualDomWasmHost(
 						if (!boundExports) return VAL_UNDEF;
 						const name = readUtf8(namePtr, nameLen);
 						if (name === '__js_f64_to_str') {
-							const bitsBuf = new ArrayBuffer(8);
-							const dv = new DataView(bitsBuf);
-							dv.setBigUint64(0, BigInt.asUintN(64, arg0), true);
-							const num = dv.getFloat64(0, true);
+							f64ScratchView.setBigUint64(0, BigInt.asUintN(64, arg0), true);
+							const num = f64ScratchView.getFloat64(0, true);
 							return boxJsValToWasm(String(num), boundExports);
 						}
 						if (name === '__rw_date_now_ms') {
@@ -623,10 +621,8 @@ export function createVirtualDomWasmHost(
 							return boxJsValToWasm(Date.now(), boundExports);
 						}
 						if (name === '__rw_tz_offset_min') {
-							const bitsBuf = new ArrayBuffer(8);
-							const dv = new DataView(bitsBuf);
-							dv.setBigUint64(0, BigInt.asUintN(64, arg0), true);
-							const ms = dv.getFloat64(0, true);
+							f64ScratchView.setBigUint64(0, BigInt.asUintN(64, arg0), true);
+							const ms = f64ScratchView.getFloat64(0, true);
 							const offMin = Number.isFinite(ms)
 								? new Date(ms).getTimezoneOffset()
 								: new Date().getTimezoneOffset();
@@ -679,11 +675,11 @@ export function createVirtualDomWasmHost(
 								frames[frames.length - 1].locIdx = locIdx;
 							}
 							// Reset shadow stack depth after unwinding
-							new DataView(boundExports.memory.buffer).setUint32(
-								HDR_STACK_DEPTH,
-								0,
-								true,
-							);
+							const memBytes = new Uint8Array(boundExports.memory.buffer);
+							memBytes[HDR_STACK_DEPTH] = 0;
+							memBytes[HDR_STACK_DEPTH + 1] = 0;
+							memBytes[HDR_STACK_DEPTH + 2] = 0;
+							memBytes[HDR_STACK_DEPTH + 3] = 0;
 						}
 						const formatted = formatWasmStackTrace(
 							errName,
