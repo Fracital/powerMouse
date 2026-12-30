@@ -1954,6 +1954,11 @@ export function installWorkerPlatformApis(
 							}
 							return { blobUrl: targetBlobUrl, blobMap: newBlobMap };
 						} catch (err) {
+							for (const key of Object.keys(newBlobMap)) {
+								if (blobUrlsByModuleUrl.get(key) === newBlobMap[key]) {
+									blobUrlsByModuleUrl.delete(key);
+								}
+							}
 							for (const u of createdBlobUrls) {
 								try {
 									URL.revokeObjectURL(u);
