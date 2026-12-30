@@ -1494,6 +1494,8 @@ function fallbackBtoa(input: string): string {
 
 const BRIDGE_WS_GLOBAL_RE = /\s+/g;
 const BRIDGE_XML_PROLOG_RE = /^\s*<\?xml[\s\S]*?\?>\s*/i;
+const BRIDGE_BASE64_HDR_RE = /;base64(?:$|;)/i;
+const BRIDGE_NOT_PREFIX_RE = /^not\s+/i;
 
 function fallbackAtob(input: string): string {
 	const raw = String(input);
@@ -3204,8 +3206,10 @@ function evaluateXPathExpression(
 			for (let i = 0; i < trimmed.length; i++) {
 				const c = trimmed.charCodeAt(i);
 				if (
-					c <= 32 &&
-					(c !== 32 || (i + 1 < trimmed.length && trimmed.charCodeAt(i + 1) <= 32))
+					c > 127 ||
+					(c <= 32 &&
+						(c !== 32 ||
+							(i + 1 < trimmed.length && trimmed.charCodeAt(i + 1) <= 32)))
 				) {
 					needsCollapse = true;
 					break;
@@ -10456,12 +10460,11 @@ export function installWorkerDomGlobals(
 		if (comma < 0) return null;
 		const header = dataUrl.slice(5, comma);
 		const payload = dataUrl.slice(comma + 1);
-		const isBase64 = /;base64$/i.test(header) || /;base64;/i.test(header);
+		const isBase64 = BRIDGE_BASE64_HDR_RE.test(header);
+		const semi = header.indexOf(';');
 		const contentType =
-			header
-				.replace(/;base64/gi, '')
-				.split(';')[0]
-				.trim() || 'application/octet-stream';
+			(semi === -1 ? header : header.slice(0, semi)).trim() ||
+			'application/octet-stream';
 		try {
 			if (isBase64) {
 				const clean = payload.replace(/\s+/g, '');
@@ -11552,17 +11555,19 @@ export function installWorkerDomGlobals(
 				while (xStart < rawXml.length && rawXml.charCodeAt(xStart) <= 32)
 					xStart++;
 				const cleaned =
-					xStart + 5 <= rawXml.length &&
-					rawXml.charCodeAt(xStart) === 60 &&
-					rawXml.charCodeAt(xStart + 1) === 63 &&
-					(rawXml.charCodeAt(xStart + 2) === 120 ||
-						rawXml.charCodeAt(xStart + 2) === 88) &&
-					(rawXml.charCodeAt(xStart + 3) === 109 ||
-						rawXml.charCodeAt(xStart + 3) === 77) &&
-					(rawXml.charCodeAt(xStart + 4) === 108 ||
-						rawXml.charCodeAt(xStart + 4) === 76)
+					xStart < rawXml.length && rawXml.charCodeAt(xStart) > 127
 						? rawXml.replace(BRIDGE_XML_PROLOG_RE, '')
-						: rawXml;
+						: xStart + 5 <= rawXml.length &&
+							  rawXml.charCodeAt(xStart) === 60 &&
+							  rawXml.charCodeAt(xStart + 1) === 63 &&
+							  (rawXml.charCodeAt(xStart + 2) === 120 ||
+									rawXml.charCodeAt(xStart + 2) === 88) &&
+							  (rawXml.charCodeAt(xStart + 3) === 109 ||
+									rawXml.charCodeAt(xStart + 3) === 77) &&
+							  (rawXml.charCodeAt(xStart + 4) === 108 ||
+									rawXml.charCodeAt(xStart + 4) === 76)
+							? rawXml.replace(BRIDGE_XML_PROLOG_RE, '')
+							: rawXml;
 				const frag = parseHTMLFragment(cleaned, xmlDoc);
 				while (frag.firstChild) {
 					const child = frag.firstChild;
@@ -14355,9 +14360,12 @@ export function installWorkerDomGlobals(
 			) {
 				let nIdx = 4;
 				while (nIdx < expr.length && expr.charCodeAt(nIdx) <= 32) nIdx++;
+				if (nIdx < expr.length && expr.charCodeAt(nIdx) > 127) {
+					return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
+				}
 				return !evalEnhancedCondition(expr.slice(nIdx));
 			}
-			return !evalEnhancedCondition(expr);
+			return !evalEnhancedCondition(expr.replace(BRIDGE_NOT_PREFIX_RE, ''));
 		}
 		if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
 			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();

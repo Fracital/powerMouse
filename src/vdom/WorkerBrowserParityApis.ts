@@ -2169,9 +2169,11 @@ function installDocumentProtoParity(
 			name: string,
 		) {
 			if (typeof this.querySelectorAll === 'function') {
-				return this.querySelectorAll(
-					`[name="${String(name).replace(/"/g, '\\"')}"]`,
-				);
+				const rawName = String(name);
+				const escaped = rawName.includes('"')
+					? rawName.replace(/"/g, '\\"')
+					: rawName;
+				return this.querySelectorAll(`[name="${escaped}"]`);
 			}
 			return [];
 		},

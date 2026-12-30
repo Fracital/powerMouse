@@ -3950,8 +3950,8 @@ function normalizeMimeLookupKey(mime: string): string {
 	for (let i = 0; i < t.length; i++) {
 		const c = t.charCodeAt(i);
 		if (
-			c <= 32 &&
-			(c !== 32 || (i + 1 < t.length && t.charCodeAt(i + 1) <= 32))
+			c > 127 ||
+			(c <= 32 && (c !== 32 || (i + 1 < t.length && t.charCodeAt(i + 1) <= 32)))
 		) {
 			needsCollapse = true;
 			break;
