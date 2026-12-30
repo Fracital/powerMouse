@@ -4516,7 +4516,7 @@ async function resolveWasmSourceBuffer(
 	}
 	// Read from a clone so a failing compile/instantiate leaves the caller's
 	// Response readable for non-streaming fallback paths (e.g. libdiscore-wasm).
-	if (typeof res.clone === 'function' && !res.bodyUsed) {
+	if (typeof res.clone === 'function' && !res.bodyUsed && !res.body?.locked) {
 		return await res.clone().arrayBuffer();
 	}
 	return await res.arrayBuffer();

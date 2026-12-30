@@ -3982,7 +3982,9 @@ export class StompController extends EventTarget {
 					const canStream =
 						typeof WebAssembly === 'object' &&
 						typeof WebAssembly.compileStreaming === 'function' &&
-						typeof response.clone === 'function';
+						typeof response.clone === 'function' &&
+						!response.bodyUsed &&
+						!response.body?.locked;
 					if (name === 'blocker') {
 						if (!this.#blockerHeld && canStream) {
 							const streamCopy = response.clone();
