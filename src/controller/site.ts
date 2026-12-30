@@ -424,7 +424,11 @@ function relayExtensionBuses(
 			for (const [id, bus] of buses)
 				if (!open.has(id)) {
 					bus.onmessage = null;
-					bus.close();
+					try {
+						bus.close();
+					} catch {
+						// bus already closed
+					}
 					buses.delete(id);
 				}
 			for (const id of open) {
