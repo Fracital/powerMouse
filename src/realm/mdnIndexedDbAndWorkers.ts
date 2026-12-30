@@ -6629,9 +6629,11 @@ export class VirtualWorker extends VirtualEventTarget {
 								bytes[i] = Math.floor(Math.random() * 256);
 							}
 						}
+						const HEX_CHARS = '0123456789abcdef';
 						let hex = '';
 						for (let i = 0; i < n; i++) {
-							hex += bytes[i]!.toString(16).padStart(2, '0');
+							const b = bytes[i]!;
+							hex += HEX_CHARS[(b >>> 4) & 0xf] + HEX_CHARS[b & 0xf];
 						}
 						return hex;
 					},
@@ -7580,9 +7582,11 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 								bytes[i] = Math.floor(Math.random() * 256);
 							}
 						}
+						const HEX_CHARS = '0123456789abcdef';
 						let hex = '';
 						for (let i = 0; i < n; i++) {
-							hex += bytes[i]!.toString(16).padStart(2, '0');
+							const b = bytes[i]!;
+							hex += HEX_CHARS[(b >>> 4) & 0xf] + HEX_CHARS[b & 0xf];
 						}
 						return hex;
 					},
