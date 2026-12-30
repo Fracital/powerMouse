@@ -2823,8 +2823,9 @@ export class VirtualPermissions {
 	) {
 		this.origin = normalizeOrigin(origin);
 		this.#defaultState = options?.defaultState ?? 'prompt';
-		if (options?.initialStates) {
-			for (const [k, v] of Object.entries(options.initialStates)) {
+		const initialStates = options?.initialStates;
+		if (initialStates) {
+			for (const [k, v] of Object.entries(initialStates)) {
 				this.#states.set(k, v);
 			}
 		}
@@ -3274,14 +3275,15 @@ export class VirtualNavigationCurrentEntryChangeEvent extends VirtualEvent {
 			from: VirtualNavigationHistoryEntry;
 		},
 	) {
-		if (!init || typeof init !== 'object' || !init.from) {
+		const from = init && typeof init === 'object' ? init.from : undefined;
+		if (!from) {
 			throw new TypeError(
 				"Failed to construct 'NavigationCurrentEntryChangeEvent': member 'from' is required.",
 			);
 		}
 		super(type);
 		this.navigationType = init.navigationType;
-		this.from = init.from;
+		this.from = from;
 	}
 }
 
@@ -3336,8 +3338,9 @@ export class VirtualNavigateEvent extends VirtualEvent {
 				'SecurityError',
 			);
 		}
-		if (options?.handler) {
-			this.#interceptHandlers.push(options.handler);
+		const handler = options?.handler;
+		if (handler) {
+			this.#interceptHandlers.push(handler);
 		}
 	}
 
@@ -6113,12 +6116,15 @@ export class VirtualWorker extends VirtualEventTarget {
 		}
 		this.scriptURL = resolved.href;
 		this.#workerOptions = options;
-		if (resolved.protocol === 'blob:' && options?.resolveBlobUrl) {
-			this.#pinnedBlob = options.resolveBlobUrl(this.scriptURL);
+		const resolveBlobUrl =
+			resolved.protocol === 'blob:' ? options?.resolveBlobUrl : undefined;
+		if (resolveBlobUrl) {
+			this.#pinnedBlob = resolveBlobUrl(this.scriptURL);
 		}
 
-		if (options?.executor) {
-			this.#startWithExecutor(options.executor);
+		const executor = options?.executor;
+		if (executor) {
+			this.#startWithExecutor(executor);
 		} else {
 			this.#startWithStompRealm(options);
 		}
@@ -6352,12 +6358,16 @@ export class VirtualWorker extends VirtualEventTarget {
 
 	async #loadModuleSource(resolvedUrl: string): Promise<string> {
 		const options = this.#workerOptions;
-		if (resolvedUrl.startsWith('blob:') && options?.resolveBlobUrl) {
-			const blob = options.resolveBlobUrl(resolvedUrl);
+		const resolveBlobUrl = resolvedUrl.startsWith('blob:')
+			? options?.resolveBlobUrl
+			: undefined;
+		if (resolveBlobUrl) {
+			const blob = resolveBlobUrl(resolvedUrl);
 			if (blob) return await blob.text();
 		}
-		if (typeof options?.scriptLoader === 'function') {
-			return await options.scriptLoader(resolvedUrl);
+		const scriptLoader = options?.scriptLoader;
+		if (typeof scriptLoader === 'function') {
+			return await scriptLoader(resolvedUrl);
 		}
 		const fetchFn = options?.fetchFn ?? options?.realmOptions?.network?.fetch;
 		if (typeof fetchFn === 'function') {
