@@ -2061,9 +2061,20 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 
 		if (t === 'email' && val.length > 0) {
-			const parts = this.multiple ? val.split(',').map((s) => s.trim()) : [val];
-			if (parts.some((p) => !SIMPLE_EMAIL_RE.test(p))) {
-				flags.typeMismatch = true;
+			if (!this.multiple) {
+				if (!SIMPLE_EMAIL_RE.test(val)) flags.typeMismatch = true;
+			} else {
+				let pos = 0;
+				const len = val.length;
+				while (pos <= len) {
+					let comma = val.indexOf(',', pos);
+					if (comma === -1) comma = len;
+					if (!SIMPLE_EMAIL_RE.test(val.slice(pos, comma).trim())) {
+						flags.typeMismatch = true;
+						break;
+					}
+					pos = comma + 1;
+				}
 			}
 		}
 
@@ -3167,10 +3178,42 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 	}
 
 	get sheet(): VirtualStyleSheet | null {
-		const isStylesheet = this.rel
-			.toLowerCase()
-			.split(/\s+/)
-			.includes('stylesheet');
+		let isStylesheet = false;
+		const rel = this.rel;
+		if (rel) {
+			const lower = rel.toLowerCase();
+			const len = lower.length;
+			let i = 0;
+			while (i < len) {
+				let c = lower.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13)) {
+					i++;
+					continue;
+				}
+				// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+				if (c > 127) {
+					isStylesheet = lower.split(TOKEN_WS_SPLIT_RE).includes('stylesheet');
+					break;
+				}
+				const start = i++;
+				while (i < len) {
+					c = lower.charCodeAt(i);
+					if (c === 32 || (c >= 9 && c <= 13)) break;
+					if (c > 127) {
+						isStylesheet = lower
+							.split(TOKEN_WS_SPLIT_RE)
+							.includes('stylesheet');
+						i = len;
+						break;
+					}
+					i++;
+				}
+				if (i - start === 10 && lower.slice(start, i) === 'stylesheet') {
+					isStylesheet = true;
+					break;
+				}
+			}
+		}
 		if (!isStylesheet || !this.href) {
 			this._sheet = null;
 			return null;
