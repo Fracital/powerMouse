@@ -1319,11 +1319,16 @@ async function hostVerifies() {
 }
 
 const randomBytes = (length) => crypto.getRandomValues(new Uint8Array(length));
-const toB64URL = (bytes) =>
-	btoa(String.fromCharCode(...new Uint8Array(bytes)))
+const toB64URL = (bytes) => {
+	const arr = new Uint8Array(bytes);
+	let text = '';
+	for (let at = 0; at < arr.length; at += 0x8000)
+		text += String.fromCharCode(...arr.subarray(at, at + 0x8000));
+	return btoa(text)
 		.replace(/\+/g, '-')
 		.replace(/\//g, '_')
 		.replace(/=+$/, '');
+};
 const fromB64URL = (text) =>
 	Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) =>
 		c.charCodeAt(0),

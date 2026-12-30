@@ -259,7 +259,7 @@ export async function handlePageBundleBuffer(rawBody, options = {}) {
 				([k]) => k.toLowerCase() !== 'set-cookie',
 			);
 			docHeaders.length = 0;
-			docHeaders.push(...filtered);
+			for (const pair of filtered) docHeaders.push(pair);
 			for (const c of sc) docHeaders.push(['set-cookie', c]);
 		}
 	}
