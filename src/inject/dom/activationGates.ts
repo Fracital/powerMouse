@@ -204,7 +204,12 @@ function rules(client: DocumentClient, gate: Gate) {
 	gate(
 		'Document',
 		'execCommand',
-		(_that, args) => /^(copy|cut)$/i.test(String(args[0])) && transient(),
+		(_that, args) => {
+			const cmd = String(args[0]);
+			if (cmd.length !== 3 && cmd.length !== 4) return false;
+			const low = cmd.toLowerCase();
+			return (low === 'copy' || low === 'cut') && transient();
+		},
 		() => false,
 	);
 	for (const name of ['writeText', 'write'])
@@ -245,12 +250,13 @@ function rules(client: DocumentClient, gate: Gate) {
 			if (name !== '' && name.toLowerCase() !== '_blank') return false;
 			let routable = false;
 			try {
-				routable =
-					args[0] !== undefined &&
-					String(args[0]) !== '' &&
-					/^https?:$/.test(
-						client.encodingParse(String(args[0]), client.baseHref).protocol,
-					);
+				if (args[0] !== undefined && String(args[0]) !== '') {
+					const proto = client.encodingParse(
+						String(args[0]),
+						client.baseHref,
+					).protocol;
+					routable = proto === 'https:' || proto === 'http:';
+				}
 			} catch (error) {
 				// no URL: the browser's
 			}

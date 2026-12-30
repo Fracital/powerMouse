@@ -1759,7 +1759,10 @@ export default class DocumentClient extends Client {
 		// (made only where a policy refuses or reports the load; the part
 		// cannot be had: refused, at a URL the browser refuses or cannot load)
 		if (
-			!/^(https?|data|blob):$/.test(url.protocol) ||
+			(url.protocol !== 'https:' &&
+				url.protocol !== 'http:' &&
+				url.protocol !== 'data:' &&
+				url.protocol !== 'blob:') ||
 			!this.pageRefusals(directive, url).length
 		)
 			return null;
@@ -1775,7 +1778,14 @@ export default class DocumentClient extends Client {
 	 * request to a refusal URL that reads as `url`
 	 */
 	connectRefusal(url: URL): boolean {
-		if (!/^(https?|data|blob|filesystem|mediastream):$/.test(url.protocol))
+		if (
+			url.protocol !== 'https:' &&
+			url.protocol !== 'http:' &&
+			url.protocol !== 'data:' &&
+			url.protocol !== 'blob:' &&
+			url.protocol !== 'filesystem:' &&
+			url.protocol !== 'mediastream:'
+		)
 			return false;
 		const refusing = this.pageRefusals('connect-src', url).some(
 			({ policy }) => policy.disposition === 'enforce',
@@ -1787,7 +1797,7 @@ export default class DocumentClient extends Client {
 		// route is the proxy's), a local scheme (data:, blob:) fetched as
 		// written, which the browser refuses by its scheme as natively
 		this.nativeFetch(
-			/^https?:$/.test(url.protocol)
+			url.protocol === 'https:' || url.protocol === 'http:'
 				? this.refusalURL('https', url.href, stripFragment(url.href))
 				: url.href,
 		).catch(() => {});
@@ -1846,7 +1856,10 @@ export default class DocumentClient extends Client {
 		// (made only where a report-only policy may refuse it; the part
 		// cannot be had: the load went out all the same, unreported)
 		if (
-			!/^(https?|wss?):$/.test(url.protocol) ||
+			(url.protocol !== 'https:' &&
+				url.protocol !== 'http:' &&
+				url.protocol !== 'wss:' &&
+				url.protocol !== 'ws:') ||
 			!this.pagePolicies().some(({ policy }) => policy.disposition === 'report')
 		)
 			return;
