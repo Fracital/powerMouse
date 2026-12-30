@@ -195,6 +195,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_200_corrupt_truncated_and_q0_vector() {
+        const Q0_VEC: &[u8] = &[
+            139, 71, 0, 0, 128, 170, 170, 170, 234, 255, 116, 21, 59, 220, 212, 212,
+            116, 189, 156, 85, 239, 10, 170, 34, 98, 0, 6, 96, 6, 98, 32, 38,
+            96, 255, 119, 213, 191, 231, 222, 234, 158, 81, 93, 222, 198, 112, 87, 188,
+            88, 88, 88, 216, 216, 88, 213, 203, 140, 234, 224, 195, 135, 31, 131, 193,
+            96, 28, 103, 178, 170, 6, 131, 193, 96, 48, 24, 204, 161, 206, 136, 84,
+            148, 70, 225, 176, 208, 78, 178, 247, 4, 223, 125, 235, 242, 188, 176, 84,
+            236, 190, 6, 49, 194, 103, 162, 76, 240, 51, 154, 40, 184, 221, 31, 33,
+            166, 92, 234, 92, 72, 124, 110, 45, 204, 227, 186, 1,
+        ];
+        let expected = b"STomp brotli_dec stored vector 0123456789abcdef!".repeat(3);
+        assert_eq!(expected.len(), 144);
+        assert_eq!(decompress_slice(Q0_VEC, 144), Ok(expected));
+        assert_eq!(decompress_slice(Q0_VEC, 143), Err(-2));
+        for cut in 0..Q0_VEC.len() {
+            assert_eq!(decompress_slice(&Q0_VEC[..cut], 1024), Err(-1));
+        }
+
+        // Single-byte corruptions across the valid vector never panic.
+        let mut flipped = Q0_VEC.to_vec();
+        for i in 0..Q0_VEC.len() {
+            flipped[i] ^= 0xff;
+            if let Ok(out) = decompress_slice(&flipped, 512) {
+                assert!(out.len() <= 512);
+            }
+            flipped[i] = Q0_VEC[i];
+        }
+
+        // 200 deterministic random buffers never panic and enforce max_out.
+        let mut state: u32 = 0x1020_3040;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut buf = Vec::with_capacity(192);
+        for _ in 0..200 {
+            buf.clear();
+            let len = (next() % 192) as usize;
+            for _ in 0..len {
+                buf.push(next() as u8);
+            }
+            if let Ok(out) = decompress_slice(&buf, 256) {
+                assert!(out.len() <= 256);
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
