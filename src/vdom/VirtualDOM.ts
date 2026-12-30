@@ -3124,7 +3124,9 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 				? Array.from(value as Iterable<unknown>)
 				: [];
 		this._adoptedStyleSheetsRaw.length = 0;
-		this._adoptedStyleSheetsRaw.push(...next);
+		for (let i = 0; i < next.length; i++) {
+			this._adoptedStyleSheetsRaw.push(next[i]);
+		}
 		this._ownerDocument?._notifyShadowAdoptedStyleSheetsChange(this);
 	}
 
@@ -7058,7 +7060,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (options?.subtree) {
 			for (const child of this.childNodes) {
 				if (child instanceof VirtualElement) {
-					out.push(...child.getAnimations({ subtree: true }));
+					const childAnims = child.getAnimations({ subtree: true });
+					for (let i = 0; i < childAnims.length; i++) {
+						out.push(childAnims[i]);
+					}
 				}
 			}
 		}

@@ -1440,7 +1440,9 @@ function extractBindingNamesFromPattern(pattern: string): string[] {
 				if (seg.startsWith('...')) seg = seg.slice(3).trim();
 				const eqIdx = seg.indexOf('=');
 				if (eqIdx !== -1) seg = seg.slice(0, eqIdx).trim();
-				names.push(...extractBindingNamesFromPattern(seg));
+				for (const n of extractBindingNamesFromPattern(seg)) {
+					names.push(n);
+				}
 			}
 		}
 		return names;
@@ -2695,12 +2697,16 @@ function viewExtractDeclaredNamesFromVarDecl(
 		} else if (depth === 0) {
 			if (c === 61 /* '=' */ && inBinding) {
 				const lhs = viewSlice(view, segStart, i, ci).trim();
-				names.push(...extractBindingNamesFromPattern(lhs));
+				for (const n of extractBindingNamesFromPattern(lhs)) {
+					names.push(n);
+				}
 				inBinding = false;
 			} else if (c === 44 /* ',' */ || c === 59 /* ';' */ || i === len) {
 				if (inBinding) {
 					const lhs = viewSlice(view, segStart, i, ci).trim();
-					names.push(...extractBindingNamesFromPattern(lhs));
+					for (const n of extractBindingNamesFromPattern(lhs)) {
+						names.push(n);
+					}
 				}
 				inBinding = true;
 				segStart = i + 1;
