@@ -5666,7 +5666,7 @@ function genericForward(
 			if (
 				!opaqueFetch &&
 				encoding &&
-				/^[\w-]+$/.test(encoding) &&
+				isEncodingToken(encoding) &&
 				!responseHeaders.has('content-encoding')
 			)
 				responseHeaders.append(
@@ -5861,7 +5861,7 @@ function genericForward(
 						rewriter.codec,
 						routedPrefix,
 					);
-				if (hop && next && /^html(:nested:[^/]*)?$/.test(next.resource)) {
+				if (hop && next && isHtmlResource(next.resource)) {
 					const link = linkRoute(
 						`${oURL.origin}${rewriter.config.scope}`,
 						rewriter.codec,
@@ -6662,13 +6662,48 @@ const REPEAT_DESTINATIONS = new Set(['image', 'font']);
 const WHOLE_DESTINATIONS = new Set(['image', 'font', 'track']);
 
 /** a 200 whose body is short by its Content-Length (WHOLE_DESTINATIONS) */
+function isAsciiDigits(value: string): boolean {
+	const len = value.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
+function isEncodingToken(value: string): boolean {
+	const len = value.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function isHtmlResource(resource: string): boolean {
+	return (
+		resource === 'html' ||
+		(resource.startsWith('html:nested:') && resource.indexOf('/', 12) === -1)
+	);
+}
+
 function wholeLength(response: Response): boolean {
 	const length = response.headers.get('content-length');
 	return (
 		response.status === 200 &&
 		response.body !== null &&
 		length !== null &&
-		/^\d+$/.test(length) &&
+		isAsciiDigits(length) &&
 		Number(length) <= FINISHED_LENGTH
 	);
 }
@@ -6961,8 +6996,8 @@ function isEncoded(headers: Headers): boolean {
 function encodedLength(headers: Headers): number | null {
 	const encoded = isEncoded(headers);
 	const told = headers.get('content-length');
-	const length =
-		told !== null && /^\d+$/.test(told.trim()) ? Number(told.trim()) : null;
+	const trimmed = told !== null ? told.trim() : '';
+	const length = trimmed && isAsciiDigits(trimmed) ? Number(trimmed) : null;
 	return encoded ? length : null;
 }
 
@@ -10021,9 +10056,7 @@ export function registerRewrites(
 				if (
 					from.origin === oURL.origin &&
 					from.pathname.startsWith(rewriter.directory) &&
-					/^html(:nested:[^/]*)?$/.test(
-						firstSegment(from.pathname, rewriter.directory.length),
-					)
+					isHtmlResource(firstSegment(from.pathname, rewriter.directory.length))
 				) {
 					const source = parseRoutedURL(
 						from.href,

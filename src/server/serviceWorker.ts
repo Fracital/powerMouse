@@ -3480,11 +3480,20 @@ function scopePathname(): string {
 	return (cachedScopePathname ??= new URL(self.registration.scope).pathname);
 }
 
+function isSourceKey(key: string): boolean {
+	if (key.length !== 9) return false;
+	for (let i = 0; i < 9; i++) {
+		const c = key.charCodeAt(i);
+		if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 122))) return false;
+	}
+	return true;
+}
+
 function sourceFetch(event: FetchEvent, pathname: string): boolean {
 	const prefix = `${scopePathname()}${SOURCE_ROUTE}`;
 	if (!pathname.startsWith(prefix)) return false;
 	const key = pathname.slice(prefix.length);
-	if (!/^[0-9a-z]{9}$/.test(key)) return false;
+	if (!isSourceKey(key)) return false;
 	event.respondWith(matchScriptSource(key));
 	return true;
 }
