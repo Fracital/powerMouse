@@ -1217,4 +1217,69 @@ describe('Worker & SharedWorker isolation', () => {
 		assert.equal(modeCoercions, 1);
 		db.close();
 	});
+
+	test('CookieStore, Permissions, and LockManager read and coerce options once', async () => {
+		const store = new mod.VirtualCookieStore('https://single.example/');
+		let nameReads = 0;
+		let valueReads = 0;
+		let sameSiteReads = 0;
+		await store.set({
+			get name() {
+				nameReads += 1;
+				return 'tok';
+			},
+			get value() {
+				valueReads += 1;
+				return 42;
+			},
+			get sameSite() {
+				sameSiteReads += 1;
+				return 'lax';
+			},
+		});
+		assert.equal(nameReads, 1);
+		assert.equal(valueReads, 1);
+		assert.equal(sameSiteReads, 1);
+		const got = await store.get('tok');
+		assert.equal(got?.value, '42');
+		let delReads = 0;
+		await store.delete({
+			get name() {
+				delReads += 1;
+				return 'tok';
+			},
+		});
+		assert.equal(delReads, 1);
+
+		const perms = new mod.VirtualPermissions('https://single.example/');
+		let permReads = 0;
+		const status = await perms.query({
+			get name() {
+				permReads += 1;
+				return 'notifications';
+			},
+		});
+		assert.equal(permReads, 1);
+		assert.equal(status.name, 'notifications');
+
+		const locks = new mod.VirtualLockManager('https://single.example/');
+		let lockModeCoercions = 0;
+		await assert.rejects(
+			() =>
+				locks.request(
+					'res',
+					{
+						mode: {
+							toString() {
+								lockModeCoercions += 1;
+								return 'bogus';
+							},
+						},
+					},
+					() => {},
+				),
+			TypeError,
+		);
+		assert.equal(lockModeCoercions, 1);
+	});
 });

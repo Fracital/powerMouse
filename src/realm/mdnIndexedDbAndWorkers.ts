@@ -2640,10 +2640,11 @@ export class VirtualCookieStore extends VirtualEventTarget {
 				? { name: nameOrOptions }
 				: (nameOrOptions ?? {});
 		const targetUrl = this.#resolveQueryUrl(opts.url);
+		const targetName = opts.name !== undefined ? String(opts.name) : undefined;
 		const all = this.#jar.list();
 		const matched = all.filter((cookie) => {
 			if (!cookieMatchesUrl(cookie, targetUrl)) return false;
-			if (opts.name !== undefined && cookie.name !== opts.name) return false;
+			if (targetName !== undefined && cookie.name !== targetName) return false;
 			return true;
 		});
 		return matched.map(toCookieListItem);
@@ -2657,24 +2658,26 @@ export class VirtualCookieStore extends VirtualEventTarget {
 			typeof nameOrOptions === 'string'
 				? { name: nameOrOptions, value: value ?? '' }
 				: nameOrOptions;
-		if (!opts.name) {
+		const name = String(opts.name ?? '');
+		if (!name) {
 			throw new TypeError('Cookie name must not be empty.');
 		}
-		const parts = [`${opts.name}=${opts.value}`];
+		const val = String(opts.value ?? '');
+		const parts = [`${name}=${val}`];
 		const path = opts.path ?? '/';
 		parts.push(`Path=${path}`);
 		if (opts.domain) {
 			parts.push(`Domain=${opts.domain}`);
 		}
-		if (opts.expires !== undefined && opts.expires !== null) {
-			const ts =
-				opts.expires instanceof Date ? opts.expires.getTime() : opts.expires;
+		const expires = opts.expires;
+		if (expires !== undefined && expires !== null) {
+			const ts = expires instanceof Date ? expires.getTime() : expires;
 			parts.push(`Expires=${new Date(ts).toUTCString()}`);
 		}
-		if (opts.sameSite) {
+		const sameSite = opts.sameSite;
+		if (sameSite) {
 			const cap =
-				opts.sameSite.charAt(0).toUpperCase() +
-				opts.sameSite.slice(1).toLowerCase();
+				sameSite.charAt(0).toUpperCase() + sameSite.slice(1).toLowerCase();
 			parts.push(`SameSite=${cap}`);
 		}
 		if (this.#url.protocol === 'https:') {
@@ -2683,7 +2686,7 @@ export class VirtualCookieStore extends VirtualEventTarget {
 
 		this.#jar.setCookie(parts.join('; '), this.#url, false);
 
-		const updated = await this.get(opts.name);
+		const updated = await this.get(name);
 		if (updated) {
 			this.dispatchEvent(
 				new VirtualCookieChangeEvent('change', { changed: [updated] }),
@@ -2699,8 +2702,9 @@ export class VirtualCookieStore extends VirtualEventTarget {
 			typeof nameOrOptions === 'string'
 				? { name: nameOrOptions }
 				: nameOrOptions;
-		const existing = await this.get(opts.name);
-		const parts = [`${opts.name}=`, 'Max-Age=0'];
+		const name = String(opts.name);
+		const existing = await this.get(name);
+		const parts = [`${name}=`, 'Max-Age=0'];
 		parts.push(`Path=${opts.path ?? existing?.path ?? '/'}`);
 		const dom = opts.domain ?? existing?.domain;
 		if (dom) {
@@ -2775,14 +2779,10 @@ export class VirtualPermissions {
 	async query(
 		descriptor: VirtualPermissionDescriptor,
 	): Promise<VirtualPermissionStatus> {
-		if (
-			!descriptor ||
-			typeof descriptor.name !== 'string' ||
-			!descriptor.name
-		) {
+		const name = descriptor ? descriptor.name : undefined;
+		if (typeof name !== 'string' || !name) {
 			throw new TypeError('PermissionDescriptor.name is required.');
 		}
-		const name = descriptor.name;
 		const state = this.#states.get(name) ?? this.#defaultState;
 		const status = new VirtualPermissionStatus(name, state);
 		let set = this.#statuses.get(name);
@@ -2993,11 +2993,9 @@ export class VirtualLockManager {
 				),
 			);
 		}
-		const mode: VirtualLockMode = options.mode ?? 'exclusive';
+		const mode = String(options.mode ?? 'exclusive');
 		if (mode !== 'exclusive' && mode !== 'shared') {
-			return Promise.reject(
-				new TypeError(`Invalid lock mode: ${String(mode)}`),
-			);
+			return Promise.reject(new TypeError(`Invalid lock mode: ${mode}`));
 		}
 		const ifAvailable = Boolean(options.ifAvailable);
 		const steal = Boolean(options.steal);
@@ -5998,7 +5996,7 @@ export class VirtualWorker extends VirtualEventTarget {
 			options?.origin ?? 'https://example.invalid',
 		);
 		this.origin = creatorOrigin;
-		this.name = options?.name ?? '';
+		this.name = String(options?.name ?? '');
 
 		const rawUrl =
 			scriptURL instanceof URL ? scriptURL.href : String(scriptURL);
@@ -7283,7 +7281,7 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			options?.origin ?? 'https://example.invalid',
 		);
 		this.origin = creatorOrigin;
-		this.name = options?.name ?? '';
+		this.name = String(options?.name ?? '');
 
 		const rawUrl =
 			scriptURL instanceof URL ? scriptURL.href : String(scriptURL);
