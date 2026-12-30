@@ -2373,7 +2373,10 @@ export class VirtualReportingHub {
 	private _maxBufferSize: number;
 
 	constructor(maxBufferSize = 100) {
-		this._maxBufferSize = maxBufferSize;
+		const raw = Number(maxBufferSize);
+		this._maxBufferSize = Number.isFinite(raw)
+			? Math.max(0, Math.trunc(raw))
+			: 100;
 	}
 
 	/** @internal */
