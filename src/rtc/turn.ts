@@ -159,7 +159,7 @@ export class TurnAllocation {
 					if (!this.#closed) this.#options.onFailed('refused');
 				}
 			},
-			Math.max(seconds - 60, 30) * 1000,
+			Math.min(Math.max(seconds - 60, 30) * 1000, 0x7fffffff),
 		);
 	}
 

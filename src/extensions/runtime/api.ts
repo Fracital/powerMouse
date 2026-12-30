@@ -1288,7 +1288,10 @@ export function alarmsApi(ctx: Context) {
 			if (alarm.periodInMinutes) {
 				const delay = alarm.periodInMinutes * 60_000;
 				alarm.scheduledTime = Date.now() + delay;
-				alarm.timer = natives.setTimeout(fire, delay) as unknown as number;
+				alarm.timer = natives.setTimeout(
+					fire,
+					Math.min(delay, 0x7fffffff),
+				) as unknown as number;
 			} else alarms.delete(name);
 		};
 		alarms.set(name, {
@@ -1297,7 +1300,7 @@ export function alarmsApi(ctx: Context) {
 			periodInMinutes: safePeriod,
 			timer: natives.setTimeout(
 				fire,
-				Math.max(0, safeWhen - Date.now()),
+				Math.min(Math.max(0, safeWhen - Date.now()), 0x7fffffff),
 			) as unknown as number,
 		});
 	};
