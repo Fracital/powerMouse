@@ -8976,7 +8976,11 @@ export class VirtualDocument extends VirtualNode {
 		this._onInsertBatchDone = null;
 		this._onInertDocumentCreated = null;
 		if (this._templateContentsOwnerDoc) {
-			this._templateContentsOwnerDoc.dispose();
+			try {
+				this._templateContentsOwnerDoc.dispose();
+			} catch {
+				// Ignore template owner document dispose errors.
+			}
 			this._templateContentsOwnerDoc = null;
 		}
 		this._onTitleChange = null;
@@ -9008,7 +9012,11 @@ export class VirtualDocument extends VirtualNode {
 		this._clearListeners();
 		if (this._observers) {
 			for (const reg of this._observers.slice()) {
-				reg.observer.disconnect();
+				try {
+					reg.observer.disconnect();
+				} catch {
+					// Ignore observer disconnect errors during dispose.
+				}
 			}
 			this._observers = null;
 		}
@@ -9016,7 +9024,11 @@ export class VirtualDocument extends VirtualNode {
 			node._clearListeners();
 			if (node._observers) {
 				for (const reg of node._observers.slice()) {
-					reg.observer.disconnect();
+					try {
+						reg.observer.disconnect();
+					} catch {
+						// Ignore observer disconnect errors during dispose.
+					}
 				}
 				node._observers = null;
 			}
