@@ -4768,6 +4768,18 @@ function stripLeadingMediaKeyword(
 	return null;
 }
 
+function hasTwoMediaAngleOps(s: string): boolean {
+	let count = 0;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 60 || c === 62) {
+			count++;
+			if (count === 2) return true;
+		}
+	}
+	return false;
+}
+
 function isMediaFeatureCharCode(c: number): boolean {
 	return (c >= 97 && c <= 122) || c === 45;
 }
@@ -4892,8 +4904,9 @@ function evaluateMediaFeature(
 		inner.indexOf('=') >= 0
 	) {
 		// MQ Level 4 double-bounded range: e.g. 600px <= width <= 1200px
-		const doubleRange =
-			/^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/.exec(inner);
+		const doubleRange = hasTwoMediaAngleOps(inner)
+			? /^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/.exec(inner)
+			: null;
 		if (doubleRange) {
 			const leftVal = doubleRange[1].trim();
 			const op1 = doubleRange[2];
