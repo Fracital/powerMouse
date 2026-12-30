@@ -6531,8 +6531,10 @@ export class VdomWorkerRuntime {
 					? data.kind
 					: '';
 		if (customKind === 'VIEWPORT_RESIZE') {
-			const width = Math.round(Number(data.width) || 0);
-			const height = Math.round(Number(data.height) || 0);
+			const rawWidth = Number(data.width);
+			const rawHeight = Number(data.height);
+			const width = Number.isFinite(rawWidth) ? Math.round(rawWidth) : 0;
+			const height = Number.isFinite(rawHeight) ? Math.round(rawHeight) : 0;
 			const dpr = Number(data.dpr);
 			if (width > 0 && height > 0) {
 				const validDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : undefined;
@@ -7108,8 +7110,14 @@ export class VdomWorkerRuntime {
 			if (Number.isFinite(nodeId) && nodeId > 0) {
 				this.domBridge?.syncHostImageState?.(nodeId, {
 					loaded: Boolean(data.loaded),
-					naturalWidth: Number(data.naturalWidth) || 0,
-					naturalHeight: Number(data.naturalHeight) || 0,
+					naturalWidth: (() => {
+						const w = Number(data.naturalWidth);
+						return Number.isFinite(w) && w > 0 ? w : 0;
+					})(),
+					naturalHeight: (() => {
+						const h = Number(data.naturalHeight);
+						return Number.isFinite(h) && h > 0 ? h : 0;
+					})(),
 					src: typeof data.src === 'string' ? data.src : undefined,
 				});
 			}
@@ -7211,11 +7219,12 @@ export class VdomWorkerRuntime {
 		}
 		if (!this.useWireFetch) {
 			if (this.fetchResourceCallback) {
+				const rawBody = init?.body;
 				const text = await this.fetchResourceCallback(targetHref, {
 					kind: 'fetch',
 					method: init?.method,
 					headers: init?.headers,
-					body: typeof init?.body === 'string' ? init.body : undefined,
+					body: typeof rawBody === 'string' ? rawBody : undefined,
 				});
 				return {
 					status: 200,
