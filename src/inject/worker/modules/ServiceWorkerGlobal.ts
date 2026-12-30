@@ -1447,15 +1447,25 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		);
 
 		const portOf = getServiceWorkerPort();
-		portOf?.then(async (arrived) => {
-			arrived.addEventListener('message', (event) => rpc.receive(event.data));
-			arrived.start();
-			port = arrived;
-			for (const [data, transfer] of outbox.splice(0))
-				postToPort(arrived, data, transfer);
-			const result = await evaluated;
-			rpc.call('hello', { evaluated: result.ok, error: result.error });
-		});
+		portOf?.then(
+			async (arrived) => {
+				arrived.addEventListener('message', (event) => rpc.receive(event.data));
+				arrived.start();
+				port = arrived;
+				for (const [data, transfer] of outbox.splice(0)) {
+					try {
+						postToPort(arrived, data, transfer);
+					} catch (error) {
+						// drop unsendable queued message so hello still runs
+					}
+				}
+				const result = await evaluated;
+				rpc.call('hello', { evaluated: result.ok, error: result.error });
+			},
+			() => {
+				outbox.length = 0;
+			},
+		);
 	}
 }
 

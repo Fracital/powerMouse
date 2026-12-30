@@ -118,18 +118,36 @@ export function emulateServiceWorker(
 			const routed = client.navigatorOf(global)
 				? null
 				: (client.routedClient() ?? client.calledClient());
+			if (!routed) {
+				reject(
+					withStack(
+						new global.DOMException(
+							'The document is in an invalid state.',
+							'InvalidStateError',
+						),
+					),
+				);
+				return;
+			}
 			// the browser's own channel, and only its delivered answer
 			// (src/transport/ports.ts)
 			const [port, theirs] = privateChannel();
-			if (
-				!routed ||
-				!routed.postToWorker(
+			let posted: boolean;
+			try {
+				posted = routed.postToWorker(
 					{
 						[SW_API]: { directory: routed.directory, method, args },
 					},
 					[theirs, ...transfer],
-				)
-			) {
+				);
+			} catch (error) {
+				closePort(port);
+				closePort(theirs);
+				throw error;
+			}
+			if (!posted) {
+				closePort(port);
+				closePort(theirs);
 				reject(
 					withStack(
 						new global.DOMException(
@@ -195,22 +213,35 @@ export function emulateServiceWorker(
 		postMessage: (worker, registration, message, transfer) => {
 			// posted now, so what cannot be cloned throws here, as natively
 			const routed = client.routedClient() ?? client.calledClient();
+			if (!routed) return;
 			const [port, theirs] = privateChannel();
-			routed?.postToWorker(
-				{
-					[SW_API]: {
-						directory: routed.directory,
-						method: 'postMessage',
-						args: {
-							worker: worker.id,
-							scope: registration.scope,
-							data: message,
+			let posted: boolean;
+			try {
+				posted = routed.postToWorker(
+					{
+						[SW_API]: {
+							directory: routed.directory,
+							method: 'postMessage',
+							args: {
+								worker: worker.id,
+								scope: registration.scope,
+								data: message,
+							},
 						},
 					},
-				},
-				[theirs, ...transfer],
-				true,
-			);
+					[theirs, ...transfer],
+					true,
+				);
+			} catch (error) {
+				closePort(port);
+				closePort(theirs);
+				throw error;
+			}
+			if (!posted) {
+				closePort(port);
+				closePort(theirs);
+				return;
+			}
 			onPort(port, 'message', () => closePort(port));
 		},
 		preload: (registration, op, value) =>
@@ -277,9 +308,12 @@ export function emulateServiceWorker(
 		// the end of parsing starts them
 		if (waiting) return;
 		waiting = true;
-		global.document.addEventListener('readystatechange', () => {
-			if (global.document.readyState !== 'loading') startMessages();
-		});
+		const onReadyState = () => {
+			if (global.document.readyState === 'loading') return;
+			global.document.removeEventListener('readystatechange', onReadyState);
+			startMessages();
+		};
+		global.document.addEventListener('readystatechange', onReadyState);
 	};
 	let waiting = false;
 
