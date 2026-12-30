@@ -2631,4 +2631,47 @@ mod tests {
 		assert_eq!(total, 240);
 		assert!(lowered > 180, "expected most generated programs to lower, got {lowered}/240");
 	}
+
+	#[test]
+	fn deterministic_240_expression_lowering_fuzz() {
+		let mut state: u32 = 0xfeed_face;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let unaries = ["!", "~", "-", "+", "typeof ", "void "];
+		let binops = ["+", "-", "*", "/", "%", "**", "??", "&&", "||"];
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..40 {
+			let a = (next() % 17) + 1;
+			let b = (next() % 11) + 1;
+			let u = unaries[(next() as usize) % unaries.len()];
+			let op = binops[(next() as usize) % binops.len()];
+			let exprs = [
+				format!("var r{i} = ({u}{a}) {op} ({b});"),
+				format!("var o{i} = null; var r{i} = o{i}?.a?.[{a}]?.({b}) ?? {a};"),
+				format!("var [x{i} = {a}, y{i} = {b}] = [{b}, {a}];"),
+				format!("var {{ k{i}: v{i} = {a} ** 2 }} = {{}};"),
+				format!("var r{i} = 0; let m{i} = {a}; m{i} ||= {b}; m{i} &&= {a}; m{i} ??= {b}; r{i} = m{i};"),
+				format!("var r{i} = {a} > {b} ? ({u}{a}) : ({b} ** 2);"),
+			];
+			for (idx, src) in exprs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 240);
+		assert!(lowered > 180, "expected most expressions to lower, got {lowered}/240");
+	}
 }
