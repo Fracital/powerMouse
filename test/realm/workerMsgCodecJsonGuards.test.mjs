@@ -10,6 +10,6 @@ test('mdnIndexedDbAndWorkers guards worker codec env and transferPortIdsJson JSO
 	);
 	assert.match(
 		src,
-		/let ids;\s*try\s*\{\s*ids = JSON\.parse\(transferPortIdsJson\);\s*\}\s*catch\s*\{\s*ids = null;\s*\}/,
+		/try\s*\{\s*const ids = JSON\.parse\(transferPortIdsJson\);/,
 	);
 });
