@@ -7,7 +7,7 @@ import {
 	MODULE_PREFIX_ROUTE,
 	routeImport,
 } from '../../scriptRoutes';
-import StompURL, { urlLike } from '../../StompURL';
+import StompURL from '../../StompURL';
 import Client from '../Client';
 import ErrorMessages from '../errorMessages';
 import Module from '../Module';
@@ -1164,10 +1164,12 @@ export default class AccessModule extends Module<Client> {
 					// a cross-origin window: no location of ours
 				}
 				if (isLocation) {
+					// convert once so ToPrimitive/toString runs once, matching native location = v
+					const text = `${value}`;
 					// a URL that does not parse is the browser's to refuse (its
 					// SyntaxError, where resolving it here threw URL's TypeError)
-					if (failsToParse(moduleClient, <string>value)) {
-						set(value);
+					if (failsToParse(moduleClient, text)) {
+						set(text);
 						return result;
 					}
 					// another window's location (`with (frame.document) location =
@@ -1183,11 +1185,11 @@ export default class AccessModule extends Module<Client> {
 							gated !== target &&
 							gated !== target[moduleClient.names.globalProxy]
 						) {
-							gated.href = value;
+							gated.href = text;
 							return result;
 						}
 					}
-					const destination = new URL(<urlLike>value, moduleClient.baseHref);
+					const destination = new URL(text, moduleClient.baseHref);
 					if (target === realm.location)
 						// this document's own location: a navigation the browser's
 						// history records (another window's is that window's)
