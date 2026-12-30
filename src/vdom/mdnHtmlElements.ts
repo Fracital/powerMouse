@@ -4412,8 +4412,13 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 		if (semiIdx !== -1) {
 			const rawParams = raw.slice(semiIdx + 1).trim();
 			if (rawParams) {
-				for (const rawPart of rawParams.split(';')) {
-					const part = rawPart.trim();
+				let pos = 0;
+				const pLen = rawParams.length;
+				while (pos <= pLen) {
+					let semi = rawParams.indexOf(';', pos);
+					if (semi === -1) semi = pLen;
+					const part = rawParams.slice(pos, semi).trim();
+					pos = semi + 1;
 					if (!part) continue;
 					const eqIdx = part.indexOf('=');
 					if (eqIdx === -1) return '';
@@ -4428,12 +4433,16 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 					if (key !== 'codecs') continue;
 					hasCodecs = true;
 					if (!val) return '';
-					const codecs = val.split(',').map((c) => c.trim());
-					if (codecs.some((c) => !c)) return '';
-					for (const codec of codecs) {
-						if (!isSupportedMediaCodec(essence, codec)) {
+					let cPos = 0;
+					const vLen = val.length;
+					while (cPos <= vLen) {
+						let comma = val.indexOf(',', cPos);
+						if (comma === -1) comma = vLen;
+						const codec = val.slice(cPos, comma).trim();
+						if (!codec || !isSupportedMediaCodec(essence, codec)) {
 							return '';
 						}
+						cPos = comma + 1;
 					}
 				}
 			}

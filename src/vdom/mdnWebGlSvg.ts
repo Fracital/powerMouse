@@ -903,8 +903,40 @@ const GLSL_TYPE_MAP: Record<string, number> = {
 	usampler2D: GL2_CONSTANTS.UNSIGNED_INT_SAMPLER_2D,
 };
 
+function stripBlockComments(src: string, first: number): string {
+	let out = '';
+	let pos = 0;
+	let idx = first;
+	while (idx !== -1) {
+		const end = src.indexOf('*/', idx + 2);
+		if (end === -1) break;
+		out += src.slice(pos, idx);
+		pos = end + 2;
+		idx = src.indexOf('/*', pos);
+	}
+	return pos === 0 ? src : out + src.slice(pos);
+}
+
+function stripLineComments(src: string, first: number): string {
+	let out = '';
+	let pos = 0;
+	let idx = first;
+	while (idx !== -1) {
+		out += src.slice(pos, idx);
+		const nl = src.indexOf('\n', idx + 2);
+		if (nl === -1) return out;
+		pos = nl;
+		idx = src.indexOf('//', pos);
+	}
+	return out + src.slice(pos);
+}
+
 function stripGlslComments(src: string): string {
-	return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+	// Keep two-pass order so /* ... */ spanning out of a // comment is removed first.
+	const bIdx = src.indexOf('/*');
+	const s = bIdx === -1 ? src : stripBlockComments(src, bIdx);
+	const lIdx = s.indexOf('//');
+	return lIdx === -1 ? s : stripLineComments(s, lIdx);
 }
 
 function parseGlslDeclarations(
