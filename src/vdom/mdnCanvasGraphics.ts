@@ -489,13 +489,15 @@ function matrixFromInit(init?: VirtualDOMMatrixInit): {
 		m[15] !== 1;
 
 	let is2D = !has3DValues;
-	if (typeof init.is2D === 'boolean') {
-		if (init.is2D && has3DValues) {
+	const rawIs2D = init.is2D;
+	if (rawIs2D !== undefined) {
+		const coercedIs2D = Boolean(rawIs2D);
+		if (coercedIs2D && has3DValues) {
 			throw new TypeError(
 				'DOMMatrixInit has is2D=true with non-2D matrix components',
 			);
 		}
-		is2D = init.is2D;
+		is2D = coercedIs2D;
 	}
 	return { m, is2D };
 }

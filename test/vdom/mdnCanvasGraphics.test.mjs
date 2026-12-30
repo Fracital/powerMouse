@@ -133,6 +133,20 @@ describe('VirtualDOMMatrixReadOnly and VirtualDOMMatrix', () => {
 		singular.invertSelf();
 		assert.ok(Number.isNaN(singular.a));
 		assert.ok(Number.isNaN(singular.d));
+
+		let is2DReads = 0;
+		const forced3D = VirtualDOMMatrix.fromMatrix({
+			get is2D() {
+				is2DReads++;
+				return 0;
+			},
+		});
+		assert.equal(is2DReads, 1);
+		assert.equal(forced3D.is2D, false);
+		assert.throws(
+			() => VirtualDOMMatrix.fromMatrix({ m43: 5, is2D: 1 }),
+			TypeError,
+		);
 	});
 });
 
