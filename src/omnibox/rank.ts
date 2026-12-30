@@ -167,8 +167,11 @@ export const canonicalUrl = (url: string) => {
 /** The best of matching the site's name ("youtube"), its host, the whole address and the title. */
 export const urlMatch = (q: string, url: string, title?: string) => {
 	const host = hostOf(url);
+	const dot = host.lastIndexOf('.');
+	const baseHost =
+		dot === -1 || dot === host.length - 1 ? host : host.slice(0, dot);
 	return Math.max(
-		matchScore(q, host.replace(/\.[^.]+$/, '')),
+		matchScore(q, baseHost),
 		matchScore(q, host),
 		matchScore(q, url),
 		title ? matchScore(q, title) : 0,

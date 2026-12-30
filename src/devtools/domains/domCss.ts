@@ -312,6 +312,21 @@ function matchesSimpleSelector(
 	return false;
 }
 
+function hasClassToken(classAttr: string, token: string): boolean {
+	const tlen = token.length;
+	const clen = classAttr.length;
+	if (!tlen || clen < tlen) return false;
+	let pos = classAttr.indexOf(token);
+	while (pos !== -1) {
+		const leftOk = pos === 0 || classAttr.charCodeAt(pos - 1) <= 32;
+		const end = pos + tlen;
+		const rightOk = end === clen || classAttr.charCodeAt(end) <= 32;
+		if (leftOk && rightOk) return true;
+		pos = classAttr.indexOf(token, pos + 1);
+	}
+	return false;
+}
+
 function matchesCompound(node: VirtualNodeAdapter, compound: string): boolean {
 	let rest = compound;
 	const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
@@ -331,8 +346,7 @@ function matchesCompound(node: VirtualNodeAdapter, compound: string): boolean {
 			if (getAttributeValue(node, 'id') !== match[2]) return false;
 		} else if (match[1] === '.') {
 			const cls = getAttributeValue(node, 'class') ?? '';
-			const classes = cls.split(/\s+/).filter(Boolean);
-			if (!classes.includes(match[2])) return false;
+			if (!hasClassToken(cls, match[2])) return false;
 		} else if (match[3]) {
 			const attrVal = getAttributeValue(node, match[3].trim());
 			if (attrVal === null) return false;

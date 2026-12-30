@@ -1911,7 +1911,8 @@ export function buildChrome(ctx: Context): Record<string, unknown> {
 	}
 	if (granted.has('contextMenus')) chrome.menus = chrome.contextMenus;
 	for (const permission of granted) {
-		const name = permission.split('.')[0];
+		const dot = permission.indexOf('.');
+		const name = dot === -1 ? permission : permission.slice(0, dot);
 		if (
 			/^[a-z][a-zA-Z]+$/.test(name) &&
 			!(name in chrome) &&
