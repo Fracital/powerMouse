@@ -153,9 +153,8 @@ describe('VirtualOfflineAudioContext DSP rendering', () => {
 			() => gain.gain.setValueCurveAtTime([0, NaN], 0, 0.5),
 			TypeError,
 		);
-		assert.throws(() => srcBuf.getChannelData(NaN), {
-			name: 'IndexSizeError',
-		});
+		assert.equal(srcBuf.getChannelData(NaN).length, 4000);
+		assert.equal(srcBuf.getChannelData(Infinity).length, 4000);
 		assert.equal(srcBuf.getChannelData(0.9).length, 4000);
 		const tmp = new Float32Array(2);
 		srcBuf.copyToChannel(new Float32Array([0.25, 0.75]), 0, NaN);
