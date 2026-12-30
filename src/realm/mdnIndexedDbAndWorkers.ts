@@ -798,11 +798,11 @@ export class VirtualIDBRequest<T = unknown> extends VirtualEventTarget {
 	}
 
 	/** @internal */
-	_resolve(value: T): void {
+	_resolve(value: T, event?: VirtualEvent): void {
 		this.#readyState = 'done';
 		this.#result = value;
 		this.#error = null;
-		this.dispatchEvent(new VirtualEvent('success'));
+		this.dispatchEvent(event ?? new VirtualEvent('success'));
 	}
 
 	/** @internal */
@@ -2269,7 +2269,13 @@ export class VirtualIDBFactory {
 					queueMicrotask(w);
 				}
 			}
-			req._resolve(undefined);
+			req._resolve(
+				undefined,
+				new VirtualIDBVersionChangeEvent('success', {
+					oldVersion,
+					newVersion: null,
+				}),
+			);
 		};
 		queueMicrotask(runDelete);
 		return req;
