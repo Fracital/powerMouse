@@ -448,8 +448,13 @@ function relayExtensionBuses(
 			}
 			return;
 		}
-		if (typeof message.id === 'string')
-			buses.get(message.id)?.postMessage(message.m);
+		if (typeof message.id === 'string') {
+			try {
+				buses.get(message.id)?.postMessage(message.m);
+			} catch {
+				// channel closed or message uncloneable
+			}
+		}
 	};
 	const closeAll = () => {
 		if (closed) return;

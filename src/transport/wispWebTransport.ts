@@ -2023,7 +2023,10 @@ export class CarrierTransport implements ProxyTransport {
 			(Transport) => this.#adopt(Transport),
 			(error: unknown) => {
 				// no transport will ride what was opened
-				void this.#choice?.then(({ open }) => open?.close());
+				void this.#choice?.then(
+					({ open }) => open?.close(),
+					() => {},
+				);
 				throw error;
 			},
 		);

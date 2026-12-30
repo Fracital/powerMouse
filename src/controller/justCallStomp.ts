@@ -1240,7 +1240,13 @@ export class CalledFrame {
 			over();
 			// stopped: the frame keeps its document
 			if (error === STOPPED) return;
-			if (load === this.#loads) this.#port?.postMessage({ failed: true });
+			if (load === this.#loads) {
+				try {
+					this.#port?.postMessage({ failed: true });
+				} catch {
+					// page port already closed
+				}
+			}
 			throw error;
 		}
 		over();
@@ -1259,9 +1265,13 @@ export class CalledFrame {
 			if (kind === 'download') {
 				// (its frame, hidden, saves it, and stays until the browser has it)
 				const done = saved(port);
-				port.postMessage({
-					save: downloadName(got.disposition, got.url || url),
-				});
+				try {
+					port.postMessage({
+						save: downloadName(got.disposition, got.url || url),
+					});
+				} catch {
+					// call port already closed
+				}
 				let saveTimer: ReturnType<typeof setTimeout> | undefined;
 				void Promise.race([
 					done,
@@ -1284,7 +1294,11 @@ export class CalledFrame {
 				port.close();
 			}
 			// (the document's navigation it handed here failed: navigateerror)
-			this.#port?.postMessage({ failed: true });
+			try {
+				this.#port?.postMessage({ failed: true });
+			} catch {
+				// page port already closed
+			}
 			frame.dispatchEvent(new Event('stayed'));
 			return;
 		}
@@ -1398,9 +1412,13 @@ export class CalledFrame {
 			const told = toldOf(data);
 			if (told) void this.#told(told, port);
 		};
-		port.postMessage({
-			write: { url: shown, session: this.#session({ ...how, left }) },
-		});
+		try {
+			port.postMessage({
+				write: { url: shown, session: this.#session({ ...how, left }) },
+			});
+		} catch {
+			port.close();
+		}
 		// the frame the user was in keeps the focus, as a navigation's does
 		if (focused) fresh.focus();
 	}
