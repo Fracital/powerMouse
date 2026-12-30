@@ -3173,7 +3173,14 @@ export function installWorkerPlatformApis(
 
 			if (activeAudioContexts) {
 				for (const ctx of Array.from(activeAudioContexts)) {
-					ctx.close().catch(() => {});
+					try {
+						const result = ctx.close();
+						if (result && typeof result.catch === 'function') {
+							result.catch(() => {});
+						}
+					} catch {
+						// Ignore audio context close errors during teardown.
+					}
 				}
 				activeAudioContexts.clear();
 				activeAudioContexts = null;

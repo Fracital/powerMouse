@@ -353,7 +353,11 @@ export function adoptWsHandoff(
 		closeReason = reason;
 		pendingSends.length = 0;
 		if (fallbackEntry) {
-			fallbackEntry.close(code, reason);
+			try {
+				fallbackEntry.close(code, reason);
+			} catch {
+				// Ignore close errors.
+			}
 			return;
 		}
 		if (port) {
