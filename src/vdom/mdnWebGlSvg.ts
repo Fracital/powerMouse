@@ -8159,28 +8159,38 @@ export class VirtualSVGTextElement extends VirtualSVGGraphicsElement {
 
 	getSubStringLength(charnum: number, nchars: number): number {
 		const total = this.getNumberOfChars();
-		if (charnum < 0 || charnum > total || nchars < 0) {
+		const rawStart = Number(charnum);
+		const rawCount = Number(nchars);
+		const start = Number.isFinite(rawStart) ? Math.trunc(rawStart) : NaN;
+		const countReq = Number.isFinite(rawCount) ? Math.trunc(rawCount) : NaN;
+		if (
+			!Number.isFinite(start) ||
+			!Number.isFinite(countReq) ||
+			start < 0 ||
+			start > total ||
+			countReq < 0
+		) {
 			throw new VirtualDOMException(
 				'Invalid character index',
 				'IndexSizeError',
 			);
 		}
-		const count = Math.min(nchars, total - charnum);
+		const count = Math.min(countReq, total - start);
 		return count * this._charAdvance();
 	}
 
 	getStartPositionOfChar(charnum: number): VirtualDOMPoint {
 		const total = this.getNumberOfChars();
-		if (charnum < 0 || charnum >= total) {
+		const raw = Number(charnum);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		if (!Number.isFinite(idx) || idx < 0 || idx >= total) {
 			throw new VirtualDOMException(
 				'Invalid character index',
 				'IndexSizeError',
 			);
 		}
 		return new VirtualDOMPoint(
-			this.x.baseVal.value +
-				this.dx.baseVal.value +
-				charnum * this._charAdvance(),
+			this.x.baseVal.value + this.dx.baseVal.value + idx * this._charAdvance(),
 			this.y.baseVal.value + this.dy.baseVal.value,
 		);
 	}
