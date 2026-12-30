@@ -7841,17 +7841,62 @@ export class ScopedStyleEngine {
 						: raw;
 					const lower = resolved.trim().toLowerCase();
 					if (lower === 'none' || lower === 'hidden' || lower === '0') return 0;
+					const isAbsLengthToken = (s: string): boolean => {
+						const len = s.length;
+						if (len === 0) return false;
+						let i = 0;
+						const c0 = s.charCodeAt(0);
+						if (c0 === 43 || c0 === 45) {
+							i = 1;
+							if (i >= len) return false;
+						}
+						const intStart = i;
+						while (i < len) {
+							const c = s.charCodeAt(i);
+							if (c >= 48 && c <= 57) i++;
+							else break;
+						}
+						const hasInt = i > intStart;
+						if (i < len && s.charCodeAt(i) === 46) {
+							i++;
+							const fracStart = i;
+							while (i < len) {
+								const c = s.charCodeAt(i);
+								if (c >= 48 && c <= 57) i++;
+								else break;
+							}
+							if (i === fracStart) return false;
+						} else if (!hasInt) {
+							return false;
+						}
+						const rem = len - i;
+						if (rem === 1) return s.charCodeAt(i) === 113;
+						if (rem === 2) {
+							const u0 = s.charCodeAt(i);
+							const u1 = s.charCodeAt(i + 1);
+							return (
+								(u0 === 112 && (u1 === 120 || u1 === 116 || u1 === 99)) ||
+								(u0 === 101 && u1 === 109) ||
+								(u0 === 105 && u1 === 110) ||
+								(u0 === 99 && u1 === 109) ||
+								(u0 === 109 && u1 === 109)
+							);
+						}
+						if (rem === 3) {
+							return (
+								s.charCodeAt(i) === 114 &&
+								s.charCodeAt(i + 1) === 101 &&
+								s.charCodeAt(i + 2) === 109
+							);
+						}
+						return false;
+					};
 					for (const tok of splitBoxShorthandTokens(resolved)) {
 						const t = tok.toLowerCase();
 						if (t === 'thin') return 1;
 						if (t === 'medium') return 3;
 						if (t === 'thick') return 5;
-						if (
-							t.startsWith('calc(') ||
-							/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|pc|in|cm|mm|q)$/.test(
-								t,
-							)
-						) {
+						if (t.startsWith('calc(') || isAbsLengthToken(t)) {
 							return resolveLenTokenPx(prop, tok);
 						}
 					}

@@ -1687,7 +1687,6 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 
 const stylePropRegexCache = new Map<string, RegExp>();
 const IMPORTANT_END_RE = /\s*!important\s*$/;
-const IMPORTANT_CASE_END_RE = /!important\s*$/i;
 
 function resolveDualColorScheme(
 	raw: string,
@@ -3011,12 +3010,13 @@ export class ViewportHost {
 						if (prop) {
 							let val = decls.slice(colon + 1, end).trim();
 							let prio = '';
-							if (val.includes('!')) {
-								const m = IMPORTANT_CASE_END_RE.exec(val);
-								if (m) {
-									val = val.slice(0, m.index).trim();
-									prio = 'important';
-								}
+							if (
+								val.length >= 10 &&
+								val.charCodeAt(val.length - 10) === 33 &&
+								val.slice(val.length - 10).toLowerCase() === '!important'
+							) {
+								val = val.slice(0, val.length - 10).trim();
+								prio = 'important';
 							}
 							st.setProperty(prop, val, prio);
 						}
@@ -13172,8 +13172,24 @@ export class ViewportHost {
 		height: number,
 		explicit?: string,
 	): string {
-		if (explicit && /^avc1\.[0-9a-fA-F]{6}$/.test(explicit)) {
-			return explicit;
+		if (explicit && explicit.length === 11) {
+			const isHex = (c: number): boolean =>
+				(c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+			if (
+				explicit.charCodeAt(0) === 97 &&
+				explicit.charCodeAt(1) === 118 &&
+				explicit.charCodeAt(2) === 99 &&
+				explicit.charCodeAt(3) === 49 &&
+				explicit.charCodeAt(4) === 46 &&
+				isHex(explicit.charCodeAt(5)) &&
+				isHex(explicit.charCodeAt(6)) &&
+				isHex(explicit.charCodeAt(7)) &&
+				isHex(explicit.charCodeAt(8)) &&
+				isHex(explicit.charCodeAt(9)) &&
+				isHex(explicit.charCodeAt(10))
+			) {
+				return explicit;
+			}
 		}
 		const pixels = width * height;
 		if (pixels <= 1280 * 720) return 'avc1.42E020';
