@@ -2932,7 +2932,11 @@ export class VirtualLockManager {
 	): Promise<T> {
 		const lockName = String(name);
 		const options: VirtualLockOptions =
-			typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
+			typeof optionsOrCallback === 'function' ||
+			optionsOrCallback === null ||
+			optionsOrCallback === undefined
+				? {}
+				: optionsOrCallback;
 		const callback =
 			typeof optionsOrCallback === 'function'
 				? optionsOrCallback
