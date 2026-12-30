@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde::Serialize;
 use stomp_tools::wire::{
-	DirtyRect, WIRE_HEADER_BYTES, WIRE_MAGIC_0, WIRE_MAGIC_1, WIRE_OP_CUSTOM, WIRE_VERSION,
-	decode_wire_message, encode_png_rgba, inflate_zlib, parse_dirty_rects,
+	DirtyRect, WIRE_OP_CUSTOM, decode_wire_message, encode_png_rgba, inflate_zlib, is_wire_frame,
+	parse_dirty_rects, ws_encode_frame, ws_parse_frame,
 };
 
 struct Opts {
@@ -141,22 +141,7 @@ fn parse_args() -> Result<ParseOutcome, String> {
 fn ws_send_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
 	let mut mask = [0u8; 4];
 	getrandom::getrandom(&mut mask).map_err(|e| io::Error::other(e.to_string()))?;
-
-	let mut frame = Vec::with_capacity(14 + payload.len());
-	frame.push(0x80 | (opcode & 0x0f));
-	if payload.len() < 126 {
-		frame.push(0x80 | (payload.len() as u8));
-	} else if payload.len() <= 0xffff {
-		frame.push(0x80 | 126);
-		frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-	} else {
-		frame.push(0x80 | 127);
-		frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-	}
-	frame.extend_from_slice(&mask);
-	for (idx, &b) in payload.iter().enumerate() {
-		frame.push(b ^ mask[idx & 3]);
-	}
+	let frame = ws_encode_frame(true, opcode, payload, Some(mask));
 	stream.write_all(&frame)?;
 	stream.flush()
 }
@@ -241,7 +226,8 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 		if !upgraded {
 			if let Some(idx) = find_header_end(&rx) {
 				let hdr = String::from_utf8_lossy(&rx[..idx]).into_owned();
-				if !hdr.contains("101") {
+				let status_line = hdr.lines().next().unwrap_or("");
+				if !status_line.contains(" 101") {
 					return Err(format!("Handshake failed: {hdr}"));
 				}
 				rx.drain(..idx + 4);
@@ -251,42 +237,10 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 			}
 		}
 
-		while rx.len() >= 2 {
-			let op = rx[0] & 0x0f;
-			let masked = (rx[1] & 0x80) != 0;
-			let mut plen = (rx[1] & 0x7f) as usize;
-			let mut off = 2usize;
-
-			if plen == 126 {
-				if rx.len() < 4 {
-					break;
-				}
-				plen = u16::from_be_bytes([rx[2], rx[3]]) as usize;
-				off = 4;
-			} else if plen == 127 {
-				if rx.len() < 10 {
-					break;
-				}
-				let mut arr = [0u8; 8];
-				arr.copy_from_slice(&rx[2..10]);
-				plen = u64::from_be_bytes(arr) as usize;
-				off = 10;
-			}
-
-			let mask_len = if masked { 4 } else { 0 };
-			let total = off + mask_len + plen;
-			if rx.len() < total {
-				break;
-			}
-
-			let mut body = rx[off + mask_len..total].to_vec();
-			if masked {
-				let m = &rx[off..off + 4];
-				for (idx, b) in body.iter_mut().enumerate() {
-					*b ^= m[idx & 3];
-				}
-			}
+		while let Some((ws_frame, total)) = ws_parse_frame(&rx)? {
 			rx.drain(..total);
+			let op = ws_frame.opcode;
+			let body = ws_frame.payload;
 
 			if op == 0x08 {
 				let _ = ws_send_frame(&mut stream, 0x08, &[0x03, 0xe8]);
@@ -300,12 +254,7 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				let _ = ws_send_frame(&mut stream, 0x0a, &body);
 				continue;
 			}
-			if op == 0x02
-				&& body.len() >= WIRE_HEADER_BYTES
-				&& body[0] == WIRE_MAGIC_0
-				&& body[1] == WIRE_MAGIC_1
-				&& body[2] == WIRE_VERSION
-			{
+			if op == 0x02 && is_wire_frame(&body) {
 				let msg = decode_wire_message(&body)?;
 				if msg.opcode != WIRE_OP_CUSTOM {
 					continue;
@@ -324,7 +273,7 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 					.get("stride")
 					.and_then(|v| v.as_i32())
 					.map(|v| v as u32)
-					.unwrap_or(width * 4);
+					.unwrap_or_else(|| width.saturating_mul(4));
 				let format = obj
 					.get("format")
 					.and_then(|v| v.as_str())
