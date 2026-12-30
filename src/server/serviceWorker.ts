@@ -1718,12 +1718,15 @@ function handleMessage(event: ExtendableMessageEvent) {
 			// answer in time is no verdict
 			if (message.op === 'media') {
 				let mediaTimer: ReturnType<typeof setTimeout> | undefined;
+				const clearMediaTimer = () => clearTimeout(mediaTimer);
+				const mediaCall = ref.rpc.call('mediaVerdict', message.constraints);
+				mediaCall.then(clearMediaTimer, clearMediaTimer);
 				return Promise.race([
-					ref.rpc.call('mediaVerdict', message.constraints),
+					mediaCall,
 					new Promise<null>((resolve) => {
 						mediaTimer = setTimeout(() => resolve(null), 6000);
 					}),
-				]).finally(() => clearTimeout(mediaTimer));
+				]);
 			}
 			// FedCM (src/server/identityStates.ts): the document's own origin
 			// is the relying party, under its top

@@ -493,9 +493,9 @@ export class Blocker implements BlockerLike {
 		const pending = build
 			? this.#settled
 			: this.#serving.then(() => this.#ready);
-		return Promise.race([pending, timeout]).finally(() => {
-			clearTimeout(timer);
-		});
+		const clearTimer = () => clearTimeout(timer);
+		pending.then(clearTimer, clearTimer);
+		return Promise.race([pending, timeout]);
 	}
 
 	/**

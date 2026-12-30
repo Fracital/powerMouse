@@ -7225,11 +7225,13 @@ async function readHead(
 }
 /** `promise`'s value, or null if it has none within `ms` */
 function valueWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-	let timer: ReturnType<typeof setTimeout>;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const clearTimer = () => clearTimeout(timer);
+	promise.then(clearTimer, clearTimer);
 	return Promise.race([
 		promise,
 		new Promise<null>((resolve) => (timer = setTimeout(resolve, ms, null))),
-	]).finally(() => clearTimeout(timer));
+	]);
 }
 /**
  * How long a document's head may pause, and how long it may take, after its
