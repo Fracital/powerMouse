@@ -11,15 +11,14 @@ const isSimpleMethod = (m: string) =>
 	m === 'GET' || m === 'HEAD' || m === 'POST';
 
 /** CORS-safelisted response header names: what a cors response always exposes */
-const SAFELISTED_RESPONSE = new Set([
-	'cache-control',
-	'content-language',
-	'content-length',
-	'content-type',
-	'expires',
-	'last-modified',
-	'pragma',
-]);
+const isSafelistedResponse = (name: string): boolean =>
+	name === 'cache-control' ||
+	name === 'content-language' ||
+	name === 'content-length' ||
+	name === 'content-type' ||
+	name === 'expires' ||
+	name === 'last-modified' ||
+	name === 'pragma';
 
 const LANG_VALUE_RE = /^[0-9A-Za-z *,\-.;=]*$/;
 const RANGE_VALUE_RE = /^bytes=\d+-\d*$/;
@@ -168,7 +167,7 @@ export function exposedHeaders(
 	const result = new Headers();
 	for (const [name, value] of headers) {
 		if (name === 'set-cookie' || name === 'set-cookie2') continue;
-		if (all || SAFELISTED_RESPONSE.has(name) || expose?.has(name))
+		if (all || isSafelistedResponse(name) || expose?.has(name))
 			result.append(name, value);
 	}
 	return result;
@@ -182,7 +181,7 @@ export function exposedHeaders(
 export function safelistedHeaders(headers: Headers): [string, string][] {
 	const out: [string, string][] = [];
 	for (const [name, value] of headers)
-		if (SAFELISTED_RESPONSE.has(name)) out.push([name, value]);
+		if (isSafelistedResponse(name)) out.push([name, value]);
 	return out;
 }
 

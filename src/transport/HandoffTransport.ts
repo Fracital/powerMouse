@@ -28,7 +28,8 @@ export const CONTROLLER_REPLACED = 'Controller replaced';
 /** and one its own controller left that was still answering after the bound for it */
 export const CONTROLLER_RETIRED = 'Controller retired';
 /** the closes a request is sent again after: a controller has the address over another channel */
-const HANDED_OVER = new Set([CONTROLLER_REPLACED, CONTROLLER_RETIRED]);
+const isHandedOver = (message: string | undefined): boolean =>
+	message === CONTROLLER_REPLACED || message === CONTROLLER_RETIRED;
 
 /** sent again through the new controller: no body, and nothing a second request changes */
 const REPLAYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -103,7 +104,7 @@ export default class HandoffTransport implements ProxyTransport {
 		} catch (error) {
 			originalError = error;
 			if (
-				!HANDED_OVER.has((error as Error)?.message) ||
+				!isHandedOver((error as Error)?.message) ||
 				!isReplayableMethod(method) ||
 				(body !== null && body !== undefined) ||
 				signal?.aborted
