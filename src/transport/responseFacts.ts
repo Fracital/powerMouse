@@ -58,7 +58,6 @@ export interface ResponseFacts {
 
 const noted = new WeakMap<object, ResponseFacts>();
 const HTTP_PREFIX_RE = /^http\//;
-const MARK_TIME_RE = /^\d+(\.\d+)?$/;
 
 /**
  * The protocol a response came over as Chrome names it (nextHopProtocol),
@@ -235,8 +234,28 @@ export function connectionMark(times: ConnectionTimes): string {
 		: `${figure(times.dnsStart)}_${figure(times.dnsEnd)}_${figure(times.connectStart)}_${figure(times.secureStart)}_${figure(times.connectEnd)}_${figure(times.requestStart)}`;
 }
 
+const isMarkTime = (part: string): boolean => {
+	const len = part.length;
+	let i = 0;
+	let dot = -1;
+	while (i < len) {
+		const c = part.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			i++;
+			continue;
+		}
+		if (c === 46 && dot === -1 && i > 0 && i + 1 < len) {
+			dot = i;
+			i++;
+			continue;
+		}
+		return false;
+	}
+	return len > 0;
+};
+
 const parseMarkTime = (part: string | undefined) =>
-	part && part !== 'x' && MARK_TIME_RE.test(part) ? Number(part) : undefined;
+	part && part !== 'x' && isMarkTime(part) ? Number(part) : undefined;
 
 /** CONNECTION_MARKER's description read back; null when it is not one */
 export function readConnectionMark(text: string): ConnectionTimes | null {

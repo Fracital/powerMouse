@@ -566,7 +566,8 @@ function createSocks5Handshake(
 		out[2] = 0x00;
 		out[3] = atyp;
 		out.set(addr, 4);
-		new DataView(out.buffer).setUint16(4 + addr.byteLength, targetPort, false);
+		out[4 + addr.byteLength] = (targetPort >>> 8) & 0xff;
+		out[5 + addr.byteLength] = targetPort & 0xff;
 		return out;
 	}
 
@@ -652,7 +653,8 @@ function createSocks4Handshake(
 				const out = new Uint8Array(8 + userBytes.byteLength + 1);
 				out[0] = 0x04;
 				out[1] = 0x01; // CONNECT
-				new DataView(out.buffer).setUint16(2, targetPort, false);
+				out[2] = (targetPort >>> 8) & 0xff;
+				out[3] = targetPort & 0xff;
 				out.set(ipv4, 4);
 				out.set(userBytes, 8);
 				out[8 + userBytes.byteLength] = 0x00;
@@ -665,7 +667,8 @@ function createSocks4Handshake(
 			);
 			out[0] = 0x04;
 			out[1] = 0x01;
-			new DataView(out.buffer).setUint16(2, targetPort, false);
+			out[2] = (targetPort >>> 8) & 0xff;
+			out[3] = targetPort & 0xff;
 			out[4] = 0;
 			out[5] = 0;
 			out[6] = 0;
