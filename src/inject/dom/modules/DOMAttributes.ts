@@ -75,6 +75,24 @@ import {
 import NavigationHintModule from './NavigationHint';
 import TokenListsModule from './TokenLists';
 
+const isAsciiHtmlSpace = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+
+function hasRelToken(relRaw: string, token: string): boolean {
+	const tlen = token.length;
+	const rlen = relRaw.length;
+	if (!tlen || rlen < tlen) return false;
+	let pos = relRaw.indexOf(token);
+	while (pos !== -1) {
+		const leftOk = pos === 0 || isAsciiHtmlSpace(relRaw.charCodeAt(pos - 1));
+		const end = pos + tlen;
+		const rightOk = end === rlen || isAsciiHtmlSpace(relRaw.charCodeAt(end));
+		if (leftOk && rightOk) return true;
+		pos = relRaw.indexOf(token, pos + 1);
+	}
+	return false;
+}
+
 function stripHash(href: string): string {
 	const hash = href.indexOf('#');
 	return hash === -1 ? href : href.slice(0, hash);
@@ -469,10 +487,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				const relRaw = (
 					(Reflect.apply(read, target, ['rel']) as string | null) ?? ''
 				).toLowerCase();
-				if (
-					relRaw !== 'stylesheet' &&
-					!relRaw.split(/[\t\n\f\r ]+/).includes('stylesheet')
-				)
+				if (relRaw !== 'stylesheet' && !hasRelToken(relRaw, 'stylesheet'))
 					return;
 				const metadata =
 					(Reflect.apply(read, target, [`${markerPrefix()}integrity`]) as
@@ -2595,13 +2610,22 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				if (written !== null && written.trim() !== '') {
 					element.setAttributeOG('ping', written);
 					const routed: string[] = [];
-					for (const token of written.split(/[\t\n\f\r ]+/)) {
-						if (!token) continue;
+					const wlen = written.length;
+					let pos = 0;
+					while (pos < wlen) {
+						while (pos < wlen && isAsciiHtmlSpace(written.charCodeAt(pos)))
+							pos++;
+						if (pos >= wlen) break;
+						let end = pos;
+						while (end < wlen && !isAsciiHtmlSpace(written.charCodeAt(end)))
+							end++;
+						const token = written.slice(pos, end);
 						try {
 							routed.push(routeXHR(pageURL(token)));
 						} catch (error) {
 							// not a URL
 						}
+						pos = end;
 					}
 					element.setAttribute('ping', routed.join(' '));
 				}

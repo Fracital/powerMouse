@@ -1330,9 +1330,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		const POSITIONS = ['beforebegin', 'afterbegin', 'beforeend', 'afterend'];
 		const adjacentPosition = (value: unknown, api: string): string => {
 			const given = String(value);
-			const position = POSITIONS.includes(given)
-				? given
-				: given.replace(/[A-Z]/g, (c) => c.toLowerCase());
+			const position = POSITIONS.includes(given) ? given : given.toLowerCase();
 			if (!POSITIONS.includes(position))
 				throw withStack(
 					new realm.DOMException(
