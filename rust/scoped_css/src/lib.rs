@@ -1747,4 +1747,37 @@ mod tests {
             assert!(out.css.contains(&format!(".w201-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_wave207_attr_pseudo_parens_malformed_fuzz() {
+        let mut state: u32 = 0x2070_0207;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "a[data-x^=\"foo\\\"bar\" i]:not(:is(.a, .b)) { color: red; }",
+            "@container (width > 12rem) { @supports (display: grid) { .e\\:1 { display: grid; } } }",
+            "@layer x { @scope (.r) to (.l) { :scope > [aria-label*='hi'] { padding: 1rem; } } }",
+            "@keyframes k7 { from { opacity: 0; } to { opacity: 1; } } @font-face { font-family: 'K'; src: url('k.woff2'); }",
+            ":nth-child(2n+1 of .a, .b { margin: 0; }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .w207-{i} {{ outline: 0; }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(!out.css.is_empty());
+        }
+    }
 }
