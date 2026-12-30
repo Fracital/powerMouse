@@ -396,14 +396,20 @@ function isSignedInt(value: string): boolean {
 }
 
 function parseSetCookie(header: string): ParsedCookie | null {
-	const [pair, ...attributes] = header.split(';');
+	let semi = header.indexOf(';');
+	const pair = semi < 0 ? header : header.slice(0, semi);
 	if (!pair.trim()) return null;
 	const eq = pair.indexOf('=');
 	const cookie: ParsedCookie = {
 		name: eq < 0 ? '' : trimWsp(pair.slice(0, eq)),
 		value: trimWsp(eq < 0 ? pair : pair.slice(eq + 1)),
 	};
-	for (const attribute of attributes) {
+	const len = header.length;
+	while (semi >= 0) {
+		const start = semi + 1;
+		semi = header.indexOf(';', start);
+		const attribute =
+			semi < 0 ? header.slice(start, len) : header.slice(start, semi);
 		const at = attribute.indexOf('=');
 		const key = (at < 0 ? attribute : attribute.slice(0, at))
 			.trim()

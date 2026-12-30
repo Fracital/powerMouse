@@ -76,8 +76,13 @@ const hstsParseCache = new Map<string, HstsDirectives | null>();
 function parseHstsUncached(value: string): HstsDirectives | null {
 	let maxAge: number | null = null;
 	let includeSubDomains = false;
-	for (const part of value.split(';')) {
-		const directive = part.trim();
+	const len = value.length;
+	let start = 0;
+	while (start <= len) {
+		const semi = value.indexOf(';', start);
+		const end = semi === -1 ? len : semi;
+		const directive = value.slice(start, end).trim();
+		start = semi === -1 ? len + 1 : semi + 1;
 		if (!directive) continue;
 		const equals = directive.indexOf('=');
 		const name = (equals === -1 ? directive : directive.slice(0, equals))
