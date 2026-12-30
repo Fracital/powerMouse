@@ -6,20 +6,29 @@
  * that looks like `scheme:rest` is searched, as the omnibox does for a
  * scheme no handler is registered for.
  */
-const PASSED = new Set([
-	'http',
-	'https',
-	'ftp',
-	'file',
-	'about',
-	'blob',
-	'data',
-	'filesystem',
-	'view-source',
-	'mailto',
-	'tel',
-	'sms',
-]);
+function isPassedScheme(scheme: string): boolean {
+	switch (scheme.length) {
+		case 3:
+			return scheme === 'ftp' || scheme === 'sms' || scheme === 'tel';
+		case 4:
+			return (
+				scheme === 'http' ||
+				scheme === 'file' ||
+				scheme === 'blob' ||
+				scheme === 'data'
+			);
+		case 5:
+			return scheme === 'https' || scheme === 'about';
+		case 6:
+			return scheme === 'mailto';
+		case 10:
+			return scheme === 'filesystem';
+		case 11:
+			return scheme === 'view-source';
+		default:
+			return false;
+	}
+}
 
 /**
  * Top-level names that are not public suffixes, so a host under them is not
@@ -82,7 +91,7 @@ export default class SearchBuilder {
 		const scheme = /^([a-z][a-z\d+.-]*):(.*)$/is.exec(text);
 		// `localhost:8080/x`, `example.com:443`: a host and its port
 		if (scheme && !/^\d+(?:[/?#]|$)/.test(scheme[2] ?? '')) {
-			if (!PASSED.has((scheme[1] ?? '').toLowerCase())) return search();
+			if (!isPassedScheme((scheme[1] ?? '').toLowerCase())) return search();
 			try {
 				return new URL(text).href;
 			} catch (error) {

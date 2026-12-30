@@ -462,7 +462,15 @@ export function deobfuscateTagName(tag: string, key: string): string {
 	return out;
 }
 
-const RAW_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp']);
+function isRawHtmlTag(name: string): boolean {
+	return (
+		name === 'script' ||
+		name === 'style' ||
+		name === 'textarea' ||
+		name === 'title' ||
+		name === 'xmp'
+	);
+}
 
 function isTagNameChar(code: number): boolean {
 	return (
@@ -588,7 +596,7 @@ function rewriteHTMLCustomTags(
 				out += html.slice(last, nameStart) + nextName;
 				last = nameEnd;
 			}
-		} else if (!isClose && RAW_HTML_TAGS.has(lowerName)) {
+		} else if (!isClose && isRawHtmlTag(lowerName)) {
 			// Self-closing <script/> in HTML still opens script, but only enter
 			// rawTag if there is a closing '>'
 			if (j < n) rawTag = lowerName;
