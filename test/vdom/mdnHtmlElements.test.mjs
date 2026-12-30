@@ -601,9 +601,26 @@ describe('Media elements (Video & Audio)', () => {
 		assert.equal(video.paused, true);
 		assert.deepEqual(events, ['play', 'volumechange', 'volumechange', 'pause']);
 
-		assert.throws(() => {
-			video.volume = 1.5;
-		});
+		assert.throws(
+			() => {
+				video.volume = 1.5;
+			},
+			{ name: 'IndexSizeError' },
+		);
+		for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+			assert.throws(() => {
+				video.currentTime = bad;
+			}, TypeError);
+			assert.throws(() => {
+				video.volume = bad;
+			}, TypeError);
+			assert.throws(() => {
+				video.playbackRate = bad;
+			}, TypeError);
+			assert.throws(() => {
+				video.defaultPlaybackRate = bad;
+			}, TypeError);
+		}
 
 		video.load();
 		assert.equal(video.currentTime, 0);

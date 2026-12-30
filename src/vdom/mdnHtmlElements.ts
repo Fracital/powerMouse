@@ -4157,7 +4157,11 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 
 	set currentTime(value: number) {
 		const n = Number(value);
-		if (!Number.isFinite(n)) return;
+		if (!Number.isFinite(n)) {
+			throw new TypeError(
+				"Failed to set the 'currentTime' property on 'HTMLMediaElement': The provided double value is non-finite.",
+			);
+		}
 		this._currentTime = Math.max(0, n);
 	}
 
@@ -4226,7 +4230,12 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 
 	set playbackRate(value: number) {
 		const n = Number(value);
-		if (Number.isFinite(n)) this._playbackRate = n;
+		if (!Number.isFinite(n)) {
+			throw new TypeError(
+				"Failed to set the 'playbackRate' property on 'HTMLMediaElement': The provided double value is non-finite.",
+			);
+		}
+		this._playbackRate = n;
 	}
 
 	get defaultPlaybackRate(): number {
@@ -4235,7 +4244,12 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 
 	set defaultPlaybackRate(value: number) {
 		const n = Number(value);
-		if (Number.isFinite(n)) this._defaultPlaybackRate = n;
+		if (!Number.isFinite(n)) {
+			throw new TypeError(
+				"Failed to set the 'defaultPlaybackRate' property on 'HTMLMediaElement': The provided double value is non-finite.",
+			);
+		}
+		this._defaultPlaybackRate = n;
 	}
 
 	get loop(): boolean {
