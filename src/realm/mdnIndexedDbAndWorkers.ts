@@ -498,17 +498,22 @@ function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
 			'DataError',
 		);
 	}
-	const segments = keyPath.split('.');
+	let pos = 0;
 	let current = value as Record<string, unknown>;
-	for (let i = 0; i < segments.length - 1; i++) {
-		const seg = segments[i];
+	for (;;) {
+		const dot = keyPath.indexOf('.', pos);
+		if (dot === -1) {
+			current[pos === 0 ? keyPath : keyPath.slice(pos)] = key;
+			return;
+		}
+		const seg = keyPath.slice(pos, dot);
 		const next = current[seg];
 		if (next === null || next === undefined || typeof next !== 'object') {
 			current[seg] = {};
 		}
 		current = current[seg] as Record<string, unknown>;
+		pos = dot + 1;
 	}
-	current[segments[segments.length - 1]] = key;
 }
 
 function normalizeIDBCount(count: number | undefined): number {
