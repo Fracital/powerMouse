@@ -1460,7 +1460,7 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	depthRange(zNear: number, zFar: number): void {
-		if (zNear > zFar) {
+		if (!Number.isFinite(zNear) || !Number.isFinite(zFar) || zNear > zFar) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}

@@ -603,4 +603,13 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.lineWidth(Infinity);
 		assert.equal(gl.getError(), gl.INVALID_VALUE);
 	});
+
+	test('VirtualWebGLRenderingContext.depthRange rejects non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGLRenderingContext(canvas);
+		gl.depthRange(NaN, 1);
+		assert.equal(gl.getError(), gl.INVALID_OPERATION);
+		gl.depthRange(0, Infinity);
+		assert.equal(gl.getError(), gl.INVALID_OPERATION);
+	});
 });
