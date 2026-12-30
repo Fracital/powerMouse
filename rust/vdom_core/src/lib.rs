@@ -1147,6 +1147,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_foster_table_colgroup_caption_rawtext_escape_fuzz() {
+		let mut state: u32 = 0x61c8_8647;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<table><caption>t<table><caption>inner</caption></table>",
+			"<table><colgroup><col span=2></colgroup>foster<tbody><tr><td>1",
+			"<svg><foreignObject><p>x</p></foreignObject></svg>",
+			"<math><annotation-xml encoding=text/html><div>a</div></annotation-xml></math>",
+			"<script>var s=\"<\\/script>\";</script>",
+			"<style>.a{content:\"</style\"}</style>",
+			"<div data-x=\"unclosed",
+			"<!--unclosed",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 5);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
