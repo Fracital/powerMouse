@@ -2783,6 +2783,53 @@ function cacheCssColor(input: string, result: RGBA | null): RGBA | null {
 	return result;
 }
 
+const COLOR_WS_SPLIT_RE = /\s+/;
+const COLOR_SLASH_RE = /\s*\/\s*/;
+
+function matchColorFuncBody(s: string, prefix: string): string | null {
+	const pLen = prefix.length;
+	const len = s.length;
+	if (
+		len <= pLen + 1 ||
+		!s.startsWith(prefix) ||
+		s.charCodeAt(len - 1) !== 41
+	) {
+		return null;
+	}
+	const open = s.charCodeAt(pLen) === 97 ? pLen + 1 : pLen;
+	if (s.charCodeAt(open) !== 40 || open + 2 >= len) return null;
+	if (s.indexOf(')', open + 1) !== len - 1) return null;
+	return s.slice(open + 1, len - 1);
+}
+
+function splitCssColorParts(body: string): string[] {
+	if (body.indexOf(',') !== -1) {
+		return body.split(',');
+	}
+	const s = body.indexOf('/') === -1 ? body : body.replace(COLOR_SLASH_RE, ' ');
+	const len = s.length;
+	const out: string[] = [];
+	let i = 0;
+	while (i < len) {
+		let c = s.charCodeAt(i);
+		if (c === 32 || (c >= 9 && c <= 13)) {
+			i++;
+			continue;
+		}
+		// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+		if (c > 127) return s.split(COLOR_WS_SPLIT_RE);
+		const start = i++;
+		while (i < len) {
+			c = s.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) break;
+			if (c > 127) return s.split(COLOR_WS_SPLIT_RE);
+			i++;
+		}
+		out.push(s.slice(start, i));
+	}
+	return out;
+}
+
 function hexNibble(c: number): number {
 	if (c >= 48 && c <= 57) return c - 48;
 	if (c >= 97 && c <= 102) return c - 87;
@@ -2866,12 +2913,9 @@ export function parseCssColor(input: string): RGBA | null {
 		return cacheCssColor(input, null);
 	}
 
-	const rgbMatch = /^rgba?\(([^)]+)\)$/.exec(s);
-	if (rgbMatch) {
-		const body = rgbMatch[1].trim();
-		const parts = body.includes(',')
-			? body.split(',')
-			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
+	const rgbBody = matchColorFuncBody(s, 'rgb');
+	if (rgbBody !== null) {
+		const parts = splitCssColorParts(rgbBody.trim());
 		if (parts.length !== 3 && parts.length !== 4) {
 			return cacheCssColor(input, null);
 		}
@@ -2890,12 +2934,9 @@ export function parseCssColor(input: string): RGBA | null {
 		return cacheCssColor(input, { r, g, b, a });
 	}
 
-	const hslMatch = /^hsla?\(([^)]+)\)$/.exec(s);
-	if (hslMatch) {
-		const body = hslMatch[1].trim();
-		const parts = body.includes(',')
-			? body.split(',')
-			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
+	const hslBody = matchColorFuncBody(s, 'hsl');
+	if (hslBody !== null) {
+		const parts = splitCssColorParts(hslBody.trim());
 		if (parts.length !== 3 && parts.length !== 4) {
 			return cacheCssColor(input, null);
 		}
