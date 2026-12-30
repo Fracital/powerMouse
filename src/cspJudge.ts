@@ -46,7 +46,7 @@ export function inlineAllowed(sources: string[], directive: string): boolean {
 	let unsafeInline = false;
 	for (let i = 0; i < sources.length; i++) {
 		const s = sources[i];
-		if (NONCE_OR_HASH.test(s)) return false;
+		if (s.charCodeAt(0) === 39 && NONCE_OR_HASH.test(s)) return false;
 		if (s.length === 15 && s.toLowerCase() === "'unsafe-inline'")
 			unsafeInline = true;
 		else if (
@@ -71,7 +71,7 @@ export function hostsApply(sources: string[]): boolean {
 	for (let i = 0; i < sources.length; i++) {
 		const s = sources[i];
 		if (
-			NONCE_OR_HASH.test(s) ||
+			(s.charCodeAt(0) === 39 && NONCE_OR_HASH.test(s)) ||
 			(s.length === 16 && s.toLowerCase() === "'strict-dynamic'")
 		)
 			return false;

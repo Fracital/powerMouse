@@ -226,6 +226,26 @@ export function isLocalScheme(value: string): boolean {
 	);
 }
 export const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
+export function isScheme(value: string): boolean {
+	const len = value.length;
+	if (len < 2 || value.charCodeAt(len - 1) !== 58) return false;
+	const c0 = value.charCodeAt(0) | 32;
+	if (c0 < 97 || c0 > 122) return false;
+	for (let i = 1; i < len - 1; i++) {
+		const c = value.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 46 ||
+			c === 45
+		)
+			continue;
+		return false;
+	}
+	return true;
+}
 export const NETWORK = /^(https?|wss?):$/i;
 export function isNetworkScheme(value: string): boolean {
 	const len = value.length;
@@ -260,7 +280,7 @@ export function browserSources(
 		const lower = sources[i].toLowerCase();
 		if (mayAddBlob && !addBlob && lower !== "'none'" && !isLocalScheme(lower))
 			addBlob = true;
-		if (SCHEME.test(lower) && !isNetworkScheme(lower) && !kept.includes(lower))
+		if (isScheme(lower) && !isNetworkScheme(lower) && !kept.includes(lower))
 			kept.push(lower);
 	}
 	if (addBlob) {
@@ -426,7 +446,7 @@ function namesURLs(sources: string[]): boolean {
 			lower === "'self'" ||
 			lower === '*' ||
 			isNetworkScheme(lower) ||
-			(!lower.startsWith("'") && !SCHEME.test(lower))
+			(!lower.startsWith("'") && !isScheme(lower))
 		);
 	});
 }

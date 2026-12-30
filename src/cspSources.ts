@@ -7,7 +7,12 @@
 // DocumentClient pageRefusals), and its 1.3 KB are in no document that
 // makes none. The service worker and the worker bundles import it as any
 // module.
-import { isLocalScheme, isNetworkScheme, SCHEME, type HopPolicy } from './csp';
+import {
+	isLocalScheme,
+	isNetworkScheme,
+	isScheme,
+	type HopPolicy,
+} from './csp';
 
 /** whether `url` is refused by the enforced (`enforce`) or report-only policies of `policies` for `directive`, after a redirect */
 export function hopRefusals(
@@ -134,7 +139,7 @@ export function sourceMatches(
 		);
 	}
 	if (lower.startsWith("'")) return false;
-	if (SCHEME.test(lower)) return schemeMatches(lower.slice(0, -1), scheme);
+	if (isScheme(lower)) return schemeMatches(lower.slice(0, -1), scheme);
 	const match = HOST_SOURCE.exec(source);
 	if (!match) return false;
 	return hostSourceMatches(
