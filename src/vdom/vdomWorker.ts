@@ -7438,14 +7438,13 @@ export class VdomWorkerRuntime {
 		const links = this.doc.getElementsByTagName('link');
 		for (let i = 0; i < links.length; i++) {
 			const link = links[i];
-			const rel = (link.getAttribute('rel') ?? '')
-				.toLowerCase()
-				.split(/\s+/)
-				.filter(Boolean);
+			const relRaw = link.getAttribute('rel');
+			if (!relRaw) continue;
 			const href = (link.getAttribute('href') ?? '').trim();
-			if (!href || rel.length === 0) continue;
-			const isIcon = rel.includes('icon');
-			const isTouch = !isIcon && rel.includes('apple-touch-icon');
+			if (!href) continue;
+			const relLower = relRaw.toLowerCase();
+			const isIcon = hasRelToken(relLower, 'icon');
+			const isTouch = !isIcon && hasRelToken(relLower, 'apple-touch-icon');
 			if (!isIcon && !isTouch) continue;
 			const resolved = resolveUrlAgainst(href, baseUrl);
 			if (!resolved) continue;

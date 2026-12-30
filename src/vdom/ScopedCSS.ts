@@ -2472,21 +2472,36 @@ const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
 const VAR_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])var\(/i;
 
 const SCOPE_PSEUDO_RE = /:scope(?![a-zA-Z0-9_-])/gi;
+const CSS_WS_CHAR_RE = /\s/;
+const CSS_COMMENT_STRIP_RE = /\/\*[\s\S]*?\*\//g;
+
+function hasCssWsToken(lower: string, token: string): boolean {
+	const tlen = token.length;
+	let at = lower.indexOf(token);
+	while (at !== -1) {
+		const b = at === 0 ? 32 : lower.charCodeAt(at - 1);
+		const beforeOk =
+			b === 32 ||
+			(b >= 9 && b <= 13) ||
+			(b > 127 && CSS_WS_CHAR_RE.test(lower[at - 1]));
+		const end = at + tlen;
+		const a = end === lower.length ? 32 : lower.charCodeAt(end);
+		const afterOk =
+			a === 32 ||
+			(a >= 9 && a <= 13) ||
+			(a > 127 && CSS_WS_CHAR_RE.test(lower[end]));
+		if (beforeOk && afterOk) return true;
+		at = lower.indexOf(token, at + 1);
+	}
+	return false;
+}
 
 function checkColorSchemeDual(value: string): boolean | null {
-	const trimmed = value.trim();
-	if (!trimmed || !/\s/.test(trimmed)) return null;
-	let hasLight = false;
-	let hasDark = false;
-	let hasOnly = false;
-	const tokens = trimmed.split(/\s+/);
-	for (let i = 0; i < tokens.length; i++) {
-		const lower = tokens[i].toLowerCase();
-		if (lower === 'light') hasLight = true;
-		else if (lower === 'dark') hasDark = true;
-		else if (lower === 'only') hasOnly = true;
+	const lower = value.toLowerCase();
+	if (!hasCssWsToken(lower, 'light') || !hasCssWsToken(lower, 'dark')) {
+		return null;
 	}
-	return hasLight && hasDark ? hasOnly : null;
+	return hasCssWsToken(lower, 'only');
 }
 
 function resolveColorSchemeDual(
@@ -6172,10 +6187,12 @@ export class ScopedStyleEngine {
 					}
 					if (j === 0) selStart = 0;
 				}
-				const selectorText = css
-					.slice(selStart, openBrace)
-					.replace(/\/\*[\s\S]*?\*\//g, '')
-					.trim();
+				const rawSelector = css.slice(selStart, openBrace);
+				const selectorText = (
+					rawSelector.includes('/*')
+						? rawSelector.replace(CSS_COMMENT_STRIP_RE, '')
+						: rawSelector
+				).trim();
 				if (!selectorText || selectorText.startsWith('@')) continue;
 				let parsedSelectors: ComplexSelector[];
 				try {
