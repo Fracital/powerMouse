@@ -4396,7 +4396,9 @@ export class ViewportHost {
 							this.dirtyLayoutNodeIds.add(cid);
 						}
 						const r = this.collectPlayingMediaToResume(child);
-						if (r.length > 0) resumeMediaList.push(...r);
+						for (let ri = 0; ri < r.length; ri++) {
+							resumeMediaList.push(r[ri]);
+						}
 						frag.appendChild(child);
 						appendedChildren.push(child);
 						appended++;
