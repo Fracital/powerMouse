@@ -4279,7 +4279,14 @@ export class VirtualCanvasRenderingContext2D {
 		maxWidth: number | undefined,
 		strokeOnly: boolean,
 	): void {
-		if (!text) return;
+		if (
+			!text ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			(maxWidth !== undefined && (!Number.isFinite(maxWidth) || maxWidth <= 0))
+		) {
+			return;
+		}
 		const fontSize = parseFontSize(this._state.font);
 		const metrics = this.measureText(text);
 		const scaleX =
