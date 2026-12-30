@@ -3167,7 +3167,11 @@ export class ShadowFrame {
 			this.pendingWsHandoffs.clear();
 		}
 		for (const child of this.children.values()) {
-			child.dispose();
+			try {
+				child.dispose();
+			} catch {
+				// Ignore child dispose errors during navigation.
+			}
 		}
 		this.children.clear();
 		this.childSenders.clear();
@@ -4945,7 +4949,11 @@ export class ShadowFrame {
 		this.webSockets.clear();
 		this.pendingWsHandoffs.clear();
 		for (const child of this.children.values()) {
-			child.dispose();
+			try {
+				child.dispose();
+			} catch {
+				// Ignore child dispose errors during dispose.
+			}
 		}
 		this.children.clear();
 		this.childSenders.clear();
