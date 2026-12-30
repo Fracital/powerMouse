@@ -41,12 +41,18 @@ export interface VirtualEventModifierInit extends VirtualUIEventInit {
 	modifierSymbolLock?: boolean;
 }
 
-function buildModifierSet(init: VirtualEventModifierInit): Set<string> {
+function buildModifierSet(
+	init: VirtualEventModifierInit,
+	ctrlKey = Boolean(init.ctrlKey),
+	shiftKey = Boolean(init.shiftKey),
+	altKey = Boolean(init.altKey),
+	metaKey = Boolean(init.metaKey),
+): Set<string> {
 	const set = new Set<string>();
-	if (init.ctrlKey) set.add('Control');
-	if (init.shiftKey) set.add('Shift');
-	if (init.altKey) set.add('Alt');
-	if (init.metaKey) set.add('Meta');
+	if (ctrlKey) set.add('Control');
+	if (shiftKey) set.add('Shift');
+	if (altKey) set.add('Alt');
+	if (metaKey) set.add('Meta');
 	if (init.modifierAltGraph) set.add('AltGraph');
 	if (init.modifierCapsLock) set.add('CapsLock');
 	if (init.modifierFn) set.add('Fn');
@@ -180,7 +186,13 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._button = readInt(opts.button);
 		this._buttons = readInt(opts.buttons);
 		this._relatedTarget = opts.relatedTarget ?? null;
-		this._modifiers = buildModifierSet(opts);
+		this._modifiers = buildModifierSet(
+			opts,
+			this._ctrlKey,
+			this._shiftKey,
+			this._altKey,
+			this._metaKey,
+		);
 	}
 
 	get screenX(): number {
@@ -385,7 +397,13 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		this._charCode = readInt(opts.charCode);
 		this._keyCode = readInt(opts.keyCode);
 		this._keyIdentifier = readStr(opts.keyIdentifier);
-		this._modifiers = buildModifierSet(opts);
+		this._modifiers = buildModifierSet(
+			opts,
+			this._ctrlKey,
+			this._shiftKey,
+			this._altKey,
+			this._metaKey,
+		);
 	}
 
 	get key(): string {
@@ -771,13 +789,14 @@ export class VirtualPromiseRejectionEvent extends VirtualEvent {
 	readonly reason: unknown;
 
 	constructor(type: string, init: VirtualPromiseRejectionEventInit) {
-		if (!init || !init.promise) {
+		const promise = init?.promise;
+		if (!promise) {
 			throw new TypeError(
 				"Failed to construct 'PromiseRejectionEvent': member 'promise' is required.",
 			);
 		}
 		super(type, init);
-		this.promise = init.promise;
+		this.promise = promise;
 		this.reason = init.reason;
 	}
 }

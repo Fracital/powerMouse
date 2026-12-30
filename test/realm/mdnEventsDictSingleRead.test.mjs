@@ -80,3 +80,59 @@ test('VirtualUIEvent, VirtualMouseEvent, and VirtualKeyboardEvent read init gett
 		assert.equal(count, 1, `expected single read for ${name}`);
 	}
 });
+
+test('VirtualPromiseRejectionEvent and Mouse/Keyboard modifier keys read init getters once', async () => {
+	const mod = await loadEvents();
+	const counts = Object.create(null);
+	const track = (key, value) => ({
+		enumerable: true,
+		get() {
+			counts[key] = (counts[key] ?? 0) + 1;
+			return value;
+		},
+	});
+
+	const p = Promise.resolve();
+	const rej = new mod.VirtualPromiseRejectionEvent(
+		'unhandledrejection',
+		Object.defineProperties(
+			{},
+			{ promise: track('promise', p), reason: track('reason', 'err') },
+		),
+	);
+	assert.equal(rej.promise, p);
+	assert.equal(rej.reason, 'err');
+
+	const mouse = new mod.VirtualMouseEvent(
+		'click',
+		Object.defineProperties(
+			{},
+			{
+				ctrlKey: track('mouseCtrl', true),
+				shiftKey: track('mouseShift', true),
+				altKey: track('mouseAlt', false),
+				metaKey: track('mouseMeta', false),
+			},
+		),
+	);
+	assert.equal(mouse.getModifierState('Control'), true);
+	assert.equal(mouse.getModifierState('Shift'), true);
+
+	const key = new mod.VirtualKeyboardEvent(
+		'keydown',
+		Object.defineProperties(
+			{},
+			{
+				ctrlKey: track('keyCtrl', false),
+				shiftKey: track('keyShift', true),
+				altKey: track('keyAlt', true),
+				metaKey: track('keyMeta', false),
+			},
+		),
+	);
+	assert.equal(key.getModifierState('Alt'), true);
+
+	for (const [name, count] of Object.entries(counts)) {
+		assert.equal(count, 1, `expected single read for ${name}`);
+	}
+});
