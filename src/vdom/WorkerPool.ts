@@ -788,18 +788,24 @@ export class WorkerPool {
 
 	constructor(options: WorkerPoolOptions | null = {}) {
 		const opts = options ?? {};
-		this.maxActiveWorkers = Math.max(
-			1,
-			opts.maxActiveWorkers ?? defaultMaxWorkers(),
-		);
-		this.maxIdleWorkers = Math.max(
-			0,
-			Math.floor(opts.maxIdleWorkers ?? defaultMaxIdleWorkers()),
-		);
-		this.freezeAfterMs = Math.max(0, opts.freezeAfterMs ?? 30_000);
+		const rawMaxActive = opts.maxActiveWorkers ?? defaultMaxWorkers();
+		this.maxActiveWorkers = Number.isFinite(rawMaxActive)
+			? Math.max(1, Math.floor(rawMaxActive))
+			: defaultMaxWorkers();
+		const rawMaxIdle = opts.maxIdleWorkers ?? defaultMaxIdleWorkers();
+		this.maxIdleWorkers = Number.isFinite(rawMaxIdle)
+			? Math.max(0, Math.floor(rawMaxIdle))
+			: defaultMaxIdleWorkers();
+		const rawFreezeAfter = opts.freezeAfterMs ?? 30_000;
+		this.freezeAfterMs = Number.isFinite(rawFreezeAfter)
+			? Math.max(0, rawFreezeAfter)
+			: 30_000;
+		const rawIdleEvict = opts.idleEvictMs;
 		this.idleEvictMs =
-			opts.idleEvictMs !== undefined
-				? Math.max(0, opts.idleEvictMs)
+			rawIdleEvict !== undefined
+				? Number.isFinite(rawIdleEvict)
+					? Math.max(0, rawIdleEvict)
+					: 0
 				: this.freezeAfterMs > 0
 					? Math.min(15_000, this.freezeAfterMs)
 					: 0;
@@ -833,7 +839,9 @@ export class WorkerPool {
 	 */
 	prewarm(count = 1): number {
 		if (this.disposed) return 0;
-		const requested = Math.max(0, Math.floor(count));
+		const requested = Number.isFinite(count)
+			? Math.max(0, Math.floor(count))
+			: 0;
 		if (requested === 0) return 0;
 		this.standbyTargetCount = Math.min(
 			this.maxActiveWorkers,
@@ -1447,7 +1455,9 @@ export class WorkerPool {
 	 */
 	evictIdleWorkers(maxToKeep = 0): number {
 		if (this.disposed) return 0;
-		const keep = Math.max(0, Math.floor(maxToKeep));
+		const keep = Number.isFinite(maxToKeep)
+			? Math.max(0, Math.floor(maxToKeep))
+			: 0;
 		const idleSlots: Array<{ slot: WorkerSlot; activity: number }> = [];
 		for (const slot of this.slots.values()) {
 			if (!this.isSlotIdle(slot)) continue;
