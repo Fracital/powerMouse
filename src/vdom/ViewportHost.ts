@@ -4854,17 +4854,40 @@ export class ViewportHost {
 				''
 			).toLowerCase();
 			if (!raw || !raw.includes(prop)) return '';
-			let re = stylePropRegexCache.get(prop);
-			if (!re) {
-				re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
-				stylePropRegexCache.set(prop, re);
+			const len = raw.length;
+			const pLen = prop.length;
+			const isWs = (idx: number): boolean => {
+				const c = raw.charCodeAt(idx);
+				return c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(raw[idx]));
+			};
+			let pos = 0;
+			while (pos < len) {
+				while (pos < len && isWs(pos)) pos++;
+				if (pos + pLen < len && raw.startsWith(prop, pos)) {
+					let i = pos + pLen;
+					while (i < len && isWs(i)) i++;
+					if (i < len && raw.charCodeAt(i) === 58) {
+						i++;
+						while (i < len && isWs(i)) i++;
+						let semi = raw.indexOf(';', i);
+						if (semi < 0) semi = len;
+						let val = raw.slice(i, semi).trim();
+						const vLen = val.length;
+						if (
+							vLen >= 10 &&
+							val.charCodeAt(vLen - 10) === 33 &&
+							val.slice(vLen - 10) === '!important'
+						) {
+							val = val.slice(0, vLen - 10).trim();
+						}
+						return val;
+					}
+				}
+				const nextSemi = raw.indexOf(';', pos);
+				if (nextSemi < 0) break;
+				pos = nextSemi + 1;
 			}
-			const m = re.exec(raw);
-			if (!m) return '';
-			const val = m[1];
-			return val.includes('!')
-				? val.replace(IMPORTANT_END_RE, '').trim()
-				: val.trim();
+			return '';
 		};
 
 		const overflow = readStyleProp('overflow');
