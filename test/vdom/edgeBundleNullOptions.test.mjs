@@ -803,3 +803,14 @@ test('server rewrites guards malformed redirect Location before rememberReturn',
 		/let to: string \| null = null;\s*try \{\s*to = new URL\(responseHeaders\.get\('location'\)!, serverRequest\.url\)\.href;/,
 	);
 });
+test('compartmentLowerer cache hydration guards malformed decodeURIComponent', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/realm/compartmentLowerer.ts'),
+		'utf8',
+	);
+	assert.match(
+		src,
+		/try \{\s*cacheKey = decodeURIComponent\(\s*req\.url\.slice\(LOWER_CACHE_ORIGIN\.length\),\s*\);\s*\} catch \{\s*return null;\s*\}/,
+	);
+});
