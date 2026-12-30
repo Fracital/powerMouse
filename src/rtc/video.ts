@@ -159,7 +159,15 @@ export function videoCodec(payload: Payload): string | null {
 		case 'AV1': {
 			const profile = Number(parameters.profile ?? 0);
 			const level = Number(parameters['level-idx'] ?? 5);
-			if (profile > 2 || !(level >= 0 && level < 32)) return null;
+			if (
+				!Number.isInteger(profile) ||
+				profile < 0 ||
+				profile > 2 ||
+				!Number.isInteger(level) ||
+				level < 0 ||
+				level >= 32
+			)
+				return null;
 			const depth = profile === 2 ? '10' : '08';
 			return `av01.${profile}.${String(level).padStart(2, '0')}M.${depth}`;
 		}
