@@ -1138,4 +1138,49 @@ describe('Worker & SharedWorker isolation', () => {
 			worker.terminate();
 		}
 	});
+
+	test('VirtualIDBCursor.advance enforces unsigned long coercion and truncation', async () => {
+		const registry = new mod.IDBOriginRegistry();
+		const idb = new mod.VirtualIDBFactory('https://idb-adv.example', registry);
+		const openReq = idb.open('advdb', 1);
+		openReq.onupgradeneeded = (ev) => {
+			ev.target.result.createObjectStore('s');
+		};
+		const db = await reqToPromise(openReq);
+		const wtx = db.transaction('s', 'readwrite');
+		const ws = wtx.objectStore('s');
+		ws.put('a', 1);
+		ws.put('b', 2);
+		ws.put('c', 3);
+		await txToPromise(wtx);
+
+		const rtx = db.transaction('s', 'readonly');
+		const curReq = rtx.objectStore('s').openCursor();
+		const seen = [];
+		let step = 0;
+		await new Promise((resolve, reject) => {
+			curReq.onerror = () => reject(curReq.error);
+			curReq.onsuccess = () => {
+				const cursor = curReq.result;
+				if (!cursor) {
+					resolve();
+					return;
+				}
+				seen.push(cursor.value);
+				if (step === 0) {
+					for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+						assert.throws(() => cursor.advance(bad), TypeError);
+					}
+					cursor.advance(1.9);
+				} else if (step === 1) {
+					cursor.advance('1');
+				} else {
+					cursor.continue();
+				}
+				step++;
+			};
+		});
+		assert.deepEqual(seen, ['a', 'b', 'c']);
+		db.close();
+	});
 });

@@ -817,7 +817,12 @@ export class VirtualIDBCursor {
 	}
 
 	advance(count: number): void {
-		if (!Number.isInteger(count) || count <= 0) {
+		const raw = Number(count);
+		if (!Number.isFinite(raw)) {
+			throw new TypeError('Cursor advance count must be a positive integer.');
+		}
+		const n = Math.trunc(raw);
+		if (n <= 0) {
 			throw new TypeError('Cursor advance count must be a positive integer.');
 		}
 		if (!this.#gotValue) {
@@ -827,7 +832,7 @@ export class VirtualIDBCursor {
 			);
 		}
 		this.#gotValue = false;
-		const nextIdx = this.#index + count;
+		const nextIdx = this.#index + n;
 		this.#scheduleStep(nextIdx);
 	}
 
