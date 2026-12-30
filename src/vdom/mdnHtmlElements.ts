@@ -5120,7 +5120,7 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 								flatten: true,
 							});
 				if (sub) {
-					out.push(...sub);
+					for (let j = 0; j < sub.length; j++) out.push(sub[j]);
 				} else {
 					out.push(node);
 				}
