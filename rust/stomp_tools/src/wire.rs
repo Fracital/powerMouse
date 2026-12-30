@@ -2169,4 +2169,62 @@ mod tests {
 			assert_eq!(p.payload, &[i as u8; 4]);
 		}
 	}
+
+	#[test]
+	fn wire_200_wave234_png_lz4_varuint_nested_utf8_ws_fuzz() {
+		let mut state: u32 = 0x2340_0234;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let floats = [0.0f64, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 11.5];
+		let strs = ["", "p", "caf\u{00e9}", "\u{4e2d}\u{6587}", "\u{1f31f}"];
+		let bad_v: &[&[u8]] = &[
+			&[0x80, 0x80, 0x80, 0x80],
+			&[0xff, 0xff, 0xff, 0xff, 0x0f],
+			&[0xff, 0xff, 0xff, 0xff, 0x20],
+		];
+		for i in 0..200u32 {
+			let n = next();
+			if (i & 3) == 0 {
+				let rgba = vec![(n & 0xff) as u8; 16];
+				let png = encode_png_rgba(2, 2, &rgba).expect("png ok");
+				assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+				assert!(encode_png_rgba(2, 2, &rgba[..15]).is_err());
+			}
+			let pat = 1 + ((n as usize) % 24);
+			let src: Vec<u8> = (0..(pat * 4)).map(|k| ((k % pat) as u8) ^ (i as u8)).collect();
+			let comp = lz4_compress_block(&src);
+			assert_eq!(lz4_decompress_block(&comp, src.len()).expect("lz4 ok"), src);
+			if !comp.is_empty() {
+				let _ = lz4_decompress_block(&comp[..comp.len() - 1], src.len());
+			}
+			let mut r = Reader::new(bad_v[(n as usize) % bad_v.len()], 0);
+			let _ = r.read_varuint();
+			if (i & 7) == 0 {
+				let f = floats[((n >> 4) as usize) % floats.len()];
+				let s = strs[((n >> 8) as usize) % strs.len()].to_string();
+				let mut v = WireValue::Array(vec![WireValue::Float64(f), WireValue::String(s.clone()), WireValue::String(s)]);
+				for d in 0..3 {
+					let mut m = BTreeMap::new();
+					m.insert(format!("q{d}"), v);
+					v = WireValue::Object(m);
+				}
+				let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, true).expect("enc ok");
+				let dec = decode_wire_message(&frame).expect("dec ok");
+				if !f.is_nan() {
+					assert_eq!(dec.payload, v);
+				}
+			}
+			let mask = if (i & 1) == 0 { Some([n as u8; 4]) } else { None };
+			let opcode = match i % 4 { 0 => 0, 1 => 8, 2 => 9, _ => 10 };
+			let fin = opcode != 0 || (i & 4) != 0;
+			let ws = ws_encode_frame(fin, opcode, &[i as u8; 4], mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.payload, &[i as u8; 4]);
+		}
+	}
 }
