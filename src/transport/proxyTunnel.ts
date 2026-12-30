@@ -165,12 +165,20 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
  * `socks4a://`, `http://`, `https://`, `wireguard://`) or structured
  * `UpstreamProxyConfig` into a normalized config object.
  */
+function stripBrackets(host: string): string {
+	const len = host.length;
+	if (len === 0) return host;
+	const a = host.charCodeAt(0) === 91 ? 1 : 0;
+	const b = len > a && host.charCodeAt(len - 1) === 93 ? len - 1 : len;
+	return a === 0 && b === len ? host : host.slice(a, b);
+}
+
 export function parseProxyConfig(
 	input: string | UpstreamProxyConfig,
 ): UpstreamProxyConfig {
 	if (typeof input !== 'string') {
 		if (input.type === 'wireguard') return validateWireGuard({ ...input });
-		const host = input.host.replace(/^\[|\]$/g, '').trim();
+		const host = stripBrackets(input.host).trim();
 		if (!host) throw new TypeError('Proxy host is required');
 		const port = Number(input.port) || DEFAULT_PORTS[input.type];
 		if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -190,7 +198,7 @@ export function parseProxyConfig(
 	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
 	if (scheme === 'wireguard' || scheme === 'wg') {
 		const params = parsed.searchParams;
-		const host = parsed.hostname.replace(/^\[|\]$/g, '');
+		const host = stripBrackets(parsed.hostname);
 		const port = parsed.port || '51820';
 		const endpoint = host.includes(':')
 			? `[${host}]:${port}`
@@ -234,7 +242,7 @@ export function parseProxyConfig(
 	};
 	const type = typeMap[scheme];
 	if (!type) throw new TypeError(`Unsupported proxy scheme: ${scheme}`);
-	const host = parsed.hostname.replace(/^\[|\]$/g, '');
+	const host = stripBrackets(parsed.hostname);
 	if (!host) throw new TypeError(`Proxy URL missing hostname: ${input}`);
 	const port = parsed.port ? Number(parsed.port) : DEFAULT_PORTS[type];
 	if (!Number.isInteger(port) || port < 1 || port > 65535)

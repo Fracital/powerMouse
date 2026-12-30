@@ -229,13 +229,23 @@ function serializeNodeHTML(node: VirtualNodeAdapter): string {
 		return `<!--${node.nodeValue ?? ''}-->`;
 	}
 	if (node.nodeType === 9 || node.nodeType === 11) {
-		return getChildren(node).map(serializeNodeHTML).join('');
+		const children = getChildren(node);
+		let out = '';
+		for (let i = 0; i < children.length; i++)
+			out += serializeNodeHTML(children[i]);
+		return out;
 	}
 	const tag = (node.localName ?? node.nodeName).toLowerCase();
-	const attrs = getAttributeEntries(node)
-		.map(([k, v]) => ` ${k}="${escapeAttr(String(v))}"`)
-		.join('');
-	const childrenHTML = getChildren(node).map(serializeNodeHTML).join('');
+	const entries = getAttributeEntries(node);
+	let attrs = '';
+	for (let i = 0; i < entries.length; i++) {
+		attrs += ` ${entries[i][0]}="${escapeAttr(String(entries[i][1]))}"`;
+	}
+	const children = getChildren(node);
+	let childrenHTML = '';
+	for (let i = 0; i < children.length; i++) {
+		childrenHTML += serializeNodeHTML(children[i]);
+	}
 	return `<${tag}${attrs}>${childrenHTML}</${tag}>`;
 }
 

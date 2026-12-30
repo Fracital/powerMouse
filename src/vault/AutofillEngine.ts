@@ -60,12 +60,19 @@ function isIpAddress(host: string): boolean {
 	return false;
 }
 
+function normalizeHost(hostname: string): string {
+	const lower = hostname.trim().toLowerCase();
+	let end = lower.length;
+	while (end > 0 && lower.charCodeAt(end - 1) === 46) end--;
+	return end === lower.length ? lower : lower.slice(0, end);
+}
+
 /**
  * Compute the registrable domain (eTLD+1) of a hostname.
  * Returns the full hostname for IP addresses and single-label hosts (e.g., localhost).
  */
 export function getRegistrableDomain(hostname: string): string {
-	const host = hostname.trim().toLowerCase().replace(/\.+$/, '');
+	const host = normalizeHost(hostname);
 	if (!host) return '';
 	if (isIpAddress(host) || !host.includes('.')) return host;
 	const parts = host.split('.');
@@ -113,8 +120,6 @@ export function matchCredentialsForUrl(
 	const target = parseUrlSafe(targetUrl);
 	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
 
-	const normalizeHost = (host: string): string =>
-		host.trim().toLowerCase().replace(/\.+$/, '');
 	const targetHost = normalizeHost(target.hostname);
 	const blocked = new Set(neverSaveHosts.map(normalizeHost));
 	if (blocked.has(targetHost)) return [];
