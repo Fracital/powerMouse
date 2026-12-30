@@ -736,3 +736,23 @@ test('inject XMLHttpRequest guards content-length parseInt radix and finiteness'
 		/const length =\s*Number\.isFinite\(parsedLen\) && parsedLen >= 0 \? parsedLen : 1000;/,
 	);
 });
+
+test('inject History.go and worker XMLHttpRequest guard non-finite values', async () => {
+	const fs = await import('node:fs');
+	const historySrc = fs.readFileSync(
+		resolve('src/inject/dom/modules/History.ts'),
+		'utf8',
+	);
+	assert.match(
+		historySrc,
+		/if \(delta === 0 \|\| !Number\.isFinite\(delta\)\)/,
+	);
+	const xhrSrc = fs.readFileSync(
+		resolve('src/inject/worker/modules/XMLHttpRequest.ts'),
+		'utf8',
+	);
+	assert.match(
+		xhrSrc,
+		/const length =\s*Number\.isFinite\(parsedLen\) && parsedLen >= 0 \? parsedLen : 1000;/,
+	);
+});

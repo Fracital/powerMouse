@@ -305,7 +305,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			(target, that, args) => {
 				// go() and go(0) reload the document
 				const delta = args.length ? Number(args[0]) : 0;
-				if (delta === 0 || Number.isNaN(delta)) {
+				if (delta === 0 || !Number.isFinite(delta)) {
 					// match Location.reload(): an inline document (javascript: URL)
 					// is served once by the worker, so reloading it in place fails
 					if (that === global.history) {
