@@ -272,6 +272,7 @@ const ROUTED_CSS_URL =
 	/url\((&quot;|["']|)([^"')\s]*?)#url(\\?)\(((?:\\.|&quot;|[^\\)])*?)\3\)\1\)/g;
 // an @import's string whose target is routed, the page's string kept after
 // `#url(` (the rewriter's own text; a rule's cssText has a url() instead)
+const CSS_ESCAPE_RE = /\\(.)/g;
 const ROUTED_CSS_STRING = /(?<!\()"([^"\s]*?)#url\(((?:\\.|[^\\)])*?)\)"/g;
 
 // what the markup serializer escapes in an attribute value, and back
@@ -307,7 +308,11 @@ export function unrouteCSS(
 	text = text.replace(
 		ROUTED_CSS_STRING,
 		(match, target: string, token: string) =>
-			target.startsWith(prefix) ? token.replace(/\\(.)/g, '$1') : match,
+			target.startsWith(prefix)
+				? token.includes('\\')
+					? token.replace(CSS_ESCAPE_RE, '$1')
+					: token
+				: match,
 	);
 	return text.replace(
 		ROUTED_CSS_URL,
@@ -322,7 +327,7 @@ export function unrouteCSS(
 						(entity) => ATTRIBUTE_ENTITIES[entity],
 					)
 				: inner;
-			token = token.replace(/\\(.)/g, '$1');
+			if (token.includes('\\')) token = token.replace(CSS_ESCAPE_RE, '$1');
 			try {
 				token = decodeURIComponent(token);
 			} catch (error) {

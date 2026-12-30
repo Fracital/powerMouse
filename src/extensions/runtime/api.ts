@@ -29,6 +29,7 @@ const ownPath = (given: string) =>
 	);
 
 const EXTENSION_ID = /^[a-p]{32}$/;
+const BASE64_SUFFIX_RE = /;base64$/i;
 
 /** Chrome's defaults of the ChromeSettings an extension may read (privacy.*, proxy.settings) */
 const SETTING_DEFAULTS: Record<string, unknown> = {
@@ -593,13 +594,14 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 	const head = data.slice(5, comma);
 	let blob: Blob;
 	try {
-		const body = /;base64$/i.test(head)
+		const isBase64 = BASE64_SUFFIX_RE.test(head);
+		const body = isBase64
 			? natives.atob(data.slice(comma + 1))
 			: decodeURIComponent(data.slice(comma + 1));
 		const bytes = new Uint8Array(body.length);
 		for (let i = 0; i < body.length; i++) bytes[i] = body.charCodeAt(i);
 		blob = new natives.Blob([bytes], {
-			type: head.replace(/;base64$/i, ''),
+			type: isBase64 ? head.slice(0, -7) : head,
 		});
 	} catch (error) {
 		throw failed('Failed to fetch');

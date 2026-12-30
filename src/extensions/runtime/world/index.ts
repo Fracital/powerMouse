@@ -36,6 +36,8 @@ const indirectEval = eval;
 
 /** the realm's global name a script's scope is under while the script starts */
 const SCOPE = '$world$scope';
+const WS_TEST_RE = /\s/;
+const WS_GLOBAL_RE = /\s/g;
 
 /** the names a script's scope answers as the world's global does */
 const SCOPED = [
@@ -169,8 +171,11 @@ export function makeWorld(page: PageSide, config: WorldConfig): World {
 			configurable: true,
 		});
 		try {
+			const sourceURL = WS_TEST_RE.test(url)
+				? url.replace(WS_GLOBAL_RE, '%20')
+				: url;
 			return indirectEval(
-				`with (${SCOPE}) {${code}\n}\n//# sourceURL=${url.replace(/\s/g, '%20')}`,
+				`with (${SCOPE}) {${code}\n}\n//# sourceURL=${sourceURL}`,
 			);
 		} finally {
 			deleteProperty(realm, SCOPE);
