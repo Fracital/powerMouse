@@ -3526,20 +3526,22 @@ function createTimeRanges(ranges: Array<[number, number]>): VirtualTimeRanges {
 			return ranges.length;
 		},
 		start(index: number): number {
-			const idx = Math.trunc(Number(index));
+			const raw = Number(index);
+			const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
 			if (!Number.isFinite(idx) || idx < 0 || idx >= ranges.length) {
 				throw new VirtualDOMException(
-					`Index ${index} is out of bounds.`,
+					`Index ${raw} is out of bounds.`,
 					'IndexSizeError',
 				);
 			}
 			return ranges[idx][0];
 		},
 		end(index: number): number {
-			const idx = Math.trunc(Number(index));
+			const raw = Number(index);
+			const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
 			if (!Number.isFinite(idx) || idx < 0 || idx >= ranges.length) {
 				throw new VirtualDOMException(
-					`Index ${index} is out of bounds.`,
+					`Index ${raw} is out of bounds.`,
 					'IndexSizeError',
 				);
 			}

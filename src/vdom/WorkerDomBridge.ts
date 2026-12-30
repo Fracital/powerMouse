@@ -5991,8 +5991,9 @@ export function installWorkerDomGlobals(
 					typeof targetOriginArg !== 'string' ||
 					targetOriginArg.length === 0
 				) {
-					throw new SyntaxError(
+					throw new DOMException(
 						`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+						'SyntaxError',
 					);
 				}
 				// Cross-origin iframes run in a separate child worker (never via an
@@ -11899,8 +11900,9 @@ export function installWorkerDomGlobals(
 					typeof targetOriginArg !== 'string' ||
 					targetOriginArg.length === 0
 				) {
-					throw new SyntaxError(
+					throw new DOMException(
 						`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+						'SyntaxError',
 					);
 				}
 				const resolvedTarget =
@@ -12098,8 +12100,9 @@ export function installWorkerDomGlobals(
 						typeof targetOriginArg !== 'string' ||
 						targetOriginArg.length === 0
 					) {
-						throw new SyntaxError(
+						throw new DOMException(
 							`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+							'SyntaxError',
 						);
 					}
 					const resolvedTarget =
