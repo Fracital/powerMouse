@@ -1210,6 +1210,39 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_rawtext_endings_svg_mathml_comments_doctype_quirks_fuzz() {
+		let mut state: u32 = 0x51ed_270b;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">",
+			"<!doctype>",
+			"<script></scriptx></SCRIPT\n\t>",
+			"<style></stylex></STYLE>",
+			"<textarea></textareax></TEXTAREA>",
+			"<title></titlex></TITLE>",
+			"<svg><foreignObject><div>hi</div></foreignObject><desc>d</desc></svg>",
+			"<math><annotation-xml encoding=\"text/html\"><mi>x</mi></annotation-xml></math>",
+			"<!-- a --!> <!--> <!--->",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let count = 2 + ((next() as usize) % 5);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
