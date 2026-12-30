@@ -1826,7 +1826,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set maxLength(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		if (n < 0) {
 			throw new DOMException(
 				'maxLength must be non-negative',
@@ -1841,7 +1842,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set minLength(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		if (n < 0) {
 			throw new DOMException(
 				'minLength must be non-negative',
@@ -3538,7 +3540,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	set size(value: number) {
-		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		this.setAttribute('size', String(n));
 	}
 
@@ -3569,7 +3572,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	set length(nextLen: number) {
-		const target = Math.max(0, Math.trunc(Number(nextLen) || 0));
+		const raw = Number(nextLen);
+		const target = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 		const opts = this.options;
 		if (target < opts.length) {
 			for (let i = opts.length - 1; i >= target; i--) {
@@ -3852,7 +3856,8 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set maxLength(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		if (n < 0) {
 			throw new DOMException(
 				'maxLength must be non-negative',
@@ -3867,7 +3872,8 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set minLength(value: number) {
-		const n = Math.trunc(Number(value));
+		const raw = Number(value);
+		const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		if (n < 0) {
 			throw new DOMException(
 				'minLength must be non-negative',

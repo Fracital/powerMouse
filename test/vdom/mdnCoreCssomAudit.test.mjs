@@ -11,6 +11,8 @@ mkdirSync(outDir, { recursive: true });
 const domCorePath = `${outDir}mdn-core-audit-dom.mjs`;
 const cssomPath = `${outDir}mdn-core-audit-cssom.mjs`;
 
+const htmlElementsPath = `${outDir}mdn-core-audit-html.mjs`;
+
 await Promise.all([
 	esbuild.build({
 		stdin: {
@@ -37,7 +39,27 @@ await Promise.all([
 		outfile: cssomPath,
 		logLevel: 'silent',
 	}),
+	esbuild.build({
+		stdin: {
+			contents: [
+				"export { VirtualDocument } from './src/vdom/VirtualDOM.ts';",
+				"export { createHtmlElementForTag } from './src/vdom/mdnHtmlElements.ts';",
+			].join('\n'),
+			resolveDir: root,
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		target: 'es2022',
+		outfile: htmlElementsPath,
+		logLevel: 'silent',
+	}),
 ]);
+
+const { VirtualDocument: HtmlDocument, createHtmlElementForTag } = await import(
+	pathToFileURL(htmlElementsPath).href
+);
 
 const {
 	VirtualAbortController,
@@ -232,5 +254,34 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		});
 		assert.equal(parent.childNodes.length, 1);
 		assert.equal(text.data, 'hello world');
+	});
+
+	test('VirtualHTMLSelectElement and VirtualHTMLTextAreaElement normalize non-finite size/length/maxLength/minLength', () => {
+		const doc = new HtmlDocument();
+		const select = createHtmlElementForTag(doc, 'select');
+		select.appendChild(createHtmlElementForTag(doc, 'option'));
+
+		select.size = Infinity;
+		assert.equal(select.getAttribute('size'), '0');
+		select.length = Infinity;
+		assert.equal(select.length, 0);
+
+		const textarea = createHtmlElementForTag(doc, 'textarea');
+		textarea.maxLength = NaN;
+		assert.equal(textarea.getAttribute('maxlength'), '0');
+		textarea.minLength = Infinity;
+		assert.equal(textarea.getAttribute('minlength'), '0');
+		assert.throws(
+			() => {
+				textarea.maxLength = -1;
+			},
+			{ name: 'IndexSizeError' },
+		);
+		assert.throws(
+			() => {
+				textarea.minLength = -1;
+			},
+			{ name: 'IndexSizeError' },
+		);
 	});
 });
