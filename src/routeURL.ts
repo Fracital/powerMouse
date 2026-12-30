@@ -750,11 +750,15 @@ export function parseDataURI(pathname: string): DataURI {
 		// the bytes are text (a script, a document, a stylesheet) in UTF-8;
 		// atob alone gives one character per byte and mangles anything beyond
 		// Latin-1
-		const binary = atob(data);
-		const bytes = new Uint8Array(binary.length);
-		for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-		if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
-		data = sharedDataDecoder.decode(bytes);
+		try {
+			const binary = atob(data);
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
+			data = sharedDataDecoder.decode(bytes);
+		} catch {
+			// not valid base64, keep the raw body
+		}
 	} else {
 		// RFC 2397 bodies are percent-encoded (Reddit ships scripts as
 		// data:text/javascript,%7B...); the parser needs the real text
