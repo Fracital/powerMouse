@@ -128,7 +128,14 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 	const iface: Record<string, string> = {};
 	const peer: Record<string, string> = {};
 	for (const rawLine of ini.split(/\r?\n/)) {
-		const line = rawLine.replace(/[#;].*$/, '').trim();
+		const hashAt = rawLine.indexOf('#');
+		const semiAt = rawLine.indexOf(';');
+		let cut = rawLine.length;
+		if (hashAt !== -1 && hashAt < cut) cut = hashAt;
+		if (semiAt !== -1 && semiAt < cut) cut = semiAt;
+		const line = (
+			cut === rawLine.length ? rawLine : rawLine.slice(0, cut)
+		).trim();
 		if (!line) continue;
 		if (line.startsWith('[') && line.endsWith(']')) {
 			section = line.slice(1, -1).trim().toLowerCase();
@@ -141,8 +148,17 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 		if (section === 'interface') iface[key] = val;
 		else if (section === 'peer') peer[key] = val;
 	}
-	const address = (iface.address ?? '').split(',')[0]?.trim() ?? '';
-	const dns = iface.dns ? iface.dns.split(',')[0]?.trim() : undefined;
+	const rawAddr = iface.address ?? '';
+	const addrComma = rawAddr.indexOf(',');
+	const address = (
+		addrComma === -1 ? rawAddr : rawAddr.slice(0, addrComma)
+	).trim();
+	const dns = iface.dns
+		? (() => {
+				const c = iface.dns.indexOf(',');
+				return (c === -1 ? iface.dns : iface.dns.slice(0, c)).trim();
+			})()
+		: undefined;
 	const mtu = iface.mtu ? Number(iface.mtu) : undefined;
 	const keepalive = peer.persistentkeepalive
 		? Number(peer.persistentkeepalive)
@@ -639,7 +655,8 @@ function createHttpConnectHandshake(
 			const end = findHeaderEnd(buf);
 			if (end < 0) return {};
 			const headerText = textDecoder.decode(buf.subarray(0, end));
-			const statusLine = headerText.split('\r\n', 1)[0] ?? '';
+			const crlf = headerText.indexOf('\r\n');
+			const statusLine = crlf === -1 ? headerText : headerText.slice(0, crlf);
 			const match = HTTP_STATUS_RE.exec(statusLine);
 			if (!match) return { failReason: CLOSE_NET_ERR };
 			const code = Number(match[1]);

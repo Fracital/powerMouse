@@ -323,7 +323,9 @@ async function probeHealth(
 	timeoutMs: number,
 	fetchFn: typeof globalThis.fetch,
 ): Promise<boolean> {
-	const base = httpUrl.replace(/\/+$/, '');
+	let end = httpUrl.length;
+	while (end > 0 && httpUrl.charCodeAt(end - 1) === 47) end--;
+	const base = end === httpUrl.length ? httpUrl : httpUrl.slice(0, end);
 	const controller =
 		typeof AbortController === 'function' ? new AbortController() : null;
 	const timer = controller
