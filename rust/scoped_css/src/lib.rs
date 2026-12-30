@@ -1417,4 +1417,37 @@ mod tests {
             assert!(out.css.contains(&format!(".fx-{i}")));
         }
     }
+
+    #[test]
+    fn deterministic_200_property_palette_counter_page_starting_style_fuzz() {
+        let mut state: u32 = 0x6c8e_9cf5;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@property --accent-c { syntax: '<color>'; inherits: false; initial-value: #3366ff; }",
+            "@font-palette-values --brand { font-family: 'Palette Sans'; base-palette: 1; override-colors: 0 #111, 1 #eee; }",
+            "@counter-style thumbs { system: cyclic; symbols: '+' '-'; suffix: ' '; }",
+            "@page :first { margin: 2rem 1.5rem; @top-center { content: 'Header'; } }",
+            "@starting-style { .item { opacity: 0; transform: translateY(1rem); } }",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1} {r2} .at-{i} {{ list-style: thumbs; color: var(--accent-c); }}");
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            assert!(out.css.contains(&format!(".at-{i}")));
+        }
+    }
 }
