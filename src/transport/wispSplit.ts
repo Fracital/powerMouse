@@ -108,7 +108,12 @@ class PortOutlet implements Outlet {
 	constructor(port: MessagePort) {
 		this.port = port;
 		this.#batch = new PacketBatch((batch) => {
-			if (!this.#done) port.postMessage(batch satisfies LaneMessage, batch);
+			if (this.#done) return;
+			try {
+				port.postMessage(batch satisfies LaneMessage, batch);
+			} catch {
+				// shard port already closed or detached
+			}
 		});
 	}
 
@@ -120,7 +125,11 @@ class PortOutlet implements Outlet {
 		if (this.#done) return;
 		this.#batch.flush();
 		this.#done = true;
-		this.port.postMessage('end' satisfies LaneMessage);
+		try {
+			this.port.postMessage('end' satisfies LaneMessage);
+		} catch {
+			// shard port already closed or detached
+		}
 		this.port.close();
 	}
 }
@@ -445,7 +454,12 @@ export function lanePipe(
 	// a carrier host's rider (`ride`) at the pace of this realm's body readers
 	const pace = credit ? paceRider(port, feed.push) : null;
 	const batch = new PacketBatch((sent) => {
-		if (!done) port.postMessage(sent satisfies LaneMessage, sent);
+		if (done) return;
+		try {
+			port.postMessage(sent satisfies LaneMessage, sent);
+		} catch {
+			// lane port already closed or detached
+		}
 	});
 	const finish = () => {
 		if (done) return;
@@ -453,7 +467,11 @@ export function lanePipe(
 		done = true;
 		pace?.end(false);
 		feed.flush();
-		port.postMessage('end' satisfies LaneMessage);
+		try {
+			port.postMessage('end' satisfies LaneMessage);
+		} catch {
+			// lane port already closed or detached
+		}
 		port.close();
 		try {
 			reading.close();

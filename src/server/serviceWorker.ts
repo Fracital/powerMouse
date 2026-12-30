@@ -383,9 +383,13 @@ function registerController(
 	// says so before the ports go, so the controller lets its end go at once
 	// and knows this run is up (it offers no other for a while)
 	if (standby && controllers.has(directory)) {
-		ports[0]?.postMessage({
-			[STANDBY_DECLINED]: { instance: INSTANCE } satisfies StandbyDeclined,
-		});
+		try {
+			ports[0]?.postMessage({
+				[STANDBY_DECLINED]: { instance: INSTANCE } satisfies StandbyDeclined,
+			});
+		} catch {
+			// controller port already closed
+		}
 		for (const port of ports) port.close();
 		return;
 	}

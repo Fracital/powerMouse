@@ -362,7 +362,11 @@ function watchPage(port: MessagePort) {
 		addEventListener('pagehide', (event) => {
 			if (said || (event as PageTransitionEvent).persisted) return;
 			said = true;
-			port1.postMessage(LEFT);
+			try {
+				port1.postMessage(LEFT);
+			} catch {
+				// the host port is gone
+			}
 		});
 	} catch {
 		// the host hears the realm go when its `alive` stops
@@ -448,7 +452,12 @@ function riderCarrier(
 	const batches = given.batches === true;
 	const batch = batches
 		? new PacketBatch((packets) => {
-				if (!ended) port.postMessage(packets, packets);
+				if (ended) return;
+				try {
+					port.postMessage(packets, packets);
+				} catch {
+					// the carrier port is gone
+				}
 			})
 		: null;
 	let settle!: () => void;
@@ -533,7 +542,13 @@ function riderCarrier(
 			pace?.sent(packet);
 			const own = ownBuffer(packet);
 			if (batch) batch.push(own);
-			else port.postMessage(own, [own]);
+			else {
+				try {
+					port.postMessage(own, [own]);
+				} catch {
+					// the carrier port is gone
+				}
+			}
 		},
 		close,
 		abort: close,
