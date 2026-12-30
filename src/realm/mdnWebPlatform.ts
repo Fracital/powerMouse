@@ -3636,8 +3636,8 @@ export class VirtualPerformance {
 
 	#resolveTimestamp(ref: string | number): number {
 		if (typeof ref === 'number') {
-			if (ref < 0) {
-				throw new TypeError('Timestamp must not be negative.');
+			if (!Number.isFinite(ref) || ref < 0) {
+				throw new TypeError('Timestamp must be a finite non-negative number.');
 			}
 			return ref;
 		}
