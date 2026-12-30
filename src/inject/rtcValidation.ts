@@ -604,8 +604,11 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 	if (next('v') === null) return failHere('Expect line: v=');
 	let line = next('o');
 	if (line === null) return failHere('Expect line: o=');
-	if (line.slice(2).split(' ').length !== 6)
-		return { line, description: 'Expects 6 fields.' };
+	let oSpaces = 0;
+	for (let i = 2; i < line.length; i++) {
+		if (line.charCodeAt(i) === 32) oSpaces++;
+	}
+	if (oSpaces !== 5) return { line, description: 'Expects 6 fields.' };
 	if (next('s') === null) return failHere('Expect line: s=');
 	for (const type of 'iuep') next(type);
 	if ((line = next('c')) !== null) {

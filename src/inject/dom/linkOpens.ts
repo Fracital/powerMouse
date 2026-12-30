@@ -7,8 +7,6 @@ import { mayOpenPopup, popupOpened } from './activation';
 import type DocumentClient from './Client';
 import type { HeldClicks } from './heldClicks';
 
-const WS_RE = /\s+/;
-
 /**
  * `link`, clicked (`event`) to open in the browsing context `target` (a
  * new one: a modifier, or a name no frame has), opened as the page's
@@ -46,15 +44,27 @@ export function linkOpens(
 			if (client.allows('allow-scripts')) {
 				const relAttr = link.getAttribute('rel');
 				if (relAttr) {
-					const rel = relAttr.toLowerCase().split(WS_RE);
+					const lower = relAttr.toLowerCase();
 					let hasNoreferrer = false;
 					let hasNoopener = false;
 					let hasOpener = false;
-					for (let i = 0; i < rel.length; i++) {
-						const token = rel[i];
-						if (token === 'noreferrer') hasNoreferrer = true;
-						else if (token === 'noopener') hasNoopener = true;
-						else if (token === 'opener') hasOpener = true;
+					let pos = 0;
+					const len = lower.length;
+					while (pos < len) {
+						while (pos < len && lower.charCodeAt(pos) <= 32) pos++;
+						if (pos >= len) break;
+						let end = pos;
+						while (end < len && lower.charCodeAt(end) > 32) end++;
+						const tokenLen = end - pos;
+						if (tokenLen === 10 && lower.slice(pos, end) === 'noreferrer') {
+							hasNoreferrer = true;
+							break;
+						}
+						if (tokenLen === 8 && lower.slice(pos, end) === 'noopener')
+							hasNoopener = true;
+						else if (tokenLen === 6 && lower.slice(pos, end) === 'opener')
+							hasOpener = true;
+						pos = end;
 					}
 					if (hasNoreferrer) feature = 'noreferrer';
 					else if (hasNoopener || (target === '_blank' && !hasOpener))

@@ -65,16 +65,24 @@ export function animatedHref(
 		if (!element.hasAttribute(attribute)) continue;
 		const value = element.getAttribute(attribute)!;
 		// `values` is a list, split at semicolons before any is a URL
-		const routed =
-			attribute === 'values'
-				? value.split(';').map(route).join(';')
-				: route(value);
-		if (routed === value) continue;
+		let routed: string;
+		let writtenParts: string[] | undefined;
+		let routedParts: string[] | undefined;
 		if (attribute === 'values') {
-			const written = value.split(';');
-			routed
-				.split(';')
-				.forEach((part, i) => animatedValues.set(part, written[i]));
+			writtenParts = value.split(';');
+			routedParts = new Array<string>(writtenParts.length);
+			for (let i = 0; i < writtenParts.length; i++) {
+				routedParts[i] = route(writtenParts[i]);
+			}
+			routed = routedParts.join(';');
+		} else {
+			routed = route(value);
+		}
+		if (routed === value) continue;
+		if (routedParts && writtenParts) {
+			for (let i = 0; i < routedParts.length; i++) {
+				animatedValues.set(routedParts[i], writtenParts[i]);
+			}
 		} else animatedValues.set(routed, value);
 		element.setAttributeOG(attribute, value);
 		element.setAttribute(attribute, routed);
