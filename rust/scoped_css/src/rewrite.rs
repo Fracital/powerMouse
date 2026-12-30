@@ -2364,7 +2364,17 @@ pub fn rewrite_animation_value<'a>(
                             }
                             item_changed = true;
                             out.push_str(&trimmed[item_last..start]);
-                            out.push_str(mapped);
+                            let needs_quote = tok.len() >= 2
+                                && matches!(tok.as_bytes()[0], b'"' | b'\'')
+                                && tok.as_bytes()[tok.len() - 1] == tok.as_bytes()[0]
+                                && mapped.bytes().any(is_css_space);
+                            if needs_quote {
+                                out.push('"');
+                                out.push_str(mapped);
+                                out.push('"');
+                            } else {
+                                out.push_str(mapped);
+                            }
                             item_last = i;
                         }
                     }

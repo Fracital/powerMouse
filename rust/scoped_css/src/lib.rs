@@ -1047,4 +1047,22 @@ mod tests {
             desc_root.css
         );
     }
+
+    #[test]
+    fn quoted_keyframes_with_whitespace_stay_quoted() {
+        let out = scope_css_core(
+            r#"@keyframes "fade in" { from { opacity: 0; } } .x { animation: "fade in" 1s; }"#,
+            default_cfg(),
+        );
+        assert!(
+            out.css.contains(r#"@keyframes "vdom-vp1-fade in""#),
+            "expected quoted @keyframes name with space, got: {}",
+            out.css
+        );
+        assert!(
+            out.css.contains(r#"animation: "vdom-vp1-fade in" 1s;"#),
+            "expected quoted animation name with space, got: {}",
+            out.css
+        );
+    }
 }

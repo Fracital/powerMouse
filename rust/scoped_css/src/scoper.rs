@@ -19,7 +19,7 @@ use crate::rewrite::{
     write_value_with_urls,
 };
 use crate::scanner::{
-    contains_ascii_ignore_case, decode_css_escapes, is_ident_char, is_unsafe_css_url,
+    contains_ascii_ignore_case, decode_css_escapes, is_css_space, is_ident_char, is_unsafe_css_url,
     match_ascii_lower_at, push_escape_closing_style, strip_comments, trim_css,
 };
 
@@ -775,7 +775,13 @@ impl ScoperState {
                         self.css.push('@');
                         self.css.push_str(&at.name);
                         self.css.push(' ');
-                        push_escape_closing_style(&mut self.css, mapped);
+                        if mapped.bytes().any(|b| is_css_space(b)) {
+                            self.css.push('"');
+                            push_escape_closing_style(&mut self.css, mapped);
+                            self.css.push('"');
+                        } else {
+                            push_escape_closing_style(&mut self.css, mapped);
+                        }
                         self.css.push_str(" { ");
                         write_value_with_urls(
                             &mut self.css,
