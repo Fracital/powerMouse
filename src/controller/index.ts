@@ -3294,8 +3294,10 @@ export class StompController extends EventTarget {
 						continue;
 					}
 					try {
+						const ready = activated(current);
+						ready.catch(() => {});
 						await Promise.race([
-							activated(current),
+							ready,
 							sleep(Math.max(0, deadline - Date.now())),
 						]);
 					} catch {
@@ -10329,14 +10331,22 @@ export class Frame extends EventTarget {
 			});
 		if (!wait) return asked;
 		let late = false;
+		let waitTimer: ReturnType<typeof setTimeout> | undefined;
+		const clearWaitTimer = () => {
+			if (waitTimer !== undefined) {
+				clearTimeout(waitTimer);
+				waitTimer = undefined;
+			}
+		};
+		asked.then(clearWaitTimer, clearWaitTimer);
 		const answer = await Promise.race([
 			asked,
-			new Promise<null>((resolve) =>
-				setTimeout(() => {
+			new Promise<null>((resolve) => {
+				waitTimer = setTimeout(() => {
 					late = true;
 					resolve(null);
-				}, SITE_ANSWER_MS),
-			),
+				}, SITE_ANSWER_MS);
+			}),
 		]);
 		// an agent slower than that (a slot's first start) is heard when it
 		// answers, and the buttons follow
