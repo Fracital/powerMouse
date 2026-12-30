@@ -778,6 +778,9 @@ describe('VirtualGeolocation, VirtualNotification, and VirtualWakeLock', () => {
 			() => new GrantedNotification('Bad', { renotify: true }),
 			TypeError,
 		);
+		const nullOpts = new GrantedNotification('NullOpts', null);
+		assert.deepEqual(nullOpts.actions, []);
+		nullOpts.close();
 	});
 
 	test('VirtualWakeLock & VirtualWakeLockSentinel acquire, release, and reject invalid/disallowed requests', async () => {

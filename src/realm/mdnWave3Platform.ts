@@ -2868,8 +2868,8 @@ export class VirtualNotification extends VirtualEventTarget {
 		this.data =
 			opts.data !== undefined ? virtualStructuredClone(opts.data) : null;
 		this.actions = Object.freeze(
-			Array.isArray(options.actions)
-				? options.actions.slice(0, VirtualNotification.maxActions).map((a) =>
+			Array.isArray(opts.actions)
+				? opts.actions.slice(0, VirtualNotification.maxActions).map((a) =>
 						Object.freeze({
 							action: String(a.action),
 							title: String(a.title),
