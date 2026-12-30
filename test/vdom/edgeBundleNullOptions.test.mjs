@@ -683,3 +683,12 @@ test('VirtualXMLHttpRequest guards non-finite timeout before setTimeout', async 
 		/const rawTimeout = Number\(this\.timeout\);\s*if \(Number\.isFinite\(rawTimeout\) && rawTimeout > 0\)/,
 	);
 });
+
+test('VirtualPerformanceMark rejects non-finite or negative startTime', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/realm/mdnWebPlatform.ts'), 'utf8');
+	assert.match(
+		src,
+		/const startTime = rawStart !== undefined \? Number\(rawStart\) : 0;\s*if \(!Number\.isFinite\(startTime\) \|\| startTime < 0\)/,
+	);
+});

@@ -3434,6 +3434,11 @@ export class VirtualPerformanceMark extends VirtualPerformanceEntry {
 		const opts = markOptions ?? {};
 		const rawStart = opts.startTime;
 		const startTime = rawStart !== undefined ? Number(rawStart) : 0;
+		if (!Number.isFinite(startTime) || startTime < 0) {
+			throw new TypeError(
+				'PerformanceMark startTime must be a non-negative finite number.',
+			);
+		}
 		super(String(markName), 'mark', startTime, 0);
 		const rawDetail = opts.detail;
 		this.detail =
