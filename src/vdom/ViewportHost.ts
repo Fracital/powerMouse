@@ -12944,7 +12944,7 @@ export class ViewportHost {
 		}
 		const w = Math.trunc(bitmap.width);
 		const h = Math.trunc(bitmap.height);
-		if (w <= 0 || h <= 0) {
+		if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
 			closeBitmap();
 			return;
 		}
@@ -13032,7 +13032,15 @@ export class ViewportHost {
 		if (this.transferredCanvases.has(nodeId)) return;
 		const w = Math.trunc(width);
 		const h = Math.trunc(height);
-		if (w <= 0 || h <= 0 || !pixels) return;
+		if (
+			!Number.isFinite(w) ||
+			!Number.isFinite(h) ||
+			w <= 0 ||
+			h <= 0 ||
+			!pixels
+		) {
+			return;
+		}
 		const expectedBytes = w * h * 4;
 		if (pixels.byteLength < expectedBytes) return;
 
@@ -13304,7 +13312,16 @@ export class ViewportHost {
 		if (this.disposed) return;
 		const w = Math.trunc(frame.width);
 		const h = Math.trunc(frame.height);
-		if (w <= 0 || h <= 0 || !frame.data || frame.data.byteLength === 0) return;
+		if (
+			!Number.isFinite(w) ||
+			!Number.isFinite(h) ||
+			w <= 0 ||
+			h <= 0 ||
+			!frame.data ||
+			frame.data.byteLength === 0
+		) {
+			return;
+		}
 
 		if (frame.codec === 'h264') {
 			const codecStr = this.selectPaintH264Codec(w, h, frame.codecString);
@@ -13315,11 +13332,14 @@ export class ViewportHost {
 			if (this.paintNeedKey && !isKey) {
 				return;
 			}
+			const fallbackTs = (frame.frameId ?? 0) * 33333;
 			const tsUs =
 				typeof frame.timestampUs === 'number' &&
 				Number.isFinite(frame.timestampUs)
 					? Math.max(0, Math.trunc(frame.timestampUs))
-					: Math.max(0, Math.trunc((frame.frameId ?? 0) * 33333));
+					: Number.isFinite(fallbackTs)
+						? Math.max(0, Math.trunc(fallbackTs))
+						: 0;
 			try {
 				const chunk = new EncodedVideoChunk({
 					type: isKey ? 'key' : 'delta',

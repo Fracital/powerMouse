@@ -644,3 +644,16 @@ test('VirtualHistory.go and VirtualElement.selectedIndex guard non-finite values
 		/set selectedIndex\(val: number\)\s*\{\s*if \(this\.localName !== 'select'\) return;\s*const n = Number\(val\);\s*const idx = Number\.isFinite\(n\) \? Math\.trunc\(n\) : 0;/,
 	);
 });
+test('ViewportHost canvas bitmap, pixels, and paint frame guard non-finite dimensions', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(resolve('src/vdom/ViewportHost.ts'), 'utf8');
+	assert.match(
+		src,
+		/if \(!Number\.isFinite\(w\) \|\| !Number\.isFinite\(h\) \|\| w <= 0 \|\| h <= 0\)/,
+	);
+	assert.match(src, /const fallbackTs = \(frame\.frameId \?\? 0\) \* 33333;/);
+	assert.match(
+		src,
+		/: Number\.isFinite\(fallbackTs\)\s*\?\s*Math\.max\(0, Math\.trunc\(fallbackTs\)\)\s*:\s*0;/,
+	);
+});
