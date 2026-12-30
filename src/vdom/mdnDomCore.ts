@@ -1940,7 +1940,14 @@ function parseXMLDocument(xml: string): VirtualDocument {
 			);
 		}
 		const tagName = xml.slice(pos + 1, p);
-		const el = doc.createElement(tagName);
+		let el: VirtualElement;
+		try {
+			el = doc.createElement(tagName);
+		} catch {
+			return createParserErrorDocument(
+				`XML parsing error: invalid tag name <${tagName}>`,
+			);
+		}
 		const seenAttrs = new Set<string>();
 		let selfClosing = false;
 		let closed = false;
@@ -2040,7 +2047,8 @@ export type DOMParserSupportedType =
 export class VirtualDOMParser {
 	parseFromString(str: string, type: DOMParserSupportedType): VirtualDocument {
 		const input = String(str);
-		switch (type) {
+		const mime = String(type);
+		switch (mime) {
 			case 'text/html':
 				return parseHTMLDocument(input);
 			case 'text/xml':
@@ -2050,7 +2058,7 @@ export class VirtualDOMParser {
 				return parseXMLDocument(input);
 			default:
 				throw new TypeError(
-					`Failed to execute 'parseFromString' on 'DOMParser': unsupported MIME type '${String(type)}'`,
+					`Failed to execute 'parseFromString' on 'DOMParser': unsupported MIME type '${mime}'`,
 				);
 		}
 	}
@@ -2145,7 +2153,7 @@ export class VirtualAbortSignal extends VirtualEventTarget {
 		const ms = Number(milliseconds);
 		if (!Number.isFinite(ms) || ms < 0) {
 			throw new TypeError(
-				`Failed to execute 'timeout' on 'AbortSignal': invalid timeout ${milliseconds}`,
+				`Failed to execute 'timeout' on 'AbortSignal': invalid timeout ${ms}`,
 			);
 		}
 		const signal = new VirtualAbortSignal();

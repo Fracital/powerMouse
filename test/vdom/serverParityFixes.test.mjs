@@ -22,7 +22,7 @@ export { default as StompURL } from ${JSON.stringify(join(cwd, 'src/StompURL.ts'
 export { Base64Codec } from ${JSON.stringify(join(cwd, 'src/Codecs.ts'))};
 export { sourceMatches } from ${JSON.stringify(join(cwd, 'src/cspSources.ts'))};
 export { VirtualDocument } from ${JSON.stringify(join(cwd, 'src/vdom/VirtualDOM.ts'))};
-export { VirtualNamedNodeMap, VirtualAttr, VirtualRange } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
+export { VirtualNamedNodeMap, VirtualAttr, VirtualRange, VirtualDOMParser, VirtualAbortSignal } from ${JSON.stringify(join(cwd, 'src/vdom/mdnDomCore.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -604,6 +604,40 @@ test('VirtualNamedNodeMap and VirtualRange coerce arguments once', async () => {
 			(err) => err.name === 'IndexSizeError',
 		);
 		assert.equal(offCalls, 1);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualDOMParser returns parsererror on invalid XML tag name and coerces MIME once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const parser = new mod.VirtualDOMParser();
+		const errDoc = parser.parseFromString('<123/>', 'application/xml');
+		assert.equal(errDoc.querySelector('parsererror') !== null, true);
+
+		let mimeCalls = 0;
+		const okDoc = parser.parseFromString('<root/>', {
+			toString() {
+				mimeCalls++;
+				return 'application/xml';
+			},
+		});
+		assert.equal(mimeCalls, 1);
+		assert.equal(okDoc.querySelector('root') !== null, true);
+
+		let msCalls = 0;
+		assert.throws(
+			() =>
+				mod.VirtualAbortSignal.timeout({
+					valueOf() {
+						msCalls++;
+						return -5;
+					},
+				}),
+			(err) => err instanceof TypeError,
+		);
+		assert.equal(msCalls, 1);
 	} finally {
 		cleanup();
 	}
