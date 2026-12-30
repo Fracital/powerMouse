@@ -70,13 +70,8 @@ const SVG_URL_ATTRS = [
 ] as const;
 
 const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
-const CAMEL_RE = /[A-Z]/g;
 const KEBAB_RE = /-([a-z])/g;
 const EMPTY: [] = [];
-
-function camelReplacer(ch: string): string {
-	return `-${ch.toLowerCase()}`;
-}
 
 function kebabReplacer(_: string, ch: string): string {
 	return ch.toUpperCase();
@@ -94,7 +89,17 @@ function transformSvgUrlAttr(
 }
 
 function camelToKebab(prop: string): string {
-	return prop.replace(CAMEL_RE, camelReplacer);
+	const len = prop.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = prop.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			out += prop.slice(last, i) + '-' + String.fromCharCode(c + 32);
+			last = i + 1;
+		}
+	}
+	return last === 0 ? prop : out + prop.slice(last);
 }
 
 function kebabToCamel(attr: string): string {

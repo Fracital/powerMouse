@@ -20,7 +20,16 @@ export interface MimeType {
 }
 
 const TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/;
-const QUOTED_RE = /^"(.*)"$/;
+function stripQuotes(s: string): string {
+	const len = s.length;
+	if (len < 2 || s.charCodeAt(0) !== 34 || s.charCodeAt(len - 1) !== 34)
+		return s;
+	for (let i = 1; i < len - 1; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return s;
+	}
+	return s.slice(1, -1);
+}
 
 /** a MIME type string's essence and charset, null when it does not parse */
 export function parseMime(value: string | null): MimeType | null {
@@ -42,11 +51,7 @@ export function parseMime(value: string | null): MimeType | null {
 			eq < end &&
 			value.slice(start, eq).trim().toLowerCase() === 'charset'
 		) {
-			charset =
-				value
-					.slice(eq + 1, end)
-					.trim()
-					.replace(QUOTED_RE, '$1') || null;
+			charset = stripQuotes(value.slice(eq + 1, end).trim()) || null;
 			break;
 		}
 		pos = next;
