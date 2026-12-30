@@ -2385,6 +2385,10 @@ function emitJitExpr(expr: Expr, locals: JitScope): string {
 			for (const p of expr.params) ownSet.add(p);
 			collectDeclaredLocals(expr.body, ownSet);
 			const innerLocals: JitScope = { set: ownSet, parent: locals };
+			if (expr.isArrow) {
+				// Preserve non-constructibility for arrows and bound arrows in Tier 2 JIT.
+				return `((${expr.params.join(', ')}) => { ${joinJitStmts(expr.body, innerLocals)} })`;
+			}
 			return `(function ${expr.name ?? ''}(${expr.params.join(', ')}) { ${joinJitStmts(expr.body, innerLocals)} })`;
 		}
 	}

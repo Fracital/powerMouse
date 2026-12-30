@@ -1043,4 +1043,33 @@ describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () 
 			'<arrow>:foo',
 		);
 	});
+
+	it('keeps arrow and bound-arrow non-constructible after Tier 2 JIT promotion', () => {
+		const env = { Object, Array, TypeError, Error };
+		const compileJit = (source) => {
+			const keys = Object.keys(env);
+			const fn = new Function(...keys, source);
+			return (runtimeEnv) => fn(...keys.map((k) => runtimeEnv[k]));
+		};
+		for (const src of [
+			'(function(){ const f = () => 1; try { new f(); return "BAD"; } catch (e) { return e.name; } })();',
+			'(function(){ const f = () => 1; const b = f.bind(null); try { new b(); return "BAD"; } catch (e) { return e.name; } })();',
+		]) {
+			const mod = compileToBytecode(src, 'w63_jit_arrow.js');
+			assert.ok(mod !== null);
+			const interp = new BytecodeEngine(mod, {
+				executionMode: 'bytecode',
+			}).execute(env);
+			const jitEng = new BytecodeEngine(mod, {
+				executionMode: 'auto',
+				hotThreshold: 1,
+			});
+			let jitOut;
+			for (let i = 0; i < 3; i++) {
+				jitOut = jitEng.execute(env, { compileJit });
+			}
+			assert.equal(interp, 'TypeError');
+			assert.equal(jitOut, 'TypeError');
+		}
+	});
 });
