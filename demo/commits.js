@@ -61,6 +61,7 @@ const AVATAR_RETRY = 10 * 60000;
 const MAX_AVATARS = 256;
 const MAX_AVATAR_BYTES = 256 * 1024;
 const AVATAR_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+const NOREPLY_EMAIL_RE = /^(\d+)\+[^@]+@users\.noreply\.github\.com$/i;
 
 const run = promisify(execFile);
 
@@ -169,11 +170,12 @@ export function createCommits({
 	function avatarOf(email) {
 		if (!avatarHost) return null;
 		if (github.avatars[email]) return github.avatars[email];
-		const noreply = /^(\d+)\+[^@]+@users\.noreply\.github\.com$/i.exec(email);
-		if (noreply) return `${avatarHost}/u/${noreply[1]}?v=4`;
-		return email
-			? `${avatarHost}/u/e?email=${encodeURIComponent(email)}`
-			: null;
+		if (!email) return null;
+		if (email.includes('+')) {
+			const noreply = NOREPLY_EMAIL_RE.exec(email);
+			if (noreply) return `${avatarHost}/u/${noreply[1]}?v=4`;
+		}
+		return `${avatarHost}/u/e?email=${encodeURIComponent(email)}`;
 	}
 
 	// ---- avatars --------------------------------------------------------
@@ -218,8 +220,9 @@ export function createCommits({
 					headers: { accept: 'image/*' },
 					signal: AbortSignal.timeout(10000),
 				});
-				const type = (response.headers.get('content-type') ?? '')
-					.split(';')[0]
+				const rawType = response.headers.get('content-type') ?? '';
+				const semi = rawType.indexOf(';');
+				const type = (semi === -1 ? rawType : rawType.slice(0, semi))
 					.trim()
 					.toLowerCase();
 				if (!response.ok || !AVATAR_TYPES.test(type)) return null;
