@@ -131,7 +131,13 @@ export function listenLocalhostDns() {
 			socket.removeListener('error', reject);
 			resolve({
 				address: `127.0.0.1:${socket.address().port}`,
-				close: () => socket.close(),
+				close: () => {
+					try {
+						socket.close();
+					} catch {
+						// socket already closed
+					}
+				},
 			});
 		});
 	});

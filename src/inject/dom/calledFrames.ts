@@ -727,6 +727,7 @@ export function calledFrames(
 		if (kid.calling !== port || !token) {
 			if (kid.calling === port) release(kid);
 			port.close();
+			port2.close();
 			return;
 		}
 		const { how } = want;
@@ -804,6 +805,7 @@ export function calledFrames(
 			port.onmessage = null;
 			if (kid.calling === port) release(kid);
 			port.close();
+			port2.close();
 			return;
 		}
 		const answer = await answered;
