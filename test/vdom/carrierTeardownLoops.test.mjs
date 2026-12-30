@@ -29,7 +29,7 @@ test('carrierClient isolates rider teardown loops', () => {
 
 	const hide = sliceAfter(
 		source,
-		"addEventListener('pagehide', (event) => {",
+		'const onPageHide = (event: Event) => {',
 		360,
 	);
 	assert.match(

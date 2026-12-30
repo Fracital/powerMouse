@@ -30,8 +30,11 @@ test('serveTransport clears DECORATE_TIMEOUT_MS timer when decorate settles', ()
 	);
 	assert.ok(
 		src.includes(
-			'let decorateTimer: ReturnType<typeof setTimeout> | undefined; const decorated = await Promise.race([ decorate(new URL(url), given), new Promise<null>((resolve) => { decorateTimer = setTimeout( () => resolve(null), DECORATE_TIMEOUT_MS, ); }), ]).finally(() => { clearTimeout(decorateTimer); });',
-		),
-		'serveTransport must clear decorate timeout timer in finally',
+			'const clearDecorateTimer = () => clearTimeout(decorateTimer);',
+		) &&
+			src.includes(
+				'decorateCall.then(clearDecorateTimer, clearDecorateTimer);',
+			),
+		'serveTransport must clear decorate timeout timer when decorate settles',
 	);
 });
