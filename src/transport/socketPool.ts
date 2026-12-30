@@ -162,10 +162,13 @@ export function fieldsOf(url: URL, headers: RawHeaders): PoolFields {
 			const value = header[1];
 			if (name === REQUEST_QUEUE || name.toLowerCase() === REQUEST_QUEUE) {
 				const [u, c, named, at, kind] = value.split(' ');
-				fields.urgency = Number(u) || 0;
+				const rawUrgency = Number(u);
+				fields.urgency = Number.isFinite(rawUrgency) ? rawUrgency : 0;
 				fields.credentials = c ?? fields.credentials;
 				fields.id = named ?? '';
-				fields.asked = Number(at) || fields.asked;
+				const rawAsked = Number(at);
+				fields.asked =
+					Number.isFinite(rawAsked) && rawAsked > 0 ? rawAsked : fields.asked;
 				fields.image = kind === 'image';
 			} else if (
 				name === NETWORK_PARTITION ||
