@@ -32,6 +32,7 @@ export { VirtualUIEvent, VirtualMouseEvent, VirtualKeyboardEvent, VirtualErrorEv
 export { VirtualTextDecoder, VirtualBlob, VirtualResponse, VirtualPerformance, VirtualHistory, virtualAtob } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebPlatform.ts'))};
 export { VirtualSelection, VirtualNotification, VirtualGeolocation, VirtualWakeLock, VirtualDataTransfer } from ${JSON.stringify(join(cwd, 'src/realm/mdnWave3Platform.ts'))};
 export { VirtualTransformStream, VirtualByteLengthQueuingStrategy, VirtualReadableStream, VirtualWritableStream } from ${JSON.stringify(join(cwd, 'src/realm/mdnStreamsCrypto.ts'))};
+export { VirtualAudioParam, VirtualRTCSessionDescription } from ${JSON.stringify(join(cwd, 'src/realm/mdnWebAudioRtc.ts'))};
 `,
 			resolveDir: cwd,
 			loader: 'ts',
@@ -1217,6 +1218,66 @@ test('VirtualByteLengthQueuingStrategy.size returns byteLength directly and pipe
 			() => rs.pipeTo(ws, { signal: fakeSignal }),
 			(err) => err.name === 'AbortError',
 		);
+	} finally {
+		cleanup();
+	}
+});
+
+test('VirtualAudioParam and VirtualRTCSessionDescription coerce enum strings once', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const param = new mod.VirtualAudioParam(1, 'a-rate');
+		let rateCalls = 0;
+		param.automationRate = {
+			toString() {
+				rateCalls++;
+				return 'k-rate';
+			},
+		};
+		assert.equal(rateCalls, 1);
+		assert.equal(param.automationRate, 'k-rate');
+
+		let badRateCalls = 0;
+		assert.throws(
+			() => {
+				param.automationRate = {
+					toString() {
+						badRateCalls++;
+						return 'bad-rate';
+					},
+				};
+			},
+			(err) => err instanceof TypeError,
+		);
+		assert.equal(badRateCalls, 1);
+
+		let sdpCalls = 0;
+		const desc = new mod.VirtualRTCSessionDescription({
+			type: {
+				toString() {
+					sdpCalls++;
+					return 'offer';
+				},
+			},
+			sdp: 'v=0',
+		});
+		assert.equal(sdpCalls, 1);
+		assert.equal(desc.type, 'offer');
+
+		let badSdpCalls = 0;
+		assert.throws(
+			() =>
+				new mod.VirtualRTCSessionDescription({
+					type: {
+						toString() {
+							badSdpCalls++;
+							return 'bogus';
+						},
+					},
+				}),
+			(err) => err instanceof TypeError,
+		);
+		assert.equal(badSdpCalls, 1);
 	} finally {
 		cleanup();
 	}

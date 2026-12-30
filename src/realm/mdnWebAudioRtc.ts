@@ -347,10 +347,11 @@ export class VirtualAudioParam {
 	}
 
 	set automationRate(rate: VirtualAutomationRate) {
-		if (rate !== 'a-rate' && rate !== 'k-rate') {
-			throw new TypeError(`Invalid automationRate: ${String(rate)}`);
+		const r = String(rate);
+		if (r !== 'a-rate' && r !== 'k-rate') {
+			throw new TypeError(`Invalid automationRate: ${r}`);
 		}
-		this.#automationRate = rate;
+		this.#automationRate = r;
 	}
 
 	get value(): number {
@@ -859,10 +860,11 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 	}
 
 	set channelCountMode(mode: VirtualChannelCountMode) {
-		if (mode !== 'max' && mode !== 'clamped-max' && mode !== 'explicit') {
-			throw new TypeError(`Invalid channelCountMode: ${String(mode)}`);
+		const m = String(mode);
+		if (m !== 'max' && m !== 'clamped-max' && m !== 'explicit') {
+			throw new TypeError(`Invalid channelCountMode: ${m}`);
 		}
-		this.#channelCountMode = mode;
+		this.#channelCountMode = m;
 	}
 
 	get channelInterpretation(): VirtualChannelInterpretation {
@@ -870,10 +872,11 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 	}
 
 	set channelInterpretation(interp: VirtualChannelInterpretation) {
-		if (interp !== 'speakers' && interp !== 'discrete') {
-			throw new TypeError(`Invalid channelInterpretation: ${String(interp)}`);
+		const i = String(interp);
+		if (i !== 'speakers' && i !== 'discrete') {
+			throw new TypeError(`Invalid channelInterpretation: ${i}`);
 		}
-		this.#channelInterpretation = interp;
+		this.#channelInterpretation = i;
 	}
 
 	connect(
@@ -2488,10 +2491,11 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 			'notch',
 			'allpass',
 		];
-		if (!valid.includes(value)) {
-			throw new TypeError(`Invalid BiquadFilterType: ${String(value)}`);
+		const t = String(value);
+		if (!valid.includes(t as VirtualBiquadFilterType)) {
+			throw new TypeError(`Invalid BiquadFilterType: ${t}`);
 		}
-		this.#type = value;
+		this.#type = t as VirtualBiquadFilterType;
 	}
 
 	getFrequencyResponse(
@@ -3413,16 +3417,17 @@ export class VirtualRTCSessionDescription {
 	readonly sdp: string;
 
 	constructor(init: VirtualRTCSessionDescriptionInit) {
+		const type = init ? String(init.type) : '';
 		if (
 			!init ||
-			(init.type !== 'offer' &&
-				init.type !== 'pranswer' &&
-				init.type !== 'answer' &&
-				init.type !== 'rollback')
+			(type !== 'offer' &&
+				type !== 'pranswer' &&
+				type !== 'answer' &&
+				type !== 'rollback')
 		) {
-			throw new TypeError(`Invalid RTCSdpType: ${String(init?.type)}`);
+			throw new TypeError(`Invalid RTCSdpType: ${type}`);
 		}
-		this.type = init.type;
+		this.type = type;
 		this.sdp = init.sdp !== undefined ? String(init.sdp) : '';
 	}
 
