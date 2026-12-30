@@ -882,7 +882,9 @@ export class SwEdgeBundleManager {
 				: null;
 		}
 
-		const waitCap = Math.min(this.waitTimeoutMs, MAX_WAIT_TIMEOUT_MS);
+		const waitCap = Number.isFinite(this.waitTimeoutMs)
+			? Math.min(this.waitTimeoutMs, MAX_WAIT_TIMEOUT_MS)
+			: MAX_WAIT_TIMEOUT_MS;
 		if (
 			(this.activeStreams <= 0 && this.activeNavigations.size === 0) ||
 			waitCap <= 0
