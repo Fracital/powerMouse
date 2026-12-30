@@ -474,7 +474,11 @@ export function splitForStores(
 			}
 			if (chunk.done) {
 				for (let i = 0; i < stores.length; i++) {
-					stores[i]?.close();
+					try {
+						stores[i]?.close();
+					} catch {
+						/* store branch already closed or errored */
+					}
 					stores[i] = null;
 				}
 				if (!cancelled) {
