@@ -226,11 +226,12 @@ export function getHolyWispRuntimeCandidates(
 		env?: Record<string, string | undefined>;
 		platform?: string;
 		homeDir?: string;
-	} = {},
+	} | null = {},
 ): string[] {
-	const env = options.env ?? defaultEnv();
-	const platform = options.platform ?? defaultPlatform();
-	const home = options.homeDir ?? defaultHomeDir(env);
+	const opts = options ?? {};
+	const env = opts.env ?? defaultEnv();
+	const platform = opts.platform ?? defaultPlatform();
+	const home = opts.homeDir ?? defaultHomeDir(env);
 	const out: string[] = [];
 
 	const envFile = env.HOLYWISP_RUNTIME_FILE?.trim();
@@ -409,15 +410,16 @@ function parseRuntimeManifest(raw: string): HolyWispRuntimeManifest | null {
  * are ignored cleanly.
  */
 export async function discoverHolyWispRuntime(
-	options: DiscoverHolyWispOptions = {},
+	options: DiscoverHolyWispOptions | null = {},
 ): Promise<DiscoveredHolyWispRuntime | null> {
-	const env = options.env ?? defaultEnv();
-	const timeoutMs = options.timeoutMs ?? 800;
-	const fetchFn = options.fetch ?? globalThis.fetch;
-	const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
-	const readFile = options.readFile ?? defaultReadFile;
-	const checkHealth = options.checkHealth !== false;
-	const checkPid = options.checkPid !== false;
+	const opts = options ?? {};
+	const env = opts.env ?? defaultEnv();
+	const timeoutMs = opts.timeoutMs ?? 800;
+	const fetchFn = opts.fetch ?? globalThis.fetch;
+	const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive;
+	const readFile = opts.readFile ?? defaultReadFile;
+	const checkHealth = opts.checkHealth !== false;
+	const checkPid = opts.checkPid !== false;
 
 	const envUrl = env.HOLYWISP_URL?.trim();
 	if (envUrl) {
@@ -456,8 +458,8 @@ export async function discoverHolyWispRuntime(
 	const envFile = env.HOLYWISP_RUNTIME_FILE?.trim();
 	const candidates = getHolyWispRuntimeCandidates({
 		env,
-		platform: options.platform,
-		homeDir: options.homeDir,
+		platform: opts.platform,
+		homeDir: opts.homeDir,
 	});
 
 	for (const candidate of candidates) {
@@ -711,10 +713,10 @@ export function readSystemHostsFile(
 		platform?: string;
 		env?: Record<string, string | undefined>;
 		path?: string;
-	} = {},
+	} | null = {},
 ): Array<{ host: string; ip: string }> {
-	const filePath =
-		options.path ?? getSystemHostsPath(options.platform, options.env);
+	const opts = options ?? {};
+	const filePath = opts.path ?? getSystemHostsPath(opts.platform, opts.env);
 	const text = defaultReadFile(filePath);
 	if (!text) return [];
 	return parseHostsFile(text);

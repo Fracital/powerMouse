@@ -49,3 +49,23 @@ test('installCommand accepts null options', async () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('localNetwork helpers accept null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-localnet-null-opts-'));
+	const outFile = join(tempDir, 'localNetwork.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/transport/localNetwork.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		assert.ok(Array.isArray(mod.getHolyWispRuntimeCandidates(null)));
+		assert.ok(Array.isArray(mod.readSystemHostsFile(null)));
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
