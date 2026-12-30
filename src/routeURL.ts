@@ -730,6 +730,7 @@ export function parseDataURI(pathname: string): DataURI {
 	let data = pathname.slice(comma + 1);
 	const semi = type.indexOf(';');
 	const mime = semi === -1 ? type : type.slice(0, semi);
+	const attributes: string[] = [];
 	let isBase64 = false;
 	if (semi !== -1) {
 		let pos = semi + 1;
@@ -737,9 +738,10 @@ export function parseDataURI(pathname: string): DataURI {
 		while (pos <= len) {
 			const next = type.indexOf(';', pos);
 			const end = next === -1 ? len : next;
-			if (end - pos === 6 && type.slice(pos, end) === 'base64') {
+			const attr = type.slice(pos, end);
+			attributes.push(attr);
+			if (end - pos === 6 && attr === 'base64') {
 				isBase64 = true;
-				break;
 			}
 			if (next === -1) break;
 			pos = next + 1;
