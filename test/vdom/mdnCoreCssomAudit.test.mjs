@@ -926,5 +926,18 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		};
 		assert.throws(() => VirtualAbortSignal.timeout(badMs), TypeError);
 		assert.equal(msCoercions, 1);
+
+		const range = new VirtualRange();
+		let howCoercions = 0;
+		const badHow = {
+			valueOf() {
+				howCoercions++;
+				return 99;
+			},
+		};
+		assert.throws(() => range.compareBoundaryPoints(badHow, range), {
+			name: 'NotSupportedError',
+		});
+		assert.equal(howCoercions, 1);
 	});
 });

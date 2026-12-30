@@ -699,7 +699,7 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 		const existing = this._attrs.get(key);
 		if (!existing) {
 			throw new VirtualDOMException(
-				`Attribute '${raw}' not found.`,
+				`Attribute '${key}' not found.`,
 				'NotFoundError',
 			);
 		}
@@ -1119,14 +1119,16 @@ export class VirtualRange {
 	}
 
 	compareBoundaryPoints(how: number, sourceRange: VirtualRange): number {
+		const rawHow = Number(how);
+		const mode = Number.isFinite(rawHow) ? Math.trunc(rawHow) : NaN;
 		if (
-			how !== VirtualRange.START_TO_START &&
-			how !== VirtualRange.START_TO_END &&
-			how !== VirtualRange.END_TO_END &&
-			how !== VirtualRange.END_TO_START
+			mode !== VirtualRange.START_TO_START &&
+			mode !== VirtualRange.START_TO_END &&
+			mode !== VirtualRange.END_TO_END &&
+			mode !== VirtualRange.END_TO_START
 		) {
 			throw new VirtualDOMException(
-				`Invalid comparison constant ${how}.`,
+				`Invalid comparison constant ${rawHow}.`,
 				'NotSupportedError',
 			);
 		}
@@ -1142,7 +1144,7 @@ export class VirtualRange {
 		let srcNode: VirtualNode;
 		let srcOffset: number;
 
-		switch (how) {
+		switch (mode) {
 			case VirtualRange.START_TO_START:
 				thisNode = this._startContainer;
 				thisOffset = this._startOffset;
