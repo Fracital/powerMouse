@@ -2038,6 +2038,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave346_dom_mutations_attr_escape_foreign_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3460_0346;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<select><optgroup label=\"g\"><option selected value=\"1&amp;2\">o</option></optgroup></select>",
+			"<svg><defs><filter id=\"f\"><feGaussianBlur stdDeviation=\"2\"/></filter></defs><foreignObject><span>x</span></foreignObject></svg>",
+			"<math><mfrac><mi>a</mi><mi>b</mi></mfrac><annotation-xml encoding=\"text/html\"><div>y</div></annotation-xml></math>",
+			"<script type=\"module\">const t=`</script><style></style>`;</script><style>@layer a{b{content:\"</style>\"}}</style>",
+			"<xmp><title>t</title></xmp><textarea><b>b</b></textarea><noscript><img src=x onerror=y></noscript>",
+			"<div data-q=\"a&quot;b'c\" data-r='x&lt;y' checked=checked disabled></div>",
+			"<a href=\"https://example.com/?k=1&amp;v=2",
+			"</foreignObject",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
