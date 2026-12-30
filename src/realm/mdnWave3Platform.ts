@@ -1797,8 +1797,9 @@ export class VirtualCustomElementRegistry {
 		}
 
 		const observedAttributes = new Set<string>();
-		if (constructor.observedAttributes !== undefined) {
-			for (const attr of constructor.observedAttributes) {
+		const rawObserved = constructor.observedAttributes;
+		if (rawObserved !== undefined) {
+			for (const attr of rawObserved) {
 				observedAttributes.add(String(attr));
 			}
 		}

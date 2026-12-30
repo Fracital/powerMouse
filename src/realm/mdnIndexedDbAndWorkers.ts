@@ -2393,9 +2393,16 @@ export class VirtualCache {
 			return this.#entries.map((e) => e.response.clone());
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
+		const normalizedOpts = options
+			? {
+					ignoreMethod: Boolean(options.ignoreMethod),
+					ignoreSearch: Boolean(options.ignoreSearch),
+					ignoreVary: Boolean(options.ignoreVary),
+				}
+			: undefined;
 		const results: Response[] = [];
 		for (const entry of this.#entries) {
-			if (this.#matches(entry, queryReq, options)) {
+			if (this.#matches(entry, queryReq, normalizedOpts)) {
 				results.push(entry.response.clone());
 			}
 		}
