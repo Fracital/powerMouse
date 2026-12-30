@@ -420,3 +420,40 @@ test('dataset validates invalid property and attribute names per HTML spec', asy
 		cleanup();
 	}
 });
+
+test('insertAdjacentElement/Text and toggleAttribute coerce once and throw spec SyntaxError', async () => {
+	const { mod, cleanup } = await loadModules();
+	try {
+		const doc = new mod.VirtualDocument();
+		const host = doc.createElement('div');
+		const child = doc.createElement('span');
+		let toggleCalls = 0;
+		const attrKey = {
+			toString() {
+				toggleCalls++;
+				return 'data-flag';
+			},
+		};
+		assert.equal(host.toggleAttribute(attrKey), true);
+		assert.equal(toggleCalls, 1);
+		assert.equal(host.hasAttribute('data-flag'), true);
+
+		assert.equal(
+			host.insertAdjacentElement({ toString: () => 'beforeend' }, child),
+			child,
+		);
+		host.insertAdjacentText({ toString: () => 'afterbegin' }, 'hi');
+		assert.equal(host.textContent, 'hi');
+
+		assert.throws(
+			() => host.insertAdjacentElement('invalid', child),
+			(err) => err.name === 'SyntaxError' && err instanceof DOMException,
+		);
+		assert.throws(
+			() => host.insertAdjacentText('invalid', 'x'),
+			(err) => err.name === 'SyntaxError' && err instanceof DOMException,
+		);
+	} finally {
+		cleanup();
+	}
+});

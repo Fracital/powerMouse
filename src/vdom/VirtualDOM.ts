@@ -5713,20 +5713,21 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	toggleAttribute(name: string, force?: boolean): boolean {
-		const has = this.hasAttribute(name);
+		const attr = String(name);
+		const has = this.hasAttribute(attr);
 		if (force === true) {
-			if (!has) this.setAttribute(name, '');
+			if (!has) this.setAttribute(attr, '');
 			return true;
 		}
 		if (force === false) {
-			if (has) this.removeAttribute(name);
+			if (has) this.removeAttribute(attr);
 			return false;
 		}
 		if (has) {
-			this.removeAttribute(name);
+			this.removeAttribute(attr);
 			return false;
 		}
-		this.setAttribute(name, '');
+		this.setAttribute(attr, '');
 		return true;
 	}
 
@@ -5932,7 +5933,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		position: string,
 		element: VirtualElement,
 	): VirtualElement | null {
-		const pos = position.toLowerCase();
+		const rawPos = String(position);
+		const pos = rawPos.toLowerCase();
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return null;
 			return this.parentNode.insertBefore(element, this);
@@ -5947,13 +5949,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			if (!this.parentNode) return null;
 			return this.parentNode.insertBefore(element, this.nextSibling);
 		}
-		throw new SyntaxError(
-			`Failed to execute 'insertAdjacentElement': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		throw createDOMException(
+			`Failed to execute 'insertAdjacentElement': The value provided ('${rawPos}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+			'SyntaxError',
 		);
 	}
 
 	insertAdjacentText(position: string, text: string): void {
-		const pos = position.toLowerCase();
+		const rawPos = String(position);
+		const pos = rawPos.toLowerCase();
 		const doc = this.ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
@@ -5976,8 +5980,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			);
 			return;
 		}
-		throw new SyntaxError(
-			`Failed to execute 'insertAdjacentText': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		throw createDOMException(
+			`Failed to execute 'insertAdjacentText': The value provided ('${rawPos}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+			'SyntaxError',
 		);
 	}
 
