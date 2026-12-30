@@ -385,6 +385,16 @@ function definedFn(doc: Doc, id: string, key: string): Promise<Defined> {
 	return new natives.Promise((resolve) => doc.waiting.set(name, resolve));
 }
 
+function failRoute(doc: Doc, id: string, key: string, route: string) {
+	const name = `${id}|${key}`;
+	const waiter = doc.waiting.get(name);
+	if (!waiter) return;
+	doc.waiting.delete(name);
+	waiter(() => {
+		throw new natives.Error(`Could not load the script ${route}`);
+	});
+}
+
 /** load a route's script in the document now (an injection): its function, when it ran */
 function loadRoute(
 	doc: Doc,
@@ -398,10 +408,7 @@ function loadRoute(
 	// about:blank one's requests do not reach it): its creator fetches the
 	// route, and it runs as the frame's script
 	if (doc !== mainDoc) {
-		const failed = () =>
-			doc.waiting.get(`${id}|${key}`)?.(() => {
-				throw new natives.Error(`Could not load the script ${route}`);
-			});
+		const failed = () => failRoute(doc, id, key, route);
 		natives
 			.fetch(route)
 			.then((response) =>
@@ -464,9 +471,7 @@ function loadRoute(
 	loaded.then(done, done);
 	call(natives.addEventListener, script, 'error', () => {
 		done();
-		doc.waiting.get(`${id}|${key}`)?.(() => {
-			throw new natives.Error(`Could not load the script ${route}`);
-		});
+		failRoute(doc, id, key, route);
 	});
 	call(natives.appendChild, parent, script);
 	return loaded;
