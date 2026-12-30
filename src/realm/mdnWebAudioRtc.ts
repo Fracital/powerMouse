@@ -2915,7 +2915,7 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 
 	constructor(options: VirtualAudioContextOptions = {}) {
 		const opts = options ?? {};
-		const sampleRate = opts.sampleRate ?? 44100;
+		const sampleRate = Number(opts.sampleRate ?? 44100);
 		super(sampleRate, 2);
 		this._audioCtxId = nextAudioContextId++;
 		this._state = 'running';
@@ -3092,8 +3092,8 @@ export class VirtualOfflineAudioContext extends VirtualBaseAudioContext {
 		let length: number;
 		let sampleRate: number;
 		if (typeof arg1 === 'object' && arg1 !== null) {
-			numberOfChannels = arg1.numberOfChannels ?? 1;
-			length = Math.floor(arg1.length);
+			numberOfChannels = Math.floor(Number(arg1.numberOfChannels ?? 1));
+			length = Math.floor(Number(arg1.length));
 			sampleRate = Number(arg1.sampleRate);
 		} else {
 			numberOfChannels = Math.floor(arg1);
@@ -3159,7 +3159,8 @@ export class VirtualOfflineAudioContext extends VirtualBaseAudioContext {
 	}
 
 	async suspend(suspendTime: number): Promise<void> {
-		if (!Number.isFinite(suspendTime) || suspendTime < 0) {
+		const time = Number(suspendTime);
+		if (!Number.isFinite(time) || time < 0) {
 			throw new VirtualAudioRtcDOMException(
 				'suspendTime must be non-negative',
 				'InvalidStateError',
@@ -3473,24 +3474,40 @@ export class VirtualRTCIceCandidate {
 
 	constructor(init: VirtualRTCIceCandidateInit = {}) {
 		const opts = init ?? {};
+		const rawCandidate = opts.candidate;
+		const rawSdpMid = opts.sdpMid;
+		const rawSdpMLineIndex = opts.sdpMLineIndex;
+		const rawUsernameFragment = opts.usernameFragment;
 		if (
-			opts.sdpMid === undefined &&
-			opts.sdpMLineIndex === undefined &&
-			opts.candidate === undefined
+			rawSdpMid === undefined &&
+			rawSdpMLineIndex === undefined &&
+			rawCandidate === undefined
 		) {
 			this.candidate = '';
 			this.sdpMid = null;
 			this.sdpMLineIndex = null;
 		} else {
-			if (opts.sdpMid === null && opts.sdpMLineIndex === null) {
+			if (rawSdpMid === null && rawSdpMLineIndex === null) {
 				throw new TypeError('sdpMid and sdpMLineIndex cannot both be null');
 			}
-			this.candidate =
-				opts.candidate !== undefined ? String(opts.candidate) : '';
-			this.sdpMid = opts.sdpMid ?? null;
-			this.sdpMLineIndex = opts.sdpMLineIndex ?? null;
+			this.candidate = rawCandidate !== undefined ? String(rawCandidate) : '';
+			this.sdpMid =
+				rawSdpMid !== undefined && rawSdpMid !== null
+					? String(rawSdpMid)
+					: null;
+			if (rawSdpMLineIndex !== undefined && rawSdpMLineIndex !== null) {
+				const idx = Number(rawSdpMLineIndex);
+				this.sdpMLineIndex = Number.isFinite(idx)
+					? Math.trunc(idx) & 0xffff
+					: 0;
+			} else {
+				this.sdpMLineIndex = null;
+			}
 		}
-		this.usernameFragment = opts.usernameFragment ?? null;
+		this.usernameFragment =
+			rawUsernameFragment !== undefined && rawUsernameFragment !== null
+				? String(rawUsernameFragment)
+				: null;
 
 		let foundation: string | null = null;
 		let component: 'rtp' | 'rtcp' | null = null;
@@ -3609,12 +3626,32 @@ export class VirtualRTCDataChannel extends VirtualAudioRtcEventTarget {
 		super();
 		const opts = init ?? {};
 		this.label = String(label);
-		this.ordered = opts.ordered ?? true;
-		this.maxPacketLifeTime = opts.maxPacketLifeTime ?? null;
-		this.maxRetransmits = opts.maxRetransmits ?? null;
-		this.protocol = opts.protocol ?? '';
+		this.ordered = Boolean(opts.ordered ?? true);
+		const rawMaxPacketLifeTime = opts.maxPacketLifeTime;
+		if (rawMaxPacketLifeTime !== undefined && rawMaxPacketLifeTime !== null) {
+			const n = Number(rawMaxPacketLifeTime);
+			this.maxPacketLifeTime = Number.isFinite(n)
+				? Math.trunc(n) & 0xffff
+				: null;
+		} else {
+			this.maxPacketLifeTime = null;
+		}
+		const rawMaxRetransmits = opts.maxRetransmits;
+		if (rawMaxRetransmits !== undefined && rawMaxRetransmits !== null) {
+			const n = Number(rawMaxRetransmits);
+			this.maxRetransmits = Number.isFinite(n) ? Math.trunc(n) & 0xffff : null;
+		} else {
+			this.maxRetransmits = null;
+		}
+		this.protocol = String(opts.protocol ?? '');
 		this.negotiated = Boolean(opts.negotiated);
-		this.id = opts.id ?? null;
+		const rawId = opts.id;
+		if (rawId !== undefined && rawId !== null) {
+			const n = Number(rawId);
+			this.id = Number.isFinite(n) ? Math.trunc(n) & 0xffff : null;
+		} else {
+			this.id = null;
+		}
 	}
 
 	get readyState(): VirtualRTCDataChannelState {
@@ -4565,7 +4602,7 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 	) {
 		super();
 		const opts = options ?? {};
-		const requestedMime = opts.mimeType ?? '';
+		const requestedMime = String(opts.mimeType ?? '');
 		if (requestedMime && !VirtualMediaRecorder.isTypeSupported(requestedMime)) {
 			throw new VirtualAudioRtcDOMException(
 				`Unsupported MediaRecorder mimeType: ${requestedMime}`,
@@ -4576,10 +4613,13 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 		this.mimeType =
 			requestedMime ||
 			(stream.getVideoTracks().length > 0 ? 'video/webm' : 'audio/webm');
+		const fallbackBps = opts.bitsPerSecond;
+		const audioBps = Number(opts.audioBitsPerSecond ?? fallbackBps ?? 128000);
+		const videoBps = Number(opts.videoBitsPerSecond ?? fallbackBps ?? 2500000);
 		this.audioBitsPerSecond =
-			opts.audioBitsPerSecond ?? opts.bitsPerSecond ?? 128000;
+			Number.isFinite(audioBps) && audioBps >= 0 ? audioBps : 128000;
 		this.videoBitsPerSecond =
-			opts.videoBitsPerSecond ?? opts.bitsPerSecond ?? 2500000;
+			Number.isFinite(videoBps) && videoBps >= 0 ? videoBps : 2500000;
 	}
 
 	get state(): VirtualRecordingState {
@@ -4597,19 +4637,18 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 		this.#chunkSeq = 0;
 		this.dispatchEvent(new VirtualAudioRtcEvent('start'));
 
-		if (
-			timeslice !== undefined &&
-			Number.isFinite(timeslice) &&
-			timeslice > 0
-		) {
-			this.#timerId = setInterval(
-				() => {
-					if (this.#state === 'recording') {
-						this.#emitChunk();
-					}
-				},
-				Math.max(1, Math.floor(timeslice)),
-			);
+		if (timeslice !== undefined) {
+			const ms = Number(timeslice);
+			if (Number.isFinite(ms) && ms > 0) {
+				this.#timerId = setInterval(
+					() => {
+						if (this.#state === 'recording') {
+							this.#emitChunk();
+						}
+					},
+					Math.max(1, Math.floor(ms)),
+				);
+			}
 		}
 	}
 
