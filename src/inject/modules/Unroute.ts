@@ -359,8 +359,6 @@ interface CallSite {
 const FRAME_PLACE = /:\d+:\d+(\)?)$/;
 /** a CallSite's getters of its place, in placeOf's order */
 const PLACES = ['getPosition', 'getLineNumber', 'getColumnNumber'];
-/** a URL's fragment */
-const HASH = /#.*$/s;
 
 type PrepareStackTrace = (error: unknown, sites: CallSite[]) => unknown;
 
@@ -883,8 +881,8 @@ export default class UnrouteModule extends Module<Client> {
 		const own = (name: unknown) =>
 			!this.client.isWorker &&
 			typeof name === 'string' &&
-			name.replace(HASH, '') ===
-				`${this.client.global.location?.href}`.replace(HASH, '');
+			beforeFragment(name) ===
+				beforeFragment(`${this.client.global.location?.href}`);
 		if (!location && (filename === '' || own(filename))) {
 			const site = this.pageLocation(native.error);
 			if (site?.routed && (filename === '' || own(site.routed)))
