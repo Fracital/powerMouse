@@ -1083,8 +1083,16 @@ export async function fetchSubresourcesFast<T>(
 			let timer: ReturnType<typeof setTimeout> | null = null;
 
 			try {
+				const fetchCall = fetcher(task, ctrl.signal);
+				const clearTimer = () => {
+					if (timer !== null) {
+						clearTimeout(timer);
+						timer = null;
+					}
+				};
+				fetchCall.then(clearTimer, clearTimer);
 				const value = await Promise.race([
-					fetcher(task, ctrl.signal),
+					fetchCall,
 					new Promise<never>((_resolve, reject) => {
 						timer = setTimeout(() => {
 							timedOut = true;
@@ -1093,13 +1101,17 @@ export async function fetchSubresourcesFast<T>(
 						}, timeoutMs);
 					}),
 				]);
-				if (timer !== null) clearTimeout(timer);
+				clearTimer();
 				completed.push({
 					task,
 					value,
 					elapsedMs: Math.max(0, Date.now() - taskStart),
 				});
 			} catch {
+				if (timer !== null) {
+					clearTimeout(timer);
+					timer = null;
+				}
 				if (timer !== null) clearTimeout(timer);
 				deferredLazy.push({
 					task,

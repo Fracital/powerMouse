@@ -11172,15 +11172,23 @@ export class VdomWorkerRuntime {
 				visited.add(entry.url);
 				const fetchImport = async (): Promise<PreloadedScriptResult> => {
 					let timer: ReturnType<typeof setTimeout> | undefined;
+					const clearTimer = () => {
+						if (timer !== undefined) {
+							clearTimeout(timer);
+							timer = undefined;
+						}
+					};
 					try {
+						const preloadCall = this.preloadResource(entry.url, 'stylesheet');
+						preloadCall.then(clearTimer, clearTimer);
 						return await Promise.race([
-							this.preloadResource(entry.url, 'stylesheet'),
+							preloadCall,
 							new Promise<PreloadedScriptResult>((resolve) => {
 								timer = setTimeout(() => resolve({ ok: false }), 2500);
 							}),
 						]);
 					} finally {
-						if (timer !== undefined) clearTimeout(timer);
+						clearTimer();
 					}
 				};
 				const res = await fetchImport();

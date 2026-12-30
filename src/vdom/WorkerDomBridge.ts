@@ -5494,9 +5494,17 @@ export function installWorkerDomGlobals(
 				let res: WorkerBinaryFetchResult;
 				if (signal) {
 					let onAbort: (() => void) | null = null;
+					const cleanupAbort = () => {
+						if (onAbort) {
+							signal.removeEventListener('abort', onAbort);
+							onAbort = null;
+						}
+					};
 					try {
+						const fetchCall = binaryFetch(resolvedUrl, reqInit);
+						fetchCall.then(cleanupAbort, cleanupAbort);
 						res = await Promise.race([
-							binaryFetch(resolvedUrl, reqInit),
+							fetchCall,
 							new Promise<never>((_resolve, reject) => {
 								onAbort = () => {
 									reject(getAbortReason(signal));
@@ -5505,9 +5513,7 @@ export function installWorkerDomGlobals(
 							}),
 						]);
 					} finally {
-						if (onAbort) {
-							signal.removeEventListener('abort', onAbort);
-						}
+						cleanupAbort();
 					}
 				} else {
 					res = await binaryFetch(resolvedUrl, reqInit);
