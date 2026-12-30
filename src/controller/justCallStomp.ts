@@ -648,11 +648,16 @@ export class CalledFrame {
 			if (!kept || !Array.isArray(kept.entries) || !kept.entries.length)
 				return false;
 			this.entries = kept.entries;
-			this.index = Math.min(Math.max(0, kept.index), kept.entries.length - 1);
-			this.#documents = Math.max(
-				0,
-				...this.entries.map((entry) => entry.document),
-			);
+			const rawIndex = Number(kept.index);
+			this.index = Number.isFinite(rawIndex)
+				? Math.min(Math.max(0, Math.floor(rawIndex)), kept.entries.length - 1)
+				: kept.entries.length - 1;
+			let maxDoc = 0;
+			for (const entry of this.entries) {
+				const docId = Number(entry?.document);
+				if (Number.isFinite(docId) && docId > maxDoc) maxDoc = docId;
+			}
+			this.#documents = maxDoc;
 			return true;
 		} catch (error) {
 			return false;
