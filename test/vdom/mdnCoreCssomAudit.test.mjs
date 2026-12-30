@@ -612,4 +612,20 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		gl.depthRange(0, Infinity);
 		assert.equal(gl.getError(), gl.INVALID_OPERATION);
 	});
+
+	test('VirtualWebGL vertexAttribPointer, vertexAttribDivisor, and instanced draws reject non-finite values', () => {
+		const canvas = new VirtualOffscreenCanvas(16, 16);
+		const gl = new VirtualWebGL2RenderingContext(canvas);
+
+		gl.vertexAttribPointer(0, 4, gl.FLOAT, false, NaN, 0);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, Infinity);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.vertexAttribDivisor(0, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, Infinity);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+		gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, NaN);
+		assert.equal(gl.getError(), gl.INVALID_VALUE);
+	});
 });

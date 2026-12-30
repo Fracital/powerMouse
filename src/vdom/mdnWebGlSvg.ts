@@ -2526,6 +2526,10 @@ export class VirtualWebGLRenderingContext {
 		offset: number,
 	): void {
 		if (
+			!Number.isFinite(index) ||
+			!Number.isFinite(size) ||
+			!Number.isFinite(stride) ||
+			!Number.isFinite(offset) ||
 			index < 0 ||
 			index >= this._maxVertexAttribs ||
 			size < 1 ||
@@ -5383,11 +5387,17 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	}
 
 	vertexAttribDivisor(index: number, divisor: number): void {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isFinite(index) ||
+			!Number.isFinite(divisor) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs ||
+			divisor < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._boundVao._attribs[index].divisor = Math.max(0, Math.trunc(divisor));
+		this._boundVao._attribs[index].divisor = Math.trunc(divisor);
 	}
 
 	drawArraysInstanced(
@@ -5396,7 +5406,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		count: number,
 		instanceCount: number,
 	): void {
-		if (instanceCount < 0) {
+		if (!Number.isFinite(instanceCount) || instanceCount < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
@@ -5414,7 +5424,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		offset: number,
 		instanceCount: number,
 	): void {
-		if (instanceCount < 0) {
+		if (!Number.isFinite(instanceCount) || instanceCount < 0) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
