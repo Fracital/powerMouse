@@ -178,9 +178,6 @@ const FAST_HASH_WINDOW_LEN = 128;
  */
 function hashContentFast(input: string): string {
 	const len = input.length;
-	if (len <= 65536) {
-		return hashContent(input);
-	}
 	let h1 = 0x811c9dc5 ^ len;
 	let h2 = 0x050c5d1f ^ (len >>> 16);
 	if (len <= FAST_HASH_THRESHOLD) {
