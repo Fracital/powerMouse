@@ -321,7 +321,7 @@ function readJsStringLiteral(
 					const close = source.indexOf('}', i + 3);
 					if (close !== -1) {
 						const cp = parseInt(source.slice(i + 3, close), 16);
-						if (!Number.isNaN(cp) && cp <= 0x10ffff) {
+						if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff) {
 							value += String.fromCodePoint(cp);
 							i = close + 1;
 							continue;

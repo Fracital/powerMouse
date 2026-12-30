@@ -785,3 +785,12 @@ test('decodeJsxEntities guards out-of-range code points before fromCodePoint', a
 		/Number\.isInteger\(code\) && code >= 0 && code <= 0x10ffff/,
 	);
 });
+
+test('WorkerPlatformApis guards unicode escape code point range before fromCodePoint', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(
+		resolve('src/vdom/WorkerPlatformApis.ts'),
+		'utf8',
+	);
+	assert.match(src, /Number\.isInteger\(cp\) && cp >= 0 && cp <= 0x10ffff/);
+});
