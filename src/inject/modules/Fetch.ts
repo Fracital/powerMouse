@@ -736,8 +736,8 @@ export default class FetchModule extends Module<Client> {
 			(target, _that, args, newTarget) => {
 				if (args.length === 0) {
 					throw withStack(
-						new realm.DOMException(
-							"Failed to construct 'Request': 1 argument required, but only 0 present.'",
+						new realm.TypeError(
+							"Failed to construct 'Request': 1 argument required, but only 0 present.",
 						),
 					);
 				}
