@@ -16,8 +16,6 @@ const TYPE_HTTPS = 65;
 const KEY_ALPN = 1;
 const KEY_PORT = 3;
 const encoder = new TextEncoder();
-const B64_URL_RE = /[+/]|=+$/g;
-const b64UrlChar = (ch: string) => (ch === '+' ? '-' : ch === '/' ? '_' : '');
 
 /** the wire-format query for `name` IN HTTPS, id 0 as RFC 8484 asks */
 export function httpsQuery(name: string): Uint8Array {
@@ -62,8 +60,17 @@ export function base64url(bytes: Uint8Array): string {
 	let end = encoded.length;
 	while (end > 0 && encoded.charCodeAt(end - 1) === 61) end--;
 	const trimmed = end === encoded.length ? encoded : encoded.slice(0, end);
-	if (!trimmed.includes('+') && !trimmed.includes('/')) return trimmed;
-	return trimmed.replace(B64_URL_RE, b64UrlChar);
+	let last = 0;
+	let out = '';
+	const len = trimmed.length;
+	for (let i = 0; i < len; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (c === 43 || c === 47) {
+			out += trimmed.slice(last, i) + (c === 43 ? '-' : '_');
+			last = i + 1;
+		}
+	}
+	return last === 0 ? trimmed : out + trimmed.slice(last);
 }
 
 /** offset just past the (possibly compressed) name at `offset`, or -1 */
