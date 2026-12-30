@@ -779,11 +779,14 @@ export class VirtualPeriodicWave {
 		_context: VirtualBaseAudioContext,
 		options: VirtualPeriodicWaveOptions = {},
 	) {
-		const real = options.real
-			? Float32Array.from(options.real)
+		const opts = options ?? {};
+		const rawReal = opts.real;
+		const rawImag = opts.imag;
+		const real = rawReal
+			? Float32Array.from(rawReal)
 			: new Float32Array([0, 0]);
-		const imag = options.imag
-			? Float32Array.from(options.imag)
+		const imag = rawImag
+			? Float32Array.from(rawImag)
 			: new Float32Array([0, 1]);
 		if (real.length !== imag.length || real.length < 2) {
 			throw new VirtualAudioRtcDOMException(
@@ -793,7 +796,7 @@ export class VirtualPeriodicWave {
 		}
 		this._real = real;
 		this._imag = imag;
-		this._disableNormalization = Boolean(options.disableNormalization);
+		this._disableNormalization = Boolean(opts.disableNormalization);
 	}
 }
 
@@ -1093,8 +1096,11 @@ export class VirtualGainNode extends VirtualAudioNode {
 	) {
 		const opts = options ?? {};
 		super(context, 1, 1, opts);
+		const rawGain = opts.gain;
+		const gainNum = rawGain !== undefined ? Number(rawGain) : 1;
+		const initialGain = Number.isFinite(gainNum) ? gainNum : 1;
 		this.gain = new VirtualAudioParam(
-			opts.gain ?? 1,
+			initialGain,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
 			'a-rate',
@@ -1110,7 +1116,7 @@ export class VirtualGainNode extends VirtualAudioNode {
 				});
 			},
 		);
-		if (opts.gain !== undefined) {
+		if (rawGain !== undefined) {
 			this.context._emitHostCommand({
 				type: 'audio_gain_set',
 				ctxId: this.context._audioCtxId,
@@ -3209,21 +3215,28 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 
 	constructor(init: VirtualMediaStreamTrackInit = {}) {
 		super();
-		this.id = init.id ?? generateVirtualUuid();
-		this.kind = init.kind ?? 'audio';
+		const opts = init ?? {};
+		this.id =
+			opts.id !== undefined && opts.id !== null
+				? String(opts.id)
+				: generateVirtualUuid();
+		this.kind = opts.kind ?? 'audio';
 		this.label =
-			init.label ??
-			(this.kind === 'video' ? 'Virtual Video Track' : 'Virtual Audio Track');
-		this.enabled = init.enabled ?? true;
-		this.#muted = init.muted ?? false;
-		this.contentHint = init.contentHint ?? '';
-		this.#constraints = { ...(init.constraints ?? {}) };
+			opts.label !== undefined && opts.label !== null
+				? String(opts.label)
+				: this.kind === 'video'
+					? 'Virtual Video Track'
+					: 'Virtual Audio Track';
+		this.enabled = Boolean(opts.enabled ?? true);
+		this.#muted = Boolean(opts.muted ?? false);
+		this.contentHint = String(opts.contentHint ?? '');
+		this.#constraints = { ...(opts.constraints ?? {}) };
 		this.#settings = {
 			deviceId: `virtual-${this.kind}-device`,
 			...(this.kind === 'video'
 				? { width: 1280, height: 720, frameRate: 30 }
 				: { sampleRate: 48000, channelCount: 1 }),
-			...(init.settings ?? {}),
+			...(opts.settings ?? {}),
 		};
 	}
 
@@ -3283,8 +3296,9 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 	async applyConstraints(
 		constraints: Record<string, unknown> = {},
 	): Promise<void> {
-		this.#constraints = { ...constraints };
-		for (const [k, v] of Object.entries(constraints)) {
+		const next = constraints ?? {};
+		this.#constraints = { ...next };
+		for (const [k, v] of Object.entries(next)) {
 			if (
 				typeof v === 'number' ||
 				typeof v === 'string' ||

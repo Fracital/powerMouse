@@ -625,4 +625,128 @@ describe('VirtualMediaRecorder lifecycle', () => {
 		pc.close();
 		await ctx.close();
 	});
+
+	test('coerces remaining WebAudio and WebRTC options once and guards non-finite values', async () => {
+		const ctx = new mod.VirtualAudioContext({ sampleRate: '48000' });
+		assert.equal(ctx.sampleRate, 48000);
+		await ctx.close();
+
+		const offline = new mod.VirtualOfflineAudioContext({
+			numberOfChannels: '2',
+			length: '128',
+			sampleRate: '44100',
+		});
+		assert.equal(offline.length, 128);
+		assert.equal(offline.sampleRate, 44100);
+		await offline.suspend('0.5');
+		assert.equal(offline.state, 'suspended');
+		await assert.rejects(
+			() => offline.suspend('not-a-number'),
+			(err) => err.name === 'InvalidStateError',
+		);
+
+		let sdpMidReads = 0;
+		let sdpMLineReads = 0;
+		const cand = new mod.VirtualRTCIceCandidate({
+			candidate: '',
+			get sdpMid() {
+				sdpMidReads += 1;
+				return 0;
+			},
+			get sdpMLineIndex() {
+				sdpMLineReads += 1;
+				return '2';
+			},
+			usernameFragment: 42,
+		});
+		assert.equal(sdpMidReads, 1);
+		assert.equal(sdpMLineReads, 1);
+		assert.equal(cand.sdpMid, '0');
+		assert.equal(cand.sdpMLineIndex, 2);
+		assert.equal(cand.usernameFragment, '42');
+
+		const nanCand = new mod.VirtualRTCIceCandidate({
+			candidate: '',
+			sdpMid: 'audio',
+			sdpMLineIndex: Number.NaN,
+		});
+		assert.equal(nanCand.sdpMLineIndex, 0);
+
+		const dc = new mod.VirtualRTCDataChannel('coerced', {
+			ordered: 0,
+			protocol: 123,
+			maxPacketLifeTime: Number.NaN,
+			maxRetransmits: '3',
+			id: Number.POSITIVE_INFINITY,
+		});
+		assert.equal(dc.ordered, false);
+		assert.equal(dc.protocol, '123');
+		assert.equal(dc.maxPacketLifeTime, null);
+		assert.equal(dc.maxRetransmits, 3);
+		assert.equal(dc.id, null);
+
+		const stream = new mod.VirtualMediaStream();
+		let mimeCalls = 0;
+		assert.throws(
+			() =>
+				new mod.VirtualMediaRecorder(stream, {
+					mimeType: {
+						toString() {
+							mimeCalls += 1;
+							return 'audio/invalid';
+						},
+					},
+				}),
+			(err) => err.name === 'NotSupportedError',
+		);
+		assert.equal(mimeCalls, 1);
+
+		const rec = new mod.VirtualMediaRecorder(stream, {
+			audioBitsPerSecond: Number.NaN,
+			videoBitsPerSecond: -5,
+		});
+		assert.equal(rec.audioBitsPerSecond, 128000);
+		assert.equal(rec.videoBitsPerSecond, 2500000);
+	});
+
+	test('PeriodicWave, GainNode, and MediaStreamTrack handle null dicts and single coercion', async () => {
+		const ctx = new mod.VirtualAudioContext();
+		const wave = new mod.VirtualPeriodicWave(ctx, null);
+		assert.equal(wave._real.length, 2);
+		assert.equal(wave._imag.length, 2);
+		assert.equal(wave._disableNormalization, false);
+
+		let gainReads = 0;
+		const gain = new mod.VirtualGainNode(ctx, {
+			get gain() {
+				gainReads += 1;
+				return '0.5';
+			},
+		});
+		assert.equal(gainReads, 1);
+		assert.equal(gain.gain.value, 0.5);
+
+		const nanGain = new mod.VirtualGainNode(ctx, { gain: Number.NaN });
+		assert.equal(nanGain.gain.value, 1);
+
+		const nullTrack = new mod.VirtualMediaStreamTrack(null);
+		assert.equal(nullTrack.kind, 'audio');
+		assert.equal(nullTrack.enabled, true);
+		await nullTrack.applyConstraints(null);
+		assert.deepEqual(nullTrack.getConstraints(), {});
+
+		const coercedTrack = new mod.VirtualMediaStreamTrack({
+			id: 99,
+			label: 123,
+			enabled: 0,
+			muted: 1,
+			contentHint: 456,
+		});
+		assert.equal(coercedTrack.id, '99');
+		assert.equal(coercedTrack.label, '123');
+		assert.equal(coercedTrack.enabled, false);
+		assert.equal(coercedTrack.muted, true);
+		assert.equal(coercedTrack.contentHint, '456');
+		await ctx.close();
+	});
 });
