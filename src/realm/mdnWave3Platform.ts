@@ -1523,12 +1523,14 @@ export class VirtualAnimationEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualAnimationEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
+		const animationName = opts.animationName;
+		const elapsedTime = opts.elapsedTime;
+		const pseudoElement = opts.pseudoElement;
 		this.animationName =
-			opts.animationName !== undefined ? String(opts.animationName) : '';
-		this.elapsedTime =
-			opts.elapsedTime !== undefined ? Number(opts.elapsedTime) : 0.0;
+			animationName !== undefined ? String(animationName) : '';
+		this.elapsedTime = elapsedTime !== undefined ? Number(elapsedTime) : 0.0;
 		this.pseudoElement =
-			opts.pseudoElement !== undefined ? String(opts.pseudoElement) : '';
+			pseudoElement !== undefined ? String(pseudoElement) : '';
 	}
 }
 
@@ -1546,12 +1548,13 @@ export class VirtualTransitionEvent extends VirtualEvent {
 	constructor(type: string, init: VirtualTransitionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.propertyName =
-			opts.propertyName !== undefined ? String(opts.propertyName) : '';
-		this.elapsedTime =
-			opts.elapsedTime !== undefined ? Number(opts.elapsedTime) : 0.0;
+		const propertyName = opts.propertyName;
+		const elapsedTime = opts.elapsedTime;
+		const pseudoElement = opts.pseudoElement;
+		this.propertyName = propertyName !== undefined ? String(propertyName) : '';
+		this.elapsedTime = elapsedTime !== undefined ? Number(elapsedTime) : 0.0;
 		this.pseudoElement =
-			opts.pseudoElement !== undefined ? String(opts.pseudoElement) : '';
+			pseudoElement !== undefined ? String(pseudoElement) : '';
 	}
 }
 
@@ -1626,36 +1629,37 @@ export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
 	) {
 		const opts = init ?? {};
 		super(type, opts);
-		this.documentURI =
-			opts.documentURI !== undefined ? String(opts.documentURI) : '';
-		this.referrer = opts.referrer !== undefined ? String(opts.referrer) : '';
-		this.blockedURI =
-			opts.blockedURI !== undefined ? String(opts.blockedURI) : '';
+		const documentURI = opts.documentURI;
+		const referrer = opts.referrer;
+		const blockedURI = opts.blockedURI;
+		const violatedDirective = opts.violatedDirective;
+		const effectiveDirective = opts.effectiveDirective;
+		const originalPolicy = opts.originalPolicy;
+		const sourceFile = opts.sourceFile;
+		const sample = opts.sample;
+		const statusCode = opts.statusCode;
+		const lineNumber = opts.lineNumber;
+		const columnNumber = opts.columnNumber;
+		this.documentURI = documentURI !== undefined ? String(documentURI) : '';
+		this.referrer = referrer !== undefined ? String(referrer) : '';
+		this.blockedURI = blockedURI !== undefined ? String(blockedURI) : '';
 		this.violatedDirective =
-			opts.violatedDirective !== undefined
-				? String(opts.violatedDirective)
-				: '';
+			violatedDirective !== undefined ? String(violatedDirective) : '';
 		this.effectiveDirective =
-			opts.effectiveDirective !== undefined
-				? String(opts.effectiveDirective)
-				: '';
+			effectiveDirective !== undefined ? String(effectiveDirective) : '';
 		this.originalPolicy =
-			opts.originalPolicy !== undefined ? String(opts.originalPolicy) : '';
-		this.sourceFile =
-			opts.sourceFile !== undefined ? String(opts.sourceFile) : '';
-		this.sample = opts.sample !== undefined ? String(opts.sample) : '';
+			originalPolicy !== undefined ? String(originalPolicy) : '';
+		this.sourceFile = sourceFile !== undefined ? String(sourceFile) : '';
+		this.sample = sample !== undefined ? String(sample) : '';
 		this.disposition = opts.disposition === 'report' ? 'report' : 'enforce';
 		const toNonNegativeInt = (value: unknown): number => {
 			const n = Number(value);
 			return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 		};
-		const statusCode = opts.statusCode;
 		this.statusCode =
 			statusCode !== undefined ? toNonNegativeInt(statusCode) : 0;
-		const lineNumber = opts.lineNumber;
 		this.lineNumber =
 			lineNumber !== undefined ? toNonNegativeInt(lineNumber) : 0;
-		const columnNumber = opts.columnNumber;
 		this.columnNumber =
 			columnNumber !== undefined ? toNonNegativeInt(columnNumber) : 0;
 	}
