@@ -420,23 +420,27 @@ const STOP_PROPAGATION_EVENTS = new Set([
 	'focusout',
 ]);
 
-const HOST_INTERACT_EVENTS = new Set([
-	'pointerdown',
-	'mousedown',
-	'click',
-	'focusin',
-]);
+function isHostInteractEvent(type: string): boolean {
+	return (
+		type === 'pointerdown' ||
+		type === 'mousedown' ||
+		type === 'click' ||
+		type === 'focusin'
+	);
+}
 
-const AUDIO_GESTURE_EVENTS = new Set([
-	'pointerdown',
-	'mousedown',
-	'pointerup',
-	'click',
-	'keydown',
-	'keyup',
-	'keypress',
-	'touchstart',
-]);
+function isAudioGestureEvent(type: string): boolean {
+	return (
+		type === 'pointerdown' ||
+		type === 'mousedown' ||
+		type === 'pointerup' ||
+		type === 'click' ||
+		type === 'keydown' ||
+		type === 'keyup' ||
+		type === 'keypress' ||
+		type === 'touchstart'
+	);
+}
 
 interface HostAudioContextEntry {
 	ctx: AudioContext;
@@ -663,17 +667,19 @@ const FRAGMENT_SKIP_TAGS = new Set([
 	'svg',
 ]);
 
-const MEDIA_SRC_TAGS = new Set([
-	'img',
-	'video',
-	'audio',
-	'source',
-	'track',
-	'embed',
-	'input',
-	'iframe',
-	'frame',
-]);
+function isMediaSrcTag(tag: string): boolean {
+	return (
+		tag === 'img' ||
+		tag === 'video' ||
+		tag === 'audio' ||
+		tag === 'source' ||
+		tag === 'track' ||
+		tag === 'embed' ||
+		tag === 'input' ||
+		tag === 'iframe' ||
+		tag === 'frame'
+	);
+}
 
 function isAttachShadowAllowedTag(tag: string): boolean {
 	return tag.includes('-') || ATTACH_SHADOW_STANDARD_TAGS.has(tag);
@@ -853,23 +859,30 @@ const SVG_CANONICAL_ATTRS = new Map<string, string>([
 	['tablevalues', 'tableValues'],
 ]);
 
-const INERT_TAGS = new Set([
-	'script',
-	'iframe',
-	'object',
-	'embed',
-	'style',
-	'link',
-	'base',
-	'meta',
-	'noscript',
-	'frame',
-	'frameset',
-	'applet',
-	'portal',
-	'animate',
-	'set',
-]);
+function isInertTag(tag: string): boolean {
+	switch (tag.length) {
+		case 3:
+			return tag === 'set';
+		case 4:
+			return tag === 'link' || tag === 'base' || tag === 'meta';
+		case 5:
+			return tag === 'embed' || tag === 'style' || tag === 'frame';
+		case 6:
+			return (
+				tag === 'script' ||
+				tag === 'iframe' ||
+				tag === 'object' ||
+				tag === 'applet' ||
+				tag === 'portal'
+			);
+		case 7:
+			return tag === 'animate';
+		case 8:
+			return tag === 'noscript' || tag === 'frameset';
+		default:
+			return false;
+	}
+}
 
 const HOST_XML_ATTR_NAME_RE =
 	// eslint-disable-next-line no-misleading-character-class
@@ -2464,10 +2477,10 @@ export class ViewportHost {
 				if (typeof ev?.stopPropagation === 'function') {
 					ev.stopPropagation();
 				}
-				if (HOST_INTERACT_EVENTS.has(type)) {
+				if (isHostInteractEvent(type)) {
 					this.notifyHostInteract(type);
 				}
-				if (AUDIO_GESTURE_EVENTS.has(type)) {
+				if (isAudioGestureEvent(type)) {
 					this.notifyAudioUserGesture();
 				}
 			};
@@ -6792,7 +6805,7 @@ export class ViewportHost {
 				// Use <div> (not <template>, whose UA `display: none` collapses to 0x0) for <iframe>
 				// placeholders so unmounted about:blank resize-sensor iframes participate in layout
 				// while remaining in `inertNodeIds` for `mountChildViewport` replacement.
-				const isInert = INERT_TAGS.has(tag);
+				const isInert = isInertTag(tag);
 				const hostTag =
 					tag === 'html' || tag === 'body' || tag === 'head' || tag === 'iframe'
 						? 'div'
@@ -7039,7 +7052,7 @@ export class ViewportHost {
 				const isInertNode = this.inertNodeIds.has(cmd.nodeId);
 				const tagForSrc = this.nodeTagNames.get(cmd.nodeId) ?? '';
 				const isMediaSrcAttr =
-					attrLower === 'src' && (isInertNode || MEDIA_SRC_TAGS.has(tagForSrc));
+					attrLower === 'src' && (isInertNode || isMediaSrcTag(tagForSrc));
 				const isFetchedMediaAttr =
 					isMediaSrcAttr ||
 					attrLower === 'poster' ||
@@ -9934,7 +9947,7 @@ export class ViewportHost {
 		);
 		this.dispatchForwardedEvent(forwarded);
 		this.clearDragStateOnRelease(type, rawEvent);
-		if (AUDIO_GESTURE_EVENTS.has(type)) {
+		if (isAudioGestureEvent(type)) {
 			this.notifyAudioUserGesture();
 		}
 	}
@@ -9981,7 +9994,7 @@ export class ViewportHost {
 		}
 		const forwarded = this.buildForwardedKeyEvent(type, targetNodeId, rawEvent);
 		this.dispatchForwardedEvent(forwarded);
-		if (AUDIO_GESTURE_EVENTS.has(type)) {
+		if (isAudioGestureEvent(type)) {
 			this.notifyAudioUserGesture();
 		}
 	}
@@ -10492,10 +10505,10 @@ export class ViewportHost {
 		) {
 			rawEvent.stopPropagation();
 		}
-		if (HOST_INTERACT_EVENTS.has(type)) {
+		if (isHostInteractEvent(type)) {
 			this.notifyHostInteract(type);
 		}
-		if (AUDIO_GESTURE_EVENTS.has(type)) {
+		if (isAudioGestureEvent(type)) {
 			this.notifyAudioUserGesture();
 		}
 	}
