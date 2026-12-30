@@ -59,9 +59,22 @@ export function blobOriginPair(): [string, string, string?] | null {
 	return flip ? [page, proxy, flip] : [page, proxy];
 }
 
+function hasSlashUuidPrefix(rest: string): boolean {
+	if (rest.length < 37 || rest.charCodeAt(0) !== 47) return false;
+	for (let i = 1; i < 37; i++) {
+		if (i === 9 || i === 14 || i === 19 || i === 24) {
+			if (rest.charCodeAt(i) !== 45) return false;
+		} else {
+			const c = rest.charCodeAt(i);
+			if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+		}
+	}
+	return true;
+}
+
 /** the UUID of a blob: URL's path (`/<uuid>...`) flipped by `key`, the rest as it is */
 function flipUUID(rest: string, key: string): string {
-	if (!/^\/[\da-f]{8}-([\da-f]{4}-){3}[\da-f]{12}/.test(rest)) return rest;
+	if (!hasSlashUuidPrefix(rest)) return rest;
 	// FNV-1a of the key, then a xorshift stream: a nibble a digit
 	let state = 0x811c9dc5;
 	for (let i = 0; i < key.length; i++)

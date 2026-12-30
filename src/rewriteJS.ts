@@ -125,8 +125,10 @@ function escapesEval(script: string): boolean {
 	for (const [word] of script.matchAll(
 		/(?:[\w$]|\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4}))+/g,
 	))
-		if (word.includes('\\') && /^(?:eval|arguments)$/.test(decoded(word)))
-			return true;
+		if (word.includes('\\')) {
+			const d = decoded(word);
+			if (d === 'eval' || d === 'arguments') return true;
+		}
 	return false;
 }
 
