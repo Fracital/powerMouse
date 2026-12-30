@@ -94,10 +94,33 @@ const DEFAULT_PORTS: Record<TcpProxyConfig['type'], number> = {
 	https: 443,
 };
 
+function isBase64Token(s: string): boolean {
+	const len = s.length;
+	if (len === 0 || len % 4 !== 0) return false;
+	let end = len;
+	if (s.charCodeAt(end - 1) === 61) {
+		end--;
+		if (end > 0 && s.charCodeAt(end - 1) === 61) end--;
+	}
+	if (end === 0) return false;
+	for (let i = 0; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 47
+		)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function decodeBase64Len(b64: string): number {
 	const cleaned = b64.trim();
-	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0)
-		return -1;
+	if (!isBase64Token(cleaned)) return -1;
 	try {
 		return atob(cleaned).length;
 	} catch {

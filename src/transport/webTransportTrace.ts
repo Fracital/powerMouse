@@ -211,12 +211,12 @@ export function handshakeStage(error: string): { stage: Stage; why: string } {
 		while (i < error.length && error.charCodeAt(i) <= 32) i++;
 		text = error.slice(i);
 	}
-	if (/datagram channel closed/.test(text))
+	if (text.includes('datagram channel closed'))
 		return {
 			stage: 'udp',
 			why: 'the Wisp UDP stream closed during the handshake',
 		};
-	if (/^timed out$/.test(text))
+	if (text === 'timed out')
 		return {
 			stage: 'quic',
 			why: 'no QUIC answer from the server within the handshake timeout',
