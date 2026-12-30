@@ -407,7 +407,17 @@ export const fileBody = (rewritten: string) =>
 export const injectionSource = (route: string) => `${route}?source`;
 
 const INJECTION_ROUTE_RE = /\/([a-p]{32})\/x\/(x[0-9a-f]+)\.js$/;
-const OWNER_ROUTE_RE = /^\/[^/]+\/([a-p]{32})\//;
+const ownerOfRoute = (path: string): string | null => {
+	if (path.charCodeAt(0) !== 47) return null;
+	const slash = path.indexOf('/', 1);
+	if (slash <= 1 || path.charCodeAt(slash + 33) !== 47) return null;
+	const start = slash + 1;
+	for (let i = start; i < start + 32; i++) {
+		const c = path.charCodeAt(i);
+		if (c < 97 || c > 112) return null;
+	}
+	return path.slice(start, start + 32);
+};
 const isInjectionPrefix = (path: string): boolean => {
 	if (path.charCodeAt(0) !== 47) return false;
 	const slash = path.indexOf('/', 1);
@@ -552,14 +562,14 @@ export async function contentScriptResponse(
 	rewriteJS: (source: string, url: string) => string,
 	clientOrigin: ClientOrigin,
 ): Promise<Response> {
-	const module = MODULE_ROUTE.exec(path);
+	const module = path.includes('/m/') ? MODULE_ROUTE.exec(path) : null;
 	if (module)
 		return worldModuleResponse(registry, request, module, await clientOrigin());
 	// an injection's script (`x/<key>.js`, prepareExecution) is only ever
 	// the kept one; an entry's is built on its first load
-	const owner = OWNER_ROUTE_RE.exec(path);
+	const owner = ownerOfRoute(path);
 	if (!owner) return new Response(null, NOT_FOUND_INIT);
-	const cache = await caches.open(scriptCache(owner[1]));
+	const cache = await caches.open(scriptCache(owner));
 	const kept = await cache.match(request.url);
 	if (kept) return kept;
 	// (an injection's code where no world can be made: sharedInjection)
