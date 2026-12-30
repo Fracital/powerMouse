@@ -3981,25 +3981,37 @@ function extractMseCodecs(mimeType: string): {
 		.toLowerCase();
 	if (semiIdx === -1) return { essence, codecs: [] };
 	const codecs: string[] = [];
-	const parts = mimeType.slice(semiIdx + 1).split(';');
-	for (const part of parts) {
-		const eqIdx = part.indexOf('=');
-		if (eqIdx === -1) continue;
-		const key = part.slice(0, eqIdx).trim().toLowerCase();
-		if (key !== 'codecs') continue;
-		let val = part.slice(eqIdx + 1).trim();
-		if (
-			(val.startsWith('"') && val.endsWith('"')) ||
-			(val.startsWith("'") && val.endsWith("'"))
-		) {
-			val = val.slice(1, -1).trim();
-		}
-		if (val) {
-			for (const c of val.split(',')) {
-				const t = c.trim();
-				if (t) codecs.push(t);
+	let pStart = semiIdx + 1;
+	while (pStart <= mimeType.length) {
+		const pEnd = mimeType.indexOf(';', pStart);
+		const partEnd = pEnd === -1 ? mimeType.length : pEnd;
+		const eqIdx = mimeType.indexOf('=', pStart);
+		if (eqIdx !== -1 && eqIdx < partEnd) {
+			const key = mimeType.slice(pStart, eqIdx).trim().toLowerCase();
+			if (key === 'codecs') {
+				let val = mimeType.slice(eqIdx + 1, partEnd).trim();
+				if (
+					(val.startsWith('"') && val.endsWith('"')) ||
+					(val.startsWith("'") && val.endsWith("'"))
+				) {
+					val = val.slice(1, -1).trim();
+				}
+				if (val) {
+					let cStart = 0;
+					for (;;) {
+						const comma = val.indexOf(',', cStart);
+						const t = (
+							comma === -1 ? val.slice(cStart) : val.slice(cStart, comma)
+						).trim();
+						if (t) codecs.push(t);
+						if (comma === -1) break;
+						cStart = comma + 1;
+					}
+				}
 			}
 		}
+		if (pEnd === -1) break;
+		pStart = pEnd + 1;
 	}
 	return { essence, codecs };
 }
@@ -4068,8 +4080,18 @@ function isSupportedMseMime(mimeType: string): boolean {
 			if (key !== 'codecs') continue;
 			sawCodecs = true;
 			if (!val) return false;
-			const codecs = val.split(',').map((c) => c.trim());
-			if (codecs.some((c) => !c)) return false;
+			const codecs: string[] = [];
+			let cStart = 0;
+			for (;;) {
+				const comma = val.indexOf(',', cStart);
+				const part = (
+					comma === -1 ? val.slice(cStart) : val.slice(cStart, comma)
+				).trim();
+				if (!part) return false;
+				codecs.push(part);
+				if (comma === -1) break;
+				cStart = comma + 1;
+			}
 			for (const codec of codecs) {
 				parsedCodecs.push(codec);
 				if (subtype === 'mp4' || subtype === 'mp2t') {
