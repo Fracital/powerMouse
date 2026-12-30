@@ -23,6 +23,7 @@ const LACKS_SAME_ORIGIN =
 
 /** what `property` (a write of it: `set`) is refused for in an opaque document, in Chrome's words */
 const OPAQUE_REFUSALS: Record<string, string> = {
+	__proto__: null as never,
 	localStorage: `Failed to read the 'localStorage' property from 'Window': ${LACKS_SAME_ORIGIN}`,
 	sessionStorage: `Failed to read the 'sessionStorage' property from 'Window': ${LACKS_SAME_ORIGIN}`,
 	cookie: `Failed to read the 'cookie' property from 'Document': ${LACKS_SAME_ORIGIN}`,

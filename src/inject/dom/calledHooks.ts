@@ -30,6 +30,7 @@ import type DocumentClient from './Client';
 type Globals = typeof globalThis & Record<string, any>;
 
 const LEGACY_TYPES: Record<string, number> = {
+	__proto__: null as never,
 	navigate: 0,
 	reload: 1,
 	back_forward: 2,
