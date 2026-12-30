@@ -140,7 +140,10 @@
 				`/stomp/${asset('holywisp', 'holywisp.mjs')}`,
 				location.origin,
 			).href,
-			wispUrl: c.relay || c.wisp || `${base.replace(/^http/, 'ws')}/wisp/`,
+			wispUrl:
+				c.relay ||
+				c.wisp ||
+				`${base.startsWith('http') ? `ws${base.slice(4)}` : base}/wisp/`,
 		};
 	}
 

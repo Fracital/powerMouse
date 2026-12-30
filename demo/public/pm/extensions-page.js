@@ -1634,7 +1634,9 @@ function xpRenderPack(box) {
 	folder.onchange = () => {
 		if (!folder.files.length) return;
 		XP_PACK.files = [...folder.files];
-		XP_PACK.folder = folder.files[0].webkitRelativePath.split('/')[0];
+		const relPath = folder.files[0].webkitRelativePath;
+		const slash = relPath.indexOf('/');
+		XP_PACK.folder = slash < 0 ? relPath : relPath.slice(0, slash);
 		folder.value = '';
 		xpRender({ more: false });
 	};

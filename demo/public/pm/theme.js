@@ -797,13 +797,22 @@
 	}
 	const imageURL = (value) =>
 		typeof value === 'string' && /^(blob:|data:image\/|https?:)/i.test(value);
+	function isImageToken(key) {
+		return (
+			key === 'frame-image' ||
+			key === 'frame-overlay' ||
+			key === 'toolbar-image' ||
+			key === 'tab-image' ||
+			key === 'ntp-image' ||
+			key === 'ntp-attribution'
+		);
+	}
 	function cleanTheme(theme) {
 		if (!validTheme(theme)) throw new TypeError('PMTheme: not a theme');
 		const tokens = {};
 		for (const [name, value] of Object.entries(theme.tokens)) {
-			const key = name.replace(/^--pm-/, '');
-			if (!TOKEN_SET.has(key) || Object.values(IMAGE_TOKENS).includes(key))
-				continue;
+			const key = name.startsWith('--pm-') ? name.slice(5) : name;
+			if (!TOKEN_SET.has(key) || isImageToken(key)) continue;
 			const text = String(value);
 			if (!SAFE_VALUE.test(text) || /url\s*\(/i.test(text)) continue;
 			tokens[key] = text;
