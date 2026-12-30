@@ -1301,15 +1301,29 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 							for (const node of [...element.childNodes]) node.remove();
 						});
 						if (text === '') return;
-						const lines =
+						const nodes: (string | Node)[] = [];
+						if (
 							name === 'innerText' &&
 							(text.includes('\n') || text.includes('\r'))
-								? text.split(/\r\n|\r|\n/)
-								: [text];
-						const nodes: (string | Node)[] = [];
-						for (const [index, line] of lines.entries()) {
-							if (index) nodes.push(realm.document.createElement('br'));
-							if (line !== '') nodes.push(line);
+						) {
+							let start = 0;
+							const len = text.length;
+							let first = true;
+							for (let i = 0; i < len; i++) {
+								const c = text.charCodeAt(i);
+								if (c === 10 || c === 13) {
+									if (!first) nodes.push(realm.document.createElement('br'));
+									first = false;
+									if (i > start) nodes.push(text.slice(start, i));
+									if (c === 13 && i + 1 < len && text.charCodeAt(i + 1) === 10)
+										i++;
+									start = i + 1;
+								}
+							}
+							if (!first) nodes.push(realm.document.createElement('br'));
+							if (len > start) nodes.push(text.slice(start));
+						} else {
+							nodes.push(text);
 						}
 						Reflect.apply(hookedAppend, that, nodes);
 					},
@@ -1392,13 +1406,22 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						that.append(new TextNode(text));
 						return;
 					}
-					const lines = text.split(/\r\n|\r|\n/);
 					const nodes: Node[] = [];
-					for (let index = 0; index < lines.length; index++) {
-						const line = lines[index];
-						if (index) nodes.push(realm.document.createElement('br'));
-						if (line !== '') nodes.push(new TextNode(line));
+					let start = 0;
+					const len = text.length;
+					let first = true;
+					for (let i = 0; i < len; i++) {
+						const c = text.charCodeAt(i);
+						if (c === 10 || c === 13) {
+							if (!first) nodes.push(realm.document.createElement('br'));
+							first = false;
+							if (i > start) nodes.push(new TextNode(text.slice(start, i)));
+							if (c === 13 && i + 1 < len && text.charCodeAt(i + 1) === 10) i++;
+							start = i + 1;
+						}
 					}
+					if (!first) nodes.push(realm.document.createElement('br'));
+					if (len > start) nodes.push(new TextNode(text.slice(start)));
 					that.append(...nodes);
 				},
 			),

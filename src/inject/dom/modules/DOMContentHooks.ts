@@ -292,10 +292,26 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		// leaves a url() open (routePiece) or may be an @import's (holding:
 		// from it on, the pieces of the insertion land empty)
 		let holding = false;
+		const hasImport = (text: string): boolean => {
+			let idx = text.indexOf('@');
+			while (idx !== -1 && idx + 6 < text.length) {
+				if (
+					(text.charCodeAt(idx + 1) | 32) === 105 &&
+					(text.charCodeAt(idx + 2) | 32) === 109 &&
+					(text.charCodeAt(idx + 3) | 32) === 112 &&
+					(text.charCodeAt(idx + 4) | 32) === 111 &&
+					(text.charCodeAt(idx + 5) | 32) === 114 &&
+					(text.charCodeAt(idx + 6) | 32) === 116
+				)
+					return true;
+				idx = text.indexOf('@', idx + 1);
+			}
+			return false;
+		};
 		const routeTextNode = (node: Node) => {
 			const data = dataOf(node as CharacterData);
 			const page = keptPiece(node, data) ?? data;
-			if ((holding ||= /@import/i.test(page))) land(node, page, '');
+			if ((holding ||= hasImport(page))) land(node, page, '');
 			else {
 				const routed = routePiece(page);
 				if (routed !== data) setData(node as CharacterData, routed);
@@ -338,7 +354,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			node: CharacterData,
 			page: string,
 		) =>
-			held.has(style) || /@import/i.test(page)
+			held.has(style) || hasImport(page)
 				? (land(node, page, ''), held.add(style))
 				: setData(node, routePiece(page));
 
