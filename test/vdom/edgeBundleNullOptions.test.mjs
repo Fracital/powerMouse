@@ -441,3 +441,21 @@ test('VirtualEvent, VirtualCustomEvent, VirtualToggleEvent, and VirtualDocumentT
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('BridgeAnimationEvent, BridgeTransitionEvent, BridgeClipboardEvent, and BridgeDragEvent accept null init', async () => {
+	const src = await import('node:fs').then((fs) =>
+		fs.readFileSync(resolve('src/vdom/WorkerDomBridge.ts'), 'utf8'),
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: BridgeTouchEventInit \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: BridgeAnimationEventInit \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
+	);
+	assert.match(
+		src,
+		/constructor\(type: string, init: BridgeClipboardEventInit \| null = \{\}\)\s*\{\s*const opts = init \?\? \{\};/,
+	);
+});

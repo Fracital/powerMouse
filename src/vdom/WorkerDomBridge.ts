@@ -707,7 +707,7 @@ class BridgeTouchEvent extends VirtualUIEvent {
 	readonly ctrlKey: boolean;
 	readonly shiftKey: boolean;
 
-	constructor(type: string, init: BridgeTouchEventInit = {}) {
+	constructor(type: string, init: BridgeTouchEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.touches = Object.freeze(opts.touches ? opts.touches.slice() : []);
@@ -731,7 +731,7 @@ interface BridgePageTransitionEventInit extends VirtualEventInit {
 class BridgePageTransitionEvent extends VirtualEvent {
 	readonly persisted: boolean;
 
-	constructor(type: string, init: BridgePageTransitionEventInit = {}) {
+	constructor(type: string, init: BridgePageTransitionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.persisted = Boolean(opts.persisted);
@@ -749,7 +749,7 @@ export class BridgeAnimationEvent extends VirtualEvent {
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
 
-	constructor(type: string, init: BridgeAnimationEventInit = {}) {
+	constructor(type: string, init: BridgeAnimationEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		const animationName = opts.animationName;
@@ -774,7 +774,7 @@ export class BridgeTransitionEvent extends VirtualEvent {
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
 
-	constructor(type: string, init: BridgeTransitionEventInit = {}) {
+	constructor(type: string, init: BridgeTransitionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		const propertyName = opts.propertyName;
@@ -997,7 +997,7 @@ export interface BridgeClipboardEventInit extends VirtualEventInit {
 export class BridgeClipboardEvent extends VirtualEvent {
 	readonly clipboardData: BridgeDataTransfer | unknown | null;
 
-	constructor(type: string, init: BridgeClipboardEventInit = {}) {
+	constructor(type: string, init: BridgeClipboardEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.clipboardData = opts.clipboardData ?? null;
@@ -1011,7 +1011,7 @@ export interface BridgeDragEventInit extends VirtualMouseEventInit {
 export class BridgeDragEvent extends VirtualMouseEvent {
 	readonly dataTransfer: BridgeDataTransfer | unknown | null;
 
-	constructor(type: string, init: BridgeDragEventInit = {}) {
+	constructor(type: string, init: BridgeDragEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		this.dataTransfer = opts.dataTransfer ?? null;
@@ -1025,7 +1025,7 @@ interface BridgeCompositionEventInit extends VirtualUIEventInit {
 class BridgeCompositionEvent extends VirtualUIEvent {
 	readonly data: string;
 
-	constructor(type: string, init: BridgeCompositionEventInit = {}) {
+	constructor(type: string, init: BridgeCompositionEventInit | null = {}) {
 		const opts = init ?? {};
 		super(type, opts);
 		const data = opts.data;
@@ -1036,7 +1036,7 @@ class BridgeCompositionEvent extends VirtualUIEvent {
 class BridgeBeforeUnloadEvent extends VirtualEvent {
 	returnValue = '';
 
-	constructor(type = 'beforeunload', init: VirtualEventInit = {}) {
+	constructor(type = 'beforeunload', init: VirtualEventInit | null = {}) {
 		super(type, init ?? {});
 	}
 }
