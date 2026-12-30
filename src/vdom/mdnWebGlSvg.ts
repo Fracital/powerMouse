@@ -2298,7 +2298,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
-		if (index < 0 || index >= program._activeAttribs.length) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= program._activeAttribs.length
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
@@ -2313,7 +2317,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
-		if (index < 0 || index >= program._activeUniforms.length) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= program._activeUniforms.length
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
@@ -2376,6 +2384,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(
 				loc._name,
 				loc._size === 1 ? Number(v[0] ?? 0) : new Float32Array(v),
@@ -2400,6 +2412,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 2 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(v));
 		}
 	}
@@ -2422,6 +2438,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 3 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(v));
 		}
 	}
@@ -2448,6 +2468,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 4 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Float32Array(v));
 		}
 	}
@@ -2463,6 +2487,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(
 				loc._name,
 				loc._size === 1 ? Math.trunc(v[0] ?? 0) : new Int32Array(v),
@@ -2487,6 +2515,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 2 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Int32Array(v));
 		}
 	}
@@ -2509,6 +2541,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 3 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Int32Array(v));
 		}
 	}
@@ -2532,6 +2568,10 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 4 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Int32Array(v));
 		}
 	}
@@ -2691,7 +2731,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	getVertexAttrib(index: number, pname: number): unknown {
-		if (index < 0 || index >= this._maxVertexAttribs) {
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= this._maxVertexAttribs
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
@@ -2723,6 +2767,7 @@ export class VirtualWebGLRenderingContext {
 
 	getVertexAttribOffset(index: number, pname: number): number {
 		if (
+			!Number.isInteger(index) ||
 			index < 0 ||
 			index >= this._maxVertexAttribs ||
 			pname !== GL_CONSTANTS.VERTEX_ATTRIB_ARRAY_POINTER
@@ -4657,6 +4702,9 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		if (
+			!Number.isInteger(readOffset) ||
+			!Number.isInteger(writeOffset) ||
+			!Number.isInteger(size) ||
 			readOffset < 0 ||
 			writeOffset < 0 ||
 			size < 0 ||
@@ -4684,6 +4732,17 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
+		if (
+			!Number.isInteger(srcByteOffset) ||
+			!Number.isInteger(dstOffset) ||
+			!Number.isInteger(length) ||
+			srcByteOffset < 0 ||
+			dstOffset < 0 ||
+			length < 0
+		) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
 		const elemBytes =
 			'BYTES_PER_ELEMENT' in dstBuffer
 				? Number((dstBuffer as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT)
@@ -4692,7 +4751,6 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		const copyBytes =
 			length > 0 ? length * elemBytes : dstBuffer.byteLength - dstByteStart;
 		if (
-			srcByteOffset < 0 ||
 			copyBytes < 0 ||
 			srcByteOffset + copyBytes > buf._data.byteLength ||
 			dstByteStart + copyBytes > dstBuffer.byteLength
@@ -5232,6 +5290,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(
 				loc._name,
 				loc._size === 1 ? (v[0] ?? 0) >>> 0 : new Uint32Array(v),
@@ -5256,6 +5318,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 2 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
 		}
 	}
@@ -5278,6 +5344,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 3 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
 		}
 	}
@@ -5304,6 +5374,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
+			if (v.length === 0 || v.length % 4 !== 0) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
 			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
 		}
 	}
@@ -5801,8 +5875,12 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 
 	fenceSync(condition: number, flags: number): VirtualWebGLSync | null {
 		if (this._contextLost) return null;
-		if (condition !== GL2_CONSTANTS.SYNC_GPU_COMMANDS_COMPLETE || flags !== 0) {
+		if (condition !== GL2_CONSTANTS.SYNC_GPU_COMMANDS_COMPLETE) {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
+			return null;
+		}
+		if (flags !== 0) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return null;
 		}
 		const sync = new VirtualWebGLSync(
@@ -5832,9 +5910,15 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	clientWaitSync(
 		sync: VirtualWebGLSync | null,
 		_flags: number,
-		_timeout: number,
+		timeout: number,
 	): number {
-		if (!sync || sync._context !== this || sync._deleted) {
+		if (
+			!sync ||
+			sync._context !== this ||
+			sync._deleted ||
+			!Number.isFinite(timeout) ||
+			timeout < 0
+		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return GL2_CONSTANTS.WAIT_FAILED;
 		}
