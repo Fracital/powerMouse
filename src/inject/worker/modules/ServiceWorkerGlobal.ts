@@ -1171,6 +1171,8 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 					);
 				let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 				let pulled = false;
+				let cancelled = false;
+				let cancelReason: unknown;
 				const nullBody = [101, 103, 204, 205, 304].includes(wire.status);
 				const body = nullBody
 					? null
@@ -1181,16 +1183,29 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 										pulled = true;
 										const port = await rpc.call('preloadBody', { event });
 										if (!port) {
-											controller.error(new global.TypeError('Failed to fetch'));
+											if (!cancelled)
+												controller.error(
+													new global.TypeError('Failed to fetch'),
+												);
 											return;
 										}
-										reader = receiveBody(port).getReader();
+										const stream = receiveBody(port);
+										if (cancelled) {
+											await stream.cancel(cancelReason);
+											return;
+										}
+										reader = stream.getReader();
 									}
 									const chunk = await reader!.read();
+									if (cancelled) return;
 									if (chunk.done) controller.close();
 									else controller.enqueue(chunk.value);
 								},
-								cancel: (reason) => reader?.cancel(reason),
+								cancel: (reason) => {
+									cancelled = true;
+									cancelReason = reason;
+									return reader?.cancel(reason);
+								},
 							},
 							{ highWaterMark: 0 },
 						);
@@ -1366,6 +1381,26 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 								);
 							} else state.resolveHandled?.();
 							rpc.call('respond', { event: init.id, answer }, transfer);
+						},
+						(error) => {
+							const message =
+								error instanceof Error ? error.message : String(error);
+							console.warn(
+								`The FetchEvent for "${init.request.url}" resulted in a network error response: ${message}`,
+							);
+							state.rejectHandled?.(
+								withStack(
+									new global.DOMException(
+										'The fetch was not handled.',
+										'NetworkError',
+									),
+								),
+							);
+							rpc.call(
+								'respond',
+								{ event: init.id, answer: { kind: 'error', message } },
+								[],
+							);
 						},
 					);
 					return [true, []];
