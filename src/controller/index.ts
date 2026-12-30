@@ -4087,7 +4087,13 @@ export class StompController extends EventTarget {
 		for (const port of this.#adblockPorts.values()) port.close();
 		this.#adblockPorts.clear();
 		this.#closeShadowBlocker();
-		for (const worker of this.#serviceWorkers.values()) worker.terminate();
+		for (const worker of this.#serviceWorkers.values()) {
+			try {
+				worker.terminate();
+			} catch {
+				// worker already terminated
+			}
+		}
 		this.#serviceWorkers.clear();
 	}
 	/**
@@ -5162,7 +5168,13 @@ export class StompController extends EventTarget {
 		for (const port of this.#adblockPorts.values()) port.close();
 		this.#adblockPorts.clear();
 		this.#closeShadowBlocker();
-		for (const worker of this.#serviceWorkers.values()) worker.terminate();
+		for (const worker of this.#serviceWorkers.values()) {
+			try {
+				worker.terminate();
+			} catch {
+				// worker already terminated
+			}
+		}
 		this.#serviceWorkers.clear();
 		if (this.#rewriteWorkers instanceof RewriteWorkers) {
 			this.#rewriteWorkers.terminate();

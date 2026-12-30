@@ -56,7 +56,11 @@ function probeWorker(directory: string): Promise<boolean | null> {
 				worker.onmessage = null;
 				worker.onerror = null;
 				worker.onmessageerror = null;
-				worker.terminate();
+				try {
+					worker.terminate();
+				} catch {
+					// worker already terminated
+				}
 				worker = undefined;
 			}
 			resolve(isolated);

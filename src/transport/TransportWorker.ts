@@ -194,6 +194,10 @@ export default class TransportWorker {
 	terminate() {
 		this.#terminated = true;
 		this.#rpc.abort('Transport worker terminated');
-		this.#worker.terminate();
+		try {
+			this.#worker.terminate();
+		} catch {
+			// worker already terminated
+		}
 	}
 }

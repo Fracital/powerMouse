@@ -283,7 +283,11 @@ class Remote {
 		clearTimeout(this.#idle);
 		const end = () => {
 			this.#rpc.abort('the transport shard closed');
-			this.#worker.terminate();
+			try {
+				this.#worker.terminate();
+			} catch {
+				// worker already terminated
+			}
 		};
 		if (instance === undefined) return end();
 		let timer: ReturnType<typeof setTimeout> | undefined;
