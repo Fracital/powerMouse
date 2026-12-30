@@ -801,7 +801,10 @@ export class HttpCache {
 		const age = (Date.now() - storedAt) / 1000 + parseAge(headers.get('age'));
 		for (const name of OWN) headers.delete(name);
 		// what a cache says about an entry it serves
-		headers.set('age', String(Math.max(0, Math.round(age))));
+		headers.set(
+			'age',
+			String(Number.isFinite(age) ? Math.max(0, Math.round(age)) : 0),
+		);
 		return {
 			response,
 			fresh: age < lifetime,
@@ -900,7 +903,8 @@ export class HttpCache {
 		body: ReadableStream<Uint8Array> | Blob | null,
 		part?: Part,
 	): Promise<void> {
-		let size = Number(response.headers.get('content-length')) || 0;
+		const rawSize = Number(response.headers.get('content-length'));
+		let size = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 0;
 		let kept: ReadableStream<Uint8Array> | ArrayBuffer | Blob | null = body;
 		if (body instanceof Blob) {
 			if (body.size > ENTRY_LIMIT) return;
