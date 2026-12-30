@@ -632,15 +632,16 @@ export class VirtualCSSStyleSheet {
 	_rawCssText: string | null = null;
 
 	constructor(options: VirtualCSSStyleSheetInit = {}) {
-		this.disabled = Boolean(options.disabled);
-		this.href = options.href ?? null;
-		this.title = options.title ?? null;
-		this.ownerRule = options.ownerRule ?? null;
-		this.baseURL = options.baseURL ?? null;
-		if (options.media instanceof VirtualMediaList) {
-			this.media = options.media;
+		const opts = options ?? {};
+		this.disabled = Boolean(opts.disabled);
+		this.href = opts.href ?? null;
+		this.title = opts.title ?? null;
+		this.ownerRule = opts.ownerRule ?? null;
+		this.baseURL = opts.baseURL ?? null;
+		if (opts.media instanceof VirtualMediaList) {
+			this.media = opts.media;
 		} else {
-			this.media = new VirtualMediaList(options.media ?? '');
+			this.media = new VirtualMediaList(opts.media ?? '');
 		}
 	}
 
@@ -1154,9 +1155,10 @@ export class VirtualMediaQueryListEvent extends VirtualEvent {
 	readonly matches: boolean;
 
 	constructor(type: string, init: { media?: string; matches?: boolean } = {}) {
+		const opts = init ?? {};
 		super(type);
-		this.media = init.media ?? '';
-		this.matches = Boolean(init.matches);
+		this.media = opts.media ?? '';
+		this.matches = Boolean(opts.matches);
 	}
 }
 
@@ -1269,20 +1271,21 @@ export class VirtualFontFace {
 		source: string | ArrayBuffer | ArrayBufferView,
 		descriptors: VirtualFontFaceDescriptors = {},
 	) {
+		const opts = descriptors ?? {};
 		this.family = String(family);
 		this.source = source;
-		this.style = descriptors.style ?? 'normal';
-		this.weight = descriptors.weight ?? 'normal';
-		this.stretch = descriptors.stretch ?? 'normal';
-		this.unicodeRange = descriptors.unicodeRange ?? 'U+0-10FFFF';
-		this.variant = descriptors.variant ?? 'normal';
-		this.featureSettings = descriptors.featureSettings ?? 'normal';
-		this.variationSettings = descriptors.variationSettings ?? 'normal';
-		this.display = descriptors.display ?? 'auto';
-		this.ascentOverride = descriptors.ascentOverride ?? 'normal';
-		this.descentOverride = descriptors.descentOverride ?? 'normal';
-		this.lineGapOverride = descriptors.lineGapOverride ?? 'normal';
-		this.sizeAdjust = descriptors.sizeAdjust ?? '100%';
+		this.style = opts.style ?? 'normal';
+		this.weight = opts.weight ?? 'normal';
+		this.stretch = opts.stretch ?? 'normal';
+		this.unicodeRange = opts.unicodeRange ?? 'U+0-10FFFF';
+		this.variant = opts.variant ?? 'normal';
+		this.featureSettings = opts.featureSettings ?? 'normal';
+		this.variationSettings = opts.variationSettings ?? 'normal';
+		this.display = opts.display ?? 'auto';
+		this.ascentOverride = opts.ascentOverride ?? 'normal';
+		this.descentOverride = opts.descentOverride ?? 'normal';
+		this.lineGapOverride = opts.lineGapOverride ?? 'normal';
+		this.sizeAdjust = opts.sizeAdjust ?? '100%';
 
 		this.loaded = new Promise<VirtualFontFace>((resolve, reject) => {
 			this._resolveLoaded = resolve;
@@ -1623,16 +1626,17 @@ export class VirtualIntersectionObserver {
 		if (typeof callback !== 'function') {
 			throw new TypeError('IntersectionObserver callback must be a function');
 		}
+		const opts = options ?? {};
 		this._callback = callback;
-		this.root = options.root ?? null;
-		this._margins = parseRootMargin(options.rootMargin ?? '0px');
+		this.root = opts.root ?? null;
+		this._margins = parseRootMargin(opts.rootMargin ?? '0px');
 		this.rootMargin = formatRootMargin(this._margins);
 		this.scrollMargin = formatRootMargin(
-			parseRootMargin(options.scrollMargin ?? '0px'),
+			parseRootMargin(opts.scrollMargin ?? '0px'),
 		);
-		this.delay = options.delay ?? 0;
+		this.delay = opts.delay ?? 0;
 
-		const rawThresholds = options.threshold ?? 0;
+		const rawThresholds = opts.threshold ?? 0;
 		const list = Array.isArray(rawThresholds)
 			? rawThresholds.slice()
 			: [rawThresholds];
@@ -1837,7 +1841,7 @@ export class VirtualResizeObserver {
 		target: VirtualElement,
 		options: VirtualResizeObserverOptions = {},
 	): void {
-		const box = options.box ?? 'content-box';
+		const box = (options ?? {}).box ?? 'content-box';
 		const existing = this._targets.get(target);
 		if (existing && existing.box === box) return;
 		this._targets.set(target, {

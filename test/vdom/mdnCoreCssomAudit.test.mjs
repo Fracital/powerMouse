@@ -744,5 +744,6 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(new VirtualMouseEvent('click', null).clientX, 0);
 		assert.equal(new VirtualMessageEvent('message', null).data, null);
 		assert.equal(new VirtualStorageEvent('storage', null).key, null);
+		assert.equal(new VirtualCSSStyleSheet(null).disabled, false);
 	});
 });
