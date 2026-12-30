@@ -208,3 +208,27 @@ test('FrameMessageRouter and EdgeBundleClient accept null options', async () => 
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 });
+
+test('PacketBatch constructor accepts null options', async () => {
+	const tempDir = mkdtempSync(join(tmpdir(), 'stomp-packetbatch-null-opts-'));
+	const outFile = join(tempDir, 'packetBatch.mjs');
+	try {
+		await esbuild.build({
+			entryPoints: [resolve('src/transport/packetBatch.ts')],
+			outfile: outFile,
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'es2022',
+		});
+		const mod = await import(pathToFileURL(outFile).href);
+		const sent = [];
+		const batch = new mod.PacketBatch((items) => sent.push(items), null);
+		batch.push(new ArrayBuffer(4));
+		batch.flush();
+		assert.equal(sent.length, 1);
+		assert.equal(sent[0].length, 1);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});

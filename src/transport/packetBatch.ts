@@ -46,8 +46,9 @@ export class PacketBatch {
 	/** `post`: sends a batch, its buffers transferred */
 	constructor(
 		post: (batch: ArrayBuffer[]) => void,
-		{ idle = false, max = MESSAGE_MAX }: BatchOptions = {},
+		options: BatchOptions | null = {},
 	) {
+		const { idle = false, max = MESSAGE_MAX } = options ?? {};
 		this.#post = post;
 		this.#idle = idle && typeof scheduler?.postTask === 'function';
 		this.#max = max;
