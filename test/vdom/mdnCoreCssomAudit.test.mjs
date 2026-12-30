@@ -961,5 +961,21 @@ describe('mdnDomCore & mdnCssomObservers audit fixes', () => {
 		assert.equal(div.classList.toggle('active', ''), false);
 		assert.equal(div.classList.toggle('active', 'yes'), true);
 		assert.equal(div.classList.contains('active'), true);
+
+		let nameCoercions = 0;
+		const attrName = {
+			toString() {
+				nameCoercions++;
+				return 'data-flag';
+			},
+		};
+		assert.equal(div.toggleAttribute(attrName, 1), true);
+		assert.equal(nameCoercions, 1);
+		assert.equal(div.hasAttribute('data-flag'), true);
+		assert.equal(div.toggleAttribute('data-flag', 0), false);
+		assert.equal(div.hasAttribute('data-flag'), false);
+		assert.equal(div.toggleAttribute('data-flag', ''), false);
+		assert.equal(div.toggleAttribute('data-flag', 'yes'), true);
+		assert.equal(div.hasAttribute('data-flag'), true);
 	});
 });

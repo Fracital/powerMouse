@@ -5784,21 +5784,21 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	toggleAttribute(name: string, force?: boolean): boolean {
-		const attr = String(name);
-		const has = this.hasAttribute(attr);
-		if (force === true) {
-			if (!has) this.setAttribute(attr, '');
-			return true;
-		}
-		if (force === false) {
-			if (has) this.removeAttribute(attr);
+		const attrName = String(name);
+		const has = this.hasAttribute(attrName);
+		if (force !== undefined) {
+			if (force) {
+				if (!has) this.setAttribute(attrName, '');
+				return true;
+			}
+			if (has) this.removeAttribute(attrName);
 			return false;
 		}
 		if (has) {
-			this.removeAttribute(attr);
+			this.removeAttribute(attrName);
 			return false;
 		}
-		this.setAttribute(attr, '');
+		this.setAttribute(attrName, '');
 		return true;
 	}
 
