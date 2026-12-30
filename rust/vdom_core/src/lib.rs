@@ -925,6 +925,44 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_numeric_hex_dec_entity_edge_fuzz() {
+		let mut state: u32 = 0x8cb9_2ba7;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let entities = [
+			"&#0;",
+			"&#128;",
+			"&#x00;",
+			"&#xD800;",
+			"&#x10FFFF;",
+			"&#x110000;",
+			"&#99999999999;",
+			"&#123",
+			"&#xAB",
+			"&amp",
+			"&nbsp;&copy;&mdash;",
+			"&#x26;&#60;&#62;",
+		];
+		let mut out = Vec::new();
+		for i in 0..220 {
+			let e1 = entities[(next() as usize) % entities.len()];
+			let e2 = entities[(next() as usize) % entities.len()];
+			let doc = if (i & 1) == 0 {
+				format!("<p data-e=\"{e1}\">{e2}</p>")
+			} else {
+				format!("{e1} text {e2}")
+			};
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			assert!(read_u32(&out, 0) >= 1, "expected >= 1 token on iter {i}");
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
