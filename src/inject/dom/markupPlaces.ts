@@ -18,7 +18,19 @@ const sourceName = (url: string) => {
 	if (q === -1) return h === -1 ? url : url.slice(0, h);
 	return url.slice(0, h === -1 || q < h ? q : h);
 };
-const CR_RE = /\r\n?/g;
+const normalizeCR = (s: string): string => {
+	let i = s.indexOf('\r');
+	if (i === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (i !== -1) {
+		out += s.slice(last, i) + '\n';
+		last = i + 1 < len && s.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
+		i = s.indexOf('\r', last);
+	}
+	return out + s.slice(last);
+};
 
 /**
  * The markup's comments and raw text elements, each element's name, start
@@ -81,11 +93,7 @@ function scriptIn(
 	MARKUP_TEXTS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
 	for (let match; (match = MARKUP_TEXTS.exec(client.markupSoFar));) {
 		if (match[1]?.toLowerCase() !== 'script') continue;
-		if (
-			(match[3].includes('\r') ? match[3].replace(CR_RE, '\n') : match[3]) !==
-			text
-		)
-			continue;
+		if (normalizeCR(match[3]) !== text) continue;
 		const at = match.index + match[1].length + match[2].length + 1;
 		return [at, ...lineOf(client, which, at, MARKUP_TEXTS.lastIndex)];
 	}
@@ -185,7 +193,7 @@ export function handlerPlace(
 			if (attribute!.toLowerCase() !== targetName) continue;
 			// (the first of a name is the element's)
 			let value = double ?? single ?? bare!;
-			if (value.includes('\r')) value = value.replace(CR_RE, '\n');
+			value = normalizeCR(value);
 			if (value.includes('&')) {
 				value = value.replace(REFERENCE, (whole, decimal, hex, named) =>
 					named
