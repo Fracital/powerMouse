@@ -699,10 +699,15 @@ const authUpstreamRaw = (
 	process.env.FRACITAL_AUTH_URL ||
 	''
 ).trim();
-const authUpstream =
-	authUpstreamRaw && authUpstreamRaw !== '0' && authUpstreamRaw !== 'off'
-		? authUpstreamRaw.replace(/\/+$/, '')
-		: '';
+let authUpstream = '';
+if (authUpstreamRaw && authUpstreamRaw !== '0' && authUpstreamRaw !== 'off') {
+	let end = authUpstreamRaw.length;
+	while (end > 0 && authUpstreamRaw.charCodeAt(end - 1) === 47) end--;
+	authUpstream =
+		end === authUpstreamRaw.length
+			? authUpstreamRaw
+			: authUpstreamRaw.slice(0, end);
+}
 if (authUpstream) {
 	const authUpstreamOrigin = new URL(authUpstream).origin;
 	app.use(['/api/auth', '/api/me'], async (req, res) => {
@@ -1410,10 +1415,15 @@ if (dev) {
 		socket.send(JSON.stringify({ type: 'hello', startedAt: started }));
 	});
 
-	const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 	app.post('/__dev/changed', express.json(), (req, res) => {
 		// only the build on this machine gets to reload the page
-		if (!loopback.has(req.socket.remoteAddress)) return res.sendStatus(403);
+		const remoteAddr = req.socket.remoteAddress;
+		if (
+			remoteAddr !== '127.0.0.1' &&
+			remoteAddr !== '::1' &&
+			remoteAddr !== '::ffff:127.0.0.1'
+		)
+			return res.sendStatus(403);
 		const { outputs = [], errors = 0, messages = [] } = req.body || {};
 		broadcast({ type: 'dist', outputs, errors, messages });
 		res.sendStatus(204);
