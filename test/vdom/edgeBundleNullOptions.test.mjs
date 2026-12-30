@@ -712,7 +712,7 @@ test('VirtualEventSource retry field guards non-finite parseInt overflow', async
 	);
 	assert.match(
 		src,
-		/const parsedRetry = Number\.parseInt\(val, 10\);\s*if \(Number\.isFinite\(parsedRetry\)\)/,
+		/const parsedRetry = Number\.parseInt\(val, 10\);\s*if \(Number\.isSafeInteger\(parsedRetry\)\)/,
 	);
 });
 
