@@ -1134,4 +1134,27 @@ mod tests {
             out.css
         );
     }
+
+    #[test]
+    fn container_queries_anonymous_layer_and_malformed_eof_recovery() {
+        let css = "@container sidebar (min-width: 300px) { :root { color: red; } } \
+                   @layer { .anon { display: flex; } } \
+                   .ok { background: url(\"unclosed-at-eof";
+        let out = scope_css_core(css, default_cfg());
+        assert!(
+            out.css.contains("@container sidebar (min-width: 300px)")
+                && out.css.contains(".vdom-html")
+                && out.css.contains(".anon"),
+            "unexpected container/layer/EOF output: {}",
+            out.css
+        );
+
+        let stray = "} } .after { color: green; } @media { .m { padding: 0; } }";
+        let stray_out = scope_css_core(stray, default_cfg());
+        assert!(
+            stray_out.css.contains(".after") && stray_out.css.contains("@media {"),
+            "expected recovery after stray braces, got: {}",
+            stray_out.css
+        );
+    }
 }
