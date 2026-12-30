@@ -706,12 +706,16 @@ export function buildHttpConnectRequest(
 	targetHost: string,
 	targetPort: number,
 ): Uint8Array {
-	if (!targetHost || BAD_HOST_RE.test(targetHost)) {
+	const host = stripBrackets(targetHost);
+	if (!host || BAD_HOST_RE.test(host)) {
 		throw new TypeError('Invalid CONNECT target host');
 	}
-	const authority = targetHost.includes(':')
-		? `[${targetHost}]:${targetPort}`
-		: `${targetHost}:${targetPort}`;
+	if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+		throw new RangeError(`Invalid CONNECT target port: ${targetPort}`);
+	}
+	const authority = host.includes(':')
+		? `[${host}]:${targetPort}`
+		: `${host}:${targetPort}`;
 	let req = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
 	if (proxy.username !== undefined || proxy.password !== undefined) {
 		const token = base64Ascii(
