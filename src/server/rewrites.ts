@@ -2465,7 +2465,7 @@ function genericForward(
 				});
 				const backJson = JSON.stringify(back.href);
 				const safeBackJson = backJson.includes('<')
-					? backJson.replace(REFRESH_LT_RE, '\\u003c')
+					? backJson.replace(/</g, '\\u003c')
 					: backJson;
 				return new Response(
 					`<!doctype html><script>location.replace(${safeBackJson} + location.hash)</script>`,
@@ -10851,7 +10851,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				await response.body?.cancel().catch(() => {});
 				return Response.error();
 			}
-			const mime = mimeTypeOf(response.headers.get('content-type'));
+			const mime = getMime(response.headers.get('content-type') ?? '');
 			if (!response.ok || !JS_MIMES.has(mime)) return response;
 			const text = await response.text();
 			await serviceWorkers.storeImport(version, real, text);
