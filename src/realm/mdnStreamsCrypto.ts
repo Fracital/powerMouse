@@ -1306,9 +1306,9 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 			(reason) => writableController.error(reason),
 		);
 
-		const startFn = transformer.start;
-		const transformFn = transformer.transform;
-		const flushFn = transformer.flush;
+		const startFn = tf.start;
+		const transformFn = tf.transform;
+		const flushFn = tf.flush;
 
 		this.writable = new VirtualWritableStream<I>(
 			{
@@ -1319,7 +1319,7 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 				async write(chunk) {
 					try {
 						if (typeof transformFn === 'function') {
-							await transformFn.call(transformer, chunk, transformController);
+							await transformFn.call(tf, chunk, transformController);
 						} else {
 							transformController.enqueue(chunk as unknown as O);
 						}
@@ -1335,7 +1335,7 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 				async close() {
 					try {
 						if (typeof flushFn === 'function') {
-							await flushFn.call(transformer, transformController);
+							await flushFn.call(tf, transformController);
 						}
 					} catch (err) {
 						try {
@@ -1359,7 +1359,7 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 		);
 
 		try {
-			Promise.resolve(startFn?.call(transformer, transformController)).then(
+			Promise.resolve(startFn?.call(tf, transformController)).then(
 				() => startDeferred.resolve(undefined),
 				(err) => {
 					readableController.error(err);
