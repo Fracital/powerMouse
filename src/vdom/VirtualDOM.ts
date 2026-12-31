@@ -5384,7 +5384,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	// SVGUseElement overrides href with SVGAnimatedString, so the base getter uses any.
 	get href(): any {
-		return resolveElementUrl(this.ownerDocument, this.getAttribute('href'));
+		return resolveElementUrl(this._ownerDocument, this.getAttribute('href'));
 	}
 
 	set href(val: any) {
@@ -5392,7 +5392,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get src(): string {
-		return resolveElementUrl(this.ownerDocument, this.getAttribute('src'));
+		return resolveElementUrl(this._ownerDocument, this.getAttribute('src'));
 	}
 
 	set src(val: string) {
@@ -5528,8 +5528,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get form(): VirtualElement | null {
 		const formId = this.getAttribute('form');
-		if (formId && this.isConnected && this.ownerDocument) {
-			const target = this.ownerDocument.getElementById(formId);
+		if (formId && this.isConnected && this._ownerDocument) {
+			const target = this._ownerDocument.getElementById(formId);
 			if (target && target.localName === 'form') return target;
 		}
 		let cur = this.parentElement;
@@ -7035,7 +7035,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const prev = this.scrollLeft;
 		this._liveScrollLeft = next;
 		this._liveScrollLeftDirty = true;
-		const doc = this.ownerDocument;
+		const doc = this._ownerDocument;
 		if (doc && !doc.isDisposed) {
 			if (this === doc.body && doc.documentElement) {
 				doc.documentElement._liveScrollLeft = next;
@@ -7056,7 +7056,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const effect = new VirtualKeyframeEffect(this, keyframes, options);
 		const anim = new VirtualAnimation(
 			effect,
-			this.ownerDocument?.timeline ?? null,
+			this._ownerDocument?.timeline ?? null,
 		);
 		if (typeof options === 'object' && options) {
 			const id = options.id;
