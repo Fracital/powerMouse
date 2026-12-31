@@ -654,7 +654,13 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		let changed = false;
 		for (const raw of tokens) {
 			const token = String(raw);
-			if (!token || hasTokenWhitespace(token)) {
+			if (!token) {
+				throw new DOMException(
+					`The token provided must not be empty for ${this.attributeName}.`,
+					'SyntaxError',
+				);
+			}
+			if (hasTokenWhitespace(token)) {
 				throw new DOMException(
 					`Invalid token '${token}' for ${this.attributeName}`,
 					'InvalidCharacterError',
@@ -670,14 +676,22 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 
 	remove(...tokens: string[]): void {
 		const current = this.getTokens();
-		const removeSet = new Set(tokens.map(String));
-		for (const token of removeSet) {
-			if (!token || hasTokenWhitespace(token)) {
+		const removeSet = new Set<string>();
+		for (const raw of tokens) {
+			const token = String(raw);
+			if (!token) {
+				throw new DOMException(
+					`The token provided must not be empty for ${this.attributeName}.`,
+					'SyntaxError',
+				);
+			}
+			if (hasTokenWhitespace(token)) {
 				throw new DOMException(
 					`Invalid token '${token}' for ${this.attributeName}`,
 					'InvalidCharacterError',
 				);
 			}
+			removeSet.add(token);
 		}
 		const next = current.filter((t) => !removeSet.has(t));
 		if (next.length !== current.length) this.setTokens(next);
@@ -685,7 +699,13 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 
 	toggle(token: string, force?: boolean): boolean {
 		const tok = String(token);
-		if (!tok || hasTokenWhitespace(tok)) {
+		if (!tok) {
+			throw new DOMException(
+				`The token provided must not be empty for ${this.attributeName}.`,
+				'SyntaxError',
+			);
+		}
+		if (hasTokenWhitespace(tok)) {
 			throw new DOMException(
 				`Invalid token '${tok}' for ${this.attributeName}`,
 				'InvalidCharacterError',
@@ -711,12 +731,13 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	replace(oldToken: string, newToken: string): boolean {
 		const oldTok = String(oldToken);
 		const newTok = String(newToken);
-		if (
-			!oldTok ||
-			hasTokenWhitespace(oldTok) ||
-			!newTok ||
-			hasTokenWhitespace(newTok)
-		) {
+		if (!oldTok || !newTok) {
+			throw new DOMException(
+				'The token provided must not be empty.',
+				'SyntaxError',
+			);
+		}
+		if (hasTokenWhitespace(oldTok) || hasTokenWhitespace(newTok)) {
 			throw new DOMException('Invalid token', 'InvalidCharacterError');
 		}
 		const current = this.getTokens();
