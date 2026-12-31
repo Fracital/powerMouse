@@ -324,8 +324,10 @@ export class VirtualCSSStyleDeclaration {
 			this.removeProperty(key);
 			return;
 		}
-		const normPriority =
-			String(priority).trim().toLowerCase() === 'important' ? 'important' : '';
+		const rawPriority =
+			priority === null || priority === undefined ? '' : String(priority);
+		const normPriority = rawPriority.toLowerCase();
+		if (normPriority !== '' && normPriority !== 'important') return;
 		this._props.set(key, {
 			value: trimmed,
 			priority: normPriority,
