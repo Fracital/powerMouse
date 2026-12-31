@@ -2711,8 +2711,27 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	append(...nodes: (VirtualNode | string)[]): void {
-		const payload = nodesToFragment(nodes, this._getOwningDocument());
-		if (payload) this.appendChild(payload);
+		const len = nodes.length;
+		if (len === 0) return;
+		const doc = this._getOwningDocument();
+		if (len === 1) {
+			const single = nodes[0];
+			this.appendChild(
+				typeof single === 'string' ? doc.createTextNode(single) : single,
+			);
+			return;
+		}
+		if (doc._activeObserverCount > 0) {
+			const payload = nodesToFragment(nodes, doc);
+			if (payload) this.appendChild(payload);
+			return;
+		}
+		for (let i = 0; i < len; i++) {
+			const item = nodes[i];
+			this.appendChild(
+				typeof item === 'string' ? doc.createTextNode(item) : item,
+			);
+		}
 	}
 
 	prepend(...nodes: (VirtualNode | string)[]): void {
