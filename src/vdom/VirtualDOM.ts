@@ -5738,7 +5738,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._ownerDocument?._updateIdIndex(this, prev, next);
 		}
 		if (key === 'class') {
-			this._ownerDocument?._bumpSelectorCache();
+			this._ownerDocument?._bumpClassCache();
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -5840,7 +5840,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._ownerDocument?._updateIdIndex(this, prev, null);
 		}
 		if (key === 'class') {
-			this._ownerDocument?._bumpSelectorCache();
+			this._ownerDocument?._bumpClassCache();
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -8146,9 +8146,19 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
-	_bumpSelectorCache(): void {
-		if (this._tagQueryCache.size > 0) this._tagQueryCache.clear();
+	_bumpClassCache(): void {
 		if (this._classQueryCache.size > 0) this._classQueryCache.clear();
+	}
+
+	/** @internal */
+	_bumpTagCache(): void {
+		if (this._tagQueryCache.size > 0) this._tagQueryCache.clear();
+	}
+
+	/** @internal */
+	_bumpSelectorCache(): void {
+		this._bumpTagCache();
+		this._bumpClassCache();
 	}
 
 	/** @internal */
