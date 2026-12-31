@@ -1,9 +1,5 @@
 import { getDomain } from '../rewriter';
 
-function removeBlob(protocol: string): string {
-	return protocol.startsWith('blob:') ? protocol.slice(5) : protocol;
-}
-
 /**
  * The site a document's URL belongs to, as the window membrane compares
  * windows: its scheme, registrable domain (by the public suffix list with
@@ -15,7 +11,11 @@ function removeBlob(protocol: string): string {
  * client's to add).
  */
 export function siteKeyOf(url: string): string | null {
-	const parsed = new URL(url);
+	let parsed = new URL(url);
 	if (parsed.origin === 'null') return null;
-	return `${removeBlob(parsed.protocol)}//${getDomain(parsed.hostname) ?? parsed.hostname}:${parsed.port}`;
+	if (parsed.protocol === 'blob:') {
+		parsed = new URL(parsed.origin);
+		if (parsed.origin === 'null') return null;
+	}
+	return `${parsed.protocol}//${getDomain(parsed.hostname) ?? parsed.hostname}:${parsed.port}`;
 }
