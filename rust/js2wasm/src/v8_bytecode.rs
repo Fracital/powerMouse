@@ -1157,6 +1157,221 @@ mod tests {
 	}
 
 	#[test]
+	fn test_all_29_opcodes_and_serialized_roundtrip() {
+		let mut code: Vec<u8> = Vec::new();
+		// Arithmetic, bitwise, shift, and register moves.
+		code.extend_from_slice(&[
+			V8Opcode::LdaZero as u8,
+			V8Opcode::Star as u8,
+			0, // r0 = 0
+			V8Opcode::LdaSmi as u8,
+			12,
+			V8Opcode::AddSmi as u8,
+			8, // 20
+			V8Opcode::SubSmi as u8,
+			5, // 15
+			V8Opcode::MulSmi as u8,
+			4, // 60
+			V8Opcode::DivSmi as u8,
+			3, // 20
+			V8Opcode::ModSmi as u8,
+			6, // 2
+			V8Opcode::BitwiseOrSmi as u8,
+			0x10, // 18
+			V8Opcode::BitwiseXorSmi as u8,
+			0x05, // 23
+			V8Opcode::BitwiseAndSmi as u8,
+			0x0F, // 7
+			V8Opcode::ShiftLeftSmi as u8,
+			3, // 56
+			V8Opcode::ShiftRightSmi as u8,
+			2, // 14
+			V8Opcode::Star as u8,
+			1, // r1 = 14
+			V8Opcode::Mov as u8,
+			1,
+			2, // r2 = 14
+			V8Opcode::Ldar as u8,
+			2, // acc = 14
+			V8Opcode::TestEqual as u8,
+			1, // 14 == 14 -> 1
+			V8Opcode::LogicalNot as u8, // 0
+			// JumpIfFalse over LdaSmi 99 (4 bytes forward from JumpIfFalse)
+			V8Opcode::JumpIfFalse as u8,
+			4,
+			V8Opcode::LdaSmi as u8,
+			99,
+			// JumpIfTrue over LdaSmi 98
+			V8Opcode::LdaTrue as u8,
+			V8Opcode::JumpIfTrue as u8,
+			4,
+			V8Opcode::LdaSmi as u8,
+			98,
+			// Jump over LdaSmi 97
+			V8Opcode::LdaFalse as u8,
+			V8Opcode::Jump as u8,
+			4,
+			V8Opcode::LdaSmi as u8,
+			97,
+			// Remaining comparisons against r0 (0) and r2 (14)
+			V8Opcode::Ldar as u8,
+			2,
+			V8Opcode::TestNotEqual as u8,
+			0, // 0 != 14 -> 1
+			V8Opcode::Star as u8,
+			3,
+			V8Opcode::LdaSmi as u8,
+			20,
+			V8Opcode::TestLessThan as u8,
+			2, // 14 < 20 -> 1
+			V8Opcode::Star as u8,
+			4,
+			V8Opcode::LdaSmi as u8,
+			10,
+			V8Opcode::TestGreaterThan as u8,
+			2, // 14 > 10 -> 1
+			V8Opcode::Star as u8,
+			5,
+			V8Opcode::LdaSmi as u8,
+			14,
+			V8Opcode::TestLessThanOrEqual as u8,
+			2, // 14 <= 14 -> 1
+			V8Opcode::Star as u8,
+			6,
+			V8Opcode::LdaSmi as u8,
+			14,
+			V8Opcode::TestGreaterThanOrEqual as u8,
+			2, // 14 >= 14 -> 1
+			V8Opcode::Star as u8,
+			7,
+		]);
+
+		// Countdown loop exercising JumpLoop (3 -> 2 -> 1 -> 0).
+		code.extend_from_slice(&[V8Opcode::LdaSmi as u8, 3]);
+		let loop_head = code.len();
+		code.extend_from_slice(&[
+			V8Opcode::Star as u8,
+			8,
+			V8Opcode::SubSmi as u8,
+			1,
+			V8Opcode::JumpIfFalse as u8,
+			4, // skip JumpLoop (2 bytes) + self (2 bytes)
+		]);
+		let back_offset = (code.len() - loop_head) as u8;
+		code.extend_from_slice(&[V8Opcode::JumpLoop as u8, back_offset]);
+
+		// Wide (OperandScale::Double) and ExtraWide (OperandScale::Quad) scaling.
+		code.push(V8Opcode::Wide as u8);
+		code.push(V8Opcode::LdaSmi as u8);
+		code.extend_from_slice(&500i16.to_le_bytes());
+		code.push(V8Opcode::Wide as u8);
+		code.push(V8Opcode::Star as u8);
+		code.extend_from_slice(&9u16.to_le_bytes());
+		code.push(V8Opcode::ExtraWide as u8);
+		code.push(V8Opcode::AddSmi as u8);
+		code.extend_from_slice(&70_000i32.to_le_bytes());
+		code.push(V8Opcode::ExtraWide as u8);
+		code.push(V8Opcode::Star as u8);
+		code.extend_from_slice(&10u32.to_le_bytes());
+		code.push(V8Opcode::ExtraWide as u8);
+		code.push(V8Opcode::Ldar as u8);
+		code.extend_from_slice(&10u32.to_le_bytes());
+		code.push(V8Opcode::Return as u8);
+
+		// Wrap in V8 SerializedCodeData header with Adler-32 checksum and roundtrip.
+		let serialized = build_header(
+			V8_MAGIC_BASE | 0x0000_001D,
+			0xCAFE_BABE,
+			0x0102_0304,
+			0x0506_0708,
+			0x090A_0B0C,
+			&code,
+			None,
+		);
+		let hdr = parse_header(&serialized).expect("valid serialized header");
+		assert_eq!(hdr.magic, V8_MAGIC_BASE | 0x0000_001D);
+		assert_eq!(hdr.version_hash, 0xCAFE_BABE);
+		assert_eq!(hdr.source_hash, 0x0102_0304);
+		assert_eq!(hdr.flag_hash, 0x0506_0708);
+		assert_eq!(hdr.ro_snapshot_checksum, 0x090A_0B0C);
+		assert_eq!(hdr.payload_length, code.len() as u32);
+		assert_eq!(hdr.checksum, adler32(&code));
+
+		// Single-bit payload flip must fail Adler-32 validation.
+		let mut corrupted = serialized.clone();
+		corrupted[V8_HEADER_BYTES] ^= 0x01;
+		assert!(matches!(
+			parse_header(&corrupted),
+			Err(V8Error::BadChecksum { .. })
+		));
+
+		// Decode payload and confirm all 29 opcodes plus Single/Double/Quad scales.
+		let payload = &serialized[V8_HEADER_BYTES..V8_HEADER_BYTES + hdr.payload_length as usize];
+		let decoded = decode_all(payload).expect("decode_all payload");
+		let mut seen_ops = [false; 29];
+		let mut seen_single = false;
+		let mut seen_double = false;
+		let mut seen_quad = false;
+		for instr in &decoded {
+			match instr.scale {
+				OperandScale::Single => seen_single = true,
+				OperandScale::Double => seen_double = true,
+				OperandScale::Quad => seen_quad = true,
+			}
+			let idx = match instr.kind {
+				InstructionKind::LdaZero => 0,
+				InstructionKind::LdaSmi(_) => 1,
+				InstructionKind::LdaTrue => 2,
+				InstructionKind::LdaFalse => 3,
+				InstructionKind::Ldar(_) => 4,
+				InstructionKind::Mov { .. } => 5,
+				InstructionKind::Star(_) => 6,
+				InstructionKind::AddSmi(_) => 7,
+				InstructionKind::SubSmi(_) => 8,
+				InstructionKind::MulSmi(_) => 9,
+				InstructionKind::DivSmi(_) => 10,
+				InstructionKind::ModSmi(_) => 11,
+				InstructionKind::BitwiseOrSmi(_) => 12,
+				InstructionKind::BitwiseXorSmi(_) => 13,
+				InstructionKind::BitwiseAndSmi(_) => 14,
+				InstructionKind::ShiftLeftSmi(_) => 15,
+				InstructionKind::ShiftRightSmi(_) => 16,
+				InstructionKind::LogicalNot => 17,
+				InstructionKind::TestEqual(_) => 18,
+				InstructionKind::TestNotEqual(_) => 19,
+				InstructionKind::TestLessThan(_) => 20,
+				InstructionKind::TestGreaterThan(_) => 21,
+				InstructionKind::TestLessThanOrEqual(_) => 22,
+				InstructionKind::TestGreaterThanOrEqual(_) => 23,
+				InstructionKind::JumpLoop(_) => 24,
+				InstructionKind::Jump(_) => 25,
+				InstructionKind::JumpIfTrue(_) => 26,
+				InstructionKind::JumpIfFalse(_) => 27,
+				InstructionKind::Return => 28,
+			};
+			seen_ops[idx] = true;
+		}
+		assert!(seen_ops.iter().all(|&s| s), "missing opcode: {seen_ops:?}");
+		assert!(seen_single && seen_double && seen_quad);
+
+		// Execute the roundtripped payload and verify exact VM state.
+		let mut vm = V8Vm::new();
+		assert_eq!(vm.exec(payload, 0), Ok(70_500));
+		assert_eq!(vm.regs[0], 0);
+		assert_eq!(vm.regs[1], 14);
+		assert_eq!(vm.regs[2], 14);
+		assert_eq!(vm.regs[3], 1);
+		assert_eq!(vm.regs[4], 1);
+		assert_eq!(vm.regs[5], 1);
+		assert_eq!(vm.regs[6], 1);
+		assert_eq!(vm.regs[7], 1);
+		assert_eq!(vm.regs[8], 1);
+		assert_eq!(vm.regs[9], 500);
+		assert_eq!(vm.regs[10], 70_500);
+		assert_eq!(vm.branches_taken, 6);
+	}
+
+	#[test]
 	fn bench_v8_vm_throughput() {
 		// Exact 10,000-step Ignition loop:
 		// pc 0:  Wide LdaSmi 2499   (1 step)
