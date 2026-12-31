@@ -4243,7 +4243,16 @@ export class VirtualStyleDeclaration {
 	}
 
 	set cssText(text: string) {
-		this._syncFromAttribute(text);
+		const next = String(text);
+		if (
+			!this._attrDirty &&
+			getStyleObserverMode(this.element) === 0 &&
+			((this.cachedCssText !== null && next === this.cachedCssText) ||
+				(next !== '' && this.element.getAttribute('style') === next))
+		) {
+			return;
+		}
+		this._syncFromAttribute(next);
 		this.syncToAttribute();
 	}
 
