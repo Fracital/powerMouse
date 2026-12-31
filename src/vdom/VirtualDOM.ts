@@ -2786,7 +2786,7 @@ export class VirtualText extends VirtualNode {
 			this._parentNode.localName === 'title' &&
 			this._parentNode.isConnected
 		) {
-			this.ownerDocument?._notifyTitleMaybeChanged();
+			this._ownerDocument?._notifyTitleMaybeChanged();
 		}
 	}
 
@@ -5076,7 +5076,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				'NotSupportedError',
 			);
 		}
-		const sr = this.ownerDocument!._createShadowRoot(this, init);
+		const sr = this._ownerDocument!._createShadowRoot(this, init);
 		this._vdomShadowRoot = sr;
 		return sr;
 	}
@@ -5682,13 +5682,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._eventHandlers.delete(key.slice(2));
 		}
 		if (key === 'id' && this._isInLightDocument()) {
-			this.ownerDocument?._updateIdIndex(this, prev, next);
+			this._ownerDocument?._updateIdIndex(this, prev, next);
 		}
 		if (key === 'class') {
-			this.ownerDocument?._bumpSelectorCache();
+			this._ownerDocument?._bumpSelectorCache();
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
-			this.ownerDocument?._markBaseElementDirty();
+			this._ownerDocument?._markBaseElementDirty();
 		}
 		if (key === 'style') {
 			if (this._style) {
@@ -5784,13 +5784,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 
 		if (key === 'id' && this._isInLightDocument()) {
-			this.ownerDocument?._updateIdIndex(this, prev, null);
+			this._ownerDocument?._updateIdIndex(this, prev, null);
 		}
 		if (key === 'class') {
-			this.ownerDocument?._bumpSelectorCache();
+			this._ownerDocument?._bumpSelectorCache();
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
-			this.ownerDocument?._markBaseElementDirty();
+			this._ownerDocument?._markBaseElementDirty();
 		}
 		if (key === 'style') {
 			if (this._style) {
