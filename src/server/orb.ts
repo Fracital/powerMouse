@@ -287,6 +287,8 @@ function fetchOnly(text: string): boolean {
 }
 
 /** whether the first bytes of a response `orbByHeaders` left to them block it */
+let latin1Decoder: TextDecoder | undefined;
+
 export function orbSniff(
 	headers: Headers,
 	status: number,
@@ -302,18 +304,7 @@ export function orbSniff(
 		type.startsWith('video/')
 	)
 		return true;
-	let text: string;
-	if (head.length <= 0x4000) {
-		text = String.fromCharCode.apply(null, head as unknown as number[]);
-	} else {
-		text = '';
-		for (let i = 0; i < head.length; i += 0x4000) {
-			text += String.fromCharCode.apply(
-				null,
-				head.subarray(i, i + 0x4000) as unknown as number[],
-			);
-		}
-	}
+	let text = (latin1Decoder ??= new TextDecoder('latin1')).decode(head);
 	// a byte order mark is not content
 	const c0 = text.charCodeAt(0);
 	if (c0 >= 0xef) {
