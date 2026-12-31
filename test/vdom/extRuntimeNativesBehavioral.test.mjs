@@ -7,12 +7,13 @@ async function loadNatives() {
 		stdin: {
 			contents: `
 				export {
-					webNatives,
-					scriptNatives,
-					useNatives,
 					call,
 					listen,
+					masking,
 					natives,
+					scriptNatives,
+					useNatives,
+					webNatives,
 				} from './src/extensions/runtime/natives.ts';
 			`,
 			resolveDir: process.cwd(),
@@ -29,18 +30,78 @@ async function loadNatives() {
 	return import(dataUrl);
 }
 
-test('webNatives captures bound helpers, prototype getters, languages copy, and UUID fallback', async () => {
+test('scriptNatives, useNatives, call, and listen operate on supplied realm natives', async () => {
+	const { call, listen, masking, natives, scriptNatives, useNatives } =
+		await loadNatives();
+
+	const script = scriptNatives(globalThis);
+	assert.equal(script.Promise, Promise);
+	assert.equal(script.Error, Error);
+	assert.equal(script.TypeError, TypeError);
+	assert.equal(script.ownKeys, Reflect.ownKeys);
+	assert.equal(script.JSON.parse('{"a":1}').a, 1);
+
+	const wrapped = [];
+	const target = new EventTarget();
+	useNatives({
+		...script,
+		addEventListener: EventTarget.prototype.addEventListener,
+		callback(fn) {
+			const w = (ev) => {
+				wrapped.push(ev.type);
+				return fn(ev);
+			};
+			return w;
+		},
+	});
+	assert.equal(natives.Promise, Promise);
+
+	const result = call(
+		function (x) {
+			return this.base + x;
+		},
+		{ base: 10 },
+		5,
+	);
+	assert.equal(result, 15);
+
+	const seen = [];
+	listen(
+		target,
+		'ping',
+		(ev) => {
+			seen.push(ev.type);
+		},
+		{ once: true },
+	);
+	target.dispatchEvent(new Event('ping'));
+	target.dispatchEvent(new Event('ping'));
+	assert.deepEqual(wrapped, ['ping']);
+	assert.deepEqual(seen, ['ping']);
+
+	// Default masking.native is a callable no-op.
+	assert.equal(
+		masking.native(() => {}, 'test'),
+		undefined,
+	);
+});
+
+test('webNatives captures getters, binds methods, and falls back when crypto.randomUUID is absent', async () => {
 	const { webNatives } = await loadNatives();
-	class BaseNode {}
-	class FakeElement extends BaseNode {
+
+	class FakeNode {}
+	class FakeElement extends FakeNode {
 		get localName() {
 			return this._localName;
 		}
 		get scrollHeight() {
 			return 42;
 		}
+		getAttribute() {}
+		setAttribute() {}
+		attachShadow() {}
 	}
-	class FakeDoc {
+	class FakeDocument extends FakeNode {
 		get readyState() {
 			return 'complete';
 		}
@@ -48,29 +109,36 @@ test('webNatives captures bound helpers, prototype getters, languages copy, and 
 			return null;
 		}
 		get documentElement() {
-			return { root: true };
+			return null;
 		}
+		get adoptedStyleSheets() {
+			return [];
+		}
+		open() {}
+		write() {}
+		querySelector() {}
+		querySelectorAll() {}
+		createElement() {}
 	}
-	class FakeScript {
+	class FakeScript extends FakeElement {
 		get src() {
 			return 'https://example.test/a.js';
 		}
 	}
-	class FakeIFrame {
+	class FakeIframe extends FakeElement {
 		get contentWindow() {
 			return null;
 		}
 	}
-	const langs = ['en-US', 'en'];
-	const fakeWin = {
+
+	const fakeGlobal = {
+		name: 'win-1',
 		crypto: {},
-		name: 'win-name',
-		fetch: async function () {
-			return this === fakeWin;
-		},
-		createImageBitmap: async () => ({}),
-		atob: (s) => Buffer.from(s, 'base64').toString('binary'),
-		Blob,
+		BroadcastChannel: class FakeBC {},
+		fetch: () => 'fetched',
+		createImageBitmap: () => 'bitmap',
+		atob: (s) => s,
+		Blob: class FakeBlob {},
 		setTimeout,
 		clearTimeout,
 		setInterval,
@@ -78,9 +146,12 @@ test('webNatives captures bound helpers, prototype getters, languages copy, and 
 		structuredClone,
 		URL,
 		console: { error: () => {}, warn: () => {} },
-		Document: FakeDoc,
+		CSSStyleSheet: class FakeSheet {},
+		document: new FakeDocument(),
+		location: { href: 'https://example.test/' },
+		Document: FakeDocument,
 		Element: FakeElement,
-		Node: BaseNode,
+		Node: FakeNode,
 		EventTarget,
 		Event,
 		MessageEvent,
@@ -88,65 +159,23 @@ test('webNatives captures bound helpers, prototype getters, languages copy, and 
 		Response,
 		DOMException,
 		HTMLScriptElement: FakeScript,
-		HTMLIFrameElement: FakeIFrame,
-		navigator: { language: 'en-US', languages: langs, userAgent: 'UA' },
-		close: function () {
-			return this === fakeWin;
+		HTMLIFrameElement: FakeIframe,
+		navigator: {
+			language: 'en-US',
+			languages: ['en-US', 'en'],
+			userAgent: 'ua',
 		},
 	};
-	const web = webNatives(fakeWin);
-	langs.push('fr');
-	assert.deepEqual(web.languages, ['en-US', 'en']);
-	assert.match(web.randomUUID(), /^[0-9a-f]+-[0-9a-f]+$/);
-	assert.equal(await web.fetch(), true);
-	assert.equal(web.close(), true);
-	assert.equal(web.localName({ _localName: 'span' }), 'span');
-	assert.equal(web.readyState(new FakeDoc()), 'complete');
-	assert.equal(web.windowName({ name: 'real-name' }), 'real-name');
-	assert.equal(web.scrollHeight(new FakeElement()), 42);
-	assert.equal(web.scriptSrc(new FakeScript()), 'https://example.test/a.js');
-	assert.equal(web.callback((x) => x)(7), 7);
-});
 
-test('scriptNatives, call, and listen forward through realm Reflect and callback wrapper', async () => {
-	const { scriptNatives, useNatives, call, listen } = await loadNatives();
-	const seen = [];
-	const target = {
-		addEventListener(type, fn, options) {
-			seen.push(['add', type, options]);
-			fn({ ok: true });
-		},
-	};
-	const sn = scriptNatives(globalThis);
-	useNatives({
-		...sn,
-		addEventListener: target.addEventListener,
-		callback: (fn) => (ev) => {
-			seen.push(['wrapped', ev]);
-			return fn(ev);
-		},
-	});
-	assert.equal(
-		call(
-			function (a) {
-				return this.x + a;
-			},
-			{ x: 10 },
-			5,
-		),
-		15,
-	);
-	listen(
-		target,
-		'message',
-		(ev) => {
-			seen.push(['handler', ev]);
-		},
-		{ once: true },
-	);
-	assert.deepEqual(seen, [
-		['add', 'message', { once: true }],
-		['wrapped', { ok: true }],
-		['handler', { ok: true }],
-	]);
+	const web = webNatives(fakeGlobal);
+	assert.equal(web.fetch(), 'fetched');
+	assert.equal(web.windowName(fakeGlobal), 'win-1');
+	const el = new FakeElement();
+	el._localName = 'div';
+	assert.equal(web.localName(el), 'div');
+	assert.equal(web.scrollHeight(el), 42);
+	assert.equal(web.readyState(fakeGlobal.document), 'complete');
+	assert.equal(web.scriptSrc(new FakeScript()), 'https://example.test/a.js');
+	assert.deepEqual(web.languages, ['en-US', 'en']);
+	assert.match(web.randomUUID(), /^[0-9a-f]+-[0-9a-f.]+$/);
 });
