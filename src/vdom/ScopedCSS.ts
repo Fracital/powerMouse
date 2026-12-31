@@ -499,7 +499,7 @@ function stripComments(css: string): string {
 		}
 		i++;
 	}
-	if (parts.length === 0) return css;
+	if (lastCopy === 0) return css;
 	if (lastCopy < len) parts.push(css.slice(lastCopy));
 	return parts.join('');
 }
@@ -1893,7 +1893,7 @@ export function rewriteFontShorthandValue(
 	}
 
 	if (sizeEnd < 0 || sizeEnd >= len) return value;
-	const prefix = value.slice(0, sizeEnd);
+	const prefix = value.slice(0, sizeEnd).trimEnd();
 	const familyPart = value.slice(sizeEnd).trim();
 	if (!familyPart) return value;
 	const rewritten = rewriteFontFamilyValue(familyPart, fontMap);
