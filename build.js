@@ -17,7 +17,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build as esbuildBuild, context, formatMessages } from 'esbuild';
+import { context, build as esbuildBuild, formatMessages } from 'esbuild';
 import { rimraf } from 'rimraf';
 import ts from 'typescript';
 import {
@@ -1415,9 +1415,15 @@ async function writeLibrary(light, parts, passkeys, activation) {
 const cryptoStub = resolve('src/cryptoStub.ts');
 const stubCrypto = {
 	'crypto-js/aes': cryptoStub,
+	'crypto-js/cipher-core': cryptoStub,
+	'crypto-js/core': cryptoStub,
 	'crypto-js/enc-base64': cryptoStub,
 	'crypto-js/enc-utf8': cryptoStub,
+	'crypto-js/evpkdf': cryptoStub,
+	'crypto-js/format-openssl': cryptoStub,
+	'crypto-js/hmac': cryptoStub,
 	'crypto-js/md5': cryptoStub,
+	'crypto-js/sha1': cryptoStub,
 };
 /**
  * The siv codec (src/sivCodec.ts) the same way: its class, crypto-js's
