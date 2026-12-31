@@ -1029,22 +1029,22 @@ function buildCursorEntries(
 		if (kCmp !== 0) return kCmp;
 		return compareIDBKeys(a.primaryKey, b.primaryKey);
 	});
-	const isPrev = direction === 'prev' || direction === 'prevunique';
-	if (isPrev) {
-		filtered.reverse();
-	}
 	const isUnique = direction === 'nextunique' || direction === 'prevunique';
-	if (!isUnique) return filtered;
-	const deduped: CursorEntry[] = [];
-	for (const entry of filtered) {
-		if (
-			deduped.length === 0 ||
-			compareIDBKeys(deduped[deduped.length - 1].key, entry.key) !== 0
-		) {
-			deduped.push(entry);
+	const result = isUnique ? [] : filtered;
+	if (isUnique) {
+		for (const entry of filtered) {
+			if (
+				result.length === 0 ||
+				compareIDBKeys(result[result.length - 1].key, entry.key) !== 0
+			) {
+				result.push(entry);
+			}
 		}
 	}
-	return deduped;
+	if (direction === 'prev' || direction === 'prevunique') {
+		result.reverse();
+	}
+	return result;
 }
 
 export class VirtualIDBIndex {
