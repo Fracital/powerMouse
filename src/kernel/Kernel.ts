@@ -263,10 +263,10 @@ export class StompKernel {
 
 		this.#state = 'booting';
 		const ctx = this.#createContext();
-		const order = this.#resolveBootOrder();
 		const started: string[] = [];
 
 		try {
+			const order = this.#resolveBootOrder();
 			if (this.renderDelegate.kind === 'native-shell') {
 				const renderer = this.renderDelegate.getRenderer();
 				if (renderer && typeof renderer.mount === 'function') {
