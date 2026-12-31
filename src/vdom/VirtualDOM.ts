@@ -1193,8 +1193,6 @@ export class VirtualEventTarget {
 
 		assignEventField(event, 'target', dispatchPath[0]);
 		event._path = exposedPath;
-		event._propagationStopped = false;
-		event._immediatePropagationStopped = false;
 
 		if (
 			event.type === 'pointerdown' &&
@@ -1265,6 +1263,8 @@ export class VirtualEventTarget {
 			assignEventField(event, 'target', finalTarget);
 			event._path = [];
 			event._currentTargetRaw = null;
+			event._propagationStopped = false;
+			event._immediatePropagationStopped = false;
 			assignEventField(event, 'currentTarget', null);
 			assignEventField(event, 'eventPhase', EVENT_PHASE.NONE);
 		}
@@ -2230,6 +2230,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 		return false;
 	}
+
+	get nodeValue(): string | null {
+		return null;
+	}
+
+	set nodeValue(_value: string | null) {}
 
 	hasChildNodes(): boolean {
 		return this._childNodes.length > 0;
