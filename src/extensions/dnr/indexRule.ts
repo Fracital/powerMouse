@@ -645,14 +645,18 @@ function validateHeaderMatching(
 			return 'ERROR_INVALID_MATCHING_RESPONSE_HEADER_NAME';
 		if (!valuesValid(info))
 			return 'ERROR_INVALID_MATCHING_RESPONSE_HEADER_VALUE';
-		names.add(info.header);
+		names.add(info.header.toLowerCase());
 	}
 	for (const info of excluded) {
 		if (!isValidHeaderName(info.header))
 			return 'ERROR_INVALID_MATCHING_EXCLUDED_RESPONSE_HEADER_NAME';
 		if (!valuesValid(info))
 			return 'ERROR_INVALID_MATCHING_RESPONSE_HEADER_VALUE';
-		if (!info.values && !info.excludedValues && names.has(info.header))
+		if (
+			!info.values &&
+			!info.excludedValues &&
+			names.has(info.header.toLowerCase())
+		)
 			return 'ERROR_MATCHING_RESPONSE_HEADER_DUPLICATED';
 	}
 	return null;
