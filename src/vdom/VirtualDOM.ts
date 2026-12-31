@@ -975,6 +975,19 @@ export class VirtualEventTarget {
 	}
 
 	/** @internal */
+	_hasListenersFor(type: string, phase: number): boolean {
+		const list = EVENT_LISTENERS_MAP.get(this)?.get(type);
+		if (list && list.length > 0) return true;
+		if (phase === EVENT_PHASE.CAPTURING_PHASE) return false;
+		const key = type.toLowerCase();
+		if (this._eventHandlers?.get(key)) return true;
+		if (this instanceof VirtualElement && this.attrs?.has(`on${key}`)) {
+			return true;
+		}
+		return false;
+	}
+
+	/** @internal */
 	_invokeListeners(event: VirtualEvent, phase: number): void {
 		const list = EVENT_LISTENERS_MAP.get(this)?.get(event.type);
 		const inlineHandler =
@@ -1198,12 +1211,16 @@ export class VirtualEventTarget {
 			// Capture phase: outermost ancestor down to immediate parent.
 			for (let i = dispatchPath.length - 1; i >= 1; i--) {
 				if (event._propagationStopped) break;
+				const node = dispatchPath[i];
+				if (!node._hasListenersFor(event.type, EVENT_PHASE.CAPTURING_PHASE)) {
+					continue;
+				}
 				assignEventField(
 					event,
 					'target',
-					retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
+					retargetForCurrentTarget(dispatchPath[0], node),
 				);
-				dispatchPath[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
+				node._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
 			}
 
 			// Target phase.
@@ -1216,12 +1233,16 @@ export class VirtualEventTarget {
 			if (event.bubbles && !event._propagationStopped) {
 				for (let i = 1; i < dispatchPath.length; i++) {
 					if (event._propagationStopped) break;
+					const node = dispatchPath[i];
+					if (!node._hasListenersFor(event.type, EVENT_PHASE.BUBBLING_PHASE)) {
+						continue;
+					}
 					assignEventField(
 						event,
 						'target',
-						retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
+						retargetForCurrentTarget(dispatchPath[0], node),
 					);
-					dispatchPath[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
+					node._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
 				}
 			}
 		} finally {
