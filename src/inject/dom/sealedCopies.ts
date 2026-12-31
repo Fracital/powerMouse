@@ -285,7 +285,7 @@ export async function sealedURL(
 			(held !== null && held.now() - batch.opened > BATCH_MS)
 		) {
 			batch = open(route);
-			proberFor(route, refuses.fetch);
+			if (batch) proberFor(route, refuses.fetch);
 		}
 		const mine = batch;
 		if (!mine) return null;
