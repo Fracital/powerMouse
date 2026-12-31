@@ -335,9 +335,9 @@ export function orbSniff(
 		case 'xml':
 			return xml(text);
 		case 'json':
-			return json(text);
+			return json(text) || fetchOnly(text);
 		case 'plain':
-			return html(text) || xml(text) || json(text);
+			return html(text) || xml(text) || json(text) || fetchOnly(text);
 		default:
 			return json(text) || fetchOnly(text);
 	}
