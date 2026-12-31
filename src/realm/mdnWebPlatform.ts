@@ -1035,8 +1035,8 @@ export class VirtualURLSearchParams {
 	#entries: Array<[string, string]> = [];
 	#onChange: (() => void) | null = null;
 
-	constructor(init?: VirtualURLSearchParamsInit) {
-		if (init === undefined || init === '') {
+	constructor(init?: VirtualURLSearchParamsInit | null) {
+		if (init === undefined || init === null || init === '') {
 			return;
 		}
 		if (typeof init === 'string') {
