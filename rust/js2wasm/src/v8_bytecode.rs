@@ -24,7 +24,7 @@ pub enum OperandScale {
 }
 
 impl OperandScale {
-	#[inline]
+	#[inline(always)]
 	pub const fn byte_width(self) -> usize {
 		self as usize
 	}
@@ -69,6 +69,7 @@ pub enum V8Opcode {
 
 impl V8Opcode {
 	/// Converts a raw opcode byte into a [`V8Opcode`], returning `None` if unsupported.
+	#[inline(always)]
 	pub const fn from_byte(byte: u8) -> Option<Self> {
 		match byte {
 			0x00 => Some(Self::Wide),
@@ -217,7 +218,8 @@ impl V8Vm {
 	///
 	/// If `max_steps` is `0` or exceeds [`V8_MAX_STEPS`], it is clamped to [`V8_MAX_STEPS`].
 	pub fn exec(&mut self, code: &[u8], max_steps: u32) -> Result<i64, V8Error> {
-		if code.is_empty() {
+		let code_len = code.len();
+		if code_len == 0 {
 			return Err(V8Error::InvalidArg);
 		}
 		let limit = if max_steps == 0 || max_steps > V8_MAX_STEPS {
@@ -228,158 +230,323 @@ impl V8Vm {
 		self.reset();
 
 		while self.steps < limit {
-			let instr = decode_instruction(code, self.pc)?;
-			let op_pc = instr.offset;
+			let op_pc = self.pc;
+			let start = op_pc as usize;
+			let byte = *code.get(start).ok_or(V8Error::Truncated)?;
+
+			// Fast path for unscaled (scale == 1) bytecode: fetch operands directly
+			// as single bytes without building a DecodedInstruction.
+			if byte != 0x00 && byte != 0x01 {
+				let mut cursor = start + 1;
+				let mut branch_target: Option<u32> = None;
+				let mut ret_val: Option<i64> = None;
+
+				match byte {
+					0x0C => self.acc = 0, // LdaZero
+					0x0D => self.acc = i64::from(read_i8_fast(code, &mut cursor)?), // LdaSmi
+					0x10 => self.acc = 1, // LdaTrue
+					0x11 => self.acc = 0, // LdaFalse
+					0x16 => {
+						// Ldar
+						let reg = read_u8_fast(code, &mut cursor)?;
+						self.acc = reg_load(&self.regs, reg)?;
+					}
+					0x19 => {
+						// Mov
+						let src = read_u8_fast(code, &mut cursor)?;
+						let dst = read_u8_fast(code, &mut cursor)?;
+						let value = reg_load(&self.regs, src)?;
+						reg_store(&mut self.regs, dst, value)?;
+					}
+					0x1D => {
+						// Star
+						let reg = read_u8_fast(code, &mut cursor)?;
+						reg_store(&mut self.regs, reg, self.acc)?;
+					}
+					0x42 => {
+						// AddSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						self.acc = smi_add(self.acc, imm);
+					}
+					0x43 => {
+						// SubSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						self.acc = smi_sub(self.acc, imm);
+					}
+					0x44 => {
+						// MulSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						self.acc = smi_mul(self.acc, imm);
+					}
+					0x45 => {
+						// DivSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						if imm == 0 {
+							self.pc = cursor as u32;
+							self.steps += 1;
+							return Err(V8Error::DivisionByZero { pc: op_pc });
+						}
+						self.acc = self.acc.wrapping_div(i64::from(imm));
+					}
+					0x46 => {
+						// ModSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						if imm == 0 {
+							self.pc = cursor as u32;
+							self.steps += 1;
+							return Err(V8Error::DivisionByZero { pc: op_pc });
+						}
+						self.acc = self.acc.wrapping_rem(i64::from(imm));
+					}
+					0x47 => {
+						// BitwiseOrSmi
+						self.acc |= i64::from(read_i8_fast(code, &mut cursor)?);
+					}
+					0x48 => {
+						// BitwiseXorSmi
+						self.acc ^= i64::from(read_i8_fast(code, &mut cursor)?);
+					}
+					0x49 => {
+						// BitwiseAndSmi
+						self.acc &= i64::from(read_i8_fast(code, &mut cursor)?);
+					}
+					0x4A => {
+						// ShiftLeftSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						self.acc = self.acc.wrapping_shl((imm as u32) & 63);
+					}
+					0x4B => {
+						// ShiftRightSmi
+						let imm = read_i8_fast(code, &mut cursor)?;
+						self.acc = self.acc.wrapping_shr((imm as u32) & 63);
+					}
+					0x4E => {
+						// LogicalNot
+						self.acc = if self.acc == 0 { 1 } else { 0 };
+					}
+					0x6D => {
+						// TestEqual
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs == self.acc);
+					}
+					0x6E => {
+						// TestNotEqual
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs != self.acc);
+					}
+					0x70 => {
+						// TestLessThan
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs < self.acc);
+					}
+					0x71 => {
+						// TestGreaterThan
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs > self.acc);
+					}
+					0x72 => {
+						// TestLessThanOrEqual
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs <= self.acc);
+					}
+					0x73 => {
+						// TestGreaterThanOrEqual
+						let reg = read_u8_fast(code, &mut cursor)?;
+						let lhs = reg_load(&self.regs, reg)?;
+						self.acc = i64::from(lhs >= self.acc);
+					}
+					0x89 => {
+						// JumpLoop
+						let back = read_u8_fast(code, &mut cursor)?;
+						if back > op_pc {
+							self.pc = cursor as u32;
+							self.steps += 1;
+							return Err(V8Error::BranchOutOfBounds {
+								pc: op_pc,
+								offset: back,
+							});
+						}
+						branch_target = Some(op_pc - back);
+					}
+					0x8A => {
+						// Jump
+						let fwd = read_u8_fast(code, &mut cursor)?;
+						branch_target = Some(jump_forward_target(op_pc, fwd, code_len)?);
+					}
+					0x8E => {
+						// JumpIfTrue
+						let fwd = read_u8_fast(code, &mut cursor)?;
+						if self.acc != 0 {
+							branch_target = Some(jump_forward_target(op_pc, fwd, code_len)?);
+						}
+					}
+					0x90 => {
+						// JumpIfFalse
+						let fwd = read_u8_fast(code, &mut cursor)?;
+						if self.acc == 0 {
+							branch_target = Some(jump_forward_target(op_pc, fwd, code_len)?);
+						}
+					}
+					0xAC => {
+						// Return
+						ret_val = Some(self.acc);
+					}
+					_ => {
+						return Err(V8Error::UnknownOpcode {
+							opcode: byte,
+							pc: op_pc,
+						});
+					}
+				}
+
+				self.steps += 1;
+				if let Some(target) = branch_target {
+					self.pc = target;
+					self.branches_taken += 1;
+				} else {
+					self.pc = u32::try_from(cursor).map_err(|_| V8Error::Truncated)?;
+				}
+				if let Some(val) = ret_val {
+					return Ok(val);
+				}
+				continue;
+			}
+
+			let instr = decode_instruction(code, op_pc)?;
 			let next_pc = op_pc.checked_add(instr.byte_len).ok_or(V8Error::Truncated)?;
 			self.pc = next_pc;
 			self.steps += 1;
 
-			match instr.kind {
-				InstructionKind::LdaZero => self.acc = 0,
-				InstructionKind::LdaSmi(imm) => self.acc = i64::from(imm),
-				InstructionKind::LdaTrue => self.acc = 1,
-				InstructionKind::LdaFalse => self.acc = 0,
-				InstructionKind::Ldar(reg) => {
-					self.acc = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-				}
-				InstructionKind::Mov { src, dst } => {
-					let value = *self
-						.regs
-						.get(src as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg: src })?;
-					let slot = self
-						.regs
-						.get_mut(dst as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg: dst })?;
-					*slot = value;
-				}
-				InstructionKind::Star(reg) => {
-					let slot = self
-						.regs
-						.get_mut(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					*slot = self.acc;
-				}
-				InstructionKind::AddSmi(imm) => {
-					self.acc = self.acc.wrapping_add(i64::from(imm));
-				}
-				InstructionKind::SubSmi(imm) => {
-					self.acc = self.acc.wrapping_sub(i64::from(imm));
-				}
-				InstructionKind::MulSmi(imm) => {
-					self.acc = self.acc.wrapping_mul(i64::from(imm));
-				}
-				InstructionKind::DivSmi(imm) => {
-					if imm == 0 {
-						return Err(V8Error::DivisionByZero { pc: op_pc });
-					}
-					self.acc = self.acc.wrapping_div(i64::from(imm));
-				}
-				InstructionKind::ModSmi(imm) => {
-					if imm == 0 {
-						return Err(V8Error::DivisionByZero { pc: op_pc });
-					}
-					self.acc = self.acc.wrapping_rem(i64::from(imm));
-				}
-				InstructionKind::BitwiseOrSmi(imm) => {
-					self.acc |= i64::from(imm);
-				}
-				InstructionKind::BitwiseXorSmi(imm) => {
-					self.acc ^= i64::from(imm);
-				}
-				InstructionKind::BitwiseAndSmi(imm) => {
-					self.acc &= i64::from(imm);
-				}
-				InstructionKind::ShiftLeftSmi(imm) => {
-					let shift = (imm as u32) & 63;
-					self.acc = self.acc.wrapping_shl(shift);
-				}
-				InstructionKind::ShiftRightSmi(imm) => {
-					let shift = (imm as u32) & 63;
-					self.acc = self.acc.wrapping_shr(shift);
-				}
-				InstructionKind::LogicalNot => {
-					self.acc = if self.acc == 0 { 1 } else { 0 };
-				}
-				InstructionKind::TestEqual(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs == self.acc { 1 } else { 0 };
-				}
-				InstructionKind::TestNotEqual(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs != self.acc { 1 } else { 0 };
-				}
-				InstructionKind::TestLessThan(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs < self.acc { 1 } else { 0 };
-				}
-				InstructionKind::TestGreaterThan(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs > self.acc { 1 } else { 0 };
-				}
-				InstructionKind::TestLessThanOrEqual(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs <= self.acc { 1 } else { 0 };
-				}
-				InstructionKind::TestGreaterThanOrEqual(reg) => {
-					let lhs = *self
-						.regs
-						.get(reg as usize)
-						.ok_or(V8Error::RegisterOutOfBounds { reg })?;
-					self.acc = if lhs >= self.acc { 1 } else { 0 };
-				}
-				InstructionKind::JumpLoop(back) => {
-					if back > op_pc {
-						return Err(V8Error::BranchOutOfBounds {
-							pc: op_pc,
-							offset: back,
-						});
-					}
-					self.pc = op_pc - back;
-					self.branches_taken += 1;
-				}
-				InstructionKind::Jump(fwd) => {
-					let target = jump_forward_target(op_pc, fwd, code.len())?;
-					self.pc = target;
-					self.branches_taken += 1;
-				}
-				InstructionKind::JumpIfTrue(fwd) => {
-					if self.acc != 0 {
-						let target = jump_forward_target(op_pc, fwd, code.len())?;
-						self.pc = target;
-						self.branches_taken += 1;
-					}
-				}
-				InstructionKind::JumpIfFalse(fwd) => {
-					if self.acc == 0 {
-						let target = jump_forward_target(op_pc, fwd, code.len())?;
-						self.pc = target;
-						self.branches_taken += 1;
-					}
-				}
-				InstructionKind::Return => return Ok(self.acc),
+			if let Some(val) = self.exec_instruction(instr.kind, op_pc, code_len)? {
+				return Ok(val);
 			}
 		}
 
 		Err(V8Error::StepLimitExceeded { steps: self.steps })
+	}
+
+	#[inline(always)]
+	fn exec_instruction(
+		&mut self,
+		kind: InstructionKind,
+		op_pc: u32,
+		code_len: usize,
+	) -> Result<Option<i64>, V8Error> {
+		match kind {
+			InstructionKind::LdaZero => self.acc = 0,
+			InstructionKind::LdaSmi(imm) => self.acc = i64::from(imm),
+			InstructionKind::LdaTrue => self.acc = 1,
+			InstructionKind::LdaFalse => self.acc = 0,
+			InstructionKind::Ldar(reg) => {
+				self.acc = reg_load(&self.regs, reg)?;
+			}
+			InstructionKind::Mov { src, dst } => {
+				let value = reg_load(&self.regs, src)?;
+				reg_store(&mut self.regs, dst, value)?;
+			}
+			InstructionKind::Star(reg) => {
+				reg_store(&mut self.regs, reg, self.acc)?;
+			}
+			InstructionKind::AddSmi(imm) => {
+				self.acc = smi_add(self.acc, imm);
+			}
+			InstructionKind::SubSmi(imm) => {
+				self.acc = smi_sub(self.acc, imm);
+			}
+			InstructionKind::MulSmi(imm) => {
+				self.acc = smi_mul(self.acc, imm);
+			}
+			InstructionKind::DivSmi(imm) => {
+				if imm == 0 {
+					return Err(V8Error::DivisionByZero { pc: op_pc });
+				}
+				self.acc = self.acc.wrapping_div(i64::from(imm));
+			}
+			InstructionKind::ModSmi(imm) => {
+				if imm == 0 {
+					return Err(V8Error::DivisionByZero { pc: op_pc });
+				}
+				self.acc = self.acc.wrapping_rem(i64::from(imm));
+			}
+			InstructionKind::BitwiseOrSmi(imm) => {
+				self.acc |= i64::from(imm);
+			}
+			InstructionKind::BitwiseXorSmi(imm) => {
+				self.acc ^= i64::from(imm);
+			}
+			InstructionKind::BitwiseAndSmi(imm) => {
+				self.acc &= i64::from(imm);
+			}
+			InstructionKind::ShiftLeftSmi(imm) => {
+				self.acc = self.acc.wrapping_shl((imm as u32) & 63);
+			}
+			InstructionKind::ShiftRightSmi(imm) => {
+				self.acc = self.acc.wrapping_shr((imm as u32) & 63);
+			}
+			InstructionKind::LogicalNot => {
+				self.acc = if self.acc == 0 { 1 } else { 0 };
+			}
+			InstructionKind::TestEqual(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs == self.acc);
+			}
+			InstructionKind::TestNotEqual(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs != self.acc);
+			}
+			InstructionKind::TestLessThan(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs < self.acc);
+			}
+			InstructionKind::TestGreaterThan(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs > self.acc);
+			}
+			InstructionKind::TestLessThanOrEqual(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs <= self.acc);
+			}
+			InstructionKind::TestGreaterThanOrEqual(reg) => {
+				let lhs = reg_load(&self.regs, reg)?;
+				self.acc = i64::from(lhs >= self.acc);
+			}
+			InstructionKind::JumpLoop(back) => {
+				if back > op_pc {
+					return Err(V8Error::BranchOutOfBounds {
+						pc: op_pc,
+						offset: back,
+					});
+				}
+				self.pc = op_pc - back;
+				self.branches_taken += 1;
+			}
+			InstructionKind::Jump(fwd) => {
+				let target = jump_forward_target(op_pc, fwd, code_len)?;
+				self.pc = target;
+				self.branches_taken += 1;
+			}
+			InstructionKind::JumpIfTrue(fwd) => {
+				if self.acc != 0 {
+					let target = jump_forward_target(op_pc, fwd, code_len)?;
+					self.pc = target;
+					self.branches_taken += 1;
+				}
+			}
+			InstructionKind::JumpIfFalse(fwd) => {
+				if self.acc == 0 {
+					let target = jump_forward_target(op_pc, fwd, code_len)?;
+					self.pc = target;
+					self.branches_taken += 1;
+				}
+			}
+			InstructionKind::Return => return Ok(Some(self.acc)),
+		}
+		Ok(None)
 	}
 }
 
@@ -538,14 +705,62 @@ pub fn decode_all(code: &[u8]) -> Result<Vec<DecodedInstruction>, V8Error> {
 	Ok(out)
 }
 
-#[inline]
+#[inline(always)]
 fn read_u32_le(buf: &[u8], offset: usize) -> Result<u32, V8Error> {
 	let bytes = buf.get(offset..offset + 4).ok_or(V8Error::Truncated)?;
 	Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-#[inline]
+#[inline(always)]
+fn read_u8_fast(code: &[u8], cursor: &mut usize) -> Result<u32, V8Error> {
+	let byte = *code.get(*cursor).ok_or(V8Error::Truncated)?;
+	*cursor += 1;
+	Ok(u32::from(byte))
+}
+
+#[inline(always)]
+fn read_i8_fast(code: &[u8], cursor: &mut usize) -> Result<i32, V8Error> {
+	let byte = *code.get(*cursor).ok_or(V8Error::Truncated)?;
+	*cursor += 1;
+	Ok(i32::from(byte as i8))
+}
+
+#[inline(always)]
+fn reg_load(regs: &[i64; V8_MAX_REGS], reg: u32) -> Result<i64, V8Error> {
+	regs.get(reg as usize)
+		.copied()
+		.ok_or(V8Error::RegisterOutOfBounds { reg })
+}
+
+#[inline(always)]
+fn reg_store(regs: &mut [i64; V8_MAX_REGS], reg: u32, value: i64) -> Result<(), V8Error> {
+	let slot = regs
+		.get_mut(reg as usize)
+		.ok_or(V8Error::RegisterOutOfBounds { reg })?;
+	*slot = value;
+	Ok(())
+}
+
+#[inline(always)]
+fn smi_add(acc: i64, imm: i32) -> i64 {
+	acc.wrapping_add(i64::from(imm))
+}
+
+#[inline(always)]
+fn smi_sub(acc: i64, imm: i32) -> i64 {
+	acc.wrapping_sub(i64::from(imm))
+}
+
+#[inline(always)]
+fn smi_mul(acc: i64, imm: i32) -> i64 {
+	acc.wrapping_mul(i64::from(imm))
+}
+
+#[inline(always)]
 fn read_scaled_u(code: &[u8], cursor: &mut usize, scale: OperandScale) -> Result<u32, V8Error> {
+	if scale == OperandScale::Single {
+		return read_u8_fast(code, cursor);
+	}
 	let width = scale.byte_width();
 	let bytes = code
 		.get(*cursor..*cursor + width)
@@ -558,8 +773,11 @@ fn read_scaled_u(code: &[u8], cursor: &mut usize, scale: OperandScale) -> Result
 	})
 }
 
-#[inline]
+#[inline(always)]
 fn read_scaled_i(code: &[u8], cursor: &mut usize, scale: OperandScale) -> Result<i32, V8Error> {
+	if scale == OperandScale::Single {
+		return read_i8_fast(code, cursor);
+	}
 	let width = scale.byte_width();
 	let bytes = code
 		.get(*cursor..*cursor + width)
@@ -572,7 +790,7 @@ fn read_scaled_i(code: &[u8], cursor: &mut usize, scale: OperandScale) -> Result
 	})
 }
 
-#[inline]
+#[inline(always)]
 fn jump_forward_target(op_pc: u32, fwd: u32, code_len: usize) -> Result<u32, V8Error> {
 	let target = (op_pc as usize)
 		.checked_add(fwd as usize)
@@ -936,5 +1154,65 @@ mod tests {
 		assert_eq!(decoded[1].scale, OperandScale::Double);
 		assert_eq!(decoded[1].kind, InstructionKind::LdaSmi(300));
 		assert_eq!(decoded[2].kind, InstructionKind::Return);
+	}
+
+	#[test]
+	fn bench_v8_vm_throughput() {
+		// Exact 10,000-step Ignition loop:
+		// pc 0:  Wide LdaSmi 2499   (1 step)
+		// pc 4:  SubSmi 1           (loop head)
+		// pc 6:  Star r0
+		// pc 8:  JumpIfFalse +4     (-> pc 12)
+		// pc 10: JumpLoop 6         (-> pc 4)
+		// pc 12: Ldar r0
+		// pc 14: AddSmi 0
+		// pc 16: Star r1
+		// pc 18: Return
+		// Steps: 1 + 2498 * 4 + 3 + 4 = 10,000
+		let mut code = Vec::with_capacity(19);
+		code.push(V8Opcode::Wide as u8);
+		code.push(V8Opcode::LdaSmi as u8);
+		code.extend_from_slice(&2499i16.to_le_bytes());
+		code.extend_from_slice(&[
+			V8Opcode::SubSmi as u8,
+			1,
+			V8Opcode::Star as u8,
+			0,
+			V8Opcode::JumpIfFalse as u8,
+			4,
+			V8Opcode::JumpLoop as u8,
+			6,
+			V8Opcode::Ldar as u8,
+			0,
+			V8Opcode::AddSmi as u8,
+			0,
+			V8Opcode::Star as u8,
+			1,
+			V8Opcode::Return as u8,
+		]);
+
+		let mut vm = V8Vm::new();
+		assert_eq!(vm.exec(&code, 0), Ok(0));
+		assert_eq!(vm.steps, 10_000);
+		assert_eq!(vm.branches_taken, 2_499);
+
+		const RUNS: u64 = 1_000;
+		let start = std::time::Instant::now();
+		for _ in 0..RUNS {
+			let res = vm.exec(std::hint::black_box(&code), 0);
+			std::hint::black_box(res).expect("loop exec succeeded");
+		}
+		let elapsed = start.elapsed();
+		let total_ops = RUNS * u64::from(vm.steps);
+		let elapsed_secs = elapsed.as_secs_f64();
+		let mops = (total_ops as f64) / elapsed_secs / 1_000_000.0;
+		println!(
+			"bench_v8_vm_throughput: steps_per_run={} runs={} elapsed_us={:.2} per_run_us={:.2} mops={:.2}",
+			vm.steps,
+			RUNS,
+			elapsed_secs * 1_000_000.0,
+			(elapsed_secs * 1_000_000.0) / (RUNS as f64),
+			mops,
+		);
 	}
 }
