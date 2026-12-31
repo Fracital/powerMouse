@@ -3592,7 +3592,34 @@ const IMPORT_AT_RE = /@import\b/i;
 
 function fingerprintSharedMap(map: Map<string, string> | undefined): string {
 	if (!map || map.size === 0) return '';
-	let h = 2166136261;
+	let h = 2166136261 ^ map.size;
+	if (map.size > 8) {
+		map.forEach((v, k) => {
+			const kl = k.length;
+			h = Math.imul(h ^ kl, 0x01000193);
+			if (kl > 0) {
+				h = Math.imul(
+					h ^
+						k.charCodeAt(0) ^
+						(k.charCodeAt(kl >> 1) << 8) ^
+						(k.charCodeAt(kl - 1) << 16),
+					0x01000193,
+				);
+			}
+			const vl = v.length;
+			h = Math.imul(h ^ vl, 0x01000193);
+			if (vl > 0) {
+				h = Math.imul(
+					h ^
+						v.charCodeAt(0) ^
+						(v.charCodeAt(vl >> 1) << 8) ^
+						(v.charCodeAt(vl - 1) << 16),
+					0x01000193,
+				);
+			}
+		});
+		return `${map.size}:${(h >>> 0).toString(36)}`;
+	}
 	for (const [k, v] of map) {
 		for (let i = 0; i < k.length; i++) {
 			h ^= k.charCodeAt(i);
