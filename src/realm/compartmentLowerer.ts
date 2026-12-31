@@ -53,9 +53,9 @@ function openPersistentLowerCache(): Promise<Cache | null> {
 	return persistentLowerCachePromise;
 }
 
-const FAST_HASH_THRESHOLD = 512 * 1024;
-const FAST_HASH_WINDOWS = 64;
-const FAST_HASH_WINDOW_LEN = 128;
+const FAST_HASH_THRESHOLD = 4 * 1024;
+const FAST_HASH_WINDOWS = 16;
+const FAST_HASH_WINDOW_LEN = 64;
 
 function hashLowerSourceFull(input: string): string {
 	const len = input.length;
