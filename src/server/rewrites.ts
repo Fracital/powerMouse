@@ -6594,7 +6594,6 @@ function genericForward(
 			clearTimeout(timer);
 			release?.();
 			if (abortId) pendingAborts.delete(abortId);
-			signal?.removeEventListener('abort', abort);
 			if (navigation) {
 				const stops = navigationStops.get(navigation);
 				stops?.delete(stop);

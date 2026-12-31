@@ -1271,7 +1271,8 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					element.getAttribute('href') !== ''
 				) {
 					// rel is a token list; a preload's route follows `as`
-					const relFlags = classifyLinkRel(element.getAttribute('rel')!);
+					const relAttr = element.getAttribute('rel')!;
+					const relFlags = classifyLinkRel(relAttr);
 					const as = (element.getAttribute('as') || '').trim().toLowerCase();
 					const resource = pageURL(element.getAttribute('href')!);
 					element.setAttributeOG('href', element.getAttribute('href')!);
@@ -1303,7 +1304,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								resource.url,
 							),
 						);
-					else if (hasRel('modulepreload'))
+					else if (hasRelToken(relAttr, 'modulepreload'))
 						placeLoad(
 							element,
 							'href',
@@ -1317,7 +1318,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								),
 							),
 						);
-					else if ((hasRel('preload') || hasRel('prefetch')) && as === 'script')
+					else if ((relFlags & 2) !== 0 && as === 'script')
 						placeLoad(
 							element,
 							'href',
