@@ -3521,6 +3521,7 @@ const SCOPE_CSS_CACHE_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
 interface ScopeCSSCacheEntry {
 	result: ScopedCSSResult;
 	bytes: number;
+	rulesGetterDesc?: PropertyDescriptor;
 }
 
 export interface ScopeCSSCacheStats {
@@ -3636,41 +3637,55 @@ function cloneScopedCSSResult(
 	cached: ScopedCSSResult,
 	sharedKeyframes?: Map<string, string>,
 	sharedFonts?: Map<string, string>,
+	rulesGetterDesc?: PropertyDescriptor,
 ): ScopedCSSResult {
 	let keyframes: Map<string, string>;
 	if (sharedKeyframes) {
-		for (const [k, v] of cached.keyframes) {
-			if (!sharedKeyframes.has(k)) sharedKeyframes.set(k, v);
+		if (cached.keyframes.size > 0) {
+			for (const [k, v] of cached.keyframes) {
+				if (!sharedKeyframes.has(k)) sharedKeyframes.set(k, v);
+			}
 		}
 		keyframes = sharedKeyframes;
 	} else {
-		keyframes = new Map(cached.keyframes);
+		keyframes =
+			cached.keyframes.size > 0 ? new Map(cached.keyframes) : new Map();
 	}
 	let fonts: Map<string, string>;
 	if (sharedFonts) {
-		for (const [k, v] of cached.fonts) {
-			if (!sharedFonts.has(k)) sharedFonts.set(k, v);
+		if (cached.fonts.size > 0) {
+			for (const [k, v] of cached.fonts) {
+				if (!sharedFonts.has(k)) sharedFonts.set(k, v);
+			}
 		}
 		fonts = sharedFonts;
 	} else {
-		fonts = new Map(cached.fonts);
+		fonts = cached.fonts.size > 0 ? new Map(cached.fonts) : new Map();
 	}
-	const out = {
+	const imports = cached.imports.length > 0 ? cached.imports.slice() : [];
+	if (rulesGetterDesc) {
+		const out = {
+			css: cached.css,
+			fontFacesCss: cached.fontFacesCss,
+			propertiesCss: cached.propertiesCss,
+			imports,
+			keyframes,
+			fonts,
+			hasMediaRules: cached.hasMediaRules,
+		} as ScopedCSSResult;
+		Object.defineProperty(out, 'rules', rulesGetterDesc);
+		return out;
+	}
+	return {
 		css: cached.css,
 		fontFacesCss: cached.fontFacesCss,
 		propertiesCss: cached.propertiesCss,
-		imports: cached.imports.slice(),
+		rules: cached.rules,
+		imports,
 		keyframes,
 		fonts,
 		hasMediaRules: cached.hasMediaRules,
-	} as ScopedCSSResult;
-	const rulesDesc = Object.getOwnPropertyDescriptor(cached, 'rules');
-	if (rulesDesc) {
-		Object.defineProperty(out, 'rules', rulesDesc);
-	} else {
-		out.rules = cached.rules;
-	}
-	return out;
+	};
 }
 
 function estimateScopedCSSBytes(css: string, result: ScopedCSSResult): number {
@@ -3730,9 +3745,17 @@ function storeScopedCSSCache(
 		}
 		scopeCssCacheEvictions += 1;
 	}
+	const rulesDesc = Object.getOwnPropertyDescriptor(result, 'rules');
+	const rulesGetterDesc = rulesDesc?.get ? rulesDesc : undefined;
 	scopeCssCache.set(cacheKey, {
-		result: cloneScopedCSSResult(result),
+		result: cloneScopedCSSResult(
+			result,
+			undefined,
+			undefined,
+			rulesGetterDesc,
+		),
 		bytes,
+		rulesGetterDesc,
 	});
 	scopeCssCacheBytes += bytes;
 }
@@ -3769,6 +3792,7 @@ export function scopeCSS(
 				cached.result,
 				options.sharedKeyframes,
 				options.sharedFonts,
+				cached.rulesGetterDesc,
 			);
 		}
 		scopeCssCacheMisses += 1;
