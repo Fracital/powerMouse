@@ -2,7 +2,10 @@
 // loads the bundle (each proxied frame) evaluates what is imported, and the
 // rest (SHA-3, RIPEMD, TripleDES, Blowfish, ...) was about 100 KB of heap
 import AES from 'crypto-js/aes';
+import CryptoJS from 'crypto-js/core';
 import Utf8 from 'crypto-js/enc-utf8';
+import EvpKDF from 'crypto-js/evpkdf';
+import OpenSSL from 'crypto-js/format-openssl';
 import MD5 from 'crypto-js/md5';
 import { openText, sealText } from './wasm/codec';
 import { generateKey, keyHalves, validKey } from './xorWire';
@@ -152,8 +155,28 @@ export class XORCodec extends GenericCodec {
 }
 
 export class AESCodec extends GenericCodec {
+	#derived = new Map<
+		string,
+		{ key: CryptoJS.lib.WordArray; iv: CryptoJS.lib.WordArray }
+	>();
 	static generateKey(): string {
 		return Math.random().toString(36).slice(2);
+	}
+	#keyForSalt(salt: CryptoJS.lib.WordArray) {
+		const saltKey = `${salt.words[0]},${salt.words[1]}`;
+		let entry = this.#derived.get(saltKey);
+		if (entry) return entry;
+		const derived = EvpKDF(this.key, salt, { keySize: 12 });
+		entry = {
+			key: CryptoJS.lib.WordArray.create(derived.words.slice(0, 8), 32),
+			iv: CryptoJS.lib.WordArray.create(derived.words.slice(8, 12), 16),
+		};
+		if (this.#derived.size >= 256) {
+			const oldest = this.#derived.keys().next().value;
+			if (oldest !== undefined) this.#derived.delete(oldest);
+		}
+		this.#derived.set(saltKey, entry);
+		return entry;
 	}
 	encode(input: string): string {
 		const result = AES.encrypt(input, this.key).toString();
@@ -169,7 +192,12 @@ export class AESCodec extends GenericCodec {
 	}
 	decode(input: string): string {
 		input = decodeCodecURI(input);
-		return AES.decrypt(input, this.key).toString(Utf8);
+		const params = OpenSSL.parse(input);
+		if (params.salt) {
+			const { key, iv } = this.#keyForSalt(params.salt);
+			return AES.decrypt(params, key, { iv }).toString(Utf8);
+		}
+		return AES.decrypt(params, this.key).toString(Utf8);
 	}
 }
 
