@@ -642,6 +642,15 @@ export default class FingerprintModule extends Module<DocumentClient> {
 		if (fonts && checkProto?.check) {
 			const native = checkProto.check;
 			// read the family tokens out of a CSS font shorthand and judge them
+			const stripOuterQuotes = (value: string): string => {
+				const len = value.length;
+				if (len === 0) return value;
+				const first = value.charCodeAt(0);
+				const a = first === 34 || first === 39 ? 1 : 0;
+				const last = value.charCodeAt(len - 1);
+				const b = len > a && (last === 34 || last === 39) ? len - 1 : len;
+				return a === 0 && b === len ? value : value.slice(a, b);
+			};
 			const lastWsToken = (s: string): string => {
 				for (let i = s.length - 1; i >= 0; i--) {
 					const c = s.charCodeAt(i);
