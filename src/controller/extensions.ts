@@ -3306,7 +3306,7 @@ export async function installCommand(
 	) {
 		const bytes = await bytesOf(source);
 		const filename =
-			options.filename ?? (source instanceof File ? source.name : undefined);
+			opts.filename ?? (source instanceof File ? source.name : undefined);
 		return {
 			command: {
 				op: 'install',
@@ -3341,7 +3341,7 @@ export async function installCommand(
 		command: {
 			op: 'install',
 			files,
-			...(options.filename ? { filename: options.filename } : {}),
+			...(opts.filename ? { filename: opts.filename } : {}),
 			...(folder ? { path: folder } : {}),
 			...common,
 		},
