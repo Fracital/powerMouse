@@ -11,6 +11,7 @@ pub mod compiler;
 pub mod json;
 pub mod scope_lift;
 mod stdlib;
+pub mod v8_bytecode;
 
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
