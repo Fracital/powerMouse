@@ -104,9 +104,9 @@ function isHexOrRgbColor(text: string): boolean {
 		}
 		return true;
 	}
-	if (len >= 4 && text.startsWith('rgb')) {
+	if (len >= 6 && text.startsWith('rgb') && text.charCodeAt(len - 1) === 41) {
 		const c3 = text.charCodeAt(3);
-		return c3 === 40 || (len >= 5 && c3 === 97 && text.charCodeAt(4) === 40);
+		return c3 === 40 || (len >= 7 && c3 === 97 && text.charCodeAt(4) === 40);
 	}
 	return false;
 }
