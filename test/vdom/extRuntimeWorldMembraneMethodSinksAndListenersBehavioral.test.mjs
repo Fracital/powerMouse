@@ -138,6 +138,9 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 	const htmlSet = Object.getOwnPropertyDescriptor(elProtoView, 'innerHTML').set;
 	htmlSet.call(elView, '<i>hi</i>');
 	htmlSet.apply(elView, ['<b>applied</b>']);
+	htmlSet.bind(elView)('<u>bound</u>');
+	htmlSet.bind(elView, '<s>prefilled</s>')();
+	Reflect.apply(htmlSet, elView, ['<em>reflect</em>']);
 
 	const clickSet = Object.getOwnPropertyDescriptor(elProtoView, 'onclick').set;
 	clickSet.call(elView, () => {
@@ -148,7 +151,18 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 			throw new Error('handler apply boom');
 		},
 	]);
-	assert.equal(reported.length, 2);
+	clickSet.bind(elView)(() => {
+		throw new Error('handler bind boom');
+	});
+	clickSet.bind(elView, () => {
+		throw new Error('handler bind prefill boom');
+	})();
+	Reflect.apply(clickSet, elView, [
+		() => {
+			throw new Error('handler reflect boom');
+		},
+	]);
+	assert.equal(reported.length, 5);
 
 	elView.setAttributeNS(null, 'srcdoc', '<b>frame</b>');
 	membrane.toWorld(new FakeDocument()).write('<p>1</p>', '<p>2</p>');
@@ -159,6 +173,12 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 	assert.deepEqual(calls, [
 		['innerHTML', { html: '<i>hi</i>' }],
 		['innerHTML', { html: '<b>applied</b>' }],
+		['innerHTML', { html: '<u>bound</u>' }],
+		['innerHTML', { html: '<s>prefilled</s>' }],
+		['innerHTML', { html: '<em>reflect</em>' }],
+		['onclick', 'function'],
+		['onclick', 'function'],
+		['onclick', 'function'],
 		['onclick', 'function'],
 		['onclick', 'function'],
 		['setAttributeNS', null, 'srcdoc', { html: '<b>frame</b>' }],

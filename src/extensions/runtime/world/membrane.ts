@@ -112,6 +112,8 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 	const protoOf = new WeakMap<object, object>();
 	/** a setter of the page's read from a descriptor -> the property it sets */
 	const setterOf = new WeakMap<object, PropertyKey>();
+	/** a bound detached setter -> the receiver object it was bound to */
+	const boundOf = new WeakMap<object, object>();
 	/** the page's constructors whose first argument is a script's URL (Trusted Types' TrustedScriptURL) */
 	const scriptURLConstructors = new Set<unknown>();
 	for (const name of ['Worker', 'SharedWorker']) {
@@ -626,18 +628,22 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 						: toPage(arg);
 		}
 		const setter = setterOf.get(fn);
-		if (setter !== undefined && typeof that === 'object' && that !== null) {
+		const setterTarget =
+			boundOf.get(fn) ??
+			(typeof that === 'object' && that !== null ? that : undefined);
+		if (setter !== undefined && setterTarget !== undefined) {
 			// a setter called for itself (a descriptor's `set.call(node, html)`)
-			const sink = propertySink(that, setter);
+			const sink = propertySink(setterTarget, setter);
 			if (sink >= 0) made[0] = sinkValue(made[0], sink as 0 | 1 | 2);
 			else if (typeof setter === 'string' && setter.startsWith('on'))
 				made[0] = handlerValue(setter, args[0]);
 			return made;
 		}
-		// `set.call(node, value)` and `set.apply(node, [value])` run pageArgs
-		// on Function.prototype.call/apply, not on the detached setter itself.
+		// `set.call(node, value)`, `set.apply(node, [value])`, and
+		// `set.bind(node, value)()` run pageArgs on Function.prototype.*, not
+		// on the detached setter itself.
 		if (
-			(name === 'call' || name === 'apply') &&
+			(name === 'call' || name === 'apply' || name === 'bind') &&
 			typeof that === 'function' &&
 			made.length >= 2 &&
 			made[0] !== null &&
@@ -646,7 +652,7 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			const viaIndirect = setterOf.get(that);
 			if (viaIndirect !== undefined) {
 				const sink = propertySink(made[0], viaIndirect);
-				if (name === 'call') {
+				if (name === 'call' || name === 'bind') {
 					if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
 					else if (
 						typeof viaIndirect === 'string' &&
@@ -1004,7 +1010,23 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			const real = realOf.get(shadow);
 			return enter(() => {
 				const pageThis = toPage(that);
-				return toWorld(R.apply(real, pageThis, pageArgs(real, pageThis, args)));
+				const made = pageArgs(real, pageThis, args);
+				const result = R.apply(real, pageThis, made);
+				if (
+					nameOf.get(real) === 'bind' &&
+					typeof pageThis === 'function' &&
+					typeof result === 'function' &&
+					made.length === 1 &&
+					made[0] !== null &&
+					typeof made[0] === 'object'
+				) {
+					const viaBind = setterOf.get(pageThis);
+					if (viaBind !== undefined) {
+						setterOf.set(result, viaBind);
+						boundOf.set(result, made[0]);
+					}
+				}
+				return toWorld(result);
 			});
 		},
 		construct(shadow, args, newTarget) {
