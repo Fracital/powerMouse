@@ -120,6 +120,9 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 			v({ type: 'click' });
 		},
 	});
+	FakeElement.prototype.setAttribute = function setAttribute(k, v) {
+		calls.push(['setAttribute', k, v]);
+	};
 	FakeElement.prototype.setAttributeNS = function setAttributeNS(ns, name, v) {
 		calls.push(['setAttributeNS', ns, name, v]);
 	};
@@ -165,7 +168,11 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 	assert.equal(reported.length, 5);
 
 	elView.setAttributeNS(null, 'srcdoc', '<b>frame</b>');
-	membrane.toWorld(new FakeDocument()).write('<p>1</p>', '<p>2</p>');
+	elView.setAttribute.call(elView, 'srcdoc', '<b>call</b>');
+	elView.setAttribute.apply(elView, ['srcdoc', '<b>apply</b>']);
+	const docView = membrane.toWorld(new FakeDocument());
+	docView.write('<p>1</p>', '<p>2</p>');
+	docView.write.call(docView, '<p>wcall</p>');
 	elView.write('<p>raw</p>');
 	membrane.toWorld(new FakeDOMParser()).parseFromString('<x/>', 'text/html');
 	membrane.toWorld(new FakeRange()).createContextualFragment('<span>s</span>');
@@ -182,7 +189,10 @@ test('membrane wraps detached innerHTML/onclick setters, receiver-gated method s
 		['onclick', 'function'],
 		['onclick', 'function'],
 		['setAttributeNS', null, 'srcdoc', { html: '<b>frame</b>' }],
+		['setAttribute', 'srcdoc', { html: '<b>call</b>' }],
+		['setAttribute', 'srcdoc', { html: '<b>apply</b>' }],
 		['doc.write', [{ html: '<p>1</p>' }, { html: '<p>2</p>' }]],
+		['doc.write', [{ html: '<p>wcall</p>' }]],
 		['el.write', ['<p>raw</p>']],
 		['parseFromString', [{ html: '<x/>' }, 'text/html']],
 		['createContextualFragment', [{ html: '<span>s</span>' }]],

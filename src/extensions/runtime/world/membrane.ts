@@ -639,38 +639,21 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 				made[0] = handlerValue(setter, args[0]);
 			return made;
 		}
-		// `set.call(node, value)`, `set.apply(node, [value])`, and
-		// `set.bind(node, value)()` run pageArgs on Function.prototype.*, not
-		// on the detached setter itself.
+		// `set.bind(node, value)()` runs pageArgs on Function.prototype.bind,
+		// not on the detached setter itself.
 		if (
-			(name === 'call' || name === 'apply' || name === 'bind') &&
+			name === 'bind' &&
 			typeof that === 'function' &&
 			made.length >= 2 &&
 			made[0] !== null &&
 			typeof made[0] === 'object'
 		) {
-			const viaIndirect = setterOf.get(that);
-			if (viaIndirect !== undefined) {
-				const sink = propertySink(made[0], viaIndirect);
-				if (name === 'call' || name === 'bind') {
-					if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
-					else if (
-						typeof viaIndirect === 'string' &&
-						viaIndirect.startsWith('on')
-					)
-						made[1] = handlerValue(viaIndirect, args[1]);
-				} else if (isArray(made[1]) && (made[1] as unknown[]).length >= 1) {
-					const pageList = made[1] as unknown[];
-					if (sink >= 0)
-						pageList[0] = sinkValue(pageList[0], sink as 0 | 1 | 2);
-					else if (
-						typeof viaIndirect === 'string' &&
-						viaIndirect.startsWith('on')
-					) {
-						const rawList = args[1] as ArrayLike<unknown> | null | undefined;
-						pageList[0] = handlerValue(viaIndirect, rawList?.[0]);
-					}
-				}
+			const viaBind = setterOf.get(that);
+			if (viaBind !== undefined) {
+				const sink = propertySink(made[0], viaBind);
+				if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
+				else if (typeof viaBind === 'string' && viaBind.startsWith('on'))
+					made[1] = handlerValue(viaBind, args[1]);
 				return made;
 			}
 		}
@@ -1010,10 +993,38 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			const real = realOf.get(shadow);
 			return enter(() => {
 				const pageThis = toPage(that);
+				const fnName = nameOf.get(real);
+				// `fn.call(target, ...rest)` and `fn.apply(target, rest)` must run
+				// pageArgs for `fn` itself so detached setters, METHOD_SINKS,
+				// setAttribute, and addEventListener keep their wrapping.
+				if (
+					fnName === 'call' &&
+					typeof pageThis === 'function' &&
+					args.length >= 1
+				) {
+					const innerThis = toPage(args[0]);
+					const innerArgs = pageArgs(pageThis, innerThis, args.slice(1));
+					return toWorld(R.apply(real, pageThis, [innerThis, ...innerArgs]));
+				}
+				if (
+					fnName === 'apply' &&
+					typeof pageThis === 'function' &&
+					args.length >= 2 &&
+					args[1] !== null &&
+					typeof args[1] === 'object'
+				) {
+					const innerThis = toPage(args[0]);
+					const rawList: unknown[] = [];
+					const len = Number((args[1] as ArrayLike<unknown>).length) || 0;
+					for (let i = 0; i < len; i++)
+						rawList[i] = (args[1] as ArrayLike<unknown>)[i];
+					const innerArgs = pageArgs(pageThis, innerThis, rawList);
+					return toWorld(R.apply(real, pageThis, [innerThis, innerArgs]));
+				}
 				const made = pageArgs(real, pageThis, args);
 				const result = R.apply(real, pageThis, made);
 				if (
-					nameOf.get(real) === 'bind' &&
+					fnName === 'bind' &&
 					typeof pageThis === 'function' &&
 					typeof result === 'function' &&
 					made.length === 1 &&
