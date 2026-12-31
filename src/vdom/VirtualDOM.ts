@@ -4249,20 +4249,22 @@ export class VirtualStyleDeclaration {
 
 	setProperty(name: string, value: string, priority = ''): void {
 		const prop = name.startsWith('--') ? name : name.toLowerCase();
+		const prio = priority === '' ? '' : String(priority).toLowerCase();
+		if (prio !== '' && prio !== 'important') {
+			return;
+		}
 		const trimmed = String(value).trim();
 		if (!trimmed) {
 			this.removeProperty(prop);
 			return;
 		}
-		let val = trimmed;
-		let important = priority !== '' && priority.toLowerCase() === 'important';
-		if (val.includes('!')) {
-			const parsed = stripCssImportant(val);
-			if (parsed.important) {
-				important = true;
-				val = parsed.value;
-			}
+		// CSSOM setProperty ignores values containing !important; only the proxy
+		// setter strips it before calling setProperty.
+		if (trimmed.includes('!') && stripCssImportant(trimmed).important) {
+			return;
 		}
+		const val = trimmed;
+		const important = prio === 'important';
 		const prev = this.props.get(prop);
 		if (prev !== undefined) {
 			if (prev.value === val && prev.important === important) {
@@ -4355,6 +4357,13 @@ function createStyleProxy(element: VirtualElement): VirtualStyleDeclaration {
 		set(obj, prop, value, receiver) {
 			if (typeof prop === 'string' && !(prop in obj)) {
 				const str = value === null || value === undefined ? '' : String(value);
+				if (str.includes('!')) {
+					const parsed = stripCssImportant(str);
+					if (parsed.important) {
+						obj.setProperty(camelToKebab(prop), parsed.value, 'important');
+						return true;
+					}
+				}
 				obj.setProperty(camelToKebab(prop), str);
 				return true;
 			}
