@@ -499,7 +499,7 @@ function stripComments(css: string): string {
 		}
 		i++;
 	}
-	if (lastCopy === 0) return css;
+	if (lastCopy === 0 && parts.length === 0) return css;
 	if (lastCopy < len) parts.push(css.slice(lastCopy));
 	return parts.join('');
 }
