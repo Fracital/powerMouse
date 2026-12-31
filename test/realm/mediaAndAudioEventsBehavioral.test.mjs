@@ -51,12 +51,15 @@ test('VirtualAudioProcessingEvent, VirtualMediaStreamTrackEvent, and VirtualRTCM
 		assert.equal(apEv.inputBuffer, inBuf);
 		assert.equal(apEv.outputBuffer, outBuf);
 
-		const apNaN = new mod.VirtualAudioProcessingEvent('audioprocess', {
-			playbackTime: NaN,
-			inputBuffer: inBuf,
-			outputBuffer: outBuf,
-		});
-		assert.equal(apNaN.playbackTime, 0);
+		assert.throws(
+			() =>
+				new mod.VirtualAudioProcessingEvent('audioprocess', {
+					playbackTime: NaN,
+					inputBuffer: inBuf,
+					outputBuffer: outBuf,
+				}),
+			TypeError,
+		);
 
 		assert.throws(
 			() => new mod.VirtualMediaStreamTrackEvent('addtrack', null),
