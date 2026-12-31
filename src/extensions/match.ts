@@ -24,7 +24,7 @@ export function patternToRegExp(pattern: string): RegExp | null {
 		const parts = PATTERN_RE.exec(pattern);
 		if (parts && (parts[1] === '*' || SCHEMES.has(parts[1]))) {
 			const scheme = parts[1] === '*' ? 'https?|wss?' : escape(parts[1]);
-			const host = parts[2];
+			const host = parts[2].toLowerCase();
 			let hostRe: string | null;
 			if (host === '') hostRe = parts[1] === 'file' ? '' : null;
 			else if (host === '*') hostRe = '[^/?#]*';
