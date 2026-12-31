@@ -1417,6 +1417,8 @@ function sanitizeAlgorithmForHost(algorithm: unknown): unknown {
 		let nextVal: unknown;
 		if (val instanceof VirtualCryptoKey) {
 			nextVal = unwrapHostCryptoKey(val);
+		} else if (val instanceof Uint8Array) {
+			nextVal = new Uint8Array(cloneToFreshArrayBuffer(val));
 		} else if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) {
 			nextVal = cloneToFreshArrayBuffer(val);
 		} else if (val && typeof val === 'object') {
