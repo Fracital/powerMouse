@@ -5649,8 +5649,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._style._flushToAttribute();
 		}
 		const next = String(value);
-		const prev =
-			this.attrs && this.attrs.has(key) ? this.attrs.get(key)! : null;
+		const prev = this.attrs?.get(key) ?? null;
 		if (prev === next) {
 			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
@@ -7102,9 +7101,39 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		if (this.attrs) {
-			for (const [k, v] of this.attrs) {
-				clone._setAttributeInternal(k, v);
+		if (this.attrs && this.attrs.size > 0) {
+			if (!ownerDoc.mutationSink && !clone.localName.includes('-')) {
+				const copied = new Map<string, string>();
+				for (const [k, v] of this.attrs) {
+					copied.set(k, v);
+				}
+				clone.attrs = copied;
+				clone._ownStyleVer++;
+				ownerDoc._layoutMutationVersion++;
+				if (copied.has('class')) ownerDoc._bumpSelectorCache();
+				const styleVal = copied.get('style');
+				if (styleVal !== undefined) {
+					clone._syncInlineGeometryFromRawStyle(styleVal);
+				}
+				if (clone.localName === 'canvas' || clone.localName === 'img') {
+					const w = copied.get('width');
+					const h = copied.get('height');
+					if (w !== undefined || h !== undefined) {
+						const g = (clone._inlineGeom ??= {});
+						if (w !== undefined) {
+							g.attrWidth = parseAttrDimension(w);
+							g.pendingAttrWidth = true;
+						}
+						if (h !== undefined) {
+							g.attrHeight = parseAttrDimension(h);
+							g.pendingAttrHeight = true;
+						}
+					}
+				}
+			} else {
+				for (const [k, v] of this.attrs) {
+					clone._setAttributeInternal(k, v);
+				}
 			}
 		}
 		clone._liveValue = this._liveValue;
