@@ -80,6 +80,22 @@ function prescanHead(bytes: Uint8Array): string {
 	);
 }
 
+/** strip HTML comments during charset prescan so commented-out meta tags are ignored */
+const stripHtmlComments = (head: string): string => {
+	let at = head.indexOf('<!--');
+	if (at < 0) return head;
+	let out = '';
+	let from = 0;
+	while (at >= 0) {
+		out += head.slice(from, at);
+		const end = head.indexOf('-->', at + 4);
+		if (end < 0) return out;
+		from = end + 3;
+		at = head.indexOf('<!--', from);
+	}
+	return out + head.slice(from);
+};
+
 /** the label the HTML parser would start with, or null for "no idea" */
 export function sniffCharset(
 	bytes: Uint8Array,
@@ -92,8 +108,9 @@ export function sniffCharset(
 	if (fromHeader) return fromHeader;
 
 	// the prescan only has to find ASCII, so a Latin-1 view of the bytes is fine
-	const head = prescanHead(bytes);
-	if (!head) return null;
+	const rawHead = prescanHead(bytes);
+	if (!rawHead) return null;
+	const head = stripHtmlComments(rawHead);
 	// a charset attribute's whole value is the label (`iso-8859-8 visual`
 	// names no encoding, where its first word would)
 	const metaCharset = META_CHARSET_RE.exec(head);
@@ -101,7 +118,7 @@ export function sniffCharset(
 	const metaContent =
 		META_CONTENT_RE.exec(head) ?? META_CONTENT_REV_RE.exec(head);
 	if (metaContent) return metaContent[1];
-	const xml = xmlEncodingLabel(head);
+	const xml = xmlEncodingLabel(rawHead);
 	if (xml) return xml;
 	return null;
 }
