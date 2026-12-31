@@ -634,6 +634,24 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 				made[0] = handlerValue(setter, args[0]);
 			return made;
 		}
+		// `set.call(node, value)` runs pageArgs on Function.prototype.call, not
+		// on the detached setter itself, so unwrap the setter from `that`.
+		if (
+			name === 'call' &&
+			typeof that === 'function' &&
+			made.length >= 2 &&
+			made[0] !== null &&
+			typeof made[0] === 'object'
+		) {
+			const viaCall = setterOf.get(that);
+			if (viaCall !== undefined) {
+				const sink = propertySink(made[0], viaCall);
+				if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
+				else if (typeof viaCall === 'string' && viaCall.startsWith('on'))
+					made[1] = handlerValue(viaCall, args[1]);
+				return made;
+			}
+		}
 		if (typeof name !== 'string') return made;
 		const real = that as object;
 		const sink = METHOD_SINKS[name];
