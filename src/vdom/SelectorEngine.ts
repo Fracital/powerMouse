@@ -55,8 +55,8 @@ export type PseudoSelector =
 	| { kind: 'open' }
 	| { kind: 'focus' }
 	| { kind: 'focus-within' }
-	| { kind: 'nth-child'; expr: NthExpr }
-	| { kind: 'nth-last-child'; expr: NthExpr }
+	| { kind: 'nth-child'; expr: NthExpr; of?: ComplexSelector[] }
+	| { kind: 'nth-last-child'; expr: NthExpr; of?: ComplexSelector[] }
 	| { kind: 'nth-of-type'; expr: NthExpr }
 	| { kind: 'nth-last-of-type'; expr: NthExpr }
 	| { kind: 'not'; selectors: ComplexSelector[] }
@@ -383,11 +383,23 @@ class SelectorParser {
 		}
 		if (this.peek() === '(') {
 			const arg = this.readBalancedParens().trim();
-			if (name === 'nth-child') {
-				return { kind: 'nth-child', expr: parseNthExpr(arg) };
-			}
-			if (name === 'nth-last-child') {
-				return { kind: 'nth-last-child', expr: parseNthExpr(arg) };
+			if (name === 'nth-child' || name === 'nth-last-child') {
+				const ofMatch = /^(.+?)\s+of\s+([\s\S]+)$/i.exec(arg);
+				if (ofMatch) {
+					if (this.depth >= MAX_SELECTOR_NESTING_DEPTH) {
+						throw new SyntaxError('Selector nesting depth exceeded');
+					}
+					return {
+						kind: name,
+						expr: parseNthExpr(ofMatch[1].trim()),
+						of: parseSelectorListInternal(
+							ofMatch[2].trim(),
+							this.depth + 1,
+							false,
+						),
+					};
+				}
+				return { kind: name, expr: parseNthExpr(arg) };
 			}
 			if (name === 'nth-of-type') {
 				return { kind: 'nth-of-type', expr: parseNthExpr(arg) };
@@ -723,6 +735,15 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 					// Relative selectors inside :has() include a synthetic leading :scope anchor.
 					b -= 1;
 				}
+			} else if (
+				(pseudo.kind === 'nth-child' || pseudo.kind === 'nth-last-child') &&
+				pseudo.of
+			) {
+				// CSS Selectors L4 adds the max specificity of the `of S` list.
+				const sub = maxSpecificity(pseudo.of);
+				a += sub[0];
+				b += 1 + sub[1];
+				c += sub[2];
 			} else if (pseudo.kind === 'unknown' && pseudo.name.startsWith('::')) {
 				c += 1;
 			} else {
@@ -938,6 +959,34 @@ function elementIndexFromEnd(el: SelectorElement): number {
 	let next = el.nextElementSibling;
 	while (next) {
 		idx++;
+		next = next.nextElementSibling;
+	}
+	return idx;
+}
+
+function elementFilteredIndexFromStart(
+	el: SelectorElement,
+	ofSelectors: ComplexSelector[],
+	scopeRoot?: SelectorElement | null,
+): number {
+	let idx = 1;
+	let prev = el.previousElementSibling;
+	while (prev) {
+		if (matchesParsedList(prev, ofSelectors, scopeRoot)) idx++;
+		prev = prev.previousElementSibling;
+	}
+	return idx;
+}
+
+function elementFilteredIndexFromEnd(
+	el: SelectorElement,
+	ofSelectors: ComplexSelector[],
+	scopeRoot?: SelectorElement | null,
+): number {
+	let idx = 1;
+	let next = el.nextElementSibling;
+	while (next) {
+		if (matchesParsedList(next, ofSelectors, scopeRoot)) idx++;
 		next = next.nextElementSibling;
 	}
 	return idx;
@@ -1263,9 +1312,23 @@ function matchPseudo(
 		}
 		case 'nth-child':
 			if (el.parentNode === null) return false;
+			if (pseudo.of) {
+				if (!matchesParsedList(el, pseudo.of, scopeRoot)) return false;
+				return matchesNth(
+					elementFilteredIndexFromStart(el, pseudo.of, scopeRoot),
+					pseudo.expr,
+				);
+			}
 			return matchesNth(elementIndexFromStart(el), pseudo.expr);
 		case 'nth-last-child':
 			if (el.parentNode === null) return false;
+			if (pseudo.of) {
+				if (!matchesParsedList(el, pseudo.of, scopeRoot)) return false;
+				return matchesNth(
+					elementFilteredIndexFromEnd(el, pseudo.of, scopeRoot),
+					pseudo.expr,
+				);
+			}
 			return matchesNth(elementIndexFromEnd(el), pseudo.expr);
 		case 'nth-of-type':
 			if (el.parentNode === null) return false;
