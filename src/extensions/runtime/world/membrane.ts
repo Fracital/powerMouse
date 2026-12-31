@@ -634,21 +634,37 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 				made[0] = handlerValue(setter, args[0]);
 			return made;
 		}
-		// `set.call(node, value)` runs pageArgs on Function.prototype.call, not
-		// on the detached setter itself, so unwrap the setter from `that`.
+		// `set.call(node, value)` and `set.apply(node, [value])` run pageArgs
+		// on Function.prototype.call/apply, not on the detached setter itself.
 		if (
-			name === 'call' &&
+			(name === 'call' || name === 'apply') &&
 			typeof that === 'function' &&
 			made.length >= 2 &&
 			made[0] !== null &&
 			typeof made[0] === 'object'
 		) {
-			const viaCall = setterOf.get(that);
-			if (viaCall !== undefined) {
-				const sink = propertySink(made[0], viaCall);
-				if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
-				else if (typeof viaCall === 'string' && viaCall.startsWith('on'))
-					made[1] = handlerValue(viaCall, args[1]);
+			const viaIndirect = setterOf.get(that);
+			if (viaIndirect !== undefined) {
+				const sink = propertySink(made[0], viaIndirect);
+				if (name === 'call') {
+					if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
+					else if (
+						typeof viaIndirect === 'string' &&
+						viaIndirect.startsWith('on')
+					)
+						made[1] = handlerValue(viaIndirect, args[1]);
+				} else if (isArray(made[1]) && (made[1] as unknown[]).length >= 1) {
+					const pageList = made[1] as unknown[];
+					if (sink >= 0)
+						pageList[0] = sinkValue(pageList[0], sink as 0 | 1 | 2);
+					else if (
+						typeof viaIndirect === 'string' &&
+						viaIndirect.startsWith('on')
+					) {
+						const rawList = args[1] as ArrayLike<unknown> | null | undefined;
+						pageList[0] = handlerValue(viaIndirect, rawList?.[0]);
+					}
+				}
 				return made;
 			}
 		}
