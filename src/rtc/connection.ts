@@ -356,15 +356,16 @@ const midOf = (parsed: ParsedSdp | null | undefined, mid: string | null) =>
 		? undefined
 		: parsed?.medias.find((media) => first(media.attributes, 'mid') === mid);
 /** the URIs of a section's header extensions */
-const extensionsOf = (media: Media) =>
-	new Set(
-		all(media.attributes, 'extmap').map((value) => {
-			const s1 = value.indexOf(' ');
-			if (s1 === -1) return undefined;
-			const s2 = value.indexOf(' ', s1 + 1);
-			return s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2);
-		}),
-	);
+const extensionsOf = (media: Media): Set<string> => {
+	const uris = new Set<string>();
+	for (const value of all(media.attributes, 'extmap')) {
+		const s1 = value.indexOf(' ');
+		if (s1 === -1) continue;
+		const s2 = value.indexOf(' ', s1 + 1);
+		uris.add(s2 === -1 ? value.slice(s1 + 1) : value.slice(s1 + 1, s2));
+	}
+	return uris;
+};
 const BASE64 =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 

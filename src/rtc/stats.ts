@@ -455,6 +455,7 @@ export class TransportStats {
 					: p3 === -1
 						? entry.slice(p2 + 1)
 						: entry.slice(p2 + 1, p3);
+			if (remote === undefined) continue;
 			const pair = this.#pair(base, remote, null);
 			if (!pair) continue;
 			pair.listed = true;

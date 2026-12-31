@@ -6770,7 +6770,7 @@ const isRepeatDestination = (destination: RequestDestination): boolean =>
  * streams. The browser decodes such a load only once it is whole, and the
  * stores read it whole whatever the page does already (splitForStore).
  */
-const isWholeDestination = (destination: RequestDestination): boolean =>
+const isWholeDestination = (destination: string): boolean =>
 	destination === 'image' || destination === 'font' || destination === 'track';
 
 /** a 200 whose body is short by its Content-Length (WHOLE_DESTINATIONS) */
