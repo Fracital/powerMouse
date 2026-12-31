@@ -30,6 +30,9 @@ export interface AttrSelector {
 	operator: AttrOperator | null;
 	value: string | null;
 	caseInsensitive: boolean;
+	matchValue?: string;
+	dashPrefix?: string;
+	hasWhitespace?: boolean;
 }
 
 export interface NthExpr {
@@ -304,7 +307,15 @@ class SelectorParser {
 
 		if (this.peek() === ']') {
 			this.pos++;
-			return { name, operator: null, value: null, caseInsensitive: false };
+			return {
+				name,
+				operator: null,
+				value: null,
+				caseInsensitive: false,
+				matchValue: '',
+				dashPrefix: '',
+				hasWhitespace: false,
+			};
 		}
 
 		let operator: AttrOperator;
@@ -363,7 +374,16 @@ class SelectorParser {
 			throw new SyntaxError(`Expected ']' in selector: ${this.input}`);
 		}
 		this.pos++;
-		return { name, operator, value, caseInsensitive };
+		const matchValue = caseInsensitive ? value.toLowerCase() : value;
+		return {
+			name,
+			operator,
+			value,
+			caseInsensitive,
+			matchValue,
+			dashPrefix: operator === '|=' ? `${matchValue}-` : '',
+			hasWhitespace: operator === '~=' ? HAS_WS_RE.test(matchValue) : false,
+		};
 	}
 
 	private readPseudo(): PseudoSelector {
@@ -784,22 +804,27 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 	const raw = el.getAttribute(attr.name);
 	if (raw === null) return false;
 
-	let actual = raw;
-	let expected = attr.value ?? '';
-	if (attr.caseInsensitive) {
-		actual = actual.toLowerCase();
-		expected = expected.toLowerCase();
-	}
+	const actual = attr.caseInsensitive ? raw.toLowerCase() : raw;
+	const expected =
+		attr.matchValue ??
+		(attr.caseInsensitive
+			? (attr.value ?? '').toLowerCase()
+			: (attr.value ?? ''));
 
 	switch (attr.operator) {
 		case '=':
 			return actual === expected;
 		case '~=': {
-			if (!expected || HAS_WS_RE.test(expected)) return false;
+			if (!expected || (attr.hasWhitespace ?? HAS_WS_RE.test(expected))) {
+				return false;
+			}
 			return hasWhitespaceToken(actual, expected);
 		}
 		case '|=':
-			return actual === expected || actual.startsWith(`${expected}-`);
+			return (
+				actual === expected ||
+				actual.startsWith(attr.dashPrefix ?? `${expected}-`)
+			);
 		case '^=':
 			return expected.length > 0 && actual.startsWith(expected);
 		case '$=':
