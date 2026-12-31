@@ -90,7 +90,9 @@ export async function unmaskAdblockSnapshot(
 	bytes: Uint8Array<ArrayBuffer>,
 ): Promise<Uint8Array<ArrayBuffer>> {
 	let plain: Uint8Array<ArrayBuffer>;
-	if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+	const wasGzipped =
+		bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+	if (wasGzipped) {
 		const stream = new Blob([bytes])
 			.stream()
 			.pipeThrough(new DecompressionStream('gzip'));
@@ -108,7 +110,11 @@ export async function unmaskAdblockSnapshot(
 			}
 		}
 		if (matches) {
-			const out = plain.slice(prefixLen);
+			// Gunzip returns a freshly allocated buffer, so unmask in place via subarray
+			// to avoid copying the multi-megabyte snapshot.
+			const out = wasGzipped
+				? plain.subarray(prefixLen)
+				: plain.slice(prefixLen);
 			xorMaskInPlace(out, 0, out.length);
 			return out;
 		}
