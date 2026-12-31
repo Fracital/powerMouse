@@ -371,10 +371,7 @@ export default class ServiceWorkerObjects {
 			(this.global as { NavigationPreloadManager?: Function })
 				.NavigationPreloadManager?.prototype ?? Object.prototype,
 		);
-		const push = Object.create(
-			(this.global as { PushManager?: Function }).PushManager?.prototype ??
-				Object.prototype,
-		);
+		const push = Object.create(this.classFor('PushManager').prototype);
 		const state: RegistrationState = {
 			snapshot: { ...snapshot },
 			installing: this.worker(snapshot.installing, snapshot.id),
