@@ -912,13 +912,8 @@ const documentGet = ownGet('document');
  */
 function localDocument(child: unknown, url: unknown, hidden: unknown) {
 	if (!creators.size || !payload?.content || typeof url !== 'string') return;
-	if (
-		url !== 'about:blank' &&
-		url !== 'about:srcdoc' &&
-		!url.startsWith('blob:') &&
-		!url.startsWith('data:')
-	)
-		return;
+	const about = url === 'about:blank' || url === 'about:srcdoc';
+	if (!about && !url.startsWith('blob:') && !url.startsWith('data:')) return;
 	if (!parentGet || !documentGet) return;
 	const win = child as Global;
 	let document: Document;
