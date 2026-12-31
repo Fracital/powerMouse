@@ -1445,13 +1445,19 @@ export function matchCompound(
 }
 
 const failedMaskPool: Array<Map<SelectorElement, number>> = [];
+const MEMO_STEP_THRESHOLD = 16;
+let activeBacktrackSteps = 0;
+let activeFailedMask: Map<SelectorElement, number> | null = null;
 
-function recordFailedMask(
-	failed: Map<SelectorElement, number> | null,
-	el: SelectorElement,
-	bit: number,
-): void {
-	if (!failed) return;
+function recordFailedMask(el: SelectorElement, bit: number): void {
+	const failed = activeFailedMask;
+	if (failed === null) {
+		if (++activeBacktrackSteps > MEMO_STEP_THRESHOLD) {
+			activeFailedMask = failedMaskPool.pop() ?? new Map();
+			activeFailedMask.set(el, bit);
+		}
+		return;
+	}
 	failed.set(el, (failed.get(el) ?? 0) | bit);
 }
 
@@ -1473,15 +1479,19 @@ function matchComplexFromMask(
 	el: SelectorElement,
 	selector: ComplexSelector,
 	index: number,
-	failed: Map<SelectorElement, number> | null,
+	useMemo: boolean,
 	scopeRoot?: SelectorElement | null,
 ): boolean {
 	const bit = 1 << index;
-	if (failed !== null && ((failed.get(el) ?? 0) & bit) !== 0) {
+	if (
+		useMemo &&
+		activeFailedMask !== null &&
+		((activeFailedMask.get(el) ?? 0) & bit) !== 0
+	) {
 		return false;
 	}
 	if (!matchCompound(el, selector.compounds[index], scopeRoot)) {
-		recordFailedMask(failed, el, bit);
+		if (useMemo) recordFailedMask(el, bit);
 		return false;
 	}
 	if (index === selector.compounds.length - 1) {
@@ -1496,48 +1506,54 @@ function matchComplexFromMask(
 			const parent = el.parentElement;
 			if (
 				parent !== null &&
-				matchComplexFromMask(parent, selector, nextIndex, failed, scopeRoot)
+				matchComplexFromMask(parent, selector, nextIndex, useMemo, scopeRoot)
 			) {
 				return true;
 			}
-			recordFailedMask(failed, el, bit);
+			if (useMemo) recordFailedMask(el, bit);
 			return false;
 		}
 		case ' ': {
 			let ancestor = el.parentElement;
 			while (ancestor) {
 				if (
-					matchComplexFromMask(ancestor, selector, nextIndex, failed, scopeRoot)
+					matchComplexFromMask(
+						ancestor,
+						selector,
+						nextIndex,
+						useMemo,
+						scopeRoot,
+					)
 				) {
 					return true;
 				}
 				ancestor = ancestor.parentElement;
 			}
-			recordFailedMask(failed, el, bit);
+			if (useMemo) recordFailedMask(el, bit);
 			return false;
 		}
 		case '+': {
 			const prev = el.previousElementSibling;
 			if (
 				prev !== null &&
-				matchComplexFromMask(prev, selector, nextIndex, failed, scopeRoot)
+				matchComplexFromMask(prev, selector, nextIndex, useMemo, scopeRoot)
 			) {
 				return true;
 			}
-			recordFailedMask(failed, el, bit);
+			if (useMemo) recordFailedMask(el, bit);
 			return false;
 		}
 		case '~': {
 			let prev = el.previousElementSibling;
 			while (prev) {
 				if (
-					matchComplexFromMask(prev, selector, nextIndex, failed, scopeRoot)
+					matchComplexFromMask(prev, selector, nextIndex, useMemo, scopeRoot)
 				) {
 					return true;
 				}
 				prev = prev.previousElementSibling;
 			}
-			recordFailedMask(failed, el, bit);
+			if (useMemo) recordFailedMask(el, bit);
 			return false;
 		}
 	}
@@ -1682,22 +1698,27 @@ export function matchesComplex(
 
 	const firstComb = combinators[0];
 	if (backtrackCount < 2 || len <= 31) {
-		const pooled =
-			backtrackCount >= 2 ? (failedMaskPool.pop() ?? new Map()) : null;
+		const useMemo = backtrackCount >= 2;
+		const prevSteps = activeBacktrackSteps;
+		const prevMask = activeFailedMask;
+		if (useMemo) {
+			activeBacktrackSteps = 0;
+			activeFailedMask = null;
+		}
 		try {
 			switch (firstComb) {
 				case '>': {
 					const parent = el.parentElement;
 					return (
 						parent !== null &&
-						matchComplexFromMask(parent, selector, 1, pooled, scopeRoot)
+						matchComplexFromMask(parent, selector, 1, useMemo, scopeRoot)
 					);
 				}
 				case ' ': {
 					let ancestor = el.parentElement;
 					while (ancestor) {
 						if (
-							matchComplexFromMask(ancestor, selector, 1, pooled, scopeRoot)
+							matchComplexFromMask(ancestor, selector, 1, useMemo, scopeRoot)
 						) {
 							return true;
 						}
@@ -1709,13 +1730,13 @@ export function matchesComplex(
 					const prev = el.previousElementSibling;
 					return (
 						prev !== null &&
-						matchComplexFromMask(prev, selector, 1, pooled, scopeRoot)
+						matchComplexFromMask(prev, selector, 1, useMemo, scopeRoot)
 					);
 				}
 				case '~': {
 					let prev = el.previousElementSibling;
 					while (prev) {
-						if (matchComplexFromMask(prev, selector, 1, pooled, scopeRoot)) {
+						if (matchComplexFromMask(prev, selector, 1, useMemo, scopeRoot)) {
 							return true;
 						}
 						prev = prev.previousElementSibling;
@@ -1724,11 +1745,15 @@ export function matchesComplex(
 				}
 			}
 		} finally {
-			if (pooled !== null) {
-				pooled.clear();
-				if (failedMaskPool.length < 8) {
-					failedMaskPool.push(pooled);
+			if (useMemo) {
+				if (activeFailedMask !== null) {
+					activeFailedMask.clear();
+					if (failedMaskPool.length < 8) {
+						failedMaskPool.push(activeFailedMask);
+					}
 				}
+				activeBacktrackSteps = prevSteps;
+				activeFailedMask = prevMask;
 			}
 		}
 	}
