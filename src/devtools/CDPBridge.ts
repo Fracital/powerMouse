@@ -741,9 +741,6 @@ export class CDPBridge {
 					}
 					return () => {
 						port.removeEventListener?.('message', listener);
-						if (closeOnDetach) {
-							port.close?.();
-						}
 					};
 				}
 				if (typeof port.on === 'function') {
@@ -756,9 +753,6 @@ export class CDPBridge {
 					}
 					return () => {
 						port.off?.('message', listener);
-						if (closeOnDetach) {
-							port.close?.();
-						}
 					};
 				}
 				throw new CDPProtocolError(
