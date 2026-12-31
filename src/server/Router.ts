@@ -264,6 +264,15 @@ export default class Router {
 <meta charset='utf-8' />
 ${report}
 <title>Error</title>
+<style>
+:root{color-scheme:light dark}
+html,body{margin:0;padding:0;min-height:100vh;background:#14161a;color:#e8eaed;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
+@media (prefers-color-scheme:light){html,body{background:#f8f9fa;color:#202124}hr{border-color:#dadce0}pre{background:#eef1f4;color:#202124}}
+body{padding:32px 24px;max-width:860px;margin:0 auto;box-sizing:border-box}
+h1{font-size:1.5em;font-weight:600;margin:0 0 12px}
+hr{border:0;border-top:1px solid #30343b;margin:16px 0}
+pre{background:#1d2026;color:#d6dae0;padding:12px 14px;border-radius:6px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px}
+</style>
 </head>
 <body>
 <h1>An error occurred. (${httpError.status})</h1>

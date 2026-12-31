@@ -540,6 +540,11 @@ export interface ControllerInit {
 	 */
 	quickLoad?: boolean;
 	/**
+	 * Enables Service Worker 1-RTT `/_pb` network page bundling (default true).
+	 * Set false on static hosts without a `/_pb` endpoint.
+	 */
+	edgeBundle?: boolean;
+	/**
 	 * Just call stomp (`justCallStomp()`, experimental): the host may dial
 	 * frames, writing each document into a constant call page
 	 * (`assets.callPage`) instead of navigating the frame. Only then does
@@ -1709,6 +1714,7 @@ export class StompController extends EventTarget {
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
 	#quickLoad = false;
+	#edgeBundle = true;
 	#shadowContainers = new WeakMap<ShadowFrame, Element>();
 	#shadowSchemeObserver: MutationObserver | null = null;
 	#shadowSchemeMql: MediaQueryList | null = null;
@@ -2136,6 +2142,7 @@ export class StompController extends EventTarget {
 		this.#init = init;
 		this.renderMode = init.renderMode ?? DEFAULT_RENDER_MODE;
 		this.#quickLoad = init.quickLoad === true;
+		this.#edgeBundle = init.edgeBundle !== false;
 		const directOnly =
 			init.serviceWorker === false ||
 			init.directOnly === true ||
@@ -4582,12 +4589,16 @@ export class StompController extends EventTarget {
 		const rewritePorts = this.#rewriteWorkers?.ports() ?? [];
 		transfer.push(...rewritePorts);
 
-		const message: ControllerInitMessage & { quickLoad?: boolean } = {
+		const message: ControllerInitMessage & {
+			quickLoad?: boolean;
+			edgeBundle?: boolean;
+		} = {
 			directory: this.config.directory,
 			config: this.config,
 			build: BUILD,
 			token: this.#token,
 			quickLoad: this.#quickLoad,
+			edgeBundle: this.#edgeBundle,
 			...(standby ? { standby: true } : {}),
 			...(rewritePorts.length
 				? {

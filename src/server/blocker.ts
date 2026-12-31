@@ -665,6 +665,7 @@ export class Blocker implements BlockerLike {
 			JSON.parse(text);
 			return text;
 		});
+		text.catch(() => {});
 		let engine: Uint8Array<ArrayBuffer>;
 		try {
 			engine = await gunzipped(

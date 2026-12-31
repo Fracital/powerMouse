@@ -375,7 +375,8 @@ function registerController(
 		pooled,
 		token,
 		quickLoad,
-	}: ControllerInitMessage & { quickLoad?: boolean },
+		edgeBundle,
+	}: ControllerInitMessage & { quickLoad?: boolean; edgeBundle?: boolean },
 	ports: MessagePort[],
 	client?: string,
 ) {
@@ -470,6 +471,9 @@ function registerController(
 	const config: Config = { ...given, scope: given.scope || given.directory };
 	if (typeof quickLoad === 'boolean') {
 		swEdgeBundle.setReadyState(quickLoad);
+	}
+	if (typeof edgeBundle === 'boolean') {
+		swEdgeBundle.setEnabled(edgeBundle);
 	}
 	// a URL under the scope is already a route: routeURL unwraps it
 	addRouteScope(location.origin, config.scope);

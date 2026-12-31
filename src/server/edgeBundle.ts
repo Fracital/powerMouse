@@ -689,6 +689,7 @@ export class SwEdgeBundleManager {
 	private readonly brotli: boolean;
 	private readonly gzip: boolean;
 	private readyState: boolean;
+	private enabled = true;
 	private readonly defaultViewport?: SwViewportIdentity;
 
 	private backoffUntil = 0;
@@ -743,6 +744,11 @@ export class SwEdgeBundleManager {
 		this.gzip = opts.gzip !== false;
 		this.readyState = opts.readyState === true;
 		this.defaultViewport = opts.viewport;
+	}
+
+	/** Enable or disable HTTP `/_pb` page bundling. */
+	setEnabled(enabled: boolean): void {
+		this.enabled = Boolean(enabled);
 	}
 
 	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`). */
@@ -865,6 +871,9 @@ export class SwEdgeBundleManager {
 		method = 'GET',
 		opts?: SwMatchSubresourceOptions,
 	): Promise<BareResponse | null> {
+		if (!this.enabled) {
+			return null;
+		}
 		if (
 			this.subresources.size === 0 &&
 			(this.activeNavigations.size === 0 || this.waitTimeoutMs <= 0)
@@ -1007,6 +1016,9 @@ export class SwEdgeBundleManager {
 	async fetchNavigation(
 		opts: SwNavigationBundleOptions,
 	): Promise<SwNavigationBundleResult | null> {
+		if (!this.enabled) {
+			return null;
+		}
 		const methodUpper = opts.method.toUpperCase();
 		if (methodUpper !== 'GET') {
 			return null;
