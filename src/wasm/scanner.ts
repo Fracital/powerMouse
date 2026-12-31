@@ -41,6 +41,24 @@ const ROUTE_STYLE = 3;
 /** an @import's string: a stylesheet, unless it is routed already */
 const ROUTE_IMPORT = 4;
 
+function isDataUrlPrefix(text: string): boolean {
+	const len = text.length;
+	let i = 0;
+	while (i < len) {
+		const c = text.charCodeAt(i);
+		if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12) break;
+		i++;
+	}
+	return (
+		len - i >= 5 &&
+		(text.charCodeAt(i) | 32) === 100 &&
+		(text.charCodeAt(i + 1) | 32) === 97 &&
+		(text.charCodeAt(i + 2) | 32) === 116 &&
+		(text.charCodeAt(i + 3) | 32) === 97 &&
+		text.charCodeAt(i + 4) === 58
+	);
+}
+
 /**
  * What answers the module's routing calls while it rewrites CSS of the
  * document at `url`: the routed URL, or null to leave the piece as written
@@ -51,45 +69,62 @@ function styleRoute(url: StompURL): RouteImport {
 	// made when the first URL is asked for: most values hold none that
 	// routes
 	let base: string | undefined;
+	let seenBinary: Map<string, string | null> | undefined;
+	let lastKind = -1;
+	let lastText: string | undefined;
+	let lastResult: string | null | undefined;
 	return (kind, text) => {
+		if (kind === lastKind && text === lastText) return lastResult!;
+		const isStyle = kind === ROUTE_STYLE || kind === ROUTE_IMPORT;
+		if (!isStyle && seenBinary) {
+			const hit = seenBinary.get(text);
+			if (hit !== undefined) return hit;
+		}
+		let result: string | null;
 		try {
 			// (an empty one loads nothing natively)
 			if (
 				kind === ROUTE_IMPORT &&
 				(!text || text.startsWith(`${url.directory}css/`))
 			)
-				return null;
+				result = null;
 			// a value's url(#id) names an element of the document (isLocalURL)
-			if (kind !== ROUTE_STYLE && kind !== ROUTE_IMPORT && isLocalURL(text))
-				return null;
-			if (
-				kind !== ROUTE_STYLE &&
-				kind !== ROUTE_IMPORT &&
-				/^\s*data:/i.test(text)
-			)
-				return null;
+			else if (!isStyle && (isLocalURL(text) || isDataUrlPrefix(text)))
+				result = null;
 			// already routed (e.g. a URL whose real `#fragment` was kept instead of `#url(...)`)
-			if (url.directory && text.startsWith(url.directory)) return null;
-			base ??= url.toString();
-			const parsed = new URL(text, base);
-			if (
-				kind !== ROUTE_STYLE &&
-				kind !== ROUTE_IMPORT &&
-				parsed.protocol === 'data:'
-			)
-				return null;
-			if (url.directory && parsed.href.startsWith(url.directory)) return null;
-			const resolved = StompURL.from(parsed, url);
-			return kind === ROUTE_STYLE || kind === ROUTE_IMPORT
-				? routeCSS(resolved, url)
-				: routeBinary(resolved);
+			else if (url.directory && text.startsWith(url.directory)) result = null;
+			else {
+				base ??= url.toString();
+				const parsed = new URL(text, base);
+				if (!isStyle && parsed.protocol === 'data:') result = null;
+				else if (url.directory && parsed.href.startsWith(url.directory))
+					result = null;
+				else {
+					const resolved = StompURL.from(parsed, url);
+					result = isStyle ? routeCSS(resolved, url) : routeBinary(resolved);
+				}
+			}
 		} catch (error) {
 			// a URL that does not parse loads nothing natively, and says
 			// nothing: left as written
 			if (kind !== ROUTE_QUIET && !(error instanceof TypeError))
 				console.error(error);
-			return null;
+			result = null;
 		}
+		if (!isStyle) {
+			if (lastText !== undefined) {
+				if (!seenBinary) {
+					seenBinary = new Map();
+					if (lastKind !== ROUTE_STYLE && lastKind !== ROUTE_IMPORT)
+						seenBinary.set(lastText, lastResult!);
+				}
+				seenBinary.set(text, result);
+			}
+		}
+		lastKind = kind;
+		lastText = text;
+		lastResult = result;
+		return result;
 	};
 }
 
