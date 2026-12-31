@@ -716,6 +716,13 @@ function bytesToBinaryString(bytes: Uint8Array): string {
 	return out;
 }
 
+function isBase64DataUri(attributes: string[]): boolean {
+	return (
+		attributes.length > 0 &&
+		attributes[attributes.length - 1].toLowerCase() === 'base64'
+	);
+}
+
 export function parseDataURI(pathname: string): DataURI {
 	const comma = pathname.indexOf(',');
 	if (comma === -1) {
@@ -731,7 +738,6 @@ export function parseDataURI(pathname: string): DataURI {
 	const semi = type.indexOf(';');
 	const mime = semi === -1 ? type : type.slice(0, semi);
 	const attributes: string[] = [];
-	let isBase64 = false;
 	if (semi !== -1) {
 		let pos = semi + 1;
 		const len = type.length;
@@ -740,15 +746,12 @@ export function parseDataURI(pathname: string): DataURI {
 			const end = next === -1 ? len : next;
 			const attr = type.slice(pos, end);
 			attributes.push(attr);
-			if (end - pos === 6 && attr === 'base64') {
-				isBase64 = true;
-			}
 			if (next === -1) break;
 			pos = next + 1;
 		}
 	}
 
-	if (isBase64) {
+	if (isBase64DataUri(attributes)) {
 		// the bytes are text (a script, a document, a stylesheet) in UTF-8;
 		// atob alone gives one character per byte and mangles anything beyond
 		// Latin-1
@@ -782,7 +785,7 @@ export function createDataURI(data: DataURI) {
 	const header = data.attributes.length
 		? `${data.mime};${data.attributes.join(';')}`
 		: data.mime;
-	if (data.attributes.includes('base64')) {
+	if (isBase64DataUri(data.attributes)) {
 		if (!sharedDataEncoder) sharedDataEncoder = new TextEncoder();
 		return `data:${header},${btoa(bytesToBinaryString(sharedDataEncoder.encode(data.data)))}`;
 	}
