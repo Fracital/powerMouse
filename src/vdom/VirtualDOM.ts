@@ -4851,15 +4851,26 @@ export class VirtualAnimation extends VirtualEventTarget {
 
 	commitStyles(): void {
 		if (!this.effect?.target) return;
-		const rawDuration = this.effect.getTiming().duration;
+		const timing = this.effect.getTiming();
+		const rawDuration = timing.duration;
 		const duration =
 			typeof rawDuration === 'number' && Number.isFinite(rawDuration)
 				? Math.max(0, rawDuration)
 				: 0;
-		const reversed = this._isFinalReversed();
 		const atStart =
 			this.playState === 'paused' && duration > 0 && this.currentTime === 0;
-		this._applyKeyframeStyles(atStart ? !reversed : reversed);
+		if (atStart) {
+			const direction =
+				typeof timing.direction === 'string' ? timing.direction : 'normal';
+			let startReversed =
+				direction === 'reverse' || direction === 'alternate-reverse';
+			if (this.playbackRate < 0) {
+				startReversed = !startReversed;
+			}
+			this._applyKeyframeStyles(!startReversed);
+			return;
+		}
+		this._applyKeyframeStyles(this._isFinalReversed());
 	}
 
 	cancel(): void {
