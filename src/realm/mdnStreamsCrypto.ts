@@ -506,6 +506,7 @@ export class VirtualReadableStream<R = unknown> {
 		let canceled2 = false;
 		let reason1: unknown;
 		let reason2: unknown;
+		const cancelDeferred = createDeferred<void>();
 		let branch1Controller!: VirtualReadableStreamDefaultController<R>;
 		let branch2Controller!: VirtualReadableStreamDefaultController<R>;
 
@@ -587,9 +588,12 @@ export class VirtualReadableStream<R = unknown> {
 				canceled1 = true;
 				reason1 = reason;
 				if (canceled2) {
-					return reader.cancel([reason1, reason2]);
+					reader.cancel([reason1, reason2]).then(
+						() => cancelDeferred.resolve(undefined),
+						(err) => cancelDeferred.reject(err),
+					);
 				}
-				return undefined;
+				return cancelDeferred.promise;
 			},
 		});
 
@@ -604,9 +608,12 @@ export class VirtualReadableStream<R = unknown> {
 				canceled2 = true;
 				reason2 = reason;
 				if (canceled1) {
-					return reader.cancel([reason1, reason2]);
+					reader.cancel([reason1, reason2]).then(
+						() => cancelDeferred.resolve(undefined),
+						(err) => cancelDeferred.reject(err),
+					);
 				}
-				return undefined;
+				return cancelDeferred.promise;
 			},
 		});
 
@@ -1272,7 +1279,10 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 	) {
 		const tf = transformer ?? {};
 		const ws = writableStrategy ?? {};
-		const rs = readableStrategy ?? {};
+		const rs: VirtualQueuingStrategy<O> = {
+			...(readableStrategy ?? {}),
+			highWaterMark: readableStrategy?.highWaterMark ?? 0,
+		};
 		let readableController!: VirtualReadableStreamDefaultController<O>;
 		let writableController!: VirtualWritableStreamDefaultController;
 
