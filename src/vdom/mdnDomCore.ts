@@ -1894,7 +1894,16 @@ function isXmlWs(xml: string, p: number): boolean {
 	return c > 127 ? XML_WS_RE.test(xml[p]) : false;
 }
 
-function parseXMLDocument(xml: string): VirtualDocument {
+function parseXMLDocument(
+	xml: string,
+	mime: DOMParserSupportedType = 'application/xml',
+): VirtualDocument {
+	const defaultNs =
+		mime === 'image/svg+xml'
+			? 'http://www.w3.org/2000/svg'
+			: mime === 'application/xhtml+xml'
+				? 'http://www.w3.org/1999/xhtml'
+				: null;
 	const doc = new VirtualDocument();
 	const stack: VirtualNode[] = [doc];
 	const len = xml.length;
@@ -2005,7 +2014,7 @@ function parseXMLDocument(xml: string): VirtualDocument {
 			const top = stack[stack.length - 1];
 			if (
 				!(top instanceof VirtualElement) ||
-				top.localName !== closeName.toLowerCase()
+				(top.tagName !== closeName && top.localName !== closeName.toLowerCase())
 			) {
 				return createParserErrorDocument(
 					`XML parsing error: mismatched closing tag </${closeName}>`,
@@ -2029,7 +2038,7 @@ function parseXMLDocument(xml: string): VirtualDocument {
 		const tagName = xml.slice(pos + 1, p);
 		let el: VirtualElement;
 		try {
-			el = doc.createElement(tagName);
+			el = doc.createElementNS(defaultNs, tagName);
 		} catch {
 			return createParserErrorDocument(
 				`XML parsing error: invalid tag name <${tagName}>`,
@@ -2149,7 +2158,7 @@ export class VirtualDOMParser {
 			case 'application/xml':
 			case 'application/xhtml+xml':
 			case 'image/svg+xml':
-				return parseXMLDocument(input);
+				return parseXMLDocument(input, mime);
 			default:
 				throw new TypeError(
 					`Failed to execute 'parseFromString' on 'DOMParser': unsupported MIME type '${mime}'`,
@@ -2167,7 +2176,11 @@ export class VirtualXMLSerializer {
 			return `<!--${root.data}-->`;
 		}
 		if (root instanceof VirtualElement) {
-			let out = `<${root.localName}`;
+			const name =
+				root.namespaceURI === 'http://www.w3.org/1999/xhtml'
+					? root.localName
+					: root.tagName;
+			let out = `<${name}`;
 			for (const [k, v] of root._attrMap) {
 				out += ` ${k}="${escapeXmlAttr(v)}"`;
 			}
@@ -2178,7 +2191,7 @@ export class VirtualXMLSerializer {
 			for (const child of root.childNodes) {
 				out += this.serializeToString(child);
 			}
-			out += `</${root.localName}>`;
+			out += `</${name}>`;
 			return out;
 		}
 		let out = '';
