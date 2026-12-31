@@ -5045,6 +5045,49 @@ function isValidAttrName(name: string): boolean {
 	return true;
 }
 
+const SHADOW_HOST_ALLOWLIST = new Set([
+	'article',
+	'aside',
+	'blockquote',
+	'body',
+	'div',
+	'footer',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'header',
+	'main',
+	'nav',
+	'p',
+	'section',
+	'span',
+]);
+
+const FORBIDDEN_CUSTOM_ELEMENT_NAMES = new Set([
+	'annotation-xml',
+	'color-profile',
+	'font-face',
+	'font-face-src',
+	'font-face-uri',
+	'font-face-format',
+	'font-face-name',
+	'missing-glyph',
+]);
+
+function isValidShadowHost(
+	namespaceURI: string | null,
+	localName: string,
+): boolean {
+	if (namespaceURI !== HTML_NS) return false;
+	if (SHADOW_HOST_ALLOWLIST.has(localName)) return true;
+	return (
+		localName.includes('-') && !FORBIDDEN_CUSTOM_ELEMENT_NAMES.has(localName)
+	);
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare readonly nodeType: number;
 	readonly localName: string;
@@ -5132,6 +5175,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (!init || (mode !== 'open' && mode !== 'closed')) {
 			throw new TypeError(
 				"Failed to execute 'attachShadow': The provided mode is not 'open' or 'closed'.",
+			);
+		}
+		if (!isValidShadowHost(this._namespaceURI, this.localName)) {
+			throw createDOMException(
+				`Failed to execute 'attachShadow' on 'Element': This element ('${this.localName}') does not support attachShadow`,
+				'NotSupportedError',
 			);
 		}
 		if (this._vdomShadowRoot !== null) {
