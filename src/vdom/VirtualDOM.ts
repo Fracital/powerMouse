@@ -9349,8 +9349,21 @@ function collectText(node: VirtualNode): string {
 }
 
 function replaceWithText(node: VirtualNode, value: string): void {
-	const removed = node._childNodes.slice();
+	const textStr = String(value);
+	const children = node._childNodes;
 	const doc = node._getOwningDocument();
+	if (children.length === 0 && textStr.length === 0) return;
+	// Skip remove/re-insert and cache invalidation on identical single-text writes
+	// when no MutationObserver is watching for childList replacement records.
+	if (
+		children.length === 1 &&
+		children[0].nodeType === NODE_TYPE.TEXT_NODE &&
+		(children[0] as VirtualText).data === textStr &&
+		doc._activeObserverCount === 0
+	) {
+		return;
+	}
+	const removed = children.slice();
 	const wasConnected = node.isConnected;
 
 	for (const child of removed) {
@@ -9376,7 +9389,6 @@ function replaceWithText(node: VirtualNode, value: string): void {
 	node._childNodes = EMPTY_CHILD_NODES;
 	if (removed.length > 0) doc._bumpSelectorCache();
 
-	const textStr = String(value);
 	const added: VirtualNode[] = [];
 	if (textStr.length > 0) {
 		const textNode = doc.createTextNode(textStr);
