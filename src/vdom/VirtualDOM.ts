@@ -3269,6 +3269,19 @@ export class VirtualTokenList implements Iterable<string> {
 		});
 	}
 
+	private splitDedupTokens(raw: string): string[] {
+		const trimmed = raw.trim();
+		if (!trimmed) return [];
+		const parts = trimmed.split(CLASS_WS_SPLIT_RE);
+		if (parts.length <= 1) return parts;
+		const out: string[] = [];
+		for (let i = 0; i < parts.length; i++) {
+			const tok = parts[i];
+			if (tok && !out.includes(tok)) out.push(tok);
+		}
+		return out;
+	}
+
 	private getTokens(): string[] {
 		const raw = this.element.getAttribute('class');
 		if (!raw) return [];
@@ -3282,21 +3295,16 @@ export class VirtualTokenList implements Iterable<string> {
 				continue;
 			}
 			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
-			if (c > 127) {
-				const trimmed = raw.trim();
-				return trimmed ? trimmed.split(CLASS_WS_SPLIT_RE) : [];
-			}
+			if (c > 127) return this.splitDedupTokens(raw);
 			const start = i++;
 			while (i < len) {
 				c = raw.charCodeAt(i);
 				if (c === 32 || (c >= 9 && c <= 13)) break;
-				if (c > 127) {
-					const trimmed = raw.trim();
-					return trimmed ? trimmed.split(CLASS_WS_SPLIT_RE) : [];
-				}
+				if (c > 127) return this.splitDedupTokens(raw);
 				i++;
 			}
-			out.push(raw.slice(start, i));
+			const tok = raw.slice(start, i);
+			if (out.length === 0 || !out.includes(tok)) out.push(tok);
 		}
 		return out;
 	}
@@ -3326,11 +3334,8 @@ export class VirtualTokenList implements Iterable<string> {
 		return index >= 0 && index < tokens.length ? tokens[index] : null;
 	}
 
-	contains(token: string): boolean {
-		const raw = this.element.getAttribute('class');
-		if (!raw) return false;
-		const str = String(token);
-		if (!str || /\s/.test(str) || !raw.includes(str)) return false;
+	private hasRawToken(raw: string, str: string): boolean {
+		if (!raw.includes(str)) return false;
 		if (raw === str) return true;
 		const tLen = str.length;
 		const len = raw.length;
@@ -3358,6 +3363,14 @@ export class VirtualTokenList implements Iterable<string> {
 		return false;
 	}
 
+	contains(token: string): boolean {
+		const raw = this.element.getAttribute('class');
+		if (!raw) return false;
+		const str = String(token);
+		if (!str || /\s/.test(str)) return false;
+		return this.hasRawToken(raw, str);
+	}
+
 	private validateToken(token: string, method: string): void {
 		if (token === '') {
 			throw createDOMException(
@@ -3373,7 +3386,29 @@ export class VirtualTokenList implements Iterable<string> {
 		}
 	}
 
+	private removeSingleValidated(target: string): void {
+		const current = this.getTokens();
+		const next: string[] = [];
+		for (let i = 0; i < current.length; i++) {
+			if (current[i] !== target) next.push(current[i]);
+		}
+		this.setTokens(next);
+	}
+
 	add(...tokens: string[]): void {
+		if (tokens.length === 0) return;
+		if (tokens.length === 1) {
+			const str = String(tokens[0]);
+			this.validateToken(str, 'add');
+			const raw = this.element.getAttribute('class');
+			if (!raw) {
+				this.element.setAttribute('class', str);
+				return;
+			}
+			if (this.hasRawToken(raw, str)) return;
+			this.element.setAttribute('class', `${raw} ${str}`);
+			return;
+		}
 		const current = this.getTokens();
 		let changed = false;
 		for (const token of tokens) {
@@ -3389,6 +3424,14 @@ export class VirtualTokenList implements Iterable<string> {
 
 	remove(...tokens: string[]): void {
 		if (tokens.length === 0) return;
+		if (tokens.length === 1) {
+			const target = String(tokens[0]);
+			this.validateToken(target, 'remove');
+			const raw = this.element.getAttribute('class');
+			if (!raw || !this.hasRawToken(raw, target)) return;
+			this.removeSingleValidated(target);
+			return;
+		}
 		const coerced = tokens.map((token) => {
 			const str = String(token);
 			this.validateToken(str, 'remove');
@@ -3396,16 +3439,6 @@ export class VirtualTokenList implements Iterable<string> {
 		});
 		const current = this.getTokens();
 		if (current.length === 0) return;
-		if (coerced.length === 1) {
-			const target = coerced[0];
-			if (!current.includes(target)) return;
-			const next: string[] = [];
-			for (let i = 0; i < current.length; i++) {
-				if (current[i] !== target) next.push(current[i]);
-			}
-			this.setTokens(next);
-			return;
-		}
 		const next = current.filter((t) => !coerced.includes(t));
 		if (next.length !== current.length) this.setTokens(next);
 	}
@@ -3413,20 +3446,23 @@ export class VirtualTokenList implements Iterable<string> {
 	toggle(token: string, force?: boolean): boolean {
 		const str = String(token);
 		this.validateToken(str, 'toggle');
-		const has = this.contains(str);
+		const raw = this.element.getAttribute('class');
+		const has = Boolean(raw) && this.hasRawToken(raw!, str);
 		if (force !== undefined) {
 			if (force) {
-				if (!has) this.add(str);
+				if (!has) {
+					this.element.setAttribute('class', raw ? `${raw} ${str}` : str);
+				}
 				return true;
 			}
-			if (has) this.remove(str);
+			if (has) this.removeSingleValidated(str);
 			return false;
 		}
 		if (has) {
-			this.remove(str);
+			this.removeSingleValidated(str);
 			return false;
 		}
-		this.add(str);
+		this.element.setAttribute('class', raw ? `${raw} ${str}` : str);
 		return true;
 	}
 
