@@ -7969,7 +7969,7 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private registerDetachedNode(node: VirtualNode): void {
-		if (USE_NATIVE_WEAK_REF) {
+		if (USE_NATIVE_WEAK_REF && this._inHtmlParseDepth === 0) {
 			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
 			this.detachedRegistry?.register(node, node.nodeId, node);
 		} else {
@@ -7978,13 +7978,25 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private promoteNodeToConnected(node: VirtualNode): void {
+		if (this.detachedStrongFallback.delete(node.nodeId)) {
+			this.nodesById.set(node.nodeId, node);
+			return;
+		}
 		if (USE_NATIVE_WEAK_REF) {
 			this.detachedNodesById.delete(node.nodeId);
 			this.detachedRegistry?.unregister(node);
-		} else {
-			this.detachedStrongFallback.delete(node.nodeId);
 		}
 		this.nodesById.set(node.nodeId, node);
+	}
+
+	/** @internal */
+	_flushPendingDetachedNodes(): void {
+		if (!USE_NATIVE_WEAK_REF || this.detachedStrongFallback.size === 0) return;
+		for (const node of this.detachedStrongFallback.values()) {
+			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
+			this.detachedRegistry?.register(node, node.nodeId, node);
+		}
+		this.detachedStrongFallback.clear();
 	}
 
 	private demoteNodeToDetached(node: VirtualNode): void {
@@ -8306,6 +8318,9 @@ export class VirtualDocument extends VirtualNode {
 			return fn();
 		} finally {
 			this._inHtmlParseDepth--;
+			if (this._inHtmlParseDepth === 0) {
+				this._flushPendingDetachedNodes();
+			}
 			if (batch) {
 				this._deferredCloneElements = null;
 				if (batch.length > 0 && this._onParsedElementsReady) {
@@ -10708,6 +10723,9 @@ function parseHTMLTokensInto(
 	} finally {
 		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
+		if (doc._inHtmlParseDepth === 0) {
+			doc._flushPendingDetachedNodes();
+		}
 		if (
 			doc._inHtmlParseDepth === 0 &&
 			createdElements &&
@@ -11056,6 +11074,9 @@ function parseHTMLInto(
 	} finally {
 		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
+		if (doc._inHtmlParseDepth === 0) {
+			doc._flushPendingDetachedNodes();
+		}
 		if (
 			doc._inHtmlParseDepth === 0 &&
 			createdElements &&
