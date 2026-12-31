@@ -639,21 +639,6 @@ function astNodeToVirtualRule(
 	return generic;
 }
 
-function stripCssBlockComments(raw: string): string {
-	let idx = raw.indexOf('/*');
-	if (idx === -1) return raw;
-	let out = '';
-	let pos = 0;
-	while (idx !== -1) {
-		const end = raw.indexOf('*/', idx + 2);
-		if (end === -1) break;
-		out += raw.slice(pos, idx);
-		pos = end + 2;
-		idx = raw.indexOf('/*', pos);
-	}
-	return pos === 0 ? raw : out + raw.slice(pos);
-}
-
 function parseSingleRule(
 	ruleText: string,
 	sheet: VirtualCSSStyleSheet | null,
@@ -661,14 +646,7 @@ function parseSingleRule(
 ): VirtualCSSRule {
 	const raw = String(ruleText);
 	const ast = parseStylesheet(raw);
-	if (ast.length === 0) {
-		const stripped = stripCssBlockComments(raw).trim();
-		if (stripped.length === 0) {
-			const emptyRule = new VirtualCSSStyleRule('', '');
-			emptyRule.parentStyleSheet = sheet;
-			emptyRule.parentRule = parentRule;
-			return emptyRule;
-		}
+	if (ast.length !== 1) {
 		throw new DOMException(`Failed to parse CSS rule: ${raw}`, 'SyntaxError');
 	}
 	return astNodeToVirtualRule(ast[0], sheet, parentRule);
