@@ -103,7 +103,7 @@ export function localeChain(
 	defaultLocale: string | undefined,
 	language: string,
 ): string[] {
-	const ui = language.replace('-', '_');
+	const ui = language.replace(/-/g, '_');
 	const chain = [ui, ui.split('_')[0]];
 	if (defaultLocale) chain.push(defaultLocale);
 	return [...new Set(chain)];
