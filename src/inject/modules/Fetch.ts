@@ -457,6 +457,10 @@ export function opaqueMarked(response: Response): boolean {
 	return hasMark(response, OPAQUE_MARKER);
 }
 
+/** the names of a Server-Timing value's metrics */
+const metricNames = (value: string) =>
+	value.split(',').map((metric) => metric.split(';')[0].trim());
+
 /** whether the worker's answer carries its Server-Timing mark `mark` */
 function hasMark(response: Response, mark: string): boolean {
 	try {
