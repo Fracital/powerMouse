@@ -77,9 +77,26 @@ export function bytesOf(text: string): Uint8Array {
 	return bytes;
 }
 
+let asciiDecoder: TextDecoder | null | undefined;
+
 /** ASCII bytes as a string */
 export function asciiText(bytes: Uint8Array): string {
 	if (bytes.length === 0) return '';
+	if (bytes.length >= 32) {
+		if (asciiDecoder === undefined) {
+			asciiDecoder =
+				typeof TextDecoder === 'function' ? new TextDecoder('ascii') : null;
+		}
+		if (
+			asciiDecoder !== null &&
+			!(
+				typeof SharedArrayBuffer === 'function' &&
+				bytes.buffer instanceof SharedArrayBuffer
+			)
+		) {
+			return asciiDecoder.decode(bytes);
+		}
+	}
 	if (bytes.length <= 8192)
 		return Reflect.apply(
 			String.fromCharCode,
