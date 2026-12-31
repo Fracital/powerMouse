@@ -172,7 +172,7 @@ export function sha256Hex(text: string): string {
 	return hex;
 }
 
-/** SHA-512 (or SHA-384, `short`) over 32-bit halves: [high, low] pairs */
+/** SHA-512 (or SHA-384, `short`) over 32-bit scalar halves with zero tuple allocations */
 function sha512(bytes: Uint8Array, short: boolean): string {
 	const h = Uint32Array.from(
 		short
@@ -192,94 +192,151 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 	const data = padded(bytes, 128);
 	const k512 = constants();
 	const w = (W512 ??= new Uint32Array(160));
-	// 64-bit arithmetic on [high, low] pairs
-	const add = (...pairs: [number, number][]): [number, number] => {
-		let high = 0;
-		let low = 0;
-		for (const [h1, l1] of pairs) {
-			low += l1 >>> 0;
-			high += (h1 >>> 0) + Math.floor(low / 2 ** 32);
-			low >>>= 0;
-		}
-		return [high >>> 0, low >>> 0];
-	};
-	const rotr = ([high, low]: [number, number], n: number): [number, number] =>
-		n < 32
-			? [(high >>> n) | (low << (32 - n)), (low >>> n) | (high << (32 - n))]
-			: [
-					(low >>> (n - 32)) | (high << (64 - n)),
-					(high >>> (n - 32)) | (low << (64 - n)),
-				];
-	const shr = ([high, low]: [number, number], n: number): [number, number] => [
-		high >>> n,
-		(low >>> n) | (high << (32 - n)),
-	];
-	const xor = (...pairs: [number, number][]): [number, number] =>
-		pairs.reduce(([h1, l1], [h2, l2]) => [h1 ^ h2, l1 ^ l2], [0, 0]);
-	const at = (array: Uint32Array, i: number): [number, number] => [
-		array[i * 2],
-		array[i * 2 + 1],
-	];
-	const addInto = (i: number, pair: [number, number]): void => {
-		const [high, low] = add(at(h, i), pair);
-		h[i * 2] = high;
-		h[i * 2 + 1] = low;
-	};
 	for (let offset = 0; offset < data.byteLength; offset += 128) {
 		for (let i = 0; i < 32; i++) w[i] = readU32BE(data, offset + i * 4);
 		for (let i = 16; i < 80; i++) {
-			const a = at(w, i - 15);
-			const b = at(w, i - 2);
-			const [high, low] = add(
-				xor(rotr(b, 19), rotr(b, 61), shr(b, 6)),
-				at(w, i - 7),
-				xor(rotr(a, 1), rotr(a, 8), shr(a, 7)),
-				at(w, i - 16),
-			);
-			w[i * 2] = high;
-			w[i * 2 + 1] = low;
+			const j = i * 2;
+			const ah = w[j - 30];
+			const al = w[j - 29];
+			const bh = w[j - 4];
+			const bl = w[j - 3];
+			// s0 = rotr(a, 1) ^ rotr(a, 8) ^ shr(a, 7)
+			const s0h =
+				(((ah >>> 1) | (al << 31)) ^ ((ah >>> 8) | (al << 24)) ^ (ah >>> 7)) >>>
+				0;
+			const s0l =
+				(((al >>> 1) | (ah << 31)) ^
+					((al >>> 8) | (ah << 24)) ^
+					((al >>> 7) | (ah << 25))) >>>
+				0;
+			// s1 = rotr(b, 19) ^ rotr(b, 61) ^ shr(b, 6)
+			// rotr(b, 61): m = 29 -> hi = (bl >>> 29) | (bh << 3), lo = (bh >>> 29) | (bl << 3)
+			const s1h =
+				(((bh >>> 19) | (bl << 13)) ^
+					((bl >>> 29) | (bh << 3)) ^
+					(bh >>> 6)) >>>
+				0;
+			const s1l =
+				(((bl >>> 19) | (bh << 13)) ^
+					((bh >>> 29) | (bl << 3)) ^
+					((bl >>> 6) | (bh << 26))) >>>
+				0;
+			const w7h = w[j - 14];
+			const w7l = w[j - 13];
+			const w16h = w[j - 32];
+			const w16l = w[j - 31];
+			let l = s1l + w7l;
+			let hi = s1h + w7h + (l > 0xffffffff ? 1 : 0);
+			l = (l >>> 0) + s0l;
+			hi += s0h + (l > 0xffffffff ? 1 : 0);
+			l = (l >>> 0) + w16l;
+			hi += w16h + (l > 0xffffffff ? 1 : 0);
+			w[j] = hi >>> 0;
+			w[j + 1] = l >>> 0;
 		}
-		let a = at(h, 0);
-		let b = at(h, 1);
-		let c = at(h, 2);
-		let d = at(h, 3);
-		let e = at(h, 4);
-		let f = at(h, 5);
-		let g = at(h, 6);
-		let k = at(h, 7);
+		let ah = h[0];
+		let al = h[1];
+		let bh = h[2];
+		let bl = h[3];
+		let ch = h[4];
+		let cl = h[5];
+		let dh = h[6];
+		let dl = h[7];
+		let eh = h[8];
+		let el = h[9];
+		let fh = h[10];
+		let fl = h[11];
+		let gh = h[12];
+		let gl = h[13];
+		let kh = h[14];
+		let kl = h[15];
 		for (let i = 0; i < 80; i++) {
-			const t1 = add(
-				k,
-				xor(rotr(e, 14), rotr(e, 18), rotr(e, 41)),
-				xor([e[0] & f[0], e[1] & f[1]], [~e[0] & g[0], ~e[1] & g[1]]),
-				at(k512, i),
-				at(w, i),
-			);
-			const t2 = add(
-				xor(rotr(a, 28), rotr(a, 34), rotr(a, 39)),
-				xor(
-					[a[0] & b[0], a[1] & b[1]],
-					[a[0] & c[0], a[1] & c[1]],
-					[b[0] & c[0], b[1] & c[1]],
-				),
-			);
-			k = g;
-			g = f;
-			f = e;
-			e = add(d, t1);
-			d = c;
-			c = b;
-			b = a;
-			a = add(t1, t2);
+			const j = i * 2;
+			// S1 = rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)
+			// rotr(e, 41): m = 9 -> hi = (el >>> 9) | (eh << 23), lo = (eh >>> 9) | (el << 23)
+			const S1h =
+				(((eh >>> 14) | (el << 18)) ^
+					((eh >>> 18) | (el << 14)) ^
+					((el >>> 9) | (eh << 23))) >>>
+				0;
+			const S1l =
+				(((el >>> 14) | (eh << 18)) ^
+					((el >>> 18) | (eh << 14)) ^
+					((eh >>> 9) | (el << 23))) >>>
+				0;
+			const chh = ((eh & fh) ^ (~eh & gh)) >>> 0;
+			const chl = ((el & fl) ^ (~el & gl)) >>> 0;
+			let t1l = kl + S1l;
+			let t1h = kh + S1h + (t1l > 0xffffffff ? 1 : 0);
+			t1l = (t1l >>> 0) + chl;
+			t1h += chh + (t1l > 0xffffffff ? 1 : 0);
+			t1l = (t1l >>> 0) + k512[j + 1];
+			t1h += k512[j] + (t1l > 0xffffffff ? 1 : 0);
+			t1l = (t1l >>> 0) + w[j + 1];
+			t1h += w[j] + (t1l > 0xffffffff ? 1 : 0);
+			t1l >>>= 0;
+			t1h >>>= 0;
+
+			// S0 = rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)
+			// rotr(a, 34): m = 2; rotr(a, 39): m = 7
+			const S0h =
+				(((ah >>> 28) | (al << 4)) ^
+					((al >>> 2) | (ah << 30)) ^
+					((al >>> 7) | (ah << 25))) >>>
+				0;
+			const S0l =
+				(((al >>> 28) | (ah << 4)) ^
+					((ah >>> 2) | (al << 30)) ^
+					((ah >>> 7) | (al << 25))) >>>
+				0;
+			const majh = ((ah & bh) ^ (ah & ch) ^ (bh & ch)) >>> 0;
+			const majl = ((al & bl) ^ (al & cl) ^ (bl & cl)) >>> 0;
+			const t2l = (S0l + majl) >>> 0;
+			const t2h = (S0h + majh + (S0l + majl > 0xffffffff ? 1 : 0)) >>> 0;
+
+			kh = gh;
+			kl = gl;
+			gh = fh;
+			gl = fl;
+			fh = eh;
+			fl = el;
+			const nel = dl + t1l;
+			el = nel >>> 0;
+			eh = (dh + t1h + (nel > 0xffffffff ? 1 : 0)) >>> 0;
+			dh = ch;
+			dl = cl;
+			ch = bh;
+			cl = bl;
+			bh = ah;
+			bl = al;
+			const nal = t1l + t2l;
+			al = nal >>> 0;
+			ah = (t1h + t2h + (nal > 0xffffffff ? 1 : 0)) >>> 0;
 		}
-		addInto(0, a);
-		addInto(1, b);
-		addInto(2, c);
-		addInto(3, d);
-		addInto(4, e);
-		addInto(5, f);
-		addInto(6, g);
-		addInto(7, k);
+		let sum = h[1] + al;
+		h[1] = sum >>> 0;
+		h[0] = (h[0] + ah + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[3] + bl;
+		h[3] = sum >>> 0;
+		h[2] = (h[2] + bh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[5] + cl;
+		h[5] = sum >>> 0;
+		h[4] = (h[4] + ch + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[7] + dl;
+		h[7] = sum >>> 0;
+		h[6] = (h[6] + dh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[9] + el;
+		h[9] = sum >>> 0;
+		h[8] = (h[8] + eh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[11] + fl;
+		h[11] = sum >>> 0;
+		h[10] = (h[10] + fh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[13] + gl;
+		h[13] = sum >>> 0;
+		h[12] = (h[12] + gh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		sum = h[15] + kl;
+		h[15] = sum >>> 0;
+		h[14] = (h[14] + kh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
 	}
 	return base64(h, short ? 12 : 16);
 }
