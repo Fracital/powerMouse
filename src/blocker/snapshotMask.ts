@@ -68,7 +68,14 @@ export async function maskAdblockSnapshot(
 			.pipeThrough(new DecompressionStream('gzip'));
 		plain = new Uint8Array(await new Response(gunzip).arrayBuffer());
 	}
-	const masked = maskAdblockSnapshotSync(plain);
+	const prefixLen = PREFIX_BYTES.length;
+	let alreadyMasked = plain.length >= prefixLen;
+	for (let i = 0; alreadyMasked && i < prefixLen; i++) {
+		if (plain[i] !== PREFIX_BYTES[i]) alreadyMasked = false;
+	}
+	const masked = alreadyMasked
+		? new Uint8Array(plain)
+		: maskAdblockSnapshotSync(plain);
 	const stream = new Blob([masked])
 		.stream()
 		.pipeThrough(new CompressionStream('gzip'));
