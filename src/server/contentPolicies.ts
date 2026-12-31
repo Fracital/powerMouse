@@ -12,6 +12,7 @@ import { hostsApply } from '../cspJudge';
 import { ancestorAllowed, hopRefusals, sourcesMatch } from '../cspSources';
 import { namedRefusal } from '../refusalName';
 import { CSP_REPORT } from '../transport/messages';
+import { collectMetaTags, metaAttr } from './metaScan';
 import type { NavigationChain } from './navigationHints';
 
 /**
@@ -46,11 +47,6 @@ const isWsAt = (str: string, i: number): boolean => {
 };
 const META_CSP_HINT_RE = /content-security-policy/i;
 const BODY_TAG_RE = /<body[\s>]/i;
-const META_TAG_RE = /<meta\b[^>]*>/gi;
-const META_CSP_EQUIV_RE =
-	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
-const META_CONTENT_RE =
-	/(?:^|[\s"'/])content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const ENTITY_RE = /&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi;
 const ENTITY_MAP: Record<string, string> = Object.assign(Object.create(null), {
 	quot: '"',
@@ -439,11 +435,14 @@ export function metaPolicies(markup: string): Policy[] {
 	const body = markup.search(BODY_TAG_RE);
 	const head = body === -1 ? markup : markup.slice(0, body);
 	const policies: Policy[] = [];
-	for (const [tag] of head.matchAll(META_TAG_RE)) {
-		if (!META_CSP_EQUIV_RE.test(tag)) continue;
-		const content = META_CONTENT_RE.exec(tag);
-		const value = content?.[2] ?? content?.[3] ?? content?.[4];
-		if (value !== undefined)
+	for (const tag of collectMetaTags(head)) {
+		if (
+			metaAttr(tag, 'http-equiv')?.trim().toLowerCase() !==
+			'content-security-policy'
+		)
+			continue;
+		const value = metaAttr(tag, 'content');
+		if (value !== null)
 			for (const policy of parsePolicies(
 				decodeEntities(value),
 				'enforce',

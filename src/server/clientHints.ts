@@ -10,6 +10,7 @@ import {
 	isSentByDefault,
 	parseAcceptCH,
 } from './hintNames';
+import { collectMetaTags, metaAttr } from './metaScan';
 
 /**
  * Client hints the way Chrome sends them, per proxied origin. The browser
@@ -215,10 +216,6 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 }
 
 const HINT_META_RE = /accept-ch|delegate-ch/i;
-const META_TAG_RE = /<meta\b[^>]*>/gi;
-const HTTP_EQUIV_ATTR =
-	/\shttp-equiv\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
-const CONTENT_ATTR = /\scontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 
 /** the hints-relevant `<meta http-equiv>` of a document's markup */
 export function metaHints(markup: string): {
@@ -228,16 +225,11 @@ export function metaHints(markup: string): {
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
 	if (!HINT_META_RE.test(markup)) return { accept, delegate };
-	const metas = markup.match(META_TAG_RE) ?? [];
+	const metas = collectMetaTags(markup);
 	for (const tag of metas) {
-		const equivMatch = HTTP_EQUIV_ATTR.exec(tag);
-		const equiv = (equivMatch?.[1] ?? equivMatch?.[2] ?? equivMatch?.[3])
-			?.trim()
-			.toLowerCase();
+		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
 		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
-		const contentMatch = CONTENT_ATTR.exec(tag);
-		const content =
-			contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? null;
+		const content = metaAttr(tag, 'content');
 		if (content === null) continue;
 		if (equiv === 'accept-ch') {
 			for (const hint of parseAcceptCH(content) ?? [])
