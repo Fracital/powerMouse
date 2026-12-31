@@ -1329,6 +1329,17 @@ export function matchCompound(
 	return true;
 }
 
+const failedMaskPool: Array<Map<SelectorElement, number>> = [];
+
+function recordFailedMask(
+	failed: Map<SelectorElement, number> | null,
+	el: SelectorElement,
+	bit: number,
+): void {
+	if (!failed) return;
+	failed.set(el, (failed.get(el) ?? 0) | bit);
+}
+
 function recordFailedMatch(
 	failed: Map<SelectorElement, Set<number>> | null,
 	el: SelectorElement,
@@ -1341,6 +1352,80 @@ function recordFailedMatch(
 		failed.set(el, set);
 	}
 	set.add(index);
+}
+
+function matchComplexFromMask(
+	el: SelectorElement,
+	selector: ComplexSelector,
+	index: number,
+	failed: Map<SelectorElement, number> | null,
+	scopeRoot?: SelectorElement | null,
+): boolean {
+	const bit = 1 << index;
+	if (failed !== null && ((failed.get(el) ?? 0) & bit) !== 0) {
+		return false;
+	}
+	if (!matchCompound(el, selector.compounds[index], scopeRoot)) {
+		recordFailedMask(failed, el, bit);
+		return false;
+	}
+	if (index === selector.compounds.length - 1) {
+		return true;
+	}
+
+	const combinator = selector.combinators[index];
+	const nextIndex = index + 1;
+
+	switch (combinator) {
+		case '>': {
+			const parent = el.parentElement;
+			if (
+				parent !== null &&
+				matchComplexFromMask(parent, selector, nextIndex, failed, scopeRoot)
+			) {
+				return true;
+			}
+			recordFailedMask(failed, el, bit);
+			return false;
+		}
+		case ' ': {
+			let ancestor = el.parentElement;
+			while (ancestor) {
+				if (
+					matchComplexFromMask(ancestor, selector, nextIndex, failed, scopeRoot)
+				) {
+					return true;
+				}
+				ancestor = ancestor.parentElement;
+			}
+			recordFailedMask(failed, el, bit);
+			return false;
+		}
+		case '+': {
+			const prev = el.previousElementSibling;
+			if (
+				prev !== null &&
+				matchComplexFromMask(prev, selector, nextIndex, failed, scopeRoot)
+			) {
+				return true;
+			}
+			recordFailedMask(failed, el, bit);
+			return false;
+		}
+		case '~': {
+			let prev = el.previousElementSibling;
+			while (prev) {
+				if (
+					matchComplexFromMask(prev, selector, nextIndex, failed, scopeRoot)
+				) {
+					return true;
+				}
+				prev = prev.previousElementSibling;
+			}
+			recordFailedMask(failed, el, bit);
+			return false;
+		}
+	}
 }
 
 function matchComplexFrom(
@@ -1480,9 +1565,60 @@ export function matchesComplex(
 		return true;
 	}
 
-	const failed =
-		backtrackCount >= 2 ? new Map<SelectorElement, Set<number>>() : null;
 	const firstComb = combinators[0];
+	if (backtrackCount < 2 || len <= 31) {
+		const pooled =
+			backtrackCount >= 2 ? (failedMaskPool.pop() ?? new Map()) : null;
+		try {
+			switch (firstComb) {
+				case '>': {
+					const parent = el.parentElement;
+					return (
+						parent !== null &&
+						matchComplexFromMask(parent, selector, 1, pooled, scopeRoot)
+					);
+				}
+				case ' ': {
+					let ancestor = el.parentElement;
+					while (ancestor) {
+						if (
+							matchComplexFromMask(ancestor, selector, 1, pooled, scopeRoot)
+						) {
+							return true;
+						}
+						ancestor = ancestor.parentElement;
+					}
+					return false;
+				}
+				case '+': {
+					const prev = el.previousElementSibling;
+					return (
+						prev !== null &&
+						matchComplexFromMask(prev, selector, 1, pooled, scopeRoot)
+					);
+				}
+				case '~': {
+					let prev = el.previousElementSibling;
+					while (prev) {
+						if (matchComplexFromMask(prev, selector, 1, pooled, scopeRoot)) {
+							return true;
+						}
+						prev = prev.previousElementSibling;
+					}
+					return false;
+				}
+			}
+		} finally {
+			if (pooled !== null) {
+				pooled.clear();
+				if (failedMaskPool.length < 8) {
+					failedMaskPool.push(pooled);
+				}
+			}
+		}
+	}
+
+	const failed = new Map<SelectorElement, Set<number>>();
 	switch (firstComb) {
 		case '>': {
 			const parent = el.parentElement;
