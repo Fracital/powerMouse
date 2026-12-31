@@ -561,6 +561,8 @@ export class VirtualEvent {
 	/** @internal */
 	_immediatePropagationStopped = false;
 	/** @internal */
+	_inPassiveListener = false;
+	/** @internal */
 	_path: VirtualEventTarget[] = [];
 	/** @internal */
 	_currentTargetRaw: VirtualEventTarget | null = null;
@@ -599,7 +601,7 @@ export class VirtualEvent {
 	}
 
 	preventDefault(): void {
-		if (this.cancelable) {
+		if (this.cancelable && !this._inPassiveListener) {
 			this.defaultPrevented = true;
 		}
 	}
@@ -1015,6 +1017,8 @@ export class VirtualEventTarget {
 			if (entry.once) {
 				this.removeEventListener(event.type, entry.listener, entry.capture);
 			}
+			const prevPassive = event._inPassiveListener;
+			if (entry.passive) event._inPassiveListener = true;
 			try {
 				if (HAS_V8_CAPTURE_STACK_TRACE) {
 					withScopedStackSanitizer(() => {
@@ -1047,6 +1051,8 @@ export class VirtualEventTarget {
 					}
 				}
 				reportListenerError(event.type, err);
+			} finally {
+				event._inPassiveListener = prevPassive;
 			}
 		}
 
@@ -1934,6 +1940,10 @@ function getStyleObserverMode(target: VirtualNode): 0 | 1 | 2 {
 	return mode;
 }
 
+const EMPTY_MUTATION_NODES: VirtualNode[] = Object.freeze(
+	[],
+) as unknown as VirtualNode[];
+
 function notifyObservers(
 	target: VirtualNode,
 	record: VirtualMutationRecord,
@@ -1943,7 +1953,9 @@ function notifyObservers(
 	if (owningDoc?.isDisposed) return;
 	let current: VirtualNode | null = target;
 	let isSubtree = false;
-	const matched = new Map<VirtualMutationObserver, boolean>();
+	let firstObs: VirtualMutationObserver | null = null;
+	let firstOld = false;
+	let matched: Map<VirtualMutationObserver, boolean> | null = null;
 
 	while (current) {
 		const regs = current._observers;
@@ -1972,20 +1984,42 @@ function notifyObservers(
 						Boolean(reg.options.attributeOldValue)) ||
 					(record.type === 'characterData' &&
 						Boolean(reg.options.characterDataOldValue));
-				const prevWant = matched.get(reg.observer) ?? false;
-				matched.set(reg.observer, prevWant || wantOldValue);
+				if (matched !== null) {
+					const prevWant = matched.get(reg.observer) ?? false;
+					matched.set(reg.observer, prevWant || wantOldValue);
+				} else if (firstObs === null) {
+					firstObs = reg.observer;
+					firstOld = wantOldValue;
+				} else if (firstObs === reg.observer) {
+					if (wantOldValue) firstOld = true;
+				} else {
+					matched = new Map();
+					matched.set(firstObs, firstOld);
+					matched.set(reg.observer, wantOldValue);
+				}
 			}
 		}
 		current = current.parentNode;
 		isSubtree = true;
 	}
 
-	if (matched.size === 0) return;
+	if (firstObs === null) return;
 
 	const exposedTarget =
 		record.target instanceof VirtualDocument && record.target._exposedDocument
 			? (record.target._exposedDocument as VirtualNode)
 			: record.target;
+
+	if (matched === null) {
+		const delivered: VirtualMutationRecord = {
+			...record,
+			target: exposedTarget,
+			attributeNamespace: record.attributeNamespace ?? null,
+			oldValue: firstOld ? record.oldValue : null,
+		};
+		firstObs._enqueue(delivered);
+		return;
+	}
 
 	for (const [observer, wantOldValue] of matched) {
 		const delivered: VirtualMutationRecord = {
@@ -5783,8 +5817,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				notifyObservers(this, {
 					type: 'attributes',
 					target: this,
-					addedNodes: [],
-					removedNodes: [],
+					addedNodes: EMPTY_MUTATION_NODES,
+					removedNodes: EMPTY_MUTATION_NODES,
 					previousSibling: null,
 					nextSibling: null,
 					attributeName: key,
@@ -5875,8 +5909,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			notifyObservers(this, {
 				type: 'attributes',
 				target: this,
-				addedNodes: [],
-				removedNodes: [],
+				addedNodes: EMPTY_MUTATION_NODES,
+				removedNodes: EMPTY_MUTATION_NODES,
 				previousSibling: null,
 				nextSibling: null,
 				attributeName: key,
@@ -5970,8 +6004,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			notifyObservers(this, {
 				type: 'attributes',
 				target: this,
-				addedNodes: [],
-				removedNodes: [],
+				addedNodes: EMPTY_MUTATION_NODES,
+				removedNodes: EMPTY_MUTATION_NODES,
 				previousSibling: null,
 				nextSibling: null,
 				attributeName: key,
