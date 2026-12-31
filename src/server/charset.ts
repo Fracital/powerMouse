@@ -96,6 +96,23 @@ const stripHtmlComments = (head: string): string => {
 	return out + head.slice(from);
 };
 
+/** case-insensitive ASCII byte scan for "charset" in bytes[0..end) */
+function hasAsciiCharset(bytes: Uint8Array, end: number): boolean {
+	for (let i = 0; i <= end - 7; i++) {
+		if (
+			(bytes[i] | 32) === 99 &&
+			(bytes[i + 1] | 32) === 104 &&
+			(bytes[i + 2] | 32) === 97 &&
+			(bytes[i + 3] | 32) === 114 &&
+			(bytes[i + 4] | 32) === 115 &&
+			(bytes[i + 5] | 32) === 101 &&
+			(bytes[i + 6] | 32) === 116
+		)
+			return true;
+	}
+	return false;
+}
+
 /** the label the HTML parser would start with, or null for "no idea" */
 export function sniffCharset(
 	bytes: Uint8Array,
@@ -107,19 +124,29 @@ export function sniffCharset(
 	const fromHeader = headerCharset(contentType);
 	if (fromHeader) return fromHeader;
 
+	const end = Math.min(bytes.length, PRESCAN_BYTES);
+	if (!end) return null;
+	const hasCharset = hasAsciiCharset(bytes, end);
+	const maybeXml = end >= 2 && bytes[0] === 60 && bytes[1] === 63;
+	if (!hasCharset && !maybeXml) return null;
+
 	// the prescan only has to find ASCII, so a Latin-1 view of the bytes is fine
 	const rawHead = prescanHead(bytes);
 	if (!rawHead) return null;
-	const head = stripHtmlComments(rawHead);
-	// a charset attribute's whole value is the label (`iso-8859-8 visual`
-	// names no encoding, where its first word would)
-	const metaCharset = META_CHARSET_RE.exec(head);
-	if (metaCharset) return metaCharset[1] ?? metaCharset[2] ?? metaCharset[3];
-	const metaContent =
-		META_CONTENT_RE.exec(head) ?? META_CONTENT_REV_RE.exec(head);
-	if (metaContent) return metaContent[1];
-	const xml = xmlEncodingLabel(rawHead);
-	if (xml) return xml;
+	if (hasCharset) {
+		const head = stripHtmlComments(rawHead);
+		// a charset attribute's whole value is the label (`iso-8859-8 visual`
+		// names no encoding, where its first word would)
+		const metaCharset = META_CHARSET_RE.exec(head);
+		if (metaCharset) return metaCharset[1] ?? metaCharset[2] ?? metaCharset[3];
+		const metaContent =
+			META_CONTENT_RE.exec(head) ?? META_CONTENT_REV_RE.exec(head);
+		if (metaContent) return metaContent[1];
+	}
+	if (maybeXml) {
+		const xml = xmlEncodingLabel(rawHead);
+		if (xml) return xml;
+	}
 	return null;
 }
 

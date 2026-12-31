@@ -69,4 +69,28 @@ test('sniffCharset and documentEncoding ignore meta tags inside HTML comments', 
 		documentEncoding(enc.encode('<meta charset="iso-8859-1">'), 'text/html'),
 		'windows-1252',
 	);
+
+	// Uppercase CHARSET attribute is matched by the case-insensitive byte scan.
+	assert.equal(
+		sniffCharset(enc.encode('<META CHARSET="ISO-8859-1">'), 'text/html'),
+		'ISO-8859-1',
+	);
+
+	// XML encoding declaration still works without a charset keyword.
+	assert.equal(
+		sniffCharset(
+			enc.encode('<?xml version="1.0" encoding="iso-8859-1"?><root/>'),
+			'text/html',
+		),
+		'iso-8859-1',
+	);
+
+	// Document without charset or XML declaration returns null.
+	assert.equal(
+		sniffCharset(
+			enc.encode('<!doctype html><html><head><title>x</title></head></html>'),
+			'text/html',
+		),
+		null,
+	);
 });
