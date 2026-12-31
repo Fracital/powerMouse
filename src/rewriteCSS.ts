@@ -34,22 +34,11 @@ export interface StyleRewrittenBy {
  * of this build do not pass `told`; one that does gets the module where the
  * thread holds it, with the same answer.
  */
+const URL_FUNC_RE = /url\(/i;
+
 function hasUrlOrEscape(value: string): boolean {
-	const len = value.length;
-	for (let i = 0; i < len; i++) {
-		const c = value.charCodeAt(i);
-		if (c === 92) return true;
-		if (
-			(c | 32) === 117 &&
-			i + 3 < len &&
-			(value.charCodeAt(i + 1) | 32) === 114 &&
-			(value.charCodeAt(i + 2) | 32) === 108 &&
-			value.charCodeAt(i + 3) === 40
-		) {
-			return true;
-		}
-	}
-	return false;
+	if (value.includes('(') && URL_FUNC_RE.test(value)) return true;
+	return value.includes('\\');
 }
 
 export function rewriteCSSValueURLs(
@@ -57,7 +46,8 @@ export function rewriteCSSValueURLs(
 	url: StompURL,
 	told?: StyleRewrittenBy,
 ): string {
-	if (told && hasUrlOrEscape(value)) {
+	if (told) {
+		if (!hasUrlOrEscape(value)) return value;
 		const output = rewriteValueURLs(value, url);
 		told.by = 'wasm';
 		if (output !== null) return output;
