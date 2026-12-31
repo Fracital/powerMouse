@@ -222,26 +222,51 @@ test('membrane delegates window/document location and top, falls back on getter 
 			err instanceof runInWorld('RangeError'),
 	);
 
-	// Subclassing a page constructor in the world realm sets the view's prototype to the subclass prototype.
+	// Subclassing a page constructor in the world realm keeps the subclass prototype,
+	// preserves instanceof across both classes, and exposes own page properties.
 	class BaseWidget {
 		constructor(label) {
 			this.label = label;
 		}
+		describe() {
+			return 'base';
+		}
+		baseOnly() {
+			return 'from-base';
+		}
+	}
+	class CustomHasInstance {
+		static [Symbol.hasInstance](value) {
+			return value === 'magic';
+		}
 	}
 	const WorldBase = membrane.toWorld(BaseWidget);
+	const WorldCustom = membrane.toWorld(CustomHasInstance);
 	const result = runInWorld(
 		`
 		class SubWidget extends __WorldBase {
-			describe() { return 'sub'; }
+			describe() { return 'sub:' + this.label; }
 		}
 		const inst = new SubWidget('ok');
 		({
+			isSub: inst instanceof SubWidget,
+			isBase: inst instanceof __WorldBase,
 			protoEq: Object.getPrototypeOf(inst) === SubWidget.prototype,
+			label: inst.label,
 			desc: inst.describe(),
+			baseOnly: inst.baseOnly(),
+			customMagic: 'magic' instanceof __WorldCustom,
+			customOther: ({}) instanceof __WorldCustom,
 		});
 		`,
-		{ __WorldBase: WorldBase },
+		{ __WorldBase: WorldBase, __WorldCustom: WorldCustom },
 	);
+	assert.equal(result.isSub, true);
+	assert.equal(result.isBase, true);
 	assert.equal(result.protoEq, true);
-	assert.equal(result.desc, 'sub');
+	assert.equal(result.label, 'ok');
+	assert.equal(result.desc, 'sub:ok');
+	assert.equal(result.baseOnly, 'from-base');
+	assert.equal(result.customMagic, true);
+	assert.equal(result.customOther, false);
 });

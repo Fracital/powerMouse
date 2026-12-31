@@ -796,11 +796,25 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			const real = realOf.get(shadow);
 			const flags = kind(real);
 			const override = protoOf.get(real);
-			if (override !== undefined && key !== '__proto__')
-				return get(override, key, receiver);
+			if (override !== undefined && key !== '__proto__') {
+				const own = !hidden(real, key, flags) ? ownOf(real, key) : undefined;
+				if (!own) return get(override, key, receiver);
+			}
 			// (a prototype's view read for an instance: the instance's getter call)
 			const that = targets.get(receiver) ?? real;
 			return enter(() => {
+				if (key === Symbol.hasInstance && typeof real === 'function') {
+					let at: object | null = real;
+					let custom = false;
+					for (let i = 0; at && at !== protos.Function && i < 64; i++) {
+						if (ownOf(at, Symbol.hasInstance)) {
+							custom = true;
+							break;
+						}
+						at = getPrototypeOf(at);
+					}
+					if (!custom) return WorldFunctionProto[Symbol.hasInstance];
+				}
 				const special = unforgeable(real, key, flags);
 				if (special) return toWorld(special.value);
 				const descriptor = lookup(real, key, flags);
