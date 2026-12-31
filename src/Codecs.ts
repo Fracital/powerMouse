@@ -2,7 +2,6 @@
 // loads the bundle (each proxied frame) evaluates what is imported, and the
 // rest (SHA-3, RIPEMD, TripleDES, Blowfish, ...) was about 100 KB of heap
 import AES from 'crypto-js/aes';
-import Base64 from 'crypto-js/enc-base64';
 import Utf8 from 'crypto-js/enc-utf8';
 import MD5 from 'crypto-js/md5';
 import { openText, sealText } from './wasm/codec';
@@ -174,6 +173,32 @@ export class AESCodec extends GenericCodec {
 	}
 }
 
+let b64Encoder: TextEncoder | undefined;
+let b64Decoder: TextDecoder | undefined;
+
+function isAscii(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		if (s.charCodeAt(i) > 0x7f) return false;
+	}
+	return true;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let bin = '';
+	for (let i = 0; i < bytes.length; i++) {
+		bin += String.fromCharCode(bytes[i]);
+	}
+	return btoa(bin);
+}
+
+function base64ToUtf8(b64: string): string {
+	const bin = atob(b64);
+	if (isAscii(bin)) return bin;
+	const bytes = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+	return (b64Decoder ??= new TextDecoder()).decode(bytes);
+}
+
 export class Base64Codec {
 	key: string;
 	constructor(key: string) {
@@ -183,13 +208,15 @@ export class Base64Codec {
 		return '';
 	}
 	encode(input: string): string {
-		return encodeCodecURI(Base64.stringify(Utf8.parse(input)));
+		const b64 = isAscii(input)
+			? btoa(input)
+			: bytesToBase64((b64Encoder ??= new TextEncoder()).encode(input));
+		return encodeCodecURI(b64);
 	}
 	encodeStable(input: string): string {
 		return this.encode(input);
 	}
 	decode(input: string): string {
-		input = decodeCodecURI(input);
-		return Utf8.stringify(Base64.parse(input));
+		return base64ToUtf8(decodeCodecURI(input));
 	}
 }
