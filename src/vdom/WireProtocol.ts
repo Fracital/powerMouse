@@ -381,49 +381,72 @@ function writeValue(val: unknown, depth = 0): void {
 		}
 		return;
 	}
-	if (val instanceof Date) {
-		writeU8(TAG.DATE);
-		writeF64(val.getTime());
-		return;
-	}
-	if (val instanceof RegExp) {
-		writeU8(TAG.REGEXP);
-		writeStringInterned(val.source);
-		writeStringInterned(val.flags);
-		return;
-	}
-	if (val instanceof Error) {
-		writeU8(TAG.ERROR);
-		writeStringInterned(val.name || 'Error');
-		writeStringInterned(val.message || '');
-		writeStringInterned(val.stack || '');
-		return;
-	}
-	if (val instanceof Map) {
-		writeU8(TAG.MAP);
-		writeVarUint(val.size);
-		for (const [k, v] of val) {
-			writeValue(k, depth + 1);
-			writeValue(v, depth + 1);
+	const proto = Object.getPrototypeOf(val);
+	if (proto !== Object.prototype && proto !== null) {
+		if (val instanceof Date) {
+			writeU8(TAG.DATE);
+			writeF64(val.getTime());
+			return;
 		}
-		return;
-	}
-	if (val instanceof Set) {
-		writeU8(TAG.SET);
-		writeVarUint(val.size);
-		for (const v of val) {
-			writeValue(v, depth + 1);
+		if (val instanceof RegExp) {
+			writeU8(TAG.REGEXP);
+			writeStringInterned(val.source);
+			writeStringInterned(val.flags);
+			return;
 		}
-		return;
+		if (val instanceof Error) {
+			writeU8(TAG.ERROR);
+			writeStringInterned(val.name || 'Error');
+			writeStringInterned(val.message || '');
+			writeStringInterned(val.stack || '');
+			return;
+		}
+		if (val instanceof Map) {
+			writeU8(TAG.MAP);
+			writeVarUint(val.size);
+			for (const [k, v] of val) {
+				writeValue(k, depth + 1);
+				writeValue(v, depth + 1);
+			}
+			return;
+		}
+		if (val instanceof Set) {
+			writeU8(TAG.SET);
+			writeVarUint(val.size);
+			for (const v of val) {
+				writeValue(v, depth + 1);
+			}
+			return;
+		}
 	}
 
-	const keys = Object.keys(val as Record<string, unknown>);
+	const obj = val as Record<string, unknown>;
 	writeU8(TAG.OBJECT);
-	writeVarUint(keys.length);
-	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
+	const countPos = wPos;
+	writeU8(0);
+	let count = 0;
+	const checkOwn = proto !== null;
+	for (const k in obj) {
+		if (checkOwn && !Object.prototype.hasOwnProperty.call(obj, k)) continue;
 		writeStringInterned(k);
-		writeValue((val as Record<string, unknown>)[k], depth + 1);
+		writeValue(obj[k], depth + 1);
+		count++;
+	}
+	if (count < 128) {
+		scratchBuf[countPos] = count;
+	} else {
+		let extra = 0;
+		let tmp = count;
+		while (tmp >= 128) {
+			tmp >>>= 7;
+			extra++;
+		}
+		const endPos = wPos;
+		ensureScratch(endPos + extra);
+		scratchBuf.copyWithin(countPos + 1 + extra, countPos + 1, endPos);
+		wPos = countPos;
+		writeVarUint(count);
+		wPos = endPos + extra;
 	}
 }
 
