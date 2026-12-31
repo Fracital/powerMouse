@@ -796,8 +796,8 @@ export class VirtualEventTarget {
 		if (this instanceof VirtualDocument) {
 			return this.url;
 		}
-		if (this instanceof VirtualNode && this.ownerDocument) {
-			return this.ownerDocument._stackUrlProvider?.() ?? this.ownerDocument.url;
+		if (this instanceof VirtualNode && this._ownerDocument) {
+			return this._ownerDocument._stackUrlProvider?.() ?? this._ownerDocument.url;
 		}
 		return 'about:blank';
 	}
@@ -3186,13 +3186,13 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 
 	set innerHTML(html: string) {
 		this._removeAllChildren();
-		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		const fragment = parseHTMLFragment(html, this._ownerDocument!);
 		this.appendChild(fragment);
 	}
 
 	setHTMLUnsafe(html: string): void {
 		this._removeAllChildren();
-		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		const fragment = parseHTMLFragment(html, this._ownerDocument!);
 		this.appendChild(fragment);
 	}
 
@@ -5972,7 +5972,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.content._removeAllChildren();
 			const tplDoc =
 				this.content._ownerDocument ??
-				this.ownerDocument!._getTemplateContentsOwnerDocument();
+				this._ownerDocument!._getTemplateContentsOwnerDocument();
 			const fragment = parseHTMLFragment(html, tplDoc);
 			this.content.appendChild(fragment);
 			return;
@@ -5980,7 +5980,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs);
+		const fragment = parseHTMLFragment(html, this._ownerDocument!, ctxNs);
 		this.appendChild(fragment);
 	}
 
@@ -5993,7 +5993,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.content._removeAllChildren();
 			const tplDoc =
 				this.content._ownerDocument ??
-				this.ownerDocument!._getTemplateContentsOwnerDocument();
+				this._ownerDocument!._getTemplateContentsOwnerDocument();
 			const fragment = parseHTMLFragment(html, tplDoc);
 			this.content.appendChild(fragment);
 			return;
@@ -6001,7 +6001,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs, this);
+		const fragment = parseHTMLFragment(html, this._ownerDocument!, ctxNs, this);
 		this.appendChild(fragment);
 	}
 
@@ -6018,7 +6018,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				? HTML_NS
 				: ctxEl.namespaceURI
 			: null;
-		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs);
+		const fragment = parseHTMLFragment(html, this._ownerDocument!, ctxNs);
 		this.parentNode.insertBefore(fragment, this);
 		this.parentNode.removeChild(this);
 	}
@@ -6026,7 +6026,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	insertAdjacentHTML(position: string, html: string): void {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
-		const doc = this.ownerDocument!;
+		const doc = this._ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
 			const ctxEl =
@@ -6101,7 +6101,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	insertAdjacentText(position: string, text: string): void {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
-		const doc = this.ownerDocument!;
+		const doc = this._ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
 			this.parentNode.insertBefore(doc.createTextNode(String(text)), this);
@@ -6614,10 +6614,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				if (
 					this.style.getPropertyValue('position').trim().toLowerCase() ===
 						'absolute' &&
-					(this.parentNode === this.ownerDocument?.body ||
-						this.parentNode === this.ownerDocument?.documentElement)
+					(this.parentNode === this._ownerDocument?.body ||
+						this.parentNode === this._ownerDocument?.documentElement)
 				) {
-					const win = this.ownerDocument?._windowObject as
+					const win = this._ownerDocument?._windowObject as
 						{ scrollX?: number } | null | undefined;
 					if (
 						typeof win?.scrollX === 'number' &&
@@ -6635,10 +6635,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				if (
 					this.style.getPropertyValue('position').trim().toLowerCase() ===
 						'absolute' &&
-					(this.parentNode === this.ownerDocument?.body ||
-						this.parentNode === this.ownerDocument?.documentElement)
+					(this.parentNode === this._ownerDocument?.body ||
+						this.parentNode === this._ownerDocument?.documentElement)
 				) {
-					const win = this.ownerDocument?._windowObject as
+					const win = this._ownerDocument?._windowObject as
 						{ scrollY?: number } | null | undefined;
 					if (
 						typeof win?.scrollY === 'number' &&
@@ -6720,7 +6720,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					}
 					return null;
 				}
-				const win = this.ownerDocument?._windowObject as
+				const win = this._ownerDocument?._windowObject as
 					{ innerWidth?: number; innerHeight?: number } | null | undefined;
 				const vw =
 					typeof win?.innerWidth === 'number' && win.innerWidth > 0
@@ -6770,7 +6770,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 						break;
 					}
 					const ag =
-						this.ownerDocument?._readMeasuredGeometry(anc.nodeId) ?? null;
+						this._ownerDocument?._readMeasuredGeometry(anc.nodeId) ?? null;
 					if (typeof ag?.width === 'number' && ag.width > 0) {
 						fallbackW = ag.width;
 						break;
@@ -6825,7 +6825,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	getBoundingClientRect(): VirtualDOMRect {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
 		const x = geom?.x ?? 0;
 		const y = geom?.y ?? 0;
 		const width = geom?.width ?? 0;
@@ -6847,12 +6847,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get offsetWidth(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
 		return Math.round(geom?.offsetWidth ?? geom?.width ?? 0);
 	}
 
 	get offsetHeight(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
 		return Math.round(geom?.offsetHeight ?? geom?.height ?? 0);
 	}
 
@@ -6867,7 +6867,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		width: number;
 		height: number;
 	} | null {
-		const win = this.ownerDocument?._windowObject as
+		const win = this._ownerDocument?._windowObject as
 			| {
 					frameElement?: {
 						nodeId?: number;
@@ -6899,8 +6899,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get clientWidth(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (this === this.ownerDocument?.documentElement) {
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
+		if (this === this._ownerDocument?.documentElement) {
 			if (typeof geom?.clientWidth === 'number' && geom.clientWidth > 0) {
 				return Math.round(geom.clientWidth);
 			}
@@ -6910,7 +6910,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					return Math.round(frameViewport.width);
 				}
 			}
-			const win = this.ownerDocument?._windowObject as
+			const win = this._ownerDocument?._windowObject as
 				{ innerWidth?: number } | null | undefined;
 			if (typeof win?.innerWidth === 'number' && win.innerWidth > 0) {
 				return Math.round(win.innerWidth);
@@ -6920,8 +6920,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get clientHeight(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (this === this.ownerDocument?.documentElement) {
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
+		if (this === this._ownerDocument?.documentElement) {
 			if (typeof geom?.clientHeight === 'number' && geom.clientHeight > 0) {
 				return Math.round(geom.clientHeight);
 			}
@@ -6931,7 +6931,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					return Math.round(frameViewport.height);
 				}
 			}
-			const win = this.ownerDocument?._windowObject as
+			const win = this._ownerDocument?._windowObject as
 				{ innerHeight?: number } | null | undefined;
 			if (typeof win?.innerHeight === 'number' && win.innerHeight > 0) {
 				return Math.round(win.innerHeight);
@@ -6941,18 +6941,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get offsetTop(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
 		return Math.round(geom?.offsetTop ?? geom?.top ?? geom?.y ?? 0);
 	}
 
 	get offsetLeft(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
 		return Math.round(geom?.offsetLeft ?? geom?.left ?? geom?.x ?? 0);
 	}
 
 	get scrollWidth(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (!geom && this === this.ownerDocument?.documentElement) {
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
+		if (!geom && this === this._ownerDocument?.documentElement) {
 			const frameViewport = this._readFrameElementViewportGeometry();
 			if (frameViewport) {
 				return Math.round(frameViewport.width);
@@ -6962,8 +6962,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get scrollHeight(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (!geom && this === this.ownerDocument?.documentElement) {
+		const geom = this._ownerDocument?._readGeometry(this.nodeId);
+		if (!geom && this === this._ownerDocument?.documentElement) {
 			const frameViewport = this._readFrameElementViewportGeometry();
 			if (frameViewport) {
 				return Math.round(frameViewport.height);
@@ -6974,7 +6974,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get scrollTop(): number {
 		if (!this._liveScrollTopDirty) {
-			const geom = this.ownerDocument?._readGeometry(this.nodeId);
+			const geom = this._ownerDocument?._readGeometry(this.nodeId);
 			if (geom && typeof geom.scrollTop === 'number') {
 				return geom.scrollTop;
 			}
@@ -6984,12 +6984,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	private _queueProgrammaticScrollEvent(): void {
 		if (this._scrollEventQueued) return;
-		const doc = this.ownerDocument;
+		const doc = this._ownerDocument;
 		if (!doc || doc.isDisposed) return;
 		this._scrollEventQueued = true;
 		queueMicrotask(() => {
 			this._scrollEventQueued = false;
-			const curDoc = this.ownerDocument;
+			const curDoc = this._ownerDocument;
 			if (!curDoc || curDoc.isDisposed || !this.isConnected) return;
 			const isRoot = this === curDoc.documentElement || this === curDoc.body;
 			const target: VirtualNode = isRoot ? curDoc : this;
@@ -7005,7 +7005,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const prev = this.scrollTop;
 		this._liveScrollTop = next;
 		this._liveScrollTopDirty = true;
-		const doc = this.ownerDocument;
+		const doc = this._ownerDocument;
 		if (doc && !doc.isDisposed) {
 			if (this === doc.body && doc.documentElement) {
 				doc.documentElement._liveScrollTop = next;
@@ -7021,7 +7021,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get scrollLeft(): number {
 		if (!this._liveScrollLeftDirty) {
-			const geom = this.ownerDocument?._readGeometry(this.nodeId);
+			const geom = this._ownerDocument?._readGeometry(this.nodeId);
 			if (geom && typeof geom.scrollLeft === 'number') {
 				return geom.scrollLeft;
 			}
