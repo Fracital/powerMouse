@@ -5087,7 +5087,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		super(ownerDocument, nodeId);
 		const colon = tagName.indexOf(':');
 		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
-		this.localName = local.toLowerCase();
+		this.localName = namespaceURI === HTML_NS ? local.toLowerCase() : local;
 		this.tagName = namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
@@ -5675,9 +5675,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._getAttributeInternal(name);
 	}
 
+	private _attrKey(name: string): string {
+		return this._namespaceURI === HTML_NS ? name.toLowerCase() : name;
+	}
+
 	/** @internal */
 	_getAttributeInternal(name: string): string | null {
-		const key = name.toLowerCase();
+		const key = this._attrKey(name);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
@@ -5691,7 +5695,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	/** @internal */
 	_hasAttributeInternal(name: string): boolean {
-		const key = name.toLowerCase();
+		const key = this._attrKey(name);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			return this._style.length > 0;
 		}
@@ -5719,7 +5723,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	/** @internal */
 	_setAttributeInternal(name: string, value: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
-		const key = name.toLowerCase();
+		const key = this._attrKey(name);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
@@ -5839,7 +5843,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	/** @internal */
 	_removeAttributeInternal(name: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
-		const key = name.toLowerCase();
+		const key = this._attrKey(name);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
