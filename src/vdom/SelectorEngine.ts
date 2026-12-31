@@ -825,6 +825,10 @@ interface ParentSiblingCache {
 	lastOfType: Map<string, SelectorElement> | null;
 	typeCounts: Map<string, number> | null;
 	typeIndexMap: Map<SelectorElement, number> | null;
+	filteredMaps: WeakMap<
+		ComplexSelector[],
+		{ total: number; indexMap: Map<SelectorElement, number> }
+	> | null;
 }
 
 const SIBLING_CACHE_THRESHOLD = 16;
@@ -870,6 +874,7 @@ function buildParentSiblingCache(
 		lastOfType: null,
 		typeCounts: null,
 		typeIndexMap: null,
+		filteredMaps: null,
 	};
 }
 
@@ -964,11 +969,49 @@ function elementIndexFromEnd(el: SelectorElement): number {
 	return idx;
 }
 
+function getFilteredSiblingMap(
+	cache: ParentSiblingCache,
+	childNodes: readonly { readonly nodeType: number }[],
+	ofSelectors: ComplexSelector[],
+): { total: number; indexMap: Map<SelectorElement, number> } {
+	let map = cache.filteredMaps;
+	if (!map) {
+		map = new WeakMap();
+		cache.filteredMaps = map;
+	}
+	let entry = map.get(ofSelectors);
+	if (entry) return entry;
+	const indexMap = new Map<SelectorElement, number>();
+	let count = 0;
+	const raw = cache.rawIndices;
+	for (let i = 0; i < raw.length; i++) {
+		const node = childNodes[raw[i]] as SelectorElement;
+		if (matchesParsedList(node, ofSelectors, null)) {
+			indexMap.set(node, ++count);
+		}
+	}
+	entry = { total: count, indexMap };
+	map.set(ofSelectors, entry);
+	return entry;
+}
+
 function elementFilteredIndexFromStart(
 	el: SelectorElement,
 	ofSelectors: ComplexSelector[],
 	scopeRoot?: SelectorElement | null,
 ): number {
+	if (!scopeRoot) {
+		const cache = getParentSiblingCache(el);
+		if (cache) {
+			const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
+			const idx = getFilteredSiblingMap(
+				cache,
+				childNodes,
+				ofSelectors,
+			).indexMap.get(el);
+			if (idx !== undefined) return idx;
+		}
+	}
 	let idx = 1;
 	let prev = el.previousElementSibling;
 	while (prev) {
@@ -983,6 +1026,15 @@ function elementFilteredIndexFromEnd(
 	ofSelectors: ComplexSelector[],
 	scopeRoot?: SelectorElement | null,
 ): number {
+	if (!scopeRoot) {
+		const cache = getParentSiblingCache(el);
+		if (cache) {
+			const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
+			const entry = getFilteredSiblingMap(cache, childNodes, ofSelectors);
+			const idx = entry.indexMap.get(el);
+			if (idx !== undefined) return entry.total - idx + 1;
+		}
+	}
 	let idx = 1;
 	let next = el.nextElementSibling;
 	while (next) {
