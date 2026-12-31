@@ -4063,7 +4063,11 @@ function parseCssLengthPx(
 	if (!trimmed) return undefined;
 	if (trimmed === '0') return 0;
 	let end = trimmed.length;
-	if (end >= 2 && trimmed.charCodeAt(end - 2) === 112 && trimmed.charCodeAt(end - 1) === 120) {
+	if (
+		end >= 2 &&
+		trimmed.charCodeAt(end - 2) === 112 &&
+		trimmed.charCodeAt(end - 1) === 120
+	) {
 		end -= 2;
 		if (end === 0) return undefined;
 	}
@@ -5634,7 +5638,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._style._flushToAttribute();
 		}
 		const next = String(value);
-		const prev = this.attrs && this.attrs.has(key) ? this.attrs.get(key)! : null;
+		const prev =
+			this.attrs && this.attrs.has(key) ? this.attrs.get(key)! : null;
 		if (prev === next) {
 			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
@@ -10081,13 +10086,11 @@ function decodeEntities(text: string, isAttr = false): string {
 				while (i < segEnd) {
 					const ch = text.charCodeAt(i);
 					if (ch === 59 /* ; */) break;
-					if (
-						!(
-							(ch >= 48 && ch <= 57) ||
-							(ch >= 65 && ch <= 90) ||
-							(ch >= 97 && ch <= 122)
-						)
-					) {
+					if (!(
+						(ch >= 48 && ch <= 57) ||
+						(ch >= 65 && ch <= 90) ||
+						(ch >= 97 && ch <= 122)
+					)) {
 						break;
 					}
 					i++;
@@ -11080,7 +11083,10 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio' &&
 				el.checked
 			) {
-				return el.getAttribute('value') ?? 'on';
+				const rawVal = (el as unknown as { value?: unknown }).value;
+				return rawVal !== undefined && rawVal !== null
+					? String(rawVal)
+					: (el.getAttribute('value') ?? 'on');
 			}
 		}
 		return '';
@@ -11095,7 +11101,11 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 				el.localName === 'input' &&
 				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio'
 			) {
-				const elVal = el.getAttribute('value') ?? 'on';
+				const rawVal = (el as unknown as { value?: unknown }).value;
+				const elVal =
+					rawVal !== undefined && rawVal !== null
+						? String(rawVal)
+						: (el.getAttribute('value') ?? 'on');
 				el.checked = elVal === targetVal;
 			}
 		}
