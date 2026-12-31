@@ -143,7 +143,10 @@ export function installDeviceIds(
 				if (id === '') continue;
 				(ofKind[kind] ??= new Set()).add(id);
 				let members = ofGroup.get(group);
-				if (!members) ofGroup.set(group, (members = Object.create(null)));
+				if (!members) {
+					members = Object.create(null) as Record<string, string[]>;
+					ofGroup.set(group, members);
+				}
 				(members[kind] ??= []).push(id);
 			}
 			inputs = ofKind;

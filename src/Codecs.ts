@@ -166,7 +166,7 @@ export class AESCodec extends GenericCodec {
 		const saltKey = `${salt.words[0]},${salt.words[1]}`;
 		let entry = this.#derived.get(saltKey);
 		if (entry) return entry;
-		const derived = EvpKDF(this.key, salt, { keySize: 12 });
+		const derived = EvpKDF(this.key, salt, { keySize: 12, iterations: 1 });
 		entry = {
 			key: CryptoJS.lib.WordArray.create(derived.words.slice(0, 8), 32),
 			iv: CryptoJS.lib.WordArray.create(derived.words.slice(8, 12), 16),

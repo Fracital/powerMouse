@@ -981,7 +981,7 @@ export class VirtualEventTarget {
 		if (phase === EVENT_PHASE.CAPTURING_PHASE) return false;
 		const key = type.toLowerCase();
 		if (this._eventHandlers?.get(key)) return true;
-		if (this instanceof VirtualElement && this.attrs?.has(`on${key}`)) {
+		if (this instanceof VirtualElement && this.hasAttribute(`on${key}`)) {
 			return true;
 		}
 		return false;
@@ -7812,7 +7812,8 @@ export class VirtualDocument extends VirtualNode {
 					}
 				})
 			: null;
-	private mutationSink: DocumentMutationSink | null = null;
+	/** @internal */
+	mutationSink: DocumentMutationSink | null = null;
 	private geometryReader: GeometryReader | null = null;
 	private customElementHooks: CustomElementLifecycleHooks | null = null;
 	/** @internal */
