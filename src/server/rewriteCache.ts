@@ -87,19 +87,25 @@ export class RewriteCache {
 	#partitionKeys = new Map<string, Promise<string>>();
 	/**
 	 * the digest the output for `body` (its bytes as they came) is kept
-	 * under, given everything else it depends on: of the parts and the
-	 * body's own digest, so the body is never copied to be joined to them
-	 * (that was one more copy of every script the worker loads, hit or
-	 * miss, for its collector)
+	 * under, given everything else it depends on. Small bodies (<= 32 KiB)
+	 * use a single SHA-256 digest to avoid a second SubtleCrypto microtask
+	 * hop; larger bodies digest `body` separately so it is never copied.
 	 */
 	async key(parts: string[], body: Uint8Array<ArrayBuffer>): Promise<string> {
 		const head = ENCODER.encode(`${parts.join('\u0000')}\u0000`);
-		const bodyDigest = new Uint8Array(
-			await crypto.subtle.digest('SHA-256', body),
-		);
-		const bytes = new Uint8Array(head.length + bodyDigest.length);
-		bytes.set(head);
-		bytes.set(bodyDigest, head.length);
+		let bytes: Uint8Array<ArrayBuffer>;
+		if (body.byteLength <= 32768) {
+			bytes = new Uint8Array(head.length + body.byteLength);
+			bytes.set(head);
+			bytes.set(body, head.length);
+		} else {
+			const bodyDigest = new Uint8Array(
+				await crypto.subtle.digest('SHA-256', body),
+			);
+			bytes = new Uint8Array(head.length + bodyDigest.length);
+			bytes.set(head);
+			bytes.set(bodyDigest, head.length);
+		}
 		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 		let hex = '';
 		for (let i = 0; i < digest.length; i++) {
