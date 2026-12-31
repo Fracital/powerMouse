@@ -5251,18 +5251,51 @@ function evaluateSingleMedia(query: string, env: MediaQueryEnv): boolean {
 	return evaluateMediaCondition(withoutOnly, env) === true;
 }
 
+const MEDIA_QUERY_CACHE_MAX = 256;
+const mediaQueryCache = new Map<string, boolean>();
+
 export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
-	const normalized = stripComments(String(query ?? ''))
-		.trim()
-		.toLowerCase();
-	if (!normalized || normalized === 'all') return true;
+	const raw = String(query ?? '');
+	if (!raw || raw === 'all') return true;
+	const cacheable = raw.length <= 512;
+	const cacheKey = cacheable ? `${serializeMediaEnvKey(env)}|${raw}` : '';
+	if (cacheable) {
+		const hit = mediaQueryCache.get(cacheKey);
+		if (hit !== undefined) {
+			mediaQueryCache.delete(cacheKey);
+			mediaQueryCache.set(cacheKey, hit);
+			return hit;
+		}
+	}
+	const normalized = stripComments(raw).trim().toLowerCase();
+	if (!normalized || normalized === 'all') {
+		if (cacheable) {
+			if (mediaQueryCache.size >= MEDIA_QUERY_CACHE_MAX) {
+				const oldest = mediaQueryCache.keys().next().value;
+				if (oldest !== undefined) mediaQueryCache.delete(oldest);
+			}
+			mediaQueryCache.set(cacheKey, true);
+		}
+		return true;
+	}
 	const list = splitTopLevelByComma(normalized);
+	let result = false;
 	for (const part of list) {
 		const trimmed = part.trim();
 		if (!trimmed) continue;
-		if (evaluateSingleMedia(trimmed, env)) return true;
+		if (evaluateSingleMedia(trimmed, env)) {
+			result = true;
+			break;
+		}
 	}
-	return false;
+	if (cacheable) {
+		if (mediaQueryCache.size >= MEDIA_QUERY_CACHE_MAX) {
+			const oldest = mediaQueryCache.keys().next().value;
+			if (oldest !== undefined) mediaQueryCache.delete(oldest);
+		}
+		mediaQueryCache.set(cacheKey, result);
+	}
+	return result;
 }
 
 function compareSpecificity(a: Specificity, b: Specificity): number {
