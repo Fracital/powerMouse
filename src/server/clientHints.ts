@@ -216,6 +216,8 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 }
 
 const HINT_META_RE = /accept-ch|delegate-ch/i;
+const HEAD_END_RE = /<\/head\s*>/i;
+const BODY_START_RE = /<body[\s>]/i;
 
 /** the hints-relevant `<meta http-equiv>` of a document's markup */
 export function metaHints(markup: string): {
@@ -224,8 +226,11 @@ export function metaHints(markup: string): {
 } {
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
-	if (!HINT_META_RE.test(markup)) return { accept, delegate };
-	const metas = collectMetaTags(markup);
+	const headEnd = markup.search(HEAD_END_RE);
+	const scopeEnd = headEnd !== -1 ? headEnd : markup.search(BODY_START_RE);
+	const scope = scopeEnd === -1 ? markup : markup.slice(0, scopeEnd);
+	if (!HINT_META_RE.test(scope)) return { accept, delegate };
+	const metas = collectMetaTags(scope);
 	for (const tag of metas) {
 		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
 		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
