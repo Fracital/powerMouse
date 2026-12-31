@@ -2748,7 +2748,7 @@ export class VirtualText extends VirtualNode {
 		const next = String(value);
 		const old = this._data;
 		if (next === old) {
-			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
 					type: 'characterData',
 					target: this,
@@ -2764,12 +2764,12 @@ export class VirtualText extends VirtualNode {
 			return;
 		}
 		this._data = next;
-		this.ownerDocument?._emitMutation({
+		this._ownerDocument?._emitMutation({
 			kind: 'setText',
 			nodeId: this.nodeId,
 			data: next,
 		});
-		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+		if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 			notifyObservers(this, {
 				type: 'characterData',
 				target: this,
@@ -2857,7 +2857,7 @@ export class VirtualComment extends VirtualNode {
 		const next = String(value);
 		const old = this._data;
 		if (next === old) {
-			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
 					type: 'characterData',
 					target: this,
@@ -2873,7 +2873,7 @@ export class VirtualComment extends VirtualNode {
 			return;
 		}
 		this._data = next;
-		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+		if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 			notifyObservers(this, {
 				type: 'characterData',
 				target: this,
@@ -5652,7 +5652,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const prev =
 			this.attrs && this.attrs.has(key) ? this.attrs.get(key)! : null;
 		if (prev === next) {
-			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
 				notifyObservers(this, {
 					type: 'attributes',
 					target: this,
@@ -5711,7 +5711,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 
-		this.ownerDocument?._emitMutation({
+		this._ownerDocument?._emitMutation({
 			kind: 'setAttribute',
 			nodeId: this.nodeId,
 			name: key,
@@ -5735,14 +5735,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 
-		this.ownerDocument?._onAttributeChanged(this, key, prev, next);
+		this._ownerDocument?._onAttributeChanged(this, key, prev, next);
 		if (this.isConnected) {
-			this.ownerDocument?._onAdSlotCandidate?.(this);
+			this._ownerDocument?._onAdSlotCandidate?.(this);
 		}
 
 		if (
-			this.ownerDocument &&
-			this.ownerDocument._activeObserverCount > 0 &&
+			this._ownerDocument &&
+			this._ownerDocument._activeObserverCount > 0 &&
 			!(key === 'style' && this._style?._isSyncingQuietObserver())
 		) {
 			notifyObservers(this, {
@@ -5812,7 +5812,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 
-		this.ownerDocument?._emitMutation({
+		this._ownerDocument?._emitMutation({
 			kind: 'removeAttribute',
 			nodeId: this.nodeId,
 			name: key,
@@ -5833,11 +5833,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 
-		this.ownerDocument?._onAttributeChanged(this, key, prev, null);
+		this._ownerDocument?._onAttributeChanged(this, key, prev, null);
 
 		if (
-			this.ownerDocument &&
-			this.ownerDocument._activeObserverCount > 0 &&
+			this._ownerDocument &&
+			this._ownerDocument._activeObserverCount > 0 &&
 			!(key === 'style' && this._style?._isSyncingQuietObserver())
 		) {
 			notifyObservers(this, {
