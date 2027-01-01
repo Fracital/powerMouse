@@ -4062,51 +4062,31 @@ export interface VirtualWorkerOptions {
 const STRUCTURED_MSG_CODEC_SOURCE = `
 (function createStructuredMsgCodec() {
 	const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-	const B64_CODES = new Uint8Array(64);
 	const B64_LUT = new Uint8Array(128);
-	for (let i = 0; i < B64_CHARS.length; i++) {
-		const code = B64_CHARS.charCodeAt(i);
-		B64_CODES[i] = code;
-		B64_LUT[code] = i;
+	const B64_PAIR = new Array(4096);
+	for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+	for (let i = 0; i < 64; i++) {
+		const ch = B64_CHARS[i];
+		const base = i << 6;
+		for (let j = 0; j < 64; j++) B64_PAIR[base + j] = ch + B64_CHARS[j];
 	}
-	const B64_DECODER = typeof TextDecoder === 'function' ? new TextDecoder('ascii') : null;
 	function bytesToBase64(bytes) {
+		let out = '';
 		const len = bytes.length;
-		if (len === 0) return '';
-		const rem = len % 3;
-		const full = len - rem;
-		const outLen = ((len + 2) / 3 | 0) * 4;
-		const out = new Uint8Array(outLen);
-		let o = 0;
+		const full = len - (len % 3);
 		for (let i = 0; i < full; i += 3) {
-			const b0 = bytes[i];
-			const b1 = bytes[i + 1];
-			const b2 = bytes[i + 2];
-			out[o++] = B64_CODES[b0 >> 2];
-			out[o++] = B64_CODES[((b0 & 3) << 4) | (b1 >> 4)];
-			out[o++] = B64_CODES[((b1 & 15) << 2) | (b2 >> 6)];
-			out[o++] = B64_CODES[b2 & 63];
+			const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+			out += B64_PAIR[n >> 12] + B64_PAIR[n & 4095];
 		}
+		const rem = len - full;
 		if (rem === 1) {
 			const b0 = bytes[full];
-			out[o++] = B64_CODES[b0 >> 2];
-			out[o++] = B64_CODES[(b0 & 3) << 4];
-			out[o++] = 61;
-			out[o] = 61;
+			out += B64_PAIR[b0 << 4] + '==';
 		} else if (rem === 2) {
-			const b0 = bytes[full];
-			const b1 = bytes[full + 1];
-			out[o++] = B64_CODES[b0 >> 2];
-			out[o++] = B64_CODES[((b0 & 3) << 4) | (b1 >> 4)];
-			out[o++] = B64_CODES[(b1 & 15) << 2];
-			out[o] = 61;
+			const n = (bytes[full] << 16) | (bytes[full + 1] << 8);
+			out += B64_PAIR[n >> 12] + B64_CHARS[(n >> 6) & 63] + '=';
 		}
-		if (B64_DECODER !== null) return B64_DECODER.decode(out);
-		let s = '';
-		for (let i = 0; i < outLen; i += 0x2000) {
-			s += String.fromCharCode.apply(null, out.subarray(i, Math.min(i + 0x2000, outLen)));
-		}
-		return s;
+		return out;
 	}
 	function base64ToBytes(str) {
 		const len = str.length;
@@ -4115,12 +4095,23 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		if (len > 1 && str.charCodeAt(len - 2) === 61) pad++;
 		const outLen = Math.max(0, (len * 3) / 4 - pad) | 0;
 		const out = new Uint8Array(outLen);
+		const full = pad ? len - 4 : len;
 		let o = 0;
-		for (let i = 0; i < len; i += 4) {
+		for (let i = 0; i < full; i += 4) {
 			const c0 = B64_LUT[str.charCodeAt(i)] || 0;
 			const c1 = B64_LUT[str.charCodeAt(i + 1)] || 0;
 			const c2 = B64_LUT[str.charCodeAt(i + 2)] || 0;
 			const c3 = B64_LUT[str.charCodeAt(i + 3)] || 0;
+			out[o] = (c0 << 2) | (c1 >> 4);
+			out[o + 1] = ((c1 & 15) << 4) | (c2 >> 2);
+			out[o + 2] = ((c2 & 3) << 6) | c3;
+			o += 3;
+		}
+		if (pad && full >= 0) {
+			const c0 = B64_LUT[str.charCodeAt(full)] || 0;
+			const c1 = B64_LUT[str.charCodeAt(full + 1)] || 0;
+			const c2 = B64_LUT[str.charCodeAt(full + 2)] || 0;
+			const c3 = B64_LUT[str.charCodeAt(full + 3)] || 0;
 			if (o < outLen) out[o++] = (c0 << 2) | (c1 >> 4);
 			if (o < outLen) out[o++] = ((c1 & 15) << 4) | (c2 >> 2);
 			if (o < outLen) out[o++] = ((c2 & 3) << 6) | c3;
