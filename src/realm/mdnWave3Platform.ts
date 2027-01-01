@@ -6,6 +6,7 @@
 // Zero side effects on import and no host global mutations.
 
 import { encodeBase64 } from '../base64';
+import { crc32 as computeCrc32 } from '../crc32';
 import { VirtualRange } from '../vdom/mdnDomCore';
 import {
 	VirtualMouseEvent,
@@ -173,31 +174,6 @@ function validateCompressionFormat(format: string): VirtualCompressionFormat {
 
 // Pure-JS RFC 1950 / 1951 / 1952 fallback codec (CRC-32, Adler-32, stored
 // DEFLATE encoder, and full stored + fixed/dynamic Huffman DEFLATE decoder).
-
-let crc32TableCache: Uint32Array | null = null;
-
-function getCrc32Table(): Uint32Array {
-	if (crc32TableCache) return crc32TableCache;
-	const table = new Uint32Array(256);
-	for (let n = 0; n < 256; n++) {
-		let c = n;
-		for (let k = 0; k < 8; k++) {
-			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-		}
-		table[n] = c >>> 0;
-	}
-	crc32TableCache = table;
-	return table;
-}
-
-function computeCrc32(data: Uint8Array): number {
-	const table = getCrc32Table();
-	let crc = 0xffffffff;
-	for (let i = 0; i < data.length; i++) {
-		crc = table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
-	}
-	return (crc ^ 0xffffffff) >>> 0;
-}
 
 function computeAdler32(data: Uint8Array): number {
 	let s1 = 1;

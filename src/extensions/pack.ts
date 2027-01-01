@@ -4,6 +4,7 @@
 // writes it. A new key comes back as PKCS#8 PEM, Chrome's .pem; a key given
 // in that form signs again, so the package keeps its id.
 import { decodeBase64, encodeBase64 } from '../base64';
+import { crc32 } from '../crc32';
 import { idFromBytes } from './crx';
 
 const encoder = new TextEncoder();
@@ -14,23 +15,6 @@ const WS_RE = /\s+/g;
 const B64_CHUNK_RE = /.{1,64}/g;
 
 // ---- the zip ---------------------------------------------------------------
-
-let crcTable: Uint32Array | null = null;
-
-function crc32(bytes: Uint8Array): number {
-	if (!crcTable) {
-		crcTable = new Uint32Array(256);
-		for (let n = 0; n < 256; n++) {
-			let c = n;
-			for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-			crcTable[n] = c >>> 0;
-		}
-	}
-	let crc = 0xffffffff;
-	for (let index = 0; index < bytes.length; index++)
-		crc = crcTable[(crc ^ bytes[index]) & 0xff] ^ (crc >>> 8);
-	return (crc ^ 0xffffffff) >>> 0;
-}
 
 async function deflate(bytes: Uint8Array): Promise<Uint8Array | null> {
 	if (typeof CompressionStream === 'undefined') return null;
