@@ -4080,11 +4080,17 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		}
 	}
 
+	private _optExplicitSelected(opt: VirtualHTMLOptionElement): boolean {
+		return typeof opt._hasExplicitSelected === 'function'
+			? opt._hasExplicitSelected()
+			: opt.hasAttribute('selected');
+	}
+
 	private _selectedIndexOf(opts: VirtualHTMLOptionElement[]): number {
 		if (opts.length === 0) return -1;
 		if (!this.multiple) {
 			for (let i = opts.length - 1; i >= 0; i--) {
-				if (opts[i]._hasExplicitSelected()) return i;
+				if (this._optExplicitSelected(opts[i])) return i;
 			}
 			if (!this._explicitNoneSelected && this.size <= 1) {
 				for (let i = 0; i < opts.length; i++) {
@@ -4094,7 +4100,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 			return -1;
 		}
 		for (let i = 0; i < opts.length; i++) {
-			if (opts[i]._hasExplicitSelected()) return i;
+			if (this._optExplicitSelected(opts[i])) return i;
 		}
 		return -1;
 	}
@@ -4110,7 +4116,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		}
 		const opts = this._getOptionsInternal();
 		for (let i = 0; i < opts.length; i++) {
-			if (opts[i]._hasExplicitSelected()) return false;
+			if (this._optExplicitSelected(opts[i])) return false;
 		}
 		for (let i = 0; i < opts.length; i++) {
 			if (!isFormControlDisabled(opts[i])) return opts[i] === option;
