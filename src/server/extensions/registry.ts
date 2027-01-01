@@ -474,8 +474,59 @@ const copy = <T>(value: T): T => {
 		if (!Number.isFinite(value)) return null as T;
 		return (value === 0 ? 0 : value) as T;
 	}
+	const cloned = cloneJsonFast(value);
+	if (cloned !== JSON_CLONE_FALLBACK) return cloned as T;
 	return JSON.parse(JSON.stringify(value)) as T;
 };
+
+const JSON_CLONE_FALLBACK = Symbol('json-clone-fallback');
+
+function cloneJsonFast(value: unknown, depth = 0): unknown {
+	if (depth > 32) return JSON_CLONE_FALLBACK;
+	if (value === null) return null;
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string') return value;
+	if (t === 'number') return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (t !== 'object') return JSON_CLONE_FALLBACK;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			const item = value[i];
+			if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+				out[i] = null;
+			} else {
+				const c = cloneJsonFast(item, depth + 1);
+				if (c === JSON_CLONE_FALLBACK) return JSON_CLONE_FALLBACK;
+				out[i] = c;
+			}
+		}
+		return out;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return JSON_CLONE_FALLBACK;
+	const rec = value as Record<string, unknown>;
+	if (typeof rec.toJSON === 'function') return JSON_CLONE_FALLBACK;
+	const out: Record<string, unknown> = {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const v = rec[k];
+		if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+		const c = cloneJsonFast(v, depth + 1);
+		if (c === JSON_CLONE_FALLBACK) return JSON_CLONE_FALLBACK;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: c,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = c;
+		}
+	}
+	return out;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
 	return encodeBase64(bytes);
@@ -1009,18 +1060,30 @@ export class ExtensionRegistry {
 			// (site access withholds its hosts but the sites it keeps: their
 			// rules wait for a click, the activeTabGranted hook)
 			...(loaded.siteAccess.withheld
-				? {
-						hostPermissions: loaded.siteAccess.sites
-							.map(siteAsPattern)
-							.filter((site) =>
-								[...granted].some(
-									(pattern) =>
-										isHostPattern(pattern) && patternWithin(site, pattern),
-								),
-							),
-						withheldHostPermissions: [...granted].filter(isHostPattern),
-					}
-				: { hostPermissions: [...granted].filter(isHostPattern) }),
+				? (() => {
+						const withheldHostPermissions: string[] = [];
+						for (const pattern of granted) {
+							if (isHostPattern(pattern)) withheldHostPermissions.push(pattern);
+						}
+						const hostPermissions: string[] = [];
+						for (let i = 0; i < loaded.siteAccess.sites.length; i++) {
+							const site = siteAsPattern(loaded.siteAccess.sites[i]);
+							for (let j = 0; j < withheldHostPermissions.length; j++) {
+								if (patternWithin(site, withheldHostPermissions[j])) {
+									hostPermissions.push(site);
+									break;
+								}
+							}
+						}
+						return { hostPermissions, withheldHostPermissions };
+					})()
+				: (() => {
+						const hostPermissions: string[] = [];
+						for (const pattern of granted) {
+							if (isHostPattern(pattern)) hostPermissions.push(pattern);
+						}
+						return { hostPermissions };
+					})()),
 			state: (await extensionState.get(record.id, 'dnr')) as
 				DnrExtension['state'] | undefined,
 		};
@@ -1264,6 +1327,12 @@ export class ExtensionRegistry {
 				}
 			}
 		}
+		const permissions: string[] = [];
+		const hostPermissions: string[] = [];
+		for (const permission of loaded.granted) {
+			if (isHostPattern(permission)) hostPermissions.push(permission);
+			else permissions.push(permission);
+		}
 		return {
 			id: record.id,
 			type: loaded.theme ? 'theme' : 'extension',
@@ -1285,10 +1354,8 @@ export class ExtensionRegistry {
 				manifest.browser_action ??
 				manifest.page_action
 			),
-			permissions: [...loaded.granted].filter(
-				(permission) => !isHostPattern(permission),
-			),
-			hostPermissions: [...loaded.granted].filter(isHostPattern),
+			permissions,
+			hostPermissions,
 			contentScripts: loaded.entries.length,
 			background: background?.service_worker
 				? 'service_worker'
@@ -2183,9 +2250,16 @@ export class ExtensionRegistry {
 		);
 		const taken = new Set<string>();
 		for (const loaded of this.#loaded.values())
-			if (loaded.record.id !== record.id)
-				for (const kept of Object.values(loaded.record.shortcuts ?? {}))
+			if (loaded.record.id !== record.id) {
+				const shortcuts = loaded.record.shortcuts;
+				if (!shortcuts) continue;
+				for (const command in shortcuts) {
+					if (!Object.prototype.hasOwnProperty.call(shortcuts, command))
+						continue;
+					const kept = shortcuts[command];
 					if (kept.shortcut) taken.add(kept.shortcut);
+				}
+			}
 		const commands = record.manifest.commands ?? {};
 		for (const name of this.#commandNames(record.manifest)) {
 			if (previous?.[name]) {
@@ -2813,17 +2887,16 @@ export class ExtensionRegistry {
 								permission.endsWith('*') ? permission.slice(0, -1) : permission,
 							)),
 				);
-			case 'getAll':
-				return {
-					permissions: [...loaded.granted].filter(
-						(permission) =>
-							!permission.includes('://') && permission !== '<all_urls>',
-					),
-					origins: [...loaded.granted].filter(
-						(permission) =>
-							permission.includes('://') || permission === '<all_urls>',
-					),
-				};
+			case 'getAll': {
+				const permissions: string[] = [];
+				const origins: string[] = [];
+				for (const permission of loaded.granted) {
+					if (permission.includes('://') || permission === '<all_urls>')
+						origins.push(permission);
+					else permissions.push(permission);
+				}
+				return { permissions, origins };
+			}
 			case 'request':
 			case 'remove': {
 				const optional = new Set(

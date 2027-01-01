@@ -2735,9 +2735,11 @@ export class ExtensionHub {
 	#check(ext: HubExtension, item: Record<string, unknown>, checked: boolean) {
 		item.checked = checked;
 		if (item.type === 'radio' && checked) {
-			const siblings = [...ext.menus.values()].filter(
-				(other) => (other.parentId ?? null) === (item.parentId ?? null),
-			);
+			const parentId = item.parentId ?? null;
+			const siblings: Record<string, unknown>[] = [];
+			for (const other of ext.menus.values()) {
+				if ((other.parentId ?? null) === parentId) siblings.push(other);
+			}
 			const at = siblings.indexOf(item);
 			for (const step of [-1, 1])
 				for (
@@ -2871,12 +2873,14 @@ export class ExtensionHub {
 		kind?: string;
 	}) {
 		if (!info.client || !this.#extensions.size) return;
-		if (
-			![...this.#extensions.values()].some((ext) =>
-				ext.info.permissions.includes('webNavigation'),
-			)
-		)
-			return;
+		let hasWebNav = false;
+		for (const ext of this.#extensions.values()) {
+			if (ext.info.permissions.includes('webNavigation')) {
+				hasWebNav = true;
+				break;
+			}
+		}
+		if (!hasWebNav) return;
 		// (the error page reports its client to the host once it is parsed)
 		let place: HubPlace | null = null;
 		for (let tries = 0; tries < 60 && !place; tries++) {
@@ -3530,10 +3534,13 @@ export class Extensions {
 		if ((change.type === 'disabled' || change.type === 'removed') && change.id)
 			for (const popup of [...this.#popups])
 				if (popup.id === change.id) popup.close();
-		if (change.type === 'removed' && change.id)
-			this.#keepThemeURLs(
-				[...this.#themeURLs.keys()].filter((id) => id !== change.id),
-			);
+		if (change.type === 'removed' && change.id) {
+			const kept: string[] = [];
+			for (const id of this.#themeURLs.keys()) {
+				if (id !== change.id) kept.push(id);
+			}
+			this.#keepThemeURLs(kept);
+		}
 		for (const listener of [...this.#listeners])
 			try {
 				listener(change);

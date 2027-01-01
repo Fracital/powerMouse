@@ -29,6 +29,36 @@ function toStringArray(arr: readonly unknown[]): string[] {
 	}
 	return out;
 }
+
+function clonePureJson(value: unknown): unknown {
+	if (value === null || typeof value !== 'object') return value;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			out[i] = clonePureJson(value[i]);
+		}
+		return out;
+	}
+	const rec = value as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const v = rec[k];
+		if (v === undefined) continue;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: clonePureJson(v),
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = clonePureJson(v);
+		}
+	}
+	return out;
+}
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -5840,9 +5870,7 @@ export class VdomWorkerRuntime {
 			if (!isPureJsonData(val)) continue;
 			try {
 				globals[key] =
-					val === null || typeof val !== 'object'
-						? val
-						: JSON.parse(JSON.stringify(val));
+					val === null || typeof val !== 'object' ? val : clonePureJson(val);
 			} catch {
 				// Skip non-JSON-serializable globals in the plain fallback map.
 			}

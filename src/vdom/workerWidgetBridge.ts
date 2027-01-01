@@ -200,6 +200,51 @@ export function matchesTargetOrigin(
 	return normTarget !== 'null' && normTarget === normReceiver;
 }
 
+const PLAIN_CLONE_FALLBACK = Symbol('plain-clone-fallback');
+
+function clonePlainJson(value: unknown, depth: number): unknown {
+	if (depth > 24) return PLAIN_CLONE_FALLBACK;
+	if (
+		value === null ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		return value;
+	}
+	if (typeof value !== 'object') return PLAIN_CLONE_FALLBACK;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = clonePlainJson(value[i], depth + 1);
+			if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
+			out[i] = c;
+		}
+		return out;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return PLAIN_CLONE_FALLBACK;
+	const rec = value as Record<string, unknown>;
+	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const c = clonePlainJson(rec[k], depth + 1);
+		if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: c,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = c;
+		}
+	}
+	return out;
+}
+
 export function safeCloneWidgetPayload(value: unknown): unknown {
 	if (
 		value === null ||
@@ -210,6 +255,8 @@ export function safeCloneWidgetPayload(value: unknown): unknown {
 	) {
 		return value;
 	}
+	const fast = clonePlainJson(value, 0);
+	if (fast !== PLAIN_CLONE_FALLBACK) return fast;
 	if (typeof structuredClone === 'function') {
 		try {
 			return structuredClone(value);

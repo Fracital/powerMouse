@@ -187,6 +187,7 @@ export class HandoffWireStreamDecoder {
 }
 
 const B64_VALID_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+let lenientB64Table: Int8Array | null = null;
 
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 	if (b64.length % 4 === 0 && B64_VALID_RE.test(b64)) {
@@ -207,41 +208,47 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 			// Fall back to lenient decoder on non-standard base64 input.
 		}
 	}
-	const lut = getBase64Lut();
-	const clean = b64.replace(/[^A-Za-z0-9+/]/g, '');
-	const cleanLen = clean.length;
-	const outLen = Math.floor((cleanLen * 3) / 4);
+	let table = lenientB64Table;
+	if (!table) {
+		table = new Int8Array(128).fill(-1);
+		const alphabet =
+			'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+		for (let k = 0; k < 64; k++) table[alphabet.charCodeAt(k)] = k;
+		lenientB64Table = table;
+	}
+	const outLen = Math.floor((b64.length * 3) / 4);
 	const out = new Uint8Array(outLen);
 	let o = 0;
-	for (let i = 0; i < cleanLen; i += 4) {
-		const c0 = lut[clean.charCodeAt(i)];
-		const c1 = i + 1 < cleanLen ? lut[clean.charCodeAt(i + 1)] : -1;
-		const c2 = i + 2 < cleanLen ? lut[clean.charCodeAt(i + 2)] : -1;
-		const c3 = i + 3 < cleanLen ? lut[clean.charCodeAt(i + 3)] : -1;
-		if (c0 < 0 || c1 < 0) break;
-		out[o++] = (c0 << 2) | (c1 >> 4);
-		if (c2 >= 0 && o < outLen) out[o++] = ((c1 & 0x0f) << 4) | (c2 >> 2);
-		if (c3 >= 0 && o < outLen) out[o++] = ((c2 & 0x03) << 6) | c3;
+	let q0 = -1;
+	let q1 = -1;
+	let q2 = -1;
+	let qCount = 0;
+	for (let i = 0; i < b64.length; i++) {
+		const code = b64.charCodeAt(i);
+		if (code >= 128) continue;
+		const val = table[code];
+		if (val < 0) continue;
+		if (qCount === 0) {
+			q0 = val;
+			qCount = 1;
+		} else if (qCount === 1) {
+			q1 = val;
+			qCount = 2;
+		} else if (qCount === 2) {
+			q2 = val;
+			qCount = 3;
+		} else {
+			out[o++] = (q0 << 2) | (q1 >> 4);
+			out[o++] = ((q1 & 0x0f) << 4) | (q2 >> 2);
+			out[o++] = ((q2 & 0x03) << 6) | val;
+			qCount = 0;
+		}
 	}
-	return out.buffer;
-}
-
-let base64Lut: Int8Array | null = null;
-function getBase64Lut(): Int8Array {
-	if (base64Lut !== null) return base64Lut;
-	const lut = new Int8Array(128);
-	lut.fill(-1);
-	for (let i = 0; i < 26; i++) {
-		lut[65 + i] = i; // A-Z
-		lut[97 + i] = 26 + i; // a-z
+	if (qCount >= 2) {
+		out[o++] = (q0 << 2) | (q1 >> 4);
+		if (qCount === 3 && o < outLen) out[o++] = ((q1 & 0x0f) << 4) | (q2 >> 2);
 	}
-	for (let i = 0; i < 10; i++) {
-		lut[48 + i] = 52 + i; // 0-9
-	}
-	lut[43] = 62; // +
-	lut[47] = 63; // /
-	base64Lut = lut;
-	return lut;
+	return o === out.length ? out.buffer : out.slice(0, o).buffer;
 }
 
 function replayBufferedFrame(

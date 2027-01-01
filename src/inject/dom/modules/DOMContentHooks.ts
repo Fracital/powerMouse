@@ -403,10 +403,13 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 							// here, or it would close this stand-in script early and the
 							// rest would run as markup (the loadHTML rule: nothing may
 							// produce `</script` in generated code)
+							const serialized = JSON.stringify(markup);
 							script.textContent = trustedScript(
-								`document.currentScript.outerHTML=${JSON.stringify(
-									markup,
-								).replace(/</g, '\\u003c')}`,
+								`document.currentScript.outerHTML=${
+									serialized.indexOf('<') >= 0
+										? serialized.replace(/</g, '\\u003c')
+										: serialized
+								}`,
 							);
 							// (its outerHTML is the inject's, which no Trusted Types judge)
 							// the page is serialized and parsed again, so the script that
