@@ -56,7 +56,7 @@ test('div inside foreignObject stays nested in XHTML namespace', () => {
 	assert.equal(svg.localName, 'svg');
 	assert.equal(svg.namespaceURI, SVG_NS);
 	const fo = svg.children[0];
-	assert.equal(fo.localName, 'foreignobject');
+	assert.equal(fo.localName, 'foreignObject');
 	assert.equal(fo.namespaceURI, SVG_NS);
 	assert.equal(fo.children.length, 1);
 	assert.equal(fo.children[0].localName, 'div');
