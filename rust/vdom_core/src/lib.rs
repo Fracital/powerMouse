@@ -17176,6 +17176,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3170_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3170_3170;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><details open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s670\"></slot></template></details></main>",
+			"<var data-m904=\"&#xD853;&#xE170;&#xE190;&amp;&lt;&gt;&quot;&apos;\" data-n904=\"\u{031e}\u{2830}\u{1f859}\"></var>",
+			"<hr/><label for=\"j\">v670</label><link rel=\"dns-prefetch\" href=\"//a.example\"/><input type=\"month\"/><meta name=\"viewport\"/>",
+			"<svg><g><polygon points=\"0,2 5,1 8,4 3,7\" stroke=\"olive\" fill=\"none\"/></g></svg>",
+			"<script>const r1570=\"</script><title></title>\";</script><style>dd{content:\"</style>\"}</style>",
+			"<textarea><cite>raw1570</cite></textarea><title>t670</title><iframe srcdoc=\"<samp>s1570</samp>\"></iframe>",
+			"<embed src=\"open&#x670",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
