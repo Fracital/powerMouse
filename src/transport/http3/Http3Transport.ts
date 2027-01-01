@@ -733,10 +733,19 @@ export default class Http3Transport implements ProxyTransport {
 
 	/** Alt-Svc from any response of an https origin updates its entry (under `key`, its partition's) */
 	#learn(key: string, remote: URL, headers: RawHeaders) {
-		const values = headers
-			.filter(([name]) => name.toLowerCase() === 'alt-svc')
-			.map(([, value]) => value);
-		if (!values.length) return;
+		let values: string[] | null = null;
+		for (let i = 0; i < headers.length; i++) {
+			const entry = headers[i];
+			const name = entry[0];
+			if (
+				name.length === 7 &&
+				(name === 'alt-svc' || name.toLowerCase() === 'alt-svc')
+			) {
+				if (!values) values = [];
+				values.push(entry[1]);
+			}
+		}
+		if (!values) return;
 		const before = this.#cache.lookup(key);
 		this.#cache.learn(key, remote.hostname, values);
 		const after = this.#cache.lookup(key);

@@ -1408,9 +1408,12 @@ interface Orphan {
  * route.
  */
 function orphanOf(pathname: string, except?: ControllerRef): Orphan | null {
-	const scopes = [
-		...new Set([...controllers.values()].map((ref) => ref.config.scope)),
-	].sort((a, b) => b.length - a.length);
+	const scopes: string[] = [];
+	for (const ref of controllers.values()) {
+		const scope = ref.config.scope;
+		if (!scopes.includes(scope)) scopes.push(scope);
+	}
+	if (scopes.length > 1) scopes.sort((a, b) => b.length - a.length);
 	for (const scope of scopes) {
 		if (!pathname.startsWith(scope)) continue;
 		const match = splitSegment(pathname, scope.length);
