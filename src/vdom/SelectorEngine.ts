@@ -2267,7 +2267,11 @@ function matchPseudo(
 			let cur: SelectorElement | null = el;
 			while (cur !== null) {
 				const attr = cur.getAttribute('dir');
-				if (attr !== null) {
+				if (attr !== null && attr.length >= 3) {
+					if (attr === 'ltr' || attr === 'rtl') {
+						resolved = attr;
+						break;
+					}
 					const lower = attr.trim().toLowerCase();
 					if (lower === 'ltr' || lower === 'rtl') {
 						resolved = lower;

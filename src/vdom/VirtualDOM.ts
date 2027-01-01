@@ -8795,7 +8795,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return cls !== null && cls.length > 0 && re.test(cls);
 		};
 		const isInlineFlex = (el: VirtualElement): boolean => {
-			const d = el.style.getPropertyValue('display').trim().toLowerCase();
+			const raw = el.style.getPropertyValue('display');
+			if (raw.length < 4) return false;
+			if (raw === 'flex' || raw === 'inline-flex') return true;
+			const d = raw.trim().toLowerCase();
 			return d === 'flex' || d === 'inline-flex';
 		};
 		const isInlineFlexGrow = (el: VirtualElement): boolean => {
@@ -8806,27 +8809,45 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return false;
 		};
 		const isInlineFullH = (el: VirtualElement): boolean => {
-			const h = el.style.getPropertyValue('height').trim().toLowerCase();
-			const mh = el.style.getPropertyValue('min-height').trim().toLowerCase();
-			return (
-				h === '100%' ||
-				h === '100vh' ||
-				h === '100dvh' ||
-				mh === '100%' ||
-				mh === '100vh' ||
-				mh === '100dvh'
-			);
+			const rawH = el.style.getPropertyValue('height');
+			if (rawH.length >= 4) {
+				if (rawH === '100%' || rawH === '100vh' || rawH === '100dvh') {
+					return true;
+				}
+				const h = rawH.trim().toLowerCase();
+				if (h === '100%' || h === '100vh' || h === '100dvh') return true;
+			}
+			const rawMh = el.style.getPropertyValue('min-height');
+			if (rawMh.length >= 4) {
+				if (rawMh === '100%' || rawMh === '100vh' || rawMh === '100dvh') {
+					return true;
+				}
+				const mh = rawMh.trim().toLowerCase();
+				if (mh === '100%' || mh === '100vh' || mh === '100dvh') return true;
+			}
+			return false;
 		};
 		const isInlineFullW = (el: VirtualElement): boolean => {
-			const w = el.style.getPropertyValue('width').trim().toLowerCase();
+			const rawW = el.style.getPropertyValue('width');
+			if (rawW.length < 4) return false;
+			if (rawW === '100%' || rawW === '100vw' || rawW === '100dvw') return true;
+			const w = rawW.trim().toLowerCase();
 			return w === '100%' || w === '100vw' || w === '100dvw';
 		};
 		const isInlineViewportH = (el: VirtualElement): boolean => {
-			const h = el.style.getPropertyValue('height').trim().toLowerCase();
-			const mh = el.style.getPropertyValue('min-height').trim().toLowerCase();
-			return (
-				h === '100vh' || h === '100dvh' || mh === '100vh' || mh === '100dvh'
-			);
+			const rawH = el.style.getPropertyValue('height');
+			if (rawH.length >= 5) {
+				if (rawH === '100vh' || rawH === '100dvh') return true;
+				const h = rawH.trim().toLowerCase();
+				if (h === '100vh' || h === '100dvh') return true;
+			}
+			const rawMh = el.style.getPropertyValue('min-height');
+			if (rawMh.length >= 5) {
+				if (rawMh === '100vh' || rawMh === '100dvh') return true;
+				const mh = rawMh.trim().toLowerCase();
+				if (mh === '100vh' || mh === '100dvh') return true;
+			}
+			return false;
 		};
 
 		if (hasCls(this, hiddenRe)) return false;
@@ -9006,9 +9027,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 			if (g?.pendingLeft && g.left !== undefined) {
 				let nextX = g.left;
+				const rawPos = this.style.getPropertyValue('position');
 				if (
-					this.style.getPropertyValue('position').trim().toLowerCase() ===
-						'absolute' &&
+					rawPos.length >= 8 &&
+					(rawPos === 'absolute' ||
+						rawPos.trim().toLowerCase() === 'absolute') &&
 					(this.parentNode === this._ownerDocument?.body ||
 						this.parentNode === this._ownerDocument?.documentElement)
 				) {
@@ -9027,9 +9050,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 			if (g?.pendingTop && g.top !== undefined) {
 				let nextY = g.top;
+				const rawPos = this.style.getPropertyValue('position');
 				if (
-					this.style.getPropertyValue('position').trim().toLowerCase() ===
-						'absolute' &&
+					rawPos.length >= 8 &&
+					(rawPos === 'absolute' ||
+						rawPos.trim().toLowerCase() === 'absolute') &&
 					(this.parentNode === this._ownerDocument?.body ||
 						this.parentNode === this._ownerDocument?.documentElement)
 				) {
@@ -9911,12 +9936,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			if (cv === 'hidden') return true;
 			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
 			if (checkOpacity) {
-				const op = elStyle.getPropertyValue('opacity').trim().toLowerCase();
-				if (op !== '' && Number(op) === 0) return true;
+				const rawOp = elStyle.getPropertyValue('opacity');
+				if (rawOp.length > 0) {
+					if (rawOp === '0') return true;
+					const op = rawOp.trim();
+					if (op !== '' && Number(op) === 0) return true;
+				}
 			}
 			if (checkVis) {
-				const vis = elStyle.getPropertyValue('visibility').trim().toLowerCase();
-				if (vis === 'hidden' || vis === 'collapse') return true;
+				const rawVis = elStyle.getPropertyValue('visibility');
+				if (rawVis.length >= 6) {
+					if (rawVis === 'hidden' || rawVis === 'collapse') return true;
+					const vis = rawVis.trim().toLowerCase();
+					if (vis === 'hidden' || vis === 'collapse') return true;
+				}
 			}
 		} else if (rawStyle) {
 			const lowerRaw = rawStyle.toLowerCase();
