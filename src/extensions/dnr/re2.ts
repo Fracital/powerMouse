@@ -2415,6 +2415,8 @@ function pikeVM(prog: Prog, s: string): number[] | null {
 	return matched;
 }
 
+const spanRegexCache = new WeakMap<RegExp, RegExp>();
+
 /** the spans of the leftmost-first match: [start0, end0, start1, end1, ...], -1 for a group that did not take part */
 export function matchSpans(
 	input: string,
@@ -2422,9 +2424,16 @@ export function matchSpans(
 ): number[] | null {
 	if (re instanceof RegExp) {
 		const own = re.hasIndices && !re.global && !re.sticky;
-		const m = (
-			own ? re : new RegExp(re.source, re.flags.replace(/[dgy]/g, '') + 'd')
-		).exec(input);
+		let execRe = re;
+		if (!own) {
+			let cached = spanRegexCache.get(re);
+			if (!cached) {
+				cached = new RegExp(re.source, re.flags.replace(/[dgy]/g, '') + 'd');
+				spanRegexCache.set(re, cached);
+			}
+			execRe = cached;
+		}
+		const m = execRe.exec(input);
 		if (!m) return null;
 		const indices = m.indices!;
 		const n = indices.length;
