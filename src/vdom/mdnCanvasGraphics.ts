@@ -7719,14 +7719,14 @@ export class VirtualCanvasRenderingContext2D {
 			y += h;
 			h = -h;
 		}
-		const out = new VirtualImageData(
-			w,
-			h,
-			settings ?? { colorSpace: this._attributes.colorSpace },
-		);
 		const src = this.canvas.getPixelBuffer();
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
+		const imgSettings = settings ?? { colorSpace: this._attributes.colorSpace };
+		if (x === 0 && y === 0 && w === cw && h === ch) {
+			return new VirtualImageData(src.slice(0, w * h * 4), w, h, imgSettings);
+		}
+		const out = new VirtualImageData(w, h, imgSettings);
 
 		const srcX0 = Math.max(0, x);
 		const srcY0 = Math.max(0, y);
