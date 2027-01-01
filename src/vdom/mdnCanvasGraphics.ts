@@ -14907,6 +14907,86 @@ export class VirtualCanvasRenderingContext2D {
 		const inv255 = 1 / 255;
 		const fullGa = ga === 1;
 		const linRow = (sy - gy0) * gdy;
+		if (!clipMask && kind === 'linear' && allOpaque && fullGa && linScale > 0) {
+			const dt = gdx * linScale;
+			let ti = ((xs + 0.5 - gx0) * gdx + linRow) * linScale;
+			if (opCode === 0) {
+				let px = xs;
+				for (; px <= xe; px++, ti += dt) {
+					const pIdx = rowBase + px;
+					const dp = dstU32[pIdx];
+					if (dp >>> 24 !== 255) break;
+					const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+					const g = (((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+					const b =
+						(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+				if (px > xe) return;
+				xs = px;
+			} else if (opCode === 1) {
+				let px = xs;
+				for (; px <= xe; px++, ti += dt) {
+					const pIdx = rowBase + px;
+					const dp = dstU32[pIdx];
+					if (dp >>> 24 !== 255) break;
+					const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					const r =
+						(255 - (255 - (sp & 255)) * (255 - (dp & 255)) * inv255 + 0.5) | 0;
+					const g =
+						(255 -
+							(255 - ((sp >>> 8) & 255)) * (255 - ((dp >>> 8) & 255)) * inv255 +
+							0.5) |
+						0;
+					const b =
+						(255 -
+							(255 - ((sp >>> 16) & 255)) *
+								(255 - ((dp >>> 16) & 255)) *
+								inv255 +
+							0.5) |
+						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+				if (px > xe) return;
+				xs = px;
+			} else {
+				let px = xs;
+				for (; px <= xe; px++, ti += dt) {
+					const pIdx = rowBase + px;
+					const dp = dstU32[pIdx];
+					if (dp >>> 24 !== 255) break;
+					const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r =
+						((dr < 128
+							? 2 * dr * sr * inv255
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255) +
+							0.5) |
+						0;
+					const g =
+						((dg < 128
+							? 2 * dg * sg * inv255
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255) +
+							0.5) |
+						0;
+					const b =
+						((db < 128
+							? 2 * db * sb * inv255
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
+							0.5) |
+						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+				if (px > xe) return;
+				xs = px;
+			}
+		}
 		const dyR = sy - gry1;
 		const dyRSq = dyR * dyR;
 		const dyC = sy - gcy;
