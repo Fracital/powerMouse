@@ -26,6 +26,27 @@ export function modifiedQuery(
 	let out = '';
 	let hasOut = false;
 	let changed = false;
+	let sawNoEq = false;
+	const flushPrefix = (prefixEnd: number) => {
+		if (prefixEnd < 0) return;
+		if (!sawNoEq) {
+			out = query.slice(0, prefixEnd);
+			hasOut = true;
+			return;
+		}
+		for (let p = 0; p <= prefixEnd;) {
+			let pEnd = query.indexOf('&', p);
+			if (pEnd < 0 || pEnd > prefixEnd) pEnd = prefixEnd;
+			const pEq = query.indexOf('=', p);
+			if (hasOut) out += '&';
+			out +=
+				pEq < 0 || pEq > pEnd
+					? query.slice(p, pEnd) + '='
+					: query.slice(p, pEnd);
+			hasOut = true;
+			p = pEnd + 1;
+		}
+	};
 	const qLen = query.length;
 	// net::QueryIterator over url::ExtractQueryKeyValue: `&` separates, the
 	// first `=` ends the key, an empty piece is an empty key
@@ -36,7 +57,10 @@ export function modifiedQuery(
 		if (equals < 0 || equals > end) equals = -1;
 		const key = equals < 0 ? query.slice(at, end) : query.slice(at, equals);
 		if (remove && binaryHas(remove, key)) {
-			changed = true;
+			if (!changed) {
+				flushPrefix(at - 1);
+				changed = true;
+			}
 			at = end + 1;
 			continue;
 		}
@@ -50,10 +74,18 @@ export function modifiedQuery(
 			}
 		}
 		if (replace < 0) {
-			if (hasOut) out += '&';
-			out += equals < 0 ? key + '=' : query.slice(at, end);
-			hasOut = true;
+			if (!changed) {
+				if (equals < 0) sawNoEq = true;
+			} else {
+				if (hasOut) out += '&';
+				out += equals < 0 ? key + '=' : query.slice(at, end);
+				hasOut = true;
+			}
 		} else {
+			if (!changed) {
+				flushPrefix(at - 1);
+				changed = true;
+			}
 			if (!pendingCopied) {
 				pending = pending!.slice();
 				pendingCopied = true;
@@ -61,7 +93,6 @@ export function modifiedQuery(
 			if (hasOut) out += '&';
 			out += key + '=' + pending![replace].value;
 			hasOut = true;
-			changed = true;
 			pending!.splice(replace, 1);
 		}
 		at = end + 1;
@@ -70,10 +101,17 @@ export function modifiedQuery(
 		for (let i = 0; i < pending.length; i++) {
 			const pair = pending[i];
 			if (!pair.replaceOnly) {
+				if (!changed) {
+					flushPrefix(
+						qLen > 0 && query.charCodeAt(qLen - 1) === 38
+							? qLen - 1
+							: qLen - (qLen === 0 ? 1 : 0),
+					);
+					changed = true;
+				}
 				if (hasOut) out += '&';
 				out += pair.key + '=' + pair.value;
 				hasOut = true;
-				changed = true;
 			}
 		}
 	}
