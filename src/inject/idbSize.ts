@@ -25,6 +25,7 @@ let snappyTable: Uint16Array | null = null;
 
 /** the bytes of a part of a value: a view of binary data, or a string's code units */
 type Bytes = { length: number; at(index: number): number };
+type Part = Bytes | Uint8Array;
 
 /** the size of a varint holding `value` */
 function varint(value: number): number {
@@ -58,12 +59,119 @@ function copy(offset: number, length: number): number {
 	return size + (length < 12 && offset < 2048 ? 2 : 3);
 }
 
+function snappySizeUint8(view: Uint8Array, len: number): number {
+	const table = (snappyTable ??= new Uint16Array(16384));
+	let total = varint(len);
+	for (let start = 0; start < len; start += 0x10000) {
+		const end = Math.min(len, start + 0x10000);
+		const length = end - start;
+		if (length < 15) {
+			total += literal(length);
+			continue;
+		}
+		table.fill(0);
+		const limit = end - 15;
+		let emitted = start;
+		let ip = start + 1;
+		let next =
+			Math.imul(
+				view[ip] |
+					(view[ip + 1] << 8) |
+					(view[ip + 2] << 16) |
+					(view[ip + 3] << 24),
+				0x1e35a7bd,
+			) >>> 18;
+		outer: for (;;) {
+			let skip = 32;
+			let nextIp = ip;
+			let candidate: number;
+			do {
+				ip = nextIp;
+				const current = next;
+				nextIp = ip + (skip++ >> 5);
+				if (nextIp > limit) break outer;
+				next =
+					Math.imul(
+						view[nextIp] |
+							(view[nextIp + 1] << 8) |
+							(view[nextIp + 2] << 16) |
+							(view[nextIp + 3] << 24),
+						0x1e35a7bd,
+					) >>> 18;
+				candidate = start + table[current];
+				table[current] = ip - start;
+			} while (
+				(view[ip] |
+					(view[ip + 1] << 8) |
+					(view[ip + 2] << 16) |
+					(view[ip + 3] << 24)) !==
+				(view[candidate] |
+					(view[candidate + 1] << 8) |
+					(view[candidate + 2] << 16) |
+					(view[candidate + 3] << 24))
+			);
+			total += literal(ip - emitted);
+			for (;;) {
+				const base = ip;
+				let matched = 4;
+				while (
+					ip + matched < end &&
+					view[candidate + matched] === view[ip + matched]
+				)
+					matched++;
+				ip += matched;
+				total += copy(base - candidate, matched);
+				emitted = ip;
+				if (ip >= limit) break outer;
+				table[
+					Math.imul(
+						view[ip - 1] |
+							(view[ip] << 8) |
+							(view[ip + 1] << 16) |
+							(view[ip + 2] << 24),
+						0x1e35a7bd,
+					) >>> 18
+				] = ip - 1 - start;
+				const word =
+					view[ip] |
+					(view[ip + 1] << 8) |
+					(view[ip + 2] << 16) |
+					(view[ip + 3] << 24);
+				const current = Math.imul(word, 0x1e35a7bd) >>> 18;
+				candidate = start + table[current];
+				table[current] = ip - start;
+				if (
+					word !==
+					(view[candidate] |
+						(view[candidate + 1] << 8) |
+						(view[candidate + 2] << 16) |
+						(view[candidate + 3] << 24))
+				) {
+					ip++;
+					next =
+						Math.imul(
+							view[ip] |
+								(view[ip + 1] << 8) |
+								(view[ip + 2] << 16) |
+								(view[ip + 3] << 24),
+							0x1e35a7bd,
+						) >>> 18;
+					break;
+				}
+			}
+		}
+		total += literal(end - emitted);
+	}
+	return total;
+}
+
 /**
  * The size snappy compresses `bytes` to, by its algorithm (64 KiB blocks, a
  * 4-byte hash of each position, the skip that speeds through what does not
  * match), without making the output
  */
-export function snappySize(bytes: Bytes): number {
+export function snappySize(bytes: Part): number {
+	if (bytes instanceof Uint8Array) return snappySizeUint8(bytes, bytes.length);
 	const load = (at: number) =>
 		bytes.at(at) |
 		(bytes.at(at + 1) << 8) |
@@ -128,7 +236,12 @@ export function snappySize(bytes: Bytes): number {
 }
 
 /** a part's compressed size, reading at most SCAN_BYTES of it */
-function compressed(bytes: Bytes): number {
+function compressed(bytes: Part): number {
+	if (bytes instanceof Uint8Array) {
+		if (bytes.length <= SCAN_BYTES) return snappySizeUint8(bytes, bytes.length);
+		const head = snappySizeUint8(bytes, SCAN_BYTES);
+		return Math.round((head / SCAN_BYTES) * bytes.length);
+	}
 	if (bytes.length <= SCAN_BYTES) return snappySize(bytes);
 	const head = snappySize({ length: SCAN_BYTES, at: bytes.at });
 	return Math.round((head / SCAN_BYTES) * bytes.length);
@@ -142,7 +255,7 @@ function compressed(bytes: Bytes): number {
  */
 function measure(
 	value: unknown,
-	parts: Bytes[] | null,
+	parts: Part[] | null,
 	seen: Set<object> | null,
 	depth: number,
 	tagOf: typeof Object.prototype.toString,
@@ -153,14 +266,36 @@ function measure(
 			for (let i = 0; i < value.length && !wide; i++)
 				wide = value.charCodeAt(i) > 0xff;
 			const length = wide ? value.length * 2 : value.length;
-			if (parts && length > 256)
-				parts.push({
-					length,
-					at: wide
-						? (index) =>
-								(value.charCodeAt(index >> 1) >> ((index & 1) * 8)) & 0xff
-						: (index) => value.charCodeAt(index) & 0xff,
-				});
+			if (parts && length > 256) {
+				const buf = new Uint8Array(Math.min(length, SCAN_BYTES));
+				if (wide) {
+					const chars = buf.length >> 1;
+					for (let i = 0; i < chars; i++) {
+						const code = value.charCodeAt(i);
+						buf[i * 2] = code & 0xff;
+						buf[i * 2 + 1] = (code >> 8) & 0xff;
+					}
+					if ((buf.length & 1) === 1) {
+						buf[buf.length - 1] = value.charCodeAt(chars) & 0xff;
+					}
+				} else {
+					for (let i = 0; i < buf.length; i++) {
+						buf[i] = value.charCodeAt(i) & 0xff;
+					}
+				}
+				if (length <= SCAN_BYTES) parts.push(buf);
+				else {
+					parts.push({
+						length,
+						at: (index) =>
+							index < buf.length
+								? buf[index]
+								: wide
+									? (value.charCodeAt(index >> 1) >> ((index & 1) * 8)) & 0xff
+									: value.charCodeAt(index) & 0xff,
+					});
+				}
+			}
 			return 1 + varint(length) + length;
 		}
 		case 'number':
@@ -188,7 +323,7 @@ function measure(
 			value.byteOffset,
 			value.byteLength,
 		);
-		parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
+		parts.push(view);
 		return view.length + 8;
 	}
 	const tag = Reflect.apply(tagOf, value, EMPTY) as string;
@@ -196,7 +331,7 @@ function measure(
 		const length = (value as ArrayBuffer).byteLength;
 		if (!parts || length <= 256) return length + 4;
 		const view = new Uint8Array(value as ArrayBuffer);
-		parts.push({ length: view.length, at: (index) => view[index] ?? 0 });
+		parts.push(view);
 		return view.length + 4;
 	}
 	if (tag === '[object Blob]' || tag === '[object File]')
@@ -234,7 +369,7 @@ export function recordSize(
 	value: unknown,
 	tagOf: typeof Object.prototype.toString,
 ): number {
-	const parts: Bytes[] | null =
+	const parts: Part[] | null =
 		typeof value === 'string' || (typeof value === 'object' && value !== null)
 			? []
 			: null;
