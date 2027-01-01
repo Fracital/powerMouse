@@ -1118,10 +1118,22 @@ class ShardedTransport implements ProxyTransport {
 		const pending: ShardSocketMessage[] = [];
 		/** each frame sent until the shard says it left, in order */
 		const leaving: (() => void)[] = [];
+		let leavingHead = 0;
 		const deliver = (message: ShardSocketMessage) => {
 			if (message.type === 'data') onmessage(message.data);
-			else if (message.type === 'sent') leaving.shift()?.();
-			else if (message.type === 'close') {
+			else if (message.type === 'sent') {
+				if (leavingHead < leaving.length) {
+					const done = leaving[leavingHead++];
+					if (leavingHead === leaving.length) {
+						leaving.length = 0;
+						leavingHead = 0;
+					} else if (leavingHead >= 64 && leavingHead * 2 >= leaving.length) {
+						leaving.splice(0, leavingHead);
+						leavingHead = 0;
+					}
+					done();
+				}
+			} else if (message.type === 'close') {
 				// the last word: the channel goes, or both workers keep it
 				// (and the shard epoxy's socket) for the transport's life
 				port.onmessage = null;
