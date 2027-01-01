@@ -351,6 +351,9 @@ export function routeURL(resourceType: string, url: StompURL) {
  */
 export const FORM_QUERY_NAME = '';
 
+const isFormQueryChar = (c: number): boolean =>
+	isSegmentChar(c) || c === 36 || c === 58 || c === 126;
+
 /**
  * The query a route's own query stands for (`?` and the text, as a URL's
  * `search`): a GET form's sealed query opened, anything else (a query the
@@ -361,7 +364,7 @@ export function formQuery(codec: GenericCodec, search: string): string {
 	if (len < 2 || search.charCodeAt(0) !== 63 || search.charCodeAt(1) !== 61)
 		return search;
 	for (let i = 2; i < len; i++) {
-		if (!isSegmentChar(search.charCodeAt(i))) return search;
+		if (!isFormQueryChar(search.charCodeAt(i))) return search;
 	}
 	if (len === 2) return '?';
 	try {
