@@ -11686,74 +11686,65 @@ const CLOSING_SCRIPT_RE = /<\/script/gi;
 const CLOSING_STYLE_RE = /<\/style/gi;
 const COMMENT_CLOSE_RE = /--!?>/g;
 
-function serializeNodeTo(node: VirtualNode, parts: string[]): void {
+function serializeNodeTo(node: VirtualNode): string {
 	if (node instanceof VirtualText) {
 		const parent = node.parentElement;
 		if (parent && parent.localName === 'script') {
-			parts.push(
-				node.data.includes('</')
-					? node.data.replace(CLOSING_SCRIPT_RE, '<\\/script')
-					: node.data,
-			);
-			return;
+			return node.data.includes('</')
+				? node.data.replace(CLOSING_SCRIPT_RE, '<\\/script')
+				: node.data;
 		}
 		if (parent && parent.localName === 'style') {
-			parts.push(
-				node.data.includes('</')
-					? node.data.replace(CLOSING_STYLE_RE, '<\\/style')
-					: node.data,
-			);
-			return;
+			return node.data.includes('</')
+				? node.data.replace(CLOSING_STYLE_RE, '<\\/style')
+				: node.data;
 		}
-		parts.push(escapeText(node.data));
-		return;
+		return escapeText(node.data);
 	}
 	if (node instanceof VirtualComment) {
 		const safe = node.data.includes('--')
 			? node.data.replace(COMMENT_CLOSE_RE, '--&gt;')
 			: node.data;
-		parts.push('<!--', safe, '-->');
-		return;
+		return '<!--' + safe + '-->';
 	}
 	if (node instanceof VirtualElement) {
 		const name = node.localName;
-		parts.push('<', name);
+		let out = '<' + name;
 		for (const [k, v] of node._attrMap) {
-			parts.push(' ', k, '="', escapeAttr(v), '"');
+			out += ' ' + k + '="' + escapeAttr(v) + '"';
 		}
-		parts.push('>');
+		out += '>';
 		if (VOID_ELEMENTS.has(name)) {
-			return;
+			return out;
 		}
 		const children =
 			name === 'template' && node.content
 				? node.content._childNodes
 				: node._childNodes;
 		for (let i = 0; i < children.length; i++) {
-			serializeNodeTo(children[i], parts);
+			out += serializeNodeTo(children[i]);
 		}
-		parts.push('</', name, '>');
-		return;
+		return out + '</' + name + '>';
 	}
+	let out = '';
 	const children = node._childNodes;
 	for (let i = 0; i < children.length; i++) {
-		serializeNodeTo(children[i], parts);
+		out += serializeNodeTo(children[i]);
 	}
+	return out;
 }
 
 export function serializeNode(node: VirtualNode): string {
-	const parts: string[] = [];
-	serializeNodeTo(node, parts);
-	return parts.join('');
+	return serializeNodeTo(node);
 }
 
 export function serializeChildren(node: VirtualNode): string {
-	const parts: string[] = [];
+	let out = '';
 	const children = node._childNodes;
 	for (let i = 0; i < children.length; i++) {
-		serializeNodeTo(children[i], parts);
+		out += serializeNodeTo(children[i]);
 	}
-	return parts.join('');
+	return out;
 }
 
 export function parseHTMLFragment(
