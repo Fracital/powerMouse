@@ -110,7 +110,7 @@ const unescapeQuoted = (_all: string, quoted: string) =>
 
 function essenceOf(one: string): string {
 	const semi = one.indexOf(';');
-	return (semi === -1 ? one : one.slice(0, semi)).trim().toLowerCase();
+	return trimHeaderSlice(one, 0, semi === -1 ? one.length : semi).toLowerCase();
 }
 
 const isAsciiWs = (c: number): boolean =>
@@ -160,10 +160,8 @@ function charsetOf(one: string): string | null {
 }
 
 function paramKey(part: string): string {
-	return part
-		.slice(0, part.indexOf('=') >>> 0)
-		.trim()
-		.toLowerCase();
+	const eq = part.indexOf('=');
+	return trimHeaderSlice(part, 0, eq === -1 ? part.length : eq).toLowerCase();
 }
 
 // A response may carry more than one Content-Type: two upstream headers,
