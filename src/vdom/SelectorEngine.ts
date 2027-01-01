@@ -442,6 +442,12 @@ class SelectorParser {
 						selectors: parseSelectorListInternal(arg, this.depth + 1, true),
 					};
 				}
+				if (name === 'is' || name === 'where') {
+					return {
+						kind: name,
+						selectors: parseForgivingSelectorList(arg, this.depth + 1),
+					};
+				}
 				return {
 					kind: name,
 					selectors: parseSelectorListInternal(arg, this.depth + 1),
@@ -706,6 +712,68 @@ function parseSelectorListInternal(
 		selectorCache.set(key, parsed);
 	}
 	return parsed;
+}
+
+function splitTopLevelSelectorList(input: string): string[] {
+	const parts: string[] = [];
+	let start = 0;
+	let parenDepth = 0;
+	let bracketDepth = 0;
+	let quote = 0;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input.charCodeAt(i);
+		if (quote !== 0) {
+			if (ch === 92) {
+				i++;
+			} else if (ch === quote) {
+				quote = 0;
+			}
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			quote = ch;
+		} else if (ch === 91) {
+			bracketDepth++;
+		} else if (ch === 93 && bracketDepth > 0) {
+			bracketDepth--;
+		} else if (ch === 40 && bracketDepth === 0) {
+			parenDepth++;
+		} else if (ch === 41 && bracketDepth === 0 && parenDepth > 0) {
+			parenDepth--;
+		} else if (ch === 44 && parenDepth === 0 && bracketDepth === 0) {
+			parts.push(input.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(input.slice(start));
+	return parts;
+}
+
+function parseForgivingSelectorList(
+	selector: string,
+	depth: number,
+): ComplexSelector[] {
+	if (depth > MAX_SELECTOR_NESTING_DEPTH) {
+		throw new SyntaxError('Selector nesting depth exceeded');
+	}
+	const out: ComplexSelector[] = [];
+	for (const rawPart of splitTopLevelSelectorList(selector)) {
+		const part = rawPart.trim();
+		if (!part) continue;
+		try {
+			const parsed = new SelectorParser(part, depth, false).parseList();
+			for (const sel of parsed) out.push(sel);
+		} catch (err) {
+			if (
+				err instanceof SyntaxError &&
+				err.message === 'Selector nesting depth exceeded'
+			) {
+				throw err;
+			}
+			// Forgiving selector list drops invalid branches per CSS Selectors Level 4.
+		}
+	}
+	return out;
 }
 
 export function parseSelectorList(selector: string): ComplexSelector[] {
