@@ -9279,10 +9279,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (this.attrs && this.attrs.size > 0) {
 			if (!ownerDoc.mutationSink && !clone.localName.includes('-')) {
-				const copied = new Map<string, string>();
-				for (const [k, v] of this.attrs) {
-					copied.set(k, v);
-				}
+				const copied = new Map(this.attrs);
 				clone.attrs = copied;
 				if (this._hasOnAttr) clone._hasOnAttr = true;
 				clone._ownStyleVer++;
