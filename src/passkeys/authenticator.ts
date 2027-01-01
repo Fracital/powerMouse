@@ -302,11 +302,15 @@ export async function passkeyCommand(
  * suffix of it)
  */
 export async function forgetPasskeysOf(host: string): Promise<void> {
-	await Promise.all(
-		(await allHeld())
-			.filter((held) => held.rpId === host || host.endsWith(`.${held.rpId}`))
-			.map((held) => drop(held.id)),
-	);
+	const all = await allHeld();
+	const drops: Promise<void>[] = [];
+	for (let i = 0; i < all.length; i++) {
+		const held = all[i];
+		if (held.rpId === host || host.endsWith(`.${held.rpId}`)) {
+			drops.push(drop(held.id));
+		}
+	}
+	if (drops.length) await Promise.all(drops);
 }
 
 // --- what an authenticator writes ---
@@ -620,10 +624,29 @@ export function runCeremony(
 		)
 			return no();
 		const held = await heldFor(ceremony.rpId);
-		const excluded = options.exclude.some((id) => {
-			const encoded = toBase64URL(id);
-			return held.some((credential) => credential.id === encoded);
-		});
+		let excluded = false;
+		if (held.length && options.exclude.length) {
+			if (held.length > 3) {
+				const heldIds = new Set<string>();
+				for (let i = 0; i < held.length; i++) heldIds.add(held[i].id);
+				for (let i = 0; i < options.exclude.length; i++) {
+					if (heldIds.has(toBase64URL(options.exclude[i]))) {
+						excluded = true;
+						break;
+					}
+				}
+			} else {
+				for (let i = 0; i < options.exclude.length && !excluded; i++) {
+					const encoded = toBase64URL(options.exclude[i]);
+					for (let j = 0; j < held.length; j++) {
+						if (held[j].id === encoded) {
+							excluded = true;
+							break;
+						}
+					}
+				}
+			}
+		}
 		// nothing to offer in the background: a passkey of the account is here
 		if (excluded && conditional) return waits();
 		const answer = await ask({
