@@ -660,29 +660,41 @@ export function sandboxTokens(value: string): Set<string> {
 	return tokens;
 }
 
-/** the flags the inject enforces itself, never left to the browser (src/inject/dom/sandbox.ts) */
-const EMULATED = [
-	'allow-top-navigation',
-	'allow-top-navigation-by-user-activation',
-	'allow-top-navigation-to-custom-protocols',
-];
 /** the flags the browser's sandbox always has, so the worker serves the document and the inject runs */
-const NEEDED = ['allow-same-origin', 'allow-scripts'];
+const NEEDED_TEXT = 'allow-same-origin allow-scripts';
 
 /**
  * The sandbox the browser applies for a page's `value` (a frame's
  * attribute, a policy's directive): the page's flags but the top
- * navigation ones, with allow-same-origin and allow-scripts
- * (src/inject/dom/sandbox.ts)
+ * navigation ones (the inject enforces those itself, src/inject/dom/sandbox.ts),
+ * with allow-same-origin and allow-scripts
  */
 export function realSandbox(value: string): string {
-	const tokens: string[] = [];
-	for (const token of sandboxTokens(value)) {
-		if (!EMULATED.includes(token) && !NEEDED.includes(token))
-			tokens.push(token);
+	if (!value) return NEEDED_TEXT;
+	const parts = value.split(WS_RE);
+	let seen: Set<string> | undefined;
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		const raw = parts[i];
+		if (!raw) continue;
+		const token = raw.toLowerCase();
+		if (
+			token === 'allow-top-navigation' ||
+			token === 'allow-top-navigation-by-user-activation' ||
+			token === 'allow-top-navigation-to-custom-protocols' ||
+			token === 'allow-same-origin' ||
+			token === 'allow-scripts'
+		)
+			continue;
+		if (seen) {
+			if (seen.has(token)) continue;
+		} else {
+			seen = new Set<string>();
+		}
+		seen.add(token);
+		out += token + ' ';
 	}
-	for (let i = 0; i < NEEDED.length; i++) tokens.push(NEEDED[i]);
-	return tokens.join(' ');
+	return out ? out + NEEDED_TEXT : NEEDED_TEXT;
 }
 
 const B64URL =

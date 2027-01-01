@@ -736,13 +736,15 @@ export class ServiceWorkers {
 				const record = this.match(url, sender.partition);
 				return record ? this.snapshot(record) : null;
 			}
-			case 'getRegistrations':
-				return [...this.#registrations.values()]
-					.filter(
-						(record) =>
-							ownerOf(record) === ownerOf(sender) && !record.uninstalling,
-					)
-					.map((record) => this.snapshot(record));
+			case 'getRegistrations': {
+				const senderOwner = ownerOf(sender);
+				const out: RegistrationSnapshot[] = [];
+				for (const record of this.#registrations.values()) {
+					if (!record.uninstalling && ownerOf(record) === senderOwner)
+						out.push(this.snapshot(record));
+				}
+				return out;
+			}
 			case 'update': {
 				const record = this.#own(sender, args.scope);
 				if (!host)
