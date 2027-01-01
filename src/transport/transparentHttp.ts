@@ -12,6 +12,7 @@ import type {
 	RawHeaders,
 	TransferrableResponse,
 } from '@mercuryworkshop/proxy-transports';
+import { fastCanonicalHost } from '../urlShape';
 import { NETWORK_PARTITION } from './networkPartition';
 import { REQUEST_QUEUE } from './requestQueue';
 import { logTransport, transportLog, wispNote } from './transportLog';

@@ -20,6 +20,7 @@
 // transport's own error text, cut to printable ASCII. Each line is
 // bounded, and so is how many a realm makes in a minute. While the mode is
 // off no trace is made (a call site gets null).
+import { fastCanonicalOrigin } from '../urlShape';
 import { logTransport, transportLog } from './transportLog';
 
 /** the stages, in the order a session goes through them */

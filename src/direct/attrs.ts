@@ -333,6 +333,8 @@ function fastHttpOriginOf(base: string): string | null {
 	if (lastLabelStart >= i) return null;
 	const lc = base.charCodeAt(lastLabelStart);
 	if (lc < 97 || lc > 122) return null;
+	const xn = base.indexOf('xn--', pos);
+	if (xn !== -1 && xn < i) return null;
 	if (i < n && base.charCodeAt(i) === 58) {
 		i++;
 		const pStart = i;
