@@ -4,17 +4,26 @@ import test from 'node:test';
 import esbuild from 'esbuild';
 
 async function loadCrossOrigin(selfOrigin, opaqueRequests = false) {
+	const built = await esbuild.build({
+		entryPoints: ['src/urlShape.ts'],
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		write: false,
+	});
+	const urlShapeSrc = built.outputFiles[0].text;
 	const src = fs.readFileSync('src/inject/dom/modules/CanvasTaint.ts', 'utf8');
-	const start = src.indexOf('const canonicalOriginEnd =');
+	const start = src.indexOf('const own = () =>');
 	const end = src.indexOf('\n\t\t// a load of the page', start);
 	assert.ok(start > 0 && end > start, 'could not slice crossOrigin block');
 	const snippet = `
+${urlShapeSrc.replace(/export\s*\{[^}]*\};?/, '')}
 const opaqueCopies = new Set(['https://opaque.example/img.png']);
 const blobLoads = new Map([['blob:https://page.example/1', 'https://cdn.example/a.png']]);
 const unrouteURL = (_c, u) => u;
 const client = { opaqueRequests: ${opaqueRequests}, url: { url: { origin: ${JSON.stringify(selfOrigin)} } } };
 ${src.slice(start, end)}
-export { crossOrigin, canonicalOriginEnd };
+export { crossOrigin, fastCanonicalOrigin };
 `;
 	const transformed = await esbuild.transform(snippet, { loader: 'ts' });
 	const b64 = Buffer.from(transformed.code).toString('base64');
@@ -22,12 +31,15 @@ export { crossOrigin, canonicalOriginEnd };
 }
 
 test('CanvasTaint crossOrigin matches URL.origin comparison across canonical and edge cases', async () => {
-	const { crossOrigin, canonicalOriginEnd } = await loadCrossOrigin(
+	const { crossOrigin, fastCanonicalOrigin } = await loadCrossOrigin(
 		'https://app.example.com',
 	);
-	assert.ok(canonicalOriginEnd('https://app.example.com/a.png') > 0);
-	assert.equal(canonicalOriginEnd('http://127.0.0.1/a.png'), -1);
-	assert.equal(canonicalOriginEnd('https://APP.EXAMPLE.COM/a.png'), -1);
+	assert.equal(
+		fastCanonicalOrigin('https://app.example.com/a.png'),
+		'https://app.example.com',
+	);
+	assert.equal(fastCanonicalOrigin('http://127.0.0.1/a.png'), null);
+	assert.equal(fastCanonicalOrigin('https://APP.EXAMPLE.COM/a.png'), null);
 
 	const cases = [
 		['', false],
