@@ -11778,7 +11778,13 @@ export class VirtualCanvasRenderingContext2D {
 				strokeOp === 'copy' ||
 				strokeOp === 'destination-out' ||
 				strokeOp === 'destination-in' ||
-				strokeOp === 'lighter') &&
+				strokeOp === 'lighter' ||
+				strokeOp === 'destination-over' ||
+				strokeOp === 'source-in' ||
+				strokeOp === 'source-out' ||
+				strokeOp === 'source-atop' ||
+				strokeOp === 'destination-atop' ||
+				strokeOp === 'xor') &&
 			typeof this._state.strokeStyle === 'string' &&
 			IS_LITTLE_ENDIAN
 		) {
@@ -11976,6 +11982,132 @@ export class VirtualCanvasRenderingContext2D {
 								} else if (effAlpha < 1) {
 									const na = clampByte(da * effAlpha);
 									u32[pIdx] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+								}
+							} else if (strokeOp === 'destination-over') {
+								if (effAlpha > 0) {
+									const dp = u32[pIdx];
+									const da = dp >>> 24;
+									if (da === 255) continue;
+									if (da === 0) {
+										u32[pIdx] = packed;
+									} else {
+										const dstA = da / 255;
+										const wSrc = effAlpha * (1 - dstA);
+										const outA = wSrc + dstA;
+										const r = clampByte(
+											(sr * wSrc + (dp & 255) * dstA) / outA,
+										);
+										const g = clampByte(
+											(sg * wSrc + ((dp >>> 8) & 255) * dstA) / outA,
+										);
+										const b = clampByte(
+											(sb * wSrc + ((dp >>> 16) & 255) * dstA) / outA,
+										);
+										u32[pIdx] =
+											((clampByte(outA * 255) << 24) |
+												(b << 16) |
+												(g << 8) |
+												r) >>>
+											0;
+									}
+								}
+							} else if (strokeOp === 'source-in') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0 || effAlpha <= 0) {
+									u32[pIdx] = 0;
+								} else if (da === 255) {
+									u32[pIdx] = packed;
+								} else {
+									const na = clampByte(effAlpha * da);
+									u32[pIdx] =
+										((na << 24) | (packed & 0x00ffffff)) >>> 0;
+								}
+							} else if (strokeOp === 'source-out') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 255 || effAlpha <= 0) {
+									u32[pIdx] = 0;
+								} else if (da === 0) {
+									u32[pIdx] = packed;
+								} else {
+									const na = clampByte(effAlpha * (1 - da / 255) * 255);
+									u32[pIdx] =
+										((na << 24) | (packed & 0x00ffffff)) >>> 0;
+								}
+							} else if (strokeOp === 'source-atop') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = 0;
+								} else if (effAlpha > 0) {
+									const r = clampByte(srA + (dp & 255) * invSrcA);
+									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+									u32[pIdx] = ((da << 24) | (b << 16) | (g << 8) | r) >>> 0;
+								}
+							} else if (strokeOp === 'destination-atop') {
+								if (effAlpha <= 0) {
+									u32[pIdx] = 0;
+								} else {
+									const dp = u32[pIdx];
+									const da = dp >>> 24;
+									const saByte = packed & 0xff000000;
+									if (da === 0) {
+										u32[pIdx] = packed;
+									} else if (da === 255) {
+										u32[pIdx] = (saByte | (dp & 0x00ffffff)) >>> 0;
+									} else {
+										const dstA = da / 255;
+										const invDstA = 1 - dstA;
+										const r = clampByte(sr * invDstA + (dp & 255) * dstA);
+										const g = clampByte(
+											sg * invDstA + ((dp >>> 8) & 255) * dstA,
+										);
+										const b = clampByte(
+											sb * invDstA + ((dp >>> 16) & 255) * dstA,
+										);
+										u32[pIdx] = (saByte | (b << 16) | (g << 8) | r) >>> 0;
+									}
+								}
+							} else if (strokeOp === 'xor') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (effAlpha <= 0) {
+									if (da === 0) u32[pIdx] = 0;
+								} else if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									u32[pIdx] =
+										invSrcA <= 0
+											? 0
+											: ((clampByte(invSrcA * 255) << 24) |
+													(dp & 0x00ffffff)) >>>
+												0;
+								} else {
+									const dstA = da / 255;
+									const wSrc = effAlpha * (1 - dstA);
+									const wDst = dstA * invSrcA;
+									const outA = clampUnit(wSrc + wDst);
+									if (outA <= 0) {
+										u32[pIdx] = 0;
+									} else {
+										const r = clampByte(
+											(sr * wSrc + (dp & 255) * wDst) / outA,
+										);
+										const g = clampByte(
+											(sg * wSrc + ((dp >>> 8) & 255) * wDst) / outA,
+										);
+										const b = clampByte(
+											(sb * wSrc + ((dp >>> 16) & 255) * wDst) / outA,
+										);
+										u32[pIdx] =
+											((clampByte(outA * 255) << 24) |
+												(b << 16) |
+												(g << 8) |
+												r) >>>
+											0;
+									}
 								}
 							} else if (effAlpha > 0) {
 								const dp = u32[pIdx];
