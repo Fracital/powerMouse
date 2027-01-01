@@ -11437,6 +11437,35 @@ function querySelectorIn(
 					}
 				}
 			}
+			if (
+				(candidates === null || candidates.length > 1) &&
+				subject.attrs.length > 0 &&
+				root._attrQueryCache.size > 0
+			) {
+				const attrs = subject.attrs;
+				for (let i = 0; i < attrs.length; i++) {
+					const attr = attrs[i];
+					if (
+						!attr.caseInsensitive &&
+						attr.name !== 'style' &&
+						(attr.operator === null ||
+							(attr.operator === '=' && attr.value !== null))
+					) {
+						const attrKey =
+							attr.operator === null
+								? attr.name
+								: attr.name + '\0' + attr.value!;
+						const attrCached = root._attrQueryCache.get(attrKey);
+						if (attrCached !== undefined) {
+							if (attrCached.length === 0) return null;
+							if (candidates === null || attrCached.length < candidates.length) {
+								candidates = attrCached;
+								if (candidates.length === 1) break;
+							}
+						}
+					}
+				}
+			}
 		}
 		if (candidates !== null) {
 			for (let i = 0; i < candidates.length; i++) {
@@ -11708,6 +11737,38 @@ function querySelectorAllIn(
 						if (tagCached.length === 0) return [];
 						if (candidates === null || tagCached.length < candidates.length) {
 							candidates = tagCached;
+						}
+					}
+				}
+				if (
+					(candidates === null || candidates.length > 1) &&
+					subject.attrs.length > 0 &&
+					doc._attrQueryCache.size > 0
+				) {
+					const attrs = subject.attrs;
+					for (let i = 0; i < attrs.length; i++) {
+						const attr = attrs[i];
+						if (
+							!attr.caseInsensitive &&
+							attr.name !== 'style' &&
+							(attr.operator === null ||
+								(attr.operator === '=' && attr.value !== null))
+						) {
+							const attrKey =
+								attr.operator === null
+									? attr.name
+									: attr.name + '\0' + attr.value!;
+							const attrCached = doc._attrQueryCache.get(attrKey);
+							if (attrCached !== undefined) {
+								if (attrCached.length === 0) return [];
+								if (
+									candidates === null ||
+									attrCached.length < candidates.length
+								) {
+									candidates = attrCached;
+									if (candidates.length === 1) break;
+								}
+							}
 						}
 					}
 				}
