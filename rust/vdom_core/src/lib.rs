@@ -12280,6 +12280,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2252_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2252_2252;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s752\"></slot></template></dialog></main>",
+			"<div data-m356=\"&#xD83D;&#xDE93;&#xDFEB;&#x110069;&amp;&lt;&gt;&quot;&apos;\" data-n356=\"\u{0137}\u{2674}\u{1f693}\"></div>",
+			"<param name=\"mode\"/><var>v752</var><link rel=\"preconnect\" href=\"//d.example\"/><input type=\"time\"/><meta http-equiv=\"content-type\"/>",
+			"<svg><g><line x1=\"1\" y1=\"1\" x2=\"9\" y2=\"9\" stroke=\"violet\" fill=\"none\"/></g></svg>",
+			"<script>const r652=\"</script><xmp></xmp>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw652</kbd></textarea><title>t752</title><iframe srcdoc=\"<small>s652</small>\"></iframe>",
+			"<object data=\"open&#x752",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
