@@ -9083,7 +9083,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				'NotSupportedError',
 			);
 		}
-		if (!this._popoverOpen) return;
+		if (!this._popoverOpen) {
+			throw createDOMException(
+				"Failed to execute 'hidePopover' on 'HTMLElement': Invalid on popover elements that aren't already showing.",
+				'InvalidStateError',
+			);
+		}
 		this._forceHidePopover(true);
 	}
 
@@ -9161,7 +9166,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const shouldShow = force !== undefined ? force : !this._popoverOpen;
 		if (shouldShow) {
 			this.showPopover(source ? { source } : undefined);
-		} else {
+		} else if (this._popoverOpen) {
 			this.hidePopover();
 		}
 		return this._popoverOpen;
