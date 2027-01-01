@@ -4437,6 +4437,33 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				return;
 			}
+			if (
+				clipMask &&
+				srcA === 1 &&
+				IS_LITTLE_ENDIAN &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const packed =
+					((255 << 24) |
+						((sb & 255) << 16) |
+						((sg & 255) << 8) |
+						(sr & 255)) >>>
+					0;
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+					}
+				}
+				return;
+			}
 			for (let py = yStart; py <= yEnd; py++) {
 				const row = py * cw;
 				for (let px = xStart; px <= xEnd; px++) {

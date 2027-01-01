@@ -122,3 +122,31 @@ test('save()/clip()/restore() preserves clipMask isolation with COW sharing', as
 	assert.equal(buf[(12 * 64 + 12) * 4 + 1], 255);
 	assert.equal(buf[(28 * 64 + 28) * 4 + 1], 255);
 });
+
+test('clipped opaque fillRect Uint32Array fast path matches exact RGBA bytes across 256x256 clip', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 256;
+	const h = 256;
+	const c = new VirtualOffscreenCanvas(w, h);
+	const ctx = c.getContext('2d');
+	ctx.beginPath();
+	ctx.rect(32, 40, 180, 160);
+	ctx.clip();
+	ctx.fillStyle = '#12ab34';
+	ctx.fillRect(0, 0, w, h);
+	const buf = c.getPixelBuffer();
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const off = (y * w + x) * 4;
+			const inside = x >= 32 && x < 212 && y >= 40 && y < 200;
+			if (inside) {
+				assert.equal(buf[off], 0x12);
+				assert.equal(buf[off + 1], 0xab);
+				assert.equal(buf[off + 2], 0x34);
+				assert.equal(buf[off + 3], 255);
+			} else {
+				assert.equal(buf[off + 3], 0);
+			}
+		}
+	}
+});
