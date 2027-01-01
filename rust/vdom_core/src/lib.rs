@@ -17976,6 +17976,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3320_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3320_3320;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><section><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s820\"></slot></template></section></aside>",
+			"<em data-m1054=\"&#xD86C;&#xE278;&#xE298;&amp;&lt;&gt;&quot;&apos;\" data-n1054=\"\u{0337}\u{2849}\u{1f872}\"></em>",
+			"<wbr/><label for=\"m\">v820</label><link rel=\"preload\" href=\"//c.example\"/><input type=\"date\"/><meta name=\"author\"/>",
+			"<svg><g><ellipse cx=\"3\" cy=\"4\" rx=\"6\" ry=\"2\" stroke=\"tan\" fill=\"none\"/></g></svg>",
+			"<script>const r1720=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><b>raw1720</b></textarea><title>t820</title><iframe srcdoc=\"<i>s1720</i>\"></iframe>",
+			"<track src=\"open&#x820",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
