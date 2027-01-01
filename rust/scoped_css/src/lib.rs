@@ -20560,4 +20560,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave3031_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3031_3031;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (color-gamut: p3) { @supports (text-wrap-style: balance) { .z\\:518[data-q=\"\u{0306}\u{2818}\"] { border-block-end-color: currentcolor; background: url(\"a\\76 b.svg\"); scale: 1.25 0.9; } } }",
+            "@container shell795 (min-width: 687rem) { @layer comp795 { :is(.a795, .b795\\:795):where(.c795):has(> .d795) { translate: 10px -4px; } } }",
+            "@font-face { font-family: 'U3031'; src: url('u3031.woff2') format('woff2'); unicode-range: U+095B-096A, U+2818-2828; }",
+            ".bad\\:931[title=\"</style>\" i][data-r= { transform-box: fill-box; }",
+            "/* unclosed </style> .skip931 { text-emphasis-position: over left; }",
+            ".eof[data-e=\"open { background: url('eof931",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w3031-{i} {{ zoom: 1.1;")
+            } else {
+                format!("{r1} {r2} .w3031-{i} {{ font-variant-numeric: lining-nums; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
