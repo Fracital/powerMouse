@@ -1,120 +1,70 @@
 // Scans HTML markup for real `<meta>` start tags while skipping comments,
-// quoted attribute values, and `<script>` / `<style>` raw text elements.
+// quoted attribute values, rawtext/RCDATA elements, `<plaintext>`, and inert
+// `<template>` subtrees.
 const asciiLower = (c: number): number => (c >= 65 && c <= 90 ? c | 32 : c);
 
-const matchTagName = (
-	markup: string,
-	start: number,
-	end: number,
-): 0 | 1 | 2 | 3 | 4 | 5 => {
-	const nameLen = end - start;
-	if (nameLen === 4) {
-		if (
-			asciiLower(markup.charCodeAt(start)) === 109 && // m
-			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
-			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 3)) === 97 // a
-		) {
-			return 1;
+const eqLower = (markup: string, start: number, word: string): boolean => {
+	for (let k = 0; k < word.length; k++) {
+		if (asciiLower(markup.charCodeAt(start + k)) !== word.charCodeAt(k)) {
+			return false;
 		}
-		return 0;
+	}
+	return true;
+};
+
+const isTagEndOrWs = (c: number): boolean =>
+	c === 62 ||
+	c === 32 ||
+	c === 9 ||
+	c === 10 ||
+	c === 12 ||
+	c === 13 ||
+	c === 47;
+
+type TagKind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+
+const CLOSE_NAMES: Record<2 | 3 | 4 | 5 | 6 | 7 | 8 | 9, string> = {
+	2: 'style',
+	3: 'script',
+	4: 'title',
+	5: 'textarea',
+	6: 'xmp',
+	7: 'iframe',
+	8: 'noembed',
+	9: 'noframes',
+};
+
+const matchTagName = (markup: string, start: number, end: number): TagKind => {
+	const nameLen = end - start;
+	if (nameLen === 3) {
+		return eqLower(markup, start, 'xmp') ? 6 : 0;
+	}
+	if (nameLen === 4) {
+		return eqLower(markup, start, 'meta') ? 1 : 0;
 	}
 	if (nameLen === 5) {
-		const c0 = asciiLower(markup.charCodeAt(start));
-		const c1 = asciiLower(markup.charCodeAt(start + 1));
-		if (
-			c0 === 115 && // s
-			c1 === 116 && // t
-			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
-			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
-			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
-		) {
-			return 2;
-		}
-		if (
-			c0 === 116 && // t
-			c1 === 105 && // i
-			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
-			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
-		) {
-			return 4;
-		}
+		if (eqLower(markup, start, 'style')) return 2;
+		if (eqLower(markup, start, 'title')) return 4;
 		return 0;
 	}
 	if (nameLen === 6) {
-		if (
-			asciiLower(markup.charCodeAt(start)) === 115 && // s
-			asciiLower(markup.charCodeAt(start + 1)) === 99 && // c
-			asciiLower(markup.charCodeAt(start + 2)) === 114 && // r
-			asciiLower(markup.charCodeAt(start + 3)) === 105 && // i
-			asciiLower(markup.charCodeAt(start + 4)) === 112 && // p
-			asciiLower(markup.charCodeAt(start + 5)) === 116 // t
-		) {
-			return 3;
-		}
+		if (eqLower(markup, start, 'script')) return 3;
+		if (eqLower(markup, start, 'iframe')) return 7;
 		return 0;
 	}
+	if (nameLen === 7) {
+		return eqLower(markup, start, 'noembed') ? 8 : 0;
+	}
 	if (nameLen === 8) {
-		if (
-			asciiLower(markup.charCodeAt(start)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
-			asciiLower(markup.charCodeAt(start + 2)) === 120 && // x
-			asciiLower(markup.charCodeAt(start + 3)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 4)) === 97 && // a
-			asciiLower(markup.charCodeAt(start + 5)) === 114 && // r
-			asciiLower(markup.charCodeAt(start + 6)) === 101 && // e
-			asciiLower(markup.charCodeAt(start + 7)) === 97 // a
-		) {
-			return 5;
-		}
+		if (eqLower(markup, start, 'textarea')) return 5;
+		if (eqLower(markup, start, 'noframes')) return 9;
+		if (eqLower(markup, start, 'template')) return 11;
+		return 0;
+	}
+	if (nameLen === 9) {
+		return eqLower(markup, start, 'plaintext') ? 10 : 0;
 	}
 	return 0;
-};
-
-const matchesCloseTag = (
-	markup: string,
-	start: number,
-	kind: 2 | 3 | 4 | 5,
-): boolean => {
-	if (kind === 2) {
-		return (
-			asciiLower(markup.charCodeAt(start)) === 115 && // s
-			asciiLower(markup.charCodeAt(start + 1)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
-			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
-			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
-		);
-	}
-	if (kind === 4) {
-		return (
-			asciiLower(markup.charCodeAt(start)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 1)) === 105 && // i
-			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
-			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
-		);
-	}
-	if (kind === 5) {
-		return (
-			asciiLower(markup.charCodeAt(start)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
-			asciiLower(markup.charCodeAt(start + 2)) === 120 && // x
-			asciiLower(markup.charCodeAt(start + 3)) === 116 && // t
-			asciiLower(markup.charCodeAt(start + 4)) === 97 && // a
-			asciiLower(markup.charCodeAt(start + 5)) === 114 && // r
-			asciiLower(markup.charCodeAt(start + 6)) === 101 && // e
-			asciiLower(markup.charCodeAt(start + 7)) === 97 // a
-		);
-	}
-	return (
-		asciiLower(markup.charCodeAt(start)) === 115 && // s
-		asciiLower(markup.charCodeAt(start + 1)) === 99 && // c
-		asciiLower(markup.charCodeAt(start + 2)) === 114 && // r
-		asciiLower(markup.charCodeAt(start + 3)) === 105 && // i
-		asciiLower(markup.charCodeAt(start + 4)) === 112 && // p
-		asciiLower(markup.charCodeAt(start + 5)) === 116 // t
-	);
 };
 
 const HAS_META_G = /<meta(?:\s|\/|>|$)/gi;
@@ -131,6 +81,7 @@ export function collectMetaTags(markup: string): string[] {
 	}
 	if (lastMeta === -1) return tags;
 	let i = 0;
+	let templateDepth = 0;
 	while (i <= lastMeta) {
 		const lt = markup.indexOf('<', i);
 		if (lt === -1 || lt > lastMeta) break;
@@ -159,6 +110,24 @@ export function collectMetaTags(markup: string): string[] {
 						? bangEnd + 4
 						: end + 3;
 				continue;
+			}
+			i = lt + 1;
+			continue;
+		}
+		if (c1 === 47) {
+			if (templateDepth > 0) {
+				const nameStart = lt + 2;
+				const afterPos = nameStart + 8;
+				if (
+					afterPos <= len &&
+					eqLower(markup, nameStart, 'template') &&
+					(afterPos === len || isTagEndOrWs(markup.charCodeAt(afterPos)))
+				) {
+					templateDepth--;
+					const closeEnd = markup.indexOf('>', afterPos);
+					i = closeEnd === -1 ? len : closeEnd + 1;
+					continue;
+				}
 			}
 			i = lt + 1;
 			continue;
@@ -197,13 +166,22 @@ export function collectMetaTags(markup: string): string[] {
 		}
 		if (j >= len) break;
 		if (tagKind === 1) {
-			tags.push(markup.slice(lt, j + 1));
+			if (templateDepth === 0) tags.push(markup.slice(lt, j + 1));
 			i = j + 1;
 			continue;
 		}
-		if (tagKind === 2 || tagKind === 3 || tagKind === 4 || tagKind === 5) {
-			const closeLen =
-				tagKind === 2 || tagKind === 4 ? 5 : tagKind === 3 ? 6 : 8;
+		if (tagKind === 10) {
+			// HTML5 <plaintext> switches the tokenizer to PLAINTEXT until EOF.
+			break;
+		}
+		if (tagKind === 11) {
+			templateDepth++;
+			i = j + 1;
+			continue;
+		}
+		if (tagKind >= 2 && tagKind <= 9) {
+			const closeName = CLOSE_NAMES[tagKind as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9];
+			const closeLen = closeName.length;
 			let search = j + 1;
 			let next = len;
 			while (search < len) {
@@ -211,21 +189,14 @@ export function collectMetaTags(markup: string): string[] {
 				if (idx === -1) break;
 				const nameStart = idx + 2;
 				const afterPos = nameStart + closeLen;
-				if (afterPos <= len && matchesCloseTag(markup, nameStart, tagKind)) {
-					const after = markup.charCodeAt(afterPos);
-					if (
-						after === 62 ||
-						after === 32 ||
-						after === 9 ||
-						after === 10 ||
-						after === 12 ||
-						after === 13 ||
-						after === 47
-					) {
-						const closeEnd = markup.indexOf('>', afterPos);
-						next = closeEnd === -1 ? len : closeEnd + 1;
-						break;
-					}
+				if (
+					afterPos <= len &&
+					eqLower(markup, nameStart, closeName) &&
+					isTagEndOrWs(markup.charCodeAt(afterPos))
+				) {
+					const closeEnd = markup.indexOf('>', afterPos);
+					next = closeEnd === -1 ? len : closeEnd + 1;
+					break;
 				}
 				search = nameStart;
 			}
