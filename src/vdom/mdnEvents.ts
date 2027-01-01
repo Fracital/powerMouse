@@ -73,6 +73,8 @@ export interface VirtualEventModifierInit extends VirtualUIEventInit {
 	modifierSymbolLock?: boolean;
 }
 
+const EMPTY_MODIFIER_SET = new Set<string>();
+
 function buildModifierSet(
 	init: VirtualEventModifierInit,
 	ctrlKey = Boolean(init.ctrlKey),
@@ -80,6 +82,24 @@ function buildModifierSet(
 	altKey = Boolean(init.altKey),
 	metaKey = Boolean(init.metaKey),
 ): Set<string> {
+	if (
+		!ctrlKey &&
+		!shiftKey &&
+		!altKey &&
+		!metaKey &&
+		!init.modifierAltGraph &&
+		!init.modifierCapsLock &&
+		!init.modifierFn &&
+		!init.modifierFnLock &&
+		!init.modifierHyper &&
+		!init.modifierNumLock &&
+		!init.modifierScrollLock &&
+		!init.modifierSuper &&
+		!init.modifierSymbol &&
+		!init.modifierSymbolLock
+	) {
+		return EMPTY_MODIFIER_SET;
+	}
 	const set = new Set<string>();
 	if (ctrlKey) set.add('Control');
 	if (shiftKey) set.add('Shift');
