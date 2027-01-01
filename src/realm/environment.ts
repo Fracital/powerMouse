@@ -401,18 +401,39 @@ export class VirtualCookieJar {
 	getCookieHeader(targetUrl: URL, includeHttpOnly = true): string {
 		this.#pruneExpired();
 		const isSecure = targetUrl.protocol === 'https:';
-		const matched: StoredCookie[] = [];
+		const hostname = targetUrl.hostname;
+		const pathname = targetUrl.pathname || '/';
+		let matched: StoredCookie[] | null = null;
+		let first: StoredCookie | null = null;
+		let needSort = false;
+		let prevPathLen = Infinity;
 		for (const cookie of this.#cookies.values()) {
 			if (!includeHttpOnly && cookie.httpOnly) continue;
 			if (cookie.secure && !isSecure) continue;
-			if (!this.#domainMatches(cookie.domain, targetUrl.hostname)) continue;
-			if (!this.#pathMatches(cookie.path, targetUrl.pathname || '/')) continue;
-			matched.push(cookie);
+			if (!this.#domainMatches(cookie.domain, hostname)) continue;
+			if (!this.#pathMatches(cookie.path, pathname)) continue;
+			const pLen = cookie.path.length;
+			if (first === null) {
+				first = cookie;
+				prevPathLen = pLen;
+			} else {
+				if (matched === null) matched = [first];
+				if (pLen > prevPathLen) needSort = true;
+				prevPathLen = pLen;
+				matched.push(cookie);
+			}
 		}
-		if (matched.length > 1) {
+		if (first === null) return '';
+		if (matched === null) return `${first.name}=${first.value}`;
+		if (needSort) {
 			matched.sort((a, b) => b.path.length - a.path.length);
 		}
-		return matched.map((c) => `${c.name}=${c.value}`).join('; ');
+		let out = `${matched[0].name}=${matched[0].value}`;
+		for (let i = 1; i < matched.length; i++) {
+			const c = matched[i];
+			out += `; ${c.name}=${c.value}`;
+		}
+		return out;
 	}
 
 	list(): StoredCookie[] {
