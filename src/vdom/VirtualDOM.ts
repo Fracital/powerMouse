@@ -537,6 +537,16 @@ function reportListenerError(eventType: string, err: unknown): void {
 	}
 }
 
+function getIsTrusted(this: VirtualEvent): boolean {
+	return TRUSTED_VIRTUAL_EVENTS.has(this);
+}
+
+const IS_TRUSTED_DESC: PropertyDescriptor = Object.freeze({
+	get: getIsTrusted,
+	enumerable: true,
+	configurable: false,
+});
+
 export class VirtualEvent {
 	type: string;
 	bubbles: boolean;
@@ -576,11 +586,7 @@ export class VirtualEvent {
 		this.cancelable = Boolean(opts.cancelable);
 		this.composed = Boolean(opts.composed);
 		this.timeStamp = nextEventTimeStamp();
-		Object.defineProperty(this, 'isTrusted', {
-			get: () => TRUSTED_VIRTUAL_EVENTS.has(this),
-			enumerable: true,
-			configurable: false,
-		});
+		Object.defineProperty(this, 'isTrusted', IS_TRUSTED_DESC);
 	}
 
 	get cancelBubble(): boolean {
