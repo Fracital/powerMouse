@@ -1777,6 +1777,10 @@ export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
 	slotChangeMicrotaskScheduled = true;
 	queueMicrotask(() => {
 		slotChangeMicrotaskScheduled = false;
+		if (pendingSlotChangeQueue.size === 0) {
+			slotChangeFlushCount = 0;
+			return;
+		}
 		slotChangeFlushCount++;
 		const batch = Array.from(pendingSlotChangeQueue);
 		pendingSlotChangeQueue.clear();
