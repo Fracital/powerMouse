@@ -1186,7 +1186,9 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				let pulled = false;
 				let cancelled = false;
 				let cancelReason: unknown;
-				const nullBody = [101, 103, 204, 205, 304].includes(wire.status);
+				const st = wire.status;
+				const nullBody =
+					st === 101 || st === 103 || st === 204 || st === 205 || st === 304;
 				const body = nullBody
 					? null
 					: new global.ReadableStream<Uint8Array>(

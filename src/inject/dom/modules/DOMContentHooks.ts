@@ -1334,7 +1334,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				if (typeof native !== 'function') continue;
 				methods[method] = willInsertNode(
 					native as (inserted: Node, ...args: any[]) => any,
-					['replaceWith', 'before', 'after'].includes(method)
+					method === 'replaceWith' || method === 'before' || method === 'after'
 						? childHook
 						: parentHook,
 				);

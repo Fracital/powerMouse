@@ -4734,7 +4734,9 @@ function genericForward(
 			frameSite !== null &&
 			serverRequest.method === 'GET' &&
 			!context?.bypassCache &&
-			!['no-store', 'reload', 'no-cache'].includes(cacheMode)
+			cacheMode !== 'no-store' &&
+			cacheMode !== 'reload' &&
+			cacheMode !== 'no-cache'
 				? MemoryCache.key(frameSite, credentials, url.toString())
 				: null;
 		const remembered =
@@ -4899,9 +4901,9 @@ function genericForward(
 				headers.delete('age');
 				for (const [name, value] of upstream.headers)
 					if (
-						!['content-length', 'content-type', 'transfer-encoding'].includes(
-							name,
-						)
+						name !== 'content-length' &&
+						name !== 'content-type' &&
+						name !== 'transfer-encoding'
 					)
 						headers.set(name, value);
 			}

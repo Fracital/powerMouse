@@ -3393,10 +3393,12 @@ export class StompController extends EventTarget {
 					this.serviceworker = active;
 			};
 			const proceed = (worker: ServiceWorker) => {
+				const state = worker.state;
 				if (
-					['installing', 'installed', 'activating', 'redundant'].includes(
-						worker.state,
-					)
+					state === 'installing' ||
+					state === 'installed' ||
+					state === 'activating' ||
+					state === 'redundant'
 				)
 					waitForWorker(worker).then(() => {
 						if (this.#closed) return;

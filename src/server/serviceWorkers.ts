@@ -851,9 +851,12 @@ export class ServiceWorkers {
 		const scriptURL = String(args.scriptURL);
 		const scope = String(args.scope);
 		const type: WorkerType = args.type === 'module' ? 'module' : 'classic';
+		const rawUpdateViaCache = String(args.updateViaCache);
 		const updateViaCache = (
-			['imports', 'all', 'none'].includes(String(args.updateViaCache))
-				? args.updateViaCache
+			rawUpdateViaCache === 'imports' ||
+			rawUpdateViaCache === 'all' ||
+			rawUpdateViaCache === 'none'
+				? rawUpdateViaCache
 				: 'imports'
 		) as UpdateViaCache;
 		const failed = (reason: string) =>
@@ -2430,7 +2433,9 @@ export class ServiceWorkers {
 				if (answer.kind === 'error') return Response.error();
 				const wire = answer.response;
 				const body = wire.body ? receiveBody(wire.body) : null;
-				const nullBody = [101, 103, 204, 205, 304].includes(wire.status);
+				const st = wire.status;
+				const nullBody =
+					st === 101 || st === 103 || st === 204 || st === 205 || st === 304;
 				if (nullBody) body?.cancel().catch(() => {});
 				const headers = new Headers(wire.headers);
 				// its type and URL, for the page (the inject reads them)

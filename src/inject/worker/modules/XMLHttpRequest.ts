@@ -746,7 +746,8 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 				if (
 					body !== undefined &&
 					body !== null &&
-					!['GET', 'HEAD'].includes(this.#method)
+					this.#method !== 'GET' &&
+					this.#method !== 'HEAD'
 				) {
 					options.body = body;
 					this.#bodySize =

@@ -539,10 +539,15 @@ export function worldModule(source: string, url: string): string {
 					(last.kind === 'n' && !isBeforeExpression(last.text)) ||
 					(last.kind === 'p' &&
 						(last.text === ')' || last.text === ']' || last.text === '}'));
+				const text = token.text;
 				const continues =
 					token.kind === 'p' &&
-					!['{', '!', '~', '++', '--'].includes(token.text) &&
-					token.text !== '}';
+					text !== '{' &&
+					text !== '!' &&
+					text !== '~' &&
+					text !== '++' &&
+					text !== '--' &&
+					text !== '}';
 				if (ends && !continues) return at - 1;
 			}
 		}
