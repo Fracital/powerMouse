@@ -438,9 +438,12 @@ function importAt(tokens: Token[], index: number): 'call' | 'meta' | null {
 	return 'call';
 }
 
+const IMPORT_CALL_RE = /\bimport\s*(?:\(|\/[/*])/;
+const MODULE_KW_RE = /\b(?:import|export)\b/;
+
 /** an ISOLATED script's source as its world runs it: its `import()` the world's */
 export function worldScript(source: string): string {
-	if (!source.includes('import')) return source;
+	if (!IMPORT_CALL_RE.test(source)) return source;
 	const tokens = tokenize(source);
 	const edits: Edit[] = [];
 	for (let index = 0; index < tokens.length; index++)
@@ -497,7 +500,7 @@ function formatSourceURL(url: string): string {
 }
 
 export function worldModule(source: string, url: string): string {
-	if (!source.includes('import') && !source.includes('export')) {
+	if (!MODULE_KW_RE.test(source)) {
 		const run = `return async function* () { 'use strict'; $world$export({  }); yield;\n${source}\n};`;
 		return `({ i: [], b: [], r: [], f: (function (${MODULE_PARAMETERS}) { ${run} }) })\n//# sourceURL=${formatSourceURL(url)}`;
 	}
