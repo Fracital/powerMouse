@@ -210,11 +210,58 @@ function mask(
 	return bytes;
 }
 
+let b64U16Pairs: Uint16Array | null = null;
+let b64Scratch = new Uint8Array(0);
+let b64ScratchU16 = new Uint16Array(b64Scratch.buffer);
+let b64Latin1Decoder: TextDecoder | null = null;
+
+function getB64U16Pairs(): Uint16Array {
+	if (b64U16Pairs !== null) return b64U16Pairs;
+	const table = new Uint16Array(4096);
+	const isLE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+	for (let i = 0; i < 64; i++) {
+		const c0 = ALPHABET.charCodeAt(i);
+		const base = i << 6;
+		for (let j = 0; j < 64; j++) {
+			const c1 = ALPHABET.charCodeAt(j);
+			table[base | j] = isLE ? c0 | (c1 << 8) : (c0 << 8) | c1;
+		}
+	}
+	b64U16Pairs = table;
+	return table;
+}
+
 /** `bytes` in the URL-safe base64 alphabet, without padding */
 export function base64(bytes: Uint8Array, length = bytes.length): string {
-	const pairs = getB64Pairs();
 	const rest = length % 3;
 	const whole = length - rest;
+	if (length > 128) {
+		const outLen = (whole / 3) * 4 + (rest ? rest + 1 : 0);
+		if (b64Scratch.length < outLen) {
+			const cap = outLen + (outLen & 1);
+			b64Scratch = new Uint8Array(cap);
+			b64ScratchU16 = new Uint16Array(b64Scratch.buffer);
+		}
+		const u16Table = getB64U16Pairs();
+		const u16 = b64ScratchU16;
+		let at = 0;
+		let o = 0;
+		for (; at < whole; at += 3) {
+			const bits = (bytes[at] << 16) | (bytes[at + 1] << 8) | bytes[at + 2];
+			u16[o++] = u16Table[bits >> 12];
+			u16[o++] = u16Table[bits & 0xfff];
+		}
+		if (rest) {
+			const bits = (bytes[at] << 16) | (rest === 2 ? bytes[at + 1] << 8 : 0);
+			u16[o] = u16Table[bits >> 12];
+			if (rest === 2) {
+				b64Scratch[outLen - 1] = ALPHABET.charCodeAt((bits >> 6) & 63);
+			}
+		}
+		b64Latin1Decoder ??= new TextDecoder('latin1');
+		return b64Latin1Decoder.decode(b64Scratch.subarray(0, outLen));
+	}
+	const pairs = getB64Pairs();
 	let out = '';
 	let at = 0;
 	for (; at < whole; at += 3) {
