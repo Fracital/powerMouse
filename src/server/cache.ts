@@ -1483,10 +1483,6 @@ export class MemoryCache {
 				)
 		)
 			return null;
-		// the most recently used last
-		entry.usedAt = now;
-		this.#entries.delete(key);
-		this.#entries.set(key, entry);
 		// made from the entry's fields at once, and given its age there: a
 		// Headers of them first was one more for every hit
 		const response = new Response(entry.body, {
