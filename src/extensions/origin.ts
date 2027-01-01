@@ -174,11 +174,56 @@ export function chromeExtensionURL(id: string, path: unknown): string {
 
 /** a path of the extension's, clean: no leading slash, no `..` past the root */
 export function cleanPath(path: string): string {
-	const raw = String(path);
+	const raw = typeof path === 'string' ? path : String(path);
+	const len = raw.length;
+	let end = len;
 	const q = raw.indexOf('?');
+	if (q !== -1 && q < end) end = q;
 	const h = raw.indexOf('#');
-	const end = q === -1 ? h : h === -1 || q < h ? q : h;
-	const base = end === -1 ? raw : raw.slice(0, end);
+	if (h !== -1 && h < end) end = h;
+	let start = 0;
+	while (start < end && raw.charCodeAt(start) === 47) start++;
+	if (start === end) return '';
+	// Fast path: skip split/array/join when [start, end) has no trailing slash,
+	// no empty segments ("//"), and no "." or ".." segments.
+	if (raw.charCodeAt(end - 1) !== 47) {
+		let clean = true;
+		let segStart = start;
+		for (let i = start; i < end; i++) {
+			const c = raw.charCodeAt(i);
+			if (c === 47) {
+				if (i === segStart) {
+					clean = false;
+					break;
+				}
+				const segLen = i - segStart;
+				if (
+					(segLen === 1 && raw.charCodeAt(segStart) === 46) ||
+					(segLen === 2 &&
+						raw.charCodeAt(segStart) === 46 &&
+						raw.charCodeAt(segStart + 1) === 46)
+				) {
+					clean = false;
+					break;
+				}
+				segStart = i + 1;
+			}
+		}
+		if (clean) {
+			const tailLen = end - segStart;
+			if (
+				!(tailLen === 1 && raw.charCodeAt(segStart) === 46) &&
+				!(
+					tailLen === 2 &&
+					raw.charCodeAt(segStart) === 46 &&
+					raw.charCodeAt(segStart + 1) === 46
+				)
+			) {
+				return start === 0 && end === len ? raw : raw.slice(start, end);
+			}
+		}
+	}
+	const base = start === 0 && end === len ? raw : raw.slice(start, end);
 	const parts: string[] = [];
 	for (const part of base.split('/')) {
 		if (!part || part === '.') continue;
