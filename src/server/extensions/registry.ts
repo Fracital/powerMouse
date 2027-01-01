@@ -1830,7 +1830,9 @@ export class ExtensionRegistry {
 	/** Chrome's Reset to default (ThemeService::UseDefaultTheme): every theme is uninstalled */
 	async resetTheme(): Promise<void> {
 		await this.ready();
-		const themes = [...this.#loaded.values()].filter((loaded) => loaded.theme);
+		const themes: Loaded[] = [];
+		for (const loaded of this.#loaded.values())
+			if (loaded.theme) themes.push(loaded);
 		for (const loaded of themes) await this.#drop(loaded.record.id);
 	}
 
@@ -2691,12 +2693,18 @@ export class ExtensionRegistry {
 	): Promise<unknown> {
 		await this.ready();
 		this.#found(id);
-		const [first, ...others] = [...this.#dnrHosts];
+		const iter = this.#dnrHosts.values();
+		const first = iter.next().value;
 		if (!first)
 			throw new ExtensionError(
 				'unsupported',
 				'declarativeNetRequest is not available yet.',
 			);
+		let others: DnrHost[] | null = null;
+		if (this.#dnrHosts.size > 1) {
+			others = [];
+			for (const host of iter) others.push(host);
+		}
 		// (command, not call: it indexes the changed rules at once)
 		const command = {
 			op: 'call',
@@ -2706,7 +2714,8 @@ export class ExtensionRegistry {
 			userGesture,
 		} as const;
 		const answer = await first.command(command);
-		for (const host of others) await host.command(command).catch(() => {});
+		if (others)
+			for (const host of others) await host.command(command).catch(() => {});
 		return answer;
 	}
 
@@ -3104,9 +3113,12 @@ export class ExtensionRegistry {
 					);
 				return describe(other);
 			}
-			case 'getAll':
+			case 'getAll': {
 				if (!self.granted.has('management')) return [describe(self)];
-				return [...this.#loaded.values()].map(describe);
+				const out: unknown[] = [];
+				for (const loaded of this.#loaded.values()) out.push(describe(loaded));
+				return out;
+			}
 			case 'setEnabled':
 				if (!self.granted.has('management') && args[0] !== id)
 					throw new ExtensionError(

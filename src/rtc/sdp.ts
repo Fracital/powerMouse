@@ -981,7 +981,7 @@ export function stripCandidates(sdp: string): {
 export function offerForStack(
 	offer: string,
 ): { sdp: string; grouped: boolean; protocols: (string | null)[] } | null {
-	const lines = offer.split(/\r?\n/);
+	const lines = offer.indexOf('\r') === -1 ? offer.split('\n') : offer.split(/\r?\n/);
 	const starts: number[] = [];
 	for (let at = 0; at < lines.length; at++)
 		if (lines[at].startsWith('m=')) starts.push(at);

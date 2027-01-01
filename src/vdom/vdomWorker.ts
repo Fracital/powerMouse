@@ -5725,9 +5725,25 @@ export class VdomWorkerRuntime {
 					? docObj.cookie
 					: this.initialCookies;
 			if (cookieStr) {
-				for (const part of cookieStr.split(';')) {
-					const trimmed = part.trim();
-					if (trimmed) cookies.push(trimmed);
+				const len = cookieStr.length;
+				let start = 0;
+				while (start < len) {
+					const semi = cookieStr.indexOf(';', start);
+					let s = start;
+					let e = semi === -1 ? len : semi;
+					while (s < e) {
+						const c = cookieStr.charCodeAt(s);
+						if (c !== 32 && (c < 9 || c > 13)) break;
+						s++;
+					}
+					while (e > s) {
+						const c = cookieStr.charCodeAt(e - 1);
+						if (c !== 32 && (c < 9 || c > 13)) break;
+						e--;
+					}
+					if (e > s) cookies.push(cookieStr.slice(s, e));
+					if (semi === -1) break;
+					start = semi + 1;
 				}
 			}
 			return cookies;

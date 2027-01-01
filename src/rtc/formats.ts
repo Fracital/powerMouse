@@ -88,10 +88,41 @@ export interface Payload {
 /** an `a=fmtp` value's `name=value` parameters */
 export function parseParameters(fmtp: string): Record<string, string> {
 	const parameters: Record<string, string> = Object.create(null);
-	for (const part of fmtp.split(';')) {
-		const at = part.indexOf('=');
-		if (at !== -1)
-			parameters[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+	const len = fmtp.length;
+	let start = 0;
+	while (start < len) {
+		const semi = fmtp.indexOf(';', start);
+		const end = semi === -1 ? len : semi;
+		const at = fmtp.indexOf('=', start);
+		if (at !== -1 && at < end) {
+			let ks = start;
+			let ke = at;
+			while (ks < ke) {
+				const c = fmtp.charCodeAt(ks);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				ks++;
+			}
+			while (ke > ks) {
+				const c = fmtp.charCodeAt(ke - 1);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				ke--;
+			}
+			let vs = at + 1;
+			let ve = end;
+			while (vs < ve) {
+				const c = fmtp.charCodeAt(vs);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				vs++;
+			}
+			while (ve > vs) {
+				const c = fmtp.charCodeAt(ve - 1);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				ve--;
+			}
+			parameters[fmtp.slice(ks, ke)] = fmtp.slice(vs, ve);
+		}
+		if (semi === -1) break;
+		start = semi + 1;
 	}
 	return parameters;
 }
