@@ -14448,6 +14448,11 @@ export class VirtualCanvasRenderingContext2D {
 		const isSquare = cap === 'square';
 		const alongMin = isSquare ? -halfW : 0;
 		const alongMax = isSquare ? len + halfW : len;
+		const halfWSq = halfW * halfW;
+		const segDx = p1.x - p0.x;
+		const segDy = p1.y - p0.y;
+		const segLenSq = segDx * segDx + segDy * segDy;
+		const invSegLenSq = segLenSq > 0 ? 1 / segLenSq : 0;
 		const sxStart = repeatX ? ((minX % sw) + sw) % sw : minX;
 
 		for (let py = minY; py <= yEnd; py++) {
@@ -14463,8 +14468,13 @@ export class VirtualCanvasRenderingContext2D {
 					const cx = px + 0.5;
 					let hit: boolean;
 					if (isRound) {
-						hit =
-							pointToSegmentDistance(cx, cy, p0.x, p0.y, p1.x, p1.y) <= halfW;
+						const rx = cx - p0.x;
+						let tSeg = (rx * segDx + ry * segDy) * invSegLenSq;
+						if (tSeg < 0) tSeg = 0;
+						else if (tSeg > 1) tSeg = 1;
+						const ddx = rx - tSeg * segDx;
+						const ddy = ry - tSeg * segDy;
+						hit = ddx * ddx + ddy * ddy <= halfWSq;
 					} else {
 						const rx = cx - p0.x;
 						const along = rx * ux + ry * uy;
@@ -14658,6 +14668,11 @@ export class VirtualCanvasRenderingContext2D {
 		const isSquare = cap === 'square';
 		const alongMin = isSquare ? -halfW : 0;
 		const alongMax = isSquare ? len + halfW : len;
+		const halfWSq = halfW * halfW;
+		const segDx = p1.x - p0.x;
+		const segDy = p1.y - p0.y;
+		const segLenSq = segDx * segDx + segDy * segDy;
+		const invSegLenSq = segLenSq > 0 ? 1 / segLenSq : 0;
 
 		for (let py = minY; py <= maxY; py++) {
 			const cy = py + 0.5;
@@ -14673,8 +14688,13 @@ export class VirtualCanvasRenderingContext2D {
 				const cx = px + 0.5;
 				let hit: boolean;
 				if (isRound) {
-					hit =
-						pointToSegmentDistance(cx, cy, p0.x, p0.y, p1.x, p1.y) <= halfW;
+					const rx = cx - p0.x;
+					let tSeg = (rx * segDx + ry * segDy) * invSegLenSq;
+					if (tSeg < 0) tSeg = 0;
+					else if (tSeg > 1) tSeg = 1;
+					const ddx = rx - tSeg * segDx;
+					const ddy = ry - tSeg * segDy;
+					hit = ddx * ddx + ddy * ddy <= halfWSq;
 				} else {
 					const rx = cx - p0.x;
 					const along = rx * ux + ry * uy;
