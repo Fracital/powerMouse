@@ -106,6 +106,7 @@ import {
 } from '../version';
 import {
 	isLinkRoute,
+	LINK_SEGMENT,
 	makesSelfLink,
 	sameContext,
 	selfContext,
@@ -3070,8 +3071,10 @@ function addressShaped(pathname: string): boolean {
 function answerFor(
 	event: FetchEvent,
 	pathname: string,
+	knownRef?: ControllerRef,
 ): Promise<Response> | null {
-	const ref = controllerFor(pathname) ?? closedFor(event.request, pathname);
+	const ref =
+		knownRef ?? controllerFor(pathname) ?? closedFor(event.request, pathname);
 	if (ref) {
 		// the server is still opening its databases: decide once it's up
 		if (ref.ready && !ref.ready.router.willRoute(event.request.url))
@@ -3132,6 +3135,7 @@ async function registered(
 
 /** the scope `pathname` is a link route of (src/visited.ts), if it is one */
 function linkScopeOf(pathname: string): string | null {
+	if (!pathname.includes(LINK_SEGMENT)) return null;
 	const own = scopePathname();
 	if (isLinkRoute(pathname, own)) return own;
 	for (const ref of controllers.values()) {
@@ -3846,6 +3850,7 @@ function syncProbe(event: FetchEvent, pathname: string): boolean {
  * document is parsed)
  */
 function srcdocClaim(event: FetchEvent, pathname: string): boolean {
+	if (!pathname.includes(SRCDOC_CLAIM)) return false;
 	const ref = controllerFor(pathname);
 	const prefix = `${ref?.directory}${SRCDOC_CLAIM}/`;
 	const token = pathname.slice(prefix.length);
@@ -4081,18 +4086,17 @@ function dispatch(event: FetchEvent) {
 		);
 		return;
 	}
+	let ref = controllerFor(pathname);
 	// in the revive window an address whose controller has not answered yet
 	// waits for it, before another controller could take it over as an orphan
-	if (
-		!controllerFor(pathname) &&
-		!closedFor(event.request, pathname) &&
-		Date.now() - reviveFrom < REVIVE_HOLD_MS &&
-		addressShaped(pathname)
-	) {
-		event.respondWith(heldForRevive(event, pathname));
-		return;
+	if (!ref && Date.now() - reviveFrom < REVIVE_HOLD_MS) {
+		ref = closedFor(event.request, pathname);
+		if (!ref && addressShaped(pathname)) {
+			event.respondWith(heldForRevive(event, pathname));
+			return;
+		}
 	}
-	const answer = answerFor(event, pathname);
+	const answer = answerFor(event, pathname, ref);
 	if (answer)
 		event.respondWith(
 			event.request.mode === 'navigate' ? lasting(event, answer) : answer,
