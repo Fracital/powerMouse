@@ -43,8 +43,13 @@ export function ancestorAllowed(
 	if (origin === 'null') return false;
 	try {
 		// (an extension's page as the ancestor is judged as any origin)
-		const ancestor = new URL(`${origin}/`);
-		return sources.some((source) => sourceMatches(source, ancestor, self));
+		const n = sources.length;
+		if (n === 0) return false;
+		const facts = makeUrlFacts(new URL(`${origin}/`), self, false);
+		for (let i = 0; i < n; i++) {
+			if (sourceMatchesFacts(sources[i], facts)) return true;
+		}
+		return false;
 	} catch (error) {
 		return false;
 	}
