@@ -293,21 +293,49 @@ export function renderChrome(
 	lines.push(`o=- ${options.sessionId} ${options.version} IN IP4 127.0.0.1`);
 	lines.push('s=-');
 	lines.push('t=0 0');
-	const mids = parsed.medias.map(
-		(media) => first(media.attributes, 'mid') ?? '',
-	);
-	let group = first(parsed.session, 'group') ?? `BUNDLE ${mids.join(' ')}`;
+	const medias = parsed.medias;
+	const sections = options.sections;
+	let rejected: Set<string> | null = null;
+	let group = first(parsed.session, 'group');
+	if (group !== null) {
+		if (sections) {
+			for (let i = 0; i < medias.length; i++) {
+				const mid = first(medias[i].attributes, 'mid') ?? '';
+				if (sections.get(mid)?.rejected) {
+					if (!rejected) rejected = new Set();
+					rejected.add(mid);
+				}
+			}
+		}
+	} else {
+		let midsText = '';
+		for (let i = 0; i < medias.length; i++) {
+			const mid = first(medias[i].attributes, 'mid') ?? '';
+			if (sections?.get(mid)?.rejected) {
+				if (!rejected) rejected = new Set();
+				rejected.add(mid);
+			}
+			midsText = i === 0 ? mid : `${midsText} ${mid}`;
+		}
+		group = `BUNDLE ${midsText}`;
+	}
 	// an answer that rejects a section takes it out of the group, and
 	// writes the group when that leaves it empty
-	const rejected = mids.filter((mid) => options.sections?.get(mid)?.rejected);
-	if (rejected.length)
-		group = group
-			.split(' ')
-			.filter((word) => !rejected.includes(word))
-			.join(' ');
+	if (rejected) {
+		const words = group.split(' ');
+		let nextGroup = '';
+		let firstWord = true;
+		for (let i = 0; i < words.length; i++) {
+			const word = words[i];
+			if (rejected.has(word)) continue;
+			nextGroup = firstWord ? word : `${nextGroup} ${word}`;
+			firstWord = false;
+		}
+		group = nextGroup;
+	}
 	// no section left in the bundle (none at all, or each one stopped), or
 	// an answer to an offer that had no group: no line
-	if (!parsed.ungrouped && (group.trim() !== 'BUNDLE' || rejected.length))
+	if (!parsed.ungrouped && (group.trim() !== 'BUNDLE' || rejected !== null))
 		lines.push(`a=group:${group}`);
 	if (!parsed.bare) lines.push('a=extmap-allow-mixed');
 	// the streams the description's senders are in, in name order
@@ -504,6 +532,8 @@ function sameParameters(a: string | undefined, b: string | undefined) {
 	return read(a) === read(b);
 }
 
+const APT_RE = /(?:^|;)\s*apt=(\d+)/;
+
 /**
  * The payloads of `formats` a transceiver's codec preferences keep, in
  * their order, as Chrome writes them (measured on 152 and 156): a codec
@@ -560,14 +590,30 @@ function preferredFormats(
 		return legacy || carried === undefined || kept.includes(carried);
 	});
 	if (!codecs.some((codec) => subtype(codec) === 'rtx')) return chosen;
-	return chosen.flatMap((pt) => [
-		pt,
-		...formats.filter(
-			(repair) =>
-				nameOf(repair) === 'rtx' &&
-				/(?:^|;)\s*apt=(\d+)/.exec(own.fmtp.get(repair) ?? '')?.[1] === pt,
-		),
-	]);
+	const rtxByApt = new Map<string, string[]>();
+	for (let i = 0; i < formats.length; i++) {
+		const repair = formats[i];
+		if (nameOf(repair) !== 'rtx') continue;
+		const match = APT_RE.exec(own.fmtp.get(repair) ?? '');
+		if (!match) continue;
+		const apt = match[1];
+		let list = rtxByApt.get(apt);
+		if (!list) {
+			list = [];
+			rtxByApt.set(apt, list);
+		}
+		list.push(repair);
+	}
+	const out: string[] = [];
+	for (let i = 0; i < chosen.length; i++) {
+		const pt = chosen[i];
+		out.push(pt);
+		const repairs = rtxByApt.get(pt);
+		if (repairs) {
+			for (let j = 0; j < repairs.length; j++) out.push(repairs[j]);
+		}
+	}
+	return out;
 }
 
 /**
