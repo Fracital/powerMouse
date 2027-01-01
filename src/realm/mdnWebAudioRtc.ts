@@ -1760,52 +1760,90 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 		const mono = out[0];
 
 		if (oscType === 'sine') {
-			let curSin = 0;
-			let curCos = 1;
-			let stepSin = 0;
-			let stepCos = 1;
-			let prevFreq = NaN;
-			let phasorReady = false;
-			let renorm = 0;
-			for (let i = 0; i < length; i++) {
-				const t = startTime + i * invSr;
-				if (t < startAt || t >= stopAt) {
-					continue;
-				}
-				const detuneVal = this.detune._getValueAtTime(t);
+			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
+				const detuneVal = this.detune._getValueAtTime(startTime);
 				const freq =
 					detuneVal === 0
-						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-				if (freq !== prevFreq) {
-					prevFreq = freq;
-					phasorReady = false;
-					mono[i] = Math.sin(phase);
-				} else if (!phasorReady) {
-					const inc = freq * twoPiInvSr;
-					stepCos = Math.cos(inc);
-					stepSin = Math.sin(inc);
-					curCos = Math.cos(phase);
-					curSin = Math.sin(phase);
-					phasorReady = true;
-					renorm = 0;
-					mono[i] = curSin;
-					const nextCos = curCos * stepCos - curSin * stepSin;
-					curSin = curSin * stepCos + curCos * stepSin;
-					curCos = nextCos;
-				} else {
-					if (++renorm === 256) {
+						? this.frequency._getValueAtTime(startTime)
+						: this.frequency._getValueAtTime(startTime) *
+							Math.pow(2, detuneVal / 1200);
+				const inc = freq * twoPiInvSr;
+				const stepCos = Math.cos(inc);
+				const stepSin = Math.sin(inc);
+				let curCos = 1;
+				let curSin = 0;
+				let renorm = 0;
+				let started = false;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					if (!started) {
+						started = true;
+						mono[i] = Math.sin(0);
+					} else if (++renorm === 256) {
 						const invLen = 1 / Math.sqrt(curCos * curCos + curSin * curSin);
 						curCos *= invLen;
 						curSin *= invLen;
 						renorm = 0;
+						mono[i] = curSin;
+					} else {
+						mono[i] = curSin;
 					}
-					mono[i] = curSin;
 					const nextCos = curCos * stepCos - curSin * stepSin;
 					curSin = curSin * stepCos + curCos * stepSin;
 					curCos = nextCos;
 				}
-				phase += freq * twoPiInvSr;
+			} else {
+				let curSin = 0;
+				let curCos = 1;
+				let stepSin = 0;
+				let stepCos = 1;
+				let prevFreq = NaN;
+				let phasorReady = false;
+				let renorm = 0;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					const detuneVal = this.detune._getValueAtTime(t);
+					const freq =
+						detuneVal === 0
+							? this.frequency._getValueAtTime(t)
+							: this.frequency._getValueAtTime(t) *
+								Math.pow(2, detuneVal / 1200);
+					if (freq !== prevFreq) {
+						prevFreq = freq;
+						phasorReady = false;
+						mono[i] = Math.sin(phase);
+					} else if (!phasorReady) {
+						const inc = freq * twoPiInvSr;
+						stepCos = Math.cos(inc);
+						stepSin = Math.sin(inc);
+						curCos = Math.cos(phase);
+						curSin = Math.sin(phase);
+						phasorReady = true;
+						renorm = 0;
+						mono[i] = curSin;
+						const nextCos = curCos * stepCos - curSin * stepSin;
+						curSin = curSin * stepCos + curCos * stepSin;
+						curCos = nextCos;
+					} else {
+						if (++renorm === 256) {
+							const invLen = 1 / Math.sqrt(curCos * curCos + curSin * curSin);
+							curCos *= invLen;
+							curSin *= invLen;
+							renorm = 0;
+						}
+						mono[i] = curSin;
+						const nextCos = curCos * stepCos - curSin * stepSin;
+						curSin = curSin * stepCos + curCos * stepSin;
+						curCos = nextCos;
+					}
+					phase += freq * twoPiInvSr;
+				}
 			}
 		} else if (oscType === 'square') {
 			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
@@ -1972,32 +2010,76 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 			const real = this.#periodicWave._real;
 			const imag = this.#periodicWave._imag;
 			const len = real.length;
-			for (let i = 0; i < length; i++) {
-				const t = startTime + i * invSr;
-				if (t < startAt || t >= stopAt) {
-					continue;
-				}
-				const detuneVal = this.detune._getValueAtTime(t);
+			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
+				const detuneVal = this.detune._getValueAtTime(startTime);
 				const freq =
 					detuneVal === 0
-						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-				let sum = 0;
-				if (len > 1) {
-					const c1 = Math.cos(phase);
-					const s1 = Math.sin(phase);
-					let ck = c1;
-					let sk = s1;
-					sum = real[1] * ck + imag[1] * sk;
-					for (let k = 2; k < len; k++) {
-						const nextC = ck * c1 - sk * s1;
-						sk = sk * c1 + ck * s1;
-						ck = nextC;
-						sum += real[k] * ck + imag[k] * sk;
+						? this.frequency._getValueAtTime(startTime)
+						: this.frequency._getValueAtTime(startTime) *
+							Math.pow(2, detuneVal / 1200);
+				const inc = freq * twoPiInvSr;
+				const stepCos = Math.cos(inc);
+				const stepSin = Math.sin(inc);
+				let curCos = 1;
+				let curSin = 0;
+				let renorm = 0;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
 					}
+					if (++renorm === 256) {
+						const invLen = 1 / Math.sqrt(curCos * curCos + curSin * curSin);
+						curCos *= invLen;
+						curSin *= invLen;
+						renorm = 0;
+					}
+					let sum = 0;
+					if (len > 1) {
+						let ck = curCos;
+						let sk = curSin;
+						sum = real[1] * ck + imag[1] * sk;
+						for (let k = 2; k < len; k++) {
+							const nextC = ck * curCos - sk * curSin;
+							sk = sk * curCos + ck * curSin;
+							ck = nextC;
+							sum += real[k] * ck + imag[k] * sk;
+						}
+					}
+					mono[i] = sum;
+					const nextCos = curCos * stepCos - curSin * stepSin;
+					curSin = curSin * stepCos + curCos * stepSin;
+					curCos = nextCos;
 				}
-				mono[i] = sum;
-				phase += freq * twoPiInvSr;
+			} else {
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					const detuneVal = this.detune._getValueAtTime(t);
+					const freq =
+						detuneVal === 0
+							? this.frequency._getValueAtTime(t)
+							: this.frequency._getValueAtTime(t) *
+								Math.pow(2, detuneVal / 1200);
+					let sum = 0;
+					if (len > 1) {
+						const c1 = Math.cos(phase);
+						const s1 = Math.sin(phase);
+						let ck = c1;
+						let sk = s1;
+						sum = real[1] * ck + imag[1] * sk;
+						for (let k = 2; k < len; k++) {
+							const nextC = ck * c1 - sk * s1;
+							sk = sk * c1 + ck * s1;
+							ck = nextC;
+							sum += real[k] * ck + imag[k] * sk;
+						}
+					}
+					mono[i] = sum;
+					phase += freq * twoPiInvSr;
+				}
 			}
 		}
 
