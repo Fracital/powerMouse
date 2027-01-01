@@ -14462,6 +14462,20 @@ function parseHTMLInto(
 			) {
 				const commentDoc =
 					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				// HTML 13.2.5.42/43: abrupt closing of empty comment <!--> and <!--->.
+				if (html.charCodeAt(pos + 4) === 62) {
+					target.appendChild(commentDoc.createComment(''));
+					pos += 5;
+					continue;
+				}
+				if (
+					html.charCodeAt(pos + 4) === 45 &&
+					html.charCodeAt(pos + 5) === 62
+				) {
+					target.appendChild(commentDoc.createComment(''));
+					pos += 6;
+					continue;
+				}
 				const end = html.indexOf('-->', pos + 4);
 				if (end < 0) {
 					target.appendChild(commentDoc.createComment(html.slice(pos + 4)));
