@@ -23560,4 +23560,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave3481_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3481_3481;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (prefers-reduced-motion: reduce) { @supports (text-wrap: nowrap) { .z\\:718[data-n=\"\u{0351}\u{28e0}\"] { border-left-color: currentcolor; background: url(\"y\\6f z.svg\"); place-content: start end; } } }",
+            "@container shell995 (min-width: 911rem) { @layer comp995 { :is(.a995, .b995\\:995):where(.c995):has(> .d995) { place-items: end start; } } }",
+            "@font-face { font-family: 'U3481'; src: url('u3481.woff2') format('woff2'); unicode-range: U+0CE4-0CF3, U+28E0-28F0; }",
+            ".bad\\:1131[title=\"</style>\" i][data-p= { column-gap: 43rem; }",
+            "/* unclosed </style> .skip1131 { text-emphasis-position: over left; }",
+            ".eof[data-c=\"open { background: url('eof1131",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w3481-{i} {{ row-gap: 42.5rem;")
+            } else {
+                format!("{r1} {r2} .w3481-{i} {{ font-variant-numeric: lining-nums; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
