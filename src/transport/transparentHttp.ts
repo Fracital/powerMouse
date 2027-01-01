@@ -668,20 +668,31 @@ function buildTransparentHeaders(
 	if (!hasAgent && typeof navigator !== 'undefined' && navigator.userAgent)
 		out.push(['user-agent', navigator.userAgent]);
 	if (!hasType && contentType) out.push(['content-type', contentType]);
-	const upper = method.toUpperCase();
 	if (!hasLength) {
 		if (body instanceof Uint8Array)
 			out.push(['content-length', String(body.byteLength)]);
-		else if (body === null && (upper === 'POST' || upper === 'PUT'))
+		else if (
+			body === null &&
+			(method === 'POST' ||
+				method === 'PUT' ||
+				(method !== 'GET' &&
+					method !== 'HEAD' &&
+					(method.length === 4 || method.length === 3) &&
+					(method.toUpperCase() === 'POST' || method.toUpperCase() === 'PUT')))
+		)
 			out.push(['content-length', '0']);
 	}
 	return out;
 }
 
 function httpVersionFromProto(proto: string): string {
-	const p = proto.toLowerCase();
-	if (p === 'h3') return '3';
-	if (p === 'h2') return '2';
+	if (proto === 'h2') return '2';
+	if (proto === 'h3') return '3';
+	if (proto.length === 2) {
+		const p = proto.toLowerCase();
+		if (p === 'h3') return '3';
+		if (p === 'h2') return '2';
+	}
 	return '1.1';
 }
 
@@ -695,7 +706,11 @@ function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
 			(name === 'content-encoding' || name.toLowerCase() === 'content-encoding')
 		) {
 			if (encoding) return null; // multiple encodings: leave untouched
-			encoding = header[1].trim().toLowerCase();
+			const raw = header[1];
+			encoding =
+				raw === 'gzip' || raw === 'deflate' || raw === 'br'
+					? raw
+					: raw.trim().toLowerCase();
 		}
 	}
 	if (encoding === 'gzip' || encoding === 'x-gzip') return 'gzip';
@@ -1339,7 +1354,12 @@ export default class TransparentHttpTransport implements ProxyTransport {
 			let responseBody: ReadableStream<Uint8Array> = rawStream;
 			const encoding =
 				!endOnHead &&
-				stream.method.toUpperCase() !== 'HEAD' &&
+				!(
+					stream.method === 'HEAD' ||
+					(stream.method.length === 4 &&
+						stream.method !== 'POST' &&
+						stream.method.toUpperCase() === 'HEAD')
+				) &&
 				head.status !== 204 &&
 				head.status !== 205 &&
 				head.status !== 304 &&

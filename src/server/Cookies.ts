@@ -341,7 +341,13 @@ function sameSiteAllows(
 			return false;
 		case 'lax': {
 			if (!context.navigation) return false;
-			const method = (context.method ?? 'GET').toUpperCase();
+			const rawMethod = context.method;
+			const method =
+				!rawMethod || rawMethod === 'GET'
+					? 'GET'
+					: rawMethod === 'POST' || rawMethod === 'HEAD'
+						? rawMethod
+						: rawMethod.toUpperCase();
 			if (SAFE_METHODS.includes(method)) return true;
 			// Lax+POST 2-minute grace (Chromium/Firefox): cookies defaulted to
 			// Lax (no explicit SameSite attribute) still accompany top-level

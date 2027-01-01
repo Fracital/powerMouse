@@ -727,7 +727,13 @@ class DirectLoaderImpl implements DirectLoader {
 			await this.transport.init();
 		}
 		let currentUrl = new URL(rawUrl);
-		let method = (init?.method || 'GET').toUpperCase();
+		const rawMethod = init?.method;
+		let method =
+			!rawMethod || rawMethod === 'GET'
+				? 'GET'
+				: rawMethod === 'POST' || rawMethod === 'HEAD'
+					? rawMethod
+					: rawMethod.toUpperCase();
 		let body = init?.body ?? null;
 
 		try {
@@ -851,7 +857,13 @@ class DirectLoaderImpl implements DirectLoader {
 			signal?: AbortSignal;
 		},
 	): Promise<CachedResponse> {
-		const method = (init?.method || 'GET').toUpperCase();
+		const rawMethod = init?.method;
+		const method =
+			!rawMethod || rawMethod === 'GET'
+				? 'GET'
+				: rawMethod === 'POST' || rawMethod === 'HEAD'
+					? rawMethod
+					: rawMethod.toUpperCase();
 		const hasCustomAuth = Boolean(
 			init?.headers &&
 			(init.headers['authorization'] || init.headers['Authorization']),

@@ -681,7 +681,12 @@ export function installDirectShim(
 	const onClick = (ev: Event) => {
 		if (ev.defaultPrevented) return;
 		let cur = ev.target as Element | null;
-		while (cur && cur.tagName.toUpperCase() !== 'A' && cur.tagName !== 'AREA')
+		while (
+			cur &&
+			cur.tagName !== 'A' &&
+			cur.tagName !== 'a' &&
+			cur.tagName !== 'AREA'
+		)
 			cur = cur.parentElement;
 		if (!cur) return;
 		const rawHref = Reflect.apply(nativeGetAttr, cur, ['href']) as

@@ -377,12 +377,19 @@ export function h3RequestHeaders(
 	// what epoxy adds when the caller leaves them out
 	if (!agent) out.push(['user-agent', navigator.userAgent]);
 	if (!type && contentType) out.push(['content-type', contentType]);
-	const upper = method.toUpperCase();
-	const bodyMethod = upper === 'POST' || upper === 'PUT';
 	if (!length) {
 		if (h3 instanceof Uint8Array)
 			out.push(['content-length', String(h3.byteLength)]);
-		else if (h3 === null && bodyMethod) out.push(['content-length', '0']);
+		else if (
+			h3 === null &&
+			(method === 'POST' ||
+				method === 'PUT' ||
+				(method !== 'GET' &&
+					method !== 'HEAD' &&
+					(method.length === 4 || method.length === 3) &&
+					(method.toUpperCase() === 'POST' || method.toUpperCase() === 'PUT')))
+		)
+			out.push(['content-length', '0']);
 	}
 	return out;
 }
