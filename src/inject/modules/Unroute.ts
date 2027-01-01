@@ -568,7 +568,8 @@ export default class UnrouteModule extends Module<Client> {
 			pageName(entry as PerformanceEntry) !== null &&
 			!madeForChild(entry) &&
 			(client.admitEntry?.(entry) ?? true);
-		const visible = (entries: PerformanceEntry[]) => entries.filter(pageEntry);
+		const visible = (entries: PerformanceEntry[]) =>
+			entries.length ? entries.filter(pageEntry) : entries;
 		const filterList = <T extends Function>(fn: T) =>
 			proxyModule.wrapFunction(fn, (target, that, args) =>
 				visible(Reflect.apply(target, that, args)),
@@ -1812,11 +1813,22 @@ export default class UnrouteModule extends Module<Client> {
 					: Reflect.deleteProperty(pageOwn, key);
 			},
 			ownKeys: (target) => {
-				let keys = Reflect.ownKeys(target);
-				if (limited(LIMIT) && !Reflect.getOwnPropertyDescriptor(pageOwn, LIMIT))
-					keys = keys.filter((key) => key !== LIMIT);
-				if (pinned) return keys;
-				const shown = keys.filter((key) => key !== KEY);
+				const keys = Reflect.ownKeys(target);
+				const dropLimit =
+					limited(LIMIT) && !Reflect.getOwnPropertyDescriptor(pageOwn, LIMIT);
+				const dropKey = !pinned;
+				const li = dropLimit ? keys.indexOf(LIMIT) : -1;
+				const ki = dropKey ? keys.indexOf(KEY) : -1;
+				let shown: (string | symbol)[];
+				if (li === -1 && ki === -1) {
+					shown = keys;
+				} else {
+					shown = [];
+					for (let i = 0; i < keys.length; i++) {
+						if (i !== li && i !== ki) shown.push(keys[i]);
+					}
+				}
+				if (pinned) return shown;
 				// a property the page made comes after the string keys Error had
 				if (Reflect.getOwnPropertyDescriptor(pageOwn, KEY)) {
 					const symbol = shown.findIndex((key) => typeof key === 'symbol');

@@ -80,7 +80,6 @@ const SMALL_VALUE = 2048;
 /** and the most of them, in characters, about 20 of the bridge's cookies */
 const SMALL_TOTAL = 48 * 1024;
 
-
 /**
  * how long an operation a document sent asynchronously waits for the one
  * before it: one that never arrives (its request failed) must not hold the
@@ -546,22 +545,29 @@ export default class Storage {
 	 */
 	async getAll(origin: string): Promise<[string, string][]> {
 		await this.settled(origin);
-		return (
-			await this.db.getAllFromIndex(
-				this.store,
-				'origin',
-				IDBKeyRange.only(origin),
-			)
-		).map(({ item, value }: ItemEntry) => [item, value]);
+		const entries: ItemEntry[] = await this.db.getAllFromIndex(
+			this.store,
+			'origin',
+			IDBKeyRange.only(origin),
+		);
+		const out = new Array<[string, string]>(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			out[i] = [entry.item, entry.value];
+		}
+		return out;
 	}
 	async getKeys(origin: string): Promise<string[]> {
-		return (
-			await this.db.getAllFromIndex(
-				this.store,
-				'origin',
-				IDBKeyRange.only(origin),
-			)
-		).map(({ item }: ItemEntry) => item);
+		const entries: ItemEntry[] = await this.db.getAllFromIndex(
+			this.store,
+			'origin',
+			IDBKeyRange.only(origin),
+		);
+		const out = new Array<string>(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			out[i] = entries[i].item;
+		}
+		return out;
 	}
 	private async deleteKeys(origin: string, keys: string[]) {
 		if (!keys.length) return;
