@@ -113,8 +113,50 @@ function essenceOf(one: string): string {
 	return (semi === -1 ? one : one.slice(0, semi)).trim().toLowerCase();
 }
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
 function charsetOf(one: string): string | null {
-	return one.includes(';') ? (CHARSET_PARAM_RE.exec(one)?.[1] ?? null) : null;
+	let semi = one.indexOf(';');
+	if (semi === -1) return null;
+	const len = one.length;
+	while (semi !== -1) {
+		let i = semi + 1;
+		while (i < len && isAsciiWs(one.charCodeAt(i))) i++;
+		if (
+			i + 7 < len &&
+			(one.charCodeAt(i) | 32) === 99 &&
+			(one.charCodeAt(i + 1) | 32) === 104 &&
+			(one.charCodeAt(i + 2) | 32) === 97 &&
+			(one.charCodeAt(i + 3) | 32) === 114 &&
+			(one.charCodeAt(i + 4) | 32) === 115 &&
+			(one.charCodeAt(i + 5) | 32) === 101 &&
+			(one.charCodeAt(i + 6) | 32) === 116
+		) {
+			let j = i + 7;
+			while (j < len && isAsciiWs(one.charCodeAt(j))) j++;
+			if (j < len && one.charCodeAt(j) === 61) {
+				j++;
+				while (j < len && isAsciiWs(one.charCodeAt(j))) j++;
+				if (j < len && one.charCodeAt(j) === 34) {
+					const close = one.indexOf('"', j + 1);
+					if (close !== -1) return one.slice(j, close + 1);
+				}
+				const start = j;
+				while (j < len) {
+					const c = one.charCodeAt(j);
+					if (c === 59 || isAsciiWs(c)) break;
+					if (c > 127) return CHARSET_PARAM_RE.exec(one)?.[1] ?? null;
+					j++;
+				}
+				return one.slice(start, j);
+			}
+		} else if (i < len && one.charCodeAt(i) > 127) {
+			return CHARSET_PARAM_RE.exec(one)?.[1] ?? null;
+		}
+		semi = one.indexOf(';', semi + 1);
+	}
+	return null;
 }
 
 function paramKey(part: string): string {
