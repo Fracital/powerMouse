@@ -3828,7 +3828,17 @@ export class VirtualCanvasPattern {
 		return this._isIdentity;
 	}
 
-	_inverseFields(): [number, number, number, number, number, number] {
+	_inverseFields(): [number, number, number, number, number, number] | null {
+		if (
+			!Number.isFinite(this._invA) ||
+			!Number.isFinite(this._invB) ||
+			!Number.isFinite(this._invC) ||
+			!Number.isFinite(this._invD) ||
+			!Number.isFinite(this._invE) ||
+			!Number.isFinite(this._invF)
+		) {
+			return null;
+		}
 		return [
 			this._invA,
 			this._invB,
@@ -6938,7 +6948,6 @@ export class VirtualCanvasRenderingContext2D {
 			IS_LITTLE_ENDIAN &&
 			(this._state.fillStyle instanceof VirtualCanvasGradient ||
 				(this._state.fillStyle instanceof VirtualCanvasPattern &&
-					this._state.fillStyle._isIdentityTransform() &&
 					this._state.fillStyle.source !== this.canvas))
 		) {
 			if (this._fillRectGradPatOp(x, y, w, h)) return;
@@ -7258,8 +7267,8 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalAlpha <= 1 &&
 			IS_LITTLE_ENDIAN &&
 			fillStyle instanceof VirtualCanvasPattern &&
-			fillStyle._isIdentityTransform() &&
-			fillStyle.source !== this.canvas
+			fillStyle.source !== this.canvas &&
+			(fillStyle._isIdentityTransform() || fillStyle._inverseFields() !== null)
 		) {
 			const srcBuf = fillStyle.source.getPixelBuffer();
 			const dstBuf = this.canvas.getPixelBuffer();
@@ -7292,8 +7301,9 @@ export class VirtualCanvasRenderingContext2D {
 			IS_LITTLE_ENDIAN &&
 			(fillStyle instanceof VirtualCanvasGradient ||
 				(fillStyle instanceof VirtualCanvasPattern &&
-					fillStyle._isIdentityTransform() &&
-					fillStyle.source !== this.canvas))
+					fillStyle.source !== this.canvas &&
+					(fillStyle._isIdentityTransform() ||
+						fillStyle._inverseFields() !== null)))
 		) {
 			if (
 				this._rasterizeFillGradPatOp(
@@ -12686,17 +12696,9 @@ export class VirtualCanvasRenderingContext2D {
 		ga: number,
 		clipMask: Uint8Array | null,
 	): boolean {
-		const [invA, invB, invC, invD, invE, invF] = pat._inverseFields();
-		if (
-			!Number.isFinite(invA) ||
-			!Number.isFinite(invB) ||
-			!Number.isFinite(invC) ||
-			!Number.isFinite(invD) ||
-			!Number.isFinite(invE) ||
-			!Number.isFinite(invF)
-		) {
-			return false;
-		}
+		const invFields = pat._inverseFields();
+		if (!invFields) return false;
+		const [invA, invB, invC, invD, invE, invF] = invFields;
 		const src = pat.source;
 		const sw = src.width;
 		const sh = src.height;
@@ -13452,7 +13454,7 @@ export class VirtualCanvasRenderingContext2D {
 			dstBuf.byteLength >>> 2,
 		);
 		if (style instanceof VirtualCanvasPattern) {
-			if (op === 'multiply') {
+			if (op === 'multiply' && style._isIdentityTransform()) {
 				return this._fillRectPatternMultiply(
 					style,
 					dstBuf,
@@ -13482,8 +13484,12 @@ export class VirtualCanvasRenderingContext2D {
 			const rep = style.repetition;
 			const repeatX = rep === 'repeat' || rep === 'repeat-x';
 			const repeatY = rep === 'repeat' || rep === 'repeat-y';
-			const xEnd = repeatX ? xEndRaw : Math.min(xEndRaw, sw - 1);
-			const yEnd = repeatY ? yEndRaw : Math.min(yEndRaw, sh - 1);
+			const patInv = style._isIdentityTransform()
+				? null
+				: style._inverseFields();
+			if (!style._isIdentityTransform() && !patInv) return false;
+			const xEnd = repeatX || patInv ? xEndRaw : Math.min(xEndRaw, sw - 1);
+			const yEnd = repeatY || patInv ? yEndRaw : Math.min(yEndRaw, sh - 1);
 			if (xStart > xEnd || yStart > yEnd) return true;
 			const srcU32 = new Uint32Array(
 				srcBuf.buffer,
@@ -13498,6 +13504,47 @@ export class VirtualCanvasRenderingContext2D {
 				op !== 'destination-atop';
 			const inv255 = 1 / 255;
 			const gaScale = ga * inv255;
+			if (patInv) {
+				const [invA, invB, invC, invD, invE, invF] = patInv;
+				for (let py = yStart; py <= yEndRaw; py++) {
+					const cy = py + 0.5;
+					const dstRow = py * cw;
+					const rowUx = invC * cy + invE;
+					const rowUy = invD * cy + invF;
+					for (let px = xStart; px <= xEndRaw; px++) {
+						const pIdx = dstRow + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const cx = px + 0.5;
+						let sx = Math.floor(invA * cx + rowUx);
+						let sy = Math.floor(invB * cx + rowUy);
+						let inBounds = true;
+						if (repeatX) sx = ((sx % sw) + sw) % sw;
+						else if (sx < 0 || sx >= sw) inBounds = false;
+						if (inBounds) {
+							if (repeatY) sy = ((sy % sh) + sh) % sh;
+							else if (sy < 0 || sy >= sh) inBounds = false;
+						}
+						if (!inBounds) {
+							if (!skipTransparentSrc) {
+								dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], 0, 0, 0, 0);
+							}
+							continue;
+						}
+						const sp = srcU32[sy * sw + sx];
+						const saByte = sp >>> 24;
+						if (skipTransparentSrc && saByte === 0) continue;
+						dstU32[pIdx] = blendPackedOpU32(
+							op,
+							dstU32[pIdx],
+							sp & 255,
+							(sp >>> 8) & 255,
+							(sp >>> 16) & 255,
+							saByte * gaScale,
+						);
+					}
+				}
+				return true;
+			}
 			const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
 			for (let py = yStart; py <= yEnd; py++) {
 				const sy = repeatY ? ((py % sh) + sh) % sh : py;
@@ -13693,7 +13740,10 @@ export class VirtualCanvasRenderingContext2D {
 		let patH = 0;
 		let patRepeatX = true;
 		let patRepeatY = true;
+		let patInv: [number, number, number, number, number, number] | null = null;
 		if (pat) {
+			patInv = pat._isIdentityTransform() ? null : pat._inverseFields();
+			if (!pat._isIdentityTransform() && !patInv) return false;
 			const sBuf = pat.source.getPixelBuffer();
 			if (
 				pat.source.width <= 0 ||
@@ -13873,6 +13923,44 @@ export class VirtualCanvasRenderingContext2D {
 				const xe = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
 				if (xs > xe) continue;
 				if (pat && patSrcU32) {
+					if (patInv) {
+						const [invA, invB, invC, invD, invE, invF] = patInv;
+						const rowUx = invC * sy + invE;
+						const rowUy = invD * sy + invF;
+						for (let px = xs; px <= xe; px++) {
+							const pIdx = dstRow + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const cx = px + 0.5;
+							let sx = Math.floor(invA * cx + rowUx);
+							let syP = Math.floor(invB * cx + rowUy);
+							let inBounds = true;
+							if (patRepeatX) sx = ((sx % patW) + patW) % patW;
+							else if (sx < 0 || sx >= patW) inBounds = false;
+							if (inBounds) {
+								if (patRepeatY) syP = ((syP % patH) + patH) % patH;
+								else if (syP < 0 || syP >= patH) inBounds = false;
+							}
+							if (!inBounds) {
+								if (!skipTransparentSrc) {
+									dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], 0, 0, 0, 0);
+								}
+								continue;
+							}
+							const sp = patSrcU32[syP * patW + sx];
+							const saByte = sp >>> 24;
+							if (!skipTransparentSrc || saByte !== 0) {
+								dstU32[pIdx] = blendPackedOpU32(
+									op,
+									dstU32[pIdx],
+									sp & 255,
+									(sp >>> 8) & 255,
+									(sp >>> 16) & 255,
+									saByte * patGaScale,
+								);
+							}
+						}
+						continue;
+					}
 					if (patRow < 0) continue;
 					const xEnd = patRepeatX ? xe : Math.min(xe, patW - 1);
 					if (xs > xEnd) continue;
@@ -14350,7 +14438,11 @@ export class VirtualCanvasRenderingContext2D {
 		let patRepeatX = true;
 		let patRepeatY = true;
 		let patAllOpaque = false;
+		let patInv: [number, number, number, number, number, number] | null = null;
 		if (repeatPat) {
+			patInv = repeatPat._isIdentityTransform()
+				? null
+				: repeatPat._inverseFields();
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
 			const sBuf = repeatPat.source.getPixelBuffer();
@@ -14364,7 +14456,7 @@ export class VirtualCanvasRenderingContext2D {
 			const rep = repeatPat.repetition;
 			patRepeatX = rep === 'repeat' || rep === 'repeat-x';
 			patRepeatY = rep === 'repeat' || rep === 'repeat-y';
-			if (gFullAlpha && !clipMask && patRepeatX) {
+			if (!patInv && gFullAlpha && !clipMask && patRepeatX) {
 				patAllOpaque = true;
 				const totalPat = patW * patH;
 				for (let i = 0; i < totalPat; i++) {
@@ -14660,6 +14752,77 @@ export class VirtualCanvasRenderingContext2D {
 						}
 					}
 				} else if (dstU32 && patSrcU32) {
+					if (patInv) {
+						const [invA, invB, invC, invD, invE, invF] = patInv;
+						const cy = y + 0.5;
+						const rowUx = invC * cy + invE;
+						const rowUy = invD * cy + invF;
+						const inv255 = 1 / 255;
+						const gaScale = gradAlpha * inv255;
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const cx = x + 0.5;
+							let sx = Math.floor(invA * cx + rowUx);
+							let syP = Math.floor(invB * cx + rowUy);
+							if (patRepeatX) sx = ((sx % patW) + patW) % patW;
+							else if (sx < 0 || sx >= patW) continue;
+							if (patRepeatY) syP = ((syP % patH) + patH) % patH;
+							else if (syP < 0 || syP >= patH) continue;
+							const sp = patSrcU32[syP * patW + sx];
+							const saByte = sp >>> 24;
+							if (saByte === 0) continue;
+							if (gFullAlpha && saByte === 255) {
+								dstU32[pIdx] = sp;
+							} else {
+								const sr = sp & 255;
+								const sg = (sp >>> 8) & 255;
+								const sb = (sp >>> 16) & 255;
+								const srcA = gFullAlpha ? saByte * inv255 : saByte * gaScale;
+								const dp = dstU32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									dstU32[pIdx] = gFullAlpha
+										? sp
+										: ((clampByte(srcA * 255) << 24) |
+												(sb << 16) |
+												(sg << 8) |
+												sr) >>>
+											0;
+								} else if (da === 255) {
+									const invA = 1 - srcA;
+									const outR = clampByte(sr * srcA + (dp & 255) * invA);
+									const outG = clampByte(sg * srcA + ((dp >>> 8) & 255) * invA);
+									const outB = clampByte(
+										sb * srcA + ((dp >>> 16) & 255) * invA,
+									);
+									dstU32[pIdx] =
+										(0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+								} else {
+									const dstA = da * inv255;
+									const dstW = dstA * (1 - srcA);
+									const outA = srcA + dstW;
+									const invOutA = 1 / outA;
+									const outR = clampByte(
+										(sr * srcA + (dp & 255) * dstW) * invOutA,
+									);
+									const outG = clampByte(
+										(sg * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+									);
+									const outB = clampByte(
+										(sb * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+									);
+									dstU32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(outB << 16) |
+											(outG << 8) |
+											outR) >>>
+										0;
+								}
+							}
+						}
+						continue;
+					}
 					if (!patRepeatY && (y < 0 || y >= patH)) continue;
 					const px0 = patRepeatX ? xStart : Math.max(xStart, 0);
 					const px1 = patRepeatX ? xEnd : Math.min(xEnd, patW - 1);
@@ -14850,8 +15013,10 @@ export class VirtualCanvasRenderingContext2D {
 		const rep = pat.repetition;
 		const repeatX = rep === 'repeat' || rep === 'repeat-x';
 		const repeatY = rep === 'repeat' || rep === 'repeat-y';
-		const xEnd = repeatX ? maxX : Math.min(maxX, sw - 1);
-		const yEnd = repeatY ? maxY : Math.min(maxY, sh - 1);
+		const patInv = pat._isIdentityTransform() ? null : pat._inverseFields();
+		if (!pat._isIdentityTransform() && !patInv) return false;
+		const xEnd = repeatX || patInv ? maxX : Math.min(maxX, sw - 1);
+		const yEnd = repeatY || patInv ? maxY : Math.min(maxY, sh - 1);
 		if (minX > xEnd || minY > yEnd) return true;
 		const isSourceOver = strokeOp === 'source-over';
 		const isMultiply = strokeOp === 'multiply';
@@ -14880,6 +15045,8 @@ export class VirtualCanvasRenderingContext2D {
 			const dstRow = py * w;
 			const sy = repeatY ? ((py % sh) + sh) % sh : py;
 			const srcRow = sy * sw;
+			const rowUx = patInv ? patInv[2] * cy + patInv[4] : 0;
+			const rowUy = patInv ? patInv[3] * cy + patInv[5] : 0;
 			let sx = sxStart;
 			for (let px = minX; px <= xEnd; px++) {
 				const pIdx = dstRow + px;
@@ -14901,7 +15068,21 @@ export class VirtualCanvasRenderingContext2D {
 						hit = along >= alongMin && along <= alongMax && perp <= halfW;
 					}
 					if (hit) {
-						const sp = srcU32[srcRow + sx];
+						let sp = 0;
+						if (patInv) {
+							let psx = Math.floor(patInv[0] * cx + rowUx);
+							let psy = Math.floor(patInv[1] * cx + rowUy);
+							let inBounds = true;
+							if (repeatX) psx = ((psx % sw) + sw) % sw;
+							else if (psx < 0 || psx >= sw) inBounds = false;
+							if (inBounds) {
+								if (repeatY) psy = ((psy % sh) + sh) % sh;
+								else if (psy < 0 || psy >= sh) inBounds = false;
+							}
+							if (inBounds) sp = srcU32[psy * sw + psx];
+						} else {
+							sp = srcU32[srcRow + sx];
+						}
 						const saByte = sp >>> 24;
 						if (isSourceOver) {
 							if (saByte !== 0) {
@@ -16051,8 +16232,7 @@ export class VirtualCanvasRenderingContext2D {
 		if (
 			len > 0 &&
 			IS_LITTLE_ENDIAN &&
-			this._state.strokeStyle instanceof VirtualCanvasPattern &&
-			this._state.strokeStyle._isIdentityTransform()
+			this._state.strokeStyle instanceof VirtualCanvasPattern
 		) {
 			if (
 				this._rasterizeStrokeSegmentPat(
