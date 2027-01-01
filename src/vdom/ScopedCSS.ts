@@ -6148,6 +6148,130 @@ function parseInlineStyleDecls(element: VirtualElement): {
 	return { inlineNormal, inlineImportant };
 }
 
+const BORDER_STYLE_KEYWORDS = new Set([
+	'none',
+	'hidden',
+	'dotted',
+	'dashed',
+	'solid',
+	'double',
+	'groove',
+	'ridge',
+	'inset',
+	'outset',
+]);
+
+function splitCssValueTokens(value: string): string[] {
+	const tokens: string[] = [];
+	const len = value.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len) {
+			const c = value.charCodeAt(i);
+			if (c !== 32 && (c < 9 || c > 13)) break;
+			i++;
+		}
+		if (i >= len) break;
+		const start = i;
+		let depth = 0;
+		while (i < len) {
+			const c = value.charCodeAt(i);
+			if (c === 40) depth++;
+			else if (c === 41 && depth > 0) depth--;
+			else if (depth === 0 && (c === 32 || (c >= 9 && c <= 13))) break;
+			i++;
+		}
+		tokens.push(value.slice(start, i));
+	}
+	return tokens;
+}
+
+function setExpandedOwn(
+	own: Map<string, string>,
+	property: string,
+	value: string,
+): void {
+	own.set(property, value);
+	if (property === 'margin' || property === 'padding') {
+		const parts = splitCssValueTokens(value);
+		const n = parts.length;
+		if (n === 0 || n > 4) return;
+		const top = parts[0];
+		const right = n >= 2 ? parts[1] : parts[0];
+		const bottom = n >= 3 ? parts[2] : parts[0];
+		const left = n === 4 ? parts[3] : right;
+		own.set(`${property}-top`, top);
+		own.set(`${property}-right`, right);
+		own.set(`${property}-bottom`, bottom);
+		own.set(`${property}-left`, left);
+		return;
+	}
+	if (property === 'border') {
+		const parts = splitCssValueTokens(value);
+		if (parts.length === 0) return;
+		if (parts.length === 1) {
+			const kw = parts[0].toLowerCase();
+			if (kw === 'inherit' || kw === 'initial' || kw === 'unset') {
+				own.set('border-top-width', kw);
+				own.set('border-right-width', kw);
+				own.set('border-bottom-width', kw);
+				own.set('border-left-width', kw);
+				own.set('border-top-style', kw);
+				own.set('border-right-style', kw);
+				own.set('border-bottom-style', kw);
+				own.set('border-left-style', kw);
+				own.set('border-top-color', kw);
+				own.set('border-right-color', kw);
+				own.set('border-bottom-color', kw);
+				own.set('border-left-color', kw);
+				return;
+			}
+		}
+		let width: string | null = null;
+		let style: string | null = null;
+		let color: string | null = null;
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i];
+			const lower = part.toLowerCase();
+			if (style === null && BORDER_STYLE_KEYWORDS.has(lower)) {
+				style = part;
+			} else if (
+				width === null &&
+				(lower === 'thin' ||
+					lower === 'medium' ||
+					lower === 'thick' ||
+					(part.charCodeAt(0) >= 48 && part.charCodeAt(0) <= 57) ||
+					part.charCodeAt(0) === 46)
+			) {
+				width = part;
+			} else if (color === null) {
+				color = part;
+			}
+		}
+		if (width === null && (style === 'none' || style === 'hidden')) {
+			width = '0px';
+		}
+		if (width !== null) {
+			own.set('border-top-width', width);
+			own.set('border-right-width', width);
+			own.set('border-bottom-width', width);
+			own.set('border-left-width', width);
+		}
+		if (style !== null) {
+			own.set('border-top-style', style);
+			own.set('border-right-style', style);
+			own.set('border-bottom-style', style);
+			own.set('border-left-style', style);
+		}
+		if (color !== null) {
+			own.set('border-top-color', color);
+			own.set('border-right-color', color);
+			own.set('border-bottom-color', color);
+			own.set('border-left-color', color);
+		}
+	}
+}
+
 function applyCascadeRulesToMap(
 	localName: string,
 	matched: MatchedRule[],
@@ -6173,7 +6297,7 @@ function applyCascadeRulesToMap(
 				if (!importantRules) importantRules = [];
 				importantRules.push({ decl, layerOrder: ruleLayer });
 			} else {
-				own.set(decl.property, decl.value);
+				setExpandedOwn(own, decl.property, decl.value);
 			}
 		}
 	}
@@ -6182,7 +6306,7 @@ function applyCascadeRulesToMap(
 	if (inlineNormal) {
 		for (let i = 0; i < inlineNormal.length; i++) {
 			const decl = inlineNormal[i];
-			own.set(decl.property, decl.value);
+			setExpandedOwn(own, decl.property, decl.value);
 		}
 	}
 
@@ -6197,7 +6321,7 @@ function applyCascadeRulesToMap(
 		}
 		for (let i = 0; i < importantRules.length; i++) {
 			const entry = importantRules[i];
-			own.set(entry.decl.property, entry.decl.value);
+			setExpandedOwn(own, entry.decl.property, entry.decl.value);
 		}
 	}
 
@@ -6205,7 +6329,7 @@ function applyCascadeRulesToMap(
 	if (inlineImportant) {
 		for (let i = 0; i < inlineImportant.length; i++) {
 			const decl = inlineImportant[i];
-			own.set(decl.property, decl.value);
+			setExpandedOwn(own, decl.property, decl.value);
 		}
 	}
 
@@ -6248,7 +6372,7 @@ function overlayHasMatchedOwn(
 		for (let i = 0; i < hasMatched.length; i++) {
 			const decls = hasMatched[i].declarations;
 			for (let j = 0; j < decls.length; j++) {
-				own.set(decls[j].property, decls[j].value);
+				setExpandedOwn(own, decls[j].property, decls[j].value);
 			}
 		}
 		return own;

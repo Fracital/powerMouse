@@ -801,9 +801,26 @@ export class VirtualCSSLayerStatementRule extends VirtualCSSRule {
 	constructor(prelude = '') {
 		super();
 		const names: string[] = [];
-		for (const part of String(prelude).split(',')) {
-			const trimmed = part.trim();
-			if (trimmed) names.push(trimmed);
+		const text = String(prelude);
+		const len = text.length;
+		let start = 0;
+		while (start < len) {
+			const comma = text.indexOf(',', start);
+			let s = start;
+			let e = comma === -1 ? len : comma;
+			while (s < e) {
+				const c = text.charCodeAt(s);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				s++;
+			}
+			while (e > s) {
+				const c = text.charCodeAt(e - 1);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				e--;
+			}
+			if (e > s) names.push(text.slice(s, e));
+			if (comma === -1) break;
+			start = comma + 1;
 		}
 		this.nameList = names;
 	}

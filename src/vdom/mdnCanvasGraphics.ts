@@ -467,10 +467,28 @@ function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
 			if (expected === 16) is2D = false;
 			continue;
 		}
-		const args = match[2]
-			.split(',')
-			.map((s) => s.trim())
-			.filter((s) => s.length > 0);
+		const argStr = match[2];
+		const args: string[] = [];
+		const argLen = argStr.length;
+		let aStart = 0;
+		while (aStart < argLen) {
+			const comma = argStr.indexOf(',', aStart);
+			let s = aStart;
+			let e = comma === -1 ? argLen : comma;
+			while (s < e) {
+				const c = argStr.charCodeAt(s);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				s++;
+			}
+			while (e > s) {
+				const c = argStr.charCodeAt(e - 1);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				e--;
+			}
+			if (e > s) args.push(argStr.slice(s, e));
+			if (comma === -1) break;
+			aStart = comma + 1;
+		}
 		if (fn === 'translate') {
 			if (args.length < 1 || args.length > 2) {
 				throw new SyntaxError(`Invalid translate string: ${str}`);
