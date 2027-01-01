@@ -33,7 +33,7 @@ export default class PartitionModule extends Module<Client> {
 						throw new TypeError(
 							"Failed to construct 'BroadcastChannel': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
 						);
-					args[0] = scoped(args[0]);
+					if (args.length) args[0] = scoped(args[0]);
 					return Reflect.construct(target, args, newTarget);
 				},
 				true,
