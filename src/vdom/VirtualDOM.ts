@@ -2666,7 +2666,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 			this._childListVer++;
 			if (this.isConnected) doc._bumpSelectorCache();
-			else doc._fragmentIdCacheVer++;
+			else {
+				doc._fragmentIdCacheVer++;
+				doc._detachedChildVersion++;
+			}
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
@@ -2786,7 +2789,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 		this._childListVer++;
 		if (this.isConnected) doc._bumpSelectorCache();
-		else doc._fragmentIdCacheVer++;
+		else {
+			doc._fragmentIdCacheVer++;
+			doc._detachedChildVersion++;
+		}
 		if (wasEmpty) this._ownStyleVer++;
 
 		if (this.isConnected) {
@@ -2894,7 +2900,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		this._reindexChildren(idx);
 		this._childListVer++;
 		if (wasConnected) doc._bumpSelectorCache();
-		else doc._fragmentIdCacheVer++;
+		else {
+			doc._fragmentIdCacheVer++;
+			doc._detachedChildVersion++;
+		}
 		if (this._childNodes.length === 0) this._ownStyleVer++;
 
 		if (wasConnected) {
@@ -7159,7 +7168,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return createLiveElementsCollection(
 			this,
 			() => getElementsByClassNameIn(this, classNames),
-			(d) => d._classCacheVersion,
+			(d) =>
+				this.isConnected
+					? d._classCacheVersion
+					: d._classCacheVersion + d._detachedChildVersion,
 		);
 	}
 
@@ -7167,7 +7179,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return createLiveElementsCollection(
 			this,
 			() => getElementsByTagNameIn(this, tagName),
-			(d) => d._tagCacheVersion,
+			(d) =>
+				this.isConnected
+					? d._tagCacheVersion
+					: d._tagCacheVersion + d._detachedChildVersion,
 		);
 	}
 
@@ -8861,6 +8876,8 @@ export class VirtualDocument extends VirtualNode {
 	_classCacheVersion = 0;
 	/** @internal */
 	_fragmentIdCacheVer = 0;
+	/** @internal Bumped on detached child-list mutations so detached live collections stay fresh without clearing doc caches. */
+	_detachedChildVersion = 0;
 	/** @internal */
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
