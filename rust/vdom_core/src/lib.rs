@@ -17592,6 +17592,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3248_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3248_3248;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><header><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s748\"></slot></template></header></aside>",
+			"<code data-m982=\"&#xD860;&#xE230;&#xE250;&amp;&lt;&gt;&quot;&apos;\" data-n982=\"\u{032b}\u{283d}\u{1f866}\"></code>",
+			"<wbr/><label for=\"y\">v748</label><link rel=\"manifest\" href=\"//q.example/app.webmanifest\"/><input type=\"tel\"/><meta name=\"color-scheme\"/>",
+			"<svg><g><rect x=\"2\" y=\"1\" width=\"8\" height=\"4\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1648=\"</script><title></title>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><samp>raw1648</samp></textarea><title>t748</title><iframe srcdoc=\"<var>s1648</var>\"></iframe>",
+			"<source src=\"open&#x748",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
