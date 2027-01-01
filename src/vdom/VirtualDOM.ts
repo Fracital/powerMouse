@@ -12116,27 +12116,35 @@ function getElementDocCachedFirst(
 	return null;
 }
 
+const elementClassCache = new WeakMap<
+	VirtualNode,
+	{ ver: number; map: Map<string, VirtualElement[]> }
+>();
+
 function getElementsByClassNameIn(
 	root: VirtualNode,
 	classNames: string,
 	noCopy = false,
 ): VirtualElement[] {
-	const isDoc = root instanceof VirtualDocument;
+	const isDoc = root.nodeType === NODE_TYPE.DOCUMENT_NODE;
 	if (isDoc) {
-		const rawCached = root._classQueryCache.get(classNames);
+		const rawCached = (root as VirtualDocument)._classQueryCache.get(
+			classNames,
+		);
 		if (rawCached !== undefined) return noCopy ? rawCached : rawCached.slice();
 	}
 	const trimmed = classNames.trim();
 	if (trimmed.length === 0) return [];
 	const required = /\s/.test(trimmed) ? trimmed.split(/\s+/) : null;
 	const cacheKey = required ? required.join(' ') : trimmed;
+	let elementClassDoc: VirtualDocument | null = null;
 	if (isDoc) {
 		if (cacheKey !== classNames) {
-			const cached = root._classQueryCache.get(cacheKey);
+			const cached = (root as VirtualDocument)._classQueryCache.get(cacheKey);
 			if (cached !== undefined) return noCopy ? cached : cached.slice();
 		}
-		if (required !== null && root._classQueryCache.size > 0) {
-			const cache = root._classQueryCache;
+		if (required !== null && (root as VirtualDocument)._classQueryCache.size > 0) {
+			const cache = (root as VirtualDocument)._classQueryCache;
 			let bestList: VirtualElement[] | null = null;
 			let bestIdx = -1;
 			for (let i = 0; i < required.length; i++) {
@@ -12175,8 +12183,27 @@ function getElementsByClassNameIn(
 		}
 	} else {
 		if (root._childNodes.length === 0) return [];
+		const doc = root._ownerDocument;
+		if (doc && root._isInLightDocument()) {
+			elementClassDoc = doc;
+			const entry = elementClassCache.get(root);
+			if (entry && entry.ver === doc._classCacheVersion) {
+				const hit = entry.map.get(cacheKey);
+				if (hit !== undefined) return hit.slice();
+			}
+		}
 		const found = getElementDocCachedMatches(root, 2, cacheKey);
-		if (found !== null) return found;
+		if (found !== null) {
+			if (elementClassDoc !== null) {
+				let entry = elementClassCache.get(root);
+				if (!entry || entry.ver !== elementClassDoc._classCacheVersion) {
+					entry = { ver: elementClassDoc._classCacheVersion, map: new Map() };
+					elementClassCache.set(root, entry);
+				}
+				if (entry.map.size < 32) entry.map.set(cacheKey, found.slice());
+			}
+			return found;
+		}
 		if (required !== null) {
 			const doc = root.ownerDocument;
 			if (doc && doc._classQueryCache.size > 0 && root._isInLightDocument()) {
@@ -12221,51 +12248,71 @@ function getElementsByClassNameIn(
 		}
 	}
 	const out: VirtualElement[] = [];
-	const stack: VirtualElement[] = [];
-	const kids = root._childNodes;
-	for (let i = kids.length - 1; i >= 0; i--) {
-		const c = kids[i];
-		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-			stack.push(c as VirtualElement);
-		}
-	}
-	if (required === null) {
-		while (stack.length > 0) {
-			const el = stack.pop()!;
-			if (el.hasClass(trimmed)) out.push(el);
-			const children = el._childNodes;
-			for (let i = children.length - 1; i >= 0; i--) {
-				const c = children[i];
-				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-					stack.push(c as VirtualElement);
-				}
+	const useScratch = !queryScratchInUse;
+	const stack = useScratch ? queryScratchStack : [];
+	if (useScratch) queryScratchInUse = true;
+	try {
+		const kids = root._childNodes;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const c = kids[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				stack.push(c as VirtualElement);
 			}
 		}
-	} else {
-		const reqLen = required.length;
-		while (stack.length > 0) {
-			const el = stack.pop()!;
-			let ok = true;
-			for (let i = 0; i < reqLen; i++) {
-				if (!el.hasClass(required[i])) {
-					ok = false;
-					break;
+		if (required === null) {
+			while (stack.length > 0) {
+				const el = stack.pop()!;
+				if (el.hasClass(trimmed)) out.push(el);
+				const children = el._childNodes;
+				for (let i = children.length - 1; i >= 0; i--) {
+					const c = children[i];
+					if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						stack.push(c as VirtualElement);
+					}
 				}
 			}
-			if (ok) out.push(el);
-			const children = el._childNodes;
-			for (let i = children.length - 1; i >= 0; i--) {
-				const c = children[i];
-				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-					stack.push(c as VirtualElement);
+		} else {
+			const reqLen = required.length;
+			while (stack.length > 0) {
+				const el = stack.pop()!;
+				let ok = true;
+				for (let i = 0; i < reqLen; i++) {
+					if (!el.hasClass(required[i])) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) out.push(el);
+				const children = el._childNodes;
+				for (let i = children.length - 1; i >= 0; i--) {
+					const c = children[i];
+					if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						stack.push(c as VirtualElement);
+					}
 				}
 			}
+		}
+	} finally {
+		if (useScratch) {
+			stack.length = 0;
+			queryScratchInUse = false;
 		}
 	}
 	if (isDoc) {
-		if (root._classQueryCache.size < 256) {
-			root._classQueryCache.set(cacheKey, out);
+		const doc = root as VirtualDocument;
+		if (doc._classQueryCache.size < 256) {
+			doc._classQueryCache.set(cacheKey, out);
 			return noCopy ? out : out.slice();
+		}
+	} else if (elementClassDoc !== null) {
+		let entry = elementClassCache.get(root);
+		if (!entry || entry.ver !== elementClassDoc._classCacheVersion) {
+			entry = { ver: elementClassDoc._classCacheVersion, map: new Map() };
+			elementClassCache.set(root, entry);
+		}
+		if (entry.map.size < 32) {
+			entry.map.set(cacheKey, out);
+			return out.slice();
 		}
 	}
 	return out;
