@@ -715,11 +715,7 @@ export function modifyCSS(
 	// same rewrite, kept unless the library logged something
 	const key = `${kind}\n${routing}\n${source}`;
 	const kept = cssMemo.get(key);
-	if (kept !== undefined) {
-		cssMemo.delete(key);
-		cssMemo.set(key, kept);
-		return kept;
-	}
+	if (kept !== undefined) return kept;
 	const [lib, result] = ask<unknown>((lib) => lib.css(routing, source, kind));
 	const logged = settle(lib, result === null);
 	const output = checked<string>(result, 'string');
