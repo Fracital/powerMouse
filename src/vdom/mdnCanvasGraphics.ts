@@ -7663,75 +7663,19 @@ export class VirtualCanvasRenderingContext2D {
 							drawOp === 'difference' ||
 							drawOp === 'exclusion'
 						) {
-							for (let row = clipY0; row < clipY1; row++) {
-								for (let col = 0; col < copyW; col++) {
-									const di = dstRowPx + col;
-									const dp = dstU32[di];
-									const da = dp >>> 24;
-									const sp = srcU32[srcRowPx + col];
-									const sa = sp >>> 24;
-									if (sa === 0) {
-										if (da === 0) dstU32[di] = 0;
-										continue;
-									}
-									const srcA = (sa / 255) * globalAlpha;
-									if (da === 0) {
-										dstU32[di] =
-											((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
-										continue;
-									}
-									const sr = sp & 255;
-									const sg = (sp >>> 8) & 255;
-									const sb = (sp >>> 16) & 255;
-									const dr = dp & 255;
-									const dg = (dp >>> 8) & 255;
-									const db = (dp >>> 16) & 255;
-									let br: number;
-									let bg: number;
-									let bb: number;
-									if (drawOp === 'multiply') {
-										br = (sr * dr) / 255;
-										bg = (sg * dg) / 255;
-										bb = (sb * db) / 255;
-									} else if (drawOp === 'screen') {
-										br = 255 - ((255 - sr) * (255 - dr)) / 255;
-										bg = 255 - ((255 - sg) * (255 - dg)) / 255;
-										bb = 255 - ((255 - sb) * (255 - db)) / 255;
-									} else {
-										br = blendChannel(drawOp, dr / 255, sr / 255) * 255;
-										bg = blendChannel(drawOp, dg / 255, sg / 255) * 255;
-										bb = blendChannel(drawOp, db / 255, sb / 255) * 255;
-									}
-									const invSrcA = 1 - srcA;
-									if (da === 255) {
-										const r = clampByte(invSrcA * dr + srcA * br);
-										const g = clampByte(invSrcA * dg + srcA * bg);
-										const b = clampByte(invSrcA * db + srcA * bb);
-										dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
-									} else {
-										const dstA = da / 255;
-										const kBoth = srcA * dstA;
-										const outA = srcA + dstA - kBoth;
-										if (outA <= 0) {
-											dstU32[di] = 0;
-											continue;
-										}
-										const kSrc = srcA * (1 - dstA);
-										const kDst = dstA * invSrcA;
-										const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
-										const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
-										const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
-										dstU32[di] =
-											((clampByte(outA * 255) << 24) |
-												(b << 16) |
-												(g << 8) |
-												r) >>>
-											0;
-									}
-								}
-								srcRowPx += imgW;
-								dstRowPx += cw;
-							}
+							this._drawImage1to1SepBlend(
+								drawOp,
+								srcU32,
+								dstU32,
+								imgW,
+								cw,
+								srcRowPx,
+								dstRowPx,
+								clipY0,
+								clipY1,
+								copyW,
+								globalAlpha,
+							);
 							return;
 						}
 						if (
@@ -10211,6 +10155,183 @@ export class VirtualCanvasRenderingContext2D {
 					(srcBuf[sIdx + 3] / 255) * globalAlpha,
 				);
 			}
+		}
+	}
+
+	private _drawImage1to1SepBlend(
+		drawOp: string,
+		srcU32: Uint32Array,
+		dstU32: Uint32Array,
+		imgW: number,
+		cw: number,
+		srcRowPx: number,
+		dstRowPx: number,
+		clipY0: number,
+		clipY1: number,
+		copyW: number,
+		globalAlpha: number,
+	): void {
+		const inv255 = 1 / 255;
+		const gaScale = globalAlpha * inv255;
+		for (let row = clipY0; row < clipY1; row++) {
+			for (let col = 0; col < copyW; col++) {
+				const di = dstRowPx + col;
+				const dp = dstU32[di];
+				const da = dp >>> 24;
+				const sp = srcU32[srcRowPx + col];
+				const sa = sp >>> 24;
+				if (sa === 0) {
+					if (da === 0) dstU32[di] = 0;
+					continue;
+				}
+				const srcA = sa * gaScale;
+				if (da === 0) {
+					dstU32[di] =
+						((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+					continue;
+				}
+				const sr = sp & 255;
+				const sg = (sp >>> 8) & 255;
+				const sb = (sp >>> 16) & 255;
+				const dr = dp & 255;
+				const dg = (dp >>> 8) & 255;
+				const db = (dp >>> 16) & 255;
+				let br: number;
+				let bg: number;
+				let bb: number;
+				if (drawOp === 'multiply') {
+					br = (sr * dr) * inv255;
+					bg = (sg * dg) * inv255;
+					bb = (sb * db) * inv255;
+				} else if (drawOp === 'screen') {
+					br = 255 - ((255 - sr) * (255 - dr)) * inv255;
+					bg = 255 - ((255 - sg) * (255 - dg)) * inv255;
+					bb = 255 - ((255 - sb) * (255 - db)) * inv255;
+				} else if (drawOp === 'darken') {
+					br = sr < dr ? sr : dr;
+					bg = sg < dg ? sg : dg;
+					bb = sb < db ? sb : db;
+				} else if (drawOp === 'lighten') {
+					br = sr > dr ? sr : dr;
+					bg = sg > dg ? sg : dg;
+					bb = sb > db ? sb : db;
+				} else if (drawOp === 'difference') {
+					br = sr > dr ? sr - dr : dr - sr;
+					bg = sg > dg ? sg - dg : dg - sg;
+					bb = sb > db ? sb - db : db - sb;
+				} else if (drawOp === 'exclusion') {
+					br = sr + dr - (2 * sr * dr) * inv255;
+					bg = sg + dg - (2 * sg * dg) * inv255;
+					bb = sb + db - (2 * sb * db) * inv255;
+				} else if (drawOp === 'overlay') {
+					br =
+						dr <= 127
+							? (2 * sr * dr) * inv255
+							: 255 - (2 * (255 - sr) * (255 - dr)) * inv255;
+					bg =
+						dg <= 127
+							? (2 * sg * dg) * inv255
+							: 255 - (2 * (255 - sg) * (255 - dg)) * inv255;
+					bb =
+						db <= 127
+							? (2 * sb * db) * inv255
+							: 255 - (2 * (255 - sb) * (255 - db)) * inv255;
+				} else if (drawOp === 'hard-light') {
+					br =
+						sr <= 127
+							? (2 * sr * dr) * inv255
+							: 255 - (2 * (255 - sr) * (255 - dr)) * inv255;
+					bg =
+						sg <= 127
+							? (2 * sg * dg) * inv255
+							: 255 - (2 * (255 - sg) * (255 - dg)) * inv255;
+					bb =
+						sb <= 127
+							? (2 * sb * db) * inv255
+							: 255 - (2 * (255 - sb) * (255 - db)) * inv255;
+				} else if (drawOp === 'color-dodge') {
+					br = dr === 0 ? 0 : sr === 255 ? 255 : Math.min(255, dr / (1 - sr / 255));
+					bg = dg === 0 ? 0 : sg === 255 ? 255 : Math.min(255, dg / (1 - sg / 255));
+					bb = db === 0 ? 0 : sb === 255 ? 255 : Math.min(255, db / (1 - sb / 255));
+				} else if (drawOp === 'color-burn') {
+					br =
+						dr === 255
+							? 255
+							: sr === 0
+								? 0
+								: 255 - Math.min(255, (255 - dr) / (sr / 255));
+					bg =
+						dg === 255
+							? 255
+							: sg === 0
+								? 0
+								: 255 - Math.min(255, (255 - dg) / (sg / 255));
+					bb =
+						db === 255
+							? 255
+							: sb === 0
+								? 0
+								: 255 - Math.min(255, (255 - db) / (sb / 255));
+				} else {
+					const cbR = dr * inv255;
+					const csR = sr * inv255;
+					br =
+						(csR <= 0.5
+							? cbR - (1 - 2 * csR) * cbR * (1 - cbR)
+							: cbR +
+								(2 * csR - 1) *
+									((cbR <= 0.25
+										? ((16 * cbR - 12) * cbR + 4) * cbR
+										: Math.sqrt(cbR)) -
+										cbR)) * 255;
+					const cbG = dg * inv255;
+					const csG = sg * inv255;
+					bg =
+						(csG <= 0.5
+							? cbG - (1 - 2 * csG) * cbG * (1 - cbG)
+							: cbG +
+								(2 * csG - 1) *
+									((cbG <= 0.25
+										? ((16 * cbG - 12) * cbG + 4) * cbG
+										: Math.sqrt(cbG)) -
+										cbG)) * 255;
+					const cbB = db * inv255;
+					const csB = sb * inv255;
+					bb =
+						(csB <= 0.5
+							? cbB - (1 - 2 * csB) * cbB * (1 - cbB)
+							: cbB +
+								(2 * csB - 1) *
+									((cbB <= 0.25
+										? ((16 * cbB - 12) * cbB + 4) * cbB
+										: Math.sqrt(cbB)) -
+										cbB)) * 255;
+				}
+				const invSrcA = 1 - srcA;
+				if (da === 255) {
+					const r = clampByte(invSrcA * dr + srcA * br);
+					const g = clampByte(invSrcA * dg + srcA * bg);
+					const b = clampByte(invSrcA * db + srcA * bb);
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else {
+					const dstA = da * inv255;
+					const kBoth = srcA * dstA;
+					const outA = srcA + dstA - kBoth;
+					if (outA <= 0) {
+						dstU32[di] = 0;
+						continue;
+					}
+					const kSrc = srcA * (1 - dstA);
+					const kDst = dstA * invSrcA;
+					const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
+					const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
+					const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
+					dstU32[di] =
+						((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+			srcRowPx += imgW;
+			dstRowPx += cw;
 		}
 	}
 
