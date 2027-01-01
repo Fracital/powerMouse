@@ -23,6 +23,7 @@ import {
 	onPort,
 	privateChannel,
 } from '../../transport/ports';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { requiredArgumentsMessage } from '../modules/Proxy';
 import { scopePrefix } from '../modules/Unroute';
 import { later, now, random } from '../modules/WebTransport';
@@ -191,7 +192,8 @@ const endpointOf = (value: unknown, base: string): string | null => {
 		return null;
 	}
 };
-const originOf = (url: string): string => new URL(url).origin;
+const originOf = (url: string): string =>
+	fastCanonicalOrigin(url) ?? new URL(url).origin;
 
 /**
  * FedCM for one document (see modules/Credentials.ts): the get() of an

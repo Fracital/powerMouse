@@ -23,6 +23,8 @@
  * page's allow on top (src/server/clientHints.ts).
  */
 
+import { fastCanonicalOrigin } from '../../urlShape';
+
 export const FOCUS_FEATURE = 'focus-without-user-activation';
 
 // Chrome splits an allow attribute's directives on ASCII whitespace
@@ -71,6 +73,7 @@ function unrecognized(token: string): boolean {
 		return false;
 	if (token.includes('*') || token.includes('[') || lower.startsWith('blob:'))
 		return true;
+	if (fastCanonicalOrigin(token) !== null) return false;
 	try {
 		return new URL(token).origin === 'null';
 	} catch (error) {
@@ -91,6 +94,8 @@ function matches(
 		if (target === null || lower === "'none'") return false;
 		if (lower === "'self'") return target === self && self !== 'null';
 		if (unrecognized(token)) return false;
+		const fast = fastCanonicalOrigin(token);
+		if (fast !== null) return fast === target;
 		try {
 			return new URL(token).origin === target;
 		} catch (error) {
