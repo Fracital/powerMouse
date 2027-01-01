@@ -2217,6 +2217,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 	}
 
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
+	}
+
 	get form(): VirtualHTMLFormElement | null {
 		return resolveFormOwner(this);
 	}
@@ -2681,6 +2685,10 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 
 	set disabled(value: boolean) {
 		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
 	}
 
 	get form(): VirtualHTMLFormElement | null {
@@ -4048,6 +4056,10 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		this.setAttribute('autocomplete', String(value));
 	}
 
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
+	}
+
 	get form(): VirtualHTMLFormElement | null {
 		return resolveFormOwner(this);
 	}
@@ -4460,6 +4472,10 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 
 	set autocomplete(value: string) {
 		this.setAttribute('autocomplete', String(value));
+	}
+
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
 	}
 
 	get form(): VirtualHTMLFormElement | null {
@@ -6031,6 +6047,10 @@ export class VirtualHTMLProgressElement extends VirtualHTMLElement {
 		const clamped = parsed < 0 ? 0 : parsed > maxVal ? maxVal : parsed;
 		return clamped / maxVal;
 	}
+
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
+	}
 }
 
 // VirtualHTMLElement declares `value: string`, so defining `value` on the
@@ -6053,6 +6073,122 @@ Object.defineProperty(VirtualHTMLProgressElement.prototype, 'value', {
 		this.setAttribute('value', String(clamped));
 	},
 });
+
+const LABELABLE_TAGS = new Set([
+	'button',
+	'input',
+	'meter',
+	'output',
+	'progress',
+	'select',
+	'textarea',
+]);
+
+function isLabelableElement(node: VirtualNode): node is VirtualHTMLElement {
+	if (node.nodeType !== 1) return false;
+	const el = node as VirtualHTMLElement;
+	const tag = el.localName.toLowerCase();
+	if (!LABELABLE_TAGS.has(tag)) return false;
+	if (
+		tag === 'input' &&
+		(el.getAttribute('type') ?? '').toLowerCase() === 'hidden'
+	) {
+		return false;
+	}
+	return true;
+}
+
+function findFirstLabelableDescendant(
+	root: VirtualNode,
+): VirtualHTMLElement | null {
+	let child = root.firstChild;
+	while (child) {
+		if (isLabelableElement(child)) return child;
+		const nested = findFirstLabelableDescendant(child);
+		if (nested) return nested;
+		child = child.nextSibling;
+	}
+	return null;
+}
+
+function findElementByIdInTree(
+	root: VirtualNode,
+	id: string,
+): VirtualHTMLElement | null {
+	if (root.nodeType === 1) {
+		const el = root as VirtualHTMLElement;
+		if (el.getAttribute('id') === id) return el;
+	}
+	let child = root.firstChild;
+	while (child) {
+		const hit = findElementByIdInTree(child, id);
+		if (hit) return hit;
+		child = child.nextSibling;
+	}
+	return null;
+}
+
+function resolveLabelControl(
+	label: VirtualHTMLLabelElement,
+): VirtualHTMLElement | null {
+	const forId = label.getAttribute('for');
+	if (forId !== null) {
+		if (!forId) return null;
+		const target = findElementByIdInTree(getTreeRoot(label), forId);
+		return target && isLabelableElement(target) ? target : null;
+	}
+	return findFirstLabelableDescendant(label);
+}
+
+function collectLabelsForTarget(
+	root: VirtualNode,
+	target: VirtualHTMLElement,
+	out: VirtualHTMLElement[],
+): void {
+	if (root.nodeType === 1) {
+		const el = root as VirtualHTMLElement;
+		if (el.localName.toLowerCase() === 'label') {
+			const label = el as VirtualHTMLLabelElement;
+			const control = resolveLabelControl(label);
+			if (control === target) out.push(label);
+		}
+	}
+	let child = root.firstChild;
+	while (child) {
+		collectLabelsForTarget(child, target, out);
+		child = child.nextSibling;
+	}
+}
+
+function findLabelsForElement(el: VirtualHTMLElement): VirtualHTMLElement[] {
+	if (!isLabelableElement(el)) return [];
+	const out: VirtualHTMLElement[] = [];
+	collectLabelsForTarget(getTreeRoot(el), el, out);
+	return out;
+}
+
+export class VirtualHTMLLabelElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLLabelElement';
+	}
+
+	get htmlFor(): string {
+		return this.getAttribute('for') ?? '';
+	}
+
+	set htmlFor(value: string) {
+		this.setAttribute('for', String(value));
+	}
+
+	get control(): VirtualHTMLElement | null {
+		return resolveLabelControl(this);
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		const ctrl = this.control as { form?: VirtualHTMLFormElement | null } | null;
+		return ctrl?.form ?? null;
+	}
+}
 
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
@@ -6079,6 +6215,8 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLLinkElement(doc, id, lower);
 		case 'meta':
 			return new VirtualHTMLMetaElement(doc, id, lower);
+		case 'label':
+			return new VirtualHTMLLabelElement(doc, id, lower);
 		case 'progress':
 			return new VirtualHTMLProgressElement(doc, id, lower);
 		case 'style':
