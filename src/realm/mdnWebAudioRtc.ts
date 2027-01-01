@@ -1808,53 +1808,165 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 				phase += freq * twoPiInvSr;
 			}
 		} else if (oscType === 'square') {
-			for (let i = 0; i < length; i++) {
-				const t = startTime + i * invSr;
-				if (t < startAt || t >= stopAt) {
-					continue;
-				}
-				const detuneVal = this.detune._getValueAtTime(t);
+			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
+				const detuneVal = this.detune._getValueAtTime(startTime);
 				const freq =
 					detuneVal === 0
-						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-				let p = phase % twoPi;
-				if (p < 0) p += twoPi;
-				mono[i] = p <= halfTwoPi ? 1 : -1;
-				phase += freq * twoPiInvSr;
+						? this.frequency._getValueAtTime(startTime)
+						: this.frequency._getValueAtTime(startTime) *
+							Math.pow(2, detuneVal / 1200);
+				const inc = freq * twoPiInvSr;
+				if (inc > 0 && inc < twoPi) {
+					let p = 0;
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						mono[i] = p <= halfTwoPi ? 1 : -1;
+						p += inc;
+						if (p >= twoPi) p -= twoPi;
+					}
+				} else {
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						let p = phase % twoPi;
+						if (p < 0) p += twoPi;
+						mono[i] = p <= halfTwoPi ? 1 : -1;
+						phase += inc;
+					}
+				}
+			} else {
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					const detuneVal = this.detune._getValueAtTime(t);
+					const freq =
+						detuneVal === 0
+							? this.frequency._getValueAtTime(t)
+							: this.frequency._getValueAtTime(t) *
+								Math.pow(2, detuneVal / 1200);
+					let p = phase % twoPi;
+					if (p < 0) p += twoPi;
+					mono[i] = p <= halfTwoPi ? 1 : -1;
+					phase += freq * twoPiInvSr;
+				}
 			}
 		} else if (oscType === 'sawtooth') {
-			for (let i = 0; i < length; i++) {
-				const t = startTime + i * invSr;
-				if (t < startAt || t >= stopAt) {
-					continue;
-				}
-				const detuneVal = this.detune._getValueAtTime(t);
+			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
+				const detuneVal = this.detune._getValueAtTime(startTime);
 				const freq =
 					detuneVal === 0
-						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-				const cyc = (phase * invTwoPi) % 1;
-				const norm = cyc < 0 ? cyc + 1 : cyc;
-				mono[i] = 2 * norm - 1;
-				phase += freq * twoPiInvSr;
+						? this.frequency._getValueAtTime(startTime)
+						: this.frequency._getValueAtTime(startTime) *
+							Math.pow(2, detuneVal / 1200);
+				const normInc = freq * invSr;
+				if (normInc > 0 && normInc < 1) {
+					let norm = 0;
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						mono[i] = 2 * norm - 1;
+						norm += normInc;
+						if (norm >= 1) norm -= 1;
+					}
+				} else {
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						const cyc = (phase * invTwoPi) % 1;
+						const norm = cyc < 0 ? cyc + 1 : cyc;
+						mono[i] = 2 * norm - 1;
+						phase += freq * twoPiInvSr;
+					}
+				}
+			} else {
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					const detuneVal = this.detune._getValueAtTime(t);
+					const freq =
+						detuneVal === 0
+							? this.frequency._getValueAtTime(t)
+							: this.frequency._getValueAtTime(t) *
+								Math.pow(2, detuneVal / 1200);
+					const cyc = (phase * invTwoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					mono[i] = 2 * norm - 1;
+					phase += freq * twoPiInvSr;
+				}
 			}
 		} else if (oscType === 'triangle') {
-			for (let i = 0; i < length; i++) {
-				const t = startTime + i * invSr;
-				if (t < startAt || t >= stopAt) {
-					continue;
-				}
-				const detuneVal = this.detune._getValueAtTime(t);
+			if (!this.frequency._hasEvents() && !this.detune._hasEvents()) {
+				const detuneVal = this.detune._getValueAtTime(startTime);
 				const freq =
 					detuneVal === 0
-						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-				const cyc = (phase * invTwoPi) % 1;
-				const norm = cyc < 0 ? cyc + 1 : cyc;
-				mono[i] =
-					norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
-				phase += freq * twoPiInvSr;
+						? this.frequency._getValueAtTime(startTime)
+						: this.frequency._getValueAtTime(startTime) *
+							Math.pow(2, detuneVal / 1200);
+				const normInc = freq * invSr;
+				if (normInc > 0 && normInc < 1) {
+					let norm = 0;
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						mono[i] =
+							norm < 0.25
+								? 4 * norm
+								: norm < 0.75
+									? 2 - 4 * norm
+									: 4 * norm - 4;
+						norm += normInc;
+						if (norm >= 1) norm -= 1;
+					}
+				} else {
+					for (let i = 0; i < length; i++) {
+						const t = startTime + i * invSr;
+						if (t < startAt || t >= stopAt) {
+							continue;
+						}
+						const cyc = (phase * invTwoPi) % 1;
+						const norm = cyc < 0 ? cyc + 1 : cyc;
+						mono[i] =
+							norm < 0.25
+								? 4 * norm
+								: norm < 0.75
+									? 2 - 4 * norm
+									: 4 * norm - 4;
+						phase += freq * twoPiInvSr;
+					}
+				}
+			} else {
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
+					}
+					const detuneVal = this.detune._getValueAtTime(t);
+					const freq =
+						detuneVal === 0
+							? this.frequency._getValueAtTime(t)
+							: this.frequency._getValueAtTime(t) *
+								Math.pow(2, detuneVal / 1200);
+					const cyc = (phase * invTwoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					mono[i] =
+						norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
+					phase += freq * twoPiInvSr;
+				}
 			}
 		} else if (oscType === 'custom' && this.#periodicWave) {
 			const real = this.#periodicWave._real;
