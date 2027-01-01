@@ -137,6 +137,9 @@ function problem(parts: Parts): string | null {
 	return null;
 }
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
 /**
  * A shortcut as Chrome writes it (`Ctrl+Shift+Y`), from a text such as the
  * manifest's or the host's (`ctrl + shift + y`): '' for none; throws the
@@ -144,38 +147,79 @@ function problem(parts: Parts): string | null {
  */
 export function normalizeShortcut(given: string): string {
 	const trimmed = given.trim();
-	if (!trimmed) return '';
-	const parts: Parts = {
-		ctrl: false,
-		alt: false,
-		command: false,
-		shift: false,
-		key: '',
-	};
-	for (const raw of trimmed.split('+')) {
-		const token = raw.trim();
-		const lower = token.toLowerCase();
-		if (lower === 'ctrl' || lower === 'control' || lower === 'macctrl')
-			parts.ctrl = true;
-		else if (lower === 'alt' || lower === 'option') parts.alt = true;
-		else if (lower === 'command' || lower === 'cmd' || lower === 'search')
-			parts.command = true;
-		else if (lower === 'shift') parts.shift = true;
-		else {
-			const key = keyName(token);
-			if (!key || parts.key) throw new Error(SHORTCUT_ERRORS.character);
-			parts.key = key;
+	const len = trimmed.length;
+	if (!len) return '';
+	let ctrl = false;
+	let alt = false;
+	let command = false;
+	let shift = false;
+	let key = '';
+	let at = 0;
+	while (at <= len) {
+		let plus = trimmed.indexOf('+', at);
+		if (plus < 0) plus = len;
+		let s = at;
+		let e = plus;
+		while (s < e && isAsciiWs(trimmed.charCodeAt(s))) s++;
+		while (e > s && isAsciiWs(trimmed.charCodeAt(e - 1))) e--;
+		const tlen = e - s;
+		const c0 = tlen > 0 ? trimmed.charCodeAt(s) | 32 : 0;
+		if (
+			tlen === 4 &&
+			c0 === 99 &&
+			(trimmed.charCodeAt(s + 1) | 32) === 116 &&
+			(trimmed.charCodeAt(s + 2) | 32) === 114 &&
+			(trimmed.charCodeAt(s + 3) | 32) === 108
+		) {
+			ctrl = true;
+		} else if (
+			tlen === 5 &&
+			c0 === 115 &&
+			(trimmed.charCodeAt(s + 1) | 32) === 104 &&
+			(trimmed.charCodeAt(s + 2) | 32) === 105 &&
+			(trimmed.charCodeAt(s + 3) | 32) === 102 &&
+			(trimmed.charCodeAt(s + 4) | 32) === 116
+		) {
+			shift = true;
+		} else if (
+			tlen === 3 &&
+			c0 === 97 &&
+			(trimmed.charCodeAt(s + 1) | 32) === 108 &&
+			(trimmed.charCodeAt(s + 2) | 32) === 116
+		) {
+			alt = true;
+		} else if (tlen === 1) {
+			const ch = trimmed.charCodeAt(s);
+			if ((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90)) {
+				if (key) throw new Error(SHORTCUT_ERRORS.character);
+				key = trimmed[s];
+			} else if (ch >= 97 && ch <= 122) {
+				if (key) throw new Error(SHORTCUT_ERRORS.character);
+				key = String.fromCharCode(ch - 32);
+			} else {
+				throw new Error(SHORTCUT_ERRORS.character);
+			}
+		} else {
+			const token = trimmed.slice(s, e).trim();
+			const lower = token.toLowerCase();
+			if (lower === 'ctrl' || lower === 'control' || lower === 'macctrl')
+				ctrl = true;
+			else if (lower === 'alt' || lower === 'option') alt = true;
+			else if (lower === 'command' || lower === 'cmd' || lower === 'search')
+				command = true;
+			else if (lower === 'shift') shift = true;
+			else {
+				const parsedKey = keyName(token);
+				if (!parsedKey || key) throw new Error(SHORTCUT_ERRORS.character);
+				key = parsedKey;
+			}
 		}
+		if (plus === len) break;
+		at = plus + 1;
 	}
-	const wrong = problem(parts);
+	const wrong = problem({ ctrl, alt, command, shift, key });
 	if (wrong) throw new Error(wrong);
-	return formatShortcut(
-		parts.ctrl,
-		parts.alt,
-		parts.command,
-		parts.shift,
-		parts.key,
-	);
+	return formatShortcut(ctrl, alt, command, shift, key);
 }
 
 /** the shortcut a key press makes, '' when it makes none (a modifier alone, a key no shortcut takes) */
