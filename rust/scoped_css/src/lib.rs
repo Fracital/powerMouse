@@ -9319,4 +9319,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave1345_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1345_1345;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (forced-colors: active) { @supports (scroll-snap-type: y mandatory) { .j\\:1[data-m=\"\u{00f4}\u{2612}\"] { right: calc(var(--rt, calc(12px + 7rem)) * 2); background: url(\"q\\27 r.webp\"); } } }",
+            "@container page (min-width: 72rem) { @layer state { :is(.e1, .f1\\:2):where(.g1):has(> .h1) { outline-color: var(--oc, lime); } } }",
+            "@font-face { font-family: 'U1345'; src: url('u1345.woff2') format('woff2'); unicode-range: U+0030-0039, U+2600-26FF; }",
+            ".bad\\:9[title=\"</style>\" i][data-s= { bottom: var(--bt, calc(8vw + 1rem)); }",
+            "/* unclosed </style> .skip7 { touch-action: manipulation; }",
+            ".eof[data-a=\"open { background: url('eof7",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1345-{i} {{ bottom: calc(var(--bt, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1345-{i} {{ overflow: hidden; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
