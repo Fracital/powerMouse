@@ -303,6 +303,16 @@ class SelectorParser {
 
 	private readString(quote: string): string {
 		this.pos++; // consume opening quote
+		const start = this.pos;
+		const bs = this.input.indexOf('\\', start);
+		const endQ = this.input.indexOf(quote, start);
+		if (endQ >= 0 && (bs < 0 || bs > endQ)) {
+			this.pos = endQ + 1;
+			return this.input.slice(start, endQ);
+		}
+		if (bs < 0 && endQ < 0) {
+			throw new SyntaxError(`Unterminated string in selector: ${this.input}`);
+		}
 		let out = '';
 		while (this.pos < this.len) {
 			const ch = this.input[this.pos++];
