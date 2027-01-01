@@ -10584,6 +10584,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1934_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1934_1934;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details><figure><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s434\"></slot></template></figure></details>",
+			"<div data-x303=\"&#xD83D;&#xDE5E;&#xDFE8;&#x110034;&amp;&lt;&gt;&quot;&apos;\" data-y303=\"\u{00f6}\u{263c}\u{1f65e}\"></div>",
+			"<track/><output>234</output><link rel=\"alternate\" href=\"https://u.test/feed.xml\"/><input type=\"color\"/><param/>",
+			"<svg><defs><polyline points=\"2,1 6,8 10,1\" stroke=\"pink\" fill=\"none\"/></defs></svg>",
+			"<script>const w334=\"</script><noembed></noembed>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><samp>raw334</samp></textarea><title>t434</title><iframe srcdoc=\"<var>v334</var>\"></iframe>",
+			"<iframe src=\"open&#x434",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
