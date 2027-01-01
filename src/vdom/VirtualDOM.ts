@@ -2566,7 +2566,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 		} else if (
 			this.nodeType === NODE_TYPE.TEXT_NODE ||
-			this.nodeType === NODE_TYPE.COMMENT_NODE
+			this.nodeType === NODE_TYPE.COMMENT_NODE ||
+			this.nodeType === 4
 		) {
 			if (this._getTextContent() !== other._getTextContent()) return false;
 			return true;
