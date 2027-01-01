@@ -9274,6 +9274,17 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal Bumped on detached child-list mutations so detached live collections stay fresh without clearing doc caches. */
 	_detachedChildVersion = 0;
 	/** @internal */
+	_detachedAttrVersion = 0;
+	/** @internal Bounded per-root attribute selector cache for detached elements. */
+	_detachedAttrCache: WeakMap<
+		VirtualElement,
+		{
+			childVer: number;
+			attrVer: number;
+			entries: Map<string, VirtualElement[]>;
+		}
+	> | null = null;
+	/** @internal */
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
 	_classQueryCache: Map<string, VirtualElement[]> = new Map();
@@ -9798,11 +9809,16 @@ export class VirtualDocument extends VirtualNode {
 		const names = this._attrQueryNames;
 		if (names.size === 0 || !names.has(name)) return;
 		const cache = this._attrQueryCache;
-		const prefix = name + '\0';
-		for (const key of cache.keys()) {
-			if (key === name || key.startsWith(prefix)) {
-				cache.delete(key);
+		if (cache.size > 0) {
+			const prefix = name + '\0';
+			for (const key of cache.keys()) {
+				if (key === name || key.startsWith(prefix)) {
+					cache.delete(key);
+				}
 			}
+		}
+		if (this._detachedAttrCache !== null) {
+			this._detachedAttrVersion++;
 		}
 		names.delete(name);
 	}
@@ -11323,6 +11339,94 @@ function classifySimpleSelector(
 	return null;
 }
 
+function getDetachedAttrMatches(
+	root: VirtualElement,
+	subject: ReturnType<typeof parseSelectorList>[number]['compounds'][number],
+): VirtualElement[] | null {
+	const attrDoc = root._ownerDocument;
+	if (attrDoc === null) return null;
+	if (
+		subject.ids.length !== 0 ||
+		subject.classes.length !== 0 ||
+		subject.pseudos.length !== 0 ||
+		subject.attrs.length !== 1
+	) {
+		return null;
+	}
+	const attr = subject.attrs[0];
+	if (
+		attr.caseInsensitive ||
+		attr.name === 'style' ||
+		(attr.operator !== null && (attr.operator !== '=' || attr.value === null))
+	) {
+		return null;
+	}
+	const attrKey =
+		attr.operator === null ? attr.name : attr.name + '\0' + attr.value!;
+	const attrName = attr.name;
+	const attrVal = attr.operator === '=' ? attr.value : null;
+	let dCache = attrDoc._detachedAttrCache;
+	if (dCache === null) {
+		dCache = new WeakMap();
+		attrDoc._detachedAttrCache = dCache;
+	}
+	let entry = dCache.get(root);
+	if (
+		entry === undefined ||
+		entry.childVer !== attrDoc._detachedChildVersion ||
+		entry.attrVer !== attrDoc._detachedAttrVersion
+	) {
+		entry = {
+			childVer: attrDoc._detachedChildVersion,
+			attrVer: attrDoc._detachedAttrVersion,
+			entries: new Map(),
+		};
+		dCache.set(root, entry);
+	}
+	const cached = entry.entries.get(attrKey);
+	if (cached !== undefined) return cached;
+	if (entry.entries.size >= 64) return null;
+	const out: VirtualElement[] = [];
+	const rootKids = root._childNodes;
+	const useScratch = !queryScratchInUse;
+	const stack = useScratch ? queryScratchStack : [];
+	if (useScratch) queryScratchInUse = true;
+	try {
+		for (let i = rootKids.length - 1; i >= 0; i--) {
+			const c = rootKids[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+				stack.push(c as VirtualElement);
+		}
+		while (stack.length > 0) {
+			const el = stack.pop()!;
+			const rawAttrs = (
+				el as unknown as { attrs: Map<string, string> | null }
+			).attrs;
+			if (rawAttrs !== null) {
+				const cur = rawAttrs.get(attrName);
+				if (cur !== undefined && (attrVal === null || cur === attrVal)) {
+					out.push(el);
+				}
+			}
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
+			}
+		}
+	} finally {
+		if (useScratch) {
+			stack.length = 0;
+			queryScratchInUse = false;
+		}
+	}
+	entry.entries.set(attrKey, out);
+	attrDoc._attrQueryNames.add(attrName);
+	return out;
+}
+
 function querySelectorIn(
 	root: VirtualNode,
 	selector: string,
@@ -11417,6 +11521,22 @@ function querySelectorIn(
 				: root instanceof VirtualElement && root._isInLightDocument()
 					? root.ownerDocument
 					: null;
+		if (
+			doc === null &&
+			root instanceof VirtualElement &&
+			parsed[0].compounds.length === 1
+		) {
+			const subject = parsed[0].compounds[0];
+			const list = getDetachedAttrMatches(root, subject);
+			if (list !== null) {
+				const tag = subject.tag;
+				if (tag === null) return list.length > 0 ? list[0] : null;
+				for (let i = 0; i < list.length; i++) {
+					if (list[i].localName === tag) return list[i];
+				}
+				return null;
+			}
+		}
 		if (doc !== null) {
 			const subject = parsed[0].compounds[0];
 			if (
@@ -11708,6 +11828,24 @@ function querySelectorAllIn(
 				: root instanceof VirtualElement && root._isInLightDocument()
 					? root.ownerDocument
 					: null;
+		if (
+			doc === null &&
+			root instanceof VirtualElement &&
+			parsed[0].compounds.length === 1
+		) {
+			const subject = parsed[0].compounds[0];
+			const list = getDetachedAttrMatches(root, subject);
+			if (list !== null) {
+				const tag = subject.tag;
+				if (tag === null) return list.slice();
+				if (list.length === 0) return [];
+				const out: VirtualElement[] = [];
+				for (let i = 0; i < list.length; i++) {
+					if (list[i].localName === tag) out.push(list[i]);
+				}
+				return out;
+			}
+		}
 		if (doc !== null) {
 			const subject = parsed[0].compounds[0];
 			if (
