@@ -22,15 +22,17 @@ describe('src/vdom/VirtualDOM DOMTokenList removeSingleValidated fast path', () 
 		const doc = new VirtualDocument('https://example.com/');
 		const el = doc.createElement('div');
 
-		// Sole token fast path removes class attribute entirely.
+		// Sole token fast path sets class attribute to empty string.
 		el.setAttribute('class', 'only');
 		el.classList.remove('only');
-		assert.equal(el.hasAttribute('class'), false);
+		assert.equal(el.hasAttribute('class'), true);
+		assert.equal(el.getAttribute('class'), '');
 
-		// Duplicate-only target also removes class attribute entirely.
+		// Duplicate-only target also sets class attribute to empty string.
 		el.setAttribute('class', '  dup\tdup\ndup\fdup\rdup  ');
 		el.classList.remove('dup');
-		assert.equal(el.hasAttribute('class'), false);
+		assert.equal(el.hasAttribute('class'), true);
+		assert.equal(el.getAttribute('class'), '');
 
 		// Trailing, middle, and leading removals preserve order and deduplicate.
 		el.setAttribute(
@@ -57,7 +59,8 @@ describe('src/vdom/VirtualDOM DOMTokenList removeSingleValidated fast path', () 
 		assert.equal(el.classList.toggle('foobar'), false);
 		assert.equal(el.getAttribute('class'), 'foobaz');
 		assert.equal(el.classList.toggle('foobaz'), false);
-		assert.equal(el.hasAttribute('class'), false);
+		assert.equal(el.hasAttribute('class'), true);
+		assert.equal(el.getAttribute('class'), '');
 
 		// Non-ASCII whitespace and unicode tokens fall back cleanly.
 		el.setAttribute('class', 'a\u00a0b c');

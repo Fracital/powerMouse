@@ -4700,7 +4700,9 @@ export class VirtualTokenList implements Iterable<string> {
 
 	private setTokens(tokens: string[]): void {
 		if (tokens.length === 0) {
-			this.element.removeAttribute('class');
+			if (this.element.hasAttribute('class')) {
+				this.element.setAttribute('class', '');
+			}
 		} else {
 			this.element.setAttribute('class', tokens.join(' '));
 		}
@@ -4778,7 +4780,7 @@ export class VirtualTokenList implements Iterable<string> {
 
 	private removeSingleValidated(target: string, raw: string): void {
 		if (raw === target) {
-			this.element.removeAttribute('class');
+			this.element.setAttribute('class', '');
 			return;
 		}
 		const len = raw.length;
@@ -4841,7 +4843,7 @@ export class VirtualTokenList implements Iterable<string> {
 			return;
 		}
 		if (out === '') {
-			this.element.removeAttribute('class');
+			this.element.setAttribute('class', '');
 		} else {
 			this.element.setAttribute('class', out);
 		}
