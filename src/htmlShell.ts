@@ -111,7 +111,7 @@ export function marked(client: string, url: StompURL): string {
  */
 export function scriptFacts(facts: ScriptFacts | undefined): string {
 	if (!facts) return '';
-	return `Reflect.defineProperty(globalThis, ${JSON.stringify(CSP_FACTS)}, { value: ${JSON.stringify(facts)}, configurable: true });\n\t`;
+	return `Reflect.defineProperty(globalThis, ${JSON.stringify(CSP_FACTS)}, { value: ${safeJson(facts)}, configurable: true });\n\t`;
 }
 
 /**
