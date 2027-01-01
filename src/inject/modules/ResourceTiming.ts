@@ -1054,7 +1054,8 @@ export default class ResourceTimingModule extends Module<Client> {
 		// from the browser's own, so it is the entry's realm's)
 		hook('serverTiming', (target, entry, args) => {
 			const metrics = Reflect.apply(target, entry, args) as object[];
-			if (judge(entry).restricted) return Object.freeze(metrics.slice(0, 0));
+			if (!metrics.length || judge(entry).restricted)
+				return Object.freeze(metrics.slice(0, 0));
 			return Object.freeze(
 				metrics.filter(
 					(metric) =>

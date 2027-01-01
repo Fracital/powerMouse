@@ -877,11 +877,28 @@ export default class ProxyModule extends Module<Client> {
 	orderLike(target: object, native: object) {
 		const order = Reflect.ownKeys(native);
 		const own = Reflect.ownKeys(target);
-		const wanted = [
-			...order.filter((key) => own.includes(key)),
-			...own.filter((key) => !order.includes(key)),
-		];
-		if (wanted.every((key, index) => key === own[index])) return;
+		const ownLen = own.length;
+		const ownSet = new Set(own);
+		const wanted: (string | symbol)[] = [];
+		for (let i = 0; i < order.length; i++) {
+			const key = order[i];
+			if (ownSet.has(key)) wanted.push(key);
+		}
+		if (wanted.length !== ownLen) {
+			const orderSet = new Set(order);
+			for (let i = 0; i < ownLen; i++) {
+				const key = own[i];
+				if (!orderSet.has(key)) wanted.push(key);
+			}
+		}
+		let same = true;
+		for (let i = 0; i < ownLen; i++) {
+			if (wanted[i] !== own[i]) {
+				same = false;
+				break;
+			}
+		}
+		if (same) return;
 		const descriptors = wanted.map(
 			(key) => [key, Reflect.getOwnPropertyDescriptor(target, key)!] as const,
 		);
