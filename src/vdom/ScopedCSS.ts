@@ -6798,15 +6798,34 @@ function lookupRawFromNode(
 	startNode: CachedStyleNode,
 	key: string,
 ): string | undefined {
-	const direct = startNode.own.get(key);
-	if (direct !== undefined) return direct;
-	if (key.startsWith('--') || INHERITED_PROPERTIES.has(key)) {
-		let cur = startNode.parent;
-		while (cur) {
-			const inherited = cur.own.get(key);
-			if (inherited !== undefined) return inherited;
-			cur = cur.parent;
+	const inheritable = key.startsWith('--') || INHERITED_PROPERTIES.has(key);
+	let cur: CachedStyleNode | null = startNode;
+	while (cur) {
+		const val = cur.own.get(key);
+		if (val !== undefined) {
+			const trimmed = val.trim();
+			const len = trimmed.length;
+			if (len === 7 || len === 5) {
+				const lower = trimmed.toLowerCase();
+				if (lower === 'inherit') {
+					cur = cur.parent;
+					continue;
+				}
+				if (lower === 'unset') {
+					if (!inheritable) {
+						if (key === 'display') return 'inline';
+						return Object.prototype.hasOwnProperty.call(CSS_INITIAL_VALUES, key)
+							? CSS_INITIAL_VALUES[key]
+							: undefined;
+					}
+					cur = cur.parent;
+					continue;
+				}
+			}
+			return val;
 		}
+		if (!inheritable) return undefined;
+		cur = cur.parent;
 	}
 	return undefined;
 }

@@ -286,13 +286,14 @@ export async function decryptBytes(
 	if (typeof encString !== 'string' || !encString.startsWith('2.')) {
 		throw new Error('Unsupported or malformed EncString (expected type 2)');
 	}
-	const parts = encString.slice(2).split('|');
-	if (parts.length !== 3) {
+	const p1 = encString.indexOf('|', 2);
+	const p2 = p1 === -1 ? -1 : encString.indexOf('|', p1 + 1);
+	if (p1 === -1 || p2 === -1 || encString.indexOf('|', p2 + 1) !== -1) {
 		throw new Error('Malformed type-2 EncString: expected iv|ct|mac');
 	}
-	const iv = base64ToBytes(parts[0]);
-	const ct = base64ToBytes(parts[1]);
-	const mac = base64ToBytes(parts[2]);
+	const iv = base64ToBytes(encString.slice(2, p1));
+	const ct = base64ToBytes(encString.slice(p1 + 1, p2));
+	const mac = base64ToBytes(encString.slice(p2 + 1));
 	if (iv.length !== 16 || mac.length !== 32 || ct.length === 0) {
 		throw new Error('Invalid EncString component lengths');
 	}

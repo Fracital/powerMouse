@@ -47,8 +47,24 @@ export function stackFormats(template: string): Formats | null {
 		for (const pt of media.formats) {
 			const map = maps.get(pt);
 			if (!map || payloads.has(pt)) continue;
-			const [name, clock, channels = ''] = map.split('/');
+			const slash1 = map.indexOf('/');
+			const name = slash1 === -1 ? map : map.slice(0, slash1);
 			if (NOT_CARRIED.has(name.toLowerCase())) continue;
+			let clock = '';
+			let channels = '';
+			if (slash1 !== -1) {
+				const slash2 = map.indexOf('/', slash1 + 1);
+				if (slash2 === -1) {
+					clock = map.slice(slash1 + 1);
+				} else {
+					clock = map.slice(slash1 + 1, slash2);
+					const slash3 = map.indexOf('/', slash2 + 1);
+					channels =
+						slash3 === -1
+							? map.slice(slash2 + 1)
+							: map.slice(slash2 + 1, slash3);
+				}
+			}
 			payloads.add(pt);
 			codecs.push(
 				`${pt},${name},${clock},${channels},${parameters.get(pt) ?? ''}`,
