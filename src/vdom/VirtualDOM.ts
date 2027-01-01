@@ -8308,13 +8308,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			if (el.popover !== null && !el._popoverOpen) {
 				return true;
 			}
+			const elStyle = el._style;
+			const rawStyle = elStyle ? undefined : el.attrs?.get('style');
+			if (!elStyle && !rawStyle) return false;
+			const lowerRaw = rawStyle ? rawStyle.toLowerCase() : '';
 			const styleProp = (prop: string): string => {
-				if (el._style) {
-					return el._style.getPropertyValue(prop).trim().toLowerCase();
+				if (elStyle) {
+					return elStyle.getPropertyValue(prop).trim().toLowerCase();
 				}
-				const raw = el.attrs?.get('style');
-				if (!raw) return '';
-				const lowerRaw = raw.toLowerCase();
 				if (!lowerRaw.includes(prop)) return '';
 				let re = vdomStylePropRegexCache.get(prop);
 				if (!re) {
