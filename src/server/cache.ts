@@ -1459,6 +1459,7 @@ export class MemoryCache {
 	#bytes = 0;
 	#budget = MEMORY_BUDGET;
 	#sweeper: ReturnType<typeof setTimeout> | undefined;
+	#lastSweep = 0;
 	/**
 	 * Keep a `parts`th of the budget: a slot of the site pool, whose
 	 * workers share one process with the others' (each worker has a cache
@@ -1502,12 +1503,16 @@ export class MemoryCache {
 	}
 	/** a fresh entry for `key` that the request's headers match, as a response */
 	match(key: string, requestHeaders: Headers): Response | null {
+		if (!this.#entries.size) return null;
 		const now = Date.now();
-		this.#sweep(now);
+		if (now - this.#lastSweep >= 5000) {
+			this.#lastSweep = now;
+			this.#sweep(now);
+		}
 		const entry = this.#entries.get(key);
 		if (!entry) return null;
 		const age = (now - entry.storedAt) / 1000;
-		if (age >= entry.lifetime) {
+		if (age >= entry.lifetime || now - entry.usedAt >= MEMORY_IDLE) {
 			this.#drop(key, entry);
 			return null;
 		}
