@@ -207,23 +207,41 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 			// Fall back to lenient decoder on non-standard base64 input.
 		}
 	}
-	const alphabet =
-		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const lut = getBase64Lut();
 	const clean = b64.replace(/[^A-Za-z0-9+/]/g, '');
-	const outLen = Math.floor((clean.length * 3) / 4);
+	const cleanLen = clean.length;
+	const outLen = Math.floor((cleanLen * 3) / 4);
 	const out = new Uint8Array(outLen);
 	let o = 0;
-	for (let i = 0; i < clean.length; i += 4) {
-		const c0 = alphabet.indexOf(clean[i]);
-		const c1 = alphabet.indexOf(clean[i + 1]);
-		const c2 = i + 2 < clean.length ? alphabet.indexOf(clean[i + 2]) : -1;
-		const c3 = i + 3 < clean.length ? alphabet.indexOf(clean[i + 3]) : -1;
+	for (let i = 0; i < cleanLen; i += 4) {
+		const c0 = lut[clean.charCodeAt(i)];
+		const c1 = i + 1 < cleanLen ? lut[clean.charCodeAt(i + 1)] : -1;
+		const c2 = i + 2 < cleanLen ? lut[clean.charCodeAt(i + 2)] : -1;
+		const c3 = i + 3 < cleanLen ? lut[clean.charCodeAt(i + 3)] : -1;
 		if (c0 < 0 || c1 < 0) break;
 		out[o++] = (c0 << 2) | (c1 >> 4);
 		if (c2 >= 0 && o < outLen) out[o++] = ((c1 & 0x0f) << 4) | (c2 >> 2);
 		if (c3 >= 0 && o < outLen) out[o++] = ((c2 & 0x03) << 6) | c3;
 	}
 	return out.buffer;
+}
+
+let base64Lut: Int8Array | null = null;
+function getBase64Lut(): Int8Array {
+	if (base64Lut !== null) return base64Lut;
+	const lut = new Int8Array(128);
+	lut.fill(-1);
+	for (let i = 0; i < 26; i++) {
+		lut[65 + i] = i; // A-Z
+		lut[97 + i] = 26 + i; // a-z
+	}
+	for (let i = 0; i < 10; i++) {
+		lut[48 + i] = 52 + i; // 0-9
+	}
+	lut[43] = 62; // +
+	lut[47] = 63; // /
+	base64Lut = lut;
+	return lut;
 }
 
 function replayBufferedFrame(
