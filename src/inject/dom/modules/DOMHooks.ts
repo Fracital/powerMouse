@@ -219,8 +219,12 @@ export function appliedAttribute(
 	value: string | null,
 ) {
 	attributeTab.get(element as CustomElement)?.delete(attribute);
-	if (!appliedTab.has(element)) appliedTab.set(element, new Map());
-	appliedTab.get(element)!.set(attribute, value);
+	let applied = appliedTab.get(element);
+	if (!applied) {
+		applied = new Map();
+		appliedTab.set(element, applied);
+	}
+	applied.set(attribute, value);
 }
 /** the string an HTML sink makes of a value ([LegacyNullToEmptyString]) */
 const htmlString = (value: unknown) => (value === null ? '' : String(value));
@@ -238,9 +242,12 @@ function applyAttribute(
 				attribute,
 			]);
 			if (node && attribute.includes(':')) {
-				if (!removedNamespaces.has(element))
-					removedNamespaces.set(element, new Map());
-				removedNamespaces.get(element)!.set(attribute, node.namespaceURI ?? '');
+				let removed = removedNamespaces.get(element);
+				if (!removed) {
+					removed = new Map();
+					removedNamespaces.set(element, removed);
+				}
+				removed.set(attribute, node.namespaceURI ?? '');
 			}
 			Reflect.apply(nativeElement.removeAttribute, element, [attribute]);
 		} else if (
@@ -276,8 +283,12 @@ function applyAttribute(
 			else
 				Reflect.apply(nativeElement.setAttribute, element, [attribute, given]);
 		}
-		if (!appliedTab.has(element)) appliedTab.set(element, new Map());
-		appliedTab.get(element)!.set(attribute, value);
+		let applied = appliedTab.get(element);
+		if (!applied) {
+			applied = new Map();
+			appliedTab.set(element, applied);
+		}
+		applied.set(attribute, value);
 	} catch (error) {
 		// the page's own write throws what the browser throws at it
 		if (page) throw error;
@@ -287,11 +298,13 @@ function applyAttribute(
 
 export class CustomElement extends Element {
 	get attributeTab() {
-		if (!attributeTab.has(this)) {
-			attributeTab.set(this, new Map());
+		let tab = attributeTab.get(this);
+		if (!tab) {
+			tab = new Map();
+			attributeTab.set(this, tab);
 		}
 
-		return attributeTab.get(this)!;
+		return tab;
 	}
 	getAttribute(attribute: string): string | null {
 		if (this.attributeTab.has(attribute)) {
@@ -654,8 +667,6 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 	#hooksByName = new LazyMap<string, Map<string, readonly HookEntry[]>>();
 	/** every attribute name an attribute hook watches, on any element */
 	#hookedNames: Set<string> | null = null;
-	/** the sets of names a hook watches (AttributeHook) */
-	#hookedSets: ReadonlySet<string>[] = [];
 	/**
 	 * Whether an attribute hook watches `attribute` on some element: the
 	 * insertion pass asks before it looks at an element's hooks at all, since
@@ -664,20 +675,16 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 	 */
 	hooksAttribute(attribute: string): boolean {
 		if (!this.#hookedNames) {
-			this.#hookedNames = new Set();
-			this.#hookedSets = [];
+			const hookedNames = new Set<string>();
 			for (const entry of this.hooks)
 				if (isAttributeHook(entry.hook)) {
 					const watched = entry.hook[1];
-					if (typeof watched === 'string') this.#hookedNames.add(watched);
-					else this.#hookedSets.push(watched);
+					if (typeof watched === 'string') hookedNames.add(watched);
+					else for (const name of watched) hookedNames.add(name);
 				}
+			this.#hookedNames = hookedNames;
 		}
-		return (
-			this.#hookedNames.has(attribute) ||
-			this.#hookedSets.some((names) => names.has(attribute)) ||
-			otherXlinkPrefix(attribute)
-		);
+		return this.#hookedNames.has(attribute) || otherXlinkPrefix(attribute);
 	}
 	/** the attribute hooks of `attribute` on `element` */
 	private attributeHooks(

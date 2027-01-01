@@ -556,8 +556,11 @@ function drain(observers = live) {
 		const records = visible(Reflect.apply(state.take, observer, EMPTY));
 		if (!records.length) continue;
 		if (write) {
-			if (!write.records.has(observer)) write.records.set(observer, []);
-			const list = write.records.get(observer)!;
+			let list = write.records.get(observer);
+			if (!list) {
+				list = [];
+				write.records.set(observer, list);
+			}
 			for (const record of records) list.push(record);
 		} else loose.push([observer, shapeLoose(state, records)]);
 	}
@@ -579,8 +582,11 @@ function run<T>(write: Write, callback: () => T): T {
 				const shaped = shapeWrite(states.get(observer)!, write, records);
 				for (const record of shaped) settled.add(record);
 				if (outer) {
-					if (!outer.records.has(observer)) outer.records.set(observer, []);
-					const list = outer.records.get(observer)!;
+					let list = outer.records.get(observer);
+					if (!list) {
+						list = [];
+						outer.records.set(observer, list);
+					}
 					for (const record of shaped) list.push(record);
 				} else enqueue(observer, shaped);
 			}
