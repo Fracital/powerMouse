@@ -2663,26 +2663,31 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	private assertSameDocument(child: VirtualNode): void {
-		const myDoc = this._getOwningDocument();
-		const childDoc = getOwningDocumentSafe(child);
-		if (myDoc && childDoc && myDoc !== childDoc) {
-			let rootA: VirtualDocument | null = myDoc;
-			while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
-			let rootB: VirtualDocument | null = childDoc;
-			while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
-			const sameOrigin =
-				rootA === rootB ||
-				rootA.url === rootB.url ||
-				!rootB.url ||
-				rootB.url === 'about:blank';
-			if (sameOrigin) {
-				if (!isVirtualDocumentFragmentLike(child)) {
-					myDoc.adoptNode(child);
+		const fastDoc = this._ownerDocument;
+		if (
+			!(fastDoc !== null && fastDoc === child._ownerDocument)
+		) {
+			const myDoc = this._getOwningDocument();
+			const childDoc = getOwningDocumentSafe(child);
+			if (myDoc && childDoc && myDoc !== childDoc) {
+				let rootA: VirtualDocument | null = myDoc;
+				while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
+				let rootB: VirtualDocument | null = childDoc;
+				while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
+				const sameOrigin =
+					rootA === rootB ||
+					rootA.url === rootB.url ||
+					!rootB.url ||
+					rootB.url === 'about:blank';
+				if (sameOrigin) {
+					if (!isVirtualDocumentFragmentLike(child)) {
+						myDoc.adoptNode(child);
+					}
+				} else {
+					throw new Error(
+						'Cross-document node access denied: node belongs to a different VirtualDocument',
+					);
 				}
-			} else {
-				throw new Error(
-					'Cross-document node access denied: node belongs to a different VirtualDocument',
-				);
 			}
 		}
 		if (
@@ -2738,6 +2743,33 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	appendChild<T extends VirtualNode>(node: T): T {
 		return this._insertBeforeInternal(node, null);
+	}
+
+	/** @internal */
+	_appendParsedChild(child: VirtualNode, doc: VirtualDocument): void {
+		if (this.isConnected) {
+			this._insertBeforeInternal(child, null);
+			return;
+		}
+		const children = this._ensureChildNodes();
+		const idx = children.length;
+		child._parentNode = this;
+		child._childIndex = idx;
+		children.push(child);
+		if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			doc._fragmentIdCacheVer++;
+			doc._detachedChildVersion++;
+		}
+		if (idx === 0) this._ownStyleVer++;
+		if (this instanceof VirtualElement && this._vdomShadowRoot) {
+			const sn =
+				child instanceof VirtualElement
+					? (child.getAttribute('slot') ?? '')
+					: child.nodeType === NODE_TYPE.TEXT_NODE
+						? ''
+						: null;
+			if (sn !== null) notifyShadowSlotsForName(this._vdomShadowRoot, sn);
+		}
 	}
 
 	private _reindexChildren(startIdx: number): void {
@@ -14638,8 +14670,8 @@ function parseHTMLInto(
 			: 0;
 	let pos = 0;
 	const prevSkipDetached = doc._skipDetachedRegister;
-	const skipDetached = skipDetachedRegister ?? container.isConnected;
-	if (skipDetached) doc._skipDetachedRegister = true;
+	const skipDetached = true;
+	doc._skipDetachedRegister = true;
 	doc._inHtmlParseDepth++;
 	try {
 		while (pos < len) {
@@ -15093,7 +15125,16 @@ function parseHTMLInto(
 					nextCurrent.content
 						? nextCurrent.content
 						: nextCurrent;
-				nextTarget.appendChild(el);
+				if (
+					templateDepth === 0 &&
+					nextTarget._ownerDocument === elDoc
+				) {
+					nextTarget._appendParsedChild(el, elDoc);
+				} else {
+					nextTarget.appendChild(el);
+				}
+			} else if (templateDepth === 0 && target._ownerDocument === elDoc) {
+				target._appendParsedChild(el, elDoc);
 			} else {
 				target.appendChild(el);
 			}
