@@ -278,11 +278,10 @@ export class TurnAllocation {
 
 	#message(bytes: Uint8Array) {
 		if (bytes.length < 4) return;
-		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		// ChannelData: the channel, the length, the datagram
 		if ((bytes[0] & 0xc0) === 0x40) {
-			const peer = this.#channels.get(view.getUint16(0));
-			const length = view.getUint16(2);
+			const peer = this.#channels.get((bytes[0] << 8) | bytes[1]);
+			const length = (bytes[2] << 8) | bytes[3];
 			if (peer && 4 + length <= bytes.length)
 				this.#options.onData(peer, bytes.subarray(4, 4 + length));
 			return;
@@ -331,9 +330,10 @@ export class TurnAllocation {
 			? (bytes.length + 3) & ~3
 			: bytes.length;
 		const framed = new Uint8Array(4 + padded);
-		const view = new DataView(framed.buffer);
-		view.setUint16(0, binding.channel);
-		view.setUint16(2, bytes.length);
+		framed[0] = (binding.channel >>> 8) & 0xff;
+		framed[1] = binding.channel & 0xff;
+		framed[2] = (bytes.length >>> 8) & 0xff;
+		framed[3] = bytes.length & 0xff;
 		framed.set(bytes, 4);
 		this.#options.stream.send(framed);
 	}
