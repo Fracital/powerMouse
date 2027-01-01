@@ -1740,6 +1740,26 @@ const KNOWN_INPUT_TYPES = new Set([
 ]);
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)*$/;
+const INPUT_PATTERN_CACHE_MAX = 256;
+const inputPatternRegexCache = new Map<string, RegExp | null>();
+
+function getCompiledInputPattern(pattern: string): RegExp | null {
+	let re = inputPatternRegexCache.get(pattern);
+	if (re === undefined) {
+		try {
+			re = new RegExp(`^(?:${pattern})$`);
+		} catch {
+			// Invalid regex patterns are ignored per HTML specification.
+			re = null;
+		}
+		if (inputPatternRegexCache.size >= INPUT_PATTERN_CACHE_MAX) {
+			const oldest = inputPatternRegexCache.keys().next().value;
+			if (oldest !== undefined) inputPatternRegexCache.delete(oldest);
+		}
+		inputPatternRegexCache.set(pattern, re);
+	}
+	return re;
+}
 
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
@@ -2130,12 +2150,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 
 		if (this.pattern && val.length > 0) {
-			try {
-				const re = new RegExp(`^(?:${this.pattern})$`);
-				if (!re.test(val)) flags.patternMismatch = true;
-			} catch {
-				// Invalid regex patterns are ignored per HTML specification.
-			}
+			const re = getCompiledInputPattern(this.pattern);
+			if (re !== null && !re.test(val)) flags.patternMismatch = true;
 		}
 
 		const minLen = this.minLength;
