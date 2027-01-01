@@ -101,9 +101,9 @@ function scanToken(
 ): void {
 	if (end - start < 8) return;
 	if (
-		metadata.charCodeAt(start) !== 115 ||
-		metadata.charCodeAt(start + 1) !== 104 ||
-		metadata.charCodeAt(start + 2) !== 97
+		(metadata.charCodeAt(start) | 32) !== 115 ||
+		(metadata.charCodeAt(start + 1) | 32) !== 104 ||
+		(metadata.charCodeAt(start + 2) | 32) !== 97
 	)
 		return;
 	let pos = start + 3;
