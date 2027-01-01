@@ -25,31 +25,125 @@ export type OpenerFacts = [
 	real: string,
 ];
 
-const isLoopbackIPv4 = (host: string): boolean => {
-	const len = host.length;
+const isLoopbackIPv4Range = (
+	text: string,
+	start: number,
+	end: number,
+): boolean => {
+	const len = end - start;
 	if (
 		len < 9 ||
-		host.charCodeAt(0) !== 49 ||
-		host.charCodeAt(1) !== 50 ||
-		host.charCodeAt(2) !== 55 ||
-		host.charCodeAt(3) !== 46
+		text.charCodeAt(start) !== 49 ||
+		text.charCodeAt(start + 1) !== 50 ||
+		text.charCodeAt(start + 2) !== 55 ||
+		text.charCodeAt(start + 3) !== 46
 	)
 		return false;
-	let i = 4;
+	let i = start + 4;
 	for (let part = 0; part < 3; part++) {
 		if (part > 0) {
-			if (i >= len || host.charCodeAt(i) !== 46) return false;
+			if (i >= end || text.charCodeAt(i) !== 46) return false;
 			i++;
 		}
-		const start = i;
-		while (i < len) {
-			const c = host.charCodeAt(i);
+		const segStart = i;
+		let value = 0;
+		while (i < end) {
+			const c = text.charCodeAt(i);
 			if (c < 48 || c > 57) break;
+			value = value * 10 + (c - 48);
 			i++;
 		}
-		if (i === start) return false;
+		const digits = i - segStart;
+		if (
+			digits === 0 ||
+			digits > 3 ||
+			value > 255 ||
+			(digits > 1 && text.charCodeAt(segStart) === 48)
+		)
+			return false;
 	}
-	return i === len;
+	return i === end;
+};
+
+const isLoopbackIPv4 = (host: string): boolean =>
+	isLoopbackIPv4Range(host, 0, host.length);
+
+const isSimpleSubdomainOfLocalhost = (
+	text: string,
+	start: number,
+	end: number,
+): boolean => {
+	const suffixLen = 10; // '.localhost'
+	if (end - start <= suffixLen) return false;
+	const subEnd = end - suffixLen;
+	if (!text.startsWith('.localhost', subEnd)) return false;
+	let prevDot = true;
+	for (let i = start; i < subEnd; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 46) {
+			if (prevDot) return false;
+			prevDot = true;
+		} else if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45) {
+			prevDot = false;
+		} else {
+			return false;
+		}
+	}
+	return !prevDot;
+};
+
+const isValidOptionalPort = (
+	text: string,
+	colon: number,
+	end: number,
+): boolean => {
+	if (colon === end) return true;
+	if (text.charCodeAt(colon) !== 58) return false;
+	const start = colon + 1;
+	const len = end - start;
+	if (len === 0 || len > 5) return false;
+	let port = 0;
+	for (let i = start; i < end; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+		port = port * 10 + (c - 48);
+	}
+	return port <= 65535;
+};
+
+const isHttpLoopbackOrigin = (origin: string): boolean => {
+	const len = origin.length;
+	let authEnd = len;
+	for (let i = 7; i < len; i++) {
+		const c = origin.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) {
+			authEnd = i;
+			break;
+		}
+	}
+	if (authEnd <= 7) return false;
+	if (origin.charCodeAt(7) === 91) {
+		// [::1] with optional :port
+		if (authEnd < 12 || !origin.startsWith('[::1]', 7)) return false;
+		return isValidOptionalPort(origin, 12, authEnd);
+	}
+	let hostEnd = authEnd;
+	for (let i = 7; i < authEnd; i++) {
+		if (origin.charCodeAt(i) === 58) {
+			hostEnd = i;
+			break;
+		}
+	}
+	if (!isValidOptionalPort(origin, hostEnd, authEnd)) return false;
+	const hostLen = hostEnd - 7;
+	if (hostLen < 9) return false;
+	const last = origin.charCodeAt(hostEnd - 1);
+	if (last === 116) {
+		if (hostLen === 9 && origin.startsWith('localhost', 7)) return true;
+		return isSimpleSubdomainOfLocalhost(origin, 7, hostEnd);
+	}
+	if (last >= 48 && last <= 57) return isLoopbackIPv4Range(origin, 7, hostEnd);
+	return false;
 };
 
 /**
@@ -79,6 +173,7 @@ export function trustworthy(origin: string): boolean {
 		if (origin.charCodeAt(4) === 115) return true;
 		return fastHost === 'localhost' || fastHost.endsWith('.localhost');
 	}
+	if (origin.startsWith('http://') && isHttpLoopbackOrigin(origin)) return true;
 	try {
 		const url = new URL(origin);
 		if (url.protocol === 'https:') return true;
