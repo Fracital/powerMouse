@@ -233,8 +233,11 @@ let remote: JarDB | null = null;
 function setHost(key: string, value: HstsHost): void {
 	hosts.delete(key);
 	if (hosts.size >= MAX_HOSTS) {
-		const oldest = hosts.keys().next().value;
-		if (oldest !== undefined) hosts.delete(oldest);
+		let drop = Math.max(1, MAX_HOSTS >> 3);
+		for (const oldest of hosts.keys()) {
+			hosts.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	hosts.set(key, value);
 }

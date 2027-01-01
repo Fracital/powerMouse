@@ -294,8 +294,11 @@ export async function decide(
 		if (conflict) return DISMISSED_DECISION;
 		const id = token();
 		if (pending.size >= MAX_PENDING) {
-			const oldest = pending.keys().next().value;
-			if (oldest !== undefined) pending.delete(oldest);
+			let drop = Math.max(1, MAX_PENDING >> 3);
+			for (const oldest of pending.keys()) {
+				pending.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		pending.set(id, { site, name, at: now });
 		return { decision: 'browser', token: id };
@@ -380,8 +383,11 @@ export function deviceSalt(origin: string): Promise<string> {
 		return made;
 	})();
 	if (salts.size >= MAX_SALTS) {
-		const oldest = salts.keys().next().value;
-		if (oldest !== undefined) salts.delete(oldest);
+		let drop = Math.max(1, MAX_SALTS >> 3);
+		for (const oldest of salts.keys()) {
+			salts.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	salts.set(origin, salt);
 	return salt;

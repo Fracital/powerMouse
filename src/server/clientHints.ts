@@ -761,8 +761,13 @@ const withoutHash = (url: string) => {
 
 function keep(key: string, doc: HintsDocument) {
 	documents.delete(key);
-	if (documents.size >= DOCUMENTS_KEPT)
-		documents.delete(documents.keys().next().value!);
+	if (documents.size >= DOCUMENTS_KEPT) {
+		let drop = Math.max(1, DOCUMENTS_KEPT >> 3);
+		for (const old of documents.keys()) {
+			documents.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	documents.set(key, doc);
 }
 
@@ -772,7 +777,13 @@ const MAX_ACCEPTED = 512;
 
 function setCapped<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
 	if (map.has(key)) map.delete(key);
-	else if (map.size >= limit) map.delete(map.keys().next().value!);
+	else if (map.size >= limit) {
+		let drop = Math.max(1, limit >> 3);
+		for (const old of map.keys()) {
+			map.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	map.set(key, value);
 }
 

@@ -507,8 +507,11 @@ function readScriptAttr(attrs: string, attrName: string): string | null {
 				'i',
 			);
 			if (SCRIPT_ATTR_RE.size >= 64) {
-				const oldest = SCRIPT_ATTR_RE.keys().next().value;
-				if (oldest !== undefined) SCRIPT_ATTR_RE.delete(oldest);
+				let drop = 8;
+				for (const oldest of SCRIPT_ATTR_RE.keys()) {
+					SCRIPT_ATTR_RE.delete(oldest);
+					if (--drop === 0) break;
+				}
 			}
 			SCRIPT_ATTR_RE.set(key, re);
 		}
@@ -1541,8 +1544,11 @@ export class SwEdgeBundleManager {
 					if (norm) {
 						this.wsHandoffs.delete(norm);
 						if (this.wsHandoffs.size >= 64) {
-							const oldest = this.wsHandoffs.keys().next().value;
-							if (oldest !== undefined) this.wsHandoffs.delete(oldest);
+							let drop = 8;
+							for (const oldest of this.wsHandoffs.keys()) {
+								this.wsHandoffs.delete(oldest);
+								if (--drop === 0) break;
+							}
 						}
 						this.wsHandoffs.set(norm, {
 							payload: handoff,
@@ -1857,14 +1863,26 @@ export class SwEdgeBundleManager {
 			if (overCapacity || now - this.lastSweepAt >= SWEEP_INTERVAL_MS) {
 				this.sweepExpiredSubresources(now);
 			}
-			while (
-				this.subresources.size > 0 &&
-				(this.subresources.size >= this.maxEntries ||
-					this.subresourceBytes + addedBytes > this.maxCacheBytes)
+			if (
+				this.subresources.size >= this.maxEntries ||
+				this.subresourceBytes + addedBytes > this.maxCacheBytes
 			) {
-				const oldest = this.subresources.keys().next().value;
-				if (oldest === undefined) break;
-				this.deleteSubresource(oldest, true);
+				const targetDrop =
+					this.subresources.size >= this.maxEntries
+						? Math.max(1, this.maxEntries >> 3)
+						: 1;
+				let dropped = 0;
+				for (const oldest of this.subresources.keys()) {
+					if (
+						dropped >= targetDrop &&
+						this.subresources.size < this.maxEntries &&
+						this.subresourceBytes + addedBytes <= this.maxCacheBytes
+					) {
+						break;
+					}
+					this.deleteSubresource(oldest, true);
+					dropped += 1;
+				}
 			}
 		}
 		if (incomingBytes <= this.maxCacheBytes) {

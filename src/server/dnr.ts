@@ -802,8 +802,11 @@ export class DnrHost {
 					this.navigationTabs.delete(reserved);
 					this.navigationTabs.set(reserved, tabId);
 					if (this.navigationTabs.size > 256) {
-						const oldest = this.navigationTabs.keys().next().value;
-						if (oldest !== undefined) this.navigationTabs.delete(oldest);
+						let drop = 32;
+						for (const oldest of this.navigationTabs.keys()) {
+							this.navigationTabs.delete(oldest);
+							if (--drop === 0) break;
+						}
 					}
 				}
 			}
@@ -978,10 +981,11 @@ export class DnrHost {
 				this.unplaced.delete(key);
 				this.unplaced.add(key);
 				if (this.unplaced.size > 64) {
-					const dropped = this.unplaced.keys().next().value;
-					if (dropped !== undefined) {
+					let drop = 8;
+					for (const dropped of this.unplaced.keys()) {
 						this.unplaced.delete(dropped);
 						this.engine.onHeldDropped(dropped);
+						if (--drop === 0) break;
 					}
 				}
 			}

@@ -872,7 +872,13 @@ export async function answerOf(
 	const chain = calling.get(event.clientId);
 	const finish = () => {
 		calling.delete(event.clientId);
-		if (done.size >= DONE_KEPT) done.delete(done.values().next().value!);
+		if (done.size >= DONE_KEPT) {
+			let drop = Math.max(1, DONE_KEPT >> 3);
+			for (const old of done.values()) {
+				done.delete(old);
+				if (--drop === 0) break;
+			}
+		}
 		done.add(event.clientId);
 	};
 	let response: Response;

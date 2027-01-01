@@ -322,8 +322,11 @@ export class RemoteBlocker implements BlockerLike {
 				}
 				this.#scripts.delete(key);
 				if (this.#scripts.size >= SCRIPT_MEMO) {
-					const oldest = this.#scripts.keys().next().value;
-					if (oldest !== undefined) this.#scripts.delete(oldest);
+					let drop = Math.max(1, SCRIPT_MEMO >> 3);
+					for (const oldest of this.#scripts.keys()) {
+						this.#scripts.delete(oldest);
+						if (--drop === 0) break;
+					}
 				}
 				this.#scripts.set(key, script);
 			}

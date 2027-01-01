@@ -312,8 +312,11 @@ function dataResource(
 		result = null;
 	}
 	if (dataResourceCache.size >= DATA_RESOURCE_CACHE_LIMIT) {
-		const oldest = dataResourceCache.keys().next().value;
-		if (oldest !== undefined) dataResourceCache.delete(oldest);
+		let drop = Math.max(1, DATA_RESOURCE_CACHE_LIMIT >> 3);
+		for (const oldest of dataResourceCache.keys()) {
+			dataResourceCache.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	dataResourceCache.set(url, result);
 	return result;

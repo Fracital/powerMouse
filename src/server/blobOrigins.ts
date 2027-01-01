@@ -55,7 +55,13 @@ const stripHash = (url: string) => {
 function insertMemory(key: string, entry: Entry) {
 	if (origins.size) origins.delete(key);
 	origins.set(key, entry);
-	if (origins.size > KEPT) origins.delete(origins.keys().next().value!);
+	if (origins.size > KEPT) {
+		let drop = Math.max(1, KEPT >> 3);
+		for (const old of origins.keys()) {
+			origins.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 }
 
 let database: Promise<IDBPDatabase> | null = null;
