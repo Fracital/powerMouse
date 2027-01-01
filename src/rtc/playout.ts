@@ -76,17 +76,35 @@ class Forgetting {
 	buckets = new Float64Array(BUCKETS);
 	entries = 0;
 	#keeps = 0;
+	#scale = 1;
 	constructor(readonly forget: number) {}
 	add(index: number) {
 		if (index >= BUCKETS) return;
-		const buckets = this.buckets;
-		for (let at = 0; at < BUCKETS; at++) buckets[at] *= this.#keeps;
-		buckets[index] += 1 - this.#keeps;
+		const keeps = this.#keeps;
+		if (keeps === 0) {
+			this.buckets.fill(0);
+			this.#scale = 1;
+			this.buckets[index] = 1;
+		} else {
+			const nextScale = this.#scale * keeps;
+			if (nextScale < 1e-100) {
+				const buckets = this.buckets;
+				const oldScale = this.#scale;
+				for (let at = 0; at < BUCKETS; at++) buckets[at] *= oldScale;
+				this.#scale = keeps;
+			} else {
+				this.#scale = nextScale;
+			}
+			this.buckets[index] += (1 - keeps) / this.#scale;
+		}
 		this.entries++;
 		this.#keeps = Math.min(
 			this.forget,
 			Math.max(0, 1 - START / (this.entries + 1)),
 		);
+	}
+	get scale(): number {
+		return this.#scale;
 	}
 }
 /**
@@ -298,20 +316,22 @@ export class Playout<T> {
 		let target = this.#floorMs;
 		if (this.#histogram.entries) {
 			const buckets = this.#histogram.buckets;
+			const scale = this.#histogram.scale;
 			let index = 0;
-			let above = 1 - buckets[0];
+			let above = 1 - buckets[0] * scale;
 			while (above > 1 - QUANTILE + 1e-9 && index < BUCKETS - 1)
-				above -= buckets[++index];
+				above -= buckets[++index] * scale;
 			target = (index + 1) * BUCKET_MS;
 		}
 		if (this.#reordered.entries) {
 			// the bucket that costs least, the first of those that cost the same
 			const buckets = this.#reordered.buckets;
+			const scale = this.#reordered.scale;
 			let after = 1;
 			let cheapest = Infinity;
 			let index = 0;
 			for (let at = 0; at < BUCKETS; at++) {
-				after -= buckets[at];
+				after -= buckets[at] * scale;
 				const cost =
 					Math.max(0, at * BUCKET_MS - target) + 100 * LOSS_MS * after;
 				if (cost < cheapest - 1e-9) {
