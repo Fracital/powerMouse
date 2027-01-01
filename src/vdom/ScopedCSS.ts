@@ -1,6 +1,7 @@
 // CSS parser, strict per-viewport scoper, and offline cascade/computed style
 // engine for Stomp VirtualDOM and <stomp-viewport>.
 
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	initScopedCssWasm,
 	initScopedCssWasmAsync,
@@ -1032,6 +1033,20 @@ function isUnsafeCssUrl(rawUrl: string): boolean {
 	return false;
 }
 
+const IMAGE_SET_HINT_RE = /image-set/i;
+
+function isSimpleRootRelative(path: string): boolean {
+	const len = path.length;
+	if (len === 0 || path.charCodeAt(0) !== 47) return false;
+	if (len > 1 && path.charCodeAt(1) === 47) return false;
+	for (let i = 0; i < len; i++) {
+		const c = path.charCodeAt(i);
+		if (c <= 32 || c === 92 || c === 35 || c >= 127) return false;
+		if (c === 47 && i + 1 < len && path.charCodeAt(i + 1) === 46) return false;
+	}
+	return true;
+}
+
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed = decodeCssEscapes(rawUrl, true).trim();
 	if (!trimmed) return trimmed;
@@ -1044,6 +1059,10 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
+	if (isSimpleRootRelative(trimmed)) {
+		const origin = fastCanonicalOrigin(baseUrl);
+		if (origin !== null) return origin + trimmed;
+	}
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
 		return isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
@@ -1271,7 +1290,8 @@ export function rewriteCssUrls(
 		return normalized;
 	}
 	const resolver = resolveUrl ?? defaultResolveUrl;
-	const parts: string[] = [];
+	const hasImageSet = IMAGE_SET_HINT_RE.test(normalized);
+	let out = '';
 	const len = normalized.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -1293,36 +1313,38 @@ export function rewriteCssUrls(
 			i++;
 			continue;
 		}
-		const imgSetStart = matchImageSetOpen(normalized, i);
-		if (imgSetStart > 0) {
-			let j = imgSetStart;
-			let depth = 1;
-			let innerQuote = 0;
-			while (j < len && depth > 0) {
-				const ic = normalized.charCodeAt(j);
-				if (innerQuote !== 0) {
-					if (ic === 92 && j + 1 < len) {
-						j += 2;
-						continue;
+		if (hasImageSet && ((c | 32) === 105 || c === 45)) {
+			const imgSetStart = matchImageSetOpen(normalized, i);
+			if (imgSetStart > 0) {
+				let j = imgSetStart;
+				let depth = 1;
+				let innerQuote = 0;
+				while (j < len && depth > 0) {
+					const ic = normalized.charCodeAt(j);
+					if (innerQuote !== 0) {
+						if (ic === 92 && j + 1 < len) {
+							j += 2;
+							continue;
+						}
+						if (ic === innerQuote) innerQuote = 0;
+					} else if (ic === 34 || ic === 39) {
+						innerQuote = ic;
+					} else if (ic === 40) {
+						depth++;
+					} else if (ic === 41) {
+						depth--;
+						if (depth === 0) break;
 					}
-					if (ic === innerQuote) innerQuote = 0;
-				} else if (ic === 34 || ic === 39) {
-					innerQuote = ic;
-				} else if (ic === 40) {
-					depth++;
-				} else if (ic === 41) {
-					depth--;
-					if (depth === 0) break;
+					j++;
 				}
-				j++;
-			}
-			if (depth === 0) {
-				const inner = normalized.slice(imgSetStart, j);
-				const rewritten = rewriteImageSetBody(inner, baseUrl, resolver);
-				parts.push(normalized.slice(lastCopy, imgSetStart), rewritten, ')');
-				lastCopy = j + 1;
-				i = j + 1;
-				continue;
+				if (depth === 0) {
+					const inner = normalized.slice(imgSetStart, j);
+					const rewritten = rewriteImageSetBody(inner, baseUrl, resolver);
+					out += `${normalized.slice(lastCopy, imgSetStart)}${rewritten})`;
+					lastCopy = j + 1;
+					i = j + 1;
+					continue;
+				}
 			}
 		}
 		if (
@@ -1336,7 +1358,7 @@ export function rewriteCssUrls(
 			const end = findUrlFuncEnd(normalized, i, len);
 			if (end) {
 				const escaped = resolveCssUrlToken(end.raw, baseUrl, resolver);
-				parts.push(normalized.slice(lastCopy, i), `url("${escaped}")`);
+				out += `${normalized.slice(lastCopy, i)}url("${escaped}")`;
 				lastCopy = end.endIdx;
 				i = end.endIdx;
 				continue;
@@ -1345,9 +1367,8 @@ export function rewriteCssUrls(
 		i++;
 	}
 
-	if (parts.length === 0) return normalized;
-	if (lastCopy < len) parts.push(normalized.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return normalized;
+	return lastCopy < len ? out + normalized.slice(lastCopy) : out;
 }
 
 /**
