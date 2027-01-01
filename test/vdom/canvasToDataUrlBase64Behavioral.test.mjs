@@ -87,4 +87,31 @@ test('adler32 4x unroll produces valid zlib checksum inside PNG IDAT across size
 		const raw = inflateSync(Buffer.concat(idatChunks));
 		assert.equal(raw.length, ch * (1 + cw * 4));
 	}
+
+	// Noisy 256x256 triggers early bailout to zlibStore(raw)
+	const noisy = new VirtualHTMLCanvasElement();
+	noisy.width = 256;
+	noisy.height = 256;
+	const nCtx = noisy.getContext('2d');
+	const img = nCtx.createImageData(256, 256);
+	let seed = 0x12345678;
+	for (let i = 0; i < img.data.length; i++) {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		img.data[i] = seed >>> 24;
+	}
+	nCtx.putImageData(img, 0, 0);
+	const nUrl = noisy.toDataURL('image/png');
+	const nPng = Buffer.from(
+		nUrl.slice('data:image/png;base64,'.length),
+		'base64',
+	);
+	const nIdat = [];
+	let nOff = 8;
+	while (nOff + 8 <= nPng.length) {
+		const len = nPng.readUInt32BE(nOff);
+		const type = nPng.subarray(nOff + 4, nOff + 8).toString('ascii');
+		if (type === 'IDAT') nIdat.push(nPng.subarray(nOff + 8, nOff + 8 + len));
+		nOff += 12 + len;
+	}
+	assert.equal(inflateSync(Buffer.concat(nIdat)).length, 256 * (1 + 256 * 4));
 });

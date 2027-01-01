@@ -17386,8 +17386,10 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 	let out = new Uint8Array(Math.max(256, Math.min(len + 64, (len >>> 2) + 64)));
 	let outLen = out.length;
 	let outPos = 0;
-	let bitBuf = 0;
-	let bitLen = 0;
+	let bitBuf = 0b011;
+	let bitLen = 3;
+	const storedMax = 2 + len + Math.max(1, Math.ceil(len / 65535)) * 5 + 4;
+	const bailAt = storedMax - 4;
 
 	const growOut = (need: number) => {
 		let nextCap = outLen * 2;
@@ -17398,28 +17400,15 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 		outLen = nextCap;
 	};
 
-	const writeBits = (val: number, bits: number) => {
-		bitBuf |= val << bitLen;
-		bitLen += bits;
-		if (bitLen >= 8) {
-			if (outPos + 4 > outLen) growOut(4);
-			while (bitLen >= 8) {
-				out[outPos++] = bitBuf & 0xff;
-				bitBuf >>>= 8;
-				bitLen -= 8;
-			}
-		}
-	};
-
 	// Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (no dict, FCHECK).
 	out[outPos++] = 0x78;
 	out[outPos++] = 0x01;
 
-	// Single final fixed-Huffman DEFLATE block: BFINAL=1, BTYPE=01.
-	writeBits(0b011, 3);
+	// Single final fixed-Huffman DEFLATE block: BFINAL=1, BTYPE=01 (seeded above).
 
 	let pos = 0;
 	while (pos < len) {
+		if (outPos >= bailAt) return zlibStore(raw);
 		let bestLen = 0;
 		let bestDist = 0;
 
@@ -17427,7 +17416,7 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 			const b0 = raw[pos];
 			const b1 = raw[pos + 1];
 			const b2 = raw[pos + 2];
-			const h = (((b0 << 16) | (b1 << 8) | b2) * 2654435761) >>> 17;
+			const h = Math.imul((b0 << 16) | (b1 << 8) | b2, 2654435761) >>> 17;
 			let cand = head[h];
 			prev[pos & WINDOW_MASK] = cand;
 			head[h] = pos;
@@ -17460,10 +17449,28 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 
 		if (bestLen >= 3) {
 			const lSym = LEN_SYM[bestLen];
-			writeBits(FIXED_LIT_CODE[lSym], FIXED_LIT_BITS[lSym]);
+			bitBuf |= FIXED_LIT_CODE[lSym] << bitLen;
+			bitLen += FIXED_LIT_BITS[lSym];
+			if (bitLen >= 8) {
+				if (outPos + 4 > outLen) growOut(4);
+				while (bitLen >= 8) {
+					out[outPos++] = bitBuf & 0xff;
+					bitBuf >>>= 8;
+					bitLen -= 8;
+				}
+			}
 			const lExtra = LEN_EXTRA_BITS[bestLen];
 			if (lExtra > 0) {
-				writeBits(LEN_EXTRA_VAL[bestLen], lExtra);
+				bitBuf |= LEN_EXTRA_VAL[bestLen] << bitLen;
+				bitLen += lExtra;
+				if (bitLen >= 8) {
+					if (outPos + 4 > outLen) growOut(4);
+					while (bitLen >= 8) {
+						out[outPos++] = bitBuf & 0xff;
+						bitBuf >>>= 8;
+						bitLen -= 8;
+					}
+				}
 			}
 
 			let dSym: number;
@@ -17477,9 +17484,27 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 				dExtra = msb - 1;
 				dSym = (dExtra + 1) * 2 + ((d >>> dExtra) & 1);
 			}
-			writeBits(FIXED_DIST_CODE[dSym], 5);
+			bitBuf |= FIXED_DIST_CODE[dSym] << bitLen;
+			bitLen += 5;
+			if (bitLen >= 8) {
+				if (outPos + 4 > outLen) growOut(4);
+				while (bitLen >= 8) {
+					out[outPos++] = bitBuf & 0xff;
+					bitBuf >>>= 8;
+					bitLen -= 8;
+				}
+			}
 			if (dExtra > 0) {
-				writeBits(bestDist - DIST_BASE[dSym], dExtra);
+				bitBuf |= (bestDist - DIST_BASE[dSym]) << bitLen;
+				bitLen += dExtra;
+				if (bitLen >= 8) {
+					if (outPos + 4 > outLen) growOut(4);
+					while (bitLen >= 8) {
+						out[outPos++] = bitBuf & 0xff;
+						bitBuf >>>= 8;
+						bitLen -= 8;
+					}
+				}
 			}
 
 			// Insert intermediate hash positions for short matches so nearby
@@ -17488,8 +17513,10 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 				const endInsert = Math.min(pos + bestLen, len - 2);
 				for (let p = pos + 1; p < endInsert; p++) {
 					const h =
-						(((raw[p] << 16) | (raw[p + 1] << 8) | raw[p + 2]) * 2654435761) >>>
-						17;
+						Math.imul(
+							(raw[p] << 16) | (raw[p + 1] << 8) | raw[p + 2],
+							2654435761,
+						) >>> 17;
 					prev[p & WINDOW_MASK] = head[h];
 					head[h] = p;
 				}
@@ -17497,21 +17524,38 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 			pos += bestLen;
 		} else {
 			const lit = raw[pos];
-			writeBits(FIXED_LIT_CODE[lit], FIXED_LIT_BITS[lit]);
+			bitBuf |= FIXED_LIT_CODE[lit] << bitLen;
+			bitLen += FIXED_LIT_BITS[lit];
+			if (bitLen >= 8) {
+				if (outPos + 4 > outLen) growOut(4);
+				while (bitLen >= 8) {
+					out[outPos++] = bitBuf & 0xff;
+					bitBuf >>>= 8;
+					bitLen -= 8;
+				}
+			}
 			pos++;
 		}
 	}
 
 	// End-of-block symbol (256).
-	writeBits(FIXED_LIT_CODE[256], FIXED_LIT_BITS[256]);
+	bitBuf |= FIXED_LIT_CODE[256] << bitLen;
+	bitLen += FIXED_LIT_BITS[256];
+	if (bitLen >= 8) {
+		if (outPos + 4 > outLen) growOut(4);
+		while (bitLen >= 8) {
+			out[outPos++] = bitBuf & 0xff;
+			bitBuf >>>= 8;
+			bitLen -= 8;
+		}
+	}
 	if (bitLen > 0) {
 		if (outPos + 1 > outLen) growOut(1);
 		out[outPos++] = bitBuf & 0xff;
 	}
 
 	// Fall back to stored blocks if incompressible data expanded past stored size.
-	const storedMax = 2 + len + Math.max(1, Math.ceil(len / 65535)) * 5 + 4;
-	if (outPos + 4 >= storedMax) {
+	if (outPos >= bailAt) {
 		return zlibStore(raw);
 	}
 
