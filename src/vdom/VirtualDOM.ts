@@ -4039,6 +4039,48 @@ export class VirtualComment extends VirtualNode {
 	}
 }
 
+export class VirtualProcessingInstruction extends VirtualNode {
+	readonly nodeType = 7;
+	readonly target: string;
+	readonly nodeName: string;
+	data: string;
+
+	constructor(
+		ownerDocument: VirtualDocument,
+		nodeId: number,
+		target: string,
+		data: string,
+	) {
+		super(ownerDocument, nodeId);
+		this.target = target;
+		this.nodeName = target;
+		this.data = data;
+	}
+
+	get nodeValue(): string {
+		return this.data;
+	}
+
+	set nodeValue(value: string) {
+		this.data = String(value ?? '');
+	}
+
+	override _getTextContent(): string {
+		return this.data;
+	}
+
+	override _setTextContent(value: string): void {
+		this.data = String(value ?? '');
+	}
+
+	override cloneNode(): VirtualProcessingInstruction {
+		return this._getOwningDocument()!.createProcessingInstruction(
+			this.target,
+			this.data,
+		);
+	}
+}
+
 export class VirtualDocumentFragment extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_FRAGMENT_NODE;
 	readonly nodeName = '#document-fragment';
@@ -11133,14 +11175,7 @@ export class VirtualDocument extends VirtualNode {
 	createProcessingInstruction(
 		target: string,
 		data: string,
-	): {
-		nodeType: 7;
-		target: string;
-		nodeName: string;
-		data: string;
-		nodeValue: string;
-		ownerDocument: VirtualDocument;
-	} {
+	): VirtualProcessingInstruction {
 		const t = String(target);
 		const d = String(data);
 		if (!t || !XML_NAME_RE.test(t)) {
@@ -11155,19 +11190,8 @@ export class VirtualDocument extends VirtualNode {
 				'InvalidCharacterError',
 			);
 		}
-		return {
-			nodeType: 7 as const,
-			target: t,
-			nodeName: t,
-			data: d,
-			get nodeValue(): string {
-				return this.data;
-			},
-			set nodeValue(v: string) {
-				this.data = String(v ?? '');
-			},
-			ownerDocument: this,
-		};
+		const id = this.nextNodeId++;
+		return new VirtualProcessingInstruction(this, id, t, d);
 	}
 
 	createNSResolver(nodeResolver: VirtualNode | null): VirtualNode | null {

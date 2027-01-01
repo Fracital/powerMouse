@@ -12,6 +12,7 @@ import {
 	VirtualEvent,
 	VirtualEventTarget,
 	VirtualNode,
+	VirtualProcessingInstruction,
 	VirtualText,
 } from './VirtualDOM';
 
@@ -2076,7 +2077,12 @@ function parseXMLDocument(
 					dataStart++;
 				}
 				const data = raw.slice(dataStart);
-				const pi = new VirtualProcessingInstruction(target, data, doc);
+				const pi = new VirtualProcessingInstruction(
+					doc,
+					doc.createDocumentFragment().nodeId,
+					target,
+					data,
+				);
 				if (stack.length === 1) {
 					if (rootEl === null) {
 						(docPisBefore ??= []).push(pi);
@@ -2403,36 +2409,6 @@ export class VirtualDOMParser {
 					`Failed to execute 'parseFromString' on 'DOMParser': unsupported MIME type '${mime}'`,
 				);
 		}
-	}
-}
-
-class VirtualProcessingInstruction extends VirtualNode {
-	readonly nodeType = 7;
-	readonly target: string;
-	readonly nodeName: string;
-	data: string;
-
-	constructor(target: string, data: string, ownerDocument: VirtualDocument) {
-		super(ownerDocument, ownerDocument.createDocumentFragment().nodeId);
-		this.target = target;
-		this.nodeName = target;
-		this.data = data;
-	}
-
-	get nodeValue(): string {
-		return this.data;
-	}
-
-	set nodeValue(value: string) {
-		this.data = String(value ?? '');
-	}
-
-	override cloneNode(): VirtualProcessingInstruction {
-		return new VirtualProcessingInstruction(
-			this.target,
-			this.data,
-			this._ownerDocument!,
-		);
 	}
 }
 
