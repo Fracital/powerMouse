@@ -7172,10 +7172,15 @@ export class VirtualCanvasRenderingContext2D {
 			const dstStride = cw * 4;
 			let srcRowOff = clipY0 * srcStride + clipX0 * 4;
 			let dstRowOff = (iy + clipY0) * dstStride + (ix + clipX0) * 4;
-			for (let sy = clipY0; sy < clipY1; sy++) {
-				dst.set(src.subarray(srcRowOff, srcRowOff + copyBytes), dstRowOff);
-				srcRowOff += srcStride;
-				dstRowOff += dstStride;
+			if (copyBytes === srcStride && srcStride === dstStride) {
+				const totalBytes = (clipY1 - clipY0) * srcStride;
+				dst.set(src.subarray(srcRowOff, srcRowOff + totalBytes), dstRowOff);
+			} else {
+				for (let sy = clipY0; sy < clipY1; sy++) {
+					dst.set(src.subarray(srcRowOff, srcRowOff + copyBytes), dstRowOff);
+					srcRowOff += srcStride;
+					dstRowOff += dstStride;
+				}
 			}
 		}
 	}
