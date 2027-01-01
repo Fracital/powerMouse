@@ -85,7 +85,7 @@ export function asciiText(bytes: Uint8Array): string {
 	if (bytes.length >= 32) {
 		if (asciiDecoder === undefined) {
 			asciiDecoder =
-				typeof TextDecoder === 'function' ? new TextDecoder('ascii') : null;
+				typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
 		}
 		if (
 			asciiDecoder !== null &&
