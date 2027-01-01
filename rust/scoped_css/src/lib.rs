@@ -20240,4 +20240,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave2983_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x2983_2983;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (color-gamut: p3) { @supports (text-wrap-style: balance) { .z\\:510[data-q=\"\u{02fe}\u{2810}\"] { border-block-end-color: currentcolor; background: url(\"a\\6e b.svg\"); word-break: keep-all; } } }",
+            "@container shell787 (min-width: 671rem) { @layer comp787 { :is(.a787, .b787\\:787):where(.c787):has(> .d787) { direction: rtl; } } }",
+            "@font-face { font-family: 'U2983'; src: url('u2983.woff2') format('woff2'); unicode-range: U+0953-0962, U+2810-2820; }",
+            ".bad\\:923[title=\"</style>\" i][data-r= { unicode-bidi: isolate; }",
+            "/* unclosed </style> .skip923 { text-emphasis-position: over left; }",
+            ".eof[data-e=\"open { background: url('eof923",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w2983-{i} {{ ruby-position: over;")
+            } else {
+                format!("{r1} {r2} .w2983-{i} {{ font-variant-caps: all-petite-caps; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
