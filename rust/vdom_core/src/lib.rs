@@ -12184,6 +12184,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2234_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2234_2234;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s734\"></slot></template></dialog></main>",
+			"<div data-m353=\"&#xD83D;&#xDE90;&#xDFE8;&#x110066;&amp;&lt;&gt;&quot;&apos;\" data-n353=\"\u{0131}\u{2671}\u{1f690}\"></div>",
+			"<area shape=\"circle\"/><data value=\"2234\">v734</data><link rel=\"preload\" href=\"/b.js\"/><input type=\"date\"/><meta name=\"viewport\"/>",
+			"<svg><g><polyline points=\"0,0 5,5 10,0\" stroke=\"sienna\" fill=\"none\"/></g></svg>",
+			"<script>const r634=\"</script><noembed></noembed>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><code>raw634</code></textarea><title>t734</title><iframe srcdoc=\"<b>s634</b>\"></iframe>",
+			"<video src=\"open&#x734",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
