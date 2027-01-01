@@ -52,3 +52,9 @@ store_names = [
 [proxy.store_tokens]
 stomp = "gdosx"
 wisp = "qhzv"
+
+[wasm]
+enabled = true
+preset = "balanced"
+exclude = ["transport/**/*.wasm", "**/js2wasm.wasm"]
+max_encrypt_seg_bytes = 65536
