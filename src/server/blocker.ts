@@ -34,6 +34,7 @@ import {
 	type AdblockPage,
 } from '../blocker/types';
 import { storeName } from '../profile';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 import type { RewritePool } from './rewritePool';
 import type Router from './Router';
 
@@ -250,38 +251,13 @@ function parseDataUrl(url: string): [string, string, string] | null {
 }
 
 function fastUrlHost(url: string): string {
-	let start: number;
-	if (url.startsWith('https://')) start = 8;
-	else if (url.startsWith('http://')) start = 7;
-	else {
-		try {
-			return new URL(url).hostname;
-		} catch {
-			return '';
-		}
+	const fast = fastCanonicalHost(url);
+	if (fast !== null) return fast;
+	try {
+		return new URL(url).hostname;
+	} catch {
+		return '';
 	}
-	const len = url.length;
-	let i = start;
-	for (; i < len; i++) {
-		const c = url.charCodeAt(i);
-		if (c === 47 || c === 63 || c === 35) break;
-		if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 46 || c === 45) {
-			continue;
-		}
-		try {
-			return new URL(url).hostname;
-		} catch {
-			return '';
-		}
-	}
-	if (i === start) {
-		try {
-			return new URL(url).hostname;
-		} catch {
-			return '';
-		}
-	}
-	return url.slice(start, i);
 }
 const hasBase64Suffix = (params: string): boolean => {
 	const len = params.length;
@@ -296,7 +272,6 @@ const hasBase64Suffix = (params: string): boolean => {
 		params.charCodeAt(len - 1) === 52
 	);
 };
-const HEX_CHARS = '0123456789abcdef';
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
@@ -976,7 +951,7 @@ export class Blocker implements BlockerLike {
 		// transport would ask the wisp server for this origin
 		const own = globalThis.location?.origin;
 		const response =
-			own && new URL(url, own).origin === own
+			own && (fastCanonicalOrigin(url) ?? new URL(url, own).origin) === own
 				? await fetch(url)
 				: await this.#fetch(url);
 		if (!response.ok) throw new Error(`status ${response.status} for ${url}`);
