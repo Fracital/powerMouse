@@ -889,11 +889,11 @@ export class UnifiedHostsTable {
 				if (h && ip) target.set(h, ip);
 			}
 		} else {
-			for (const [host, ip] of Object.entries(
-				entries as Record<string, string>,
-			)) {
+			const rec = entries as Record<string, string>;
+			for (const host in rec) {
+				if (!Object.prototype.hasOwnProperty.call(rec, host)) continue;
 				const h = normalizeHostname(host);
-				const trimmed = ip.trim();
+				const trimmed = rec[host].trim();
 				if (h && trimmed) target.set(h, trimmed);
 			}
 		}

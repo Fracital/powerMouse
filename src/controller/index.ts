@@ -7154,10 +7154,18 @@ export class StompController extends EventTarget {
 		}
 		let preservedContentType: string | null = reqInit?.contentType ?? null;
 		if (!preservedContentType && reqInit?.headers) {
-			for (const [k, v] of Object.entries(reqInit.headers)) {
-				if (k.toLowerCase() === 'content-type' && v) {
-					preservedContentType = v;
-					break;
+			const initHeaders = reqInit.headers;
+			for (const k in initHeaders) {
+				if (!Object.prototype.hasOwnProperty.call(initHeaders, k)) continue;
+				if (
+					k.length === 12 &&
+					(k === 'content-type' || k.toLowerCase() === 'content-type')
+				) {
+					const v = initHeaders[k];
+					if (v) {
+						preservedContentType = v;
+						break;
+					}
 				}
 			}
 		}
@@ -7184,7 +7192,10 @@ export class StompController extends EventTarget {
 			if (reqInit?.headers) {
 				const isSameOriginHop =
 					hop === 0 || currentUrl.origin === initialOrigin;
-				for (const [k, v] of Object.entries(reqInit.headers)) {
+				const initHeaders = reqInit.headers;
+				for (const k in initHeaders) {
+					if (!Object.prototype.hasOwnProperty.call(initHeaders, k)) continue;
+					const v = initHeaders[k];
 					const lower = k.toLowerCase();
 					if (hop > 0) {
 						if (lower === 'cookie') continue;
@@ -7490,19 +7501,27 @@ export class StompController extends EventTarget {
 						}
 						const nativeRespHeaders: RawHeaders = [];
 						if (nativeRes.headers && typeof nativeRes.headers === 'object') {
-							for (const [k, v] of Object.entries(
-								nativeRes.headers as Record<
-									string,
-									string | string[] | undefined
-								>,
-							)) {
+							const hdrs = nativeRes.headers as Record<
+								string,
+								string | string[] | undefined
+							>;
+							for (const k in hdrs) {
+								if (!Object.prototype.hasOwnProperty.call(hdrs, k)) continue;
+								const v = hdrs[k];
 								if (v === undefined) continue;
 								if (Array.isArray(v)) {
-									for (const item of v) {
-										nativeRespHeaders.push([k, String(item)]);
+									for (let i = 0; i < v.length; i++) {
+										const item = v[i];
+										nativeRespHeaders.push([
+											k,
+											typeof item === 'string' ? item : String(item),
+										]);
 									}
 								} else {
-									nativeRespHeaders.push([k, String(v)]);
+									nativeRespHeaders.push([
+										k,
+										typeof v === 'string' ? v : String(v),
+									]);
 								}
 							}
 						}
@@ -7661,12 +7680,13 @@ export class StompController extends EventTarget {
 					for (const c of multiCookies) pushHeader('set-cookie', c);
 				}
 			} else if (res.headers && typeof res.headers === 'object') {
-				for (const [k, v] of Object.entries(
-					res.headers as Record<string, string | string[]>,
-				)) {
+				const hdrs = res.headers as Record<string, string | string[]>;
+				for (const k in hdrs) {
+					if (!Object.prototype.hasOwnProperty.call(hdrs, k)) continue;
+					const v = hdrs[k];
 					if (v === undefined) continue;
 					if (Array.isArray(v)) {
-						for (const item of v) pushHeader(k, item);
+						for (let i = 0; i < v.length; i++) pushHeader(k, v[i]);
 					} else {
 						pushHeader(k, v);
 					}
@@ -9429,12 +9449,15 @@ export class StompController extends EventTarget {
 			if (!raw) return;
 			const parsed = JSON.parse(raw) as Record<string, unknown>;
 			if (!parsed || typeof parsed !== 'object') return;
-			for (const [origin, entries] of Object.entries(parsed)) {
+			for (const origin in parsed) {
+				if (!Object.prototype.hasOwnProperty.call(parsed, origin)) continue;
+				const entries = parsed[origin];
 				if (!origin || !entries || typeof entries !== 'object') continue;
 				const bucket = new Map<string, string>();
-				for (const [k, v] of Object.entries(
-					entries as Record<string, unknown>,
-				)) {
+				const rec = entries as Record<string, unknown>;
+				for (const k in rec) {
+					if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+					const v = rec[k];
 					if (typeof v === 'string') bucket.set(k, v);
 				}
 				if (bucket.size > 0) this.#shadowLocalStorage.set(origin, bucket);

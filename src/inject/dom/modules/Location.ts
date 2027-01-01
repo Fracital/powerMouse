@@ -356,12 +356,16 @@ export default class LocationModule extends Module<DocumentClient> {
 			// against, which a document's <base href> moves
 			toString: hrefGet,
 		};
-		for (const [name, own] of Object.entries(methods)) {
+		for (const name in methods) {
+			if (!Object.prototype.hasOwnProperty.call(methods, name)) continue;
 			const descriptor = Reflect.getOwnPropertyDescriptor(real, name);
 			if (typeof descriptor?.value === 'function')
 				members.set(name, {
 					...descriptor,
-					value: member(descriptor.value, own),
+					value: member(
+						descriptor.value,
+						methods[name as keyof typeof methods],
+					),
 				});
 		}
 
