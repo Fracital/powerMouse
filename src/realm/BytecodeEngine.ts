@@ -1914,41 +1914,76 @@ function optimizeExpr(expr: Expr, c: AOTCounters): Expr {
 				alt: optimizeExpr(expr.alt, c),
 			};
 		}
-		case 'Assign':
-			return {
-				...expr,
-				left: optimizeExpr(expr.left, c),
-				right: optimizeExpr(expr.right, c),
-			};
-		case 'Update':
-			return { ...expr, arg: optimizeExpr(expr.arg, c) };
-		case 'Member':
-			return {
-				...expr,
-				obj: optimizeExpr(expr.obj, c),
-				prop: optimizeExpr(expr.prop, c),
-			};
-		case 'Call':
-			return {
-				...expr,
-				callee: optimizeExpr(expr.callee, c),
-				args: expr.args.map((a) => optimizeExpr(a, c)),
-			};
-		case 'Array':
-			return {
-				...expr,
-				elements: expr.elements.map((e) => optimizeExpr(e, c)),
-			};
-		case 'Object':
-			return {
-				...expr,
-				props: expr.props.map((p) => ({
-					key: p.key,
-					value: optimizeExpr(p.value, c),
-				})),
-			};
-		case 'Function':
-			return { ...expr, body: optimizeStmtList(expr.body, c) };
+		case 'Assign': {
+			const left = optimizeExpr(expr.left, c);
+			const right = optimizeExpr(expr.right, c);
+			return left === expr.left && right === expr.right
+				? expr
+				: { ...expr, left, right };
+		}
+		case 'Update': {
+			const arg = optimizeExpr(expr.arg, c);
+			return arg === expr.arg ? expr : { ...expr, arg };
+		}
+		case 'Member': {
+			const obj = optimizeExpr(expr.obj, c);
+			const prop = optimizeExpr(expr.prop, c);
+			return obj === expr.obj && prop === expr.prop
+				? expr
+				: { ...expr, obj, prop };
+		}
+		case 'Call': {
+			const callee = optimizeExpr(expr.callee, c);
+			const rawArgs = expr.args;
+			let args: Expr[] | null = null;
+			for (let i = 0; i < rawArgs.length; i++) {
+				const a = rawArgs[i];
+				const opt = optimizeExpr(a, c);
+				if (opt !== a) {
+					if (args === null) args = rawArgs.slice(0, i);
+					args.push(opt);
+				} else if (args !== null) {
+					args.push(a);
+				}
+			}
+			return callee === expr.callee && args === null
+				? expr
+				: { ...expr, callee, args: args ?? rawArgs };
+		}
+		case 'Array': {
+			const rawEls = expr.elements;
+			let elements: Expr[] | null = null;
+			for (let i = 0; i < rawEls.length; i++) {
+				const e = rawEls[i];
+				const opt = optimizeExpr(e, c);
+				if (opt !== e) {
+					if (elements === null) elements = rawEls.slice(0, i);
+					elements.push(opt);
+				} else if (elements !== null) {
+					elements.push(e);
+				}
+			}
+			return elements === null ? expr : { ...expr, elements };
+		}
+		case 'Object': {
+			const rawProps = expr.props;
+			let props: { key: string; value: Expr }[] | null = null;
+			for (let i = 0; i < rawProps.length; i++) {
+				const p = rawProps[i];
+				const val = optimizeExpr(p.value, c);
+				if (val !== p.value) {
+					if (props === null) props = rawProps.slice(0, i);
+					props.push({ key: p.key, value: val });
+				} else if (props !== null) {
+					props.push(p);
+				}
+			}
+			return props === null ? expr : { ...expr, props };
+		}
+		case 'Function': {
+			const body = optimizeStmtList(expr.body, c);
+			return body === expr.body ? expr : { ...expr, body };
+		}
 	}
 }
 
@@ -2025,18 +2060,29 @@ function optimizeStmt(stmt: Stmt, c: AOTCounters): Stmt {
 		case 'Break':
 		case 'Continue':
 			return stmt;
-		case 'ExprStmt':
-			return { ...stmt, expr: optimizeExpr(stmt.expr, c) };
-		case 'VarDecl':
-			return {
-				...stmt,
-				decls: stmt.decls.map((d) => ({
-					name: d.name,
-					init: d.init ? optimizeExpr(d.init, c) : null,
-				})),
-			};
-		case 'Block':
-			return { ...stmt, body: optimizeStmtList(stmt.body, c) };
+		case 'ExprStmt': {
+			const opt = optimizeExpr(stmt.expr, c);
+			return opt === stmt.expr ? stmt : { ...stmt, expr: opt };
+		}
+		case 'VarDecl': {
+			const rawDecls = stmt.decls;
+			let decls: typeof rawDecls | null = null;
+			for (let i = 0; i < rawDecls.length; i++) {
+				const d = rawDecls[i];
+				const init = d.init ? optimizeExpr(d.init, c) : null;
+				if (init !== d.init) {
+					if (decls === null) decls = rawDecls.slice(0, i);
+					decls.push({ name: d.name, init });
+				} else if (decls !== null) {
+					decls.push(d);
+				}
+			}
+			return decls === null ? stmt : { ...stmt, decls };
+		}
+		case 'Block': {
+			const body = optimizeStmtList(stmt.body, c);
+			return body === stmt.body ? stmt : { ...stmt, body };
+		}
 		case 'If': {
 			const test = optimizeExpr(stmt.test, c);
 			if (test.type === 'Literal') {

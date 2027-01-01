@@ -4570,12 +4570,30 @@ function parseModuleExports(source: string): {
 				}
 				const idx = reexports.length;
 				reexports.push({ specifier: spec, kind: 'named', bindings });
-				const stmts = bindings
-					.map(
-						(b) =>
-							`__stomp_exports__[${JSON.stringify(b.exported)}] = __stomp_reexports__[${idx}][${JSON.stringify(b.imported)}];`,
-					)
-					.join(' ');
+				let stmts = '';
+				for (let i = 0; i < bindings.length; i++) {
+					const b = bindings[i];
+					const expName = b.exported;
+					const impName = b.imported;
+					let expQuoted: string | null = null;
+					for (let j = 0; j < expName.length; j++) {
+						const ch = expName.charCodeAt(j);
+						if (ch === 34 || ch === 92 || ch < 32) {
+							expQuoted = JSON.stringify(expName);
+							break;
+						}
+					}
+					let impQuoted: string | null = null;
+					for (let j = 0; j < impName.length; j++) {
+						const ch = impName.charCodeAt(j);
+						if (ch === 34 || ch === 92 || ch < 32) {
+							impQuoted = JSON.stringify(impName);
+							break;
+						}
+					}
+					if (i > 0) stmts += ' ';
+					stmts += `__stomp_exports__[${expQuoted ?? `"${expName}"`}] = __stomp_reexports__[${idx}][${impQuoted ?? `"${impName}"`}];`;
+				}
 				return `${lead}${stmts}`;
 			},
 		);
