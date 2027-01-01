@@ -1289,7 +1289,7 @@ function transformCSS(
 	markerPrefix: string,
 ): string {
 	if (!css) return css;
-	const parts: string[] = [];
+	let out = '';
 	let i = 0;
 	const len = css.length;
 	while (i < len) {
@@ -1297,12 +1297,12 @@ function transformCSS(
 		if (isSpaceCode(code)) {
 			const start = i++;
 			while (i < len && isSpaceCode(css.charCodeAt(i))) i++;
-			parts.push(css.slice(start, i));
+			out += css.slice(start, i);
 			continue;
 		}
 		if (code === 47 && css.charCodeAt(i + 1) === 42) {
 			const end = readCSSComment(css, i);
-			parts.push(css.slice(i, end));
+			out += css.slice(i, end);
 			i = end;
 			continue;
 		}
@@ -1322,7 +1322,7 @@ function transformCSS(
 			}
 			if (j >= len || css.charCodeAt(j) === 59) {
 				const end = j < len ? j + 1 : j;
-				parts.push(css.slice(i, end));
+				out += css.slice(i, end);
 				i = end;
 				continue;
 			}
@@ -1339,14 +1339,13 @@ function transformCSS(
 									`(${transformSelector(inner, key, encode, markerPrefix)})`,
 							)
 						: prelude;
-				parts.push(
-					transformedPrelude,
-					'{',
-					transformCSS(body, key, encode, markerPrefix),
-					hasClose ? '}' : '',
-				);
+				out +=
+					transformedPrelude +
+					'{' +
+					transformCSS(body, key, encode, markerPrefix) +
+					(hasClose ? '}' : '');
 			} else {
-				parts.push(css.slice(i, blockEnd));
+				out += css.slice(i, blockEnd);
 			}
 			i = blockEnd;
 			continue;
@@ -1363,11 +1362,11 @@ function transformCSS(
 			else j++;
 		}
 		if (j >= len) {
-			parts.push(css.slice(i));
+			out += css.slice(i);
 			break;
 		}
 		if (css.charCodeAt(j) !== 123) {
-			parts.push(css.slice(i, j + 1));
+			out += css.slice(i, j + 1);
 			i = j + 1;
 			continue;
 		}
@@ -1375,7 +1374,7 @@ function transformCSS(
 		const blockEnd = findBlockEnd(css, j);
 		// Call transformSelector directly so one-shot stylesheet rules do not
 		// thrash selCache used by JS querySelector/matches calls.
-		parts.push(transformSelector(selectorText, key, encode, markerPrefix));
+		out += transformSelector(selectorText, key, encode, markerPrefix);
 		// Fast-path: 99% of CSS rules have no nested `{` inside their block.
 		// When native CSS Nesting is present (`.card { &.active { ... } }`),
 		// recurse into the block to transform nested selectors and at-rules.
@@ -1383,11 +1382,10 @@ function transformCSS(
 			css.charCodeAt(blockEnd - 1) === 125 ? blockEnd - 1 : blockEnd;
 		const nestedBrace = css.indexOf('{', j + 1);
 		if (nestedBrace !== -1 && nestedBrace < innerClose) {
-			parts.push(
-				'{',
-				transformCSS(css.slice(j + 1, innerClose), key, encode, markerPrefix),
-				innerClose < blockEnd ? '}' : '',
-			);
+			out +=
+				'{' +
+				transformCSS(css.slice(j + 1, innerClose), key, encode, markerPrefix) +
+				(innerClose < blockEnd ? '}' : '');
 		} else {
 			let block = css.slice(j, blockEnd);
 			if (block.includes('url(') || block.includes('URL(')) {
@@ -1404,11 +1402,11 @@ function transformCSS(
 						`attr(${encode ? obfuscateAttrName(attr, key, markerPrefix) : deobfuscateAttrName(attr, key)}`,
 				);
 			}
-			parts.push(block);
+			out += block;
 		}
 		i = blockEnd;
 	}
-	return parts.join('');
+	return out;
 }
 
 /**

@@ -386,7 +386,8 @@ function matchAsciiLower4(
 
 function decodeCssEscapes(input: string, decodeAll = false): string {
 	if (input.indexOf('\\') < 0) return input;
-	const parts: string[] = [];
+	let out = '';
+	let changed = false;
 	const len = input.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -437,7 +438,8 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 					decodeAll ||
 					(decoded.length === 1 && isIdentOrColonCode(decoded.charCodeAt(0)))
 				) {
-					parts.push(input.slice(lastCopy, i), decoded);
+					out += input.slice(lastCopy, i) + decoded;
+					changed = true;
 					lastCopy = after;
 				}
 				i = after;
@@ -446,14 +448,16 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 			if (nextCode === 10 || nextCode === 13 || nextCode === 12) {
 				const skip = nextCode === 13 && input.charCodeAt(i + 2) === 10 ? 3 : 2;
 				if (decodeAll) {
-					parts.push(input.slice(lastCopy, i));
+					out += input.slice(lastCopy, i);
+					changed = true;
 					lastCopy = i + skip;
 				}
 				i += skip;
 				continue;
 			}
 			if (decodeAll || isIdentCharCode(nextCode)) {
-				parts.push(input.slice(lastCopy, i), input[i + 1]);
+				out += input.slice(lastCopy, i) + input[i + 1];
+				changed = true;
 				lastCopy = i + 2;
 			}
 			i += 2;
@@ -462,9 +466,8 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 		i++;
 	}
 
-	if (parts.length === 0) return input;
-	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return parts.join('');
+	if (!changed) return input;
+	return lastCopy < len ? out + input.slice(lastCopy) : out;
 }
 
 const STRIP_COMMENT_TOKEN_RE = /["'\\]|\/\*/g;
@@ -1028,17 +1031,16 @@ function stripAsciiControlAndSpace(input: string): string {
 		}
 	}
 	if (firstControl === -1) return input;
-	const parts: string[] =
-		firstControl > 0 ? [input.slice(0, firstControl)] : [];
+	let out = firstControl > 0 ? input.slice(0, firstControl) : '';
 	let start = firstControl + 1;
 	for (let i = start; i < len; i++) {
 		if (input.charCodeAt(i) <= 0x20) {
-			if (i > start) parts.push(input.slice(start, i));
+			if (i > start) out += input.slice(start, i);
 			start = i + 1;
 		}
 	}
-	if (start < len) parts.push(input.slice(start));
-	return parts.join('');
+	if (start < len) out += input.slice(start);
+	return out;
 }
 
 function isUnsafeCssUrl(rawUrl: string): boolean {
@@ -1345,7 +1347,7 @@ function rewriteImageSetBody(
 	baseUrl: string | undefined,
 	resolver: (rawUrl: string, baseUrl?: string) => string,
 ): string {
-	const parts: string[] = [];
+	let out = '';
 	const len = body.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -1369,7 +1371,7 @@ function rewriteImageSetBody(
 			if (depth === 0) {
 				const raw = body.slice(strStart, j);
 				const escaped = resolveCssUrlToken(raw, baseUrl, resolver);
-				parts.push(body.slice(lastCopy, i), `"${escaped}"`);
+				out += body.slice(lastCopy, i) + `"${escaped}"`;
 				lastCopy = endIdx;
 			}
 			i = endIdx;
@@ -1386,7 +1388,7 @@ function rewriteImageSetBody(
 			const end = findUrlFuncEnd(body, i, len);
 			if (end) {
 				const escaped = resolveCssUrlToken(end.raw, baseUrl, resolver);
-				parts.push(body.slice(lastCopy, i), `url("${escaped}")`);
+				out += body.slice(lastCopy, i) + `url("${escaped}")`;
 				lastCopy = end.endIdx;
 				i = end.endIdx;
 				continue;
@@ -1400,9 +1402,8 @@ function rewriteImageSetBody(
 		i++;
 	}
 
-	if (parts.length === 0) return body;
-	if (lastCopy < len) parts.push(body.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return body;
+	return lastCopy < len ? out + body.slice(lastCopy) : out;
 }
 
 function findUrlFuncEnd(
@@ -1672,7 +1673,8 @@ export function remapRootSelector(
 	const htmlSel = `.${htmlClass}`;
 	const htmlTypeSel = `div:where(.${htmlClass})`;
 	const bodyTypeSel = `div:where(.${bodyClass})`;
-	const parts: string[] = [];
+	let out = '';
+	let changed = false;
 	let lastCopy = 0;
 	let i = 0;
 	const len = input.length;
@@ -1759,7 +1761,8 @@ export function remapRootSelector(
 					}
 					j++;
 				}
-				parts.push(input.slice(lastCopy, i), ':not(*)');
+				out += input.slice(lastCopy, i) + ':not(*)';
+				changed = true;
 				lastCopy = j;
 				i = j;
 				continue;
@@ -1796,12 +1799,14 @@ export function remapRootSelector(
 							prevCode === 43 ||
 							prevCode === 126);
 					if (precededByCombinator) {
-						parts.push(input.slice(lastCopy, i), ':not(*)');
+						out += input.slice(lastCopy, i) + ':not(*)';
+						changed = true;
 						lastCopy = i + 5;
 						i += 5;
 						continue;
 					}
-					parts.push(input.slice(lastCopy, i), htmlSel);
+					out += input.slice(lastCopy, i) + htmlSel;
+					changed = true;
 					lastCopy = i + 5;
 					i += 5;
 					continue;
@@ -1865,7 +1870,8 @@ export function remapRootSelector(
 								replacement = ':not(*)';
 							}
 						}
-						parts.push(input.slice(lastCopy, replaceStart), replacement);
+						out += input.slice(lastCopy, replaceStart) + replacement;
+						changed = true;
 						lastCopy = i + 4;
 						i += 4;
 						continue;
@@ -1877,9 +1883,10 @@ export function remapRootSelector(
 		i++;
 	}
 
-	if (parts.length === 0) return rewriteDefinedPseudo(input);
-	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return rewriteDefinedPseudo(parts.join(''));
+	if (!changed) return rewriteDefinedPseudo(input);
+	return rewriteDefinedPseudo(
+		lastCopy < len ? out + input.slice(lastCopy) : out,
+	);
 }
 
 /**
@@ -1895,7 +1902,8 @@ export function remapShadowRootSelector(
 ): string {
 	const input = decodeCssEscapes(selectorText, false);
 	if (!REMAP_HINT_RE.test(input)) return input;
-	const parts: string[] = [];
+	let out = '';
+	let changed = false;
 	let lastCopy = 0;
 	let i = 0;
 	const len = input.length;
@@ -1973,7 +1981,8 @@ export function remapShadowRootSelector(
 			if (depth === 0) {
 				const inner = input.slice(i + 14, j - 1);
 				const remappedInner = remapRootSelector(inner, htmlClass, bodyClass);
-				parts.push(input.slice(lastCopy, i), `:host-context(${remappedInner})`);
+				out += input.slice(lastCopy, i) + `:host-context(${remappedInner})`;
+				changed = true;
 				lastCopy = j;
 				i = j;
 				continue;
@@ -1982,9 +1991,10 @@ export function remapShadowRootSelector(
 		i++;
 	}
 
-	if (parts.length === 0) return rewriteDefinedPseudo(input);
-	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return rewriteDefinedPseudo(parts.join(''));
+	if (!changed) return rewriteDefinedPseudo(input);
+	return rewriteDefinedPseudo(
+		lastCopy < len ? out + input.slice(lastCopy) : out,
+	);
 }
 
 function unquoteFontFamily(name: string): string {
@@ -2365,7 +2375,7 @@ function remapScopePrelude(
 	bodyClass: string,
 ): string {
 	if (!prelude.includes('(') || !REMAP_HINT_RE.test(prelude)) return prelude;
-	const parts: string[] = [];
+	let out = '';
 	const len = prelude.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -2411,7 +2421,7 @@ function remapScopePrelude(
 				const inner = prelude.slice(i + 1, j - 1);
 				const remapped = remapRootSelector(inner, htmlClass, bodyClass);
 				if (remapped !== inner) {
-					parts.push(prelude.slice(lastCopy, i + 1), remapped, ')');
+					out += prelude.slice(lastCopy, i + 1) + remapped + ')';
 					lastCopy = j;
 				}
 				i = j;
@@ -2420,9 +2430,8 @@ function remapScopePrelude(
 		}
 		i++;
 	}
-	if (parts.length === 0) return prelude;
-	if (lastCopy < len) parts.push(prelude.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return prelude;
+	return lastCopy < len ? out + prelude.slice(lastCopy) : out;
 }
 
 function namespaceStyleQueryBody(body: string, fullPrefix: string): string {
@@ -2535,7 +2544,7 @@ function namespaceCustomPropertiesInContainerPrelude(
 	if (!prelude.includes('--') || !prelude.includes('(')) return prelude;
 	const fullPrefix = `--${prefix}-`;
 	const len = prelude.length;
-	const parts: string[] = [];
+	let out = '';
 	let lastCopy = 0;
 	let quote = 0;
 	let i = 0;
@@ -2586,7 +2595,7 @@ function namespaceCustomPropertiesInContainerPrelude(
 				const body = prelude.slice(bodyStart, j - 1);
 				const rewritten = namespaceStyleQueryBody(body, fullPrefix);
 				if (rewritten !== body) {
-					parts.push(prelude.slice(lastCopy, bodyStart), rewritten, ')');
+					out += prelude.slice(lastCopy, bodyStart) + rewritten + ')';
 					lastCopy = j;
 				}
 				i = j;
@@ -2595,9 +2604,8 @@ function namespaceCustomPropertiesInContainerPrelude(
 		}
 		i++;
 	}
-	if (parts.length === 0) return prelude;
-	if (lastCopy < len) parts.push(prelude.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return prelude;
+	return lastCopy < len ? out + prelude.slice(lastCopy) : out;
 }
 
 function namespaceCustomPropertiesInKeyframesBlock(
@@ -5770,7 +5778,8 @@ function resolveVarFunctions(
 	visited?: Set<string>,
 ): string {
 	if (depth > 8 || !hasVarFunction(value)) return value;
-	const parts: string[] = [];
+	let out = '';
+	let changed = false;
 	let outLen = 0;
 	const len = value.length;
 	let lastCopy = 0;
@@ -5859,10 +5868,11 @@ function resolveVarFunctions(
 							0,
 							MAX_VAR_EXPAND_LEN - (outLen - replacement.length),
 						);
-						parts.push(prefix, replacement.slice(0, remain));
-						return parts.join('');
+						out += prefix + replacement.slice(0, remain);
+						return out;
 					}
-					parts.push(prefix, replacement);
+					out += prefix + replacement;
+					changed = true;
 					lastCopy = j + 1;
 					i = j + 1;
 					continue;
@@ -5871,16 +5881,16 @@ function resolveVarFunctions(
 		}
 		i++;
 	}
-	if (parts.length === 0) return value;
+	if (!changed) return value;
 	if (lastCopy < len) {
 		const tail = value.slice(lastCopy);
 		if (outLen + tail.length > MAX_VAR_EXPAND_LEN) {
-			parts.push(tail.slice(0, Math.max(0, MAX_VAR_EXPAND_LEN - outLen)));
+			out += tail.slice(0, Math.max(0, MAX_VAR_EXPAND_LEN - outLen));
 		} else {
-			parts.push(tail);
+			out += tail;
 		}
 	}
-	return parts.join('');
+	return out;
 }
 
 function extractScopeRootSelector(prelude: string): string | null {
@@ -5921,7 +5931,7 @@ function replaceAmpersand(
 	if (selector.indexOf('&') === -1) {
 		return { text: selector, replaced: false };
 	}
-	const parts: string[] = [];
+	let out = '';
 	let last = 0;
 	let quote = 0;
 	let replaced = false;
@@ -5940,15 +5950,15 @@ function replaceAmpersand(
 			continue;
 		}
 		if (c === 38) {
-			if (i > last) parts.push(selector.slice(last, i));
-			parts.push(replacement);
+			if (i > last) out += selector.slice(last, i);
+			out += replacement;
 			last = i + 1;
 			replaced = true;
 		}
 	}
 	if (!replaced) return { text: selector, replaced: false };
-	if (last < selector.length) parts.push(selector.slice(last));
-	return { text: parts.join(''), replaced: true };
+	if (last < selector.length) out += selector.slice(last);
+	return { text: out, replaced: true };
 }
 
 function resolveNestedSelector(
