@@ -57,6 +57,8 @@ export type PseudoSelector =
 	| { kind: 'read-write' }
 	| { kind: 'required' }
 	| { kind: 'optional' }
+	| { kind: 'valid' }
+	| { kind: 'invalid' }
 	| { kind: 'link' }
 	| { kind: 'any-link' }
 	| { kind: 'placeholder-shown' }
@@ -509,6 +511,8 @@ class SelectorParser {
 			case 'read-write':
 			case 'required':
 			case 'optional':
+			case 'valid':
+			case 'invalid':
 			case 'link':
 			case 'any-link':
 			case 'placeholder-shown':
@@ -518,7 +522,7 @@ class SelectorParser {
 			case 'open':
 			case 'focus':
 			case 'focus-within':
-				return { kind: name };
+				return { kind: name } as PseudoSelector;
 			default:
 				if (STANDARD_NON_FUNC_PSEUDOS.has(name) || isVendorPseudo(name)) {
 					return { kind: 'unknown', name };
@@ -1793,6 +1797,57 @@ function isDisabledElement(el: SelectorElement): boolean {
 	return false;
 }
 
+function evaluateElementValidity(
+	el: SelectorElement,
+	tag: string,
+): boolean | null {
+	if (
+		tag === 'input' ||
+		tag === 'select' ||
+		tag === 'textarea' ||
+		tag === 'button' ||
+		tag === 'output' ||
+		tag === 'object'
+	) {
+		const raw = el as {
+			willValidate?: boolean;
+			validity?: { valid?: boolean };
+		};
+		if (raw.willValidate === false) return true;
+		if (raw.validity && typeof raw.validity.valid === 'boolean') {
+			return raw.validity.valid;
+		}
+		return null;
+	}
+	if (tag === 'form') {
+		const formEl = el as { elements?: Iterable<SelectorElement> };
+		if (!formEl.elements) return null;
+		for (const ctrl of formEl.elements) {
+			const v = evaluateElementValidity(ctrl, ctrl.localName);
+			if (v === false) return false;
+		}
+		return true;
+	}
+	if (tag === 'fieldset') {
+		const kids = el._childNodes;
+		const stack = kids ? kids.slice() : [];
+		while (stack.length > 0) {
+			const cur = stack.pop()!;
+			if (cur.nodeType === 1) {
+				const curEl = cur as SelectorElement;
+				const v = evaluateElementValidity(curEl, curEl.localName);
+				if (v === false) return false;
+			}
+			const sub = (cur as SelectorElement)._childNodes;
+			if (sub) {
+				for (let i = sub.length - 1; i >= 0; i--) stack.push(sub[i]);
+			}
+		}
+		return true;
+	}
+	return null;
+}
+
 function matchPseudo(
 	el: SelectorElement,
 	pseudo: PseudoSelector,
@@ -2047,6 +2102,13 @@ function matchPseudo(
 				(tag === 'input' || tag === 'select' || tag === 'textarea') &&
 				!el.hasAttribute('required')
 			);
+		}
+		case 'valid':
+		case 'invalid': {
+			const tag = el.localName;
+			const isValid = evaluateElementValidity(el, tag);
+			if (isValid === null) return false;
+			return pseudo.kind === 'valid' ? isValid : !isValid;
 		}
 		case 'link':
 		case 'any-link': {
