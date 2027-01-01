@@ -1171,8 +1171,11 @@ export class LayoutGeometryCache {
 				!this.overflow.has(id) &&
 				this.overflow.size >= this.maxOverflowEntries
 			) {
-				const oldest = this.overflow.keys().next().value;
-				if (oldest !== undefined) this.overflow.delete(oldest);
+				let drop = Math.max(1, this.maxOverflowEntries >> 3);
+				for (const oldest of this.overflow.keys()) {
+					this.overflow.delete(oldest);
+					if (--drop === 0) break;
+				}
 			}
 			this.overflow.set(id, {
 				x: geom.x,

@@ -4002,22 +4002,31 @@ function storeScopedCSSCache(
 			scopeCssByText.delete(existing.css);
 		}
 	}
-	while (
-		scopeCssCache.size > 0 &&
-		(scopeCssCache.size >= SCOPE_CSS_CACHE_MAX_ENTRIES ||
-			scopeCssCacheBytes + bytes > SCOPE_CSS_CACHE_MAX_BYTES)
+	if (
+		scopeCssCache.size >= SCOPE_CSS_CACHE_MAX_ENTRIES ||
+		scopeCssCacheBytes + bytes > SCOPE_CSS_CACHE_MAX_BYTES
 	) {
-		const oldestKey = scopeCssCache.keys().next().value;
-		if (oldestKey === undefined) break;
-		const oldest = scopeCssCache.get(oldestKey);
-		scopeCssCache.delete(oldestKey);
-		if (oldest) {
+		const targetDrop =
+			scopeCssCache.size >= SCOPE_CSS_CACHE_MAX_ENTRIES
+				? Math.max(1, SCOPE_CSS_CACHE_MAX_ENTRIES >> 3)
+				: 1;
+		let dropped = 0;
+		for (const [oldestKey, oldest] of scopeCssCache) {
+			if (
+				dropped >= targetDrop &&
+				scopeCssCache.size < SCOPE_CSS_CACHE_MAX_ENTRIES &&
+				scopeCssCacheBytes + bytes <= SCOPE_CSS_CACHE_MAX_BYTES
+			) {
+				break;
+			}
+			scopeCssCache.delete(oldestKey);
 			if (scopeCssByText.get(oldest.css) === oldest) {
 				scopeCssByText.delete(oldest.css);
 			}
 			scopeCssCacheBytes = Math.max(0, scopeCssCacheBytes - oldest.bytes);
+			scopeCssCacheEvictions += 1;
+			dropped += 1;
 		}
-		scopeCssCacheEvictions += 1;
 	}
 	const rulesDesc = Object.getOwnPropertyDescriptor(result, 'rules');
 	const rulesGetterDesc = rulesDesc?.get ? rulesDesc : undefined;

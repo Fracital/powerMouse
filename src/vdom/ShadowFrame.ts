@@ -4980,8 +4980,11 @@ export class ShadowFrame {
 		const norm = normalizeWsHandoffUrl(payload.url);
 		if (!norm) return;
 		if (this.pendingWsHandoffs.size >= 32) {
-			const oldest = this.pendingWsHandoffs.keys().next().value;
-			if (oldest !== undefined) this.pendingWsHandoffs.delete(oldest);
+			let drop = 4;
+			for (const oldest of this.pendingWsHandoffs.keys()) {
+				this.pendingWsHandoffs.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		this.pendingWsHandoffs.set(norm, {
 			payload,
@@ -5589,14 +5592,16 @@ export class ShadowFrame {
 	private evictActiveBlobUrlsIfNeeded(): void {
 		while (this.activeBlobUrls.size > MAX_ACTIVE_BLOB_URLS) {
 			let oldestKey: string | undefined;
+			let firstKey: string | undefined;
 			for (const key of this.activeBlobUrls.keys()) {
+				if (firstKey === undefined) firstKey = key;
 				if (!this.pinnedBlobUrls.has(key)) {
 					oldestKey = key;
 					break;
 				}
 			}
 			if (!oldestKey) {
-				oldestKey = this.activeBlobUrls.keys().next().value;
+				oldestKey = firstKey;
 			}
 			if (!oldestKey) break;
 			const oldestBlob = this.activeBlobUrls.get(oldestKey);

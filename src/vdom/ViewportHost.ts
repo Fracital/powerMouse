@@ -3684,14 +3684,16 @@ export class ViewportHost {
 			this.resolvedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS
 		) {
 			let oldestKey: string | undefined;
+			let firstKey: string | undefined;
 			for (const key of this.resolvedBlobUrls.keys()) {
+				if (firstKey === undefined) firstKey = key;
 				if (!this.pinnedResolvedBlobUrls.has(key)) {
 					oldestKey = key;
 					break;
 				}
 			}
 			if (oldestKey === undefined) {
-				oldestKey = this.resolvedBlobUrls.keys().next().value;
+				oldestKey = firstKey;
 			}
 			if (oldestKey !== undefined) {
 				const evictedBlob = this.resolvedBlobUrls.get(oldestKey);
@@ -5217,12 +5219,14 @@ export class ViewportHost {
 		if (this.detachedMediaNodes.has(id)) {
 			this.detachedMediaNodes.delete(id);
 		}
-		while (
+		if (
 			this.detachedMediaNodes.size >= ViewportHost.MAX_DETACHED_MEDIA_NODES
 		) {
-			const oldestKey = this.detachedMediaNodes.keys().next().value;
-			if (oldestKey === undefined) break;
-			this.disposeDetachedMediaEntry(oldestKey);
+			let drop = Math.max(1, ViewportHost.MAX_DETACHED_MEDIA_NODES >> 3);
+			for (const oldestKey of this.detachedMediaNodes.keys()) {
+				this.disposeDetachedMediaEntry(oldestKey);
+				if (--drop === 0) break;
+			}
 		}
 		this.detachedMediaNodes.set(id, { el, msId, at: Date.now() });
 		this.nodes.delete(id);
@@ -11431,8 +11435,11 @@ export class ViewportHost {
 		let queue = this.pendingMediaCommands.get(nodeId);
 		if (!queue) {
 			if (this.pendingMediaCommands.size >= 64) {
-				const oldest = this.pendingMediaCommands.keys().next().value;
-				if (oldest !== undefined) this.pendingMediaCommands.delete(oldest);
+				let drop = 8;
+				for (const oldest of this.pendingMediaCommands.keys()) {
+					this.pendingMediaCommands.delete(oldest);
+					if (--drop === 0) break;
+				}
 			}
 			queue = [];
 			this.pendingMediaCommands.set(nodeId, queue);
@@ -11830,9 +11837,10 @@ export class ViewportHost {
 						let list = this.pendingMsAttachCommands.get(msId);
 						if (!list) {
 							if (this.pendingMsAttachCommands.size >= 64) {
-								const oldest = this.pendingMsAttachCommands.keys().next().value;
-								if (oldest !== undefined) {
+								let drop = 8;
+								for (const oldest of this.pendingMsAttachCommands.keys()) {
 									this.pendingMsAttachCommands.delete(oldest);
+									if (--drop === 0) break;
 								}
 							}
 							list = [];
