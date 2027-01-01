@@ -209,6 +209,9 @@ export interface Verdict {
 	url?: string;
 }
 
+const ALLOW_VERDICT: Verdict = Object.freeze({ block: false });
+const BLOCK_VERDICT: Verdict = Object.freeze({ block: true });
+
 /** a request as the service worker is about to send it, by its real URLs */
 export interface BlockerRequest {
 	/** the real URL */
@@ -1040,30 +1043,35 @@ export class Blocker implements BlockerLike {
 		const input = cacheKey.slice(2);
 		const answer = own ? this.#askOwn(input) : this.#call(input, OP.check);
 		if (answer === null) return null;
-		try {
-			const parsed: unknown = JSON.parse(answer);
-			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+		let verdict: Verdict;
+		if (answer === '{}') {
+			verdict = ALLOW_VERDICT;
+		} else if (answer === '{"block":true}') {
+			verdict = BLOCK_VERDICT;
+		} else {
+			try {
+				const parsed: unknown = JSON.parse(answer);
+				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+					return null;
+				const record = parsed as {
+					block?: boolean;
+					redirect?: string;
+					url?: string;
+				};
+				verdict = { block: !!record.block, ...record };
+			} catch {
 				return null;
-			const record = parsed as {
-				block?: boolean;
-				redirect?: string;
-				url?: string;
-			};
-			if (!record || typeof record !== 'object' || Array.isArray(record))
-				return null;
-			const verdict: Verdict = { block: !!record.block, ...record };
-			if (this.#checkCache.size >= 512) {
-				let drop = 64;
-				for (const k of this.#checkCache.keys()) {
-					this.#checkCache.delete(k);
-					if (--drop === 0) break;
-				}
 			}
-			this.#checkCache.set(cacheKey, verdict);
-			return verdict;
-		} catch (error) {
-			return null;
 		}
+		if (this.#checkCache.size >= 512) {
+			let drop = 64;
+			for (const k of this.#checkCache.keys()) {
+				this.#checkCache.delete(k);
+				if (--drop === 0) break;
+			}
+		}
+		this.#checkCache.set(cacheKey, verdict);
+		return verdict;
 	}
 	/**
 	 * What the host's own filters answer for a check, or null when it gave
