@@ -83,10 +83,11 @@ export function decodeClosePayload(payload: Uint8Array): {
 
 export class HandoffWireStreamDecoder {
 	private pending: Uint8Array = EMPTY_BYTES;
+	private pendingLen = 0;
 
 	push(chunk: Uint8Array, zeroCopy = false): DecodedHandoffWireFrame[] {
 		if (chunk.byteLength === 0) return [];
-		if (this.pending.byteLength === 0 && chunk.byteLength >= 5) {
+		if (this.pendingLen === 0 && chunk.byteLength >= 5) {
 			const opcode = chunk[0];
 			const len =
 				(chunk[1] | (chunk[2] << 8) | (chunk[3] << 16) | (chunk[4] << 24)) >>>
@@ -105,18 +106,33 @@ export class HandoffWireStreamDecoder {
 			}
 		}
 		let buf: Uint8Array;
-		if (this.pending.byteLength === 0) {
+		let bufLen: number;
+		let fromPending: boolean;
+		if (this.pendingLen === 0) {
 			buf = chunk;
+			bufLen = chunk.byteLength;
+			fromPending = false;
 		} else {
-			buf = new Uint8Array(this.pending.byteLength + chunk.byteLength);
-			buf.set(this.pending, 0);
-			buf.set(chunk, this.pending.byteLength);
+			const needed = this.pendingLen + chunk.byteLength;
+			if (needed > this.pending.byteLength) {
+				let nextCap = Math.max(this.pending.byteLength * 2, 256);
+				while (nextCap < needed) nextCap *= 2;
+				const grown = new Uint8Array(nextCap);
+				grown.set(this.pending.subarray(0, this.pendingLen), 0);
+				this.pending = grown;
+			}
+			this.pending.set(chunk, this.pendingLen);
+			this.pendingLen = needed;
+			buf = this.pending;
+			bufLen = needed;
+			fromPending = true;
 		}
 
 		const frames: DecodedHandoffWireFrame[] = [];
 		let offset = 0;
+		let returnedPendingView = false;
 
-		while (offset + 5 <= buf.byteLength) {
+		while (offset + 5 <= bufLen) {
 			const opcode = buf[offset];
 			const len =
 				(buf[offset + 1] |
@@ -127,7 +143,7 @@ export class HandoffWireStreamDecoder {
 			if (len > MAX_WIRE_FRAME_BYTES) {
 				throw new RangeError(`WS handoff frame exceeds max size (${len})`);
 			}
-			if (offset + 5 + len > buf.byteLength) {
+			if (offset + 5 + len > bufLen) {
 				break;
 			}
 			const payload =
@@ -136,11 +152,36 @@ export class HandoffWireStreamDecoder {
 					: zeroCopy
 						? buf.subarray(offset + 5, offset + 5 + len)
 						: buf.slice(offset + 5, offset + 5 + len);
+			if (fromPending && zeroCopy && len > 0) returnedPendingView = true;
 			frames.push({ opcode, payload });
 			offset += 5 + len;
 		}
 
-		this.pending = offset < buf.byteLength ? buf.slice(offset) : EMPTY_BYTES;
+		const rem = bufLen - offset;
+		if (fromPending) {
+			if (returnedPendingView) {
+				this.pending =
+					rem > 0 ? this.pending.slice(offset, bufLen) : EMPTY_BYTES;
+				this.pendingLen = rem;
+			} else if (rem > 0) {
+				if (offset > 0) this.pending.copyWithin(0, offset, bufLen);
+				this.pendingLen = rem;
+			} else {
+				this.pendingLen = 0;
+				if (this.pending.byteLength > 65536) this.pending = EMPTY_BYTES;
+			}
+		} else if (rem > 0) {
+			if (rem > this.pending.byteLength) {
+				let nextCap = Math.max(this.pending.byteLength * 2, 256);
+				while (nextCap < rem) nextCap *= 2;
+				this.pending = new Uint8Array(nextCap);
+			}
+			this.pending.set(chunk.subarray(offset, bufLen), 0);
+			this.pendingLen = rem;
+		} else {
+			this.pendingLen = 0;
+			if (this.pending.byteLength > 65536) this.pending = EMPTY_BYTES;
+		}
 		return frames;
 	}
 }
