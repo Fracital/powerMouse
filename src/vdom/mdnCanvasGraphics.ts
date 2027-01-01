@@ -1794,23 +1794,35 @@ export class VirtualPath2D {
 			Math.hypot(cp2x - cp1x, cp2y - cp1y) +
 			Math.hypot(x - cp2x, y - cp2y);
 		const steps = Math.max(12, Math.min(128, Math.ceil(approxLen / 2)));
-		for (let i = 1; i <= steps; i++) {
-			const t = i / steps;
-			const mt = 1 - t;
-			const mt2 = mt * mt;
-			const t2 = t * t;
-			const px =
-				mt2 * mt * start.x +
-				3 * mt2 * t * cp1x +
-				3 * mt * t2 * cp2x +
-				t2 * t * x;
-			const py =
-				mt2 * mt * start.y +
-				3 * mt2 * t * cp1y +
-				3 * mt * t2 * cp2y +
-				t2 * t * y;
+		const x0 = start.x;
+		const y0 = start.y;
+		const h = 1 / steps;
+		const h2 = h * h;
+		const h3 = h2 * h;
+		const ax = -x0 + 3 * cp1x - 3 * cp2x + x;
+		const bx = 3 * x0 - 6 * cp1x + 3 * cp2x;
+		const cx = -3 * x0 + 3 * cp1x;
+		const ay = -y0 + 3 * cp1y - 3 * cp2y + y;
+		const by = 3 * y0 - 6 * cp1y + 3 * cp2y;
+		const cy = -3 * y0 + 3 * cp1y;
+		let px = x0;
+		let dx = cx * h + bx * h2 + ax * h3;
+		let d2x = 2 * bx * h2 + 6 * ax * h3;
+		const d3x = 6 * ax * h3;
+		let py = y0;
+		let dy = cy * h + by * h2 + ay * h3;
+		let d2y = 2 * by * h2 + 6 * ay * h3;
+		const d3y = 6 * ay * h3;
+		for (let i = 1; i < steps; i++) {
+			px += dx;
+			dx += d2x;
+			d2x += d3x;
+			py += dy;
+			dy += d2y;
+			d2y += d3y;
 			sp.points.push({ x: px, y: py });
 		}
+		sp.points.push({ x, y });
 	}
 
 	quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
