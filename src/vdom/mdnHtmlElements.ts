@@ -3973,7 +3973,9 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 	get sheet(): VirtualStyleSheet | null {
 		let isStylesheet = false;
 		const rel = this.rel;
-		if (rel) {
+		if (rel === 'stylesheet') {
+			isStylesheet = true;
+		} else if (rel) {
 			const lower = rel.toLowerCase();
 			const len = lower.length;
 			let i = 0;
