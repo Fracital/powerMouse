@@ -2836,6 +2836,15 @@ function blendPackedOpU32(
 	const db = (dp >>> 16) & 255;
 	const dstA = (dp >>> 24) / 255;
 	if (op === 'multiply') {
+		if (srcA >= 1 && dstA >= 1) {
+			return (
+				(0xff000000 |
+					(clampByte((sb * db) / 255) << 16) |
+					(clampByte((sg * dg) / 255) << 8) |
+					clampByte((sr * dr) / 255)) >>>
+				0
+			);
+		}
 		const outA = srcA + dstA - srcA * dstA;
 		if (outA <= 0) return 0;
 		const invOutA = 1 / outA;
@@ -2854,6 +2863,15 @@ function blendPackedOpU32(
 		return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 	}
 	if (op === 'screen') {
+		if (srcA >= 1 && dstA >= 1) {
+			return (
+				(0xff000000 |
+					(clampByte(255 - ((255 - sb) * (255 - db)) / 255) << 16) |
+					(clampByte(255 - ((255 - sg) * (255 - dg)) / 255) << 8) |
+					clampByte(255 - ((255 - sr) * (255 - dr)) / 255)) >>>
+				0
+			);
+		}
 		const outA = srcA + dstA - srcA * dstA;
 		if (outA <= 0) return 0;
 		const invOutA = 1 / outA;
@@ -3037,6 +3055,15 @@ function blendPackedOpU32(
 									: Math.sqrt(cbB)) -
 									cbB)) * 255;
 			}
+			if (srcA >= 1 && dstA >= 1) {
+				return (
+					(0xff000000 |
+						(clampByte(bb) << 16) |
+						(clampByte(bg) << 8) |
+						clampByte(br)) >>>
+					0
+				);
+			}
 			const invOutA = 1 / outA;
 			const kSrc = srcA * (1 - dstA);
 			const kDst = dstA * (1 - srcA);
@@ -3138,6 +3165,15 @@ function blendPackedOpU32(
 			br = br <= 0 ? 0 : br >= 1 ? 1 : br;
 			bg = bg <= 0 ? 0 : bg >= 1 ? 1 : bg;
 			bb = bb <= 0 ? 0 : bb >= 1 ? 1 : bb;
+			if (srcA >= 1 && dstA >= 1) {
+				return (
+					(0xff000000 |
+						(clampByte(bb * 255) << 16) |
+						(clampByte(bg * 255) << 8) |
+						clampByte(br * 255)) >>>
+					0
+				);
+			}
 			const invOutA = 1 / outA;
 			const kSrc = srcA * (1 - dstA);
 			const kDst = dstA * (1 - srcA);
