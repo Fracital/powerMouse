@@ -31,6 +31,8 @@ export interface AttrSelector {
 	operator: AttrOperator | null;
 	value: string | null;
 	caseInsensitive: boolean;
+	caseSensitive?: boolean;
+	htmlAsciiCI?: boolean;
 	matchValue?: string;
 	dashPrefix?: string;
 	hasWhitespace?: boolean;
@@ -430,13 +432,14 @@ class SelectorParser {
 
 		this.skipWs();
 		let caseInsensitive = false;
+		let caseSensitive = false;
 		const flag = this.peek();
 		if (flag === 'i' || flag === 'I') {
 			caseInsensitive = true;
 			this.pos++;
 			this.skipWs();
 		} else if (flag === 's' || flag === 'S') {
-			caseInsensitive = false;
+			caseSensitive = true;
 			this.pos++;
 			this.skipWs();
 		}
@@ -445,6 +448,8 @@ class SelectorParser {
 			throw new SyntaxError(`Expected ']' in selector: ${this.input}`);
 		}
 		this.pos++;
+		const htmlAsciiCI =
+			!caseInsensitive && !caseSensitive && HTML_ASCII_CI_ATTRS.has(name);
 		const matchValue = caseInsensitive ? value.toLowerCase() : value;
 		return {
 			name,
@@ -452,6 +457,8 @@ class SelectorParser {
 			operator,
 			value,
 			caseInsensitive,
+			caseSensitive,
+			htmlAsciiCI,
 			matchValue,
 			dashPrefix: operator === '|=' ? `${matchValue}-` : '',
 			hasWhitespace: operator === '~=' ? HAS_WS_RE.test(matchValue) : false,
@@ -1169,31 +1176,97 @@ function hasWhitespaceToken(haystack: string, needle: string): boolean {
 	return false;
 }
 
+// HTML Living Standard attributes matched ASCII case-insensitively on HTML
+// elements in HTML documents unless the selector carries the explicit `s` flag.
+const HTML_ASCII_CI_ATTRS = new Set([
+	'accept',
+	'accept-charset',
+	'align',
+	'alink',
+	'axis',
+	'bgcolor',
+	'charset',
+	'checked',
+	'clear',
+	'codetype',
+	'color',
+	'compact',
+	'declare',
+	'defer',
+	'dir',
+	'direction',
+	'disabled',
+	'enctype',
+	'face',
+	'frame',
+	'hreflang',
+	'http-equiv',
+	'lang',
+	'language',
+	'link',
+	'media',
+	'method',
+	'multiple',
+	'nohref',
+	'noresize',
+	'noshade',
+	'nowrap',
+	'readonly',
+	'rel',
+	'rev',
+	'rules',
+	'scope',
+	'scrolling',
+	'selected',
+	'shape',
+	'target',
+	'text',
+	'type',
+	'valign',
+	'valuetype',
+	'vlink',
+]);
+
+function asciiLowerAttrValue(s: string): string {
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			out += s.slice(start, i) + String.fromCharCode(c + 32);
+			start = i + 1;
+		}
+	}
+	return start === 0 ? s : out + s.slice(start);
+}
+
 function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 	const isXmlDoc =
-		(el as { _ownerDocument?: { _isXML?: boolean } })._ownerDocument
-			?._isXML === true;
+		(el as { _ownerDocument?: { _isXML?: boolean } })._ownerDocument?._isXML ===
+		true;
 	const ns = (el as { namespaceURI?: string | null }).namespaceURI;
-	const attrName =
-		(isXmlDoc ||
-			(ns !== null &&
-				ns !== undefined &&
-				ns !== 'http://www.w3.org/1999/xhtml')) &&
-		attr.rawName
-			? attr.rawName
-			: attr.name;
+	const isHtmlEl =
+		!isXmlDoc &&
+		(ns === null || ns === undefined || ns === 'http://www.w3.org/1999/xhtml');
+	const attrName = !isHtmlEl && attr.rawName ? attr.rawName : attr.name;
 	if (attr.operator === null) {
 		return el.hasAttribute(attrName);
 	}
 	const raw = el.getAttribute(attrName);
 	if (raw === null) return false;
 
-	const actual = attr.caseInsensitive ? raw.toLowerCase() : raw;
-	const expected =
-		attr.matchValue ??
-		(attr.caseInsensitive
-			? (attr.value ?? '').toLowerCase()
-			: (attr.value ?? ''));
+	const useAsciiCI =
+		!attr.caseInsensitive && attr.htmlAsciiCI === true && isHtmlEl;
+	const actual = attr.caseInsensitive
+		? raw.toLowerCase()
+		: useAsciiCI
+			? asciiLowerAttrValue(raw)
+			: raw;
+	const expected = attr.caseInsensitive
+		? (attr.matchValue ?? (attr.value ?? '').toLowerCase())
+		: useAsciiCI
+			? asciiLowerAttrValue(attr.value ?? '')
+			: (attr.matchValue ?? attr.value ?? '');
 
 	switch (attr.operator) {
 		case '=':
@@ -1207,7 +1280,9 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 		case '|=':
 			return (
 				actual === expected ||
-				actual.startsWith(attr.dashPrefix ?? `${expected}-`)
+				actual.startsWith(
+					useAsciiCI ? `${expected}-` : (attr.dashPrefix ?? `${expected}-`),
+				)
 			);
 		case '^=':
 			return expected.length > 0 && actual.startsWith(expected);
@@ -2108,9 +2183,7 @@ function matchPseudo(
 											? curLive.name
 											: (curEl.getAttribute('name') ?? '');
 									const sameForm =
-										live.form !== undefined
-											? curLive.form === live.form
-											: true;
+										live.form !== undefined ? curLive.form === live.form : true;
 									if (
 										curName === name &&
 										sameForm &&
@@ -2304,8 +2377,7 @@ function matchPseudo(
 				}
 				return false;
 			};
-			const elems = (form as { elements?: Iterable<SelectorElement> })
-				.elements;
+			const elems = (form as { elements?: Iterable<SelectorElement> }).elements;
 			if (elems) {
 				for (const item of elems) {
 					if (isSubmitBtn(item)) return item === el;
@@ -2348,9 +2420,7 @@ function matchPseudo(
 			};
 			const ce = (owner._ownerDocument ?? owner.ownerDocument)?._windowObject
 				?.customElements;
-			return typeof ce?.get === 'function'
-				? ce.get(tag) !== undefined
-				: false;
+			return typeof ce?.get === 'function' ? ce.get(tag) !== undefined : false;
 		}
 		case 'link':
 		case 'any-link': {
@@ -2540,9 +2610,7 @@ export function matchCompound(
 		const ns = (el as { namespaceURI?: string | null }).namespaceURI;
 		if (
 			isXmlDoc ||
-			(ns !== null &&
-				ns !== undefined &&
-				ns !== 'http://www.w3.org/1999/xhtml')
+			(ns !== null && ns !== undefined && ns !== 'http://www.w3.org/1999/xhtml')
 		) {
 			if (el.localName !== (compound.rawTag ?? compound.tag)) return false;
 		} else if (
