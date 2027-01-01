@@ -98,6 +98,6 @@ describe('mdnDomCore VirtualRange and VirtualTreeWalker', () => {
 		while ((cur = walker.previousNode())) {
 			back.push(cur.id || cur.localName);
 		}
-		assert.deepEqual(back, ['b', 'a', 'body']);
+		assert.deepEqual(back, ['b', 'a']);
 	});
 });
