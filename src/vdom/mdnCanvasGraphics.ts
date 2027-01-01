@@ -83,6 +83,27 @@ function normalizeZero(v: number): number {
 	return v === 0 ? 0 : v;
 }
 
+function copyMatrix16(src: Float32Array | Float64Array): number[] {
+	return [
+		src[0],
+		src[1],
+		src[2],
+		src[3],
+		src[4],
+		src[5],
+		src[6],
+		src[7],
+		src[8],
+		src[9],
+		src[10],
+		src[11],
+		src[12],
+		src[13],
+		src[14],
+		src[15],
+	];
+}
+
 // ---------------------------------------------------------------------------
 // DOMPointReadOnly & DOMPoint
 // ---------------------------------------------------------------------------
@@ -706,7 +727,7 @@ export class VirtualDOMMatrixReadOnly {
 				`Expected Float32Array of length 16, got ${array32.length}`,
 			);
 		}
-		return new VirtualDOMMatrixReadOnly(Array.from(array32));
+		return new VirtualDOMMatrixReadOnly(copyMatrix16(array32));
 	}
 
 	static fromFloat64Array(array64: Float64Array): VirtualDOMMatrixReadOnly {
@@ -715,7 +736,7 @@ export class VirtualDOMMatrixReadOnly {
 				`Expected Float64Array of length 16, got ${array64.length}`,
 			);
 		}
-		return new VirtualDOMMatrixReadOnly(Array.from(array64));
+		return new VirtualDOMMatrixReadOnly(copyMatrix16(array64));
 	}
 
 	protected _cloneMutable(): VirtualDOMMatrix {
@@ -905,11 +926,11 @@ export class VirtualDOMMatrixReadOnly {
 	}
 
 	toString(): string {
+		const m = this._m;
 		if (this._is2D) {
-			return `matrix(${normalizeZero(this.a)}, ${normalizeZero(this.b)}, ${normalizeZero(this.c)}, ${normalizeZero(this.d)}, ${normalizeZero(this.e)}, ${normalizeZero(this.f)})`;
+			return `matrix(${normalizeZero(m[0])}, ${normalizeZero(m[1])}, ${normalizeZero(m[4])}, ${normalizeZero(m[5])}, ${normalizeZero(m[12])}, ${normalizeZero(m[13])})`;
 		}
-		const vals = Array.from(this._m, (v) => normalizeZero(v));
-		return `matrix3d(${vals.join(', ')})`;
+		return `matrix3d(${normalizeZero(m[0])}, ${normalizeZero(m[1])}, ${normalizeZero(m[2])}, ${normalizeZero(m[3])}, ${normalizeZero(m[4])}, ${normalizeZero(m[5])}, ${normalizeZero(m[6])}, ${normalizeZero(m[7])}, ${normalizeZero(m[8])}, ${normalizeZero(m[9])}, ${normalizeZero(m[10])}, ${normalizeZero(m[11])}, ${normalizeZero(m[12])}, ${normalizeZero(m[13])}, ${normalizeZero(m[14])}, ${normalizeZero(m[15])})`;
 	}
 }
 
@@ -1088,7 +1109,7 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 				`Expected Float32Array of length 16, got ${array32.length}`,
 			);
 		}
-		return new VirtualDOMMatrix(Array.from(array32));
+		return new VirtualDOMMatrix(copyMatrix16(array32));
 	}
 
 	static override fromFloat64Array(array64: Float64Array): VirtualDOMMatrix {
@@ -1097,7 +1118,7 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 				`Expected Float64Array of length 16, got ${array64.length}`,
 			);
 		}
-		return new VirtualDOMMatrix(Array.from(array64));
+		return new VirtualDOMMatrix(copyMatrix16(array64));
 	}
 
 	multiplySelf(other?: VirtualDOMMatrixInit | null): this {
