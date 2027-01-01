@@ -172,6 +172,27 @@ export async function knownTopSiteOf(url: string): Promise<string | null> {
 	return (await entryOf(url))?.top ?? null;
 }
 
+const parsedOrigins = new Map<string, URL | null>();
+const MAX_PARSED_ORIGINS = 512;
+
+function parseOriginURL(origin: string): URL | null {
+	const cached = parsedOrigins.get(origin);
+	if (cached !== undefined) return cached;
+	let parsed: URL | null;
+	try {
+		// an opaque origin (a data: document's): a URL whose origin is "null"
+		parsed = origin === 'null' ? new URL('data:,') : new URL(origin);
+	} catch (error) {
+		parsed = null;
+	}
+	if (parsedOrigins.size >= MAX_PARSED_ORIGINS) {
+		const oldest = parsedOrigins.keys().next().value;
+		if (oldest !== undefined) parsedOrigins.delete(oldest);
+	}
+	parsedOrigins.set(origin, parsed);
+	return parsed;
+}
+
 /**
  * The real origin of a client URL (a blob: URL, an inline document's
  * route), as a URL, when it is known: from memory, else from the store
@@ -179,11 +200,5 @@ export async function knownTopSiteOf(url: string): Promise<string | null> {
 export async function knownOriginOf(url: string): Promise<URL | null> {
 	const entry = await entryOf(url);
 	if (!entry) return null;
-	// an opaque origin (a data: document's): a URL whose origin is "null"
-	if (entry.origin === 'null') return new URL('data:,');
-	try {
-		return new URL(entry.origin);
-	} catch (error) {
-		return null;
-	}
+	return parseOriginURL(entry.origin);
 }
