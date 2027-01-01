@@ -1725,18 +1725,27 @@ export function lowerCompartmentScript(
 				if (prev.source !== null) lowerCacheBySource.delete(prev.source);
 				if (lastLowerCacheKey === cacheKey) lastLowerCacheKey = '';
 			}
-			while (
+			if (
 				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
 				(lowerCache.size > 0 &&
 					lowerCacheBytes + entryBytes > LOWER_CACHE_MAX_TOTAL_BYTES)
 			) {
-				const oldestKey = lowerCache.keys().next().value;
-				if (oldestKey === undefined) break;
-				const oldest = lowerCache.get(oldestKey);
-				lowerCache.delete(oldestKey);
-				if (oldest) {
+				let target =
+					lowerCache.size >= LOWER_CACHE_MAX_ENTRIES
+						? Math.max(1, LOWER_CACHE_MAX_ENTRIES >> 3)
+						: 0;
+				for (const [oldestKey, oldest] of lowerCache) {
+					if (
+						target <= 0 &&
+						lowerCacheBytes + entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES
+					) {
+						break;
+					}
+					lowerCache.delete(oldestKey);
+					if (lastLowerCacheKey === oldestKey) lastLowerCacheKey = '';
 					lowerCacheBytes = Math.max(0, lowerCacheBytes - oldest.bytes);
 					if (oldest.source !== null) lowerCacheBySource.delete(oldest.source);
+					target--;
 				}
 			}
 			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {

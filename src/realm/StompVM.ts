@@ -272,16 +272,14 @@ export class Script {
 					compiledFn,
 				};
 				if (SCRIPT_COMPILE_CACHE.size >= MAX_SCRIPT_CACHE) {
-					const oldest = SCRIPT_COMPILE_CACHE.keys().next().value;
-					if (oldest !== undefined) {
-						const oldEntry = SCRIPT_COMPILE_CACHE.get(oldest);
+					let drop = Math.max(1, MAX_SCRIPT_CACHE >> 3);
+					for (const [oldest, oldEntry] of SCRIPT_COMPILE_CACHE) {
 						SCRIPT_COMPILE_CACHE.delete(oldest);
-						if (oldEntry) {
-							const byCode = SCRIPT_BY_CODE.get(oldEntry.originalSource);
-							if (byCode !== undefined && byCode.contentHash === oldest) {
-								SCRIPT_BY_CODE.delete(oldEntry.originalSource);
-							}
+						const byCode = SCRIPT_BY_CODE.get(oldEntry.originalSource);
+						if (byCode !== undefined && byCode.contentHash === oldest) {
+							SCRIPT_BY_CODE.delete(oldEntry.originalSource);
 						}
+						if (--drop <= 0) break;
 					}
 				}
 				SCRIPT_COMPILE_CACHE.set(this.contentHash, entry);
