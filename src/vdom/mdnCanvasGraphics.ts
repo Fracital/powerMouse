@@ -2100,30 +2100,55 @@ export class VirtualPath2D {
 		const isCmdChar = (c: number): boolean =>
 			(c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 		const readNum = (): number | null => {
-			skipSep();
+			while (pos < len) {
+				const ch = d.charCodeAt(pos);
+				if (
+					ch === 32 ||
+					ch === 9 ||
+					ch === 10 ||
+					ch === 13 ||
+					ch === 12 ||
+					ch === 44
+				) {
+					pos++;
+				} else {
+					break;
+				}
+			}
 			if (pos >= len) return null;
 			const start = pos;
-			if (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45) {
+			let neg = false;
+			const first = d.charCodeAt(pos);
+			if (first === 43 || first === 45) {
+				neg = first === 45;
 				pos++;
 				if (pos >= len) return null;
 			}
 			let c: number;
-			let hasDigits = false;
+			let val = 0;
+			let intDigits = 0;
 			while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
-				hasDigits = true;
+				val = val * 10 + (c - 48);
+				intDigits++;
 				pos++;
 			}
+			let fracDigits = 0;
+			let fracScale = 1;
 			if (pos < len && d.charCodeAt(pos) === 46) {
 				pos++;
 				while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
-					hasDigits = true;
+					val = val * 10 + (c - 48);
+					fracScale *= 10;
+					fracDigits++;
 					pos++;
 				}
 			}
-			if (!hasDigits) {
+			const totalDigits = intDigits + fracDigits;
+			if (totalDigits === 0) {
 				pos = start;
 				return null;
 			}
+			let hasExp = false;
 			if (
 				pos < len &&
 				(d.charCodeAt(pos) === 101 || d.charCodeAt(pos) === 69)
@@ -2136,12 +2161,15 @@ export class VirtualPath2D {
 				) {
 					pos++;
 				}
-				let hasExp = false;
 				while (pos < len && (c = d.charCodeAt(pos)) >= 48 && c <= 57) {
 					hasExp = true;
 					pos++;
 				}
 				if (!hasExp) pos = expStart;
+			}
+			if (!hasExp && totalDigits <= 15) {
+				const out = fracDigits > 0 ? val / fracScale : val;
+				return neg ? -out : out;
 			}
 			const n = Number(d.slice(start, pos));
 			return Number.isFinite(n) ? n : 0;
