@@ -2589,16 +2589,22 @@ const arrivals = new Map<string, { arrival: SiteArrival; at: number }>();
 /** how long an arrival waits for its navigation */
 const ARRIVAL_TTL_MS = 10000;
 const ARRIVALS_KEPT = 512;
+const ARRIVALS_EVICT_BATCH = Math.max(1, ARRIVALS_KEPT >> 3);
 
 function expectArrival(arrival: SiteArrival) {
 	if (typeof arrival?.path !== 'string') return;
 	const now = Date.now();
-	for (const [path, entry] of arrivals)
+	for (const [path, entry] of arrivals) {
 		if (now - entry.at > ARRIVAL_TTL_MS) arrivals.delete(path);
+		else break;
+	}
 	arrivals.delete(arrival.path);
 	if (arrivals.size >= ARRIVALS_KEPT) {
-		const oldest = arrivals.keys().next().value;
-		if (oldest !== undefined) arrivals.delete(oldest);
+		let removed = 0;
+		for (const oldest of arrivals.keys()) {
+			arrivals.delete(oldest);
+			if (++removed >= ARRIVALS_EVICT_BATCH) break;
+		}
 	}
 	arrivals.set(arrival.path, { arrival, at: now });
 }
@@ -2638,15 +2644,20 @@ const homed = new Map<string, number>();
 /** how long a navigation sent back from a slot is kept on the hub's origin */
 const HOMED_MS = 10000;
 const HOMED_KEPT = 512;
+const HOMED_EVICT_BATCH = Math.max(1, HOMED_KEPT >> 3);
 const SLOTS_KEPT = 512;
+const SLOTS_EVICT_BATCH = Math.max(1, SLOTS_KEPT >> 3);
 
 function rememberSlot(ref: ControllerRef, site: string, slot: string) {
 	const slots = ref.slots;
 	if (!slots) return;
 	slots.delete(site);
 	if (slots.size >= SLOTS_KEPT) {
-		const oldest = slots.keys().next().value;
-		if (oldest !== undefined) slots.delete(oldest);
+		let removed = 0;
+		for (const oldest of slots.keys()) {
+			slots.delete(oldest);
+			if (++removed >= SLOTS_EVICT_BATCH) break;
+		}
 	}
 	slots.set(site, slot);
 }
@@ -2659,12 +2670,18 @@ function unmarkHomed(request: Request): Response | null {
 	if (request.mode !== 'navigate') return new Response(null, { status: 404 });
 	const path = `${scope}${url.pathname.slice(scope.length + HOMED_SEGMENT.length)}`;
 	const now = Date.now();
-	for (const [key, at] of homed) if (now - at > HOMED_MS) homed.delete(key);
+	for (const [key, at] of homed) {
+		if (now - at > HOMED_MS) homed.delete(key);
+		else break;
+	}
 	const homedKey = `${path}${url.search}`;
 	homed.delete(homedKey);
 	if (homed.size >= HOMED_KEPT) {
-		const oldest = homed.keys().next().value;
-		if (oldest !== undefined) homed.delete(oldest);
+		let removed = 0;
+		for (const oldest of homed.keys()) {
+			homed.delete(oldest);
+			if (++removed >= HOMED_EVICT_BATCH) break;
+		}
 	}
 	homed.set(homedKey, now);
 	return new Response(null, {
