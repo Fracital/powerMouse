@@ -97,6 +97,41 @@ export function unresolvable(value: string, base: string): boolean {
  * userinfo). Returns `[hostStart, end]` packed as `hostStart * 0x100000 + end`
  * or `0` when full `URL` parsing is required.
  */
+function canonicalHostEnd(url: string, hostStart: number): number {
+	const len = url.length;
+	let end = hostStart;
+	let lastDot = hostStart - 1;
+	let prevDash = false;
+	while (end < len) {
+		const c = url.charCodeAt(end);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (end === lastDot + 1 || prevDash) return 0;
+			lastDot = end;
+			prevDash = false;
+		} else if (c === 45) {
+			if (end === lastDot + 1) return 0;
+			if (
+				end === lastDot + 3 &&
+				url.charCodeAt(end - 2) === 120 &&
+				url.charCodeAt(end - 1) === 110 &&
+				url.charCodeAt(end + 1) === 45
+			)
+				return 0;
+			prevDash = true;
+		} else if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+			prevDash = false;
+		} else {
+			return 0;
+		}
+		end++;
+	}
+	if (end <= hostStart || lastDot + 1 >= end || prevDash) return 0;
+	const tld0 = url.charCodeAt(lastDot + 1);
+	if (tld0 < 97 || tld0 > 122) return 0;
+	return end;
+}
+
 export function canonicalHttpSpan(url: string): number {
 	const len = url.length;
 	let hostStart = 0;
@@ -122,27 +157,8 @@ export function canonicalHttpSpan(url: string): number {
 			hostStart = 7;
 	}
 	if (!hostStart) return 0;
-	let end = hostStart;
-	let lastDot = hostStart - 1;
-	while (end < len) {
-		const c = url.charCodeAt(end);
-		if (c === 47 || c === 63 || c === 35) break;
-		if (c === 46) lastDot = end;
-		else if (c === 45) {
-			if (
-				end === lastDot + 3 &&
-				url.charCodeAt(end - 2) === 120 &&
-				url.charCodeAt(end - 1) === 110 &&
-				url.charCodeAt(end + 1) === 45
-			)
-				return 0;
-		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return 0;
-		end++;
-	}
-	if (end <= hostStart || lastDot + 1 >= end) return 0;
-	const tld0 = url.charCodeAt(lastDot + 1);
-	if (tld0 < 97 || tld0 > 122) return 0;
-	return hostStart * 0x100000 + end;
+	const end = canonicalHostEnd(url, hostStart);
+	return end ? hostStart * 0x100000 + end : 0;
 }
 
 /**
@@ -159,15 +175,54 @@ export function fastCanonicalHost(url: string): string | null {
 }
 
 /**
- * Return the origin for a canonical lowercase `http://` or `https://` URL
- * without allocating a `URL` instance, or `null` when full `URL` parsing is
- * required (ports, uppercase, IPv4/numeric/hex, userinfo, non-http schemes).
+ * Return the origin for a canonical lowercase `http://`, `https://`, `ws://`,
+ * or `wss://` URL without allocating a `URL` instance, or `null` when full
+ * `URL` parsing is required (ports, uppercase, IPv4/numeric/hex, userinfo,
+ * other schemes).
  */
 export function fastCanonicalOrigin(url: string): string | null {
-	const span = canonicalHttpSpan(url);
-	if (!span) return null;
-	const end = span & 0xfffff;
-	return end === url.length ? url : url.slice(0, end);
+	const len = url.length;
+	let hostStart = 0;
+	const c0 = url.charCodeAt(0);
+	if (
+		c0 === 104 &&
+		len > 8 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		)
+			hostStart = 8;
+		else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		)
+			hostStart = 7;
+	} else if (c0 === 119 && len > 6 && url.charCodeAt(1) === 115) {
+		if (
+			url.charCodeAt(2) === 115 &&
+			url.charCodeAt(3) === 58 &&
+			url.charCodeAt(4) === 47 &&
+			url.charCodeAt(5) === 47
+		)
+			hostStart = 6;
+		else if (
+			url.charCodeAt(2) === 58 &&
+			url.charCodeAt(3) === 47 &&
+			url.charCodeAt(4) === 47
+		)
+			hostStart = 5;
+	}
+	if (!hostStart) return null;
+	const end = canonicalHostEnd(url, hostStart);
+	if (!end) return null;
+	return end === len ? url : url.slice(0, end);
 }
 
 /**
