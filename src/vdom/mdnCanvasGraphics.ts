@@ -7178,9 +7178,11 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const dstBufScaled = this.canvas.getPixelBuffer();
 		if (
-			this._state.globalCompositeOperation === 'source-over' &&
-			globalAlpha > 0 &&
-			globalAlpha <= 1 &&
+			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
+				(drawOp === 'copy' && globalAlpha === 1) ||
+				((drawOp === 'destination-out' || drawOp === 'destination-in') &&
+					globalAlpha > 0 &&
+					globalAlpha <= 1)) &&
 			m[1] === 0 &&
 			m[2] === 0 &&
 			m[0] !== 0 &&
@@ -7222,6 +7224,88 @@ export class VirtualCanvasRenderingContext2D {
 					dstBufScaled.byteOffset,
 					dstBufScaled.byteLength >>> 2,
 				);
+				if (drawOp === 'copy') {
+					for (let py = minY; py <= maxY; py++) {
+						const v = (py + 0.5 - tdy) / tdh;
+						if (v < 0 || v >= 1) continue;
+						const iy = Math.floor(sy + v * sh);
+						if (iy < 0 || iy >= imgH) continue;
+						const srcRowPx = iy * imgW;
+						const dstRowPx = py * cw + minX;
+						for (let col = 0; col < spanW; col++) {
+							if (clipMask && clipMask[dstRowPx + col] === 0) continue;
+							const ix = ixLut[col];
+							if (ix < 0) continue;
+							dstU32[dstRowPx + col] = srcU32[srcRowPx + ix];
+						}
+					}
+					return;
+				}
+				if (drawOp === 'destination-out') {
+					for (let py = minY; py <= maxY; py++) {
+						const v = (py + 0.5 - tdy) / tdh;
+						if (v < 0 || v >= 1) continue;
+						const iy = Math.floor(sy + v * sh);
+						if (iy < 0 || iy >= imgH) continue;
+						const srcRowPx = iy * imgW;
+						const dstRowPx = py * cw + minX;
+						for (let col = 0; col < spanW; col++) {
+							const di = dstRowPx + col;
+							if (clipMask && clipMask[di] === 0) continue;
+							const ix = ixLut[col];
+							if (ix < 0) continue;
+							const sp = srcU32[srcRowPx + ix];
+							const sa = sp >>> 24;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							if (sa === 0) {
+								if (da === 0) dstU32[di] = 0;
+								continue;
+							}
+							if (da === 0) {
+								dstU32[di] = 0;
+								continue;
+							}
+							const keep = 1 - (sa / 255) * globalAlpha;
+							if (keep <= 0) {
+								dstU32[di] = 0;
+							} else {
+								const na = clampByte(da * keep);
+								dstU32[di] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+							}
+						}
+					}
+					return;
+				}
+				if (drawOp === 'destination-in') {
+					for (let py = minY; py <= maxY; py++) {
+						const v = (py + 0.5 - tdy) / tdh;
+						if (v < 0 || v >= 1) continue;
+						const iy = Math.floor(sy + v * sh);
+						if (iy < 0 || iy >= imgH) continue;
+						const srcRowPx = iy * imgW;
+						const dstRowPx = py * cw + minX;
+						for (let col = 0; col < spanW; col++) {
+							const di = dstRowPx + col;
+							if (clipMask && clipMask[di] === 0) continue;
+							const ix = ixLut[col];
+							if (ix < 0) continue;
+							const sp = srcU32[srcRowPx + ix];
+							const sa = sp >>> 24;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							if (da === 0 || sa === 0) {
+								dstU32[di] = 0;
+								continue;
+							}
+							const srcA = (sa / 255) * globalAlpha;
+							if (srcA === 1) continue;
+							const na = clampByte(da * srcA);
+							dstU32[di] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+						}
+					}
+					return;
+				}
 				if (globalAlpha === 1) {
 					for (let py = minY; py <= maxY; py++) {
 						const v = (py + 0.5 - tdy) / tdh;
