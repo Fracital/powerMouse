@@ -1785,14 +1785,14 @@ const XML_ENTITIES: Record<string, string> = {
 	apos: "'",
 };
 
-function decodeXmlEntities(text: string): string {
+function decodeXmlEntities(text: string): string | null {
 	let amp = text.indexOf('&');
 	if (amp === -1) return text;
 	let out = '';
 	let pos = 0;
 	while (amp !== -1) {
 		const semi = text.indexOf(';', amp + 1);
-		if (semi === -1) break;
+		if (semi === -1) return null;
 		const inner = text.slice(amp + 1, semi);
 		let rep: string | null = null;
 		if (inner.length >= 2) {
@@ -1844,13 +1844,12 @@ function decodeXmlEntities(text: string): string {
 				rep = XML_ENTITIES[inner];
 			}
 		}
-		if (rep !== null) {
-			out += text.slice(pos, amp) + rep;
-			pos = semi + 1;
-			amp = text.indexOf('&', pos);
-		} else {
-			amp = text.indexOf('&', amp + 1);
+		if (rep === null) {
+			return null;
 		}
+		out += text.slice(pos, amp) + rep;
+		pos = semi + 1;
+		amp = text.indexOf('&', pos);
 	}
 	return pos === 0 ? text : out + text.slice(pos);
 }
@@ -1939,6 +1938,11 @@ function parseXMLDocument(
 			const lt = xml.indexOf('<', pos);
 			if (lt < 0) {
 				const text = decodeXmlEntities(xml.slice(pos));
+				if (text === null) {
+					return createParserErrorDocument(
+						'XML parsing error: undefined or invalid entity reference',
+					);
+				}
 				if (text) {
 					if (stack.length === 1) {
 						if (text.trim().length > 0) {
@@ -1958,6 +1962,11 @@ function parseXMLDocument(
 
 			if (lt > pos) {
 				const text = decodeXmlEntities(xml.slice(pos, lt));
+				if (text === null) {
+					return createParserErrorDocument(
+						'XML parsing error: undefined or invalid entity reference',
+					);
+				}
 				if (text) {
 					if (stack.length === 1) {
 						if (text.trim().length > 0) {
@@ -2139,6 +2148,11 @@ function parseXMLDocument(
 			}
 			seenAttrs.add(attrName);
 			const attrVal = decodeXmlEntities(xml.slice(valStart, endQ));
+			if (attrVal === null) {
+				return createParserErrorDocument(
+					'XML parsing error: undefined or invalid entity reference',
+				);
+			}
 			el.setAttribute(attrName, attrVal);
 			p = endQ + 1;
 		}
