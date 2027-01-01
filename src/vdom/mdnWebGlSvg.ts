@@ -8298,7 +8298,13 @@ export class VirtualSVGTransformList {
 	}
 
 	toAttributeString(): string {
-		return this._items.map((t) => t.toAttributeString()).join(' ');
+		const items = this._items;
+		if (items.length === 0) return '';
+		let out = items[0].toAttributeString();
+		for (let i = 1; i < items.length; i++) {
+			out += ` ${items[i].toAttributeString()}`;
+		}
+		return out;
 	}
 }
 
@@ -8406,7 +8412,14 @@ export class VirtualSVGPointList {
 	}
 
 	toAttributeString(): string {
-		return this._items.map((p) => `${p.x},${p.y}`).join(' ');
+		const items = this._items;
+		if (items.length === 0) return '';
+		let out = `${items[0].x},${items[0].y}`;
+		for (let i = 1; i < items.length; i++) {
+			const p = items[i];
+			out += ` ${p.x},${p.y}`;
+		}
+		return out;
 	}
 }
 
