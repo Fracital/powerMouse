@@ -759,6 +759,25 @@ export class VirtualDOMMatrixReadOnly {
 		return this._cloneMutable().skewYSelf(sy);
 	}
 
+	/** @internal */
+	protected _multiplyFrom(
+		other: VirtualDOMMatrixReadOnly,
+		pre: boolean,
+	): void {
+		if (this._is2D && other._is2D) {
+			if (pre) {
+				multiply2DInto(this._m, other._m, this._m);
+			} else {
+				multiply2DInto(this._m, this._m, other._m);
+			}
+		} else {
+			this._m = pre
+				? multiply4x4(other._m, this._m)
+				: multiply4x4(this._m, other._m);
+			this._is2D = false;
+		}
+	}
+
 	multiply(other?: VirtualDOMMatrixInit | null): VirtualDOMMatrix {
 		const rhs =
 			other instanceof VirtualDOMMatrixReadOnly
@@ -1064,12 +1083,7 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
 				: new VirtualDOMMatrixReadOnly(other ?? undefined);
-		if (this._is2D && rhs._is2D) {
-			multiply2DInto(this._m, this._m, rhs._m);
-		} else {
-			this._m = multiply4x4(this._m, rhs._m);
-			this._is2D = false;
-		}
+		this._multiplyFrom(rhs, false);
 		return this;
 	}
 
@@ -1078,12 +1092,7 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
 				: new VirtualDOMMatrixReadOnly(other ?? undefined);
-		if (this._is2D && lhs._is2D) {
-			multiply2DInto(this._m, lhs._m, this._m);
-		} else {
-			this._m = multiply4x4(lhs._m, this._m);
-			this._is2D = false;
-		}
+		this._multiplyFrom(lhs, true);
 		return this;
 	}
 
