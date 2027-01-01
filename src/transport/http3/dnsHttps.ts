@@ -3,6 +3,8 @@
 // its `alpn` names h3, before any Alt-Svc. A proxied page has no resolver of
 // its own, so the query goes to a DoH server through the base transport.
 
+import { base64 } from '../../xorWire';
+
 /** what an HTTPS record says about HTTP/3 for the name */
 export interface HttpsRecord {
 	h3: boolean;
@@ -16,8 +18,6 @@ const TYPE_HTTPS = 65;
 const KEY_ALPN = 1;
 const KEY_PORT = 3;
 const encoder = new TextEncoder();
-
-const B64U = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 function httpsQueryUtf8(name: string, end: number): Uint8Array {
 	const out: number[] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -83,27 +83,7 @@ export function httpsQuery(name: string): Uint8Array {
 }
 
 export function base64url(bytes: Uint8Array): string {
-	const len = bytes.length;
-	let out = '';
-	let i = 0;
-	const full = len - (len % 3);
-	for (; i < full; i += 3) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-		out +=
-			B64U[(n >> 18) & 63] +
-			B64U[(n >> 12) & 63] +
-			B64U[(n >> 6) & 63] +
-			B64U[n & 63];
-	}
-	const rem = len - full;
-	if (rem === 1) {
-		const n = bytes[i];
-		out += B64U[n >> 2] + B64U[(n & 3) << 4];
-	} else if (rem === 2) {
-		const n = (bytes[i] << 8) | bytes[i + 1];
-		out += B64U[n >> 10] + B64U[(n >> 4) & 63] + B64U[(n & 15) << 2];
-	}
-	return out;
+	return base64(bytes);
 }
 
 /** offset just past the (possibly compressed) name at `offset`, or -1 */
