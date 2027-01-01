@@ -97,6 +97,8 @@ function rewrite(request: RewriteRequest): string | RewriteAnswer {
  * the service worker as a handle), or what modifyJS makes of the text they
  * decode to where the module did not answer for them
  */
+const UTF8_DECODER = new TextDecoder();
+
 function rewriteBytes(
 	request: RewriteBytesRequest,
 ): [Blob | string | RewriteBytesLazy, Transferable[]] {
@@ -125,7 +127,7 @@ function rewriteBytes(
 	}
 	return [
 		modifyJS(
-			new TextDecoder().decode(bytes),
+			UTF8_DECODER.decode(bytes),
 			url,
 			request.config,
 			request.type,

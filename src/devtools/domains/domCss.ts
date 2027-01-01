@@ -968,13 +968,16 @@ export function registerDomCssDomains(
 						},
 						matchingSelectors: [0],
 					}));
-					if (Object.keys(ancInline).length > 0 || ancMatched.length > 0) {
-						inherited.push({
-							...(Object.keys(ancInline).length > 0
-								? { inlineStyle: toCDPStyle(ancInline) }
-								: {}),
-							matchedCSSRules: ancMatched,
-						});
+					const hasAncInline = Object.keys(ancInline).length > 0;
+					if (hasAncInline || ancMatched.length > 0) {
+						inherited.push(
+							hasAncInline
+								? {
+										inlineStyle: toCDPStyle(ancInline),
+										matchedCSSRules: ancMatched,
+									}
+								: { matchedCSSRules: ancMatched },
+						);
 					}
 					ancestor = ancestor.parentNode ?? null;
 				}
