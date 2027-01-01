@@ -6902,10 +6902,12 @@ export class StompController extends EventTarget {
 			}
 		} else {
 			let decoded = payload;
-			try {
-				decoded = decodeURIComponent(payload);
-			} catch {
-				// Keep raw payload if percent-encoding is partial.
+			if (payload.includes('%')) {
+				try {
+					decoded = decodeURIComponent(payload);
+				} catch {
+					// Keep raw payload if percent-encoding is partial.
+				}
 			}
 			body = UTF8_ENCODER.encode(decoded);
 		}

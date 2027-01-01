@@ -100,12 +100,15 @@ const UNESCAPE_RE = /\\(.)/g;
 function downloadName(disposition: string | null, url: string): string {
 	if (disposition) {
 		const star = FILENAME_STAR_RE.exec(disposition);
-		if (star)
+		if (star) {
+			const encoded = star[2].trim();
+			if (!encoded.includes('%')) return encoded;
 			try {
-				return decodeURIComponent(star[2].trim());
+				return decodeURIComponent(encoded);
 			} catch (error) {
 				// not percent-encoded as it says: the plain name, if any
 			}
+		}
 		const plain = FILENAME_PLAIN_RE.exec(disposition);
 		const named = plain ? (plain[1] ?? plain[2]).trim() : '';
 		if (named)

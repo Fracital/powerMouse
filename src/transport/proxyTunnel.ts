@@ -211,6 +211,7 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 }
 
 function safeDecodeComponent(value: string): string {
+	if (!value.includes('%')) return value;
 	try {
 		return decodeURIComponent(value);
 	} catch {
@@ -257,13 +258,6 @@ export function parseProxyConfig(
 	} catch {
 		throw new TypeError(`Invalid proxy URL: ${input}`);
 	}
-	const safeDecodeComponent = (value: string): string => {
-		try {
-			return decodeURIComponent(value);
-		} catch {
-			return value;
-		}
-	};
 	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
 	if (scheme === 'wireguard' || scheme === 'wg') {
 		const params = parsed.searchParams;
