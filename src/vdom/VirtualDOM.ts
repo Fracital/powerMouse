@@ -12762,6 +12762,9 @@ function parseHTMLInto(
 			? 1
 			: 0;
 	let pos = 0;
+	const prevSkipDetached = doc._skipDetachedRegister;
+	const skipDetached = container.isConnected;
+	if (skipDetached) doc._skipDetachedRegister = true;
 	doc._inHtmlParseDepth++;
 	try {
 		while (pos < len) {
@@ -13126,6 +13129,7 @@ function parseHTMLInto(
 			}
 		}
 	} finally {
+		if (skipDetached) doc._skipDetachedRegister = prevSkipDetached;
 		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
 		if (doc._inHtmlParseDepth === 0) {
