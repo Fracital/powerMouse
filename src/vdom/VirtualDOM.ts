@@ -14998,18 +14998,25 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 	set value(val: string) {
 		const targetVal = String(val);
 		const items = this._getItems();
+		let matched = false;
 		for (let i = 0; i < items.length; i++) {
 			const el = items[i];
 			if (
 				el.localName === 'input' &&
 				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio'
 			) {
+				if (matched) {
+					el.checked = false;
+					continue;
+				}
 				const rawVal = (el as unknown as { value?: unknown }).value;
 				const elVal =
 					rawVal !== undefined && rawVal !== null
 						? String(rawVal)
 						: (el.getAttribute('value') ?? 'on');
-				el.checked = elVal === targetVal;
+				const isMatch = elVal === targetVal;
+				el.checked = isMatch;
+				if (isMatch) matched = true;
 			}
 		}
 	}
