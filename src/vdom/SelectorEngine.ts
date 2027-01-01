@@ -1601,7 +1601,7 @@ function isDisabledElement(el: SelectorElement): boolean {
 	) {
 		return true;
 	}
-	if (tag === 'fieldset' || tag === 'optgroup' || tag === 'option') {
+	if (tag === 'optgroup' || tag === 'option') {
 		return false;
 	}
 	// Direct _parentNode walk avoids VirtualElement.parentElement getter overhead.
