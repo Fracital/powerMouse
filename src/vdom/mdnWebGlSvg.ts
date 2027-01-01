@@ -3517,15 +3517,30 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		tex._levels.set(level, {
-			width,
-			height,
-			depth: 1,
-			internalFormat: internalformat,
-			format: internalformat,
-			type: GL_CONSTANTS.UNSIGNED_BYTE,
-			pixels: new Uint8Array(toUint8View(data)),
-		});
+		const bytes = toUint8View(data);
+		const existing = tex._levels.get(level);
+		if (
+			existing !== undefined &&
+			existing.pixels.byteLength === bytes.byteLength
+		) {
+			existing.pixels.set(bytes);
+			existing.width = width;
+			existing.height = height;
+			existing.depth = 1;
+			existing.internalFormat = internalformat;
+			existing.format = internalformat;
+			existing.type = GL_CONSTANTS.UNSIGNED_BYTE;
+		} else {
+			tex._levels.set(level, {
+				width,
+				height,
+				depth: 1,
+				internalFormat: internalformat,
+				format: internalformat,
+				type: GL_CONSTANTS.UNSIGNED_BYTE,
+				pixels: new Uint8Array(bytes),
+			});
+		}
 	}
 
 	compressedTexSubImage2D(
@@ -6406,15 +6421,30 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		tex._levels.set(level, {
-			width,
-			height,
-			depth,
-			internalFormat: internalformat,
-			format: internalformat,
-			type: GL_CONSTANTS.UNSIGNED_BYTE,
-			pixels: new Uint8Array(toUint8View(srcData)),
-		});
+		const bytes = toUint8View(srcData);
+		const existing = tex._levels.get(level);
+		if (
+			existing !== undefined &&
+			existing.pixels.byteLength === bytes.byteLength
+		) {
+			existing.pixels.set(bytes);
+			existing.width = width;
+			existing.height = height;
+			existing.depth = depth;
+			existing.internalFormat = internalformat;
+			existing.format = internalformat;
+			existing.type = GL_CONSTANTS.UNSIGNED_BYTE;
+		} else {
+			tex._levels.set(level, {
+				width,
+				height,
+				depth,
+				internalFormat: internalformat,
+				format: internalformat,
+				type: GL_CONSTANTS.UNSIGNED_BYTE,
+				pixels: new Uint8Array(bytes),
+			});
+		}
 	}
 
 	compressedTexSubImage3D(
