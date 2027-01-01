@@ -6641,7 +6641,7 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	override removeAttribute(name: string): void {
 		const raw = String(name);
 		super.removeAttribute(raw);
-		if (raw.toLowerCase() === 'open') {
+		if (raw.length === 4 && (raw === 'open' || raw.toLowerCase() === 'open')) {
 			this._clearModalState();
 		}
 	}
@@ -6740,7 +6740,8 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 
 	override setAttribute(name: string, value: string): void {
 		const raw = String(name);
-		const isOpen = raw.toLowerCase() === 'open';
+		const isOpen =
+			raw.length === 4 && (raw === 'open' || raw.toLowerCase() === 'open');
 		const prev = isOpen ? this.hasAttribute('open') : false;
 		super.setAttribute(raw, value);
 		if (isOpen) {
@@ -6750,7 +6751,8 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 
 	override removeAttribute(name: string): void {
 		const raw = String(name);
-		const isOpen = raw.toLowerCase() === 'open';
+		const isOpen =
+			raw.length === 4 && (raw === 'open' || raw.toLowerCase() === 'open');
 		const prev = isOpen ? this.hasAttribute('open') : false;
 		super.removeAttribute(raw);
 		if (isOpen) {
@@ -7446,7 +7448,8 @@ function collectLabelsForTarget(
 ): void {
 	if (node.nodeType === 1) {
 		const el = node as VirtualHTMLElement;
-		if (el.localName === 'label' || el.localName.toLowerCase() === 'label') {
+		const ln = el.localName;
+		if (ln.length === 5 && (ln === 'label' || ln.toLowerCase() === 'label')) {
 			const forId = el.getAttribute('for');
 			if (forId !== null) {
 				if (forId && forId === targetId && isFirstWithId()) {
@@ -7541,7 +7544,8 @@ export class VirtualHTMLOListElement extends VirtualHTMLElement {
 			for (const child of this.childNodes) {
 				if (
 					child instanceof VirtualElement &&
-					child.localName.toLowerCase() === 'li'
+					child.localName.length === 2 &&
+					(child.localName === 'li' || child.localName.toLowerCase() === 'li')
 				) {
 					count++;
 				}
