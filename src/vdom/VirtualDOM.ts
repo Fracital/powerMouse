@@ -11757,6 +11757,66 @@ function querySelectorIn(
 	}
 }
 
+function isSimpleTagOrClassList(
+	selectors: ReturnType<typeof parseSelectorList>,
+): boolean {
+	if (selectors.length === 0) return false;
+	for (let i = 0; i < selectors.length; i++) {
+		const s = selectors[i];
+		if (s.compounds.length !== 1) return false;
+		const c = s.compounds[0];
+		if (c.ids.length !== 0 || c.attrs.length !== 0 || c.pseudos.length !== 0) {
+			return false;
+		}
+		if (c.tag !== null && c.classes.length === 0) continue;
+		if (c.tag === null && c.classes.length > 0) continue;
+		return false;
+	}
+	return true;
+}
+
+function collectSimpleIsWhereUnion(
+	root: VirtualNode,
+	selectors: ReturnType<typeof parseSelectorList>,
+): VirtualElement[] | null {
+	if (!isSimpleTagOrClassList(selectors)) return null;
+	if (selectors.length === 1) {
+		const c = selectors[0].compounds[0];
+		return c.tag !== null
+			? getElementsByTagNameIn(root, c.tag)
+			: getElementsByClassNameIn(
+					root,
+					c.classes.length === 1 ? c.classes[0] : c.classes.join(' '),
+				);
+	}
+	const seen = new Set<VirtualElement>();
+	const out: VirtualElement[] = [];
+	for (let i = 0; i < selectors.length; i++) {
+		const c = selectors[i].compounds[0];
+		const list =
+			c.tag !== null
+				? getElementsByTagNameIn(root, c.tag)
+				: getElementsByClassNameIn(
+						root,
+						c.classes.length === 1 ? c.classes[0] : c.classes.join(' '),
+					);
+		for (let j = 0; j < list.length; j++) {
+			const el = list[j];
+			if (!seen.has(el)) {
+				seen.add(el);
+				out.push(el);
+			}
+		}
+	}
+	if (out.length > 1) {
+		out.sort((a, b) => {
+			if (a === b) return 0;
+			return a.compareDocumentPosition(b) & 4 ? -1 : 1;
+		});
+	}
+	return out;
+}
+
 function storeCombinatorSelectorCache(
 	doc: VirtualDocument,
 	root: VirtualNode,
@@ -11770,7 +11830,15 @@ function storeCombinatorSelectorCache(
 		const compounds = parsed[p].compounds;
 		for (let c = 0; c < compounds.length; c++) {
 			const comp = compounds[c];
-			if (comp.pseudos.length > 0) return;
+			for (let ps = 0; ps < comp.pseudos.length; ps++) {
+				const pseudo = comp.pseudos[ps];
+				if (
+					(pseudo.kind !== 'is' && pseudo.kind !== 'where') ||
+					!isSimpleTagOrClassList(pseudo.selectors)
+				) {
+					return;
+				}
+			}
 			for (let a = 0; a < comp.attrs.length; a++) {
 				if (comp.attrs[a].name === 'style') return;
 			}
@@ -11940,6 +12008,31 @@ function querySelectorAllIn(
 					root,
 					subj.classes.length === 1 ? subj.classes[0] : subj.classes.join(' '),
 				);
+			}
+			if (
+				subj.tag === null &&
+				subj.ids.length === 0 &&
+				subj.attrs.length === 0 &&
+				subj.classes.length === 0 &&
+				subj.pseudos.length === 1
+			) {
+				const pseudo = subj.pseudos[0];
+				if (pseudo.kind === 'is' || pseudo.kind === 'where') {
+					const union = collectSimpleIsWhereUnion(root, pseudo.selectors);
+					if (union !== null) {
+						if (cacheDoc !== null) {
+							storeCombinatorSelectorCache(
+								cacheDoc,
+								root,
+								sel,
+								parsed,
+								union,
+								cacheDetVer,
+							);
+						}
+						return union;
+					}
+				}
 			}
 		}
 		const doc =
