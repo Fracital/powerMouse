@@ -4612,34 +4612,40 @@ function parseModuleExports(source: string): {
 	}
 
 	// `export default ...`
-	body = body.replace(
-		/(^|[\n;])\s*export\s+default\s+/g,
-		(_m, lead: string) => `${lead}__stomp_exports__.default = `,
-	);
+	if (body.indexOf('default') !== -1) {
+		body = body.replace(
+			/(^|[\n;])\s*export\s+default\s+/g,
+			(_m, lead: string) => `${lead}__stomp_exports__.default = `,
+		);
+	}
 
 	// `export async function name` / `export function name`
-	body = body.replace(
-		/(^|[\n;])\s*export\s+(async\s+)?function(\s*\*)?\s+([A-Za-z_$][\w$]*)/g,
-		(
-			_m,
-			lead: string,
-			asyncKw: string | undefined,
-			star: string | undefined,
-			name: string,
-		) => {
-			exportedNames.push({ local: name, exported: name });
-			return `${lead}${asyncKw ?? ''}function${star ?? ''} ${name}`;
-		},
-	);
+	if (body.indexOf('function') !== -1) {
+		body = body.replace(
+			/(^|[\n;])\s*export\s+(async\s+)?function(\s*\*)?\s+([A-Za-z_$][\w$]*)/g,
+			(
+				_m,
+				lead: string,
+				asyncKw: string | undefined,
+				star: string | undefined,
+				name: string,
+			) => {
+				exportedNames.push({ local: name, exported: name });
+				return `${lead}${asyncKw ?? ''}function${star ?? ''} ${name}`;
+			},
+		);
+	}
 
 	// `export class Name`
-	body = body.replace(
-		/(^|[\n;])\s*export\s+class\s+([A-Za-z_$][\w$]*)/g,
-		(_m, lead: string, name: string) => {
-			exportedNames.push({ local: name, exported: name });
-			return `${lead}class ${name}`;
-		},
-	);
+	if (body.indexOf('class') !== -1) {
+		body = body.replace(
+			/(^|[\n;])\s*export\s+class\s+([A-Za-z_$][\w$]*)/g,
+			(_m, lead: string, name: string) => {
+				exportedNames.push({ local: name, exported: name });
+				return `${lead}class ${name}`;
+			},
+		);
+	}
 
 	// `export const|let|var ...` (supports multi-declarator and destructuring)
 	body = body.replace(
@@ -4654,22 +4660,24 @@ function parseModuleExports(source: string): {
 	);
 
 	// `export { a, b as c }` (local exports only; re-exports already handled above)
-	body = body.replace(
-		/(^|[\n;])\s*export\s*\{([^}]+)\}(?!\s*from\b)\s*;?/g,
-		(_m, lead: string, specList: string) => {
-			for (const item of specList.split(',')) {
-				const trimmed = item.trim();
-				if (!trimmed) continue;
-				const hasAs = trimmed.indexOf('as') >= 0;
-				const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
-				const local = parts ? parts[0].trim() : trimmed;
-				const exported =
-					parts && parts[1] !== undefined ? parts[1].trim() : local;
-				exportedNames.push({ local, exported });
-			}
-			return lead;
-		},
-	);
+	if (body.indexOf('{') !== -1) {
+		body = body.replace(
+			/(^|[\n;])\s*export\s*\{([^}]+)\}(?!\s*from\b)\s*;?/g,
+			(_m, lead: string, specList: string) => {
+				for (const item of specList.split(',')) {
+					const trimmed = item.trim();
+					if (!trimmed) continue;
+					const hasAs = trimmed.indexOf('as') >= 0;
+					const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
+					const local = parts ? parts[0].trim() : trimmed;
+					const exported =
+						parts && parts[1] !== undefined ? parts[1].trim() : local;
+					exportedNames.push({ local, exported });
+				}
+				return lead;
+			},
+		);
+	}
 
 	let assignments = '';
 	for (let i = 0; i < exportedNames.length; i++) {

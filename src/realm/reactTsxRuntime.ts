@@ -2676,6 +2676,7 @@ class TsxTransformer {
 	}
 
 	private stripCommentsOnly(code: string): string {
+		if (code.indexOf('/') === -1) return code;
 		return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
 	}
 
