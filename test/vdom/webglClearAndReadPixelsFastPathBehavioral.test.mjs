@@ -71,4 +71,21 @@ test('WebGL clear and readPixels fast paths preserve scissor, colorMask, and OOB
 	gl.readPixels(-1, -1, 4, 3, gl.ALPHA, gl.UNSIGNED_BYTE, alpha);
 	assert.equal(alpha[0], 0);
 	assert.equal(alpha[1 * 4 + 1], 255);
+
+	// FLOAT fast paths match byte/255 conversion and OOB zero-fill.
+	const fRgba = new Float32Array(4 * 3 * 4).fill(9);
+	gl.readPixels(-1, -1, 4, 3, gl.RGBA, gl.FLOAT, fRgba);
+	assert.equal(fRgba[0], 0);
+	assert.equal(fRgba[px11 + 1], Math.fround(128 / 255));
+	assert.equal(fRgba[px11 + 3], 1);
+
+	const fRgb = new Float32Array(4 * 3 * 3).fill(9);
+	gl.readPixels(-1, -1, 4, 3, gl.RGB, gl.FLOAT, fRgb);
+	assert.equal(fRgb[0], 0);
+	assert.equal(fRgb[rgb11 + 1], Math.fround(128 / 255));
+
+	const fAlpha = new Float32Array(4 * 3).fill(9);
+	gl.readPixels(-1, -1, 4, 3, gl.ALPHA, gl.FLOAT, fAlpha);
+	assert.equal(fAlpha[0], 0);
+	assert.equal(fAlpha[1 * 4 + 1], 1);
 });

@@ -19,6 +19,9 @@ import { VirtualDOMException, VirtualDOMRect } from './mdnDomCore';
 import { VirtualSVGElement } from './mdnHtmlElements';
 import { VirtualDocument, VirtualElement } from './VirtualDOM';
 
+const BYTE_TO_FLOAT_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) BYTE_TO_FLOAT_LUT[i] = i / 255;
+
 const IS_LITTLE_ENDIAN =
 	new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const SCRATCH_F32_BYTES = new Uint8Array(4);
@@ -4771,50 +4774,59 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 
-		for (let row = 0; row < height; row++) {
-			const sy = y + row;
-			for (let col = 0; col < width; col++) {
-				const sx = x + col;
-				const dstBase = (row * width + col) * channels;
-				let r = 0;
-				let g = 0;
-				let b = 0;
-				let a = 0;
-				if (sx >= 0 && sx < surface.width && sy >= 0 && sy < surface.height) {
-					const srcBase = (sy * surface.width + sx) * 4;
-					r = surface.pixels[srcBase];
-					g = surface.pixels[srcBase + 1];
-					b = surface.pixels[srcBase + 2];
-					a = surface.pixels[srcBase + 3];
-				}
-				if (outBytes) {
-					if (format === GL_CONSTANTS.RGBA) {
-						outBytes[dstBase] = r;
-						outBytes[dstBase + 1] = g;
-						outBytes[dstBase + 2] = b;
-						outBytes[dstBase + 3] = a;
-					} else if (format === GL_CONSTANTS.RGB) {
-						outBytes[dstBase] = r;
-						outBytes[dstBase + 1] = g;
-						outBytes[dstBase + 2] = b;
-					} else {
-						outBytes[dstBase] = a;
+		if (outFloats) {
+			const src = surface.pixels;
+			const sw = surface.width;
+			const sh = surface.height;
+			const rowElems = width * channels;
+			const sxStart = Math.max(0, x);
+			const sxEnd = Math.min(sw, x + width);
+			const syStart = Math.max(0, y);
+			const syEnd = Math.min(sh, y + height);
+			const copyW = sxEnd - sxStart;
+			const hasFullCoverage =
+				copyW === width && syStart === y && syEnd === y + height;
+			if (!hasFullCoverage) {
+				outFloats.fill(0, 0, Math.min(outFloats.length, height * rowElems));
+			}
+			if (copyW > 0 && syEnd > syStart) {
+				const copyElems = copyW * channels;
+				const dstXOff = (sxStart - x) * channels;
+				if (format === GL_CONSTANTS.RGBA) {
+					for (let sy = syStart; sy < syEnd; sy++) {
+						let d = (sy - y) * rowElems + dstXOff;
+						if (d + copyElems > outFloats.length) break;
+						let s = (sy * sw + sxStart) * 4;
+						const end = s + copyElems;
+						while (s < end) {
+							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s++]];
+						}
 					}
-				} else if (outFloats) {
-					if (format === GL_CONSTANTS.RGBA) {
-						outFloats[dstBase] = r / 255;
-						outFloats[dstBase + 1] = g / 255;
-						outFloats[dstBase + 2] = b / 255;
-						outFloats[dstBase + 3] = a / 255;
-					} else if (format === GL_CONSTANTS.RGB) {
-						outFloats[dstBase] = r / 255;
-						outFloats[dstBase + 1] = g / 255;
-						outFloats[dstBase + 2] = b / 255;
-					} else {
-						outFloats[dstBase] = a / 255;
+				} else if (format === GL_CONSTANTS.RGB) {
+					for (let sy = syStart; sy < syEnd; sy++) {
+						let d = (sy - y) * rowElems + dstXOff;
+						if (d + copyElems > outFloats.length) break;
+						let s = (sy * sw + sxStart) * 4;
+						for (let i = 0; i < copyW; i++) {
+							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s]];
+							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s + 1]];
+							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s + 2]];
+							s += 4;
+						}
+					}
+				} else {
+					for (let sy = syStart; sy < syEnd; sy++) {
+						let d = (sy - y) * rowElems + dstXOff;
+						if (d + copyElems > outFloats.length) break;
+						let s = (sy * sw + sxStart) * 4 + 3;
+						for (let i = 0; i < copyW; i++) {
+							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s]];
+							s += 4;
+						}
 					}
 				}
 			}
+			return;
 		}
 	}
 
