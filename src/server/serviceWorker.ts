@@ -92,6 +92,7 @@ import {
 } from '../transport/messages';
 import RemoteTransport from '../transport/RemoteTransport';
 import { RpcHelper } from '../transport/rpc';
+import { fastCanonicalHost } from '../urlShape';
 import {
 	BUILD,
 	DOCUMENT,
@@ -757,7 +758,8 @@ function registerController(
 			forgetDeviceIds: async (origin) => {
 				let host: string | undefined;
 				try {
-					if (origin) host = new URL(origin).hostname;
+					if (origin)
+						host = fastCanonicalHost(origin) ?? new URL(origin).hostname;
 				} catch (error) {
 					return;
 				}
@@ -779,7 +781,9 @@ function registerController(
 				await (await server).forgetStorage(origin);
 				// a site's passkeys are its data too (docs/passkeys.md)
 				try {
-					await forgetPasskeysOf(new URL(origin).hostname);
+					await forgetPasskeysOf(
+						fastCanonicalHost(origin) ?? new URL(origin).hostname,
+					);
 				} catch (error) {
 					// not an origin, or no store
 				}
@@ -802,7 +806,9 @@ function registerController(
 				const srv = await server;
 				let socketHost: string;
 				try {
-					socketHost = source ? new URL(source).hostname : '';
+					socketHost = source
+						? (fastCanonicalHost(source) ?? new URL(source).hostname)
+						: '';
 				} catch (error) {
 					socketHost = '';
 				}
@@ -832,7 +838,10 @@ function registerController(
 							: null;
 					firstParty =
 						srv.shields.standard(socketHost) &&
-						registrableDomain(new URL(url).hostname, suffix) ===
+						registrableDomain(
+							fastCanonicalHost(url) ?? new URL(url).hostname,
+							suffix,
+						) ===
 							(topSite !== null
 								? topSite.slice(topSite.indexOf('//') + 2)
 								: registrableDomain(socketHost, suffix));
@@ -949,7 +958,10 @@ function registerController(
 						// the device ids of the host's origins go with its cookies
 						let host: string | undefined;
 						try {
-							if (command.origin) host = new URL(command.origin).hostname;
+							if (command.origin)
+								host =
+									fastCanonicalHost(command.origin) ??
+									new URL(command.origin).hostname;
 						} catch (error) {
 							// not a URL: the jar refused it above
 						}
