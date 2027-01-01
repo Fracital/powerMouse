@@ -22640,4 +22640,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave3343_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3343_3343;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (prefers-contrast: more) { @supports (text-wrap: pretty) { .z\\:580[data-n=\"\u{033a}\u{2856}\"] { border-left-color: currentcolor; background: url(\"y\\6f z.svg\"); place-content: center end; } } }",
+            "@container shell857 (min-width: 773rem) { @layer comp857 { :is(.a857, .b857\\:857):where(.c857):has(> .d857) { place-items: end stretch; } } }",
+            "@font-face { font-family: 'U3343'; src: url('u3343.woff2') format('woff2'); unicode-range: U+0C5A-0C69, U+2856-2866; }",
+            ".bad\\:993[title=\"</style>\" i][data-p= { column-gap: 20rem; }",
+            "/* unclosed </style> .skip993 { text-emphasis-position: under left; }",
+            ".eof[data-c=\"open { background: url('eof993",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w3343-{i} {{ row-gap: 19.5rem;")
+            } else {
+                format!("{r1} {r2} .w3343-{i} {{ font-variant-numeric: proportional-nums; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
