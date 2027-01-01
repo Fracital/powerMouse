@@ -57,6 +57,91 @@ function isWeakEtag(etag: string): boolean {
 	return false;
 }
 const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
+const WS_CHAR_RE = /\s/;
+const isWsAt = (s: string, i: number): boolean => {
+	const c = s.charCodeAt(i);
+	return c === 32 || (c >= 9 && c <= 13) || (c >= 127 && WS_CHAR_RE.test(s[i]));
+};
+const MAX_ACC = 900719925474099;
+
+function parseContentRange(
+	cr: string,
+): { from: number; to: number; size: number } | null {
+	const len = cr.length;
+	let i = 0;
+	while (i < len && isWsAt(cr, i)) i++;
+	if (i + 6 > len) return null;
+	if (
+		(cr.charCodeAt(i) | 32) !== 98 ||
+		(cr.charCodeAt(i + 1) | 32) !== 121 ||
+		(cr.charCodeAt(i + 2) | 32) !== 116 ||
+		(cr.charCodeAt(i + 3) | 32) !== 101 ||
+		(cr.charCodeAt(i + 4) | 32) !== 115 ||
+		!isWsAt(cr, i + 5)
+	)
+		return null;
+	i += 6;
+	while (i < len && isWsAt(cr, i)) i++;
+	let from = 0;
+	let has = false;
+	while (i < len) {
+		const c = cr.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		if (from > MAX_ACC) {
+			const range = CONTENT_RANGE_RE.exec(cr);
+			if (!range) return null;
+			const rf = Number(range[1]);
+			const rt = Number(range[2]);
+			const rs = Number(range[3]);
+			return rf <= rt && rt < rs ? { from: rf, to: rt, size: rs } : null;
+		}
+		from = from * 10 + (c - 48);
+		has = true;
+		i++;
+	}
+	if (!has || i >= len || cr.charCodeAt(i) !== 45) return null;
+	i++;
+	let to = 0;
+	has = false;
+	while (i < len) {
+		const c = cr.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		if (to > MAX_ACC) {
+			const range = CONTENT_RANGE_RE.exec(cr);
+			if (!range) return null;
+			const rf = Number(range[1]);
+			const rt = Number(range[2]);
+			const rs = Number(range[3]);
+			return rf <= rt && rt < rs ? { from: rf, to: rt, size: rs } : null;
+		}
+		to = to * 10 + (c - 48);
+		has = true;
+		i++;
+	}
+	if (!has || i >= len || cr.charCodeAt(i) !== 47) return null;
+	i++;
+	let size = 0;
+	has = false;
+	while (i < len) {
+		const c = cr.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		if (size > MAX_ACC) {
+			const range = CONTENT_RANGE_RE.exec(cr);
+			if (!range) return null;
+			const rf = Number(range[1]);
+			const rt = Number(range[2]);
+			const rs = Number(range[3]);
+			return rf <= rt && rt < rs ? { from: rf, to: rt, size: rs } : null;
+		}
+		size = size * 10 + (c - 48);
+		has = true;
+		i++;
+	}
+	if (!has) return null;
+	while (i < len && isWsAt(cr, i)) i++;
+	if (i !== len) return null;
+	return from <= to && to < size ? { from, to, size } : null;
+}
 const BYTES_WORD_RE = /\bbytes\b/i;
 const DIGITS_RE = /^\s*\d+\s*$/;
 
@@ -183,12 +268,10 @@ function resumable(
 	if (validator === null) return null;
 	if (is206) {
 		if (contentRange === null) return null;
-		const range = CONTENT_RANGE_RE.exec(contentRange);
-		if (!range) return null;
-		const from = Number(range[1]);
-		const to = Number(range[2]);
-		const size = Number(range[3]);
-		return from <= to && to < size ? { from, to, size, validator } : null;
+		const range = parseContentRange(contentRange);
+		return range
+			? { from: range.from, to: range.to, size: range.size, validator }
+			: null;
 	}
 	if (acceptRanges === null || !hasBytesWord(acceptRanges)) return null;
 	if (contentLength === null || !isTrimmedDigits(contentLength)) return null;
