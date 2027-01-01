@@ -8635,12 +8635,30 @@ export class VirtualDocument extends VirtualNode {
 		return this.allocateId();
 	}
 
+	private static readonly DETACHED_STRONG_CACHE_LIMIT = 128;
+
 	private registerDetachedNode(node: VirtualNode): void {
-		if (USE_NATIVE_WEAK_REF && this._inHtmlParseDepth === 0) {
-			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
-			this.detachedRegistry?.register(node, node.nodeId, node);
-		} else {
-			this.detachedStrongFallback.set(node.nodeId, node);
+		// Buffer transient detached nodes in detachedStrongFallback to avoid
+		// WeakRef + FinalizationRegistry register/unregister churn on
+		// create/append/remove cycles. Flush the oldest entry once bounded.
+		this.detachedStrongFallback.set(node.nodeId, node);
+		if (
+			USE_NATIVE_WEAK_REF &&
+			this._inHtmlParseDepth === 0 &&
+			this.detachedStrongFallback.size >
+				VirtualDocument.DETACHED_STRONG_CACHE_LIMIT
+		) {
+			const oldest = this.detachedStrongFallback.entries().next().value;
+			if (oldest) {
+				const [oldId, oldNode] = oldest;
+				this.detachedStrongFallback.delete(oldId);
+				if (oldNode._parentNode !== null) {
+					this._hasUnregisteredDetachedChildren = true;
+				} else {
+					this.detachedNodesById.set(oldId, new WeakRef(oldNode));
+					this.detachedRegistry?.register(oldNode, oldId, oldNode);
+				}
+			}
 		}
 	}
 

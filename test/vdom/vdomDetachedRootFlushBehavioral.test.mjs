@@ -36,6 +36,7 @@ describe('src/vdom/VirtualDOM.ts root-only detached WeakRef registration', () =>
 			section.appendChild(div);
 		}
 		doc.body.appendChild(section);
+		doc._flushPendingDetachedNodes();
 
 		const beforeCount = doc.detachedNodesById.size;
 		const cloned = section.cloneNode(true);
