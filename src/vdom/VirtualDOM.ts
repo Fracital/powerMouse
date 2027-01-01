@@ -4081,6 +4081,41 @@ export class VirtualProcessingInstruction extends VirtualNode {
 	}
 }
 
+export class VirtualCDATASection extends VirtualNode {
+	readonly nodeType = 4;
+	readonly nodeName = '#cdata-section';
+	data: string;
+
+	constructor(ownerDocument: VirtualDocument, nodeId: number, data: string) {
+		super(ownerDocument, nodeId);
+		this.data = data;
+	}
+
+	get nodeValue(): string {
+		return this.data;
+	}
+
+	set nodeValue(value: string) {
+		this.data = String(value ?? '');
+	}
+
+	get length(): number {
+		return this.data.length;
+	}
+
+	override _getTextContent(): string {
+		return this.data;
+	}
+
+	override _setTextContent(value: string): void {
+		this.data = String(value ?? '');
+	}
+
+	override cloneNode(): VirtualCDATASection {
+		return this._getOwningDocument()!.createCDATASection(this.data);
+	}
+}
+
 export class VirtualDocumentFragment extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_FRAGMENT_NODE;
 	readonly nodeName = '#document-fragment';
@@ -11198,15 +11233,7 @@ export class VirtualDocument extends VirtualNode {
 		return nodeResolver ?? null;
 	}
 
-	createCDATASection(data: string): {
-		nodeType: 4;
-		nodeName: '#cdata-section';
-		data: string;
-		nodeValue: string;
-		textContent: string;
-		length: number;
-		ownerDocument: VirtualDocument;
-	} {
+	createCDATASection(data: string): VirtualCDATASection {
 		if (!this._isXML) {
 			throw createDOMException(
 				"Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.",
@@ -11220,27 +11247,8 @@ export class VirtualDocument extends VirtualNode {
 				'InvalidCharacterError',
 			);
 		}
-		return {
-			nodeType: 4 as const,
-			nodeName: '#cdata-section' as const,
-			data: d,
-			get nodeValue(): string {
-				return this.data;
-			},
-			set nodeValue(v: string) {
-				this.data = String(v ?? '');
-			},
-			get textContent(): string {
-				return this.data;
-			},
-			set textContent(v: string) {
-				this.data = String(v ?? '');
-			},
-			get length(): number {
-				return this.data.length;
-			},
-			ownerDocument: this,
-		};
+		const id = this.nextNodeId++;
+		return new VirtualCDATASection(this, id, d);
 	}
 
 	createMutationObserver(
