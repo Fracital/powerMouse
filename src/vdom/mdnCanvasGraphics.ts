@@ -6038,7 +6038,8 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		if (
 			this._state.globalCompositeOperation === 'source-over' &&
-			this._state.globalAlpha === 1 &&
+			this._state.globalAlpha > 0 &&
+			this._state.globalAlpha <= 1 &&
 			IS_LITTLE_ENDIAN &&
 			fillStyle instanceof VirtualCanvasPattern &&
 			fillStyle._isIdentityTransform() &&
@@ -6063,6 +6064,7 @@ export class VirtualCanvasRenderingContext2D {
 					transform,
 					null,
 					fillStyle,
+					this._state.globalAlpha,
 				);
 				return;
 			}
@@ -9020,50 +9022,109 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = patRepeatY ? ((y % patH) + patH) % patH : y;
 					const srcRow = sy * patW;
 					let sx = patRepeatX ? ((px0 % patW) + patW) % patW : px0;
-					for (let x = px0; x <= px1; x++) {
-						const pIdx = rowBase + x;
-						if (clipMask && clipMask[pIdx] === 0) {
+					if (gFullAlpha) {
+						for (let x = px0; x <= px1; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) {
+								sx++;
+								if (sx === patW) sx = 0;
+								continue;
+							}
+							const sp = patSrcU32[srcRow + sx];
+							const sa = sp >>> 24;
+							if (sa === 255) {
+								dstU32[pIdx] = sp;
+							} else if (sa !== 0) {
+								const dp = dstU32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									dstU32[pIdx] = sp;
+								} else {
+									const srcA = sa / 255;
+									const dstA = da / 255;
+									const invSrcA = 1 - srcA;
+									const dstW = dstA * invSrcA;
+									const outA = srcA + dstW;
+									const invOutA = 1 / outA;
+									const r = clampByte(
+										((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+									);
+									const g = clampByte(
+										(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+											invOutA,
+									);
+									const bl = clampByte(
+										(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+											invOutA,
+									);
+									dstU32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(bl << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
+							}
 							sx++;
 							if (sx === patW) sx = 0;
-							continue;
 						}
-						const sp = patSrcU32[srcRow + sx];
-						const sa = sp >>> 24;
-						if (sa === 255) {
-							dstU32[pIdx] = sp;
-						} else if (sa !== 0) {
-							const dp = dstU32[pIdx];
-							const da = dp >>> 24;
-							if (da === 0) {
-								dstU32[pIdx] = sp;
-							} else {
-								const srcA = sa / 255;
-								const dstA = da / 255;
-								const invSrcA = 1 - srcA;
-								const dstW = dstA * invSrcA;
-								const outA = srcA + dstW;
-								const invOutA = 1 / outA;
-								const r = clampByte(
-									((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
-								);
-								const g = clampByte(
-									(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
-										invOutA,
-								);
-								const bl = clampByte(
-									(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
-										invOutA,
-								);
-								dstU32[pIdx] =
-									((clampByte(outA * 255) << 24) |
-										(bl << 16) |
-										(g << 8) |
-										r) >>>
-									0;
+					} else {
+						for (let x = px0; x <= px1; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) {
+								sx++;
+								if (sx === patW) sx = 0;
+								continue;
 							}
+							const sp = patSrcU32[srcRow + sx];
+							const sa = sp >>> 24;
+							if (sa !== 0) {
+								const srcA = (sa / 255) * gradAlpha;
+								const dp = dstU32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									dstU32[pIdx] =
+										((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+								} else if (da === 255) {
+									const invSrcA = 1 - srcA;
+									const r = clampByte(
+										(sp & 255) * srcA + (dp & 255) * invSrcA,
+									);
+									const g = clampByte(
+										((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * invSrcA,
+									);
+									const bl = clampByte(
+										((sp >>> 16) & 255) * srcA +
+											((dp >>> 16) & 255) * invSrcA,
+									);
+									dstU32[pIdx] = (0xff000000 | (bl << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstA = da / 255;
+									const invSrcA = 1 - srcA;
+									const dstW = dstA * invSrcA;
+									const outA = srcA + dstW;
+									const r = clampByte(
+										((sp & 255) * srcA + (dp & 255) * dstW) / outA,
+									);
+									const g = clampByte(
+										(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) /
+											outA,
+									);
+									const bl = clampByte(
+										(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) /
+											outA,
+									);
+									dstU32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(bl << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
+							}
+							sx++;
+							if (sx === patW) sx = 0;
 						}
-						sx++;
-						if (sx === patW) sx = 0;
 					}
 				} else {
 					for (let x = xStart; x <= xEnd; x++) {

@@ -282,3 +282,57 @@ test('translucent linear/radial/conic gradient fill() u32 fast paths match _samp
 		}
 	}
 });
+
+test('translucent repeat/repeat-x/repeat-y/no-repeat pattern fill() u32 fast paths match _sampleStyle + _blendPixel', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 150;
+	const h = 100;
+	const tile = new VirtualOffscreenCanvas(18, 16);
+	const tCtx = tile.getContext('2d');
+	tCtx.fillStyle = '#ee5522';
+	tCtx.fillRect(0, 0, 9, 8);
+	tCtx.fillStyle = 'rgba(40, 160, 220, 0.5)';
+	tCtx.fillRect(9, 0, 9, 16);
+	tCtx.fillStyle = 'rgba(120, 220, 80, 0.7)';
+	tCtx.fillRect(0, 8, 9, 8);
+
+	for (const rep of ['repeat', 'repeat-x', 'repeat-y', 'no-repeat']) {
+		for (const clip of [false, true]) {
+			const run = (useRef) => {
+				const c = new VirtualOffscreenCanvas(w, h);
+				const ctx = c.getContext('2d');
+				ctx.fillStyle = '#142434';
+				ctx.fillRect(50, 0, 50, h);
+				ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+				ctx.fillRect(100, 0, 50, h);
+				if (clip) {
+					ctx.beginPath();
+					ctx.rect(8, 8, 120, 74);
+					ctx.clip();
+				}
+				const pat = ctx.createPattern(tile, rep);
+				ctx.fillStyle = pat;
+				ctx.globalAlpha = 0.5;
+				ctx.beginPath();
+				ctx.roundRect(4, 4, 136, 86, 14);
+				ctx.rect(45, 30, 60, 40);
+				if (useRef) {
+					ctx._rasterizeFillSubpaths(
+						ctx._path.getSubpaths(),
+						'evenodd',
+						(idx, px, py) => {
+							const col = ctx._sampleStyle(pat, ctx._state.fillColor, px, py);
+							ctx._blendPixel(idx, col.r, col.g, col.b, col.a * 0.5);
+						},
+						false,
+						null,
+					);
+				} else {
+					ctx.fill('evenodd');
+				}
+				return c.getPixelBuffer();
+			};
+			assert.deepEqual(run(false), run(true), `${rep} a05 clip=${clip}`);
+		}
+	}
+});
