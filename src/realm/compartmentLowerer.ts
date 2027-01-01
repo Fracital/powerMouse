@@ -1632,9 +1632,9 @@ function canAttachCallBefore(prevTok: Token | null): boolean {
 
 export function lowerCompartmentScript(
 	code: string,
-	options: CompartmentLowerOptions | null = {},
+	options?: CompartmentLowerOptions | null,
 ): CompartmentLowerResult {
-	const allowSloppy = (options ?? {}).allowSloppy === true;
+	const allowSloppy = options?.allowSloppy === true;
 	const cacheable = code.length <= LOWER_CACHE_MAX_BYTES;
 	let cacheKey = '';
 	let fullHash: string | undefined;
