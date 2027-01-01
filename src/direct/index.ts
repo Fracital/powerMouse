@@ -460,17 +460,16 @@ function replaceCssUrlsSafe(
 	);
 }
 
-const WARM_ATTR_VAL_RE_CACHE = new Map<string, RegExp>();
+const WARM_ATTR_TYPE_RE = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_REL_RE = /(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_DATA_SRC_RE =
+	/(?:^|\s)data-src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_DATA_LAZY_SRC_RE =
+	/(?:^|\s)data-lazy-src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 
-function warmAttrVal(attrs: string, name: string): string | null {
-	let re = WARM_ATTR_VAL_RE_CACHE.get(name);
-	if (!re) {
-		re = new RegExp(
-			`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
-			'i',
-		);
-		WARM_ATTR_VAL_RE_CACHE.set(name, re);
-	}
+function warmAttrVal(attrs: string, re: RegExp): string | null {
 	const m = re.exec(attrs);
 	return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
 }
@@ -1880,7 +1879,6 @@ class DirectLoaderImpl implements DirectLoader {
 		if (!html) return;
 		const seen = new Set<string>();
 		let count = 0;
-		const attrVal = warmAttrVal;
 		const pushUrl = (
 			kind: 'script' | 'style' | 'raw',
 			raw: string | null,
@@ -1913,19 +1911,21 @@ class DirectLoaderImpl implements DirectLoader {
 			const tag = m[1]!.toLowerCase();
 			const attrs = m[2] || '';
 			if (tag === 'script') {
-				const isMod = (attrVal(attrs, 'type') || '').toLowerCase() === 'module';
-				pushUrl('script', attrVal(attrs, 'src'), isMod);
+				const isMod =
+					(warmAttrVal(attrs, WARM_ATTR_TYPE_RE) || '').toLowerCase() ===
+					'module';
+				pushUrl('script', warmAttrVal(attrs, WARM_ATTR_SRC_RE), isMod);
 			} else if (tag === 'link') {
-				const rel = (attrVal(attrs, 'rel') || '').toLowerCase();
+				const rel = (warmAttrVal(attrs, WARM_ATTR_REL_RE) || '').toLowerCase();
 				if (rel.includes('stylesheet')) {
-					pushUrl('style', attrVal(attrs, 'href'));
+					pushUrl('style', warmAttrVal(attrs, WARM_ATTR_HREF_RE));
 				}
 			} else if (tag === 'img') {
 				pushUrl(
 					'raw',
-					attrVal(attrs, 'data-src') ||
-						attrVal(attrs, 'data-lazy-src') ||
-						attrVal(attrs, 'src'),
+					warmAttrVal(attrs, WARM_ATTR_DATA_SRC_RE) ||
+						warmAttrVal(attrs, WARM_ATTR_DATA_LAZY_SRC_RE) ||
+						warmAttrVal(attrs, WARM_ATTR_SRC_RE),
 				);
 			}
 		}
