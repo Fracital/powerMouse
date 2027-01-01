@@ -11970,15 +11970,18 @@ function collectText(node: VirtualNode): string {
 	if (len === 0) return '';
 	if (len === 1) {
 		const only = kids[0];
-		if (only instanceof VirtualText) return only.data;
+		if (only instanceof VirtualText || only.nodeType === 4) {
+			return (only as VirtualText | VirtualCDATASection).data;
+		}
 		if (only instanceof VirtualElement) return collectText(only);
 		return '';
 	}
 	let out = '';
 	for (let i = 0; i < len; i++) {
 		const child = kids[i];
-		if (child instanceof VirtualText) {
-			if (child.data.length > 0) out += child.data;
+		if (child instanceof VirtualText || child.nodeType === 4) {
+			const d = (child as VirtualText | VirtualCDATASection).data;
+			if (d.length > 0) out += d;
 		} else if (child instanceof VirtualElement) {
 			const sub = collectText(child);
 			if (sub.length > 0) out += sub;
@@ -14675,6 +14678,9 @@ function serializeNodeTo(
 			}
 		}
 		return escapeText(data);
+	}
+	if (nt === 4) {
+		return '<![CDATA[' + (node as VirtualCDATASection).data + ']]>';
 	}
 	if (nt === NODE_TYPE.COMMENT_NODE) {
 		const data = (node as VirtualComment).data;

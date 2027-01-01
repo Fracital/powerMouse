@@ -2425,6 +2425,9 @@ export class VirtualXMLSerializer {
 			const pi = root as unknown as { target: string; data: string };
 			return pi.data ? `<?${pi.target} ${pi.data}?>` : `<?${pi.target}?>`;
 		}
+		if (root.nodeType === 4) {
+			return `<![CDATA[${(root as unknown as { data: string }).data}]]>`;
+		}
 		if (root instanceof VirtualText) {
 			return escapeXmlText(root.data);
 		}
