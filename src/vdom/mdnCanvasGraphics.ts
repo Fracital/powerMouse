@@ -7796,9 +7796,11 @@ export class VirtualCanvasRenderingContext2D {
 				this._renderTextGradSourceOver(
 					style,
 					text,
-					x + offsetX,
+					x,
+					offsetX,
+					fontSize,
+					scaleX,
 					y + offsetY,
-					fontSize * 0.6 * scaleX,
 					cellW,
 					cellH,
 					w,
@@ -7825,9 +7827,11 @@ export class VirtualCanvasRenderingContext2D {
 				this._renderTextPatternSourceOver(
 					style,
 					text,
-					x + offsetX,
+					x,
+					offsetX,
+					fontSize,
+					scaleX,
 					y + offsetY,
-					fontSize * 0.6 * scaleX,
 					cellW,
 					cellH,
 					w,
@@ -7888,9 +7892,11 @@ export class VirtualCanvasRenderingContext2D {
 	private _renderTextGradSourceOver(
 		grad: VirtualCanvasGradient,
 		text: string,
-		baseX: number,
+		x: number,
+		offsetX: number,
+		fontSize: number,
+		scaleX: number,
 		baseY: number,
-		charAdvance: number,
 		cellW: number,
 		cellH: number,
 		w: number,
@@ -7940,7 +7946,7 @@ export class VirtualCanvasRenderingContext2D {
 		for (let ci = 0; ci < text.length; ci++) {
 			const ch = text[ci].toUpperCase();
 			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
-			const charX = baseX + ci * charAdvance;
+			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
 				if (bits === 0) continue;
@@ -8004,9 +8010,11 @@ export class VirtualCanvasRenderingContext2D {
 	private _renderTextPatternSourceOver(
 		pat: VirtualCanvasPattern,
 		text: string,
-		baseX: number,
+		x: number,
+		offsetX: number,
+		fontSize: number,
+		scaleX: number,
 		baseY: number,
-		charAdvance: number,
 		cellW: number,
 		cellH: number,
 		w: number,
@@ -8059,7 +8067,7 @@ export class VirtualCanvasRenderingContext2D {
 		for (let ci = 0; ci < text.length; ci++) {
 			const ch = text[ci].toUpperCase();
 			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
-			const charX = baseX + ci * charAdvance;
+			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
 				if (bits === 0) continue;

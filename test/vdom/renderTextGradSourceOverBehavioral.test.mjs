@@ -67,3 +67,31 @@ test('_renderTextGradSourceOver matches fallback gradient fillText across unclip
 		assert.ok(diff <= 2, `${tc.name}: maxDiff=${diff} > 2`);
 	}
 });
+
+test('_renderTextGradSourceOver preserves exact glyph cell boundaries for long strings', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 256;
+	const h = 128;
+
+	for (const [text, ta] of [
+		['Stomp Canvas 2D', 'left'],
+		['ABCDEFGHIJKLMN', 'center'],
+	]) {
+		const run = (forceFallback) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			ctx.font = '24px sans-serif';
+			ctx.textAlign = ta;
+			const g = ctx.createLinearGradient(0, 0, w, 0);
+			g.addColorStop(0, '#ff3366');
+			g.addColorStop(0.5, '#33cc66');
+			g.addColorStop(1, '#3366ff');
+			ctx.fillStyle = g;
+			if (forceFallback) ctx.globalAlpha = 0.9999999;
+			ctx.fillText(text, 8, 40);
+			return c.getPixelBuffer();
+		};
+		const diff = maxDiff(run(false), run(true));
+		assert.ok(diff <= 1, `${text} (${ta}): maxDiff=${diff} > 1`);
+	}
+});
