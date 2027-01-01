@@ -6144,6 +6144,12 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 		type?: string;
 		quality?: number;
 	}): Promise<Blob> {
+		if (this._width === 0 || this._height === 0) {
+			throw createDomError(
+				'The source width or height is zero.',
+				'InvalidStateError',
+			);
+		}
 		const mime = options?.type === 'image/png' ? 'image/png' : 'image/png';
 		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
 		const copy = new Uint8Array(png.byteLength);
