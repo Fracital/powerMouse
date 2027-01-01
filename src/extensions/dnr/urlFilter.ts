@@ -77,6 +77,7 @@ export function fastUrlInfo(raw: string): UrlInfo | null {
 	const len = raw.length;
 	if (hostEnd >= len || raw.charCodeAt(hostEnd) !== 47) return null;
 	let inQuery = false;
+	let hasUpper = false;
 	for (let j = hostEnd; j < len; j++) {
 		const c = raw.charCodeAt(j);
 		if (c === 63) {
@@ -86,7 +87,6 @@ export function fastUrlInfo(raw: string): UrlInfo | null {
 		if (
 			c <= 32 ||
 			c >= 127 ||
-			(c >= 65 && c <= 90) ||
 			c === 34 ||
 			c === 35 ||
 			c === 37 ||
@@ -100,6 +100,10 @@ export function fastUrlInfo(raw: string): UrlInfo | null {
 		) {
 			return null;
 		}
+		if (c >= 65 && c <= 90) {
+			hasUpper = true;
+			continue;
+		}
 		if (!inQuery && c === 46 && raw.charCodeAt(j - 1) === 47) {
 			const next = j + 1 < len ? raw.charCodeAt(j + 1) : 0;
 			if (next === 0 || next === 47 || next === 63 || next === 35) return null;
@@ -111,7 +115,12 @@ export function fastUrlInfo(raw: string): UrlInfo | null {
 			}
 		}
 	}
-	return { spec: raw, lower: raw, hostBegin, hostEnd };
+	return {
+		spec: raw,
+		lower: hasUpper ? raw.toLowerCase() : raw,
+		hostBegin,
+		hostEnd,
+	};
 }
 
 export function urlInfo(url: URL): UrlInfo {
