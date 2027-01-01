@@ -9548,7 +9548,8 @@ export class VirtualDocument extends VirtualNode {
 		}
 		// Buffer transient detached nodes in detachedStrongFallback to avoid
 		// WeakRef + FinalizationRegistry register/unregister churn on
-		// create/append/remove cycles. Flush the oldest entry once bounded.
+		// create/append/remove cycles. Batch-flush once bounded to avoid
+		// per-node iterator/tuple allocations from Map.entries().next().
 		this.detachedStrongFallback.set(node.nodeId, node);
 		if (
 			USE_NATIVE_WEAK_REF &&
@@ -9556,17 +9557,7 @@ export class VirtualDocument extends VirtualNode {
 			this.detachedStrongFallback.size >
 				VirtualDocument.DETACHED_STRONG_CACHE_LIMIT
 		) {
-			const oldest = this.detachedStrongFallback.entries().next().value;
-			if (oldest) {
-				const [oldId, oldNode] = oldest;
-				this.detachedStrongFallback.delete(oldId);
-				if (oldNode._parentNode !== null) {
-					this._hasUnregisteredDetachedChildren = true;
-				} else {
-					this.detachedNodesById.set(oldId, new WeakRef(oldNode));
-					this.detachedRegistry?.register(oldNode, oldId, oldNode);
-				}
-			}
+			this._flushPendingDetachedNodes();
 		}
 	}
 
