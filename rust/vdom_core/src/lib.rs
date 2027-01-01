@@ -14936,6 +14936,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2750_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2750_2750;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s250\"></slot></template></dialog></aside>",
+			"<em data-m644=\"&#xD83D;&#xDFBE;&#xE03B;&amp;&lt;&gt;&quot;&apos;\" data-n644=\"\u{0283}\u{2795}\u{1f7be}\"></em>",
+			"<hr/><data value=\"2750\">v250</data><link rel=\"icon\" href=\"/i.png\"/><input type=\"password\"/><meta name=\"apple-mobile-web-app-capable\"/>",
+			"<svg><g><polygon points=\"0,4 5,1 9,4\" stroke=\"lime\" fill=\"none\"/></g></svg>",
+			"<script>const r1150=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><samp>raw1150</samp></textarea><title>t250</title><iframe srcdoc=\"<kbd>s1150</kbd>\"></iframe>",
+			"<track default label=\"open&#x250",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
