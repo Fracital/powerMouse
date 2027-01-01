@@ -5813,6 +5813,22 @@ export class VirtualCanvasRenderingContext2D {
 						((lastStop.color.g & 255) << 8) |
 						(lastStop.color.r & 255)) >>>
 					0;
+				if (stopCount === 2 && !clipMask && fullAlpha) {
+					this._fillRectGrad2StopSrcOverOpaque(
+						grad,
+						firstStop,
+						lastStop,
+						firstPacked,
+						lastPacked,
+						u32,
+						cw,
+						xStart,
+						xEnd,
+						yStart,
+						yEnd,
+					);
+					return;
+				}
 				if (grad.kind === 'linear') {
 					const [gx0, gy0, gx1, gy1] = grad.params;
 					const gdx = gx1 - gx0;
@@ -12341,6 +12357,116 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		return true;
+	}
+
+	private _fillRectGrad2StopSrcOverOpaque(
+		grad: VirtualCanvasGradient,
+		s0: { offset: number; color: RGBA },
+		s1: { offset: number; color: RGBA },
+		firstPacked: number,
+		lastPacked: number,
+		u32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+	): void {
+		const o0 = s0.offset;
+		const o1 = s1.offset;
+		const span = o1 - o0;
+		const invSpan = span > 0 ? 1 / span : 0;
+		const r0 = s0.color.r;
+		const g0 = s0.color.g;
+		const b0 = s0.color.b;
+		const dr = s1.color.r - r0;
+		const dg = s1.color.g - g0;
+		const db = s1.color.b - b0;
+		const kind = grad.kind;
+		if (kind === 'linear') {
+			const [gx0, gy0, gx1, gy1] = grad.params;
+			const gdx = gx1 - gx0;
+			const gdy = gy1 - gy0;
+			const lenSq = gdx * gdx + gdy * gdy;
+			const startX = xStart + 0.5 - gx0;
+			for (let py = yStart; py <= yEnd; py++) {
+				let num = startX * gdx + (py + 0.5 - gy0) * gdy;
+				const rowOff = py * cw;
+				for (let px = xStart; px <= xEnd; px++) {
+					const t = lenSq > 0 ? num / lenSq : 0;
+					if (t <= o0) {
+						u32[rowOff + px] = firstPacked;
+					} else if (t >= o1) {
+						u32[rowOff + px] = lastPacked;
+					} else {
+						const f = (t - o0) / span;
+						const r = (r0 + dr * f + 0.5) | 0;
+						const g = (g0 + dg * f + 0.5) | 0;
+						const bl = (b0 + db * f + 0.5) | 0;
+						u32[rowOff + px] =
+							(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+							0;
+					}
+					num += gdx;
+				}
+			}
+			return;
+		}
+		if (kind === 'radial') {
+			const [, , rad0, rx1, ry1, rad1] = grad.params;
+			const dRad = rad1 - rad0;
+			const invDr = dRad !== 0 ? 1 / dRad : 0;
+			for (let py = yStart; py <= yEnd; py++) {
+				const dyR = py + 0.5 - ry1;
+				const dySq = dyR * dyR;
+				const rowOff = py * cw;
+				for (let px = xStart; px <= xEnd; px++) {
+					const dxR = px + 0.5 - rx1;
+					const dist = Math.sqrt(dxR * dxR + dySq);
+					const t = dRad !== 0 ? (dist - rad0) * invDr : dist <= rad1 ? 0 : 1;
+					if (t <= o0) {
+						u32[rowOff + px] = firstPacked;
+					} else if (t >= o1) {
+						u32[rowOff + px] = lastPacked;
+					} else {
+						const f = (t - o0) * invSpan;
+						const r = (r0 + dr * f + 0.5) | 0;
+						const g = (g0 + dg * f + 0.5) | 0;
+						const bl = (b0 + db * f + 0.5) | 0;
+						u32[rowOff + px] =
+							(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+							0;
+					}
+				}
+			}
+			return;
+		}
+		const [startAngle, cx, cy] = grad.params;
+		const twoPi = Math.PI * 2;
+		const invTwoPi = 1 / twoPi;
+		for (let py = yStart; py <= yEnd; py++) {
+			const dyC = py + 0.5 - cy;
+			const rowOff = py * cw;
+			for (let px = xStart; px <= xEnd; px++) {
+				let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+				while (rawAngle < 0) rawAngle += twoPi;
+				while (rawAngle >= twoPi) rawAngle -= twoPi;
+				const t = rawAngle * invTwoPi;
+				if (t <= o0) {
+					u32[rowOff + px] = firstPacked;
+				} else if (t >= o1) {
+					u32[rowOff + px] = lastPacked;
+				} else {
+					const f = (t - o0) * invSpan;
+					const r = (r0 + dr * f + 0.5) | 0;
+					const g = (g0 + dg * f + 0.5) | 0;
+					const bl = (b0 + db * f + 0.5) | 0;
+					u32[rowOff + px] =
+						(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+						0;
+				}
+			}
+		}
 	}
 
 	private _fillRectGrad2StopMultiply(
