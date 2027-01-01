@@ -196,22 +196,141 @@ function isSafeCacheTail(raw: string, start: number, end: number): boolean {
 export function normalizeCacheUrl(
 	raw: string,
 ): { key: string; origin: string; href: string } | null {
+	const len = raw.length;
 	// fastCanonicalOrigin also accepts ws/wss, which normalizeCacheUrl rejects.
 	const origin =
-		raw.length > 0 && raw.charCodeAt(0) === 104
-			? fastCanonicalOrigin(raw)
-			: null;
+		len > 0 && raw.charCodeAt(0) === 104 ? fastCanonicalOrigin(raw) : null;
 	if (origin !== null) {
 		const restStart = origin.length;
-		const hash = raw.indexOf('#', restStart);
-		const end = hash === -1 ? raw.length : hash;
-		if (isSafeCacheTail(raw, restStart, end)) {
-			const href = hash === -1 ? raw : raw.slice(0, hash);
-			return {
-				key: `${origin}\0${href}`,
-				origin,
-				href,
-			};
+		const nextCh = restStart < len ? raw.charCodeAt(restStart) : -1;
+		if (nextCh === 58) {
+			// When fastCanonicalOrigin strips default :443 / :80 ports, advance past
+			// the explicit default port suffix to stay on the fast path.
+			const isHttps = origin.charCodeAt(4) === 115;
+			const portEnd = restStart + (isHttps ? 4 : 3);
+			const isDefaultPort = isHttps
+				? raw.charCodeAt(restStart + 1) === 52 &&
+					raw.charCodeAt(restStart + 2) === 52 &&
+					raw.charCodeAt(restStart + 3) === 51
+				: raw.charCodeAt(restStart + 1) === 56 &&
+					raw.charCodeAt(restStart + 2) === 48;
+			if (isDefaultPort) {
+				const hash = raw.indexOf('#', portEnd);
+				const end = hash === -1 ? len : hash;
+				if (portEnd === end) {
+					const href = `${origin}/`;
+					return { key: `${origin}\0${href}`, origin, href };
+				}
+				if (
+					raw.charCodeAt(portEnd) === 47 &&
+					isSafeCacheTail(raw, portEnd, end)
+				) {
+					const href = `${origin}${raw.slice(portEnd, end)}`;
+					return { key: `${origin}\0${href}`, origin, href };
+				}
+			}
+		} else {
+			const hash = raw.indexOf('#', restStart);
+			const end = hash === -1 ? len : hash;
+			if (isSafeCacheTail(raw, restStart, end)) {
+				const href = hash === -1 ? raw : raw.slice(0, hash);
+				return {
+					key: `${origin}\0${href}`,
+					origin,
+					href,
+				};
+			}
+		}
+	} else if (len > 10 && raw.charCodeAt(0) === 104) {
+		// Handle explicit default :443 / :80 ports when fastCanonicalOrigin rejects them.
+		const isHttps =
+			raw.charCodeAt(4) === 115 &&
+			raw.charCodeAt(5) === 58 &&
+			raw.charCodeAt(6) === 47 &&
+			raw.charCodeAt(7) === 47;
+		const isHttp =
+			!isHttps &&
+			raw.charCodeAt(4) === 58 &&
+			raw.charCodeAt(5) === 47 &&
+			raw.charCodeAt(6) === 47;
+		if (isHttps || isHttp) {
+			const hostStart = isHttps ? 8 : 7;
+			let colon = hostStart;
+			let lastDot = -1;
+			let prevDot = true;
+			let prevDash = false;
+			let okHost = true;
+			while (colon < len) {
+				const c = raw.charCodeAt(colon);
+				if (c === 58) break;
+				if (c === 46) {
+					if (prevDot || prevDash) {
+						okHost = false;
+						break;
+					}
+					lastDot = colon;
+					prevDot = true;
+					prevDash = false;
+				} else if (c === 45) {
+					if (prevDot) {
+						okHost = false;
+						break;
+					}
+					prevDot = false;
+					prevDash = true;
+				} else if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+					prevDot = false;
+					prevDash = false;
+				} else {
+					okHost = false;
+					break;
+				}
+				colon++;
+			}
+			if (
+				okHost &&
+				colon > hostStart &&
+				colon < len &&
+				raw.charCodeAt(colon) === 58 &&
+				lastDot !== -1 &&
+				lastDot + 1 < colon &&
+				!prevDash
+			) {
+				const tld0 = raw.charCodeAt(lastDot + 1);
+				if (tld0 >= 97 && tld0 <= 122) {
+					const portEnd = colon + (isHttps ? 4 : 3);
+					const isDefaultPort = isHttps
+						? raw.charCodeAt(colon + 1) === 52 &&
+							raw.charCodeAt(colon + 2) === 52 &&
+							raw.charCodeAt(colon + 3) === 51
+						: raw.charCodeAt(colon + 1) === 56 &&
+							raw.charCodeAt(colon + 2) === 48;
+					if (isDefaultPort) {
+						const normOrigin = raw.slice(0, colon);
+						const hash = raw.indexOf('#', portEnd);
+						const end = hash === -1 ? len : hash;
+						if (portEnd === end) {
+							const href = `${normOrigin}/`;
+							return {
+								key: `${normOrigin}\0${href}`,
+								origin: normOrigin,
+								href,
+							};
+						}
+						if (
+							raw.charCodeAt(portEnd) === 47 &&
+							isSafeCacheTail(raw, portEnd, end)
+						) {
+							const href = `${normOrigin}${raw.slice(portEnd, end)}`;
+							return {
+								key: `${normOrigin}\0${href}`,
+								origin: normOrigin,
+								href,
+							};
+						}
+					}
+				}
+			}
 		}
 	}
 	try {
