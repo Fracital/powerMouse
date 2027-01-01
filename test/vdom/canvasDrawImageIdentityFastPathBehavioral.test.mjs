@@ -160,3 +160,74 @@ test('drawImage 1:1 identity fast path beats general matrix path on 64x64 (15r p
 		`64x64: expected fast drawImage p50 (${tf[7].toFixed(2)}us) < general p50 (${ts[7].toFixed(2)}us)`,
 	);
 });
+
+test('drawImage 1:1 identity Uint32Array word copy matches fallback and beats byte loop on 256x128 opaque (15r paired/rotated)', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		256,
+		128,
+		false,
+	);
+	const dstFast = new VirtualOffscreenCanvas(256, 128);
+	const ctxFast = dstFast.getContext('2d');
+	const dstFallback = new VirtualOffscreenCanvas(256, 128);
+	const ctxFallback = dstFallback.getContext('2d');
+	ctxFallback.translate(0.0001, 0);
+
+	ctxFast.drawImage(src, 0, 0);
+	ctxFallback.drawImage(src, 0, 0);
+	assert.deepEqual(dstFast.getPixelBuffer(), dstFallback.getPixelBuffer());
+
+	const srcBuf = src.getPixelBuffer();
+	const dstBuf = dstFast.getPixelBuffer();
+	const byteCopy = () => {
+		for (let i = 0; i < srcBuf.length; i += 4) {
+			const sa = srcBuf[i + 3];
+			if (sa === 255) {
+				dstBuf[i] = srcBuf[i];
+				dstBuf[i + 1] = srcBuf[i + 1];
+				dstBuf[i + 2] = srcBuf[i + 2];
+				dstBuf[i + 3] = sa;
+			}
+		}
+		return dstBuf[0];
+	};
+	const wordCopy = () => {
+		ctxFast.drawImage(src, 0, 0);
+		return dstBuf[0];
+	};
+
+	const iters = 30;
+	let sink = 0;
+	for (let i = 0; i < 10; i++) sink += byteCopy() + wordCopy();
+	const tb = [];
+	const tw = [];
+	for (let r = 0; r < 15; r++) {
+		const mb = () => {
+			const t0 = performance.now();
+			for (let i = 0; i < iters; i++) sink += byteCopy();
+			return ((performance.now() - t0) * 1000) / iters;
+		};
+		const mw = () => {
+			const t0 = performance.now();
+			for (let i = 0; i < iters; i++) sink += wordCopy();
+			return ((performance.now() - t0) * 1000) / iters;
+		};
+		if (r % 2 === 0) {
+			tb.push(mb());
+			tw.push(mw());
+		} else {
+			tw.push(mw());
+			tb.push(mb());
+		}
+	}
+	tb.sort((a, b) => a - b);
+	tw.sort((a, b) => a - b);
+	assert.ok(sink >= 0);
+	assert.ok(
+		tw[7] < tb[7],
+		`256x128: expected wordCopy p50 (${tw[7].toFixed(2)}us) < byteCopy p50 (${tb[7].toFixed(2)}us)`,
+	);
+});

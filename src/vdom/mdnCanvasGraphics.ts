@@ -5013,9 +5013,74 @@ export class VirtualCanvasRenderingContext2D {
 			if (clipX0 < clipX1 && clipY0 < clipY1) {
 				const dstBuf = this.canvas.getPixelBuffer();
 				if (srcBuf !== dstBuf) {
+					const copyW = clipX1 - clipX0;
+					if (
+						IS_LITTLE_ENDIAN &&
+						(srcBuf.byteOffset & 3) === 0 &&
+						(srcBuf.byteLength & 3) === 0 &&
+						(dstBuf.byteOffset & 3) === 0 &&
+						(dstBuf.byteLength & 3) === 0
+					) {
+						const srcU32 = new Uint32Array(
+							srcBuf.buffer,
+							srcBuf.byteOffset,
+							srcBuf.byteLength >>> 2,
+						);
+						const dstU32 = new Uint32Array(
+							dstBuf.buffer,
+							dstBuf.byteOffset,
+							dstBuf.byteLength >>> 2,
+						);
+						let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
+						let dstRowPx = (dy + clipY0) * cw + (dx + clipX0);
+						for (let row = clipY0; row < clipY1; row++) {
+							for (let col = 0; col < copyW; col++) {
+								const si = srcRowPx + col;
+								const sp = srcU32[si];
+								const sa = sp >>> 24;
+								if (sa === 255) {
+									dstU32[dstRowPx + col] = sp;
+								} else if (sa !== 0) {
+									const di = dstRowPx + col;
+									const dp = dstU32[di];
+									const da = dp >>> 24;
+									if (da === 0) {
+										dstU32[di] = sp;
+									} else {
+										const srcA = sa / 255;
+										const dstA = da / 255;
+										const invSrcA = 1 - srcA;
+										const outA = srcA + dstA * invSrcA;
+										const invOutA = 1 / outA;
+										const dstW = dstA * invSrcA;
+										const r = clampByte(
+											((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+										);
+										const g = clampByte(
+											(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+												invOutA,
+										);
+										const b = clampByte(
+											(((sp >>> 16) & 255) * srcA +
+												((dp >>> 16) & 255) * dstW) *
+												invOutA,
+										);
+										dstU32[di] =
+											((clampByte(outA * 255) << 24) |
+												(b << 16) |
+												(g << 8) |
+												r) >>>
+											0;
+									}
+								}
+							}
+							srcRowPx += imgW;
+							dstRowPx += cw;
+						}
+						return;
+					}
 					const srcStride = imgW * 4;
 					const dstStride = cw * 4;
-					const copyW = clipX1 - clipX0;
 					let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
 					let dstRowOff = (dy + clipY0) * dstStride + (dx + clipX0) * 4;
 					for (let row = clipY0; row < clipY1; row++) {
