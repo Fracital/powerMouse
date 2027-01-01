@@ -542,7 +542,7 @@ export function parseCookie(
 	const host = url.hostname;
 	let domain = host;
 	let hostOnly = true;
-	const attribute = stripLeadingDotLower(parsed.domain ?? '');
+	const attribute = parsed.domain ? stripLeadingDotLower(parsed.domain) : '';
 	if (attribute !== '') {
 		// a domain that is neither the host nor a name above it is refused
 		// whatever the list says of it, so the list is asked only about the
@@ -565,36 +565,67 @@ export function parseCookie(
 			? parsed.path
 			: defaultPath(url.pathname);
 
-	const lowerName = name.toLowerCase();
 	// a nameless cookie travels as its bare value, so one whose value starts
 	// like a prefixed name would pass for that cookie (RFC 6265bis 5.7)
 	if (name === '' && hasReservedCookiePrefix(value)) return null;
-	if (lowerName.startsWith('__secure-') && !secure) return null;
-	// (a Domain that names the IP address the cookie is for is no domain:
-	// Chrome keeps a __Host- cookie with one, measured)
-	const ipHost = isIP(host) && attribute === host;
 	if (
-		lowerName.startsWith('__host-') &&
-		(!secure ||
-			(!hostOnly && !ipHost) ||
-			(attribute !== '' && !ipHost) ||
-			path !== '/')
-	)
-		return null;
-	// __Http- and __Host-Http-: only a response's HttpOnly cookie (Chrome
-	// 157, measured: a script's write and one without HttpOnly are dropped)
-	if (
-		lowerName.startsWith('__') &&
-		(lowerName.startsWith('__http-') || lowerName.startsWith('__host-http-')) &&
-		(!secure || !httpOnly)
-	)
-		return null;
+		name.length >= 7 &&
+		name.charCodeAt(0) === 95 &&
+		name.charCodeAt(1) === 95
+	) {
+		const lowerName = name.toLowerCase();
+		if (lowerName.startsWith('__secure-') && !secure) return null;
+		// (a Domain that names the IP address the cookie is for is no domain:
+		// Chrome keeps a __Host- cookie with one, measured)
+		const ipHost = isIP(host) && attribute === host;
+		if (
+			lowerName.startsWith('__host-') &&
+			(!secure ||
+				(!hostOnly && !ipHost) ||
+				(attribute !== '' && !ipHost) ||
+				path !== '/')
+		)
+			return null;
+		// __Http- and __Host-Http-: only a response's HttpOnly cookie (Chrome
+		// 157, measured: a script's write and one without HttpOnly are dropped)
+		if (
+			(lowerName.startsWith('__http-') ||
+				lowerName.startsWith('__host-http-')) &&
+			(!secure || !httpOnly)
+		)
+			return null;
+	}
 
-	const sameSiteAttribute = parsed.sameSite?.toLowerCase();
-	const sameSiteDefault = !SAME_SITES.includes(sameSiteAttribute as SameSite);
-	const sameSite: SameSite = sameSiteDefault
-		? 'lax'
-		: (sameSiteAttribute as SameSite);
+	const rawSameSite = parsed.sameSite;
+	let sameSite: SameSite = 'lax';
+	let sameSiteDefault = true;
+	if (rawSameSite !== undefined) {
+		switch (rawSameSite) {
+			case 'Lax':
+			case 'lax':
+				sameSite = 'lax';
+				sameSiteDefault = false;
+				break;
+			case 'Strict':
+			case 'strict':
+				sameSite = 'strict';
+				sameSiteDefault = false;
+				break;
+			case 'None':
+			case 'none':
+				sameSite = 'none';
+				sameSiteDefault = false;
+				break;
+			default: {
+				const sameSiteAttribute = rawSameSite.toLowerCase();
+				if (SAME_SITES.includes(sameSiteAttribute as SameSite)) {
+					sameSite = sameSiteAttribute as SameSite;
+					sameSiteDefault = false;
+				}
+				break;
+			}
+		}
+	}
 	if (sameSite === 'none' && !secure) return null;
 	// a document in a partition is under another site's page or frame, and
 	// Chrome keeps no SameSite=Lax or Strict cookie its script writes there,
