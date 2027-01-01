@@ -27353,6 +27353,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave3862_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u32 = 0x3862_3862;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: [&[u8]; 6] = [
+            &[0x1b, 0x1f, 0x00, 0x00, 0x24],
+            &[0x8b, 0x04, 0x80, 0x41, 0x42, 0x03],
+            &[0x01, 0x00, 0x00, 0xff, 0xff],
+            &[0x11, 0x00, 0x03],
+            &[0xa1, 0x3f, 0x7e, 0x55],
+            &[0x0b, 0x00, 0x80, 0x38, 0x62],
+        ];
+        let caps = [0usize, 1, 7, 16, 31, 64, 256, 4096];
+        for i in 0..200 {
+            let mut buf = Vec::with_capacity(96);
+            if i % 5 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let flip = (next() as usize) % buf.len();
+                buf[flip] ^= 1u8 << (next() % 8);
+                if (i & 1) != 0 && buf.len() > 1 {
+                    let cut = 1 + ((next() as usize) % (buf.len() - 1));
+                    buf.truncate(cut);
+                }
+            } else if i % 5 == 1 {
+                buf.extend_from_slice(BROTLI_EMPTY);
+                let extra = (next() as usize) % 12;
+                for _ in 0..extra {
+                    buf.push(next() as u8);
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 3) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
