@@ -233,18 +233,27 @@ const contains = (value: string, part: string): boolean => {
 /** a string literal of `value`, as JSON.stringify writes one */
 const quote = (value: string): string => {
 	let out = '"';
+	let last = 0;
 	for (let i = 0; i < value.length; i++) {
 		const c = value[i];
-		if (c === '"') out += '\\"';
-		else if (c === '\\') out += '\\\\';
-		else if (c === ' ') out += '\\u2028';
-		else if (c === ' ') out += '\\u2029';
+		let esc: string | undefined;
+		if (c === '"') esc = '\\"';
+		else if (c === '\\') esc = '\\\\';
+		else if (c === '\u2028') esc = '\\u2028';
+		else if (c === '\u2029') esc = '\\u2029';
 		else if (c < ' ') {
 			let code = 0;
 			while (CONTROLS[code] !== c) code++;
-			out += `\\u00${HEX[code >> 4]}${HEX[code & 15]}`;
-		} else out += c;
+			esc = `\\u00${HEX[code >> 4]}${HEX[code & 15]}`;
+		}
+		if (esc !== undefined) {
+			if (i > last) out += value.slice(last, i);
+			out += esc;
+			last = i + 1;
+		}
 	}
+	if (last === 0) return `"${value}"`;
+	if (last < value.length) out += value.slice(last);
 	return `${out}"`;
 };
 /**
@@ -255,39 +264,27 @@ const quote = (value: string): string => {
  * the same: `<\/script`, `\x3Cscript`.
  */
 const markupSafe = (text: string): string => {
-	let dirty = false;
+	let out = '';
+	let last = 0;
 	let comment = false;
 	for (let i = 0; i < text.length; i++) {
 		if (text[i] === '<') {
-			if (isAt(text, i + 1, '!--')) comment = true;
-			else if (
-				isAt(text, i + 1, '/script') ||
-				(comment && isAt(text, i + 1, 'script'))
-			) {
-				dirty = true;
-				break;
-			}
-		}
-	}
-	if (!dirty) return text;
-	let out = '';
-	comment = false;
-	for (let i = 0; i < text.length; i++) {
-		const c = text[i];
-		if (c === '<') {
 			// (an index past the end would ask String.prototype)
 			if (isAt(text, i + 1, '!--')) comment = true;
 			else if (isAt(text, i + 1, '/script')) {
+				if (i > last) out += text.slice(last, i);
 				out += '<\\/';
 				i++;
-				continue;
+				last = i + 1;
 			} else if (comment && isAt(text, i + 1, 'script')) {
+				if (i > last) out += text.slice(last, i);
 				out += '\\x3C';
-				continue;
+				last = i + 1;
 			}
 		}
-		out += c;
 	}
+	if (last === 0) return text;
+	if (last < text.length) out += text.slice(last);
 	return out;
 };
 /** `value` put at the end of `list` as its own property (an index setter the page put on Array.prototype is not asked) */
