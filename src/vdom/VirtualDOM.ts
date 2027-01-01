@@ -2209,6 +2209,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	declare _needsHostRecreate: boolean;
 	/** @internal True when this node is attached to its current parent on the host. */
 	declare _hostChildSynced: boolean;
+	/** @internal True when this node is connected to a document (O(1) isConnected). */
+	declare _connected: boolean;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -2319,23 +2321,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	get isConnected(): boolean {
-		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
-		let cur: VirtualNode | null =
-			this instanceof VirtualShadowRoot ? this.host : this._parentNode;
-		while (cur) {
-			if (cur.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
-			if (cur instanceof VirtualShadowRoot) {
-				cur = cur.host;
-				continue;
-			}
-			cur = cur._parentNode;
-		}
-		return false;
+		return this._connected;
 	}
 
 	/** @internal */
 	_isInLightDocument(): boolean {
+		if (!this._connected) return false;
 		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
+		if (this._ownerDocument && this._ownerDocument._shadowRoots.size === 0) {
+			return true;
+		}
 		let cur: VirtualNode | null = this._parentNode;
 		while (cur) {
 			if (cur.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
@@ -8709,6 +8704,7 @@ Object.assign(VirtualNode.prototype, {
 	_childListVer: 0,
 	_needsHostRecreate: false,
 	_hostChildSynced: false,
+	_connected: false,
 });
 
 Object.assign(VirtualElement.prototype, {
@@ -8923,6 +8919,7 @@ export class VirtualDocument extends VirtualNode {
 
 	constructor(options: VirtualDocumentOptions | null = {}) {
 		super(null, 0);
+		this._connected = true;
 		this.url = (options ?? {}).url ?? 'about:blank';
 		this.origin = parseOrigin(this.url);
 		this.nodesById.set(0, this);
@@ -9150,6 +9147,7 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private promoteNodeToConnected(node: VirtualNode): void {
+		node._connected = true;
 		if (this.detachedStrongFallback.delete(node.nodeId)) {
 			this.nodesById.set(node.nodeId, node);
 			return;
@@ -9179,6 +9177,7 @@ export class VirtualDocument extends VirtualNode {
 
 	private demoteNodeToDetached(node: VirtualNode): void {
 		if (node.nodeId === 0) return;
+		node._connected = false;
 		this.nodesById.delete(node.nodeId);
 		this.registerDetachedNode(node);
 	}
@@ -9207,7 +9206,8 @@ export class VirtualDocument extends VirtualNode {
 	): VirtualShadowRoot {
 		const id = this.allocateId();
 		const sr = new VirtualShadowRoot(this, id, host, init);
-		if (host.isConnected) {
+		if (host._connected) {
+			sr._connected = true;
 			this._shadowRoots.add(sr);
 			this.nodesById.set(id, sr);
 		} else {
@@ -10487,6 +10487,7 @@ export class VirtualDocument extends VirtualNode {
 			child._prevSibling = null;
 			child._nextSibling = null;
 			child._childIndex = -1;
+			child._connected = false;
 		}
 		this._childNodes = EMPTY_CHILD_NODES;
 		this.idIndex.clear();
@@ -10704,7 +10705,8 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		textNode._parentNode = node;
 		textNode._childIndex = 0;
 		node._childNodes = [textNode];
-		if (node.isConnected) {
+		if (node._connected) {
+			textNode._connected = true;
 			doc._emitMutation({
 				kind: 'append',
 				parentId: node.nodeId,
@@ -10751,6 +10753,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		node._childNodes = [textNode];
 		added.push(textNode);
 		if (wasConnected) {
+			textNode._connected = true;
 			doc._emitMutation({
 				kind: 'append',
 				parentId: node.nodeId,
