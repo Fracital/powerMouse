@@ -7322,6 +7322,146 @@ export class VirtualHTMLAreaElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLFieldSetElement extends VirtualHTMLElement {
+	override get type(): string {
+		return 'fieldset';
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		if (value) this.setAttribute('disabled', '');
+		else this.removeAttribute('disabled');
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	override get elements(): VirtualHTMLFormControlsCollection {
+		return new VirtualHTMLFormControlsCollection(() => {
+			const out: VirtualElement[] = [];
+			const stack: VirtualElement[] = [];
+			for (let i = this.childNodes.length - 1; i >= 0; i--) {
+				const child = this.childNodes[i];
+				if (child instanceof VirtualElement) stack.push(child);
+			}
+			while (stack.length > 0) {
+				const cur = stack.pop()!;
+				if (isFormListedTag(cur.localName)) out.push(cur);
+				for (let i = cur.childNodes.length - 1; i >= 0; i--) {
+					const child = cur.childNodes[i];
+					if (child instanceof VirtualElement) stack.push(child);
+				}
+			}
+			return out;
+		});
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'HTMLFieldSetElement';
+	}
+}
+
+export class VirtualHTMLOutputElement extends VirtualHTMLElement {
+	override get type(): string {
+		return 'output';
+	}
+	private _dirtyValue = false;
+	private _defaultValue = '';
+	private _htmlForList: VirtualAttributeTokenList | null = null;
+	private _customValidity = '';
+	private _validity: VirtualValidityState | null = null;
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get htmlFor(): VirtualAttributeTokenList {
+		if (!this._htmlForList) {
+			this._htmlForList = new VirtualAttributeTokenList(this, 'for');
+		}
+		return this._htmlForList;
+	}
+
+	set htmlFor(value: string | VirtualAttributeTokenList) {
+		this.setAttribute('for', String(value));
+	}
+
+	get defaultValue(): string {
+		return this._dirtyValue ? this._defaultValue : (this.textContent ?? '');
+	}
+
+	set defaultValue(value: string) {
+		const s = String(value);
+		this._defaultValue = s;
+		if (!this._dirtyValue) {
+			this.textContent = s;
+		}
+	}
+
+	get value(): string {
+		return this.textContent ?? '';
+	}
+
+	set value(val: string) {
+		if (!this._dirtyValue) {
+			this._defaultValue = this.textContent ?? '';
+			this._dirtyValue = true;
+		}
+		this.textContent = String(val);
+	}
+
+	get willValidate(): boolean {
+		return false;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => emptyValidityFlags());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return this._customValidity;
+	}
+
+	checkValidity(): boolean {
+		return true;
+	}
+
+	reportValidity(): boolean {
+		return true;
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'HTMLOutputElement';
+	}
+}
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -7341,6 +7481,10 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLInputElement(doc, id, lower);
 		case 'button':
 			return new VirtualHTMLButtonElement(doc, id, lower);
+		case 'fieldset':
+			return new VirtualHTMLFieldSetElement(doc, id, lower);
+		case 'output':
+			return new VirtualHTMLOutputElement(doc, id, lower);
 		case 'form':
 			return new VirtualHTMLFormElement(doc, id, lower);
 		case 'img':
