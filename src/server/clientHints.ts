@@ -188,7 +188,11 @@ function addPolicyItem(
 		value.charCodeAt(start + 3) === 102
 	) {
 		list.self = true;
-	} else if (len > 0 && value.charCodeAt(start) === 34) {
+	} else if (
+		len >= 2 &&
+		value.charCodeAt(start) === 34 &&
+		value.charCodeAt(end - 1) === 34
+	) {
 		const origin = originPattern(value.slice(start + 1, end - 1));
 		if (origin) list.origins.push(origin);
 	}
