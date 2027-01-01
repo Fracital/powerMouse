@@ -9515,9 +9515,17 @@ export function installWorkerDomGlobals(
 			// (e.g. hidden canvases) do not allocate rects/entries on every tick.
 			if (idleZeroRechecks < 3) {
 				idleZeroRechecks++;
-				for (const obs of Array.from(activeResizeObservers)) {
-					if (obs._hasZeroSizedTargets()) {
-						obs._checkChanges(true);
+				const roSize = activeResizeObservers.size;
+				if (roSize === 1) {
+					const single = activeResizeObservers.values().next().value;
+					if (single && single._hasZeroSizedTargets()) {
+						single._checkChanges(true);
+					}
+				} else if (roSize > 1) {
+					for (const obs of Array.from(activeResizeObservers)) {
+						if (obs._hasZeroSizedTargets()) {
+							obs._checkChanges(true);
+						}
 					}
 				}
 			}
@@ -9527,11 +9535,23 @@ export function installWorkerDomGlobals(
 		lastObserverPollVersion = layoutVer;
 		lastObserverPollViewportW = viewportWidth;
 		lastObserverPollViewportH = viewportHeight;
-		for (const obs of Array.from(activeResizeObservers)) {
-			obs._checkChanges();
+		const roSize = activeResizeObservers.size;
+		if (roSize === 1) {
+			const single = activeResizeObservers.values().next().value;
+			if (single) single._checkChanges();
+		} else if (roSize > 1) {
+			for (const obs of Array.from(activeResizeObservers)) {
+				obs._checkChanges();
+			}
 		}
-		for (const obs of Array.from(activeIntersectionObservers)) {
-			obs._checkChanges();
+		const ioSize = activeIntersectionObservers.size;
+		if (ioSize === 1) {
+			const single = activeIntersectionObservers.values().next().value;
+			if (single) single._checkChanges();
+		} else if (ioSize > 1) {
+			for (const obs of Array.from(activeIntersectionObservers)) {
+				obs._checkChanges();
+			}
 		}
 	};
 
