@@ -1288,12 +1288,45 @@ export class VirtualEventTarget {
 					? (self as VirtualDocument)._shadowRoots.size
 					: 0)) > 0;
 
-		const dispatchPath: VirtualEventTarget[] = [self];
 		let hasListeners = false;
 		let onAttrName: string | null = null;
 		let cur: VirtualEventTarget | null = self;
+		let tail: VirtualEventTarget = self;
+
+		const nextParentOf = (
+			node: VirtualNode,
+		): VirtualNode | null => {
+			if (
+				hasShadowRoots &&
+				node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
+				node instanceof VirtualShadowRoot
+			) {
+				if (
+					!composed &&
+					isShadowRootAncestorOf(node, self as VirtualNode)
+				) {
+					return null;
+				}
+				return node.host;
+			}
+			const parent = node._parentNode;
+			if (
+				hasShadowRoots &&
+				parent !== null &&
+				parent.nodeType === NODE_TYPE.ELEMENT_NODE &&
+				(parent as VirtualElement)._vdomShadowRoot !== null
+			) {
+				const slot = findAssignedSlotForSlottable(
+					(parent as VirtualElement)._vdomShadowRoot!,
+					node,
+				);
+				return slot ?? parent;
+			}
+			return parent;
+		};
 
 		while (cur !== null) {
+			tail = cur;
 			if (!hasListeners) {
 				if (cur._hasAnyListeners) {
 					const list = EVENT_LISTENERS_MAP.get(cur)?.get(eventType);
@@ -1321,50 +1354,16 @@ export class VirtualEventTarget {
 			}
 
 			if (!selfIsNode) break;
-			const node = cur as VirtualNode;
-			let next: VirtualNode | null;
-			if (
-				hasShadowRoots &&
-				node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
-				node instanceof VirtualShadowRoot
-			) {
-				if (
-					!composed &&
-					isShadowRootAncestorOf(node, self as VirtualNode)
-				) {
-					next = null;
-				} else {
-					next = node.host;
-				}
-			} else {
-				const parent = node._parentNode;
-				if (
-					hasShadowRoots &&
-					parent !== null &&
-					parent.nodeType === NODE_TYPE.ELEMENT_NODE &&
-					(parent as VirtualElement)._vdomShadowRoot !== null
-				) {
-					const slot = findAssignedSlotForSlottable(
-						(parent as VirtualElement)._vdomShadowRoot!,
-						node,
-					);
-					next = slot ?? parent;
-				} else {
-					next = parent;
-				}
-			}
-			if (next !== null) dispatchPath.push(next);
-			cur = next;
+			cur = nextParentOf(cur as VirtualNode);
 		}
 
-		const tail = dispatchPath[dispatchPath.length - 1];
+		const tailDoc = tail instanceof VirtualDocument ? tail : null;
 		const tailIsWindowDoc =
-			tail instanceof VirtualDocument &&
-			tail._windowEventTarget !== null &&
+			tailDoc !== null &&
+			tailDoc._windowEventTarget !== null &&
 			eventType !== 'load';
 		if (tailIsWindowDoc) {
-			const winTarget = tail._windowEventTarget!;
-			dispatchPath.push(winTarget);
+			const winTarget = tailDoc._windowEventTarget!;
 			if (!hasListeners) {
 				if (winTarget._hasAnyListeners) {
 					const list = EVENT_LISTENERS_MAP.get(winTarget)?.get(eventType);
@@ -1404,6 +1403,18 @@ export class VirtualEventTarget {
 			return !event.defaultPrevented;
 		}
 
+		const dispatchPath: VirtualEventTarget[] = [self];
+		if (selfIsNode) {
+			let p = nextParentOf(self as VirtualNode);
+			while (p !== null) {
+				dispatchPath.push(p);
+				p = nextParentOf(p);
+			}
+		}
+		if (tailIsWindowDoc) {
+			dispatchPath.push((tail as VirtualDocument)._windowEventTarget!);
+		}
+
 		let exposedPath: VirtualEventTarget[] = dispatchPath;
 		for (let i = 0; i < dispatchPath.length; i++) {
 			const n = dispatchPath[i];
@@ -1415,8 +1426,8 @@ export class VirtualEventTarget {
 		if (tailIsWindowDoc) {
 			if (exposedPath === dispatchPath) exposedPath = dispatchPath.slice();
 			exposedPath[exposedPath.length - 1] =
-				(tail._windowObject as VirtualEventTarget | null) ??
-				tail._windowEventTarget!;
+				(tailDoc._windowObject as VirtualEventTarget | null) ??
+				tailDoc._windowEventTarget!;
 		}
 
 		assignEventField(event, 'target', dispatchPath[0]);
