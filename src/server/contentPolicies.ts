@@ -625,16 +625,18 @@ export function embeddingVerdict(
  * list of more than one value refuses when it names a known one, DENY
  * refuses, SAMEORIGIN judges every ancestor, anything else lets it in)
  */
+const FRAME_ANCESTORS_RE = /frame-ancestors/i;
+
 export function refusesAncestors(
 	headers: Headers,
 	url: URL,
 	ancestors: string[],
 ): boolean {
-	const policies = parsePolicies(
-		headers.get('content-security-policy'),
-		'enforce',
-		'header',
-	);
+	const csp = headers.get('content-security-policy');
+	const policies =
+		csp !== null && FRAME_ANCESTORS_RE.test(csp)
+			? parsePolicies(csp, 'enforce', 'header')
+			: [];
 	let framed = false;
 	for (const policy of policies) {
 		const sources = policy.directives.get('frame-ancestors');
