@@ -4503,7 +4503,7 @@ export function scopeCSS(
 				out = out ? `${out}\n${line}` : line;
 			} else if (rule.name === 'font-face' && rule.declarations) {
 				const decls = rule.declarations;
-				const declParts: string[] = [];
+				let declStr = '';
 				let lastSrcIndex = -1;
 				for (let di = 0; di < decls.length; di++) {
 					if (decls[di].property === 'src') lastSrcIndex = di;
@@ -4523,9 +4523,10 @@ export function scopeCSS(
 						const pruned = pruneLegacyFontFaceSrc(d.value);
 						if (!pruned) continue;
 						const value = rewriteCssUrls(pruned, options.baseUrl, fontResolver);
-						declParts.push(
-							d.important ? `src: ${value} !important;` : `src: ${value};`,
-						);
+						const part = d.important
+							? `src: ${value} !important;`
+							: `src: ${value};`;
+						declStr = declStr ? `${declStr} ${part}` : part;
 						continue;
 					}
 					let value = rewriteCssUrls(d.value, options.baseUrl, fontResolver);
@@ -4534,13 +4535,12 @@ export function scopeCSS(
 						const mapped = fonts.get(family.toLowerCase());
 						if (mapped) value = `"${mapped}"`;
 					}
-					declParts.push(
-						d.important
-							? `${d.property}: ${value} !important;`
-							: `${d.property}: ${value};`,
-					);
+					const part = d.important
+						? `${d.property}: ${value} !important;`
+						: `${d.property}: ${value};`;
+					declStr = declStr ? `${declStr} ${part}` : part;
 				}
-				const fontRule = `@font-face { ${declParts.join(' ')} }`;
+				const fontRule = `@font-face { ${declStr} }`;
 				fontFaceChunks.push(fontRule);
 				if (!hoistFontFaces) {
 					out = out ? `${out}\n${fontRule}` : fontRule;
