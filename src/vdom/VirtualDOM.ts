@@ -1074,7 +1074,7 @@ export class VirtualEventTarget {
 				if (HAS_V8_CAPTURE_STACK_TRACE) {
 					withScopedStackSanitizer(() => {
 						if (typeof entry.listener === 'function') {
-							const result = entry.listener.call(currentTarget, event);
+							const result: unknown = entry.listener.call(currentTarget, event);
 							if (isHandlerSlot && result === false && event.type !== 'error') {
 								event.preventDefault();
 							}
@@ -1083,7 +1083,7 @@ export class VirtualEventTarget {
 						}
 					}, getPageUrl);
 				} else if (typeof entry.listener === 'function') {
-					const result = entry.listener.call(currentTarget, event);
+					const result: unknown = entry.listener.call(currentTarget, event);
 					if (isHandlerSlot && result === false && event.type !== 'error') {
 						event.preventDefault();
 					}
