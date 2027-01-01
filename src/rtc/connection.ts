@@ -410,7 +410,8 @@ function remoteOf(media: Media): NonNullable<MediaSection['remote']> {
 
 /** the simulcast layers a description's section receives (`a=simulcast:recv q;~h`), by rid */
 function layersOf(media: Media): string[] {
-	const value = first(media.attributes, 'simulcast') ?? '';
+	const value = first(media.attributes, 'simulcast');
+	if (!value) return [];
 	const words = value.trim().split(/\s+/);
 	const at = words.indexOf('recv');
 	if (at === -1 || !words[at + 1]) return [];

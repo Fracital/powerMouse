@@ -38,7 +38,8 @@ function allowedOrigins(): string[] {
 	const meta = document.querySelector<HTMLMetaElement>(
 		'meta[name="stomp-allowed-origins"]',
 	);
-	const listed = (meta?.content || '').split(/\s+/).filter(Boolean);
+	const content = meta?.content;
+	const listed = content ? content.split(/\s+/).filter(Boolean) : [];
 	if (listed.length) return listed;
 	try {
 		return [new URL(document.referrer).origin];

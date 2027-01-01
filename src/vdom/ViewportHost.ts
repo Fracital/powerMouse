@@ -1746,24 +1746,84 @@ function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
 const stylePropRegexCache = new Map<string, RegExp>();
 const IMPORTANT_END_RE = /\s*!important\s*$/;
 
+function isAsciiSpace(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
 function resolveDualColorScheme(
 	raw: string,
 	hostScheme: 'light' | 'dark',
 ): string {
-	const trimmed = raw.trim();
-	if (!trimmed || !/\s/.test(trimmed)) return raw;
-	const tokens = trimmed.toLowerCase().split(/\s+/);
+	let start = 0;
+	let end = raw.length;
+	while (start < end && isAsciiSpace(raw.charCodeAt(start))) start++;
+	while (end > start && isAsciiSpace(raw.charCodeAt(end - 1))) end--;
+	if (start === end) return raw;
 	let hasOnly = false;
 	let hasLight = false;
 	let hasDark = false;
-	for (let i = 0; i < tokens.length; i++) {
-		const t = tokens[i];
-		if (t === 'only') hasOnly = true;
-		else if (t === 'light') hasLight = true;
-		else if (t === 'dark') hasDark = true;
-		else return raw;
+	let sawSpace = false;
+	let i = start;
+	while (i < end) {
+		const code = raw.charCodeAt(i);
+		if (code > 127) {
+			const trimmed = raw.trim();
+			if (!trimmed || !/\s/.test(trimmed)) return raw;
+			const tokens = trimmed.toLowerCase().split(/\s+/);
+			hasOnly = false;
+			hasLight = false;
+			hasDark = false;
+			for (let k = 0; k < tokens.length; k++) {
+				const t = tokens[k];
+				if (t === 'only') hasOnly = true;
+				else if (t === 'light') hasLight = true;
+				else if (t === 'dark') hasDark = true;
+				else return raw;
+			}
+			return hasLight && hasDark ? (hasOnly ? `only ${hostScheme}` : hostScheme) : raw;
+		}
+		if (isAsciiSpace(code)) {
+			sawSpace = true;
+			i++;
+			continue;
+		}
+		const tStart = i;
+		while (i < end) {
+			const c = raw.charCodeAt(i);
+			if (c > 127) break;
+			if (isAsciiSpace(c)) break;
+			i++;
+		}
+		const len = i - tStart;
+		if (len === 4) {
+			const c0 = raw.charCodeAt(tStart) | 32;
+			const c1 = raw.charCodeAt(tStart + 1) | 32;
+			const c2 = raw.charCodeAt(tStart + 2) | 32;
+			const c3 = raw.charCodeAt(tStart + 3) | 32;
+			if (c0 === 111 && c1 === 110 && c2 === 108 && c3 === 121) {
+				hasOnly = true;
+			} else if (c0 === 100 && c1 === 97 && c2 === 114 && c3 === 107) {
+				hasDark = true;
+			} else {
+				return raw;
+			}
+		} else if (len === 5) {
+			if (
+				(raw.charCodeAt(tStart) | 32) === 108 &&
+				(raw.charCodeAt(tStart + 1) | 32) === 105 &&
+				(raw.charCodeAt(tStart + 2) | 32) === 103 &&
+				(raw.charCodeAt(tStart + 3) | 32) === 104 &&
+				(raw.charCodeAt(tStart + 4) | 32) === 116
+			) {
+				hasLight = true;
+			} else {
+				return raw;
+			}
+		} else {
+			return raw;
+		}
 	}
-	if (!hasLight || !hasDark) return raw;
+	if (!sawSpace || !hasLight || !hasDark) return raw;
 	return hasOnly ? `only ${hostScheme}` : hostScheme;
 }
 
@@ -1842,22 +1902,84 @@ function sanitizeColorSchemeValue(
 	) {
 		return raw;
 	}
-	const trimmed = raw.trim().toLowerCase();
-	if (!trimmed) return null;
-	if (!/\s/.test(trimmed)) {
-		return trimmed === 'light' ||
-			trimmed === 'dark' ||
-			trimmed === 'only' ||
-			trimmed === 'normal'
-			? trimmed
-			: null;
-	}
-	const parts = trimmed.split(/\s+/);
+	let start = 0;
+	let end = raw.length;
+	while (start < end && isAsciiSpace(raw.charCodeAt(start))) start++;
+	while (end > start && isAsciiSpace(raw.charCodeAt(end - 1))) end--;
+	if (start === end) return null;
 	let out = '';
-	for (let i = 0; i < parts.length; i++) {
-		const t = parts[i];
-		if (t === 'light' || t === 'dark' || t === 'only' || t === 'normal') {
-			out = out ? `${out} ${t}` : t;
+	let i = start;
+	while (i < end) {
+		const code = raw.charCodeAt(i);
+		if (code > 127) {
+			const trimmed = raw.trim().toLowerCase();
+			if (!trimmed) return null;
+			const parts = trimmed.split(/\s+/);
+			out = '';
+			for (let k = 0; k < parts.length; k++) {
+				const t = parts[k];
+				if (t === 'light' || t === 'dark' || t === 'only' || t === 'normal') {
+					out = out ? `${out} ${t}` : t;
+				}
+			}
+			return out || null;
+		}
+		if (isAsciiSpace(code)) {
+			i++;
+			continue;
+		}
+		const tStart = i;
+		while (i < end) {
+			const c = raw.charCodeAt(i);
+			if (c > 127) break;
+			if (isAsciiSpace(c)) break;
+			i++;
+		}
+		if (i < end && raw.charCodeAt(i) > 127) {
+			const trimmed = raw.trim().toLowerCase();
+			if (!trimmed) return null;
+			const parts = trimmed.split(/\s+/);
+			out = '';
+			for (let k = 0; k < parts.length; k++) {
+				const t = parts[k];
+				if (t === 'light' || t === 'dark' || t === 'only' || t === 'normal') {
+					out = out ? `${out} ${t}` : t;
+				}
+			}
+			return out || null;
+		}
+		const len = i - tStart;
+		if (len === 4) {
+			const c0 = raw.charCodeAt(tStart) | 32;
+			const c1 = raw.charCodeAt(tStart + 1) | 32;
+			const c2 = raw.charCodeAt(tStart + 2) | 32;
+			const c3 = raw.charCodeAt(tStart + 3) | 32;
+			if (c0 === 100 && c1 === 97 && c2 === 114 && c3 === 107) {
+				out = out ? `${out} dark` : 'dark';
+			} else if (c0 === 111 && c1 === 110 && c2 === 108 && c3 === 121) {
+				out = out ? `${out} only` : 'only';
+			}
+		} else if (len === 5) {
+			if (
+				(raw.charCodeAt(tStart) | 32) === 108 &&
+				(raw.charCodeAt(tStart + 1) | 32) === 105 &&
+				(raw.charCodeAt(tStart + 2) | 32) === 103 &&
+				(raw.charCodeAt(tStart + 3) | 32) === 104 &&
+				(raw.charCodeAt(tStart + 4) | 32) === 116
+			) {
+				out = out ? `${out} light` : 'light';
+			}
+		} else if (len === 6) {
+			if (
+				(raw.charCodeAt(tStart) | 32) === 110 &&
+				(raw.charCodeAt(tStart + 1) | 32) === 111 &&
+				(raw.charCodeAt(tStart + 2) | 32) === 114 &&
+				(raw.charCodeAt(tStart + 3) | 32) === 109 &&
+				(raw.charCodeAt(tStart + 4) | 32) === 97 &&
+				(raw.charCodeAt(tStart + 5) | 32) === 108
+			) {
+				out = out ? `${out} normal` : 'normal';
+			}
 		}
 	}
 	return out || null;

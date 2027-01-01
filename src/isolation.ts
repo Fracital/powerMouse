@@ -212,11 +212,46 @@ export function policyAllowsSelf(
 			let pEnd = allowlist.length;
 			if (pEnd > 0 && allowlist.charCodeAt(0) === 40) pStart = 1;
 			if (pEnd > pStart && allowlist.charCodeAt(pEnd - 1) === 41) pEnd--;
-			const items = (
-				pStart === 0 && pEnd === allowlist.length
-					? allowlist
-					: allowlist.slice(pStart, pEnd)
-			).trim();
+			while (pStart < pEnd && allowlist.charCodeAt(pStart) <= 32) pStart++;
+			while (pEnd > pStart && allowlist.charCodeAt(pEnd - 1) <= 32) pEnd--;
+			if (pStart === pEnd) return false;
+			let i = pStart;
+			let hasNonAscii = false;
+			while (i < pEnd) {
+				const c = allowlist.charCodeAt(i);
+				if (c > 127) {
+					hasNonAscii = true;
+					break;
+				}
+				if (c <= 32) {
+					i++;
+					continue;
+				}
+				const tStart = i;
+				while (i < pEnd) {
+					const ch = allowlist.charCodeAt(i);
+					if (ch > 127) {
+						hasNonAscii = true;
+						break;
+					}
+					if (ch <= 32) break;
+					i++;
+				}
+				if (hasNonAscii) break;
+				const item = allowlist.slice(tStart, i);
+				if (item === '*' || item === 'self') return true;
+				let qStart = 0;
+				let qEnd = item.length;
+				if (qEnd > 0 && item.charCodeAt(0) === 34) qStart = 1;
+				if (qEnd > qStart && item.charCodeAt(qEnd - 1) === 34) qEnd--;
+				const unquoted =
+					qStart === 0 && qEnd === item.length
+						? item
+						: item.slice(qStart, qEnd);
+				if (sameOriginItem(unquoted, origin)) return true;
+			}
+			if (!hasNonAscii) return false;
+			const items = allowlist.slice(pStart, pEnd).trim();
 			if (!items) return false;
 			return items.split(/\s+/).some((item) => {
 				if (item === '*' || item === 'self') return true;
@@ -418,11 +453,27 @@ export function allowDelegates(
 	if (!allow || !COI_ALLOW_RE.test(allow)) {
 		return { delegates, origins };
 	}
-	for (const directive of allow.split(';')) {
-		const [name, ...items] = directive.trim().split(/\s+/);
+	let dStart = 0;
+	const allowLen = allow.length;
+	while (dStart < allowLen) {
+		const semi = allow.indexOf(';', dStart);
+		const dEnd = semi < 0 ? allowLen : semi;
+		let s = dStart;
+		let e = dEnd;
+		dStart = semi < 0 ? allowLen : semi + 1;
+		while (s < e && allow.charCodeAt(s) <= 32) s++;
+		while (e > s && allow.charCodeAt(e - 1) <= 32) e--;
+		if (s === e) continue;
+		let nEnd = s;
+		while (nEnd < e && allow.charCodeAt(nEnd) > 32) nEnd++;
+		if (nEnd - s !== 21) continue;
+		const name = allow.slice(s, nEnd);
 		if (name.toLowerCase() !== 'cross-origin-isolated') continue;
 		delegates = 'none';
-		for (const item of items.length ? items : ["'src'"]) {
+		const rest = allow.slice(nEnd, e).trim();
+		const items = rest ? rest.split(/\s+/) : ["'src'"];
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
 			if (item === '*') delegates = 'any';
 			else if (item === "'self'") {
 				if (delegates === 'none') delegates = 'self';

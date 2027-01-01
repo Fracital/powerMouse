@@ -82,7 +82,9 @@ function listedOrigins(): string[] {
 	const meta = document.querySelector<HTMLMetaElement>(
 		'meta[name="stomp-allowed-origins"]',
 	);
-	return (meta?.content || '').split(/\s+/).filter(Boolean);
+	const content = meta?.content;
+	if (!content) return [];
+	return content.split(/\s+/).filter(Boolean);
 }
 
 /**
