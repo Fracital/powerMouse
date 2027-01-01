@@ -993,7 +993,8 @@ export class VirtualFileReader extends VirtualEventTarget {
 				const converted = convert(bytes);
 				if (this._readToken !== token) return;
 				this._result = converted;
-				this._readyState = VirtualFileReader.DONE;
+				// W3C File API fires progress while readyState is still LOADING, then
+				// transitions to DONE before dispatching load and loadend.
 				this.dispatchEvent(
 					new VirtualProgressEvent('progress', {
 						lengthComputable: true,
@@ -1002,6 +1003,7 @@ export class VirtualFileReader extends VirtualEventTarget {
 					}),
 				);
 				if (this._readToken !== token) return;
+				this._readyState = VirtualFileReader.DONE;
 				this.dispatchEvent(
 					new VirtualProgressEvent('load', {
 						lengthComputable: true,

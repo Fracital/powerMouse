@@ -2918,6 +2918,41 @@ export class VirtualPermissionStatus extends VirtualEventTarget {
 	}
 }
 
+const KNOWN_PERMISSION_NAMES = new Set([
+	'geolocation',
+	'notifications',
+	'push',
+	'midi',
+	'camera',
+	'microphone',
+	'speaker-selection',
+	'device-info',
+	'background-fetch',
+	'background-sync',
+	'bluetooth',
+	'persistent-storage',
+	'ambient-light-sensor',
+	'accelerometer',
+	'gyroscope',
+	'magnetometer',
+	'clipboard-read',
+	'clipboard-write',
+	'display-capture',
+	'nfc',
+	'screen-wake-lock',
+	'window-management',
+	'window-placement',
+	'local-fonts',
+	'storage-access',
+	'top-level-storage-access',
+	'captured-surface-control',
+	'keyboard-lock',
+	'pointer-lock',
+	'idle-detection',
+	'periodic-background-sync',
+	'payment-handler',
+]);
+
 export class VirtualPermissions {
 	readonly origin: string;
 	readonly #states = new Map<string, VirtualPermissionState>();
@@ -2947,6 +2982,11 @@ export class VirtualPermissions {
 		const name = descriptor ? descriptor.name : undefined;
 		if (typeof name !== 'string' || !name) {
 			throw new TypeError('PermissionDescriptor.name is required.');
+		}
+		if (!KNOWN_PERMISSION_NAMES.has(name) && !this.#states.has(name)) {
+			throw new TypeError(
+				`The provided value '${name}' is not a valid enum value of type PermissionName.`,
+			);
 		}
 		const state = this.#states.get(name) ?? this.#defaultState;
 		const status = new VirtualPermissionStatus(name, state);
