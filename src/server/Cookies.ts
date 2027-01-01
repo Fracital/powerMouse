@@ -949,6 +949,10 @@ export default class Cookies {
 	#domainCacheGen = new Map<string, number>();
 	#globalCacheGen = 0;
 	static readonly #MAX_CACHED_DOMAINS = 512;
+	static readonly #DOMAIN_CACHE_EVICT_BATCH = Math.max(
+		1,
+		Cookies.#MAX_CACHED_DOMAINS >> 3,
+	);
 	constructor(db: JarDB, publicSuffix: PublicSuffix) {
 		this.db = db;
 		this.#publicSuffix = publicSuffix;
@@ -1012,8 +1016,11 @@ export default class Cookies {
 					dGen === (this.#domainCacheGen.get(domain) ?? 0)
 				) {
 					if (this.#domainCache.size >= Cookies.#MAX_CACHED_DOMAINS) {
-						const oldest = this.#domainCache.keys().next().value;
-						if (oldest !== undefined) this.#domainCache.delete(oldest);
+						let removed = 0;
+						for (const oldest of this.#domainCache.keys()) {
+							this.#domainCache.delete(oldest);
+							if (++removed >= Cookies.#DOMAIN_CACHE_EVICT_BATCH) break;
+						}
 					}
 					this.#domainCache.set(domain, list);
 				}

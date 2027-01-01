@@ -100,6 +100,7 @@ function rapidhash(bytes: number[]): bigint {
 }
 
 const MAX_HASH_CACHE = 1024;
+const HASH_CACHE_EVICT_BATCH = Math.max(1, MAX_HASH_CACHE >> 3);
 const hashes = new Map<string, number>();
 
 /** DeprecatedCaseFoldingHash of a field name (ASCII), as WTF keeps it */
@@ -126,7 +127,13 @@ export function blinkHeaderHash(name: string): number {
 		result = Number(rapidhash(bytes) & 0xffffffn);
 	}
 	const hash = result || 0x800000;
-	if (hashes.size >= MAX_HASH_CACHE) hashes.delete(hashes.keys().next().value!);
+	if (hashes.size >= MAX_HASH_CACHE) {
+		let removed = 0;
+		for (const oldest of hashes.keys()) {
+			hashes.delete(oldest);
+			if (++removed >= HASH_CACHE_EVICT_BATCH) break;
+		}
+	}
 	hashes.set(lower, hash);
 	return hash;
 }
@@ -142,6 +149,7 @@ function rapidhashSmall(unit: number): number {
 }
 
 const MAX_ORDER_CACHE = 256;
+const ORDER_CACHE_EVICT_BATCH = Math.max(1, MAX_ORDER_CACHE >> 3);
 const orderCache = new Map<string, string[]>();
 
 function insert(into: (string | undefined)[], name: string): void {
@@ -180,8 +188,13 @@ export function blinkHeaderMapOrder(names: string[]): string[] {
 		const name = table[i];
 		if (name !== undefined) result.push(name);
 	}
-	if (orderCache.size >= MAX_ORDER_CACHE)
-		orderCache.delete(orderCache.keys().next().value!);
+	if (orderCache.size >= MAX_ORDER_CACHE) {
+		let removed = 0;
+		for (const oldest of orderCache.keys()) {
+			orderCache.delete(oldest);
+			if (++removed >= ORDER_CACHE_EVICT_BATCH) break;
+		}
+	}
 	orderCache.set(key, result);
 	return result;
 }

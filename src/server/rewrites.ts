@@ -481,6 +481,7 @@ const redirectRewriteMemo = new Map<
 	{ body: string | Uint8Array<ArrayBuffer>; contentType: string }
 >();
 const REDIRECT_MEMO_LIMIT = 64;
+const REDIRECT_MEMO_EVICT_BATCH = Math.max(1, REDIRECT_MEMO_LIMIT >> 3);
 
 function redirectBodySig(body: Uint8Array): string {
 	let h = 0x811c9dc5;
@@ -3872,8 +3873,11 @@ function genericForward(
 					(typeof output === 'string' || output instanceof Uint8Array)
 				) {
 					if (redirectRewriteMemo.size >= REDIRECT_MEMO_LIMIT) {
-						const oldest = redirectRewriteMemo.keys().next().value;
-						if (oldest !== undefined) redirectRewriteMemo.delete(oldest);
+						let removed = 0;
+						for (const oldest of redirectRewriteMemo.keys()) {
+							redirectRewriteMemo.delete(oldest);
+							if (++removed >= REDIRECT_MEMO_EVICT_BATCH) break;
+						}
 					}
 					redirectRewriteMemo.set(memoKey, {
 						body:
