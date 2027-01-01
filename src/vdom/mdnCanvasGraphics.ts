@@ -4469,9 +4469,11 @@ export class VirtualCanvasRenderingContext2D {
 			isIdentity2D(m) &&
 			IS_LITTLE_ENDIAN &&
 			this._state.fillStyle instanceof VirtualCanvasGradient &&
-			this._state.fillStyle.kind === 'linear'
+			(this._state.fillStyle.kind === 'linear' ||
+				this._state.fillStyle.kind === 'radial')
 		) {
-			const stops = this._state.fillStyle._getStops();
+			const grad = this._state.fillStyle;
+			const stops = grad._getStops();
 			const stopCount = stops.length;
 			let allOpaque = stopCount > 0;
 			for (let s = 0; s < stopCount; s++) {
@@ -4504,10 +4506,6 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const [gx0, gy0, gx1, gy1] = this._state.fillStyle.params;
-				const gdx = gx1 - gx0;
-				const gdy = gy1 - gy0;
-				const lenSq = gdx * gdx + gdy * gdy;
 				const firstStop = stops[0];
 				const lastStop = stops[stopCount - 1];
 				const firstPacked =
@@ -4522,38 +4520,89 @@ export class VirtualCanvasRenderingContext2D {
 						((lastStop.color.g & 255) << 8) |
 						(lastStop.color.r & 255)) >>>
 					0;
-				for (let py = yStart; py <= yEnd; py++) {
-					const baseT = (py + 0.5 - gy0) * gdy;
-					const rowOff = py * cw;
-					for (let px = xStart; px <= xEnd; px++) {
-						const rawT =
-							lenSq > 0 ? ((px + 0.5 - gx0) * gdx + baseT) / lenSq : 0;
-						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
-						let packed = lastPacked;
-						if (t <= firstStop.offset) {
-							packed = firstPacked;
-						} else if (t < lastStop.offset) {
-							for (let s = 0; s < stopCount - 1; s++) {
-								const a = stops[s];
-								const b = stops[s + 1];
-								if (t >= a.offset && t <= b.offset) {
-									const span = b.offset - a.offset;
-									const f = span > 0 ? (t - a.offset) / span : 0;
-									const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
-									const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
-									const bl =
-										(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
-									packed =
-										((255 << 24) |
-											((bl & 255) << 16) |
-											((g & 255) << 8) |
-											(r & 255)) >>>
-										0;
-									break;
+				if (grad.kind === 'linear') {
+					const [gx0, gy0, gx1, gy1] = grad.params;
+					const gdx = gx1 - gx0;
+					const gdy = gy1 - gy0;
+					const lenSq = gdx * gdx + gdy * gdy;
+					for (let py = yStart; py <= yEnd; py++) {
+						const baseT = (py + 0.5 - gy0) * gdy;
+						const rowOff = py * cw;
+						for (let px = xStart; px <= xEnd; px++) {
+							const rawT =
+								lenSq > 0 ? ((px + 0.5 - gx0) * gdx + baseT) / lenSq : 0;
+							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							let packed = lastPacked;
+							if (t <= firstStop.offset) {
+								packed = firstPacked;
+							} else if (t < lastStop.offset) {
+								for (let s = 0; s < stopCount - 1; s++) {
+									const a = stops[s];
+									const b = stops[s + 1];
+									if (t >= a.offset && t <= b.offset) {
+										const span = b.offset - a.offset;
+										const f = span > 0 ? (t - a.offset) / span : 0;
+										const r =
+											(a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+										const g =
+											(a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+										const bl =
+											(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+										packed =
+											((255 << 24) |
+												((bl & 255) << 16) |
+												((g & 255) << 8) |
+												(r & 255)) >>>
+											0;
+										break;
+									}
 								}
 							}
+							u32[rowOff + px] = packed;
 						}
-						u32[rowOff + px] = packed;
+					}
+				} else {
+					const [, , r0, rx1, ry1, r1] = grad.params;
+					const dr = r1 - r0;
+					const invDr = dr !== 0 ? 1 / dr : 0;
+					for (let py = yStart; py <= yEnd; py++) {
+						const dyR = py + 0.5 - ry1;
+						const dySq = dyR * dyR;
+						const rowOff = py * cw;
+						for (let px = xStart; px <= xEnd; px++) {
+							const dxR = px + 0.5 - rx1;
+							const dist = Math.sqrt(dxR * dxR + dySq);
+							const rawT =
+								dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							let packed = lastPacked;
+							if (t <= firstStop.offset) {
+								packed = firstPacked;
+							} else if (t < lastStop.offset) {
+								for (let s = 0; s < stopCount - 1; s++) {
+									const a = stops[s];
+									const b = stops[s + 1];
+									if (t >= a.offset && t <= b.offset) {
+										const span = b.offset - a.offset;
+										const f = span > 0 ? (t - a.offset) / span : 0;
+										const r =
+											(a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+										const g =
+											(a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+										const bl =
+											(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+										packed =
+											((255 << 24) |
+												((bl & 255) << 16) |
+												((g & 255) << 8) |
+												(r & 255)) >>>
+											0;
+										break;
+									}
+								}
+							}
+							u32[rowOff + px] = packed;
+						}
 					}
 				}
 				return;
