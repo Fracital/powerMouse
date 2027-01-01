@@ -14140,16 +14140,17 @@ function getElementsByTagNameIn(
 	const isDoc = root.nodeType === NODE_TYPE.DOCUMENT_NODE;
 	const isXmlDoc =
 		(isDoc ? (root as VirtualDocument) : root._ownerDocument)?._isXML === true;
+	const rawTag = tagName;
 	if (isDoc) {
-		const rawCached = (root as VirtualDocument)._tagQueryCache.get(tagName);
+		const rawCached = (root as VirtualDocument)._tagQueryCache.get(rawTag);
 		if (rawCached !== undefined) return rawCached.slice();
 	}
-	const wanted = isXmlDoc ? tagName : tagName.toLowerCase();
-	if (isDoc && wanted !== tagName) {
-		const cached = (root as VirtualDocument)._tagQueryCache.get(wanted);
-		if (cached !== undefined) return cached.slice();
-	}
-	const wildcard = wanted === '*';
+	const htmlWanted = isXmlDoc
+		? rawTag
+		: rawTag.replace(/[A-Z]/g, (ch) =>
+				String.fromCharCode(ch.charCodeAt(0) + 32),
+			);
+	const wildcard = rawTag === '*';
 	let wildcardDoc: VirtualDocument | null = null;
 	let wildcardVer = -1;
 	let elementTagDoc: VirtualDocument | null = null;
@@ -14176,11 +14177,11 @@ function getElementsByTagNameIn(
 					: doc._tagCacheVersion + doc._detachedChildVersion + 1000000007;
 				const entry = elementTagCache.get(root);
 				if (entry && entry.ver === elementTagVer) {
-					const hit = entry.map.get(wanted);
+					const hit = entry.map.get(rawTag);
 					if (hit !== undefined) return hit.slice();
 				}
 			}
-			const found = getElementDocCachedMatches(root, 3, wanted);
+			const found = getElementDocCachedMatches(root, 3, rawTag);
 			if (found !== null) {
 				if (elementTagDoc !== null) {
 					let entry = elementTagCache.get(root);
@@ -14188,7 +14189,7 @@ function getElementsByTagNameIn(
 						entry = { ver: elementTagVer, map: new Map() };
 						elementTagCache.set(root, entry);
 					}
-					if (entry.map.size < 32) entry.map.set(wanted, found.slice());
+					if (entry.map.size < 32) entry.map.set(rawTag, found.slice());
 				}
 				return found;
 			}
@@ -14210,10 +14211,13 @@ function getElementsByTagNameIn(
 			const el = stack.pop()!;
 			if (
 				wildcard ||
-				el.localName === wanted ||
-				(!isXmlDoc &&
-					el.localName.length === wanted.length &&
-					el.localName.toLowerCase() === wanted)
+				(!isXmlDoc && el.namespaceURI === 'http://www.w3.org/1999/xhtml'
+					? el.localName === htmlWanted ||
+						(el.localName.length === htmlWanted.length &&
+							el.localName.replace(/[A-Z]/g, (ch) =>
+								String.fromCharCode(ch.charCodeAt(0) + 32),
+							) === htmlWanted)
+					: el.localName === rawTag)
 			)
 				out.push(el);
 			const children = el._childNodes;
@@ -14233,7 +14237,7 @@ function getElementsByTagNameIn(
 	if (isDoc) {
 		const doc = root as VirtualDocument;
 		if (doc._tagQueryCache.size < 256) {
-			doc._tagQueryCache.set(wanted, out);
+			doc._tagQueryCache.set(rawTag, out);
 			return noCopy ? out : out.slice();
 		}
 	} else if (wildcardDoc !== null) {
@@ -14249,7 +14253,7 @@ function getElementsByTagNameIn(
 			elementTagCache.set(root, entry);
 		}
 		if (entry.map.size < 32) {
-			entry.map.set(wanted, out);
+			entry.map.set(rawTag, out);
 			return out.slice();
 		}
 	}
