@@ -13912,6 +13912,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2558_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2558_2558;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s058\"></slot></template></dialog></main>",
+			"<em data-m452=\"&#xD83D;&#xDEFE;&#xDFF3;&#x1100C9;&amp;&lt;&gt;&quot;&apos;\" data-n452=\"\u{01c3}\u{26d5}\u{1f6fe}\"></em>",
+			"<area shape=\"circle\" coords=\"4,4,2\"/><data value=\"2558\">v058</data><link rel=\"modulepreload\" href=\"/w.js\"/><input type=\"range\"/><meta name=\"viewport\"/>",
+			"<svg><g><ellipse cx=\"3\" cy=\"5\" rx=\"6\" ry=\"2\" stroke=\"navy\" fill=\"none\"/></g></svg>",
+			"<script>const r958=\"</script><noscript></noscript>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><b>raw958</b></textarea><title>t058</title><iframe srcdoc=\"<i>s958</i>\"></iframe>",
+			"<object data=\"open&#x058",
+			"</main",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
