@@ -5123,7 +5123,6 @@ export class VirtualCanvasRenderingContext2D {
 			typeof style === 'string' &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			fallbackColor.a * this._state.globalAlpha >= 1 &&
-			!clipMask &&
 			m[0] === 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
@@ -5177,9 +5176,19 @@ export class VirtualCanvasRenderingContext2D {
 							const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
 							if (minPx > maxPx) continue;
 							const endPx = maxPx + 1;
-							for (let py = minPy; py <= maxPy; py++) {
-								const rowBase = py * w;
-								u32.fill(packed, rowBase + minPx, rowBase + endPx);
+							if (clipMask) {
+								for (let py = minPy; py <= maxPy; py++) {
+									const rowBase = py * w;
+									for (let px = minPx; px <= maxPx; px++) {
+										const pIdx = rowBase + px;
+										if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+									}
+								}
+							} else {
+								for (let py = minPy; py <= maxPy; py++) {
+									const rowBase = py * w;
+									u32.fill(packed, rowBase + minPx, rowBase + endPx);
+								}
 							}
 						}
 					}
