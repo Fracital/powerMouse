@@ -8334,6 +8334,7 @@ export class VirtualDocument extends VirtualNode {
 	private readonly nodesById = new Map<number, VirtualNode>();
 	private readonly detachedNodesById = new Map<number, WeakRef<VirtualNode>>();
 	private readonly detachedStrongFallback = new Map<number, VirtualNode>();
+	private _hasUnregisteredDetachedChildren = false;
 	private readonly detachedRegistry: FinalizationRegistry<number> | null =
 		typeof FinalizationRegistry === 'function'
 			? new FinalizationRegistry<number>((id) => {
@@ -8653,6 +8654,12 @@ export class VirtualDocument extends VirtualNode {
 	_flushPendingDetachedNodes(): void {
 		if (!USE_NATIVE_WEAK_REF || this.detachedStrongFallback.size === 0) return;
 		for (const node of this.detachedStrongFallback.values()) {
+			// Register only detached subtree roots in WeakRef/FinalizationRegistry
+			// so deep cloneNode/importNode avoids thousands of per-child allocations.
+			if (node._parentNode !== null) {
+				this._hasUnregisteredDetachedChildren = true;
+				continue;
+			}
 			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
 			this.detachedRegistry?.register(node, node.nodeId, node);
 		}
@@ -8886,7 +8893,29 @@ export class VirtualDocument extends VirtualNode {
 			if (derefed) return derefed;
 			this.detachedNodesById.delete(nodeId);
 		}
-		return this.detachedStrongFallback.get(nodeId) ?? null;
+		const fallback = this.detachedStrongFallback.get(nodeId);
+		if (fallback) return fallback;
+		if (this._hasUnregisteredDetachedChildren) {
+			for (const [id, rootRef] of this.detachedNodesById) {
+				const root = rootRef.deref();
+				if (!root) {
+					this.detachedNodesById.delete(id);
+					continue;
+				}
+				const stack = root._childNodes.slice();
+				while (stack.length > 0) {
+					const cur = stack.pop()!;
+					if (cur.nodeId === nodeId) {
+						return cur;
+					}
+					const kids = cur._childNodes;
+					for (let i = kids.length - 1; i >= 0; i--) {
+						stack.push(kids[i]);
+					}
+				}
+			}
+		}
+		return null;
 	}
 
 	get documentElement(): VirtualElement | null {
@@ -9868,6 +9897,7 @@ export class VirtualDocument extends VirtualNode {
 		this.nodesById.clear();
 		this.detachedNodesById.clear();
 		this.detachedStrongFallback.clear();
+		this._hasUnregisteredDetachedChildren = false;
 		this.pendingRemovedFromHost.clear();
 		this._baseElement = null;
 		this._baseElementDirty = false;
