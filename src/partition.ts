@@ -76,6 +76,19 @@ export function partitionOf(
 ): string {
 	if (crossAncestor) return `^${siteOf(topOrigin, publicSuffix)}`;
 	if (origin === topOrigin) return '';
+	const tm = SIMPLE_ORIGIN.exec(topOrigin);
+	const om = SIMPLE_ORIGIN.exec(origin);
+	if (tm && om) {
+		const tp = tm[1];
+		const th = tm[2];
+		const op = om[1];
+		const oh = om[2];
+		// one host and scheme is one site without asking the suffix list
+		if (tp === op && th === oh) return '';
+		const topSite = `${tp}//${registrableDomain(th, publicSuffix)}`;
+		const ownSite = `${op}//${registrableDomain(oh, publicSuffix)}`;
+		return topSite === ownSite ? '' : `^${topSite}`;
+	}
 	const top = new URL(topOrigin);
 	const own = new URL(origin);
 	// one host and scheme is one site without asking the suffix list
