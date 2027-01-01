@@ -465,7 +465,7 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 
 function stripComments(css: string): string {
 	if (css.indexOf('/*') < 0) return css;
-	const parts: string[] = [];
+	let out = '';
 	let lastCopy = 0;
 	let i = 0;
 	const len = css.length;
@@ -491,7 +491,7 @@ function stripComments(css: string): string {
 			continue;
 		}
 		if (c === 47 && css.charCodeAt(i + 1) === 42) {
-			if (i > lastCopy) parts.push(css.slice(lastCopy, i));
+			if (i > lastCopy) out += css.slice(lastCopy, i);
 			const end = css.indexOf('*/', i + 2);
 			i = end < 0 ? len : end + 2;
 			lastCopy = i;
@@ -499,9 +499,8 @@ function stripComments(css: string): string {
 		}
 		i++;
 	}
-	if (lastCopy === 0 && parts.length === 0) return css;
-	if (lastCopy < len) parts.push(css.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return css;
+	return lastCopy < len ? out + css.slice(lastCopy) : out;
 }
 
 function pushDeclaration(
