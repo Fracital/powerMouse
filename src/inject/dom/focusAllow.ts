@@ -30,24 +30,42 @@ export const FOCUS_FEATURE = 'focus-without-user-activation';
 // Chrome splits an allow attribute's directives on ASCII whitespace
 const SPACE = /[\t\n\f\r ]+/;
 
+const isAllowWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
+
 /** the allowlist of the first directive of `allow` naming the feature, or null */
 function focusAllowlist(allow: string): string[] | null {
 	if (!allow.includes(FOCUS_FEATURE)) return null;
+	const featLen = FOCUS_FEATURE.length;
+	const len = allow.length;
 	let start = 0;
 	for (;;) {
 		const semi = allow.indexOf(';', start);
-		const directive = (
-			semi === -1 ? allow.slice(start) : allow.slice(start, semi)
-		).trim();
-		if (directive.startsWith(FOCUS_FEATURE)) {
-			const parts = directive.split(SPACE);
-			if (parts[0] === FOCUS_FEATURE) {
-				const tokens: string[] = [];
-				for (let i = 1; i < parts.length; i++) {
-					if (parts[i]) tokens.push(parts[i]);
+		const end = semi === -1 ? len : semi;
+		let s = start;
+		while (s < end && isAllowWs(allow.charCodeAt(s))) s++;
+		if (
+			end - s >= featLen &&
+			allow.indexOf(FOCUS_FEATURE, s) === s &&
+			(end - s === featLen || isAllowWs(allow.charCodeAt(s + featLen)))
+		) {
+			const tokens: string[] = [];
+			let i = s + featLen;
+			while (i < end) {
+				while (i < end && isAllowWs(allow.charCodeAt(i))) i++;
+				if (i >= end) break;
+				let tEnd = allow.indexOf(' ', i);
+				if (tEnd === -1 || tEnd > end) tEnd = end;
+				for (let j = i; j < tEnd; j++) {
+					if (isAllowWs(allow.charCodeAt(j))) {
+						tEnd = j;
+						break;
+					}
 				}
-				return tokens;
+				tokens.push(allow.slice(i, tEnd));
+				i = tEnd;
 			}
+			return tokens;
 		}
 		if (semi === -1) break;
 		start = semi + 1;
