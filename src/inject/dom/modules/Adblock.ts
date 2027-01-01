@@ -91,7 +91,7 @@ export default class AdblockModule extends Module<DocumentClient> {
 					const taken = Reflect.apply(
 						natives.adopted.get!,
 						that,
-						EMPTY,
+						[],
 					) as ArrayLike<CSSStyleSheet>;
 					state.own.length = 0;
 					for (let i = 0; i < taken.length; i++)
@@ -200,8 +200,8 @@ function takeNatives(global: typeof globalThis): Natives {
 		rulesLength: (target) =>
 			Reflect.apply(
 				rulesLength,
-				Reflect.apply(rules, target, EMPTY),
-				EMPTY,
+				Reflect.apply(rules, target, []),
+				[],
 			) as number,
 		adopted: Reflect.getOwnPropertyDescriptor(document, 'adoptedStyleSheets')!,
 		documentQuery: document.querySelectorAll,
@@ -260,7 +260,6 @@ function takeNatives(global: typeof globalThis): Natives {
 	};
 }
 
-const EMPTY: unknown[] = [];
 /** taken before the page runs */
 const NativeWeakRef = WeakRef;
 /** elements a slice of the queue reads before it yields */
@@ -472,7 +471,7 @@ function start(
 		const held = Reflect.apply(
 			natives.adopted.get!,
 			document,
-			EMPTY,
+			[],
 		) as ArrayLike<CSSStyleSheet>;
 		own.length = 0;
 		for (let i = 0; i < held.length; i++)
@@ -681,7 +680,7 @@ function start(
 				const len = Reflect.apply(
 					natives.listLength,
 					addedNodes,
-					EMPTY,
+					[],
 				) as number;
 				for (let i = 0; i < len; i++) {
 					const added = (addedNodes as ArrayLike<Node>)[i];
@@ -770,7 +769,7 @@ function start(
 			Reflect.apply(
 				client.compile([], page.script) ?? new natives.Function(page.script),
 				global,
-				EMPTY,
+				[],
 			);
 		} catch (error) {
 			// a scriptlet threw: the page runs without it, as natively

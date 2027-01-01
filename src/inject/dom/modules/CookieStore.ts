@@ -17,7 +17,6 @@ const INSECURE_GLOBALS = [
 	'CookieStore',
 	'CookieChangeEvent',
 ] as const;
-const EMPTY: [] = [];
 
 const withoutHash = (url: URL) => {
 	const href = url.href;
@@ -84,7 +83,7 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 			Reflect.apply(nativeAdd, store, [
 				'change',
 				(event: Event) => {
-					if (event.isTrusted) Reflect.apply(stopImmediate, event, EMPTY);
+					if (event.isTrusted) Reflect.apply(stopImmediate, event, []);
 				},
 				true,
 			]);

@@ -119,7 +119,6 @@ const nativeRecord = {
 	oldValue: recordGetter('oldValue'),
 };
 
-const EMPTY: unknown[] = [];
 
 const recordType = (record: MutationRecord): string =>
 	Reflect.apply(nativeRecord.type, record, []) as string;
@@ -528,12 +527,12 @@ function visible(records: MutationRecord[]): MutationRecord[] {
 			const added = Reflect.apply(
 				nativeRecord.addedNodes,
 				record,
-				EMPTY,
+				[],
 			) as NodeList;
 			const removed = Reflect.apply(
 				nativeRecord.removedNodes,
 				record,
-				EMPTY,
+				[],
 			) as NodeList;
 			if (
 				added.length + removed.length === 1 &&
@@ -622,8 +621,8 @@ export function attributeName(element: unknown, name: string): string {
 			Reflect.apply(nativeNamespaceURI, element, []) === HTML_NAMESPACE &&
 			Reflect.apply(
 				nativeContentType,
-				Reflect.apply(nativeOwnerDocument, element, EMPTY),
-				EMPTY,
+				Reflect.apply(nativeOwnerDocument, element, []),
+				[],
 			) === 'text/html'
 		)
 			return name.toLowerCase();

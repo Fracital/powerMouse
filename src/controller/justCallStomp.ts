@@ -157,6 +157,56 @@ const REFUSED_WAIT_MS = 300;
 
 /** `url`'s path, query and fragment on `origin` (a route is one on every origin of the pool) */
 const on = (origin: string, url: string) => {
+	const schemeEnd = url.startsWith('https://')
+		? 8
+		: url.startsWith('http://')
+			? 7
+			: -1;
+	if (schemeEnd !== -1) {
+		const len = url.length;
+		let pathStart = len;
+		for (let i = schemeEnd; i < len; i++) {
+			const c = url.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) {
+				pathStart = i;
+				break;
+			}
+			if (c === 92 || c <= 32 || c >= 127) {
+				pathStart = -1;
+				break;
+			}
+		}
+		if (pathStart > schemeEnd) {
+			if (pathStart === len) return `${origin}/`;
+			if (url.charCodeAt(pathStart) === 47) {
+				let safe = true;
+				let inPath = true;
+				for (let i = pathStart; i < len; i++) {
+					const c = url.charCodeAt(i);
+					if (c <= 32 || c >= 127 || c === 92) {
+						safe = false;
+						break;
+					}
+					if (inPath) {
+						if (c === 63 || c === 35) {
+							inPath = false;
+						} else if (
+							c === 47 &&
+							i + 1 < len &&
+							url.charCodeAt(i + 1) === 46
+						) {
+							safe = false;
+							break;
+						}
+					} else if (c === 34 || c === 60 || c === 62 || c === 96) {
+						safe = false;
+						break;
+					}
+				}
+				if (safe) return `${origin}${url.slice(pathStart)}`;
+			}
+		}
+	}
 	const { pathname, search, hash } = new URL(url);
 	return `${origin}${pathname}${search}${hash}`;
 };

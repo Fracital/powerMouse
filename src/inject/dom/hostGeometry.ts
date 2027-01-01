@@ -32,7 +32,6 @@ import { nativeLength, nativeParent, nativeTopOf } from './siteWindows';
 const SEARCH = 64;
 /** how long a document that found none asks again no sooner (ms) */
 const SEARCH_AGAIN = 1000;
-const EMPTY: unknown[] = [];
 const MEMBERS = [
 	'outerWidth',
 	'outerHeight',
@@ -182,7 +181,7 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 						Reflect.apply(
 							member === 0 ? innerWidth : innerHeight,
 							frame,
-							EMPTY,
+							[],
 						),
 					) + geometry.chrome[member]
 				);

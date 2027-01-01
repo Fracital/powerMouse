@@ -15,7 +15,6 @@ const HOOKED_LISTS: [string, string, string][] = [
 	['HTMLIFrameElement', 'sandbox', 'sandbox'],
 ];
 
-const EMPTY: unknown[] = [];
 const ALWAYS = () => true;
 
 // taken while the bundle's realm is untouched: a list is computed on a
@@ -95,8 +94,8 @@ export default class TokenListsModule extends Module<DocumentClient> {
 						entry = [
 							Reflect.apply(
 								nativeCreateElement,
-								Reflect.apply(nativeOwnerDocument, that, EMPTY),
-								[Reflect.apply(nativeLocalName, that, EMPTY)],
+								Reflect.apply(nativeOwnerDocument, that, []),
+								[Reflect.apply(nativeLocalName, that, [])],
 							) as Element,
 							attribute,
 						];
@@ -135,8 +134,8 @@ export default class TokenListsModule extends Module<DocumentClient> {
 			if (!getter) return Reflect.apply(target, that, args);
 			const copy = Reflect.apply(
 				nativeCreateElement,
-				Reflect.apply(nativeOwnerDocument, element, EMPTY),
-				[Reflect.apply(nativeLocalName, element, EMPTY)],
+				Reflect.apply(nativeOwnerDocument, element, []),
+				[Reflect.apply(nativeLocalName, element, [])],
 			) as Element;
 			const before = Reflect.apply(pageGetAttribute, element, [attribute]) as
 				string | null;
@@ -144,7 +143,7 @@ export default class TokenListsModule extends Module<DocumentClient> {
 				Reflect.apply(nativeElement.setAttribute, copy, [attribute, before]);
 			const result = Reflect.apply(
 				target,
-				Reflect.apply(getter, copy, EMPTY),
+				Reflect.apply(getter, copy, []),
 				args,
 			);
 			const after = Reflect.apply(nativeElement.getAttribute, copy, [

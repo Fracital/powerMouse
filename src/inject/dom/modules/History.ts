@@ -42,7 +42,6 @@ const elided = (value: string) =>
 
 /** how long a navigation another document told of (navigatedBy) waits for its navigate event */
 const TOLD_MS = 2000;
-const EMPTY: unknown[] = [];
 
 /**
  * The page sees a history that is its own, as a top-level page would:
@@ -267,7 +266,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			if (that !== global.history) {
 				const own = (Reflect.getPrototypeOf(that) as History | null)?.[name];
 				if (typeof own === 'function' && own !== prototype[name])
-					Reflect.apply(own, that, name === 'go' ? [delta] : EMPTY);
+					Reflect.apply(own, that, name === 'go' ? [delta] : []);
 				return;
 			}
 			const current = currentEntry();
@@ -277,7 +276,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const index = (queued > 0 ? landing : indexOf(current)) + delta;
 			if (index < 0 || index >= entries.length) {
 				if (sites && native)
-					Reflect.apply(native, that, name === 'go' ? [delta] : EMPTY);
+					Reflect.apply(native, that, name === 'go' ? [delta] : []);
 				return;
 			}
 			const result = traverse(entries[index].key);

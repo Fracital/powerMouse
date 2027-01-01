@@ -97,7 +97,6 @@ const SKIP_TAGS: Record<string, 1> = {
 	TEXTAREA: 1,
 } as unknown as Record<string, 1>;
 
-const EMPTY: [] = [];
 
 const JUNK_PATTERN =
 	/\b(?:modal|popup|popunder|overlay|interstitial|paywall|admiral|anti[-_]?adblock|adblock|cookie|consent|gdpr|cmp|video[-_]?ad|ytp[-_]?ad|player[-_]?ad|preroll|midroll|lightbox|backdrop|toast|snackbar|drawer|dialog|alert)\b/i;
@@ -576,7 +575,7 @@ export function createAdReplace(
 					r = Reflect.apply(
 						natives.getBoundingClientRect,
 						node,
-						EMPTY,
+						[],
 					) as DOMRect;
 					rectCache.set(node, r);
 				}

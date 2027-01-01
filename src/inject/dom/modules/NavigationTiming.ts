@@ -34,7 +34,6 @@ const CROSSED = 99;
  * with the browser's)
  */
 const TRIGGER_RATE = 0.4994798;
-const EMPTY: unknown[] = [];
 const UNLOAD = ['unloadEventStart', 'unloadEventEnd'];
 const TIMING_FIELDS = [
 	'redirectStart',
@@ -102,7 +101,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 			for (const metric of Reflect.apply(
 				nativeServerTiming,
 				entry,
-				EMPTY,
+				[],
 			) as object[])
 				if (Reflect.apply(nativeMetricName, metric, []) === HOPS_MARKER) {
 					hops = Number(Reflect.apply(nativeMetricDuration, metric, []));

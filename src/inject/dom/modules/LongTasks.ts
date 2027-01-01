@@ -19,7 +19,6 @@ const CONTAINER = [
 	'containerId',
 	'containerName',
 ];
-const EMPTY: [] = [];
 const FRAME_SELECTOR: [string] = ['iframe,frame,embed,object'];
 
 /** what the page reads of one long task */
@@ -123,7 +122,7 @@ export function longTasks(
 							Reflect.apply(
 								nativeContentWindow!,
 								element,
-								EMPTY,
+								[],
 							) as Window | null
 						)?.document;
 					} catch (error) {
@@ -167,7 +166,7 @@ export function longTasks(
 					known.container = Reflect.apply(
 						nativeFrameElement,
 						global,
-						EMPTY,
+						[],
 					) as Element | null;
 			} else if (name.endsWith('-descendant')) {
 				// (the container is the frame the culprit's own document is in)

@@ -99,7 +99,7 @@ export function frameWindow(element: Element): Window | null {
 				? natives.frameContentWindow
 				: natives.contentWindow,
 			element,
-			EMPTY,
+			[],
 		) as Window | null;
 	} catch (error) {
 		return null;
@@ -346,18 +346,18 @@ export function freshFrame(
 	const parent = Reflect.apply(
 		natives.parentNode,
 		element,
-		EMPTY,
+		[],
 	) as Node | null;
 	if (!parent) return false;
 	const next = Reflect.apply(
 		natives.nextSibling,
 		element,
-		EMPTY,
+		[],
 	) as Node | null;
 	const document = Reflect.apply(
 		natives.ownerDocument,
 		element,
-		EMPTY,
+		[],
 	) as Document;
 	// a POST: a form of the frame's document, aimed at the new context by a
 	// name it is made with for this submission alone
@@ -427,7 +427,7 @@ export function freshFrame(
 		Reflect.apply(natives.submit, form, []);
 		Reflect.apply(
 			natives.removeChild,
-			Reflect.apply(natives.parentNode, form, EMPTY) as Node,
+			Reflect.apply(natives.parentNode, form, []) as Node,
 			[form],
 		);
 		if (previous === null)
