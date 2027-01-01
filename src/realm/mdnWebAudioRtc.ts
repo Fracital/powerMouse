@@ -4901,3 +4901,49 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 		);
 	}
 }
+
+const WEB_AUDIO_RTC_TO_STRING_TAGS: ReadonlyArray<
+	readonly [{ prototype: object }, string]
+> = [
+	[VirtualAudioRtcDOMException, 'DOMException'],
+	[VirtualAudioRtcEvent, 'Event'],
+	[VirtualAudioRtcEventTarget, 'EventTarget'],
+	[VirtualAudioParam, 'AudioParam'],
+	[VirtualPeriodicWave, 'PeriodicWave'],
+	[VirtualAudioNode, 'AudioNode'],
+	[VirtualAudioDestinationNode, 'AudioDestinationNode'],
+	[VirtualGainNode, 'GainNode'],
+	[VirtualStereoPannerNode, 'StereoPannerNode'],
+	[VirtualPannerNode, 'PannerNode'],
+	[VirtualAudioScheduledSourceNode, 'AudioScheduledSourceNode'],
+	[VirtualOscillatorNode, 'OscillatorNode'],
+	[VirtualAudioBufferSourceNode, 'AudioBufferSourceNode'],
+	[VirtualAudioProcessingEvent, 'AudioProcessingEvent'],
+	[VirtualScriptProcessorNode, 'ScriptProcessorNode'],
+	[VirtualAnalyserNode, 'AnalyserNode'],
+	[VirtualBiquadFilterNode, 'BiquadFilterNode'],
+	[VirtualOfflineAudioCompletionEvent, 'OfflineAudioCompletionEvent'],
+	[VirtualBaseAudioContext, 'BaseAudioContext'],
+	[VirtualAudioContext, 'AudioContext'],
+	[VirtualMediaStreamTrack, 'MediaStreamTrack'],
+	[VirtualMediaStreamTrackEvent, 'MediaStreamTrackEvent'],
+	[VirtualRTCMessageEvent, 'MessageEvent'],
+	[VirtualRTCDataChannel, 'RTCDataChannel'],
+	[VirtualRTCDataChannelEvent, 'RTCDataChannelEvent'],
+	[VirtualRTCPeerConnectionIceEvent, 'RTCPeerConnectionIceEvent'],
+	[VirtualRTCRtpSender, 'RTCRtpSender'],
+	[VirtualRTCRtpReceiver, 'RTCRtpReceiver'],
+	[VirtualRTCTrackEvent, 'RTCTrackEvent'],
+	[VirtualRTCSignalingContext, 'RTCSignalingContext'],
+	[VirtualRTCPeerConnection, 'RTCPeerConnection'],
+	[VirtualMediaBlob, 'Blob'],
+	[VirtualBlobEvent, 'BlobEvent'],
+	[VirtualMediaRecorder, 'MediaRecorder'],
+];
+
+for (const [ctor, tag] of WEB_AUDIO_RTC_TO_STRING_TAGS) {
+	Object.defineProperty(ctor.prototype, Symbol.toStringTag, {
+		value: tag,
+		configurable: true,
+	});
+}
