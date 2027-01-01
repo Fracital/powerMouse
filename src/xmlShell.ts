@@ -30,7 +30,7 @@ const isUnicode = (encoding: string) =>
 	encoding === 'utf-8' || encoding === 'utf-16le' || encoding === 'utf-16be';
 
 const ROOT_TAG_RE =
-	/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([A-Za-z_][\w.:-]*)(\s[^>]*?)?(\/?)>/g;
+	/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([^\s/>=?!][^>\s/]*)(\s[^>]*?)?(\/?)>/g;
 const QUOTED_ATTR_RE = /"[^"]*"|'[^']*'/g;
 const NON_ASCII_RE = /[^\0-\x7f]/;
 const NON_ASCII_GLOBAL_RE = /[^\0-\x7f]/gu;
