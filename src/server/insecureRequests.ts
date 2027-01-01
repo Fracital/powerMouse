@@ -27,10 +27,24 @@ function remember(set: Set<string>, key: string) {
 	set.add(key);
 }
 
-/** the document served at `routed` (to the client `clientId`) upgrades its insecure requests */
-export function rememberUpgradeInsecure(routed: string, clientId?: string) {
-	remember(upgradingUrls, withoutHash(routed));
-	if (clientId) remember(upgradingClients, clientId);
+/**
+ * The document served at `routed` (to the client `clientId`) upgrades its
+ * insecure requests; `enabled = false` forgets an earlier document's entry
+ * at the same URL and client.
+ */
+export function rememberUpgradeInsecure(
+	routed: string,
+	clientId?: string,
+	enabled = true,
+) {
+	const url = withoutHash(routed);
+	if (enabled) {
+		remember(upgradingUrls, url);
+		if (clientId) remember(upgradingClients, clientId);
+	} else {
+		upgradingUrls.delete(url);
+		if (clientId) upgradingClients.delete(clientId);
+	}
 }
 
 /** whether the client, or the document at one of `routed` (its URL, its referrer), upgrades insecure requests */

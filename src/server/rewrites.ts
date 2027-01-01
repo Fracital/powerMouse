@@ -9794,8 +9794,12 @@ export function registerRewrites(
 						pageHeaders.get('content-security-policy'),
 					) ||
 					metaUpgradesInsecureRequests(markup);
-				if (upgradeInsecure && request.navigation)
-					rememberUpgradeInsecure(request.routed, request.clientId);
+				if (request.navigation)
+					rememberUpgradeInsecure(
+						request.routed,
+						request.clientId,
+						upgradeInsecure,
+					);
 				// what of its policies names hosts is the worker's to apply to
 				// its requests (src/server/contentPolicies.ts), its metas' with
 				// its headers'
