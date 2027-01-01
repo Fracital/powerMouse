@@ -88,10 +88,30 @@ function keyState(key: string, markerPrefix = ''): KeyState {
 		lastState = existing;
 		return existing;
 	}
-	const out: number[] = [];
-	for (let i = 0; i + 1 < key.length; i += 2) {
-		const byte = parseInt(key.slice(i, i + 2), 16);
-		out.push(Number.isNaN(byte) ? key.charCodeAt(i) & 0xff : byte);
+	const pairCount = key.length >> 1;
+	const out = new Array<number>(pairCount);
+	for (let p = 0; p < pairCount; p++) {
+		const i = p << 1;
+		const c0 = key.charCodeAt(i);
+		const c1 = key.charCodeAt(i + 1);
+		const hi =
+			c0 >= 48 && c0 <= 57
+				? c0 - 48
+				: (c0 | 32) >= 97 && (c0 | 32) <= 102
+					? (c0 | 32) - 87
+					: -1;
+		const lo =
+			c1 >= 48 && c1 <= 57
+				? c1 - 48
+				: (c1 | 32) >= 97 && (c1 | 32) <= 102
+					? (c1 | 32) - 87
+					: -1;
+		if (hi >= 0 && lo >= 0) {
+			out[p] = (hi << 4) | lo;
+		} else {
+			const byte = parseInt(key.slice(i, i + 2), 16);
+			out[p] = Number.isNaN(byte) ? c0 & 0xff : byte;
+		}
 	}
 	if (!out.length) out.push(0x5a, 0xa5, 0x3c, 0xc3);
 	const a = 97 + (out[0]! % 26);

@@ -137,15 +137,32 @@ function decodeJsxEntities(raw: string): string {
 	return raw.replace(
 		/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g,
 		(match, entity: string) => {
-			if (entity.startsWith('#x') || entity.startsWith('#X')) {
-				const code = parseInt(entity.slice(2), 16);
-				return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-					? String.fromCodePoint(code)
-					: match;
-			}
-			if (entity.startsWith('#')) {
-				const code = parseInt(entity.slice(1), 10);
-				return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+			if (entity.charCodeAt(0) === 35) {
+				const c1 = entity.charCodeAt(1);
+				let code = 0;
+				let i = 1;
+				if (c1 === 120 || c1 === 88) {
+					i = 2;
+					if (i >= entity.length) return match;
+					for (; i < entity.length; i++) {
+						const c = entity.charCodeAt(i);
+						let d: number;
+						if (c >= 48 && c <= 57) d = c - 48;
+						else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+						else return match;
+						code = code * 16 + d;
+						if (code > 0x10ffff) return match;
+					}
+				} else {
+					if (i >= entity.length) return match;
+					for (; i < entity.length; i++) {
+						const c = entity.charCodeAt(i);
+						if (c < 48 || c > 57) return match;
+						code = code * 10 + (c - 48);
+						if (code > 0x10ffff) return match;
+					}
+				}
+				return code >= 0 && code <= 0x10ffff
 					? String.fromCodePoint(code)
 					: match;
 			}

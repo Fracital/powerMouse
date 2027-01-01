@@ -418,8 +418,109 @@ export function openString(text: string, a: number, b: number): string | null {
 	return textOf(bytes, len);
 }
 
+const HEX_LUT = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_LUT[48 + i] = i;
+for (let i = 0; i < 6; i++) {
+	HEX_LUT[65 + i] = 10 + i;
+	HEX_LUT[97 + i] = 10 + i;
+}
+
 /** the key's two halves, `a` then `b`, of its 16 hex digits (0 for what is none) */
 export function keyHalves(key: string): [number, number] {
+	if (key.length === 16) {
+		const a0 = key.charCodeAt(0);
+		const a1 = key.charCodeAt(1);
+		const a2 = key.charCodeAt(2);
+		const a3 = key.charCodeAt(3);
+		const a4 = key.charCodeAt(4);
+		const a5 = key.charCodeAt(5);
+		const a6 = key.charCodeAt(6);
+		const a7 = key.charCodeAt(7);
+		const b0 = key.charCodeAt(8);
+		const b1 = key.charCodeAt(9);
+		const b2 = key.charCodeAt(10);
+		const b3 = key.charCodeAt(11);
+		const b4 = key.charCodeAt(12);
+		const b5 = key.charCodeAt(13);
+		const b6 = key.charCodeAt(14);
+		const b7 = key.charCodeAt(15);
+		if (
+			(a0 |
+				a1 |
+				a2 |
+				a3 |
+				a4 |
+				a5 |
+				a6 |
+				a7 |
+				b0 |
+				b1 |
+				b2 |
+				b3 |
+				b4 |
+				b5 |
+				b6 |
+				b7) <
+			128
+		) {
+			const h0 = HEX_LUT[a0]!;
+			const h1 = HEX_LUT[a1]!;
+			const h2 = HEX_LUT[a2]!;
+			const h3 = HEX_LUT[a3]!;
+			const h4 = HEX_LUT[a4]!;
+			const h5 = HEX_LUT[a5]!;
+			const h6 = HEX_LUT[a6]!;
+			const h7 = HEX_LUT[a7]!;
+			const l0 = HEX_LUT[b0]!;
+			const l1 = HEX_LUT[b1]!;
+			const l2 = HEX_LUT[b2]!;
+			const l3 = HEX_LUT[b3]!;
+			const l4 = HEX_LUT[b4]!;
+			const l5 = HEX_LUT[b5]!;
+			const l6 = HEX_LUT[b6]!;
+			const l7 = HEX_LUT[b7]!;
+			if (
+				(h0 |
+					h1 |
+					h2 |
+					h3 |
+					h4 |
+					h5 |
+					h6 |
+					h7 |
+					l0 |
+					l1 |
+					l2 |
+					l3 |
+					l4 |
+					l5 |
+					l6 |
+					l7) >=
+				0
+			) {
+				return [
+					(h0 << 28) |
+						(h1 << 24) |
+						(h2 << 20) |
+						(h3 << 16) |
+						(h4 << 12) |
+						(h5 << 8) |
+						(h6 << 4) |
+						h7 |
+						0,
+					(l0 << 28) |
+						(l1 << 24) |
+						(l2 << 20) |
+						(l3 << 16) |
+						(l4 << 12) |
+						(l5 << 8) |
+						(l6 << 4) |
+						l7 |
+						0,
+				];
+			}
+		}
+	}
 	return [
 		parseInt(key.slice(0, 8), 16) | 0,
 		parseInt(key.slice(8, 16), 16) | 0,

@@ -48,11 +48,31 @@ function escapeAttr(value: string): string {
 }
 
 function decodeEntity(whole: string, name: string): string {
-	if (name[0] !== '#') return ENTITIES[name] ?? whole;
-	const code =
-		name[1] === 'x' || name[1] === 'X'
-			? parseInt(name.slice(2), 16)
-			: parseInt(name.slice(1), 10);
+	if (name.charCodeAt(0) !== 35) return ENTITIES[name] ?? whole;
+	const c1 = name.charCodeAt(1);
+	let code = 0;
+	let i = 1;
+	if (c1 === 120 || c1 === 88) {
+		i = 2;
+		if (i >= name.length) return whole;
+		for (; i < name.length; i++) {
+			const c = name.charCodeAt(i);
+			let d: number;
+			if (c >= 48 && c <= 57) d = c - 48;
+			else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+			else break;
+			code = code * 16 + d;
+			if (code > 0x10ffff) return whole;
+		}
+	} else {
+		if (i >= name.length) return whole;
+		for (; i < name.length; i++) {
+			const c = name.charCodeAt(i);
+			if (c < 48 || c > 57) break;
+			code = code * 10 + (c - 48);
+			if (code > 0x10ffff) return whole;
+		}
+	}
 	return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 }
 
