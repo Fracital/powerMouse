@@ -6044,11 +6044,58 @@ export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 		) as VirtualHTMLElement[];
 	}
 
+	private _cellAt(index: number): VirtualHTMLElement | null {
+		let seen = 0;
+		const kids = this._childNodes;
+		for (let i = 0; i < kids.length; i++) {
+			const c = kids[i];
+			if (
+				c.nodeType === 1 &&
+				((c as VirtualElement).localName === 'td' ||
+					(c as VirtualElement).localName === 'th')
+			) {
+				if (seen === index) return c as VirtualHTMLElement;
+				seen++;
+			}
+		}
+		return null;
+	}
+
 	insertCell(index = -1): VirtualHTMLElement {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		const allCells = this.cells;
-		if (!Number.isFinite(idx) || idx < -1 || idx > allCells.length) {
+		if (!Number.isFinite(idx) || idx < -1) {
+			throw new DOMException(
+				`Cell index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		if (idx === -1) {
+			const td = createHtmlElementForTag(
+				this.ownerDocument!,
+				'td',
+			) as VirtualHTMLElement;
+			this.appendChild(td);
+			return td;
+		}
+		let seen = 0;
+		let before: VirtualHTMLElement | null = null;
+		const kids = this._childNodes;
+		for (let i = 0; i < kids.length; i++) {
+			const c = kids[i];
+			if (
+				c.nodeType === 1 &&
+				((c as VirtualElement).localName === 'td' ||
+					(c as VirtualElement).localName === 'th')
+			) {
+				if (seen === idx) {
+					before = c as VirtualHTMLElement;
+					break;
+				}
+				seen++;
+			}
+		}
+		if (before === null && idx > seen) {
 			throw new DOMException(
 				`Cell index ${raw} out of bounds`,
 				'IndexSizeError',
@@ -6058,30 +6105,49 @@ export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 			this.ownerDocument!,
 			'td',
 		) as VirtualHTMLElement;
-		if (idx === -1 || idx === allCells.length) {
+		if (before === null) {
 			this.appendChild(td);
 			return td;
 		}
-		this.insertBefore(td, allCells[idx]);
+		this.insertBefore(td, before);
 		return td;
 	}
 
 	deleteCell(index: number): void {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		const allCells = this.cells;
-		const resolved = idx === -1 ? allCells.length - 1 : idx;
-		if (
-			!Number.isFinite(resolved) ||
-			resolved < 0 ||
-			resolved >= allCells.length
-		) {
+		if (!Number.isFinite(idx) || idx < -1) {
 			throw new DOMException(
 				`Cell index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		this.removeChild(allCells[resolved]);
+		if (idx === -1) {
+			const kids = this._childNodes;
+			for (let i = kids.length - 1; i >= 0; i--) {
+				const c = kids[i];
+				if (
+					c.nodeType === 1 &&
+					((c as VirtualElement).localName === 'td' ||
+						(c as VirtualElement).localName === 'th')
+				) {
+					this.removeChild(c);
+					return;
+				}
+			}
+			throw new DOMException(
+				`Cell index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		const target = this._cellAt(idx);
+		if (!target) {
+			throw new DOMException(
+				`Cell index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		this.removeChild(target);
 	}
 }
 
