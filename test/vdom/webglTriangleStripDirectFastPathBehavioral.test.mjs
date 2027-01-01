@@ -74,3 +74,41 @@ test('WebGL TRIANGLE_STRIP direct fast path matches drawArrays and drawElements 
 
 	assert.deepEqual(pxB, pxA);
 });
+
+test('WebGL TRIANGLE_FAN direct fast path matches drawArrays and drawElements output', async () => {
+	const { VirtualWebGLRenderingContext } = await loadWebGl();
+
+	const glA = new VirtualWebGLRenderingContext({ width: 32, height: 32 });
+	setupQuadStrip(glA);
+	const fanVerts = new Float32Array([
+		0, 0, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, -0.5,
+	]);
+	glA.bufferData(glA.ARRAY_BUFFER, fanVerts, glA.STATIC_DRAW);
+	glA.clearColor(0, 0, 0, 1);
+	glA.clear(glA.COLOR_BUFFER_BIT);
+	glA.drawArrays(glA.TRIANGLE_FAN, 0, 6);
+	const pxA = new Uint8Array(32 * 32 * 4);
+	glA.readPixels(0, 0, 32, 32, glA.RGBA, glA.UNSIGNED_BYTE, pxA);
+
+	const center = (16 * 32 + 16) * 4;
+	assert.deepEqual([...pxA.subarray(center, center + 4)], [255, 255, 255, 255]);
+	assert.deepEqual([...pxA.subarray(0, 4)], [0, 0, 0, 255]);
+
+	const glB = new VirtualWebGLRenderingContext({ width: 32, height: 32 });
+	setupQuadStrip(glB);
+	glB.bufferData(glB.ARRAY_BUFFER, fanVerts, glB.STATIC_DRAW);
+	const ebo = glB.createBuffer();
+	glB.bindBuffer(glB.ELEMENT_ARRAY_BUFFER, ebo);
+	glB.bufferData(
+		glB.ELEMENT_ARRAY_BUFFER,
+		new Uint16Array([0, 1, 2, 3, 4, 5]),
+		glB.STATIC_DRAW,
+	);
+	glB.clearColor(0, 0, 0, 1);
+	glB.clear(glB.COLOR_BUFFER_BIT);
+	glB.drawElements(glB.TRIANGLE_FAN, 6, glB.UNSIGNED_SHORT, 0);
+	const pxB = new Uint8Array(32 * 32 * 4);
+	glB.readPixels(0, 0, 32, 32, glB.RGBA, glB.UNSIGNED_BYTE, pxB);
+
+	assert.deepEqual(pxB, pxA);
+});

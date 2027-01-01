@@ -4070,8 +4070,9 @@ export class VirtualWebGLRenderingContext {
 			let i1: number;
 			let i2: number;
 			if (eboData) {
-				const p0 = eboOffset + t * step * elemSize;
-				const p1 = p0 + elemSize;
+				const p0 = step === 0 ? eboOffset : eboOffset + t * step * elemSize;
+				const p1 =
+					step === 0 ? eboOffset + (t + 1) * elemSize : p0 + elemSize;
 				const p2 = p1 + elemSize;
 				if (p2 + elemSize > eboLen) break;
 				if (elemSize === 1) {
@@ -4103,9 +4104,9 @@ export class VirtualWebGLRenderingContext {
 						0;
 				}
 			} else {
-				i0 = first + t * step;
-				i1 = i0 + 1;
-				i2 = i0 + 2;
+				i0 = step === 0 ? first : first + t * step;
+				i1 = step === 0 ? first + t + 1 : i0 + 1;
+				i2 = i1 + 1;
 			}
 			const b0 = slotOffset + i0 * stride;
 			const b1 = slotOffset + i1 * stride;
@@ -4265,7 +4266,8 @@ export class VirtualWebGLRenderingContext {
 		if (count === 0) return;
 		if (
 			mode === GL_CONSTANTS.TRIANGLES ||
-			mode === GL_CONSTANTS.TRIANGLE_STRIP
+			mode === GL_CONSTANTS.TRIANGLE_STRIP ||
+			mode === GL_CONSTANTS.TRIANGLE_FAN
 		) {
 			this._drawTrianglesDirect(
 				first,
@@ -4273,7 +4275,11 @@ export class VirtualWebGLRenderingContext {
 				null,
 				0,
 				0,
-				mode === GL_CONSTANTS.TRIANGLES ? 3 : 1,
+				mode === GL_CONSTANTS.TRIANGLES
+					? 3
+					: mode === GL_CONSTANTS.TRIANGLE_STRIP
+						? 1
+						: 0,
 			);
 			return;
 		}
@@ -4332,7 +4338,8 @@ export class VirtualWebGLRenderingContext {
 					: 4;
 		if (
 			mode === GL_CONSTANTS.TRIANGLES ||
-			mode === GL_CONSTANTS.TRIANGLE_STRIP
+			mode === GL_CONSTANTS.TRIANGLE_STRIP ||
+			mode === GL_CONSTANTS.TRIANGLE_FAN
 		) {
 			this._drawTrianglesDirect(
 				0,
@@ -4340,7 +4347,11 @@ export class VirtualWebGLRenderingContext {
 				eboData,
 				elemSize,
 				offset,
-				mode === GL_CONSTANTS.TRIANGLES ? 3 : 1,
+				mode === GL_CONSTANTS.TRIANGLES
+					? 3
+					: mode === GL_CONSTANTS.TRIANGLE_STRIP
+						? 1
+						: 0,
 			);
 			return;
 		}
