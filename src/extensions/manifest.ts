@@ -200,6 +200,7 @@ export function getMessage(
 			);
 		}
 	}
+	if (msg.indexOf('$') === -1) return msg;
 	return msg.replace(
 		MESSAGE_TOKEN_RE,
 		(whole, placeholder?: string, digit?: string) => {
