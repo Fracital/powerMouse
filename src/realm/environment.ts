@@ -1283,7 +1283,7 @@ export class RealmEnvironment {
 				getDirective('default-src');
 			if (!effectiveSources) return true;
 
-			const selfUrl = this.location.toURL();
+			const selfUrl = this.location.internalUrl;
 			let resolvedUrl: URL | null = null;
 			if (req.url) {
 				try {
