@@ -400,9 +400,12 @@ export default class StorageModule extends Module<DocumentClient> {
 			operation: Record<string, string>,
 			args: unknown[],
 		) => {
-			const url = routeOf(directory);
-			for (const [name, value] of Object.entries(operation))
-				url.searchParams.set(name, value);
+			let query = '';
+			for (const name in operation) {
+				query += query ? '&' : '?';
+				query += `${encodeURIComponent(name)}=${encodeURIComponent(operation[name])}`;
+			}
+			const url = `${routeOf(directory).href}${query}`;
 			return fetch(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },

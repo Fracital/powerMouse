@@ -431,12 +431,9 @@ export class CookiesModule extends Module<DocumentClient> {
 			// it reads again
 			this.#restamp();
 		};
-		const url = new URL(`${routedPrefix(client)}cookies/ordered`);
-		url.searchParams.set('sender', this.#sender);
-		url.searchParams.set('seq', String(seq));
-		url.searchParams.set('base', String(base));
+		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeURIComponent(this.#sender)}&seq=${seq}&base=${base}`;
 		client
-			.routedFetch(url.href, {
+			.routedFetch(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify([
@@ -467,12 +464,9 @@ export class CookiesModule extends Module<DocumentClient> {
 		this.#inflight.add(seq);
 		let base = seq;
 		for (const other of this.#inflight.values()) base = Math.min(base, other);
-		const url = new URL(`${routedPrefix(client)}cookies/ordered`);
-		url.searchParams.set('sender', this.#sender);
-		url.searchParams.set('seq', String(seq));
-		url.searchParams.set('base', String(base));
+		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeURIComponent(this.#sender)}&seq=${seq}&base=${base}`;
 		try {
-			const response = await client.routedFetch(url.href, {
+			const response = await client.routedFetch(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify([
