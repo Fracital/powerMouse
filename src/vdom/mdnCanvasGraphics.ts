@@ -16176,7 +16176,15 @@ export class VirtualCanvasRenderingContext2D {
 					? 1
 					: gradMultiLut && op === 'overlay'
 						? 2
-						: -1;
+						: gradMultiLut && op === 'darken'
+							? 3
+							: gradMultiLut && op === 'lighten'
+								? 4
+								: gradMultiLut && op === 'difference'
+									? 5
+									: gradMultiLut && op === 'exclusion'
+										? 6
+										: -1;
 		const patOpId =
 			pat && ga === 1
 				? op === 'multiply'
@@ -16677,7 +16685,7 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				if (px > xe) return;
 				xs = px;
-			} else {
+			} else if (opCode === 2) {
 				let px = xs;
 				for (; px <= xe; px++, ti += dt) {
 					const pIdx = rowBase + px;
@@ -16708,6 +16716,43 @@ export class VirtualCanvasRenderingContext2D {
 							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
 							0.5) |
 						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+				if (px > xe) return;
+				xs = px;
+			} else {
+				let px = xs;
+				for (; px <= xe; px++, ti += dt) {
+					const pIdx = rowBase + px;
+					const dp = dstU32[pIdx];
+					if (dp >>> 24 !== 255) break;
+					const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					let r: number;
+					let g: number;
+					let b: number;
+					if (opCode === 3) {
+						r = sr < dr ? sr : dr;
+						g = sg < dg ? sg : dg;
+						b = sb < db ? sb : db;
+					} else if (opCode === 4) {
+						r = sr > dr ? sr : dr;
+						g = sg > dg ? sg : dg;
+						b = sb > db ? sb : db;
+					} else if (opCode === 5) {
+						r = sr > dr ? sr - dr : dr - sr;
+						g = sg > dg ? sg - dg : dg - sg;
+						b = sb > db ? sb - db : db - sb;
+					} else {
+						r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+						g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+						b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+					}
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				}
 				if (px > xe) return;
@@ -16761,7 +16806,7 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				if (px > xe) return;
 				xs = px;
-			} else {
+			} else if (opCode === 2) {
 				let px = xs;
 				for (; px <= xe; px++) {
 					const pIdx = rowBase + px;
@@ -16794,6 +16839,45 @@ export class VirtualCanvasRenderingContext2D {
 							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
 							0.5) |
 						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+				if (px > xe) return;
+				xs = px;
+			} else {
+				let px = xs;
+				for (; px <= xe; px++) {
+					const pIdx = rowBase + px;
+					const dp = dstU32[pIdx];
+					if (dp >>> 24 !== 255) break;
+					const dxR = px + 0.5 - grx1;
+					const ti = (Math.sqrt(dxR * dxR + dyRSq) - gr0) * radScale;
+					const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					let r: number;
+					let g: number;
+					let b: number;
+					if (opCode === 3) {
+						r = sr < dr ? sr : dr;
+						g = sg < dg ? sg : dg;
+						b = sb < db ? sb : db;
+					} else if (opCode === 4) {
+						r = sr > dr ? sr : dr;
+						g = sg > dg ? sg : dg;
+						b = sb > db ? sb : db;
+					} else if (opCode === 5) {
+						r = sr > dr ? sr - dr : dr - sr;
+						g = sg > dg ? sg - dg : dg - sg;
+						b = sb > db ? sb - db : db - sb;
+					} else {
+						r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+						g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+						b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+					}
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				}
 				if (px > xe) return;
@@ -16842,7 +16926,7 @@ export class VirtualCanvasRenderingContext2D {
 					r = clampByte(255 - (255 - sr) * (255 - dr) * inv255);
 					g = clampByte(255 - (255 - sg) * (255 - dg) * inv255);
 					b = clampByte(255 - (255 - sb) * (255 - db) * inv255);
-				} else {
+				} else if (opCode === 2) {
 					r = clampByte(
 						dr < 128
 							? 2 * dr * sr * inv255
@@ -16858,6 +16942,22 @@ export class VirtualCanvasRenderingContext2D {
 							? 2 * db * sb * inv255
 							: 255 - 2 * (255 - db) * (255 - sb) * inv255,
 					);
+				} else if (opCode === 3) {
+					r = sr < dr ? sr : dr;
+					g = sg < dg ? sg : dg;
+					b = sb < db ? sb : db;
+				} else if (opCode === 4) {
+					r = sr > dr ? sr : dr;
+					g = sg > dg ? sg : dg;
+					b = sb > db ? sb : db;
+				} else if (opCode === 5) {
+					r = sr > dr ? sr - dr : dr - sr;
+					g = sg > dg ? sg - dg : dg - sg;
+					b = sb > db ? sb - db : db - sb;
+				} else {
+					r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+					g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+					b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
 				}
 				dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 			} else if (da === 0) {
@@ -16884,7 +16984,7 @@ export class VirtualCanvasRenderingContext2D {
 					br = 255 - (255 - sr) * (255 - dr) * inv255;
 					bg = 255 - (255 - sg) * (255 - dg) * inv255;
 					bb = 255 - (255 - sb) * (255 - db) * inv255;
-				} else {
+				} else if (opCode === 2) {
 					br =
 						dr < 128
 							? 2 * dr * sr * inv255
@@ -16897,6 +16997,22 @@ export class VirtualCanvasRenderingContext2D {
 						db < 128
 							? 2 * db * sb * inv255
 							: 255 - 2 * (255 - db) * (255 - sb) * inv255;
+				} else if (opCode === 3) {
+					br = sr < dr ? sr : dr;
+					bg = sg < dg ? sg : dg;
+					bb = sb < db ? sb : db;
+				} else if (opCode === 4) {
+					br = sr > dr ? sr : dr;
+					bg = sg > dg ? sg : dg;
+					bb = sb > db ? sb : db;
+				} else if (opCode === 5) {
+					br = sr > dr ? sr - dr : dr - sr;
+					bg = sg > dg ? sg - dg : dg - sg;
+					bb = sb > db ? sb - db : db - sb;
+				} else {
+					br = sr + dr - 2 * sr * dr * inv255;
+					bg = sg + dg - 2 * sg * dg * inv255;
+					bb = sb + db - 2 * sb * db * inv255;
 				}
 				const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
 				const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
