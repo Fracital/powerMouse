@@ -3559,7 +3559,7 @@ function pruneLegacyFontFaceSrc(rawValue: string): string {
 	return modern.join(', ');
 }
 
-const SCOPE_CSS_CACHE_MAX_ENTRIES = 64;
+const SCOPE_CSS_CACHE_MAX_ENTRIES = 512;
 const SCOPE_CSS_CACHE_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
 
 interface ScopeCSSCacheEntry {
