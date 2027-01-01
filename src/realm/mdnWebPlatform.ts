@@ -14,6 +14,7 @@ const LEGACY_DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
 	NoModificationAllowedError: 7,
 	NotFoundError: 8,
 	NotSupportedError: 9,
+	InUseAttributeError: 10,
 	InvalidStateError: 11,
 	SyntaxError: 12,
 	InvalidModificationError: 13,
