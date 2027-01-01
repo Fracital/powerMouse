@@ -286,9 +286,51 @@ function fetchOnly(text: string): boolean {
 	return false;
 }
 
-/** whether the first bytes of a response `orbByHeaders` left to them block it */
-let latin1Decoder: TextDecoder | undefined;
+const orbUtf8Decoder = new TextDecoder('utf-8');
 
+function isAsciiBytes(bytes: Uint8Array): boolean {
+	const len = bytes.length;
+	let i = 0;
+	// Align to 4 bytes before reading Uint32 words.
+	const prefix = (4 - (bytes.byteOffset & 3)) & 3;
+	const alignEnd = prefix < len ? prefix : len;
+	for (; i < alignEnd; i++) {
+		if (bytes[i] >= 0x80) return false;
+	}
+	const wordCount = (len - i) >>> 2;
+	if (wordCount > 0) {
+		const words = new Uint32Array(
+			bytes.buffer,
+			bytes.byteOffset + i,
+			wordCount,
+		);
+		for (let w = 0; w < wordCount; w++) {
+			if ((words[w] & 0x80808080) !== 0) return false;
+		}
+		i += wordCount << 2;
+	}
+	for (; i < len; i++) {
+		if (bytes[i] >= 0x80) return false;
+	}
+	return true;
+}
+
+function decodeOrbHead(head: Uint8Array): string {
+	if (isAsciiBytes(head)) return orbUtf8Decoder.decode(head);
+	if (head.length <= 0x4000) {
+		return String.fromCharCode.apply(null, head as unknown as number[]);
+	}
+	let text = '';
+	for (let i = 0; i < head.length; i += 0x4000) {
+		text += String.fromCharCode.apply(
+			null,
+			head.subarray(i, i + 0x4000) as unknown as number[],
+		);
+	}
+	return text;
+}
+
+/** whether the first bytes of a response `orbByHeaders` left to them block it */
 export function orbSniff(
 	headers: Headers,
 	status: number,
@@ -304,7 +346,7 @@ export function orbSniff(
 		type.startsWith('video/')
 	)
 		return true;
-	let text = (latin1Decoder ??= new TextDecoder('latin1')).decode(head);
+	let text = decodeOrbHead(head);
 	// a byte order mark is not content
 	const c0 = text.charCodeAt(0);
 	if (c0 >= 0xef) {
