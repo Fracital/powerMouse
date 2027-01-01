@@ -397,7 +397,9 @@ function toCDPStyle(
 ): CDPCSSStyle {
 	const cssProperties: CDPCSSProperty[] = [];
 	const parts: string[] = [];
-	for (const [name, rawVal] of Object.entries(styleMap)) {
+	for (const name in styleMap) {
+		if (!Object.prototype.hasOwnProperty.call(styleMap, name)) continue;
+		const rawVal = styleMap[name];
 		const hasBang = rawVal.includes('!');
 		const important = hasBang && CSS_IMPORTANT_END_RE.test(rawVal);
 		const value = important
@@ -621,7 +623,10 @@ export function registerDomCssDomains(
 			if (typeof maybeCssText === 'string' && maybeCssText.length > 0) {
 				Object.assign(out, parseDeclarations(maybeCssText));
 			} else {
-				for (const [k, v] of Object.entries(node.style)) {
+				const styleObj = node.style as Record<string, unknown>;
+				for (const k in styleObj) {
+					if (!Object.prototype.hasOwnProperty.call(styleObj, k)) continue;
+					const v = styleObj[k];
 					if (typeof v === 'string') {
 						out[k] = v;
 					}
