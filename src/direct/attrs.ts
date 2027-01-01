@@ -418,6 +418,57 @@ function fastHttpOriginOf(base: string): string | null {
 	return base.slice(0, i);
 }
 
+function fastHttpBaseDir(base: string, origin: string): string | null {
+	const oLen = origin.length;
+	const bLen = base.length;
+	if (oLen === bLen) return `${origin}/`;
+	const c0 = base.charCodeAt(oLen);
+	if (c0 === 63 || c0 === 35) return `${origin}/`;
+	if (c0 !== 47) return null;
+	let lastSlash = oLen;
+	for (let i = oLen + 1; i < bLen; i++) {
+		const c = base.charCodeAt(i);
+		if (c === 63 || c === 35) break;
+		if (c <= 32 || c >= 127 || c === 92 || c === 37) return null;
+		if (c === 47) {
+			if (i + 1 < bLen && base.charCodeAt(i + 1) === 46) return null;
+			lastSlash = i;
+		}
+	}
+	return base.slice(0, lastSlash + 1);
+}
+
+function isSimpleRelativeUrl(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 47 || c0 === 46 || c0 === 63 || c0 === 35) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 58 ||
+			c === 92 ||
+			c === 37 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return false;
+		}
+		if (c === 63 || c === 35) {
+			return isSafeUrlTail(s, i + 1);
+		}
+		if (c === 47 && i + 1 < len && s.charCodeAt(i + 1) === 46) return false;
+	}
+	return true;
+}
+
 export function resolveMaybe(raw: string, base: string): string | null {
 	if (!raw) return null;
 	const trimmed = raw.trim();
@@ -440,6 +491,12 @@ export function resolveMaybe(raw: string, base: string): string | null {
 				const candidate = scheme + trimmed;
 				if (isCanonicalHttpUrl(candidate)) return candidate;
 			}
+		}
+	} else if (isSimpleRelativeUrl(trimmed)) {
+		const origin = fastHttpOriginOf(base);
+		if (origin !== null) {
+			const dir = fastHttpBaseDir(base, origin);
+			if (dir !== null) return dir + trimmed;
 		}
 	}
 	if (!isExternalUrl(trimmed)) return null;
@@ -465,6 +522,7 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	const n = raw.length;
 	let i = 0;
 	let baseOrigin: string | null | undefined;
+	let baseDir: string | null | undefined;
 	let baseScheme: string | null | undefined;
 	while (i < n) {
 		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
@@ -497,7 +555,7 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 			if (i < n && raw.charCodeAt(i) === 44) i++;
 		}
 		if (!rawUrl) continue;
-		// rawUrl already has no ASCII whitespace; hoist base origin/scheme across candidates.
+		// rawUrl already has no ASCII whitespace; hoist base origin/dir/scheme across candidates.
 		let resolved: string | null = null;
 		const c0 = rawUrl.charCodeAt(0);
 		if (c0 === 104 && isCanonicalHttpUrl(rawUrl)) {
@@ -523,6 +581,13 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 					const candidate = baseScheme + rawUrl;
 					if (isCanonicalHttpUrl(candidate)) resolved = candidate;
 				}
+			}
+		} else if (isSimpleRelativeUrl(rawUrl)) {
+			if (baseOrigin === undefined) baseOrigin = fastHttpOriginOf(baseUrl);
+			if (baseOrigin !== null) {
+				if (baseDir === undefined)
+					baseDir = fastHttpBaseDir(baseUrl, baseOrigin);
+				if (baseDir !== null) resolved = baseDir + rawUrl;
 			}
 		}
 		if (resolved === null) {
