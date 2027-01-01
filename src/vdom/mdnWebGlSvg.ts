@@ -3943,6 +3943,243 @@ export class VirtualWebGLRenderingContext {
 		}
 	}
 
+	private _drawTrianglesDirect(
+		first: number,
+		count: number,
+		eboData: Uint8Array | null,
+		elemSize: number,
+		eboOffset: number,
+	): void {
+		if (this._capabilities.get(GL2_CONSTANTS.RASTERIZER_DISCARD)) return;
+		const surface = this._getActiveColorSurface(false);
+		if (!surface) return;
+		const slot0 = this._boundVao._attribs[0];
+		if (!slot0.enabled || !slot0.buffer || slot0.type !== GL_CONSTANTS.FLOAT)
+			return;
+		const data = slot0.buffer._data;
+		const dataLen = data.byteLength;
+		const stride = slot0.stride > 0 ? slot0.stride : slot0.size * 4;
+		const minReadBytes = Math.min(slot0.size, 2) * 4;
+		const hasY = slot0.size >= 2;
+		const slotOffset = slot0.offset;
+		const useF32 =
+			IS_LITTLE_ENDIAN &&
+			(data.byteOffset & 3) === 0 &&
+			(slotOffset & 3) === 0 &&
+			(stride & 3) === 0;
+		const f32 = useF32
+			? new Float32Array(data.buffer, data.byteOffset, dataLen >>> 2)
+			: null;
+		const baseF32 = slotOffset >>> 2;
+		const strideF32 = stride >>> 2;
+
+		const [vx, vy, vw, vh] = this._viewport;
+		const halfVw = 0.5 * vw;
+		const halfVh = 0.5 * vh;
+		const scissorEnabled = Boolean(
+			this._capabilities.get(GL_CONSTANTS.SCISSOR_TEST),
+		);
+		const w = surface.width;
+		const h = surface.height;
+		const clipX0 = scissorEnabled ? Math.max(0, this._scissor[0]) : 0;
+		const clipY0 = scissorEnabled ? Math.max(0, this._scissor[1]) : 0;
+		const clipX1 = scissorEnabled
+			? Math.min(w, this._scissor[0] + this._scissor[2])
+			: w;
+		const clipY1 = scissorEnabled
+			? Math.min(h, this._scissor[1] + this._scissor[3])
+			: h;
+		const color = this._resolveDrawColor();
+		const c0 = color[0];
+		const c1 = color[1];
+		const c2 = color[2];
+		const c3 = color[3];
+		const [mr, mg, mb, ma] = this._colorMask;
+		const allMask = mr && mg && mb && ma;
+		const pixels = surface.pixels;
+		const useU32 = allMask && IS_LITTLE_ENDIAN && (pixels.byteOffset & 3) === 0;
+		const u32 = useU32
+			? new Uint32Array(
+					pixels.buffer,
+					pixels.byteOffset,
+					pixels.byteLength >>> 2,
+				)
+			: null;
+		const packed = ((c3 << 24) | (c2 << 16) | (c1 << 8) | c0) >>> 0;
+
+		const eboLen = eboData ? eboData.byteLength : 0;
+		const triCount = (count / 3) | 0;
+		for (let t = 0; t < triCount; t++) {
+			let i0: number;
+			let i1: number;
+			let i2: number;
+			if (eboData) {
+				const p0 = eboOffset + t * 3 * elemSize;
+				const p1 = p0 + elemSize;
+				const p2 = p1 + elemSize;
+				if (p2 + elemSize > eboLen) break;
+				if (elemSize === 1) {
+					i0 = eboData[p0];
+					i1 = eboData[p1];
+					i2 = eboData[p2];
+				} else if (elemSize === 2) {
+					i0 = eboData[p0] | (eboData[p0 + 1] << 8);
+					i1 = eboData[p1] | (eboData[p1 + 1] << 8);
+					i2 = eboData[p2] | (eboData[p2 + 1] << 8);
+				} else {
+					i0 =
+						(eboData[p0] |
+							(eboData[p0 + 1] << 8) |
+							(eboData[p0 + 2] << 16) |
+							(eboData[p0 + 3] << 24)) >>>
+						0;
+					i1 =
+						(eboData[p1] |
+							(eboData[p1 + 1] << 8) |
+							(eboData[p1 + 2] << 16) |
+							(eboData[p1 + 3] << 24)) >>>
+						0;
+					i2 =
+						(eboData[p2] |
+							(eboData[p2 + 1] << 8) |
+							(eboData[p2 + 2] << 16) |
+							(eboData[p2 + 3] << 24)) >>>
+						0;
+				}
+			} else {
+				i0 = first + t * 3;
+				i1 = i0 + 1;
+				i2 = i0 + 2;
+			}
+			const b0 = slotOffset + i0 * stride;
+			const b1 = slotOffset + i1 * stride;
+			const b2 = slotOffset + i2 * stride;
+			if (
+				b0 + minReadBytes > dataLen ||
+				b1 + minReadBytes > dataLen ||
+				b2 + minReadBytes > dataLen
+			) {
+				continue;
+			}
+			let ax: number;
+			let ay: number;
+			let bx: number;
+			let by: number;
+			let cx: number;
+			let cy: number;
+			if (f32) {
+				const fi0 = baseF32 + i0 * strideF32;
+				const fi1 = baseF32 + i1 * strideF32;
+				const fi2 = baseF32 + i2 * strideF32;
+				ax = f32[fi0];
+				ay = hasY ? f32[fi0 + 1] : 0;
+				bx = f32[fi1];
+				by = hasY ? f32[fi1 + 1] : 0;
+				cx = f32[fi2];
+				cy = hasY ? f32[fi2 + 1] : 0;
+			} else {
+				ax = readFloat32LE(data, b0);
+				ay = hasY ? readFloat32LE(data, b0 + 4) : 0;
+				bx = readFloat32LE(data, b1);
+				by = hasY ? readFloat32LE(data, b1 + 4) : 0;
+				cx = readFloat32LE(data, b2);
+				cy = hasY ? readFloat32LE(data, b2 + 4) : 0;
+			}
+			const p0x = vx + (ax + 1) * halfVw;
+			const p0y = vy + (ay + 1) * halfVh;
+			const p1x = vx + (bx + 1) * halfVw;
+			const p1y = vy + (by + 1) * halfVh;
+			const p2x = vx + (cx + 1) * halfVw;
+			const p2y = vy + (cy + 1) * halfVh;
+
+			const area = (p1x - p0x) * (p2y - p0y) - (p2x - p0x) * (p1y - p0y);
+			if (Math.abs(area) < 1e-6) continue;
+			const minX = Math.max(clipX0, Math.floor(Math.min(p0x, p1x, p2x)));
+			const maxX = Math.min(clipX1 - 1, Math.ceil(Math.max(p0x, p1x, p2x)));
+			const minY = Math.max(clipY0, Math.floor(Math.min(p0y, p1y, p2y)));
+			const maxY = Math.min(clipY1 - 1, Math.ceil(Math.max(p0y, p1y, p2y)));
+			if (maxX < minX || maxY < minY) continue;
+
+			const sign = area > 0 ? 1 : -1;
+			const dx0 = (p1x - p0x) * sign;
+			const dy0 = (p1y - p0y) * sign;
+			const dx1 = (p2x - p1x) * sign;
+			const dy1 = (p2y - p1y) * sign;
+			const dx2 = (p0x - p2x) * sign;
+			const dy2 = (p0y - p2y) * sign;
+			const startPx = minX + 0.5;
+			const startPy = minY + 0.5;
+			let e0Row = dx0 * (startPy - p0y) - dy0 * (startPx - p0x);
+			let e1Row = dx1 * (startPy - p1y) - dy1 * (startPx - p1x);
+			let e2Row = dx2 * (startPy - p2y) - dy2 * (startPx - p2x);
+
+			if (u32) {
+				for (let y = minY; y <= maxY; y++) {
+					let e0 = e0Row;
+					let e1 = e1Row;
+					let e2 = e2Row;
+					let rowIdx = y * w + minX;
+					for (let x = minX; x <= maxX; x++) {
+						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+							u32[rowIdx] = packed;
+						}
+						e0 -= dy0;
+						e1 -= dy1;
+						e2 -= dy2;
+						rowIdx++;
+					}
+					e0Row += dx0;
+					e1Row += dx1;
+					e2Row += dx2;
+				}
+			} else if (allMask) {
+				for (let y = minY; y <= maxY; y++) {
+					let e0 = e0Row;
+					let e1 = e1Row;
+					let e2 = e2Row;
+					let idx = (y * w + minX) * 4;
+					for (let x = minX; x <= maxX; x++) {
+						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+							pixels[idx] = c0;
+							pixels[idx + 1] = c1;
+							pixels[idx + 2] = c2;
+							pixels[idx + 3] = c3;
+						}
+						e0 -= dy0;
+						e1 -= dy1;
+						e2 -= dy2;
+						idx += 4;
+					}
+					e0Row += dx0;
+					e1Row += dx1;
+					e2Row += dx2;
+				}
+			} else {
+				for (let y = minY; y <= maxY; y++) {
+					let e0 = e0Row;
+					let e1 = e1Row;
+					let e2 = e2Row;
+					let idx = (y * w + minX) * 4;
+					for (let x = minX; x <= maxX; x++) {
+						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+							if (mr) pixels[idx] = c0;
+							if (mg) pixels[idx + 1] = c1;
+							if (mb) pixels[idx + 2] = c2;
+							if (ma) pixels[idx + 3] = c3;
+						}
+						e0 -= dy0;
+						e1 -= dy1;
+						e2 -= dy2;
+						idx += 4;
+					}
+					e0Row += dx0;
+					e1Row += dx1;
+					e2Row += dx2;
+				}
+			}
+		}
+	}
+
 	drawArrays(mode: number, first: number, count: number): void {
 		if (!this._isValidDrawMode(mode)) {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
@@ -3970,6 +4207,10 @@ export class VirtualWebGLRenderingContext {
 		}
 		this._drawCallCount++;
 		if (count === 0) return;
+		if (mode === GL_CONSTANTS.TRIANGLES) {
+			this._drawTrianglesDirect(first, count, null, 0, 0);
+			return;
+		}
 		const indices: number[] = [];
 		for (let i = 0; i < count; i++) indices.push(first + i);
 		this._rasterizeIndices(mode, indices);
@@ -4023,6 +4264,10 @@ export class VirtualWebGLRenderingContext {
 				: type === GL_CONSTANTS.UNSIGNED_SHORT
 					? 2
 					: 4;
+		if (mode === GL_CONSTANTS.TRIANGLES) {
+			this._drawTrianglesDirect(0, count, eboData, elemSize, offset);
+			return;
+		}
 		const indices: number[] = [];
 		for (let i = 0; i < count; i++) {
 			const pos = offset + i * elemSize;
