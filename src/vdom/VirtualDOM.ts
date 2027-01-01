@@ -6240,6 +6240,23 @@ function isValidShadowHost(
 
 const elementPrefixes = new WeakMap<VirtualElement, string>();
 
+/** @internal */
+export function isElementUnfocusable(el: VirtualElement): boolean {
+	if (!el.isConnected || el.matches(':disabled')) return true;
+	if (
+		el.localName === 'input' &&
+		el.getAttribute('type')?.toLowerCase() === 'hidden'
+	) {
+		return true;
+	}
+	let cur: VirtualElement | null = el;
+	while (cur) {
+		if (cur.hasAttribute('hidden') || cur.hasAttribute('inert')) return true;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare readonly nodeType: number;
 	readonly localName: string;
@@ -6370,8 +6387,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	focus(): void {
 		const doc = this._ownerDocument;
-		if (!doc) return;
-		if (!this.isConnected || this.matches(':disabled')) return;
+		if (!doc || isElementUnfocusable(this)) return;
 		const prev = doc._vdomActiveElement;
 		if (prev === this) {
 			if (!doc._suppressHostFocusSync && this.nodeId > 0) {

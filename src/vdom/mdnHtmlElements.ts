@@ -8,6 +8,7 @@ import {
 	VirtualSubmitEvent,
 } from './mdnEvents';
 import {
+	isElementUnfocusable,
 	markVirtualEventTrusted,
 	parseHTMLFragment,
 	registerFocusEventConstructor,
@@ -1402,7 +1403,7 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	focus(): void {
-		if (this.inert || !this.isConnected || this.matches(':disabled')) return;
+		if (this.inert || isElementUnfocusable(this)) return;
 		const doc = this._getOwningDocument();
 		let prev: VirtualElement | null = null;
 		if (doc) {
@@ -5763,7 +5764,7 @@ export class VirtualSVGElement extends VirtualElement {
 	}
 
 	focus(): void {
-		if (!this.isConnected || this.matches(':disabled')) return;
+		if (isElementUnfocusable(this)) return;
 		const doc = this.ownerDocument;
 		let prev: VirtualElement | null = null;
 		if (doc) {
