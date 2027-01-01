@@ -10072,6 +10072,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1838_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1838_1838;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><footer><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s338\"></slot></template></footer></main>",
+			"<p data-n247=\"&#xD83D;&#xDE48;&#xDFF8;&#x110024;&amp;&lt;&gt;&quot;&apos;\" data-p247=\"\u{00e6}\u{262c}\u{1f648}\"></p>",
+			"<track kind=\"captions\"/><dialog>closed</dialog><link rel=\"icon\" href=\"https://n.test/i.png\"/><input type=\"month\"/><embed type=\"application/pdf\"/>",
+			"<svg><defs><circle cx=\"4\" cy=\"4\" r=\"3\" stroke=\"maroon\" fill=\"none\"/></defs></svg>",
+			"<script>const d238=\"</script><noframes></noframes>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><sub>raw238</sub></textarea><title>t338</title><iframe srcdoc=\"<u>i238</u>\"></iframe>",
+			"<video><source src=\"open&#x338",
+			"</footer",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
