@@ -398,6 +398,37 @@ export async function forgetDeviceIds(host?: string) {
 		return;
 	}
 	const hosted = (origin: string) => {
+		let start = 0;
+		if (origin.startsWith('https://')) start = 8;
+		else if (origin.startsWith('http://')) start = 7;
+		if (start > 0 && host.length > 0) {
+			const end = start + host.length;
+			if (
+				end <= origin.length &&
+				(end === origin.length ||
+					origin.charCodeAt(end) === 47 ||
+					origin.charCodeAt(end) === 63 ||
+					origin.charCodeAt(end) === 35)
+			) {
+				let eq = true;
+				for (let i = 0; i < host.length; i++) {
+					const c = origin.charCodeAt(start + i);
+					if (
+						c !== host.charCodeAt(i) ||
+						(c < 97 && c !== 45 && c !== 46 && (c < 48 || c > 57)) ||
+						c > 122
+					) {
+						eq = false;
+						break;
+					}
+				}
+				if (eq && !host.includes('..') && host.charCodeAt(0) !== 46) {
+					const lastDot = host.lastIndexOf('.');
+					const lastFirst = host.charCodeAt(lastDot + 1);
+					if (lastFirst >= 97 && lastFirst <= 122) return true;
+				}
+			}
+		}
 		try {
 			return new URL(origin).hostname === host;
 		} catch (error) {
