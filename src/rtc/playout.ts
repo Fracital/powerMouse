@@ -153,13 +153,16 @@ export class Playout<T> {
 	#maxMs: number;
 	#discard: (value: T) => void;
 	#held: Held<T>[] = [];
+	#heldUnits = 0;
 	/** the time after the last frame taken (NetEq's sync buffer end); null before a stream's first */
 	#next: number | null = null;
 	#targetMs: number;
 	/** the arrivals of the last `HISTORY_MS`: when, and that less the media time, in ms */
 	#arrivals: { time: number; late: number }[] = [];
+	#arrivalsHead = 0;
 	/** every packet of the last `HISTORY_MS` of media time, and the tick it came in (NetEq's packet arrival history) */
 	#history: { time: number; at: number; reordered: boolean }[] = [];
+	#historyHead = 0;
 	/** the media time of the latest arrival: one before it came out of order */
 	#latest: number | null = null;
 	#latestTick = 0;
@@ -201,9 +204,7 @@ export class Playout<T> {
 	}
 
 	#heldMs(): number {
-		let units = 0;
-		for (const held of this.#held) units += held.length;
-		return units / this.#rate;
+		return this.#heldUnits / this.#rate;
 	}
 
 	/**
@@ -218,9 +219,12 @@ export class Playout<T> {
 			Math.abs(time - reference) > JUMP_MS * this.#rate
 		) {
 			for (const held of this.#held.splice(0)) this.#discard(held.value);
+			this.#heldUnits = 0;
 			this.#next = null;
 			this.#arrivals = [];
+			this.#arrivalsHead = 0;
 			this.#history = [];
+			this.#historyHead = 0;
 			this.#latest = null;
 		}
 		if (!counted) this.arrived(time, now);
@@ -237,9 +241,11 @@ export class Playout<T> {
 			return;
 		}
 		this.#held.splice(at, 0, { time, length, value, came: now });
+		this.#heldUnits += length;
 		if (this.#heldMs() > this.#maxMs) {
 			// more than the buffer may hold: the oldest goes
 			const [oldest] = this.#held.splice(0, 1);
+			this.#heldUnits -= oldest.length;
 			this.stats.dropped++;
 			if (this.#next !== null)
 				this.#next = Math.max(this.#next, oldest.time + oldest.length);
@@ -256,22 +262,38 @@ export class Playout<T> {
 		// it has, is not counted at all; one older than its newest is kept
 		// but does not set how late the others are)
 		const history = this.#history;
-		const newest = history.at(-1)?.time ?? -Infinity;
-		if (
-			time < newest - HISTORY_MS * this.#rate ||
-			history.some((arrival) => arrival.time === time)
-		)
-			return;
+		let historyHead = this.#historyHead;
+		const historyLen = history.length;
+		const newest =
+			historyLen > historyHead ? history[historyLen - 1].time : -Infinity;
+		const windowUnits = HISTORY_MS * this.#rate;
+		if (time < newest - windowUnits) return;
 		const reordered = time < newest;
-		history.splice(
-			reordered
-				? history.findIndex((arrival) => arrival.time > time)
-				: history.length,
-			0,
-			{ time, at: tick, reordered },
-		);
-		while (history[0].time < history.at(-1)!.time - HISTORY_MS * this.#rate)
-			history.shift();
+		if (reordered || time === newest) {
+			for (let i = historyHead; i < historyLen; i++) {
+				if (history[i].time === time) return;
+			}
+		}
+		if (reordered) {
+			let insertAt = historyHead;
+			while (insertAt < historyLen && history[insertAt].time <= time)
+				insertAt++;
+			history.splice(insertAt, 0, { time, at: tick, reordered: true });
+		} else {
+			history.push({ time, at: tick, reordered: false });
+		}
+		const historyCutoff = history[history.length - 1].time - windowUnits;
+		while (
+			historyHead < history.length &&
+			history[historyHead].time < historyCutoff
+		) {
+			historyHead++;
+		}
+		if (historyHead >= 64 && historyHead * 2 >= history.length) {
+			history.splice(0, historyHead);
+			historyHead = 0;
+		}
+		this.#historyHead = historyHead;
 		if (this.#latest !== null && time < this.#latest) {
 			// one that came out of order: as late as it came after the latest
 			this.#reordered.add(
@@ -295,12 +317,25 @@ export class Playout<T> {
 		if (last === null) return;
 		this.#reordered.add(0);
 		const arrivals = this.#arrivals;
+		let arrivalsHead = this.#arrivalsHead;
 		arrivals.push({ time, late: tick - lastTick - (time - last) / this.#rate });
-		while (time - arrivals[0].time > HISTORY_MS * this.#rate) arrivals.shift();
+		while (
+			arrivalsHead < arrivals.length &&
+			time - arrivals[arrivalsHead].time > windowUnits
+		) {
+			arrivalsHead++;
+		}
+		if (arrivalsHead >= 64 && arrivalsHead * 2 >= arrivals.length) {
+			arrivals.splice(0, arrivalsHead);
+			arrivalsHead = 0;
+		}
+		this.#arrivalsHead = arrivalsHead;
 		// how much later than it should have, after the packet before the
 		// history (or the latest that came sooner than that one would say)
 		let delay = 0;
-		for (const arrival of arrivals) delay = Math.max(0, delay + arrival.late);
+		for (let i = arrivalsHead; i < arrivals.length; i++) {
+			delay = Math.max(0, delay + arrivals[i].late);
+		}
 		this.#delay = delay;
 		if (this.#interval === null) this.#interval = tick;
 		else if (tick - this.#interval > INTERVAL_MS) {
@@ -348,26 +383,6 @@ export class Playout<T> {
 			Math.max(target, this.frameMs),
 		);
 		this.stats.targetMs = this.#targetMs;
-	}
-
-	/** how far behind the packet of the history that came soonest for its time the sound of `time` is at `now` (NetEq's GetDelayMs), and the most a packet of it came behind that one */
-	#behind(time: number, now: number): { delay: number; most: number } {
-		let soonest = Infinity;
-		let latest = -Infinity;
-		for (const arrival of this.#history) {
-			if (arrival.reordered) continue;
-			const late = arrival.at - arrival.time / this.#rate;
-			soonest = Math.min(soonest, late);
-			latest = Math.max(latest, late);
-		}
-		if (soonest === Infinity) return { delay: 0, most: 0 };
-		return {
-			delay: Math.max(
-				0,
-				Math.floor(now / TICK_MS) * TICK_MS - time / this.#rate - soonest,
-			),
-			most: latest - soonest,
-		};
 	}
 
 	/**
@@ -418,7 +433,28 @@ export class Playout<T> {
 				if (head.time <= next) {
 					// the frame due is here
 					if (last === 'expand') return 'normal';
-					const { delay, most } = this.#behind(next - future, now);
+					// Inline #behind(next - future, now) to avoid per-decide object allocation.
+					const history = this.#history;
+					let soonest = Infinity;
+					let latest = -Infinity;
+					for (let i = this.#historyHead; i < history.length; i++) {
+						const arrival = history[i];
+						if (arrival.reordered) continue;
+						const late = arrival.at - arrival.time / this.#rate;
+						if (late < soonest) soonest = late;
+						if (late > latest) latest = late;
+					}
+					let delay = 0;
+					let most = 0;
+					if (soonest !== Infinity) {
+						delay = Math.max(
+							0,
+							Math.floor(now / TICK_MS) * TICK_MS -
+								(next - future) / this.#rate -
+								soonest,
+						);
+						most = latest - soonest;
+					}
 					const high = target + most + LIMIT_MS;
 					if (delay >= FAST * high) return 'fast';
 					if (now - this.#scaled >= TIMESCALE_MS) {
@@ -444,6 +480,7 @@ export class Playout<T> {
 	take(): T | null {
 		const [playing] = this.#held.splice(0, 1);
 		if (!playing) return null;
+		this.#heldUnits -= playing.length;
 		this.#next = playing.time + playing.length;
 		this.frameMs = playing.length / this.#rate;
 		this.stats.played++;
@@ -476,6 +513,7 @@ export class Playout<T> {
 	/** give up everything held, for a stream that ends */
 	clear() {
 		this.#next = null;
+		this.#heldUnits = 0;
 		for (const held of this.#held.splice(0)) this.#discard(held.value);
 	}
 }
