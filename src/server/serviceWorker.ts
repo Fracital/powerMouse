@@ -1064,10 +1064,7 @@ serviceWorkers.setEnvironment({
 			// ignore invalid client URL
 		}
 		if (!directory) {
-			directory =
-				[...controllers.values()]
-					.filter((ref) => ref.host)
-					.sort((a, b) => b.serial - a.serial)[0]?.directory ?? '';
+			directory = latestHostController()?.directory ?? '';
 		}
 		return {
 			url: bound.url ?? bound.client.href,
@@ -1082,11 +1079,17 @@ serviceWorkers.setEnvironment({
 	host(directory) {
 		const own = directory ? controllers.get(directory)?.host : undefined;
 		if (own) return own;
-		return [...controllers.values()]
-			.filter((ref) => ref.host)
-			.sort((a, b) => b.serial - a.serial)[0]?.host;
+		return latestHostController()?.host;
 	},
 });
+
+function latestHostController(): ControllerRef | undefined {
+	let best: ControllerRef | undefined;
+	for (const ref of controllers.values()) {
+		if (ref.host && (!best || ref.serial > best.serial)) best = ref;
+	}
+	return best;
+}
 
 // every controller's contexts hear what the worker tells an extension's
 // (storage changes), and the controllers what changed of the extensions

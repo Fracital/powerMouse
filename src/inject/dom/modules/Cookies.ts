@@ -403,7 +403,7 @@ export class CookiesModule extends Module<DocumentClient> {
 			}
 			if (cookieMatches(cookie, url, context)) shown.push(cookie);
 		}
-		shown.sort(compareCookies);
+		if (shown.length > 1) shown.sort(compareCookies);
 		const out = formatCookies(shown);
 		if (view) {
 			view.cached = out;
@@ -594,6 +594,11 @@ export class CookiesModule extends Module<DocumentClient> {
 	#withUnsettled(list: JarCookie[]): JarCookie[] {
 		if (!this.#unsettled.size) return list;
 		const now = Date.now();
+		if (this.#unsettled.size === 1) {
+			const only = this.#unsettled.values().next().value!;
+			applyWrite(list, only.cookie, now);
+			return list;
+		}
 		for (const { cookie } of [...this.#unsettled.values()].sort(
 			(a, b) => a.seq - b.seq,
 		))
