@@ -9560,6 +9560,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1742_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1742_1742;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><details><summary>Sum</summary><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s242\"></slot></template></details></aside>",
+			"<span data-d151=\"&#xD83D;&#xDE2E;&#xDFFE;&#x110014;&amp;&lt;&gt;&quot;&apos;\" data-e151=\"\u{00f6}\u{261c}\u{1f62e}\"></span>",
+			"<area/><output>42</output><link rel=\"preconnect\" href=\"https://e.test\"/><input type=\"radio\"/><hr/>",
+			"<svg><defs><line x1=\"1\" y1=\"2\" x2=\"9\" y2=\"8\" stroke=\"maroon\"/></defs></svg>",
+			"<script>const m142=\"</script><noframes></noframes>\";</script><style>colgroup{content:\"</style>\"}</style>",
+			"<textarea><small>raw142</small></textarea><title>t242</title><iframe srcdoc=\"<b>i142</b>\"></iframe>",
+			"<track kind=\"captions\" src=\"open&#x242",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
