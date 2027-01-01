@@ -192,6 +192,7 @@ export function fastHttpStripHash(url: string): string | null {
 			c <= 32 ||
 			c >= 127 ||
 			c === 34 ||
+			c === 37 ||
 			c === 39 ||
 			c === 60 ||
 			c === 62 ||
