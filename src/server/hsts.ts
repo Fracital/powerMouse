@@ -124,11 +124,7 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 	const cacheable = value.length <= 128;
 	if (cacheable) {
 		const cached = hstsParseCache.get(value);
-		if (cached !== undefined) {
-			hstsParseCache.delete(value);
-			hstsParseCache.set(value, cached);
-			return cached;
-		}
+		if (cached !== undefined) return cached;
 	}
 	const result = parseHstsUncached(value);
 	if (cacheable) {
