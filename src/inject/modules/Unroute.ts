@@ -330,11 +330,12 @@ export function unrouteCSS(
 					)
 				: inner;
 			if (token.includes('\\')) token = token.replace(CSS_ESCAPE_RE, '$1');
-			try {
-				token = decodeURIComponent(token);
-			} catch (error) {
-				// not percent-encoded
-			}
+			if (token.includes('%'))
+				try {
+					token = decodeURIComponent(token);
+				} catch (error) {
+					// not percent-encoded
+				}
 			if (!serialized && !markup) return `url(${token})`;
 			const css = serializeCSSURL(`url(${token.trim()})`);
 			if (!markup) return css;

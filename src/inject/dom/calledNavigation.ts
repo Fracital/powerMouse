@@ -668,11 +668,12 @@ export function calledNavigation(
 	const applyFragment = (url: string, keep: boolean) => {
 		if (keep) return;
 		let name = fragmentOf(url) ?? '';
-		try {
-			name = decodeURIComponent(name);
-		} catch (error) {
-			// as written
-		}
+		if (name.includes('%'))
+			try {
+				name = decodeURIComponent(name);
+			} catch (error) {
+				// as written
+			}
 		const document = global.document;
 		const target = name
 			? ((Reflect.apply(natives.getElementById, document, [

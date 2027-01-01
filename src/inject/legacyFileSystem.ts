@@ -437,7 +437,8 @@ export function partitionLegacyFileSystem(
 			let decoded = '';
 			for (let i = 2; i < segments.length; i++) {
 				if (i > 2) decoded += '/';
-				decoded += decodeURIComponent(segments[i]);
+				const seg = segments[i];
+				decoded += seg.includes('%') ? decodeURIComponent(seg) : seg;
 			}
 			path = resolvePath('/', decoded);
 		} catch (error) {

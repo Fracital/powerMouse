@@ -15,7 +15,7 @@ const CREDENTIALS_INCLUDE: RequestInit = { credentials: 'include' };
 
 function pathnameName(pathname: string): string {
 	const segment = pathname.slice(pathname.lastIndexOf('/') + 1);
-	if (!segment) return '';
+	if (!segment || !segment.includes('%')) return segment;
 	try {
 		return decodeURIComponent(segment);
 	} catch {
@@ -27,12 +27,15 @@ function pathnameName(pathname: string): string {
 function dispositionName(header: string | null): string | null {
 	if (!header) return null;
 	const extended = EXTENDED_RE.exec(header);
-	if (extended)
+	if (extended) {
+		const rawName = extended[2].trim();
+		if (!rawName.includes('%')) return rawName;
 		try {
-			return decodeURIComponent(extended[2].trim());
+			return decodeURIComponent(rawName);
 		} catch (error) {
 			// not percent-encoded after all: the plain form below
 		}
+	}
 	const plain = PLAIN_RE.exec(header);
 	// the header's bytes, which Chrome reads as UTF-8, and names the file
 	// from its URL when they are not

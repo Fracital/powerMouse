@@ -223,11 +223,12 @@ export default class FragmentModule extends Module<DocumentClient> {
 			const written = directive === -1 ? text : text.slice(0, directive);
 			if (!written) return;
 			let decoded = written;
-			try {
-				decoded = decodeURIComponent(written);
-			} catch (error) {
-				// as written
-			}
+			if (written.includes('%'))
+				try {
+					decoded = decodeURIComponent(written);
+				} catch (error) {
+					// as written
+				}
 			const targetId = client.obfuscateId
 				? client.obfuscateId(decoded)
 				: decoded;

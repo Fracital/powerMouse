@@ -515,11 +515,12 @@ function jsSample(url: string): string {
 	// (as the URL parser keeps it: no tab or line break, nothing of C0 or a
 	// space around it)
 	let code = url.replace(JS_TRIM_RE, '').slice('javascript:'.length);
-	try {
-		code = decodeURIComponent(code);
-	} catch (error) {
-		// not percent-encoded
-	}
+	if (code.includes('%'))
+		try {
+			code = decodeURIComponent(code);
+		} catch (error) {
+			// not percent-encoded
+		}
 	return `javascript:${code}`.slice(0, 40);
 }
 
