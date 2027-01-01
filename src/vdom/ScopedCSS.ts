@@ -1463,7 +1463,8 @@ export function rewriteCssUrls(
 	baseUrl?: string,
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string,
 ): string {
-	const normalized = decodeCssEscapes(value, false);
+	const normalized =
+		value.indexOf('\\') < 0 ? value : decodeCssEscapes(value, false);
 	if (normalized.indexOf('(') < 0 || !URL_FUNC_RE.test(normalized)) {
 		return normalized;
 	}
@@ -4318,13 +4319,13 @@ export function scopeCSS(
 			) {
 				value = rewriteFontFamilyValue(value, fonts);
 			}
-			const declText = d.important
+			if (out.length > 0) out += ' ';
+			out += d.important
 				? `${property}: ${value} !important;`
 				: `${property}: ${value};`;
-			out = out.length === 0 ? declText : `${out} ${declText}`;
 			if (rootRemDecl) {
 				if (emitRootRemInline) {
-					out = `${out} ${rootRemDecl}`;
+					out += ` ${rootRemDecl}`;
 				} else if (outRootRemDecls) {
 					outRootRemDecls.push(rootRemDecl);
 				}
