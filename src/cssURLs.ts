@@ -129,10 +129,12 @@ export function originalOf(
  * Route every url() in a raw CSS value (a single declaration value, a custom
  * property, or anything css-tree can't parse) through the binary route.
  */
+const HAS_URL_RE = /url\(/i;
+
 export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 	if (
 		!value.includes('(') ||
-		(!value.includes('u') && !value.includes('U') && !value.includes('\\'))
+		(!value.includes('\\') && !HAS_URL_RE.test(value))
 	) {
 		return value;
 	}
