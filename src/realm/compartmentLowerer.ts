@@ -1893,6 +1893,13 @@ export function lowerCompartmentScript(
 		if (isReservedInternalName(name)) {
 			hasReservedInternalDecl = true;
 		}
+		if (scope === scriptScope) {
+			const prev = scope.bindings.get(name);
+			if (prev !== undefined && (prev === 'lex' || storage === 'lex')) {
+				bail('redeclaration');
+				return;
+			}
+		}
 		if (!scope.bindings.has(name)) {
 			scope.bindings.set(name, storage);
 		}
