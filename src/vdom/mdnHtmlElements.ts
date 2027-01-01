@@ -45,6 +45,7 @@ const docDialogModalHooks = new WeakMap<
 	(dialog: VirtualElement, isModalOpen: boolean) => void
 >();
 const slotManualNodes = new WeakMap<VirtualElement, VirtualNode[]>();
+const nodeManualSlot = new WeakMap<VirtualNode, VirtualHTMLSlotElement>();
 
 export function setDocumentDialogModalHook(
 	doc: VirtualDocument,
@@ -6419,7 +6420,30 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 				next.push(n);
 			}
 		}
+		for (const oldNode of prev) {
+			if (!seen.has(oldNode) && nodeManualSlot.get(oldNode) === this) {
+				nodeManualSlot.delete(oldNode);
+			}
+		}
+		const affectedOldSlots = new Set<VirtualHTMLSlotElement>();
+		for (const n of next) {
+			const oldSlot = nodeManualSlot.get(n);
+			if (oldSlot !== undefined && oldSlot !== this) {
+				const oldList = slotManualNodes.get(oldSlot);
+				if (oldList) {
+					const idx = oldList.indexOf(n);
+					if (idx !== -1) {
+						oldList.splice(idx, 1);
+						affectedOldSlots.add(oldSlot);
+					}
+				}
+			}
+			nodeManualSlot.set(n, this);
+		}
 		slotManualNodes.set(this, next);
+		for (const oldSlot of affectedOldSlots) {
+			scheduleSlotChangeEvent(oldSlot);
+		}
 		const changed =
 			prev.length !== next.length || prev.some((v, i) => v !== next[i]);
 		if (changed) {
