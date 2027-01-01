@@ -6334,7 +6334,6 @@ export class VirtualCanvasRenderingContext2D {
 			st.lineCap !== 'round' &&
 			st.globalCompositeOperation === 'source-over' &&
 			typeof st.strokeStyle === 'string' &&
-			st.strokeColor.a * st.globalAlpha >= 1 &&
 			IS_LITTLE_ENDIAN
 		) {
 			const cw = this.canvas.width;
@@ -6346,18 +6345,28 @@ export class VirtualCanvasRenderingContext2D {
 				(buf.byteOffset & 3) === 0 &&
 				(buf.byteLength & 3) === 0
 			) {
+				const sc = st.strokeColor;
+				const srcA = clampUnit(sc.a * st.globalAlpha);
+				if (srcA === 0) return;
 				const u32 = new Uint32Array(
 					buf.buffer,
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const sc = st.strokeColor;
+				const opaque = srcA >= 1;
+				const sr = sc.r;
+				const sg = sc.g;
+				const sb = sc.b;
 				const packed =
-					((255 << 24) |
-						((clampByte(sc.b) & 255) << 16) |
-						((clampByte(sc.g) & 255) << 8) |
-						(clampByte(sc.r) & 255)) >>>
+					((clampByte(srcA * 255) << 24) |
+						((clampByte(sb) & 255) << 16) |
+						((clampByte(sg) & 255) << 8) |
+						(clampByte(sr) & 255)) >>>
 					0;
+				const invSrcA = 1 - srcA;
+				const srA = sr * srcA;
+				const sgA = sg * srcA;
+				const sbA = sb * srcA;
 				const tx = m[4];
 				const ty = m[5];
 				const left = (w < 0 ? x + w : x) + tx;
@@ -6377,10 +6386,46 @@ export class VirtualCanvasRenderingContext2D {
 					const ys = Math.max(0, Math.ceil(sy0 - 0.5));
 					const ye = Math.min(ch - 1, Math.floor(sy1 - 0.5));
 					if (xs > xe || ys > ye) return;
-					const endX = xe + 1;
-					for (let py = ys; py <= ye; py++) {
-						const row = py * cw;
-						u32.fill(packed, row + xs, row + endX);
+					if (opaque) {
+						const endX = xe + 1;
+						for (let py = ys; py <= ye; py++) {
+							const row = py * cw;
+							u32.fill(packed, row + xs, row + endX);
+						}
+					} else {
+						for (let py = ys; py <= ye; py++) {
+							const row = py * cw;
+							for (let px = xs; px <= xe; px++) {
+								const pIdx = row + px;
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									const r = clampByte(srA + (dp & 255) * invSrcA);
+									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstFactor = (da / 255) * invSrcA;
+									const outA = srcA + dstFactor;
+									const invA = 1 / outA;
+									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+									const g = clampByte(
+										(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+									);
+									const b = clampByte(
+										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+									);
+									u32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
+							}
+						}
 					}
 				};
 				const hX0 = left - capExt;

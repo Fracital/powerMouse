@@ -88,3 +88,41 @@ test('strokeRect 4-strip u32.fill fast path matches stroke(Path2D) across butt/s
 		assert.deepEqual(run(false), run(true), tc.name);
 	}
 });
+
+test('strokeRect translucent 4-strip u32 fast path matches stroke(Path2D) across empty/opaque/partial dst and caps', async () => {
+	const { VirtualOffscreenCanvas, VirtualPath2D } = await loadModule();
+	const w = 160;
+	const h = 120;
+
+	for (const cap of ['butt', 'square']) {
+		for (const lw of [1, 4, 12]) {
+			for (const ga of [0, 0.5]) {
+				const run = (useRef) => {
+					const c = new VirtualOffscreenCanvas(w, h);
+					const ctx = c.getContext('2d');
+					ctx.fillStyle = '#183048';
+					ctx.fillRect(50, 0, 50, h);
+					ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+					ctx.fillRect(100, 0, 60, h);
+					ctx.strokeStyle = 'rgba(51, 170, 238, 0.8)';
+					ctx.globalAlpha = ga;
+					ctx.lineWidth = lw;
+					ctx.lineCap = cap;
+					if (useRef) {
+						const p = new VirtualPath2D();
+						p.rect(20, 16, 120, 84);
+						ctx.stroke(p);
+					} else {
+						ctx.strokeRect(20, 16, 120, 84);
+					}
+					return c.getPixelBuffer();
+				};
+				assert.deepEqual(
+					run(false),
+					run(true),
+					`translucent ${cap} lw=${lw} ga=${ga}`,
+				);
+			}
+		}
+	}
+});
