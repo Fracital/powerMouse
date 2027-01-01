@@ -9624,6 +9624,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1754_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1754_1754;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s254\"></slot></template></section></main>",
+			"<span data-h163=\"&#xD83D;&#xDE32;&#xDFFE;&#x110016;&amp;&lt;&gt;&quot;&apos;\" data-j163=\"\u{00f8}\u{261e}\u{1f632}\"></span>",
+			"<hr/><progress value=\"0.85\" max=\"1\">85%</progress><link rel=\"prefetch\" href=\"p254.json\"/><input type=\"tel\"/><br/>",
+			"<svg><defs><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" rx=\"1\" fill=\"coral\"/></defs></svg>",
+			"<script>const p154=\"</script><style></style>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><abbr>raw154</abbr></textarea><title>t254</title><noframes><abbr>p154</abbr></noframes>",
+			"<source type=\"audio/ogg\" src=\"open&#x254",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
