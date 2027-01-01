@@ -75,10 +75,34 @@ const MULTI_PART_SUFFIXES = new Set([
 ]);
 
 function isIpAddress(host: string): boolean {
-	if (host.startsWith('[') && host.endsWith(']')) return true;
-	if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
-	if (host.includes(':')) return true;
-	return false;
+	const len = host.length;
+	if (len === 0) return false;
+	if (host.charCodeAt(0) === 91 && host.charCodeAt(len - 1) === 93) return true;
+	if (len >= 7 && len <= 15) {
+		let dots = 0;
+		let digits = 0;
+		let ok = true;
+		for (let i = 0; i < len; i++) {
+			const c = host.charCodeAt(i);
+			if (c >= 48 && c <= 57) {
+				if (++digits > 3) {
+					ok = false;
+					break;
+				}
+			} else if (c === 46) {
+				if (digits === 0 || ++dots > 3) {
+					ok = false;
+					break;
+				}
+				digits = 0;
+			} else {
+				ok = false;
+				break;
+			}
+		}
+		if (ok && dots === 3 && digits > 0) return true;
+	}
+	return host.includes(':');
 }
 
 function normalizeHost(hostname: string): string {
@@ -177,9 +201,8 @@ export function matchCredentialsForUrl(
 	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
 
 	const targetHost = normalizeHost(target.hostname);
-	if (neverSaveHosts.length > 0) {
-		const blocked = new Set(neverSaveHosts.map(normalizeHost));
-		if (blocked.has(targetHost)) return [];
+	for (let i = 0; i < neverSaveHosts.length; i++) {
+		if (normalizeHost(neverSaveHosts[i]) === targetHost) return [];
 	}
 
 	const targetDomain = getRegistrableDomain(targetHost);
