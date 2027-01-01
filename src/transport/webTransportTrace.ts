@@ -58,58 +58,6 @@ export function clean(text: unknown, max = MAX_STEP): string {
 	return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
-function fastCanonicalOrigin(url: string): string | null {
-	const len = url.length;
-	let i: number;
-	if (
-		len > 8 &&
-		url.charCodeAt(0) === 104 &&
-		url.charCodeAt(1) === 116 &&
-		url.charCodeAt(2) === 116 &&
-		url.charCodeAt(3) === 112
-	) {
-		if (
-			url.charCodeAt(4) === 115 &&
-			url.charCodeAt(5) === 58 &&
-			url.charCodeAt(6) === 47 &&
-			url.charCodeAt(7) === 47
-		) {
-			i = 8;
-		} else if (
-			url.charCodeAt(4) === 58 &&
-			url.charCodeAt(5) === 47 &&
-			url.charCodeAt(6) === 47
-		) {
-			i = 7;
-		} else {
-			return null;
-		}
-	} else {
-		return null;
-	}
-	const hostStart = i;
-	let lastLabelStart = i;
-	let prevDot = false;
-	for (; i < len; i++) {
-		const c = url.charCodeAt(i);
-		if (c === 47 || c === 63 || c === 35) break;
-		if (c === 46) {
-			if (i === hostStart || prevDot) return null;
-			prevDot = true;
-			lastLabelStart = i + 1;
-			continue;
-		}
-		prevDot = false;
-		const isLowerAlpha = c >= 97 && c <= 122;
-		const isDigit = c >= 48 && c <= 57;
-		if (!isLowerAlpha && !isDigit && c !== 45) return null;
-	}
-	if (i === hostStart || prevDot) return null;
-	// Require the last label to start with [a-z] so IPv4/numeric/hex hosts use URL.
-	const lastStart = url.charCodeAt(lastLabelStart);
-	if (lastStart < 97 || lastStart > 122) return null;
-	return i === len ? url : url.slice(0, i);
-}
 
 /** a URL as a line may name it: its origin only */
 export function originOf(url: string | URL): string {
