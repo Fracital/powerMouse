@@ -68,6 +68,7 @@ let sharedDecoder: TextDecoder | null = null;
 const shortAsciiScratchA = new Uint8Array(SHORT_ASCII_MAX);
 const shortAsciiScratchB = new Uint8Array(SHORT_ASCII_MAX);
 let batchScratch = new Uint8Array(DEFAULT_BATCH_SCRATCH_BYTES);
+let batchScratchAt9 = batchScratch.subarray(9);
 let sabDrainScratch = new Uint8Array(DEFAULT_SAB_DRAIN_SCRATCH_BYTES);
 let coalesceSkipScratch = new Uint8Array(DEFAULT_COALESCE_SKIP_BYTES);
 
@@ -280,6 +281,7 @@ function ensureBatchScratch(need: number, copyLen: number): void {
 		grown.set(batchScratch.subarray(0, copyLen), 0);
 	}
 	batchScratch = grown;
+	batchScratchAt9 = batchScratch.subarray(9);
 }
 
 function shrinkBatchScratch(): void {
@@ -288,6 +290,7 @@ function shrinkBatchScratch(): void {
 		batchScratch.length > MAX_RETAINED_SCRATCH_BYTES
 	) {
 		batchScratch = new Uint8Array(DEFAULT_BATCH_SCRATCH_BYTES);
+		batchScratchAt9 = batchScratch.subarray(9);
 	}
 }
 
@@ -465,7 +468,9 @@ function writeBatchStr(pos: number, str: string): number {
 		if (!sharedEncoder) sharedEncoder = new TextEncoder();
 		const res = sharedEncoder.encodeInto(
 			s,
-			batchScratch.subarray(pos + 4, pos + 4 + maxBytes),
+			pos === 5
+				? batchScratchAt9
+				: batchScratch.subarray(pos + 4, pos + 4 + maxBytes),
 		);
 		const byteLen = res.written ?? 0;
 		writeU32LE(batchScratch, pos, byteLen);
