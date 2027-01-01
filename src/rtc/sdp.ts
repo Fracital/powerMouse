@@ -121,18 +121,59 @@ export interface CandidateFields {
 	rest: string[];
 }
 export function candidateFields(value: string): CandidateFields | null {
-	const text = value.startsWith('candidate:') ? value.slice(10) : value;
-	const parts = text.split(' ');
-	if (parts.length < 8 || parts[6] !== 'typ') return null;
+	const len = value.length;
+	const s0 = value.startsWith('candidate:') ? 10 : 0;
+	const e0 = value.indexOf(' ', s0);
+	if (e0 === -1) return null;
+	const s1 = e0 + 1;
+	const e1 = value.indexOf(' ', s1);
+	if (e1 === -1) return null;
+	const s2 = e1 + 1;
+	const e2 = value.indexOf(' ', s2);
+	if (e2 === -1) return null;
+	const s3 = e2 + 1;
+	const e3 = value.indexOf(' ', s3);
+	if (e3 === -1) return null;
+	const s4 = e3 + 1;
+	const e4 = value.indexOf(' ', s4);
+	if (e4 === -1) return null;
+	const s5 = e4 + 1;
+	const e5 = value.indexOf(' ', s5);
+	if (e5 === -1) return null;
+	const s6 = e5 + 1;
+	const e6 = value.indexOf(' ', s6);
+	if (
+		e6 !== s6 + 3 ||
+		value.charCodeAt(s6) !== 116 ||
+		value.charCodeAt(s6 + 1) !== 121 ||
+		value.charCodeAt(s6 + 2) !== 112
+	)
+		return null;
+	const s7 = e6 + 1;
+	const e7 = value.indexOf(' ', s7);
+	const type = e7 === -1 ? value.slice(s7) : value.slice(s7, e7);
+	const rest: string[] = [];
+	if (e7 !== -1) {
+		let pos = e7 + 1;
+		for (;;) {
+			const next = value.indexOf(' ', pos);
+			if (next === -1) {
+				rest.push(pos === len ? '' : value.slice(pos));
+				break;
+			}
+			rest.push(value.slice(pos, next));
+			pos = next + 1;
+		}
+	}
 	return {
-		foundation: parts[0],
-		component: parts[1],
-		protocol: parts[2],
-		priority: parts[3],
-		address: parts[4],
-		port: parts[5],
-		type: parts[7],
-		rest: parts.slice(8),
+		foundation: value.slice(s0, e0),
+		component: value.slice(s1, e1),
+		protocol: value.slice(s2, e2),
+		priority: value.slice(s3, e3),
+		address: value.slice(s4, e4),
+		port: value.slice(s5, e5),
+		type,
+		rest,
 	};
 }
 export function candidateLine(fields: CandidateFields): string {
