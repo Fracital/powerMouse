@@ -14057,27 +14057,27 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 	const head = ZLIB_HEAD_SCRATCH;
 	const prev = ZLIB_PREV_SCRATCH;
 	head.fill(-1);
-	prev.fill(-1);
 
 	let out = new Uint8Array(Math.max(256, Math.min(len + 64, (len >>> 2) + 64)));
+	let outLen = out.length;
 	let outPos = 0;
 	let bitBuf = 0;
 	let bitLen = 0;
 
-	const ensureCapacity = (need: number) => {
-		if (outPos + need <= out.length) return;
-		let nextCap = out.length * 2;
+	const growOut = (need: number) => {
+		let nextCap = outLen * 2;
 		while (nextCap < outPos + need) nextCap *= 2;
 		const next = new Uint8Array(nextCap);
 		next.set(out.subarray(0, outPos));
 		out = next;
+		outLen = nextCap;
 	};
 
 	const writeBits = (val: number, bits: number) => {
 		bitBuf |= val << bitLen;
 		bitLen += bits;
 		if (bitLen >= 8) {
-			ensureCapacity(4);
+			if (outPos + 4 > outLen) growOut(4);
 			while (bitLen >= 8) {
 				out[outPos++] = bitBuf & 0xff;
 				bitBuf >>>= 8;
@@ -14093,16 +14093,16 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 	// Single final fixed-Huffman DEFLATE block: BFINAL=1, BTYPE=01.
 	writeBits(0b011, 3);
 
-	const hash3 = (p: number) =>
-		(((raw[p] << 16) | (raw[p + 1] << 8) | raw[p + 2]) * 2654435761) >>> 17;
-
 	let pos = 0;
 	while (pos < len) {
 		let bestLen = 0;
 		let bestDist = 0;
 
 		if (pos + 2 < len) {
-			const h = hash3(pos);
+			const b0 = raw[pos];
+			const b1 = raw[pos + 1];
+			const b2 = raw[pos + 2];
+			const h = (((b0 << 16) | (b1 << 8) | b2) * 2654435761) >>> 17;
 			let cand = head[h];
 			prev[pos & WINDOW_MASK] = cand;
 			head[h] = pos;
@@ -14111,8 +14111,13 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 			let steps = 0;
 			while (cand >= 0 && pos - cand <= WINDOW_SIZE && steps < MAX_CHAIN) {
 				steps++;
-				if (bestLen < 3 || raw[cand + bestLen] === raw[pos + bestLen]) {
-					let m = 0;
+				if (
+					(bestLen < 3 || raw[cand + bestLen] === raw[pos + bestLen]) &&
+					raw[cand] === b0 &&
+					raw[cand + 1] === b1 &&
+					raw[cand + 2] === b2
+				) {
+					let m = 3;
 					while (m < maxLen && raw[cand + m] === raw[pos + m]) {
 						m++;
 					}
@@ -14157,7 +14162,9 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 			if (bestLen <= 16) {
 				const endInsert = Math.min(pos + bestLen, len - 2);
 				for (let p = pos + 1; p < endInsert; p++) {
-					const h = hash3(p);
+					const h =
+						(((raw[p] << 16) | (raw[p + 1] << 8) | raw[p + 2]) * 2654435761) >>>
+						17;
 					prev[p & WINDOW_MASK] = head[h];
 					head[h] = p;
 				}
@@ -14173,7 +14180,7 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 	// End-of-block symbol (256).
 	writeBits(FIXED_LIT_CODE[256], FIXED_LIT_BITS[256]);
 	if (bitLen > 0) {
-		ensureCapacity(1);
+		if (outPos + 1 > outLen) growOut(1);
 		out[outPos++] = bitBuf & 0xff;
 	}
 
@@ -14183,7 +14190,7 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 		return zlibStore(raw);
 	}
 
-	ensureCapacity(4);
+	if (outPos + 4 > outLen) growOut(4);
 	const checksum = adler32(raw);
 	out[outPos++] = (checksum >>> 24) & 0xff;
 	out[outPos++] = (checksum >>> 16) & 0xff;
