@@ -11,6 +11,8 @@
 // popup reads closed and takes no message, the popup has no opener and
 // its name is gone.
 
+import { fastCanonicalHost } from './urlShape';
+
 /** a navigation's side as the documents told it (NavigationHintMessage `coop`) */
 export type OpenerFacts = [
 	/** the window shows its initial about:blank (a popup's first navigation) */
@@ -72,6 +74,11 @@ export function openerPolicy(value: string | null, origin: string): string {
 /** whether an origin is potentially trustworthy (https, or a loopback host) */
 export function trustworthy(origin: string): boolean {
 	if ((origin.charCodeAt(0) | 32) !== 104) return false;
+	const fastHost = fastCanonicalHost(origin);
+	if (fastHost !== null) {
+		if (origin.charCodeAt(4) === 115) return true;
+		return fastHost === 'localhost' || fastHost.endsWith('.localhost');
+	}
 	try {
 		const url = new URL(origin);
 		if (url.protocol === 'https:') return true;

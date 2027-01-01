@@ -20,6 +20,7 @@ import {
 	HolyWispTransport,
 	type HolyWispTransportOptions,
 } from '../transport/holywisp';
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	buildBrowserIdentityHeaders,
 	decodeDomSnapshotPayload,
@@ -686,10 +687,13 @@ class DirectLoaderImpl implements DirectLoader {
 				if (ORIGIN_METHODS.has(method) && !headerMap.has('origin')) {
 					let originVal = init?.origin;
 					if (!originVal && init?.referrer) {
-						try {
-							originVal = new URL(init.referrer).origin;
-						} catch {
-							// ignore
+						originVal = fastCanonicalOrigin(init.referrer) ?? undefined;
+						if (!originVal) {
+							try {
+								originVal = new URL(init.referrer).origin;
+							} catch {
+								// ignore
+							}
 						}
 					}
 					if (originVal) headerMap.set('origin', ['Origin', originVal]);
