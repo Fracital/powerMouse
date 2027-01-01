@@ -1,10 +1,10 @@
-// Shared IEEE 802.3 CRC-32 using slicing-by-4 (zero side effects on import).
+// Shared IEEE 802.3 CRC-32 using slicing-by-8 (zero side effects on import).
 
 let tables: Uint32Array | null = null;
 
 function getTables(): Uint32Array {
 	if (tables !== null) return tables;
-	const t = new Uint32Array(1024);
+	const t = new Uint32Array(2048);
 	for (let n = 0; n < 256; n++) {
 		let c = n;
 		for (let k = 0; k < 8; k++) {
@@ -13,13 +13,11 @@ function getTables(): Uint32Array {
 		t[n] = c >>> 0;
 	}
 	for (let n = 0; n < 256; n++) {
-		const c0 = t[n];
-		const c1 = t[c0 & 0xff] ^ (c0 >>> 8);
-		const c2 = t[c1 & 0xff] ^ (c1 >>> 8);
-		const c3 = t[c2 & 0xff] ^ (c2 >>> 8);
-		t[256 + n] = c1 >>> 0;
-		t[512 + n] = c2 >>> 0;
-		t[768 + n] = c3 >>> 0;
+		let c = t[n];
+		for (let s = 1; s < 8; s++) {
+			c = t[c & 0xff] ^ (c >>> 8);
+			t[s * 256 + n] = c >>> 0;
+		}
 	}
 	tables = t;
 	return t;
@@ -29,20 +27,29 @@ export function crc32(bytes: Uint8Array): number {
 	const t = getTables();
 	let crc = 0xffffffff;
 	const len = bytes.length;
-	const main = len & ~3;
+	const main = len & ~7;
 	let i = 0;
-	for (; i < main; i += 4) {
-		const c =
+	for (; i < main; i += 8) {
+		const lo =
 			crc ^
 			bytes[i] ^
 			(bytes[i + 1] << 8) ^
 			(bytes[i + 2] << 16) ^
 			(bytes[i + 3] << 24);
+		const hi =
+			bytes[i + 4] ^
+			(bytes[i + 5] << 8) ^
+			(bytes[i + 6] << 16) ^
+			(bytes[i + 7] << 24);
 		crc =
-			t[768 + (c & 0xff)] ^
-			t[512 + ((c >>> 8) & 0xff)] ^
-			t[256 + ((c >>> 16) & 0xff)] ^
-			t[c >>> 24];
+			t[1792 + (lo & 0xff)] ^
+			t[1536 + ((lo >>> 8) & 0xff)] ^
+			t[1280 + ((lo >>> 16) & 0xff)] ^
+			t[1024 + (lo >>> 24)] ^
+			t[768 + (hi & 0xff)] ^
+			t[512 + ((hi >>> 8) & 0xff)] ^
+			t[256 + ((hi >>> 16) & 0xff)] ^
+			t[hi >>> 24];
 	}
 	for (; i < len; i++) {
 		crc = t[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
