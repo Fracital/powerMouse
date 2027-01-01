@@ -16856,6 +16856,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3110_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3110_3110;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><nav><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s610\"></slot></template></nav></main>",
+			"<em data-m844=\"&#xD849;&#xE110;&#xE130;&amp;&lt;&gt;&quot;&apos;\" data-n844=\"\u{0314}\u{2826}\u{1f84f}\"></em>",
+			"<hr/><label for=\"z\">v610</label><link rel=\"modulepreload\" href=\"//q.example\"/><input type=\"range\"/><meta name=\"theme-color\"/>",
+			"<svg><g><rect x=\"2\" y=\"3\" width=\"6\" height=\"4\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1510=\"</script><title></title>\";</script><style>ul{content:\"</style>\"}</style>",
+			"<textarea><samp>raw1510</samp></textarea><title>t610</title><iframe srcdoc=\"<kbd>s1510</kbd>\"></iframe>",
+			"<track src=\"open&#x610",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
