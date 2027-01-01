@@ -1950,6 +1950,10 @@ function parseXMLDocument(
 	const doc = new VirtualDocument();
 	doc._isXML = true;
 	const stack: VirtualNode[] = [doc];
+	const nsStack: Array<{
+		defaultNs: string | null;
+		prefixes: Map<string, string> | null;
+	}> = [{ defaultNs, prefixes: null }];
 	const len = xml.length;
 	let pos = 0;
 	let rootCount = 0;
@@ -2086,6 +2090,7 @@ function parseXMLDocument(
 				);
 			}
 			stack.pop();
+			nsStack.pop();
 			pos = gt + 1;
 			continue;
 		}
@@ -2101,15 +2106,8 @@ function parseXMLDocument(
 			);
 		}
 		const tagName = xml.slice(pos + 1, p);
-		let el: VirtualElement;
-		try {
-			el = doc.createElementNS(defaultNs, tagName);
-		} catch {
-			return createParserErrorDocument(
-				`XML parsing error: invalid tag name <${tagName}>`,
-			);
-		}
 		const seenAttrs = new Set<string>();
+		const pendingAttrs: Array<[string, string]> = [];
 		let selfClosing = false;
 		let closed = false;
 
@@ -2176,7 +2174,7 @@ function parseXMLDocument(
 					'XML parsing error: undefined or invalid entity reference',
 				);
 			}
-			el.setAttribute(attrName, attrVal);
+			pendingAttrs.push([attrName, attrVal]);
 			p = endQ + 1;
 		}
 
@@ -2184,6 +2182,103 @@ function parseXMLDocument(
 			return createParserErrorDocument(
 				`XML parsing error: unterminated tag <${tagName}>`,
 			);
+		}
+
+		const parentScope = nsStack[nsStack.length - 1];
+		let scope = parentScope;
+		let clonedScope = false;
+		for (let i = 0; i < pendingAttrs.length; i++) {
+			const [attrName, attrVal] = pendingAttrs[i];
+			if (attrName === 'xmlns') {
+				if (!clonedScope) {
+					scope = {
+						defaultNs: parentScope.defaultNs,
+						prefixes: parentScope.prefixes
+							? new Map(parentScope.prefixes)
+							: null,
+					};
+					clonedScope = true;
+				}
+				scope.defaultNs = attrVal === '' ? null : attrVal;
+			} else if (attrName.startsWith('xmlns:')) {
+				const pfx = attrName.slice(6);
+				if (!pfx) {
+					return createParserErrorDocument(
+						'XML parsing error: invalid namespace declaration',
+					);
+				}
+				if (!clonedScope) {
+					scope = {
+						defaultNs: parentScope.defaultNs,
+						prefixes: parentScope.prefixes
+							? new Map(parentScope.prefixes)
+							: new Map(),
+					};
+					clonedScope = true;
+				} else if (!scope.prefixes) {
+					scope.prefixes = new Map();
+				}
+				const prefixes = scope.prefixes ?? (scope.prefixes = new Map());
+				if (attrVal === '') {
+					prefixes.delete(pfx);
+				} else {
+					prefixes.set(pfx, attrVal);
+				}
+			}
+		}
+
+		let elNs: string | null = scope.defaultNs;
+		const tagColon = tagName.indexOf(':');
+		if (tagColon > 0) {
+			const pfx = tagName.slice(0, tagColon);
+			if (pfx === 'xml') {
+				elNs = 'http://www.w3.org/XML/1998/namespace';
+			} else if (pfx === 'xmlns') {
+				elNs = 'http://www.w3.org/2000/xmlns/';
+			} else {
+				const bound = scope.prefixes?.get(pfx);
+				if (!bound) {
+					return createParserErrorDocument(
+						`XML parsing error: unbound namespace prefix '${pfx}' on <${tagName}>`,
+					);
+				}
+				elNs = bound;
+			}
+		}
+
+		let el: VirtualElement;
+		try {
+			el = doc.createElementNS(elNs, tagName);
+		} catch {
+			return createParserErrorDocument(
+				`XML parsing error: invalid tag name <${tagName}>`,
+			);
+		}
+
+		for (let i = 0; i < pendingAttrs.length; i++) {
+			const [attrName, attrVal] = pendingAttrs[i];
+			if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
+				el.setAttribute(attrName, attrVal);
+				continue;
+			}
+			const attrColon = attrName.indexOf(':');
+			if (attrColon > 0) {
+				const pfx = attrName.slice(0, attrColon);
+				let attrNs: string | undefined;
+				if (pfx === 'xml') {
+					attrNs = 'http://www.w3.org/XML/1998/namespace';
+				} else {
+					attrNs = scope.prefixes?.get(pfx);
+				}
+				if (!attrNs) {
+					return createParserErrorDocument(
+						`XML parsing error: unbound namespace prefix '${pfx}' on attribute '${attrName}'`,
+					);
+				}
+				el.setAttributeNS(attrNs, attrName, attrVal);
+			} else {
+				el.setAttribute(attrName, attrVal);
+			}
 		}
 
 		if (stack.length === 1) {
@@ -2199,6 +2294,7 @@ function parseXMLDocument(
 		}
 		if (!selfClosing) {
 			stack.push(el);
+			nsStack.push(scope);
 		}
 		pos = p;
 		}
