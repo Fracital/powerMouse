@@ -11826,14 +11826,20 @@ function getElementsByClassNameIn(
 	classNames: string,
 	noCopy = false,
 ): VirtualElement[] {
+	const isDoc = root instanceof VirtualDocument;
+	if (isDoc) {
+		const rawCached = root._classQueryCache.get(classNames);
+		if (rawCached !== undefined) return noCopy ? rawCached : rawCached.slice();
+	}
 	const trimmed = classNames.trim();
 	if (trimmed.length === 0) return [];
 	const required = /\s/.test(trimmed) ? trimmed.split(/\s+/) : null;
-	const isDoc = root instanceof VirtualDocument;
 	const cacheKey = isDoc ? (required ? required.join(' ') : trimmed) : '';
 	if (isDoc) {
-		const cached = root._classQueryCache.get(cacheKey);
-		if (cached !== undefined) return cached.slice();
+		if (cacheKey !== classNames) {
+			const cached = root._classQueryCache.get(cacheKey);
+			if (cached !== undefined) return noCopy ? cached : cached.slice();
+		}
 		if (required !== null && root._classQueryCache.size > 0) {
 			const cache = root._classQueryCache;
 			let bestList: VirtualElement[] | null = null;
