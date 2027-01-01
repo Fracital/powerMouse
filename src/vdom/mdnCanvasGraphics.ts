@@ -262,15 +262,32 @@ function multiply4x4Into(
 	a: Float64Array,
 	b: Float64Array,
 ): void {
+	const a0 = a[0],
+		a1 = a[1],
+		a2 = a[2],
+		a3 = a[3];
+	const a4 = a[4],
+		a5 = a[5],
+		a6 = a[6],
+		a7 = a[7];
+	const a8 = a[8],
+		a9 = a[9],
+		a10 = a[10],
+		a11 = a[11];
+	const a12 = a[12],
+		a13 = a[13],
+		a14 = a[14],
+		a15 = a[15];
 	for (let col = 0; col < 4; col++) {
 		const c4 = col * 4;
-		for (let row = 0; row < 4; row++) {
-			out[c4 + row] =
-				a[row] * b[c4] +
-				a[4 + row] * b[c4 + 1] +
-				a[8 + row] * b[c4 + 2] +
-				a[12 + row] * b[c4 + 3];
-		}
+		const b0 = b[c4];
+		const b1 = b[c4 + 1];
+		const b2 = b[c4 + 2];
+		const b3 = b[c4 + 3];
+		out[c4] = a0 * b0 + a4 * b1 + a8 * b2 + a12 * b3;
+		out[c4 + 1] = a1 * b0 + a5 * b1 + a9 * b2 + a13 * b3;
+		out[c4 + 2] = a2 * b0 + a6 * b1 + a10 * b2 + a14 * b3;
+		out[c4 + 3] = a3 * b0 + a7 * b1 + a11 * b2 + a15 * b3;
 	}
 }
 
@@ -3320,6 +3337,9 @@ function blendPackedOpU32(
 	return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+const BLEND_LUT_R = new Float64Array(256);
+const BLEND_LUT_G = new Float64Array(256);
+const BLEND_LUT_B = new Float64Array(256);
 const SEP_LUT_R_U8 = new Uint8Array(256);
 const SEP_LUT_G_U8 = new Uint8Array(256);
 const SEP_LUT_B_U8 = new Uint8Array(256);
@@ -3916,6 +3936,16 @@ function serializeColor(c: RGBA): string {
 		return `#${HEX_DIGITS[(c.r >>> 4) & 15]}${HEX_DIGITS[c.r & 15]}${HEX_DIGITS[(c.g >>> 4) & 15]}${HEX_DIGITS[c.g & 15]}${HEX_DIGITS[(c.b >>> 4) & 15]}${HEX_DIGITS[c.b & 15]}`;
 	}
 	return `rgba(${c.r}, ${c.g}, ${c.b}, ${Number(c.a.toFixed(4))})`;
+}
+
+const serializedColorCache = new WeakMap<RGBA, string>();
+
+function serializeColorCached(c: RGBA): string {
+	const cached = serializedColorCache.get(c);
+	if (cached !== undefined) return cached;
+	const out = serializeColor(c);
+	serializedColorCache.set(c, out);
+	return out;
 }
 
 export class VirtualCanvasGradient {
@@ -4521,22 +4551,22 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	set fillStyle(value: VirtualCanvasStyle) {
-		if (
-			value instanceof VirtualCanvasGradient ||
-			value instanceof VirtualCanvasPattern
-		) {
-			this._state.fillStyle = value;
-			this._state.fillStyleRaw = null;
-			return;
-		}
 		if (typeof value === 'string') {
 			if (value === this._state.fillStyleRaw) return;
 			const parsed = parseCssColor(value);
 			if (parsed) {
 				this._state.fillStyleRaw = value;
 				this._state.fillColor = parsed;
-				this._state.fillStyle = serializeColor(parsed);
+				this._state.fillStyle = serializeColorCached(parsed);
 			}
+			return;
+		}
+		if (
+			value instanceof VirtualCanvasGradient ||
+			value instanceof VirtualCanvasPattern
+		) {
+			this._state.fillStyle = value;
+			this._state.fillStyleRaw = null;
 		}
 	}
 
@@ -4545,22 +4575,22 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	set strokeStyle(value: VirtualCanvasStyle) {
-		if (
-			value instanceof VirtualCanvasGradient ||
-			value instanceof VirtualCanvasPattern
-		) {
-			this._state.strokeStyle = value;
-			this._state.strokeStyleRaw = null;
-			return;
-		}
 		if (typeof value === 'string') {
 			if (value === this._state.strokeStyleRaw) return;
 			const parsed = parseCssColor(value);
 			if (parsed) {
 				this._state.strokeStyleRaw = value;
 				this._state.strokeColor = parsed;
-				this._state.strokeStyle = serializeColor(parsed);
+				this._state.strokeStyle = serializeColorCached(parsed);
 			}
+			return;
+		}
+		if (
+			value instanceof VirtualCanvasGradient ||
+			value instanceof VirtualCanvasPattern
+		) {
+			this._state.strokeStyle = value;
+			this._state.strokeStyleRaw = null;
 		}
 	}
 
@@ -4711,7 +4741,7 @@ export class VirtualCanvasRenderingContext2D {
 			const parsed = parseCssColor(value);
 			if (parsed) {
 				this._state.shadowColorRgba = parsed;
-				this._state.shadowColor = serializeColor(parsed);
+				this._state.shadowColor = serializeColorCached(parsed);
 			}
 		}
 	}
@@ -5343,9 +5373,9 @@ export class VirtualCanvasRenderingContext2D {
 						((sg & 255) << 8) |
 						(sr & 255)) >>>
 					0;
-				const lutR = new Float64Array(256);
-				const lutG = new Float64Array(256);
-				const lutB = new Float64Array(256);
+				const lutR = BLEND_LUT_R;
+				const lutG = BLEND_LUT_G;
+				const lutB = BLEND_LUT_B;
 				if (fillOp === 'multiply') {
 					for (let d = 0; d < 256; d++) {
 						lutR[d] = (sr * d) / 255;
@@ -14694,9 +14724,9 @@ export class VirtualCanvasRenderingContext2D {
 		) {
 			const dstU32 = u32;
 			if (dstU32) {
-				const lutR = new Float64Array(256);
-				const lutG = new Float64Array(256);
-				const lutB = new Float64Array(256);
+				const lutR = BLEND_LUT_R;
+				const lutG = BLEND_LUT_G;
+				const lutB = BLEND_LUT_B;
 				if (compOp === 'multiply') {
 					for (let d = 0; d < 256; d++) {
 						lutR[d] = (r * d) / 255;
@@ -21271,9 +21301,9 @@ export class VirtualCanvasRenderingContext2D {
 					strokeOp === 'exclusion'
 				) {
 					const invSrcA = 1 - effAlpha;
-					const lutR = new Float64Array(256);
-					const lutG = new Float64Array(256);
-					const lutB = new Float64Array(256);
+					const lutR = BLEND_LUT_R;
+					const lutG = BLEND_LUT_G;
+					const lutB = BLEND_LUT_B;
 					if (strokeOp === 'multiply') {
 						for (let d = 0; d < 256; d++) {
 							lutR[d] = (sr * d) / 255;
