@@ -1344,10 +1344,15 @@ export class RemoteFrame extends EventTarget {
 			ask: (origin, run, op) =>
 				controller.frameHistory(element, origin, run, op),
 			home: controller.proxyOrigin,
-			others: () =>
-				controller.frames
-					.filter((frame) => frame !== this)
-					.map((frame) => frame.#runs),
+			others: () => {
+				const out: SiteRuns[] = [];
+				const frames = controller.frames;
+				for (let i = 0; i < frames.length; i++) {
+					const frame = frames[i];
+					if (frame !== this) out.push(frame.#runs);
+				}
+				return out;
+			},
 			changed: () => this.#siteChanged(),
 			window: () => element.contentWindow,
 			address: async (url, origin) => {

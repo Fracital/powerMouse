@@ -4571,9 +4571,11 @@ function parseModuleExports(source: string): {
 				for (const item of specList.split(',')) {
 					const trimmed = item.trim();
 					if (!trimmed) continue;
-					const parts = trimmed.split(/\s+as\s+/);
-					const imported = parts[0].trim();
-					const exported = (parts[1] ?? parts[0]).trim();
+					const hasAs = trimmed.indexOf('as') >= 0;
+					const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
+					const imported = parts ? parts[0].trim() : trimmed;
+					const exported =
+						parts && parts[1] !== undefined ? parts[1].trim() : imported;
 					bindings.push({ imported, exported });
 				}
 				const idx = reexports.length;
@@ -4656,9 +4658,11 @@ function parseModuleExports(source: string): {
 			for (const item of specList.split(',')) {
 				const trimmed = item.trim();
 				if (!trimmed) continue;
-				const parts = trimmed.split(/\s+as\s+/);
-				const local = parts[0].trim();
-				const exported = (parts[1] ?? parts[0]).trim();
+				const hasAs = trimmed.indexOf('as') >= 0;
+				const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
+				const local = parts ? parts[0].trim() : trimmed;
+				const exported =
+					parts && parts[1] !== undefined ? parts[1].trim() : local;
 				exportedNames.push({ local, exported });
 			}
 			return lead;
