@@ -109,12 +109,10 @@ export function requestIdentity(
 		if (rawTarget !== url.href) {
 			const tail = `${url.host}${url.pathname}${url.search}`;
 			const schemeMatches =
-				(rawTarget.length === 8 + tail.length &&
-					rawTarget.startsWith('https://') &&
-					rawTarget.endsWith(tail)) ||
-				(rawTarget.length === 7 + tail.length &&
-					rawTarget.startsWith('http://') &&
-					rawTarget.endsWith(tail));
+				url.protocol === 'https:' &&
+				rawTarget.length === 7 + tail.length &&
+				rawTarget.startsWith('http://') &&
+				rawTarget.endsWith(tail);
 			if (!schemeMatches) {
 				let target: URL;
 				try {
@@ -122,8 +120,12 @@ export function requestIdentity(
 				} catch (error) {
 					return null;
 				}
-				// (the scheme aside: an upgrade to https keeps them, as natively)
+				// Only matching schemes, or an http -> https upgrade, keep credentials.
+				const schemeOk =
+					target.protocol === url.protocol ||
+					(target.protocol === 'http:' && url.protocol === 'https:');
 				if (
+					!schemeOk ||
 					target.host !== url.host ||
 					target.pathname !== url.pathname ||
 					target.search !== url.search
