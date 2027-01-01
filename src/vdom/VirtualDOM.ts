@@ -8420,6 +8420,8 @@ export class VirtualDocument extends VirtualNode {
 			cache.clear();
 			return;
 		}
+		const p = prev ?? null;
+		const n = next ?? null;
 		if (cache.size <= 4) {
 			for (const key of cache.keys()) {
 				if (key.includes(' ')) {
@@ -8428,8 +8430,8 @@ export class VirtualDocument extends VirtualNode {
 					for (let i = 0; i < parts.length; i++) {
 						const token = parts[i];
 						if (
-							hasClassTokenInString(prev, token) !==
-							hasClassTokenInString(next, token)
+							hasClassTokenInString(p, token) !==
+							hasClassTokenInString(n, token)
 						) {
 							hit = true;
 							break;
@@ -8437,7 +8439,7 @@ export class VirtualDocument extends VirtualNode {
 					}
 					if (hit) cache.delete(key);
 				} else if (
-					hasClassTokenInString(prev, key) !== hasClassTokenInString(next, key)
+					hasClassTokenInString(p, key) !== hasClassTokenInString(n, key)
 				) {
 					cache.delete(key);
 				}
@@ -8447,8 +8449,8 @@ export class VirtualDocument extends VirtualNode {
 		CLASS_CACHE_PREV_SET.clear();
 		CLASS_CACHE_NEXT_SET.clear();
 		CLASS_CACHE_CHANGED_SET.clear();
-		addClassTokensToSet(prev, CLASS_CACHE_PREV_SET);
-		addClassTokensToSet(next, CLASS_CACHE_NEXT_SET);
+		addClassTokensToSet(p, CLASS_CACHE_PREV_SET);
+		addClassTokensToSet(n, CLASS_CACHE_NEXT_SET);
 		for (const t of CLASS_CACHE_PREV_SET) {
 			if (!CLASS_CACHE_NEXT_SET.has(t)) CLASS_CACHE_CHANGED_SET.add(t);
 		}
